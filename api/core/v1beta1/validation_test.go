@@ -240,6 +240,16 @@ func TestValidateUpdateScheduleOneTimeWindows(t *testing.T) {
 			},
 		},
 		{
+			name: "When a one-time window has an expired date it should pass",
+			schedule: UpdateSchedule{
+				OneTimeWindows: lo.ToPtr([]OneTimeWindow{{
+					Date:               "2000-01-01",
+					StartTime:          "00:00",
+					StartGraceDuration: "1m",
+				}}),
+			},
+		},
+		{
 			name: "When a combined recurring and one-time schedule is valid it should pass",
 			schedule: UpdateSchedule{
 				At:                 CronExpression("0 4 * * 1"),
