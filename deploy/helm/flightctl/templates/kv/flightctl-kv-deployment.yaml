@@ -54,14 +54,13 @@ spec:
       imagePullSecrets:
         - name: {{ .Values.global.imagePullSecretName }}
       {{- end }}
-      {{- if .Values.kv.fsGroup }}
-      securityContext:
-        fsGroup: {{ .Values.kv.fsGroup }}
-      {{- end }}
+      {{- include "flightctl.podScheduling" (dict "context" . "indent" 6) }}
+      {{- include "flightctl.podSecurityContext" (dict "context" . "fsGroup" .Values.kv.fsGroup "indent" 6) }}
       containers:
         - name: flightctl-kv
           image: {{ .Values.kv.image.image }}:{{ .Values.kv.image.tag }}
           imagePullPolicy: {{ default .Values.global.imagePullPolicy .Values.kv.image.pullPolicy }}
+          {{- include "flightctl.containerSecurityContext" (dict "context" . "indent" 10) }}
           ports:
             - name: kv
               containerPort: 6379

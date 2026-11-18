@@ -340,6 +340,7 @@ For more detailed configuration options, see the [Values](#values) section below
 | encryption.keys | list | `[{"file":"key","id":"default"}]` | List of available encryption keys. Old keys remain available for decryption during rotation. |
 | global.additionalPVCLabels | string | `nil` | Additional labels for PVCs. |
 | global.additionalRouteLabels | string | `nil` | Additional labels for routes. |
+| global.affinity | object | `{}` | Affinity for all pods. |
 | global.agentApiUrl | string | `""` | External URL of the agent API without a path, overriding the one constructed from baseDomain. IPv6 literal addresses are not supported. |
 | global.apiUrl | string | `""` | Base URL of the API, overriding the one constructed from baseDomain. IPv6 literal addresses are not supported. |
 | global.auth.aap.apiUrl | string | `""` | The URL of the AAP Gateway API endpoint |
@@ -397,9 +398,13 @@ For more detailed configuration options, see the [Values](#values) section below
 | global.imagePullSecretName | string | `""` | Name of the secret that holds image pull secret for accessing private container registries |
 | global.internalNamespace | string | `""` | A separate Namespace to which non-user-facing components should be deployed for increased security isolation. |
 | global.multiclusterEngineNamespace | string | `"multicluster-engine"` | Namespace where MultiCluster Engine is installed. Used for creating discovery ConfigMap and RBAC bindings. |
+| global.nodeSelector | object | `{}` | Node selector for all pods. |
+| global.podSecurityContext | object | `{}` | Pod security context for all pods except the delta worker and the image builder worker. kv.fsGroup and db.builtin.fsGroup take precedence. |
 | global.routeExternalCertificate | string | `"auto"` | Whether to use generated TLS certificates on edge-terminated routes via externalCertificate. - auto: use externalCertificate for synchronous builtin certificates, or configure it after the generated Secret exists for asynchronous certificates. - true: use externalCertificate; with cert-manager, configure it after the generated Secret exists. - false: never use externalCertificate (rely on default router cert). |
+| global.securityContext | object | `{}` | Container security context for all containers that do not set their own. |
 | global.sshKnownHosts.data | string | `""` | SSH known hosts file content for Git repository host key verification. |
 | global.storageClassName | string | `""` | Storage class name for the PVCs. Keep empty to use the default storage class. Note: for a component that also sets volumeName or selector.matchLabels for static PV binding, leaving this empty makes the chart render storageClassName: "" for that PVC instead of omitting the field — see the volumeName comments below. |
+| global.tolerations | list | `[]` | Tolerations for all pods. |
 | global.uiUrl | string | `""` | Base URL of the UI, overriding the one constructed from baseDomain. IPv6 literal addresses are not supported. |
 | imageBuilderApi | object | `{"enabled":true,"image":{"image":"quay.io/flightctl/flightctl-imagebuilder-api-el9","pullPolicy":"","tag":""}}` | ImageBuilder API Configuration |
 | imageBuilderApi.enabled | bool | `true` | Enable imagebuilder API service |

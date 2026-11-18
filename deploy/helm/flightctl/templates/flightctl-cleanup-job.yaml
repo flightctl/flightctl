@@ -22,10 +22,13 @@ spec:
         {{- include "flightctl.standardLabels" . | nindent 8 }}
     spec:
       serviceAccountName: flightctl-cleanup
+      {{- include "flightctl.podScheduling" (dict "context" . "indent" 6) }}
+      {{- include "flightctl.podSecurityContext" (dict "context" . "indent" 6) }}
       containers:
         - name: cleanup
           image: {{ .Values.clusterCli.image.image }}:{{ .Values.clusterCli.image.tag }}
           imagePullPolicy: {{ default .Values.global.imagePullPolicy .Values.clusterCli.image.pullPolicy }}
+          {{- include "flightctl.containerSecurityContext" (dict "context" . "indent" 10) }}
           command: ["/bin/sh", "-c"]
           args:
             - |
