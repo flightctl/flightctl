@@ -370,7 +370,14 @@
               "enum": ["", "disable", "allow", "prefer", "require", "verify-ca", "verify-full"]
             },
             "tlsConfigMapName": { "type": "string", "description": "ConfigMap containing CA certificate (automatically mounted at /etc/ssl/postgres/)" },
-            "tlsSecretName": { "type": "string", "description": "Secret containing client certificates (automatically mounted at /etc/ssl/postgres/)" }
+            "tlsSecretName": { "type": "string", "description": "Secret containing client certificates (automatically mounted at /etc/ssl/postgres/)" },
+            "service": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean", "description": "Create the flightctl-db ExternalName Service pointing to the external database hostname" }
+              }
+            }
           }
         }
       }
