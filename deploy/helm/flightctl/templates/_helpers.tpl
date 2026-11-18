@@ -369,6 +369,7 @@ Parameters:
 - name: wait-for-database-{{ $userType }}
   image: "{{ $context.Values.dbSetup.image.image }}:{{ default $context.Chart.AppVersion $context.Values.dbSetup.image.tag }}"
   imagePullPolicy: {{ default $context.Values.global.imagePullPolicy $context.Values.dbSetup.image.pullPolicy }}
+  {{- include "flightctl.containerSecurityContext" (dict "context" $context "indent" 2) }}
   command:
   - /app/deploy/scripts/wait-for-database.sh
   {{- if ne $timeout 60 }}
@@ -459,6 +460,7 @@ Parameters:
 - name: wait-for-migration
   image: "{{ $ctx.Values.clusterCli.image.image }}:{{ $ctx.Values.clusterCli.image.tag }}"
   imagePullPolicy: {{ default $ctx.Values.global.imagePullPolicy $ctx.Values.clusterCli.image.pullPolicy }}
+  {{- include "flightctl.containerSecurityContext" (dict "context" $ctx "indent" 2) }}
   command:
   - /bin/bash
   - -c
@@ -532,6 +534,7 @@ Parameters:
 - name: wait-for-api
   image: "{{ $ctx.Values.clusterCli.image.image }}:{{ $ctx.Values.clusterCli.image.tag }}"
   imagePullPolicy: {{ default $ctx.Values.global.imagePullPolicy $ctx.Values.clusterCli.image.pullPolicy }}
+  {{- include "flightctl.containerSecurityContext" (dict "context" $ctx "indent" 2) }}
   command:
   - /bin/bash
   - -c
@@ -1065,4 +1068,45 @@ firmwareUpdaterCatalogFile: /etc/flightctl/firmware/updaters.yaml
       - key: {{ .Values.global.firmwareUpdaterCatalog.key | quote }}
         path: updaters.yaml
 {{- end -}}
+{{- end -}}
+
+{{- /*
+Scheduling constraints from global.nodeSelector, global.affinity and global.tolerations.
+Usage: {{- include "flightctl.podScheduling" (dict "context" . "indent" 6) }}
+*/}}
+{{- define "flightctl.podScheduling" -}}
+{{- $global := .context.Values.global }}
+{{- with $global.nodeSelector }}
+{{- dict "nodeSelector" . | toYaml | nindent $.indent }}
+{{- end }}
+{{- with $global.affinity }}
+{{- dict "affinity" . | toYaml | nindent $.indent }}
+{{- end }}
+{{- with $global.tolerations }}
+{{- dict "tolerations" . | toYaml | nindent $.indent }}
+{{- end }}
+{{- end -}}
+
+{{- /*
+Pod security context from global.podSecurityContext. The fsGroup of the component takes precedence.
+Usage: {{- include "flightctl.podSecurityContext" (dict "context" . "fsGroup" .Values.kv.fsGroup "indent" 6) }}
+*/}}
+{{- define "flightctl.podSecurityContext" -}}
+{{- $securityContext := deepCopy (.context.Values.global.podSecurityContext | default dict) }}
+{{- with .fsGroup }}
+{{- $_ := set $securityContext "fsGroup" (int64 .) }}
+{{- end }}
+{{- with $securityContext }}
+{{- dict "securityContext" . | toYaml | nindent $.indent }}
+{{- end }}
+{{- end -}}
+
+{{- /*
+Container security context from global.securityContext.
+Usage: {{- include "flightctl.containerSecurityContext" (dict "context" . "indent" 10) }}
+*/}}
+{{- define "flightctl.containerSecurityContext" -}}
+{{- with .context.Values.global.securityContext }}
+{{- dict "securityContext" . | toYaml | nindent $.indent }}
+{{- end }}
 {{- end -}}

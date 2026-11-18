@@ -11,6 +11,8 @@ spec:
   imagePullSecrets:
     - name: {{ .Values.global.imagePullSecretName }}
   {{- end }}
+  {{- include "flightctl.podScheduling" (dict "context" . "indent" 2) }}
+  {{- include "flightctl.podSecurityContext" (dict "context" . "indent" 2) }}
   containers:
     - name: "{{ .Release.Name }}-connection-test"
       image: "{{ if .Values.ubiMinimal }}{{ .Values.ubiMinimal.image }}:{{ .Values.ubiMinimal.tag }}{{ else }}registry.access.redhat.com/ubi9/ubi-minimal:9.8-1793578971{{ end }}"

@@ -27,6 +27,8 @@ spec:
       imagePullSecrets:
         - name: {{ .Values.global.imagePullSecretName }}
       {{- end }}
+      {{- include "flightctl.podScheduling" (dict "context" . "indent" 6) }}
+      {{- include "flightctl.podSecurityContext" (dict "context" . "indent" 6) }}
       initContainers:
       {{- include "flightctl.apiWaitInitContainer" (dict "context" .) | nindent 6 }}
       containers:
@@ -110,6 +112,7 @@ spec:
           image: {{ include "flightctl.ensureOsQualifiedImage" (dict "root" . "imageName" .Values.ui.image.image) }}:{{ default .Chart.AppVersion .Values.ui.image.tag }}
           {{- end }}
           imagePullPolicy: {{ default .Values.global.imagePullPolicy .Values.ui.image.pullPolicy }}
+          {{- include "flightctl.containerSecurityContext" (dict "context" . "indent" 10) }}
           name: flightctl-ui
           ports:
             - containerPort: 8080
