@@ -144,11 +144,6 @@ func osImageEligibleForGuard(image string) bool {
 	return true
 }
 
-// guardedOsImage wraps a fleet template OS image so that it renders only for a
-// device that can apply an OS image, and renders empty otherwise.
-//
-// The original value is preserved byte for byte inside the guard, so an
-// existing substitution keeps working and nothing but the wrapper is added.
 // guardedOsImageRejection reports a short reason why the fleet API would
 // reject the guarded form of an image, or an empty string when it would accept
 // it.
@@ -178,6 +173,11 @@ func guardedOsImageRejection(image string) string {
 	return ""
 }
 
+// guardedOsImage wraps a fleet template OS image so that it renders only for a
+// device that can apply an OS image, and renders empty otherwise.
+//
+// The original value is preserved byte for byte inside the guard, so an
+// existing substitution keeps working and nothing but the wrapper is added.
 func guardedOsImage(image string) string {
 	return "{{ if " + domain.DeviceHasImageModeFunc + " }}" + image + "{{ end }}"
 }
