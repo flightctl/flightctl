@@ -657,8 +657,11 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	if err != nil {
 		return nil, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 	}
-	if err := common.CheckResourceVersionConflict(&originalDevice.Metadata, &incomingDevice.Metadata); err != nil {
-		return nil, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+	_, isAgent := ctx.Value(consts.AgentCtxKey).(string)
+	if isAgent {
+		if err := common.CheckResourceVersionConflict(&originalDevice.Metadata, &incomingDevice.Metadata); err != nil {
+			return nil, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+		}
 	}
 
 	// Only the Device may change firmware acquisition readiness. An unchanged
@@ -701,8 +704,10 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	// supplied one may not erase an outstanding attempt.
 	reported := deviceToStore.Status
 	mergeFirmware := func(current *domain.Device) (*domain.DeviceStatus, error) {
-		if err := common.CheckResourceVersionConflict(&current.Metadata, &incomingDevice.Metadata); err != nil {
-			return nil, err
+		if isAgent {
+			if err := common.CheckResourceVersionConflict(&current.Metadata, &incomingDevice.Metadata); err != nil {
+				return nil, err
+			}
 		}
 		status := *reported
 		stored := storedFirmwareStatus(current)
