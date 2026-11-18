@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
+	"strconv"
 	"sync"
 	"time"
 
@@ -247,6 +249,13 @@ func (m *StatusManager) update(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, statusUpdateTimeout)
 	defer cancel()
+	if m.device.Metadata.ResourceVersion == nil {
+		if err := m.refreshResourceVersion(ctx); err != nil {
+			m.log.Warnf("Failed to get device status version: %v", err)
+			return fmt.Errorf("%w: %w", deviceerrors.ErrFailedToPushStatus, err)
+		}
+	}
+	device.Metadata.ResourceVersion = m.device.Metadata.ResourceVersion
 	err := m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
 	if device.Status.Firmware != nil && (errors.Is(err, client.ErrFirmwareReportSequenceConflict) ||
 		errors.Is(err, client.ErrFirmwareAttemptMissing)) {
@@ -264,8 +273,15 @@ func (m *StatusManager) update(ctx context.Context) error {
 	}
 	if err != nil {
 		m.log.Warnf("Failed to update device status: %v", err)
+		if errors.Is(err, client.ErrStatusConflict) {
+			m.device.Metadata.ResourceVersion = nil
+			if refreshErr := m.refreshResourceVersion(ctx); refreshErr != nil {
+				m.log.Warnf("Failed to refresh device status version: %v", refreshErr)
+			}
+		}
 		return fmt.Errorf("%w: %w", deviceerrors.ErrFailedToPushStatus, err)
 	}
+	m.advanceResourceVersion()
 	st, ok := deepcopy.Copy(device.Status).(*v1beta1.DeviceStatus)
 	if !ok {
 		m.log.Warn("Failed to deep copy device status")
@@ -273,6 +289,34 @@ func (m *StatusManager) update(ctx context.Context) error {
 	}
 	m.lastStatus = st
 	return nil
+}
+
+func (m *StatusManager) refreshResourceVersion(ctx context.Context) error {
+	device, code, _, err := m.managementClient.GetRenderedDevice(ctx, m.deviceName, nil)
+	if err != nil {
+		return err
+	}
+	if code == http.StatusConflict {
+		return nil // Enrollment hooks can gate the rendered read while status must still be reported.
+	}
+	if code != http.StatusOK || device == nil || device.Metadata.ResourceVersion == nil {
+		return fmt.Errorf("rendered device did not provide a resource version (status %d)", code)
+	}
+	m.device.Metadata.ResourceVersion = device.Metadata.ResourceVersion
+	return nil
+}
+
+func (m *StatusManager) advanceResourceVersion() {
+	if m.device.Metadata.ResourceVersion == nil {
+		return
+	}
+	version, err := strconv.ParseInt(*m.device.Metadata.ResourceVersion, 10, 64)
+	if err != nil || version < 0 || version == 1<<63-1 {
+		m.device.Metadata.ResourceVersion = nil
+		return
+	}
+	next := strconv.FormatInt(version+1, 10)
+	m.device.Metadata.ResourceVersion = &next
 }
 
 func (m *StatusManager) Sync(ctx context.Context) error {

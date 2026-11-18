@@ -61,6 +61,19 @@ func TestNewFromConfigWithRetry(t *testing.T) {
 	require.Equal(http.StatusOK, resp.StatusCode())
 }
 
+func TestManagementClient_StatusConflict(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(statusConflictResponse))
+	defer server.Close()
+
+	config := &baseclient.Config{Service: baseclient.Service{Server: server.URL}}
+	httpClient, err := NewFromConfig(config, log.NewPrefixLogger("test"))
+	require.NoError(t, err)
+
+	management := NewManagement(httpClient, nil)
+	err = management.UpdateDeviceStatus(context.Background(), "test-device", v1beta1.Device{})
+	require.ErrorIs(t, err, ErrStatusConflict)
+}
+
 func TestManagementClient_DeviceNotFoundHandling(t *testing.T) {
 	require := require.New(t)
 
@@ -237,4 +250,8 @@ func TestUpdateDeviceStatusRecognizesFirmwareSequenceConflict(t *testing.T) {
 			}
 		})
 	}
+}
+
+func statusConflictResponse(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusConflict)
 }

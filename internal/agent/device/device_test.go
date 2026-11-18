@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os/user"
 	"path/filepath"
 	"testing"
@@ -533,6 +534,7 @@ func TestSync(t *testing.T) {
 			defer ctrl.Finish()
 			mockOSClient := os.NewMockClient(ctrl)
 			mockManagementClient := client.NewMockManagement(ctrl)
+			expectRenderedResourceVersion(mockManagementClient, deviceName)
 			mockSystemInfoManager := systeminfo.NewMockManager(ctrl)
 			mockExec := executer.NewMockExecuter(ctrl)
 			mockRouterService := console.NewMockRouterServiceClient(ctrl)
@@ -874,6 +876,7 @@ func TestRollbackDevice(t *testing.T) {
 			defer ctrl.Finish()
 			mockOSClient := os.NewMockClient(ctrl)
 			mockManagementClient := client.NewMockManagement(ctrl)
+			expectRenderedResourceVersion(mockManagementClient, deviceName)
 			tc.setupMocks(
 				tc.current,
 				tc.desired,
@@ -1332,6 +1335,7 @@ func TestOSRollback(t *testing.T) {
 
 			mockSpecManager := spec.NewMockManager(ctrl)
 			mockManagementClient := client.NewMockManagement(ctrl)
+			expectRenderedResourceVersion(mockManagementClient, deviceName)
 			mockHookManager := hook.NewMockManager(ctrl)
 			mockOSManager := os.NewMockManager(ctrl)
 			mockOSManager.EXPECT().BeforeUpdate(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
@@ -1610,6 +1614,7 @@ func TestSyncDeviceSpecPackageModeRejection(t *testing.T) {
 
 		mockSpecManager := spec.NewMockManager(ctrl)
 		mockManagementClient := client.NewMockManagement(ctrl)
+		expectRenderedResourceVersion(mockManagementClient, deviceName)
 		mockResourceManager := resource.NewMockManager(ctrl)
 		mockHookManager := hook.NewMockManager(ctrl)
 		mockAppManager := applications.NewMockManager(ctrl)
@@ -1889,4 +1894,10 @@ func TestSyncDeviceSpecHoldsFirmwareBeforeUpdate(t *testing.T) {
 			a.syncDeviceSpec(context.Background())
 		})
 	}
+}
+
+func expectRenderedResourceVersion(management *client.MockManagement, name string) {
+	management.EXPECT().GetRenderedDevice(gomock.Any(), name, nil).Return(&v1beta1.Device{
+		Metadata: v1beta1.ObjectMeta{ResourceVersion: lo.ToPtr("1")},
+	}, http.StatusOK, nil).AnyTimes()
 }
