@@ -671,15 +671,22 @@ var _ = Describe("Device Agent behavior", func() {
 				return os.IsNotExist(err)
 			}, "5s", POLLING).Should(BeTrue())
 
-			// Deliver a later desired revision directly so the test exercises the
-			// rendered-spec and reconciliation path without depending on rollout
-			// scheduling after the policy-blocked revision.
+			// The blocked device keeps the fleet rollout in progress, so the rollout
+			// controller defers this later revision. Update the fleet, then deliver
+			// its desired revision directly to exercise reconciliation.
+			updatedFleet, getStatus := h.Fleet.GetFleet(h.AuthenticatedContext(h.Context), org.DefaultID, fleetName, v1beta1.GetFleetParams{})
+			Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK))
+			updatedFleet.Spec.Template.Spec.Config = configProvider("authorized")
+			updatedFleet.Spec.Template.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{}
+
+			_, status = h.Fleet.ReplaceFleet(h.AuthenticatedContext(h.Context), org.DefaultID, fleetName, *updatedFleet, true)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+
 			device, getStatus = h.Device.GetDevice(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName)
 			Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK))
 			Expect(device.Spec).ToNot(BeNil())
 			device.Spec.Config = configProvider("authorized")
-			activeSchedule := oneTimeSchedule(time.Now().Add(-1*time.Minute), "1h")
-			device.Spec.UpdatePolicy = policy(activeSchedule, activeSchedule)
+			device.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{}
 			_, status = h.Device.ReplaceDevice(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName, *device, nil, false, false)
 			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
 			Eventually(func() bool {
