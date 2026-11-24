@@ -450,22 +450,25 @@ func (t *deviceRenderState) renderEffectiveSpec(ctx context.Context, device *dom
 }
 
 func (t *deviceRenderState) publishRender(ctx context.Context, device *domain.Device, rendered RenderedSpec, renderErr error, specHash string, bypassHashCheck bool, options deviceservice.RenderedDeviceOptions) error {
+	var configResourcesErr error
+	if renderErr == nil {
+		configResourcesErr = checkConfigResourcesSupport(device, rendered.ConfigResources)
+		renderErr = configResourcesErr
+	}
 	if renderErr != nil && t.continuation != nil {
+		if isPermanentRenderError(renderErr) || errors.Is(renderErr, errIgnitionConversion) {
+			return t.failInspectionRender(ctx, device, renderErr)
+		}
 		return renderErr
 	}
 	if errors.Is(renderErr, errIgnitionConversion) {
 		return t.setErrorStatus(ctx, renderErr)
 	}
-	if renderErr == nil {
-		if err := checkConfigResourcesSupport(device, rendered.ConfigResources); err != nil {
-			if t.continuation != nil {
-				return err
-			}
-			if isPermanentRenderError(err) {
-				t.markPermanentRenderFailure(ctx, specHash)
-			}
-			return t.setErrorStatus(ctx, err)
+	if configResourcesErr != nil {
+		if isPermanentRenderError(configResourcesErr) {
+			t.markPermanentRenderFailure(ctx, specHash)
 		}
+		return t.setErrorStatus(ctx, configResourcesErr)
 	}
 	if device.Metadata.Owner == nil || *device.Metadata.Owner == "" {
 		outcome, status := t.deviceSvc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, t.orgId, *device.Metadata.Name, lo.FromPtr(device.Metadata.Generation), device.Spec)
@@ -636,20 +639,23 @@ func (t *deviceRenderState) markPermanentRenderFailure(ctx context.Context, spec
 	}
 }
 
+func invalidRenderCondition(renderErr error) domain.Condition {
+	reason := "Invalid"
+	if errors.Is(renderErr, errUnsupportedConfigResources) {
+		reason = domain.DeviceConditionUnsupportedConfigResourcesReason
+	}
+	return domain.Condition{
+		Type:    domain.ConditionTypeDeviceSpecValid,
+		Status:  domain.ConditionStatusFalse,
+		Reason:  reason,
+		Message: renderErr.Error(),
+	}
+}
+
 // setErrorStatus records a render failure as SpecValid=False. All call sites already gate
 // on a non-nil error, so renderErr is always expected to be set.
 func (t *deviceRenderState) setErrorStatus(ctx context.Context, renderErr error) error {
-	condition := domain.Condition{
-		Type:    domain.ConditionTypeDeviceSpecValid,
-		Status:  domain.ConditionStatusFalse,
-		Reason:  "Invalid",
-		Message: renderErr.Error(),
-	}
-	if errors.Is(renderErr, errUnsupportedConfigResources) {
-		condition.Reason = domain.DeviceConditionUnsupportedConfigResourcesReason
-	}
-
-	status := t.deviceSvc.SetDeviceServiceConditions(ctx, t.orgId, t.event.InvolvedObject.Name, []domain.Condition{condition})
+	status := t.deviceSvc.SetDeviceServiceConditions(ctx, t.orgId, t.event.InvolvedObject.Name, []domain.Condition{invalidRenderCondition(renderErr)})
 	if status.Code != http.StatusOK {
 		t.log.Errorf("Failed setting condition for device %s/%s: %s", t.orgId, t.event.InvolvedObject.Name, status.Message)
 	} else if err := t.deviceSvc.UpdateServerSideDeviceStatus(ctx, t.orgId, t.event.InvolvedObject.Name); err != nil {
