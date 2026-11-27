@@ -691,6 +691,44 @@ func TestScheduleParseUsesLocalTimeZone(t *testing.T) {
 	require.Equal(t, time.Local, schedule.location)
 }
 
+func TestOneTimeWindowTimeZoneOverrides(t *testing.T) {
+	logger := log.NewPrefixLogger("test")
+	s := newSchedule(Update)
+	scheduleTimeZone := v1beta1.TimeZone("UTC")
+	windowTimeZone := v1beta1.TimeZone("America/New_York")
+	now := time.Date(2026, 1, 1, 17, 30, 0, 0, time.UTC)
+	s.nowFn = func() time.Time { return now }
+
+	err := s.Parse(logger, &v1beta1.UpdateSchedule{
+		TimeZone: &scheduleTimeZone,
+		OneTimeWindows: lo.ToPtr([]v1beta1.OneTimeWindow{
+			{
+				Date:               "2026-01-01",
+				StartTime:          "12:00",
+				StartGraceDuration: "1h",
+				TimeZone:           &windowTimeZone,
+			},
+			{
+				Date:               "2026-01-01",
+				StartTime:          "12:00",
+				StartGraceDuration: "1h",
+			},
+		}),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "America/New_York", s.oneTimeWindows[0].start.Location().String())
+	require.Equal(t, "UTC", s.oneTimeWindows[1].start.Location().String())
+	require.Equal(t, time.Date(2026, 1, 1, 17, 0, 0, 0, time.UTC), s.oneTimeWindows[0].start.UTC())
+	require.Equal(t, time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC), s.oneTimeWindows[1].start.UTC())
+	require.True(t, s.IsReady(logger), "the explicit New York window should be ready")
+
+	now = time.Date(2026, 1, 1, 12, 30, 0, 0, time.UTC)
+	require.True(t, s.IsReady(logger), "the inherited UTC window should be ready")
+
+	now = time.Date(2026, 1, 1, 16, 30, 0, 0, time.UTC)
+	require.False(t, s.IsReady(logger), "neither window should be ready")
+}
+
 func TestScheduleParseRejectsNonPositiveGraceDuration(t *testing.T) {
 	logger := log.NewPrefixLogger("test")
 	schedule := newSchedule(Update)
@@ -750,6 +788,17 @@ func TestMalformedScheduleFailsClosed(t *testing.T) {
 					Date:               "2026-01-01",
 					StartTime:          "12:00",
 					StartGraceDuration: "0s",
+				}}),
+			},
+		},
+		{
+			name: "invalid one-time window time zone",
+			schedule: &v1beta1.UpdateSchedule{
+				OneTimeWindows: lo.ToPtr([]v1beta1.OneTimeWindow{{
+					Date:               "2026-01-01",
+					At:                 "12:00",
+					StartGraceDuration: "1h",
+					TimeZone:           lo.ToPtr(v1beta1.TimeZone("Invalid/Timezone")),
 				}}),
 			},
 		},
