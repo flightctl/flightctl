@@ -1512,6 +1512,9 @@ type DeviceApplicationsSummaryStatus struct {
 
 // DeviceCapabilities Capabilities reported by the device agent.
 type DeviceCapabilities struct {
+	// OneTimeWindowTimeZoneEligible Whether this device can consume one-time maintenance windows with per-window time zone overrides. Omitted when the agent does not report the capability.
+	OneTimeWindowTimeZoneEligible *bool `json:"oneTimeWindowTimeZoneEligible,omitempty"`
+
 	// OneTimeWindowsEligible Whether this device can consume schedules containing one-time maintenance windows. Omitted when the agent does not report the capability.
 	OneTimeWindowsEligible *bool `json:"oneTimeWindowsEligible,omitempty"`
 
@@ -3777,6 +3780,9 @@ type OneTimeWindow struct {
 
 	// StartTime Local time at which the one-time window opens on the specified date, relative to the schedule timeZone or the device local time zone when timeZone is omitted, for example 22:00.
 	StartTime string `json:"startTime"`
+
+	// TimeZone Time zone identifiers follow the IANA format AREA/LOCATION, where AREA represents a continent or ocean, and LOCATION specifies a particular site within that area, for example America/New_York, Europe/Paris. Only unambiguous 3-character time zones are supported ("GMT", "UTC").
+	TimeZone *TimeZone `json:"timeZone,omitempty"`
 }
 
 // OpenShiftProviderSpec OpenShiftProviderSpec describes an OpenShift OAuth provider configuration.
