@@ -910,6 +910,17 @@ func TestRenderDevice_OneTimeWindowsCompatibility(t *testing.T) {
 			wantRender: true,
 		},
 		{
+			name:         "When download schedule has a per-window time zone and capability is missing it should block",
+			updatePolicy: &domain.DeviceUpdatePolicySpec{DownloadSchedule: oneTimeScheduleWithTimeZone()},
+			status:       &domain.DeviceStatus{SystemInfo: domain.DeviceSystemInfo{OneTimeWindowsEligible: lo.ToPtr(true)}},
+			wantCompatibilityCond: &domain.Condition{
+				Type:    domain.ConditionTypeDeviceOneTimeWindowsCompatible,
+				Status:  domain.ConditionStatusFalse,
+				Reason:  domain.OneTimeWindowTimeZoneUnsupportedReason,
+				Message: oneTimeWindowTimeZoneCompatibilityMessage,
+			},
+		},
+		{
 			name:         "When per-window time zone capability is false it should block",
 			updatePolicy: &domain.DeviceUpdatePolicySpec{UpdateSchedule: oneTimeScheduleWithTimeZone()},
 			status: &domain.DeviceStatus{Capabilities: &domain.DeviceCapabilities{
