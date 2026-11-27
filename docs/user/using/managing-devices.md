@@ -2410,7 +2410,11 @@ schedule-level `timeZone` applies to the recurring schedule and to every
 one-time window in that schedule.
 
 Each one-time window contains a `date`, a local `startTime` in `HH:mm` format,
-and a positive `startGraceDuration`.
+and a positive `startGraceDuration`. The optional window-level `timeZone`
+overrides the schedule-level `timeZone` for that window only, so windows in the
+same schedule can use different time zones. If it is omitted, the window
+inherits the schedule time zone; if the schedule also omits `timeZone`, the
+device's local time zone is used.
 
 The Flight Control agent evaluates these schedules during its control loop to determine whether each policy is currently allowed to proceed. While the device waits for the update window the device status will read `OutOfDate`. For more details please see [Device API Statuses](../references/device-api-statuses.md).
 
@@ -2463,6 +2467,22 @@ updatePolicy:
       - date: "2026-11-16"
         startTime: "04:00"
         startGraceDuration: "2h"  # allow the one-time update until 6:00 AM
+```
+
+The following example uses a window-level time zone override:
+
+```yaml
+updatePolicy:
+  downloadSchedule:
+    timeZone: "UTC"
+    oneTimeWindows:
+      - date: "2026-11-15"
+        startTime: "22:00"
+        timeZone: "America/New_York" # overrides the schedule time zone
+        startGraceDuration: "90m"
+      - date: "2026-11-16"
+        startTime: "08:00"            # inherits UTC
+        startGraceDuration: "1h"
 ```
 
 > [!NOTE]

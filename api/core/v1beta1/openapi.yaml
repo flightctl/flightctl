@@ -8034,6 +8034,8 @@ components:
           x-go-type-skip-optional-pointer: true
         startGraceDuration:
           $ref: '#/components/schemas/Duration'
+        timeZone:
+          $ref: '#/components/schemas/TimeZone'
     TimeZone:
       type: string
       description: Time zone identifiers follow the IANA format AREA/LOCATION, where AREA represents a continent or ocean, and LOCATION specifies a particular site within that area, for example America/New_York, Europe/Paris. Only unambiguous 3-character time zones are supported ("GMT", "UTC").

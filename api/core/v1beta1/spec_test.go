@@ -92,15 +92,15 @@ func TestUpdateScheduleJSONRoundTrip(t *testing.T) {
 		},
 		{
 			name: "When a one-time schedule is round-tripped it should preserve the JSON contract",
-			json: `{"downloadSchedule":{"timeZone":"Europe/Jerusalem","oneTimeWindows":[{"date":"2026-11-15","startTime":"22:00","startGraceDuration":"90m"}]}}`,
+			json: `{"downloadSchedule":{"timeZone":"Europe/Jerusalem","oneTimeWindows":[{"date":"2026-11-15","startTime":"22:00","startGraceDuration":"90m","timeZone":"America/New_York"}]}}`,
 		},
 		{
 			name: "When recurring and one-time schedules are combined it should preserve the JSON contract",
-			json: `{"updateSchedule":{"at":"0 4 * * 1","startGraceDuration":"1h","timeZone":"UTC","oneTimeWindows":[{"date":"2026-11-16","startTime":"04:00","startGraceDuration":"2h"}]}}`,
+			json: `{"updateSchedule":{"at":"0 4 * * 1","startGraceDuration":"1h","timeZone":"UTC","oneTimeWindows":[{"date":"2026-11-16","startTime":"04:00","startGraceDuration":"2h","timeZone":"Europe/Paris"}]}}`,
 		},
 		{
 			name: "When download and update schedules are independent it should preserve the JSON contract",
-			json: `{"downloadSchedule":{"timeZone":"Europe/Jerusalem","oneTimeWindows":[{"date":"2026-11-15","startTime":"22:00","startGraceDuration":"90m"}]},"updateSchedule":{"timeZone":"UTC","oneTimeWindows":[{"date":"2026-11-16","startTime":"04:00","startGraceDuration":"2h"}]}}`,
+			json: `{"downloadSchedule":{"timeZone":"Europe/Jerusalem","oneTimeWindows":[{"date":"2026-11-15","startTime":"22:00","startGraceDuration":"90m","timeZone":"America/Los_Angeles"},{"date":"2026-11-16","startTime":"22:00","startGraceDuration":"90m"}]},"updateSchedule":{"timeZone":"UTC","oneTimeWindows":[{"date":"2026-11-16","startTime":"04:00","startGraceDuration":"2h","timeZone":"Asia/Tokyo"}]}}`,
 		},
 	}
 
@@ -238,6 +238,17 @@ func TestUpdateScheduleSchemaRequiresCompleteRecurringFields(t *testing.T) {
 				}},
 			},
 			wantErr: true,
+		},
+		{
+			name: "one-time window with time zone",
+			value: map[string]any{
+				"oneTimeWindows": []any{map[string]any{
+					"date":               "2026-11-15",
+					"at":                 "22:00",
+					"startGraceDuration": "90m",
+					"timeZone":           "America/New_York",
+				}},
+			},
 		},
 	}
 
