@@ -516,10 +516,40 @@ func canRenderPendingFleetDevice(device *domain.Device, event domain.Event) bool
 }
 
 const (
-	oneTimeWindowsCompatibilityMessage = "Agent does not support one-time maintenance windows"
-	oneTimeWindowsSupportedReason      = "Supported"
-	oneTimeWindowsNotRequiredReason    = "NotRequired"
+	oneTimeWindowsCompatibilityMessage        = "Agent does not support one-time maintenance windows"
+	oneTimeWindowTimeZoneCompatibilityMessage = "Agent does not support per-window time zone overrides"
+	oneTimeWindowsSupportedReason             = "Supported"
+	oneTimeWindowsNotRequiredReason           = "NotRequired"
 )
+
+func specHasOneTimeWindowTimeZoneOverrides(spec *domain.DeviceSpec) bool {
+	if spec == nil || spec.UpdatePolicy == nil {
+		return false
+	}
+
+	return scheduleHasOneTimeWindowTimeZoneOverrides(spec.UpdatePolicy.DownloadSchedule) ||
+		scheduleHasOneTimeWindowTimeZoneOverrides(spec.UpdatePolicy.UpdateSchedule)
+}
+
+func scheduleHasOneTimeWindowTimeZoneOverrides(schedule *v1beta1.UpdateSchedule) bool {
+	if schedule == nil || schedule.OneTimeWindows == nil {
+		return false
+	}
+	for _, window := range *schedule.OneTimeWindows {
+		if window.TimeZone != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func deviceHasOneTimeWindowTimeZoneCapability(device *domain.Device) bool {
+	return device != nil &&
+		device.Status != nil &&
+		device.Status.Capabilities != nil &&
+		device.Status.Capabilities.OneTimeWindowTimeZoneEligible != nil &&
+		*device.Status.Capabilities.OneTimeWindowTimeZoneEligible
+}
 
 func (t *deviceRenderState) enforceOneTimeWindowsCompatibility(ctx context.Context, device *domain.Device) (blocked, forceRender bool, err error) {
 	compatibilityCondition := (*domain.Condition)(nil)
@@ -535,6 +565,12 @@ func (t *deviceRenderState) enforceOneTimeWindowsCompatibility(ctx context.Conte
 	}
 
 	if domain.DeviceStatusSupportsOneTimeWindows(device.Status) {
+		if specHasOneTimeWindowTimeZoneOverrides(device.Spec) && !deviceHasOneTimeWindowTimeZoneCapability(device) {
+			if err := t.updateOneTimeWindowsCompatibilityCondition(ctx, domain.ConditionStatusFalse, domain.OneTimeWindowTimeZoneUnsupportedReason, oneTimeWindowTimeZoneCompatibilityMessage); err != nil {
+				return false, false, err
+			}
+			return true, false, nil
+		}
 		if compatibilityCondition != nil && compatibilityCondition.Status == domain.ConditionStatusFalse {
 			// Keep the condition False until a successful render applies the
 			// recovered schedule. The caller also bypasses the unchanged-spec

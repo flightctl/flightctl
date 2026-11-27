@@ -56,6 +56,14 @@ var _ = Describe("Device capability reporting", func() {
 		return device.Status.SystemInfo
 	}
 
+	getCapabilities := func(name string) *api.DeviceCapabilities {
+		GinkgoHelper()
+		device, status := suite.Device.GetDevice(suite.Ctx, suite.OrgID, name)
+		Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+		Expect(device.Status).ToNot(BeNil())
+		return device.Status.Capabilities
+	}
+
 	listNames := func(fieldSelector string) []string {
 		GinkgoHelper()
 		list, status := suite.Device.ListDevices(suite.Ctx, suite.OrgID, api.ListDevicesParams{
@@ -174,6 +182,32 @@ var _ = Describe("Device capability reporting", func() {
 			device, status := suite.Device.GetDevice(suite.Ctx, suite.OrgID, "one-time-window-silent-reporter")
 			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
 			Expect(device.Status.Capabilities).To(BeNil())
+		})
+
+		It("When a device reports per-window time zone eligibility it should persist true", func() {
+			reportStatus("one-time-window-timezone-eligible-reporter", func(status *api.DeviceStatus) {
+				status.Capabilities = &api.DeviceCapabilities{OneTimeWindowTimeZoneEligible: lo.ToPtr(true)}
+			})
+
+			eligible := getCapabilities("one-time-window-timezone-eligible-reporter").OneTimeWindowTimeZoneEligible
+			Expect(eligible).ToNot(BeNil())
+			Expect(lo.FromPtr(eligible)).To(BeTrue())
+		})
+
+		It("When a device reports per-window time zone ineligibility it should preserve false", func() {
+			reportStatus("one-time-window-timezone-ineligible-reporter", func(status *api.DeviceStatus) {
+				status.Capabilities = &api.DeviceCapabilities{OneTimeWindowTimeZoneEligible: lo.ToPtr(false)}
+			})
+
+			eligible := getCapabilities("one-time-window-timezone-ineligible-reporter").OneTimeWindowTimeZoneEligible
+			Expect(eligible).ToNot(BeNil(), "false must remain distinguishable from an omitted capability")
+			Expect(lo.FromPtr(eligible)).To(BeFalse())
+		})
+
+		It("When an older agent does not report per-window time zone eligibility it should leave the field absent", func() {
+			reportStatus("one-time-window-timezone-silent-reporter", func(status *api.DeviceStatus) {})
+
+			Expect(getCapabilities("one-time-window-timezone-silent-reporter")).To(BeNil())
 		})
 	})
 

@@ -239,6 +239,8 @@ const (
 
 	// OneTimeWindowsUnsupportedReason indicates that an agent cannot consume one-time maintenance windows.
 	OneTimeWindowsUnsupportedReason = "Unsupported"
+	// OneTimeWindowTimeZoneUnsupportedReason indicates that an agent cannot consume per-window time zone overrides.
+	OneTimeWindowTimeZoneUnsupportedReason = "TimeZoneUnsupported"
 )
 
 const (

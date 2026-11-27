@@ -857,6 +857,17 @@ func TestRenderDevice_OneTimeWindowsCompatibility(t *testing.T) {
 			}}),
 		}
 	}
+	oneTimeScheduleWithTimeZone := func() *api.UpdateSchedule {
+		timeZone := api.TimeZone("America/New_York")
+		return &api.UpdateSchedule{
+			OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
+				Date:               "2030-01-02",
+				StartTime:          "03:04",
+				StartGraceDuration: "1h",
+				TimeZone:           &timeZone,
+			}}),
+		}
+	}
 	recurringSchedule := func() *api.UpdateSchedule {
 		return &api.UpdateSchedule{At: api.CronExpression("0 4 * * 1")}
 	}
@@ -890,6 +901,42 @@ func TestRenderDevice_OneTimeWindowsCompatibility(t *testing.T) {
 			},
 		},
 		{
+			name:         "When per-window time zone is supported it should render",
+			updatePolicy: &domain.DeviceUpdatePolicySpec{UpdateSchedule: oneTimeScheduleWithTimeZone()},
+			status: &domain.DeviceStatus{Capabilities: &domain.DeviceCapabilities{
+				OneTimeWindowsEligible:        lo.ToPtr(true),
+				OneTimeWindowTimeZoneEligible: lo.ToPtr(true),
+			}},
+			wantRender: true,
+		},
+		{
+			name:         "When per-window time zone capability is false it should block",
+			updatePolicy: &domain.DeviceUpdatePolicySpec{UpdateSchedule: oneTimeScheduleWithTimeZone()},
+			status: &domain.DeviceStatus{Capabilities: &domain.DeviceCapabilities{
+				OneTimeWindowsEligible:        lo.ToPtr(true),
+				OneTimeWindowTimeZoneEligible: lo.ToPtr(false),
+			}},
+			wantCompatibilityCond: &domain.Condition{
+				Type:    domain.ConditionTypeDeviceOneTimeWindowsCompatible,
+				Status:  domain.ConditionStatusFalse,
+				Reason:  domain.OneTimeWindowTimeZoneUnsupportedReason,
+				Message: oneTimeWindowTimeZoneCompatibilityMessage,
+			},
+		},
+		{
+			name:         "When per-window time zone capability is missing it should block",
+			updatePolicy: &domain.DeviceUpdatePolicySpec{UpdateSchedule: oneTimeScheduleWithTimeZone()},
+			status: &domain.DeviceStatus{Capabilities: &domain.DeviceCapabilities{
+				OneTimeWindowsEligible: lo.ToPtr(true),
+			}},
+			wantCompatibilityCond: &domain.Condition{
+				Type:    domain.ConditionTypeDeviceOneTimeWindowsCompatible,
+				Status:  domain.ConditionStatusFalse,
+				Reason:  domain.OneTimeWindowTimeZoneUnsupportedReason,
+				Message: oneTimeWindowTimeZoneCompatibilityMessage,
+			},
+		},
+		{
 			name:         "When one-time windows are in both schedules and capability is missing it should block",
 			updatePolicy: &domain.DeviceUpdatePolicySpec{DownloadSchedule: oneTimeSchedule(), UpdateSchedule: oneTimeSchedule()},
 			status:       &domain.DeviceStatus{},
@@ -917,6 +964,23 @@ func TestRenderDevice_OneTimeWindowsCompatibility(t *testing.T) {
 		},
 		{
 			name:         "When a supported device recovers from a compatibility block it should render and reconcile the condition",
+			updatePolicy: &domain.DeviceUpdatePolicySpec{UpdateSchedule: oneTimeSchedule()},
+			status: &domain.DeviceStatus{
+				Capabilities: &domain.DeviceCapabilities{OneTimeWindowsEligible: lo.ToPtr(true)},
+				Conditions: []domain.Condition{{
+					Type:   domain.ConditionTypeDeviceOneTimeWindowsCompatible,
+					Status: domain.ConditionStatusFalse,
+				}},
+			},
+			wantRender: true,
+			wantCompatibilityCond: &domain.Condition{
+				Type:   domain.ConditionTypeDeviceOneTimeWindowsCompatible,
+				Status: domain.ConditionStatusTrue,
+				Reason: oneTimeWindowsSupportedReason,
+			},
+		},
+		{
+			name:         "When a device removes a per-window time zone override it should render without the new capability",
 			updatePolicy: &domain.DeviceUpdatePolicySpec{UpdateSchedule: oneTimeSchedule()},
 			status: &domain.DeviceStatus{
 				Capabilities: &domain.DeviceCapabilities{OneTimeWindowsEligible: lo.ToPtr(true)},
