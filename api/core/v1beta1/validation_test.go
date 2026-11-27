@@ -236,6 +236,7 @@ func TestValidateUpdateScheduleOneTimeWindows(t *testing.T) {
 					Date:               "2026-11-15",
 					StartTime:          "22:00",
 					StartGraceDuration: "90m",
+					TimeZone:           lo.ToPtr(TimeZone("America/New_York")),
 				}}),
 			},
 		},
@@ -311,6 +312,30 @@ func TestValidateUpdateScheduleOneTimeWindows(t *testing.T) {
 				}}),
 			},
 			wantErrText: "oneTimeWindows[0].startGraceDuration",
+		},
+		{
+			name: "invalid one-time time zone",
+			schedule: UpdateSchedule{
+				OneTimeWindows: lo.ToPtr([]OneTimeWindow{{
+					Date:               "2026-11-15",
+					At:                 "22:00",
+					StartGraceDuration: "90m",
+					TimeZone:           lo.ToPtr(TimeZone("America/Not_A_Time_Zone")),
+				}}),
+			},
+			wantErrText: "oneTimeWindows[0].timeZone",
+		},
+		{
+			name: "empty one-time time zone",
+			schedule: UpdateSchedule{
+				OneTimeWindows: lo.ToPtr([]OneTimeWindow{{
+					Date:               "2026-11-15",
+					At:                 "22:00",
+					StartGraceDuration: "90m",
+					TimeZone:           lo.ToPtr(TimeZone("")),
+				}}),
+			},
+			wantErrText: "oneTimeWindows[0].timeZone",
 		},
 	}
 
