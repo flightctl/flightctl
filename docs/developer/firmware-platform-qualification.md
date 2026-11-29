@@ -50,6 +50,8 @@ Record the exact launch profile, traces, and observed recovery times with each t
 
 ## Agent status and admission
 
+Upgrade all service instances before deploying agents that report firmware readiness. Earlier services require a support object and reject a status update that omits it. The upgraded service still accepts status from older agents that omit the entire firmware status.
+
 The agent reports readiness for the current boot independently of desired firmware and cached updater code. An absent support field in a fresh firmware report means unknown. A present support object carries a Boolean eligibility decision. A legacy update or patch that omits the entire firmware status keeps the previous record.
 
 Use `status.firmware.support.supported` to select explicit eligibility and `status.firmware.attempt.phase` to select an explicit attempt phase. The admission hold prevents firmware-bearing reconciliation from progressing while qualification or the firmware lifecycle is unavailable. A held target stays pending without entering rollback.
