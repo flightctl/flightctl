@@ -3,6 +3,7 @@ package firmware
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"time"
 
@@ -95,6 +96,12 @@ func (m *ReadinessManager) Status(ctx context.Context, deviceStatus *api.DeviceS
 		return err
 	}
 	if readiness.BootID == "" {
+		return nil
+	}
+	// Keep status deduplication effective when the readiness observation repeats.
+	previous := deviceStatus.Firmware
+	if previous != nil && previous.BootID == readiness.BootID && !previous.ObservedAt.IsZero() &&
+		previous.Components != nil && reflect.DeepEqual(previous.Support, readiness.Support) {
 		return nil
 	}
 	firmwareStatus := api.FirmwareStatus{Components: []api.FirmwareComponentStatus{}}
