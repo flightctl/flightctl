@@ -62,6 +62,10 @@ func TestCompile(t *testing.T) {
 		{"When a reported field is outside the original set it should compile", `systemInfo.hostname == "device-1"`, false},
 		{"When a reported key needs quoting it should compile", `systemInfo["asset.name"] == "west"`, false},
 		{"When an object has a boolean field it should compile", `systemInfo.kvm.enabled == true`, false},
+		{"When an optional string is compared with null it should fail", `systemInfo.bootcVersion == null`, true},
+		{"When membership for an optional string includes null it should fail", `systemInfo.bootcVersion in [null]`, true},
+		{"When an optional list is compared with null it should fail", `systemInfo.gpus == null`, true},
+		{"When an object literal uses null for an optional field it should fail", `systemInfo.kvm == {"enabled": null}`, true},
 		{"When a list item has a numeric field it should compile", `systemInfo.gpus[0].index == 0`, false},
 		{"When an integer field is compared with a double it should fail", `systemInfo.gpus[0].memoryBytes == 4096.0`, true},
 		{"When integer membership contains a double it should fail", `systemInfo.gpus[0].memoryBytes in [4096.0]`, true},
@@ -116,6 +120,7 @@ func TestMatchSystemInfo(t *testing.T) {
 		"systemInfo": {
 			"productUuid": "uuid-1",
 			"hostname": "device-1",
+			"bootcVersion": "1.0.0",
 			"asset.name": "west",
 			"kvm": {"enabled": false},
 			"gpus": [{"index": 0, "memoryBytes": 9007199254740993, "features": ["cuda"]}],
@@ -131,6 +136,7 @@ func TestMatchSystemInfo(t *testing.T) {
 		{"When UUID and custom info match it should pass", `systemInfo.productUuid == "uuid-1" && systemInfo.customInfo["site.name"] in ["east", "west"]`, true, false},
 		{"When custom info falls outside the list it should fail", `systemInfo.customInfo["site.name"] in ["east", "north"]`, false, false},
 		{"When a reported value is empty it should compare as a string", `systemInfo.customInfo["empty"] == ""`, true, false},
+		{"When the optional version is reported it should match its string value", `systemInfo.bootcVersion == "1.0.0"`, true, false},
 		{"When a custom key is missing it should fail closed", `systemInfo.customInfo["missing"] == ""`, false, true},
 		{"When the serial is missing it should fail closed", `systemInfo.productSerial == ""`, false, true},
 		{"When a false conjunct resolves a missing value it should return false", `systemInfo.productSerial == "" && false`, false, false},
@@ -169,6 +175,7 @@ func TestMatchMissingInput(t *testing.T) {
 	}{
 		{"When device status is missing it should fail closed", `systemInfo.productUuid == "uuid-1"`, nil},
 		{"When custom info is missing it should fail closed", `systemInfo.customInfo["site"] == ""`, &domain.DeviceStatus{}},
+		{"When the optional version is omitted it should report an evaluation failure", `systemInfo.bootcVersion == "1.0.0"`, &domain.DeviceStatus{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			policy, err := matcher.Compile(tc.expression)

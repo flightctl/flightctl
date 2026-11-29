@@ -78,7 +78,8 @@ reported separately in `spec.labels`.
 Use `==` to compare a field with a value of the same type, `in` to test for a
 value in a list, and `&&` to require several conditions. Use quoted keys in
 brackets when a field name contains punctuation, and use an integer index to
-select an item from a list.
+select an item from a list. The server rejects `null` comparisons, including
+for fields that a device can omit.
 
 The following expression compares a reported field with a string.
 

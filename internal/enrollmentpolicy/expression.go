@@ -104,6 +104,7 @@ func referencedFields(expression ast.Expr) map[string]struct{} {
 }
 
 func compatibleLiteral(expression ast.Expr, valueType reflect.Type) bool {
+	// The schema has no nullable values. Go pointers encode optional fields.
 	kind := indirectType(valueType)
 	switch expression.Kind() {
 	case ast.LiteralKind:
@@ -118,8 +119,6 @@ func compatibleLiteral(expression ast.Expr, valueType reflect.Type) bool {
 			return kind.Kind() >= reflect.Uint && kind.Kind() <= reflect.Uint64
 		case types.Double:
 			return kind.Kind() == reflect.Float32 || kind.Kind() == reflect.Float64
-		case types.Null:
-			return valueType.Kind() == reflect.Pointer || kind.Kind() == reflect.Map || kind.Kind() == reflect.Slice
 		}
 	case ast.ListKind:
 		return (kind.Kind() == reflect.Slice || kind.Kind() == reflect.Array) && compatibleElements(expression, kind.Elem())
