@@ -2,6 +2,7 @@ package policy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -45,7 +46,7 @@ func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) error {
 	if desired.UpdatePolicy.DownloadSchedule != nil {
 		schedule := newSchedule(Download)
 		if err := schedule.Parse(m.log, desired.UpdatePolicy.DownloadSchedule); err != nil {
-			syncErr = fmt.Errorf("failed to parse download schedule: %w", err)
+			syncErr = errors.Join(syncErr, fmt.Errorf("failed to parse download schedule: %w", err))
 		}
 		m.download = schedule
 	} else {
@@ -55,9 +56,7 @@ func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) error {
 	if desired.UpdatePolicy.UpdateSchedule != nil {
 		schedule := newSchedule(Update)
 		if err := schedule.Parse(m.log, desired.UpdatePolicy.UpdateSchedule); err != nil {
-			if syncErr == nil {
-				syncErr = fmt.Errorf("failed to parse update schedule: %w", err)
-			}
+			syncErr = errors.Join(syncErr, fmt.Errorf("failed to parse update schedule: %w", err))
 		}
 		m.update = schedule
 	} else {
