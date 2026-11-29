@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/service/common"
@@ -613,4 +614,54 @@ func TestTerminalFirmwareAttemptCannotReopen(t *testing.T) {
 		require.EqualValues(t, http.StatusOK, status.Code, status.Message)
 		assert.Equal(t, next, f.stored(t).Status.Firmware)
 	})
+}
+
+func TestFirmwareReadinessStatusMerge(t *testing.T) {
+	for _, writeMethod := range []string{"PUT", "PATCH"} {
+		for _, bootID := range []string{"boot-1", "boot-2"} {
+			t.Run(writeMethod+"/"+bootID, func(t *testing.T) {
+				ctx := context.Background()
+				stored := outstandingFirmwareStatus(t)
+				f := newStatusFixture(t, stored, WithApprovedDescriptorProvider(common.UnavailableDescriptorProvider{}))
+				write := func(report *domain.FirmwareStatus) {
+					t.Helper()
+					var status domain.Status
+					if writeMethod == "PUT" {
+						_, status = f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(report), true)
+					} else {
+						_, status = f.svc.PatchDeviceStatus(ctx, f.orgId, "foo", domain.PatchRequest{{
+							Op: "replace", Path: "/status/firmware", Value: report,
+						}}, true)
+					}
+					require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+				}
+
+				unknown := &domain.FirmwareStatus{
+					BootID: bootID, ObservedAt: stored.ObservedAt.Add(time.Second), Components: []domain.FirmwareComponentStatus{},
+				}
+				write(unknown)
+				merged := f.stored(t).Status.Firmware
+				require.Nil(t, merged.Support)
+				require.Equal(t, bootID, merged.BootID)
+				require.Equal(t, stored.Attempt, merged.Attempt)
+				require.Equal(t, stored.Components, merged.Components)
+
+				stale := *unknown
+				stale.BootID, stale.ObservedAt, stale.Support = stored.BootID, stored.ObservedAt, stored.Support
+				write(&stale)
+				require.Equal(t, merged, f.stored(t).Status.Firmware)
+
+				unsupported := *unknown
+				unsupported.ObservedAt = unknown.ObservedAt.Add(time.Second)
+				support := *stored.Support
+				support.Supported = false
+				unsupported.Support = &support
+				write(&unsupported)
+				got := f.stored(t).Status.Firmware
+				require.NotNil(t, got.Support)
+				require.False(t, got.Support.Supported)
+				require.Equal(t, stored.Attempt, got.Attempt)
+			})
+		}
+	}
 }

@@ -693,6 +693,32 @@ var _ = Describe("Firmware status writes at the write boundary", func() {
 			})
 		}
 
+		It("When the agent reports unknown readiness it should preserve history and expose omitted support", func() {
+			report := firmwareStatusOf(firmwareStatusDocument("attempt-1", api.FirmwareAttemptPhaseStaging, observationSchemaDigest))
+			report.Support = &api.FirmwareSupportStatus{ApiVersion: 1, Supported: true, Updaters: []api.FirmwareSupportedUpdater{}}
+			storeFirmwareStatus(report)
+
+			unknown := api.FirmwareStatus{
+				Components: []api.FirmwareComponentStatus{},
+				BootID:     "boot-2", ObservedAt: report.ObservedAt.Add(time.Second),
+			}
+			path := "/devices/" + deviceName + "/status"
+			code, body := send(agentServer, http.MethodPut, path, statusBody(unknown))
+			Expect(code).To(Equal(http.StatusOK), body)
+			code, body = send(agentServer, http.MethodPut, path, statusBody(report))
+			Expect(code).To(Equal(http.StatusOK), body)
+
+			code, body = send(userServer, http.MethodGet, path, "")
+			Expect(code).To(Equal(http.StatusOK), body)
+			var read map[string]any
+			Expect(json.Unmarshal([]byte(body), &read)).To(Succeed())
+			firmware := read["status"].(map[string]any)["firmware"].(map[string]any)
+			Expect(firmware).To(HaveKeyWithValue("bootID", "boot-2"))
+			Expect(firmware).NotTo(HaveKey("support"))
+			Expect(firmware).To(HaveKey("attempt"))
+			Expect(firmware["components"]).To(HaveLen(1))
+		})
+
 		It("When a resource patch tries to change the firmware status it should reject it", func() {
 			storeFirmwareStatus(firmwareStatusOf(firmwareStatusDocument("attempt-1", api.FirmwareAttemptPhaseStaging, observationSchemaDigest)))
 			before := stored()
