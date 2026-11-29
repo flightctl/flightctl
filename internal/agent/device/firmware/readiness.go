@@ -2,9 +2,13 @@ package firmware
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"time"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
+	"github.com/flightctl/flightctl/internal/agent/device/status"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
 )
 
@@ -82,4 +86,43 @@ func (m *ReadinessManager) Assess(ctx context.Context) Readiness {
 	result.State, result.Reason = ReadinessUnsupported, "QualificationIncomplete"
 	result.Support = &api.FirmwareSupportStatus{ApiVersion: 1, Reason: &result.Reason, Updaters: []api.FirmwareSupportedUpdater{}}
 	return result
+}
+
+// Status projects the current readiness without replacing attempt or component observations.
+func (m *ReadinessManager) Status(ctx context.Context, deviceStatus *api.DeviceStatus, _ ...status.CollectorOpt) error {
+	readiness := m.Assess(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if readiness.BootID == "" {
+		return nil
+	}
+	firmwareStatus := api.FirmwareStatus{Components: []api.FirmwareComponentStatus{}}
+	if deviceStatus.Firmware != nil {
+		firmwareStatus = *deviceStatus.Firmware
+		if firmwareStatus.Components == nil {
+			firmwareStatus.Components = []api.FirmwareComponentStatus{}
+		}
+	}
+	firmwareStatus.BootID = readiness.BootID
+	firmwareStatus.ObservedAt = readiness.ObservedAt
+	firmwareStatus.Support = readiness.Support
+	deviceStatus.Firmware = &firmwareStatus
+	return nil
+}
+
+// CheckAdmission holds firmware work until the current host and workflow can admit the target.
+func (m *ReadinessManager) CheckAdmission(ctx context.Context, target *api.FirmwareSpec) error {
+	readiness := m.Assess(ctx)
+	reason := readiness.Reason
+	if readiness.State == ReadinessSupported {
+		reason = "FirmwareLifecycleUnavailable"
+		if target != nil && (target.Profile != *readiness.Support.Profile ||
+			!slices.ContainsFunc(readiness.Support.Updaters, func(updater api.FirmwareSupportedUpdater) bool {
+				return updater.Name == target.Updater.Name && updater.Version == target.Updater.Version
+			})) {
+			reason = "UnqualifiedFirmwareTarget"
+		}
+	}
+	return fmt.Errorf("%w: %s", deviceerrors.ErrFirmwareAdmissionHeld, reason)
 }

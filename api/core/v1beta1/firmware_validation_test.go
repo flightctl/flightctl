@@ -668,6 +668,10 @@ func TestFirmwareStatusValidate(t *testing.T) {
 			wantErrs: []string{"status.firmware.attempt.error.message: Required value"},
 		},
 		{
+			name:   "When support is omitted it should accept unknown eligibility",
+			mutate: func(s *FirmwareStatus) { s.Support = nil },
+		},
+		{
 			name:     "When the support contract version is below 1 it should be rejected",
 			mutate:   func(s *FirmwareStatus) { s.Support.ApiVersion = 0 },
 			wantErrs: []string{"status.firmware.support.apiVersion: Invalid value: 0"},
