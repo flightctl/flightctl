@@ -44,6 +44,7 @@ import (
 	transport "github.com/flightctl/flightctl/internal/transport/v1beta1"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/pkg/queues"
+	testutil "github.com/flightctl/flightctl/test/util"
 	"github.com/flightctl/flightctl/test/util/testdb"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -139,17 +140,20 @@ func boundedPolicyTest(ctx context.Context) context.Context {
 
 var _ = Describe("EnrollmentApprovalPolicyAPI", func() {
 	var suite *ServiceTestSuite
-	BeforeEach(func() {
-		suite = &ServiceTestSuite{}
-		suite.Setup()
-		suite.Ctx = util.WithOrganizationID(suite.Ctx, suite.OrgID)
+	createCredential := func(orgID uuid.UUID, name string) {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		Expect(err).NotTo(HaveOccurred())
 		certificate := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
 		der, err := x509.CreateCertificate(rand.Reader, certificate, certificate, &key.PublicKey, key)
 		Expect(err).NotTo(HaveOccurred())
 		issued := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-		Expect(suite.DB.Create(&model.CertificateSigningRequest{Resource: model.Resource{OrgID: suite.OrgID, Name: "commissioning"}, Spec: model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: suite.cfg.CA.DeviceEnrollmentSignerName}), Status: model.MakeJSONField(domain.CertificateSigningRequestStatus{Certificate: &issued, IssuedAt: lo.ToPtr(time.Now())})}).Error).To(Succeed())
+		Expect(suite.DB.Create(&model.CertificateSigningRequest{Resource: model.Resource{OrgID: orgID, Name: name}, Spec: model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: suite.cfg.CA.DeviceEnrollmentSignerName}), Status: model.MakeJSONField(domain.CertificateSigningRequestStatus{Certificate: &issued, IssuedAt: lo.ToPtr(time.Now())})}).Error).To(Succeed())
+	}
+	BeforeEach(func() {
+		suite = &ServiceTestSuite{}
+		suite.Setup()
+		suite.Ctx = util.WithOrganizationID(suite.Ctx, suite.OrgID)
+		createCredential(suite.OrgID, "commissioning")
 	})
 	AfterEach(func() { suite.Teardown() })
 	newStore := func() policystore.Store {
@@ -268,6 +272,88 @@ var _ = Describe("EnrollmentApprovalPolicyAPI", func() {
 		Entry("When enabling a saved draft", http.MethodPatch, true),
 	)
 
+	It("When an enrollment credential is revoked it should disable its live policies and preserve accounting", func() {
+		policies := newService(newStore(), policyAPIValidator{})
+		ctx := suite.Ctx
+		var candidate domain.EnrollmentApprovalPolicy
+		Expect(json.Unmarshal(policyJSON, &candidate)).To(Succeed())
+		candidate.Spec.Enabled = true
+		created, status := policies.CreateEnrollmentApprovalPolicy(ctx, suite.OrgID, candidate)
+		Expect(status.Code).To(BeEquivalentTo(http.StatusCreated), status.Message)
+		Expect(suite.DB.WithContext(ctx).Model(&model.EnrollmentApprovalPolicy{}).
+			Where("org_id = ? AND name = ?", suite.OrgID, "west").
+			UpdateColumn("status", model.MakeJSONField(domain.EnrollmentApprovalPolicyStatus{EnrollmentCount: 9})).Error).To(Succeed())
+
+		_, status = suite.CertificateSigningRequest.RevokeCertificateSigningRequest(ctx, suite.OrgID, "commissioning",
+			domain.EnrollmentCertificateRevocationRequest{Reason: "credential retired"})
+		Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+
+		current, status := policies.GetEnrollmentApprovalPolicy(ctx, suite.OrgID, "west")
+		Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+		wantSpec := created.Spec
+		wantSpec.Enabled = false
+		Expect(current.Spec).To(Equal(wantSpec))
+		Expect(current.Status.EnrollmentCount).To(Equal(int64(9)))
+		Expect(current.Metadata.Generation).To(HaveValue(Equal(int64(2))))
+		Expect(current.Metadata.ResourceVersion).To(HaveValue(Equal("2")))
+	})
+	It("When a credential is revoked twice it should disable only its live policies in the same tenant", func() {
+		policies := newService(newStore(), policyAPIValidator{})
+		ctx := suite.Ctx
+		otherOrg := uuid.New()
+		Expect(testutil.CreateTestOrganization(ctx, suite.OrganizationStore, otherOrg)).To(Succeed())
+		createCredential(otherOrg, "commissioning")
+		createCredential(suite.OrgID, "other-credential")
+
+		create := func(orgID uuid.UUID, name, credential string, enabled bool) *domain.EnrollmentApprovalPolicy {
+			var candidate domain.EnrollmentApprovalPolicy
+			Expect(json.Unmarshal(policyJSON, &candidate)).To(Succeed())
+			candidate.Metadata.Name = lo.ToPtr(name)
+			candidate.Spec.CertificateName = credential
+			candidate.Spec.MatchExpression = fmt.Sprintf(`spec.deviceStatus.systemInfo.productSerial == %q`, name)
+			candidate.Spec.Enabled = enabled
+			current, status := policies.CreateEnrollmentApprovalPolicy(ctx, orgID, candidate)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusCreated), status.Message)
+			return current
+		}
+		create(suite.OrgID, "west", "commissioning", true)
+		create(suite.OrgID, "east", "commissioning", true)
+		create(suite.OrgID, "retired", "commissioning", true)
+		status := policies.DeleteEnrollmentApprovalPolicy(ctx, suite.OrgID, "retired")
+		Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+		draft := create(suite.OrgID, "draft", "commissioning", false)
+		otherCredential := create(suite.OrgID, "other-policy", "other-credential", true)
+		otherTenant := create(otherOrg, "west", "commissioning", true)
+
+		revoke := func(reason string) *domain.EnrollmentCertificateRevocation {
+			csr, status := suite.CertificateSigningRequest.RevokeCertificateSigningRequest(ctx, suite.OrgID, "commissioning",
+				domain.EnrollmentCertificateRevocationRequest{Reason: reason})
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+			return csr.Status.Revocation
+		}
+		get := func(orgID uuid.UUID, name string) *domain.EnrollmentApprovalPolicy {
+			current, status := policies.GetEnrollmentApprovalPolicy(ctx, orgID, name)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+			return current
+		}
+		original := revoke("credential retired")
+		west, east := get(suite.OrgID, "west"), get(suite.OrgID, "east")
+		Expect(west.Spec.Enabled).To(BeFalse())
+		Expect(east.Spec.Enabled).To(BeFalse())
+		Expect(revoke("repeat")).To(Equal(original))
+		Expect(get(suite.OrgID, "west")).To(Equal(west))
+		Expect(get(suite.OrgID, "east")).To(Equal(east))
+		Expect(get(suite.OrgID, "draft")).To(Equal(draft))
+		Expect(get(suite.OrgID, "other-policy")).To(Equal(otherCredential))
+		Expect(get(otherOrg, "west")).To(Equal(otherTenant))
+		_, status = policies.GetEnrollmentApprovalPolicy(ctx, suite.OrgID, "retired")
+		Expect(status.Code).To(BeEquivalentTo(http.StatusNotFound), status.Message)
+		var retired domain.EnrollmentApprovalPolicy
+		Expect(json.Unmarshal(policyJSON, &retired)).To(Succeed())
+		retired.Metadata.Name = lo.ToPtr("retired")
+		_, status = policies.CreateEnrollmentApprovalPolicy(ctx, suite.OrgID, retired)
+		Expect(status.Code).To(BeEquivalentTo(http.StatusConflict), status.Message)
+	})
 	It("When the policy signer is missing the API should report it during service initialization", func() {
 		ctx := boundedPolicyTest(suite.Ctx)
 		cfg := *suite.cfg
@@ -731,45 +817,62 @@ var _ = Describe("EnrollmentApprovalPolicyAPI", func() {
 		Expect(policy.Spec.AutoApprovalWindowDays).To(BeNil())
 		Expect(policy.Status.EnrollmentCount).To(BeZero())
 	})
-	It("When expression validation waits it should allow credential revocation without a CSR write lock", func() {
+	DescribeTable("When revocation commits while expression validation waits it should reject policy activation", func(update bool) {
 		ctx, cancel := context.WithTimeout(suite.Ctx, 10*time.Second)
 		defer cancel()
 		entered, release := make(chan struct{}, 1), make(chan struct{})
 		unblock := sync.OnceFunc(func() { close(release) })
 		defer unblock()
-		service := newService(newStore(), blockedPolicyValidator{entered, release})
+		policies := newStore()
+		service := newService(policies, blockedPolicyValidator{entered, release})
 		var policy domain.EnrollmentApprovalPolicy
 		Expect(json.Unmarshal(policyJSON, &policy)).To(Succeed())
+		if update {
+			draft, status := service.CreateEnrollmentApprovalPolicy(ctx, suite.OrgID, policy)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusCreated), status.Message)
+			policy.Metadata.ResourceVersion = draft.Metadata.ResourceVersion
+		}
 		policy.Spec.Enabled = true
-		created, createDone := make(chan domain.Status, 1), make(chan struct{})
+		written, writeDone := make(chan domain.Status, 1), make(chan struct{})
 		go func() {
-			defer close(createDone)
+			defer close(writeDone)
+			if update {
+				_, status := service.ReplaceEnrollmentApprovalPolicy(ctx, suite.OrgID, "west", policy)
+				written <- status
+				return
+			}
 			_, status := service.CreateEnrollmentApprovalPolicy(ctx, suite.OrgID, policy)
-			created <- status
+			written <- status
 		}()
-		defer func() { cancel(); unblock(); Eventually(createDone, 5*time.Second).Should(BeClosed()) }()
+		defer func() { cancel(); unblock(); Eventually(writeDone, 5*time.Second).Should(BeClosed()) }()
 		Eventually(entered, 5*time.Second).Should(Receive())
-		revoked, revokeDone := make(chan error, 1), make(chan struct{})
-		credentials := csrstore.NewCertificateSigningRequestStore(suite.DB, suite.Log, suite.cfg.CA.DeviceEnrollmentSignerName)
+		revoked, revokeDone := make(chan domain.Status, 1), make(chan struct{})
 		go func() {
 			defer close(revokeDone)
-			_, _, _, err := credentials.Mutate(ctx, suite.OrgID, "commissioning", nil, func(m *csrstore.CertificateSigningRequestMutation) error {
-				return m.ApplyRevocation(domain.EnrollmentCertificateRevocation{Reason: "retired", RevokedAt: time.Now(), RevokedBy: "test"})
-			})
-			revoked <- err
+			_, status := suite.CertificateSigningRequest.RevokeCertificateSigningRequest(ctx, suite.OrgID, "commissioning",
+				domain.EnrollmentCertificateRevocationRequest{Reason: "credential retired"})
+			revoked <- status
 		}()
 		defer func() { cancel(); unblock(); Eventually(revokeDone, 5*time.Second).Should(BeClosed()) }()
-		var err error
-		Eventually(revoked, 5*time.Second).Should(Receive(&err))
-		Expect(err).NotTo(HaveOccurred())
-		unblock()
 		var status domain.Status
-		Eventually(created, 5*time.Second).Should(Receive(&status))
-		Expect(status.Code).To(Equal(int32(201)), status.Message)
-		credential, err := credentials.Get(ctx, suite.OrgID, "commissioning")
-		Expect(err).NotTo(HaveOccurred())
-		Expect(credential.Status.HasRevocation()).To(BeTrue())
-	})
+		Eventually(revoked, 5*time.Second).Should(Receive(&status))
+		Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+		unblock()
+		Eventually(written, 5*time.Second).Should(Receive(&status))
+		Expect(status.Code).To(BeEquivalentTo(http.StatusBadRequest), status.Message)
+		Expect(status.Message).To(ContainSubstring("unrevoked"))
+		current, status := service.GetEnrollmentApprovalPolicy(ctx, suite.OrgID, "west")
+		if update {
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+			Expect(current.Spec.Enabled).To(BeFalse())
+			Expect(current.Metadata.ResourceVersion).To(Equal(policy.Metadata.ResourceVersion))
+		} else {
+			Expect(status.Code).To(BeEquivalentTo(http.StatusNotFound), status.Message)
+		}
+	},
+		Entry("When creating an enabled policy", false),
+		Entry("When enabling a draft", true),
+	)
 	It("When accounting changes after policy load it should preserve the count and reject a stale write", func() {
 		ctx, cancel := context.WithTimeout(suite.Ctx, 10*time.Second)
 		defer cancel()
@@ -1036,6 +1139,9 @@ var _ = Describe("EnrollmentApprovalPolicyAPI", func() {
 			credentials := csrstore.NewCertificateSigningRequestStore(suite.DB, suite.Log, suite.cfg.CA.DeviceEnrollmentSignerName)
 			_, _, err := credentials.Revoke(suite.Ctx, suite.OrgID, "commissioning", domain.EnrollmentCertificateRevocation{Reason: "retired", RevokedAt: time.Now(), RevokedBy: "test"}, nil)
 			Expect(err).NotTo(HaveOccurred())
+			current := request(handler, http.MethodGet, "/west", nil, suite.Ctx)
+			Expect(current.Code).To(Equal(200), current.Body.String())
+			Expect(json.Unmarshal(current.Body.Bytes(), &candidate)).To(Succeed())
 		} else {
 			// Represent a policy enabled before the credential expired.
 			candidate.Spec.Enabled = true
@@ -1043,9 +1149,10 @@ var _ = Describe("EnrollmentApprovalPolicyAPI", func() {
 			Expect(suite.DB.WithContext(suite.Ctx).Model(&model.EnrollmentApprovalPolicy{}).
 				Where("org_id = ? AND name = ?", suite.OrgID, "west").UpdateColumn("spec", model.MakeJSONField(spec)).Error).To(Succeed())
 		}
-		// An enabled metadata edit still requires an eligible credential.
+		// Saving an enabled policy still requires an eligible credential.
 		metadata := candidate
 		metadata.Status = nil
+		metadata.Spec.Enabled = true
 		metadata.Metadata.Labels = lo.ToPtr(map[string]string{"region": "west"})
 		body, err = json.Marshal(metadata)
 		Expect(err).NotTo(HaveOccurred())

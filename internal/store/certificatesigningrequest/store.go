@@ -356,12 +356,40 @@ func sameRetainedCertificate(a, b *[]byte) bool {
 	return bytes.Equal(*a, *b)
 }
 
-// Revoke records the first revocation for the current CSR with the given name.
-// Mutate loads the row inside the caller's transaction, runs validate before
-// applying the revocation, and uses that row for the compare-and-swap. A CSR
-// that already has a revocation returns changed=false, regardless of the
-// requested reason.
+// Revoke records the first revocation and disables the bound policies in the
+// same transaction. A repeated revocation preserves the original CSR status
+// and also disables any policies left enabled by an older revocation.
 func (s *CertificateSigningRequestStore) Revoke(ctx context.Context, orgId uuid.UUID, name string, revocation domain.EnrollmentCertificateRevocation, validate func(*domain.CertificateSigningRequest) error) (*domain.CertificateSigningRequest, bool, error) {
+	var updated *domain.CertificateSigningRequest
+	var changed bool
+	revoke := func(txCtx context.Context) error {
+		var err error
+		updated, changed, err = s.recordRevocation(txCtx, orgId, name, revocation, validate)
+		if err != nil {
+			return err
+		}
+		// Preserve the policy binding and status, including its lifetime count.
+		return s.getDB(txCtx).Model(&model.EnrollmentApprovalPolicy{}).
+			Where("org_id = ? AND certificate_name = ? AND spec->'enabled' = 'true'::jsonb", orgId, name).
+			Updates(map[string]any{
+				"spec":             gorm.Expr("jsonb_set(spec, '{enabled}', 'false'::jsonb)"),
+				"resource_version": gorm.Expr("COALESCE(resource_version, 0) + 1"),
+				"generation":       gorm.Expr("COALESCE(generation, 0) + 1"),
+			}).Error
+	}
+	var err error
+	if store.InTransaction(ctx) {
+		err = revoke(ctx)
+	} else {
+		err = s.WithTransaction(ctx, revoke)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return updated, changed, nil
+}
+
+func (s *CertificateSigningRequestStore) recordRevocation(ctx context.Context, orgId uuid.UUID, name string, revocation domain.EnrollmentCertificateRevocation, validate func(*domain.CertificateSigningRequest) error) (*domain.CertificateSigningRequest, bool, error) {
 	updated, before, _, err := s.Mutate(ctx, orgId, name, nil, func(mutation *CertificateSigningRequestMutation) error {
 		if err := mutation.RequireExisting(); err != nil {
 			return err
