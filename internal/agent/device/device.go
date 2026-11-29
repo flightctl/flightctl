@@ -429,6 +429,7 @@ func (a *Agent) handleFailedUpgrade(ctx context.Context, current, desired *v1bet
 	a.pullConfigResolver.Cleanup()
 	a.prefetchManager.Cleanup()
 	originalError := formatSyncErrorMessage(desired, syncErr)
+	a.log.Error(fmt.Sprintf("Failed to update to renderedVersion: %s: %v", desired.Version(), syncErr), errors.FormatError(syncErr).Timestamp)
 	result := spec.RollbackInfo{
 		ErrorMessage: originalError,
 		Cause:        cause,

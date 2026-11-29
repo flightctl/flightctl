@@ -1,6 +1,7 @@
 package device
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -644,6 +645,45 @@ func TestForwardOSReboot(t *testing.T) {
 	require.Equal(t, v1beta1.DeviceSummaryStatusRebooting, last.summary)
 	require.Equal(t, v1beta1.ConditionStatusTrue, last.status)
 	require.Equal(t, string(v1beta1.UpdateStateRebooting), last.reason)
+}
+
+func TestTerminalRollbackLogsRawSyncError(t *testing.T) {
+	ctx := context.Background()
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	logger := log.NewPrefixLogger("test")
+	var logs bytes.Buffer
+	logger.SetOutput(&logs)
+	specManager := spec.NewMockManager(ctrl)
+	management := client.NewMockManagement(ctrl)
+	statusManager := status.NewManager("test-device", logger)
+	statusManager.SetClient(management)
+	pullConfig := dependency.NewMockPullConfigResolver(ctrl)
+	prefetch := dependency.NewMockPrefetchManager(ctrl)
+	current := newVersionedDevice("1")
+	desired := newVersionedDevice("2")
+	syncErr := errors.New("prefetch failed for quay.io/example/missing:v1")
+	rollbackErr := errors.New("rollback unavailable")
+
+	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "test-device", gomock.Any()).Return(nil).AnyTimes()
+	specManager.EXPECT().ShouldApplyOSImageUpdate().Return(false)
+	specManager.EXPECT().Rollback(ctx).Return(rollbackErr)
+	pullConfig.EXPECT().Cleanup()
+	prefetch.EXPECT().Cleanup()
+	specManager.EXPECT().RecordRollbackResult(ctx, v1beta1.DeviceUpdateContextRollbackFailed, rollbackErr.Error(), gomock.Any()).Return(nil)
+
+	agent := &Agent{
+		log: logger, statusManager: statusManager, specManager: specManager,
+		pullConfigResolver: pullConfig, prefetchManager: prefetch,
+	}
+	agent.handleFailedUpgrade(ctx, current, desired, syncErr)
+
+	require.Contains(t, logs.String(), "Failed to update to renderedVersion: 2: "+syncErr.Error())
+	condition := v1beta1.FindStatusCondition(statusManager.Get(ctx).Conditions, v1beta1.ConditionTypeDeviceUpdating)
+	require.NotNil(t, condition)
+	require.Equal(t, v1beta1.ConditionStatusFalse, condition.Status)
+	require.Equal(t, string(v1beta1.UpdateStateError), condition.Reason)
+	require.Contains(t, condition.Message, "rollback failed")
 }
 
 func TestReportTerminalRollback(t *testing.T) {
