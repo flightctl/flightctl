@@ -23,12 +23,14 @@ import (
 	"github.com/flightctl/flightctl/internal/identity"
 	"github.com/flightctl/flightctl/internal/service/event"
 	"github.com/flightctl/flightctl/internal/service/events"
+	"github.com/flightctl/flightctl/internal/store"
 	enrollmentrequeststore "github.com/flightctl/flightctl/internal/store/enrollmentrequest"
 	"github.com/flightctl/flightctl/internal/tasks"
 	transport "github.com/flightctl/flightctl/internal/transport/v1beta1"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/internal/worker_client"
 	"github.com/flightctl/flightctl/pkg/queues"
+	"github.com/flightctl/flightctl/test/util/testdb"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	oapimiddleware "github.com/oapi-codegen/nethttp-middleware"
@@ -46,7 +48,8 @@ var _ = Describe("Device enrollment credential override API", func() {
 		suite.Setup()
 		DeferCleanup(suite.Teardown)
 		authorizer := authz.NewStaticAuthZ(suite.Log)
-		transportHandler := transport.NewTransportHandler(nil, suite.CertificateSigningRequest, suite.Device, nil, nil, nil, suite.EnrollmentRequest, nil, nil, nil, nil, nil, nil, nil, convert.NewConverter(), nil, nil, nil, authorizer)
+		eventSvc := event.NewServiceHandler(suite.EventStore, events.NewServiceHandler(suite.EventStore, nil, suite.Log))
+		transportHandler := transport.NewTransportHandler(nil, suite.CertificateSigningRequest, suite.Device, nil, nil, nil, suite.EnrollmentRequest, nil, eventSvc, nil, nil, nil, nil, nil, convert.NewConverter(), nil, nil, nil, authorizer)
 		router := chi.NewRouter()
 		router.Use(auth.CreateAuthZMiddleware(authorizer, suite.Log))
 		spec, err := api.GetSpec()
@@ -72,6 +75,15 @@ var _ = Describe("Device enrollment credential override API", func() {
 		Expect(device.Status).NotTo(BeNil())
 		return device
 	}
+	listDeviceEvents := func(name string) []api.Event {
+		GinkgoHelper()
+		query := url.Values{"fieldSelector": {"involvedObject.kind=Device,involvedObject.name=" + name}}
+		response := request(suite.Ctx, http.MethodGet, "/events?"+query.Encode(), "")
+		Expect(response.Code).To(Equal(http.StatusOK), response.Body.String())
+		var list api.EventList
+		Expect(json.Unmarshal(response.Body.Bytes(), &list)).To(Succeed())
+		return list.Items
+	}
 
 	seedDevice := func(name string, status domain.DeviceStatus) {
 		_, err := suite.DeviceStore.Create(suite.Ctx, suite.OrgID, &domain.Device{
@@ -93,8 +105,10 @@ var _ = Describe("Device enrollment credential override API", func() {
 	}
 
 	It("When an admin dismisses a revoked credential flag it should persist the original attribution", func() {
-		seedFlaggedDevice("reviewed-device")
-		path := "/devices/reviewed-device"
+		const name = "reviewed-device"
+		seedFlaggedDevice(name)
+		path := "/devices/" + name
+		Expect(listDeviceEvents(name)).To(BeEmpty())
 		before := time.Now()
 		response := request(suite.Ctx, http.MethodPost, path+"/enrollmentcredential/override", `{"reason":" Reviewed device enrollment "}`+"\n")
 		dismissed := readDevice(response)
@@ -107,14 +121,46 @@ var _ = Describe("Device enrollment credential override API", func() {
 		Expect(credential.Override.OverriddenAt).To(BeTemporally(">=", before))
 		Expect(credential.Override.OverriddenAt).To(BeTemporally("<=", time.Now()))
 		Expect(credential.Override.Reason).To(Equal("Reviewed device enrollment"))
+		dismissalEvents := listDeviceEvents(name)
+		Expect(dismissalEvents).To(HaveLen(1))
+		Expect(dismissalEvents[0].Reason).To(Equal(api.EventReasonResourceUpdated))
+		Expect(dismissalEvents[0].Message).To(Equal("Revoked enrollment credential flag dismissed."))
+		Expect(dismissalEvents[0].Type).To(Equal(api.Normal))
+		Expect(dismissalEvents[0].Actor).To(Equal("user:test-admin"))
 
 		secondAdmin := identity.NewMappedIdentity("second-admin", "second-admin", nil, nil, true, nil)
 		secondCtx := context.WithValue(suite.Ctx, consts.MappedIdentityCtxKey, secondAdmin)
 		retry := request(secondCtx, http.MethodPost, path+"/enrollmentcredential/override", `{"reason":"Changed reason"}`)
 		Expect(readDevice(retry).Status.EnrollmentCredential).To(Equal(credential))
+		Expect(listDeviceEvents(name)).To(Equal(dismissalEvents))
 		patch := request(suite.Ctx, http.MethodPatch, path+"/status", `[{"op":"remove","path":"/status/enrollmentCredential/override"}]`)
 		Expect(patch.Code).To(Equal(http.StatusBadRequest), patch.Body.String())
 		Expect(readDevice(request(suite.Ctx, http.MethodGet, path, "")).Status.EnrollmentCredential).To(Equal(credential))
+	})
+
+	It("When the dismissal event cannot be saved it should leave the Device flagged", func() {
+		const name = "reviewed-device"
+		seedFlaggedDevice(name)
+		path := "/devices/" + name
+		migrationDB, err := store.InitMigrationDB(suite.cfg, suite.Log)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(testdb.CloseDB, migrationDB)
+		ddl := migrationDB.WithContext(store.WithBypassSpanCheck(suite.Ctx))
+		Expect(ddl.Exec(`ALTER TABLE events ADD CONSTRAINT test_dismissal_event
+			CHECK (reason <> 'ResourceUpdated' OR involved_object_name <> 'reviewed-device')`).Error).To(Succeed())
+
+		const body = `{"reason":"Reviewed device enrollment"}`
+		response := request(suite.Ctx, http.MethodPost, path+"/enrollmentcredential/override", body)
+		Expect(response.Code).To(Equal(http.StatusInternalServerError), response.Body.String())
+		flagged := readDevice(request(suite.Ctx, http.MethodGet, path, ""))
+		Expect(flagged.Status.EnrollmentCredential.Override).To(BeNil())
+		Expect(api.IsStatusConditionTrue(flagged.Status.Conditions, api.ConditionTypeDeviceEnrollmentCredentialRevoked)).To(BeTrue())
+		Expect(listDeviceEvents(name)).To(BeEmpty())
+
+		Expect(ddl.Exec(`ALTER TABLE events DROP CONSTRAINT test_dismissal_event`).Error).To(Succeed())
+		dismissed := readDevice(request(suite.Ctx, http.MethodPost, path+"/enrollmentcredential/override", body))
+		Expect(dismissed.Status.EnrollmentCredential.Override).NotTo(BeNil())
+		Expect(listDeviceEvents(name)).To(HaveLen(1))
 	})
 
 	It("When an operator can update Devices it should still require override permission", func() {

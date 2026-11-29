@@ -104,7 +104,7 @@ To call the API directly, send a `POST` request to `/api/v1/devices/<device_name
 {"reason": "Reviewed the device's enrollment history"}
 ```
 
-The response contains the updated Device. The server removes the `EnrollmentCredentialRevoked` condition and records the administrator, time, and reason in `status.enrollmentCredential.override`. Repeating the request returns the original audit record.
+The response contains the updated Device. The server removes the `EnrollmentCredentialRevoked` condition and records the administrator, time, and reason in `status.enrollmentCredential.override`. The first successful dismissal also records a `ResourceUpdated` event with the Device, administrator, and a message describing the dismissal. Repeating the request returns the original audit record.
 
 The Device shows that its admitting credential was revoked in `status.enrollmentCredential.revoked`. Device status patches cannot change the flag or the audit record. Enrollment with the revoked credential stays blocked and denied Enrollment Requests retain their denial. Use the [audit field selector](field-selectors.md#example-5-filter-by-enrollment-credential-provenance) to find devices with a dismissed flag.
 
