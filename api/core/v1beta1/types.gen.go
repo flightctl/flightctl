@@ -3701,8 +3701,12 @@ type OciRepoSpecScheme string
 // OciRepoSpecType The repository type discriminator.
 type OciRepoSpecType string
 
-// OneTimeWindow defines model for OneTimeWindow.
+// OneTimeWindow A date-specific maintenance window. The legacy at field is accepted as an alias for startTime during the deprecation period.
 type OneTimeWindow struct {
+	// At Deprecated alias for startTime. Local time at which the one-time window opens on the specified date.
+	// Deprecated: Deprecated in v1.5. Use startTime instead. The field remains accepted for backward compatibility during the deprecation period.
+	At string `json:"at,omitempty"`
+
 	// Date Exact calendar date on which the one-time window opens, for example 2026-11-15.
 	Date string `json:"date"`
 
@@ -3710,7 +3714,7 @@ type OneTimeWindow struct {
 	StartGraceDuration Duration `json:"startGraceDuration"`
 
 	// StartTime Local time at which the one-time window opens on the specified date, relative to the schedule timeZone or the device local time zone when timeZone is omitted, for example 22:00.
-	StartTime string `json:"startTime"`
+	StartTime string `json:"startTime,omitempty"`
 }
 
 // OpenShiftProviderSpec OpenShiftProviderSpec describes an OpenShift OAuth provider configuration.
@@ -3795,6 +3799,9 @@ type OrganizationSpec struct {
 
 	// ExternalId External ID of the organization.
 	ExternalId *string `json:"externalId,omitempty"`
+
+	// OriginalExternalId Original organization ID from the authenticating provider, scoped to that provider instance. Currently populated only for authenticated AAP Gateway identities with a positive, unambiguous Gateway organization ID, formatted as a decimal string. Omitted for unsupported providers or unknown organizations.
+	OriginalExternalId *string `json:"originalExternalId,omitempty"`
 }
 
 // OsModeType OS management mode. "image" indicates the OS is managed via bootc or rpm-ostree image updates. "package" indicates no image-based OS management is available.
