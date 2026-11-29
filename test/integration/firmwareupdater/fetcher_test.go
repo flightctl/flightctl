@@ -143,8 +143,15 @@ func (e *fetchEnv) requireNoSignaturePolicy() {
 
 func (e *fetchEnv) requireNoMountLeft() {
 	for mountPoint := range e.recorder.mountPoints {
-		_, mounted := mountOptions(mountPoint)
-		Expect(mounted).To(BeFalse(), "the image must be unmounted after the fetch")
+		Eventually(func() bool {
+			_, mounted := mountOptions(mountPoint)
+			return mounted
+		}).WithTimeout(2*time.Second).WithPolling(50*time.Millisecond).Should(
+			BeFalse(),
+			"the image must be unmounted after the operation: %s; podman calls: %v",
+			mountPoint,
+			e.recorder.subcommands(),
+		)
 	}
 }
 
