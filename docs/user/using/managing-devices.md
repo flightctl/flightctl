@@ -2306,8 +2306,6 @@ Each schedule supports:
 
 Each `oneTimeWindows` entry contains a `date` in `YYYY-MM-DD` format, a local
 `startTime` in `HH:mm` format, and its own positive `startGraceDuration`.
-The deprecated `at` field is accepted as an alias for `startTime` during the
-deprecation period; new configurations should use `startTime`.
 
 A schedule must contain one of the following configurations:
 
@@ -2319,6 +2317,9 @@ The recurring fields are a pair. A schedule that contains only one of `at` or
 `startGraceDuration`, or none of these scheduling fields, is invalid. The
 schedule-level `timeZone` applies to the recurring schedule and to every
 one-time window in that schedule.
+
+Each one-time window contains a `date`, a local `startTime` in `HH:mm` format,
+and a positive `startGraceDuration`.
 
 The Flight Control agent evaluates these schedules during its control loop to determine whether each policy is currently allowed to proceed. While the device waits for the update window the device status will read `OutOfDate`. For more details please see [Device API Statuses](../references/device-api-statuses.md).
 

@@ -252,28 +252,6 @@ func TestValidateUpdateScheduleOneTimeWindows(t *testing.T) {
 			},
 		},
 		{
-			name: "When a one-time schedule uses the legacy at field it should pass",
-			schedule: UpdateSchedule{
-				OneTimeWindows: lo.ToPtr([]OneTimeWindow{{
-					Date:               "2026-11-15",
-					At:                 "22:00",
-					StartGraceDuration: "90m",
-				}}),
-			},
-		},
-		{
-			name: "When a one-time schedule sets both time fields it should fail",
-			schedule: UpdateSchedule{
-				OneTimeWindows: lo.ToPtr([]OneTimeWindow{{
-					Date:               "2026-11-15",
-					At:                 "22:00",
-					StartTime:          "22:00",
-					StartGraceDuration: "90m",
-				}}),
-			},
-			wantErrText: "must not both be set",
-		},
-		{
 			name: "When the schedule is empty it should fail with a schedule error",
 			schedule: UpdateSchedule{
 				TimeZone: lo.ToPtr(TimeZone("UTC")),
@@ -310,7 +288,7 @@ func TestValidateUpdateScheduleOneTimeWindows(t *testing.T) {
 					StartGraceDuration: "90m",
 				}}),
 			},
-			wantErrText: "oneTimeWindows[0].startTime or oneTimeWindows[0].at must be set",
+			wantErrText: "oneTimeWindows[0].startTime",
 		},
 		{
 			name: "When a one-time duration is not positive it should identify the duration field",

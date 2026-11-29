@@ -182,15 +182,7 @@ func (s *schedule) Parse(log *log.PrefixLogger, updateSchedule *v1beta1.UpdateSc
 }
 
 func parseOneTimeWindow(window v1beta1.OneTimeWindow, location *time.Location) (oneTimeWindow, error) {
-	if window.StartTime != "" && window.At != "" {
-		return oneTimeWindow{}, fmt.Errorf("startTime and at must not both be set")
-	}
-	startTime := window.StartTime
-	if startTime == "" {
-		startTime = window.At
-	}
-
-	start, err := time.ParseInLocation("2006-01-02 15:04", window.Date+" "+startTime, location)
+	start, err := time.ParseInLocation("2006-01-02 15:04", window.Date+" "+window.StartTime, location)
 	if err != nil {
 		return oneTimeWindow{}, fmt.Errorf("invalid date/time: %w", err)
 	}
