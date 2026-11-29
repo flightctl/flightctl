@@ -1272,8 +1272,10 @@ func setupOSRollbackHookFailure(
 
 func TestSyncDeviceSpecHoldsFirmwareBeforeUpdate(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		prepare func(*v1beta1.Device, *v1beta1.Device)
+		name             string
+		prepare          func(*v1beta1.Device, *v1beta1.Device)
+		readinessMissing bool
+		localStatus      *v1beta1.DeviceStatus
 	}{
 		{name: "When desired firmware is present it should hold the update", prepare: func(_, desired *v1beta1.Device) {
 			desired.Spec.Firmware = &v1beta1.FirmwareSpec{}
@@ -1286,13 +1288,24 @@ func TestSyncDeviceSpecHoldsFirmwareBeforeUpdate(t *testing.T) {
 				Attempt: &v1beta1.FirmwareAttemptStatus{Phase: v1beta1.FirmwareAttemptPhaseAwaitingReboot},
 			}}
 		}},
+		{name: "When only local status has an outstanding attempt it should hold the update", localStatus: &v1beta1.DeviceStatus{
+			Firmware: &v1beta1.FirmwareStatus{Attempt: &v1beta1.FirmwareAttemptStatus{Phase: v1beta1.FirmwareAttemptPhaseStaging}},
+		}},
+		{name: "When the readiness manager is unavailable it should still hold firmware", readinessMissing: true, prepare: func(_, desired *v1beta1.Device) {
+			desired.Spec.Firmware = &v1beta1.FirmwareSpec{}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			specManager := spec.NewMockManager(ctrl)
 			statusManager := status.NewMockManager(ctrl)
 			current, desired := newVersionedDevice("1"), newVersionedDevice("2")
-			tc.prepare(current, desired)
+			if tc.prepare != nil {
+				tc.prepare(current, desired)
+			}
+			if tc.localStatus != nil {
+				statusManager.EXPECT().Get(gomock.Any()).Return(tc.localStatus)
+			}
 			specManager.EXPECT().GetDesired(gomock.Any()).Return(desired, false, nil)
 			specManager.EXPECT().Read(spec.Current).Return(current, nil)
 			statusManager.EXPECT().UpdateCondition(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, c v1beta1.Condition) error {
@@ -1303,7 +1316,9 @@ func TestSyncDeviceSpecHoldsFirmwareBeforeUpdate(t *testing.T) {
 			manager := firmware.NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) {
 				return systeminfo.FirmwareHostInfo{BootID: "boot"}, nil
 			})
-			WithFirmwareReadiness(manager)(a)
+			if !tc.readinessMissing {
+				WithFirmwareReadiness(manager)(a)
+			}
 			a.syncDeviceSpec(context.Background())
 		})
 	}
