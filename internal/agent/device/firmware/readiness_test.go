@@ -102,6 +102,12 @@ func TestReadinessAssessment(t *testing.T) {
 			require.Equal(t, "boot", got.BootID)
 			if tc.state == ReadinessSupported {
 				require.Equal(t, []api.FirmwareSupportedUpdater{updater}, got.Support.Updaters)
+				for _, cached := range []bool{true, false} {
+					e.updaters[0].Cached = lo.ToPtr(cached)
+					report := m.Assess(context.Background())
+					require.Equal(t, ReadinessSupported, report.State)
+					require.Equal(t, &cached, report.Support.Updaters[0].Cached)
+				}
 			}
 		})
 	}

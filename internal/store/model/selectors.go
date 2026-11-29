@@ -21,6 +21,8 @@ var (
 		selector.NewSelectorName("enrollmentCertificateName"): selector.String,
 	}
 	deviceStatusSelectors = selectorToTypeMap{
+		selector.NewSelectorName("status.firmware.attempt.phase"):       selector.String,
+		selector.NewSelectorName("status.firmware.support.supported"):   selector.Bool,
 		selector.NewSelectorName("status.summary.status"):               selector.String,
 		selector.NewSelectorName("status.applicationsSummary.status"):   selector.String,
 		selector.NewSelectorName("status.updated.status"):               selector.String,
