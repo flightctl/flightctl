@@ -47,3 +47,9 @@ Record positive measured values and fixture evidence for each enabled profile. V
 | Armed request observation and bounded completion after a lost response | Pending |
 
 Record the exact launch profile, traces, and observed recovery times with each test result. Platform engineering and QE own recovery validation. The feature owner reviews enablement evidence.
+
+## Agent status and admission
+
+The agent reports readiness for the current boot independently of desired firmware and cached updater code. An absent support field in a fresh firmware report means unknown. A present support object carries a Boolean eligibility decision. A legacy update or patch that omits the entire firmware status keeps the previous record.
+
+Use `status.firmware.support.supported` to select explicit eligibility and `status.firmware.attempt.phase` to select an explicit attempt phase. The admission hold prevents firmware-bearing reconciliation from progressing while qualification or the firmware lifecycle is unavailable. A held target stays pending without entering rollback.
