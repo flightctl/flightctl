@@ -1,0 +1,111 @@
+package firmware
+
+import (
+	"context"
+	"errors"
+	"math"
+	"testing"
+
+	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
+	"github.com/stretchr/testify/require"
+)
+
+func TestReadinessAssessment(t *testing.T) {
+	host := systeminfo.FirmwareHostInfo{
+		BootID: "boot", BoardCompatible: []string{"fixture,board", "nvidia,tegra234"},
+		Carrier: "carrier", SKU: "sku", OSID: "rhel", OSVersion: "fixture",
+		KernelRelease: "kernel", FirmwareBuild: "firmware",
+	}
+	identity := qualificationIdentity{
+		image: "image", bootStack: "boot-stack", security: "security", toolchain: "toolchain",
+		trust: "trust", recovery: "recovery", agent: "agent", runner: "runner", rollbackAgent: "rollback-agent",
+	}
+	updater := api.FirmwareSupportedUpdater{Name: "fixture", Version: "1", BuildDigest: "sha256:package", Protocol: 1, SchemaDigest: "sha256:schema"}
+	profile := qualificationProfile{
+		name: "fixture", revision: "1", compatible: "fixture,board", host: host,
+		identity: identity, updater: updater,
+		budgets: qualificationBudgets{10, 1, 8, 2, 1, 1, 2, 20, 1, 1, 1},
+	}
+	for _, tc := range []struct {
+		name         string
+		change       func(*systeminfo.FirmwareHostInfo, *qualificationProfile, *qualificationEvidence)
+		extraProfile bool
+		err          error
+		state        ReadinessState
+		reason       string
+	}{
+		{name: "When all evidence matches it should report support without cached code", state: ReadinessSupported},
+		{name: "When host evidence is unreadable it should keep the reason safe", err: errors.New("https://user:secret@example.test"), state: ReadinessUnknown, reason: "EvidenceUnavailable"},
+		{name: "When board sources disagree it should report unknown", change: func(h *systeminfo.FirmwareHostInfo, _ *qualificationProfile, _ *qualificationEvidence) {
+			h.Carrier = "other"
+		}, state: ReadinessUnknown, reason: "EvidenceUnavailable"},
+		{name: "When trust or recovery differs it should reject qualification", change: func(_ *systeminfo.FirmwareHostInfo, _ *qualificationProfile, e *qualificationEvidence) {
+			e.identity.recovery = ""
+		}, state: ReadinessUnsupported, reason: "QualificationIncomplete"},
+		{name: "When limits are incompatible it should reject qualification", change: func(_ *systeminfo.FirmwareHostInfo, p *qualificationProfile, _ *qualificationEvidence) {
+			p.budgets.itemBytes = 11
+		}, state: ReadinessUnsupported, reason: "QualificationIncomplete"},
+		{name: "When the updater is no longer approved it should reject qualification", change: func(_ *systeminfo.FirmwareHostInfo, _ *qualificationProfile, e *qualificationEvidence) {
+			e.updaters = nil
+		}, state: ReadinessUnsupported, reason: "QualificationIncomplete"},
+		{name: "When a positive limit is missing it should reject qualification", change: func(_ *systeminfo.FirmwareHostInfo, p *qualificationProfile, e *qualificationEvidence) {
+			p.budgets.items = 0
+		}, state: ReadinessUnsupported, reason: "QualificationIncomplete"},
+		{name: "When a limit is negative it should reject qualification", change: func(_ *systeminfo.FirmwareHostInfo, p *qualificationProfile, e *qualificationEvidence) {
+			p.budgets.items = -1
+		}, state: ReadinessUnsupported, reason: "QualificationIncomplete"},
+		{name: "When a timeout overflows it should reject qualification", change: func(_ *systeminfo.FirmwareHostInfo, p *qualificationProfile, e *qualificationEvidence) {
+			p.budgets.opensslSeconds = math.MaxInt64
+		}, state: ReadinessUnsupported, reason: "QualificationIncomplete"},
+		{name: "When the snapshot is from a different boot it should report unknown", change: func(_ *systeminfo.FirmwareHostInfo, p *qualificationProfile, e *qualificationEvidence) {
+			e.bootID = "other"
+		}, state: ReadinessUnknown, reason: "EvidenceUnavailable"},
+		{name: "When tool or trust identity differs it should reject qualification", change: func(_ *systeminfo.FirmwareHostInfo, p *qualificationProfile, e *qualificationEvidence) {
+			e.identity.toolchain = "other"
+		}, state: ReadinessUnsupported, reason: "QualificationIncomplete"},
+		{name: "When the agent is not approved it should reject qualification", change: func(_ *systeminfo.FirmwareHostInfo, p *qualificationProfile, e *qualificationEvidence) {
+			e.identity.agent = "other"
+		}, state: ReadinessUnsupported, reason: "QualificationIncomplete"},
+		{name: "When the runner is not approved it should reject qualification", change: func(_ *systeminfo.FirmwareHostInfo, p *qualificationProfile, e *qualificationEvidence) {
+			e.identity.runner = "other"
+		}, state: ReadinessUnsupported, reason: "QualificationIncomplete"},
+		{name: "When DMI fallback is approved it should qualify", change: func(h *systeminfo.FirmwareHostInfo, p *qualificationProfile, _ *qualificationEvidence) {
+			h.BoardCompatible = nil
+			p.allowDMIFallback = true
+		}, state: ReadinessSupported},
+		{name: "When DMI fallback is unapproved it should report unknown", change: func(h *systeminfo.FirmwareHostInfo, _ *qualificationProfile, _ *qualificationEvidence) {
+			h.BoardCompatible = nil
+		}, state: ReadinessUnknown, reason: "EvidenceUnavailable"},
+		{name: "When profiles share a compatible string it should find the exact board", extraProfile: true, state: ReadinessSupported},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, p := host, profile
+			e := qualificationEvidence{bootID: host.BootID, identity: identity, updaters: []api.FirmwareSupportedUpdater{updater}}
+			if tc.change != nil {
+				tc.change(&h, &p, &e)
+			}
+			m := &ReadinessManager{
+				readHost: func(context.Context) (systeminfo.FirmwareHostInfo, error) { return h, tc.err },
+				profiles: []qualificationProfile{p},
+				evidence: func(context.Context) qualificationEvidence { return e },
+			}
+			if tc.extraProfile {
+				other := p
+				other.host.Carrier = "other"
+				m.profiles = append([]qualificationProfile{other}, m.profiles...)
+			}
+			got := m.Assess(context.Background())
+			require.Equal(t, tc.state, got.State)
+			require.Equal(t, tc.reason, got.Reason)
+			require.Equal(t, "boot", got.BootID)
+			if tc.state == ReadinessSupported {
+				require.Equal(t, []api.FirmwareSupportedUpdater{updater}, got.Support.Updaters)
+			}
+		})
+	}
+	t.Run("When the production set is empty it should decline qualification", func(t *testing.T) {
+		m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) { return host, nil })
+		require.Equal(t, ReadinessUnsupported, m.Assess(context.Background()).State)
+	})
+}
