@@ -62,7 +62,7 @@ var _ = Describe("Device status updates with a merge", func() {
 	}
 	firmwareAttempt := func(id string) *api.FirmwareStatus {
 		return &api.FirmwareStatus{
-			Support: api.FirmwareSupportStatus{ApiVersion: 1, Updaters: []api.FirmwareSupportedUpdater{}},
+			Support: &api.FirmwareSupportStatus{ApiVersion: 1, Updaters: []api.FirmwareSupportedUpdater{}},
 			Attempt: &api.FirmwareAttemptStatus{Id: id, Phase: api.FirmwareAttemptPhaseStaging, Recovery: []api.FirmwareRecoveryAction{}},
 		}
 	}
