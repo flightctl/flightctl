@@ -87,14 +87,16 @@ func (f FirmwareSpec) UpdaterIdentityTemplated() bool {
 func (s FirmwareStatus) Validate() []error {
 	path := field.NewPath("status", "firmware")
 	var errs []error
-	if s.Support.ApiVersion < 1 {
-		errs = append(errs, field.Invalid(path.Child("support", "apiVersion"), s.Support.ApiVersion, "must be greater than or equal to 1"))
-	}
 	errs = append(errs, validateFirmwareRequiredStrings(path, map[string]string{"bootID": s.BootID})...)
-	for i, updater := range s.Support.Updaters {
-		errs = append(errs, validateFirmwareRequiredStrings(path.Child("support", "updaters").Index(i), map[string]string{
-			"name": updater.Name, "version": updater.Version, "buildDigest": updater.BuildDigest, "schemaDigest": updater.SchemaDigest,
-		})...)
+	if s.Support != nil {
+		if s.Support.ApiVersion < 1 {
+			errs = append(errs, field.Invalid(path.Child("support", "apiVersion"), s.Support.ApiVersion, "must be greater than or equal to 1"))
+		}
+		for i, updater := range s.Support.Updaters {
+			errs = append(errs, validateFirmwareRequiredStrings(path.Child("support", "updaters").Index(i), map[string]string{
+				"name": updater.Name, "version": updater.Version, "buildDigest": updater.BuildDigest, "schemaDigest": updater.SchemaDigest,
+			})...)
+		}
 	}
 	if s.Attempt != nil {
 		errs = append(errs, validateFirmwareAttempt(*s.Attempt, path.Child("attempt"))...)

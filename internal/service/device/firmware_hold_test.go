@@ -41,7 +41,7 @@ func holdTestFirmware() *domain.FirmwareSpec {
 
 func holdTestAttempt(phase domain.FirmwareAttemptPhase) *domain.FirmwareStatus {
 	return &domain.FirmwareStatus{
-		Support:    domain.FirmwareSupportStatus{ApiVersion: 1},
+		Support:    &domain.FirmwareSupportStatus{ApiVersion: 1},
 		Components: []domain.FirmwareComponentStatus{},
 		Attempt:    &domain.FirmwareAttemptStatus{Id: "attempt-1", Phase: phase, Recovery: []domain.FirmwareRecoveryAction{}},
 	}

@@ -8,6 +8,7 @@ import (
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 )
 
@@ -108,4 +109,30 @@ func TestReadinessAssessment(t *testing.T) {
 		m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) { return host, nil })
 		require.Equal(t, ReadinessUnsupported, m.Assess(context.Background()).State)
 	})
+}
+
+func TestReadinessStatusWithoutDesiredFirmware(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		host    systeminfo.FirmwareHostInfo
+		support *api.FirmwareSupportStatus
+	}{
+		{name: "When evidence is incomplete it should report a minimum unknown envelope", host: systeminfo.FirmwareHostInfo{BootID: "boot"}},
+		{name: "When the platform is ineligible it should report explicit false",
+			host:    systeminfo.FirmwareHostInfo{BootID: "boot", BoardCompatible: []string{"fixture,board"}, Carrier: "carrier", SKU: "sku", OSID: "os", OSVersion: "1", KernelRelease: "kernel", FirmwareBuild: "build"},
+			support: &api.FirmwareSupportStatus{ApiVersion: 1, Reason: lo.ToPtr("QualificationIncomplete"), Updaters: []api.FirmwareSupportedUpdater{}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) { return tc.host, nil })
+			var status api.DeviceStatus
+			require.NoError(t, m.Status(context.Background(), &status))
+			require.NotNil(t, status.Firmware)
+			require.Equal(t, "boot", status.Firmware.BootID)
+			require.False(t, status.Firmware.ObservedAt.IsZero())
+			require.NotNil(t, status.Firmware.Components)
+			require.Empty(t, status.Firmware.Components)
+			require.Equal(t, tc.support, status.Firmware.Support)
+			require.NoError(t, errors.Join(status.Firmware.Validate()...))
+		})
+	}
 }

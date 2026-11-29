@@ -9542,7 +9542,6 @@ components:
         FirmwareStatus reports firmware support on the device, the current or most recent
         firmware attempt and the observed state of each firmware component and overlay.
       required:
-        - support
         - components
         - observedAt
         - bootID
@@ -9569,8 +9568,8 @@ components:
       type: object
       description: >-
         FirmwareSupportStatus reports whether the agent can manage firmware on the device and
-        which updater releases it can run. Agents that support firmware report it even when no
-        firmware is managed.
+        which updater releases it can run. Agents report readiness even when no firmware is
+        managed. Omission of support from a firmware status means eligibility is unknown.
       required:
         - apiVersion
         - supported

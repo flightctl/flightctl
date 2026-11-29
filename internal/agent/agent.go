@@ -390,6 +390,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	statusManager.RegisterCriticalExporter(resourceManager)
 	statusManager.RegisterStatusExporter(specManager)
 	statusManager.RegisterStatusExporter(systemInfoManager)
+	firmwareReadiness := firmware.NewReadinessManager(systemInfoManager.ReadFirmwareHostInfo)
+	statusManager.RegisterStatusExporter(firmwareReadiness)
 	// The OS exporter adds delta capability fields to SystemInfo, so run it after
 	// the system-info exporter replaces SystemInfo with its cached snapshot.
 	statusManager.RegisterStatusExporter(osManager)
@@ -524,6 +526,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.log,
 		device.WithFirmwarePolicyReceiver(firmwarePolicy, specManager.Watch()),
 		device.WithPendingRollbackResult(bootstrap.PendingRollbackResult()),
+		device.WithFirmwareReadiness(firmwareReadiness),
 	)
 
 	// Populate collectors registered during startup before asynchronous work begins.
