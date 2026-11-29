@@ -17,6 +17,7 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/dependency"
 	"github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
+	"github.com/flightctl/flightctl/internal/agent/device/firmware"
 	"github.com/flightctl/flightctl/internal/agent/device/hook"
 	imagepruning "github.com/flightctl/flightctl/internal/agent/device/image_pruning"
 	"github.com/flightctl/flightctl/internal/agent/device/lifecycle"
@@ -1562,4 +1563,43 @@ func setupOSRollbackHookFailure(
 		Spec: &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: "quay.io/org/os:v1"}},
 	}, nil)
 	mockHookManager.EXPECT().OnBeforeRebooting(gomock.Any()).Return(errors.New("hook failed"))
+}
+
+func TestSyncDeviceSpecHoldsFirmwareBeforeUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(*v1beta1.Device, *v1beta1.Device)
+	}{
+		{name: "When desired firmware is present it should hold the update", prepare: func(_, desired *v1beta1.Device) {
+			desired.Spec.Firmware = &v1beta1.FirmwareSpec{}
+		}},
+		{name: "When a target removes managed firmware it should hold the update", prepare: func(current, _ *v1beta1.Device) {
+			current.Spec.Firmware = &v1beta1.FirmwareSpec{}
+		}},
+		{name: "When an attempt remains outstanding it should hold the update", prepare: func(current, _ *v1beta1.Device) {
+			current.Status = &v1beta1.DeviceStatus{Firmware: &v1beta1.FirmwareStatus{
+				Attempt: &v1beta1.FirmwareAttemptStatus{Phase: v1beta1.FirmwareAttemptPhaseAwaitingReboot},
+			}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			specManager := spec.NewMockManager(ctrl)
+			statusManager := status.NewMockManager(ctrl)
+			current, desired := newVersionedDevice("1"), newVersionedDevice("2")
+			tc.prepare(current, desired)
+			specManager.EXPECT().GetDesired(gomock.Any()).Return(desired, false, nil)
+			specManager.EXPECT().Read(spec.Current).Return(current, nil)
+			statusManager.EXPECT().UpdateCondition(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, c v1beta1.Condition) error {
+				require.Equal(t, "FirmwareAdmissionHeld", c.Reason)
+				return nil
+			})
+			a := &Agent{specManager: specManager, statusManager: statusManager, log: log.NewPrefixLogger("test")}
+			manager := firmware.NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) {
+				return systeminfo.FirmwareHostInfo{BootID: "boot"}, nil
+			})
+			WithFirmwareReadiness(manager)(a)
+			a.syncDeviceSpec(context.Background())
+		})
+	}
 }
