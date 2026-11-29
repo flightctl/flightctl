@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -889,7 +890,13 @@ func preserveEnrollmentCredentialStatusOnPatch(current, patched *domain.Device, 
 	if !reflect.DeepEqual(before, after) {
 		return errors.New("enrollmentCredential cannot be modified via status patch")
 	}
-	if reflect.DeepEqual(beforeConditions, afterConditions) {
+	if slices.EqualFunc(beforeConditions, afterConditions, func(before, after domain.Condition) bool {
+		if !before.LastTransitionTime.Equal(after.LastTransitionTime) {
+			return false
+		}
+		before.LastTransitionTime = after.LastTransitionTime
+		return reflect.DeepEqual(before, after)
+	}) {
 		return nil
 	}
 	// Agents replace the full array with the conditions they report. Restore

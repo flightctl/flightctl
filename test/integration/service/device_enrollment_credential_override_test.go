@@ -164,6 +164,40 @@ var _ = Describe("Device enrollment credential override API", func() {
 		Expect(api.FindStatusCondition(stored.Status.Conditions, api.ConditionTypeDeviceEnrollmentCredentialRevoked)).To(BeNil())
 	})
 
+	It("When a stored revocation condition uses a UTC offset it should allow an unrelated status patch", func() {
+		const name = "flagged-device"
+		const transitionTime = "2026-01-02T03:04:05+00:00"
+		seedFlaggedDevice(name)
+		result := suite.DB.WithContext(suite.Ctx).Exec(`
+			UPDATE devices
+			SET service_conditions = jsonb_set(service_conditions, '{conditions,0,lastTransitionTime}', to_jsonb(CAST(? AS text)))
+			WHERE org_id = ? AND name = ?
+		`, transitionTime, suite.OrgID, name)
+		Expect(result.Error).To(Succeed())
+		Expect(result.RowsAffected).To(Equal(int64(1)))
+
+		path := "/devices/" + name
+		before := readDevice(request(suite.Ctx, http.MethodGet, path, ""))
+		revocation := api.FindStatusCondition(before.Status.Conditions, api.ConditionTypeDeviceEnrollmentCredentialRevoked)
+		Expect(revocation).NotTo(BeNil())
+		expectedTime, err := time.Parse(time.RFC3339, transitionTime)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(revocation.LastTransitionTime).To(BeTemporally("==", expectedTime))
+
+		patched := readDevice(request(suite.Ctx, http.MethodPatch, path+"/status", `[{"op":"add","path":"/status/systemInfo/agentVersion","value":"2.0"}]`))
+		Expect(patched.Status.SystemInfo.AgentVersion).To(Equal("2.0"))
+		Expect(api.FindStatusCondition(patched.Status.Conditions, revocation.Type)).To(Equal(revocation))
+
+		changed := *revocation
+		changed.LastTransitionTime = expectedTime.Add(time.Second)
+		patch, err := json.Marshal(api.PatchRequest{{Op: "replace", Path: "/status/conditions", Value: []api.Condition{changed}}})
+		Expect(err).NotTo(HaveOccurred())
+		response := request(suite.Ctx, http.MethodPatch, path+"/status", string(patch))
+		Expect(response.Code).To(Equal(http.StatusBadRequest), response.Body.String())
+		stored := readDevice(request(suite.Ctx, http.MethodGet, path, ""))
+		Expect(api.FindStatusCondition(stored.Status.Conditions, revocation.Type)).To(Equal(revocation))
+	})
+
 	It("When an agent replaces its conditions it should preserve the active credential flag", func() {
 		const name = "flagged-device"
 		seedFlaggedDevice(name)
