@@ -330,6 +330,40 @@ var _ = Describe("Rollout disruption budget test", func() {
 			reconciler.Reconcile(ctx, store.NullOrgId)
 			verifyEventDetails(api.EventReasonFleetRolloutDeviceSelected, api.DeviceKind)
 		})
+		It("When an incompatible device sorts first it should not consume the disruption budget slot", func() {
+			createTestFleet(FleetName, disruptionBudget(lo.ToPtr(1), nil, nil))
+			createTestTemplateVersion(FleetName)
+			oneTimeSchedule := &api.UpdateSchedule{OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
+				Date:               "2030-01-02",
+				At:                 "03:04",
+				StartGraceDuration: "1h",
+			}})}
+			createDevice := func(name string, eligible *bool) {
+				status := api.NewDeviceStatus()
+				status.Summary.Status = api.DeviceSummaryStatusOnline
+				status.Capabilities = &api.DeviceCapabilities{OneTimeWindowsEligible: eligible}
+				_, err := deviceStore.Create(ctx, store.NullOrgId, &api.Device{
+					Metadata: api.ObjectMeta{
+						Name:        lo.ToPtr(name),
+						Owner:       util.SetResourceOwner(api.FleetKind, FleetName),
+						Annotations: &map[string]string{api.DeviceAnnotationTemplateVersion: tvName},
+					},
+					Spec: &api.DeviceSpec{UpdatePolicy: &api.DeviceUpdatePolicySpec{
+						UpdateSchedule: oneTimeSchedule,
+					}},
+					Status: &status,
+				}, nil)
+				Expect(err).ToNot(HaveOccurred())
+			}
+			createDevice("mydevice-1", nil)
+			createDevice("mydevice-2", lo.ToPtr(true))
+
+			reconciler := disruption_budget.NewReconciler(deviceSvc, fleetSvc, eventSvc, log)
+			captureAndVerifyEvents(1, api.EventReasonFleetRolloutDeviceSelected, api.DeviceKind)
+			reconciler.Reconcile(ctx, store.NullOrgId)
+			verifyEventDetails(api.EventReasonFleetRolloutDeviceSelected, api.DeviceKind)
+			Expect(capturedEvents[0].InvolvedObject.Name).To(Equal("mydevice-2"))
+		})
 		It("One fleet - 6 devices with matching fleet - with matching disruption budget - with labels", func() {
 			initTest(disruptionBudget(lo.ToPtr(1), lo.ToPtr(1), lo.ToPtr([]string{"label-1", "label-2"})), 6, true, false)
 			setLabels([]map[string]string{labels1, labels2}, []int{4, 1})

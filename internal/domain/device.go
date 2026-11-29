@@ -266,6 +266,31 @@ func DeviceStatusOsMode(status *DeviceStatus) *OsModeType {
 	return nil
 }
 
+// DeviceStatusSupportsOneTimeWindows reports whether the device explicitly
+// advertised support for schedules containing one-time maintenance windows.
+// An omitted capability is intentionally treated as unsupported so older
+// agents are protected by the compatibility gate.
+func DeviceStatusSupportsOneTimeWindows(status *DeviceStatus) bool {
+	return status != nil &&
+		status.Capabilities != nil &&
+		status.Capabilities.OneTimeWindowsEligible != nil &&
+		*status.Capabilities.OneTimeWindowsEligible
+}
+
+// DeviceSpecHasOneTimeWindows reports whether either update schedule contains
+// one-time maintenance windows.
+func DeviceSpecHasOneTimeWindows(spec *DeviceSpec) bool {
+	if spec == nil || spec.UpdatePolicy == nil {
+		return false
+	}
+	return updateScheduleHasOneTimeWindows(spec.UpdatePolicy.DownloadSchedule) ||
+		updateScheduleHasOneTimeWindows(spec.UpdatePolicy.UpdateSchedule)
+}
+
+func updateScheduleHasOneTimeWindows(schedule *UpdateSchedule) bool {
+	return schedule != nil && schedule.OneTimeWindows != nil && len(*schedule.OneTimeWindows) > 0
+}
+
 // FirmwareAttemptOutstanding reports whether a firmware attempt has not
 // reached a terminal phase (Succeeded, Failed or Canceled). An unrecognized
 // phase counts as outstanding, so an attempt is never treated as finished

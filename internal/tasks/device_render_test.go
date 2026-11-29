@@ -871,7 +871,7 @@ func TestRenderDevice_OneTimeWindowsCompatibility(t *testing.T) {
 		{
 			name:         "When download schedule has one-time windows and capability is true it should render",
 			updatePolicy: &domain.DeviceUpdatePolicySpec{DownloadSchedule: oneTimeSchedule()},
-			status: &domain.DeviceStatus{SystemInfo: domain.DeviceSystemInfo{
+			status: &domain.DeviceStatus{Capabilities: &domain.DeviceCapabilities{
 				OneTimeWindowsEligible: lo.ToPtr(true),
 			}},
 			wantRender: true,
@@ -879,7 +879,7 @@ func TestRenderDevice_OneTimeWindowsCompatibility(t *testing.T) {
 		{
 			name:         "When update schedule has one-time windows and capability is false it should block",
 			updatePolicy: &domain.DeviceUpdatePolicySpec{UpdateSchedule: oneTimeSchedule()},
-			status: &domain.DeviceStatus{SystemInfo: domain.DeviceSystemInfo{
+			status: &domain.DeviceStatus{Capabilities: &domain.DeviceCapabilities{
 				OneTimeWindowsEligible: lo.ToPtr(false),
 			}},
 			wantCompatibilityCond: &domain.Condition{
@@ -919,7 +919,7 @@ func TestRenderDevice_OneTimeWindowsCompatibility(t *testing.T) {
 			name:         "When a supported device recovers from a compatibility block it should render and reconcile the condition",
 			updatePolicy: &domain.DeviceUpdatePolicySpec{UpdateSchedule: oneTimeSchedule()},
 			status: &domain.DeviceStatus{
-				SystemInfo: domain.DeviceSystemInfo{OneTimeWindowsEligible: lo.ToPtr(true)},
+				Capabilities: &domain.DeviceCapabilities{OneTimeWindowsEligible: lo.ToPtr(true)},
 				Conditions: []domain.Condition{{
 					Type:   domain.ConditionTypeDeviceOneTimeWindowsCompatible,
 					Status: domain.ConditionStatusFalse,
@@ -1001,12 +1001,14 @@ func TestRenderDevice_OneTimeWindowsCapabilityRecoveryForcesRender(t *testing.T)
 		Metadata: domain.ObjectMeta{
 			Name: lo.ToPtr(deviceName),
 			Annotations: lo.ToPtr(map[string]string{
-				domain.DeviceAnnotationRenderedSpecHash: hashRenderedWithSpec(spec, config.DefaultVirtLauncherImage),
+				domain.DeviceAnnotationRenderedSpecHash:        hashRenderedWithSpec(spec, config.DefaultVirtLauncherImage),
+				domain.DeviceAnnotationTemplateVersion:         "v1",
+				domain.DeviceAnnotationRenderedTemplateVersion: "v1",
 			}),
 		},
 		Spec: spec,
 		Status: &domain.DeviceStatus{
-			SystemInfo: domain.DeviceSystemInfo{OneTimeWindowsEligible: lo.ToPtr(true)},
+			Capabilities: &domain.DeviceCapabilities{OneTimeWindowsEligible: lo.ToPtr(true)},
 			Conditions: []domain.Condition{{
 				Type:   domain.ConditionTypeDeviceOneTimeWindowsCompatible,
 				Status: domain.ConditionStatusFalse,
@@ -1031,9 +1033,50 @@ func TestRenderDevice_OneTimeWindowsCapabilityRecoveryForcesRender(t *testing.T)
 		})
 	deviceSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgID, deviceName).Return(nil)
 
-	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
+	event := createTestEvent(domain.DeviceKind, domain.EventReasonFleetRolloutDeviceSelected, deviceName)
 	logic := NewDeviceRenderLogic(logrus.New(), deviceSvc, nil, nil, nil, newTestKVStore(), &config.Config{})
 	require.NoError(t, logic.RenderDevice(context.Background(), orgID, event))
+}
+
+func TestRenderDevice_DecommissioningBypassesOneTimeWindowsCompatibilityGate(t *testing.T) {
+	const deviceName = "one-time-window-decommission-device"
+	orgID := uuid.New()
+	oneTimeWindows := []api.OneTimeWindow{{
+		Date:               "2030-01-02",
+		StartTime:          "03:04",
+		StartGraceDuration: "1h",
+	}}
+	device := &domain.Device{
+		Metadata: domain.ObjectMeta{Name: lo.ToPtr(deviceName)},
+		Spec: &domain.DeviceSpec{
+			Decommissioning: &domain.DeviceDecommission{Target: domain.DeviceDecommissionTargetTypeUnenroll},
+			UpdatePolicy: &domain.DeviceUpdatePolicySpec{
+				UpdateSchedule: &api.UpdateSchedule{OneTimeWindows: &oneTimeWindows},
+			},
+		},
+		Status: &domain.DeviceStatus{},
+	}
+
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	deviceSvc := deviceservice.NewMockService(ctrl)
+	deviceSvc.EXPECT().GetDevice(gomock.Any(), orgID, deviceName).Return(device, statusOK)
+	deviceSvc.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgID, deviceName, gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, conditions []domain.Condition) domain.Status {
+			require.Equal(t, []domain.Condition{{
+				Type:    domain.ConditionTypeDeviceOneTimeWindowsCompatible,
+				Status:  domain.ConditionStatusFalse,
+				Reason:  domain.OneTimeWindowsUnsupportedReason,
+				Message: oneTimeWindowsCompatibilityMessage,
+			}}, conditions)
+			return statusOK
+		})
+	deviceSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgID, deviceName).Return(nil)
+	deviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
+	deviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
+
+	logic := NewDeviceRenderLogic(logrus.New(), deviceSvc, nil, nil, nil, newTestKVStore(), &config.Config{})
+	require.NoError(t, logic.RenderDevice(context.Background(), orgID, createTestEvent(domain.DeviceKind, domain.EventReasonDeviceDecommissioned, deviceName)))
 }
 
 func TestRenderDevice_RetryableError(t *testing.T) {

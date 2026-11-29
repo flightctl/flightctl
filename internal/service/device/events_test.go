@@ -199,6 +199,13 @@ func TestEmitDeviceStatusAndResourceChanges(t *testing.T) {
 			},
 			field: domain.UpdatedFieldStatusFirmware,
 		},
+		{
+			name: "When one-time window capability changes it should emit a capability status update",
+			change: func(d *domain.Device) {
+				d.Status.Capabilities = &domain.DeviceCapabilities{OneTimeWindowsEligible: lo.ToPtr(true)}
+			},
+			field: domain.UpdatedFieldStatusCapabilitiesOneTimeWindowsEligible,
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ev := &fakeEvents{}

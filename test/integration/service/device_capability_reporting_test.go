@@ -9,7 +9,7 @@ import (
 	"github.com/samber/lo"
 )
 
-// The agent reports device capabilities as structured status.systemInfo fields.
+// The agent reports device capabilities as structured status.capabilities fields.
 // These specs cover how the service persists and returns them, and how OS mode
 // resolves from status.systemInfo.osMode with a fallback to the deprecated
 // status.capabilities.osMode reported by older agents.
@@ -146,20 +146,24 @@ var _ = Describe("Device capability reporting", func() {
 	Context("one-time window capability reporting", func() {
 		It("When a device reports one-time window eligibility it should persist true", func() {
 			reportStatus("one-time-window-eligible-reporter", func(status *api.DeviceStatus) {
-				status.SystemInfo.OneTimeWindowsEligible = lo.ToPtr(true)
+				status.Capabilities = &api.DeviceCapabilities{OneTimeWindowsEligible: lo.ToPtr(true)}
 			})
 
-			eligible := getSystemInfo("one-time-window-eligible-reporter").OneTimeWindowsEligible
+			device, status := suite.Device.GetDevice(suite.Ctx, suite.OrgID, "one-time-window-eligible-reporter")
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+			eligible := device.Status.Capabilities.OneTimeWindowsEligible
 			Expect(eligible).ToNot(BeNil())
 			Expect(lo.FromPtr(eligible)).To(BeTrue())
 		})
 
 		It("When a device reports one-time window ineligibility it should preserve false", func() {
 			reportStatus("one-time-window-ineligible-reporter", func(status *api.DeviceStatus) {
-				status.SystemInfo.OneTimeWindowsEligible = lo.ToPtr(false)
+				status.Capabilities = &api.DeviceCapabilities{OneTimeWindowsEligible: lo.ToPtr(false)}
 			})
 
-			eligible := getSystemInfo("one-time-window-ineligible-reporter").OneTimeWindowsEligible
+			device, status := suite.Device.GetDevice(suite.Ctx, suite.OrgID, "one-time-window-ineligible-reporter")
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+			eligible := device.Status.Capabilities.OneTimeWindowsEligible
 			Expect(eligible).ToNot(BeNil(), "false must remain distinguishable from an omitted capability")
 			Expect(lo.FromPtr(eligible)).To(BeFalse())
 		})
@@ -167,7 +171,9 @@ var _ = Describe("Device capability reporting", func() {
 		It("When an older agent does not report one-time window eligibility it should leave the field absent", func() {
 			reportStatus("one-time-window-silent-reporter", func(status *api.DeviceStatus) {})
 
-			Expect(getSystemInfo("one-time-window-silent-reporter").OneTimeWindowsEligible).To(BeNil())
+			device, status := suite.Device.GetDevice(suite.Ctx, suite.OrgID, "one-time-window-silent-reporter")
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+			Expect(device.Status.Capabilities).To(BeNil())
 		})
 	})
 

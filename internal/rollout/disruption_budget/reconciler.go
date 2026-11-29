@@ -162,11 +162,20 @@ func (r *reconciler) reconcileSelectionDevices(ctx context.Context, orgId uuid.U
 		if status.Code != http.StatusOK {
 			return common.ApiStatusToErr(status)
 		}
+		selected := 0
 		for _, d := range devices.Items {
+			// A device that cannot consume the fleet's one-time schedule remains
+			// blocked, but must not consume a disruption-budget slot needed by a
+			// compatible device later in the result set.
+			if domain.DeviceSpecHasOneTimeWindows(d.Spec) && !domain.DeviceStatusSupportsOneTimeWindows(d.Status) {
+				r.log.Infof("%v/%s: skipping rollout selection because the device does not support one-time maintenance windows", orgId, lo.FromPtr(d.Metadata.Name))
+				continue
+			}
 			r.log.Infof("%v/%s: sending device to rendering", orgId, lo.FromPtr(d.Metadata.Name))
 			r.eventSvc.CreateEvent(ctx, orgId, common.GetFleetRolloutDeviceSelectedEvent(ctx, lo.FromPtr(d.Metadata.Name), lo.FromPtr(fleet.Metadata.Name), templateVersionName))
+			selected++
 		}
-		remaining = remaining - len(devices.Items)
+		remaining -= selected
 		if devices.Metadata.Continue == nil || remaining == 0 {
 			break
 		}

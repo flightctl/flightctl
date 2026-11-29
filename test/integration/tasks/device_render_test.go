@@ -1394,7 +1394,7 @@ var _ = Describe("DeviceRender", func() {
 
 			createDevice := func(name string, eligible *bool) {
 				status := api.NewDeviceStatus()
-				status.SystemInfo.OneTimeWindowsEligible = eligible
+				status.Capabilities = &api.DeviceCapabilities{OneTimeWindowsEligible: eligible}
 				device := &api.Device{
 					Metadata: api.ObjectMeta{
 						Name:        lo.ToPtr(name),
@@ -1469,6 +1469,71 @@ var _ = Describe("DeviceRender", func() {
 			Expect(compatibility).ToNot(BeNil())
 			Expect(compatibility.Status).To(Equal(api.ConditionStatusTrue))
 			Expect(compatibility.Reason).To(Equal("NotRequired"))
+		})
+
+		It("When a rendered device becomes incompatible it should not expose the held one-time schedule", func() {
+			testDeviceName := deviceName + "-compatibility-endpoint-" + uuid.New().String()[:8]
+			recurringPolicy := &api.DeviceUpdatePolicySpec{
+				UpdateSchedule: &api.UpdateSchedule{At: api.CronExpression("0 4 * * 1")},
+			}
+			oneTimePolicy := &api.DeviceUpdatePolicySpec{
+				UpdateSchedule: &api.UpdateSchedule{
+					OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
+						Date:               "2030-01-02",
+						At:                 "03:04",
+						StartGraceDuration: "1h",
+					}}),
+				},
+			}
+			device := &api.Device{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(testDeviceName)},
+				Spec: &api.DeviceSpec{
+					UpdatePolicy: recurringPolicy,
+				},
+				Status: lo.ToPtr(api.NewDeviceStatus()),
+			}
+			_, err := deviceStore.Create(ctx, orgId, device, nil)
+			Expect(err).ToNot(HaveOccurred())
+			defer func() {
+				_, deleteErr := deviceStore.Delete(ctx, orgId, testDeviceName, nil)
+				Expect(deleteErr).ToNot(HaveOccurred())
+			}()
+
+			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, &mockK8sClient{}, kvStoreInst, nil)
+			err = logic.RenderDevice(ctx, orgId, api.Event{
+				Reason:         api.EventReasonResourceUpdated,
+				InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: testDeviceName},
+			})
+			Expect(err).ToNot(HaveOccurred())
+
+			_, _, _, err = deviceStore.Mutate(ctx, orgId, testDeviceName, nil, func(m *devicestore.DeviceMutation) error {
+				if err := m.RequireExisting(); err != nil {
+					return err
+				}
+				m.Device.Spec.UpdatePolicy = oneTimePolicy
+				return nil
+			})
+			Expect(err).ToNot(HaveOccurred())
+			err = logic.RenderDevice(ctx, orgId, api.Event{
+				Reason:         api.EventReasonResourceUpdated,
+				InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: testDeviceName},
+			})
+			Expect(err).ToNot(HaveOccurred())
+
+			rendered, err := deviceStore.GetRendered(ctx, orgId, testDeviceName, nil, "")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(rendered.Metadata).ToNot(BeNil())
+			Expect(rendered.Metadata.Annotations).ToNot(BeNil())
+			Expect((*rendered.Metadata.Annotations)[api.DeviceAnnotationRenderedVersion]).To(Equal("1"))
+			Expect(rendered.Spec).ToNot(BeNil())
+			Expect(rendered.Spec.UpdatePolicy).ToNot(BeNil())
+			Expect(rendered.Spec.UpdatePolicy.UpdateSchedule).To(BeNil())
+
+			current, err := deviceStore.Get(ctx, orgId, testDeviceName)
+			Expect(err).ToNot(HaveOccurred())
+			compatibility := api.FindStatusCondition(current.Status.Conditions, api.ConditionTypeDeviceOneTimeWindowsCompatible)
+			Expect(compatibility).ToNot(BeNil())
+			Expect(compatibility.Status).To(Equal(api.ConditionStatusFalse))
 		})
 	})
 

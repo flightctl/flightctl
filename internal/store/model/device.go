@@ -416,9 +416,7 @@ func (d *Device) ToApiResource(opts ...APIResourceOption) (*domain.Device, error
 }
 
 func deviceSupportsOneTimeWindows(status *JSONField[domain.DeviceStatus]) bool {
-	return status != nil &&
-		status.Data.SystemInfo.OneTimeWindowsEligible != nil &&
-		*status.Data.SystemInfo.OneTimeWindowsEligible
+	return status != nil && domain.DeviceStatusSupportsOneTimeWindows(&status.Data)
 }
 
 // stripOneTimeWindows returns a rendered-spec copy without one-time windows.

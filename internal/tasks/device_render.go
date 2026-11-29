@@ -339,7 +339,7 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		// device for the current template version. Skip redundant duplicates here rather than
 		// falling through to bypassHashCheck, which would otherwise force a phantom re-render,
 		// rendered-version bump, and agent update cycle for a device that already caught up.
-		if t.event.Reason == domain.EventReasonFleetRolloutDeviceSelected {
+		if t.event.Reason == domain.EventReasonFleetRolloutDeviceSelected && !forceRender {
 			templateVersion, hasTemplateVersion := annotations[domain.DeviceAnnotationTemplateVersion]
 			renderedTemplateVersion, hasRenderedTemplateVersion := annotations[domain.DeviceAnnotationRenderedTemplateVersion]
 			if hasTemplateVersion && hasRenderedTemplateVersion && templateVersion == renderedTemplateVersion {
@@ -477,45 +477,38 @@ const (
 	oneTimeWindowsNotRequiredReason    = "NotRequired"
 )
 
-func specHasOneTimeWindows(spec *domain.DeviceSpec) bool {
-	if spec == nil || spec.UpdatePolicy == nil {
-		return false
-	}
-
-	return scheduleHasOneTimeWindows(spec.UpdatePolicy.DownloadSchedule) ||
-		scheduleHasOneTimeWindows(spec.UpdatePolicy.UpdateSchedule)
-}
-
-func scheduleHasOneTimeWindows(schedule *v1beta1.UpdateSchedule) bool {
-	return schedule != nil && schedule.OneTimeWindows != nil && len(*schedule.OneTimeWindows) > 0
-}
-
-func deviceHasOneTimeWindowsCapability(device *domain.Device) bool {
-	return device != nil &&
-		device.Status != nil &&
-		device.Status.SystemInfo.OneTimeWindowsEligible != nil &&
-		*device.Status.SystemInfo.OneTimeWindowsEligible
-}
-
 func (t *deviceRenderState) enforceOneTimeWindowsCompatibility(ctx context.Context, device *domain.Device) (blocked, forceRender bool, err error) {
 	compatibilityCondition := (*domain.Condition)(nil)
 	if device != nil && device.Status != nil {
 		compatibilityCondition = domain.FindStatusCondition(device.Status.Conditions, domain.ConditionTypeDeviceOneTimeWindowsCompatible)
 	}
 
-	if !specHasOneTimeWindows(device.Spec) {
+	if !domain.DeviceSpecHasOneTimeWindows(device.Spec) {
 		if compatibilityCondition != nil && compatibilityCondition.Status == domain.ConditionStatusFalse {
 			return false, false, t.updateOneTimeWindowsCompatibilityCondition(ctx, domain.ConditionStatusTrue, oneTimeWindowsNotRequiredReason, "")
 		}
 		return false, false, nil
 	}
 
-	if deviceHasOneTimeWindowsCapability(device) {
+	if domain.DeviceStatusSupportsOneTimeWindows(device.Status) {
 		if compatibilityCondition != nil && compatibilityCondition.Status == domain.ConditionStatusFalse {
 			// Keep the condition False until a successful render applies the
 			// recovered schedule. The caller also bypasses the unchanged-spec
 			// guard for status-only capability updates.
 			return false, true, nil
+		}
+		return false, false, nil
+	}
+
+	// Decommissioning must be delivered even when the device cannot consume the
+	// held one-time schedule. The rendered read path removes those windows for
+	// unsupported devices, while the compatibility condition remains False.
+	if device != nil && device.Spec != nil && device.Spec.Decommissioning != nil {
+		if compatibilityCondition != nil && compatibilityCondition.Status == domain.ConditionStatusFalse {
+			return false, false, nil
+		}
+		if err := t.updateOneTimeWindowsCompatibilityCondition(ctx, domain.ConditionStatusFalse, domain.OneTimeWindowsUnsupportedReason, oneTimeWindowsCompatibilityMessage); err != nil {
+			return false, false, err
 		}
 		return false, false, nil
 	}

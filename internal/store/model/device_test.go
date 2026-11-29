@@ -30,7 +30,7 @@ func TestDeviceToApiResourceRenderedOneTimeWindows(t *testing.T) {
 				Annotations: JSONMap[string, string]{domain.DeviceAnnotationRenderedVersion: "1"},
 			},
 			Spec:   MakeJSONField(spec),
-			Status: MakeJSONField(domain.DeviceStatus{SystemInfo: domain.DeviceSystemInfo{OneTimeWindowsEligible: eligible}}),
+			Status: MakeJSONField(domain.DeviceStatus{Capabilities: &domain.DeviceCapabilities{OneTimeWindowsEligible: eligible}}),
 		}
 	}
 

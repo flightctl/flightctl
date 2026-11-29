@@ -66,6 +66,9 @@ func EmitDeviceUpdatedEvent(ctx context.Context, eventsService events.Service, l
 	if domain.DeviceRequiresFirmwareHold(oldDevice) != domain.DeviceRequiresFirmwareHold(newDevice) {
 		updateDetails = ensureUpdatedField(updateDetails, domain.UpdatedFieldStatusFirmware)
 	}
+	if oneTimeWindowsCapabilityChanged(oldDevice, newDevice) {
+		updateDetails = ensureUpdatedField(updateDetails, domain.UpdatedFieldStatusCapabilitiesOneTimeWindowsEligible)
+	}
 	// Fleet matching needs an explicit gate-change field when the agent reports
 	// hook completion; a generic status event only reconciles device labels.
 	if domain.IsDeviceEnrollmentHooksGated(oldDevice) && !domain.IsDeviceEnrollmentHooksGated(newDevice) {
@@ -142,6 +145,22 @@ func ensureUpdatedField(details *domain.ResourceUpdatedDetails, field domain.Res
 	}
 	details.UpdatedFields = append(details.UpdatedFields, field)
 	return details
+}
+
+func oneTimeWindowsCapabilityChanged(oldDevice, newDevice *domain.Device) bool {
+	oldCapability := oneTimeWindowsCapability(oldDevice)
+	newCapability := oneTimeWindowsCapability(newDevice)
+	if oldCapability == nil || newCapability == nil {
+		return oldCapability != newCapability
+	}
+	return *oldCapability != *newCapability
+}
+
+func oneTimeWindowsCapability(device *domain.Device) *bool {
+	if device == nil || device.Status == nil || device.Status.Capabilities == nil {
+		return nil
+	}
+	return device.Status.Capabilities.OneTimeWindowsEligible
 }
 
 func deviceSpecsChanged(oldDevice, newDevice *domain.Device) bool {
