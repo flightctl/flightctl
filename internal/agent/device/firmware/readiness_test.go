@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
@@ -100,6 +101,20 @@ func TestReadinessAssessment(t *testing.T) {
 			require.Equal(t, tc.state, got.State)
 			require.Equal(t, tc.reason, got.Reason)
 			require.Equal(t, "boot", got.BootID)
+			hold := m.CheckAdmission(context.Background(), nil)
+			require.ErrorIs(t, hold, deviceerrors.ErrFirmwareAdmissionHeld)
+			require.True(t, deviceerrors.IsRetryable(hold))
+			if tc.state != ReadinessSupported {
+				require.ErrorContains(t, hold, tc.reason)
+			} else {
+				require.ErrorContains(t, hold, "FirmwareLifecycleUnavailable")
+				target := &api.FirmwareSpec{Profile: p.name, Updater: api.FirmwareUpdaterSpec{Name: updater.Name, Version: updater.Version}}
+				require.ErrorContains(t, m.CheckAdmission(context.Background(), target), "FirmwareLifecycleUnavailable")
+				target.Updater.Version = "different"
+				require.ErrorContains(t, m.CheckAdmission(context.Background(), target), "UnqualifiedFirmwareTarget")
+				target.Profile = "different"
+				require.ErrorContains(t, m.CheckAdmission(context.Background(), target), "UnqualifiedFirmwareTarget")
+			}
 			if tc.state == ReadinessSupported {
 				require.Equal(t, []api.FirmwareSupportedUpdater{updater}, got.Support.Updaters)
 				for _, cached := range []bool{true, false} {
@@ -141,4 +156,31 @@ func TestReadinessStatusWithoutDesiredFirmware(t *testing.T) {
 			require.NoError(t, errors.Join(status.Firmware.Validate()...))
 		})
 	}
+}
+
+func TestReadinessStatusPreservesFirmwareHistory(t *testing.T) {
+	bootID := "boot-2"
+	m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) {
+		return systeminfo.FirmwareHostInfo{BootID: bootID}, nil
+	})
+	prior := &api.FirmwareStatus{
+		BootID: "boot-1", Support: &api.FirmwareSupportStatus{Supported: true},
+		Attempt:    &api.FirmwareAttemptStatus{Id: "attempt"},
+		Components: []api.FirmwareComponentStatus{{Name: "system"}},
+	}
+	report := api.DeviceStatus{Firmware: prior}
+	require.NoError(t, m.Status(context.Background(), &report))
+	require.Nil(t, report.Firmware.Support)
+	require.Equal(t, "boot-2", report.Firmware.BootID)
+	require.Equal(t, prior.Attempt, report.Firmware.Attempt)
+	require.Equal(t, prior.Components, report.Firmware.Components)
+	require.True(t, prior.Support.Supported)
+	bootID = ""
+	snapshot := report.Firmware
+	require.NoError(t, m.Status(context.Background(), &report))
+	require.Same(t, snapshot, report.Firmware)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, m.Status(ctx, &report), context.Canceled)
+	require.Same(t, snapshot, report.Firmware)
 }

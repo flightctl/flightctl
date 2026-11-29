@@ -3,6 +3,7 @@ package systeminfo
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,6 +44,23 @@ func TestReadFirmwareHostInfo(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, "boot-two", got.BootID)
 	require.Empty(t, got.BoardCompatible)
+
+	write("/sys/firmware/devicetree/base/compatible", "vendor,carrier")
+	_, err = manager.ReadFirmwareHostInfo(context.Background())
+	require.ErrorContains(t, err, "invalid device-tree compatible list")
+
+	write("/sys/firmware/devicetree/base/compatible", "vendor,carrier\x00")
+	write(osReleasePath, "ID=rhel\nID=other\n")
+	_, err = manager.ReadFirmwareHostInfo(context.Background())
+	require.ErrorContains(t, err, "conflicting OS identity")
+
+	write(osReleasePath, strings.Repeat("a", 16*1024+1))
+	_, err = manager.ReadFirmwareHostInfo(context.Background())
+	require.ErrorContains(t, err, "file exceeds read limit")
+
+	write(bootIDPath, " ")
+	_, err = manager.ReadFirmwareHostInfo(context.Background())
+	require.ErrorContains(t, err, "boot identity unavailable")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
