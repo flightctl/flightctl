@@ -175,6 +175,9 @@ func TestReadinessStatusPreservesFirmwareHistory(t *testing.T) {
 	require.Equal(t, prior.Attempt, report.Firmware.Attempt)
 	require.Equal(t, prior.Components, report.Firmware.Components)
 	require.True(t, prior.Support.Supported)
+	sameBootReport := report.Firmware
+	require.NoError(t, m.Status(context.Background(), &report))
+	require.Equal(t, sameBootReport, report.Firmware)
 	bootID = ""
 	snapshot := report.Firmware
 	require.NoError(t, m.Status(context.Background(), &report))
