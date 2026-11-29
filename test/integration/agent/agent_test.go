@@ -530,8 +530,8 @@ var _ = Describe("Device Agent behavior", func() {
 
 	})
 
-	When("a fleet update is blocked by an expired one-time window", func() {
-		It("should apply the device configuration after a later window opens", func() {
+	When("a device update is blocked by an expired one-time window", func() {
+		It("should remain blocked across restart and apply a later authorized revision", func() {
 			const configPath = "/etc/policy-window"
 
 			fleetName := "policy-window-" + strconv.FormatInt(time.Now().UnixNano(), 10)
@@ -595,45 +595,68 @@ var _ = Describe("Device Agent behavior", func() {
 				}
 				return device.Status.Config.RenderedVersion
 			}
+			getRenderedSpecVersion := func() string {
+				rendered, err := h.DeviceStore.GetRendered(h.Context, org.DefaultID, deviceName, nil, "")
+				if err != nil {
+					return ""
+				}
+				return rendered.Version()
+			}
 			Eventually(getRenderedVersion, TIMEOUT, POLLING).ShouldNot(BeEmpty())
-			baselineRenderedVersion := getRenderedVersion()
+			Eventually(getRenderedSpecVersion, TIMEOUT, POLLING).ShouldNot(BeEmpty())
+			baselineRenderedSpecVersion := getRenderedSpecVersion()
+			Eventually(getRenderedVersion, TIMEOUT, POLLING).Should(Equal(baselineRenderedSpecVersion))
 
-			updatedFleet, getStatus := h.Fleet.GetFleet(h.AuthenticatedContext(h.Context), org.DefaultID, fleetName, v1beta1.GetFleetParams{})
+			device, getStatus := h.Device.GetDevice(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName)
 			Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK))
-			updatedFleet.Spec.Template.Spec.Config = configProvider("blocked")
-			updatedFleet.Spec.Template.Spec.UpdatePolicy = policy(oneTimeSchedule(time.Now().Add(-2*time.Hour), "1m"))
-
-			_, status = h.Fleet.ReplaceFleet(h.AuthenticatedContext(h.Context), org.DefaultID, fleetName, *updatedFleet, true)
+			Expect(device.Spec).ToNot(BeNil())
+			device.Spec.Config = configProvider("blocked")
+			device.Spec.UpdatePolicy = policy(oneTimeSchedule(time.Now().Add(-2*time.Hour), "1m"))
+			_, status = h.Device.ReplaceDevice(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName, *device, nil, false, false)
 			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
 
-			Eventually(getRenderedVersion, TIMEOUT, POLLING).ShouldNot(Equal(baselineRenderedVersion))
-			expiredRenderedVersion := getRenderedVersion()
+			Eventually(func() bool {
+				version := getRenderedSpecVersion()
+				return version != "" && version != baselineRenderedSpecVersion
+			}, TIMEOUT, POLLING).Should(BeTrue())
+			expiredRenderedSpecVersion := getRenderedSpecVersion()
 
+			Consistently(func() bool {
+				return getRenderedVersion() == baselineRenderedSpecVersion
+			}, "5s", POLLING).Should(BeTrue())
 			Consistently(func() bool {
 				_, err := os.Stat(filepath.Join(h.TestDirPath, configPath))
 				return os.IsNotExist(err)
 			}, "5s", POLLING).Should(BeTrue())
 
-			updatedFleet, getStatus = h.Fleet.GetFleet(h.AuthenticatedContext(h.Context), org.DefaultID, fleetName, v1beta1.GetFleetParams{})
-			Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK))
-			updatedFleet.Spec.Template.Spec.Config = configProvider("authorized")
-			updatedFleet.Spec.Template.Spec.UpdatePolicy = policy(oneTimeSchedule(time.Now().Add(-1*time.Minute), "1h"))
+			// Recreate the agent process while the update window is still expired.
+			// The persisted desired spec must not be admitted as ready just because
+			// the in-memory policy manager was recreated.
+			h.RestartAgent()
+			Consistently(func() bool {
+				return getRenderedVersion() == baselineRenderedSpecVersion
+			}, "5s", POLLING).Should(BeTrue())
+			Consistently(func() bool {
+				_, err := os.Stat(filepath.Join(h.TestDirPath, configPath))
+				return os.IsNotExist(err)
+			}, "5s", POLLING).Should(BeTrue())
 
-			_, status = h.Fleet.ReplaceFleet(h.AuthenticatedContext(h.Context), org.DefaultID, fleetName, *updatedFleet, true)
-			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
-
-			// A policy-blocked device keeps the fleet rollout in progress, so the
-			// rollout controller defers the next fleet revision. Update the device
-			// spec directly to deliver that later desired revision and exercise the
-			// real rendered-spec and reconciliation path.
-			device, getStatus := h.Device.GetDevice(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName)
+			// Deliver a later desired revision directly so the test exercises the
+			// rendered-spec and reconciliation path without depending on rollout
+			// scheduling after the policy-blocked revision.
+			device, getStatus = h.Device.GetDevice(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName)
 			Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK))
 			Expect(device.Spec).ToNot(BeNil())
 			device.Spec.Config = configProvider("authorized")
 			device.Spec.UpdatePolicy = policy(oneTimeSchedule(time.Now().Add(-1*time.Minute), "1h"))
 			_, status = h.Device.ReplaceDevice(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName, *device, nil, false, false)
 			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
-			Eventually(getRenderedVersion, TIMEOUT, POLLING).ShouldNot(Equal(expiredRenderedVersion))
+			Eventually(func() bool {
+				version := getRenderedSpecVersion()
+				return version != "" && version != expiredRenderedSpecVersion
+			}, TIMEOUT, POLLING).Should(BeTrue())
+			authorizedRenderedSpecVersion := getRenderedSpecVersion()
+			Eventually(getRenderedVersion, TIMEOUT, POLLING).Should(Equal(authorizedRenderedSpecVersion))
 
 			waitForFile(configPath, deviceName, h.TestDirPath, lo.ToPtr("authorized"), lo.ToPtr(0600))
 		})

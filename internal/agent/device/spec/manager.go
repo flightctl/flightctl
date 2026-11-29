@@ -195,6 +195,16 @@ func (s *manager) Ensure() error {
 	s.cache.update(Desired, desired)
 	s.cache.update(Rollback, rollback)
 
+	// Rehydrate the policy manager before queueing the persisted desired spec.
+	// Otherwise a newly created policy manager treats both policies as unset and
+	// can admit a policy-blocked update during the first reconciliation after a
+	// restart.
+	if desired.Spec != nil && s.policyManager != nil {
+		if err := s.policyManager.Sync(context.TODO(), desired.Spec); err != nil {
+			s.log.Errorf("Failed to sync persisted device version %s policy manager: %v", desired.Version(), err)
+		}
+	}
+
 	// add the desired spec to the queue this ensures that the device will
 	// reconcile the desired spec on startup.
 	s.queue.Add(context.TODO(), desired)

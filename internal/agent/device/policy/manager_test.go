@@ -781,6 +781,28 @@ func TestMalformedScheduleFailsClosed(t *testing.T) {
 	}
 }
 
+func TestSyncReturnsBothScheduleErrors(t *testing.T) {
+	logger := log.NewPrefixLogger("test")
+	manager := NewManager(logger).(*manager)
+
+	err := manager.Sync(context.Background(), &v1beta1.DeviceSpec{
+		UpdatePolicy: &v1beta1.DeviceUpdatePolicySpec{
+			DownloadSchedule: &v1beta1.UpdateSchedule{
+				TimeZone:           lo.ToPtr(v1beta1.TimeZone("UTC")),
+				At:                 v1beta1.CronExpression("not-a-cron"),
+				StartGraceDuration: v1beta1.Duration("5m"),
+			},
+			UpdateSchedule: &v1beta1.UpdateSchedule{
+				TimeZone: lo.ToPtr(v1beta1.TimeZone("Invalid/Timezone")),
+			},
+		},
+	})
+
+	require.Error(t, err)
+	require.ErrorContains(t, err, "failed to parse download schedule")
+	require.ErrorContains(t, err, "failed to parse update schedule")
+}
+
 func TestAbsentScheduleIsReady(t *testing.T) {
 	manager := NewManager(log.NewPrefixLogger("test")).(*manager)
 

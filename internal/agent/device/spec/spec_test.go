@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	stdos "os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/flightctl/flightctl/internal/container"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/poll"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -276,6 +278,62 @@ func TestEnsure(t *testing.T) {
 		mockPriorityQueue.EXPECT().Add(gomock.Any(), gomock.Any()).Times(1)
 		err := s.Ensure()
 		require.NoError(err)
+	})
+
+	t.Run("restores persisted policy before queueing desired spec", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+
+		log := log.NewPrefixLogger("test")
+		tempDir := t.TempDir()
+		readWriter := fileio.NewReadWriter(
+			fileio.NewReader(fileio.WithReaderRootDir(tempDir)),
+			fileio.NewWriter(fileio.WithWriterRootDir(tempDir)),
+		)
+
+		current := newVersionedDevice("1")
+		desired := newVersionedDevice("2")
+		desired.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{
+			UpdateSchedule: &v1beta1.UpdateSchedule{
+				TimeZone:           lo.ToPtr(v1beta1.TimeZone("UTC")),
+				At:                 v1beta1.CronExpression("0 12 * * *"),
+				StartGraceDuration: v1beta1.Duration("5m"),
+			},
+		}
+		rollback := newVersionedDevice("1")
+		for name, device := range map[string]*v1beta1.Device{
+			"current.json":  current,
+			"desired.json":  desired,
+			"rollback.json": rollback,
+		} {
+			data, err := json.Marshal(device)
+			require.NoError(err)
+			require.NoError(stdos.WriteFile(filepath.Join(tempDir, name), data, 0o600))
+		}
+
+		mockPriorityQueue := NewMockPriorityQueue(ctrl)
+		mockPolicyManager := policy.NewMockManager(ctrl)
+		mockPolicyManager.EXPECT().Sync(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, restored *v1beta1.DeviceSpec) error {
+			require.NotNil(restored.UpdatePolicy)
+			require.Equal(desired.Spec.UpdatePolicy.UpdateSchedule.At, restored.UpdatePolicy.UpdateSchedule.At)
+			require.Equal(desired.Spec.UpdatePolicy.UpdateSchedule.StartGraceDuration, restored.UpdatePolicy.UpdateSchedule.StartGraceDuration)
+			require.Equal(desired.Spec.UpdatePolicy.UpdateSchedule.TimeZone, restored.UpdatePolicy.UpdateSchedule.TimeZone)
+			return nil
+		})
+		mockPriorityQueue.EXPECT().Add(gomock.Any(), gomock.Any())
+
+		s := &manager{
+			currentPath:      "current.json",
+			desiredPath:      "desired.json",
+			rollbackPath:     "rollback.json",
+			deviceReadWriter: readWriter,
+			policyManager:    mockPolicyManager,
+			queue:            mockPriorityQueue,
+			cache:            newCache(log),
+			log:              log,
+		}
+
+		require.NoError(s.Ensure())
 	})
 }
 
