@@ -170,15 +170,19 @@ func (s *Skopeo) copy(ctx context.Context, src, dest string, preserveDigests boo
 		operation = "copy preserving digests"
 	}
 	args = append(args, src, dest)
-	if options.pullSecretPath != "" {
-		exists, err := s.readWriter.PathExists(options.pullSecretPath)
+	pullSecretPath, err := options.pullSecret()
+	if err != nil {
+		return err
+	}
+	if pullSecretPath != "" {
+		exists, err := s.readWriter.PathExists(pullSecretPath)
 		if err != nil {
 			return fmt.Errorf("check pull secret path: %w", err)
 		}
 		if !exists {
-			return fmt.Errorf("pull secret path %s does not exist", options.pullSecretPath)
+			return fmt.Errorf("pull secret path %s does not exist", pullSecretPath)
 		}
-		args = append(args, "--src-authfile", options.pullSecretPath)
+		args = append(args, "--src-authfile", pullSecretPath)
 	} else if !options.defaultAuth {
 		args = append(args, "--src-no-creds")
 	}
@@ -358,7 +362,10 @@ func (s *Skopeo) inspectRaw(ctx context.Context, image string, options *clientOp
 }
 
 func (s *Skopeo) appendAuthArgs(args []string, options *clientOptions) ([]string, error) {
-	pullSecretPath := options.pullSecretPath
+	pullSecretPath, err := options.pullSecret()
+	if err != nil {
+		return nil, err
+	}
 	if pullSecretPath == "" {
 		if options.defaultAuth {
 			return args, nil

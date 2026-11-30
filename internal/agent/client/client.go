@@ -101,6 +101,8 @@ type ClientOption func(*clientOptions)
 
 type clientOptions struct {
 	pullSecretPath       string
+	pullSecretErr        error
+	pullSecretRequired   bool
 	signaturePolicyPath  string
 	repositoryConfigPath string
 	criConfigPath        string
@@ -114,6 +116,25 @@ func WithPullSecret(path string) ClientOption {
 	return func(opts *clientOptions) {
 		opts.pullSecretPath = path
 	}
+}
+
+// WithRequiredPullSecret requires the staged file or returns its preparation error.
+func WithRequiredPullSecret(path string, err error) ClientOption {
+	return func(opts *clientOptions) {
+		opts.pullSecretPath = path
+		opts.pullSecretErr = err
+		opts.pullSecretRequired = true
+	}
+}
+
+func (opts *clientOptions) pullSecret() (string, error) {
+	if opts.pullSecretErr != nil {
+		return "", opts.pullSecretErr
+	}
+	if opts.pullSecretRequired && opts.pullSecretPath == "" {
+		return "", fmt.Errorf("required pull secret path is empty")
+	}
+	return opts.pullSecretPath, nil
 }
 
 // WithSignaturePolicy sets the signature policy file that an image pull must
