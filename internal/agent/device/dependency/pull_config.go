@@ -40,9 +40,10 @@ type PullConfigResolver interface {
 	Cleanup()
 }
 
-// GeneratedConfigSource provides private staging for registry authentication.
+// GeneratedConfigSource provides private staging for registry configuration.
 type GeneratedConfigSource interface {
 	StagedPath(livePath string) (string, bool)
+	StagedTransport() client.RegistryTransport
 	StageAuthoredAuth(user v1beta1.Username, data []byte) (string, error)
 }
 

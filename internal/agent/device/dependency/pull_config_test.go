@@ -19,7 +19,12 @@ import (
 
 type stagedConfig struct {
 	generated map[string]string
+	transport client.RegistryTransport
 	stage     func(v1beta1.Username, []byte) (string, error)
+}
+
+func (src stagedConfig) StagedTransport() client.RegistryTransport {
+	return src.transport
 }
 
 func (src stagedConfig) StagedPath(path string) (string, bool) {

@@ -42,6 +42,9 @@ type recordOutput struct {
 	GID       uint32     `json:"gid"`
 	Installed string     `json:"installed,omitempty"`
 	Pending   string     `json:"pending,omitempty"`
+	// CreatedDir records that publishing created the parent directory, which
+	// is removed with the file when it is left empty.
+	CreatedDir bool `json:"createdDir,omitempty"`
 }
 
 // target returns the output location an entry describes, without contents.
@@ -52,6 +55,8 @@ func (f recordOutput) target() (output, bool) {
 		home, ok := strings.CutSuffix(f.Path, "/"+consts.ContainersAuthRelativePath)
 		file.account = userutil.Account{HomeDir: home, UID: f.UID, GID: f.GID}
 		return file, ok
+	case kindCA:
+		return file, true
 	default:
 		return file, false
 	}
@@ -123,7 +128,12 @@ func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.An
 			// Keep confirmed path ownership while repairing a missing or replaced file.
 			installed = prior.Installed
 		}
-		entry := recordOutput{Kind: file.kind, Path: path, UID: file.account.UID, GID: file.account.GID, Installed: installed}
+		entry := recordOutput{Kind: file.kind, Path: path, UID: file.account.UID, GID: file.account.GID, Installed: installed, CreatedDir: prior.CreatedDir}
+		if prior.Path == "" {
+			if entry.CreatedDir, err = createsDirectory(rw, file); err != nil {
+				return err
+			}
+		}
 		if !matches {
 			entry.Pending = rand.Text()
 		}
@@ -200,6 +210,9 @@ func (m *manager) validRecordTarget(entry recordOutput) bool {
 	switch file.kind {
 	case kindAuth:
 		return m.allowedHome(file.account.HomeDir) && file.path == filepath.Join(file.account.HomeDir, consts.ContainersAuthRelativePath)
+	case kindCA:
+		host := filepath.Dir(file.path)
+		return validEndpointDir(filepath.Base(host)) && file.path == certificatePath(filepath.Base(host)) && filepath.Dir(host) == consts.ContainersCertsDir
 	default:
 		return false
 	}
@@ -303,8 +316,36 @@ func matchesOutput(dir fileio.Anchor, desired output) (bool, error) {
 	return bytes.Equal(data, desired.data), err
 }
 
+// createsDirectory reports whether publishing a certificate creates its host
+// directory.
+func createsDirectory(rw fileio.ReadWriter, file output) (bool, error) {
+	if file.kind != kindCA {
+		return false, nil
+	}
+	dir, err := openOutputDir(rw, file, destinationOptions{readOnly: true})
+	if err != nil {
+		return false, err
+	}
+	if dir == nil {
+		return true, nil
+	}
+	_ = dir.Close() // The existence check has finished.
+	return false, nil
+}
+
 func removeOutput(rw fileio.ReadWriter, entry recordOutput) error {
 	file, _ := entry.target() // readRecord has validated the path.
+	if err := removeOutputFile(rw, file, entry); err != nil {
+		return err
+	}
+	if entry.CreatedDir {
+		_, err := rw.RemoveEmptyDir(filepath.Dir(file.path))
+		return err
+	}
+	return nil
+}
+
+func removeOutputFile(rw fileio.ReadWriter, file output, entry recordOutput) error {
 	dir, err := openOutputDir(rw, file, destinationOptions{})
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil

@@ -21,15 +21,23 @@ import (
 )
 
 const (
-	authName = "auth.json"
-	authMode = 0o600
+	authName       = "auth.json"
+	authMode       = 0o600
+	caName         = "ca.crt"
+	systemFileMode = 0o644
+	systemDirMode  = 0o755
 )
+
+var containersConfigDir = filepath.Dir(consts.ContainersRegistriesConfPath)
 
 // outputKind identifies a native file type written by the handler. The empty
 // value is container authentication.
 type outputKind string
 
-const kindAuth outputKind = ""
+const (
+	kindAuth outputKind = ""
+	kindCA   outputKind = "ca"
+)
 
 type output struct {
 	kind    outputKind
@@ -40,7 +48,12 @@ type output struct {
 
 func (o output) name() string { return filepath.Base(o.path) }
 
-func (o output) mode() fs.FileMode { return authMode }
+func (o output) mode() fs.FileMode {
+	if o.kind == kindAuth {
+		return authMode
+	}
+	return systemFileMode
+}
 
 // owner returns the account that owns the file, or nil for files owned by the
 // agent process.
@@ -54,7 +67,10 @@ func (o output) owner() *fileio.Ownership {
 // openOutputDir opens the directory that holds file. It returns a nil anchor
 // when only intermediate directories are absent and opts does not create them.
 func openOutputDir(rw fileio.ReadWriter, file output, opts destinationOptions) (fileio.Anchor, error) {
-	return openDestination(rw, file.account, opts)
+	if file.kind == kindAuth {
+		return openDestination(rw, file.account, opts)
+	}
+	return openSystemDir(rw, filepath.Dir(file.path), file.name(), opts)
 }
 
 type desiredOutputs struct {
@@ -88,6 +104,9 @@ func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec) (desire
 		return desiredOutputs{}, err
 	}
 	plan := desiredOutputs{files: make(map[string]output), authored: authored}
+	if err := planCertificates(registries, authored, plan.files); err != nil {
+		return desiredOutputs{}, err
+	}
 	if len(groups) == 0 {
 		return plan, nil
 	}
@@ -144,6 +163,38 @@ func validateResources(resources *[]v1beta1.ConfigResource) ([]v1beta1.RegistryC
 		registries = append(registries, reg)
 	}
 	return registries, nil
+}
+
+// planCertificates adds the CA bundle of each endpoint unless its destination
+// is authored.
+func planCertificates(registries []v1beta1.RegistryConfigResource, authored config.AuthoredFiles, files map[string]output) error {
+	for _, reg := range registries {
+		if reg.CaCrt == nil {
+			continue
+		}
+		if !validEndpointDir(reg.Registry) {
+			return fmt.Errorf("%w: invalid registry endpoint %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(reg.Registry))
+		}
+		data, err := base64.StdEncoding.DecodeString(*reg.CaCrt)
+		if err != nil {
+			return fmt.Errorf("%w: decode CA bundle for %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(reg.Registry))
+		}
+		path := certificatePath(reg.Registry)
+		if _, ok := authored.File(path); ok {
+			continue
+		}
+		files[path] = output{kind: kindCA, path: path, data: data}
+	}
+	return nil
+}
+
+func certificatePath(registry string) string {
+	return filepath.Join(consts.ContainersCertsDir, registry, caName)
+}
+
+// validEndpointDir reports whether name is usable as a single directory entry.
+func validEndpointDir(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
 }
 
 // ContainerAuthPaths lists the persistent authored authentication candidates for a container account.
@@ -294,15 +345,54 @@ func openDestination(rw fileio.ReadWriter, account userutil.Account, opts destin
 			}
 		}
 	}
-	info, err := a.Lstat(authName)
-	if errors.Is(err, fs.ErrNotExist) || (err == nil && info.IsRegular() && info.Nlink == 1) {
-		return a, nil
+	return checkDestinationFile(a, authName, filepath.Join(account.HomeDir, consts.ContainersAuthRelativePath))
+}
+
+// openSystemDir opens dir beneath /etc/containers, creating missing
+// directories when requested. /etc/containers itself must exist. It returns a
+// nil anchor when only directories beneath it are absent and opts does not
+// create them.
+func openSystemDir(rw fileio.ReadWriter, dir, name string, opts destinationOptions) (fileio.Anchor, error) {
+	rel, err := filepath.Rel(containersConfigDir, dir)
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return nil, fmt.Errorf("%w: invalid destination %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(dir))
 	}
-	_ = a.Close() // Preserve the auth file validation error.
+	a, err := openDirectory(rw, containersConfigDir, opts.readOnly)
 	if err != nil {
 		return nil, err
 	}
-	return nil, fmt.Errorf("%w: %w", deviceerrors.ErrUnsafeFileType, deviceerrors.WithElement(filepath.Join(account.HomeDir, consts.ContainersAuthRelativePath)))
+	for component := range strings.SplitSeq(rel, "/") {
+		if opts.create {
+			if err := a.Revalidate(); err != nil {
+				_ = a.Close() // Preserve the path validation error.
+				return nil, err
+			}
+		}
+		next, err := a.OpenDir(component, fileio.DirOptions{Create: opts.create, Perm: systemDirMode})
+		_ = a.Close() // OpenDir handles durability before returning.
+		if !opts.create && errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		a = next
+	}
+	return checkDestinationFile(a, name, filepath.Join(dir, name))
+}
+
+// checkDestinationFile returns dir when name is absent or a regular file with
+// a single link, and closes dir otherwise.
+func checkDestinationFile(dir fileio.Anchor, name, path string) (fileio.Anchor, error) {
+	info, err := dir.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && info.IsRegular() && info.Nlink == 1) {
+		return dir, nil
+	}
+	_ = dir.Close() // Preserve the destination validation error.
+	if err != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("%w: %w", deviceerrors.ErrUnsafeFileType, deviceerrors.WithElement(path))
 }
 
 func checkDirectoryOwner(dir fileio.Anchor, uid uint32) error {
