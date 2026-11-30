@@ -1,6 +1,7 @@
 package client
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -51,8 +52,14 @@ var transportCases = []struct {
 }
 
 func TestPodmanRegistryTransport(t *testing.T) {
+	// Podman receives references it cannot parse locally, so those keep verification.
+	cases := append(slices.Clone(transportCases), struct {
+		name  string
+		image string
+		args  []string
+	}{name: "When the reference cannot be parsed it should keep verification", image: "registry.example.com:5000/Team/App:v1"})
 	for _, artifact := range []bool{false, true} {
-		for _, tc := range transportCases {
+		for _, tc := range cases {
 			name := "image/" + tc.name
 			if artifact {
 				name = "artifact/" + tc.name
