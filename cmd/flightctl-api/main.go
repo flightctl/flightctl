@@ -159,7 +159,7 @@ func main() {
 			log.Fatalf("creating listener: %s", err)
 		}
 		// we pass the grpc server for now, to let the console sessions to establish a connection in grpc
-		server := apiserver.New(log, cfg, db, caClient, listener, provider, agentServer.GetGRPCServer())
+		server := apiserver.New(log, cfg, db, caClient, listener, provider, agentServer.GetGRPCServer(), agentServer.LinkDispatcher())
 		if err := server.Run(ctx); err != nil {
 			log.Fatalf("Error running server: %s", err)
 		}

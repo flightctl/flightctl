@@ -365,6 +365,40 @@ func TestFormatTimestampTruncatesBelowMicroseconds(t *testing.T) {
 	require.Equal(t, "2026-11-17T09:14:02.481913Z", got)
 }
 
+func TestUnmarshalPayload(t *testing.T) {
+	t.Run("When a payload this package encoded is decoded it should round-trip", func(t *testing.T) {
+		for _, want := range []devicelogs.Payload{
+			{Content: "a line\n"},
+			{Content: ""},
+			{Content: "x", BacklogComplete: true},
+			{Content: "y", Truncated: true},
+			{Content: "z", Rotated: true},
+			{Content: "embedded\nnewline\n", BacklogComplete: true, Truncated: true, Rotated: true},
+		} {
+			raw, err := devicelogs.EncodePayload(want)
+			require.NoError(t, err)
+
+			got, err := devicelogs.UnmarshalPayload(raw)
+			require.NoError(t, err)
+			require.Equal(t, want, *got)
+		}
+	})
+
+	t.Run("When content is absent it should be refused rather than read as empty", func(t *testing.T) {
+		// A flag-only message carries an empty content, so absence and the
+		// empty string cannot be the same thing.
+		_, err := devicelogs.UnmarshalPayload([]byte(`{"truncated":true}`))
+		require.Error(t, err)
+	})
+
+	t.Run("When the payload is not an object it should be refused", func(t *testing.T) {
+		for _, raw := range []string{`not json`, `[]`, `{"content":1}`} {
+			_, err := devicelogs.UnmarshalPayload([]byte(raw))
+			require.Error(t, err, "payload %q", raw)
+		}
+	})
+}
+
 func TestUnitAndEnumVocabulary(t *testing.T) {
 	t.Run("When a unit pattern uses the supported wildcards it should be accepted", func(t *testing.T) {
 		for _, unit := range []string{"flightctl-agent.service", "sshd@*.service", "a?b.service", "a:b@c_d-e!f.service"} {

@@ -2269,6 +2269,43 @@ The console can be used to download a file from the device to your local machine
 flightctl console device/<some_device_name> -- journalctl -o short-precise --no-pager > journal.log
 ```
 
+## Retrieving Device Logs
+
+A user with `get` permission on the `devices/logs` resource can retrieve a snapshot of a device's systemd journal without holding console access. The two permissions are separate: reading a device's logs no longer requires the ability to run commands on it, and the built-in `flightctl-viewer` and `flightctl-operator` roles include `devices/logs` by default.
+
+Logs are served by `GET /api/v1/devices/{name}/logs`. The response is newline-delimited JSON, one record per line, with the log text carried in a `content` field so that an entry spanning several lines is still one record:
+
+```console
+$ curl --cacert ~/.flightctl/certs/ca.crt -H "Authorization: Bearer $TOKEN" \
+    "https://<server>/api/v1/devices/<some_device_name>/logs?source=journal&units=flightctl-agent.service&tailLines=100"
+
+{"content":"Nov 05 09:14:02 dev-01 flightctl-agent[912]: syncing spec v42\n","backlogComplete":false,"truncated":false,"rotated":false}
+{"content":"Nov 05 09:14:07 dev-01 flightctl-agent[912]: spec v42 applied\n","backlogComplete":false,"truncated":false,"rotated":false}
+```
+
+The journal can be filtered and paged with these query parameters:
+
+| Parameter | Description |
+|---|---|
+| `source` | Required. `journal` for the systemd journal, or `file` for a file under `/var/log` |
+| `units` | Repeat once per unit. Accepts the `*` and `?` wildcards; character classes such as `[ab]` are not supported |
+| `priority` | One of `emergency`, `alert`, `critical`, `error`, `warning`, `notice`, `info`, `debug`. Returns that severity and every more severe one |
+| `boot` | `current` or `previous` |
+| `tailLines` | Return at most this many lines, counted from the end of the result |
+| `lineOffset` | Skip this many lines. Counted from the end when used with `tailLines`, and from the start without it |
+| `sinceSeconds` | Return only the last N seconds. Cannot be combined with `sinceTime` |
+| `sinceTime`, `untilTime` | RFC 3339 instants bounding the result. Both bounds are inclusive |
+
+Successive pages are evaluated independently, so pass `tailLines` with an increasing `lineOffset` to page backwards through a device's journal. A filter that matches nothing is a success, returning one record whose `content` is empty.
+
+A failure detected before any log content has been sent is returned as an ordinary HTTP error with a `Status` body. Once content has been sent the status is already `200`, so a later failure arrives as a final record carrying a `status` instead of `content` — a response is only complete if it ends without one.
+
+> [!NOTE]
+> Log retrieval requires Flight Control agent 1.5 or later. A device reporting an older agent version fails with reason `CapabilityUnsupported`, and the console-based approach below remains available to users who hold `devices/console`. A device that has not reported its agent version is not assumed to be too old: the request is attempted, and a device with no connection to the service fails with reason `DeviceUnreachable` instead. Requesting `source=file` or `follow=true` is accepted by the API but not yet served by the agent.
+
+> [!NOTE]
+> `boot=previous` returns data only on a device whose journal persists across reboots. Supported device images keep the journal in memory, so the usual outcome is a failure with reason `BootUnavailable`.
+
 ## Decommissioning Devices
 
 Decommissioning a device is the proper way to unenroll it and permanently remove it from Flight Control management. When a user requests the decommissioning of a device, the Flight Control service signals to the Flight Control agent to run a decommissioning process. This process includes erasing the agent's management certificate and key and with it the device's Flight Control identity. This is an action that cannot be undone. Decommissioning should be performed before deleting a device.

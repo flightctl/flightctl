@@ -725,6 +725,18 @@ const (
 	Bearer TokenResponseTokenType = "Bearer"
 )
 
+// Defines values for GetDeviceLogsParamsSource.
+const (
+	File    GetDeviceLogsParamsSource = "file"
+	Journal GetDeviceLogsParamsSource = "journal"
+)
+
+// Defines values for GetDeviceLogsParamsBoot.
+const (
+	Current  GetDeviceLogsParamsBoot = "current"
+	Previous GetDeviceLogsParamsBoot = "previous"
+)
+
 // Defines values for ListEventsParamsOrder.
 const (
 	Asc  ListEventsParamsOrder = "asc"
@@ -1698,6 +1710,26 @@ type DeviceList struct {
 
 	// Summary A summary of the devices in the fleet returned when fetching a single Fleet.
 	Summary *DevicesSummary `json:"summary,omitempty"`
+}
+
+// DeviceLogRecord One record of a Device log response. The response body is newline-delimited JSON, carrying one of these objects per line.
+//
+// A record is either a content record, which carries content and the three flags, or a terminal record, which carries only status and ends the stream. A successful response consists of content records alone and carries no terminal record; a terminal record is always a failure, and its status.code is the HTTP status that would have been used had the failure been detected before the response header was sent.
+type DeviceLogRecord struct {
+	// BacklogComplete Marks the transition from the backlog to live output when following.
+	BacklogComplete *bool `json:"backlogComplete,omitempty"`
+
+	// Content Log text. A record whose content does not end with a newline is a continuation of the same logical line, so record boundaries never change which lines a reader reconstitutes. May be the empty string: a valid source with no matching content returns exactly one record whose content is empty.
+	Content *string `json:"content,omitempty"`
+
+	// Rotated Reports the first content read from a replacement file after rotation. It is informational and the retrieval continues.
+	Rotated *bool `json:"rotated,omitempty"`
+
+	// Status Status is a return value for calls that don't return other objects.
+	Status *Status `json:"status,omitempty"`
+
+	// Truncated Reports that the service line cap was reached, making this the final content record. Truncation is a success, and is never set on a terminal record.
+	Truncated *bool `json:"truncated,omitempty"`
 }
 
 // DeviceMultipleOwnersDetectedDetails defines model for DeviceMultipleOwnersDetectedDetails.
@@ -4635,6 +4667,48 @@ type ListDevicesParams struct {
 	// CveId Filter devices by CVE ID. Only returns devices whose OS image digest has the specified vulnerability. Must be a MITRE-style identifier (CVE-YYYY-sequence, e.g. CVE-2024-12345).
 	CveId *string `form:"cveId,omitempty" json:"cveId,omitempty"`
 }
+
+// GetDeviceLogsParams defines parameters for GetDeviceLogs.
+type GetDeviceLogsParams struct {
+	// Source Which log source to read. The journal source accepts the units, priority, boot, sinceSeconds, sinceTime and untilTime parameters and rejects path; the file source accepts path and rejects the others.
+	Source GetDeviceLogsParamsSource `form:"source" json:"source"`
+
+	// Units Systemd unit names, or patterns using the '*' and '?' wildcards, to filter journal entries by. Supply one repeated units parameter per pattern. Character classes are not supported: '[' and ']' are outside the accepted charset and are rejected. Permitted only when source is journal.
+	Units *[]string `form:"units,omitempty" json:"units,omitempty"`
+
+	// Priority Lowest syslog severity to return. Entries of this severity and every more severe one are included. One of emergency, alert, critical, error, warning, notice, info or debug. Permitted only when source is journal.
+	Priority *string `form:"priority,omitempty" json:"priority,omitempty"`
+
+	// Boot Which boot to read the journal from. 'previous' returns data only on a Device whose journal persists across reboots; where it does not, the request fails with reason BootUnavailable. Permitted only when source is journal.
+	Boot *GetDeviceLogsParamsBoot `form:"boot,omitempty" json:"boot,omitempty"`
+
+	// Path Absolute path of the file to read. Must resolve within /var/log after lexical cleaning, with no '..' segment and no trailing '/'. Required when source is file, and rejected when source is journal.
+	Path *string `form:"path,omitempty" json:"path,omitempty"`
+
+	// Follow Stream new log content as it is produced instead of returning a finite snapshot. Cannot be combined with lineOffset, because a live stream has no end to count back from.
+	Follow *bool `form:"follow,omitempty" json:"follow,omitempty"`
+
+	// TailLines Maximum number of rendered logical content lines to return, counted from the end of the filtered result. For the journal source one entry may render as several lines, so this counts lines and not entries. When omitted the whole result is returned, subject to the service line cap.
+	TailLines *int64 `form:"tailLines,omitempty" json:"tailLines,omitempty"`
+
+	// LineOffset Offset in rendered logical content lines. With tailLines it is measured from the end of the result, so the window is the tailLines lines ending at that offset; without tailLines it is measured from the head, skipping that many lines. An offset at or beyond the end of the result is an empty success. Pages are evaluated independently, with no cursor or snapshot anchor.
+	LineOffset *int64 `form:"lineOffset,omitempty" json:"lineOffset,omitempty"`
+
+	// SinceSeconds Return only entries from the last N seconds. Mutually exclusive with sinceTime. Permitted only when source is journal.
+	SinceSeconds *int64 `form:"sinceSeconds,omitempty" json:"sinceSeconds,omitempty"`
+
+	// SinceTime Inclusive lower bound on entry timestamps, as an RFC 3339 instant. Mutually exclusive with sinceSeconds. Permitted only when source is journal.
+	SinceTime *string `form:"sinceTime,omitempty" json:"sinceTime,omitempty"`
+
+	// UntilTime Inclusive upper bound on entry timestamps, as an RFC 3339 instant. Permitted only when source is journal.
+	UntilTime *string `form:"untilTime,omitempty" json:"untilTime,omitempty"`
+}
+
+// GetDeviceLogsParamsSource defines parameters for GetDeviceLogs.
+type GetDeviceLogsParamsSource string
+
+// GetDeviceLogsParamsBoot defines parameters for GetDeviceLogs.
+type GetDeviceLogsParamsBoot string
 
 // GetRenderedDeviceParams defines parameters for GetRenderedDevice.
 type GetRenderedDeviceParams struct {

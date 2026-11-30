@@ -361,6 +361,38 @@ func EncodePayload(p Payload) (json.RawMessage, error) {
 	return json.Marshal(wire)
 }
 
+// UnmarshalPayload decodes one data message body from the JSON the link
+// carries it as.
+//
+// It is the originator's half of the schema, used by the service once a
+// payload has already passed the envelope's strict decoder at the link
+// boundary and been re-encoded for the record it travels in. Validating
+// strictly a second time would be checking the service's own output, so this
+// is an ordinary decode; the member names are the same ones DecodePayload
+// enforces.
+func UnmarshalPayload(raw json.RawMessage) (*Payload, error) {
+	var wire struct {
+		Content         *string `json:"content"`
+		BacklogComplete bool    `json:"backlogComplete"`
+		Truncated       bool    `json:"truncated"`
+		Rotated         bool    `json:"rotated"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
+		return nil, fmt.Errorf("decoding payload: %w", err)
+	}
+	if wire.Content == nil {
+		// The empty string is a legitimate content value, so absence cannot
+		// be read as empty.
+		return nil, fmt.Errorf("missing required member %q in payload", "content")
+	}
+	return &Payload{
+		Content:         *wire.Content,
+		BacklogComplete: wire.BacklogComplete,
+		Truncated:       wire.Truncated,
+		Rotated:         wire.Rotated,
+	}, nil
+}
+
 // DecodePayload validates and decodes one data message body.
 func DecodePayload(payload *protocol.Value) (*Payload, error) {
 	const where = "payload"

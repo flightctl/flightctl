@@ -1,0 +1,295 @@
+package transportv1beta1
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	convert "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
+	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/service/devicelogs"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// stubLogService answers one canned outcome and records the request it was
+// given, so the mapping from query parameters onto the service request is
+// checked by the same test that checks the framing.
+type stubLogService struct {
+	stream devicelogs.RecordStream
+	status domain.Status
+	got    devicelogs.Request
+	calls  int
+}
+
+func (s *stubLogService) GetDeviceLogs(_ context.Context, _ uuid.UUID, _ string, req devicelogs.Request) (devicelogs.RecordStream, domain.Status) {
+	s.calls++
+	s.got = req
+	return s.stream, s.status
+}
+
+// recordedStream replays a fixed sequence of records.
+type recordedStream struct {
+	records []devicelogs.Record
+	closed  bool
+}
+
+func (s *recordedStream) Next(context.Context) (devicelogs.Record, bool) {
+	if len(s.records) == 0 {
+		return devicelogs.Record{}, false
+	}
+	record := s.records[0]
+	s.records = s.records[1:]
+	return record, true
+}
+
+func (s *recordedStream) Close() { s.closed = true }
+
+func logsHandler(svc devicelogs.Service) *TransportHandler {
+	return &TransportHandler{devicelogs: svc, converter: convert.NewConverter()}
+}
+
+func serveLogs(t *testing.T, svc devicelogs.Service, query string) *httptest.ResponseRecorder {
+	t.Helper()
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/devices/dev-01/logs?"+query, nil)
+	logsHandler(svc).GetDeviceLogs(w, r, "dev-01", api.GetDeviceLogsParams{Source: "journal"})
+	return w
+}
+
+// bodyLines splits a JSONL body into its records, asserting that each line is
+// one complete JSON object.
+func bodyLines(t *testing.T, body string) []api.DeviceLogRecord {
+	t.Helper()
+	var out []api.DeviceLogRecord
+	scanner := bufio.NewScanner(strings.NewReader(body))
+	scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for scanner.Scan() {
+		var record api.DeviceLogRecord
+		require.NoError(t, json.Unmarshal(scanner.Bytes(), &record), "line is not one JSON object: %q", scanner.Text())
+		out = append(out, record)
+	}
+	require.NoError(t, scanner.Err())
+	return out
+}
+
+func TestGetDeviceLogsFraming(t *testing.T) {
+	t.Run("When content records are written they should be one JSON object per line", func(t *testing.T) {
+		stream := &recordedStream{records: []devicelogs.Record{
+			{Content: "Nov 05 09:14:02 dev-01 agent[912]: syncing spec v42\n"},
+			{Content: "", BacklogComplete: true},
+			{Content: "Nov 05 09:14:07 dev-01 agent[912]: spec v42 applied\n"},
+		}}
+		svc := &stubLogService{stream: stream, status: domain.StatusOK()}
+
+		w := serveLogs(t, svc, "source=journal")
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		assert.Equal(t, ContentTypeJSONL, w.Header().Get("Content-Type"))
+		assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+
+		records := bodyLines(t, w.Body.String())
+		require.Len(t, records, 3)
+		require.NotNil(t, records[0].Content)
+		assert.Equal(t, "Nov 05 09:14:02 dev-01 agent[912]: syncing spec v42\n", *records[0].Content)
+		require.NotNil(t, records[1].BacklogComplete)
+		assert.True(t, *records[1].BacklogComplete)
+		assert.True(t, stream.closed, "the stream must be released when the handler returns")
+	})
+
+	t.Run("When content carries embedded newlines they should not break the framing", func(t *testing.T) {
+		// This is the whole reason the body is JSON per line rather than raw
+		// text: one journal entry under the short format can render as several
+		// lines, and a reader must still see one record.
+		multiline := "Nov 05 09:14:02 dev-01 agent[912]: traceback:\n  line one\n  line two\n"
+		svc := &stubLogService{
+			stream: &recordedStream{records: []devicelogs.Record{{Content: multiline}}},
+			status: domain.StatusOK(),
+		}
+
+		w := serveLogs(t, svc, "source=journal")
+
+		assert.Equal(t, 1, strings.Count(w.Body.String(), "\n"), "the body must be exactly one line")
+		records := bodyLines(t, w.Body.String())
+		require.Len(t, records, 1)
+		assert.Equal(t, multiline, *records[0].Content)
+	})
+
+	t.Run("When content carries HTML-significant characters they should not be escaped away", func(t *testing.T) {
+		content := "<warn> a & b > c\n"
+		svc := &stubLogService{
+			stream: &recordedStream{records: []devicelogs.Record{{Content: content}}},
+			status: domain.StatusOK(),
+		}
+
+		w := serveLogs(t, svc, "source=journal")
+
+		// The default encoder escapes '<', '>' and '&' as \u00XX, which for log
+		// text is pure bloat: this body is read by a JSON decoder and never
+		// interpolated into a document.
+		assert.NotContains(t, w.Body.String(), `\u003c`)
+		assert.Contains(t, w.Body.String(), `<warn> a & b > c`)
+		records := bodyLines(t, w.Body.String())
+		assert.Equal(t, content, *records[0].Content)
+	})
+
+	t.Run("When every flag is false they should still be written so each line has one shape", func(t *testing.T) {
+		svc := &stubLogService{
+			stream: &recordedStream{records: []devicelogs.Record{{Content: "x\n"}}},
+			status: domain.StatusOK(),
+		}
+
+		w := serveLogs(t, svc, "source=journal")
+
+		line := strings.TrimSpace(w.Body.String())
+		assert.Contains(t, line, `"backlogComplete":false`)
+		assert.Contains(t, line, `"truncated":false`)
+		assert.Contains(t, line, `"rotated":false`)
+	})
+
+	t.Run("When a valid source has no content it should be 200 with one empty record", func(t *testing.T) {
+		svc := &stubLogService{
+			stream: &recordedStream{records: []devicelogs.Record{{Content: ""}}},
+			status: domain.StatusOK(),
+		}
+
+		w := serveLogs(t, svc, "source=journal")
+
+		assert.Equal(t, http.StatusOK, w.Code)
+		records := bodyLines(t, w.Body.String())
+		require.Len(t, records, 1)
+		require.NotNil(t, records[0].Content)
+		assert.Equal(t, "", *records[0].Content)
+		assert.Nil(t, records[0].Status, "an empty result is a success and carries no reason")
+	})
+}
+
+func TestGetDeviceLogsErrorTiming(t *testing.T) {
+	t.Run("When the service fails before the header it should be an HTTP error with a Status body", func(t *testing.T) {
+		svc := &stubLogService{status: domain.NewFailureStatus(
+			http.StatusServiceUnavailable, devicelogs.ReasonDeviceUnreachable, "no agent link")}
+
+		w := serveLogs(t, svc, "source=journal")
+
+		assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+		assert.Contains(t, w.Header().Get("Content-Type"), "application/json")
+		assert.NotEqual(t, ContentTypeJSONL, w.Header().Get("Content-Type"))
+
+		var status api.Status
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &status))
+		assert.Equal(t, "Status", status.Kind)
+		assert.Equal(t, "Failure", status.Status)
+		assert.Equal(t, int32(http.StatusServiceUnavailable), status.Code)
+		assert.Equal(t, devicelogs.ReasonDeviceUnreachable, status.Reason)
+	})
+
+	t.Run("When a failure follows content it should be the last record and the status should stay 200", func(t *testing.T) {
+		terminal := domain.NewFailureStatus(http.StatusBadGateway, devicelogs.ReasonRetrievalFailed, "journalctl exited with signal 9")
+		svc := &stubLogService{
+			stream: &recordedStream{records: []devicelogs.Record{
+				{Content: "partial\n"},
+				{Status: &terminal},
+			}},
+			status: domain.StatusOK(),
+		}
+
+		w := serveLogs(t, svc, "source=journal")
+
+		assert.Equal(t, http.StatusOK, w.Code, "the header cannot be rewritten once content has been sent")
+		records := bodyLines(t, w.Body.String())
+		require.Len(t, records, 2)
+
+		require.NotNil(t, records[1].Status)
+		assert.Equal(t, int32(http.StatusBadGateway), records[1].Status.Code)
+		assert.Equal(t, devicelogs.ReasonRetrievalFailed, records[1].Status.Reason)
+		assert.Nil(t, records[1].Content, "a terminal record carries no content")
+		assert.Nil(t, records[1].Truncated, "truncation marks a success and must not appear on a failure")
+	})
+
+	t.Run("When the caller has already gone it should write nothing at all", func(t *testing.T) {
+		svc := &stubLogService{status: domain.NewFailureStatus(499, "Cancelled", "the caller is no longer present")}
+
+		w := httptest.NewRecorder()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/devices/dev-01/logs?source=journal", nil).WithContext(ctx)
+
+		logsHandler(svc).GetDeviceLogs(w, r, "dev-01", api.GetDeviceLogsParams{Source: "journal"})
+
+		assert.Empty(t, w.Body.String())
+	})
+}
+
+func TestGetDeviceLogsRequestMapping(t *testing.T) {
+	t.Run("When every parameter is supplied it should reach the service unchanged", func(t *testing.T) {
+		svc := &stubLogService{stream: &recordedStream{}, status: domain.StatusOK()}
+		units := []string{"flightctl-agent.service", "sshd@*.service"}
+		priority := "warning"
+		boot := api.GetDeviceLogsParamsBoot("previous")
+		follow := true
+		tail := int64(100)
+		offset := int64(50)
+		since := int64(600)
+		sinceTime := "2026-11-30T12:00:00Z"
+		untilTime := "2026-11-30T13:00:00Z"
+
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/devices/dev-01/logs", nil)
+		logsHandler(svc).GetDeviceLogs(w, r, "dev-01", api.GetDeviceLogsParams{
+			Source:       "journal",
+			Units:        &units,
+			Priority:     &priority,
+			Boot:         &boot,
+			Follow:       &follow,
+			TailLines:    &tail,
+			LineOffset:   &offset,
+			SinceSeconds: &since,
+			SinceTime:    &sinceTime,
+			UntilTime:    &untilTime,
+		})
+
+		require.Equal(t, 1, svc.calls)
+		assert.Equal(t, "journal", svc.got.Source)
+		assert.Equal(t, units, svc.got.Units)
+		assert.Equal(t, "warning", svc.got.Priority)
+		assert.Equal(t, "previous", svc.got.Boot)
+		assert.True(t, svc.got.Follow)
+		assert.Equal(t, &tail, svc.got.TailLines)
+		assert.Equal(t, &offset, svc.got.LineOffset)
+		assert.Equal(t, &since, svc.got.SinceSeconds)
+		assert.Equal(t, &sinceTime, svc.got.SinceTime, "the bound is passed through unparsed so the service can name it")
+		assert.Equal(t, &untilTime, svc.got.UntilTime)
+	})
+
+	t.Run("When optional parameters are absent they should stay absent rather than become zero values", func(t *testing.T) {
+		svc := &stubLogService{stream: &recordedStream{}, status: domain.StatusOK()}
+
+		serveLogs(t, svc, "source=journal")
+
+		require.Equal(t, 1, svc.calls)
+		assert.Nil(t, svc.got.TailLines)
+		assert.Nil(t, svc.got.LineOffset, "an absent offset and an explicit zero are different requests")
+		assert.Nil(t, svc.got.SinceSeconds)
+		assert.Nil(t, svc.got.SinceTime)
+		assert.Empty(t, svc.got.Units)
+		assert.False(t, svc.got.Follow)
+	})
+
+	t.Run("When a file source is requested it should reach the service with its path", func(t *testing.T) {
+		svc := &stubLogService{stream: &recordedStream{}, status: domain.StatusOK()}
+		path := "/var/log/messages"
+
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/devices/dev-01/logs", nil)
+		logsHandler(svc).GetDeviceLogs(w, r, "dev-01", api.GetDeviceLogsParams{Source: "file", Path: &path})
+
+		assert.Equal(t, "file", svc.got.Source)
+		assert.Equal(t, path, svc.got.Path)
+	})
+}

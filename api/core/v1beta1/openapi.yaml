@@ -2444,9 +2444,23 @@ paths:
     get:
       tags:
         - device
-      description: Get journal logs from the Device. Placeholder definition that
-        declares the devices/logs RBAC subresource; the query parameters and the
-        response body are not defined yet and the endpoint returns 501.
+      description: >-
+        Retrieve a snapshot of logs from the Device. The request is served over
+        the Device's agent link and requires the devices/logs permission, which
+        is independent of devices/console.
+
+
+        The response body is newline-delimited JSON: one DeviceLogRecord object
+        per line, with log content JSON-escaped so that embedded newlines do not
+        break the framing. The response header is withheld until the agent's
+        first message arrives, so a failure detected before any content has been
+        sent is reported as an HTTP error status with a Status body. Once content
+        has been sent the status is committed to 200, and a later failure is
+        reported in band as a final DeviceLogRecord carrying a status.
+
+
+        A valid source with no matching content is a success, not an error: the
+        response is 200 with a single record whose content is the empty string.
       operationId: getDeviceLogs
       x-rbac:
         resource: devices/logs
@@ -2460,13 +2474,148 @@ paths:
           required: true
           schema:
             type: string
+        - name: source
+          in: query
+          description: >-
+            Which log source to read. The journal source accepts the units,
+            priority, boot, sinceSeconds, sinceTime and untilTime parameters and
+            rejects path; the file source accepts path and rejects the others.
+          required: true
+          schema:
+            type: string
+            enum:
+              - journal
+              - file
+        - name: units
+          in: query
+          description: >-
+            Systemd unit names, or patterns using the '*' and '?' wildcards, to
+            filter journal entries by. Supply one repeated units parameter per
+            pattern. Character classes are not supported: '[' and ']' are outside
+            the accepted charset and are rejected. Permitted only when source is
+            journal.
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 128
+            items:
+              type: string
+              minLength: 1
+              maxLength: 256
+        - name: priority
+          in: query
+          # Deliberately not an enum. Two of the syslog severities are spelled
+          # 'warning' and 'error', and an enum member of either name collides
+          # with an existing generated constant, which renames unrelated public
+          # API identifiers. The accepted values are listed below and enforced
+          # by the service, which rejects anything else with reason
+          # InvalidParameters naming this parameter.
+          description: >-
+            Lowest syslog severity to return. Entries of this severity and every
+            more severe one are included. One of emergency, alert, critical,
+            error, warning, notice, info or debug. Permitted only when source is
+            journal.
+          required: false
+          schema:
+            type: string
+        - name: boot
+          in: query
+          description: >-
+            Which boot to read the journal from. 'previous' returns data only on
+            a Device whose journal persists across reboots; where it does not,
+            the request fails with reason BootUnavailable. Permitted only when
+            source is journal.
+          required: false
+          schema:
+            type: string
+            enum:
+              - current
+              - previous
+        - name: path
+          in: query
+          description: >-
+            Absolute path of the file to read. Must resolve within /var/log after
+            lexical cleaning, with no '..' segment and no trailing '/'. Required
+            when source is file, and rejected when source is journal.
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 4096
+        - name: follow
+          in: query
+          description: >-
+            Stream new log content as it is produced instead of returning a
+            finite snapshot. Cannot be combined with lineOffset, because a live
+            stream has no end to count back from.
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - name: tailLines
+          in: query
+          description: >-
+            Maximum number of rendered logical content lines to return, counted
+            from the end of the filtered result. For the journal source one entry
+            may render as several lines, so this counts lines and not entries.
+            When omitted the whole result is returned, subject to the service
+            line cap.
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: lineOffset
+          in: query
+          description: >-
+            Offset in rendered logical content lines. With tailLines it is
+            measured from the end of the result, so the window is the tailLines
+            lines ending at that offset; without tailLines it is measured from
+            the head, skipping that many lines. An offset at or beyond the end of
+            the result is an empty success. Pages are evaluated independently,
+            with no cursor or snapshot anchor.
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+        - name: sinceSeconds
+          in: query
+          description: >-
+            Return only entries from the last N seconds. Mutually exclusive with
+            sinceTime. Permitted only when source is journal.
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: sinceTime
+          in: query
+          description: >-
+            Inclusive lower bound on entry timestamps, as an RFC 3339 instant.
+            Mutually exclusive with sinceSeconds. Permitted only when source is
+            journal.
+          required: false
+          schema:
+            type: string
+        - name: untilTime
+          in: query
+          description: >-
+            Inclusive upper bound on entry timestamps, as an RFC 3339 instant.
+            Permitted only when source is journal.
+          required: false
+          schema:
+            type: string
       responses:
         "200":
-          description: OK
+          description: >-
+            OK. The body is newline-delimited JSON, one DeviceLogRecord per line.
           content:
-            application/json:
+            application/jsonl:
               schema:
-                type: object
+                $ref: '#/components/schemas/DeviceLogRecord'
         "400":
           description: Bad Request
           content:
@@ -2491,8 +2640,26 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Status'
+        "413":
+          description: Content Too Large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "422":
+          description: Unprocessable Content
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
         "429":
           description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "500":
+          description: Internal Server Error
           content:
             application/json:
               schema:
@@ -2503,8 +2670,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Status'
+        "502":
+          description: Bad Gateway
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
         "503":
           description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "504":
+          description: Gateway Timeout
           content:
             application/json:
               schema:
@@ -8255,6 +8434,48 @@ components:
           type: string
           description: The last time the device was seen by the service.
           format: date-time
+    DeviceLogRecord:
+      type: object
+      description: >-
+        One record of a Device log response. The response body is
+        newline-delimited JSON, carrying one of these objects per line.
+
+
+        A record is either a content record, which carries content and the three
+        flags, or a terminal record, which carries only status and ends the
+        stream. A successful response consists of content records alone and
+        carries no terminal record; a terminal record is always a failure, and
+        its status.code is the HTTP status that would have been used had the
+        failure been detected before the response header was sent.
+      properties:
+        content:
+          type: string
+          description: >-
+            Log text. A record whose content does not end with a newline is a
+            continuation of the same logical line, so record boundaries never
+            change which lines a reader reconstitutes. May be the empty string:
+            a valid source with no matching content returns exactly one record
+            whose content is empty.
+        backlogComplete:
+          type: boolean
+          description: >-
+            Marks the transition from the backlog to live output when following.
+          default: false
+        truncated:
+          type: boolean
+          description: >-
+            Reports that the service line cap was reached, making this the final
+            content record. Truncation is a success, and is never set on a
+            terminal record.
+          default: false
+        rotated:
+          type: boolean
+          description: >-
+            Reports the first content read from a replacement file after
+            rotation. It is informational and the retrieval continues.
+          default: false
+        status:
+          $ref: '#/components/schemas/Status'
     DeviceSystemInfo:
       required:
         - architecture
