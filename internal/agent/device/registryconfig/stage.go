@@ -13,6 +13,7 @@ import (
 	"slices"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
+	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 )
 
@@ -49,6 +50,28 @@ func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec)
 	m.preparedFor = desired
 	m.staged = next
 	return nil
+}
+
+func (m *manager) StageAuthoredAuth(user v1beta1.Username, data []byte) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	account, err := m.lookup(user)
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve execution account %q", deviceerrors.ErrInvalidConfigResource, user)
+	}
+	if staged := m.authored[user]; staged != nil && staged.account == account && bytes.Equal(staged.data, data) {
+		return staged.path, nil
+	}
+	staged, err := m.stage(output{account: account, data: data})
+	if err != nil {
+		return "", err
+	}
+	if m.authored == nil {
+		m.authored = make(map[v1beta1.Username]*stagedOutput)
+	}
+	m.authored[user] = staged
+	return staged.path, nil
 }
 
 func (m *manager) stage(file output) (*stagedOutput, error) {
@@ -133,6 +156,7 @@ func (m *manager) Cleanup() error {
 func (m *manager) cleanupLocked() error {
 	m.preparedFor = nil
 	m.staged = nil
+	m.authored = nil
 	if len(m.all) == 0 {
 		return nil
 	}

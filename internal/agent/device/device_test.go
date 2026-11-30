@@ -93,7 +93,7 @@ func TestRegistryConfigUpdateGates(t *testing.T) {
 						specs.EXPECT().CheckPolicy(ctx, policy.Update, desired.Version()).Return(tc.update),
 					)
 					if tc.update == nil {
-						calls = append(calls, specs.EXPECT().IsUpgrading().Return(false), registry.EXPECT().Sync(ctx, desired.Spec).Return(tc.apply))
+						calls = append(calls, specs.EXPECT().IsUpgrading().Return(false), registry.EXPECT().Sync(ctx, desired.Spec).Return(nil, tc.apply))
 						if tc.apply == nil {
 							calls = append(calls, hooks.EXPECT().Sync(current.Spec, desired.Spec), systemdMgr.EXPECT().EnsurePatterns(gomock.Any()),
 								lifecycleMgr.EXPECT().Sync(ctx, current.Spec, desired.Spec), registry.EXPECT().AfterUpdate(ctx, desired.Spec).Return(tc.after))
