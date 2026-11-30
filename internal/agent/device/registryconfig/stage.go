@@ -13,8 +13,10 @@ import (
 	"slices"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agent/client"
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
+	"github.com/flightctl/flightctl/internal/consts"
 )
 
 type stagedOutput struct {
@@ -106,7 +108,7 @@ func (m *manager) StageAuthoredAuth(user v1beta1.Username, data []byte) (string,
 	if staged := m.authored[user]; staged != nil && staged.account == account && bytes.Equal(staged.data, data) {
 		return staged.path, nil
 	}
-	staged, err := m.stage(output{account: account, data: data})
+	staged, err := m.stage(output{path: filepath.Join(account.HomeDir, consts.ContainersAuthRelativePath), account: account, data: data})
 	if err != nil {
 		return "", err
 	}
@@ -129,20 +131,28 @@ func (m *manager) stage(file output) (*stagedOutput, error) {
 	}
 	// The parent anchor only locates the staging directory.
 	defer func() { _ = parent.Close() }()
-	name := "flightctl-registry-auth-" + rand.Text()
-	dir, err := parent.OpenDir(name, fileio.DirOptions{Create: true, Exclusive: true, Perm: 0o711})
+	// Certificate directories are listed by client processes of any account;
+	// auth directories only need to be traversable by the file's owner.
+	name, perm := "flightctl-registry-auth-"+rand.Text(), fs.FileMode(0o711)
+	if file.kind == kindCA {
+		name, perm = "flightctl-registry-ca-"+rand.Text(), systemDirMode
+	}
+	dir, err := parent.OpenDir(name, fileio.DirOptions{Create: true, Exclusive: true, Perm: perm})
 	if err != nil {
 		return nil, err
 	}
 	// ReplaceFileDurable checks the file close and directory sync.
 	defer func() { _ = dir.Close() }()
-	staged := &stagedOutput{output: file, dir: name, base: base, path: rw.PathFor(filepath.Join(dir.Path(), authName))}
+	staged := &stagedOutput{output: file, dir: name, base: base, path: rw.PathFor(filepath.Join(dir.Path(), file.name()))}
 	m.all = append(m.all, staged)
 	if err := dir.Revalidate(); err != nil {
 		return nil, err
 	}
-	owner := fileio.Ownership{UID: file.account.UID, GID: file.account.GID}
-	if err := dir.ReplaceFileDurable(authName, file.data, authMode, fileio.WithOwner(owner)); err != nil {
+	var opts []fileio.ReplaceOption
+	if owner := file.owner(); owner != nil {
+		opts = append(opts, fileio.WithOwner(*owner))
+	}
+	if err := dir.ReplaceFileDurable(file.name(), file.data, file.mode(), opts...); err != nil {
 		return nil, err
 	}
 	return staged, nil
@@ -179,6 +189,22 @@ func (m *manager) StagedPath(livePath string) (string, bool) {
 		return staged.path, true
 	}
 	return "", false
+}
+
+func (m *manager) StagedTransport() client.RegistryTransport {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var transport client.RegistryTransport
+	for path, staged := range m.staged {
+		if staged.kind != kindCA {
+			continue
+		}
+		if transport.CertDirs == nil {
+			transport.CertDirs = make(map[string]string)
+		}
+		transport.CertDirs[filepath.Base(filepath.Dir(path))] = filepath.Dir(staged.path)
+	}
+	return transport
 }
 
 func (m *manager) AfterUpdate(_ context.Context, desired *v1beta1.DeviceSpec) error {
