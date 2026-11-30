@@ -87,11 +87,7 @@ func (e *verifiedExecution) project(ctx context.Context, attemptID string, reque
 	}
 	// Only the active slot can be passed to an executor. A leftover staging
 	// directory is therefore safe to reclaim, including after restart.
-	if _, err := e.roots.Lstat("active"); err == nil {
-		if err := e.reclaimUnsubmittedProjection(ctx); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	if err := e.reclaimActiveProjection(ctx); err != nil {
 		return err
 	}
 	const name = "staging"
@@ -123,80 +119,91 @@ func (e *verifiedExecution) project(ctx context.Context, attemptID string, reque
 	return e.root.Revalidate()
 }
 
-func (e *verifiedExecution) reclaimUnsubmittedProjection(ctx context.Context) error {
-	active, err := e.roots.OpenDir("active", fileio.DirOptions{Trusted: true, ReadOnly: true})
-	if err != nil {
-		return err
-	}
-	owner, ownerErr := active.ReadFile("attempt-id", maxAttemptIDBytes)
-	generation, generationErr := active.ReadFile("dispatch-generation", 32)
-	accepted, acceptedErr := active.ReadFile("accepted-generation", 32)
-	closeErr := active.Close()
-	if ownerErr != nil {
-		if errors.Is(ownerErr, fs.ErrNotExist) {
-			ownerErr = errPhasePending
+func (e *verifiedExecution) reclaimActiveProjection(ctx context.Context) error {
+	// Release uses the same gate when reclaiming an active projection.
+	if e.retention != nil {
+		if err := e.retention.acquire(ctx); err != nil {
+			return err
 		}
-		return errors.Join(ownerErr, closeErr)
+		defer func() { <-e.retention.cache.gate }()
 	}
-	if generationErr != nil {
-		if errors.Is(generationErr, fs.ErrNotExist) {
-			generationErr = errPhasePending
-		}
-		return errors.Join(generationErr, closeErr)
-	}
-	if acceptedErr != nil && !errors.Is(acceptedErr, fs.ErrNotExist) {
-		return errors.Join(acceptedErr, closeErr)
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if len(owner) == 0 {
-		return errPhasePending
-	}
-	record, err := (phaseRecordStore{dir: e.state, attemptID: string(owner)}).load()
-	if err != nil {
-		return err
-	}
-	if record.Pending != nil {
-		return errPhasePending
-	}
-	confirmed, err := phaseAcceptedProjection(accepted, record)
-	if err != nil {
-		return err
-	}
-	if confirmed {
-		return e.removeProjection(ctx, "active")
-	}
-	projectedDispatches, err := strconv.ParseInt(string(generation), 10, 64)
-	if err != nil || projectedDispatches < 0 || projectedDispatches != record.Dispatches {
-		return errPhasePending
-	}
-	return e.removeProjection(ctx, "active")
+	return recoverActiveProjection(e.state, e.roots, "")
 }
 
-func (e *verifiedExecution) confirmAcceptedProjection(dispatches int64) error {
-	if e.root == nil {
-		return errors.New("firmware phase projection is not active")
+// ownerFilter limits release to the named attempt. Dispatch can recover any
+// abandoned active projection while holding the phase gate.
+func recoverActiveProjection(state, roots fileio.Anchor, ownerFilter string) error {
+	owner, generation, err := readActiveProjection(roots, ownerFilter)
+	if errors.Is(err, fs.ErrNotExist) {
+		// A previous recovery may have renamed the active slot and failed to sync.
+		return roots.Sync()
 	}
-	data := []byte(strconv.FormatInt(dispatches, 10))
-	if err := e.root.ReplaceFileDurable("accepted-generation", data, 0o444); err != nil {
-		return fmt.Errorf("%w: confirm accepted firmware phase: %w", errPhaseDurabilityUncertain, err)
+	if err != nil || owner == "" {
+		return err
 	}
-	return nil
+	record, err := (phaseRecordStore{dir: state, attemptID: owner}).load()
+	if err != nil {
+		return err
+	}
+	if record.Retired || record.Pending != nil {
+		return errPhasePending
+	}
+	switch {
+	case generation == record.Dispatches && ownerFilter == "":
+		// No dispatch was durably charged for this projection.
+	case generation < record.Dispatches && record.Dispatches-generation == 1 &&
+		record.AcceptedReceipt != nil && record.acceptedIdentity.CallID == phaseCallID(record.Dispatches) &&
+		phaseBinding(record.acceptedIdentity) == record.Binding:
+		// The accepted record is written only after executor cleanup. The
+		// replacement syncs the file before rename, so syncing its directory
+		// here makes the observed result durable even after an interrupted save.
+		if err := state.Sync(); err != nil {
+			return fmt.Errorf("%w: sync recovered firmware phase result: %w", errPhaseDurabilityUncertain, err)
+		}
+	default:
+		return errPhasePending
+	}
+	return detachActiveProjection(roots)
 }
 
-func phaseAcceptedProjection(marker []byte, record phaseRecord) (bool, error) {
-	if len(marker) == 0 {
-		return false, nil
+func readActiveProjection(roots fileio.Anchor, ownerFilter string) (owner string, generation int64, retErr error) {
+	active, err := roots.OpenDir("active", fileio.DirOptions{Trusted: true, ReadOnly: true})
+	if err != nil {
+		return "", 0, err
 	}
-	acceptedGeneration, err := strconv.ParseInt(string(marker), 10, 64)
-	if err != nil || acceptedGeneration < 0 {
-		return false, errors.New("invalid accepted firmware phase generation")
+	defer func() { retErr = errors.Join(retErr, active.Close()) }()
+	data, err := active.ReadFile("attempt-id", maxAttemptIDBytes)
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && len(data) == 0) {
+		return "", 0, errPhasePending
 	}
-	if acceptedGeneration != record.Dispatches || record.Pending != nil || len(record.Accepted) == 0 {
-		return false, nil
+	if err != nil {
+		return "", 0, err
 	}
-	return true, nil
+	owner = string(data)
+	if ownerFilter != "" && owner != ownerFilter {
+		return "", 0, nil
+	}
+	data, err = active.ReadFile("dispatch-generation", 32)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", 0, errPhasePending
+	}
+	if err != nil {
+		return "", 0, err
+	}
+	generation, err = strconv.ParseInt(string(data), 10, 64)
+	if err != nil || generation < 0 {
+		return "", 0, errPhasePending
+	}
+	return owner, generation, nil
+}
+
+// Move the active slot before deleting files so interrupted deletion cannot
+// leave an active projection with missing recovery metadata.
+func detachActiveProjection(roots fileio.Anchor) error {
+	if err := roots.RenameNoReplace("active", roots, "staging"); err != nil {
+		return fmt.Errorf("detach active firmware phase projection: %w", err)
+	}
+	return roots.Sync()
 }
 
 func (e *verifiedExecution) activateProjection() error {
@@ -257,7 +264,18 @@ func (e *verifiedExecution) close(uncertain bool) error {
 		err = e.root.Close()
 	}
 	if !uncertain && e.name != "" {
-		err = errors.Join(err, e.removeProjection(context.Background(), e.name))
+		name := e.name
+		if name == "active" {
+			if detachErr := detachActiveProjection(e.roots); detachErr != nil {
+				err = errors.Join(err, detachErr)
+				name = ""
+			} else {
+				name = "staging"
+			}
+		}
+		if name != "" {
+			err = errors.Join(err, e.removeProjection(context.Background(), name))
+		}
 	}
 	for _, anchor := range []fileio.Anchor{e.roots, e.state, e.source} {
 		if anchor != nil {

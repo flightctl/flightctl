@@ -54,6 +54,8 @@ type phaseRecord struct {
 	PendingReceipt  *policy.Receipt        `json:"pendingReceipt,omitempty"`
 	AcceptedReceipt *policy.Receipt        `json:"acceptedReceipt,omitempty"`
 	Retired         bool                   `json:"-"`
+
+	acceptedIdentity phaseIdentity
 }
 
 type phaseRetiredMarker struct {
@@ -141,6 +143,7 @@ func (s phaseRecordStore) load() (phaseRecord, error) {
 		if err := jsonv2.Unmarshal(record.Accepted, &accepted, jsonv2.RejectUnknownMembers(true)); err != nil || accepted.Identity.AttemptID != record.AttemptID {
 			return phaseRecord{}, errors.New("inconsistent firmware runner state")
 		}
+		record.acceptedIdentity = accepted.Identity
 		if accepted.Checkpoint != nil {
 			raw, err := phaseResultRawField(record.Accepted, "checkpoint")
 			if err != nil || !bytes.Equal(raw, record.CheckpointRaw) {
@@ -306,59 +309,4 @@ func (s phaseRecordStore) retiredFileName() (string, error) {
 		return "", err
 	}
 	return name[:len(name)-len(".json")] + ".retired", nil
-}
-
-func phaseHeldPin(dir fileio.Anchor, attemptID string) (bool, error) {
-	if dir == nil {
-		return false, nil
-	}
-	record, err := (phaseRecordStore{dir: dir, attemptID: attemptID}).load()
-	if err != nil {
-		return false, err
-	}
-	if record.Retired {
-		return false, nil
-	}
-	if record.Pending != nil && record.AttemptID == attemptID {
-		return true, nil
-	}
-	parent, err := dir.OpenDir("phase-roots", fileio.DirOptions{Trusted: true, ReadOnly: true})
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	defer parent.Close()
-	root, err := parent.OpenDir("active", fileio.DirOptions{Trusted: true, ReadOnly: true})
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	defer root.Close()
-	data, err := root.ReadFile("attempt-id", maxAttemptIDBytes)
-	if errors.Is(err, fs.ErrNotExist) {
-		// Setup may have stopped before recording the owner.
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if string(data) == attemptID {
-		marker, err := root.ReadFile("accepted-generation", 32)
-		if errors.Is(err, fs.ErrNotExist) {
-			return true, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		confirmed, err := phaseAcceptedProjection(marker, record)
-		if err != nil {
-			return false, err
-		}
-		return !confirmed, nil
-	}
-	return len(data) == 0 || string(data) == attemptID, nil
 }

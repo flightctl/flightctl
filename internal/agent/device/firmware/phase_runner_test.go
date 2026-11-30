@@ -107,12 +107,7 @@ func TestPhaseRunnerDurableAcceptance(t *testing.T) {
 			if tc.cleanup {
 				job.cleanupError = executer.ErrPhaseCleanup
 			}
-			confirmedAcceptance := false
-			confirmAcceptance := func(phaseRecord) error {
-				confirmedAcceptance = true
-				return nil
-			}
-			result, err := executeRecordedPhase(t.Context(), store, p, job, validation, 2, confirmAcceptance)
+			result, err := executeRecordedPhase(t.Context(), store, p, job, validation, 2)
 			current, readErr := store.load()
 			require.NoError(t, readErr)
 			if tc.largeLimit {
@@ -130,16 +125,14 @@ func TestPhaseRunnerDurableAcceptance(t *testing.T) {
 				require.Empty(t, result.Kind)
 				require.Equal(t, &req.Identity, current.Pending)
 				p.revoked = false
-				_, err = executeRecordedPhase(t.Context(), phaseRecordStore{dir: dir, attemptID: req.Identity.AttemptID}, p, job, validation, 2, nil)
+				_, err = executeRecordedPhase(t.Context(), phaseRecordStore{dir: dir, attemptID: req.Identity.AttemptID}, p, job, validation, 2)
 				require.ErrorIs(t, err, errPhasePending)
 				require.Equal(t, 1, job.starts)
-				require.False(t, confirmedAcceptance)
 			} else {
 				require.NoError(t, err)
 				require.Equal(t, phaseVerified, result.Kind)
 				require.Nil(t, current.Pending)
 				require.Equal(t, phaseVerified, storedPhaseResult(t, current).Kind)
-				require.True(t, confirmedAcceptance)
 			}
 		})
 	}
@@ -292,78 +285,83 @@ func TestPhaseProjectionRecoversInterruptedLaterActivation(t *testing.T) {
 	require.ErrorIs(t, err, fs.ErrNotExist)
 }
 
-func TestPhaseProjectionRecoversConfirmedResult(t *testing.T) {
-	root := t.TempDir()
-	rw := fileio.NewReadWriter(fileio.NewReader(fileio.WithReaderRootDir(root)), fileio.NewWriter(fileio.WithWriterRootDir(root)))
-	state, err := rw.OpenAnchor("/", fileio.DirOptions{Trusted: true})
-	require.NoError(t, err)
-	stateOwned := true
-	t.Cleanup(func() {
-		if stateOwned {
-			require.NoError(t, state.Close())
+func TestPhaseProjectionRecoversAcceptedResult(t *testing.T) {
+	for _, releaseFirst := range []bool{false, true} {
+		name := "When the agent stops after the result save it should recover on the next phase"
+		if releaseFirst {
+			name = "When release runs before projection cleanup it should admit another attempt"
 		}
-	})
-	const attemptID = "completed-attempt"
-	acceptedResult := phaseResult{Identity: phaseIdentity{AttemptID: attemptID}, Kind: phaseVerified}
-	accepted, err := json.Marshal(acceptedResult)
-	require.NoError(t, err)
-	store := phaseRecordStore{dir: state, attemptID: attemptID}
-	require.NoError(t, store.save(phaseRecord{
-		AttemptID: attemptID, Dispatches: 1,
-		Binding: phaseAttemptBinding{DescriptorDigest: "completed dispatch"}, Accepted: accepted,
-	}))
-	execution := verifiedExecution{state: state, manifest: &Manifest{}}
-	require.NoError(t, execution.project(t.Context(), attemptID, []byte("completed request"), 0))
-	require.NoError(t, execution.activateProjection())
-	require.NoError(t, execution.confirmAcceptedProjection(1))
-	require.NoError(t, execution.close(true))
-	stateOwned = false
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			rw := fileio.NewReadWriter(fileio.NewReader(fileio.WithReaderRootDir(root)), fileio.NewWriter(fileio.WithWriterRootDir(root)))
+			retention := NewRetention("/", rw, nil)
+			cache, err := retention.openCache(true)
+			require.NoError(t, err)
+			t.Cleanup(cache.Close)
 
-	reopened, err := rw.OpenAnchor("/", fileio.DirOptions{Trusted: true})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
-	held, err := phaseHeldPin(reopened, attemptID)
-	require.NoError(t, err)
-	require.False(t, held)
-	next := verifiedExecution{state: reopened, manifest: &Manifest{}}
-	require.NoError(t, next.project(t.Context(), attemptID, []byte("next request"), 1))
-	t.Cleanup(func() {
-		require.NoError(t, next.root.Close())
-		require.NoError(t, next.roots.Close())
-	})
-	data, err := next.root.ReadFile("request.json", 32)
-	require.NoError(t, err)
-	require.Equal(t, "next request", string(data))
-	_, err = next.root.Lstat("dispatch-generation")
-	require.NoError(t, err)
+			const attemptID = "completed-attempt"
+			digest := policy.Hash([]byte("payload"))
+			require.NoError(t, writeRegistry(cache.firmware, []Pin{{
+				AttemptID: attemptID, Role: PinRoleActive, Reference: "registry.test/updater@" + digest,
+				PackageDigest: digest, ManifestDigest: digest, DescriptorDigest: digest,
+				PayloadDir: strings.TrimPrefix(digest, "sha256:"), Limits: DefaultExtractionCeilings(),
+			}}))
+			id := phaseIdentity{AttemptID: attemptID, CallID: phaseCallID(2), DescriptorDigest: "descriptor"}
+			accepted, err := json.Marshal(phaseResult{Identity: id, Kind: phaseVerified})
+			require.NoError(t, err)
+			execution := verifiedExecution{state: cache.firmware, manifest: &Manifest{}}
+			require.NoError(t, execution.project(t.Context(), attemptID, []byte("completed request"), 1))
+			require.NoError(t, execution.activateProjection())
+
+			store := phaseRecordStore{dir: cache.firmware, attemptID: attemptID}
+			require.NoError(t, store.save(phaseRecord{
+				AttemptID: attemptID, Dispatches: 2, Binding: phaseBinding(id),
+				Accepted: accepted, AcceptedReceipt: &policy.Receipt{Revision: 1},
+			}))
+			// Simulate stopping as soon as the accepted record has been saved.
+			require.NoError(t, execution.root.Close())
+			require.NoError(t, execution.roots.Close())
+
+			reopened, err := retention.openCache(false)
+			require.NoError(t, err)
+			t.Cleanup(reopened.Close)
+			if releaseFirst {
+				require.ErrorIs(t, releasePhaseRecord(phaseRecoverySyncFault{Anchor: reopened.firmware}, attemptID), ErrPinConflict)
+				record, err := store.load()
+				require.NoError(t, err)
+				require.False(t, record.Retired, "release must leave the runner record on a failed sync")
+
+				require.NoError(t, retention.Release(attemptID))
+				pins, err := retention.Pins()
+				require.NoError(t, err)
+				require.Empty(t, pins)
+				retired, err := (phaseRecordStore{dir: reopened.firmware, attemptID: attemptID}).load()
+				require.NoError(t, err)
+				require.True(t, retired.Retired)
+				roots, err := reopened.firmware.OpenDir("phase-roots", fileio.DirOptions{Trusted: true})
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, roots.Close()) })
+				_, err = roots.Lstat("active")
+				require.ErrorIs(t, err, fs.ErrNotExist)
+			}
+			next := verifiedExecution{state: reopened.firmware, manifest: &Manifest{}}
+			require.NoError(t, next.project(t.Context(), "next-attempt", []byte("next request"), 0))
+			t.Cleanup(func() {
+				require.NoError(t, next.root.Close())
+				require.NoError(t, next.roots.Close())
+			})
+			data, err := next.root.ReadFile("request.json", 32)
+			require.NoError(t, err)
+			require.Equal(t, "next request", string(data))
+		})
+	}
 }
 
-type phaseConfirmationFault struct {
+type phaseRecoverySyncFault struct {
 	fileio.Anchor
 }
 
-func (a phaseConfirmationFault) ReplaceFileDurable(name string, data []byte, mode fs.FileMode) error {
-	if name == "accepted-generation" {
-		return errors.New("confirmation sync failed")
-	}
-	return a.Anchor.ReplaceFileDurable(name, data, mode)
-}
-
-func TestPhaseProjectionHoldsUncertainAcceptanceConfirmation(t *testing.T) {
-	root := t.TempDir()
-	rw := fileio.NewReadWriter(fileio.NewReader(fileio.WithReaderRootDir(root)), fileio.NewWriter(fileio.WithWriterRootDir(root)))
-	state, err := rw.OpenAnchor("/", fileio.DirOptions{Trusted: true})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, state.Close()) })
-	execution := verifiedExecution{state: state, manifest: &Manifest{}}
-	require.NoError(t, execution.project(t.Context(), "uncertain-attempt", []byte("request"), 0))
-	require.NoError(t, execution.activateProjection())
-	execution.root = phaseConfirmationFault{Anchor: execution.root}
-	err = execution.confirmAcceptedProjection(1)
-	require.ErrorIs(t, err, errPhaseDurabilityUncertain)
-	require.True(t, phaseOutcomeUncertain(err))
-	require.NoError(t, execution.close(true))
-}
+func (a phaseRecoverySyncFault) Sync() error { return errors.New("runner directory sync failed") }
 
 func TestPhaseRunnerRejectsChangedAttemptIdentity(t *testing.T) {
 	_, _, req := phaseProtocolFixture(t)
@@ -428,7 +426,7 @@ func TestPhaseRunnerHoldsProjectionOnUncertainResultWrite(t *testing.T) {
 		data, err := json.Marshal(phaseResult{Identity: req.Identity, Kind: phasePending})
 		return executer.PhaseExecOutput{Result: data}, err
 	}
-	got, err := executeRecordedPhase(t.Context(), phaseRecordStore{dir: &phaseFaultAnchor{Anchor: state}, attemptID: req.Identity.AttemptID}, &phaseTestApproval{}, &job, ctx, 2, nil)
+	got, err := executeRecordedPhase(t.Context(), phaseRecordStore{dir: &phaseFaultAnchor{Anchor: state}, attemptID: req.Identity.AttemptID}, &phaseTestApproval{}, &job, ctx, 2)
 	require.ErrorIs(t, err, errPhaseDurabilityUncertain)
 	require.Empty(t, got.Kind)
 	require.True(t, phaseOutcomeUncertain(err))
@@ -442,9 +440,18 @@ func TestPhaseRunnerHoldsProjectionOnUncertainResultWrite(t *testing.T) {
 	visible, err := (phaseRecordStore{dir: reopened, attemptID: req.Identity.AttemptID}).load()
 	require.NoError(t, err)
 	require.Nil(t, visible.Pending, "the injected failure occurred after replacement")
-	next := verifiedExecution{state: reopened, manifest: &Manifest{}}
-	require.ErrorIs(t, next.project(t.Context(), "attempt", []byte("next"), 0), errPhasePending)
+	next := verifiedExecution{state: phaseRecoverySyncFault{Anchor: reopened}, manifest: &Manifest{}}
+	require.ErrorIs(t, next.project(t.Context(), "attempt", []byte("next"), 0), errPhaseDurabilityUncertain)
+	_, err = next.roots.Lstat("active")
+	require.NoError(t, err, "a failed sync must preserve the fence")
 	require.NoError(t, next.roots.Close())
+
+	next.state = reopened
+	require.NoError(t, next.project(t.Context(), "attempt", []byte("next"), 0))
+	t.Cleanup(func() {
+		require.NoError(t, next.root.Close())
+		require.NoError(t, next.roots.Close())
+	})
 }
 
 func storedPhaseResult(t *testing.T, record phaseRecord) phaseResult {

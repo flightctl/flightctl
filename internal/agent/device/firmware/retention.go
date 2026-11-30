@@ -431,26 +431,8 @@ func (r *Retention) Release(attemptID string) error {
 	if err != nil {
 		return err
 	}
-	held, err := phaseHeldPin(c.firmware, attemptID)
-	if err != nil {
+	if err := releasePhaseRecord(c.firmware, attemptID); err != nil {
 		return err
-	}
-	if held {
-		return fmt.Errorf("attempt %q has unresolved runner state: %w", attemptID, ErrPinConflict)
-	}
-	store := phaseRecordStore{dir: c.firmware, attemptID: attemptID}
-	hasRunnerState := false
-	if c.firmware != nil {
-		record, err := store.load()
-		if err != nil {
-			return err
-		}
-		hasRunnerState = record.AttemptID != ""
-	}
-	if hasRunnerState {
-		if err := store.retire(); err != nil {
-			return fmt.Errorf("retire firmware runner state: %w", err)
-		}
 	}
 	kept := make([]Pin, 0, len(pins))
 	for _, p := range pins {
@@ -467,6 +449,42 @@ func (r *Retention) Release(attemptID string) error {
 			if err := c.firmware.Sync(); err != nil {
 				return fmt.Errorf("persist retention registry: %w", err)
 			}
+		}
+	}
+	return nil
+}
+
+// releasePhaseRecord runs under the cache gate. The caller has checked that
+// this attempt has no execution lease.
+func releasePhaseRecord(state fileio.Anchor, attemptID string) error {
+	if state == nil {
+		return nil
+	}
+	store := phaseRecordStore{dir: state, attemptID: attemptID}
+	record, err := store.load()
+	if err != nil {
+		return err
+	}
+	if record.Pending != nil {
+		return fmt.Errorf("attempt %q has unresolved runner state: %w", attemptID, ErrPinConflict)
+	}
+	roots, err := state.OpenDir("phase-roots", fileio.DirOptions{Trusted: true})
+	switch {
+	case err == nil:
+		recoveryErr := recoverActiveProjection(state, roots, attemptID)
+		closeErr := roots.Close()
+		if errors.Is(recoveryErr, errPhasePending) || errors.Is(recoveryErr, errPhaseDurabilityUncertain) {
+			recoveryErr = fmt.Errorf("attempt %q has unresolved runner state: %w: %w", attemptID, ErrPinConflict, recoveryErr)
+		}
+		if err := errors.Join(recoveryErr, closeErr); err != nil {
+			return err
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return err
+	}
+	if record.AttemptID != "" {
+		if err := store.retire(); err != nil {
+			return fmt.Errorf("retire firmware runner state: %w", err)
 		}
 	}
 	return nil
