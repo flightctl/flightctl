@@ -20,6 +20,7 @@ import (
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/device/config"
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
+	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	"github.com/flightctl/flightctl/internal/agent/device/registryconfig"
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/samber/lo"
@@ -147,25 +148,110 @@ func TestRegistryTrustWritesEndpointCertificates(t *testing.T) {
 	}
 }
 
-func TestRegistryTrustStagesCertificatesForPreparation(t *testing.T) {
+func statFile(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	return info
+}
+
+func TestRegistryTrustInstallsCertificatesBeforePreparationPulls(t *testing.T) {
 	mgr, root := trustFixture(t)
-	ca := testCA(t, "registry")
-	desired := registrySpec(t, endpoint{registry: "registry.example.com:5000", ca: ca}, endpoint{registry: "plain.example.com", password: "synthetic"})
-	require.Empty(t, mgr.StagedTransport().CertDirs)
+	obsolete, ca := testCA(t, "obsolete"), testCA(t, "registry")
+	committed := registrySpec(t,
+		endpoint{registry: "plain.example.com", password: "synthetic"},
+		endpoint{registry: "http.example.com", scheme: v1beta1.RegistrySchemeHTTP},
+		endpoint{registry: "obsolete.example.com", ca: obsolete},
+	)
+	require.NoError(t, syncError(mgr.Sync(t.Context(), committed)))
+	aggregate, err := os.ReadFile(filepath.Join(root, aggregatePath))
+	require.NoError(t, err)
+	operatorDir := filepath.Join(root, consts.ContainersCertsDir, "registry.example.com:5000")
+	require.NoError(t, os.MkdirAll(operatorDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(operatorDir, "client.cert"), []byte("operator"), 0o600))
+	desired := registrySpec(t,
+		endpoint{registry: "registry.example.com:5000", ca: ca},
+		endpoint{registry: "plain.example.com", password: "rotated"},
+	)
 
 	require.NoError(t, mgr.BeforeUpdate(t.Context(), desired))
-	transport := mgr.StagedTransport()
-	require.Len(t, transport.CertDirs, 1)
-	dir := transport.CertDirs["registry.example.com:5000"]
-	require.NotEmpty(t, dir)
-	assertSystemFile(t, filepath.Join(dir, "ca.crt"), ca)
-	require.NoFileExists(t, filepath.Join(root, caPath("registry.example.com:5000")))
+	path := filepath.Join(root, caPath("registry.example.com:5000"))
+	assertSystemFile(t, path, ca)
+	provisional := statFile(t, path)
+	_, staged := mgr.StagedPath(caPath("registry.example.com:5000"))
+	require.False(t, staged)
+	operator, err := os.ReadFile(filepath.Join(operatorDir, "client.cert"))
+	require.NoError(t, err)
+	require.Equal(t, "operator", string(operator))
+	assertAuth(t, filepath.Join(root, live(processHome)), map[string]string{"plain.example.com": "test:synthetic"})
+	liveAggregate, err := os.ReadFile(filepath.Join(root, aggregatePath))
+	require.NoError(t, err)
+	require.Equal(t, aggregate, liveAggregate)
+	assertSystemFile(t, filepath.Join(root, caPath("obsolete.example.com")), obsolete)
 
-	require.NoError(t, syncError(mgr.Sync(t.Context(), desired)))
+	paths, err := mgr.Sync(t.Context(), desired)
+	require.NoError(t, err)
+	require.Contains(t, paths, caPath("registry.example.com:5000"))
+	require.True(t, os.SameFile(provisional, statFile(t, path)))
 	require.NoError(t, mgr.AfterUpdate(t.Context(), desired))
-	require.Empty(t, mgr.StagedTransport().CertDirs)
-	require.NoDirExists(t, dir)
-	assertSystemFile(t, filepath.Join(root, caPath("registry.example.com:5000")), ca)
+	assertAuth(t, filepath.Join(root, live(processHome)), map[string]string{"plain.example.com": "test:rotated"})
+	require.NoFileExists(t, filepath.Join(root, aggregatePath))
+	require.NoDirExists(t, filepath.Join(root, consts.ContainersCertsDir, "obsolete.example.com"))
+	require.FileExists(t, filepath.Join(operatorDir, "client.cert"))
+}
+
+func TestRegistryTrustRollbackReconcilesProvisionalCertificates(t *testing.T) {
+	const registry = "registry.example.com"
+	for _, tc := range []struct {
+		name        string
+		committedCA bool
+		operator    bool
+		restart     bool
+	}{
+		{name: "When the committed spec lacks the endpoint it should remove the provisional CA and its created directory"},
+		{name: "When the committed spec has another CA it should restore the committed bytes", committedCA: true},
+		{name: "When the host directory holds operator files it should remove only the provisional CA", operator: true},
+		{name: "When the agent restarts during preparation it should reinstall idempotently and still roll back", restart: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, root := trustFixture(t)
+			committedBytes, rotated := testCA(t, "committed"), testCA(t, "rotated")
+			committed := registrySpec(t, endpoint{registry: "other.example.com", password: "synthetic"})
+			if tc.committedCA {
+				committed = registrySpec(t, endpoint{registry: registry, ca: committedBytes})
+			}
+			require.NoError(t, syncError(mgr.Sync(t.Context(), committed)))
+			hostDir := filepath.Join(root, consts.ContainersCertsDir, registry)
+			if tc.operator {
+				require.NoError(t, os.MkdirAll(hostDir, 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(hostDir, "client.cert"), []byte("operator"), 0o600))
+			}
+			desired := registrySpec(t, endpoint{registry: registry, ca: rotated})
+			path := filepath.Join(root, caPath(registry))
+
+			require.NoError(t, mgr.BeforeUpdate(t.Context(), desired))
+			assertSystemFile(t, path, rotated)
+			if tc.restart {
+				installed := statFile(t, path)
+				restarted := registryconfig.NewManager(fileio.NewReadWriterFactory(root), dataDir, registryconfig.WithAccountLookup(fixtureAccount))
+				t.Cleanup(func() { require.NoError(t, restarted.Cleanup()) })
+				require.NoError(t, restarted.BeforeUpdate(t.Context(), desired))
+				require.True(t, os.SameFile(installed, statFile(t, path)))
+				mgr = restarted
+			}
+
+			require.NoError(t, syncError(mgr.Sync(t.Context(), committed)))
+			switch {
+			case tc.committedCA:
+				assertSystemFile(t, path, committedBytes)
+			case tc.operator:
+				require.NoFileExists(t, path)
+				require.FileExists(t, filepath.Join(hostDir, "client.cert"))
+			default:
+				require.NoDirExists(t, hostDir)
+			}
+		})
+	}
 }
 
 func TestRegistryTrustAuthoredCertificateWins(t *testing.T) {
@@ -178,14 +264,16 @@ func TestRegistryTrustAuthoredCertificateWins(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, path), []byte(authored), 0o600))
 	desired := withAuthored(t, registrySpec(t, endpoint{registry: "registry.example.com", ca: ca}), v1beta1.FileSpec{Path: path, Content: authored})
 	require.NoError(t, mgr.BeforeUpdate(t.Context(), desired))
-	require.Empty(t, mgr.StagedTransport().CertDirs)
 	_, ok := mgr.StagedPath(path)
 	require.False(t, ok)
+	got, err := os.ReadFile(filepath.Join(root, path))
+	require.NoError(t, err)
+	require.Equal(t, authored, string(got))
 
 	paths, err := mgr.Sync(t.Context(), desired)
 	require.NoError(t, err)
 	require.NotContains(t, paths, path)
-	got, err := os.ReadFile(filepath.Join(root, path))
+	got, err = os.ReadFile(filepath.Join(root, path))
 	require.NoError(t, err)
 	require.Equal(t, authored, string(got))
 }
@@ -232,9 +320,23 @@ func TestRegistryTrustKeepsCertificateDirectoryThatGainedFiles(t *testing.T) {
 }
 
 func TestRegistryTrustRequiresContainersConfigDirectory(t *testing.T) {
-	mgr, root := fixture(t)
-	require.Error(t, syncError(mgr.Sync(t.Context(), registrySpec(t, endpoint{registry: "registry.example.com", ca: testCA(t, "ca")}))))
-	require.NoDirExists(t, filepath.Join(root, "/etc/containers"))
+	for _, tc := range []struct {
+		name  string
+		apply func(registryconfig.Manager, *v1beta1.DeviceSpec) error
+	}{
+		{name: "When preparing a CA without /etc/containers it should fail", apply: func(mgr registryconfig.Manager, desired *v1beta1.DeviceSpec) error {
+			return mgr.BeforeUpdate(t.Context(), desired)
+		}},
+		{name: "When committing a CA without /etc/containers it should fail", apply: func(mgr registryconfig.Manager, desired *v1beta1.DeviceSpec) error {
+			return syncError(mgr.Sync(t.Context(), desired))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, root := fixture(t)
+			require.Error(t, tc.apply(mgr, registrySpec(t, endpoint{registry: "registry.example.com", ca: testCA(t, "ca")})))
+			require.NoDirExists(t, filepath.Join(root, "/etc/containers"))
+		})
+	}
 }
 
 func TestRegistryTrustRefusesUnsafeCertificateReplacement(t *testing.T) {
@@ -380,9 +482,9 @@ func TestRegistryPolicyRemovesEntriesWithTheirLastNeed(t *testing.T) {
 func TestRegistryPolicyRejectsInvalidRecord(t *testing.T) {
 	mgr, root := trustFixture(t)
 	require.NoError(t, syncError(mgr.Sync(t.Context(), registrySpec(t, endpoint{registry: "a.example.com", skip: true}))))
-	record := `{"version":2,"outputs":[{"kind":"policy","path":"/etc/containers/registries.conf","uid":0,"gid":0,"installed":"synthetic-marker"}]}`
+	record := `{"version":1,"outputs":[{"kind":"policy","path":"/etc/containers/registries.conf","uid":0,"gid":0,"installed":"synthetic-marker"}]}`
 	require.NoError(t, os.WriteFile(filepath.Join(root, dataDir, "registry-config/outputs.json"), []byte(record), 0o600))
-	require.Error(t, syncError(mgr.Sync(t.Context(), &v1beta1.DeviceSpec{})))
+	require.ErrorContains(t, syncError(mgr.Sync(t.Context(), &v1beta1.DeviceSpec{})), "invalid destination")
 	require.True(t, nativeInsecure(t, root, "a.example.com"))
 }
 
@@ -426,7 +528,7 @@ func TestRegistryPolicySuppressedByAuthoredPolicy(t *testing.T) {
 
 			require.NoError(t, mgr.BeforeUpdate(t.Context(), desired))
 			transport := mgr.StagedTransport()
-			require.Contains(t, transport.CertDirs, "a.example.com")
+			assertSystemFile(t, filepath.Join(root, caPath("a.example.com")), ca)
 			paths, err := mgr.Sync(t.Context(), desired)
 			require.NoError(t, err)
 
@@ -544,9 +646,8 @@ func TestRegistryTrustIndependentOfAuthoredAuth(t *testing.T) {
 	require.NoError(t, mgr.BeforeUpdate(t.Context(), desired))
 	_, ok := mgr.StagedPath(live(processHome))
 	require.False(t, ok)
-	transport := mgr.StagedTransport()
-	require.Contains(t, transport.CertDirs, "a.example.com")
-	require.True(t, transport.Insecure["a.example.com"])
+	assertSystemFile(t, filepath.Join(root, caPath("a.example.com")), ca)
+	require.True(t, mgr.StagedTransport().Insecure["a.example.com"])
 
 	paths, err := mgr.Sync(t.Context(), desired)
 	require.NoError(t, err)

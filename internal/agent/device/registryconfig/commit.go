@@ -87,15 +87,26 @@ func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]stri
 	return slices.Sorted(maps.Keys(plan.files)), nil
 }
 
-// withdrawPolicy removes a previously published policy aggregate so that
-// required pulls observe only authored policy. An authored file that already
-// replaced the aggregate at the same path is kept.
-func (m *manager) withdrawPolicy(ctx context.Context, plan desiredOutputs) error {
+// prepareLive installs planned certificates at their live paths so that
+// preparation pulls find them through native lookup, and withdraws a
+// previously published policy aggregate when authored policy takes over. An
+// authored file that already replaced the aggregate at the same path is kept.
+// All other recorded outputs are left for Sync to reconcile.
+func (m *manager) prepareLive(ctx context.Context, plan desiredOutputs) error {
+	certificates := make(map[string]output)
+	for path, file := range plan.files {
+		if file.kind == kindCA {
+			certificates[path] = file
+		}
+	}
+	if len(certificates) == 0 && !plan.policySuppressed {
+		return nil
+	}
 	rw, err := m.factory(v1beta1.CurrentProcessUsername)
 	if err != nil {
 		return err
 	}
-	dir, err := m.openRecordDir(rw, false)
+	dir, err := m.openRecordDir(rw, len(certificates) > 0)
 	if err != nil || dir == nil {
 		return err
 	}
@@ -104,27 +115,32 @@ func (m *manager) withdrawPolicy(ctx context.Context, plan desiredOutputs) error
 	if err != nil {
 		return err
 	}
-	path := consts.ContainersPolicyAggregatePath
-	entry, ok := previous[path]
-	if !ok {
-		return nil
-	}
-	if err := ctx.Err(); err != nil {
+	journal, published, err := publish(ctx, rw, dir, previous, certificates)
+	if err != nil {
 		return err
 	}
-	remove := true
-	if _, authored := plan.authored.File(path); authored {
-		if remove, err = stillPublished(rw, entry); err != nil {
+	path := consts.ContainersPolicyAggregatePath
+	if entry, ok := published[path]; ok && plan.policySuppressed {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-	}
-	if remove {
-		if err := removeOutput(rw, entry); err != nil {
-			return err
+		remove := true
+		if _, authored := plan.authored.File(path); authored {
+			if remove, err = stillPublished(rw, entry); err != nil {
+				return err
+			}
 		}
+		if remove {
+			if err := removeOutput(rw, entry); err != nil {
+				return err
+			}
+		}
+		delete(published, path)
 	}
-	delete(previous, path)
-	return writeRecord(dir, previous)
+	if !maps.Equal(journal, published) {
+		return writeRecord(dir, published)
+	}
+	return nil
 }
 
 // stillPublished reports whether the file at entry's path carries one of its
@@ -164,53 +180,13 @@ func (m *manager) openRecordDir(rw fileio.ReadWriter, create bool) (fileio.Ancho
 }
 
 func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.Anchor, previous map[string]recordOutput, plan desiredOutputs) error {
+	journal, published, err := publish(ctx, rw, dir, previous, plan.files)
+	if err != nil {
+		return err
+	}
 	current := make(map[string]recordOutput, len(plan.files))
-	journal := maps.Clone(previous)
-	paths := slices.Sorted(maps.Keys(plan.files))
-	for _, path := range paths {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		file := plan.files[path]
-		prior := previous[path]
-		installed, matches, err := inspectOutput(rw, file, prior)
-		if err != nil {
-			return err
-		}
-		if installed == "" {
-			// Keep confirmed path ownership while repairing a missing or replaced file.
-			installed = prior.Installed
-		}
-		entry := recordOutput{Kind: file.kind, Path: path, UID: file.account.UID, GID: file.account.GID, Installed: installed, CreatedDir: prior.CreatedDir}
-		if prior.Path == "" {
-			if entry.CreatedDir, err = createsDirectory(rw, file); err != nil {
-				return err
-			}
-		}
-		if !matches {
-			entry.Pending = rand.Text()
-		}
-		journal[path] = entry
-		if entry.Pending != "" {
-			entry.Installed, entry.Pending = entry.Pending, ""
-		}
-		current[path] = entry
-	}
-	// Keep both publication markers until the replacement and its directory entry are durable.
-	if !maps.Equal(previous, journal) {
-		if err := writeRecord(dir, journal); err != nil {
-			return err
-		}
-	}
-	for _, path := range paths {
-		if pending := journal[path].Pending; pending != "" {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if err := writeOutput(rw, plan.files[path], pending); err != nil {
-				return err
-			}
-		}
+	for path := range plan.files {
+		current[path] = published[path]
 	}
 	for _, path := range slices.Sorted(maps.Keys(previous)) {
 		_, authored := plan.authored.File(path)
@@ -228,6 +204,60 @@ func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.An
 		return writeRecord(dir, current)
 	}
 	return nil
+}
+
+// publish writes files that differ from their live contents. It returns the
+// record as durably journaled before any write, and the record that describes
+// the files as installed. Entries for other paths are carried unchanged.
+func publish(ctx context.Context, rw fileio.ReadWriter, dir fileio.Anchor, previous map[string]recordOutput, files map[string]output) (map[string]recordOutput, map[string]recordOutput, error) {
+	journal, published := maps.Clone(previous), maps.Clone(previous)
+	paths := slices.Sorted(maps.Keys(files))
+	for _, path := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		file := files[path]
+		prior := previous[path]
+		installed, matches, err := inspectOutput(rw, file, prior)
+		if err != nil {
+			return nil, nil, err
+		}
+		if installed == "" {
+			// Keep confirmed path ownership while repairing a missing or replaced file.
+			installed = prior.Installed
+		}
+		entry := recordOutput{Kind: file.kind, Path: path, UID: file.account.UID, GID: file.account.GID, Installed: installed, CreatedDir: prior.CreatedDir}
+		if prior.Path == "" {
+			if entry.CreatedDir, err = createsDirectory(rw, file); err != nil {
+				return nil, nil, err
+			}
+		}
+		if !matches {
+			entry.Pending = rand.Text()
+		}
+		journal[path] = entry
+		if entry.Pending != "" {
+			entry.Installed, entry.Pending = entry.Pending, ""
+		}
+		published[path] = entry
+	}
+	// Keep both publication markers until the replacement and its directory entry are durable.
+	if !maps.Equal(previous, journal) {
+		if err := writeRecord(dir, journal); err != nil {
+			return nil, nil, err
+		}
+	}
+	for _, path := range paths {
+		if pending := journal[path].Pending; pending != "" {
+			if err := ctx.Err(); err != nil {
+				return nil, nil, err
+			}
+			if err := writeOutput(rw, files[path], pending); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	return journal, published, nil
 }
 
 func (m *manager) readRecord(dir fileio.Anchor) (map[string]recordOutput, error) {

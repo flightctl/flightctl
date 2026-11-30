@@ -47,8 +47,9 @@ func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec)
 			continue
 		}
 		file := plan.files[path]
-		if file.kind == kindPolicy {
-			// Pulls receive policy as explicit client options.
+		if file.kind != kindAuth {
+			// Pulls receive policy as explicit client options and find
+			// certificates installed at their native paths.
 			continue
 		}
 		staged := m.staged[path]
@@ -63,10 +64,7 @@ func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec)
 	m.preparedFor = desired
 	m.staged = next
 	m.insecure = plan.insecure
-	if plan.policySuppressed {
-		return m.withdrawPolicy(ctx, plan)
-	}
-	return nil
+	return m.prepareLive(ctx, plan)
 }
 
 func (m *manager) matchingInstalledAuth(files map[string]output) (map[string]bool, error) {
@@ -139,13 +137,8 @@ func (m *manager) stage(file output) (*stagedOutput, error) {
 	}
 	// The parent anchor only locates the staging directory.
 	defer func() { _ = parent.Close() }()
-	// Certificate directories are listed by client processes of any account;
-	// auth directories only need to be traversable by the file's owner.
-	name, perm := "flightctl-registry-auth-"+rand.Text(), fs.FileMode(0o711)
-	if file.kind == kindCA {
-		name, perm = "flightctl-registry-ca-"+rand.Text(), systemDirMode
-	}
-	dir, err := parent.OpenDir(name, fileio.DirOptions{Create: true, Exclusive: true, Perm: perm})
+	name := "flightctl-registry-auth-" + rand.Text()
+	dir, err := parent.OpenDir(name, fileio.DirOptions{Create: true, Exclusive: true, Perm: 0o711})
 	if err != nil {
 		return nil, err
 	}
@@ -203,15 +196,6 @@ func (m *manager) StagedTransport() client.RegistryTransport {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var transport client.RegistryTransport
-	for path, staged := range m.staged {
-		if staged.kind != kindCA {
-			continue
-		}
-		if transport.CertDirs == nil {
-			transport.CertDirs = make(map[string]string)
-		}
-		transport.CertDirs[filepath.Base(filepath.Dir(path))] = filepath.Dir(staged.path)
-	}
 	if len(m.insecure) > 0 {
 		transport.Insecure = maps.Clone(m.insecure)
 	}
