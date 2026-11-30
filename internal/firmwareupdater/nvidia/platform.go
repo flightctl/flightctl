@@ -59,6 +59,7 @@ type Platform struct {
 type SelectionError struct {
 	Reason    string `json:"reason"`
 	Component string `json:"component,omitempty"`
+	Message   string `json:"message,omitempty"`
 }
 
 func (e *SelectionError) Error() string {
