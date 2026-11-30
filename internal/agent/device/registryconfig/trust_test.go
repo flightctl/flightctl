@@ -36,6 +36,8 @@ type endpoint struct {
 	ca       []byte
 	password string
 	user     *v1beta1.Username
+	// sharedWith adds a second container consumer for another account.
+	sharedWith *v1beta1.Username
 }
 
 func registrySpec(t *testing.T, endpoints ...endpoint) *v1beta1.DeviceSpec {
@@ -47,6 +49,9 @@ func registrySpec(t *testing.T, endpoints ...endpoint) *v1beta1.DeviceSpec {
 			scheme = v1beta1.RegistrySchemeHTTPS
 		}
 		access := v1beta1.RegistryConfigAccess{Scope: lo.ToPtr(""), Consumers: []v1beta1.RegistryConfigConsumer{{Type: v1beta1.Container, User: e.user}}}
+		if e.sharedWith != nil {
+			access.Consumers = append(access.Consumers, v1beta1.RegistryConfigConsumer{Type: v1beta1.Container, User: e.sharedWith})
+		}
 		if e.password != "" {
 			var auth v1beta1.OciAuth
 			require.NoError(t, auth.FromDockerAuth(v1beta1.DockerAuth{AuthType: v1beta1.Docker, Username: "test", Password: e.password}))
@@ -479,6 +484,54 @@ func TestRegistryPolicyRemovesEntriesWithTheirLastNeed(t *testing.T) {
 	require.NoFileExists(t, filepath.Join(root, aggregatePath))
 	require.DirExists(t, filepath.Join(root, consts.ContainersRegistriesConfDir))
 	require.FileExists(t, filepath.Join(root, caPath("b.example.com")))
+}
+
+func TestRegistryConfigurationSharedAcrossConsumersFollowsLastNeed(t *testing.T) {
+	mgr, root := trustFixture(t)
+	ca := testCA(t, "shared")
+	operatorDir := filepath.Join(root, consts.ContainersCertsDir, "operator.example.com")
+	require.NoError(t, os.MkdirAll(operatorDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(operatorDir, "ca.crt"), []byte("operator"), 0o600))
+	shared := endpoint{registry: "shared.example.com", skip: true, ca: ca}
+	other := endpoint{registry: "other.example.com:5000", scheme: v1beta1.RegistrySchemeHTTP}
+	both := shared
+	both.sharedWith = lo.ToPtr(v1beta1.Username("workload"))
+	require.NoError(t, syncError(mgr.Sync(t.Context(), registrySpec(t, both, other))))
+	sharedCA := filepath.Join(root, caPath("shared.example.com"))
+	installed := statFile(t, sharedCA)
+	aggregate, err := os.ReadFile(filepath.Join(root, aggregatePath))
+	require.NoError(t, err)
+
+	// Removing one of the endpoint's consumers keeps its CA and policy.
+	committed := registrySpec(t, shared, other)
+	require.NoError(t, syncError(mgr.Sync(t.Context(), committed)))
+	require.True(t, os.SameFile(installed, statFile(t, sharedCA)))
+	require.True(t, nativeInsecure(t, root, "shared.example.com"))
+	require.True(t, nativeInsecure(t, root, "other.example.com:5000"))
+
+	// Rolling back a provisional attempt removes only its additions.
+	attempt := registrySpec(t, shared, other, endpoint{registry: "new.example.com", ca: testCA(t, "new")})
+	require.NoError(t, mgr.BeforeUpdate(t.Context(), attempt))
+	require.FileExists(t, filepath.Join(root, caPath("new.example.com")))
+	require.NoError(t, syncError(mgr.Sync(t.Context(), committed)))
+	require.NoError(t, mgr.AfterUpdate(t.Context(), attempt))
+	require.NoDirExists(t, filepath.Join(root, consts.ContainersCertsDir, "new.example.com"))
+	require.True(t, os.SameFile(installed, statFile(t, sharedCA)))
+	liveAggregate, err := os.ReadFile(filepath.Join(root, aggregatePath))
+	require.NoError(t, err)
+	require.Equal(t, aggregate, liveAggregate)
+
+	// Removing the endpoint's last consumer withdraws only its CA and entry.
+	require.NoError(t, syncError(mgr.Sync(t.Context(), registrySpec(t, other))))
+	require.NoDirExists(t, filepath.Dir(sharedCA))
+	require.False(t, nativeInsecure(t, root, "shared.example.com"))
+	require.True(t, nativeInsecure(t, root, "other.example.com:5000"))
+
+	require.NoError(t, syncError(mgr.Sync(t.Context(), &v1beta1.DeviceSpec{})))
+	require.NoFileExists(t, filepath.Join(root, aggregatePath))
+	operator, err := os.ReadFile(filepath.Join(operatorDir, "ca.crt"))
+	require.NoError(t, err)
+	require.Equal(t, "operator", string(operator))
 }
 
 func TestRegistryPolicyRejectsInvalidRecord(t *testing.T) {
