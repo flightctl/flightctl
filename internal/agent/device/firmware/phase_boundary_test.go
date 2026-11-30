@@ -574,6 +574,13 @@ func assertOrinSelectionAlternatives(t *testing.T, runner *phaseRunner, retentio
 				require.ErrorContains(t, err, tc.reason)
 				require.Equal(t, phaseFailed, result.Kind)
 				require.Nil(t, result.Checkpoint)
+				var publicFailure nvidia.SelectionError
+				require.NoError(t, json.Unmarshal(result.Evidence, &publicFailure))
+				require.Equal(t, tc.reason, publicFailure.Reason)
+				if tc.reason == "AmbiguousArtifact" {
+					require.Equal(t, "system", publicFailure.Component)
+				}
+				require.NotContains(t, string(result.Evidence), "ESRT")
 				return
 			}
 			require.NoError(t, err)
