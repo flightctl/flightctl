@@ -317,6 +317,7 @@ func (s *Skopeo) ListReferrers(ctx context.Context, image string, opts ...Client
 	if err != nil {
 		return nil, err
 	}
+	args = options.appendTransportArgs(args, name+"@"+digest, "")
 	stdout, stderr, exitCode := s.exec.ExecuteWithContext(ctx, "flightctl-agent", args...)
 	if exitCode != 0 {
 		return nil, fmt.Errorf("list referrers: %w", errors.FromStderr(stderr, exitCode))
