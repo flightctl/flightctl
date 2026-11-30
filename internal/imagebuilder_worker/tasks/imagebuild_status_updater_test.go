@@ -206,6 +206,30 @@ func (m *mockKVStore) DeleteIfMatch(_ context.Context, _ string, _ []byte) (bool
 	return false, nil
 }
 
+func (m *mockKVStore) Exists(_ context.Context, _ string) (bool, error) {
+	return false, nil
+}
+
+func (m *mockKVStore) StreamDelete(_ context.Context, _ string, _ ...string) error {
+	return nil
+}
+
+func (m *mockKVStore) StreamAddBounded(_ context.Context, _ string, _ []byte, _ int64) (string, bool, error) {
+	return "", false, nil
+}
+
+func (m *mockKVStore) StreamAddWithTTL(_ context.Context, _ string, _ []byte, _ time.Duration) (string, error) {
+	return "", nil
+}
+
+func (m *mockKVStore) StreamAppendIfExists(_ context.Context, _ string, _ []byte, _ time.Duration) (string, bool, error) {
+	return "", false, nil
+}
+
+func (m *mockKVStore) CompareAndSwapGuarded(_ context.Context, _ string, _, _ []byte, _ time.Duration, _ string, _ []byte) (bool, error) {
+	return false, nil
+}
+
 func TestStatusUpdater_getLogKey(t *testing.T) {
 	orgID := uuid.New()
 	name := "test-build"
