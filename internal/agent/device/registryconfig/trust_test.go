@@ -385,3 +385,173 @@ func TestRegistryPolicyRejectsInvalidRecord(t *testing.T) {
 	require.Error(t, syncError(mgr.Sync(t.Context(), &v1beta1.DeviceSpec{})))
 	require.True(t, nativeInsecure(t, root, "a.example.com"))
 }
+
+// policyEndpoints returns an insecure endpoint with auth and CA, and an
+// unrelated insecure endpoint.
+func policyEndpoints(t *testing.T) (*v1beta1.DeviceSpec, []byte) {
+	t.Helper()
+	ca := testCA(t, "a")
+	return registrySpec(t,
+		endpoint{registry: "a.example.com", skip: true, ca: ca, password: "synthetic"},
+		endpoint{registry: "b.example.com:5000", scheme: v1beta1.RegistrySchemeHTTP},
+	), ca
+}
+
+func TestRegistryPolicySuppressedByAuthoredPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		authored   []v1beta1.FileSpec
+		diskOnly   string
+		suppressed bool
+	}{
+		{name: "When the main registries.conf is authored it should suppress the aggregate", authored: []v1beta1.FileSpec{{Path: consts.ContainersRegistriesConfPath, Content: "[[registry]]\nlocation = \"a.example.com\"\n"}}, suppressed: true},
+		{name: "When a drop-in sorting before the aggregate is authored it should suppress the aggregate", authored: []v1beta1.FileSpec{{Path: consts.ContainersRegistriesConfDir + "/10-local.conf", Content: "[[registry]]\nlocation = \"a.example.com\"\n"}}, suppressed: true},
+		{name: "When a drop-in sorting after the aggregate is authored it should suppress the aggregate", authored: []v1beta1.FileSpec{{Path: consts.ContainersRegistriesConfDir + "/99-local.conf", Content: "[[registry]]\nprefix = \"a.example.com/team\"\nlocation = \"a.example.com/team\"\n"}}, suppressed: true},
+		{name: "When an empty drop-in is authored it should still suppress the aggregate", authored: []v1beta1.FileSpec{{Path: consts.ContainersRegistriesConfDir + "/10-empty.conf"}}, suppressed: true},
+		{name: "When a policy file exists only on disk it should keep the aggregate", diskOnly: consts.ContainersRegistriesConfDir + "/10-local.conf"},
+		{name: "When a non-conf file is authored in the drop-in directory it should keep the aggregate", authored: []v1beta1.FileSpec{{Path: consts.ContainersRegistriesConfDir + "/notes.txt", Content: "notes"}}},
+		{name: "When a conf file is authored in a nested directory it should keep the aggregate", authored: []v1beta1.FileSpec{{Path: consts.ContainersRegistriesConfDir + "/nested/10-local.conf", Content: "notes"}}},
+		{name: "When a conf file is authored beside the drop-in directory it should keep the aggregate", authored: []v1beta1.FileSpec{{Path: "/etc/containers/10-local.conf", Content: "notes"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, root := trustFixture(t)
+			desired, ca := policyEndpoints(t)
+			if tc.diskOnly != "" {
+				require.NoError(t, os.MkdirAll(filepath.Join(root, consts.ContainersRegistriesConfDir), 0o755))
+				require.NoError(t, os.WriteFile(filepath.Join(root, tc.diskOnly), []byte("# operator\n"), 0o600))
+			}
+			if tc.authored != nil {
+				desired = withAuthored(t, desired, tc.authored...)
+			}
+
+			require.NoError(t, mgr.BeforeUpdate(t.Context(), desired))
+			transport := mgr.StagedTransport()
+			require.Contains(t, transport.CertDirs, "a.example.com")
+			paths, err := mgr.Sync(t.Context(), desired)
+			require.NoError(t, err)
+
+			assertSystemFile(t, filepath.Join(root, caPath("a.example.com")), ca)
+			assertAuth(t, filepath.Join(root, live(processHome)), map[string]string{"a.example.com": "test:synthetic"})
+			if tc.suppressed {
+				require.Empty(t, transport.Insecure)
+				require.NotContains(t, paths, consts.ContainersPolicyAggregatePath)
+				require.NoFileExists(t, filepath.Join(root, consts.ContainersPolicyAggregatePath))
+				return
+			}
+			require.Equal(t, map[string]bool{"a.example.com": true, "b.example.com:5000": true}, transport.Insecure)
+			require.Contains(t, paths, consts.ContainersPolicyAggregatePath)
+			require.True(t, nativeInsecure(t, root, "a.example.com"))
+			require.True(t, nativeInsecure(t, root, "b.example.com:5000"))
+		})
+	}
+}
+
+func TestRegistryPolicyWithdrawsAggregateBeforePulls(t *testing.T) {
+	mgr, root := trustFixture(t)
+	committed, _ := policyEndpoints(t)
+	require.NoError(t, syncError(mgr.Sync(t.Context(), committed)))
+	require.FileExists(t, filepath.Join(root, consts.ContainersPolicyAggregatePath))
+
+	desired, _ := policyEndpoints(t)
+	desired = withAuthored(t, desired, v1beta1.FileSpec{Path: consts.ContainersRegistriesConfDir + "/10-local.conf"})
+	require.NoError(t, mgr.BeforeUpdate(t.Context(), desired))
+	require.NoFileExists(t, filepath.Join(root, consts.ContainersPolicyAggregatePath))
+	require.Empty(t, mgr.StagedTransport().Insecure)
+
+	// Rolling back reconciles the committed spec, which restores the aggregate.
+	require.NoError(t, syncError(mgr.Sync(t.Context(), committed)))
+	require.True(t, nativeInsecure(t, root, "a.example.com"))
+	require.True(t, nativeInsecure(t, root, "b.example.com:5000"))
+}
+
+func TestRegistryPolicyAuthoredAggregatePath(t *testing.T) {
+	const authored = "[[registry]]\nlocation = \"a.example.com\"\n"
+	for _, tc := range []struct {
+		name             string
+		replacedOnDisk   bool
+		wantLiveAuthored bool
+	}{
+		{name: "When the live aggregate is still generated it should withdraw it before pulls"},
+		{name: "When the authored replacement is already in place it should keep it", replacedOnDisk: true, wantLiveAuthored: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, root := trustFixture(t)
+			committed, _ := policyEndpoints(t)
+			require.NoError(t, syncError(mgr.Sync(t.Context(), committed)))
+			livePath := filepath.Join(root, consts.ContainersPolicyAggregatePath)
+			if tc.replacedOnDisk {
+				require.NoError(t, os.Remove(livePath))
+				require.NoError(t, os.WriteFile(livePath, []byte(authored), 0o600))
+			}
+
+			desired, _ := policyEndpoints(t)
+			desired = withAuthored(t, desired, v1beta1.FileSpec{Path: consts.ContainersPolicyAggregatePath, Content: authored})
+			require.NoError(t, mgr.BeforeUpdate(t.Context(), desired))
+			if tc.wantLiveAuthored {
+				got, err := os.ReadFile(livePath)
+				require.NoError(t, err)
+				require.Equal(t, authored, string(got))
+			} else {
+				require.NoFileExists(t, livePath)
+				// The ordinary config controller writes the authored file at commit.
+				require.NoError(t, os.WriteFile(livePath, []byte(authored), 0o600))
+			}
+
+			paths, err := mgr.Sync(t.Context(), desired)
+			require.NoError(t, err)
+			require.NotContains(t, paths, consts.ContainersPolicyAggregatePath)
+			got, err := os.ReadFile(livePath)
+			require.NoError(t, err)
+			require.Equal(t, authored, string(got))
+			require.NoError(t, syncError(mgr.Sync(t.Context(), &v1beta1.DeviceSpec{Config: desired.Config})))
+			require.FileExists(t, livePath)
+		})
+	}
+}
+
+func TestRegistryPolicyResumesAfterLastAuthoredPolicy(t *testing.T) {
+	mgr, root := trustFixture(t)
+	first := v1beta1.FileSpec{Path: consts.ContainersRegistriesConfDir + "/10-local.conf"}
+	second := v1beta1.FileSpec{Path: consts.ContainersRegistriesConfPath}
+	both, _ := policyEndpoints(t)
+	both = withAuthored(t, both, first, second)
+	require.NoError(t, syncError(mgr.Sync(t.Context(), both)))
+	require.NoFileExists(t, filepath.Join(root, consts.ContainersPolicyAggregatePath))
+
+	one, _ := policyEndpoints(t)
+	one = withAuthored(t, one, second)
+	require.NoError(t, mgr.BeforeUpdate(t.Context(), one))
+	require.Empty(t, mgr.StagedTransport().Insecure)
+	require.NoError(t, syncError(mgr.Sync(t.Context(), one)))
+	require.NoFileExists(t, filepath.Join(root, consts.ContainersPolicyAggregatePath))
+
+	none, _ := policyEndpoints(t)
+	require.NoError(t, mgr.BeforeUpdate(t.Context(), none))
+	require.Len(t, mgr.StagedTransport().Insecure, 2)
+	paths, err := mgr.Sync(t.Context(), none)
+	require.NoError(t, err)
+	require.Contains(t, paths, consts.ContainersPolicyAggregatePath)
+	require.True(t, nativeInsecure(t, root, "a.example.com"))
+	require.True(t, nativeInsecure(t, root, "b.example.com:5000"))
+}
+
+func TestRegistryTrustIndependentOfAuthoredAuth(t *testing.T) {
+	mgr, root := trustFixture(t)
+	const authored = "{ \"auths\": {} }\n"
+	desired, ca := policyEndpoints(t)
+	desired = withAuthored(t, desired, v1beta1.FileSpec{Path: live(processHome), Content: authored})
+
+	require.NoError(t, mgr.BeforeUpdate(t.Context(), desired))
+	_, ok := mgr.StagedPath(live(processHome))
+	require.False(t, ok)
+	transport := mgr.StagedTransport()
+	require.Contains(t, transport.CertDirs, "a.example.com")
+	require.True(t, transport.Insecure["a.example.com"])
+
+	paths, err := mgr.Sync(t.Context(), desired)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{caPath("a.example.com"), consts.ContainersPolicyAggregatePath}, paths)
+	require.NoFileExists(t, filepath.Join(root, live(processHome)))
+	assertSystemFile(t, filepath.Join(root, caPath("a.example.com")), ca)
+	require.True(t, nativeInsecure(t, root, "a.example.com"))
+}

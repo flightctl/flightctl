@@ -56,6 +56,9 @@ func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec)
 	m.preparedFor = desired
 	m.staged = next
 	m.insecure = plan.insecure
+	if plan.policySuppressed {
+		return m.withdrawPolicy(ctx, plan)
+	}
 	return nil
 }
 
