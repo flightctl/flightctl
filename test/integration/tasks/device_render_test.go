@@ -2,6 +2,7 @@ package tasks_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -390,7 +391,7 @@ var _ = Describe("DeviceRender", func() {
 			names := []string{"auth-a", "auth-b"}
 			for _, name := range names {
 				var auth api.OciAuth
-				Expect(auth.FromDockerAuth(api.DockerAuth{AuthType: api.Docker, Username: name, Password: "client-secret"})).To(Succeed())
+				Expect(auth.FromDockerAuth(api.DockerAuth{AuthType: api.Docker, Username: name, Password: rand.Text()})).To(Succeed())
 				var repoSpec api.RepositorySpec
 				Expect(repoSpec.FromOciRepoSpec(api.OciRepoSpec{
 					Type: api.OciRepoSpecTypeOci, Registry: "quay.io", Namespace: lo.ToPtr("team"), DevicePullAccess: lo.ToPtr(true), OciAuth: &auth,
