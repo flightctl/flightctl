@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/containers/image/v5/docker/reference"
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	client "github.com/flightctl/flightctl/internal/api/client/agent"
 	baseclient "github.com/flightctl/flightctl/internal/client"
@@ -108,6 +109,48 @@ type clientOptions struct {
 	criConfigPath        string
 	timeout              time.Duration
 	defaultAuth          bool
+	registryTransport    RegistryTransport
+}
+
+// RegistryTransport holds staged containers/image trust and transport
+// settings keyed by normalized registry endpoint (host[:port]).
+type RegistryTransport struct {
+	// CertDirs maps an endpoint to a directory of staged certificates.
+	CertDirs map[string]string
+	// Insecure marks endpoints that use containers/image insecure mode.
+	Insecure map[string]bool
+}
+
+// WithRegistryTransport passes staged trust and transport settings to
+// containers/image pulls for the endpoints they cover.
+func WithRegistryTransport(t RegistryTransport) ClientOption {
+	return func(opts *clientOptions) {
+		opts.registryTransport = t
+	}
+}
+
+func (opts *clientOptions) transportFor(image string) (certDir string, insecure bool) {
+	named, err := reference.ParseNormalizedNamed(image)
+	if err != nil {
+		return "", false
+	}
+	endpoint := reference.Domain(named)
+	return opts.registryTransport.CertDirs[endpoint], opts.registryTransport.Insecure[endpoint]
+}
+
+// appendTransportArgs appends containers/image CLI settings for image. The
+// prefix selects a side of a copy, such as "src-" or "dest-". Verification is
+// only ever relaxed, so authored or native policy is never overridden toward
+// verification.
+func (opts *clientOptions) appendTransportArgs(args []string, image, prefix string) []string {
+	certDir, insecure := opts.transportFor(image)
+	if certDir != "" {
+		args = append(args, "--"+prefix+"cert-dir", certDir)
+	}
+	if insecure {
+		args = append(args, "--"+prefix+"tls-verify=false")
+	}
+	return args
 }
 
 // WithPullSecret sets the path to the pull secret. If unset uses the default
