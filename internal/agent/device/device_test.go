@@ -79,19 +79,21 @@ func TestRegistryConfigUpdateGates(t *testing.T) {
 				resources.EXPECT().BeforeUpdate(ctx, desired.Spec),
 				resources.EXPECT().IsCriticalAlert(resource.MonitorType(resource.CPUMonitorType)).Return(false),
 				resources.EXPECT().IsCriticalAlert(resource.MonitorType(resource.MemoryMonitorType)).Return(false),
+				specs.EXPECT().IsUpgrading().Return(false),
 				specs.EXPECT().CheckPolicy(ctx, policy.Download, desired.Version()).Return(tc.download),
 			}
 			if tc.download == nil {
-				calls = append(calls, specs.EXPECT().IsUpgrading().Return(false), resolver.EXPECT().BeforeUpdate(desired.Spec), registry.EXPECT().BeforeUpdate(ctx, desired.Spec).Return(tc.prepare))
+				calls = append(calls, resolver.EXPECT().BeforeUpdate(desired.Spec), registry.EXPECT().BeforeUpdate(ctx, desired.Spec).Return(tc.prepare))
 				if tc.prepare == nil {
 					calls = append(calls,
 						prefetch.EXPECT().RegisterOCICollector(apps), specs.EXPECT().ShouldApplyOSImageUpdate().Return(false), specs.EXPECT().IsUpgrading().Return(false),
 						specs.EXPECT().ShouldApplyOSImageUpdatePending(ctx).Return(false, nil), osMgr.EXPECT().BeforeUpdate(ctx, current.Spec, desired.Spec),
 						prefetch.EXPECT().BeforeUpdate(ctx, current.Spec, desired.Spec, gomock.Any()), apps.EXPECT().BeforeUpdate(ctx, desired.Spec, gomock.Any()),
-						hooks.EXPECT().OnBeforeUpdating(ctx, current.Spec, desired.Spec), specs.EXPECT().CheckPolicy(ctx, policy.Update, desired.Version()).Return(tc.update),
+						hooks.EXPECT().OnBeforeUpdating(ctx, current.Spec, desired.Spec), specs.EXPECT().IsUpgrading().Return(false),
+						specs.EXPECT().CheckPolicy(ctx, policy.Update, desired.Version()).Return(tc.update),
 					)
 					if tc.update == nil {
-						calls = append(calls, specs.EXPECT().IsUpgrading().Return(false), specs.EXPECT().IsUpgrading().Return(false), registry.EXPECT().Sync(ctx, desired.Spec).Return(tc.apply))
+						calls = append(calls, specs.EXPECT().IsUpgrading().Return(false), registry.EXPECT().Sync(ctx, desired.Spec).Return(tc.apply))
 						if tc.apply == nil {
 							calls = append(calls, hooks.EXPECT().Sync(current.Spec, desired.Spec), systemdMgr.EXPECT().EnsurePatterns(gomock.Any()),
 								lifecycleMgr.EXPECT().Sync(ctx, current.Spec, desired.Spec), registry.EXPECT().AfterUpdate(ctx, desired.Spec).Return(tc.after))
@@ -746,6 +748,7 @@ func TestTerminalRollbackLogsRawSyncError(t *testing.T) {
 	statusManager.SetClient(management)
 	pullConfig := dependency.NewMockPullConfigResolver(ctrl)
 	prefetch := dependency.NewMockPrefetchManager(ctrl)
+	registry := registryconfig.NewMockManager(ctrl)
 	current := newVersionedDevice("1")
 	desired := newVersionedDevice("2")
 	syncErr := errors.New("prefetch failed for quay.io/example/missing:v1")
@@ -756,11 +759,12 @@ func TestTerminalRollbackLogsRawSyncError(t *testing.T) {
 	specManager.EXPECT().Rollback(ctx).Return(rollbackErr)
 	pullConfig.EXPECT().Cleanup()
 	prefetch.EXPECT().Cleanup()
+	registry.EXPECT().Cleanup()
 	specManager.EXPECT().RecordRollbackResult(ctx, v1beta1.DeviceUpdateContextRollbackFailed, rollbackErr.Error(), gomock.Any()).Return(nil)
 
 	agent := &Agent{
 		log: logger, statusManager: statusManager, specManager: specManager,
-		pullConfigResolver: pullConfig, prefetchManager: prefetch,
+		pullConfigResolver: pullConfig, prefetchManager: prefetch, registryConfig: registry,
 	}
 	agent.handleFailedUpgrade(ctx, current, desired, syncErr)
 

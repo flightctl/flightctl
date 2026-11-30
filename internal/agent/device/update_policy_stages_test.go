@@ -12,6 +12,7 @@ import (
 	imagepruning "github.com/flightctl/flightctl/internal/agent/device/image_pruning"
 	"github.com/flightctl/flightctl/internal/agent/device/os"
 	"github.com/flightctl/flightctl/internal/agent/device/policy"
+	"github.com/flightctl/flightctl/internal/agent/device/registryconfig"
 	"github.com/flightctl/flightctl/internal/agent/device/resource"
 	"github.com/flightctl/flightctl/internal/agent/device/spec"
 	"github.com/flightctl/flightctl/internal/agent/device/status"
@@ -55,6 +56,7 @@ func TestPolicyWaitKeepsUpdateStage(t *testing.T) {
 			mockResources := resource.NewMockManager(ctrl)
 			mockPrefetch := dependency.NewMockPrefetchManager(ctrl)
 			mockPullConfig := dependency.NewMockPullConfigResolver(ctrl)
+			mockRegistryConfig := registryconfig.NewMockManager(ctrl)
 			mockApps := applications.NewMockManager(ctrl)
 			mockOS := os.NewMockManager(ctrl)
 			mockHooks := hook.NewMockManager(ctrl)
@@ -71,6 +73,7 @@ func TestPolicyWaitKeepsUpdateStage(t *testing.T) {
 			} else {
 				mockSpec.EXPECT().CheckPolicy(ctx, policy.Download, desired.Version()).Return(nil).Times(attempts)
 				mockPullConfig.EXPECT().BeforeUpdate(desired.Spec).Times(attempts)
+				mockRegistryConfig.EXPECT().BeforeUpdate(ctx, desired.Spec).Times(attempts)
 				mockPrefetch.EXPECT().RegisterOCICollector(mockApps).Times(attempts)
 				mockSpec.EXPECT().ShouldApplyOSImageUpdate().Return(false).Times(attempts)
 				mockPruning.EXPECT().RecordReferences(ctx, current, desired).Return(nil).Times(attempts)
@@ -98,6 +101,7 @@ func TestPolicyWaitKeepsUpdateStage(t *testing.T) {
 				resourceManager:      mockResources,
 				prefetchManager:      mockPrefetch,
 				pullConfigResolver:   mockPullConfig,
+				registryConfig:       mockRegistryConfig,
 				appManager:           mockApps,
 				osManager:            mockOS,
 				hookManager:          mockHooks,
