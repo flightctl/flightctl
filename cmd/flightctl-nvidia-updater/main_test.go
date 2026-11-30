@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
@@ -88,4 +90,290 @@ func TestPrepareEntrypoint(t *testing.T) {
 			require.Nil(t, resumed.Checkpoint)
 		})
 	}
+}
+
+func TestExecuteRejectsMalformedRequest(t *testing.T) {
+	data, err := os.ReadFile("../../internal/firmwareupdater/nvidia/testdata/prepare.json")
+	require.NoError(t, err)
+	var fixture struct {
+		Profile nvidia.Profile
+		Config  json.RawMessage
+		Intent  json.RawMessage
+	}
+	require.NoError(t, json.Unmarshal(data, &fixture))
+	input, err := json.Marshal(selectionInput{Intent: fixture.Intent, Evidence: json.RawMessage(`{}`)})
+	require.NoError(t, err)
+	var projection selectionInput
+	require.NoError(t, json.Unmarshal(input, &projection))
+	identity, err := json.Marshal(requestIdentity{
+		Protocol: 1, Action: "prepare", ConfigDigest: policy.Hash(fixture.Config),
+		IntentDigest: policy.Hash(projection.Intent), SelectionInputDigest: policy.Hash(input),
+	})
+	require.NoError(t, err)
+	request := prepareRequest{Identity: identity, Config: fixture.Config, SelectionInput: input}
+	profileFile := filepath.Join(t.TempDir(), "profile.json")
+	profile, err := json.Marshal(fixture.Profile)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(profileFile, profile, 0o600))
+
+	for _, tc := range []struct {
+		name   string
+		path   string
+		edit   func(*prepareRequest)
+		encode bool
+	}{
+		{name: "When request file is missing it should reject", path: filepath.Join(t.TempDir(), "missing.json")},
+		{name: "When request exceeds the size ceiling it should reject", path: filepath.Join(t.TempDir(), "large.json")},
+		{name: "When request JSON is malformed it should reject", path: filepath.Join(t.TempDir(), "malformed.json"), encode: true, edit: func(*prepareRequest) {}},
+		{name: "When request includes an unknown member it should reject", path: filepath.Join(t.TempDir(), "unknown.json"), encode: true, edit: func(*prepareRequest) {}},
+		{name: "When identity has the wrong protocol it should reject", path: filepath.Join(t.TempDir(), "identity.json"), encode: true, edit: func(r *prepareRequest) {
+			var id requestIdentity
+			require.NoError(t, json.Unmarshal(r.Identity, &id))
+			id.Protocol = 2
+			r.Identity, err = json.Marshal(id)
+			require.NoError(t, err)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "When request exceeds the size ceiling it should reject" {
+				require.NoError(t, os.WriteFile(tc.path, bytes.Repeat([]byte("x"), maxInputBytes+1), 0o600))
+			} else if tc.encode {
+				current := request
+				if tc.edit != nil {
+					tc.edit(&current)
+				}
+				raw, marshalErr := json.Marshal(current)
+				require.NoError(t, marshalErr)
+				switch tc.name {
+				case "When request JSON is malformed it should reject":
+					raw = []byte("{")
+				case "When request includes an unknown member it should reject":
+					raw = append(raw[:len(raw)-1], []byte(`,"unknown":true}`)...)
+				}
+				require.NoError(t, os.WriteFile(tc.path, raw, 0o600))
+			}
+			err := execute(tc.path, profileFile, &bytes.Buffer{})
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestExecuteReportsSanitizedFailures(t *testing.T) {
+	data, err := os.ReadFile("../../internal/firmwareupdater/nvidia/testdata/prepare.json")
+	require.NoError(t, err)
+	var fixture struct {
+		Profile  nvidia.Profile
+		Config   json.RawMessage
+		Intent   json.RawMessage
+		Evidence json.RawMessage
+	}
+	require.NoError(t, json.Unmarshal(data, &fixture))
+	input, err := json.Marshal(selectionInput{Intent: fixture.Intent, Evidence: fixture.Evidence})
+	require.NoError(t, err)
+	var projection selectionInput
+	require.NoError(t, json.Unmarshal(input, &projection))
+	identity, err := json.Marshal(requestIdentity{
+		Protocol: 1, Action: "prepare", ConfigDigest: policy.Hash(fixture.Config),
+		IntentDigest: policy.Hash(projection.Intent), SelectionInputDigest: policy.Hash(input),
+	})
+	require.NoError(t, err)
+	request := prepareRequest{Identity: identity, Config: fixture.Config, SelectionInput: input}
+	profileFile := filepath.Join(t.TempDir(), "profile.json")
+	profile, err := json.Marshal(fixture.Profile)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(profileFile, profile, 0o600))
+
+	for _, tc := range []struct {
+		name      string
+		edit      func(*prepareRequest) string
+		want      string
+		wantClean string
+	}{
+		{name: "When config digest differs it should reject the input", edit: func(r *prepareRequest) string {
+			var id requestIdentity
+			require.NoError(t, json.Unmarshal(r.Identity, &id))
+			id.ConfigDigest = "sha256:wrong"
+			r.Identity, err = json.Marshal(id)
+			require.NoError(t, err)
+			return profileFile
+		}, want: "EvidenceUnavailable"},
+		{name: "When config has an unsupported member it should fail closed", edit: func(r *prepareRequest) string {
+			r.Config = []byte(`{"releases":[],"unexpected":"canary-private-probe-data"}`)
+			var id requestIdentity
+			require.NoError(t, json.Unmarshal(r.Identity, &id))
+			id.ConfigDigest = policy.Hash(r.Config)
+			r.Identity, err = json.Marshal(id)
+			require.NoError(t, err)
+			return profileFile
+		}, want: "FirmwareNotSupported", wantClean: "canary-private-probe-data"},
+		{name: "When selection input lacks the bound intent digest it should reject the input", edit: func(r *prepareRequest) string {
+			var selection selectionInput
+			require.NoError(t, json.Unmarshal(r.SelectionInput, &selection))
+			selection.Intent = json.RawMessage(`{"profile":"fixture"}`)
+			r.SelectionInput, err = json.Marshal(selection)
+			require.NoError(t, err)
+			var id requestIdentity
+			require.NoError(t, json.Unmarshal(r.Identity, &id))
+			id.SelectionInputDigest = policy.Hash(r.SelectionInput)
+			r.Identity, err = json.Marshal(id)
+			require.NoError(t, err)
+			return profileFile
+		}, want: "EvidenceUnavailable"},
+		{name: "When intent has an unsupported member it should fail closed", edit: func(r *prepareRequest) string {
+			var selection selectionInput
+			require.NoError(t, json.Unmarshal(r.SelectionInput, &selection))
+			selection.Intent = []byte(`{"profile":"fixture","unexpected":"canary-private-probe-data"}`)
+			r.SelectionInput, err = json.Marshal(selection)
+			require.NoError(t, err)
+			sealRequestDigests(t, r)
+			return profileFile
+		}, want: "FirmwareNotSupported", wantClean: "canary-private-probe-data"},
+		{name: "When the profile is unavailable it should fail closed", edit: func(*prepareRequest) string {
+			return filepath.Join(t.TempDir(), "missing-profile.json")
+		}, want: "FirmwareNotSupported"},
+		{name: "When evidence is not an object it should reject the input", edit: func(r *prepareRequest) string {
+			var selection selectionInput
+			require.NoError(t, json.Unmarshal(r.SelectionInput, &selection))
+			selection.Evidence = []byte(`null`)
+			r.SelectionInput, err = json.Marshal(selection)
+			require.NoError(t, err)
+			sealRequestDigests(t, r)
+			return profileFile
+		}, want: "EvidenceUnavailable"},
+		{name: "When platform evidence cannot resolve the resource it should fail closed", edit: func(r *prepareRequest) string {
+			var selection selectionInput
+			require.NoError(t, json.Unmarshal(r.SelectionInput, &selection))
+			var evidence nvidia.PlatformEvidence
+			require.NoError(t, json.Unmarshal(selection.Evidence, &evidence))
+			evidence.ESRT = nil
+			selection.Evidence, err = json.Marshal(evidence)
+			require.NoError(t, err)
+			r.SelectionInput, err = json.Marshal(selection)
+			require.NoError(t, err)
+			sealRequestDigests(t, r)
+			return profileFile
+		}, want: "EvidenceUnavailable"},
+		{name: "When the artifact digest does not match a release it should fail closed", edit: func(r *prepareRequest) string {
+			var selection selectionInput
+			require.NoError(t, json.Unmarshal(r.SelectionInput, &selection))
+			var intent nvidia.SelectionIntent
+			require.NoError(t, json.Unmarshal(selection.Intent, &intent))
+			digest := "sha256:" + strings.Repeat("0", 64)
+			intent.Components[0].ArtifactDigest = &digest
+			selection.Intent, err = json.Marshal(intent)
+			require.NoError(t, err)
+			r.SelectionInput, err = json.Marshal(selection)
+			require.NoError(t, err)
+			sealRequestDigests(t, r)
+			return profileFile
+		}, want: "NoCompatibleArtifact"},
+		{name: "When checkpoint metadata is present without a checkpoint it should reject the attempt", edit: func(r *prepareRequest) string {
+			var id requestIdentity
+			require.NoError(t, json.Unmarshal(r.Identity, &id))
+			id.CheckpointRevision = 1
+			r.Identity, err = json.Marshal(id)
+			require.NoError(t, err)
+			return profileFile
+		}, want: "AttemptStateUnavailable"},
+		{name: "When checkpoint metadata is inconsistent it should reject the attempt", edit: func(r *prepareRequest) string {
+			var id requestIdentity
+			require.NoError(t, json.Unmarshal(r.Identity, &id))
+			id.CheckpointFormat = nvidia.CheckpointFormat
+			id.CheckpointRevision = 1
+			id.CheckpointDigest = "sha256:wrong"
+			r.Identity, err = json.Marshal(id)
+			require.NoError(t, err)
+			r.Checkpoint = &wireCheckpoint{Format: nvidia.CheckpointFormat, Revision: 1, Bytes: []byte("{}"), Digest: "sha256:wrong"}
+			return profileFile
+		}, want: "AttemptStateUnavailable"},
+		{name: "When a sealed checkpoint fails input binding it should reject the attempt", edit: func(r *prepareRequest) string {
+			checkpointBytes := []byte(`{}`)
+			checkpointDigest := policy.Hash(checkpointBytes)
+			var id requestIdentity
+			require.NoError(t, json.Unmarshal(r.Identity, &id))
+			id.CheckpointFormat = nvidia.CheckpointFormat
+			id.CheckpointRevision = 1
+			id.CheckpointDigest = checkpointDigest
+			r.Identity, err = json.Marshal(id)
+			require.NoError(t, err)
+			r.Checkpoint = &wireCheckpoint{Format: nvidia.CheckpointFormat, Revision: 1, Bytes: checkpointBytes, Digest: checkpointDigest}
+			return profileFile
+		}, want: "AttemptStateUnavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := request
+			current.Identity = append(json.RawMessage(nil), request.Identity...)
+			current.Config = append([]byte(nil), request.Config...)
+			current.SelectionInput = append([]byte(nil), request.SelectionInput...)
+			currentProfile := profileFile
+			if tc.edit != nil {
+				currentProfile = tc.edit(&current)
+			}
+			raw, marshalErr := json.Marshal(current)
+			require.NoError(t, marshalErr)
+			requestFile := filepath.Join(t.TempDir(), "request.json")
+			require.NoError(t, os.WriteFile(requestFile, raw, 0o600))
+			var output bytes.Buffer
+			require.NoError(t, execute(requestFile, currentProfile, &output))
+			var result prepareResult
+			require.NoError(t, json.Unmarshal(output.Bytes(), &result))
+			require.Equal(t, "Failed", result.Kind)
+			require.Nil(t, result.Checkpoint)
+			require.Equal(t, tc.want, result.Evidence.Reason)
+			if tc.wantClean != "" {
+				require.NotContains(t, output.String(), tc.wantClean)
+			}
+		})
+	}
+}
+
+func TestExecuteReturnsOutputWriteFailure(t *testing.T) {
+	data, err := os.ReadFile("../../internal/firmwareupdater/nvidia/testdata/prepare.json")
+	require.NoError(t, err)
+	var fixture struct {
+		Profile  nvidia.Profile
+		Config   json.RawMessage
+		Intent   json.RawMessage
+		Evidence json.RawMessage
+	}
+	require.NoError(t, json.Unmarshal(data, &fixture))
+	input, err := json.Marshal(selectionInput{Intent: fixture.Intent, Evidence: fixture.Evidence})
+	require.NoError(t, err)
+	var projection selectionInput
+	require.NoError(t, json.Unmarshal(input, &projection))
+	identity, err := json.Marshal(requestIdentity{
+		Protocol: 1, Action: "prepare", ConfigDigest: policy.Hash(fixture.Config),
+		IntentDigest: policy.Hash(projection.Intent), SelectionInputDigest: policy.Hash(input),
+	})
+	require.NoError(t, err)
+	request := prepareRequest{Identity: identity, Config: fixture.Config, SelectionInput: input}
+	requestFile := filepath.Join(t.TempDir(), "request.json")
+	raw, err := json.Marshal(request)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(requestFile, raw, 0o600))
+	profileFile := filepath.Join(t.TempDir(), "profile.json")
+	profile, err := json.Marshal(fixture.Profile)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(profileFile, profile, 0o600))
+
+	require.ErrorIs(t, execute(requestFile, profileFile, failingWriter{}), errOutputClosed)
+}
+
+var errOutputClosed = errors.New("output closed")
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errOutputClosed }
+
+func sealRequestDigests(t *testing.T, request *prepareRequest) {
+	t.Helper()
+	var input selectionInput
+	require.NoError(t, json.Unmarshal(request.SelectionInput, &input))
+	var identity requestIdentity
+	require.NoError(t, json.Unmarshal(request.Identity, &identity))
+	identity.IntentDigest = policy.Hash(input.Intent)
+	identity.SelectionInputDigest = policy.Hash(request.SelectionInput)
+	identityBytes, err := json.Marshal(identity)
+	require.NoError(t, err)
+	request.Identity = identityBytes
 }

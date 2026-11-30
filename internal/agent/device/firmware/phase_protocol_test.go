@@ -354,6 +354,14 @@ func TestPrepareSelectionInputBinding(t *testing.T) {
 		{name: "When intent bytes differ it should reject", edit: func(r *phaseRequest, _ *policy.ReleaseDescriptor) {
 			r.Identity.IntentDigest = policy.Hash([]byte(`{"profile":"test"}`))
 		}, wantError: true},
+		{name: "When selection input is malformed JSON it should reject", edit: func(r *phaseRequest, _ *policy.ReleaseDescriptor) {
+			r.SelectionInput = []byte(`{"intent":`)
+			r.Identity.SelectionInputDigest = policy.Hash(r.SelectionInput)
+		}, wantError: true},
+		{name: "When selection input omits bounded evidence it should reject", edit: func(r *phaseRequest, _ *policy.ReleaseDescriptor) {
+			r.SelectionInput = []byte(`{"intent":{}}`)
+			r.Identity.SelectionInputDigest = policy.Hash(r.SelectionInput)
+		}, wantError: true},
 		{name: "When the input bytes differ it should reject", edit: func(r *phaseRequest, _ *policy.ReleaseDescriptor) {
 			r.Identity.SelectionInputDigest = policy.Hash([]byte("wrong"))
 		}, wantError: true},
