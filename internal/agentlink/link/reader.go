@@ -265,7 +265,7 @@ func (e *Endpoint) startWorker(key requestKey, env *protocol.Envelope, st *reque
 		defer close(st.done)
 		defer cancel()
 		defer e.finishRequest(key, st)
-		handler(ctx, req, &responder{endpoint: e, key: key, state: st})
+		handler(ctx, req, &responder{endpoint: e, key: key, state: st, ctx: ctx})
 	}()
 }
 
@@ -285,6 +285,9 @@ func (e *Endpoint) finishRequest(key requestKey, st *requestState) {
 	delete(e.active, key)
 	e.completed.add(key)
 	e.mu.Unlock()
+	// The output queue outlives this call by as long as it takes the writer
+	// to drain the result just queued, and is dropped then.
+	e.out.retire(key)
 }
 
 // dispatchCancel hands a cancel to the named request's worker. A cancel is

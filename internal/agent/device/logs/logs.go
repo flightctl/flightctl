@@ -59,6 +59,34 @@ type Snapshot struct {
 	// for is legitimate only when this is true; otherwise the scan failed and
 	// no Snapshot is returned at all.
 	Exhausted bool
+
+	// Truncated reports that the line cap, and not the end of the filtered
+	// result, is why Lines stops where it does.
+	//
+	// It is a property of a *successful* snapshot: the caller asked for more
+	// than the deployment returns in one response and got the cap's worth.
+	// Reaching the end of the data is not truncation, and neither is a cap
+	// that happens to equal what was asked for, so a response carrying every
+	// line that matched never sets this however close to the cap it lands.
+	Truncated bool
+}
+
+// CapHeadLines holds a head-anchored window to the line cap, reporting whether
+// the cap is what shortened it.
+//
+// The cap is applied at the window's own anchor so a page keeps the shape the
+// caller asked for. This is the head-anchored half: the window begins where
+// the caller said and the cap takes its tail away. The end-anchored half --
+// a window with tailLines -- is not capped here at all; narrowing tailLines
+// before the scan gives the same lines without first collecting the ones the
+// cap would discard.
+//
+// A cap of zero or less is no cap.
+func CapHeadLines(lines []string, maxLines int64) ([]string, bool) {
+	if maxLines <= 0 || int64(len(lines)) <= maxLines {
+		return lines, false
+	}
+	return lines[:maxLines], true
 }
 
 // SplitRenderedLines splits rendered source output into logical content lines,

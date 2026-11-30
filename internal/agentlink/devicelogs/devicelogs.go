@@ -43,6 +43,42 @@ const (
 // reason rather than arriving as an opaque oversized-message fault.
 const MaxUnits = 128
 
+// ResponseByteCeiling is the fixed maximum a single response may carry, in
+// bytes of decoded log text.
+//
+// It is binary -- 104,857,600 and not a decimal 100,000,000 -- and it differs
+// from the line cap in every respect that matters to a caller:
+//
+//   - It is not a truncation. A response that would exceed it ends with
+//     ResponseTooLarge; Truncated is never set for it and the result never
+//     carries OK.
+//   - It is not a request parameter. There is no limitBytes, no maxBytes, and
+//     no way for a caller to set, raise or lower it. Such a member is unknown
+//     to the decoders in this package and is rejected like any other.
+//   - It is per response. Not per link, not per device, and never summed
+//     across requests.
+//   - It counts only decoded log text: exactly the bytes in the Content
+//     fields once JSON string decoding has been undone. Record envelopes,
+//     member names, escaping syntax, the flags and the terminal status cost
+//     nothing against it, so a caller predicts it from the logs they asked
+//     for rather than from how the transport encodes them. Input that was
+//     scanned and discarded is not counted either, because it is not
+//     returned.
+//   - Its boundary is exact and inclusive. Exactly the ceiling is within it;
+//     only a response that would exceed it fails. No response is cut mid-rune
+//     to land on it.
+//
+// Either end may reach it first and both report the same reason, so a caller
+// cannot tell -- and does not need to tell -- which one counted.
+const ResponseByteCeiling int64 = 104_857_600
+
+// DefaultMaxLines is the line cap a deployment that configures none gets.
+//
+// The cap is service.deviceLogs.maxLines: a service setting, unlike every
+// budget in protocol.limits, because it bounds what a caller is returned
+// rather than how this implementation is sized internally.
+const DefaultMaxLines int64 = 1000
+
 // timestampLayout is the one accepted spelling of an instant on this wire: an
 // RFC 3339 UTC instant with a literal Z offset and microsecond precision, the
 // resolution journal timestamps actually have.
@@ -52,6 +88,7 @@ var (
 	paramsMembers = map[string]bool{
 		"source": true, "journal": true, "file": true,
 		"follow": true, "tailLines": true, "lineOffset": true,
+		"maxLines": true,
 	}
 	journalMembers = map[string]bool{
 		"units": true, "priority": true, "boot": true,
@@ -86,6 +123,21 @@ type Params struct {
 	// "lineOffset": 0 alongside "follow": true is rejected, since there is no
 	// end of a live stream to count back from.
 	LineOffset *int64
+	// MaxLines is the service's line cap for this response: the most rendered
+	// logical content lines the responder may return before it stops, marks
+	// its final content message Truncated and completes with OK. Zero means
+	// absent, which is no cap at all.
+	//
+	// It is the one member the caller does not write. The service sets it from
+	// service.deviceLogs.maxLines on every request it originates, which is why
+	// it is carried rather than compiled in at both ends: a deployment may
+	// change it without reaching the devices, and the responder is the only
+	// place that can apply it without transferring the lines first.
+	//
+	// It bounds lines and never bytes. A byte-denominated member under any
+	// name is unknown to this schema and rejected; ResponseByteCeiling is
+	// fixed and is not negotiated here.
+	MaxLines int64
 }
 
 // JournalParams filters a journal read.
@@ -162,6 +214,9 @@ func DecodeParams(params *protocol.Value) (*Params, error) {
 		return nil, err
 	}
 	if out.TailLines, _, err = protocol.Int64Member(params, "tailLines", "params", 1, math.MaxInt64); err != nil {
+		return nil, err
+	}
+	if out.MaxLines, _, err = protocol.Int64Member(params, "maxLines", "params", 1, math.MaxInt64); err != nil {
 		return nil, err
 	}
 	offset, offsetPresent, err := protocol.Int64Member(params, "lineOffset", "params", 0, math.MaxInt64)
@@ -293,6 +348,9 @@ func EncodeParams(p *Params) (json.RawMessage, error) {
 	}
 	if p.TailLines > 0 {
 		wire["tailLines"] = p.TailLines
+	}
+	if p.MaxLines > 0 {
+		wire["maxLines"] = p.MaxLines
 	}
 	if p.LineOffset != nil {
 		wire["lineOffset"] = *p.LineOffset

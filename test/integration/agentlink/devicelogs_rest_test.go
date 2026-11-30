@@ -29,6 +29,7 @@ import (
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agentlink"
+	wire "github.com/flightctl/flightctl/internal/agentlink/devicelogs"
 	convert "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	"github.com/flightctl/flightctl/internal/api/server"
 	"github.com/flightctl/flightctl/internal/consts"
@@ -104,14 +105,14 @@ var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 		}
 	})
 
-	// endpointReporting brings up one device whose link this replica holds
-	// and which reports the given agent versions, and returns a function
-	// that issues one HTTP request against it.
+	// endpointFor brings up one device whose link this replica holds, under a
+	// given service line cap and reporting the given agent versions, and
+	// returns a function that issues one HTTP request against it.
 	//
 	// A device named in versions reports that string; one that is not
 	// reports no status at all, which is how an agent that has not sent a
 	// status yet presents and is read as an unknown version.
-	endpointReporting := func(pair *linkPair, device string, versions map[string]string) func(device, query string) *httptest.ResponseRecorder {
+	endpointFor := func(pair *linkPair, device string, versions map[string]string, maxLines int64) func(device, query string) *httptest.ResponseRecorder {
 		GinkgoHelper()
 
 		ctx := context.Background()
@@ -144,7 +145,7 @@ var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 			known[name] = true
 		}
 		logs, err := devicelogsservice.NewServiceHandler(
-			&knownDevices{known: known, versions: versions}, dispatcher, logger)
+			&knownDevices{known: known, versions: versions}, dispatcher, maxLines, logger)
 		Expect(err).ToNot(HaveOccurred())
 
 		handler := transportv1beta1.NewTransportHandler(
@@ -166,12 +167,28 @@ var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 		}
 	}
 
-	// endpoint is the same thing for a device that reports no agent version,
-	// which is what almost every spec wants: the capability check is then
-	// never the thing under test.
+	// endpointReporting is the same thing under the default cap, for a device
+	// reporting the given agent versions: the cap is then never the thing
+	// under test.
+	endpointReporting := func(pair *linkPair, device string, versions map[string]string) func(device, query string) *httptest.ResponseRecorder {
+		GinkgoHelper()
+		return endpointFor(pair, device, versions, wire.DefaultMaxLines)
+	}
+
+	// endpointWithLineCap is the same thing under a given cap, for a device
+	// that reports no agent version: the capability check is then never the
+	// thing under test.
+	endpointWithLineCap := func(pair *linkPair, device string, maxLines int64) func(device, query string) *httptest.ResponseRecorder {
+		GinkgoHelper()
+		return endpointFor(pair, device, nil, maxLines)
+	}
+
+	// endpoint is the same thing under the default cap for a device that
+	// reports no agent version, which is what almost every spec wants:
+	// neither the cap nor the capability check is then the thing under test.
 	endpoint := func(pair *linkPair, device string) func(device, query string) *httptest.ResponseRecorder {
 		GinkgoHelper()
-		return endpointReporting(pair, device, nil)
+		return endpointFor(pair, device, nil, wire.DefaultMaxLines)
 	}
 
 	// records splits a JSONL body, asserting each line is one JSON object.
@@ -253,6 +270,72 @@ var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 			Expect(content("source=journal&tailLines=2")).To(Equal("b-3\nc-1\n"))
 			Expect(content("source=journal&tailLines=2&lineOffset=2")).To(Equal("b-1\nb-2\n"))
 			Expect(content("source=journal&lineOffset=3")).To(Equal("b-3\nc-1\n"))
+		})
+
+		It("should truncate at the configured line cap and still succeed", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith("a-1\na-2\na-3\na-4\na-5\n", "", 0)
+			call := endpointWithLineCap(pair, "dev-cap", 2)
+
+			w := call("dev-cap", "source=journal")
+
+			// A cap reached is a success. The status stays 200, no terminal
+			// record appears, and the final content record says what happened.
+			Expect(w.Code).To(Equal(http.StatusOK))
+			got := records(w.Body.String())
+			Expect(got).ToNot(BeEmpty())
+
+			var content strings.Builder
+			for _, record := range got {
+				Expect(record.Status).To(BeNil(), "a truncation is a success and carries no terminal record")
+				content.WriteString(*record.Content)
+			}
+			Expect(content.String()).To(Equal("a-1\na-2\n"))
+			Expect(*got[len(got)-1].Truncated).To(BeTrue())
+		})
+
+		It("should not mark a response truncated when the cap was not reached", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith("a-1\na-2\n", "", 0)
+			call := endpointWithLineCap(pair, "dev-uncapped", 5)
+
+			w := call("dev-uncapped", "source=journal")
+
+			Expect(w.Code).To(Equal(http.StatusOK))
+			for _, record := range records(w.Body.String()) {
+				Expect(*record.Truncated).To(BeFalse())
+			}
+		})
+
+		It("should apply the cap to the window a caller paged to", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith("a-1\na-2\na-3\na-4\na-5\na-6\n", "", 0)
+			call := endpointWithLineCap(pair, "dev-cap-page", 2)
+
+			// tailLines asks for more than the deployment returns, so the
+			// window keeps its end and loses its oldest lines.
+			w := call("dev-cap-page", "source=journal&tailLines=5")
+
+			Expect(w.Code).To(Equal(http.StatusOK))
+			got := records(w.Body.String())
+			var content strings.Builder
+			for _, record := range got {
+				content.WriteString(*record.Content)
+			}
+			Expect(content.String()).To(Equal("a-5\na-6\n"))
+			Expect(*got[len(got)-1].Truncated).To(BeTrue())
+		})
+
+		It("should refuse a byte-denominated parameter rather than ignoring it", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith("a-1\n", "", 0)
+			call := endpoint(pair, "dev-bytes")
+
+			w := call("dev-bytes", "source=journal&limitBytes=1024")
+
+			Expect(w.Code).To(Equal(http.StatusBadRequest))
+			Expect(status(w.Body.String()).Reason).To(Equal(devicelogsservice.ReasonInvalidParameters))
+			Expect(pair.journalctl.callCount()).To(Equal(0), "a refused request must reach no device")
 		})
 
 		It("should carry an entry's embedded newlines inside one record", func() {

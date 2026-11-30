@@ -116,8 +116,6 @@ never upgraded into a success either: an absent or unrecognised reason is
   refuses both** with `RetrievalFailed`, so they reach a caller as 502. The
   parameters are part of the API and are checked as such; the retrieval
   behind them is not implemented.
-- **There is no service line cap and no response byte ceiling.** Nothing sets
-  `truncated`, and `ResponseTooLarge` is mapped but unreachable.
 - **`DeviceBusy` comes from the owning replica's inbound request stream being
   full**, which is the only admission bound that exists; there is no
   per-device concurrency limit.
@@ -157,6 +155,71 @@ After dispatch there is a second route to the same reason: a connected agent
 that answers `device.logs.get` with `MethodNotSupported` also maps to `501
 CapabilityUnsupported`. Both routes mean the same thing to a caller — this
 device cannot serve logs, upgrade its agent.
+
+## Result limits
+
+Two limits bound a response, and they differ in every way that matters to a
+caller.
+
+### The line cap
+
+`service.deviceLogs.maxLines` caps how many **rendered logical content lines**
+one request returns. **The default is 1000.** It is the only user-visible
+limit on a log response that a deployment chooses; the Helm value is
+`api.deviceLogs.maxLines`.
+
+Reaching it is a **success**. The final content record is marked
+`"truncated": true`, the result is `OK`, and no terminal record appears. The
+cap is carried to the agent on every request as the `maxLines` param, so
+changing it takes effect on the next request and reaches no device until one
+is made.
+
+The cap applies **at the window's own anchor**, so a page keeps the shape the
+caller asked for:
+
+| Request | Window | What the cap removes |
+|---|---|---|
+| `tailLines=N` | end-anchored | the oldest lines of the window |
+| `tailLines=N&lineOffset=K` | end-anchored at the offset | the oldest lines of the window |
+| `lineOffset=K` alone | head-anchored | the newest lines of the remainder |
+| neither | head-anchored | the newest lines of the result |
+
+`truncated` means the cap, and only the cap, is why the page stops where it
+does. A page shortened because the filtered result ran out is not truncated,
+and neither is one that happens to land exactly on the cap. The agent
+distinguishes the two by collecting one line beyond the capped window: if that
+line exists the cap bit, and if it does not the result was simply that long.
+Collecting it is the whole extra cost — a `tailLines=5000` request under a cap
+of 1000 scans for 1001 lines, not 5000.
+
+### The response byte ceiling
+
+A single response may not carry more than a fixed **100 MiB — 104,857,600
+bytes — of log text**. Unlike the line cap it is:
+
+- **A failure, not a truncation.** Crossing it ends the request with
+  `ResponseTooLarge` — 413 before the header, the in-band terminal record
+  after it. `truncated` is never set for it and the result never carries `OK`.
+- **Not configurable, and not a request parameter.** There is no `limitBytes`,
+  no `maxBytes`, and no way for a caller to set, raise or lower it. Such a
+  query parameter is rejected as unknown rather than ignored.
+- **Per response.** Separate requests each get the whole ceiling; it is never
+  summed across them, across a link or across a device.
+- **Counted on decoded log text only** — exactly the bytes in the `content`
+  fields once JSON string decoding has been undone. Record envelopes, member
+  names, escaping syntax, the flags and the terminal `Status` cost nothing
+  against it, so a caller predicts it from the logs they asked for rather than
+  from how the transport encodes them. Input the agent scanned and discarded,
+  and lines the window or the cap removed, are not counted either.
+- **Exact and inclusive at its boundary.** Exactly the ceiling is within it;
+  only a response that would exceed it fails. A response is never cut mid-rune
+  to land on it, and the record that would cross it is not delivered in part.
+
+Both ends enforce it and both report the same reason, so which one counts
+first is invisible to a caller. The agent checks the page it assembled before
+sending anything, which is why this failure is normally pre-header; the
+service counts what it receives, because that is where the returned
+representation is actually produced.
 
 ## Invocation
 
@@ -332,6 +395,13 @@ success, and there is no byte-based truncation on this path.
 The scan budget ends at scan **completion**, not at first output. It is not a
 follow lifetime and not an inactivity timer.
 
+None of these is the byte ceiling, and the working buffer in particular must
+not be read as one: it sits *above* the ceiling so that a legitimate
+maximum-size response is never refused by the agent's own scratch space, it
+bounds what was scanned rather than what is returned, and it is a compiled
+constant rather than a figure a caller can predict. The ceiling is the limit
+a caller is told about; these three are sizing.
+
 ## Over the agent link
 
 The method is `device.logs.get`: one `request` from the service, zero or more
@@ -352,6 +422,12 @@ object must match `source`, `sinceSeconds` and `sinceTime` are mutually
 exclusive, and `lineOffset` may not accompany `follow`. Unknown members are
 rejected rather than ignored, which is what keeps a byte-denominated limit
 from returning under a new name and being quietly discarded.
+
+`maxLines` is the one param a caller never writes. The service sets it from
+`service.deviceLogs.maxLines` on every request it originates, and the agent
+applies it because that is the only place the cap can be enforced without
+transferring the lines it removes first. It is line-denominated; a
+byte-denominated member remains unknown under any spelling.
 
 **This build serves the journal source and finite snapshots only.** `follow`
 and `source: "file"` decode — they are part of the schema — and are then

@@ -534,6 +534,18 @@
           "type": "object",
           "additionalProperties": { "type": "string" }
         },
+        "deviceLogs": {
+          "type": "object",
+          "description": "Device log retrieval configuration",
+          "additionalProperties": false,
+          "properties": {
+            "maxLines": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Maximum rendered log lines returned by one device log request. Reaching it is a success: the final record is marked truncated."
+            }
+          }
+        },
         "additionalRouteLabels": {
           "type": ["object", "null"],
           "description": "Additional labels for API routes.",

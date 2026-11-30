@@ -293,3 +293,73 @@ func TestGetDeviceLogsRequestMapping(t *testing.T) {
 		assert.Equal(t, path, svc.got.Path)
 	})
 }
+
+func TestGetDeviceLogsRejectsUnknownQueryParameters(t *testing.T) {
+	testCases := []struct {
+		name  string
+		query string
+		named string
+	}{
+		{
+			name:  "When a byte limit is sent it should be refused rather than ignored",
+			query: "source=journal&limitBytes=1024",
+			named: "limitBytes",
+		},
+		{
+			name:  "When a byte limit uses another name it should still be refused",
+			query: "source=journal&maxBytes=1024",
+			named: "maxBytes",
+		},
+		{
+			name:  "When the line cap is named by a caller it should be refused as the service's own setting",
+			query: "source=journal&maxLines=50",
+			named: "maxLines",
+		},
+		{
+			name:  "When a parameter is misspelled it should be refused rather than silently dropped",
+			query: "source=journal&tailline=20",
+			named: "tailline",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &stubLogService{status: domain.StatusOK()}
+
+			w := serveLogs(t, svc, tc.query)
+
+			assert.Equal(t, http.StatusBadRequest, w.Code)
+			assert.Zero(t, svc.calls, "a refused request must reach no device")
+
+			var status api.Status
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &status))
+			assert.Equal(t, devicelogs.ReasonInvalidParameters, status.Reason)
+			assert.Contains(t, status.Message, tc.named)
+		})
+	}
+}
+
+func TestGetDeviceLogsAcceptsEveryDefinedParameter(t *testing.T) {
+	// The closed set has to stay in step with the parameters the endpoint
+	// defines, or the refusal above starts rejecting legitimate requests.
+	stream := &recordedStream{records: []devicelogs.Record{{Content: "x\n"}}}
+	svc := &stubLogService{stream: stream, status: domain.StatusOK()}
+
+	w := serveLogs(t, svc,
+		"source=journal&units=a.service&units=b.service&priority=info&boot=current"+
+			"&follow=false&tailLines=20&lineOffset=5&sinceSeconds=60"+
+			"&sinceTime=2026-11-17T09:14:02Z&untilTime=2026-11-17T09:20:00Z")
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, 1, svc.calls)
+}
+
+func TestGetDeviceLogsAcceptsThePathParameter(t *testing.T) {
+	stream := &recordedStream{records: []devicelogs.Record{{Content: "x\n"}}}
+	svc := &stubLogService{stream: stream, status: domain.StatusOK()}
+
+	w := serveLogs(t, svc, "source=file&path=/var/log/app.log")
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, 1, svc.calls)
+}

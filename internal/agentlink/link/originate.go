@@ -2,10 +2,12 @@ package link
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 
 	"github.com/flightctl/flightctl/internal/agentlink/protocol"
+	"github.com/gorilla/websocket"
 )
 
 // OriginatedQueueCapacity bounds one originated request's inbound queue. The
@@ -71,8 +73,9 @@ func (e *Endpoint) Originate(id, method string, params json.RawMessage, trace ma
 	e.originated[key] = o
 	// Enqueue under the lock. The channel send is non-blocking (select with
 	// default in enqueue), so holding e.mu does not risk deadlock with the
-	// writer or reader.
-	if err := e.enqueue(data); err != nil {
+	// writer or reader. The request opens this identifier's output queue, so
+	// there is nothing ahead of it and no terminal slot to hold back.
+	if err := e.enqueue(key, data, false); err != nil {
 		delete(e.originated, key)
 		e.mu.Unlock()
 		return nil, fmt.Errorf("sending request %s: %w", key, err)
@@ -189,6 +192,7 @@ func (o *Originated) retire() {
 	delete(o.e.originated, o.key)
 	o.e.completed.add(o.key)
 	o.e.mu.Unlock()
+	o.e.out.retire(o.key)
 }
 
 // cancelOnLink enqueues a cancel for one request. It never closes the
@@ -200,16 +204,41 @@ func (o *Originated) retire() {
 // notice, because the caller has already fixed this request's outcome
 // locally before reaching here -- the local completion does not depend on
 // the cancel being delivered.
+//
+// It goes to the control queue rather than to the request's own: a cancel is
+// how a request that is producing faster than its consumer reads is stopped,
+// so queueing it behind that request's own backlog is the one place it could
+// not do its job. The request's reserved slot is what guarantees it a place.
+//
+// A refusal here is link-scoped and the caller treats it as one.
 func (e *Endpoint) cancelOnLink(key requestKey, reason, message string) error {
 	data, err := protocol.EncodeCancel(key.origin, key.id, reason, message)
 	if err != nil {
 		return fmt.Errorf("composing cancel for %s: %w", key, err)
 	}
-
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.draining {
+		e.mu.Unlock()
 		return errLinkClosed
 	}
-	return e.enqueue(data)
+	select {
+	case <-e.linkCtx.Done():
+		e.mu.Unlock()
+		return errLinkClosed
+	default:
+	}
+	err = e.out.offerControl(key, data, protocol.ControlQueueCapacity)
+	e.mu.Unlock()
+	if err != nil {
+		if errors.Is(err, errControlQueueFull) {
+			// Exhaustion of the control path is the escalation it is labelled
+			// as: there is nowhere safe to shed a cancel to, so the link ends
+			// and every request on it fails explicitly rather than one
+			// request being left running on a device nobody is reading from.
+			e.log.Errorf("Agent link: control queue exhausted cancelling %s, failing the link", key)
+			e.failLink(websocket.CloseInternalServerErr, "control queue exhausted")
+		}
+		return err
+	}
+	return nil
 }

@@ -229,6 +229,49 @@ func TestHandlerStreamsDataThenResult(t *testing.T) {
 	require.Equal(protocol.ReasonOK, last.Status.Reason)
 }
 
+func TestWriterDoesNotLetOneRequestStarveASibling(t *testing.T) {
+	require := require.New(t)
+
+	// The burst is several times the per-request queue, so the high-volume
+	// request is certain to be waiting for room while its sibling produces.
+	const burst = protocol.RequestOutputQueueCapacity * 3
+
+	started := make(chan struct{})
+	h := newHarness(t, map[string]Handler{
+		"test.burst": func(ctx context.Context, req *Request, out Responder) {
+			close(started)
+			for i := 0; i < burst; i++ {
+				if err := out.Data(json.RawMessage(`{"content":"busy"}`)); err != nil {
+					break
+				}
+			}
+			_ = out.Result(protocol.ReasonOK, "")
+		},
+		"test.single": func(ctx context.Context, req *Request, out Responder) {
+			_ = out.Data(json.RawMessage(`{"content":"quiet"}`))
+			_ = out.Result(protocol.ReasonOK, "")
+		},
+	})
+
+	h.send(t, `{"v":1,"kind":"request","origin":"agent","id":"busy","method":"test.burst","params":{}}`)
+	<-started
+	h.send(t, `{"v":1,"kind":"request","origin":"agent","id":"quiet","method":"test.single","params":{}}`)
+
+	// The sibling's two messages must arrive long before the burst finishes.
+	// Without a rotation they would arrive after all of it, which is the
+	// starvation the discipline exists to prevent.
+	var seen int
+	quietDone := false
+	for !quietDone {
+		env := h.recv(t)
+		seen++
+		if env.ID == "quiet" && env.Kind == protocol.KindResult {
+			quietDone = true
+		}
+		require.Less(seen, burst, "the sibling waited for the whole burst")
+	}
+}
+
 func TestHandlerReturningWithoutResultStillFixesAnOutcome(t *testing.T) {
 	require := require.New(t)
 
@@ -520,7 +563,7 @@ func TestWorkerDataAfterDrainingIsRejected(t *testing.T) {
 		active:     map[requestKey]*requestState{},
 		originated: map[requestKey]*Originated{},
 		completed:  newRingSet(16),
-		writeCh:    make(chan outbound, protocol.WriterQueueCapacity),
+		out:        newSendQueues(),
 		pongCh:     make(chan pongObservation, 1),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -559,7 +602,7 @@ func TestWorkerResultAfterDrainingIsRejectedWithoutClose(t *testing.T) {
 		active:     map[requestKey]*requestState{},
 		originated: map[requestKey]*Originated{},
 		completed:  newRingSet(16),
-		writeCh:    make(chan outbound, protocol.WriterQueueCapacity),
+		out:        newSendQueues(),
 		pongCh:     make(chan pongObservation, 1),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -593,7 +636,7 @@ func TestPreCutoffResultIsQueued(t *testing.T) {
 		active:     map[requestKey]*requestState{},
 		originated: map[requestKey]*Originated{},
 		completed:  newRingSet(16),
-		writeCh:    make(chan outbound, protocol.WriterQueueCapacity),
+		out:        newSendQueues(),
 		pongCh:     make(chan pongObservation, 1),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -609,7 +652,7 @@ func TestPreCutoffResultIsQueued(t *testing.T) {
 	require.True(st.resultSent.Load())
 
 	// A message is in the write channel.
-	require.Equal(1, len(e.writeCh), "result must be queued in the write channel")
+	require.Equal(1, len(e.out.queues[key].items), "result must be queued in the request's output queue")
 }
 
 func TestDataCannotFollowCommittedResult(t *testing.T) {
@@ -626,7 +669,7 @@ func TestDataCannotFollowCommittedResult(t *testing.T) {
 		active:     map[requestKey]*requestState{},
 		originated: map[requestKey]*Originated{},
 		completed:  newRingSet(16),
-		writeCh:    make(chan outbound, protocol.WriterQueueCapacity),
+		out:        newSendQueues(),
 		pongCh:     make(chan pongObservation, 1),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -686,17 +729,18 @@ func TestTerminalResultOnFullQueueFailsLink(t *testing.T) {
 		active:     map[requestKey]*requestState{},
 		originated: map[requestKey]*Originated{},
 		completed:  newRingSet(16),
-		writeCh:    make(chan outbound, 1), // capacity 1
+		out:        newSendQueues(),
 		pongCh:     make(chan pongObservation, 1),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	e.linkCtx, e.linkCancel = context.WithCancel(ctx)
 
-	// Fill the queue.
-	e.writeCh <- outbound{data: []byte("fill")}
-
+	// Fill the request's output queue.
 	key := requestKey{origin: protocol.OriginAgent, id: "full-q"}
+	for i := 0; i < protocol.RequestOutputQueueCapacity; i++ {
+		require.NoError(e.out.offer(key, []byte("fill"), protocol.RequestOutputQueueCapacity, false))
+	}
 	st := &requestState{}
 
 	resErr := e.sendResultOnce(key, st, protocol.ReasonOK, "")
@@ -834,8 +878,8 @@ func TestOriginatedOutcomeIsRecordedOnceUnderConcurrentCompletion(t *testing.T) 
 			originated: map[requestKey]*Originated{},
 			completed:  newRingSet(16),
 			// Room for the request and the cancel; nothing drains it.
-			writeCh: make(chan outbound, 8),
-			pongCh:  make(chan pongObservation, 1),
+			out:    newSendQueues(),
+			pongCh: make(chan pongObservation, 1),
 		}
 		e.linkCtx, e.linkCancel = context.WithCancel(context.Background())
 
@@ -894,7 +938,7 @@ func newQueueOnlyEndpoint(t *testing.T) *Endpoint {
 		active:     map[requestKey]*requestState{},
 		originated: map[requestKey]*Originated{},
 		completed:  newRingSet(16),
-		writeCh:    make(chan outbound, protocol.WriterQueueCapacity),
+		out:        newSendQueues(),
 		pongCh:     make(chan pongObservation, 1),
 	}
 	e.linkCtx, e.linkCancel = context.WithCancel(context.Background())
@@ -905,24 +949,22 @@ func newQueueOnlyEndpoint(t *testing.T) *Endpoint {
 // dequeueEnvelope takes the next queued message and decodes it.
 func dequeueEnvelope(t *testing.T, e *Endpoint) *protocol.Envelope {
 	t.Helper()
-	select {
-	case msg := <-e.writeCh:
-		env, err := protocol.Decode(msg.data)
-		require.NoError(t, err)
-		return env
-	default:
+	msg, ok := e.out.take()
+	if !ok {
 		t.Fatal("expected a queued message, the queue is empty")
 		return nil
 	}
+	e.out.written()
+	env, err := protocol.Decode(msg.data)
+	require.NoError(t, err)
+	return env
 }
 
 // requireNothingQueued asserts admission let nothing through.
 func requireNothingQueued(t *testing.T, e *Endpoint) {
 	t.Helper()
-	select {
-	case msg := <-e.writeCh:
+	if msg, ok := e.out.take(); ok {
 		t.Fatalf("expected nothing queued, got %s", msg.data)
-	default:
 	}
 }
 
@@ -1211,7 +1253,7 @@ func newSupervisedEndpoint(t *testing.T, pingInterval, pongWait time.Duration, p
 		active:       map[requestKey]*requestState{},
 		originated:   map[requestKey]*Originated{},
 		completed:    newRingSet(16),
-		writeCh:      make(chan outbound, protocol.WriterQueueCapacity),
+		out:          newSendQueues(),
 		pongCh:       make(chan pongObservation, 1),
 		pingInterval: pingInterval,
 		pongWait:     pongWait,
@@ -1399,7 +1441,7 @@ func newRecordingEndpoint(t *testing.T) *recordingEndpoint {
 		active:     map[requestKey]*requestState{},
 		originated: map[requestKey]*Originated{},
 		completed:  newRingSet(16),
-		writeCh:    make(chan outbound, protocol.WriterQueueCapacity),
+		out:        newSendQueues(),
 		pongCh:     make(chan pongObservation, 1),
 	}
 	e.linkCtx, e.linkCancel = context.WithCancel(context.Background())
@@ -1413,26 +1455,24 @@ func newRecordingEndpoint(t *testing.T) *recordingEndpoint {
 	go func() {
 		defer close(r.done)
 		for {
-			select {
-			case <-r.stop:
-				return
-			case msg := <-e.writeCh:
-				r.mu.Lock()
-				if msg.data == nil {
-					r.order = append(r.order, "barrier")
-				} else {
-					env, decErr := protocol.Decode(msg.data)
-					if decErr != nil {
-						r.order = append(r.order, "undecodable")
-					} else {
-						r.order = append(r.order, string(env.Kind)+":"+env.ID)
-					}
+			msg, ok := e.out.take()
+			if !ok {
+				select {
+				case <-r.stop:
+					return
+				case <-e.out.wake:
 				}
-				r.mu.Unlock()
-				if msg.flushed != nil {
-					close(msg.flushed)
-				}
+				continue
 			}
+			r.mu.Lock()
+			env, decErr := protocol.Decode(msg.data)
+			if decErr != nil {
+				r.order = append(r.order, "undecodable")
+			} else {
+				r.order = append(r.order, string(env.Kind)+":"+env.ID)
+			}
+			r.mu.Unlock()
+			e.out.written()
 		}
 	}()
 	t.Cleanup(func() { close(r.stop); <-r.done })
@@ -1484,22 +1524,21 @@ func TestRefusalNeverLandsAfterTheWriterBarrier(t *testing.T) {
 
 		require.Nil(lv, "a refusal must never fail the link, on either side of the cutoff")
 
-		order := r.recorded()
-		barrier := indexOf(order, "barrier")
-		require.GreaterOrEqual(barrier, 0, "the shutdown barrier must reach the writer: %v", order)
-
-		result := indexOf(order, "result:"+key.id)
 		r.Endpoint.mu.Lock()
 		retired := r.Endpoint.completed.has(key)
 		r.Endpoint.mu.Unlock()
 
-		if result >= 0 {
+		// Close is only sent once the queues have drained, so an admitted
+		// refusal has reached the writer by the time shutdown returns; the
+		// recorder only needs a moment to note it.
+		if retired {
 			admitted++
-			require.Less(result, barrier, "a refusal must be queued ahead of the barrier: %v", order)
-			require.True(retired, "an admitted refusal must retire its identifier")
+			require.Eventually(func() bool {
+				return indexOf(r.recorded(), "result:"+key.id) >= 0
+			}, 2*time.Second, time.Millisecond, "an admitted refusal must reach the writer: %v", r.recorded())
 		} else {
 			dropped++
-			require.False(retired, "a dropped refusal must leave its identifier unconsumed")
+			require.Equal(-1, indexOf(r.recorded(), "result:"+key.id), "a dropped refusal must never be queued")
 		}
 	}
 
@@ -1507,7 +1546,7 @@ func TestRefusalNeverLandsAfterTheWriterBarrier(t *testing.T) {
 	// invariant asserted above is what must hold either way. The
 	// deterministic coverage of both sides is
 	// TestRefusalIsRetiredExactlyWhenItIsQueued.
-	t.Logf("refusals admitted before the barrier: %d, dropped after the cutoff: %d", admitted, dropped)
+	t.Logf("refusals admitted before the cutoff: %d, dropped after the cutoff: %d", admitted, dropped)
 }
 
 // markRefusing applies shutdown step 1, which is what makes
@@ -1542,12 +1581,12 @@ func TestAdmittedRequestIsQueuedAheadOfTheBarrierAndStillEndsExplicitly(t *testi
 	r.markRefusing()
 	r.Endpoint.finishShutdown([]*Originated{o})
 
-	order := r.recorded()
-	admitted := indexOf(order, "request:before-barrier")
-	barrier := indexOf(order, "barrier")
-	require.GreaterOrEqual(admitted, 0, "the admitted request must reach the writer: %v", order)
-	require.GreaterOrEqual(barrier, 0, "the shutdown barrier must reach the writer: %v", order)
-	require.Less(admitted, barrier, "an admitted request must be queued ahead of the barrier: %v", order)
+	// The Close frame waits for the queues to drain, so an admitted request
+	// is already queued ahead of it; the recorder only needs a moment to
+	// note it.
+	require.Eventually(func() bool {
+		return indexOf(r.recorded(), "request:before-barrier") >= 0
+	}, 2*time.Second, time.Millisecond, "the admitted request must reach the writer: %v", r.recorded())
 
 	ev, ok := <-o.Events()
 	require.True(ok, "teardown must fail an admitted request explicitly")
@@ -1603,16 +1642,18 @@ func TestConcurrentResultAndCleanupOnAFullQueueYieldOneOutcomeAndACloseThePeerSe
 		active:     map[requestKey]*requestState{},
 		originated: map[requestKey]*Originated{},
 		completed:  newRingSet(16),
-		writeCh:    make(chan outbound, 1),
+		out:        newSendQueues(),
 		pongCh:     make(chan pongObservation, 1),
 	}
 	e.linkCtx, e.linkCancel = context.WithCancel(context.Background())
 	defer e.linkCancel()
 
-	// Nothing drains the queue, and it is already full.
-	e.writeCh <- outbound{data: []byte("filler")}
-
 	key := requestKey{origin: protocol.OriginAgent, id: "full-race"}
+
+	// Nothing drains the queue, and it is already full.
+	for i := 0; i < protocol.RequestOutputQueueCapacity; i++ {
+		require.NoError(e.out.offer(key, []byte("filler"), protocol.RequestOutputQueueCapacity, false))
+	}
 	st := &requestState{cancel: func() {}, done: make(chan struct{})}
 	e.mu.Lock()
 	e.active[key] = st
@@ -1635,7 +1676,7 @@ func TestConcurrentResultAndCleanupOnAFullQueueYieldOneOutcomeAndACloseThePeerSe
 	require.True(st.resultSent.Load(), "the outcome must be committed exactly once")
 
 	// The filler is still there and nothing else got in behind it.
-	require.Len(e.writeCh, 1, "no result may be queued when the queue was full")
+	require.Len(e.out.queues[key].items, protocol.RequestOutputQueueCapacity, "no result may be queued when the queue was full")
 
 	e.mu.Lock()
 	_, stillActive := e.active[key]

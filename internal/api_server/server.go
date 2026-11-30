@@ -13,6 +13,7 @@ import (
 	corev1alpha1 "github.com/flightctl/flightctl/api/core/v1alpha1"
 	corev1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agentlink"
+	devicelogswire "github.com/flightctl/flightctl/internal/agentlink/devicelogs"
 	convertv1alpha1 "github.com/flightctl/flightctl/internal/api/convert/v1alpha1"
 	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	"github.com/flightctl/flightctl/internal/api/server"
@@ -183,6 +184,17 @@ func OapiMultiErrorHandler(errs openapi3.MultiError) (int, error) {
 
 	// Default to returning the original errors
 	return http.StatusBadRequest, errs
+}
+
+// deviceLogMaxLines reads service.deviceLogs.maxLines, falling back to the
+// default where the section is absent. A configuration that supplies the
+// section with an unusable value was refused by config.Validate before the
+// server reached here.
+func (s *Server) deviceLogMaxLines() int64 {
+	if s.cfg == nil || s.cfg.Service == nil || s.cfg.Service.DeviceLogs == nil {
+		return devicelogswire.DefaultMaxLines
+	}
+	return s.cfg.Service.DeviceLogs.MaxLines
 }
 
 func (s *Server) Run(ctx context.Context) error {
@@ -375,7 +387,7 @@ func (s *Server) Run(ctx context.Context) error {
 	// first caller.
 	var deviceLogsSvc devicelogsservice.Service
 	if s.linkDispatcher != nil {
-		deviceLogsHandler, err := devicelogsservice.NewServiceHandler(deviceSvc, s.linkDispatcher, s.log)
+		deviceLogsHandler, err := devicelogsservice.NewServiceHandler(deviceSvc, s.linkDispatcher, s.deviceLogMaxLines(), s.log)
 		if err != nil {
 			return fmt.Errorf("failed initializing device logs service: %w", err)
 		}
