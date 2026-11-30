@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/containers/image/v5/pkg/sysregistriesv2"
@@ -57,8 +58,8 @@ var _ = Describe("Container registry trust and policy", Serial, func() {
 		Expect(os.MkdirAll(publisherCerts, 0o700)).To(Succeed())
 		Expect(os.WriteFile(filepath.Join(publisherCerts, "ca.crt"), ca, 0o600)).To(Succeed())
 		tlsImage, httpImage := tlsEndpoint+"/"+trustRepo+":latest", httpEndpoint+"/"+trustRepo+":latest"
-		publishAnonymous(ctx, work, tlsImage, "--cert-dir", publisherCerts)
-		publishAnonymous(ctx, work, httpImage, "--tls-verify=false")
+		tlsSubject := tlsEndpoint + "/" + trustRepo + "@" + publishAnonymous(ctx, work, tlsImage, "--cert-dir", publisherCerts)
+		httpSubject := httpEndpoint + "/" + trustRepo + "@" + publishAnonymous(ctx, work, httpImage, "--tls-verify=false")
 
 		logger := log.NewPrefixLogger("registry-trust-it")
 		backoff := poll.Config{BaseDelay: 20 * time.Millisecond, Factor: 1, MaxSteps: 1}
@@ -113,21 +114,38 @@ var _ = Describe("Container registry trust and policy", Serial, func() {
 		}
 		caPath := filepath.Join(consts.ContainersCertsDir, tlsEndpoint, "ca.crt")
 		aggregate := consts.ContainersPolicyAggregatePath
+		// Host Podman reads the host's certs.d, so native lookup against the
+		// device root observes delivered trust in-process.
+		nativeTrust := func() error {
+			_, err := client.ListRegistryReferrers(ctx, rw, tlsSubject)
+			return err
+		}
+		operatorDir := rw.PathFor(filepath.Dir(caPath))
+		Expect(os.MkdirAll(operatorDir, 0o755)).To(Succeed())
+		clientCert, clientKey := issueCertificate(ca, caKey, &x509.Certificate{
+			SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: "operator client"},
+			NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+			KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		})
+		Expect(os.WriteFile(filepath.Join(operatorDir, "client.cert"), clientCert, 0o600)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(operatorDir, "client.key"), clientKey, 0o600)).To(Succeed())
 
 		By("failing without delivered settings")
 		setStorage(work, "control")
-		Expect(pull(tlsImage, nil)).To(MatchError(untrustedCA))
+		Expect(nativeTrust()).To(MatchError(untrustedCA))
 		Expect(pull(httpImage, nil)).To(MatchError(httpRefused))
 
-		By("pulling through staged CA trust and insecure transport during preparation")
+		By("installing the CA natively and passing insecure transport during preparation")
 		delivered := &v1beta1.DeviceSpec{ConfigResources: &[]v1beta1.ConfigResource{
 			anonymousResource(tlsEndpoint, v1beta1.RegistrySchemeHTTPS, false, ca),
 			anonymousResource(httpEndpoint, v1beta1.RegistrySchemeHTTPS, true, nil),
 		}}
 		opts := prepare(delivered, "delivered")
-		Expect(pull(tlsImage, opts)).To(Succeed())
+		provisional, err := rw.ReadFile(caPath)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(provisional).To(Equal(ca))
+		Expect(nativeTrust()).To(Succeed(), "native lookup should combine the provisional CA with operator files")
 		Expect(pull(httpImage, opts)).To(Succeed())
-		Expect(rw.PathFor(caPath)).NotTo(BeAnExistingFile())
 		Expect(rw.PathFor(aggregate)).NotTo(BeAnExistingFile())
 
 		By("committing native trust and policy files")
@@ -137,13 +155,8 @@ var _ = Describe("Container registry trust and policy", Serial, func() {
 		Expect(installed).To(Equal(ca))
 		Expect(nativeEndpointInsecure(rw, httpEndpoint)).To(BeTrue())
 		Expect(nativeEndpointInsecure(rw, tlsEndpoint)).To(BeFalse())
-		tlsDigest, err := podman.ImageDigest(ctx, tlsImage)
-		Expect(err).NotTo(HaveOccurred())
-		httpDigest, err := podman.ImageDigest(ctx, httpImage)
-		Expect(err).NotTo(HaveOccurred())
-		_, err = client.ListRegistryReferrers(ctx, rw, tlsEndpoint+"/"+trustRepo+"@"+tlsDigest)
-		Expect(err).NotTo(HaveOccurred(), "native lookup should trust the committed CA")
-		_, err = client.ListRegistryReferrers(ctx, rw, httpEndpoint+"/"+trustRepo+"@"+httpDigest)
+		Expect(nativeTrust()).To(Succeed(), "native lookup should trust the committed CA")
+		_, err = client.ListRegistryReferrers(ctx, rw, httpSubject)
 		Expect(err).NotTo(HaveOccurred(), "native lookup should apply the committed insecure policy")
 
 		By("withdrawing generated policy before pulls when policy is authored")
@@ -154,7 +167,7 @@ var _ = Describe("Container registry trust and policy", Serial, func() {
 		opts = prepare(&withPolicy, "authored-policy")
 		Expect(rw.PathFor(aggregate)).NotTo(BeAnExistingFile())
 		Expect(pull(httpImage, opts)).To(MatchError(httpRefused))
-		Expect(pull(tlsImage, opts)).To(Succeed())
+		Expect(nativeTrust()).To(Succeed())
 		Expect(apply(delivered, &withPolicy)).To(ConsistOf(caPath))
 		Expect(rw.PathFor(authoredPolicy)).To(BeAnExistingFile())
 		Expect(rw.PathFor(aggregate)).NotTo(BeAnExistingFile())
@@ -178,7 +191,9 @@ var _ = Describe("Container registry trust and policy", Serial, func() {
 
 		By("removing trust with its last need")
 		Expect(apply(verified, &v1beta1.DeviceSpec{})).To(BeEmpty())
-		Expect(rw.PathFor(filepath.Dir(caPath))).NotTo(BeAnExistingFile())
+		Expect(rw.PathFor(caPath)).NotTo(BeAnExistingFile())
+		Expect(filepath.Join(operatorDir, "client.cert")).To(BeAnExistingFile())
+		Expect(filepath.Join(operatorDir, "client.key")).To(BeAnExistingFile())
 		main, err := rw.ReadFile(consts.ContainersRegistriesConfPath)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(string(main)).To(Equal(operatorMain))
@@ -253,33 +268,47 @@ func startAnonymousRegistry(ctx context.Context, dir string, caPEM []byte, caKey
 }
 
 func serverCertificate(dir string, caPEM []byte, caKey *ecdsa.PrivateKey) (string, string) {
+	cert, key := issueCertificate(caPEM, caKey, &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "localhost"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
+		DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	})
+	certPath, keyPath := filepath.Join(dir, "registry.crt"), filepath.Join(dir, "registry.key")
+	Expect(os.WriteFile(certPath, cert, 0o600)).To(Succeed())
+	Expect(os.WriteFile(keyPath, key, 0o600)).To(Succeed())
+	return certPath, keyPath
+}
+
+// issueCertificate signs template with the CA and returns the PEM certificate
+// and private key.
+func issueCertificate(caPEM []byte, caKey *ecdsa.PrivateKey, template *x509.Certificate) ([]byte, []byte) {
 	block, _ := pem.Decode(caPEM)
 	caCert, err := x509.ParseCertificate(block.Bytes)
 	Expect(err).NotTo(HaveOccurred())
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	Expect(err).NotTo(HaveOccurred())
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "localhost"},
-		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
-		DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
 	der, err := x509.CreateCertificate(rand.Reader, template, caCert, &key.PublicKey, caKey)
 	Expect(err).NotTo(HaveOccurred())
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
 	Expect(err).NotTo(HaveOccurred())
-	certPath, keyPath := filepath.Join(dir, "registry.crt"), filepath.Join(dir, "registry.key")
-	Expect(os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600)).To(Succeed())
-	Expect(os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600)).To(Succeed())
-	return certPath, keyPath
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 }
 
-func publishAnonymous(ctx context.Context, dir, ref string, transportArgs ...string) {
+// publishAnonymous pushes a test image to ref and returns its manifest digest.
+func publishAnonymous(ctx context.Context, dir, ref string, transportArgs ...string) string {
 	archivePath := filepath.Join(dir, "rootfs.tar")
 	if _, err := os.Stat(archivePath); os.IsNotExist(err) {
 		writeRootfsArchive(archivePath)
 	}
 	runner := executer.NewCommonExecuter()
 	runPodman(ctx, runner, "import", archivePath, ref)
-	runPodman(ctx, runner, append([]string{"push"}, append(transportArgs, ref)...)...)
+	digestFile, err := os.CreateTemp(dir, "digest-")
+	Expect(err).NotTo(HaveOccurred())
+	Expect(digestFile.Close()).To(Succeed())
+	args := append([]string{"push", "--digestfile", digestFile.Name()}, transportArgs...)
+	runPodman(ctx, runner, append(args, ref)...)
+	digest, err := os.ReadFile(digestFile.Name())
+	Expect(err).NotTo(HaveOccurred())
+	return strings.TrimSpace(string(digest))
 }
