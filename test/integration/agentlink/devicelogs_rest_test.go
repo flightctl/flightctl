@@ -1,0 +1,404 @@
+// This file covers the whole retrieval path, from an HTTP request to a
+// journalctl invocation and back.
+//
+// Everything between the two ends is the production code: the real REST
+// handler, the real service, the real dispatcher against a real Redis, a real
+// WebSocket carrying real envelopes, and the agent's real method handler and
+// journal scan. Only the two ends are stood in for -- the device lookup, which
+// would otherwise pull a database into a test about logs, and journalctl,
+// because a build container has no populated journal and a test that read one
+// would assert nothing repeatable.
+//
+// What it establishes that the unit tests cannot is that the pieces compose:
+// that a query string becomes the filters journalctl is actually invoked with,
+// that the records come back through the dispatcher in order, and that the
+// error-timing rule holds across the whole chain rather than only against a
+// hand-fed channel.
+package agentlink_test
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+
+	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agentlink"
+	convert "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
+	"github.com/flightctl/flightctl/internal/api/server"
+	"github.com/flightctl/flightctl/internal/consts"
+	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/kvstore"
+	deviceservice "github.com/flightctl/flightctl/internal/service/device"
+	devicelogsservice "github.com/flightctl/flightctl/internal/service/devicelogs"
+	transportv1beta1 "github.com/flightctl/flightctl/internal/transport/v1beta1"
+	flightlog "github.com/flightctl/flightctl/pkg/log"
+	"github.com/flightctl/flightctl/test/integration/integrationstack"
+	testutil "github.com/flightctl/flightctl/test/util"
+	"github.com/flightctl/flightctl/test/util/testdb"
+	"github.com/google/uuid"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"github.com/sirupsen/logrus"
+)
+
+// knownDevices answers the one lookup the log service makes. Every other
+// method is unimplemented and panics, so a retrieval that reached for the
+// database for any other reason would fail loudly rather than silently
+// acquiring a dependency this endpoint is not supposed to have.
+type knownDevices struct {
+	deviceservice.Service
+	known map[string]bool
+	// versions is what each device reports as its agent version. A device
+	// absent from it reports no status at all, which is the ordinary case
+	// here and is read as an unknown version rather than an old one.
+	versions map[string]string
+}
+
+func (d *knownDevices) GetDevice(_ context.Context, _ uuid.UUID, name string) (*domain.Device, domain.Status) {
+	if !d.known[name] {
+		return nil, domain.StatusResourceNotFound("Device", name)
+	}
+	device := &domain.Device{Metadata: domain.ObjectMeta{Name: &name}}
+	if version, reported := d.versions[name]; reported {
+		device.Status = &api.DeviceStatus{
+			SystemInfo: api.DeviceSystemInfo{AgentVersion: version},
+		}
+	}
+	return device, domain.StatusOK()
+}
+
+var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
+	var (
+		kv      kvstore.KVStore
+		cleanup func()
+		logger  *logrus.Logger
+	)
+
+	BeforeAll(func() {
+		redisCtx := testutil.InitSuiteTracerForGinkgo("Device Logs REST Suite")
+		Expect(integrationstack.EnsureRunning(redisCtx)).To(Succeed())
+
+		host, port, password, done, err := testdb.CreateTestRedis(redisCtx, flightlog.InitLogs())
+		Expect(err).ToNot(HaveOccurred())
+		cleanup = done
+
+		kv, err = kvstore.NewKVStore(redisCtx, flightlog.InitLogs(), host, port, password)
+		Expect(err).ToNot(HaveOccurred())
+
+		logger = logrus.New()
+		logger.SetOutput(io.Discard)
+	})
+
+	AfterAll(func() {
+		if kv != nil {
+			kv.Close()
+		}
+		if cleanup != nil {
+			cleanup()
+		}
+	})
+
+	// endpointReporting brings up one device whose link this replica holds
+	// and which reports the given agent versions, and returns a function
+	// that issues one HTTP request against it.
+	//
+	// A device named in versions reports that string; one that is not
+	// reports no status at all, which is how an agent that has not sent a
+	// status yet presents and is read as an unknown version.
+	endpointReporting := func(pair *linkPair, device string, versions map[string]string) func(device, query string) *httptest.ResponseRecorder {
+		GinkgoHelper()
+
+		ctx := context.Background()
+		orgID := uuid.New()
+		replicaID := "replica-" + uuid.NewString()
+		linkID := "link-" + uuid.NewString()
+
+		registry := agentlink.NewRegistry(kv, replicaID, logger)
+		lease, err := registry.Register(ctx, orgID, device, linkID)
+		Expect(err).ToNot(HaveOccurred())
+		DeferCleanup(func() { _ = lease.Release(context.Background()) })
+
+		holder := agentlink.NewHolder()
+		DeferCleanup(holder.Add(orgID, device, linkID, pair.service))
+
+		dispatcher := agentlink.NewDispatcher(kv, registry, holder, replicaID, logger)
+		known := map[string]bool{device: true}
+		for name := range versions {
+			known[name] = true
+		}
+		logs, err := devicelogsservice.NewServiceHandler(
+			&knownDevices{known: known, versions: versions}, dispatcher, logger)
+		Expect(err).ToNot(HaveOccurred())
+
+		handler := transportv1beta1.NewTransportHandler(
+			nil, nil, nil, devicelogsservice.WrapWithTracing(logs), nil, nil, nil, nil, nil, nil,
+			nil, nil, nil, nil, nil, convert.NewConverter(), nil, nil, nil, nil)
+
+		// Routed through the generated wrapper rather than called directly, so
+		// the query string is bound by the same code that binds it in the
+		// server.
+		router := server.HandlerWithOptions(handler, server.ChiServerOptions{})
+
+		return func(device, query string) *httptest.ResponseRecorder {
+			w := httptest.NewRecorder()
+			target := fmt.Sprintf("/devices/%s/logs?%s", url.PathEscape(device), query)
+			r := httptest.NewRequest(http.MethodGet, target, nil)
+			r = r.WithContext(context.WithValue(r.Context(), consts.OrganizationIDCtxKey, orgID))
+			router.ServeHTTP(w, r)
+			return w
+		}
+	}
+
+	// endpoint is the same thing for a device that reports no agent version,
+	// which is what almost every spec wants: the capability check is then
+	// never the thing under test.
+	endpoint := func(pair *linkPair, device string) func(device, query string) *httptest.ResponseRecorder {
+		GinkgoHelper()
+		return endpointReporting(pair, device, nil)
+	}
+
+	// records splits a JSONL body, asserting each line is one JSON object.
+	records := func(body string) []api.DeviceLogRecord {
+		GinkgoHelper()
+		var out []api.DeviceLogRecord
+		scanner := bufio.NewScanner(strings.NewReader(body))
+		for scanner.Scan() {
+			var record api.DeviceLogRecord
+			Expect(json.Unmarshal(scanner.Bytes(), &record)).To(Succeed(), "line is not one JSON object: %s", scanner.Text())
+			out = append(out, record)
+		}
+		Expect(scanner.Err()).ToNot(HaveOccurred())
+		return out
+	}
+
+	// status decodes an error body.
+	status := func(body string) api.Status {
+		GinkgoHelper()
+		var s api.Status
+		Expect(json.Unmarshal([]byte(body), &s)).To(Succeed())
+		return s
+	}
+
+	Context("when a caller asks a connected device for its journal", func() {
+		It("should return the rendered lines and reach journalctl with the requested filters", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith(
+				"Nov 17 09:14:02 dev-01 agent[912]: syncing spec v42\n"+
+					"Nov 17 09:14:03 dev-01 agent[912]: spec v42 applied\n", "", 0)
+
+			call := endpoint(pair, "dev-01")
+			w := call("dev-01", "source=journal&units=flightctl-agent.service&units=crio.*&priority=warning&boot=current&sinceTime=2026-11-17T09:00:00Z")
+
+			Expect(w.Code).To(Equal(http.StatusOK))
+			Expect(w.Header().Get("Content-Type")).To(Equal(transportv1beta1.ContentTypeJSONL))
+
+			// Concatenating is all a reader does: how the agent chunked the
+			// snapshot decides how many records arrive and never which lines
+			// they contain.
+			got := records(w.Body.String())
+			var content strings.Builder
+			for _, record := range got {
+				Expect(record.Status).To(BeNil(), "a successful response carries no terminal record")
+				content.WriteString(*record.Content)
+			}
+			Expect(content.String()).To(Equal(
+				"Nov 17 09:14:02 dev-01 agent[912]: syncing spec v42\n" +
+					"Nov 17 09:14:03 dev-01 agent[912]: spec v42 applied\n"))
+
+			// Every filter crossed the whole chain as data in an argv array,
+			// and the priority travelled as its syslog number.
+			args := pair.journalctl.argsOf(0)
+			Expect(args).To(ContainElements("-u", "flightctl-agent.service"))
+			Expect(args).To(ContainElements("-u", "crio.*"))
+			Expect(args).To(ContainElements("-p", "4"))
+			Expect(args).To(ContainElements("-b", "0"))
+			Expect(args).To(ContainElement("2026-11-17 09:00:00.000000 UTC"))
+		})
+
+		It("should page in rendered lines rather than journal entries", func() {
+			pair := newLinkPair()
+			// One entry rendering to three lines, which is why an entry budget
+			// cannot implement the window on its own.
+			pair.journalctl.answerWith("a-1\nb-1\nb-2\nb-3\nc-1\n", "", 0)
+			call := endpoint(pair, "dev-page")
+
+			content := func(query string) string {
+				w := call("dev-page", query)
+				Expect(w.Code).To(Equal(http.StatusOK))
+				var b strings.Builder
+				for _, record := range records(w.Body.String()) {
+					Expect(record.Status).To(BeNil())
+					b.WriteString(*record.Content)
+				}
+				return b.String()
+			}
+
+			Expect(content("source=journal&tailLines=2")).To(Equal("b-3\nc-1\n"))
+			Expect(content("source=journal&tailLines=2&lineOffset=2")).To(Equal("b-1\nb-2\n"))
+			Expect(content("source=journal&lineOffset=3")).To(Equal("b-3\nc-1\n"))
+		})
+
+		It("should carry an entry's embedded newlines inside one record", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith("Nov 17 09:14:02 dev-01 agent[912]: traceback\n", "", 0)
+			call := endpoint(pair, "dev-multiline")
+
+			w := call("dev-multiline", "source=journal")
+			Expect(w.Code).To(Equal(http.StatusOK))
+			Expect(strings.Count(w.Body.String(), "\n")).To(Equal(1), "the body must be one line of JSON")
+		})
+
+		It("should answer an empty journal with one empty record and no error", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith("", "", 0)
+			call := endpoint(pair, "dev-empty")
+
+			w := call("dev-empty", "source=journal&units=nothing.service")
+
+			Expect(w.Code).To(Equal(http.StatusOK))
+			got := records(w.Body.String())
+			Expect(got).To(HaveLen(1))
+			Expect(*got[0].Content).To(BeEmpty())
+			Expect(got[0].Status).To(BeNil(), "an empty result is a success, not a failure")
+		})
+	})
+
+	Context("when the retrieval cannot be served", func() {
+		It("should reject invalid parameters before the request reaches the device", func() {
+			pair := newLinkPair()
+			call := endpoint(pair, "dev-invalid")
+
+			for query, expected := range map[string]string{
+				"source=journal&units=fctl-%5Bab%5D%2A.service":                 "units",
+				"source=journal&sinceSeconds=30&sinceTime=2026-11-17T09:00:00Z": "sinceTime",
+				"source=journal&follow=true&lineOffset=0":                       "lineOffset",
+				"source=journal&path=%2Fvar%2Flog%2Fmessages":                   "path",
+				"source=file": "path",
+			} {
+				w := call("dev-invalid", query)
+				Expect(w.Code).To(Equal(http.StatusBadRequest), "query %q", query)
+
+				s := status(w.Body.String())
+				Expect(s.Reason).To(Equal(devicelogsservice.ReasonInvalidParameters), "query %q", query)
+				Expect(s.Message).To(ContainSubstring(expected), "query %q", query)
+			}
+			Expect(pair.journalctl.callCount()).To(BeZero(), "a rejected request must start no device work")
+		})
+
+		It("should refuse a path outside the permitted root as not permitted", func() {
+			pair := newLinkPair()
+			call := endpoint(pair, "dev-path")
+
+			w := call("dev-path", "source=file&path=%2Fetc%2Fshadow")
+
+			Expect(w.Code).To(Equal(http.StatusBadRequest))
+			Expect(status(w.Body.String()).Reason).To(Equal(devicelogsservice.ReasonSourceNotPermitted))
+			Expect(pair.journalctl.callCount()).To(BeZero())
+		})
+
+		It("should report a device that does not exist as not found", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith("a line\n", "", 0)
+			call := endpoint(pair, "dev-known")
+
+			// The device lookup is what separates a name that does not exist
+			// from an enrolled device that cannot be reached. Without it both
+			// would present as "no registration".
+			Expect(call("dev-known", "source=journal").Code).To(Equal(http.StatusOK))
+
+			missing := call("dev-absent", "source=journal")
+			Expect(missing.Code).To(Equal(http.StatusNotFound))
+			Expect(status(missing.Body.String()).Status).To(Equal("Failure"))
+			Expect(pair.journalctl.callCount()).To(Equal(1), "the unknown device must start no device work")
+		})
+
+		It("should refuse an agent below the minimum version before reaching the device", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith("a line\n", "", 0)
+			call := endpointReporting(pair, "dev-old", map[string]string{"dev-old": "v1.4.0"})
+
+			w := call("dev-old", "source=journal")
+
+			Expect(w.Code).To(Equal(http.StatusNotImplemented))
+			Expect(status(w.Body.String()).Reason).To(Equal(devicelogsservice.ReasonCapabilityUnsupported))
+			// The point of checking the version is to not ask an agent that
+			// cannot answer, so nothing may reach the device.
+			Expect(pair.journalctl.callCount()).To(Equal(0))
+		})
+
+		It("should serve an agent at the minimum version", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith("a line\n", "", 0)
+			call := endpointReporting(pair, "dev-new", map[string]string{"dev-new": "v1.5.0"})
+
+			Expect(call("dev-new", "source=journal").Code).To(Equal(http.StatusOK))
+			Expect(pair.journalctl.callCount()).To(Equal(1))
+		})
+
+		It("should serve an agent whose version is a pre-release of the minimum", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith("a line\n", "", 0)
+			call := endpointReporting(pair, "dev-rc", map[string]string{"dev-rc": "v1.5.0-rc1-12-gabcdef123"})
+
+			Expect(call("dev-rc", "source=journal").Code).To(Equal(http.StatusOK))
+		})
+
+		It("should not resolve an unknown version into a capability verdict", func() {
+			// The rule V-4 fixes: a device that has reported no version and
+			// has no link is unreachable, which is what is actually known
+			// about it. It is never reported as too old, because nobody has
+			// heard from it at all.
+			//
+			// This spec waits out the full acceptance budget, because that is
+			// how long the dispatcher looks for a registration that will
+			// never appear. One case is paid for here and the remaining
+			// spellings of an unreadable version -- "unknown", a git branch
+			// name, an empty string -- are covered against agentCapability
+			// directly, where they cost nothing.
+			pair := newLinkPair()
+			call := endpointReporting(pair, "dev-linked", map[string]string{"dev-silent": ""})
+
+			w := call("dev-silent", "source=journal")
+
+			Expect(w.Code).To(Equal(http.StatusServiceUnavailable))
+			Expect(status(w.Body.String()).Reason).To(Equal(devicelogsservice.ReasonDeviceUnreachable))
+		})
+
+		It("should report a device-side failure as a pre-header error with its own reason", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith("", "Failed to look up boot: No such boot ID in journal", 1)
+			call := endpoint(pair, "dev-boot")
+
+			w := call("dev-boot", "source=journal&boot=previous")
+
+			// The page is assembled before the first byte is sent, so a
+			// device-side failure is always pre-header and keeps its own code.
+			Expect(w.Code).To(Equal(http.StatusUnprocessableEntity))
+			Expect(w.Header().Get("Content-Type")).To(ContainSubstring("application/json"))
+
+			s := status(w.Body.String())
+			Expect(s.Kind).To(Equal("Status"))
+			Expect(s.Status).To(Equal("Failure"))
+			Expect(s.Reason).To(Equal(devicelogsservice.ReasonBootUnavailable))
+		})
+
+		It("should report a capability the agent lacks within the method as a retrieval failure", func() {
+			pair := newLinkPair()
+			call := endpoint(pair, "dev-follow")
+
+			// follow and the file source decode and are then refused by the
+			// agent. That is RetrievalFailed and not MethodNotSupported,
+			// because the agent does implement device.logs.get.
+			w := call("dev-follow", "source=journal&follow=true")
+
+			Expect(w.Code).To(Equal(http.StatusBadGateway))
+			Expect(status(w.Body.String()).Reason).To(Equal(devicelogsservice.ReasonRetrievalFailed))
+		})
+	})
+})

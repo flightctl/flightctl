@@ -12,6 +12,7 @@ import (
 
 	corev1alpha1 "github.com/flightctl/flightctl/api/core/v1alpha1"
 	corev1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agentlink"
 	convertv1alpha1 "github.com/flightctl/flightctl/internal/api/convert/v1alpha1"
 	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	"github.com/flightctl/flightctl/internal/api/server"
@@ -30,6 +31,7 @@ import (
 	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
 	certificatesigningrequestservice "github.com/flightctl/flightctl/internal/service/certificatesigningrequest"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
+	devicelogsservice "github.com/flightctl/flightctl/internal/service/devicelogs"
 	enrollmentapprovalpolicyservice "github.com/flightctl/flightctl/internal/service/enrollmentapprovalpolicy"
 	enrollmentconfigservice "github.com/flightctl/flightctl/internal/service/enrollmentconfig"
 	enrollmenthookpolicyservice "github.com/flightctl/flightctl/internal/service/enrollmenthookpolicy"
@@ -97,6 +99,12 @@ type Server struct {
 	consoleEndpointReg console.InternalSessionRegistration
 	authN              *authn.MultiAuth
 	authZ              auth.AuthZMiddleware
+
+	// linkDispatcher starts requests on a device's agent link, wherever the
+	// link is terminated. It is nil where the agent-facing server is not part
+	// of this process, which is a composition this server tolerates and
+	// reports rather than refuses.
+	linkDispatcher *agentlink.Dispatcher
 }
 
 // New returns a new instance of a flightctl server.
@@ -108,6 +116,7 @@ func New(
 	listener net.Listener,
 	queuesProvider queues.Provider,
 	consoleEndpointReg console.InternalSessionRegistration,
+	linkDispatcher *agentlink.Dispatcher,
 ) *Server {
 	return &Server{
 		log:                log,
@@ -117,6 +126,7 @@ func New(
 		listener:           listener,
 		queuesProvider:     queuesProvider,
 		consoleEndpointReg: consoleEndpointReg,
+		linkDispatcher:     linkDispatcher,
 	}
 }
 
@@ -358,8 +368,25 @@ func (s *Server) Run(ctx context.Context) error {
 	// Create version negotiator with v1beta1 as default
 	negotiator := versioning.NewNegotiator(versioning.V1Beta1, server.MetadataResolver)
 
+	// Log retrieval needs a link to the device, which only a process that also
+	// terminates agent connections has. Where this one does not, the endpoint
+	// still validates and still answers -- it reports that no link can be
+	// reached -- rather than being left as a nil service that panics on its
+	// first caller.
+	var deviceLogsSvc devicelogsservice.Service
+	if s.linkDispatcher != nil {
+		deviceLogsHandler, err := devicelogsservice.NewServiceHandler(deviceSvc, s.linkDispatcher, s.log)
+		if err != nil {
+			return fmt.Errorf("failed initializing device logs service: %w", err)
+		}
+		deviceLogsSvc = devicelogsservice.WrapWithTracing(deviceLogsHandler)
+	} else {
+		s.log.Warning("No agent link dispatcher: device log retrieval will report every device as unreachable")
+		deviceLogsSvc = devicelogsservice.WrapWithTracing(devicelogsservice.NewUnavailableServiceHandler())
+	}
+
 	handlerV1Beta1 := transportv1beta1.NewTransportHandler(
-		authProviderSvc, csrSvc, deviceSvc, enrollmentApprovalPolicySvc, enrollmentHookPolicySvc, labelSyncMappingSvc, enrollmentRequestSvc, enrollmentConfigSvc, eventSvc,
+		authProviderSvc, csrSvc, deviceSvc, deviceLogsSvc, enrollmentApprovalPolicySvc, enrollmentHookPolicySvc, labelSyncMappingSvc, enrollmentRequestSvc, enrollmentConfigSvc, eventSvc,
 		fleetSvc, organizationSvc, repositorySvc, resourceSyncSvc, templateVersionSvc,
 		convertv1beta1.NewConverter(),
 		s.authN, authTokenProxy, authUserInfoProxy, s.authZ,

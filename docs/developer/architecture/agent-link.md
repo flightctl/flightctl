@@ -12,9 +12,10 @@ direction, is answered with one `MethodNotSupported`. What that method
 actually reads from the device is described in
 [Device log retrieval](device-log-retrieval.md).
 
-**No REST endpoint reaches this yet.** The service can originate a request on a
-link it holds, but nothing chooses a link for an HTTP caller and nothing
-forwards a result across replicas, so the only caller today is a test.
+The caller is `GET /api/v1/devices/{name}/logs`. The dispatch layer below
+chooses the link, forwarding to the replica that holds it when this one does
+not, and the REST layer turns the records that come back into the response
+body.
 
 ## Endpoint and handshake
 
@@ -157,8 +158,9 @@ responder sends is one no originator has to decide what to do with.
 | `ResponseTooLarge` | The response would exceed a fixed byte ceiling. A stated failure, never a silent truncation |
 
 Two of these are capability-shaped and must not be confused.
-`MethodNotSupported` is a verdict about the **method**, and a future REST layer
-is expected to read it as "this agent cannot serve logs at all". A capability
+`MethodNotSupported` is a verdict about the **method**, and the REST layer
+reads it as "this agent cannot serve logs at all", reporting
+`501 CapabilityUnsupported`. A capability
 the agent lacks *within* a method it does implement — following a live stream,
 or the file source, neither of which this build has — is therefore
 `RetrievalFailed`, not `MethodNotSupported`.
