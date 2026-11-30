@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -78,7 +79,7 @@ func (r *Retention) acquireExecution(ctx context.Context, pin Pin) (*verifiedExe
 	}, nil
 }
 
-func (e *verifiedExecution) project(ctx context.Context, attemptID string, request []byte) error {
+func (e *verifiedExecution) project(ctx context.Context, attemptID string, request []byte, dispatches int64) error {
 	var err error
 	e.roots, err = e.state.OpenDir("phase-roots", fileio.DirOptions{Create: true, Trusted: true, Perm: 0o700})
 	if err != nil {
@@ -87,7 +88,9 @@ func (e *verifiedExecution) project(ctx context.Context, attemptID string, reque
 	// Only the active slot can be passed to an executor. A leftover staging
 	// directory is therefore safe to reclaim, including after restart.
 	if _, err := e.roots.Lstat("active"); err == nil {
-		return errPhasePending
+		if err := e.reclaimUnsubmittedProjection(ctx); err != nil {
+			return err
+		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -106,6 +109,9 @@ func (e *verifiedExecution) project(ctx context.Context, attemptID string, reque
 	if err := e.root.ReplaceFileDurable("attempt-id", []byte(attemptID), 0o444); err != nil {
 		return err
 	}
+	if err := e.root.ReplaceFileDurable("dispatch-generation", []byte(strconv.FormatInt(dispatches, 10)), 0o444); err != nil {
+		return err
+	}
 	for _, file := range e.manifest.Files {
 		if err := e.copyFile(ctx, file); err != nil {
 			return err
@@ -115,6 +121,46 @@ func (e *verifiedExecution) project(ctx context.Context, attemptID string, reque
 		return err
 	}
 	return e.root.Revalidate()
+}
+
+func (e *verifiedExecution) reclaimUnsubmittedProjection(ctx context.Context) error {
+	active, err := e.roots.OpenDir("active", fileio.DirOptions{Trusted: true, ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	owner, ownerErr := active.ReadFile("attempt-id", maxAttemptIDBytes)
+	generation, generationErr := active.ReadFile("dispatch-generation", 32)
+	closeErr := active.Close()
+	if ownerErr != nil {
+		if errors.Is(ownerErr, fs.ErrNotExist) {
+			ownerErr = errPhasePending
+		}
+		return errors.Join(ownerErr, closeErr)
+	}
+	if generationErr != nil {
+		if errors.Is(generationErr, fs.ErrNotExist) {
+			generationErr = errPhasePending
+		}
+		return errors.Join(generationErr, closeErr)
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if len(owner) == 0 {
+		return errPhasePending
+	}
+	record, err := (phaseRecordStore{dir: e.state, attemptID: string(owner)}).load()
+	if err != nil {
+		return err
+	}
+	if record.Pending != nil {
+		return errPhasePending
+	}
+	projectedDispatches, err := strconv.ParseInt(string(generation), 10, 64)
+	if err != nil || projectedDispatches < 0 || projectedDispatches != record.Dispatches {
+		return errPhasePending
+	}
+	return e.removeProjection(ctx, "active")
 }
 
 func (e *verifiedExecution) activateProjection() error {

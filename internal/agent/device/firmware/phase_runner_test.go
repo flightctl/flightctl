@@ -239,13 +239,50 @@ func TestPhaseProjectionStopsOnUnresolvedSetup(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, orphan.Close()) })
 	require.NoError(t, orphan.WriteFileExclusive("fixture", []byte("previous"), 0o600))
 	next := verifiedExecution{state: state, manifest: &Manifest{}}
-	require.ErrorIs(t, next.project(t.Context(), "attempt", []byte("new request")), errPhasePending)
+	require.ErrorIs(t, next.project(t.Context(), "attempt", []byte("new request"), 0), errPhasePending)
 	if next.roots != nil {
 		require.NoError(t, next.roots.Close())
 	}
 	data, err := orphan.ReadFile("fixture", 32)
 	require.NoError(t, err)
 	require.Equal(t, "previous", string(data))
+}
+
+func TestPhaseProjectionRecoversInterruptedLaterActivation(t *testing.T) {
+	root := t.TempDir()
+	rw := fileio.NewReadWriter(fileio.NewReader(fileio.WithReaderRootDir(root)), fileio.NewWriter(fileio.WithWriterRootDir(root)))
+	state, err := rw.OpenAnchor("/", fileio.DirOptions{Trusted: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, state.Close()) })
+	store := phaseRecordStore{dir: state, attemptID: "interrupted-attempt"}
+	require.NoError(t, store.save(phaseRecord{
+		AttemptID: "interrupted-attempt", Dispatches: 1,
+		Binding: phaseAttemptBinding{DescriptorDigest: "previous dispatch"},
+	}))
+	parent, err := state.OpenDir("phase-roots", fileio.DirOptions{Create: true, Trusted: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, parent.Close()) })
+	orphan, err := parent.OpenDir("active", fileio.DirOptions{Create: true, Trusted: true})
+	require.NoError(t, err)
+	require.NoError(t, orphan.WriteFileExclusive("attempt-id", []byte("interrupted-attempt"), 0o444))
+	require.NoError(t, orphan.WriteFileExclusive("dispatch-generation", []byte("1"), 0o444))
+	require.NoError(t, orphan.WriteFileExclusive("fixture", []byte("previous"), 0o600))
+	require.NoError(t, orphan.Close())
+
+	next := verifiedExecution{state: state, manifest: &Manifest{}}
+	require.NoError(t, next.project(t.Context(), "interrupted-attempt", []byte("new request"), 1))
+	t.Cleanup(func() {
+		require.NoError(t, next.root.Close())
+		require.NoError(t, next.roots.Close())
+	})
+	data, err := next.root.ReadFile("request.json", 32)
+	require.NoError(t, err)
+	require.Equal(t, "new request", string(data))
+	data, err = next.root.ReadFile("dispatch-generation", 32)
+	require.NoError(t, err)
+	require.Equal(t, "1", string(data))
+	_, err = next.root.Lstat("fixture")
+	require.ErrorIs(t, err, fs.ErrNotExist)
 }
 
 func TestPhaseRunnerRejectsChangedAttemptIdentity(t *testing.T) {
@@ -304,7 +341,7 @@ func TestPhaseRunnerHoldsProjectionOnUncertainResultWrite(t *testing.T) {
 	store := phaseRecordStore{dir: state, attemptID: req.Identity.AttemptID}
 	require.NoError(t, store.save(phaseRecord{AttemptID: req.Identity.AttemptID, Checkpoint: req.Checkpoint}))
 	execution := verifiedExecution{state: state, manifest: &Manifest{}}
-	require.NoError(t, execution.project(t.Context(), req.Identity.AttemptID, []byte("fixture")))
+	require.NoError(t, execution.project(t.Context(), req.Identity.AttemptID, []byte("fixture"), 0))
 	require.NoError(t, execution.activateProjection())
 	var job phaseTestJob
 	job.onWait = func() (executer.PhaseExecOutput, error) {
@@ -326,7 +363,7 @@ func TestPhaseRunnerHoldsProjectionOnUncertainResultWrite(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, visible.Pending, "the injected failure occurred after replacement")
 	next := verifiedExecution{state: reopened, manifest: &Manifest{}}
-	require.ErrorIs(t, next.project(t.Context(), "attempt", []byte("next")), errPhasePending)
+	require.ErrorIs(t, next.project(t.Context(), "attempt", []byte("next"), 0), errPhasePending)
 	require.NoError(t, next.roots.Close())
 }
 
@@ -369,7 +406,7 @@ func TestPhaseProjectionReclaimsInterruptedStaging(t *testing.T) {
 	state, err := rw.OpenAnchor("/", fileio.DirOptions{Trusted: true})
 	require.NoError(t, err)
 	first := verifiedExecution{state: state, manifest: &Manifest{}}
-	require.NoError(t, first.project(t.Context(), "first", []byte("first request")))
+	require.NoError(t, first.project(t.Context(), "first", []byte("first request"), 0))
 	fault := errors.New("temporary removal failure")
 	first.roots = projectionRemovalFault{Anchor: first.roots, err: fault}
 	require.ErrorIs(t, first.close(false), fault)
@@ -378,7 +415,7 @@ func TestPhaseProjectionReclaimsInterruptedStaging(t *testing.T) {
 	require.NoError(t, err)
 	next := verifiedExecution{state: reopened, manifest: &Manifest{}}
 	t.Cleanup(func() { require.NoError(t, next.close(false)) })
-	require.NoError(t, next.project(t.Context(), "second", []byte("second request")))
+	require.NoError(t, next.project(t.Context(), "second", []byte("second request"), 0))
 	data, err := next.root.ReadFile("request.json", 64)
 	require.NoError(t, err)
 	require.Equal(t, "second request", string(data))

@@ -248,7 +248,7 @@ func (r *phaseRunner) runPhase(ctx context.Context, invocation phaseInvocation) 
 	if record.Pending != nil {
 		return phaseResult{}, errPhasePending
 	}
-	if err := payload.project(ctx, req.Identity.AttemptID, requestBytes); err != nil {
+	if err := payload.project(ctx, req.Identity.AttemptID, requestBytes, record.Dispatches); err != nil {
 		return phaseResult{}, err
 	}
 	if err := payload.activateProjection(); err != nil {
