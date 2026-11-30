@@ -107,7 +107,12 @@ func TestPhaseRunnerDurableAcceptance(t *testing.T) {
 			if tc.cleanup {
 				job.cleanupError = executer.ErrPhaseCleanup
 			}
-			result, err := executeRecordedPhase(t.Context(), store, p, job, validation, 2)
+			confirmedAcceptance := false
+			confirmAcceptance := func(phaseRecord) error {
+				confirmedAcceptance = true
+				return nil
+			}
+			result, err := executeRecordedPhase(t.Context(), store, p, job, validation, 2, confirmAcceptance)
 			current, readErr := store.load()
 			require.NoError(t, readErr)
 			if tc.largeLimit {
@@ -125,14 +130,16 @@ func TestPhaseRunnerDurableAcceptance(t *testing.T) {
 				require.Empty(t, result.Kind)
 				require.Equal(t, &req.Identity, current.Pending)
 				p.revoked = false
-				_, err = executeRecordedPhase(t.Context(), phaseRecordStore{dir: dir, attemptID: req.Identity.AttemptID}, p, job, validation, 2)
+				_, err = executeRecordedPhase(t.Context(), phaseRecordStore{dir: dir, attemptID: req.Identity.AttemptID}, p, job, validation, 2, nil)
 				require.ErrorIs(t, err, errPhasePending)
 				require.Equal(t, 1, job.starts)
+				require.False(t, confirmedAcceptance)
 			} else {
 				require.NoError(t, err)
 				require.Equal(t, phaseVerified, result.Kind)
 				require.Nil(t, current.Pending)
 				require.Equal(t, phaseVerified, storedPhaseResult(t, current).Kind)
+				require.True(t, confirmedAcceptance)
 			}
 		})
 	}
@@ -285,6 +292,79 @@ func TestPhaseProjectionRecoversInterruptedLaterActivation(t *testing.T) {
 	require.ErrorIs(t, err, fs.ErrNotExist)
 }
 
+func TestPhaseProjectionRecoversConfirmedResult(t *testing.T) {
+	root := t.TempDir()
+	rw := fileio.NewReadWriter(fileio.NewReader(fileio.WithReaderRootDir(root)), fileio.NewWriter(fileio.WithWriterRootDir(root)))
+	state, err := rw.OpenAnchor("/", fileio.DirOptions{Trusted: true})
+	require.NoError(t, err)
+	stateOwned := true
+	t.Cleanup(func() {
+		if stateOwned {
+			require.NoError(t, state.Close())
+		}
+	})
+	const attemptID = "completed-attempt"
+	acceptedResult := phaseResult{Identity: phaseIdentity{AttemptID: attemptID}, Kind: phaseVerified}
+	accepted, err := json.Marshal(acceptedResult)
+	require.NoError(t, err)
+	store := phaseRecordStore{dir: state, attemptID: attemptID}
+	require.NoError(t, store.save(phaseRecord{
+		AttemptID: attemptID, Dispatches: 1,
+		Binding: phaseAttemptBinding{DescriptorDigest: "completed dispatch"}, Accepted: accepted,
+	}))
+	execution := verifiedExecution{state: state, manifest: &Manifest{}}
+	require.NoError(t, execution.project(t.Context(), attemptID, []byte("completed request"), 0))
+	require.NoError(t, execution.activateProjection())
+	require.NoError(t, execution.confirmAcceptedProjection(1))
+	require.NoError(t, execution.close(true))
+	stateOwned = false
+
+	reopened, err := rw.OpenAnchor("/", fileio.DirOptions{Trusted: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+	held, err := phaseHeldPin(reopened, attemptID)
+	require.NoError(t, err)
+	require.False(t, held)
+	next := verifiedExecution{state: reopened, manifest: &Manifest{}}
+	require.NoError(t, next.project(t.Context(), attemptID, []byte("next request"), 1))
+	t.Cleanup(func() {
+		require.NoError(t, next.root.Close())
+		require.NoError(t, next.roots.Close())
+	})
+	data, err := next.root.ReadFile("request.json", 32)
+	require.NoError(t, err)
+	require.Equal(t, "next request", string(data))
+	_, err = next.root.Lstat("dispatch-generation")
+	require.NoError(t, err)
+}
+
+type phaseConfirmationFault struct {
+	fileio.Anchor
+}
+
+func (a phaseConfirmationFault) ReplaceFileDurable(name string, data []byte, mode fs.FileMode) error {
+	if name == "accepted-generation" {
+		return errors.New("confirmation sync failed")
+	}
+	return a.Anchor.ReplaceFileDurable(name, data, mode)
+}
+
+func TestPhaseProjectionHoldsUncertainAcceptanceConfirmation(t *testing.T) {
+	root := t.TempDir()
+	rw := fileio.NewReadWriter(fileio.NewReader(fileio.WithReaderRootDir(root)), fileio.NewWriter(fileio.WithWriterRootDir(root)))
+	state, err := rw.OpenAnchor("/", fileio.DirOptions{Trusted: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, state.Close()) })
+	execution := verifiedExecution{state: state, manifest: &Manifest{}}
+	require.NoError(t, execution.project(t.Context(), "uncertain-attempt", []byte("request"), 0))
+	require.NoError(t, execution.activateProjection())
+	execution.root = phaseConfirmationFault{Anchor: execution.root}
+	err = execution.confirmAcceptedProjection(1)
+	require.ErrorIs(t, err, errPhaseDurabilityUncertain)
+	require.True(t, phaseOutcomeUncertain(err))
+	require.NoError(t, execution.close(true))
+}
+
 func TestPhaseRunnerRejectsChangedAttemptIdentity(t *testing.T) {
 	_, _, req := phaseProtocolFixture(t)
 	req.Identity.CallID = phaseCallID(2)
@@ -348,7 +428,7 @@ func TestPhaseRunnerHoldsProjectionOnUncertainResultWrite(t *testing.T) {
 		data, err := json.Marshal(phaseResult{Identity: req.Identity, Kind: phasePending})
 		return executer.PhaseExecOutput{Result: data}, err
 	}
-	got, err := executeRecordedPhase(t.Context(), phaseRecordStore{dir: &phaseFaultAnchor{Anchor: state}, attemptID: req.Identity.AttemptID}, &phaseTestApproval{}, &job, ctx, 2)
+	got, err := executeRecordedPhase(t.Context(), phaseRecordStore{dir: &phaseFaultAnchor{Anchor: state}, attemptID: req.Identity.AttemptID}, &phaseTestApproval{}, &job, ctx, 2, nil)
 	require.ErrorIs(t, err, errPhaseDurabilityUncertain)
 	require.Empty(t, got.Kind)
 	require.True(t, phaseOutcomeUncertain(err))

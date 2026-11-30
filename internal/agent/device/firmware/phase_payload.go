@@ -130,6 +130,7 @@ func (e *verifiedExecution) reclaimUnsubmittedProjection(ctx context.Context) er
 	}
 	owner, ownerErr := active.ReadFile("attempt-id", maxAttemptIDBytes)
 	generation, generationErr := active.ReadFile("dispatch-generation", 32)
+	accepted, acceptedErr := active.ReadFile("accepted-generation", 32)
 	closeErr := active.Close()
 	if ownerErr != nil {
 		if errors.Is(ownerErr, fs.ErrNotExist) {
@@ -142,6 +143,9 @@ func (e *verifiedExecution) reclaimUnsubmittedProjection(ctx context.Context) er
 			generationErr = errPhasePending
 		}
 		return errors.Join(generationErr, closeErr)
+	}
+	if acceptedErr != nil && !errors.Is(acceptedErr, fs.ErrNotExist) {
+		return errors.Join(acceptedErr, closeErr)
 	}
 	if closeErr != nil {
 		return closeErr
@@ -156,11 +160,43 @@ func (e *verifiedExecution) reclaimUnsubmittedProjection(ctx context.Context) er
 	if record.Pending != nil {
 		return errPhasePending
 	}
+	confirmed, err := phaseAcceptedProjection(accepted, record)
+	if err != nil {
+		return err
+	}
+	if confirmed {
+		return e.removeProjection(ctx, "active")
+	}
 	projectedDispatches, err := strconv.ParseInt(string(generation), 10, 64)
 	if err != nil || projectedDispatches < 0 || projectedDispatches != record.Dispatches {
 		return errPhasePending
 	}
 	return e.removeProjection(ctx, "active")
+}
+
+func (e *verifiedExecution) confirmAcceptedProjection(dispatches int64) error {
+	if e.root == nil {
+		return errors.New("firmware phase projection is not active")
+	}
+	data := []byte(strconv.FormatInt(dispatches, 10))
+	if err := e.root.ReplaceFileDurable("accepted-generation", data, 0o444); err != nil {
+		return fmt.Errorf("%w: confirm accepted firmware phase: %w", errPhaseDurabilityUncertain, err)
+	}
+	return nil
+}
+
+func phaseAcceptedProjection(marker []byte, record phaseRecord) (bool, error) {
+	if len(marker) == 0 {
+		return false, nil
+	}
+	acceptedGeneration, err := strconv.ParseInt(string(marker), 10, 64)
+	if err != nil || acceptedGeneration < 0 {
+		return false, errors.New("invalid accepted firmware phase generation")
+	}
+	if acceptedGeneration != record.Dispatches || record.Pending != nil || len(record.Accepted) == 0 {
+		return false, nil
+	}
+	return true, nil
 }
 
 func (e *verifiedExecution) activateProjection() error {

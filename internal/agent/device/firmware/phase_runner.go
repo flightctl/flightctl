@@ -25,7 +25,7 @@ type phaseJob interface {
 	Close() error
 }
 
-func executeRecordedPhase(ctx context.Context, store phaseRecordStore, approval phaseApproval, job phaseJob, validation phaseValidationContext, ceiling int64) (result phaseResult, err error) {
+func executeRecordedPhase(ctx context.Context, store phaseRecordStore, approval phaseApproval, job phaseJob, validation phaseValidationContext, ceiling int64, confirmAcceptance func(phaseRecord) error) (result phaseResult, err error) {
 	closed := false
 	defer func() {
 		if !closed {
@@ -120,12 +120,22 @@ func executeRecordedPhase(ctx context.Context, store phaseRecordStore, approval 
 			record.Selected = accepted.Prepared
 			record.SelectedRaw = selectedRaw
 		}
-		return store.save(record)
+		return persistAcceptedPhase(store, record, confirmAcceptance)
 	})
 	if err != nil {
 		return phaseResult{}, err
 	}
 	return accepted, nil
+}
+
+func persistAcceptedPhase(store phaseRecordStore, record phaseRecord, confirmAcceptance func(phaseRecord) error) error {
+	if err := store.save(record); err != nil {
+		return err
+	}
+	if confirmAcceptance == nil {
+		return nil
+	}
+	return confirmAcceptance(record)
 }
 
 func checkRecordedPhase(record phaseRecord, validation phaseValidationContext, ceiling int64) error {
@@ -262,7 +272,10 @@ func (r *phaseRunner) runPhase(ctx context.Context, invocation phaseInvocation) 
 	if err != nil {
 		return phaseResult{}, err
 	}
-	return executeRecordedPhase(ctx, store, r.approval, job, validation, invocation.dispatchCeiling)
+	confirmAcceptance := func(record phaseRecord) error {
+		return payload.confirmAcceptedProjection(record.Dispatches)
+	}
+	return executeRecordedPhase(ctx, store, r.approval, job, validation, invocation.dispatchCeiling, confirmAcceptance)
 }
 
 func minimalPhaseGrant(d *policy.ReleaseDescriptor, action phaseAction, source *phaseSource) (*policy.AccessGrant, error) {

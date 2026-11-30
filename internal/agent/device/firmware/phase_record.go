@@ -346,5 +346,19 @@ func phaseHeldPin(dir fileio.Anchor, attemptID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if string(data) == attemptID {
+		marker, err := root.ReadFile("accepted-generation", 32)
+		if errors.Is(err, fs.ErrNotExist) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		confirmed, err := phaseAcceptedProjection(marker, record)
+		if err != nil {
+			return false, err
+		}
+		return !confirmed, nil
+	}
 	return len(data) == 0 || string(data) == attemptID, nil
 }
