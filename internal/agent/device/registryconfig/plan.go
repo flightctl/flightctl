@@ -25,9 +25,36 @@ const (
 	authMode = 0o600
 )
 
+// outputKind identifies a native file type written by the handler. The empty
+// value is container authentication.
+type outputKind string
+
+const kindAuth outputKind = ""
+
 type output struct {
+	kind    outputKind
+	path    string
 	account userutil.Account
 	data    []byte
+}
+
+func (o output) name() string { return filepath.Base(o.path) }
+
+func (o output) mode() fs.FileMode { return authMode }
+
+// owner returns the account that owns the file, or nil for files owned by the
+// agent process.
+func (o output) owner() *fileio.Ownership {
+	if o.kind != kindAuth {
+		return nil
+	}
+	return &fileio.Ownership{UID: o.account.UID, GID: o.account.GID}
+}
+
+// openOutputDir opens the directory that holds file. It returns a nil anchor
+// when only intermediate directories are absent and opts does not create them.
+func openOutputDir(rw fileio.ReadWriter, file output, opts destinationOptions) (fileio.Anchor, error) {
+	return openDestination(rw, file.account, opts)
 }
 
 type desiredOutputs struct {
@@ -89,7 +116,7 @@ func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec) (desire
 		if err != nil {
 			return desiredOutputs{}, fmt.Errorf("encode container authentication: %w", err)
 		}
-		plan.files[path] = output{account: group.account, data: data}
+		plan.files[path] = output{kind: kindAuth, path: path, account: group.account, data: data}
 	}
 	return plan, nil
 }

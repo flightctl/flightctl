@@ -408,6 +408,7 @@ func TestRegistryAuthRejectsInvalidOutputRecord(t *testing.T) {
 		{"When the record version is unknown it should preserve existing auth", `{"version":99,"outputs":[]}`, "invalid registry configuration output record"},
 		{"When a record points outside a home it should preserve existing auth", `{"version":1,"outputs":[{"path":"/.config/containers/auth.json","uid":0,"gid":0,"installed":"synthetic-marker"}]}`, "invalid destination"},
 		{"When a record lacks publication markers it should preserve existing auth", `{"version":1,"outputs":[{"path":"/var/local/process/.config/containers/auth.json","uid":0,"gid":0}]}`, "invalid publication markers"},
+		{"When a record names an unknown output kind it should preserve existing auth", `{"version":1,"outputs":[{"kind":"unknown","path":"/var/local/process/.config/containers/auth.json","uid":0,"gid":0,"installed":"synthetic-marker"}]}`, "invalid destination"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr, root := fixture(t)
