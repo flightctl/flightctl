@@ -114,6 +114,42 @@ func TestRegistryConfigUpdateGates(t *testing.T) {
 	}
 }
 
+func TestSyncDeviceKeepsReconciledRegistryOutputs(t *testing.T) {
+	const live = "/home/workload/.config/containers/auth.json"
+	ctx := t.Context()
+	current, desired := newVersionedDevice("1"), newVersionedDevice("2")
+	var err error
+	current.Spec.Config, err = config.FilesToProviderSpec([]v1beta1.FileSpec{{Path: live}})
+	require.NoError(t, err)
+	factory := fileio.NewReadWriterFactory(t.TempDir())
+	rw, err := factory(v1beta1.CurrentProcessUsername)
+	require.NoError(t, err)
+	ctrl := gomock.NewController(t)
+	specs := spec.NewMockManager(ctrl)
+	specs.EXPECT().IsUpgrading().Return(false)
+	registry := registryconfig.NewMockManager(ctrl)
+	registry.EXPECT().Sync(ctx, desired.Spec).DoAndReturn(func(context.Context, *v1beta1.DeviceSpec) ([]string, error) {
+		return []string{live}, rw.WriteFile(live, []byte("generated"), 0o600)
+	})
+	hooks := hook.NewMockManager(ctrl)
+	hooks.EXPECT().Sync(current.Spec, desired.Spec)
+	systemdMgr := systemd.NewMockManager(ctrl)
+	systemdMgr.EXPECT().EnsurePatterns(gomock.Any())
+	lifecycleMgr := lifecycle.NewMockManager(ctrl)
+	lifecycleMgr.EXPECT().Sync(ctx, current.Spec, desired.Spec)
+	logger := log.NewPrefixLogger("test")
+	podmanFactory := client.NewPodmanFactory(logger, testutil.NewPollConfig(), factory)
+	a := &Agent{
+		log: logger, specManager: specs, registryConfig: registry, hookManager: hooks, systemdManager: systemdMgr, lifecycleManager: lifecycleMgr,
+		applicationsController: applications.NewController(podmanFactory, nil, nil, factory, logger, ""),
+		configController:       config.NewController(rw, "/var/lib/flightctl", logger),
+	}
+	require.NoError(t, a.syncDevice(ctx, current, desired))
+	got, err := rw.ReadFile(live)
+	require.NoError(t, err)
+	require.Equal(t, "generated", string(got))
+}
+
 func TestSync(t *testing.T) {
 	deviceName := "test-device"
 	ctx, cancel := context.WithCancel(context.Background())
