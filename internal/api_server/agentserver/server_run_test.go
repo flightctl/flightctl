@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/flightctl/flightctl/internal/agentlink"
 	"github.com/flightctl/flightctl/internal/agentlink/protocol"
 	fcmiddleware "github.com/flightctl/flightctl/internal/api_server/middleware"
 	"github.com/flightctl/flightctl/internal/config"
@@ -137,6 +138,14 @@ func (f *runPhaseKV) Close() {
 		return
 	}
 	f.record("close")
+}
+
+// StreamRead stands in for the owner's blocking read of its request stream:
+// nothing is ever forwarded to this replica in the test, so it waits for the
+// owner's context to end, as a real blocking read with no entries would.
+func (f *runPhaseKV) StreamRead(ctx context.Context, _ string, _ string, _ time.Duration, _ int64) ([]kvstore.StreamEntry, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
 }
 
 func (f *runPhaseKV) Set(_ context.Context, key string, value []byte, _ time.Duration) error {
@@ -266,6 +275,12 @@ func TestRunReleasesTheLinkRegistrationBeforeClosingKVAndOnlyThenReturns(t *test
 		enrollmentAuthMiddleware: enrollmentAuth,
 		agentGrpcServer:          &AgentGrpcServer{log: log, server: grpcServer},
 	}
+	// init wires the dispatch layer in production; this test supplies the
+	// parts Run and the link route depend on, under one replica identity.
+	replicaID := util.GetHostname()
+	s.linkRegistry = agentlink.NewRegistry(kv, replicaID, log)
+	s.linkHolder = agentlink.NewHolder()
+	s.linkOwner = agentlink.NewOwner(kv, s.linkHolder, replicaID, log)
 
 	// The parent context stays live for the whole body: the listener
 	// closing is what must drive shutdown. It is cancelled only in

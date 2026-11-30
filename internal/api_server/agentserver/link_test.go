@@ -2,6 +2,7 @@ package agentserver
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -98,13 +99,16 @@ func withAuthenticatedAgent(next http.Handler, device, org string) http.Handler 
 	})
 }
 
-func newLinkTestServer(t *testing.T, kv kvstore.KVStore, authenticated bool) *httptest.Server {
+// newLinkTestServer stands up the route and returns it together with the
+// holder it publishes established links to.
+func newLinkTestServer(t *testing.T, kv kvstore.KVStore, authenticated bool) (*httptest.Server, *agentlink.Holder) {
 	t.Helper()
 
 	log := logrus.New()
 	log.SetOutput(io.Discard)
 
-	handler := newAgentLinkHandler(agentlink.NewRegistry(kv, "replica-under-test", log), context.Background(), log)
+	holder := agentlink.NewHolder()
+	handler := newAgentLinkHandler(agentlink.NewRegistry(kv, "replica-under-test", log), holder, context.Background(), log)
 
 	var root http.Handler = handler
 	if authenticated {
@@ -113,7 +117,7 @@ func newLinkTestServer(t *testing.T, kv kvstore.KVStore, authenticated bool) *ht
 
 	srv := httptest.NewServer(root)
 	t.Cleanup(srv.Close)
-	return srv
+	return srv, holder
 }
 
 func TestAgentLinkRefusalsHappenBeforeTheUpgrade(t *testing.T) {
@@ -160,7 +164,7 @@ func TestAgentLinkRefusalsHappenBeforeTheUpgrade(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
-			srv := newLinkTestServer(t, newFakeKV(), true)
+			srv, _ := newLinkTestServer(t, newFakeKV(), true)
 
 			req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
 			require.NoError(err)
@@ -186,7 +190,7 @@ func TestAgentLinkRefusesNonHTTP11(t *testing.T) {
 
 	log := logrus.New()
 	log.SetOutput(io.Discard)
-	handler := newAgentLinkHandler(agentlink.NewRegistry(newFakeKV(), "replica", log), context.Background(), log)
+	handler := newAgentLinkHandler(agentlink.NewRegistry(newFakeKV(), "replica", log), agentlink.NewHolder(), context.Background(), log)
 
 	req := httptest.NewRequest(http.MethodGet, AgentLinkPath, nil)
 	req.Proto = "HTTP/2.0"
@@ -208,7 +212,7 @@ func TestAgentLinkRefusesWithoutAnAgentIdentity(t *testing.T) {
 	require := require.New(t)
 
 	// No middleware established an identity: the route must not upgrade.
-	srv := newLinkTestServer(t, newFakeKV(), false)
+	srv, _ := newLinkTestServer(t, newFakeKV(), false)
 
 	dialer := &websocket.Dialer{Subprotocols: []string{protocol.Subprotocol}}
 	conn, resp, err := dialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
@@ -226,7 +230,7 @@ func TestAgentLinkUpgradesAndRegistersTheLink(t *testing.T) {
 	require := require.New(t)
 
 	kv := newFakeKV()
-	srv := newLinkTestServer(t, kv, true)
+	srv, _ := newLinkTestServer(t, kv, true)
 
 	dialer := &websocket.Dialer{Subprotocols: []string{protocol.Subprotocol}}
 	conn, resp, err := dialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
@@ -255,7 +259,7 @@ func TestAgentLinkUpgradesAndRegistersTheLink(t *testing.T) {
 func TestAgentLinkAnswersUnimplementedMethod(t *testing.T) {
 	require := require.New(t)
 
-	srv := newLinkTestServer(t, newFakeKV(), true)
+	srv, _ := newLinkTestServer(t, newFakeKV(), true)
 
 	dialer := &websocket.Dialer{Subprotocols: []string{protocol.Subprotocol}}
 	conn, resp, err := dialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
@@ -281,7 +285,7 @@ func TestAgentLinkReleasesItsRegistrationWhenTheLinkEnds(t *testing.T) {
 	require := require.New(t)
 
 	kv := newFakeKV()
-	srv := newLinkTestServer(t, kv, true)
+	srv, _ := newLinkTestServer(t, kv, true)
 
 	dialer := &websocket.Dialer{Subprotocols: []string{protocol.Subprotocol}}
 	conn, resp, err := dialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
@@ -309,7 +313,7 @@ func TestWaitForLinksOrdersBeforeKVClose(t *testing.T) {
 	log.SetOutput(io.Discard)
 
 	serverCtx, serverCancel := context.WithCancel(context.Background())
-	handler := newAgentLinkHandler(agentlink.NewRegistry(kv, "replica-wfl", log), serverCtx, log)
+	handler := newAgentLinkHandler(agentlink.NewRegistry(kv, "replica-wfl", log), agentlink.NewHolder(), serverCtx, log)
 
 	var root http.Handler = withAuthenticatedAgent(handler, testDevice, testOrg)
 	srv := httptest.NewServer(root)
@@ -373,7 +377,7 @@ func TestRunContextReachesLinkOnListenerClose(t *testing.T) {
 	// runCtx simulates the Run-owned context that is cancelled when
 	// ServeTLS returns.
 	runCtx, runCancel := context.WithCancel(parentCtx)
-	handler := newAgentLinkHandler(agentlink.NewRegistry(kv, "replica-run-ctx", log), runCtx, log)
+	handler := newAgentLinkHandler(agentlink.NewRegistry(kv, "replica-run-ctx", log), agentlink.NewHolder(), runCtx, log)
 
 	var root http.Handler = withAuthenticatedAgent(handler, testDevice, testOrg)
 	srv := httptest.NewServer(root)
@@ -418,4 +422,52 @@ func TestRunContextReachesLinkOnListenerClose(t *testing.T) {
 	require.False(kv.isClosed(), "KV must not be closed before Stop")
 	kv.Close()
 	require.True(kv.isClosed())
+}
+
+func TestAgentLinkPublishesItselfToTheHolder(t *testing.T) {
+	// The registration tells another replica where a device's link is; the
+	// holder is what lets this process act on that answer. A link present in
+	// one and missing from the other is reachable in name only: every
+	// request resolved to it would be refused for a connection that is in
+	// fact open and healthy.
+	require := require.New(t)
+
+	kv := newFakeKV()
+	srv, holder := newLinkTestServer(t, kv, true)
+
+	dialer := &websocket.Dialer{Subprotocols: []string{protocol.Subprotocol}}
+	conn, resp, err := dialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	require.NoError(err)
+	defer func() { _ = resp.Body.Close() }()
+
+	key := (&kvstore.AgentLinkDispatchKey{
+		OrgID:      uuid.MustParse(testOrg),
+		DeviceName: testDevice,
+	}).ComposeKey()
+	require.Eventually(func() bool { return kv.get(key) != nil }, 5*time.Second, 10*time.Millisecond)
+
+	// The linkId the registration names must be the one the holder answers
+	// to. Resolving the registration and then failing the holder lookup is
+	// exactly the stale-registration case, and it must not happen for a live
+	// link.
+	var registration agentlink.Registration
+	require.NoError(json.Unmarshal(kv.get(key), &registration))
+	require.Equal("replica-under-test", registration.ReplicaID)
+
+	require.Eventually(func() bool {
+		_, held := holder.Lookup(uuid.MustParse(testOrg), testDevice, registration.LinkID)
+		return held
+	}, 5*time.Second, 10*time.Millisecond, "an established link must be discoverable under the linkId it registered")
+
+	_, held := holder.Lookup(uuid.MustParse(testOrg), testDevice, "some-other-link")
+	require.False(held, "the holder must answer only for the connection it actually holds")
+
+	require.NoError(conn.Close())
+
+	require.Eventually(func() bool {
+		_, held := holder.Lookup(uuid.MustParse(testOrg), testDevice, registration.LinkID)
+		return !held
+	}, 5*time.Second, 10*time.Millisecond, "a closed link must be withdrawn so no new request starts on it")
+
+	require.Equal(0, holder.Len())
 }

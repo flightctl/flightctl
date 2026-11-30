@@ -322,6 +322,30 @@ does. A reader slower than the TTL can have the key expire underneath it; that
 is an explicit failure, never a short response presented as success. What the
 TTL buys is the other bound — a completed key cannot become immortal.
 
+### What runs where
+
+All of this lives in the `flightctl-api` process, which terminates both the
+agent-facing and the caller-facing listeners, so a link held here is reachable
+in-process by a caller served here. One replica identity — the hostname —
+is shared by every part: the registry writes it into each registration, the
+owner consumes the stream named by it, and the dispatcher compares a resolved
+registration against it to decide whether to take the local path. A mismatch
+would not fail loudly; it would quietly forward every local request to a
+stream nothing reads.
+
+The owner runs for the life of the process, whether or not this replica is
+also serving callers, because a request another replica forwarded here has a
+caller waiting on a response key only this replica can write. Shutdown stops
+it and waits, bounded, before closing the key-value store: its requests
+publish a terminal record on the way down, and a reader denied that waits out
+the response key's TTL instead of being told the owner went away.
+
+A link is published to the holder once the endpoint exists and withdrawn
+after it closes, both fenced on `linkId`. A request that resolves the
+registration in the gap before publication is refused as a pre-accept refusal
+and resolves again inside its budget — nothing was written to any link, which
+is precisely the case re-resolution exists for.
+
 ### Keys
 
 | Key | Holds |
@@ -366,6 +390,7 @@ exists because a specific window had to be closed:
 | `internal/agentlink/dispatcher.go` | Serving side: resolve, local-or-forward, read the records back |
 | `internal/agentlink/owner.go` | Owner side: consume forwarded requests, claim, send, publish records |
 | `internal/api_server/agentserver/link.go` | The service-side route and upgrade |
+| `internal/api_server/agentserver/server.go` | Constructs the dispatch layer and runs the owner |
 | `internal/agent/device/link/` | The agent-side manager: dialing, reconnect, backoff, and the method allowlist the agent serves |
 
 Both ends run the same link machinery, so the contract is enforced once rather
