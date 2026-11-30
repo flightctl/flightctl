@@ -2339,6 +2339,8 @@ The download and update schedules are evaluated independently. A download can be
 
 Firmware updater authorization metadata can be refreshed outside download windows so that devices can receive updater revocations. This does not download updater programs or firmware artifacts.
 
+If no schedule is configured for an activity, the activity is not restricted. If a schedule is configured but no applicable window is currently open, the agent waits and retries. An empty schedule is invalid, and a schedule whose one-time windows have expired remains restrictive until it is updated or removed.
+
 ### Recurring schedules
 
 A recurring schedule uses `at` and `startGraceDuration` together:
@@ -2346,7 +2348,7 @@ A recurring schedule uses `at` and `startGraceDuration` together:
 | Parameter | Description |
 |-----------|-------------|
 | `at` | A [cron expression](https://man7.org/linux/man-pages/man5/crontab.5.html) that specifies recurring start times. |
-| `startGraceDuration` | A duration that extends the allowed start interval after each cron trigger. Use the [Go duration format](https://pkg.go.dev/time#ParseDuration), such as `1h` or `45m`. |
+| `startGraceDuration` | A duration that extends the allowed start interval after each cron trigger. Use a positive integer followed by `s`, `m`, or `h`, such as `1h` or `45m`. |
 | `timeZone` | Optional schedule-level timezone used to evaluate the recurring schedule and as the default timezone for one-time windows in the same schedule. If omitted, the device's local timezone is used. Use a valid [IANA time zone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones). |
 
 `at` and `startGraceDuration` are required together when a recurring schedule is configured. Use [crontab guru](https://crontab.guru/) to create and test cron expressions interactively.
@@ -2359,7 +2361,7 @@ A schedule can contain one or more `oneTimeWindows`. Each window has the followi
 |-----------|-------------|
 | `date` | The exact calendar date in `YYYY-MM-DD` format. The date does not recur in a later year. |
 | `startTime` | The local start time on `date`, in `HH:mm` format, from `00:00` through `23:59`. |
-| `startGraceDuration` | The duration for which an operation may start after `startTime`. Use the [Go duration format](https://pkg.go.dev/time#ParseDuration). |
+| `startGraceDuration` | The duration for which an operation may start after `startTime`. Use a positive integer followed by `s`, `m`, or `h`, such as `90m` or `2h`. |
 | `timeZone` | Optional timezone override for this window. If omitted, the window uses the containing schedule's `timeZone`; if that is also omitted, it uses the device's local timezone. |
 
 The effective timezone is selected in this order:
@@ -2377,7 +2379,7 @@ The following example uses a one-time window for downloads and combines a recurr
 ```yaml
 updatePolicy:
   downloadSchedule:
-    timeZone: "Europe/Jerusalem"
+    timeZone: "Asia/Jerusalem"
     oneTimeWindows:
       - date: "2027-01-15"
         startTime: "22:00"
@@ -2411,7 +2413,7 @@ The agent evaluates all configured windows for the activity. An operation may st
 
 If no window is open, the agent waits and retries during its normal reconciliation cycle. The download or update does not start until a window opens. If a window opens while the device is waiting, the next policy evaluation can allow the operation to start.
 
-If no schedule is configured for an activity, the existing behavior applies and the activity can proceed without a scheduling restriction. This is different from a schedule whose one-time windows have all expired: an expired one-time schedule remains configured and does not allow the activity to start.
+An expired one-time schedule remains configured and does not allow the activity to start. This differs from having no schedule, which does not restrict the activity.
 
 ### Expiration and cleanup
 
