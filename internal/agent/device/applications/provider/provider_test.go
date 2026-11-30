@@ -52,7 +52,7 @@ func TestContainerPullOptionsExecutionUser(t *testing.T) {
 
 func TestContainerPullOptionsUnresolvedHome(t *testing.T) {
 	resolver := dependency.NewMockPullConfigResolver(gomock.NewController(t))
-	// Staged registry trust and transport still apply; authentication is left
+	// Staged registry transport still applies; authentication is left
 	// to the client's default lookup.
 	resolver.EXPECT().Options(dependency.PullConfigSpec{UseGenerated: true})
 	containerPullOptions(resolver, "flightctl/nonexistent")

@@ -349,10 +349,9 @@ func TestSkopeoListReferrers(t *testing.T) {
 			}
 			if tc.transport {
 				opts = append(opts, WithRegistryTransport(RegistryTransport{
-					CertDirs: map[string]string{"quay.io": "/tmp/staged-ca"},
 					Insecure: map[string]bool{"quay.io": true},
 				}))
-				args = append(args, "--cert-dir", "/tmp/staged-ca", "--tls-verify=false")
+				args = append(args, "--tls-verify=false")
 			}
 			if tc.fail {
 				exec.EXPECT().ExecuteWithContext(args[0], args[1], args[2:]...).Return("", "registry request failed", 1)
