@@ -47,6 +47,10 @@ func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec)
 			continue
 		}
 		file := plan.files[path]
+		if file.kind == kindPolicy {
+			// Pulls receive policy as explicit client options.
+			continue
+		}
 		staged := m.staged[path]
 		if staged == nil || staged.account != file.account || !bytes.Equal(staged.data, file.data) {
 			staged, err = m.stage(file)
@@ -58,6 +62,7 @@ func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec)
 	}
 	m.preparedFor = desired
 	m.staged = next
+	m.insecure = plan.insecure
 	return nil
 }
 
@@ -204,6 +209,9 @@ func (m *manager) StagedTransport() client.RegistryTransport {
 		}
 		transport.CertDirs[filepath.Base(filepath.Dir(path))] = filepath.Dir(staged.path)
 	}
+	if len(m.insecure) > 0 {
+		transport.Insecure = maps.Clone(m.insecure)
+	}
 	return transport
 }
 
@@ -225,6 +233,7 @@ func (m *manager) Cleanup() error {
 func (m *manager) cleanupLocked() error {
 	m.preparedFor = nil
 	m.staged = nil
+	m.insecure = nil
 	m.authored = nil
 	if len(m.all) == 0 {
 		return nil

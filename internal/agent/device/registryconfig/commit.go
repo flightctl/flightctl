@@ -55,7 +55,7 @@ func (f recordOutput) target() (output, bool) {
 		home, ok := strings.CutSuffix(f.Path, "/"+consts.ContainersAuthRelativePath)
 		file.account = userutil.Account{HomeDir: home, UID: f.UID, GID: f.GID}
 		return file, ok
-	case kindCA:
+	case kindCA, kindPolicy:
 		return file, true
 	default:
 		return file, false
@@ -213,6 +213,8 @@ func (m *manager) validRecordTarget(entry recordOutput) bool {
 	case kindCA:
 		host := filepath.Dir(file.path)
 		return validEndpointDir(filepath.Base(host)) && file.path == certificatePath(filepath.Base(host)) && filepath.Dir(host) == consts.ContainersCertsDir
+	case kindPolicy:
+		return file.path == consts.ContainersPolicyAggregatePath
 	default:
 		return false
 	}
