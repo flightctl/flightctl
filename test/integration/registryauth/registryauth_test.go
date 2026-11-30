@@ -296,21 +296,25 @@ var _ = Describe("Container registry credentials", Serial, func() {
 
 func renderedSpec(endpoint, password string, version *client.PodmanVersion) (*v1beta1.DeviceSpec, []string) {
 	image := func(repo string) string { return endpoint + "/" + repo + ":latest" }
-	repos := []string{applicationRepo}
-	container := v1beta1.ContainerApplication{Name: lo.ToPtr("container"), AppType: v1beta1.AppTypeContainer}
-	Expect(container.FromImageApplicationProviderSpec(v1beta1.ImageApplicationProviderSpec{Image: image(applicationRepo)})).To(Succeed())
-	if version.GreaterOrEqual(5, 5) {
-		volume := v1beta1.ApplicationVolume{Name: "data"}
-		Expect(volume.FromImageVolumeProviderSpec(v1beta1.ImageVolumeProviderSpec{Image: v1beta1.ImageVolumeSource{Reference: image(volumeRepo)}})).To(Succeed())
-		container.Volumes = &[]v1beta1.ApplicationVolume{volume}
-		repos = append(repos, volumeRepo)
-	} else {
-		By("Leaving out the image-volume artifact on Podman versions below 5.5")
-	}
-	var application v1beta1.ApplicationProviderSpec
-	Expect(application.FromContainerApplication(container)).To(Succeed())
-	apps := []v1beta1.ApplicationProviderSpec{application}
+	var repos []string
+	var apps []v1beta1.ApplicationProviderSpec
+	// Container and Quadlet workloads need Quadlet drop-ins from Podman 5.0.
 	if version.GreaterOrEqual(5, 0) {
+		container := v1beta1.ContainerApplication{Name: lo.ToPtr("container"), AppType: v1beta1.AppTypeContainer}
+		Expect(container.FromImageApplicationProviderSpec(v1beta1.ImageApplicationProviderSpec{Image: image(applicationRepo)})).To(Succeed())
+		repos = append(repos, applicationRepo)
+		if version.GreaterOrEqual(5, 5) {
+			volume := v1beta1.ApplicationVolume{Name: "data"}
+			Expect(volume.FromImageVolumeProviderSpec(v1beta1.ImageVolumeProviderSpec{Image: v1beta1.ImageVolumeSource{Reference: image(volumeRepo)}})).To(Succeed())
+			container.Volumes = &[]v1beta1.ApplicationVolume{volume}
+			repos = append(repos, volumeRepo)
+		} else {
+			By("Leaving out the image-volume artifact on Podman versions below 5.5")
+		}
+		var application v1beta1.ApplicationProviderSpec
+		Expect(application.FromContainerApplication(container)).To(Succeed())
+		apps = append(apps, application)
+
 		quadlet := v1beta1.QuadletApplication{Name: lo.ToPtr("quadlet"), AppType: v1beta1.AppTypeQuadlet}
 		Expect(quadlet.FromInlineApplicationProviderSpec(v1beta1.InlineApplicationProviderSpec{Inline: []v1beta1.ApplicationContent{
 			{Path: "quadlet.container", Content: lo.ToPtr("[Container]\nImage=" + image(quadletRepo) + "\n")},
@@ -323,7 +327,7 @@ func renderedSpec(endpoint, password string, version *client.PodmanVersion) (*v1
 		apps = append(apps, spec)
 		repos = append(repos, quadletRepo, vmLauncherRepo, vmDiskRepo)
 	} else {
-		By("Leaving out Quadlet and native VM pulls on Podman versions below 5.0")
+		By("Leaving out Container, Quadlet, and native VM pulls on Podman versions below 5.0")
 	}
 	if composeAvailable() {
 		compose := v1beta1.ComposeApplication{Name: lo.ToPtr("compose"), AppType: v1beta1.AppTypeCompose}
@@ -336,6 +340,9 @@ func renderedSpec(endpoint, password string, version *client.PodmanVersion) (*v1
 		repos = append(repos, composeRepo)
 	} else {
 		By("Leaving out the Compose pull when a Compose provider or Skopeo is unavailable")
+	}
+	if len(apps) == 0 {
+		Skip("Workload prefetch requires Podman 5.0 or a Compose provider and Skopeo")
 	}
 
 	registry := authResource(endpoint, password, nil)
@@ -390,7 +397,7 @@ func configurePodman(dir, endpoint string) {
 	Expect(os.WriteFile(path, fmt.Appendf(nil, "[[registry]]\nlocation = %q\ninsecure = true\n", endpoint), 0o600)).To(Succeed())
 	GinkgoT().Setenv("CONTAINERS_REGISTRIES_CONF", path)
 	// Explicitly isolate default discovery as well as the image store.
-	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR"} {
+	for _, name := range []string{"HOME", "XDG_CONFIG_HOME"} {
 		path := filepath.Join(dir, strings.ToLower(name))
 		Expect(os.MkdirAll(path, 0o700)).To(Succeed())
 		GinkgoT().Setenv(name, path)
@@ -403,6 +410,12 @@ func setStorage(dir, name string) {
 	storage := fmt.Appendf(nil, "[storage]\ndriver = \"vfs\"\ngraphroot = %q\nrunroot = %q\n", filepath.Join(dir, name+"-graph"), filepath.Join(dir, name+"-run"))
 	Expect(os.WriteFile(path, storage, 0o600)).To(Succeed())
 	GinkgoT().Setenv("CONTAINERS_STORAGE_CONF", path)
+	// Give rootless Podman separate data and runtime directories for each store.
+	for _, env := range []string{"XDG_DATA_HOME", "XDG_RUNTIME_DIR"} {
+		path := filepath.Join(dir, name+"-"+strings.ToLower(env))
+		Expect(os.MkdirAll(path, 0o700)).To(Succeed())
+		GinkgoT().Setenv(env, path)
+	}
 }
 
 func publishFixtures(ctx context.Context, exec executer.Executer, dir, endpoint, password string, repos []string) {
