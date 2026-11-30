@@ -104,6 +104,21 @@ func (m *MockGeneratedConfigSource) EXPECT() *MockGeneratedConfigSourceMockRecor
 	return m.recorder
 }
 
+// StageAuthoredAuth mocks base method.
+func (m *MockGeneratedConfigSource) StageAuthoredAuth(user v1beta1.Username, data []byte) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StageAuthoredAuth", user, data)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// StageAuthoredAuth indicates an expected call of StageAuthoredAuth.
+func (mr *MockGeneratedConfigSourceMockRecorder) StageAuthoredAuth(user, data any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StageAuthoredAuth", reflect.TypeOf((*MockGeneratedConfigSource)(nil).StageAuthoredAuth), user, data)
+}
+
 // StagedPath mocks base method.
 func (m *MockGeneratedConfigSource) StagedPath(livePath string) (string, bool) {
 	m.ctrl.T.Helper()

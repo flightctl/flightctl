@@ -1,20 +1,34 @@
 package dependency
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
+	"github.com/flightctl/flightctl/pkg/executer"
 	"github.com/flightctl/flightctl/pkg/log"
+	"github.com/flightctl/flightctl/pkg/poll"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
-type stagedConfig map[string]string
+type stagedConfig struct {
+	generated map[string]string
+	stage     func(v1beta1.Username, []byte) (string, error)
+}
 
 func (src stagedConfig) StagedPath(path string) (string, bool) {
-	staged, ok := src[path]
+	staged, ok := src.generated[path]
 	return staged, ok
+}
+
+func (src stagedConfig) StageAuthoredAuth(user v1beta1.Username, data []byte) (string, error) {
+	return src.stage(user, data)
 }
 
 func TestPullConfigResolverGeneratedPathPrecedence(t *testing.T) {
@@ -23,7 +37,7 @@ func TestPullConfigResolverGeneratedPathPrecedence(t *testing.T) {
 	rw, err := factory(v1beta1.CurrentProcessUsername)
 	require.NoError(t, err)
 	require.NoError(t, rw.WriteFile(live, []byte("on disk"), 0o600))
-	source := stagedConfig{}
+	source := stagedConfig{generated: make(map[string]string)}
 	resolver := NewPullConfigResolver(log.NewPrefixLogger("test"), factory, WithGeneratedConfigSource(source))
 	t.Cleanup(resolver.Cleanup)
 	resolver.BeforeUpdate(&v1beta1.DeviceSpec{})
@@ -37,22 +51,85 @@ func TestPullConfigResolverGeneratedPathPrecedence(t *testing.T) {
 	require.Len(t, options(), 1)
 	require.Equal(t, live, path)
 	for _, stage := range []string{"/tmp/auth-first", "/tmp/auth-second"} {
-		source[live] = stage
+		source.generated[live] = stage
 		require.Len(t, options(), 1)
 		require.Equal(t, stage, path)
 	}
 	otherContext := resolver.Options(PullConfigSpec{Paths: []string{live}, OptionFn: capture})
 	require.Len(t, otherContext(), 1)
 	require.Equal(t, live, path)
-	resolver.BeforeUpdate(createDeviceSpecWithInlineConfig([]v1beta1.ConfigProviderSpec{
-		createInlineConfigProvider(t, "authored", []v1beta1.FileSpec{{Path: live, Content: "on disk"}}),
-	}))
-	require.Len(t, options(), 1)
-	require.Equal(t, live, path)
 	resolver.BeforeUpdate(&v1beta1.DeviceSpec{})
-	delete(source, live)
+	delete(source.generated, live)
 	require.Len(t, options(), 1)
 	require.Equal(t, live, path)
+}
+
+func TestContainerPullConfigLeavesDiskOnlyFallbackToTheRuntime(t *testing.T) {
+	const primary = "/home/workload/.config/containers/auth.json"
+	const fallback = "/home/workload/.docker/config.json"
+	factory := fileio.NewReadWriterFactory(t.TempDir())
+	rw, err := factory(v1beta1.CurrentProcessUsername)
+	require.NoError(t, err)
+	require.NoError(t, rw.WriteFile(fallback, []byte(`{"auths":{}}`), 0o600))
+	resolver := NewPullConfigResolver(log.NewPrefixLogger("test"), factory)
+	resolver.BeforeUpdate(&v1beta1.DeviceSpec{})
+	require.Empty(t, resolver.Options(PullConfigSpec{Paths: []string{primary, fallback}, OptionFn: client.WithPullSecret, UseGenerated: true})())
+}
+
+func TestContainerPullAuthoredPrecedence(t *testing.T) {
+	const primary = "/home/workload/.config/containers/auth.json"
+	const fallback = "/home/workload/.docker/config.json"
+	const body = "{ \"auths\": {} }\n"
+	const user = v1beta1.Username("workload")
+	stageErr := errors.New("staging unavailable")
+	for _, tc := range []struct {
+		name, authoredPath string
+		stagingError       error
+	}{
+		{name: "When an exact path aliases the primary it should stage authored bytes", authoredPath: "/home/workload/.config/./containers/auth.json"},
+		{name: "When only a later candidate is authored it should win over cached and generated auth", authoredPath: fallback},
+		{name: "When authored staging fails it should return the error instead of pulling with generated auth", authoredPath: fallback, stagingError: stageErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger := log.NewPrefixLogger("test")
+			factory := fileio.NewReadWriterFactory(t.TempDir())
+			rw, err := factory(v1beta1.CurrentProcessUsername)
+			require.NoError(t, err)
+			require.NoError(t, rw.WriteFile(primary, []byte("old auth"), 0o600))
+			stage := filepath.Join(t.TempDir(), "auth.json")
+			source := stagedConfig{generated: make(map[string]string), stage: func(owner v1beta1.Username, data []byte) (string, error) {
+				require.Equal(t, user, owner)
+				require.Equal(t, body, string(data))
+				if tc.stagingError != nil {
+					return "", tc.stagingError
+				}
+				return stage, os.WriteFile(stage, data, 0o600)
+			}}
+			resolver := NewPullConfigResolver(logger, factory, WithGeneratedConfigSource(source))
+			t.Cleanup(resolver.Cleanup)
+			options := resolver.Options(PullConfigSpec{Paths: []string{primary, fallback}, OptionFn: client.WithPullSecret, UseGenerated: true, User: user})
+			resolver.BeforeUpdate(&v1beta1.DeviceSpec{})
+			require.Len(t, options(), 1) // Cache the old primary file.
+			source.generated[primary] = "/tmp/generated.json"
+			resolver.BeforeUpdate(createDeviceSpecWithInlineConfig([]v1beta1.ConfigProviderSpec{
+				createInlineConfigProvider(t, "authored", []v1beta1.FileSpec{{Path: tc.authoredPath, Content: body}}),
+			}))
+			mockExec := executer.NewMockExecuter(gomock.NewController(t))
+			hostRW, err := fileio.NewReadWriterFactory("")(v1beta1.CurrentProcessUsername)
+			require.NoError(t, err)
+			podman := client.NewPodman(logger, mockExec, hostRW, poll.Config{BaseDelay: time.Millisecond, Factor: 1, MaxSteps: 1})
+			const image = "quay.io/example/private:latest"
+			if tc.stagingError == nil {
+				mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", []string{"pull", image, "--authfile", stage}).Return("digest", "", 0)
+			}
+			_, err = podman.Pull(t.Context(), image, options()...)
+			if tc.stagingError == nil {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, tc.stagingError)
+			}
+		})
+	}
 }
 
 func TestPullConfigResolver_Options(t *testing.T) {
@@ -376,15 +453,12 @@ func TestPullConfigResolver_AuthFromSpec(t *testing.T) {
 			resolver := NewPullConfigResolver(testLog, rwFactory).(*pullConfigResolver)
 			resolver.BeforeUpdate(tt.deviceSpec)
 
-			authFile := resolver.authFromSpec(tt.deviceSpec, tt.authPath)
-			t.Logf("authFile: %v", authFile)
-			if tt.expectedFound {
-				require.NotNil(authFile)
+			authFile, found := resolver.authored.File(tt.authPath)
+			require.Equal(tt.expectedFound, found)
+			if found {
 				auth, err := authFile.ContentsDecoded()
 				require.NoError(err)
 				require.Equal(tt.expectedAuth, string(auth))
-			} else {
-				require.Nil(authFile)
 			}
 		})
 	}
