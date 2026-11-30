@@ -71,10 +71,14 @@ func (e *SelectionError) Sanitized() SelectionError {
 }
 
 func (e *SelectionError) Error() string {
-	if e.Component != "" {
-		return fmt.Sprintf("%s: %s", e.Component, e.Reason)
+	reason := e.Reason
+	if e.Message != "" {
+		reason += ": " + e.Message
 	}
-	return e.Reason
+	if e.Component != "" {
+		return fmt.Sprintf("%s: %s", e.Component, reason)
+	}
+	return reason
 }
 
 func canonicalGUID(raw string) (string, bool) {
@@ -135,12 +139,20 @@ func ResolvePlatform(profile Profile, evidence PlatformEvidence) (Platform, erro
 	if len(resources) != len(profile.Resources) {
 		return Platform{}, &SelectionError{Reason: "EvidenceUnavailable"}
 	}
-	overlays := make(map[string]string, len(evidence.VerifiedOverlays))
-	for _, ov := range evidence.VerifiedOverlays {
-		if ov.Name == "" || overlays[ov.Name] != "" || !digestPattern.MatchString(ov.Digest) {
-			return Platform{}, &SelectionError{Reason: "EvidenceUnavailable"}
-		}
-		overlays[ov.Name] = ov.Digest
+	overlays, err := verifiedOverlayIdentities(evidence.VerifiedOverlays)
+	if err != nil {
+		return Platform{}, err
 	}
 	return Platform{Profile: profile.Name, Resources: resources, ActiveOverlays: overlays}, nil
+}
+
+func verifiedOverlayIdentities(evidence []IncludedOverlay) (map[string]string, error) {
+	overlays := make(map[string]string, len(evidence))
+	for _, overlay := range evidence {
+		if overlay.Name == "" || overlays[overlay.Name] != "" || !digestPattern.MatchString(overlay.Digest) {
+			return nil, &SelectionError{Reason: "EvidenceUnavailable"}
+		}
+		overlays[overlay.Name] = overlay.Digest
+	}
+	return overlays, nil
 }

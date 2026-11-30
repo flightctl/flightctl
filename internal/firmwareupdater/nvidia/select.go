@@ -135,18 +135,7 @@ func Select(intent SelectionIntent, config Config, platform Platform) (Selection
 		result.Artifacts = append(result.Artifacts, member)
 	}
 	for _, desired := range intent.Overlays {
-		overlay := overlays[desired.Name]
-		member := SelectedArtifact{Kind: "overlay", Name: desired.Name, Artifact: overlay.Artifact, Signature: overlay.Signature}
-		if overlay.Artifact != nil {
-			member.Digest = overlay.Artifact.Digest
-		} else {
-			release := selected[overlay.CapsuleRef]
-			member.Digest = includedDigest(release, desired.Name)
-			if member.Digest == "" {
-				member.Digest = platform.ActiveOverlays[desired.Name]
-			}
-			member.ResourceGUID = mappings[overlay.CapsuleRef]
-		}
+		member := selectOverlay(overlays[desired.Name], selected, mappings, platform.ActiveOverlays)
 		result.Changed = result.Changed || member.Digest != platform.ActiveOverlays[desired.Name]
 		result.Artifacts = append(result.Artifacts, member)
 	}
@@ -159,18 +148,38 @@ func Select(intent SelectionIntent, config Config, platform Platform) (Selection
 	return result, nil
 }
 
+func selectOverlay(overlay Overlay, selected map[string]Release, mappings, active map[string]string) SelectedArtifact {
+	member := SelectedArtifact{Kind: "overlay", Name: overlay.Name, Artifact: overlay.Artifact, Signature: overlay.Signature}
+	if overlay.Artifact != nil {
+		member.Digest = overlay.Artifact.Digest
+		return member
+	}
+	member.Digest = includedDigest(selected[overlay.CapsuleRef], overlay.Name)
+	if member.Digest == "" {
+		member.Digest = active[overlay.Name]
+	}
+	member.ResourceGUID = mappings[overlay.CapsuleRef]
+	return member
+}
+
+func componentBounds(intent api.FirmwareComponentSpec) (bounds, bool, error) {
+	limits := intent.Version
+	latest := limits.Latest != nil && *limits.Latest
+	if limits.Exact == nil && limits.Minimum == nil && limits.Maximum == nil && !latest ||
+		(intent.ArtifactDigest != nil && !digestPattern.MatchString(*intent.ArtifactDigest)) {
+		return bounds{}, false, &SelectionError{Reason: "InvalidVersionConstraints"}
+	}
+	primary, err := versionBounds(limits.Exact, limits.Minimum, limits.Maximum)
+	return primary, latest, err
+}
+
 func selectComponent(intent api.FirmwareComponentSpec, guid string, resource Resource, platform Platform,
 	releases []Release, compatibility []bounds, capsuleOverlays []string) (SelectedArtifact, Release, error) {
-	limits := intent.Version
 	failure := func(reason string) (SelectedArtifact, Release, error) {
 		return SelectedArtifact{}, Release{}, &SelectionError{Reason: reason, Component: intent.Name}
 	}
-	latest := limits.Latest != nil && *limits.Latest
-	if limits.Exact == nil && limits.Minimum == nil && limits.Maximum == nil && !latest {
-		return failure("InvalidVersionConstraints")
-	}
-	primary, err := versionBounds(limits.Exact, limits.Minimum, limits.Maximum)
-	if err != nil || (intent.ArtifactDigest != nil && !digestPattern.MatchString(*intent.ArtifactDigest)) {
+	primary, latest, err := componentBounds(intent)
+	if err != nil {
 		return failure("InvalidVersionConstraints")
 	}
 	if primary.maximum.Compare(resource.Installed) < 0 {
