@@ -2451,6 +2451,74 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Status'
+  /devices/{name}/logs:
+    x-resource: devices/logs
+    get:
+      tags:
+        - device
+      description: Get journal logs from the Device. Placeholder definition that
+        declares the devices/logs RBAC subresource; the query parameters and the
+        response body are not defined yet and the endpoint returns 501.
+      operationId: getDeviceLogs
+      x-rbac:
+        resource: devices/logs
+        action: get
+      parameters:
+        - name: name
+          in: path
+          description: The name of the Device resource to get logs for.
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "404":
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "501":
+          description: Not Implemented
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
   /ws/v1/devices/{name}/console:
     x-resource: devices/console
     get:
