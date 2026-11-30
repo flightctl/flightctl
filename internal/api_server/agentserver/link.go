@@ -28,6 +28,7 @@ const AgentLinkPath = "/ws/v1/agent/link"
 // agentLinkHandler serves the agent link route.
 type agentLinkHandler struct {
 	registry  *agentlink.Registry
+	holder    *agentlink.Holder
 	serverCtx context.Context
 	log       logrus.FieldLogger
 	upgrader  websocket.Upgrader
@@ -53,9 +54,10 @@ func (h *agentLinkHandler) WaitForLinks() {
 	h.activeLinks.Wait()
 }
 
-func newAgentLinkHandler(registry *agentlink.Registry, serverCtx context.Context, log logrus.FieldLogger) *agentLinkHandler {
+func newAgentLinkHandler(registry *agentlink.Registry, holder *agentlink.Holder, serverCtx context.Context, log logrus.FieldLogger) *agentLinkHandler {
 	return &agentLinkHandler{
 		registry:  registry,
+		holder:    holder,
 		serverCtx: serverCtx,
 		log:       log,
 		upgrader: websocket.Upgrader{
@@ -201,6 +203,18 @@ func (h *agentLinkHandler) runLink(ctx context.Context, conn *websocket.Conn, de
 		}
 	}()
 
+	// The endpoint only exists once Serve has built it, so the connection is
+	// published to the holder from OnConnect and withdrawn after Serve
+	// returns. OnConnect runs on this goroutine, before the reader starts,
+	// so there is no race on the remover.
+	//
+	// A request resolving the registration in the window between Register
+	// above and this publication finds a link the holder does not yet know
+	// about. That is refused as a pre-accept refusal and the caller resolves
+	// again inside its budget, which is exactly the case re-resolution
+	// exists for -- nothing was written to any link.
+	withdraw := func() {}
+
 	err = link.Serve(ctx, conn, link.Config{
 		Role: protocol.OriginService,
 		// No method is implemented on the service side yet: the link carries
@@ -208,7 +222,18 @@ func (h *agentLinkHandler) runLink(ctx context.Context, conn *websocket.Conn, de
 		// agent-originated request is answered with one MethodNotSupported.
 		Handlers: nil,
 		Log:      logger,
+		OnConnect: func(endpoint *link.Endpoint) {
+			withdraw = h.holder.Add(orgID, deviceName, linkID, endpoint)
+		},
 	})
+
+	// Withdrawing is fenced on linkId, so a link that has already been
+	// replaced within this process removes nothing and cannot unregister its
+	// successor. Requests still running hold their own handles, so this
+	// never reaches them: it stops new starts, exactly as releasing the
+	// registration does.
+	withdraw()
+
 	logger.Infof("Agent link closed: %v", err)
 }
 

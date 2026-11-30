@@ -78,6 +78,15 @@ type AgentServer struct {
 	agentAuthMiddleware      *fcmiddleware.AgentAuthMiddleware
 	enrollmentAuthMiddleware *fcmiddleware.EnrollmentAuthMiddleware
 	linkHandler              *agentLinkHandler
+
+	// The agent link dispatch layer. All four share one replica identity:
+	// the registry publishes links under it, the owner consumes the stream
+	// addressed to it, and the dispatcher recognises its own registrations
+	// by it, so a request for a link this process holds takes the local path.
+	linkRegistry   *agentlink.Registry
+	linkHolder     *agentlink.Holder
+	linkOwner      *agentlink.Owner
+	linkDispatcher *agentlink.Dispatcher
 }
 
 // New returns a new instance of a flightctl server.
@@ -200,8 +209,31 @@ func (s *AgentServer) init(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+
+	// The hostname identifies this replica. It must be the same value
+	// everywhere in the dispatch layer: the registry writes it into each
+	// registration, the owner consumes the stream named by it, and the
+	// dispatcher compares it against a resolved registration to decide
+	// whether the link is one this process holds. A mismatch would not fail
+	// loudly -- it would quietly forward every local request to a stream
+	// nothing reads.
+	replicaID := util.GetHostname()
+	s.linkRegistry = agentlink.NewRegistry(s.kvStore, replicaID, s.log)
+	s.linkHolder = agentlink.NewHolder()
+	s.linkOwner = agentlink.NewOwner(s.kvStore, s.linkHolder, replicaID, s.log)
+	s.linkDispatcher = agentlink.NewDispatcher(s.kvStore, s.linkRegistry, s.linkHolder, replicaID, s.log)
+
 	return nil
 }
+
+// LinkDispatcher returns the dispatcher a caller-facing handler uses to start
+// a request on a device's agent link, wherever that link is terminated.
+//
+// Nothing calls it yet: the REST endpoint that drives log retrieval is not
+// built. The owner side below is running regardless, because a request
+// forwarded here by another replica must be served whether or not this
+// replica also happens to serve callers.
+func (s *AgentServer) LinkDispatcher() *agentlink.Dispatcher { return s.linkDispatcher }
 
 // Stop cleans up all resources
 func (s *AgentServer) Stop() {
@@ -256,6 +288,20 @@ func (s *AgentServer) Run(ctx context.Context) error {
 	handler := grpcMuxHandlerFunc(s.agentGrpcServer.server, httpAPIHandler, s.log)
 	srv := fcmiddleware.NewHTTPServerWithTLSContext(handler, s.log, s.cfg.Service.AgentEndpointAddress, s.cfg)
 
+	// Consume the requests other replicas forward to this one. It runs for
+	// the life of the process: a replica holds links whether or not it also
+	// serves callers, and a forwarded request has a caller waiting on a
+	// response key that only this replica can write.
+	ownerCtx, stopOwner := context.WithCancel(ctx)
+	defer stopOwner()
+	ownerDone := make(chan struct{})
+	go func() {
+		defer close(ownerDone)
+		if err := s.linkOwner.Run(ownerCtx); err != nil && !errors.Is(err, context.Canceled) {
+			s.log.Errorf("Agent link: owner stopped: %v", err)
+		}
+	}()
+
 	cleanupDone := make(chan struct{})
 	go func() {
 		defer close(cleanupDone)
@@ -272,6 +318,19 @@ func (s *AgentServer) Run(ctx context.Context) error {
 		if s.linkHandler != nil {
 			s.linkHandler.WaitForLinks()
 		}
+
+		// Let the owner finish before Stop closes the key-value store under
+		// it. Its requests publish a terminal record on the way down, and
+		// those writes need a live store: a reader left without one waits
+		// out the response key's TTL instead of being told the owner went
+		// away. The wait is bounded, because shutdown may not hang on it.
+		stopOwner()
+		select {
+		case <-ownerDone:
+		case <-ctxTimeout.Done():
+			s.log.Warn("Agent link: owner did not stop within the shutdown budget")
+		}
+
 		s.Stop()
 	}()
 
@@ -479,8 +538,7 @@ func (s *AgentServer) prepareHTTPHandler(ctx context.Context) (http.Handler, err
 	// The connection is long-lived. The HTTP server's WriteTimeout and
 	// IdleTimeout do not sever it: the library clears the server's deadlines
 	// on the hijacked connection.
-	linkRegistry := agentlink.NewRegistry(s.kvStore, util.GetHostname(), s.log)
-	s.linkHandler = newAgentLinkHandler(linkRegistry, ctx, s.log)
+	s.linkHandler = newAgentLinkHandler(s.linkRegistry, s.linkHolder, ctx, s.log)
 	router.Get(AgentLinkPath, s.linkHandler.ServeHTTP)
 
 	if err := s.enrollmentAuthMiddleware.Start(ctx); err != nil {
