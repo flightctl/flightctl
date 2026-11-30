@@ -7,18 +7,23 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	receiver "github.com/flightctl/flightctl/internal/agent/device/firmwarepolicy"
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
+	"github.com/flightctl/flightctl/internal/firmwareupdater/nvidia"
 	"github.com/flightctl/flightctl/pkg/executer"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/test/util/firmwarecatalog"
@@ -346,6 +351,11 @@ func publishPhaseTestPayload(t *testing.T, rw fileio.ReadWriter, dir string, man
 	require.NoError(t, err)
 	data, err := os.ReadFile(executable)
 	require.NoError(t, err)
+	return publishPhasePayloadFiles(t, rw, dir, manifest, descriptor, binding, cache, attemptID, data, nil)
+}
+
+func publishPhasePayloadFiles(t *testing.T, rw fileio.ReadWriter, dir string, manifest *Manifest, descriptor *policy.ReleaseDescriptor, binding policy.Binding, cache fileio.Anchor, attemptID string, data, profile []byte) Pin {
+	t.Helper()
 	sourcePath := filepath.Join(dir, "source")
 	require.NoError(t, os.MkdirAll(filepath.Join(sourcePath, "updater", "payload"), 0o700))
 	source, err := rw.OpenAnchor(sourcePath, fileio.DirOptions{Trusted: true})
@@ -364,13 +374,19 @@ func publishPhaseTestPayload(t *testing.T, rw fileio.ReadWriter, dir string, man
 	manifest.Files = []ManifestFile{{
 		Path: manifest.Entrypoint, Size: int64(len(data)), SHA256: strings.TrimPrefix(policy.Hash(data), "sha256:"), Executable: true,
 	}}
+	if len(profile) != 0 {
+		require.NoError(t, payload.WriteFileExclusive("orin-profile.json", profile, 0o400))
+		manifest.Files = append(manifest.Files, ManifestFile{
+			Path: "payload/orin-profile.json", Size: int64(len(profile)), SHA256: strings.TrimPrefix(policy.Hash(profile), "sha256:"),
+		})
+	}
 	raw, err := json.Marshal(manifest)
 	require.NoError(t, err)
 	require.NoError(t, bundle.WriteFileExclusive("manifest.json", raw, 0o600))
 	limits := policy.ExtractionLimits{
-		MaxExtractedManifestBytes: 16384, MaxExtractedFiles: 1,
-		MaxExtractedFileBytes: int64(len(data)), MaxExtractedTotalBytes: int64(len(data)),
-		ExtractionScratchBytes: int64(len(data)) + 16384, MaxExtractionSeconds: 15,
+		MaxExtractedManifestBytes: 16384, MaxExtractedFiles: int64(len(manifest.Files)),
+		MaxExtractedFileBytes: int64(max(len(data), len(profile))), MaxExtractedTotalBytes: int64(len(data) + len(profile)),
+		ExtractionScratchBytes: int64(len(data)+len(profile)) + 16384, MaxExtractionSeconds: 15,
 	}
 	staged, err := StageTree(t.Context(), source, cache, raw, manifest, limits, runtime.GOARCH)
 	require.NoError(t, err)
@@ -386,5 +402,186 @@ func publishPhaseTestPayload(t *testing.T, rw fileio.ReadWriter, dir string, man
 		AttemptID: attemptID, Role: PinRoleActive, Reference: descriptor.PackageReference(),
 		PackageDigest: descriptor.PackageDigest, DescriptorDigest: binding.DescriptorDigest,
 		ManifestDigest: policy.Hash(raw), PayloadDir: name, Limits: limits,
+	}
+}
+
+type nativeFixtureProbe struct {
+	evidence nvidia.PlatformEvidence
+}
+
+func (p nativeFixtureProbe) ReadFirmwareEvidence(_ context.Context, maxBytes int64) (nvidia.PlatformEvidence, error) {
+	raw, err := json.Marshal(p.evidence)
+	if err != nil || int64(len(raw)) > maxBytes {
+		return nvidia.PlatformEvidence{}, io.ErrShortBuffer
+	}
+	return p.evidence, nil
+}
+
+func TestOrinSelectionNativePrepare(t *testing.T) {
+	if os.Getenv("FLIGHTCTL_TEST_PHASE_BOUNDARY") != "1" {
+		t.Skip("requires an explicit privileged Linux profile test")
+	}
+	require.Zero(t, os.Geteuid())
+	t.Setenv("TMPDIR", "/usr/libexec")
+	const fixtureRoot = "../../../firmwareupdater/nvidia"
+	cfg, err := firmwarecatalog.NewOrin(os.DirFS(fixtureRoot + "/schemas/v1"))
+	require.NoError(t, err)
+	buildFile := filepath.Join(t.TempDir(), "nvidia-updater")
+	command := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", buildFile, "./cmd/flightctl-nvidia-updater")
+	command.Dir = "../../../.."
+	command.Env = append(os.Environ(), "CGO_ENABLED=0")
+	output, err := command.CombinedOutput()
+	require.NoError(t, err, string(output))
+	data, err := os.ReadFile(buildFile)
+	require.NoError(t, err)
+	fixtureBytes, err := os.ReadFile(fixtureRoot + "/testdata/prepare.json")
+	require.NoError(t, err)
+	var fixture struct {
+		Config   map[string]any
+		Intent   json.RawMessage
+		Profile  json.RawMessage
+		Evidence nvidia.PlatformEvidence
+	}
+	require.NoError(t, json.Unmarshal(fixtureBytes, &fixture))
+	release := cfg.Releases[0]
+	raw, err := json.Marshal(release)
+	require.NoError(t, err)
+	binding := policy.Binding{Name: release.Name, Version: release.Version, Descriptor: raw, DescriptorDigest: policy.Hash(raw)}
+	descriptor, err := policy.DecodeDescriptor(binding)
+	require.NoError(t, err)
+	manifest := &Manifest{Name: descriptor.Name, Version: descriptor.Version, Protocol: descriptor.Protocol, Schemas: ManifestSchemas{
+		Config: descriptor.Schemas.Config.Digest, Request: descriptor.Schemas.Request.Digest, Result: descriptor.Schemas.Result.Digest,
+		Observation: descriptor.Schemas.Observation.Digest, Checkpoint: descriptor.Schemas.Checkpoint.Digest,
+	}}
+	dir := t.TempDir()
+	rw := fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter())
+	retention := NewRetention(dir, rw, log.NewPrefixLogger("orin-boundary"))
+	cache, err := retention.openCache(true)
+	require.NoError(t, err)
+	t.Cleanup(cache.Close)
+	pin := publishPhasePayloadFiles(t, rw, dir, manifest, descriptor, binding, cache.updaters, "orin-selection", data, fixture.Profile)
+	require.NoError(t, retention.Pin(pin))
+	gate := newPhaseBoundaryApproval(t, dir, rw, binding)
+	runner := phaseRunner{approval: gate, retention: retention, executor: &executer.LinuxPhaseExecutor{},
+		launcherPath: stagePhaseLauncher(t), selfContainedCheckpoints: true}
+	var spec api.FirmwareSpec
+	require.NoError(t, json.Unmarshal(fixture.Intent, &spec))
+	spec.Updater = api.FirmwareUpdaterSpec{Name: release.Name, Version: release.Version, Config: fixture.Config}
+	config, err := json.Marshal(fixture.Config)
+	require.NoError(t, err)
+	grant, err := json.Marshal(descriptor.Access.Prepare)
+	require.NoError(t, err)
+	call := phaseInvocation{pin: pin, binding: binding, attempts: 1, dispatchCeiling: 4, request: phaseRequest{
+		Identity: phaseIdentity{Protocol: SupportedProtocol, Action: phasePrepare, AttemptID: pin.AttemptID, CallID: phaseCallID(1), Cycle: 1,
+			Name: release.Name, Version: release.Version, PackageDigest: pin.PackageDigest, ManifestDigest: pin.ManifestDigest,
+			DescriptorDigest: pin.DescriptorDigest, ConfigDigest: policy.Hash(config), Schemas: manifest.Schemas, GrantDigest: policy.Hash(grant)},
+		Config: config,
+	}}
+	probe := nativeFixtureProbe{evidence: fixture.Evidence}
+	got, err := runner.prepareSelection(t.Context(), call, spec, probe)
+	require.NoError(t, err)
+	require.Equal(t, phaseCheckpointResult, got.Kind)
+	require.Nil(t, got.Prepared)
+	pinned, err := nvidia.RestoreSelection(got.Checkpoint.Bytes, got.Identity.SelectionInputDigest, got.Identity.IntentDigest, got.Identity.ConfigDigest)
+	require.NoError(t, err)
+	require.Equal(t, "36.4.10", pinned.Artifacts[0].Version)
+	require.Equal(t, "sha256:"+strings.Repeat("a", 64), pinned.Artifacts[0].Digest)
+
+	firstCall := call
+	reopened := runner
+	retryGeneration := int64(2)
+	spec.RetryGeneration = &retryGeneration
+	id := &call.request.Identity
+	id.CallID = phaseCallID(2)
+	id.CheckpointDigest, id.CheckpointFormat, id.CheckpointRevision = got.Checkpoint.Digest, got.Checkpoint.Format, got.Checkpoint.Revision
+	call.request.Checkpoint = got.Checkpoint
+	result, err := reopened.prepareSelection(t.Context(), call, spec, probe)
+	require.ErrorContains(t, err, "FirmwareNotSupported")
+	require.Equal(t, phaseFailed, result.Kind)
+	require.Equal(t, phaseCallID(2), result.Identity.CallID)
+	record, err := (phaseRecordStore{dir: cache.firmware, attemptID: pin.AttemptID}).load()
+	require.NoError(t, err)
+	require.Equal(t, got.Checkpoint, record.Checkpoint)
+	require.Nil(t, record.Selected)
+
+	corrupt := *call.request.Checkpoint
+	corrupt.Bytes = []byte("{}")
+	id.CallID = phaseCallID(3)
+	call.request.Checkpoint = &corrupt
+	_, err = reopened.prepareSelection(t.Context(), call, spec, probe)
+	require.ErrorContains(t, err, "invalid phase checkpoint identity")
+	call.request.Checkpoint = got.Checkpoint
+
+	changed := spec
+	changed.Updater.Config = make(map[string]any, len(spec.Updater.Config))
+	for key, value := range spec.Updater.Config {
+		changed.Updater.Config[key] = value
+	}
+	changed.Updater.Config["releases"] = []any{spec.Updater.Config["releases"].([]any)[0]}
+	call.request.Config, err = json.Marshal(changed.Updater.Config)
+	require.NoError(t, err)
+	id.ConfigDigest, id.CallID = policy.Hash(call.request.Config), phaseCallID(3)
+	_, err = reopened.prepareSelection(t.Context(), call, changed, probe)
+	require.ErrorContains(t, err, "differs from durable runner input")
+	record, err = (phaseRecordStore{dir: cache.firmware, attemptID: pin.AttemptID}).load()
+	require.NoError(t, err)
+	require.EqualValues(t, 2, record.Dispatches)
+	require.Equal(t, got.Checkpoint, record.Checkpoint)
+
+	assertOrinSelectionAlternatives(t, &runner, retention, firstCall, spec, probe)
+
+}
+
+func assertOrinSelectionAlternatives(t *testing.T, runner *phaseRunner, retention *Retention, call phaseInvocation, spec api.FirmwareSpec, probe nativeFixtureProbe) {
+	t.Helper()
+	digest := "sha256:" + strings.Repeat("c", 64)
+	config := maps.Clone(spec.Updater.Config)
+	releases := config["releases"].([]any)
+	variant := maps.Clone(releases[1].(map[string]any))
+	artifact := maps.Clone(variant["artifact"].(map[string]any))
+	artifact["digest"] = digest
+	variant["artifact"] = artifact
+	config["releases"] = append(slices.Clone(releases), variant)
+	spec.Updater.Config = config
+	var err error
+	call.request.Config, err = json.Marshal(config)
+	require.NoError(t, err)
+	call.request.Identity.ConfigDigest = policy.Hash(call.request.Config)
+	for i, tc := range []struct {
+		name            string
+		digest          *string
+		invalidEvidence bool
+		reason          string
+	}{
+		{name: "When digest singles out a variant it should select it", digest: &digest},
+		{name: "When the highest version is ambiguous it should fail", reason: "AmbiguousArtifact"},
+		{name: "When ESRT evidence is missing it should fail", invalidEvidence: true, reason: "EvidenceUnavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testCall := call
+			testCall.pin.AttemptID += "-" + strconv.Itoa(i+1)
+			testCall.request.Identity.AttemptID = testCall.pin.AttemptID
+			require.NoError(t, retention.Pin(testCall.pin))
+			desired := spec
+			desired.Components = slices.Clone(spec.Components)
+			desired.Components[0].ArtifactDigest = tc.digest
+			evidence := probe
+			if tc.invalidEvidence {
+				evidence.evidence.ESRT = nil
+			}
+			result, err := runner.prepareSelection(t.Context(), testCall, desired, evidence)
+			if tc.reason != "" {
+				require.ErrorContains(t, err, tc.reason)
+				require.Equal(t, phaseFailed, result.Kind)
+				require.Nil(t, result.Checkpoint)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, phaseCheckpointResult, result.Kind)
+			require.Nil(t, result.Prepared)
+			pinned, err := nvidia.RestoreSelection(result.Checkpoint.Bytes, result.Identity.SelectionInputDigest, result.Identity.IntentDigest, result.Identity.ConfigDigest)
+			require.NoError(t, err)
+			require.Equal(t, digest, pinned.Artifacts[0].Digest)
+		})
 	}
 }
