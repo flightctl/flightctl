@@ -82,6 +82,21 @@ func (mr *MockManagerMockRecorder) Cleanup() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Cleanup", reflect.TypeOf((*MockManager)(nil).Cleanup))
 }
 
+// StageAuthoredAuth mocks base method.
+func (m *MockManager) StageAuthoredAuth(user v1beta1.Username, data []byte) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StageAuthoredAuth", user, data)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// StageAuthoredAuth indicates an expected call of StageAuthoredAuth.
+func (mr *MockManagerMockRecorder) StageAuthoredAuth(user, data any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StageAuthoredAuth", reflect.TypeOf((*MockManager)(nil).StageAuthoredAuth), user, data)
+}
+
 // StagedPath mocks base method.
 func (m *MockManager) StagedPath(livePath string) (string, bool) {
 	m.ctrl.T.Helper()
@@ -98,11 +113,12 @@ func (mr *MockManagerMockRecorder) StagedPath(livePath any) *gomock.Call {
 }
 
 // Sync mocks base method.
-func (m *MockManager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) error {
+func (m *MockManager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]string, error) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "Sync", ctx, desired)
-	ret0, _ := ret[0].(error)
-	return ret0
+	ret0, _ := ret[0].([]string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
 }
 
 // Sync indicates an expected call of Sync.

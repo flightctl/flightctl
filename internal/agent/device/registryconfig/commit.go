@@ -48,35 +48,29 @@ func (f recordOutput) account() (userutil.Account, bool) {
 	return userutil.Account{HomeDir: home, UID: f.UID, GID: f.GID}, ok
 }
 
-func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) error {
+func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]string, error) {
 	plan, err := m.plan(ctx, desired)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	rw, err := m.factory(v1beta1.CurrentProcessUsername)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	dir, err := m.openRecordDir(rw, len(plan.files) > 0)
-	if err != nil {
-		return err
-	}
-	if dir == nil {
-		return nil
+	if err != nil || dir == nil {
+		return nil, err
 	}
 	// Journal updates report sync errors before releasing the anchor.
 	defer func() { _ = dir.Close() }()
 	previous, err := m.readRecord(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if len(previous) > 0 && plan.authored == nil {
-		plan.authored, err = authoredPaths(desired.Config)
-		if err != nil {
-			return err
-		}
+	if err := m.apply(ctx, rw, dir, previous, plan); err != nil {
+		return nil, err
 	}
-	return m.apply(ctx, rw, dir, previous, plan)
+	return slices.Sorted(maps.Keys(plan.files)), nil
 }
 
 func (m *manager) openRecordDir(rw fileio.ReadWriter, create bool) (fileio.Anchor, error) {
@@ -147,7 +141,8 @@ func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.An
 		}
 	}
 	for _, path := range slices.Sorted(maps.Keys(previous)) {
-		if _, keep := current[path]; keep || plan.authored[path] {
+		_, authored := plan.authored.File(path)
+		if _, keep := current[path]; keep || authored {
 			continue
 		}
 		if err := ctx.Err(); err != nil {

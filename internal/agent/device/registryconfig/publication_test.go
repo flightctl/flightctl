@@ -35,7 +35,7 @@ func TestRegistryAuthInterruptedPublication(t *testing.T) {
 			path := filepath.Join(root, live(namedHome))
 			const unmanaged = "unmanaged auth"
 			if tc.managed {
-				require.NoError(t, restarted.Sync(ctx, spec(t, valid)))
+				require.NoError(t, syncError(restarted.Sync(ctx, spec(t, valid))))
 				if tc.externalReplace {
 					replaceAuthFile(t, path, []byte(unmanaged))
 				}
@@ -60,7 +60,7 @@ func TestRegistryAuthInterruptedPublication(t *testing.T) {
 					return interrupted
 				}}, err
 			}, dataDir, registryconfig.WithAccountLookup(fixtureAccount))
-			require.ErrorIs(t, mgr.Sync(ctx, desired), interrupted)
+			require.ErrorIs(t, syncError(mgr.Sync(ctx, desired)), interrupted)
 			if tc.replaced && tc.externalReplace {
 				replaceAuthFile(t, path, []byte(unmanaged))
 			}
@@ -71,14 +71,14 @@ func TestRegistryAuthInterruptedPublication(t *testing.T) {
 				staged, ok := restarted.StagedPath(live(namedHome))
 				require.True(t, ok)
 				assertAuth(t, staged, map[string]string{"quay.io:5000/team/nested": "test:rotated"})
-				require.NoError(t, restarted.Sync(ctx, desired))
+				require.NoError(t, syncError(restarted.Sync(ctx, desired)))
 				require.NoError(t, restarted.AfterUpdate(ctx, desired))
 				after, err := os.Stat(path)
 				require.NoError(t, err)
 				require.True(t, os.SameFile(before, after))
 			}
 
-			require.NoError(t, restarted.Sync(ctx, &v1beta1.DeviceSpec{}))
+			require.NoError(t, syncError(restarted.Sync(ctx, &v1beta1.DeviceSpec{})))
 			if tc.wantPreserved {
 				auth, err := os.ReadFile(path)
 				require.NoError(t, err)
@@ -93,7 +93,7 @@ func TestRegistryAuthInterruptedPublication(t *testing.T) {
 func TestRegistryAuthWithdrawalRetriesDirectorySync(t *testing.T) {
 	ctx := t.Context()
 	mgr, root := fixture(t)
-	require.NoError(t, mgr.Sync(ctx, spec(t, valid)))
+	require.NoError(t, syncError(mgr.Sync(ctx, spec(t, valid))))
 	path := live(namedHome)
 	// Simulate an unlink that completed before withdrawal's directory sync failed.
 	require.NoError(t, os.Remove(filepath.Join(root, path)))
@@ -114,12 +114,12 @@ func TestRegistryAuthWithdrawalRetriesDirectorySync(t *testing.T) {
 		}}, err
 	}, dataDir, registryconfig.WithAccountLookup(fixtureAccount))
 	withdrawn := &v1beta1.DeviceSpec{}
-	require.ErrorIs(t, retrying.Sync(ctx, withdrawn), syncErr)
+	require.ErrorIs(t, syncError(retrying.Sync(ctx, withdrawn)), syncErr)
 	after, err := os.ReadFile(recordPath)
 	require.NoError(t, err)
 	require.Equal(t, before, after)
 
-	require.NoError(t, mgr.Sync(ctx, withdrawn))
+	require.NoError(t, syncError(mgr.Sync(ctx, withdrawn)))
 	after, err = os.ReadFile(recordPath)
 	require.NoError(t, err)
 	require.NotContains(t, string(after), path)
@@ -127,12 +127,12 @@ func TestRegistryAuthWithdrawalRetriesDirectorySync(t *testing.T) {
 
 func TestRegistryAuthWithdrawalRemovesExternalReplacementAtManagedPath(t *testing.T) {
 	mgr, root := fixture(t)
-	require.NoError(t, mgr.Sync(t.Context(), spec(t, valid)))
+	require.NoError(t, syncError(mgr.Sync(t.Context(), spec(t, valid))))
 	path := filepath.Join(root, live(namedHome))
 	auth, err := os.ReadFile(path)
 	require.NoError(t, err)
 	replaceAuthFile(t, path, auth)
-	require.NoError(t, mgr.Sync(t.Context(), &v1beta1.DeviceSpec{}))
+	require.NoError(t, syncError(mgr.Sync(t.Context(), &v1beta1.DeviceSpec{})))
 	require.NoFileExists(t, path)
 }
 
@@ -158,20 +158,20 @@ func TestRegistryAuthReconcilesRollbackTarget(t *testing.T) {
 			ctx := t.Context()
 			livePath := live(processHome)
 			path := filepath.Join(root, livePath)
-			require.NoError(t, mgr.Sync(ctx, current))
+			require.NoError(t, syncError(mgr.Sync(ctx, current)))
 			require.NoError(t, mgr.BeforeUpdate(ctx, next))
 			stage, ok := mgr.StagedPath(livePath)
 			require.True(t, ok)
 			assertAuth(t, stage, map[string]string{"quay.io:5000": "test:rotated"})
 			require.Len(t, stagedDirectories(t, root), 1)
 			if tc.applied {
-				require.NoError(t, mgr.Sync(ctx, next))
+				require.NoError(t, syncError(mgr.Sync(ctx, next)))
 				assertAuth(t, path, map[string]string{"quay.io:5000": "test:rotated"})
 			} else {
 				require.NoError(t, os.Remove(path))
 			}
 
-			require.NoError(t, mgr.Sync(ctx, current))
+			require.NoError(t, syncError(mgr.Sync(ctx, current)))
 			require.NoError(t, mgr.AfterUpdate(ctx, current))
 			assertAuth(t, path, map[string]string{"quay.io:5000": "test:" + secret})
 			stillStaged, ok := mgr.StagedPath(livePath)
@@ -186,7 +186,7 @@ func TestRegistryAuthReusesInstalledAuthOnSameSpec(t *testing.T) {
 	mgr, root := fixture(t)
 	ctx := t.Context()
 	path := filepath.Join(root, live(processHome))
-	require.NoError(t, mgr.Sync(ctx, spec(t, valid)))
+	require.NoError(t, syncError(mgr.Sync(ctx, spec(t, valid))))
 	before, err := os.Stat(path)
 	require.NoError(t, err)
 
@@ -196,7 +196,7 @@ func TestRegistryAuthReusesInstalledAuthOnSameSpec(t *testing.T) {
 		require.Empty(t, stagedDirectories(t, root))
 		_, staged := mgr.StagedPath(live(processHome))
 		require.False(t, staged)
-		require.NoError(t, mgr.Sync(ctx, desired))
+		require.NoError(t, syncError(mgr.Sync(ctx, desired)))
 		require.NoError(t, mgr.AfterUpdate(ctx, desired))
 	}
 
@@ -232,14 +232,14 @@ func TestRegistryAuthRepairsDriftOnSameSpec(t *testing.T) {
 			ctx := t.Context()
 			desired := spec(t, valid)
 			path := filepath.Join(root, live(processHome))
-			require.NoError(t, mgr.Sync(ctx, desired))
+			require.NoError(t, syncError(mgr.Sync(ctx, desired)))
 			tc.edit(t, path)
 
 			require.NoError(t, mgr.BeforeUpdate(ctx, desired))
 			stage, ok := mgr.StagedPath(live(processHome))
 			require.True(t, ok)
 			assertAuth(t, stage, map[string]string{"quay.io:5000": "test:" + secret})
-			require.NoError(t, mgr.Sync(ctx, desired))
+			require.NoError(t, syncError(mgr.Sync(ctx, desired)))
 			require.NoError(t, mgr.AfterUpdate(ctx, desired))
 			require.NoFileExists(t, stage)
 			assertAuth(t, path, map[string]string{"quay.io:5000": "test:" + secret})

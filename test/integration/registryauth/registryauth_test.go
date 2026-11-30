@@ -171,7 +171,8 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		}
 		Expect(registryLogs).NotTo(ContainSubstring(password))
 
-		Expect(manager.Sync(ctx, desired)).To(Succeed())
+		_, err = manager.Sync(ctx, desired)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(config.NewController(rw, dataDir, logger).Sync(ctx, current, desired)).To(Succeed())
 		Expect(manager.AfterUpdate(ctx, desired)).To(Succeed())
 		info, err := os.Stat(rw.PathFor(live))
@@ -183,7 +184,8 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		// A fresh store and an empty desired resource collection exercise the pull failure path.
 		prefetch.Cleanup()
 		setStorage(work, "unauthenticated")
-		Expect(manager.Sync(ctx, &v1beta1.DeviceSpec{})).To(Succeed())
+		_, err = manager.Sync(ctx, &v1beta1.DeviceSpec{})
+		Expect(err).NotTo(HaveOccurred())
 		desired.ConfigResources = nil
 		resolver.BeforeUpdate(desired)
 		Expect(manager.BeforeUpdate(ctx, desired)).To(Succeed())
@@ -237,7 +239,8 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		Expect(canReadAs(uid, gid)).To(Succeed())
 		Expect(canReadAs(uid+1, gid+1)).To(BeAssignableToTypeOf(&exec.ExitError{}))
 
-		Expect(manager.Sync(ctx, desired)).To(Succeed())
+		_, err = manager.Sync(ctx, desired)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(stage).To(BeAnExistingFile())
 		Expect(manager.AfterUpdate(ctx, desired)).To(Succeed())
 		Expect(stage).NotTo(BeAnExistingFile())
@@ -271,7 +274,9 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		desired := &v1beta1.DeviceSpec{ConfigResources: &[]v1beta1.ConfigResource{resource}}
 		live := filepath.Join(home, consts.ContainersAuthRelativePath)
 
-		for _, err := range []error{manager.BeforeUpdate(ctx, desired), manager.Sync(ctx, desired)} {
+		prepareErr := manager.BeforeUpdate(ctx, desired)
+		_, syncErr := manager.Sync(ctx, desired)
+		for _, err := range []error{prepareErr, syncErr} {
 			Expect(err).To(MatchError(deviceerrors.ErrInvalidConfigResource))
 			Expect(err.Error()).To(ContainSubstring(logicalParent))
 		}
@@ -283,10 +288,12 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		Expect(info.Sys().(*syscall.Stat_t).Uid).To(BeZero())
 
 		Expect(os.Chown(path, uid, gid)).To(Succeed())
-		Expect(manager.Sync(ctx, desired)).To(Succeed())
+		_, err = manager.Sync(ctx, desired)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(filepath.Join(root, live)).To(BeAnExistingFile())
 		Expect(os.Chown(path, 0, 0)).To(Succeed())
-		Expect(manager.Sync(ctx, &v1beta1.DeviceSpec{})).To(Succeed())
+		_, err = manager.Sync(ctx, &v1beta1.DeviceSpec{})
+		Expect(err).NotTo(HaveOccurred())
 		Expect(filepath.Join(root, live)).NotTo(BeAnExistingFile())
 	},
 		Entry("it should refuse generated auth under a wrong-owner .config", ".config"),

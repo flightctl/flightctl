@@ -32,7 +32,7 @@ type output struct {
 
 type desiredOutputs struct {
 	files    map[string]output
-	authored map[string]bool
+	authored config.AuthoredFiles
 }
 
 type authEntry struct {
@@ -52,31 +52,36 @@ func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec) (desire
 	if err != nil {
 		return desiredOutputs{}, err
 	}
-	groups, err := m.groupAccess(ctx, registries)
-	if err != nil || len(groups) == 0 {
-		return desiredOutputs{}, err
+	authored, err := config.NewAuthoredFiles(desired.Config)
+	if err != nil {
+		return desiredOutputs{}, fmt.Errorf("%w: %w", deviceerrors.ErrInvalidConfigResource, err)
 	}
-	authored, err := authoredPaths(desired.Config)
+	groups, err := m.groupAccess(ctx, registries)
 	if err != nil {
 		return desiredOutputs{}, err
 	}
 	plan := desiredOutputs{files: make(map[string]output), authored: authored}
+	if len(groups) == 0 {
+		return plan, nil
+	}
 	rw, err := m.factory(v1beta1.CurrentProcessUsername)
 	if err != nil {
 		return desiredOutputs{}, err
 	}
 	for _, path := range slices.Sorted(maps.Keys(groups)) {
 		group := groups[path]
-		generate := len(group.entries) > 0 && !authored[path]
-		a, err := openDestination(rw, group.account, destinationOptions{readOnly: true, checkParentOwner: generate})
+		if len(group.entries) == 0 {
+			continue
+		}
+		if _, ok := authored.First(ContainerAuthPaths(group.account.HomeDir)); ok {
+			continue
+		}
+		a, err := openDestination(rw, group.account, destinationOptions{readOnly: true, checkParentOwner: true})
 		if err != nil {
 			return desiredOutputs{}, fmt.Errorf("%w: resolve destination: %w", deviceerrors.ErrInvalidConfigResource, err)
 		}
 		if a != nil {
 			_ = a.Close() // The read-only destination check has finished.
-		}
-		if !generate {
-			continue
 		}
 		data, err := json.Marshal(struct {
 			Auths map[string]authEntry `json:"auths"`
@@ -114,16 +119,12 @@ func validateResources(resources *[]v1beta1.ConfigResource) ([]v1beta1.RegistryC
 	return registries, nil
 }
 
-func authoredPaths(specs *[]v1beta1.ConfigProviderSpec) (map[string]bool, error) {
-	files, err := config.ProviderSpecToFiles(specs)
-	if err != nil {
-		return nil, fmt.Errorf("%w: decode authored config paths", deviceerrors.ErrInvalidConfigResource)
+// ContainerAuthPaths lists the persistent authored authentication candidates for a container account.
+func ContainerAuthPaths(home string) []string {
+	return []string{
+		filepath.Join(home, consts.ContainersAuthRelativePath),
+		filepath.Join(home, ".docker", "config.json"),
 	}
-	paths := make(map[string]bool, len(files))
-	for _, file := range files {
-		paths[file.Path] = true
-	}
-	return paths, nil
 }
 
 func (m *manager) groupAccess(ctx context.Context, registries []v1beta1.RegistryConfigResource) (map[string]*accountAuth, error) {
