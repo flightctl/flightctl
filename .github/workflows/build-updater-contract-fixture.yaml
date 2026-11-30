@@ -2,11 +2,6 @@ name: Build updater contract fixture
 
 on:
   workflow_dispatch:
-    inputs:
-      publish:
-        description: Publish signed fixture bundles to Quay (main only)
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -57,94 +52,3 @@ jobs:
             ${{ runner.temp }}/updater-contract-fixture/report.json
             ${{ runner.temp }}/updater-contract-fixture/descriptor-inputs.json
           if-no-files-found: error
-
-  publish:
-    name: Publish and verify linux/${{ matrix.arch }}
-    if: inputs.publish && github.repository == 'flightctl/flightctl' && github.ref == 'refs/heads/main'
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    environment: updater-contract-fixture
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [amd64, arm64]
-    env:
-      REPOSITORY: quay.io/flightctl-tests/updater-contract-fixture
-      ARCH: ${{ matrix.arch }}
-    steps:
-      - name: Download bundle from this run
-        uses: actions/download-artifact@v4
-        with:
-          name: updater-contract-fixture-linux-${{ matrix.arch }}
-          path: ${{ runner.temp }}/updater-contract-fixture
-
-      - name: Prepare verification policy
-        shell: bash
-        env:
-          PUBLIC_KEY: ${{ vars.UPDATER_FIXTURE_SIGNING_PUBLIC_KEY }}
-        run: |
-          : "${PUBLIC_KEY:?Set the fixture verification public key on the publishing environment}"
-          work="$RUNNER_TEMP/fixture-publication"
-          mkdir -p "$work/registries.d"
-          printf 'docker:\n  "%s":\n    use-sigstore-attachments: true\n' "$REPOSITORY" \
-            > "$work/registries.d/fixture.yaml"
-          printf '%s\n' "$PUBLIC_KEY" | openssl pkey -pubin -out "$work/signing.pub"
-          jq -n --arg repo "$REPOSITORY" --arg key "$work/signing.pub" '{
-            default: [{type: "reject"}],
-            transports: {docker: {($repo): [{
-              type: "sigstoreSigned", keyPath: $key,
-              signedIdentity: {type: "exactRepository", dockerRepository: $repo}
-            }]}}
-          }' > "$work/policy.json"
-
-      - name: Push and sign exact bundle digest
-        shell: bash
-        env:
-          QUAY_USERNAME: ${{ secrets.QUAY_FLIGHTCTL_TESTS_INFRA_ROBOT_USERNAME }}
-          QUAY_PASSWORD: ${{ secrets.QUAY_FLIGHTCTL_TESTS_INFRA_ROBOT_PASSWORD }}
-          SIGNING_KEY: ${{ secrets.UPDATER_FIXTURE_SIGNING_PRIVATE_KEY }}
-          SIGNING_PASSPHRASE: ${{ secrets.UPDATER_FIXTURE_SIGNING_PASSPHRASE }}
-        run: |
-          : "${QUAY_USERNAME:?Missing Quay robot username}"
-          : "${QUAY_PASSWORD:?Missing Quay robot password}"
-          : "${SIGNING_KEY:?Missing fixture signing key}"
-          : "${SIGNING_PASSPHRASE:?Missing fixture signing passphrase}"
-          [[ "$QUAY_USERNAME" == 'flightctl-tests+flightctl_tests_rb' ]]
-          output="$RUNNER_TEMP/updater-contract-fixture"
-          work="$RUNNER_TEMP/fixture-publication"
-          digest=$(cat "$output/image.digest")
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          jq -e --arg digest "$digest" '.manifests | length == 1 and .[0].digest == $digest' \
-            "$output/oci/index.json" >/dev/null
-          printf '%s  %s\n' "${digest#sha256:}" "$output/oci/blobs/sha256/${digest#sha256:}" | sha256sum --check
-
-          umask 077
-          credentials=$(mktemp -d)
-          trap 'rm -rf -- "$credentials"' EXIT
-          printf '%s\n' "$SIGNING_KEY" > "$credentials/signing.key"
-          printf '%s\n' "$SIGNING_PASSPHRASE" > "$credentials/passphrase"
-
-          printf '%s' "$QUAY_PASSWORD" | skopeo login --authfile "$credentials/auth.json" \
-            --username "$QUAY_USERNAME" --password-stdin quay.io
-          registry_tag="linux-$ARCH-${digest#sha256:}"
-          skopeo --insecure-policy --registries.d "$work/registries.d" copy \
-            --preserve-digests --dest-authfile "$credentials/auth.json" \
-            --sign-by-sigstore-private-key "$credentials/signing.key" \
-            --sign-passphrase-file "$credentials/passphrase" --digestfile "$work/published.digest" \
-            "oci:$output/oci" "docker://$REPOSITORY:$registry_tag"
-          [[ "$(cat "$work/published.digest")" == "$digest" ]]
-
-      - name: Verify from Quay by digest
-        shell: bash
-        run: |
-          work="$RUNNER_TEMP/fixture-publication"
-          digest=$(cat "$work/published.digest")
-          reference="$REPOSITORY@$digest"
-          skopeo --policy "$work/policy.json" --registries.d "$work/registries.d" copy \
-            --src-no-creds --preserve-digests --remove-signatures --digestfile "$work/verified.digest" \
-            "docker://$reference" "oci:$work/verified:fixture"
-          [[ "$(cat "$work/verified.digest")" == "$digest" ]]
-          fingerprint=$(openssl pkey -pubin -in "$work/signing.pub" -outform DER | sha256sum | cut -d ' ' -f 1)
-          printf '### Signed updater fixture for linux/%s\n\n- Source: %s\n- Verified image: %s\n- Public key SHA-256: %s\n' \
-            "$ARCH" "$GITHUB_SHA" "$reference" "$fingerprint" >> "$GITHUB_STEP_SUMMARY"
