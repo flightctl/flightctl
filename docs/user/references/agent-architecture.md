@@ -105,15 +105,11 @@ History protects the previous complete observed set and the current update. Repl
 
 When the rendered configuration includes registry credentials for a container workload, the agent selects the credentials scoped to its execution account. The agent resolves the local home directory and manages `.config/containers/auth.json` there. Workloads without a named account use the agent’s execution account. The auth file belongs to that account and has mode `0600`. Preparation fails if an existing `.config` or `containers` directory belongs to another user. The agent leaves the directory ownership unchanged.
 
-After download approval, prefetch passes a private staged auth file to container pulls. The live auth file and ordinary device configuration stay gated until update approval.
-
-For each execution account, the agent looks for authored auth from a configuration provider at `.config/containers/auth.json` in that account's resolved home first, then at `.docker/config.json`. A matching file replaces generated auth for that account. The agent stages the authored bytes unchanged for the execution account. A staging or access error fails the pull. If a pull fails with an authored file, for example because the credentials are stale, the agent does not retry with generated credentials. Other accounts can still use their own generated auth.
-
-The server recognizes `/root/.config/containers/auth.json` as the authored container auth override. Paths recognized only by the device, such as a named account's home path or `/root/.docker/config.json`, cannot resolve a server-side credential ambiguity.
+After download approval, prefetch passes a private staged auth file directly to existing container pulls. The live auth file and ordinary device configuration stay gated until update approval. An authored auth file at the same destination takes precedence.
 
 After update approval, the agent installs the generated auth file while applying device configuration and removes the staged copy in the after-update phase. The file's filesystem must support user extended attributes so the agent can recognize installations that were interrupted before it recorded their completion. Periodic reconciliation repairs local changes to generated auth from the approved spec, even when the rendered version stays the same. Rollback reconciles live auth to the previous approved spec.
 
-When a rendered update removes the last consumer of a credential, the agent removes its entry. Generated auth replaces a disk-only file at its destination. When an account no longer needs generated auth, the agent removes the file at a path where it confirmed installation, including local replacements, unless the desired configuration supplies a file at that path. Withdrawal fails if the path holds a symbolic link, directory, or hard-linked file. Removing an authored override allows generation to resume if the rendered update supplies credentials for the account.
+When a rendered update removes the last consumer of a credential, the agent removes its entry. When a home no longer needs generated auth, the agent removes the file at a path where it confirmed installation, including local replacements. An authored desired file takes precedence. Withdrawal fails if the path holds a symbolic link, directory, or hard-linked file. Without a usable credential, a private pull fails through the existing update error path.
 
 ## Update Policy
 
