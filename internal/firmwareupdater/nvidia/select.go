@@ -70,12 +70,9 @@ func Select(intent SelectionIntent, config Config, platform Platform) (Selection
 	if err != nil {
 		return Selection{}, err
 	}
-	components := make(map[string]api.FirmwareComponentSpec, len(intent.Components))
-	for _, component := range intent.Components {
-		if components[component.Name].Name != "" || mappings[component.Name] == "" {
-			return Selection{}, &SelectionError{Reason: "FirmwareNotSupported"}
-		}
-		components[component.Name] = component
+	components, err := mappedComponents(intent.Components, mappings)
+	if err != nil {
+		return Selection{}, err
 	}
 	overlays := make(map[string]Overlay, len(config.Overlays))
 	for _, overlay := range config.Overlays {
@@ -87,7 +84,7 @@ func Select(intent SelectionIntent, config Config, platform Platform) (Selection
 	var completeTree *Overlay
 	for _, desired := range intent.Overlays {
 		overlay, found := overlays[desired.Name]
-		if seen[desired.Name] || !found || components[desired.Name].Name != "" || len(desired.CompatibleFirmware) == 0 {
+		if seen[desired.Name] || !found || components[desired.Name] || len(desired.CompatibleFirmware) == 0 {
 			return Selection{}, &SelectionError{Reason: "NoCompatibleArtifact", Component: desired.Name}
 		}
 		seen[desired.Name] = true
@@ -98,13 +95,13 @@ func Select(intent SelectionIntent, config Config, platform Platform) (Selection
 			completeTree = &overlay
 		}
 		if overlay.CapsuleRef != "" {
-			if components[overlay.CapsuleRef].Name == "" {
+			if !components[overlay.CapsuleRef] {
 				return Selection{}, &SelectionError{Reason: "NoCompatibleArtifact", Component: desired.Name}
 			}
 			capsuleOverlays[overlay.CapsuleRef] = append(capsuleOverlays[overlay.CapsuleRef], desired.Name)
 		}
 		for _, entry := range desired.CompatibleFirmware {
-			if components[entry.Component].Name == "" {
+			if !components[entry.Component] {
 				return Selection{}, &SelectionError{Reason: "NoCompatibleArtifact", Component: desired.Name}
 			}
 			limit, err := versionBounds(entry.Exact, entry.Minimum, entry.Maximum)
@@ -146,6 +143,17 @@ func Select(intent SelectionIntent, config Config, platform Platform) (Selection
 		return cmp.Compare(a.Name, b.Name)
 	})
 	return result, nil
+}
+
+func mappedComponents(desired []api.FirmwareComponentSpec, mappings map[string]string) (map[string]bool, error) {
+	components := make(map[string]bool, len(desired))
+	for _, component := range desired {
+		if components[component.Name] || mappings[component.Name] == "" {
+			return nil, &SelectionError{Reason: "FirmwareNotSupported"}
+		}
+		components[component.Name] = true
+	}
+	return components, nil
 }
 
 func selectOverlay(overlay Overlay, selected map[string]Release, mappings, active map[string]string) SelectedArtifact {
