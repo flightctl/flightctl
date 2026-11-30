@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/firmwareupdater/nvidia"
+	"github.com/flightctl/flightctl/test/util/firmwarecatalog"
 	"github.com/stretchr/testify/require"
 	"k8s.io/utils/ptr"
 )
@@ -159,4 +162,23 @@ func TestPrepareSelectionRequiresApprovedCheckpointCapability(t *testing.T) {
 			require.ErrorContains(t, err, tc.wantError)
 		})
 	}
+}
+
+func TestPrepareSelectionPropagatesLocalInputRejection(t *testing.T) {
+	const schemaPath = "../../../firmwareupdater/nvidia/schemas/v1"
+	catalog, err := firmwarecatalog.NewOrin(os.DirFS(schemaPath))
+	require.NoError(t, err)
+	release := catalog.Releases[0]
+	descriptor, err := json.Marshal(release)
+	require.NoError(t, err)
+	binding := policy.Binding{
+		Name: release.Name, Version: release.Version, Descriptor: descriptor, DescriptorDigest: policy.Hash(descriptor),
+	}
+	call := phaseInvocation{binding: binding, request: phaseRequest{Identity: phaseIdentity{
+		Protocol: SupportedProtocol, Action: phasePrepare, Name: release.Name, Version: release.Version,
+	}}}
+	runner := phaseRunner{selfContainedCheckpoints: true}
+
+	_, err = runner.prepareSelection(t.Context(), call, api.FirmwareSpec{}, nil)
+	require.ErrorContains(t, err, "FirmwareNotSupported")
 }

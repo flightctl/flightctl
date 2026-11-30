@@ -64,15 +64,16 @@ func (r *phaseRunner) prepareSelection(ctx context.Context, call phaseInvocation
 	if err != nil {
 		return phaseResult{}, err
 	}
-	if err := selectionFailure(result); err != nil {
-		return phaseResult{Identity: result.Identity, Kind: phaseFailed}, err
+	if failure := selectionFailure(result); failure != nil {
+		evidence, _ := json.Marshal(failure)
+		return phaseResult{Identity: result.Identity, Kind: phaseFailed, Evidence: evidence}, failure
 	}
 	return result, nil
 }
 
 var downgradeMessage = regexp.MustCompile(`^in-band downgrade is unsupported: installed [0-9]{1,10}\.[0-9]{1,10}\.[0-9]{1,10}, maximum allowed [0-9]{1,10}\.[0-9]{1,10}\.[0-9]{1,10}$`)
 
-func selectionFailure(result phaseResult) error {
+func selectionFailure(result phaseResult) *nvidia.SelectionError {
 	if result.Kind != phaseFailed {
 		return nil
 	}
