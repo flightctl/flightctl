@@ -67,14 +67,15 @@ func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec) (desire
 	}
 	for _, path := range slices.Sorted(maps.Keys(groups)) {
 		group := groups[path]
-		a, err := openDestination(rw, group.account, false, true)
+		generate := len(group.entries) > 0 && !authored[path]
+		a, err := openDestination(rw, group.account, destinationOptions{readOnly: true, checkParentOwner: generate})
 		if err != nil {
 			return desiredOutputs{}, fmt.Errorf("%w: resolve destination: %w", deviceerrors.ErrInvalidConfigResource, err)
 		}
 		if a != nil {
 			_ = a.Close() // The read-only destination check has finished.
 		}
-		if len(group.entries) == 0 || authored[path] {
+		if !generate {
 			continue
 		}
 		data, err := json.Marshal(struct {
@@ -225,39 +226,47 @@ func openDirectory(rw fileio.ReadWriter, path string, readOnly bool) (fileio.Anc
 	return a, nil
 }
 
+type destinationOptions struct {
+	create           bool
+	readOnly         bool
+	checkParentOwner bool
+}
+
 // openDestination returns a nil anchor when only the auth subdirectories are absent.
-func openDestination(rw fileio.ReadWriter, account userutil.Account, create, readOnly bool) (fileio.Anchor, error) {
-	a, err := openDirectory(rw, account.HomeDir, readOnly)
+func openDestination(rw fileio.ReadWriter, account userutil.Account, opts destinationOptions) (fileio.Anchor, error) {
+	a, err := openDirectory(rw, account.HomeDir, opts.readOnly)
 	if err != nil {
 		return nil, err
 	}
-	info, err := a.Lstat(".")
-	if err != nil || info.UID != account.UID {
+	if err := checkDirectoryOwner(a, account.UID); err != nil {
 		_ = a.Close() // Preserve the home validation error.
-		if err != nil {
-			return nil, err
-		}
-		return nil, fmt.Errorf("unexpected owner of %w", deviceerrors.WithElement(account.HomeDir))
+		return nil, err
 	}
 	owner := fileio.Ownership{UID: account.UID, GID: account.GID}
 	for _, component := range []string{".config", "containers"} {
-		if create {
+		if opts.create {
 			if err := a.Revalidate(); err != nil {
 				_ = a.Close() // Preserve the path validation error.
 				return nil, err
 			}
 		}
-		next, err := a.OpenDir(component, fileio.DirOptions{Create: create, Owner: &owner})
+		next, err := a.OpenDir(component, fileio.DirOptions{Create: opts.create, Owner: &owner})
 		_ = a.Close() // OpenDir handles durability before returning.
-		if !create && errors.Is(err, fs.ErrNotExist) {
+		if !opts.create && errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
 		if err != nil {
 			return nil, err
 		}
 		a = next
+		if opts.checkParentOwner {
+			if err := checkDirectoryOwner(a, account.UID); err != nil {
+				_ = a.Close() // Preserve the directory validation error.
+				return nil, err
+			}
+		}
 	}
-	info, err = a.Lstat(authName)
+	info, err := a.Lstat(authName)
 	if errors.Is(err, fs.ErrNotExist) || (err == nil && info.IsRegular() && info.Nlink == 1) {
 		return a, nil
 	}
@@ -266,4 +275,15 @@ func openDestination(rw fileio.ReadWriter, account userutil.Account, create, rea
 		return nil, err
 	}
 	return nil, fmt.Errorf("%w: %w", deviceerrors.ErrUnsafeFileType, deviceerrors.WithElement(filepath.Join(account.HomeDir, consts.ContainersAuthRelativePath)))
+}
+
+func checkDirectoryOwner(dir fileio.Anchor, uid uint32) error {
+	info, err := dir.Lstat(".")
+	if err != nil {
+		return err
+	}
+	if info.UID != uid {
+		return fmt.Errorf("unexpected owner of %w", deviceerrors.WithElement(dir.Path()))
+	}
+	return nil
 }

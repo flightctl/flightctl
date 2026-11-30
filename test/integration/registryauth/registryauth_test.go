@@ -247,6 +247,51 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		Expect(installed.Sys().(*syscall.Stat_t).Gid).To(BeEquivalentTo(gid))
 		Expect(installed.Mode().Perm()).To(Equal(os.FileMode(0o600)))
 	})
+
+	DescribeTable("When an auth parent is owned by a different user", func(ctx SpecContext, parent string) {
+		const uid, gid = 1, 1
+		const home = "/srv/workload"
+		GinkgoT().Setenv("TMPDIR", "/tmp")
+		root := GinkgoT().TempDir()
+		for _, dir := range []string{home, dataDir, "/tmp"} {
+			Expect(os.MkdirAll(filepath.Join(root, dir), 0o700)).To(Succeed())
+		}
+		Expect(os.Chown(filepath.Join(root, home), uid, gid)).To(Succeed())
+		logicalParent := filepath.Join(home, parent)
+		path := filepath.Join(root, logicalParent)
+		Expect(os.MkdirAll(path, 0o700)).To(Succeed())
+		if parent != ".config" {
+			Expect(os.Chown(filepath.Join(root, home, ".config"), uid, gid)).To(Succeed())
+		}
+		manager := registryconfig.NewManager(fileio.NewReadWriterFactory(root), dataDir, registryconfig.WithAccountLookup(func(v1beta1.Username) (userutil.Account, error) {
+			return userutil.Account{UID: uid, GID: gid, HomeDir: home}, nil
+		}))
+		DeferCleanup(manager.Cleanup)
+		resource := authResource("quay.io:5000", rand.Text(), lo.ToPtr(v1beta1.Username("workload")))
+		desired := &v1beta1.DeviceSpec{ConfigResources: &[]v1beta1.ConfigResource{resource}}
+		live := filepath.Join(home, consts.ContainersAuthRelativePath)
+
+		for _, err := range []error{manager.BeforeUpdate(ctx, desired), manager.Sync(ctx, desired)} {
+			Expect(err).To(MatchError(deviceerrors.ErrInvalidConfigResource))
+			Expect(err.Error()).To(ContainSubstring(logicalParent))
+		}
+		_, staged := manager.StagedPath(live)
+		Expect(staged).To(BeFalse())
+		Expect(filepath.Join(root, live)).NotTo(BeAnExistingFile())
+		info, err := os.Stat(path)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(info.Sys().(*syscall.Stat_t).Uid).To(BeZero())
+
+		Expect(os.Chown(path, uid, gid)).To(Succeed())
+		Expect(manager.Sync(ctx, desired)).To(Succeed())
+		Expect(filepath.Join(root, live)).To(BeAnExistingFile())
+		Expect(os.Chown(path, 0, 0)).To(Succeed())
+		Expect(manager.Sync(ctx, &v1beta1.DeviceSpec{})).To(Succeed())
+		Expect(filepath.Join(root, live)).NotTo(BeAnExistingFile())
+	},
+		Entry("it should refuse generated auth under a wrong-owner .config", ".config"),
+		Entry("it should refuse generated auth under a wrong-owner containers directory", ".config/containers"),
+	)
 })
 
 func renderedSpec(endpoint, password string, version *client.PodmanVersion) (*v1beta1.DeviceSpec, []string) {

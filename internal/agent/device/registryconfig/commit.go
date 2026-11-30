@@ -209,7 +209,7 @@ func inspectAuthFile(rw fileio.ReadWriter, file output, previous recordOutput) (
 	if previous.Installed == "" && previous.Pending == "" {
 		return "", false, nil
 	}
-	dir, err := openDestination(rw, file.account, false, true)
+	dir, err := openDestination(rw, file.account, destinationOptions{readOnly: true, checkParentOwner: true})
 	if err != nil || dir == nil {
 		return "", false, err
 	}
@@ -244,7 +244,7 @@ func publishedID(dir fileio.Anchor, entry recordOutput) (string, error) {
 }
 
 func writeAuthFile(rw fileio.ReadWriter, file output, id string) error {
-	dir, err := openDestination(rw, file.account, true, false)
+	dir, err := openDestination(rw, file.account, destinationOptions{create: true, checkParentOwner: true})
 	if err != nil {
 		return err
 	}
@@ -278,7 +278,7 @@ func matchesAuthFile(dir fileio.Anchor, desired output) (bool, error) {
 
 func removeAuthFile(rw fileio.ReadWriter, entry recordOutput) error {
 	account, _ := entry.account() // readRecord has validated the path.
-	dir, err := openDestination(rw, account, false, false)
+	dir, err := openDestination(rw, account, destinationOptions{})
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
