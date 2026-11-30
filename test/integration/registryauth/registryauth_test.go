@@ -109,7 +109,7 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		root := filepath.Join(work, "device-root")
 		account, err := userutil.LookupExecutionUser(v1beta1.CurrentProcessUsername)
 		Expect(err).NotTo(HaveOccurred())
-		for _, dir := range []string{account.HomeDir, dataDir, os.TempDir()} {
+		for _, dir := range []string{account.HomeDir, dataDir, os.TempDir(), "/etc/containers"} {
 			Expect(os.MkdirAll(filepath.Join(root, dir), 0o700)).To(Succeed())
 		}
 		factory := fileio.NewReadWriterFactory(root)
@@ -178,7 +178,8 @@ var _ = Describe("Container registry credentials", Serial, func() {
 			Expect(controller.Sync(ctx, current, desired, config.WithHandlerOutputPaths(outputs))).To(Succeed())
 			return outputs
 		}
-		Expect(apply(current, desired)).To(Equal([]string{live}))
+		// The HTTP fixture registry also receives generated insecure policy.
+		Expect(apply(current, desired)).To(ConsistOf(live, consts.ContainersPolicyAggregatePath))
 		Expect(manager.AfterUpdate(ctx, desired)).To(Succeed())
 		info, err := os.Stat(rw.PathFor(live))
 		Expect(err).NotTo(HaveOccurred())
@@ -227,7 +228,7 @@ var _ = Describe("Container registry credentials", Serial, func() {
 				Expect(pullErr.Error()).NotTo(ContainSubstring(password))
 				Expect(pullErr.Error()).NotTo(ContainSubstring(encoded))
 			}
-			Expect(apply(previous, &next)).To(BeEmpty())
+			Expect(apply(previous, &next)).To(Equal([]string{consts.ContainersPolicyAggregatePath}))
 			contents, err := rw.ReadFile(tc.path)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(string(contents)).To(Equal(tc.body))
@@ -239,7 +240,7 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		}
 
 		By("handing the obsolete authored path back to the registry handler")
-		Expect(apply(previous, desired)).To(Equal([]string{live}))
+		Expect(apply(previous, desired)).To(ConsistOf(live, consts.ContainersPolicyAggregatePath))
 		contents, err := rw.ReadFile(live)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(contents).To(Equal(generated))
@@ -257,6 +258,7 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		Expect(os.Chmod(filepath.Join(root, "tmp"), 0o711)).To(Succeed())
 		Expect(os.MkdirAll(filepath.Join(root, home), 0o700)).To(Succeed())
 		Expect(os.MkdirAll(filepath.Join(root, dataDir), 0o700)).To(Succeed())
+		Expect(os.MkdirAll(filepath.Join(root, "/etc/containers"), 0o755)).To(Succeed())
 		Expect(os.Chown(filepath.Join(root, home), uid, gid)).To(Succeed())
 		factory := fileio.NewReadWriterFactory(root)
 		manager := registryconfig.NewManager(factory, dataDir, registryconfig.WithAccountLookup(func(name v1beta1.Username) (userutil.Account, error) {
@@ -293,7 +295,7 @@ var _ = Describe("Container registry credentials", Serial, func() {
 
 		outputs, err := manager.Sync(ctx, desired)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(outputs).To(Equal([]string{live}))
+		Expect(outputs).To(ConsistOf(live, consts.ContainersPolicyAggregatePath))
 		Expect(stage).To(BeAnExistingFile())
 		Expect(manager.AfterUpdate(ctx, desired)).To(Succeed())
 		Expect(stage).NotTo(BeAnExistingFile())
@@ -309,7 +311,7 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		const home = "/srv/workload"
 		GinkgoT().Setenv("TMPDIR", "/tmp")
 		root := GinkgoT().TempDir()
-		for _, dir := range []string{home, dataDir, "/tmp"} {
+		for _, dir := range []string{home, dataDir, "/tmp", "/etc/containers"} {
 			Expect(os.MkdirAll(filepath.Join(root, dir), 0o700)).To(Succeed())
 		}
 		Expect(os.Chown(filepath.Join(root, home), uid, gid)).To(Succeed())
@@ -453,8 +455,13 @@ func startRegistry(ctx context.Context, dir, password string) (testcontainers.Co
 }
 
 func configurePodman(dir, endpoint string) {
+	configurePodmanPolicy(dir, fmt.Sprintf("[[registry]]\nlocation = %q\ninsecure = true\n", endpoint))
+}
+
+// configurePodmanPolicy isolates host Podman with the given registries.conf.
+func configurePodmanPolicy(dir, policy string) {
 	path := filepath.Join(dir, "registries.conf")
-	Expect(os.WriteFile(path, fmt.Appendf(nil, "[[registry]]\nlocation = %q\ninsecure = true\n", endpoint), 0o600)).To(Succeed())
+	Expect(os.WriteFile(path, []byte(policy), 0o600)).To(Succeed())
 	GinkgoT().Setenv("CONTAINERS_REGISTRIES_CONF", path)
 	// Explicitly isolate default discovery as well as the image store.
 	for _, name := range []string{"HOME", "XDG_CONFIG_HOME"} {
@@ -481,14 +488,8 @@ func setStorage(dir, name string) {
 func publishFixtures(ctx context.Context, exec executer.Executer, dir, endpoint, password string, repos []string) {
 	fixture := filepath.Join(dir, "fixture")
 	Expect(os.WriteFile(fixture, []byte("test payload"), 0o600)).To(Succeed())
-	var archive bytes.Buffer
-	tw := tar.NewWriter(&archive)
-	Expect(tw.WriteHeader(&tar.Header{Name: "fixture", Mode: 0o644, Size: 12})).To(Succeed())
-	_, err := tw.Write([]byte("test payload"))
-	Expect(err).NotTo(HaveOccurred())
-	Expect(tw.Close()).To(Succeed())
 	archivePath := filepath.Join(dir, "rootfs.tar")
-	Expect(os.WriteFile(archivePath, archive.Bytes(), 0o600)).To(Succeed())
+	writeRootfsArchive(archivePath)
 	encoded := base64.StdEncoding.EncodeToString([]byte(registryUser + ":" + password))
 	data, err := json.Marshal(map[string]any{"auths": map[string]map[string]string{endpoint: {"auth": encoded}}})
 	Expect(err).NotTo(HaveOccurred())
@@ -504,6 +505,16 @@ func publishFixtures(ctx context.Context, exec executer.Executer, dir, endpoint,
 			runPodman(ctx, exec, "push", "--authfile", auth, ref)
 		}
 	}
+}
+
+func writeRootfsArchive(path string) {
+	var archive bytes.Buffer
+	tw := tar.NewWriter(&archive)
+	Expect(tw.WriteHeader(&tar.Header{Name: "fixture", Mode: 0o644, Size: 12})).To(Succeed())
+	_, err := tw.Write([]byte("test payload"))
+	Expect(err).NotTo(HaveOccurred())
+	Expect(tw.Close()).To(Succeed())
+	Expect(os.WriteFile(path, archive.Bytes(), 0o600)).To(Succeed())
 }
 
 func runPodman(ctx context.Context, exec executer.Executer, args ...string) {
