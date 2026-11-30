@@ -18,7 +18,7 @@ func TestSelect(t *testing.T) {
 	for _, tc := range []struct {
 		name                            string
 		exact, min, max, pin            *string
-		latest, variant                 bool
+		latest, variant, noChange       bool
 		verified                        string
 		wantVersion, wantDigest, reason string
 	}{
@@ -27,7 +27,8 @@ func TestSelect(t *testing.T) {
 		{name: "When only older versions qualify it should reject", max: ptr.To("36.4.8"), reason: "NoCompatibleArtifact"},
 		{name: "When two winning variants tie it should reject", latest: true, variant: true, reason: "AmbiguousArtifact"},
 		{name: "When pinned it should select the matching variant", latest: true, variant: true, pin: &digestB, wantVersion: "36.4.10", wantDigest: digestB},
-		{name: "When current identity is verified it should retain a compliant version", min: ptr.To("36.4.9"), verified: digestB, wantVersion: "36.4.9", wantDigest: digestB},
+		{name: "When current identity is verified it should retain a compliant version", min: ptr.To("36.4.9"), verified: digestB, wantVersion: "36.4.9", wantDigest: digestB, noChange: true},
+		{name: "When only a compatible maximum is set it should retain current firmware", max: ptr.To("36.4.10"), verified: digestB, wantVersion: "36.4.9", wantDigest: digestB, noChange: true},
 		{name: "When the matching installed version has no verified digest it should reject a missing pin", exact: ptr.To("36.4.9"), pin: &digestA, reason: "NoCompatibleArtifact"},
 		{name: "When current version matches but its digest differs it should reject a missing pin", exact: ptr.To("36.4.9"), pin: &digestA, verified: digestB, reason: "NoCompatibleArtifact"},
 	} {
@@ -54,6 +55,7 @@ func TestSelect(t *testing.T) {
 			require.Len(t, got.Artifacts, 1)
 			require.Equal(t, tc.wantVersion, got.Artifacts[0].Version)
 			require.Equal(t, tc.wantDigest, got.Artifacts[0].Digest)
+			require.Equal(t, !tc.noChange, got.Changed)
 		})
 	}
 }
@@ -74,4 +76,33 @@ func TestSelectRequiredOverlay(t *testing.T) {
 	require.Len(t, got.Artifacts, 2)
 	require.Equal(t, "extra", got.Artifacts[1].Name)
 	require.Equal(t, digest, got.Artifacts[1].Digest)
+}
+
+func TestSelectRejectsConflictingPremergedTrees(t *testing.T) {
+	config := fixtureConfig()
+	first := config.Releases[0].Artifact
+	second := first
+	second.Digest = "sha256:" + strings.Repeat("b", 64)
+	config.Overlays = []nvidia.Overlay{
+		{Name: "a", Artifact: &first, Signature: &first, ArtifactFormat: "dtb"},
+		{Name: "b", Artifact: &second, Signature: &first, ArtifactFormat: "dtb"},
+	}
+	compatibility := []api.FirmwareOverlayCompatibility{{Component: "system"}}
+	intent := nvidia.SelectionIntent{Profile: "fixture",
+		Components: []api.FirmwareComponentSpec{{Name: "system", Version: api.FirmwareVersionConstraints{Latest: ptr.To(true)}}},
+		Overlays:   []api.FirmwareOverlaySpec{{Name: "a", CompatibleFirmware: compatibility}, {Name: "b", CompatibleFirmware: compatibility}},
+	}
+	platform := nvidia.Platform{Profile: "fixture", Resources: map[string]nvidia.Resource{resourceGUID: {Installed: nvidia.Version{36, 4, 9}}}}
+	_, err := nvidia.Select(intent, config, platform)
+	require.ErrorContains(t, err, "NoCompatibleArtifact")
+}
+
+func TestSelectRejectsKnownProfileRestriction(t *testing.T) {
+	config := fixtureConfig()
+	intent := nvidia.SelectionIntent{Profile: "fixture", Components: []api.FirmwareComponentSpec{{Name: "system", Version: api.FirmwareVersionConstraints{Latest: ptr.To(true)}}}}
+	platform := nvidia.Platform{Profile: "fixture", Resources: map[string]nvidia.Resource{resourceGUID: {
+		Installed: nvidia.Version{36, 4, 9}, Denied: map[nvidia.Version]bool{{36, 4, 10}: true},
+	}}}
+	_, err := nvidia.Select(intent, config, platform)
+	require.ErrorContains(t, err, "NoCompatibleArtifact")
 }
