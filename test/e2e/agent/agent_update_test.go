@@ -542,6 +542,83 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 					cond.Reason == string(v1beta1.UpdateStateApplyingUpdate)
 			}, TIMEOUT)
 		})
+
+		It("When a one-time window is active it should apply the update and when expired it should retain it without updating", Label("agent", "slow"), func() {
+			harness := e2e.GetWorkerHarness()
+
+			stdout, err := harness.VM.RunSSH([]string{"date", "-u", "-Iseconds"}, nil)
+			Expect(err).NotTo(HaveOccurred())
+			deviceNow, err := time.Parse(time.RFC3339, strings.TrimSpace(stdout.String()))
+			Expect(err).NotTo(HaveOccurred())
+
+			activeWindow := v1beta1.OneTimeWindow{
+				Date:               deviceNow.Add(-5 * time.Minute).Format("2006-01-02"),
+				StartTime:          deviceNow.Add(-5 * time.Minute).Format("15:04"),
+				StartGraceDuration: "30m",
+			}
+			expiredWindow := v1beta1.OneTimeWindow{
+				Date:               deviceNow.Add(-48 * time.Hour).Format("2006-01-02"),
+				StartTime:          deviceNow.Add(-48 * time.Hour).Format("15:04"),
+				StartGraceDuration: "1m",
+			}
+
+			oneTimeSchedule := func(window v1beta1.OneTimeWindow) *v1beta1.UpdateSchedule {
+				timeZone := v1beta1.TimeZone("UTC")
+				return &v1beta1.UpdateSchedule{
+					TimeZone:       &timeZone,
+					OneTimeWindows: &[]v1beta1.OneTimeWindow{window},
+				}
+			}
+
+			currentVersion, err := harness.GetCurrentDeviceRenderedVersion(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			activeVersion, err := harness.PrepareNextDeviceVersion(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			activeConfig, err := newInlineConfigVersion(activeVersion)
+			Expect(err).NotTo(HaveOccurred())
+
+			By("applying a device spec whose download and update windows are currently active")
+			err = harness.UpdateDeviceWithRetries(deviceId, func(device *v1beta1.Device) {
+				device.Spec.Config = &[]v1beta1.ConfigProviderSpec{activeConfig}
+				device.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{
+					DownloadSchedule: oneTimeSchedule(activeWindow),
+					UpdateSchedule:   oneTimeSchedule(activeWindow),
+				}
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(harness.WaitForDeviceNewRenderedVersion(deviceId, activeVersion)).To(Succeed())
+
+			By("applying a device spec whose one-time window has expired")
+			expiredVersion, err := harness.PrepareNextDeviceVersion(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			expiredConfig, err := newInlineConfigVersion(expiredVersion)
+			Expect(err).NotTo(HaveOccurred())
+			err = harness.UpdateDeviceWithRetries(deviceId, func(device *v1beta1.Device) {
+				device.Spec.Config = &[]v1beta1.ConfigProviderSpec{expiredConfig}
+				device.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{
+					DownloadSchedule: oneTimeSchedule(expiredWindow),
+					UpdateSchedule:   oneTimeSchedule(expiredWindow),
+				}
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			harness.WaitForDeviceContents(deviceId, "the expired one-time window should leave the device out of date", func(device *v1beta1.Device) bool {
+				return device.Status.Updated.Status == v1beta1.DeviceUpdatedStatusOutOfDate &&
+					device.Status.Config.RenderedVersion == strconv.Itoa(activeVersion)
+			}, TIMEOUT)
+			harness.EnsureDeviceContents(deviceId, "the expired one-time window should not be retried", func(device *v1beta1.Device) bool {
+				return device.Status.Config.RenderedVersion == strconv.Itoa(activeVersion)
+			}, "45s")
+
+			device, err := harness.GetDevice(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(device.Spec.UpdatePolicy).NotTo(BeNil())
+			Expect(device.Spec.UpdatePolicy.UpdateSchedule).NotTo(BeNil())
+			Expect(device.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows).To(HaveLen(1))
+			Expect((*device.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows)[0]).To(Equal(expiredWindow))
+			Expect(currentVersion).To(BeNumerically("<", activeVersion))
+			Expect(expiredVersion).To(BeNumerically(">", activeVersion))
+		})
 		It("Should not crash in case of unexpected services configs", Label("78711", "sanity", "agent"), func() {
 			// Get harness directly - no shared package-level variable
 			harness := e2e.GetWorkerHarness()
