@@ -62,6 +62,14 @@ type SelectionError struct {
 	Message   string `json:"message,omitempty"`
 }
 
+func (e *SelectionError) Sanitized() SelectionError {
+	out := *e
+	if !componentNamePattern.MatchString(out.Component) {
+		out.Component = ""
+	}
+	return out
+}
+
 func (e *SelectionError) Error() string {
 	if e.Component != "" {
 		return fmt.Sprintf("%s: %s", e.Component, e.Reason)
