@@ -543,6 +543,67 @@ var _ = Describe("DeviceRender", func() {
 			Expect(fixture.needs).To(ContainElement(registryconfig.PullNeed{Reference: "quay.io/team/new:v2", Consumer: registryconfig.ConsumerOS, User: "root", Destination: "os:root"}))
 		}, Entry("credential ambiguity with previous output", "credential ambiguity at quay.io: repositories a, b", true), Entry("transport conflict with previous output", "transport conflict at quay.io: repositories a, b", true), Entry("first-render ambiguity", "credential ambiguity at quay.io: repositories a, b", false))
 
+		DescribeTable("When a named account has device-local authored auth it should still reject ambiguous credentials", func(previous bool) {
+			var spec api.DeviceSpec
+			Expect(json.Unmarshal([]byte(`{"config":[{"name":"auth","inline":[{"path":"/home/workload/.config/containers/auth.json","content":"{}"}]}],"applications":[{"name":"workload","appType":"container","runAs":"workload","image":"quay.io/team/app:v2"}]}`), &spec)).To(Succeed())
+			status := api.NewDeviceStatus()
+			status.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
+			device := &api.Device{Metadata: api.ObjectMeta{Name: &deviceName}, Spec: &spec, Status: &status}
+			var old *devicestore.DeviceRendered
+			if previous {
+				device.Metadata.Annotations = &map[string]string{api.DeviceAnnotationRenderedVersion: "1"}
+				old = &devicestore.DeviceRendered{
+					Config:          `[{"name":"old","inline":[{"path":"/etc/old","content":"old"}]}]`,
+					Applications:    `[{"name":"workload","appType":"container","runAs":"workload","image":"quay.io/team/app:v1"}]`,
+					ConfigResources: `[{"name":"registry:quay.io","type":"registry","registry":"quay.io","scheme":"https","skipServerVerification":false,"access":[{"scope":"team","consumers":[{"type":"container","user":"workload"}]}]}]`,
+				}
+			}
+			_, err := deviceStore.Create(ctx, orgId, device, old)
+			Expect(err).NotTo(HaveOccurred())
+			names := []string{"auth-a", "auth-b"}
+			for _, name := range names {
+				var auth api.OciAuth
+				Expect(auth.FromDockerAuth(api.DockerAuth{AuthType: api.Docker, Username: name, Password: "client-secret"})).To(Succeed())
+				var repoSpec api.RepositorySpec
+				Expect(repoSpec.FromOciRepoSpec(api.OciRepoSpec{
+					Type: api.OciRepoSpecTypeOci, Registry: "quay.io", Namespace: lo.ToPtr("team"), DevicePullAccess: lo.ToPtr(true), OciAuth: &auth,
+				})).To(Succeed())
+				_, err := repoStore.Create(ctx, orgId, &api.Repository{Metadata: api.ObjectMeta{Name: &name}, Spec: repoSpec})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStoreInst, &config.Config{})
+			event := api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: deviceName}}
+			err = logic.RenderDevice(ctx, orgId, event)
+			var ambiguity *registryconfig.AmbiguityError
+			Expect(errors.As(err, &ambiguity)).To(BeTrue(), "expected credential ambiguity: %v", err)
+			Expect(ambiguity.RepositoryNames).To(Equal(names))
+			got, st := deviceSvc.GetDevice(ctx, orgId, deviceName)
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			condition := api.FindStatusCondition(got.Status.Conditions, api.ConditionTypeDeviceSpecValid)
+			Expect(condition).NotTo(BeNil())
+			Expect(condition.Status).To(Equal(api.ConditionStatusFalse))
+			Expect(condition.Message).To(ContainSubstring("Repositories auth-a, auth-b"))
+			if !previous {
+				Expect(got.Version()).To(BeEmpty())
+				return
+			}
+			Expect(got.Version()).To(Equal("1"))
+			published, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			for _, field := range []struct {
+				value any
+				want  string
+			}{
+				{published.Spec.Config, old.Config},
+				{published.Spec.Applications, old.Applications},
+				{published.Spec.ConfigResources, old.ConfigResources},
+			} {
+				encoded, err := json.Marshal(field.value)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(string(encoded)).To(MatchJSON(field.want))
+			}
+		}, Entry("with a prior render", true), Entry("on first render", false))
+
 		DescribeTable("When authored files suppress all handler work it should publish without capability", func(support *bool) {
 			status := api.NewDeviceStatus()
 			status.SystemInfo.ConfigResourcesSupported = support
