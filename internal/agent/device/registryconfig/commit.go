@@ -36,16 +36,25 @@ type record struct {
 }
 
 type recordOutput struct {
-	Path      string `json:"path"`
-	UID       uint32 `json:"uid"`
-	GID       uint32 `json:"gid"`
-	Installed string `json:"installed,omitempty"`
-	Pending   string `json:"pending,omitempty"`
+	Kind      outputKind `json:"kind,omitempty"`
+	Path      string     `json:"path"`
+	UID       uint32     `json:"uid"`
+	GID       uint32     `json:"gid"`
+	Installed string     `json:"installed,omitempty"`
+	Pending   string     `json:"pending,omitempty"`
 }
 
-func (f recordOutput) account() (userutil.Account, bool) {
-	home, ok := strings.CutSuffix(f.Path, "/"+consts.ContainersAuthRelativePath)
-	return userutil.Account{HomeDir: home, UID: f.UID, GID: f.GID}, ok
+// target returns the output location an entry describes, without contents.
+func (f recordOutput) target() (output, bool) {
+	file := output{kind: f.Kind, path: f.Path}
+	switch f.Kind {
+	case kindAuth:
+		home, ok := strings.CutSuffix(f.Path, "/"+consts.ContainersAuthRelativePath)
+		file.account = userutil.Account{HomeDir: home, UID: f.UID, GID: f.GID}
+		return file, ok
+	default:
+		return file, false
+	}
 }
 
 func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]string, error) {
@@ -106,7 +115,7 @@ func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.An
 		}
 		file := plan.files[path]
 		prior := previous[path]
-		installed, matches, err := inspectAuthFile(rw, file, prior)
+		installed, matches, err := inspectOutput(rw, file, prior)
 		if err != nil {
 			return err
 		}
@@ -114,7 +123,7 @@ func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.An
 			// Keep confirmed path ownership while repairing a missing or replaced file.
 			installed = prior.Installed
 		}
-		entry := recordOutput{Path: path, UID: file.account.UID, GID: file.account.GID, Installed: installed}
+		entry := recordOutput{Kind: file.kind, Path: path, UID: file.account.UID, GID: file.account.GID, Installed: installed}
 		if !matches {
 			entry.Pending = rand.Text()
 		}
@@ -135,7 +144,7 @@ func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.An
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := writeAuthFile(rw, plan.files[path], pending); err != nil {
+			if err := writeOutput(rw, plan.files[path], pending); err != nil {
 				return err
 			}
 		}
@@ -148,7 +157,7 @@ func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.An
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := removeAuthFile(rw, previous[path]); err != nil {
+		if err := removeOutput(rw, previous[path]); err != nil {
 			return err
 		}
 	}
@@ -172,8 +181,7 @@ func (m *manager) readRecord(dir fileio.Anchor) (map[string]recordOutput, error)
 		return nil, fmt.Errorf("invalid registry configuration output record")
 	}
 	for _, file := range saved.Outputs {
-		account, ok := file.account()
-		if !ok || !m.allowedHome(account.HomeDir) || file.Path != filepath.Join(account.HomeDir, consts.ContainersAuthRelativePath) {
+		if !m.validRecordTarget(file) {
 			return nil, fmt.Errorf("invalid destination in registry configuration output record")
 		}
 		if (file.Installed == "" && file.Pending == "") || len(file.Installed) > publicationLimit || len(file.Pending) > publicationLimit {
@@ -182,6 +190,19 @@ func (m *manager) readRecord(dir fileio.Anchor) (map[string]recordOutput, error)
 		outputs[file.Path] = file
 	}
 	return outputs, nil
+}
+
+func (m *manager) validRecordTarget(entry recordOutput) bool {
+	file, ok := entry.target()
+	if !ok {
+		return false
+	}
+	switch file.kind {
+	case kindAuth:
+		return m.allowedHome(file.account.HomeDir) && file.path == filepath.Join(file.account.HomeDir, consts.ContainersAuthRelativePath)
+	default:
+		return false
+	}
 }
 
 func writeRecord(dir fileio.Anchor, groups map[string]recordOutput) error {
@@ -202,17 +223,17 @@ func writeRecord(dir fileio.Anchor, groups map[string]recordOutput) error {
 	return dir.ReplaceFileDurable(recordName, data, authMode)
 }
 
-func inspectAuthFile(rw fileio.ReadWriter, file output, previous recordOutput) (string, bool, error) {
+func inspectOutput(rw fileio.ReadWriter, file output, previous recordOutput) (string, bool, error) {
 	if previous.Installed == "" && previous.Pending == "" {
 		return "", false, nil
 	}
-	dir, err := openDestination(rw, file.account, destinationOptions{readOnly: true, checkParentOwner: true})
+	dir, err := openOutputDir(rw, file, destinationOptions{readOnly: true, checkParentOwner: true})
 	if err != nil || dir == nil {
 		return "", false, err
 	}
 	// Inspection reports read errors and explicitly syncs pending publications.
 	defer func() { _ = dir.Close() }()
-	id, err := publishedID(dir, previous)
+	id, err := publishedID(dir, file.name(), previous)
 	if err != nil || id == "" {
 		return "", false, err
 	}
@@ -222,12 +243,12 @@ func inspectAuthFile(rw fileio.ReadWriter, file output, previous recordOutput) (
 			return "", false, err
 		}
 	}
-	matches, err := matchesAuthFile(dir, file)
+	matches, err := matchesOutput(dir, file)
 	return id, matches, err
 }
 
-func publishedID(dir fileio.Anchor, entry recordOutput) (string, error) {
-	value, state, err := dir.GetXattr(authName, publicationAttr, publicationLimit)
+func publishedID(dir fileio.Anchor, name string, entry recordOutput) (string, error) {
+	value, state, err := dir.GetXattr(name, publicationAttr, publicationLimit)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
@@ -241,8 +262,8 @@ func publishedID(dir fileio.Anchor, entry recordOutput) (string, error) {
 	return "", nil
 }
 
-func writeAuthFile(rw fileio.ReadWriter, file output, id string) error {
-	dir, err := openDestination(rw, file.account, destinationOptions{create: true, checkParentOwner: true})
+func writeOutput(rw fileio.ReadWriter, file output, id string) error {
+	dir, err := openOutputDir(rw, file, destinationOptions{create: true, checkParentOwner: true})
 	if err != nil {
 		return err
 	}
@@ -251,12 +272,15 @@ func writeAuthFile(rw fileio.ReadWriter, file output, id string) error {
 	if err := dir.Revalidate(); err != nil {
 		return err
 	}
-	owner := fileio.Ownership{UID: file.account.UID, GID: file.account.GID}
-	return dir.ReplaceFileDurable(authName, file.data, authMode, fileio.WithOwner(owner), fileio.WithXattr(publicationAttr, []byte(id)))
+	opts := []fileio.ReplaceOption{fileio.WithXattr(publicationAttr, []byte(id))}
+	if owner := file.owner(); owner != nil {
+		opts = append(opts, fileio.WithOwner(*owner))
+	}
+	return dir.ReplaceFileDurable(file.name(), file.data, file.mode(), opts...)
 }
 
-func matchesAuthFile(dir fileio.Anchor, desired output) (bool, error) {
-	f, err := dir.OpenFile(authName)
+func matchesOutput(dir fileio.Anchor, desired output) (bool, error) {
+	f, err := dir.OpenFile(desired.name())
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -267,18 +291,21 @@ func matchesAuthFile(dir fileio.Anchor, desired output) (bool, error) {
 	defer func() { _ = f.Close() }()
 	info := f.Info()
 	if info.Nlink != 1 {
-		return false, fmt.Errorf("%w: %w", deviceerrors.ErrHardLinkedFile, deviceerrors.WithElement(filepath.Join(dir.Path(), authName)))
+		return false, fmt.Errorf("%w: %w", deviceerrors.ErrHardLinkedFile, deviceerrors.WithElement(desired.path))
 	}
-	if info.Perm != authMode || info.UID != desired.account.UID || info.GID != desired.account.GID || info.Size != int64(len(desired.data)) {
+	if owner := desired.owner(); owner != nil && (info.UID != owner.UID || info.GID != owner.GID) {
+		return false, nil
+	}
+	if info.Perm != desired.mode() || info.Size != int64(len(desired.data)) {
 		return false, nil
 	}
 	data, err := io.ReadAll(io.NewSectionReader(f, 0, int64(len(desired.data))+1))
 	return bytes.Equal(data, desired.data), err
 }
 
-func removeAuthFile(rw fileio.ReadWriter, entry recordOutput) error {
-	account, _ := entry.account() // readRecord has validated the path.
-	dir, err := openDestination(rw, account, destinationOptions{})
+func removeOutput(rw fileio.ReadWriter, entry recordOutput) error {
+	file, _ := entry.target() // readRecord has validated the path.
+	dir, err := openOutputDir(rw, file, destinationOptions{})
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -291,7 +318,7 @@ func removeAuthFile(rw fileio.ReadWriter, entry recordOutput) error {
 		return err
 	}
 	if entry.Installed == "" {
-		id, err := publishedID(dir, entry)
+		id, err := publishedID(dir, file.name(), entry)
 		if err != nil {
 			return err
 		}
@@ -300,5 +327,5 @@ func removeAuthFile(rw fileio.ReadWriter, entry recordOutput) error {
 			return dir.Sync()
 		}
 	}
-	return dir.RemoveFile(authName)
+	return dir.RemoveFile(file.name())
 }

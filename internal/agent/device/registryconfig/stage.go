@@ -29,7 +29,8 @@ func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec)
 	if err != nil {
 		return err
 	}
-	if err := m.skipInstalledAuth(plan.files); err != nil {
+	installed, err := m.matchingInstalledAuth(plan.files)
+	if err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -39,6 +40,9 @@ func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec)
 	for _, path := range slices.Sorted(maps.Keys(plan.files)) {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if installed[path] {
+			continue
 		}
 		file := plan.files[path]
 		staged := m.staged[path]
@@ -55,39 +59,40 @@ func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec)
 	return nil
 }
 
-func (m *manager) skipInstalledAuth(files map[string]output) error {
+func (m *manager) matchingInstalledAuth(files map[string]output) (map[string]bool, error) {
 	if len(files) == 0 {
-		return nil
+		return nil, nil
 	}
 	rw, err := m.factory(v1beta1.CurrentProcessUsername)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	dir, err := m.openRecordDir(rw, false)
 	if err != nil || dir == nil {
-		return err
+		return nil, err
 	}
 	// The read-only journal lookup finishes before releasing the anchor.
 	defer func() { _ = dir.Close() }()
 	previous, err := m.readRecord(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	installed := make(map[string]bool)
 	for _, path := range slices.Sorted(maps.Keys(files)) {
-		installed := previous[path].Installed
-		if installed == "" {
+		file, entry := files[path], previous[path]
+		if file.kind != kindAuth || entry.Kind != kindAuth || entry.Installed == "" {
 			continue
 		}
 		// Reuse the confirmed publication; a pending replacement still needs staging.
-		_, matches, err := inspectAuthFile(rw, files[path], recordOutput{Installed: installed})
+		_, matches, err := inspectOutput(rw, file, recordOutput{Installed: entry.Installed})
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if matches {
-			delete(files, path)
+			installed[path] = true
 		}
 	}
-	return nil
+	return installed, nil
 }
 
 func (m *manager) StageAuthoredAuth(user v1beta1.Username, data []byte) (string, error) {
