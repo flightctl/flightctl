@@ -37,6 +37,8 @@ data:
         httpMaxUrlLength: {{ default 2000 .Values.api.httpMaxUrlLength }}
         httpMaxRequestSize: {{ default 53137200 .Values.api.httpMaxRequestSize }}
         renderedWaitTimeout: {{ .Values.api.renderedSpecPollTimeout | default "2m" | quote }}
+        deviceLogs:
+            maxLines: {{ .Values.api.deviceLogs.maxLines | default 1000 }}
         {{- if and (eq (include "flightctl.getServiceExposeMethod" .) "nodePort") (not .Values.global.apiUrl) }}
         baseUrl: https://api.{{ include "flightctl.getBaseDomain" . }}:{{ .Values.dev.nodePorts.api }}/
         {{- else }}

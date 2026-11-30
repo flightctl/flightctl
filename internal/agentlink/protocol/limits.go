@@ -78,15 +78,22 @@ const (
 	WriteTimeout = 30 * time.Second
 )
 
-// Queue capacities. The writer queue is shared; per-request output queues are
-// owned by their workers.
+// Queue capacities. Output is queued per request and serviced by the single
+// writer in a fair rotation; control actions have a queue of their own.
 const (
-	// WriterQueueCapacity bounds messages queued for the single writer.
-	WriterQueueCapacity = 64
-	// ControlQueueCapacity bounds the per-link control queue. A control
-	// action is what frees resources or stops a source, so it has nowhere
-	// safe to shed to: an enqueue that fails after the per-request
-	// reservation is an unrecoverable link-scoped fault.
+	// RequestOutputQueueCapacity bounds one request's queued output. The last
+	// slot is reserved for the terminal result, so an outcome is never lost
+	// to a queue its own content filled.
+	//
+	// It bounds memory and paces a producer; it never shortens a result. A
+	// worker that fills it waits for room rather than dropping content or
+	// completing early.
+	RequestOutputQueueCapacity = 32
+	// ControlQueueCapacity bounds the unreserved part of the per-link control
+	// queue. A control action is what frees resources or stops a source, so
+	// it has nowhere safe to shed to: each request is additionally entitled
+	// to one reserved slot, and an enqueue that fails even so is an
+	// unrecoverable link-scoped fault rather than a request-scoped one.
 	ControlQueueCapacity = 64
 	// RecentlyCompletedCapacity bounds the set of finished identifiers kept
 	// for stale-duplicate detection. A request naming an evicted identifier

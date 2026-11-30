@@ -1,6 +1,7 @@
 package link
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -10,11 +11,6 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// errWriteQueueFull is returned when a message cannot be handed to the writer
-// without waiting. The handoff either succeeds or reports the queue full; it
-// never blocks its caller.
-var errWriteQueueFull = errors.New("link: writer queue is full")
-
 // errLinkClosed is returned once the link has ended.
 var errLinkClosed = errors.New("link: closed")
 
@@ -23,62 +19,98 @@ var errLinkClosed = errors.New("link: closed")
 // why this structure is mandatory rather than stylistic. Control frames are
 // issued through WriteControl without coordinating with it.
 //
-// Within a single logical request output keeps its order. Fair rotation
-// between concurrent requests is an ordering discipline this queue does not
-// yet need: the link carries no method, so no request streams. It arrives
-// with the first method that does, together with that method's bounded
-// per-request output buffer.
+// It takes one message per turn from each request with output pending, so a
+// high-volume retrieval cannot starve a low-volume sibling indefinitely.
+// Within a single request output keeps its order, absolutely: a terminal
+// result never overtakes content that request already queued.
 func (e *Endpoint) runWriter() {
 	for {
-		select {
-		case <-e.linkCtx.Done():
+		msg, ok := e.out.take()
+		if !ok {
+			select {
+			case <-e.linkCtx.Done():
+				return
+			case <-e.out.wake:
+			}
+			continue
+		}
+
+		// A finite write deadline so a wedged peer cannot block the writer
+		// forever.
+		err := e.ws.SetWriteDeadline(time.Now().Add(protocol.WriteTimeout))
+		if err == nil {
+			err = e.ws.WriteMessage(websocket.TextMessage, msg.data)
+		}
+		e.out.written()
+		if err != nil {
+			// A timed-out write poisons the connection -- the library is
+			// explicit that after a write has timed out the state is corrupt
+			// and all future writes fail. So this is link-scoped: the
+			// connection is closed and every request on it fails explicitly.
+			// It is never claimed that only the request whose message was in
+			// flight is affected.
+			e.log.Debugf("Agent link: write failed, failing the link: %v", err)
+			e.failLink(websocket.CloseInternalServerErr, "write fault")
 			return
-		case msg := <-e.writeCh:
-			if msg.data == nil {
-				// A bare flush barrier: everything queued ahead of it has
-				// already been written.
-				if msg.flushed != nil {
-					close(msg.flushed)
-				}
-				continue
-			}
-			// A finite write deadline so a wedged peer cannot block the
-			// writer forever.
-			if err := e.ws.SetWriteDeadline(time.Now().Add(protocol.WriteTimeout)); err != nil {
-				e.failLink(websocket.CloseInternalServerErr, "write fault")
-				return
-			}
-			err := e.ws.WriteMessage(websocket.TextMessage, msg.data)
-			if msg.flushed != nil {
-				close(msg.flushed)
-			}
-			if err != nil {
-				// A timed-out write poisons the connection -- the library is
-				// explicit that after a write has timed out the state is
-				// corrupt and all future writes fail. So this is link-scoped:
-				// the connection is closed and every request on it fails
-				// explicitly. It is never claimed that only the request whose
-				// message was in flight is affected.
-				e.log.Debugf("Agent link: write failed, failing the link: %v", err)
-				e.failLink(websocket.CloseInternalServerErr, "write fault")
-				return
-			}
 		}
 	}
 }
 
-// enqueue offers one composed message to the writer without waiting.
-func (e *Endpoint) enqueue(data []byte) error {
+// enqueue offers one message to a request's output queue without waiting.
+//
+// Content leaves the terminal slot free so the request can always report its
+// own outcome; a message that is itself an outcome, a refusal or an outgoing
+// request may use it.
+func (e *Endpoint) enqueue(key requestKey, data []byte, leaveTerminalSlot bool) error {
 	select {
 	case <-e.linkCtx.Done():
 		return errLinkClosed
 	default:
 	}
-	select {
-	case e.writeCh <- outbound{data: data}:
-		return nil
-	default:
-		return errWriteQueueFull
+	return e.out.offer(key, data, protocol.RequestOutputQueueCapacity, leaveTerminalSlot)
+}
+
+// enqueueBlocking offers content and, if that request's queue is full, waits
+// for room rather than failing.
+//
+// This is the agent-side mirror of the service's bounded per-request queue,
+// and the waiting is the point: a worker whose output cannot be accepted
+// stops reading its source instead of accumulating it. It runs on the
+// request's own goroutine, never the reader's, so nothing else on the link is
+// held up by it. The wait ends when room appears, when this request is
+// cancelled, or when the link does -- a wedged socket trips the writer's
+// deadline, which fails the link and releases every waiter here.
+func (e *Endpoint) enqueueBlocking(ctx context.Context, key requestKey, st *requestState, data []byte) error {
+	for {
+		// Read the progress signal before offering, so a slot freed between
+		// the failed offer and the wait is not missed.
+		progress := e.out.progressSignal()
+
+		// The draining and resultSent checks and the offer are under e.mu, so
+		// Data cannot land after the writer barrier or after a committed
+		// Result. The offer never waits; only the wait below is outside it.
+		e.mu.Lock()
+		var err error
+		switch {
+		case st.resultSent.Load():
+			err = errOutcomeFixed
+		case e.draining:
+			err = errLinkClosed
+		default:
+			err = e.enqueue(key, data, true)
+		}
+		e.mu.Unlock()
+		if !errors.Is(err, errWriteQueueFull) {
+			return err
+		}
+
+		select {
+		case <-progress:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-e.linkCtx.Done():
+			return errLinkClosed
+		}
 	}
 }
 
@@ -116,7 +148,7 @@ func (e *Endpoint) admitResultLocked(key requestKey, reason, message string) err
 	if err != nil {
 		return fmt.Errorf("composing result for %s: %w", key, err)
 	}
-	if err := e.enqueue(data); err != nil {
+	if err := e.enqueue(key, data, false); err != nil {
 		return err
 	}
 	e.completed.add(key)
@@ -134,6 +166,7 @@ func (e *Endpoint) admitResultLocked(key requestKey, reason, message string) err
 // the Close frame is already on its way.
 func (e *Endpoint) reportResultAdmission(key requestKey, err error) {
 	if err == nil {
+		e.out.retire(key)
 		return
 	}
 	e.log.Debugf("Agent link: cannot send result for %s: %v", key, err)
@@ -176,7 +209,9 @@ func (e *Endpoint) sendResultOnce(key requestKey, st *requestState, reason, mess
 		e.mu.Unlock()
 		return nil
 	}
-	enqErr := e.enqueue(data)
+	// The outcome takes the slot held back for it, so a request whose queue
+	// filled with content can still say how it ended.
+	enqErr := e.enqueue(key, data, false)
 	e.mu.Unlock()
 
 	if enqErr != nil {
@@ -187,23 +222,6 @@ func (e *Endpoint) sendResultOnce(key requestKey, st *requestState, reason, mess
 		return enqErr
 	}
 	return nil
-}
-
-// admitDataEnqueue checks draining and resultSent under e.mu so a Data
-// message cannot land after the writer barrier or after a committed
-// Result on the same request.
-func (e *Endpoint) admitDataEnqueue(st *requestState, data []byte) error {
-	e.mu.Lock()
-	if e.draining || st.resultSent.Load() {
-		e.mu.Unlock()
-		if st.resultSent.Load() {
-			return errOutcomeFixed
-		}
-		return errLinkClosed
-	}
-	err := e.enqueue(data)
-	e.mu.Unlock()
-	return err
 }
 
 // pongObservation is one Pong the reader saw: which Ping it echoed, and

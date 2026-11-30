@@ -36,6 +36,7 @@ const FirstMessageBudget = 90 * time.Second
 type ServiceHandler struct {
 	devices    device.Service
 	dispatcher *agentlink.Dispatcher
+	maxLines   int64
 	log        logrus.FieldLogger
 }
 
@@ -44,7 +45,12 @@ var _ Service = (*ServiceHandler)(nil)
 // NewServiceHandler returns the device log service. The dispatcher is the
 // replica's own: it decides whether the device's link is one this process
 // holds and forwards to the replica that does when it is not.
-func NewServiceHandler(devices device.Service, dispatcher *agentlink.Dispatcher, log logrus.FieldLogger) (*ServiceHandler, error) {
+//
+// maxLines is service.deviceLogs.maxLines, and a value below 1 selects the
+// default. It travels with every request rather than being compiled into the
+// agent, so changing it is a service-side change that takes effect on the
+// next request without touching a single device.
+func NewServiceHandler(devices device.Service, dispatcher *agentlink.Dispatcher, maxLines int64, log logrus.FieldLogger) (*ServiceHandler, error) {
 	if devices == nil {
 		return nil, fmt.Errorf("device service is required")
 	}
@@ -54,7 +60,10 @@ func NewServiceHandler(devices device.Service, dispatcher *agentlink.Dispatcher,
 	if log == nil {
 		return nil, fmt.Errorf("logger is required")
 	}
-	return &ServiceHandler{devices: devices, dispatcher: dispatcher, log: log}, nil
+	if maxLines < 1 {
+		maxLines = wire.DefaultMaxLines
+	}
+	return &ServiceHandler{devices: devices, dispatcher: dispatcher, maxLines: maxLines, log: log}, nil
 }
 
 // UnavailableServiceHandler stands in where this process has no agent link
@@ -90,6 +99,10 @@ func (h *ServiceHandler) GetDeviceLogs(ctx context.Context, orgId uuid.UUID, nam
 	if status.Code != http.StatusOK {
 		return nil, status
 	}
+	// Set after validation and never from the request: the cap is the
+	// deployment's, and a caller who tried to name it was refused before
+	// reaching here as having sent an unknown parameter.
+	params.MaxLines = h.maxLines
 
 	// One device read, and it does two things. It separates a device that
 	// does not exist from one that exists and cannot be reached -- without it
@@ -124,7 +137,7 @@ func (h *ServiceHandler) GetDeviceLogs(ctx context.Context, orgId uuid.UUID, nam
 		return nil, h.submitStatus(ctx, name, err)
 	}
 
-	stream, status := openStream(ctx, session.Records(), session.Close, FirstMessageBudget)
+	stream, status := openStream(ctx, session.Records(), session.Close, FirstMessageBudget, wire.ResponseByteCeiling)
 	if status.Code != http.StatusOK {
 		// Returned as an untyped nil, so that a failed retrieval is a nil
 		// interface rather than an interface holding a nil pointer.
@@ -169,6 +182,45 @@ type Stream struct {
 	close        func()
 	terminalSeen bool
 	done         bool
+	// contentBytes is what this response has carried so far, counted the way
+	// the ceiling counts: decoded log text only.
+	contentBytes int64
+	// ceiling is wire.ResponseByteCeiling in production. It is a field so
+	// the boundary can be exercised without composing a hundred mebibytes;
+	// the only non-test caller passes the constant, and nothing outside this
+	// package can choose another.
+	ceiling int64
+}
+
+// charge adds one record's content to the response total and reports whether
+// it still fits under the byte ceiling.
+//
+// The ceiling is enforced here as well as on the device, and the duplication
+// is deliberate rather than defensive clutter: this is where the returned
+// representation is actually produced, so this is the one place that can
+// still be right if a device counts differently or not at all. Both ends use
+// the same inclusive boundary and report the same reason, so which of them
+// notices first is invisible to the caller.
+//
+// A record that would cross the ceiling is not delivered in part. Cutting it
+// to land exactly on the boundary would be a silent byte truncation, which is
+// precisely what the line cap exists to do explicitly and the ceiling exists
+// to refuse.
+func (s *Stream) charge(content string) bool {
+	if int64(len(content)) > s.ceiling-s.contentBytes {
+		return false
+	}
+	s.contentBytes += int64(len(content))
+	return true
+}
+
+// statusResponseTooLarge is the outcome of crossing the ceiling. It is a
+// failure in both of its forms -- 413 ahead of the body, the terminal record
+// after it -- and never a truncation: Truncated stays unset, because a caller
+// must not read the prefix already delivered as a complete shorter answer.
+func statusResponseTooLarge(ceiling int64) domain.Status {
+	return domain.NewFailureStatus(http.StatusRequestEntityTooLarge, ReasonResponseTooLarge,
+		fmt.Sprintf("the response would carry more than the maximum of %d bytes of log text", ceiling))
 }
 
 // openStream waits for the first message and decides whether this retrieval
@@ -179,7 +231,7 @@ type Stream struct {
 // After it, the status is 200 and any later failure has to be reported in band.
 // The two forms carry the same reason for the same cause, which is what lets a
 // caller handle a failure the same way whichever side of the header it fell.
-func openStream(ctx context.Context, records <-chan agentlink.Record, closeFn func(), budget time.Duration) (*Stream, domain.Status) {
+func openStream(ctx context.Context, records <-chan agentlink.Record, closeFn func(), budget time.Duration, ceiling int64) (*Stream, domain.Status) {
 	deadline := time.NewTimer(budget)
 	defer deadline.Stop()
 
@@ -197,7 +249,7 @@ func openStream(ctx context.Context, records <-chan agentlink.Record, closeFn fu
 				// not an empty failure, so it is answered with one record
 				// whose content is empty rather than with 204 or a 404 that
 				// would be indistinguishable from a missing source.
-				return &Stream{first: &Record{}, terminalSeen: true}, domain.StatusOK()
+				return &Stream{first: &Record{}, terminalSeen: true, ceiling: ceiling}, domain.StatusOK()
 			}
 			return nil, statusFromLinkResult(record.Status)
 		default:
@@ -206,7 +258,18 @@ func openStream(ctx context.Context, records <-chan agentlink.Record, closeFn fu
 				closeFn()
 				return nil, status
 			}
-			return &Stream{first: &first, records: records, close: closeFn}, domain.StatusOK()
+			stream := &Stream{first: &first, records: records, close: closeFn, ceiling: ceiling}
+			if !stream.charge(first.Content) {
+				// Nothing has been written yet, so the ceiling is reported as
+				// an HTTP status rather than in band. It takes a single
+				// message larger than the ceiling to reach this, which the
+				// link's own message bound makes impossible from a conforming
+				// peer -- but the check belongs where the response is
+				// produced, not where it is convenient.
+				closeFn()
+				return nil, statusResponseTooLarge(ceiling)
+			}
+			return stream, domain.StatusOK()
 		}
 
 	case <-deadline.C:
@@ -264,6 +327,13 @@ func (s *Stream) Next(ctx context.Context) (Record, bool) {
 			s.done = true
 			s.terminalSeen = true
 			return terminalRecord(status), true
+		}
+		if !s.charge(content.Content) {
+			// Past the header, so the ceiling can only be reported in band.
+			// The record that would have crossed it is not delivered at all.
+			s.done = true
+			s.terminalSeen = true
+			return terminalRecord(statusResponseTooLarge(s.ceiling)), true
 		}
 		return content, true
 

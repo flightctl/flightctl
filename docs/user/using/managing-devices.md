@@ -2325,6 +2325,18 @@ The journal can be filtered and paged with these query parameters:
 
 Successive pages are evaluated independently, so pass `tailLines` with an increasing `lineOffset` to page backwards through a device's journal. A filter that matches nothing is a success, returning one record whose `content` is empty.
 
+A parameter the endpoint does not define is rejected rather than ignored, so a request that asks for something unsupported fails with reason `InvalidParameters` instead of quietly returning a result that does not match what was asked for.
+
+### Response size
+
+Two limits bound a response, and they reach you in different ways.
+
+A **line cap** limits how many log lines one request returns. It defaults to 1000 and is set per deployment with the Helm value `api.deviceLogs.maxLines`. Reaching it is a success, not an error: the last record of the response has `"truncated": true`, and the response is otherwise complete. Use `tailLines` and `lineOffset` to page through a result larger than the cap.
+
+Which lines the cap keeps follows the page you asked for. With `tailLines`, the page still ends where you asked and loses its oldest lines; without it, the page starts where you asked and loses its newest. A response is marked `truncated` only when the cap is the reason it stops — a result that simply ran out of matching lines is not truncated, however short it is.
+
+A fixed **byte ceiling** of 100 MiB limits the log text in one response. Unlike the cap, exceeding it is a failure with reason `ResponseTooLarge` and not a truncated success, and it cannot be configured or set per request. It counts only log text, so JSON escaping and record framing are not charged against it. Narrow the request with `tailLines`, a time bound or a unit filter to stay under it.
+
 A failure detected before any log content has been sent is returned as an ordinary HTTP error with a `Status` body. Once content has been sent the status is already `200`, so a later failure arrives as a final record carrying a `status` instead of `content` — a response is only complete if it ends without one.
 
 > [!NOTE]
