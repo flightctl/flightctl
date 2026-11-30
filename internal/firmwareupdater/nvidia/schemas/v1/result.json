@@ -179,6 +179,10 @@
         "component": {
           "type": "string",
           "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+        },
+        "message": {
+          "type": "string",
+          "pattern": "^in-band downgrade is unsupported: installed [0-9]+\\.[0-9]+\\.[0-9]+, maximum allowed [0-9]+\\.[0-9]+\\.[0-9]+$"
         }
       },
       "required": [
@@ -189,5 +193,47 @@
   "required": [
     "identity",
     "kind"
+  ],
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "identity": {
+          "$ref": "#/properties/identity"
+        },
+        "kind": {
+          "const": "Checkpoint"
+        },
+        "checkpoint": {
+          "$ref": "#/properties/checkpoint"
+        }
+      },
+      "required": [
+        "identity",
+        "kind",
+        "checkpoint"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "identity": {
+          "$ref": "#/properties/identity"
+        },
+        "kind": {
+          "const": "Failed"
+        },
+        "evidence": {
+          "$ref": "#/properties/evidence"
+        }
+      },
+      "required": [
+        "identity",
+        "kind",
+        "evidence"
+      ]
+    }
   ]
 }
