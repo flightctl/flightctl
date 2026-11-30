@@ -2,6 +2,7 @@ package nvidia
 
 import (
 	"regexp"
+	"strings"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 )
@@ -56,11 +57,16 @@ type SelectionIntent struct {
 	Overlays   []api.FirmwareOverlaySpec   `json:"overlays"`
 }
 
-var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+var (
+	digestPattern        = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	resourceNamePattern  = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
+	componentNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+)
 
 func validArtifact(a Artifact) bool {
 	return digestPattern.MatchString(a.Digest) && a.Source.Type == "http" &&
-		a.Source.Repository != "" && a.Source.Suffix != ""
+		resourceNamePattern.MatchString(a.Source.Repository) && a.Source.Suffix != "" &&
+		!strings.ContainsAny(a.Source.Suffix, "?#@:\\%\r\n")
 }
 
 func (c Config) resourceMappings() (map[string]string, error) {
