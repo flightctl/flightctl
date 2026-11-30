@@ -16,6 +16,10 @@
     "component": {
       "type": "string",
       "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+    },
+    "message": {
+      "type": "string",
+      "pattern": "^in-band downgrade is unsupported: installed [0-9]+\\.[0-9]+\\.[0-9]+, maximum allowed [0-9]+\\.[0-9]+\\.[0-9]+$"
     }
   },
   "required": [
