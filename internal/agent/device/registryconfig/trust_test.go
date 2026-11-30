@@ -366,6 +366,8 @@ func TestRegistryTrustRejectsInvalidCertificateRecord(t *testing.T) {
 			require.NoError(t, syncError(mgr.Sync(t.Context(), registrySpec(t, endpoint{registry: "registry.example.com", ca: ca}))))
 			record := `{"version":1,"outputs":[{"kind":"ca","path":"` + tc.path + `","uid":0,"gid":0,"installed":"synthetic-marker"}]}`
 			require.NoError(t, os.WriteFile(filepath.Join(root, dataDir, "registry-config/outputs.json"), []byte(record), 0o600))
+			require.ErrorContains(t, mgr.BeforeUpdate(t.Context(), registrySpec(t, endpoint{registry: "new.example.com", ca: ca})), "invalid destination")
+			require.NoDirExists(t, filepath.Join(root, consts.ContainersCertsDir, "new.example.com"))
 			require.ErrorContains(t, syncError(mgr.Sync(t.Context(), &v1beta1.DeviceSpec{})), "invalid destination")
 			assertSystemFile(t, filepath.Join(root, caPath("registry.example.com")), ca)
 		})
@@ -564,6 +566,27 @@ func TestRegistryPolicyWithdrawsAggregateBeforePulls(t *testing.T) {
 	require.NoError(t, syncError(mgr.Sync(t.Context(), committed)))
 	require.True(t, nativeInsecure(t, root, "a.example.com"))
 	require.True(t, nativeInsecure(t, root, "b.example.com:5000"))
+}
+
+func TestRegistryPolicyWithdrawalRefusesUnsafeReplacement(t *testing.T) {
+	mgr, root := trustFixture(t)
+	committed, _ := policyEndpoints(t)
+	require.NoError(t, syncError(mgr.Sync(t.Context(), committed)))
+	path := filepath.Join(root, consts.ContainersPolicyAggregatePath)
+	target := filepath.Join(root, "unrelated")
+	require.NoError(t, os.WriteFile(target, []byte("unrelated"), 0o600))
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.Symlink(target, path))
+
+	desired, _ := policyEndpoints(t)
+	desired = withAuthored(t, desired, v1beta1.FileSpec{Path: consts.ContainersRegistriesConfDir + "/10-local.conf"})
+	require.ErrorIs(t, mgr.BeforeUpdate(t.Context(), desired), deviceerrors.ErrUnsafeFileType)
+	info, err := os.Lstat(path)
+	require.NoError(t, err)
+	require.Equal(t, fs.ModeSymlink, info.Mode().Type())
+	got, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Equal(t, "unrelated", string(got))
 }
 
 func TestRegistryPolicyAuthoredAggregatePath(t *testing.T) {
