@@ -34,7 +34,7 @@ var _ = Describe("Configuration resource authored API boundaries", func() {
 			MultiErrorHandler:     apiserver.OapiMultiErrorHandler,
 			SilenceServersWarning: true,
 		}))
-		routes := transport.NewTransportHandler(nil, nil, suite.Device, nil, nil, nil, nil, nil, suite.Fleet, nil, nil, nil, nil, convert.NewConverter(), nil, nil, nil, nil)
+		routes := transport.NewTransportHandler(nil, nil, suite.Device, nil, nil, nil, nil, nil, nil, suite.Fleet, nil, nil, nil, nil, convert.NewConverter(), nil, nil, nil, nil)
 		handler = server.HandlerWithOptions(routes, server.ChiServerOptions{BaseRouter: router, BaseURL: "/api/v1"})
 	})
 	AfterEach(func() { suite.Teardown() })
