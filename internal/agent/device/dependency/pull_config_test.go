@@ -72,7 +72,6 @@ func TestPullConfigResolverGeneratedPathPrecedence(t *testing.T) {
 func TestPullConfigResolverStagedRegistryTransport(t *testing.T) {
 	const image = "registry.example.com:5000/app:v1"
 	staged := client.RegistryTransport{
-		CertDirs: map[string]string{"registry.example.com:5000": "/tmp/staged-ca"},
 		Insecure: map[string]bool{"registry.example.com:5000": true},
 	}
 	for _, tc := range []struct {
@@ -85,7 +84,7 @@ func TestPullConfigResolverStagedRegistryTransport(t *testing.T) {
 		{
 			name: "When a container pull uses generated configuration it should pass the staged transport", transport: staged,
 			specs: []PullConfigSpec{{OptionFn: client.WithPullSecret, UseGenerated: true}},
-			args:  []string{"--cert-dir", "/tmp/staged-ca", "--tls-verify=false"},
+			args:  []string{"--tls-verify=false"},
 		},
 		{
 			name: "When a pull does not use generated configuration it should not pass the staged transport", transport: staged,

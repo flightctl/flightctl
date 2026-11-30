@@ -13,14 +13,10 @@ import (
 )
 
 var stagedTransport = RegistryTransport{
-	CertDirs: map[string]string{
-		"registry.example.com:5000": "/tmp/staged-port",
-		"docker.io":                 "/tmp/staged-hub",
-		"ca.example.com":            "/tmp/staged-ca",
-	},
 	Insecure: map[string]bool{
 		"registry.example.com:5000": true,
 		"http.example.com":          true,
+		"docker.io":                 true,
 	},
 }
 
@@ -30,24 +26,19 @@ var transportCases = []struct {
 	args  []string
 }{
 	{
-		name:  "When the endpoint has a staged CA and insecure mode it should pass both for that explicit port",
+		name:  "When an endpoint with an explicit port is insecure it should disable verification for that port",
 		image: "registry.example.com:5000/team/app:v1",
-		args:  []string{"--cert-dir", "/tmp/staged-port", "--tls-verify=false"},
+		args:  []string{"--tls-verify=false"},
 	},
 	{
-		name:  "When the endpoint has only a staged CA it should keep verification",
-		image: "ca.example.com/app:v1",
-		args:  []string{"--cert-dir", "/tmp/staged-ca"},
-	},
-	{
-		name:  "When the endpoint is only insecure it should disable verification without a certificate directory",
+		name:  "When the endpoint is insecure it should disable verification",
 		image: "http.example.com/app:v1",
 		args:  []string{"--tls-verify=false"},
 	},
 	{
 		name:  "When a short name normalizes to Docker Hub it should use the Docker Hub settings",
 		image: "busybox:latest",
-		args:  []string{"--cert-dir", "/tmp/staged-hub"},
+		args:  []string{"--tls-verify=false"},
 	},
 	{
 		name:  "When the same host is used without the configured port it should pass no settings",
@@ -127,7 +118,7 @@ func TestSkopeoCopyRegistryTransport(t *testing.T) {
 			name: "When the source is a registry it should apply its settings to the source side only",
 			src:  "docker://registry.example.com:5000/team/delta:v1",
 			dest: "oci-archive:/tmp/delta.oci",
-			args: []string{"--src-cert-dir", "/tmp/staged-port", "--src-tls-verify=false"},
+			args: []string{"--src-tls-verify=false"},
 		},
 		{
 			name: "When the destination is a registry it should apply its settings to the destination side only",
@@ -137,9 +128,9 @@ func TestSkopeoCopyRegistryTransport(t *testing.T) {
 		},
 		{
 			name: "When both sides are registries it should configure each endpoint independently",
-			src:  "docker://ca.example.com/app:v1",
+			src:  "docker://quay.io/other/app:v1",
 			dest: "docker://http.example.com/app:v1",
-			args: []string{"--src-cert-dir", "/tmp/staged-ca", "--dest-tls-verify=false"},
+			args: []string{"--dest-tls-verify=false"},
 		},
 		{
 			name: "When neither side is a registry it should pass no settings",

@@ -77,11 +77,11 @@ func ListRegistryReferrers(ctx context.Context, rw fileio.ReadWriter, image stri
 	}
 	// Staged settings follow the requested endpoint across every pull source,
 	// as the equivalent containers/image CLI options do.
-	certDir, insecure := options.transportFor(image)
+	insecure := options.insecureFor(image)
 	var failures []error
 	var empty *OCIIndex
 	for _, source := range sources {
-		index, err := registrySourceReferrers(ctx, rw, sys, source, subject.Digest(), certDir, insecure)
+		index, err := registrySourceReferrers(ctx, rw, sys, source, subject.Digest(), insecure)
 		if err == nil {
 			if len(index.Manifests) > 0 {
 				return index, nil
@@ -100,7 +100,7 @@ func ListRegistryReferrers(ctx context.Context, rw fileio.ReadWriter, image stri
 	return nil, fmt.Errorf("query registry referrers: %w", errors.Join(failures...))
 }
 
-func registrySourceReferrers(ctx context.Context, rw fileio.ReadWriter, sys *types.SystemContext, source sysregistriesv2.PullSource, subject digest.Digest, certDir string, stagedInsecure bool) (*OCIIndex, error) {
+func registrySourceReferrers(ctx context.Context, rw fileio.ReadWriter, sys *types.SystemContext, source sysregistriesv2.PullSource, subject digest.Digest, stagedInsecure bool) (*OCIIndex, error) {
 	repo, err := remote.NewRepository(source.Reference.Name())
 	if err != nil {
 		return nil, err
@@ -110,7 +110,7 @@ func registrySourceReferrers(ctx context.Context, rw fileio.ReadWriter, sys *typ
 		return nil, fmt.Errorf("load registry credentials: %w", err)
 	}
 	insecure := source.Endpoint.Insecure || stagedInsecure
-	tlsConfig, err := registryTLSConfig(rw, reference.Domain(source.Reference), insecure, certDir)
+	tlsConfig, err := registryTLSConfig(rw, reference.Domain(source.Reference), insecure)
 	if err != nil {
 		return nil, err
 	}
@@ -155,23 +155,15 @@ func fetchRegistryReferrers(ctx context.Context, repo *remote.Repository, subjec
 	return index, nil
 }
 
-// registryTLSConfig loads certificates from certDir when set, which replaces
-// the native per-host directory lookup like containers/image's cert-dir option.
-func registryTLSConfig(rw fileio.ReadWriter, host string, insecure bool, certDir string) (*tls.Config, error) {
+func registryTLSConfig(rw fileio.ReadWriter, host string, insecure bool) (*tls.Config, error) {
 	config := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: insecure} //nolint:gosec // Explicit containers registries.conf policy.
-	dirs := []string{certDir}
-	if certDir == "" {
-		var bases []string
-		if home := homedir.Get(); home != "" {
-			bases = append(bases, filepath.Join(home, ".config/containers/certs.d"))
-		}
-		bases = append(bases, consts.ContainersCertsDir, "/etc/docker/certs.d")
-		dirs = make([]string, 0, len(bases))
-		for _, base := range bases {
-			dirs = append(dirs, filepath.Join(base, host))
-		}
+	var certDirs []string
+	if home := homedir.Get(); home != "" {
+		certDirs = append(certDirs, filepath.Join(home, ".config/containers/certs.d"))
 	}
-	for _, dir := range dirs {
+	certDirs = append(certDirs, consts.ContainersCertsDir, "/etc/docker/certs.d")
+	for _, base := range certDirs {
+		dir := filepath.Join(base, host)
 		exists, err := rw.PathExists(dir, fileio.WithSkipContentCheck())
 		if errors.Is(err, fs.ErrPermission) {
 			continue

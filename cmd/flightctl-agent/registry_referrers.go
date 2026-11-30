@@ -21,7 +21,6 @@ func runRegistryReferrers(args []string, output io.Writer) error {
 	image := flags.String("image", "", "Repository and manifest digest to discover referrers for")
 	authFile := flags.String("authfile", "", "Containers registry authentication file")
 	noCredentials := flags.Bool("no-creds", false, "Disable default registry credential lookup")
-	certDir := flags.String("cert-dir", "", "Directory of registry certificates that replaces native certificate lookup")
 	tlsVerify := flags.Bool("tls-verify", true, "Require HTTPS and verify registry certificates unless registries configuration allows otherwise")
 	timeout := flags.Duration("timeout", 2*time.Minute, "Timeout for registry discovery")
 	if err := flags.Parse(args); err != nil {
@@ -44,7 +43,6 @@ func runRegistryReferrers(args []string, output io.Writer) error {
 	opts := []client.ClientOption{
 		client.WithPullSecret(*authFile),
 		client.WithRegistryTransport(client.RegistryTransport{
-			CertDirs: map[string]string{endpoint: *certDir},
 			Insecure: map[string]bool{endpoint: !*tlsVerify},
 		}),
 	}

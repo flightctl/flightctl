@@ -59,7 +59,6 @@ func TestListRegistryReferrers(t *testing.T) {
 		accountHomeCerts bool
 		plainHTTP        bool
 		nativeInsecure   bool
-		stagedCA         string
 		stagedInsecure   string
 		mirror           bool
 		canceled         bool
@@ -144,15 +143,6 @@ func TestListRegistryReferrers(t *testing.T) {
 		{
 			name: "When the registry is explicitly insecure it should allow plain HTTP", apiStatus: http.StatusOK, plainHTTP: true, nativeInsecure: true, wantCount: 1,
 			wantPaths: []string{"/v2/test/image/referrers/" + subject},
-		},
-		{
-			name: "When a staged certificate directory covers the endpoint it should trust it", apiStatus: http.StatusOK,
-			withoutCA: true, stagedCA: "logical.invalid", wantCount: 1,
-			wantPaths: []string{"/v2/test/image/referrers/" + subject},
-		},
-		{
-			name: "When a staged certificate directory covers another endpoint it should keep native trust", apiStatus: http.StatusOK,
-			withoutCA: true, stagedCA: "other.invalid", wantError: true,
 		},
 		{
 			name: "When staged settings mark the endpoint insecure it should allow plain HTTP", apiStatus: http.StatusOK,
@@ -271,7 +261,7 @@ func TestListRegistryReferrers(t *testing.T) {
 				authJSON := fmt.Sprintf(`{"auths":{%q:{"auth":%q}}}`, host+"/test", base64.StdEncoding.EncodeToString([]byte("test-user:test-password")))
 				require.NoError(rw.WriteFile("/auth.json", []byte(authJSON), 0600))
 			}
-			opts := []ClientOption{WithPullSecret(tc.pullSecret), stagedReferrerTransport(t, rw, server, tc.stagedCA, tc.stagedInsecure)}
+			opts := []ClientOption{WithPullSecret(tc.pullSecret), stagedInsecureTransport(tc.stagedInsecure)}
 			if tc.defaultAuth {
 				opts = append(opts, WithDefaultAuth())
 			}
@@ -301,19 +291,12 @@ func TestListRegistryReferrers(t *testing.T) {
 	}
 }
 
-// stagedReferrerTransport stages the server CA for caEndpoint and marks
-// insecureEndpoint insecure; empty endpoints stage nothing.
-func stagedReferrerTransport(t *testing.T, rw fileio.ReadWriter, server *httptest.Server, caEndpoint, insecureEndpoint string) ClientOption {
-	t.Helper()
-	transport := RegistryTransport{}
-	if insecureEndpoint != "" {
-		transport.Insecure = map[string]bool{insecureEndpoint: true}
-	}
-	if caEndpoint != "" {
-		const stagedDir = "/staged/registry"
-		require.NoError(t, rw.MkdirAll(stagedDir, 0755))
-		require.NoError(t, rw.WriteFile(stagedDir+"/ca.crt", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600))
-		transport.CertDirs = map[string]string{caEndpoint: stagedDir}
+// stagedInsecureTransport marks endpoint insecure; an empty endpoint stages
+// nothing.
+func stagedInsecureTransport(endpoint string) ClientOption {
+	var transport RegistryTransport
+	if endpoint != "" {
+		transport.Insecure = map[string]bool{endpoint: true}
 	}
 	return WithRegistryTransport(transport)
 }
@@ -364,7 +347,7 @@ func TestRegistryTLSConfigLoadsClientCertificates(t *testing.T) {
 	require.NoError(rw.MkdirAll(dir, 0755))
 	require.NoError(rw.WriteFile(dir+"/client.cert", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}), 0600))
 	require.NoError(rw.WriteFile(dir+"/client.key", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), 0600))
-	config, err := registryTLSConfig(rw, "registry.invalid", false, "")
+	config, err := registryTLSConfig(rw, "registry.invalid", false)
 	require.NoError(err)
 	require.Len(config.Certificates, 1)
 	require.False(config.InsecureSkipVerify)

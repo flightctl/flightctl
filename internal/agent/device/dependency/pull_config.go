@@ -18,9 +18,9 @@ type PullConfigSpec struct {
 	Paths []string
 	// OptionFn creates a client option from the resolved path.
 	OptionFn func(string) client.ClientOption
-	// UseGenerated enables staged registry authentication, trust and transport.
+	// UseGenerated enables staged registry authentication and transport.
 	// Paths are ordered authored candidates, with the managed destination
-	// first; without paths only trust and transport apply.
+	// first; without paths only transport applies.
 	UseGenerated bool
 	User         v1beta1.Username
 }
@@ -175,7 +175,7 @@ func (r *pullConfigResolver) Options(specs ...PullConfigSpec) ClientOptsFn {
 			}
 		}
 		if useGenerated && r.generated != nil {
-			if transport := r.generated.StagedTransport(); len(transport.CertDirs) > 0 || len(transport.Insecure) > 0 {
+			if transport := r.generated.StagedTransport(); len(transport.Insecure) > 0 {
 				opts = append(opts, client.WithRegistryTransport(transport))
 			}
 		}
