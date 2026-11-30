@@ -109,9 +109,14 @@ func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.An
 			return err
 		}
 		file := plan.files[path]
-		installed, matches, err := inspectAuthFile(rw, file, previous[path])
+		prior := previous[path]
+		installed, matches, err := inspectAuthFile(rw, file, prior)
 		if err != nil {
 			return err
+		}
+		if installed == "" {
+			// Keep confirmed path ownership while repairing a missing or replaced file.
+			installed = prior.Installed
 		}
 		entry := recordOutput{Path: path, UID: file.account.UID, GID: file.account.GID, Installed: installed}
 		if !matches {
@@ -284,13 +289,15 @@ func removeAuthFile(rw fileio.ReadWriter, entry recordOutput) error {
 	if err := dir.Revalidate(); err != nil {
 		return err
 	}
-	id, err := publishedID(dir, entry)
-	if err != nil {
-		return err
-	}
-	if id == "" {
-		// A previous unlink can be visible before its directory sync succeeds.
-		return dir.Sync()
+	if entry.Installed == "" {
+		id, err := publishedID(dir, entry)
+		if err != nil {
+			return err
+		}
+		if id == "" {
+			// Complete any interrupted unlink before dropping the pending entry.
+			return dir.Sync()
+		}
 	}
 	return dir.RemoveFile(authName)
 }

@@ -264,7 +264,8 @@ type Anchor interface {
 	CopyFrom(ctx context.Context, src Anchor, srcRel, name string, perm fs.FileMode, b CopyBounds) (FileDigest, error)
 	WriteFileExclusive(name string, data []byte, perm fs.FileMode) error
 	ReplaceFileDurable(name string, data []byte, perm fs.FileMode, opts ...ReplaceOption) error
-	// RemoveFile unlinks a leaf entry and refuses directories.
+	// RemoveFile unlinks a leaf entry and refuses directories. It syncs the
+	// containing directory even if the entry is already absent.
 	RemoveFile(name string) error
 	// RenameNoReplace atomically renames oldName to newName in newDir and
 	// fails with ErrDestinationExists when newName exists. newDir must be an

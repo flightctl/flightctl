@@ -234,16 +234,37 @@ func TestRegistryAuthRequiresOutputRecord(t *testing.T) {
 	require.NoFileExists(t, filepath.Join(root, live(namedHome)))
 }
 
-func TestRegistryAuthWithdrawalPreservesDirectory(t *testing.T) {
-	mgr, root := fixture(t)
-	require.NoError(t, mgr.Sync(t.Context(), spec(t, valid)))
-	path := filepath.Join(root, live(namedHome))
-	require.NoError(t, os.Remove(path))
-	require.NoError(t, os.Mkdir(path, 0o700))
-	keep := filepath.Join(path, "other-data")
-	require.NoError(t, os.WriteFile(keep, []byte("unrelated"), 0o600))
-	require.Error(t, mgr.Sync(t.Context(), spec(t)))
-	require.FileExists(t, keep)
+func TestRegistryAuthWithdrawalRefusesUnsafeReplacements(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		replace func(target, path string) error
+	}{
+		{name: "When the destination is a symlink it should refuse withdrawal", replace: os.Symlink},
+		{name: "When the destination is a hard-linked file it should refuse withdrawal", replace: os.Link},
+		{name: "When the destination is a directory it should refuse withdrawal", replace: func(_, path string) error {
+			return os.Mkdir(path, 0o700)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, root := fixture(t)
+			require.NoError(t, mgr.Sync(t.Context(), spec(t, valid)))
+			path := filepath.Join(root, live(namedHome))
+			target := filepath.Join(filepath.Dir(path), "other-auth.json")
+			require.NoError(t, os.WriteFile(target, []byte("unrelated"), 0o600))
+			require.NoError(t, os.Remove(path))
+			require.NoError(t, tc.replace(target, path))
+			before, err := os.Lstat(path)
+			require.NoError(t, err)
+
+			require.ErrorIs(t, mgr.Sync(t.Context(), spec(t)), deviceerrors.ErrUnsafeFileType)
+			after, err := os.Lstat(path)
+			require.NoError(t, err)
+			require.True(t, os.SameFile(before, after))
+			contents, err := os.ReadFile(target)
+			require.NoError(t, err)
+			require.Equal(t, "unrelated", string(contents))
+		})
+	}
 }
 
 func TestRegistryAuthKeepsOtherEntriesForTheSameUser(t *testing.T) {

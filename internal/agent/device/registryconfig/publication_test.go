@@ -15,16 +15,19 @@ import (
 
 func TestRegistryAuthInterruptedPublication(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		managed       bool
-		replaced      bool
-		retry         bool
-		wantPreserved bool
+		name            string
+		managed         bool
+		replaced        bool
+		externalReplace bool
+		retry           bool
+		wantPreserved   bool
 	}{
 		{name: "When publication fails before replacement it should preserve unmanaged auth", wantPreserved: true},
 		{name: "When publication stops after replacement it should withdraw the installed file", replaced: true},
 		{name: "When publication stops after replacement it should recover without rewriting", replaced: true, retry: true},
+		{name: "When an external file replaces an unconfirmed publication it should preserve that file", replaced: true, externalReplace: true, wantPreserved: true},
 		{name: "When a rotation fails before replacement it should still withdraw the old managed file", managed: true},
+		{name: "When a rotation fails after an external file takes the managed path it should still withdraw that path", managed: true, externalReplace: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -33,6 +36,9 @@ func TestRegistryAuthInterruptedPublication(t *testing.T) {
 			const unmanaged = "unmanaged auth"
 			if tc.managed {
 				require.NoError(t, restarted.Sync(ctx, spec(t, valid)))
+				if tc.externalReplace {
+					replaceAuthFile(t, path, []byte(unmanaged))
+				}
 			} else {
 				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
 				require.NoError(t, os.WriteFile(path, []byte(unmanaged), 0o600))
@@ -55,6 +61,9 @@ func TestRegistryAuthInterruptedPublication(t *testing.T) {
 				}}, err
 			}, dataDir, registryconfig.WithAccountLookup(fixtureAccount))
 			require.ErrorIs(t, mgr.Sync(ctx, desired), interrupted)
+			if tc.replaced && tc.externalReplace {
+				replaceAuthFile(t, path, []byte(unmanaged))
+			}
 			if tc.retry {
 				before, err := os.Stat(path)
 				require.NoError(t, err)
@@ -92,11 +101,11 @@ func TestRegistryAuthWithdrawalRetriesDirectorySync(t *testing.T) {
 	syncErr := errors.New("directory sync failed")
 	retrying := registryconfig.NewManager(func(user v1beta1.Username) (fileio.ReadWriter, error) {
 		rw, err := factory(user)
-		return publicationReadWriter{ReadWriter: rw, syncDirectory: func(dir string) error {
-			if dir == filepath.Dir(path) {
+		return publicationReadWriter{ReadWriter: rw, remove: func(dir, name string, unlink func() error) error {
+			if filepath.Join(dir, name) == path {
 				return syncErr
 			}
-			return nil
+			return unlink()
 		}}, err
 	}, dataDir, registryconfig.WithAccountLookup(fixtureAccount))
 	withdrawn := &v1beta1.DeviceSpec{}
@@ -111,18 +120,22 @@ func TestRegistryAuthWithdrawalRetriesDirectorySync(t *testing.T) {
 	require.NotContains(t, string(after), path)
 }
 
-func TestRegistryAuthWithdrawalPreservesExternalReplacement(t *testing.T) {
+func TestRegistryAuthWithdrawalRemovesExternalReplacementAtManagedPath(t *testing.T) {
 	mgr, root := fixture(t)
 	require.NoError(t, mgr.Sync(t.Context(), spec(t, valid)))
 	path := filepath.Join(root, live(namedHome))
 	auth, err := os.ReadFile(path)
 	require.NoError(t, err)
-	// Even identical contents and permissions do not establish agent ownership.
-	other := filepath.Join(filepath.Dir(path), "other-auth.json")
-	require.NoError(t, os.WriteFile(other, auth, 0o600))
-	require.NoError(t, os.Rename(other, path))
+	replaceAuthFile(t, path, auth)
 	require.NoError(t, mgr.Sync(t.Context(), &v1beta1.DeviceSpec{}))
-	require.FileExists(t, path)
+	require.NoFileExists(t, path)
+}
+
+func replaceAuthFile(t *testing.T, path string, data []byte) {
+	t.Helper()
+	other := filepath.Join(filepath.Dir(path), "other-auth.json")
+	require.NoError(t, os.WriteFile(other, data, 0o600))
+	require.NoError(t, os.Rename(other, path))
 }
 
 func TestRegistryAuthReconcilesRollbackTarget(t *testing.T) {
@@ -193,8 +206,8 @@ func TestRegistryAuthRepairsDriftOnSameSpec(t *testing.T) {
 
 type publicationReadWriter struct {
 	fileio.ReadWriter
-	replace       func(dir, name string, write func() error) error
-	syncDirectory func(dir string) error
+	replace func(dir, name string, write func() error) error
+	remove  func(dir, name string, unlink func() error) error
 }
 
 func (rw publicationReadWriter) OpenAnchor(path string, opts fileio.DirOptions) (fileio.Anchor, error) {
@@ -219,11 +232,9 @@ func (a publicationAnchor) ReplaceFileDurable(name string, data []byte, perm os.
 	return a.rw.replace(a.Path(), name, func() error { return a.Anchor.ReplaceFileDurable(name, data, perm, opts...) })
 }
 
-func (a publicationAnchor) Sync() error {
-	if a.rw.syncDirectory != nil {
-		if err := a.rw.syncDirectory(a.Path()); err != nil {
-			return err
-		}
+func (a publicationAnchor) RemoveFile(name string) error {
+	if a.rw.remove == nil {
+		return a.Anchor.RemoveFile(name)
 	}
-	return a.Anchor.Sync()
+	return a.rw.remove(a.Path(), name, func() error { return a.Anchor.RemoveFile(name) })
 }

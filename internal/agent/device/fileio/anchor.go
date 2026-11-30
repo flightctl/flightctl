@@ -34,6 +34,7 @@ const (
 // can inject failures at the operating-system boundary.
 type sysOps struct {
 	fstat     func(fd int, stat *unix.Stat_t) error
+	fsync     func(fd int) error
 	unlinkat  func(dirfd int, path string, flags int) error
 	renameat2 func(olddirfd int, oldpath string, newdirfd int, newpath string, flags uint) error
 	fstatat   func(dirfd int, path string, stat *unix.Stat_t, flags int) error
@@ -42,6 +43,7 @@ type sysOps struct {
 
 var defaultSysOps = &sysOps{
 	fstat:     unix.Fstat,
+	fsync:     unix.Fsync,
 	unlinkat:  unix.Unlinkat,
 	renameat2: unix.Renameat2,
 	fstatat:   unix.Fstatat,
@@ -810,10 +812,7 @@ func (a *anchor) RemoveFile(name string) error {
 	if err := validName(name); err != nil {
 		return err
 	}
-	if err := a.sys.unlinkat(a.fd, name, 0); err != nil {
-		if errors.Is(err, unix.ENOENT) {
-			return nil
-		}
+	if err := a.sys.unlinkat(a.fd, name, 0); err != nil && !errors.Is(err, unix.ENOENT) {
 		return fmt.Errorf("remove file %w: %w", errors.WithElement(path.Join(a.path, name)), err)
 	}
 	return a.Sync()
@@ -917,7 +916,7 @@ func (a *anchor) GetXattr(rel, attr string, limit int) ([]byte, XattrState, erro
 }
 
 func (a *anchor) Sync() error {
-	if err := unix.Fsync(a.fd); err != nil {
+	if err := a.sys.fsync(a.fd); err != nil {
 		return fmt.Errorf("sync %w: %w", errors.WithElement(a.path), err)
 	}
 	return nil

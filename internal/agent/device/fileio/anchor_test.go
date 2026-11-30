@@ -319,6 +319,14 @@ func TestAnchorRemoveFile(t *testing.T) {
 	require.ErrorIs(t, data.RemoveFile("../auth.json"), errors.ErrInvalidPath)
 }
 
+func TestAnchorRemoveFileSyncsAbsentEntry(t *testing.T) {
+	rw, _ := anchorFixture(t)
+	sys := *defaultSysOps
+	sys.fsync = func(int) error { return unix.EIO }
+	dir := openWithSys(t, rw, "/data", &sys)
+	require.ErrorIs(t, dir.RemoveFile("absent"), unix.EIO)
+}
+
 func TestAnchorOpenDir(t *testing.T) {
 	t.Run("When the directory is absent it should create it with the requested mode and open it", func(t *testing.T) {
 		require := require.New(t)
