@@ -205,10 +205,13 @@ func readRequest(path string) (request, error) {
 	if err != nil {
 		return request{}, fmt.Errorf("open request: %w", err)
 	}
-	defer func() { _ = file.Close() }()
 	data, err := io.ReadAll(io.LimitReader(file, maxRequestBytes+1))
+	closeErr := file.Close()
 	if err != nil {
 		return request{}, fmt.Errorf("read request: %w", err)
+	}
+	if closeErr != nil {
+		return request{}, fmt.Errorf("close request: %w", closeErr)
 	}
 	if len(data) > maxRequestBytes {
 		return request{}, fmt.Errorf("request exceeds %d bytes", maxRequestBytes)

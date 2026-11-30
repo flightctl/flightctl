@@ -2,6 +2,7 @@ package firmware
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -193,7 +194,7 @@ func TestContractBundleRunsThroughTheBoundedRunner(t *testing.T) {
 	}
 	staged, err := StageTree(t.Context(), source, cache.updaters, b.raw, b.manifest, limits, runtime.GOARCH)
 	require.NoError(t, err)
-	defer func() { _ = staged.Discard(t.Context()) }()
+	t.Cleanup(func() { require.NoError(t, staged.Discard(context.Background())) })
 	name := strings.TrimPrefix(b.descriptor.PackageDigest, "sha256:")
 	_, err = staged.Publish(t.Context(), name)
 	require.NoError(t, err)
