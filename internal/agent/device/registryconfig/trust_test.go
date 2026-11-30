@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/containers/image/v5/pkg/sysregistriesv2"
+	"github.com/containers/image/v5/types"
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/device/config"
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
@@ -266,4 +268,120 @@ func TestRegistryTrustRejectsInvalidCertificateRecord(t *testing.T) {
 			assertSystemFile(t, filepath.Join(root, caPath("registry.example.com")), ca)
 		})
 	}
+}
+
+var aggregatePath = filepath.Join(consts.ContainersRegistriesConfDir, "90-flightctl.conf")
+
+// nativeInsecure reports the insecure setting containers/image resolves for
+// registry from the configuration beneath root.
+func nativeInsecure(t *testing.T, root, registry string) bool {
+	t.Helper()
+	sysregistriesv2.InvalidateCache()
+	mainConf := filepath.Join(root, consts.ContainersRegistriesConfPath)
+	if _, err := os.Stat(mainConf); os.IsNotExist(err) {
+		mainConf = filepath.Join(t.TempDir(), "empty.conf")
+		require.NoError(t, os.WriteFile(mainConf, nil, 0o600))
+	}
+	sys := &types.SystemContext{
+		SystemRegistriesConfPath:    mainConf,
+		SystemRegistriesConfDirPath: filepath.Join(root, consts.ContainersRegistriesConfDir),
+	}
+	reg, err := sysregistriesv2.FindRegistry(sys, registry+"/team/app")
+	require.NoError(t, err)
+	return reg != nil && reg.Insecure
+}
+
+func TestRegistryPolicyMapsTransportToInsecureMode(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		endpoint endpoint
+		insecure bool
+	}{
+		{name: "When HTTPS skips verification it should use insecure mode", endpoint: endpoint{skip: true}, insecure: true},
+		{name: "When HTTPS verifies certificates it should keep verified HTTPS"},
+		{name: "When a verified endpoint delivers a CA it should not enable insecure mode", endpoint: endpoint{ca: testCA(t, "ca")}},
+		{name: "When a verified endpoint delivers a credential it should not enable insecure mode", endpoint: endpoint{password: "synthetic"}},
+		{name: "When the endpoint uses HTTP it should use insecure mode", endpoint: endpoint{scheme: v1beta1.RegistrySchemeHTTP}, insecure: true},
+		{name: "When HTTP also skips verification it should use insecure mode", endpoint: endpoint{scheme: v1beta1.RegistrySchemeHTTP, skip: true}, insecure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, root := trustFixture(t)
+			tc.endpoint.registry = "registry.example.com:5000"
+			desired := registrySpec(t, tc.endpoint)
+
+			require.NoError(t, mgr.BeforeUpdate(t.Context(), desired))
+			require.Equal(t, tc.insecure, mgr.StagedTransport().Insecure["registry.example.com:5000"])
+			require.NoFileExists(t, filepath.Join(root, aggregatePath))
+
+			paths, err := mgr.Sync(t.Context(), desired)
+			require.NoError(t, err)
+			require.Equal(t, tc.insecure, nativeInsecure(t, root, "registry.example.com:5000"))
+			if tc.insecure {
+				require.Contains(t, paths, aggregatePath)
+				info, err := os.Stat(filepath.Join(root, aggregatePath))
+				require.NoError(t, err)
+				require.Equal(t, fs.FileMode(0o644), info.Mode().Perm())
+			} else {
+				require.NotContains(t, paths, aggregatePath)
+				require.NoFileExists(t, filepath.Join(root, aggregatePath))
+			}
+			require.NoFileExists(t, filepath.Join(root, consts.ContainersRegistriesConfPath))
+			require.NoError(t, mgr.AfterUpdate(t.Context(), desired))
+			require.Empty(t, mgr.StagedTransport().Insecure)
+		})
+	}
+}
+
+func TestRegistryPolicyAggregateIsDeterministic(t *testing.T) {
+	a := endpoint{registry: "a.example.com", skip: true, password: "synthetic"}
+	b := endpoint{registry: "b.example.com:5000", scheme: v1beta1.RegistrySchemeHTTP}
+	c := endpoint{registry: "c.example.com", ca: testCA(t, "c")}
+	var want []byte
+	for _, order := range [][]endpoint{{a, b, c}, {c, b, a}, {b, c, a}} {
+		mgr, root := trustFixture(t)
+		mainConf := filepath.Join(root, consts.ContainersRegistriesConfPath)
+		require.NoError(t, os.WriteFile(mainConf, []byte("unqualified-search-registries = []\n"), 0o600))
+		require.NoError(t, syncError(mgr.Sync(t.Context(), registrySpec(t, order...))))
+		got, err := os.ReadFile(filepath.Join(root, aggregatePath))
+		require.NoError(t, err)
+		if want == nil {
+			want = got
+		}
+		require.Equal(t, string(want), string(got))
+		require.True(t, nativeInsecure(t, root, "a.example.com"))
+		require.True(t, nativeInsecure(t, root, "b.example.com:5000"))
+		require.False(t, nativeInsecure(t, root, "c.example.com"))
+		main, err := os.ReadFile(mainConf)
+		require.NoError(t, err)
+		require.Equal(t, "unqualified-search-registries = []\n", string(main))
+	}
+}
+
+func TestRegistryPolicyRemovesEntriesWithTheirLastNeed(t *testing.T) {
+	mgr, root := trustFixture(t)
+	a := endpoint{registry: "a.example.com", skip: true}
+	b := endpoint{registry: "b.example.com", scheme: v1beta1.RegistrySchemeHTTP}
+	require.NoError(t, syncError(mgr.Sync(t.Context(), registrySpec(t, a, b))))
+	require.True(t, nativeInsecure(t, root, "a.example.com"))
+	require.True(t, nativeInsecure(t, root, "b.example.com"))
+
+	require.NoError(t, syncError(mgr.Sync(t.Context(), registrySpec(t, b, endpoint{registry: "a.example.com"}))))
+	require.False(t, nativeInsecure(t, root, "a.example.com"))
+	require.True(t, nativeInsecure(t, root, "b.example.com"))
+
+	paths, err := mgr.Sync(t.Context(), registrySpec(t, endpoint{registry: "b.example.com", ca: testCA(t, "b")}))
+	require.NoError(t, err)
+	require.NotContains(t, paths, aggregatePath)
+	require.NoFileExists(t, filepath.Join(root, aggregatePath))
+	require.DirExists(t, filepath.Join(root, consts.ContainersRegistriesConfDir))
+	require.FileExists(t, filepath.Join(root, caPath("b.example.com")))
+}
+
+func TestRegistryPolicyRejectsInvalidRecord(t *testing.T) {
+	mgr, root := trustFixture(t)
+	require.NoError(t, syncError(mgr.Sync(t.Context(), registrySpec(t, endpoint{registry: "a.example.com", skip: true}))))
+	record := `{"version":2,"outputs":[{"kind":"policy","path":"/etc/containers/registries.conf","uid":0,"gid":0,"installed":"synthetic-marker"}]}`
+	require.NoError(t, os.WriteFile(filepath.Join(root, dataDir, "registry-config/outputs.json"), []byte(record), 0o600))
+	require.Error(t, syncError(mgr.Sync(t.Context(), &v1beta1.DeviceSpec{})))
+	require.True(t, nativeInsecure(t, root, "a.example.com"))
 }
