@@ -87,6 +87,59 @@ func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]stri
 	return slices.Sorted(maps.Keys(plan.files)), nil
 }
 
+// withdrawPolicy removes a previously published policy aggregate so that
+// required pulls observe only authored policy. An authored file that already
+// replaced the aggregate at the same path is kept.
+func (m *manager) withdrawPolicy(ctx context.Context, plan desiredOutputs) error {
+	rw, err := m.factory(v1beta1.CurrentProcessUsername)
+	if err != nil {
+		return err
+	}
+	dir, err := m.openRecordDir(rw, false)
+	if err != nil || dir == nil {
+		return err
+	}
+	defer dir.Close()
+	previous, err := m.readRecord(dir)
+	if err != nil {
+		return err
+	}
+	path := consts.ContainersPolicyAggregatePath
+	entry, ok := previous[path]
+	if !ok {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	remove := true
+	if _, authored := plan.authored.File(path); authored {
+		if remove, err = stillPublished(rw, entry); err != nil {
+			return err
+		}
+	}
+	if remove {
+		if err := removeOutput(rw, entry); err != nil {
+			return err
+		}
+	}
+	delete(previous, path)
+	return writeRecord(dir, previous)
+}
+
+// stillPublished reports whether the file at entry's path carries one of its
+// publication markers.
+func stillPublished(rw fileio.ReadWriter, entry recordOutput) (bool, error) {
+	file, _ := entry.target() // readRecord has validated the path.
+	dir, err := openOutputDir(rw, file, destinationOptions{readOnly: true})
+	if err != nil || dir == nil {
+		return false, err
+	}
+	defer dir.Close()
+	id, err := publishedID(dir, file.name(), entry)
+	return id != "", err
+}
+
 func (m *manager) openRecordDir(rw fileio.ReadWriter, create bool) (fileio.Anchor, error) {
 	if !filepath.IsAbs(m.dataDir) || m.dataDir == "/" {
 		return nil, fmt.Errorf("invalid data directory for registry configuration")

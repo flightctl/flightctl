@@ -79,6 +79,8 @@ type desiredOutputs struct {
 	authored config.AuthoredFiles
 	// insecure holds the endpoints that use containers/image insecure mode.
 	insecure map[string]bool
+	// policySuppressed is set when authored policy owns all registry policy.
+	policySuppressed bool
 }
 
 type authEntry struct {
@@ -110,7 +112,10 @@ func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec) (desire
 	if err := planCertificates(registries, authored, plan.files); err != nil {
 		return desiredOutputs{}, err
 	}
-	planPolicy(registries, &plan)
+	plan.policySuppressed = policySuppressed(authored)
+	if !plan.policySuppressed {
+		planPolicy(registries, &plan)
+	}
 	if len(groups) == 0 {
 		return plan, nil
 	}
@@ -207,6 +212,19 @@ func planPolicy(registries []v1beta1.RegistryConfigResource, plan *desiredOutput
 	}
 	path := consts.ContainersPolicyAggregatePath
 	plan.files[path] = output{kind: kindPolicy, path: path, data: encodePolicyAggregate(plan.insecure)}
+}
+
+// policySuppressed reports whether an authored file at the main
+// registries.conf or directly in its drop-in directory with a .conf suffix
+// exists. Its presence alone makes all registry policy operator-owned; its
+// contents are never read.
+func policySuppressed(authored config.AuthoredFiles) bool {
+	for path := range authored {
+		if path == consts.ContainersRegistriesConfPath || (filepath.Dir(path) == consts.ContainersRegistriesConfDir && strings.HasSuffix(path, ".conf")) {
+			return true
+		}
+	}
+	return false
 }
 
 // transportInsecure maps rendered transport settings to containers/image
