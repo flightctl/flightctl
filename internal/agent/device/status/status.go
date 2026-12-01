@@ -22,6 +22,9 @@ const (
 	statusUpdateTimeout = 60 * time.Second
 )
 
+// ErrFirmwareReportUnavailable omits firmware from status writes while collection retries.
+var ErrFirmwareReportUnavailable = errors.New("firmware report unavailable")
+
 var _ Manager = (*StatusManager)(nil)
 
 // NewManager creates a new device status manager.
@@ -74,6 +77,7 @@ type StatusManager struct {
 	criticalCh        chan struct{}
 	device            *v1beta1.Device
 	lastStatus        *v1beta1.DeviceStatus
+	omitFirmware      bool
 
 	log *log.PrefixLogger
 }
@@ -177,10 +181,16 @@ func (m *StatusManager) Collect(ctx context.Context, opts ...CollectorOpt) error
 // collect assumes the lock is held
 func (m *StatusManager) collect(ctx context.Context, opts ...CollectorOpt) error {
 	m.reset()
+	m.omitFirmware = false
 
 	errs := []error{}
 	for _, export := range m.exporters {
 		if err := export.Status(ctx, m.device.Status, opts...); err != nil {
+			if errors.Is(err, ErrFirmwareReportUnavailable) {
+				m.omitFirmware = true
+				m.log.Warn(err)
+				continue
+			}
 			if errors.Is(err, context.Canceled) {
 				return nil
 			}
@@ -213,16 +223,22 @@ func (m *StatusManager) ReloadCollect(ctx context.Context, _ *config.Config) err
 // Returns true if the status was sent or no changes require an update.
 // Returns false on failure; lastStatus is left unchanged to allow retry.
 func (m *StatusManager) update(ctx context.Context) bool {
-	if reflect.DeepEqual(m.lastStatus, m.device.Status) {
+	device := *m.device
+	if m.omitFirmware {
+		status := *device.Status
+		status.Firmware = nil
+		device.Status = &status
+	}
+	if reflect.DeepEqual(m.lastStatus, device.Status) {
 		return true
 	}
 	ctx, cancel := context.WithTimeout(ctx, statusUpdateTimeout)
 	defer cancel()
-	if err := m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, *m.device); err != nil {
+	if err := m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device); err != nil {
 		m.log.Warnf("Failed to update device status: %v", err)
 		return false
 	}
-	st, ok := deepcopy.Copy(m.device.Status).(*v1beta1.DeviceStatus)
+	st, ok := deepcopy.Copy(device.Status).(*v1beta1.DeviceStatus)
 	if !ok {
 		m.log.Warn("Failed to deep copy device status")
 		return false
@@ -316,6 +332,9 @@ func (m *StatusManager) UpdateCritical(ctx context.Context) error {
 	// holds the pre-alert state. Before anything was pushed there is no
 	// server state to diff against, so fall back to the collected status.
 	baseline := m.lastStatus
+	if m.omitFirmware {
+		after.Firmware = nil
+	}
 	m.mu.Unlock()
 	if baseline == nil {
 		baseline = before

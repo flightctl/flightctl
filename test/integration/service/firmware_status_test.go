@@ -720,6 +720,65 @@ var _ = Describe("Firmware status writes at the write boundary", func() {
 			Expect(firmware["components"]).To(HaveLen(1))
 		})
 
+		It("When firmware sequencing recovers it should reject an old range and retain attempt patches", func() {
+			report := firmwareStatusOf(firmwareStatusDocument("attempt-1", api.FirmwareAttemptPhaseStaging, observationSchemaDigest))
+			report.Support = &api.FirmwareSupportStatus{ApiVersion: 1, Supported: true, Updaters: []api.FirmwareSupportedUpdater{}}
+			report.ReportSequence = lo.ToPtr(int64(10))
+			storeFirmwareStatus(report)
+			path := "/devices/" + deviceName + "/status"
+
+			By("reading the stored sequence through the authenticated status endpoint")
+			code, body := send(agentServer, http.MethodPatch, path, mustJSON(api.PatchRequest{
+				{Op: api.Test, Path: "/metadata/name", Value: deviceName},
+			}))
+			Expect(code).To(Equal(http.StatusOK), body)
+			var device api.Device
+			Expect(json.Unmarshal([]byte(body), &device)).To(Succeed())
+			Expect(device.Status.Firmware.ReportSequence).To(Equal(report.ReportSequence))
+
+			reset := api.FirmwareStatus{
+				BootID: "boot-2", ObservedAt: report.ObservedAt.Add(-time.Hour),
+				Components: []api.FirmwareComponentStatus{}, ReadinessOnly: lo.ToPtr(true),
+				ReportSequence: lo.ToPtr(int64(1 << 32)),
+			}
+			patch := api.PatchRequest{
+				{Op: api.Test, Path: "/status/firmware/reportSequence", Value: 9},
+				{Op: api.Replace, Path: "/status/firmware", Value: reset},
+			}
+			By("requiring a matching sequence before publishing unknown readiness")
+			code, body = send(agentServer, http.MethodPatch, path, mustJSON(patch))
+			Expect(code).To(Equal(http.StatusBadRequest), body)
+			Expect(stored().Status.Firmware.Support).NotTo(BeNil())
+			patch[0].Value = lo.FromPtr(report.ReportSequence)
+			code, body = send(agentServer, http.MethodPatch, path, mustJSON(patch))
+			Expect(code).To(Equal(http.StatusOK), body)
+			got := stored().Status.Firmware
+			Expect(got.ReportSequence).To(Equal(reset.ReportSequence))
+			Expect(got.Support).To(BeNil())
+			Expect(got.Attempt).To(Equal(report.Attempt))
+			Expect(got.Components).To(Equal(report.Components))
+
+			By("discarding an in-flight report that the server had never seen")
+			report.ReportSequence = lo.ToPtr(int64(11))
+			code, body = send(agentServer, http.MethodPut, path, statusBody(report))
+			Expect(code).To(Equal(http.StatusOK), body)
+			Expect(stored().Status.Firmware).To(Equal(got))
+
+			By("updating the stored attempt without reserving a new observation sequence")
+			code, body = send(agentServer, http.MethodPatch, path, `[{"op":"replace","path":"/status/firmware/attempt/phase","value":"Verifying"}]`)
+			Expect(code).To(Equal(http.StatusOK), body)
+			Expect(stored().Status.Firmware.Attempt.Phase).To(Equal(api.FirmwareAttemptPhaseVerifying))
+			Expect(stored().Status.Firmware.ReportSequence).To(Equal(reset.ReportSequence))
+
+			By("returning an error when a full patch supplies a stale firmware report")
+			code, body = send(agentServer, http.MethodPatch, path, mustJSON(api.PatchRequest{
+				{Op: api.Replace, Path: "/status/firmware", Value: report},
+			}))
+			Expect(code).To(Equal(http.StatusBadRequest), body)
+			Expect(body).To(ContainSubstring("stale firmware report"))
+			Expect(stored().Status.Firmware.Attempt.Phase).To(Equal(api.FirmwareAttemptPhaseVerifying))
+		})
+
 		It("When a resource patch tries to change the firmware status it should reject it", func() {
 			storeFirmwareStatus(firmwareStatusOf(firmwareStatusDocument("attempt-1", api.FirmwareAttemptPhaseStaging, observationSchemaDigest)))
 			before := stored()

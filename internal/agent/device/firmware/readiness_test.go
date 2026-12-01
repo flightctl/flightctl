@@ -7,11 +7,16 @@ import (
 	"testing"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agent/client"
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
+	statusmanager "github.com/flightctl/flightctl/internal/agent/device/status"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
+	agentclient "github.com/flightctl/flightctl/internal/api/client/agent"
+	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 func TestReadinessAssessment(t *testing.T) {
@@ -147,6 +152,7 @@ func TestReadinessStatusWithoutDesiredFirmware(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) { return tc.host, nil }, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
+			m.recoverSequence = newDeviceSequence
 			m.arch = "arm64"
 			var status api.DeviceStatus
 			require.NoError(t, m.Status(context.Background(), &status))
@@ -166,6 +172,7 @@ func TestReadinessStatusPreservesFirmwareHistory(t *testing.T) {
 	m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) {
 		return systeminfo.FirmwareHostInfo{BootID: bootID}, nil
 	}, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
+	m.recoverSequence = newDeviceSequence
 	prior := &api.FirmwareStatus{
 		BootID: "boot-1", Support: &api.FirmwareSupportStatus{Supported: true},
 		Attempt:    &api.FirmwareAttemptStatus{Id: "attempt"},
@@ -196,6 +203,7 @@ func TestReadinessKnownNonOrinArchitecture(t *testing.T) {
 	m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) {
 		return systeminfo.FirmwareHostInfo{BootID: "boot"}, nil
 	}, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
+	m.recoverSequence = newDeviceSequence
 	m.arch = "amd64"
 	var status api.DeviceStatus
 	require.NoError(t, m.Status(context.Background(), &status))
@@ -215,6 +223,7 @@ func TestReadinessReportSequenceSurvivesRestart(t *testing.T) {
 	readHost := func(context.Context) (systeminfo.FirmwareHostInfo, error) { return host, nil }
 
 	manager := NewReadinessManager(readHost, rw, dataDir)
+	manager.recoverSequence = newDeviceSequence
 	var initial api.DeviceStatus
 	require.NoError(t, manager.Status(ctx, &initial))
 	require.Equal(t, lo.ToPtr(int64(1)), initial.Firmware.ReportSequence)
@@ -231,4 +240,60 @@ func TestReadinessReportSequenceSurvivesRestart(t *testing.T) {
 	var failed api.DeviceStatus
 	require.ErrorContains(t, manager.Status(ctx, &failed), "invalid firmware report sequence")
 	require.Nil(t, failed.Firmware)
+}
+
+func newDeviceSequence(context.Context, Readiness) (int64, error) {
+	return 0, nil
+}
+
+func TestFirmwareSequenceFailureDoesNotBlockDeviceStatus(t *testing.T) {
+	ctx := context.Background()
+	rw := fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter())
+	readiness := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) {
+		return systeminfo.FirmwareHostInfo{BootID: "new-boot"}, nil
+	}, rw, t.TempDir())
+	require.NoError(t, rw.WriteFileDurable(readiness.sequencePath, []byte("invalid"), 0o700, 0o600))
+
+	const name = "device"
+	client := client.NewMockManagement(gomock.NewController(t))
+	manager := statusmanager.NewManager(name, log.NewPrefixLogger("test"))
+	manager.RegisterStatusExporter(readiness)
+	manager.SetClient(client)
+	attempt := &api.FirmwareAttemptStatus{Id: "attempt"}
+	previous := &api.FirmwareStatus{BootID: "old-boot", Attempt: attempt, ReportSequence: lo.ToPtr(int64(7))}
+	condition := api.Condition{Type: api.ConditionTypeDeviceUpdating, Status: api.ConditionStatusTrue, Reason: "Preparing"}
+
+	gomock.InOrder(
+		client.EXPECT().UpdateDeviceStatus(gomock.Any(), name, gomock.Any()).DoAndReturn(
+			func(_ context.Context, _ string, d api.Device, _ ...agentclient.RequestEditorFn) error {
+				require.Nil(t, d.Status.Firmware)
+				return nil
+			}).Times(2),
+		client.EXPECT().UpdateDeviceStatus(gomock.Any(), name, gomock.Any()).DoAndReturn(
+			func(_ context.Context, _ string, d api.Device, _ ...agentclient.RequestEditorFn) error {
+				require.Nil(t, d.Status.Firmware)
+				require.NotNil(t, api.FindStatusCondition(d.Status.Conditions, condition.Type))
+				return nil
+			}),
+		client.EXPECT().UpdateDeviceStatus(gomock.Any(), name, gomock.Any()).DoAndReturn(
+			func(_ context.Context, _ string, d api.Device, _ ...agentclient.RequestEditorFn) error {
+				require.Equal(t, lo.ToPtr(int64(8)), d.Status.Firmware.ReportSequence)
+				require.Equal(t, attempt, d.Status.Firmware.Attempt)
+				return nil
+			}),
+	)
+	_, err := manager.Update(ctx, func(s *api.DeviceStatus) error {
+		s.Firmware = previous
+		return nil
+	})
+	require.NoError(t, err)
+
+	manager.InvalidateLastStatus()
+	// Drive the periodic sync path after the local attempt is populated.
+	require.NoError(t, manager.Sync(ctx))
+	require.NoError(t, manager.UpdateCondition(ctx, condition))
+	require.Equal(t, previous, manager.Get(ctx).Firmware)
+
+	require.NoError(t, readiness.persistReportSequence(7))
+	require.NoError(t, manager.Sync(ctx))
 }

@@ -827,7 +827,7 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 	if err := preserveEnrollmentCredentialStatusOnPatch(current, patched, patch, refreshLastSeen); err != nil {
 		return nil, err
 	}
-	if err := applyFirmwareStatusPatchOutcome(firmwareOutcome, storedFirmwareStatus(current), patched); err != nil {
+	if err := applyFirmwareStatusPatchOutcome(firmwareOutcome, storedFirmwareStatus(current), patched, firmwareAttemptOnlyPatch(patch)); err != nil {
 		return nil, err
 	}
 	common.NilOutManagedObjectMetaProperties(&patched.Metadata)
@@ -838,7 +838,7 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 // applyFirmwareStatusPatchOutcome keeps the stored firmware status when a
 // status patch omits it, and rejects a patch whose firmware status, removed or
 // rewritten, would erase an outstanding attempt.
-func applyFirmwareStatusPatchOutcome(outcome common.FirmwareStatusPatchOutcome, stored *domain.FirmwareStatus, patched *domain.Device) error {
+func applyFirmwareStatusPatchOutcome(outcome common.FirmwareStatusPatchOutcome, stored *domain.FirmwareStatus, patched *domain.Device, attemptOnly bool) error {
 	if (outcome == common.FirmwareStatusOmitted || outcome == common.FirmwareStatusRemoved) && patched.Status == nil && stored != nil {
 		return errors.New("status cannot be removed while firmware status exists")
 	}
@@ -863,12 +863,39 @@ func applyFirmwareStatusPatchOutcome(outcome common.FirmwareStatusPatchOutcome, 
 				return err
 			}
 		}
+		if attemptOnly {
+			return common.CheckFirmwareAttemptRetained(stored, reported)
+		}
 		candidate := mergeFirmwareReadiness(stored, reported)
+		if stored != nil && stored.ReportSequence != nil && candidate == stored &&
+			!common.FirmwareStatusEqual(stored, reported) {
+			return errors.New("status.firmware: patch contains a stale firmware report")
+		}
 		if patched.Status != nil {
 			patched.Status.Firmware = candidate
 		}
 		return common.CheckFirmwareAttemptRetained(stored, candidate)
 	}
+}
+
+// firmwareAttemptOnlyPatch identifies edits to the attempt already in storage.
+// Other firmware writes pass through report freshness checks.
+func firmwareAttemptOnlyPatch(patch domain.PatchRequest) bool {
+	const firmwarePath = "/status/firmware"
+	const attemptPath = firmwarePath + "/attempt"
+	found := false
+	for _, operation := range patch {
+		path := operation.Path
+		switch {
+		case operation.Op == "test":
+			continue
+		case path == attemptPath || strings.HasPrefix(path, attemptPath+"/"):
+			found = true
+		case path == "" || path == "/status" || path == firmwarePath || strings.HasPrefix(path, firmwarePath+"/"):
+			return false
+		}
+	}
+	return found
 }
 
 func rejectEnrollmentHooksChangeViaStatusPatch(current, patched *domain.Device) error {
