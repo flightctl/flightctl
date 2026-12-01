@@ -102,16 +102,20 @@ func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec) (desire
 	if err != nil {
 		return desiredOutputs{}, err
 	}
-	groups, err := m.groupAccess(ctx, registries)
-	if err != nil {
+	if err := m.planAuth(ctx, registries, &plan); err != nil {
 		return desiredOutputs{}, err
 	}
-	if len(groups) == 0 {
-		return plan, nil
+	return plan, nil
+}
+
+func (m *manager) planAuth(ctx context.Context, registries []v1beta1.RegistryConfigResource, plan *desiredOutputs) error {
+	groups, err := m.groupAccess(ctx, registries)
+	if err != nil || len(groups) == 0 {
+		return err
 	}
 	rw, err := m.factory(v1beta1.CurrentProcessUsername)
 	if err != nil {
-		return desiredOutputs{}, err
+		return err
 	}
 	for _, path := range slices.Sorted(maps.Keys(groups)) {
 		group := groups[path]
@@ -123,7 +127,7 @@ func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec) (desire
 		}
 		a, err := openDestination(rw, group.account, destinationOptions{readOnly: true, checkParentOwner: true})
 		if err != nil {
-			return desiredOutputs{}, fmt.Errorf("%w: resolve destination: %w", deviceerrors.ErrInvalidConfigResource, err)
+			return fmt.Errorf("%w: resolve destination: %w", deviceerrors.ErrInvalidConfigResource, err)
 		}
 		if a != nil {
 			_ = a.Close() // The read-only destination check has finished.
@@ -132,11 +136,11 @@ func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec) (desire
 			Auths map[string]authEntry `json:"auths"`
 		}{group.entries})
 		if err != nil {
-			return desiredOutputs{}, fmt.Errorf("encode container authentication: %w", err)
+			return fmt.Errorf("encode container authentication: %w", err)
 		}
 		plan.files[path] = output{kind: kindAuth, path: path, account: group.account, data: data}
 	}
-	return plan, nil
+	return nil
 }
 
 func planTrust(spec *v1beta1.DeviceSpec) ([]v1beta1.RegistryConfigResource, desiredOutputs, error) {

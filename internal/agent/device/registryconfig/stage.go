@@ -47,9 +47,16 @@ func (m *manager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.De
 		return err
 	}
 	committed := plan
+	reconcileAuth := true
 	if current != desired {
-		_, committed, err = planTrust(current)
+		var registries []v1beta1.RegistryConfigResource
+		registries, committed, err = planTrust(current)
 		if err != nil {
+			return err
+		}
+		// An incomplete committed auth plan cannot distinguish obsolete paths from unresolved accounts.
+		reconcileAuth = m.planAuth(ctx, registries, &committed) == nil
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 	}
@@ -82,7 +89,7 @@ func (m *manager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.De
 	m.preparedFor = desired
 	m.staged = next
 	m.insecure = plan.insecure
-	return m.prepareLive(ctx, plan, committed)
+	return m.prepareLive(ctx, plan, committed, reconcileAuth)
 }
 
 func (m *manager) StageAuthoredAuth(user v1beta1.Username, data []byte) (string, error) {

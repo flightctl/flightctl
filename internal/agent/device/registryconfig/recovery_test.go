@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/config"
+	"github.com/flightctl/flightctl/internal/agent/device/dependency"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	"github.com/flightctl/flightctl/internal/agent/device/registryconfig"
 	"github.com/flightctl/flightctl/pkg/log"
@@ -79,18 +81,155 @@ func TestRegistryTrustSupersession(t *testing.T) {
 	}
 }
 
-func TestRegistryPreparationDoesNotResolveCommittedAccounts(t *testing.T) {
-	base, root := trustFixture(t)
-	ctx := t.Context()
-	const host = "committed.example.com"
-	ca := testCA(t, "committed")
-	current := registrySpec(t, endpoint{registry: host, ca: ca, password: "synthetic"})
-	require.NoError(t, syncError(base.Sync(ctx, current)))
-	mgr := registryconfig.NewManager(fileio.NewReadWriterFactory(root), dataDir, registryconfig.WithAccountLookup(func(v1beta1.Username) (userutil.Account, error) {
-		return userutil.Account{}, errors.New("committed account is unavailable")
-	}))
-	require.NoError(t, mgr.BeforeUpdate(ctx, current, &v1beta1.DeviceSpec{}))
-	assertSystemFile(t, filepath.Join(root, caPath(host)), ca)
+func TestRegistryTrustRecoveryAtAuthoredPath(t *testing.T) {
+	for _, tc := range []struct {
+		name                          string
+		currentAuthored, handoverDone bool
+	}{
+		{name: "When selected intent authors a previously generated CA it should restore committed trust before pulls"},
+		{name: "When committed intent authors the CA it should leave restoration to ordinary config", currentAuthored: true},
+		{name: "When ordinary config replaced the CA it should keep the authored replacement", handoverDone: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			mgr, root := trustFixture(t)
+			const host = "authored.example.com"
+			path := caPath(host)
+			committed, provisional, authored := testCA(t, "committed"), testCA(t, "provisional"), testCA(t, "authored")
+			factory := fileio.NewReadWriterFactory(root)
+			rw, err := factory(v1beta1.CurrentProcessUsername)
+			require.NoError(t, err)
+			controller := config.NewController(rw, dataDir, log.NewPrefixLogger("handover"))
+			file := v1beta1.FileSpec{Path: path, Content: string(authored), User: v1beta1.Username(strconv.Itoa(os.Geteuid())), Group: strconv.Itoa(os.Getegid())}
+			current := registrySpec(t, endpoint{registry: host, ca: committed})
+			if tc.currentAuthored {
+				current = withAuthored(t, &v1beta1.DeviceSpec{}, file)
+				require.NoError(t, controller.Sync(ctx, &v1beta1.DeviceSpec{}, current))
+			}
+			require.NoError(t, syncError(mgr.Sync(ctx, current)))
+			older := registrySpec(t, endpoint{registry: host, ca: provisional})
+			require.NoError(t, mgr.BeforeUpdate(ctx, current, older))
+			assertSystemFile(t, rw.PathFor(path), provisional)
+
+			selected := withAuthored(t, &v1beta1.DeviceSpec{}, file)
+			want := committed
+			if tc.currentAuthored {
+				want = provisional
+			}
+			if tc.handoverDone {
+				outputs, err := mgr.Sync(ctx, selected)
+				require.NoError(t, err)
+				require.NoError(t, controller.Sync(ctx, current, selected, config.WithHandlerOutputPaths(outputs)))
+				want = authored
+			}
+			before := statFile(t, rw.PathFor(path))
+			restarted := registryconfig.NewManager(factory, dataDir, registryconfig.WithAccountLookup(fixtureAccount))
+			require.NoError(t, restarted.BeforeUpdate(ctx, current, selected))
+			got, err := rw.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, want, got)
+			if tc.handoverDone {
+				require.True(t, os.SameFile(before, statFile(t, rw.PathFor(path))))
+			}
+		})
+	}
+}
+
+func TestRegistryAuthRecoveryAfterInterruptedCommit(t *testing.T) {
+	const oldPassword, interruptedPassword, selectedPassword = "committed", "interrupted", "selected"
+	for _, tc := range []struct {
+		name, current, selected, wantLive string
+		accountUnavailable, authored      bool
+		applied                           bool
+	}{
+		{name: "When selected access is anonymous it should withdraw uncommitted auth before fallback lookup"},
+		{name: "When committed auth was rotated it should restore committed auth", current: oldPassword, wantLive: oldPassword},
+		{name: "When selected intent generates auth at the same path it should stage auth without modifying the live file", selected: selectedPassword, wantLive: interruptedPassword},
+		{name: "When the interrupted version is reselected it should leave live auth for sync", selected: interruptedPassword, wantLive: interruptedPassword},
+		{name: "When the previously applied version is reselected it should preserve auth and CA inodes", selected: interruptedPassword, wantLive: interruptedPassword, applied: true},
+		{name: "When a committed account is unavailable it should keep live auth and restore trust", current: oldPassword, wantLive: interruptedPassword, accountUnavailable: true},
+		{name: "When committed intent authors auth it should leave restoration to ordinary config", wantLive: interruptedPassword, authored: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			mgr, root := trustFixture(t)
+			const host = "interrupted.example.com"
+			user := v1beta1.Username("workload")
+			path := live(namedHome)
+			liveAuth := filepath.Join(root, path)
+			liveCA := filepath.Join(root, caPath(host))
+			oldCA, newCA := testCA(t, "committed"), testCA(t, "interrupted")
+			factory := fileio.NewReadWriterFactory(root)
+			current := registrySpec(t, endpoint{registry: host, ca: oldCA, user: &user, password: tc.current})
+			if tc.authored {
+				const authored = `{"auths":{}}`
+				current = withAuthored(t, current, v1beta1.FileSpec{Path: path, Content: authored})
+				require.NoError(t, os.MkdirAll(filepath.Dir(liveAuth), 0o700))
+				require.NoError(t, os.WriteFile(liveAuth, []byte(authored), 0o600))
+			}
+			require.NoError(t, syncError(mgr.Sync(ctx, current)))
+			older := registrySpec(t, endpoint{registry: host, ca: newCA, user: &user, password: interruptedPassword})
+			require.NoError(t, mgr.BeforeUpdate(ctx, current, older))
+			if tc.applied {
+				require.NoError(t, syncError(mgr.Sync(ctx, older)))
+			} else {
+				interrupted := errors.New("interrupted after live auth replacement")
+				breaking := registryconfig.NewManager(func(name v1beta1.Username) (fileio.ReadWriter, error) {
+					rw, err := factory(name)
+					return publicationReadWriter{ReadWriter: rw, replace: func(dir, name string, write func() error) error {
+						if err := write(); err != nil {
+							return err
+						}
+						if filepath.Join(dir, name) == path {
+							return interrupted
+						}
+						return nil
+					}}, err
+				}, dataDir, registryconfig.WithAccountLookup(fixtureAccount))
+				require.ErrorIs(t, syncError(breaking.Sync(ctx, older)), interrupted)
+			}
+			assertAuth(t, liveAuth, map[string]string{host: "test:" + interruptedPassword})
+			authBefore, caBefore := statFile(t, liveAuth), statFile(t, liveCA)
+			restarted := registryconfig.NewManager(factory, dataDir, registryconfig.WithAccountLookup(func(name v1beta1.Username) (userutil.Account, error) {
+				if tc.accountUnavailable {
+					return userutil.Account{}, errors.New("committed account is unavailable")
+				}
+				return fixtureAccount(name)
+			}))
+			selected := older
+			if tc.selected != interruptedPassword {
+				selected = registrySpec(t, endpoint{registry: host, user: &user, password: tc.selected})
+			}
+			if tc.accountUnavailable {
+				selected = &v1beta1.DeviceSpec{}
+			}
+			require.NoError(t, restarted.BeforeUpdate(ctx, current, selected))
+			if tc.selected == interruptedPassword {
+				require.True(t, os.SameFile(caBefore, statFile(t, liveCA)))
+			} else {
+				assertSystemFile(t, liveCA, oldCA)
+			}
+			if tc.wantLive == "" {
+				resolver := dependency.NewPullConfigResolver(log.NewPrefixLogger("recovery"), factory, dependency.WithGeneratedConfigSource(restarted))
+				resolver.BeforeUpdate(selected)
+				options := resolver.Options(dependency.PullConfigSpec{
+					Paths: registryconfig.ContainerAuthPaths(namedHome), OptionFn: client.WithPullSecret, UseGenerated: true, User: user,
+				})
+				require.Empty(t, options(), "an anonymous pull must not inherit superseded live auth")
+				require.NoFileExists(t, liveAuth)
+			} else {
+				assertAuth(t, liveAuth, map[string]string{host: "test:" + tc.wantLive})
+				if tc.wantLive == interruptedPassword {
+					require.True(t, os.SameFile(authBefore, statFile(t, liveAuth)))
+				}
+			}
+			staged, ok := restarted.StagedPath(path)
+			require.Equal(t, tc.selected != "", ok)
+			if ok {
+				assertAuth(t, staged, map[string]string{host: "test:" + tc.selected})
+			}
+		})
+	}
 }
 
 func TestRegistryStagingRecovery(t *testing.T) {
@@ -335,7 +474,8 @@ func TestRegistryHomeChangeAcrossRestartPreservesRenderedIdentity(t *testing.T) 
 	require.NoError(t, preparing.BeforeUpdate(ctx, intent, intent))
 	oldStage, ok := preparing.StagedPath(live(newHome))
 	require.True(t, ok)
-	require.FileExists(t, filepath.Join(root, live(namedHome)))
+	require.NoFileExists(t, filepath.Join(root, live(namedHome)))
+	require.NoFileExists(t, filepath.Join(root, live(newHome)))
 	restarted := start()
 	require.NoError(t, restarted.BeforeUpdate(ctx, intent, intent))
 	require.NoFileExists(t, oldStage)
