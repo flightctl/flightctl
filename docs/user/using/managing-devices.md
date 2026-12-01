@@ -124,6 +124,9 @@ flightctl revoke csr/<name> --reason "<reason>"
 Revocation has the following consequences:
 
 - Blocks new enrollment with the credential.
+- Disables enabled `EnrollmentApprovalPolicy` resources bound to the revoked CSR
+  in the same organization. Flight Control saves `spec.enabled` as `false` before
+  the command returns success. Each policy keeps its binding and enrollment count.
 - Denies pending Enrollment Requests bound to the revoked CSR. Each request receives a `Denied=True` condition with reason `EnrollmentCredentialRevoked`.
 - Flags devices admitted with the credential. Each device has `status.enrollmentCredential.revoked` set to `true` and receives an `EnrollmentCredentialRevoked` condition.
 - Sets `status.revocation.flaggingCompletedAt` on the CSR after all consequences complete.
