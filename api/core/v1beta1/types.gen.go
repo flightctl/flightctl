@@ -252,6 +252,13 @@ const (
 	DeviceSummaryStatusUnknown           DeviceSummaryStatusType = "Unknown"
 )
 
+// Defines values for DeviceUpdateContext.
+const (
+	DeviceUpdateContextRollbackCompleted DeviceUpdateContext = "RollbackCompleted"
+	DeviceUpdateContextRollbackFailed    DeviceUpdateContext = "RollbackFailed"
+	DeviceUpdateContextRollbackTimedOut  DeviceUpdateContext = "RollbackTimedOut"
+)
+
 // Defines values for DeviceUpdatedStatusType.
 const (
 	DeviceUpdatedStatusOutOfDate DeviceUpdatedStatusType = "OutOfDate"
@@ -558,6 +565,25 @@ const (
 // Defines values for ReferencedRepositoryUpdatedDetailsDetailType.
 const (
 	ReferencedRepositoryUpdated ReferencedRepositoryUpdatedDetailsDetailType = "ReferencedRepositoryUpdated"
+)
+
+// Defines values for RegistryConfigConsumerType.
+const (
+	Container RegistryConfigConsumerType = "container"
+	HelmChart RegistryConfigConsumerType = "helm-chart"
+	HelmImage RegistryConfigConsumerType = "helm-image"
+	Os        RegistryConfigConsumerType = "os"
+)
+
+// Defines values for RegistryConfigResourceScheme.
+const (
+	RegistrySchemeHTTP  RegistryConfigResourceScheme = "http"
+	RegistrySchemeHTTPS RegistryConfigResourceScheme = "https"
+)
+
+// Defines values for RegistryConfigResourceType.
+const (
+	Registry RegistryConfigResourceType = "registry"
 )
 
 // Defines values for RepoSpecType.
@@ -1254,6 +1280,11 @@ type ConfigProviderSpec struct {
 	union json.RawMessage
 }
 
+// ConfigResource Typed configuration intent for device components.
+type ConfigResource struct {
+	union json.RawMessage
+}
+
 // ContainerApplication defines model for ContainerApplication.
 type ContainerApplication struct {
 	// Annotations Arbitrary metadata annotations. Used internally by the control plane (e.g., flightctl.io/workload-type) when transforming application types at render time.
@@ -1763,6 +1794,9 @@ type DeviceSpec struct {
 	// Config List of config providers.
 	Config *[]ConfigProviderSpec `json:"config,omitempty"`
 
+	// ConfigResources Configuration resources that the agent translates into component-specific settings.
+	ConfigResources *[]ConfigResource `json:"configResources,omitempty"`
+
 	// Consoles The list of active console sessions.
 	Consoles *[]DeviceConsole `json:"consoles,omitempty"`
 
@@ -1847,6 +1881,9 @@ type DeviceStatus struct {
 	// Systemd List of systemd unit statuses.
 	Systemd *[]SystemdUnitStatus `json:"systemd,omitempty"`
 
+	// UpdateContext Reported terminal rollback result. Present only with an Updating condition whose status is False and reason is Error.
+	UpdateContext *DeviceUpdateContext `json:"updateContext,omitempty"`
+
 	// Updated Current status of the device update.
 	Updated DeviceUpdatedStatus `json:"updated"`
 }
@@ -1923,6 +1960,9 @@ type DeviceSystemInfoSummaryStatus struct {
 	// Status Aggregate health of the system information collection.
 	Status SystemInfoSummaryStatusType `json:"status"`
 }
+
+// DeviceUpdateContext Reported terminal rollback result. Present only with an Updating condition whose status is False and reason is Error.
+type DeviceUpdateContext string
 
 // DeviceUpdatePolicySpec Specifies the policy for managing device updates, including when updates should be downloaded and applied.
 type DeviceUpdatePolicySpec struct {
@@ -3701,16 +3741,16 @@ type OciRepoSpecScheme string
 // OciRepoSpecType The repository type discriminator.
 type OciRepoSpecType string
 
-// OneTimeWindow defines model for OneTimeWindow.
+// OneTimeWindow A date-specific maintenance window.
 type OneTimeWindow struct {
-	// At Local time at which the one-time window opens on the specified date, relative to the schedule timeZone or the device local time zone when timeZone is omitted, for example 22:00.
-	At string `json:"at"`
-
 	// Date Exact calendar date on which the one-time window opens, for example 2026-11-15.
 	Date string `json:"date"`
 
 	// StartGraceDuration The maximum duration allowed for the action to complete. The duration should be specified as a positive integer followed by a time unit. Supported time units are: `s` for seconds, `m` for minutes, `h` for hours.
 	StartGraceDuration Duration `json:"startGraceDuration"`
+
+	// StartTime Local time at which the one-time window opens on the specified date, relative to the schedule timeZone or the device local time zone when timeZone is omitted, for example 22:00.
+	StartTime string `json:"startTime"`
 }
 
 // OpenShiftProviderSpec OpenShiftProviderSpec describes an OpenShift OAuth provider configuration.
@@ -3914,6 +3954,60 @@ type ReferencedRepositoryUpdatedDetails struct {
 
 // ReferencedRepositoryUpdatedDetailsDetailType The type of detail for discriminator purposes.
 type ReferencedRepositoryUpdatedDetailsDetailType string
+
+// RegistryConfigAccess Scoped authentication and the pull contexts authorized to use it.
+type RegistryConfigAccess struct {
+	// Authentication Authentication for OCI registries.
+	Authentication *OciAuth `json:"authentication,omitempty"`
+
+	// Consumers Device pull contexts using this scoped access.
+	Consumers []RegistryConfigConsumer `json:"consumers"`
+
+	// Scope Relative OCI repository path; the empty string denotes registry-wide access.
+	Scope *string `json:"scope"`
+}
+
+// RegistryConfigConsumer A device pull context and its optional local execution user.
+type RegistryConfigConsumer struct {
+	// Type Kind of device pull context.
+	Type RegistryConfigConsumerType `json:"type"`
+
+	// User Local account name; omitted or empty selects the existing execution context.
+	User *Username `json:"user,omitempty"`
+}
+
+// RegistryConfigConsumerType Kind of device pull context.
+type RegistryConfigConsumerType string
+
+// RegistryConfigResource Registry connection settings with scoped access for device pull contexts.
+type RegistryConfigResource struct {
+	// Access Scoped registry access settings.
+	Access []RegistryConfigAccess `json:"access"`
+
+	// CaCrt Optional base64-encoded PEM certificate bundle.
+	CaCrt *string `json:"ca.crt,omitempty"`
+
+	// Name The literal registry prefix followed by the normalized endpoint.
+	Name string `json:"name"`
+
+	// Registry Normalized registry host with an optional explicit port.
+	Registry string `json:"registry"`
+
+	// Scheme Protocol used to connect to the registry.
+	Scheme RegistryConfigResourceScheme `json:"scheme"`
+
+	// SkipServerVerification Whether to skip server certificate verification.
+	SkipServerVerification *bool `json:"skipServerVerification"`
+
+	// Type Configuration resource kind.
+	Type RegistryConfigResourceType `json:"type"`
+}
+
+// RegistryConfigResourceScheme Protocol used to connect to the registry.
+type RegistryConfigResourceScheme string
+
+// RegistryConfigResourceType Configuration resource kind.
+type RegistryConfigResourceType string
 
 // RelativePath Represents a relative file path.
 type RelativePath struct {
@@ -4285,6 +4379,9 @@ type TemplateVersionStatus struct {
 
 	// Config List of config providers.
 	Config *[]ConfigProviderSpec `json:"config,omitempty"`
+
+	// ConfigResources Configuration resources that the agent translates into component-specific settings.
+	ConfigResources *[]ConfigResource `json:"configResources,omitempty"`
 
 	// Consoles The list of active console sessions.
 	Consoles *[]DeviceConsole `json:"consoles,omitempty"`
@@ -6120,6 +6217,65 @@ func (t ConfigProviderSpec) MarshalJSON() ([]byte, error) {
 }
 
 func (t *ConfigProviderSpec) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsRegistryConfigResource returns the union data inside the ConfigResource as a RegistryConfigResource
+func (t ConfigResource) AsRegistryConfigResource() (RegistryConfigResource, error) {
+	var body RegistryConfigResource
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromRegistryConfigResource overwrites any union data inside the ConfigResource as the provided RegistryConfigResource
+func (t *ConfigResource) FromRegistryConfigResource(v RegistryConfigResource) error {
+	v.Type = "registry"
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeRegistryConfigResource performs a merge with any union data inside the ConfigResource, using the provided RegistryConfigResource
+func (t *ConfigResource) MergeRegistryConfigResource(v RegistryConfigResource) error {
+	v.Type = "registry"
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t ConfigResource) Discriminator() (string, error) {
+	var discriminator struct {
+		Discriminator string `json:"type"`
+	}
+	err := json.Unmarshal(t.union, &discriminator)
+	return discriminator.Discriminator, err
+}
+
+func (t ConfigResource) ValueByDiscriminator() (interface{}, error) {
+	discriminator, err := t.Discriminator()
+	if err != nil {
+		return nil, err
+	}
+	switch discriminator {
+	case "registry":
+		return t.AsRegistryConfigResource()
+	default:
+		return nil, errors.New("unknown discriminator value: " + discriminator)
+	}
+}
+
+func (t ConfigResource) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *ConfigResource) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
 	return err
 }

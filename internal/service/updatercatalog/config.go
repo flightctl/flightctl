@@ -147,7 +147,7 @@ func validateRelease(r *ReleaseBinding) error {
 		return err
 	}
 	for _, s := range []SchemaDocument{r.Schemas.Config, r.Schemas.Observation, r.Schemas.Request, r.Schemas.Result, r.Schemas.Checkpoint} {
-		if err := validateSchema(s); err != nil {
+		if err := ValidateSchema(s); err != nil {
 			return err
 		}
 	}
@@ -298,7 +298,8 @@ func validateAccess(a *PhaseAccess) error {
 	return nil
 }
 
-func validateSchema(s SchemaDocument) error {
+// ValidateSchema checks the digest and closed JSON schema required for an updater release.
+func ValidateSchema(s SchemaDocument) error {
 	if len(s.Bytes) == 0 || len(s.Bytes) > maxSchemaBytes || !digestPattern.MatchString(s.Digest) || digestBytes([]byte(s.Bytes)) != s.Digest {
 		return errors.New("schema size or exact-byte digest is invalid")
 	}

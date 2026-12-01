@@ -599,7 +599,7 @@ func TestIsReadyOneTimeWindows(t *testing.T) {
 				TimeZone: lo.ToPtr("UTC"),
 				OneTimeWindows: lo.ToPtr([]v1beta1.OneTimeWindow{{
 					Date:               "2026-11-16",
-					At:                 "04:00",
+					StartTime:          "04:00",
 					StartGraceDuration: "2h",
 				}}),
 			},
@@ -612,7 +612,7 @@ func TestIsReadyOneTimeWindows(t *testing.T) {
 				TimeZone: lo.ToPtr("UTC"),
 				OneTimeWindows: lo.ToPtr([]v1beta1.OneTimeWindow{{
 					Date:               "2026-11-16",
-					At:                 "04:00",
+					StartTime:          "04:00",
 					StartGraceDuration: "2h",
 				}}),
 			},
@@ -625,7 +625,7 @@ func TestIsReadyOneTimeWindows(t *testing.T) {
 				TimeZone: lo.ToPtr("UTC"),
 				OneTimeWindows: lo.ToPtr([]v1beta1.OneTimeWindow{{
 					Date:               "2026-11-16",
-					At:                 "04:00",
+					StartTime:          "04:00",
 					StartGraceDuration: "2h",
 				}}),
 			},
@@ -638,7 +638,7 @@ func TestIsReadyOneTimeWindows(t *testing.T) {
 				TimeZone: lo.ToPtr("Asia/Jerusalem"),
 				OneTimeWindows: lo.ToPtr([]v1beta1.OneTimeWindow{{
 					Date:               "2026-11-16",
-					At:                 "04:00",
+					StartTime:          "04:00",
 					StartGraceDuration: "2h",
 				}}),
 			},
@@ -653,7 +653,7 @@ func TestIsReadyOneTimeWindows(t *testing.T) {
 				StartGraceDuration: v1beta1.Duration("1h"),
 				OneTimeWindows: lo.ToPtr([]v1beta1.OneTimeWindow{{
 					Date:               "2026-11-16",
-					At:                 "04:00",
+					StartTime:          "04:00",
 					StartGraceDuration: "2h",
 				}}),
 			},
@@ -671,4 +671,37 @@ func TestIsReadyOneTimeWindows(t *testing.T) {
 			require.Equal(t, tt.wantReady, schedule.IsReady(logger))
 		})
 	}
+}
+
+func TestScheduleParseUsesLocalTimeZone(t *testing.T) {
+	logger := log.NewPrefixLogger("test")
+	schedule := newSchedule(Update)
+
+	err := schedule.Parse(logger, &v1beta1.UpdateSchedule{
+		TimeZone: lo.ToPtr(v1beta1.TimeZone("Local")),
+		OneTimeWindows: lo.ToPtr([]v1beta1.OneTimeWindow{{
+			Date:               "2026-11-16",
+			StartTime:          "04:00",
+			StartGraceDuration: "1h",
+		}}),
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, time.Local, schedule.location)
+}
+
+func TestScheduleParseRejectsNonPositiveGraceDuration(t *testing.T) {
+	logger := log.NewPrefixLogger("test")
+	schedule := newSchedule(Update)
+
+	err := schedule.Parse(logger, &v1beta1.UpdateSchedule{
+		TimeZone: lo.ToPtr(v1beta1.TimeZone("UTC")),
+		OneTimeWindows: lo.ToPtr([]v1beta1.OneTimeWindow{{
+			Date:               "2026-11-16",
+			StartTime:          "04:00",
+			StartGraceDuration: "0s",
+		}}),
+	})
+
+	require.ErrorContains(t, err, "must be positive")
 }

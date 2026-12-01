@@ -73,6 +73,50 @@ The agent can report hook outcomes by changing `Pending` to `Succeeded`, `Contin
 
 For hook configuration, failure policies, and restart behavior, see [Using enrollment hooks](enrollment-hooks.md).
 
+### Writing an enrollment policy expression
+
+Set `spec.matchExpression` on an `EnrollmentApprovalPolicy` to a CEL expression
+that returns `true` or `false`. Use `systemInfo` to access any field reported in
+`spec.deviceStatus.systemInfo`, including nested objects and lists. Custom
+collector output appears under `systemInfo.customInfo`. Enrollment labels are
+reported separately in `spec.labels`.
+
+Use `==` to compare a field with a value of the same type, `in` to test for a
+value in a list, and `&&` to require several conditions. Use quoted keys in
+brackets when a field name contains punctuation, and use an integer index to
+select an item from a list. The server rejects `null` comparisons, including
+for fields that a device can omit.
+
+The following expression compares a reported field with a string.
+
+```cel
+systemInfo["<field_name>"] == "<expected_text>"
+```
+
+Replace `<field_name>` with the reported field name and `<expected_text>` with
+the expected string value.
+
+The server checks the expression when you create an enabled policy, enable a
+saved draft, or change the expression on an enabled policy. Expressions can
+contain up to 1,000 Unicode code points and 256 expression nodes, such as
+operators, field selections, and literals. For expression errors, the
+`InvalidPolicy` response points to `spec.matchExpression` and explains the issue.
+
+When evaluating one enrollment request, the evaluator checks up to 32
+expressions and reports which ones matched. One match gives a matched result.
+Multiple matches report a conflict. With zero matches, the result reports an
+evaluation failure if any expression failed, or no match if all were false or
+the group was empty.
+
+Each expression has a budget of 10,000 CEL cost units. If the evaluator needs a
+field or list item that the request did not report, reads a string longer than
+4,096 bytes, or exceeds its cost budget, that expression fails. The other
+expressions can still match. See the
+[enrollment expression evaluation reference](../../developer/architecture/cel-runtime.md#enrollment-expressions)
+for the result values and evaluation behavior.
+
+Use `flightctl approve` to approve enrollment requests.
+
 ### Revoking enrollment credentials
 
 Revocation applies to an issued enrollment credential and has consequences for new enrollment, pending Enrollment Requests, and admitted devices.
@@ -2310,6 +2354,9 @@ Each schedule supports:
 | `startGraceDuration`   | (Required for a recurring schedule) A duration string that extends the allowed start time window after a schedule trigger. It must be configured together with `at`. Follows the [Go duration format](https://pkg.go.dev/time#ParseDuration), such as `"1h"` or `"45m"`. |
 | `oneTimeWindows`       | (Optional) A non-empty list of date-specific windows. It can be used by itself or together with the recurring schedule. |
 
+Each `oneTimeWindows` entry contains a `date` in `YYYY-MM-DD` format, a local
+`startTime` in `HH:mm` format, and its own positive `startGraceDuration`.
+
 A schedule must contain one of the following configurations:
 
 - A recurring schedule with both `at` and `startGraceDuration`.
@@ -2320,6 +2367,9 @@ The recurring fields are a pair. A schedule that contains only one of `at` or
 `startGraceDuration`, or none of these scheduling fields, is invalid. The
 schedule-level `timeZone` applies to the recurring schedule and to every
 one-time window in that schedule.
+
+Each one-time window contains a `date`, a local `startTime` in `HH:mm` format,
+and a positive `startGraceDuration`.
 
 The Flight Control agent evaluates these schedules during its control loop to determine whether each policy is currently allowed to proceed. While the device waits for the update window the device status will read `OutOfDate`. For more details please see [Device API Statuses](../references/device-api-statuses.md).
 
@@ -2356,7 +2406,7 @@ updatePolicy:
     timeZone: "Asia/Jerusalem"
     oneTimeWindows:
       - date: "2026-11-15"
-        at: "22:00"
+        startTime: "22:00"
         startGraceDuration: "90m"
 ```
 
@@ -2370,7 +2420,7 @@ updatePolicy:
     startGraceDuration: "1h"      # allow updates until 5:00 AM
     oneTimeWindows:
       - date: "2026-11-16"
-        at: "04:00"
+        startTime: "04:00"
         startGraceDuration: "2h"  # allow the one-time update until 6:00 AM
 ```
 

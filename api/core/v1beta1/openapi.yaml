@@ -6884,6 +6884,93 @@ components:
           docker: "#/components/schemas/DockerAuth"
       oneOf:
         - $ref: "#/components/schemas/DockerAuth"
+    ConfigResource:
+      type: object
+      description: Typed configuration intent for device components.
+      discriminator:
+        propertyName: type
+        mapping:
+          registry: '#/components/schemas/RegistryConfigResource'
+      oneOf:
+        - $ref: '#/components/schemas/RegistryConfigResource'
+    RegistryConfigResource:
+      type: object
+      description: Registry connection settings with scoped access for device pull contexts.
+      additionalProperties: false
+      required:
+        - name
+        - type
+        - registry
+        - scheme
+        - skipServerVerification
+        - access
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: The literal registry prefix followed by the normalized endpoint.
+        type:
+          type: string
+          description: Configuration resource kind.
+          enum: [registry]
+          x-enum-varnames: [Registry]
+        registry:
+          type: string
+          minLength: 1
+          description: Normalized registry host with an optional explicit port.
+        ca.crt:
+          type: string
+          description: Optional base64-encoded PEM certificate bundle.
+        scheme:
+          type: string
+          description: Protocol used to connect to the registry.
+          enum: [https, http]
+          x-enum-varnames: [RegistrySchemeHTTPS, RegistrySchemeHTTP]
+        skipServerVerification:
+          type: boolean
+          x-go-type: '*bool'
+          x-omitempty: false
+          description: Whether to skip server certificate verification.
+        access:
+          type: array
+          description: Scoped registry access settings.
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/RegistryConfigAccess'
+    RegistryConfigAccess:
+      type: object
+      description: Scoped authentication and the pull contexts authorized to use it.
+      additionalProperties: false
+      required: [scope, consumers]
+      properties:
+        scope:
+          type: string
+          x-go-type: '*string'
+          x-omitempty: false
+          description: Relative OCI repository path; the empty string denotes registry-wide access.
+        authentication:
+          $ref: '#/components/schemas/OciAuth'
+        consumers:
+          type: array
+          description: Device pull contexts using this scoped access.
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/RegistryConfigConsumer'
+    RegistryConfigConsumer:
+      type: object
+      description: A device pull context and its optional local execution user.
+      additionalProperties: false
+      required: [type]
+      properties:
+        type:
+          type: string
+          description: Kind of device pull context.
+          enum: [container, helm-chart, helm-image, os]
+          x-enum-varnames: [Container, HelmChart, HelmImage, Os]
+        user:
+          type: string
+          x-go-type: Username
+          description: Local account name; omitted or empty selects the existing execution context.
     BaseImageEntry:
       type: object
       description: A curated base image entry available in an OCI registry.
@@ -7836,9 +7923,12 @@ components:
                     - required: [oneTimeWindows]
     OneTimeWindow:
       type: object
+      additionalProperties: false
+      description: >-
+        A date-specific maintenance window.
       required:
         - date
-        - at
+        - startTime
         - startGraceDuration
       properties:
         date:
@@ -7846,11 +7936,12 @@ components:
           pattern: '^\d{4}-\d{2}-\d{2}$'
           description: Exact calendar date on which the one-time window opens, for example 2026-11-15.
           example: "2026-11-15"
-        at:
+        startTime:
           type: string
           pattern: '^(?:[01]\d|2[0-3]):[0-5]\d$'
           description: Local time at which the one-time window opens on the specified date, relative to the schedule timeZone or the device local time zone when timeZone is omitted, for example 22:00.
           example: "22:00"
+          x-go-type-skip-optional-pointer: true
         startGraceDuration:
           $ref: '#/components/schemas/Duration'
     TimeZone:
@@ -7974,6 +8065,8 @@ components:
           $ref: "#/components/schemas/DeviceOsStatus"
         updated:
           $ref: "#/components/schemas/DeviceUpdatedStatus"
+        updateContext:
+          $ref: "#/components/schemas/DeviceUpdateContext"
         summary:
           $ref: "#/components/schemas/DeviceSummaryStatus"
         lastSeen:
@@ -8595,6 +8688,17 @@ components:
         info:
           type: string
           description: Human readable information about the last device update transition.
+    DeviceUpdateContext:
+      type: string
+      description: Reported terminal rollback result. Present only with an Updating condition whose status is False and reason is Error.
+      enum:
+        - "RollbackCompleted"
+        - "RollbackFailed"
+        - "RollbackTimedOut"
+      x-enum-varnames:
+        - "DeviceUpdateContextRollbackCompleted"
+        - "DeviceUpdateContextRollbackFailed"
+        - "DeviceUpdateContextRollbackTimedOut"
     DeviceUpdatedStatusType:
       type: string
       description: Status type of the device update.
@@ -9221,6 +9325,11 @@ components:
           $ref: '#/components/schemas/DeviceUpdatePolicySpec'
         os:
           $ref: '#/components/schemas/DeviceOsSpec'
+        configResources:
+          type: array
+          description: Configuration resources that the agent translates into component-specific settings.
+          items:
+            $ref: '#/components/schemas/ConfigResource'
         config:
           type: array
           description: List of config providers.
