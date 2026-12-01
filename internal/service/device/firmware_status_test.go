@@ -622,6 +622,7 @@ func TestFirmwareReadinessStatusMerge(t *testing.T) {
 			t.Run(writeMethod+"/"+bootID, func(t *testing.T) {
 				ctx := context.Background()
 				stored := outstandingFirmwareStatus(t)
+				stored.ObservedBootTimeNs = lo.ToPtr(int64(10))
 				f := newStatusFixture(t, stored, WithApprovedDescriptorProvider(common.UnavailableDescriptorProvider{}))
 				write := func(report *domain.FirmwareStatus) {
 					t.Helper()
@@ -637,7 +638,11 @@ func TestFirmwareReadinessStatusMerge(t *testing.T) {
 				}
 
 				unknown := &domain.FirmwareStatus{
+					ReadinessOnly: lo.ToPtr(true), ObservedBootTimeNs: lo.ToPtr(int64(20)),
 					BootID: bootID, ObservedAt: stored.ObservedAt.Add(time.Second), Components: []domain.FirmwareComponentStatus{},
+				}
+				if bootID == stored.BootID {
+					unknown.ObservedAt = stored.ObservedAt.Add(-time.Second)
 				}
 				write(unknown)
 				merged := f.stored(t).Status.Firmware
@@ -648,10 +653,12 @@ func TestFirmwareReadinessStatusMerge(t *testing.T) {
 
 				stale := *unknown
 				stale.BootID, stale.ObservedAt, stale.Support = stored.BootID, stored.ObservedAt, stored.Support
+				stale.ObservedBootTimeNs = stored.ObservedBootTimeNs
 				write(&stale)
 				require.Equal(t, merged, f.stored(t).Status.Firmware)
 
 				unsupported := *unknown
+				unsupported.ObservedBootTimeNs = lo.ToPtr(int64(30))
 				unsupported.ObservedAt = unknown.ObservedAt.Add(time.Second)
 				support := *stored.Support
 				support.Supported = false
@@ -664,4 +671,37 @@ func TestFirmwareReadinessStatusMerge(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestFirmwareStatusFullReportAcrossClockCorrection(t *testing.T) {
+	ctx := context.Background()
+	stored := outstandingFirmwareStatus(t)
+	stored.ObservedBootTimeNs = lo.ToPtr(int64(10))
+	f := newStatusFixture(t, stored)
+	report := outstandingFirmwareStatus(t)
+	report.ObservedBootTimeNs = lo.ToPtr(int64(20))
+	report.ObservedAt = stored.ObservedAt.Add(-time.Second)
+	report.Support = nil
+	report.Attempt.Phase = domain.FirmwareAttemptPhaseVerifying
+
+	_, result := f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(report), true)
+	require.Equal(t, int32(http.StatusOK), result.Code, result.Message)
+	require.Nil(t, f.stored(t).Status.Firmware.Support)
+	require.Equal(t, domain.FirmwareAttemptPhaseVerifying, f.stored(t).Status.Firmware.Attempt.Phase)
+}
+
+func TestFirmwareStatusFullReportReplacesCompletedHistory(t *testing.T) {
+	ctx := context.Background()
+	stored := outstandingFirmwareStatus(t)
+	stored.Attempt.Phase = domain.FirmwareAttemptPhaseSucceeded
+	f := newStatusFixture(t, stored)
+	report := *stored
+	report.ObservedAt = stored.ObservedAt.Add(time.Second)
+	report.Attempt = nil
+	report.Components = report.Components[:0]
+
+	_, result := f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(&report), true)
+	require.Equal(t, int32(http.StatusOK), result.Code, result.Message)
+	require.Nil(t, f.stored(t).Status.Firmware.Attempt)
+	require.Empty(t, f.stored(t).Status.Firmware.Components)
 }

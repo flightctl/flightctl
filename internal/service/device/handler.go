@@ -609,7 +609,7 @@ func (h *DeviceServiceHandler) validateChangedFirmwareStatus(ctx context.Context
 	if supplied == nil || common.FirmwareStatusEqual(stored, supplied) {
 		return domain.StatusOK()
 	}
-	if stored != nil && reflect.DeepEqual(supplied.Attempt, stored.Attempt) && reflect.DeepEqual(supplied.Components, stored.Components) {
+	if !lo.FromPtr(supplied.ReadinessOnly) && stored != nil && reflect.DeepEqual(supplied.Attempt, stored.Attempt) && reflect.DeepEqual(supplied.Components, stored.Components) {
 		readiness := *supplied
 		readiness.Attempt, readiness.Components = nil, nil
 		supplied = &readiness
@@ -680,7 +680,7 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 			status.Firmware = stored
 			return &status, nil
 		}
-		status.Firmware = mergeFirmwareReadiness(stored, suppliedFirmware, true)
+		status.Firmware = mergeFirmwareReadiness(stored, suppliedFirmware)
 		if err := common.CheckFirmwareAttemptRetained(stored, status.Firmware); err != nil {
 			return nil, firmwareStatusRejection{err: err}
 		}
@@ -827,7 +827,7 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 	if err := preserveEnrollmentCredentialStatusOnPatch(current, patched, patch, refreshLastSeen); err != nil {
 		return nil, err
 	}
-	if err := applyFirmwareStatusPatchOutcome(firmwareOutcome, storedFirmwareStatus(current), patched, patchReplacesFirmwareEnvelope(patch)); err != nil {
+	if err := applyFirmwareStatusPatchOutcome(firmwareOutcome, storedFirmwareStatus(current), patched); err != nil {
 		return nil, err
 	}
 	common.NilOutManagedObjectMetaProperties(&patched.Metadata)
@@ -838,7 +838,7 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 // applyFirmwareStatusPatchOutcome keeps the stored firmware status when a
 // status patch omits it, and rejects a patch whose firmware status, removed or
 // rewritten, would erase an outstanding attempt.
-func applyFirmwareStatusPatchOutcome(outcome common.FirmwareStatusPatchOutcome, stored *domain.FirmwareStatus, patched *domain.Device, fullEnvelope bool) error {
+func applyFirmwareStatusPatchOutcome(outcome common.FirmwareStatusPatchOutcome, stored *domain.FirmwareStatus, patched *domain.Device) error {
 	if (outcome == common.FirmwareStatusOmitted || outcome == common.FirmwareStatusRemoved) && patched.Status == nil && stored != nil {
 		return errors.New("status cannot be removed while firmware status exists")
 	}
@@ -857,7 +857,13 @@ func applyFirmwareStatusPatchOutcome(outcome common.FirmwareStatusPatchOutcome, 
 		}
 		return nil
 	default:
-		candidate := mergeFirmwareReadiness(stored, storedFirmwareStatus(patched), fullEnvelope)
+		reported := storedFirmwareStatus(patched)
+		if reported != nil && lo.FromPtr(reported.ReadinessOnly) {
+			if err := errors.Join(reported.Validate()...); err != nil {
+				return err
+			}
+		}
+		candidate := mergeFirmwareReadiness(stored, reported)
 		if patched.Status != nil {
 			patched.Status.Firmware = candidate
 		}

@@ -9624,6 +9624,14 @@ components:
         - observedAt
         - bootID
       properties:
+        readinessOnly:
+          type: boolean
+          description: Report only eligibility. The service retains the existing attempt and component observations.
+        observedBootTimeNs:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Monotonic nanoseconds since boot when the observation was collected. Comparable within the same boot ID.
         support:
           $ref: '#/components/schemas/FirmwareSupportStatus'
         attempt:

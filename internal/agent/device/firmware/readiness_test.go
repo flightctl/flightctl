@@ -128,6 +128,7 @@ func TestReadinessAssessment(t *testing.T) {
 	}
 	t.Run("When the production set is empty it should decline qualification", func(t *testing.T) {
 		m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) { return host, nil })
+		m.arch = "arm64"
 		require.Equal(t, ReadinessUnsupported, m.Assess(context.Background()).State)
 	})
 }
@@ -145,6 +146,7 @@ func TestReadinessStatusWithoutDesiredFirmware(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) { return tc.host, nil })
+			m.arch = "arm64"
 			var status api.DeviceStatus
 			require.NoError(t, m.Status(context.Background(), &status))
 			require.NotNil(t, status.Firmware)
@@ -168,6 +170,7 @@ func TestReadinessStatusPreservesFirmwareHistory(t *testing.T) {
 		Attempt:    &api.FirmwareAttemptStatus{Id: "attempt"},
 		Components: []api.FirmwareComponentStatus{{Name: "system"}},
 	}
+	m.arch = "arm64"
 	report := api.DeviceStatus{Firmware: prior}
 	require.NoError(t, m.Status(context.Background(), &report))
 	require.Nil(t, report.Firmware.Support)
@@ -186,4 +189,19 @@ func TestReadinessStatusPreservesFirmwareHistory(t *testing.T) {
 	cancel()
 	require.ErrorIs(t, m.Status(ctx, &report), context.Canceled)
 	require.Same(t, snapshot, report.Firmware)
+}
+
+func TestReadinessKnownNonOrinArchitecture(t *testing.T) {
+	m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) {
+		return systeminfo.FirmwareHostInfo{BootID: "boot"}, nil
+	})
+	m.arch = "amd64"
+	var status api.DeviceStatus
+	require.NoError(t, m.Status(context.Background(), &status))
+	require.NotNil(t, status.Firmware)
+	require.NotNil(t, status.Firmware.Support)
+	require.False(t, status.Firmware.Support.Supported)
+	require.Equal(t, "UnsupportedArchitecture", *status.Firmware.Support.Reason)
+	require.True(t, *status.Firmware.ReadinessOnly)
+	require.NotNil(t, status.Firmware.ObservedBootTimeNs)
 }

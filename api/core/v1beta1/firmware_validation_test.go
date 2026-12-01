@@ -672,6 +672,16 @@ func TestFirmwareStatusValidate(t *testing.T) {
 			mutate: func(s *FirmwareStatus) { s.Support = nil },
 		},
 		{
+			name:     "When a readiness-only report includes attempt or component data it should be rejected",
+			mutate:   func(s *FirmwareStatus) { s.ReadinessOnly = lo.ToPtr(true) },
+			wantErrs: []string{"status.firmware.readinessOnly: Forbidden"},
+		},
+		{
+			name:     "When the boot-relative observation time is negative it should be rejected",
+			mutate:   func(s *FirmwareStatus) { s.ObservedBootTimeNs = lo.ToPtr(int64(-1)) },
+			wantErrs: []string{"status.firmware.observedBootTimeNs: Invalid value: -1"},
+		},
+		{
 			name:     "When the support contract version is below 1 it should be rejected",
 			mutate:   func(s *FirmwareStatus) { s.Support.ApiVersion = 0 },
 			wantErrs: []string{"status.firmware.support.apiVersion: Invalid value: 0"},

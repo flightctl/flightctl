@@ -1,48 +1,46 @@
 package device
 
-import (
-	"strings"
-
-	"github.com/flightctl/flightctl/internal/domain"
-)
+import "github.com/flightctl/flightctl/internal/domain"
 
 // mergeFirmwareReadiness preserves history omitted by a readiness-only report.
 // Equal timestamps cannot restore affirmative support after an unknown report.
-func mergeFirmwareReadiness(stored, reported *domain.FirmwareStatus, fullEnvelope bool) *domain.FirmwareStatus {
-	if stored == nil || reported == nil {
-		return reported
+func mergeFirmwareReadiness(stored, reported *domain.FirmwareStatus) *domain.FirmwareStatus {
+	if reported == nil {
+		return nil
 	}
-	if reported.ObservedAt.Before(stored.ObservedAt) ||
-		(reported.ObservedAt.Equal(stored.ObservedAt) && reported.Support != nil && reported.Support.Supported &&
-			(stored.Support == nil || reported.BootID != stored.BootID)) {
+	if stored != nil && firmwareReportPrecedes(stored, reported) {
 		return stored
 	}
-	if fullEnvelope && reported.Attempt == nil && len(reported.Components) == 0 {
-		merged := *reported
+	if reported.ReadinessOnly == nil || !*reported.ReadinessOnly {
+		return reported
+	}
+	merged := *reported
+	merged.ReadinessOnly = nil
+	if stored != nil {
 		merged.Attempt = stored.Attempt
 		if stored.Components != nil {
 			merged.Components = stored.Components
 		}
-		return &merged
 	}
-	return reported
+	return &merged
 }
 
-func patchReplacesFirmwareEnvelope(patch domain.PatchRequest) bool {
-	replaced := false
-	for _, operation := range patch {
-		if operation.Op == "test" {
-			continue
+func firmwareReportPrecedes(stored, reported *domain.FirmwareStatus) bool {
+	order := reported.ObservedAt.Compare(stored.ObservedAt)
+	if reported.BootID == stored.BootID && stored.ObservedBootTimeNs != nil {
+		if reported.ObservedBootTimeNs == nil {
+			return true
 		}
-		switch operation.Path {
-		case "/status/firmware", "/status", "":
-			replaced = operation.Op == "replace" || operation.Op == "add"
+		old, next := *stored.ObservedBootTimeNs, *reported.ObservedBootTimeNs
+		switch {
+		case next < old:
+			order = -1
+		case next > old:
+			order = 1
 		default:
-			if operation.Path == "/status/firmware/attempt" || strings.HasPrefix(operation.Path, "/status/firmware/attempt/") ||
-				operation.Path == "/status/firmware/components" || strings.HasPrefix(operation.Path, "/status/firmware/components/") {
-				replaced = false
-			}
+			order = 0
 		}
 	}
-	return replaced
+	return order < 0 || (order == 0 && reported.Support != nil && reported.Support.Supported &&
+		(stored.Support == nil || reported.BootID != stored.BootID))
 }
