@@ -521,7 +521,7 @@ func TestWorkerDataAfterDrainingIsRejected(t *testing.T) {
 		originated: map[requestKey]*Originated{},
 		completed:  newRingSet(16),
 		writeCh:    make(chan outbound, protocol.WriterQueueCapacity),
-		pongCh:     make(chan struct{}, 1),
+		pongCh:     make(chan pongObservation, 1),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -560,7 +560,7 @@ func TestWorkerResultAfterDrainingIsRejectedWithoutClose(t *testing.T) {
 		originated: map[requestKey]*Originated{},
 		completed:  newRingSet(16),
 		writeCh:    make(chan outbound, protocol.WriterQueueCapacity),
-		pongCh:     make(chan struct{}, 1),
+		pongCh:     make(chan pongObservation, 1),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -594,7 +594,7 @@ func TestPreCutoffResultIsQueued(t *testing.T) {
 		originated: map[requestKey]*Originated{},
 		completed:  newRingSet(16),
 		writeCh:    make(chan outbound, protocol.WriterQueueCapacity),
-		pongCh:     make(chan struct{}, 1),
+		pongCh:     make(chan pongObservation, 1),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -627,7 +627,7 @@ func TestDataCannotFollowCommittedResult(t *testing.T) {
 		originated: map[requestKey]*Originated{},
 		completed:  newRingSet(16),
 		writeCh:    make(chan outbound, protocol.WriterQueueCapacity),
-		pongCh:     make(chan struct{}, 1),
+		pongCh:     make(chan pongObservation, 1),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -687,7 +687,7 @@ func TestTerminalResultOnFullQueueFailsLink(t *testing.T) {
 		originated: map[requestKey]*Originated{},
 		completed:  newRingSet(16),
 		writeCh:    make(chan outbound, 1), // capacity 1
-		pongCh:     make(chan struct{}, 1),
+		pongCh:     make(chan pongObservation, 1),
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -835,7 +835,7 @@ func TestOriginatedOutcomeIsRecordedOnceUnderConcurrentCompletion(t *testing.T) 
 			completed:  newRingSet(16),
 			// Room for the request and the cancel; nothing drains it.
 			writeCh: make(chan outbound, 8),
-			pongCh:  make(chan struct{}, 1),
+			pongCh:  make(chan pongObservation, 1),
 		}
 		e.linkCtx, e.linkCancel = context.WithCancel(context.Background())
 
@@ -876,5 +876,780 @@ func TestOriginatedOutcomeIsRecordedOnceUnderConcurrentCompletion(t *testing.T) 
 		require.True(retired, "the identifier must be recorded as completed")
 
 		e.linkCancel()
+	}
+}
+
+// newQueueOnlyEndpoint returns an endpoint with no connection behind it. The
+// writer queue is the observation point: nothing drains it, so a test can
+// assert exactly what admission let through.
+func newQueueOnlyEndpoint(t *testing.T) *Endpoint {
+	t.Helper()
+
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	e := &Endpoint{
+		log:        log,
+		role:       protocol.OriginService,
+		active:     map[requestKey]*requestState{},
+		originated: map[requestKey]*Originated{},
+		completed:  newRingSet(16),
+		writeCh:    make(chan outbound, protocol.WriterQueueCapacity),
+		pongCh:     make(chan pongObservation, 1),
+	}
+	e.linkCtx, e.linkCancel = context.WithCancel(context.Background())
+	t.Cleanup(e.linkCancel)
+	return e
+}
+
+// dequeueEnvelope takes the next queued message and decodes it.
+func dequeueEnvelope(t *testing.T, e *Endpoint) *protocol.Envelope {
+	t.Helper()
+	select {
+	case msg := <-e.writeCh:
+		env, err := protocol.Decode(msg.data)
+		require.NoError(t, err)
+		return env
+	default:
+		t.Fatal("expected a queued message, the queue is empty")
+		return nil
+	}
+}
+
+// requireNothingQueued asserts admission let nothing through.
+func requireNothingQueued(t *testing.T, e *Endpoint) {
+	t.Helper()
+	select {
+	case msg := <-e.writeCh:
+		t.Fatalf("expected nothing queued, got %s", msg.data)
+	default:
+	}
+}
+
+func TestRefusalIsRetiredExactlyWhenItIsQueued(t *testing.T) {
+	// Deciding a refusal, retiring its identifier and admitting it to the
+	// writer queue are one step, so the two sides of the shutdown cutoff
+	// cannot disagree. Retiring an identifier whose refusal was never
+	// queued would consume it -- a later request naming it is dropped as a
+	// stale duplicate -- while the peer waits for a result that is never
+	// sent.
+	testCases := []struct {
+		name     string
+		draining bool
+		queued   bool
+	}{
+		{
+			name:     "When the cutoff has not been taken it should queue the refusal and retire its identifier",
+			draining: false,
+			queued:   true,
+		},
+		{
+			name:     "When the cutoff has been taken it should queue nothing and leave the identifier unconsumed",
+			draining: true,
+			queued:   false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			e := newQueueOnlyEndpoint(t)
+
+			e.mu.Lock()
+			e.refusing = true
+			e.draining = tc.draining
+			e.mu.Unlock()
+
+			key := requestKey{origin: protocol.OriginAgent, id: "refused-1"}
+			// Exactly as the reader does it: decide and admit under the
+			// lock, then report the outcome once it is released.
+			e.mu.Lock()
+			admitErr := e.admitResultLocked(key, protocol.ReasonRetrievalFailed, "endpoint is shutting down")
+			e.mu.Unlock()
+			e.reportResultAdmission(key, admitErr)
+
+			if tc.queued {
+				env := dequeueEnvelope(t, e)
+				require.Equal(protocol.KindResult, env.Kind)
+				require.Equal(key.id, env.ID)
+				require.Equal(protocol.ReasonRetrievalFailed, env.Status.Reason)
+			} else {
+				requireNothingQueued(t, e)
+			}
+
+			e.mu.Lock()
+			retired := e.completed.has(key)
+			e.mu.Unlock()
+			require.Equal(tc.queued, retired,
+				"an identifier must be retired exactly when its refusal reached the writer")
+		})
+	}
+}
+
+func TestRequestArrivingDuringShutdownIsRefusedThroughTheSameAdmission(t *testing.T) {
+	// The reader takes no cutoff decision of its own before handing the
+	// refusal to admission, so the decision cannot be taken on one side of
+	// the cutoff while the enqueue lands on the other.
+	require := require.New(t)
+	e := newQueueOnlyEndpoint(t)
+
+	e.mu.Lock()
+	e.refusing = true
+	e.mu.Unlock()
+
+	key := requestKey{origin: protocol.OriginAgent, id: "late-1"}
+	lv := e.dispatchRequest(&protocol.Envelope{
+		Kind:   protocol.KindRequest,
+		Origin: key.origin,
+		ID:     key.id,
+		Method: "test.method",
+	})
+	require.Nil(lv, "a refusal must never fail the link")
+
+	env := dequeueEnvelope(t, e)
+	require.Equal(protocol.KindResult, env.Kind)
+	require.Equal(key.id, env.ID)
+	require.Equal(protocol.ReasonRetrievalFailed, env.Status.Reason)
+
+	e.mu.Lock()
+	retired := e.completed.has(key)
+	e.mu.Unlock()
+	require.True(retired, "a refusal that was sent must retire its identifier")
+}
+
+func TestHandlerResultIsTheOnlyOutcomeThePeerObserves(t *testing.T) {
+	// The handler fixes the outcome and then returns. finishRequest must
+	// not follow it with a second, contradicting result. Asserted on the
+	// wire, because the peer's view is the contract -- the committed flag
+	// is only how the endpoint remembers it.
+	require := require.New(t)
+
+	resultErr := make(chan error, 1)
+	h := newHarness(t, map[string]Handler{
+		"test.one": func(ctx context.Context, req *Request, out Responder) {
+			resultErr <- out.Result(protocol.ReasonOK, "done")
+		},
+	})
+
+	h.send(t, `{"v":1,"kind":"request","origin":"agent","id":"r1","method":"test.one","params":{}}`)
+
+	env := h.recv(t)
+	require.Equal(protocol.KindResult, env.Kind)
+	require.Equal("r1", env.ID)
+	require.Equal(protocol.ReasonOK, env.Status.Reason)
+
+	select {
+	case err := <-resultErr:
+		require.NoError(err)
+	case <-time.After(testTimeout):
+		t.Fatal("handler did not return")
+	}
+
+	// The handler has returned, so finishRequest has run: no fallback.
+	h.expectNoMessage(t)
+}
+
+func TestOriginateIsEitherFullyAdmittedOrRefusedAtTeardown(t *testing.T) {
+	// Admission and teardown hand off cleanly. A request admitted before
+	// teardown is failed by it, so its consumer always sees a terminal
+	// event; once teardown has begun admission is refused outright rather
+	// than returning a handle nothing will ever complete.
+	require := require.New(t)
+	e := newQueueOnlyEndpoint(t)
+
+	admitted, err := e.Originate("before-teardown", "test.method", nil, nil)
+	require.NoError(err)
+
+	e.failAllActive()
+
+	ev, ok := <-admitted.Events()
+	require.True(ok, "an admitted request must be failed explicitly, never left open")
+	require.Equal(protocol.KindResult, ev.Kind)
+	require.Equal(protocol.ReasonRetrievalFailed, ev.Status.Reason)
+	_, more := <-admitted.Events()
+	require.False(more, "the channel closes after the terminal event")
+
+	_, err = e.Originate("after-teardown", "test.method", nil, nil)
+	require.Error(err, "admission must be refused once teardown has begun")
+
+	e.mu.Lock()
+	_, leaked := e.originated[requestKey{origin: protocol.OriginService, id: "after-teardown"}]
+	e.mu.Unlock()
+	require.False(leaked, "a refused request must leave no registration behind")
+}
+
+func TestOutboundCancelRespectsTheWriterCutoff(t *testing.T) {
+	// A cancel is an outbound message like any other: queued after the
+	// writer barrier it would sit behind the Close frame and never be
+	// sent. The local outcome is fixed before the cancel is attempted, so
+	// refusing the enqueue must not leave the request unfinished.
+	require := require.New(t)
+	e := newQueueOnlyEndpoint(t)
+
+	o, err := e.Originate("cancel-after-cutoff", "test.method", nil, nil)
+	require.NoError(err)
+	// Drop the request message so only the cancel can be observed.
+	require.NotNil(dequeueEnvelope(t, e))
+
+	e.mu.Lock()
+	e.draining = true
+	e.mu.Unlock()
+
+	cancelErr := o.Cancel(protocol.ReasonCancelled, "giving up")
+	require.ErrorIs(cancelErr, errLinkClosed, "the cancel must be refused after the cutoff")
+	requireNothingQueued(t, e)
+
+	// Local completion is preserved regardless: one terminal event, then
+	// the channel closes.
+	ev, ok := <-o.Events()
+	require.True(ok, "the request must still complete locally")
+	require.Equal(protocol.KindResult, ev.Kind)
+	require.Equal(protocol.ReasonCancelled, ev.Status.Reason)
+	_, more := <-o.Events()
+	require.False(more)
+}
+
+func TestRepeatedIdentifierIsStaleOnlyOnceItsResultIsSent(t *testing.T) {
+	// A repeat of an identifier whose worker is still pending is a genuine
+	// collision and fails the link. Once that worker's terminal result has
+	// been admitted the identifier is spoken for and nothing is ambiguous,
+	// so the repeat is the ordinary stale duplicate -- and the worker stays
+	// tracked until its own cleanup retires it.
+	testCases := []struct {
+		name          string
+		resultSent    bool
+		wantViolation bool
+	}{
+		{
+			name:          "When the first request is still pending it should fail the link",
+			resultSent:    false,
+			wantViolation: true,
+		},
+		{
+			name:          "When the first request's result is already sent it should drop the repeat as stale",
+			resultSent:    true,
+			wantViolation: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			e := newQueueOnlyEndpoint(t)
+
+			key := requestKey{origin: protocol.OriginAgent, id: "repeat-1"}
+			st := &requestState{cancel: func() {}, done: make(chan struct{})}
+			st.resultSent.Store(tc.resultSent)
+			e.mu.Lock()
+			e.active[key] = st
+			e.mu.Unlock()
+
+			lv := e.dispatchRequest(&protocol.Envelope{
+				Kind:   protocol.KindRequest,
+				Origin: key.origin,
+				ID:     key.id,
+				Method: "test.method",
+			})
+
+			if tc.wantViolation {
+				require.NotNil(lv, "a pending collision must fail the link")
+				require.Equal(websocket.ClosePolicyViolation, lv.CloseCode)
+			} else {
+				require.Nil(lv, "a settled identifier must not fail the link")
+				require.Equal(uint64(1), e.counters.DroppedStaleDuplicate.Load())
+				requireNothingQueued(t, e)
+			}
+
+			// Either way the worker stays tracked for its own cleanup.
+			e.mu.Lock()
+			_, stillTracked := e.active[key]
+			e.mu.Unlock()
+			require.True(stillTracked, "the worker must remain tracked until it retires itself")
+		})
+	}
+}
+
+// newSupervisedEndpoint runs the real supervisor over a real connection at
+// test timings. peerPong, when set, replaces the peer's default Ping
+// handling so a test can answer with something other than a correct echo.
+// It returns the endpoint and a channel closed when the supervisor
+// returns. The supervisor returns only when it fails the link or when the
+// link context is cancelled, so that channel is a race-free way to observe
+// whether the keepalive tore the link down.
+func newSupervisedEndpoint(t *testing.T, pingInterval, pongWait time.Duration, peerPong func(*websocket.Conn, string) error) (*Endpoint, <-chan struct{}) {
+	t.Helper()
+
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if peerPong != nil {
+			conn.SetPingHandler(func(appData string) error { return peerPong(conn, appData) })
+		}
+		// The peer must keep reading for its Ping handling to run at all.
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	ws, _, err := (&websocket.Dialer{}).Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ws.Close() })
+
+	e := &Endpoint{
+		ws:           ws,
+		log:          log,
+		role:         protocol.OriginService,
+		active:       map[requestKey]*requestState{},
+		originated:   map[requestKey]*Originated{},
+		completed:    newRingSet(16),
+		writeCh:      make(chan outbound, protocol.WriterQueueCapacity),
+		pongCh:       make(chan pongObservation, 1),
+		pingInterval: pingInterval,
+		pongWait:     pongWait,
+	}
+	e.linkCtx, e.linkCancel = context.WithCancel(context.Background())
+	t.Cleanup(e.linkCancel)
+
+	// Installed exactly as Serve installs it.
+	ws.SetPongHandler(func(appData string) error {
+		e.recordPong(pongObservation{nonce: decodePingNonce(appData), at: time.Now()})
+		return nil
+	})
+
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		for {
+			if _, _, err := ws.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+	// Closing the connection is what unblocks the read loop, so it has to
+	// happen before this waits for it.
+	t.Cleanup(func() { _ = ws.Close(); <-readerDone })
+
+	supervisorDone := make(chan struct{})
+	go func() {
+		defer close(supervisorDone)
+		e.runSupervisor()
+	}()
+	t.Cleanup(func() { e.linkCancel(); <-supervisorDone })
+
+	return e, supervisorDone
+}
+
+func TestKeepaliveKeepsALinkWhosePeerEchoesCorrectly(t *testing.T) {
+	// The whole decision path, over a real connection: Pings go out with a
+	// nonce, the peer echoes it per RFC 6455, and every reply is matched
+	// and accepted -- including one recorded while WriteControl was still
+	// returning, which is the window that previously lost a fast reply.
+	// Many cycles pass and the link is never failed.
+	_, supervisorDone := newSupervisedEndpoint(t, 10*time.Millisecond, 50*time.Millisecond, nil)
+
+	// Far more than one ping/pong cycle, and well past a pongWait.
+	select {
+	case <-supervisorDone:
+		t.Fatal("a correctly answered keepalive must never fail the link")
+	case <-time.After(400 * time.Millisecond):
+	}
+}
+
+func TestKeepaliveFailsWhenRepliesNeverMatchThePing(t *testing.T) {
+	// A peer that answers every Ping with a Pong carrying something other
+	// than the echo cannot satisfy the wait: an unmatched reply is not
+	// evidence that this Ping was answered. The link fails on the deadline
+	// exactly as it would with no reply at all.
+	_, supervisorDone := newSupervisedEndpoint(t, 10*time.Millisecond, 50*time.Millisecond,
+		func(conn *websocket.Conn, _ string) error {
+			return conn.WriteControl(websocket.PongMessage, []byte("not-the-echo"),
+				time.Now().Add(time.Second))
+		})
+
+	select {
+	case <-supervisorDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("unmatched replies must not keep a link alive")
+	}
+}
+
+func TestPongMatchingAcceptsOnlyATimelyEchoOfTheLivePing(t *testing.T) {
+	// The single rule both keepalive paths apply. pongAnswered is what the
+	// expiry branch calls, so a matching reply recorded before the timer
+	// fired wins even though the timer is already ready and the supervisor
+	// only looked afterwards.
+	const live = uint64(7)
+	pongWait := 50 * time.Millisecond
+	sentAt := time.Now()
+
+	testCases := []struct {
+		name   string
+		obs    pongObservation
+		accept bool
+	}{
+		{
+			name:   "When the echo matches the live ping inside the window it should answer the wait",
+			obs:    pongObservation{nonce: live, at: sentAt.Add(10 * time.Millisecond)},
+			accept: true,
+		},
+		{
+			name:   "When the reply arrived while the ping was still being written it should answer the wait",
+			obs:    pongObservation{nonce: live, at: sentAt},
+			accept: true,
+		},
+		{
+			name:   "When the echo is of an earlier ping it should not answer the wait",
+			obs:    pongObservation{nonce: live - 1, at: sentAt.Add(10 * time.Millisecond)},
+			accept: false,
+		},
+		{
+			name:   "When the reply carries no echo of ours it should not answer the wait",
+			obs:    pongObservation{nonce: 0, at: sentAt.Add(10 * time.Millisecond)},
+			accept: false,
+		},
+		{
+			name:   "When a matching echo arrives after the deadline it should not answer the wait",
+			obs:    pongObservation{nonce: live, at: sentAt.Add(pongWait + time.Millisecond)},
+			accept: false,
+		},
+		{
+			name:   "When the reply predates the ping it should not answer the wait",
+			obs:    pongObservation{nonce: live, at: sentAt.Add(-time.Millisecond)},
+			accept: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			e := newQueueOnlyEndpoint(t)
+			e.pongWait = pongWait
+
+			e.recordPong(tc.obs)
+			require.Equal(tc.accept, e.pongAnswered(live, sentAt))
+			require.False(e.pongAnswered(live, sentAt), "the observation must be consumed either way")
+		})
+	}
+}
+
+func TestRecordPongKeepsTheNewestObservation(t *testing.T) {
+	// Depth one, latest wins: a stale reply already sitting in the queue
+	// must not keep the matching one out behind it.
+	require := require.New(t)
+	e := newQueueOnlyEndpoint(t)
+
+	sentAt := time.Now()
+	e.recordPong(pongObservation{nonce: 1, at: sentAt})
+	e.recordPong(pongObservation{nonce: 2, at: sentAt})
+
+	require.True(e.pongAnswered(2, sentAt), "the newer observation must be the one kept")
+}
+
+// recordingEndpoint is an endpoint whose writer is replaced by a recorder.
+// It has a real connection behind it, because failing the link writes a
+// control frame, and it records the order in which messages and the
+// shutdown barrier actually reach the writer.
+type recordingEndpoint struct {
+	*Endpoint
+
+	mu    sync.Mutex
+	order []string
+	stop  chan struct{}
+	done  chan struct{}
+}
+
+func newRecordingEndpoint(t *testing.T) *recordingEndpoint {
+	t.Helper()
+
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	ws, _, err := (&websocket.Dialer{}).Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ws.Close() })
+
+	e := &Endpoint{
+		ws:         ws,
+		log:        log,
+		role:       protocol.OriginService,
+		active:     map[requestKey]*requestState{},
+		originated: map[requestKey]*Originated{},
+		completed:  newRingSet(16),
+		writeCh:    make(chan outbound, protocol.WriterQueueCapacity),
+		pongCh:     make(chan pongObservation, 1),
+	}
+	e.linkCtx, e.linkCancel = context.WithCancel(context.Background())
+	t.Cleanup(e.linkCancel)
+
+	r := &recordingEndpoint{
+		Endpoint: e,
+		stop:     make(chan struct{}),
+		done:     make(chan struct{}),
+	}
+	go func() {
+		defer close(r.done)
+		for {
+			select {
+			case <-r.stop:
+				return
+			case msg := <-e.writeCh:
+				r.mu.Lock()
+				if msg.data == nil {
+					r.order = append(r.order, "barrier")
+				} else {
+					env, decErr := protocol.Decode(msg.data)
+					if decErr != nil {
+						r.order = append(r.order, "undecodable")
+					} else {
+						r.order = append(r.order, string(env.Kind)+":"+env.ID)
+					}
+				}
+				r.mu.Unlock()
+				if msg.flushed != nil {
+					close(msg.flushed)
+				}
+			}
+		}
+	}()
+	t.Cleanup(func() { close(r.stop); <-r.done })
+	return r
+}
+
+func (r *recordingEndpoint) recorded() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.order...)
+}
+
+func TestRefusalNeverLandsAfterTheWriterBarrier(t *testing.T) {
+	// The real ordering property, raced against the real barrier: a
+	// refusal and the shutdown cutoff contend for the endpoint mutex, and
+	// whichever wins, the refusal is either queued strictly ahead of the
+	// barrier or never queued at all. A refusal that reached the writer
+	// after the barrier would be lost behind the Close frame, and an
+	// identifier retired without a refusal would make the peer wait for a
+	// result that never comes.
+	require := require.New(t)
+
+	admitted, dropped := 0, 0
+	for i := 0; i < 40; i++ {
+		r := newRecordingEndpoint(t)
+		key := requestKey{origin: protocol.OriginAgent, id: "refused-race"}
+
+		r.markRefusing()
+
+		var (
+			wg sync.WaitGroup
+			lv *protocol.LinkViolation
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			r.Endpoint.finishShutdown(nil)
+		}()
+		go func() {
+			defer wg.Done()
+			lv = r.Endpoint.dispatchRequest(&protocol.Envelope{
+				Kind:   protocol.KindRequest,
+				Origin: key.origin,
+				ID:     key.id,
+				Method: "test.method",
+			})
+		}()
+		wg.Wait()
+
+		require.Nil(lv, "a refusal must never fail the link, on either side of the cutoff")
+
+		order := r.recorded()
+		barrier := indexOf(order, "barrier")
+		require.GreaterOrEqual(barrier, 0, "the shutdown barrier must reach the writer: %v", order)
+
+		result := indexOf(order, "result:"+key.id)
+		r.Endpoint.mu.Lock()
+		retired := r.Endpoint.completed.has(key)
+		r.Endpoint.mu.Unlock()
+
+		if result >= 0 {
+			admitted++
+			require.Less(result, barrier, "a refusal must be queued ahead of the barrier: %v", order)
+			require.True(retired, "an admitted refusal must retire its identifier")
+		} else {
+			dropped++
+			require.False(retired, "a dropped refusal must leave its identifier unconsumed")
+		}
+	}
+
+	// Which side each iteration landed on is scheduler-dependent; the
+	// invariant asserted above is what must hold either way. The
+	// deterministic coverage of both sides is
+	// TestRefusalIsRetiredExactlyWhenItIsQueued.
+	t.Logf("refusals admitted before the barrier: %d, dropped after the cutoff: %d", admitted, dropped)
+}
+
+// markRefusing applies shutdown step 1, which is what makes
+// dispatchRequest choose a refusal at all.
+func (r *recordingEndpoint) markRefusing() {
+	r.Endpoint.mu.Lock()
+	r.Endpoint.refusing = true
+	r.Endpoint.mu.Unlock()
+}
+
+func indexOf(items []string, want string) int {
+	for i, item := range items {
+		if item == want {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestAdmittedRequestIsQueuedAheadOfTheBarrierAndStillEndsExplicitly(t *testing.T) {
+	// The ordering half of the admission/teardown handoff, observed at the
+	// real writer: a request admitted before the cutoff has already reached
+	// the writer ahead of the shutdown barrier, so it cannot be stranded
+	// behind the Close frame -- and teardown still fails it explicitly, so
+	// its consumer sees a terminal event rather than a silent close.
+	require := require.New(t)
+
+	r := newRecordingEndpoint(t)
+	o, err := r.Endpoint.Originate("before-barrier", "test.method", nil, nil)
+	require.NoError(err)
+
+	r.markRefusing()
+	r.Endpoint.finishShutdown([]*Originated{o})
+
+	order := r.recorded()
+	admitted := indexOf(order, "request:before-barrier")
+	barrier := indexOf(order, "barrier")
+	require.GreaterOrEqual(admitted, 0, "the admitted request must reach the writer: %v", order)
+	require.GreaterOrEqual(barrier, 0, "the shutdown barrier must reach the writer: %v", order)
+	require.Less(admitted, barrier, "an admitted request must be queued ahead of the barrier: %v", order)
+
+	ev, ok := <-o.Events()
+	require.True(ok, "teardown must fail an admitted request explicitly")
+	require.Equal(protocol.KindResult, ev.Kind)
+	require.Equal(protocol.ReasonRetrievalFailed, ev.Status.Reason)
+	_, more := <-o.Events()
+	require.False(more, "the channel closes after the terminal event")
+
+	// Past the cutoff nothing new is admitted, so nothing can appear
+	// after the barrier.
+	_, err = r.Endpoint.Originate("after-barrier", "test.method", nil, nil)
+	require.Error(err, "admission must be refused once teardown has begun")
+	require.Equal(-1, indexOf(r.recorded(), "request:after-barrier"),
+		"nothing may reach the writer after the barrier")
+}
+
+func TestConcurrentResultAndCleanupOnAFullQueueYieldOneOutcomeAndACloseThePeerSees(t *testing.T) {
+	// The responder's Result and the worker's cleanup can run together.
+	// With the writer queue full the committed result cannot be delivered,
+	// so the contract falls back to the link: the outcome is committed
+	// exactly once, no second result is produced, and the peer observes
+	// the connection closing rather than waiting on an open link.
+	require := require.New(t)
+
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	peerEnded := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, upErr := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if upErr != nil {
+			peerEnded <- upErr
+			return
+		}
+		defer conn.Close()
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				peerEnded <- err
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+
+	ws, _, err := (&websocket.Dialer{}).Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	require.NoError(err)
+	defer func() { _ = ws.Close() }()
+
+	e := &Endpoint{
+		ws:         ws,
+		log:        log,
+		role:       protocol.OriginService,
+		active:     map[requestKey]*requestState{},
+		originated: map[requestKey]*Originated{},
+		completed:  newRingSet(16),
+		writeCh:    make(chan outbound, 1),
+		pongCh:     make(chan pongObservation, 1),
+	}
+	e.linkCtx, e.linkCancel = context.WithCancel(context.Background())
+	defer e.linkCancel()
+
+	// Nothing drains the queue, and it is already full.
+	e.writeCh <- outbound{data: []byte("filler")}
+
+	key := requestKey{origin: protocol.OriginAgent, id: "full-race"}
+	st := &requestState{cancel: func() {}, done: make(chan struct{})}
+	e.mu.Lock()
+	e.active[key] = st
+	e.mu.Unlock()
+
+	r := &responder{endpoint: e, key: key, state: st}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_ = r.Result(protocol.ReasonOK, "done")
+	}()
+	go func() {
+		defer wg.Done()
+		e.finishRequest(key, st)
+	}()
+	wg.Wait()
+
+	require.True(st.resultSent.Load(), "the outcome must be committed exactly once")
+
+	// The filler is still there and nothing else got in behind it.
+	require.Len(e.writeCh, 1, "no result may be queued when the queue was full")
+
+	e.mu.Lock()
+	_, stillActive := e.active[key]
+	retired := e.completed.has(key)
+	e.mu.Unlock()
+	require.False(stillActive, "cleanup must retire the worker")
+	require.True(retired)
+
+	select {
+	case perr := <-peerEnded:
+		var ce *websocket.CloseError
+		require.ErrorAs(perr, &ce, "the peer must observe a close frame, got %v", perr)
+		require.Equal(websocket.CloseInternalServerErr, ce.Code)
+	case <-time.After(testTimeout):
+		t.Fatal("the peer never observed the link closing")
 	}
 }

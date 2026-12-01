@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/json"
 	"fmt"
+	"unicode/utf8"
 )
 
 // Messages this endpoint composes are built through the constructors below
@@ -55,6 +56,18 @@ func EncodeRequest(origin Origin, id, method string, params json.RawMessage, tra
 	}
 	if id == "" || len(id) > MaxIDLen {
 		return nil, fmt.Errorf("id must be non-empty and at most %d bytes", MaxIDLen)
+	}
+	// json.Marshal does not reject invalid UTF-8, it rewrites each bad byte
+	// as U+FFFD. The composed message would then pass the UTF-8 check in
+	// ValidateComposed while carrying an identifier or method that is no
+	// longer the one the caller asked for -- a routing key the originator
+	// can never match a reply against. Reject it here, which is before the
+	// request is registered or enqueued.
+	if !utf8.ValidString(id) {
+		return nil, fmt.Errorf("id is not valid UTF-8")
+	}
+	if !utf8.ValidString(method) {
+		return nil, fmt.Errorf("method is not valid UTF-8")
 	}
 	return marshal(&wireEnvelope{
 		V: Version, Kind: KindRequest, Origin: origin, ID: id,

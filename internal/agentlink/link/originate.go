@@ -193,10 +193,23 @@ func (o *Originated) retire() {
 
 // cancelOnLink enqueues a cancel for one request. It never closes the
 // connection and never disturbs a sibling.
+//
+// The shutdown cutoff applies to a cancel as it does to any other outbound
+// message: one enqueued after the writer barrier would sit behind the Close
+// frame and never be sent. Refusing it costs only the peer's cleanup
+// notice, because the caller has already fixed this request's outcome
+// locally before reaching here -- the local completion does not depend on
+// the cancel being delivered.
 func (e *Endpoint) cancelOnLink(key requestKey, reason, message string) error {
 	data, err := protocol.EncodeCancel(key.origin, key.id, reason, message)
 	if err != nil {
 		return fmt.Errorf("composing cancel for %s: %w", key, err)
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.draining {
+		return errLinkClosed
 	}
 	return e.enqueue(data)
 }

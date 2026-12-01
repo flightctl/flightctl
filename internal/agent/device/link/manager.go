@@ -40,6 +40,12 @@ type Manager struct {
 	// is answered with one MethodNotSupported and starts no work.
 	handlers map[string]link.Handler
 
+	// healthyAfter is how long a link must stay up before it counts as
+	// demonstrably healthy and the retry sequence starts over. One
+	// keepalive round trip is the evidence: below that the link never
+	// proved anything. It is indirected so tests need not wait one.
+	healthyAfter time.Duration
+
 	// The three seams below are indirected so tests can drive the manager
 	// without certificate material, a real endpoint or real backoff delays.
 	tlsConfig  func() (*tls.Config, error)
@@ -51,12 +57,13 @@ type Manager struct {
 // configuration.
 func NewManager(identityProvider identity.Provider, config *baseclient.Config, logger *log.PrefixLogger) *Manager {
 	m := &Manager{
-		identity:   identityProvider,
-		config:     config,
-		log:        logger,
-		handlers:   nil,
-		dial:       dialLink,
-		backoffFor: backoff,
+		identity:     identityProvider,
+		config:       config,
+		log:          logger,
+		handlers:     nil,
+		dial:         dialLink,
+		backoffFor:   backoff,
+		healthyAfter: protocol.PingInterval,
 	}
 	m.tlsConfig = func() (*tls.Config, error) {
 		return m.identity.CreateTLSConfig(m.config)
@@ -83,18 +90,26 @@ func (m *Manager) Run(ctx context.Context) {
 			return
 		}
 
-		connected, err := m.runOnce(ctx)
+		connected, lifetime, err := m.runOnce(ctx)
 		if ctx.Err() != nil {
 			return
 		}
 
-		if connected {
-			// The link came up and later ended. Treat the next dial as a
-			// fresh sequence rather than continuing to grow the delay from
-			// a long-finished failure.
-			m.log.Infof("Agent link ended, redialling: %v", err)
+		switch {
+		case connected && lifetime >= m.healthyAfter:
+			// The link stayed up long enough to prove itself. Treat the
+			// next dial as a fresh sequence rather than continuing to
+			// grow the delay from a long-finished failure.
+			m.log.Infof("Agent link ended after %s, redialling: %v", lifetime.Round(time.Millisecond), err)
 			attempt = 0
-		} else {
+		case connected:
+			// Up, then gone again almost at once. Resetting here would
+			// make a peer that accepts the upgrade and drops it -- a
+			// crash-looping replica, a misrouted endpoint -- be redialled
+			// at the base delay forever, so the sequence carries over.
+			m.log.Infof("Agent link ended after only %s, backing off further: %v",
+				lifetime.Round(time.Millisecond), err)
+		default:
 			m.log.Debugf("Agent link dial failed: %v", err)
 		}
 
@@ -110,20 +125,22 @@ func (m *Manager) Run(ctx context.Context) {
 }
 
 // runOnce dials, serves one link to its end, and reports whether the
-// connection was ever established.
-func (m *Manager) runOnce(ctx context.Context) (bool, error) {
+// connection was ever established and how long it stayed up. The lifetime
+// is measured from the established link, not from the dial, so a slow
+// handshake is never mistaken for a healthy session.
+func (m *Manager) runOnce(ctx context.Context) (bool, time.Duration, error) {
 	baseTLS, err := m.tlsConfig()
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	url, err := linkURL(m.config)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 
 	conn, resp, err := m.dial(ctx, url, linkTLSConfig(baseTLS))
 	if err != nil {
-		return false, describeDialFailure(err, resp)
+		return false, 0, describeDialFailure(err, resp)
 	}
 
 	// The agent must verify the token it was actually given. Dialer.Dial
@@ -135,16 +152,17 @@ func (m *Manager) runOnce(ctx context.Context) (bool, error) {
 		_ = conn.Close()
 		// A failed dial: no application message is sent and nothing is
 		// registered.
-		return false, &dialError{reason: "subprotocol mismatch", detail: got}
+		return false, 0, &dialError{reason: "subprotocol mismatch", detail: got}
 	}
 
 	m.log.Infof("Agent link established to %s", url)
+	establishedAt := time.Now()
 	err = link.Serve(ctx, conn, link.Config{
 		Role:     protocol.OriginAgent,
 		Handlers: m.handlers,
 		Log:      m.log,
 	})
-	return true, err
+	return true, time.Since(establishedAt), err
 }
 
 func dialLink(ctx context.Context, url string, tlsConfig *tls.Config) (*websocket.Conn, *http.Response, error) {
