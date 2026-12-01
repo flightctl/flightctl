@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -30,6 +32,10 @@ const testRequestID = "01JD4M2Q7F0000000000000001"
 // properties of the wire form: that a chunk fits inside the composing bound
 // once escaped, and that the strict decoder accepts what the agent builds.
 type recordingResponder struct {
+	// id is the request this responder answers for, so a test holding
+	// several at once composes each one's messages under its own identifier.
+	id string
+
 	payloads []devicelogs.Payload
 	// wireBytes is the serialized size of each data message.
 	wireBytes []int
@@ -40,7 +46,7 @@ type recordingResponder struct {
 }
 
 func (r *recordingResponder) Data(payload json.RawMessage) error {
-	msg, err := protocol.EncodeData(protocol.OriginService, testRequestID, payload)
+	msg, err := protocol.EncodeData(protocol.OriginService, r.id, payload)
 	if err != nil {
 		return err
 	}
@@ -61,7 +67,7 @@ func (r *recordingResponder) Result(reason, message string) error {
 	if r.resultSent {
 		return nil
 	}
-	if _, err := protocol.EncodeResult(protocol.OriginService, testRequestID, reason, message); err != nil {
+	if _, err := protocol.EncodeResult(protocol.OriginService, r.id, reason, message); err != nil {
 		return err
 	}
 	r.resultSent, r.reason, r.message = true, reason, message
@@ -95,28 +101,57 @@ func journalReturning(t *testing.T, stdout, stderr string, exitCode int) *logs.J
 		agentclient.NewJournalctl(mockExec, v1beta1.Username("")))
 }
 
-// runHandler decodes raw params through the envelope and runs the handler.
-func runHandler(t *testing.T, ctx context.Context, journal *logs.Journal, rawParams string) *recordingResponder {
+// logHandler returns the agent's one device.logs.get handler, built the way
+// the agent builds it: once. The manager shares the allowlist unchanged across
+// every link it opens, so anything the handler holds -- the admission gate in
+// particular -- is held for the life of the agent and not per request, per
+// call or per connection. Tests that care about that property reuse the
+// handler this returns rather than building a new one per request.
+func logHandler(t *testing.T, journal *logs.Journal) agentlink.Handler {
 	t.Helper()
-
-	msg := fmt.Sprintf(`{"v":1,"kind":"request","origin":"service","id":%q,"method":%q,"params":%s}`,
-		testRequestID, devicelogs.Method, rawParams)
-	env, err := protocol.Decode([]byte(msg))
-	require.NoError(t, err)
 
 	handlers := Handlers(journal, log.NewPrefixLogger("test"))
 	handler, ok := handlers[devicelogs.Method]
 	require.True(t, ok, "the agent must implement %s", devicelogs.Method)
+	return handler
+}
 
-	out := &recordingResponder{}
-	handler(ctx, &agentlink.Request{
+// decodeRequest builds one request through the real envelope decoder, so a
+// test can never hand the handler a shape the wire would have rejected.
+//
+// It is separate from running the handler because a request run on another
+// goroutine must do its decoding here: require stops the test goroutine and
+// may not be called from any other.
+func decodeRequest(t *testing.T, id, rawParams string) *agentlink.Request {
+	t.Helper()
+
+	msg := fmt.Sprintf(`{"v":1,"kind":"request","origin":"service","id":%q,"method":%q,"params":%s}`,
+		id, devicelogs.Method, rawParams)
+	env, err := protocol.Decode([]byte(msg))
+	require.NoError(t, err)
+
+	return &agentlink.Request{
 		Origin: env.Origin,
 		ID:     env.ID,
 		Method: env.Method,
 		Params: env.Params,
-	}, out)
+	}
+}
+
+// invoke runs one request to its terminal result on the calling goroutine.
+func invoke(t *testing.T, ctx context.Context, handler agentlink.Handler, id, rawParams string) *recordingResponder {
+	t.Helper()
+
+	out := &recordingResponder{id: id}
+	handler(ctx, decodeRequest(t, id, rawParams), out)
 	require.True(t, out.resultSent, "a handler must always fix an outcome")
 	return out
+}
+
+// runHandler decodes raw params through the envelope and runs the handler.
+func runHandler(t *testing.T, ctx context.Context, journal *logs.Journal, rawParams string) *recordingResponder {
+	t.Helper()
+	return invoke(t, ctx, logHandler(t, journal), testRequestID, rawParams)
 }
 
 func TestHandlersImplementsOnlyTheLogMethod(t *testing.T) {
@@ -419,4 +454,255 @@ func TestDeviceLogsHandlerReportsAWorkingBufferOverrunRatherThanTruncating(t *te
 
 	require.Equal(t, protocol.ReasonResponseTooLarge, out.reason)
 	require.Empty(t, out.payloads, "the bytes that fit are never returned as a success")
+}
+
+// anyJournalParams is a request every one of the admission tests can send,
+// since none of them is about the filters.
+const anyJournalParams = `{"source":"journal","journal":{}}`
+
+// gatedJournal is a Journal whose journalctl invocations park inside the
+// source until the test releases them.
+//
+// Parking is what makes the admission tests deterministic: a test can hold an
+// exact number of snapshots in flight and know they are in flight, rather than
+// sleeping and hoping. Nothing here waits on wall-clock time.
+type gatedJournal struct {
+	journal *logs.Journal
+
+	// entered receives one token per invocation that reached the source.
+	entered chan struct{}
+	// release is closed to let every parked invocation return successfully.
+	release     chan struct{}
+	releaseOnce sync.Once
+	// calls counts invocations that reached the source, which is how a test
+	// tells "refused before any source work" from "ran and failed".
+	calls atomic.Int64
+}
+
+func newGatedJournal(t *testing.T) *gatedJournal {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	t.Cleanup(ctrl.Finish)
+
+	g := &gatedJournal{
+		// Buffered past anything these tests start, so an invocation never
+		// blocks announcing itself and the fake cannot deadlock the handler.
+		entered: make(chan struct{}, 4*MaxConcurrentSnapshots),
+		release: make(chan struct{}),
+	}
+
+	mockExec := executer.NewMockExecuter(ctrl)
+	mockExec.EXPECT().
+		ExecuteWithBoundedOutputFromDir(gomock.Any(), "", gomock.Any(), gomock.Any(), gomock.Any()).
+		AnyTimes().
+		DoAndReturn(func(ctx context.Context, _, _ string, _ []string, _ int, _ ...string) (string, string, int) {
+			g.calls.Add(1)
+			g.entered <- struct{}{}
+			select {
+			case <-g.release:
+				return "line\n", "", 0
+			case <-ctx.Done():
+				return "", "context canceled", 1
+			}
+		})
+
+	g.journal = logs.NewJournal(log.NewPrefixLogger("test"),
+		agentclient.NewJournalctl(mockExec, v1beta1.Username("")))
+	// Never leave an invocation parked when the test ends.
+	t.Cleanup(g.releaseAll)
+	return g
+}
+
+// awaitStarted blocks until n invocations have reached the source.
+func (g *gatedJournal) awaitStarted(n int) {
+	for i := 0; i < n; i++ {
+		<-g.entered
+	}
+}
+
+// releaseAll lets every parked and future invocation answer successfully.
+func (g *gatedJournal) releaseAll() {
+	g.releaseOnce.Do(func() { close(g.release) })
+}
+
+// hold starts n requests on their own goroutines and returns once every one
+// of them has reached the source, so on return exactly n slots are taken.
+func (g *gatedJournal) hold(t *testing.T, ctx context.Context, handler agentlink.Handler, n int) *heldRequests {
+	t.Helper()
+
+	held := &heldRequests{results: make(chan *recordingResponder, n), count: n}
+	for i := 0; i < n; i++ {
+		req := decodeRequest(t, fmt.Sprintf("held-%02d", i), anyJournalParams)
+		out := &recordingResponder{id: req.ID}
+		go func() {
+			handler(ctx, req, out)
+			held.results <- out
+		}()
+	}
+	g.awaitStarted(n)
+	return held
+}
+
+// heldRequests are requests started on other goroutines and parked in the
+// source.
+type heldRequests struct {
+	results chan *recordingResponder
+	count   int
+}
+
+// collect waits for every held request to reach its terminal result.
+func (h *heldRequests) collect(t *testing.T) []*recordingResponder {
+	t.Helper()
+
+	out := make([]*recordingResponder, 0, h.count)
+	for i := 0; i < h.count; i++ {
+		r := <-h.results
+		require.True(t, r.resultSent, "a handler must always fix an outcome")
+		out = append(out, r)
+	}
+	return out
+}
+
+func TestDeviceLogsHandlerAdmitsUpToTheConcurrentSnapshotLimit(t *testing.T) {
+	g := newGatedJournal(t)
+	handler := logHandler(t, g.journal)
+
+	// All of them reach the source before any of them finishes, so the limit
+	// admits the whole set rather than serialising it.
+	held := g.hold(t, context.Background(), handler, MaxConcurrentSnapshots)
+	require.EqualValues(t, MaxConcurrentSnapshots, g.calls.Load())
+
+	g.releaseAll()
+	for _, out := range held.collect(t) {
+		require.Equal(t, protocol.ReasonOK, out.reason)
+		require.Equal(t, "line\n", out.content())
+	}
+}
+
+func TestDeviceLogsHandlerRefusesASnapshotBeyondTheConcurrentLimit(t *testing.T) {
+	g := newGatedJournal(t)
+	handler := logHandler(t, g.journal)
+
+	held := g.hold(t, context.Background(), handler, MaxConcurrentSnapshots)
+
+	// The next request finds every slot taken. It is refused rather than
+	// queued, so this returns without the held requests having to finish.
+	out := invoke(t, context.Background(), handler, "over-limit", anyJournalParams)
+
+	// RetrievalFailed and not MethodNotSupported: the agent implements this
+	// method and is merely busy, and saying otherwise would be read as a
+	// capability verdict about the whole method.
+	require.Equal(t, protocol.ReasonRetrievalFailed, out.reason)
+	require.Contains(t, out.message, "concurrent log snapshots")
+	require.Empty(t, out.payloads, "a refused request must send no page data")
+	require.EqualValues(t, MaxConcurrentSnapshots, g.calls.Load(),
+		"a refused request must open no source")
+
+	// The refusal fails only its own request: the siblings still complete.
+	g.releaseAll()
+	for _, sibling := range held.collect(t) {
+		require.Equal(t, protocol.ReasonOK, sibling.reason)
+	}
+}
+
+func TestDeviceLogsHandlerReclaimsASlotWhenARequestCompletes(t *testing.T) {
+	g := newGatedJournal(t)
+	handler := logHandler(t, g.journal)
+
+	held := g.hold(t, context.Background(), handler, MaxConcurrentSnapshots)
+	g.releaseAll()
+	for _, out := range held.collect(t) {
+		require.Equal(t, protocol.ReasonOK, out.reason)
+	}
+
+	// The same handler, after the first set has drained: the gate is a count
+	// of what is in flight, not a budget spent once for the agent's life.
+	out := invoke(t, context.Background(), handler, "after-completion", anyJournalParams)
+	require.Equal(t, protocol.ReasonOK, out.reason)
+	require.EqualValues(t, MaxConcurrentSnapshots+1, g.calls.Load())
+}
+
+func TestDeviceLogsHandlerReclaimsASlotWhenARequestIsCancelled(t *testing.T) {
+	g := newGatedJournal(t)
+	handler := logHandler(t, g.journal)
+
+	// Fill every slot with requests that end by cancellation, never by
+	// completing: a slot leaked on that path would wedge the device until it
+	// restarted.
+	ctx, cancel := context.WithCancel(context.Background())
+	held := g.hold(t, ctx, handler, MaxConcurrentSnapshots)
+
+	// Confirm the slots really are taken before cancelling them.
+	refused := invoke(t, context.Background(), handler, "while-held", anyJournalParams)
+	require.Equal(t, protocol.ReasonRetrievalFailed, refused.reason)
+
+	cancel()
+	for _, out := range held.collect(t) {
+		require.Equal(t, protocol.ReasonCancelled, out.reason)
+	}
+
+	g.releaseAll()
+	out := invoke(t, context.Background(), handler, "after-cancellation", anyJournalParams)
+	require.Equal(t, protocol.ReasonOK, out.reason)
+}
+
+func TestDeviceLogsHandlerTakesNoSlotForARequestItRefusesBeforeTheSource(t *testing.T) {
+	g := newGatedJournal(t)
+	handler := logHandler(t, g.journal)
+
+	// Faults decided before admission must not spend a slot, or a burst of
+	// malformed requests would deny service as effectively as a real one.
+	testCases := []struct {
+		name   string
+		params string
+	}{
+		{
+			name:   "When the parameters are malformed it should take no slot",
+			params: `{"source":"journal","journal":{},"limitBytes":100}`,
+		},
+		{
+			name:   "When follow is requested it should take no slot",
+			params: `{"source":"journal","journal":{},"follow":true}`,
+		},
+		{
+			name:   "When the file source is requested it should take no slot",
+			params: `{"source":"file","file":{"path":"/var/log/flightctl-agent.log"}}`,
+		},
+	}
+
+	for i, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := invoke(t, context.Background(), handler, fmt.Sprintf("refused-%02d", i), tc.params)
+			require.Equal(t, protocol.ReasonRetrievalFailed, out.reason)
+		})
+	}
+	require.Zero(t, g.calls.Load(), "none of these may open a source")
+
+	// Every slot is still free afterwards.
+	held := g.hold(t, context.Background(), handler, MaxConcurrentSnapshots)
+	g.releaseAll()
+	for _, out := range held.collect(t) {
+		require.Equal(t, protocol.ReasonOK, out.reason)
+	}
+}
+
+func TestDeviceLogsHandlerTakesNoSlotForAnAlreadyCancelledRequest(t *testing.T) {
+	g := newGatedJournal(t)
+	handler := logHandler(t, g.journal)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	// The originator fixed this outcome before the handler ran, so the
+	// request is answered without opening a source and without taking a slot.
+	out := invoke(t, ctx, handler, "already-cancelled", anyJournalParams)
+	require.Equal(t, protocol.ReasonCancelled, out.reason)
+	require.Empty(t, out.payloads)
+	require.Zero(t, g.calls.Load(), "an already-cancelled request must open no source")
+
+	held := g.hold(t, context.Background(), handler, MaxConcurrentSnapshots)
+	g.releaseAll()
+	for _, sibling := range held.collect(t) {
+		require.Equal(t, protocol.ReasonOK, sibling.reason)
+	}
 }
