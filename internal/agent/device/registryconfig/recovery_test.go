@@ -320,6 +320,8 @@ func TestRegistryStagingRecoveryRefusesUnsafeRecords(t *testing.T) {
 		{name: "unknown version", data: `{"version":99}`},
 		{name: "invalid base", data: `{"version":1,"staging":[{"base":"/tmp/../tmp","dir":"flightctl-registry-auth-ABCDEFGHIJKLMNOPQRSTUVWXYZ"}]}`},
 		{name: "invalid directory name", data: `{"version":1,"staging":[{"base":"/tmp","dir":"../other"}]}`},
+		{name: "nested staging name", data: `{"version":1,"staging":[{"base":"/tmp","dir":"flightctl-registry-auth-other/nested"}]}`},
+		{name: "unrelated directory name", data: `{"version":1,"staging":[{"base":"/tmp","dir":"other"}]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr, root := fixture(t)
@@ -331,6 +333,44 @@ func TestRegistryStagingRecoveryRefusesUnsafeRecords(t *testing.T) {
 			require.Empty(t, stagedDirectories(t, root))
 		})
 	}
+}
+
+func TestRegistryStagingRecoveryUsesRecordedName(t *testing.T) {
+	mgr, root := fixture(t)
+	const name = "flightctl-registry-auth-short"
+	staging := filepath.Join(root, "tmp", name)
+	journal := filepath.Join(root, dataDir, "registry-config/staging.json")
+	require.NoError(t, os.Mkdir(staging, 0o700))
+	require.NoError(t, os.MkdirAll(filepath.Dir(journal), 0o700))
+	require.NoError(t, os.WriteFile(journal, []byte(`{"version":1,"staging":[{"base":"/tmp","dir":"`+name+`"}]}`), 0o600))
+
+	empty := &v1beta1.DeviceSpec{}
+	require.NoError(t, mgr.BeforeUpdate(t.Context(), empty, empty))
+	require.NoDirExists(t, staging)
+	require.NoFileExists(t, journal)
+}
+
+func TestRegistryStagingRecoveryPreservesReplacement(t *testing.T) {
+	mgr, root := fixture(t)
+	ctx := t.Context()
+	empty := &v1beta1.DeviceSpec{}
+	require.NoError(t, mgr.BeforeUpdate(ctx, empty, spec(t, valid)))
+	staged, ok := mgr.StagedPath(live(processHome))
+	require.True(t, ok)
+	dir := filepath.Dir(staged)
+	require.NoError(t, os.Remove(staged))
+	require.NoError(t, os.Remove(dir))
+	target := filepath.Join(root, "unrelated")
+	require.NoError(t, os.Mkdir(target, 0o700))
+	require.NoError(t, os.Symlink(target, dir))
+
+	restarted := registryconfig.NewManager(fileio.NewReadWriterFactory(root), dataDir, registryconfig.WithAccountLookup(fixtureAccount))
+	require.NoError(t, restarted.BeforeUpdate(ctx, empty, empty))
+	require.NoFileExists(t, filepath.Join(root, dataDir, "registry-config/staging.json"))
+	linked, err := os.Readlink(dir)
+	require.NoError(t, err)
+	require.Equal(t, target, linked)
+	require.DirExists(t, target)
 }
 
 func TestRegistryStagingRecoveryRetainsFailedCleanup(t *testing.T) {

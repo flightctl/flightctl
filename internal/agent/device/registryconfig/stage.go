@@ -302,13 +302,19 @@ func (m *manager) readStagingLocked(rw fileio.ReadWriter) ([]stagingEntry, error
 		return nil, fmt.Errorf("invalid registry staging journal")
 	}
 	for _, entry := range journal.Staging {
-		suffix, ok := strings.CutPrefix(entry.Dir, stagingPrefix)
-		if !filepath.IsAbs(entry.Base) || filepath.Clean(entry.Base) != entry.Base || entry.Base == "/" ||
-			!ok || len(suffix) != 26 || strings.ContainsFunc(suffix, func(c rune) bool { return (c < 'A' || c > 'Z') && (c < '2' || c > '7') }) {
+		if !validStagingBase(entry.Base) || !validStagingDirName(entry.Dir) {
 			return nil, fmt.Errorf("invalid registry staging journal destination")
 		}
 	}
 	return journal.Staging, nil
+}
+
+func validStagingBase(base string) bool {
+	return filepath.IsAbs(base) && filepath.Clean(base) == base && base != "/"
+}
+
+func validStagingDirName(name string) bool {
+	return strings.HasPrefix(name, stagingPrefix) && filepath.Base(name) == name
 }
 
 func (m *manager) writeStagingLocked(rw fileio.ReadWriter, entries []stagingEntry) error {
@@ -371,7 +377,8 @@ func removeStaging(rw fileio.ReadWriter, entry stagingEntry) error {
 		return err
 	}
 	if !info.IsDir() || int(info.UID) != os.Geteuid() {
-		return fmt.Errorf("untrusted registry authentication staging directory %q", filepath.Join(entry.Base, entry.Dir))
+		// A replacement is left alone; sync the loss of the original directory before retiring the entry.
+		return parent.Sync()
 	}
 	// Allow the auth file and a temporary file from an interrupted replacement.
 	if _, err := parent.RemoveTree(context.Background(), entry.Dir, fileio.RemoveBounds{MaxDepth: 1, MaxNodes: 3, MaxWork: 24}); err != nil {
