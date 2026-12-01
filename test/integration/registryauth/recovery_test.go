@@ -3,6 +3,7 @@ package registryauth_test
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -202,6 +203,75 @@ var _ = Describe("Registry file recovery", Serial, func() {
 		Entry("the selected version can fail and roll back to the committed set", true, true),
 	)
 
+	It("When live auth publication is interrupted the next selected anonymous pull should not reuse it", func(ctx SpecContext) {
+		work := GinkgoT().TempDir()
+		password := rand.Text()
+		_, endpoint := startRegistry(ctx, work, password)
+		configurePodman(work, endpoint)
+		setStorage(work, "publisher")
+		publishFixtures(ctx, executer.NewCommonExecuter(), work, endpoint, password, []string{applicationRepo})
+
+		logger := log.NewPrefixLogger("registry-auth-recovery")
+		backoff := poll.Config{BaseDelay: 20 * time.Millisecond, Factor: 1, MaxSteps: 1}
+		podman, err := client.NewPodmanFactory(logger, backoff, fileio.NewReadWriterFactory(""))(v1beta1.CurrentProcessUsername)
+		Expect(err).NotTo(HaveOccurred())
+		account, err := userutil.LookupExecutionUser(v1beta1.CurrentProcessUsername)
+		Expect(err).NotTo(HaveOccurred())
+		root := filepath.Join(work, "device-root")
+		for _, dir := range []string{account.HomeDir, dataDir, os.TempDir(), filepath.Dir(consts.ContainersRegistriesConfPath)} {
+			Expect(os.MkdirAll(filepath.Join(root, dir), 0o700)).To(Succeed())
+		}
+		factory := fileio.NewReadWriterFactory(root)
+		rw, err := factory(v1beta1.CurrentProcessUsername)
+		Expect(err).NotTo(HaveOccurred())
+		paths := registryconfig.ContainerAuthPaths(account.HomeDir)
+		interrupted := errors.New("interrupted after durable live auth replacement")
+		breaking := registryconfig.NewManager(func(user v1beta1.Username) (fileio.ReadWriter, error) {
+			rw, err := factory(user)
+			return interruptedAuthWriter{ReadWriter: rw, path: paths[0], interruption: interrupted}, err
+		}, dataDir)
+		DeferCleanup(breaking.Cleanup)
+
+		v10 := &v1beta1.DeviceSpec{}
+		v11 := &v1beta1.DeviceSpec{ConfigResources: &[]v1beta1.ConfigResource{authResource(endpoint, password, nil)}}
+		Expect(breaking.BeforeUpdate(ctx, v10, v11)).To(Succeed())
+		_, err = breaking.Sync(ctx, v11)
+		Expect(errors.Is(err, interrupted)).To(BeTrue())
+		image := endpoint + "/" + applicationRepo + ":latest"
+		setStorage(work, "before-recovery")
+		_, err = podman.Pull(ctx, image, client.WithPullSecret(rw.PathFor(paths[0])))
+		Expect(err).NotTo(HaveOccurred(), "the interrupted commit published a working credential")
+
+		By("preparing the selected anonymous version after restarting")
+		v12 := &v1beta1.DeviceSpec{ConfigResources: &[]v1beta1.ConfigResource{anonymousResource(endpoint, v1beta1.RegistrySchemeHTTP, false, nil)}}
+		restarted := registryconfig.NewManager(factory, dataDir)
+		resolver := dependency.NewPullConfigResolver(logger, factory, dependency.WithGeneratedConfigSource(restarted))
+		DeferCleanup(restarted.Cleanup)
+		DeferCleanup(resolver.Cleanup)
+		resolver.BeforeUpdate(v12)
+		Expect(restarted.BeforeUpdate(ctx, v10, v12)).To(Succeed())
+		setStorage(work, "selected")
+		options := resolver.Options(dependency.PullConfigSpec{
+			Paths: paths, UseGenerated: true,
+			OptionFn: func(path string) client.ClientOption {
+				if path == paths[0] {
+					path = rw.PathFor(path)
+				}
+				return client.WithPullSecret(path)
+			},
+		})()
+		_, err = podman.Pull(ctx, image, options...)
+		Expect(err).To(MatchError(deviceerrors.ErrAuthenticationFailed))
+		Expect(rw.PathFor(paths[0])).NotTo(BeAnExistingFile())
+
+		By("rolling back the failed preparation to the committed spec")
+		outputs, err := restarted.Sync(ctx, v10)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outputs).To(BeEmpty())
+		Expect(restarted.Cleanup()).To(Succeed())
+		Expect(rw.PathFor(paths[0])).NotTo(BeAnExistingFile())
+	})
+
 	It("When a named account moves it should recover staging and withdraw the recorded destination", func(ctx SpecContext) {
 		const oldHome, newHome = "/srv/old-workload", "/srv/new-workload"
 		const uid, gid = 1, 1
@@ -244,3 +314,34 @@ var _ = Describe("Registry file recovery", Serial, func() {
 		Expect(filepath.Join(root, newPath)).To(BeAnExistingFile())
 	})
 })
+
+type interruptedAuthWriter struct {
+	fileio.ReadWriter
+	path         string
+	interruption error
+}
+
+func (w interruptedAuthWriter) OpenAnchor(path string, opts fileio.DirOptions) (fileio.Anchor, error) {
+	a, err := w.ReadWriter.OpenAnchor(path, opts)
+	return interruptedAuthAnchor{Anchor: a, writer: w}, err
+}
+
+type interruptedAuthAnchor struct {
+	fileio.Anchor
+	writer interruptedAuthWriter
+}
+
+func (a interruptedAuthAnchor) OpenDir(name string, opts fileio.DirOptions) (fileio.Anchor, error) {
+	dir, err := a.Anchor.OpenDir(name, opts)
+	return interruptedAuthAnchor{Anchor: dir, writer: a.writer}, err
+}
+
+func (a interruptedAuthAnchor) ReplaceFileDurable(name string, data []byte, mode os.FileMode, opts ...fileio.ReplaceOption) error {
+	if err := a.Anchor.ReplaceFileDurable(name, data, mode, opts...); err != nil {
+		return err
+	}
+	if filepath.Join(a.Path(), name) == a.writer.path {
+		return a.writer.interruption
+	}
+	return nil
+}
