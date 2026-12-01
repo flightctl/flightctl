@@ -124,10 +124,10 @@ never upgraded into a success either: an absent or unrecognised reason is
 
 ### What this build does not do
 
-- **`follow=true` validates and dispatches, and the agent refuses it** with
-  `RetrievalFailed`, so it reaches a caller as 502. The parameter is part of
-  the API and is checked as such; the live stream behind it is not
-  implemented.
+- **`follow=true` with `source=journal` validates and dispatches, and the
+  agent refuses it** with `RetrievalFailed`, so it reaches a caller as 502.
+  Following the journal needs a cursor handoff the journal source does not
+  implement. Following a file is served.
 - **`DeviceBusy` comes from the owning replica's inbound request stream being
   full**, which is the only admission bound that exists; there is no
   per-device concurrency limit.
@@ -476,7 +476,98 @@ Lines are then selected by the same rendered-line window as the journal, with
 `tailLines`, `lineOffset` and the line cap meaning exactly what they mean
 there. A source that ends without a terminator still has a last line, counted
 once. Content is emitted in chunks that never split a UTF-8 code point and
-prefer a line boundary, under the same response byte ceiling.
+prefer a line boundary, under the same response byte ceiling. A chunk is
+flushed on a line boundary, on reaching chunk capacity, at the backlog
+transition, at source EOF, and when the retrieval ends — not on a newline
+alone, so a quiet source never leaves read bytes held back.
+
+### Following a file
+
+`follow=true` with `source=file` streams the file and keeps streaming it
+across rotation. The session has no end of its own: no duration ceiling, no
+idle deadline, and no scan budget beyond the finite backlog. Silence is a
+healthy waiting condition, not completion.
+
+A session begins with the backlog — the file as it was when the session
+opened, narrowed by `tailLines` — followed by one record carrying
+`backlogComplete`. An empty file sends that marker at once and then waits;
+completing there instead would close a session the caller asked to keep open.
+`lineOffset` is refused with `follow`, because a live stream has no end to
+count back from.
+
+The source is tracked by **file identity**, the device and inode pair from
+`fstat` on the held descriptor, and not by path. Every poll runs these steps
+in this fixed order, which is what makes the behaviour assertable from
+outside:
+
+1. **Drain first.** Read the held descriptor to EOF and emit what it gives.
+   No rotation check runs until it returns EOF, which is the invariant that
+   guarantees every byte visible on the old descriptor is emitted before any
+   byte of a replacement. A drain pass is bounded by a **50 ms work
+   quantum**; reaching it yields and the next pass resumes the *same*
+   descriptor. Yielding never switches generations, never ends a session, and
+   never defers data already read, and EOF and a yield are distinguished
+   rather than conflated.
+2. **Truncation in place.** `fstat` the held descriptor. A size below the
+   current offset means the writer truncated in place, so the offset resets
+   to zero on the same descriptor and the content after it is re-admitted as
+   a new generation — the text checks run again and the decoder starts from
+   that generation's byte-order mark.
+3. **Replacement.** `Stat` the name through the same `os.Root`. That is only
+   a *trigger*: the agent opens the name through the same root and re-derives
+   identity from the descriptor it actually opened, because the name may have
+   been replaced again in between. Every admission check runs against that
+   descriptor. If the identity turns out to be unchanged after all, the reader
+   is restored to exactly where it was and nothing rotated. If the name does
+   not resolve, the held descriptor is kept and the session tolerates the
+   absence for **30 s**, measured from when the name went missing and reset
+   when it comes back.
+4. **Mark the boundary.** The first record carrying content from the new
+   generation sets `rotated`. It is metadata on a content record: not an
+   error, not terminal, not a logical line, and not counted against the cap. A
+   replacement that is still empty announces nothing until it has content.
+
+The poll interval is **250 ms**. All three timings are defaults chosen so the
+design is implementable; none ends a healthy session, ends a result, or delays
+data already read.
+
+At a generation boundary the unterminated line the old generation left is
+flushed as a complete logical line, counted once. Only whole lines are ever
+written, so nothing of it has reached the wire already: it can be neither
+duplicated nor spliced onto the first line of the replacement. The decoder is
+replaced outright, so any incomplete sequence and the old byte-order-mark
+state go with it. A leading mark on the replacement is that generation's and
+is not content.
+
+The line cap and the byte ceiling are **cumulative over the session** — the
+backlog, the generation after it, and every replacement — because a cap that
+reset at a rotation would not bound what the caller receives. Reaching the
+line cap ends the session as a success, with `truncated` on the final content
+record; reaching the byte ceiling fails it.
+
+#### What following does not guarantee
+
+Within one generation, between the offset the session starts at and the point
+its drain reaches, delivery is ordered and each byte is delivered once. Across
+a rotation it is **ordered and at-most-once** — not exactly-once and not
+gap-free. The cases, stated rather than papered over:
+
+- **`copytruncate` races.** A writer may append and then truncate between two
+  polls; those bytes were readable in principle and this agent never read
+  them. Worse, a writer that truncates and then regrows past the previous
+  offset before the next poll leaves the size at or above that offset, so the
+  comparison in step 2 does not fire and the session resumes at an offset
+  pointing into unrelated new content. That is a silent splice. A shorter poll
+  interval narrows the window; nothing here closes it.
+- **Late writes to the old generation.** A writer holding the pre-rotation
+  descriptor open can append after the drain reached EOF and the agent
+  switched. Those bytes are not delivered.
+- **Refused replacements.** A replacement that resolves outside the permitted
+  root, is not a regular file, or is not text ends the session with that
+  specific reason. That is a deliberate refusal, not a gap to recover, and it
+  is what stops continuation from widening the permitted set.
+- **No session, no capture.** A session does not survive agent restart or link
+  loss, and nothing resumes it at the prior offset.
 
 ## Budgets
 
@@ -524,15 +615,17 @@ applies it because that is the only place the cap can be enforced without
 transferring the lines it removes first. It is line-denominated; a
 byte-denominated member remains unknown under any spelling.
 
-**This build serves finite snapshots of both sources.** `follow` decodes — it
-is part of the schema — and is then refused with `RetrievalFailed`. Not
-`MethodNotSupported`: that reason is a verdict about the whole method, and the
-agent does implement it.
+**This build serves finite snapshots of both sources, and follows a file.** A
+`follow` naming the journal source decodes — it is part of the schema — and is
+then refused with `RetrievalFailed`. Not `MethodNotSupported`: that reason is a
+verdict about the whole method, and the agent does implement it.
 
 ### Concurrency
 
 Requests sharing one link run concurrently, each with its own worker and its
-own source. The device admits at most **four** log sources at a time: the
+own source. A follow holds its slot for the life of the session, because that
+is how long it holds a source. The device admits at most **four** log sources
+at a time: the
 budgets above bound one retrieval, and this bounds the agent, which runs
 unattended on hardware where a burst of otherwise valid requests would start
 one `journalctl` process, or hold one open descriptor and its retained window,
@@ -622,6 +715,7 @@ separates them for an operator.
 | `internal/agent/device/logs/journal.go` | request validation, the collect-and-widen scan |
 | `internal/agent/device/logs/logs.go` | rendered-line splitting and the window, shared with the file source |
 | `internal/agent/device/logs/file.go` | permitted roots, contained open, the finite scan, and chunked emission |
+| `internal/agent/device/logs/follow.go` | the follow poll loop, rotation detection, and generation boundaries |
 | `internal/agent/device/logs/text.go` | byte-order mark detection and the strict UTF-8/UTF-16/UTF-32 decoder |
 | `internal/agent/device/link/devicelogs.go` | the method handler: parameter mapping, chunking, reason mapping |
 
