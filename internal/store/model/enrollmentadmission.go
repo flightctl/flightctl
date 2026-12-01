@@ -8,12 +8,15 @@ import (
 type EnrollmentAdmission struct {
 	Resource
 	AdmissionID       uuid.UUID `gorm:"type:uuid;primaryKey;uniqueIndex"`
-	Source            string
 	Actor             string
 	CertificateName   string
 	PolicyName        string
 	PolicyVersion     string
 	EnrollmentRequest *JSONField[domain.EnrollmentRequest] `gorm:"type:jsonb"`
-	Events            *JSONField[[]domain.Event]           `gorm:"type:jsonb"`
-	Published         bool                                 `gorm:"index"`
+}
+
+type EnrollmentEventPublication struct {
+	OrgID uuid.UUID                `gorm:"type:uuid;primaryKey"`
+	Name  string                   `gorm:"primaryKey"`
+	Event *JSONField[domain.Event] `gorm:"type:jsonb;not null"`
 }

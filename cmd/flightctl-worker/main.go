@@ -32,7 +32,7 @@ import (
 func main() {
 	ctx := context.Background()
 
-	cfg, err := config.LoadOrGenerateWorker(config.ConfigFile())
+	cfg, err := config.LoadOrGenerate(config.ConfigFile())
 	if err != nil {
 		log.InitLogs().Fatalf("reading configuration: %v", err)
 	}
@@ -128,10 +128,7 @@ func main() {
 		}
 	}
 
-	server, err := workerserver.New(cfg, log, db, provider, k8sClient, workerCollector)
-	if err != nil {
-		log.Fatalf("initializing worker: %v", err)
-	}
+	server := workerserver.New(cfg, log, db, provider, k8sClient, workerCollector)
 	if err := server.Run(ctx); err != nil {
 		log.Fatalf("Error running server: %s", err)
 	}

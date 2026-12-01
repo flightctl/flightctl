@@ -4,39 +4,53 @@ import (
 	"context"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
+	enrollmentstore "github.com/flightctl/flightctl/internal/store/enrollmentrequest"
 	"github.com/samber/lo"
 )
 
-// PolicyMatcher returns indexes of matching candidates or an error for the group.
-type PolicyMatcher interface {
-	Match(context.Context, domain.EnrollmentRequestSpec, []domain.EnrollmentApprovalPolicy) ([]int, error)
-}
-
-func WithPolicyMatcher(matcher PolicyMatcher) func(*ServiceHandler) {
-	return func(handler *ServiceHandler) { handler.matcher = matcher }
-}
-
-func selectEnrollmentPolicy(ctx context.Context, matcher PolicyMatcher, policies []domain.EnrollmentApprovalPolicy, spec domain.EnrollmentRequestSpec) (*domain.EnrollmentApprovalPolicy, string, string) {
+func (h *ServiceHandler) selectEnrollmentPolicy(ctx context.Context, snapshot *enrollmentstore.AdmissionSnapshot, now time.Time, tpmVerified bool) (*domain.EnrollmentApprovalPolicy, string, string) {
+	policies := snapshot.Policies
 	if len(policies) == 0 {
 		return nil, "NoMatchingPolicy", ""
 	}
-	if matcher == nil {
+	if h.matcher == nil {
 		return nil, "PolicyMatchingUnavailable", ""
 	}
-	matches, err := matcher.Match(ctx, spec, policies)
+	matches, err := h.matcher.Match(ctx, snapshot.Request.Spec, policies)
 	if err != nil {
 		return nil, "PolicyEvaluationFailed", ""
 	}
-	switch len(matches) {
+	passing := matches[:0]
+	reason := "NoMatchingPolicy"
+	for _, index := range matches {
+		policy := &policies[index]
+		blocked := admissionTimeGate(nil, policy, snapshot.Credential, now)
+		if blocked == "" && policy.Spec.RequireTPMVerification && !tpmVerified {
+			blocked = "TPMVerificationRequired"
+		}
+		if blocked == "" {
+			blocked = policyQuotaGate(policy)
+		}
+		if blocked == "" {
+			passing = append(passing, index)
+		} else if reason == "NoMatchingPolicy" || blocked == "PolicyApprovalLimitReached" {
+			reason = blocked
+		}
+	}
+	switch len(passing) {
 	case 0:
-		return nil, "NoMatchingPolicy", ""
+		if reason == "PolicyApprovalLimitReached" {
+			return nil, reason, "auto-approve passed but was not approved due to limit"
+		}
+		return nil, reason, ""
 	case 1:
-		return &policies[matches[0]], "", ""
+		return &policies[passing[0]], "", ""
 	default:
-		names := make([]string, 0, len(matches))
-		for _, index := range matches {
+		names := make([]string, 0, len(passing))
+		for _, index := range passing {
 			names = append(names, lo.FromPtr(policies[index].Metadata.Name))
 		}
 		sort.Strings(names)

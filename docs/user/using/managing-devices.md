@@ -11,13 +11,20 @@ When the device is not yet enrolled, the agent performs service discovery to fin
 > **before it expires**, once it reaches approximately **75% of its lifetime**.
 > Renewal happens proactively to avoid service disruption and does not require user action.
 
-### Enrolling using the Web UI
-
 ### Automatic enrollment approval
 
-Enrollment approval policies apply within an organization to requests authenticated with the policy's enrollment credential. The server evaluates the enabled expressions for that credential. A request stays pending when no expression matches, when several match, or when any expression fails. The request lists the matching policy names when several expressions match successfully. Evaluation accepts up to 32 expressions for a request. A larger group leaves the request pending with an evaluation failure.
+An enrollment approval policy applies to requests authenticated with its issuing credential.
+Flight Control automatically approves an Enrollment Request when exactly one enabled policy passes the matching, TPM, issuance-window, and quota checks.
+A request stays pending if no policy passes or if more than one policy passes.
+A candidate that cannot be evaluated does not prevent another candidate from passing.
 
-A single successful match proceeds to credential validity and revocation checks and the policy's TPM, issuance-window, and quota checks. Omit `spec.approvalLimit` to allow unlimited approvals, or set it to `0` to block automatic approval under that policy.
+For a device that starts a TPM challenge, automatic evaluation waits for its result.
+A request without verified TPM can pass a policy that does not require it.
+A pending request remains available for manual approval.
+Omit `spec.approvalLimit` to allow unlimited approvals under a policy.
+Set it to `0` to block automatic approvals under that policy.
+
+### Enrolling using the Web UI
 
 ### Enrolling using the CLI
 
@@ -136,7 +143,7 @@ Revocation has the following consequences:
 
 Revocation does not evict admitted devices or stop management certificate renewal. It also does not change service client behavior.
 
-Manual approval also checks the enrollment credential. Requests bound to a revoked credential remain ineligible for approval.
+The denial does not create a terminal approval block. An administrator can approve a denied Enrollment Request explicitly later.
 
 To list devices flagged by credential revocation, use the `status.enrollmentCredential.revoked=true` field selector. See [Filter by enrollment credential provenance](field-selectors.md#example-5-filter-by-enrollment-credential-provenance) for the command that lists flagged devices.
 

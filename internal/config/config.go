@@ -1312,40 +1312,17 @@ func NewDefault(opts ...ConfigOption) *Config {
 }
 
 func NewFromFile(cfgFile string) (*Config, error) {
-	return newFromFile(cfgFile, Validate)
-}
-
-func newFromFile(cfgFile string, validate func(*Config) error) (*Config, error) {
 	cfg, err := Load(cfgFile)
 	if err != nil {
 		return nil, err
 	}
-	if err := validate(cfg); err != nil {
+	if err := Validate(cfg); err != nil {
 		return nil, err
 	}
 	return cfg, nil
 }
 
 func LoadOrGenerate(cfgFile string) (*Config, error) {
-	return loadOrGenerate(cfgFile, Validate)
-}
-
-func LoadOrGenerateWorker(cfgFile string) (*Config, error) {
-	return loadOrGenerate(cfgFile, validateWorker)
-}
-
-func NewWorkerFromFile(cfgFile string) (*Config, error) {
-	return newFromFile(cfgFile, validateWorker)
-}
-
-func validateWorker(cfg *Config) error {
-	if cfg.Service == nil || cfg.KV == nil || cfg.Database == nil || cfg.Worker == nil {
-		return fmt.Errorf("worker service, database, KV and worker configuration are required")
-	}
-	return Validate(cfg)
-}
-
-func loadOrGenerate(cfgFile string, validate func(*Config) error) (*Config, error) {
 	if _, err := os.Stat(cfgFile); os.IsNotExist(err) {
 		if err := os.MkdirAll(filepath.Dir(cfgFile), os.FileMode(0755)); err != nil {
 			return nil, fmt.Errorf("creating directory for config file: %v", err)
@@ -1354,7 +1331,7 @@ func loadOrGenerate(cfgFile string, validate func(*Config) error) (*Config, erro
 			return nil, err
 		}
 	}
-	return newFromFile(cfgFile, validate)
+	return NewFromFile(cfgFile)
 }
 
 func Load(cfgFile string) (*Config, error) {

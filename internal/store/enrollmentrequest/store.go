@@ -22,6 +22,7 @@ var ErrEnrolledDeviceExists = errors.New("enrolled device exists")
 type Store interface {
 	InitialMigration(ctx context.Context) error
 	Admit(context.Context, uuid.UUID, string, AdmissionSource, AdmissionApply) (*domain.EnrollmentRequest, error)
+	CompleteTPMChallenge(context.Context, uuid.UUID, string, TPMChallengeApply) (*domain.EnrollmentRequest, error)
 	PendingNames(context.Context, uuid.UUID, string, string, int) ([]string, error)
 	PolicyCertificate(context.Context, uuid.UUID, string) (string, error)
 	PublishAdmissions(context.Context, uuid.UUID, func(context.Context, uuid.UUID, *domain.Event) error) error
@@ -101,7 +102,7 @@ func (s *EnrollmentRequestStore) getDB(ctx context.Context) *gorm.DB {
 func (s *EnrollmentRequestStore) InitialMigration(ctx context.Context) error {
 	db := s.getDB(ctx)
 
-	if err := db.AutoMigrate(&model.EnrollmentRequest{}, &model.EnrollmentAdmission{}); err != nil {
+	if err := db.AutoMigrate(&model.EnrollmentRequest{}, &model.EnrollmentAdmission{}, &model.EnrollmentEventPublication{}); err != nil {
 		return err
 	}
 
@@ -229,6 +230,9 @@ func (s *EnrollmentRequestStore) persistMutation(ctx context.Context, orgId uuid
 	if !proposed.HasSameSpecAs(record) {
 		updates["spec"] = proposed.Spec
 		updates["generation"] = gorm.Expr("COALESCE(generation, 0) + 1")
+		if proposed.Spec.Data.Csr != record.Spec.Data.Csr {
+			updates["tpm_credential_digest"] = ""
+		}
 	}
 	if !reflect.DeepEqual(proposed.Labels, record.Labels) {
 		updates["labels"] = proposed.Labels

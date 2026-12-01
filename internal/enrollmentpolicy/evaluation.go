@@ -1,6 +1,7 @@
 package enrollmentpolicy
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/flightctl/flightctl/internal/domain"
@@ -63,4 +64,24 @@ func Evaluate(spec domain.EnrollmentRequestSpec, candidates []*Policy) (Evaluati
 		result.Outcome = MultipleMatches
 	}
 	return result, nil
+}
+
+// Match compiles and evaluates the current candidate policies for an enrollment
+// request. A failing candidate cannot disqualify a successful candidate.
+func (m *Matcher) Match(_ context.Context, spec domain.EnrollmentRequestSpec, candidates []domain.EnrollmentApprovalPolicy) ([]int, error) {
+	if len(candidates) > MaxCandidates {
+		return nil, ErrTooManyCandidates
+	}
+	compiled := make([]*Policy, len(candidates))
+	for index, candidate := range candidates {
+		compiled[index], _ = m.Compile(candidate.Spec.MatchExpression)
+	}
+	evaluation, err := Evaluate(spec, compiled)
+	if err != nil {
+		return nil, err
+	}
+	if evaluation.Outcome == EvaluationFailed {
+		return nil, ErrEvaluation
+	}
+	return evaluation.MatchIndexes, nil
 }

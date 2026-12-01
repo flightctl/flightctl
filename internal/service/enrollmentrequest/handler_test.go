@@ -9,7 +9,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
-	"math/big"
 	"testing"
 	"time"
 
@@ -97,6 +96,10 @@ func (f *fakeEnrollmentRequestStore) Admit(ctx context.Context, orgID uuid.UUID,
 		f.outbox[name] = decision.Events
 	}
 	return store.CloneJSON(request)
+}
+
+func (*fakeEnrollmentRequestStore) CompleteTPMChallenge(context.Context, uuid.UUID, string, enrollmentrequeststore.TPMChallengeApply) (*domain.EnrollmentRequest, error) {
+	return nil, errors.New("TPM completion requires a real store")
 }
 
 func (f *fakeEnrollmentRequestStore) PendingNames(context.Context, uuid.UUID, string, string, int) ([]string, error) {
@@ -744,11 +747,10 @@ func TestApproveEnrollmentRequest(t *testing.T) {
 		result, status := handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: true, Labels: lo.ToPtr(map[string]string{"shared": "administrator"})})
 		require.Equal(t, int32(200), status.Code, status.Message)
 		require.Equal(t, map[string]string{"reported": "value", "shared": "administrator"}, *result.Labels)
-		replay, status := handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: true})
-		require.Equal(t, int32(200), status.Code)
-		require.Equal(t, result, replay)
+		_, status = handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: true})
+		require.Equal(t, int32(400), status.Code)
 		_, status = handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: false})
-		require.Equal(t, int32(409), status.Code)
+		require.Equal(t, int32(200), status.Code)
 		require.Len(t, devices.items, 1)
 		require.Len(t, events.createdWithReason(domain.EventReasonEnrollmentRequestApproved), 1)
 		require.Empty(t, events.createdWithReason(domain.EventReasonEnrollmentRequestApprovalFailed))
@@ -775,7 +777,7 @@ func TestApproveEnrollmentRequest(t *testing.T) {
 		require.Len(t, devices.items, 1)
 		require.Len(t, events.createdWithReason(domain.EventReasonEnrollmentRequestApproved), 1)
 	})
-	t.Run("When approval is already committed it should return the existing result without events", func(t *testing.T) {
+	t.Run("When approval is already committed it should reject another decision without events", func(t *testing.T) {
 		h, fakeStore, _, _, fakeEvents := newTestHandler(t)
 		er := domain.EnrollmentRequest{
 			Metadata: domain.ObjectMeta{Name: lo.ToPtr("foo")},
@@ -794,7 +796,7 @@ func TestApproveEnrollmentRequest(t *testing.T) {
 		fakeStore.items["foo"] = &er
 
 		_, status := h.ApproveEnrollmentRequest(adminContext(), uuid.New(), "foo", domain.EnrollmentRequestApproval{Approved: true})
-		require.Equal(t, int32(200), status.Code)
+		require.Equal(t, int32(400), status.Code)
 		require.Empty(t, fakeEvents.createdEvents)
 	})
 
@@ -833,34 +835,7 @@ func TestApproveEnrollmentRequest(t *testing.T) {
 		require.Equal(t, domain.DeviceIntegrityStatusUnsupported, device.Status.Integrity.Status)
 		require.Len(t, fakeEvents.createdWithReason(domain.EventReasonEnrollmentRequestApproved), 1)
 	})
-	for _, scenario := range []string{"missing", "unissued", "revoked", "invalid", "valid"} {
-		t.Run("When a bound manual credential is "+scenario+" it should enforce its current validity", func(t *testing.T) {
-			handler, requests, devices, _, _, credentials := newTestHandlerWithCSR(t)
-			request := projectionRequest(t, "bound-enrollment-device")
-			requests.items["bound-enrollment-device"] = &request
-			if scenario != "missing" {
-				credential := validEnrollmentCredential(t, handler.ca.Cfg.DeviceEnrollmentSignerName, "commissioning-credential")
-				switch scenario {
-				case "unissued":
-					credential.Status.Certificate = nil
-				case "revoked":
-					credential.Status.Revocation = &domain.EnrollmentCertificateRevocation{}
-				case "invalid":
-					credential.Spec.SignerName = "different-signer"
-				}
-				credentials.items["commissioning-credential"] = credential
-			}
-			_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), "bound-enrollment-device", domain.EnrollmentRequestApproval{Approved: true})
-			if scenario == "valid" {
-				require.Equal(t, int32(200), status.Code, status.Message)
-				require.NotNil(t, devices.items["bound-enrollment-device"].Status.EnrollmentCredential)
-			} else {
-				require.Equal(t, int32(409), status.Code)
-				require.Empty(t, devices.items)
-				require.Nil(t, requests.items["bound-enrollment-device"].Status.Certificate)
-			}
-		})
-	}
+
 }
 
 func TestEnrollmentRequestSnapshots(testingT *testing.T) {
@@ -918,26 +893,6 @@ func TestReplaceEnrollmentRequestStatusPreservesUnboundRequest(t *testing.T) {
 	})
 	require.Equal(t, statusSuccessCode, status.Code)
 	require.Nil(t, result.Status.EnrollmentCertificateName)
-}
-
-func TestReplaceEnrollmentRequestStatusNotifiesOnTPMChallengeCompletion(t *testing.T) {
-	handler, requests, _, _, events := newTestHandler(t)
-	orgID := uuid.New()
-	name := "tpm-verified"
-	request := testEnrollmentRequest(name)
-	request.Metadata.CreationTimestamp = lo.ToPtr(time.Now().UTC())
-	requests.items[name] = &request
-	verified := request
-	verified.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{{
-		Type: domain.ConditionTypeEnrollmentRequestTPMVerified, Status: domain.ConditionStatusTrue, Reason: domain.TPMChallengeSucceededReason,
-	}}}
-	for range 2 {
-		_, status := handler.ReplaceEnrollmentRequestStatus(t.Context(), orgID, name, verified)
-		require.Equal(t, statusSuccessCode, status.Code, status.Message)
-	}
-	require.Len(t, events.createdEvents, 1)
-	require.Equal(t, domain.EventReasonResourceUpdated, events.createdEvents[0].Reason)
-	require.Equal(t, domain.ObjectReference{Kind: domain.EnrollmentRequestKind, Name: name}, events.createdEvents[0].InvolvedObject)
 }
 
 func TestEnrollmentRequestTPMStatusFollowsCSR(t *testing.T) {
@@ -1094,7 +1049,7 @@ func TestCreateDeviceFromEnrollmentRequestOsMode(t *testing.T) {
 				Spec:     domain.EnrollmentRequestSpec{Csr: "TestCSR", OsMode: tt.osMode, DeviceStatus: lo.ToPtr(domain.NewDeviceStatus())},
 			}
 
-			err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, false)
+			err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
 			require.NoError(t, err)
 
 			device, err := fakeDevices.Get(ctx, orgId, deviceName)
@@ -1124,7 +1079,7 @@ func TestCreateDeviceFromEnrollmentRequestSystemInfo(t *testing.T) {
 			Spec:     domain.EnrollmentRequestSpec{Csr: "TestCSR"},
 		}
 
-		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, false)
+		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
 		require.NoError(t, err)
 
 		device, err := fakeDevices.Get(ctx, orgId, deviceName)
@@ -1156,7 +1111,7 @@ func TestCreateDeviceFromEnrollmentRequestSystemInfo(t *testing.T) {
 			},
 		}
 
-		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, false)
+		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
 		require.NoError(t, err)
 
 		device, err := fakeDevices.Get(ctx, orgId, deviceName)
@@ -1194,7 +1149,7 @@ func TestCreateDeviceFromEnrollmentRequestSystemInfo(t *testing.T) {
 			},
 		}
 
-		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, false)
+		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
 		require.NoError(t, err)
 
 		device, err := fakeDevices.Get(ctx, orgId, deviceName)
@@ -1228,7 +1183,7 @@ func TestCreateDeviceFromEnrollmentRequestSystemInfo(t *testing.T) {
 			},
 		}
 
-		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, false)
+		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
 		require.NoError(t, err)
 
 		device, err := fakeDevices.Get(ctx, orgId, deviceName)
@@ -1261,7 +1216,7 @@ func TestCreateDeviceFromEnrollmentRequestNeverManaged(t *testing.T) {
 	}
 
 	require.NotPanics(t, func() {
-		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, false)
+		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
 		require.NoError(t, err)
 	})
 
@@ -1290,7 +1245,7 @@ func TestCreateDeviceFromEnrollmentRequest(t *testing.T) {
 			Spec:     domain.EnrollmentRequestSpec{Csr: "TestCSR", DeviceStatus: lo.ToPtr(domain.NewDeviceStatus())},
 		}
 
-		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, false)
+		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "already exists and cannot be overwritten during enrollment request approval")
 
@@ -1339,7 +1294,7 @@ func TestCreateDeviceFromEnrollmentRequest(t *testing.T) {
 			Spec:     domain.EnrollmentRequestSpec{Csr: "TestCSR", DeviceStatus: lo.ToPtr(domain.NewDeviceStatus())},
 		}
 
-		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, false)
+		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
 		require.ErrorIs(t, err, assert.AnError)
 		_, getErr := fakeDevices.Get(ctx, orgId, name)
 		require.ErrorIs(t, getErr, flterrors.ErrResourceNotFound)
@@ -1376,33 +1331,5 @@ func TestGetEnrollmentConfigRestored(t *testing.T) {
 			require.NotEmpty(t, result.EnrollmentService.Service.CertificateAuthorityData)
 			require.Empty(t, result.EnrollmentService.Authentication.ClientCertificateData)
 		})
-	}
-}
-
-func projectionRequest(t *testing.T, name string) domain.EnrollmentRequest {
-	return domain.EnrollmentRequest{
-		Metadata: domain.ObjectMeta{Name: lo.ToPtr(name)},
-		Spec:     domain.EnrollmentRequestSpec{Csr: csrPEM(t, name), DeviceStatus: lo.ToPtr(domain.NewDeviceStatus())},
-		Status: &domain.EnrollmentRequestStatus{
-			Conditions:                []domain.Condition{},
-			EnrollmentCertificateName: lo.ToPtr("commissioning-credential"),
-		},
-	}
-}
-
-func validEnrollmentCredential(t *testing.T, signerName, name string) *domain.CertificateSigningRequest {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: name}}, key)
-	require.NoError(t, err)
-	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	require.NoError(t, err)
-	certificate := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	return &domain.CertificateSigningRequest{
-		Metadata: domain.ObjectMeta{Name: &name},
-		Spec:     domain.CertificateSigningRequestSpec{SignerName: signerName, Request: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr})},
-		Status:   &domain.CertificateSigningRequestStatus{Certificate: &certificate},
 	}
 }

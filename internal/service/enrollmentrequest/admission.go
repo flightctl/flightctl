@@ -24,7 +24,10 @@ import (
 	"github.com/samber/lo"
 )
 
-var errEnrollmentSigning = errors.New("enrollment request signing failed")
+var (
+	errEnrollmentSigning         = errors.New("enrollment request signing failed")
+	errEnrollmentAlreadyApproved = errors.New("Enrollment request is already approved")
+)
 
 func pendingAdmission(request *domain.EnrollmentRequest, reason, message string) (*enrollmentstore.AdmissionDecision, error) {
 	addStatusIfNeeded(request)
@@ -32,7 +35,7 @@ func pendingAdmission(request *domain.EnrollmentRequest, reason, message string)
 		message = "Automatic approval is pending: " + reason
 	}
 	if !domain.SetStatusCondition(&request.Status.Conditions, domain.Condition{
-		Type: domain.ConditionTypeEnrollmentRequestApproved, Status: domain.ConditionStatusFalse,
+		Type: domain.ConditionTypeEnrollmentRequestAutoApprovalPending, Status: domain.ConditionStatusTrue,
 		Reason: reason, Message: message,
 	}) {
 		return nil, store.ErrMutateSkipWrite
@@ -44,7 +47,8 @@ func enrollmentCredential(credential *domain.CertificateSigningRequest, signerNa
 	if credential == nil || signerName == "" || credential.Spec.SignerName != signerName {
 		return nil, "EnrollmentCredentialUnavailable"
 	}
-	if credential.Status == nil || credential.Status.Certificate == nil || credential.Status.Revocation != nil {
+	if credential.Status == nil || credential.Status.Certificate == nil || credential.Status.Revocation != nil ||
+		!domain.IsStatusConditionTrue(credential.Status.Conditions, domain.ConditionTypeCertificateSigningRequestApproved) {
 		return nil, "EnrollmentCredentialInvalid"
 	}
 	certificate, err := crypto.ParseCertificatePEM(*credential.Status.Certificate)
@@ -84,16 +88,21 @@ func policyQuotaGate(policy *domain.EnrollmentApprovalPolicy) string {
 	return ""
 }
 
-func (h *ServiceHandler) hasTrustedTPM(request *domain.EnrollmentRequest) bool {
-	if !domain.IsStatusConditionTrue(request.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified) {
+func tpmChallengePending(request *domain.EnrollmentRequest) bool {
+	if _, isTPM := tpm.ParseTCGCSRBytes(request.Spec.Csr); !isTPM {
 		return false
 	}
-	csr, isTPM := tpm.ParseTCGCSRBytes(request.Spec.Csr)
-	if !isTPM {
-		return false
+	if request.Status == nil {
+		return true
 	}
-	roots := h.getTPMCAPool()
-	return roots != nil && tpm.VerifyTCGCSRChainOfTrustWithRoots(csr, roots) == nil
+	condition := domain.FindStatusCondition(request.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified)
+	if condition == nil {
+		return true
+	}
+	if condition.Status == domain.ConditionStatusFalse {
+		return condition.Reason != domain.TPMVerificationFailedReason && condition.Reason != domain.TPMChallengeFailedReason
+	}
+	return condition.Status != domain.ConditionStatusTrue || condition.Reason != domain.TPMChallengeSucceededReason
 }
 
 func (h *ServiceHandler) admitEnrollment(ctx context.Context, orgID uuid.UUID, name string, approval *domain.EnrollmentRequestApprovalStatus) (*domain.EnrollmentRequest, error) {
@@ -109,26 +118,18 @@ func (h *ServiceHandler) admitEnrollment(ctx context.Context, orgID uuid.UUID, n
 func (h *ServiceHandler) applyAdmission(ctx context.Context, orgID uuid.UUID, snapshot *enrollmentstore.AdmissionSnapshot, approval *domain.EnrollmentRequestApprovalStatus) (*enrollmentstore.AdmissionDecision, error) {
 	request := snapshot.Request
 	automatic := approval == nil
-	if !enrollmentstore.Pending(request) && (automatic || !manuallyDenied(request)) {
+	if automatic && (!enrollmentstore.Pending(request) || tpmChallengePending(request)) {
 		return nil, store.ErrMutateSkipWrite
 	}
 	addStatusIfNeeded(request)
+	if !automatic && domain.IsStatusConditionTrue(request.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved) {
+		return nil, errEnrollmentAlreadyApproved
+	}
 	pending := func(reason string) (*enrollmentstore.AdmissionDecision, error) {
 		if !automatic {
 			return nil, store.ErrMutateSkipWrite
 		}
 		return pendingAdmission(request, reason, "")
-	}
-	var policy *domain.EnrollmentApprovalPolicy
-	if automatic {
-		if snapshot.Credential == nil {
-			return pending("EnrollmentCredentialUnavailable")
-		}
-		var reason, message string
-		policy, reason, message = selectEnrollmentPolicy(ctx, h.matcher, snapshot.Policies, request.Spec)
-		if policy == nil {
-			return pendingAdmission(request, reason, message)
-		}
 	}
 	if h.ca == nil || h.ca.Cfg == nil {
 		return pending("EnrollmentSignerUnavailable")
@@ -137,24 +138,25 @@ func (h *ServiceHandler) applyAdmission(ctx context.Context, orgID uuid.UUID, sn
 		return pending("AdmissionPersistenceUnavailable")
 	}
 	var certificate *x509.Certificate
-	if automatic || request.Status.EnrollmentCertificateName != nil {
+	if automatic {
 		var reason string
 		certificate, reason = enrollmentCredential(snapshot.Credential, h.ca.Cfg.DeviceEnrollmentSignerName)
 		if reason != "" {
 			return pending(reason)
 		}
 	}
-	if policy != nil && policy.Spec.RequireTPMVerification && !h.hasTrustedTPM(request) {
-		return pending("TPMVerificationRequired")
-	}
 	now := time.Now()
-	if reason := admissionTimeGate(certificate, policy, snapshot.Credential, now); reason != "" {
+	if reason := admissionTimeGate(certificate, nil, snapshot.Credential, now); reason != "" {
 		return pending(reason)
 	}
+	var policy *domain.EnrollmentApprovalPolicy
 	decision := &enrollmentstore.AdmissionDecision{}
-	if policy != nil {
-		if reason := policyQuotaGate(policy); reason != "" {
-			return pending(reason)
+	if automatic {
+		tpmVerified := snapshot.TPMCredentialDigest == icrypto.CertificateDigest(certificate.Raw) && tpmChallengeSucceeded(request)
+		var reason, message string
+		policy, reason, message = h.selectEnrollmentPolicy(ctx, snapshot, now, tpmVerified)
+		if policy == nil {
+			return pendingAdmission(request, reason, message)
 		}
 		decision.PolicyName = lo.FromPtr(policy.Metadata.Name)
 		approval = approvalForPolicy(policy, request, now)
@@ -171,8 +173,19 @@ func (h *ServiceHandler) applyAdmission(ctx context.Context, orgID uuid.UUID, sn
 	if err := approveAndSignEnrollmentRequest(util.WithOrganizationID(ctx, orgID), h.ca, request, approval); err != nil {
 		return nil, fmt.Errorf("%w: %w", errEnrollmentSigning, err)
 	}
-	setAdmissionConditions(request, automatic)
-	if err := h.createDeviceFromEnrollmentRequest(ctx, orgID, request, certificate != nil); err != nil {
+	if policy != nil {
+		request.Status.EnrollmentPolicyName = policy.Metadata.Name
+		request.Status.EnrollmentPolicyResourceVersion = policy.Metadata.ResourceVersion
+		domain.SetStatusCondition(&request.Status.Conditions, domain.Condition{
+			Type: domain.ConditionTypeEnrollmentRequestApproved, Status: domain.ConditionStatusTrue,
+			Reason: "AutomaticallyApproved", Message: "Approved by " + request.Status.Approval.ApprovedBy,
+		})
+	}
+	var deviceCredential *domain.DeviceEnrollmentCredentialStatus
+	if snapshot.Credential != nil && snapshot.Credential.Status != nil && snapshot.Credential.Status.Certificate != nil {
+		deviceCredential = &domain.DeviceEnrollmentCredentialStatus{Revoked: snapshot.Credential.Status.HasRevocation()}
+	}
+	if err := h.createDeviceFromEnrollmentRequest(ctx, orgID, request, deviceCredential); err != nil {
 		return nil, err
 	}
 	if reason := admissionTimeGate(certificate, policy, snapshot.Credential, time.Now()); reason != "" {
@@ -191,25 +204,6 @@ func (h *ServiceHandler) applyAdmission(ctx context.Context, orgID uuid.UUID, sn
 	return decision, nil
 }
 
-func manuallyDenied(request *domain.EnrollmentRequest) bool {
-	status := request.Status
-	if status == nil || status.Certificate != nil || (status.Approval != nil && status.Approval.Approved) {
-		return false
-	}
-	denied := domain.FindStatusCondition(status.Conditions, domain.ConditionTypeEnrollmentRequestDenied)
-	return denied != nil && denied.Status == domain.ConditionStatusTrue && denied.Reason == "ManuallyDenied"
-}
-
-func setAdmissionConditions(request *domain.EnrollmentRequest, automatic bool) {
-	if automatic {
-		domain.SetStatusCondition(&request.Status.Conditions, domain.Condition{Type: domain.ConditionTypeEnrollmentRequestApproved, Status: domain.ConditionStatusTrue, Reason: "PolicyApproved"})
-		return
-	}
-	if denied := domain.FindStatusCondition(request.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied); denied != nil && denied.Reason == "ManuallyDenied" {
-		domain.SetStatusCondition(&request.Status.Conditions, domain.Condition{Type: domain.ConditionTypeEnrollmentRequestDenied, Status: domain.ConditionStatusFalse, Reason: "ManuallyApproved"})
-	}
-}
-
 func approvalForPolicy(policy *domain.EnrollmentApprovalPolicy, request *domain.EnrollmentRequest, now time.Time) *domain.EnrollmentRequestApprovalStatus {
 	labels := make(map[string]string)
 	for key, value := range policy.Spec.DeviceLabels {
@@ -222,7 +216,7 @@ func approvalForPolicy(policy *domain.EnrollmentApprovalPolicy, request *domain.
 			}
 		}
 	}
-	return &domain.EnrollmentRequestApprovalStatus{Approved: true, ApprovedAt: now, ApprovedBy: "policy:" + lo.FromPtr(policy.Metadata.Name), Labels: &labels, ReplaceLabels: lo.ToPtr(true)}
+	return &domain.EnrollmentRequestApprovalStatus{Approved: true, ApprovedAt: now, ApprovedBy: "enrollmentapprovalpolicy/" + lo.FromPtr(policy.Metadata.Name), Labels: &labels, ReplaceLabels: lo.ToPtr(true)}
 }
 
 func (h *ServiceHandler) approveAdmission(ctx context.Context, orgID uuid.UUID, name string, approval domain.EnrollmentRequestApproval) (*domain.EnrollmentRequestApprovalStatus, domain.Status) {
@@ -232,16 +226,16 @@ func (h *ServiceHandler) approveAdmission(ctx context.Context, orgID uuid.UUID, 
 	if store.InTransaction(ctx) {
 		return nil, domain.StatusInternalServerError("admission requires ownership of the commit boundary")
 	}
+	request, err := h.store.Get(ctx, orgID, name)
+	if err != nil {
+		return nil, common.StoreErrorToApiStatus(err, false, domain.EnrollmentRequestKind, &name)
+	}
+	addStatusIfNeeded(request)
 	if !approval.Approved {
-		request, err := h.store.Get(ctx, orgID, name)
-		if err != nil {
-			return nil, common.StoreErrorToApiStatus(err, false, domain.EnrollmentRequestKind, &name)
-		}
-		addStatusIfNeeded(request)
-		if request.Status.Approval != nil && request.Status.Approval.Approved {
-			return nil, domain.StatusConflict("enrollment admission conflicts with a committed decision")
-		}
 		return request.Status.Approval, domain.StatusOK()
+	}
+	if domain.IsStatusConditionTrue(request.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved) {
+		return nil, domain.StatusBadRequest(errEnrollmentAlreadyApproved.Error())
 	}
 	identity, ok := contextutil.GetMappedIdentityFromContext(ctx)
 	if !ok {
@@ -257,11 +251,14 @@ func (h *ServiceHandler) approveAdmission(ctx context.Context, orgID uuid.UUID, 
 		Approved: true, ApprovedAt: time.Now(), ApprovedBy: actor, Labels: approval.Labels, ReplaceLabels: approval.ReplaceLabels,
 	})
 	if err != nil {
+		if errors.Is(err, errEnrollmentAlreadyApproved) {
+			return nil, domain.StatusBadRequest(errEnrollmentAlreadyApproved.Error())
+		}
 		status := common.StoreErrorToApiStatus(err, false, domain.EnrollmentRequestKind, &name)
 		if errors.Is(err, errEnrollmentSigning) {
 			status = domain.StatusBadRequest(err.Error())
 		}
-		if !errors.Is(err, enrollmentstore.ErrAdmissionOutcomeUnknown) && !errors.Is(err, flterrors.ErrResourceNotFound) {
+		if !errors.Is(err, flterrors.ErrResourceNotFound) {
 			h.emitApprovalFailure(ctx, orgID, name, status)
 		}
 		return nil, status

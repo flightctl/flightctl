@@ -1,0 +1,239 @@
+package service_test
+
+import (
+	"context"
+	"crypto"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"time"
+
+	pb "github.com/flightctl/flightctl/api/grpc/v1"
+	"github.com/flightctl/flightctl/internal/api_server/agentserver"
+	"github.com/flightctl/flightctl/internal/api_server/middleware"
+	"github.com/flightctl/flightctl/internal/domain"
+	policyservice "github.com/flightctl/flightctl/internal/service/enrollmentapprovalpolicy"
+	"github.com/flightctl/flightctl/internal/service/enrollmentrequest"
+	"github.com/flightctl/flightctl/internal/service/events"
+	policystore "github.com/flightctl/flightctl/internal/store/enrollmentapprovalpolicy"
+	enrollmentstore "github.com/flightctl/flightctl/internal/store/enrollmentrequest"
+	"github.com/flightctl/flightctl/internal/tpm"
+	"github.com/flightctl/flightctl/internal/util"
+	"github.com/flightctl/flightctl/internal/worker_client"
+	fcrypto "github.com/flightctl/flightctl/pkg/crypto"
+	"github.com/flightctl/flightctl/pkg/queues"
+	"github.com/google/go-tpm/tpm2"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"github.com/samber/lo"
+	"go.uber.org/mock/gomock"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
+)
+
+type enrollmentTPMStream struct {
+	pb.Enrollment_TPMChallengeServer
+	ctx         context.Context
+	requests    []*pb.AgentChallenge
+	replies     []*pb.ServerChallenge
+	beforeProof func()
+}
+
+func (s *enrollmentTPMStream) Context() context.Context { return s.ctx }
+
+func (s *enrollmentTPMStream) Recv() (*pb.AgentChallenge, error) {
+	if len(s.requests) == 0 {
+		return nil, io.EOF
+	}
+	message := s.requests[0]
+	s.requests = s.requests[1:]
+	if message.GetChallengeResponse() != nil && s.beforeProof != nil {
+		s.beforeProof()
+	}
+	return message, nil
+}
+
+func (s *enrollmentTPMStream) Send(message *pb.ServerChallenge) error {
+	s.replies = append(s.replies, message)
+	return nil
+}
+
+var _ = Describe("TPM enrollment re-evaluation", func() {
+	DescribeTable("When enrollment TPM proof concludes it should use current authorization and persist readiness", func(change string) {
+		suite := NewServiceTestSuite()
+		suite.Setup()
+		DeferCleanup(suite.Teardown)
+		ctx := util.WithOrganizationID(suite.Ctx, suite.OrgID)
+
+		credential, status := suite.CertificateSigningRequest.CreateCertificateSigningRequest(ctx, suite.OrgID, CreateTestCSR())
+		Expect(status.Code).To(Equal(int32(201)), status.Message)
+		leaf, err := fcrypto.ParseCertificatePEM(*credential.Status.Certificate)
+		Expect(err).NotTo(HaveOccurred())
+
+		var request domain.EnrollmentRequest
+		var simulatedTPM tpm.Session
+		if change == "verified" {
+			request, simulatedTPM = simulatedTPMRequest()
+		} else {
+			request = CreateTestER()
+			_, key, err := fcrypto.NewKeyPair()
+			Expect(err).NotTo(HaveOccurred())
+			attestationKey := tpm2.Marshal(tpm2.New2B(tpm2.ECCSRKTemplate))
+			tcg, err := tpm.BuildTCGCSRIDevID([]byte(request.Spec.Csr), "model", "serial", leaf.Raw, attestationKey, nil, nil, nil, key.(crypto.Signer))
+			Expect(err).NotTo(HaveOccurred())
+			request.Spec.Csr = base64.StdEncoding.EncodeToString(tcg)
+		}
+		request.Status = &domain.EnrollmentRequestStatus{
+			EnrollmentCertificateName: credential.Metadata.Name,
+			Conditions: []domain.Condition{{
+				Type: domain.ConditionTypeEnrollmentRequestTPMVerified, Status: domain.ConditionStatusFalse, Reason: domain.TPMChallengeRequiredReason,
+			}},
+		}
+		if change == "legacy" {
+			request.Status.Conditions[0].Status = domain.ConditionStatusTrue
+			request.Status.Conditions[0].Reason = domain.TPMChallengeSucceededReason
+		}
+		requests := enrollmentstore.NewEnrollmentRequestStore(suite.DB, suite.Log)
+		created, err := requests.Create(ctx, suite.OrgID, &request)
+		Expect(err).NotTo(HaveOccurred())
+		name := *created.Metadata.Name
+
+		producer := queues.NewMockQueueProducer(suite.ctrl)
+		var queued []worker_client.EventWithOrgId
+		queueAvailable := false
+		producer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, payload []byte, _ int64) error {
+			if !queueAvailable {
+				return errors.New("queue unavailable")
+			}
+			var message worker_client.EventWithOrgId
+			if err := json.Unmarshal(payload, &message); err != nil {
+				return err
+			}
+			queued = append(queued, message)
+			return nil
+		}).AnyTimes()
+		eventSvc := events.NewServiceHandler(suite.EventStore, worker_client.NewWorkerClient(producer, suite.Log), suite.Log)
+		handler := enrollmentrequest.NewServiceHandler(requests, suite.DeviceStore, suite.CertificateSigningRequest, suite.caClient, suite.kvStore, eventSvc, suite.Log, nil, "", "", suite.EnrollmentHookPolicy, suite.NotifySecretsStore)
+		policyStore, err := policystore.NewStore(suite.DB, suite.Log)
+		Expect(err).NotTo(HaveOccurred())
+		validator, err := policyservice.NewCELExpressionValidator()
+		Expect(err).NotTo(HaveOccurred())
+		policies, err := policyservice.NewServiceHandler(policyStore, validator, suite.caClient.Cfg.DeviceEnrollmentSignerName, eventSvc, suite.Log)
+		Expect(err).NotTo(HaveOccurred())
+		_, status = policies.CreateEnrollmentApprovalPolicy(ctx, suite.OrgID, domain.EnrollmentApprovalPolicy{
+			Metadata: domain.ObjectMeta{Name: lo.ToPtr("admission")},
+			Spec: domain.EnrollmentApprovalPolicySpec{
+				CertificateName: *credential.Metadata.Name, Enabled: true, MatchExpression: "true",
+				RequireTPMVerification: change == "legacy" || change == "verified",
+				DeviceLabels:           map[string]string{},
+			},
+		})
+		Expect(status.Code).To(Equal(int32(201)), status.Message)
+		createdEvent := worker_client.EventWithOrgId{OrgId: suite.OrgID, Event: domain.Event{
+			Reason: domain.EventReasonResourceCreated, InvolvedObject: domain.ObjectReference{Kind: domain.EnrollmentRequestKind, Name: name},
+		}}
+		if change == "legacy" || change == "before" || change == "verified" {
+			dispatchAdmissionEvent(ctx, suite, handler, createdEvent)
+			pending, status := handler.GetEnrollmentRequest(ctx, suite.OrgID, name)
+			Expect(status.Code).To(Equal(int32(200)), status.Message)
+			Expect(pending.Status.Certificate).To(BeNil())
+			Expect(domain.FindStatusCondition(pending.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved)).To(BeNil())
+			if change == "legacy" {
+				Expect(domain.FindStatusCondition(pending.Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending).Reason).To(Equal("TPMVerificationRequired"))
+				return
+			}
+		}
+
+		cache, err := middleware.NewRedisEnrollmentCSRStatusCache(suite.kvStore, time.Minute)
+		Expect(err).NotTo(HaveOccurred())
+		auth, err := middleware.NewEnrollmentAuthMiddleware(suite.caClient, suite.CertificateSigningRequest, cache, suite.Log)
+		Expect(err).NotTo(HaveOccurred())
+		server, err := agentserver.NewAgentGrpcServer(suite.Log, suite.cfg, suite.caClient, handler, suite.Device, auth)
+		Expect(err).NotTo(HaveOccurred())
+		proof := &pb.ChallengeResponse{Secret: []byte("invalid proof")}
+		stream := &enrollmentTPMStream{
+			ctx: peer.NewContext(ctx, &peer.Peer{AuthInfo: credentials.TLSInfo{State: tls.ConnectionState{
+				PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf}},
+			}}}),
+			requests: []*pb.AgentChallenge{
+				{Payload: &pb.AgentChallenge_ChallengeRequest{ChallengeRequest: &pb.ChallengeRequest{EnrollmentRequestName: name}}},
+				{Payload: &pb.AgentChallenge_ChallengeResponse{ChallengeResponse: proof}},
+			},
+		}
+		stream.beforeProof = func() {
+			switch change {
+			case "verified":
+				challenge := stream.replies[0].GetChallenge()
+				proof.Secret, err = simulatedTPM.SolveChallenge(challenge.CredentialBlob, challenge.EncryptedSecret)
+				Expect(err).NotTo(HaveOccurred())
+			case "replaced":
+				value := any(map[string]string{"updated": "during-proof"})
+				_, status := handler.PatchEnrollmentRequest(ctx, suite.OrgID, name, domain.PatchRequest{{Op: "replace", Path: "/metadata/labels", Value: &value}})
+				Expect(status.Code).To(Equal(int32(200)), status.Message)
+			case "revoked":
+				_, status := suite.CertificateSigningRequest.RevokeCertificateSigningRequest(ctx, suite.OrgID, *credential.Metadata.Name, domain.EnrollmentCertificateRevocationRequest{Reason: "revoked during proof"})
+				Expect(status.Code).To(Equal(int32(200)), status.Message)
+			}
+		}
+		proofErr := server.TPMChallenge(stream)
+		if change == "replaced" || change == "revoked" {
+			Expect(proofErr).To(HaveOccurred())
+			current, status := handler.GetEnrollmentRequest(ctx, suite.OrgID, name)
+			Expect(status.Code).To(Equal(int32(200)), status.Message)
+			Expect(domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified).Reason).To(Equal(domain.TPMChallengeRequiredReason))
+			queueAvailable = true
+			Expect(handler.RecoverAdmissions(ctx, suite.OrgID)).To(Succeed())
+			Expect(queued).To(BeEmpty())
+			return
+		}
+		Expect(proofErr).NotTo(HaveOccurred())
+		Expect(stream.replies).To(HaveLen(2))
+		outcome := domain.TPMChallengeFailedReason
+		if change == "verified" {
+			Expect(stream.replies[1].GetSuccess()).NotTo(BeNil())
+			outcome = domain.TPMChallengeSucceededReason
+		} else {
+			Expect(stream.replies[1].GetError()).NotTo(BeNil())
+		}
+		finished, status := handler.GetEnrollmentRequest(ctx, suite.OrgID, name)
+		Expect(status.Code).To(Equal(int32(200)), status.Message)
+		Expect(domain.FindStatusCondition(finished.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified).Reason).To(Equal(outcome))
+		Expect(queued).To(BeEmpty())
+
+		if change != "verified" {
+			domain.SetStatusCondition(&finished.Status.Conditions, domain.Condition{
+				Type: domain.ConditionTypeEnrollmentRequestTPMVerified, Status: domain.ConditionStatusTrue, Reason: domain.TPMChallengeSucceededReason,
+			})
+			finished, status = handler.ReplaceEnrollmentRequestStatus(ctx, suite.OrgID, name, *finished)
+			Expect(status.Code).To(Equal(int32(200)), status.Message)
+			Expect(domain.FindStatusCondition(finished.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified).Reason).To(Equal(outcome))
+		}
+
+		queueAvailable = true
+		Expect(handler.RecoverAdmissions(ctx, suite.OrgID)).To(Succeed())
+		Expect(queued).To(HaveLen(1))
+		Expect(queued[0].OrgId).To(Equal(suite.OrgID))
+		Expect(queued[0].Event.Reason).To(Equal(domain.EventReasonResourceUpdated))
+		Expect(queued[0].Event.InvolvedObject).To(Equal(domain.ObjectReference{Kind: domain.EnrollmentRequestKind, Name: name}))
+		update := queued[0]
+		if change == "after" {
+			dispatchAdmissionEvent(ctx, suite, handler, createdEvent)
+		}
+		dispatchAdmissionEvent(ctx, suite, handler, update)
+		dispatchAdmissionEvent(ctx, suite, handler, update)
+		admitted, status := handler.GetEnrollmentRequest(ctx, suite.OrgID, name)
+		Expect(status.Code).To(Equal(int32(200)), status.Message)
+		Expect(admitted.Status.Certificate).NotTo(BeNil())
+		saved, status := policies.GetEnrollmentApprovalPolicy(ctx, suite.OrgID, "admission")
+		Expect(status.Code).To(Equal(int32(200)), status.Message)
+		Expect(saved.Status.EnrollmentCount).To(Equal(int64(1)))
+	}, Entry("when the create event is delivered before definitive challenge failure", "before"),
+		Entry("when the create event is delivered after definitive challenge failure", "after"),
+		Entry("when a verified TPM challenge unlocks a TPM-required policy", "verified"),
+		Entry("when an older request already has an unbound success condition", "legacy"),
+		Entry("when an ER update supersedes the challenge", "replaced"),
+		Entry("when the issuing credential is revoked during the challenge", "revoked"))
+})

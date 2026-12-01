@@ -15,7 +15,8 @@ import (
 
 type EnrollmentRequest struct {
 	Resource
-	AdmissionID *uuid.UUID `gorm:"type:uuid"`
+	AdmissionID         *uuid.UUID `gorm:"type:uuid"`
+	TPMCredentialDigest string
 
 	// The desired state of the enrollment request, stored as opaque JSON object.
 	Spec *JSONField[domain.EnrollmentRequestSpec] `gorm:"type:jsonb"`

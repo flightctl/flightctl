@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/x509"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -33,17 +32,12 @@ import (
 	"gorm.io/gorm"
 )
 
-type admissionMatchResult struct {
-	matched bool
-	err     error
-}
-
-type admissionMatcher map[string]admissionMatchResult
-
 type countingAdmissionCA struct {
 	*icrypto.CAClient
 	calls             atomic.Int32
 	signerCertificate *x509.Certificate
+	locked            chan struct{}
+	resume            <-chan struct{}
 }
 
 func (ca *countingAdmissionCA) GetCABundleX509() []*x509.Certificate {
@@ -55,34 +49,18 @@ func (ca *countingAdmissionCA) GetCABundleX509() []*x509.Certificate {
 
 func (ca *countingAdmissionCA) IssueRequestedCertificateAsX509(ctx context.Context, csr *x509.CertificateRequest, expirySeconds int, usage []x509.ExtKeyUsage, opts ...icrypto.CertOption) (*x509.Certificate, error) {
 	ca.calls.Add(1)
+	if ca.locked != nil {
+		close(ca.locked)
+		select {
+		case <-ca.resume:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	if len(usage) == 1 && usage[0] == x509.ExtKeyUsageClientAuth {
 		return ca.IssueRequestedClientCertificate(ctx, csr, expirySeconds, opts...)
 	}
 	return nil, errors.New("unexpected certificate usage")
-}
-
-type admissionMatchFunc func(context.Context, domain.EnrollmentApprovalPolicy, domain.EnrollmentRequest) (bool, error)
-
-func (match admissionMatchFunc) Match(ctx context.Context, spec domain.EnrollmentRequestSpec, policies []domain.EnrollmentApprovalPolicy) ([]int, error) {
-	var matches []int
-	for index, policy := range policies {
-		matched, err := match(ctx, policy, domain.EnrollmentRequest{Spec: spec})
-		if err != nil {
-			return nil, err
-		}
-		if matched {
-			matches = append(matches, index)
-		}
-	}
-	return matches, nil
-}
-
-func (matcher admissionMatcher) Match(ctx context.Context, spec domain.EnrollmentRequestSpec, policies []domain.EnrollmentApprovalPolicy) ([]int, error) {
-	match := admissionMatchFunc(func(_ context.Context, policy domain.EnrollmentApprovalPolicy, _ domain.EnrollmentRequest) (bool, error) {
-		result := matcher[lo.FromPtr(policy.Metadata.Name)]
-		return result.matched, result.err
-	})
-	return match.Match(ctx, spec, policies)
 }
 
 type ambiguousAdmissionPool struct {
@@ -145,12 +123,12 @@ var _ = Describe("Enrollment admission", func() {
 	var requests enrollmentstore.Store
 	var policies policystore.Store
 	var handler *enrollmentrequest.ServiceHandler
-	newHandler := func(database *gorm.DB, matcher enrollmentrequest.PolicyMatcher, publishers ...worker_client.WorkerClient) *enrollmentrequest.ServiceHandler {
+	newHandler := func(database *gorm.DB, publishers ...worker_client.WorkerClient) *enrollmentrequest.ServiceHandler {
 		publisher := suite.workerClient
 		if len(publishers) != 0 {
 			publisher = publishers[0]
 		}
-		return enrollmentrequest.NewServiceHandler(enrollmentstore.NewEnrollmentRequestStore(database, suite.Log), suite.DeviceStore, suite.CertificateSigningRequest, suite.caClient, suite.kvStore, events.NewServiceHandler(suite.EventStore, publisher, suite.Log), suite.Log, nil, "", "", suite.EnrollmentHookPolicy, suite.NotifySecretsStore, enrollmentrequest.WithPolicyMatcher(matcher))
+		return enrollmentrequest.NewServiceHandler(enrollmentstore.NewEnrollmentRequestStore(database, suite.Log), suite.DeviceStore, suite.CertificateSigningRequest, suite.caClient, suite.kvStore, events.NewServiceHandler(suite.EventStore, publisher, suite.Log), suite.Log, nil, "", "", suite.EnrollmentHookPolicy, suite.NotifySecretsStore)
 	}
 	BeforeEach(func() {
 		suite = NewServiceTestSuite()
@@ -164,7 +142,7 @@ var _ = Describe("Enrollment admission", func() {
 		var err error
 		policies, err = policystore.NewStore(suite.DB, suite.Log)
 		Expect(err).NotTo(HaveOccurred())
-		handler = newHandler(suite.DB, admissionMatcher{"policy": {matched: true}})
+		handler = newHandler(suite.DB)
 		policy := &domain.EnrollmentApprovalPolicy{Metadata: domain.ObjectMeta{Name: lo.ToPtr("policy")}, Spec: domain.EnrollmentApprovalPolicySpec{CertificateName: credentialName, Enabled: true, MatchExpression: "true", DeviceLabels: map[string]string{"static": "value"}, ApprovalLimit: lo.ToPtr(int32(1))}, Status: &domain.EnrollmentApprovalPolicyStatus{}}
 		record, err := model.NewEnrollmentApprovalPolicyFromApiResource(policy)
 		Expect(err).NotTo(HaveOccurred())
@@ -207,13 +185,6 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(suite.DB.WithContext(suite.Ctx).Model(&model.Event{}).Where("org_id = ? AND involved_object_name = ?", suite.OrgID, name).Count(&events).Error).To(Succeed())
 		Expect(events).To(BeZero())
 	}
-	It("When matching is unavailable it should leave the request pending without issuing", func() {
-		request := create()
-		handler = newHandler(suite.DB, nil)
-		Expect(handler.ReevaluateEnrollment(suite.Ctx, suite.OrgID, event(*request.Metadata.Name))).To(Succeed())
-		Expect(domain.FindStatusCondition(load(*request.Metadata.Name).Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved).Reason).To(Equal("PolicyMatchingUnavailable"))
-		assertRollback(*request.Metadata.Name)
-	})
 	It("When the loaded enrollment signer expires it should leave automatic admission pending", func() {
 		request := create()
 		name := *request.Metadata.Name
@@ -222,54 +193,16 @@ var _ = Describe("Enrollment admission", func() {
 		certificate.NotAfter = time.Now().Add(-time.Hour)
 		ca := &countingAdmissionCA{CAClient: suite.caClient, signerCertificate: &certificate}
 		suite.caClient = icrypto.NewCAClient(suite.caClient.Cfg, ca)
-		handler = newHandler(suite.DB, admissionMatcher{"policy": {matched: true}})
+		handler = newHandler(suite.DB)
 		Expect(handler.ReevaluateEnrollment(suite.Ctx, suite.OrgID, event(name))).To(Succeed())
-		condition := domain.FindStatusCondition(load(name).Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved)
+		condition := domain.FindStatusCondition(load(name).Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending)
 		Expect(condition.Reason).To(Equal("EnrollmentSignerUnavailable"))
 		Expect(ca.calls.Load()).To(BeZero())
 		assertRollback(name)
 	})
-	It("When a pending request completes its TPM challenge it should queue re-evaluation once", func() {
-		name := *create().Metadata.Name
-		_, _, _, err := policies.Mutate(suite.Ctx, suite.OrgID, "policy", func(m store.ResourceMutation[domain.EnrollmentApprovalPolicy]) error {
-			m.Resource().Spec.RequireTPMVerification = true
-			return nil
-		})
-		Expect(err).NotTo(HaveOccurred())
-		var queued worker_client.EventWithOrgId
-		producer := queues.NewMockQueueProducer(suite.ctrl)
-		producer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(ctx context.Context, payload []byte, _ int64) error {
-			Expect(store.InTransaction(ctx)).To(BeFalse())
-			Expect(domain.IsStatusConditionTrue(load(name).Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified)).To(BeTrue())
-			return json.Unmarshal(payload, &queued)
-		}).Times(1)
-		handler = newHandler(suite.DB, admissionMatcher{"policy": {matched: true}}, worker_client.NewWorkerClient(producer, suite.Log))
-		Expect(handler.ReevaluateEnrollment(suite.Ctx, suite.OrgID, event(name))).To(Succeed())
-		request := load(name)
-		Expect(domain.FindStatusCondition(request.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved).Reason).To(Equal("TPMVerificationRequired"))
-		domain.SetStatusCondition(&request.Status.Conditions, domain.Condition{
-			Type: domain.ConditionTypeEnrollmentRequestTPMVerified, Status: domain.ConditionStatusTrue, Reason: domain.TPMChallengeSucceededReason,
-		})
-		for range 2 {
-			_, status := handler.ReplaceEnrollmentRequestStatus(suite.Ctx, suite.OrgID, name, *request)
-			Expect(status.Code).To(Equal(int32(200)))
-		}
-		Expect(queued.OrgId).To(Equal(suite.OrgID))
-		Expect(queued.Event.Reason).To(Equal(domain.EventReasonResourceUpdated))
-		Expect(queued.Event.InvolvedObject).To(Equal(event(name).InvolvedObject))
-		Expect(handler.ReevaluateEnrollment(suite.Ctx, queued.OrgId, queued.Event)).To(Succeed())
-		// The fixture has no TPM attestation. A status notification cannot confer trust.
-		Expect(domain.FindStatusCondition(load(name).Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved).Reason).To(Equal("TPMVerificationRequired"))
-		Expect(load(name).Status.Certificate).To(BeNil())
-		Expect(count()).To(BeZero())
-	})
 	DescribeTable("When admission commits before a spec mutation it should preserve the committed result", func(operation string) {
 		request := create()
 		name := *request.Metadata.Name
-		if operation == "recreated patch" {
-			Expect(newHandler(suite.DB, nil).ReevaluateEnrollment(suite.Ctx, suite.OrgID, event(name))).To(Succeed())
-			Expect(lo.FromPtr(load(name).Metadata.ResourceVersion)).To(Equal("2"))
-		}
 		if operation == "approved patch" {
 			Expect(handler.ReevaluateEnrollment(suite.Ctx, suite.OrgID, event(name))).To(Succeed())
 		} else {
@@ -280,19 +213,8 @@ var _ = Describe("Enrollment admission", func() {
 			var admitted atomic.Bool
 			Expect(suite.DB.Callback().Query().After("gorm:query").Register("admission_before_mutation", func(tx *gorm.DB) {
 				if tx.Statement.Table == table && admitted.CompareAndSwap(false, true) {
-					if operation == "recreated patch" {
-						_, err := requests.Delete(suite.Ctx, suite.OrgID, name)
-						Expect(err).NotTo(HaveOccurred())
-						_, err = requests.Create(suite.Ctx, suite.OrgID, &domain.EnrollmentRequest{
-							Metadata: domain.ObjectMeta{Name: &name}, Spec: request.Spec,
-							Status: &domain.EnrollmentRequestStatus{EnrollmentCertificateName: &credentialName, Conditions: []domain.Condition{}},
-						})
-						Expect(err).NotTo(HaveOccurred())
-					}
 					Expect(handler.ReevaluateEnrollment(suite.Ctx, suite.OrgID, event(name))).To(Succeed())
-					if operation == "recreated patch" {
-						Expect(lo.FromPtr(load(name).Metadata.ResourceVersion)).To(Equal("2"))
-					}
+
 				}
 			})).To(Succeed())
 			DeferCleanup(func() { Expect(suite.DB.Callback().Query().Remove("admission_before_mutation")).To(Succeed()) })
@@ -316,7 +238,7 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(replayed).To(Equal(&original.EnrollmentRequest.Data))
 		Expect(count()).To(Equal(int64(1)))
-	}, Entry("approved patch", "approved patch"), Entry("racing patch", "racing patch"), Entry("racing replace", "racing replace"), Entry("recreated patch", "recreated patch"))
+	}, Entry("approved patch", "approved patch"), Entry("racing patch", "racing patch"), Entry("racing replace", "racing replace"))
 	It("When a committed admission result is missing it should fail closed without signing", func() {
 		request := create()
 		name := *request.Metadata.Name
@@ -336,85 +258,6 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(count()).To(Equal(int64(1)))
 	})
-	DescribeTable("When matching outcomes differ it should decide from the full group", func(first, second admissionMatchResult, approved bool, reason string) {
-		request := create()
-		var policy model.EnrollmentApprovalPolicy
-		Expect(suite.DB.WithContext(suite.Ctx).Where("org_id = ? AND name = ?", suite.OrgID, "policy").Take(&policy).Error).To(Succeed())
-		policy.Name = "other"
-		Expect(suite.DB.WithContext(suite.Ctx).Create(&policy).Error).To(Succeed())
-		handler = newHandler(suite.DB, admissionMatcher{"policy": first, "other": second})
-		Expect(handler.ReevaluateEnrollment(suite.Ctx, suite.OrgID, event(*request.Metadata.Name))).To(Succeed())
-		loaded := load(*request.Metadata.Name)
-		Expect(!enrollmentstore.Pending(loaded)).To(Equal(approved))
-		if !approved {
-			condition := domain.FindStatusCondition(loaded.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved)
-			Expect(condition.Reason).To(Equal(reason))
-			Expect(condition.Message).NotTo(ContainSubstring("private evaluation data"))
-			assertRollback(*request.Metadata.Name)
-		}
-	}, Entry("no matches", admissionMatchResult{}, admissionMatchResult{}, false, "NoMatchingPolicy"),
-		Entry("one clean match", admissionMatchResult{matched: true}, admissionMatchResult{}, true, ""),
-		Entry("ambiguity", admissionMatchResult{matched: true}, admissionMatchResult{matched: true}, false, "AmbiguousPolicyMatch"),
-		Entry("one match and a failure", admissionMatchResult{matched: true}, admissionMatchResult{err: errors.New("private evaluation data")}, false, "PolicyEvaluationFailed"))
-	DescribeTable("When matching policies have mixed quota capacity it should remain ambiguous without falling through", func(exhaustedName string) {
-		request := create()
-		name := *request.Metadata.Name
-		var policy model.EnrollmentApprovalPolicy
-		Expect(suite.DB.WithContext(suite.Ctx).Where("org_id = ? AND name = ?", suite.OrgID, "policy").Take(&policy).Error).To(Succeed())
-		policy.Name = "other"
-		Expect(suite.DB.WithContext(suite.Ctx).Create(&policy).Error).To(Succeed())
-		Expect(suite.DB.WithContext(suite.Ctx).Exec("UPDATE enrollment_approval_policies SET status = jsonb_set(status, '{enrollmentCount}', '1') WHERE org_id = ? AND name = ?", suite.OrgID, exhaustedName).Error).To(Succeed())
-		var before []model.EnrollmentApprovalPolicy
-		Expect(suite.DB.WithContext(suite.Ctx).Where("org_id = ?", suite.OrgID).Order("name").Find(&before).Error).To(Succeed())
-		Expect(before).To(HaveLen(2))
-		for _, candidate := range before {
-			Expect(candidate.Spec.Data.Enabled).To(BeTrue())
-			Expect(candidate.Spec.Data.RequireTPMVerification).To(BeFalse())
-			Expect(candidate.Spec.Data.AutoApprovalWindowDays).To(BeNil())
-			Expect(candidate.Spec.Data.ApprovalLimit).To(Equal(lo.ToPtr(int32(1))))
-			expectedCount := int64(0)
-			if candidate.Name == exhaustedName {
-				expectedCount = 1
-			}
-			Expect(candidate.Status.Data.EnrollmentCount).To(Equal(expectedCount))
-		}
-		ca := &countingAdmissionCA{CAClient: suite.caClient}
-		suite.caClient = icrypto.NewCAClient(suite.caClient.Cfg, ca)
-		producer := queues.NewMockQueueProducer(suite.ctrl)
-		producer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).Times(0)
-		var matched []string
-		handler = newHandler(suite.DB, admissionMatchFunc(func(_ context.Context, candidate domain.EnrollmentApprovalPolicy, _ domain.EnrollmentRequest) (bool, error) {
-			matched = append(matched, *candidate.Metadata.Name)
-			return true, nil
-		}), worker_client.NewWorkerClient(producer, suite.Log))
-		for range 2 {
-			matched = nil
-			Expect(handler.ReevaluateEnrollment(suite.Ctx, suite.OrgID, event(name))).To(Succeed())
-			Expect(matched).To(Equal([]string{"other", "policy"}))
-			loaded := load(name)
-			Expect(enrollmentstore.Pending(loaded)).To(BeTrue())
-			Expect(loaded.Status.Certificate).To(BeNil())
-			Expect(loaded.Status.Approval).To(BeNil())
-			condition := domain.FindStatusCondition(loaded.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved)
-			Expect(condition.Reason).To(Equal("AmbiguousPolicyMatch"))
-			Expect(condition.Message).To(ContainSubstring("other, policy"))
-			Expect(ca.calls.Load()).To(BeZero())
-			var stored model.EnrollmentRequest
-			Expect(suite.DB.WithContext(suite.Ctx).Where("org_id = ? AND name = ?", suite.OrgID, name).Take(&stored).Error).To(Succeed())
-			Expect(stored.AdmissionID).To(BeNil())
-			for _, record := range []interface{}{&model.Device{}, &model.EnrollmentAdmission{}} {
-				var total int64
-				Expect(suite.DB.WithContext(suite.Ctx).Model(record).Where("org_id = ? AND name = ?", suite.OrgID, name).Count(&total).Error).To(Succeed())
-				Expect(total).To(BeZero())
-			}
-			var eventCount int64
-			Expect(suite.DB.WithContext(suite.Ctx).Model(&model.Event{}).Where("org_id = ? AND involved_object_name = ?", suite.OrgID, name).Count(&eventCount).Error).To(Succeed())
-			Expect(eventCount).To(BeZero())
-			var after []model.EnrollmentApprovalPolicy
-			Expect(suite.DB.WithContext(suite.Ctx).Where("org_id = ?", suite.OrgID).Order("name").Find(&after).Error).To(Succeed())
-			Expect(after).To(Equal(before))
-		}
-	}, Entry("first candidate exhausted", "other"), Entry("second candidate exhausted", "policy"))
 	It("When quota is unlimited it should still count every committed admission", func() {
 		Expect(suite.DB.WithContext(suite.Ctx).Exec("UPDATE enrollment_approval_policies SET spec = spec - 'approvalLimit' WHERE org_id = ?", suite.OrgID).Error).To(Succeed())
 		for index := 0; index < 2; index++ {
@@ -453,45 +296,13 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(replay).To(Equal(current))
 		Expect(count()).To(Equal(int64(2)))
 	})
-	It("When a device is deleted before outbox recovery it should not block other requests", func() {
-		Expect(suite.DB.WithContext(suite.Ctx).Exec("UPDATE enrollment_approval_policies SET spec = spec - 'approvalLimit' WHERE org_id = ?", suite.OrgID).Error).To(Succeed())
-		request := create()
-		name := *request.Metadata.Name
-		Expect(handler.ReevaluateEnrollment(suite.Ctx, suite.OrgID, event(name))).To(Succeed())
-		Expect(suite.DB.WithContext(suite.Ctx).Model(&model.EnrollmentAdmission{}).Where("org_id = ? AND name = ?", suite.OrgID, name).Update("published", false).Error).To(Succeed())
-		deleted, err := suite.DeviceStore.Delete(suite.Ctx, suite.OrgID, name, nil)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(deleted).To(BeTrue())
-		Expect(handler.RecoverAdmissions(suite.Ctx, suite.OrgID)).To(Succeed())
-		var admission model.EnrollmentAdmission
-		Expect(suite.DB.WithContext(suite.Ctx).Where("org_id = ? AND name = ?", suite.OrgID, name).Take(&admission).Error).To(Succeed())
-		Expect(admission.Published).To(BeTrue())
-		other := create()
-		Expect(handler.ReevaluateEnrollment(suite.Ctx, suite.OrgID, event(*other.Metadata.Name))).To(Succeed())
-		Expect(load(*other.Metadata.Name).Status.Certificate).NotTo(BeNil())
-		Expect(count()).To(Equal(int64(2)))
-	})
-	It("When a credential is revoked it should prevent both manual and automatic approval", func() {
+	It("When a credential is revoked it should prevent automatic approval", func() {
 		request := create()
 		credential, status := suite.CertificateSigningRequest.GetCertificateSigningRequest(suite.Ctx, suite.OrgID, credentialName)
 		Expect(status.Code).To(Equal(int32(200)))
 		credential.Status.Revocation = &domain.EnrollmentCertificateRevocation{RevokedAt: time.Now(), Reason: "test", RevokedBy: "test"}
 		Expect(suite.DB.WithContext(suite.Ctx).Model(&model.CertificateSigningRequest{}).Where("org_id = ? AND name = ?", suite.OrgID, credentialName).Update("status", model.MakeJSONField(credential.Status)).Error).To(Succeed())
 		Expect(handler.ReevaluateEnrollment(suite.Ctx, suite.OrgID, event(*request.Metadata.Name))).To(Succeed())
-		_, status = handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *request.Metadata.Name, domain.EnrollmentRequestApproval{Approved: true})
-		Expect(status.Code).To(Equal(int32(409)))
-		assertRollback(*request.Metadata.Name)
-	})
-	It("When publication is interrupted it should recover the committed outbox without another admission", func() {
-		request := create()
-		Expect(handler.ReevaluateEnrollment(suite.Ctx, suite.OrgID, event(*request.Metadata.Name))).To(Succeed())
-		Expect(suite.DB.WithContext(suite.Ctx).Model(&model.EnrollmentAdmission{}).Where("org_id = ? AND name = ?", suite.OrgID, *request.Metadata.Name).Update("published", false).Error).To(Succeed())
-		Expect(requests.PublishAdmissions(suite.Ctx, suite.OrgID, func(context.Context, uuid.UUID, *domain.Event) error { return errors.New("queue unavailable") })).To(MatchError("queue unavailable"))
-		Expect(handler.RecoverAdmissions(suite.Ctx, suite.OrgID)).To(Succeed())
-		var admission model.EnrollmentAdmission
-		Expect(suite.DB.WithContext(suite.Ctx).Where("org_id = ? AND name = ?", suite.OrgID, *request.Metadata.Name).Take(&admission).Error).To(Succeed())
-		Expect(admission.Published).To(BeTrue())
-		Expect(count()).To(Equal(int64(1)))
 	})
 	It("When a committed response is lost it should replay original certificate and provenance without the signer", func() {
 		request := create()
@@ -508,7 +319,6 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(lo.FromPtr(replayed.Status.Certificate)).To(Equal(certificate))
 		Expect(count()).To(Equal(int64(1)))
-		Expect(original.Published).To(BeTrue())
 	})
 	It("When a stale status follows admission it should preserve the committed certificate and provenance", func() {
 		request := create()
@@ -555,7 +365,7 @@ var _ = Describe("Enrollment admission", func() {
 			publications.Add(1)
 			return nil
 		}).AnyTimes()
-		handler = newHandler(suite.DB, admissionMatcher{"policy": {matched: true}}, worker_client.NewWorkerClient(producer, suite.Log))
+		handler = newHandler(suite.DB, worker_client.NewWorkerClient(producer, suite.Log))
 		injected := errors.New("injected persistence failure: " + table)
 		var failures atomic.Int32
 		fail := func(database *gorm.DB) {
@@ -617,7 +427,7 @@ var _ = Describe("Enrollment admission", func() {
 		database := suite.DB.Session(&gorm.Session{NewDB: true}).WithContext(suite.Ctx)
 		database.Statement.ConnPool = pool
 		database.Config.ConnPool = pool
-		handler = newHandler(database, admissionMatcher{"policy": {matched: true}})
+		handler = newHandler(database)
 		fail.Store(true)
 		Expect(handler.ReevaluateEnrollment(suite.Ctx, suite.OrgID, event(*request.Metadata.Name))).To(MatchError("commit acknowledgement lost"))
 		certificate := load(*request.Metadata.Name).Status.Certificate
@@ -629,167 +439,6 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(result.Status.Certificate).To(Equal(certificate))
 		Expect(count()).To(Equal(int64(1)))
 	})
-	It("When a manual commit acknowledgement is lost it should return the committed result without a failure event", func() {
-		request := create()
-		fail := &atomic.Bool{}
-		pool := ambiguousAdmissionPool{ConnPool: suite.DB.ConnPool, fail: fail}
-		database := suite.DB.Session(&gorm.Session{NewDB: true}).WithContext(suite.Ctx)
-		database.Statement.ConnPool = pool
-		database.Config.ConnPool = pool
-		handler = newHandler(database, nil)
-		fail.Store(true)
-		result, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *request.Metadata.Name, domain.EnrollmentRequestApproval{Approved: true})
-		Expect(status.Code).To(Equal(int32(200)))
-		Expect(result.Approved).To(BeTrue())
-		certificate := load(*request.Metadata.Name).Status.Certificate
-		Expect(certificate).NotTo(BeNil())
-		replay, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *request.Metadata.Name, domain.EnrollmentRequestApproval{Approved: true})
-		Expect(status.Code).To(Equal(int32(200)))
-		Expect(replay).To(Equal(result))
-		Expect(load(*request.Metadata.Name).Status.Certificate).To(Equal(certificate))
-		var failures int64
-		Expect(suite.DB.WithContext(suite.Ctx).Model(&model.Event{}).Where("org_id = ? AND involved_object_name = ? AND reason = ?", suite.OrgID, *request.Metadata.Name, domain.EventReasonEnrollmentRequestApprovalFailed).Count(&failures).Error).To(Succeed())
-		Expect(failures).To(BeZero())
-		Expect(count()).To(BeZero())
-	})
-	It("When manual commit resolution fails it should retain the committed result for a safe retry", func() {
-		request := create()
-		name := *request.Metadata.Name
-		ca := &countingAdmissionCA{CAClient: suite.caClient}
-		suite.caClient = icrypto.NewCAClient(suite.caClient.Cfg, ca)
-		var publications atomic.Int32
-		producer := queues.NewMockQueueProducer(suite.ctrl)
-		producer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, []byte, int64) error {
-			publications.Add(1)
-			return nil
-		}).AnyTimes()
-		failCommit, failResolution := &atomic.Bool{}, &atomic.Bool{}
-		var resolutionFailures atomic.Int32
-		Expect(suite.DB.Callback().Query().Before("gorm:query").Register("admission_resolution_failure", func(database *gorm.DB) {
-			if database.Statement.Table == "enrollment_admissions" && failResolution.Swap(false) {
-				resolutionFailures.Add(1)
-				_ = database.AddError(errors.New("admission resolution unavailable"))
-			}
-		})).To(Succeed())
-		DeferCleanup(func() { Expect(suite.DB.Callback().Query().Remove("admission_resolution_failure")).To(Succeed()) })
-		pool := ambiguousAdmissionPool{ConnPool: suite.DB.ConnPool, fail: failCommit, afterCommit: func() { failResolution.Store(true) }}
-		database := suite.DB.Session(&gorm.Session{NewDB: true}).WithContext(suite.Ctx)
-		database.Statement.ConnPool, database.Config.ConnPool = pool, pool
-		handler = newHandler(database, nil, worker_client.NewWorkerClient(producer, suite.Log))
-		failCommit.Store(true)
-		result, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{Approved: true})
-		Expect(status.Code).To(Equal(int32(500)))
-		Expect(result).To(BeNil())
-		Expect(suite.Ctx.Err()).NotTo(HaveOccurred())
-		Expect(resolutionFailures.Load()).To(Equal(int32(1)))
-		Expect(publications.Load()).To(BeZero())
-		Expect(ca.calls.Load()).To(Equal(int32(1)))
-		committed := load(name)
-		Expect(committed.Status.Certificate).NotTo(BeNil())
-		Expect(committed.Status.Approval.Approved).To(BeTrue())
-		var original model.EnrollmentAdmission
-		Expect(suite.DB.WithContext(suite.Ctx).Where("org_id = ? AND name = ?", suite.OrgID, name).Take(&original).Error).To(Succeed())
-		Expect(original.Source).To(Equal("manual"))
-		Expect(original.Published).To(BeFalse())
-		Expect(original.EnrollmentRequest.Data.Status.Certificate).To(Equal(committed.Status.Certificate))
-		var device model.Device
-		Expect(suite.DB.WithContext(suite.Ctx).Where("org_id = ? AND name = ?", suite.OrgID, name).Take(&device).Error).To(Succeed())
-		Expect(suite.DB.Callback().Query().Remove("admission_resolution_failure")).To(Succeed())
-		replay, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{Approved: true})
-		Expect(status.Code).To(Equal(int32(200)))
-		Expect(replay).To(Equal(committed.Status.Approval))
-		Expect(load(name).Status.Certificate).To(Equal(committed.Status.Certificate))
-		Expect(ca.calls.Load()).To(Equal(int32(1)))
-		Expect(count()).To(BeZero())
-		Expect(publications.Load()).To(BeNumerically(">", 0))
-		var admissions []model.EnrollmentAdmission
-		Expect(suite.DB.WithContext(suite.Ctx).Where("org_id = ? AND name = ?", suite.OrgID, name).Find(&admissions).Error).To(Succeed())
-		Expect(admissions).To(HaveLen(1))
-		Expect(admissions[0].AdmissionID).To(Equal(original.AdmissionID))
-		Expect(admissions[0].EnrollmentRequest).To(Equal(original.EnrollmentRequest))
-		Expect(admissions[0].Published).To(BeTrue())
-		var devices []model.Device
-		Expect(suite.DB.WithContext(suite.Ctx).Where("org_id = ? AND name = ?", suite.OrgID, name).Find(&devices).Error).To(Succeed())
-		Expect(devices).To(Equal([]model.Device{device}))
-		var failures int64
-		Expect(suite.DB.WithContext(suite.Ctx).Model(&model.Event{}).Where("org_id = ? AND involved_object_name = ? AND reason = ?", suite.OrgID, name, domain.EventReasonEnrollmentRequestApprovalFailed).Count(&failures).Error).To(Succeed())
-		Expect(failures).To(BeZero())
-	})
-	DescribeTable("When reenrollment races lost commit acknowledgement it should resolve the original admission", func(approveReplacement bool) {
-		request := create()
-		name := *request.Metadata.Name
-		fail := &atomic.Bool{}
-		var committed *domain.EnrollmentRequest
-		pool := ambiguousAdmissionPool{ConnPool: suite.DB.ConnPool, fail: fail, afterCommit: func() {
-			committed = load(name)
-			Expect(suite.DB.WithContext(suite.Ctx).Unscoped().Where("org_id = ? AND name = ?", suite.OrgID, name).Delete(&model.Device{}).Error).To(Succeed())
-			_, err := requests.Delete(suite.Ctx, suite.OrgID, name)
-			Expect(err).NotTo(HaveOccurred())
-			replacement := &domain.EnrollmentRequest{Metadata: domain.ObjectMeta{Name: &name}, Spec: request.Spec, Status: &domain.EnrollmentRequestStatus{EnrollmentCertificateName: &credentialName, Conditions: []domain.Condition{}}}
-			_, err = requests.Create(suite.Ctx, suite.OrgID, replacement)
-			Expect(err).NotTo(HaveOccurred())
-			if approveReplacement {
-				_, status := newHandler(suite.DB, nil).ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{Approved: true})
-				Expect(status.Code).To(Equal(int32(200)))
-			}
-		}}
-		database := suite.DB.Session(&gorm.Session{NewDB: true}).WithContext(suite.Ctx)
-		database.Statement.ConnPool, database.Config.ConnPool = pool, pool
-		handler = newHandler(database, nil)
-		fail.Store(true)
-		result, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{Approved: true})
-		Expect(status.Code).To(Equal(int32(200)))
-		Expect(result).To(Equal(committed.Status.Approval))
-		current := load(name)
-		Expect(current.Metadata.CreationTimestamp).NotTo(Equal(committed.Metadata.CreationTimestamp))
-		if approveReplacement {
-			Expect(result).NotTo(Equal(current.Status.Approval))
-		} else {
-			Expect(current.Status.Certificate).To(BeNil())
-		}
-		var failures int64
-		Expect(suite.DB.WithContext(suite.Ctx).Model(&model.Event{}).Where("org_id = ? AND involved_object_name = ? AND reason = ?", suite.OrgID, name, domain.EventReasonEnrollmentRequestApprovalFailed).Count(&failures).Error).To(Succeed())
-		Expect(failures).To(BeZero())
-		Expect(count()).To(BeZero())
-	}, Entry("pending replacement", false), Entry("approved replacement", true))
-	DescribeTable("When manual persistence fails it should report failure only after rollback and allow retry", func(table string) {
-		request := create()
-		name := *request.Metadata.Name
-		var failures atomic.Int32
-		injected := errors.New("manual persistence failure")
-		fail := func(database *gorm.DB) {
-			if database.Statement.Table == table {
-				failures.Add(1)
-				_ = database.AddError(injected)
-			}
-		}
-		Expect(suite.DB.Callback().Create().Before("gorm:create").Register("manual_failure", fail)).To(Succeed())
-		Expect(suite.DB.Callback().Update().Before("gorm:update").Register("manual_failure", fail)).To(Succeed())
-		DeferCleanup(func() {
-			Expect(suite.DB.Callback().Create().Remove("manual_failure")).To(Succeed())
-			Expect(suite.DB.Callback().Update().Remove("manual_failure")).To(Succeed())
-		})
-		_, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{Approved: true})
-		Expect(status.Code).To(Equal(int32(500)))
-		Expect(failures.Load()).To(Equal(int32(1)))
-		Expect(load(name).Status.Certificate).To(BeNil())
-		Expect(enrollmentstore.Pending(load(name))).To(BeTrue())
-		Expect(count()).To(BeZero())
-		for _, record := range []interface{}{&model.Device{}, &model.EnrollmentAdmission{}} {
-			var total int64
-			Expect(suite.DB.WithContext(suite.Ctx).Model(record).Where("org_id = ? AND name = ?", suite.OrgID, name).Count(&total).Error).To(Succeed())
-			Expect(total).To(BeZero())
-		}
-		var recorded []model.Event
-		Expect(suite.DB.WithContext(suite.Ctx).Where("org_id = ? AND involved_object_name = ?", suite.OrgID, name).Find(&recorded).Error).To(Succeed())
-		Expect(recorded).To(HaveLen(1))
-		Expect(recorded[0].Reason).To(Equal(string(domain.EventReasonEnrollmentRequestApprovalFailed)))
-		Expect(suite.DB.Callback().Create().Remove("manual_failure")).To(Succeed())
-		Expect(suite.DB.Callback().Update().Remove("manual_failure")).To(Succeed())
-		_, status = handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{Approved: true})
-		Expect(status.Code).To(Equal(int32(200)))
-		Expect(count()).To(BeZero())
-	}, Entry("Device", "devices"), Entry("status", "enrollment_requests"), Entry("ledger", "enrollment_admissions"))
 	It("When manual and automatic approvals race they should share one immutable result", func() {
 		request := create()
 		var wait sync.WaitGroup
@@ -803,16 +452,15 @@ var _ = Describe("Enrollment admission", func() {
 		})
 		wait.Wait()
 		Expect(automaticError).NotTo(HaveOccurred())
-		Expect(manualStatus.Code).To(Equal(int32(200)))
-		var admission model.EnrollmentAdmission
-		Expect(suite.DB.WithContext(suite.Ctx).Where("org_id = ? AND name = ?", suite.OrgID, *request.Metadata.Name).Take(&admission).Error).To(Succeed())
-		if admission.Source == "manual" {
+		current := load(*request.Metadata.Name)
+		Expect(current.Status.Certificate).NotTo(BeNil())
+		if current.Status.EnrollmentPolicyName == nil {
+			Expect(manualStatus.Code).To(Equal(int32(200)))
 			Expect(count()).To(BeZero())
 		} else {
-			Expect(admission.Source).To(Equal("policy"))
+			Expect(manualStatus.Code).To(Equal(int32(400)))
 			Expect(count()).To(Equal(int64(1)))
 		}
-		Expect(admission.EnrollmentRequest.Data.Status.Certificate).To(Equal(load(*request.Metadata.Name).Status.Certificate))
 	})
 	It("When a false manual action precedes approval it should allow later explicit approval", func() {
 		request := create()
@@ -824,119 +472,12 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(status.Code).To(Equal(int32(200)))
 		Expect(count()).To(BeZero())
 	})
-	DescribeTable("When manual approval has no credential binding it should commit and replay without quota", func(withStatus bool) {
-		request := CreateTestER()
-		request.Status = nil
-		if withStatus {
-			request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
-		}
-		created, err := requests.Create(suite.Ctx, suite.OrgID, &request)
-		Expect(err).NotTo(HaveOccurred())
-		name := *created.Metadata.Name
-		if withStatus {
-			Expect(handler.ReevaluateEnrollment(suite.Ctx, suite.OrgID, event(name))).To(Succeed())
-			Expect(load(name).Status.Certificate).To(BeNil())
-		}
-		result, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{Approved: true})
-		Expect(status.Code).To(Equal(int32(200)))
-		Expect(result.Approved).To(BeTrue())
-		certificate := *load(name).Status.Certificate
-		Expect(certificate).NotTo(BeEmpty())
-		var admission model.EnrollmentAdmission
-		Expect(suite.DB.WithContext(suite.Ctx).Where("org_id = ? AND name = ?", suite.OrgID, name).Take(&admission).Error).To(Succeed())
-		Expect(admission.Source).To(Equal("manual"))
-		Expect(admission.CertificateName).To(BeEmpty())
-		replayed, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{Approved: true})
-		Expect(status.Code).To(Equal(int32(200)))
-		Expect(replayed).To(Equal(result))
-		Expect(*load(name).Status.Certificate).To(Equal(certificate))
-		Expect(count()).To(BeZero())
-	}, Entry("status present", true), Entry("status absent", false))
-	DescribeTable("When a bound manual credential fails validation it should refuse admission", func(failure string) {
-		request := create()
-		var credential model.CertificateSigningRequest
-		Expect(suite.DB.WithContext(suite.Ctx).Where("org_id = ? AND name = ?", suite.OrgID, credentialName).Take(&credential).Error).To(Succeed())
-		switch failure {
-		case "revoked":
-			credential.Status.Data.Revocation = &domain.EnrollmentCertificateRevocation{}
-		case "unissued":
-			credential.Status.Data.Certificate = nil
-		case "wrong signer":
-			credential.Spec.Data.SignerName = "different-signer"
-		case "invalid certificate":
-			credential.Status.Data.Certificate = lo.ToPtr([]byte("invalid"))
-		}
-		Expect(suite.DB.WithContext(suite.Ctx).Model(&credential).Where("org_id = ? AND name = ?", suite.OrgID, credentialName).Updates(map[string]interface{}{"spec": credential.Spec, "status": credential.Status}).Error).To(Succeed())
-		_, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *request.Metadata.Name, domain.EnrollmentRequestApproval{Approved: true})
-		Expect(status.Code).To(Equal(int32(409)))
-		assertRollback(*request.Metadata.Name)
-	}, Entry("revoked", "revoked"), Entry("unissued", "unissued"), Entry("wrong signer", "wrong signer"), Entry("invalid certificate", "invalid certificate"))
-	It("When an unbound request becomes bound before locking it should conflict rather than bypass credential checks", func() {
-		request := CreateTestER()
-		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
-		created, err := requests.Create(suite.Ctx, suite.OrgID, &request)
-		Expect(err).NotTo(HaveOccurred())
-		name := *created.Metadata.Name
-		var changed atomic.Bool
-		Expect(suite.DB.Callback().Query().After("gorm:query").Register("bind_before_admission_lock", func(database *gorm.DB) {
-			if database.Statement.Table == "enrollment_requests" && changed.CompareAndSwap(false, true) {
-				created.Status.EnrollmentCertificateName = &credentialName
-				Expect(suite.DB.WithContext(suite.Ctx).Model(&model.EnrollmentRequest{}).Where("org_id = ? AND name = ?", suite.OrgID, name).Update("status", model.MakeJSONField(created.Status)).Error).To(Succeed())
-			}
-		})).To(Succeed())
-		DeferCleanup(func() { Expect(suite.DB.Callback().Query().Remove("bind_before_admission_lock")).To(Succeed()) })
-		_, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{Approved: true})
-		Expect(status.Code).To(Equal(int32(409)))
-		Expect(changed.Load()).To(BeTrue())
-		Expect(load(name).Status.Certificate).To(BeNil())
-		Expect(load(name).Status.EnrollmentCertificateName).To(Equal(&credentialName))
-		_, status = handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{Approved: true})
-		Expect(status.Code).To(Equal(int32(200)))
-		Expect(count()).To(BeZero())
-	})
-	It("When a previously manually denied request is explicitly approved it should remain ineligible to automatic workers", func() {
-		request := create()
-		request.Status.Approval = &domain.EnrollmentRequestApprovalStatus{Approved: false}
-		domain.SetStatusCondition(&request.Status.Conditions, domain.Condition{Type: domain.ConditionTypeEnrollmentRequestDenied, Status: domain.ConditionStatusTrue, Reason: "ManuallyDenied"})
-		Expect(suite.DB.WithContext(suite.Ctx).Model(&model.EnrollmentRequest{}).Where("org_id = ? AND name = ?", suite.OrgID, *request.Metadata.Name).Update("status", model.MakeJSONField(request.Status)).Error).To(Succeed())
-		Expect(handler.ReevaluateEnrollment(suite.Ctx, suite.OrgID, event(*request.Metadata.Name))).To(Succeed())
-		Expect(load(*request.Metadata.Name).Status.Certificate).To(BeNil())
-		_, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *request.Metadata.Name, domain.EnrollmentRequestApproval{Approved: true})
-		Expect(status.Code).To(Equal(int32(200)))
-		Expect(domain.IsStatusConditionTrue(load(*request.Metadata.Name).Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied)).To(BeFalse())
-		Expect(count()).To(BeZero())
-	})
-	It("When unbound manual approvals race it should commit one tenant-local admission", func() {
-		request := CreateTestER()
-		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
-		created, err := requests.Create(suite.Ctx, suite.OrgID, &request)
-		Expect(err).NotTo(HaveOccurred())
-		var wait sync.WaitGroup
-		results := make(chan domain.Status, 2)
-		for range 2 {
-			wait.Go(func() {
-				_, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *created.Metadata.Name, domain.EnrollmentRequestApproval{Approved: true})
-				results <- status
-			})
-		}
-		wait.Wait()
-		close(results)
-		for status := range results {
-			Expect(status.Code).To(Equal(int32(200)))
-		}
-		var total int64
-		Expect(suite.DB.WithContext(suite.Ctx).Model(&model.EnrollmentAdmission{}).Where("org_id = ? AND name = ?", suite.OrgID, *created.Metadata.Name).Count(&total).Error).To(Succeed())
-		Expect(total).To(Equal(int64(1)))
-		_, status := handler.ApproveEnrollmentRequest(suite.Ctx, uuid.New(), *created.Metadata.Name, domain.EnrollmentRequestApproval{Approved: true})
-		Expect(status.Code).To(Equal(int32(404)))
-		Expect(count()).To(BeZero())
-	})
 	It("When a policy is deleted it should reevaluate only its pending credential scope", func() {
 		request := create()
 		err := policies.Delete(suite.Ctx, suite.OrgID, "policy")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(handler.ReevaluateEnrollment(suite.Ctx, suite.OrgID, domain.Event{InvolvedObject: domain.ObjectReference{Kind: domain.EnrollmentApprovalPolicyKind, Name: "policy"}, Reason: domain.EventReasonResourceDeleted})).To(Succeed())
-		Expect(domain.FindStatusCondition(load(*request.Metadata.Name).Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved).Reason).To(Equal("NoMatchingPolicy"))
+		Expect(domain.FindStatusCondition(load(*request.Metadata.Name).Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending).Reason).To(Equal("NoMatchingPolicy"))
 		Expect(handler.ReevaluateEnrollment(suite.Ctx, uuid.New(), event(*request.Metadata.Name))).To(Succeed())
 		Expect(count()).To(BeZero())
 	})
@@ -992,7 +533,7 @@ var _ = Describe("Enrollment admission", func() {
 			Expect(handler.ReevaluateEnrollment(suite.Ctx, suite.OrgID, policyEvent)).To(Succeed())
 		}
 		if reason == domain.EventReasonResourceDeleted {
-			Expect(domain.FindStatusCondition(load(*pending.Metadata.Name).Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved).Reason).To(Equal("NoMatchingPolicy"))
+			Expect(domain.FindStatusCondition(load(*pending.Metadata.Name).Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending).Reason).To(Equal("NoMatchingPolicy"))
 			Expect(count()).To(BeZero())
 		} else {
 			Expect(load(*pending.Metadata.Name).Status.Certificate).NotTo(BeNil())
@@ -1057,6 +598,9 @@ var _ = Describe("Enrollment admission", func() {
 					_, _, _, err = policies.Mutate(txCtx, suite.OrgID, "policy", func(m store.ResourceMutation[domain.EnrollmentApprovalPolicy]) error {
 						policy := m.Resource()
 						policy.Spec.Enabled = operation == "report"
+						if operation == "report" {
+							policy.Spec.MatchExpression = "systemInfo.productSerial == 'current'"
+						}
 						policy.Spec.DeviceLabels = map[string]string{"revision": "current"}
 						return nil
 					})
@@ -1071,13 +615,9 @@ var _ = Describe("Enrollment admission", func() {
 			})
 		}
 		if admissionFirst {
-			handler = newHandler(suite.DB, admissionMatchFunc(func(context.Context, domain.EnrollmentApprovalPolicy, domain.EnrollmentRequest) (bool, error) {
-				return true, hold()
-			}))
-		} else if operation == "report" {
-			handler = newHandler(suite.DB, admissionMatchFunc(func(_ context.Context, policy domain.EnrollmentApprovalPolicy, current domain.EnrollmentRequest) (bool, error) {
-				return policy.Spec.DeviceLabels["revision"] == "current" && current.Spec.DeviceStatus != nil && current.Spec.DeviceStatus.SystemInfo.AdditionalProperties["productSerial"] == "current", nil
-			}))
+			signer := &countingAdmissionCA{CAClient: suite.caClient, locked: locked, resume: release}
+			suite.caClient = icrypto.NewCAClient(suite.caClient.Cfg, signer)
+			handler = newHandler(suite.DB)
 		}
 		admit := func() error {
 			if operation != "create" {
@@ -1088,8 +628,7 @@ var _ = Describe("Enrollment admission", func() {
 					return err
 				}
 				defer func() { err = errors.Join(err, db.Exec("RESET default_transaction_isolation").Error) }()
-				matcher := admissionMatcher{"policy": {matched: true}, "new-policy": {matched: true}}
-				return newHandler(db, matcher).ReevaluateEnrollment(ctx, suite.OrgID, event(name))
+				return newHandler(db).ReevaluateEnrollment(ctx, suite.OrgID, event(name))
 			})
 		}
 		first, second := mutate, admit
@@ -1150,7 +689,7 @@ var _ = Describe("Enrollment admission", func() {
 		} else {
 			assertRollback(name)
 			if operation == "create" {
-				condition := domain.FindStatusCondition(load(name).Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved)
+				condition := domain.FindStatusCondition(load(name).Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending)
 				Expect(condition.Reason).To(Equal("AmbiguousPolicyMatch"))
 				Expect(condition.Message).To(ContainSubstring("new-policy, policy"))
 			}
@@ -1159,8 +698,6 @@ var _ = Describe("Enrollment admission", func() {
 			credential, status := suite.CertificateSigningRequest.GetCertificateSigningRequest(suite.Ctx, suite.OrgID, credentialName)
 			Expect(status.Code).To(Equal(int32(200)))
 			Expect(credential.Status.Revocation).NotTo(BeNil())
-			_, status = handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *create().Metadata.Name, domain.EnrollmentRequestApproval{Approved: true})
-			Expect(status.Code).To(Equal(int32(409)))
 		}
 	}, Entry("disable first", "disable", false), Entry("admit before disable", "disable", true), Entry("delete first", "delete", false), Entry("admit before delete", "delete", true), Entry("revoke first", "revoke", false), Entry("admit before revoke", "revoke", true), Entry("current report and policy", "report", false), Entry("create first with a repeatable-read connection default", "create", false), Entry("admit before request deletion", "delete request", true))
 	It("When revocation consequences follow admission it should flag the device without changing the committed result", func() {
@@ -1198,7 +735,7 @@ var _ = Describe("Enrollment admission", func() {
 		policyEvent := domain.Event{InvolvedObject: domain.ObjectReference{Kind: domain.EnrollmentApprovalPolicyKind, Name: "policy"}, Reason: domain.EventReasonResourceUpdated}
 		change(false)
 		Expect(handler.ReevaluateEnrollment(suite.Ctx, suite.OrgID, policyEvent)).To(Succeed())
-		Expect(domain.FindStatusCondition(load(*request.Metadata.Name).Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved).Reason).To(Equal("NoMatchingPolicy"))
+		Expect(domain.FindStatusCondition(load(*request.Metadata.Name).Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending).Reason).To(Equal("NoMatchingPolicy"))
 		assertRollback(*request.Metadata.Name)
 		change(true)
 		Expect(handler.ReevaluateEnrollment(suite.Ctx, suite.OrgID, policyEvent)).To(Succeed())

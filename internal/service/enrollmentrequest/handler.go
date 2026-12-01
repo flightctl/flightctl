@@ -15,6 +15,7 @@ import (
 	"github.com/flightctl/flightctl/internal/crypto"
 	"github.com/flightctl/flightctl/internal/crypto/signer"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/enrollmentpolicy"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	csrservice "github.com/flightctl/flightctl/internal/service/certificatesigningrequest"
@@ -22,6 +23,7 @@ import (
 	"github.com/flightctl/flightctl/internal/service/enrollmentconfig"
 	enrollmenthookpolicy "github.com/flightctl/flightctl/internal/service/enrollmenthookpolicy"
 	"github.com/flightctl/flightctl/internal/service/events"
+	"github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	enrollmenthooknotifysecrets "github.com/flightctl/flightctl/internal/store/enrollmenthooknotifysecrets"
 	enrollmentrequeststore "github.com/flightctl/flightctl/internal/store/enrollmentrequest"
@@ -46,12 +48,16 @@ type ServiceHandler struct {
 	agentGate          *semaphore.Weighted
 	ehPolicySvc        enrollmenthookpolicy.Service
 	notifySecretsStore enrollmenthooknotifysecrets.Store
-	matcher            PolicyMatcher
+	matcher            *enrollmentpolicy.Matcher
 }
 
 // NewServiceHandler creates a new enrollmentrequest ServiceHandler instance.
-func NewServiceHandler(store enrollmentrequeststore.Store, deviceStore devicestore.Store, csrService csrservice.Service, ca *crypto.CAClient, kvStore kvstore.KVStore, events events.Service, log logrus.FieldLogger, tpmCAPaths []string, agentEndpoint string, uiUrl string, ehPolicySvc enrollmenthookpolicy.Service, notifySecretsStore enrollmenthooknotifysecrets.Store, options ...func(*ServiceHandler)) *ServiceHandler {
-	handler := &ServiceHandler{
+func NewServiceHandler(store enrollmentrequeststore.Store, deviceStore devicestore.Store, csrService csrservice.Service, ca *crypto.CAClient, kvStore kvstore.KVStore, events events.Service, log logrus.FieldLogger, tpmCAPaths []string, agentEndpoint string, uiUrl string, ehPolicySvc enrollmenthookpolicy.Service, notifySecretsStore enrollmenthooknotifysecrets.Store) *ServiceHandler {
+	matcher, err := enrollmentpolicy.NewMatcher()
+	if err != nil {
+		log.WithError(err).Warn("automatic enrollment policy matching is unavailable")
+	}
+	return &ServiceHandler{
 		store:              store,
 		deviceStore:        deviceStore,
 		enrollmentConfig:   enrollmentconfig.NewServiceHandler(csrService, ca, agentEndpoint, uiUrl),
@@ -63,11 +69,8 @@ func NewServiceHandler(store enrollmentrequeststore.Store, deviceStore devicesto
 		agentGate:          semaphore.NewWeighted(common.MaxConcurrentAgents),
 		ehPolicySvc:        ehPolicySvc,
 		notifySecretsStore: notifySecretsStore,
+		matcher:            matcher,
 	}
-	for _, option := range options {
-		option(handler)
-	}
-	return handler
 }
 
 var _ Service = (*ServiceHandler)(nil)
@@ -152,6 +155,7 @@ func approveAndSignEnrollmentRequest(ctx context.Context, ca *crypto.CAClient, e
 	existingConditions := []domain.Condition{}
 	if enrollmentRequest.Status != nil && enrollmentRequest.Status.Conditions != nil {
 		existingConditions = enrollmentRequest.Status.Conditions
+		domain.RemoveStatusCondition(&existingConditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending)
 	}
 
 	enrollmentCertificateName := enrollmentRequest.Status.EnrollmentCertificateName
@@ -194,7 +198,7 @@ func addStatusIfNeeded(enrollmentRequest *domain.EnrollmentRequest) {
 	}
 }
 
-func (h *ServiceHandler) createDeviceFromEnrollmentRequest(ctx context.Context, orgId uuid.UUID, enrollmentRequest *domain.EnrollmentRequest, hasEnrollmentCredential bool) error {
+func (h *ServiceHandler) createDeviceFromEnrollmentRequest(ctx context.Context, orgId uuid.UUID, enrollmentRequest *domain.EnrollmentRequest, enrollmentCredential *domain.DeviceEnrollmentCredentialStatus) error {
 	deviceStatus := domain.NewDeviceStatus()
 	deviceStatus.Lifecycle = domain.DeviceLifecycleStatus{Status: "Enrolled"}
 	if enrollmentRequest.Spec.DeviceStatus != nil {
@@ -288,8 +292,12 @@ func (h *ServiceHandler) createDeviceFromEnrollmentRequest(ctx context.Context, 
 		}
 	}
 
-	if hasEnrollmentCredential {
-		deviceStatus.EnrollmentCredential = &domain.DeviceEnrollmentCredentialStatus{}
+	deviceStatus.EnrollmentCredential = enrollmentCredential
+	if enrollmentCredential != nil && enrollmentCredential.Revoked {
+		domain.SetStatusCondition(&deviceStatus.Conditions, domain.Condition{
+			Type: domain.ConditionTypeDeviceEnrollmentCredentialRevoked, Status: domain.ConditionStatusTrue,
+			Reason: domain.EnrollmentCredentialRevokedReason, Message: domain.EnrollmentCredentialRevokedMessage,
+		})
 	}
 
 	// Snapshot enrollment hook policy if one exists
@@ -342,7 +350,7 @@ func (h *ServiceHandler) createDeviceFromEnrollmentRequest(ctx context.Context, 
 	// invariant, TestCreateDeviceFromEnrollmentRequestNeverManaged).
 	_ = common.UpdateServiceSideStatus(ctx, orgId, apiResource, nil, h.log)
 
-	return h.deviceStore.WithTransaction(ctx, func(txCtx context.Context) error {
+	writeDevice := func(txCtx context.Context) error {
 		_, err := h.deviceStore.Create(txCtx, orgId, apiResource, nil)
 		if errors.Is(err, flterrors.ErrDuplicateName) {
 			return fmt.Errorf("device %s already exists and cannot be overwritten during enrollment request approval: %w", name, err)
@@ -357,7 +365,11 @@ func (h *ServiceHandler) createDeviceFromEnrollmentRequest(ctx context.Context, 
 			}
 		}
 		return nil
-	})
+	}
+	if store.InTransaction(ctx) {
+		return writeDevice(ctx)
+	}
+	return h.deviceStore.WithTransaction(ctx, writeDevice)
 }
 
 func (h *ServiceHandler) CreateEnrollmentRequest(ctx context.Context, orgId uuid.UUID, er domain.EnrollmentRequest) (*domain.EnrollmentRequest, domain.Status) {
@@ -580,6 +592,15 @@ func (h *ServiceHandler) DenyEnrollmentRequestsForRevokedCredential(ctx context.
 }
 
 func (h *ServiceHandler) ReplaceEnrollmentRequestStatus(ctx context.Context, orgId uuid.UUID, name string, er domain.EnrollmentRequest) (*domain.EnrollmentRequest, domain.Status) {
+	if digest, ok := ctx.Value(tpmChallengeCredentialKey{}).(string); ok && digest != "" {
+		result, err := h.completeTPMChallenge(ctx, orgId, name, er, digest)
+		if err == nil {
+			if err := h.RecoverAdmissions(ctx, orgId); err != nil {
+				h.log.WithError(err).Warn("Enrollment TPM update publication will be retried")
+			}
+		}
+		return result, common.StoreErrorToApiStatus(err, false, domain.EnrollmentRequestKind, &name)
+	}
 	addStatusIfNeeded(&er)
 
 	result, oldER, err := h.updateStatus(ctx, orgId, &er)
@@ -639,11 +660,6 @@ func (h *ServiceHandler) callbackEnrollmentRequestUpdated(ctx context.Context, r
 			)
 			if oldEnrollmentRequest, newEnrollmentRequest, ok = common.CastResources[domain.EnrollmentRequest](oldResource, newResource); ok && oldEnrollmentRequest != nil && newEnrollmentRequest != nil {
 				updateDetails = common.ComputeResourceUpdatedDetails(oldEnrollmentRequest.Metadata, newEnrollmentRequest.Metadata)
-				if updateDetails == nil && enrollmentrequeststore.Pending(newEnrollmentRequest) &&
-					tpmChallengeSucceeded(newEnrollmentRequest) && !tpmChallengeSucceeded(oldEnrollmentRequest) {
-					h.events.CreateEvent(ctx, orgId, domain.GetBaseEvent(ctx, resourceKind, name, domain.EventReasonResourceUpdated, "Enrollment request TPM verification completed.", nil))
-					return
-				}
 			}
 		}
 		h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, resourceKind, name, updateDetails, h.log, nil))

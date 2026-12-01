@@ -26,14 +26,7 @@ ca:
 kv:
   hostname: flightctl-kv
   port: 6379
-service:
-  {{- if and .service .service.tpmCAPaths }}
-  tpmCAPaths:
-  {{- range .service.tpmCAPaths }}
-    - {{ . }}
-  {{- end }}
-  {{- else }} {}
-  {{- end }}
+service: {}
 worker:
   {{- if and .worker .worker.renderTimeout }}
   renderTimeout: {{.worker.renderTimeout}}

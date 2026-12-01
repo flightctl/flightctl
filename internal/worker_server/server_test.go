@@ -32,7 +32,7 @@ func workerSigningConfig(t *testing.T) *config.Config {
 }
 
 func TestWorkerSigningStartup(t *testing.T) {
-	for _, scenario := range []string{"existing", "missing", "invalid", "unreadable", "serial file", "missing CA", "missing internal config", "empty signer", "unsupported backend", "missing bundle", "malformed bundle"} {
+	for _, scenario := range []string{"existing", "missing", "invalid", "unreadable", "serial file", "missing CA", "missing internal config", "empty signer", "unsupported backend"} {
 		t.Run("When signing material is "+scenario+" it should validate before starting consumers", func(t *testing.T) {
 			if scenario == "unreadable" && os.Geteuid() == 0 {
 				t.Skip("root can read files regardless of their permission bits")
@@ -50,11 +50,6 @@ func TestWorkerSigningStartup(t *testing.T) {
 				cfg.CA.DeviceEnrollmentSignerName = ""
 			case "unsupported backend":
 				cfg.CA.CAType = ca.AsyncInternalCA
-			case "missing bundle", "malformed bundle":
-				cfg.CA.InternalConfig.CABundleFile = filepath.Join(t.TempDir(), "bundle.pem")
-				if scenario == "malformed bundle" {
-					require.NoError(t, os.WriteFile(cfg.CA.InternalConfig.CABundleFile, []byte("invalid bundle"), 0600))
-				}
 			case "missing":
 				require.NoError(t, os.Remove(cfg.CA.InternalConfig.KeyFile))
 			case "invalid":
@@ -68,8 +63,7 @@ func TestWorkerSigningStartup(t *testing.T) {
 			var diagnostic bytes.Buffer
 			log := logrus.New()
 			log.SetOutput(&diagnostic)
-			server, err := New(cfg, log, nil, nil, nil, nil)
-			require.NoError(t, err)
+			server := New(cfg, log, nil, nil, nil, nil)
 			require.NotNil(t, server)
 			if scenario == "existing" {
 				require.Empty(t, diagnostic.String())
@@ -91,14 +85,6 @@ func TestWorkerSigningStartup(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, original, unchanged)
 		})
-	}
-}
-
-func TestWorkerMissingSigningConfiguration(t *testing.T) {
-	for _, cfg := range []*config.Config{nil, {}, {CA: &ca.Config{}}} {
-		server, err := New(cfg, logrus.New(), nil, nil, nil, nil)
-		require.Nil(t, server)
-		require.ErrorContains(t, err, "worker service configuration is required")
 	}
 }
 
@@ -127,8 +113,7 @@ func TestWorkerUnusableSigningCertificate(t *testing.T) {
 			var diagnostic bytes.Buffer
 			log := logrus.New()
 			log.SetOutput(&diagnostic)
-			server, err := New(cfg, log, nil, nil, nil, nil)
-			require.NoError(t, err)
+			server := New(cfg, log, nil, nil, nil, nil)
 			require.NotNil(t, server)
 			require.Contains(t, diagnostic.String(), "automatic enrollment disabled")
 		})

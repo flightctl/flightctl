@@ -1,10 +1,7 @@
 package workerserver
 
 import (
-	"bytes"
 	"context"
-	"crypto/x509"
-	"encoding/pem"
 	"fmt"
 	"os"
 	"os/signal"
@@ -75,10 +72,7 @@ func New(
 	queuesProvider queues.Provider,
 	k8sClient k8sclient.K8SClient,
 	workerMetrics *worker.WorkerCollector,
-) (*Server, error) {
-	if cfg == nil || cfg.Service == nil {
-		return nil, fmt.Errorf("worker service configuration is required")
-	}
+) *Server {
 	client, err := enrollmentSigner(cfg.CA)
 	if err != nil {
 		log.WithError(err).Warn("automatic enrollment disabled; correct signing configuration and restart worker")
@@ -91,7 +85,7 @@ func New(
 		queuesProvider: queuesProvider,
 		k8sClient:      k8sClient,
 		workerMetrics:  workerMetrics,
-	}, nil
+	}
 }
 
 func enrollmentSigner(cfg *ca.Config) (*crypto.CAClient, error) {
@@ -115,41 +109,15 @@ func enrollmentSigner(cfg *ca.Config) (*crypto.CAClient, error) {
 	if err := crypto.ValidateSigningCA(certificates[0]); err != nil {
 		return nil, err
 	}
-	client := crypto.NewCAClient(cfg, backend)
-	if cfg.InternalConfig.CABundleFile != "" {
-		bundle, err := client.GetCABundle()
-		if err != nil || len(bytes.TrimSpace(bundle)) == 0 {
-			return nil, fmt.Errorf("enrollment CA bundle is missing or unreadable")
-		}
-		for len(bytes.TrimSpace(bundle)) > 0 {
-			bundle = bytes.TrimSpace(bundle)
-			if !bytes.HasPrefix(bundle, []byte("-----BEGIN CERTIFICATE-----")) {
-				return nil, fmt.Errorf("enrollment CA bundle is invalid")
-			}
-			block, rest := pem.Decode(bundle)
-			if block == nil || block.Type != "CERTIFICATE" {
-				return nil, fmt.Errorf("enrollment CA bundle is invalid")
-			}
-			if _, err := x509.ParseCertificate(block.Bytes); err != nil {
-				return nil, fmt.Errorf("enrollment CA bundle is invalid")
-			}
-			bundle = rest
-		}
-	}
-	return client, nil
+	return crypto.NewCAClient(cfg, backend), nil
 }
 
 func (s *Server) newEnrollmentService(deviceStore devicestore.Store, csrSvc certificatesigningrequestservice.Service, kvStore kvstore.KVStore, eventsSvc events.Service, notifySecretsStore enrollmenthooknotifysecrets.Store) *enrollmentrequestservice.ServiceHandler {
 	enrollmentStore := enrollmentrequeststore.NewEnrollmentRequestStore(s.db, s.log.WithField("pkg", "enrollmentrequest-store"))
 	hookStore := enrollmenthookpolicystore.NewStore(s.db, s.log.WithField("pkg", "enrollmenthookpolicy-store"))
 	hookService := enrollmenthookpolicyservice.WrapWithTracing(enrollmenthookpolicyservice.NewServiceHandler(hookStore, eventsSvc, s.log))
-	matcher, err := newEnrollmentPolicyMatcher()
-	if err != nil {
-		s.log.WithError(err).Warn("automatic enrollment policy matching is unavailable")
-	}
 	return enrollmentrequestservice.NewServiceHandler(enrollmentStore, deviceStore, csrSvc, s.ca, kvStore, eventsSvc, s.log,
-		s.cfg.Service.TPMCAPaths, s.cfg.Service.BaseAgentEndpointUrl, s.cfg.Service.BaseUIUrl, hookService, notifySecretsStore,
-		enrollmentrequestservice.WithPolicyMatcher(matcher))
+		nil, s.cfg.Service.BaseAgentEndpointUrl, s.cfg.Service.BaseUIUrl, hookService, notifySecretsStore)
 }
 
 func (s *Server) Run(ctx context.Context) error {

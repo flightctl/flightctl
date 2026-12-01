@@ -8993,6 +8993,14 @@ components:
           maxLength: 253
           pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
           description: Optional tenant-local enrollment credential CSR reference. Consumers must resolve authoritative state before use; absence does not prevent enrollment.
+        enrollmentPolicyName:
+          type: string
+          readOnly: true
+          description: The enrollment approval policy that approved this request.
+        enrollmentPolicyResourceVersion:
+          type: string
+          readOnly: true
+          description: The resource version of the enrollment approval policy used for automatic approval.
         certificate:
           type: string
           description: 'The PEM-encoded signed certificate.'
@@ -10454,6 +10462,7 @@ components:
       enum:
       - 'Approved'              # EnrollmentRequest
       - 'TPMVerified'           # EnrollmentRequest
+      - 'AutoApprovalPending'   # EnrollmentRequest
       - 'Approved'              # CertificateSigningRequest
       - 'Denied'                # EnrollmentRequest, CertificateSigningRequest
       - 'Failed'                # CertificateSigningRequest
@@ -10477,6 +10486,7 @@ components:
       x-enum-varnames:
       - EnrollmentRequestApproved
       - EnrollmentRequestTPMVerified
+      - EnrollmentRequestAutoApprovalPending
       - CertificateSigningRequestApproved
       - CertificateSigningRequestDenied
       - CertificateSigningRequestFailed

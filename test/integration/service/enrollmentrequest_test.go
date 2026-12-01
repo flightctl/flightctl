@@ -389,7 +389,7 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 				BeEquivalentTo(http.StatusOK),
 			),
 
-			Entry("external request after approval should preserve admission and update reported status",
+			Entry("external request after approval should preserve admission and verified TPM status",
 				true, // Approve first
 				true, // External request
 				func(er api.EnrollmentRequest) api.EnrollmentRequest {
@@ -411,10 +411,9 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 					}
 					return er
 				},
-				HaveField("Status.Conditions", And(
-					ContainElement(And(HaveField("Reason", "ManuallyApproved"), HaveField("Message", "Approved by testuser"))),
-					ContainElement(And(HaveField("Reason", "ReportUpdated"), HaveField("Message", "Reported evidence changed"))),
-				)),
+				HaveField("Status.Conditions", ConsistOf(And(
+					HaveField("Reason", "ManuallyApproved"), HaveField("Message", "Approved by testuser"),
+				))),
 				BeEquivalentTo(http.StatusOK),
 			),
 
@@ -527,14 +526,13 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 				HaveField("Status.Approval.Labels", PointTo(HaveKeyWithValue("env", "integration"))),
 			))
 
-			By("replaying approval and verifying the original committed result")
+			By("trying to approve again and verifying it fails")
 			secondApproval := api.EnrollmentRequestApproval{
 				Approved: true,
 				Labels:   &map[string]string{"second": "attempt"},
 			}
-			replayed, st := suite.EnrollmentRequest.ApproveEnrollmentRequest(ctx, suite.OrgID, erName, secondApproval)
-			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
-			Expect(replayed).To(Equal(approved.Status.Approval))
+			_, st = suite.EnrollmentRequest.ApproveEnrollmentRequest(ctx, suite.OrgID, erName, secondApproval)
+			Expect(st.Code).To(BeEquivalentTo(http.StatusBadRequest))
 
 			By("verifying state is unchanged after replay")
 			afterSecond, st := suite.EnrollmentRequest.GetEnrollmentRequest(ctx, suite.OrgID, erName)
@@ -552,7 +550,7 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 				Labels:   &map[string]string{"denied": "later"},
 			}
 			_, st = suite.EnrollmentRequest.ApproveEnrollmentRequest(ctx, suite.OrgID, erName, denial)
-			Expect(st.Code).To(BeEquivalentTo(http.StatusConflict))
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
 
 			By("verifying denial attempt did not change approval state")
 			final, st := suite.EnrollmentRequest.GetEnrollmentRequest(ctx, suite.OrgID, erName)
