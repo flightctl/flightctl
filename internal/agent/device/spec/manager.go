@@ -50,6 +50,7 @@ type manager struct {
 	watcher          Watcher
 	cache            *cache
 	queue            PriorityQueue
+	admissionStore   *filePolicyAdmissionStore
 	policyManager    policy.Manager
 	auditLogger      audit.Logger
 
@@ -75,6 +76,7 @@ func NewManager(
 	log *log.PrefixLogger,
 ) *manager {
 	cache := newCache(log)
+	admissionStore := newFilePolicyAdmissionStore(deviceReadWriter, dataDir, log)
 	queue := newQueueManager(
 		defaultSpecQueueMaxSize,
 		defaultSpecRequeueMaxRetries,
@@ -82,6 +84,7 @@ func NewManager(
 		policyManager,
 		cache,
 		log,
+		admissionStore,
 	)
 
 	m := &manager{
@@ -97,6 +100,7 @@ func NewManager(
 		auditLogger:      auditLogger,
 		queue:            queue,
 		log:              log,
+		admissionStore:   admissionStore,
 	}
 
 	lastKnownVersion := "0"
@@ -112,6 +116,11 @@ func NewManager(
 }
 
 func (s *manager) Initialize(ctx context.Context) error {
+	if s.admissionStore != nil {
+		if err := s.admissionStore.Clear(); err != nil {
+			return err
+		}
+	}
 	// Create all files during bootstrap - all use bootstrap reason
 	if err := s.write(ctx, Current, newVersionedDevice("0"), audit.ReasonBootstrap); err != nil {
 		return err
@@ -150,6 +159,11 @@ func (s *manager) Ensure() error {
 	// If any file is missing, reset ALL files to version "0".
 	// This ensures the agent never tries to reason about partial state.
 	if anyMissing {
+		if s.admissionStore != nil {
+			if err := s.admissionStore.Clear(); err != nil {
+				return err
+			}
+		}
 		if !allMissing {
 			s.log.Warnf("Spec file missing, resetting all specs to empty...")
 		}

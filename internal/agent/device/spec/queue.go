@@ -28,6 +28,11 @@ type requeueState struct {
 	// updatePolicySatisfied indicates if the update policy is satisfied. this
 	// state only needs to be met once.
 	updatePolicySatisfied bool
+	// renderedVersion and specHash identify the exact spec to which the
+	// admission flags belong. A version alone is not sufficient because a
+	// rendered version can be regenerated for changed content.
+	renderedVersion string
+	specHash        string
 }
 
 type queueManager struct {
@@ -48,7 +53,8 @@ type queueManager struct {
 	// A value of 0 means infinite retries.
 	maxRetries int
 	// pollConfig contains the backoff configuration for retries
-	pollConfig poll.Config
+	pollConfig     poll.Config
+	admissionStore policyAdmissionStore
 
 	log *log.PrefixLogger
 }
@@ -61,7 +67,12 @@ func newQueueManager(
 	policyManager policy.Manager,
 	specCache *cache,
 	log *log.PrefixLogger,
+	admissionStores ...policyAdmissionStore,
 ) PriorityQueue {
+	var admissionStore policyAdmissionStore
+	if len(admissionStores) > 0 {
+		admissionStore = admissionStores[0]
+	}
 	return &queueManager{
 		queue:            newQueue(log, maxSize),
 		policyManager:    policyManager,
@@ -71,6 +82,7 @@ func newQueueManager(
 		requeueLookup:    make(map[int64]*requeueState),
 		maxRetries:       maxRetries,
 		pollConfig:       pollConfig,
+		admissionStore:   admissionStore,
 		log:              log,
 	}
 }
@@ -119,7 +131,7 @@ func (m *queueManager) Add(ctx context.Context, device *v1beta1.Device) {
 
 	m.pruneRequeueStatus()
 
-	state := m.getOrCreateRequeueState(ctx, proposedVersion)
+	state := m.getOrCreateRequeueState(ctx, proposedVersion, device.Version(), specHash)
 	if m.shouldEnforceDelay(state) {
 		m.log.Debugf("Enforcing resync delay for version: %d", proposedVersion)
 	}
@@ -148,7 +160,7 @@ func (m *queueManager) Next(ctx context.Context) (*v1beta1.Device, bool) {
 
 	m.log.Tracef("Evaluating template version: %d", version)
 	now := time.Now()
-	requeue := m.getOrCreateRequeueState(ctx, version)
+	requeue := m.getOrCreateRequeueState(ctx, version, item.Spec.Version(), item.Spec.SpecHash())
 	if now.Before(requeue.nextAvailable) {
 		m.queue.Add(item)
 		m.log.Tracef("Template version %d requeue is currently in backoff. Available after: %s", version, requeue.nextAvailable.Format(time.RFC3339Nano))
@@ -233,12 +245,20 @@ func (m *queueManager) IsFailed(version int64, specHash string) bool {
 	return false
 }
 
-func (m *queueManager) getOrCreateRequeueState(ctx context.Context, version int64) *requeueState {
+func (m *queueManager) getOrCreateRequeueState(ctx context.Context, version int64, renderedVersion, specHash string) *requeueState {
 	state, exists := m.requeueLookup[version]
-	if !exists {
+	if !exists || state.renderedVersion != renderedVersion || state.specHash != specHash {
 		m.log.Debugf("Initializing requeueState for version %d", version)
 		state = &requeueState{
-			version: version,
+			version:         version,
+			renderedVersion: renderedVersion,
+			specHash:        specHash,
+		}
+		if m.admissionStore != nil {
+			if admission, ok := m.admissionStore.Load(renderedVersion, specHash); ok {
+				state.downloadPolicySatisfied = admission.downloadPolicySatisfied
+				state.updatePolicySatisfied = admission.updatePolicySatisfied
+			}
 		}
 		m.requeueLookup[version] = state
 	}
@@ -281,21 +301,34 @@ func (m *queueManager) hasExceededMaxRetries(state *requeueState, version int64)
 // satisfied since the last call an updates accordingly returns true if the
 // policy has changed.
 func (m *queueManager) updatePolicy(ctx context.Context, requeue *requeueState) bool {
-	changed := false
+	updated := *requeue
 	if !requeue.downloadPolicySatisfied {
 		if m.policyManager.IsReady(ctx, policy.Download) {
-			changed = true
-			requeue.downloadPolicySatisfied = true
+			updated.downloadPolicySatisfied = true
 		}
 	}
 
 	if !requeue.updatePolicySatisfied {
 		if m.policyManager.IsReady(ctx, policy.Update) {
-			changed = true
-			requeue.updatePolicySatisfied = true
+			updated.updatePolicySatisfied = true
 		}
 	}
-	return changed
+
+	changed := updated.downloadPolicySatisfied != requeue.downloadPolicySatisfied || updated.updatePolicySatisfied != requeue.updatePolicySatisfied
+	if !changed {
+		return false
+	}
+	if m.admissionStore != nil {
+		if err := m.admissionStore.Save(updated.renderedVersion, updated.specHash, policyAdmission{
+			downloadPolicySatisfied: updated.downloadPolicySatisfied,
+			updatePolicySatisfied:   updated.updatePolicySatisfied,
+		}); err != nil {
+			m.log.Errorf("Failed to persist policy admission for version %s: %v", updated.renderedVersion, err)
+			return false
+		}
+	}
+	*requeue = updated
+	return true
 }
 
 func (m *queueManager) pruneRequeueStatus() {
