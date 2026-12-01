@@ -177,6 +177,8 @@ func TestRegistryTrustInstallsCertificatesBeforePreparationPulls(t *testing.T) {
 	desired := registrySpec(t,
 		endpoint{registry: "registry.example.com:5000", ca: ca},
 		endpoint{registry: "plain.example.com", password: "rotated"},
+		endpoint{registry: "http.example.com", scheme: v1beta1.RegistrySchemeHTTP},
+		endpoint{registry: "new.example.com", skip: true},
 	)
 
 	require.NoError(t, mgr.BeforeUpdate(t.Context(), desired))
@@ -200,7 +202,8 @@ func TestRegistryTrustInstallsCertificatesBeforePreparationPulls(t *testing.T) {
 	require.True(t, os.SameFile(provisional, statFile(t, path)))
 	require.NoError(t, mgr.AfterUpdate(t.Context(), desired))
 	assertAuth(t, filepath.Join(root, live(processHome)), map[string]string{"plain.example.com": "test:rotated"})
-	require.NoFileExists(t, filepath.Join(root, aggregatePath))
+	require.True(t, nativeInsecure(t, root, "http.example.com"))
+	require.True(t, nativeInsecure(t, root, "new.example.com"))
 	require.NoDirExists(t, filepath.Join(root, consts.ContainersCertsDir, "obsolete.example.com"))
 	require.FileExists(t, filepath.Join(operatorDir, "client.cert"))
 }
@@ -532,6 +535,95 @@ func TestRegistryConfigurationSharedAcrossConsumersFollowsLastNeed(t *testing.T)
 	operator, err := os.ReadFile(filepath.Join(operatorDir, "ca.crt"))
 	require.NoError(t, err)
 	require.Equal(t, "operator", string(operator))
+}
+
+func TestRegistryPolicyTightensBeforePreparationPulls(t *testing.T) {
+	const a, b, c = "a.example.com", "b.example.com:5000", "c.example.com"
+	committed := func(t *testing.T) *v1beta1.DeviceSpec {
+		return registrySpec(t, endpoint{registry: a, skip: true}, endpoint{registry: b, scheme: v1beta1.RegistrySchemeHTTP})
+	}
+	for _, tc := range []struct {
+		name      string
+		desired   func(t *testing.T) *v1beta1.DeviceSpec
+		edit      func(t *testing.T, path string)
+		restart   bool
+		before    map[string]bool
+		withdrawn bool
+	}{
+		{
+			name: "When an endpoint becomes verified it should drop its entry before pulls without adding new endpoints",
+			desired: func(t *testing.T) *v1beta1.DeviceSpec {
+				return registrySpec(t, endpoint{registry: a}, endpoint{registry: b, scheme: v1beta1.RegistrySchemeHTTP}, endpoint{registry: c, skip: true})
+			},
+			before: map[string]bool{a: false, b: true, c: false},
+		},
+		{
+			name: "When an insecure endpoint is no longer needed it should drop its entry before pulls",
+			desired: func(t *testing.T) *v1beta1.DeviceSpec {
+				return registrySpec(t, endpoint{registry: b, scheme: v1beta1.RegistrySchemeHTTP})
+			},
+			before: map[string]bool{a: false, b: true},
+		},
+		{
+			name: "When the agent restarts during preparation it should keep the tightened policy without rewriting",
+			desired: func(t *testing.T) *v1beta1.DeviceSpec {
+				return registrySpec(t, endpoint{registry: a}, endpoint{registry: b, scheme: v1beta1.RegistrySchemeHTTP})
+			},
+			restart: true,
+			before:  map[string]bool{a: false, b: true},
+		},
+		{
+			name: "When no committed endpoint stays insecure it should withdraw the policy before pulls",
+			desired: func(t *testing.T) *v1beta1.DeviceSpec {
+				return registrySpec(t, endpoint{registry: a}, endpoint{registry: c, skip: true})
+			},
+			before:    map[string]bool{a: false, b: false, c: false},
+			withdrawn: true,
+		},
+		{
+			name:    "When the live policy is not recognizable it should withdraw it before pulls",
+			desired: committed,
+			edit: func(t *testing.T, path string) {
+				require.NoError(t, os.WriteFile(path, []byte("[[registry]]\nlocation = \"a.example.com\"\ninsecure = true\n"), 0o600))
+			},
+			before:    map[string]bool{a: false, b: false},
+			withdrawn: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, root := trustFixture(t)
+			require.NoError(t, syncError(mgr.Sync(t.Context(), committed(t))))
+			path := filepath.Join(root, aggregatePath)
+			committedBytes, err := os.ReadFile(path)
+			require.NoError(t, err)
+			if tc.edit != nil {
+				tc.edit(t, path)
+			}
+			desired := tc.desired(t)
+
+			require.NoError(t, mgr.BeforeUpdate(t.Context(), desired))
+			if tc.withdrawn {
+				require.NoFileExists(t, path)
+			}
+			if tc.restart {
+				tightened := statFile(t, path)
+				restarted := registryconfig.NewManager(fileio.NewReadWriterFactory(root), dataDir, registryconfig.WithAccountLookup(fixtureAccount))
+				t.Cleanup(func() { require.NoError(t, restarted.Cleanup()) })
+				require.NoError(t, restarted.BeforeUpdate(t.Context(), desired))
+				require.True(t, os.SameFile(tightened, statFile(t, path)))
+				mgr = restarted
+			}
+			for registry, want := range tc.before {
+				require.Equal(t, want, nativeInsecure(t, root, registry), registry)
+			}
+
+			// Rolling back reconciles the committed spec and restores its policy.
+			require.NoError(t, syncError(mgr.Sync(t.Context(), committed(t))))
+			restored, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, committedBytes, restored)
+		})
+	}
 }
 
 func TestRegistryPolicyRejectsInvalidRecord(t *testing.T) {

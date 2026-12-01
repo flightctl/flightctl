@@ -26,6 +26,7 @@ const (
 	recordName       = "outputs.json"
 	recordVersion    = 1
 	maxRecordSize    = 4 << 20
+	maxPolicySize    = 1 << 20
 	publicationAttr  = "user.flightctl.registry-auth"
 	publicationLimit = 64
 )
@@ -88,25 +89,24 @@ func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]stri
 }
 
 // prepareLive installs planned certificates at their live paths so that
-// preparation pulls find them through native lookup, and withdraws a
-// previously published policy aggregate when authored policy takes over. An
-// authored file that already replaced the aggregate at the same path is kept.
-// All other recorded outputs are left for Sync to reconcile.
+// preparation pulls find them through native lookup. It also limits a
+// previously published policy aggregate to endpoints that stay insecure, and
+// withdraws it when none remain, when it is not recognizable, or when authored
+// policy takes over. An authored file that already replaced the aggregate at
+// the same path is kept. No endpoint becomes insecure before Sync, and all
+// other recorded outputs are left for Sync to reconcile.
 func (m *manager) prepareLive(ctx context.Context, plan desiredOutputs) error {
-	certificates := make(map[string]output)
+	files := make(map[string]output)
 	for path, file := range plan.files {
 		if file.kind == kindCA {
-			certificates[path] = file
+			files[path] = file
 		}
-	}
-	if len(certificates) == 0 && !plan.policySuppressed {
-		return nil
 	}
 	rw, err := m.factory(v1beta1.CurrentProcessUsername)
 	if err != nil {
 		return err
 	}
-	dir, err := m.openRecordDir(rw, len(certificates) > 0)
+	dir, err := m.openRecordDir(rw, len(files) > 0)
 	if err != nil || dir == nil {
 		return err
 	}
@@ -115,15 +115,26 @@ func (m *manager) prepareLive(ctx context.Context, plan desiredOutputs) error {
 	if err != nil {
 		return err
 	}
-	journal, published, err := publish(ctx, rw, dir, previous, certificates)
+	path := consts.ContainersPolicyAggregatePath
+	withdraw := false
+	if entry, ok := previous[path]; ok {
+		var tightened *output
+		if tightened, withdraw, err = provisionalPolicy(rw, entry, plan); err != nil {
+			return err
+		}
+		if tightened != nil {
+			files[path] = *tightened
+		}
+	}
+	journal, published, err := publish(ctx, rw, dir, previous, files)
 	if err != nil {
 		return err
 	}
-	path := consts.ContainersPolicyAggregatePath
-	if entry, ok := published[path]; ok && plan.policySuppressed {
+	if withdraw {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		entry := published[path]
 		remove := true
 		if _, authored := plan.authored.File(path); authored {
 			if remove, err = stillPublished(rw, entry); err != nil {
@@ -141,6 +152,60 @@ func (m *manager) prepareLive(ctx context.Context, plan desiredOutputs) error {
 		return writeRecord(dir, published)
 	}
 	return nil
+}
+
+// provisionalPolicy decides how the published policy aggregate described by
+// entry changes before preparation pulls. It returns a replacement limited to
+// the endpoints that stay insecure, or reports that the aggregate must be
+// withdrawn.
+func provisionalPolicy(rw fileio.ReadWriter, entry recordOutput, plan desiredOutputs) (*output, bool, error) {
+	if plan.policySuppressed {
+		return nil, true, nil
+	}
+	live, present, err := livePolicy(rw, entry)
+	if err != nil || !present {
+		return nil, false, err
+	}
+	kept := make(map[string]bool)
+	for registry := range live {
+		if plan.insecure[registry] {
+			kept[registry] = true
+		}
+	}
+	switch {
+	case len(kept) == 0:
+		return nil, true, nil
+	case len(kept) == len(live):
+		return nil, false, nil
+	default:
+		return &output{kind: kindPolicy, path: entry.Path, data: encodePolicyAggregate(kept)}, false, nil
+	}
+}
+
+// livePolicy returns the endpoints of the installed policy aggregate. It
+// reports whether a file is installed, and returns no endpoints when the file
+// is not a recognizable published aggregate.
+func livePolicy(rw fileio.ReadWriter, entry recordOutput) (map[string]bool, bool, error) {
+	file, _ := entry.target() // readRecord has validated the path.
+	dir, err := openOutputDir(rw, file, destinationOptions{readOnly: true})
+	if err != nil || dir == nil {
+		return nil, false, err
+	}
+	defer dir.Close()
+	data, err := dir.ReadFile(file.name(), maxPolicySize)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, false, nil
+	case errors.Is(err, deviceerrors.ErrFileLimitExceeded):
+		return nil, true, nil
+	case err != nil:
+		return nil, false, err
+	}
+	id, err := publishedID(dir, file.name(), entry)
+	if err != nil || id == "" {
+		return nil, true, err
+	}
+	return decodePolicyAggregate(data), true, nil
 }
 
 // stillPublished reports whether the file at entry's path carries one of its
