@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/flightctl/flightctl/internal/domain"
+	checkpointservice "github.com/flightctl/flightctl/internal/service/checkpoint"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 )
@@ -140,6 +141,21 @@ func (t *PackageModeFleetTemplateMigrationTask) shouldResetForwardState(run *mig
 // resetForwardCheckpoint returns the forward migration for one organization to
 // its unstarted state.
 func (t *PackageModeFleetTemplateMigrationTask) resetForwardCheckpoint(ctx context.Context, orgID uuid.UUID) error {
+	writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), packageModeTemplateMigrationPersistTimeout)
+	defer writeCancel()
+	return ResetForwardOsGuardScan(writeCtx, t.checkpoints, orgID)
+}
+
+// ResetForwardOsGuardScan returns one organization's forward migration to its
+// unstarted state, so the next run scans every fleet again.
+//
+// It writes a single checkpoint and is idempotent: running it twice leaves the
+// same state as running it once. It touches only the live forward state of
+// orgID, so a preview, a rollback, and every other organization are unaffected.
+//
+// Nothing is quiesced by this call. Reset while the migration is running and
+// the run in progress will write its own progress over the reset.
+func ResetForwardOsGuardScan(ctx context.Context, checkpoints checkpointservice.Service, orgID uuid.UUID) error {
 	fresh := packageModeMigrationCheckpoint{
 		Version: packageModeTemplateMigrationVersion,
 		Phase:   packageModeMigrationPending,
@@ -148,10 +164,8 @@ func (t *PackageModeFleetTemplateMigrationTask) resetForwardCheckpoint(ctx conte
 	if err != nil {
 		return err
 	}
-	writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), packageModeTemplateMigrationPersistTimeout)
-	defer writeCancel()
 	key := packageModeMigrationCheckpointKey(orgID, packageModeMigrationModeLive)
-	if status := t.checkpoints.SetCheckpoint(writeCtx, packageModeTemplateMigrationConsumer, key, encoded); status.Code >= http.StatusBadRequest {
+	if status := checkpoints.SetCheckpoint(ctx, packageModeTemplateMigrationConsumer, key, encoded); status.Code >= http.StatusBadRequest {
 		return fmt.Errorf("resetting the forward migration checkpoint returned %d: %s", status.Code, status.Message)
 	}
 	return nil

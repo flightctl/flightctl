@@ -53,8 +53,12 @@ Read these limits before you plan a downgrade.
 1. Schedule a maintenance window. The rollback writes fleet templates, and each
    write produces a new template version and a rollout.
 2. Quiesce every writer of fleet templates. At minimum:
-   * Stop the periodic runner, so the forward migration cannot reapply guards
-     while you remove them.
+   * Turn off the guarding pass, so it cannot reapply guards while you remove
+     them. Set `periodic.tasks.packageModeTemplateMigration.enabled` to `false`
+     in the service configuration and restart the periodic service. A disabled
+     pass discovers nothing, rewrites nothing, and records no progress; the
+     progress it had already recorded is kept, so re-enabling it later resumes
+     where it stopped.
    * Stop or pause repository synchronization, so a repository does not restore
      a guarded template from Git.
    * Pause any external automation that applies fleets through the API.
@@ -143,11 +147,36 @@ Complete all of the following before you downgrade the service:
 
 ## After the rollback
 
-Leave the forward migration quiesced. A successful rollback to the unguarded
-form clears the forward migration state for that organization, so the migration
-will apply guards again the next time it runs. Re-enable it only when you
-intend to roll forward.
+Leave the guarding pass turned off. A successful rollback to the unguarded form
+clears the forward state for that organization, so the pass will apply guards
+again the next time it runs. Re-enable it only when you intend to roll forward,
+and verify the active template version of every fleet first.
 
-To keep the periodic migration from running after you restart the service, see
-the `periodic.tasks.packageModeTemplateMigration` settings in the service
-configuration.
+The periodic service can also perform the rollback itself, through
+`periodic.tasks.packageModeTemplateMigration.reverse`. If you use it, stop it
+with `periodic.tasks.packageModeTemplateMigration.enabled: false`, not by
+setting `reverse.enabled: false`. Clearing only `reverse.enabled` leaves the
+task running as a forward migration, and because a completed rollback has
+already cleared the forward state, the next poll reapplies a guard to every
+eligible fleet.
+
+## Scanning an organization again
+
+The guarding pass is one-shot. Once it has finished an organization it does not
+look again, so a fleet that acquires its first package-mode device afterwards
+is never guarded.
+
+To make the next run scan an organization from the start:
+
+```console
+flightctl migrate reset-os-guard-scan --org-id <ORGANIZATION-ID>
+```
+
+The reset is idempotent, and it affects only the live forward state of the
+organization you name. A preview, a rollback, and every other organization are
+untouched. Fleets that are already guarded are left alone by the new scan, so
+it produces no needless rollout.
+
+Turn the pass off before you reset, as described above, and turn it back on
+afterwards. A run that is already in progress writes its own progress over the
+reset, which leaves the scan where it was.

@@ -840,6 +840,9 @@ type periodicTasksConfig struct {
 }
 
 type periodicPackageModeTemplateMigrationTaskConfig struct {
+	// Enabled turns the task off when set to false. It defaults to true, so
+	// the migration runs out of the box.
+	Enabled    *bool                      `json:"enabled,omitempty"`
 	Schedule   periodicTaskScheduleConfig `json:"schedule,omitempty"`
 	PageSize   *int32                     `json:"pageSize,omitempty"`
 	BatchSize  *int                       `json:"batchSize,omitempty"`
