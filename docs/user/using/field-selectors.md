@@ -61,6 +61,8 @@ stage. The allowed values are `Downloading` (preparing the update), `Staged`
 (ready to apply), `Applying`, `Rebooting`, and `RollingBack`. Only `=` and
 `==` are supported. The filter runs before pagination and does not add a
 stage field to device responses.
+Devices disconnected beyond the timeout are excluded from stage results, even
+if their last reported status and condition match the requested stage.
 
 `Rebooting` requires a released agent version 1.5 or newer. An older or
 unrecognized agent version has no confirmed reboot stage. To include every
