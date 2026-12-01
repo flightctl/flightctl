@@ -728,14 +728,14 @@ const (
 
 // Defines values for GetDeviceLogsParamsSource.
 const (
-	File    GetDeviceLogsParamsSource = "file"
-	Journal GetDeviceLogsParamsSource = "journal"
+	DeviceLogSourceFile    GetDeviceLogsParamsSource = "file"
+	DeviceLogSourceJournal GetDeviceLogsParamsSource = "journal"
 )
 
 // Defines values for GetDeviceLogsParamsBoot.
 const (
-	Current  GetDeviceLogsParamsBoot = "current"
-	Previous GetDeviceLogsParamsBoot = "previous"
+	DeviceLogBootCurrent  GetDeviceLogsParamsBoot = "current"
+	DeviceLogBootPrevious GetDeviceLogsParamsBoot = "previous"
 )
 
 // Defines values for ListEventsParamsOrder.

@@ -122,7 +122,18 @@ var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 		registry := agentlink.NewRegistry(kv, replicaID, logger)
 		lease, err := registry.Register(ctx, orgID, device, linkID)
 		Expect(err).ToNot(HaveOccurred())
-		DeferCleanup(func() { _ = lease.Release(context.Background()) })
+		// Released against a fresh context so cleanup still runs when the
+		// spec's own context is already cancelled. The error is reported
+		// rather than asserted: after the final spec of this Ordered
+		// container, AfterAll closes the KV store before these cleanups run,
+		// so the release fails on a closed client as a matter of teardown
+		// order. Reporting keeps a genuine failure visible without turning
+		// that expected shutdown into a failed spec.
+		DeferCleanup(func() {
+			if err := lease.Release(context.Background()); err != nil {
+				GinkgoWriter.Printf("releasing agent link lease for %s during cleanup: %v\n", device, err)
+			}
+		})
 
 		holder := agentlink.NewHolder()
 		DeferCleanup(holder.Add(orgID, device, linkID, pair.service))
