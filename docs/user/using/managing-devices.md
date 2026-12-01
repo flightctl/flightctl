@@ -2315,6 +2315,7 @@ The result can be filtered and paged with these query parameters. Each one appli
 | Parameter | Source | Description |
 |---|---|---|
 | `source` | both | Required. `journal` for the systemd journal, or `file` for a file under `/var/log` |
+| `follow` | file | Stream new content as it is written instead of returning a finite snapshot. Cannot be combined with `lineOffset` |
 | `path` | file | Required with `source=file`, and rejected with `source=journal`. An absolute path that resolves within `/var/log`, with no `..` segment and no trailing `/` |
 | `units` | journal | Repeat once per unit. Accepts the `*` and `?` wildcards; character classes such as `[ab]` are not supported |
 | `priority` | journal | One of `emergency`, `alert`, `critical`, `error`, `warning`, `notice`, `info`, `debug`. Returns that severity and every more severe one |
@@ -2334,6 +2335,19 @@ Successive pages are evaluated independently, so pass `tailLines` with an increa
 $ curl --cacert ~/.flightctl/certs/ca.crt -H "Authorization: Bearer $TOKEN" \
     "https://<server>/api/v1/devices/<some_device_name>/logs?source=file&path=/var/log/messages&tailLines=100"
 ```
+
+Add `follow=true` to keep the response open and receive new lines as they are written:
+
+```console
+$ curl --no-buffer --cacert ~/.flightctl/certs/ca.crt -H "Authorization: Bearer $TOKEN" \
+    "https://<server>/api/v1/devices/<some_device_name>/logs?source=file&path=/var/log/messages&follow=true&tailLines=10"
+```
+
+A followed response begins with the backlog, then one record whose `backlogComplete` field is `true`, after which records arrive as the device writes them. The response stays open for as long as you read it, however quiet the file is, and closing the connection stops the work on the device.
+
+Following continues across log rotation. When the file is renamed and recreated, or truncated in place, everything readable from the old file is sent first and the first record from the new one has `rotated` set to `true`. That field is informational: it does not end the response. Delivery across a rotation is ordered but not guaranteed to be gap-free — content written to the old file after the agent finished reading it, or written and then truncated away between two checks, is not delivered.
+
+Following is available for `source=file` only. A request that combines `follow=true` with `source=journal` fails.
 
 Only files under `/var/log` can be read, and only regular text files. A symbolic link inside `/var/log` is followed as long as its target is also inside `/var/log`. The file must be text in UTF-8, UTF-16 or UTF-32 — the last two identified by a byte-order mark — and a file that is not is reported rather than returned with unreadable characters substituted into it.
 

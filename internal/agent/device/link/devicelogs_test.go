@@ -328,14 +328,9 @@ func TestDeviceLogsHandlerRefusesParametersItCannotServe(t *testing.T) {
 			want:   "unknown priority",
 		},
 		{
-			name:   "When follow is requested it should fail the request rather than claim the method is absent",
+			name:   "When follow is requested for the journal it should fail the request rather than claim the method is absent",
 			params: `{"source":"journal","journal":{},"follow":true}`,
-			want:   "follow is not implemented",
-		},
-		{
-			name:   "When follow is requested for a file it should fail the request rather than claim the method is absent",
-			params: `{"source":"file","file":{"path":"/var/log/messages"},"follow":true}`,
-			want:   "follow is not implemented",
+			want:   "follow is not implemented for the journal source",
 		},
 	}
 
@@ -978,17 +973,34 @@ func TestDeviceLogsFileRejectsADirectory(t *testing.T) {
 	require.Empty(out.payloads)
 }
 
-// TestDeviceLogsFileFollowIsNotImplemented pins the one capability the file
-// source does not yet serve. It is refused as a retrieval failure and not as
-// an unsupported method, because the agent does implement this method.
-func TestDeviceLogsFileFollowIsNotImplemented(t *testing.T) {
-	require := require.New(t)
-	out := &recordingResponder{id: testRequestID}
-	handler := logHandler(t, journalReturning(t, "", "", 0))
-	handler(context.Background(),
-		decodeRequest(t, testRequestID, `{"source":"file","follow":true,"file":{"path":"/var/log/messages"}}`), out)
+// TestDeviceLogsFollowIsFileOnly pins which half of follow this build serves.
+// A journal follow is refused as a retrieval failure and not as an unsupported
+// method, because the agent does implement this method; a file follow reaches
+// the source, where the path decides the outcome.
+func TestDeviceLogsFollowIsFileOnly(t *testing.T) {
+	t.Run("When the journal is followed it should be refused without reaching a source", func(t *testing.T) {
+		require := require.New(t)
+		out := &recordingResponder{id: testRequestID}
+		handler := logHandler(t, journalReturning(t, "", "", 0))
+		handler(context.Background(),
+			decodeRequest(t, testRequestID, `{"source":"journal","follow":true,"journal":{}}`), out)
 
-	require.True(out.resultSent)
-	require.Equal(protocol.ReasonRetrievalFailed, out.reason)
-	require.Contains(out.message, "follow")
+		require.True(out.resultSent)
+		require.Equal(protocol.ReasonRetrievalFailed, out.reason)
+		require.Contains(out.message, "journal source")
+	})
+
+	t.Run("When a file is followed it should reach the file source", func(t *testing.T) {
+		require := require.New(t)
+		out := &recordingResponder{id: testRequestID}
+		handler := logHandler(t, journalReturning(t, "", "", 0))
+		handler(context.Background(),
+			decodeRequest(t, testRequestID,
+				`{"source":"file","follow":true,"file":{"path":"/var/log/flightctl-absent-fixture-fcc1f0c3.log"}}`), out)
+
+		// It got as far as opening the path, which is the point: the follow
+		// was not refused for being a follow.
+		require.True(out.resultSent)
+		require.Equal(protocol.ReasonSourceNotFound, out.reason)
+	})
 }
