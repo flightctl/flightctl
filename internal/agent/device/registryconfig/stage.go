@@ -61,13 +61,15 @@ func (m *manager) stage(file output) (*stagedOutput, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer parent.Close()
+	// The parent anchor only locates the staging directory.
+	defer func() { _ = parent.Close() }()
 	name := "flightctl-registry-auth-" + rand.Text()
 	dir, err := parent.OpenDir(name, fileio.DirOptions{Create: true, Exclusive: true, Perm: 0o711})
 	if err != nil {
 		return nil, err
 	}
-	defer dir.Close()
+	// ReplaceFileDurable checks the file close and directory sync.
+	defer func() { _ = dir.Close() }()
 	staged := &stagedOutput{output: file, dir: name, base: base, path: rw.PathFor(filepath.Join(dir.Path(), authName))}
 	m.all = append(m.all, staged)
 	if err := dir.Revalidate(); err != nil {
@@ -159,7 +161,8 @@ func removeStaging(rw fileio.ReadWriter, staged *stagedOutput) error {
 	if err != nil {
 		return err
 	}
-	defer parent.Close()
+	// Preserve the removal result when releasing the parent anchor.
+	defer func() { _ = parent.Close() }()
 	_, err = parent.RemoveTree(context.Background(), staged.dir, fileio.RemoveBounds{MaxDepth: 1, MaxNodes: 2, MaxWork: 24})
 	return err
 }

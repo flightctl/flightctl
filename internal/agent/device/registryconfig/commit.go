@@ -64,7 +64,8 @@ func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) error {
 	if dir == nil {
 		return nil
 	}
-	defer dir.Close()
+	// Journal updates report sync errors before releasing the anchor.
+	defer func() { _ = dir.Close() }()
 	previous, err := m.readRecord(dir)
 	if err != nil {
 		return err
@@ -89,7 +90,8 @@ func (m *manager) openRecordDir(rw fileio.ReadWriter, create bool) (fileio.Ancho
 	if err != nil {
 		return nil, err
 	}
-	defer a.Close()
+	// The parent anchor only locates the independently opened journal directory.
+	defer func() { _ = a.Close() }()
 	if err := a.Revalidate(); err != nil {
 		return nil, err
 	}
@@ -213,7 +215,8 @@ func inspectAuthFile(rw fileio.ReadWriter, file output, previous recordOutput) (
 	if err != nil || dir == nil {
 		return "", false, err
 	}
-	defer dir.Close()
+	// Inspection reports read errors and explicitly syncs pending publications.
+	defer func() { _ = dir.Close() }()
 	id, err := publishedID(dir, previous)
 	if err != nil || id == "" {
 		return "", false, err
@@ -248,7 +251,8 @@ func writeAuthFile(rw fileio.ReadWriter, file output, id string) error {
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
+	// ReplaceFileDurable checks the file close and directory sync.
+	defer func() { _ = dir.Close() }()
 	if err := dir.Revalidate(); err != nil {
 		return err
 	}
@@ -264,7 +268,8 @@ func matchesAuthFile(dir fileio.Anchor, desired output) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	defer f.Close()
+	// Closing the read-only file just releases its descriptor.
+	defer func() { _ = f.Close() }()
 	info := f.Info()
 	if info.Nlink != 1 {
 		return false, fmt.Errorf("%w: %w", deviceerrors.ErrHardLinkedFile, deviceerrors.WithElement(filepath.Join(dir.Path(), authName)))
@@ -285,7 +290,8 @@ func removeAuthFile(rw fileio.ReadWriter, entry recordOutput) error {
 	if err != nil || dir == nil {
 		return err
 	}
-	defer dir.Close()
+	// Withdrawal checks directory sync before releasing the anchor.
+	defer func() { _ = dir.Close() }()
 	if err := dir.Revalidate(); err != nil {
 		return err
 	}
