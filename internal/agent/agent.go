@@ -391,8 +391,6 @@ func (a *Agent) Run(ctx context.Context) error {
 	statusManager.RegisterCriticalExporter(resourceManager)
 	statusManager.RegisterStatusExporter(specManager)
 	statusManager.RegisterStatusExporter(systemInfoManager)
-	firmwareReadiness := firmware.NewReadinessManager(systemInfoManager.ReadFirmwareHostInfo, rootReadWriter, a.config.DataDir)
-	statusManager.RegisterStatusExporter(firmwareReadiness)
 	// The OS exporter adds delta capability fields to SystemInfo, so run it after
 	// the system-info exporter replaces SystemInfo with its cached snapshot.
 	statusManager.RegisterStatusExporter(osManager)
@@ -428,6 +426,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := bootstrap.Initialize(ctx); err != nil {
 		return fmt.Errorf("bootstrap failed: %w", err)
 	}
+
+	firmwareReadiness := firmware.NewReadinessManager(systemInfoManager.ReadFirmwareHostInfo, rootReadWriter, a.config.DataDir)
+	firmwareReadiness.ConfigureReportRecovery(deviceName, bootstrap.ManagementClient())
+	statusManager.RegisterStatusExporter(firmwareReadiness)
 
 	// Initialize certificate manager
 	certManager, err := certmanager.NewAgentCertManager(

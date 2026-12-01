@@ -1,0 +1,73 @@
+package firmware
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	agentclient "github.com/flightctl/flightctl/internal/api/client/agent"
+)
+
+const (
+	firmwareReportSequenceRange = int64(1 << 32)
+	// JSON Patch numbers pass through a float64 decoder.
+	maxFirmwareReportSequence  = int64(1<<53 - 1)
+	firmwareReportSequencePath = "/status/firmware/reportSequence"
+)
+
+type firmwareStatusPatcher interface {
+	PatchDeviceStatusWithResult(context.Context, string, api.PatchRequest, ...agentclient.RequestEditorFn) (*api.Device, error)
+}
+
+// recoverFirmwareReportSequence reserves a higher range using a test operation
+// against the stored watermark. Delayed reports from the previous range can
+// never exceed the new watermark, even if the server never saw them before.
+func recoverFirmwareReportSequence(ctx context.Context, name string, client firmwareStatusPatcher, readiness Readiness, persist func(int64) error) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	device, err := client.PatchDeviceStatusWithResult(ctx, name, api.PatchRequest{{
+		Op: api.Test, Path: "/metadata/name", Value: name,
+	}})
+	if err != nil {
+		return 0, fmt.Errorf("read stored firmware report sequence: %w", err)
+	}
+	if device == nil {
+		return 0, fmt.Errorf("missing device status during firmware report recovery")
+	}
+	if device.Status == nil {
+		return 0, nil
+	}
+	stored := device.Status.Firmware
+	if stored == nil || stored.ReportSequence == nil {
+		return 0, nil
+	}
+	previous := *stored.ReportSequence
+	watermark := (previous/firmwareReportSequenceRange + 1) * firmwareReportSequenceRange
+	if watermark <= previous || watermark >= maxFirmwareReportSequence {
+		return 0, fmt.Errorf("firmware report sequence exhausted")
+	}
+	// A negative value means the range is pending. A restart must recover
+	// again before using a sequence from that range.
+	if err := persist(-watermark); err != nil {
+		return 0, err
+	}
+	only := true
+	device, err = client.PatchDeviceStatusWithResult(ctx, name, api.PatchRequest{
+		{Op: api.Test, Path: firmwareReportSequencePath, Value: previous},
+		{Op: api.Replace, Path: "/status/firmware", Value: api.FirmwareStatus{
+			BootID: readiness.BootID, ObservedAt: readiness.ObservedAt,
+			Components: []api.FirmwareComponentStatus{}, ReadinessOnly: &only,
+			ReportSequence: &watermark,
+		}},
+	})
+	if err != nil {
+		return 0, fmt.Errorf("reserve firmware report sequence range: %w", err)
+	}
+	if device == nil || device.Status == nil || device.Status.Firmware == nil ||
+		device.Status.Firmware.ReportSequence == nil || *device.Status.Firmware.ReportSequence != watermark {
+		return 0, fmt.Errorf("firmware report sequence range was not reserved")
+	}
+	return watermark, nil
+}

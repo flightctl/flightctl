@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"math"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -41,19 +40,27 @@ type Readiness struct {
 
 // ReadinessManager evaluates host facts against qualified platform profiles.
 type ReadinessManager struct {
-	readHost     func(context.Context) (systeminfo.FirmwareHostInfo, error)
-	profiles     []qualificationProfile
-	arch         string
-	evidence     func(context.Context) qualificationEvidence
-	rw           fileio.ReadWriter
-	sequencePath string
-	statusMu     sync.Mutex
+	readHost        func(context.Context) (systeminfo.FirmwareHostInfo, error)
+	profiles        []qualificationProfile
+	arch            string
+	evidence        func(context.Context) qualificationEvidence
+	rw              fileio.ReadWriter
+	sequencePath    string
+	recoverSequence func(context.Context, Readiness) (int64, error)
+	statusMu        sync.Mutex
 }
 
 // NewReadinessManager starts with no production-qualified platform profiles.
 func NewReadinessManager(readHost func(context.Context) (systeminfo.FirmwareHostInfo, error), rw fileio.ReadWriter, dataDir string) *ReadinessManager {
 	return &ReadinessManager{readHost: readHost, arch: runtime.GOARCH, rw: rw,
 		sequencePath: filepath.Join(dataDir, "firmware", "report-sequence")}
+}
+
+// ConfigureReportRecovery connects the exporter to the enrolled device's status endpoint.
+func (m *ReadinessManager) ConfigureReportRecovery(deviceName string, client firmwareStatusPatcher) {
+	m.recoverSequence = func(ctx context.Context, readiness Readiness) (int64, error) {
+		return recoverFirmwareReportSequence(ctx, deviceName, client, readiness, m.persistReportSequence)
+	}
 }
 
 // Assess reports readiness without consulting desired state or fetching code.
@@ -140,13 +147,13 @@ func (m *ReadinessManager) Status(ctx context.Context, deviceStatus *api.DeviceS
 	firmwareStatus.ReadinessOnly = &readinessOnly
 	var bootTime unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &bootTime); err != nil {
-		return fmt.Errorf("read firmware observation boot time: %w", err)
+		return fmt.Errorf("%w: read boot time: %w", status.ErrFirmwareReportUnavailable, err)
 	}
 	bootTimeNs := bootTime.Nano()
 	firmwareStatus.ObservedBootTimeNs = &bootTimeNs
-	sequence, err := m.nextReportSequence()
+	sequence, err := m.nextReportSequence(ctx, readiness)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", status.ErrFirmwareReportUnavailable, err)
 	}
 	firmwareStatus.ReportSequence = &sequence
 	deviceStatus.Firmware = &firmwareStatus
@@ -154,23 +161,36 @@ func (m *ReadinessManager) Status(ctx context.Context, deviceStatus *api.DeviceS
 }
 
 // nextReportSequence reserves the number before the report can be sent.
-func (m *ReadinessManager) nextReportSequence() (int64, error) {
+func (m *ReadinessManager) nextReportSequence(ctx context.Context, readiness Readiness) (int64, error) {
 	var previous int64
 	data, err := m.rw.ReadFileLimited(m.sequencePath, 19)
 	switch {
 	case err == nil:
 		previous, err = strconv.ParseInt(string(data), 10, 64)
-		if err != nil || previous <= 0 || previous == math.MaxInt64 {
+		if err != nil || previous < -maxFirmwareReportSequence || previous > maxFirmwareReportSequence {
 			return 0, fmt.Errorf("invalid firmware report sequence")
 		}
 	case !errors.Is(err, fs.ErrNotExist):
 		return 0, fmt.Errorf("read firmware report sequence: %w", err)
 	}
-	next := previous + 1
-	if err := m.rw.WriteFileDurable(m.sequencePath, strconv.AppendInt(nil, next, 10), 0o700, 0o600); err != nil {
-		return 0, fmt.Errorf("persist firmware report sequence: %w", err)
+	if previous <= 0 || previous%firmwareReportSequenceRange == firmwareReportSequenceRange-1 {
+		if m.recoverSequence == nil {
+			return 0, fmt.Errorf("firmware report recovery unavailable")
+		}
+		previous, err = m.recoverSequence(ctx, readiness)
+		if err != nil {
+			return 0, err
+		}
 	}
-	return next, nil
+	next := previous + 1
+	return next, m.persistReportSequence(next)
+}
+
+func (m *ReadinessManager) persistReportSequence(sequence int64) error {
+	if err := m.rw.WriteFileDurable(m.sequencePath, strconv.AppendInt(nil, sequence, 10), 0o700, 0o600); err != nil {
+		return fmt.Errorf("persist firmware report sequence: %w", err)
+	}
+	return nil
 }
 
 // CheckAdmission holds firmware work until the current host and workflow can admit the target.

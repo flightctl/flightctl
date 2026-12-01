@@ -67,6 +67,11 @@ func (m *management) UpdateDeviceStatus(ctx context.Context, name string, device
 }
 
 func (m *management) PatchDeviceStatus(ctx context.Context, name string, patch v1beta1.PatchRequest, rcb ...client.RequestEditorFn) error {
+	_, err := m.PatchDeviceStatusWithResult(ctx, name, patch, rcb...)
+	return err
+}
+
+func (m *management) PatchDeviceStatusWithResult(ctx context.Context, name string, patch v1beta1.PatchRequest, rcb ...client.RequestEditorFn) (*v1beta1.Device, error) {
 	start := time.Now()
 	resp, err := m.client.PatchDeviceStatusWithApplicationJSONPatchPlusJSONBodyWithResponse(ctx, name, patch, rcb...)
 
@@ -75,17 +80,17 @@ func (m *management) PatchDeviceStatus(ctx context.Context, name string, patch v
 	}
 
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if resp.HTTPResponse != nil {
 		defer resp.HTTPResponse.Body.Close()
 	}
 
 	if resp.StatusCode() < 200 || resp.StatusCode() >= 300 {
-		return fmt.Errorf("patch device status failed: %s", resp.Status())
+		return nil, fmt.Errorf("patch device status failed: %s", resp.Status())
 	}
 
-	return nil
+	return resp.JSON200, nil
 }
 
 // GetRenderedDevice returns the rendered device spec for the given device
