@@ -30,15 +30,15 @@ var (
 		selector.NewSelectorName("enrollmentCertificateName"): selector.String,
 	}
 	deviceStatusSelectors = selectorToTypeMap{
-		selector.NewSelectorName("status.firmware.attempt.phase"):       selector.String,
-		selector.NewSelectorName("status.firmware.support.supported"):   selector.Bool,
-		selector.NewSelectorName("status.summary.status"):               selector.String,
-		selector.NewSelectorName("status.applicationsSummary.status"):   selector.String,
-		selector.NewSelectorName("status.updated.status"):               selector.String,
-		selector.NewSelectorName("status.lifecycle.status"):             selector.String,
-		selector.NewSelectorName("status.capabilities.osMode"):          selector.String,
-		selector.NewSelectorName("status.systemInfo.osMode"):            selector.String,
-		selector.NewSelectorName("status.systemInfo.deltaEligible"):     selector.Bool,
+		selector.NewSelectorName("status.firmware.attempt.phase"):     selector.String,
+		selector.NewSelectorName("status.firmware.support.supported"): selector.Bool,
+		selector.NewSelectorName("status.summary.status"):             selector.String,
+		selector.NewSelectorName("status.applicationsSummary.status"): selector.String,
+		selector.NewSelectorName("status.updated.status"):             selector.String,
+		selector.NewSelectorName("status.lifecycle.status"):           selector.String,
+		selector.NewSelectorName("status.capabilities.osMode"):        selector.String,
+		selector.NewSelectorName("status.systemInfo.osMode"):          selector.String,
+		selector.NewSelectorName("status.systemInfo.deltaEligible"):   selector.Bool,
 	}
 	fleetSpecSelectors = selectorToTypeMap{
 		selector.NewSelectorName("spec.template.spec.os.image"): selector.String,
