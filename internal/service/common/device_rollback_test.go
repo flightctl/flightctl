@@ -73,21 +73,34 @@ func TestTerminalRollbackFailureExplanation(t *testing.T) {
 }
 
 func TestStandaloneFailureExplanation(t *testing.T) {
-	annotations := map[string]string{domain.DeviceAnnotationRenderedVersion: "v2"}
-	device := &domain.Device{
-		Metadata: domain.ObjectMeta{Annotations: &annotations},
-		Status: &domain.DeviceStatus{
-			LastSeen: lo.ToPtr(time.Now()),
-			Config:   domain.DeviceConfigStatus{RenderedVersion: "v1"},
-			Conditions: []domain.Condition{{
-				Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusFalse,
-				Reason: string(domain.UpdateStateError), Message: "OS update failed: disk full",
-			}},
-		},
+	tests := []struct {
+		name    string
+		context *v1beta1.DeviceUpdateContext
+		message string
+	}{
+		{"When an update fails it should keep the agent failure explanation", nil, "OS update failed: disk full"},
+		{"When rollback completes it should keep the agent result explanation", lo.ToPtr(v1beta1.DeviceUpdateContextRollbackCompleted), "OS update failed: disk full; rollback completed"},
 	}
-	UpdateServiceSideStatus(context.Background(), uuid.New(), device, nil, logrus.New())
-	require.Equal(t, domain.DeviceUpdatedStatusOutOfDate, device.Status.Updated.Status)
-	require.Equal(t, "Device has not been updated to the latest device spec: OS update failed: disk full", lo.FromPtr(device.Status.Updated.Info))
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			annotations := map[string]string{domain.DeviceAnnotationRenderedVersion: "v2"}
+			device := &domain.Device{
+				Metadata: domain.ObjectMeta{Annotations: &annotations},
+				Status: &domain.DeviceStatus{
+					LastSeen:      lo.ToPtr(time.Now()),
+					Config:        domain.DeviceConfigStatus{RenderedVersion: "v1"},
+					UpdateContext: tt.context,
+					Conditions: []domain.Condition{{
+						Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusFalse,
+						Reason: string(domain.UpdateStateError), Message: tt.message,
+					}},
+				},
+			}
+			UpdateServiceSideStatus(context.Background(), uuid.New(), device, nil, logrus.New())
+			require.Equal(t, domain.DeviceUpdatedStatusOutOfDate, device.Status.Updated.Status)
+			require.Equal(t, "Device has not been updated to the latest device spec: "+tt.message, lo.FromPtr(device.Status.Updated.Info))
+		})
+	}
 }
 
 func TestDisconnectedRollbackHasNoActiveUpdate(t *testing.T) {
