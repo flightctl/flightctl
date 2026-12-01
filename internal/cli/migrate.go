@@ -26,6 +26,7 @@ func NewCmdMigrate(osGuards OsGuardServicesFactory) *cobra.Command {
 	}
 
 	cmd.AddCommand(NewCmdMigrateOsGuards(osGuards))
+	cmd.AddCommand(NewCmdResetOsGuardScan(osGuards))
 
 	return cmd
 }

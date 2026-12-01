@@ -71,6 +71,27 @@ data:
             pageSize: {{ default 1000 .Values.periodic.tasks.labelMappingScan.pageSize }}
             timeBudget: {{ default "30s" .Values.periodic.tasks.labelMappingScan.timeBudget | quote }}
           {{ end }}
+          {{ with .Values.periodic.tasks.packageModeTemplateMigration }}
+          packageModeTemplateMigration:
+            {{- if hasKey . "enabled" }}
+            enabled: {{ .enabled }}
+            {{- end }}
+            {{- with .schedule }}
+            {{- with .interval }}
+            schedule:
+              interval: {{ . }}
+            {{- end }}
+            {{- end }}
+            {{- with .pageSize }}
+            pageSize: {{ . }}
+            {{- end }}
+            {{- with .batchSize }}
+            batchSize: {{ . }}
+            {{- end }}
+            {{- with .timeBudget }}
+            timeBudget: {{ . | quote }}
+            {{- end }}
+          {{ end }}
         {{ end }}
     {{ if (default dict .Values.dev).tracing }}
     tracing:

@@ -83,6 +83,27 @@ periodic:
       timeBudget: {{.}}
 {{- end}}
 {{- end}}
+{{- with .packageModeTemplateMigration }}
+    packageModeTemplateMigration:
+{{- if ne .enabled nil }}
+      enabled: {{.enabled}}
+{{- end}}
+{{- with .schedule }}
+{{- with .interval }}
+      schedule:
+        interval: {{.}}
+{{- end}}
+{{- end}}
+{{- with .pageSize }}
+      pageSize: {{.}}
+{{- end}}
+{{- with .batchSize }}
+      batchSize: {{.}}
+{{- end}}
+{{- with .timeBudget }}
+      timeBudget: {{.}}
+{{- end}}
+{{- end}}
 {{- end}}
 {{- end}}
 {{- if eq .vulnerabilityReporting.enabled true}}

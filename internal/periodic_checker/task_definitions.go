@@ -272,6 +272,7 @@ func packageModeTemplateMigrationConfigFromConfig(cfg *config.Config) packagemod
 			result.TimeBudget = time.Duration(*settings.TimeBudget)
 		}
 		result.DryRun = settings.DryRun
+		result.Disabled = settings.Enabled != nil && !*settings.Enabled
 		if settings.Reverse.Enabled {
 			result.Reverse = true
 			result.ReverseTarget = packagemode.OsGuardTarget(settings.Reverse.Target)
