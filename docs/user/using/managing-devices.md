@@ -2273,7 +2273,7 @@ flightctl console device/<some_device_name> -- journalctl -o short-precise --no-
 
 A user with `get` permission on the `devices/logs` resource can retrieve a snapshot of a device's systemd journal without holding console access. The two permissions are separate: reading a device's logs no longer requires the ability to run commands on it, and the built-in `flightctl-viewer` and `flightctl-operator` roles include `devices/logs` by default.
 
-Logs are served by `GET /api/v1/devices/{name}/logs`. The response is newline-delimited JSON, one record per line, with the log text carried in a `content` field so that an entry spanning several lines is still one record:
+Logs are served by `GET /api/v1/devices/{name}/logs`. The response is newline-delimited JSON, one record per line, with the log text carried in a `content` field. A record is a chunk of the log stream rather than a single log line. One record can carry several log lines, and a single long line can span consecutive records. To recover individual log lines, concatenate the `content` of successive records and split the result on newlines:
 
 ```console
 $ curl --cacert ~/.flightctl/certs/ca.crt -H "Authorization: Bearer $TOKEN" \

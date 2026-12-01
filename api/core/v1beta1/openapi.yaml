@@ -2486,6 +2486,9 @@ paths:
             enum:
               - journal
               - file
+            x-enum-varnames:
+              - DeviceLogSourceJournal
+              - DeviceLogSourceFile
         - name: units
           in: query
           description: >-
@@ -2533,6 +2536,9 @@ paths:
             enum:
               - current
               - previous
+            x-enum-varnames:
+              - DeviceLogBootCurrent
+              - DeviceLogBootPrevious
         - name: path
           in: query
           description: >-
