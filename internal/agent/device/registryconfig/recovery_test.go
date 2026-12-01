@@ -211,3 +211,96 @@ func TestRegistryStagingRecoveryRetainsFailedCleanup(t *testing.T) {
 	require.NoFileExists(t, path)
 	require.NoFileExists(t, journal)
 }
+
+func TestRegistryRecoveryAfterInterruptedNativeChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		operation  string
+		afterWrite bool
+	}{
+		{name: "When a CA restore is interrupted it should resume supersession", operation: "restore"},
+		{name: "When supersession withdrawal is interrupted it should retry the removal", operation: "withdraw", afterWrite: true},
+		{name: "When commit stops before auth replacement it should complete or roll back", operation: "commit"},
+		{name: "When commit stops after auth replacement it should complete or roll back", operation: "commit", afterWrite: true},
+	} {
+		for _, rollback := range []bool{false, true} {
+			name := tc.name + "/resume"
+			if rollback {
+				name = tc.name + "/rollback"
+			}
+			t.Run(name, func(t *testing.T) {
+				ctx := t.Context()
+				mgr, root := trustFixture(t)
+				const stable = "stable.example.com"
+				const rotate = "rotate.example.com"
+				const added = "added.example.com"
+				path := func(host string) string { return filepath.Join(root, caPath(host)) }
+				oldCA, newCA := testCA(t, "old"), testCA(t, "new")
+				current := registrySpec(t, endpoint{registry: stable, ca: oldCA}, endpoint{registry: rotate, ca: oldCA, password: "old"})
+				first := registrySpec(t, endpoint{registry: stable, ca: oldCA}, endpoint{registry: rotate, ca: newCA, password: "new"}, endpoint{registry: added, ca: newCA})
+				next := current
+				if tc.operation == "commit" {
+					next = first
+				}
+				require.NoError(t, syncError(mgr.Sync(ctx, current)))
+				unchanged := statFile(t, path(stable))
+				// A disk-only file at the new destination is replaced by preparation.
+				require.NoError(t, os.MkdirAll(filepath.Dir(path(added)), 0o755))
+				require.NoError(t, os.WriteFile(path(added), []byte("disk only"), 0o600))
+				require.NoError(t, mgr.BeforeUpdate(ctx, current, first))
+				assertSystemFile(t, path(added), newCA)
+				staged, ok := mgr.StagedPath(live(processHome))
+				require.True(t, ok)
+				factory := fileio.NewReadWriterFactory(root)
+				interrupted := errors.New("registry write interrupted")
+				breaking := registryconfig.NewManager(func(user v1beta1.Username) (fileio.ReadWriter, error) {
+					rw, err := factory(user)
+					fail := func(run func() error) error {
+						if tc.afterWrite {
+							require.NoError(t, run())
+						}
+						return interrupted
+					}
+					return publicationReadWriter{ReadWriter: rw, replace: func(dir, name string, write func() error) error {
+						p := filepath.Join(dir, name)
+						if tc.operation == "restore" && p == caPath(rotate) || tc.operation == "commit" && p == live(processHome) {
+							return fail(write)
+						}
+						return write()
+					}, remove: func(dir, name string, unlink func() error) error {
+						if tc.operation == "withdraw" && filepath.Join(dir, name) == caPath(added) {
+							return fail(unlink)
+						}
+						return unlink()
+					}}, err
+				}, dataDir, registryconfig.WithAccountLookup(fixtureAccount))
+				if tc.operation == "commit" {
+					require.ErrorIs(t, syncError(breaking.Sync(ctx, next)), interrupted)
+				} else {
+					require.ErrorIs(t, breaking.BeforeUpdate(ctx, current, next), interrupted)
+				}
+
+				restarted := registryconfig.NewManager(factory, dataDir, registryconfig.WithAccountLookup(fixtureAccount))
+				t.Cleanup(func() { require.NoError(t, restarted.Cleanup()) })
+				if rollback {
+					next = current
+				} else {
+					require.NoError(t, restarted.BeforeUpdate(ctx, current, next))
+				}
+				require.NoError(t, syncError(restarted.Sync(ctx, next)))
+				require.NoError(t, restarted.Cleanup())
+				require.NoFileExists(t, staged)
+				require.True(t, os.SameFile(unchanged, statFile(t, path(stable))))
+				if next == first {
+					assertSystemFile(t, path(added), newCA)
+					assertSystemFile(t, path(rotate), newCA)
+					assertAuth(t, filepath.Join(root, live(processHome)), map[string]string{rotate: "test:new"})
+				} else {
+					require.NoFileExists(t, path(added))
+					assertSystemFile(t, path(rotate), oldCA)
+					assertAuth(t, filepath.Join(root, live(processHome)), map[string]string{rotate: "test:old"})
+				}
+			})
+		}
+	}
+}
