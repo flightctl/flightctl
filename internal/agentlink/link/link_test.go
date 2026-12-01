@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,6 +44,10 @@ type harness struct {
 	served <-chan error
 	// stop begins the endpoint's ordered shutdown.
 	stop context.CancelFunc
+	// endpointCh carries the live endpoint, published by OnConnect before
+	// the reader starts. It is how a test reaches the drop counters, which
+	// are the only evidence a message was dropped rather than answered.
+	endpointCh chan *Endpoint
 }
 
 func newHarness(t *testing.T, handlers map[string]Handler) *harness {
@@ -55,6 +60,9 @@ func newHarness(t *testing.T, handlers map[string]Handler) *harness {
 	t.Cleanup(cancel)
 
 	served := make(chan error, 1)
+	// Buffered, because OnConnect runs on Serve's goroutine and must not
+	// block it.
+	endpointCh := make(chan *Endpoint, 1)
 	upgrader := websocket.Upgrader{Subprotocols: []string{protocol.Subprotocol}}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -71,6 +79,7 @@ func newHarness(t *testing.T, handlers map[string]Handler) *harness {
 			// sequence is unchanged; only how long it waits for a running
 			// request to finish on its own differs.
 			ShutdownBudget: 250 * time.Millisecond,
+			OnConnect:      func(e *Endpoint) { endpointCh <- e },
 		})
 	}))
 	t.Cleanup(srv.Close)
@@ -94,7 +103,21 @@ func newHarness(t *testing.T, handlers map[string]Handler) *harness {
 		}
 	}()
 
-	return &harness{peer: peer, events: events, served: served, stop: cancel}
+	return &harness{peer: peer, events: events, served: served, stop: cancel, endpointCh: endpointCh}
+}
+
+// endpoint returns the live endpoint OnConnect published, leaving it
+// available to a later call.
+func (h *harness) endpoint(t *testing.T) *Endpoint {
+	t.Helper()
+	select {
+	case e := <-h.endpointCh:
+		h.endpointCh <- e
+		return e
+	case <-time.After(testTimeout):
+		t.Fatal("timed out waiting for the endpoint")
+		return nil
+	}
 }
 
 func (h *harness) send(t *testing.T, raw string) {
@@ -630,15 +653,22 @@ func TestTerminalResultOnFullQueueFailsLink(t *testing.T) {
 	log := logrus.New()
 	log.SetOutput(io.Discard)
 
+	// The peer reports the error that ended its read loop, so the test can
+	// assert the connection really closed rather than only that the
+	// endpoint recorded a close internally.
+	peerEnded := make(chan error, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upgrader := websocket.Upgrader{}
-		conn, _ := upgrader.Upgrade(w, r, nil)
-		if conn != nil {
-			defer conn.Close()
-			for {
-				if _, _, err := conn.ReadMessage(); err != nil {
-					return
-				}
+		conn, upErr := upgrader.Upgrade(w, r, nil)
+		if upErr != nil {
+			peerEnded <- upErr
+			return
+		}
+		defer conn.Close()
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				peerEnded <- err
+				return
 			}
 		}
 	}))
@@ -673,6 +703,18 @@ func TestTerminalResultOnFullQueueFailsLink(t *testing.T) {
 	require.Error(resErr)
 	require.True(st.resultSent.Load(), "resultSent must be committed irrevocably")
 	require.NotNil(e.closeErr, "link must be failed on full queue")
+
+	// The peer must observe the closure: a committed terminal result that
+	// cannot be delivered has to end the connection on the wire, not just
+	// in this endpoint's bookkeeping.
+	select {
+	case err := <-peerEnded:
+		var ce *websocket.CloseError
+		require.ErrorAs(err, &ce, "peer must observe a close frame, got %v", err)
+		require.Equal(websocket.CloseInternalServerErr, ce.Code)
+	case <-time.After(testTimeout):
+		t.Fatal("peer never observed the link closing")
+	}
 }
 
 func TestLateHandlerReturnAfterShutdownDoesNotSendEarlyClose(t *testing.T) {
@@ -683,9 +725,11 @@ func TestLateHandlerReturnAfterShutdownDoesNotSendEarlyClose(t *testing.T) {
 	// Serve+shutdown path through the real harness.
 	require := require.New(t)
 
+	handlerStarted := make(chan struct{})
 	handlerReturned := make(chan struct{})
 	h := newHarness(t, map[string]Handler{
 		"test.late": func(ctx context.Context, req *Request, out Responder) {
+			close(handlerStarted)
 			<-ctx.Done()
 			// Handler sends its result after cancellation, then returns.
 			_ = out.Result(protocol.ReasonRetrievalFailed, "shutting down")
@@ -694,7 +738,15 @@ func TestLateHandlerReturnAfterShutdownDoesNotSendEarlyClose(t *testing.T) {
 	})
 
 	h.send(t, `{"v":1,"kind":"request","origin":"agent","id":"r1","method":"test.late","params":{}}`)
-	time.Sleep(50 * time.Millisecond) // let handler start
+
+	// Synchronise on the handler actually running rather than on a sleep:
+	// shutdown must begin with the request genuinely in flight, and a
+	// fixed pause only makes that likely.
+	select {
+	case <-handlerStarted:
+	case <-time.After(testTimeout):
+		t.Fatal("handler did not start")
+	}
 
 	h.stop() // begin ordered shutdown
 
@@ -712,5 +764,117 @@ func TestLateHandlerReturnAfterShutdownDoesNotSendEarlyClose(t *testing.T) {
 	case <-handlerReturned:
 	case <-time.After(testTimeout):
 		t.Fatal("handler did not return")
+	}
+}
+
+func TestMalformedResponderMessageFromTheWrongSenderRoleCannotCancelActiveWork(t *testing.T) {
+	// Sender roles are enforced on the error path as well as the happy
+	// path. A data message naming the agent's own origin would have to come
+	// from the service, so arriving from the agent it is a role violation.
+	// Being malformed makes it attributable, which is precisely the path
+	// that would otherwise reach the named request and cancel work the
+	// sender has no standing to touch.
+	require := require.New(t)
+
+	handlerStarted := make(chan struct{})
+	handlerCancelled := make(chan struct{})
+	h := newHarness(t, map[string]Handler{
+		"test.long": func(ctx context.Context, req *Request, out Responder) {
+			close(handlerStarted)
+			<-ctx.Done()
+			close(handlerCancelled)
+			_ = out.Result(protocol.ReasonRetrievalFailed, "cancelled")
+		},
+	})
+
+	h.send(t, `{"v":1,"kind":"request","origin":"agent","id":"r1","method":"test.long","params":{}}`)
+	select {
+	case <-handlerStarted:
+	case <-time.After(testTimeout):
+		t.Fatal("handler did not start")
+	}
+
+	// A data message for an agent-originated request, missing its required
+	// payload member: it decodes to a request-scoped violation naming
+	// agent/r1, the key of the request now running.
+	h.send(t, `{"v":1,"kind":"data","origin":"agent","id":"r1"}`)
+
+	// Nothing is answered -- a malformed responder message is never replied
+	// to -- and the link stays open.
+	h.expectNoMessage(t)
+
+	select {
+	case <-handlerCancelled:
+		t.Fatal("a wrong-role violation cancelled the active request")
+	default:
+	}
+
+	counters := h.endpoint(t).Counters()
+	require.Equal(uint64(1), counters.RequestViolations.Load(), "the message must be seen as a request violation")
+	require.Equal(uint64(1), counters.DroppedRoleViolation.Load(), "the violation must be dropped for its sender role")
+}
+
+func TestOriginatedOutcomeIsRecordedOnceUnderConcurrentCompletion(t *testing.T) {
+	// A local cancel and the peer's terminal result can land together. The
+	// outcome is fixed exactly once: one result event, then the channel is
+	// closed. No second event, no send on a closed channel, and the request
+	// is retired from the endpoint exactly once.
+	require := require.New(t)
+
+	log := logrus.New()
+	log.SetOutput(io.Discard)
+
+	// Repeated so the two orderings are both exercised; -race makes an
+	// unsynchronised transition fail rather than flake quietly.
+	for i := 0; i < 50; i++ {
+		e := &Endpoint{
+			log:        log,
+			role:       protocol.OriginService,
+			active:     map[requestKey]*requestState{},
+			originated: map[requestKey]*Originated{},
+			completed:  newRingSet(16),
+			// Room for the request and the cancel; nothing drains it.
+			writeCh: make(chan outbound, 8),
+			pongCh:  make(chan struct{}, 1),
+		}
+		e.linkCtx, e.linkCancel = context.WithCancel(context.Background())
+
+		o, err := e.Originate("req-1", "test.method", nil, nil)
+		require.NoError(err)
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_ = o.Cancel(protocol.ReasonCancelled, "local cancel")
+		}()
+		go func() {
+			defer wg.Done()
+			o.offer(&protocol.Envelope{
+				Kind:   protocol.KindResult,
+				Origin: protocol.OriginService,
+				ID:     "req-1",
+				Status: &protocol.Status{Reason: protocol.ReasonOK},
+			})
+		}()
+		wg.Wait()
+
+		// Draining to completion also proves the channel was closed exactly
+		// once: a second close would have panicked already.
+		results := 0
+		for ev := range o.Events() {
+			require.Equal(protocol.KindResult, ev.Kind, "only the terminal event may be delivered here")
+			results++
+		}
+		require.Equal(1, results, "the outcome must be recorded exactly once")
+
+		e.mu.Lock()
+		_, stillOutstanding := e.originated[o.key]
+		retired := e.completed.has(o.key)
+		e.mu.Unlock()
+		require.False(stillOutstanding, "the request must be retired from the endpoint")
+		require.True(retired, "the identifier must be recorded as completed")
+
+		e.linkCancel()
 	}
 }
