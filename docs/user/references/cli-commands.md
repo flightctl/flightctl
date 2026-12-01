@@ -216,7 +216,14 @@ flightctl revoke TYPE NAME --reason <reason>
 
 ### Description
 
-Revocation blocks new enrollment with the credential, denies pending Enrollment Requests bound to it, and flags devices admitted with it. It does not evict devices or stop management certificate renewal. Revoking an already revoked credential succeeds without changing the original revocation.
+Revocation blocks new enrollment with the credential. Before the command returns
+success, Flight Control disables the enabled `EnrollmentApprovalPolicy` resources
+bound to that credential in the same organization.
+
+Revocation also denies pending Enrollment Requests bound to the credential and
+flags devices admitted with it. It does not evict devices or stop management
+certificate renewal. Revoking an already revoked credential succeeds without
+changing the original revocation.
 
 ### Examples
 
