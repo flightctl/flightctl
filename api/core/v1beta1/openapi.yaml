@@ -2553,13 +2553,18 @@ paths:
           in: query
           description: >-
             Absolute path of the file to read. Must resolve within /var/log after
-            lexical cleaning, with no '..' segment and no trailing '/'. Required
-            when source is file, and rejected when source is journal.
+            lexical cleaning, with no '..' segment, no trailing '/' and no NUL
+            byte, and must be at most 4096 bytes. Required when source is file,
+            and rejected when source is journal. The length bound is stated here
+            rather than as a schema facet so that every way a supplied path can
+            be refused carries the same reason, SourceNotPermitted, decided
+            together with the traversal and root checks; a schema facet would be
+            reported ahead of them as a generic bad request instead. An omitted
+            or empty path is an incomplete request and is reported as
+            InvalidParameters.
           required: false
           schema:
             type: string
-            minLength: 1
-            maxLength: 4096
         - name: follow
           in: query
           description: >-

@@ -572,11 +572,13 @@ func (a *Agent) Run(ctx context.Context) error {
 	// is retried with the same jittered backoff as any other failure.
 	//
 	// The journal source reads the system journal, so it is given the root
-	// executer the other system clients use. Its budgets are the defaults;
-	// none is a configuration key.
+	// executer the other system clients use. The file source needs no
+	// executer: it reads through os.Root inside a permitted root compiled
+	// into it, which is also why it takes no path configuration here. Both
+	// sets of budgets are the defaults; none is a configuration key.
 	linkJournal := logs.NewJournal(a.log, client.NewJournalctl(exec, v1beta1.RootUsername))
 	startAsync(link.NewManager(identityProvider, &a.config.ManagementService.Config, a.log,
-		link.Handlers(linkJournal, a.log)).Run)
+		link.Handlers(linkJournal, link.NewFileSource(a.log), a.log)).Run)
 
 	// main agent loop: all critical work happens here serially
 	err = agent.Run(ctx)

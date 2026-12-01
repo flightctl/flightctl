@@ -2298,7 +2298,7 @@ flightctl console device/<some_device_name> -- journalctl -o short-precise --no-
 
 ## Retrieving Device Logs
 
-A user with `get` permission on the `devices/logs` resource can retrieve a snapshot of a device's systemd journal without holding console access. The two permissions are separate: reading a device's logs no longer requires the ability to run commands on it, and the built-in `flightctl-viewer` and `flightctl-operator` roles include `devices/logs` by default.
+A user with `get` permission on the `devices/logs` resource can retrieve a snapshot of a device's systemd journal, or of a log file under `/var/log`, without holding console access. The two permissions are separate: reading a device's logs no longer requires the ability to run commands on it, and the built-in `flightctl-viewer` and `flightctl-operator` roles include `devices/logs` by default.
 
 Logs are served by `GET /api/v1/devices/{name}/logs`. The response is newline-delimited JSON, one record per line, with the log text carried in a `content` field. A record is a chunk of the log stream rather than a single log line. One record can carry several log lines, and a single long line can span consecutive records. To recover individual log lines, concatenate the `content` of successive records and split the result on newlines:
 
@@ -2310,20 +2310,42 @@ $ curl --cacert ~/.flightctl/certs/ca.crt -H "Authorization: Bearer $TOKEN" \
 {"content":"Nov 05 09:14:07 dev-01 flightctl-agent[912]: spec v42 applied\n","backlogComplete":false,"truncated":false,"rotated":false}
 ```
 
-The journal can be filtered and paged with these query parameters:
+The result can be filtered and paged with these query parameters. Each one applies to a single source, and supplying a parameter the chosen source does not accept is rejected rather than ignored:
 
-| Parameter | Description |
-|---|---|
-| `source` | Required. `journal` for the systemd journal, or `file` for a file under `/var/log` |
-| `units` | Repeat once per unit. Accepts the `*` and `?` wildcards; character classes such as `[ab]` are not supported |
-| `priority` | One of `emergency`, `alert`, `critical`, `error`, `warning`, `notice`, `info`, `debug`. Returns that severity and every more severe one |
-| `boot` | `current` or `previous` |
-| `tailLines` | Return at most this many lines, counted from the end of the result |
-| `lineOffset` | Skip this many lines. Counted from the end when used with `tailLines`, and from the start without it |
-| `sinceSeconds` | Return only the last N seconds. Cannot be combined with `sinceTime` |
-| `sinceTime`, `untilTime` | RFC 3339 instants bounding the result. Both bounds are inclusive |
+| Parameter | Source | Description |
+|---|---|---|
+| `source` | both | Required. `journal` for the systemd journal, or `file` for a file under `/var/log` |
+| `path` | file | Required with `source=file`, and rejected with `source=journal`. An absolute path that resolves within `/var/log`, with no `..` segment and no trailing `/` |
+| `units` | journal | Repeat once per unit. Accepts the `*` and `?` wildcards; character classes such as `[ab]` are not supported |
+| `priority` | journal | One of `emergency`, `alert`, `critical`, `error`, `warning`, `notice`, `info`, `debug`. Returns that severity and every more severe one |
+| `boot` | journal | `current` or `previous` |
+| `tailLines` | both | Return at most this many lines, counted from the end of the result |
+| `lineOffset` | both | Skip this many lines. Counted from the end when used with `tailLines`, and from the start without it |
+| `sinceSeconds` | journal | Return only the last N seconds. Cannot be combined with `sinceTime` |
+| `sinceTime`, `untilTime` | journal | RFC 3339 instants bounding the result. Both bounds are inclusive |
 
-Successive pages are evaluated independently, so pass `tailLines` with an increasing `lineOffset` to page backwards through a device's journal. A filter that matches nothing is a success, returning one record whose `content` is empty.
+Successive pages are evaluated independently, so pass `tailLines` with an increasing `lineOffset` to page backwards through a device's logs. A filter that matches nothing, and an empty file, are both a success: the response is one record whose `content` is empty.
+
+### Reading a log file
+
+`source=file` reads one file on the device:
+
+```console
+$ curl --cacert ~/.flightctl/certs/ca.crt -H "Authorization: Bearer $TOKEN" \
+    "https://<server>/api/v1/devices/<some_device_name>/logs?source=file&path=/var/log/messages&tailLines=100"
+```
+
+Only files under `/var/log` can be read, and only regular text files. A symbolic link inside `/var/log` is followed as long as its target is also inside `/var/log`. The file must be text in UTF-8, UTF-16 or UTF-32 — the last two identified by a byte-order mark — and a file that is not is reported rather than returned with unreadable characters substituted into it.
+
+Each failure says which one it was, so a request can be corrected without guessing:
+
+| Reason | HTTP | Meaning |
+|---|---|---|
+| `SourceNotPermitted` | 400 | The path was supplied but may not be read: it is not absolute, is longer than 4096 bytes, contains a null byte or a `..` segment, ends with `/`, or does not resolve within `/var/log`. Omitting `path`, or writing it empty, is `InvalidParameters` instead, because that request is incomplete rather than forbidden |
+| `SourceNotFound` | 404 | No such file on the device |
+| `SourceNotRegularFile` | 422 | The path names a directory, a FIFO or a device node |
+| `SourceNotTextEncoded` | 422 | The file is not text in a supported encoding |
+| `SourceNotReadable` | 422 | The file exists and is permitted, but could not be read |
 
 A parameter the endpoint does not define is rejected rather than ignored, so a request that asks for something unsupported fails with reason `InvalidParameters` instead of quietly returning a result that does not match what was asked for.
 

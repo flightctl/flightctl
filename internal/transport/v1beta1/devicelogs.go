@@ -136,8 +136,15 @@ func trimParam(name string) string {
 // a malformed instant is reported by the service naming the parameter at
 // fault rather than failing the transport's own parameter binding.
 func logRequest(params apiv1beta1.GetDeviceLogsParams) devicelogs.Request {
+	// The optional scalars are handed over as the pointers they bound to, so
+	// that a parameter written with an empty value stays distinguishable from
+	// one that was never written. Dereferencing them here would erase exactly
+	// the presence the service's mutual-exclusion rules are decided on.
 	req := devicelogs.Request{
 		Source:       string(params.Source),
+		Priority:     params.Priority,
+		Boot:         (*string)(params.Boot),
+		Path:         params.Path,
 		TailLines:    params.TailLines,
 		LineOffset:   params.LineOffset,
 		SinceSeconds: params.SinceSeconds,
@@ -146,15 +153,6 @@ func logRequest(params apiv1beta1.GetDeviceLogsParams) devicelogs.Request {
 	}
 	if params.Units != nil {
 		req.Units = *params.Units
-	}
-	if params.Priority != nil {
-		req.Priority = *params.Priority
-	}
-	if params.Boot != nil {
-		req.Boot = string(*params.Boot)
-	}
-	if params.Path != nil {
-		req.Path = *params.Path
 	}
 	if params.Follow != nil {
 		req.Follow = *params.Follow

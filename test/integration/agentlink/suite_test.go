@@ -220,7 +220,7 @@ func newLinkPair(opts ...logs.JournalOption) *linkPair {
 	go func() {
 		agentEnded <- link.Serve(agentCtx, conn, link.Config{
 			Role:           protocol.OriginAgent,
-			Handlers:       devicelink.Handlers(journal, prefixed),
+			Handlers:       devicelink.Handlers(journal, devicelink.NewFileSource(prefixed), prefixed),
 			Log:            logger,
 			ShutdownBudget: 250 * time.Millisecond,
 			OnConnect:      func(e *link.Endpoint) { agentReady <- e },
