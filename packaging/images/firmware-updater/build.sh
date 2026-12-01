@@ -51,7 +51,7 @@ if [ -n "$changes" ]; then
 fi
 # Build with the Go version that go.mod pins and fixed code generation settings.
 go_toolchain="go$(awk '$1 == "go" { print $2; exit }' "${root}/go.mod")"
-go_env=(env GOTOOLCHAIN="$go_toolchain" GOFLAGS= GOEXPERIMENT= GOAMD64=v1 GOARM64=v8.0)
+go_env=(env GOTOOLCHAIN="$go_toolchain" GOFLAGS= GOEXPERIMENT= GOFIPS140=off GOAMD64=v1 GOARM64=v8.0)
 
 mkdir -p "$output"
 output="$(cd "$output" && pwd)"
@@ -66,7 +66,7 @@ tag="${image}:${version}-linux-${arch}"
 {
 	echo "revision=${revision}"
 	echo "source_date_epoch=${source_date_epoch}"
-	echo "go=$(cd "$root" && "${go_env[@]}" go env GOVERSION) goamd64=v1 goarm64=v8.0 cgo=0"
+	echo "go=$(cd "$root" && "${go_env[@]}" go env GOVERSION) goamd64=v1 goarm64=v8.0 gofips140=off cgo=0"
 	echo "podman=$(podman version --format '{{.Client.Version}}')"
 } >"${output}/build-info.txt"
 (cd "$root" && "${go_env[@]}" CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false \
@@ -85,6 +85,6 @@ podman build --no-cache --pull=never --format oci --platform "linux/${arch}" \
 	--label "org.opencontainers.image.created=${created}" \
 	--label "io.flightctl.updater.platform=linux/${arch}" \
 	--file "${root}/packaging/images/firmware-updater/Containerfile" --tag "$tag" "${output}/context"
-podman push --format oci --compression-format gzip --force-compression \
+podman push --format oci --compression-format gzip --compression-level 6 --force-compression \
 	--digestfile "${output}/image.digest" "$tag" "oci:${output}/oci:${version}-linux-${arch}"
 echo "${tag} $(cat "${output}/image.digest")"

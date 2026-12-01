@@ -41,12 +41,20 @@ jobs:
           printf '### Updater fixture for linux/%s\n\n- Source: %s\n- OCI image digest: %s\n' \
             "$ARCH" "$(git rev-parse HEAD)" "$digest" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Archive the staged tree with executable permissions
+        shell: bash
+        run: |
+          output="$RUNNER_TEMP/updater-contract-fixture"
+          tar -C "$output" -cf "$output/context.tar" context
+          echo 'After downloading and unzipping the artifact, run `tar -xf context.tar` in that directory and set `FLIGHTCTL_TEST_UPDATER_BUNDLE` to the absolute path of that directory.' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload bundle and build evidence
         uses: actions/upload-artifact@v4
         with:
           name: updater-contract-fixture-linux-${{ matrix.arch }}
           path: |
             ${{ runner.temp }}/updater-contract-fixture/oci/
+            ${{ runner.temp }}/updater-contract-fixture/context.tar
             ${{ runner.temp }}/updater-contract-fixture/image.digest
             ${{ runner.temp }}/updater-contract-fixture/build-info.txt
             ${{ runner.temp }}/updater-contract-fixture/report.json

@@ -24,6 +24,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/agent/device/firmware"
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
+	catalog "github.com/flightctl/flightctl/internal/service/updatercatalog"
 )
 
 const (
@@ -171,8 +172,12 @@ func (in buildInput) validate() error {
 		}
 	}
 	for _, slot := range schemaSlots {
-		if data, ok := in.schemas[slot]; !ok || !utf8.Valid(data) || !json.Valid(data) {
+		data, ok := in.schemas[slot]
+		if !ok || !utf8.Valid(data) || !json.Valid(data) {
 			return fmt.Errorf("%s schema must be present and contain valid UTF-8 JSON", slot)
+		}
+		if err := catalog.ValidateSchema(catalog.SchemaDocument{Bytes: string(data), Digest: policy.Hash(data)}); err != nil {
+			return fmt.Errorf("%s schema: %w", slot, err)
 		}
 	}
 	return nil

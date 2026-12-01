@@ -119,7 +119,7 @@ func buildContract(ctx context.Context, arch, dir string) contractBuild {
 // key named key when key is set, and returns the pushed image digest.
 func pushContract(ctx context.Context, b contractBuild, image, repository, tag, key string) string {
 	digestFile := filepath.Join(filepath.Dir(b.out), strings.ReplaceAll(repository, "/", "-")+"-"+tag+".digest")
-	args := []string{"push", "-q", "--format", "oci", "--compression-format", "gzip", "--force-compression", "--authfile", state.AuthFile, "--digestfile", digestFile}
+	args := []string{"push", "-q", "--format", "oci", "--compression-format", "gzip", "--compression-level", "6", "--force-compression", "--authfile", state.AuthFile, "--digestfile", digestFile}
 	if key != "" {
 		args = append(args, "--sign-by-sigstore-private-key", filepath.Join(state.WorkDir, key+".private"), "--sign-passphrase-file", filepath.Join(state.WorkDir, key+".pass"))
 	}
