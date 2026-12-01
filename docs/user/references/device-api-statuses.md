@@ -107,7 +107,9 @@ It appears only with `Updating=False, Reason=Error`. The Updating condition's
 message explains both the failed update and the rollback result or cause.
 An absent field does not imply that rollback succeeded or timed out.
 
-The `device.status.updated.info` field contains human-readable information about the last device update transition.
+The `device.status.updated.info` field contains human-readable detail about the current update status or last outcome.
+For a reported terminal rollback, it includes the update failure and rollback result or cause.
+For fleet-managed devices, this agent explanation takes precedence over an older rollout error; ordinary failures keep the existing rollout-error priority.
 
 Before a standalone device update, the service can prepare OS and application deltas. While the update is waiting for preparation, `device.status.conditions[]` includes `DeviceDeltaPreparing` with status `True`.
 

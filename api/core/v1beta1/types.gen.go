@@ -1975,7 +1975,7 @@ type DeviceUpdatePolicySpec struct {
 
 // DeviceUpdatedStatus Current status of the device update.
 type DeviceUpdatedStatus struct {
-	// Info Human readable information about the last device update transition.
+	// Info Human-readable detail about the current update status or last update outcome, including an available failure explanation.
 	Info *string `json:"info,omitempty"`
 
 	// Status Status type of the device update.

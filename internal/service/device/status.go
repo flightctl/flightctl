@@ -194,6 +194,9 @@ func updateServerSideDeviceUpdatedStatus(device *domain.Device, ctx context.Cont
 
 func managedDeviceOutOfDateMessage(device *domain.Device) string {
 	baseMessage := "Device could not be updated to the fleet's latest device spec"
+	if message := common.TerminalRollbackMessage(device); message != "" {
+		return fmt.Sprintf("%s: %s", baseMessage, message)
+	}
 	if device.Metadata.Annotations != nil {
 		if lastRolloutError, ok := (*device.Metadata.Annotations)[domain.DeviceAnnotationLastRolloutError]; ok && lastRolloutError != "" {
 			return fmt.Sprintf("%s: %s", baseMessage, lastRolloutError)
