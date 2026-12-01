@@ -137,27 +137,24 @@ func TestInitialize(t *testing.T) {
 	writeErr := errors.New("write failure")
 
 	t.Run("error writing current file", func(t *testing.T) {
-		// current
-		mockReadWriter.EXPECT().WriteFile(gomock.Any(), gomock.Any(), gomock.Any()).Return(writeErr)
+		mockReadWriter.EXPECT().WriteFileDurable(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(writeErr)
 		err := s.Initialize(context.Background())
 		require.ErrorIs(err, errors.ErrWritingRenderedSpec)
 	})
 
 	t.Run("error writing desired file", func(t *testing.T) {
 		// current
-		mockReadWriter.EXPECT().WriteFile(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+		mockReadWriter.EXPECT().WriteFileDurable(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		// desired
-		mockReadWriter.EXPECT().WriteFile(gomock.Any(), gomock.Any(), gomock.Any()).Return(writeErr)
+		mockReadWriter.EXPECT().WriteFileDurable(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(writeErr)
 
 		err := s.Initialize(context.Background())
 		require.ErrorIs(err, errors.ErrWritingRenderedSpec)
 	})
 
 	t.Run("error writing rollback file", func(t *testing.T) {
-		// current
-		mockReadWriter.EXPECT().WriteFile(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
-		// desired
-		mockReadWriter.EXPECT().WriteFile(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+		// current and desired
+		mockReadWriter.EXPECT().WriteFileDurable(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(2).Return(nil)
 		// rollback
 		mockReadWriter.EXPECT().WriteFileDurable(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(writeErr)
 
@@ -166,8 +163,7 @@ func TestInitialize(t *testing.T) {
 	})
 
 	t.Run("successful initialization", func(t *testing.T) {
-		mockReadWriter.EXPECT().WriteFile(gomock.Any(), gomock.Any(), gomock.Any()).Times(2).Return(nil)
-		mockReadWriter.EXPECT().WriteFileDurable(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+		mockReadWriter.EXPECT().WriteFileDurable(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(3).Return(nil)
 		mockPolicyManager.EXPECT().IsReady(context.Background(), gomock.Any()).Return(true).Times(2)
 		err := s.Initialize(context.Background())
 		require.NoError(err)
@@ -217,7 +213,7 @@ func TestEnsure(t *testing.T) {
 		// single loop: all 3 files missing (allMissing=true, anyMissing=true)
 		mockReadWriter.EXPECT().PathExists(gomock.Any()).Times(3).Return(false, nil)
 		// write loop: attempt to write first file and fail
-		mockReadWriter.EXPECT().WriteFile(gomock.Any(), gomock.Any(), gomock.Any()).Return(fileErr)
+		mockReadWriter.EXPECT().WriteFileDurable(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(fileErr)
 		err := s.Ensure()
 		require.ErrorIs(err, errors.ErrWritingRenderedSpec)
 	})
@@ -243,8 +239,7 @@ func TestEnsure(t *testing.T) {
 		mockReadWriter.EXPECT().PathExists(gomock.Any()).Times(1).Return(true, nil)
 		mockReadWriter.EXPECT().PathExists(gomock.Any()).Times(1).Return(false, nil)
 		// write loop: all 3 files reset to "0"
-		mockReadWriter.EXPECT().WriteFile(gomock.Any(), gomock.Any(), gomock.Any()).Times(2).Return(nil)
-		mockReadWriter.EXPECT().WriteFileDurable(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
+		mockReadWriter.EXPECT().WriteFileDurable(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(3).Return(nil)
 		mockReadWriter.EXPECT().ReadFile(gomock.Any()).Return([]byte(`{}`), nil).Times(3)
 		mockPriorityQueue.EXPECT().Add(gomock.Any(), gomock.Any()).Times(1)
 		err := s.Ensure()
@@ -367,16 +362,16 @@ func Test_writeRenderedToFile(t *testing.T) {
 
 	t.Run("returns an error when the write fails", func(t *testing.T) {
 		writeErr := errors.New("some failure")
-		mockWriter.EXPECT().WriteFile(filePath, marshaled, fileio.DefaultFilePermissions).Return(writeErr)
+		mockWriter.EXPECT().WriteFileDurable(filePath, marshaled, fileio.DefaultDirectoryPermissions, fileio.DefaultFilePermissions).Return(writeErr)
 
-		err = writeDeviceToFile(mockWriter, spec, filePath, false)
+		err = writeDeviceToFile(mockWriter, spec, filePath)
 		require.ErrorIs(err, errors.ErrWritingRenderedSpec)
 	})
 
 	t.Run("writes a rendered spec", func(t *testing.T) {
-		mockWriter.EXPECT().WriteFile(filePath, marshaled, fileio.DefaultFilePermissions).Return(nil)
+		mockWriter.EXPECT().WriteFileDurable(filePath, marshaled, fileio.DefaultDirectoryPermissions, fileio.DefaultFilePermissions).Return(nil)
 
-		err = writeDeviceToFile(mockWriter, spec, filePath, false)
+		err = writeDeviceToFile(mockWriter, spec, filePath)
 		require.NoError(err)
 	})
 }
@@ -408,7 +403,7 @@ func TestUpgrade(t *testing.T) {
 				desiredSpec, err := createTestDeviceBytes("flightctl-device:v2")
 				require.NoError(err)
 				mrw.EXPECT().ReadFile(desiredPath).Return(desiredSpec, nil)
-				mrw.EXPECT().WriteFile(currentPath, desiredSpec, gomock.Any()).Return(specErr)
+				mrw.EXPECT().WriteFileDurable(currentPath, desiredSpec, fileio.DefaultDirectoryPermissions, fileio.DefaultFilePermissions).Return(specErr)
 			},
 			expectedError: errors.ErrWritingRenderedSpec,
 		},
@@ -418,7 +413,7 @@ func TestUpgrade(t *testing.T) {
 				desiredSpec, err := createTestDeviceBytes("flightctl-device:v2")
 				require.NoError(err)
 				mrw.EXPECT().ReadFile(desiredPath).Return(desiredSpec, nil)
-				mrw.EXPECT().WriteFile(currentPath, desiredSpec, gomock.Any()).Return(nil)
+				mrw.EXPECT().WriteFileDurable(currentPath, desiredSpec, fileio.DefaultDirectoryPermissions, fileio.DefaultFilePermissions).Return(nil)
 				mrw.EXPECT().WriteFileDurable(rollbackPath, emptySpec, gomock.Any(), gomock.Any()).Return(specErr)
 			},
 			expectedError: errors.ErrWritingRenderedSpec,
@@ -429,7 +424,7 @@ func TestUpgrade(t *testing.T) {
 				desiredSpec, err := createTestDeviceBytes("flightctl-device:v2")
 				require.NoError(err)
 				mrw.EXPECT().ReadFile(desiredPath).Return(desiredSpec, nil)
-				mrw.EXPECT().WriteFile(currentPath, desiredSpec, gomock.Any()).Return(nil)
+				mrw.EXPECT().WriteFileDurable(currentPath, desiredSpec, fileio.DefaultDirectoryPermissions, fileio.DefaultFilePermissions).Return(nil)
 				mrw.EXPECT().WriteFileDurable(rollbackPath, emptySpec, gomock.Any(), gomock.Any()).Return(nil)
 				mpq.EXPECT().Remove(gomock.Any())
 			},
@@ -1220,10 +1215,27 @@ func TestGetDesired(t *testing.T) {
 				// Test doesn't need to push to publisher
 
 				// The difference results in a write call for the desired spec
-				mrw.EXPECT().WriteFile(gomock.Any(), gomock.Any(), gomock.Any()).Return(specErr)
+				mrw.EXPECT().WriteFileDurable(desiredPath, gomock.Any(), fileio.DefaultDirectoryPermissions, fileio.DefaultFilePermissions).Return(specErr)
 			},
 			expectedDevice: nil,
 			expectedError:  errors.ErrWritingRenderedSpec,
+		},
+		{
+			name: "When a new desired version is selected it should persist it durably",
+			setupMocks: func(mpq *MockPriorityQueue, mrw *fileio.MockReadWriter, _ *client.MockManagement, _ *policy.MockManager) {
+				previous, err := json.Marshal(newVersionedDevice("2"))
+				require.NoError(err)
+				desired := newVersionedDevice("3")
+				encoded, err := json.Marshal(desired)
+				require.NoError(err)
+				gomock.InOrder(
+					mrw.EXPECT().ReadFile(desiredPath).Return(previous, nil),
+					mpq.EXPECT().Add(gomock.Any(), gomock.Any()),
+					mpq.EXPECT().Next(gomock.Any()).Return(desired, true),
+					mrw.EXPECT().WriteFileDurable(desiredPath, encoded, fileio.DefaultDirectoryPermissions, fileio.DefaultFilePermissions).Return(nil),
+				)
+			},
+			expectedDevice: newVersionedDevice("3"),
 		},
 		{
 			name: "rejects older version than current desired",

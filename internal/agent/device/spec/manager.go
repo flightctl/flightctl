@@ -705,7 +705,7 @@ func (s *manager) write(ctx context.Context, specType Type, device *v1beta1.Devi
 		}
 	}
 
-	err = writeDeviceToFile(s.deviceReadWriter, device, filePath, specType == Rollback)
+	err = writeDeviceToFile(s.deviceReadWriter, device, filePath)
 	if err != nil {
 		return fmt.Errorf("writing %s: %w", specType, err)
 	}
@@ -797,17 +797,12 @@ func readDeviceFromFile(
 	return &current, nil
 }
 
-func writeDeviceToFile(writer fileio.Writer, device *v1beta1.Device, filePath string, durable bool) error {
+func writeDeviceToFile(writer fileio.Writer, device *v1beta1.Device, filePath string) error {
 	deviceBytes, err := json.Marshal(device)
 	if err != nil {
 		return err
 	}
-	if durable {
-		err = writer.WriteFileDurable(filePath, deviceBytes, fileio.DefaultDirectoryPermissions, fileio.DefaultFilePermissions)
-	} else {
-		err = writer.WriteFile(filePath, deviceBytes, fileio.DefaultFilePermissions)
-	}
-	if err != nil {
+	if err := writer.WriteFileDurable(filePath, deviceBytes, fileio.DefaultDirectoryPermissions, fileio.DefaultFilePermissions); err != nil {
 		return fmt.Errorf("%w: writing to %q: %w", errors.ErrWritingRenderedSpec, filePath, err)
 	}
 	return nil
