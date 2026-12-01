@@ -39,7 +39,22 @@ import (
 )
 
 func dispatchAdmissionEvent(ctx context.Context, suite *ServiceTestSuite, handler enrollmentrequest.Service, message worker_client.EventWithOrgId) {
-	dispatchEnrollmentTestEvent(ctx, suite, tasks.TaskConsumer{EnrollmentRequestSvc: handler}, message)
+	publisher := queues.NewMockQueueProducer(suite.ctrl)
+	messages := []worker_client.EventWithOrgId{message}
+	publisher.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, payload []byte, _ int64) error {
+		var scheduled worker_client.EventWithOrgId
+		if err := json.Unmarshal(payload, &scheduled); err != nil {
+			return err
+		}
+		messages = append(messages, scheduled)
+		return nil
+	}).AnyTimes()
+	dependencies := tasks.TaskConsumer{EnrollmentRequestSvc: handler, QueuePublisher: publisher}
+	for len(messages) != 0 {
+		next := messages[0]
+		messages = messages[1:]
+		dispatchEnrollmentTestEvent(ctx, suite, dependencies, next)
+	}
 }
 
 func dispatchEnrollmentTestEvent(ctx context.Context, suite *ServiceTestSuite, dependencies tasks.TaskConsumer, message worker_client.EventWithOrgId) {

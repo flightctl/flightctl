@@ -90,33 +90,36 @@ func (h *ServiceHandler) updateStatus(ctx context.Context, orgId uuid.UUID, reso
 		}
 		current := mutation.EnrollmentRequest
 		status := *resource.Status
+		status.Certificate = nil
+		status.Approval = nil
 		status.EnrollmentCertificateName = nil
 		status.EnrollmentPolicyName = nil
 		status.EnrollmentPolicyResourceVersion = nil
+		domain.RemoveStatusCondition(&status.Conditions, domain.ConditionTypeEnrollmentRequestApproved)
 		domain.RemoveStatusCondition(&status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending)
 		if current.Status != nil {
+			status.Certificate = current.Status.Certificate
+			status.Approval = current.Status.Approval
 			status.EnrollmentCertificateName = current.Status.EnrollmentCertificateName
 			status.EnrollmentPolicyName = current.Status.EnrollmentPolicyName
 			status.EnrollmentPolicyResourceVersion = current.Status.EnrollmentPolicyResourceVersion
+			if approved := domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved); approved != nil {
+				domain.SetStatusCondition(&status.Conditions, *approved)
+			}
 			if current.Status.EnrollmentCertificateName != nil {
 				domain.RemoveStatusCondition(&status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified)
 				if proof := domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified); proof != nil {
 					domain.SetStatusCondition(&status.Conditions, *proof)
 				}
 			}
-			if !enrollmentrequeststore.Pending(current) {
-				status.Certificate = current.Status.Certificate
-				status.Approval = current.Status.Approval
-				for _, conditionType := range []domain.ConditionType{domain.ConditionTypeEnrollmentRequestApproved, domain.ConditionTypeEnrollmentRequestDenied} {
-					if condition := domain.FindStatusCondition(current.Status.Conditions, conditionType); condition != nil {
-						domain.SetStatusCondition(&status.Conditions, *condition)
-					}
+			pending := enrollmentrequeststore.Pending(current)
+			if pending {
+				if condition := domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending); condition != nil {
+					domain.SetStatusCondition(&status.Conditions, *condition)
 				}
-			} else if pending := domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending); pending != nil {
-				domain.SetStatusCondition(&status.Conditions, *pending)
 			}
 			if denied := domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied); denied != nil &&
-				domain.FindStatusCondition(status.Conditions, domain.ConditionTypeEnrollmentRequestDenied) == nil {
+				(!pending || domain.FindStatusCondition(status.Conditions, domain.ConditionTypeEnrollmentRequestDenied) == nil) {
 				domain.SetStatusCondition(&status.Conditions, *denied)
 			}
 		}

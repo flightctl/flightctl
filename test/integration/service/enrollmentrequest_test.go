@@ -305,9 +305,8 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 
 	// PUT /api/v1/enrollmentrequests/{name}/status
 	Context("Status subresource operations", func() {
-		DescribeTable("should handle status updates based on context and approval state",
+		DescribeTable("should preserve server-owned fields when replacing status",
 			func(approveFirst bool,
-				isExternalRequest bool,
 				statusUpdateFunc func(api.EnrollmentRequest) api.EnrollmentRequest,
 				expectedERStatusMatcher types.GomegaMatcher,
 				statusMatcher types.GomegaMatcher,
@@ -366,32 +365,32 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 				Expect(final.Metadata.CreationTimestamp).To(Equal(setupResult.Metadata.CreationTimestamp))
 				Expect(final).To(expectedERStatusMatcher, "Status should match expected after read back")
 			},
-			Entry("internal request should always succeed",
+			Entry("a report should not approve a pending request",
 				false, // Don't approve first
-				false, // Internal request
 				func(er api.EnrollmentRequest) api.EnrollmentRequest {
 					er.Status = &api.EnrollmentRequestStatus{
+						Certificate: lo.ToPtr("reported certificate"),
+						Approval:    &api.EnrollmentRequestApprovalStatus{Approved: true},
 						Conditions: []api.Condition{
 							{
-								Type:    api.ConditionTypeEnrollmentRequestApproved,
-								Status:  api.ConditionStatusTrue,
-								Reason:  "InternalApproval",
-								Message: "Should be allowed",
+								Type:   api.ConditionTypeEnrollmentRequestApproved,
+								Status: api.ConditionStatusTrue,
+								Reason: "ReportedApproval",
 							},
 						},
 					}
 					return er
 				},
-				HaveField("Status.Conditions", ContainElement(And(
-					HaveField("Reason", "InternalApproval"),
-					HaveField("Message", "Should be allowed"),
-				))),
+				And(
+					HaveField("Status.Certificate", BeNil()),
+					HaveField("Status.Approval", BeNil()),
+					HaveField("Status.Conditions", Not(ContainElement(HaveField("Reason", "ReportedApproval")))),
+				),
 				BeEquivalentTo(http.StatusOK),
 			),
 
 			Entry("external request after approval should preserve admission and discard pending status",
 				true, // Approve first
-				true, // External request
 				func(er api.EnrollmentRequest) api.EnrollmentRequest {
 					er.Status = &api.EnrollmentRequestStatus{
 						Conditions: []api.Condition{
@@ -419,14 +418,13 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 
 			Entry("a different creation timestamp should be ignored",
 				false, // Don't approve first
-				false, // Internal request
 				func(er api.EnrollmentRequest) api.EnrollmentRequest {
 					er.Metadata.CreationTimestamp = lo.ToPtr(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC))
 					er.Status = &api.EnrollmentRequestStatus{
 						Conditions: []api.Condition{
 							{
-								Type:    api.ConditionTypeEnrollmentRequestApproved,
-								Status:  api.ConditionStatusTrue,
+								Type:    api.ConditionTypeCertificateSigningRequestDenied,
+								Status:  api.ConditionStatusFalse,
 								Reason:  "DifferentCreationTimestamp",
 								Message: "Should be allowed",
 							},

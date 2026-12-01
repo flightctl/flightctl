@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	enrollmentservice "github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
 	"github.com/flightctl/flightctl/internal/worker_client"
+	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/mock"
@@ -20,41 +22,88 @@ import (
 func TestEnrollmentAdmissionDispatch(t *testing.T) {
 	for _, kind := range []string{domain.EnrollmentRequestKind, domain.EnrollmentApprovalPolicyKind} {
 		for _, reason := range []domain.EventReason{domain.EventReasonResourceCreated, domain.EventReasonResourceUpdated, domain.EventReasonResourceDeleted} {
-			t.Run("When dispatching "+kind+" "+string(reason)+" it should preserve scope and acknowledge after reevaluation", func(t *testing.T) {
-				service := enrollmentservice.NewMockService(gomock.NewController(t))
+			t.Run("When dispatching "+kind+" "+string(reason)+" it should handle only relevant events", func(t *testing.T) {
+				ctrl := gomock.NewController(t)
+				service := enrollmentservice.NewMockService(ctrl)
+				publisher := queues.NewMockQueueProducer(ctrl)
 				orgID := uuid.New()
 				event := domain.Event{InvolvedObject: domain.ObjectReference{Kind: kind, Name: "request"}, Reason: reason}
 				payload, err := json.Marshal(worker_client.EventWithOrgId{OrgId: orgID, Event: event})
 				require.NoError(t, err)
 				reconciles := kind != domain.EnrollmentRequestKind || reason != domain.EventReasonResourceDeleted
-				evaluated := false
+				handled := false
 				if reconciles {
-					calls := make([]any, 0, 2)
-					name := "request"
 					if kind == domain.EnrollmentApprovalPolicyKind {
-						name = "affected-er"
-						calls = append(calls, service.EXPECT().ListPendingEnrollmentRequests(gomock.Any(), orgID, "", 100).
+						list := service.EXPECT().ListPendingEnrollmentRequests(gomock.Any(), orgID, "", enrollmentAdmissionPageSize).
 							DoAndReturn(func(ctx context.Context, _ uuid.UUID, _ string, _ int) ([]string, error) {
 								_, hasDeadline := ctx.Deadline()
-								require.False(t, hasDeadline)
+								require.True(t, hasDeadline)
 								return []string{"affected-er"}, nil
-							}))
+							})
+						queued := publisher.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, payload []byte, _ int64) error {
+							var message worker_client.EventWithOrgId
+							require.NoError(t, json.Unmarshal(payload, &message))
+							require.Equal(t, orgID, message.OrgId)
+							require.Equal(t, domain.ObjectReference{Kind: domain.EnrollmentRequestKind, Name: "affected-er"}, message.Event.InvolvedObject)
+							require.Equal(t, eventReasonEnrollmentAdmissionRequested, message.Event.Reason)
+							handled = true
+							return nil
+						})
+						gomock.InOrder(list, queued)
+					} else {
+						service.EXPECT().TryAutoApproveEnrollmentRequest(gomock.Any(), orgID, "request").Do(func(context.Context, uuid.UUID, string) {
+							handled = true
+						}).Return(nil)
 					}
-					calls = append(calls, service.EXPECT().TryAutoApproveEnrollmentRequest(gomock.Any(), orgID, name).Do(func(context.Context, uuid.UUID, string) {
-						evaluated = true
-					}).Return(nil))
-					gomock.InOrder(calls...)
 				}
 				consumer := &MockConsumer{}
 				consumer.On("Complete", mock.Anything, "entry", payload, nil).Run(func(mock.Arguments) {
-					require.Equal(t, reconciles, evaluated)
+					require.Equal(t, reconciles, handled)
 				}).Return(nil).Once()
-				err = (TaskConsumer{EnrollmentRequestSvc: service}).dispatch()(context.Background(), payload, "entry", consumer, logrus.New())
+				err = (TaskConsumer{EnrollmentRequestSvc: service, QueuePublisher: publisher}).dispatch()(t.Context(), payload, "entry", consumer, logrus.New())
 				require.NoError(t, err)
 				consumer.AssertExpectations(t)
 			})
 		}
 	}
+}
+
+func TestEnrollmentPolicyAdmissionQueuesOnePage(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	service := enrollmentservice.NewMockService(ctrl)
+	publisher := queues.NewMockQueueProducer(ctrl)
+	consumer := TaskConsumer{EnrollmentRequestSvc: service, QueuePublisher: publisher}
+	orgID := uuid.New()
+	message := worker_client.EventWithOrgId{OrgId: orgID, Event: domain.Event{
+		Reason:         domain.EventReasonResourceUpdated,
+		InvolvedObject: domain.ObjectReference{Kind: domain.EnrollmentApprovalPolicyKind, Name: "policy"},
+	}}
+	names := make([]string, enrollmentAdmissionPageSize)
+	for i := range names {
+		names[i] = fmt.Sprintf("request-%03d", i)
+	}
+	service.EXPECT().ListPendingEnrollmentRequests(gomock.Any(), orgID, "", enrollmentAdmissionPageSize).Return(names, nil)
+	queued := make([]worker_client.EventWithOrgId, 0, len(names)+1)
+	publisher.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, payload []byte, _ int64) error {
+		var task worker_client.EventWithOrgId
+		require.NoError(t, json.Unmarshal(payload, &task))
+		queued = append(queued, task)
+		return nil
+	}).Times(len(names) + 1)
+
+	require.NoError(t, consumer.reconcileEnrollmentAdmission(t.Context(), message))
+	require.Len(t, queued, len(names)+1)
+	for i, name := range names {
+		require.Equal(t, orgID, queued[i].OrgId)
+		require.Equal(t, domain.ObjectReference{Kind: domain.EnrollmentRequestKind, Name: name}, queued[i].Event.InvolvedObject)
+	}
+	continuation := queued[len(names)]
+	require.Equal(t, orgID, continuation.OrgId)
+	require.Equal(t, message.Event.InvolvedObject, continuation.Event.InvolvedObject)
+	require.Equal(t, names[len(names)-1], continuation.EnrollmentAdmissionAfter)
+	require.True(t, shouldReevaluateEnrollment(continuation.Event))
+	service.EXPECT().ListPendingEnrollmentRequests(gomock.Any(), orgID, names[len(names)-1], enrollmentAdmissionPageSize).Return(nil, nil)
+	require.NoError(t, consumer.reconcileEnrollmentAdmission(t.Context(), continuation))
 }
 
 func TestEnrollmentAdmissionDispatchRetriesFailure(t *testing.T) {

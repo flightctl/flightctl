@@ -23,6 +23,7 @@ Flight Control evaluates up to 32 enabled policies per enrollment certificate.
 If a certificate has more than 32 enabled policies, requests that use it stay pending.
 
 For a device that starts a TPM challenge, automatic evaluation waits for its result.
+A matching policy with available approval quota can require a new challenge when the enrollment certificate changes.
 A request without verified TPM can pass a policy that does not require it.
 A pending request remains available for manual approval.
 Omit `spec.approvalLimit` to allow unlimited approvals under a policy.
@@ -76,6 +77,7 @@ NAME                                                  APPROVAL  APPROVER  APPROV
 ```
 
 Once approved, the device will get issued its initial management certificate and get registered to the device inventory and is now ready to be managed.
+Flight Control records the approval and management certificate as part of that operation.
 Repeating the approval returns the recorded approver, timestamp, and labels.
 If an enrollment request changes while approval is in progress, the API returns a conflict. Review the current request before retrying approval.
 

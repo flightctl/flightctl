@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -82,8 +83,10 @@ func (f *fakeEnrollmentRequestStore) WithTransaction(ctx context.Context, apply 
 	if err != nil {
 		return err
 	}
+	deviceOrgs := maps.Clone(f.devices.orgs)
 	if err := apply(ctx); err != nil {
 		f.devices.items, f.items = *devices, *requests
+		f.devices.orgs = deviceOrgs
 		return err
 	}
 	return nil
@@ -211,7 +214,7 @@ func (f *fakeEnrollmentRequestStore) List(ctx context.Context, orgId uuid.UUID, 
 }
 
 func (f *fakeEnrollmentRequestStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
-	if f.devices.items[name] != nil {
+	if device := f.devices.items[name]; device != nil && device.Spec != nil && f.devices.orgs[name] == orgId {
 		return false, enrollmentrequeststore.ErrEnrolledDeviceExists
 	}
 	if _, exists := f.items[name]; !exists {
@@ -250,11 +253,13 @@ func (f *fakeEnrollmentRequestStore) DenyEnrollmentRequestsForRevokedCredential(
 type fakeDeviceStore struct {
 	devicestore.Store
 	items map[string]*domain.Device
+	orgs  map[string]uuid.UUID
 }
 
 func newFakeDeviceStore() *fakeDeviceStore {
 	return &fakeDeviceStore{
 		items: map[string]*domain.Device{},
+		orgs:  map[string]uuid.UUID{},
 	}
 }
 
@@ -272,6 +277,7 @@ func (f *fakeDeviceStore) Create(ctx context.Context, orgId uuid.UUID, device *d
 		return nil, flterrors.ErrDuplicateName
 	}
 	f.items[name] = device
+	f.orgs[name] = orgId
 	return device, nil
 }
 
@@ -280,8 +286,10 @@ func (f *fakeDeviceStore) WithTransaction(ctx context.Context, fn func(context.C
 	for name, device := range f.items {
 		itemsBeforeTransaction[name] = device
 	}
+	orgsBeforeTransaction := maps.Clone(f.orgs)
 	if err := fn(ctx); err != nil {
 		f.items = itemsBeforeTransaction
+		f.orgs = orgsBeforeTransaction
 		return err
 	}
 	return nil
@@ -292,6 +300,7 @@ func (f *fakeDeviceStore) CreateOrUpdate(ctx context.Context, orgId uuid.UUID, d
 	existing := f.items[name]
 	created := existing == nil
 	f.items[name] = device
+	f.orgs[name] = orgId
 	return device, existing, created, nil
 }
 
@@ -715,13 +724,15 @@ func TestDeleteEnrollmentRequest(t *testing.T) {
 		require.Len(t, fakeEvents.deleted, 1)
 	})
 
-	t.Run("When a device with the same name exists it should return conflict", func(t *testing.T) {
+	t.Run("When an enrolled device with the same name exists in the organization it should return conflict", func(t *testing.T) {
 		h, fakeStore, fakeDevices, _, _ := newTestHandler(t)
+		orgID := uuid.New()
 		er := testEnrollmentRequest("foo")
 		fakeStore.items["foo"] = &er
-		fakeDevices.items["foo"] = &domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr("foo")}}
+		_, err := fakeDevices.Create(t.Context(), orgID, &domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr("foo")}, Spec: &domain.DeviceSpec{}}, nil)
+		require.NoError(t, err)
 
-		status := h.DeleteEnrollmentRequest(context.Background(), uuid.New(), "foo")
+		status := h.DeleteEnrollmentRequest(t.Context(), orgID, "foo")
 		require.Equal(t, statusConflictCode, status.Code)
 		require.Contains(t, fakeStore.items, "foo")
 	})
@@ -898,10 +909,17 @@ func TestReplaceEnrollmentRequestStatusPreservesUnboundRequest(t *testing.T) {
 	requests.items[name] = &domain.EnrollmentRequest{Metadata: domain.ObjectMeta{Name: &name}}
 	result, status := handler.ReplaceEnrollmentRequestStatus(t.Context(), uuid.New(), name, domain.EnrollmentRequest{
 		Metadata: domain.ObjectMeta{Name: &name},
-		Status:   &domain.EnrollmentRequestStatus{EnrollmentCertificateName: lo.ToPtr("other-credential")},
+		Status: &domain.EnrollmentRequestStatus{
+			EnrollmentCertificateName: lo.ToPtr("other-credential"),
+			Certificate:               lo.ToPtr("reported certificate"),
+			Approval:                  &domain.EnrollmentRequestApprovalStatus{Approved: true},
+			Conditions:                []domain.Condition{{Type: domain.ConditionTypeEnrollmentRequestApproved, Status: domain.ConditionStatusTrue}},
+		},
 	})
 	require.Equal(t, statusSuccessCode, status.Code)
 	require.Nil(t, result.Status.EnrollmentCertificateName)
+	require.True(t, enrollmentrequeststore.Pending(result))
+	require.Nil(t, domain.FindStatusCondition(result.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved))
 }
 
 func TestReplaceEnrollmentRequestStatusPreservesAdmission(t *testing.T) {

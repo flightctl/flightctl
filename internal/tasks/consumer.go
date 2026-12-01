@@ -201,13 +201,7 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 		if shouldReevaluateEnrollment(eventWithOrgId.Event) {
 			taskName = "enrollmentAdmission"
 			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
-				admissionCtx := ctx
-				if eventWithOrgId.Event.InvolvedObject.Kind == domain.EnrollmentApprovalPolicyKind {
-					// A policy event scans the entire organization and still
-					// needs to stop when the worker shuts down.
-					admissionCtx = workerCtx
-				}
-				return ReconcileEnrollmentAdmission(admissionCtx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.EnrollmentRequestSvc)
+				return d.reconcileEnrollmentAdmission(ctx, eventWithOrgId)
 			})
 			errorMessages = appendErrorMessage(errorMessages, taskName, err)
 		}

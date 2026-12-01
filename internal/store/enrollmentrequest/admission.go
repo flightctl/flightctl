@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"math"
 
 	"github.com/flightctl/flightctl/internal/domain"
@@ -50,7 +51,7 @@ func (s *EnrollmentRequestStore) GetAdmissionSnapshot(ctx context.Context, orgID
 		return snapshot, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read enrollment credential %q: %w", *request.Status.EnrollmentCertificateName, err)
 	}
 	snapshot.Credential, err = credential.ToApiResource()
 	return snapshot, err
@@ -61,7 +62,7 @@ func (s *EnrollmentRequestStore) ListEnabledPolicies(ctx context.Context, orgID 
 	err := s.getDB(ctx).Where("org_id = ? AND certificate_name = ? AND spec @> ?", orgID, certificateName, `{"enabled":true}`).
 		Order("name").Limit(enrollmentpolicy.MaxCandidates + 1).Find(&records).Error
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list enabled enrollment policies for credential %q: %w", certificateName, err)
 	}
 	policies, err := model.EnrollmentApprovalPoliciesToApiResource(records, nil, nil)
 	return policies.Items, err
@@ -117,7 +118,10 @@ func requireCurrentCredential(tx *gorm.DB, orgID uuid.UUID, metadata domain.Obje
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return flterrors.ErrResourceVersionConflict
 	}
-	return err
+	if err != nil {
+		return fmt.Errorf("lock enrollment credential %q for admission: %w", lo.FromPtr(metadata.Name), err)
+	}
+	return nil
 }
 
 func incrementEnrollmentCount(tx *gorm.DB, orgID uuid.UUID, policy *domain.EnrollmentApprovalPolicy) error {
@@ -135,7 +139,7 @@ func incrementEnrollmentCount(tx *gorm.DB, orgID uuid.UUID, policy *domain.Enrol
 		Where("org_id = ? AND name = ? AND resource_version IS NOT DISTINCT FROM ?", orgID, record.Name, record.ResourceVersion).
 		Updates(map[string]any{"status": record.Status, "resource_version": gorm.Expr("COALESCE(resource_version, 0) + 1")})
 	if updated.Error != nil {
-		return updated.Error
+		return fmt.Errorf("increment enrollment count for policy %q: %w", record.Name, updated.Error)
 	}
 	if updated.RowsAffected != 1 {
 		return flterrors.ErrResourceVersionConflict

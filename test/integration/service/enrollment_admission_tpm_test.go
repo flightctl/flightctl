@@ -13,12 +13,14 @@ import (
 	pb "github.com/flightctl/flightctl/api/grpc/v1"
 	"github.com/flightctl/flightctl/internal/api_server/agentserver"
 	"github.com/flightctl/flightctl/internal/api_server/middleware"
+	icrypto "github.com/flightctl/flightctl/internal/crypto"
 	"github.com/flightctl/flightctl/internal/domain"
 	policyservice "github.com/flightctl/flightctl/internal/service/enrollmentapprovalpolicy"
 	"github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	"github.com/flightctl/flightctl/internal/service/events"
 	policystore "github.com/flightctl/flightctl/internal/store/enrollmentapprovalpolicy"
 	enrollmentstore "github.com/flightctl/flightctl/internal/store/enrollmentrequest"
+	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/tpm"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/internal/worker_client"
@@ -76,7 +78,8 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 
 		var request domain.EnrollmentRequest
 		var simulatedTPM tpm.Session
-		verified := change == "verified" || change == "legacy"
+		retryProof := change == "legacy" || change == "changed-credential"
+		verified := change == "verified" || retryProof
 		if verified {
 			request, simulatedTPM = simulatedTPMRequest()
 		} else {
@@ -94,7 +97,7 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 				Type: domain.ConditionTypeEnrollmentRequestTPMVerified, Status: domain.ConditionStatusFalse, Reason: domain.TPMChallengeRequiredReason,
 			}},
 		}
-		if change == "legacy" {
+		if retryProof || change == "quota" {
 			request.Status.Conditions[0].Status = domain.ConditionStatusTrue
 			request.Status.Conditions[0].Reason = domain.TPMChallengeSucceededReason
 		}
@@ -102,6 +105,15 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 		created, err := requests.Create(ctx, suite.OrgID, &request)
 		Expect(err).NotTo(HaveOccurred())
 		name := *created.Metadata.Name
+		if change == "changed-credential" {
+			previous, status := suite.CertificateSigningRequest.CreateCertificateSigningRequest(ctx, suite.OrgID, CreateTestCSR())
+			Expect(status.Code).To(Equal(int32(201)), status.Message)
+			previousLeaf, err := fcrypto.ParseCertificatePEM(*previous.Status.Certificate)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(suite.DB.WithContext(ctx).Model(&model.EnrollmentRequest{}).
+				Where("org_id = ? AND name = ?", suite.OrgID, name).
+				Update("tpm_credential_digest", icrypto.CertificateDigest(previousLeaf.Raw)).Error).To(Succeed())
+		}
 
 		producer := queues.NewMockQueueProducer(suite.ctrl)
 		var queued []worker_client.EventWithOrgId
@@ -122,13 +134,16 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 		Expect(err).NotTo(HaveOccurred())
 		policies, err := policyservice.NewServiceHandler(policyStore, validator, suite.caClient.Cfg.DeviceEnrollmentSignerName, eventSvc, suite.Log)
 		Expect(err).NotTo(HaveOccurred())
+		policySpec := domain.EnrollmentApprovalPolicySpec{
+			CertificateName: *credential.Metadata.Name, Enabled: true, MatchExpression: "true",
+			RequireTPMVerification: verified || change == "quota",
+			DeviceLabels:           map[string]string{},
+		}
+		if change == "quota" {
+			policySpec.ApprovalLimit = lo.ToPtr(int32(0))
+		}
 		_, status = policies.CreateEnrollmentApprovalPolicy(ctx, suite.OrgID, domain.EnrollmentApprovalPolicy{
-			Metadata: domain.ObjectMeta{Name: lo.ToPtr("admission")},
-			Spec: domain.EnrollmentApprovalPolicySpec{
-				CertificateName: *credential.Metadata.Name, Enabled: true, MatchExpression: "true",
-				RequireTPMVerification: verified,
-				DeviceLabels:           map[string]string{},
-			},
+			Metadata: domain.ObjectMeta{Name: lo.ToPtr("admission")}, Spec: policySpec,
 		})
 		Expect(status.Code).To(Equal(int32(201)), status.Message)
 		if change == "legacy" {
@@ -145,15 +160,20 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 		createdEvent := worker_client.EventWithOrgId{OrgId: suite.OrgID, Event: domain.Event{
 			Reason: domain.EventReasonResourceCreated, InvolvedObject: domain.ObjectReference{Kind: domain.EnrollmentRequestKind, Name: name},
 		}}
-		if change == "legacy" || change == "before" || change == "verified" {
+		if verified || change == "before" || change == "quota" {
 			dispatchAdmissionEvent(ctx, suite, handler, createdEvent)
 			pending, status := handler.GetEnrollmentRequest(ctx, suite.OrgID, name)
 			Expect(status.Code).To(Equal(int32(200)), status.Message)
 			Expect(pending.Status.Certificate).To(BeNil())
 			Expect(domain.FindStatusCondition(pending.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved)).To(BeNil())
-			if change == "legacy" {
+			if retryProof {
 				Expect(domain.FindStatusCondition(pending.Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending).Reason).To(Equal("TPMVerificationRequired"))
 				Expect(domain.FindStatusCondition(pending.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified)).To(HaveField("Reason", domain.TPMChallengeRequiredReason))
+			}
+			if change == "quota" {
+				Expect(domain.FindStatusCondition(pending.Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending)).To(HaveField("Reason", "PolicyApprovalLimitReached"))
+				Expect(domain.FindStatusCondition(pending.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified)).To(HaveField("Reason", domain.TPMChallengeSucceededReason))
+				return
 			}
 		}
 
@@ -175,7 +195,7 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 		}
 		stream.beforeProof = func() {
 			switch change {
-			case "verified", "legacy":
+			case "verified", "legacy", "changed-credential":
 				challenge := stream.replies[0].GetChallenge()
 				proof.Secret, err = simulatedTPM.SolveChallenge(challenge.CredentialBlob, challenge.EncryptedSecret)
 				Expect(err).NotTo(HaveOccurred())
@@ -264,6 +284,8 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 		Entry("when the create event is delivered after definitive challenge failure", "after"),
 		Entry("when a verified TPM challenge unlocks a TPM-required policy", "verified"),
 		Entry("when an older request already has an unbound success condition", "legacy"),
+		Entry("when the previous challenge used a different enrollment leaf", "changed-credential"),
+		Entry("when the TPM policy has no quota for another approval", "quota"),
 		Entry("when the enrollment CSR changes during the challenge", "replaced"),
 		Entry("when the issuing credential is revoked during the challenge", "revoked"))
 })

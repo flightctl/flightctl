@@ -22,7 +22,6 @@ import (
 	policystore "github.com/flightctl/flightctl/internal/store/enrollmentapprovalpolicy"
 	enrollmentstore "github.com/flightctl/flightctl/internal/store/enrollmentrequest"
 	"github.com/flightctl/flightctl/internal/store/model"
-	"github.com/flightctl/flightctl/internal/tasks"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/internal/worker_client"
 	"github.com/flightctl/flightctl/pkg/queues"
@@ -149,9 +148,6 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(err).NotTo(HaveOccurred())
 		return created
 	}
-	event := func(name string) domain.Event {
-		return domain.Event{InvolvedObject: domain.ObjectReference{Kind: domain.EnrollmentRequestKind, Name: name}, Reason: domain.EventReasonResourceCreated}
-	}
 	count := func() int64 {
 		var policy model.EnrollmentApprovalPolicy
 		Expect(suite.DB.WithContext(suite.Ctx).Unscoped().Where("org_id = ? AND name = ?", suite.OrgID, "policy").Take(&policy).Error).To(Succeed())
@@ -180,7 +176,7 @@ var _ = Describe("Enrollment admission", func() {
 			icrypto.NewCAClient(suite.caClient.Cfg, ca), suite.kvStore, events.NewServiceHandler(suite.EventStore, suite.workerClient, suite.Log),
 			suite.Log, nil, "", "", suite.EnrollmentHookPolicy, suite.NotifySecretsStore)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(name), replayHandler)).To(Succeed())
+		Expect(replayHandler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name)).To(Succeed())
 		Expect(ca.calls.Load()).To(BeZero())
 		return load(name)
 	}
@@ -205,14 +201,14 @@ var _ = Describe("Enrollment admission", func() {
 		certificate := backend.GetCABundleX509()[0]
 		certificate.NotBefore = time.Now().Add(-2 * time.Hour)
 		certificate.NotAfter = time.Now().Add(-time.Hour)
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(name), handler)).To(MatchError(ContainSubstring("outside its validity period")))
+		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name)).To(MatchError(ContainSubstring("outside its validity period")))
 		assertRollback(name)
 	})
 	DescribeTable("When admission commits before a spec mutation it should preserve the committed result", func(operation string) {
 		request := create()
 		name := *request.Metadata.Name
 		if operation == "approved patch" {
-			Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(name), handler)).To(Succeed())
+			Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name)).To(Succeed())
 		} else {
 			table := "enrollment_requests"
 			if operation == "racing replace" {
@@ -221,7 +217,7 @@ var _ = Describe("Enrollment admission", func() {
 			var admitted atomic.Bool
 			Expect(suite.DB.Callback().Query().After("gorm:query").Register("admission_before_mutation", func(tx *gorm.DB) {
 				if tx.Statement.Table == table && admitted.CompareAndSwap(false, true) {
-					Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(name), handler)).To(Succeed())
+					Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name)).To(Succeed())
 
 				}
 			})).To(Succeed())
@@ -247,7 +243,7 @@ var _ = Describe("Enrollment admission", func() {
 	It("When the approval event expires a repeated event should still avoid signing", func() {
 		request := create()
 		name := *request.Metadata.Name
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(name), handler)).To(Succeed())
+		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name)).To(Succeed())
 		original := load(name)
 		cutoff := lo.FromPtr(approvalEvent(name).Metadata.CreationTimestamp).Add(time.Second)
 		_, err := suite.EventStore.DeleteOlderThan(suite.Ctx, cutoff)
@@ -265,7 +261,7 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(suite.DB.WithContext(suite.Ctx).Exec("UPDATE enrollment_approval_policies SET spec = spec - 'approvalLimit' WHERE org_id = ?", suite.OrgID).Error).To(Succeed())
 		for index := 0; index < 2; index++ {
 			request := create()
-			Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(*request.Metadata.Name), handler)).To(Succeed())
+			Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *request.Metadata.Name)).To(Succeed())
 		}
 		Expect(count()).To(Equal(int64(2)))
 	})
@@ -273,7 +269,7 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(suite.DB.WithContext(suite.Ctx).Exec("UPDATE enrollment_approval_policies SET spec = spec - 'approvalLimit' WHERE org_id = ?", suite.OrgID).Error).To(Succeed())
 		request := create()
 		name := *request.Metadata.Name
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(name), handler)).To(Succeed())
+		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name)).To(Succeed())
 		original := approvalEvent(name)
 		certificate := load(name).Status.Certificate
 		deleted, err := suite.DeviceStore.Delete(suite.Ctx, suite.OrgID, name, nil)
@@ -284,7 +280,7 @@ var _ = Describe("Enrollment admission", func() {
 			Status: &domain.EnrollmentRequestStatus{EnrollmentCertificateName: &credentialName, Conditions: []domain.Condition{}},
 		})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(name), handler)).To(Succeed())
+		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name)).To(Succeed())
 		current := load(name)
 		Expect(current.Status.Certificate).NotTo(BeNil())
 		Expect(current.Status.Certificate).NotTo(Equal(certificate))
@@ -301,7 +297,7 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(status.Code).To(Equal(int32(200)))
 		credential.Status.Revocation = &domain.EnrollmentCertificateRevocation{RevokedAt: time.Now(), Reason: "test", RevokedBy: "test"}
 		Expect(suite.DB.WithContext(suite.Ctx).Model(&model.CertificateSigningRequest{}).Where("org_id = ? AND name = ?", suite.OrgID, credentialName).Update("status", model.MakeJSONField(credential.Status)).Error).To(Succeed())
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(*request.Metadata.Name), handler)).To(Succeed())
+		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *request.Metadata.Name)).To(Succeed())
 		assertRollback(*request.Metadata.Name)
 	})
 	It("When many policies exist it should bound candidates for the selected credential", func() {
@@ -328,13 +324,13 @@ var _ = Describe("Enrollment admission", func() {
 
 		request := create()
 		name := *request.Metadata.Name
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(name), handler)).To(Succeed())
+		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name)).To(Succeed())
 		Expect(load(name).Status.Certificate).NotTo(BeNil())
 	})
 	It("When a committed response is lost it should replay original certificate and provenance without the signer", func() {
 		request := create()
 		name := *request.Metadata.Name
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(name), handler)).To(Succeed())
+		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name)).To(Succeed())
 		certificate := lo.FromPtr(load(name).Status.Certificate)
 		Expect(certificate).NotTo(BeEmpty())
 		approvals := approvalEvents(name)
@@ -351,14 +347,14 @@ var _ = Describe("Enrollment admission", func() {
 	})
 	It("When a stale status follows admission it should preserve the committed certificate and provenance", func() {
 		request := create()
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(*request.Metadata.Name), handler)).To(Succeed())
+		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *request.Metadata.Name)).To(Succeed())
 		committed := load(*request.Metadata.Name)
 		result, status := handler.ReplaceEnrollmentRequestStatus(suite.Ctx, suite.OrgID, *request.Metadata.Name, *request)
 		Expect(status.Code).To(Equal(int32(200)))
 		Expect(result.Status.Certificate).To(Equal(committed.Status.Certificate))
 		Expect(result.Status.Approval).To(Equal(committed.Status.Approval))
 		Expect(load(*request.Metadata.Name).Status).To(Equal(committed.Status))
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(*request.Metadata.Name), handler)).To(Succeed())
+		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *request.Metadata.Name)).To(Succeed())
 		Expect(count()).To(Equal(int64(1)))
 	})
 	It("When workers contend for the final slot it should commit one device and count once", func() {
@@ -370,7 +366,7 @@ var _ = Describe("Enrollment admission", func() {
 			if index%2 == 0 {
 				name = *second.Metadata.Name
 			}
-			wait.Go(func() { errorsOut <- tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(name), handler) })
+			wait.Go(func() { errorsOut <- handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name) })
 		}
 		wait.Wait()
 		close(errorsOut)
@@ -421,7 +417,7 @@ var _ = Describe("Enrollment admission", func() {
 			Expect(suite.DB.Callback().Update().Before("gorm:update").Register("admission_failure", fail)).To(Succeed())
 			DeferCleanup(func() { Expect(suite.DB.Callback().Update().Remove("admission_failure")).To(Succeed()) })
 		}
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(*request.Metadata.Name), handler)).To(MatchError(ContainSubstring(injected.Error())))
+		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *request.Metadata.Name)).To(MatchError(ContainSubstring(injected.Error())))
 		Expect(failures.Load()).To(Equal(int32(1)))
 		assertRollback(*request.Metadata.Name)
 		Expect(publications.Load()).To(BeZero())
@@ -430,7 +426,7 @@ var _ = Describe("Enrollment admission", func() {
 		} else {
 			Expect(suite.DB.Callback().Update().Remove("admission_failure")).To(Succeed())
 		}
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(*request.Metadata.Name), handler)).To(Succeed())
+		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *request.Metadata.Name)).To(Succeed())
 		Expect(count()).To(Equal(int64(1)))
 		Expect(publications.Load()).To(BeNumerically(">", 0))
 	}, Entry("Device", "devices", "create"), Entry("approval event after Device creation", "events", "create"), Entry("count", "enrollment_approval_policies", "update"), Entry("status", "enrollment_requests", "update"))
@@ -442,7 +438,7 @@ var _ = Describe("Enrollment admission", func() {
 			request.Spec.Csr = CreateTestER().Spec.Csr
 		}
 		Expect(suite.DB.WithContext(suite.Ctx).Model(&model.EnrollmentRequest{}).Where("org_id = ? AND name = ?", suite.OrgID, *request.Metadata.Name).Update("spec", model.MakeJSONField(request.Spec)).Error).To(Succeed())
-		err := tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(*request.Metadata.Name), handler)
+		err := handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *request.Metadata.Name)
 		Expect(err).To(HaveOccurred())
 		if validCSR {
 			Expect(err).To(MatchError(ContainSubstring("attempt to supply a fake CN")))
@@ -450,7 +446,7 @@ var _ = Describe("Enrollment admission", func() {
 		assertRollback(*request.Metadata.Name)
 		request.Spec.Csr = originalCSR
 		Expect(suite.DB.WithContext(suite.Ctx).Model(&model.EnrollmentRequest{}).Where("org_id = ? AND name = ?", suite.OrgID, *request.Metadata.Name).Update("spec", model.MakeJSONField(request.Spec)).Error).To(Succeed())
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(*request.Metadata.Name), handler)).To(Succeed())
+		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *request.Metadata.Name)).To(Succeed())
 		Expect(load(*request.Metadata.Name).Status.Certificate).NotTo(BeNil())
 		Expect(count()).To(Equal(int64(1)))
 	}, Entry("invalid CSR", false), Entry("signer rejects a valid CSR with mismatched identity", true))
@@ -463,7 +459,7 @@ var _ = Describe("Enrollment admission", func() {
 		database.Config.ConnPool = pool
 		handler = newHandler(database)
 		fail.Store(true)
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(*request.Metadata.Name), handler)).To(MatchError("commit acknowledgement lost"))
+		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *request.Metadata.Name)).To(MatchError("commit acknowledgement lost"))
 		certificate := load(*request.Metadata.Name).Status.Certificate
 		Expect(certificate).NotTo(BeNil())
 		result := replay(*request.Metadata.Name)
@@ -494,7 +490,7 @@ var _ = Describe("Enrollment admission", func() {
 		})
 
 		Eventually(signing).Should(BeClosed())
-		Expect(tasks.ReconcileEnrollmentAdmission(ctx, suite.OrgID, event(name), handler)).To(Succeed())
+		Expect(handler.TryAutoApproveEnrollmentRequest(ctx, suite.OrgID, name)).To(Succeed())
 		close(resume)
 		var status domain.Status
 		Eventually(manualDone).Should(Receive(&status))
@@ -527,9 +523,9 @@ var _ = Describe("Enrollment admission", func() {
 		request := create()
 		err := policies.Delete(suite.Ctx, suite.OrgID, "policy")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, domain.Event{InvolvedObject: domain.ObjectReference{Kind: domain.EnrollmentApprovalPolicyKind, Name: "policy"}, Reason: domain.EventReasonResourceDeleted}, handler)).To(Succeed())
+		dispatchAdmissionEvent(suite.Ctx, suite, handler, worker_client.EventWithOrgId{OrgId: suite.OrgID, Event: domain.Event{InvolvedObject: domain.ObjectReference{Kind: domain.EnrollmentApprovalPolicyKind, Name: "policy"}, Reason: domain.EventReasonResourceDeleted}})
 		Expect(domain.FindStatusCondition(load(*request.Metadata.Name).Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending).Reason).To(Equal("NoMatchingPolicy"))
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, uuid.New(), event(*request.Metadata.Name), handler)).To(Succeed())
+		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, uuid.New(), *request.Metadata.Name)).To(Succeed())
 		Expect(count()).To(BeZero())
 	})
 	DescribeTable("When a policy event is replayed it should scan every pending request in its organization", func(reason domain.EventReason) {
@@ -585,7 +581,7 @@ var _ = Describe("Enrollment admission", func() {
 		}
 		policyEvent := domain.Event{InvolvedObject: domain.ObjectReference{Kind: domain.EnrollmentApprovalPolicyKind, Name: "policy"}, Reason: reason}
 		for range 2 {
-			Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, policyEvent, handler)).To(Succeed())
+			dispatchAdmissionEvent(suite.Ctx, suite, handler, worker_client.EventWithOrgId{OrgId: suite.OrgID, Event: policyEvent})
 		}
 		if reason == domain.EventReasonResourceDeleted {
 			Expect(domain.FindStatusCondition(load(*pending.Metadata.Name).Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending).Reason).To(Equal("NoMatchingPolicy"))
@@ -633,7 +629,7 @@ var _ = Describe("Enrollment admission", func() {
 		}()
 		go func() {
 			defer close(done)
-			done <- tasks.ReconcileEnrollmentAdmission(ctx, suite.OrgID, event(name), handler)
+			done <- handler.TryAutoApproveEnrollmentRequest(ctx, suite.OrgID, name)
 		}()
 		Eventually(signing, 5*time.Second).Should(BeClosed())
 
@@ -700,7 +696,7 @@ var _ = Describe("Enrollment admission", func() {
 	It("When revocation consequences follow admission it should flag the device without changing the committed result", func() {
 		request := create()
 		name := *request.Metadata.Name
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(name), handler)).To(Succeed())
+		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name)).To(Succeed())
 		committed := load(name)
 		pending := create()
 		_, status := suite.CertificateSigningRequest.RevokeCertificateSigningRequest(suite.Ctx, suite.OrgID, credentialName, domain.EnrollmentCertificateRevocationRequest{Reason: "test"})
@@ -715,7 +711,7 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(domain.IsStatusConditionTrue(device.Status.Conditions, domain.ConditionTypeDeviceEnrollmentCredentialRevoked)).To(BeTrue())
 		Expect(domain.IsStatusConditionTrue(load(*pending.Metadata.Name).Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied)).To(BeTrue())
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(name), handler)).To(Succeed())
+		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name)).To(Succeed())
 		Expect(load(name)).To(Equal(committed))
 		Expect(count()).To(Equal(int64(1)))
 	})
@@ -731,12 +727,12 @@ var _ = Describe("Enrollment admission", func() {
 		}
 		policyEvent := domain.Event{InvolvedObject: domain.ObjectReference{Kind: domain.EnrollmentApprovalPolicyKind, Name: "policy"}, Reason: domain.EventReasonResourceUpdated}
 		change(false)
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, policyEvent, handler)).To(Succeed())
+		dispatchAdmissionEvent(suite.Ctx, suite, handler, worker_client.EventWithOrgId{OrgId: suite.OrgID, Event: policyEvent})
 		Expect(domain.FindStatusCondition(load(*request.Metadata.Name).Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending).Reason).To(Equal("NoMatchingPolicy"))
 		assertRollback(*request.Metadata.Name)
 		change(true)
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, policyEvent, handler)).To(Succeed())
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(*request.Metadata.Name), handler)).To(Succeed())
+		dispatchAdmissionEvent(suite.Ctx, suite, handler, worker_client.EventWithOrgId{OrgId: suite.OrgID, Event: policyEvent})
+		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *request.Metadata.Name)).To(Succeed())
 		Expect(lo.FromPtr(approvalEvent(*request.Metadata.Name).Metadata.Annotations)).To(HaveKeyWithValue(domain.EventAnnotationEnrollmentPolicyResourceVersion, "3"))
 		device, err := suite.DeviceStore.Get(suite.Ctx, suite.OrgID, *request.Metadata.Name)
 		Expect(err).NotTo(HaveOccurred())
@@ -750,7 +746,7 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(status.Code).To(Equal(int32(200)))
 		credential.Status.IssuedAt = lo.ToPtr(time.Now().Add(time.Hour))
 		Expect(suite.DB.WithContext(suite.Ctx).Model(&model.CertificateSigningRequest{}).Where("org_id = ? AND name = ?", suite.OrgID, credentialName).Update("status", model.MakeJSONField(credential.Status)).Error).To(Succeed())
-		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(*request.Metadata.Name), handler)).To(Succeed())
+		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *request.Metadata.Name)).To(Succeed())
 		assertRollback(*request.Metadata.Name)
 	})
 })
