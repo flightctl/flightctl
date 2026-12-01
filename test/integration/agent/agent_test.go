@@ -557,7 +557,7 @@ var _ = Describe("Device Agent behavior", func() {
 					TimeZone: lo.ToPtr(v1beta1.TimeZone("UTC")),
 					OneTimeWindows: lo.ToPtr([]v1beta1.OneTimeWindow{{
 						Date:               start.Format("2006-01-02"),
-						At:                 start.Format("15:04"),
+						StartTime:          start.Format("15:04"),
 						StartGraceDuration: duration,
 					}}),
 				}
