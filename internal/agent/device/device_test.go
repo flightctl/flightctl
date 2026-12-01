@@ -549,6 +549,7 @@ func TestSyncDoesNotRecheckPolicyAfterAdmission(t *testing.T) {
 	mockSpecManager := spec.NewMockManager(ctrl)
 	mockPrefetchManager := dependency.NewMockPrefetchManager(ctrl)
 	mockOSManager := os.NewMockManager(ctrl)
+	mockPruningManager := imagepruning.NewMockManager(ctrl)
 	mockOSManager.EXPECT().BeforeUpdate(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 	mockPullConfigResolver := dependency.NewMockPullConfigResolver(ctrl)
 
@@ -558,7 +559,8 @@ func TestSyncDoesNotRecheckPolicyAfterAdmission(t *testing.T) {
 	)
 	mockResourceManager.EXPECT().BeforeUpdate(ctx, desired.Spec).Return(nil)
 	mockResourceManager.EXPECT().IsCriticalAlert(gomock.Any()).Return(false).Times(2)
-	mockSpecManager.EXPECT().IsUpgrading().Return(false).AnyTimes()
+	mockSpecManager.EXPECT().IsUpgrading().Return(true).AnyTimes()
+	mockPruningManager.EXPECT().RecordReferences(ctx, current, desired).Return(nil)
 	mockPullConfigResolver.EXPECT().BeforeUpdate(desired.Spec)
 	mockPrefetchManager.EXPECT().RegisterOCICollector(mockAppManager)
 	mockSpecManager.EXPECT().ShouldApplyOSImageUpdate().Return(false)
@@ -603,6 +605,7 @@ func TestSyncDoesNotRecheckPolicyAfterAdmission(t *testing.T) {
 		lifecycleManager:       mockLifecycleManager,
 		prefetchManager:        mockPrefetchManager,
 		osManager:              mockOSManager,
+		pruningManager:         mockPruningManager,
 		pullConfigResolver:     mockPullConfigResolver,
 	}
 
