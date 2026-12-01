@@ -88,11 +88,10 @@ func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]stri
 	return slices.Sorted(maps.Keys(plan.files)), nil
 }
 
-// prepareLive installs certificates for native lookup during pulls. It
-// restores committed certificates superseded by earlier preparation and
-// withdraws provisional-only certificates. Policy can only tighten during
-// preparation; Sync applies the full desired policy after approval.
-func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutputs) error {
+// prepareLive installs certificates for native lookup during pulls and
+// reconciles outputs left by earlier attempts against committed intent.
+// Desired live auth and the full desired policy are applied after approval.
+func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutputs, reconcileAuth bool) error {
 	files := make(map[string]output)
 	for path, file := range plan.files {
 		if file.kind == kindCA {
@@ -112,25 +111,9 @@ func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutput
 	if err != nil {
 		return err
 	}
-	var obsoleteCAs []string
-	for _, path := range slices.Sorted(maps.Keys(previous)) {
-		if previous[path].Kind != kindCA {
-			continue
-		}
-		if _, desired := files[path]; desired {
-			continue
-		}
-		if _, authored := plan.authored.File(path); authored {
-			continue
-		}
-		if _, authored := committed.authored.File(path); authored {
-			continue
-		}
-		if file, ok := committed.files[path]; ok {
-			files[path] = file
-		} else {
-			obsoleteCAs = append(obsoleteCAs, path)
-		}
+	obsolete, err := planRecordedRecovery(rw, previous, plan, committed, files, reconcileAuth)
+	if err != nil {
+		return err
 	}
 	path := consts.ContainersPolicyAggregatePath
 	withdraw := false
@@ -165,7 +148,7 @@ func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutput
 		}
 		delete(published, path)
 	}
-	for _, path := range obsoleteCAs {
+	for _, path := range obsolete {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -178,6 +161,38 @@ func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutput
 		return writeRecord(dir, published)
 	}
 	return nil
+}
+
+// planRecordedRecovery adds committed files to the preparation writes and
+// returns previously recorded paths that neither intent owns.
+func planRecordedRecovery(rw fileio.ReadWriter, previous map[string]recordOutput, plan, committed desiredOutputs, files map[string]output, reconcileAuth bool) ([]string, error) {
+	var obsolete []string
+	for _, path := range slices.Sorted(maps.Keys(previous)) {
+		entry := previous[path]
+		if entry.Kind != kindCA && (entry.Kind != kindAuth || !reconcileAuth) {
+			continue
+		}
+		if _, desired := plan.files[path]; desired {
+			continue
+		}
+		_, authored := plan.authored.File(path)
+		if file, ok := committed.files[path]; ok {
+			if authored {
+				// Keep an authored replacement already installed by ordinary config.
+				installed, err := stillPublished(rw, entry)
+				if err != nil {
+					return nil, err
+				}
+				if !installed {
+					continue
+				}
+			}
+			files[path] = file
+		} else if _, committedAuthored := committed.authored.File(path); !authored && !committedAuthored {
+			obsolete = append(obsolete, path)
+		}
+	}
+	return obsolete, nil
 }
 
 // provisionalPolicy decides how the published policy aggregate described by

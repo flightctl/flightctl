@@ -14,8 +14,8 @@ import (
 // configuration from rendered registry resources.
 type Manager interface {
 	// BeforeUpdate stages authentication and transport for preparation pulls,
-	// installs desired certificates, and reconciles superseded provisional
-	// certificates against committed intent.
+	// installs desired certificates, and reconciles recorded certificates and
+	// live authentication against committed intent where needed for pulls.
 	BeforeUpdate(ctx context.Context, current, desired *v1beta1.DeviceSpec) error
 	// Sync returns the live paths of the generated outputs it successfully reconciled.
 	Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]string, error)
