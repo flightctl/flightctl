@@ -51,6 +51,7 @@ func TestUpdateConditionClearsPreviousRollbackOutcome(t *testing.T) {
 	management := client.NewMockManagement(ctrl)
 	manager := NewManager("test-device", log.NewPrefixLogger("test"))
 	manager.SetClient(management)
+	expectStatusResourceVersion(management)
 	outcome := v1beta1.DeviceUpdateContextRollbackFailed
 	manager.device.Status.UpdateContext = &outcome
 	condition := v1beta1.Condition{
@@ -71,6 +72,7 @@ func TestRejectedTerminalRollbackReportRetriesOnSync(t *testing.T) {
 	management := client.NewMockManagement(ctrl)
 	manager := NewManager("test-device", log.NewPrefixLogger("test"))
 	manager.SetClient(management)
+	expectStatusResourceVersion(management)
 	outcome := v1beta1.DeviceUpdateContextRollbackFailed
 	manager.device.Status.UpdateContext = &outcome
 	condition := v1beta1.Condition{
@@ -588,4 +590,10 @@ func TestMissingFirmwareAttemptRetainsTelemetryAndClearsUnknownSupport(t *testin
 	)
 	require.NoError(t, manager.Sync(context.Background()))
 	require.Nil(t, manager.lastStatus.Firmware)
+}
+
+func expectStatusResourceVersion(management *client.MockManagement) {
+	management.EXPECT().GetRenderedDevice(gomock.Any(), "test-device", nil).Return(&v1beta1.Device{
+		Metadata: v1beta1.ObjectMeta{ResourceVersion: lo.ToPtr("1")},
+	}, http.StatusOK, false, nil).AnyTimes()
 }

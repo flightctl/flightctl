@@ -684,6 +684,7 @@ func TestEmptyOSTargetConfirmsRollbackAfterSync(t *testing.T) {
 	management := client.NewMockManagement(ctrl)
 	statusManager := status.NewManager("test-device", log.NewPrefixLogger("test"))
 	statusManager.SetClient(management)
+	expectRenderedResourceVersion(management, "test-device")
 	agent := &Agent{statusManager: statusManager, specManager: specManager, pendingRollbackResult: b.PendingRollbackResult(), log: log.NewPrefixLogger("test")}
 	specManager.EXPECT().RecordRollbackResult(gomock.Any(), v1beta1.DeviceUpdateContextRollbackCompleted, "", "config update failed").Return(nil)
 	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "test-device", gomock.Any()).Return(nil)
