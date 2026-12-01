@@ -1,6 +1,7 @@
 package registryconfig
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
@@ -244,6 +246,25 @@ func encodePolicyAggregate(insecure map[string]bool) []byte {
 		fmt.Fprintf(&b, "\n[[registry]]\nlocation = %q\ninsecure = true\n", registry)
 	}
 	return []byte(b.String())
+}
+
+// decodePolicyAggregate recovers the endpoints of an aggregate produced by
+// encodePolicyAggregate. It returns nil for any other content.
+func decodePolicyAggregate(data []byte) map[string]bool {
+	insecure := make(map[string]bool)
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if value, ok := strings.CutPrefix(line, "location = "); ok {
+			registry, err := strconv.Unquote(value)
+			if err != nil {
+				return nil
+			}
+			insecure[registry] = true
+		}
+	}
+	if !bytes.Equal(encodePolicyAggregate(insecure), data) {
+		return nil
+	}
+	return insecure
 }
 
 func certificatePath(registry string) string {

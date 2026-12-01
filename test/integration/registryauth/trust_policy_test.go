@@ -185,6 +185,7 @@ var _ = Describe("Container registry trust and policy", Serial, func() {
 			anonymousResource(httpEndpoint, v1beta1.RegistrySchemeHTTPS, false, nil),
 		}}
 		opts = prepare(verified, "verified")
+		Expect(rw.PathFor(aggregate)).NotTo(BeAnExistingFile())
 		Expect(pull(httpImage, opts)).To(MatchError(httpRefused))
 		Expect(apply(delivered, verified)).To(ConsistOf(caPath))
 		Expect(rw.PathFor(aggregate)).NotTo(BeAnExistingFile())
