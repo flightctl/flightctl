@@ -53,10 +53,17 @@ type fakeCheckpoints struct {
 	setErr       *domain.Status
 	lastWriteCtx context.Context           // ctx passed to the last SetCheckpoint
 	onSet        func(ctx context.Context) // optional pre-write callback
+	failedKeys   map[string]bool           // keys whose writes are rejected
 }
 
 func newFakeCheckpoints() *fakeCheckpoints {
-	return &fakeCheckpoints{values: map[string][]byte{}}
+	return &fakeCheckpoints{values: map[string][]byte{}, failedKeys: map[string]bool{}}
+}
+
+// failKey makes writes to one checkpoint key fail, so a test can exercise a
+// partial failure without failing every write.
+func (f *fakeCheckpoints) failKey(key string) {
+	f.failedKeys[key] = true
 }
 
 func (f *fakeCheckpoints) GetCheckpoint(_ context.Context, consumer, key string) ([]byte, domain.Status) {
@@ -77,6 +84,9 @@ func (f *fakeCheckpoints) SetCheckpoint(ctx context.Context, consumer, key strin
 	}
 	if f.setErr != nil {
 		return *f.setErr
+	}
+	if f.failedKeys[key] {
+		return domain.Status{Code: http.StatusServiceUnavailable, Message: "checkpoint write rejected"}
 	}
 	if err := ctx.Err(); err != nil {
 		return domain.Status{Code: http.StatusServiceUnavailable, Message: "context canceled"}
