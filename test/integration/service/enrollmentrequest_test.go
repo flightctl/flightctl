@@ -389,7 +389,7 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 				BeEquivalentTo(http.StatusOK),
 			),
 
-			Entry("external request after approval should preserve admission and verified TPM status",
+			Entry("external request after approval should preserve admission and discard pending status",
 				true, // Approve first
 				true, // External request
 				func(er api.EnrollmentRequest) api.EnrollmentRequest {
@@ -402,10 +402,10 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 								Message: "Should be allowed after approval",
 							},
 							{
-								Type:    api.ConditionTypeEnrollmentRequestTPMVerified,
-								Status:  api.ConditionStatusFalse,
-								Reason:  "ReportUpdated",
-								Message: "Reported evidence changed",
+								Type:    api.ConditionTypeEnrollmentRequestAutoApprovalPending,
+								Status:  api.ConditionStatusTrue,
+								Reason:  "NoMatchingPolicy",
+								Message: "Previously pending",
 							},
 						},
 					}

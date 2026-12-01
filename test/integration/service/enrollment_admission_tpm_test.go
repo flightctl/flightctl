@@ -29,8 +29,10 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
 	"go.uber.org/mock/gomock"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 type enrollmentTPMStream struct {
@@ -74,7 +76,8 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 
 		var request domain.EnrollmentRequest
 		var simulatedTPM tpm.Session
-		if change == "verified" {
+		verified := change == "verified" || change == "legacy"
+		if verified {
 			request, simulatedTPM = simulatedTPMRequest()
 		} else {
 			request = CreateTestER()
@@ -123,11 +126,21 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 			Metadata: domain.ObjectMeta{Name: lo.ToPtr("admission")},
 			Spec: domain.EnrollmentApprovalPolicySpec{
 				CertificateName: *credential.Metadata.Name, Enabled: true, MatchExpression: "true",
-				RequireTPMVerification: change == "legacy" || change == "verified",
+				RequireTPMVerification: verified,
 				DeviceLabels:           map[string]string{},
 			},
 		})
 		Expect(status.Code).To(Equal(int32(201)), status.Message)
+		if change == "legacy" {
+			_, status = policies.CreateEnrollmentApprovalPolicy(ctx, suite.OrgID, domain.EnrollmentApprovalPolicy{
+				Metadata: domain.ObjectMeta{Name: lo.ToPtr("at-capacity")},
+				Spec: domain.EnrollmentApprovalPolicySpec{
+					CertificateName: *credential.Metadata.Name, Enabled: true, MatchExpression: "true",
+					ApprovalLimit: lo.ToPtr(int32(0)), DeviceLabels: map[string]string{},
+				},
+			})
+			Expect(status.Code).To(Equal(int32(201)), status.Message)
+		}
 		queued = nil
 		createdEvent := worker_client.EventWithOrgId{OrgId: suite.OrgID, Event: domain.Event{
 			Reason: domain.EventReasonResourceCreated, InvolvedObject: domain.ObjectReference{Kind: domain.EnrollmentRequestKind, Name: name},
@@ -140,7 +153,7 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 			Expect(domain.FindStatusCondition(pending.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved)).To(BeNil())
 			if change == "legacy" {
 				Expect(domain.FindStatusCondition(pending.Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending).Reason).To(Equal("TPMVerificationRequired"))
-				return
+				Expect(domain.FindStatusCondition(pending.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified)).To(HaveField("Reason", domain.TPMChallengeRequiredReason))
 			}
 		}
 
@@ -162,7 +175,7 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 		}
 		stream.beforeProof = func() {
 			switch change {
-			case "verified":
+			case "verified", "legacy":
 				challenge := stream.replies[0].GetChallenge()
 				proof.Secret, err = simulatedTPM.SolveChallenge(challenge.CredentialBlob, challenge.EncryptedSecret)
 				Expect(err).NotTo(HaveOccurred())
@@ -178,7 +191,8 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 		}
 		proofErr := server.TPMChallenge(stream)
 		if change == "replaced" {
-			Expect(proofErr).To(HaveOccurred())
+			Expect(grpcstatus.Code(proofErr)).To(Equal(codes.Aborted))
+			Expect(stream.replies).To(HaveLen(1), "the agent should receive a retryable status without a failed-proof payload")
 			current, status := handler.GetEnrollmentRequest(ctx, suite.OrgID, name)
 			Expect(status.Code).To(Equal(int32(200)), status.Message)
 			Expect(domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified).Reason).NotTo(Equal(domain.TPMChallengeFailedReason))
@@ -188,7 +202,7 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 		Expect(proofErr).NotTo(HaveOccurred())
 		Expect(stream.replies).To(HaveLen(2))
 		outcome := domain.TPMChallengeFailedReason
-		if change == "verified" {
+		if verified {
 			Expect(stream.replies[1].GetSuccess()).NotTo(BeNil())
 			outcome = domain.TPMChallengeSucceededReason
 		} else {
@@ -203,7 +217,7 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 		Expect(update.Event.Reason).To(Equal(domain.EventReasonResourceUpdated))
 		Expect(update.Event.InvolvedObject).To(Equal(domain.ObjectReference{Kind: domain.EnrollmentRequestKind, Name: name}))
 
-		if change != "verified" {
+		if !verified {
 			domain.SetStatusCondition(&finished.Status.Conditions, domain.Condition{
 				Type: domain.ConditionTypeEnrollmentRequestTPMVerified, Status: domain.ConditionStatusTrue, Reason: domain.TPMChallengeSucceededReason,
 			})
@@ -228,6 +242,23 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 		} else {
 			Expect(admitted.Status.Certificate).NotTo(BeNil())
 			Expect(saved.Status.EnrollmentCount).To(Equal(int64(1)))
+		}
+		if verified {
+			By("reporting stale pending status after the verified request is approved")
+			proof := *domain.FindStatusCondition(finished.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified)
+			finished.Status.Conditions = []domain.Condition{
+				{Type: domain.ConditionTypeEnrollmentRequestTPMVerified, Status: domain.ConditionStatusFalse, Reason: domain.TPMChallengeFailedReason},
+				{Type: domain.ConditionTypeEnrollmentRequestAutoApprovalPending, Status: domain.ConditionStatusTrue, Reason: "TPMVerificationRequired"},
+			}
+			updated, status := handler.ReplaceEnrollmentRequestStatus(ctx, suite.OrgID, name, *finished)
+			Expect(status.Code).To(Equal(int32(200)), status.Message)
+			persisted, status := handler.GetEnrollmentRequest(ctx, suite.OrgID, name)
+			Expect(status.Code).To(Equal(int32(200)), status.Message)
+			for _, result := range []*domain.EnrollmentRequest{updated, persisted} {
+				Expect(domain.FindStatusCondition(result.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified)).To(Equal(&proof))
+				Expect(domain.FindStatusCondition(result.Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending)).To(BeNil())
+				Expect(result.Status.Approval).To(Equal(admitted.Status.Approval))
+			}
 		}
 	}, Entry("when the create event is delivered before definitive challenge failure", "before"),
 		Entry("when the create event is delivered after definitive challenge failure", "after"),

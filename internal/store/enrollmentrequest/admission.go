@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/enrollmentpolicy"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
@@ -58,7 +59,7 @@ func (s *EnrollmentRequestStore) GetAdmissionSnapshot(ctx context.Context, orgID
 func (s *EnrollmentRequestStore) ListEnabledPolicies(ctx context.Context, orgID uuid.UUID, certificateName string) ([]domain.EnrollmentApprovalPolicy, error) {
 	var records []model.EnrollmentApprovalPolicy
 	err := s.getDB(ctx).Where("org_id = ? AND certificate_name = ? AND spec @> ?", orgID, certificateName, `{"enabled":true}`).
-		Order("name").Find(&records).Error
+		Order("name").Limit(enrollmentpolicy.MaxCandidates + 1).Find(&records).Error
 	if err != nil {
 		return nil, err
 	}

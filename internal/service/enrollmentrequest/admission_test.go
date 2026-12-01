@@ -10,7 +10,7 @@ import (
 )
 
 func TestPolicyAdmissionGates(t *testing.T) {
-	now := time.Now()
+	now := time.Date(2026, time.March, 30, 2, 30, 0, 0, time.UTC)
 	for _, test := range []struct {
 		name   string
 		limit  *int32

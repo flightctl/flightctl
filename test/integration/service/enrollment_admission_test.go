@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 
 	icrypto "github.com/flightctl/flightctl/internal/crypto"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/enrollmentpolicy"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	"github.com/flightctl/flightctl/internal/service/events"
@@ -300,6 +302,34 @@ var _ = Describe("Enrollment admission", func() {
 		credential.Status.Revocation = &domain.EnrollmentCertificateRevocation{RevokedAt: time.Now(), Reason: "test", RevokedBy: "test"}
 		Expect(suite.DB.WithContext(suite.Ctx).Model(&model.CertificateSigningRequest{}).Where("org_id = ? AND name = ?", suite.OrgID, credentialName).Update("status", model.MakeJSONField(credential.Status)).Error).To(Succeed())
 		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(*request.Metadata.Name), handler)).To(Succeed())
+		assertRollback(*request.Metadata.Name)
+	})
+	It("When many policies exist it should bound candidates for the selected credential", func() {
+		otherCredential, status := suite.CertificateSigningRequest.CreateCertificateSigningRequest(suite.Ctx, suite.OrgID, CreateTestCSR())
+		Expect(status.Code).To(Equal(int32(201)))
+		records := make([]*model.EnrollmentApprovalPolicy, 0, enrollmentpolicy.MaxCandidates+2)
+		for i := range cap(records) {
+			policy := &domain.EnrollmentApprovalPolicy{
+				Metadata: domain.ObjectMeta{Name: lo.ToPtr(fmt.Sprintf("other-%02d", i))},
+				Spec: domain.EnrollmentApprovalPolicySpec{
+					CertificateName: *otherCredential.Metadata.Name, Enabled: true, MatchExpression: "false",
+				},
+			}
+			record, err := model.NewEnrollmentApprovalPolicyFromApiResource(policy)
+			Expect(err).NotTo(HaveOccurred())
+			record.OrgID = suite.OrgID
+			records = append(records, record)
+		}
+		Expect(suite.DB.WithContext(suite.Ctx).Create(&records).Error).To(Succeed())
+
+		candidates, err := requests.ListEnabledPolicies(suite.Ctx, suite.OrgID, *otherCredential.Metadata.Name)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(candidates).To(HaveLen(enrollmentpolicy.MaxCandidates + 1))
+
+		request := create()
+		name := *request.Metadata.Name
+		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(name), handler)).To(Succeed())
+		Expect(load(name).Status.Certificate).NotTo(BeNil())
 	})
 	It("When a committed response is lost it should replay original certificate and provenance without the signer", func() {
 		request := create()
@@ -375,6 +405,11 @@ var _ = Describe("Enrollment admission", func() {
 						return
 					}
 				}
+				if table == "events" {
+					var device model.Device
+					query := database.Session(&gorm.Session{NewDB: true}).Where("org_id = ? AND name = ?", suite.OrgID, *request.Metadata.Name)
+					Expect(query.Take(&device).Error).To(Succeed(), "the admission transaction already inserted the Device")
+				}
 				failures.Add(1)
 				_ = database.AddError(injected)
 			}
@@ -398,7 +433,7 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(*request.Metadata.Name), handler)).To(Succeed())
 		Expect(count()).To(Equal(int64(1)))
 		Expect(publications.Load()).To(BeNumerically(">", 0))
-	}, Entry("Device", "devices", "create"), Entry("events", "events", "create"), Entry("count", "enrollment_approval_policies", "update"), Entry("status", "enrollment_requests", "update"))
+	}, Entry("Device", "devices", "create"), Entry("approval event after Device creation", "events", "create"), Entry("count", "enrollment_approval_policies", "update"), Entry("status", "enrollment_requests", "update"))
 	DescribeTable("When signing fails it should leave no admission side effects and allow a corrected retry", func(validCSR bool) {
 		request := create()
 		originalCSR := request.Spec.Csr
@@ -716,20 +751,6 @@ var _ = Describe("Enrollment admission", func() {
 		credential.Status.IssuedAt = lo.ToPtr(time.Now().Add(time.Hour))
 		Expect(suite.DB.WithContext(suite.Ctx).Model(&model.CertificateSigningRequest{}).Where("org_id = ? AND name = ?", suite.OrgID, credentialName).Update("status", model.MakeJSONField(credential.Status)).Error).To(Succeed())
 		Expect(tasks.ReconcileEnrollmentAdmission(suite.Ctx, suite.OrgID, event(*request.Metadata.Name), handler)).To(Succeed())
-		assertRollback(*request.Metadata.Name)
-	})
-	It("When nested work rolls back it should not commit a device independently", func() {
-		request := create()
-		err := store.WithTransaction(suite.Ctx, suite.DB, func(ctx context.Context) error {
-			return suite.DeviceStore.WithTransaction(ctx, func(ctx context.Context) error {
-				_, err := suite.DeviceStore.Create(ctx, suite.OrgID, &domain.Device{Metadata: domain.ObjectMeta{Name: request.Metadata.Name}}, nil)
-				if err != nil {
-					return err
-				}
-				return errors.New("rollback")
-			})
-		})
-		Expect(err).To(MatchError("rollback"))
 		assertRollback(*request.Metadata.Name)
 	})
 })

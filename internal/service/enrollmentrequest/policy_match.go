@@ -21,12 +21,14 @@ func (h *ServiceHandler) selectEnrollmentPolicy(ctx context.Context, snapshot *e
 	}
 	passing := matches[:0]
 	reason := "NoMatchingPolicy"
+	var needsFreshProof bool
 	var windowEnd time.Time
 	for _, index := range matches {
 		policy := &policies[index]
 		deadline, blocked := policyApprovalWindow(policy, snapshot.Credential, now)
 		if blocked == "" && policy.Spec.RequireTPMVerification && !tpmVerified {
 			blocked = "TPMVerificationRequired"
+			needsFreshProof = snapshot.TPMCredentialDigest == "" && tpmChallengeSucceeded(snapshot.Request)
 		}
 		if blocked == "" {
 			blocked = policyQuotaGate(policy)
@@ -40,6 +42,9 @@ func (h *ServiceHandler) selectEnrollmentPolicy(ctx context.Context, snapshot *e
 	}
 	switch len(passing) {
 	case 0:
+		if needsFreshProof {
+			return nil, time.Time{}, "TPMVerificationRequired", ""
+		}
 		if reason == "PolicyApprovalLimitReached" {
 			return nil, time.Time{}, reason, "auto-approve passed but was not approved due to limit"
 		}

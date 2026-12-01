@@ -62,7 +62,7 @@ func (h *ServiceHandler) tryAutoApprove(ctx context.Context, orgID uuid.UUID, sn
 	now := time.Now()
 	certificate, reason := enrollmentCredential(snapshot.Credential, h.ca.Cfg.DeviceEnrollmentSignerName, now)
 	if reason != "" {
-		return h.savePendingAdmission(ctx, orgID, request, reason, "")
+		return h.savePendingAdmission(ctx, orgID, snapshot, reason, "")
 	}
 	policies, err := h.store.ListEnabledPolicies(ctx, orgID, *request.Status.EnrollmentCertificateName)
 	if err != nil {
@@ -71,7 +71,7 @@ func (h *ServiceHandler) tryAutoApprove(ctx context.Context, orgID uuid.UUID, sn
 	tpmVerified := snapshot.TPMCredentialDigest == icrypto.CertificateDigest(certificate.Raw) && tpmChallengeSucceeded(request)
 	policy, windowEnd, reason, message := h.selectEnrollmentPolicy(ctx, snapshot, policies, now, tpmVerified)
 	if policy == nil {
-		return h.savePendingAdmission(ctx, orgID, request, reason, message)
+		return h.savePendingAdmission(ctx, orgID, snapshot, reason, message)
 	}
 	if err := h.signApproval(ctx, orgID, request, approvalForPolicy(policy, request, now)); err != nil {
 		return err
@@ -237,14 +237,25 @@ func (h *ServiceHandler) emitApprovalFailure(ctx context.Context, orgID uuid.UUI
 	})
 }
 
-func (h *ServiceHandler) savePendingAdmission(ctx context.Context, orgID uuid.UUID, request *domain.EnrollmentRequest, reason, message string) error {
+func (h *ServiceHandler) savePendingAdmission(ctx context.Context, orgID uuid.UUID, snapshot *enrollmentstore.AdmissionSnapshot, reason, message string) error {
+	request := snapshot.Request
 	if message == "" {
 		message = "Automatic approval is pending: " + reason
 	}
-	if !domain.SetStatusCondition(&request.Status.Conditions, domain.Condition{
+	changed := domain.SetStatusCondition(&request.Status.Conditions, domain.Condition{
 		Type: domain.ConditionTypeEnrollmentRequestAutoApprovalPending, Status: domain.ConditionStatusTrue,
 		Reason: reason, Message: message,
-	}) {
+	})
+	if reason == "TPMVerificationRequired" && snapshot.TPMCredentialDigest == "" && tpmChallengeSucceeded(request) {
+		// An older request can have a successful challenge without a recorded
+		// credential binding. Ask the agent for a fresh proof.
+		domain.SetStatusCondition(&request.Status.Conditions, domain.Condition{
+			Type: domain.ConditionTypeEnrollmentRequestTPMVerified, Status: domain.ConditionStatusFalse,
+			Reason: domain.TPMChallengeRequiredReason, Message: "TPM challenge required for the enrollment credential",
+		})
+		changed = true
+	}
+	if !changed {
 		return nil
 	}
 	_, err := h.store.SaveAdmission(ctx, orgID, request, nil, nil)

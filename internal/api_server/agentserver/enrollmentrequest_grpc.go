@@ -116,6 +116,9 @@ func (s *AgentGrpcServer) updateEnrollmentRequestStatus(
 		orgId = store.NullOrgId
 	}
 	_, responseStatus := s.service.ReplaceEnrollmentRequestStatus(ctx, orgId, enrollmentRequestName, *enrollmentRequest)
+	if responseStatus.Code == http.StatusConflict {
+		return status.Errorf(codes.Aborted, "enrollment request %s changed during TPM challenge", enrollmentRequestName)
+	}
 	if responseStatus.Code != http.StatusOK {
 		if err := s.sendErrorResponse(stream, streamErrorMessage); err != nil {
 			s.log.Errorf("Failed to send error response: %v", err)

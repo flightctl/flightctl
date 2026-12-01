@@ -103,7 +103,7 @@ func enrollmentSigner(cfg *ca.Config) (*crypto.CAClient, error) {
 	}
 	backend, err := crypto.LoadInternalCA(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("enrollment signing certificate or key is missing, unreadable or invalid")
+		return nil, fmt.Errorf("load enrollment signing certificate and key: %w", err)
 	}
 	certificates := backend.GetCABundleX509()
 	if len(certificates) == 0 {

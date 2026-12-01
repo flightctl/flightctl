@@ -93,6 +93,7 @@ func (h *ServiceHandler) updateStatus(ctx context.Context, orgId uuid.UUID, reso
 		status.EnrollmentCertificateName = nil
 		status.EnrollmentPolicyName = nil
 		status.EnrollmentPolicyResourceVersion = nil
+		domain.RemoveStatusCondition(&status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending)
 		if current.Status != nil {
 			status.EnrollmentCertificateName = current.Status.EnrollmentCertificateName
 			status.EnrollmentPolicyName = current.Status.EnrollmentPolicyName
@@ -111,6 +112,8 @@ func (h *ServiceHandler) updateStatus(ctx context.Context, orgId uuid.UUID, reso
 						domain.SetStatusCondition(&status.Conditions, *condition)
 					}
 				}
+			} else if pending := domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending); pending != nil {
+				domain.SetStatusCondition(&status.Conditions, *pending)
 			}
 			if denied := domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied); denied != nil &&
 				domain.FindStatusCondition(status.Conditions, domain.ConditionTypeEnrollmentRequestDenied) == nil {

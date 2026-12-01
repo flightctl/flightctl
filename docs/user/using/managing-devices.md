@@ -14,10 +14,13 @@ When the device is not yet enrolled, the agent performs service discovery to fin
 ### Automatic enrollment approval
 
 An enrollment approval policy applies to requests authenticated with its issuing credential.
-Flight Control automatically approves an Enrollment Request when exactly one enabled policy passes the matching, TPM, issuance-window, and quota checks.
+An Enrollment Request qualifies for automatic approval when exactly one enabled policy passes the matching, TPM, issuance-window, and quota checks.
+Flight Control also needs a valid enrollment signer to issue the device certificate and complete approval.
 When an enrollment approval policy is created, updated, or deleted, Flight Control re-evaluates pending requests in the organization.
 A request stays pending if no policy passes or if more than one policy passes.
 A candidate that cannot be evaluated does not prevent another candidate from passing.
+Flight Control evaluates up to 32 enabled policies per enrollment certificate.
+If a certificate has more than 32 enabled policies, requests that use it stay pending.
 
 For a device that starts a TPM challenge, automatic evaluation waits for its result.
 A request without verified TPM can pass a policy that does not require it.
