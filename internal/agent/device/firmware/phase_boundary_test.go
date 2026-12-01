@@ -487,6 +487,29 @@ func TestOrinSelectionNativePrepare(t *testing.T) {
 	require.Equal(t, "36.4.10", pinned.Artifacts[0].Version)
 	require.Equal(t, "sha256:"+strings.Repeat("a", 64), pinned.Artifacts[0].Digest)
 
+	t.Run("When the intent requests the exact lower version it should select it", func(t *testing.T) {
+		exactCall := call
+		exactCall.pin.AttemptID += "-exact"
+		exactCall.request.Identity.AttemptID = exactCall.pin.AttemptID
+		require.NoError(t, retention.Pin(exactCall.pin))
+
+		exactSpec := spec
+		exactSpec.Components = slices.Clone(spec.Components)
+		exactVersion := "36.4.9"
+		exactSpec.Components[0].Version = api.FirmwareVersionConstraints{Exact: &exactVersion}
+		result, err := runner.prepareSelection(t.Context(), exactCall, exactSpec, probe)
+		require.NoError(t, err)
+		require.Equal(t, phaseCheckpointResult, result.Kind)
+		require.Nil(t, result.Prepared)
+		require.Equal(t, got.Identity.ConfigDigest, result.Identity.ConfigDigest)
+		require.NotEqual(t, got.Identity.IntentDigest, result.Identity.IntentDigest)
+		selected, err := nvidia.RestoreSelection(result.Checkpoint.Bytes, result.Identity.SelectionInputDigest, result.Identity.IntentDigest, result.Identity.ConfigDigest)
+		require.NoError(t, err)
+		require.Len(t, selected.Artifacts, 1)
+		require.Equal(t, exactVersion, selected.Artifacts[0].Version)
+		require.Equal(t, "sha256:"+strings.Repeat("b", 64), selected.Artifacts[0].Digest)
+	})
+
 	firstCall := call
 	reopened := runner
 	retryGeneration := int64(2)
