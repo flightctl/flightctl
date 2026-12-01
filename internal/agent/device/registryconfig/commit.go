@@ -280,14 +280,25 @@ func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.An
 		current[path] = published[path]
 	}
 	for _, path := range slices.Sorted(maps.Keys(previous)) {
-		_, authored := plan.authored.File(path)
-		if _, keep := current[path]; keep || authored {
+		if _, keep := current[path]; keep {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := removeOutput(rw, previous[path]); err != nil {
+		entry := previous[path]
+		if _, authored := plan.authored.File(path); authored {
+			// Keep accounting for the generated file until ordinary config replaces it.
+			installed, err := stillPublished(rw, entry)
+			if err != nil {
+				return err
+			}
+			if installed {
+				current[path] = entry
+			}
+			continue
+		}
+		if err := removeOutput(rw, entry); err != nil {
 			return err
 		}
 	}

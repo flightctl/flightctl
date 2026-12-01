@@ -5,11 +5,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agent/device/config"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	"github.com/flightctl/flightctl/internal/agent/device/registryconfig"
+	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/userutil"
 	"github.com/stretchr/testify/require"
 )
@@ -302,5 +305,122 @@ func TestRegistryRecoveryAfterInterruptedNativeChanges(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRegistryHomeChangeAcrossRestartPreservesRenderedIdentity(t *testing.T) {
+	mgr, root := fixture(t)
+	factory := fileio.NewReadWriterFactory(root)
+	ctx := t.Context()
+	const newHome = "/var/local/new-workload"
+	require.NoError(t, os.MkdirAll(filepath.Join(root, newHome), 0o700))
+	user := v1beta1.Username("workload")
+	intent := registrySpec(t, endpoint{registry: "registry.example.com", user: &user, password: "synthetic"})
+	version := map[string]string{v1beta1.DeviceAnnotationRenderedVersion: "11"}
+	desired := &v1beta1.Device{Metadata: v1beta1.ObjectMeta{Annotations: &version}, Spec: intent}
+	before, err := json.Marshal(desired)
+	require.NoError(t, err)
+	require.NoError(t, syncError(mgr.Sync(ctx, intent)))
+	assertAuth(t, filepath.Join(root, live(namedHome)), map[string]string{"registry.example.com": "test:synthetic"})
+
+	start := func() registryconfig.Manager {
+		return registryconfig.NewManager(factory, dataDir, registryconfig.WithAccountLookup(func(name v1beta1.Username) (userutil.Account, error) {
+			require.Equal(t, user, name)
+			account, err := fixtureAccount(name)
+			account.HomeDir = newHome
+			return account, err
+		}))
+	}
+	preparing := start()
+	require.NoError(t, preparing.BeforeUpdate(ctx, intent, intent))
+	oldStage, ok := preparing.StagedPath(live(newHome))
+	require.True(t, ok)
+	require.FileExists(t, filepath.Join(root, live(namedHome)))
+	restarted := start()
+	require.NoError(t, restarted.BeforeUpdate(ctx, intent, intent))
+	require.NoFileExists(t, oldStage)
+	require.NoError(t, syncError(restarted.Sync(ctx, intent)))
+	require.NoError(t, restarted.AfterUpdate(ctx, intent))
+	require.NoFileExists(t, filepath.Join(root, live(namedHome)))
+	assertAuth(t, filepath.Join(root, live(newHome)), map[string]string{"registry.example.com": "test:synthetic"})
+	after, err := json.Marshal(desired)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	require.Equal(t, "11", desired.Version())
+}
+
+func TestRegistrySupersedesInterruptedAuthoredHandover(t *testing.T) {
+	mgr, root := trustFixture(t)
+	ctx := t.Context()
+	const host = "handover.example.com"
+	path := caPath(host)
+	current := &v1beta1.DeviceSpec{}
+	generated := registrySpec(t, endpoint{registry: host, ca: testCA(t, "provisional")})
+	require.NoError(t, mgr.BeforeUpdate(ctx, current, generated))
+
+	// The handler has yielded the destination, but ordinary config still has
+	// to write the authored contents.
+	authored := withAuthored(t, &v1beta1.DeviceSpec{}, v1beta1.FileSpec{Path: path, Content: "authored CA"})
+	outputs, err := mgr.Sync(ctx, authored)
+	require.NoError(t, err)
+	require.Empty(t, outputs)
+	require.FileExists(t, filepath.Join(root, path))
+
+	restarted := registryconfig.NewManager(fileio.NewReadWriterFactory(root), dataDir, registryconfig.WithAccountLookup(fixtureAccount))
+	require.NoError(t, restarted.BeforeUpdate(ctx, current, &v1beta1.DeviceSpec{}))
+	require.NoFileExists(t, filepath.Join(root, path), "the interrupted handover must not strand a provisional CA")
+}
+
+func TestRegistryAuthoredHandoverAcrossRestartAndRollback(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		registrySynced, configSynced bool
+	}{
+		{name: "When the agent restarts after preparation it should adopt the protected output"},
+		{name: "When the agent restarts before obsolete-file cleanup it should preserve the adopted output", registrySynced: true},
+		{name: "When the agent restarts after obsolete-file cleanup it should preserve the adopted output", registrySynced: true, configSynced: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, root := trustFixture(t)
+			ctx := t.Context()
+			const host = "handover.example.com"
+			const unrelated = "/etc/registry-handover"
+			path := caPath(host)
+			authored := func(path, content string) v1beta1.FileSpec {
+				return v1beta1.FileSpec{Path: path, Content: content, User: v1beta1.Username(strconv.Itoa(os.Geteuid())), Group: strconv.Itoa(os.Getegid())}
+			}
+			old := withAuthored(t, &v1beta1.DeviceSpec{}, authored(path, "authored CA"), authored(unrelated, "keep"))
+			ca := testCA(t, "generated")
+			next := withAuthored(t, registrySpec(t, endpoint{registry: host, ca: ca}), authored(unrelated, "keep"))
+			factory := fileio.NewReadWriterFactory(root)
+			rw, err := factory(v1beta1.CurrentProcessUsername)
+			require.NoError(t, err)
+			controller := config.NewController(rw, dataDir, log.NewPrefixLogger("handover"))
+			require.NoError(t, controller.Sync(ctx, &v1beta1.DeviceSpec{}, old))
+			require.NoError(t, mgr.BeforeUpdate(ctx, old, next))
+			assertSystemFile(t, rw.PathFor(path), ca)
+			prepared := statFile(t, rw.PathFor(path))
+			if tc.registrySynced {
+				outputs, err := mgr.Sync(ctx, next)
+				require.NoError(t, err)
+				if tc.configSynced {
+					require.NoError(t, controller.Sync(ctx, old, next, config.WithHandlerOutputPaths(outputs)))
+				}
+			}
+			restarted := registryconfig.NewManager(factory, dataDir, registryconfig.WithAccountLookup(fixtureAccount))
+			require.NoError(t, restarted.BeforeUpdate(ctx, old, next))
+			outputs, err := restarted.Sync(ctx, next)
+			require.NoError(t, err)
+			require.NoError(t, controller.Sync(ctx, old, next, config.WithHandlerOutputPaths(outputs)))
+			require.True(t, os.SameFile(prepared, statFile(t, rw.PathFor(path))))
+			outputs, err = restarted.Sync(ctx, old)
+			require.NoError(t, err)
+			require.NoError(t, controller.Sync(ctx, next, old, config.WithHandlerOutputPaths(outputs)))
+			for path, want := range map[string]string{path: "authored CA", unrelated: "keep"} {
+				got, err := rw.ReadFile(path)
+				require.NoError(t, err)
+				require.Equal(t, want, string(got))
+			}
+		})
 	}
 }

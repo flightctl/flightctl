@@ -222,14 +222,21 @@ func TestRegistryAuthPreservesExactAuthoredDestination(t *testing.T) {
 	require.NoError(t, syncError(mgr.Sync(t.Context(), desired)))
 	path := live(namedHome)
 	var err error
-	desired.Config, err = config.FilesToProviderSpec([]v1beta1.FileSpec{{Path: path}})
+	const authored = `{"auths":{}}`
+	desired.Config, err = config.FilesToProviderSpec([]v1beta1.FileSpec{{Path: path, Content: authored}})
 	require.NoError(t, err)
 	require.NoError(t, mgr.BeforeUpdate(t.Context(), &v1beta1.DeviceSpec{}, desired))
 	_, ok := mgr.StagedPath(path)
 	require.False(t, ok)
 	require.NoError(t, syncError(mgr.Sync(t.Context(), desired)))
+	// Ordinary config replaces the generated file during handover.
+	require.NoError(t, os.Remove(filepath.Join(root, path)))
+	require.NoError(t, os.WriteFile(filepath.Join(root, path), []byte(authored), 0o600))
+	require.NoError(t, syncError(mgr.Sync(t.Context(), desired)))
 	require.NoError(t, syncError(mgr.Sync(t.Context(), spec(t))))
-	assertAuth(t, filepath.Join(root, path), map[string]string{"quay.io:5000/team/nested": "test:named"})
+	data, err := os.ReadFile(filepath.Join(root, path))
+	require.NoError(t, err)
+	require.Equal(t, authored, string(data))
 }
 
 func TestRegistryAuthAuthoredHandover(t *testing.T) {
