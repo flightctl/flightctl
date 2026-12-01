@@ -186,6 +186,11 @@ func TestRegistryAuthLifecycle(t *testing.T) {
 	require.Equal(t, fs.FileMode(0o700), info.Mode().Perm())
 	record, err := os.ReadFile(filepath.Join(root, dataDir, "registry-config/outputs.json"))
 	require.NoError(t, err)
+	var journal struct {
+		Version int `json:"version"`
+	}
+	require.NoError(t, json.Unmarshal(record, &journal))
+	require.Equal(t, 1, journal.Version)
 	require.Contains(t, string(record), namedFile)
 	require.NotContains(t, string(record), secret)
 
@@ -334,16 +339,16 @@ func stagedDirectories(t *testing.T, root string) []fs.DirEntry {
 }
 
 func TestRegistryAuthRejectsInvalidOutputRecord(t *testing.T) {
-	for _, tc := range []struct{ name, record string }{
-		{"When the record version is unknown it should preserve existing auth", `{"version":99,"outputs":[]}`},
-		{"When a record points outside a home it should preserve existing auth", `{"version":2,"outputs":[{"path":"/.config/containers/auth.json","uid":0,"gid":0,"installed":"synthetic-marker"}]}`},
-		{"When a record lacks publication markers it should preserve existing auth", `{"version":2,"outputs":[{"path":"/var/local/process/.config/containers/auth.json","uid":0,"gid":0}]}`},
+	for _, tc := range []struct{ name, record, message string }{
+		{"When the record version is unknown it should preserve existing auth", `{"version":99,"outputs":[]}`, "invalid registry configuration output record"},
+		{"When a record points outside a home it should preserve existing auth", `{"version":1,"outputs":[{"path":"/.config/containers/auth.json","uid":0,"gid":0,"installed":"synthetic-marker"}]}`, "invalid destination"},
+		{"When a record lacks publication markers it should preserve existing auth", `{"version":1,"outputs":[{"path":"/var/local/process/.config/containers/auth.json","uid":0,"gid":0}]}`, "invalid publication markers"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr, root := fixture(t)
 			require.NoError(t, mgr.Sync(t.Context(), spec(t, valid)))
 			require.NoError(t, os.WriteFile(filepath.Join(root, dataDir, "registry-config/outputs.json"), []byte(tc.record), 0o600))
-			require.Error(t, mgr.Sync(t.Context(), spec(t, strings.ReplaceAll(valid, secret, "rotated"))))
+			require.ErrorContains(t, mgr.Sync(t.Context(), spec(t, strings.ReplaceAll(valid, secret, "rotated"))), tc.message)
 			assertAuth(t, filepath.Join(root, live(processHome)), map[string]string{"quay.io:5000": "test:" + secret})
 		})
 	}

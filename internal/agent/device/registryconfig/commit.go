@@ -24,7 +24,7 @@ import (
 const (
 	recordDir        = "registry-config"
 	recordName       = "outputs.json"
-	recordVersion    = 2
+	recordVersion    = 1
 	maxRecordSize    = 4 << 20
 	publicationAttr  = "user.flightctl.registry-auth"
 	publicationLimit = 64
