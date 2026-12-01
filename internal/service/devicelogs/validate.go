@@ -74,7 +74,10 @@ func validate(req Request) (*wire.Params, domain.Status) {
 // validateJournal rejects the file-only parameter and checks the journal
 // filters.
 func validateJournal(req Request, params *wire.Params) (*wire.Params, domain.Status) {
-	if req.Path != "" {
+	// Presence and not emptiness. "?path=" names the parameter as surely as
+	// "?path=/var/log/messages" does, and answering it with a journal read
+	// would honour neither reading of the request.
+	if req.Path != nil {
 		return nil, invalid("%q is not accepted with %s=%q", "path", "source", wire.SourceJournal)
 	}
 
@@ -90,17 +93,17 @@ func validateJournal(req Request, params *wire.Params) (*wire.Params, domain.Sta
 	}
 	journal.Units = req.Units
 
-	if req.Priority != "" {
-		if !wire.ValidPriority(req.Priority) {
-			return nil, invalid("%q is %q, and must be one of %s", "priority", trim(req.Priority), strings.Join(wire.Priorities(), ", "))
+	if req.Priority != nil {
+		if !wire.ValidPriority(*req.Priority) {
+			return nil, invalid("%q is %q, and must be one of %s", "priority", trim(*req.Priority), strings.Join(wire.Priorities(), ", "))
 		}
-		journal.Priority = req.Priority
+		journal.Priority = *req.Priority
 	}
-	if req.Boot != "" {
-		if !wire.ValidBoot(req.Boot) {
-			return nil, invalid("%q is %q, and must be one of %s", "boot", trim(req.Boot), strings.Join(wire.Boots(), ", "))
+	if req.Boot != nil {
+		if !wire.ValidBoot(*req.Boot) {
+			return nil, invalid("%q is %q, and must be one of %s", "boot", trim(*req.Boot), strings.Join(wire.Boots(), ", "))
 		}
-		journal.Boot = req.Boot
+		journal.Boot = *req.Boot
 	}
 
 	if req.SinceSeconds != nil {
@@ -137,8 +140,8 @@ func validateFile(req Request, params *wire.Params) (*wire.Params, domain.Status
 		present bool
 	}{
 		{"units", len(req.Units) > 0},
-		{"priority", req.Priority != ""},
-		{"boot", req.Boot != ""},
+		{"priority", req.Priority != nil},
+		{"boot", req.Boot != nil},
 		{"sinceSeconds", req.SinceSeconds != nil},
 		{"sinceTime", req.SinceTime != nil},
 		{"untilTime", req.UntilTime != nil},
@@ -148,32 +151,47 @@ func validateFile(req Request, params *wire.Params) (*wire.Params, domain.Status
 		}
 	}
 
-	if req.Path == "" {
+	// An omitted path and an empty one are the same incomplete request: a
+	// caller who wrote "?path=" named no path any more than one who left the
+	// parameter out. Both are InvalidParameters rather than a containment
+	// refusal, because there is nothing here the caller was told they may not
+	// read -- the refusals below are for a path they actually supplied.
+	if req.Path == nil || *req.Path == "" {
 		return nil, invalid("%q is required with %s=%q", "path", "source", wire.SourceFile)
 	}
-	if status := validatePath(req.Path); status.Code != http.StatusOK {
+	if status := validatePath(*req.Path); status.Code != http.StatusOK {
 		return nil, status
 	}
 
-	params.File = &wire.FileParams{Path: req.Path}
+	params.File = &wire.FileParams{Path: *req.Path}
 	return params, domain.StatusOK()
 }
 
 // validatePath holds a file path to the shape and the root the API permits.
 //
-// Being outside the root is SourceNotPermitted rather than InvalidParameters:
-// the path is well-formed and the caller is being told it may not read there,
-// which is a different thing from having written the parameter wrongly, and
-// the agent reports the same reason when a replacement file leaves the root.
+// Every refusal here is SourceNotPermitted, and that is the whole of the
+// distinction this endpoint draws about a path: a path the caller did not
+// supply is an incomplete request and is InvalidParameters, while a path they
+// did supply and may not read is a containment verdict. Length, a NUL, a
+// trailing separator, a '..' segment and the root itself are all the same
+// answer -- the caller named somewhere this API will not read from -- and
+// splitting them between two reasons would make a caller parse messages to
+// learn which of their path constraints they had broken.
+//
+// It is also the reason the agent gives for the same path. The two ends refuse
+// the same set and name the refusal the same way, so a path rejected before
+// dispatch and one rejected on the device are indistinguishable to a caller,
+// which is what lets the agent's re-check of a post-rotation replacement reuse
+// the name without inventing a second one.
 func validatePath(p string) domain.Status {
 	if len(p) > wire.MaxPathLength {
-		return invalid("%q is %d bytes, and the maximum is %d", "path", len(p), wire.MaxPathLength)
+		return notPermitted("%q is %d bytes, and the maximum is %d", "path", len(p), wire.MaxPathLength)
 	}
 	if strings.ContainsRune(p, 0) {
-		return invalid("%q contains a NUL byte", "path")
+		return notPermitted("%q contains a NUL byte", "path")
 	}
 	if strings.HasSuffix(p, "/") {
-		return invalid("%q ends with %q, which names a directory rather than a file", "path", "/")
+		return notPermitted("%q ends with %q, which names a directory rather than a file", "path", "/")
 	}
 	if !strings.HasPrefix(p, "/") {
 		return notPermitted("%q is %q, which is not absolute", "path", trim(p))

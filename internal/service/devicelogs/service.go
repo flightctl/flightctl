@@ -63,8 +63,12 @@ type RecordStream interface {
 //
 // Every optional scalar is a pointer because absence and a zero value differ
 // for all of them: lineOffset=0 is a legitimate value that the follow rule
-// turns on, and tailLines=0 and sinceSeconds=0 are rejections rather than
-// absences.
+// turns on, tailLines=0 and sinceSeconds=0 are rejections rather than
+// absences, and a parameter written with an empty value -- "?priority=" --
+// was still written. The last is why the string parameters are pointers too:
+// collapsing an explicit empty value into absence would silently accept a
+// journal filter on a file request, which is precisely the combination the
+// rules below exist to refuse.
 type Request struct {
 	// Source is "journal" or "file" and decides which of the other parameters
 	// are permitted. It is required.
@@ -73,12 +77,12 @@ type Request struct {
 	Units []string
 	// Priority is the lowest severity to return, that level and every more
 	// severe one. Journal source only.
-	Priority string
+	Priority *string
 	// Boot selects the current or the previous boot. Journal source only.
-	Boot string
+	Boot *string
 	// Path is an absolute file path within /var/log. File source only, and
 	// required there.
-	Path string
+	Path *string
 	// Follow requests a live stream rather than a finite snapshot.
 	Follow bool
 	// TailLines bounds the returned window to that many rendered logical

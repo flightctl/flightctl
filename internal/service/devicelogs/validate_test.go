@@ -1,6 +1,7 @@
 package devicelogs
 
 import (
+	"context"
 	"math"
 	"net/http"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	wire "github.com/flightctl/flightctl/internal/agentlink/devicelogs"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -40,43 +42,43 @@ func TestValidateRejections(t *testing.T) {
 		},
 		{
 			name:   "When a journal request carries path it should be rejected naming path",
-			req:    Request{Source: wire.SourceJournal, Path: "/var/log/messages"},
+			req:    Request{Source: wire.SourceJournal, Path: ptr("/var/log/messages")},
 			reason: ReasonInvalidParameters,
 			names:  []string{"path", "journal"},
 		},
 		{
 			name:   "When a file request carries units it should be rejected naming units",
-			req:    Request{Source: wire.SourceFile, Path: "/var/log/messages", Units: []string{"a.service"}},
+			req:    Request{Source: wire.SourceFile, Path: ptr("/var/log/messages"), Units: []string{"a.service"}},
 			reason: ReasonInvalidParameters,
 			names:  []string{"units", "file"},
 		},
 		{
 			name:   "When a file request carries priority it should be rejected naming priority",
-			req:    Request{Source: wire.SourceFile, Path: "/var/log/messages", Priority: "error"},
+			req:    Request{Source: wire.SourceFile, Path: ptr("/var/log/messages"), Priority: ptr("error")},
 			reason: ReasonInvalidParameters,
 			names:  []string{"priority", "file"},
 		},
 		{
 			name:   "When a file request carries boot it should be rejected naming boot",
-			req:    Request{Source: wire.SourceFile, Path: "/var/log/messages", Boot: "current"},
+			req:    Request{Source: wire.SourceFile, Path: ptr("/var/log/messages"), Boot: ptr("current")},
 			reason: ReasonInvalidParameters,
 			names:  []string{"boot", "file"},
 		},
 		{
 			name:   "When a file request carries sinceSeconds it should be rejected naming sinceSeconds",
-			req:    Request{Source: wire.SourceFile, Path: "/var/log/messages", SinceSeconds: ptr(int64(30))},
+			req:    Request{Source: wire.SourceFile, Path: ptr("/var/log/messages"), SinceSeconds: ptr(int64(30))},
 			reason: ReasonInvalidParameters,
 			names:  []string{"sinceSeconds", "file"},
 		},
 		{
 			name:   "When a file request carries sinceTime it should be rejected naming sinceTime",
-			req:    Request{Source: wire.SourceFile, Path: "/var/log/messages", SinceTime: ptr("2026-11-30T00:00:00Z")},
+			req:    Request{Source: wire.SourceFile, Path: ptr("/var/log/messages"), SinceTime: ptr("2026-11-30T00:00:00Z")},
 			reason: ReasonInvalidParameters,
 			names:  []string{"sinceTime", "file"},
 		},
 		{
 			name:   "When a file request carries untilTime it should be rejected naming untilTime",
-			req:    Request{Source: wire.SourceFile, Path: "/var/log/messages", UntilTime: ptr("2026-11-30T00:00:00Z")},
+			req:    Request{Source: wire.SourceFile, Path: ptr("/var/log/messages"), UntilTime: ptr("2026-11-30T00:00:00Z")},
 			reason: ReasonInvalidParameters,
 			names:  []string{"untilTime", "file"},
 		},
@@ -154,13 +156,13 @@ func TestValidateRejections(t *testing.T) {
 		},
 		{
 			name:   "When priority is not one this API names it should be rejected naming priority",
-			req:    Request{Source: wire.SourceJournal, Priority: "err"},
+			req:    Request{Source: wire.SourceJournal, Priority: ptr("err")},
 			reason: ReasonInvalidParameters,
 			names:  []string{"priority", "err"},
 		},
 		{
 			name:   "When boot is not one this API names it should be rejected naming boot",
-			req:    Request{Source: wire.SourceJournal, Boot: "0"},
+			req:    Request{Source: wire.SourceJournal, Boot: ptr("0")},
 			reason: ReasonInvalidParameters,
 			names:  []string{"boot"},
 		},
@@ -178,39 +180,51 @@ func TestValidateRejections(t *testing.T) {
 		},
 		{
 			name:   "When path is not absolute it should be refused as not permitted",
-			req:    Request{Source: wire.SourceFile, Path: "messages"},
+			req:    Request{Source: wire.SourceFile, Path: ptr("messages")},
 			reason: ReasonSourceNotPermitted,
 			names:  []string{"path"},
 		},
 		{
 			name:   "When path resolves outside the permitted root it should be refused as not permitted",
-			req:    Request{Source: wire.SourceFile, Path: "/etc/shadow"},
+			req:    Request{Source: wire.SourceFile, Path: ptr("/etc/shadow")},
 			reason: ReasonSourceNotPermitted,
 			names:  []string{"path", PermittedFileRoot},
 		},
 		{
 			name:   "When path contains a parent segment it should be refused even though cleaning would resolve it inside the root",
-			req:    Request{Source: wire.SourceFile, Path: "/var/log/../log/messages"},
+			req:    Request{Source: wire.SourceFile, Path: ptr("/var/log/../log/messages")},
 			reason: ReasonSourceNotPermitted,
 			names:  []string{"path", ".."},
 		},
 		{
 			name:   "When path escapes the root through a parent segment it should be refused as not permitted",
-			req:    Request{Source: wire.SourceFile, Path: "/var/log/../../etc/shadow"},
+			req:    Request{Source: wire.SourceFile, Path: ptr("/var/log/../../etc/shadow")},
 			reason: ReasonSourceNotPermitted,
 			names:  []string{"path"},
 		},
 		{
-			name:   "When path ends with a separator it should be rejected naming path",
-			req:    Request{Source: wire.SourceFile, Path: "/var/log/"},
-			reason: ReasonInvalidParameters,
+			name:   "When path ends with a separator it should be refused as not permitted",
+			req:    Request{Source: wire.SourceFile, Path: ptr("/var/log/")},
+			reason: ReasonSourceNotPermitted,
 			names:  []string{"path"},
 		},
 		{
-			name:   "When path is longer than the maximum it should be rejected naming path",
-			req:    Request{Source: wire.SourceFile, Path: "/var/log/" + strings.Repeat("a", wire.MaxPathLength)},
-			reason: ReasonInvalidParameters,
+			name:   "When path is longer than the maximum it should be refused as not permitted",
+			req:    Request{Source: wire.SourceFile, Path: ptr("/var/log/" + strings.Repeat("a", wire.MaxPathLength))},
+			reason: ReasonSourceNotPermitted,
 			names:  []string{"path"},
+		},
+		{
+			name:   "When path carries a NUL byte it should be refused as not permitted",
+			req:    Request{Source: wire.SourceFile, Path: ptr("/var/log/mess\x00ages")},
+			reason: ReasonSourceNotPermitted,
+			names:  []string{"path"},
+		},
+		{
+			name:   "When path is exactly at the maximum length it should still be admitted to the root check",
+			req:    Request{Source: wire.SourceFile, Path: ptr("/etc/" + strings.Repeat("a", wire.MaxPathLength-len("/etc/")))},
+			reason: ReasonSourceNotPermitted,
+			names:  []string{PermittedFileRoot},
 		},
 	}
 
@@ -232,8 +246,8 @@ func TestValidateAcceptance(t *testing.T) {
 		req := Request{
 			Source:       wire.SourceJournal,
 			Units:        []string{"flightctl-agent.service", "sshd@*.service"},
-			Priority:     wire.PriorityWarning,
-			Boot:         wire.BootPrevious,
+			Priority:     ptr(wire.PriorityWarning),
+			Boot:         ptr(wire.BootPrevious),
 			TailLines:    ptr(int64(100)),
 			LineOffset:   ptr(int64(50)),
 			SinceSeconds: ptr(int64(600)),
@@ -259,7 +273,7 @@ func TestValidateAcceptance(t *testing.T) {
 	})
 
 	t.Run("When a file request names a path inside the root it should produce file parameters", func(t *testing.T) {
-		params, status := validate(Request{Source: wire.SourceFile, Path: "/var/log/messages"})
+		params, status := validate(Request{Source: wire.SourceFile, Path: ptr("/var/log/messages")})
 		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
 		require.NotNil(t, params.File)
 		assert.Nil(t, params.Journal)
@@ -284,14 +298,14 @@ func TestValidateAcceptance(t *testing.T) {
 
 	t.Run("When every named priority is supplied it should be accepted", func(t *testing.T) {
 		for _, priority := range wire.Priorities() {
-			_, status := validate(Request{Source: wire.SourceJournal, Priority: priority})
+			_, status := validate(Request{Source: wire.SourceJournal, Priority: &priority})
 			assert.Equal(t, int32(http.StatusOK), status.Code, "priority %q", priority)
 		}
 	})
 
 	t.Run("When every named boot selector is supplied it should be accepted", func(t *testing.T) {
 		for _, boot := range wire.Boots() {
-			_, status := validate(Request{Source: wire.SourceJournal, Boot: boot})
+			_, status := validate(Request{Source: wire.SourceJournal, Boot: &boot})
 			assert.Equal(t, int32(http.StatusOK), status.Code, "boot %q", boot)
 		}
 	})
@@ -303,8 +317,8 @@ func TestValidateAcceptance(t *testing.T) {
 		params, status := validate(Request{
 			Source:     wire.SourceJournal,
 			Units:      []string{"flightctl-agent.service"},
-			Priority:   wire.PriorityInfo,
-			Boot:       wire.BootCurrent,
+			Priority:   ptr(wire.PriorityInfo),
+			Boot:       ptr(wire.BootCurrent),
 			TailLines:  ptr(int64(10)),
 			LineOffset: ptr(int64(0)),
 			SinceTime:  ptr("2026-11-30T12:00:00Z"),
@@ -374,4 +388,153 @@ func TestValidateTimeBoundRounding(t *testing.T) {
 			assert.Equal(t, tt.want, got.Format("2006-01-02T15:04:05.999999Z"))
 		})
 	}
+}
+
+// TestValidateParameterPresence pins the rule the mutual exclusions are
+// decided on: a parameter written with an empty value was still written.
+//
+// A query string can say "?priority=", and the typed binding at the HTTP edge
+// represents that as a present pointer to the empty string. Reading presence
+// as "non-empty" would quietly accept a journal filter on a file request --
+// exactly the combination these rules exist to refuse -- and the caller would
+// learn of it only from the answer being the wrong shape.
+func TestValidateParameterPresence(t *testing.T) {
+	tests := []struct {
+		name   string
+		req    Request
+		reason string
+		names  []string
+	}{
+		{
+			name:   "When a file request carries an explicitly empty priority it should be rejected naming priority",
+			req:    Request{Source: wire.SourceFile, Path: ptr("/var/log/messages"), Priority: ptr("")},
+			reason: ReasonInvalidParameters,
+			names:  []string{"priority", "file"},
+		},
+		{
+			name:   "When a file request carries an explicitly empty boot it should be rejected naming boot",
+			req:    Request{Source: wire.SourceFile, Path: ptr("/var/log/messages"), Boot: ptr("")},
+			reason: ReasonInvalidParameters,
+			names:  []string{"boot", "file"},
+		},
+		{
+			name:   "When a file request carries an explicitly empty units value it should be rejected naming units",
+			req:    Request{Source: wire.SourceFile, Path: ptr("/var/log/messages"), Units: []string{""}},
+			reason: ReasonInvalidParameters,
+			names:  []string{"units", "file"},
+		},
+		{
+			name:   "When a journal request carries an explicitly empty path it should be rejected naming path",
+			req:    Request{Source: wire.SourceJournal, Path: ptr("")},
+			reason: ReasonInvalidParameters,
+			names:  []string{"path", "journal"},
+		},
+		{
+			name:   "When a journal request carries an explicitly empty priority it should be rejected naming priority",
+			req:    Request{Source: wire.SourceJournal, Priority: ptr("")},
+			reason: ReasonInvalidParameters,
+			names:  []string{"priority"},
+		},
+		{
+			name:   "When a journal request carries an explicitly empty boot it should be rejected naming boot",
+			req:    Request{Source: wire.SourceJournal, Boot: ptr("")},
+			reason: ReasonInvalidParameters,
+			names:  []string{"boot"},
+		},
+		{
+			// Absent and empty are the same failure: neither names a path.
+			name:   "When a file request omits path it should be rejected as an incomplete request",
+			req:    Request{Source: wire.SourceFile},
+			reason: ReasonInvalidParameters,
+			names:  []string{"path", "required"},
+		},
+		{
+			// An empty value names no path, so it is the same incomplete
+			// request as leaving the parameter out rather than a refusal to
+			// read somewhere.
+			name:   "When a file request carries an explicitly empty path it should be an incomplete request",
+			req:    Request{Source: wire.SourceFile, Path: ptr("")},
+			reason: ReasonInvalidParameters,
+			names:  []string{"path", "required"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			params, status := validate(tc.req)
+			require.Nil(t, params, "a refused request must build no link parameters")
+			assert.Equal(t, int32(http.StatusBadRequest), status.Code)
+			assert.Equal(t, tc.reason, status.Reason)
+			for _, name := range tc.names {
+				assert.Contains(t, status.Message, name)
+			}
+		})
+	}
+}
+
+// TestValidateRefusesBeforeDispatch proves that a request the rules refuse
+// never reaches a device. The stand-in service has no dispatch layer at all
+// and answers every legal request with 503, so a 400 can only have come from
+// validation running first.
+func TestValidateRefusesBeforeDispatch(t *testing.T) {
+	svc := NewUnavailableServiceHandler()
+
+	tests := []struct {
+		name   string
+		req    Request
+		code   int32
+		reason string
+	}{
+		{
+			name:   "When the path escapes the permitted root it should be refused without dispatch",
+			req:    Request{Source: wire.SourceFile, Path: ptr("/etc/shadow")},
+			code:   http.StatusBadRequest,
+			reason: ReasonSourceNotPermitted,
+		},
+		{
+			name:   "When the path carries a parent segment it should be refused without dispatch",
+			req:    Request{Source: wire.SourceFile, Path: ptr("/var/log/../../etc/shadow")},
+			code:   http.StatusBadRequest,
+			reason: ReasonSourceNotPermitted,
+		},
+		{
+			name:   "When the path is missing it should be refused without dispatch",
+			req:    Request{Source: wire.SourceFile},
+			code:   http.StatusBadRequest,
+			reason: ReasonInvalidParameters,
+		},
+		{
+			name:   "When the request is legal it should reach dispatch and find none",
+			req:    Request{Source: wire.SourceFile, Path: ptr("/var/log/messages")},
+			code:   http.StatusServiceUnavailable,
+			reason: ReasonDeviceUnreachable,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stream, status := svc.GetDeviceLogs(context.Background(), uuid.New(), "dev-01", tc.req)
+			require.Nil(t, stream)
+			assert.Equal(t, tc.code, status.Code)
+			assert.Equal(t, tc.reason, status.Reason)
+		})
+	}
+}
+
+// TestValidateBuildsFileLinkParameters pins the parameters a legal file
+// request puts on the wire, including that no journal object travels with it.
+func TestValidateBuildsFileLinkParameters(t *testing.T) {
+	params, status := validate(Request{
+		Source:     wire.SourceFile,
+		Path:       ptr("/var/log/pods/app/0.log"),
+		TailLines:  ptr(int64(20)),
+		LineOffset: ptr(int64(5)),
+	})
+	require.Equal(t, int32(http.StatusOK), status.Code)
+	require.NotNil(t, params.File)
+	assert.Nil(t, params.Journal, "a file request carries no journal object")
+	assert.Equal(t, wire.SourceFile, params.Source)
+	assert.Equal(t, "/var/log/pods/app/0.log", params.File.Path)
+	assert.Equal(t, int64(20), params.TailLines)
+	require.NotNil(t, params.LineOffset)
+	assert.Equal(t, int64(5), *params.LineOffset)
 }

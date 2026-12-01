@@ -35,19 +35,19 @@ const (
 
 	// ReasonSourceNotPermitted is produced on both sides: here for a path that
 	// is not absolute or resolves outside the permitted root, and by the agent
-	// for a post-rotation replacement that fails the same check.
-	ReasonSourceNotPermitted = "SourceNotPermitted"
+	// for a path or a post-rotation replacement that fails the same check.
+	ReasonSourceNotPermitted = protocol.ReasonSourceNotPermitted
 
 	// ReasonSourceNotFound is the agent's: the named source does not exist.
-	ReasonSourceNotFound = "SourceNotFound"
+	ReasonSourceNotFound = protocol.ReasonSourceNotFound
 	// ReasonSourceNotRegularFile is the agent's: a directory, FIFO or device
 	// node.
-	ReasonSourceNotRegularFile = "SourceNotRegularFile"
+	ReasonSourceNotRegularFile = protocol.ReasonSourceNotRegularFile
 	// ReasonSourceNotReadable is the agent's: the source exists but cannot be
 	// read.
-	ReasonSourceNotReadable = "SourceNotReadable"
+	ReasonSourceNotReadable = protocol.ReasonSourceNotReadable
 	// ReasonSourceNotTextEncoded is the agent's: the source is not text.
-	ReasonSourceNotTextEncoded = "SourceNotTextEncoded"
+	ReasonSourceNotTextEncoded = protocol.ReasonSourceNotTextEncoded
 	// ReasonBootUnavailable is the agent's: the requested boot is not in the
 	// journal. It is the ordinary outcome of boot=previous where journald is
 	// volatile, not a device fault.
@@ -106,11 +106,8 @@ var linkReasonStatus = map[string]struct {
 	protocol.ReasonResponseTooLarge:   {http.StatusRequestEntityTooLarge, "the response would exceed the maximum size"},
 	protocol.ReasonMethodNotSupported: {http.StatusNotImplemented, "the device's agent does not implement log retrieval"},
 
-	// The file-source reasons. They complete the table of the link profile so
-	// that the file source, when it is implemented, needs no change here --
-	// but no responder sends them today and protocol.IsValidReason does not
-	// yet admit them, so a result carrying one is currently rejected by the
-	// envelope decoder and arrives below as RetrievalFailed.
+	// The file-source reasons. Each is carried through as a string identity,
+	// so the name the agent sends is the name the caller reads.
 	ReasonSourceNotPermitted:   {http.StatusBadRequest, "the log source is outside the permitted root"},
 	ReasonSourceNotRegularFile: {http.StatusUnprocessableEntity, "the log source is not a regular file"},
 	ReasonSourceNotReadable:    {http.StatusUnprocessableEntity, "the log source exists but could not be read"},

@@ -388,3 +388,71 @@ func TestStreamByteCeilingIsPerResponseAndNotCumulative(t *testing.T) {
 		assert.False(t, records[0].Terminal())
 	}
 }
+
+// TestFileSourceOutcomesReachTheCaller walks every outcome only a file
+// retrieval produces from the agent's result to the caller's status, in both
+// forms the error-timing rule allows.
+//
+// Each name is carried through as an identity, which is the whole point of
+// naming them: a single numeric code could not tell a caller that the path
+// was forbidden rather than absent, or that the file was a directory rather
+// than binary, and the remedy differs for each.
+func TestFileSourceOutcomesReachTheCaller(t *testing.T) {
+	testCases := []struct {
+		reason string
+		code   int32
+	}{
+		{protocol.ReasonSourceNotFound, http.StatusNotFound},
+		{protocol.ReasonSourceNotPermitted, http.StatusBadRequest},
+		{protocol.ReasonSourceNotRegularFile, http.StatusUnprocessableEntity},
+		{protocol.ReasonSourceNotTextEncoded, http.StatusUnprocessableEntity},
+		{protocol.ReasonSourceNotReadable, http.StatusUnprocessableEntity},
+	}
+
+	for _, tc := range testCases {
+		t.Run("When "+tc.reason+" arrives before any content it should be the HTTP status", func(t *testing.T) {
+			stream, status := openStream(context.Background(),
+				recorded(resultRecord(tc.reason, "")), func() {}, testBudget, testCeiling)
+
+			assert.Nil(t, stream, "a pre-header failure must not commit the response to 200")
+			assert.Equal(t, tc.code, status.Code)
+			assert.Equal(t, tc.reason, status.Reason)
+			assert.NotEmpty(t, status.Message, "a reason that arrived without a message still has to say something")
+		})
+
+		t.Run("When "+tc.reason+" arrives after content it should be the terminal record", func(t *testing.T) {
+			stream, status := openStream(context.Background(),
+				recorded(dataRecord(t, wire.Payload{Content: "alpha\n"}), resultRecord(tc.reason, "late")),
+				func() {}, testBudget, testCeiling)
+
+			require.Equal(t, int32(http.StatusOK), status.Code)
+			require.NotNil(t, stream)
+			records := drain(t, stream)
+			require.Len(t, records, 2)
+			assert.Equal(t, "alpha\n", records[0].Content)
+			require.True(t, records[1].Terminal())
+			assert.Equal(t, tc.reason, records[1].Status.Reason)
+			assert.Equal(t, tc.code, records[1].Status.Code,
+				"the in-band form carries the status the pre-header form would have had")
+		})
+	}
+}
+
+// TestEmptyFileIsASuccess pins the answer for a valid source with no content:
+// one record whose content is empty and no terminal status at all. A 204 or a
+// 404 would be indistinguishable from a source that is not there.
+func TestEmptyFileIsASuccess(t *testing.T) {
+	stream, status := openStream(context.Background(),
+		recorded(resultRecord(protocol.ReasonOK, "")), func() {}, testBudget, testCeiling)
+
+	require.Equal(t, int32(http.StatusOK), status.Code)
+	require.NotNil(t, stream)
+
+	records := drain(t, stream)
+	require.Len(t, records, 1)
+	assert.Equal(t, "", records[0].Content)
+	assert.False(t, records[0].Terminal(), "a successful retrieval carries no status record")
+	assert.False(t, records[0].Truncated)
+	assert.False(t, records[0].Rotated)
+	assert.False(t, records[0].BacklogComplete)
+}

@@ -75,6 +75,23 @@ const (
 	ReasonRetrievalFailed = "RetrievalFailed"
 	// ReasonSourceNotFound reports that the named source does not exist.
 	ReasonSourceNotFound = "SourceNotFound"
+	// ReasonSourceNotPermitted reports that the named source, or a file that
+	// replaced it while it was being followed, does not resolve inside a root
+	// the responder may read. It is distinct from SourceNotFound because the
+	// two tell the originator different things: one is somewhere it may not
+	// look, the other is somewhere that is not there.
+	ReasonSourceNotPermitted = "SourceNotPermitted"
+	// ReasonSourceNotRegularFile reports a directory, FIFO, socket or device
+	// node where a regular file was required.
+	ReasonSourceNotRegularFile = "SourceNotRegularFile"
+	// ReasonSourceNotTextEncoded reports a source that is not text in an
+	// encoding the responder decodes, or that stopped being valid text
+	// partway through. No substitution character is ever returned in its
+	// place, so this reason is the only way the originator learns of it.
+	ReasonSourceNotTextEncoded = "SourceNotTextEncoded"
+	// ReasonSourceNotReadable reports a source that exists and is permitted
+	// but could not be read.
+	ReasonSourceNotReadable = "SourceNotReadable"
 	// ReasonBootUnavailable reports that the requested boot is not present in
 	// the journal. It is the ordinary outcome of boot=previous on a device
 	// whose journal is volatile, not a device fault.
@@ -101,7 +118,9 @@ const (
 func IsValidReason(reason string) bool {
 	switch reason {
 	case ReasonOK, ReasonCancelled, ReasonMethodNotSupported, ReasonRetrievalFailed,
-		ReasonSourceNotFound, ReasonBootUnavailable, ReasonDeviceTimeout, ReasonResponseTooLarge:
+		ReasonSourceNotFound, ReasonBootUnavailable, ReasonDeviceTimeout, ReasonResponseTooLarge,
+		ReasonSourceNotPermitted, ReasonSourceNotRegularFile, ReasonSourceNotTextEncoded,
+		ReasonSourceNotReadable:
 		return true
 	default:
 		return false
