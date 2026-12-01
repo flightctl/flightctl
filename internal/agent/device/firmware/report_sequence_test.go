@@ -17,6 +17,26 @@ import (
 )
 
 func TestFirmwareReportSequenceRecoversWhenCounterIsLost(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		stored     api.DeviceStatus
+		checkPath  string
+		checkValue any
+	}{
+		{name: "When no firmware status exists it should test the status snapshot", checkPath: "/status", checkValue: &api.DeviceStatus{}},
+		{name: "When the old report has no sequence it should test the firmware snapshot", stored: api.DeviceStatus{Firmware: &api.FirmwareStatus{BootID: "old-boot"}},
+			checkPath: "/status/firmware", checkValue: &api.FirmwareStatus{BootID: "old-boot"}},
+		{name: "When the old report has a sequence it should test the sequence", stored: api.DeviceStatus{Firmware: &api.FirmwareStatus{ReportSequence: lo.ToPtr(int64(100))}},
+			checkPath: firmwareReportSequencePath, checkValue: int64(100)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			testFirmwareReportSequenceRecovery(t, &test.stored, test.checkPath, test.checkValue)
+		})
+	}
+}
+
+func testFirmwareReportSequenceRecovery(t *testing.T, stored *api.DeviceStatus, checkPath string, checkValue any) {
+	t.Helper()
 	ctx := context.Background()
 	rw := fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter())
 	dataDir := t.TempDir()
@@ -29,7 +49,7 @@ func TestFirmwareReportSequenceRecoversWhenCounterIsLost(t *testing.T) {
 	gomock.InOrder(
 		client.EXPECT().PatchDeviceStatusWithResult(gomock.Any(), "device", api.PatchRequest{
 			{Op: api.Test, Path: "/metadata/name", Value: "device"},
-		}).Return(&api.Device{Status: &api.DeviceStatus{Firmware: &api.FirmwareStatus{ReportSequence: lo.ToPtr(int64(100))}}}, nil),
+		}).Return(&api.Device{Status: stored}, nil),
 		client.EXPECT().PatchDeviceStatusWithResult(gomock.Any(), "device", gomock.Any()).DoAndReturn(
 			func(_ context.Context, _ string, patch api.PatchRequest, _ ...agentclient.RequestEditorFn) (*api.Device, error) {
 				pending, err := rw.ReadFile(manager.sequencePath)
@@ -37,7 +57,7 @@ func TestFirmwareReportSequenceRecoversWhenCounterIsLost(t *testing.T) {
 				require.Equal(t, strconv.FormatInt(-watermark, 10), string(pending))
 				require.Len(t, patch, 2)
 				require.Equal(t, api.PatchRequest{
-					{Op: api.Test, Path: firmwareReportSequencePath, Value: int64(100)},
+					{Op: api.Test, Path: checkPath, Value: checkValue},
 				}, patch[:1])
 				require.Equal(t, "/status/firmware", patch[1].Path)
 				reset := patch[1].Value.(api.FirmwareStatus)

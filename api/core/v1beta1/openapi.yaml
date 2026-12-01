@@ -9631,12 +9631,12 @@ components:
           type: integer
           format: int64
           minimum: 1
-          description: Durable device-local sequence for ordering firmware reports across boots.
+          description: Durable sequence for ordering firmware reports across boots. Required on full firmware status writes. Older stored statuses may omit it.
         observedBootTimeNs:
           type: integer
           format: int64
           minimum: 0
-          description: Monotonic nanoseconds since boot when the observation was collected. Comparable within the same boot ID.
+          description: Diagnostic monotonic nanoseconds since boot when the observation was collected.
         support:
           $ref: '#/components/schemas/FirmwareSupportStatus'
         attempt:

@@ -2829,13 +2829,13 @@ type FirmwareStatus struct {
 	// ObservedAt Time at which the firmware status was observed.
 	ObservedAt time.Time `json:"observedAt"`
 
-	// ObservedBootTimeNs Monotonic nanoseconds since boot when the observation was collected. Comparable within the same boot ID.
+	// ObservedBootTimeNs Diagnostic monotonic nanoseconds since boot when the observation was collected.
 	ObservedBootTimeNs *int64 `json:"observedBootTimeNs,omitempty"`
 
 	// ReadinessOnly Report only eligibility. The service retains the existing attempt and component observations.
 	ReadinessOnly *bool `json:"readinessOnly,omitempty"`
 
-	// ReportSequence Durable device-local sequence for ordering firmware reports across boots.
+	// ReportSequence Durable sequence for ordering firmware reports across boots. Required on full firmware status writes. Older stored statuses may omit it.
 	ReportSequence *int64 `json:"reportSequence,omitempty"`
 
 	// Support FirmwareSupportStatus reports whether the agent can manage firmware on the device and which updater releases it can run. Agents report readiness even when no firmware is managed. Omission of support from a firmware status means eligibility is unknown.
