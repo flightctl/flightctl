@@ -90,10 +90,10 @@ var _ = Describe("Container registry trust and policy", Serial, func() {
 		controller := config.NewController(rw, dataDir, logger)
 		containerPull := dependency.PullConfigSpec{Paths: registryconfig.ContainerAuthPaths(account.HomeDir), OptionFn: client.WithPullSecret, UseGenerated: true}
 
-		prepare := func(desired *v1beta1.DeviceSpec, store string) []client.ClientOption {
+		prepare := func(current, desired *v1beta1.DeviceSpec, store string) []client.ClientOption {
 			setStorage(work, store)
 			resolver.BeforeUpdate(desired)
-			Expect(manager.BeforeUpdate(ctx, desired)).To(Succeed())
+			Expect(manager.BeforeUpdate(ctx, current, desired)).To(Succeed())
 			return resolver.Options(containerPull)()
 		}
 		pull := func(image string, opts []client.ClientOption) error {
@@ -140,7 +140,7 @@ var _ = Describe("Container registry trust and policy", Serial, func() {
 			anonymousResource(tlsEndpoint, v1beta1.RegistrySchemeHTTPS, false, ca),
 			anonymousResource(httpEndpoint, v1beta1.RegistrySchemeHTTPS, true, nil),
 		}}
-		opts := prepare(delivered, "delivered")
+		opts := prepare(&v1beta1.DeviceSpec{}, delivered, "delivered")
 		provisional, err := rw.ReadFile(caPath)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(provisional).To(Equal(ca))
@@ -164,7 +164,7 @@ var _ = Describe("Container registry trust and policy", Serial, func() {
 		withPolicy := *delivered
 		withPolicy.Config, err = config.FilesToProviderSpec([]v1beta1.FileSpec{{Path: authoredPolicy, Content: "[[registry]]\nlocation = \"unrelated.example.com\"\n"}})
 		Expect(err).NotTo(HaveOccurred())
-		opts = prepare(&withPolicy, "authored-policy")
+		opts = prepare(delivered, &withPolicy, "authored-policy")
 		Expect(rw.PathFor(aggregate)).NotTo(BeAnExistingFile())
 		Expect(pull(httpImage, opts)).To(MatchError(httpRefused))
 		Expect(nativeTrust()).To(Succeed())
@@ -174,7 +174,7 @@ var _ = Describe("Container registry trust and policy", Serial, func() {
 		Expect(nativeEndpointInsecure(rw, httpEndpoint)).To(BeFalse())
 
 		By("resuming generated policy after the authored policy is removed")
-		prepare(delivered, "resumed")
+		prepare(&withPolicy, delivered, "resumed")
 		Expect(apply(&withPolicy, delivered)).To(ConsistOf(caPath, aggregate))
 		Expect(rw.PathFor(authoredPolicy)).NotTo(BeAnExistingFile())
 		Expect(nativeEndpointInsecure(rw, httpEndpoint)).To(BeTrue())
@@ -184,7 +184,7 @@ var _ = Describe("Container registry trust and policy", Serial, func() {
 			anonymousResource(tlsEndpoint, v1beta1.RegistrySchemeHTTPS, false, ca),
 			anonymousResource(httpEndpoint, v1beta1.RegistrySchemeHTTPS, false, nil),
 		}}
-		opts = prepare(verified, "verified")
+		opts = prepare(delivered, verified, "verified")
 		Expect(rw.PathFor(aggregate)).NotTo(BeAnExistingFile())
 		Expect(pull(httpImage, opts)).To(MatchError(httpRefused))
 		Expect(apply(delivered, verified)).To(ConsistOf(caPath))

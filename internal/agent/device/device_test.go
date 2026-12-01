@@ -83,7 +83,7 @@ func TestRegistryConfigUpdateGates(t *testing.T) {
 				specs.EXPECT().CheckPolicy(ctx, policy.Download, desired.Version()).Return(tc.download),
 			}
 			if tc.download == nil {
-				calls = append(calls, resolver.EXPECT().BeforeUpdate(desired.Spec), registry.EXPECT().BeforeUpdate(ctx, desired.Spec).Return(tc.prepare))
+				calls = append(calls, resolver.EXPECT().BeforeUpdate(desired.Spec), registry.EXPECT().BeforeUpdate(ctx, current.Spec, desired.Spec).Return(tc.prepare))
 				if tc.prepare == nil {
 					calls = append(calls,
 						prefetch.EXPECT().RegisterOCICollector(apps), specs.EXPECT().ShouldApplyOSImageUpdate().Return(false), specs.EXPECT().IsUpgrading().Return(false),
@@ -484,7 +484,7 @@ func TestSync(t *testing.T) {
 			mockPruningManager := imagepruning.NewMockManager(ctrl)
 			mockPullConfigResolver := dependency.NewMockPullConfigResolver(ctrl)
 			registry := registryconfig.NewMockManager(ctrl)
-			registry.EXPECT().BeforeUpdate(gomock.Any(), gomock.Any()).AnyTimes()
+			registry.EXPECT().BeforeUpdate(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 			registry.EXPECT().Sync(gomock.Any(), gomock.Any()).AnyTimes()
 			registry.EXPECT().AfterUpdate(gomock.Any(), gomock.Any()).AnyTimes()
 			if tc.wantCleanup {

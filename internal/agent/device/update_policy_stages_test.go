@@ -73,7 +73,7 @@ func TestPolicyWaitKeepsUpdateStage(t *testing.T) {
 			} else {
 				mockSpec.EXPECT().CheckPolicy(ctx, policy.Download, desired.Version()).Return(nil).Times(attempts)
 				mockPullConfig.EXPECT().BeforeUpdate(desired.Spec).Times(attempts)
-				mockRegistryConfig.EXPECT().BeforeUpdate(ctx, desired.Spec).Times(attempts)
+				mockRegistryConfig.EXPECT().BeforeUpdate(ctx, current.Spec, desired.Spec).Times(attempts)
 				mockPrefetch.EXPECT().RegisterOCICollector(mockApps).Times(attempts)
 				mockSpec.EXPECT().ShouldApplyOSImageUpdate().Return(false).Times(attempts)
 				mockPruning.EXPECT().RecordReferences(ctx, current, desired).Return(nil).Times(attempts)

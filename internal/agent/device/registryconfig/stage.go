@@ -25,10 +25,17 @@ type stagedOutput struct {
 	base string
 }
 
-func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec) error {
+func (m *manager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.DeviceSpec) error {
 	plan, err := m.plan(ctx, desired)
 	if err != nil {
 		return err
+	}
+	committed := plan
+	if current != desired {
+		_, committed, err = planTrust(current)
+		if err != nil {
+			return err
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -56,7 +63,7 @@ func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec)
 	m.preparedFor = desired
 	m.staged = next
 	m.insecure = plan.insecure
-	return m.prepareLive(ctx, plan)
+	return m.prepareLive(ctx, plan, committed)
 }
 
 func (m *manager) StageAuthoredAuth(user v1beta1.Username, data []byte) (string, error) {

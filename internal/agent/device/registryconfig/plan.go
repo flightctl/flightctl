@@ -98,25 +98,13 @@ func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec) (desire
 	if err := ctx.Err(); err != nil {
 		return desiredOutputs{}, err
 	}
-	registries, err := validateResources(desired.ConfigResources)
+	registries, plan, err := planTrust(desired)
 	if err != nil {
 		return desiredOutputs{}, err
-	}
-	authored, err := config.NewAuthoredFiles(desired.Config)
-	if err != nil {
-		return desiredOutputs{}, fmt.Errorf("%w: %w", deviceerrors.ErrInvalidConfigResource, err)
 	}
 	groups, err := m.groupAccess(ctx, registries)
 	if err != nil {
 		return desiredOutputs{}, err
-	}
-	plan := desiredOutputs{files: make(map[string]output), authored: authored}
-	if err := planCertificates(registries, authored, plan.files); err != nil {
-		return desiredOutputs{}, err
-	}
-	plan.policySuppressed = policySuppressed(authored)
-	if !plan.policySuppressed {
-		planPolicy(registries, &plan)
 	}
 	if len(groups) == 0 {
 		return plan, nil
@@ -130,7 +118,7 @@ func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec) (desire
 		if len(group.entries) == 0 {
 			continue
 		}
-		if _, ok := authored.First(ContainerAuthPaths(group.account.HomeDir)); ok {
+		if _, ok := plan.authored.First(ContainerAuthPaths(group.account.HomeDir)); ok {
 			continue
 		}
 		a, err := openDestination(rw, group.account, destinationOptions{readOnly: true, checkParentOwner: true})
@@ -149,6 +137,25 @@ func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec) (desire
 		plan.files[path] = output{kind: kindAuth, path: path, account: group.account, data: data}
 	}
 	return plan, nil
+}
+
+func planTrust(spec *v1beta1.DeviceSpec) ([]v1beta1.RegistryConfigResource, desiredOutputs, error) {
+	registries, err := validateResources(spec.ConfigResources)
+	if err != nil {
+		return nil, desiredOutputs{}, err
+	}
+	authored, err := config.NewAuthoredFiles(spec.Config)
+	if err != nil {
+		return nil, desiredOutputs{}, fmt.Errorf("%w: %w", deviceerrors.ErrInvalidConfigResource, err)
+	}
+	plan := desiredOutputs{files: make(map[string]output), authored: authored, policySuppressed: policySuppressed(authored)}
+	if err := planCertificates(registries, authored, plan.files); err != nil {
+		return nil, desiredOutputs{}, err
+	}
+	if !plan.policySuppressed {
+		planPolicy(registries, &plan)
+	}
+	return registries, plan, nil
 }
 
 func validateResources(resources *[]v1beta1.ConfigResource) ([]v1beta1.RegistryConfigResource, error) {
