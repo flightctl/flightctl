@@ -64,6 +64,10 @@ type PackageModeTemplateMigrationConfig struct {
 	TimeBudget time.Duration
 	// DryRun classifies and logs without writing anything.
 	DryRun bool
+	// Disabled stops the task entirely. A disabled task discovers nothing,
+	// rewrites nothing, and leaves any recorded progress untouched, so
+	// re-enabling it resumes where it stopped.
+	Disabled bool
 	// Reverse rewrites existing guards towards ReverseTarget instead of adding
 	// guards. It uses the same paging, budget and checkpoint machinery as the
 	// forward run, under its own durable key.
@@ -198,6 +202,9 @@ func (t *PackageModeFleetTemplateMigrationTask) Poll(ctx context.Context, orgID 
 }
 
 func (t *PackageModeFleetTemplateMigrationTask) poll(ctx context.Context, orgID uuid.UUID) error {
+	if t.config.Disabled {
+		return nil
+	}
 	checkpoint, err := t.loadCheckpoint(ctx, orgID)
 	if err != nil {
 		return err

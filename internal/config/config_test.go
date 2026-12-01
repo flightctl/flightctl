@@ -963,3 +963,65 @@ func TestValidatePeriodicPackageModeTemplateMigrationConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestValidatePeriodicPackageModeTemplateMigrationReverseConfig(t *testing.T) {
+	tests := []struct {
+		name          string
+		enabled       *bool
+		reverse       periodicPackageModeTemplateMigrationReverseConfig
+		wantErrorText string
+	}{
+		{name: "When reverse is omitted it should pass"},
+		{name: "When the task is explicitly enabled it should pass", enabled: lo.ToPtr(true)},
+		{name: "When the task is disabled it should pass", enabled: lo.ToPtr(false)},
+		{
+			name:    "When reverse is off its other settings are not checked",
+			reverse: periodicPackageModeTemplateMigrationReverseConfig{Target: "sideways"},
+		},
+		{
+			name:    "When reverse names a known target and an operation it should pass",
+			reverse: periodicPackageModeTemplateMigrationReverseConfig{Enabled: true, Target: "literal", OperationID: "op-1"},
+		},
+		{
+			name:    "When reverse names the predicate target it should pass",
+			reverse: periodicPackageModeTemplateMigrationReverseConfig{Enabled: true, Target: "predicate", OperationID: "op-1"},
+		},
+		{
+			name:          "When reverse names no target it should fail",
+			reverse:       periodicPackageModeTemplateMigrationReverseConfig{Enabled: true, OperationID: "op-1"},
+			wantErrorText: "periodic.tasks.packageModeTemplateMigration.reverse.target must be one of",
+		},
+		{
+			name:          "When reverse names an unknown target it should fail",
+			reverse:       periodicPackageModeTemplateMigrationReverseConfig{Enabled: true, Target: "sideways", OperationID: "op-1"},
+			wantErrorText: "periodic.tasks.packageModeTemplateMigration.reverse.target must be one of",
+		},
+		{
+			name:          "When reverse names no operation it should fail",
+			reverse:       periodicPackageModeTemplateMigrationReverseConfig{Enabled: true, Target: "literal"},
+			wantErrorText: "periodic.tasks.packageModeTemplateMigration.reverse.operationId is required",
+		},
+		{
+			name:          "When the reverse operation is blank it should fail",
+			reverse:       periodicPackageModeTemplateMigrationReverseConfig{Enabled: true, Target: "literal", OperationID: "   "},
+			wantErrorText: "periodic.tasks.packageModeTemplateMigration.reverse.operationId is required",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{Periodic: &periodicConfig{Tasks: periodicTasksConfig{
+				PackageModeTemplateMigration: periodicPackageModeTemplateMigrationTaskConfig{
+					Enabled: tc.enabled,
+					Reverse: tc.reverse,
+				},
+			}}}
+
+			err := Validate(cfg)
+			if tc.wantErrorText == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErrorText)
+		})
+	}
+}
