@@ -123,6 +123,9 @@ func (f *statusFixture) stored(t *testing.T) *domain.Device {
 
 // statusWrite is a device status document as a client sends it.
 func statusWrite(firmware *domain.FirmwareStatus) domain.Device {
+	if firmware != nil && firmware.ReportSequence == nil {
+		firmware.ReportSequence = lo.ToPtr(int64(1))
+	}
 	status := domain.NewDeviceStatus()
 	status.Firmware = firmware
 	status.Os.Image = "quay.io/example/os:reported"
@@ -230,7 +233,9 @@ func TestReplaceDeviceStatusFirmware(t *testing.T) {
 	})
 
 	t.Run("When the reported firmware status is unchanged it should keep it without needing retained evidence", func(t *testing.T) {
-		f := newStatusFixture(t, outstandingFirmwareStatus(t), WithApprovedDescriptorProvider(common.UnavailableDescriptorProvider{}))
+		firmware := outstandingFirmwareStatus(t)
+		firmware.ReportSequence = lo.ToPtr(int64(1))
+		f := newStatusFixture(t, firmware, WithApprovedDescriptorProvider(common.UnavailableDescriptorProvider{}))
 
 		_, status := f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(outstandingFirmwareStatus(t)), true)
 
@@ -366,7 +371,7 @@ func TestPatchDeviceStatusFirmware(t *testing.T) {
 		{
 			name:     "When a patch adds an unknown observation data field it should reject it with the retained schema",
 			stored:   outstandingFirmwareStatus,
-			patch:    domain.PatchRequest{{Op: "add", Path: "/status/firmware/components/0/observation/backend/data/flashCount", Value: 3}},
+			patch:    domain.PatchRequest{{Op: "add", Path: "/status/firmware/components/0/observation/backend/data/flashCount", Value: 3}, {Op: "add", Path: "/status/firmware/reportSequence", Value: 1}},
 			wantCode: http.StatusBadRequest,
 			wantErr:  "flashCount",
 			// The early check rejects the request before the write.
@@ -454,7 +459,9 @@ func TestFirmwareStatusExceededBudgetOnStatusWrites(t *testing.T) {
 	})
 
 	t.Run("When an older stored error names a budget and the same firmware status is sent again it should keep it without validation", func(t *testing.T) {
-		f := newStatusFixture(t, olderBudgetFirmwareStatus(t))
+		firmware := olderBudgetFirmwareStatus(t)
+		firmware.ReportSequence = lo.ToPtr(int64(1))
+		f := newStatusFixture(t, firmware)
 		before := f.stored(t)
 
 		_, status := f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(olderBudgetFirmwareStatus(t)), true)
@@ -587,6 +594,7 @@ func TestTerminalFirmwareAttemptCannotReopen(t *testing.T) {
 			}
 			t.Run("When a terminal "+string(phase)+" attempt races with "+route+" it should reject reopening", func(t *testing.T) {
 				incoming := outstandingFirmwareStatus(t)
+				incoming.ReportSequence = lo.ToPtr(int64(1))
 				f := newStatusFixture(t, outstandingFirmwareStatus(t))
 				terminal := outstandingFirmwareStatus(t)
 				terminal.Attempt.Phase = phase
@@ -622,9 +630,9 @@ func TestFirmwareReadinessStatusMerge(t *testing.T) {
 			t.Run(writeMethod+"/"+bootID, func(t *testing.T) {
 				ctx := context.Background()
 				stored := outstandingFirmwareStatus(t)
-				stored.ObservedBootTimeNs = lo.ToPtr(int64(10))
+				stored.ReportSequence = lo.ToPtr(int64(10))
 				f := newStatusFixture(t, stored, WithApprovedDescriptorProvider(common.UnavailableDescriptorProvider{}))
-				write := func(report *domain.FirmwareStatus) {
+				write := func(report *domain.FirmwareStatus, wantCode int32) {
 					t.Helper()
 					var status domain.Status
 					if writeMethod == "PUT" {
@@ -634,17 +642,17 @@ func TestFirmwareReadinessStatusMerge(t *testing.T) {
 							Op: "replace", Path: "/status/firmware", Value: report,
 						}}, true)
 					}
-					require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+					require.Equal(t, wantCode, status.Code, status.Message)
 				}
 
 				unknown := &domain.FirmwareStatus{
-					ReadinessOnly: lo.ToPtr(true), ObservedBootTimeNs: lo.ToPtr(int64(20)),
+					ReadinessOnly: lo.ToPtr(true), ReportSequence: lo.ToPtr(int64(20)),
 					BootID: bootID, ObservedAt: stored.ObservedAt.Add(time.Second), Components: []domain.FirmwareComponentStatus{},
 				}
 				if bootID == stored.BootID {
 					unknown.ObservedAt = stored.ObservedAt.Add(-time.Second)
 				}
-				write(unknown)
+				write(unknown, http.StatusOK)
 				merged := f.stored(t).Status.Firmware
 				require.Nil(t, merged.Support)
 				require.Equal(t, bootID, merged.BootID)
@@ -653,17 +661,21 @@ func TestFirmwareReadinessStatusMerge(t *testing.T) {
 
 				stale := *unknown
 				stale.BootID, stale.ObservedAt, stale.Support = stored.BootID, stored.ObservedAt, stored.Support
-				stale.ObservedBootTimeNs = stored.ObservedBootTimeNs
-				write(&stale)
+				stale.ReportSequence = stored.ReportSequence
+				if writeMethod == "PATCH" {
+					write(&stale, http.StatusBadRequest)
+				} else {
+					write(&stale, http.StatusOK)
+				}
 				require.Equal(t, merged, f.stored(t).Status.Firmware)
 
 				unsupported := *unknown
-				unsupported.ObservedBootTimeNs = lo.ToPtr(int64(30))
+				unsupported.ReportSequence = lo.ToPtr(int64(30))
 				unsupported.ObservedAt = unknown.ObservedAt.Add(time.Second)
 				support := *stored.Support
 				support.Supported = false
 				unsupported.Support = &support
-				write(&unsupported)
+				write(&unsupported, http.StatusOK)
 				got := f.stored(t).Status.Firmware
 				require.NotNil(t, got.Support)
 				require.False(t, got.Support.Supported)
@@ -676,10 +688,10 @@ func TestFirmwareReadinessStatusMerge(t *testing.T) {
 func TestFirmwareStatusFullReportAcrossClockCorrection(t *testing.T) {
 	ctx := context.Background()
 	stored := outstandingFirmwareStatus(t)
-	stored.ObservedBootTimeNs = lo.ToPtr(int64(10))
+	stored.ReportSequence = lo.ToPtr(int64(10))
 	f := newStatusFixture(t, stored)
 	report := outstandingFirmwareStatus(t)
-	report.ObservedBootTimeNs = lo.ToPtr(int64(20))
+	report.ReportSequence = lo.ToPtr(int64(20))
 	report.ObservedAt = stored.ObservedAt.Add(-time.Second)
 	report.Support = nil
 	report.Attempt.Phase = domain.FirmwareAttemptPhaseVerifying

@@ -637,6 +637,10 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	if incomingDevice.Status == nil {
 		return nil, domain.StatusBadRequest("device status is required")
 	}
+	suppliedFirmware := incomingDevice.Status.Firmware
+	if suppliedFirmware != nil && suppliedFirmware.ReportSequence == nil {
+		return nil, domain.StatusBadRequest("status.firmware.reportSequence is required for a full firmware report")
+	}
 	if refreshLastSeen {
 		if h.agentGate.Acquire(ctx, 1) == nil {
 			defer h.agentGate.Release(1)
@@ -657,7 +661,6 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 		return nil, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 	}
 
-	suppliedFirmware := incomingDevice.Status.Firmware
 	if status := h.validateChangedFirmwareStatus(ctx, storedFirmwareStatus(originalDevice), suppliedFirmware); status.Code != http.StatusOK {
 		return nil, status
 	}
@@ -827,7 +830,7 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 	if err := preserveEnrollmentCredentialStatusOnPatch(current, patched, patch, refreshLastSeen); err != nil {
 		return nil, err
 	}
-	if err := applyFirmwareStatusPatchOutcome(firmwareOutcome, storedFirmwareStatus(current), patched, firmwareAttemptOnlyPatch(patch)); err != nil {
+	if err := applyFirmwareStatusPatchOutcome(firmwareOutcome, storedFirmwareStatus(current), patched, patch); err != nil {
 		return nil, err
 	}
 	common.NilOutManagedObjectMetaProperties(&patched.Metadata)
@@ -838,7 +841,7 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 // applyFirmwareStatusPatchOutcome keeps the stored firmware status when a
 // status patch omits it, and rejects a patch whose firmware status, removed or
 // rewritten, would erase an outstanding attempt.
-func applyFirmwareStatusPatchOutcome(outcome common.FirmwareStatusPatchOutcome, stored *domain.FirmwareStatus, patched *domain.Device, attemptOnly bool) error {
+func applyFirmwareStatusPatchOutcome(outcome common.FirmwareStatusPatchOutcome, stored *domain.FirmwareStatus, patched *domain.Device, patch domain.PatchRequest) error {
 	if (outcome == common.FirmwareStatusOmitted || outcome == common.FirmwareStatusRemoved) && patched.Status == nil && stored != nil {
 		return errors.New("status cannot be removed while firmware status exists")
 	}
@@ -863,8 +866,12 @@ func applyFirmwareStatusPatchOutcome(outcome common.FirmwareStatusPatchOutcome, 
 				return err
 			}
 		}
-		if attemptOnly {
+		if firmwareAttemptOnlyPatch(patch) {
 			return common.CheckFirmwareAttemptRetained(stored, reported)
+		}
+		if reported != nil && reported.ReportSequence == nil &&
+			(firmwareStatusWrittenByPatch(patch) || !common.FirmwareStatusEqual(stored, reported)) {
+			return errors.New("status.firmware.reportSequence is required for a full firmware report")
 		}
 		candidate := mergeFirmwareReadiness(stored, reported)
 		if stored != nil && stored.ReportSequence != nil && candidate == stored &&
@@ -876,6 +883,19 @@ func applyFirmwareStatusPatchOutcome(outcome common.FirmwareStatusPatchOutcome, 
 		}
 		return common.CheckFirmwareAttemptRetained(stored, candidate)
 	}
+}
+
+// firmwareStatusWrittenByPatch distinguishes an explicit legacy report from
+// an unrelated patch that carries the stored firmware through unchanged.
+func firmwareStatusWrittenByPatch(patch domain.PatchRequest) bool {
+	const firmwarePath = "/status/firmware"
+	for _, operation := range patch {
+		path := operation.Path
+		if operation.Op != "test" && (path == "" || path == "/status" || path == firmwarePath || strings.HasPrefix(path, firmwarePath+"/")) {
+			return true
+		}
+	}
+	return false
 }
 
 // firmwareAttemptOnlyPatch identifies edits to the attempt already in storage.

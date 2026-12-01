@@ -33,17 +33,20 @@ func recoverFirmwareReportSequence(ctx context.Context, name string, client firm
 	if err != nil {
 		return 0, fmt.Errorf("read stored firmware report sequence: %w", err)
 	}
-	if device == nil {
+	// A full status test also checks for firmware absence. JSON Patch cannot
+	// test for the absence of an individual object member.
+	if device == nil || device.Status == nil {
 		return 0, fmt.Errorf("missing device status during firmware report recovery")
 	}
-	if device.Status == nil {
-		return 0, nil
+	checkPath, checkValue := "/status", any(device.Status)
+	var previous int64
+	if stored := device.Status.Firmware; stored != nil {
+		checkPath, checkValue = "/status/firmware", stored
+		if stored.ReportSequence != nil {
+			previous = *stored.ReportSequence
+			checkPath, checkValue = firmwareReportSequencePath, previous
+		}
 	}
-	stored := device.Status.Firmware
-	if stored == nil || stored.ReportSequence == nil {
-		return 0, nil
-	}
-	previous := *stored.ReportSequence
 	watermark := (previous/firmwareReportSequenceRange + 1) * firmwareReportSequenceRange
 	if watermark <= previous || watermark >= maxFirmwareReportSequence {
 		return 0, fmt.Errorf("firmware report sequence exhausted")
@@ -55,8 +58,8 @@ func recoverFirmwareReportSequence(ctx context.Context, name string, client firm
 	}
 	only := true
 	device, err = client.PatchDeviceStatusWithResult(ctx, name, api.PatchRequest{
-		{Op: api.Test, Path: firmwareReportSequencePath, Value: previous},
-		{Op: api.Replace, Path: "/status/firmware", Value: api.FirmwareStatus{
+		{Op: api.Test, Path: checkPath, Value: checkValue},
+		{Op: api.Add, Path: "/status/firmware", Value: api.FirmwareStatus{
 			BootID: readiness.BootID, ObservedAt: readiness.ObservedAt,
 			Components: []api.FirmwareComponentStatus{}, ReadinessOnly: &only,
 			ReportSequence: &watermark,

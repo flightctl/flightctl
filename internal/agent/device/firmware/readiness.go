@@ -18,7 +18,6 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	"github.com/flightctl/flightctl/internal/agent/device/status"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
-	"golang.org/x/sys/unix"
 )
 
 type ReadinessState uint8
@@ -143,14 +142,9 @@ func (m *ReadinessManager) Status(ctx context.Context, deviceStatus *api.DeviceS
 	}
 	firmwareStatus.BootID = readiness.BootID
 	firmwareStatus.ObservedAt = readiness.ObservedAt
+	firmwareStatus.ObservedBootTimeNs = nil
 	firmwareStatus.Support = readiness.Support
 	firmwareStatus.ReadinessOnly = &readinessOnly
-	var bootTime unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &bootTime); err != nil {
-		return fmt.Errorf("%w: read boot time: %w", status.ErrFirmwareReportUnavailable, err)
-	}
-	bootTimeNs := bootTime.Nano()
-	firmwareStatus.ObservedBootTimeNs = &bootTimeNs
 	sequence, err := m.nextReportSequence(ctx, readiness)
 	if err != nil {
 		return fmt.Errorf("%w: %w", status.ErrFirmwareReportUnavailable, err)

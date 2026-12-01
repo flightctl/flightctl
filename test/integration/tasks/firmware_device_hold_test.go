@@ -378,7 +378,9 @@ var _ = Describe("Device firmware hold", func() {
 			name := renderedDevice("same-hash-attempt")
 			reportStatus(name, nil)
 			expectUpdated(name, api.DeviceUpdatedStatusUpToDate)
-			reportStatus(name, holdFirmwareStatus(api.FirmwareAttemptPhaseStaging))
+			staging := holdFirmwareStatus(api.FirmwareAttemptPhaseStaging)
+			staging.ReportSequence = lo.ToPtr(int64(1))
+			reportStatus(name, staging)
 			renderedBefore := renderedStateOf(name)
 
 			Expect(renderFor(name, api.EventReasonReferencedRepositoryUpdated)).To(Succeed())
@@ -387,7 +389,7 @@ var _ = Describe("Device firmware hold", func() {
 			expectHoldCondition(after)
 			expectUpdated(name, api.DeviceUpdatedStatusOutOfDate)
 			Expect(renderedStateOf(name)).To(Equal(renderedBefore))
-			Expect(after.Status.Firmware).To(Equal(holdFirmwareStatus(api.FirmwareAttemptPhaseStaging)))
+			Expect(after.Status.Firmware).To(Equal(staging))
 
 			By("rendering the unchanged spec again, nothing is written")
 			Expect(renderFor(name, api.EventReasonReferencedRepositoryUpdated)).To(Succeed())
@@ -416,19 +418,23 @@ var _ = Describe("Device firmware hold", func() {
 		It("When an outstanding attempt ends and a render arrives for the unchanged spec it should mark the spec valid again", func() {
 			name := renderedDevice("same-hash-ended")
 			reportStatus(name, nil)
-			reportStatus(name, holdFirmwareStatus(api.FirmwareAttemptPhaseVerifying))
+			verifying := holdFirmwareStatus(api.FirmwareAttemptPhaseVerifying)
+			verifying.ReportSequence = lo.ToPtr(int64(1))
+			reportStatus(name, verifying)
 			Expect(renderFor(name, api.EventReasonDependencyChangeDetected)).To(Succeed())
 			expectHoldCondition(getDevice(name))
 			renderedBefore := renderedStateOf(name)
 
-			reportStatus(name, holdFirmwareStatus(api.FirmwareAttemptPhaseSucceeded))
+			succeeded := holdFirmwareStatus(api.FirmwareAttemptPhaseSucceeded)
+			succeeded.ReportSequence = lo.ToPtr(int64(2))
+			reportStatus(name, succeeded)
 			Expect(renderFor(name, api.EventReasonReferencedRepositoryUpdated)).To(Succeed())
 
 			after := getDevice(name)
 			expectSpecValid(after)
 			expectUpdated(name, api.DeviceUpdatedStatusUpToDate)
 			Expect(renderedStateOf(name)).To(Equal(renderedBefore))
-			Expect(after.Status.Firmware).To(Equal(holdFirmwareStatus(api.FirmwareAttemptPhaseSucceeded)))
+			Expect(after.Status.Firmware).To(Equal(succeeded))
 		})
 
 		It("When a device without firmware state gets a render for the unchanged spec it should skip it as before", func() {
