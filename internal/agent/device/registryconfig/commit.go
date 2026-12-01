@@ -88,14 +88,11 @@ func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]stri
 	return slices.Sorted(maps.Keys(plan.files)), nil
 }
 
-// prepareLive installs planned certificates at their live paths so that
-// preparation pulls find them through native lookup. It also limits a
-// previously published policy aggregate to endpoints that stay insecure, and
-// withdraws it when none remain, when it is not recognizable, or when authored
-// policy takes over. An authored file that already replaced the aggregate at
-// the same path is kept. No endpoint becomes insecure before Sync, and all
-// other recorded outputs are left for Sync to reconcile.
-func (m *manager) prepareLive(ctx context.Context, plan desiredOutputs) error {
+// prepareLive installs certificates for native lookup during pulls. It
+// restores committed certificates superseded by earlier preparation and
+// withdraws provisional-only certificates. Policy can only tighten during
+// preparation; Sync applies the full desired policy after approval.
+func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutputs) error {
 	files := make(map[string]output)
 	for path, file := range plan.files {
 		if file.kind == kindCA {
@@ -114,6 +111,26 @@ func (m *manager) prepareLive(ctx context.Context, plan desiredOutputs) error {
 	previous, err := m.readRecord(dir)
 	if err != nil {
 		return err
+	}
+	var obsoleteCAs []string
+	for _, path := range slices.Sorted(maps.Keys(previous)) {
+		if previous[path].Kind != kindCA {
+			continue
+		}
+		if _, desired := files[path]; desired {
+			continue
+		}
+		if _, authored := plan.authored.File(path); authored {
+			continue
+		}
+		if _, authored := committed.authored.File(path); authored {
+			continue
+		}
+		if file, ok := committed.files[path]; ok {
+			files[path] = file
+		} else {
+			obsoleteCAs = append(obsoleteCAs, path)
+		}
 	}
 	path := consts.ContainersPolicyAggregatePath
 	withdraw := false
@@ -145,6 +162,15 @@ func (m *manager) prepareLive(ctx context.Context, plan desiredOutputs) error {
 			if err := removeOutput(rw, entry); err != nil {
 				return err
 			}
+		}
+		delete(published, path)
+	}
+	for _, path := range obsoleteCAs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := removeOutput(rw, published[path]); err != nil {
+			return err
 		}
 		delete(published, path)
 	}

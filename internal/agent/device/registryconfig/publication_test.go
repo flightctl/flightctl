@@ -67,7 +67,7 @@ func TestRegistryAuthInterruptedPublication(t *testing.T) {
 			if tc.retry {
 				before, err := os.Stat(path)
 				require.NoError(t, err)
-				require.NoError(t, restarted.BeforeUpdate(ctx, desired))
+				require.NoError(t, restarted.BeforeUpdate(ctx, &v1beta1.DeviceSpec{}, desired))
 				staged, ok := restarted.StagedPath(live(namedHome))
 				require.True(t, ok)
 				assertAuth(t, staged, map[string]string{"quay.io:5000/team/nested": "test:rotated"})
@@ -122,12 +122,12 @@ func TestRegistryTrustInterruptedProvisionalInstall(t *testing.T) {
 				}}, err
 			}, dataDir, registryconfig.WithAccountLookup(fixtureAccount))
 			t.Cleanup(func() { require.NoError(t, mgr.Cleanup()) })
-			require.ErrorIs(t, mgr.BeforeUpdate(ctx, desired), interrupted)
+			require.ErrorIs(t, mgr.BeforeUpdate(ctx, &v1beta1.DeviceSpec{}, desired), interrupted)
 			path := filepath.Join(root, caPath(registry))
 			if tc.retry {
 				before, err := os.Stat(path)
 				require.NoError(t, err)
-				require.NoError(t, restarted.BeforeUpdate(ctx, desired))
+				require.NoError(t, restarted.BeforeUpdate(ctx, &v1beta1.DeviceSpec{}, desired))
 				after, err := os.Stat(path)
 				require.NoError(t, err)
 				require.True(t, os.SameFile(before, after))
@@ -208,7 +208,7 @@ func TestRegistryAuthReconcilesRollbackTarget(t *testing.T) {
 			livePath := live(processHome)
 			path := filepath.Join(root, livePath)
 			require.NoError(t, syncError(mgr.Sync(ctx, current)))
-			require.NoError(t, mgr.BeforeUpdate(ctx, next))
+			require.NoError(t, mgr.BeforeUpdate(ctx, current, next))
 			stage, ok := mgr.StagedPath(livePath)
 			require.True(t, ok)
 			assertAuth(t, stage, map[string]string{"quay.io:5000": "test:rotated"})
@@ -235,13 +235,14 @@ func TestRegistryAuthReusesInstalledAuthOnSameSpec(t *testing.T) {
 	mgr, root := fixture(t)
 	ctx := t.Context()
 	path := filepath.Join(root, live(processHome))
-	require.NoError(t, syncError(mgr.Sync(ctx, spec(t, valid))))
+	current := spec(t, valid)
+	require.NoError(t, syncError(mgr.Sync(ctx, current)))
 	before, err := os.Stat(path)
 	require.NoError(t, err)
 
 	for range 2 {
 		desired := spec(t, valid)
-		require.NoError(t, mgr.BeforeUpdate(ctx, desired))
+		require.NoError(t, mgr.BeforeUpdate(ctx, current, desired))
 		require.Empty(t, stagedDirectories(t, root))
 		_, staged := mgr.StagedPath(live(processHome))
 		require.False(t, staged)
@@ -284,7 +285,7 @@ func TestRegistryAuthRepairsDriftOnSameSpec(t *testing.T) {
 			require.NoError(t, syncError(mgr.Sync(ctx, desired)))
 			tc.edit(t, path)
 
-			require.NoError(t, mgr.BeforeUpdate(ctx, desired))
+			require.NoError(t, mgr.BeforeUpdate(ctx, desired, desired))
 			stage, ok := mgr.StagedPath(live(processHome))
 			require.True(t, ok)
 			assertAuth(t, stage, map[string]string{"quay.io:5000": "test:" + secret})

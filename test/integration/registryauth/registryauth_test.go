@@ -146,7 +146,7 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		live := filepath.Join(account.HomeDir, consts.ContainersAuthRelativePath)
 
 		resolver.BeforeUpdate(desired)
-		Expect(manager.BeforeUpdate(ctx, desired)).To(Succeed())
+		Expect(manager.BeforeUpdate(ctx, current, desired)).To(Succeed())
 		stage, ok := manager.StagedPath(live)
 		Expect(ok).To(BeTrue())
 		Expect(stage).To(BeAnExistingFile())
@@ -212,7 +212,7 @@ var _ = Describe("Container registry credentials", Serial, func() {
 			next.Config, err = config.FilesToProviderSpec([]v1beta1.FileSpec{file})
 			Expect(err).NotTo(HaveOccurred())
 			resolver.BeforeUpdate(&next)
-			Expect(manager.BeforeUpdate(ctx, &next)).To(Succeed())
+			Expect(manager.BeforeUpdate(ctx, previous, &next)).To(Succeed())
 			_, ok := manager.StagedPath(live)
 			Expect(ok).To(BeFalse())
 			prefetch.RegisterOCICollector(collector)
@@ -269,7 +269,7 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		resource := authResource("quay.io:5000", rand.Text(), lo.ToPtr(v1beta1.Username("workload")))
 		desired := &v1beta1.DeviceSpec{ConfigResources: &[]v1beta1.ConfigResource{resource}}
 		live := filepath.Join(home, consts.ContainersAuthRelativePath)
-		Expect(manager.BeforeUpdate(ctx, desired)).To(Succeed())
+		Expect(manager.BeforeUpdate(ctx, &v1beta1.DeviceSpec{}, desired)).To(Succeed())
 		stage, ok := manager.StagedPath(live)
 		Expect(ok).To(BeTrue())
 		if authored {
@@ -329,7 +329,7 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		desired := &v1beta1.DeviceSpec{ConfigResources: &[]v1beta1.ConfigResource{resource}}
 		live := filepath.Join(home, consts.ContainersAuthRelativePath)
 
-		prepareErr := manager.BeforeUpdate(ctx, desired)
+		prepareErr := manager.BeforeUpdate(ctx, &v1beta1.DeviceSpec{}, desired)
 		_, syncErr := manager.Sync(ctx, desired)
 		for _, err := range []error{prepareErr, syncErr} {
 			Expect(err).To(MatchError(deviceerrors.ErrInvalidConfigResource))

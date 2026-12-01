@@ -13,9 +13,10 @@ import (
 // Manager stages and applies native authentication, trust and transport
 // configuration from rendered registry resources.
 type Manager interface {
-	// BeforeUpdate stages authentication and transport for preparation pulls
-	// and installs certificates at their native paths. Sync reconciles them.
-	BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec) error
+	// BeforeUpdate stages authentication and transport for preparation pulls,
+	// installs desired certificates, and reconciles superseded provisional
+	// certificates against committed intent.
+	BeforeUpdate(ctx context.Context, current, desired *v1beta1.DeviceSpec) error
 	// Sync returns the live paths of the generated outputs it successfully reconciled.
 	Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]string, error)
 	// AfterUpdate releases staging for the spec instance passed to BeforeUpdate.
