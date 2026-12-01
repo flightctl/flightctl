@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os/exec"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/containers/image/v5/docker/reference"
@@ -128,12 +129,25 @@ func WithRegistryTransport(t RegistryTransport) ClientOption {
 	}
 }
 
+// insecureFor reports whether staged transport relaxes verification for
+// image. Runtimes resolve short names against their search registries, so
+// only references that name their registry receive the override.
 func (opts *clientOptions) insecureFor(image string) bool {
+	if !namesRegistry(image) {
+		return false
+	}
 	named, err := reference.ParseNormalizedNamed(image)
 	if err != nil {
 		return false
 	}
 	return opts.registryTransport.Insecure[reference.Domain(named)]
+}
+
+// namesRegistry reports whether the first path component of image is a
+// registry host, using the containers/image short-name rule.
+func namesRegistry(image string) bool {
+	first, _, ok := strings.Cut(image, "/")
+	return ok && (strings.ContainsAny(first, ".:") || first == "localhost")
 }
 
 // appendTransportArgs appends containers/image CLI settings for image. The

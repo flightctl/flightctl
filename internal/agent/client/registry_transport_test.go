@@ -2,6 +2,7 @@ package client
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,11 +22,13 @@ var stagedTransport = RegistryTransport{
 	},
 }
 
-var transportCases = []struct {
+type transportCase struct {
 	name  string
 	image string
 	args  []string
-}{
+}
+
+var transportCases = []transportCase{
 	{
 		name:  "When an endpoint with an explicit port is insecure it should disable verification for that port",
 		image: "registry.example.com:5000/team/app:v1",
@@ -37,9 +40,13 @@ var transportCases = []struct {
 		args:  []string{"--tls-verify=false"},
 	},
 	{
-		name:  "When a short name normalizes to Docker Hub it should use the Docker Hub settings",
-		image: "busybox:latest",
+		name:  "When a Docker Hub reference names its registry it should use the Docker Hub settings",
+		image: "docker.io/library/busybox:latest",
 		args:  []string{"--tls-verify=false"},
+	},
+	{
+		name:  "When a short name is resolved by the runtime it should keep verification",
+		image: "busybox:latest",
 	},
 	{
 		name:  "When the same host is used without the configured port it should pass no settings",
@@ -52,12 +59,12 @@ var transportCases = []struct {
 }
 
 func TestPodmanRegistryTransport(t *testing.T) {
-	// Podman receives references it cannot parse locally, so those keep verification.
-	cases := append(slices.Clone(transportCases), struct {
-		name  string
-		image string
-		args  []string
-	}{name: "When the reference cannot be parsed it should keep verification", image: "registry.example.com:5000/Team/App:v1"})
+	// Podman receives references unchanged, including digested short names and
+	// references it cannot parse locally.
+	cases := append(slices.Clone(transportCases),
+		transportCase{name: "When a digested short name is resolved by the runtime it should keep verification", image: "library/busybox@sha256:" + strings.Repeat("a", 64)},
+		transportCase{name: "When the reference cannot be parsed it should keep verification", image: "registry.example.com:5000/Team/App:v1"},
+	)
 	for _, artifact := range []bool{false, true} {
 		for _, tc := range cases {
 			name := "image/" + tc.name
