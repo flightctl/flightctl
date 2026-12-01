@@ -193,20 +193,32 @@ func approveAndSignEnrollmentRequest(ctx context.Context, ca *crypto.CAClient, e
 	}
 
 	enrollmentCertificateName := enrollmentRequest.Status.EnrollmentCertificateName
+	rejection := enrollmentRequest.Status.Rejection
+	policyName := enrollmentRequest.Status.EnrollmentPolicyName
+	policyResourceVersion := enrollmentRequest.Status.EnrollmentPolicyResourceVersion
 	enrollmentRequest.Status = &domain.EnrollmentRequestStatus{
-		Certificate:               lo.ToPtr(string(certData)),
-		Conditions:                existingConditions,
-		Approval:                  approval,
-		EnrollmentCertificateName: enrollmentCertificateName,
+		Certificate:                     lo.ToPtr(string(certData)),
+		Conditions:                      existingConditions,
+		Approval:                        approval,
+		Rejection:                       rejection,
+		EnrollmentCertificateName:       enrollmentCertificateName,
+		EnrollmentPolicyName:            policyName,
+		EnrollmentPolicyResourceVersion: policyResourceVersion,
 	}
 
 	condition := domain.Condition{
 		Type:    domain.ConditionTypeEnrollmentRequestApproved,
 		Status:  domain.ConditionStatusTrue,
-		Reason:  "ManuallyApproved",
+		Reason:  conditionReasonManuallyApproved,
 		Message: "Approved by " + approval.ApprovedBy,
 	}
 	domain.SetStatusCondition(&enrollmentRequest.Status.Conditions, condition)
+	if domain.FindStatusCondition(enrollmentRequest.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied) != nil {
+		domain.SetStatusCondition(&enrollmentRequest.Status.Conditions, domain.Condition{
+			Type: domain.ConditionTypeEnrollmentRequestDenied, Status: domain.ConditionStatusFalse,
+			Reason: conditionReasonManuallyApproved, Message: "Approved by " + approval.ApprovedBy,
+		})
+	}
 	return nil
 }
 
@@ -496,7 +508,7 @@ func (h *ServiceHandler) ReplaceEnrollmentRequest(ctx context.Context, orgId uui
 		if err := common.CheckResourceVersionConflict(&current.Metadata, &er.Metadata); err != nil {
 			return err
 		}
-		if !enrollmentrequeststore.Pending(current) && !reflect.DeepEqual(current.Spec, er.Spec) {
+		if !enrollmentrequeststore.Pending(current) && !manuallyRejected(current) && !reflect.DeepEqual(current.Spec, er.Spec) {
 			return flterrors.ErrResourceVersionConflict
 		}
 		if current.Spec.Csr != er.Spec.Csr {
@@ -542,7 +554,7 @@ func (h *ServiceHandler) PatchEnrollmentRequest(ctx context.Context, orgId uuid.
 	if errs := currentObj.ValidateUpdate(newObj); len(errs) > 0 {
 		return nil, domain.StatusBadRequest(errors.Join(errs...).Error())
 	}
-	if !enrollmentrequeststore.Pending(currentObj) && !reflect.DeepEqual(currentObj.Spec, newObj.Spec) {
+	if !enrollmentrequeststore.Pending(currentObj) && !manuallyRejected(currentObj) && !reflect.DeepEqual(currentObj.Spec, newObj.Spec) {
 		return nil, domain.StatusConflict("enrollment admission inputs are immutable after a decision")
 	}
 
@@ -583,6 +595,9 @@ func (h *ServiceHandler) DeleteEnrollmentRequest(ctx context.Context, orgId uuid
 	deleted, err := h.store.Delete(ctx, orgId, name)
 	if errors.Is(err, enrollmentrequeststore.ErrEnrolledDeviceExists) {
 		return domain.StatusConflict(fmt.Sprintf("cannot delete ER %q: device exists", name))
+	}
+	if errors.Is(err, enrollmentrequeststore.ErrEnrollmentRequestRejected) {
+		return domain.NewFailureStatus(409, "EnrollmentRequestRejected", fmt.Sprintf("cannot delete ER %q: enrollment request is manually rejected", name))
 	}
 	if err == nil && deleted {
 		h.callbackEnrollmentRequestDeleted(ctx, domain.EnrollmentRequestKind, orgId, name, nil, nil, false, nil)

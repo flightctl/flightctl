@@ -8928,6 +8928,10 @@ components:
         approved:
           type: boolean
           description: Indicates whether the request has been approved.
+        resourceVersion:
+          type: string
+          writeOnly: true
+          description: Expected EnrollmentRequest resource version. Required to explicitly approve a manually rejected request; for pending requests it prevents a decision that races another decision.
       required:
         - approved
     EnrollmentRequestApprovalStatus:
@@ -9101,9 +9105,30 @@ components:
             $ref: '#/components/schemas/Condition'
         approval:
           $ref: '#/components/schemas/EnrollmentRequestApprovalStatus'
+        rejection:
+          $ref: '#/components/schemas/EnrollmentRequestRejectionStatus'
       required:
         - conditions
       description: EnrollmentRequestStatus represents information about the status of a EnrollmentRequest.
+
+    EnrollmentRequestRejectionStatus:
+      type: object
+      description: EnrollmentRequestRejectionStatus is the retained server-owned snapshot of a committed manual rejection.
+      properties:
+        rejectedAt:
+          type: string
+          format: date-time
+          description: The time at which the request was rejected.
+        rejectedBy:
+          type: string
+          description: The name of the rejecter.
+        reason:
+          type: string
+          description: The service-generated rejection reason.
+      required:
+        - rejectedAt
+        - rejectedBy
+        - reason
 
     PreEnrollmentActionResult:
       type: object
