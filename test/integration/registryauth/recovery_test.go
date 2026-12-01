@@ -25,7 +25,7 @@ import (
 
 var _ = Describe("Registry file recovery", Serial, func() {
 	DescribeTable("When registry trust and auth are provisionally prepared",
-		func(ctx SpecContext, failPull bool) {
+		func(ctx SpecContext, supersede, failPull bool) {
 			work := GinkgoT().TempDir()
 			password := rand.Text()
 			_, authEndpoint := startRegistry(ctx, work, password)
@@ -106,7 +106,7 @@ var _ = Describe("Registry file recovery", Serial, func() {
 			stable, err := os.Stat(rw.PathFor(stablePath))
 			Expect(err).NotTo(HaveOccurred())
 			v11Password := password
-			if failPull {
+			if failPull && !supersede {
 				v11Password = rand.Text()
 			}
 			v11 := newDevice("11", v11Password, true)
@@ -116,9 +116,16 @@ var _ = Describe("Registry file recovery", Serial, func() {
 			committedAuth, err := rw.ReadFile(authPath)
 			Expect(err).NotTo(HaveOccurred())
 
-			By("preparing the saved spec after restart")
+			By("preparing the saved or newly selected spec after restart")
 			mgr, resolver = start()
 			selected := v11
+			if supersede {
+				v12Password := password
+				if failPull {
+					v12Password = rand.Text()
+				}
+				selected = newDevice("12", v12Password, false)
+			}
 			before, err := json.Marshal(selected)
 			Expect(err).NotTo(HaveOccurred())
 			stage := prepare(v10.Spec, selected.Spec)
@@ -127,8 +134,14 @@ var _ = Describe("Registry file recovery", Serial, func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(string(ordinary)).To(Equal("10"))
 			_, trustErr := client.ListRegistryReferrers(ctx, rw, tlsSubject)
-			Expect(trustErr).NotTo(HaveOccurred())
-			Expect(os.ReadFile(rw.PathFor(rotatedPath))).To(Equal(rotatedCA))
+			if supersede {
+				Expect(trustErr).To(MatchError(untrustedCA))
+				Expect(rw.PathFor(caPath)).NotTo(BeAnExistingFile())
+				Expect(os.ReadFile(rw.PathFor(rotatedPath))).To(Equal(ca))
+			} else {
+				Expect(trustErr).NotTo(HaveOccurred())
+				Expect(os.ReadFile(rw.PathFor(rotatedPath))).To(Equal(rotatedCA))
+			}
 
 			setStorage(work, "preparation")
 			pullOpts := resolver.Options(dependency.PullConfigSpec{Paths: registryconfig.ContainerAuthPaths(account.HomeDir), OptionFn: client.WithPullSecret, UseGenerated: true})()
@@ -153,8 +166,61 @@ var _ = Describe("Registry file recovery", Serial, func() {
 			after, err := json.Marshal(selected)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(after).To(Equal(before))
+
+			if !supersede && !failPull {
+				By("reconciling version 12 after version 11 has committed")
+				v12 := newDevice("12", password, false)
+				prepare(v11.Spec, v12.Spec)
+				Expect(rw.PathFor(caPath)).To(BeAnExistingFile(), "committed trust remains until ordinary commit")
+				apply(v11.Spec, v12.Spec)
+				Expect(mgr.AfterUpdate(ctx, v12.Spec)).To(Succeed())
+				Expect(rw.PathFor(caPath)).NotTo(BeAnExistingFile())
+			}
 		},
-		Entry("restart should resume and commit", false),
-		Entry("failed preparation should restore committed files", true),
+		Entry("restart should resume and then commit in order", false, false),
+		Entry("failed preparation should restore committed files", false, true),
+		Entry("supersession should reconcile trust before the selected version pulls", true, false),
+		Entry("the selected version can fail and roll back to the committed set", true, true),
 	)
+
+	It("When a named account moves it should recover staging and withdraw the recorded destination", func(ctx SpecContext) {
+		const oldHome, newHome = "/srv/old-workload", "/srv/new-workload"
+		const uid, gid = 1, 1
+		root := GinkgoT().TempDir()
+		GinkgoT().Setenv("TMPDIR", "/tmp")
+		for _, dir := range []string{oldHome, newHome, dataDir, "/tmp", filepath.Dir(consts.ContainersRegistriesConfPath)} {
+			Expect(os.MkdirAll(filepath.Join(root, dir), 0o700)).To(Succeed())
+		}
+		for _, home := range []string{oldHome, newHome} {
+			Expect(os.Chown(filepath.Join(root, home), uid, gid)).To(Succeed())
+		}
+		user := v1beta1.Username("workload")
+		factory := fileio.NewReadWriterFactory(root)
+		start := func(home string) registryconfig.Manager {
+			mgr := registryconfig.NewManager(factory, dataDir, registryconfig.WithAccountLookup(func(name v1beta1.Username) (userutil.Account, error) {
+				Expect(name).To(Equal(user))
+				return userutil.Account{HomeDir: home, UID: uid, GID: gid}, nil
+			}))
+			DeferCleanup(mgr.Cleanup)
+			return mgr
+		}
+		cfg := &v1beta1.DeviceSpec{ConfigResources: &[]v1beta1.ConfigResource{authResource("registry.example.com", rand.Text(), &user)}}
+		_, err := start(oldHome).Sync(ctx, cfg)
+		Expect(err).NotTo(HaveOccurred())
+		oldPath, newPath := filepath.Join(oldHome, consts.ContainersAuthRelativePath), filepath.Join(newHome, consts.ContainersAuthRelativePath)
+		moving := start(newHome)
+		Expect(moving.BeforeUpdate(ctx, cfg, cfg)).To(Succeed())
+		orphan, ok := moving.StagedPath(newPath)
+		Expect(ok).To(BeTrue())
+		Expect(filepath.Join(root, oldPath)).To(BeAnExistingFile())
+		restarted := start(newHome)
+		Expect(restarted.BeforeUpdate(ctx, cfg, cfg)).To(Succeed())
+		Expect(orphan).NotTo(BeAnExistingFile())
+		outputs, err := restarted.Sync(ctx, cfg)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outputs).To(ContainElement(newPath))
+		Expect(restarted.AfterUpdate(ctx, cfg)).To(Succeed())
+		Expect(filepath.Join(root, oldPath)).NotTo(BeAnExistingFile())
+		Expect(filepath.Join(root, newPath)).To(BeAnExistingFile())
+	})
 })
