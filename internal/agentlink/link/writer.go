@@ -1,6 +1,7 @@
 package link
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"time"
@@ -81,42 +82,63 @@ func (e *Endpoint) enqueue(data []byte) error {
 	}
 }
 
-// sendResult composes and enqueues a terminal result for a request that has
-// no worker of its own -- a refused method, or a request arriving during
-// shutdown.
+// admitResultLocked composes a terminal result, admits it to the writer
+// queue and retires its identifier, as one step with whatever decision the
+// caller has just taken. e.mu must be held, and the caller must pass the
+// returned error to reportResultAdmission after unlocking.
 //
-// A terminal result that cannot be enqueued means the link cannot fulfil its
-// one-result-each contract, so the link is failed rather than leaving the
-// peer waiting on an open connection.
+// This is the linearization point for a refusal. finishShutdown sets
+// draining under this same mutex before it queues the writer barrier, so
+// exactly one of two things is true of every refusal:
 //
-// The completed-set registration and the draining check are both under e.mu,
-// and finishShutdown sets draining under the same lock before queuing the
-// writer barrier. That serialization guarantees either (a) the enqueue
-// lands ahead of the barrier, or (b) the draining flag is visible and the
-// enqueue is skipped.
-func (e *Endpoint) sendResult(key requestKey, reason, message string) {
-	// Compose the result before acquiring the lock so the encoding
-	// latency is never held under e.mu.
+//   - draining is false here: the result is queued strictly ahead of the
+//     barrier and the identifier is retired with it. The peer is answered.
+//   - draining is true here: the request is already past the cutoff and is
+//     dropped, leaving its identifier unconsumed.
+//
+// There is no interleaving in between, because the caller's decision and
+// this admission share one critical section. A refusal chosen before the
+// cutoff can no longer be lost to a draining flag set just after the choice.
+//
+// Encoding happens here, under the lock. A result is bounded by
+// construction -- a fixed reason, a message truncated to
+// MaxStatusMessageLen and an identifier bounded by MaxIDLen -- so this is a
+// bounded CPU step. The lock is never held across I/O, a close or a wait:
+// enqueue is a non-blocking send, and failing the link happens in
+// reportResultAdmission after the caller unlocks.
+func (e *Endpoint) admitResultLocked(key requestKey, reason, message string) error {
+	if e.draining {
+		// Past the cutoff: dropped rather than queued behind the barrier,
+		// and the identifier is left for a replacement link to reuse.
+		return errLinkClosed
+	}
 	data, err := protocol.EncodeResult(key.origin, key.id, reason, message)
 	if err != nil {
-		e.log.Errorf("Agent link: cannot compose result for %s: %v", key, err)
-		return
+		return fmt.Errorf("composing result for %s: %w", key, err)
 	}
-
-	e.mu.Lock()
+	if err := e.enqueue(data); err != nil {
+		return err
+	}
 	e.completed.add(key)
-	if e.draining {
-		e.mu.Unlock()
+	return nil
+}
+
+// reportResultAdmission handles whatever admitResultLocked reported. It must
+// be called without e.mu held, because failing the link writes a control
+// frame and closes the connection.
+//
+// A terminal result that could not be enqueued before the cutoff means the
+// link cannot fulfil its one-result-each contract, so the link is failed
+// rather than leaving the peer waiting on an open connection. A result
+// refused because the link is already closing is not an error of its own:
+// the Close frame is already on its way.
+func (e *Endpoint) reportResultAdmission(key requestKey, err error) {
+	if err == nil {
 		return
 	}
-	enqErr := e.enqueue(data)
-	e.mu.Unlock()
-
-	if enqErr != nil {
-		e.log.Debugf("Agent link: cannot send result for %s: %v", key, enqErr)
-		if errors.Is(enqErr, errWriteQueueFull) {
-			e.failLink(websocket.CloseInternalServerErr, "cannot deliver terminal result")
-		}
+	e.log.Debugf("Agent link: cannot send result for %s: %v", key, err)
+	if errors.Is(err, errWriteQueueFull) {
+		e.failLink(websocket.CloseInternalServerErr, "cannot deliver terminal result")
 	}
 }
 
@@ -184,19 +206,121 @@ func (e *Endpoint) admitDataEnqueue(st *requestState, data []byte) error {
 	return err
 }
 
+// pongObservation is one Pong the reader saw: which Ping it echoed, and
+// when it arrived. Both are needed. The nonce is what tells a reply to the
+// current Ping from a stale, duplicated or unsolicited one, and the arrival
+// time is what tells a reply that came back inside its window from one that
+// came back after the deadline had already passed.
+type pongObservation struct {
+	nonce uint64
+	at    time.Time
+}
+
+// encodePingNonce renders a Ping nonce as its 8-byte payload. RFC 6455
+// requires a Pong to carry the Ping's application data back unchanged, so
+// the echo identifies which Ping was answered. The payload is far inside
+// the 125-byte control-frame limit and uses nothing but a standard Ping.
+func encodePingNonce(nonce uint64) []byte {
+	payload := make([]byte, 8)
+	binary.BigEndian.PutUint64(payload, nonce)
+	return payload
+}
+
+// decodePingNonce reads a nonce back out of an echoed payload. Anything
+// that is not one of our payloads decodes to zero, which matches no live
+// Ping, so a peer that echoes nothing or echoes something else never
+// satisfies a wait.
+func decodePingNonce(appData string) uint64 {
+	if len(appData) != 8 {
+		return 0
+	}
+	return binary.BigEndian.Uint64([]byte(appData))
+}
+
+// recordPong stores the most recent observation without ever blocking the
+// reader. The queue is depth one, so a previous observation is displaced
+// rather than keeping this one out: the matching reply must not be lost
+// behind a stale one that happened to arrive first.
+func (e *Endpoint) recordPong(obs pongObservation) {
+	for {
+		select {
+		case e.pongCh <- obs:
+			return
+		default:
+		}
+		select {
+		case <-e.pongCh:
+		default:
+			// Drained by the supervisor in between; try to store again.
+		}
+	}
+}
+
+// pongAnswered reports whether the outstanding Ping has been answered,
+// consuming the observation it accepts.
+//
+// This is the single decision both keepalive paths take, so they cannot
+// disagree:
+//
+//   - the nonce must be the live Ping's, so a stale reply to an earlier
+//     Ping, a duplicate, and an unsolicited Pong carrying no payload of
+//     ours are all rejected;
+//   - the reply must have arrived no earlier than the moment the Ping
+//     started going out, and no later than pongWait after it. A reply that
+//     came back while WriteControl was still returning is therefore kept,
+//     and one that arrived after the deadline had passed is not accepted
+//     merely because the supervisor was late to look.
+//
+// A rejected observation is discarded, not put back: it can never become
+// valid later.
+func (e *Endpoint) pongMatches(obs pongObservation, expected uint64, sentAt time.Time) bool {
+	if obs.nonce != expected {
+		return false
+	}
+	if obs.at.Before(sentAt) {
+		return false
+	}
+	return obs.at.Sub(sentAt) <= e.pongWait
+}
+
+// pongAnswered takes whatever reply has been recorded, if any, and judges
+// it with pongMatches.
+func (e *Endpoint) pongAnswered(expected uint64, sentAt time.Time) bool {
+	select {
+	case obs := <-e.pongCh:
+		return e.pongMatches(obs, expected, sentAt)
+	default:
+		return false
+	}
+}
+
 // runSupervisor is the one timer-driven goroutine per link that owns
 // liveness. A reader blocked in ReadMessage observes what arrives; it cannot
 // observe a Pong that never does, so the keepalive needs an actor of its own.
 func (e *Endpoint) runSupervisor() {
-	pingTicker := time.NewTicker(protocol.PingInterval)
+	pingTicker := time.NewTicker(e.pingInterval)
 	defer pingTicker.Stop()
 
-	pongTimer := time.NewTimer(protocol.PongWait)
+	pongTimer := time.NewTimer(e.pongWait)
 	if !pongTimer.Stop() {
 		<-pongTimer.C
 	}
 	defer pongTimer.Stop()
-	awaitingPong := false
+
+	var (
+		awaitingPong bool
+		nonce        uint64
+		sentAt       time.Time
+	)
+
+	stopPongTimer := func() {
+		if !pongTimer.Stop() {
+			select {
+			case <-pongTimer.C:
+			default:
+			}
+		}
+	}
 
 	for {
 		select {
@@ -204,8 +328,20 @@ func (e *Endpoint) runSupervisor() {
 			return
 
 		case <-pingTicker.C:
-			deadline := time.Now().Add(protocol.ControlWriteTimeout)
-			if err := e.ws.WriteControl(websocket.PingMessage, nil, deadline); err != nil {
+			// A Ping sent while a wait is already outstanding is a
+			// retransmission of that wait's Ping, and carries the same
+			// nonce so a reply to either copy answers it. A new nonce is
+			// taken only when a new wait is about to begin.
+			if !awaitingPong {
+				nonce++
+			}
+			// The window opens where the Ping starts going out, not where
+			// WriteControl returns. A peer that replies while the write is
+			// still completing has answered this Ping, and its reply has to
+			// be kept rather than treated as predating the wait.
+			startedAt := time.Now()
+			deadline := startedAt.Add(protocol.ControlWriteTimeout)
+			if err := e.ws.WriteControl(websocket.PingMessage, encodePingNonce(nonce), deadline); err != nil {
 				// A failed or timed-out control write is a socket fault, not
 				// a missing Pong, and fails the link at once.
 				e.log.Debugf("Agent link: ping write failed, failing the link: %v", err)
@@ -215,28 +351,42 @@ func (e *Endpoint) runSupervisor() {
 			// The Pong-wait is armed from the successful return of that
 			// WriteControl, never from a merely queued Ping.
 			if !awaitingPong {
-				pongTimer.Reset(protocol.PongWait)
+				sentAt = startedAt
+				pongTimer.Reset(e.pongWait)
 				awaitingPong = true
 			}
+			// A reply may already have been recorded during the write.
+			if awaitingPong && e.pongAnswered(nonce, sentAt) {
+				stopPongTimer()
+				awaitingPong = false
+			}
 
-		case <-e.pongCh:
-			if awaitingPong {
-				if !pongTimer.Stop() {
-					select {
-					case <-pongTimer.C:
-					default:
-					}
-				}
+		case obs := <-e.pongCh:
+			// Woken by a recorded reply; judge it by the same rule the
+			// expiry path uses.
+			if awaitingPong && e.pongMatches(obs, nonce, sentAt) {
+				stopPongTimer()
 				awaitingPong = false
 			}
 
 		case <-pongTimer.C:
+			// A reply that arrived inside the window and the expiry can be
+			// ready at the same moment, and a select picks between ready
+			// cases at random -- so the reply could lose the draw and a
+			// live link be torn down. The same happens whenever the
+			// supervisor is slow to run. Judge the reply first; only a
+			// window that really passed with no matching reply fails.
+			if e.pongAnswered(nonce, sentAt) {
+				awaitingPong = false
+				continue
+			}
+
 			// On expiry the supervisor closes the connection rather than
 			// only recording a fault. That unblocks the reader, every
 			// request on the link is failed explicitly, and the agent
 			// redials. Cancelling request contexts without closing the
 			// socket would leave the reader parked on a dead peer.
-			e.log.Warnf("Agent link: no pong within %s, failing the link", protocol.PongWait)
+			e.log.Warnf("Agent link: no pong within %s, failing the link", e.pongWait)
 			e.failLink(websocket.CloseInternalServerErr, "pong timeout")
 			return
 		}

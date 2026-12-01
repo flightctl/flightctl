@@ -166,7 +166,18 @@ type Endpoint struct {
 	// rather than enqueue refusals that would land after the barrier.
 	draining bool
 
-	pongCh chan struct{}
+	// pongCh carries the most recent Pong observation. It is depth one and
+	// latest-wins: an older observation is displaced rather than keeping a
+	// newer one out, so a stale reply sitting in the queue can never hide
+	// the matching one behind it.
+	pongCh chan pongObservation
+
+	// pingInterval and pongWait are the keepalive timings. They are fields
+	// rather than constants only so a test can drive the real supervisor
+	// without waiting the production interval; Serve always sets them from
+	// the protocol constants.
+	pingInterval time.Duration
+	pongWait     time.Duration
 
 	closeOnce sync.Once
 	closeErr  error
@@ -202,7 +213,9 @@ func Serve(ctx context.Context, ws *websocket.Conn, cfg Config) error {
 		active:         map[requestKey]*requestState{},
 		originated:     map[requestKey]*Originated{},
 		completed:      newRingSet(protocol.RecentlyCompletedCapacity),
-		pongCh:         make(chan struct{}, 1),
+		pongCh:         make(chan pongObservation, 1),
+		pingInterval:   protocol.PingInterval,
+		pongWait:       protocol.PongWait,
 		readerExited:   make(chan struct{}),
 	}
 	if e.shutdownBudget <= 0 {
@@ -222,12 +235,12 @@ func Serve(ctx context.Context, ws *websocket.Conn, cfg Config) error {
 	// link and every sibling. Liveness is the supervisor's job instead.
 
 	// The Pong handler is installed before the read loop starts. It records
-	// that a Pong arrived and returns: non-blocking, and it never writes.
-	ws.SetPongHandler(func(string) error {
-		select {
-		case e.pongCh <- struct{}{}:
-		default:
-		}
+	// which Ping was echoed and when the reply arrived, then returns:
+	// non-blocking, and it never writes. Recording the arrival time here,
+	// on the reader, is what lets a reply that came back inside its window
+	// still count when the supervisor only gets to look afterwards.
+	ws.SetPongHandler(func(appData string) error {
+		e.recordPong(pongObservation{nonce: decodePingNonce(appData), at: time.Now()})
 		return nil
 	})
 

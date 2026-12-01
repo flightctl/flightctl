@@ -103,6 +103,17 @@ func (e *Endpoint) handleRequestViolation(rv *protocol.RequestViolation) {
 	st, live := e.active[key]
 	orig, outstanding := e.originated[key]
 	finished := e.completed.has(key)
+
+	// A malformed request is answered with exactly one result, so its
+	// originator is not left waiting. This cannot loop: a result is itself
+	// never replied to. The answer is decided and admitted in this one
+	// critical section, for the same reason dispatchRequest's refusal is:
+	// the cutoff must not fall between the two.
+	answering := !live && !outstanding && rv.Kind == protocol.KindRequest && !finished
+	var admitErr error
+	if answering {
+		admitErr = e.admitResultLocked(key, rv.Reason, "request rejected: "+rv.Err.Error())
+	}
 	e.mu.Unlock()
 
 	switch {
@@ -114,15 +125,11 @@ func (e *Endpoint) handleRequestViolation(rv *protocol.RequestViolation) {
 		// A request we originated: fix its outcome locally. Nothing is sent
 		// back, because a malformed responder message is not itself answered.
 		orig.fail(rv.Reason, rv.Err.Error())
+	case answering:
+		e.reportResultAdmission(key, admitErr)
 	case rv.Kind == protocol.KindRequest:
-		// A malformed request is answered with exactly one result, so its
-		// originator is not left waiting. This cannot loop: a result is
-		// itself never replied to.
-		if finished {
-			e.counters.DroppedStaleDuplicate.Add(1)
-			return
-		}
-		e.sendResult(key, rv.Reason, "request rejected: "+rv.Err.Error())
+		// Its identifier is already retired, so this is a stale duplicate.
+		e.counters.DroppedStaleDuplicate.Add(1)
 	default:
 		// A malformed data, result or late cancel naming nothing we know:
 		// dropped and counted, never acted on and never answered.
@@ -167,10 +174,22 @@ func (e *Endpoint) dispatchRequest(env *protocol.Envelope) *protocol.LinkViolati
 	key := requestKey{origin: env.Origin, id: env.ID}
 
 	e.mu.Lock()
-	if _, live := e.active[key]; live {
+	if st, live := e.active[key]; live {
+		if st.resultSent.Load() {
+			e.mu.Unlock()
+			// Its outcome is already fixed and sent; only the worker's
+			// own cleanup is outstanding, and it stays tracked in active
+			// until finishRequest retires it. Nothing about the
+			// identifier is ambiguous, so this repeat is the ordinary
+			// stale duplicate rather than a collision worth the link.
+			e.counters.DroppedStaleDuplicate.Add(1)
+			e.log.Debugf("Agent link: dropping stale duplicate request %s, its result is already sent", key)
+			return nil
+		}
 		e.mu.Unlock()
-		// We cannot decide which retrieval owns a live identifier, so no
-		// identifier is recycled to resolve the collision: the link fails.
+		// Still pending: we cannot decide which retrieval owns a live
+		// identifier, so no identifier is recycled to resolve the
+		// collision: the link fails.
 		return &protocol.LinkViolation{
 			CloseCode: websocket.ClosePolicyViolation,
 			Text:      "duplicate live request identifier",
@@ -184,60 +203,56 @@ func (e *Endpoint) dispatchRequest(env *protocol.Envelope) *protocol.LinkViolati
 		e.log.Debugf("Agent link: dropping stale duplicate request %s", key)
 		return nil
 	}
-	refusing := e.refusing
-	draining := e.draining
-	if refusing {
-		if draining {
-			e.mu.Unlock()
-			return nil
-		}
-		// Retire the identifier while still holding e.mu, so it is
-		// atomically visible in the completed set before the barrier.
-		e.completed.add(key)
+	if e.refusing {
+		// Decide and admit without releasing the lock, so the shutdown
+		// cutoff cannot fall between choosing the refusal and queuing it.
+		// Either this refusal goes out ahead of the writer barrier, or
+		// the cutoff was already taken when it was chosen.
+		admitErr := e.admitResultLocked(key, protocol.ReasonRetrievalFailed, "endpoint is shutting down")
 		e.mu.Unlock()
-		// Compose and enqueue the refusal. The identifier is already
-		// retired, so sendResult's own completed.add is a no-op.
-		e.sendResult(key, protocol.ReasonRetrievalFailed, "endpoint is shutting down")
+		e.reportResultAdmission(key, admitErr)
 		return nil
 	}
-	e.mu.Unlock()
 
 	// Method resolution happens after the envelope and before the
 	// parameters, which is what makes MethodNotSupported reachable: under
 	// the strict unknown-member rule the params of an unimplemented method
 	// is a shape this endpoint cannot validate.
+	//
+	// handlers is the compiled-in allowlist, fixed when the endpoint was
+	// built and never written again, so resolving it here costs one map
+	// read and lets the refusal below share this critical section.
 	handler, ok := e.handlers[env.Method]
 	if !ok {
-		e.counters.MethodNotSupported.Add(1)
-		e.log.Debugf("Agent link: refusing unimplemented method %q for %s", env.Method, key)
 		// Exactly one result, no work started, link and siblings untouched.
 		// The diagnostic is bounded before it is built, so an oversized
 		// method cannot force an oversized reply.
-		e.sendResult(key, protocol.ReasonMethodNotSupported,
+		admitErr := e.admitResultLocked(key, protocol.ReasonMethodNotSupported,
 			fmt.Sprintf("method %q is not implemented", env.Method))
+		e.mu.Unlock()
+		e.counters.MethodNotSupported.Add(1)
+		e.log.Debugf("Agent link: refusing unimplemented method %q for %s", env.Method, key)
+		e.reportResultAdmission(key, admitErr)
 		return nil
 	}
 
-	e.startWorker(key, env, handler)
-	return nil
-}
-
-// startWorker begins a new retrieval worker for an accepted request.
-func (e *Endpoint) startWorker(key requestKey, env *protocol.Envelope, handler Handler) {
+	// Register the worker in the critical section that decided to start
+	// it, so shutdown cannot begin between the decision and the
+	// registration and leave a request nothing will ever retire.
 	ctx, cancel := context.WithCancel(e.linkCtx)
 	st := &requestState{cancel: cancel, done: make(chan struct{})}
-
-	e.mu.Lock()
-	if e.refusing {
-		// Lost a race with shutdown step 2 after the check above.
-		e.mu.Unlock()
-		cancel()
-		e.sendResult(key, protocol.ReasonRetrievalFailed, "endpoint is shutting down")
-		return
-	}
 	e.active[key] = st
 	e.mu.Unlock()
 
+	e.startWorker(key, env, st, ctx, cancel, handler)
+	return nil
+}
+
+// startWorker begins a new retrieval worker for a request dispatchRequest
+// has already registered in active. Registration happened in the same
+// critical section as the decision to start it, so there is no refusing
+// re-check here and no window in which shutdown could slip between the two.
+func (e *Endpoint) startWorker(key requestKey, env *protocol.Envelope, st *requestState, ctx context.Context, cancel context.CancelFunc, handler Handler) {
 	req := &Request{
 		Origin: env.Origin,
 		ID:     env.ID,

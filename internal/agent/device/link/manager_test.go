@@ -95,8 +95,9 @@ func newTestManager(t *testing.T, url string) *Manager {
 	cfg.Service.Server = "https://example.invalid:7443"
 
 	m := &Manager{
-		config: cfg,
-		log:    logger,
+		config:       cfg,
+		log:          logger,
+		healthyAfter: protocol.PingInterval,
 		dial: func(ctx context.Context, _ string, _ *tls.Config) (*websocket.Conn, *http.Response, error) {
 			d := &websocket.Dialer{Subprotocols: []string{protocol.Subprotocol}}
 			return d.DialContext(ctx, url, nil)
@@ -237,9 +238,69 @@ func TestManagerRejectsAMismatchedSubprotocol(t *testing.T) {
 
 	m := newTestManager(t, "ws"+strings.TrimPrefix(srv.URL, "http"))
 
-	connected, err := m.runOnce(context.Background())
+	connected, lifetime, err := m.runOnce(context.Background())
 
 	require.False(connected, "a subprotocol mismatch is a failed dial, not an established link")
+	require.Zero(lifetime, "a failed dial has no session lifetime")
 	require.Error(err)
 	require.Contains(err.Error(), "subprotocol mismatch")
+}
+
+// TestRetrySequenceCarriesAcrossShortLivedLinks covers the backoff reset
+// rule: only a link that stayed up long enough to prove itself starts the
+// sequence over.
+func TestRetrySequenceCarriesAcrossShortLivedLinks(t *testing.T) {
+	testCases := []struct {
+		name         string
+		healthyAfter time.Duration
+		wantAttempts []int
+	}{
+		{
+			// A peer that accepts the upgrade and drops it at once would
+			// otherwise be redialled at the base delay forever.
+			name:         "When every session is too short to prove itself it should keep growing the sequence",
+			healthyAfter: time.Hour,
+			wantAttempts: []int{0, 1, 2},
+		},
+		{
+			name:         "When a session lasted long enough to be healthy it should restart the sequence",
+			healthyAfter: 0,
+			wantAttempts: []int{0, 0, 0},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+
+			service := newServiceSide(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			attempts := make(chan int, 16)
+			m := newTestManager(t, service.url)
+			m.healthyAfter = tc.healthyAfter
+			m.backoffFor = func(attempt int) time.Duration {
+				select {
+				case attempts <- attempt:
+				default:
+				}
+				return 10 * time.Millisecond
+			}
+			go m.Run(ctx)
+
+			got := make([]int, 0, len(tc.wantAttempts))
+			for len(got) < len(tc.wantAttempts) {
+				service.nextEndpoint(t)
+				service.sever <- struct{}{}
+				select {
+				case a := <-attempts:
+					got = append(got, a)
+				case <-time.After(testTimeout):
+					t.Fatalf("only observed %d backoff decisions: %v", len(got), got)
+				}
+			}
+			require.Equal(tc.wantAttempts, got)
+		})
+	}
 }
