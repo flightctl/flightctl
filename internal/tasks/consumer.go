@@ -198,6 +198,13 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 			})
 			errorMessages = appendErrorMessage(errorMessages, taskName, err)
 		}
+		if d.EnrollmentRequestSvc != nil && shouldReevaluateEnrollment(eventWithOrgId.Event) {
+			taskName = "enrollmentAdmission"
+			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
+				return d.EnrollmentRequestSvc.ReevaluateEnrollment(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event)
+			})
+			errorMessages = appendErrorMessage(errorMessages, taskName, err)
+		}
 		if shouldProcessEnrollmentCredentialRevocation(eventWithOrgId.Event) {
 			taskName = "enrollmentCredentialRevocation"
 			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
