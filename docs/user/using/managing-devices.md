@@ -13,6 +13,12 @@ When the device is not yet enrolled, the agent performs service discovery to fin
 
 ### Enrolling using the Web UI
 
+### Automatic enrollment approval
+
+Enrollment approval policies apply within an organization to requests authenticated with the policy's enrollment credential. The server evaluates the enabled expressions for that credential. A request stays pending when no expression matches, when several match, or when any expression fails. The request lists the matching policy names when several expressions match successfully. Evaluation accepts up to 32 expressions for a request. A larger group leaves the request pending with an evaluation failure.
+
+A single successful match proceeds to credential validity and revocation checks and the policy's TPM, issuance-window, and quota checks. Omit `spec.approvalLimit` to allow unlimited approvals, or set it to `0` to block automatic approval under that policy.
+
 ### Enrolling using the CLI
 
 You can list all devices currently waiting to be approved by running the following command:
@@ -86,7 +92,7 @@ Revocation has the following consequences:
 
 Revocation does not evict admitted devices or stop management certificate renewal. It also does not change service client behavior.
 
-The denial does not create a terminal approval block. An administrator can approve a denied Enrollment Request explicitly later.
+Manual approval also checks the enrollment credential. Requests bound to a revoked credential remain ineligible for approval.
 
 To list devices flagged by credential revocation, use the `status.enrollmentCredential.revoked=true` field selector. See [Filter by enrollment credential provenance](field-selectors.md#example-5-filter-by-enrollment-credential-provenance) for the command that lists flagged devices.
 

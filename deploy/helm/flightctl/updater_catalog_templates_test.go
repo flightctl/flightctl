@@ -16,7 +16,7 @@ func catalogChart(t *testing.T, settings ...string) (string, error) {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)
 	require.True(t, ok)
-	args := []string{"template", "flightctl", filepath.Dir(file), "--namespace", "public", "--set-string", "global.enableOpenShiftExtensions=false", "--set-string", "global.exposeServicesMethod=none", "--set-string", "global.auth.type=none", "--set-string", "global.generateCertificates=none", "--set-string", "global.baseDomain=example.test"}
+	args := []string{"template", "flightctl", filepath.Dir(file), "--namespace", "public", "--kube-version", "1.32.0", "--set-string", "global.enableOpenShiftExtensions=false", "--set-string", "global.exposeServicesMethod=none", "--set-string", "global.auth.type=none", "--set-string", "global.generateCertificates=none", "--set-string", "global.baseDomain=example.test"}
 	for _, setting := range settings {
 		args = append(args, "--set-string", setting)
 	}

@@ -2,6 +2,8 @@ package enrollmentrequest
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"reflect"
 
 	"github.com/flightctl/flightctl/internal/domain"
@@ -15,8 +17,14 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+var ErrEnrolledDeviceExists = errors.New("enrolled device exists")
+
 type Store interface {
 	InitialMigration(ctx context.Context) error
+	Admit(context.Context, uuid.UUID, string, AdmissionSource, AdmissionApply) (*domain.EnrollmentRequest, error)
+	PendingNames(context.Context, uuid.UUID, string, string, int) ([]string, error)
+	PolicyCertificate(context.Context, uuid.UUID, string) (string, error)
+	PublishAdmissions(context.Context, uuid.UUID, func(context.Context, uuid.UUID, *domain.Event) error) error
 
 	Create(ctx context.Context, orgId uuid.UUID, req *domain.EnrollmentRequest) (*domain.EnrollmentRequest, error)
 	Update(ctx context.Context, orgId uuid.UUID, req *domain.EnrollmentRequest) (*domain.EnrollmentRequest, *domain.EnrollmentRequest, error)
@@ -87,13 +95,13 @@ func NewEnrollmentRequestStore(db *gorm.DB, log logrus.FieldLogger) Store {
 }
 
 func (s *EnrollmentRequestStore) getDB(ctx context.Context) *gorm.DB {
-	return s.dbHandler.WithContext(ctx)
+	return store.DB(ctx, s.dbHandler)
 }
 
 func (s *EnrollmentRequestStore) InitialMigration(ctx context.Context) error {
 	db := s.getDB(ctx)
 
-	if err := db.AutoMigrate(&model.EnrollmentRequest{}); err != nil {
+	if err := db.AutoMigrate(&model.EnrollmentRequest{}, &model.EnrollmentAdmission{}); err != nil {
 		return err
 	}
 
@@ -155,7 +163,30 @@ func (s *EnrollmentRequestStore) List(ctx context.Context, orgId uuid.UUID, list
 }
 
 func (s *EnrollmentRequestStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
-	return s.genericStore.Delete(ctx, model.EnrollmentRequest{Resource: model.Resource{OrgID: orgId, Name: name}})
+	var deleted bool
+	err := store.WithTransaction(ctx, s.dbHandler, func(txCtx context.Context) error {
+		tx := s.getDB(txCtx)
+		var request model.EnrollmentRequest
+		locked := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("org_id = ? AND name = ?", orgId, name).Find(&request)
+		if locked.Error != nil {
+			return locked.Error
+		}
+		// Read the Device after waiting for any admission that owns the request row.
+		var devices int64
+		if err := tx.Model(&model.Device{}).Where("org_id = ? AND name = ? AND spec IS NOT NULL", orgId, name).Count(&devices).Error; err != nil {
+			return err
+		}
+		if devices != 0 {
+			return ErrEnrolledDeviceExists
+		}
+		if locked.RowsAffected == 0 {
+			return nil
+		}
+		var err error
+		deleted, err = s.genericStore.Delete(txCtx, request)
+		return err
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	return deleted, err
 }
 
 // Mutate applies an atomic create-or-update; apply decides which resource fields change.
