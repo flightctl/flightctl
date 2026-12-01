@@ -106,6 +106,9 @@ const (
 	OsModePackage = v1beta1.OsModePackage
 )
 
+// DeviceLabelOsMode is the label key carrying a device's OS management mode.
+const DeviceLabelOsMode = v1beta1.DeviceLabelOsMode
+
 // ========== Device Lifecycle Status Constants ==========
 
 const (

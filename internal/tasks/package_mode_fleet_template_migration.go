@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
@@ -62,6 +63,17 @@ type PackageModeTemplateMigrationConfig struct {
 	TimeBudget time.Duration
 	// DryRun classifies and logs without writing anything.
 	DryRun bool
+	// Reverse rewrites existing guards towards ReverseTarget instead of adding
+	// guards. It uses the same paging, budget and checkpoint machinery as the
+	// forward run, under its own durable key.
+	Reverse bool
+	// ReverseTarget is the form a reverse run rewrites OS images into. It is
+	// required when Reverse is set.
+	ReverseTarget OsGuardTarget
+	// OperationID names one reverse run. A stored checkpoint belonging to a
+	// different operation is not resumed, so a rollback that completed earlier
+	// cannot suppress a later one. It is required when Reverse is set.
+	OperationID string
 }
 
 // deferredFleet records a fleet the migration will not rewrite, with the owner
@@ -101,6 +113,11 @@ type packageModeMigrationCheckpoint struct {
 	// poll, ensuring fair alternation so neither phase can permanently starve
 	// the other. Backward-compatible: defaults to false (retries first).
 	ScanFirst bool `json:"scan_first,omitempty"`
+	// Blocked records fleets a reverse run will not rewrite, with the reason.
+	Blocked []blockedFleet `json:"blocked,omitempty"`
+	// OperationID is the reverse operation this state belongs to. It is empty
+	// for a forward run, which has no operation identity.
+	OperationID string `json:"operation_id,omitempty"`
 }
 
 // PackageModeFleetTemplateMigrationTask rewrites fleet templates whose OS image
@@ -144,6 +161,15 @@ func NewPackageModeFleetTemplateMigrationTask(
 	mode := packageModeMigrationModeLive
 	if config.DryRun {
 		mode = packageModeMigrationModeDry
+	}
+	if config.Reverse {
+		if _, err := ParseOsGuardTarget(string(config.ReverseTarget)); err != nil {
+			return nil, fmt.Errorf("package-mode template migration reverse target: %w", err)
+		}
+		if strings.TrimSpace(config.OperationID) == "" {
+			return nil, errors.New("package-mode template migration reverse requires an operation ID")
+		}
+		mode = reverseModeName(config.ReverseTarget, config.DryRun)
 	}
 	return &PackageModeFleetTemplateMigrationTask{
 		log:         log,
@@ -213,8 +239,8 @@ type migrationRun struct {
 	// the start instead, so that fleet is seen again.
 	retryOverflow bool
 	// failed is true when any fleet could not be completed in this poll.
-	failed                                 bool
-	processed, skipped, deferred, eligible int
+	failed                                          bool
+	processed, skipped, deferred, eligible, blocked int
 	// attemptedRetries tracks names attempted this poll so a re-queued failure
 	// is not retried again in the same poll (bounded per-poll work).
 	attemptedRetries map[string]bool
@@ -472,6 +498,11 @@ func (t *PackageModeFleetTemplateMigrationTask) applyToFleet(ctx context.Context
 	}
 	run.processed++
 
+	if t.config.Reverse {
+		t.applyReverseToFleet(ctx, orgID, run, fleet)
+		return
+	}
+
 	disposition, owner := classifyFleetForMigration(fleet)
 	switch disposition {
 	case dispositionDeferResourceSync:
@@ -601,6 +632,20 @@ func (t *PackageModeFleetTemplateMigrationTask) persist(ctx context.Context, org
 		!run.failed && !run.budgetStopped && !run.retryOverflow && cause == nil {
 		run.checkpoint.Phase = packageModeMigrationComplete
 		run.checkpoint.Cursor = nil
+
+		// A rollback that actually removed every guard returns the forward
+		// migration to its unstarted state, so a later roll forward reapplies
+		// guards instead of reading a stale completion. If that write fails the
+		// run stays incomplete, so the next poll retries it rather than leaving
+		// the two states disagreeing silently.
+		if t.shouldResetForwardState(run) {
+			if err := t.resetForwardCheckpoint(ctx, orgID); err != nil {
+				t.log.WithError(err).WithField("org_id", orgID.String()).
+					Error("Rollback completed but the forward migration state could not be reset")
+				run.checkpoint.Phase = packageModeMigrationRunning
+				cause = errors.Join(cause, err)
+			}
+		}
 	}
 	if err := t.persistCheckpoint(ctx, orgID, run.checkpoint); err != nil {
 		if cause != nil {
@@ -615,6 +660,7 @@ func (t *PackageModeFleetTemplateMigrationTask) persist(ctx context.Context, org
 		"eligible":    run.eligible,
 		"skipped":     run.skipped,
 		"deferred":    run.deferred,
+		"blocked":     run.blocked,
 		"transformed": run.checkpoint.Transformed,
 		"retrying":    len(run.checkpoint.Retry),
 		"writes":      run.writes,
@@ -624,8 +670,9 @@ func (t *PackageModeFleetTemplateMigrationTask) persist(ctx context.Context, org
 
 func (t *PackageModeFleetTemplateMigrationTask) loadCheckpoint(ctx context.Context, orgID uuid.UUID) (packageModeMigrationCheckpoint, error) {
 	fresh := packageModeMigrationCheckpoint{
-		Version: packageModeTemplateMigrationVersion,
-		Phase:   packageModeMigrationPending,
+		Version:     packageModeTemplateMigrationVersion,
+		Phase:       packageModeMigrationPending,
+		OperationID: t.config.OperationID,
 	}
 	raw, status := t.checkpoints.GetCheckpoint(ctx, packageModeTemplateMigrationConsumer, packageModeMigrationCheckpointKey(orgID, t.mode))
 	if status.Code == http.StatusNotFound {
@@ -647,6 +694,15 @@ func (t *PackageModeFleetTemplateMigrationTask) loadCheckpoint(ctx context.Conte
 		}).Info("Restarting package-mode fleet template migration after a checkpoint version change")
 		return fresh, nil
 	}
+	if stored.OperationID != t.config.OperationID {
+		// State left by a different operation describes a different decision to
+		// roll back, so resuming it would let an earlier completion stand in
+		// for work this operation has not done.
+		t.log.WithFields(logrus.Fields{
+			"orgID": orgID, "found": stored.OperationID, "want": t.config.OperationID,
+		}).Info("Starting a fresh package-mode fleet template run for a new operation")
+		return fresh, nil
+	}
 	if stored.Phase == "" {
 		stored.Phase = packageModeMigrationPending
 	}
@@ -655,6 +711,7 @@ func (t *PackageModeFleetTemplateMigrationTask) loadCheckpoint(ctx context.Conte
 
 func (t *PackageModeFleetTemplateMigrationTask) persistCheckpoint(ctx context.Context, orgID uuid.UUID, checkpoint packageModeMigrationCheckpoint) error {
 	checkpoint.Version = packageModeTemplateMigrationVersion
+	checkpoint.OperationID = t.config.OperationID
 	encoded, err := json.Marshal(checkpoint)
 	if err != nil {
 		return err
@@ -672,9 +729,14 @@ func (t *PackageModeFleetTemplateMigrationTask) persistCheckpoint(ctx context.Co
 }
 
 func packageModeMigrationCheckpointKey(orgID uuid.UUID, mode string) string {
-	key := packageModeTemplateMigrationKey
-	if mode == packageModeMigrationModeDry {
+	var key string
+	switch mode {
+	case packageModeMigrationModeLive:
+		key = packageModeTemplateMigrationKey
+	case packageModeMigrationModeDry:
 		key = packageModeTemplateMigrationKeyDry
+	default:
+		key = packageModeTemplateMigrationKey + "-" + mode
 	}
 	return fmt.Sprintf("%s/%s", orgID.String(), key)
 }
