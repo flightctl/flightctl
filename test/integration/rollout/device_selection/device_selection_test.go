@@ -187,7 +187,7 @@ var _ = Describe("Rollout batch sequence test", func() {
 					TimeZone: lo.ToPtr(api.TimeZone("UTC")),
 					OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
 						Date:               windowStart.Format("2006-01-02"),
-						At:                 windowStart.Format("15:04"),
+						StartTime:          windowStart.Format("15:04"),
 						StartGraceDuration: "1h",
 					}}),
 				},
