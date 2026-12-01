@@ -545,10 +545,9 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 				Not(HaveField("Status.Approval.Labels", PointTo(HaveKeyWithValue("second", "attempt")))),
 			))
 
-			By("submitting a false approval and verifying it returns the existing approval")
-			existing, st := suite.EnrollmentRequest.ApproveEnrollmentRequest(ctx, suite.OrgID, erName, api.EnrollmentRequestApproval{Approved: false})
-			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
-			Expect(existing).To(Equal(approved.Status.Approval))
+			By("submitting a false approval and verifying a committed approval cannot be rejected")
+			_, st = suite.EnrollmentRequest.ApproveEnrollmentRequest(ctx, suite.OrgID, erName, api.EnrollmentRequestApproval{Approved: false})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusConflict))
 
 			By("verifying the original decision remains recorded")
 			final, st := suite.EnrollmentRequest.GetEnrollmentRequest(ctx, suite.OrgID, erName)

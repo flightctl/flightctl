@@ -76,6 +76,26 @@ Once approved, the device will get issued its initial management certificate and
 Repeating the approval returns the recorded approver, timestamp, and labels.
 If an enrollment request changes while approval is in progress, the API returns a conflict. Review the current request before retrying approval.
 
+### Rejecting an enrollment request
+
+An authorized administrator can reject a pending Enrollment Request through the approval API:
+
+```console
+PUT /api/v1/enrollmentrequests/<name>/approval
+{"approved": false}
+```
+
+Rejection changes only that request. It does not revoke the enrollment credential, create a device, or affect other requests or enrolled devices. Flight Control records the rejecting actor and time in `status.rejection` and refuses to delete the rejected request, so the request cannot be recreated to bypass the decision.
+
+A manually rejected request is not approved by policy changes, agent resubmissions, or worker retries. To reverse the decision, explicitly approve the same request and include its current `resourceVersion`:
+
+```console
+PUT /api/v1/enrollmentrequests/<name>/approval
+{"approved": true, "resourceVersion": "<current-resource-version>"}
+```
+
+The override checks that the bound enrollment credential is still valid and not revoked, and it does not consume an automatic approval quota. The original rejection remains visible in `status.rejection` after the override.
+
 ### Overriding a failed enrollment hook
 
 If a webhook or `AfterEnrolling` hook fails with the `Block` failure policy, the device's `EnrollmentHooks` condition is `False` with reason `Failed`. The device remains excluded from fleet matching and rendered specification delivery.

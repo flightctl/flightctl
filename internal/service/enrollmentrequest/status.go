@@ -93,10 +93,12 @@ func (h *ServiceHandler) updateStatus(ctx context.Context, orgId uuid.UUID, reso
 		status.EnrollmentCertificateName = nil
 		status.EnrollmentPolicyName = nil
 		status.EnrollmentPolicyResourceVersion = nil
+		status.Rejection = nil
 		if current.Status != nil {
 			status.EnrollmentCertificateName = current.Status.EnrollmentCertificateName
 			status.EnrollmentPolicyName = current.Status.EnrollmentPolicyName
 			status.EnrollmentPolicyResourceVersion = current.Status.EnrollmentPolicyResourceVersion
+			status.Rejection = current.Status.Rejection
 			if current.Status.EnrollmentCertificateName != nil {
 				domain.RemoveStatusCondition(&status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified)
 				if proof := domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified); proof != nil {

@@ -474,19 +474,59 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(replayed).To(Equal(current.Status.Approval))
 		Expect(signer.calls.Load()).To(Equal(int32(1)))
 	})
-	It("When an approval request sets approved to false it should leave the request pending", func() {
+	It("When a manual rejection precedes approval it should require the rejected request's version", func() {
 		request := create()
 		name := *request.Metadata.Name
-		pending := load(name)
-		approval, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{Approved: false})
+		_, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{Approved: false})
 		Expect(status.Code).To(Equal(int32(200)))
-		Expect(approval).To(BeNil())
-		Expect(load(name)).To(Equal(pending))
-
+		rejected := load(name)
+		Expect(rejected.Status.Certificate).To(BeNil())
+		Expect(rejected.Status.Rejection).NotTo(BeNil())
+		Expect(enrollmentstore.Pending(rejected)).To(BeFalse())
 		_, status = handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{Approved: true})
+		Expect(status.Code).To(Equal(int32(400)))
+		_, status = handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{
+			Approved: true, ResourceVersion: rejected.Metadata.ResourceVersion,
+		})
 		Expect(status.Code).To(Equal(int32(200)))
 		Expect(count()).To(BeZero())
 		Expect(lo.FromPtr(approvalEvent(name).Metadata.Annotations)).NotTo(HaveKey(domain.EventAnnotationEnrollmentPolicyName))
+	})
+	It("When a request is manually rejected it should keep the rejection across reports, deletion, and explicit override", func() {
+		request := create()
+		name := *request.Metadata.Name
+		_, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{Approved: false})
+		Expect(status.Code).To(Equal(int32(200)))
+
+		rejected := load(name)
+		Expect(rejected.Status.Rejection).NotTo(BeNil())
+		Expect(rejected.Status.Rejection.RejectedBy).To(Equal("test-admin"))
+		Expect(rejected.Status.Approval.Approved).To(BeFalse())
+		Expect(enrollmentstore.Pending(rejected)).To(BeFalse())
+
+		replacement := *rejected
+		replacement.Spec.DeviceStatus = lo.ToPtr(domain.NewDeviceStatus())
+		updated, status := handler.ReplaceEnrollmentRequest(suite.Ctx, suite.OrgID, name, replacement)
+		Expect(status.Code).To(Equal(int32(200)), status.Message)
+		Expect(updated.Status.Rejection).NotTo(BeNil())
+		Expect(updated.Status.Approval.Approved).To(BeFalse())
+
+		status = handler.DeleteEnrollmentRequest(suite.Ctx, suite.OrgID, name)
+		Expect(status.Code).To(Equal(int32(409)))
+		Expect(status.Reason).To(Equal("EnrollmentRequestRejected"))
+		Expect(load(name).Status.Rejection).NotTo(BeNil())
+
+		current := load(name)
+		approved, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{
+			Approved: true, ResourceVersion: current.Metadata.ResourceVersion,
+		})
+		Expect(status.Code).To(Equal(int32(200)), status.Message)
+		Expect(approved.Approved).To(BeTrue())
+		final := load(name)
+		Expect(final.Status.Rejection).NotTo(BeNil())
+		Expect(final.Status.Approval.Approved).To(BeTrue())
+		Expect(final.Status.Certificate).NotTo(BeNil())
+		Expect(count()).To(BeZero())
 	})
 	It("When a policy is deleted it should reevaluate pending requests", func() {
 		request := create()

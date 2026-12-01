@@ -2326,6 +2326,9 @@ type EnrollmentRequestApproval struct {
 
 	// ReplaceLabels Controls whether labels are merged or replaced during approval. If false (default), labels are merged with agent-provided labels from the enrollment request. If true, labels are used as the complete final set and agent-provided labels are ignored.
 	ReplaceLabels *bool `json:"replaceLabels,omitempty"`
+
+	// ResourceVersion Expected EnrollmentRequest resource version. Required to explicitly approve a manually rejected request; for pending requests it prevents a decision that races another decision.
+	ResourceVersion *string `json:"resourceVersion,omitempty"`
 }
 
 // EnrollmentRequestApprovalStatus defines model for EnrollmentRequestApprovalStatus.
@@ -2344,6 +2347,9 @@ type EnrollmentRequestApprovalStatus struct {
 
 	// ReplaceLabels Controls whether labels are merged or replaced during approval. If false (default), labels are merged with agent-provided labels from the enrollment request. If true, labels are used as the complete final set and agent-provided labels are ignored.
 	ReplaceLabels *bool `json:"replaceLabels,omitempty"`
+
+	// ResourceVersion Expected EnrollmentRequest resource version. Required to explicitly approve a manually rejected request; for pending requests it prevents a decision that races another decision.
+	ResourceVersion *string `json:"resourceVersion,omitempty"`
 }
 
 // EnrollmentRequestList EnrollmentRequestList is a list of EnrollmentRequest.
@@ -2359,6 +2365,18 @@ type EnrollmentRequestList struct {
 
 	// Metadata ListMeta describes metadata that synthetic resources must have, including lists and various status objects. A resource may have only one of {ObjectMeta, ListMeta}.
 	Metadata ListMeta `json:"metadata"`
+}
+
+// EnrollmentRequestRejectionStatus EnrollmentRequestRejectionStatus is the retained server-owned snapshot of a committed manual rejection.
+type EnrollmentRequestRejectionStatus struct {
+	// Reason The service-generated rejection reason.
+	Reason string `json:"reason"`
+
+	// RejectedAt The time at which the request was rejected.
+	RejectedAt time.Time `json:"rejectedAt"`
+
+	// RejectedBy The name of the rejecter.
+	RejectedBy string `json:"rejectedBy"`
 }
 
 // EnrollmentRequestSpec EnrollmentRequestSpec is a description of a EnrollmentRequest's target state.
@@ -2401,6 +2419,9 @@ type EnrollmentRequestStatus struct {
 
 	// EnrollmentPolicyResourceVersion The resource version of the enrollment approval policy used for automatic approval.
 	EnrollmentPolicyResourceVersion *string `json:"enrollmentPolicyResourceVersion,omitempty"`
+
+	// Rejection EnrollmentRequestRejectionStatus is the retained server-owned snapshot of a committed manual rejection.
+	Rejection *EnrollmentRequestRejectionStatus `json:"rejection,omitempty"`
 }
 
 // EnrollmentService EnrollmentService contains information about how to communicate with a Flight Control enrollment service.

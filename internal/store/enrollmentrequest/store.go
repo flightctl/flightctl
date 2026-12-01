@@ -17,7 +17,10 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-var ErrEnrolledDeviceExists = errors.New("enrolled device exists")
+var (
+	ErrEnrolledDeviceExists      = errors.New("enrolled device exists")
+	ErrEnrollmentRequestRejected = errors.New("enrollment request is manually rejected")
+)
 
 type Store interface {
 	InitialMigration(ctx context.Context) error
@@ -173,6 +176,12 @@ func (s *EnrollmentRequestStore) Delete(ctx context.Context, orgId uuid.UUID, na
 		if locked.Error != nil {
 			return locked.Error
 		}
+		if locked.RowsAffected == 0 {
+			return nil
+		}
+		if request.Status != nil && request.Status.Data.Rejection != nil {
+			return ErrEnrollmentRequestRejected
+		}
 		// Read the Device after waiting for any admission that owns the request row.
 		var devices int64
 		if err := tx.Model(&model.Device{}).Where("org_id = ? AND name = ? AND spec IS NOT NULL", orgId, name).Count(&devices).Error; err != nil {
@@ -180,9 +189,6 @@ func (s *EnrollmentRequestStore) Delete(ctx context.Context, orgId uuid.UUID, na
 		}
 		if devices != 0 {
 			return ErrEnrolledDeviceExists
-		}
-		if locked.RowsAffected == 0 {
-			return nil
 		}
 		var err error
 		deleted, err = s.genericStore.Delete(txCtx, request)

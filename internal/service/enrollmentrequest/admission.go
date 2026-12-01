@@ -25,7 +25,20 @@ import (
 	"github.com/samber/lo"
 )
 
-var errEnrollmentSigning = errors.New("enrollment request signing failed")
+var (
+	errEnrollmentSigning           = errors.New("enrollment request signing failed")
+	errEnrollmentCredentialInvalid = errors.New("the bound enrollment credential is unavailable or no longer valid")
+)
+
+const (
+	manualRejectionReason           = "Manually rejected"
+	conditionReasonManuallyApproved = "ManuallyApproved"
+	conditionReasonManuallyRejected = "ManuallyRejected"
+)
+
+func manuallyRejected(request *domain.EnrollmentRequest) bool {
+	return request != nil && request.Status != nil && request.Status.Rejection != nil
+}
 
 // TryAutoApproveEnrollmentRequest evaluates pending requests against the current policies.
 func (h *ServiceHandler) TryAutoApproveEnrollmentRequest(ctx context.Context, orgID uuid.UUID, name string) error {
@@ -183,11 +196,8 @@ func (h *ServiceHandler) ApproveEnrollmentRequest(ctx context.Context, orgID uui
 	}
 	request := snapshot.Request
 	addStatusIfNeeded(request)
-	if !approval.Approved {
-		return request.Status.Approval, domain.StatusOK()
-	}
-	if !enrollmentstore.Pending(request) {
-		return committedApproval(request)
+	if !approval.Approved && (approval.Labels != nil || approval.ReplaceLabels != nil) {
+		return nil, domain.StatusBadRequest("labels and replaceLabels are not allowed when rejecting an enrollment request")
 	}
 	identity, ok := contextutil.GetMappedIdentityFromContext(ctx)
 	if !ok {
@@ -199,13 +209,52 @@ func (h *ServiceHandler) ApproveEnrollmentRequest(ctx context.Context, orgID uui
 	if identity != nil && identity.GetUsername() != "" {
 		actor = identity.GetUsername()
 	}
-	approvalStatus := &domain.EnrollmentRequestApprovalStatus{
-		Approved: true, ApprovedAt: time.Now(), ApprovedBy: actor, Labels: approval.Labels, ReplaceLabels: approval.ReplaceLabels,
+	observedVersion := request.Metadata.ResourceVersion
+	if !approval.Approved {
+		return h.rejectEnrollment(ctx, orgID, name, actor, approval, observedVersion)
 	}
-	err = h.signApproval(ctx, orgID, request, approvalStatus)
+	if request.Status.Rejection != nil && !domain.IsStatusConditionTrue(request.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved) {
+		return h.overrideRejection(ctx, orgID, name, actor, approval, snapshot)
+	}
+	if !enrollmentstore.Pending(request) {
+		return committedApproval(request)
+	}
+	if approval.ResourceVersion != nil && *approval.ResourceVersion != lo.FromPtr(observedVersion) {
+		return nil, domain.StatusResourceVersionConflict("enrollment request version conflict")
+	}
+	return h.commitManualApproval(ctx, orgID, name, snapshot, &domain.EnrollmentRequestApprovalStatus{
+		Approved: true, ApprovedAt: time.Now(), ApprovedBy: actor, Labels: approval.Labels, ReplaceLabels: approval.ReplaceLabels,
+	}, time.Time{})
+}
+
+func (h *ServiceHandler) overrideRejection(ctx context.Context, orgID uuid.UUID, name, actor string, approval domain.EnrollmentRequestApproval, snapshot *enrollmentstore.AdmissionSnapshot) (*domain.EnrollmentRequestApprovalStatus, domain.Status) {
+	request := snapshot.Request
+	if approval.ResourceVersion == nil || lo.FromPtr(approval.ResourceVersion) == "" {
+		return nil, domain.StatusBadRequest("resourceVersion is required to approve a manually rejected enrollment request")
+	}
+	if lo.FromPtr(approval.ResourceVersion) != lo.FromPtr(request.Metadata.ResourceVersion) {
+		return nil, domain.StatusResourceVersionConflict("enrollment request version conflict")
+	}
+	if h.ca == nil || h.ca.Cfg == nil || h.events == nil || h.deviceStore == nil {
+		return nil, domain.StatusConflict("enrollment admission is unavailable")
+	}
+	certificate, reason := enrollmentCredential(snapshot.Credential, h.ca.Cfg.DeviceEnrollmentSignerName, time.Now())
+	if reason != "" {
+		return nil, domain.StatusConflict(errEnrollmentCredentialInvalid.Error())
+	}
+	return h.commitManualApproval(ctx, orgID, name, snapshot, &domain.EnrollmentRequestApprovalStatus{
+		Approved: true, ApprovedAt: time.Now(), ApprovedBy: actor, Labels: approval.Labels, ReplaceLabels: approval.ReplaceLabels,
+	}, certificate.NotAfter)
+}
+
+func (h *ServiceHandler) commitManualApproval(ctx context.Context, orgID uuid.UUID, name string, snapshot *enrollmentstore.AdmissionSnapshot, approval *domain.EnrollmentRequestApprovalStatus, validUntil time.Time) (*domain.EnrollmentRequestApprovalStatus, domain.Status) {
+	if h.ca == nil || h.ca.Cfg == nil || h.events == nil || h.deviceStore == nil {
+		return nil, domain.StatusConflict("enrollment admission is unavailable")
+	}
+	err := h.signApproval(ctx, orgID, snapshot.Request, approval)
 	var result *domain.EnrollmentRequest
 	if err == nil {
-		result, err = h.saveApproval(ctx, orgID, request, snapshot.Credential, nil, time.Time{})
+		result, err = h.saveApproval(ctx, orgID, snapshot.Request, snapshot.Credential, nil, validUntil)
 	}
 	if err != nil {
 		status := common.StoreErrorToApiStatus(err, false, domain.EnrollmentRequestKind, &name)
@@ -218,6 +267,69 @@ func (h *ServiceHandler) ApproveEnrollmentRequest(ctx context.Context, orgID uui
 		return nil, status
 	}
 	return result.Status.Approval, domain.StatusOK()
+}
+
+// rejectEnrollment saves the manual decision against the request version it observed.
+func (h *ServiceHandler) rejectEnrollment(ctx context.Context, orgID uuid.UUID, name, actor string, approval domain.EnrollmentRequestApproval, observedVersion *string) (*domain.EnrollmentRequestApprovalStatus, domain.Status) {
+	snapshot, err := h.store.GetAdmissionSnapshot(ctx, orgID, name)
+	if err != nil {
+		return nil, common.StoreErrorToApiStatus(err, false, domain.EnrollmentRequestKind, &name)
+	}
+	request := snapshot.Request
+	addStatusIfNeeded(request)
+	if domain.IsStatusConditionTrue(request.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved) ||
+		(request.Status.Approval != nil && request.Status.Approval.Approved) {
+		return nil, domain.StatusConflict("Enrollment request is already approved")
+	}
+	if domain.IsStatusConditionTrue(request.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied) {
+		if request.Status.Rejection != nil {
+			return rejectionDecision(request), domain.StatusOK()
+		}
+		return nil, domain.StatusConflict("Enrollment request is already denied")
+	}
+	if request.Status.Rejection != nil {
+		return rejectionDecision(request), domain.StatusOK()
+	}
+	if approval.ResourceVersion != nil && lo.FromPtr(approval.ResourceVersion) != lo.FromPtr(request.Metadata.ResourceVersion) {
+		return nil, domain.StatusResourceVersionConflict("enrollment request version conflict")
+	}
+	if expected := lo.FromPtr(observedVersion); expected != "" && expected != lo.FromPtr(request.Metadata.ResourceVersion) {
+		return nil, domain.StatusResourceVersionConflict("enrollment request version conflict")
+	}
+	now := time.Now().UTC()
+	decision := &domain.EnrollmentRequestApprovalStatus{Approved: false, ApprovedAt: now, ApprovedBy: actor}
+	request.Status.Approval = decision
+	request.Status.Rejection = &domain.EnrollmentRequestRejectionStatus{RejectedAt: now, RejectedBy: actor, Reason: manualRejectionReason}
+	domain.SetStatusCondition(&request.Status.Conditions, domain.Condition{
+		Type: domain.ConditionTypeEnrollmentRequestApproved, Status: domain.ConditionStatusFalse,
+		Reason: conditionReasonManuallyRejected, Message: manualRejectionReason + " by " + actor,
+	})
+	domain.SetStatusCondition(&request.Status.Conditions, domain.Condition{
+		Type: domain.ConditionTypeEnrollmentRequestDenied, Status: domain.ConditionStatusTrue,
+		Reason: conditionReasonManuallyRejected, Message: manualRejectionReason + " by " + actor,
+	})
+	if _, err := h.store.SaveAdmission(ctx, orgID, request, nil, nil); err != nil {
+		if errors.Is(err, flterrors.ErrResourceVersionConflict) {
+			if current, getErr := h.store.Get(ctx, orgID, name); getErr == nil && current.Status != nil &&
+				current.Status.Rejection != nil && (current.Status.Approval == nil || !current.Status.Approval.Approved) {
+				return rejectionDecision(current), domain.StatusOK()
+			}
+			return nil, domain.StatusResourceVersionConflict("enrollment request version conflict")
+		}
+		return nil, common.StoreErrorToApiStatus(err, false, domain.EnrollmentRequestKind, &name)
+	}
+	return decision, domain.StatusOK()
+}
+
+func rejectionDecision(request *domain.EnrollmentRequest) *domain.EnrollmentRequestApprovalStatus {
+	if request.Status.Approval != nil {
+		return request.Status.Approval
+	}
+	return &domain.EnrollmentRequestApprovalStatus{
+		Approved:   false,
+		ApprovedAt: request.Status.Rejection.RejectedAt,
+		ApprovedBy: request.Status.Rejection.RejectedBy,
+	}
 }
 
 func committedApproval(request *domain.EnrollmentRequest) (*domain.EnrollmentRequestApprovalStatus, domain.Status) {
