@@ -21,6 +21,7 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/certmanager/provider"
 	"github.com/flightctl/flightctl/internal/crypto/signer"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/org"
 	"github.com/flightctl/flightctl/pkg/certmanager"
@@ -628,9 +629,18 @@ func approveEnrollment(h *harness.TestHarness, deviceName string, approval *v1be
 	Expect(approval).NotTo(BeNil())
 	GinkgoWriter.Printf("Approving device enrollment: %s\n", deviceName)
 
-	// Approve
-	_, status := h.EnrollmentRequest.ApproveEnrollmentRequest(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName, *approval)
-	Expect(status.Code).To(BeEquivalentTo(200))
+	ctx := h.AuthenticatedContext(h.Context)
+	Eventually(func() error {
+		_, status := h.EnrollmentRequest.ApproveEnrollmentRequest(ctx, org.DefaultID, deviceName, *approval)
+		switch {
+		case status.Code == http.StatusOK:
+			return nil
+		case status.Code == http.StatusConflict && status.Message == flterrors.ErrResourceVersionConflict.Error():
+			return flterrors.ErrResourceVersionConflict
+		default:
+			return StopTrying(fmt.Sprintf("approval for %q returned HTTP %d (%s)", deviceName, status.Code, status.Message))
+		}
+	}, TIMEOUT, POLLING).Should(Succeed())
 }
 
 func getEnrollmentDeviceName(h *harness.TestHarness, deviceName *string) bool {
