@@ -2463,6 +2463,8 @@ paths:
       x-rbac:
         resource: devices/logs
         action: get
+      security:
+        - bearerAuth: []
       parameters:
         - name: name
           in: path

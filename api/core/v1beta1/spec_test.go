@@ -76,6 +76,44 @@ func TestRepositoryDevicePullAccessSchema(t *testing.T) {
 	}
 }
 
+// The device logs route is served from the authenticated API group, behind
+// middlewares that read a bearer token out of the Authorization header. This
+// document declares no root-level security, so an operation that declares none
+// of its own reads as public -- to anyone reading the spec and to every client
+// generated from it. The requirement is pinned here rather than left to the
+// YAML alone, and both halves of it are checked: a requirement is only worth
+// anything if it is non-empty, and only truthful if the scheme it names is one
+// the document actually defines and the server actually enforces.
+func TestDeviceLogsOperationDeclaresBearerSecurity(t *testing.T) {
+	spec, err := GetSpec()
+	require.NoError(t, err)
+
+	pathItem := spec.Paths.Find("/devices/{name}/logs")
+	require.NotNil(t, pathItem, "the device logs path is missing from the document")
+	require.NotNil(t, pathItem.Get, "the device logs path declares no GET operation")
+
+	security := pathItem.Get.Security
+	require.NotNil(t, security, "the device logs operation declares no security requirement")
+	require.NotEmpty(t, *security, "an empty security list means the operation requires no authentication")
+
+	for _, requirement := range *security {
+		require.NotEmpty(t, requirement, "a security requirement naming no scheme means no authentication")
+		for scheme := range requirement {
+			require.Contains(t, spec.Components.SecuritySchemes, scheme,
+				"the operation requires a security scheme that components.securitySchemes does not define")
+		}
+	}
+	require.Contains(t, (*security)[0], "bearerAuth",
+		"the route authenticates a bearer token, so that is the scheme it must require")
+
+	// A scheme of the wrong kind would describe authentication the server does
+	// not perform, which is the same defect as declaring none at all.
+	bearer := spec.Components.SecuritySchemes["bearerAuth"]
+	require.NotNil(t, bearer)
+	require.Equal(t, "http", bearer.Value.Type)
+	require.Equal(t, "bearer", bearer.Value.Scheme)
+}
+
 func TestSpecYAMLMatchesEmbeddedDocument(t *testing.T) {
 	require.NotEmpty(t, SpecYAML())
 	require.Equal(t, specYAML, SpecYAML())
