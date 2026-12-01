@@ -73,21 +73,83 @@ func (r *JournalRequest) Validate() error {
 	return nil
 }
 
-// emptyInterval reports whether the inclusive time bounds enclose no
-// representable journal tick. Rounding the lower bound up and the upper bound
-// down can cross them over when both fall inside the same microsecond; that is
-// an empty result, not an error and not a reason to widen either bound back out
-// to whole seconds.
-func (r *JournalRequest) emptyInterval() bool {
-	if r.SinceTime == nil || r.UntilTime == nil {
-		return false
+// journalBounds are a request's time bounds resolved once, against a single
+// reference instant, for the whole scan.
+type journalBounds struct {
+	// since is the inclusive lower bound, already on a journal tick. Nil is
+	// unbounded below.
+	since *time.Time
+	// until is the inclusive upper bound, already on a journal tick. It is
+	// never later than the scan's reference instant.
+	until time.Time
+	// upperFixed records that the caller asked for an upper bound earlier than
+	// the scan started, so the request denotes a closed interval in the past
+	// rather than everything up to now.
+	upperFixed bool
+}
+
+// resolveBounds resolves every time bound against ref, the instant the scan
+// started, and reports whether the resulting interval holds any representable
+// journal tick.
+//
+// Resolving once is the point. A bound left relative -- "N seconds ago" -- is
+// re-evaluated by journalctl on every invocation, so a scan that runs more than
+// one of them reads each from a different lower edge and the window slides out
+// from under the page being assembled.
+//
+// An absent or future upper bound is clamped to ref; an upper bound the caller
+// placed earlier than ref is kept. Rounding the lower bound up and the upper
+// bound down can cross them over when both fall inside one microsecond; that is
+// an empty result, not an error, and not a reason to widen either bound back
+// out to whole seconds.
+func (r *JournalRequest) resolveBounds(ref time.Time) (journalBounds, bool) {
+	bounds := journalBounds{until: client.JournalTickFloor(ref)}
+	if r.UntilTime != nil {
+		if requested := client.JournalTickFloor(*r.UntilTime); requested.Before(bounds.until) {
+			bounds.until = requested
+			bounds.upperFixed = true
+		}
 	}
-	return client.JournalTickCeil(*r.SinceTime).After(client.JournalTickFloor(*r.UntilTime))
+
+	switch {
+	case r.SinceTime != nil:
+		since := client.JournalTickCeil(*r.SinceTime)
+		bounds.since = &since
+	case r.SinceSeconds > 0:
+		// A window too long to express as an instant is unbounded below, which
+		// is what such a window asks for anyway.
+		if resolved, ok := client.ResolveJournalSince(ref, r.SinceSeconds); ok {
+			since := client.JournalTickCeil(resolved)
+			bounds.since = &since
+		}
+	}
+
+	if bounds.since != nil && bounds.since.After(bounds.until) {
+		return journalBounds{}, false
+	}
+	return bounds, true
 }
 
 // filterOptions renders the request's filters as journalctl options. The entry
 // budget is deliberately absent: it is chosen per query by the scan loop.
-func (r *JournalRequest) filterOptions(maxBufferBytes int) []client.LogOptions {
+//
+// emitTimeBounds selects whether the resolved time bounds are passed to
+// journalctl. They may be passed only on a query that carries no entry budget,
+// because -n does not mean "the newest N matching entries" once a time bound
+// is present:
+//
+//   - With --until, journalctl anchors -n at the tail of the matched stream and
+//     applies the bound only as a forward stop condition, so the two together
+//     return the entries of the last -n that survive the bound -- fewer than
+//     asked for, and on systemd 252 often none at all.
+//   - With --since, systemd 252 returns the *oldest* N of the bounded window
+//     rather than the newest N. systemd 257 returns the newest N.
+//
+// Either way the result is shorter than, or a different window from, what was
+// asked for, and a truncated read becomes indistinguishable from an exhausted
+// one. The unit, priority and boot filters are plain matches and do not have
+// this problem: -n stays anchored at the tail of the matched stream.
+func (r *JournalRequest) filterOptions(bounds journalBounds, maxBufferBytes int, emitTimeBounds bool) []client.LogOptions {
 	opts := []client.LogOptions{
 		client.WithLogOutputFormat(client.JournalFormatShort),
 		client.WithLogMaxOutputBytes(maxBufferBytes),
@@ -101,14 +163,11 @@ func (r *JournalRequest) filterOptions(maxBufferBytes int) []client.LogOptions {
 	if r.Boot != "" {
 		opts = append(opts, client.WithLogBoot(r.Boot))
 	}
-	switch {
-	case r.SinceSeconds > 0:
-		opts = append(opts, client.WithLogSinceSeconds(r.SinceSeconds))
-	case r.SinceTime != nil:
-		opts = append(opts, client.WithLogSinceTimestamp(*r.SinceTime))
-	}
-	if r.UntilTime != nil {
-		opts = append(opts, client.WithLogUntilTimestamp(*r.UntilTime))
+	if emitTimeBounds {
+		if bounds.since != nil {
+			opts = append(opts, client.WithLogSinceTimestamp(*bounds.since))
+		}
+		opts = append(opts, client.WithLogUntilTimestamp(bounds.until))
 	}
 	return opts
 }
@@ -121,6 +180,7 @@ type Journal struct {
 	scanBudget     time.Duration
 	maxEntryBudget int64
 	maxBufferBytes int
+	maxLines       int
 }
 
 // JournalOption customises a Journal. The defaults are the design's budgets.
@@ -154,6 +214,16 @@ func WithMaxBufferBytes(maxBytes int) JournalOption {
 	}
 }
 
+// WithMaxLines caps the logical content lines one rendered candidate set is
+// split into.
+func WithMaxLines(maxLines int) JournalOption {
+	return func(j *Journal) {
+		if maxLines > 0 {
+			j.maxLines = maxLines
+		}
+	}
+}
+
 func NewJournal(log *log.PrefixLogger, journalctl *client.Journalctl, opts ...JournalOption) *Journal {
 	j := &Journal{
 		log:            log,
@@ -161,6 +231,7 @@ func NewJournal(log *log.PrefixLogger, journalctl *client.Journalctl, opts ...Jo
 		scanBudget:     DefaultScanBudget,
 		maxEntryBudget: DefaultMaxEntryBudget,
 		maxBufferBytes: DefaultMaxBufferBytes,
+		maxLines:       DefaultMaxLines,
 	}
 	for _, opt := range opts {
 		opt(j)
@@ -179,26 +250,47 @@ func (j *Journal) Snapshot(ctx context.Context, req JournalRequest) (*Snapshot, 
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-	if req.emptyInterval() {
+
+	// One reference instant for the whole scan. Every bound is resolved
+	// against it once, so no edge moves between invocations.
+	bounds, ok := req.resolveBounds(time.Now())
+	if !ok {
 		return &Snapshot{Exhausted: true}, nil
 	}
-
-	filters := req.filterOptions(j.maxBufferBytes)
 
 	// The scan budget covers the whole assembly -- every widening round, not
 	// one invocation -- and ends at completion rather than at first output.
 	scanCtx, cancel := context.WithTimeout(ctx, j.scanBudget)
 	defer cancel()
 
-	// Without tailLines the window is head-relative, so there is no suffix to
-	// aim at: the whole filtered result is needed and no entry budget applies.
-	if req.TailLines == 0 {
-		lines, err := j.query(ctx, scanCtx, filters, 0)
+	// Two shapes, and the request picks between them.
+	//
+	// The tail-anchored shape needs -n to mean "the newest N matching
+	// entries". It does, but only on a query whose filters are all plain
+	// matches; a time bound changes what -n selects (see filterOptions). So it
+	// is used only for a tail window with no time bound of its own, which is
+	// also the only shape that needs an entry budget at all.
+	//
+	// Everything else is read complete: without tailLines the window is
+	// head-relative and the whole filtered result is needed anyway, and a
+	// time-bounded request is a closed interval that the time bounds already
+	// bound. Those queries carry the bounds and no -n, so what comes back is
+	// the complete filtered result and the start was reached by construction.
+	// Their volume is held by the working buffer and the line ceiling, which
+	// fail loudly rather than returning a short page.
+	if req.TailLines == 0 || bounds.upperFixed || bounds.since != nil {
+		lines, err := j.query(ctx, scanCtx, req.filterOptions(bounds, j.maxBufferBytes, true), 0)
 		if err != nil {
 			return nil, err
 		}
-		return &Snapshot{Lines: HeadWindow(lines, req.LineOffset), Exhausted: true}, nil
+		if req.TailLines == 0 {
+			return &Snapshot{Lines: HeadWindow(lines, req.LineOffset), Exhausted: true}, nil
+		}
+		return &Snapshot{Lines: TailWindow(lines, req.TailLines, req.LineOffset), Exhausted: true}, nil
 	}
+
+	// Tail-anchored scan: an entry budget and match filters only.
+	filters := req.filterOptions(bounds, j.maxBufferBytes, false)
 
 	need, ok := addInt64(req.TailLines, req.LineOffset)
 	if !ok {
@@ -210,16 +302,13 @@ func (j *Journal) Snapshot(ctx context.Context, req JournalRequest) (*Snapshot, 
 	// right whenever no entry renders to more than one line.
 	budget := need
 	if budget >= j.maxEntryBudget {
-		// Start below the cap so that a later round can reach it and be
-		// compared against this one. Opening at the cap leaves a short result
-		// undecidable: with nothing to compare against there is no telling an
-		// exhausted journal from one the cap cut off, and the request would
-		// fail where an empty success was the right answer.
+		// Start below the cap, leaving one widening round in hand. Opening at
+		// the cap would make the first round the last one: a window the cap
+		// cannot fill would fail immediately, where a round at half the cap
+		// may already fill it from multi-line entries and read half as much
+		// of the device's journal to do it.
 		budget = max(1, j.maxEntryBudget/2)
 	}
-	var previous []string
-	havePrevious := false
-
 	for round := 1; ; round++ {
 		lines, err := j.query(ctx, scanCtx, filters, budget)
 		if err != nil {
@@ -229,8 +318,19 @@ func (j *Journal) Snapshot(ctx context.Context, req JournalRequest) (*Snapshot, 
 		if int64(len(lines)) >= need {
 			return &Snapshot{Lines: TailWindow(lines, req.TailLines, req.LineOffset)}, nil
 		}
-		if havePrevious && reachedStart(previous, lines) {
-			// End of data, not truncation: the page is simply shorter.
+		if int64(len(lines)) < budget {
+			// Proof of exhaustion, at entry level and from this one
+			// invocation. journalctl -n returns the last min(budget, total)
+			// matching entries, and every entry renders to at least one line,
+			// so the entries returned are at most the rendered lines. Fewer
+			// rendered lines than the budget therefore means fewer entries
+			// than the budget existed to return: end of data, not truncation,
+			// and the page is simply shorter.
+			//
+			// Nothing here compares rendered text. Two entries can render
+			// identically -- the same message logged twice in one second is
+			// byte-identical under the short format -- so rendered text is
+			// never entry identity.
 			return &Snapshot{Lines: TailWindow(lines, req.TailLines, req.LineOffset), Exhausted: true}, nil
 		}
 		if budget >= j.maxEntryBudget {
@@ -238,7 +338,6 @@ func (j *Journal) Snapshot(ctx context.Context, req JournalRequest) (*Snapshot, 
 				errors.ErrLogScanIncomplete, budget, round, len(lines), need)
 		}
 
-		previous, havePrevious = lines, true
 		budget = widen(budget, int64(len(lines)), need, j.maxEntryBudget)
 		if j.log != nil {
 			j.log.Debugf("Journal scan widening to %d entries after round %d yielded %d of %d rendered lines", budget, round, len(lines), need)
@@ -264,25 +363,7 @@ func (j *Journal) query(ctx, scanCtx context.Context, filters []client.LogOption
 		}
 		return nil, err
 	}
-	return SplitRenderedLines(out), nil
-}
-
-// reachedStart reports whether widening the entry budget stopped reaching
-// further back.
-//
-// Each candidate set is a suffix of the filtered result, so a larger budget can
-// only extend it at the old end. When the oldest rendered line stops moving the
-// budget is no longer what is limiting the result, and the filtered result is
-// exhausted. Comparing the oldest line rather than the line count is what keeps
-// a journal that is still being appended to from looking like progress forever.
-func reachedStart(previous, current []string) bool {
-	if len(current) == 0 {
-		return len(previous) == 0
-	}
-	if len(previous) == 0 {
-		return false
-	}
-	return current[0] == previous[0] && len(current) >= len(previous)
+	return SplitRenderedLines(out, j.maxLines)
 }
 
 // widen chooses the next entry budget. The shortfall ratio projects the

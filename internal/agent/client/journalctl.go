@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +34,13 @@ const (
 	// element, and spelling it out keeps the intent obvious.
 	journalTimestampLayout = "2006-01-02 15:04:05.000000"
 )
+
+// MaxJournalSinceSeconds is the longest relative window that can be turned into
+// an instant. A time.Duration is an int64 count of nanoseconds, so a window
+// beyond this many seconds has no representable start; ResolveJournalSince
+// reports such a window as unbounded rather than overflowing into a bound in
+// the future, which would silently return nothing.
+const MaxJournalSinceSeconds = math.MaxInt64 / int64(time.Second)
 
 // JournalPriority is a syslog severity named as the device log API names it.
 // Filtering on a priority selects that level and every more severe one.
@@ -166,6 +174,27 @@ func JournalTickFloor(t time.Time) time.Time {
 	return t.Add(-time.Duration(t.Nanosecond() % int(time.Microsecond)))
 }
 
+// ResolveJournalSince converts a relative "last seconds seconds" window into
+// the absolute instant it denotes at ref, and reports whether that instant
+// exists.
+//
+// The conversion has to happen once, in the caller, rather than being left to
+// journalctl: journalctl re-evaluates "N seconds ago" against the wall clock on
+// every invocation, so a scan that runs more than one invocation would read
+// each of them from a different lower edge.
+//
+// A window longer than MaxJournalSinceSeconds reaches further back than a
+// time.Duration can express. That is reported as unbounded (false) rather than
+// clamped, because "everything up to the upper bound" is what such a window
+// asks for and the alternative -- wrapping -- would produce a bound in the
+// future and an empty result.
+func ResolveJournalSince(ref time.Time, seconds int64) (time.Time, bool) {
+	if seconds < 1 || seconds > MaxJournalSinceSeconds {
+		return time.Time{}, false
+	}
+	return ref.Add(-time.Duration(seconds) * time.Second), true
+}
+
 // FormatJournalTimestamp renders t in the absolute systemd.time(7) form
 // journalctl accepts for --since and --until, to the microsecond and in UTC.
 // Falling back to whole seconds would silently widen or narrow an inclusive
@@ -254,18 +283,6 @@ func WithLogBoot(boot JournalBoot) LogOptions {
 	}
 }
 
-// WithLogSinceSeconds bounds the read to the last seconds seconds, relative to
-// the device's clock at the moment journalctl runs.
-func WithLogSinceSeconds(seconds int64) LogOptions {
-	return func(o *logOptions) {
-		if seconds < 1 {
-			o.fail(fmt.Errorf("%w: sinceSeconds must be at least 1, got %d", errors.ErrLogInvalidParameters, seconds))
-			return
-		}
-		o.args = append(o.args, "--since", fmt.Sprintf("%d seconds ago", seconds))
-	}
-}
-
 // WithLogSinceTimestamp sets an inclusive lower bound at t, rounded up to the
 // next representable journal tick.
 func WithLogSinceTimestamp(t time.Time) LogOptions {
@@ -276,6 +293,8 @@ func WithLogSinceTimestamp(t time.Time) LogOptions {
 
 // WithLogUntilTimestamp sets an inclusive upper bound at t, rounded down to the
 // representable journal tick at or before it.
+//
+// It must not be combined with WithLogMaxEntries: see that option for why.
 func WithLogUntilTimestamp(t time.Time) LogOptions {
 	return func(o *logOptions) {
 		o.args = append(o.args, "--until", FormatJournalTimestamp(JournalTickFloor(t)))
@@ -289,6 +308,14 @@ func WithLogUntilTimestamp(t time.Time) LogOptions {
 // entries, and under the short format one entry with embedded newlines renders
 // as several lines. Callers that need a line-denominated window compute it over
 // the rendered output.
+//
+// It must not be combined with WithLogUntilTimestamp. journalctl anchors -n at
+// the tail of the matched stream and then applies --until only as a stop
+// condition while iterating forward, so the two together yield the last
+// "entries" entries *of which* those at or before the bound survive -- fewer
+// than asked for, and on systemd 252 (RHEL 9, CentOS Stream 9) often none at
+// all. Combining them turns a truncated read into something indistinguishable
+// from an exhausted one.
 func WithLogMaxEntries(entries int64) LogOptions {
 	return func(o *logOptions) {
 		if entries < 1 {

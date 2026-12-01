@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -50,11 +51,6 @@ func TestJournalctlArgumentConstruction(t *testing.T) {
 			name:         "When the previous boot is selected it should pass -b -1",
 			options:      []LogOptions{WithLogBoot(JournalBootPrevious)},
 			expectedArgs: []string{"--no-pager", "--quiet", "-o", "short", "-b", "-1"},
-		},
-		{
-			name:         "When a relative window is given it should pass it as a since expression",
-			options:      []LogOptions{WithLogSinceSeconds(300)},
-			expectedArgs: []string{"--no-pager", "--quiet", "-o", "short", "--since", "300 seconds ago"},
 		},
 		{
 			name:         "When an absolute lower bound is given it should normalize it to microsecond UTC",
@@ -158,10 +154,6 @@ func TestJournalctlOptionRejection(t *testing.T) {
 		{
 			name:   "When the boot selector is not one this API defines it should refuse rather than drop the filter",
 			option: WithLogBoot("next"),
-		},
-		{
-			name:   "When sinceSeconds is below one it should refuse",
-			option: WithLogSinceSeconds(0),
 		},
 		{
 			name:   "When the entry budget is below one it should refuse",
@@ -280,6 +272,75 @@ func TestJournalTickRounding(t *testing.T) {
 			in := mustTime(t, tc.input)
 			require.True(JournalTickCeil(in).Equal(mustTime(t, tc.expectedCeil)), "ceil of %s", tc.input)
 			require.True(JournalTickFloor(in).Equal(mustTime(t, tc.expectedFloor)), "floor of %s", tc.input)
+		})
+	}
+}
+
+func TestResolveJournalSince(t *testing.T) {
+	ref := mustTime(t, "2026-11-17T09:14:02.481913Z")
+
+	testCases := []struct {
+		name          string
+		seconds       int64
+		expectedOK    bool
+		expectedSince string
+	}{
+		{
+			name:          "When the window is a few minutes it should resolve to that instant before the reference",
+			seconds:       300,
+			expectedOK:    true,
+			expectedSince: "2026-11-17T09:09:02.481913Z",
+		},
+		{
+			name:          "When the window is one second it should resolve to one second before the reference",
+			seconds:       1,
+			expectedOK:    true,
+			expectedSince: "2026-11-17T09:14:01.481913Z",
+		},
+		{
+			name:       "When the window is zero it should report no bound rather than the reference itself",
+			seconds:    0,
+			expectedOK: false,
+		},
+		{
+			name:       "When the window is negative it should report no bound",
+			seconds:    -1,
+			expectedOK: false,
+		},
+		{
+			name:       "When the window is exactly the longest representable one it should still resolve",
+			seconds:    MaxJournalSinceSeconds,
+			expectedOK: true,
+		},
+		{
+			name:       "When the window is one second longer than representable it should report no bound rather than overflow",
+			seconds:    MaxJournalSinceSeconds + 1,
+			expectedOK: false,
+		},
+		{
+			name:       "When the window is the largest int64 it should report no bound rather than overflow",
+			seconds:    math.MaxInt64,
+			expectedOK: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			since, ok := ResolveJournalSince(ref, tc.seconds)
+			if !tc.expectedOK {
+				require.False(ok)
+				require.True(since.IsZero())
+				return
+			}
+			require.True(ok)
+			// However long the window, the resolved instant is at or before
+			// the reference. An overflow would land after it and silently
+			// return nothing.
+			require.False(since.After(ref), "resolved lower bound %s must not be after the reference %s", since, ref)
+			if tc.expectedSince != "" {
+				require.True(since.Equal(mustTime(t, tc.expectedSince)), "got %s", since)
+			}
 		})
 	}
 }
