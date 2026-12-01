@@ -699,8 +699,9 @@ var _ = Describe("Firmware status writes at the write boundary", func() {
 			storeFirmwareStatus(report)
 
 			unknown := api.FirmwareStatus{
-				Components: []api.FirmwareComponentStatus{},
-				BootID:     "boot-2", ObservedAt: report.ObservedAt.Add(time.Second),
+				ReadinessOnly: lo.ToPtr(true),
+				Components:    []api.FirmwareComponentStatus{},
+				BootID:        "boot-2", ObservedAt: report.ObservedAt.Add(time.Second),
 			}
 			path := "/devices/" + deviceName + "/status"
 			code, body := send(agentServer, http.MethodPut, path, statusBody(unknown))

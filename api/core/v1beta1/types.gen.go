@@ -2843,6 +2843,12 @@ type FirmwareStatus struct {
 	// ObservedAt Time at which the firmware status was observed.
 	ObservedAt time.Time `json:"observedAt"`
 
+	// ObservedBootTimeNs Monotonic nanoseconds since boot when the observation was collected. Comparable within the same boot ID.
+	ObservedBootTimeNs *int64 `json:"observedBootTimeNs,omitempty"`
+
+	// ReadinessOnly Report only eligibility. The service retains the existing attempt and component observations.
+	ReadinessOnly *bool `json:"readinessOnly,omitempty"`
+
 	// Support FirmwareSupportStatus reports whether the agent can manage firmware on the device and which updater releases it can run. Agents report readiness even when no firmware is managed. Omission of support from a firmware status means eligibility is unknown.
 	Support *FirmwareSupportStatus `json:"support,omitempty"`
 }

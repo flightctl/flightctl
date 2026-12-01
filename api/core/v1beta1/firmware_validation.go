@@ -87,6 +87,12 @@ func (f FirmwareSpec) UpdaterIdentityTemplated() bool {
 func (s FirmwareStatus) Validate() []error {
 	path := field.NewPath("status", "firmware")
 	var errs []error
+	if s.ReadinessOnly != nil && *s.ReadinessOnly && (s.Attempt != nil || len(s.Components) != 0) {
+		errs = append(errs, field.Forbidden(path.Child("readinessOnly"), "readiness-only reports cannot include attempt or component observations"))
+	}
+	if s.ObservedBootTimeNs != nil && *s.ObservedBootTimeNs < 0 {
+		errs = append(errs, field.Invalid(path.Child("observedBootTimeNs"), *s.ObservedBootTimeNs, "must not be negative"))
+	}
 	errs = append(errs, validateFirmwareRequiredStrings(path, map[string]string{"bootID": s.BootID})...)
 	if s.Support != nil {
 		if s.Support.ApiVersion < 1 {

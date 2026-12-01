@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"runtime"
 	"slices"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/status"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
+	"golang.org/x/sys/unix"
 )
 
 type ReadinessState uint8
@@ -34,18 +36,24 @@ type Readiness struct {
 type ReadinessManager struct {
 	readHost func(context.Context) (systeminfo.FirmwareHostInfo, error)
 	profiles []qualificationProfile
+	arch     string
 	evidence func(context.Context) qualificationEvidence
 }
 
 // NewReadinessManager starts with no production-qualified platform profiles.
 func NewReadinessManager(readHost func(context.Context) (systeminfo.FirmwareHostInfo, error)) *ReadinessManager {
-	return &ReadinessManager{readHost: readHost}
+	return &ReadinessManager{readHost: readHost, arch: runtime.GOARCH}
 }
 
 // Assess reports readiness without consulting desired state or fetching code.
 func (m *ReadinessManager) Assess(ctx context.Context) Readiness {
 	host, err := m.readHost(ctx)
 	result := Readiness{BootID: host.BootID, ObservedAt: time.Now().UTC(), Reason: "EvidenceUnavailable"}
+	if host.BootID != "" && (m.arch == "amd64" || m.arch == "386") {
+		result.State, result.Reason = ReadinessUnsupported, "UnsupportedArchitecture"
+		result.Support = &api.FirmwareSupportStatus{ApiVersion: 1, Reason: &result.Reason, Updaters: []api.FirmwareSupportedUpdater{}}
+		return result
+	}
 	if err != nil || host.BootID == "" || host.Carrier == "" || host.SKU == "" ||
 		host.OSID == "" || host.OSVersion == "" || host.KernelRelease == "" || host.FirmwareBuild == "" {
 		return result
@@ -100,8 +108,10 @@ func (m *ReadinessManager) Status(ctx context.Context, deviceStatus *api.DeviceS
 	}
 	// Keep status deduplication effective when the readiness observation repeats.
 	previous := deviceStatus.Firmware
+	readinessOnly := previous == nil || (previous.Attempt == nil && len(previous.Components) == 0)
 	if previous != nil && previous.BootID == readiness.BootID && !previous.ObservedAt.IsZero() &&
-		previous.Components != nil && reflect.DeepEqual(previous.Support, readiness.Support) {
+		previous.Components != nil && previous.ReadinessOnly != nil && *previous.ReadinessOnly == readinessOnly &&
+		previous.ObservedBootTimeNs != nil && reflect.DeepEqual(previous.Support, readiness.Support) {
 		return nil
 	}
 	firmwareStatus := api.FirmwareStatus{Components: []api.FirmwareComponentStatus{}}
@@ -114,6 +124,13 @@ func (m *ReadinessManager) Status(ctx context.Context, deviceStatus *api.DeviceS
 	firmwareStatus.BootID = readiness.BootID
 	firmwareStatus.ObservedAt = readiness.ObservedAt
 	firmwareStatus.Support = readiness.Support
+	firmwareStatus.ReadinessOnly = &readinessOnly
+	var bootTime unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &bootTime); err != nil {
+		return fmt.Errorf("read firmware observation boot time: %w", err)
+	}
+	bootTimeNs := bootTime.Nano()
+	firmwareStatus.ObservedBootTimeNs = &bootTimeNs
 	deviceStatus.Firmware = &firmwareStatus
 	return nil
 }
