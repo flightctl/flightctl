@@ -17,6 +17,7 @@ func TestPolicyAdmissionGates(t *testing.T) {
 		count  int64
 		window *int32
 		issued *time.Time
+		end    time.Time
 		reason string
 	}{
 		{name: "When unlimited it should permit counting", count: 12},
@@ -25,11 +26,13 @@ func TestPolicyAdmissionGates(t *testing.T) {
 		{name: "When issuance is unknown it should not pass", window: lo.ToPtr(int32(1)), reason: "CredentialIssuanceTimeUnavailable"},
 		{name: "When issuance is future it should not pass", window: lo.ToPtr(int32(1)), issued: lo.ToPtr(now.Add(time.Minute)), reason: "CredentialIssuanceTimeUnavailable"},
 		{name: "When the window expires exactly now it should not pass", window: lo.ToPtr(int32(1)), issued: lo.ToPtr(now.AddDate(0, 0, -1)), reason: "PolicyApprovalWindowExpired"},
+		{name: "When the window is open it should report its deadline", window: lo.ToPtr(int32(1)), issued: &now, end: now.AddDate(0, 0, 1)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			policy := &domain.EnrollmentApprovalPolicy{Spec: domain.EnrollmentApprovalPolicySpec{Enabled: true, ApprovalLimit: test.limit, AutoApprovalWindowDays: test.window}, Status: &domain.EnrollmentApprovalPolicyStatus{EnrollmentCount: test.count}}
 			credential := &domain.CertificateSigningRequest{Status: &domain.CertificateSigningRequestStatus{IssuedAt: test.issued}}
-			reason := admissionTimeGate(nil, policy, credential, now)
+			end, reason := policyApprovalWindow(policy, credential, now)
+			require.Equal(t, test.end, end)
 			if reason == "" {
 				reason = policyQuotaGate(policy)
 			}

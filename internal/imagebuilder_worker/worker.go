@@ -2,6 +2,7 @@ package imagebuilder_worker
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
@@ -55,7 +56,7 @@ func New(
 	kvStore kvstore.KVStore,
 	queuesProvider queues.Provider,
 	ca *crypto.CAClient,
-) *Worker {
+) (*Worker, error) {
 	organizationStore := organizationstore.NewOrganizationStore(db)
 	repositoryStore := repositorystore.NewRepositoryStore(db, log.WithField("pkg", "repository-store"))
 	catalogStore := catalogstore.NewCatalogStore(db, log.WithField("pkg", "catalog-store"))
@@ -67,8 +68,11 @@ func New(
 	csrStore := certificatesigningrequeststore.NewCertificateSigningRequestStore(db, log.WithField("pkg", "certificatesigningrequest-store"), cfg.CA.DeviceEnrollmentSignerName)
 	enrollmentRequestStore := enrollmentrequeststore.NewEnrollmentRequestStore(db, log.WithField("pkg", "enrollmentrequest-store"))
 	eventsSvc := events.NewServiceHandler(eventStore, nil, log.WithField("component", "events"))
-	erHandler := enrollmentrequestservice.NewServiceHandler(enrollmentRequestStore, nil, nil, ca, kvStore, eventsSvc, log.WithField("component", "enrollmentrequest"), nil, "", "", nil, nil)
-	serviceHandler := certificatesigningrequestservice.NewServiceHandler(csrStore, tpmcsr.NewVerifier(erHandler), ca, eventsSvc, log.WithField("component", "service"), cfg.Service.BaseAgentEndpointUrl, cfg.Service.BaseUIUrl)
+	enrollmentReader, err := enrollmentrequestservice.NewReader(enrollmentRequestStore)
+	if err != nil {
+		return nil, fmt.Errorf("initialize enrollment request reader: %w", err)
+	}
+	serviceHandler := certificatesigningrequestservice.NewServiceHandler(csrStore, tpmcsr.NewVerifier(enrollmentReader), ca, eventsSvc, log.WithField("component", "service"), cfg.Service.BaseAgentEndpointUrl, cfg.Service.BaseUIUrl)
 
 	catalogSvc := catalogservice.WrapWithTracing(catalogservice.NewServiceHandler(catalogStore, nil, nil, eventsSvc, log))
 	repositorySvc := repositoryservice.WrapWithTracing(repositoryservice.NewServiceHandler(repositoryStore, eventsSvc, log))
@@ -86,7 +90,7 @@ func New(
 		queuesProvider:    queuesProvider,
 		ca:                ca,
 		serviceHandler:    serviceHandler,
-	}
+	}, nil
 }
 
 // Run starts the ImageBuilder Worker service

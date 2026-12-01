@@ -145,6 +145,21 @@ func (mr *MockServiceMockRecorder) ListEnrollmentRequests(ctx, orgId, params any
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListEnrollmentRequests", reflect.TypeOf((*MockService)(nil).ListEnrollmentRequests), ctx, orgId, params)
 }
 
+// ListPendingEnrollmentRequests mocks base method.
+func (m *MockService) ListPendingEnrollmentRequests(ctx context.Context, orgID uuid.UUID, after string, limit int) ([]string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListPendingEnrollmentRequests", ctx, orgID, after, limit)
+	ret0, _ := ret[0].([]string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListPendingEnrollmentRequests indicates an expected call of ListPendingEnrollmentRequests.
+func (mr *MockServiceMockRecorder) ListPendingEnrollmentRequests(ctx, orgID, after, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListPendingEnrollmentRequests", reflect.TypeOf((*MockService)(nil).ListPendingEnrollmentRequests), ctx, orgID, after, limit)
+}
+
 // PatchEnrollmentRequest mocks base method.
 func (m *MockService) PatchEnrollmentRequest(ctx context.Context, orgId uuid.UUID, name string, patch domain.PatchRequest) (*domain.EnrollmentRequest, domain.Status) {
 	m.ctrl.T.Helper()
@@ -158,34 +173,6 @@ func (m *MockService) PatchEnrollmentRequest(ctx context.Context, orgId uuid.UUI
 func (mr *MockServiceMockRecorder) PatchEnrollmentRequest(ctx, orgId, name, patch any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PatchEnrollmentRequest", reflect.TypeOf((*MockService)(nil).PatchEnrollmentRequest), ctx, orgId, name, patch)
-}
-
-// RecoverAdmissions mocks base method.
-func (m *MockService) RecoverAdmissions(ctx context.Context, orgID uuid.UUID) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "RecoverAdmissions", ctx, orgID)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// RecoverAdmissions indicates an expected call of RecoverAdmissions.
-func (mr *MockServiceMockRecorder) RecoverAdmissions(ctx, orgID any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecoverAdmissions", reflect.TypeOf((*MockService)(nil).RecoverAdmissions), ctx, orgID)
-}
-
-// ReevaluateEnrollment mocks base method.
-func (m *MockService) ReevaluateEnrollment(ctx context.Context, orgID uuid.UUID, event domain.Event) error {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "ReevaluateEnrollment", ctx, orgID, event)
-	ret0, _ := ret[0].(error)
-	return ret0
-}
-
-// ReevaluateEnrollment indicates an expected call of ReevaluateEnrollment.
-func (mr *MockServiceMockRecorder) ReevaluateEnrollment(ctx, orgID, event any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReevaluateEnrollment", reflect.TypeOf((*MockService)(nil).ReevaluateEnrollment), ctx, orgID, event)
 }
 
 // ReplaceEnrollmentRequest mocks base method.
@@ -216,4 +203,18 @@ func (m *MockService) ReplaceEnrollmentRequestStatus(ctx context.Context, orgId 
 func (mr *MockServiceMockRecorder) ReplaceEnrollmentRequestStatus(ctx, orgId, name, er any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReplaceEnrollmentRequestStatus", reflect.TypeOf((*MockService)(nil).ReplaceEnrollmentRequestStatus), ctx, orgId, name, er)
+}
+
+// TryAutoApproveEnrollmentRequest mocks base method.
+func (m *MockService) TryAutoApproveEnrollmentRequest(ctx context.Context, orgID uuid.UUID, name string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TryAutoApproveEnrollmentRequest", ctx, orgID, name)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// TryAutoApproveEnrollmentRequest indicates an expected call of TryAutoApproveEnrollmentRequest.
+func (mr *MockServiceMockRecorder) TryAutoApproveEnrollmentRequest(ctx, orgID, name any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TryAutoApproveEnrollmentRequest", reflect.TypeOf((*MockService)(nil).TryAutoApproveEnrollmentRequest), ctx, orgID, name)
 }

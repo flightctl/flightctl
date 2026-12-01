@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"math"
-	"strconv"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
@@ -17,28 +16,11 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-type AdmissionSource string
-
-const (
-	AdmissionManual AdmissionSource = "manual"
-	AdmissionPolicy AdmissionSource = "policy"
-)
-
 type AdmissionSnapshot struct {
-	Credential          *domain.CertificateSigningRequest
-	Policies            []domain.EnrollmentApprovalPolicy
 	Request             *domain.EnrollmentRequest
+	Credential          *domain.CertificateSigningRequest
 	TPMCredentialDigest string
 }
-
-type AdmissionDecision struct {
-	PolicyName string
-	Events     []domain.Event
-}
-
-type AdmissionApply func(context.Context, *AdmissionSnapshot) (*AdmissionDecision, error)
-
-type TPMChallengeApply func(context.Context, *AdmissionSnapshot) (string, *domain.Event, error)
 
 func Pending(request *domain.EnrollmentRequest) bool {
 	return request.Status == nil || (request.Status.Certificate == nil &&
@@ -47,240 +29,125 @@ func Pending(request *domain.EnrollmentRequest) bool {
 		!domain.IsStatusConditionTrue(request.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied))
 }
 
-func (s *EnrollmentRequestStore) Admit(ctx context.Context, orgID uuid.UUID, name string, source AdmissionSource, apply AdmissionApply) (*domain.EnrollmentRequest, error) {
-	if store.InTransaction(ctx) {
-		return nil, errors.New("admission requires ownership of the commit boundary")
+func (s *EnrollmentRequestStore) GetAdmissionSnapshot(ctx context.Context, orgID uuid.UUID, name string) (*AdmissionSnapshot, error) {
+	db := s.getDB(ctx)
+	var record model.EnrollmentRequest
+	if err := db.Where("org_id = ? AND name = ? AND spec IS NOT NULL", orgID, name).Take(&record).Error; err != nil {
+		return nil, store.ErrorFromGormError(err)
 	}
+	request, err := record.ToApiResource()
+	if err != nil {
+		return nil, err
+	}
+	snapshot := &AdmissionSnapshot{Request: request, TPMCredentialDigest: record.TPMCredentialDigest}
+	if request.Status == nil || lo.FromPtr(request.Status.EnrollmentCertificateName) == "" {
+		return snapshot, nil
+	}
+	var credential model.CertificateSigningRequest
+	err = db.Where("org_id = ? AND name = ? AND spec IS NOT NULL", orgID, *request.Status.EnrollmentCertificateName).Take(&credential).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return snapshot, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	snapshot.Credential, err = credential.ToApiResource()
+	return snapshot, err
+}
+
+func (s *EnrollmentRequestStore) ListEnabledPolicies(ctx context.Context, orgID uuid.UUID, certificateName string) ([]domain.EnrollmentApprovalPolicy, error) {
+	var records []model.EnrollmentApprovalPolicy
+	err := s.getDB(ctx).Where("org_id = ? AND certificate_name = ? AND spec @> ?", orgID, certificateName, `{"enabled":true}`).
+		Order("name").Find(&records).Error
+	if err != nil {
+		return nil, err
+	}
+	policies, err := model.EnrollmentApprovalPoliciesToApiResource(records, nil, nil)
+	return policies.Items, err
+}
+
+func (s *EnrollmentRequestStore) WithTransaction(ctx context.Context, apply func(context.Context) error) error {
+	if store.InTransaction(ctx) {
+		return apply(ctx)
+	}
+	return store.WithTransaction(ctx, s.dbHandler, apply, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+}
+
+// SaveAdmission compares the versions read by the evaluator. When approval
+// creates a Device, the caller includes that write in the same transaction.
+func (s *EnrollmentRequestStore) SaveAdmission(ctx context.Context, orgID uuid.UUID, request *domain.EnrollmentRequest, credential *domain.CertificateSigningRequest, policy *domain.EnrollmentApprovalPolicy) (*domain.EnrollmentRequest, error) {
 	var result *domain.EnrollmentRequest
-	// An insert that already holds the credential's FK lock can commit while
-	// admission waits. Read the policies with a fresh snapshot after that wait.
-	err := store.WithTransaction(ctx, s.dbHandler, func(txCtx context.Context) error {
+	err := s.WithTransaction(ctx, func(txCtx context.Context) error {
 		tx := s.getDB(txCtx)
-		request, credential, policies, err := lockAdmission(tx, orgID, name, source)
-		if err != nil {
-			return err
-		}
-		if source == AdmissionPolicy && request.AdmissionID != nil {
-			result, err = committedAdmission(tx, request)
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return errors.New("committed admission result is unavailable")
+		if credential != nil {
+			if err := requireCurrentCredential(tx, orgID, credential.Metadata); err != nil {
+				return err
 			}
-			return err
 		}
-		snapshot, err := admissionSnapshot(request, credential, policies)
-		if err != nil {
-			return err
-		}
-		decision, err := apply(txCtx, snapshot)
-		if errors.Is(err, store.ErrMutateSkipWrite) {
-			result = snapshot.Request
-			return nil
+		mutation := &EnrollmentRequestMutation{EnrollmentRequest: request}
+		conflict, err := s.persistMutation(txCtx, orgID, *request.Metadata.Name, request, mutation)
+		if conflict {
+			return flterrors.ErrResourceVersionConflict
 		}
 		if err != nil {
 			return err
 		}
-		result, err = persistAdmission(tx, request, policies, snapshot.Request, source, decision)
-		return err
-	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+		if policy != nil {
+			if err := incrementEnrollmentCount(tx, orgID, policy); err != nil {
+				return err
+			}
+		}
+		result = mutation.Resource()
+		return nil
+	})
 	if err != nil {
 		return nil, store.ErrorFromGormError(err)
 	}
 	return result, nil
 }
 
-func lockAdmission(tx *gorm.DB, orgID uuid.UUID, name string, source AdmissionSource) (*model.EnrollmentRequest, *model.CertificateSigningRequest, []model.EnrollmentApprovalPolicy, error) {
-	var initial model.EnrollmentRequest
-	if err := tx.Where("org_id = ? AND name = ?", orgID, name).Take(&initial).Error; err != nil {
-		return nil, nil, nil, store.ErrorFromGormError(err)
+func requireCurrentCredential(tx *gorm.DB, orgID uuid.UUID, metadata domain.ObjectMeta) error {
+	// Hold a shared lock only during persistence so a concurrent revocation
+	// either invalidates this decision or can see the committed Device.
+	var credential model.CertificateSigningRequest
+	err := tx.Select("name").Clauses(clause.Locking{Strength: "SHARE"}).
+		Where("org_id = ? AND name = ? AND created_at = ? AND resource_version IS NOT DISTINCT FROM ?", orgID, metadata.Name, metadata.CreationTimestamp, metadata.ResourceVersion).
+		Take(&credential).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return flterrors.ErrResourceVersionConflict
 	}
-	binding := credentialBinding(&initial)
-	var credential *model.CertificateSigningRequest
-	var policies []model.EnrollmentApprovalPolicy
-	lock := clause.Locking{Strength: "UPDATE"}
-	if binding != "" && initial.AdmissionID == nil {
-		var record model.CertificateSigningRequest
-		err := tx.Clauses(lock).Where("org_id = ? AND name = ?", orgID, binding).Take(&record).Error
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, nil, nil, store.ErrorFromGormError(err)
-		}
-		if err == nil {
-			credential = &record
-			// Include disabled rows in the lock so enable and update races
-			// are serialized before the enabled set is selected.
-			if source == AdmissionPolicy {
-				if err := tx.Clauses(lock).Where("org_id = ? AND certificate_name = ?", orgID, binding).Order("name").Find(&policies).Error; err != nil {
-					return nil, nil, nil, err
-				}
-			}
-		}
-	}
-	var request model.EnrollmentRequest
-	if err := tx.Clauses(lock).Where("org_id = ? AND name = ?", orgID, name).Take(&request).Error; err != nil {
-		return nil, nil, nil, store.ErrorFromGormError(err)
-	}
-	if !request.CreatedAt.Equal(initial.CreatedAt) || credentialBinding(&request) != binding {
-		return nil, nil, nil, flterrors.ErrResourceVersionConflict
-	}
-	return &request, credential, policies, nil
+	return err
 }
 
-func credentialBinding(request *model.EnrollmentRequest) string {
-	if request.Status == nil {
-		return ""
-	}
-	return lo.FromPtr(request.Status.Data.EnrollmentCertificateName)
-}
-
-func admissionSnapshot(request *model.EnrollmentRequest, credential *model.CertificateSigningRequest, policies []model.EnrollmentApprovalPolicy) (*AdmissionSnapshot, error) {
-	resource, err := request.ToApiResource()
+func incrementEnrollmentCount(tx *gorm.DB, orgID uuid.UUID, policy *domain.EnrollmentApprovalPolicy) error {
+	record, err := model.NewEnrollmentApprovalPolicyFromApiResource(policy)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	snapshot := &AdmissionSnapshot{Request: resource, TPMCredentialDigest: request.TPMCredentialDigest}
-	if credential != nil {
-		snapshot.Credential, err = credential.ToApiResource()
-		if err != nil {
-			return nil, err
-		}
+	count := record.Status.Data.EnrollmentCount
+	if !policy.Spec.Enabled || count < 0 || count == math.MaxInt64 || (policy.Spec.ApprovalLimit != nil && count >= int64(*policy.Spec.ApprovalLimit)) {
+		return flterrors.ErrResourceVersionConflict
 	}
-	for _, policy := range policies {
-		if policy.Spec == nil || !policy.Spec.Data.Enabled {
-			continue
-		}
-		candidate, err := policy.ToApiResource()
-		if err != nil {
-			return nil, err
-		}
-		snapshot.Policies = append(snapshot.Policies, *candidate)
-	}
-	return snapshot, nil
-}
-
-func committedAdmission(tx *gorm.DB, request *model.EnrollmentRequest) (*domain.EnrollmentRequest, error) {
-	var prior model.EnrollmentAdmission
-	if err := tx.Where("org_id = ? AND name = ? AND admission_id = ?", request.OrgID, request.Name, request.AdmissionID).Take(&prior).Error; err != nil {
-		return nil, err
-	}
-	if prior.EnrollmentRequest == nil {
-		return nil, errors.New("committed admission result is unavailable")
-	}
-	result := &prior.EnrollmentRequest.Data
-	if prior.CertificateName != credentialBinding(request) || request.Spec == nil || result.Spec.Csr != request.Spec.Data.Csr || result.Metadata.CreationTimestamp == nil || !result.Metadata.CreationTimestamp.Equal(request.CreatedAt) {
-		return nil, flterrors.ErrResourceVersionConflict
-	}
-	return result, nil
-}
-
-func persistAdmission(tx *gorm.DB, request *model.EnrollmentRequest, policies []model.EnrollmentApprovalPolicy, resource *domain.EnrollmentRequest, source AdmissionSource, decision *AdmissionDecision) (*domain.EnrollmentRequest, error) {
-	updates := map[string]interface{}{"status": model.MakeJSONField(resource.Status), "resource_version": gorm.Expr("COALESCE(resource_version, 0) + 1")}
-	var admission *model.EnrollmentAdmission
-	if decision != nil {
-		if resource.Status == nil || resource.Status.Certificate == nil || resource.Status.Approval == nil || !resource.Status.Approval.Approved {
-			return nil, errors.New("admission did not produce an approved certificate")
-		}
-		if source == AdmissionPolicy {
-			version, err := countAdmission(tx, policies, decision.PolicyName)
-			if err != nil {
-				return nil, err
-			}
-			admission = &model.EnrollmentAdmission{
-				Resource: model.Resource{OrgID: request.OrgID, Name: request.Name}, AdmissionID: uuid.New(),
-				Actor: resource.Status.Approval.ApprovedBy, CertificateName: credentialBinding(request),
-				PolicyName: decision.PolicyName, PolicyVersion: version,
-			}
-			updates["admission_id"] = admission.AdmissionID
-		}
-		for i := range decision.Events {
-			if err := enqueueEnrollmentEvent(tx, request.OrgID, &decision.Events[i]); err != nil {
-				return nil, err
-			}
-		}
-	}
-	updated := tx.Model(request).Where("org_id = ? AND name = ?", request.OrgID, request.Name).Clauses(clause.Returning{}).Updates(updates)
+	record.Status.Data.EnrollmentCount++
+	// Updates to the policy spec and to its count both change resourceVersion.
+	updated := tx.Model(&model.EnrollmentApprovalPolicy{}).
+		Where("org_id = ? AND name = ? AND resource_version IS NOT DISTINCT FROM ?", orgID, record.Name, record.ResourceVersion).
+		Updates(map[string]any{"status": record.Status, "resource_version": gorm.Expr("COALESCE(resource_version, 0) + 1")})
 	if updated.Error != nil {
-		return nil, updated.Error
+		return updated.Error
 	}
 	if updated.RowsAffected != 1 {
-		return nil, flterrors.ErrResourceVersionConflict
+		return flterrors.ErrResourceVersionConflict
 	}
-	result, err := request.ToApiResource()
-	if err != nil {
-		return nil, err
-	}
-	if admission != nil {
-		admission.EnrollmentRequest = model.MakeJSONField(*result)
-		if err := tx.Create(admission).Error; err != nil {
-			return nil, err
-		}
-	}
-	return result, nil
+	return nil
 }
 
-func countAdmission(tx *gorm.DB, policies []model.EnrollmentApprovalPolicy, name string) (string, error) {
-	for _, policy := range policies {
-		if policy.Name != name || policy.Spec == nil || !policy.Spec.Data.Enabled {
-			continue
-		}
-		status := lo.FromPtr(policy.Status).Data
-		limit := policy.Spec.Data.ApprovalLimit
-		if status.EnrollmentCount < 0 || status.EnrollmentCount == math.MaxInt64 || (limit != nil && status.EnrollmentCount >= int64(*limit)) {
-			return "", errors.New("policy approval limit reached")
-		}
-		version := ""
-		if policy.ResourceVersion != nil {
-			version = strconv.FormatInt(*policy.ResourceVersion, 10)
-		}
-		status.EnrollmentCount++
-		updated := tx.Model(&policy).Where("org_id = ? AND name = ?", policy.OrgID, policy.Name).
-			Updates(map[string]interface{}{"status": model.MakeJSONField(status), "resource_version": gorm.Expr("COALESCE(resource_version, 0) + 1")})
-		if updated.Error != nil {
-			return "", updated.Error
-		}
-		if updated.RowsAffected != 1 {
-			return "", flterrors.ErrResourceVersionConflict
-		}
-		return version, nil
-	}
-	return "", flterrors.ErrResourceVersionConflict
-}
-
-func (s *EnrollmentRequestStore) PendingNames(ctx context.Context, orgID uuid.UUID, certificate, after string, limit int) ([]string, error) {
+func (s *EnrollmentRequestStore) PendingNames(ctx context.Context, orgID uuid.UUID, after string, limit int) ([]string, error) {
 	var names []string
 	err := s.getDB(ctx).Model(&model.EnrollmentRequest{}).
-		Where("org_id = ? AND name > ? AND status->>'enrollmentCertificateName' = ?", orgID, after, certificate).
+		Where("org_id = ? AND name > ? AND spec IS NOT NULL", orgID, after).
 		Where("COALESCE(status->'approval'->>'approved', 'false') <> 'true' AND status->>'certificate' IS NULL").
 		Where(`NOT jsonb_path_exists(COALESCE(status, '{}'::jsonb), '$.conditions[*] ? ((@.type == "Approved" || @.type == "Denied") && @.status == "True")')`).
 		Order("name").Limit(limit).Pluck("name", &names).Error
 	return names, err
-}
-
-func (s *EnrollmentRequestStore) PolicyCertificate(ctx context.Context, orgID uuid.UUID, name string) (string, error) {
-	var policy model.EnrollmentApprovalPolicy
-	err := s.getDB(ctx).Unscoped().Select("certificate_name").Where("org_id = ? AND name = ?", orgID, name).Take(&policy).Error
-	return policy.CertificateName, store.ErrorFromGormError(err)
-}
-
-func (s *EnrollmentRequestStore) PublishAdmissions(ctx context.Context, orgID uuid.UUID, publish func(context.Context, uuid.UUID, *domain.Event) error) error {
-	if store.InTransaction(ctx) {
-		return errors.New("admission publication requires committed state")
-	}
-	return store.WithTransaction(ctx, s.dbHandler, func(txCtx context.Context) error {
-		return publishEnrollmentEvents(ctx, s.getDB(txCtx), orgID, publish)
-	})
-}
-
-func publishEnrollmentEvents(ctx context.Context, tx *gorm.DB, orgID uuid.UUID, publish func(context.Context, uuid.UUID, *domain.Event) error) error {
-	var pending []model.EnrollmentEventPublication
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).Where("org_id = ?", orgID).Order("name").Limit(100).Find(&pending).Error; err != nil {
-		return err
-	}
-	for _, item := range pending {
-		if err := publish(ctx, orgID, &item.Event.Data); err != nil {
-			return err
-		}
-		if err := tx.Delete(&item).Error; err != nil {
-			return err
-		}
-	}
-	return nil
 }

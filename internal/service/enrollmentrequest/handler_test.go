@@ -48,18 +48,13 @@ type fakeEnrollmentRequestStore struct {
 	items       map[string]*domain.EnrollmentRequest
 	credentials *fakeCSRService
 	devices     *fakeDeviceStore
-	admitted    map[string]*domain.EnrollmentRequest
-	outbox      map[string][]domain.Event
 }
 
 func newFakeEnrollmentRequestStore() *fakeEnrollmentRequestStore {
-	return &fakeEnrollmentRequestStore{items: map[string]*domain.EnrollmentRequest{}, admitted: map[string]*domain.EnrollmentRequest{}, outbox: map[string][]domain.Event{}}
+	return &fakeEnrollmentRequestStore{items: map[string]*domain.EnrollmentRequest{}}
 }
 
-func (f *fakeEnrollmentRequestStore) Admit(ctx context.Context, orgID uuid.UUID, name string, _ enrollmentrequeststore.AdmissionSource, apply enrollmentrequeststore.AdmissionApply) (*domain.EnrollmentRequest, error) {
-	if prior := f.admitted[name]; prior != nil {
-		return store.CloneJSON(prior)
-	}
+func (f *fakeEnrollmentRequestStore) GetAdmissionSnapshot(ctx context.Context, orgID uuid.UUID, name string) (*enrollmentrequeststore.AdmissionSnapshot, error) {
 	request, err := f.Get(ctx, orgID, name)
 	if err != nil {
 		return nil, err
@@ -75,51 +70,36 @@ func (f *fakeEnrollmentRequestStore) Admit(ctx context.Context, orgID uuid.UUID,
 			return nil, err
 		}
 	}
+	return &enrollmentrequeststore.AdmissionSnapshot{Request: request, Credential: credential}, nil
+}
+
+func (f *fakeEnrollmentRequestStore) WithTransaction(ctx context.Context, apply func(context.Context) error) error {
 	devices, err := store.CloneJSON(&f.devices.items)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	decision, err := apply(ctx, &enrollmentrequeststore.AdmissionSnapshot{Request: request, Credential: credential})
-	if errors.Is(err, store.ErrMutateSkipWrite) {
-		return request, nil
-	}
+	requests, err := store.CloneJSON(&f.items)
 	if err != nil {
-		f.devices.items = *devices
-		return nil, err
+		return err
 	}
-	f.items[name] = request
-	if decision != nil {
-		f.admitted[name], err = store.CloneJSON(request)
-		if err != nil {
-			return nil, err
-		}
-		f.outbox[name] = decision.Events
+	if err := apply(ctx); err != nil {
+		f.devices.items, f.items = *devices, *requests
+		return err
 	}
+	return nil
+}
+
+func (f *fakeEnrollmentRequestStore) SaveAdmission(_ context.Context, _ uuid.UUID, request *domain.EnrollmentRequest, _ *domain.CertificateSigningRequest, _ *domain.EnrollmentApprovalPolicy) (*domain.EnrollmentRequest, error) {
+	f.items[*request.Metadata.Name] = request
 	return store.CloneJSON(request)
 }
 
-func (*fakeEnrollmentRequestStore) CompleteTPMChallenge(context.Context, uuid.UUID, string, enrollmentrequeststore.TPMChallengeApply) (*domain.EnrollmentRequest, error) {
-	return nil, errors.New("TPM completion requires a real store")
-}
-
-func (f *fakeEnrollmentRequestStore) PendingNames(context.Context, uuid.UUID, string, string, int) ([]string, error) {
+func (*fakeEnrollmentRequestStore) ListEnabledPolicies(context.Context, uuid.UUID, string) ([]domain.EnrollmentApprovalPolicy, error) {
 	return nil, nil
 }
 
-func (f *fakeEnrollmentRequestStore) PolicyCertificate(context.Context, uuid.UUID, string) (string, error) {
-	return "", flterrors.ErrResourceNotFound
-}
-
-func (f *fakeEnrollmentRequestStore) PublishAdmissions(ctx context.Context, orgID uuid.UUID, publish func(context.Context, uuid.UUID, *domain.Event) error) error {
-	for name, events := range f.outbox {
-		for _, event := range events {
-			if err := publish(ctx, orgID, &event); err != nil {
-				return err
-			}
-		}
-		delete(f.outbox, name)
-	}
-	return nil
+func (*fakeEnrollmentRequestStore) PendingNames(context.Context, uuid.UUID, string, int) ([]string, error) {
+	return nil, nil
 }
 
 type fakeCSRService struct {
@@ -324,8 +304,7 @@ func (f *fakeNotifySecretsStore) CreateBatch(_ context.Context, _ uuid.UUID, _ [
 	return f.createBatchErr
 }
 
-// fakeKVStore embeds kvstore.KVStore (nil) and overrides only SetNX, the sole method
-// createDeviceFromEnrollmentRequest calls.
+// fakeKVStore records the reconnection keys written after approval.
 type fakeKVStore struct {
 	kvstore.KVStore
 	setNXKeys []string
@@ -399,7 +378,32 @@ func newTestHandlerWithCSR(t *testing.T) (*ServiceHandler, *fakeEnrollmentReques
 	erStore.credentials, erStore.devices = csrSvc, devStore
 	caClient := newTestCA(t)
 	logger := logrus.New()
-	return NewServiceHandler(erStore, devStore, csrSvc, caClient, kv, ev, logger, nil, "", "", nil, nil), erStore, devStore, kv, ev, csrSvc
+	handler, err := NewServiceHandler(erStore, devStore, csrSvc, caClient, kv, ev, logger, nil, "", "", nil, nil)
+	require.NoError(t, err)
+	return handler, erStore, devStore, kv, ev, csrSvc
+}
+
+func TestNewServiceHandlerRequiresAdmissionDependencies(t *testing.T) {
+	caClient := newTestCA(t)
+	devices := newFakeDeviceStore()
+	eventsSvc := &fakeEventsService{}
+	for _, test := range []struct {
+		name    string
+		devices devicestore.Store
+		events  events.Service
+		ca      *crypto.CAClient
+		error   string
+	}{
+		{"When the device store is missing it should fail initialization", (*fakeDeviceStore)(nil), eventsSvc, caClient, "device store is required"},
+		{"When the events service is missing it should fail initialization", devices, (*fakeEventsService)(nil), caClient, "enrollment events service is required"},
+		{"When the signer is missing it should fail initialization", devices, eventsSvc, nil, "enrollment signing configuration is required"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			handler, err := NewServiceHandler(newFakeEnrollmentRequestStore(), test.devices, nil, test.ca, nil, test.events, logrus.New(), nil, "", "", nil, nil)
+			require.ErrorContains(t, err, test.error)
+			require.Nil(t, handler)
+		})
+	}
 }
 
 func adminContext() context.Context {
@@ -721,6 +725,7 @@ func TestDeleteEnrollmentRequest(t *testing.T) {
 		require.Equal(t, statusConflictCode, status.Code)
 		require.Contains(t, fakeStore.items, "foo")
 	})
+
 }
 
 func TestGetEnrollmentRequestStatus(t *testing.T) {
@@ -734,23 +739,15 @@ func TestGetEnrollmentRequestStatus(t *testing.T) {
 }
 
 func TestApproveEnrollmentRequest(t *testing.T) {
-	t.Run("When a false action precedes approval it should preserve manual enrollment and labels", func(t *testing.T) {
+	t.Run("When approving manually it should merge submitted labels with administrator labels", func(t *testing.T) {
 		handler, requests, devices, _, events := newTestHandler(t)
-		name := "manual-false-then-approve"
+		name := "manual-approval-labels"
 		request := domain.EnrollmentRequest{Metadata: domain.ObjectMeta{Name: &name}, Spec: domain.EnrollmentRequestSpec{Csr: csrPEM(t, name), Labels: lo.ToPtr(map[string]string{"reported": "value", "shared": "reported"})}, Status: &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}}
 		requests.items[name] = &request
 		orgID := uuid.New()
-		_, status := handler.ApproveEnrollmentRequest(context.Background(), orgID, name, domain.EnrollmentRequestApproval{Approved: false})
-		require.Equal(t, int32(200), status.Code)
-		require.True(t, enrollmentrequeststore.Pending(requests.items[name]))
-		require.Empty(t, devices.items)
 		result, status := handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: true, Labels: lo.ToPtr(map[string]string{"shared": "administrator"})})
 		require.Equal(t, int32(200), status.Code, status.Message)
 		require.Equal(t, map[string]string{"reported": "value", "shared": "administrator"}, *result.Labels)
-		_, status = handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: true})
-		require.Equal(t, int32(400), status.Code)
-		_, status = handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: false})
-		require.Equal(t, int32(200), status.Code)
 		require.Len(t, devices.items, 1)
 		require.Len(t, events.createdWithReason(domain.EventReasonEnrollmentRequestApproved), 1)
 		require.Empty(t, events.createdWithReason(domain.EventReasonEnrollmentRequestApprovalFailed))
@@ -767,17 +764,28 @@ func TestApproveEnrollmentRequest(t *testing.T) {
 		require.Len(t, events.createdWithReason(domain.EventReasonEnrollmentRequestApprovalFailed), 1)
 	})
 	t.Run("When approving an unbound request it should use the public admission path", func(t *testing.T) {
-		handler, requests, devices, _, events := newTestHandler(t)
-		request := domain.EnrollmentRequest{Metadata: domain.ObjectMeta{Name: lo.ToPtr("legacy-enrollment-device")}, Spec: domain.EnrollmentRequestSpec{Csr: csrPEM(t, "legacy-enrollment-device")}, Status: &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}}
-		requests.items["legacy-enrollment-device"] = &request
-		result, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), "legacy-enrollment-device", domain.EnrollmentRequestApproval{Approved: true})
+		handler, requests, devices, kv, events := newTestHandler(t)
+		name := "legacy-enrollment-device"
+		orgID := uuid.New()
+		request := domain.EnrollmentRequest{
+			Metadata: domain.ObjectMeta{
+				Name:        &name,
+				Annotations: lo.ToPtr(map[string]string{domain.DeviceAnnotationAwaitingReconnect: "true"}),
+			},
+			Spec:   domain.EnrollmentRequestSpec{Csr: csrPEM(t, name)},
+			Status: &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}},
+		}
+		requests.items[name] = &request
+		result, status := handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: true})
 		require.Equal(t, int32(200), status.Code, status.Message)
 		require.True(t, result.Approved)
-		require.NotNil(t, requests.items["legacy-enrollment-device"].Status.Certificate)
+		require.NotNil(t, requests.items[name].Status.Certificate)
 		require.Len(t, devices.items, 1)
+		key := kvstore.AwaitingReconnectionKey{OrgID: orgID, DeviceName: name}
+		require.Equal(t, []string{key.ComposeKey()}, kv.setNXKeys)
 		require.Len(t, events.createdWithReason(domain.EventReasonEnrollmentRequestApproved), 1)
 	})
-	t.Run("When approval is already committed it should reject another decision without events", func(t *testing.T) {
+	t.Run("When approval is already committed it should return the recorded approval without events", func(t *testing.T) {
 		h, fakeStore, _, _, fakeEvents := newTestHandler(t)
 		er := domain.EnrollmentRequest{
 			Metadata: domain.ObjectMeta{Name: lo.ToPtr("foo")},
@@ -795,8 +803,9 @@ func TestApproveEnrollmentRequest(t *testing.T) {
 		}
 		fakeStore.items["foo"] = &er
 
-		_, status := h.ApproveEnrollmentRequest(adminContext(), uuid.New(), "foo", domain.EnrollmentRequestApproval{Approved: true})
-		require.Equal(t, int32(400), status.Code)
+		result, status := h.ApproveEnrollmentRequest(adminContext(), uuid.New(), "foo", domain.EnrollmentRequestApproval{Approved: true})
+		require.Equal(t, statusSuccessCode, status.Code)
+		require.Equal(t, er.Status.Approval, result)
 		require.Empty(t, fakeEvents.createdEvents)
 	})
 
@@ -893,33 +902,6 @@ func TestReplaceEnrollmentRequestStatusPreservesUnboundRequest(t *testing.T) {
 	})
 	require.Equal(t, statusSuccessCode, status.Code)
 	require.Nil(t, result.Status.EnrollmentCertificateName)
-}
-
-func TestEnrollmentRequestTPMStatusFollowsCSR(t *testing.T) {
-	handler, requests, _, _, _ := newTestHandler(t)
-	orgID := uuid.New()
-	name := "tpm-verified"
-	initial := testEnrollmentRequest(name)
-	initial.Metadata.CreationTimestamp = lo.ToPtr(time.Now().UTC())
-	initial.Spec.Csr = csrPEM(t, name)
-	initial.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{{
-		Type: domain.ConditionTypeEnrollmentRequestTPMVerified, Status: domain.ConditionStatusTrue, Reason: domain.TPMChallengeSucceededReason,
-	}}}
-	requests.items[name] = &initial
-	replacement := initial
-	replacement.Spec.Csr = csrPEM(t, name)
-	replacement.Status = nil
-	result, status := handler.ReplaceEnrollmentRequest(t.Context(), orgID, name, replacement)
-	require.Equal(t, statusSuccessCode, status.Code, status.Message)
-	require.Nil(t, domain.FindStatusCondition(result.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified))
-	_, status = handler.ReplaceEnrollmentRequestStatus(t.Context(), orgID, name, initial)
-	require.Equal(t, statusConflictCode, status.Code, status.Message)
-	require.Nil(t, domain.FindStatusCondition(requests.items[name].Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified))
-	initial.Spec.Csr = replacement.Spec.Csr
-	initial.Metadata.CreationTimestamp = lo.ToPtr(initial.Metadata.CreationTimestamp.Add(-time.Second))
-	_, status = handler.ReplaceEnrollmentRequestStatus(t.Context(), orgID, name, initial)
-	require.Equal(t, statusConflictCode, status.Code, status.Message)
-	require.Nil(t, domain.FindStatusCondition(requests.items[name].Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified))
 }
 
 func TestReplaceEnrollmentRequestStatusPreservesAdmission(t *testing.T) {
@@ -1049,7 +1031,7 @@ func TestCreateDeviceFromEnrollmentRequestOsMode(t *testing.T) {
 				Spec:     domain.EnrollmentRequestSpec{Csr: "TestCSR", OsMode: tt.osMode, DeviceStatus: lo.ToPtr(domain.NewDeviceStatus())},
 			}
 
-			err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
+			_, err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
 			require.NoError(t, err)
 
 			device, err := fakeDevices.Get(ctx, orgId, deviceName)
@@ -1079,7 +1061,7 @@ func TestCreateDeviceFromEnrollmentRequestSystemInfo(t *testing.T) {
 			Spec:     domain.EnrollmentRequestSpec{Csr: "TestCSR"},
 		}
 
-		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
+		_, err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
 		require.NoError(t, err)
 
 		device, err := fakeDevices.Get(ctx, orgId, deviceName)
@@ -1111,7 +1093,7 @@ func TestCreateDeviceFromEnrollmentRequestSystemInfo(t *testing.T) {
 			},
 		}
 
-		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
+		_, err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
 		require.NoError(t, err)
 
 		device, err := fakeDevices.Get(ctx, orgId, deviceName)
@@ -1149,7 +1131,7 @@ func TestCreateDeviceFromEnrollmentRequestSystemInfo(t *testing.T) {
 			},
 		}
 
-		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
+		_, err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
 		require.NoError(t, err)
 
 		device, err := fakeDevices.Get(ctx, orgId, deviceName)
@@ -1183,7 +1165,7 @@ func TestCreateDeviceFromEnrollmentRequestSystemInfo(t *testing.T) {
 			},
 		}
 
-		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
+		_, err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
 		require.NoError(t, err)
 
 		device, err := fakeDevices.Get(ctx, orgId, deviceName)
@@ -1216,7 +1198,7 @@ func TestCreateDeviceFromEnrollmentRequestNeverManaged(t *testing.T) {
 	}
 
 	require.NotPanics(t, func() {
-		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
+		_, err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
 		require.NoError(t, err)
 	})
 
@@ -1245,7 +1227,7 @@ func TestCreateDeviceFromEnrollmentRequest(t *testing.T) {
 			Spec:     domain.EnrollmentRequestSpec{Csr: "TestCSR", DeviceStatus: lo.ToPtr(domain.NewDeviceStatus())},
 		}
 
-		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
+		_, err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "already exists and cannot be overwritten during enrollment request approval")
 
@@ -1294,7 +1276,7 @@ func TestCreateDeviceFromEnrollmentRequest(t *testing.T) {
 			Spec:     domain.EnrollmentRequestSpec{Csr: "TestCSR", DeviceStatus: lo.ToPtr(domain.NewDeviceStatus())},
 		}
 
-		err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
+		_, err := h.createDeviceFromEnrollmentRequest(ctx, orgId, er, nil)
 		require.ErrorIs(t, err, assert.AnError)
 		_, getErr := fakeDevices.Get(ctx, orgId, name)
 		require.ErrorIs(t, getErr, flterrors.ErrResourceNotFound)

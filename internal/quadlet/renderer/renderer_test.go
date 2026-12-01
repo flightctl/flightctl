@@ -184,6 +184,28 @@ func TestProcessInstallManifest(t *testing.T) {
 			},
 		},
 		{
+			name: "When rendering the worker it should mount the initialized signer read-only",
+			setup: func(t *testing.T, _ string, config *RendererConfig) []InstallAction {
+				config.Worker = ImageConfig{Image: "worker", Tag: "test"}
+				for _, action := range servicesManifest(config) {
+					if filepath.Base(action.Source) == "flightctl-worker.container" {
+						action.Source = filepath.Join(repositoryRoot(t), action.Source)
+						return []InstallAction{action}
+					}
+				}
+				t.Fatal("worker unit is missing from the install manifest")
+				return nil
+			},
+			verify: func(t *testing.T, config *RendererConfig) {
+				contents, err := os.ReadFile(filepath.Join(config.QuadletFilesOutputDir, "flightctl-worker.container"))
+				require.NoError(t, err)
+				for _, file := range []string{"client-signer.crt", "client-signer.key"} {
+					require.Contains(t, string(contents), "Volume=/etc/flightctl/pki/flightctl-api/"+file+":/root/.flightctl/certs/enrollment/"+file+":ro,z")
+				}
+				require.Contains(t, string(contents), "After=flightctl-db-wait.service flightctl-db-migrate.service flightctl-kv.service flightctl-certs-init.service")
+			},
+		},
+		{
 			name: "copy file with executable permissions",
 			setup: func(t *testing.T, sourceDir string, config *RendererConfig) []InstallAction {
 				srcFile := createTempFile(t, sourceDir, "script.sh", "#!/bin/bash\necho hello")

@@ -74,10 +74,11 @@ func assertEnrollmentFleetRender(ctx context.Context, suite *ServiceTestSuite, e
 	Expect(err).NotTo(HaveOccurred())
 	dispatchEnrollmentTestEvent(ctx, suite, tasks.TaskConsumer{
 		FleetSvc: suite.Fleet, DeviceSvc: suite.Device, EventSvc: eventservice.NewServiceHandler(suite.EventStore, eventSvc),
-		TemplateversionSvc:  templateversionservice.NewServiceHandler(tv, suite.kvStore, eventSvc, suite.Log),
-		DependencyrefSvc:    dependencyservice.NewServiceHandler(dependencystore.NewDependencyRefStore(suite.DB, suite.Log), suite.Log),
-		DeviceRenderer:      tasks.NewDeviceRenderLogic(suite.Log, suite.Device, suite.Repository, suite.Catalog, nil, suite.kvStore, suite.cfg),
-		LabelSyncMappingSvc: labelSync,
+		EnrollmentRequestSvc: suite.EnrollmentRequest,
+		TemplateversionSvc:   templateversionservice.NewServiceHandler(tv, suite.kvStore, eventSvc, suite.Log),
+		DependencyrefSvc:     dependencyservice.NewServiceHandler(dependencystore.NewDependencyRefStore(suite.DB, suite.Log), suite.Log),
+		DeviceRenderer:       tasks.NewDeviceRenderLogic(suite.Log, suite.Device, suite.Repository, suite.Catalog, nil, suite.kvStore, suite.cfg),
+		LabelSyncMappingSvc:  labelSync,
 	}, message)
 	device, status := suite.Device.GetDevice(ctx, suite.OrgID, message.Event.InvolvedObject.Name)
 	Expect(status.Code).To(Equal(int32(200)), status.Message)
@@ -117,7 +118,8 @@ var _ = Describe("Worker auto-admission", func() {
 		}).AnyTimes()
 		eventSvc := events.NewServiceHandler(suite.EventStore, worker_client.NewWorkerClient(producer, suite.Log), suite.Log)
 		requests := enrollmentstore.NewEnrollmentRequestStore(suite.DB, suite.Log)
-		handler := enrollmentrequest.NewServiceHandler(requests, suite.DeviceStore, suite.CertificateSigningRequest, suite.caClient, suite.kvStore, eventSvc, suite.Log, nil, "", "", suite.EnrollmentHookPolicy, suite.NotifySecretsStore)
+		handler, err := enrollmentrequest.NewServiceHandler(requests, suite.DeviceStore, suite.CertificateSigningRequest, suite.caClient, suite.kvStore, eventSvc, suite.Log, nil, "", "", suite.EnrollmentHookPolicy, suite.NotifySecretsStore)
+		Expect(err).NotTo(HaveOccurred())
 
 		store, err := policystore.NewStore(suite.DB, suite.Log)
 		Expect(err).NotTo(HaveOccurred())

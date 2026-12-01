@@ -21,11 +21,11 @@ var ErrEnrolledDeviceExists = errors.New("enrolled device exists")
 
 type Store interface {
 	InitialMigration(ctx context.Context) error
-	Admit(context.Context, uuid.UUID, string, AdmissionSource, AdmissionApply) (*domain.EnrollmentRequest, error)
-	CompleteTPMChallenge(context.Context, uuid.UUID, string, TPMChallengeApply) (*domain.EnrollmentRequest, error)
-	PendingNames(context.Context, uuid.UUID, string, string, int) ([]string, error)
-	PolicyCertificate(context.Context, uuid.UUID, string) (string, error)
-	PublishAdmissions(context.Context, uuid.UUID, func(context.Context, uuid.UUID, *domain.Event) error) error
+	GetAdmissionSnapshot(ctx context.Context, orgID uuid.UUID, name string) (*AdmissionSnapshot, error)
+	ListEnabledPolicies(ctx context.Context, orgID uuid.UUID, certificateName string) ([]domain.EnrollmentApprovalPolicy, error)
+	WithTransaction(ctx context.Context, apply func(context.Context) error) error
+	SaveAdmission(ctx context.Context, orgID uuid.UUID, request *domain.EnrollmentRequest, credential *domain.CertificateSigningRequest, policy *domain.EnrollmentApprovalPolicy) (*domain.EnrollmentRequest, error)
+	PendingNames(ctx context.Context, orgID uuid.UUID, after string, limit int) ([]string, error)
 
 	Create(ctx context.Context, orgId uuid.UUID, req *domain.EnrollmentRequest) (*domain.EnrollmentRequest, error)
 	Update(ctx context.Context, orgId uuid.UUID, req *domain.EnrollmentRequest) (*domain.EnrollmentRequest, *domain.EnrollmentRequest, error)
@@ -49,7 +49,8 @@ type EnrollmentRequestStore struct {
 // EnrollmentRequestMutation is the unit apply mutates. Handlers decide all field changes.
 // EnrollmentRequest is nil on the create path until apply assigns it.
 type EnrollmentRequestMutation struct {
-	EnrollmentRequest *domain.EnrollmentRequest
+	EnrollmentRequest   *domain.EnrollmentRequest
+	TPMCredentialDigest *string
 }
 
 func (m *EnrollmentRequestMutation) Resource() *domain.EnrollmentRequest {
@@ -65,7 +66,7 @@ func (m *EnrollmentRequestMutation) Clone() (store.ResourceMutation[domain.Enrol
 	if err != nil {
 		return nil, err
 	}
-	return &EnrollmentRequestMutation{EnrollmentRequest: cloned}, nil
+	return &EnrollmentRequestMutation{EnrollmentRequest: cloned, TPMCredentialDigest: m.TPMCredentialDigest}, nil
 }
 
 // RequireExisting returns ErrResourceNotFound when EnrollmentRequest is nil (create path).
@@ -102,7 +103,7 @@ func (s *EnrollmentRequestStore) getDB(ctx context.Context) *gorm.DB {
 func (s *EnrollmentRequestStore) InitialMigration(ctx context.Context) error {
 	db := s.getDB(ctx)
 
-	if err := db.AutoMigrate(&model.EnrollmentRequest{}, &model.EnrollmentAdmission{}, &model.EnrollmentEventPublication{}); err != nil {
+	if err := db.AutoMigrate(&model.EnrollmentRequest{}); err != nil {
 		return err
 	}
 
@@ -227,6 +228,9 @@ func (s *EnrollmentRequestStore) persistMutation(ctx context.Context, orgId uuid
 		"status":           proposed.Status,
 		"resource_version": gorm.Expr("COALESCE(resource_version, 0) + 1"),
 	}
+	if digest := mutation.(*EnrollmentRequestMutation).TPMCredentialDigest; digest != nil {
+		updates["tpm_credential_digest"] = *digest
+	}
 	if !proposed.HasSameSpecAs(record) {
 		updates["spec"] = proposed.Spec
 		updates["generation"] = gorm.Expr("COALESCE(generation, 0) + 1")
@@ -241,7 +245,7 @@ func (s *EnrollmentRequestStore) persistMutation(ctx context.Context, orgId uuid
 		updates["annotations"] = proposed.Annotations
 	}
 	result := s.getDB(ctx).Model(record).
-		Where("org_id = ? AND name = ? AND created_at = ? AND (resource_version IS NULL OR resource_version = ?)", orgId, name, *before.Metadata.CreationTimestamp, lo.FromPtr(record.ResourceVersion)).
+		Where("org_id = ? AND name = ? AND created_at = ? AND resource_version IS NOT DISTINCT FROM ?", orgId, name, *before.Metadata.CreationTimestamp, record.ResourceVersion).
 		Clauses(clause.Returning{}).Updates(updates)
 	if result.Error != nil {
 		return false, store.ErrorFromGormError(result.Error)

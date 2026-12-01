@@ -76,6 +76,9 @@ func TestUpdaterCatalogMounts(t *testing.T) {
 				}
 				container := namedEntry(pod["containers"], containerName)
 				require.NotNil(t, container)
+				if component == "worker" {
+					requireWorkerSignerMount(t, pod, container, runtimeConfig)
+				}
 				mount := namedEntry(container["volumeMounts"], "firmware-updater-catalog")
 				if tc.configMap == "" {
 					require.NotContains(t, runtimeConfig, "firmwareUpdaterCatalogFile")
@@ -103,6 +106,23 @@ func TestUpdaterCatalogMounts(t *testing.T) {
 			}
 		})
 	}
+}
+
+func requireWorkerSignerMount(t *testing.T, pod, container, config map[string]any) {
+	t.Helper()
+	mount := namedEntry(container["volumeMounts"], "enrollment-signing")
+	require.Equal(t, "/root/.flightctl/certs/enrollment", mount["mountPath"])
+	require.Equal(t, true, mount["readOnly"])
+	require.NotContains(t, mount, "subPath")
+	projected := namedEntry(pod["volumes"], "enrollment-signing")["projected"].(map[string]any)
+	require.Equal(t, []any{map[string]any{"secret": map[string]any{
+		"name": "flightctl-client-signer-ca", "optional": true,
+		"items": []any{
+			map[string]any{"key": "tls.crt", "path": "client-signer.crt"},
+			map[string]any{"key": "tls.key", "path": "client-signer.key"},
+		},
+	}}}, projected["sources"])
+	require.Equal(t, "/root/.flightctl/certs/enrollment", config["ca"].(map[string]any)["internalConfig"].(map[string]any)["certStore"])
 }
 func TestUpdaterCatalogInvalidValues(t *testing.T) {
 	for _, setting := range []string{"global.firmwareUpdaterCatalog.configMapName=bad/name", "global.firmwareUpdaterCatalog.key=../catalog.yaml", "global.firmwareUpdaterCatalog.unknown=value"} {

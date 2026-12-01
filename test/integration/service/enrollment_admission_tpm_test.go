@@ -7,7 +7,6 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"io"
 	"time"
 
@@ -62,7 +61,7 @@ func (s *enrollmentTPMStream) Send(message *pb.ServerChallenge) error {
 }
 
 var _ = Describe("TPM enrollment re-evaluation", func() {
-	DescribeTable("When enrollment TPM proof concludes it should use current authorization and persist readiness", func(change string) {
+	DescribeTable("When enrollment TPM proof concludes it should record proof for the challenged CSR and trigger reevaluation", func(change string) {
 		suite := NewServiceTestSuite()
 		suite.Setup()
 		DeferCleanup(suite.Teardown)
@@ -103,11 +102,7 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 
 		producer := queues.NewMockQueueProducer(suite.ctrl)
 		var queued []worker_client.EventWithOrgId
-		queueAvailable := false
 		producer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, payload []byte, _ int64) error {
-			if !queueAvailable {
-				return errors.New("queue unavailable")
-			}
 			var message worker_client.EventWithOrgId
 			if err := json.Unmarshal(payload, &message); err != nil {
 				return err
@@ -116,7 +111,8 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 			return nil
 		}).AnyTimes()
 		eventSvc := events.NewServiceHandler(suite.EventStore, worker_client.NewWorkerClient(producer, suite.Log), suite.Log)
-		handler := enrollmentrequest.NewServiceHandler(requests, suite.DeviceStore, suite.CertificateSigningRequest, suite.caClient, suite.kvStore, eventSvc, suite.Log, nil, "", "", suite.EnrollmentHookPolicy, suite.NotifySecretsStore)
+		handler, err := enrollmentrequest.NewServiceHandler(requests, suite.DeviceStore, suite.CertificateSigningRequest, suite.caClient, suite.kvStore, eventSvc, suite.Log, nil, "", "", suite.EnrollmentHookPolicy, suite.NotifySecretsStore)
+		Expect(err).NotTo(HaveOccurred())
 		policyStore, err := policystore.NewStore(suite.DB, suite.Log)
 		Expect(err).NotTo(HaveOccurred())
 		validator, err := policyservice.NewCELExpressionValidator()
@@ -132,6 +128,7 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 			},
 		})
 		Expect(status.Code).To(Equal(int32(201)), status.Message)
+		queued = nil
 		createdEvent := worker_client.EventWithOrgId{OrgId: suite.OrgID, Event: domain.Event{
 			Reason: domain.EventReasonResourceCreated, InvolvedObject: domain.ObjectReference{Kind: domain.EnrollmentRequestKind, Name: name},
 		}}
@@ -170,22 +167,21 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 				proof.Secret, err = simulatedTPM.SolveChallenge(challenge.CredentialBlob, challenge.EncryptedSecret)
 				Expect(err).NotTo(HaveOccurred())
 			case "replaced":
-				value := any(map[string]string{"updated": "during-proof"})
-				_, status := handler.PatchEnrollmentRequest(ctx, suite.OrgID, name, domain.PatchRequest{{Op: "replace", Path: "/metadata/labels", Value: &value}})
+				value := any(request.Spec.Csr + "\n")
+				_, status := handler.PatchEnrollmentRequest(ctx, suite.OrgID, name, domain.PatchRequest{{Op: "replace", Path: "/spec/csr", Value: &value}})
 				Expect(status.Code).To(Equal(int32(200)), status.Message)
+				queued = nil
 			case "revoked":
 				_, status := suite.CertificateSigningRequest.RevokeCertificateSigningRequest(ctx, suite.OrgID, *credential.Metadata.Name, domain.EnrollmentCertificateRevocationRequest{Reason: "revoked during proof"})
 				Expect(status.Code).To(Equal(int32(200)), status.Message)
 			}
 		}
 		proofErr := server.TPMChallenge(stream)
-		if change == "replaced" || change == "revoked" {
+		if change == "replaced" {
 			Expect(proofErr).To(HaveOccurred())
 			current, status := handler.GetEnrollmentRequest(ctx, suite.OrgID, name)
 			Expect(status.Code).To(Equal(int32(200)), status.Message)
-			Expect(domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified).Reason).To(Equal(domain.TPMChallengeRequiredReason))
-			queueAvailable = true
-			Expect(handler.RecoverAdmissions(ctx, suite.OrgID)).To(Succeed())
+			Expect(domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified).Reason).NotTo(Equal(domain.TPMChallengeFailedReason))
 			Expect(queued).To(BeEmpty())
 			return
 		}
@@ -201,7 +197,11 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 		finished, status := handler.GetEnrollmentRequest(ctx, suite.OrgID, name)
 		Expect(status.Code).To(Equal(int32(200)), status.Message)
 		Expect(domain.FindStatusCondition(finished.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified).Reason).To(Equal(outcome))
-		Expect(queued).To(BeEmpty())
+		Expect(queued).To(HaveLen(1))
+		update := queued[0]
+		Expect(update.OrgId).To(Equal(suite.OrgID))
+		Expect(update.Event.Reason).To(Equal(domain.EventReasonResourceUpdated))
+		Expect(update.Event.InvolvedObject).To(Equal(domain.ObjectReference{Kind: domain.EnrollmentRequestKind, Name: name}))
 
 		if change != "verified" {
 			domain.SetStatusCondition(&finished.Status.Conditions, domain.Condition{
@@ -212,13 +212,6 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 			Expect(domain.FindStatusCondition(finished.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified).Reason).To(Equal(outcome))
 		}
 
-		queueAvailable = true
-		Expect(handler.RecoverAdmissions(ctx, suite.OrgID)).To(Succeed())
-		Expect(queued).To(HaveLen(1))
-		Expect(queued[0].OrgId).To(Equal(suite.OrgID))
-		Expect(queued[0].Event.Reason).To(Equal(domain.EventReasonResourceUpdated))
-		Expect(queued[0].Event.InvolvedObject).To(Equal(domain.ObjectReference{Kind: domain.EnrollmentRequestKind, Name: name}))
-		update := queued[0]
 		if change == "after" {
 			dispatchAdmissionEvent(ctx, suite, handler, createdEvent)
 		}
@@ -226,14 +219,20 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 		dispatchAdmissionEvent(ctx, suite, handler, update)
 		admitted, status := handler.GetEnrollmentRequest(ctx, suite.OrgID, name)
 		Expect(status.Code).To(Equal(int32(200)), status.Message)
-		Expect(admitted.Status.Certificate).NotTo(BeNil())
 		saved, status := policies.GetEnrollmentApprovalPolicy(ctx, suite.OrgID, "admission")
 		Expect(status.Code).To(Equal(int32(200)), status.Message)
-		Expect(saved.Status.EnrollmentCount).To(Equal(int64(1)))
+		if change == "revoked" {
+			Expect(admitted.Status.Certificate).To(BeNil())
+			Expect(domain.FindStatusCondition(admitted.Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending)).To(HaveField("Reason", "EnrollmentCredentialInvalid"))
+			Expect(saved.Status.EnrollmentCount).To(BeZero())
+		} else {
+			Expect(admitted.Status.Certificate).NotTo(BeNil())
+			Expect(saved.Status.EnrollmentCount).To(Equal(int64(1)))
+		}
 	}, Entry("when the create event is delivered before definitive challenge failure", "before"),
 		Entry("when the create event is delivered after definitive challenge failure", "after"),
 		Entry("when a verified TPM challenge unlocks a TPM-required policy", "verified"),
 		Entry("when an older request already has an unbound success condition", "legacy"),
-		Entry("when an ER update supersedes the challenge", "replaced"),
+		Entry("when the enrollment CSR changes during the challenge", "replaced"),
 		Entry("when the issuing credential is revoked during the challenge", "revoked"))
 })

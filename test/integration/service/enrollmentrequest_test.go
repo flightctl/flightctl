@@ -526,13 +526,14 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 				HaveField("Status.Approval.Labels", PointTo(HaveKeyWithValue("env", "integration"))),
 			))
 
-			By("trying to approve again and verifying it fails")
+			By("retrying approval and verifying it returns the recorded decision")
 			secondApproval := api.EnrollmentRequestApproval{
 				Approved: true,
 				Labels:   &map[string]string{"second": "attempt"},
 			}
-			_, st = suite.EnrollmentRequest.ApproveEnrollmentRequest(ctx, suite.OrgID, erName, secondApproval)
-			Expect(st.Code).To(BeEquivalentTo(http.StatusBadRequest))
+			replayed, st := suite.EnrollmentRequest.ApproveEnrollmentRequest(ctx, suite.OrgID, erName, secondApproval)
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(replayed).To(Equal(approved.Status.Approval))
 
 			By("verifying state is unchanged after replay")
 			afterSecond, st := suite.EnrollmentRequest.GetEnrollmentRequest(ctx, suite.OrgID, erName)
@@ -544,22 +545,15 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 				Not(HaveField("Status.Approval.Labels", PointTo(HaveKeyWithValue("second", "attempt")))),
 			))
 
-			By("trying to change approval from true to false and verifying it fails")
-			denial := api.EnrollmentRequestApproval{
-				Approved: false,
-				Labels:   &map[string]string{"denied": "later"},
-			}
-			_, st = suite.EnrollmentRequest.ApproveEnrollmentRequest(ctx, suite.OrgID, erName, denial)
+			By("submitting a false approval and verifying it returns the existing approval")
+			existing, st := suite.EnrollmentRequest.ApproveEnrollmentRequest(ctx, suite.OrgID, erName, api.EnrollmentRequestApproval{Approved: false})
 			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(existing).To(Equal(approved.Status.Approval))
 
-			By("verifying denial attempt did not change approval state")
+			By("verifying the original decision remains recorded")
 			final, st := suite.EnrollmentRequest.GetEnrollmentRequest(ctx, suite.OrgID, erName)
 			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
-			Expect(final).To(And(
-				HaveField("Status.Approval.Approved", BeTrue()), // Should remain true
-				HaveField("Status.Approval.Labels", PointTo(HaveKeyWithValue("env", "integration"))),
-				Not(HaveField("Status.Approval.Labels", PointTo(HaveKeyWithValue("denied", "later")))),
-			))
+			Expect(final.Status).To(Equal(approved.Status))
 		})
 	})
 

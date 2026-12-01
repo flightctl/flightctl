@@ -2,10 +2,7 @@ package enrollmentrequest
 
 import (
 	"context"
-	"errors"
-	"time"
 
-	"github.com/flightctl/flightctl/internal/crypto"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/store"
@@ -31,45 +28,56 @@ func tpmChallengeSucceeded(request *domain.EnrollmentRequest) bool {
 }
 
 func (h *ServiceHandler) completeTPMChallenge(ctx context.Context, orgID uuid.UUID, name string, expected domain.EnrollmentRequest, digest string) (*domain.EnrollmentRequest, error) {
-	return h.store.CompleteTPMChallenge(ctx, orgID, name, func(txCtx context.Context, snapshot *enrollmentrequeststore.AdmissionSnapshot) (string, *domain.Event, error) {
-		current := snapshot.Request
-		if !enrollmentrequeststore.Pending(current) || current.Status == nil || expected.Status == nil ||
-			current.Spec.Csr != expected.Spec.Csr || !lo.FromPtr(current.Metadata.CreationTimestamp).Equal(lo.FromPtr(expected.Metadata.CreationTimestamp)) ||
-			lo.FromPtr(current.Metadata.ResourceVersion) != lo.FromPtr(expected.Metadata.ResourceVersion) ||
-			lo.FromPtr(current.Status.EnrollmentCertificateName) != lo.FromPtr(expected.Status.EnrollmentCertificateName) {
-			return "", nil, flterrors.ErrResourceVersionConflict
+	var updated *domain.EnrollmentRequest
+	var event *domain.Event
+	err := h.store.WithTransaction(ctx, func(txCtx context.Context) error {
+		var changed bool
+		var err error
+		updated, _, _, err = h.store.Mutate(txCtx, orgID, name, nil, func(mutation *enrollmentrequeststore.EnrollmentRequestMutation) error {
+			if err := mutation.RequireExisting(); err != nil {
+				return err
+			}
+			current := mutation.EnrollmentRequest
+			if !enrollmentrequeststore.Pending(current) {
+				return store.ErrMutateSkipWrite
+			}
+			// An automatic policy may use this proof only for the CSR that
+			// was challenged. Unrelated edits can leave the proof intact.
+			if expected.Status == nil || current.Status == nil || current.Spec.Csr != expected.Spec.Csr ||
+				!lo.FromPtr(current.Metadata.CreationTimestamp).Equal(lo.FromPtr(expected.Metadata.CreationTimestamp)) ||
+				lo.FromPtr(current.Status.EnrollmentCertificateName) != lo.FromPtr(expected.Status.EnrollmentCertificateName) {
+				return flterrors.ErrResourceVersionConflict
+			}
+			if tpmChallengeSucceeded(current) {
+				return store.ErrMutateSkipWrite
+			}
+			result := domain.FindStatusCondition(expected.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified)
+			if result == nil || !domain.SetStatusCondition(&current.Status.Conditions, *result) {
+				return store.ErrMutateSkipWrite
+			}
+			verifiedDigest := ""
+			if tpmChallengeSucceeded(current) {
+				verifiedDigest = digest
+			}
+			mutation.TPMCredentialDigest = &verifiedDigest
+			changed = true
+			return nil
+		})
+		if err != nil || !changed {
+			return err
 		}
-		currentCondition := domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified)
-		result := domain.FindStatusCondition(expected.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified)
-		if currentCondition == nil || currentCondition.Status != domain.ConditionStatusFalse ||
-			(currentCondition.Reason != domain.TPMChallengeRequiredReason && currentCondition.Reason != domain.TPMChallengeFailedReason) ||
-			result == nil {
-			return "", nil, flterrors.ErrResourceVersionConflict
-		}
-		var verifiedDigest string
-		switch {
-		case result.Status == domain.ConditionStatusTrue && result.Reason == domain.TPMChallengeSucceededReason:
-			verifiedDigest = digest
-		case result.Status == domain.ConditionStatusFalse && result.Reason == domain.TPMChallengeFailedReason:
-		default:
-			return "", nil, flterrors.ErrResourceVersionConflict
-		}
-		certificate, reason := enrollmentCredential(snapshot.Credential, h.ca.Cfg.DeviceEnrollmentSignerName)
-		if reason == "" {
-			reason = admissionTimeGate(certificate, nil, snapshot.Credential, time.Now())
-		}
-		if reason != "" || digest != crypto.CertificateDigest(certificate.Raw) {
-			return "", nil, errors.New("the bound enrollment credential is unavailable or no longer valid")
-		}
-		if !domain.SetStatusCondition(&current.Status.Conditions, *result) {
-			return verifiedDigest, nil, nil
-		}
-		event := domain.GetBaseEvent(ctx, domain.EnrollmentRequestKind, name, domain.EventReasonResourceUpdated, "Enrollment request TPM verification completed.", nil)
-		if err := h.events.PersistEvent(txCtx, orgID, event); err != nil {
-			return "", nil, err
-		}
-		return verifiedDigest, event, nil
+		event = domain.GetBaseEvent(ctx, domain.EnrollmentRequestKind, name, domain.EventReasonResourceUpdated, "Enrollment request TPM verification completed.", nil)
+		return h.events.PersistEvent(txCtx, orgID, event)
 	})
+	if err != nil {
+		return nil, store.ErrorFromGormError(err)
+	}
+	if event != nil {
+		if err := h.events.PublishEvent(ctx, orgID, event); err != nil {
+			h.log.WithError(err).Errorf("Failed to publish TPM verification event for enrollment request %s", name)
+		}
+	}
+	return updated, nil
 }
 
 func (h *ServiceHandler) updateStatus(ctx context.Context, orgId uuid.UUID, resource *domain.EnrollmentRequest) (*domain.EnrollmentRequest, *domain.EnrollmentRequest, error) {
@@ -81,13 +89,6 @@ func (h *ServiceHandler) updateStatus(ctx context.Context, orgId uuid.UUID, reso
 			return err
 		}
 		current := mutation.EnrollmentRequest
-		verification := domain.FindStatusCondition(resource.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified)
-		if verification != nil && (verification.Reason == domain.TPMChallengeSucceededReason || verification.Reason == domain.TPMChallengeFailedReason) {
-			created, currentCreated := resource.Metadata.CreationTimestamp, current.Metadata.CreationTimestamp
-			if resource.Spec.Csr != current.Spec.Csr || created == nil || currentCreated == nil || !created.Equal(*currentCreated) {
-				return flterrors.ErrResourceVersionConflict
-			}
-		}
 		status := *resource.Status
 		status.EnrollmentCertificateName = nil
 		status.EnrollmentPolicyName = nil

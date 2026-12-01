@@ -9,13 +9,12 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/util"
-	"github.com/google/uuid"
 	"github.com/samber/lo"
 )
 
 type EnrollmentRequest struct {
 	Resource
-	AdmissionID         *uuid.UUID `gorm:"type:uuid"`
+	// TPMCredentialDigest binds a verified TPM result to the authenticated issuing leaf.
 	TPMCredentialDigest string
 
 	// The desired state of the enrollment request, stored as opaque JSON object.

@@ -72,10 +72,13 @@ func New(
 	queuesProvider queues.Provider,
 	k8sClient k8sclient.K8SClient,
 	workerMetrics *worker.WorkerCollector,
-) *Server {
+) (*Server, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("worker configuration is required")
+	}
 	client, err := enrollmentSigner(cfg.CA)
 	if err != nil {
-		log.WithError(err).Warn("automatic enrollment disabled; correct signing configuration and restart worker")
+		return nil, fmt.Errorf("initialize worker enrollment signer: %w", err)
 	}
 	return &Server{
 		cfg:            cfg,
@@ -85,11 +88,11 @@ func New(
 		queuesProvider: queuesProvider,
 		k8sClient:      k8sClient,
 		workerMetrics:  workerMetrics,
-	}
+	}, nil
 }
 
 func enrollmentSigner(cfg *ca.Config) (*crypto.CAClient, error) {
-	if cfg == nil || cfg.InternalConfig == nil || cfg.DeviceEnrollmentSignerName == "" {
+	if cfg == nil || cfg.InternalConfig == nil || cfg.DeviceEnrollmentSignerName == "" || cfg.DeviceManagementSignerName == "" {
 		return nil, fmt.Errorf("enrollment signing configuration is incomplete")
 	}
 	if cfg.CAType != ca.InternalCA {
@@ -112,7 +115,7 @@ func enrollmentSigner(cfg *ca.Config) (*crypto.CAClient, error) {
 	return crypto.NewCAClient(cfg, backend), nil
 }
 
-func (s *Server) newEnrollmentService(deviceStore devicestore.Store, csrSvc certificatesigningrequestservice.Service, kvStore kvstore.KVStore, eventsSvc events.Service, notifySecretsStore enrollmenthooknotifysecrets.Store) *enrollmentrequestservice.ServiceHandler {
+func (s *Server) newEnrollmentService(deviceStore devicestore.Store, csrSvc certificatesigningrequestservice.Service, kvStore kvstore.KVStore, eventsSvc events.Service, notifySecretsStore enrollmenthooknotifysecrets.Store) (*enrollmentrequestservice.ServiceHandler, error) {
 	enrollmentStore := enrollmentrequeststore.NewEnrollmentRequestStore(s.db, s.log.WithField("pkg", "enrollmentrequest-store"))
 	hookStore := enrollmenthookpolicystore.NewStore(s.db, s.log.WithField("pkg", "enrollmenthookpolicy-store"))
 	hookService := enrollmenthookpolicyservice.WrapWithTracing(enrollmenthookpolicyservice.NewServiceHandler(hookStore, eventsSvc, s.log))
@@ -178,11 +181,7 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 
 	eventsSvc := events.NewServiceHandler(eventStore, workerClient, s.log)
-	signerName := ""
-	if s.cfg.CA != nil {
-		signerName = s.cfg.CA.DeviceEnrollmentSignerName
-	}
-	csrStore := certificatesigningrequeststore.NewCertificateSigningRequestStore(s.db, s.log.WithField("pkg", "csr-store"), signerName)
+	csrStore := certificatesigningrequeststore.NewCertificateSigningRequestStore(s.db, s.log.WithField("pkg", "csr-store"), s.ca.Cfg.DeviceEnrollmentSignerName)
 	csrSvc := certificatesigningrequestservice.WrapWithTracing(certificatesigningrequestservice.NewServiceHandler(csrStore, nil, nil, eventsSvc, s.log, "", ""))
 	labelSyncMappingStore := labelsyncmappingstore.NewStore(s.db, s.log.WithField("pkg", "labelsyncmapping-store"))
 	labelSyncMappingEvaluator, err := labelsyncmappingservice.NewEvaluator()
@@ -204,7 +203,10 @@ func (s *Server) Run(ctx context.Context) error {
 	repositorySvc := repositoryservice.WrapWithTracing(repositoryservice.NewServiceHandler(repositoryStore, eventsSvc, s.log))
 	catalogSvc := catalogservice.WrapWithTracing(catalogservice.NewServiceHandler(catStore, deviceStore, fleetStore, eventsSvc, s.log))
 	eventSvc := eventservice.WrapWithTracing(eventservice.NewServiceHandler(eventStore, eventsSvc))
-	enrollmentRequestHandler := s.newEnrollmentService(deviceStore, csrSvc, kvStore, eventsSvc, notifySecretsStore)
+	enrollmentRequestHandler, err := s.newEnrollmentService(deviceStore, csrSvc, kvStore, eventsSvc, notifySecretsStore)
+	if err != nil {
+		return fmt.Errorf("initialize worker enrollment request service: %w", err)
+	}
 	enrollmentRequestSvc := enrollmentrequestservice.WrapWithTracing(enrollmentRequestHandler)
 
 	encryptionMigrator := tasks.NewEncryptionMigrator(

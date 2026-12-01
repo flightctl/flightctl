@@ -1,7 +1,6 @@
 package workerserver
 
 import (
-	"bytes"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -32,7 +31,7 @@ func workerSigningConfig(t *testing.T) *config.Config {
 }
 
 func TestWorkerSigningStartup(t *testing.T) {
-	for _, scenario := range []string{"existing", "missing", "invalid", "unreadable", "serial file", "missing CA", "missing internal config", "empty signer", "unsupported backend"} {
+	for _, scenario := range []string{"existing", "missing", "invalid", "unreadable", "serial file", "missing CA", "missing internal config", "empty enrollment signer", "empty management signer", "unsupported backend"} {
 		t.Run("When signing material is "+scenario+" it should validate before starting consumers", func(t *testing.T) {
 			if scenario == "unreadable" && os.Geteuid() == 0 {
 				t.Skip("root can read files regardless of their permission bits")
@@ -46,8 +45,10 @@ func TestWorkerSigningStartup(t *testing.T) {
 				cfg.CA = nil
 			case "missing internal config":
 				cfg.CA.InternalConfig = nil
-			case "empty signer":
+			case "empty enrollment signer":
 				cfg.CA.DeviceEnrollmentSignerName = ""
+			case "empty management signer":
+				cfg.CA.DeviceManagementSignerName = ""
 			case "unsupported backend":
 				cfg.CA.CAType = ca.AsyncInternalCA
 			case "missing":
@@ -60,17 +61,15 @@ func TestWorkerSigningStartup(t *testing.T) {
 				cfg.CA.InternalConfig.SerialFile = filepath.Join(t.TempDir(), "serial")
 				require.NoError(t, os.WriteFile(cfg.CA.InternalConfig.SerialFile, []byte("02\n"), 0600))
 			}
-			var diagnostic bytes.Buffer
-			log := logrus.New()
-			log.SetOutput(&diagnostic)
-			server := New(cfg, log, nil, nil, nil, nil)
-			require.NotNil(t, server)
+			server, err := New(cfg, logrus.New(), nil, nil, nil, nil)
 			if scenario == "existing" {
-				require.Empty(t, diagnostic.String())
+				require.NoError(t, err)
+				require.NotNil(t, server.ca)
 			} else {
-				require.Contains(t, diagnostic.String(), "automatic enrollment disabled")
+				require.ErrorContains(t, err, "initialize worker enrollment signer")
+				require.Nil(t, server)
 				if scenario == "serial file" {
-					require.Contains(t, diagnostic.String(), "serialFile")
+					require.ErrorContains(t, err, "serialFile")
 					serial, readErr := os.ReadFile(cfg.CA.InternalConfig.SerialFile)
 					require.NoError(t, readErr)
 					require.Equal(t, "02\n", string(serial))
@@ -90,7 +89,7 @@ func TestWorkerSigningStartup(t *testing.T) {
 
 func TestWorkerUnusableSigningCertificate(t *testing.T) {
 	for _, defect := range []string{"not CA", "expired", "future", "wrong usage"} {
-		t.Run("When signing certificate is "+defect+" it should disable only enrollment", func(t *testing.T) {
+		t.Run("When the signing certificate is "+defect+" it should fail startup", func(t *testing.T) {
 			cfg := workerSigningConfig(t)
 			pair, err := tls.LoadX509KeyPair(cfg.CA.InternalConfig.CertFile, cfg.CA.InternalConfig.KeyFile)
 			require.NoError(t, err)
@@ -110,12 +109,9 @@ func TestWorkerUnusableSigningCertificate(t *testing.T) {
 			der, err := x509.CreateCertificate(rand.Reader, certificate, certificate, certificate.PublicKey, pair.PrivateKey)
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(cfg.CA.InternalConfig.CertFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600))
-			var diagnostic bytes.Buffer
-			log := logrus.New()
-			log.SetOutput(&diagnostic)
-			server := New(cfg, log, nil, nil, nil, nil)
-			require.NotNil(t, server)
-			require.Contains(t, diagnostic.String(), "automatic enrollment disabled")
+			server, err := New(cfg, logrus.New(), nil, nil, nil, nil)
+			require.ErrorContains(t, err, "initialize worker enrollment signer")
+			require.Nil(t, server)
 		})
 	}
 }

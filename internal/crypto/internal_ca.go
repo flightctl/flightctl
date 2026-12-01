@@ -64,11 +64,16 @@ func LoadInternalCA(cfg *ca.Config) (CABackend, error) {
 	return GetCA(caCertFile, caKeyFile, caSerialFile)
 }
 
+// ValidateSigningCA checks the authority and validity period of a loaded signer.
+// Loading the key pair checks its encoding and key match.
 func ValidateSigningCA(certificate *x509.Certificate) error {
 	if certificate == nil || !certificate.BasicConstraintsValid || !certificate.IsCA || (certificate.KeyUsage != 0 && certificate.KeyUsage&x509.KeyUsageCertSign == 0) {
 		return errors.New("enrollment signing certificate is not a certificate authority")
 	}
-	now := time.Now()
+	return validateSigningCAValidity(certificate, time.Now())
+}
+
+func validateSigningCAValidity(certificate *x509.Certificate, now time.Time) error {
 	if now.Before(certificate.NotBefore) || !now.Before(certificate.NotAfter) {
 		return errors.New("enrollment signing certificate is outside its validity period")
 	}
@@ -195,6 +200,10 @@ func signCertificate(template *x509.Certificate, requestKey crypto.PublicKey, is
 // by the FC service's internal CA instance named 'ca'.
 func (caBackend *internalCA) IssueRequestedCertificateAsX509(ctx context.Context, csr *x509.CertificateRequest, expirySeconds int, usage []x509.ExtKeyUsage, opts ...CertOption) (*x509.Certificate, error) {
 	now := time.Now()
+	issuer := caBackend.Config.Certs[0]
+	if err := validateSigningCAValidity(issuer, now); err != nil {
+		return nil, err
+	}
 	expire := time.Duration(expirySeconds) * time.Second
 	// Note Subject (and other fields where applicable) validation is performed by the callers.
 	// This routine will sign what it is given, length checks and other validation should happen
@@ -207,14 +216,14 @@ func (caBackend *internalCA) IssueRequestedCertificateAsX509(ctx context.Context
 		PublicKeyAlgorithm:    csr.PublicKeyAlgorithm,
 		IPAddresses:           csr.IPAddresses,
 		DNSNames:              csr.DNSNames,
-		Issuer:                caBackend.Config.Certs[0].Subject,
+		Issuer:                issuer.Subject,
 		NotBefore:             now.Add(-time.Second),
 		NotAfter:              now.Add(expire),
 		SerialNumber:          big.NewInt(1),
 		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           usage,
 		BasicConstraintsValid: true,
-		AuthorityKeyId:        caBackend.Config.Certs[0].SubjectKeyId,
+		AuthorityKeyId:        issuer.SubjectKeyId,
 	}
 
 	for _, opt := range opts {
