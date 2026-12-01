@@ -210,11 +210,43 @@ and `source: "file"` decode — they are part of the schema — and are then
 refused with `RetrievalFailed`. Not `MethodNotSupported`: that reason is a
 verdict about the whole method, and the agent does implement it.
 
+### Concurrency
+
+Requests sharing one link run concurrently, each with its own worker and its
+own source invocation. The device admits at most **four** journal snapshots at
+a time: the budgets above bound one snapshot, and this bounds the agent, which
+runs unattended on hardware where a burst of otherwise valid requests would
+start one `journalctl` process per request.
+
+Admission is **not** a queue. A request arriving while four are in flight is
+refused at once with `RetrievalFailed` rather than waiting for a slot, because
+a waiting request still holds a worker and its originator may already have
+given up on it. The refusal happens before any source is opened, so it sends
+no `data`, and it fails only that request — the link and the four in flight
+are untouched. A slot is held for as long as its page is resident, including
+while that page is being sent, and is released when the request ends, whether
+it succeeded, failed or was cancelled.
+
+The limit is compiled into the agent and shared by every link the agent opens,
+so reconnecting does not reset it. Like the chunk capacity below, it is not
+negotiated and not a configuration key.
+
 ### Content messages
 
-The page is assembled in full before the first byte is sent, so every failure
-is a pre-content failure and arrives as a `result` with no `data` in front of
-it. There is no partial page followed by an error.
+The page is assembled in full before the first byte is sent, so a failure to
+*compute* the page is always a pre-content failure: it arrives as a `result`
+with no `data` in front of it, and there is no partial page followed by a
+snapshot error.
+
+Delivery carries no such guarantee. Once the first chunk is on the link a
+later `data` call can still fail, and the terminal `result` the agent then
+tries to send can fail with it; a link that breaks mid-page fails the request
+on the originator's own side instead, with `RetrievalFailed` and "link ended
+before a result was received". A receiver can therefore see a partial page
+followed by a failure, or by nothing further from the agent at all. **Content
+is incomplete until a terminal `OK` arrives** — `OK` is the only statement
+that the whole page was delivered, and no count of `data` messages stands in
+for it.
 
 Each line is written with its terminator, so a message ends on a newline
 boundary and no reader buffers waiting for one. Chunk capacity is a compiled-in

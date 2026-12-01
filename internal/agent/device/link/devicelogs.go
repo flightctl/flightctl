@@ -32,6 +32,22 @@ import (
 // the write and can never approach the peer's read limit.
 const ContentChunkBytes = 32 << 10
 
+// MaxConcurrentSnapshots bounds how many device.logs.get requests may hold a
+// journal snapshot on this device at once.
+//
+// The link starts one worker per accepted request, and each admitted worker
+// runs its own journalctl invocation and keeps the rendered candidate set
+// resident until its last chunk has been handed to the link. The per-snapshot
+// budgets in the logs package bound one request; this bounds the device, which
+// runs unattended on constrained hardware where a burst of otherwise valid
+// requests would start one journalctl process per request.
+//
+// Like ContentChunkBytes it is implementation-owned: compiled in, not
+// negotiated, not configurable, and not a result limit. It never shortens or
+// truncates an admitted snapshot -- a request is either admitted whole or
+// refused before any source is opened.
+const MaxConcurrentSnapshots = 4
+
 // Handlers returns the closed, compiled-in allowlist of methods the agent
 // implements in the responder role.
 //
@@ -49,8 +65,16 @@ func Handlers(journal *logs.Journal, logger *log.PrefixLogger) map[string]link.H
 // deviceLogsHandler runs one device.logs.get request to a terminal result.
 //
 // It owns its request and nothing else: it never touches the link, never
-// observes a sibling, and returns when its context is cancelled.
+// observes a sibling, and returns when its context is cancelled. The one thing
+// it shares with its siblings is the admission gate below, which is a count of
+// them and not a view into any one.
 func deviceLogsHandler(journal *logs.Journal, logger *log.PrefixLogger) link.Handler {
+	// One gate per handler, which is one gate per agent: the manager builds
+	// this allowlist once and shares it unchanged across every link it opens,
+	// so the device's snapshot concurrency is bounded over the agent's life
+	// rather than reset to zero by each reconnect.
+	snapshots := make(chan struct{}, MaxConcurrentSnapshots)
+
 	return func(ctx context.Context, req *link.Request, out link.Responder) {
 		params, err := devicelogs.DecodeParams(req.Params)
 		if err != nil {
@@ -76,6 +100,37 @@ func deviceLogsHandler(journal *logs.Journal, logger *log.PrefixLogger) link.Han
 			return
 		}
 
+		// Nothing above opens a source, so a request refused up to here never
+		// occupied a slot. An already-cancelled request does not take one
+		// either: the originator has fixed this outcome already, and spending
+		// a slot to discover that would let a cancelled burst crowd out live
+		// requests.
+		if ctx.Err() != nil {
+			respond(out, logger, protocol.ReasonCancelled, ctx.Err().Error())
+			return
+		}
+
+		// Admission is deliberately non-queueing. Waiting for a slot would
+		// turn a burst into a backlog of requests the originator may already
+		// have abandoned, each still holding its worker; refusing at once
+		// fails exactly this request, opens no source, and leaves the link and
+		// every sibling untouched.
+		select {
+		case snapshots <- struct{}{}:
+			// Released on every path out from here -- the source failing, the
+			// link failing mid-emission, cancellation, and panic. It is held
+			// across emission rather than released at the end of the scan,
+			// because the assembled page stays resident until its last chunk
+			// has left.
+			defer func() { <-snapshots }()
+		default:
+			logger.Debugf("Agent link: refusing %s for %s: %d journal snapshots are already in flight",
+				req.Method, req.ID, MaxConcurrentSnapshots)
+			respond(out, logger, protocol.ReasonRetrievalFailed,
+				fmt.Sprintf("device is already serving %d concurrent log snapshots", MaxConcurrentSnapshots))
+			return
+		}
+
 		snapshot, err := journal.Snapshot(ctx, journalRequest(params))
 		if err != nil {
 			reason := reasonFor(ctx, err)
@@ -86,11 +141,14 @@ func deviceLogsHandler(journal *logs.Journal, logger *log.PrefixLogger) link.Han
 
 		// The page is assembled before the first byte is sent, so a failure
 		// above is always a pre-content failure and arrives as a result with
-		// no data in front of it.
+		// no data in front of it. Delivery from here is best effort and
+		// carries no such guarantee: chunks already handed to the link have
+		// been seen, so only the OK below says the page was delivered whole.
 		if err := emitContent(out, snapshot.Lines); err != nil {
 			// The link could not carry the content. Try to say so for this one
-			// request; if that write fails too the link is ending and every
-			// request on it is failed explicitly there.
+			// request; if that write fails too the link is ending, and the
+			// originator fixes this request's outcome on its own side rather
+			// than hearing it from here.
 			logger.Warnf("Agent link: could not send log content for %s: %v", req.ID, err)
 			respond(out, logger, protocol.ReasonRetrievalFailed, "sending log content failed")
 			return
