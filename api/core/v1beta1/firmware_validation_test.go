@@ -677,6 +677,11 @@ func TestFirmwareStatusValidate(t *testing.T) {
 			wantErrs: []string{"status.firmware.readinessOnly: Forbidden"},
 		},
 		{
+			name:     "When the report sequence is zero it should be rejected",
+			mutate:   func(s *FirmwareStatus) { s.ReportSequence = lo.ToPtr(int64(0)) },
+			wantErrs: []string{"status.firmware.reportSequence: Invalid value: 0"},
+		},
+		{
 			name:     "When the boot-relative observation time is negative it should be rejected",
 			mutate:   func(s *FirmwareStatus) { s.ObservedBootTimeNs = lo.ToPtr(int64(-1)) },
 			wantErrs: []string{"status.firmware.observedBootTimeNs: Invalid value: -1"},

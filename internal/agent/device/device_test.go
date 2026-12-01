@@ -1610,7 +1610,7 @@ func TestSyncDeviceSpecHoldsFirmwareBeforeUpdate(t *testing.T) {
 			a := &Agent{specManager: specManager, statusManager: statusManager, log: log.NewPrefixLogger("test")}
 			manager := firmware.NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) {
 				return systeminfo.FirmwareHostInfo{BootID: "boot"}, nil
-			})
+			}, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
 			if !tc.readinessMissing {
 				WithFirmwareReadiness(manager)(a)
 			}

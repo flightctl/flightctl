@@ -26,6 +26,12 @@ func mergeFirmwareReadiness(stored, reported *domain.FirmwareStatus) *domain.Fir
 }
 
 func firmwareReportPrecedes(stored, reported *domain.FirmwareStatus) bool {
+	if stored.ReportSequence != nil {
+		return reported.ReportSequence == nil || *reported.ReportSequence <= *stored.ReportSequence
+	}
+	if reported.ReportSequence != nil {
+		return false
+	}
 	order := reported.ObservedAt.Compare(stored.ObservedAt)
 	if reported.BootID == stored.BootID && stored.ObservedBootTimeNs != nil {
 		if reported.ObservedBootTimeNs == nil {
