@@ -2835,6 +2835,9 @@ type FirmwareStatus struct {
 	// ReadinessOnly Report only eligibility. The service retains the existing attempt and component observations.
 	ReadinessOnly *bool `json:"readinessOnly,omitempty"`
 
+	// ReportSequence Durable device-local sequence for ordering firmware reports across boots.
+	ReportSequence *int64 `json:"reportSequence,omitempty"`
+
 	// Support FirmwareSupportStatus reports whether the agent can manage firmware on the device and which updater releases it can run. Agents report readiness even when no firmware is managed. Omission of support from a firmware status means eligibility is unknown.
 	Support *FirmwareSupportStatus `json:"support,omitempty"`
 }

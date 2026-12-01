@@ -2,14 +2,21 @@ package firmware
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"math"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
+	"sync"
 	"time"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
+	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	"github.com/flightctl/flightctl/internal/agent/device/status"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
 	"golang.org/x/sys/unix"
@@ -34,15 +41,19 @@ type Readiness struct {
 
 // ReadinessManager evaluates host facts against qualified platform profiles.
 type ReadinessManager struct {
-	readHost func(context.Context) (systeminfo.FirmwareHostInfo, error)
-	profiles []qualificationProfile
-	arch     string
-	evidence func(context.Context) qualificationEvidence
+	readHost     func(context.Context) (systeminfo.FirmwareHostInfo, error)
+	profiles     []qualificationProfile
+	arch         string
+	evidence     func(context.Context) qualificationEvidence
+	rw           fileio.ReadWriter
+	sequencePath string
+	statusMu     sync.Mutex
 }
 
 // NewReadinessManager starts with no production-qualified platform profiles.
-func NewReadinessManager(readHost func(context.Context) (systeminfo.FirmwareHostInfo, error)) *ReadinessManager {
-	return &ReadinessManager{readHost: readHost, arch: runtime.GOARCH}
+func NewReadinessManager(readHost func(context.Context) (systeminfo.FirmwareHostInfo, error), rw fileio.ReadWriter, dataDir string) *ReadinessManager {
+	return &ReadinessManager{readHost: readHost, arch: runtime.GOARCH, rw: rw,
+		sequencePath: filepath.Join(dataDir, "firmware", "report-sequence")}
 }
 
 // Assess reports readiness without consulting desired state or fetching code.
@@ -99,6 +110,8 @@ func (m *ReadinessManager) Assess(ctx context.Context) Readiness {
 
 // Status projects the current readiness without replacing attempt or component observations.
 func (m *ReadinessManager) Status(ctx context.Context, deviceStatus *api.DeviceStatus, _ ...status.CollectorOpt) error {
+	m.statusMu.Lock()
+	defer m.statusMu.Unlock()
 	readiness := m.Assess(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -111,7 +124,7 @@ func (m *ReadinessManager) Status(ctx context.Context, deviceStatus *api.DeviceS
 	readinessOnly := previous == nil || (previous.Attempt == nil && len(previous.Components) == 0)
 	if previous != nil && previous.BootID == readiness.BootID && !previous.ObservedAt.IsZero() &&
 		previous.Components != nil && previous.ReadinessOnly != nil && *previous.ReadinessOnly == readinessOnly &&
-		previous.ObservedBootTimeNs != nil && reflect.DeepEqual(previous.Support, readiness.Support) {
+		previous.ReportSequence != nil && reflect.DeepEqual(previous.Support, readiness.Support) {
 		return nil
 	}
 	firmwareStatus := api.FirmwareStatus{Components: []api.FirmwareComponentStatus{}}
@@ -131,8 +144,33 @@ func (m *ReadinessManager) Status(ctx context.Context, deviceStatus *api.DeviceS
 	}
 	bootTimeNs := bootTime.Nano()
 	firmwareStatus.ObservedBootTimeNs = &bootTimeNs
+	sequence, err := m.nextReportSequence()
+	if err != nil {
+		return err
+	}
+	firmwareStatus.ReportSequence = &sequence
 	deviceStatus.Firmware = &firmwareStatus
 	return nil
+}
+
+// nextReportSequence reserves the number before the report can be sent.
+func (m *ReadinessManager) nextReportSequence() (int64, error) {
+	var previous int64
+	data, err := m.rw.ReadFileLimited(m.sequencePath, 19)
+	switch {
+	case err == nil:
+		previous, err = strconv.ParseInt(string(data), 10, 64)
+		if err != nil || previous <= 0 || previous == math.MaxInt64 {
+			return 0, fmt.Errorf("invalid firmware report sequence")
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return 0, fmt.Errorf("read firmware report sequence: %w", err)
+	}
+	next := previous + 1
+	if err := m.rw.WriteFileDurable(m.sequencePath, strconv.AppendInt(nil, next, 10), 0o700, 0o600); err != nil {
+		return 0, fmt.Errorf("persist firmware report sequence: %w", err)
+	}
+	return next, nil
 }
 
 // CheckAdmission holds firmware work until the current host and workflow can admit the target.

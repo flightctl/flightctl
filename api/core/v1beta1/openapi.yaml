@@ -9627,6 +9627,11 @@ components:
         readinessOnly:
           type: boolean
           description: Report only eligibility. The service retains the existing attempt and component observations.
+        reportSequence:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Durable device-local sequence for ordering firmware reports across boots.
         observedBootTimeNs:
           type: integer
           format: int64

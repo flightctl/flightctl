@@ -8,6 +8,7 @@ import (
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
+	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
@@ -127,7 +128,7 @@ func TestReadinessAssessment(t *testing.T) {
 		})
 	}
 	t.Run("When the production set is empty it should decline qualification", func(t *testing.T) {
-		m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) { return host, nil })
+		m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) { return host, nil }, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
 		m.arch = "arm64"
 		require.Equal(t, ReadinessUnsupported, m.Assess(context.Background()).State)
 	})
@@ -145,7 +146,7 @@ func TestReadinessStatusWithoutDesiredFirmware(t *testing.T) {
 			support: &api.FirmwareSupportStatus{ApiVersion: 1, Reason: lo.ToPtr("QualificationIncomplete"), Updaters: []api.FirmwareSupportedUpdater{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) { return tc.host, nil })
+			m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) { return tc.host, nil }, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
 			m.arch = "arm64"
 			var status api.DeviceStatus
 			require.NoError(t, m.Status(context.Background(), &status))
@@ -164,7 +165,7 @@ func TestReadinessStatusPreservesFirmwareHistory(t *testing.T) {
 	bootID := "boot-2"
 	m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) {
 		return systeminfo.FirmwareHostInfo{BootID: bootID}, nil
-	})
+	}, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
 	prior := &api.FirmwareStatus{
 		BootID: "boot-1", Support: &api.FirmwareSupportStatus{Supported: true},
 		Attempt:    &api.FirmwareAttemptStatus{Id: "attempt"},
@@ -194,7 +195,7 @@ func TestReadinessStatusPreservesFirmwareHistory(t *testing.T) {
 func TestReadinessKnownNonOrinArchitecture(t *testing.T) {
 	m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) {
 		return systeminfo.FirmwareHostInfo{BootID: "boot"}, nil
-	})
+	}, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
 	m.arch = "amd64"
 	var status api.DeviceStatus
 	require.NoError(t, m.Status(context.Background(), &status))
@@ -204,4 +205,30 @@ func TestReadinessKnownNonOrinArchitecture(t *testing.T) {
 	require.Equal(t, "UnsupportedArchitecture", *status.Firmware.Support.Reason)
 	require.True(t, *status.Firmware.ReadinessOnly)
 	require.NotNil(t, status.Firmware.ObservedBootTimeNs)
+}
+
+func TestReadinessReportSequenceSurvivesRestart(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	rw := fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter())
+	host := systeminfo.FirmwareHostInfo{BootID: "first-boot"}
+	readHost := func(context.Context) (systeminfo.FirmwareHostInfo, error) { return host, nil }
+
+	manager := NewReadinessManager(readHost, rw, dataDir)
+	var initial api.DeviceStatus
+	require.NoError(t, manager.Status(ctx, &initial))
+	require.Equal(t, lo.ToPtr(int64(1)), initial.Firmware.ReportSequence)
+	require.NoError(t, manager.Status(ctx, &initial))
+	require.Equal(t, lo.ToPtr(int64(1)), initial.Firmware.ReportSequence)
+
+	host.BootID = "second-boot"
+	manager = NewReadinessManager(readHost, rw, dataDir)
+	var rebooted api.DeviceStatus
+	require.NoError(t, manager.Status(ctx, &rebooted))
+	require.Equal(t, lo.ToPtr(int64(2)), rebooted.Firmware.ReportSequence)
+
+	require.NoError(t, rw.WriteFileDurable(manager.sequencePath, []byte("invalid"), 0o700, 0o600))
+	var failed api.DeviceStatus
+	require.ErrorContains(t, manager.Status(ctx, &failed), "invalid firmware report sequence")
+	require.Nil(t, failed.Firmware)
 }

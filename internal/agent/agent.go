@@ -390,7 +390,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	statusManager.RegisterCriticalExporter(resourceManager)
 	statusManager.RegisterStatusExporter(specManager)
 	statusManager.RegisterStatusExporter(systemInfoManager)
-	firmwareReadiness := firmware.NewReadinessManager(systemInfoManager.ReadFirmwareHostInfo)
+	firmwareReadiness := firmware.NewReadinessManager(systemInfoManager.ReadFirmwareHostInfo, rootReadWriter, a.config.DataDir)
 	statusManager.RegisterStatusExporter(firmwareReadiness)
 	// The OS exporter adds delta capability fields to SystemInfo, so run it after
 	// the system-info exporter replaces SystemInfo with its cached snapshot.

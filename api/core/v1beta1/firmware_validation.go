@@ -90,6 +90,9 @@ func (s FirmwareStatus) Validate() []error {
 	if s.ReadinessOnly != nil && *s.ReadinessOnly && (s.Attempt != nil || len(s.Components) != 0) {
 		errs = append(errs, field.Forbidden(path.Child("readinessOnly"), "readiness-only reports cannot include attempt or component observations"))
 	}
+	if s.ReportSequence != nil && *s.ReportSequence < 1 {
+		errs = append(errs, field.Invalid(path.Child("reportSequence"), *s.ReportSequence, "must be positive"))
+	}
 	if s.ObservedBootTimeNs != nil && *s.ObservedBootTimeNs < 0 {
 		errs = append(errs, field.Invalid(path.Child("observedBootTimeNs"), *s.ObservedBootTimeNs, "must not be negative"))
 	}

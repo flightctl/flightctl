@@ -705,3 +705,30 @@ func TestFirmwareStatusFullReportReplacesCompletedHistory(t *testing.T) {
 	require.Nil(t, f.stored(t).Status.Firmware.Attempt)
 	require.Empty(t, f.stored(t).Status.Firmware.Components)
 }
+
+func TestFirmwareStatusSequenceAcrossBoots(t *testing.T) {
+	ctx := context.Background()
+	stored := outstandingFirmwareStatus(t)
+	stored.ReportSequence = lo.ToPtr(int64(10))
+	f := newStatusFixture(t, stored)
+
+	report := outstandingFirmwareStatus(t)
+	report.BootID = "new-boot"
+	report.ReportSequence = lo.ToPtr(int64(11))
+	report.ObservedAt = stored.ObservedAt.Add(-time.Hour)
+	report.Support = nil
+	report.Attempt.Phase = domain.FirmwareAttemptPhaseVerifying
+	_, result := f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(report), true)
+	require.Equal(t, int32(http.StatusOK), result.Code, result.Message)
+
+	delayed := *stored
+	delayed.ObservedAt = stored.ObservedAt.Add(time.Hour)
+	_, result = f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(&delayed), true)
+	require.Equal(t, int32(http.StatusOK), result.Code, result.Message)
+
+	got := f.stored(t).Status.Firmware
+	require.Equal(t, report.BootID, got.BootID)
+	require.Equal(t, report.ReportSequence, got.ReportSequence)
+	require.Nil(t, got.Support)
+	require.Equal(t, domain.FirmwareAttemptPhaseVerifying, got.Attempt.Phase)
+}
