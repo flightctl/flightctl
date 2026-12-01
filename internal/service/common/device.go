@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/dustin/go-humanize"
-	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
 	"github.com/flightctl/flightctl/internal/util"
@@ -303,7 +302,7 @@ func TerminalRollbackMessage(device *domain.Device) string {
 		return ""
 	}
 	switch *device.Status.UpdateContext {
-	case v1beta1.DeviceUpdateContextRollbackCompleted, v1beta1.DeviceUpdateContextRollbackFailed, v1beta1.DeviceUpdateContextRollbackTimedOut:
+	case domain.DeviceUpdateContextRollbackCompleted, domain.DeviceUpdateContextRollbackFailed, domain.DeviceUpdateContextRollbackTimedOut:
 	default:
 		return ""
 	}

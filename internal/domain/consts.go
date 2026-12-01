@@ -222,6 +222,12 @@ const (
 type UpdateState = v1beta1.UpdateState
 
 const (
+	DeviceUpdateContextRollbackCompleted = v1beta1.DeviceUpdateContextRollbackCompleted
+	DeviceUpdateContextRollbackFailed    = v1beta1.DeviceUpdateContextRollbackFailed
+	DeviceUpdateContextRollbackTimedOut  = v1beta1.DeviceUpdateContextRollbackTimedOut
+)
+
+const (
 	UpdateStatePreparing      = v1beta1.UpdateStatePreparing
 	UpdateStateReadyToUpdate  = v1beta1.UpdateStateReadyToUpdate
 	UpdateStateApplyingUpdate = v1beta1.UpdateStateApplyingUpdate

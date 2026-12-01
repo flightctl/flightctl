@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/service/common"
 	"github.com/samber/lo"
@@ -16,7 +15,7 @@ func TestManagedDeviceTerminalRollbackExplanation(t *testing.T) {
 	device := &domain.Device{
 		Metadata: domain.ObjectMeta{Annotations: &annotations},
 		Status: &domain.DeviceStatus{
-			UpdateContext: lo.ToPtr(v1beta1.DeviceUpdateContextRollbackFailed),
+			UpdateContext: lo.ToPtr(domain.DeviceUpdateContextRollbackFailed),
 			Conditions: []domain.Condition{{
 				Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusFalse,
 				Reason: string(domain.UpdateStateError), Message: "OS update failed; rollback failed: disk full",

@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -22,19 +21,19 @@ func TestTerminalRollbackFailureExplanation(t *testing.T) {
 	)
 	tests := []struct {
 		name    string
-		context *v1beta1.DeviceUpdateContext
+		context *domain.DeviceUpdateContext
 		status  domain.ConditionStatus
 		reason  string
 		message string
 		want    string
 	}{
-		{"When rollback completes it should prefer the agent explanation", lo.ToPtr(v1beta1.DeviceUpdateContextRollbackCompleted), domain.ConditionStatusFalse, string(domain.UpdateStateError), failure, base + failure},
-		{"When rollback fails it should prefer the agent explanation", lo.ToPtr(v1beta1.DeviceUpdateContextRollbackFailed), domain.ConditionStatusFalse, string(domain.UpdateStateError), "OS update failed; rollback failed: disk full", base + "OS update failed; rollback failed: disk full"},
-		{"When rollback times out it should prefer the agent explanation", lo.ToPtr(v1beta1.DeviceUpdateContextRollbackTimedOut), domain.ConditionStatusFalse, string(domain.UpdateStateError), "OS update failed; rollback timed out", base + "OS update failed; rollback timed out"},
+		{"When rollback completes it should prefer the agent explanation", lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), domain.ConditionStatusFalse, string(domain.UpdateStateError), failure, base + failure},
+		{"When rollback fails it should prefer the agent explanation", lo.ToPtr(domain.DeviceUpdateContextRollbackFailed), domain.ConditionStatusFalse, string(domain.UpdateStateError), "OS update failed; rollback failed: disk full", base + "OS update failed; rollback failed: disk full"},
+		{"When rollback times out it should prefer the agent explanation", lo.ToPtr(domain.DeviceUpdateContextRollbackTimedOut), domain.ConditionStatusFalse, string(domain.UpdateStateError), "OS update failed; rollback timed out", base + "OS update failed; rollback timed out"},
 		{"When no outcome is reported it should retain rollout error priority", nil, domain.ConditionStatusFalse, string(domain.UpdateStateError), failure, base + rolloutError},
-		{"When an outcome has no message it should retain rollout error priority", lo.ToPtr(v1beta1.DeviceUpdateContextRollbackCompleted), domain.ConditionStatusFalse, string(domain.UpdateStateError), "", base + rolloutError},
-		{"When an outcome conflicts with condition status it should remain updating", lo.ToPtr(v1beta1.DeviceUpdateContextRollbackCompleted), domain.ConditionStatusTrue, string(domain.UpdateStateError), failure, failure},
-		{"When an outcome conflicts with condition reason it should retain rollout error priority", lo.ToPtr(v1beta1.DeviceUpdateContextRollbackCompleted), domain.ConditionStatusFalse, string(domain.UpdateStateApplyingUpdate), failure, base + rolloutError},
+		{"When an outcome has no message it should retain rollout error priority", lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), domain.ConditionStatusFalse, string(domain.UpdateStateError), "", base + rolloutError},
+		{"When an outcome conflicts with condition status it should remain updating", lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), domain.ConditionStatusTrue, string(domain.UpdateStateError), failure, failure},
+		{"When an outcome conflicts with condition reason it should retain rollout error priority", lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), domain.ConditionStatusFalse, string(domain.UpdateStateApplyingUpdate), failure, base + rolloutError},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -75,11 +74,11 @@ func TestTerminalRollbackFailureExplanation(t *testing.T) {
 func TestStandaloneFailureExplanation(t *testing.T) {
 	tests := []struct {
 		name    string
-		context *v1beta1.DeviceUpdateContext
+		context *domain.DeviceUpdateContext
 		message string
 	}{
 		{"When an update fails it should keep the agent failure explanation", nil, "OS update failed: disk full"},
-		{"When rollback completes it should keep the agent result explanation", lo.ToPtr(v1beta1.DeviceUpdateContextRollbackCompleted), "OS update failed: disk full; rollback completed"},
+		{"When rollback completes it should keep the agent result explanation", lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), "OS update failed: disk full; rollback completed"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -106,7 +105,7 @@ func TestStandaloneFailureExplanation(t *testing.T) {
 func TestDisconnectedRollbackHasNoActiveUpdate(t *testing.T) {
 	device := &domain.Device{Status: &domain.DeviceStatus{
 		LastSeen:      lo.ToPtr(time.Now().Add(-2 * domain.DeviceDisconnectedTimeout)),
-		UpdateContext: lo.ToPtr(v1beta1.DeviceUpdateContextRollbackCompleted),
+		UpdateContext: lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted),
 		Conditions: []domain.Condition{{
 			Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusFalse,
 			Reason: string(domain.UpdateStateError), Message: "OS update failed; rollback completed",
