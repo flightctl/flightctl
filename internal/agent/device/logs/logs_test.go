@@ -1,8 +1,10 @@
 package logs
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/stretchr/testify/require"
 )
 
@@ -46,7 +48,88 @@ func TestSplitRenderedLines(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			require.New(t).Equal(tc.expected, SplitRenderedLines(tc.out))
+			require := require.New(t)
+			lines, err := SplitRenderedLines(tc.out, 0)
+			require.NoError(err)
+			require.Equal(tc.expected, lines)
+
+			// The same split under a ceiling that exactly admits it must be
+			// byte-identical: the bound rejects, it never trims.
+			bounded, err := SplitRenderedLines(tc.out, len(tc.expected))
+			if len(tc.expected) == 0 {
+				require.NoError(err)
+				require.Nil(bounded)
+				return
+			}
+			require.NoError(err)
+			require.Equal(tc.expected, bounded)
+		})
+	}
+}
+
+func TestSplitRenderedLinesBound(t *testing.T) {
+	testCases := []struct {
+		name          string
+		out           string
+		maxLines      int
+		expected      []string
+		expectedError bool
+	}{
+		{
+			name:     "When the line count is below the ceiling it should split",
+			out:      "a\nb\nc\n",
+			maxLines: 4,
+			expected: []string{"a", "b", "c"},
+		},
+		{
+			name:     "When the line count is exactly the ceiling it should still split",
+			out:      "a\nb\nc\n",
+			maxLines: 3,
+			expected: []string{"a", "b", "c"},
+		},
+		{
+			name:          "When the line count is one over the ceiling it should refuse",
+			out:           "a\nb\nc\n",
+			maxLines:      2,
+			expectedError: true,
+		},
+		{
+			name:          "When an unterminated final line crosses the ceiling it should refuse",
+			out:           "a\nb\nc",
+			maxLines:      2,
+			expectedError: true,
+		},
+		{
+			name:     "When blank lines make up the count they should count as lines",
+			out:      "\n\n\n",
+			maxLines: 3,
+			expected: []string{"", "", ""},
+		},
+		{
+			name:          "When a buffer of nothing but terminators exceeds the ceiling it should refuse",
+			out:           strings.Repeat("\n", 4096),
+			maxLines:      4095,
+			expectedError: true,
+		},
+		{
+			name:     "When the ceiling is zero it should be unbounded",
+			out:      strings.Repeat("\n", 4096),
+			maxLines: 0,
+			expected: make([]string, 4096),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			lines, err := SplitRenderedLines(tc.out, tc.maxLines)
+			if tc.expectedError {
+				require.ErrorIs(err, errors.ErrLogBufferExceeded)
+				require.Nil(lines, "a refused split must not hand back the lines it would have allocated")
+				return
+			}
+			require.NoError(err)
+			require.Equal(tc.expected, lines)
 		})
 	}
 }
@@ -136,52 +219,6 @@ func TestHeadWindow(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			require.New(t).Equal(tc.expected, HeadWindow(lines, tc.lineOffset))
-		})
-	}
-}
-
-func TestReachedStart(t *testing.T) {
-	testCases := []struct {
-		name     string
-		previous []string
-		current  []string
-		expected bool
-	}{
-		{
-			name:     "When both rounds are empty it should report the result exhausted",
-			previous: nil,
-			current:  nil,
-			expected: true,
-		},
-		{
-			name:     "When a wider budget reached further back it should not report exhaustion",
-			previous: []string{"b", "c"},
-			current:  []string{"a", "b", "c"},
-			expected: false,
-		},
-		{
-			name:     "When the oldest line stopped moving it should report the result exhausted",
-			previous: []string{"a", "b"},
-			current:  []string{"a", "b"},
-			expected: true,
-		},
-		{
-			name:     "When the oldest line stopped moving while new lines arrived it should still report exhaustion",
-			previous: []string{"a", "b"},
-			current:  []string{"a", "b", "c"},
-			expected: true,
-		},
-		{
-			name:     "When the previous round was empty and this one is not it should not report exhaustion",
-			previous: nil,
-			current:  []string{"a"},
-			expected: false,
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			require.New(t).Equal(tc.expected, reachedStart(tc.previous, tc.current))
 		})
 	}
 }

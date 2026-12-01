@@ -30,7 +30,7 @@ operators read today.
 | `units` | `-u <unit>`, repeated once per entry |
 | `priority` | `-p <level>`, the syslog number — that level and every more severe one |
 | `boot: current` / `previous` | `-b 0` / `-b -1` |
-| `sinceSeconds` | `--since "<N> seconds ago"` |
+| `sinceSeconds` | `--since "YYYY-MM-DD HH:MM:SS.ffffff UTC"`, resolved once against the scan start |
 | `sinceTime` | `--since "YYYY-MM-DD HH:MM:SS.ffffff UTC"` |
 | `untilTime` | `--until "YYYY-MM-DD HH:MM:SS.ffffff UTC"` |
 
@@ -63,6 +63,22 @@ the device is not asked at all.
 rejection, not a precedence rule: silently preferring one answers a question
 the caller did not ask.
 
+#### One reference instant
+
+Every bound is resolved once, against the instant the scan starts, before any
+`journalctl` runs:
+
+- `sinceSeconds` becomes an absolute timestamp. Left relative, `journalctl`
+  re-evaluates `N seconds ago` against the wall clock on each invocation, so a
+  scan that runs more than one of them reads each from a later lower edge and
+  the window slides out from under the page being assembled.
+- A window longer than roughly 292 years has no representable start. That is
+  treated as unbounded below, which is what such a window asks for anyway; the
+  alternative, an overflowing subtraction, lands in the future and returns
+  nothing.
+- An absent or future upper bound is clamped to the scan start. An upper bound
+  the caller placed earlier than the scan start is kept as it is.
+
 ### Previous boot
 
 `boot: previous` returns data only where journald persists across reboots.
@@ -88,30 +104,64 @@ is needed.
 Boundaries are line boundaries, not entry boundaries. A page may begin or end
 inside one entry's rendered block, and that block is not re-rendered or padded.
 
-The end-relative scan is:
+### Two query shapes
+
+`-n` does **not** mean "the newest N matching entries" once a time bound is
+present. Both of the following were checked against a synthetic journal file on
+systemd 252 (RHEL 9, CentOS Stream 9) and systemd 257 (CentOS Stream 10):
+
+| Combination | What journalctl returns |
+|---|---|
+| `-n N` with unit, priority or boot matches only | the newest `min(N, total)` matching entries, on both versions |
+| `-n N` with `--until U` | the entries of the newest `N` that also fall at or before `U`. On systemd 252, `-u a.service --until T -n 2` returns **nothing** where `--until T` alone returns six entries |
+| `-n N` with `--since S` | systemd 252 returns the **oldest** `N` of the bounded window; systemd 257 returns the newest `N` |
+
+So a time bound and an entry budget are never emitted together, and the request
+picks one of two shapes:
+
+- **Tail-anchored** — a `tailLines` window with no time bound of its own. It
+  carries an entry budget and only match filters. It cannot look past the
+  present, because the tail *is* the present, and it draws its whole page from
+  a single invocation.
+- **Complete bounded read** — everything else: the head-relative form, and any
+  request carrying a time bound. It carries the resolved bounds and no `-n`.
+  What comes back is the complete filtered result, so the start of it is
+  reached by construction. Volume is held by the working buffer and the line
+  ceiling, which fail loudly rather than returning a short page.
+
+The tail-anchored scan is:
 
 1. **Collect conservatively.** Query with an entry budget of
    `tailLines + lineOffset`. An entry renders to at least one line, so this can
    never overshoot the window, and it is exactly right whenever no entry is
    multi-line.
 2. **Widen if short.** If the candidate set holds fewer rendered lines than the
-   window needs and the filtered result is not exhausted, re-query with a larger
-   budget. The next budget projects the observed lines-per-entry forward, with
-   doubling as a floor so a round that learned nothing still makes progress.
+   window needs and the result is not yet proven exhausted, re-query with a
+   larger budget. The next budget projects the observed lines-per-entry
+   forward, with doubling as a floor so a round that learned nothing still
+   makes progress. This is reached only when the window is larger than the
+   entry cap, because otherwise the first round already decides.
 3. **Window over rendered lines**, as above.
-
-Whether journalctl applies `-n` before or after the other filters is
-deliberately **not** depended on. The window is computed from the rendered
-output, so it is correct either way; the ordering affects only how many widening
-rounds step 2 needs.
 
 ### Knowing when to stop
 
-Each candidate set is a *suffix* of the filtered result, so a larger budget can
-only extend it at the old end. The filtered result is exhausted exactly when the
-**oldest rendered line stops moving** between rounds. Judging that by the line
-count instead would mistake a journal still being appended to for progress, and
-widen forever.
+The filtered result is exhausted exactly when **a round renders fewer lines
+than its own entry budget**. `-n` returns the newest `min(budget, total)`
+matching entries and every entry renders to at least one line, so the entries
+returned are at most the rendered lines; fewer rendered lines than the budget
+therefore means fewer entries than the budget existed to return. That is one
+invocation's own evidence, at entry level, and it holds whether or not the
+journal is still being written to.
+
+No rendered text is compared. Two entries can render identically — the same
+message logged twice within one second is byte-identical under `short` — so
+rendered text is never entry identity, and an unchanged oldest line is not
+evidence of having reached the oldest entry.
+
+The snapshot is not atomic: nothing in the journal API offers one. Entries
+appended while a tail scan runs may appear in the page, and entries rotated or
+vacuumed away during it are simply gone. Exhaustion therefore means the scan
+reached the start of what the journal still held at that invocation.
 
 ### Failing loudly
 
@@ -128,6 +178,7 @@ success, and there is no byte-based truncation on this path.
 | Scan budget | 60 s | Wall time to assemble one snapshot, across every widening round. A deployment may shorten it; nothing may lengthen it |
 | Entry budget cap | 2²² entries | How far `-n` may be widened before the scan fails |
 | Working buffer | 128 MiB | stdout buffered for one invocation. An overrun fails the call rather than returning the bytes that fit |
+| Line ceiling | 2²³ lines | Logical lines one rendered candidate set is split into. The count is taken before the split, because bounding bytes alone does not bound the allocation: a buffer of nothing but terminators costs one byte per line but sixteen per slice header |
 
 The scan budget ends at scan **completion**, not at first output. It is not a
 follow lifetime and not an inactivity timer.
