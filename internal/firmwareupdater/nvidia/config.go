@@ -2,6 +2,7 @@ package nvidia
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
@@ -66,7 +67,8 @@ var (
 func validArtifact(a Artifact) bool {
 	return digestPattern.MatchString(a.Digest) && a.Source.Type == "http" &&
 		resourceNamePattern.MatchString(a.Source.Repository) && a.Source.Suffix != "" &&
-		!strings.ContainsAny(a.Source.Suffix, "?#@:\\%\r\n")
+		!strings.ContainsAny(a.Source.Suffix, "?#@:\\%\r\n") &&
+		!slices.Contains(strings.Split(a.Source.Suffix, "/"), "..")
 }
 
 func (c Config) resourceMappings() (map[string]string, error) {

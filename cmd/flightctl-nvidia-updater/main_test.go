@@ -206,6 +206,19 @@ func TestExecuteReportsSanitizedFailures(t *testing.T) {
 			require.NoError(t, err)
 			return profileFile
 		}, want: "FirmwareNotSupported", wantClean: "canary-private-probe-data"},
+		{name: "When an artifact suffix has a parent-directory segment it should fail without a checkpoint", edit: func(r *prepareRequest) string {
+			var config nvidia.Config
+			require.NoError(t, json.Unmarshal(r.Config, &config))
+			config.Releases[1].Artifact.Source.Suffix = "firmware/../system.cap"
+			r.Config, err = json.Marshal(config)
+			require.NoError(t, err)
+			var id requestIdentity
+			require.NoError(t, json.Unmarshal(r.Identity, &id))
+			id.ConfigDigest = policy.Hash(r.Config)
+			r.Identity, err = json.Marshal(id)
+			require.NoError(t, err)
+			return profileFile
+		}, want: "FirmwareNotSupported", wantClean: "firmware/../system.cap"},
 		{name: "When selection input lacks the bound intent digest it should reject the input", edit: func(r *prepareRequest) string {
 			var selection selectionInput
 			require.NoError(t, json.Unmarshal(r.SelectionInput, &selection))
