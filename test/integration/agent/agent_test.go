@@ -561,10 +561,10 @@ var _ = Describe("Device Agent behavior", func() {
 					}}),
 				}
 			}
-			policy := func(schedule *v1beta1.UpdateSchedule) *v1beta1.DeviceUpdatePolicySpec {
+			policy := func(downloadSchedule, updateSchedule *v1beta1.UpdateSchedule) *v1beta1.DeviceUpdatePolicySpec {
 				return &v1beta1.DeviceUpdatePolicySpec{
-					DownloadSchedule: schedule,
-					UpdateSchedule:   schedule,
+					DownloadSchedule: downloadSchedule,
+					UpdateSchedule:   updateSchedule,
 				}
 			}
 
@@ -610,7 +610,10 @@ var _ = Describe("Device Agent behavior", func() {
 			Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK))
 			Expect(device.Spec).ToNot(BeNil())
 			device.Spec.Config = configProvider("blocked")
-			device.Spec.UpdatePolicy = policy(oneTimeSchedule(time.Now().Add(-2*time.Hour), "1m"))
+			device.Spec.UpdatePolicy = policy(
+				oneTimeSchedule(time.Now().Add(-1*time.Minute), "1h"),
+				oneTimeSchedule(time.Now().Add(-2*time.Hour), "1m"),
+			)
 			_, status = h.Device.ReplaceDevice(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName, *device, nil, false, false)
 			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
 
@@ -619,6 +622,26 @@ var _ = Describe("Device Agent behavior", func() {
 				return version != "" && version != baselineRenderedSpecVersion
 			}, TIMEOUT, POLLING).Should(BeTrue())
 			expiredRenderedSpecVersion := getRenderedSpecVersion()
+
+			// Download admission is durable even though update admission is still
+			// blocked. This is the state that must survive an agent restart.
+			admissionPath := filepath.Join(h.TestDirPath, "var", "lib", "flightctl", "policy-admission.json")
+			Eventually(func() bool {
+				data, err := os.ReadFile(admissionPath)
+				if err != nil {
+					return false
+				}
+				var admission struct {
+					RenderedVersion         string `json:"renderedVersion"`
+					DownloadPolicySatisfied bool   `json:"downloadPolicySatisfied"`
+					UpdatePolicySatisfied   bool   `json:"updatePolicySatisfied"`
+				}
+				if err := json.Unmarshal(data, &admission); err != nil {
+					return false
+				}
+				return admission.RenderedVersion == expiredRenderedSpecVersion &&
+					admission.DownloadPolicySatisfied && !admission.UpdatePolicySatisfied
+			}, TIMEOUT, POLLING).Should(BeTrue())
 
 			Consistently(func() bool {
 				return getRenderedVersion() == baselineRenderedSpecVersion
@@ -647,7 +670,8 @@ var _ = Describe("Device Agent behavior", func() {
 			Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK))
 			Expect(device.Spec).ToNot(BeNil())
 			device.Spec.Config = configProvider("authorized")
-			device.Spec.UpdatePolicy = policy(oneTimeSchedule(time.Now().Add(-1*time.Minute), "1h"))
+			activeSchedule := oneTimeSchedule(time.Now().Add(-1*time.Minute), "1h")
+			device.Spec.UpdatePolicy = policy(activeSchedule, activeSchedule)
 			_, status = h.Device.ReplaceDevice(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName, *device, nil, false, false)
 			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
 			Eventually(func() bool {
