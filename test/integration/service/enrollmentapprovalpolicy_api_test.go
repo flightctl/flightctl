@@ -873,6 +873,62 @@ var _ = Describe("EnrollmentApprovalPolicyAPI", func() {
 		Entry("When creating an enabled policy", false),
 		Entry("When enabling a draft", true),
 	)
+	It("When revocation overlaps an enabled policy insert it should disable the committed policy", func() {
+		validator, err := policyservice.NewCELExpressionValidator()
+		Expect(err).NotTo(HaveOccurred())
+		service := newService(newStore(), validator)
+		var policy domain.EnrollmentApprovalPolicy
+		Expect(json.Unmarshal(policyJSON, &policy)).To(Succeed())
+		policy.Spec.Enabled = true
+
+		ctx, cancel := context.WithTimeout(suite.Ctx, 15*time.Second)
+		startRevocation, revocationDone := make(chan struct{}), make(chan struct{})
+		var revocationStatus domain.Status
+		go func() {
+			defer close(revocationDone)
+			select {
+			case <-startRevocation:
+			case <-ctx.Done():
+				return
+			}
+			_, revocationStatus = suite.CertificateSigningRequest.RevokeCertificateSigningRequest(ctx, suite.OrgID, "commissioning",
+				domain.EnrollmentCertificateRevocationRequest{Reason: "credential retired"})
+		}()
+		defer func() {
+			cancel()
+			Eventually(revocationDone, 5*time.Second).Should(BeClosed())
+		}()
+
+		Expect(store.WithTransaction(ctx, suite.DB, func(txCtx context.Context) error {
+			var writerPID int
+			Expect(store.DB(txCtx, suite.DB).Raw("SELECT pg_backend_pid()").Scan(&writerPID).Error).To(Succeed())
+			_, status := service.CreateEnrollmentApprovalPolicy(txCtx, suite.OrgID, policy)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusCreated), status.Message)
+			close(startRevocation)
+
+			// Let the insert commit once revocation blocks on the writer or finishes.
+			Eventually(func(g Gomega) {
+				select {
+				case <-revocationDone:
+					return
+				default:
+				}
+				var blocked bool
+				g.Expect(suite.DB.WithContext(ctx).Raw(`SELECT EXISTS (
+					SELECT 1 FROM pg_stat_activity
+					WHERE datname = current_database() AND ? = ANY(pg_blocking_pids(pid))
+				)`, writerPID).Scan(&blocked).Error).To(Succeed())
+				g.Expect(blocked).To(BeTrue())
+			}, 5*time.Second).Should(Succeed())
+			return nil
+		})).To(Succeed())
+
+		Eventually(revocationDone, 5*time.Second).Should(BeClosed())
+		Expect(revocationStatus.Code).To(BeEquivalentTo(http.StatusOK), revocationStatus.Message)
+		current, status := service.GetEnrollmentApprovalPolicy(ctx, suite.OrgID, "west")
+		Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+		Expect(current.Spec.Enabled).To(BeFalse())
+	})
 	It("When accounting changes after policy load it should preserve the count and reject a stale write", func() {
 		ctx, cancel := context.WithTimeout(suite.Ctx, 10*time.Second)
 		defer cancel()
