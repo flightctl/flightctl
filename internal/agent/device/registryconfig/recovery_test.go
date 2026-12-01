@@ -1,6 +1,7 @@
 package registryconfig_test
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -87,4 +88,126 @@ func TestRegistryPreparationDoesNotResolveCommittedAccounts(t *testing.T) {
 	}))
 	require.NoError(t, mgr.BeforeUpdate(ctx, current, &v1beta1.DeviceSpec{}))
 	assertSystemFile(t, filepath.Join(root, caPath(host)), ca)
+}
+
+func TestRegistryStagingRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		cleanup     bool
+		missing     bool
+		interrupted bool
+	}{
+		{name: "When preparation resumes it should replace orphaned staging"},
+		{name: "When cleanup runs after restart it should remove orphaned staging", cleanup: true},
+		{name: "When the staging directory is already missing it should clear the journal", cleanup: true, missing: true},
+		{name: "When a staged write was interrupted it should remove the temporary file", interrupted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			mgr, root := fixture(t)
+			current, desired := &v1beta1.DeviceSpec{}, spec(t, valid)
+			factory := fileio.NewReadWriterFactory(root)
+			if tc.interrupted {
+				interrupted := errors.New("staging interrupted")
+				mgr = registryconfig.NewManager(func(user v1beta1.Username) (fileio.ReadWriter, error) {
+					rw, err := factory(user)
+					return publicationReadWriter{ReadWriter: rw, replace: func(dir, name string, write func() error) error {
+						if filepath.Dir(dir) == "/tmp" && name == "auth.json" {
+							require.NoError(t, os.WriteFile(rw.PathFor(filepath.Join(dir, ".pending-auth")), []byte("partial"), 0o600))
+							return interrupted
+						}
+						return write()
+					}}, err
+				}, dataDir, registryconfig.WithAccountLookup(fixtureAccount))
+				require.ErrorIs(t, mgr.BeforeUpdate(ctx, current, desired), interrupted)
+			} else {
+				require.NoError(t, mgr.BeforeUpdate(ctx, current, desired))
+			}
+			entries := stagedDirectories(t, root)
+			require.NotEmpty(t, entries)
+			journal := filepath.Join(root, dataDir, "registry-config/staging.json")
+			data, err := os.ReadFile(journal)
+			require.NoError(t, err)
+			require.NotContains(t, string(data), secret)
+			require.Equal(t, os.FileMode(0o600), statFile(t, journal).Mode().Perm())
+			if tc.missing {
+				for _, entry := range entries {
+					require.NoError(t, os.RemoveAll(filepath.Join(root, "tmp", entry.Name())))
+				}
+			}
+
+			restarted := registryconfig.NewManager(factory, dataDir, registryconfig.WithAccountLookup(fixtureAccount))
+			t.Cleanup(func() { require.NoError(t, restarted.Cleanup()) })
+			if tc.cleanup {
+				require.NoError(t, restarted.Cleanup())
+				require.NoFileExists(t, journal)
+			} else {
+				require.NoError(t, restarted.BeforeUpdate(ctx, current, desired))
+				staged, ok := restarted.StagedPath(live(processHome))
+				require.True(t, ok)
+				assertAuth(t, staged, map[string]string{"quay.io:5000": "test:" + secret})
+			}
+			for _, entry := range entries {
+				require.NoDirExists(t, filepath.Join(root, "tmp", entry.Name()))
+			}
+		})
+	}
+}
+
+func TestRegistryStagingRequiresDurableJournal(t *testing.T) {
+	_, root := fixture(t)
+	factory := fileio.NewReadWriterFactory(root)
+	interrupted := errors.New("staging journal write interrupted")
+	mgr := registryconfig.NewManager(func(user v1beta1.Username) (fileio.ReadWriter, error) {
+		rw, err := factory(user)
+		return publicationReadWriter{ReadWriter: rw, replace: func(dir, name string, write func() error) error {
+			if name == "staging.json" {
+				return interrupted
+			}
+			return write()
+		}}, err
+	}, dataDir, registryconfig.WithAccountLookup(fixtureAccount))
+	require.ErrorIs(t, mgr.BeforeUpdate(t.Context(), &v1beta1.DeviceSpec{}, spec(t, valid)), interrupted)
+	require.Empty(t, stagedDirectories(t, root))
+	_, exists := mgr.StagedPath(live(processHome))
+	require.False(t, exists)
+}
+
+func TestRegistryStagingRecoveryRefusesUnsafeRecords(t *testing.T) {
+	for _, tc := range []struct{ name, data string }{
+		{name: "unknown version", data: `{"version":99}`},
+		{name: "invalid base", data: `{"version":1,"staging":[{"base":"/tmp/../tmp","dir":"flightctl-registry-auth-ABCDEFGHIJKLMNOPQRSTUVWXYZ"}]}`},
+		{name: "invalid directory name", data: `{"version":1,"staging":[{"base":"/tmp","dir":"../other"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, root := fixture(t)
+			path := filepath.Join(root, dataDir, "registry-config/staging.json")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			require.NoError(t, os.WriteFile(path, []byte(tc.data), 0o600))
+			t.Cleanup(func() { require.NoError(t, os.Remove(path)) })
+			require.ErrorContains(t, mgr.BeforeUpdate(t.Context(), &v1beta1.DeviceSpec{}, spec(t, valid)), "invalid registry staging journal")
+			require.Empty(t, stagedDirectories(t, root))
+		})
+	}
+}
+
+func TestRegistryStagingRecoveryRetainsFailedCleanup(t *testing.T) {
+	mgr, root := fixture(t)
+	current, desired := &v1beta1.DeviceSpec{}, spec(t, valid)
+	require.NoError(t, mgr.BeforeUpdate(t.Context(), current, desired))
+	path, ok := mgr.StagedPath(live(processHome))
+	require.True(t, ok)
+	tmp := filepath.Join(root, "tmp")
+	require.NoError(t, os.Chmod(tmp, 0o777))
+	restarted := registryconfig.NewManager(fileio.NewReadWriterFactory(root), dataDir, registryconfig.WithAccountLookup(fixtureAccount))
+	require.ErrorContains(t, restarted.BeforeUpdate(t.Context(), current, desired), "untrusted registry authentication staging directory")
+	require.FileExists(t, path)
+	journal := filepath.Join(root, dataDir, "registry-config/staging.json")
+	data, err := os.ReadFile(journal)
+	require.NoError(t, err)
+	require.Contains(t, string(data), filepath.Base(filepath.Dir(path)))
+	require.NoError(t, os.Chmod(tmp, 0o700))
+	require.NoError(t, restarted.Cleanup())
+	require.NoFileExists(t, path)
+	require.NoFileExists(t, journal)
 }

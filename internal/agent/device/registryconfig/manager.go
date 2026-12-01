@@ -40,13 +40,12 @@ type manager struct {
 	dataDir string
 	lookup  func(v1beta1.Username) (userutil.Account, error)
 
-	mu          sync.Mutex
-	preparedFor *v1beta1.DeviceSpec
-	staged      map[string]*stagedOutput
-	insecure    map[string]bool
-	authored    map[v1beta1.Username]*stagedOutput
-	// Retain previous paths while in-flight pulls can still use them.
-	all []*stagedOutput
+	mu               sync.Mutex
+	preparedFor      *v1beta1.DeviceSpec
+	staged           map[string]*stagedOutput
+	insecure         map[string]bool
+	authored         map[v1beta1.Username]*stagedOutput
+	stagingRecovered bool
 }
 
 func NewManager(factory fileio.ReadWriterFactory, dataDir string, opts ...Option) Manager {
