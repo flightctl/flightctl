@@ -46,6 +46,7 @@ func NewFlightCtlCommand() *cobra.Command {
 	cmd.AddCommand(cli.NewCmdDownload())
 	cmd.AddCommand(cli.NewCmdLogs())
 	cmd.AddCommand(cli.NewCmdApp())
+	cmd.AddCommand(cli.NewCmdMigrate(newOsGuardServices))
 
 	return cmd
 }

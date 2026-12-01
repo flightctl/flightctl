@@ -269,6 +269,11 @@ func packageModeTemplateMigrationConfigFromConfig(cfg *config.Config) tasks.Pack
 			result.TimeBudget = time.Duration(*settings.TimeBudget)
 		}
 		result.DryRun = settings.DryRun
+		if settings.Reverse.Enabled {
+			result.Reverse = true
+			result.ReverseTarget = tasks.OsGuardTarget(settings.Reverse.Target)
+			result.OperationID = settings.Reverse.OperationID
+		}
 	}
 	return result
 }

@@ -845,6 +845,21 @@ type periodicPackageModeTemplateMigrationTaskConfig struct {
 	BatchSize  *int                       `json:"batchSize,omitempty"`
 	TimeBudget *util.Duration             `json:"timeBudget,omitempty"`
 	DryRun     bool                       `json:"dryRun,omitempty"`
+	// Reverse turns the periodic run into a rollback instead of a migration.
+	Reverse periodicPackageModeTemplateMigrationReverseConfig `json:"reverse,omitempty"`
+}
+
+// periodicPackageModeTemplateMigrationReverseConfig turns the periodic
+// migration into a rollback. It is off by default, so the out-of-the-box
+// behavior stays a forward migration.
+type periodicPackageModeTemplateMigrationReverseConfig struct {
+	Enabled bool `json:"enabled,omitempty"`
+	// Target is the form guards are rewritten into, one of the values in
+	// PackageModeTemplateMigrationReverseTargets.
+	Target string `json:"target,omitempty"`
+	// OperationID names one rollback. Changing it starts a fresh rollback
+	// rather than resuming, or re-running, the previous one.
+	OperationID string `json:"operationId,omitempty"`
 }
 
 type periodicConfig struct {
@@ -893,6 +908,10 @@ const (
 	// MaxPackageModeTemplateMigrationPageSize matches the fleet-list API maximum.
 	MaxPackageModeTemplateMigrationPageSize = 1000
 )
+
+// PackageModeTemplateMigrationReverseTargets are the rewrite targets a reverse
+// run accepts.
+var PackageModeTemplateMigrationReverseTargets = []string{"predicate", "literal"}
 
 const (
 	// DefaultLabelMappingScanPageSize is the device page size used when unset.
@@ -1897,6 +1916,15 @@ func validatePeriodicPackageModeTemplateMigration(cfg *Config) error {
 	}
 	if settings.TimeBudget != nil && time.Duration(*settings.TimeBudget) <= 0 {
 		return fmt.Errorf("periodic.tasks.packageModeTemplateMigration.timeBudget must be greater than 0")
+	}
+	if settings.Reverse.Enabled {
+		if !slices.Contains(PackageModeTemplateMigrationReverseTargets, settings.Reverse.Target) {
+			return fmt.Errorf("periodic.tasks.packageModeTemplateMigration.reverse.target must be one of %s",
+				strings.Join(PackageModeTemplateMigrationReverseTargets, ", "))
+		}
+		if strings.TrimSpace(settings.Reverse.OperationID) == "" {
+			return fmt.Errorf("periodic.tasks.packageModeTemplateMigration.reverse.operationId is required when reverse is enabled")
+		}
 	}
 	return nil
 }
