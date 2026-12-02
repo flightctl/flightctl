@@ -2,7 +2,9 @@ package periodic_test
 
 import (
 	"context"
+	"net/http"
 	"testing"
+	"time"
 
 	"github.com/flightctl/flightctl/test/e2e/infra"
 	"github.com/flightctl/flightctl/test/e2e/infra/auxiliary"
@@ -22,8 +24,16 @@ func TestPeriodic(t *testing.T) {
 var _ = BeforeSuite(func() {
 	infra.SkipIfNotQuadlet("periodic outage coverage reconfigures the Quadlet periodic service")
 	Expect(setup.EnsureDefaultProviders(nil)).To(Succeed())
-	_, _, err := e2e.SetupWorkerHarnessWithoutVM()
+	harness, _, err := e2e.SetupWorkerHarnessWithoutVM()
 	Expect(err).ToNot(HaveOccurred())
+	// Earlier suites restart flightctl-api, and systemd reports it active before the gateway can reach it.
+	Eventually(func() (int, error) {
+		resp, err := harness.Client.ListRepositoriesWithResponse(harness.Context, nil)
+		if err != nil {
+			return 0, err
+		}
+		return resp.StatusCode(), nil
+	}, 2*time.Minute, time.Second).Should(Equal(http.StatusOK), "API should be reachable through the gateway")
 	gitServices, err = auxiliary.StartServices(context.Background(), []auxiliary.Service{auxiliary.ServiceGitServer})
 	Expect(err).ToNot(HaveOccurred())
 })
