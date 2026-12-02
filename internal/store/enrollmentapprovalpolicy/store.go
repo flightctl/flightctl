@@ -16,7 +16,10 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-var ErrNameReserved = fmt.Errorf("policy name is reserved: %w", flterrors.ErrDuplicateName)
+var (
+	ErrNameReserved          = fmt.Errorf("policy name is reserved: %w", flterrors.ErrDuplicateName)
+	ErrCredentialUnavailable = errors.New("enrollment credential must be issued and unrevoked")
+)
 
 type ApplyFunc = store.ApplyFunc[domain.EnrollmentApprovalPolicy]
 
@@ -102,7 +105,9 @@ func (policies *PolicyStore) Mutate(ctx context.Context, orgID uuid.UUID, name s
 			record.OrgID = orgID
 			record.Status = model.MakeJSONField(domain.EnrollmentApprovalPolicyStatus{})
 			record.ResourceVersion, record.Generation = lo.ToPtr(int64(1)), lo.ToPtr(int64(1))
-			if err := store.DB(ctx, policies.db).Clauses(clause.Returning{}).Create(record).Error; err != nil {
+			if err := policies.writePolicy(ctx, record, func(db *gorm.DB) error {
+				return db.Clauses(clause.Returning{}).Create(record).Error
+			}); err != nil {
 				return nil, persistenceError(err)
 			}
 			return record.ToApiResource()
@@ -162,11 +167,16 @@ func (policies *PolicyStore) persistUpdate(ctx context.Context, orgID uuid.UUID,
 		record.Generation = lo.ToPtr(lo.FromPtr(before.Metadata.Generation) + 1)
 	}
 	// RETURNING populates server-owned status without including it in the update.
-	result := store.DB(ctx, policies.db).Model(record).Where("org_id = ? AND name = ? AND certificate_name = ? AND resource_version = ?", orgID, name, previous.CertificateName, previous.ResourceVersion).Clauses(clause.Returning{}).Select("spec", "labels", "annotations", "resource_version", "generation", "updated_at").Updates(record)
-	if result.Error != nil {
-		return false, persistenceError(result.Error)
+	var rowsAffected int64
+	err = policies.writePolicy(ctx, record, func(db *gorm.DB) error {
+		result := db.Model(record).Where("org_id = ? AND name = ? AND certificate_name = ? AND resource_version = ?", orgID, name, previous.CertificateName, previous.ResourceVersion).Clauses(clause.Returning{}).Select("spec", "labels", "annotations", "resource_version", "generation", "updated_at").Updates(record)
+		rowsAffected = result.RowsAffected
+		return result.Error
+	})
+	if err != nil {
+		return false, persistenceError(err)
 	}
-	if result.RowsAffected != 1 {
+	if rowsAffected != 1 {
 		return true, flterrors.ErrResourceVersionConflict
 	}
 	updated, err := record.ToApiResource()
@@ -175,6 +185,30 @@ func (policies *PolicyStore) persistUpdate(ctx context.Context, orgID uuid.UUID,
 	}
 	mutation.SetResource(updated)
 	return false, nil
+}
+
+func (policies *PolicyStore) writePolicy(ctx context.Context, record *model.EnrollmentApprovalPolicy, write func(*gorm.DB) error) error {
+	if !record.Spec.Data.Enabled {
+		return write(store.DB(ctx, policies.db))
+	}
+	// Validation may have read the credential before revocation. Lock the CSR
+	// through the enabled write so revocation either sees this policy or wins
+	// first and causes the write to be rejected.
+	return store.RunInTransaction(ctx, policies.db, func(db *gorm.DB) error {
+		var credential model.CertificateSigningRequest
+		err := db.Select("status").Clauses(clause.Locking{Strength: "SHARE"}).
+			Where("org_id = ? AND name = ? AND spec IS NOT NULL", record.OrgID, record.CertificateName).Take(&credential).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrCredentialUnavailable
+		}
+		if err != nil {
+			return err
+		}
+		if credential.Status != nil && credential.Status.Data.HasRevocation() {
+			return ErrCredentialUnavailable
+		}
+		return write(db)
+	})
 }
 
 // Delete retains policy history, accounting and the reserved name.

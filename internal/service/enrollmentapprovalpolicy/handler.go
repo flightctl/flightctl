@@ -59,6 +59,8 @@ func policyErrorToAPIStatus(err error, name string, created bool) domain.Status 
 		return domain.NewFailureStatus(400, "InvalidPolicy", invalidPolicy.Error())
 	case errors.As(err, &invalidPolicyPointer):
 		return domain.NewFailureStatus(400, "InvalidPolicy", invalidPolicyPointer.Error())
+	case errors.Is(err, policystore.ErrCredentialUnavailable):
+		return domain.NewFailureStatus(400, "InvalidPolicy", policystore.ErrCredentialUnavailable.Error())
 	case errors.Is(err, ErrValidationUnavailable):
 		return domain.NewFailureStatus(503, "PolicyValidationUnavailable", ErrValidationUnavailable.Error())
 	case errors.As(err, &input):
@@ -111,7 +113,7 @@ func (handler *ServiceHandler) validateCredentialBinding(credential *domain.Cert
 
 func validateCredentialEligibility(credential *domain.CertificateSigningRequest, windowSet bool) error {
 	if credential.Status == nil || credential.Status.Certificate == nil || credential.Status.Revocation != nil {
-		return InvalidPolicyError{Message: "enrollment credential must be issued and unrevoked"}
+		return policystore.ErrCredentialUnavailable
 	}
 	certificate, err := fcrypto.ParseCertificatePEM(*credential.Status.Certificate)
 	if err != nil {
