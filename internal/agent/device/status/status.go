@@ -248,13 +248,19 @@ func (m *StatusManager) update(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, statusUpdateTimeout)
 	defer cancel()
 	err := m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
-	if errors.Is(err, client.ErrFirmwareReportSequenceConflict) && device.Status.Firmware != nil {
-		m.recoverFirmwareSequence = true
+	if device.Status.Firmware != nil && (errors.Is(err, client.ErrFirmwareReportSequenceConflict) ||
+		errors.Is(err, client.ErrFirmwareAttemptMissing)) {
+		missingAttempt := errors.Is(err, client.ErrFirmwareAttemptMissing)
+		m.recoverFirmwareSequence = !missingAttempt
 		m.omitFirmware = true
+		report := device.Status.Firmware
 		status := *device.Status
 		status.Firmware = nil
 		device.Status = &status
 		err = m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
+		if missingAttempt {
+			m.clearEligibilityWithoutAttempt(ctx, report)
+		}
 	}
 	if err != nil {
 		m.log.Warnf("Failed to update device status: %v", err)

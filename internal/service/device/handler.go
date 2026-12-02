@@ -705,7 +705,11 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	}
 	var rejection firmwareStatusRejection
 	if errors.As(err, &rejection) {
-		return nil, domain.StatusBadRequest(rejection.Error())
+		response := domain.StatusBadRequest(rejection.Error())
+		if suppliedFirmware != nil && suppliedFirmware.Attempt == nil {
+			response.Reason = domain.StatusReasonFirmwareAttemptMissing
+		}
+		return nil, response
 	}
 	return result, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 }
@@ -863,6 +867,9 @@ func applyFirmwareStatusPatchOutcome(outcome common.FirmwareStatusPatchOutcome, 
 		}
 		return nil
 	case common.FirmwareStatusRemoved:
+		if stored != nil && stored.ReportSequence != nil {
+			return errFirmwareReportSequenceConflict
+		}
 		if err := common.CheckFirmwareAttemptRetained(stored, nil); err != nil {
 			return err
 		}

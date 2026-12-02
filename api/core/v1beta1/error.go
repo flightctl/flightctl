@@ -61,6 +61,9 @@ func StatusResourceNotFound(kind, name string) Status {
 	return NewFailureStatus(http.StatusNotFound, http.StatusText(http.StatusNotFound), fmt.Sprintf("%s of name %q not found", kind, name))
 }
 
+// StatusReasonFirmwareAttemptMissing identifies a report that omits an outstanding attempt.
+const StatusReasonFirmwareAttemptMissing = "FirmwareAttemptMissing"
+
 // StatusReasonFirmwareReportSequenceConflict identifies stale or conflicting firmware reports.
 const StatusReasonFirmwareReportSequenceConflict = "FirmwareReportSequenceConflict"
 

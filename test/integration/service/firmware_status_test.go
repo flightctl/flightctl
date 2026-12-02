@@ -372,18 +372,18 @@ var _ = Describe("Firmware status writes at the write boundary", func() {
 			Expect(after.Status.Os.Image).ToNot(Equal("quay.io/example/os:2"))
 		})
 
-		It("When an outstanding attempt is committed between a status patch's load and its persistence it should reject a stale removal", func() {
+		It("When a patch removes sequenced firmware it should retain the watermark", func() {
 			finished := firmwareStatusOf(firmwareStatusDocument("attempt-0", api.FirmwareAttemptPhaseFailed, observationSchemaDigest))
+			finished.ReportSequence = lo.ToPtr(int64(20))
 			storeFirmwareStatus(finished)
-			committed := firmwareStatusOf(firmwareStatusDocument("attempt-1", api.FirmwareAttemptPhaseStaging, observationSchemaDigest))
-			done := commitConcurrently(committed)
 
 			_, status := deviceSvc.PatchDeviceStatus(ctx, orgId, deviceName, api.PatchRequest{{Op: "remove", Path: "/status/firmware"}}, true)
-
-			Expect(status.Code).To(Equal(int32(http.StatusBadRequest)), status.Message)
-			Expect(status.Message).To(ContainSubstring(attemptErasureMessage))
-			Expect(done.Load()).To(BeTrue())
-			Expect(stored().Status.Firmware.Attempt.Id).To(Equal("attempt-1"))
+			Expect(status.Code).To(Equal(int32(http.StatusConflict)), status.Message)
+			delayed := *finished
+			delayed.ReportSequence = lo.ToPtr(int64(19))
+			_, status = deviceSvc.ReplaceDeviceStatus(ctx, orgId, deviceName, statusWrite(&delayed, "quay.io/example/os:2"), true)
+			Expect(status.Code).To(Equal(int32(http.StatusConflict)), status.Message)
+			Expect(stored().Status.Firmware.ReportSequence).To(Equal(finished.ReportSequence))
 		})
 
 		It("When an outstanding attempt is committed between a status patch's load and its persistence it should keep it for a patch that omits the firmware status", func() {
