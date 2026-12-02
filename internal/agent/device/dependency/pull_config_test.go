@@ -10,6 +10,7 @@ import (
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
+	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/pkg/executer"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/poll"
@@ -183,6 +184,80 @@ func TestContainerPullAuthoredPrecedence(t *testing.T) {
 				require.NoError(t, err)
 			} else {
 				require.ErrorIs(t, err, tc.stagingError)
+			}
+		})
+	}
+}
+
+func TestOSPullAuth(t *testing.T) {
+	const image = "quay.io/systems/os:latest"
+	const authored = "{ \"auths\": {} }\n"
+	stageErr := errors.New("cannot stage OS auth")
+	for _, tc := range []struct {
+		name                        string
+		authored, generated, exists bool
+		stageErr                    error
+	}{
+		{name: "When scoped OS auth is staged it should pass the staged file", generated: true, exists: true},
+		{name: "When staged OS auth is gone it should fail instead of using default auth", generated: true},
+		{name: "When OS auth is authored it should pass its original bytes instead of generated auth", authored: true, generated: true, exists: true},
+		{name: "When authored OS auth cannot be staged it should fail without generated fallback", authored: true, generated: true, stageErr: stageErr},
+		{name: "When there is no OS auth it should preserve default Podman behavior"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := log.NewPrefixLogger("test")
+			staged := filepath.Join(t.TempDir(), "generated.json")
+			if tc.generated && tc.exists {
+				require.NoError(t, os.WriteFile(staged, []byte(`{"auths":{}}`), 0o600))
+			}
+			source := stagedConfig{generated: make(map[string]string)}
+			if tc.generated {
+				source.generated[consts.OSTreeAuthPath] = staged
+			}
+			authoredPath := filepath.Join(t.TempDir(), "authored.json")
+			source.stage = func(owner v1beta1.Username, data []byte) (string, error) {
+				require.True(t, tc.authored)
+				require.Equal(t, v1beta1.CurrentProcessUsername, owner)
+				require.Equal(t, authored, string(data))
+				if tc.stageErr != nil {
+					return "", tc.stageErr
+				}
+				return authoredPath, os.WriteFile(authoredPath, data, 0o600)
+			}
+			rooted := fileio.NewReadWriterFactory(t.TempDir())
+			resolver := NewPullConfigResolver(log, rooted, WithGeneratedConfigSource(source))
+			t.Cleanup(resolver.Cleanup)
+			desired := &v1beta1.DeviceSpec{}
+			if tc.authored {
+				desired = createDeviceSpecWithInlineConfig([]v1beta1.ConfigProviderSpec{
+					createInlineConfigProvider(t, "authored", []v1beta1.FileSpec{{Path: "/etc/ostree/./auth.json", Content: authored}}),
+				})
+			}
+			resolver.BeforeUpdate(desired)
+			opts := resolver.Options(PullConfigSpec{
+				Paths: []string{consts.OSTreeAuthPath}, OptionFn: client.WithPullSecret, UseGenerated: true, RequireStagedAuth: true,
+			})
+			exec := executer.NewMockExecuter(gomock.NewController(t))
+			rw := fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter())
+			podman := client.NewPodman(log, exec, rw, poll.Config{BaseDelay: time.Millisecond, Factor: 1, MaxSteps: 1})
+			args := []string{"pull", image}
+			if tc.authored {
+				args = append(args, "--authfile", authoredPath)
+			} else if tc.generated {
+				args = append(args, "--authfile", staged)
+			}
+			missing := tc.generated && !tc.exists && !tc.authored
+			if tc.stageErr == nil && !missing {
+				exec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", args).Return("digest", "", 0)
+			}
+			_, err := podman.Pull(t.Context(), image, opts()...)
+			switch {
+			case tc.stageErr != nil:
+				require.ErrorIs(t, err, tc.stageErr)
+			case missing:
+				require.ErrorContains(t, err, "required pull secret")
+			default:
+				require.NoError(t, err)
 			}
 		})
 	}

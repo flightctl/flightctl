@@ -22,7 +22,9 @@ type PullConfigSpec struct {
 	// Paths are ordered authored candidates, with the managed destination
 	// first; without paths only transport applies.
 	UseGenerated bool
-	User         v1beta1.Username
+	// RequireStagedAuth makes an explicitly staged generated auth file required for the pull.
+	RequireStagedAuth bool
+	User              v1beta1.Username
 }
 
 // PullConfigResolver manages the lifecycle of pull configurations
@@ -150,7 +152,11 @@ func (r *pullConfigResolver) Options(specs ...PullConfigSpec) ClientOptsFn {
 				}
 				if r.generated != nil {
 					if staged, ok := r.generated.StagedPath(paths[0]); ok {
-						opts = append(opts, spec.OptionFn(staged))
+						if spec.RequireStagedAuth {
+							opts = append(opts, client.WithRequiredPullSecret(staged, nil))
+						} else {
+							opts = append(opts, spec.OptionFn(staged))
+						}
 						continue
 					}
 				}
