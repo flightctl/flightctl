@@ -1284,102 +1284,92 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 		Status: domain.ConditionStatusTrue,
 		Reason: "Valid",
 	}
-	var previous, updated *domain.Device
-	var oldConditions, oldHoldConditions, newHoldConditions []domain.Condition
+	capabilityRecheck := slices.ContainsFunc(options, func(option RenderedDeviceOptions) bool { return option.CapabilityRecheck })
+	definitions := domain.AgentCapabilities()
 	var renderedVersion string
-	var held bool
-	_, _, _, err := h.deviceStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
+	var wrote, held bool
+	var blockedMessage string
+	updated, previous, _, err := h.deviceStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
+		renderedVersion, blockedMessage, wrote, held = "", "", false, false
 		if err := m.RequireExisting(); err != nil {
 			return err
 		}
+		device := m.Device
+		if capabilityRecheck && domain.DeviceHasStagedFleetTemplate(device) {
+			return store.ErrMutateSkipWrite
+		}
 		for _, option := range options {
-			if option.ExpectedGeneration != nil && lo.FromPtr(m.Device.Metadata.Generation) != *option.ExpectedGeneration {
+			if option.ExpectedGeneration != nil && lo.FromPtr(device.Metadata.Generation) != *option.ExpectedGeneration {
 				return flterrors.ErrResourceVersionConflict
 			}
 		}
-		// Capture pre-render conditions before applyRenderedUpdate sets SpecValid.
-		previous = snapshotDeviceForStatusUpdate(m.Device)
-		oldConditions = nil
-		updated = nil
-		renderedVersion = ""
-		held, oldHoldConditions, newHoldConditions = false, nil, nil
-		if m.Device.Status != nil {
-			oldConditions = append([]domain.Condition(nil), m.Device.Status.Conditions...)
-		}
-		if domain.DeviceRequiresFirmwareHold(m.Device) {
+		if domain.DeviceRequiresFirmwareHold(device) {
 			held = true
-			var err error
-			oldHoldConditions, newHoldConditions, err = h.holdForFirmware(ctx, orgId, m.Device)
+			_, _, err := h.holdForFirmware(ctx, orgId, device)
+			wrote = err == nil
 			return err
 		}
-		version, err := applyRenderedUpdate(m, renderedConfig, renderedApplications, renderedConfigResources, specHash, osImage, configFingerprints, forceUpdate, osHints)
+
+		candidate := &devicestore.DeviceRendered{Config: renderedConfig, Applications: renderedApplications, ConfigResources: renderedConfigResources, OsImage: osImage}
+		if osHints != nil {
+			candidate.DeltaImage = osHints.DeltaImage
+			candidate.DeltaEstimates = &devicestore.DeviceDeltaEstimates{OSDeltaSize: osHints.DeltaSize, ApplicationDeltaSizes: osHints.AppDeltaSizes}
+		}
+		input := gateInput{Device: device, Candidate: candidate, StoredRendered: m.StoredRendered}
+		missing, err := missingCapabilities(input, definitions, capabilityGates)
 		if err != nil {
 			return err
 		}
-		renderedVersion = version
-		var statusBefore *domain.DeviceStatus
-		if m.Device.Status != nil {
-			st := *m.Device.Status
-			if m.Device.Status.Conditions != nil {
-				st.Conditions = append([]domain.Condition(nil), m.Device.Status.Conditions...)
+		if missing != "" {
+			var changed bool
+			blockedMessage, changed = recordCapabilityBlock(device, missing, specHash)
+			wrote = common.UpdateServiceSideStatus(ctx, orgId, device, h.fleetStore, h.log) || changed
+		} else {
+			recovering := device.IsAgentCapabilityBlocked()
+			publish := recovering || forceUpdate
+			if !publish {
+				publish, err = renderedContentChanged(input, specHash, configFingerprints, capabilityRecheck)
+				if err != nil {
+					return err
+				}
 			}
-			statusBefore = &st
+			if publish {
+				renderedVersion, err = applyRenderedUpdate(m, candidate, specHash, configFingerprints)
+				if err != nil {
+					return err
+				}
+			}
+			if recovering {
+				setRenderedCondition(device, domain.Condition{Type: domain.ConditionTypeDeviceAgentCompatible, Status: domain.ConditionStatusTrue, Reason: "Compatible"})
+			}
+			changed := setRenderedCondition(device, specValid)
+			wrote = common.UpdateServiceSideStatus(ctx, orgId, device, h.fleetStore, h.log) || changed || publish
 		}
-		if !common.UpdateServiceSideStatus(ctx, orgId, m.Device, h.fleetStore, h.log) {
-			m.Device.Status = statusBefore
+		if !wrote {
+			return store.ErrMutateSkipWrite
 		}
-		// Always emit the update when renderedVersion advanced, even if USSS made no status change.
-		updated = m.Device
 		return nil
-	}, devicestore.WithTimestamp())
+	}, devicestore.WithStoredRendered())
 	if err != nil {
 		h.log.Errorf("Failed to update rendered device %s/%s: %v", orgId, name, err)
 		return common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 	}
-	if held {
-		if newHoldConditions != nil {
-			h.diffAndEmitConditionEvents(ctx, orgId, previous, oldHoldConditions, newHoldConditions)
+	if wrote {
+		if !held {
+			h.callbackDeviceUpdated(ctx, domain.DeviceKind, orgId, name, previous, updated, false, nil)
 		}
+		h.diffAndEmitConditionEvents(ctx, orgId, updated, serviceConditionsFromDevice(previous), serviceConditionsFromDevice(updated))
+	}
+	if held {
 		return firmwareHoldStatus(name)
 	}
-	if renderedVersion == "" {
-		h.log.Debugf("Rendered device %s/%s: no change in rendered version", orgId, name)
-		// A separate mutation, so firmware state that appeared since the
-		// rendered write was decided is checked again on its own attempts.
-		var heldUnchanged bool
-		status := h.setServiceConditions(ctx, orgId, name, func(device *domain.Device) []domain.Condition {
-			heldUnchanged = domain.DeviceRequiresFirmwareHold(device)
-			if heldUnchanged {
-				return []domain.Condition{firmwareHoldCondition()}
-			}
-			return []domain.Condition{specValid}
-		})
-		if status.Code != http.StatusOK {
-			return status
+	if blockedMessage != "" {
+		return domain.NewFailureStatus(http.StatusConflict, unsupportedCapabilitiesReason, blockedMessage)
+	}
+	if renderedVersion != "" {
+		if err := rendered.Bus.Instance().StoreAndNotify(ctx, orgId, name, renderedVersion); err != nil {
+			h.log.Errorf("Failed to publish rendered device %s/%s: %v", orgId, name, err)
 		}
-		if err := h.UpdateServerSideDeviceStatus(ctx, orgId, name); err != nil {
-			h.log.Errorf("Failed updating device status for device %s/%s: %v", orgId, name, err)
-		}
-		if heldUnchanged {
-			return firmwareHoldStatus(name)
-		}
-		return status
-	}
-	if updated != nil {
-		h.callbackDeviceUpdated(ctx, domain.DeviceKind, orgId, name, previous, updated, false, nil)
-	}
-	deviceForEvents := updated
-	if deviceForEvents == nil {
-		deviceForEvents = previous
-	}
-	if deviceForEvents != nil {
-		newConditions := append([]domain.Condition(nil), oldConditions...)
-		domain.SetStatusCondition(&newConditions, specValid)
-		h.diffAndEmitConditionEvents(ctx, orgId, deviceForEvents, oldConditions, newConditions)
-	}
-
-	if err := rendered.Bus.Instance().StoreAndNotify(ctx, orgId, name, renderedVersion); err != nil {
-		h.log.Errorf("Failed to publish rendered device %s/%s: %v", orgId, name, err)
 	}
 	return domain.StatusOK()
 }

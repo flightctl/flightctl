@@ -307,6 +307,20 @@ func decryptRenderedField(ctx context.Context, field *JSONField[json.RawMessage]
 	return raw, nil
 }
 
+// DecryptRenderedFields returns the persisted rendered arrays without overlaying the live spec.
+func (d *Device) DecryptRenderedFields(ctx context.Context) (config, applications, resources []byte, err error) {
+	if config, err = decryptRenderedField(ctx, d.RenderedConfig); err != nil {
+		return nil, nil, nil, fmt.Errorf("decrypt rendered config: %w", err)
+	}
+	if resources, err = decryptRenderedField(ctx, d.RenderedConfigResources); err != nil {
+		return nil, nil, nil, fmt.Errorf("decrypt rendered config resources: %w", err)
+	}
+	if applications, err = decryptRenderedField(ctx, d.RenderedApplications); err != nil {
+		return nil, nil, nil, fmt.Errorf("decrypt rendered applications: %w", err)
+	}
+	return config, applications, resources, nil
+}
+
 func (d *Device) ToApiResource(opts ...APIResourceOption) (*domain.Device, error) {
 	if d == nil {
 		return &domain.Device{}, nil
@@ -363,32 +377,30 @@ func (d *Device) ToApiResource(opts ...APIResourceOption) (*domain.Device, error
 		// TODO: handle multiple consoles, for now we just encapsulate our one console in a list
 		spec.Consoles = &consoles
 
-		if data, err := decryptRenderedField(ctx, d.RenderedConfig); err != nil {
-			return nil, fmt.Errorf("decrypt rendered config: %w", err)
-		} else if data != nil {
-			var config []domain.ConfigProviderSpec
-			if err := json.Unmarshal(data, &config); err != nil {
+		config, applications, resources, err := d.DecryptRenderedFields(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if config != nil {
+			var items []domain.ConfigProviderSpec
+			if err := json.Unmarshal(config, &items); err != nil {
 				return nil, fmt.Errorf("unmarshal rendered config: %w", err)
 			}
-			spec.Config = &config
+			spec.Config = &items
 		}
-		if data, err := decryptRenderedField(ctx, d.RenderedConfigResources); err != nil {
-			return nil, fmt.Errorf("decrypt rendered config resources: %w", err)
-		} else if data != nil {
-			var resources []domain.ConfigResource
-			if err := json.Unmarshal(data, &resources); err != nil {
+		if resources != nil {
+			var items []domain.ConfigResource
+			if err := json.Unmarshal(resources, &items); err != nil {
 				return nil, fmt.Errorf("unmarshal rendered config resources: %w", err)
 			}
-			spec.ConfigResources = &resources
+			spec.ConfigResources = &items
 		}
-		if data, err := decryptRenderedField(ctx, d.RenderedApplications); err != nil {
-			return nil, fmt.Errorf("decrypt rendered applications: %w", err)
-		} else if data != nil {
-			var apps []domain.ApplicationProviderSpec
-			if err := json.Unmarshal(data, &apps); err != nil {
+		if applications != nil {
+			var items []domain.ApplicationProviderSpec
+			if err := json.Unmarshal(applications, &items); err != nil {
 				return nil, fmt.Errorf("unmarshal rendered applications: %w", err)
 			}
-			spec.Applications = &apps
+			spec.Applications = &items
 		}
 
 		if d.RenderedOs != nil && d.RenderedOs.Data.Image != "" {
