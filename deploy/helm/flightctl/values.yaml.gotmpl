@@ -41,6 +41,16 @@ global:
   imagePullSecretName: ""
   # -- Image pull policy for all containers
   imagePullPolicy: IfNotPresent
+  # -- Tolerations for all pods.
+  tolerations: []
+  # -- Node selector for all pods.
+  nodeSelector: {}
+  # -- Affinity for all pods.
+  affinity: {}
+  # -- Pod security context for all pods except the delta worker and the image builder worker. kv.fsGroup and db.builtin.fsGroup take precedence.
+  podSecurityContext: {}
+  # -- Container security context for all containers that do not set their own.
+  securityContext: {}
   auth:
     # -- Type of authentication to use. Allowed values: 'k8s', 'oidc', 'aap', 'openshift', 'oauth2', or 'none'.
     # When left empty (default and recommended), authentication type is auto-detected: 'openshift' on OpenShift clusters, 'k8s' otherwise.

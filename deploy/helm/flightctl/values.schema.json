@@ -83,6 +83,28 @@
           "description": "Image pull policy for all containers.",
           "enum": ["IfNotPresent", "Always", "Never"]
         },
+        "tolerations": {
+          "type": "array",
+          "description": "Tolerations for all pods.",
+          "items": { "type": "object" }
+        },
+        "nodeSelector": {
+          "type": "object",
+          "description": "Node selector for all pods.",
+          "additionalProperties": { "type": "string" }
+        },
+        "affinity": {
+          "type": "object",
+          "description": "Affinity for all pods."
+        },
+        "podSecurityContext": {
+          "type": "object",
+          "description": "Pod security context for all pods except the delta worker and the image builder worker. kv.fsGroup and db.builtin.fsGroup take precedence."
+        },
+        "securityContext": {
+          "type": "object",
+          "description": "Container security context for all containers that do not set their own."
+        },
         "auth": {
           "type": "object",
           "description": "Authentication configuration",

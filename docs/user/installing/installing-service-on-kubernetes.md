@@ -64,6 +64,35 @@ The delta worker runs `oci-delta`, which must run as root with the `SYS_ADMIN` c
 
 You can also configure generation concurrency, job timeouts, and update wait defaults through Helm values. See [Delta generation configuration](installing-service-on-linux-configuration.md#delta-generation-configuration) for the shared `deltaGeneration` keys used by both Helm and Podman deployments.
 
+### Configuring the pod security context and scheduling
+
+Use this section if your cluster does not assign a security context to pods, or if the Flight Control pods must run on specific nodes. On OpenShift, the restricted security context constraint (SCC) runs each pod as a non-root user. On other Kubernetes distributions, most Flight Control containers run as root unless you set a security context.
+
+The Helm chart exposes the `global.podSecurityContext` and `global.securityContext` values. Set them to apply a pod and a container security context to all pods, including the Helm hook jobs and the init containers. For example, to run the pods as a non-root user:
+
+```yaml
+global:
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1001
+    runAsGroup: 0
+    fsGroup: 1001       # Required to read Secrets mounted with mode 0400
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+```
+
+Both values are optional and unset by default, which preserves the existing behavior. The delta worker and the image builder worker need elevated privileges, so they keep their own security context and do not use `global.podSecurityContext`. The `kv.fsGroup` and `db.builtin.fsGroup` values take precedence over `global.podSecurityContext.fsGroup`.
+
+> [!IMPORTANT]
+> A non-root user can only read Secrets that are mounted with mode `0400`, such as the encryption key, if `global.podSecurityContext.fsGroup` is set.
+
+To run the pods on specific nodes, such as a tainted node pool, set the `global.tolerations`, `global.nodeSelector`, and `global.affinity` values. They apply to all pods, including the delta worker and the image builder worker.
+
 ### Binding to pre-provisioned PersistentVolumes
 
 Use this section if your cluster does not support dynamic volume provisioning, or if the database or Alertmanager storage must use a specific, pre-provisioned `PersistentVolume` instead of one selected automatically by a `StorageClass`. This applies to Flight Control installations on Kubernetes, OpenShift, and MicroShift.
