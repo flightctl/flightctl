@@ -160,10 +160,10 @@ responder sends is one no originator has to decide what to do with.
 Two of these are capability-shaped and must not be confused.
 `MethodNotSupported` is a verdict about the **method**, and the REST layer
 reads it as "this agent cannot serve logs at all", reporting
-`501 CapabilityUnsupported`. A capability
-the agent lacks *within* a method it does implement — following a live stream,
-or the file source, neither of which this build has — is therefore
-`RetrievalFailed`, not `MethodNotSupported`.
+`501 CapabilityUnsupported`. Something the agent cannot do *within* a method
+it does implement — a source it will not read from, or a live stream whose
+position it could not take — is therefore `RetrievalFailed`, not
+`MethodNotSupported`.
 
 ## Lifecycle
 
