@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +28,12 @@ const (
 
 	// JournalMaxUnitLength is the longest unit name or pattern accepted.
 	JournalMaxUnitLength = devicelogs.MaxUnitLength
+
+	// JournalCursorPrefix introduces the control line journalctl writes for
+	// --show-cursor. The line is written to stdout after every entry of a
+	// finite read, so a reader that returns journal text verbatim has to
+	// separate it from content rather than pass it on as a log line.
+	JournalCursorPrefix = "-- cursor: "
 
 	// journalTimestampLayout is the systemd.time(7) absolute form, to the
 	// microsecond. The zone is appended separately: "UTC" is not a layout
@@ -116,6 +123,16 @@ var journalBootUnavailableMarkers = []string{
 	"data from the specified boot",
 	"specified boot id or offset does not exist",
 	"failed to look up boot",
+}
+
+// journalCursorLostMarkers are the lowercased stderr fragments systemd writes
+// when it cannot take the position it was asked to resume from.
+//
+// Only an unusable cursor reaches stderr. A cursor that is merely no longer in
+// the journal is seeked to approximately and reported as success, which is why
+// this is a diagnostic and not the whole defence.
+var journalCursorLostMarkers = []string{
+	"failed to seek to cursor",
 }
 
 // ValidateJournalUnit reports whether unit is a unit name or pattern this API
@@ -311,6 +328,108 @@ func WithLogMaxOutputBytes(maxBytes int) LogOptions {
 	}
 }
 
+// WithLogShowCursor asks journalctl to print the cursor of the last entry it
+// emitted, as a control line after the content.
+//
+// The cursor is an entry identity rather than a position in the rendered text,
+// which is what makes it usable to resume from: two entries can render
+// identically and can share a timestamp, so neither the text nor the clock
+// identifies an entry, and only this does.
+//
+// Nothing is printed when the filtered result is empty, because there is no
+// entry to name. A caller that needs to tell "no cursor" from "no entries"
+// learns it from the content, not from the absence of this line.
+func WithLogShowCursor() LogOptions {
+	return func(o *logOptions) {
+		o.args = append(o.args, "--show-cursor")
+	}
+}
+
+// WithLogAfterCursor resumes after the named entry, which journalctl excludes
+// while it is still present.
+//
+// Two things this does not do, both of which matter to a caller joining two
+// reads with it.
+//
+// It cannot be combined with a lower time bound: journalctl refuses --since
+// alongside a cursor outright, so an invocation carrying a cursor carries no
+// bound. The cursor does not stand in for one. Journal order is by sequence
+// number rather than by clock, so after a backward clock adjustment an entry
+// recorded later can carry an earlier timestamp and is emitted even though it
+// falls before the bound.
+//
+// It reports nothing about whether the named entry was still there. An entry
+// that has been rotated or vacuumed away is seeked to approximately and the
+// read continues from nearby, with no diagnostic and a successful exit, so
+// entries can be lost at the join without either end observing it.
+func WithLogAfterCursor(cursor string) LogOptions {
+	return func(o *logOptions) {
+		if cursor == "" {
+			o.fail(fmt.Errorf("%w: a resume cursor must not be empty", errors.ErrLogInvalidParameters))
+			return
+		}
+		// Written as one --after-cursor=VALUE element. A cursor contains '='
+		// and ';', and keeping it joined to its flag leaves no doubt that it is
+		// a value rather than the next flag.
+		o.args = append(o.args, "--after-cursor="+cursor)
+	}
+}
+
+// WithLogFollow streams entries as they are written instead of returning a
+// finite result. The invocation does not exit on its own; the caller ends it by
+// cancelling the context it was built with.
+func WithLogFollow() LogOptions {
+	return func(o *logOptions) {
+		o.args = append(o.args, "-f")
+	}
+}
+
+// WithLogAllEntries lifts the entry budget entirely.
+//
+// Following needs this explicitly. Without any -n, journalctl supplies its own
+// budget of ten entries for a follow, and that budget still bounds the first
+// pass through the output loop: a stream resuming over a backlog of more than
+// ten pending entries would deliver ten and then wait for the next write before
+// delivering the rest. Where a cursor selects the starting position the budget
+// does not move it, so lifting the budget changes delivery and nothing else.
+func WithLogAllEntries() LogOptions {
+	return func(o *logOptions) {
+		o.args = append(o.args, "-n", "all")
+	}
+}
+
+// SplitJournalCursor separates a trailing --show-cursor control line from the
+// rendered content before it.
+//
+// Only a final line carrying the marker and a value is taken. A log line that
+// happens to look like one is content wherever it is not last, and the marker
+// with nothing after it names no entry and is left alone: reporting an empty
+// cursor would be indistinguishable from having read one.
+func SplitJournalCursor(out string) (string, string) {
+	trimmed := strings.TrimSuffix(out, "\n")
+	start := strings.LastIndex(trimmed, "\n") + 1
+	cursor, ok := strings.CutPrefix(trimmed[start:], JournalCursorPrefix)
+	if !ok || cursor == "" {
+		return out, ""
+	}
+	return out[:start], cursor
+}
+
+// FollowCmd builds a streaming journalctl invocation and hands back the command
+// without starting it, so the caller owns the process and reads its output
+// incrementally.
+//
+// The argv is built exactly as it is for a finite read. WithLogMaxOutputBytes
+// does not apply: there is no buffered stdout to bound here, and a streaming
+// caller bounds what it reads itself.
+func (j *Journalctl) FollowCmd(ctx context.Context, options ...LogOptions) (*exec.Cmd, error) {
+	args, err := journalArgs(options)
+	if err != nil {
+		return nil, err
+	}
+	return j.exec.CommandContext(ctx, journalctlCommand, args...), nil
+}
+
 // Logs returns the journal as a slice of non-empty, whitespace-trimmed message
 // bodies. It is the agent's own internal log collection path and is unchanged.
 func (j *Journalctl) Logs(ctx context.Context, options ...LogOptions) ([]string, error) {
@@ -341,7 +460,9 @@ func (j *Journalctl) Output(ctx context.Context, options ...LogOptions) (string,
 	return j.run(ctx, options...)
 }
 
-func (j *Journalctl) run(ctx context.Context, options ...LogOptions) (string, error) {
+// resolveLogOptions applies the options and reports the first one that could
+// not be expressed.
+func resolveLogOptions(options []LogOptions) (logOptions, error) {
 	opts := logOptions{format: JournalFormatShort}
 	// TODO: it appears user systemd instances on RHEL distros generally write to the system journal
 	// instead of user specific ones and in fact do not even support reading from user-based journals
@@ -353,16 +474,39 @@ func (j *Journalctl) run(ctx context.Context, options ...LogOptions) (string, er
 		option(&opts)
 	}
 	if opts.err != nil {
-		return "", opts.err
+		return logOptions{}, opts.err
 	}
+	return opts, nil
+}
 
-	// journalctl is always invoked with an argv array -- never a shell string,
-	// never bash -c, never sudo -- so no filter value can be anything but data.
-	//
-	// --quiet suppresses journalctl's informational lines, of which
-	// "-- No entries --" is the one that matters: it is written to stdout, so
-	// without this flag an empty result arrives as a line of log content.
-	args := append([]string{"--no-pager", "--quiet", "-o", opts.format}, opts.args...)
+// argv renders the resolved options as a journalctl argument list.
+//
+// journalctl is always invoked with an argv array -- never a shell string,
+// never bash -c, never sudo -- so no filter value can be anything but data.
+//
+// --quiet suppresses journalctl's informational lines, of which
+// "-- No entries --" is the one that matters: it is written to stdout, so
+// without this flag an empty result arrives as a line of log content.
+func (o *logOptions) argv() []string {
+	return append([]string{"--no-pager", "--quiet", "-o", o.format}, o.args...)
+}
+
+// journalArgs resolves options straight to an argument list, for callers that
+// run journalctl themselves rather than through run.
+func journalArgs(options []LogOptions) ([]string, error) {
+	opts, err := resolveLogOptions(options)
+	if err != nil {
+		return nil, err
+	}
+	return opts.argv(), nil
+}
+
+func (j *Journalctl) run(ctx context.Context, options ...LogOptions) (string, error) {
+	opts, err := resolveLogOptions(options)
+	if err != nil {
+		return "", err
+	}
+	args := opts.argv()
 
 	var stdout, stderr string
 	var exitCode int
@@ -376,7 +520,7 @@ func (j *Journalctl) run(ctx context.Context, options ...LogOptions) (string, er
 		stdout, stderr, exitCode = j.exec.ExecuteWithContext(ctx, journalctlCommand, args...)
 	}
 	if exitCode != 0 {
-		return "", fmt.Errorf("journalctl logs: %w", classifyJournalStderr(stderr, exitCode))
+		return "", fmt.Errorf("journalctl logs: %w", ClassifyJournalFailure(stderr, exitCode))
 	}
 	if opts.maxBytes > 0 && len(stdout) > opts.maxBytes {
 		return "", fmt.Errorf("journalctl logs: %w: output exceeds %d bytes", errors.ErrLogBufferExceeded, opts.maxBytes)
@@ -385,15 +529,22 @@ func (j *Journalctl) run(ctx context.Context, options ...LogOptions) (string, er
 	return stdout, nil
 }
 
-// classifyJournalStderr maps a failed journalctl invocation onto an error.
-// Absence of the requested boot is separated out first because it is an
-// ordinary outcome of boot=previous on a device with a volatile journal, not a
-// device fault, and the caller reports it distinctly.
-func classifyJournalStderr(stderr string, exitCode int) error {
+// ClassifyJournalFailure maps a failed journalctl invocation onto an error.
+//
+// Absence of the requested boot and a refused resume position are separated
+// out first because each is a distinct outcome the caller reports its own way;
+// the generic classification below would fold the first into a plain not-found
+// and leave the second indistinguishable from any other failure.
+func ClassifyJournalFailure(stderr string, exitCode int) error {
 	lowered := strings.ToLower(stderr)
 	for _, marker := range journalBootUnavailableMarkers {
 		if strings.Contains(lowered, marker) {
 			return fmt.Errorf("%w: code: %d: %s", errors.ErrLogBootUnavailable, exitCode, strings.TrimSpace(stderr))
+		}
+	}
+	for _, marker := range journalCursorLostMarkers {
+		if strings.Contains(lowered, marker) {
+			return fmt.Errorf("%w: code: %d: %s", errors.ErrLogCursorLost, exitCode, strings.TrimSpace(stderr))
 		}
 	}
 	return errors.FromStderr(stderr, exitCode)

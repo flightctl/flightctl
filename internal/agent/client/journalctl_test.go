@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"math"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -470,4 +471,176 @@ func TestJournalctlLogsKeepsCatFormat(t *testing.T) {
 	lines, err := j.Logs(context.Background(), WithLogUnit("flightctl-agent.service"))
 	require.NoError(err)
 	require.Equal([]string{"first", "second"}, lines)
+}
+
+func TestJournalctlFollowArgumentConstruction(t *testing.T) {
+	testCases := []struct {
+		name         string
+		options      []LogOptions
+		expectedArgs []string
+	}{
+		{
+			name:         "When the cursor is requested it should ask journalctl to print it",
+			options:      []LogOptions{WithLogShowCursor()},
+			expectedArgs: []string{"--no-pager", "--quiet", "-o", "short", "--show-cursor"},
+		},
+		{
+			name:         "When a resume cursor is given it should pass it as one exclusive argv element",
+			options:      []LogOptions{WithLogAfterCursor("s=abc;i=2;b=def")},
+			expectedArgs: []string{"--no-pager", "--quiet", "-o", "short", "--after-cursor=s=abc;i=2;b=def"},
+		},
+		{
+			name:         "When following is requested it should pass -f",
+			options:      []LogOptions{WithLogFollow()},
+			expectedArgs: []string{"--no-pager", "--quiet", "-o", "short", "-f"},
+		},
+		{
+			name:         "When no entry budget applies it should pass -n all rather than rely on the follow default",
+			options:      []LogOptions{WithLogAllEntries()},
+			expectedArgs: []string{"--no-pager", "--quiet", "-o", "short", "-n", "all"},
+		},
+		{
+			name: "When a live read resumes from a cursor it should carry the cursor, no budget limit and follow",
+			options: []LogOptions{
+				WithLogUnit("flightctl-agent.service"),
+				WithLogUntilTimestamp(mustTime(t, "2026-11-17T10:00:00Z")),
+				WithLogAfterCursor("s=abc;i=2"),
+				WithLogAllEntries(),
+				WithLogFollow(),
+			},
+			expectedArgs: []string{
+				"--no-pager", "--quiet", "-o", "short",
+				"-u", "flightctl-agent.service",
+				"--until", "2026-11-17 10:00:00.000000 UTC",
+				"--after-cursor=s=abc;i=2",
+				"-n", "all",
+				"-f",
+			},
+		},
+		{
+			name:         "When a cursor value contains shell metacharacters it should stay one literal argv element",
+			options:      []LogOptions{WithLogAfterCursor("s=a; touch /tmp/x")},
+			expectedArgs: []string{"--no-pager", "--quiet", "-o", "short", "--after-cursor=s=a; touch /tmp/x"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+
+			mockExec := executer.NewMockExecuter(ctrl)
+			var got []string
+			mockExec.EXPECT().
+				CommandContext(gomock.Any(), journalctlCommand, gomock.Any()).
+				DoAndReturn(func(ctx context.Context, name string, args ...string) *exec.Cmd {
+					got = args
+					return exec.CommandContext(ctx, "true")
+				})
+
+			j := NewJournalctl(mockExec, v1beta1.Username(""))
+			cmd, err := j.FollowCmd(context.Background(), tc.options...)
+			require.NoError(err)
+			require.NotNil(cmd)
+			require.Equal(tc.expectedArgs, got)
+		})
+	}
+}
+
+func TestJournalctlFollowRejectsUnusableOptions(t *testing.T) {
+	testCases := []struct {
+		name    string
+		options []LogOptions
+	}{
+		{
+			name:    "When the resume cursor is empty it should refuse rather than follow from an unspecified position",
+			options: []LogOptions{WithLogAfterCursor("")},
+		},
+		{
+			name:    "When a filter cannot be expressed it should refuse rather than widen the stream",
+			options: []LogOptions{WithLogPriority(JournalPriority("nonsense"))},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+
+			mockExec := executer.NewMockExecuter(ctrl)
+			j := NewJournalctl(mockExec, v1beta1.Username(""))
+			cmd, err := j.FollowCmd(context.Background(), tc.options...)
+			require.ErrorIs(err, errors.ErrLogInvalidParameters)
+			require.Nil(cmd)
+		})
+	}
+}
+
+func TestSplitJournalCursor(t *testing.T) {
+	testCases := []struct {
+		name            string
+		out             string
+		expectedContent string
+		expectedCursor  string
+	}{
+		{
+			name:            "When the cursor trails the content it should be removed from the content",
+			out:             "first\nsecond\n-- cursor: s=abc;i=2\n",
+			expectedContent: "first\nsecond\n",
+			expectedCursor:  "s=abc;i=2",
+		},
+		{
+			name:            "When the cursor is the only output it should leave no content",
+			out:             "-- cursor: s=abc;i=2\n",
+			expectedContent: "",
+			expectedCursor:  "s=abc;i=2",
+		},
+		{
+			name:            "When the output is empty it should report no cursor",
+			out:             "",
+			expectedContent: "",
+			expectedCursor:  "",
+		},
+		{
+			name:            "When there is content but no cursor line it should keep every line as content",
+			out:             "first\nsecond\n",
+			expectedContent: "first\nsecond\n",
+			expectedCursor:  "",
+		},
+		{
+			name:            "When a log line resembles a cursor but is not last it should stay content",
+			out:             "-- cursor: not-the-cursor\nreal line\n",
+			expectedContent: "-- cursor: not-the-cursor\nreal line\n",
+			expectedCursor:  "",
+		},
+		{
+			name:            "When the trailing line carries the marker with no value it should stay content",
+			out:             "first\n-- cursor: \n",
+			expectedContent: "first\n-- cursor: \n",
+			expectedCursor:  "",
+		},
+		{
+			name:            "When the cursor line has no terminator it should still be recognised",
+			out:             "first\n-- cursor: s=abc;i=2",
+			expectedContent: "first\n",
+			expectedCursor:  "s=abc;i=2",
+		},
+		{
+			name:            "When a blank line precedes the cursor it should stay content",
+			out:             "first\n\n-- cursor: s=abc;i=2\n",
+			expectedContent: "first\n\n",
+			expectedCursor:  "s=abc;i=2",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			content, cursor := SplitJournalCursor(tc.out)
+			require.Equal(tc.expectedContent, content)
+			require.Equal(tc.expectedCursor, cursor)
+		})
+	}
 }
