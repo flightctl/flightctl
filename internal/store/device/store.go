@@ -1586,7 +1586,10 @@ var firmwareHoldSQL = fmt.Sprintf(`(COALESCE(jsonb_typeof(spec -> 'firmware'), '
 	COALESCE(status -> 'firmware' -> 'attempt' ->> 'phase', '') NOT IN ('%s', '%s', '%s')))`,
 	domain.FirmwareAttemptPhaseSucceeded, domain.FirmwareAttemptPhaseFailed, domain.FirmwareAttemptPhaseCanceled)
 
-// CompletionCounts is used for finding if a rollout batch is complete or to set the success percentage of the batch.
+var capabilityBlockedSQL = fmt.Sprintf(`COALESCE(service_conditions->'conditions' @> '[{"type":"%s","status":"%s"}]'::jsonb, false)`,
+	domain.ConditionTypeDeviceAgentCompatible, domain.ConditionStatusFalse)
+
+// CompletionCounts counts devices eligible to complete the rollout batch, excluding capability-blocked devices.
 // The result is a count of devices grouped by some fields:
 // - rendered_template_version: taken from the annotation 'device-controller/renderedTemplateVersion'
 // - summary_status: taken from the field 'status.summary.status'
@@ -1616,9 +1619,9 @@ func (s *DeviceStore) CompletionCounts(ctx context.Context, orgId uuid.UUID, own
 						    LIMIT 1
 							) subquery ON TRUE
 						     where
-						        org_id = ? and owner = ? and annotations ? '%s' and deleted_at is null
+						        org_id = ? and owner = ? and annotations ? '%s' and deleted_at is null and not %s
 						        group by same_rendered_version, updating_reason, same_template_version, update_timed_out`,
-		domain.DeviceAnnotationRenderedVersion, firmwareHoldSQL, domain.DeviceAnnotationRenderedTemplateVersion, domain.DeviceAnnotationSelectedForRollout),
+		domain.DeviceAnnotationRenderedVersion, firmwareHoldSQL, domain.DeviceAnnotationRenderedTemplateVersion, domain.DeviceAnnotationSelectedForRollout, capabilityBlockedSQL),
 		templateVersion,
 		updateTimeoutValue,
 		orgId,
@@ -1722,7 +1725,7 @@ func (s *DeviceStore) CountByLabels(ctx context.Context, orgId uuid.UUID, listPa
 
 	args := lo.Interleave(lo.ToAnySlice(groupBy), lo.Map(labelSymbols, func(s string, _ int) any { return gorm.Expr(quoteIdentifier(s)) }))
 	args = append(args, gorm.Expr("status -> 'summary' ->> 'status' <> 'Unknown'"), gorm.Expr("connected"))
-	args = append(args, gorm.Expr("status -> 'summary' ->> 'status' <> 'Unknown' and status -> 'config' ->> 'renderedVersion' <> annotations ->> ?",
+	args = append(args, gorm.Expr("status -> 'summary' ->> 'status' <> 'Unknown' and status -> 'config' ->> 'renderedVersion' <> annotations ->> ? and not "+capabilityBlockedSQL,
 		domain.DeviceAnnotationRenderedVersion), gorm.Expr("busy_connected"))
 
 	query.Select(strings.Join(selectList, ","), args...)
@@ -1887,24 +1890,26 @@ func (s *DeviceStore) processAwaitingReconnectAnnotation(ctx context.Context, or
 		s.log.Infof("Device %s is up to date, will be set to online status", deviceName)
 	}
 
-	// Use raw SQL with parameterized queries to avoid JSON path syntax issues
-	sql := `
+	sql := fmt.Sprintf(`
 		UPDATE devices
 		SET
-			annotations = (annotations - $1) || CASE
-				WHEN $2 THEN jsonb_build_object($3::text, 'true')
+			annotations = (annotations - ?::text) || CASE
+				WHEN ? THEN jsonb_build_object(?::text, 'true')
 				ELSE '{}'::jsonb
 			END,
 			status = jsonb_set(
 				jsonb_set(
-					jsonb_set(COALESCE(status, '{}'::jsonb), '{summary}', jsonb_build_object('status', $4::text, 'info', $5::text), true),
-					'{updated}', jsonb_build_object('status', $9::text), true
+					jsonb_set(COALESCE(status, '{}'::jsonb), '{summary}', jsonb_build_object('status', ?::text, 'info', ?::text), true),
+					'{updated}', CASE WHEN %s
+						THEN COALESCE(status->'updated', '{}'::jsonb) || jsonb_build_object('status', ?::text)
+						ELSE jsonb_build_object('status', ?::text)
+					END, true
 				),
-				'{config,renderedVersion}', to_jsonb($8::text), true
+				'{config,renderedVersion}', to_jsonb(?::text), true
 			),
 			resource_version = COALESCE(resource_version, 0) + 1
-		WHERE org_id = $6 AND name = $7 AND deleted_at IS NULL
-	`
+		WHERE org_id = ? AND name = ? AND deleted_at IS NULL
+	`, capabilityBlockedSQL)
 
 	var status string
 	if willBeConflictPaused {
@@ -1936,10 +1941,11 @@ func (s *DeviceStore) processAwaitingReconnectAnnotation(ctx context.Context, or
 		domain.DeviceAnnotationConflictPaused,
 		status,
 		infoMessage,
+		domain.DeviceUpdatedStatusOutOfDate,
+		updatedStatus,
+		deviceReportedVersionStr,
 		orgId,
 		deviceName,
-		deviceReportedVersionStr,
-		updatedStatus,
 	)
 	err := store.ErrorFromGormError(result.Error)
 	if err != nil {
