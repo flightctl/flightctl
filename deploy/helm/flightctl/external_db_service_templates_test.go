@@ -26,14 +26,17 @@ func TestExternalDBService(t *testing.T) {
 	tests := []struct {
 		name         string
 		settings     []string
+		rendered     bool
 		externalName string
 	}{
 		{
-			name: "When the database is builtin it should not render an ExternalName Service",
+			name:     "When the database is builtin it should keep its own Service",
+			rendered: true,
 		},
 		{
 			name:         "When the database is external it should render the ExternalName Service by default",
 			settings:     []string{"db.type=external", "db.external.hostname=db.example.test"},
+			rendered:     true,
 			externalName: "db.example.test",
 		},
 		{
@@ -46,7 +49,12 @@ func TestExternalDBService(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			output, err := externalDBChart(t, tc.settings...)
 			require.NoError(t, err, output)
-			spec, _ := catalogDocuments(t, output)["Service/flightctl-db"]["spec"].(map[string]any)
+			service, rendered := catalogDocuments(t, output)["Service/flightctl-db"]
+			require.Equal(t, tc.rendered, rendered)
+			if !rendered {
+				return
+			}
+			spec := service["spec"].(map[string]any)
 			if tc.externalName == "" {
 				require.NotEqual(t, "ExternalName", spec["type"])
 				return
