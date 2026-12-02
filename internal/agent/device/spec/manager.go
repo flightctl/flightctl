@@ -635,6 +635,11 @@ func (s *manager) getDeviceFromQueue(ctx context.Context) (*v1beta1.Device, bool
 		if err := s.write(ctx, Desired, desired, audit.ReasonSync); err != nil {
 			return nil, false, err
 		}
+		if s.admissionStore != nil {
+			if err := s.admissionStore.Prune(desired.Version(), desired.SpecHash()); err != nil {
+				s.log.Warnf("Failed to prune superseded policy admission state for version %s: %v", desired.Version(), err)
+			}
+		}
 	}
 
 	return desired, false, nil

@@ -5,11 +5,14 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/flightctl/flightctl/api/core/v1beta1"
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
+	deviceos "github.com/flightctl/flightctl/internal/agent/device/os"
 	"github.com/flightctl/flightctl/internal/agent/device/policy"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/poll"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -42,6 +45,13 @@ func (s *memoryPolicyAdmissionStore) Save(renderedVersion, specHash string, admi
 	return nil
 }
 
+func (s *memoryPolicyAdmissionStore) Prune(renderedVersion, specHash string) error {
+	if s.loaded && (s.renderedVersion != renderedVersion || s.specHash != specHash) {
+		s.loaded = false
+	}
+	return nil
+}
+
 func (s *memoryPolicyAdmissionStore) Clear() error {
 	s.loaded = false
 	return nil
@@ -71,6 +81,17 @@ func TestFilePolicyAdmissionStore(t *testing.T) {
 
 	_, ok = store.Load("8", "hash-7")
 	require.False(t, ok, "admission for a different rendered version must be ignored")
+	require.NoError(t, store.Save("8", "hash-8", policyAdmission{
+		downloadPolicySatisfied: true,
+		updatePolicySatisfied:   true,
+	}))
+	_, ok = store.Load("7", "hash-7")
+	require.True(t, ok, "saving another revision must preserve the existing admission")
+	require.NoError(t, store.Prune("8", "hash-8"))
+	_, ok = store.Load("7", "hash-7")
+	require.False(t, ok, "pruning the current revision must discard superseded admissions")
+	_, ok = store.Load("8", "hash-8")
+	require.True(t, ok, "pruning must retain the current revision admission")
 
 	require.NoError(t, readWriter.WriteFile(policyAdmissionFileName, []byte("not-json"), 0o600))
 	_, ok = store.Load("7", "hash-7")
@@ -120,6 +141,97 @@ func TestPolicyAdmissionSurvivesRestart(t *testing.T) {
 	got, ok := secondQueue.Next(context.Background())
 	require.True(t, ok, "an admitted revision must remain available after restart")
 	require.Equal(t, "7", got.Version())
+}
+
+func TestQueuedSpecDoesNotLoseDesiredAdmissionOnRestart(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	readWriter := fileio.NewReadWriter(
+		fileio.NewReader(fileio.WithReaderRootDir(dataDir)),
+		fileio.NewWriter(fileio.WithWriterRootDir(dataDir)),
+	)
+	logger := log.NewPrefixLogger("test")
+
+	current := newVersionedDeviceWithHash("9", "hash-current")
+	desiredA := newVersionedDeviceWithHash("10", "hash-a")
+	desiredA.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{
+		UpdateSchedule: &v1beta1.UpdateSchedule{
+			TimeZone: lo.ToPtr(v1beta1.TimeZone("UTC")),
+			OneTimeWindows: lo.ToPtr([]v1beta1.OneTimeWindow{{
+				Date:               "2000-01-01",
+				StartTime:          "00:00",
+				StartGraceDuration: "1h",
+			}}),
+		},
+	}
+	for specType, device := range map[Type]*v1beta1.Device{
+		Current:  current,
+		Desired:  desiredA,
+		Rollback: current,
+	} {
+		require.NoError(t, writeDeviceToFile(readWriter, device, string(specType)+".json"))
+	}
+
+	// Seed A's durable admission as if its one-time window was open when A was
+	// first admitted. Its fixed window is expired by the time the restarted
+	// manager evaluates it.
+	store := newFilePolicyAdmissionStore(readWriter, ".", logger)
+	require.NoError(t, store.Save(desiredA.Version(), desiredA.SpecHash(), policyAdmission{
+		downloadPolicySatisfied: true,
+		updatePolicySatisfied:   true,
+	}))
+
+	firstManager := NewManager(
+		"test-device",
+		".",
+		policy.NewManager(logger),
+		readWriter,
+		nil,
+		deviceos.Capabilities{},
+		poll.Config{},
+		poll.Config{},
+		nil,
+		nil,
+		logger,
+	)
+	require.NoError(t, firstManager.Ensure())
+
+	// Mirror consumeLatest's Sync + queue.Add handoff, stopping before
+	// getDeviceFromQueue can replace A in desired.json with B.
+	desiredB := newVersionedDeviceWithHash("11", "hash-b")
+	require.NoError(t, firstManager.policyManager.Sync(ctx, desiredB.Spec))
+	firstManager.queue.Add(ctx, desiredB)
+
+	persistedDesired, err := firstManager.Read(Desired)
+	require.NoError(t, err)
+	require.Equal(t, desiredA.Version(), persistedDesired.Version(), "B must not replace A before the simulated restart")
+	_, admitted := firstManager.admissionStore.Load(desiredB.Version(), desiredB.SpecHash())
+	require.True(t, admitted, "queueing B should persist B's ready policy state")
+
+	// A's one-time window is now expired. The new manager has no in-memory
+	// queue state and does not fetch or re-add B; it must recover A's admission
+	// from the same files that survived the restart.
+	restartedManager := NewManager(
+		"test-device",
+		".",
+		policy.NewManager(logger),
+		readWriter,
+		nil,
+		deviceos.Capabilities{},
+		poll.Config{},
+		poll.Config{},
+		nil,
+		nil,
+		logger,
+	)
+	require.NoError(t, restartedManager.Ensure())
+
+	desired, _, err := restartedManager.GetDesired(ctx)
+	require.NoError(t, err)
+	require.Equal(t, desiredA.Version(), desired.Version())
+	require.NoError(t, restartedManager.CheckPolicy(ctx, policy.Update, desiredA.Version()), "A's previously satisfied update policy must survive until A is replaced")
 }
 
 func TestPolicyAdmissionKeepsUpdateBlockedAfterRestart(t *testing.T) {
