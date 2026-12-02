@@ -103,10 +103,35 @@ func (m *manager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.De
 			return err
 		}
 	}
+	transport, err := m.transportFor(plan)
+	if err != nil {
+		return err
+	}
 	m.preparedFor = desired
 	m.staged = next
-	m.insecure = plan.insecure
+	m.transport = transport
 	return nil
+}
+
+func (m *manager) transportFor(plan desiredOutputs) (client.RegistryTransport, error) {
+	transport := client.RegistryTransport{Insecure: plan.insecure}
+	var rw fileio.ReadWriter
+	for path, file := range plan.files {
+		if file.kind != kindCA {
+			continue
+		}
+		if rw == nil {
+			var err error
+			rw, err = m.factory(v1beta1.CurrentProcessUsername)
+			if err != nil {
+				return client.RegistryTransport{}, err
+			}
+			transport.CertDirs = make(map[string]string)
+		}
+		dir := filepath.Dir(path)
+		transport.CertDirs[filepath.Base(dir)] = rw.PathFor(dir)
+	}
+	return transport, nil
 }
 
 func (m *manager) stageDesired(file output) (*stagedOutput, error) {
@@ -255,11 +280,10 @@ func (m *manager) StagedPath(livePath string) (string, bool) {
 func (m *manager) StagedTransport() client.RegistryTransport {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var transport client.RegistryTransport
-	if len(m.insecure) > 0 {
-		transport.Insecure = maps.Clone(m.insecure)
+	return client.RegistryTransport{
+		Insecure: maps.Clone(m.transport.Insecure),
+		CertDirs: maps.Clone(m.transport.CertDirs),
 	}
-	return transport
 }
 
 func (m *manager) AfterUpdate(_ context.Context, desired *v1beta1.DeviceSpec) error {
@@ -280,7 +304,7 @@ func (m *manager) Cleanup() error {
 func (m *manager) cleanupLocked(deferUntrustedParent bool) error {
 	m.preparedFor = nil
 	m.staged = nil
-	m.insecure = nil
+	m.transport = client.RegistryTransport{}
 	m.authored = nil
 	rw, err := m.factory(v1beta1.CurrentProcessUsername)
 	if err != nil {

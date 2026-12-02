@@ -20,6 +20,10 @@ var stagedTransport = RegistryTransport{
 		"http.example.com":          true,
 		"docker.io":                 true,
 	},
+	CertDirs: map[string]string{
+		"registry.example.com:5000": "/certs/registry-with-port",
+		"quay.io":                   "/certs/quay",
+	},
 }
 
 type transportCase struct {
@@ -32,7 +36,7 @@ var transportCases = []transportCase{
 	{
 		name:  "When an endpoint with an explicit port is insecure it should disable verification for that port",
 		image: "registry.example.com:5000/team/app:v1",
-		args:  []string{"--tls-verify=false"},
+		args:  []string{"--cert-dir", "/certs/registry-with-port", "--tls-verify=false"},
 	},
 	{
 		name:  "When the endpoint is insecure it should disable verification",
@@ -53,8 +57,13 @@ var transportCases = []transportCase{
 		image: "registry.example.com/team/app:v1",
 	},
 	{
-		name:  "When the endpoint has no staged settings it should pass no settings",
+		name:  "When the endpoint has a custom CA it should use it with verification enabled",
 		image: "quay.io/other/app:v1",
+		args:  []string{"--cert-dir", "/certs/quay"},
+	},
+	{
+		name:  "When the endpoint has no staged settings it should pass no settings",
+		image: "other.example.com/team/app:v1",
 	},
 }
 
@@ -132,7 +141,7 @@ func TestSkopeoCopyRegistryTransport(t *testing.T) {
 			name: "When the source is a registry it should apply its settings to the source side only",
 			src:  "docker://registry.example.com:5000/team/delta:v1",
 			dest: "oci-archive:/tmp/delta.oci",
-			args: []string{"--src-tls-verify=false"},
+			args: []string{"--src-cert-dir", "/certs/registry-with-port", "--src-tls-verify=false"},
 		},
 		{
 			name: "When the destination is a registry it should apply its settings to the destination side only",
@@ -143,8 +152,8 @@ func TestSkopeoCopyRegistryTransport(t *testing.T) {
 		{
 			name: "When both sides are registries it should configure each endpoint independently",
 			src:  "docker://quay.io/other/app:v1",
-			dest: "docker://http.example.com/app:v1",
-			args: []string{"--dest-tls-verify=false"},
+			dest: "docker://registry.example.com:5000/app:v1",
+			args: []string{"--src-cert-dir", "/certs/quay", "--dest-cert-dir", "/certs/registry-with-port", "--dest-tls-verify=false"},
 		},
 		{
 			name: "When neither side is a registry it should pass no settings",
