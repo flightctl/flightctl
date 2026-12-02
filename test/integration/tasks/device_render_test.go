@@ -1357,7 +1357,7 @@ var _ = Describe("DeviceRender", func() {
 			recurringSchedule := &api.UpdateSchedule{At: api.CronExpression("0 4 * * 1")}
 			oneTimeSchedule := &api.UpdateSchedule{OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
 				Date:               "2030-01-02",
-				At:                 "03:04",
+				StartTime:          "03:04",
 				StartGraceDuration: "1h",
 			}})}
 
@@ -1452,7 +1452,7 @@ var _ = Describe("DeviceRender", func() {
 				return &api.UpdateSchedule{
 					OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
 						Date:               "2030-01-02",
-						At:                 "03:04",
+						StartTime:          "03:04",
 						StartGraceDuration: "1h",
 					}}),
 				}
@@ -1575,7 +1575,7 @@ var _ = Describe("DeviceRender", func() {
 				UpdateSchedule: &api.UpdateSchedule{
 					OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
 						Date:               "2030-01-02",
-						At:                 "03:04",
+						StartTime:          "03:04",
 						StartGraceDuration: "1h",
 					}}),
 				},

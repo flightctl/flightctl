@@ -852,7 +852,7 @@ func TestRenderDevice_OneTimeWindowsCompatibility(t *testing.T) {
 		return &api.UpdateSchedule{
 			OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
 				Date:               "2030-01-02",
-				At:                 "03:04",
+				StartTime:          "03:04",
 				StartGraceDuration: "1h",
 			}}),
 		}

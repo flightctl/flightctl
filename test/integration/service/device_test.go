@@ -1536,7 +1536,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			recurringSchedule := &api.UpdateSchedule{At: api.CronExpression("0 4 * * 1")}
 			oneTimeSchedule := &api.UpdateSchedule{OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
 				Date:               "2030-01-02",
-				At:                 "03:04",
+				StartTime:          "03:04",
 				StartGraceDuration: "1h",
 			}})}
 			_, fleetStatus := suite.Fleet.CreateFleet(suite.Ctx, suite.OrgID, api.Fleet{

@@ -335,7 +335,7 @@ var _ = Describe("Rollout disruption budget test", func() {
 			createTestTemplateVersion(FleetName)
 			oneTimeSchedule := &api.UpdateSchedule{OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
 				Date:               "2030-01-02",
-				At:                 "03:04",
+				StartTime:          "03:04",
 				StartGraceDuration: "1h",
 			}})}
 			createDevice := func(name string, eligible *bool) {
