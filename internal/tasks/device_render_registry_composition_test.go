@@ -20,6 +20,7 @@ import (
 func TestRegistryRenderRealComposition(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
+		application   string
 		authenticated bool
 		authored      bool
 		ambiguous     bool
@@ -34,6 +35,12 @@ func TestRegistryRenderRealComposition(t *testing.T) {
 		{name: "When endpoint policies conflict it should reject rendering", conflict: true, wantError: "conflicting transport settings"},
 		{name: "When authentication is authored it should still reject endpoint policy conflicts", authenticated: true, authored: true, conflict: true, wantError: "conflicting transport settings"},
 		{name: "When device delivery is disabled it should contribute nothing", disabled: true},
+		{name: "When container runAs is omitted it should suppress ambiguous credentials with authored root auth", application: `{"name":"app","appType":"container","image":"quay.io/team/app:v1"}`, authenticated: true, authored: true, ambiguous: true},
+		{name: "When container runAs is empty it should suppress ambiguous credentials with authored root auth", application: `{"name":"app","appType":"container","runAs":"","image":"quay.io/team/app:v1"}`, authenticated: true, authored: true, ambiguous: true},
+		{name: "When Compose uses process identity it should suppress ambiguous credentials with authored root auth", application: `{"name":"app","appType":"compose","image":"quay.io/team/app:v1"}`, authenticated: true, authored: true, ambiguous: true},
+		{name: "When Quadlet runAs is omitted it should suppress ambiguous credentials with authored root auth", application: `{"name":"app","appType":"quadlet","image":"quay.io/team/app:v1"}`, authenticated: true, authored: true, ambiguous: true},
+		{name: "When a named user has authored root auth it should retain credential selection", application: `{"name":"app","appType":"container","runAs":"alice","image":"quay.io/team/app:v1"}`, authenticated: true, authored: true, ambiguous: true, wantError: "ambiguous credentials"},
+		{name: "When process identity has authored root auth it should still reject transport conflicts", application: `{"name":"app","appType":"container","image":"quay.io/team/app:v1"}`, authenticated: true, authored: true, conflict: true, wantError: "conflicting transport settings"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			org := uuid.New()
@@ -64,7 +71,11 @@ func TestRegistryRenderRealComposition(t *testing.T) {
 			repos := repositoryservice.NewMockService(gomock.NewController(t))
 			repos.EXPECT().ListRepositories(gomock.Any(), org, domain.ListRepositoriesParams{}).Return(&domain.RepositoryList{Items: repositories}, domain.StatusOK())
 			logic := NewDeviceRenderLogic(logrus.New(), nil, repos, nil, nil, newTestKVStore(), &config.Config{})
-			spec := registrySpec(t, `{"applications":[{"name":"app","appType":"container","runAs":"root","image":"quay.io/team/app:v1"}]}`)
+			application := tc.application
+			if application == "" {
+				application = `{"name":"app","appType":"container","runAs":"root","image":"quay.io/team/app:v1"}`
+			}
+			spec := registrySpec(t, `{"applications":[`+application+`]}`)
 			if tc.authored {
 				var provider domain.ConfigProviderSpec
 				require.NoError(t, provider.FromInlineConfigProviderSpec(api.InlineConfigProviderSpec{Inline: []api.FileSpec{{Path: "/root/.config/containers/auth.json", Content: "{}"}}}))
@@ -91,6 +102,10 @@ func TestRegistryRenderRealComposition(t *testing.T) {
 			require.Equal(t, repoSpec.CaCrt, resource.CaCrt)
 			require.Len(t, resource.Access, 1)
 			require.Equal(t, "team", lo.FromPtr(resource.Access[0].Scope))
+			if tc.application != "" {
+				require.Len(t, resource.Access[0].Consumers, 1)
+				require.Nil(t, resource.Access[0].Consumers[0].User, "auth fallback must preserve process execution identity")
+			}
 			if tc.authenticated && !tc.authored {
 				require.NotNil(t, resource.Access[0].Authentication)
 				auth, err := resource.Access[0].Authentication.AsDockerAuth()

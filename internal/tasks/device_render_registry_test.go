@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
+	logrustest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -62,7 +63,8 @@ func TestRegistryRenderNeeds(t *testing.T) {
 		{"When a container has an image-mount volume it should include the resolved image", `{"applications":[{"name":"app","appType":"container","image":"quay.io/team/app:v1","volumes":[{"name":"data","image":{"reference":"vol.example.com/data:v1"},"mount":{"path":"/data"}}]}]}`, []string{"quay.io/team/app:v1", "vol.example.com/data:v1"}, registryconfig.ConsumerContainer, ""},
 		{"When a Quadlet drop-in changes the image it should collect only the effective image", `{"applications":[{"name":"app","appType":"quadlet","inline":[{"path":"app.container","content":"[Container]\nImage=old.example.com/app:v1\n"},{"path":"app.container.d/override.conf","content":"[Container]\nImage=quay.io/team/app:v2\n"}]}]}`, []string{"quay.io/team/app:v2"}, registryconfig.ConsumerContainer, ""},
 		{"When Quadlet references Pod YAML it should collect workload and init images", `{"applications":[{"name":"app","appType":"quadlet","inline":[{"path":"app.kube","content":"[Kube]\nYaml=pod.yaml\n"},{"path":"pod.yaml","content":"apiVersion: v1\nkind: Pod\nspec:\n  initContainers:\n    - name: init\n      image: init.example.com/init:v1\n  containers:\n    - name: app\n      image: quay.io/team/app:v1\n"}]}]}`, []string{"init.example.com/init:v1", "quay.io/team/app:v1"}, registryconfig.ConsumerContainer, ""},
-		{"When optional inline parsing fails it should retain volume and hint needs", `{"applications":[{"name":"app","appType":"compose","inline":[{"path":"docker-compose.yaml","content":"invalid"}],"deltaImages":[{"targetImage":"quay.io/team/app:v1","targetDigest":"sha256:abc","deltaImage":"delta.example.com/app:v1"}]}]}`, []string{"quay.io/team/app:v1", "delta.example.com/app:v1"}, registryconfig.ConsumerContainer, ""},
+		{"When optional Compose parsing fails it should retain volume and hint needs", `{"applications":[{"name":"app","appType":"compose","inline":[{"path":"docker-compose.yaml","content":"invalid"}],"volumes":[{"name":"data","image":{"reference":"vol.example.com/data:v1"}}],"deltaImages":[{"targetImage":"quay.io/team/app:v1","targetDigest":"sha256:abc","deltaImage":"delta.example.com/app:v1"}]}]}`, []string{"quay.io/team/app:v1", "delta.example.com/app:v1", "vol.example.com/data:v1"}, registryconfig.ConsumerContainer, ""},
+		{"When optional Quadlet parsing fails it should retain volume and hint needs", `{"applications":[{"name":"app","appType":"quadlet","inline":[{"path":"app.kube","content":"[Kube]\nYaml=missing.yaml\n"}],"volumes":[{"name":"data","image":{"reference":"vol.example.com/data:v1"}}],"deltaImages":[{"targetImage":"quay.io/team/app:v1","targetDigest":"sha256:abc","deltaImage":"delta.example.com/app:v1"}]}]}`, []string{"quay.io/team/app:v1", "delta.example.com/app:v1", "vol.example.com/data:v1"}, registryconfig.ConsumerContainer, ""},
 		{"When an OS image is desired it should use the OS system context", `{"os":{"image":"os.example.com/team/os:v1"}}`, []string{"os.example.com/team/os:v1"}, registryconfig.ConsumerOS, "root"},
 		{"When a package has nested delta hints it should include actual delta and target locations", `{"applications":[{"name":"app","appType":"compose","image":"quay.io/packages/app:v1","deltaImages":[{"targetImage":"images.example.com/app:v1","targetDigest":"sha256:abc","deltaImage":"delta.example.com/app:v1"}]}]}`, []string{"quay.io/packages/app:v1", "images.example.com/app:v1", "delta.example.com/app:v1"}, registryconfig.ConsumerContainer, ""},
 	}
@@ -86,6 +88,52 @@ func TestRegistryRenderNeeds(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, called)
 			require.Empty(t, rendered.ConfigResources)
+		})
+	}
+}
+
+func TestRegistryRenderMalformedProviders(t *testing.T) {
+	for _, tc := range []struct {
+		name, application string
+	}{
+		{"When a container image cannot be decoded it should fail rendering", `{"name":"app","appType":"container","image":{}}`},
+		{"When a Compose image cannot be decoded it should fail rendering", `{"name":"app","appType":"compose","image":{}}`},
+		{"When a Quadlet image cannot be decoded it should fail rendering", `{"name":"app","appType":"quadlet","image":{}}`},
+		{"When a Helm image cannot be decoded it should fail rendering", `{"name":"app","appType":"helm","image":{}}`},
+		{"When a Compose inline provider cannot be decoded it should fail rendering", `{"name":"app","appType":"compose","inline":42}`},
+		{"When a Quadlet inline provider cannot be decoded it should fail rendering", `{"name":"app","appType":"quadlet","inline":42}`},
+		{"When a volume type cannot be decoded it should fail rendering", `{"name":"app","appType":"container","image":"quay.io/team/app:v1","volumes":[{"name":"data"}]}`},
+		{"When an image volume cannot be decoded it should fail rendering", `{"name":"app","appType":"container","image":"quay.io/team/app:v1","volumes":[{"name":"data","image":42}]}`},
+		{"When an image mount cannot be decoded it should fail rendering", `{"name":"app","appType":"container","image":"quay.io/team/app:v1","volumes":[{"name":"data","image":42,"mount":{"path":"/data"}}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repos := repositoryservice.NewMockService(gomock.NewController(t))
+			logic := NewDeviceRenderLogic(logrus.New(), nil, repos, nil, nil, newTestKVStore(), &config.Config{})
+			rendered, err := logic.RenderSpec(context.Background(), uuid.New(), registrySpec(t, `{"applications":[`+tc.application+`]}`))
+			require.Error(t, err)
+			require.Empty(t, rendered.ConfigResources)
+		})
+	}
+}
+
+func TestRegistryRenderIncompleteDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		name, appType, content string
+	}{
+		{"When optional Compose discovery fails it should report incomplete discovery without logging content", "compose", `{"path":"docker-compose.yaml","content":"private-content: ["}`},
+		{"When optional Quadlet discovery fails it should report incomplete discovery without logging content", "quadlet", `{"path":"app.kube","content":"[Kube]\nYaml=private-content.yaml\n"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger, hook := logrustest.NewNullLogger()
+			logic := NewDeviceRenderLogic(logger, nil, nil, nil, nil, newTestKVStore(), &config.Config{})
+			_, err := logic.RenderSpec(context.Background(), uuid.New(), registrySpec(t, `{"applications":[{"name":"app","appType":"`+tc.appType+`","inline":[`+tc.content+`]}]}`))
+			require.NoError(t, err)
+			entry := hook.LastEntry()
+			require.NotNil(t, entry)
+			require.Equal(t, logrus.WarnLevel, entry.Level)
+			require.Contains(t, entry.Message, "discovery is incomplete")
+			require.NotContains(t, entry.Message, "private-content")
+			require.NotContains(t, entry.Data, "error")
 		})
 	}
 }

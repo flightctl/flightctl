@@ -267,6 +267,47 @@ var _ = Describe("DeviceRender", func() {
 	})
 
 	Context("registry configuration", func() {
+		It("When required image decoding fails it should retain the last complete payload", func() {
+			status := api.NewDeviceStatus()
+			status.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
+			var app api.ApplicationProviderSpec
+			Expect(json.Unmarshal([]byte(`{"name":"app","appType":"container","image":{}}`), &app)).To(Succeed())
+			device := &api.Device{
+				Metadata: api.ObjectMeta{Name: &deviceName, Annotations: &map[string]string{api.DeviceAnnotationRenderedVersion: "1"}},
+				Spec:     &api.DeviceSpec{Os: &api.DeviceOsSpec{Image: "quay.io/team/new:v2"}, Applications: &[]api.ApplicationProviderSpec{app}},
+				Status:   &status,
+			}
+			old := &devicestore.DeviceRendered{
+				Config:          `[{"name":"old","inline":[{"path":"/etc/old","content":"old"}]}]`,
+				Applications:    `[{"name":"old","appType":"container","image":"quay.io/team/old:v1"}]`,
+				ConfigResources: `[{"name":"registry:quay.io","type":"registry","registry":"quay.io","scheme":"https","skipServerVerification":false,"access":[{"scope":"team","consumers":[{"type":"os","user":"root"}]}]}]`,
+				OsImage:         "quay.io/team/old:v1",
+			}
+			_, err := deviceStore.Create(ctx, orgId, device, old)
+			Expect(err).NotTo(HaveOccurred())
+			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStoreInst, nil)
+			event := api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: deviceName}}
+			Expect(logic.RenderDevice(ctx, orgId, event)).To(MatchError("decoding registry image provider"))
+			got, st := deviceSvc.GetDevice(ctx, orgId, deviceName)
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(got.Version()).To(Equal("1"))
+			condition := api.FindStatusCondition(got.Status.Conditions, api.ConditionTypeDeviceSpecValid)
+			Expect(condition).NotTo(BeNil())
+			Expect(condition.Status).To(Equal(api.ConditionStatusFalse))
+			Expect(condition.Message).To(Equal("decoding registry image provider"))
+			published, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(published.Spec.Os.Image).To(Equal(old.OsImage))
+			for _, pair := range []struct {
+				actual   interface{}
+				expected string
+			}{{published.Spec.Config, old.Config}, {published.Spec.Applications, old.Applications}, {published.Spec.ConfigResources, old.ConfigResources}} {
+				encoded, err := json.Marshal(pair.actual)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(string(encoded)).To(MatchJSON(pair.expected))
+			}
+		})
+
 		DescribeTable("When composition fails it should retain the last successful payload and allow repair", func(message string, previous bool) {
 			status := api.NewDeviceStatus()
 			status.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
