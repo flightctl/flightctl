@@ -56,7 +56,7 @@ func (f recordOutput) target() (output, bool) {
 		home, ok := strings.CutSuffix(f.Path, "/"+consts.ContainersAuthRelativePath)
 		file.account = userutil.Account{HomeDir: home, UID: f.UID, GID: f.GID}
 		return file, ok
-	case kindCA, kindPolicy:
+	case kindOSAuth, kindCA, kindPolicy:
 		return file, true
 	default:
 		return file, false
@@ -90,8 +90,8 @@ func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]stri
 
 // prepareLive installs certificates for native lookup during pulls and
 // reconciles outputs left by earlier attempts against committed intent.
-// Desired live auth and the full desired policy are applied after approval.
-func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutputs, reconcileAuth bool) error {
+// It reports whether the journal still accounts for live OS auth.
+func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutputs, reconcileAuth bool) (bool, error) {
 	files := make(map[string]output)
 	for path, file := range plan.files {
 		if file.kind == kindCA {
@@ -100,27 +100,27 @@ func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutput
 	}
 	rw, err := m.factory(v1beta1.CurrentProcessUsername)
 	if err != nil {
-		return err
+		return false, err
 	}
 	dir, err := m.openRecordDir(rw, len(files) > 0)
 	if err != nil || dir == nil {
-		return err
+		return false, err
 	}
 	defer dir.Close()
 	previous, err := m.readRecord(dir)
 	if err != nil {
-		return err
+		return false, err
 	}
 	obsolete, err := planRecordedRecovery(rw, previous, plan, committed, files, reconcileAuth)
 	if err != nil {
-		return err
+		return false, err
 	}
 	path := consts.ContainersPolicyAggregatePath
 	withdraw := false
 	if entry, ok := previous[path]; ok {
 		var tightened *output
 		if tightened, withdraw, err = provisionalPolicy(rw, entry, plan); err != nil {
-			return err
+			return false, err
 		}
 		if tightened != nil {
 			files[path] = *tightened
@@ -128,42 +128,45 @@ func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutput
 	}
 	journal, published, err := publish(ctx, rw, dir, previous, files)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if withdraw {
 		if err := ctx.Err(); err != nil {
-			return err
+			return false, err
 		}
 		entry := published[path]
 		remove := true
 		if _, authored := plan.authored.File(path); authored {
 			if remove, err = stillPublished(rw, entry); err != nil {
-				return err
+				return false, err
 			}
 		}
 		if remove {
 			if _, err := removeOutput(rw, entry, false); err != nil {
-				return err
+				return false, err
 			}
 		}
 		delete(published, path)
 	}
 	for _, path := range obsolete {
 		if err := ctx.Err(); err != nil {
-			return err
+			return false, err
 		}
 		removed, err := removeOutput(rw, published[path], true)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if removed {
 			delete(published, path)
 		}
 	}
 	if !maps.Equal(journal, published) {
-		return writeRecord(dir, published)
+		if err := writeRecord(dir, published); err != nil {
+			return false, err
+		}
 	}
-	return nil
+	_, hasOSAuth := published[consts.OSTreeAuthPath]
+	return hasOSAuth, nil
 }
 
 // planRecordedRecovery adds committed files to the preparation writes and
@@ -172,7 +175,7 @@ func planRecordedRecovery(rw fileio.ReadWriter, previous map[string]recordOutput
 	var obsolete []string
 	for _, path := range slices.Sorted(maps.Keys(previous)) {
 		entry := previous[path]
-		if entry.Kind != kindCA && (entry.Kind != kindAuth || !reconcileAuth) {
+		if entry.Kind != kindCA && !(entry.Kind.isAuth() && reconcileAuth) {
 			continue
 		}
 		if _, desired := plan.files[path]; desired {
@@ -422,6 +425,8 @@ func (m *manager) validRecordTarget(entry recordOutput) bool {
 	switch file.kind {
 	case kindAuth:
 		return m.allowedHome(file.account.HomeDir) && file.path == filepath.Join(file.account.HomeDir, consts.ContainersAuthRelativePath)
+	case kindOSAuth:
+		return file.path == consts.OSTreeAuthPath && !entry.CreatedDir
 	case kindCA:
 		host := filepath.Dir(file.path)
 		return validEndpointDir(filepath.Base(host)) && file.path == certificatePath(filepath.Base(host)) && filepath.Dir(host) == consts.ContainersCertsDir

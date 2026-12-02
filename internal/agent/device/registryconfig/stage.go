@@ -18,6 +18,7 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/client"
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
+	"github.com/flightctl/flightctl/internal/consts"
 )
 
 const (
@@ -81,24 +82,38 @@ func (m *manager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.De
 			continue
 		}
 		file := plan.files[path]
-		if file.kind != kindAuth {
+		if !file.kind.isAuth() {
 			// Pulls receive policy as explicit client options and find
 			// certificates installed at their native paths.
 			continue
 		}
-		staged := m.staged[path]
-		if staged == nil || staged.account != file.account || !bytes.Equal(staged.data, file.data) {
-			staged, err = m.stage(file)
-			if err != nil {
-				return err
-			}
+		if next[path], err = m.stageDesired(file); err != nil {
+			return err
 		}
-		next[path] = staged
+	}
+	hasLiveOSAuth, err := m.prepareLive(ctx, plan, committed, reconcileAuth)
+	if err != nil {
+		return err
+	}
+	_, authoredOSAuth := plan.authored.File(consts.OSTreeAuthPath)
+	if desired.Os != nil && hasLiveOSAuth && !authoredOSAuth && next[consts.OSTreeAuthPath] == nil {
+		// Keep the committed auth file live until approval while giving preparation an empty auth set.
+		empty := output{kind: kindOSAuth, path: consts.OSTreeAuthPath, data: []byte(`{"auths":{}}`)}
+		if next[empty.path], err = m.stageDesired(empty); err != nil {
+			return err
+		}
 	}
 	m.preparedFor = desired
 	m.staged = next
 	m.insecure = plan.insecure
-	return m.prepareLive(ctx, plan, committed, reconcileAuth)
+	return nil
+}
+
+func (m *manager) stageDesired(file output) (*stagedOutput, error) {
+	if staged := m.staged[file.path]; staged != nil && staged.account == file.account && bytes.Equal(staged.data, file.data) {
+		return staged, nil
+	}
+	return m.stage(file)
 }
 
 func (m *manager) matchingInstalledAuth(files map[string]output) (map[string]bool, error) {
@@ -191,8 +206,11 @@ func (m *manager) stage(file output) (*stagedOutput, error) {
 	if err := dir.Revalidate(); err != nil {
 		return nil, err
 	}
-	owner := fileio.Ownership{UID: file.account.UID, GID: file.account.GID}
-	if err := dir.ReplaceFileDurable(authName, file.data, authMode, fileio.WithOwner(owner)); err != nil {
+	var opts []fileio.ReplaceOption
+	if owner := file.owner(); owner != nil {
+		opts = append(opts, fileio.WithOwner(*owner))
+	}
+	if err := dir.ReplaceFileDurable(authName, file.data, authMode, opts...); err != nil {
 		return nil, err
 	}
 	return &stagedOutput{output: file, path: rw.PathFor(filepath.Join(dir.Path(), authName))}, nil
