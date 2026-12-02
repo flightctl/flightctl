@@ -87,9 +87,6 @@ func (f FirmwareSpec) UpdaterIdentityTemplated() bool {
 func (s FirmwareStatus) Validate() []error {
 	path := field.NewPath("status", "firmware")
 	var errs []error
-	if s.ReadinessOnly != nil && *s.ReadinessOnly && (s.Attempt != nil || len(s.Components) != 0) {
-		errs = append(errs, field.Forbidden(path.Child("readinessOnly"), "readiness-only reports cannot include attempt or component observations"))
-	}
 	if s.ReportSequence != nil && *s.ReportSequence < 1 {
 		errs = append(errs, field.Invalid(path.Child("reportSequence"), *s.ReportSequence, "must be positive"))
 	}

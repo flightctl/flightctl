@@ -1710,6 +1710,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Status'
+        "409":
+          description: Stale or conflicting firmware report sequence
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
         "429":
           description: Too Many Requests
           content:
@@ -9624,9 +9630,6 @@ components:
         - observedAt
         - bootID
       properties:
-        readinessOnly:
-          type: boolean
-          description: Report only eligibility. The service retains the existing attempt and component observations.
         reportSequence:
           type: integer
           format: int64

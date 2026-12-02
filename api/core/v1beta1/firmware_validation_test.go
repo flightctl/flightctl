@@ -672,11 +672,6 @@ func TestFirmwareStatusValidate(t *testing.T) {
 			mutate: func(s *FirmwareStatus) { s.Support = nil },
 		},
 		{
-			name:     "When a readiness-only report includes attempt or component data it should be rejected",
-			mutate:   func(s *FirmwareStatus) { s.ReadinessOnly = lo.ToPtr(true) },
-			wantErrs: []string{"status.firmware.readinessOnly: Forbidden"},
-		},
-		{
 			name:     "When the report sequence is zero it should be rejected",
 			mutate:   func(s *FirmwareStatus) { s.ReportSequence = lo.ToPtr(int64(0)) },
 			wantErrs: []string{"status.firmware.reportSequence: Invalid value: 0"},

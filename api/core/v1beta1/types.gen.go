@@ -2832,9 +2832,6 @@ type FirmwareStatus struct {
 	// ObservedBootTimeNs Diagnostic monotonic nanoseconds since boot when the observation was collected.
 	ObservedBootTimeNs *int64 `json:"observedBootTimeNs,omitempty"`
 
-	// ReadinessOnly Report only eligibility. The service retains the existing attempt and component observations.
-	ReadinessOnly *bool `json:"readinessOnly,omitempty"`
-
 	// ReportSequence Durable sequence for ordering firmware reports across boots. Required on full firmware status writes. Older stored statuses may omit it.
 	ReportSequence *int64 `json:"reportSequence,omitempty"`
 

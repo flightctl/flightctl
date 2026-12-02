@@ -115,9 +115,13 @@ func (m *ReadinessManager) Assess(ctx context.Context) Readiness {
 }
 
 // Status projects the current readiness without replacing attempt or component observations.
-func (m *ReadinessManager) Status(ctx context.Context, deviceStatus *api.DeviceStatus, _ ...status.CollectorOpt) error {
+func (m *ReadinessManager) Status(ctx context.Context, deviceStatus *api.DeviceStatus, options ...status.CollectorOpt) error {
 	m.statusMu.Lock()
 	defer m.statusMu.Unlock()
+	var opts status.CollectorOpts
+	for _, option := range options {
+		option(&opts)
+	}
 	readiness := m.Assess(ctx)
 	if err := ctx.Err(); err != nil {
 		return err
@@ -127,9 +131,8 @@ func (m *ReadinessManager) Status(ctx context.Context, deviceStatus *api.DeviceS
 	}
 	// Keep status deduplication effective when the readiness observation repeats.
 	previous := deviceStatus.Firmware
-	readinessOnly := previous == nil || (previous.Attempt == nil && len(previous.Components) == 0)
-	if previous != nil && previous.BootID == readiness.BootID && !previous.ObservedAt.IsZero() &&
-		previous.Components != nil && previous.ReadinessOnly != nil && *previous.ReadinessOnly == readinessOnly &&
+	if !opts.RecoverFirmwareSequence && previous != nil && previous.BootID == readiness.BootID && !previous.ObservedAt.IsZero() &&
+		previous.Components != nil &&
 		previous.ReportSequence != nil && reflect.DeepEqual(previous.Support, readiness.Support) {
 		return nil
 	}
@@ -140,44 +143,53 @@ func (m *ReadinessManager) Status(ctx context.Context, deviceStatus *api.DeviceS
 			firmwareStatus.Components = []api.FirmwareComponentStatus{}
 		}
 	}
+	sequence, recovered, err := m.nextReportSequence(ctx, readiness, opts.RecoverFirmwareSequence)
+	if err != nil {
+		return fmt.Errorf("%w: %w", status.ErrFirmwareReportUnavailable, err)
+	}
+	if recovered {
+		readiness = m.Assess(ctx)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if readiness.BootID == "" {
+			return fmt.Errorf("%w: missing boot identity after sequence recovery", status.ErrFirmwareReportUnavailable)
+		}
+	}
 	firmwareStatus.BootID = readiness.BootID
 	firmwareStatus.ObservedAt = readiness.ObservedAt
 	firmwareStatus.ObservedBootTimeNs = nil
 	firmwareStatus.Support = readiness.Support
-	firmwareStatus.ReadinessOnly = &readinessOnly
-	sequence, err := m.nextReportSequence(ctx, readiness)
-	if err != nil {
-		return fmt.Errorf("%w: %w", status.ErrFirmwareReportUnavailable, err)
-	}
 	firmwareStatus.ReportSequence = &sequence
 	deviceStatus.Firmware = &firmwareStatus
 	return nil
 }
 
 // nextReportSequence reserves the number before the report can be sent.
-func (m *ReadinessManager) nextReportSequence(ctx context.Context, readiness Readiness) (int64, error) {
+func (m *ReadinessManager) nextReportSequence(ctx context.Context, readiness Readiness, forceRecovery bool) (int64, bool, error) {
 	var previous int64
 	data, err := m.rw.ReadFileLimited(m.sequencePath, 19)
 	switch {
 	case err == nil:
 		previous, err = strconv.ParseInt(string(data), 10, 64)
 		if err != nil || previous < -maxFirmwareReportSequence || previous > maxFirmwareReportSequence {
-			return 0, fmt.Errorf("invalid firmware report sequence")
+			return 0, false, fmt.Errorf("invalid firmware report sequence")
 		}
 	case !errors.Is(err, fs.ErrNotExist):
-		return 0, fmt.Errorf("read firmware report sequence: %w", err)
+		return 0, false, fmt.Errorf("read firmware report sequence: %w", err)
 	}
-	if previous <= 0 || previous%firmwareReportSequenceRange == firmwareReportSequenceRange-1 {
+	recoverRange := forceRecovery || previous <= 0 || previous%firmwareReportSequenceRange == firmwareReportSequenceRange-1
+	if recoverRange {
 		if m.recoverSequence == nil {
-			return 0, fmt.Errorf("firmware report recovery unavailable")
+			return 0, false, fmt.Errorf("firmware report recovery unavailable")
 		}
 		previous, err = m.recoverSequence(ctx, readiness)
 		if err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
 	next := previous + 1
-	return next, m.persistReportSequence(next)
+	return next, recoverRange, m.persistReportSequence(next)
 }
 
 func (m *ReadinessManager) persistReportSequence(sequence int64) error {

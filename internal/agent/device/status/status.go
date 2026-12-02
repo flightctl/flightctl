@@ -69,15 +69,16 @@ func (m *StatusManager) CriticalChangeNotifier() func() {
 
 // StatusManager aggregates device status from various exporters.
 type StatusManager struct {
-	mu                sync.Mutex
-	deviceName        string
-	managementClient  client.Management
-	exporters         []Exporter
-	criticalExporters []Exporter
-	criticalCh        chan struct{}
-	device            *v1beta1.Device
-	lastStatus        *v1beta1.DeviceStatus
-	omitFirmware      bool
+	mu                      sync.Mutex
+	deviceName              string
+	managementClient        client.Management
+	exporters               []Exporter
+	criticalExporters       []Exporter
+	criticalCh              chan struct{}
+	device                  *v1beta1.Device
+	lastStatus              *v1beta1.DeviceStatus
+	omitFirmware            bool
+	recoverFirmwareSequence bool
 
 	log *log.PrefixLogger
 }
@@ -182,12 +183,19 @@ func (m *StatusManager) Collect(ctx context.Context, opts ...CollectorOpt) error
 func (m *StatusManager) collect(ctx context.Context, opts ...CollectorOpt) error {
 	m.reset()
 	m.omitFirmware = false
+	previousFirmware := m.device.Status.Firmware
+	if m.recoverFirmwareSequence {
+		opts = append(opts, func(o *CollectorOpts) { o.RecoverFirmwareSequence = true })
+		m.omitFirmware = true
+	}
+	firmwareUnavailable := false
 
 	errs := []error{}
 	for _, export := range m.exporters {
 		if err := export.Status(ctx, m.device.Status, opts...); err != nil {
 			if errors.Is(err, ErrFirmwareReportUnavailable) {
 				m.omitFirmware = true
+				firmwareUnavailable = true
 				m.log.Warn(err)
 				continue
 			}
@@ -196,6 +204,12 @@ func (m *StatusManager) collect(ctx context.Context, opts ...CollectorOpt) error
 			}
 			errs = append(errs, err)
 		}
+	}
+
+	if m.recoverFirmwareSequence && !firmwareUnavailable &&
+		m.device.Status.Firmware != nil && m.device.Status.Firmware != previousFirmware {
+		m.recoverFirmwareSequence = false
+		m.omitFirmware = false
 	}
 
 	if len(errs) > 0 {
@@ -220,9 +234,8 @@ func (m *StatusManager) ReloadCollect(ctx context.Context, _ *config.Config) err
 }
 
 // update pushes the current device status to the management server.
-// Returns true if the status was sent or no changes require an update.
-// Returns false on failure; lastStatus is left unchanged to allow retry.
-func (m *StatusManager) update(ctx context.Context) bool {
+// On failure, lastStatus is left unchanged to allow retry.
+func (m *StatusManager) update(ctx context.Context) error {
 	device := *m.device
 	if m.omitFirmware {
 		status := *device.Status
@@ -230,21 +243,30 @@ func (m *StatusManager) update(ctx context.Context) bool {
 		device.Status = &status
 	}
 	if reflect.DeepEqual(m.lastStatus, device.Status) {
-		return true
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, statusUpdateTimeout)
 	defer cancel()
-	if err := m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device); err != nil {
+	err := m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
+	if errors.Is(err, client.ErrFirmwareReportSequenceConflict) && device.Status.Firmware != nil {
+		m.recoverFirmwareSequence = true
+		m.omitFirmware = true
+		status := *device.Status
+		status.Firmware = nil
+		device.Status = &status
+		err = m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
+	}
+	if err != nil {
 		m.log.Warnf("Failed to update device status: %v", err)
-		return false
+		return fmt.Errorf("%w: %w", deviceerrors.ErrFailedToPushStatus, err)
 	}
 	st, ok := deepcopy.Copy(device.Status).(*v1beta1.DeviceStatus)
 	if !ok {
 		m.log.Warn("Failed to deep copy device status")
-		return false
+		return deviceerrors.ErrFailedToPushStatus
 	}
 	m.lastStatus = st
-	return true
+	return nil
 }
 
 func (m *StatusManager) Sync(ctx context.Context) error {
@@ -260,10 +282,7 @@ func (m *StatusManager) Sync(ctx context.Context) error {
 		return err
 	}
 
-	if !m.update(ctx) {
-		return deviceerrors.ErrFailedToPushStatus
-	}
-	return nil
+	return m.update(ctx)
 }
 
 func (m *StatusManager) UpdateCondition(ctx context.Context, condition v1beta1.Condition) error {
@@ -284,11 +303,7 @@ func (m *StatusManager) UpdateCondition(ctx context.Context, condition v1beta1.C
 		return nil
 	}
 
-	if !m.update(ctx) {
-		return deviceerrors.ErrFailedToPushStatus
-	}
-
-	return nil
+	return m.update(ctx)
 }
 
 // UpdateCritical runs registered patchers on a deep copy of the current status,
@@ -428,8 +443,8 @@ func (m *StatusManager) Update(ctx context.Context, updateFuncs ...UpdateStatusF
 
 	// TODO: handle retries
 
-	if !m.update(ctx) {
-		return nil, deviceerrors.ErrFailedToPushStatus
+	if err := m.update(ctx); err != nil {
+		return nil, err
 	}
 
 	return m.device.Status, nil
@@ -480,6 +495,8 @@ func SetOSImage(osStatus v1beta1.DeviceOsStatus) UpdateStatusFn {
 type CollectorOpts struct {
 	// Force forces the collection of status information from all exporters.
 	Force bool
+	// RecoverFirmwareSequence requests a new range before publishing firmware.
+	RecoverFirmwareSequence bool
 }
 
 type CollectorOpt func(*CollectorOpts)

@@ -44,7 +44,6 @@ func recoverFirmwareReportSequence(ctx context.Context, name string, client firm
 		checkPath, checkValue = "/status/firmware", stored
 		if stored.ReportSequence != nil {
 			previous = *stored.ReportSequence
-			checkPath, checkValue = firmwareReportSequencePath, previous
 		}
 	}
 	watermark := (previous/firmwareReportSequenceRange + 1) * firmwareReportSequenceRange
@@ -56,15 +55,24 @@ func recoverFirmwareReportSequence(ctx context.Context, name string, client firm
 	if err := persist(-watermark); err != nil {
 		return 0, err
 	}
-	only := true
-	device, err = client.PatchDeviceStatusWithResult(ctx, name, api.PatchRequest{
-		{Op: api.Test, Path: checkPath, Value: checkValue},
-		{Op: api.Add, Path: "/status/firmware", Value: api.FirmwareStatus{
+	patch := api.PatchRequest{{Op: api.Test, Path: checkPath, Value: checkValue}}
+	stored := device.Status.Firmware
+	if stored == nil {
+		patch = append(patch, api.PatchRequest{{Op: api.Add, Path: "/status/firmware", Value: api.FirmwareStatus{
 			BootID: readiness.BootID, ObservedAt: readiness.ObservedAt,
-			Components: []api.FirmwareComponentStatus{}, ReadinessOnly: &only,
-			ReportSequence: &watermark,
-		}},
-	})
+			Components: []api.FirmwareComponentStatus{}, ReportSequence: &watermark,
+		}}}...)
+	} else {
+		patch = append(patch, api.PatchRequest{
+			{Op: api.Add, Path: firmwareReportSequencePath, Value: watermark},
+			{Op: api.Replace, Path: "/status/firmware/bootID", Value: readiness.BootID},
+			{Op: api.Replace, Path: "/status/firmware/observedAt", Value: readiness.ObservedAt},
+		}...)
+		if stored.Support != nil {
+			patch = append(patch, api.PatchRequest{{Op: api.Remove, Path: "/status/firmware/support"}}...)
+		}
+	}
+	device, err = client.PatchDeviceStatusWithResult(ctx, name, patch)
 	if err != nil {
 		return 0, fmt.Errorf("reserve firmware report sequence range: %w", err)
 	}
