@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -432,11 +433,15 @@ func authResource(endpoint, password string, user *v1beta1.Username) v1beta1.Con
 }
 
 func startRegistry(ctx context.Context, dir, password string) (testcontainers.Container, string) {
+	return startPrivateRegistry(ctx, dir, password, nil, nil)
+}
+
+func startPrivateRegistry(ctx context.Context, dir, password string, ca []byte, caKey *ecdsa.PrivateKey) (testcontainers.Container, string) {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	Expect(err).NotTo(HaveOccurred())
 	passwd := filepath.Join(dir, "htpasswd")
 	Expect(os.WriteFile(passwd, []byte(registryUser+":"+string(hash)+"\n"), 0o600)).To(Succeed())
-	registry, err := containers.GenericStart(ctx, testcontainers.ContainerRequest{
+	request := testcontainers.ContainerRequest{
 		Image:        "quay.io/flightctl/e2eregistry:2",
 		ExposedPorts: []string{"5000/tcp"},
 		Env: map[string]string{
@@ -444,9 +449,15 @@ func startRegistry(ctx context.Context, dir, password string) (testcontainers.Co
 			"REGISTRY_AUTH_HTPASSWD_REALM": "registry-auth-test",
 			"REGISTRY_AUTH_HTPASSWD_PATH":  "/auth/htpasswd",
 		},
-		Files:      []testcontainers.ContainerFile{{HostFilePath: passwd, ContainerFilePath: "/auth/htpasswd", FileMode: 0o644}},
-		WaitingFor: wait.ForHTTP("/v2/").WithPort("5000/tcp").WithBasicAuth(registryUser, password),
-	}, false)
+		Files: []testcontainers.ContainerFile{{HostFilePath: passwd, ContainerFilePath: "/auth/htpasswd", FileMode: 0o644}},
+	}
+	ready := wait.ForHTTP("/v2/").WithPort("5000/tcp").WithBasicAuth(registryUser, password)
+	if ca != nil {
+		configureRegistryTLS(&request, dir, ca, caKey)
+		ready.WithTLS(true).WithAllowInsecure(true)
+	}
+	request.WaitingFor = ready
+	registry, err := containers.GenericStart(ctx, request, false)
 	Expect(err).NotTo(HaveOccurred())
 	DeferCleanup(registry.Terminate)
 	port, err := registry.MappedPort(ctx, "5000/tcp")
@@ -490,11 +501,7 @@ func publishFixtures(ctx context.Context, exec executer.Executer, dir, endpoint,
 	Expect(os.WriteFile(fixture, []byte("test payload"), 0o600)).To(Succeed())
 	archivePath := filepath.Join(dir, "rootfs.tar")
 	writeRootfsArchive(archivePath)
-	encoded := base64.StdEncoding.EncodeToString([]byte(registryUser + ":" + password))
-	data, err := json.Marshal(map[string]any{"auths": map[string]map[string]string{endpoint: {"auth": encoded}}})
-	Expect(err).NotTo(HaveOccurred())
-	auth := filepath.Join(dir, "publisher-auth.json")
-	Expect(os.WriteFile(auth, data, 0o600)).To(Succeed())
+	auth := publisherAuthFile(dir, endpoint, password)
 	for _, repo := range repos {
 		ref := endpoint + "/" + repo + ":latest"
 		if repo == volumeRepo {
@@ -505,6 +512,15 @@ func publishFixtures(ctx context.Context, exec executer.Executer, dir, endpoint,
 			runPodman(ctx, exec, "push", "--authfile", auth, ref)
 		}
 	}
+}
+
+func publisherAuthFile(dir, endpoint, password string) string {
+	encoded := base64.StdEncoding.EncodeToString([]byte(registryUser + ":" + password))
+	data, err := json.Marshal(map[string]any{"auths": map[string]map[string]string{endpoint: {"auth": encoded}}})
+	Expect(err).NotTo(HaveOccurred())
+	path := filepath.Join(dir, "publisher-auth.json")
+	Expect(os.WriteFile(path, data, 0o600)).To(Succeed())
+	return path
 }
 
 func writeRootfsArchive(path string) {
