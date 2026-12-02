@@ -347,7 +347,7 @@ func TestRegistryTLSConfigLoadsClientCertificates(t *testing.T) {
 	require.NoError(rw.MkdirAll(dir, 0755))
 	require.NoError(rw.WriteFile(dir+"/client.cert", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}), 0600))
 	require.NoError(rw.WriteFile(dir+"/client.key", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), 0600))
-	config, err := registryTLSConfig(rw, "registry.invalid", false)
+	config, err := registryTLSConfig(rw, "registry.invalid", false, "")
 	require.NoError(err)
 	require.Len(config.Certificates, 1)
 	require.False(config.InsecureSkipVerify)

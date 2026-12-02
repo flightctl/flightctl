@@ -74,6 +74,7 @@ func TestPullConfigResolverStagedRegistryTransport(t *testing.T) {
 	const image = "registry.example.com:5000/app:v1"
 	staged := client.RegistryTransport{
 		Insecure: map[string]bool{"registry.example.com:5000": true},
+		CertDirs: map[string]string{"registry.example.com:5000": "/certs/registry"},
 	}
 	for _, tc := range []struct {
 		name      string
@@ -86,6 +87,16 @@ func TestPullConfigResolverStagedRegistryTransport(t *testing.T) {
 			name: "When a container pull uses generated configuration it should pass the staged transport", transport: staged,
 			specs: []PullConfigSpec{{OptionFn: client.WithPullSecret, UseGenerated: true}},
 			args:  []string{"--tls-verify=false"},
+		},
+		{
+			name: "When explicit CA directories are enabled they should reach the pull with transport settings", transport: staged,
+			specs: []PullConfigSpec{{UseGenerated: true, UseGeneratedCertDirs: true}},
+			args:  []string{"--cert-dir", "/certs/registry", "--tls-verify=false"},
+		},
+		{
+			name: "When only a CA directory is staged it should preserve TLS verification", transport: client.RegistryTransport{CertDirs: staged.CertDirs},
+			specs: []PullConfigSpec{{UseGenerated: true, UseGeneratedCertDirs: true}},
+			args:  []string{"--cert-dir", "/certs/registry"},
 		},
 		{
 			name: "When a pull does not use generated configuration it should not pass the staged transport", transport: staged,

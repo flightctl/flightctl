@@ -75,13 +75,14 @@ func ListRegistryReferrers(ctx context.Context, rw fileio.ReadWriter, image stri
 			return nil, fmt.Errorf("resolve registry endpoints: %w", err)
 		}
 	}
-	// Staged settings follow the requested endpoint across every pull source,
-	// as the equivalent containers/image CLI options do.
-	insecure := options.insecureFor(image)
+	// The requested endpoint's TLS policy applies to every pull source,
+	// matching containers/image. Certificate directories are endpoint-specific.
+	insecure := options.registryTransport.Insecure[registryEndpoint(image)]
 	var failures []error
 	var empty *OCIIndex
 	for _, source := range sources {
-		index, err := registrySourceReferrers(ctx, rw, sys, source, subject.Digest(), insecure)
+		certDir := options.registryTransport.CertDirs[reference.Domain(source.Reference)]
+		index, err := registrySourceReferrers(ctx, rw, sys, source, subject.Digest(), insecure, certDir)
 		if err == nil {
 			if len(index.Manifests) > 0 {
 				return index, nil
@@ -100,7 +101,7 @@ func ListRegistryReferrers(ctx context.Context, rw fileio.ReadWriter, image stri
 	return nil, fmt.Errorf("query registry referrers: %w", errors.Join(failures...))
 }
 
-func registrySourceReferrers(ctx context.Context, rw fileio.ReadWriter, sys *types.SystemContext, source sysregistriesv2.PullSource, subject digest.Digest, stagedInsecure bool) (*OCIIndex, error) {
+func registrySourceReferrers(ctx context.Context, rw fileio.ReadWriter, sys *types.SystemContext, source sysregistriesv2.PullSource, subject digest.Digest, stagedInsecure bool, certDir string) (*OCIIndex, error) {
 	repo, err := remote.NewRepository(source.Reference.Name())
 	if err != nil {
 		return nil, err
@@ -110,7 +111,7 @@ func registrySourceReferrers(ctx context.Context, rw fileio.ReadWriter, sys *typ
 		return nil, fmt.Errorf("load registry credentials: %w", err)
 	}
 	insecure := source.Endpoint.Insecure || stagedInsecure
-	tlsConfig, err := registryTLSConfig(rw, reference.Domain(source.Reference), insecure)
+	tlsConfig, err := registryTLSConfig(rw, reference.Domain(source.Reference), insecure, certDir)
 	if err != nil {
 		return nil, err
 	}
@@ -155,8 +156,18 @@ func fetchRegistryReferrers(ctx context.Context, repo *remote.Repository, subjec
 	return index, nil
 }
 
-func registryTLSConfig(rw fileio.ReadWriter, host string, insecure bool) (*tls.Config, error) {
+func registryTLSConfig(rw fileio.ReadWriter, host string, insecure bool, certDir string) (*tls.Config, error) {
 	config := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: insecure} //nolint:gosec // Explicit containers registries.conf policy.
+	if certDir != "" {
+		entries, err := rw.ReadDir(certDir)
+		if err != nil {
+			return nil, fmt.Errorf("read registry certificate directory: %w", err)
+		}
+		if err := loadRegistryCertificates(rw, certDir, entries, config); err != nil {
+			return nil, err
+		}
+		return config, nil
+	}
 	var certDirs []string
 	if home := homedir.Get(); home != "" {
 		certDirs = append(certDirs, filepath.Join(home, ".config/containers/certs.d"))
