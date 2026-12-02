@@ -200,6 +200,12 @@ func (m *manager) Status(ctx context.Context, deviceStatus *v1beta1.DeviceStatus
 	m.applyGPU(&deviceStatus.SystemInfo)
 	m.applyKVM(&deviceStatus.SystemInfo)
 
+	oneTimeWindowsEligible := true
+	if deviceStatus.Capabilities == nil {
+		deviceStatus.Capabilities = &v1beta1.DeviceCapabilities{}
+	}
+	deviceStatus.Capabilities.OneTimeWindowsEligible = &oneTimeWindowsEligible
+
 	return nil
 }
 
@@ -490,14 +496,12 @@ func (m *manager) applyKVM(systemInfo *v1beta1.DeviceSystemInfo) {
 
 // defaultSystemInfo returns the default system info.
 func (m *manager) defaultSystemInfo() v1beta1.DeviceSystemInfo {
-	oneTimeWindowsEligible := true
 	return v1beta1.DeviceSystemInfo{
-		BootID:                 m.bootID,
-		AgentVersion:           version.Get().String(),
-		OperatingSystem:        runtime.GOOS,
-		Architecture:           runtime.GOARCH,
-		OneTimeWindowsEligible: &oneTimeWindowsEligible,
-		AdditionalProperties:   make(map[string]string),
+		BootID:               m.bootID,
+		AgentVersion:         version.Get().String(),
+		OperatingSystem:      runtime.GOOS,
+		Architecture:         runtime.GOARCH,
+		AdditionalProperties: make(map[string]string),
 	}
 }
 
