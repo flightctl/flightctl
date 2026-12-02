@@ -124,10 +124,6 @@ never upgraded into a success either: an absent or unrecognised reason is
 
 ### What this build does not do
 
-- **`follow=true` with `source=journal` validates and dispatches, and the
-  agent refuses it** with `RetrievalFailed`, so it reaches a caller as 502.
-  Following the journal needs a cursor handoff the journal source does not
-  implement. Following a file is served.
 - **`DeviceBusy` comes from the owning replica's inbound request stream being
   full**, which is the only admission bound that exists; there is no
   per-device concurrency limit.
@@ -395,6 +391,123 @@ budget is reached before the window can be filled, the request fails with
 `errors.ErrLogScanIncomplete`. It never returns a short or shifted page as a
 success, and there is no byte-based truncation on this path.
 
+## Following the journal
+
+`follow=true` with `source=journal` streams the journal: first the backlog the
+filters select, then entries written after it. Like a followed file the
+session has no end of its own — no duration ceiling, no idle deadline, and no
+budget beyond the finite backlog — and `lineOffset` is refused with `follow`,
+because a live stream has no end to count back from.
+
+It is two `journalctl` invocations joined by a cursor:
+
+| Phase | Arguments |
+|---|---|
+| Backlog | the match filters, the resolved time bounds, an entry budget if the window needs one, and `--show-cursor` |
+| Live | the match filters, the requested upper bound if there is one, `--after-cursor=<cursor>`, `-n all` and `-f` |
+
+The backlog is the ordinary scan, under the ordinary scan budget, windowed by
+`tailLines` exactly as a snapshot is.
+
+### The handoff
+
+`--show-cursor` writes one `-- cursor: <cursor>` line to stdout after the
+entries. It is stripped before the output is split into lines, so it is never
+content, never a logical line and never counted against a budget.
+
+The cursor comes from **the same invocation that produced the backlog**, so it
+names the entry that selection actually ended at rather than whatever the
+newest entry happens to be by the time anything else looks. `--after-cursor`
+excludes that entry while the journal still holds it.
+
+A cursor is an **entry identity**, not a timestamp and not an offset into the
+text. Both of the alternatives are wrong here and not marginally so: two
+entries can carry the same timestamp, and two can render to the same bytes, so
+neither identifies an entry. The journal is also ordered by sequence number
+rather than by clock, so an entry written later can carry an earlier
+timestamp.
+
+`--since` is never emitted alongside a cursor, because `journalctl` refuses
+the combination outright. **The cursor does not stand in for it.** Journal
+order is by sequence number, not by clock, so after a backward clock
+adjustment an entry recorded after the cursor can carry a timestamp earlier
+than the requested bound, and a cursor-bearing live read will emit it. A
+caller that sets `sinceSeconds` or `sinceTime` with `follow` gets the bound
+applied to the backlog and to a live read that carries no cursor, and gets
+this exception on the cursor-bearing path. The combination stays legal: the
+alternatives are refusing a request the API accepts today, or re-rendering the
+output to filter it here, and neither is worth that.
+
+The upper bound comes from the request rather than from the scan's own
+resolution, which pins an absent upper bound to the instant the scan started —
+right for a snapshot, and silence for a live stream.
+
+`-n all` is passed explicitly. Left to itself `journalctl` supplies an entry
+budget of ten for a follow, and that budget bounds the first pass through its
+output loop, so a stream resuming over more than ten pending entries would
+deliver ten and then wait for the next write before delivering the rest. Where
+a cursor selects the starting position the budget does not move it.
+
+### What the handoff does not guarantee
+
+Continuity across the join is **best effort**. Two limits are stated here
+rather than implied away, because neither is visible in the output.
+
+**A resume position that is gone is not detected.** `journalctl` seeks to a
+cursor and skips forward without testing that it landed on the entry the
+cursor named, and it reports no diagnostic and a successful exit either way.
+So if the entry is rotated or vacuumed away between the backlog invocation
+exiting and the live invocation seeking, the read resumes from somewhere
+nearby and **entries can be lost at the join with neither end observing it**.
+The window is narrowed by starting the live read before any of the backlog is
+handed on, so what the position has to survive is a process start rather than
+emission the consumer paces. It is not closed. Closing it needs
+`sd_journal_test_cursor`, and so a `libsystemd` dependency the agent does not
+take, or a machine-readable output format in place of `short`.
+
+**A lower time bound does not survive the join**, for the reason above: the
+cursor-bearing invocation cannot carry `--since`.
+
+What *is* reported is the one case that is observable. Entries selected with
+**no cursor behind them**, and a cursor the journal refuses outright, fail the
+request with `RetrievalFailed` naming the resume position. That is a refusal
+rather than a guess at where to restart, because a silent restart from the
+head would repeat everything.
+
+### An empty backlog
+
+An empty filtered result names no entry, so `--show-cursor` prints nothing and
+there is no cursor to resume after. The live read therefore takes a separate
+head-anchored scan of the filtered set rather than resuming after an entry,
+which picks up matching entries the journal still retains from before the
+backlog ran as well as entries written after it. It does **not** follow from
+now, and because the backlog delivered nothing there is nothing for it to
+repeat.
+
+The transition is announced at once either way, and the session then waits for
+the first match. A journal that is empty, or filters that match nothing, is a
+healthy waiting session and not a completed one.
+
+The `backlogComplete` record carries exactly two statements: the backlog is
+finished, and the live child has been started. It is **not** a confirmation
+that the child has taken up a reading position. `journalctl` emits nothing
+until an entry matches, so there is no acquisition signal to wait for, and an
+entry written and then removed from the journal inside that interval is not
+recovered.
+
+### Ending
+
+A followed journal ends when the caller cancels it, when the line cap is
+reached, or when something fails. The line cap and the byte ceiling are
+cumulative over the session, as they are for a followed file: reaching the cap
+ends it as a success with `truncated` on the final content record, and
+reaching the ceiling fails it.
+
+The source ending by itself is a **failure**, not a completed result. Silence
+is the healthy waiting state, and a stream that reached end of output is not
+silent. The process is stopped and reaped on every path out, including one the
+caller did not ask for.
+
 ## The file source
 
 `source=file` reads one file named by an absolute `path`. Everything about it
@@ -615,10 +728,10 @@ applies it because that is the only place the cap can be enforced without
 transferring the lines it removes first. It is line-denominated; a
 byte-denominated member remains unknown under any spelling.
 
-**This build serves finite snapshots of both sources, and follows a file.** A
-`follow` naming the journal source decodes — it is part of the schema — and is
-then refused with `RetrievalFailed`. Not `MethodNotSupported`: that reason is a
-verdict about the whole method, and the agent does implement it.
+**Both sources serve a finite snapshot and both can be followed.** A followed
+journal and a followed file differ in how they are read and not in what they
+send: the same records, the same flags, the same caps and the same terminal
+result.
 
 ### Concurrency
 
@@ -713,6 +826,7 @@ separates them for an operator.
 | `internal/agentlink/devicelogs/` | the `device.logs.get` params and payload schema, and the filter vocabulary, shared by both ends |
 | `internal/agent/client/journalctl.go` | argv construction, timestamp normalization, stderr classification |
 | `internal/agent/device/logs/journal.go` | request validation, the collect-and-widen scan |
+| `internal/agent/device/logs/journalfollow.go` | the cursor handoff, the live read, and the backlog-to-live transition |
 | `internal/agent/device/logs/logs.go` | rendered-line splitting and the window, shared with the file source |
 | `internal/agent/device/logs/file.go` | permitted roots, contained open, the finite scan, and chunked emission |
 | `internal/agent/device/logs/follow.go` | the follow poll loop, rotation detection, and generation boundaries |
