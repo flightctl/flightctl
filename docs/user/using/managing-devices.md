@@ -11,6 +11,23 @@ When the device is not yet enrolled, the agent performs service discovery to fin
 > **before it expires**, once it reaches approximately **75% of its lifetime**.
 > Renewal happens proactively to avoid service disruption and does not require user action.
 
+### Automatic enrollment approval
+
+An enrollment approval policy applies to requests authenticated with its issuing credential.
+Flight Control automatically approves an Enrollment Request when exactly one enabled policy passes the matching, TPM, issuance-window, and quota checks.
+When an enrollment approval policy is created, updated, or deleted, Flight Control re-evaluates pending requests in the organization.
+A request stays pending if no policy passes or if more than one policy passes.
+A candidate that cannot be evaluated does not prevent another candidate from passing.
+
+For a device that starts a TPM challenge, automatic evaluation waits for its result.
+A request without verified TPM can pass a policy that does not require it.
+A pending request remains available for manual approval.
+Omit `spec.approvalLimit` to allow unlimited approvals under a policy.
+Set it to `0` to block automatic approvals under that policy.
+
+The policy assigns labels from `spec.deviceLabels` and copies incoming labels listed in `spec.allowedIncomingLabels`.
+Static policy values take precedence when the same label key appears in both.
+
 ### Enrolling using the Web UI
 
 ### Enrolling using the CLI
@@ -56,6 +73,28 @@ NAME                                                  APPROVAL  APPROVER  APPROV
 ```
 
 Once approved, the device will get issued its initial management certificate and get registered to the device inventory and is now ready to be managed.
+Repeating the approval returns the recorded approver, timestamp, and labels.
+If an enrollment request changes while approval is in progress, the API returns a conflict. Review the current request before retrying approval.
+
+### Rejecting an enrollment request
+
+An authorized administrator can reject a pending Enrollment Request through the approval API:
+
+```console
+PUT /api/v1/enrollmentrequests/<name>/approval
+{"approved": false}
+```
+
+Rejection changes only that request. It does not revoke the enrollment credential, create a device, or affect other requests or enrolled devices. Flight Control records the rejecting actor and time in `status.rejection` and refuses to delete the rejected request, so the request cannot be recreated to bypass the decision.
+
+A manually rejected request is not approved by policy changes, agent resubmissions, or worker retries. To reverse the decision, explicitly approve the same request and include its current `resourceVersion`:
+
+```console
+PUT /api/v1/enrollmentrequests/<name>/approval
+{"approved": true, "resourceVersion": "<current-resource-version>"}
+```
+
+The override checks that the bound enrollment credential is still valid and not revoked, and it does not consume an automatic approval quota. The original rejection remains visible in `status.rejection` after the override.
 
 ### Overriding a failed enrollment hook
 
@@ -133,7 +172,7 @@ Revocation has the following consequences:
 
 Revocation does not evict admitted devices or stop management certificate renewal. It also does not change service client behavior.
 
-The denial does not create a terminal approval block. An administrator can approve a denied Enrollment Request explicitly later.
+Revocation denial is final for the affected request and cannot be overridden through the approval API.
 
 To list devices flagged by credential revocation, use the `status.enrollmentCredential.revoked=true` field selector. See [Filter by enrollment credential provenance](field-selectors.md#example-5-filter-by-enrollment-credential-provenance) for the command that lists flagged devices.
 

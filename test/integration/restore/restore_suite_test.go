@@ -141,7 +141,8 @@ func (s *RestoreTestSuite) Setup() {
 	eventsSvc := events.NewServiceHandler(s.EventStore, workerClient, s.Log)
 	s.Device = deviceservice.NewDeviceServiceHandler(s.DeviceStore, nil, fleetStore, eventsSvc, kvStore, "", s.Log)
 	s.Event = eventservice.NewServiceHandler(s.EventStore, eventsSvc)
-	s.EnrollmentRequest = enrollmentrequestservice.NewServiceHandler(s.EnrollmentRequestStore, s.DeviceStore, nil, caClient, kvStore, eventsSvc, s.Log, []string{}, "", "", nil, nil)
+	s.EnrollmentRequest, err = enrollmentrequestservice.NewServiceHandler(s.EnrollmentRequestStore, s.DeviceStore, nil, caClient, kvStore, eventsSvc, s.Log, []string{}, "", "", nil, nil)
+	Expect(err).NotTo(HaveOccurred())
 }
 
 // Teardown performs common cleanup for restore tests.

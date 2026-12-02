@@ -198,6 +198,19 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 			})
 			errorMessages = appendErrorMessage(errorMessages, taskName, err)
 		}
+		if shouldReevaluateEnrollment(eventWithOrgId.Event) {
+			taskName = "enrollmentAdmission"
+			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
+				admissionCtx := ctx
+				if eventWithOrgId.Event.InvolvedObject.Kind == domain.EnrollmentApprovalPolicyKind {
+					// A policy event scans the entire organization and still
+					// needs to stop when the worker shuts down.
+					admissionCtx = workerCtx
+				}
+				return ReconcileEnrollmentAdmission(admissionCtx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.EnrollmentRequestSvc)
+			})
+			errorMessages = appendErrorMessage(errorMessages, taskName, err)
+		}
 		if shouldProcessEnrollmentCredentialRevocation(eventWithOrgId.Event) {
 			taskName = "enrollmentCredentialRevocation"
 			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
@@ -494,6 +507,9 @@ func hasUpdatedFields(details *domain.EventDetails, log logrus.FieldLogger, fiel
 }
 
 func LaunchConsumers(ctx context.Context, queuesProvider queues.Provider, d TaskConsumer, numConsumers, threadsPerConsumer int) error {
+	if d.EnrollmentRequestSvc == nil {
+		return errors.New("enrollment request service is required")
+	}
 	queueNames := []string{consts.TaskQueue, consts.DeviceLabelSyncTaskQueue}
 	totalConsumers := len(queueNames) * numConsumers * threadsPerConsumer
 

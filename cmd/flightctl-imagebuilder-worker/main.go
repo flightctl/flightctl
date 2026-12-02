@@ -90,7 +90,10 @@ func main() {
 	}
 	caClient := crypto.NewCAClient(cfg.CA, ca)
 
-	server := imagebuilderworker.New(cfg, log, imageBuilderStore, db, kvStore, provider, caClient)
+	server, err := imagebuilderworker.New(cfg, log, imageBuilderStore, db, kvStore, provider, caClient)
+	if err != nil {
+		log.Fatalf("Error initializing image builder worker: %s", err)
+	}
 	if err := server.Run(ctx); err != nil {
 		log.Fatalf("Error running server: %s", err)
 	}

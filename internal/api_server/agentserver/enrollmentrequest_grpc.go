@@ -10,8 +10,10 @@ import (
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	pb "github.com/flightctl/flightctl/api/grpc/v1"
+	"github.com/flightctl/flightctl/internal/crypto"
 	fcsigner "github.com/flightctl/flightctl/internal/crypto/signer"
 	"github.com/flightctl/flightctl/internal/org"
+	"github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/tpm"
 	"github.com/flightctl/flightctl/internal/util"
@@ -312,6 +314,22 @@ func (s *AgentGrpcServer) TPMChallenge(stream pb.Enrollment_TPMChallengeServer) 
 	if err != nil {
 		s.log.Errorf("Failed to validate enrollment request %s: %v", enrollmentRequestName, err)
 		return err
+	}
+
+	if binding := enrollmentRequest.Status.EnrollmentCertificateName; binding != nil {
+		leaf, err := verifiedPeerCertificate(ctx)
+		if err != nil {
+			return err
+		}
+		orgID, ok := util.GetOrgIdFromContext(ctx)
+		if !ok {
+			orgID = org.DefaultID
+		}
+		name, allowed, _ := s.enrollmentAuthMiddleware.CSRStatusAllowsEnrollment(ctx, orgID, leaf)
+		if !allowed || lo.FromPtr(name) != *binding {
+			return status.Error(codes.PermissionDenied, "TPM challenge credential does not match the enrollment request")
+		}
+		ctx = enrollmentrequest.WithTPMChallengeCredential(ctx, crypto.CertificateDigest(leaf.Raw))
 	}
 
 	challenge, err := s.generateAndSendChallenge(stream, parsed)

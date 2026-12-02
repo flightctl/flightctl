@@ -11,6 +11,7 @@ import (
 	"github.com/flightctl/flightctl/internal/kvstore"
 	dependencyrefservice "github.com/flightctl/flightctl/internal/service/dependencyref"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
+	enrollmentrequestservice "github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
 	"github.com/flightctl/flightctl/internal/service/events"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
@@ -97,12 +98,13 @@ var _ = Describe("Device label update dispatch", func() {
 		mappingSvc, err = labelsyncmappingservice.NewServiceHandler(mappingStore, deviceStore, mustNewEvaluator(), eventSvc, log)
 		Expect(err).NotTo(HaveOccurred())
 		taskConsumer = tasks.TaskConsumer{
-			FleetSvc:            fleetSvc,
-			TemplateversionSvc:  templateVersionSvc,
-			DeviceSvc:           deviceSvc,
-			DependencyrefSvc:    dependencyrefSvc,
-			EventSvc:            taskEventSvc,
-			LabelSyncMappingSvc: mappingSvc,
+			EnrollmentRequestSvc: enrollmentrequestservice.NewMockService(ctrl),
+			FleetSvc:             fleetSvc,
+			TemplateversionSvc:   templateVersionSvc,
+			DeviceSvc:            deviceSvc,
+			DependencyrefSvc:     dependencyrefSvc,
+			EventSvc:             taskEventSvc,
+			LabelSyncMappingSvc:  mappingSvc,
 		}
 	})
 

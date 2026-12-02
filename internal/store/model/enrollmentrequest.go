@@ -14,6 +14,8 @@ import (
 
 type EnrollmentRequest struct {
 	Resource
+	// TPMCredentialDigest binds a verified TPM result to the authenticated issuing leaf.
+	TPMCredentialDigest string
 
 	// The desired state of the enrollment request, stored as opaque JSON object.
 	Spec *JSONField[domain.EnrollmentRequestSpec] `gorm:"type:jsonb"`

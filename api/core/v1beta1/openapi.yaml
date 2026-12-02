@@ -8922,6 +8922,10 @@ components:
         approved:
           type: boolean
           description: Indicates whether the request has been approved.
+        resourceVersion:
+          type: string
+          writeOnly: true
+          description: Expected EnrollmentRequest resource version. Required to explicitly approve a manually rejected request; for pending requests it prevents a decision that races another decision.
       required:
         - approved
     EnrollmentRequestApprovalStatus:
@@ -9077,6 +9081,14 @@ components:
           maxLength: 253
           pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
           description: Optional tenant-local enrollment credential CSR reference. Consumers must resolve authoritative state before use; absence does not prevent enrollment.
+        enrollmentPolicyName:
+          type: string
+          readOnly: true
+          description: The enrollment approval policy that approved this request.
+        enrollmentPolicyResourceVersion:
+          type: string
+          readOnly: true
+          description: The resource version of the enrollment approval policy used for automatic approval.
         certificate:
           type: string
           description: 'The PEM-encoded signed certificate.'
@@ -9087,9 +9099,30 @@ components:
             $ref: '#/components/schemas/Condition'
         approval:
           $ref: '#/components/schemas/EnrollmentRequestApprovalStatus'
+        rejection:
+          $ref: '#/components/schemas/EnrollmentRequestRejectionStatus'
       required:
         - conditions
       description: EnrollmentRequestStatus represents information about the status of a EnrollmentRequest.
+
+    EnrollmentRequestRejectionStatus:
+      type: object
+      description: EnrollmentRequestRejectionStatus is the retained server-owned snapshot of a committed manual rejection.
+      properties:
+        rejectedAt:
+          type: string
+          format: date-time
+          description: The time at which the request was rejected.
+        rejectedBy:
+          type: string
+          description: The name of the rejecter.
+        reason:
+          type: string
+          description: The service-generated rejection reason.
+      required:
+        - rejectedAt
+        - rejectedBy
+        - reason
 
     PreEnrollmentActionResult:
       type: object
@@ -10538,6 +10571,7 @@ components:
       enum:
       - 'Approved'              # EnrollmentRequest
       - 'TPMVerified'           # EnrollmentRequest
+      - 'AutoApprovalPending'   # EnrollmentRequest
       - 'Approved'              # CertificateSigningRequest
       - 'Denied'                # EnrollmentRequest, CertificateSigningRequest
       - 'Failed'                # CertificateSigningRequest
@@ -10561,6 +10595,7 @@ components:
       x-enum-varnames:
       - EnrollmentRequestApproved
       - EnrollmentRequestTPMVerified
+      - EnrollmentRequestAutoApprovalPending
       - CertificateSigningRequestApproved
       - CertificateSigningRequestDenied
       - CertificateSigningRequestFailed

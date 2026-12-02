@@ -19,6 +19,8 @@ Volume=/etc/flightctl/flightctl-worker/registries.conf.d:/etc/containers/registr
 Volume=/etc/flightctl/ssh:/etc/flightctl/ssh:ro,z
 Volume=/etc/flightctl/encryption:/root/.flightctl/encryption:ro,z
 Volume=/etc/flightctl/pki/db:/root/.flightctl/certs/db:ro,z
+Volume=/etc/flightctl/pki/flightctl-api/client-signer.crt:/root/.flightctl/certs/enrollment/client-signer.crt:ro,z
+Volume=/etc/flightctl/pki/flightctl-api/client-signer.key:/root/.flightctl/certs/enrollment/client-signer.key:ro,z
 
 [Service]
 Restart=always
