@@ -25,7 +25,6 @@ import (
 	imagepruning "github.com/flightctl/flightctl/internal/agent/device/image_pruning"
 	"github.com/flightctl/flightctl/internal/agent/device/lifecycle"
 	"github.com/flightctl/flightctl/internal/agent/device/link"
-	"github.com/flightctl/flightctl/internal/agent/device/logs"
 	"github.com/flightctl/flightctl/internal/agent/device/os"
 	"github.com/flightctl/flightctl/internal/agent/device/policy"
 	"github.com/flightctl/flightctl/internal/agent/device/registryconfig"
@@ -576,7 +575,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	// executer: it reads through os.Root inside a permitted root compiled
 	// into it, which is also why it takes no path configuration here. Both
 	// sets of budgets are the defaults; none is a configuration key.
-	linkJournal := logs.NewJournal(a.log, client.NewJournalctl(exec, v1beta1.RootUsername))
+	linkJournal := link.NewJournalSource(a.log, client.NewJournalctl(exec, v1beta1.RootUsername))
 	startAsync(link.NewManager(identityProvider, &a.config.ManagementService.Config, a.log,
 		link.Handlers(linkJournal, link.NewFileSource(a.log), a.log)).Run)
 

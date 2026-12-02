@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -53,9 +54,9 @@ const eventTimeout = 10 * time.Second
 
 // fakeJournalctl stands in for the journalctl binary on the device.
 //
-// Only the bounded-output call is implemented, because that is the only one
-// the journal source makes: every invocation it builds carries a working
-// buffer bound.
+// Two calls are implemented: the bounded-output one every finite read makes,
+// and the command the journal source builds for a live read. The rest are not
+// reachable from the source and say so.
 type fakeJournalctl struct {
 	mu       sync.Mutex
 	stdout   string
@@ -73,6 +74,52 @@ type fakeJournalctl struct {
 	// cancelled. It is the evidence that cancelling a request really stopped
 	// the device-side work rather than only fixing the outcome locally.
 	abandoned atomic.Int64
+
+	// liveCalls is the argv of each live read, kept apart from calls so a
+	// spec can assert what the follow asked for without counting backlog
+	// invocations.
+	liveCalls [][]string
+	// liveOut, when set, is what the live read emits before ending. Left
+	// unset, a live read blocks until its context is cancelled, which is what
+	// a healthy follow on a quiet journal does.
+	liveOut *string
+	// liveStarted is closed when the first live read begins.
+	liveStarted     chan struct{}
+	liveStartedOnce sync.Once
+}
+
+// followReturns makes the live read emit out and then end, so a spec that
+// drives a follow to completion does not depend on wall-clock timing.
+func (f *fakeJournalctl) followReturns(out string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.liveOut = &out
+}
+
+// liveArgsOf returns the argv of the n-th live read.
+func (f *fakeJournalctl) liveArgsOf(n int) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n >= len(f.liveCalls) {
+		return nil
+	}
+	return append([]string(nil), f.liveCalls[n]...)
+}
+
+func (f *fakeJournalctl) liveCallCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.liveCalls)
+}
+
+// awaitLive blocks until a live read has begun.
+func (f *fakeJournalctl) awaitLive() {
+	GinkgoHelper()
+	select {
+	case <-f.liveStarted:
+	case <-time.After(30 * time.Second):
+		Fail("no live journal read was started")
+	}
 }
 
 func (f *fakeJournalctl) answerWith(stdout, stderr string, exitCode int) {
@@ -137,8 +184,32 @@ func (f *fakeJournalctl) ExecuteWithBoundedOutputFromDir(ctx context.Context, _ 
 	return stdout, stderr, exitCode
 }
 
-func (f *fakeJournalctl) CommandContext(context.Context, string, ...string) *exec.Cmd {
-	panic("the journal source never builds a command directly")
+// CommandContext builds the live half of a followed journal. The relay is a
+// real child process reading a real pipe, so a quiet source is genuinely
+// quiet and the agent's stop-and-reap path is genuinely exercised.
+func (f *fakeJournalctl) CommandContext(ctx context.Context, _ string, args ...string) *exec.Cmd {
+	f.mu.Lock()
+	f.liveCalls = append(f.liveCalls, append([]string(nil), args...))
+	out := f.liveOut
+	f.mu.Unlock()
+
+	cmd := exec.CommandContext(ctx, "cat")
+	if out != nil {
+		cmd.Stdin = strings.NewReader(*out)
+	} else {
+		// An *os.File is handed to the child directly, so nothing of this
+		// process is left copying into a reader that will never end.
+		reader, writer, err := os.Pipe()
+		Expect(err).ToNot(HaveOccurred())
+		cmd.Stdin = reader
+		go func() {
+			<-ctx.Done()
+			_ = writer.Close()
+			_ = reader.Close()
+		}()
+	}
+	f.liveStartedOnce.Do(func() { close(f.liveStarted) })
+	return cmd
 }
 
 func (f *fakeJournalctl) Execute(string, ...string) (string, string, int) {
@@ -182,8 +253,8 @@ func newLinkPair(opts ...logs.JournalOption) *linkPair {
 	prefixed := log.NewPrefixLogger("")
 	prefixed.SetOutput(io.Discard)
 
-	journalctl := &fakeJournalctl{}
-	journal := logs.NewJournal(prefixed, agentclient.NewJournalctl(journalctl, v1beta1.Username("")), opts...)
+	journalctl := &fakeJournalctl{liveStarted: make(chan struct{})}
+	journal := devicelink.NewJournalSource(prefixed, agentclient.NewJournalctl(journalctl, v1beta1.Username("")), opts...)
 
 	serviceCtx, stopService := context.WithCancel(context.Background())
 	agentCtx, stopAgent := context.WithCancel(context.Background())
@@ -309,6 +380,95 @@ func (p *linkPair) originate(id string, params *devicelogs.Params) *link.Origina
 func (p *linkPair) request(id string, params *devicelogs.Params) outcome {
 	GinkgoHelper()
 	return drain(p.originate(id, params))
+}
+
+// session is a request still in flight whose events are collected as they
+// arrive, so a spec can observe an open follow rather than only its outcome.
+type session struct {
+	o *link.Originated
+
+	mu        sync.Mutex
+	payloads  []devicelogs.Payload
+	status    *protocol.Status
+	decodeErr error
+
+	done chan struct{}
+}
+
+// begin originates one device.logs.get and collects its events in the
+// background.
+func (p *linkPair) begin(id string, params *devicelogs.Params) *session {
+	GinkgoHelper()
+
+	s := &session{o: p.originate(id, params), done: make(chan struct{})}
+	go func() {
+		defer close(s.done)
+		for ev := range s.o.Events() {
+			s.mu.Lock()
+			switch ev.Kind {
+			case protocol.KindData:
+				// Gomega may not assert off the main goroutine, so a decode
+				// fault is recorded and checked where the spec runs.
+				payload, err := devicelogs.DecodePayload(ev.Payload)
+				if err != nil {
+					s.decodeErr = err
+				} else {
+					s.payloads = append(s.payloads, *payload)
+				}
+			case protocol.KindResult:
+				s.status = ev.Status
+			}
+			finished := s.status != nil
+			s.mu.Unlock()
+			if finished {
+				return
+			}
+		}
+	}()
+	return s
+}
+
+func (s *session) payloadCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.payloads)
+}
+
+func (s *session) payloadAt(i int) devicelogs.Payload {
+	GinkgoHelper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	Expect(s.decodeErr).ToNot(HaveOccurred())
+	Expect(i).To(BeNumerically("<", len(s.payloads)))
+	return s.payloads[i]
+}
+
+// finished reports whether the request has reached its terminal result.
+func (s *session) finished() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.status != nil
+}
+
+func (s *session) cancel() {
+	GinkgoHelper()
+	Expect(s.o.Cancel(protocol.ReasonCancelled, "client disconnected")).To(Succeed())
+}
+
+// await waits for the terminal result and returns everything the request
+// produced.
+func (s *session) await() outcome {
+	GinkgoHelper()
+	select {
+	case <-s.done:
+	case <-time.After(eventTimeout):
+		Fail("timed out waiting for a request to reach a terminal result")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	Expect(s.decodeErr).ToNot(HaveOccurred())
+	Expect(s.status).ToNot(BeNil(), "the event channel closed without a terminal result")
+	return outcome{payloads: append([]devicelogs.Payload(nil), s.payloads...), status: s.status}
 }
 
 // journalParams is the common case: a journal read with no filters.
