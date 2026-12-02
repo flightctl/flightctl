@@ -15,6 +15,7 @@ import (
 var _ Management = (*management)(nil)
 
 var (
+	ErrFirmwareAttemptMissing         = errors.New("outstanding firmware attempt missing from report")
 	ErrFirmwareReportSequenceConflict = errors.New("firmware report sequence conflict")
 	ErrEmptyResponse                  = errors.New("empty response")
 	ErrDeviceNotFound                 = errors.New("device not found - certificate should be wiped and agent restarted")
@@ -57,6 +58,9 @@ func (m *management) UpdateDeviceStatus(ctx context.Context, name string, device
 		defer func() { _ = resp.HTTPResponse.Body.Close() }()
 	}
 
+	if resp.JSON400 != nil && resp.JSON400.Reason == v1beta1.StatusReasonFirmwareAttemptMissing {
+		return ErrFirmwareAttemptMissing
+	}
 	if resp.JSON409 != nil && resp.JSON409.Reason == v1beta1.StatusReasonFirmwareReportSequenceConflict {
 		return ErrFirmwareReportSequenceConflict
 	}

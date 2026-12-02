@@ -551,3 +551,37 @@ func TestFirmwareConflictRetriesTelemetryAndRequestsSequenceRecovery(t *testing.
 		})
 	}
 }
+
+func TestMissingFirmwareAttemptRetainsTelemetryAndClearsUnknownSupport(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	management := client.NewMockManagement(ctrl)
+	manager := NewManager("device", log.NewPrefixLogger("test"))
+	manager.SetClient(management)
+	report := &v1beta1.FirmwareStatus{BootID: "boot", ReportSequence: lo.ToPtr(int64(2))}
+	manager.device.Status.Firmware = report
+	stored := &v1beta1.FirmwareStatus{
+		ReportSequence: lo.ToPtr(int64(1)),
+		Support:        &v1beta1.FirmwareSupportStatus{Supported: true},
+		Attempt:        &v1beta1.FirmwareAttemptStatus{Phase: v1beta1.FirmwareAttemptPhaseStaging},
+	}
+	gomock.InOrder(
+		management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).Return(client.ErrFirmwareAttemptMissing),
+		management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
+			func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
+				require.Nil(t, d.Status.Firmware)
+				return nil
+			}),
+		management.EXPECT().PatchDeviceStatusWithResult(gomock.Any(), "device", v1beta1.PatchRequest{
+			{Op: v1beta1.Test, Path: "/metadata/name", Value: "device"},
+		}).Return(&v1beta1.Device{Status: &v1beta1.DeviceStatus{Firmware: stored}}, nil),
+		management.EXPECT().PatchDeviceStatusWithResult(gomock.Any(), "device", v1beta1.PatchRequest{
+			{Op: v1beta1.Test, Path: "/status/firmware", Value: stored},
+			{Op: v1beta1.Remove, Path: "/status/firmware/support"},
+			{Op: v1beta1.Replace, Path: "/status/firmware/bootID", Value: report.BootID},
+			{Op: v1beta1.Replace, Path: "/status/firmware/observedAt", Value: report.ObservedAt},
+			{Op: v1beta1.Add, Path: "/status/firmware/reportSequence", Value: int64(2)},
+		}).Return(nil, nil),
+	)
+	require.NoError(t, manager.Sync(context.Background()))
+	require.Nil(t, manager.lastStatus.Firmware)
+}

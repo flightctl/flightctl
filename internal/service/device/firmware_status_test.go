@@ -164,6 +164,7 @@ func TestReplaceDeviceStatusFirmware(t *testing.T) {
 
 			require.Equal(t, int32(http.StatusBadRequest), status.Code, status.Message)
 			assert.Equal(t, attemptErasure, status.Message)
+			assert.Equal(t, domain.StatusReasonFirmwareAttemptMissing, status.Reason)
 			assert.Equal(t, before.Status, f.stored(t).Status)
 		})
 	}
