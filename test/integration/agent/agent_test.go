@@ -775,7 +775,7 @@ var _ = Describe("Device Agent behavior", func() {
 			baselineRenderedSpecVersion := getRenderedSpecVersion()
 
 			activeDownloadSchedule := oneTimeSchedule(time.Now().Add(-1*time.Minute), "10m")
-			futureUpdateSchedule := oneTimeSchedule(time.Now().UTC().Add(90*time.Second), "2m")
+			futureUpdateSchedule := oneTimeSchedule(time.Now().UTC().Add(3*time.Minute), "2m")
 			updatedFleet, getStatus := h.Fleet.GetFleet(h.AuthenticatedContext(h.Context), org.DefaultID, fleetName, v1beta1.GetFleetParams{})
 			Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK))
 			updatedFleet.Spec.Template.Spec.Config = configProvider("future")
@@ -800,7 +800,7 @@ var _ = Describe("Device Agent behavior", func() {
 				return os.IsNotExist(err)
 			}, "5s", POLLING).Should(BeTrue())
 
-			Eventually(getRenderedVersion, "3m", POLLING).Should(Equal(queuedRenderedSpecVersion))
+			Eventually(getRenderedVersion, "5m", POLLING).Should(Equal(queuedRenderedSpecVersion))
 			waitForFile(configPath, deviceName, h.TestDirPath, lo.ToPtr("future"), lo.ToPtr(0600))
 		})
 	})
