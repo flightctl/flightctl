@@ -10551,6 +10551,7 @@ components:
       - 'RolloutInProgress'     # Fleet
       - 'Updating'              # Device
       - 'SpecValid'             # Device (service condition)
+      - 'AgentCompatible'       # Device (service condition)
       - 'MultipleOwners'        # Device (service condition)
       - 'LabelsSynced'          # Device (service condition)
       - 'DeviceDecommissioning' # Device
@@ -10574,6 +10575,7 @@ components:
       - FleetRolloutInProgress
       - DeviceUpdating
       - DeviceSpecValid
+      - DeviceAgentCompatible
       - DeviceMultipleOwners
       - DeviceLabelsSynced
       - DeviceDecommissioning

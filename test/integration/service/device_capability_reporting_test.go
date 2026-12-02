@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/store"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -99,6 +100,52 @@ var _ = Describe("Device capability reporting", func() {
 			Entry("omitted clears true", (*bool)(nil)),
 			Entry("false replaces true", lo.ToPtr(false)),
 		)
+
+		It("When replacement and patch change effective support they should emit one event each and preserve service conditions", func() {
+			name := "config-resources-reporter"
+			reportStatus(name, func(status *api.DeviceStatus) {})
+			condition := api.Condition{Type: api.ConditionTypeDeviceAgentCompatible, Status: api.ConditionStatusFalse, Reason: "UnsupportedCapabilities"}
+			status := suite.Device.SetDeviceServiceConditions(suite.Ctx, suite.OrgID, name, []api.Condition{condition})
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+
+			report := api.NewDeviceStatus()
+			report.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
+			for _, version := range []string{"1.4.0", "1.5.0"} {
+				report.SystemInfo.AgentVersion = version
+				device, status := suite.Device.ReplaceDeviceStatus(suite.Ctx, suite.OrgID, name, api.Device{
+					Metadata: api.ObjectMeta{Name: &name}, Status: &report,
+				}, false)
+				Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+				stored := api.FindStatusCondition(device.Status.Conditions, condition.Type)
+				Expect(stored).NotTo(BeNil())
+				Expect(stored.Status).To(Equal(api.ConditionStatusFalse))
+			}
+			value := any(false)
+			_, status = suite.Device.PatchDeviceStatus(suite.Ctx, suite.OrgID, name, api.PatchRequest{
+				{Op: "replace", Path: "/status/systemInfo/configResourcesSupported", Value: &value},
+			}, false)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+			report.SystemInfo.ConfigResourcesSupported = nil
+			_, status = suite.Device.ReplaceDeviceStatus(suite.Ctx, suite.OrgID, name, api.Device{
+				Metadata: api.ObjectMeta{Name: &name}, Status: &report,
+			}, false)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+
+			result, err := suite.EventStore.List(suite.Ctx, suite.OrgID, store.ListParams{Limit: 100})
+			Expect(err).NotTo(HaveOccurred())
+			var fingerprints []string
+			for _, event := range result.Items {
+				if event.Reason == api.EventReasonDependencyChangeDetected {
+					Expect(event.InvolvedObject.Kind).To(Equal(string(api.DeviceKind)))
+					Expect(event.InvolvedObject.Name).To(Equal(name))
+					details, err := event.Details.AsDependencyChangeDetectedDetails()
+					Expect(err).NotTo(HaveOccurred())
+					Expect(details.ResourceKey).To(Equal("device:agentCapabilities"))
+					fingerprints = append(fingerprints, details.Fingerprint)
+				}
+			}
+			Expect(fingerprints).To(ConsistOf("configResources", ""))
+		})
 
 		It("When a status patch reports false it should preserve the explicit value", func() {
 			name := "config-resources-reporter"

@@ -108,6 +108,7 @@ const (
 	ConditionTypeCertificateSigningRequestDenied      ConditionType = "Denied"
 	ConditionTypeCertificateSigningRequestFailed      ConditionType = "Failed"
 	ConditionTypeCertificateSigningRequestTPMVerified ConditionType = "TPMVerified"
+	ConditionTypeDeviceAgentCompatible                ConditionType = "AgentCompatible"
 	ConditionTypeDeviceDecommissioning                ConditionType = "DeviceDecommissioning"
 	ConditionTypeDeviceDeltaPreparing                 ConditionType = "DeviceDeltaPreparing"
 	ConditionTypeDeviceEnrollmentCredentialRevoked    ConditionType = "EnrollmentCredentialRevoked"
