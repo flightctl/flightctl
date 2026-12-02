@@ -31,9 +31,6 @@ const autoApprovalActor = "service:enrollment-approval-policy"
 
 // TryAutoApproveEnrollmentRequest evaluates pending requests against the current policies.
 func (h *ServiceHandler) TryAutoApproveEnrollmentRequest(ctx context.Context, orgID uuid.UUID, name string) error {
-	if _, err := h.enrollmentSignerConfig(); err != nil {
-		return err
-	}
 	if store.InTransaction(ctx) {
 		return errors.New("admission requires ownership of the commit boundary")
 	}
@@ -189,9 +186,6 @@ func (h *ServiceHandler) ApproveEnrollmentRequest(ctx context.Context, orgID uui
 	addStatusIfNeeded(request)
 	if !approval.Approved {
 		return request.Status.Approval, domain.StatusOK()
-	}
-	if _, err := h.enrollmentSignerConfig(); err != nil {
-		return nil, domain.StatusInternalServerError(err.Error())
 	}
 	if !enrollmentstore.Pending(request) {
 		return committedApproval(request)

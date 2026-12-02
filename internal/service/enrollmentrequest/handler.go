@@ -37,8 +37,6 @@ import (
 	"golang.org/x/sync/semaphore"
 )
 
-var errEnrollmentSignerUnavailable = errors.New("enrollment signing is unavailable")
-
 type ServiceHandler struct {
 	*Reader
 	deviceStore        devicestore.Store
@@ -68,8 +66,6 @@ func NewReader(store enrollmentrequeststore.Store) (*Reader, error) {
 }
 
 // NewServiceHandler creates a new enrollmentrequest ServiceHandler instance.
-// The CA may be nil in worker processes that only read requests or deny them on
-// revocation; signing operations then return errEnrollmentSignerUnavailable.
 func NewServiceHandler(store enrollmentrequeststore.Store, deviceStore devicestore.Store, csrService csrservice.Service, ca *crypto.CAClient, kvStore kvstore.KVStore, events events.Service, log logrus.FieldLogger, tpmCAPaths []string, agentEndpoint string, uiUrl string, ehPolicySvc enrollmenthookpolicy.Service, notifySecretsStore enrollmenthooknotifysecrets.Store) (*ServiceHandler, error) {
 	reader, err := NewReader(store)
 	if err != nil {
@@ -82,6 +78,8 @@ func NewServiceHandler(store enrollmentrequeststore.Store, deviceStore devicesto
 		return nil, errors.New("enrollment events service is required")
 	case lo.IsNil(log):
 		return nil, errors.New("enrollment logger is required")
+	case ca == nil || ca.Cfg == nil:
+		return nil, errors.New("enrollment signing configuration is required")
 	}
 	matcher, err := enrollmentpolicy.NewMatcher()
 	if err != nil {
@@ -103,13 +101,6 @@ func NewServiceHandler(store enrollmentrequeststore.Store, deviceStore devicesto
 }
 
 var _ Service = (*ServiceHandler)(nil)
-
-func (h *ServiceHandler) enrollmentSignerConfig() (*ca.Config, error) {
-	if h.ca == nil || h.ca.Cfg == nil {
-		return nil, errEnrollmentSignerUnavailable
-	}
-	return h.ca.Cfg, nil
-}
 
 // SanitizeEnrollmentRequest clears status and managed metadata from an untrusted enrollment
 // request document (HTTP body).
@@ -413,11 +404,7 @@ func (h *ServiceHandler) CreateEnrollmentRequest(ctx context.Context, orgId uuid
 		return nil, domain.StatusBadRequest(errors.Join(errs...).Error())
 	}
 
-	signerCfg, err := h.enrollmentSignerConfig()
-	if err != nil {
-		return nil, domain.StatusInternalServerError(err.Error())
-	}
-	request, isTPM, err := newSignRequestFromEnrollment(signerCfg, &er)
+	request, isTPM, err := newSignRequestFromEnrollment(h.ca.Cfg, &er)
 	if err != nil {
 		return nil, domain.StatusBadRequest(err.Error())
 	}
@@ -486,11 +473,7 @@ func (h *ServiceHandler) ReplaceEnrollmentRequest(ctx context.Context, orgId uui
 		return nil, domain.StatusBadRequest("resource name specified in metadata does not match name in path")
 	}
 
-	signerCfg, err := h.enrollmentSignerConfig()
-	if err != nil {
-		return nil, domain.StatusInternalServerError(err.Error())
-	}
-	request, isTPM, err := newSignRequestFromEnrollment(signerCfg, &er)
+	request, isTPM, err := newSignRequestFromEnrollment(h.ca.Cfg, &er)
 	if err != nil {
 		return nil, domain.StatusBadRequest(err.Error())
 	}
@@ -566,11 +549,7 @@ func (h *ServiceHandler) PatchEnrollmentRequest(ctx context.Context, orgId uuid.
 	common.NilOutManagedObjectMetaProperties(&newObj.Metadata)
 	newObj.Metadata.ResourceVersion = currentObj.Metadata.ResourceVersion
 
-	signerCfg, err := h.enrollmentSignerConfig()
-	if err != nil {
-		return nil, domain.StatusInternalServerError(err.Error())
-	}
-	request, isTPM, err := newSignRequestFromEnrollment(signerCfg, newObj)
+	request, isTPM, err := newSignRequestFromEnrollment(h.ca.Cfg, newObj)
 	if err != nil {
 		return nil, domain.StatusBadRequest(err.Error())
 	}
