@@ -58,8 +58,8 @@ var _ = Describe("Container registry trust and policy", Serial, func() {
 		Expect(os.MkdirAll(publisherCerts, 0o700)).To(Succeed())
 		Expect(os.WriteFile(filepath.Join(publisherCerts, "ca.crt"), ca, 0o600)).To(Succeed())
 		tlsImage, httpImage := tlsEndpoint+"/"+trustRepo+":latest", httpEndpoint+"/"+trustRepo+":latest"
-		tlsSubject := tlsEndpoint + "/" + trustRepo + "@" + publishAnonymous(ctx, work, tlsImage, "--cert-dir", publisherCerts)
-		httpSubject := httpEndpoint + "/" + trustRepo + "@" + publishAnonymous(ctx, work, httpImage, "--tls-verify=false")
+		tlsSubject := tlsEndpoint + "/" + trustRepo + "@" + publishTestImage(ctx, work, tlsImage, "--cert-dir", publisherCerts)
+		httpSubject := httpEndpoint + "/" + trustRepo + "@" + publishTestImage(ctx, work, httpImage, "--tls-verify=false")
 
 		logger := log.NewPrefixLogger("registry-trust-it")
 		backoff := poll.Config{BaseDelay: 20 * time.Millisecond, Factor: 1, MaxSteps: 1}
@@ -249,15 +249,7 @@ func startAnonymousRegistry(ctx context.Context, dir string, caPEM []byte, caKey
 		WaitingFor:   wait.ForHTTP("/v2/").WithPort("5000/tcp"),
 	}
 	if caPEM != nil {
-		certPath, keyPath := serverCertificate(dir, caPEM, caKey)
-		req.Env = map[string]string{
-			"REGISTRY_HTTP_TLS_CERTIFICATE": "/certs/registry.crt",
-			"REGISTRY_HTTP_TLS_KEY":         "/certs/registry.key",
-		}
-		req.Files = []testcontainers.ContainerFile{
-			{HostFilePath: certPath, ContainerFilePath: "/certs/registry.crt", FileMode: 0o644},
-			{HostFilePath: keyPath, ContainerFilePath: "/certs/registry.key", FileMode: 0o600},
-		}
+		configureRegistryTLS(&req, dir, caPEM, caKey)
 		req.WaitingFor = wait.ForHTTP("/v2/").WithPort("5000/tcp").WithTLS(true).WithAllowInsecure(true)
 	}
 	registry, err := containers.GenericStart(ctx, req, false)
@@ -266,6 +258,19 @@ func startAnonymousRegistry(ctx context.Context, dir string, caPEM []byte, caKey
 	port, err := registry.MappedPort(ctx, "5000/tcp")
 	Expect(err).NotTo(HaveOccurred())
 	return "localhost:" + port.Port()
+}
+
+func configureRegistryTLS(req *testcontainers.ContainerRequest, dir string, ca []byte, key *ecdsa.PrivateKey) {
+	certPath, keyPath := serverCertificate(dir, ca, key)
+	if req.Env == nil {
+		req.Env = make(map[string]string)
+	}
+	req.Env["REGISTRY_HTTP_TLS_CERTIFICATE"] = "/certs/registry.crt"
+	req.Env["REGISTRY_HTTP_TLS_KEY"] = "/certs/registry.key"
+	req.Files = append(req.Files,
+		testcontainers.ContainerFile{HostFilePath: certPath, ContainerFilePath: "/certs/registry.crt", FileMode: 0o644},
+		testcontainers.ContainerFile{HostFilePath: keyPath, ContainerFilePath: "/certs/registry.key", FileMode: 0o600},
+	)
 }
 
 func serverCertificate(dir string, caPEM []byte, caKey *ecdsa.PrivateKey) (string, string) {
@@ -296,8 +301,8 @@ func issueCertificate(caPEM []byte, caKey *ecdsa.PrivateKey, template *x509.Cert
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 }
 
-// publishAnonymous pushes a test image to ref and returns its manifest digest.
-func publishAnonymous(ctx context.Context, dir, ref string, transportArgs ...string) string {
+// publishTestImage pushes a test image to ref and returns its manifest digest.
+func publishTestImage(ctx context.Context, dir, ref string, transportArgs ...string) string {
 	archivePath := filepath.Join(dir, "rootfs.tar")
 	if _, err := os.Stat(archivePath); os.IsNotExist(err) {
 		writeRootfsArchive(archivePath)
