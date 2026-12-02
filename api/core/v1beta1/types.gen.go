@@ -117,6 +117,7 @@ const (
 	ConditionTypeDeviceSpecValid                      ConditionType = "SpecValid"
 	ConditionTypeDeviceUpdating                       ConditionType = "Updating"
 	ConditionTypeEnrollmentRequestApproved            ConditionType = "Approved"
+	ConditionTypeEnrollmentRequestAutoApprovalPending ConditionType = "AutoApprovalPending"
 	ConditionTypeEnrollmentRequestTPMVerified         ConditionType = "TPMVerified"
 	ConditionTypeFleetDeltaPreparing                  ConditionType = "FleetDeltaPreparing"
 	ConditionTypeFleetRolloutInProgress               ConditionType = "RolloutInProgress"
@@ -2418,6 +2419,12 @@ type EnrollmentRequestStatus struct {
 
 	// EnrollmentCertificateName Optional tenant-local enrollment credential CSR reference. Consumers must resolve authoritative state before use; absence does not prevent enrollment.
 	EnrollmentCertificateName *string `json:"enrollmentCertificateName,omitempty"`
+
+	// EnrollmentPolicyName The enrollment approval policy that approved this request.
+	EnrollmentPolicyName *string `json:"enrollmentPolicyName,omitempty"`
+
+	// EnrollmentPolicyResourceVersion The resource version of the enrollment approval policy used for automatic approval.
+	EnrollmentPolicyResourceVersion *string `json:"enrollmentPolicyResourceVersion,omitempty"`
 }
 
 // EnrollmentService EnrollmentService contains information about how to communicate with a Flight Control enrollment service.

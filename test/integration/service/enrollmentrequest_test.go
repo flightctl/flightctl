@@ -27,12 +27,24 @@ func (i *enrollmentIdentityWithCSRName) GetEnrollmentCSRName() *string {
 	return i.csrName
 }
 
+func useEnrollmentCredential(suite *ServiceTestSuite) {
+	credential, status := suite.CertificateSigningRequest.CreateCertificateSigningRequest(suite.Ctx, suite.OrgID, CreateTestCSR())
+	ExpectWithOffset(1, status.Code).To(BeEquivalentTo(http.StatusCreated))
+	ExpectWithOffset(1, credential.Status.Certificate).NotTo(BeNil())
+	suite.Ctx = util.WithOrganizationID(suite.Ctx, suite.OrgID)
+	suite.Ctx = context.WithValue(suite.Ctx, consts.IdentityCtxKey, &enrollmentIdentityWithCSRName{
+		BaseIdentity: authcommon.NewBaseIdentity("enrollment-agent", "enrollment-agent", nil),
+		csrName:      credential.Metadata.Name,
+	})
+}
+
 var _ = Describe("EnrollmentRequest Integration Tests", func() {
 	var suite *ServiceTestSuite
 
 	BeforeEach(func() {
 		suite = NewServiceTestSuite()
 		suite.Setup()
+		useEnrollmentCredential(suite)
 	})
 
 	AfterEach(func() {
@@ -293,9 +305,8 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 
 	// PUT /api/v1/enrollmentrequests/{name}/status
 	Context("Status subresource operations", func() {
-		DescribeTable("should handle status updates based on context and approval state",
+		DescribeTable("should preserve server-owned fields when replacing status",
 			func(approveFirst bool,
-				isExternalRequest bool,
 				statusUpdateFunc func(api.EnrollmentRequest) api.EnrollmentRequest,
 				expectedERStatusMatcher types.GomegaMatcher,
 				statusMatcher types.GomegaMatcher,
@@ -342,6 +353,10 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 					Expect(updated).ToNot(BeNil())
 					Expect(updated.Metadata.CreationTimestamp).To(Equal(setupResult.Metadata.CreationTimestamp))
 					Expect(updated).To(expectedERStatusMatcher, "Status should match expected after update")
+					if approveFirst {
+						Expect(updated.Status.Certificate).To(Equal(setupResult.Status.Certificate))
+						Expect(updated.Status.Approval).To(Equal(setupResult.Status.Approval))
+					}
 				}
 
 				By("verifying persistence by reading back")
@@ -350,32 +365,32 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 				Expect(final.Metadata.CreationTimestamp).To(Equal(setupResult.Metadata.CreationTimestamp))
 				Expect(final).To(expectedERStatusMatcher, "Status should match expected after read back")
 			},
-			Entry("internal request should always succeed",
+			Entry("a report should not approve a pending request",
 				false, // Don't approve first
-				false, // Internal request
 				func(er api.EnrollmentRequest) api.EnrollmentRequest {
 					er.Status = &api.EnrollmentRequestStatus{
+						Certificate: lo.ToPtr("reported certificate"),
+						Approval:    &api.EnrollmentRequestApprovalStatus{Approved: true},
 						Conditions: []api.Condition{
 							{
-								Type:    api.ConditionTypeEnrollmentRequestApproved,
-								Status:  api.ConditionStatusTrue,
-								Reason:  "InternalApproval",
-								Message: "Should be allowed",
+								Type:   api.ConditionTypeEnrollmentRequestApproved,
+								Status: api.ConditionStatusTrue,
+								Reason: "ReportedApproval",
 							},
 						},
 					}
 					return er
 				},
-				HaveField("Status.Conditions", ContainElement(And(
-					HaveField("Reason", "InternalApproval"),
-					HaveField("Message", "Should be allowed"),
-				))),
+				And(
+					HaveField("Status.Certificate", BeNil()),
+					HaveField("Status.Approval", BeNil()),
+					HaveField("Status.Conditions", Not(ContainElement(HaveField("Reason", "ReportedApproval")))),
+				),
 				BeEquivalentTo(http.StatusOK),
 			),
 
-			Entry("external request after approval should succeed",
+			Entry("external request after approval should preserve admission and discard pending status",
 				true, // Approve first
-				true, // External request
 				func(er api.EnrollmentRequest) api.EnrollmentRequest {
 					er.Status = &api.EnrollmentRequestStatus{
 						Conditions: []api.Condition{
@@ -385,27 +400,31 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 								Reason:  "PostApprovalUpdate",
 								Message: "Should be allowed after approval",
 							},
+							{
+								Type:    api.ConditionTypeEnrollmentRequestAutoApprovalPending,
+								Status:  api.ConditionStatusTrue,
+								Reason:  "NoMatchingPolicy",
+								Message: "Previously pending",
+							},
 						},
 					}
 					return er
 				},
-				HaveField("Status.Conditions", ContainElement(And(
-					HaveField("Reason", "PostApprovalUpdate"),
-					HaveField("Message", "Should be allowed after approval"),
+				HaveField("Status.Conditions", ConsistOf(And(
+					HaveField("Reason", "ManuallyApproved"), HaveField("Message", "Approved by testuser"),
 				))),
 				BeEquivalentTo(http.StatusOK),
 			),
 
 			Entry("a different creation timestamp should be ignored",
 				false, // Don't approve first
-				false, // Internal request
 				func(er api.EnrollmentRequest) api.EnrollmentRequest {
 					er.Metadata.CreationTimestamp = lo.ToPtr(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC))
 					er.Status = &api.EnrollmentRequestStatus{
 						Conditions: []api.Condition{
 							{
-								Type:    api.ConditionTypeEnrollmentRequestApproved,
-								Status:  api.ConditionStatusTrue,
+								Type:    api.ConditionTypeCertificateSigningRequestDenied,
+								Status:  api.ConditionStatusFalse,
 								Reason:  "DifferentCreationTimestamp",
 								Message: "Should be allowed",
 							},
@@ -505,39 +524,34 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 				HaveField("Status.Approval.Labels", PointTo(HaveKeyWithValue("env", "integration"))),
 			))
 
-			By("trying to approve again and verifying it fails")
+			By("retrying approval and verifying it returns the recorded decision")
 			secondApproval := api.EnrollmentRequestApproval{
 				Approved: true,
 				Labels:   &map[string]string{"second": "attempt"},
 			}
-			_, st = suite.EnrollmentRequest.ApproveEnrollmentRequest(ctx, suite.OrgID, erName, secondApproval)
-			Expect(st.Code).To(BeEquivalentTo(http.StatusBadRequest), "subsequent approvals should fail")
+			replayed, st := suite.EnrollmentRequest.ApproveEnrollmentRequest(ctx, suite.OrgID, erName, secondApproval)
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(replayed).To(Equal(approved.Status.Approval))
 
-			By("verifying state is unchanged after failed second approval")
+			By("verifying state is unchanged after replay")
 			afterSecond, st := suite.EnrollmentRequest.GetEnrollmentRequest(ctx, suite.OrgID, erName)
 			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(afterSecond.Status.Certificate).To(Equal(approved.Status.Certificate))
 			Expect(afterSecond).To(And(
 				HaveField("Status.Approval.Approved", BeTrue()),
 				HaveField("Status.Approval.Labels", PointTo(HaveKeyWithValue("env", "integration"))),
 				Not(HaveField("Status.Approval.Labels", PointTo(HaveKeyWithValue("second", "attempt")))),
 			))
 
-			By("trying to change approval from true to false and verifying it fails")
-			denial := api.EnrollmentRequestApproval{
-				Approved: false,
-				Labels:   &map[string]string{"denied": "later"},
-			}
-			_, st = suite.EnrollmentRequest.ApproveEnrollmentRequest(ctx, suite.OrgID, erName, denial)
-			// This should either fail or be ignored, but approval state should remain true
+			By("submitting a false approval and verifying it returns the existing approval")
+			existing, st := suite.EnrollmentRequest.ApproveEnrollmentRequest(ctx, suite.OrgID, erName, api.EnrollmentRequestApproval{Approved: false})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(existing).To(Equal(approved.Status.Approval))
 
-			By("verifying denial attempt did not change approval state")
+			By("verifying the original decision remains recorded")
 			final, st := suite.EnrollmentRequest.GetEnrollmentRequest(ctx, suite.OrgID, erName)
 			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
-			Expect(final).To(And(
-				HaveField("Status.Approval.Approved", BeTrue()), // Should remain true
-				HaveField("Status.Approval.Labels", PointTo(HaveKeyWithValue("env", "integration"))),
-				Not(HaveField("Status.Approval.Labels", PointTo(HaveKeyWithValue("denied", "later")))),
-			))
+			Expect(final.Status).To(Equal(approved.Status))
 		})
 	})
 
