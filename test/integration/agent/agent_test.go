@@ -633,15 +633,22 @@ var _ = Describe("Device Agent behavior", func() {
 					return false
 				}
 				var admission struct {
-					RenderedVersion         string `json:"renderedVersion"`
-					DownloadPolicySatisfied bool   `json:"downloadPolicySatisfied"`
-					UpdatePolicySatisfied   bool   `json:"updatePolicySatisfied"`
+					Admissions []struct {
+						RenderedVersion         string `json:"renderedVersion"`
+						DownloadPolicySatisfied bool   `json:"downloadPolicySatisfied"`
+						UpdatePolicySatisfied   bool   `json:"updatePolicySatisfied"`
+					} `json:"admissions"`
 				}
 				if err := json.Unmarshal(data, &admission); err != nil {
 					return false
 				}
-				return admission.RenderedVersion == expiredRenderedSpecVersion &&
-					admission.DownloadPolicySatisfied && !admission.UpdatePolicySatisfied
+				for _, entry := range admission.Admissions {
+					if entry.RenderedVersion == expiredRenderedSpecVersion &&
+						entry.DownloadPolicySatisfied && !entry.UpdatePolicySatisfied {
+						return true
+					}
+				}
+				return false
 			}, TIMEOUT, POLLING).Should(BeTrue())
 
 			Consistently(func() bool {
