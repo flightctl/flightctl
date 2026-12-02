@@ -120,6 +120,65 @@ func TestIsDeviceEnrollmentHooksGated(t *testing.T) {
 	}
 }
 
+func TestDeviceHasPendingFleetRenderHold(t *testing.T) {
+	tests := []struct {
+		name     string
+		device   *Device
+		expected bool
+	}{
+		{
+			name:     "When device is nil it should not be held",
+			device:   nil,
+			expected: false,
+		},
+		{
+			name:     "When device has no annotations it should not be held",
+			device:   &Device{},
+			expected: false,
+		},
+		{
+			name: "When held template version is not current it should not be held",
+			device: &Device{Metadata: ObjectMeta{Annotations: &map[string]string{
+				DeviceAnnotationFleetRolloutRenderHold: "v1",
+				DeviceAnnotationTemplateVersion:        "v2",
+			}}},
+			expected: false,
+		},
+		{
+			name: "When current template version is not rendered it should be held",
+			device: &Device{Metadata: ObjectMeta{Annotations: &map[string]string{
+				DeviceAnnotationFleetRolloutRenderHold:  "v2",
+				DeviceAnnotationTemplateVersion:         "v2",
+				DeviceAnnotationRenderedTemplateVersion: "v1",
+			}}},
+			expected: true,
+		},
+		{
+			name: "When current template version has not rendered before it should be held",
+			device: &Device{Metadata: ObjectMeta{Annotations: &map[string]string{
+				DeviceAnnotationFleetRolloutRenderHold: "v2",
+				DeviceAnnotationTemplateVersion:        "v2",
+			}}},
+			expected: true,
+		},
+		{
+			name: "When held template version is rendered it should no longer be held",
+			device: &Device{Metadata: ObjectMeta{Annotations: &map[string]string{
+				DeviceAnnotationFleetRolloutRenderHold:  "v2",
+				DeviceAnnotationTemplateVersion:         "v2",
+				DeviceAnnotationRenderedTemplateVersion: "v2",
+			}}},
+			expected: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, DeviceHasPendingFleetRenderHold(tt.device))
+		})
+	}
+}
+
 func TestDeviceStatusOsMode(t *testing.T) {
 	image := OsModeImage
 	packageMode := OsModePackage

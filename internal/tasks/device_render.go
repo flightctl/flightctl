@@ -285,6 +285,10 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 	if status.Code != http.StatusOK {
 		return fmt.Errorf("failed getting device %s/%s: %s", t.orgId, t.event.InvolvedObject.Name, status.Message)
 	}
+	if t.event.Reason == domain.EventReasonResourceUpdated && domain.DeviceHasPendingFleetRenderHold(device) {
+		t.log.Infof("Device %s is waiting for fleet rollout selection; skipping resource-update render", t.event.InvolvedObject.Name)
+		return nil
+	}
 	if t.event.Reason == domain.EventReasonDeltaGenerationCompleted {
 		generation := device.Metadata.Generation
 		completedGeneration := lo.FromPtr(t.event.Metadata.Annotations)[domain.EventAnnotationDeltaGeneration]
@@ -621,7 +625,7 @@ func (t *deviceRenderState) markPermanentRenderFailure(ctx context.Context, spec
 		annotations[domain.DeviceAnnotationRenderedTemplateVersion] = *t.templateVersion
 	}
 
-	status := t.deviceSvc.UpdateDeviceAnnotations(ctx, t.orgId, t.event.InvolvedObject.Name, annotations, nil)
+	status := t.deviceSvc.UpdateDeviceAnnotations(ctx, t.orgId, t.event.InvolvedObject.Name, annotations, []string{domain.DeviceAnnotationFleetRolloutRenderHold})
 	if status.Code != http.StatusOK {
 		t.log.Errorf("Failed writing render-failure annotations for device %s/%s: %s", t.orgId, t.event.InvolvedObject.Name, status.Message)
 	}

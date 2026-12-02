@@ -827,7 +827,7 @@ func TestRenderDevice_PermanentError(t *testing.T) {
 			domain.DeviceAnnotationRenderedSpecHash:        specHash,
 			domain.DeviceAnnotationRenderedTemplateVersion: templateVersion,
 		},
-		gomock.Nil(),
+		[]string{domain.DeviceAnnotationFleetRolloutRenderHold},
 	).Return(statusOK)
 
 	mockSvc.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgId, deviceName, gomock.Any()).
@@ -1145,7 +1145,7 @@ func TestRenderDevice_PermanentError_StandaloneDevice(t *testing.T) {
 		map[string]string{
 			domain.DeviceAnnotationRenderedSpecHash: specHash,
 		},
-		gomock.Nil(),
+		[]string{domain.DeviceAnnotationFleetRolloutRenderHold},
 	).Return(statusOK)
 
 	mockSvc.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgId, deviceName, gomock.Any()).Return(statusOK)
@@ -1234,7 +1234,7 @@ func TestRenderDevice_PermanentAppError(t *testing.T) {
 		map[string]string{
 			domain.DeviceAnnotationRenderedSpecHash: specHash,
 		},
-		gomock.Nil(),
+		[]string{domain.DeviceAnnotationFleetRolloutRenderHold},
 	).Return(statusOK)
 
 	mockSvc.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgId, deviceName, gomock.Any()).Return(statusOK)

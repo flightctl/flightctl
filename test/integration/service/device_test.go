@@ -1387,7 +1387,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 		})
 	})
 
-	Context("GetRenderedDevice when AwaitingReconnect moves to ConflictPaused", func() {
+	Context("GetRenderedDevice agent response behavior", func() {
 		var (
 			suite           *ServiceTestSuite
 			testKvStore     kvstore.KVStore
@@ -1522,6 +1522,95 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			// gets a 200 with the current device and can re-push its status.
 			Expect(status.Code).To(Equal(int32(200)))
 			Expect(result).ToNot(BeNil())
+		})
+
+		It("When a fleet rollout is held it should withhold every staged field until selection", func() {
+			fleetName := "pending-fleet-render-hold-" + uuid.New().String()[:8]
+			deviceName := fleetName + "-device"
+			oldSystemd := &struct {
+				MatchPatterns *[]string `json:"matchPatterns,omitempty"`
+			}{MatchPatterns: lo.ToPtr([]string{"old.service"})}
+			newSystemd := &struct {
+				MatchPatterns *[]string `json:"matchPatterns,omitempty"`
+			}{MatchPatterns: lo.ToPtr([]string{"new.service"})}
+			recurringSchedule := &api.UpdateSchedule{At: api.CronExpression("0 4 * * 1")}
+			oneTimeSchedule := &api.UpdateSchedule{OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
+				Date:               "2030-01-02",
+				At:                 "03:04",
+				StartGraceDuration: "1h",
+			}})}
+			_, fleetStatus := suite.Fleet.CreateFleet(suite.Ctx, suite.OrgID, api.Fleet{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(fleetName)},
+				Spec: api.FleetSpec{
+					Selector: &api.LabelSelector{MatchLabels: &map[string]string{"fleet": fleetName}},
+				},
+			})
+			Expect(fleetStatus.Code).To(Equal(int32(201)))
+
+			device := api.Device{
+				Metadata: api.ObjectMeta{
+					Name:   lo.ToPtr(deviceName),
+					Owner:  lo.ToPtr("Fleet/" + fleetName),
+					Labels: &map[string]string{"fleet": fleetName},
+					Annotations: &map[string]string{
+						api.DeviceAnnotationTemplateVersion: "v1",
+					},
+				},
+				Spec: &api.DeviceSpec{
+					Systemd: oldSystemd,
+					UpdatePolicy: &api.DeviceUpdatePolicySpec{
+						UpdateSchedule: recurringSchedule,
+					},
+				},
+				Status: &api.DeviceStatus{Capabilities: &api.DeviceCapabilities{OneTimeWindowsEligible: lo.ToPtr(true)}},
+			}
+			_, err := suite.DeviceStore.Create(suite.Ctx, suite.OrgID, &device, nil)
+			Expect(err).ToNot(HaveOccurred())
+			defer func() {
+				_, deleteErr := suite.DeviceStore.Delete(suite.Ctx, suite.OrgID, deviceName, nil)
+				Expect(deleteErr).ToNot(HaveOccurred())
+			}()
+
+			oldRenderedVersion, err := setDeviceRendered(suite.Ctx, suite.DeviceStore, suite.OrgID, deviceName, "", "", "old-hash", "", nil, false)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(oldRenderedVersion).To(Equal("1"))
+
+			_, _, _, err = suite.DeviceStore.Mutate(suite.Ctx, suite.OrgID, deviceName, nil, func(m *devicestore.DeviceMutation) error {
+				if err := m.RequireExisting(); err != nil {
+					return err
+				}
+				m.Device.Spec = &api.DeviceSpec{
+					Systemd: newSystemd,
+					UpdatePolicy: &api.DeviceUpdatePolicySpec{
+						UpdateSchedule: oneTimeSchedule,
+					},
+				}
+				annotations := util.EnsureMap(lo.FromPtr(m.Device.Metadata.Annotations))
+				annotations[domain.DeviceAnnotationTemplateVersion] = "v2"
+				annotations[domain.DeviceAnnotationFleetRolloutRenderHold] = "v2"
+				m.Device.Metadata.Annotations = &annotations
+				return nil
+			})
+			Expect(err).ToNot(HaveOccurred())
+
+			// The staged non-schedule change exists in desired state, but the agent
+			// must not receive a partial response while the rollout budget holds it.
+			staged, stagedStatus := suite.Device.GetDevice(suite.Ctx, suite.OrgID, deviceName)
+			Expect(stagedStatus.Code).To(Equal(int32(200)))
+			Expect(*staged.Spec.Systemd.MatchPatterns).To(Equal([]string{"new.service"}))
+
+			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
+			pending, pendingStatus := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, domain.GetRenderedDeviceParams{})
+			Expect(pendingStatus.Code).To(Equal(int32(204)))
+			Expect(pending).To(BeNil(), "the endpoint must withhold the staged systemd and schedule fields")
+
+			// A successful render represents the selector granting this device a slot.
+			status := suite.Device.UpdateRenderedDevice(suite.Ctx, suite.OrgID, deviceName, "", "", "new-hash", "", nil, true, nil)
+			Expect(status.Code).To(Equal(int32(200)))
+			selected, selectedStatus := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, domain.GetRenderedDeviceParams{})
+			Expect(selectedStatus.Code).To(Equal(int32(200)))
+			Expect(*selected.Spec.Systemd.MatchPatterns).To(Equal([]string{"new.service"}))
+			Expect(selected.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows).ToNot(BeNil())
 		})
 	})
 

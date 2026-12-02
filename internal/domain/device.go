@@ -248,6 +248,22 @@ func IsDeviceEnrollmentHooksGated(device *Device) bool {
 	return cond != nil && cond.Status == ConditionStatusFalse
 }
 
+// DeviceHasPendingFleetRenderHold reports whether a fleet template version has
+// been staged on a device but has not yet been rendered for that version.
+func DeviceHasPendingFleetRenderHold(device *Device) bool {
+	if device == nil || device.Metadata.Annotations == nil {
+		return false
+	}
+	annotations := *device.Metadata.Annotations
+	heldTemplateVersion, hasRenderHold := annotations[DeviceAnnotationFleetRolloutRenderHold]
+	templateVersion, hasTemplateVersion := annotations[DeviceAnnotationTemplateVersion]
+	if !hasRenderHold || !hasTemplateVersion || heldTemplateVersion != templateVersion {
+		return false
+	}
+	renderedTemplateVersion, hasRenderedTemplateVersion := annotations[DeviceAnnotationRenderedTemplateVersion]
+	return !hasRenderedTemplateVersion || renderedTemplateVersion != heldTemplateVersion
+}
+
 // DeviceStatusOsMode returns the effective OS management mode reported for a
 // device. It prefers the value under status.systemInfo.osMode and falls back to
 // the deprecated status.capabilities.osMode for devices reported by older agents

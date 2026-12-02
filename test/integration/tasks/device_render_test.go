@@ -11,6 +11,7 @@ import (
 	"github.com/flightctl/flightctl/internal/config"
 	deltamodel "github.com/flightctl/flightctl/internal/delta_worker/model"
 	deltastore "github.com/flightctl/flightctl/internal/delta_worker/store/deltageneration"
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/oci"
@@ -1352,6 +1353,100 @@ var _ = Describe("DeviceRender", func() {
 	})
 
 	Context("one-time window compatibility", func() {
+		It("When a fleet device has a pending render hold it should advance only after rollout selection", func() {
+			recurringSchedule := &api.UpdateSchedule{At: api.CronExpression("0 4 * * 1")}
+			oneTimeSchedule := &api.UpdateSchedule{OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
+				Date:               "2030-01-02",
+				At:                 "03:04",
+				StartGraceDuration: "1h",
+			}})}
+
+			holdFleetName := fleetName + "-render-hold-" + uuid.New().String()[:8]
+			holdDeviceName := deviceName + "-render-hold-" + uuid.New().String()[:8]
+			fleet := &api.Fleet{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(holdFleetName)},
+				Spec: api.FleetSpec{
+					Selector: &api.LabelSelector{MatchLabels: &map[string]string{"fleet": holdFleetName}},
+					RolloutPolicy: &api.RolloutPolicy{
+						DisruptionBudget: &api.DisruptionBudget{MaxUnavailable: lo.ToPtr(1)},
+					},
+				},
+			}
+			_, err := fleetStore.Create(ctx, orgId, fleet)
+			Expect(err).ToNot(HaveOccurred())
+
+			deviceStatus := api.NewDeviceStatus()
+			device := &api.Device{
+				Metadata: api.ObjectMeta{
+					Name:        lo.ToPtr(holdDeviceName),
+					Owner:       lo.ToPtr("Fleet/" + holdFleetName),
+					Labels:      &map[string]string{"fleet": holdFleetName},
+					Annotations: &map[string]string{api.DeviceAnnotationTemplateVersion: "v1"},
+				},
+				Spec:   &api.DeviceSpec{UpdatePolicy: &api.DeviceUpdatePolicySpec{UpdateSchedule: recurringSchedule}},
+				Status: &deviceStatus,
+			}
+			_, err = deviceStore.Create(ctx, orgId, device, nil)
+			Expect(err).ToNot(HaveOccurred())
+			defer func() {
+				_, deleteErr := deviceStore.Delete(ctx, orgId, holdDeviceName, nil)
+				Expect(deleteErr).ToNot(HaveOccurred())
+			}()
+
+			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, &mockK8sClient{}, kvStoreInst, nil)
+			err = logic.RenderDevice(ctx, orgId, api.Event{
+				Reason:         api.EventReasonResourceCreated,
+				InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: holdDeviceName},
+			})
+			Expect(err).ToNot(HaveOccurred())
+
+			device, err = deviceStore.Get(ctx, orgId, holdDeviceName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedVersion]).To(Equal("1"))
+			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedTemplateVersion]).To(Equal("v1"))
+
+			_, _, _, err = deviceStore.Mutate(ctx, orgId, holdDeviceName, nil, func(m *devicestore.DeviceMutation) error {
+				if err := m.RequireExisting(); err != nil {
+					return err
+				}
+				m.Device.Spec = &api.DeviceSpec{UpdatePolicy: &api.DeviceUpdatePolicySpec{UpdateSchedule: oneTimeSchedule}}
+				m.Device.Status.Capabilities = &api.DeviceCapabilities{OneTimeWindowsEligible: lo.ToPtr(true)}
+				return nil
+			})
+			Expect(err).ToNot(HaveOccurred())
+			status := deviceSvc.UpdateDeviceAnnotations(ctx, orgId, holdDeviceName, map[string]string{
+				api.DeviceAnnotationTemplateVersion:           "v2",
+				domain.DeviceAnnotationFleetRolloutRenderHold: "v2",
+			}, nil)
+			Expect(status.Code).To(Equal(int32(http.StatusOK)))
+
+			// A capability/status-only ResourceUpdated event must not render the staged fleet spec.
+			err = logic.RenderDevice(ctx, orgId, api.Event{
+				Reason:         api.EventReasonResourceUpdated,
+				InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: holdDeviceName},
+			})
+			Expect(err).ToNot(HaveOccurred())
+			device, err = deviceStore.Get(ctx, orgId, holdDeviceName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedVersion]).To(Equal("1"))
+			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedTemplateVersion]).To(Equal("v1"))
+
+			// The explicit rollout-selection event is allowed to render the held version.
+			err = logic.RenderDevice(ctx, orgId, api.Event{
+				Reason:         api.EventReasonFleetRolloutDeviceSelected,
+				InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: holdDeviceName},
+			})
+			Expect(err).ToNot(HaveOccurred())
+			device, err = deviceStore.Get(ctx, orgId, holdDeviceName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedVersion]).To(Equal("2"))
+			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedTemplateVersion]).To(Equal("v2"))
+			Expect(lo.FromPtr(device.Metadata.Annotations)).ToNot(HaveKey(domain.DeviceAnnotationFleetRolloutRenderHold))
+			renderedDevice, err := deviceStore.GetRendered(ctx, orgId, holdDeviceName, nil, "")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(renderedDevice.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows).ToNot(BeNil())
+		})
+
 		It("When a fleet has mixed capabilities it should render supported devices, preserve partial blocking, and bypass the gate for recurring schedules", func() {
 			oneTimeSchedule := func() *api.UpdateSchedule {
 				return &api.UpdateSchedule{

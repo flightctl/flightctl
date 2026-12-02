@@ -38,6 +38,9 @@ func applyRenderedUpdate(
 	if lo.HasKey(ann, domain.DeviceAnnotationTemplateVersion) {
 		ann[domain.DeviceAnnotationRenderedTemplateVersion] = ann[domain.DeviceAnnotationTemplateVersion]
 	}
+	if ann[domain.DeviceAnnotationFleetRolloutRenderHold] == ann[domain.DeviceAnnotationTemplateVersion] {
+		delete(ann, domain.DeviceAnnotationFleetRolloutRenderHold)
+	}
 	ann[domain.DeviceAnnotationRenderedSpecHash] = specHash
 	device.Metadata.Annotations = &ann
 

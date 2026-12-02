@@ -996,6 +996,12 @@ func (h *DeviceServiceHandler) GetRenderedDevice(ctx context.Context, orgId uuid
 		}
 		return nil, domain.StatusConflict(fmt.Sprintf("device is gated by enrollment hooks (reason: %s)", reason))
 	}
+	// GetRendered composes non-rendered fields from the current desired spec. Do
+	// not expose those staged fleet fields to the agent until rollout selection
+	// allows the held template version to be rendered.
+	if domain.DeviceHasPendingFleetRenderHold(result) {
+		return nil, domain.StatusNoContent()
+	}
 	newVersion := result.Version()
 	if kvSpecUpdated && newVersion != "" && kvRenderedVersion != newVersion {
 		// If the rendered version in the KV store is different from the one we just fetched,

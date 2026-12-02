@@ -46,6 +46,7 @@ const (
 	DeviceAnnotationTemplateVersion           = v1beta1.DeviceAnnotationTemplateVersion
 	DeviceAnnotationRenderedTemplateVersion   = v1beta1.DeviceAnnotationRenderedTemplateVersion
 	DeviceAnnotationRenderedSpecHash          = v1beta1.DeviceAnnotationRenderedSpecHash
+	DeviceAnnotationFleetRolloutRenderHold    = "fleet-controller/renderHold"
 	DeviceAnnotationSelectedForRollout        = v1beta1.DeviceAnnotationSelectedForRollout
 	DeviceAnnotationLastRolloutError          = v1beta1.DeviceAnnotationLastRolloutError
 	DeviceAnnotationApplicationLifecycle      = v1beta1.DeviceAnnotationApplicationLifecycle
