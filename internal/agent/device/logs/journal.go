@@ -29,6 +29,8 @@ type JournalRequest struct {
 	SinceTime *time.Time
 	// UntilTime is an inclusive upper bound.
 	UntilTime *time.Time
+	// Follow requests a live stream rather than a finite snapshot.
+	Follow bool
 	// TailLines is the maximum number of rendered lines to return, counted
 	// from the end of the filtered result. Zero means unset.
 	TailLines int64
@@ -80,6 +82,13 @@ func (r *JournalRequest) Validate() error {
 	}
 	if r.MaxLines < 0 {
 		return fmt.Errorf("%w: maxLines must be at least 1, got %d", errors.ErrLogInvalidParameters, r.MaxLines)
+	}
+	// A live stream has no end to count back from and no fixed head to skip
+	// forward from, so an offset into one names no window. The wire decoder
+	// refuses it on presence rather than value, which this cannot see; the
+	// check here is the source's own and refuses what did reach it.
+	if r.Follow && r.LineOffset != 0 {
+		return fmt.Errorf("%w: lineOffset may not be combined with follow", errors.ErrLogInvalidParameters)
 	}
 	return nil
 }
@@ -161,10 +170,20 @@ func (r *JournalRequest) resolveBounds(ref time.Time) (journalBounds, bool) {
 // one. The unit, priority and boot filters are plain matches and do not have
 // this problem: -n stays anchored at the tail of the matched stream.
 func (r *JournalRequest) filterOptions(bounds journalBounds, maxBufferBytes int, emitTimeBounds bool) []client.LogOptions {
-	opts := []client.LogOptions{
-		client.WithLogOutputFormat(client.JournalFormatShort),
-		client.WithLogMaxOutputBytes(maxBufferBytes),
+	opts := append(r.matchOptions(), client.WithLogMaxOutputBytes(maxBufferBytes))
+	if emitTimeBounds {
+		if bounds.since != nil {
+			opts = append(opts, client.WithLogSinceTimestamp(*bounds.since))
+		}
+		opts = append(opts, client.WithLogUntilTimestamp(bounds.until))
 	}
+	return opts
+}
+
+// matchOptions renders the request's plain match filters, which select entries
+// without reference to time and so mean the same thing on any query shape.
+func (r *JournalRequest) matchOptions() []client.LogOptions {
+	opts := []client.LogOptions{client.WithLogOutputFormat(client.JournalFormatShort)}
 	for _, unit := range r.Units {
 		opts = append(opts, client.WithLogUnit(unit))
 	}
@@ -173,12 +192,6 @@ func (r *JournalRequest) filterOptions(bounds journalBounds, maxBufferBytes int,
 	}
 	if r.Boot != "" {
 		opts = append(opts, client.WithLogBoot(r.Boot))
-	}
-	if emitTimeBounds {
-		if bounds.since != nil {
-			opts = append(opts, client.WithLogSinceTimestamp(*bounds.since))
-		}
-		opts = append(opts, client.WithLogUntilTimestamp(bounds.until))
 	}
 	return opts
 }
@@ -192,6 +205,9 @@ type Journal struct {
 	maxEntryBudget int64
 	maxBufferBytes int
 	maxLines       int
+
+	chunkBytes      int
+	maxContentBytes int64
 }
 
 // JournalOption customises a Journal. The defaults are the design's budgets.
@@ -235,14 +251,38 @@ func WithMaxLines(maxLines int) JournalOption {
 	}
 }
 
+// WithJournalChunkBytes sets how much decoded log text one chunk of a followed
+// journal carries. A value below one UTF-8 rune is ignored, because a chunk
+// smaller than that could not be split on a rune boundary.
+func WithJournalChunkBytes(size int) JournalOption {
+	return func(j *Journal) {
+		if size >= minChunkBytes {
+			j.chunkBytes = size
+		}
+	}
+}
+
+// WithJournalMaxContentBytes sets the decoded log text one followed session may
+// emit. It is the agent's half of the response byte ceiling; reaching it fails
+// the session rather than shortening it.
+func WithJournalMaxContentBytes(maxBytes int64) JournalOption {
+	return func(j *Journal) {
+		if maxBytes > 0 {
+			j.maxContentBytes = maxBytes
+		}
+	}
+}
+
 func NewJournal(log *log.PrefixLogger, journalctl *client.Journalctl, opts ...JournalOption) *Journal {
 	j := &Journal{
-		log:            log,
-		journalctl:     journalctl,
-		scanBudget:     DefaultScanBudget,
-		maxEntryBudget: DefaultMaxEntryBudget,
-		maxBufferBytes: DefaultMaxBufferBytes,
-		maxLines:       DefaultMaxLines,
+		log:             log,
+		journalctl:      journalctl,
+		scanBudget:      DefaultScanBudget,
+		maxEntryBudget:  DefaultMaxEntryBudget,
+		maxBufferBytes:  DefaultMaxBufferBytes,
+		maxLines:        DefaultMaxLines,
+		chunkBytes:      DefaultChunkBytes,
+		maxContentBytes: DefaultMaxContentBytes,
 	}
 	for _, opt := range opts {
 		opt(j)
@@ -261,14 +301,26 @@ func (j *Journal) Snapshot(ctx context.Context, req JournalRequest) (*Snapshot, 
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
-
 	// One reference instant for the whole scan. Every bound is resolved
 	// against it once, so no edge moves between invocations.
 	bounds, ok := req.resolveBounds(time.Now())
 	if !ok {
 		return &Snapshot{Exhausted: true}, nil
 	}
+	snapshot, _, err := j.scan(ctx, req, bounds, false)
+	return snapshot, err
+}
 
+// scan assembles the requested window against bounds that are already
+// resolved, and reports the cursor of the newest entry the final query saw
+// when withCursor is set.
+//
+// The cursor comes from the same invocation as the lines, so it names the
+// entry the selection actually ended at rather than whatever the newest entry
+// happens to be by the time anything else looks. That is what makes it usable
+// as a resume position: there is no window between deciding the selection and
+// learning where it stopped.
+func (j *Journal) scan(ctx context.Context, req JournalRequest, bounds journalBounds, withCursor bool) (*Snapshot, string, error) {
 	// The scan budget covers the whole assembly -- every widening round, not
 	// one invocation -- and ends at completion rather than at first output.
 	scanCtx, cancel := context.WithTimeout(ctx, j.scanBudget)
@@ -290,9 +342,9 @@ func (j *Journal) Snapshot(ctx context.Context, req JournalRequest) (*Snapshot, 
 	// Their volume is held by the working buffer and the line ceiling, which
 	// fail loudly rather than returning a short page.
 	if req.TailLines == 0 || bounds.upperFixed || bounds.since != nil {
-		lines, err := j.query(ctx, scanCtx, req.filterOptions(bounds, j.maxBufferBytes, true), 0)
+		lines, cursor, err := j.query(ctx, scanCtx, req.filterOptions(bounds, j.maxBufferBytes, true), 0, withCursor)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		var window []string
 		var truncated bool
@@ -307,7 +359,7 @@ func (j *Journal) Snapshot(ctx context.Context, req JournalRequest) (*Snapshot, 
 				window, truncated = window[int64(len(window))-req.MaxLines:], true
 			}
 		}
-		return &Snapshot{Lines: window, Exhausted: true, Truncated: truncated}, nil
+		return &Snapshot{Lines: window, Exhausted: true, Truncated: truncated}, cursor, nil
 	}
 
 	// Tail-anchored scan: an entry budget and match filters only.
@@ -325,7 +377,7 @@ func (j *Journal) Snapshot(ctx context.Context, req JournalRequest) (*Snapshot, 
 
 	need, ok := addInt64(tail, req.LineOffset)
 	if !ok {
-		return nil, fmt.Errorf("%w: tailLines + lineOffset overflows int64", errors.ErrLogInvalidParameters)
+		return nil, "", fmt.Errorf("%w: tailLines + lineOffset overflows int64", errors.ErrLogInvalidParameters)
 	}
 
 	// Collect one line beyond the window when the cap binds, purely to learn
@@ -337,7 +389,7 @@ func (j *Journal) Snapshot(ctx context.Context, req JournalRequest) (*Snapshot, 
 	target := need
 	if capBinds {
 		if target, ok = addInt64(need, 1); !ok {
-			return nil, fmt.Errorf("%w: tailLines + lineOffset overflows int64", errors.ErrLogInvalidParameters)
+			return nil, "", fmt.Errorf("%w: tailLines + lineOffset overflows int64", errors.ErrLogInvalidParameters)
 		}
 	}
 
@@ -354,15 +406,15 @@ func (j *Journal) Snapshot(ctx context.Context, req JournalRequest) (*Snapshot, 
 		budget = max(1, j.maxEntryBudget/2)
 	}
 	for round := 1; ; round++ {
-		lines, err := j.query(ctx, scanCtx, filters, budget)
+		lines, cursor, err := j.query(ctx, scanCtx, filters, budget, withCursor)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 
 		if int64(len(lines)) >= target {
 			// The probe line was reached, so when the cap binds there is
 			// provably an older line the uncapped window would have carried.
-			return &Snapshot{Lines: TailWindow(lines, tail, req.LineOffset), Truncated: capBinds}, nil
+			return &Snapshot{Lines: TailWindow(lines, tail, req.LineOffset), Truncated: capBinds}, cursor, nil
 		}
 		if int64(len(lines)) < budget {
 			// Proof of exhaustion, at entry level and from this one
@@ -377,10 +429,10 @@ func (j *Journal) Snapshot(ctx context.Context, req JournalRequest) (*Snapshot, 
 			// identically -- the same message logged twice in one second is
 			// byte-identical under the short format -- so rendered text is
 			// never entry identity.
-			return &Snapshot{Lines: TailWindow(lines, tail, req.LineOffset), Exhausted: true}, nil
+			return &Snapshot{Lines: TailWindow(lines, tail, req.LineOffset), Exhausted: true}, cursor, nil
 		}
 		if budget >= j.maxEntryBudget {
-			return nil, fmt.Errorf("%w: entry budget %d reached after %d rounds with %d of %d rendered lines",
+			return nil, "", fmt.Errorf("%w: entry budget %d reached after %d rounds with %d of %d rendered lines",
 				errors.ErrLogScanIncomplete, budget, round, len(lines), target)
 		}
 
@@ -393,10 +445,19 @@ func (j *Journal) Snapshot(ctx context.Context, req JournalRequest) (*Snapshot, 
 
 // query runs one filtered journalctl invocation and splits its output into
 // rendered lines. entryBudget of 0 passes no -n at all.
-func (j *Journal) query(ctx, scanCtx context.Context, filters []client.LogOptions, entryBudget int64) ([]string, error) {
-	opts := filters
+//
+// When withCursor is set the invocation also reports the cursor of the last
+// entry it emitted. That control line is removed before the output is split,
+// so it is never a logical line, never counted against a budget and never
+// returned as content.
+func (j *Journal) query(ctx, scanCtx context.Context, filters []client.LogOptions, entryBudget int64, withCursor bool) ([]string, string, error) {
+	opts := make([]client.LogOptions, 0, len(filters)+2)
+	opts = append(opts, filters...)
 	if entryBudget > 0 {
-		opts = append(append(make([]client.LogOptions, 0, len(filters)+1), filters...), client.WithLogMaxEntries(entryBudget))
+		opts = append(opts, client.WithLogMaxEntries(entryBudget))
+	}
+	if withCursor {
+		opts = append(opts, client.WithLogShowCursor())
 	}
 
 	out, err := j.journalctl.Output(scanCtx, opts...)
@@ -404,12 +465,21 @@ func (j *Journal) query(ctx, scanCtx context.Context, filters []client.LogOption
 		// Distinguish the agent's own budget from the caller giving up: only
 		// the former is a device-side timeout the caller reports as such.
 		if ctx.Err() == nil && stderrors.Is(scanCtx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("%w: scan budget of %s expired with an entry budget of %d: %w",
+			return nil, "", fmt.Errorf("%w: scan budget of %s expired with an entry budget of %d: %w",
 				errors.ErrLogScanIncomplete, j.scanBudget, entryBudget, err)
 		}
-		return nil, err
+		return nil, "", err
 	}
-	return SplitRenderedLines(out, j.maxLines)
+
+	var cursor string
+	if withCursor {
+		out, cursor = client.SplitJournalCursor(out)
+	}
+	lines, err := SplitRenderedLines(out, j.maxLines)
+	if err != nil {
+		return nil, "", err
+	}
+	return lines, cursor, nil
 }
 
 // widen chooses the next entry budget. The shortfall ratio projects the
