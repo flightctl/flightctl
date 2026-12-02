@@ -624,7 +624,7 @@ func TestTerminalFirmwareAttemptCannotReopen(t *testing.T) {
 	})
 }
 
-func TestFirmwareReadinessStatusMerge(t *testing.T) {
+func TestFirmwareReadinessCompleteReport(t *testing.T) {
 	for _, writeMethod := range []string{"PUT", "PATCH"} {
 		for _, bootID := range []string{"boot-1", "boot-2"} {
 			t.Run(writeMethod+"/"+bootID, func(t *testing.T) {
@@ -646,8 +646,8 @@ func TestFirmwareReadinessStatusMerge(t *testing.T) {
 				}
 
 				unknown := &domain.FirmwareStatus{
-					ReadinessOnly: lo.ToPtr(true), ReportSequence: lo.ToPtr(int64(20)),
-					BootID: bootID, ObservedAt: stored.ObservedAt.Add(time.Second), Components: []domain.FirmwareComponentStatus{},
+					ReportSequence: lo.ToPtr(int64(20)), Attempt: stored.Attempt,
+					BootID: bootID, ObservedAt: stored.ObservedAt.Add(time.Second), Components: stored.Components,
 				}
 				if bootID == stored.BootID {
 					unknown.ObservedAt = stored.ObservedAt.Add(-time.Second)
@@ -662,11 +662,7 @@ func TestFirmwareReadinessStatusMerge(t *testing.T) {
 				stale := *unknown
 				stale.BootID, stale.ObservedAt, stale.Support = stored.BootID, stored.ObservedAt, stored.Support
 				stale.ReportSequence = stored.ReportSequence
-				if writeMethod == "PATCH" {
-					write(&stale, http.StatusBadRequest)
-				} else {
-					write(&stale, http.StatusOK)
-				}
+				write(&stale, http.StatusConflict)
 				require.Equal(t, merged, f.stored(t).Status.Firmware)
 
 				unsupported := *unknown
@@ -736,11 +732,47 @@ func TestFirmwareStatusSequenceAcrossBoots(t *testing.T) {
 	delayed := *stored
 	delayed.ObservedAt = stored.ObservedAt.Add(time.Hour)
 	_, result = f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(&delayed), true)
-	require.Equal(t, int32(http.StatusOK), result.Code, result.Message)
+	require.Equal(t, int32(http.StatusConflict), result.Code, result.Message)
 
 	got := f.stored(t).Status.Firmware
 	require.Equal(t, report.BootID, got.BootID)
 	require.Equal(t, report.ReportSequence, got.ReportSequence)
 	require.Nil(t, got.Support)
 	require.Equal(t, domain.FirmwareAttemptPhaseVerifying, got.Attempt.Phase)
+}
+
+func TestFirmwareSequenceConflictRejectsMixedWrites(t *testing.T) {
+	for _, method := range []string{"PUT", "PATCH"} {
+		t.Run(method, func(t *testing.T) {
+			ctx := context.Background()
+			current := outstandingFirmwareStatus(t)
+			current.ReportSequence = lo.ToPtr(int64(20))
+			fixture := newStatusFixture(t, current)
+			write := func(report *domain.FirmwareStatus) domain.Status {
+				if method == "PUT" {
+					_, status := fixture.svc.ReplaceDeviceStatus(ctx, fixture.orgId, "foo", statusWrite(report), true)
+					return status
+				}
+				_, status := fixture.svc.PatchDeviceStatus(ctx, fixture.orgId, "foo", domain.PatchRequest{
+					{Op: "replace", Path: "/status/firmware", Value: report},
+					{Op: "replace", Path: "/status/os/image", Value: "quay.io/example/os:reported"},
+				}, true)
+				return status
+			}
+
+			before := fixture.stored(t).Status.Os
+			stale := *current
+			stale.ReportSequence = lo.ToPtr(int64(19))
+			result := write(&stale)
+			require.EqualValues(t, http.StatusConflict, result.Code, result.Message)
+			require.Equal(t, "FirmwareReportSequenceConflict", result.Reason)
+			require.Equal(t, before, fixture.stored(t).Status.Os)
+			conflicting := *current
+			conflicting.Support = nil
+			require.EqualValues(t, http.StatusConflict, write(&conflicting).Code)
+			require.Equal(t, before, fixture.stored(t).Status.Os)
+			require.EqualValues(t, http.StatusOK, write(current).Code)
+			require.Equal(t, "quay.io/example/os:reported", fixture.stored(t).Status.Os.Image)
+		})
+	}
 }

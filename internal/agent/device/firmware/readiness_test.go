@@ -211,7 +211,6 @@ func TestReadinessKnownNonOrinArchitecture(t *testing.T) {
 	require.NotNil(t, status.Firmware.Support)
 	require.False(t, status.Firmware.Support.Supported)
 	require.Equal(t, "UnsupportedArchitecture", *status.Firmware.Support.Reason)
-	require.True(t, *status.Firmware.ReadinessOnly)
 	require.NotNil(t, status.Firmware.ReportSequence)
 }
 

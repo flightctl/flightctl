@@ -15,8 +15,9 @@ import (
 var _ Management = (*management)(nil)
 
 var (
-	ErrEmptyResponse  = errors.New("empty response")
-	ErrDeviceNotFound = errors.New("device not found - certificate should be wiped and agent restarted")
+	ErrFirmwareReportSequenceConflict = errors.New("firmware report sequence conflict")
+	ErrEmptyResponse                  = errors.New("empty response")
+	ErrDeviceNotFound                 = errors.New("device not found - certificate should be wiped and agent restarted")
 )
 
 func NewManagement(
@@ -56,6 +57,9 @@ func (m *management) UpdateDeviceStatus(ctx context.Context, name string, device
 		defer func() { _ = resp.HTTPResponse.Body.Close() }()
 	}
 
+	if resp.JSON409 != nil && resp.JSON409.Reason == v1beta1.StatusReasonFirmwareReportSequenceConflict {
+		return ErrFirmwareReportSequenceConflict
+	}
 	if resp.StatusCode() != http.StatusOK {
 		if resp.JSON400 != nil && resp.JSON400.Message != "" {
 			return fmt.Errorf("update device status failed: %s: %s", resp.Status(), resp.JSON400.Message)

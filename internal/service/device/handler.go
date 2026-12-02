@@ -609,7 +609,7 @@ func (h *DeviceServiceHandler) validateChangedFirmwareStatus(ctx context.Context
 	if supplied == nil || common.FirmwareStatusEqual(stored, supplied) {
 		return domain.StatusOK()
 	}
-	if !lo.FromPtr(supplied.ReadinessOnly) && stored != nil && reflect.DeepEqual(supplied.Attempt, stored.Attempt) && reflect.DeepEqual(supplied.Components, stored.Components) {
+	if stored != nil && reflect.DeepEqual(supplied.Attempt, stored.Attempt) && reflect.DeepEqual(supplied.Components, stored.Components) {
 		readiness := *supplied
 		readiness.Attempt, readiness.Components = nil, nil
 		supplied = &readiness
@@ -641,6 +641,22 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	if suppliedFirmware != nil && suppliedFirmware.ReportSequence == nil {
 		return nil, domain.StatusBadRequest("status.firmware.reportSequence is required for a full firmware report")
 	}
+
+	// UpdateServiceSideStatus() needs to know the latest .metadata.annotations[device-controller/renderedVersion]
+	// that the agent does not provide or only have an outdated knowledge of
+	originalDevice, err := h.deviceStore.GetWithTimestamp(ctx, orgId, name)
+	if err != nil {
+		return nil, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+	}
+
+	if err := checkFirmwareReportSequence(storedFirmwareStatus(originalDevice), suppliedFirmware); err != nil {
+		return nil, firmwareStatusWriteError(err)
+	}
+
+	if status := h.validateChangedFirmwareStatus(ctx, storedFirmwareStatus(originalDevice), suppliedFirmware); status.Code != http.StatusOK {
+		return nil, status
+	}
+
 	if refreshLastSeen {
 		if h.agentGate.Acquire(ctx, 1) == nil {
 			defer h.agentGate.Release(1)
@@ -652,17 +668,6 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 		if err := h.deviceStore.Healthcheck(ctx, orgId, []string{name}); err != nil {
 			return nil, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 		}
-	}
-
-	// UpdateServiceSideStatus() needs to know the latest .metadata.annotations[device-controller/renderedVersion]
-	// that the agent does not provide or only have an outdated knowledge of
-	originalDevice, err := h.deviceStore.GetWithTimestamp(ctx, orgId, name)
-	if err != nil {
-		return nil, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
-	}
-
-	if status := h.validateChangedFirmwareStatus(ctx, storedFirmwareStatus(originalDevice), suppliedFirmware); status.Code != http.StatusOK {
-		return nil, status
 	}
 
 	deviceToStore := &domain.Device{}
@@ -683,7 +688,10 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 			status.Firmware = stored
 			return &status, nil
 		}
-		status.Firmware = mergeFirmwareReadiness(stored, suppliedFirmware)
+		if err := checkFirmwareReportSequence(stored, suppliedFirmware); err != nil {
+			return nil, err
+		}
+		status.Firmware = suppliedFirmware
 		if err := common.CheckFirmwareAttemptRetained(stored, status.Firmware); err != nil {
 			return nil, firmwareStatusRejection{err: err}
 		}
@@ -692,6 +700,9 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 
 	result, before, err := h.deviceStore.UpdateStatus(ctx, orgId, deviceToStore, originalDevice, devicestore.WithStatusMerge(mergeFirmware))
 	h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
+	if errors.Is(err, errFirmwareReportSequenceConflict) {
+		return nil, firmwareStatusWriteError(err)
+	}
 	var rejection firmwareStatusRejection
 	if errors.As(err, &rejection) {
 		return nil, domain.StatusBadRequest(rejection.Error())
@@ -751,7 +762,7 @@ func (h *DeviceServiceHandler) PatchDeviceStatus(ctx context.Context, orgId uuid
 		}
 		patched, err := applyDeviceStatusPatch(ctx, m.Device, patch, name, refreshLastSeen)
 		if err != nil {
-			callbackStatus = domain.StatusBadRequest(err.Error())
+			callbackStatus = firmwareStatusWriteError(err)
 			return err
 		}
 		if status := h.validateChangedFirmwareStatus(ctx, storedFirmwareStatus(m.Device), storedFirmwareStatus(patched)); status.Code != http.StatusOK {
@@ -772,7 +783,7 @@ func (h *DeviceServiceHandler) PatchDeviceStatus(ctx context.Context, orgId uuid
 func (h *DeviceServiceHandler) validateDeviceStatusPatch(ctx context.Context, current *domain.Device, patch domain.PatchRequest, name string, refreshLastSeen bool) domain.Status {
 	patched, err := applyDeviceStatusPatch(ctx, current, patch, name, refreshLastSeen)
 	if err != nil {
-		return domain.StatusBadRequest(err.Error())
+		return firmwareStatusWriteError(err)
 	}
 	return h.validateChangedFirmwareStatus(ctx, storedFirmwareStatus(current), storedFirmwareStatus(patched))
 }
@@ -861,11 +872,6 @@ func applyFirmwareStatusPatchOutcome(outcome common.FirmwareStatusPatchOutcome, 
 		return nil
 	default:
 		reported := storedFirmwareStatus(patched)
-		if reported != nil && lo.FromPtr(reported.ReadinessOnly) {
-			if err := errors.Join(reported.Validate()...); err != nil {
-				return err
-			}
-		}
 		if firmwareAttemptOnlyPatch(patch) {
 			return common.CheckFirmwareAttemptRetained(stored, reported)
 		}
@@ -873,15 +879,10 @@ func applyFirmwareStatusPatchOutcome(outcome common.FirmwareStatusPatchOutcome, 
 			(firmwareStatusWrittenByPatch(patch) || !common.FirmwareStatusEqual(stored, reported)) {
 			return errors.New("status.firmware.reportSequence is required for a full firmware report")
 		}
-		candidate := mergeFirmwareReadiness(stored, reported)
-		if stored != nil && stored.ReportSequence != nil && candidate == stored &&
-			!common.FirmwareStatusEqual(stored, reported) {
-			return errors.New("status.firmware: patch contains a stale firmware report")
+		if err := checkFirmwareReportSequence(stored, reported); err != nil {
+			return err
 		}
-		if patched.Status != nil {
-			patched.Status.Firmware = candidate
-		}
-		return common.CheckFirmwareAttemptRetained(stored, candidate)
+		return common.CheckFirmwareAttemptRetained(stored, reported)
 	}
 }
 

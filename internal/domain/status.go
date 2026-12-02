@@ -8,6 +8,8 @@ import (
 // Status represents an API response status.
 type Status = v1beta1.Status
 
+const StatusReasonFirmwareReportSequenceConflict = v1beta1.StatusReasonFirmwareReportSequenceConflict
+
 // Status constructors
 var (
 	StatusOK                      = v1beta1.StatusOK

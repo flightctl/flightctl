@@ -1,30 +1,29 @@
 package device
 
-import "github.com/flightctl/flightctl/internal/domain"
+import (
+	"errors"
+	"net/http"
 
-// mergeFirmwareReadiness preserves history omitted by a readiness-only report.
-func mergeFirmwareReadiness(stored, reported *domain.FirmwareStatus) *domain.FirmwareStatus {
-	if reported == nil {
+	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/service/common"
+)
+
+var errFirmwareReportSequenceConflict = errors.New("status.firmware: stale report or conflicting report sequence")
+
+func checkFirmwareReportSequence(stored, reported *domain.FirmwareStatus) error {
+	if stored == nil || reported == nil || stored.ReportSequence == nil || reported.ReportSequence == nil {
 		return nil
 	}
-	if stored != nil && firmwareReportPrecedes(stored, reported) {
-		return stored
+	current, next := *stored.ReportSequence, *reported.ReportSequence
+	if next < current || (next == current && !common.FirmwareStatusEqual(stored, reported)) {
+		return errFirmwareReportSequenceConflict
 	}
-	if reported.ReadinessOnly == nil || !*reported.ReadinessOnly {
-		return reported
-	}
-	merged := *reported
-	merged.ReadinessOnly = nil
-	if stored != nil {
-		merged.Attempt = stored.Attempt
-		if stored.Components != nil {
-			merged.Components = stored.Components
-		}
-	}
-	return &merged
+	return nil
 }
 
-func firmwareReportPrecedes(stored, reported *domain.FirmwareStatus) bool {
-	return reported.ReportSequence == nil ||
-		(stored.ReportSequence != nil && *reported.ReportSequence <= *stored.ReportSequence)
+func firmwareStatusWriteError(err error) domain.Status {
+	if errors.Is(err, errFirmwareReportSequenceConflict) {
+		return domain.NewFailureStatus(http.StatusConflict, domain.StatusReasonFirmwareReportSequenceConflict, err.Error())
+	}
+	return domain.StatusBadRequest(err.Error())
 }
