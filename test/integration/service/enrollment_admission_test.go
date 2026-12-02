@@ -335,7 +335,7 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(certificate).NotTo(BeEmpty())
 		approvals := approvalEvents(name)
 		Expect(approvals).To(HaveLen(1))
-		Expect(approvals[0].Actor).To(Equal("enrollmentapprovalpolicy/policy"))
+		Expect(approvals[0].Actor).To(Equal("service:enrollment-approval-policy"))
 		annotations := lo.FromPtr(approvals[0].Metadata.Annotations)
 		Expect(annotations).To(HaveKeyWithValue("flightctl.io/enrollment-certificate-name", credentialName))
 		Expect(annotations).To(HaveKeyWithValue("flightctl.io/enrollment-policy-name", "policy"))

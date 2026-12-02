@@ -89,7 +89,7 @@ The event `details` contain `detailType: DeviceVulnerabilityCVE` with the follow
 | **Repositories**      | `RepositoryAccessible`, `RepositoryInaccessible`                                              |
 | **ResourceSync**      | `ResourceSyncAccessible`, `ResourceSyncInaccessible`, `ResourceSyncCommitDetected`, `ResourceSyncParsed`, `ResourceSyncParsingFailed`, `ResourceSyncSynced`, `ResourceSyncSyncFailed`, `ResourceSyncCompleted` |
 
-For an automatic approval, the `EnrollmentRequestApproved` event identifies the approving policy in its `actor` field. The event annotations record the details of the approval.
+For an automatic approval, the `EnrollmentRequestApproved` event uses the `service:enrollment-approval-policy` actor. The event annotations record the details of the approval, including the policy that approved it.
 
 - `flightctl.io/enrollment-certificate-name` identifies the issuing enrollment credential.
 - `flightctl.io/enrollment-policy-name` identifies the policy that approved the request.

@@ -43,17 +43,20 @@ type TaskConsumer struct {
 	CatalogSvc           catalogservice.Service
 	EventSvc             eventservice.Service
 	EnrollmentRequestSvc enrollmentrequestservice.Service
-	CSRService           certificatesigningrequestservice.Service
-	NotifySecretsStore   enrollmenthooknotifysecrets.Store
-	K8sClient            k8sclient.K8SClient
-	KVStore              kvstore.KVStore
-	Cfg                  *config.Config
-	WorkerMetrics        *worker.WorkerCollector
-	EncryptionMigrator   *EncryptionMigrator
-	QueuePublisher       queues.QueueProducer
-	WorkerClient         worker_client.WorkerClient
-	DeviceRenderer       *DeviceRenderLogic
-	LabelSyncMappingSvc  labelsyncmappingservice.Service
+	// EnrollmentAdmissionDisabled skips automatic admission when the worker has
+	// no enrollment signer. Other tasks keep running.
+	EnrollmentAdmissionDisabled bool
+	CSRService                  certificatesigningrequestservice.Service
+	NotifySecretsStore          enrollmenthooknotifysecrets.Store
+	K8sClient                   k8sclient.K8SClient
+	KVStore                     kvstore.KVStore
+	Cfg                         *config.Config
+	WorkerMetrics               *worker.WorkerCollector
+	EncryptionMigrator          *EncryptionMigrator
+	QueuePublisher              queues.QueueProducer
+	WorkerClient                worker_client.WorkerClient
+	DeviceRenderer              *DeviceRenderLogic
+	LabelSyncMappingSvc         labelsyncmappingservice.Service
 }
 
 func (d TaskConsumer) dispatch() queues.ConsumeHandler {
@@ -198,7 +201,7 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 			})
 			errorMessages = appendErrorMessage(errorMessages, taskName, err)
 		}
-		if shouldReevaluateEnrollment(eventWithOrgId.Event) {
+		if !d.EnrollmentAdmissionDisabled && shouldReevaluateEnrollment(eventWithOrgId.Event) {
 			taskName = "enrollmentAdmission"
 			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
 				return d.reconcileEnrollmentAdmission(ctx, eventWithOrgId)

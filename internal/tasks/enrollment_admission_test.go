@@ -125,6 +125,22 @@ func TestEnrollmentAdmissionDispatchRetriesFailure(t *testing.T) {
 	consumer.AssertExpectations(t)
 }
 
+func TestEnrollmentAdmissionDispatchSkipsWhenSignerUnavailable(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	orgID := uuid.New()
+	event := domain.Event{InvolvedObject: domain.ObjectReference{Kind: domain.EnrollmentRequestKind, Name: "request"}, Reason: domain.EventReasonResourceUpdated}
+	payload, err := json.Marshal(worker_client.EventWithOrgId{OrgId: orgID, Event: event})
+	require.NoError(t, err)
+	service := enrollmentservice.NewMockService(ctrl)
+	consumer := &MockConsumer{}
+	consumer.On("Complete", mock.Anything, "entry", payload, nil).Return(nil).Once()
+
+	err = (TaskConsumer{EnrollmentRequestSvc: service, EnrollmentAdmissionDisabled: true}).dispatch()(t.Context(), payload, "entry", consumer, logrus.New())
+
+	require.NoError(t, err)
+	consumer.AssertExpectations(t)
+}
+
 func TestEnrollmentScheduling(t *testing.T) {
 	for _, kind := range []string{domain.EnrollmentRequestKind, domain.EnrollmentApprovalPolicyKind, domain.DeviceKind, domain.CertificateSigningRequestKind} {
 		for _, reason := range []domain.EventReason{domain.EventReasonResourceCreated, domain.EventReasonResourceUpdated, domain.EventReasonResourceDeleted, domain.EventReasonEnrollmentRequestApproved} {

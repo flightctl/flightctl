@@ -78,7 +78,7 @@ func New(
 	}
 	client, err := enrollmentSigner(cfg.CA)
 	if err != nil {
-		return nil, fmt.Errorf("initialize worker enrollment signer: %w", err)
+		log.WithError(err).Warn("automatic enrollment admission disabled; correct the signing configuration and restart the worker")
 	}
 	return &Server{
 		cfg:            cfg,
@@ -181,7 +181,11 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 
 	eventsSvc := events.NewServiceHandler(eventStore, workerClient, s.log)
-	csrStore := certificatesigningrequeststore.NewCertificateSigningRequestStore(s.db, s.log.WithField("pkg", "csr-store"), s.ca.Cfg.DeviceEnrollmentSignerName)
+	signerName := ""
+	if s.cfg.CA != nil {
+		signerName = s.cfg.CA.DeviceEnrollmentSignerName
+	}
+	csrStore := certificatesigningrequeststore.NewCertificateSigningRequestStore(s.db, s.log.WithField("pkg", "csr-store"), signerName)
 	csrSvc := certificatesigningrequestservice.WrapWithTracing(certificatesigningrequestservice.NewServiceHandler(csrStore, nil, nil, eventsSvc, s.log, "", ""))
 	labelSyncMappingStore := labelsyncmappingstore.NewStore(s.db, s.log.WithField("pkg", "labelsyncmapping-store"))
 	labelSyncMappingEvaluator, err := labelsyncmappingservice.NewEvaluator()
@@ -236,25 +240,26 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 
 	if err = tasks.LaunchConsumers(ctx, s.queuesProvider, tasks.TaskConsumer{
-		FleetSvc:             fleetSvc,
-		TemplateversionSvc:   templateVersionSvc,
-		DeviceSvc:            deviceSvc,
-		DependencyrefSvc:     dependencyrefSvc,
-		RepositorySvc:        repositorySvc,
-		CatalogSvc:           catalogSvc,
-		EventSvc:             eventSvc,
-		EnrollmentRequestSvc: enrollmentRequestSvc,
-		CSRService:           csrSvc,
-		NotifySecretsStore:   notifySecretsStore,
-		K8sClient:            s.k8sClient,
-		KVStore:              kvStore,
-		Cfg:                  s.cfg,
-		WorkerMetrics:        s.workerMetrics,
-		EncryptionMigrator:   encryptionMigrator,
-		QueuePublisher:       publisher,
-		WorkerClient:         workerClient,
-		DeviceRenderer:       deviceRenderer,
-		LabelSyncMappingSvc:  labelSyncMappingSvc,
+		FleetSvc:                    fleetSvc,
+		TemplateversionSvc:          templateVersionSvc,
+		DeviceSvc:                   deviceSvc,
+		DependencyrefSvc:            dependencyrefSvc,
+		RepositorySvc:               repositorySvc,
+		CatalogSvc:                  catalogSvc,
+		EventSvc:                    eventSvc,
+		EnrollmentRequestSvc:        enrollmentRequestSvc,
+		EnrollmentAdmissionDisabled: s.ca == nil,
+		CSRService:                  csrSvc,
+		NotifySecretsStore:          notifySecretsStore,
+		K8sClient:                   s.k8sClient,
+		KVStore:                     kvStore,
+		Cfg:                         s.cfg,
+		WorkerMetrics:               s.workerMetrics,
+		EncryptionMigrator:          encryptionMigrator,
+		QueuePublisher:              publisher,
+		WorkerClient:                workerClient,
+		DeviceRenderer:              deviceRenderer,
+		LabelSyncMappingSvc:         labelSyncMappingSvc,
 	}, 1, 1); err != nil {
 		s.log.WithError(err).Error("failed to launch consumers")
 		return err

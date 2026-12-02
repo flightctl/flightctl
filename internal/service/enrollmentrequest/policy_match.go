@@ -2,11 +2,14 @@ package enrollmentrequest
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/enrollmentpolicy"
 	enrollmentstore "github.com/flightctl/flightctl/internal/store/enrollmentrequest"
 	"github.com/samber/lo"
 )
@@ -23,6 +26,12 @@ func (h *ServiceHandler) selectEnrollmentPolicy(ctx context.Context, snapshot *e
 	}
 	matches, err := h.matcher.Match(ctx, snapshot.Request.Spec, policies)
 	if err != nil {
+		if errors.Is(err, enrollmentpolicy.ErrTooManyCandidates) {
+			return nil, time.Time{}, pendingAdmission{
+				reason:  "PolicyCandidateLimitExceeded",
+				message: fmt.Sprintf("More than %d enabled policies are bound to the enrollment certificate; disable or delete policies to enable automatic approval", enrollmentpolicy.MaxCandidates),
+			}
+		}
 		return nil, time.Time{}, pendingAdmission{reason: "PolicyEvaluationFailed"}
 	}
 	previousProof := tpmChallengeSucceeded(snapshot.Request)

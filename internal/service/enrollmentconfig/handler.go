@@ -27,6 +27,9 @@ func NewServiceHandler(csrs certificatesigningrequest.Service, ca *crypto.CAClie
 var _ Service = (*ServiceHandler)(nil)
 
 func (h *ServiceHandler) GetEnrollmentConfig(ctx context.Context, orgId uuid.UUID, params domain.GetEnrollmentConfigParams) (*domain.EnrollmentConfig, domain.Status) {
+	if h.ca == nil {
+		return nil, domain.StatusInternalServerError("enrollment signing configuration is unavailable")
+	}
 	caCert, err := h.ca.GetCABundle()
 	if err != nil {
 		return nil, domain.StatusInternalServerError("failed to get CA certificate")

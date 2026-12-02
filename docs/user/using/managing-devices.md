@@ -16,15 +16,17 @@ When the device is not yet enrolled, the agent performs service discovery to fin
 An enrollment approval policy applies to requests authenticated with its issuing credential.
 An Enrollment Request qualifies for automatic approval when exactly one enabled policy passes the matching, TPM, issuance-window, and quota checks.
 Flight Control also needs a valid enrollment signer to issue the device certificate and complete approval.
+If the worker cannot load the enrollment signer, it logs a warning, keeps serving its other jobs, and leaves automatic approvals pending until you correct the signing configuration and restart the worker.
 When an enrollment approval policy is created, updated, or deleted, Flight Control re-evaluates pending requests in the organization.
 A request stays pending if no policy passes or if more than one policy passes.
 A candidate that cannot be evaluated does not prevent another candidate from passing.
 Flight Control evaluates up to 32 enabled policies per enrollment certificate.
-If a certificate has more than 32 enabled policies, requests that use it stay pending.
+If a certificate has more than 32 enabled policies, requests that use it stay pending with reason `PolicyCandidateLimitExceeded`. Disable or delete policies for that certificate to bring the count within the limit.
 
-For a device that starts a TPM challenge, automatic evaluation waits for its result.
+For a device that starts a TPM challenge, automatic evaluation waits for the challenge result.
+If the challenge fails, evaluation continues: a policy that requires TPM verification cannot approve the request, but a policy that does not require it can.
+If the request provides no TPM proof, a policy that requires TPM verification leaves the request pending with reason `TPMVerificationRequired`, while a policy that does not require TPM verification can still approve it.
 A matching policy with available approval quota can require a new challenge when the enrollment certificate changes.
-A request without verified TPM can pass a policy that does not require it.
 A pending request remains available for manual approval.
 Omit `spec.approvalLimit` to allow unlimited approvals under a policy.
 Set it to `0` to block automatic approvals under that policy.
@@ -79,7 +81,7 @@ NAME                                                  APPROVAL  APPROVER  APPROV
 Once approved, the device will get issued its initial management certificate and get registered to the device inventory and is now ready to be managed.
 Flight Control records the approval and management certificate as part of that operation.
 Repeating the approval returns the recorded approver, timestamp, and labels.
-If an enrollment request changes while approval is in progress, the API returns a conflict. Review the current request before retrying approval.
+If an enrollment request changes while approval is in progress, the API returns `409 Conflict`. Review the current request before retrying approval.
 
 ### Overriding a failed enrollment hook
 
@@ -157,7 +159,8 @@ Revocation has the following consequences:
 
 Revocation does not evict admitted devices or stop management certificate renewal. It also does not change service client behavior.
 
-Revocation denial is final for the affected request and cannot be overridden through the approval API.
+Revocation denial is final for the affected request. Approving the request again returns a conflict, including for requests that were denied before an upgrade.
+To enroll the device after a credential revocation, delete its Enrollment Request and enroll the device again with an enrollment credential that has not been revoked.
 
 To list devices flagged by credential revocation, use the `status.enrollmentCredential.revoked=true` field selector. See [Filter by enrollment credential provenance](field-selectors.md#example-5-filter-by-enrollment-credential-provenance) for the command that lists flagged devices.
 

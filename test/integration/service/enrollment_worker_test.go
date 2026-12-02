@@ -203,7 +203,7 @@ var _ = Describe("Worker auto-admission", func() {
 			Expect(domain.FindStatusCondition(admitted.Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending)).To(BeNil())
 		}
 		Expect(admitted.Status.Certificate).NotTo(BeNil())
-		Expect(admitted.Status.Approval.ApprovedBy).To(Equal("enrollmentapprovalpolicy/eligible"))
+		Expect(admitted.Status.Approval.ApprovedBy).To(Equal("service:enrollment-approval-policy"))
 		Expect(admitted.Status.EnrollmentPolicyName).To(HaveValue(Equal("eligible")))
 		Expect(admitted.Status.EnrollmentPolicyResourceVersion).To(HaveValue(Equal("1")))
 		Expect(domain.FindStatusCondition(admitted.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved).Reason).To(Equal("AutomaticallyApproved"))

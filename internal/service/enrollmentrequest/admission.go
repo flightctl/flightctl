@@ -27,8 +27,13 @@ import (
 
 var errEnrollmentSigning = errors.New("enrollment request signing failed")
 
+const autoApprovalActor = "service:enrollment-approval-policy"
+
 // TryAutoApproveEnrollmentRequest evaluates pending requests against the current policies.
 func (h *ServiceHandler) TryAutoApproveEnrollmentRequest(ctx context.Context, orgID uuid.UUID, name string) error {
+	if _, err := h.enrollmentSignerConfig(); err != nil {
+		return err
+	}
 	if store.InTransaction(ctx) {
 		return errors.New("admission requires ownership of the commit boundary")
 	}
@@ -166,7 +171,7 @@ func approvalForPolicy(policy *domain.EnrollmentApprovalPolicy, request *domain.
 			labels[key] = value
 		}
 	}
-	return &domain.EnrollmentRequestApprovalStatus{Approved: true, ApprovedAt: now, ApprovedBy: "enrollmentapprovalpolicy/" + lo.FromPtr(policy.Metadata.Name), Labels: &labels, ReplaceLabels: lo.ToPtr(true)}
+	return &domain.EnrollmentRequestApprovalStatus{Approved: true, ApprovedAt: now, ApprovedBy: autoApprovalActor, Labels: &labels, ReplaceLabels: lo.ToPtr(true)}
 }
 
 func (h *ServiceHandler) ApproveEnrollmentRequest(ctx context.Context, orgID uuid.UUID, name string, approval domain.EnrollmentRequestApproval) (*domain.EnrollmentRequestApprovalStatus, domain.Status) {
@@ -184,6 +189,9 @@ func (h *ServiceHandler) ApproveEnrollmentRequest(ctx context.Context, orgID uui
 	addStatusIfNeeded(request)
 	if !approval.Approved {
 		return request.Status.Approval, domain.StatusOK()
+	}
+	if _, err := h.enrollmentSignerConfig(); err != nil {
+		return nil, domain.StatusInternalServerError(err.Error())
 	}
 	if !enrollmentstore.Pending(request) {
 		return committedApproval(request)

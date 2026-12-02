@@ -405,7 +405,6 @@ func TestNewServiceHandlerRequiresAdmissionDependencies(t *testing.T) {
 	}{
 		{"When the device store is missing it should fail initialization", (*fakeDeviceStore)(nil), eventsSvc, caClient, "device store is required"},
 		{"When the events service is missing it should fail initialization", devices, (*fakeEventsService)(nil), caClient, "enrollment events service is required"},
-		{"When the signer is missing it should fail initialization", devices, eventsSvc, nil, "enrollment signing configuration is required"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			handler, err := NewServiceHandler(newFakeEnrollmentRequestStore(), test.devices, nil, test.ca, nil, test.events, logrus.New(), nil, "", "", nil, nil)
@@ -413,6 +412,15 @@ func TestNewServiceHandlerRequiresAdmissionDependencies(t *testing.T) {
 			require.Nil(t, handler)
 		})
 	}
+}
+
+func TestNewServiceHandlerWithoutSigner(t *testing.T) {
+	handler, err := NewServiceHandler(newFakeEnrollmentRequestStore(), newFakeDeviceStore(), nil, nil, nil, &fakeEventsService{}, logrus.New(), nil, "", "", nil, nil)
+	require.NoError(t, err)
+	require.NotNil(t, handler)
+
+	err = handler.TryAutoApproveEnrollmentRequest(context.Background(), uuid.New(), "request")
+	require.ErrorIs(t, err, errEnrollmentSignerUnavailable)
 }
 
 func adminContext() context.Context {
