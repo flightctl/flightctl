@@ -941,6 +941,7 @@ func (h *DeviceServiceHandler) GetRenderedDevice(ctx context.Context, orgId uuid
 		kvSpecUpdated           bool
 		err                     error
 		isAgent                 bool
+		consoleNotification     bool
 		processedAwaitReconnect bool
 	)
 
@@ -968,9 +969,7 @@ func (h *DeviceServiceHandler) GetRenderedDevice(ctx context.Context, orgId uuid
 			kvSpecUpdated = true
 			kvRenderedVersion = n.RenderedVersion
 		case rendered.NotificationTypeConsole:
-			if err := rendered.Bus.Instance().ClearConsoleNotification(ctx, orgId, name); err != nil {
-				h.log.Warnf("GetRenderedDevice %s/%s: failed to clear console notification: %v", orgId, name, err)
-			}
+			consoleNotification = isAgent
 		}
 	}
 	// When processedAwaitReconnect we skip WaitForNotification and return the current device (200)
@@ -1000,6 +999,11 @@ func (h *DeviceServiceHandler) GetRenderedDevice(ctx context.Context, orgId uuid
 	// not expose those staged fleet fields to the agent until rollout selection
 	// allows the held template version to be rendered.
 	if domain.DeviceHasPendingFleetRenderHold(result) {
+		if consoleNotification {
+			consoleResponse := renderedConsoleOnlyResponse(result)
+			h.clearConsoleNotification(ctx, orgId, name)
+			return consoleResponse, domain.Status{Code: int32(http.StatusAccepted)}
+		}
 		return nil, domain.StatusNoContent()
 	}
 	newVersion := result.Version()
@@ -1012,7 +1016,40 @@ func (h *DeviceServiceHandler) GetRenderedDevice(ctx context.Context, orgId uuid
 			h.log.Errorf("GetRenderedDevice %s/%s: failed to set rendered version in kvstore: %v", orgId, name, err)
 		}
 	}
+	if consoleNotification {
+		h.clearConsoleNotification(ctx, orgId, name)
+	}
 	return result, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+}
+
+func (h *DeviceServiceHandler) clearConsoleNotification(ctx context.Context, orgId uuid.UUID, name string) {
+	if err := rendered.Bus.Instance().ClearConsoleNotification(ctx, orgId, name); err != nil {
+		h.log.Warnf("GetRenderedDevice %s/%s: failed to clear console notification: %v", orgId, name, err)
+	}
+}
+
+// renderedConsoleOnlyResponse lets the agent reconcile console sessions while
+// a fleet render is held without exposing any fields from the staged fleet spec.
+func renderedConsoleOnlyResponse(device *domain.Device) *domain.Device {
+	annotations := map[string]string{domain.DeviceAnnotationRenderedConsoleOnly: "true"}
+	var consoles *[]domain.DeviceConsole
+	if device != nil && device.Spec != nil && device.Spec.Consoles != nil {
+		copy := append([]domain.DeviceConsole(nil), (*device.Spec.Consoles)...)
+		consoles = &copy
+	}
+	var name *string
+	if device != nil {
+		name = device.Metadata.Name
+	}
+	return &domain.Device{
+		ApiVersion: domain.DeviceAPIVersion,
+		Kind:       domain.DeviceKind,
+		Metadata: domain.ObjectMeta{
+			Name:        name,
+			Annotations: &annotations,
+		},
+		Spec: &domain.DeviceSpec{Consoles: consoles},
+	}
 }
 
 // Only metadata.labels and spec can be patched. If we try to patch other fields, HTTP 400 Bad Request is returned.

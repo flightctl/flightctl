@@ -285,8 +285,8 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 	if status.Code != http.StatusOK {
 		return fmt.Errorf("failed getting device %s/%s: %s", t.orgId, t.event.InvolvedObject.Name, status.Message)
 	}
-	if t.event.Reason == domain.EventReasonResourceUpdated && domain.DeviceHasPendingFleetRenderHold(device) {
-		t.log.Infof("Device %s is waiting for fleet rollout selection; skipping resource-update render", t.event.InvolvedObject.Name)
+	if !canRenderPendingFleetDevice(device, t.event) {
+		t.log.Infof("Device %s is waiting for a matching fleet rollout selection; skipping render for event %s", t.event.InvolvedObject.Name, t.event.Reason)
 		return nil
 	}
 	if t.event.Reason == domain.EventReasonDeltaGenerationCompleted {
@@ -473,6 +473,46 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// canRenderPendingFleetDevice keeps every render trigger behind the same rollout
+// admission check. A held Fleet-owned device may render only after selection for
+// the exact held template version. Successful decommission is the terminal
+// exception because decommission clears Fleet ownership before emitting its event.
+func canRenderPendingFleetDevice(device *domain.Device, event domain.Event) bool {
+	if !domain.DeviceHasPendingFleetRenderHold(device) {
+		return true
+	}
+
+	if event.Reason == domain.EventReasonDeviceDecommissioned &&
+		device.Metadata.Owner == nil && device.Spec != nil && device.Spec.Decommissioning != nil {
+		return true
+	}
+
+	if event.Reason != domain.EventReasonFleetRolloutDeviceSelected {
+		return false
+	}
+
+	if event.Details == nil {
+		return false
+	}
+	details, err := event.Details.AsFleetRolloutDeviceSelectedDetails()
+	if err != nil || details.FleetName == "" || details.TemplateVersion == "" || device.Metadata.Owner == nil {
+		return false
+	}
+
+	ownerKind, ownerName, err := util.GetResourceOwner(device.Metadata.Owner)
+	if err != nil || ownerKind != domain.FleetKind {
+		return false
+	}
+
+	annotations := lo.FromPtr(device.Metadata.Annotations)
+	heldTemplateVersion, hasRenderHold := annotations[domain.DeviceAnnotationFleetRolloutRenderHold]
+	templateVersion, hasTemplateVersion := annotations[domain.DeviceAnnotationTemplateVersion]
+	return hasRenderHold && hasTemplateVersion &&
+		details.FleetName == ownerName &&
+		details.TemplateVersion == heldTemplateVersion &&
+		details.TemplateVersion == templateVersion
 }
 
 const (

@@ -2711,6 +2711,99 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 				"DeviceAnnotationRenderedVersion must not be bumped by a console notification")
 		})
 
+		It("returns only console state when a console notification arrives during a held fleet render", func() {
+			deviceName := "console-notification-held-render-" + uuid.New().String()[:8]
+			fleetName := "console-notification-held-fleet-" + uuid.New().String()[:8]
+			oldSystemd := &struct {
+				MatchPatterns *[]string `json:"matchPatterns,omitempty"`
+			}{MatchPatterns: lo.ToPtr([]string{"old.service"})}
+			newSystemd := &struct {
+				MatchPatterns *[]string `json:"matchPatterns,omitempty"`
+			}{MatchPatterns: lo.ToPtr([]string{"new.service"})}
+			device := api.Device{
+				Metadata: api.ObjectMeta{
+					Name:  lo.ToPtr(deviceName),
+					Owner: lo.ToPtr("Fleet/" + fleetName),
+					Annotations: &map[string]string{
+						api.DeviceAnnotationTemplateVersion: "v1",
+					},
+				},
+				Spec: &api.DeviceSpec{
+					Systemd: oldSystemd,
+					UpdatePolicy: &api.DeviceUpdatePolicySpec{
+						UpdateSchedule: &api.UpdateSchedule{At: api.CronExpression("0 4 * * 1")},
+					},
+				},
+			}
+			_, err := suite.DeviceStore.Create(suite.Ctx, suite.OrgID, &device, nil)
+			Expect(err).ToNot(HaveOccurred())
+			defer func() {
+				_, deleteErr := suite.DeviceStore.Delete(suite.Ctx, suite.OrgID, deviceName, nil)
+				Expect(deleteErr).ToNot(HaveOccurred())
+			}()
+
+			knownVersion, err := setDeviceRendered(suite.Ctx, suite.DeviceStore, suite.OrgID, deviceName, buildRenderedConfig("cfg"), "", "held-console-hash", "", nil, false)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(knownVersion).To(Equal("1"))
+			_, _, _, err = suite.DeviceStore.Mutate(suite.Ctx, suite.OrgID, deviceName, nil, func(m *devicestore.DeviceMutation) error {
+				if err := m.RequireExisting(); err != nil {
+					return err
+				}
+				m.Device.Spec = &api.DeviceSpec{
+					Systemd: newSystemd,
+					UpdatePolicy: &api.DeviceUpdatePolicySpec{
+						UpdateSchedule: &api.UpdateSchedule{OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
+							Date: "2030-01-02", StartTime: "03:04", StartGraceDuration: "1h",
+						}})},
+					},
+				}
+				annotations := util.EnsureMap(lo.FromPtr(m.Device.Metadata.Annotations))
+				annotations[api.DeviceAnnotationTemplateVersion] = "v2"
+				annotations[domain.DeviceAnnotationFleetRolloutRenderHold] = "v2"
+				m.Device.Metadata.Annotations = &annotations
+				return nil
+			})
+			Expect(err).ToNot(HaveOccurred())
+			err = suite.DeviceStore.UpdateAnnotations(suite.Ctx, suite.OrgID, deviceName, map[string]string{
+				api.DeviceAnnotationConsole: `[{"sessionID":"sess-held","sessionMetadata":"{\"tty\":true}"}]`,
+			}, nil)
+			Expect(err).ToNot(HaveOccurred())
+
+			renderedKey := fmt.Sprintf("v1/%s/device/%s/rendered", suite.OrgID, deviceName)
+			_, err = testKvStore.GetOrSetNX(suite.Ctx, renderedKey, []byte(knownVersion))
+			Expect(err).ToNot(HaveOccurred())
+			consolePendingKey := fmt.Sprintf("v1/%s/device/%s/console-pending", suite.OrgID, deviceName)
+			_, err = testKvStore.SetNX(suite.Ctx, consolePendingKey, []byte("1"))
+			Expect(err).ToNot(HaveOccurred())
+
+			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
+			params := domain.GetRenderedDeviceParams{KnownRenderedVersion: lo.ToPtr(knownVersion)}
+			result, status := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, params)
+			Expect(status.Code).To(Equal(int32(202)))
+			Expect(result).ToNot(BeNil())
+			Expect(result.Spec).ToNot(BeNil())
+			Expect(result.Spec.Systemd).To(BeNil())
+			Expect(result.Spec.UpdatePolicy).To(BeNil())
+			Expect(result.Spec.Consoles).ToNot(BeNil())
+			Expect(*result.Spec.Consoles).To(HaveLen(1))
+			Expect((*result.Spec.Consoles)[0].SessionID).To(Equal("sess-held"))
+			Expect(result.Metadata.Annotations).ToNot(BeNil())
+			Expect(*result.Metadata.Annotations).To(HaveKeyWithValue(api.DeviceAnnotationRenderedConsoleOnly, "true"))
+
+			flagVal, err := testKvStore.Get(suite.Ctx, consolePendingKey)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(flagVal).To(BeNil(), "console notification should be consumed after the 202 response")
+			deviceAfter, devStatus := suite.Device.GetDevice(suite.Ctx, suite.OrgID, deviceName)
+			Expect(devStatus.Code).To(Equal(int32(200)))
+			Expect((*deviceAfter.Metadata.Annotations)[api.DeviceAnnotationRenderedVersion]).To(Equal(knownVersion))
+			Expect((*deviceAfter.Metadata.Annotations)[domain.DeviceAnnotationRenderedTemplateVersion]).To(Equal("v1"))
+
+			// The one-shot console response does not become a regular spec response.
+			next, nextStatus := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, domain.GetRenderedDeviceParams{})
+			Expect(nextStatus.Code).To(Equal(int32(204)))
+			Expect(next).To(BeNil())
+		})
+
 		It("returns 200 on fresh connect even when console-pending flag is absent (backward compat)", func() {
 			// No knownRenderedVersion → agent is reconnecting for the first time.
 			// GetRenderedDevice should always return 200 with the current spec.

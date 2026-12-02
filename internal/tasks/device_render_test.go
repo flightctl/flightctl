@@ -1047,7 +1047,14 @@ func TestRenderDevice_DecommissioningBypassesOneTimeWindowsCompatibilityGate(t *
 		StartGraceDuration: "1h",
 	}}
 	device := &domain.Device{
-		Metadata: domain.ObjectMeta{Name: lo.ToPtr(deviceName)},
+		Metadata: domain.ObjectMeta{
+			Name: lo.ToPtr(deviceName),
+			Annotations: lo.ToPtr(map[string]string{
+				domain.DeviceAnnotationTemplateVersion:         "v2",
+				domain.DeviceAnnotationFleetRolloutRenderHold:  "v2",
+				domain.DeviceAnnotationRenderedTemplateVersion: "v1",
+			}),
+		},
 		Spec: &domain.DeviceSpec{
 			Decommissioning: &domain.DeviceDecommission{Target: domain.DeviceDecommissionTargetTypeUnenroll},
 			UpdatePolicy: &domain.DeviceUpdatePolicySpec{
@@ -1077,6 +1084,79 @@ func TestRenderDevice_DecommissioningBypassesOneTimeWindowsCompatibilityGate(t *
 
 	logic := NewDeviceRenderLogic(logrus.New(), deviceSvc, nil, nil, nil, newTestKVStore(), &config.Config{})
 	require.NoError(t, logic.RenderDevice(context.Background(), orgID, createTestEvent(domain.DeviceKind, domain.EventReasonDeviceDecommissioned, deviceName)))
+}
+
+func TestCanRenderPendingFleetDevice(t *testing.T) {
+	const (
+		deviceName = "held-device"
+		fleetName  = "held-fleet"
+	)
+	heldDevice := &domain.Device{
+		Metadata: domain.ObjectMeta{
+			Name:  lo.ToPtr(deviceName),
+			Owner: lo.ToPtr(domain.FleetKind + "/" + fleetName),
+			Annotations: lo.ToPtr(map[string]string{
+				domain.DeviceAnnotationTemplateVersion:         "v2",
+				domain.DeviceAnnotationFleetRolloutRenderHold:  "v2",
+				domain.DeviceAnnotationRenderedTemplateVersion: "v1",
+			}),
+		},
+		Spec: &domain.DeviceSpec{},
+	}
+	selected := *common.GetFleetRolloutDeviceSelectedEvent(context.Background(), deviceName, fleetName, "v2")
+	staleTemplate := *common.GetFleetRolloutDeviceSelectedEvent(context.Background(), deviceName, fleetName, "v1")
+	otherFleet := *common.GetFleetRolloutDeviceSelectedEvent(context.Background(), deviceName, "another-fleet", "v2")
+
+	decommissioned := *heldDevice
+	decommissioned.Metadata.Owner = nil
+	decommissioned.Spec = &domain.DeviceSpec{Decommissioning: &domain.DeviceDecommission{}}
+
+	tests := []struct {
+		name   string
+		device *domain.Device
+		event  domain.Event
+		want   bool
+	}{
+		{
+			name:   "resource update remains held",
+			device: heldDevice,
+			event:  createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName),
+			want:   false,
+		},
+		{
+			name:   "lifecycle event remains held",
+			device: heldDevice,
+			event:  createTestEvent(domain.DeviceKind, domain.EventReasonApplicationLifecycleChanged, deviceName),
+			want:   false,
+		},
+		{
+			name:   "selection without details remains held",
+			device: heldDevice,
+			event:  createTestEvent(domain.DeviceKind, domain.EventReasonFleetRolloutDeviceSelected, deviceName),
+			want:   false,
+		},
+		{name: "stale template selection remains held", device: heldDevice, event: staleTemplate, want: false},
+		{name: "other fleet selection remains held", device: heldDevice, event: otherFleet, want: false},
+		{name: "matching fleet and template selection is admitted", device: heldDevice, event: selected, want: true},
+		{
+			name:   "successful decommission after owner is cleared is admitted",
+			device: &decommissioned,
+			event:  createTestEvent(domain.DeviceKind, domain.EventReasonDeviceDecommissioned, deviceName),
+			want:   true,
+		},
+		{
+			name:   "decommission event does not bypass hold while still fleet owned",
+			device: heldDevice,
+			event:  createTestEvent(domain.DeviceKind, domain.EventReasonDeviceDecommissioned, deviceName),
+			want:   false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, canRenderPendingFleetDevice(tt.device, tt.event))
+		})
+	}
 }
 
 func TestRenderDevice_RetryableError(t *testing.T) {

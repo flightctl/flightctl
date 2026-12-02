@@ -17,6 +17,7 @@ import (
 	"github.com/flightctl/flightctl/internal/oci"
 	"github.com/flightctl/flightctl/internal/rendered"
 	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
+	"github.com/flightctl/flightctl/internal/service/common"
 	dependencyrefservice "github.com/flightctl/flightctl/internal/service/dependencyref"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/service/events"
@@ -1420,22 +1421,43 @@ var _ = Describe("DeviceRender", func() {
 			}, nil)
 			Expect(status.Code).To(Equal(int32(http.StatusOK)))
 
-			// A capability/status-only ResourceUpdated event must not render the staged fleet spec.
-			err = logic.RenderDevice(ctx, orgId, api.Event{
-				Reason:         api.EventReasonResourceUpdated,
-				InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: holdDeviceName},
-			})
-			Expect(err).ToNot(HaveOccurred())
+			// Every event reason that can trigger device rendering must respect the
+			// hold, including lifecycle/dependency events that bypass the spec hash.
+			blockedReasons := []api.EventReason{
+				api.EventReasonResourceUpdated,
+				api.EventReasonReferencedRepositoryUpdated,
+				api.EventReasonDependencyChangeDetected,
+				api.EventReasonResourceCreated,
+				api.EventReasonDeviceConflictResolved,
+				api.EventReasonApplicationLifecycleChanged,
+				api.EventReasonDeltaGenerationCompleted,
+				api.EventReasonDeviceDecommissioned,
+			}
+			for _, reason := range blockedReasons {
+				err = logic.RenderDevice(ctx, orgId, api.Event{
+					Reason:         reason,
+					InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: holdDeviceName},
+				})
+				Expect(err).ToNot(HaveOccurred(), "event reason %s", reason)
+			}
 			device, err = deviceStore.Get(ctx, orgId, holdDeviceName)
 			Expect(err).ToNot(HaveOccurred())
 			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedVersion]).To(Equal("1"))
 			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedTemplateVersion]).To(Equal("v1"))
+			Expect((*device.Metadata.Annotations)[domain.DeviceAnnotationFleetRolloutRenderHold]).To(Equal("v2"))
 
-			// The explicit rollout-selection event is allowed to render the held version.
-			err = logic.RenderDevice(ctx, orgId, api.Event{
-				Reason:         api.EventReasonFleetRolloutDeviceSelected,
-				InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: holdDeviceName},
-			})
+			// Selection for an old version or another Fleet must not release the hold.
+			staleSelection := common.GetFleetRolloutDeviceSelectedEvent(ctx, holdDeviceName, holdFleetName, "v1")
+			Expect(staleSelection).ToNot(BeNil())
+			Expect(logic.RenderDevice(ctx, orgId, *staleSelection)).To(Succeed())
+			wrongFleetSelection := common.GetFleetRolloutDeviceSelectedEvent(ctx, holdDeviceName, "another-fleet", "v2")
+			Expect(wrongFleetSelection).ToNot(BeNil())
+			Expect(logic.RenderDevice(ctx, orgId, *wrongFleetSelection)).To(Succeed())
+
+			// Only selection for the matching Fleet and held template version can render.
+			selection := common.GetFleetRolloutDeviceSelectedEvent(ctx, holdDeviceName, holdFleetName, "v2")
+			Expect(selection).ToNot(BeNil())
+			err = logic.RenderDevice(ctx, orgId, *selection)
 			Expect(err).ToNot(HaveOccurred())
 			device, err = deviceStore.Get(ctx, orgId, holdDeviceName)
 			Expect(err).ToNot(HaveOccurred())

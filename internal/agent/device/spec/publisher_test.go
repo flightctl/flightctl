@@ -16,14 +16,15 @@ import (
 )
 
 type vars struct {
-	assertions *require.Assertions
-	ctrl       *gomock.Controller
-	mockClient *client.MockManagement
-	notifier   *publisher
-	ctx        context.Context
-	cancel     context.CancelFunc
-	deviceName string
-	watcher    Watcher
+	assertions     *require.Assertions
+	ctrl           *gomock.Controller
+	mockClient     *client.MockManagement
+	notifier       *publisher
+	ctx            context.Context
+	cancel         context.CancelFunc
+	deviceName     string
+	watcher        Watcher
+	consoleWatcher Watcher
 }
 
 func (v *vars) finish() {
@@ -58,14 +59,15 @@ func setupWithInitialVersion(t *testing.T, initialVersion string) *vars {
 	}
 
 	return &vars{
-		assertions: require.New(t),
-		ctrl:       ctrl,
-		mockClient: mockClient,
-		notifier:   n,
-		ctx:        ctx,
-		cancel:     cancel,
-		deviceName: deviceName,
-		watcher:    n.Watch(),
+		assertions:     require.New(t),
+		ctrl:           ctrl,
+		mockClient:     mockClient,
+		notifier:       n,
+		ctx:            ctx,
+		cancel:         cancel,
+		deviceName:     deviceName,
+		watcher:        n.Watch(),
+		consoleWatcher: n.WatchConsoles(),
 	}
 }
 
@@ -96,6 +98,30 @@ func Test_getRenderedFromManagementAPIWithRetry(t *testing.T) {
 
 		_, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1", &v1beta1.Device{})
 		v.assertions.ErrorIs(err, errors.ErrNoContent)
+	})
+	t.Run("accepts console-only update with 202", func(tt *testing.T) {
+		v := setup(tt)
+		defer v.finish()
+		annotations := map[string]string{v1beta1.DeviceAnnotationRenderedConsoleOnly: "true"}
+		device := &v1beta1.Device{
+			Metadata: v1beta1.ObjectMeta{Annotations: &annotations},
+			Spec:     &v1beta1.DeviceSpec{Consoles: &[]v1beta1.DeviceConsole{}},
+		}
+		v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, gomock.Any()).Return(device, http.StatusAccepted, nil)
+
+		rendered := &v1beta1.Device{}
+		success, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1", rendered)
+		v.assertions.NoError(err)
+		v.assertions.True(success)
+		v.assertions.Equal(device, rendered)
+	})
+	t.Run("rejects 202 without console-only marker", func(tt *testing.T) {
+		v := setup(tt)
+		defer v.finish()
+		v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, gomock.Any()).Return(&v1beta1.Device{}, http.StatusAccepted, nil)
+
+		_, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1", &v1beta1.Device{})
+		v.assertions.ErrorIs(err, errors.ErrGettingDeviceSpec)
 	})
 
 	t.Run("response is nil", func(tt *testing.T) {
@@ -182,6 +208,28 @@ func TestDevicePublisher_pollAndNotify(t *testing.T) {
 		require.True(t, popped)
 		require.Equal(t, renderedDesiredSpec, result)
 	})
+}
+
+func TestDevicePublisher_ConsoleOnlyUpdate(t *testing.T) {
+	v := setupWithInitialVersion(t, "7")
+	defer v.finish()
+	annotations := map[string]string{v1beta1.DeviceAnnotationRenderedConsoleOnly: "true"}
+	consoleUpdate := &v1beta1.Device{
+		Metadata: v1beta1.ObjectMeta{Annotations: &annotations},
+		Spec:     &v1beta1.DeviceSpec{Consoles: &[]v1beta1.DeviceConsole{}},
+	}
+	v.mockClient.EXPECT().GetRenderedDevice(gomock.Any(), v.deviceName, gomock.Any()).
+		Return(consoleUpdate, http.StatusAccepted, nil)
+
+	require.NoError(t, v.notifier.pollAndPublish(v.ctx))
+	publishedConsoleUpdate, popped, err := v.consoleWatcher.TryPop()
+	require.NoError(t, err)
+	require.True(t, popped)
+	require.Equal(t, consoleUpdate, publishedConsoleUpdate)
+	_, popped, err = v.watcher.TryPop()
+	require.NoError(t, err)
+	require.False(t, popped)
+	require.Equal(t, "7", v.notifier.lastKnownVersion)
 }
 
 func TestDevicePublisher_Run(t *testing.T) {
