@@ -321,6 +321,18 @@ func (d *Device) DecryptRenderedFields(ctx context.Context) (config, application
 	return config, applications, resources, nil
 }
 
+func (d *Device) withholdUnsupportedLiveSpecFields(spec *domain.DeviceSpec, capabilities []domain.AgentCapabilityDefinition) {
+	var info *domain.DeviceSystemInfo
+	if d.Status != nil {
+		info = &d.Status.Data.SystemInfo
+	}
+	for _, capability := range capabilities {
+		if capability.WithholdFromSpec != nil && !capability.Supported(info) {
+			capability.WithholdFromSpec(spec)
+		}
+	}
+}
+
 func (d *Device) ToApiResource(opts ...APIResourceOption) (*domain.Device, error) {
 	if d == nil {
 		return &domain.Device{}, nil
@@ -406,6 +418,7 @@ func (d *Device) ToApiResource(opts ...APIResourceOption) (*domain.Device, error
 		if d.RenderedOs != nil && d.RenderedOs.Data.Image != "" {
 			spec.Os = &d.RenderedOs.Data
 		}
+		d.withholdUnsupportedLiveSpecFields(&spec, domain.AgentCapabilities())
 	}
 
 	status := domain.NewDeviceStatus()

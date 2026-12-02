@@ -6,8 +6,45 @@ import (
 	"testing"
 
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 )
+
+func TestWithholdUnsupportedLiveSpecFields(t *testing.T) {
+	capabilities := []domain.AgentCapabilityDefinition{{
+		Name: "fixture",
+		Supported: func(info *domain.DeviceSystemInfo) bool {
+			return info != nil && lo.FromPtr(info.ConfigResourcesSupported)
+		},
+		WithholdFromSpec: func(spec *domain.DeviceSpec) {
+			policy := *spec.UpdatePolicy
+			policy.UpdateSchedule = nil
+			spec.UpdatePolicy = &policy
+		},
+	}}
+	for _, support := range []struct {
+		name   string
+		status *JSONField[domain.DeviceStatus]
+		kept   bool
+	}{
+		{name: "unreported"},
+		{name: "false", status: MakeJSONField(domain.DeviceStatus{SystemInfo: domain.DeviceSystemInfo{ConfigResourcesSupported: lo.ToPtr(false)}})},
+		{name: "true", status: MakeJSONField(domain.DeviceStatus{SystemInfo: domain.DeviceSystemInfo{ConfigResourcesSupported: lo.ToPtr(true)}}), kept: true},
+	} {
+		t.Run("When support is "+support.name+" it should withhold fields only from unsupported rendered copies", func(t *testing.T) {
+			device := &Device{
+				Spec:   MakeJSONField(domain.DeviceSpec{UpdatePolicy: &domain.DeviceUpdatePolicySpec{UpdateSchedule: &domain.UpdateSchedule{At: "08:00"}}}),
+				Status: support.status,
+			}
+			spec := device.Spec.Data
+			device.withholdUnsupportedLiveSpecFields(&spec, capabilities)
+			require.Equal(t, support.kept, spec.UpdatePolicy.UpdateSchedule != nil)
+			desired, err := device.ToApiResource()
+			require.NoError(t, err)
+			require.Equal(t, "08:00", desired.Spec.UpdatePolicy.UpdateSchedule.At)
+		})
+	}
+}
 
 func TestDeviceRenderedConfigResources(t *testing.T) {
 	mgr := setupEncryption(t)
