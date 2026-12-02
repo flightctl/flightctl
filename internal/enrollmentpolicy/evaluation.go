@@ -74,7 +74,14 @@ func (m *Matcher) Match(_ context.Context, spec domain.EnrollmentRequestSpec, ca
 	}
 	compiled := make([]*Policy, len(candidates))
 	for index, candidate := range candidates {
-		compiled[index], _ = m.Compile(candidate.Spec.MatchExpression)
+		policy, err := m.Compile(candidate.Spec.MatchExpression)
+		if err != nil {
+			// Leave the candidate uncompiled so Evaluate records it as a
+			// failure. One failing candidate must not disqualify a passing
+			// sibling.
+			continue
+		}
+		compiled[index] = policy
 	}
 	evaluation, err := Evaluate(spec, compiled)
 	if err != nil {

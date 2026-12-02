@@ -407,7 +407,7 @@ var _ = Describe("Enrollment admission", func() {
 					Expect(query.Take(&device).Error).To(Succeed(), "the admission transaction already inserted the Device")
 				}
 				failures.Add(1)
-				_ = database.AddError(injected)
+				Expect(errors.Is(database.AddError(injected), injected)).To(BeTrue())
 			}
 		}
 		if operation == "create" {
