@@ -10,6 +10,7 @@ import (
 	"github.com/flightctl/flightctl/internal/store"
 	dependencyrefstore "github.com/flightctl/flightctl/internal/store/dependencyref"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
+	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
 	"github.com/flightctl/flightctl/internal/store/model"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
 	repositorystore "github.com/flightctl/flightctl/internal/store/repository"
@@ -65,6 +66,31 @@ var _ = Describe("DependencyRefStore", func() {
 		It("should create the dependency_refs table without error", func() {
 			Expect(dependencyRefStore).ToNot(BeNil())
 		})
+
+		It("When upgrading it should preserve existing config dependencies", func() {
+			adminCfg := config.NewDefault()
+			adminCfg.Database.Hostname = cfg.Database.Hostname
+			adminCfg.Database.Port = cfg.Database.Port
+			adminCfg.Database.Name = dbName
+			adminCfg.Database.User = testdb.IntegrationPostgresAdminUser()
+			adminCfg.Database.Password = testdb.IntegrationPostgresAdminPassword()
+			adminDB, err := testdb.OpenMinimalAdminDB(adminCfg, log)
+			Expect(err).NotTo(HaveOccurred())
+			defer testdb.CloseDB(adminDB)
+			Expect(adminDB.Exec(`DROP INDEX idx_dependency_refs_repository`).Error).To(Succeed())
+			Expect(adminDB.Exec(`ALTER TABLE dependency_refs DROP COLUMN selected_supplier, DROP COLUMN configuration_contributor, DROP COLUMN application_names`).Error).To(Succeed())
+			Expect(db.Exec(`INSERT INTO dependency_refs (org_id, resource_key, ref_type, repository_name) VALUES (?, 'git:repo/main', 'git', 'repo')`, orgId).Error).To(Succeed())
+			for range 2 {
+				Expect(dependencyrefstore.NewDependencyRefStore(adminDB, log).InitialMigration(ctx)).To(Succeed())
+			}
+			Expect(db.Migrator().HasIndex(&model.DependencyRef{}, "idx_dependency_refs_repository")).To(BeTrue())
+			refs, err := dependencyRefStore.ListByRepositoryName(ctx, orgId, "git", "repo")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(refs).To(HaveLen(1))
+			Expect(refs[0].SelectedSupplier).To(BeFalse())
+			Expect(refs[0].ConfigurationContributor).To(BeFalse())
+			Expect(refs[0].ApplicationNames).To(BeEmpty())
+		})
 	})
 
 	It("When replacing OCI associations it should preserve config refs and isolate Repository lookup", func() {
@@ -114,6 +140,74 @@ var _ = Describe("DependencyRefStore", func() {
 			Expect(refs).To(HaveLen(1))
 			Expect(refs[0].ResourceKey).To(Equal(configRef.ResourceKey))
 		}
+	})
+
+	It("When consumers are deleted it should remove only their OCI associations", func() {
+		fleetSvc := fleetstore.NewFleetStore(db, log)
+		fleetName, standalone, owned := "fleet", "standalone", "owned"
+		const typ = model.DependencyRefTypeOCIRepository
+		otherOrg := uuid.New()
+		Expect(testutil.CreateTestOrganization(ctx, organizationStore, otherOrg)).To(Succeed())
+		addDevice := func(tenant uuid.UUID, device string) {
+			_, err := deviceStore.Create(ctx, tenant, &domain.Device{Metadata: domain.ObjectMeta{Name: &device}, Spec: &domain.DeviceSpec{}}, nil)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		replace := func(tenant uuid.UUID, device, fleet string) error {
+			return db.Transaction(func(tx *gorm.DB) error {
+				return dependencyrefstore.NewDependencyRefStore(tx, log).ReplaceOCIRepositoryRefs(ctx, tenant, device, model.OCIRepositoryAssociationSet{
+					FleetName: fleet, Associations: []model.OCIRepositoryAssociation{{RepositoryName: "repo", SelectedSupplier: true}},
+				})
+			})
+		}
+		expectConsumers := func(tenant uuid.UUID, names ...string) {
+			refs, err := dependencyRefStore.ListByRepositoryName(ctx, tenant, typ, "repo")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(refs).To(HaveLen(len(names)))
+			for _, name := range names {
+				Expect(refs).To(ContainElement(HaveField("DeviceName", Equal(lo.ToPtr(name)))))
+			}
+		}
+		_, err := fleetSvc.Create(ctx, orgId, &domain.Fleet{Metadata: domain.ObjectMeta{Name: &fleetName}, Spec: domain.FleetSpec{}})
+		Expect(err).NotTo(HaveOccurred())
+		addDevice(orgId, standalone)
+		addDevice(orgId, owned)
+		addDevice(otherOrg, owned)
+		Expect(replace(orgId, standalone, "")).To(Succeed())
+		Expect(replace(orgId, owned, fleetName)).To(Succeed())
+		Expect(replace(otherOrg, owned, "")).To(Succeed())
+		Expect(dependencyRefStore.Upsert(ctx, orgId, &model.DependencyRef{RefType: "git", ResourceKey: "git:repo/main", DeviceName: &standalone})).To(Succeed())
+		expectConsumers(orgId, standalone, owned)
+
+		deleted, err := deviceStore.Delete(ctx, orgId, standalone, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(deleted).To(BeTrue())
+		expectConsumers(orgId, owned)
+		refs, err := dependencyRefStore.ListByRefType(ctx, orgId, "git")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(refs).To(HaveLen(1))
+		addDevice(orgId, standalone)
+		Expect(replace(orgId, standalone, "")).To(Succeed())
+		Expect(dependencyRefStore.DeleteByDevice(ctx, orgId, standalone)).To(Succeed())
+		expectConsumers(orgId, standalone, owned)
+		refs, err = dependencyRefStore.ListByRefType(ctx, orgId, "git")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(refs).To(BeEmpty())
+
+		Expect(fleetSvc.Delete(ctx, orgId, fleetName, nil)).To(Succeed())
+		expectConsumers(orgId, standalone)
+		Expect(replace(orgId, owned, fleetName)).ToNot(Succeed())
+		expectConsumers(otherOrg, owned)
+
+		for _, name := range []string{standalone, owned} {
+			_, err := deviceStore.Delete(ctx, orgId, name, nil)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		// Organization deletion requires its device rows to be gone. Seed a dangling association to exercise its cleanup directly.
+		Expect(db.Create(&model.DependencyRef{OrgID: orgId, ResourceKey: "oci-repository:repo", RefType: typ, DeviceName: &standalone, RepositoryName: lo.ToPtr("repo")}).Error).To(Succeed())
+		Expect(db.Delete(&model.Organization{ID: orgId}).Error).To(Succeed())
+		expectConsumers(orgId)
+		Expect(replace(orgId, standalone, "")).ToNot(Succeed())
+		expectConsumers(otherOrg, owned)
 	})
 
 	Context("When upserting and listing by ref type", func() {
