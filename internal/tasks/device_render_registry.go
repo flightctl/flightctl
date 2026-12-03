@@ -286,15 +286,22 @@ func registryConfigResources(composition *registryconfig.Composition, files regi
 	}
 	grouped := map[string]map[string]*api.RegistryConfigAccess{}
 	for _, selection := range composition.Selections {
-		if selection.Outcome != registryconfig.OutcomeSelected && selection.Outcome != registryconfig.OutcomeAllowed {
+		endpoint, ok := endpoints[selection.Registry]
+		switch selection.Outcome {
+		case registryconfig.OutcomeSelected, registryconfig.OutcomeAllowed:
+			if !ok {
+				return nil, errors.New("registry selection has no endpoint configuration")
+			}
+		case registryconfig.OutcomeUnmatched:
+			// Helm credentials are registry-wide; matching path scopes can still supply endpoint trust and transport.
+			if selection.Need.Consumer != registryconfig.ConsumerHelmChart || !ok {
+				continue
+			}
+		default:
 			continue
 		}
-		endpoint, ok := endpoints[selection.Registry]
-		if !ok {
-			return nil, errors.New("registry selection has no endpoint configuration")
-		}
 		var auth *api.OciAuth
-		if selection.Supplier != nil && !selection.Need.SuppressAuthentication && !files.auth(selection.Need) {
+		if selection.Outcome == registryconfig.OutcomeSelected && selection.Supplier != nil && !selection.Need.SuppressAuthentication && !files.auth(selection.Need) {
 			spec, err := selection.Supplier.Spec.AsOciRepoSpec()
 			if err != nil {
 				return nil, errors.New("decoding selected registry authentication")
