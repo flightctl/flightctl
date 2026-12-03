@@ -69,11 +69,27 @@ func (j *Journal) Follow(ctx context.Context, req JournalRequest, sink Sink) err
 	// runs. A bound left relative is re-evaluated by journalctl on every
 	// invocation, which would move the edge between the backlog and the live
 	// read and leave a hole between them.
-	bounds, ok := req.resolveBounds(time.Now())
+	now := time.Now()
+	bounds, ok := req.resolveBounds(now)
 	if !ok {
-		// The requested interval holds no representable tick, so no entry can
-		// ever fall inside it. The backlog is empty and the wait that follows
-		// it is one nothing will end, which is what was asked for.
+		// resolveBounds returned false because the resolved since tick is
+		// after the until tick (clamped to now). Distinguish a future lower
+		// bound from a genuinely impossible interval so a follow session
+		// with a future SinceTime starts the live read.
+		if liveBounds, startLive := req.futureLiveBounds(now); startLive {
+			live, err := j.startLive(ctx, req, liveBounds, "")
+			if err != nil {
+				return err
+			}
+			defer live.close()
+			if err := w.marker(Chunk{BacklogComplete: true}); err != nil {
+				return err
+			}
+			return j.followLive(ctx, live, budget)
+		}
+		// Genuinely impossible: future since after future until, past
+		// sub-tick window, or any other interval that can never hold a
+		// tick. The backlog is empty and the wait is one nothing ends.
 		if err := w.marker(Chunk{BacklogComplete: true}); err != nil {
 			return err
 		}
