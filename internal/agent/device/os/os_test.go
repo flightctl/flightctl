@@ -994,7 +994,7 @@ func expectPullConfig(t *testing.T, mockResolver *dependency.MockPullConfigResol
 	mockResolver.EXPECT().Options(gomock.Any()).DoAndReturn(func(specs ...dependency.PullConfigSpec) dependency.ClientOptsFn {
 		require.NotEmpty(t, specs)
 		require.Equal(t, []string{"/etc/ostree/auth.json"}, specs[0].Paths)
-		require.True(t, specs[0].UseGenerated)
+		require.True(t, specs[0].UseDeliveredRegistryConfig)
 		return func() []client.ClientOption { return nil }
 	}).AnyTimes()
 }

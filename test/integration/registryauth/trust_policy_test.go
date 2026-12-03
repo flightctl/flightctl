@@ -88,7 +88,7 @@ var _ = Describe("Container registry trust and policy", Serial, func() {
 		resolver := dependency.NewPullConfigResolver(logger, factory, dependency.WithGeneratedConfigSource(manager))
 		DeferCleanup(resolver.Cleanup)
 		controller := config.NewController(rw, dataDir, logger)
-		containerPull := dependency.PullConfigSpec{Paths: registryconfig.ContainerAuthPaths(account.HomeDir), OptionFn: client.WithPullSecret, UseGenerated: true}
+		containerPull := dependency.PullConfigSpec{Paths: registryconfig.ContainerAuthPaths(account.HomeDir), OptionFn: client.WithPullSecret, UseDeliveredRegistryConfig: true}
 
 		prepare := func(current, desired *v1beta1.DeviceSpec, store string) []client.ClientOption {
 			setStorage(work, store)

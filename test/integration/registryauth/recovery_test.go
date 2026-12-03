@@ -145,7 +145,7 @@ var _ = Describe("Registry file recovery", Serial, func() {
 			}
 
 			setStorage(work, "preparation")
-			pullOpts := resolver.Options(dependency.PullConfigSpec{Paths: registryconfig.ContainerAuthPaths(account.HomeDir), OptionFn: client.WithPullSecret, UseGenerated: true})()
+			pullOpts := resolver.Options(dependency.PullConfigSpec{Paths: registryconfig.ContainerAuthPaths(account.HomeDir), OptionFn: client.WithPullSecret, UseDeliveredRegistryConfig: true})()
 			_, pullErr := podman.Pull(ctx, authEndpoint+"/"+applicationRepo+":latest", pullOpts...)
 			if failPull {
 				Expect(pullErr).To(MatchError(deviceerrors.ErrAuthenticationFailed))
@@ -233,7 +233,7 @@ var _ = Describe("Registry file recovery", Serial, func() {
 		Expect(restarted.BeforeUpdate(ctx, v10, v12)).To(Succeed())
 		setStorage(work, "selected")
 		options := resolver.Options(dependency.PullConfigSpec{
-			Paths: paths, UseGenerated: true,
+			Paths: paths, UseDeliveredRegistryConfig: true,
 			OptionFn: func(path string) client.ClientOption {
 				if path == paths[0] {
 					path = rw.PathFor(path)

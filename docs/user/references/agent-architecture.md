@@ -163,7 +163,7 @@ For OS updates, the agent reuses a desired image that is already booted or cache
 
 During preparation, the agent privately stages delivered registry credentials scoped to OS consumers. Target images, hinted deltas, and referrers use the credentials and transport settings for their registry endpoints. Clients find provisionally installed CA certificates through native certificate lookup. An authored `/etc/ostree/auth.json` takes precedence: the agent stages its bytes as-is and never retries with delivered credentials. Trust and transport settings still apply.
 
-During configuration sync, the agent publishes generated OS credentials to `/etc/ostree/auth.json` with mode `0600`, or removes the managed file when the last delivered OS credential is withdrawn. Preparation uses the desired credentials even while the previous managed file is still live.
+During configuration sync, the agent publishes generated OS credentials to `/etc/ostree/auth.json` with mode `0600`, or removes the managed file when the last delivered OS credential is withdrawn. When there are no authored or staged credentials, preparation can use the live file until configuration sync removes it.
 
 Top-level Compose bundles and Helm chart packages use regular preparation, ignore image-delta hints, and contribute neutral `NotRequired`. They do not participate in the workload delta snapshot. Nested workload images remain eligible for deltas. A hinted Quadlet parent artifact reports `Fallback` with a reason before following its regular artifact pull policy. Application results report `Partial` when an `Applied` target accompanies a `NotUsed` or `Fallback` target; `NotRequired` targets remain neutral. Multiple fallback reasons use the lexically first reason.
 
