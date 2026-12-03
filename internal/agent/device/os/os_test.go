@@ -177,13 +177,16 @@ func TestManagerStatus(t *testing.T) {
 				require.NoError(m.deltaStatusStore.RecordOSImageResult("attempt", tc.bootedImage, tc.bootedImageDigest, v1beta1.DeviceDeltaApplyStatus{Outcome: *tc.deltaOutcome, FallbackReason: tc.fallbackReason}))
 			}
 			ctx := context.Background()
-			status := &v1beta1.DeviceStatus{}
+			eligible := true
+			status := &v1beta1.DeviceStatus{Capabilities: &v1beta1.DeviceCapabilities{OneTimeWindowsEligible: &eligible}}
 
 			err := m.Status(ctx, status)
 			require.NoError(err)
 			assert.Equal(tc.expectedImage, status.Os.Image)
 			assert.Equal(tc.expectedDigest, status.Os.ImageDigest)
 			require.NotNil(status.Capabilities)
+			require.NotNil(status.Capabilities.OneTimeWindowsEligible)
+			assert.True(*status.Capabilities.OneTimeWindowsEligible)
 			require.NotNil(status.Capabilities.OsMode)
 			assert.Equal(tc.caps.OsMode, *status.Capabilities.OsMode)
 			require.NotNil(status.SystemInfo.DeltaEligible)

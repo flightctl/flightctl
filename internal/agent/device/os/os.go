@@ -146,7 +146,10 @@ func (m *manager) Status(ctx context.Context, status *v1beta1.DeviceStatus, _ ..
 		m.mu.Unlock()
 	}
 	osMode := m.caps.OsMode
-	status.Capabilities = &v1beta1.DeviceCapabilities{OsMode: &osMode}
+	if status.Capabilities == nil {
+		status.Capabilities = &v1beta1.DeviceCapabilities{}
+	}
+	status.Capabilities.OsMode = &osMode
 	ApplyDeltaSystemInfo(&status.SystemInfo, m.caps)
 	return nil
 }

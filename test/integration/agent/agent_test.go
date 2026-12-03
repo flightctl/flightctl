@@ -530,6 +530,169 @@ var _ = Describe("Device Agent behavior", func() {
 
 	})
 
+	When("a device update is blocked by an expired one-time window", func() {
+		It("should remain blocked across restart and apply a later authorized revision", func() {
+			const configPath = "/etc/policy-window"
+
+			fleetName := "policy-window-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+			configProvider := func(contents string) *[]v1beta1.ConfigProviderSpec {
+				provider := v1beta1.ConfigProviderSpec{}
+				err := provider.FromInlineConfigProviderSpec(v1beta1.InlineConfigProviderSpec{
+					Name: "policy-window",
+					Inline: []v1beta1.FileSpec{{
+						Path:    configPath,
+						Content: contents,
+						Mode:    lo.ToPtr(0600),
+						User:    v1beta1.Username(strconv.Itoa(os.Getuid())),
+						Group:   strconv.Itoa(os.Getgid()),
+					}},
+				})
+				Expect(err).ToNot(HaveOccurred())
+				providers := []v1beta1.ConfigProviderSpec{provider}
+				return &providers
+			}
+			oneTimeSchedule := func(start time.Time, duration string) *v1beta1.UpdateSchedule {
+				start = start.UTC().Truncate(time.Minute)
+				return &v1beta1.UpdateSchedule{
+					TimeZone: lo.ToPtr(v1beta1.TimeZone("UTC")),
+					OneTimeWindows: lo.ToPtr([]v1beta1.OneTimeWindow{{
+						Date:               start.Format("2006-01-02"),
+						StartTime:          start.Format("15:04"),
+						StartGraceDuration: duration,
+					}}),
+				}
+			}
+			policy := func(downloadSchedule, updateSchedule *v1beta1.UpdateSchedule) *v1beta1.DeviceUpdatePolicySpec {
+				return &v1beta1.DeviceUpdatePolicySpec{
+					DownloadSchedule: downloadSchedule,
+					UpdateSchedule:   updateSchedule,
+				}
+			}
+
+			fleet := v1beta1.Fleet{
+				ApiVersion: "flightctl.io/v1beta1",
+				Kind:       "Fleet",
+				Metadata:   v1beta1.ObjectMeta{Name: lo.ToPtr(fleetName)},
+				Spec: v1beta1.FleetSpec{
+					Selector: &v1beta1.LabelSelector{MatchLabels: &map[string]string{"fleet": fleetName}},
+				},
+			}
+			fleet.Spec.Template.Metadata = &v1beta1.ObjectMeta{Labels: &map[string]string{"fleet": fleetName}}
+
+			_, status := h.Fleet.CreateFleet(h.AuthenticatedContext(h.Context), org.DefaultID, fleet)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusCreated), status.Message)
+
+			approval := testutil.TestEnrollmentApproval()
+			approval.Labels = &map[string]string{"fleet": fleetName}
+			dev := enrollAndWaitForDevice(h, approval)
+			deviceName := lo.FromPtr(dev.Metadata.Name)
+
+			getRenderedVersion := func() string {
+				device, getStatus := h.Device.GetDevice(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName)
+				Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK))
+				if device.Status == nil {
+					return ""
+				}
+				return device.Status.Config.RenderedVersion
+			}
+			getRenderedSpecVersion := func() string {
+				rendered, err := h.DeviceStore.GetRendered(h.Context, org.DefaultID, deviceName, nil, "")
+				if err != nil {
+					return ""
+				}
+				return rendered.Version()
+			}
+			Eventually(getRenderedVersion, TIMEOUT, POLLING).ShouldNot(BeEmpty())
+			Eventually(getRenderedSpecVersion, TIMEOUT, POLLING).ShouldNot(BeEmpty())
+			baselineRenderedSpecVersion := getRenderedSpecVersion()
+			Eventually(getRenderedVersion, TIMEOUT, POLLING).Should(Equal(baselineRenderedSpecVersion))
+
+			device, getStatus := h.Device.GetDevice(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName)
+			Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(device.Spec).ToNot(BeNil())
+			device.Spec.Config = configProvider("blocked")
+			device.Spec.UpdatePolicy = policy(
+				oneTimeSchedule(time.Now().Add(-1*time.Minute), "1h"),
+				oneTimeSchedule(time.Now().Add(-2*time.Hour), "1m"),
+			)
+			_, status = h.Device.ReplaceDevice(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName, *device, nil, false, false)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+
+			Eventually(func() bool {
+				version := getRenderedSpecVersion()
+				return version != "" && version != baselineRenderedSpecVersion
+			}, TIMEOUT, POLLING).Should(BeTrue())
+			expiredRenderedSpecVersion := getRenderedSpecVersion()
+
+			// Download admission is durable even though update admission is still
+			// blocked. This is the state that must survive an agent restart.
+			admissionPath := filepath.Join(h.TestDirPath, "var", "lib", "flightctl", "policy-admission.json")
+			Eventually(func() bool {
+				data, err := os.ReadFile(admissionPath)
+				if err != nil {
+					return false
+				}
+				var admission struct {
+					Admissions []struct {
+						RenderedVersion         string `json:"renderedVersion"`
+						DownloadPolicySatisfied bool   `json:"downloadPolicySatisfied"`
+						UpdatePolicySatisfied   bool   `json:"updatePolicySatisfied"`
+					} `json:"admissions"`
+				}
+				if err := json.Unmarshal(data, &admission); err != nil {
+					return false
+				}
+				for _, entry := range admission.Admissions {
+					if entry.RenderedVersion == expiredRenderedSpecVersion &&
+						entry.DownloadPolicySatisfied && !entry.UpdatePolicySatisfied {
+						return true
+					}
+				}
+				return false
+			}, TIMEOUT, POLLING).Should(BeTrue())
+
+			Consistently(func() bool {
+				return getRenderedVersion() == baselineRenderedSpecVersion
+			}, "5s", POLLING).Should(BeTrue())
+			Consistently(func() bool {
+				_, err := os.Stat(filepath.Join(h.TestDirPath, configPath))
+				return os.IsNotExist(err)
+			}, "5s", POLLING).Should(BeTrue())
+
+			// Recreate the agent process while the update window is still expired.
+			// The persisted desired spec must not be admitted as ready just because
+			// the in-memory policy manager was recreated.
+			h.RestartAgent()
+			Consistently(func() bool {
+				return getRenderedVersion() == baselineRenderedSpecVersion
+			}, "5s", POLLING).Should(BeTrue())
+			Consistently(func() bool {
+				_, err := os.Stat(filepath.Join(h.TestDirPath, configPath))
+				return os.IsNotExist(err)
+			}, "5s", POLLING).Should(BeTrue())
+
+			// Deliver a later desired revision directly so the test exercises the
+			// rendered-spec and reconciliation path without depending on rollout
+			// scheduling after the policy-blocked revision.
+			device, getStatus = h.Device.GetDevice(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName)
+			Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(device.Spec).ToNot(BeNil())
+			device.Spec.Config = configProvider("authorized")
+			activeSchedule := oneTimeSchedule(time.Now().Add(-1*time.Minute), "1h")
+			device.Spec.UpdatePolicy = policy(activeSchedule, activeSchedule)
+			_, status = h.Device.ReplaceDevice(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName, *device, nil, false, false)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+			Eventually(func() bool {
+				version := getRenderedSpecVersion()
+				return version != "" && version != expiredRenderedSpecVersion
+			}, TIMEOUT, POLLING).Should(BeTrue())
+			authorizedRenderedSpecVersion := getRenderedSpecVersion()
+			Eventually(getRenderedVersion, TIMEOUT, POLLING).Should(Equal(authorizedRenderedSpecVersion))
+
+			waitForFile(configPath, deviceName, h.TestDirPath, lo.ToPtr("authorized"), lo.ToPtr(0600))
+		})
+	})
+
 	Context("decommissioning", func() {
 		It("should delete all files in data directory during decommissioning", func() {
 			// Enroll the device first

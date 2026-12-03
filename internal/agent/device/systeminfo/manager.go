@@ -203,6 +203,12 @@ func (m *manager) Status(ctx context.Context, deviceStatus *v1beta1.DeviceStatus
 	oneTimeWindowsEligible := true
 	deviceStatus.SystemInfo.OneTimeWindowsEligible = &oneTimeWindowsEligible
 
+	oneTimeWindowsEligible := true
+	if deviceStatus.Capabilities == nil {
+		deviceStatus.Capabilities = &v1beta1.DeviceCapabilities{}
+	}
+	deviceStatus.Capabilities.OneTimeWindowsEligible = &oneTimeWindowsEligible
+
 	return nil
 }
 

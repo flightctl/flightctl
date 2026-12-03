@@ -50,6 +50,7 @@ type manager struct {
 	watcher          Watcher
 	cache            *cache
 	queue            PriorityQueue
+	admissionStore   *filePolicyAdmissionStore
 	policyManager    policy.Manager
 	auditLogger      audit.Logger
 
@@ -75,6 +76,7 @@ func NewManager(
 	log *log.PrefixLogger,
 ) *manager {
 	cache := newCache(log)
+	admissionStore := newFilePolicyAdmissionStore(deviceReadWriter, dataDir, log)
 	queue := newQueueManager(
 		defaultSpecQueueMaxSize,
 		defaultSpecRequeueMaxRetries,
@@ -82,6 +84,7 @@ func NewManager(
 		policyManager,
 		cache,
 		log,
+		admissionStore,
 	)
 
 	m := &manager{
@@ -97,6 +100,7 @@ func NewManager(
 		auditLogger:      auditLogger,
 		queue:            queue,
 		log:              log,
+		admissionStore:   admissionStore,
 	}
 
 	lastKnownVersion := "0"
@@ -112,6 +116,11 @@ func NewManager(
 }
 
 func (s *manager) Initialize(ctx context.Context) error {
+	if s.admissionStore != nil {
+		if err := s.admissionStore.Clear(); err != nil {
+			return err
+		}
+	}
 	// Create all files during bootstrap - all use bootstrap reason
 	if err := s.write(ctx, Current, newVersionedDevice("0"), audit.ReasonBootstrap); err != nil {
 		return err
@@ -150,6 +159,11 @@ func (s *manager) Ensure() error {
 	// If any file is missing, reset ALL files to version "0".
 	// This ensures the agent never tries to reason about partial state.
 	if anyMissing {
+		if s.admissionStore != nil {
+			if err := s.admissionStore.Clear(); err != nil {
+				return err
+			}
+		}
 		if !allMissing {
 			s.log.Warnf("Spec file missing, resetting all specs to empty...")
 		}
@@ -194,6 +208,16 @@ func (s *manager) Ensure() error {
 	s.cache.update(Current, current)
 	s.cache.update(Desired, desired)
 	s.cache.update(Rollback, rollback)
+
+	// Rehydrate the policy manager before queueing the persisted desired spec.
+	// Otherwise a newly created policy manager treats both policies as unset and
+	// can admit a policy-blocked update during the first reconciliation after a
+	// restart.
+	if desired.Spec != nil && s.policyManager != nil {
+		if err := s.policyManager.Sync(context.TODO(), desired.Spec); err != nil {
+			s.log.Errorf("Failed to sync persisted device version %s policy manager: %v", desired.Version(), err)
+		}
+	}
 
 	// add the desired spec to the queue this ensures that the device will
 	// reconcile the desired spec on startup.
@@ -610,6 +634,11 @@ func (s *manager) getDeviceFromQueue(ctx context.Context) (*v1beta1.Device, bool
 
 		if err := s.write(ctx, Desired, desired, audit.ReasonSync); err != nil {
 			return nil, false, err
+		}
+		if s.admissionStore != nil {
+			if err := s.admissionStore.Prune(desired.Version(), desired.SpecHash()); err != nil {
+				s.log.Warnf("Failed to prune superseded policy admission state for version %s: %v", desired.Version(), err)
+			}
 		}
 	}
 
