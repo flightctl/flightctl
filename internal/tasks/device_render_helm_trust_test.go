@@ -13,6 +13,7 @@ import (
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/domain"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
+	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -76,9 +77,11 @@ func TestRegistryRenderHelmPathTrust(t *testing.T) {
 			require.NoError(t, err)
 			if tc.unrelated || tc.disabled || tc.hostBlocked || tc.empty {
 				require.Empty(t, rendered.ConfigResources)
+				require.Empty(t, rendered.ociRepositoryAssociations)
 				return
 			}
 			require.NotEmpty(t, rendered.ConfigResources, "Helm trust and transport must survive unmatched credential selection")
+			require.Equal(t, []model.OCIRepositoryAssociation{{RepositoryName: "path", ConfigurationContributor: true, ApplicationNames: []string{"chart"}}}, rendered.ociRepositoryAssociations)
 			var resources []api.ConfigResource
 			require.NoError(t, json.Unmarshal(rendered.ConfigResources, &resources))
 			require.Len(t, resources, 1)

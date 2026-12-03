@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/flightctl/flightctl/internal/registryconfig"
 	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
+	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/samber/lo"
 )
 
@@ -88,9 +90,17 @@ func (needs *registryPullNeeds) volumes(entries *[]api.ApplicationVolume, consum
 	return nil
 }
 
-func (t *deviceRenderState) collectRegistryPullNeeds(apps []domain.ApplicationProviderSpec, osImage, osDeltaImage string) ([]registryconfig.PullNeed, error) {
-	var needs registryPullNeeds
+type registryNeedSet struct {
+	needs              registryPullNeeds
+	applicationsByNeed map[registryconfig.PullNeed][]string
+}
+
+func (t *deviceRenderState) collectRegistryPullNeeds(apps []domain.ApplicationProviderSpec, osImage, osDeltaImage string, authored registryAuthoredFiles) (*registryNeedSet, error) {
+	result := &registryNeedSet{applicationsByNeed: make(map[registryconfig.PullNeed][]string)}
+	needs := &result.needs
 	for _, app := range apps {
+		start := len(*needs)
+		var appName *string
 		kind, err := app.GetAppType()
 		if err != nil {
 			return nil, errors.New("decoding registry application type")
@@ -101,6 +111,7 @@ func (t *deviceRenderState) collectRegistryPullNeeds(apps []domain.ApplicationPr
 			if err != nil {
 				return nil, errors.New("decoding container registry needs")
 			}
+			appName = spec.Name
 			user := spec.RunAsWithDefault().String()
 			if err := needs.image(&spec, registryconfig.ConsumerContainer, user); err != nil {
 				return nil, err
@@ -113,6 +124,7 @@ func (t *deviceRenderState) collectRegistryPullNeeds(apps []domain.ApplicationPr
 			if err != nil {
 				return nil, errors.New("decoding Compose registry needs")
 			}
+			appName = spec.Name
 			user := spec.RunAsWithDefault().String()
 			if err := needs.image(&spec, registryconfig.ConsumerContainer, user); err != nil {
 				return nil, err
@@ -140,6 +152,7 @@ func (t *deviceRenderState) collectRegistryPullNeeds(apps []domain.ApplicationPr
 			if err != nil {
 				return nil, errors.New("decoding Quadlet registry needs")
 			}
+			appName = spec.Name
 			user := spec.RunAsWithDefault().String()
 			if err := needs.image(&spec, registryconfig.ConsumerContainer, user); err != nil {
 				return nil, err
@@ -167,19 +180,34 @@ func (t *deviceRenderState) collectRegistryPullNeeds(apps []domain.ApplicationPr
 			if err != nil {
 				return nil, errors.New("decoding Helm registry needs")
 			}
+			appName = spec.Name
 			if err := needs.image(&spec, registryconfig.ConsumerHelmChart, api.RootUsername.String()); err != nil {
 				return nil, err
 			}
 		default:
 			return nil, fmt.Errorf("unsupported rendered registry consumer %q", kind)
 		}
+		result.bindApplications(start, lo.FromPtr(appName), authored)
 	}
+	start := len(*needs)
 	needs.add(osImage, registryconfig.ConsumerOS, api.RootUsername.String())
 	needs.add(osDeltaImage, registryconfig.ConsumerOS, api.RootUsername.String())
-	slices.SortFunc(needs, func(a, b registryconfig.PullNeed) int {
+	result.bindApplications(start, "", authored)
+	slices.SortFunc(*needs, func(a, b registryconfig.PullNeed) int {
 		return cmp.Or(cmp.Compare(a.Reference, b.Reference), cmp.Compare(a.Consumer, b.Consumer), cmp.Compare(a.User, b.User), cmp.Compare(a.Destination, b.Destination))
 	})
-	return slices.Compact(needs), nil
+	result.needs = slices.Compact(*needs)
+	return result, nil
+}
+
+func (r *registryNeedSet) bindApplications(start int, appName string, authored registryAuthoredFiles) {
+	for i := start; i < len(r.needs); i++ {
+		need := &r.needs[i]
+		need.SuppressAuthentication = authored.auth(*need)
+		if appName != "" {
+			r.applicationsByNeed[*need] = append(r.applicationsByNeed[*need], appName)
+		}
+	}
 }
 
 type registryAuthoredFiles map[string]bool
@@ -235,15 +263,12 @@ func (t *deviceRenderState) renderRegistryConfigResources(ctx context.Context, r
 	if osHints != nil {
 		deltaImage = lo.FromPtr(osHints.DeltaImage)
 	}
-	needs, err := t.collectRegistryPullNeeds(apps, rendered.OsImage, deltaImage)
+	needs, err := t.collectRegistryPullNeeds(apps, rendered.OsImage, deltaImage, authored)
 	if err != nil {
 		return err
 	}
-	if len(needs) == 0 {
+	if len(needs.needs) == 0 {
 		return nil
-	}
-	for i := range needs {
-		needs[i].SuppressAuthentication = authored.auth(needs[i])
 	}
 	var candidates []registryconfig.Candidate
 	params := domain.ListRepositoriesParams{}
@@ -264,11 +289,11 @@ func (t *deviceRenderState) renderRegistryConfigResources(ctx context.Context, r
 	if err != nil {
 		return err
 	}
-	composition, err := snapshot.Compose(needs)
+	composition, err := snapshot.Compose(needs.needs)
 	if err != nil {
 		return err
 	}
-	resources, err := registryConfigResources(composition, authored)
+	resources, associations, err := registryConfigResources(composition, authored, needs.applicationsByNeed)
 	if err != nil {
 		return err
 	}
@@ -276,21 +301,61 @@ func (t *deviceRenderState) renderRegistryConfigResources(ctx context.Context, r
 		return nil
 	}
 	rendered.ConfigResources, err = json.Marshal(resources)
+	if err == nil {
+		rendered.ociRepositoryAssociations = associations
+	}
 	return err
 }
 
-func registryConfigResources(composition *registryconfig.Composition, files registryAuthoredFiles) ([]domain.ConfigResource, error) {
+type registryAssociation struct {
+	supplier, contributor bool
+	applications          map[string]struct{}
+}
+
+type registryAssociations map[string]*registryAssociation
+
+func (a registryAssociations) record(repository string, supplier bool, apps []string) {
+	if repository == "" {
+		return
+	}
+	association := a[repository]
+	if association == nil {
+		association = &registryAssociation{applications: make(map[string]struct{})}
+		a[repository] = association
+	}
+	association.supplier = association.supplier || supplier
+	association.contributor = association.contributor || !supplier
+	for _, app := range apps {
+		association.applications[app] = struct{}{}
+	}
+}
+
+func (a registryAssociations) list() []model.OCIRepositoryAssociation {
+	var result []model.OCIRepositoryAssociation
+	for _, repo := range slices.Sorted(maps.Keys(a)) {
+		association := a[repo]
+		result = append(result, model.OCIRepositoryAssociation{
+			RepositoryName: repo, SelectedSupplier: association.supplier, ConfigurationContributor: association.contributor,
+			ApplicationNames: slices.Sorted(maps.Keys(association.applications)),
+		})
+	}
+	return result
+}
+
+func registryConfigResources(composition *registryconfig.Composition, files registryAuthoredFiles, applicationsByNeed map[registryconfig.PullNeed][]string) ([]domain.ConfigResource, []model.OCIRepositoryAssociation, error) {
 	endpoints := map[string]registryconfig.EndpointConfig{}
 	for _, endpoint := range composition.Endpoints {
 		endpoints[endpoint.Registry] = endpoint
 	}
 	grouped := map[string]map[string]*api.RegistryConfigAccess{}
+	endpointApplications := make(map[string][]string)
+	associations := make(registryAssociations)
 	for _, selection := range composition.Selections {
 		endpoint, ok := endpoints[selection.Registry]
 		switch selection.Outcome {
 		case registryconfig.OutcomeSelected, registryconfig.OutcomeAllowed:
 			if !ok {
-				return nil, errors.New("registry selection has no endpoint configuration")
+				return nil, nil, errors.New("registry selection has no endpoint configuration")
 			}
 		case registryconfig.OutcomeUnmatched:
 			// Helm credentials are registry-wide; this chart's matching path scopes can still supply endpoint settings.
@@ -304,7 +369,7 @@ func registryConfigResources(composition *registryconfig.Composition, files regi
 		if selection.Outcome == registryconfig.OutcomeSelected && selection.Supplier != nil && !selection.Need.SuppressAuthentication && !files.auth(selection.Need) {
 			spec, err := selection.Supplier.Spec.AsOciRepoSpec()
 			if err != nil {
-				return nil, errors.New("decoding selected registry authentication")
+				return nil, nil, errors.New("decoding selected registry authentication")
 			}
 			auth = spec.OciAuth
 		}
@@ -313,7 +378,7 @@ func registryConfigResources(composition *registryconfig.Composition, files regi
 		}
 		authBytes, err := json.Marshal(auth)
 		if err != nil {
-			return nil, errors.New("encoding selected registry authentication")
+			return nil, nil, errors.New("encoding selected registry authentication")
 		}
 		key := selection.Scope + "\x00" + string(authBytes)
 		if grouped[selection.Registry] == nil {
@@ -329,6 +394,11 @@ func registryConfigResources(composition *registryconfig.Composition, files regi
 			consumer.User = lo.ToPtr(api.Username(selection.Need.User))
 		}
 		access.Consumers = append(access.Consumers, consumer)
+		apps := applicationsByNeed[selection.Need]
+		if auth != nil {
+			associations.record(lo.FromPtr(selection.Supplier.Metadata.Name), true, apps)
+		}
+		endpointApplications[selection.Registry] = append(endpointApplications[selection.Registry], apps...)
 	}
 	compareConsumers := func(a, b api.RegistryConfigConsumer) int {
 		return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(lo.FromPtr(a.User), lo.FromPtr(b.User)))
@@ -357,12 +427,15 @@ func registryConfigResources(composition *registryconfig.Composition, files regi
 		})
 		var union domain.ConfigResource
 		if err := union.FromRegistryConfigResource(resource); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		resources = append(resources, union)
+		for _, repository := range endpoint.RepositoryNames {
+			associations.record(repository, false, endpointApplications[registry])
+		}
 	}
 	if errs := api.ValidateConfigResources(resources); len(errs) > 0 {
-		return nil, fmt.Errorf("invalid rendered registry configuration: %w", errors.Join(errs...))
+		return nil, nil, fmt.Errorf("invalid rendered registry configuration: %w", errors.Join(errs...))
 	}
-	return resources, nil
+	return resources, associations.list(), nil
 }

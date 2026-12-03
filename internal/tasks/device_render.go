@@ -26,6 +26,7 @@ import (
 	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
+	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/internal/util/validation"
 	"github.com/flightctl/flightctl/pkg/ignition"
@@ -530,8 +531,9 @@ type RenderedSpec struct {
 	Applications    []byte
 	ConfigResources []byte
 
-	configFingerprints []ConfigRefFingerprint
-	osHints            *deviceservice.RenderedOSHints
+	ociRepositoryAssociations []model.OCIRepositoryAssociation
+	configFingerprints        []ConfigRefFingerprint
+	osHints                   *deviceservice.RenderedOSHints
 	// appDeltaSizes maps application name to its IEC-formatted control-plane
 	// delta payload size.
 	appDeltaSizes map[string]*string
