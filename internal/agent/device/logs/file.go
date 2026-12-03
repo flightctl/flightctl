@@ -575,6 +575,9 @@ func (f *File) scan(ctx, scanCtx context.Context, src *fileSource, head string, 
 		}
 	}
 
+	if err := scanAlive(ctx, scanCtx, f.scanBudget); err != nil {
+		return nil, false, err
+	}
 	lines, truncated := win.window()
 	return lines, truncated, nil
 }
@@ -723,15 +726,15 @@ func (w *window) add(line string) error {
 		return w.retain(line)
 	}
 
-	if err := w.retain(line); err != nil {
-		return err
-	}
-	for int64(len(w.lines)) > w.keep {
+	// Evict before retaining so the byte and line counts reflect the
+	// final window size, not a transient spike that includes both the
+	// departing and the arriving line.
+	for int64(len(w.lines)) >= w.keep {
 		w.bytes -= int64(len(w.lines[0])) + 1
 		w.lines = w.lines[1:]
 		w.dropped = true
 	}
-	return nil
+	return w.retain(line)
 }
 
 func (w *window) retain(line string) error {
