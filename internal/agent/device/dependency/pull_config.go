@@ -22,11 +22,7 @@ type PullConfigSpec struct {
 	// Paths are ordered authored candidates, with the managed destination
 	// first; without paths only transport applies.
 	UseGenerated bool
-	// RequireStagedAuth makes an explicitly staged generated auth file required for the pull.
-	RequireStagedAuth bool
-	// UseGeneratedCertDirs opts into explicit CA directories when UseGenerated is enabled.
-	UseGeneratedCertDirs bool
-	User                 v1beta1.Username
+	User         v1beta1.Username
 }
 
 // PullConfigResolver manages the lifecycle of pull configurations
@@ -142,10 +138,9 @@ func (r *pullConfigResolver) Options(specs ...PullConfigSpec) ClientOptsFn {
 		}
 
 		var opts []client.ClientOption
-		useGenerated, useCertDirs := false, false
+		useGenerated := false
 		for _, spec := range specs {
 			useGenerated = useGenerated || spec.UseGenerated
-			useCertDirs = useCertDirs || (spec.UseGenerated && spec.UseGeneratedCertDirs)
 			paths := spec.Paths
 			if spec.UseGenerated && len(paths) > 0 {
 				if path, ok := r.authored.First(paths); ok {
@@ -155,11 +150,7 @@ func (r *pullConfigResolver) Options(specs ...PullConfigSpec) ClientOptsFn {
 				}
 				if r.generated != nil {
 					if staged, ok := r.generated.StagedPath(paths[0]); ok {
-						if spec.RequireStagedAuth {
-							opts = append(opts, client.WithRequiredPullSecret(staged, nil))
-						} else {
-							opts = append(opts, spec.OptionFn(staged))
-						}
+						opts = append(opts, client.WithRequiredPullSecret(staged, nil))
 						continue
 					}
 				}
@@ -184,11 +175,7 @@ func (r *pullConfigResolver) Options(specs ...PullConfigSpec) ClientOptsFn {
 			}
 		}
 		if useGenerated && r.generated != nil {
-			transport := r.generated.StagedTransport()
-			if !useCertDirs {
-				transport.CertDirs = nil
-			}
-			if len(transport.Insecure) > 0 || len(transport.CertDirs) > 0 {
+			if transport := r.generated.StagedTransport(); len(transport.Insecure) > 0 {
 				opts = append(opts, client.WithRegistryTransport(transport))
 			}
 		}

@@ -995,7 +995,6 @@ func expectPullConfig(t *testing.T, mockResolver *dependency.MockPullConfigResol
 		require.NotEmpty(t, specs)
 		require.Equal(t, []string{"/etc/ostree/auth.json"}, specs[0].Paths)
 		require.True(t, specs[0].UseGenerated)
-		require.True(t, specs[0].UseGeneratedCertDirs)
 		return func() []client.ClientOption { return nil }
 	}).AnyTimes()
 }

@@ -43,7 +43,7 @@ type manager struct {
 	mu               sync.Mutex
 	preparedFor      *v1beta1.DeviceSpec
 	staged           map[string]*stagedOutput
-	transport        client.RegistryTransport
+	insecure         map[string]bool
 	authored         map[v1beta1.Username]*stagedOutput
 	stagingRecovered bool
 }

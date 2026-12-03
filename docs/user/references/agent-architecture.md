@@ -163,7 +163,7 @@ The refresh attaches the resolved target digest to the original repository name.
 
 For OS updates, the agent reuses a desired image that is already booted or cached without verifying its digest against the registry. Only an image that needs fetching enters delta discovery or full-image prefetch. Without a usable delta, prefetch uses `PullIfNotPresent` before bootc stages the desired image. A failed required pull stops staging.
 
-During preparation, the agent privately stages delivered registry credentials scoped to OS consumers. Target images, hinted deltas, and referrers use the credentials, CA trust, and transport settings for their registry endpoints. An authored `/etc/ostree/auth.json` takes precedence: the agent stages its bytes as-is and never retries with delivered credentials. Trust and transport settings still apply.
+During preparation, the agent privately stages delivered registry credentials scoped to OS consumers. Target images, hinted deltas, and referrers use the credentials and transport settings for their registry endpoints. Clients find provisionally installed CA certificates through native certificate lookup. An authored `/etc/ostree/auth.json` takes precedence: the agent stages its bytes as-is and never retries with delivered credentials. Trust and transport settings still apply.
 
 During configuration sync, the agent publishes generated OS credentials to `/etc/ostree/auth.json` with mode `0600`, or removes the managed file when the last delivered OS credential is withdrawn. Preparation uses the desired credentials even while the previous managed file is still live.
 
