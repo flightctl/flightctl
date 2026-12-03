@@ -100,6 +100,21 @@ func (mr *MockServiceMockRecorder) ListDependencyRefsByRefType(ctx, orgId, refTy
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListDependencyRefsByRefType", reflect.TypeOf((*MockService)(nil).ListDependencyRefsByRefType), ctx, orgId, refType)
 }
 
+// ListDependencyRefsByRepositoryName mocks base method.
+func (m *MockService) ListDependencyRefsByRepositoryName(ctx context.Context, orgId uuid.UUID, refType, repositoryName string) ([]model.DependencyRef, domain.Status) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListDependencyRefsByRepositoryName", ctx, orgId, refType, repositoryName)
+	ret0, _ := ret[0].([]model.DependencyRef)
+	ret1, _ := ret[1].(domain.Status)
+	return ret0, ret1
+}
+
+// ListDependencyRefsByRepositoryName indicates an expected call of ListDependencyRefsByRepositoryName.
+func (mr *MockServiceMockRecorder) ListDependencyRefsByRepositoryName(ctx, orgId, refType, repositoryName any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListDependencyRefsByRepositoryName", reflect.TypeOf((*MockService)(nil).ListDependencyRefsByRepositoryName), ctx, orgId, refType, repositoryName)
+}
+
 // ListDueGitDependencies mocks base method.
 func (m *MockService) ListDueGitDependencies(ctx context.Context, orgId uuid.UUID, pollInterval time.Duration) ([]model.GitDependencyProbe, domain.Status) {
 	m.ctrl.T.Helper()

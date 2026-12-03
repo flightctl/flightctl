@@ -158,23 +158,42 @@ func (StringArray) GormDataType() string {
 	return "text[]"
 }
 
-// DependencyRef maps a fleet or device to an external dependency (git repo,
-// HTTP resource, or K8s secret). The sync controller reads these rows as a
-// polling work list (git/HTTP) and fan-out lookup (all types).
+const DependencyRefTypeOCIRepository = "oci-repository"
+
+// OCIRepositoryAssociation records a Repository's roles in delivered registry configuration.
+type OCIRepositoryAssociation struct {
+	RepositoryName           string
+	SelectedSupplier         bool
+	ConfigurationContributor bool
+	ApplicationNames         []string
+}
+
+// OCIRepositoryAssociationSet carries a device's complete association set.
+// An empty fleet name identifies a standalone device.
+type OCIRepositoryAssociationSet struct {
+	FleetName    string
+	Associations []OCIRepositoryAssociation
+}
+
+// DependencyRef maps a fleet or device to a named external dependency.
 type DependencyRef struct {
-	OrgID       uuid.UUID `gorm:"type:uuid;primaryKey"`
+	OrgID       uuid.UUID `gorm:"type:uuid;primaryKey;index:idx_dependency_refs_repository,priority:1"`
 	ResourceKey string    `gorm:"primaryKey"` // e.g. "git:repo/ref", "http:repo/path", "secret:ns/name"
 	FleetName   *string   `gorm:"primaryKey;default:''"`
 	DeviceName  *string   `gorm:"primaryKey;default:''"`
 
-	RefType             string // "git", "http", "secret"
-	RepositoryName      *string
+	RefType             string  `gorm:"index:idx_dependency_refs_repository,priority:2"`
+	RepositoryName      *string `gorm:"index:idx_dependency_refs_repository,priority:3"`
 	Revision            *string
 	HTTPSuffix          *string
 	SecretName          *string
 	SecretNamespace     *string
 	ConfigProviderName  string
 	ConfigProviderNames StringArray `gorm:"type:text[]"`
+
+	SelectedSupplier         bool        `gorm:"not null;default:false"`
+	ConfigurationContributor bool        `gorm:"not null;default:false"`
+	ApplicationNames         StringArray `gorm:"type:text[]"`
 }
 
 func (DependencyRef) TableName() string {

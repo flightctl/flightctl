@@ -67,6 +67,55 @@ var _ = Describe("DependencyRefStore", func() {
 		})
 	})
 
+	It("When replacing OCI associations it should preserve config refs and isolate Repository lookup", func() {
+		const refType = model.DependencyRefTypeOCIRepository
+		device := "device"
+		otherOrg := uuid.New()
+		Expect(testutil.CreateTestOrganization(ctx, organizationStore, otherOrg)).To(Succeed())
+		for _, tenant := range []uuid.UUID{orgId, otherOrg} {
+			_, err := deviceStore.Create(ctx, tenant, &domain.Device{Metadata: domain.ObjectMeta{Name: &device}, Spec: &domain.DeviceSpec{}}, nil)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		var configRefs []model.DependencyRef
+		for _, typ := range []string{"git", "http", "secret"} {
+			configRefs = append(configRefs, model.DependencyRef{RefType: typ, ResourceKey: typ + ":repo", RepositoryName: lo.ToPtr("repo"), DeviceName: &device})
+		}
+		Expect(dependencyRefStore.ReplaceByStandaloneDevice(ctx, orgId, device, configRefs)).To(Succeed())
+		replace := func(tenant uuid.UUID, associations ...model.OCIRepositoryAssociation) {
+			Expect(db.Transaction(func(tx *gorm.DB) error {
+				return dependencyrefstore.NewDependencyRefStore(tx, log).ReplaceOCIRepositoryRefs(ctx, tenant, device, model.OCIRepositoryAssociationSet{Associations: associations})
+			})).To(Succeed())
+		}
+		replace(otherOrg, model.OCIRepositoryAssociation{RepositoryName: "repo", ConfigurationContributor: true})
+		replace(orgId,
+			model.OCIRepositoryAssociation{RepositoryName: "repo", SelectedSupplier: true, ConfigurationContributor: true, ApplicationNames: []string{"api", "worker"}},
+			model.OCIRepositoryAssociation{RepositoryName: "repo-suffix", SelectedSupplier: true},
+		)
+		refs, err := dependencyRefStore.ListByRepositoryName(ctx, orgId, refType, "repo")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(refs).To(HaveLen(1))
+		Expect(refs[0].OrgID).To(Equal(orgId))
+		Expect(refs[0].ResourceKey).To(Equal("oci-repository:repo"))
+		Expect(refs[0].SelectedSupplier).To(BeTrue())
+		Expect(refs[0].ConfigurationContributor).To(BeTrue())
+		Expect(refs[0].ApplicationNames).To(Equal(model.StringArray{"api", "worker"}))
+		replace(orgId)
+		refs, err = dependencyRefStore.ListByRefType(ctx, orgId, refType)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(refs).To(BeEmpty())
+		refs, err = dependencyRefStore.ListByRepositoryName(ctx, otherOrg, refType, "repo")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(refs).To(HaveLen(1))
+		Expect(refs[0].SelectedSupplier).To(BeFalse())
+		Expect(refs[0].ConfigurationContributor).To(BeTrue())
+		for _, configRef := range configRefs {
+			refs, err = dependencyRefStore.ListByRepositoryName(ctx, orgId, configRef.RefType, "repo")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(refs).To(HaveLen(1))
+			Expect(refs[0].ResourceKey).To(Equal(configRef.ResourceKey))
+		}
+	})
+
 	Context("When upserting and listing by ref type", func() {
 		It("should return only refs matching the requested type", func() {
 			gitRef := &model.DependencyRef{

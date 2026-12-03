@@ -78,6 +78,14 @@ func (_d *TracedService) ListDependencyRefsByRefType(ctx context.Context, orgId 
 	return da1, s1
 }
 
+func (_d *TracedService) ListDependencyRefsByRepositoryName(ctx context.Context, orgId uuid.UUID, refType string, repositoryName string) (da1 []model.DependencyRef, s1 domain.Status) {
+	ctx, span := startSpan(ctx, "ListDependencyRefsByRepositoryName")
+
+	da1, s1 = _d.inner.ListDependencyRefsByRepositoryName(ctx, orgId, refType, repositoryName)
+	endSpan(span, s1)
+	return da1, s1
+}
+
 func (_d *TracedService) ListDueGitDependencies(ctx context.Context, orgId uuid.UUID, pollInterval time.Duration) (ga1 []model.GitDependencyProbe, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "ListDueGitDependencies")
 

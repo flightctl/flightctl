@@ -3,6 +3,8 @@ package dependencyref
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/store/model"
@@ -17,6 +19,9 @@ type Store interface {
 	InitialMigration(ctx context.Context) error
 	Upsert(ctx context.Context, orgID uuid.UUID, ref *model.DependencyRef) error
 	ListByRefType(ctx context.Context, orgID uuid.UUID, refType string) ([]model.DependencyRef, error)
+	ListByRepositoryName(ctx context.Context, orgID uuid.UUID, refType, repositoryName string) ([]model.DependencyRef, error)
+	// ReplaceOCIRepositoryRefs requires the device write to be part of the same transaction.
+	ReplaceOCIRepositoryRefs(ctx context.Context, orgID uuid.UUID, deviceName string, set model.OCIRepositoryAssociationSet) error
 	DeleteByFleet(ctx context.Context, orgID uuid.UUID, fleetName string) error
 	DeleteByDevice(ctx context.Context, orgID uuid.UUID, deviceName string) error
 	ReplaceByFleet(ctx context.Context, orgID uuid.UUID, fleetName string, refs []model.DependencyRef) error
@@ -37,6 +42,10 @@ type DependencyRefStore struct {
 
 var _ Store = (*DependencyRefStore)(nil)
 
+var configRefTypes = []string{"git", "http", "secret"}
+
+const ociRepositoryKeyPrefix = model.DependencyRefTypeOCIRepository + ":"
+
 func NewDependencyRefStore(db *gorm.DB, log logrus.FieldLogger) Store {
 	return &DependencyRefStore{dbHandler: db, log: log}
 }
@@ -53,6 +62,9 @@ func (s *DependencyRefStore) Upsert(ctx context.Context, orgID uuid.UUID, ref *m
 	if ref == nil {
 		return fmt.Errorf("cannot upsert nil DependencyRef")
 	}
+	if err := validateConfigRef(*ref); err != nil {
+		return err
+	}
 	ref.OrgID = orgID
 	result := s.getDB(ctx).Save(ref)
 	if result.Error != nil {
@@ -68,6 +80,12 @@ func (s *DependencyRefStore) ListByRefType(ctx context.Context, orgID uuid.UUID,
 		return nil, storeutil.ErrorFromGormError(result.Error)
 	}
 	return refs, nil
+}
+
+func (s *DependencyRefStore) ListByRepositoryName(ctx context.Context, orgID uuid.UUID, refType, repositoryName string) ([]model.DependencyRef, error) {
+	var refs []model.DependencyRef
+	err := s.getDB(ctx).Where("org_id = ? AND ref_type = ? AND repository_name = ?", orgID, refType, repositoryName).Find(&refs).Error
+	return refs, storeutil.ErrorFromGormError(err)
 }
 
 func (s *DependencyRefStore) DeleteByFleet(ctx context.Context, orgID uuid.UUID, fleetName string) error {
@@ -89,45 +107,64 @@ func (s *DependencyRefStore) DeleteByDevice(ctx context.Context, orgID uuid.UUID
 	return nil
 }
 
-// ReplaceByFleet atomically replaces fleet-level dependency refs (device_name = ”).
-// Device-level refs (populated during fleet rollout) are left untouched.
+// ReplaceByFleet atomically replaces a fleet's template-level config dependencies.
 func (s *DependencyRefStore) ReplaceByFleet(ctx context.Context, orgID uuid.UUID, fleetName string, refs []model.DependencyRef) error {
-	return s.transactionalReplace(ctx, orgID, "org_id = ? AND fleet_name = ? AND device_name = ''", []interface{}{orgID, fleetName}, refs)
+	return s.replaceConfigRefs(ctx, orgID, "fleet_name = ? AND device_name = ''", []any{fleetName}, refs)
 }
 
-// ReplaceDeviceRefsByFleet atomically replaces all device-level dependency refs
-// for a fleet. Fleet-level refs (device_name = ”) are left untouched.
+// ReplaceDeviceRefsByFleet atomically replaces config dependencies for devices in a fleet.
 func (s *DependencyRefStore) ReplaceDeviceRefsByFleet(ctx context.Context, orgID uuid.UUID, fleetName string, refs []model.DependencyRef) error {
-	return s.transactionalReplace(ctx, orgID, "org_id = ? AND fleet_name = ? AND device_name <> ''", []interface{}{orgID, fleetName}, refs)
+	return s.replaceConfigRefs(ctx, orgID, "fleet_name = ? AND device_name <> ''", []any{fleetName}, refs)
 }
 
-// ReplaceByFleetDevice atomically replaces device-level dependency refs for a
-// single device within a fleet. Used by the device-event rollout path so that
-// stale refs are cleaned when a device's resolved revision changes.
+// ReplaceByFleetDevice atomically replaces a device's config dependencies within one fleet.
 func (s *DependencyRefStore) ReplaceByFleetDevice(ctx context.Context, orgID uuid.UUID, fleetName, deviceName string, refs []model.DependencyRef) error {
-	return s.transactionalReplace(ctx, orgID, "org_id = ? AND fleet_name = ? AND device_name = ?", []interface{}{orgID, fleetName, deviceName}, refs)
+	return s.replaceConfigRefs(ctx, orgID, "fleet_name = ? AND device_name = ?", []any{fleetName, deviceName}, refs)
 }
 
-// ReplaceFleetScopedDeviceRefs atomically replaces all fleet-scoped refs for a
-// device (any fleet). Used by RolloutDevice to handle fleet-move scenarios
-// where the device's old-fleet refs must be cleaned alongside inserting new-fleet refs.
-// Standalone refs (fleet_name=”) are left untouched.
+// ReplaceFleetScopedDeviceRefs atomically replaces a device's config dependencies across all fleets.
 func (s *DependencyRefStore) ReplaceFleetScopedDeviceRefs(ctx context.Context, orgID uuid.UUID, deviceName string, refs []model.DependencyRef) error {
-	return s.transactionalReplace(ctx, orgID, "org_id = ? AND device_name = ? AND fleet_name <> ''", []interface{}{orgID, deviceName}, refs)
+	return s.replaceConfigRefs(ctx, orgID, "device_name = ? AND fleet_name <> ''", []any{deviceName}, refs)
 }
 
-// ReplaceByStandaloneDevice atomically replaces all dependency refs for a
-// standalone device (fleet_name = ”, device_name = deviceName).
+// ReplaceByStandaloneDevice atomically replaces a standalone device's config dependencies.
 func (s *DependencyRefStore) ReplaceByStandaloneDevice(ctx context.Context, orgID uuid.UUID, deviceName string, refs []model.DependencyRef) error {
-	return s.transactionalReplace(ctx, orgID, "org_id = ? AND fleet_name = '' AND device_name = ?", []interface{}{orgID, deviceName}, refs)
+	return s.replaceConfigRefs(ctx, orgID, "fleet_name = '' AND device_name = ?", []any{deviceName}, refs)
 }
 
-// transactionalReplace atomically deletes rows matching the WHERE clause and
-// inserts the replacement refs, all within a single transaction so readers
-// never see a partially empty set.
-func (s *DependencyRefStore) transactionalReplace(ctx context.Context, orgID uuid.UUID, where string, whereArgs []interface{}, refs []model.DependencyRef) error {
+func (s *DependencyRefStore) ReplaceOCIRepositoryRefs(ctx context.Context, orgID uuid.UUID, deviceName string, set model.OCIRepositoryAssociationSet) error {
+	refs := make([]model.DependencyRef, 0, len(set.Associations))
+	for _, association := range set.Associations {
+		refs = append(refs, model.DependencyRef{
+			ResourceKey: ociRepositoryKeyPrefix + association.RepositoryName,
+			FleetName:   &set.FleetName, DeviceName: &deviceName,
+			RefType: model.DependencyRefTypeOCIRepository, RepositoryName: &association.RepositoryName,
+			SelectedSupplier: association.SelectedSupplier, ConfigurationContributor: association.ConfigurationContributor,
+			ApplicationNames: model.StringArray(association.ApplicationNames),
+		})
+	}
+	return s.transactionalReplace(ctx, orgID, []string{model.DependencyRefTypeOCIRepository}, "device_name = ?", []any{deviceName}, refs)
+}
+
+func validateConfigRef(ref model.DependencyRef) error {
+	if !slices.Contains(configRefTypes, ref.RefType) || strings.HasPrefix(ref.ResourceKey, ociRepositoryKeyPrefix) {
+		return fmt.Errorf("invalid config dependency ref type or resource key: %q, %q", ref.RefType, ref.ResourceKey)
+	}
+	return nil
+}
+
+func (s *DependencyRefStore) replaceConfigRefs(ctx context.Context, orgID uuid.UUID, where string, args []any, refs []model.DependencyRef) error {
+	for _, ref := range refs {
+		if err := validateConfigRef(ref); err != nil {
+			return err
+		}
+	}
+	return s.transactionalReplace(ctx, orgID, configRefTypes, where, args, refs)
+}
+
+func (s *DependencyRefStore) transactionalReplace(ctx context.Context, orgID uuid.UUID, refTypes []string, where string, args []any, refs []model.DependencyRef) error {
 	return s.getDB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where(where, whereArgs...).Delete(&model.DependencyRef{}).Error; err != nil {
+		if err := tx.Where("org_id = ? AND ref_type IN ?", orgID, refTypes).Where(where, args...).Delete(&model.DependencyRef{}).Error; err != nil {
 			return storeutil.ErrorFromGormError(err)
 		}
 		if len(refs) == 0 {
@@ -152,6 +189,11 @@ func (s *DependencyRefStore) BulkUpsertDeviceRefs(ctx context.Context, orgID uui
 	}
 	for i := range refs {
 		refs[i].OrgID = orgID
+	}
+	for _, ref := range refs {
+		if err := validateConfigRef(ref); err != nil {
+			return err
+		}
 	}
 	return s.getDB(ctx).Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "org_id"}, {Name: "resource_key"}, {Name: "fleet_name"}, {Name: "device_name"}},
