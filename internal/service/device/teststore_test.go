@@ -255,7 +255,9 @@ func (s *fakeDeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name stri
 			s.attachLastSeen(name, current)
 		}
 	}
-	mutation := &devicestore.DeviceMutation{Device: current}
+	mutation := &devicestore.DeviceMutation{Device: current, StoredRendered: func() (*devicestore.DeviceRendered, error) {
+		return s.rendered[name], nil
+	}}
 	if apply != nil {
 		if err := apply(mutation); err != nil {
 			if errors.Is(err, store.ErrMutateSkipWrite) {

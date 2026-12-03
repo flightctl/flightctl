@@ -249,6 +249,22 @@ func IsDeviceEnrollmentHooksGated(device *Device) bool {
 	return cond != nil && cond.Status == ConditionStatusFalse
 }
 
+// DeviceHasPendingFleetRenderHold reports whether a fleet template version has
+// been staged on a device but has not yet been rendered for that version.
+func DeviceHasPendingFleetRenderHold(device *Device) bool {
+	if device == nil || device.Metadata.Annotations == nil {
+		return false
+	}
+	annotations := *device.Metadata.Annotations
+	heldTemplateVersion, hasRenderHold := annotations[DeviceAnnotationFleetRolloutRenderHold]
+	templateVersion, hasTemplateVersion := annotations[DeviceAnnotationTemplateVersion]
+	if !hasRenderHold || !hasTemplateVersion || heldTemplateVersion != templateVersion {
+		return false
+	}
+	renderedTemplateVersion, hasRenderedTemplateVersion := annotations[DeviceAnnotationRenderedTemplateVersion]
+	return !hasRenderedTemplateVersion || renderedTemplateVersion != heldTemplateVersion
+}
+
 // DeviceStatusOsMode returns the effective OS management mode reported for a
 // device. It prefers the value under status.systemInfo.osMode and falls back to
 // the deprecated status.capabilities.osMode for devices reported by older agents
@@ -265,6 +281,56 @@ func DeviceStatusOsMode(status *DeviceStatus) *OsModeType {
 		return status.Capabilities.OsMode
 	}
 	return nil
+}
+
+// DeviceStatusSupportsOneTimeWindows reports whether the device explicitly
+// advertised support for schedules containing one-time maintenance windows.
+// An omitted capability is intentionally treated as unsupported so older
+// agents are protected by the capability gate.
+func DeviceStatusSupportsOneTimeWindows(status *DeviceStatus) bool {
+	return status != nil &&
+		status.SystemInfo.OneTimeWindowsEligible != nil &&
+		*status.SystemInfo.OneTimeWindowsEligible
+}
+
+// DeviceSpecHasOneTimeWindows reports whether either update schedule contains
+// one-time maintenance windows.
+func DeviceSpecHasOneTimeWindows(spec *DeviceSpec) bool {
+	if spec == nil || spec.UpdatePolicy == nil {
+		return false
+	}
+	return updateScheduleHasOneTimeWindows(spec.UpdatePolicy.DownloadSchedule) ||
+		updateScheduleHasOneTimeWindows(spec.UpdatePolicy.UpdateSchedule)
+}
+
+func updateScheduleHasOneTimeWindows(schedule *UpdateSchedule) bool {
+	return schedule != nil && schedule.OneTimeWindows != nil && len(*schedule.OneTimeWindows) > 0
+}
+
+// StripOneTimeWindows removes one-time windows from a rendered copy while
+// preserving recurring schedules, their time zones, and the desired spec.
+func StripOneTimeWindows(spec *DeviceSpec) {
+	if spec == nil || spec.UpdatePolicy == nil {
+		return
+	}
+
+	policy := *spec.UpdatePolicy
+	policy.DownloadSchedule = stripOneTimeWindowsFromSchedule(policy.DownloadSchedule)
+	policy.UpdateSchedule = stripOneTimeWindowsFromSchedule(policy.UpdateSchedule)
+	spec.UpdatePolicy = &policy
+}
+
+func stripOneTimeWindowsFromSchedule(schedule *UpdateSchedule) *UpdateSchedule {
+	if schedule == nil || schedule.OneTimeWindows == nil {
+		return schedule
+	}
+
+	scheduleCopy := *schedule
+	scheduleCopy.OneTimeWindows = nil
+	if scheduleCopy.At == "" && scheduleCopy.StartGraceDuration == "" {
+		return nil
+	}
+	return &scheduleCopy
 }
 
 // FirmwareAttemptOutstanding reports whether a firmware attempt has not

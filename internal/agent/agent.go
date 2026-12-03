@@ -459,7 +459,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		deviceName,
 		console.ConsoleUser,
 		exec,
-		specManager.Watch(),
+		specManager.WatchConsoles(),
 		a.log,
 	)
 

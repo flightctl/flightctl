@@ -1,73 +1,113 @@
 package device
 
 import (
+	"encoding/json"
+	"maps"
+	"reflect"
+	"strings"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
-	"github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/samber/lo"
 )
 
-// applyRenderedUpdate mutates m for a successful render write, or returns
-// store.ErrMutateSkipWrite when the rendered version should not advance.
-func applyRenderedUpdate(
-	m *devicestore.DeviceMutation,
-	renderedConfig, renderedApplications, renderedConfigResources, specHash, osImage string,
-	configFingerprints []domain.DependencySyncConfigRefStatus,
-	forceUpdate bool,
-	osHints *RenderedOSHints,
-) (renderedVersion string, err error) {
+func applyRenderedUpdate(m *devicestore.DeviceMutation, candidate *devicestore.DeviceRendered, specHash string, configFingerprints []domain.DependencySyncConfigRefStatus) (string, error) {
 	device := m.Device
 	ann := util.EnsureMap(lo.FromPtr(device.Metadata.Annotations))
-	var deviceStatus *domain.DeviceStatus
-	if device.Status != nil {
-		deviceStatus = device.Status
-	}
-	next, err := domain.GetNextDeviceRenderedVersion(ann, deviceStatus)
+	next, err := domain.GetNextDeviceRenderedVersion(ann, device.Status)
 	if err != nil {
 		return "", err
-	}
-	specUnchanged := lo.HasKey(ann, domain.DeviceAnnotationRenderedSpecHash) &&
-		ann[domain.DeviceAnnotationRenderedSpecHash] == specHash
-	if specUnchanged && len(configFingerprints) == 0 && !forceUpdate {
-		return "", store.ErrMutateSkipWrite
 	}
 	ann[domain.DeviceAnnotationRenderedVersion] = next
 	if lo.HasKey(ann, domain.DeviceAnnotationTemplateVersion) {
 		ann[domain.DeviceAnnotationRenderedTemplateVersion] = ann[domain.DeviceAnnotationTemplateVersion]
 	}
+	if ann[domain.DeviceAnnotationFleetRolloutRenderHold] == ann[domain.DeviceAnnotationTemplateVersion] {
+		delete(ann, domain.DeviceAnnotationFleetRolloutRenderHold)
+	}
 	ann[domain.DeviceAnnotationRenderedSpecHash] = specHash
 	device.Metadata.Annotations = &ann
 
 	applyDependencySyncFingerprints(device, configFingerprints)
-	if device.Status == nil {
-		status := domain.NewDeviceStatus()
-		device.Status = &status
-	}
-	domain.SetStatusCondition(&device.Status.Conditions, domain.Condition{
-		Type:   domain.ConditionTypeDeviceSpecValid,
-		Status: domain.ConditionStatusTrue,
-		Reason: "Valid",
-	})
-
-	m.Rendered = &devicestore.DeviceRendered{
-		Config:          renderedConfig,
-		ConfigResources: renderedConfigResources,
-		Applications:    renderedApplications,
-		OsImage:         osImage,
-	}
-	if osHints != nil {
-		m.Rendered.DeltaImage = osHints.DeltaImage
-	}
-	estimates := &devicestore.DeviceDeltaEstimates{}
-	if osHints != nil {
-		estimates.OSDeltaSize = osHints.DeltaSize
-		estimates.ApplicationDeltaSizes = osHints.AppDeltaSizes
-	}
-	m.Rendered.DeltaEstimates = estimates
+	m.Rendered = candidate
 	return next, nil
+}
+
+func setRenderedCondition(device *domain.Device, condition domain.Condition) bool {
+	if device.Status == nil {
+		device.Status = lo.ToPtr(domain.NewDeviceStatus())
+	}
+	return domain.SetStatusCondition(&device.Status.Conditions, condition)
+}
+
+func renderedContentChanged(in gateInput, specHash string, fingerprints []domain.DependencySyncConfigRefStatus, capabilityRecheck bool) (bool, error) {
+	storedHash, hashExists := lo.FromPtr(in.Device.Metadata.Annotations)[domain.DeviceAnnotationRenderedSpecHash]
+	if in.Device.Version() == "" || !hashExists || storedHash != specHash {
+		return true, nil
+	}
+	if !capabilityRecheck && len(fingerprints) == 0 {
+		return false, nil
+	}
+	if len(fingerprints) != 0 && !sameDependencyFingerprints(in.Device.Status, fingerprints) {
+		return true, nil
+	}
+	// Failure markers also record the candidate hash, so compare against the actual published payload.
+	stored, err := in.StoredRendered()
+	if err != nil {
+		return false, err
+	}
+	candidate := in.Candidate
+	return stored == nil || stored.OsImage != candidate.OsImage || !equalStrings(stored.DeltaImage, candidate.DeltaImage) ||
+		!sameRenderedJSON(stored.Config, candidate.Config) || !sameRenderedJSON(stored.ConfigResources, candidate.ConfigResources) ||
+		!sameRenderedJSON(stored.Applications, candidate.Applications) || !sameDeltaEstimates(stored.DeltaEstimates, candidate.DeltaEstimates), nil
+}
+
+func sameDependencyFingerprints(status *domain.DeviceStatus, candidate []domain.DependencySyncConfigRefStatus) bool {
+	if status == nil || status.DependencySync == nil {
+		return false
+	}
+	fingerprintMap := func(refs []domain.DependencySyncConfigRefStatus) map[string]*string {
+		return lo.SliceToMap(refs, func(ref domain.DependencySyncConfigRefStatus) (string, *string) {
+			return ref.ConfigProviderName, ref.Fingerprint
+		})
+	}
+	return maps.EqualFunc(fingerprintMap(lo.FromPtr(status.DependencySync.ConfigRefs)), fingerprintMap(candidate), equalStrings)
+}
+
+func sameRenderedJSON(a, b string) bool {
+	if a == b {
+		return true
+	}
+	parse := func(raw string) ([]any, bool) {
+		if strings.TrimSpace(raw) == "" {
+			return nil, true
+		}
+		if !json.Valid([]byte(raw)) {
+			return nil, false
+		}
+		var items []any
+		decoder := json.NewDecoder(strings.NewReader(raw))
+		decoder.UseNumber()
+		err := decoder.Decode(&items)
+		return items, err == nil
+	}
+	x, okX := parse(a)
+	y, okY := parse(b)
+	return okX && okY && (len(x) == 0 && len(y) == 0 || reflect.DeepEqual(x, y))
+}
+
+func sameDeltaEstimates(a, b *devicestore.DeviceDeltaEstimates) bool {
+	x, y := lo.FromPtr(a), lo.FromPtr(b)
+	withoutOmitted := func(estimates map[string]*string) map[string]*string {
+		return lo.PickBy(estimates, func(_ string, size *string) bool { return size != nil })
+	}
+	return equalStrings(x.OSDeltaSize, y.OSDeltaSize) && maps.EqualFunc(withoutOmitted(x.ApplicationDeltaSizes), withoutOmitted(y.ApplicationDeltaSizes), equalStrings)
+}
+
+func equalStrings(a, b *string) bool {
+	return a == b || a != nil && b != nil && *a == *b
 }
 
 func applyDependencySyncFingerprints(device *domain.Device, fingerprints []domain.DependencySyncConfigRefStatus) {

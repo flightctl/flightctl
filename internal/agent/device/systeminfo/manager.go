@@ -199,6 +199,9 @@ func (m *manager) Status(ctx context.Context, deviceStatus *v1beta1.DeviceStatus
 	deviceStatus.SystemInfo, deviceStatus.SystemInfoStatus = m.systemInfoFromCache()
 	m.applyGPU(&deviceStatus.SystemInfo)
 	m.applyKVM(&deviceStatus.SystemInfo)
+	// This agent implements one-time maintenance windows in its policy manager.
+	oneTimeWindowsEligible := true
+	deviceStatus.SystemInfo.OneTimeWindowsEligible = &oneTimeWindowsEligible
 
 	return nil
 }

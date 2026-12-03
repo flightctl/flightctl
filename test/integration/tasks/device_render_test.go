@@ -11,10 +11,13 @@ import (
 	"github.com/flightctl/flightctl/internal/config"
 	deltamodel "github.com/flightctl/flightctl/internal/delta_worker/model"
 	deltastore "github.com/flightctl/flightctl/internal/delta_worker/store/deltageneration"
+	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/oci"
 	"github.com/flightctl/flightctl/internal/rendered"
 	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
+	"github.com/flightctl/flightctl/internal/service/common"
 	dependencyrefservice "github.com/flightctl/flightctl/internal/service/dependencyref"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/service/events"
@@ -110,6 +113,7 @@ var _ = Describe("DeviceRender", func() {
 		ctx                context.Context
 		orgId              uuid.UUID
 		deviceStore        devicestore.Store
+		deviceWriteStore   devicestore.Store
 		fleetStore         fleetstore.Store
 		tvStore            templateversionstore.Store
 		repoStore          repositorystore.Store
@@ -146,7 +150,7 @@ var _ = Describe("DeviceRender", func() {
 		fleetStore = fleetstore.NewFleetStore(db, log.WithField("pkg", "fleet-store"))
 		tvStore = templateversionstore.NewTemplateVersionStore(db, log.WithField("pkg", "templateversion-store"))
 		repoStore = repositorystore.NewRepositoryStore(db, log.WithField("pkg", "repository-store"))
-		newDeviceStore := devicestore.NewDeviceStore(db, log.WithField("pkg", "device-store"))
+		deviceWriteStore = devicestore.NewDeviceStore(db, log.WithField("pkg", "device-write-store"))
 		newFleetStore := fleetstore.NewFleetStore(db, log.WithField("pkg", "fleet-store"))
 		newTvStore := templateversionstore.NewTemplateVersionStore(db, log.WithField("pkg", "templateversion-store"))
 		newRepoStore := repositorystore.NewRepositoryStore(db, log.WithField("pkg", "repository-store"))
@@ -160,7 +164,7 @@ var _ = Describe("DeviceRender", func() {
 		kvStoreInst, err = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
 		Expect(err).ToNot(HaveOccurred())
 		eventsSvc := events.NewServiceHandler(eventStore, workerClient, log)
-		deviceSvc = deviceservice.NewDeviceServiceHandler(newDeviceStore, nil, newFleetStore, eventsSvc, kvStoreInst, "", log)
+		deviceSvc = deviceservice.NewDeviceServiceHandler(deviceWriteStore, nil, newFleetStore, eventsSvc, kvStoreInst, "", log)
 		repositorySvc = repositoryservice.NewServiceHandler(newRepoStore, eventsSvc, log)
 		catalogSvc = catalogservice.NewServiceHandler(newCatalogStore, deviceStore, newFleetStore, eventsSvc, log)
 		fleetSvc = fleetservice.NewServiceHandler(newFleetStore, nil, eventsSvc, log)
@@ -185,6 +189,175 @@ var _ = Describe("DeviceRender", func() {
 
 	Context("configResources capability gate", func() {
 		const resources = `[{"name":"registry:quay.io","type":"registry","registry":"quay.io","scheme":"https","skipServerVerification":false,"access":[{"scope":"","authentication":{"authType":"docker","username":"device","password":"capability-test-secret"},"consumers":[{"type":"os"}]}]}]`
+
+		create := func(support bool, previous *devicestore.DeviceRendered, decommissioning bool) {
+			GinkgoHelper()
+			status := api.NewDeviceStatus()
+			status.SystemInfo.ConfigResourcesSupported = lo.ToPtr(support)
+			device := &api.Device{Metadata: api.ObjectMeta{Name: &deviceName}, Spec: &api.DeviceSpec{}, Status: &status}
+			if previous != nil {
+				device.Metadata.Annotations = lo.ToPtr(map[string]string{api.DeviceAnnotationRenderedVersion: "1", api.DeviceAnnotationRenderedSpecHash: "desired"})
+			}
+			if decommissioning {
+				device.Spec.Decommissioning = &api.DeviceDecommission{}
+			}
+			_, err := deviceStore.Create(ctx, orgId, device, previous)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		get := func() *api.Device {
+			GinkgoHelper()
+			device, status := deviceSvc.GetDevice(ctx, orgId, deviceName)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+			return device
+		}
+		setSupport := func(support bool) {
+			GinkgoHelper()
+			device := get()
+			device.Status.SystemInfo.ConfigResourcesSupported = lo.ToPtr(support)
+			_, _, err := deviceStore.UpdateStatus(ctx, orgId, device, nil)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		render := func(hash string, fingerprints []api.DependencySyncConfigRefStatus, recheck bool) api.Status {
+			return deviceSvc.UpdateRenderedDevice(ctx, orgId, deviceName, "[]", "[]", resources, hash, "", fingerprints, false, nil,
+				deviceservice.RenderedDeviceOptions{CapabilityRecheck: recheck})
+		}
+
+		It("When an agent lacks support its first render should wait until the requirement is removed", func() {
+			create(false, nil, false)
+			Expect(deviceservice.IsCapabilityBlocked(render("desired", nil, false))).To(BeTrue())
+			device := get()
+			Expect(device.Version()).To(BeEmpty())
+			Expect(device.IsAgentCapabilityBlocked()).To(BeTrue())
+			Expect(*device.Metadata.Annotations).To(HaveKeyWithValue(api.DeviceAnnotationRenderedSpecHash, "desired"))
+
+			status := deviceSvc.UpdateRenderedDevice(ctx, orgId, deviceName, "[]", "[]", "", "desired", "", nil, false, nil)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+			device = get()
+			Expect(device.Version()).To(Equal("1"))
+			Expect(api.IsStatusConditionTrue(device.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)).To(BeTrue())
+			Expect(lo.FromPtr(device.Status.SystemInfo.ConfigResourcesSupported)).To(BeFalse())
+		})
+
+		It("When equivalent output recovers it should publish once even with dependency fingerprints", func() {
+			create(false, &devicestore.DeviceRendered{Config: "[]", Applications: "[]", ConfigResources: resources}, false)
+			fingerprints := []api.DependencySyncConfigRefStatus{{ConfigProviderName: "secret", Fingerprint: lo.ToPtr("stable")}}
+			Expect(deviceservice.IsCapabilityBlocked(render("desired", fingerprints, true))).To(BeTrue())
+			Expect(get().Version()).To(Equal("1"))
+			setSupport(true)
+			Expect(render("desired", fingerprints, true).Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(render("desired", fingerprints, true).Code).To(BeEquivalentTo(http.StatusOK))
+			d := get()
+			Expect(d.Version()).To(Equal("2"))
+			Expect(api.IsStatusConditionTrue(d.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)).To(BeTrue())
+			result, status := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{KnownRenderedVersion: lo.ToPtr("1")})
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+			Expect(result.Spec.ConfigResources).NotTo(BeNil())
+			Expect(*result.Spec.ConfigResources).To(HaveLen(1))
+		})
+
+		DescribeTable("When support changes before the CAS write it should use the winning report",
+			func(initialSupport bool) {
+				create(initialSupport, nil, false)
+				calls := 0
+				deviceWriteStore.SetIntegrationTestCreateOrUpdateCallback(func() {
+					calls++
+					if calls == 1 {
+						setSupport(!initialSupport)
+					}
+				})
+				status := render("desired", nil, true)
+				Expect(calls).To(BeNumerically(">=", 2))
+				device := get()
+				if initialSupport {
+					Expect(deviceservice.IsCapabilityBlocked(status)).To(BeTrue(), status.Message)
+					Expect(device.Version()).To(BeEmpty())
+					Expect(device.IsAgentCapabilityBlocked()).To(BeTrue())
+				} else {
+					Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+					Expect(device.Version()).To(Equal("1"))
+					Expect(api.FindStatusCondition(device.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)).To(BeNil())
+				}
+			},
+			Entry("support lost before publication", true),
+			Entry("support restored before blocking", false),
+		)
+
+		It("When recovery renders race they should publish only one version", func() {
+			create(false, &devicestore.DeviceRendered{Config: "[]", Applications: "[]", ConfigResources: resources}, false)
+			Expect(deviceservice.IsCapabilityBlocked(render("desired", nil, false))).To(BeTrue())
+			setSupport(true)
+			otherEvents := events.NewServiceHandler(eventstore.NewEventStore(db, log), workerClient, log)
+			other := deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, otherEvents, kvStoreInst, "", log)
+			calls := 0
+			deviceWriteStore.SetIntegrationTestCreateOrUpdateCallback(func() {
+				calls++
+				if calls == 1 {
+					status := other.UpdateRenderedDevice(ctx, orgId, deviceName, "[]", "[]", resources, "desired", "", nil, false, nil,
+						deviceservice.RenderedDeviceOptions{CapabilityRecheck: true})
+					Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+				}
+			})
+			status := render("desired", nil, true)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+			Expect(calls).To(Equal(1))
+			d := get()
+			Expect(d.Version()).To(Equal("2"))
+			Expect(api.IsStatusConditionTrue(d.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)).To(BeTrue())
+		})
+
+		It("When a fleet template is staged during capability revalidation it should wait for selection", func() {
+			const before, staged = "template-before", "template-staged"
+			_, err := fleetStore.Create(ctx, orgId, &api.Fleet{Metadata: api.ObjectMeta{Name: &fleetName,
+				Annotations: lo.ToPtr(map[string]string{api.FleetAnnotationTemplateVersion: staged})}})
+			Expect(err).NotTo(HaveOccurred())
+			status := api.NewDeviceStatus()
+			status.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
+			_, err = deviceStore.Create(ctx, orgId, &api.Device{
+				Metadata: api.ObjectMeta{Name: &deviceName, Owner: lo.ToPtr("Fleet/" + fleetName), Annotations: lo.ToPtr(map[string]string{
+					api.DeviceAnnotationTemplateVersion: before, api.DeviceAnnotationRenderedTemplateVersion: before,
+					api.DeviceAnnotationRenderedVersion: "1", api.DeviceAnnotationRenderedSpecHash: "old",
+				})},
+				Spec: &api.DeviceSpec{}, Status: &status,
+			}, &devicestore.DeviceRendered{Config: "[]", Applications: "[]"})
+			Expect(err).NotTo(HaveOccurred())
+			generation := lo.FromPtr(get().Metadata.Generation)
+			calls := 0
+			deviceWriteStore.SetIntegrationTestCreateOrUpdateCallback(func() {
+				calls++
+				if calls == 1 {
+					Expect(deviceStore.UpdateAnnotations(ctx, orgId, deviceName, map[string]string{api.DeviceAnnotationTemplateVersion: staged}, nil)).To(Succeed())
+				}
+			})
+			result := render("desired", nil, true)
+			Expect(result.Code).To(BeEquivalentTo(http.StatusOK), result.Message)
+			Expect(calls).To(Equal(1))
+			d := get()
+			Expect(lo.FromPtr(d.Metadata.Generation)).To(Equal(generation))
+			Expect(d.Version()).To(Equal("1"))
+			Expect(*d.Metadata.Annotations).To(HaveKeyWithValue(api.DeviceAnnotationRenderedTemplateVersion, before))
+			Expect(*d.Metadata.Annotations).To(HaveKeyWithValue(api.DeviceAnnotationRenderedSpecHash, "old"))
+			Expect(api.FindStatusCondition(d.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)).To(BeNil())
+			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStoreInst, nil)
+			change := common.GetDependencyChangeDetectedEvent(ctx, api.DeviceKind, deviceName, "device:agentCapabilities", "configResources")
+			Expect(logic.RenderDevice(ctx, orgId, *change)).To(Succeed())
+			Expect(get().Version()).To(Equal("1"))
+			Expect(logic.RenderDevice(ctx, orgId, *common.GetFleetRolloutDeviceSelectedEvent(ctx, deviceName, fleetName, staged))).To(Succeed())
+			d = get()
+			Expect(d.Version()).To(Equal("2"))
+			Expect(*d.Metadata.Annotations).To(HaveKeyWithValue(api.DeviceAnnotationRenderedTemplateVersion, staged))
+			Expect(logic.RenderDevice(ctx, orgId, *change)).To(Succeed())
+			Expect(get().Version()).To(Equal("2"))
+		})
+
+		It("When an unsupported agent is decommissioning it should get the revision without gated output", func() {
+			create(false, nil, true)
+			status := render("desired", nil, false)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+			result, status := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+			Expect(result.Spec.Decommissioning).NotTo(BeNil())
+			Expect(lo.FromPtr(result.Spec.ConfigResources)).To(BeEmpty())
+		})
 
 		DescribeTable("When a render has no candidate configResources it should publish regardless of support or previous resources",
 			func(support *bool, previousResources string, published bool) {
@@ -1416,6 +1589,307 @@ var _ = Describe("DeviceRender", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedVersion]).To(Equal("1"),
 				"redundant FleetRolloutDeviceSelected must not bump renderedVersion when already caught up")
+		})
+	})
+
+	Context("one-time window compatibility", func() {
+		It("When a fleet device has a pending render hold it should advance only after rollout selection", func() {
+			recurringSchedule := &api.UpdateSchedule{At: api.CronExpression("0 4 * * 1")}
+			oneTimeSchedule := &api.UpdateSchedule{OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
+				Date:               "2030-01-02",
+				StartTime:          "03:04",
+				StartGraceDuration: "1h",
+			}})}
+
+			holdFleetName := fleetName + "-render-hold-" + uuid.New().String()[:8]
+			holdDeviceName := deviceName + "-render-hold-" + uuid.New().String()[:8]
+			fleet := &api.Fleet{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(holdFleetName)},
+				Spec: api.FleetSpec{
+					Selector: &api.LabelSelector{MatchLabels: &map[string]string{"fleet": holdFleetName}},
+					RolloutPolicy: &api.RolloutPolicy{
+						DisruptionBudget: &api.DisruptionBudget{MaxUnavailable: lo.ToPtr(1)},
+					},
+				},
+			}
+			_, err := fleetStore.Create(ctx, orgId, fleet)
+			Expect(err).ToNot(HaveOccurred())
+
+			deviceStatus := api.NewDeviceStatus()
+			device := &api.Device{
+				Metadata: api.ObjectMeta{
+					Name:        lo.ToPtr(holdDeviceName),
+					Owner:       lo.ToPtr("Fleet/" + holdFleetName),
+					Labels:      &map[string]string{"fleet": holdFleetName},
+					Annotations: &map[string]string{api.DeviceAnnotationTemplateVersion: "v1"},
+				},
+				Spec:   &api.DeviceSpec{UpdatePolicy: &api.DeviceUpdatePolicySpec{UpdateSchedule: recurringSchedule}},
+				Status: &deviceStatus,
+			}
+			_, err = deviceStore.Create(ctx, orgId, device, nil)
+			Expect(err).ToNot(HaveOccurred())
+			defer func() {
+				_, deleteErr := deviceStore.Delete(ctx, orgId, holdDeviceName, nil)
+				Expect(deleteErr).ToNot(HaveOccurred())
+			}()
+
+			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, &mockK8sClient{}, kvStoreInst, nil)
+			err = logic.RenderDevice(ctx, orgId, api.Event{
+				Reason:         api.EventReasonResourceCreated,
+				InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: holdDeviceName},
+			})
+			Expect(err).ToNot(HaveOccurred())
+
+			device, err = deviceStore.Get(ctx, orgId, holdDeviceName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedVersion]).To(Equal("1"))
+			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedTemplateVersion]).To(Equal("v1"))
+
+			_, _, _, err = deviceStore.Mutate(ctx, orgId, holdDeviceName, nil, func(m *devicestore.DeviceMutation) error {
+				if err := m.RequireExisting(); err != nil {
+					return err
+				}
+				m.Device.Spec = &api.DeviceSpec{UpdatePolicy: &api.DeviceUpdatePolicySpec{UpdateSchedule: oneTimeSchedule}}
+				m.Device.Status.SystemInfo.OneTimeWindowsEligible = lo.ToPtr(true)
+				return nil
+			})
+			Expect(err).ToNot(HaveOccurred())
+			status := deviceSvc.UpdateDeviceAnnotations(ctx, orgId, holdDeviceName, map[string]string{
+				api.DeviceAnnotationTemplateVersion:           "v2",
+				domain.DeviceAnnotationFleetRolloutRenderHold: "v2",
+			}, nil)
+			Expect(status.Code).To(Equal(int32(http.StatusOK)))
+
+			// Every event reason that can trigger device rendering must respect the
+			// hold, including lifecycle/dependency events that bypass the spec hash.
+			blockedReasons := []api.EventReason{
+				api.EventReasonResourceUpdated,
+				api.EventReasonReferencedRepositoryUpdated,
+				api.EventReasonDependencyChangeDetected,
+				api.EventReasonResourceCreated,
+				api.EventReasonDeviceConflictResolved,
+				api.EventReasonApplicationLifecycleChanged,
+				api.EventReasonDeltaGenerationCompleted,
+				api.EventReasonDeviceDecommissioned,
+			}
+			for _, reason := range blockedReasons {
+				err = logic.RenderDevice(ctx, orgId, api.Event{
+					Reason:         reason,
+					InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: holdDeviceName},
+				})
+				Expect(err).ToNot(HaveOccurred(), "event reason %s", reason)
+			}
+			device, err = deviceStore.Get(ctx, orgId, holdDeviceName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedVersion]).To(Equal("1"))
+			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedTemplateVersion]).To(Equal("v1"))
+			Expect((*device.Metadata.Annotations)[domain.DeviceAnnotationFleetRolloutRenderHold]).To(Equal("v2"))
+
+			// Selection for an old version or another Fleet must not release the hold.
+			staleSelection := common.GetFleetRolloutDeviceSelectedEvent(ctx, holdDeviceName, holdFleetName, "v1")
+			Expect(staleSelection).ToNot(BeNil())
+			Expect(logic.RenderDevice(ctx, orgId, *staleSelection)).To(Succeed())
+			wrongFleetSelection := common.GetFleetRolloutDeviceSelectedEvent(ctx, holdDeviceName, "another-fleet", "v2")
+			Expect(wrongFleetSelection).ToNot(BeNil())
+			Expect(logic.RenderDevice(ctx, orgId, *wrongFleetSelection)).To(Succeed())
+
+			// Only selection for the matching Fleet and held template version can render.
+			selection := common.GetFleetRolloutDeviceSelectedEvent(ctx, holdDeviceName, holdFleetName, "v2")
+			Expect(selection).ToNot(BeNil())
+			err = logic.RenderDevice(ctx, orgId, *selection)
+			Expect(err).ToNot(HaveOccurred())
+			device, err = deviceStore.Get(ctx, orgId, holdDeviceName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedVersion]).To(Equal("2"))
+			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedTemplateVersion]).To(Equal("v2"))
+			Expect(lo.FromPtr(device.Metadata.Annotations)).ToNot(HaveKey(domain.DeviceAnnotationFleetRolloutRenderHold))
+			renderedDevice, err := deviceStore.GetRendered(ctx, orgId, holdDeviceName, nil, "")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(renderedDevice.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows).ToNot(BeNil())
+		})
+
+		It("When a fleet has mixed capabilities it should render supported devices, preserve partial blocking, and bypass the gate for recurring schedules", func() {
+			oneTimeSchedule := func() *api.UpdateSchedule {
+				return &api.UpdateSchedule{
+					OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
+						Date:               "2030-01-02",
+						StartTime:          "03:04",
+						StartGraceDuration: "1h",
+					}}),
+				}
+			}
+			recurringSchedule := func() *api.UpdateSchedule {
+				return &api.UpdateSchedule{At: api.CronExpression("0 4 * * 1")}
+			}
+			oneTimePolicy := func() *api.DeviceUpdatePolicySpec {
+				return &api.DeviceUpdatePolicySpec{UpdateSchedule: oneTimeSchedule()}
+			}
+			recurringPolicy := func() *api.DeviceUpdatePolicySpec {
+				return &api.DeviceUpdatePolicySpec{UpdateSchedule: recurringSchedule()}
+			}
+
+			mixedFleetName := fleetName + "-compatibility-" + uuid.New().String()[:8]
+			supportedName := deviceName + "-supported-" + uuid.New().String()[:8]
+			blockedName := deviceName + "-blocked-" + uuid.New().String()[:8]
+			fleet := &api.Fleet{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(mixedFleetName)},
+				Spec: api.FleetSpec{
+					Selector: &api.LabelSelector{MatchLabels: &map[string]string{"fleet": mixedFleetName}},
+					Template: struct {
+						Metadata *api.ObjectMeta `json:"metadata,omitempty"`
+						Spec     api.DeviceSpec  `json:"spec"`
+					}{Spec: api.DeviceSpec{UpdatePolicy: oneTimePolicy()}},
+				},
+			}
+			_, err := fleetStore.Create(ctx, orgId, fleet)
+			Expect(err).ToNot(HaveOccurred())
+			_, _, err = fleetStore.UpdateAnnotations(ctx, orgId, mixedFleetName, map[string]string{
+				api.FleetAnnotationTemplateVersion: "v1",
+			}, nil)
+			Expect(err).ToNot(HaveOccurred())
+
+			createDevice := func(name string, eligible *bool) {
+				status := api.NewDeviceStatus()
+				status.SystemInfo.OneTimeWindowsEligible = eligible
+				device := &api.Device{
+					Metadata: api.ObjectMeta{
+						Name:        lo.ToPtr(name),
+						Owner:       lo.ToPtr("Fleet/" + mixedFleetName),
+						Annotations: &map[string]string{api.DeviceAnnotationTemplateVersion: "v1"},
+					},
+					Spec:   &api.DeviceSpec{UpdatePolicy: oneTimePolicy()},
+					Status: &status,
+				}
+				_, createErr := deviceStore.Create(ctx, orgId, device, nil)
+				Expect(createErr).ToNot(HaveOccurred())
+			}
+			createDevice(supportedName, lo.ToPtr(true))
+			createDevice(blockedName, nil)
+
+			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, &mockK8sClient{}, kvStoreInst, nil)
+			for _, name := range []string{supportedName, blockedName} {
+				err = logic.RenderDevice(ctx, orgId, api.Event{
+					Reason:         api.EventReasonResourceUpdated,
+					InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: name},
+				})
+				Expect(err).ToNot(HaveOccurred())
+			}
+
+			renderedSupported, err := deviceStore.GetRendered(ctx, orgId, supportedName, nil, "")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(renderedSupported.Spec).ToNot(BeNil())
+			Expect(renderedSupported.Spec.UpdatePolicy).ToNot(BeNil())
+			Expect(renderedSupported.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows).ToNot(BeNil())
+
+			_, err = deviceStore.GetRendered(ctx, orgId, blockedName, nil, "")
+			Expect(err).To(MatchError(flterrors.ErrNoRenderedVersion))
+
+			blockedDevice, err := deviceStore.Get(ctx, orgId, blockedName)
+			Expect(err).ToNot(HaveOccurred())
+			compatibility := api.FindStatusCondition(blockedDevice.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)
+			Expect(compatibility).ToNot(BeNil())
+			Expect(compatibility.Status).To(Equal(api.ConditionStatusFalse))
+			Expect(compatibility.Reason).To(Equal("UnsupportedCapabilities"))
+			Expect(compatibility.Message).To(Equal("Device agent does not support: one-time maintenance windows. Upgrade the agent before applying this configuration."))
+			Expect(api.FindStatusCondition(blockedDevice.Status.Conditions, api.ConditionTypeDeviceSpecValid)).To(BeNil())
+
+			blockedDevices, err := deviceStore.ListDevicesByServiceCondition(ctx, orgId, string(api.ConditionTypeDeviceAgentCompatible), string(api.ConditionStatusFalse), store.ListParams{Limit: 100})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(blockedDevices.Items).To(HaveLen(1))
+			Expect(*blockedDevices.Items[0].Metadata.Name).To(Equal(blockedName))
+			summary, err := deviceStore.Summary(ctx, orgId, store.ListParams{})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(summary.Total).To(Equal(int64(2)), "the fleet population remains aggregated while one device is blocked")
+
+			for _, name := range []string{supportedName, blockedName} {
+				_, _, _, err = deviceStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
+					if err := m.RequireExisting(); err != nil {
+						return err
+					}
+					m.Device.Spec.UpdatePolicy = recurringPolicy()
+					return nil
+				})
+				Expect(err).ToNot(HaveOccurred())
+				err = logic.RenderDevice(ctx, orgId, api.Event{
+					Reason:         api.EventReasonResourceUpdated,
+					InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: name},
+				})
+				Expect(err).ToNot(HaveOccurred())
+			}
+
+			_, err = deviceStore.GetRendered(ctx, orgId, blockedName, nil, "")
+			Expect(err).ToNot(HaveOccurred())
+			blockedDevice, err = deviceStore.Get(ctx, orgId, blockedName)
+			Expect(err).ToNot(HaveOccurred())
+			compatibility = api.FindStatusCondition(blockedDevice.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)
+			Expect(compatibility).ToNot(BeNil())
+			Expect(compatibility.Status).To(Equal(api.ConditionStatusTrue))
+			Expect(compatibility.Reason).To(Equal("Compatible"))
+		})
+
+		It("When a rendered device becomes incompatible it should not expose the held one-time schedule", func() {
+			testDeviceName := deviceName + "-compatibility-endpoint-" + uuid.New().String()[:8]
+			recurringPolicy := &api.DeviceUpdatePolicySpec{
+				UpdateSchedule: &api.UpdateSchedule{At: api.CronExpression("0 4 * * 1")},
+			}
+			oneTimePolicy := &api.DeviceUpdatePolicySpec{
+				UpdateSchedule: &api.UpdateSchedule{
+					OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
+						Date:               "2030-01-02",
+						StartTime:          "03:04",
+						StartGraceDuration: "1h",
+					}}),
+				},
+			}
+			device := &api.Device{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(testDeviceName)},
+				Spec: &api.DeviceSpec{
+					UpdatePolicy: recurringPolicy,
+				},
+				Status: lo.ToPtr(api.NewDeviceStatus()),
+			}
+			_, err := deviceStore.Create(ctx, orgId, device, nil)
+			Expect(err).ToNot(HaveOccurred())
+			defer func() {
+				_, deleteErr := deviceStore.Delete(ctx, orgId, testDeviceName, nil)
+				Expect(deleteErr).ToNot(HaveOccurred())
+			}()
+
+			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, &mockK8sClient{}, kvStoreInst, nil)
+			err = logic.RenderDevice(ctx, orgId, api.Event{
+				Reason:         api.EventReasonResourceUpdated,
+				InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: testDeviceName},
+			})
+			Expect(err).ToNot(HaveOccurred())
+
+			_, _, _, err = deviceStore.Mutate(ctx, orgId, testDeviceName, nil, func(m *devicestore.DeviceMutation) error {
+				if err := m.RequireExisting(); err != nil {
+					return err
+				}
+				m.Device.Spec.UpdatePolicy = oneTimePolicy
+				return nil
+			})
+			Expect(err).ToNot(HaveOccurred())
+			err = logic.RenderDevice(ctx, orgId, api.Event{
+				Reason:         api.EventReasonResourceUpdated,
+				InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: testDeviceName},
+			})
+			Expect(err).ToNot(HaveOccurred())
+
+			rendered, err := deviceStore.GetRendered(ctx, orgId, testDeviceName, nil, "")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(rendered.Metadata).ToNot(BeNil())
+			Expect(rendered.Metadata.Annotations).ToNot(BeNil())
+			Expect((*rendered.Metadata.Annotations)[api.DeviceAnnotationRenderedVersion]).To(Equal("1"))
+			Expect(rendered.Spec).ToNot(BeNil())
+			Expect(rendered.Spec.UpdatePolicy).ToNot(BeNil())
+			Expect(rendered.Spec.UpdatePolicy.UpdateSchedule).To(BeNil())
+
+			current, err := deviceStore.Get(ctx, orgId, testDeviceName)
+			Expect(err).ToNot(HaveOccurred())
+			compatibility := api.FindStatusCondition(current.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)
+			Expect(compatibility).ToNot(BeNil())
+			Expect(compatibility.Status).To(Equal(api.ConditionStatusFalse))
 		})
 	})
 

@@ -15,31 +15,21 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
-func TestConfigResourcesSupport(t *testing.T) {
-	for _, support := range []struct {
-		name  string
-		value *bool
-	}{
-		{"absent", nil}, {"false", lo.ToPtr(false)}, {"true", lo.ToPtr(true)},
-	} {
-		for _, work := range []struct {
-			name      string
-			candidate []domain.ConfigResource
-		}{
-			{"generated", []domain.ConfigResource{{}}},
-			{"file-only", nil},
-			{"empty collection", []domain.ConfigResource{}},
-		} {
-			t.Run("When support is "+support.name+" it should gate "+work.name, func(t *testing.T) {
-				err := validateConfigResourcesSupport(support.value, work.candidate)
-				if !lo.FromPtr(support.value) && len(work.candidate) > 0 {
-					require.EqualError(t, err, "Device does not report support for registry configResources. Upgrade the agent before applying this configuration.")
-				} else {
-					require.NoError(t, err)
-				}
-			})
-		}
-	}
+func TestRenderDeviceCapabilityEventRechecksWithoutForcing(t *testing.T) {
+	ctx := context.Background()
+	orgID := uuid.New()
+	const name = "device"
+	device := &domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr(name)}, Spec: &domain.DeviceSpec{}}
+	device.Metadata.Annotations = lo.ToPtr(map[string]string{domain.DeviceAnnotationRenderedSpecHash: hashRenderedWithSpec(device.Spec, "")})
+	ctrl := gomock.NewController(t)
+	devices := deviceservice.NewMockService(ctrl)
+	devices.EXPECT().GetDevice(gomock.Any(), orgID, name).Return(device, statusOK)
+	devices.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, name, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
+	devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), "", gomock.Any(), false,
+		gomock.Any(), deviceservice.RenderedDeviceOptions{CapabilityRecheck: true, ExpectedGeneration: lo.ToPtr(int64(0))}).
+		Return(domain.NewFailureStatus(409, "UnsupportedCapabilities", "agent support required"))
+	logic := NewDeviceRenderLogic(logrus.New(), devices, nil, nil, nil, newTestKVStore(), &config.Config{})
+	require.NoError(t, logic.RenderDevice(ctx, orgID, newDepChangeEvent(name, "device:agentCapabilities", "configResources")))
 }
 
 func TestRenderDevice_EmptyConfigResourcesCapabilityReport(t *testing.T) {

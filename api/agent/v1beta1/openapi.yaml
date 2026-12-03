@@ -313,6 +313,12 @@ paths:
             application/json:
               schema:
                 $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Device'
+        "202":
+          description: Console state update without a rendered-spec revision.
+          content:
+            application/json:
+              schema:
+                $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Device'
         "204":
           description: No Content
           content: {}
