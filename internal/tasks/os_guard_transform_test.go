@@ -344,6 +344,12 @@ func TestOsGuardSyntaxSatisfiesTarget(t *testing.T) {
 			target: OsGuardTargetLiteral,
 			want:   true,
 		},
+		{
+			name:   "When a helper is hidden in an associated template it should not satisfy the predicate target",
+			image:  `{{ define "h" }}{{ deviceHasImageMode }}{{ end }}{{ template "h" }}quay.io/org/os:v2`,
+			target: OsGuardTargetPredicate,
+			want:   false,
+		},
 	}
 
 	for _, tt := range tests {
