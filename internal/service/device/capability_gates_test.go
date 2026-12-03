@@ -5,7 +5,6 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	"github.com/google/uuid"
@@ -94,7 +93,7 @@ func TestConfigResourcesCapabilityRequirement(t *testing.T) {
 }
 
 func TestOneTimeWindowsCapabilityRequirement(t *testing.T) {
-	oneTimeWindows := []v1beta1.OneTimeWindow{{Date: "2030-01-02", StartTime: "03:04", StartGraceDuration: "1h"}}
+	oneTimeWindows := []domain.OneTimeWindow{{Date: "2030-01-02", StartTime: "03:04", StartGraceDuration: "1h"}}
 	for _, tc := range []struct {
 		name        string
 		oneTime     bool
