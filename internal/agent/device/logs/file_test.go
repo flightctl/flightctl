@@ -848,6 +848,24 @@ func TestFileLimits(t *testing.T) {
 	})
 }
 
+func TestFileTailEvictionOrderDoesNotExceedBufferLimit(t *testing.T) {
+	t.Run("When TailLines is 1 and the buffer barely holds the keep window it should return the last line", func(t *testing.T) {
+		require := require.New(t)
+		root := t.TempDir()
+		// Five 20-byte lines. The keep window for TailLines:1 is 2
+		// (tail+1 for the cap-detection line). A working-buffer limit of
+		// 50 bytes fits two 20-byte lines but not three. Without
+		// evict-before-retain, adding line 3 while 1 and 2 are still
+		// present spikes to 60 bytes and fails.
+		body := strings.Repeat("0123456789abcdefghi\n", 5)
+		p := writeFixture(t, root, "tail-evict.log", []byte(body))
+
+		chunks, err := collect(newTestFile(t, root, WithFileMaxBufferBytes(50)), FileRequest{Path: p, TailLines: 1})
+		require.NoError(err, "a valid single-line tail must not hit the buffer limit")
+		require.Equal("0123456789abcdefghi\n", content(chunks))
+	})
+}
+
 func TestFileCancellation(t *testing.T) {
 	require := require.New(t)
 	root := t.TempDir()
