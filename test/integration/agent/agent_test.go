@@ -671,15 +671,22 @@ var _ = Describe("Device Agent behavior", func() {
 				return os.IsNotExist(err)
 			}, "5s", POLLING).Should(BeTrue())
 
-			// Deliver a later desired revision directly so the test exercises the
-			// rendered-spec and reconciliation path without depending on rollout
-			// scheduling after the policy-blocked revision.
+			// The blocked device keeps the fleet rollout in progress, so the rollout
+			// controller defers this later revision. Update the fleet, then deliver
+			// its desired revision directly to exercise reconciliation.
+			updatedFleet, getStatus := h.Fleet.GetFleet(h.AuthenticatedContext(h.Context), org.DefaultID, fleetName, v1beta1.GetFleetParams{})
+			Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK))
+			updatedFleet.Spec.Template.Spec.Config = configProvider("authorized")
+			updatedFleet.Spec.Template.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{}
+
+			_, status = h.Fleet.ReplaceFleet(h.AuthenticatedContext(h.Context), org.DefaultID, fleetName, *updatedFleet, true)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+
 			device, getStatus = h.Device.GetDevice(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName)
 			Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK))
 			Expect(device.Spec).ToNot(BeNil())
 			device.Spec.Config = configProvider("authorized")
-			activeSchedule := oneTimeSchedule(time.Now().Add(-1*time.Minute), "1h")
-			device.Spec.UpdatePolicy = policy(activeSchedule, activeSchedule)
+			device.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{}
 			_, status = h.Device.ReplaceDevice(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName, *device, nil, false, false)
 			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
 			Eventually(func() bool {
@@ -690,6 +697,111 @@ var _ = Describe("Device Agent behavior", func() {
 			Eventually(getRenderedVersion, TIMEOUT, POLLING).Should(Equal(authorizedRenderedSpecVersion))
 
 			waitForFile(configPath, deviceName, h.TestDirPath, lo.ToPtr("authorized"), lo.ToPtr(0600))
+		})
+
+		It("should apply the queued device configuration when the update window opens", func() {
+			const configPath = "/etc/policy-window-future"
+
+			fleetName := "policy-window-future-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+			configProvider := func(contents string) *[]v1beta1.ConfigProviderSpec {
+				provider := v1beta1.ConfigProviderSpec{}
+				err := provider.FromInlineConfigProviderSpec(v1beta1.InlineConfigProviderSpec{
+					Name: "policy-window-future",
+					Inline: []v1beta1.FileSpec{{
+						Path:    configPath,
+						Content: contents,
+						Mode:    lo.ToPtr(0600),
+						User:    v1beta1.Username(strconv.Itoa(os.Getuid())),
+						Group:   strconv.Itoa(os.Getgid()),
+					}},
+				})
+				Expect(err).ToNot(HaveOccurred())
+				providers := []v1beta1.ConfigProviderSpec{provider}
+				return &providers
+			}
+			oneTimeSchedule := func(start time.Time, duration string) *v1beta1.UpdateSchedule {
+				start = start.UTC().Truncate(time.Minute)
+				return &v1beta1.UpdateSchedule{
+					TimeZone: lo.ToPtr(v1beta1.TimeZone("UTC")),
+					OneTimeWindows: lo.ToPtr([]v1beta1.OneTimeWindow{{
+						Date:               start.Format("2006-01-02"),
+						StartTime:          start.Format("15:04"),
+						StartGraceDuration: duration,
+					}}),
+				}
+			}
+			policy := func(downloadSchedule, updateSchedule *v1beta1.UpdateSchedule) *v1beta1.DeviceUpdatePolicySpec {
+				return &v1beta1.DeviceUpdatePolicySpec{
+					DownloadSchedule: downloadSchedule,
+					UpdateSchedule:   updateSchedule,
+				}
+			}
+			fleet := v1beta1.Fleet{
+				ApiVersion: "flightctl.io/v1beta1",
+				Kind:       "Fleet",
+				Metadata:   v1beta1.ObjectMeta{Name: lo.ToPtr(fleetName)},
+				Spec: v1beta1.FleetSpec{
+					Selector: &v1beta1.LabelSelector{MatchLabels: &map[string]string{"fleet": fleetName}},
+				},
+			}
+			fleet.Spec.Template.Metadata = &v1beta1.ObjectMeta{Labels: &map[string]string{"fleet": fleetName}}
+			_, status := h.Fleet.CreateFleet(h.AuthenticatedContext(h.Context), org.DefaultID, fleet)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusCreated), status.Message)
+
+			approval := testutil.TestEnrollmentApproval()
+			approval.Labels = &map[string]string{"fleet": fleetName}
+			dev := enrollAndWaitForDevice(h, approval)
+			deviceName := lo.FromPtr(dev.Metadata.Name)
+
+			getRenderedVersion := func() string {
+				device, getStatus := h.Device.GetDevice(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName)
+				Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK))
+				if device.Status == nil {
+					return ""
+				}
+				return device.Status.Config.RenderedVersion
+			}
+			getRenderedSpecVersion := func() string {
+				rendered, err := h.DeviceStore.GetRendered(h.Context, org.DefaultID, deviceName, nil, "")
+				if err != nil {
+					return ""
+				}
+				return rendered.Version()
+			}
+			Eventually(getRenderedVersion, TIMEOUT, POLLING).ShouldNot(BeEmpty())
+			Eventually(getRenderedVersion, TIMEOUT, POLLING).ShouldNot(Equal("0"))
+			baselineRenderedVersion := getRenderedVersion()
+			Eventually(getRenderedSpecVersion, TIMEOUT, POLLING).ShouldNot(BeEmpty())
+			baselineRenderedSpecVersion := getRenderedSpecVersion()
+
+			activeDownloadSchedule := oneTimeSchedule(time.Now().Add(-1*time.Minute), "10m")
+			futureUpdateSchedule := oneTimeSchedule(time.Now().UTC().Add(3*time.Minute), "2m")
+			updatedFleet, getStatus := h.Fleet.GetFleet(h.AuthenticatedContext(h.Context), org.DefaultID, fleetName, v1beta1.GetFleetParams{})
+			Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK))
+			updatedFleet.Spec.Template.Spec.Config = configProvider("future")
+			updatedFleet.Spec.Template.Spec.UpdatePolicy = policy(activeDownloadSchedule, futureUpdateSchedule)
+			_, status = h.Fleet.ReplaceFleet(h.AuthenticatedContext(h.Context), org.DefaultID, fleetName, *updatedFleet, true)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+
+			device, getStatus := h.Device.GetDevice(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName)
+			Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(device.Spec).ToNot(BeNil())
+			device.Spec.Config = configProvider("future")
+			device.Spec.UpdatePolicy = policy(activeDownloadSchedule, futureUpdateSchedule)
+			_, status = h.Device.ReplaceDevice(h.AuthenticatedContext(h.Context), org.DefaultID, deviceName, *device, nil, false, false)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+
+			Eventually(getRenderedSpecVersion, TIMEOUT, POLLING).ShouldNot(Equal(baselineRenderedSpecVersion))
+			queuedRenderedSpecVersion := getRenderedSpecVersion()
+			Consistently(getRenderedSpecVersion, "5s", POLLING).Should(Equal(queuedRenderedSpecVersion))
+			Consistently(getRenderedVersion, "5s", POLLING).Should(Equal(baselineRenderedVersion))
+			Consistently(func() bool {
+				_, err := os.Stat(filepath.Join(h.TestDirPath, configPath))
+				return os.IsNotExist(err)
+			}, "5s", POLLING).Should(BeTrue())
+
+			Eventually(getRenderedVersion, "5m", POLLING).Should(Equal(queuedRenderedSpecVersion))
+			waitForFile(configPath, deviceName, h.TestDirPath, lo.ToPtr("future"), lo.ToPtr(0600))
 		})
 	})
 
