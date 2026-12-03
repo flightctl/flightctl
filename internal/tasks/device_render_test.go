@@ -26,6 +26,7 @@ import (
 	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
+	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/pkg/k8sclient"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -1913,7 +1914,7 @@ func TestRenderDeviceRepositoryReferenceOutcomes(t *testing.T) {
 				if tt.outcome == common.RepositoryRefsStale {
 					renderStatus = domain.StatusConflict("device generation changed")
 				}
-				devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), image, gomock.Any(), gomock.Any(), gomock.Any(), deviceservice.RenderedDeviceOptions{ExpectedGeneration: &generation}).Return(renderStatus)
+				devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), image, gomock.Any(), gomock.Any(), gomock.Any(), deviceservice.RenderedDeviceOptions{ExpectedGeneration: &generation, OCIRepositoryAssociations: &model.OCIRepositoryAssociationSet{}}).Return(renderStatus)
 			} else {
 				devices.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgID, name, gomock.Any()).DoAndReturn(
 					func(_ context.Context, _ uuid.UUID, _ string, conditions []domain.Condition) domain.Status {

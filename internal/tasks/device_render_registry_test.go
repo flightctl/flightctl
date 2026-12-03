@@ -202,8 +202,9 @@ func TestRegistryRenderAssociations(t *testing.T) {
 		repository("volume", "vol.example.com", "", true, nil),
 		repository("delta", "delta.example.com", "", true, nil),
 		repository("os", "os.example.com", "", true, &auth),
+		repository("helm", "charts.example.com", "", true, &auth),
 	}
-	spec := registrySpec(t, `{"os":{"image":"os.example.com/os:v1"},"applications":[{"name":"worker","appType":"container","image":"quay.io/team/app:v1"},{"name":"blocked","appType":"container","image":"quay.io/blocked/app:v1"},{"name":"api","appType":"container","image":"quay.io/team/app:v1","deltaImage":"delta.example.com/delta:v1","volumes":[{"name":"data","image":{"reference":"vol.example.com/data:v1"}}]}]}`)
+	spec := registrySpec(t, `{"os":{"image":"os.example.com/os:v1"},"applications":[{"name":"worker","appType":"container","image":"quay.io/team/app:v1"},{"name":"blocked","appType":"container","image":"quay.io/blocked/app:v1"},{"name":"api","appType":"container","image":"quay.io/team/app:v1","deltaImage":"delta.example.com/delta:v1","volumes":[{"name":"data","image":{"reference":"vol.example.com/data:v1"}}]},{"appType":"container","image":"quay.io/team/app:v1"},{"appType":"helm","image":"oci://charts.example.com/team/chart:1.2.3"}]}`)
 	repos := repositoryservice.NewMockService(gomock.NewController(t))
 	repos.EXPECT().ListRepositories(gomock.Any(), org, domain.ListRepositoriesParams{}).DoAndReturn(func(context.Context, uuid.UUID, domain.ListRepositoriesParams) (*domain.RepositoryList, domain.Status) {
 		return &domain.RepositoryList{Items: repositories}, domain.StatusOK()
@@ -213,9 +214,10 @@ func TestRegistryRenderAssociations(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []model.OCIRepositoryAssociation{
 		{RepositoryName: "delta", ConfigurationContributor: true, ApplicationNames: []string{"api"}},
+		{RepositoryName: "helm", SelectedSupplier: true, ConfigurationContributor: true, ApplicationNames: []string{"chart-1-2-3"}},
 		{RepositoryName: "os", SelectedSupplier: true, ConfigurationContributor: true},
-		{RepositoryName: "supplier", SelectedSupplier: true, ConfigurationContributor: true, ApplicationNames: []string{"api", "worker"}},
-		{RepositoryName: "trust", ConfigurationContributor: true, ApplicationNames: []string{"api", "worker"}},
+		{RepositoryName: "supplier", SelectedSupplier: true, ConfigurationContributor: true, ApplicationNames: []string{"api", "quay.io/team/app:v1", "worker"}},
+		{RepositoryName: "trust", ConfigurationContributor: true, ApplicationNames: []string{"api", "quay.io/team/app:v1", "worker"}},
 		{RepositoryName: "volume", ConfigurationContributor: true, ApplicationNames: []string{"api"}},
 	}, first.ociRepositoryAssociations)
 	slices.Reverse(*spec.Applications)

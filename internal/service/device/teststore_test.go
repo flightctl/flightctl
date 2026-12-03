@@ -89,6 +89,7 @@ type fakeDeviceStore struct {
 	repoRefsWriteErr  error
 	fleetRefs         map[string][]model.DependencyRef
 	fleetRefsWriteErr error
+	publishedOCIRefs  *model.OCIRepositoryAssociationSet
 	// mutateCalls counts Mutate calls. beforeMutate, when set, runs at the
 	// start of each call, before the device is loaded, so a test can change
 	// the stored device between two mutations.
@@ -290,6 +291,9 @@ func (s *fakeDeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name stri
 		}
 		s.repoRefs[name] = append([]string{}, (*mutation.RepositoryRefs)...)
 		s.repoRefWrites++
+	}
+	if mutation.OCIRepositoryAssociations != nil {
+		s.publishedOCIRefs = mutation.OCIRepositoryAssociations
 	}
 	d := deepCopyDevice(mutation.Device)
 	s.devices[name] = d

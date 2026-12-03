@@ -77,13 +77,15 @@ var _ = Describe("DependencyRefStore", func() {
 			adminDB, err := testdb.OpenMinimalAdminDB(adminCfg, log)
 			Expect(err).NotTo(HaveOccurred())
 			defer testdb.CloseDB(adminDB)
-			Expect(adminDB.Exec(`DROP INDEX idx_dependency_refs_repository`).Error).To(Succeed())
+			Expect(adminDB.Exec(`DROP INDEX idx_dependency_refs_repository, idx_dependency_refs_device_type, idx_dependency_refs_fleet_type`).Error).To(Succeed())
 			Expect(adminDB.Exec(`ALTER TABLE dependency_refs DROP COLUMN selected_supplier, DROP COLUMN configuration_contributor, DROP COLUMN application_names`).Error).To(Succeed())
 			Expect(db.Exec(`INSERT INTO dependency_refs (org_id, resource_key, ref_type, repository_name) VALUES (?, 'git:repo/main', 'git', 'repo')`, orgId).Error).To(Succeed())
 			for range 2 {
 				Expect(dependencyrefstore.NewDependencyRefStore(adminDB, log).InitialMigration(ctx)).To(Succeed())
 			}
-			Expect(db.Migrator().HasIndex(&model.DependencyRef{}, "idx_dependency_refs_repository")).To(BeTrue())
+			for _, index := range []string{"idx_dependency_refs_repository", "idx_dependency_refs_device_type", "idx_dependency_refs_fleet_type"} {
+				Expect(db.Migrator().HasIndex(&model.DependencyRef{}, index)).To(BeTrue(), index)
+			}
 			refs, err := dependencyRefStore.ListByRepositoryName(ctx, orgId, "git", "repo")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(refs).To(HaveLen(1))
