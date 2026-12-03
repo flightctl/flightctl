@@ -6,7 +6,7 @@ import (
 	"io"
 
 	"github.com/flightctl/flightctl/internal/config"
-	"github.com/flightctl/flightctl/internal/tasks"
+	"github.com/flightctl/flightctl/internal/tasks/packagemode"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -94,7 +94,7 @@ func (o *ResetOsGuardScanOptions) Run(ctx context.Context, out io.Writer) error 
 	}
 	defer closeServices()
 
-	if err := tasks.ResetForwardOsGuardScan(ctx, services.Checkpoint, o.orgID); err != nil {
+	if err := packagemode.ResetForwardOsGuardScan(ctx, services.Checkpoint, o.orgID); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Organization %s will be scanned again by the next OS-guard migration run.\n", o.orgID)
