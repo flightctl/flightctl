@@ -1,4 +1,4 @@
-package tasks
+package packagemode
 
 import (
 	"testing"

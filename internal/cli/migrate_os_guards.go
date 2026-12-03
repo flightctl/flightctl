@@ -11,7 +11,7 @@ import (
 	"github.com/flightctl/flightctl/internal/consts"
 	checkpointservice "github.com/flightctl/flightctl/internal/service/checkpoint"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
-	"github.com/flightctl/flightctl/internal/tasks"
+	"github.com/flightctl/flightctl/internal/tasks/packagemode"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
@@ -50,7 +50,7 @@ type MigrateOsGuardsOptions struct {
 	MaxPolls      int
 
 	orgID    uuid.UUID
-	target   tasks.OsGuardTarget
+	target   packagemode.OsGuardTarget
 	services OsGuardServicesFactory
 }
 
@@ -117,9 +117,9 @@ func (o *MigrateOsGuardsOptions) Validate() error {
 	case o.Undo && o.ToLiteral:
 		return fmt.Errorf("specify only one of --undo and --to-literal")
 	case o.Undo:
-		o.target = tasks.OsGuardTargetPredicate
+		o.target = packagemode.OsGuardTargetPredicate
 	case o.ToLiteral:
-		o.target = tasks.OsGuardTargetLiteral
+		o.target = packagemode.OsGuardTargetLiteral
 	default:
 		return fmt.Errorf("specify --undo or --to-literal to name the form to rewrite to")
 	}
@@ -175,7 +175,7 @@ func (o *MigrateOsGuardsOptions) Run(ctx context.Context, out io.Writer) error {
 }
 
 func (o *MigrateOsGuardsOptions) runVerify(ctx context.Context, out io.Writer, fleetSvc fleetservice.Service) error {
-	report := tasks.VerifyOsGuards(ctx, fleetSvc, o.orgID, o.target, o.PageSize)
+	report := packagemode.VerifyOsGuards(ctx, fleetSvc, o.orgID, o.target, o.PageSize)
 
 	fmt.Fprintf(out, "Verifying organization %s against the %s form.\n", o.orgID, o.target)
 	fmt.Fprintf(out, "Fleets scanned: %d\n", report.Scanned)
@@ -195,7 +195,7 @@ func (o *MigrateOsGuardsOptions) runVerify(ctx context.Context, out io.Writer, f
 }
 
 func (o *MigrateOsGuardsOptions) runRewrite(ctx context.Context, out io.Writer, logger *logrus.Logger, services *OsGuardServices) error {
-	task, err := tasks.NewPackageModeFleetTemplateMigrationTask(services.Fleet, services.Checkpoint, tasks.PackageModeTemplateMigrationConfig{
+	task, err := packagemode.NewPackageModeFleetTemplateMigrationTask(services.Fleet, services.Checkpoint, packagemode.PackageModeTemplateMigrationConfig{
 		PageSize:      o.PageSize,
 		BatchSize:     o.BatchSize,
 		TimeBudget:    o.TimeBudget,
@@ -236,7 +236,7 @@ func (o *MigrateOsGuardsOptions) runRewrite(ctx context.Context, out io.Writer, 
 	return nil
 }
 
-func printOsGuardBlockers(out io.Writer, heading string, blockers []tasks.OsGuardBlocker) {
+func printOsGuardBlockers(out io.Writer, heading string, blockers []packagemode.OsGuardBlocker) {
 	if len(blockers) == 0 {
 		return
 	}
@@ -253,8 +253,8 @@ func printOsGuardBlockers(out io.Writer, heading string, blockers []tasks.OsGuar
 	}
 }
 
-func sortedSyntaxes(counts map[tasks.OsGuardSyntax]int) []tasks.OsGuardSyntax {
-	syntaxes := make([]tasks.OsGuardSyntax, 0, len(counts))
+func sortedSyntaxes(counts map[packagemode.OsGuardSyntax]int) []packagemode.OsGuardSyntax {
+	syntaxes := make([]packagemode.OsGuardSyntax, 0, len(counts))
 	for syntax := range counts {
 		syntaxes = append(syntaxes, syntax)
 	}
