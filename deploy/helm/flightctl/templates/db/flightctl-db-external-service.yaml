@@ -1,4 +1,4 @@
-{{- if eq .Values.db.type "external" }}
+{{- if and (eq .Values.db.type "external") .Values.db.external.service.enabled }}
 # External database service definition
 # This creates a service that points to your external PostgreSQL database
 # Allows other components to use the same service name regardless of internal/external DB
