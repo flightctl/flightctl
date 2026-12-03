@@ -64,12 +64,10 @@ func TestOSAuthLifecycle(t *testing.T) {
 func TestOSAuthWithdrawal(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
-		pendingOS  bool
 		unrecorded bool
 	}{
-		{name: "When OS still needs a pull it should avoid reusing the committed credential until withdrawal", pendingOS: true},
-		{name: "When the OS is removed it should withdraw auth only on sync"},
-		{name: "When an OS auth file is unmanaged it should leave it available", pendingOS: true, unrecorded: true},
+		{name: "When the last delivered OS credential is withdrawn it should remove the live file at sync"},
+		{name: "When an OS auth file is unmanaged it should leave it available", unrecorded: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr, root := fixture(t)
@@ -82,20 +80,14 @@ func TestOSAuthWithdrawal(t *testing.T) {
 			} else {
 				require.NoError(t, syncError(mgr.Sync(t.Context(), current)))
 			}
-			desired := &v1beta1.DeviceSpec{}
-			if tc.pendingOS {
-				desired.Os = &v1beta1.DeviceOsSpec{Image: "os.example.com:5000/systems/target:v2"}
-			}
+			desired := &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: "os.example.com:5000/systems/target:v2"}}
 			restarted := registryconfig.NewManager(fileio.NewReadWriterFactory(root), dataDir, registryconfig.WithAccountLookup(fixtureAccount))
 			t.Cleanup(func() { require.NoError(t, restarted.Cleanup()) })
 			previous, err := os.ReadFile(path)
 			require.NoError(t, err)
 			require.NoError(t, restarted.BeforeUpdate(t.Context(), current, desired))
-			staged, ok := restarted.StagedPath(consts.OSTreeAuthPath)
-			require.Equal(t, tc.pendingOS && !tc.unrecorded, ok)
-			if ok {
-				assertAuth(t, staged, nil)
-			}
+			_, ok := restarted.StagedPath(consts.OSTreeAuthPath)
+			require.False(t, ok)
 			unchanged, err := os.ReadFile(path)
 			require.NoError(t, err)
 			require.Equal(t, previous, unchanged)
@@ -106,9 +98,6 @@ func TestOSAuthWithdrawal(t *testing.T) {
 				require.NoFileExists(t, path)
 			}
 			require.NoError(t, restarted.AfterUpdate(t.Context(), desired))
-			if ok {
-				require.NoFileExists(t, staged)
-			}
 		})
 	}
 }

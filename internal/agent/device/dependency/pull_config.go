@@ -18,11 +18,11 @@ type PullConfigSpec struct {
 	Paths []string
 	// OptionFn creates a client option from the resolved path.
 	OptionFn func(string) client.ClientOption
-	// UseGenerated enables staged registry authentication and transport.
+	// UseDeliveredRegistryConfig enables authored precedence, staged auth, and staged transport.
 	// Paths are ordered authored candidates, with the managed destination
 	// first; without paths only transport applies.
-	UseGenerated bool
-	User         v1beta1.Username
+	UseDeliveredRegistryConfig bool
+	User                       v1beta1.Username
 }
 
 // PullConfigResolver manages the lifecycle of pull configurations
@@ -138,11 +138,11 @@ func (r *pullConfigResolver) Options(specs ...PullConfigSpec) ClientOptsFn {
 		}
 
 		var opts []client.ClientOption
-		useGenerated := false
+		useDeliveredConfig := false
 		for _, spec := range specs {
-			useGenerated = useGenerated || spec.UseGenerated
+			useDeliveredConfig = useDeliveredConfig || spec.UseDeliveredRegistryConfig
 			paths := spec.Paths
-			if spec.UseGenerated && len(paths) > 0 {
+			if spec.UseDeliveredRegistryConfig && len(paths) > 0 {
 				if path, ok := r.authored.First(paths); ok {
 					chosen, err := r.stageAuthoredAuth(spec.User, path)
 					opts = append(opts, client.WithRequiredPullSecret(chosen, err))
@@ -174,7 +174,7 @@ func (r *pullConfigResolver) Options(specs ...PullConfigSpec) ClientOptsFn {
 				break
 			}
 		}
-		if useGenerated && r.generated != nil {
+		if useDeliveredConfig && r.generated != nil {
 			if transport := r.generated.StagedTransport(); len(transport.Insecure) > 0 {
 				opts = append(opts, client.WithRegistryTransport(transport))
 			}

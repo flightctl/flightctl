@@ -40,7 +40,7 @@ func TestContainerPullOptionsExecutionUser(t *testing.T) {
 			resolver := dependency.NewMockPullConfigResolver(gomock.NewController(t))
 			resolver.EXPECT().Options(gomock.Cond(func(value any) bool {
 				spec, ok := value.(dependency.PullConfigSpec)
-				return ok && spec.UseGenerated && spec.User == tc.user && slices.Equal(spec.Paths, []string{
+				return ok && spec.UseDeliveredRegistryConfig && spec.User == tc.user && slices.Equal(spec.Paths, []string{
 					filepath.Join(current.HomeDir, consts.ContainersAuthRelativePath),
 					filepath.Join(current.HomeDir, ".docker", "config.json"),
 				})
@@ -54,7 +54,7 @@ func TestContainerPullOptionsUnresolvedHome(t *testing.T) {
 	resolver := dependency.NewMockPullConfigResolver(gomock.NewController(t))
 	// Staged registry transport still applies; authentication is left
 	// to the client's default lookup.
-	resolver.EXPECT().Options(dependency.PullConfigSpec{UseGenerated: true})
+	resolver.EXPECT().Options(dependency.PullConfigSpec{UseDeliveredRegistryConfig: true})
 	containerPullOptions(resolver, "flightctl/nonexistent")
 }
 

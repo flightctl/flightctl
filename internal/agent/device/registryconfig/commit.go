@@ -90,8 +90,8 @@ func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]stri
 
 // prepareLive installs certificates for native lookup during pulls and
 // reconciles outputs left by earlier attempts against committed intent.
-// It reports whether the journal still accounts for live OS auth.
-func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutputs, reconcileAuth bool) (bool, error) {
+// Desired live auth and the full desired policy are applied after approval.
+func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutputs, reconcileAuth bool) error {
 	files := make(map[string]output)
 	for path, file := range plan.files {
 		if file.kind == kindCA {
@@ -100,27 +100,27 @@ func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutput
 	}
 	rw, err := m.factory(v1beta1.CurrentProcessUsername)
 	if err != nil {
-		return false, err
+		return err
 	}
 	dir, err := m.openRecordDir(rw, len(files) > 0)
 	if err != nil || dir == nil {
-		return false, err
+		return err
 	}
 	defer dir.Close()
 	previous, err := m.readRecord(dir)
 	if err != nil {
-		return false, err
+		return err
 	}
 	obsolete, err := planRecordedRecovery(rw, previous, plan, committed, files, reconcileAuth)
 	if err != nil {
-		return false, err
+		return err
 	}
 	path := consts.ContainersPolicyAggregatePath
 	withdraw := false
 	if entry, ok := previous[path]; ok {
 		var tightened *output
 		if tightened, withdraw, err = provisionalPolicy(rw, entry, plan); err != nil {
-			return false, err
+			return err
 		}
 		if tightened != nil {
 			files[path] = *tightened
@@ -128,45 +128,42 @@ func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutput
 	}
 	journal, published, err := publish(ctx, rw, dir, previous, files)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if withdraw {
 		if err := ctx.Err(); err != nil {
-			return false, err
+			return err
 		}
 		entry := published[path]
 		remove := true
 		if _, authored := plan.authored.File(path); authored {
 			if remove, err = stillPublished(rw, entry); err != nil {
-				return false, err
+				return err
 			}
 		}
 		if remove {
 			if _, err := removeOutput(rw, entry, false); err != nil {
-				return false, err
+				return err
 			}
 		}
 		delete(published, path)
 	}
 	for _, path := range obsolete {
 		if err := ctx.Err(); err != nil {
-			return false, err
+			return err
 		}
 		removed, err := removeOutput(rw, published[path], true)
 		if err != nil {
-			return false, err
+			return err
 		}
 		if removed {
 			delete(published, path)
 		}
 	}
 	if !maps.Equal(journal, published) {
-		if err := writeRecord(dir, published); err != nil {
-			return false, err
-		}
+		return writeRecord(dir, published)
 	}
-	_, hasOSAuth := published[consts.OSTreeAuthPath]
-	return hasOSAuth, nil
+	return nil
 }
 
 // planRecordedRecovery adds committed files to the preparation writes and

@@ -18,7 +18,6 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/client"
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
-	"github.com/flightctl/flightctl/internal/consts"
 )
 
 const (
@@ -87,33 +86,19 @@ func (m *manager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.De
 			// certificates installed at their native paths.
 			continue
 		}
-		if next[path], err = m.stageDesired(file); err != nil {
-			return err
+		staged := m.staged[path]
+		if staged == nil || staged.account != file.account || !bytes.Equal(staged.data, file.data) {
+			staged, err = m.stage(file)
+			if err != nil {
+				return err
+			}
 		}
-	}
-	hasLiveOSAuth, err := m.prepareLive(ctx, plan, committed, reconcileAuth)
-	if err != nil {
-		return err
-	}
-	_, authoredOSAuth := plan.authored.File(consts.OSTreeAuthPath)
-	if desired.Os != nil && hasLiveOSAuth && !authoredOSAuth && next[consts.OSTreeAuthPath] == nil {
-		// Keep the committed auth file live until approval while giving preparation an empty auth set.
-		empty := output{kind: kindOSAuth, path: consts.OSTreeAuthPath, data: []byte(`{"auths":{}}`)}
-		if next[empty.path], err = m.stageDesired(empty); err != nil {
-			return err
-		}
+		next[path] = staged
 	}
 	m.preparedFor = desired
 	m.staged = next
 	m.insecure = plan.insecure
-	return nil
-}
-
-func (m *manager) stageDesired(file output) (*stagedOutput, error) {
-	if staged := m.staged[file.path]; staged != nil && staged.account == file.account && bytes.Equal(staged.data, file.data) {
-		return staged, nil
-	}
-	return m.stage(file)
+	return m.prepareLive(ctx, plan, committed, reconcileAuth)
 }
 
 func (m *manager) matchingInstalledAuth(files map[string]output) (map[string]bool, error) {

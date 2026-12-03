@@ -48,7 +48,7 @@ func TestPullConfigResolverGeneratedPathPrecedence(t *testing.T) {
 	resolver := NewPullConfigResolver(logger, factory, WithGeneratedConfigSource(source))
 	t.Cleanup(resolver.Cleanup)
 	resolver.BeforeUpdate(&v1beta1.DeviceSpec{})
-	options := resolver.Options(PullConfigSpec{Paths: []string{live}, OptionFn: client.WithPullSecret, UseGenerated: true})
+	options := resolver.Options(PullConfigSpec{Paths: []string{live}, OptionFn: client.WithPullSecret, UseDeliveredRegistryConfig: true})
 
 	const image = "quay.io/example/private:latest"
 	exec := executer.NewMockExecuter(gomock.NewController(t))
@@ -89,7 +89,7 @@ func TestPullConfigResolverStagedRegistryTransport(t *testing.T) {
 	}{
 		{
 			name: "When a container pull uses generated configuration it should pass the staged transport", transport: staged,
-			specs: []PullConfigSpec{{OptionFn: client.WithPullSecret, UseGenerated: true}},
+			specs: []PullConfigSpec{{OptionFn: client.WithPullSecret, UseDeliveredRegistryConfig: true}},
 			args:  []string{"--tls-verify=false"},
 		},
 		{
@@ -97,11 +97,11 @@ func TestPullConfigResolverStagedRegistryTransport(t *testing.T) {
 			specs: []PullConfigSpec{{Paths: []string{"/etc/ostree/auth.json"}, OptionFn: client.WithPullSecret}},
 		},
 		{
-			name: "When nothing is staged it should pass no transport", specs: []PullConfigSpec{{OptionFn: client.WithPullSecret, UseGenerated: true}},
+			name: "When nothing is staged it should pass no transport", specs: []PullConfigSpec{{OptionFn: client.WithPullSecret, UseDeliveredRegistryConfig: true}},
 		},
 		{
 			name: "When no generated source is configured it should pass no transport", noSource: true,
-			specs: []PullConfigSpec{{OptionFn: client.WithPullSecret, UseGenerated: true}},
+			specs: []PullConfigSpec{{OptionFn: client.WithPullSecret, UseDeliveredRegistryConfig: true}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -135,7 +135,7 @@ func TestContainerPullConfigLeavesDiskOnlyFallbackToTheRuntime(t *testing.T) {
 	require.NoError(t, rw.WriteFile(fallback, []byte(`{"auths":{}}`), 0o600))
 	resolver := NewPullConfigResolver(log.NewPrefixLogger("test"), factory)
 	resolver.BeforeUpdate(&v1beta1.DeviceSpec{})
-	require.Empty(t, resolver.Options(PullConfigSpec{Paths: []string{primary, fallback}, OptionFn: client.WithPullSecret, UseGenerated: true})())
+	require.Empty(t, resolver.Options(PullConfigSpec{Paths: []string{primary, fallback}, OptionFn: client.WithPullSecret, UseDeliveredRegistryConfig: true})())
 }
 
 func TestContainerPullAuthoredPrecedence(t *testing.T) {
@@ -169,7 +169,7 @@ func TestContainerPullAuthoredPrecedence(t *testing.T) {
 			}}
 			resolver := NewPullConfigResolver(logger, factory, WithGeneratedConfigSource(source))
 			t.Cleanup(resolver.Cleanup)
-			options := resolver.Options(PullConfigSpec{Paths: []string{primary, fallback}, OptionFn: client.WithPullSecret, UseGenerated: true, User: user})
+			options := resolver.Options(PullConfigSpec{Paths: []string{primary, fallback}, OptionFn: client.WithPullSecret, UseDeliveredRegistryConfig: true, User: user})
 			resolver.BeforeUpdate(&v1beta1.DeviceSpec{})
 			require.Len(t, options(), 1) // Cache the old primary file.
 			source.generated[primary] = "/tmp/generated.json"
@@ -240,7 +240,7 @@ func TestOSPullAuth(t *testing.T) {
 			}
 			resolver.BeforeUpdate(desired)
 			opts := resolver.Options(PullConfigSpec{
-				Paths: []string{consts.OSTreeAuthPath}, OptionFn: client.WithPullSecret, UseGenerated: true,
+				Paths: []string{consts.OSTreeAuthPath}, OptionFn: client.WithPullSecret, UseDeliveredRegistryConfig: true,
 			})
 			exec := executer.NewMockExecuter(gomock.NewController(t))
 			rw := fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter())
