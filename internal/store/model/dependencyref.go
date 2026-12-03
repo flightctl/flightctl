@@ -177,12 +177,12 @@ type OCIRepositoryAssociationSet struct {
 
 // DependencyRef maps a fleet or device to a named external dependency.
 type DependencyRef struct {
-	OrgID       uuid.UUID `gorm:"type:uuid;primaryKey;index:idx_dependency_refs_repository,priority:1"`
+	OrgID       uuid.UUID `gorm:"type:uuid;primaryKey;index:idx_dependency_refs_repository,priority:1;index:idx_dependency_refs_device_type,priority:1;index:idx_dependency_refs_fleet_type,priority:1"`
 	ResourceKey string    `gorm:"primaryKey"` // e.g. "git:repo/ref", "http:repo/path", "secret:ns/name"
-	FleetName   *string   `gorm:"primaryKey;default:''"`
-	DeviceName  *string   `gorm:"primaryKey;default:''"`
+	FleetName   *string   `gorm:"primaryKey;default:'';index:idx_dependency_refs_fleet_type,priority:2"`
+	DeviceName  *string   `gorm:"primaryKey;default:'';index:idx_dependency_refs_device_type,priority:2"`
 
-	RefType             string  `gorm:"index:idx_dependency_refs_repository,priority:2"`
+	RefType             string  `gorm:"index:idx_dependency_refs_repository,priority:2;index:idx_dependency_refs_device_type,priority:3;index:idx_dependency_refs_fleet_type,priority:3"`
 	RepositoryName      *string `gorm:"index:idx_dependency_refs_repository,priority:3"`
 	Revision            *string
 	HTTPSuffix          *string

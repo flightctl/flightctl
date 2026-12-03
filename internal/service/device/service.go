@@ -109,7 +109,9 @@ type SpecUpdateOptions struct {
 	FleetDependencyRefs *[]model.DependencyRef
 }
 
-// RenderedDeviceOptions rejects output rendered from a superseded generation.
 type RenderedDeviceOptions struct {
+	// ExpectedGeneration rejects output rendered from a superseded generation.
 	ExpectedGeneration *int64
+	// Nil leaves OCI associations unchanged. A set checks the sampled fleet and replaces associations on publication.
+	OCIRepositoryAssociations *model.OCIRepositoryAssociationSet
 }

@@ -267,6 +267,75 @@ var _ = Describe("DeviceRender", func() {
 	})
 
 	Context("registry configuration", func() {
+		It("When OCI needs change it should replace only last-success associations on publication", func() {
+			const refType = model.DependencyRefTypeOCIRepository
+			makeApp := func(raw string) api.ApplicationProviderSpec {
+				var app api.ApplicationProviderSpec
+				Expect(json.Unmarshal([]byte(raw), &app)).To(Succeed())
+				return app
+			}
+			appA := makeApp(`{"name":"app-a","appType":"container","image":"quay.io/team/app:v1"}`)
+			unnamedApp := makeApp(`{"appType":"container","image":"quay.io/team/app:v1"}`)
+			badApp := makeApp(`{"name":"app-a","appType":"container","image":{}}`)
+			status := api.NewDeviceStatus()
+			status.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
+			_, err := deviceStore.Create(ctx, orgId, &api.Device{Metadata: api.ObjectMeta{Name: &deviceName}, Status: &status,
+				Spec: &api.DeviceSpec{Applications: lo.ToPtr([]api.ApplicationProviderSpec{unnamedApp, appA})}}, nil)
+			Expect(err).NotTo(HaveOccurred())
+			var auth api.OciAuth
+			Expect(auth.FromDockerAuth(api.DockerAuth{AuthType: api.Docker, Username: "device", Password: "test-password"})).To(Succeed())
+			var repo api.RepositorySpec
+			Expect(repo.FromOciRepoSpec(api.OciRepoSpec{Type: api.OciRepoSpecTypeOci, Registry: "quay.io", Namespace: lo.ToPtr("team"), DevicePullAccess: lo.ToPtr(true), OciAuth: &auth})).To(Succeed())
+			_, err = repoStore.Create(ctx, orgId, &api.Repository{Metadata: api.ObjectMeta{Name: &repoName}, Spec: repo})
+			Expect(err).NotTo(HaveOccurred())
+			refStore := dependencyrefstore.NewDependencyRefStore(db, log)
+			Expect(refStore.Upsert(ctx, orgId, &model.DependencyRef{RefType: "git", ResourceKey: "git:config/main", DeviceName: &deviceName})).To(Succeed())
+			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStoreInst, nil)
+			event := api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: deviceName}}
+			setApplications := func(supportsResources bool, apps ...api.ApplicationProviderSpec) {
+				_, _, _, err := deviceStore.Mutate(ctx, orgId, deviceName, nil, func(m *devicestore.DeviceMutation) error {
+					m.Device.Status.SystemInfo.ConfigResourcesSupported = &supportsResources
+					m.Device.Spec.Applications = &apps
+					return nil
+				})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			expectPublished := func(version string, names ...string) {
+				published, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+				Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+				Expect(published.Version()).To(Equal(version))
+				refs, st := dependencyrefSvc.ListDependencyRefsByRepositoryName(ctx, orgId, refType, repoName)
+				Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+				if len(names) == 0 {
+					Expect(refs).To(BeEmpty())
+					Expect(lo.FromPtr(published.Spec.ConfigResources)).To(BeEmpty())
+					return
+				}
+				Expect(lo.FromPtr(published.Spec.ConfigResources)).To(HaveLen(1))
+				Expect(refs).To(HaveLen(1))
+				Expect(refs[0].SelectedSupplier).To(BeTrue())
+				Expect(refs[0].ConfigurationContributor).To(BeTrue())
+				Expect(refs[0].ApplicationNames).To(Equal(model.StringArray(names)))
+			}
+			Expect(logic.RenderDevice(ctx, orgId, event)).To(Succeed())
+			expectPublished("1", "app-a", "quay.io/team/app:v1")
+			setApplications(false, unnamedApp)
+			Expect(logic.RenderDevice(ctx, orgId, event)).To(MatchError(ContainSubstring("Upgrade the agent")))
+			expectPublished("1", "app-a", "quay.io/team/app:v1")
+			setApplications(true, badApp)
+			Expect(logic.RenderDevice(ctx, orgId, event)).To(HaveOccurred())
+			expectPublished("1", "app-a", "quay.io/team/app:v1")
+			setApplications(true, appA)
+			Expect(logic.RenderDevice(ctx, orgId, event)).To(Succeed())
+			expectPublished("2", "app-a")
+			setApplications(true)
+			Expect(logic.RenderDevice(ctx, orgId, event)).To(Succeed())
+			expectPublished("3")
+			gitRefs, err := refStore.ListByRefType(ctx, orgId, "git")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(gitRefs).To(HaveLen(1))
+		})
+
 		It("When required image decoding fails it should retain the last complete payload", func() {
 			status := api.NewDeviceStatus()
 			status.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
@@ -320,6 +389,15 @@ var _ = Describe("DeviceRender", func() {
 			}
 			_, err := deviceStore.Create(ctx, orgId, device, old)
 			Expect(err).NotTo(HaveOccurred())
+			const refType = model.DependencyRefTypeOCIRepository
+			if previous {
+				_, _, _, err := deviceStore.Mutate(ctx, orgId, deviceName, nil, func(m *devicestore.DeviceMutation) error {
+					m.Rendered = old
+					m.OCIRepositoryAssociations = &model.OCIRepositoryAssociationSet{Associations: []model.OCIRepositoryAssociation{{RepositoryName: repoName, ConfigurationContributor: true}}}
+					return nil
+				})
+				Expect(err).NotTo(HaveOccurred())
+			}
 			var repoSpec api.RepositorySpec
 			Expect(repoSpec.FromOciRepoSpec(api.OciRepoSpec{Type: api.OciRepoSpecTypeOci, Registry: "quay.io"})).To(Succeed())
 			repo, err := repoStore.Create(ctx, orgId, &api.Repository{Metadata: api.ObjectMeta{Name: &repoName}, Spec: repoSpec})
@@ -339,7 +417,11 @@ var _ = Describe("DeviceRender", func() {
 			Expect(condition).NotTo(BeNil())
 			Expect(condition.Status).To(Equal(api.ConditionStatusFalse))
 			Expect(condition.Message).To(Equal(message))
+			refs, st := dependencyrefSvc.ListDependencyRefsByRepositoryName(ctx, orgId, refType, repoName)
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
 			if previous {
+				Expect(refs).To(HaveLen(1))
+				Expect(refs[0].ConfigurationContributor).To(BeTrue())
 				published, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
 				Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
 				Expect(got.Version()).To(Equal("1"))
@@ -356,6 +438,7 @@ var _ = Describe("DeviceRender", func() {
 				Expect(string(resourceBytes)).To(MatchJSON(oldResources))
 			} else {
 				Expect(got.Version()).To(BeEmpty())
+				Expect(refs).To(BeEmpty())
 			}
 			repoAfter, err := repoStore.Get(ctx, orgId, repoName)
 			Expect(err).NotTo(HaveOccurred())
@@ -365,6 +448,9 @@ var _ = Describe("DeviceRender", func() {
 			Expect(logic.RenderDevice(ctx, orgId, event)).To(Succeed())
 			published, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
 			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			refs, st = dependencyrefSvc.ListDependencyRefsByRepositoryName(ctx, orgId, refType, repoName)
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+			Expect(refs).To(BeEmpty())
 			Expect(published.Spec.Os.Image).To(Equal("quay.io/team/new:v2"))
 			Expect(lo.FromPtr(published.Spec.ConfigResources)).To(HaveLen(1))
 			Expect(fixture.needs).To(ContainElement(registryconfig.PullNeed{Reference: "quay.io/team/new:v2", Consumer: registryconfig.ConsumerOS, User: "root", Destination: "os:root"}))

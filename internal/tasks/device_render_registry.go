@@ -187,7 +187,11 @@ func (t *deviceRenderState) collectRegistryPullNeeds(apps []domain.ApplicationPr
 		default:
 			return nil, fmt.Errorf("unsupported rendered registry consumer %q", kind)
 		}
-		result.bindApplications(start, lo.FromPtr(appName), authored)
+		name := lo.FromPtr(appName)
+		if name == "" && start < len(*needs) {
+			name = appNameFromProvider(&app)
+		}
+		result.bindApplications(start, name, authored)
 	}
 	start := len(*needs)
 	needs.add(osImage, registryconfig.ConsumerOS, api.RootUsername.String())

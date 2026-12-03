@@ -4,11 +4,33 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
+	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/samber/lo"
 )
+
+func checkRenderedDeviceOptions(device *domain.Device, options []RenderedDeviceOptions) (*model.OCIRepositoryAssociationSet, error) {
+	var associations *model.OCIRepositoryAssociationSet
+	for _, option := range options {
+		if option.ExpectedGeneration != nil && lo.FromPtr(device.Metadata.Generation) != *option.ExpectedGeneration {
+			return nil, flterrors.ErrResourceVersionConflict
+		}
+		if set := option.OCIRepositoryAssociations; set != nil {
+			owner := ""
+			if set.FleetName != "" {
+				owner = util.ResourceOwner(domain.FleetKind, set.FleetName)
+			}
+			if lo.FromPtr(device.Metadata.Owner) != owner {
+				return nil, flterrors.ErrResourceVersionConflict
+			}
+			associations = set
+		}
+	}
+	return associations, nil
+}
 
 // applyRenderedUpdate mutates m for a successful render write, or returns
 // store.ErrMutateSkipWrite when the rendered version should not advance.
