@@ -55,7 +55,12 @@ func (s *DependencyRefStore) getDB(ctx context.Context) *gorm.DB {
 }
 
 func (s *DependencyRefStore) InitialMigration(ctx context.Context) error {
-	return s.getDB(ctx).AutoMigrate(&model.DependencyRef{})
+	return s.getDB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.AutoMigrate(&model.DependencyRef{}); err != nil {
+			return err
+		}
+		return migrateOCIAssociationCleanup(tx)
+	})
 }
 
 func (s *DependencyRefStore) Upsert(ctx context.Context, orgID uuid.UUID, ref *model.DependencyRef) error {
@@ -89,18 +94,16 @@ func (s *DependencyRefStore) ListByRepositoryName(ctx context.Context, orgID uui
 }
 
 func (s *DependencyRefStore) DeleteByFleet(ctx context.Context, orgID uuid.UUID, fleetName string) error {
-	result := s.getDB(ctx).Where("org_id = ? AND fleet_name = ?", orgID, fleetName).Delete(&model.DependencyRef{})
+	result := s.getDB(ctx).Where("org_id = ? AND fleet_name = ? AND ref_type IN ?", orgID, fleetName, configRefTypes).Delete(&model.DependencyRef{})
 	if result.Error != nil {
 		return storeutil.ErrorFromGormError(result.Error)
 	}
 	return nil
 }
 
-// DeleteByDevice removes all dependency refs where device_name matches,
-// regardless of fleet_name. This handles both standalone refs and
-// fleet-rollout refs created for parameterized revisions.
+// DeleteByDevice removes config dependencies for a device across fleet and standalone scopes.
 func (s *DependencyRefStore) DeleteByDevice(ctx context.Context, orgID uuid.UUID, deviceName string) error {
-	result := s.getDB(ctx).Where("org_id = ? AND device_name = ?", orgID, deviceName).Delete(&model.DependencyRef{})
+	result := s.getDB(ctx).Where("org_id = ? AND device_name = ? AND ref_type IN ?", orgID, deviceName, configRefTypes).Delete(&model.DependencyRef{})
 	if result.Error != nil {
 		return storeutil.ErrorFromGormError(result.Error)
 	}
@@ -143,7 +146,27 @@ func (s *DependencyRefStore) ReplaceOCIRepositoryRefs(ctx context.Context, orgID
 			ApplicationNames: model.StringArray(association.ApplicationNames),
 		})
 	}
-	return s.transactionalReplace(ctx, orgID, []string{model.DependencyRefTypeOCIRepository}, "device_name = ?", []any{deviceName}, refs)
+	return s.getDB(ctx).Transaction(func(tx *gorm.DB) error {
+		if len(refs) > 0 {
+			if err := lockOCIAssociationParents(tx, orgID, set.FleetName); err != nil {
+				return err
+			}
+		}
+		return replaceRefs(tx, orgID, []string{model.DependencyRefTypeOCIRepository}, "device_name = ?", []any{deviceName}, refs)
+	})
+}
+
+// The device write holds its row lock. Keep the other parents live until the delete hooks can see the new rows.
+func lockOCIAssociationParents(tx *gorm.DB, orgID uuid.UUID, fleetName string) error {
+	lock := clause.Locking{Strength: "KEY SHARE"}
+	if err := tx.Clauses(lock).Select("id").Take(&model.Organization{}, "id = ?", orgID).Error; err != nil {
+		return storeutil.ErrorFromGormError(err)
+	}
+	if fleetName != "" {
+		err := tx.Clauses(lock).Select("name").Take(&model.Fleet{}, "org_id = ? AND name = ? AND spec IS NOT NULL", orgID, fleetName).Error
+		return storeutil.ErrorFromGormError(err)
+	}
+	return nil
 }
 
 func validateConfigRef(ref model.DependencyRef) error {
@@ -159,25 +182,22 @@ func (s *DependencyRefStore) replaceConfigRefs(ctx context.Context, orgID uuid.U
 			return err
 		}
 	}
-	return s.transactionalReplace(ctx, orgID, configRefTypes, where, args, refs)
+	return s.getDB(ctx).Transaction(func(tx *gorm.DB) error {
+		return replaceRefs(tx, orgID, configRefTypes, where, args, refs)
+	})
 }
 
-func (s *DependencyRefStore) transactionalReplace(ctx context.Context, orgID uuid.UUID, refTypes []string, where string, args []any, refs []model.DependencyRef) error {
-	return s.getDB(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("org_id = ? AND ref_type IN ?", orgID, refTypes).Where(where, args...).Delete(&model.DependencyRef{}).Error; err != nil {
-			return storeutil.ErrorFromGormError(err)
-		}
-		if len(refs) == 0 {
-			return nil
-		}
-		for i := range refs {
-			refs[i].OrgID = orgID
-		}
-		if err := tx.Create(&refs).Error; err != nil {
-			return storeutil.ErrorFromGormError(err)
-		}
+func replaceRefs(tx *gorm.DB, orgID uuid.UUID, refTypes []string, where string, args []any, refs []model.DependencyRef) error {
+	if err := tx.Where("org_id = ? AND ref_type IN ?", orgID, refTypes).Where(where, args...).Delete(&model.DependencyRef{}).Error; err != nil {
+		return storeutil.ErrorFromGormError(err)
+	}
+	if len(refs) == 0 {
 		return nil
-	})
+	}
+	for i := range refs {
+		refs[i].OrgID = orgID
+	}
+	return storeutil.ErrorFromGormError(tx.Create(&refs).Error)
 }
 
 // BulkUpsertDeviceRefs inserts device-level dependency refs, updating the
