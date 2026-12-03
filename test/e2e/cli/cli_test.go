@@ -1588,12 +1588,12 @@ func fleetWithScheduleRoundTrip(name string, harness *e2e.Harness) v1beta1.Fleet
 				TimeZone:           &downloadWindowTimeZone,
 			}, {
 				Date:               "2026-12-02",
-				At:                 "08:00",
+				StartTime:          "08:00",
 				StartGraceDuration: "45m",
 				TimeZone:           &downloadWindowTimeZone2,
 			}, {
 				Date:               "2026-12-03",
-				At:                 "12:00",
+				StartTime:          "12:00",
 				StartGraceDuration: "30m",
 			}},
 		},
@@ -1606,7 +1606,7 @@ func fleetWithScheduleRoundTrip(name string, harness *e2e.Harness) v1beta1.Fleet
 				TimeZone:           &updateWindowTimeZone,
 			}, {
 				Date:               "2000-01-02",
-				At:                 "12:00",
+				StartTime:          "12:00",
 				StartGraceDuration: "1h",
 				TimeZone:           &updateWindowTimeZone2,
 			}},

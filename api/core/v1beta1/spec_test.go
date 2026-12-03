@@ -244,7 +244,7 @@ func TestUpdateScheduleSchemaRequiresCompleteRecurringFields(t *testing.T) {
 			value: map[string]any{
 				"oneTimeWindows": []any{map[string]any{
 					"date":               "2026-11-15",
-					"at":                 "22:00",
+					"startTime":          "22:00",
 					"startGraceDuration": "90m",
 					"timeZone":           "America/New_York",
 				}},

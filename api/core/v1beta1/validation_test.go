@@ -328,7 +328,7 @@ func TestValidateUpdateScheduleOneTimeWindows(t *testing.T) {
 			schedule: UpdateSchedule{
 				OneTimeWindows: lo.ToPtr([]OneTimeWindow{{
 					Date:               "2026-11-15",
-					At:                 "22:00",
+					StartTime:          "22:00",
 					StartGraceDuration: "90m",
 					TimeZone:           lo.ToPtr(TimeZone("America/Not_A_Time_Zone")),
 				}}),
@@ -340,7 +340,7 @@ func TestValidateUpdateScheduleOneTimeWindows(t *testing.T) {
 			schedule: UpdateSchedule{
 				OneTimeWindows: lo.ToPtr([]OneTimeWindow{{
 					Date:               "2026-11-15",
-					At:                 "22:00",
+					StartTime:          "22:00",
 					StartGraceDuration: "90m",
 					TimeZone:           lo.ToPtr(TimeZone("")),
 				}}),

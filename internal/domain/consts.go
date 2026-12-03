@@ -291,7 +291,7 @@ const (
 	FleetValidReasonFirmwareRenderingUnsupported = v1beta1.FleetValidReasonFirmwareRenderingUnsupported
 	DeviceSpecValidReasonFirmwareUnsupported     = v1beta1.DeviceSpecValidReasonFirmwareUnsupported
 	OneTimeWindowsUnsupportedReason              = v1beta1.OneTimeWindowsUnsupportedReason
-	OneTimeWindowTimeZoneUnsupportedReason = v1beta1.OneTimeWindowTimeZoneUnsupportedReason
+	OneTimeWindowTimeZoneUnsupportedReason       = v1beta1.OneTimeWindowTimeZoneUnsupportedReason
 )
 
 // ========== Device Text ==========
