@@ -150,6 +150,41 @@ func (r *JournalRequest) resolveBounds(ref time.Time) (journalBounds, bool) {
 	return bounds, true
 }
 
+// futureLiveBounds reports whether the request's lower bound is a future
+// instant that could match entries written later, and returns bounds for a
+// cursor-free live read when it does. It is called only after resolveBounds
+// returned false, so the since tick is known to be after now-floor.
+//
+// A future since is live-eligible when no upper bound contradicts it:
+//   - no UntilTime at all (open-ended follow)
+//   - UntilTime whose floor tick is at or after the since tick
+//
+// A future since later than a future until, or any interval that resolved
+// to crossed ticks, remains genuinely impossible.
+func (r *JournalRequest) futureLiveBounds(ref time.Time) (journalBounds, bool) {
+	if r.SinceTime == nil {
+		return journalBounds{}, false
+	}
+	since := client.JournalTickCeil(*r.SinceTime)
+	if !since.After(client.JournalTickFloor(ref)) {
+		// The since tick is not in the future; resolveBounds failed for
+		// another reason (sub-tick crossing). Not live-eligible.
+		return journalBounds{}, false
+	}
+	var bounds journalBounds
+	bounds.since = &since
+	if r.UntilTime != nil {
+		until := client.JournalTickFloor(*r.UntilTime)
+		if since.After(until) {
+			// Future since is after the requested until: genuinely impossible.
+			return journalBounds{}, false
+		}
+		bounds.until = until
+		bounds.upperFixed = true
+	}
+	return bounds, true
+}
+
 // filterOptions renders the request's filters as journalctl options. The entry
 // budget is deliberately absent: it is chosen per query by the scan loop.
 //

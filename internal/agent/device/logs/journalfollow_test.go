@@ -540,6 +540,41 @@ func TestJournalFollowFreezesTheLowerBoundAndCarriesTheUpperOne(t *testing.T) {
 		cancel()
 		require.ErrorIs(f.wait(), context.Canceled)
 	})
+
+	t.Run("When the lower bound is in the future it should start the live read", func(t *testing.T) {
+		require := require.New(t)
+		f := newFollowFixture(t, staticBacklog(""))
+		ctx, cancel := context.WithCancel(context.Background())
+
+		since := time.Now().Add(time.Hour)
+		f.start(ctx, f.journal(), JournalRequest{Follow: true, SinceTime: &since})
+
+		f.waitForMarker()
+		f.waitForLiveStart()
+		require.True(f.liveStarted(), "a future lower bound without an upper bound starts a live source")
+
+		require.Contains(strings.Join(f.liveArgv(), " "), "--since",
+			"the live invocation must carry the future since bound")
+
+		cancel()
+		require.ErrorIs(f.wait(), context.Canceled)
+	})
+
+	t.Run("When the future lower bound exceeds a future upper bound it should wait", func(t *testing.T) {
+		require := require.New(t)
+		f := newFollowFixture(t, staticBacklog(""))
+		ctx, cancel := context.WithCancel(context.Background())
+
+		since := time.Now().Add(2 * time.Hour)
+		until := time.Now().Add(time.Hour)
+		f.start(ctx, f.journal(), JournalRequest{Follow: true, SinceTime: &since, UntilTime: &until})
+
+		f.waitForMarker()
+		require.False(f.liveStarted(), "a future since after a future until is genuinely impossible")
+
+		cancel()
+		require.ErrorIs(f.wait(), context.Canceled)
+	})
 }
 
 func TestJournalFollowRejectsAnOffsetIntoALiveStream(t *testing.T) {
