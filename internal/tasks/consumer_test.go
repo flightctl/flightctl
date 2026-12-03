@@ -414,17 +414,6 @@ func TestShouldRenderDevice(t *testing.T) {
 			expected: true,
 		},
 		{
-			name: "When only one-time window capability changes it should render despite spec delay",
-			event: createTestEventWithDetailsAndAnnotations(
-				domain.DeviceKind,
-				domain.EventReasonResourceUpdated,
-				"device1",
-				createResourceUpdatedDetails(t, domain.UpdatedFieldStatusCapabilitiesOneTimeWindowsEligible),
-				map[string]string{domain.EventAnnotationDelayDeviceRender: "true"},
-			),
-			expected: true,
-		},
-		{
 			name:     "FleetEvent",
 			event:    createTestEvent(domain.FleetKind, domain.EventReasonResourceUpdated, "fleet1"),
 			expected: false,

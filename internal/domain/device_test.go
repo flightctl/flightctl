@@ -120,6 +120,29 @@ func TestIsDeviceEnrollmentHooksGated(t *testing.T) {
 	}
 }
 
+func TestStripOneTimeWindowsPreservesRecurringSchedule(t *testing.T) {
+	timeZone := v1beta1.TimeZone("America/New_York")
+	windows := []v1beta1.OneTimeWindow{{Date: "2030-01-02", StartTime: "03:04", StartGraceDuration: "1h"}}
+	spec := DeviceSpec{UpdatePolicy: &DeviceUpdatePolicySpec{
+		UpdateSchedule: &UpdateSchedule{
+			At:                 "0 4 * * 1",
+			StartGraceDuration: "2h",
+			TimeZone:           &timeZone,
+			OneTimeWindows:     &windows,
+		},
+	}}
+
+	StripOneTimeWindows(&spec)
+
+	schedule := spec.UpdatePolicy.UpdateSchedule
+	require.NotNil(t, schedule)
+	require.Equal(t, "0 4 * * 1", schedule.At)
+	require.Equal(t, "2h", schedule.StartGraceDuration)
+	require.Equal(t, &timeZone, schedule.TimeZone)
+	require.Nil(t, schedule.OneTimeWindows)
+	require.Len(t, windows, 1, "the desired input must remain unchanged")
+}
+
 func TestDeviceHasPendingFleetRenderHold(t *testing.T) {
 	tests := []struct {
 		name     string

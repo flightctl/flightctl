@@ -94,10 +94,14 @@ func (d *Device) isSpecValidConditionUpdated() bool {
 	return specValidCondition.Status == ConditionStatusTrue
 }
 
-// IsUpdatedToDeviceSpec() is true if the device's current rendered version matches its spec's rendered version and
-// its DeviceSpecValid condition is true, indicating that the device is up to date with its own spec.
+// IsAgentCapabilityBlocked reports whether the service has blocked rendering for this device.
+func (d *Device) IsAgentCapabilityBlocked() bool {
+	return d != nil && d.Status != nil && IsStatusConditionFalse(d.Status.Conditions, ConditionTypeDeviceAgentCompatible)
+}
+
+// IsUpdatedToDeviceSpec reports whether the device has applied the current rendered version and its spec is valid and compatible.
 func (d *Device) IsUpdatedToDeviceSpec() bool {
-	return d.isRenderedVersionUpdated() && d.isSpecValidConditionUpdated()
+	return !d.IsAgentCapabilityBlocked() && d.isRenderedVersionUpdated() && d.isSpecValidConditionUpdated()
 }
 
 // IsUpdatedToFleetSpec() is true if the IsUpdatedToDeviceSpec() and
@@ -222,7 +226,7 @@ func (f *Fleet) IsRolloutBatchCompleted(oldFleet *Fleet) (bool, *RolloutBatchCom
 
 func (c ConditionType) IsServiceConditionType() bool {
 	switch c {
-	case ConditionTypeDeviceLabelsSynced, ConditionTypeDeviceMultipleOwners, ConditionTypeDeviceSpecValid, ConditionTypeDeviceOneTimeWindowsCompatible, ConditionTypeDeviceDeltaPreparing, ConditionTypeDeviceEnrollmentHooks, ConditionTypeDeviceEnrollmentCredentialRevoked:
+	case ConditionTypeDeviceLabelsSynced, ConditionTypeDeviceMultipleOwners, ConditionTypeDeviceSpecValid, ConditionTypeDeviceAgentCompatible, ConditionTypeDeviceDeltaPreparing, ConditionTypeDeviceEnrollmentHooks, ConditionTypeDeviceEnrollmentCredentialRevoked:
 		return true
 	default:
 		return false

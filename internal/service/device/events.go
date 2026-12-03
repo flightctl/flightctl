@@ -2,6 +2,8 @@ package device
 
 import (
 	"context"
+	"slices"
+	"strings"
 
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
@@ -9,6 +11,7 @@ import (
 	"github.com/flightctl/flightctl/internal/service/events"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
+	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 )
 
@@ -59,15 +62,19 @@ func EmitDeviceUpdatedEvent(ctx context.Context, eventsService events.Service, l
 		return
 	}
 
+	previous := domain.SupportedAgentCapabilities(oldDevice.Status)
+	current := domain.SupportedAgentCapabilities(newDevice.Status)
+	if !slices.Equal(previous, current) {
+		fingerprint := strings.Join(lo.Map(current, func(name domain.AgentCapability, _ int) string { return string(name) }), ",")
+		eventsService.CreateEvent(ctx, orgId, common.GetDependencyChangeDetectedEvent(ctx, domain.DeviceKind, name, domain.AgentCapabilitiesResourceKey, fingerprint))
+	}
+
 	updateDetails := common.ComputeResourceUpdatedDetails(oldDevice.Metadata, newDevice.Metadata)
 	// Spec changes must trigger ResourceUpdated even when Generation is missing/unchanged
 	// on the before/after snapshots (render tasks key off UpdatedFields=Spec).
 	updateDetails = ensureSpecUpdatedField(updateDetails, oldDevice, newDevice)
 	if domain.DeviceRequiresFirmwareHold(oldDevice) != domain.DeviceRequiresFirmwareHold(newDevice) {
 		updateDetails = ensureUpdatedField(updateDetails, domain.UpdatedFieldStatusFirmware)
-	}
-	if oneTimeWindowsCapabilityChanged(oldDevice, newDevice) {
-		updateDetails = ensureUpdatedField(updateDetails, domain.UpdatedFieldStatusCapabilitiesOneTimeWindowsEligible)
 	}
 	// Fleet matching needs an explicit gate-change field when the agent reports
 	// hook completion; a generic status event only reconciles device labels.
@@ -145,22 +152,6 @@ func ensureUpdatedField(details *domain.ResourceUpdatedDetails, field domain.Res
 	}
 	details.UpdatedFields = append(details.UpdatedFields, field)
 	return details
-}
-
-func oneTimeWindowsCapabilityChanged(oldDevice, newDevice *domain.Device) bool {
-	oldCapability := oneTimeWindowsCapability(oldDevice)
-	newCapability := oneTimeWindowsCapability(newDevice)
-	if oldCapability == nil || newCapability == nil {
-		return oldCapability != newCapability
-	}
-	return *oldCapability != *newCapability
-}
-
-func oneTimeWindowsCapability(device *domain.Device) *bool {
-	if device == nil || device.Status == nil || device.Status.Capabilities == nil {
-		return nil
-	}
-	return device.Status.Capabilities.OneTimeWindowsEligible
 }
 
 func deviceSpecsChanged(oldDevice, newDevice *domain.Device) bool {

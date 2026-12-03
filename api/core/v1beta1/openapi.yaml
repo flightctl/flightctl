@@ -8217,6 +8217,18 @@ components:
             Version reported by `oci-delta --version`, or from Go module build
             information when that flag is unsupported. Absent when oci-delta is
             not installed or its version cannot be determined.
+        configResourcesSupported:
+          type: boolean
+          description: >-
+            Whether the agent supports registry configuration resources.
+            Only true permits generated registry configuration resources.
+            Omitted when the agent does not report support.
+        oneTimeWindowsEligible:
+          type: boolean
+          description: >-
+            Whether this device can consume schedules containing one-time
+            maintenance windows. Omitted when the agent does not report the
+            capability.
         deltaEligible:
           type: boolean
           description: >-
@@ -8644,12 +8656,6 @@ components:
       type: object
       description: Capabilities reported by the device agent.
       properties:
-        oneTimeWindowsEligible:
-          type: boolean
-          description: >-
-            Whether this device can consume schedules containing one-time
-            maintenance windows. Omitted when the agent does not report the
-            capability.
         osMode:
           allOf:
             - $ref: '#/components/schemas/OsModeType'
@@ -10557,7 +10563,7 @@ components:
       - 'RolloutInProgress'     # Fleet
       - 'Updating'              # Device
       - 'SpecValid'             # Device (service condition)
-      - 'OneTimeWindowsCompatible' # Device (service condition)
+      - 'AgentCompatible'       # Device (service condition)
       - 'MultipleOwners'        # Device (service condition)
       - 'LabelsSynced'          # Device (service condition)
       - 'DeviceDecommissioning' # Device
@@ -10581,7 +10587,7 @@ components:
       - FleetRolloutInProgress
       - DeviceUpdating
       - DeviceSpecValid
-      - DeviceOneTimeWindowsCompatible
+      - DeviceAgentCompatible
       - DeviceMultipleOwners
       - DeviceLabelsSynced
       - DeviceDecommissioning
@@ -10998,7 +11004,7 @@ components:
           type: array
           items:
             type: string
-            enum: [owner, labels, spec, spec.selector, spec.template, status.conditions.EnrollmentHooks, status.firmware, status.capabilities.oneTimeWindowsEligible]
+            enum: [owner, labels, spec, spec.selector, spec.template, status.conditions.EnrollmentHooks, status.firmware]
           description: List of fields that were updated in the resource.
         previousOwner:
           type: string

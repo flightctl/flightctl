@@ -298,11 +298,9 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		}
 	}
 
-	blocked, forceRender, err := t.enforceOneTimeWindowsCompatibility(ctx, device)
-	if err != nil {
-		return err
-	}
-	if blocked {
+	_, resourceKey := t.getDepChangeDetails()
+	capabilityRecheck := resourceKey == domain.AgentCapabilitiesResourceKey
+	if capabilityRecheck && domain.DeviceHasStagedFleetTemplate(device) {
 		return nil
 	}
 
@@ -311,10 +309,8 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 	// Calculate hash including device spec and selected virt-launcher image.
 	specHash := hashRenderedWithSpec(device.Spec, t.vmRenderOptions.LauncherImage)
 
-	// bypassHashCheck is true for event reasons that must always produce a fresh render even
-	// though specHash (computed from device.Spec alone) hasn't changed: dependency changes and
-	// application lifecycle changes affect the rendered output without changing device.Spec.
-	bypassHashCheck := forceRender || lo.Contains([]domain.EventReason{
+	// Dependency and application lifecycle changes can affect output without changing the desired spec.
+	bypassHashCheck := lo.Contains([]domain.EventReason{
 		domain.EventReasonDependencyChangeDetected,
 		domain.EventReasonFleetRolloutDeviceSelected,
 		domain.EventReasonApplicationLifecycleChanged,
@@ -343,7 +339,7 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		// device for the current template version. Skip redundant duplicates here rather than
 		// falling through to bypassHashCheck, which would otherwise force a phantom re-render,
 		// rendered-version bump, and agent update cycle for a device that already caught up.
-		if t.event.Reason == domain.EventReasonFleetRolloutDeviceSelected && !forceRender {
+		if t.event.Reason == domain.EventReasonFleetRolloutDeviceSelected {
 			templateVersion, hasTemplateVersion := annotations[domain.DeviceAnnotationTemplateVersion]
 			renderedTemplateVersion, hasRenderedTemplateVersion := annotations[domain.DeviceAnnotationRenderedTemplateVersion]
 			if hasTemplateVersion && hasRenderedTemplateVersion && templateVersion == renderedTemplateVersion {
@@ -456,8 +452,10 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		}
 		osHints.AppDeltaSizes = rendered.appDeltaSizes
 	}
-	status = t.deviceSvc.UpdateRenderedDevice(ctx, t.orgId, t.event.InvolvedObject.Name, string(rendered.Config), string(rendered.Applications), specHash, rendered.OsImage, syncRefs, bypassHashCheck, osHints, deviceservice.RenderedDeviceOptions{ExpectedGeneration: lo.ToPtr(lo.FromPtr(device.Metadata.Generation))})
-	if deviceservice.IsFirmwareHold(status) {
+	status = t.deviceSvc.UpdateRenderedDevice(ctx, t.orgId, t.event.InvolvedObject.Name, string(rendered.Config), string(rendered.Applications), string(rendered.ConfigResources), specHash, rendered.OsImage, syncRefs, bypassHashCheck && !capabilityRecheck, osHints, deviceservice.RenderedDeviceOptions{
+		ExpectedGeneration: lo.ToPtr(lo.FromPtr(device.Metadata.Generation)), CapabilityRecheck: capabilityRecheck,
+	})
+	if deviceservice.IsFirmwareHold(status) || deviceservice.IsCapabilityBlocked(status) {
 		t.log.Infof("Rendered output of device %s/%s is held: %s", t.orgId, t.event.InvolvedObject.Name, status.Message)
 		return nil
 	}
@@ -466,11 +464,6 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 			return err
 		}
 		return t.setErrorStatus(ctx, err)
-	}
-	if forceRender {
-		if err := t.updateOneTimeWindowsCompatibilityCondition(ctx, domain.ConditionStatusTrue, oneTimeWindowsSupportedReason, ""); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -515,68 +508,6 @@ func canRenderPendingFleetDevice(device *domain.Device, event domain.Event) bool
 		details.TemplateVersion == templateVersion
 }
 
-const (
-	oneTimeWindowsCompatibilityMessage = "Agent does not support one-time maintenance windows"
-	oneTimeWindowsSupportedReason      = "Supported"
-	oneTimeWindowsNotRequiredReason    = "NotRequired"
-)
-
-func (t *deviceRenderState) enforceOneTimeWindowsCompatibility(ctx context.Context, device *domain.Device) (blocked, forceRender bool, err error) {
-	compatibilityCondition := (*domain.Condition)(nil)
-	if device != nil && device.Status != nil {
-		compatibilityCondition = domain.FindStatusCondition(device.Status.Conditions, domain.ConditionTypeDeviceOneTimeWindowsCompatible)
-	}
-
-	if !domain.DeviceSpecHasOneTimeWindows(device.Spec) {
-		if compatibilityCondition != nil && compatibilityCondition.Status == domain.ConditionStatusFalse {
-			return false, false, t.updateOneTimeWindowsCompatibilityCondition(ctx, domain.ConditionStatusTrue, oneTimeWindowsNotRequiredReason, "")
-		}
-		return false, false, nil
-	}
-
-	if domain.DeviceStatusSupportsOneTimeWindows(device.Status) {
-		if compatibilityCondition != nil && compatibilityCondition.Status == domain.ConditionStatusFalse {
-			// Keep the condition False until a successful render applies the
-			// recovered schedule. The caller also bypasses the unchanged-spec
-			// guard for status-only capability updates.
-			return false, true, nil
-		}
-		return false, false, nil
-	}
-
-	// Decommissioning must be delivered even when the device cannot consume the
-	// held one-time schedule. The rendered read path removes those windows for
-	// unsupported devices, while the compatibility condition remains False.
-	if device != nil && device.Spec != nil && device.Spec.Decommissioning != nil {
-		if compatibilityCondition != nil && compatibilityCondition.Status == domain.ConditionStatusFalse {
-			return false, false, nil
-		}
-		if err := t.updateOneTimeWindowsCompatibilityCondition(ctx, domain.ConditionStatusFalse, domain.OneTimeWindowsUnsupportedReason, oneTimeWindowsCompatibilityMessage); err != nil {
-			return false, false, err
-		}
-		return false, false, nil
-	}
-
-	if err := t.updateOneTimeWindowsCompatibilityCondition(ctx, domain.ConditionStatusFalse, domain.OneTimeWindowsUnsupportedReason, oneTimeWindowsCompatibilityMessage); err != nil {
-		return false, false, err
-	}
-	return true, false, nil
-}
-
-func (t *deviceRenderState) updateOneTimeWindowsCompatibilityCondition(ctx context.Context, conditionStatus domain.ConditionStatus, reason, message string) error {
-	condition := domain.Condition{
-		Type:    domain.ConditionTypeDeviceOneTimeWindowsCompatible,
-		Status:  conditionStatus,
-		Reason:  reason,
-		Message: message,
-	}
-	status := t.deviceSvc.SetDeviceServiceConditions(ctx, t.orgId, t.event.InvolvedObject.Name, []domain.Condition{condition})
-	if err := common.ApiStatusToErr(status); err != nil {
-		return err
-	}
-	return t.deviceSvc.UpdateServerSideDeviceStatus(ctx, t.orgId, t.event.InvolvedObject.Name)
-}
-
 var errIgnitionConversion = errors.New("failed converting ignition config to rendered config")
 
 // firmwareHoldRecorded reports whether the device carries the condition of a
@@ -590,9 +521,10 @@ func firmwareHoldRecorded(device *domain.Device) bool {
 }
 
 type RenderedSpec struct {
-	OsImage      string
-	Config       []byte
-	Applications []byte
+	OsImage         string
+	Config          []byte
+	Applications    []byte
+	ConfigResources []byte
 
 	configFingerprints []ConfigRefFingerprint
 	// appDeltaSizes maps application name to its IEC-formatted control-plane
@@ -680,7 +612,6 @@ func (t *deviceRenderState) setErrorStatus(ctx context.Context, renderErr error)
 		Reason:  "Invalid",
 		Message: renderErr.Error(),
 	}
-
 	status := t.deviceSvc.SetDeviceServiceConditions(ctx, t.orgId, t.event.InvolvedObject.Name, []domain.Condition{condition})
 	if status.Code != http.StatusOK {
 		t.log.Errorf("Failed setting condition for device %s/%s: %s", t.orgId, t.event.InvolvedObject.Name, status.Message)

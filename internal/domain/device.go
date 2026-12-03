@@ -11,6 +11,7 @@ import (
 type Device = v1beta1.Device
 type DeviceList = v1beta1.DeviceList
 type DeviceSpec = v1beta1.DeviceSpec
+type ConfigResource = v1beta1.ConfigResource
 type DeviceStatus = v1beta1.DeviceStatus
 
 // ========== Status Subtypes ==========
@@ -285,12 +286,11 @@ func DeviceStatusOsMode(status *DeviceStatus) *OsModeType {
 // DeviceStatusSupportsOneTimeWindows reports whether the device explicitly
 // advertised support for schedules containing one-time maintenance windows.
 // An omitted capability is intentionally treated as unsupported so older
-// agents are protected by the compatibility gate.
+// agents are protected by the capability gate.
 func DeviceStatusSupportsOneTimeWindows(status *DeviceStatus) bool {
 	return status != nil &&
-		status.Capabilities != nil &&
-		status.Capabilities.OneTimeWindowsEligible != nil &&
-		*status.Capabilities.OneTimeWindowsEligible
+		status.SystemInfo.OneTimeWindowsEligible != nil &&
+		*status.SystemInfo.OneTimeWindowsEligible
 }
 
 // DeviceSpecHasOneTimeWindows reports whether either update schedule contains
@@ -305,6 +305,32 @@ func DeviceSpecHasOneTimeWindows(spec *DeviceSpec) bool {
 
 func updateScheduleHasOneTimeWindows(schedule *UpdateSchedule) bool {
 	return schedule != nil && schedule.OneTimeWindows != nil && len(*schedule.OneTimeWindows) > 0
+}
+
+// StripOneTimeWindows removes one-time windows from a rendered copy while
+// preserving recurring schedules, their time zones, and the desired spec.
+func StripOneTimeWindows(spec *DeviceSpec) {
+	if spec == nil || spec.UpdatePolicy == nil {
+		return
+	}
+
+	policy := *spec.UpdatePolicy
+	policy.DownloadSchedule = stripOneTimeWindowsFromSchedule(policy.DownloadSchedule)
+	policy.UpdateSchedule = stripOneTimeWindowsFromSchedule(policy.UpdateSchedule)
+	spec.UpdatePolicy = &policy
+}
+
+func stripOneTimeWindowsFromSchedule(schedule *UpdateSchedule) *UpdateSchedule {
+	if schedule == nil || schedule.OneTimeWindows == nil {
+		return schedule
+	}
+
+	scheduleCopy := *schedule
+	scheduleCopy.OneTimeWindows = nil
+	if scheduleCopy.At == "" && scheduleCopy.StartGraceDuration == "" {
+		return nil
+	}
+	return &scheduleCopy
 }
 
 // FirmwareAttemptOutstanding reports whether a firmware attempt has not

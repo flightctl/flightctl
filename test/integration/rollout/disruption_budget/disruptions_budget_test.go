@@ -2,12 +2,14 @@ package disruption_budget
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/kvstore"
+	"github.com/flightctl/flightctl/internal/rollout/device_selection"
 	"github.com/flightctl/flightctl/internal/rollout/disruption_budget"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
@@ -341,7 +343,7 @@ var _ = Describe("Rollout disruption budget test", func() {
 			createDevice := func(name string, eligible *bool) {
 				status := api.NewDeviceStatus()
 				status.Summary.Status = api.DeviceSummaryStatusOnline
-				status.Capabilities = &api.DeviceCapabilities{OneTimeWindowsEligible: eligible}
+				status.SystemInfo.OneTimeWindowsEligible = eligible
 				_, err := deviceStore.Create(ctx, store.NullOrgId, &api.Device{
 					Metadata: api.ObjectMeta{
 						Name:        lo.ToPtr(name),
@@ -364,6 +366,75 @@ var _ = Describe("Rollout disruption budget test", func() {
 			verifyEventDetails(api.EventReasonFleetRolloutDeviceSelected, api.DeviceKind)
 			Expect(capturedEvents[0].InvolvedObject.Name).To(Equal("mydevice-2"))
 		})
+		It("When a selected device is blocked it should release the slot and be left out of completion counts", func() {
+			orgID := store.NullOrgId
+			initTest(disruptionBudget(lo.ToPtr(1), nil, nil), 2, true, false)
+			var selected []string
+			mockWorkerClient.EXPECT().EmitEvent(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, _ interface{}, event *api.Event) error {
+					if event.Reason == api.EventReasonFleetRolloutDeviceSelected {
+						selected = append(selected, event.InvolvedObject.Name)
+					}
+					return nil
+				}).AnyTimes()
+			reconciler := disruption_budget.NewReconciler(deviceSvc, fleetSvc, eventSvc, log)
+			reconciler.Reconcile(ctx, orgID)
+			Expect(selected).To(HaveLen(1))
+			blocked := selected[0]
+
+			// Keep the agent's acknowledgement at 5 while the retained server revision is 6.
+			Expect(deviceStore.Healthcheck(ctx, orgID, []string{blocked})).To(Succeed())
+			Expect(deviceStore.UpdateAnnotations(ctx, orgID, blocked, map[string]string{
+				api.DeviceAnnotationRenderedVersion: "6", api.DeviceAnnotationSelectedForRollout: "true",
+			}, nil)).To(Succeed())
+			reconciler.Reconcile(ctx, orgID)
+			Expect(selected).To(Equal([]string{blocked}))
+			status := deviceSvc.UpdateRenderedDevice(ctx, orgID, blocked, "[]", "[]", `[{"name":"registry:example.com"}]`, "candidate", "", nil, false, nil)
+			Expect(deviceservice.IsCapabilityBlocked(status)).To(BeTrue(), status.Message)
+			device, err := deviceStore.Get(ctx, orgID, blocked)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(device.Version()).To(Equal("6"))
+			Expect(device.Status.Updated.Status).To(Equal(api.DeviceUpdatedStatusOutOfDate))
+			Expect(device.Status.Summary.Status).To(Equal(api.DeviceSummaryStatusOnline))
+
+			reconciler.Reconcile(ctx, orgID)
+			Expect(selected).To(HaveLen(2))
+			peer := selected[1]
+			Expect(peer).NotTo(Equal(blocked))
+			Expect(deviceStore.UpdateAnnotations(ctx, orgID, peer, map[string]string{
+				api.DeviceAnnotationRenderedTemplateVersion: tvName, api.DeviceAnnotationSelectedForRollout: "true",
+				api.DeviceAnnotationRenderedVersion: "6",
+			}, nil)).To(Succeed())
+			Expect(db.WithContext(ctx).Exec("UPDATE devices SET render_timestamp = now() WHERE org_id = ? AND name = ?", orgID, peer).Error).To(Succeed())
+			fleet, err := fleetStore.Get(ctx, orgID, FleetName)
+			Expect(err).NotTo(HaveOccurred())
+			var sequence api.RolloutDeviceSelection
+			Expect(sequence.FromBatchSequence(api.BatchSequence{Strategy: api.RolloutStrategyBatchSequence})).To(Succeed())
+			selector, err := device_selection.NewRolloutDeviceSelector(&sequence, nil, deviceSvc, fleetSvc, orgID, fleet, tvName, log)
+			Expect(err).NotTo(HaveOccurred())
+			batch, err := selector.CurrentSelection(ctx)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(batch.IsComplete(ctx)).To(BeFalse())
+			acknowledged, err := deviceStore.Get(ctx, orgID, peer)
+			Expect(err).NotTo(HaveOccurred())
+			acknowledged.Status.Config.RenderedVersion = "6"
+			_, _, err = deviceStore.UpdateStatus(ctx, orgID, acknowledged, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(batch.IsComplete(ctx)).To(BeTrue())
+			counts, status := deviceSvc.GetDeviceCompletionCounts(ctx, orgID, "Fleet/"+FleetName, tvName, nil)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+			Expect(counts).To(HaveLen(1))
+			Expect(counts[0].Count).To(Equal(int64(1)))
+			Expect(counts[0].SameTemplateVersion && counts[0].SameRenderedVersion).To(BeTrue())
+
+			const nextTemplate = "next-template"
+			_, _, err = fleetStore.UpdateAnnotations(ctx, orgID, FleetName, map[string]string{api.FleetAnnotationTemplateVersion: nextTemplate}, nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(deviceStore.UpdateAnnotations(ctx, orgID, blocked, map[string]string{api.DeviceAnnotationTemplateVersion: nextTemplate}, nil)).To(Succeed())
+			reconciler.Reconcile(ctx, orgID)
+			Expect(selected).To(Equal([]string{blocked, peer, blocked}))
+		})
+
 		It("One fleet - 6 devices with matching fleet - with matching disruption budget - with labels", func() {
 			initTest(disruptionBudget(lo.ToPtr(1), lo.ToPtr(1), lo.ToPtr([]string{"label-1", "label-2"})), 6, true, false)
 			setLabels([]map[string]string{labels1, labels2}, []int{4, 1})

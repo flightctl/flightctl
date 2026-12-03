@@ -847,245 +847,6 @@ func TestRenderDevice_PermanentError(t *testing.T) {
 	assert.ErrorIs(t, err, ErrUnknownConfigName)
 }
 
-func TestRenderDevice_OneTimeWindowsCompatibility(t *testing.T) {
-	oneTimeSchedule := func() *api.UpdateSchedule {
-		return &api.UpdateSchedule{
-			OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
-				Date:               "2030-01-02",
-				StartTime:          "03:04",
-				StartGraceDuration: "1h",
-			}}),
-		}
-	}
-	recurringSchedule := func() *api.UpdateSchedule {
-		return &api.UpdateSchedule{At: api.CronExpression("0 4 * * 1")}
-	}
-
-	tests := []struct {
-		name                  string
-		updatePolicy          *domain.DeviceUpdatePolicySpec
-		status                *domain.DeviceStatus
-		wantRender            bool
-		wantCompatibilityCond *domain.Condition
-	}{
-		{
-			name:         "When download schedule has one-time windows and capability is true it should render",
-			updatePolicy: &domain.DeviceUpdatePolicySpec{DownloadSchedule: oneTimeSchedule()},
-			status: &domain.DeviceStatus{Capabilities: &domain.DeviceCapabilities{
-				OneTimeWindowsEligible: lo.ToPtr(true),
-			}},
-			wantRender: true,
-		},
-		{
-			name:         "When update schedule has one-time windows and capability is false it should block",
-			updatePolicy: &domain.DeviceUpdatePolicySpec{UpdateSchedule: oneTimeSchedule()},
-			status: &domain.DeviceStatus{Capabilities: &domain.DeviceCapabilities{
-				OneTimeWindowsEligible: lo.ToPtr(false),
-			}},
-			wantCompatibilityCond: &domain.Condition{
-				Type:    domain.ConditionTypeDeviceOneTimeWindowsCompatible,
-				Status:  domain.ConditionStatusFalse,
-				Reason:  domain.OneTimeWindowsUnsupportedReason,
-				Message: oneTimeWindowsCompatibilityMessage,
-			},
-		},
-		{
-			name:         "When one-time windows are in both schedules and capability is missing it should block",
-			updatePolicy: &domain.DeviceUpdatePolicySpec{DownloadSchedule: oneTimeSchedule(), UpdateSchedule: oneTimeSchedule()},
-			status:       &domain.DeviceStatus{},
-			wantCompatibilityCond: &domain.Condition{
-				Type:    domain.ConditionTypeDeviceOneTimeWindowsCompatible,
-				Status:  domain.ConditionStatusFalse,
-				Reason:  domain.OneTimeWindowsUnsupportedReason,
-				Message: oneTimeWindowsCompatibilityMessage,
-			},
-		},
-		{
-			name:         "When one-time windows are present and status is missing it should block",
-			updatePolicy: &domain.DeviceUpdatePolicySpec{UpdateSchedule: oneTimeSchedule()},
-			wantCompatibilityCond: &domain.Condition{
-				Type:    domain.ConditionTypeDeviceOneTimeWindowsCompatible,
-				Status:  domain.ConditionStatusFalse,
-				Reason:  domain.OneTimeWindowsUnsupportedReason,
-				Message: oneTimeWindowsCompatibilityMessage,
-			},
-		},
-		{
-			name:         "When schedule is recurring-only and capability is missing it should render",
-			updatePolicy: &domain.DeviceUpdatePolicySpec{UpdateSchedule: recurringSchedule()},
-			wantRender:   true,
-		},
-		{
-			name:         "When a supported device recovers from a compatibility block it should render and reconcile the condition",
-			updatePolicy: &domain.DeviceUpdatePolicySpec{UpdateSchedule: oneTimeSchedule()},
-			status: &domain.DeviceStatus{
-				Capabilities: &domain.DeviceCapabilities{OneTimeWindowsEligible: lo.ToPtr(true)},
-				Conditions: []domain.Condition{{
-					Type:   domain.ConditionTypeDeviceOneTimeWindowsCompatible,
-					Status: domain.ConditionStatusFalse,
-				}},
-			},
-			wantRender: true,
-			wantCompatibilityCond: &domain.Condition{
-				Type:   domain.ConditionTypeDeviceOneTimeWindowsCompatible,
-				Status: domain.ConditionStatusTrue,
-				Reason: oneTimeWindowsSupportedReason,
-			},
-		},
-		{
-			name:         "When a recurring-only device recovers from a compatibility block it should render and reconcile the condition",
-			updatePolicy: &domain.DeviceUpdatePolicySpec{UpdateSchedule: recurringSchedule()},
-			status: &domain.DeviceStatus{Conditions: []domain.Condition{{
-				Type:   domain.ConditionTypeDeviceOneTimeWindowsCompatible,
-				Status: domain.ConditionStatusFalse,
-			}}},
-			wantRender: true,
-			wantCompatibilityCond: &domain.Condition{
-				Type:   domain.ConditionTypeDeviceOneTimeWindowsCompatible,
-				Status: domain.ConditionStatusTrue,
-				Reason: oneTimeWindowsNotRequiredReason,
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			const deviceName = "one-time-window-device"
-			orgID := uuid.New()
-			ctrl := gomock.NewController(t)
-			defer ctrl.Finish()
-
-			device := &domain.Device{
-				Metadata: domain.ObjectMeta{Name: lo.ToPtr(deviceName)},
-				Spec:     &domain.DeviceSpec{UpdatePolicy: tt.updatePolicy},
-				Status:   tt.status,
-			}
-			deviceSvc := deviceservice.NewMockService(ctrl)
-			deviceSvc.EXPECT().GetDevice(gomock.Any(), orgID, deviceName).Return(device, statusOK)
-
-			if tt.wantCompatibilityCond != nil {
-				deviceSvc.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgID, deviceName, gomock.Any()).
-					DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, conditions []domain.Condition) domain.Status {
-						require.Equal(t, []domain.Condition{*tt.wantCompatibilityCond}, conditions)
-						return statusOK
-					})
-				deviceSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgID, deviceName).Return(nil)
-			}
-
-			if tt.wantRender {
-				deviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
-				deviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
-			}
-
-			event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-			logic := NewDeviceRenderLogic(logrus.New(), deviceSvc, nil, nil, nil, newTestKVStore(), &config.Config{})
-			require.NoError(t, logic.RenderDevice(context.Background(), orgID, event))
-		})
-	}
-}
-
-func TestRenderDevice_OneTimeWindowsCapabilityRecoveryForcesRender(t *testing.T) {
-	const deviceName = "one-time-window-recovery-device"
-	orgID := uuid.New()
-	oneTimeWindows := []api.OneTimeWindow{{
-		Date:               "2030-01-02",
-		StartTime:          "03:04",
-		StartGraceDuration: "1h",
-	}}
-	spec := &domain.DeviceSpec{
-		UpdatePolicy: &domain.DeviceUpdatePolicySpec{
-			UpdateSchedule: &api.UpdateSchedule{OneTimeWindows: &oneTimeWindows},
-		},
-	}
-	device := &domain.Device{
-		Metadata: domain.ObjectMeta{
-			Name: lo.ToPtr(deviceName),
-			Annotations: lo.ToPtr(map[string]string{
-				domain.DeviceAnnotationRenderedSpecHash:        hashRenderedWithSpec(spec, config.DefaultVirtLauncherImage),
-				domain.DeviceAnnotationTemplateVersion:         "v1",
-				domain.DeviceAnnotationRenderedTemplateVersion: "v1",
-			}),
-		},
-		Spec: spec,
-		Status: &domain.DeviceStatus{
-			Capabilities: &domain.DeviceCapabilities{OneTimeWindowsEligible: lo.ToPtr(true)},
-			Conditions: []domain.Condition{{
-				Type:   domain.ConditionTypeDeviceOneTimeWindowsCompatible,
-				Status: domain.ConditionStatusFalse,
-			}},
-		},
-	}
-
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-	deviceSvc := deviceservice.NewMockService(ctrl)
-	deviceSvc.EXPECT().GetDevice(gomock.Any(), orgID, deviceName).Return(device, statusOK)
-	deviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
-	deviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), true, gomock.Any(), gomock.Any()).Return(statusOK)
-	deviceSvc.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgID, deviceName, gomock.Any()).
-		DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, conditions []domain.Condition) domain.Status {
-			require.Equal(t, []domain.Condition{{
-				Type:   domain.ConditionTypeDeviceOneTimeWindowsCompatible,
-				Status: domain.ConditionStatusTrue,
-				Reason: oneTimeWindowsSupportedReason,
-			}}, conditions)
-			return statusOK
-		})
-	deviceSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgID, deviceName).Return(nil)
-
-	event := createTestEvent(domain.DeviceKind, domain.EventReasonFleetRolloutDeviceSelected, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), deviceSvc, nil, nil, nil, newTestKVStore(), &config.Config{})
-	require.NoError(t, logic.RenderDevice(context.Background(), orgID, event))
-}
-
-func TestRenderDevice_DecommissioningBypassesOneTimeWindowsCompatibilityGate(t *testing.T) {
-	const deviceName = "one-time-window-decommission-device"
-	orgID := uuid.New()
-	oneTimeWindows := []api.OneTimeWindow{{
-		Date:               "2030-01-02",
-		StartTime:          "03:04",
-		StartGraceDuration: "1h",
-	}}
-	device := &domain.Device{
-		Metadata: domain.ObjectMeta{
-			Name: lo.ToPtr(deviceName),
-			Annotations: lo.ToPtr(map[string]string{
-				domain.DeviceAnnotationTemplateVersion:         "v2",
-				domain.DeviceAnnotationFleetRolloutRenderHold:  "v2",
-				domain.DeviceAnnotationRenderedTemplateVersion: "v1",
-			}),
-		},
-		Spec: &domain.DeviceSpec{
-			Decommissioning: &domain.DeviceDecommission{Target: domain.DeviceDecommissionTargetTypeUnenroll},
-			UpdatePolicy: &domain.DeviceUpdatePolicySpec{
-				UpdateSchedule: &api.UpdateSchedule{OneTimeWindows: &oneTimeWindows},
-			},
-		},
-		Status: &domain.DeviceStatus{},
-	}
-
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-	deviceSvc := deviceservice.NewMockService(ctrl)
-	deviceSvc.EXPECT().GetDevice(gomock.Any(), orgID, deviceName).Return(device, statusOK)
-	deviceSvc.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgID, deviceName, gomock.Any()).
-		DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, conditions []domain.Condition) domain.Status {
-			require.Equal(t, []domain.Condition{{
-				Type:    domain.ConditionTypeDeviceOneTimeWindowsCompatible,
-				Status:  domain.ConditionStatusFalse,
-				Reason:  domain.OneTimeWindowsUnsupportedReason,
-				Message: oneTimeWindowsCompatibilityMessage,
-			}}, conditions)
-			return statusOK
-		})
-	deviceSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgID, deviceName).Return(nil)
-	deviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
-	deviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
-
-	logic := NewDeviceRenderLogic(logrus.New(), deviceSvc, nil, nil, nil, newTestKVStore(), &config.Config{})
-	require.NoError(t, logic.RenderDevice(context.Background(), orgID, createTestEvent(domain.DeviceKind, domain.EventReasonDeviceDecommissioned, deviceName)))
-}
-
 func TestCanRenderPendingFleetDevice(t *testing.T) {
 	const (
 		deviceName = "held-device"
@@ -1302,6 +1063,7 @@ func TestRenderDevice_PermanentAppError(t *testing.T) {
 		Spec: &domain.DeviceSpec{
 			Applications: &invalidApp,
 		},
+		Status: &domain.DeviceStatus{SystemInfo: domain.DeviceSystemInfo{ConfigResourcesSupported: lo.ToPtr(true)}},
 	}
 
 	mockSvc := deviceservice.NewMockService(ctrl)
@@ -1487,7 +1249,7 @@ func TestRenderDevice_CatalogItemRef_ResolvesOsImage(t *testing.T) {
 	mockCatalogSvc.EXPECT().GetCatalogItem(gomock.Any(), orgId, catalogName, itemName).Return(catalogItem, statusOK)
 
 	expectedOsImage := artifactUri + ":" + containerRef
-	mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), expectedOsImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
+	mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), expectedOsImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
 	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, nil, mockCatalogSvc, nil, newTestKVStore(), &config.Config{})
@@ -1522,7 +1284,7 @@ func TestRenderDevice_NoCatalogItemRef_PassesPlainOsImage(t *testing.T) {
 	mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
 	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
 
-	mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), plainImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
+	mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), plainImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
 	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, nil, nil, nil, newTestKVStore(), &config.Config{})
@@ -1561,7 +1323,7 @@ func TestRenderDevice_CatalogRefAndPlainImage_ResolveIndependently(t *testing.T)
 	mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(catalogDevice, statusOK)
 	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
 	mockCatalogSvc.EXPECT().GetCatalogItem(gomock.Any(), orgId, catalogName, itemName).Return(catalogItem, statusOK)
-	mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), expectedCatalogOsImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
+	mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), expectedCatalogOsImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
 	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, nil, mockCatalogSvc, nil, newTestKVStore(), &config.Config{})
@@ -1580,7 +1342,7 @@ func TestRenderDevice_CatalogRefAndPlainImage_ResolveIndependently(t *testing.T)
 	gomock.InOrder(
 		mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(plainDevice, statusOK),
 		mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK),
-		mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), plainImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK),
+		mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), plainImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK),
 	)
 
 	event2 := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
@@ -1965,7 +1727,7 @@ func TestRenderDevice_SucceededGenerationSetsDeltaImageAndDeltaSize(t *testing.T
 	mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
 	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
 	mockDeviceSvc.EXPECT().UpdateRenderedDevice(
-		gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), osImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, _, _, _, _ string, _ []domain.DependencySyncConfigRefStatus, _ bool, hints *deviceservice.RenderedOSHints, _ ...deviceservice.RenderedDeviceOptions) domain.Status {
+		gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), osImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, _, _, _, _, _ string, _ []domain.DependencySyncConfigRefStatus, _ bool, hints *deviceservice.RenderedOSHints, _ ...deviceservice.RenderedDeviceOptions) domain.Status {
 		require.NotNil(t, hints)
 		require.Equal(t, deltaRef, lo.FromPtr(hints.DeltaImage))
 		require.Equal(t, "45 MiB", lo.FromPtr(hints.DeltaSize))
@@ -2015,7 +1777,7 @@ func TestDeviceRender_DetachedContextSurvivesParentDeadline(t *testing.T) {
 			return device, statusOK
 		})
 	mockSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
-	mockSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
+	mockSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
 
 	expiredCtx, cancel := context.WithTimeout(context.Background(), 0)
 	defer cancel()
@@ -2043,7 +1805,7 @@ func TestDeviceRender_ExplicitCancelPropagates(t *testing.T) {
 			return device, statusOK
 		})
 	mockSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK).AnyTimes()
-	mockSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK).AnyTimes()
+	mockSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK).AnyTimes()
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
 	renderer, err := newDeviceRenderLogicWithDeltaLookup(logrus.New(), mockSvc, nil, nil, nil, newTestKVStore(), &stubGenerationLookup{}, &config.Config{})
@@ -2090,7 +1852,7 @@ func TestRenderDevice_DeltaCompletionGeneration(t *testing.T) {
 			devices.EXPECT().GetDevice(gomock.Any(), orgID, name).Return(device, statusOK)
 			if tt.wantRender {
 				devices.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, name, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
-				devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), gomock.Any(), image, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
+				devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), image, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
 			}
 			event := createTestEvent(domain.DeviceKind, domain.EventReasonDeltaGenerationCompleted, name)
 			if tt.eventGeneration != "" {
@@ -2136,7 +1898,7 @@ func TestRenderDeviceRepositoryReferenceOutcomes(t *testing.T) {
 				if tt.outcome == common.RepositoryRefsStale {
 					renderStatus = domain.StatusConflict("device generation changed")
 				}
-				devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), gomock.Any(), image, gomock.Any(), gomock.Any(), gomock.Any(), deviceservice.RenderedDeviceOptions{ExpectedGeneration: &generation}).Return(renderStatus)
+				devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), image, gomock.Any(), gomock.Any(), gomock.Any(), deviceservice.RenderedDeviceOptions{ExpectedGeneration: &generation}).Return(renderStatus)
 			} else {
 				devices.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgID, name, gomock.Any()).DoAndReturn(
 					func(_ context.Context, _ uuid.UUID, _ string, conditions []domain.Condition) domain.Status {
@@ -2187,7 +1949,7 @@ func TestRenderDevice_WhenTheRenderedWriteIsHeldForFirmwareItShouldNotRecordARen
 	mockDeviceSvc := deviceservice.NewMockService(ctrl)
 	mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
 	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsIncomplete, statusOK)
-	mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+	mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(domain.NewFailureStatus(http.StatusConflict, domain.DeviceSpecValidReasonFirmwareUnsupported, "device is held"))
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
@@ -2235,7 +1997,7 @@ func TestRenderDevice_UnchangedSpecFirmwareHoldReconciliation(t *testing.T) {
 			mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
 			if tt.expectRender {
 				mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
-				mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
+				mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
 			}
 
 			event := createTestEvent(domain.DeviceKind, domain.EventReasonReferencedRepositoryUpdated, deviceName)
@@ -2285,7 +2047,7 @@ func TestRenderDevice_RedundantRolloutSelectionReconcilesFirmwareHold(t *testing
 			mockDeviceSvc := deviceservice.NewMockService(ctrl)
 			mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
 			mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
-			mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), false, gomock.Any(), gomock.Any()).
+			mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), gomock.Any(), gomock.Any(), false, gomock.Any(), gomock.Any()).
 				Return(statusOK)
 
 			event := createTestEvent(domain.DeviceKind, domain.EventReasonFleetRolloutDeviceSelected, deviceName)

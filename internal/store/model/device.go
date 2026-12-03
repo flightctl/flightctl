@@ -35,6 +35,8 @@ type Device struct {
 	// keeping the tag prevents GORM from attempting a column type migration.
 	RenderedConfig *JSONField[json.RawMessage] `gorm:"type:jsonb"`
 
+	RenderedConfigResources *JSONField[json.RawMessage] `gorm:"type:jsonb"`
+
 	// Timestamp when the device was rendered
 	RenderTimestamp time.Time
 
@@ -305,6 +307,32 @@ func decryptRenderedField(ctx context.Context, field *JSONField[json.RawMessage]
 	return raw, nil
 }
 
+// DecryptRenderedFields returns the persisted rendered arrays without overlaying the live spec.
+func (d *Device) DecryptRenderedFields(ctx context.Context) (config, applications, resources []byte, err error) {
+	if config, err = decryptRenderedField(ctx, d.RenderedConfig); err != nil {
+		return nil, nil, nil, fmt.Errorf("decrypt rendered config: %w", err)
+	}
+	if resources, err = decryptRenderedField(ctx, d.RenderedConfigResources); err != nil {
+		return nil, nil, nil, fmt.Errorf("decrypt rendered config resources: %w", err)
+	}
+	if applications, err = decryptRenderedField(ctx, d.RenderedApplications); err != nil {
+		return nil, nil, nil, fmt.Errorf("decrypt rendered applications: %w", err)
+	}
+	return config, applications, resources, nil
+}
+
+func (d *Device) withholdUnsupportedLiveSpecFields(spec *domain.DeviceSpec, capabilities []domain.AgentCapabilityDefinition) {
+	var info *domain.DeviceSystemInfo
+	if d.Status != nil {
+		info = &d.Status.Data.SystemInfo
+	}
+	for _, capability := range capabilities {
+		if capability.WithholdFromSpec != nil && !capability.Supported(info) {
+			capability.WithholdFromSpec(spec)
+		}
+	}
+}
+
 func (d *Device) ToApiResource(opts ...APIResourceOption) (*domain.Device, error) {
 	if d == nil {
 		return &domain.Device{}, nil
@@ -321,9 +349,6 @@ func (d *Device) ToApiResource(opts ...APIResourceOption) (*domain.Device, error
 	}
 
 	if apiOpts.isRendered {
-		if !deviceSupportsOneTimeWindows(d.Status) {
-			stripOneTimeWindows(&spec)
-		}
 		ctx := apiOpts.ctx
 		if ctx == nil {
 			ctx = context.Background()
@@ -364,28 +389,36 @@ func (d *Device) ToApiResource(opts ...APIResourceOption) (*domain.Device, error
 		// TODO: handle multiple consoles, for now we just encapsulate our one console in a list
 		spec.Consoles = &consoles
 
-		if data, err := decryptRenderedField(ctx, d.RenderedConfig); err != nil {
-			return nil, fmt.Errorf("decrypt rendered config: %w", err)
-		} else if data != nil {
-			var config []domain.ConfigProviderSpec
-			if err := json.Unmarshal(data, &config); err != nil {
+		config, applications, resources, err := d.DecryptRenderedFields(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if config != nil {
+			var items []domain.ConfigProviderSpec
+			if err := json.Unmarshal(config, &items); err != nil {
 				return nil, fmt.Errorf("unmarshal rendered config: %w", err)
 			}
-			spec.Config = &config
+			spec.Config = &items
 		}
-		if data, err := decryptRenderedField(ctx, d.RenderedApplications); err != nil {
-			return nil, fmt.Errorf("decrypt rendered applications: %w", err)
-		} else if data != nil {
-			var apps []domain.ApplicationProviderSpec
-			if err := json.Unmarshal(data, &apps); err != nil {
+		if resources != nil {
+			var items []domain.ConfigResource
+			if err := json.Unmarshal(resources, &items); err != nil {
+				return nil, fmt.Errorf("unmarshal rendered config resources: %w", err)
+			}
+			spec.ConfigResources = &items
+		}
+		if applications != nil {
+			var items []domain.ApplicationProviderSpec
+			if err := json.Unmarshal(applications, &items); err != nil {
 				return nil, fmt.Errorf("unmarshal rendered applications: %w", err)
 			}
-			spec.Applications = &apps
+			spec.Applications = &items
 		}
 
 		if d.RenderedOs != nil && d.RenderedOs.Data.Image != "" {
 			spec.Os = &d.RenderedOs.Data
 		}
+		d.withholdUnsupportedLiveSpecFields(&spec, domain.AgentCapabilities())
 	}
 
 	status := domain.NewDeviceStatus()
@@ -413,38 +446,6 @@ func (d *Device) ToApiResource(opts ...APIResourceOption) (*domain.Device, error
 		Spec:   &spec,
 		Status: &status,
 	}, nil
-}
-
-func deviceSupportsOneTimeWindows(status *JSONField[domain.DeviceStatus]) bool {
-	return status != nil && domain.DeviceStatusSupportsOneTimeWindows(&status.Data)
-}
-
-// stripOneTimeWindows returns a rendered-spec copy without one-time windows.
-// Keep the stored desired spec untouched: ToApiResource may be called for a
-// blocked device while the live spec still contains windows that its agent
-// cannot consume.
-func stripOneTimeWindows(spec *domain.DeviceSpec) {
-	if spec == nil || spec.UpdatePolicy == nil {
-		return
-	}
-
-	policy := *spec.UpdatePolicy
-	policy.DownloadSchedule = stripOneTimeWindowsFromSchedule(policy.DownloadSchedule)
-	policy.UpdateSchedule = stripOneTimeWindowsFromSchedule(policy.UpdateSchedule)
-	spec.UpdatePolicy = &policy
-}
-
-func stripOneTimeWindowsFromSchedule(schedule *domain.UpdateSchedule) *domain.UpdateSchedule {
-	if schedule == nil || schedule.OneTimeWindows == nil {
-		return schedule
-	}
-
-	scheduleCopy := *schedule
-	scheduleCopy.OneTimeWindows = nil
-	if scheduleCopy.At == "" && scheduleCopy.StartGraceDuration == "" {
-		return nil
-	}
-	return &scheduleCopy
 }
 
 func DevicesToApiResource[D DeviceType](devices []D, cont *string, numRemaining *int64) (domain.DeviceList, error) {

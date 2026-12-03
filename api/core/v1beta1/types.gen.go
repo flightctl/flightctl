@@ -108,13 +108,13 @@ const (
 	ConditionTypeCertificateSigningRequestDenied      ConditionType = "Denied"
 	ConditionTypeCertificateSigningRequestFailed      ConditionType = "Failed"
 	ConditionTypeCertificateSigningRequestTPMVerified ConditionType = "TPMVerified"
+	ConditionTypeDeviceAgentCompatible                ConditionType = "AgentCompatible"
 	ConditionTypeDeviceDecommissioning                ConditionType = "DeviceDecommissioning"
 	ConditionTypeDeviceDeltaPreparing                 ConditionType = "DeviceDeltaPreparing"
 	ConditionTypeDeviceEnrollmentCredentialRevoked    ConditionType = "EnrollmentCredentialRevoked"
 	ConditionTypeDeviceEnrollmentHooks                ConditionType = "EnrollmentHooks"
 	ConditionTypeDeviceLabelsSynced                   ConditionType = "LabelsSynced"
 	ConditionTypeDeviceMultipleOwners                 ConditionType = "MultipleOwners"
-	ConditionTypeDeviceOneTimeWindowsCompatible       ConditionType = "OneTimeWindowsCompatible"
 	ConditionTypeDeviceSpecValid                      ConditionType = "SpecValid"
 	ConditionTypeDeviceUpdating                       ConditionType = "Updating"
 	ConditionTypeEnrollmentRequestApproved            ConditionType = "Approved"
@@ -632,14 +632,13 @@ const (
 
 // Defines values for ResourceUpdatedDetailsUpdatedFields.
 const (
-	Labels                                   ResourceUpdatedDetailsUpdatedFields = "labels"
-	Owner                                    ResourceUpdatedDetailsUpdatedFields = "owner"
-	Spec                                     ResourceUpdatedDetailsUpdatedFields = "spec"
-	SpecSelector                             ResourceUpdatedDetailsUpdatedFields = "spec.selector"
-	SpecTemplate                             ResourceUpdatedDetailsUpdatedFields = "spec.template"
-	StatusCapabilitiesOneTimeWindowsEligible ResourceUpdatedDetailsUpdatedFields = "status.capabilities.oneTimeWindowsEligible"
-	StatusConditionsEnrollmentHooks          ResourceUpdatedDetailsUpdatedFields = "status.conditions.EnrollmentHooks"
-	StatusFirmware                           ResourceUpdatedDetailsUpdatedFields = "status.firmware"
+	Labels                          ResourceUpdatedDetailsUpdatedFields = "labels"
+	Owner                           ResourceUpdatedDetailsUpdatedFields = "owner"
+	Spec                            ResourceUpdatedDetailsUpdatedFields = "spec"
+	SpecSelector                    ResourceUpdatedDetailsUpdatedFields = "spec.selector"
+	SpecTemplate                    ResourceUpdatedDetailsUpdatedFields = "spec.template"
+	StatusConditionsEnrollmentHooks ResourceUpdatedDetailsUpdatedFields = "status.conditions.EnrollmentHooks"
+	StatusFirmware                  ResourceUpdatedDetailsUpdatedFields = "status.firmware"
 )
 
 // Defines values for Rfc7662IntrospectionSpecType.
@@ -1512,9 +1511,6 @@ type DeviceApplicationsSummaryStatus struct {
 
 // DeviceCapabilities Capabilities reported by the device agent.
 type DeviceCapabilities struct {
-	// OneTimeWindowsEligible Whether this device can consume schedules containing one-time maintenance windows. Omitted when the agent does not report the capability.
-	OneTimeWindowsEligible *bool `json:"oneTimeWindowsEligible,omitempty"`
-
 	// OsMode Deprecated since v1.4 and will be removed in a future release. Use status.systemInfo.osMode instead. The service reads status.systemInfo.osMode and only falls back to this field for devices reported by older agents that do not populate systemInfo.
 	// Deprecated: Deprecated since v1.4 and will be removed in a future release. Use status.systemInfo.osMode instead.
 	OsMode *OsModeType `json:"osMode,omitempty"`
@@ -1940,6 +1936,9 @@ type DeviceSystemInfo struct {
 	// BootcVersion Version reported by `bootc --version`. Absent when bootc is not installed or the version command fails.
 	BootcVersion *string `json:"bootcVersion,omitempty"`
 
+	// ConfigResourcesSupported Whether the agent supports registry configuration resources. Only true permits generated registry configuration resources. Omitted when the agent does not report support.
+	ConfigResourcesSupported *bool `json:"configResourcesSupported,omitempty"`
+
 	// CustomInfo User-defined information about the device.
 	CustomInfo *CustomDeviceInfo `json:"customInfo,omitempty"`
 
@@ -1954,6 +1953,9 @@ type DeviceSystemInfo struct {
 
 	// OciDeltaVersion Version reported by `oci-delta --version`, or from Go module build information when that flag is unsupported. Absent when oci-delta is not installed or its version cannot be determined.
 	OciDeltaVersion *string `json:"ociDeltaVersion,omitempty"`
+
+	// OneTimeWindowsEligible Whether this device can consume schedules containing one-time maintenance windows. Omitted when the agent does not report the capability.
+	OneTimeWindowsEligible *bool `json:"oneTimeWindowsEligible,omitempty"`
 
 	// OperatingSystem The Operating System reported by the device.
 	OperatingSystem string `json:"operatingSystem"`
@@ -5017,6 +5019,14 @@ func (a *DeviceSystemInfo) UnmarshalJSON(b []byte) error {
 		delete(object, "bootcVersion")
 	}
 
+	if raw, found := object["configResourcesSupported"]; found {
+		err = json.Unmarshal(raw, &a.ConfigResourcesSupported)
+		if err != nil {
+			return fmt.Errorf("error reading 'configResourcesSupported': %w", err)
+		}
+		delete(object, "configResourcesSupported")
+	}
+
 	if raw, found := object["customInfo"]; found {
 		err = json.Unmarshal(raw, &a.CustomInfo)
 		if err != nil {
@@ -5055,6 +5065,14 @@ func (a *DeviceSystemInfo) UnmarshalJSON(b []byte) error {
 			return fmt.Errorf("error reading 'ociDeltaVersion': %w", err)
 		}
 		delete(object, "ociDeltaVersion")
+	}
+
+	if raw, found := object["oneTimeWindowsEligible"]; found {
+		err = json.Unmarshal(raw, &a.OneTimeWindowsEligible)
+		if err != nil {
+			return fmt.Errorf("error reading 'oneTimeWindowsEligible': %w", err)
+		}
+		delete(object, "oneTimeWindowsEligible")
 	}
 
 	if raw, found := object["operatingSystem"]; found {
@@ -5114,6 +5132,13 @@ func (a DeviceSystemInfo) MarshalJSON() ([]byte, error) {
 		}
 	}
 
+	if a.ConfigResourcesSupported != nil {
+		object["configResourcesSupported"], err = json.Marshal(a.ConfigResourcesSupported)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'configResourcesSupported': %w", err)
+		}
+	}
+
 	if a.CustomInfo != nil {
 		object["customInfo"], err = json.Marshal(a.CustomInfo)
 		if err != nil {
@@ -5146,6 +5171,13 @@ func (a DeviceSystemInfo) MarshalJSON() ([]byte, error) {
 		object["ociDeltaVersion"], err = json.Marshal(a.OciDeltaVersion)
 		if err != nil {
 			return nil, fmt.Errorf("error marshaling 'ociDeltaVersion': %w", err)
+		}
+	}
+
+	if a.OneTimeWindowsEligible != nil {
+		object["oneTimeWindowsEligible"], err = json.Marshal(a.OneTimeWindowsEligible)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'oneTimeWindowsEligible': %w", err)
 		}
 	}
 
