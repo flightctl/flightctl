@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/internal/config"
-	"github.com/flightctl/flightctl/internal/tasks"
+	"github.com/flightctl/flightctl/internal/tasks/packagemode"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 )
@@ -24,7 +24,7 @@ func TestMigrateOsGuardsValidate(t *testing.T) {
 		name       string
 		mutate     func(*MigrateOsGuardsOptions)
 		wantErr    string
-		wantTarget tasks.OsGuardTarget
+		wantTarget packagemode.OsGuardTarget
 	}{
 		{
 			name: "When undo names an organization and an operation it should be accepted",
@@ -33,7 +33,7 @@ func TestMigrateOsGuardsValidate(t *testing.T) {
 				o.OrgID = org
 				o.OperationID = "op-1"
 			},
-			wantTarget: tasks.OsGuardTargetPredicate,
+			wantTarget: packagemode.OsGuardTargetPredicate,
 		},
 		{
 			name: "When rolling back to a literal it should select the literal target",
@@ -42,7 +42,7 @@ func TestMigrateOsGuardsValidate(t *testing.T) {
 				o.OrgID = org
 				o.OperationID = "op-1"
 			},
-			wantTarget: tasks.OsGuardTargetLiteral,
+			wantTarget: packagemode.OsGuardTargetLiteral,
 		},
 		{
 			name: "When verifying it should not require an operation",
@@ -51,7 +51,7 @@ func TestMigrateOsGuardsValidate(t *testing.T) {
 				o.OrgID = org
 				o.Verify = true
 			},
-			wantTarget: tasks.OsGuardTargetLiteral,
+			wantTarget: packagemode.OsGuardTargetLiteral,
 		},
 		{
 			name: "When no form is named it should be rejected",
