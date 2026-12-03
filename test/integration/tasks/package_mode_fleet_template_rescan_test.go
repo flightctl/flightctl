@@ -1,7 +1,7 @@
 package tasks_test
 
 import (
-	"github.com/flightctl/flightctl/internal/tasks"
+	"github.com/flightctl/flightctl/internal/tasks/packagemode"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -20,7 +20,7 @@ var _ = Describe("PackageModeFleetTemplateRescan", func() {
 			Expect(f.image("second")).To(Equal("quay.io/org/os:v9"),
 				"a completed migration must not revisit the organization")
 
-			Expect(tasks.ResetForwardOsGuardScan(f.ctx, f.checkpointSvc, f.orgID)).To(Succeed())
+			Expect(packagemode.ResetForwardOsGuardScan(f.ctx, f.checkpointSvc, f.orgID)).To(Succeed())
 
 			firstBefore := f.resourceVersion("first")
 			f.forwardTask().Poll(f.ctx, f.orgID)
@@ -31,14 +31,14 @@ var _ = Describe("PackageModeFleetTemplateRescan", func() {
 
 		It("should be idempotent and leave a rollback's progress alone", func() {
 			f.createFleet("guarded", osGuardHelperForm, nil)
-			f.reverseTask(tasks.OsGuardTargetLiteral, "op-1", false).Poll(f.ctx, f.orgID)
+			f.reverseTask(packagemode.OsGuardTargetLiteral, "op-1", false).Poll(f.ctx, f.orgID)
 			rolledBack := f.resourceVersion("guarded")
 
-			Expect(tasks.ResetForwardOsGuardScan(f.ctx, f.checkpointSvc, f.orgID)).To(Succeed())
-			Expect(tasks.ResetForwardOsGuardScan(f.ctx, f.checkpointSvc, f.orgID)).To(Succeed())
+			Expect(packagemode.ResetForwardOsGuardScan(f.ctx, f.checkpointSvc, f.orgID)).To(Succeed())
+			Expect(packagemode.ResetForwardOsGuardScan(f.ctx, f.checkpointSvc, f.orgID)).To(Succeed())
 
 			// The rollback's own state is untouched, so it still reports done.
-			f.reverseTask(tasks.OsGuardTargetLiteral, "op-1", false).Poll(f.ctx, f.orgID)
+			f.reverseTask(packagemode.OsGuardTargetLiteral, "op-1", false).Poll(f.ctx, f.orgID)
 			Expect(f.resourceVersion("guarded")).To(Equal(rolledBack))
 		})
 	})
