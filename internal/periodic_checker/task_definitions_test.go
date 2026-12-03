@@ -7,7 +7,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/config"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
-	"github.com/flightctl/flightctl/internal/tasks"
+	"github.com/flightctl/flightctl/internal/tasks/packagemode"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
@@ -289,7 +289,7 @@ func TestPackageModeTemplateMigrationTaskMetadataAndConfiguration(t *testing.T) 
 }
 
 func TestPackageModeTemplateMigrationEnablementAndReverseConfiguration(t *testing.T) {
-	resolve := func(t *testing.T, raw string) tasks.PackageModeTemplateMigrationConfig {
+	resolve := func(t *testing.T, raw string) packagemode.PackageModeTemplateMigrationConfig {
 		t.Helper()
 		cfg := &config.Config{}
 		require.NoError(t, json.Unmarshal([]byte(raw), cfg))
@@ -321,14 +321,14 @@ func TestPackageModeTemplateMigrationEnablementAndReverseConfiguration(t *testin
 		resolved := resolve(t, `{"periodic":{"tasks":{"packageModeTemplateMigration":{
 			"reverse":{"enabled":true,"target":"literal","operationId":"op-1"}}}}}`)
 		require.True(t, resolved.Reverse)
-		require.Equal(t, tasks.OsGuardTargetLiteral, resolved.ReverseTarget)
+		require.Equal(t, packagemode.OsGuardTargetLiteral, resolved.ReverseTarget)
 		require.Equal(t, "op-1", resolved.OperationID)
 	})
 
 	t.Run("When the reverse target is unusable the task should refuse to run", func(t *testing.T) {
 		resolved := resolve(t, `{"periodic":{"tasks":{"packageModeTemplateMigration":{
 			"reverse":{"enabled":true,"target":"sideways","operationId":"op-1"}}}}}`)
-		_, err := tasks.NewPackageModeFleetTemplateMigrationTask(
+		_, err := packagemode.NewPackageModeFleetTemplateMigrationTask(
 			fleetservice.NewMockService(gomock.NewController(t)), nil, resolved, nil)
 		require.Error(t, err, "a bad reverse target must not silently fall back to a forward run")
 	})
