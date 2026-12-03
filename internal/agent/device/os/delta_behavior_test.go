@@ -2,14 +2,9 @@ package os
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
@@ -33,9 +28,6 @@ import (
 func TestOSPreparationUsesRegistrySettingsForEachReference(t *testing.T) {
 	const hint = "deltas.example.com:5000/systems/delta:v2"
 	const dataDir = "/var/lib/flightctl"
-	caFixture := httptest.NewTLSServer(http.NotFoundHandler())
-	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caFixture.Certificate().Raw})
-	caFixture.Close()
 	for _, tc := range []struct {
 		name     string
 		hint     *string
@@ -54,10 +46,10 @@ func TestOSPreparationUsesRegistrySettingsForEachReference(t *testing.T) {
 				require.NoError(t, rw.MkdirAll(dir, 0o755))
 			}
 			var resources []v1beta1.ConfigResource
-			payload := fmt.Sprintf(`[
-				{"name":"registry:quay.io","type":"registry","registry":"quay.io","scheme":"https","skipServerVerification":false,"ca.crt":%q,"access":[{"scope":"acme/os","authentication":{"authType":"docker","username":"os","password":"target"},"consumers":[{"type":"os","user":"root"}]}]},
+			const payload = `[
+				{"name":"registry:quay.io","type":"registry","registry":"quay.io","scheme":"https","skipServerVerification":false,"access":[{"scope":"acme/os","authentication":{"authType":"docker","username":"os","password":"target"},"consumers":[{"type":"os","user":"root"}]}]},
 				{"name":"registry:deltas.example.com:5000","type":"registry","registry":"deltas.example.com:5000","scheme":"http","skipServerVerification":false,"access":[{"scope":"systems/delta","authentication":{"authType":"docker","username":"os","password":"delta"},"consumers":[{"type":"os","user":"root"}]}]}
-			]`, base64.StdEncoding.EncodeToString(ca))
+			]`
 			require.NoError(t, json.Unmarshal([]byte(payload), &resources))
 			desired := &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: testDesiredImage, DeltaImage: tc.hint}, ConfigResources: &resources}
 			current := &v1beta1.DeviceSpec{}
@@ -66,7 +58,6 @@ func TestOSPreparationUsesRegistrySettingsForEachReference(t *testing.T) {
 			require.NoError(t, registry.BeforeUpdate(t.Context(), current, desired))
 			authFile, ok := registry.StagedPath(consts.OSTreeAuthPath)
 			require.True(t, ok)
-			certDir := filepath.Join(root, consts.ContainersCertsDir, "quay.io")
 			logger := log.NewPrefixLogger("test")
 			resolver := dependency.NewPullConfigResolver(logger, factory, dependency.WithGeneratedConfigSource(registry))
 			resolver.BeforeUpdate(desired)
@@ -90,20 +81,18 @@ func TestOSPreparationUsesRegistrySettingsForEachReference(t *testing.T) {
 				copyArgs = []any{"--src-tls-verify=false"}
 			} else {
 				ref = testDeltaRef
-				inspectArgs = []string{"--cert-dir", certDir}
-				copyArgs = []any{"--src-cert-dir", certDir}
 				exec.EXPECT().ExecuteWithContext(gomock.Any(), "flightctl-agent", "registry-referrers", "--image", testTargetRepo+"@"+testSourceDigest,
-					"--timeout", "2m0s", "--authfile", authFile, "--cert-dir", certDir).Return(testReferrersJSON, "", 0)
+					"--timeout", "2m0s", "--authfile", authFile).Return(testReferrersJSON, "", 0)
 			}
 			manifest := fmt.Sprintf(`{"artifactType":%q,"subject":{"digest":%q,"mediaType":"application/vnd.oci.image.manifest.v1+json","size":100},"annotations":{"io.github.containers.delta.source":%q},"config":{"digest":%q,"mediaType":"application/vnd.oci.image.config.v1+json","size":2},"layers":[{"digest":%q,"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","size":10}]}`,
 				delta.ArtifactType, testSourceDigest, testSourceDigest, testSourceDigest, testDeltaDigest)
 			exec.EXPECT().ExecuteWithContext(gomock.Any(), "skopeo", append([]string{"inspect", "--raw", "docker://" + ref, "--authfile", authFile}, inspectArgs...)).Return(manifest, "", 0)
-			exec.EXPECT().ExecuteWithContext(gomock.Any(), "skopeo", "inspect", "--raw", "docker://"+testDesiredImage, "--authfile", authFile, "--cert-dir", certDir).
+			exec.EXPECT().ExecuteWithContext(gomock.Any(), "skopeo", "inspect", "--raw", "docker://"+testDesiredImage, "--authfile", authFile).
 				Return(targetPlatformIndexRaw(testSourceDigest), "", 0)
 			copy := exec.EXPECT().ExecuteWithContext(gomock.Any(), "skopeo", append([]any{"copy", "docker://" + ref, gomock.Any(), "--src-authfile", authFile}, copyArgs...)...)
 			if tc.fallback {
 				copy.Return("", "delta download failed", 1)
-				exec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "pull", testDesiredImage, "--authfile", authFile, "--cert-dir", certDir).
+				exec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "pull", testDesiredImage, "--authfile", authFile).
 					Return(testDeltaDigest, "", 0)
 				expectFullOSStage(bootc, testDesiredImage, testDeltaDigest)
 			} else {

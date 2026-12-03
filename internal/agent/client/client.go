@@ -118,8 +118,6 @@ type clientOptions struct {
 type RegistryTransport struct {
 	// Insecure marks endpoints that use containers/image insecure mode.
 	Insecure map[string]bool
-	// CertDirs identifies provisioned certificate directories for explicit lookup.
-	CertDirs map[string]string
 }
 
 // WithRegistryTransport passes staged transport settings to containers/image
@@ -130,17 +128,18 @@ func WithRegistryTransport(t RegistryTransport) ClientOption {
 	}
 }
 
-// registryEndpoint returns the normalized host and port of an explicit registry.
-// Runtimes resolve short names against their search registries.
-func registryEndpoint(image string) string {
+// insecureFor reports whether staged transport relaxes verification for
+// image. Runtimes resolve short names against their search registries, so
+// only references that name their registry receive the override.
+func (opts *clientOptions) insecureFor(image string) bool {
 	if !namesRegistry(image) {
-		return ""
+		return false
 	}
 	named, err := reference.ParseNormalizedNamed(image)
 	if err != nil {
-		return ""
+		return false
 	}
-	return reference.Domain(named)
+	return opts.registryTransport.Insecure[reference.Domain(named)]
 }
 
 // namesRegistry reports whether the first path component of image is a
@@ -155,14 +154,7 @@ func namesRegistry(image string) bool {
 // only ever relaxed, so authored or native policy is never overridden toward
 // verification.
 func (opts *clientOptions) appendTransportArgs(args []string, image, prefix string) []string {
-	endpoint := registryEndpoint(image)
-	if endpoint == "" {
-		return args
-	}
-	if dir := opts.registryTransport.CertDirs[endpoint]; dir != "" {
-		args = append(args, "--"+prefix+"cert-dir", dir)
-	}
-	if opts.registryTransport.Insecure[endpoint] {
+	if opts.insecureFor(image) {
 		args = append(args, "--"+prefix+"tls-verify=false")
 	}
 	return args

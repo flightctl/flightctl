@@ -138,6 +138,12 @@ func prepareOSImage(ctx SpecContext, work string, desired *v1beta1.DeviceSpec, t
 	factory := fileio.NewReadWriterFactory(root)
 	rw, err := factory(v1beta1.CurrentProcessUsername)
 	Expect(err).NotTo(HaveOccurred())
+	// Expose the simulated device's native trust files through the host tools' isolated home lookup.
+	home, err := os.UserHomeDir()
+	Expect(err).NotTo(HaveOccurred())
+	configDir := filepath.Join(home, ".config", "containers")
+	Expect(os.MkdirAll(configDir, 0o700)).To(Succeed())
+	Expect(os.Symlink(rw.PathFor(consts.ContainersCertsDir), filepath.Join(configDir, "certs.d"))).To(Succeed())
 	registry := registryconfig.NewManager(factory, dataDir)
 	DeferCleanup(registry.Cleanup)
 	resolver := dependency.NewPullConfigResolver(logger, factory, dependency.WithGeneratedConfigSource(registry))

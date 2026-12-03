@@ -291,61 +291,6 @@ func TestListRegistryReferrers(t *testing.T) {
 	}
 }
 
-func TestListRegistryReferrersExplicitCertificateDirectory(t *testing.T) {
-	const index = `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}`
-	const dir = "/var/lib/flightctl/registry-certs"
-	subject := digest.FromString("OS image")
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v2/systems/os/referrers/"+subject.String() {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", ocispec.MediaTypeImageIndex)
-		w.Header().Set("Docker-Content-Digest", digest.FromString(index).String())
-		_, _ = w.Write([]byte(index))
-	}))
-	t.Cleanup(server.Close)
-	host := strings.TrimPrefix(server.URL, "https://")
-	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
-	for _, tc := range []struct {
-		name   string
-		cert   []byte
-		native bool
-		err    string
-	}{
-		{name: "When the endpoint has an explicit CA it should trust the registry", cert: ca},
-		{name: "When the directory is missing it should leave native registry trust unused", native: true, err: "certificate signed by unknown authority"},
-		{name: "When the directory has an invalid CA it should return the certificate error", cert: []byte("invalid CA bytes"), native: true, err: "invalid registry CA certificate"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rw, err := fileio.NewReadWriterFactory(t.TempDir())("")
-			require.NoError(t, err)
-			require.NoError(t, rw.MkdirAll("/etc/containers", 0o755))
-			require.NoError(t, rw.WriteFile("/etc/containers/registries.conf", nil, 0o600))
-			writeCA := func(dir string, data []byte) {
-				require.NoError(t, rw.MkdirAll(dir, 0o755))
-				require.NoError(t, rw.WriteFile(filepath.Join(dir, "ca.crt"), data, 0o600))
-			}
-			if tc.cert != nil {
-				writeCA(dir, tc.cert)
-			}
-			if tc.native {
-				writeCA(filepath.Join("/etc/containers/certs.d", host), ca)
-			}
-			got, err := ListRegistryReferrers(t.Context(), rw, host+"/systems/os@"+subject.String(),
-				WithRegistryTransport(RegistryTransport{CertDirs: map[string]string{host: dir}}))
-			if tc.err == "" {
-				require.NoError(t, err)
-				require.NotNil(t, got)
-				require.Empty(t, got.Manifests)
-			} else {
-				require.ErrorContains(t, err, tc.err)
-				require.Nil(t, got)
-			}
-		})
-	}
-}
-
 // stagedInsecureTransport marks endpoint insecure; an empty endpoint stages
 // nothing.
 func stagedInsecureTransport(endpoint string) ClientOption {
@@ -402,7 +347,7 @@ func TestRegistryTLSConfigLoadsClientCertificates(t *testing.T) {
 	require.NoError(rw.MkdirAll(dir, 0755))
 	require.NoError(rw.WriteFile(dir+"/client.cert", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}), 0600))
 	require.NoError(rw.WriteFile(dir+"/client.key", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), 0600))
-	config, err := registryTLSConfig(rw, "registry.invalid", false, "")
+	config, err := registryTLSConfig(rw, "registry.invalid", false)
 	require.NoError(err)
 	require.Len(config.Certificates, 1)
 	require.False(config.InsecureSkipVerify)

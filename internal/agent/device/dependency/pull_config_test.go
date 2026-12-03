@@ -44,38 +44,42 @@ func TestPullConfigResolverGeneratedPathPrecedence(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, rw.WriteFile(live, []byte("on disk"), 0o600))
 	source := stagedConfig{generated: make(map[string]string)}
-	resolver := NewPullConfigResolver(log.NewPrefixLogger("test"), factory, WithGeneratedConfigSource(source))
+	logger := log.NewPrefixLogger("test")
+	resolver := NewPullConfigResolver(logger, factory, WithGeneratedConfigSource(source))
 	t.Cleanup(resolver.Cleanup)
 	resolver.BeforeUpdate(&v1beta1.DeviceSpec{})
-	var path string
-	capture := func(p string) client.ClientOption {
-		path = p
-		return client.WithPullSecret(p)
-	}
-	options := resolver.Options(PullConfigSpec{Paths: []string{live}, OptionFn: capture, UseGenerated: true})
+	options := resolver.Options(PullConfigSpec{Paths: []string{live}, OptionFn: client.WithPullSecret, UseGenerated: true})
 
-	require.Len(t, options(), 1)
-	require.Equal(t, live, path)
-	for _, stage := range []string{"/tmp/auth-first", "/tmp/auth-second"} {
-		source.generated[live] = stage
-		require.Len(t, options(), 1)
-		require.Equal(t, stage, path)
+	const image = "quay.io/example/private:latest"
+	exec := executer.NewMockExecuter(gomock.NewController(t))
+	podman := client.NewPodman(logger, exec, rw, poll.Config{BaseDelay: time.Millisecond, Factor: 1, MaxSteps: 1})
+	assertPull := func(opts ClientOptsFn, path string) {
+		t.Helper()
+		exec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", []string{"pull", image, "--authfile", path}).Return("digest", "", 0)
+		_, err := podman.Pull(t.Context(), image, opts()...)
+		require.NoError(t, err)
 	}
-	otherContext := resolver.Options(PullConfigSpec{Paths: []string{live}, OptionFn: capture})
-	require.Len(t, otherContext(), 1)
-	require.Equal(t, live, path)
+	assertPull(options, live)
+	for _, stage := range []string{"/tmp/auth-first", "/tmp/auth-second"} {
+		require.NoError(t, rw.WriteFile(stage, []byte(`{"auths":{}}`), 0o600))
+		source.generated[live] = stage
+		assertPull(options, stage)
+	}
+	otherContext := resolver.Options(PullConfigSpec{Paths: []string{live}, OptionFn: client.WithPullSecret})
+	assertPull(otherContext, live)
+
+	source.generated[live] = "/tmp/missing-auth"
+	_, err = podman.Pull(t.Context(), image, options()...)
+	require.ErrorContains(t, err, "required pull secret")
+
 	resolver.BeforeUpdate(&v1beta1.DeviceSpec{})
 	delete(source.generated, live)
-	require.Len(t, options(), 1)
-	require.Equal(t, live, path)
+	assertPull(options, live)
 }
 
 func TestPullConfigResolverStagedRegistryTransport(t *testing.T) {
 	const image = "registry.example.com:5000/app:v1"
-	staged := client.RegistryTransport{
-		Insecure: map[string]bool{"registry.example.com:5000": true},
-		CertDirs: map[string]string{"registry.example.com:5000": "/certs/registry"},
-	}
+	staged := client.RegistryTransport{Insecure: map[string]bool{"registry.example.com:5000": true}}
 	for _, tc := range []struct {
 		name      string
 		transport client.RegistryTransport
@@ -87,16 +91,6 @@ func TestPullConfigResolverStagedRegistryTransport(t *testing.T) {
 			name: "When a container pull uses generated configuration it should pass the staged transport", transport: staged,
 			specs: []PullConfigSpec{{OptionFn: client.WithPullSecret, UseGenerated: true}},
 			args:  []string{"--tls-verify=false"},
-		},
-		{
-			name: "When explicit CA directories are enabled they should reach the pull with transport settings", transport: staged,
-			specs: []PullConfigSpec{{UseGenerated: true, UseGeneratedCertDirs: true}},
-			args:  []string{"--cert-dir", "/certs/registry", "--tls-verify=false"},
-		},
-		{
-			name: "When only a CA directory is staged it should preserve TLS verification", transport: client.RegistryTransport{CertDirs: staged.CertDirs},
-			specs: []PullConfigSpec{{UseGenerated: true, UseGeneratedCertDirs: true}},
-			args:  []string{"--cert-dir", "/certs/registry"},
 		},
 		{
 			name: "When a pull does not use generated configuration it should not pass the staged transport", transport: staged,
@@ -246,7 +240,7 @@ func TestOSPullAuth(t *testing.T) {
 			}
 			resolver.BeforeUpdate(desired)
 			opts := resolver.Options(PullConfigSpec{
-				Paths: []string{consts.OSTreeAuthPath}, OptionFn: client.WithPullSecret, UseGenerated: true, RequireStagedAuth: true,
+				Paths: []string{consts.OSTreeAuthPath}, OptionFn: client.WithPullSecret, UseGenerated: true,
 			})
 			exec := executer.NewMockExecuter(gomock.NewController(t))
 			rw := fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter())
