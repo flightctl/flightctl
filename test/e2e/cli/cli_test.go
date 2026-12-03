@@ -1559,7 +1559,11 @@ func fleetWithScheduleRoundTrip(name string, harness *e2e.Harness) v1beta1.Fleet
 	downloadAt := v1beta1.CronExpression("0 3 * * 1")
 	downloadDuration := v1beta1.Duration("1h")
 	downloadTimeZone := v1beta1.TimeZone("Asia/Jerusalem")
+	downloadWindowTimeZone := v1beta1.TimeZone("America/New_York")
+	downloadWindowTimeZone2 := v1beta1.TimeZone("Asia/Tokyo")
 	updateTimeZone := v1beta1.TimeZone("UTC")
+	updateWindowTimeZone := v1beta1.TimeZone("Europe/Paris")
+	updateWindowTimeZone2 := v1beta1.TimeZone("America/Los_Angeles")
 
 	fleet := v1beta1.Fleet{
 		ApiVersion: v1beta1.FleetAPIVersion,
@@ -1581,6 +1585,16 @@ func fleetWithScheduleRoundTrip(name string, harness *e2e.Harness) v1beta1.Fleet
 				Date:               "2026-12-01",
 				StartTime:          "22:00",
 				StartGraceDuration: "90m",
+				TimeZone:           &downloadWindowTimeZone,
+			}, {
+				Date:               "2026-12-02",
+				StartTime:          "08:00",
+				StartGraceDuration: "45m",
+				TimeZone:           &downloadWindowTimeZone2,
+			}, {
+				Date:               "2026-12-03",
+				StartTime:          "12:00",
+				StartGraceDuration: "30m",
 			}},
 		},
 		UpdateSchedule: &v1beta1.UpdateSchedule{
@@ -1589,6 +1603,12 @@ func fleetWithScheduleRoundTrip(name string, harness *e2e.Harness) v1beta1.Fleet
 				Date:               "2000-01-01",
 				StartTime:          "00:00",
 				StartGraceDuration: "2h",
+				TimeZone:           &updateWindowTimeZone,
+			}, {
+				Date:               "2000-01-02",
+				StartTime:          "12:00",
+				StartGraceDuration: "1h",
+				TimeZone:           &updateWindowTimeZone2,
 			}},
 		},
 	}

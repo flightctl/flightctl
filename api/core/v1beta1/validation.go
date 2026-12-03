@@ -735,6 +735,12 @@ func validateOneTimeWindow(index int, window OneTimeWindow) []error {
 		allErrs = append(allErrs, fmt.Errorf("%s.startGraceDuration must be positive", fieldPrefix))
 	}
 
+	if window.TimeZone != nil {
+		for _, err := range validateTimeZone(lo.FromPtr(window.TimeZone)) {
+			allErrs = append(allErrs, fmt.Errorf("%s.timeZone: %w", fieldPrefix, err))
+		}
+	}
+
 	return allErrs
 }
 

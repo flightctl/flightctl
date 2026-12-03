@@ -1654,6 +1654,89 @@ var _ = Describe("DeviceRender", func() {
 		})
 	})
 
+	Context("per-window time zone compatibility", func() {
+		It("When a schedule has a per-window time zone it should block agents without the capability", func() {
+			timeZone := api.TimeZone("America/New_York")
+			schedule := func() *api.UpdateSchedule {
+				return &api.UpdateSchedule{
+					OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
+						Date:               "2030-01-02",
+						StartTime:          "03:04",
+						StartGraceDuration: "1h",
+						TimeZone:           &timeZone,
+					}}),
+				}
+			}
+			policy := func() *api.DeviceUpdatePolicySpec {
+				return &api.DeviceUpdatePolicySpec{UpdateSchedule: schedule()}
+			}
+
+			name := fleetName + "-timezone-compatibility-" + uuid.New().String()[:8]
+			supportedName := deviceName + "-timezone-supported-" + uuid.New().String()[:8]
+			blockedName := deviceName + "-timezone-blocked-" + uuid.New().String()[:8]
+			fleet := &api.Fleet{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(name)},
+				Spec: api.FleetSpec{
+					Selector: &api.LabelSelector{MatchLabels: &map[string]string{"fleet": name}},
+					Template: struct {
+						Metadata *api.ObjectMeta `json:"metadata,omitempty"`
+						Spec     api.DeviceSpec  `json:"spec"`
+					}{Spec: api.DeviceSpec{UpdatePolicy: policy()}},
+				},
+			}
+			_, err := fleetStore.Create(ctx, orgId, fleet)
+			Expect(err).ToNot(HaveOccurred())
+			_, _, err = fleetStore.UpdateAnnotations(ctx, orgId, name, map[string]string{
+				api.FleetAnnotationTemplateVersion: "v1",
+			}, nil)
+			Expect(err).ToNot(HaveOccurred())
+
+			createDevice := func(deviceName string, timeZoneEligible *bool) {
+				status := api.NewDeviceStatus()
+				status.Capabilities = &api.DeviceCapabilities{
+					OneTimeWindowsEligible:        lo.ToPtr(true),
+					OneTimeWindowTimeZoneEligible: timeZoneEligible,
+				}
+				device := &api.Device{
+					Metadata: api.ObjectMeta{
+						Name:        lo.ToPtr(deviceName),
+						Owner:       lo.ToPtr("Fleet/" + name),
+						Annotations: &map[string]string{api.DeviceAnnotationTemplateVersion: "v1"},
+					},
+					Spec:   &api.DeviceSpec{UpdatePolicy: policy()},
+					Status: &status,
+				}
+				_, createErr := deviceStore.Create(ctx, orgId, device, nil)
+				Expect(createErr).ToNot(HaveOccurred())
+			}
+			createDevice(supportedName, lo.ToPtr(true))
+			createDevice(blockedName, nil)
+
+			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, &mockK8sClient{}, kvStoreInst, nil)
+			for _, name := range []string{supportedName, blockedName} {
+				err = logic.RenderDevice(ctx, orgId, api.Event{
+					Reason:         api.EventReasonResourceUpdated,
+					InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: name},
+				})
+				Expect(err).ToNot(HaveOccurred())
+			}
+
+			renderedSupported, err := deviceStore.GetRendered(ctx, orgId, supportedName, nil, "")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(renderedSupported.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows).ToNot(BeNil())
+
+			_, err = deviceStore.GetRendered(ctx, orgId, blockedName, nil, "")
+			Expect(err).To(MatchError(flterrors.ErrNoRenderedVersion))
+			blockedDevice, err := deviceStore.Get(ctx, orgId, blockedName)
+			Expect(err).ToNot(HaveOccurred())
+			compatibility := api.FindStatusCondition(blockedDevice.Status.Conditions, api.ConditionTypeDeviceOneTimeWindowsCompatible)
+			Expect(compatibility).ToNot(BeNil())
+			Expect(compatibility.Status).To(Equal(api.ConditionStatusFalse))
+			Expect(compatibility.Reason).To(Equal(api.OneTimeWindowTimeZoneUnsupportedReason))
+			Expect(compatibility.Message).To(Equal("Agent does not support per-window time zone overrides"))
+		})
+	})
+
 	Context("OS delta hint after prepare resume", func() {
 		It("When a succeeded generation exists GetRenderedDevice should expose deltaImage and deltaSize", func() {
 			const (

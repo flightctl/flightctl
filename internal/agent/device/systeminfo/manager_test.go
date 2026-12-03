@@ -710,6 +710,8 @@ func TestStatusReportsSelectedBuiltInSources(t *testing.T) {
 	require.NotNil(deviceStatus.Capabilities)
 	require.NotNil(deviceStatus.Capabilities.OneTimeWindowsEligible)
 	require.True(*deviceStatus.Capabilities.OneTimeWindowsEligible)
+	require.NotNil(deviceStatus.Capabilities.OneTimeWindowTimeZoneEligible)
+	require.True(*deviceStatus.Capabilities.OneTimeWindowTimeZoneEligible)
 	require.Contains(deviceStatus.SystemInfoStatus.Statuses.SystemInfo, common.ArchitectureKey)
 	require.Empty(deviceStatus.SystemInfoStatus.Statuses.CustomInfo)
 	require.Nil(deviceStatus.SystemInfoStatus.Statuses.SystemInfo[common.ArchitectureKey].Message)

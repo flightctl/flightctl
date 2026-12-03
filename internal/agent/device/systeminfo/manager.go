@@ -201,10 +201,12 @@ func (m *manager) Status(ctx context.Context, deviceStatus *v1beta1.DeviceStatus
 	m.applyKVM(&deviceStatus.SystemInfo)
 
 	oneTimeWindowsEligible := true
+	oneTimeWindowTimeZoneEligible := true
 	if deviceStatus.Capabilities == nil {
 		deviceStatus.Capabilities = &v1beta1.DeviceCapabilities{}
 	}
 	deviceStatus.Capabilities.OneTimeWindowsEligible = &oneTimeWindowsEligible
+	deviceStatus.Capabilities.OneTimeWindowTimeZoneEligible = &oneTimeWindowTimeZoneEligible
 
 	return nil
 }

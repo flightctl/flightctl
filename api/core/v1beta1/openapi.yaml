@@ -8028,6 +8028,8 @@ components:
           x-go-type-skip-optional-pointer: true
         startGraceDuration:
           $ref: '#/components/schemas/Duration'
+        timeZone:
+          $ref: '#/components/schemas/TimeZone'
     TimeZone:
       type: string
       description: Time zone identifiers follow the IANA format AREA/LOCATION, where AREA represents a continent or ocean, and LOCATION specifies a particular site within that area, for example America/New_York, Europe/Paris. Only unambiguous 3-character time zones are supported ("GMT", "UTC").
@@ -8650,6 +8652,12 @@ components:
             Whether this device can consume schedules containing one-time
             maintenance windows. Omitted when the agent does not report the
             capability.
+        oneTimeWindowTimeZoneEligible:
+          type: boolean
+          description: >-
+            Whether this device can consume one-time maintenance windows with
+            per-window time zone overrides. Omitted when the agent does not
+            report the capability.
         osMode:
           allOf:
             - $ref: '#/components/schemas/OsModeType'
@@ -10998,7 +11006,7 @@ components:
           type: array
           items:
             type: string
-            enum: [owner, labels, spec, spec.selector, spec.template, status.conditions.EnrollmentHooks, status.firmware, status.capabilities.oneTimeWindowsEligible]
+            enum: [owner, labels, spec, spec.selector, spec.template, status.conditions.EnrollmentHooks, status.firmware, status.capabilities.oneTimeWindowsEligible, status.capabilities.oneTimeWindowTimeZoneEligible]
           description: List of fields that were updated in the resource.
         previousOwner:
           type: string
