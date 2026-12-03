@@ -81,7 +81,7 @@ func (o *ResetOsGuardScanOptions) Validate() error {
 }
 
 func (o *ResetOsGuardScanOptions) Run(ctx context.Context, out io.Writer) error {
-	cfg, err := config.LoadOrGenerate(o.ServiceConfig)
+	cfg, err := config.NewFromFile(o.ServiceConfig)
 	if err != nil {
 		return fmt.Errorf("reading service configuration %s: %w", o.ServiceConfig, err)
 	}
