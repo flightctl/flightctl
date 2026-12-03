@@ -165,14 +165,15 @@ const (
 	ApplicationLifecycleActionRestart = v1beta1.ApplicationLifecycleActionRestart
 
 	// Updated field constants with prefix (descriptive)
-	UpdatedFieldLabels                                   = v1beta1.Labels
-	UpdatedFieldOwner                                    = v1beta1.Owner
-	UpdatedFieldSpec                                     = v1beta1.Spec
-	UpdatedFieldSpecSelector                             = v1beta1.SpecSelector
-	UpdatedFieldSpecTemplate                             = v1beta1.SpecTemplate
-	UpdatedFieldEnrollmentHooksCondition                 = v1beta1.StatusConditionsEnrollmentHooks
-	UpdatedFieldStatusCapabilitiesOneTimeWindowsEligible = v1beta1.StatusCapabilitiesOneTimeWindowsEligible
-	UpdatedFieldStatusFirmware                           = v1beta1.StatusFirmware
+	UpdatedFieldLabels                                          = v1beta1.Labels
+	UpdatedFieldOwner                                           = v1beta1.Owner
+	UpdatedFieldSpec                                            = v1beta1.Spec
+	UpdatedFieldSpecSelector                                    = v1beta1.SpecSelector
+	UpdatedFieldSpecTemplate                                    = v1beta1.SpecTemplate
+	UpdatedFieldEnrollmentHooksCondition                        = v1beta1.StatusConditionsEnrollmentHooks
+	UpdatedFieldStatusCapabilitiesOneTimeWindowsEligible        = v1beta1.StatusCapabilitiesOneTimeWindowsEligible
+	UpdatedFieldStatusCapabilitiesOneTimeWindowTimeZoneEligible = v1beta1.StatusCapabilitiesOneTimeWindowTimeZoneEligible
+	UpdatedFieldStatusFirmware                                  = v1beta1.StatusFirmware
 
 	// Direct aliases for compatibility
 	Labels         = v1beta1.Labels

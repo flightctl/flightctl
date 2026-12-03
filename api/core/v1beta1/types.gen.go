@@ -632,14 +632,15 @@ const (
 
 // Defines values for ResourceUpdatedDetailsUpdatedFields.
 const (
-	Labels                                   ResourceUpdatedDetailsUpdatedFields = "labels"
-	Owner                                    ResourceUpdatedDetailsUpdatedFields = "owner"
-	Spec                                     ResourceUpdatedDetailsUpdatedFields = "spec"
-	SpecSelector                             ResourceUpdatedDetailsUpdatedFields = "spec.selector"
-	SpecTemplate                             ResourceUpdatedDetailsUpdatedFields = "spec.template"
-	StatusCapabilitiesOneTimeWindowsEligible ResourceUpdatedDetailsUpdatedFields = "status.capabilities.oneTimeWindowsEligible"
-	StatusConditionsEnrollmentHooks          ResourceUpdatedDetailsUpdatedFields = "status.conditions.EnrollmentHooks"
-	StatusFirmware                           ResourceUpdatedDetailsUpdatedFields = "status.firmware"
+	Labels                                          ResourceUpdatedDetailsUpdatedFields = "labels"
+	Owner                                           ResourceUpdatedDetailsUpdatedFields = "owner"
+	Spec                                            ResourceUpdatedDetailsUpdatedFields = "spec"
+	SpecSelector                                    ResourceUpdatedDetailsUpdatedFields = "spec.selector"
+	SpecTemplate                                    ResourceUpdatedDetailsUpdatedFields = "spec.template"
+	StatusCapabilitiesOneTimeWindowTimeZoneEligible ResourceUpdatedDetailsUpdatedFields = "status.capabilities.oneTimeWindowTimeZoneEligible"
+	StatusCapabilitiesOneTimeWindowsEligible        ResourceUpdatedDetailsUpdatedFields = "status.capabilities.oneTimeWindowsEligible"
+	StatusConditionsEnrollmentHooks                 ResourceUpdatedDetailsUpdatedFields = "status.conditions.EnrollmentHooks"
+	StatusFirmware                                  ResourceUpdatedDetailsUpdatedFields = "status.firmware"
 )
 
 // Defines values for Rfc7662IntrospectionSpecType.
