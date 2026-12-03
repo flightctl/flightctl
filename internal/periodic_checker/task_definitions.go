@@ -29,6 +29,7 @@ import (
 	templateversionservice "github.com/flightctl/flightctl/internal/service/templateversion"
 	vulnerabilityfindingservice "github.com/flightctl/flightctl/internal/service/vulnerabilityfinding"
 	"github.com/flightctl/flightctl/internal/tasks"
+	"github.com/flightctl/flightctl/internal/tasks/packagemode"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/internal/vulnerability"
 	"github.com/flightctl/flightctl/internal/worker_client"
@@ -243,7 +244,7 @@ type PackageModeTemplateMigrationExecutor struct {
 
 func (e *PackageModeTemplateMigrationExecutor) Execute(ctx context.Context, _ logrus.FieldLogger, orgID uuid.UUID) {
 	taskCtx := createTaskContext(ctx, PeriodicTaskTypePackageModeTemplateMigration)
-	task, err := tasks.NewPackageModeFleetTemplateMigrationTask(e.fleetSvc, e.checkpoint, packageModeTemplateMigrationConfigFromConfig(e.config), e.log)
+	task, err := packagemode.NewPackageModeFleetTemplateMigrationTask(e.fleetSvc, e.checkpoint, packageModeTemplateMigrationConfigFromConfig(e.config), e.log)
 	if err != nil {
 		e.log.WithError(err).Error("Failed to create package-mode fleet template migration task")
 		return
@@ -251,8 +252,8 @@ func (e *PackageModeTemplateMigrationExecutor) Execute(ctx context.Context, _ lo
 	task.Poll(taskCtx, orgID)
 }
 
-func packageModeTemplateMigrationConfigFromConfig(cfg *config.Config) tasks.PackageModeTemplateMigrationConfig {
-	result := tasks.PackageModeTemplateMigrationConfig{
+func packageModeTemplateMigrationConfigFromConfig(cfg *config.Config) packagemode.PackageModeTemplateMigrationConfig {
+	result := packagemode.PackageModeTemplateMigrationConfig{
 		PageSize:   config.DefaultPackageModeTemplateMigrationPageSize,
 		BatchSize:  config.DefaultPackageModeTemplateMigrationBatchSize,
 		TimeBudget: config.DefaultPackageModeTemplateMigrationTimeBudget,
@@ -271,7 +272,7 @@ func packageModeTemplateMigrationConfigFromConfig(cfg *config.Config) tasks.Pack
 		result.DryRun = settings.DryRun
 		if settings.Reverse.Enabled {
 			result.Reverse = true
-			result.ReverseTarget = tasks.OsGuardTarget(settings.Reverse.Target)
+			result.ReverseTarget = packagemode.OsGuardTarget(settings.Reverse.Target)
 			result.OperationID = settings.Reverse.OperationID
 		}
 	}
