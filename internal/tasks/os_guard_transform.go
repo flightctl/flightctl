@@ -232,6 +232,12 @@ func OsGuardSyntaxSatisfiesTarget(image string, target OsGuardTarget) bool {
 		if err != nil {
 			return false
 		}
+		// A template that defines associated (nested) templates may hide
+		// helper calls in those defines, out of reach of Root. This matches
+		// the guard in rewriteOsGuardToPredicate that rejects such values.
+		if len(associatedTemplateNames(parsed)) > 0 {
+			return false
+		}
 		sites, blocker := helperCallSites(parsed.Root)
 		return blocker == "" && len(sites) == 0
 	case OsGuardTargetLiteral:
