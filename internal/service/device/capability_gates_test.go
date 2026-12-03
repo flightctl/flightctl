@@ -3,6 +3,7 @@ package device
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/flightctl/flightctl/internal/domain"
@@ -163,4 +164,33 @@ func TestUpdateRenderedDeviceBlocksUnsupportedConfigResources(t *testing.T) {
 			require.Equal(t, writes, st.device.deviceWrites)
 		})
 	}
+}
+
+func TestUpdateRenderedDeviceCapabilityRecheckDoesNotRepublishUnrelatedContent(t *testing.T) {
+	st, _, svc := newTestHandler()
+	ctx := context.Background()
+	orgID := uuid.New()
+	status := domain.NewDeviceStatus()
+	status.SystemInfo.OneTimeWindowsEligible = lo.ToPtr(true)
+	_, err := st.device.Create(ctx, orgID, &domain.Device{
+		Metadata: domain.ObjectMeta{
+			Name: lo.ToPtr("dev"),
+			Annotations: lo.ToPtr(map[string]string{
+				domain.DeviceAnnotationRenderedVersion:  "1",
+				domain.DeviceAnnotationRenderedSpecHash: "previous",
+			}),
+		},
+		Spec:   &domain.DeviceSpec{},
+		Status: &status,
+	}, &devicestore.DeviceRendered{Config: "previous", Applications: "[]"})
+	require.NoError(t, err)
+
+	result := svc.UpdateRenderedDevice(ctx, orgID, "dev", "new", "[]", "", "current", "", nil, false, nil,
+		RenderedDeviceOptions{CapabilityRecheck: true})
+	require.Equal(t, int32(http.StatusOK), result.Code)
+
+	device, err := st.device.Get(ctx, orgID, "dev")
+	require.NoError(t, err)
+	require.Equal(t, "1", device.Version())
+	require.Equal(t, &devicestore.DeviceRendered{Config: "previous", Applications: "[]"}, st.device.rendered["dev"])
 }

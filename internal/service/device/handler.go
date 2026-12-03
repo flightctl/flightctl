@@ -1369,8 +1369,12 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 			wrote = common.UpdateServiceSideStatus(ctx, orgId, device, h.fleetStore, h.log) || changed
 		} else {
 			recovering := device.IsAgentCapabilityBlocked()
-			publish := recovering || forceUpdate
-			if !publish {
+			// A capability event may be the first render trigger for a newly
+			// enrolled device. Once a render exists, capability events only
+			// re-evaluate gates or recover a previously blocked device; normal
+			// spec events remain responsible for publishing changed content.
+			publish := shouldPublishRenderedDevice(device, recovering, forceUpdate, capabilityRecheck)
+			if !publish && !capabilityRecheck {
 				publish, err = renderedContentChanged(input, specHash, configFingerprints, capabilityRecheck)
 				if err != nil {
 					return err
@@ -1415,6 +1419,13 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 		}
 	}
 	return domain.StatusOK()
+}
+
+func shouldPublishRenderedDevice(device *domain.Device, recovering, forceUpdate, capabilityRecheck bool) bool {
+	if recovering || forceUpdate {
+		return true
+	}
+	return capabilityRecheck && device.Version() == ""
 }
 
 func (h *DeviceServiceHandler) SetDeviceServiceConditions(ctx context.Context, orgId uuid.UUID, name string, conditions []domain.Condition) domain.Status {
