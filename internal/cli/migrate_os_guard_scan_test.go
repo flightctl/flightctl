@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -53,6 +55,67 @@ func TestResetOsGuardScanValidate(t *testing.T) {
 			require.Equal(t, org, o.orgID.String())
 		})
 	}
+}
+
+func TestResetOsGuardScanMissingConfigFileIsAnError(t *testing.T) {
+	// Regression: LoadOrGenerate silently created a config file with default
+	// datastore credentials when the path didn't exist. An interactive CLI
+	// command must fail fast with a clear error, never generate a config.
+	dir := t.TempDir()
+	missingPath := filepath.Join(dir, "nonexistent", "config.yaml")
+
+	// Drive through the Cobra command so the full loader path is exercised.
+	cmd := NewCmdMigrate(stubOsGuardServices)
+	cmd.SetArgs([]string{
+		"reset-os-guard-scan",
+		"--org-id", "0a0b4b1c-6a3e-4a5f-9f3a-2b1c3d4e5f60",
+		"--service-config", missingPath,
+	})
+	err := cmd.Execute()
+	require.Error(t, err, "a missing config file must produce an error")
+	require.Contains(t, err.Error(), "reading service configuration",
+		"error must identify the config loading step")
+
+	// No file must have been generated.
+	_, statErr := os.Stat(missingPath)
+	require.True(t, os.IsNotExist(statErr),
+		"no config file must be generated for a missing path")
+
+	// Also verify that existing directories are not populated.
+	existingDir := filepath.Join(dir, "config.yaml")
+	cmd2 := NewCmdMigrate(stubOsGuardServices)
+	cmd2.SetArgs([]string{
+		"reset-os-guard-scan",
+		"--org-id", "0a0b4b1c-6a3e-4a5f-9f3a-2b1c3d4e5f60",
+		"--service-config", existingDir,
+	})
+	err2 := cmd2.Execute()
+	require.Error(t, err2)
+	_, statErr2 := os.Stat(existingDir)
+	require.True(t, os.IsNotExist(statErr2),
+		"no config file must be generated in an existing directory")
+}
+
+func TestMigrateOsGuardsMissingConfigFileIsAnError(t *testing.T) {
+	// Same regression for the migrate os-guards command.
+	dir := t.TempDir()
+	missingPath := filepath.Join(dir, "nonexistent", "config.yaml")
+
+	cmd := NewCmdMigrate(stubOsGuardServices)
+	cmd.SetArgs([]string{
+		"os-guards",
+		"--org-id", "0a0b4b1c-6a3e-4a5f-9f3a-2b1c3d4e5f60",
+		"--undo",
+		"--operation-id", "test-op",
+		"--service-config", missingPath,
+	})
+	err := cmd.Execute()
+	require.Error(t, err, "a missing config file must produce an error")
+	require.Contains(t, err.Error(), "reading service configuration")
+
+	_, statErr := os.Stat(missingPath)
+	require.True(t, os.IsNotExist(statErr),
+		"no config file must be generated for a missing path")
 }
 
 func TestMigrateCommandExposesTheScanReset(t *testing.T) {
