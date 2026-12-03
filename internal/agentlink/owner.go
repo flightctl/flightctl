@@ -228,6 +228,12 @@ func (o *Owner) pump(ctx context.Context, req *ForwardedRequest, key string, ori
 				return
 			}
 			if !o.publishEvent(pubCtx, req, key, ev, logger) {
+				// No consumer remains for this request's output. Cancel it
+				// on the link so the agent stops retrieving logs with no
+				// reader to deliver them to.
+				if err := originated.Cancel(protocol.ReasonCancelled, "response publication stopped"); err != nil {
+					logger.Debugf("Agent link: could not cancel request after publication failure: %v", err)
+				}
 				return
 			}
 			if ev.Kind == protocol.KindResult {
