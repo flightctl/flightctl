@@ -121,12 +121,16 @@ func (f *File) followLive(ctx context.Context, rd *reader, budget *lineBudget) e
 		//    returns EOF, which is the invariant that guarantees every byte
 		//    visible on it is emitted before any byte of a replacement.
 		for {
-			reachedEOF, err := rd.pump(ctx, ctx, -1, time.Now().Add(f.drainQuantum), nil, budget.line)
+			reachedEOF, err := rd.pump(ctx, ctx, -1, time.Now().Add(f.drainQuantum), budget.reached, budget.line)
+			if budget.reached() {
+				// The cap was hit during or after this pump. Any error from
+				// the splitter accumulating data past the cap (e.g. an
+				// oversized unterminated line in the same decoded chunk) is
+				// not a session failure.
+				return budget.writer.flush(true)
+			}
 			if err != nil {
 				return err
-			}
-			if budget.reached() {
-				return budget.writer.flush(true)
 			}
 			if reachedEOF {
 				// Source EOF is a flush point. There is no more content to
@@ -370,6 +374,12 @@ func (g *generation) tolerateMissing(cause error) error {
 // announces nothing until it has content to announce it against.
 func (g *generation) boundary(budget *lineBudget) error {
 	if err := g.rd.split.flush(budget.line); err != nil {
+		return err
+	}
+	// Emit any buffered old-generation content before marking the
+	// rotation, so it is not incorrectly tagged as belonging to the
+	// replacement.
+	if err := budget.writer.flush(false); err != nil {
 		return err
 	}
 	budget.writer.pendRotated()
