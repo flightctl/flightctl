@@ -12,10 +12,6 @@ import (
 	"github.com/oapi-codegen/runtime"
 )
 
-const (
-	BearerAuthScopes bearerAuthContextKey = "bearerAuth.Scopes"
-)
-
 // Defines values for AapProviderSpecProviderType.
 const (
 	Aap AapProviderSpecProviderType = "aap"
