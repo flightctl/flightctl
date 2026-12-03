@@ -151,7 +151,7 @@ func fleetWithSchedules(name string) api.Fleet {
 				TimeZone:           &downloadWindowTimeZone,
 			}, {
 				Date:               "2026-11-16",
-				At:                 "08:00",
+				StartTime:          "08:00",
 				StartGraceDuration: "45m",
 			}},
 		},
