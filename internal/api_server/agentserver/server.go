@@ -10,6 +10,7 @@ import (
 	"time"
 
 	agentv1beta1 "github.com/flightctl/flightctl/api/agent/v1beta1"
+	"github.com/flightctl/flightctl/internal/agentlink"
 	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	apimetaserver "github.com/flightctl/flightctl/internal/api/server"
 	agentserver "github.com/flightctl/flightctl/internal/api/server/agent"
@@ -44,6 +45,7 @@ import (
 	labelsyncmappingstore "github.com/flightctl/flightctl/internal/store/labelsyncmapping"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
 	agenttransportv1beta1 "github.com/flightctl/flightctl/internal/transport/agent/v1beta1"
+	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/internal/worker_client"
 	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/go-chi/chi/v5"
@@ -75,6 +77,7 @@ type AgentServer struct {
 	identityMapper           *service.IdentityMapper
 	agentAuthMiddleware      *fcmiddleware.AgentAuthMiddleware
 	enrollmentAuthMiddleware *fcmiddleware.EnrollmentAuthMiddleware
+	linkHandler              *agentLinkHandler
 }
 
 // New returns a new instance of a flightctl server.
@@ -236,31 +239,54 @@ func (s *AgentServer) GetGRPCServer() *AgentGrpcServer {
 func (s *AgentServer) Run(ctx context.Context) error {
 	s.log.Println("Starting Agent-side API server")
 
-	httpAPIHandler, err := s.prepareHTTPHandler(ctx)
+	// runCtx is owned by Run: it is cancelled when ServeTLS returns for
+	// any reason (parent signal, listener error, or accepted close). This
+	// ensures the cleanup goroutine proceeds even if the parent ctx is
+	// still live. It is created before prepareHTTPHandler so the link
+	// handler uses it as its lifetime — runCancel cancels every active
+	// link when ServeTLS exits.
+	runCtx, runCancel := context.WithCancel(ctx)
+
+	httpAPIHandler, err := s.prepareHTTPHandler(runCtx)
 	if err != nil {
+		runCancel()
 		return err
 	}
 
 	handler := grpcMuxHandlerFunc(s.agentGrpcServer.server, httpAPIHandler, s.log)
 	srv := fcmiddleware.NewHTTPServerWithTLSContext(handler, s.log, s.cfg.Service.AgentEndpointAddress, s.cfg)
 
+	cleanupDone := make(chan struct{})
 	go func() {
-		<-ctx.Done()
-		s.log.Println("Shutdown signal received:", ctx.Err())
+		defer close(cleanupDone)
+		<-runCtx.Done()
+		s.log.Println("Shutdown signal received:", runCtx.Err())
 		ctxTimeout, cancel := context.WithTimeout(context.Background(), apiserver.GracefulShutdownTimeout)
 		defer cancel()
 
 		srv.SetKeepAlivesEnabled(false)
 		_ = srv.Shutdown(ctxTimeout)
+
+		// Wait for active WebSocket links to finish their ordered shutdown
+		// and release their registrations before closing their KV dependency.
+		if s.linkHandler != nil {
+			s.linkHandler.WaitForLinks()
+		}
 		s.Stop()
 	}()
 
 	s.log.Printf("Listening on %s...", s.listener.Addr().String())
 	srv.TLSConfig = s.tlsConfig
-	if err := srv.ServeTLS(s.listener, "", ""); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
+	serveErr := srv.ServeTLS(s.listener, "", "")
 
+	// ServeTLS has returned — cancel runCtx so the cleanup goroutine
+	// proceeds even if the parent ctx is still live.
+	runCancel()
+	<-cleanupDone
+
+	if serveErr != nil && !errors.Is(serveErr, net.ErrClosed) && !errors.Is(serveErr, http.ErrServerClosed) {
+		return serveErr
+	}
 	return nil
 }
 
@@ -442,6 +468,20 @@ func (s *AgentServer) prepareHTTPHandler(ctx context.Context) (http.Handler, err
 		// Negotiated API endpoints
 		r.Mount("/", negotiatedRouter)
 	})
+
+	// Agent link WebSocket route. It is mounted on this same router so it
+	// inherits the authentication chain above -- request size limits,
+	// security headers, request ID, AuthenticateAgent, identity mapping and
+	// organization extraction all run and can reject before the 101 -- but
+	// outside the /api/v1 subtree, so the OpenAPI validator does not reject
+	// a path that is absent from the agent spec.
+	//
+	// The connection is long-lived. The HTTP server's WriteTimeout and
+	// IdleTimeout do not sever it: the library clears the server's deadlines
+	// on the hijacked connection.
+	linkRegistry := agentlink.NewRegistry(s.kvStore, util.GetHostname(), s.log)
+	s.linkHandler = newAgentLinkHandler(linkRegistry, ctx, s.log)
+	router.Get(AgentLinkPath, s.linkHandler.ServeHTTP)
 
 	if err := s.enrollmentAuthMiddleware.Start(ctx); err != nil {
 		return nil, err

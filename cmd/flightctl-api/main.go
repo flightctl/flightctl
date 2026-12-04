@@ -166,7 +166,9 @@ func main() {
 		cancel()
 	}()
 
+	agentDone := make(chan struct{})
 	go func() {
+		defer close(agentDone)
 		if err := agentServer.Run(ctx); err != nil {
 			log.Fatalf("Error running server: %s", err)
 		}
@@ -221,4 +223,9 @@ func main() {
 	}
 
 	<-ctx.Done()
+
+	// Wait for the agent server's ordered shutdown to complete before
+	// main returns and the deferred dependency cleanup (db.Close,
+	// tracer shutdown, etc.) runs.
+	<-agentDone
 }
