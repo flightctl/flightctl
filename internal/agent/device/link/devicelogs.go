@@ -45,8 +45,9 @@ const ContentChunkBytes = 32 << 10
 //
 // Like ContentChunkBytes it is implementation-owned: compiled in, not
 // negotiated, not configurable, and not a result limit. It never shortens or
-// truncates an admitted snapshot -- a request is either admitted whole or
-// refused before any source is opened.
+// truncates an admitted retrieval -- a request is either admitted whole or
+// refused before any source is opened. A follow holds its slot for the life
+// of the session, because that is how long it holds a source.
 const MaxConcurrentSnapshots = 4
 
 // Handlers returns the closed, compiled-in allowlist of methods the agent
@@ -106,14 +107,17 @@ func deviceLogsHandler(journal *logs.Journal, file *logs.File, logger *log.Prefi
 			return
 		}
 
-		// One capability this build does not have. It is refused as
+		// One capability this build does not have: following the journal,
+		// which needs a cursor handoff the journal source does not yet
+		// implement. Following a file is served. The refusal is
 		// RetrievalFailed rather than MethodNotSupported: that reason means
 		// "this responder does not implement this method", and answering it
 		// for a method the agent does implement would tell the service this
 		// agent cannot serve logs at all, which is false and would be read as
 		// a capability verdict.
-		if params.Follow {
-			respond(out, logger, protocol.ReasonRetrievalFailed, "follow is not implemented by this agent")
+		if params.Follow && params.Source != devicelogs.SourceFile {
+			respond(out, logger, protocol.ReasonRetrievalFailed,
+				"follow is not implemented for the journal source by this agent")
 			return
 		}
 
