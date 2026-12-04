@@ -101,6 +101,16 @@ The agent installs retained parent contents with their observed digest. A cached
 
 History protects the previous complete observed set and the current update. Replacing pending content behind a mutable reference releases superseded content for eviction, including when observation is incomplete. OS history protects the booted identity and the latest accepted identity for the active target. Protected records may temporarily exceed the capacity limit.
 
+## Generated container registry authentication
+
+When the rendered configuration includes registry credentials for a container workload, the agent selects the credentials scoped to its execution account. The agent resolves the local home directory and manages `.config/containers/auth.json` there. Workloads without a named account use the agent’s execution account. The auth file belongs to that account and has mode `0600`. Preparation fails if an existing `.config` or `containers` directory belongs to another user. The agent leaves the directory ownership unchanged.
+
+After download approval, prefetch passes a private staged auth file directly to existing container pulls. The live auth file and ordinary device configuration stay gated until update approval. An authored auth file at the same destination takes precedence.
+
+After update approval, the agent installs the generated auth file while applying device configuration and removes the staged copy in the after-update phase. The file's filesystem must support user extended attributes so the agent can recognize installations that were interrupted before it recorded their completion. Periodic reconciliation repairs local changes to generated auth from the approved spec, even when the rendered version stays the same. Rollback reconciles live auth to the previous approved spec.
+
+When a rendered update removes the last consumer of a credential, the agent removes its entry. When a home no longer needs generated auth, the agent removes the file at a path where it confirmed installation, including local replacements. An authored desired file takes precedence. Withdrawal fails if the path holds a symbolic link, directory, or hard-linked file. Without a usable credential, a private pull fails through the existing update error path.
+
 ## Update Policy
 
 * **Maintenance windows**: Independently define windows for download, update, and install operations
