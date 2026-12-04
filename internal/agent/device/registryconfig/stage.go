@@ -28,6 +28,9 @@ func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec)
 	if err != nil {
 		return err
 	}
+	if err := m.skipInstalledAuth(plan.files); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -48,6 +51,41 @@ func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec)
 	}
 	m.preparedFor = desired
 	m.staged = next
+	return nil
+}
+
+func (m *manager) skipInstalledAuth(files map[string]output) error {
+	if len(files) == 0 {
+		return nil
+	}
+	rw, err := m.factory(v1beta1.CurrentProcessUsername)
+	if err != nil {
+		return err
+	}
+	dir, err := m.openRecordDir(rw, false)
+	if err != nil || dir == nil {
+		return err
+	}
+	// The read-only journal lookup finishes before releasing the anchor.
+	defer func() { _ = dir.Close() }()
+	previous, err := m.readRecord(dir)
+	if err != nil {
+		return err
+	}
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		installed := previous[path].Installed
+		if installed == "" {
+			continue
+		}
+		// Reuse the confirmed publication; a pending replacement still needs staging.
+		_, matches, err := inspectAuthFile(rw, files[path], recordOutput{Installed: installed})
+		if err != nil {
+			return err
+		}
+		if matches {
+			delete(files, path)
+		}
+	}
 	return nil
 }
 
