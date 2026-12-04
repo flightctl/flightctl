@@ -9,6 +9,7 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/config"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
+	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/pkg/log"
 )
 
@@ -22,9 +23,7 @@ type PullConfigSpec struct {
 	// Paths are ordered authored candidates, with the managed destination
 	// first; without paths only transport applies.
 	UseDeliveredRegistryConfig bool
-	// HelmChartAuth applies chart-specific transport and permits unmanaged root container auth.
-	HelmChartAuth bool
-	User          v1beta1.Username
+	User                       v1beta1.Username
 }
 
 // PullConfigResolver manages the lifecycle of pull configurations
@@ -36,7 +35,7 @@ type PullConfigResolver interface {
 
 	// Options returns a lazy function that resolves configs when called.
 	// For each PullConfigSpec, tries paths in order until one is found.
-	// Results are cached; subsequent calls with same paths return cached values.
+	// Ordinary lookups are cached; delivered chart auth follows the live files.
 	Options(specs ...PullConfigSpec) ClientOptsFn
 
 	// Cleanup cleans up all resolved configurations (temp files).
@@ -144,54 +143,11 @@ func (r *pullConfigResolver) Options(specs ...PullConfigSpec) ClientOptsFn {
 		useDeliveredConfig := false
 		useHelmChartTransport := false
 		for _, spec := range specs {
+			chartAuth := spec.UseDeliveredRegistryConfig && len(spec.Paths) > 0 && spec.Paths[0] == consts.HelmRegistryConfigPath
 			useDeliveredConfig = useDeliveredConfig || spec.UseDeliveredRegistryConfig
-			useHelmChartTransport = useHelmChartTransport || spec.HelmChartAuth
-			paths := spec.Paths
-			if spec.UseDeliveredRegistryConfig && len(paths) > 0 {
-				if path, ok := r.authored.First(paths); ok {
-					chosen, err := r.stageAuthoredAuth(spec.User, path)
-					opts = append(opts, client.WithRequiredPullSecret(chosen, err))
-					continue
-				}
-				if r.generated != nil {
-					if staged, ok := r.generated.StagedPath(paths[0]); ok {
-						opts = append(opts, client.WithRequiredPullSecret(staged, nil))
-						continue
-					}
-				}
-				if !spec.HelmChartAuth {
-					// The runtime owns native lookup for disk-only fallback candidates.
-					paths = paths[:1]
-				}
-			}
-			for i, path := range paths {
-				if spec.HelmChartAuth && i > 0 && r.generated != nil {
-					managed, err := r.generated.IsManagedAuth(path)
-					if err != nil {
-						opts = append(opts, client.WithRequiredPullSecret("", fmt.Errorf("check chart auth fallback %q: %w", path, err)))
-						break
-					}
-					if managed {
-						continue
-					}
-				}
-				if cached, ok := r.resolved[path]; ok && !spec.HelmChartAuth {
-					r.log.Debugf("Using cached inline config from device spec for %s", path)
-					opts = append(opts, spec.OptionFn(cached.path))
-					break
-				}
-
-				resolved, found := r.resolve(path)
-				if !found {
-					continue
-				}
-
-				// Chart fallbacks follow live files across registry configuration syncs.
-				if !spec.HelmChartAuth {
-					r.resolved[path] = resolved
-				}
-				opts = append(opts, spec.OptionFn(resolved.path))
-				break
+			useHelmChartTransport = useHelmChartTransport || chartAuth
+			if opt := r.resolveOption(spec, chartAuth); opt != nil {
+				opts = append(opts, opt)
 			}
 		}
 		if useDeliveredConfig && r.generated != nil {
@@ -201,6 +157,59 @@ func (r *pullConfigResolver) Options(specs ...PullConfigSpec) ClientOptsFn {
 		}
 		return opts
 	}
+}
+
+func (r *pullConfigResolver) resolveOption(spec PullConfigSpec, chartAuth bool) client.ClientOption {
+	paths := spec.Paths
+	if len(paths) == 0 {
+		return nil
+	}
+	if spec.UseDeliveredRegistryConfig {
+		if path, ok := r.authored.First(paths); ok {
+			chosen, err := r.stageAuthoredAuth(spec.User, path)
+			return client.WithRequiredPullSecret(chosen, err)
+		}
+		if r.generated != nil {
+			if staged, ok := r.generated.StagedPath(paths[0]); ok {
+				return client.WithRequiredPullSecret(staged, nil)
+			}
+		}
+		if chartAuth {
+			return r.resolveLiveChartAuth(spec)
+		}
+		// The runtime owns native lookup for disk-only fallback candidates.
+		paths = paths[:1]
+	}
+	for _, path := range paths {
+		if cached, ok := r.resolved[path]; ok {
+			r.log.Debugf("Using cached inline config from device spec for %s", path)
+			return spec.OptionFn(cached.path)
+		}
+		if resolved, ok := r.resolve(path); ok {
+			r.resolved[path] = resolved
+			return spec.OptionFn(resolved.path)
+		}
+	}
+	return nil
+}
+
+func (r *pullConfigResolver) resolveLiveChartAuth(spec PullConfigSpec) client.ClientOption {
+	// Read live paths on each pull so selection follows registry configuration syncs.
+	for i, path := range spec.Paths {
+		if i > 0 && r.generated != nil {
+			managed, err := r.generated.IsManagedAuth(path)
+			if err != nil {
+				return client.WithRequiredPullSecret("", fmt.Errorf("check chart auth fallback %q: %w", path, err))
+			}
+			if managed {
+				continue
+			}
+		}
+		if resolved, ok := r.resolve(path); ok {
+			return spec.OptionFn(resolved.path)
+		}
+	}
+	return nil
 }
 
 func (r *pullConfigResolver) stageAuthoredAuth(user v1beta1.Username, path string) (string, error) {
