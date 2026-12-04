@@ -2375,96 +2375,114 @@ status:
 
 ## Scheduling Updates and Downloads
 
-The Flight Control agent supports time-based scheduling for update and download operations using cron style expressions. This allows you to restrict system modifications to defined maintenance windows or operational periods.
+The Flight Control agent supports time-based scheduling for download and update operations. Use recurring schedules for regular maintenance windows and one-time windows for a specific date. You can use either type independently or combine them in the same schedule.
 
 Each device can define two independent schedules in the `updatePolicy` section of the `DeviceSpec`:
 
-* **`downloadSchedule`**: Defines when the device is allowed to download update artifacts such as OS image layers.
+* **`downloadSchedule`**: Defines when the device is allowed to download update artifacts, such as OS image layers.
 * **`updateSchedule`**: Defines when the device is allowed to apply updates.
 
-Firmware updater authorization metadata can be refreshed outside download windows
-so that devices can receive updater revocations. This does not download updater
-programs or firmware artifacts.
+The download and update schedules are evaluated independently. A download can be allowed during a different window than the corresponding update, or both schedules can use equivalent windows.
 
-Each schedule supports:
+Firmware updater authorization metadata can be refreshed outside download windows so that devices can receive updater revocations. This does not download updater programs or firmware artifacts.
 
-| Parameter              | Description                                                                 |
-|------------------------|-----------------------------------------------------------------------------|
-| `at`                   | (Required for a recurring schedule) A [cron expression](https://man7.org/linux/man-pages/man5/crontab.5.html) specifying valid run times. It must be configured together with `startGraceDuration`. |
-| `timeZone`             | (Optional) The time zone used to evaluate the schedule. Defaults to the device's local system time zone. Must be a valid [IANA time zone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones). |
-| `startGraceDuration`   | (Required for a recurring schedule) A duration string that extends the allowed start time window after a schedule trigger. It must be configured together with `at`. Follows the [Go duration format](https://pkg.go.dev/time#ParseDuration), such as `"1h"` or `"45m"`. |
-| `oneTimeWindows`       | (Optional) A non-empty list of date-specific windows. It can be used by itself or together with the recurring schedule. |
+If no schedule is configured for an activity, the activity is not restricted. If a schedule is configured but no applicable window is currently open, the agent waits and retries. An empty schedule is invalid, and a schedule whose one-time windows have expired remains restrictive until it is updated or removed.
 
-Each `oneTimeWindows` entry contains a `date` in `YYYY-MM-DD` format, a local
-`startTime` in `HH:mm` format, and its own positive `startGraceDuration`.
+### Recurring schedules
 
-A schedule must contain one of the following configurations:
+A recurring schedule uses `at` and `startGraceDuration` together:
 
-- A recurring schedule with both `at` and `startGraceDuration`.
-- One or more `oneTimeWindows`.
-- Both a recurring schedule and one or more `oneTimeWindows`.
+| Parameter | Description |
+|-----------|-------------|
+| `at` | A [cron expression](https://man7.org/linux/man-pages/man5/crontab.5.html) that specifies recurring start times. |
+| `startGraceDuration` | A duration that extends the allowed start interval after each cron trigger. Use a positive integer followed by `s`, `m`, or `h`, such as `1h` or `45m`. |
+| `timeZone` | Optional schedule-level timezone used to evaluate the recurring schedule and as the default timezone for one-time windows in the same schedule. If omitted, the device's local timezone is used. Use a valid [IANA time zone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones). |
 
-The recurring fields are a pair. A schedule that contains only one of `at` or
-`startGraceDuration`, or none of these scheduling fields, is invalid. The
-schedule-level `timeZone` applies to the recurring schedule and to every
-one-time window in that schedule.
+`at` and `startGraceDuration` are required together when a recurring schedule is configured. Use [crontab guru](https://crontab.guru/) to create and test cron expressions interactively.
 
-Each one-time window contains a `date`, a local `startTime` in `HH:mm` format,
-and a positive `startGraceDuration`.
+### One-time windows
 
-The Flight Control agent evaluates these schedules during its control loop to determine whether each policy is currently allowed to proceed. While the device waits for the update window the device status will read `OutOfDate`. For more details please see [Device API Statuses](../references/device-api-statuses.md).
+A schedule can contain one or more `oneTimeWindows`. Each window has the following fields:
 
->[!TIP]
-> Use [crontab guru](https://crontab.guru/) to create and test cron expressions interactively.
+| Parameter | Description |
+|-----------|-------------|
+| `date` | The exact calendar date in `YYYY-MM-DD` format. The date does not recur in a later year. |
+| `startTime` | The local start time on `date`, in `HH:mm` format, from `00:00` through `23:59`. |
+| `startGraceDuration` | The duration for which an operation may start after `startTime`. Use a positive integer followed by `s`, `m`, or `h`, such as `90m` or `2h`. |
+| `timeZone` | Optional timezone override for this window. If omitted, the window uses the containing schedule's `timeZone`; if that is also omitted, it uses the device's local timezone. |
+
+The effective timezone is selected in this order:
+
+1. The one-time window's `timeZone`.
+2. The containing schedule's `timeZone`.
+3. The device's local timezone.
+
+The `startGraceDuration` field controls when an operation may start. It does not limit how long an operation may run. An operation that starts during the window continues after the window closes, subject to the existing rollout timeout.
 
 ### Examples
+
+The following example uses a one-time window for downloads and combines a recurring schedule with a one-time window for updates. The schedule-level timezone is the default, and the per-window timezone overrides it when specified.
 
 ```yaml
 updatePolicy:
   downloadSchedule:
-    at: "0 2 * * *"               # every day at 2:00 AM
-    timeZone: "America/New_York"
-    startGraceDuration: "30m"     # allow downloads until 2:30 AM
-  updateSchedule:
-    at: "0 4 * * 1"               # every Monday at 4:00 AM
-    timeZone: "America/New_York"
-    startGraceDuration: "1h"      # allow update until 5:00 AM
-```
-
-```yaml
-updatePolicy:
-  updateSchedule:
-    at: "0 5 14 5 *"              # May 15th at 5:00 AM
-    timeZone: "America/New_York"
-    startGraceDuration: "2h"      # allow update until 7:00 AM
-```
-
-The following example defines a one-time window without a recurring schedule:
-
-```yaml
-updatePolicy:
-  updateSchedule:
     timeZone: "Asia/Jerusalem"
     oneTimeWindows:
-      - date: "2026-11-15"
+      - date: "2027-01-15"
         startTime: "22:00"
+        timeZone: "Asia/Jerusalem"
         startGraceDuration: "90m"
+  updateSchedule:
+    at: "0 4 * * 1"                 # every Monday at 4:00 AM
+    timeZone: "UTC"
+    startGraceDuration: "1h"
+    oneTimeWindows:
+      - date: "2027-01-16"
+        startTime: "04:00"
+        timeZone: "America/New_York"
+        startGraceDuration: "2h"
 ```
 
-The following example combines a recurring schedule with a one-time window:
+The following example defines only a one-time update window. A schedule with `oneTimeWindows` does not need `at` or a schedule-level `startGraceDuration`.
 
 ```yaml
 updatePolicy:
   updateSchedule:
-    at: "0 4 * * 1"               # every Monday at 4:00 AM
-    timeZone: "UTC"
-    startGraceDuration: "1h"      # allow updates until 5:00 AM
     oneTimeWindows:
-      - date: "2026-11-16"
-        startTime: "04:00"
-        startGraceDuration: "2h"  # allow the one-time update until 6:00 AM
+      - date: "2027-02-10"
+        startTime: "05:00"
+        startGraceDuration: "2h"
 ```
 
-> [!NOTE]
-> For a recurring schedule, `startGraceDuration` is required together with `at` and allows for potential delays in agent execution. One-time windows define their own `startGraceDuration`. Without a sufficient grace period, the update window may be missed.
-> Once an update begins within the allowed window, there is no enforced timeout the update may continue running beyond the grace period.
+### Window evaluation and waiting
+
+The agent evaluates all configured windows for the activity. An operation may start when any applicable recurring or one-time window is open. This additive behavior means that overlapping windows are valid and do not require special configuration. The user interface warns about overlaps, but an overlap does not prevent the schedule from being saved.
+
+If no window is open, the agent waits and retries during its normal reconciliation cycle. The download or update does not start until a window opens. If a window opens while the device is waiting, the next policy evaluation can allow the operation to start.
+
+An expired one-time schedule remains configured and does not allow the activity to start. This differs from having no schedule, which does not restrict the activity.
+
+### Expiration and cleanup
+
+One-time windows are retained in the declarative resource after they expire. Expiration is calculated during policy evaluation; the agent does not delete or rewrite the window. A one-time window never recurs in a later year.
+
+To clean up an expired window, edit the device or fleet resource and remove it, or apply an updated resource that no longer contains it. There is no separate cleanup command. Expired windows remain available for inspection until you remove them.
+
+Editing or removing a window affects work that has not yet passed its policy check. It does not stop an operation that has already started.
+
+### Validation and compatibility
+
+The API rejects a schedule when any of the following conditions apply:
+
+* `date` is not a valid calendar date in `YYYY-MM-DD` format.
+* `startTime` is not a valid local time in `HH:mm` format.
+* A one-time `startGraceDuration` is missing, invalid, or not positive.
+* Only one of `at` and the recurring `startGraceDuration` is provided.
+* A schedule contains neither a complete recurring definition nor at least one `oneTimeWindows` entry.
+* A schedule-level or per-window `timeZone` is invalid.
+
+The resource is not persisted when validation fails. Overlapping windows are valid and are not reported as API validation errors.
+
+Devices must support one-time windows before the server delivers a resource that contains them. A device that reports the capability as unsupported, missing, or unknown is blocked from receiving that schedule and reports a compatibility condition. In a mixed fleet, supported devices continue independently while unsupported devices remain blocked.
+
+For more information about device conditions, see [Device API Statuses](../references/device-api-statuses.md).
