@@ -2,6 +2,7 @@ package registryauth_test
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
@@ -78,6 +79,33 @@ var _ = Describe("Helm registry configuration", Serial, func() {
 		Expect(f.helm.IsResolved(hostRef)).To(BeTrue())
 	})
 
+	DescribeTable("When a chart requires explicit registry transport", func(ctx SpecContext, scheme v1beta1.RegistryConfigResourceScheme, skipTLS bool) {
+		f := newChartDevice()
+		password := rand.Text()
+		var ca []byte
+		var key *ecdsa.PrivateKey
+		if scheme == v1beta1.RegistrySchemeHTTPS {
+			ca, key = newTestCA()
+		}
+		registry, endpoint := startPrivateRegistry(ctx, GinkgoT().TempDir(), password, ca, key)
+		ref := f.publish(ctx, endpoint, password, ca, "1.0.0", "")
+		desired := chartRegistrySpec(endpoint, password, "", nil)
+		resource := &(*desired.ConfigResources)[0]
+		reg, err := resource.AsRegistryConfigResource()
+		Expect(err).NotTo(HaveOccurred())
+		reg.Scheme = scheme
+		reg.SkipServerVerification = &skipTLS
+		Expect(resource.FromRegistryConfigResource(reg)).To(Succeed())
+		f.prepare(ctx, &v1beta1.DeviceSpec{}, desired)
+		before := readRegistryLogs(ctx, registry)
+		Expect(f.resolve(ctx, ref)).To(Succeed())
+		Expect(f.helm.IsResolved(ref)).To(BeTrue())
+		assertAuthorizedPull(registryPullLogs(ctx, registry, before), "/v2/"+chartRepo+"/"+chartName+"/manifests/1.0.0")
+	},
+		Entry("it should prepare a private chart over plain HTTP", v1beta1.RegistrySchemeHTTP, false),
+		Entry("it should prepare a private chart over HTTPS with verification skipped", v1beta1.RegistrySchemeHTTPS, true),
+	)
+
 	It("When auth changes it should honor authored files and withdraw only managed chart credentials at sync", func(ctx SpecContext) {
 		f := newChartDevice()
 		ca, key := newTestCA()
@@ -85,7 +113,7 @@ var _ = Describe("Helm registry configuration", Serial, func() {
 		registry, endpoint := startPrivateRegistry(ctx, GinkgoT().TempDir(), password, ca, key)
 		Expect(os.WriteFile(filepath.Join(f.hostCertDir, "host.crt"), ca, 0o600)).To(Succeed())
 		var refs []string
-		for i := range 4 {
+		for i := range 5 {
 			refs = append(refs, f.publish(ctx, endpoint, password, ca, fmt.Sprintf("1.0.%d", i), ""))
 		}
 		empty := &v1beta1.DeviceSpec{}
@@ -127,9 +155,9 @@ var _ = Describe("Helm registry configuration", Serial, func() {
 		Expect(f.rw.WriteFile(consts.RootContainersAuthPath, helmAuth, 0o600)).To(Succeed())
 		f.prepare(ctx, empty, empty)
 		Expect(f.resolve(ctx, refs[1])).To(Succeed())
+		Expect(os.Remove(liveRoot)).To(Succeed())
 
-		// Make Docker fallback usable so a missing entry in authored Helm auth
-		// can only fail if the selected file is exclusive.
+		// Populate Docker's config to verify an authored miss stays isolated from that file.
 		dockerConfig := filepath.Join(f.dockerDir, "config.json")
 		Expect(os.WriteFile(dockerConfig, helmAuth, 0o600)).To(Succeed())
 		_, stderr, code := f.runner.Executer.ExecuteWithContext(ctx, "helm", "pull", refs[2], "--destination", GinkgoT().TempDir())
@@ -150,6 +178,12 @@ var _ = Describe("Helm registry configuration", Serial, func() {
 		Expect(err).NotTo(HaveOccurred())
 		f.prepare(ctx, empty, rootOnly)
 		Expect(f.resolve(ctx, refs[3])).To(Succeed())
+
+		helmOnly := chartRegistrySpec(endpoint, rand.Text(), "", nil)
+		helmOnly.Config, err = config.FilesToProviderSpec([]v1beta1.FileSpec{{Path: consts.HelmRegistryConfigPath, Content: string(helmAuth)}})
+		Expect(err).NotTo(HaveOccurred())
+		f.prepare(ctx, empty, helmOnly)
+		Expect(f.resolve(ctx, refs[4])).To(Succeed())
 	})
 })
 
@@ -241,14 +275,18 @@ func (f *chartDevice) publish(ctx context.Context, endpoint, password string, ca
 	metadata := fmt.Sprintf("apiVersion: v2\nname: %s\nversion: %s\ndependencies:\n- name: child\n  version: 0.1.0\n  repository: %q\n", chartName, version, repository)
 	Expect(os.WriteFile(filepath.Join(chart, "Chart.yaml"), []byte(metadata), 0o600)).To(Succeed())
 	Expect(os.WriteFile(filepath.Join(child, "Chart.yaml"), []byte("apiVersion: v2\nname: child\nversion: 0.1.0\n"), 0o600)).To(Succeed())
-	caFile := filepath.Join(work, "ca.crt")
-	Expect(os.WriteFile(caFile, ca, 0o600)).To(Succeed())
+	transport := []string{"--plain-http"}
+	if len(ca) > 0 {
+		caFile := filepath.Join(work, "ca.crt")
+		Expect(os.WriteFile(caFile, ca, 0o600)).To(Succeed())
+		transport = []string{"--ca-file", caFile}
+	}
 	run := func(args ...string) {
 		_, stderr, code := f.runner.Executer.ExecuteWithContext(ctx, "helm", args...)
 		Expect(code).To(BeZero(), "helm %s: %s", args[0], stderr)
 	}
 	run("package", chart, "--destination", work)
-	run("push", filepath.Join(work, chartName+"-"+version+".tgz"), "oci://"+endpoint+"/"+chartRepo, "--registry-config", publisherAuthFile(work, endpoint, password), "--ca-file", caFile)
+	run(append([]string{"push", filepath.Join(work, chartName+"-"+version+".tgz"), "oci://" + endpoint + "/" + chartRepo, "--registry-config", publisherAuthFile(work, endpoint, password)}, transport...)...)
 	return "oci://" + endpoint + "/" + chartRepo + "/" + chartName + ":" + version
 }
 
