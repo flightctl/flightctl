@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -109,8 +110,15 @@ func journalReturning(t *testing.T, stdout, stderr string, exitCode int) *logs.J
 // handler this returns rather than building a new one per request.
 func logHandler(t *testing.T, journal *logs.Journal) agentlink.Handler {
 	t.Helper()
+	return logHandlerWith(t, journal, NewFileSource(log.NewPrefixLogger("test")))
+}
 
-	handlers := Handlers(journal, log.NewPrefixLogger("test"))
+// logHandlerWith is logHandler with an explicit file source, for the cases
+// that are about the file half of the dispatch.
+func logHandlerWith(t *testing.T, journal *logs.Journal, file *logs.File) agentlink.Handler {
+	t.Helper()
+
+	handlers := Handlers(journal, file, log.NewPrefixLogger("test"))
 	handler, ok := handlers[devicelogs.Method]
 	require.True(t, ok, "the agent must implement %s", devicelogs.Method)
 	return handler
@@ -158,7 +166,7 @@ func TestHandlersImplementsOnlyTheLogMethod(t *testing.T) {
 	// The allowlist is closed. Anything outside it is refused by the link with
 	// one MethodNotSupported and never reaches a handler, so the test of that
 	// property is that the map has nothing else in it.
-	handlers := Handlers(journalReturning(t, "", "", 0), log.NewPrefixLogger("test"))
+	handlers := Handlers(journalReturning(t, "", "", 0), NewFileSource(log.NewPrefixLogger("test")), log.NewPrefixLogger("test"))
 	require.Len(t, handlers, 1)
 	require.Contains(t, handlers, devicelogs.Method)
 }
@@ -325,9 +333,9 @@ func TestDeviceLogsHandlerRefusesParametersItCannotServe(t *testing.T) {
 			want:   "follow is not implemented",
 		},
 		{
-			name:   "When the file source is requested it should fail the request rather than claim the method is absent",
-			params: `{"source":"file","file":{"path":"/var/log/flightctl-agent.log"}}`,
-			want:   "is not implemented",
+			name:   "When follow is requested for a file it should fail the request rather than claim the method is absent",
+			params: `{"source":"file","file":{"path":"/var/log/messages"},"follow":true}`,
+			want:   "follow is not implemented",
 		},
 	}
 
@@ -655,25 +663,29 @@ func TestDeviceLogsHandlerTakesNoSlotForARequestItRefusesBeforeTheSource(t *test
 	testCases := []struct {
 		name   string
 		params string
+		reason string
 	}{
 		{
 			name:   "When the parameters are malformed it should take no slot",
 			params: `{"source":"journal","journal":{},"limitBytes":100}`,
+			reason: protocol.ReasonRetrievalFailed,
 		},
 		{
 			name:   "When follow is requested it should take no slot",
 			params: `{"source":"journal","journal":{},"follow":true}`,
+			reason: protocol.ReasonRetrievalFailed,
 		},
 		{
-			name:   "When the file source is requested it should take no slot",
-			params: `{"source":"file","file":{"path":"/var/log/flightctl-agent.log"}}`,
+			name:   "When a file path is outside the permitted root it should take no slot",
+			params: `{"source":"file","file":{"path":"/etc/shadow"}}`,
+			reason: protocol.ReasonSourceNotPermitted,
 		},
 	}
 
 	for i, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			out := invoke(t, context.Background(), handler, fmt.Sprintf("refused-%02d", i), tc.params)
-			require.Equal(t, protocol.ReasonRetrievalFailed, out.reason)
+			require.Equal(t, tc.reason, out.reason)
 		})
 	}
 	require.Zero(t, g.calls.Load(), "none of these may open a source")
@@ -814,7 +826,7 @@ func runHandlerAtCeiling(t *testing.T, journal *logs.Journal, rawParams string, 
 	require.NoError(t, err)
 
 	out := &recordingResponder{id: env.ID}
-	deviceLogsHandler(journal, log.NewPrefixLogger("test"), ceiling)(context.Background(), &agentlink.Request{
+	deviceLogsHandler(journal, NewFileSource(log.NewPrefixLogger("test")), log.NewPrefixLogger("test"), ceiling)(context.Background(), &agentlink.Request{
 		Origin: env.Origin,
 		ID:     env.ID,
 		Method: env.Method,
@@ -892,4 +904,91 @@ func TestDeviceLogsHandlerByteCeilingIgnoresEscapingCost(t *testing.T) {
 
 	require.Equal(t, protocol.ReasonOK, out.reason)
 	require.Equal(t, stdout, out.content())
+}
+
+// TestDeviceLogsFileDispatch covers the file half of the dispatch: that a file
+// request reaches the file source at all, and that each outcome it can produce
+// arrives as its own reason rather than collapsing into the generic failure.
+//
+// The source reads only from the permitted root compiled into it, so the cases
+// here are the ones whose outcome does not depend on a fixture existing there.
+// What a file's content, chunking and flags look like is settled where the
+// source itself is tested, against disposable fixture trees.
+func TestDeviceLogsFileDispatch(t *testing.T) {
+	testCases := []struct {
+		name   string
+		params string
+		reason string
+	}{
+		{
+			name:   "When the path is outside the permitted root it should be refused as not permitted",
+			params: `{"source":"file","file":{"path":"/etc/shadow"}}`,
+			reason: protocol.ReasonSourceNotPermitted,
+		},
+		{
+			name:   "When the path carries a parent segment it should be refused as not permitted",
+			params: `{"source":"file","file":{"path":"/var/log/../../etc/shadow"}}`,
+			reason: protocol.ReasonSourceNotPermitted,
+		},
+		{
+			name:   "When the path only looks like the permitted root it should be refused as not permitted",
+			params: `{"source":"file","file":{"path":"/var/logger/messages"}}`,
+			reason: protocol.ReasonSourceNotPermitted,
+		},
+		{
+			name:   "When the path is relative it should be refused as not permitted",
+			params: `{"source":"file","file":{"path":"relative/messages"}}`,
+			reason: protocol.ReasonSourceNotPermitted,
+		},
+		{
+			name:   "When the file does not exist it should be refused as not found",
+			params: `{"source":"file","file":{"path":"/var/log/flightctl-absent-fixture-fcc1f0c3.log"}}`,
+			reason: protocol.ReasonSourceNotFound,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			out := &recordingResponder{id: testRequestID}
+			handler := logHandler(t, journalReturning(t, "", "", 0))
+			handler(context.Background(), decodeRequest(t, testRequestID, tc.params), out)
+
+			require.True(out.resultSent)
+			require.Equal(tc.reason, out.reason)
+			require.Empty(out.payloads, "a refused request must send no content")
+		})
+	}
+}
+
+// TestDeviceLogsFileRejectsADirectory needs the permitted root itself to
+// exist, which it does on a device and on CI but need not in every build
+// environment.
+func TestDeviceLogsFileRejectsADirectory(t *testing.T) {
+	require := require.New(t)
+	if _, err := os.Stat(logs.PermittedFileRoot); err != nil {
+		t.Skipf("the permitted root is not present here: %v", err)
+	}
+	out := &recordingResponder{id: testRequestID}
+	handler := logHandler(t, journalReturning(t, "", "", 0))
+	handler(context.Background(),
+		decodeRequest(t, testRequestID, `{"source":"file","file":{"path":"`+logs.PermittedFileRoot+`"}}`), out)
+
+	require.True(out.resultSent)
+	require.Equal(protocol.ReasonSourceNotRegularFile, out.reason)
+	require.Empty(out.payloads)
+}
+
+// TestDeviceLogsFileFollowIsNotImplemented pins the one capability the file
+// source does not yet serve. It is refused as a retrieval failure and not as
+// an unsupported method, because the agent does implement this method.
+func TestDeviceLogsFileFollowIsNotImplemented(t *testing.T) {
+	require := require.New(t)
+	out := &recordingResponder{id: testRequestID}
+	handler := logHandler(t, journalReturning(t, "", "", 0))
+	handler(context.Background(),
+		decodeRequest(t, testRequestID, `{"source":"file","follow":true,"file":{"path":"/var/log/messages"}}`), out)
+
+	require.True(out.resultSent)
+	require.Equal(protocol.ReasonRetrievalFailed, out.reason)
+	require.Contains(out.message, "follow")
 }

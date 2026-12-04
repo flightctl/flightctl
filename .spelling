@@ -170,6 +170,8 @@ TPM
 transactionally
 UI
 unenroll
+UTF-16
+UTF-32
 UTF-8
 versioned
 versioning

@@ -1,5 +1,5 @@
 // This file covers the whole retrieval path, from an HTTP request to a
-// journalctl invocation and back.
+// journalctl invocation or a contained file open and back.
 //
 // Everything between the two ends is the production code: the real REST
 // handler, the real service, the real dispatcher against a real Redis, a real
@@ -25,9 +25,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agent/device/logs"
 	"github.com/flightctl/flightctl/internal/agentlink"
 	wire "github.com/flightctl/flightctl/internal/agentlink/devicelogs"
 	convert "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
@@ -396,6 +398,35 @@ var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 			Expect(pair.journalctl.callCount()).To(BeZero())
 		})
 
+		It("should refuse a path the caller may not read with one reason whichever constraint it broke", func() {
+			pair := newLinkPair()
+			call := endpoint(pair, "dev-shape")
+
+			// A supplied path that breaks any of the constraints is a
+			// containment verdict, not a malformed parameter: the caller is
+			// told the path is not permitted whichever one it was, and the
+			// request reaches no device either way.
+			for _, query := range []string{
+				"source=file&path=%2Fetc%2Fshadow",
+				"source=file&path=%2Fvar%2Flog%2Fsub%2F",
+				"source=file&path=%2Fvar%2Flog%2F..%2F..%2Fetc%2Fshadow",
+				"source=file&path=messages",
+			} {
+				w := call("dev-shape", query)
+				Expect(w.Code).To(Equal(http.StatusBadRequest), "query %q", query)
+				Expect(status(w.Body.String()).Reason).
+					To(Equal(devicelogsservice.ReasonSourceNotPermitted), "query %q", query)
+			}
+
+			// Omission is the one path failure that is not a refusal: the
+			// request is incomplete rather than reaching somewhere forbidden.
+			w := call("dev-shape", "source=file")
+			Expect(w.Code).To(Equal(http.StatusBadRequest))
+			Expect(status(w.Body.String()).Reason).To(Equal(devicelogsservice.ReasonInvalidParameters))
+
+			Expect(pair.journalctl.callCount()).To(BeZero(), "no refused path may start device work")
+		})
+
 		It("should report a device that does not exist as not found", func() {
 			pair := newLinkPair()
 			pair.journalctl.answerWith("a line\n", "", 0)
@@ -486,13 +517,64 @@ var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 			pair := newLinkPair()
 			call := endpoint(pair, "dev-follow")
 
-			// follow and the file source decode and are then refused by the
-			// agent. That is RetrievalFailed and not MethodNotSupported,
-			// because the agent does implement device.logs.get.
+			// follow decodes and is then refused by the agent. That is
+			// RetrievalFailed and not MethodNotSupported, because the agent
+			// does implement device.logs.get.
 			w := call("dev-follow", "source=journal&follow=true")
 
 			Expect(w.Code).To(Equal(http.StatusBadGateway))
 			Expect(status(w.Body.String()).Reason).To(Equal(devicelogsservice.ReasonRetrievalFailed))
+		})
+	})
+
+	Context("when a caller asks a connected device for a file", func() {
+		// The agent reads only from the permitted root compiled into it, so
+		// these are the outcomes whose result does not depend on a fixture
+		// existing there. What a file's content and chunking look like is
+		// settled against disposable fixture trees where the source is
+		// tested; what this adds is that a file-specific reason survives the
+		// whole chain -- the agent's result, the envelope decoder's closed
+		// reason set, the dispatcher, and the status mapping -- rather than
+		// arriving as the generic failure.
+		It("should report a file that does not exist as not found", func() {
+			pair := newLinkPair()
+			call := endpoint(pair, "dev-file")
+
+			w := call("dev-file", "source=file&path="+url.QueryEscape(
+				logs.PermittedFileRoot+"/flightctl-absent-fixture-fcc1f0c3.log"))
+
+			Expect(w.Code).To(Equal(http.StatusNotFound))
+			Expect(status(w.Body.String()).Reason).To(Equal(devicelogsservice.ReasonSourceNotFound))
+			Expect(pair.journalctl.callCount()).To(BeZero(), "a file request must not reach journalctl")
+		})
+
+		It("should report the permitted root itself as not a regular file", func() {
+			if _, err := os.Stat(logs.PermittedFileRoot); err != nil {
+				Skip("the permitted root is not present here: " + err.Error())
+			}
+			pair := newLinkPair()
+			call := endpoint(pair, "dev-file-dir")
+
+			w := call("dev-file-dir", "source=file&path="+url.QueryEscape(logs.PermittedFileRoot))
+
+			Expect(w.Code).To(Equal(http.StatusUnprocessableEntity))
+			Expect(status(w.Body.String()).Reason).To(Equal(devicelogsservice.ReasonSourceNotRegularFile))
+		})
+
+		It("should refuse a journal filter written with an empty value", func() {
+			pair := newLinkPair()
+			call := endpoint(pair, "dev-file-params")
+
+			// "?priority=" names the parameter as surely as a value would.
+			// Reading it as absence would quietly serve a file request
+			// carrying a journal filter.
+			w := call("dev-file-params", "source=file&path=%2Fvar%2Flog%2Fmessages&priority=")
+
+			Expect(w.Code).To(Equal(http.StatusBadRequest))
+			s := status(w.Body.String())
+			Expect(s.Reason).To(Equal(devicelogsservice.ReasonInvalidParameters))
+			Expect(s.Message).To(ContainSubstring("priority"))
+			Expect(pair.journalctl.callCount()).To(BeZero())
 		})
 	})
 })

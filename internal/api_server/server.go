@@ -70,6 +70,7 @@ import (
 	"github.com/flightctl/flightctl/internal/worker_client"
 	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	oapimiddleware "github.com/oapi-codegen/nethttp-middleware"
@@ -409,11 +410,7 @@ func (s *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed loading v1beta1 swagger spec: %w", err)
 	}
-	v1beta1OapiMiddleware := oapimiddleware.OapiRequestValidatorWithOptions(v1beta1Swagger, &oapimiddleware.Options{
-		ErrorHandler:          OapiErrorHandlerForVersion(versioning.V1Beta1),
-		MultiErrorHandler:     OapiMultiErrorHandler,
-		SilenceServersWarning: true, // Suppress Host header mismatch warnings
-	})
+	v1beta1OapiMiddleware := newV1Beta1OapiMiddleware(v1beta1Swagger)
 
 	routerV1Beta1 := versioning.NewRouter(versioning.RouterConfig{
 		Middlewares: []versioning.Middleware{v1beta1OapiMiddleware},
@@ -559,4 +556,17 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// newV1Beta1OapiMiddleware builds the v1beta1 request validator. Operations
+// may declare a security requirement in the spec; authentication itself is
+// enforced by the auth middleware, so the validator must not reject requests
+// for lack of an AuthenticationFunc.
+func newV1Beta1OapiMiddleware(swagger *openapi3.T) func(http.Handler) http.Handler {
+	return oapimiddleware.OapiRequestValidatorWithOptions(swagger, &oapimiddleware.Options{
+		Options:               openapi3filter.Options{AuthenticationFunc: openapi3filter.NoopAuthenticationFunc},
+		ErrorHandler:          OapiErrorHandlerForVersion(versioning.V1Beta1),
+		MultiErrorHandler:     OapiMultiErrorHandler,
+		SilenceServersWarning: true, // Suppress Host header mismatch warnings
+	})
 }
