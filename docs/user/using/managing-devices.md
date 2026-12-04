@@ -1352,6 +1352,8 @@ If you are using MicroShift, the kubeconfig is automatically available after the
 
 Flight Control can deliver registry-wide credentials from a matching OCI Repository for private Helm charts. The agent uses these credentials to prefetch charts and writes them to `/root/.config/helm/registry/config.json` when the device applies the approved configuration. If the credentials are removed from the desired configuration, the agent withdraws the managed file or entry when it applies that configuration. Until then, prefetch can still use the previously applied Helm credentials if no newer file takes precedence.
 
+Removing managed credentials does not revoke registry access. Helm can still use credentials available through its native credential helpers.
+
 For direct chart downloads over verified HTTPS, a Repository CA adds to the device's existing trust. Explicit HTTPS verification skip requires Helm 3.12 or later, and explicit plain HTTP requires Helm 3.13 or later. Ordinary OCI chart pulls still require Helm 3.8 or later. The Repository's chart transport settings do not apply to dependency downloads.
 
 Chart and workload-image authentication are separate. Registry-wide chart credentials do not authenticate image pulls, and generated image credentials are not a fallback for chart pulls.

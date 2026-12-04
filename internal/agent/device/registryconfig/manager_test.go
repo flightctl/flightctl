@@ -418,6 +418,35 @@ func stagedDirectories(t *testing.T, root string) []fs.DirEntry {
 	return entries
 }
 
+func TestRegistryAuthIdentifiesLivePublications(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		published bool
+		replace   bool
+		managed   bool
+	}{
+		{name: "When an auth file has no publication record it should be unmanaged"},
+		{name: "When an auth file matches a live publication it should be managed", published: true, managed: true},
+		{name: "When a manual file replaces a publication it should be unmanaged", published: true, replace: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, root := fixture(t)
+			path := live(processHome)
+			if tc.published {
+				require.NoError(t, syncError(mgr.Sync(t.Context(), spec(t, valid))))
+			}
+			if !tc.published || tc.replace {
+				abs := filepath.Join(root, path)
+				require.NoError(t, os.MkdirAll(filepath.Dir(abs), 0o700))
+				replaceAuthFile(t, abs, []byte(`{"auths":{}}`))
+			}
+			managed, err := mgr.IsManagedAuth(path)
+			require.NoError(t, err)
+			require.Equal(t, tc.managed, managed)
+		})
+	}
+}
+
 func TestRegistryAuthRejectsInvalidOutputRecord(t *testing.T) {
 	for _, tc := range []struct{ name, record, message string }{
 		{"When the record version is unknown it should preserve existing auth", `{"version":99,"outputs":[]}`, "invalid registry configuration output record"},
@@ -429,6 +458,9 @@ func TestRegistryAuthRejectsInvalidOutputRecord(t *testing.T) {
 			mgr, root := fixture(t)
 			require.NoError(t, syncError(mgr.Sync(t.Context(), spec(t, valid))))
 			require.NoError(t, os.WriteFile(filepath.Join(root, dataDir, "registry-config/outputs.json"), []byte(tc.record), 0o600))
+			managed, err := mgr.IsManagedAuth(live(processHome))
+			require.ErrorContains(t, err, tc.message)
+			require.False(t, managed)
 			require.ErrorContains(t, syncError(mgr.Sync(t.Context(), spec(t, strings.ReplaceAll(valid, secret, "rotated")))), tc.message)
 			assertAuth(t, filepath.Join(root, live(processHome)), map[string]string{"quay.io:5000": "test:" + secret})
 		})
