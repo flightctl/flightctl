@@ -9,7 +9,7 @@ import (
 
 func migrateOCIAssociations(tx *gorm.DB) error {
 	if err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_dependency_refs_repository
-		ON dependency_refs (org_id, ref_type, repository_name)`).Error; err != nil {
+		ON dependency_refs (org_id, ref_type, repository_name, resource_key, fleet_name, device_name)`).Error; err != nil {
 		return fmt.Errorf("create dependency reference Repository index: %w", err)
 	}
 	if err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_dependency_refs_device_type
