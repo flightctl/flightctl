@@ -12,7 +12,7 @@ import (
 func phaseProtocolFixture(t *testing.T) (*Manifest, *policy.ReleaseDescriptor, phaseRequest) {
 	t.Helper()
 	objectSchema := phaseSchemaFixture(`{"type":"object"}`)
-	requestSchema := phaseSchemaFixture(`{"type":"object","additionalProperties":false,"required":["identity","config"],"properties":{"identity":{"type":"object"},"config":{"type":"string"},"checkpoint":{"type":"object"},"observation":{"type":"string"}}}`)
+	requestSchema := phaseSchemaFixture(`{"type":"object","additionalProperties":false,"required":["identity","config"],"properties":{"identity":{"type":"object"},"config":{"type":"string"},"checkpoint":{"type":"object"},"observation":{"type":"string"},"selectionInput":{"type":"string"}}}`)
 	configSchema := phaseSchemaFixture(`{"type":"object","required":["value"],"additionalProperties":false,"properties":{"value":{"type":"number"}}}`)
 	checkpointSchema := phaseSchemaFixture(`{"type":"object","required":["step"],"additionalProperties":false,"properties":{"step":{"type":"integer"}}}`)
 	d := &policy.ReleaseDescriptor{
@@ -233,11 +233,13 @@ func TestPhaseProtocolPrepare(t *testing.T) {
 	overlay := phaseTarget{Kind: phaseOverlay, Name: "board", Digest: policy.Hash([]byte("overlay"))}
 
 	for _, tc := range []struct {
-		name string
-		pin  string
-		edit func(*phaseResult)
-		ok   bool
+		name      string
+		pin       string
+		edit      func(*phaseResult)
+		ok        bool
+		selection bool
 	}{
+		{name: "When selection-only prepare returns Prepared it should reject", selection: true},
 		{name: "When intent has no digest pins it should accept new selection", ok: true},
 		{name: "When selection matches an explicit pin it should accept", pin: system.Digest, ok: true},
 		{name: "When selection conflicts with an explicit pin it should reject", pin: policy.Hash(nil)},
@@ -279,7 +281,13 @@ func TestPhaseProtocolPrepare(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, err := newPhaseValidationContext(m, d, req, []phaseTarget{
+			request := req
+			if tc.selection {
+				request.SelectionInput = []byte(`{"intent":{},"evidence":{}}`)
+				request.Identity.SelectionInputDigest = policy.Hash(request.SelectionInput)
+				request.Identity.IntentDigest = policy.Hash([]byte("{}"))
+			}
+			ctx, err := newPhaseValidationContext(m, d, request, []phaseTarget{
 				{Kind: system.Kind, Name: system.Name, Digest: tc.pin}, {Kind: overlay.Kind, Name: overlay.Name},
 			})
 			require.NoError(t, err)
@@ -288,7 +296,7 @@ func TestPhaseProtocolPrepare(t *testing.T) {
 			require.NoError(t, err)
 			digest := policy.Hash(canonical)
 			result := phaseResult{
-				Identity: req.Identity, Kind: phasePrepared, OSReadiness: "Current",
+				Identity: request.Identity, Kind: phasePrepared, OSReadiness: "Current",
 				Prepared: &phasePreparedEvidence{
 					Artifacts: []phaseTarget{overlay, system}, SelectionDigest: digest,
 					Authentication: &phaseSelectionReceipt{SelectionDigest: digest, Evidence: json.RawMessage(`{"passed":true}`)},
@@ -326,6 +334,71 @@ func TestPhaseValidationRejectsOversizedRawInputs(t *testing.T) {
 			tc.set(&req, []byte(strings.Repeat("!", int(d.Limits.MaxRequestBytes)+1)))
 			_, err := newPhaseValidationContext(m, d, req, nil)
 			require.ErrorContains(t, err, "input exceeds request limit")
+		})
+	}
+}
+
+func TestPrepareSelectionInputBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		edit              func(*phaseRequest, *policy.ReleaseDescriptor)
+		verify, wantError bool
+	}{
+		{name: "When both input fields are absent it should preserve legacy prepare", edit: func(r *phaseRequest, _ *policy.ReleaseDescriptor) {
+			r.SelectionInput = nil
+			r.Identity.SelectionInputDigest = ""
+		}},
+		{name: "When both input fields are bound it should allow selection"},
+		{name: "When the input digest is alone it should reject", edit: func(r *phaseRequest, _ *policy.ReleaseDescriptor) { r.SelectionInput = nil }, wantError: true},
+		{name: "When the input body is alone it should reject", edit: func(r *phaseRequest, _ *policy.ReleaseDescriptor) { r.Identity.SelectionInputDigest = "" }, wantError: true},
+		{name: "When intent bytes differ it should reject", edit: func(r *phaseRequest, _ *policy.ReleaseDescriptor) {
+			r.Identity.IntentDigest = policy.Hash([]byte(`{"profile":"test"}`))
+		}, wantError: true},
+		{name: "When selection input is malformed JSON it should reject", edit: func(r *phaseRequest, _ *policy.ReleaseDescriptor) {
+			r.SelectionInput = []byte(`{"intent":`)
+			r.Identity.SelectionInputDigest = policy.Hash(r.SelectionInput)
+		}, wantError: true},
+		{name: "When selection input omits bounded evidence it should reject", edit: func(r *phaseRequest, _ *policy.ReleaseDescriptor) {
+			r.SelectionInput = []byte(`{"intent":{}}`)
+			r.Identity.SelectionInputDigest = policy.Hash(r.SelectionInput)
+		}, wantError: true},
+		{name: "When the input bytes differ it should reject", edit: func(r *phaseRequest, _ *policy.ReleaseDescriptor) {
+			r.Identity.SelectionInputDigest = policy.Hash([]byte("wrong"))
+		}, wantError: true},
+		{name: "When a verify call supplies selection input it should reject", verify: true, wantError: true},
+		{name: "When raw input exceeds its ceiling it should reject", edit: func(r *phaseRequest, d *policy.ReleaseDescriptor) {
+			d.Limits.MaxRequestBytes = int64(len(r.SelectionInput) - 1)
+		}, wantError: true},
+		{name: "When the marshaled envelope exceeds its ceiling it should reject", edit: func(_ *phaseRequest, d *policy.ReleaseDescriptor) { d.Limits.MaxRequestBytes = 160 }, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, d, r := phaseProtocolFixture(t)
+			if !tc.verify {
+				r.Identity.Action = phasePrepare
+				r.Observation = nil
+				r.Identity.ObservationDigest = ""
+			}
+			r.SelectionInput = []byte(`{"intent":{ "profile": "test" },"evidence":{}}`)
+			r.Identity.SelectionInputDigest = policy.Hash(r.SelectionInput)
+			r.Identity.IntentDigest = policy.Hash([]byte(`{ "profile": "test" }`))
+			if tc.edit != nil {
+				tc.edit(&r, d)
+			}
+			ctx, err := newPhaseValidationContext(m, d, r, nil)
+			if err == nil {
+				var encoded []byte
+				encoded, err = ctx.encodeRequest()
+				if err == nil {
+					var decoded phaseRequest
+					require.NoError(t, json.Unmarshal(encoded, &decoded))
+					require.Equal(t, r.SelectionInput, decoded.SelectionInput)
+				}
+			}
+			if tc.wantError {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
 		})
 	}
 }

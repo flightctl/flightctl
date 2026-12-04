@@ -1,0 +1,184 @@
+package firmware
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+
+	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
+	"github.com/flightctl/flightctl/internal/firmwareupdater/nvidia"
+	"github.com/flightctl/flightctl/test/util/firmwarecatalog"
+	"github.com/stretchr/testify/require"
+	"k8s.io/utils/ptr"
+)
+
+type testEvidenceProbe struct {
+	calls    int
+	err      error
+	evidence nvidia.PlatformEvidence
+}
+
+func (p *testEvidenceProbe) ReadFirmwareEvidence(context.Context, int64) (nvidia.PlatformEvidence, error) {
+	p.calls++
+	return p.evidence, p.err
+}
+
+func TestAttachSelectionInput(t *testing.T) {
+	m, d, request := phaseProtocolFixture(t)
+	request.Identity.Action = phasePrepare
+	request.Identity.ObservationDigest = ""
+	request.Observation = nil
+	invocation := phaseInvocation{request: request}
+	spec := api.FirmwareSpec{
+		Profile: "fixture", Updater: api.FirmwareUpdaterSpec{Name: d.Name, Version: d.Version, Config: map[string]any{"value": 1.25}},
+		Components: []api.FirmwareComponentSpec{{Name: "system", Version: api.FirmwareVersionConstraints{Latest: ptr.To(true)}}},
+		Overlays:   []api.FirmwareOverlaySpec{},
+	}
+	probe := &testEvidenceProbe{evidence: nvidia.PlatformEvidence{DMI: "fixture"}}
+	got, err := attachSelectionInput(t.Context(), invocation, spec, probe, d.Limits.MaxRequestBytes)
+	require.NoError(t, err)
+	validation, err := newPhaseValidationContext(m, d, got.request, nil)
+	require.NoError(t, err)
+	_, err = validation.encodeRequest()
+	require.NoError(t, err)
+	spec.RetryGeneration = ptr.To(int64(4))
+	retry, err := attachSelectionInput(t.Context(), invocation, spec, probe, d.Limits.MaxRequestBytes)
+	require.NoError(t, err)
+	require.Equal(t, got.request.Identity.IntentDigest, retry.request.Identity.IntentDigest)
+	require.Equal(t, got.request.SelectionInput, retry.request.SelectionInput)
+
+	probe.err = errors.New("canary-private-probe-data")
+	_, err = attachSelectionInput(t.Context(), invocation, spec, probe, d.Limits.MaxRequestBytes)
+	require.ErrorContains(t, err, "EvidenceUnavailable")
+	require.NotContains(t, err.Error(), "canary-private-probe-data")
+
+	invocation.request.Identity.Action = phaseVerify
+	_, err = attachSelectionInput(t.Context(), invocation, spec, probe, d.Limits.MaxRequestBytes)
+	require.ErrorContains(t, err, "FirmwareNotSupported")
+	require.Equal(t, 3, probe.calls)
+}
+
+func TestAttachSelectionInputRejectsInvalidLocalInputs(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		edit             func(*phaseInvocation, *api.FirmwareSpec, **testEvidenceProbe, *int64)
+		combinedByteCeil bool
+		wantError        string
+	}{
+		{name: "When selection input is enabled for verify it should reject", edit: func(call *phaseInvocation, _ *api.FirmwareSpec, _ **testEvidenceProbe, _ *int64) {
+			call.request.Identity.Action = phaseVerify
+		}, wantError: "FirmwareNotSupported"},
+		{name: "When an artifact source is attached it should reject", edit: func(call *phaseInvocation, _ *api.FirmwareSpec, _ **testEvidenceProbe, _ *int64) {
+			call.source = &phaseSource{}
+		}, wantError: "FirmwareNotSupported"},
+		{name: "When no evidence probe is provided it should reject", edit: func(_ *phaseInvocation, _ *api.FirmwareSpec, probe **testEvidenceProbe, _ *int64) {
+			*probe = nil
+		}, wantError: "FirmwareNotSupported"},
+		{name: "When the request ceiling is not positive it should reject", edit: func(_ *phaseInvocation, _ *api.FirmwareSpec, _ **testEvidenceProbe, maxBytes *int64) {
+			*maxBytes = 0
+		}, wantError: "FirmwareNotSupported"},
+		{name: "When the authorized updater name differs it should reject", edit: func(_ *phaseInvocation, spec *api.FirmwareSpec, _ **testEvidenceProbe, _ *int64) {
+			spec.Updater.Name = "other"
+		}, wantError: "FirmwareNotSupported"},
+		{name: "When the authorized updater version differs it should reject", edit: func(_ *phaseInvocation, spec *api.FirmwareSpec, _ **testEvidenceProbe, _ *int64) {
+			spec.Updater.Version = "other"
+		}, wantError: "FirmwareNotSupported"},
+		{name: "When updater configuration differs from its digest it should reject", edit: func(_ *phaseInvocation, spec *api.FirmwareSpec, _ **testEvidenceProbe, _ *int64) {
+			spec.Updater.Config = map[string]any{"value": 2.0}
+		}, wantError: "AttemptStateUnavailable"},
+		{name: "When canonical intent exceeds its budget it should reject before probing", edit: func(_ *phaseInvocation, _ *api.FirmwareSpec, _ **testEvidenceProbe, maxBytes *int64) {
+			*maxBytes = 1
+		}, wantError: "InvalidVersionConstraints"},
+		{name: "When serialized evidence exceeds its budget it should reject", edit: func(_ *phaseInvocation, _ *api.FirmwareSpec, probe **testEvidenceProbe, maxBytes *int64) {
+			(*probe).evidence.DMI = strings.Repeat("x", 4096)
+			*maxBytes = 2048
+		}, wantError: "EvidenceUnavailable"},
+		{name: "When the combined input wrapper exceeds its budget it should reject", combinedByteCeil: true, wantError: "EvidenceUnavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, descriptor, request := phaseProtocolFixture(t)
+			request.Identity.Action = phasePrepare
+			request.Identity.ObservationDigest = ""
+			request.Observation = nil
+			invocation := phaseInvocation{request: request}
+			spec := api.FirmwareSpec{
+				Profile: "fixture", Updater: api.FirmwareUpdaterSpec{Name: descriptor.Name, Version: descriptor.Version, Config: map[string]any{"value": 1.25}},
+				Components: []api.FirmwareComponentSpec{{Name: "system", Version: api.FirmwareVersionConstraints{Latest: ptr.To(true)}}},
+				Overlays:   []api.FirmwareOverlaySpec{},
+			}
+			probe := &testEvidenceProbe{evidence: nvidia.PlatformEvidence{DMI: "fixture"}}
+			maxBytes := descriptor.Limits.MaxRequestBytes
+			if tc.edit != nil {
+				tc.edit(&invocation, &spec, &probe, &maxBytes)
+			}
+			if tc.combinedByteCeil {
+				intent, err := json.Marshal(nvidia.SelectionIntent{Profile: spec.Profile, Components: spec.Components, Overlays: spec.Overlays})
+				require.NoError(t, err)
+				evidence, err := json.Marshal(probe.evidence)
+				require.NoError(t, err)
+				maxBytes = int64(len(intent) + len(evidence))
+			}
+			var evidenceProbe FirmwareEvidenceProbe = probe
+			if probe == nil {
+				evidenceProbe = nil
+			}
+			_, err := attachSelectionInput(t.Context(), invocation, spec, evidenceProbe, maxBytes)
+			require.ErrorContains(t, err, tc.wantError)
+		})
+	}
+}
+
+func TestSelectionFailureEvidence(t *testing.T) {
+	for _, tc := range []struct{ raw, reason, component string }{
+		{`{"reason":"NoCompatibleArtifact","component":"system"}`, "NoCompatibleArtifact", "system"},
+		{`{"reason":"EvidenceUnavailable","raw":"canary-private-probe-data"}`, "FirmwareNotSupported", ""},
+		{`{"reason":"canary-private-probe-data"}`, "FirmwareNotSupported", ""},
+	} {
+		err := selectionFailure(phaseResult{Kind: phaseFailed, Evidence: json.RawMessage(tc.raw)})
+		var failure *nvidia.SelectionError
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, tc.reason, failure.Reason)
+		require.Equal(t, tc.component, failure.Component)
+		require.NotContains(t, err.Error(), "canary-private-probe-data")
+	}
+}
+
+func TestPrepareSelectionRequiresApprovedCheckpointCapability(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		selfContainedCheckpoints bool
+		wantError                string
+	}{
+		{name: "When native checkpoints are disabled it should fail closed", wantError: "FirmwareNotSupported"},
+		{name: "When the approved descriptor is unavailable it should fail closed", selfContainedCheckpoints: true, wantError: "FirmwareNotSupported"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := phaseRunner{selfContainedCheckpoints: tc.selfContainedCheckpoints}
+			_, err := runner.prepareSelection(t.Context(), phaseInvocation{}, api.FirmwareSpec{}, nil)
+			require.ErrorContains(t, err, tc.wantError)
+		})
+	}
+}
+
+func TestPrepareSelectionPropagatesLocalInputRejection(t *testing.T) {
+	const schemaPath = "../../../firmwareupdater/nvidia/schemas/v1"
+	catalog, err := firmwarecatalog.NewOrin(os.DirFS(schemaPath))
+	require.NoError(t, err)
+	release := catalog.Releases[0]
+	descriptor, err := json.Marshal(release)
+	require.NoError(t, err)
+	binding := policy.Binding{
+		Name: release.Name, Version: release.Version, Descriptor: descriptor, DescriptorDigest: policy.Hash(descriptor),
+	}
+	call := phaseInvocation{binding: binding, request: phaseRequest{Identity: phaseIdentity{
+		Protocol: SupportedProtocol, Action: phasePrepare, Name: release.Name, Version: release.Version,
+	}}}
+	runner := phaseRunner{selfContainedCheckpoints: true}
+
+	_, err = runner.prepareSelection(t.Context(), call, api.FirmwareSpec{}, nil)
+	require.ErrorContains(t, err, "FirmwareNotSupported")
+}

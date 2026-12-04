@@ -1,0 +1,27 @@
+{
+  "profile": {
+    "name": "fixture",
+    "identity": {"module":"orin","carrier":"fixture","sku":"fixture","os":"fixture-os","bsp":"fixture-bsp","bootChain":"A"},
+    "dmiResourceGuid": "d1430cf6-c2c0-4634-b194-fde4368bfb21",
+    "dmiVersions": {"fixture-build":"36.4.9"},
+    "resources": {"d1430cf6-c2c0-4634-b194-fde4368bfb21":{"versions":{"8":"36.4.8","9":"36.4.9"}}}
+  },
+  "config": {
+    "resources": [{"component":"system","targetGuid":"d1430cf6-c2c0-4634-b194-fde4368bfb21"}],
+    "releases": [
+      {"component":"system","version":"36.4.9","versionFormat":"nvidia-bsp-triplet","profiles":["fixture"],"artifact":{"source":{"type":"http","repository":"firmware-artifacts","suffix":"system-9.cap"},"digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}},
+      {"component":"system","version":"36.4.10","versionFormat":"nvidia-bsp-triplet","profiles":["fixture"],"artifact":{"source":{"type":"http","repository":"firmware-artifacts","suffix":"system-10.cap"},"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+    ],
+    "overlays": []
+  },
+  "intent": {
+    "profile":"fixture",
+    "components":[{"name":"system","version":{"minimum":"36.4.9","maximum":"36.4.10","latest":true}}],
+    "overlays":[]
+  },
+  "evidence": {
+    "identity":{"module":"orin","carrier":"fixture","sku":"fixture","os":"fixture-os","bsp":"fixture-bsp","bootChain":"A"},
+    "dmi":"fixture-build",
+    "esrt":[{"guid":"d1430cf6-c2c0-4634-b194-fde4368bfb21","current":9,"floor":8}]
+  }
+}

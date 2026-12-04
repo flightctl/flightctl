@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -22,13 +23,16 @@ import (
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/service/events"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
+	catalogservice "github.com/flightctl/flightctl/internal/service/updatercatalog"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
+	catalogstore "github.com/flightctl/flightctl/internal/store/updatercatalog"
 	transportv1beta1 "github.com/flightctl/flightctl/internal/transport/v1beta1"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/internal/worker_client"
 	"github.com/flightctl/flightctl/pkg/queues"
 	testutil "github.com/flightctl/flightctl/test/util"
+	"github.com/flightctl/flightctl/test/util/firmwarecatalog"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	oapimiddleware "github.com/oapi-codegen/nethttp-middleware"
@@ -98,10 +102,14 @@ const fullFirmwareJSON = `{
 // serves one release and counts its lookups.
 type firmwareDescriptors struct {
 	lookups atomic.Int32
+	fixture common.ApprovedDescriptorProvider
 }
 
-func (p *firmwareDescriptors) LookupRelease(_ context.Context, name, version string) (*common.ApprovedDescriptor, error) {
+func (p *firmwareDescriptors) LookupRelease(ctx context.Context, name, version string) (*common.ApprovedDescriptor, error) {
 	p.lookups.Add(1)
+	if p.fixture != nil {
+		return p.fixture.LookupRelease(ctx, name, version)
+	}
 	if name != "nvidia-orin" || version != "0.1.0" {
 		return nil, nil
 	}
@@ -209,6 +217,84 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 		fleet.Spec.Template.Spec = api.DeviceSpec{Firmware: fw}
 		return fleet
 	}
+	It("When the synthetic Orin release is approved it should round-trip bounded intent and reject malformed candidates", func() {
+		const root = "../../../internal/firmwareupdater/nvidia"
+		config, err := firmwarecatalog.NewOrin(os.DirFS(root + "/schemas/v1"))
+		Expect(err).NotTo(HaveOccurred())
+		st, err := catalogstore.NewStore(suite.DB)
+		Expect(err).NotTo(HaveOccurred())
+		provider, err := catalogservice.NewService(st)
+		Expect(err).NotTo(HaveOccurred())
+		_, err = provider.Activate(ctx, config)
+		Expect(err).NotTo(HaveOccurred())
+		descriptors.fixture = provider
+
+		raw, err := os.ReadFile(root + "/testdata/prepare.json")
+		Expect(err).NotTo(HaveOccurred())
+		var fixture struct {
+			Intent json.RawMessage
+			Config map[string]any
+		}
+		Expect(json.Unmarshal(raw, &fixture)).To(Succeed())
+		var firmware api.FirmwareSpec
+		Expect(json.Unmarshal(fixture.Intent, &firmware)).To(Succeed())
+		release := config.Releases[0]
+		firmware.Updater = api.FirmwareUpdaterSpec{Name: release.Name, Version: release.Version, Config: fixture.Config}
+		component := &firmware.Components[0]
+		component.Version.Exact = lo.ToPtr("36.4.10")
+		component.ArtifactDigest = lo.ToPtr("sha256:" + strings.Repeat("a", 64))
+		firmware.Overlays = []api.FirmwareOverlaySpec{{Name: "carrier", CompatibleFirmware: []api.FirmwareOverlayCompatibility{{Component: "system", Exact: lo.ToPtr("36.4.10")}}}}
+		firmware.Updater.Config["overlays"] = []any{map[string]any{"name": "carrier", "capsuleRef": "system"}}
+		firmwareConfig(&firmware, "releases", 1)["includedOverlays"] = []any{map[string]any{"name": "carrier", "digest": "sha256:" + strings.Repeat("d", 64)}}
+
+		_, status := deviceSvc.CreateDevice(ctx, orgId, newDevice("orin-selection", deviceSpec(&firmware)))
+		Expect(status.Code).To(Equal(int32(http.StatusCreated)), status.Message)
+		device, err := devStore.Get(ctx, orgId, "orin-selection")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(device.Spec.Firmware).To(Equal(&firmware))
+		status = deviceSvc.UpdateRenderedDevice(ctx, orgId, "orin-selection", "[]", "[]", "orin-fixture", "", nil, false, nil)
+		Expect(deviceservice.IsFirmwareHold(status)).To(BeTrue(), status.Message)
+
+		_, status = fleetSvc.CreateFleet(ctx, orgId, newFleet("orin-selection", &firmware))
+		Expect(status.Code).To(Equal(int32(http.StatusCreated)), status.Message)
+		fleet, err := fleetStore.Get(ctx, orgId, "orin-selection")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(fleet.Spec.Template.Spec.Firmware).To(Equal(&firmware))
+
+		resource := firmwareConfig(&firmware, "resources", 0)
+		literalGUID := resource["targetGuid"]
+		resource["targetGuid"] = "{{ .metadata.labels.guid }}"
+		_, status = fleetSvc.CreateFleet(ctx, orgId, newFleet("orin-templated", &firmware))
+		Expect(status.Code).To(Equal(int32(http.StatusCreated)), status.Message)
+		templated, err := fleetStore.Get(ctx, orgId, "orin-templated")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(templated.Spec.Template.Spec.Firmware).To(Equal(&firmware))
+		resource["targetGuid"] = literalGUID
+
+		candidate := firmwareConfig(&firmware, "releases", 0)
+		artifact := firmwareConfig(&firmware, "releases", 0, "artifact")
+		for _, invalid := range []struct {
+			target     map[string]any
+			key, value string
+		}{
+			{candidate, "versionFormat", "semver"},
+			{artifact, "digest", "sha256:invalid"},
+			{resource, "targetGuid", "invalid-guid"},
+			{candidate, "unsupportedField", "unexpected"},
+		} {
+			old, present := invalid.target[invalid.key]
+			invalid.target[invalid.key] = invalid.value
+			_, status = deviceSvc.CreateDevice(ctx, orgId, newDevice("bad-orin-selection", deviceSpec(&firmware)))
+			Expect(status.Code).To(Equal(int32(http.StatusBadRequest)), status.Message)
+			Expect(status.Message).To(ContainSubstring(invalid.key))
+			if present {
+				invalid.target[invalid.key] = old
+			} else {
+				delete(invalid.target, invalid.key)
+			}
+		}
+
+	})
 	deviceRefs := func(name string) []string {
 		repos, err := devStore.GetRepositoryRefs(ctx, orgId, name)
 		Expect(err).ToNot(HaveOccurred())
