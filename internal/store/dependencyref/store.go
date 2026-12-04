@@ -136,14 +136,12 @@ func (s *DependencyRefStore) ReplaceByStandaloneDevice(ctx context.Context, orgI
 }
 
 func (s *DependencyRefStore) ReplaceOCIRepositoryRefs(ctx context.Context, orgID uuid.UUID, deviceName string, set model.OCIRepositoryAssociationSet) error {
-	refs := make([]model.DependencyRef, 0, len(set.Associations))
-	for _, association := range set.Associations {
+	refs := make([]model.DependencyRef, 0, len(set.RepositoryNames))
+	for _, name := range set.RepositoryNames {
 		refs = append(refs, model.DependencyRef{
-			ResourceKey: ociRepositoryKeyPrefix + association.RepositoryName,
+			ResourceKey: ociRepositoryKeyPrefix + name,
 			FleetName:   &set.FleetName, DeviceName: &deviceName,
-			RefType: model.DependencyRefTypeOCIRepository, RepositoryName: &association.RepositoryName,
-			SelectedSupplier: association.SelectedSupplier, ConfigurationContributor: association.ConfigurationContributor,
-			ApplicationNames: model.StringArray(association.ApplicationNames),
+			RefType: model.DependencyRefTypeOCIRepository, RepositoryName: &name,
 		})
 	}
 	return s.getDB(ctx).Transaction(func(tx *gorm.DB) error {

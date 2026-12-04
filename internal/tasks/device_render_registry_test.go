@@ -17,7 +17,6 @@ import (
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/registryconfig"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
-	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -212,19 +211,12 @@ func TestRegistryRenderAssociations(t *testing.T) {
 	logic := NewDeviceRenderLogic(logrus.New(), nil, repos, nil, nil, newTestKVStore(), &config.Config{})
 	first, err := logic.RenderSpec(t.Context(), org, spec)
 	require.NoError(t, err)
-	require.Equal(t, []model.OCIRepositoryAssociation{
-		{RepositoryName: "delta", ConfigurationContributor: true, ApplicationNames: []string{"api"}},
-		{RepositoryName: "helm", SelectedSupplier: true, ConfigurationContributor: true, ApplicationNames: []string{"chart-1-2-3"}},
-		{RepositoryName: "os", SelectedSupplier: true, ConfigurationContributor: true},
-		{RepositoryName: "supplier", SelectedSupplier: true, ConfigurationContributor: true, ApplicationNames: []string{"api", "quay.io/team/app:v1", "worker"}},
-		{RepositoryName: "trust", ConfigurationContributor: true, ApplicationNames: []string{"api", "quay.io/team/app:v1", "worker"}},
-		{RepositoryName: "volume", ConfigurationContributor: true, ApplicationNames: []string{"api"}},
-	}, first.ociRepositoryAssociations)
+	require.Equal(t, []string{"delta", "helm", "os", "supplier", "trust", "volume"}, first.ociRepositoryNames)
 	slices.Reverse(*spec.Applications)
 	slices.Reverse(repositories)
 	second, err := logic.RenderSpec(t.Context(), org, spec)
 	require.NoError(t, err)
-	require.Equal(t, first.ociRepositoryAssociations, second.ociRepositoryAssociations)
+	require.Equal(t, first.ociRepositoryNames, second.ociRepositoryNames)
 	require.Equal(t, first.ConfigResources, second.ConfigResources)
 }
 
@@ -261,10 +253,10 @@ func TestRegistryRenderAuthoredPrecedence(t *testing.T) {
 			requireRenderedAuthFile(t, rendered.Config, tc.path, body)
 			if tc.suppressed {
 				require.Empty(t, rendered.ConfigResources)
-				require.Empty(t, rendered.ociRepositoryAssociations)
+				require.Empty(t, rendered.ociRepositoryNames)
 			} else {
 				require.NotEmpty(t, rendered.ConfigResources)
-				require.Equal(t, []model.OCIRepositoryAssociation{{RepositoryName: "repo", SelectedSupplier: true, ConfigurationContributor: true, ApplicationNames: []string{"app"}}}, rendered.ociRepositoryAssociations)
+				require.Equal(t, []string{"repo"}, rendered.ociRepositoryNames)
 			}
 		})
 	}

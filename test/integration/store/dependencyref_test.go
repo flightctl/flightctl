@@ -78,7 +78,6 @@ var _ = Describe("DependencyRefStore", func() {
 			Expect(err).NotTo(HaveOccurred())
 			defer testdb.CloseDB(adminDB)
 			Expect(adminDB.Exec(`DROP INDEX idx_dependency_refs_repository, idx_dependency_refs_device_type, idx_dependency_refs_fleet_type`).Error).To(Succeed())
-			Expect(adminDB.Exec(`ALTER TABLE dependency_refs DROP COLUMN selected_supplier, DROP COLUMN configuration_contributor, DROP COLUMN application_names`).Error).To(Succeed())
 			Expect(db.Exec(`INSERT INTO dependency_refs (org_id, resource_key, ref_type, repository_name) VALUES (?, 'git:repo/main', 'git', 'repo')`, orgId).Error).To(Succeed())
 			for range 2 {
 				Expect(dependencyrefstore.NewDependencyRefStore(adminDB, log).InitialMigration(ctx)).To(Succeed())
@@ -89,9 +88,7 @@ var _ = Describe("DependencyRefStore", func() {
 			refs, err := dependencyRefStore.ListByRepositoryName(ctx, orgId, "git", "repo")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(refs).To(HaveLen(1))
-			Expect(refs[0].SelectedSupplier).To(BeFalse())
-			Expect(refs[0].ConfigurationContributor).To(BeFalse())
-			Expect(refs[0].ApplicationNames).To(BeEmpty())
+			Expect(refs[0].ResourceKey).To(Equal("git:repo/main"))
 		})
 	})
 
@@ -109,24 +106,19 @@ var _ = Describe("DependencyRefStore", func() {
 			configRefs = append(configRefs, model.DependencyRef{RefType: typ, ResourceKey: typ + ":repo", RepositoryName: lo.ToPtr("repo"), DeviceName: &device})
 		}
 		Expect(dependencyRefStore.ReplaceByStandaloneDevice(ctx, orgId, device, configRefs)).To(Succeed())
-		replace := func(tenant uuid.UUID, associations ...model.OCIRepositoryAssociation) {
+		replace := func(tenant uuid.UUID, repositories ...string) {
 			Expect(db.Transaction(func(tx *gorm.DB) error {
-				return dependencyrefstore.NewDependencyRefStore(tx, log).ReplaceOCIRepositoryRefs(ctx, tenant, device, model.OCIRepositoryAssociationSet{Associations: associations})
+				return dependencyrefstore.NewDependencyRefStore(tx, log).ReplaceOCIRepositoryRefs(ctx, tenant, device, model.OCIRepositoryAssociationSet{RepositoryNames: repositories})
 			})).To(Succeed())
 		}
-		replace(otherOrg, model.OCIRepositoryAssociation{RepositoryName: "repo", ConfigurationContributor: true})
-		replace(orgId,
-			model.OCIRepositoryAssociation{RepositoryName: "repo", SelectedSupplier: true, ConfigurationContributor: true, ApplicationNames: []string{"api", "worker"}},
-			model.OCIRepositoryAssociation{RepositoryName: "repo-suffix", SelectedSupplier: true},
-		)
+		replace(otherOrg, "repo")
+		replace(orgId, "repo", "repo-suffix")
 		refs, err := dependencyRefStore.ListByRepositoryName(ctx, orgId, refType, "repo")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(refs).To(HaveLen(1))
 		Expect(refs[0].OrgID).To(Equal(orgId))
 		Expect(refs[0].ResourceKey).To(Equal("oci-repository:repo"))
-		Expect(refs[0].SelectedSupplier).To(BeTrue())
-		Expect(refs[0].ConfigurationContributor).To(BeTrue())
-		Expect(refs[0].ApplicationNames).To(Equal(model.StringArray{"api", "worker"}))
+		Expect(refs[0].DeviceName).To(Equal(&device))
 		replace(orgId)
 		refs, err = dependencyRefStore.ListByRefType(ctx, orgId, refType)
 		Expect(err).NotTo(HaveOccurred())
@@ -134,8 +126,7 @@ var _ = Describe("DependencyRefStore", func() {
 		refs, err = dependencyRefStore.ListByRepositoryName(ctx, otherOrg, refType, "repo")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(refs).To(HaveLen(1))
-		Expect(refs[0].SelectedSupplier).To(BeFalse())
-		Expect(refs[0].ConfigurationContributor).To(BeTrue())
+		Expect(refs[0].OrgID).To(Equal(otherOrg))
 		for _, configRef := range configRefs {
 			refs, err = dependencyRefStore.ListByRepositoryName(ctx, orgId, configRef.RefType, "repo")
 			Expect(err).NotTo(HaveOccurred())
@@ -157,7 +148,7 @@ var _ = Describe("DependencyRefStore", func() {
 		replace := func(tenant uuid.UUID, device, fleet string) error {
 			return db.Transaction(func(tx *gorm.DB) error {
 				return dependencyrefstore.NewDependencyRefStore(tx, log).ReplaceOCIRepositoryRefs(ctx, tenant, device, model.OCIRepositoryAssociationSet{
-					FleetName: fleet, Associations: []model.OCIRepositoryAssociation{{RepositoryName: "repo", SelectedSupplier: true}},
+					FleetName: fleet, RepositoryNames: []string{"repo"},
 				})
 			})
 		}
