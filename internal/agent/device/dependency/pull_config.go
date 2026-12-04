@@ -22,7 +22,7 @@ type PullConfigSpec struct {
 	// Paths are ordered authored candidates, with the managed destination
 	// first; without paths only transport applies.
 	UseDeliveredRegistryConfig bool
-	// HelmChartAuth permits unmanaged root container auth as a fallback.
+	// HelmChartAuth applies chart-specific transport and permits unmanaged root container auth.
 	HelmChartAuth bool
 	User          v1beta1.Username
 }
@@ -142,8 +142,10 @@ func (r *pullConfigResolver) Options(specs ...PullConfigSpec) ClientOptsFn {
 
 		var opts []client.ClientOption
 		useDeliveredConfig := false
+		useHelmChartTransport := false
 		for _, spec := range specs {
 			useDeliveredConfig = useDeliveredConfig || spec.UseDeliveredRegistryConfig
+			useHelmChartTransport = useHelmChartTransport || spec.HelmChartAuth
 			paths := spec.Paths
 			if spec.UseDeliveredRegistryConfig && len(paths) > 0 {
 				if path, ok := r.authored.First(paths); ok {
@@ -193,7 +195,7 @@ func (r *pullConfigResolver) Options(specs ...PullConfigSpec) ClientOptsFn {
 			}
 		}
 		if useDeliveredConfig && r.generated != nil {
-			if transport := r.generated.StagedTransport(); len(transport.Insecure) > 0 {
+			if transport := r.generated.StagedTransport(); len(transport.Insecure) > 0 || (useHelmChartTransport && len(transport.HelmCharts) > 0) {
 				opts = append(opts, client.WithRegistryTransport(transport))
 			}
 		}

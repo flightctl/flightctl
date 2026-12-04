@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -389,6 +390,62 @@ func TestHelm_DependencyUpdate(t *testing.T) {
 				return
 			}
 			require.NoError(err)
+		})
+	}
+}
+
+func TestHelmChartTransport(t *testing.T) {
+	const endpoint = "charts.example.com:5000"
+	const supplemental = "/tmp/private-helm-ca"
+	for _, tc := range []struct {
+		name, endpoint, hostCertDirs, helmVersion string
+		transport                                 HelmChartTransport
+		flags                                     []string
+		wantDirs, wantErr                         string
+	}{
+		{name: "When a delivered CA applies it should preserve custom host trust", endpoint: endpoint, hostCertDirs: "/custom/certs:/other/certs", transport: HelmChartTransport{AdditionalCADir: supplemental}, wantDirs: "/custom/certs:/other/certs:" + supplemental},
+		{name: "When no custom host dirs are configured it should keep Linux default dirs", endpoint: endpoint, transport: HelmChartTransport{AdditionalCADir: supplemental}, wantDirs: "/etc/ssl/certs:/etc/pki/tls/certs:" + supplemental},
+		{name: "When the endpoint port differs it should preserve normal lookup", endpoint: "charts.example.com", transport: HelmChartTransport{AdditionalCADir: supplemental, SkipTLSVerify: true}},
+		{name: "When HTTP is selected it should pass plain HTTP alone", endpoint: endpoint, helmVersion: "v3.13.0", transport: HelmChartTransport{PlainHTTP: true, SkipTLSVerify: true, AdditionalCADir: supplemental}, flags: []string{"--plain-http"}},
+		{name: "When HTTPS verification is skipped it should keep HTTPS", endpoint: endpoint, helmVersion: "v3.12.0", transport: HelmChartTransport{SkipTLSVerify: true, AdditionalCADir: supplemental}, flags: []string{"--insecure-skip-tls-verify"}},
+		{name: "When Helm lacks plain HTTP support it should report the version requirement", endpoint: endpoint, helmVersion: "v3.12.0", transport: HelmChartTransport{PlainHTTP: true}, wantErr: "3.13"},
+		{name: "When Helm lacks OCI TLS skip support it should report the version requirement", endpoint: endpoint, helmVersion: "v3.10.0", transport: HelmChartTransport{SkipTLSVerify: true}, wantErr: "3.12"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SSL_CERT_DIR", tc.hostCertDirs)
+			t.Setenv("SSL_CERT_FILE", "/operator/ca-bundle.pem")
+			ctrl := gomock.NewController(t)
+			exec := executer.NewMockExecuter(ctrl)
+			rw := fileio.NewMockReadWriter(ctrl)
+			args := append([]string{"pull", "oci://" + endpoint + "/team/chart", "--untar", "--destination", "/tmp", "--version", "1.0.0"}, tc.flags...)
+			if tc.helmVersion != "" {
+				exec.EXPECT().ExecuteWithContext(gomock.Any(), "helm", "version", "--short").Return(tc.helmVersion, "", 0)
+			}
+			if tc.wantErr == "" && tc.wantDirs != "" {
+				exec.EXPECT().ExecuteWithContextFromDir(gomock.Any(), "", "helm", args, gomock.Any()).DoAndReturn(
+					func(_ context.Context, _, _ string, _ []string, env ...string) (string, string, int) {
+						effective := map[string]string{}
+						for _, entry := range env {
+							key, val, _ := strings.Cut(entry, "=")
+							effective[key] = val
+						}
+						require.Equal(t, tc.wantDirs, effective["SSL_CERT_DIR"])
+						require.Equal(t, "/operator/ca-bundle.pem", effective["SSL_CERT_FILE"])
+						return "", "", 0
+					})
+			} else if tc.wantErr == "" {
+				exec.EXPECT().ExecuteWithContext(gomock.Any(), "helm", args).Return("", "", 0)
+			}
+			helm := NewHelm(log.NewPrefixLogger("test"), exec, rw, "/tmp", testBackoffConfig)
+			option := WithRegistryTransport(RegistryTransport{HelmCharts: map[string]HelmChartTransport{tc.endpoint: tc.transport}})
+			err := helm.Pull(t.Context(), "oci://"+endpoint+"/team/chart:1.0.0", "/tmp", option)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			exec.EXPECT().ExecuteWithContext(gomock.Any(), "helm", []string{"dependency", "update", "/tmp/chart"}).Return("", "", 0)
+			require.NoError(t, helm.DependencyUpdate(t.Context(), "/tmp/chart", option))
 		})
 	}
 }

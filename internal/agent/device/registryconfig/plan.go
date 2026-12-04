@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/config"
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
@@ -90,8 +91,10 @@ func openOutputDir(rw fileio.ReadWriter, file output, opts destinationOptions) (
 }
 
 type desiredOutputs struct {
-	files    map[string]output
-	authored config.AuthoredFiles
+	files      map[string]output
+	authored   config.AuthoredFiles
+	helmCharts map[string]client.HelmChartTransport
+	helmCAs    map[string]output
 	// insecure holds the endpoints that use containers/image insecure mode.
 	insecure map[string]bool
 	// policySuppressed is set when authored policy owns all registry policy.
@@ -181,6 +184,9 @@ func planTrust(spec *v1beta1.DeviceSpec) ([]v1beta1.RegistryConfigResource, desi
 	if !plan.policySuppressed {
 		planPolicy(registries, &plan)
 	}
+	if err := planHelmTransport(registries, &plan); err != nil {
+		return nil, desiredOutputs{}, err
+	}
 	return registries, plan, nil
 }
 
@@ -222,7 +228,7 @@ func validateResources(resources *[]v1beta1.ConfigResource) ([]v1beta1.RegistryC
 // is authored.
 func planCertificates(registries []v1beta1.RegistryConfigResource, authored config.AuthoredFiles, files map[string]output) error {
 	for _, reg := range registries {
-		if reg.CaCrt == nil {
+		if reg.CaCrt == nil || !usesRegistryConfig(reg, v1beta1.Container, v1beta1.Os) {
 			continue
 		}
 		if !validEndpointDir(reg.Registry) {
@@ -244,7 +250,7 @@ func planCertificates(registries []v1beta1.RegistryConfigResource, authored conf
 // planPolicy adds the policy aggregate when any endpoint uses insecure mode.
 func planPolicy(registries []v1beta1.RegistryConfigResource, plan *desiredOutputs) {
 	for _, reg := range registries {
-		if transportInsecure(reg) {
+		if usesRegistryConfig(reg, v1beta1.Container, v1beta1.Os) && transportInsecure(reg) {
 			if plan.insecure == nil {
 				plan.insecure = make(map[string]bool)
 			}
@@ -266,6 +272,58 @@ func policySuppressed(authored config.AuthoredFiles) bool {
 	for path := range authored {
 		if path == consts.ContainersRegistriesConfPath || (filepath.Dir(path) == consts.ContainersRegistriesConfDir && strings.HasSuffix(path, ".conf")) {
 			return true
+		}
+	}
+	return false
+}
+
+func planHelmTransport(registries []v1beta1.RegistryConfigResource, plan *desiredOutputs) error {
+	for _, reg := range registries {
+		if !usesRegistryConfig(reg, v1beta1.HelmChart) {
+			continue
+		}
+		profile := client.HelmChartTransport{
+			PlainHTTP:     reg.Scheme == v1beta1.RegistrySchemeHTTP,
+			SkipTLSVerify: reg.SkipServerVerification != nil && *reg.SkipServerVerification,
+		}
+		if !profile.PlainHTTP && !profile.SkipTLSVerify {
+			if reg.CaCrt == nil {
+				continue
+			}
+			path := certificatePath(reg.Registry)
+			ca, exists := plan.files[path]
+			if !exists {
+				var data []byte
+				var err error
+				if file, authored := plan.authored.File(path); authored {
+					data, err = file.ContentsDecoded()
+				} else {
+					data, err = base64.StdEncoding.DecodeString(*reg.CaCrt)
+				}
+				if err != nil {
+					return fmt.Errorf("%w: decode Helm CA bundle for %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(reg.Registry))
+				}
+				ca = output{kind: kindCA, path: path, data: data}
+			}
+			if plan.helmCAs == nil {
+				plan.helmCAs = make(map[string]output)
+			}
+			plan.helmCAs[reg.Registry] = ca
+		}
+		if plan.helmCharts == nil {
+			plan.helmCharts = make(map[string]client.HelmChartTransport)
+		}
+		plan.helmCharts[reg.Registry] = profile
+	}
+	return nil
+}
+
+func usesRegistryConfig(reg v1beta1.RegistryConfigResource, consumers ...v1beta1.RegistryConfigConsumerType) bool {
+	for _, access := range reg.Access {
+		for _, consumer := range access.Consumers {
+			if slices.Contains(consumers, consumer.Type) {
+				return true
+			}
 		}
 	}
 	return false
