@@ -3,6 +3,7 @@ package status
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
@@ -33,6 +34,9 @@ func TestInvalidateLastStatus_CausesNextSyncToPush(t *testing.T) {
 	mgr.RegisterStatusExporter(mockExporter)
 
 	mockExporter.EXPECT().Status(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).Times(2)
+	mockClient.EXPECT().GetRenderedDevice(gomock.Any(), deviceName, nil).Return(&v1beta1.Device{
+		Metadata: v1beta1.ObjectMeta{ResourceVersion: lo.ToPtr("1")},
+	}, http.StatusOK, nil)
 	mockClient.EXPECT().UpdateDeviceStatus(gomock.Any(), deviceName, gomock.Any()).Return(nil).Times(2)
 
 	require.NoError(mgr.Sync(ctx))
@@ -46,6 +50,7 @@ func TestUpdateConditionClearsPreviousRollbackOutcome(t *testing.T) {
 	management := client.NewMockManagement(ctrl)
 	manager := NewManager("test-device", log.NewPrefixLogger("test"))
 	manager.SetClient(management)
+	expectStatusResourceVersion(management)
 	outcome := v1beta1.DeviceUpdateContextRollbackFailed
 	manager.device.Status.UpdateContext = &outcome
 	condition := v1beta1.Condition{
@@ -66,6 +71,7 @@ func TestRejectedTerminalRollbackReportRetriesOnSync(t *testing.T) {
 	management := client.NewMockManagement(ctrl)
 	manager := NewManager("test-device", log.NewPrefixLogger("test"))
 	manager.SetClient(management)
+	expectStatusResourceVersion(management)
 	outcome := v1beta1.DeviceUpdateContextRollbackFailed
 	manager.device.Status.UpdateContext = &outcome
 	condition := v1beta1.Condition{
@@ -480,4 +486,10 @@ func TestDiffStatusToPatch_NoChanges(t *testing.T) {
 	ops, err := diffStatusToPatch("/status", s, s)
 	require.NoError(err)
 	require.Empty(ops, "identical status should produce no ops")
+}
+
+func expectStatusResourceVersion(management *client.MockManagement) {
+	management.EXPECT().GetRenderedDevice(gomock.Any(), "test-device", nil).Return(&v1beta1.Device{
+		Metadata: v1beta1.ObjectMeta{ResourceVersion: lo.ToPtr("1")},
+	}, http.StatusOK, nil).AnyTimes()
 }

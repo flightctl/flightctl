@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"testing"
 	"time"
@@ -352,6 +353,7 @@ func TestSync(t *testing.T) {
 			defer ctrl.Finish()
 			mockOSClient := os.NewMockClient(ctrl)
 			mockManagementClient := client.NewMockManagement(ctrl)
+			expectRenderedResourceVersion(mockManagementClient, deviceName)
 			mockSystemInfoManager := systeminfo.NewMockManager(ctrl)
 			mockExec := executer.NewMockExecuter(ctrl)
 			mockRouterService := console.NewMockRouterServiceClient(ctrl)
@@ -513,6 +515,7 @@ func TestRollbackDevice(t *testing.T) {
 			defer ctrl.Finish()
 			mockOSClient := os.NewMockClient(ctrl)
 			mockManagementClient := client.NewMockManagement(ctrl)
+			expectRenderedResourceVersion(mockManagementClient, deviceName)
 			tc.setupMocks(
 				tc.current,
 				tc.desired,
@@ -627,6 +630,7 @@ func TestForwardOSReboot(t *testing.T) {
 	mockManagementClient := client.NewMockManagement(ctrl)
 	statusManager := status.NewManager(deviceName, log.NewPrefixLogger("test"))
 	statusManager.SetClient(mockManagementClient)
+	expectRenderedResourceVersion(mockManagementClient, deviceName)
 	var reports []rollbackStatusReport
 
 	mockOSManager.EXPECT().AfterUpdate(ctx, desired).Return(nil)
@@ -658,6 +662,7 @@ func TestTerminalRollbackLogsRawSyncError(t *testing.T) {
 	management := client.NewMockManagement(ctrl)
 	statusManager := status.NewManager("test-device", logger)
 	statusManager.SetClient(management)
+	expectRenderedResourceVersion(management, "test-device")
 	pullConfig := dependency.NewMockPullConfigResolver(ctrl)
 	prefetch := dependency.NewMockPrefetchManager(ctrl)
 	current := newVersionedDevice("1")
@@ -692,6 +697,7 @@ func TestReportTerminalRollback(t *testing.T) {
 	management := client.NewMockManagement(ctrl)
 	manager := status.NewManager("test-device", log.NewPrefixLogger("test"))
 	manager.SetClient(management)
+	expectRenderedResourceVersion(management, "test-device")
 	var reported *v1beta1.DeviceStatus
 	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "test-device", gomock.Any()).DoAndReturn(captureDeviceStatus(&reported))
 
@@ -718,6 +724,7 @@ func TestRetryPendingRollbackResult(t *testing.T) {
 	specManager := spec.NewMockManager(ctrl)
 	statusManager := status.NewManager("test-device", log.NewPrefixLogger("test"))
 	statusManager.SetClient(management)
+	expectRenderedResourceVersion(management, "test-device")
 	result := spec.RollbackInfo{
 		ErrorMessage: "failed to apply requested image",
 		Cause:        "rollback disk write failed",
@@ -750,6 +757,7 @@ func TestFailedRestoredSpecSyncReportsRollbackFailure(t *testing.T) {
 	specManager := spec.NewMockManager(ctrl)
 	statusManager := status.NewManager("test-device", log.NewPrefixLogger("test"))
 	statusManager.SetClient(management)
+	expectRenderedResourceVersion(management, "test-device")
 	info := spec.RollbackInfo{ErrorMessage: "requested update failed"}
 	agent := &Agent{statusManager: statusManager, specManager: specManager, pendingRollbackResult: &info, log: log.NewPrefixLogger("test")}
 	cause := errors.New("restored config cannot be applied")
@@ -797,6 +805,7 @@ func TestConfirmPendingConfigRollback(t *testing.T) {
 	specManager := spec.NewMockManager(ctrl)
 	statusManager := status.NewManager("test-device", log.NewPrefixLogger("test"))
 	statusManager.SetClient(management)
+	expectRenderedResourceVersion(management, "test-device")
 	info := spec.RollbackInfo{ErrorMessage: "config update failed"}
 	agent := &Agent{statusManager: statusManager, specManager: specManager, pendingRollbackResult: &info, log: log.NewPrefixLogger("test")}
 	specManager.EXPECT().RecordRollbackResult(gomock.Any(), v1beta1.DeviceUpdateContextRollbackCompleted, "", info.ErrorMessage).Return(nil)
@@ -816,6 +825,7 @@ func TestConfirmPendingOSRollbackAfterStatusQueryRecovers(t *testing.T) {
 	specManager := spec.NewMockManager(ctrl)
 	statusManager := status.NewManager("test-device", log.NewPrefixLogger("test"))
 	statusManager.SetClient(management)
+	expectRenderedResourceVersion(management, "test-device")
 	info := spec.RollbackInfo{ErrorMessage: "OS update failed"}
 	agent := &Agent{statusManager: statusManager, specManager: specManager, pendingRollbackResult: &info, log: log.NewPrefixLogger("test")}
 	desired := newVersionedDeviceWithOS("5", "previous-image")
@@ -969,6 +979,7 @@ func TestOSRollback(t *testing.T) {
 
 			mockSpecManager := spec.NewMockManager(ctrl)
 			mockManagementClient := client.NewMockManagement(ctrl)
+			expectRenderedResourceVersion(mockManagementClient, deviceName)
 			mockHookManager := hook.NewMockManager(ctrl)
 			mockOSManager := os.NewMockManager(ctrl)
 			mockOSManager.EXPECT().BeforeUpdate(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
@@ -1247,6 +1258,7 @@ func TestSyncDeviceSpecPackageModeRejection(t *testing.T) {
 
 		mockSpecManager := spec.NewMockManager(ctrl)
 		mockManagementClient := client.NewMockManagement(ctrl)
+		expectRenderedResourceVersion(mockManagementClient, deviceName)
 		mockResourceManager := resource.NewMockManager(ctrl)
 		mockHookManager := hook.NewMockManager(ctrl)
 		mockAppManager := applications.NewMockManager(ctrl)
@@ -1467,4 +1479,10 @@ func setupOSRollbackHookFailure(
 		Spec: &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: "quay.io/org/os:v1"}},
 	}, nil)
 	mockHookManager.EXPECT().OnBeforeRebooting(gomock.Any()).Return(errors.New("hook failed"))
+}
+
+func expectRenderedResourceVersion(management *client.MockManagement, name string) {
+	management.EXPECT().GetRenderedDevice(gomock.Any(), name, nil).Return(&v1beta1.Device{
+		Metadata: v1beta1.ObjectMeta{ResourceVersion: lo.ToPtr("1")},
+	}, http.StatusOK, nil).AnyTimes()
 }
