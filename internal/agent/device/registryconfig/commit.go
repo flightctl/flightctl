@@ -56,6 +56,9 @@ func (f recordOutput) target() (output, bool) {
 		home, ok := strings.CutSuffix(f.Path, "/"+consts.ContainersAuthRelativePath)
 		file.account = userutil.Account{HomeDir: home, UID: f.UID, GID: f.GID}
 		return file, ok
+	case kindHelmAuth:
+		file.account.HomeDir = rootHome
+		return file, true
 	case kindOSAuth, kindCA, kindPolicy:
 		return file, true
 	default:
@@ -412,6 +415,8 @@ func (m *manager) validRecordTarget(entry recordOutput) bool {
 		return m.allowedHome(file.account.HomeDir) && file.path == filepath.Join(file.account.HomeDir, consts.ContainersAuthRelativePath)
 	case kindOSAuth:
 		return file.path == consts.OSTreeAuthPath && !entry.CreatedDir
+	case kindHelmAuth:
+		return file.path == consts.HelmRegistryConfigPath && !entry.CreatedDir
 	case kindCA:
 		host := filepath.Dir(file.path)
 		return validEndpointDir(filepath.Base(host)) && file.path == certificatePath(filepath.Base(host)) && filepath.Dir(host) == consts.ContainersCertsDir

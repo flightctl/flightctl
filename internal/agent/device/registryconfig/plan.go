@@ -27,6 +27,7 @@ const (
 	authName       = "auth.json"
 	authMode       = 0o600
 	caName         = "ca.crt"
+	rootHome       = "/root"
 	systemFileMode = 0o644
 	systemDirMode  = 0o755
 )
@@ -38,13 +39,14 @@ var containersConfigDir = filepath.Dir(consts.ContainersRegistriesConfPath)
 type outputKind string
 
 const (
-	kindAuth   outputKind = ""
-	kindOSAuth outputKind = "os-auth"
-	kindCA     outputKind = "ca"
-	kindPolicy outputKind = "policy"
+	kindAuth     outputKind = ""
+	kindOSAuth   outputKind = "os-auth"
+	kindHelmAuth outputKind = "helm-auth"
+	kindCA       outputKind = "ca"
+	kindPolicy   outputKind = "policy"
 )
 
-func (k outputKind) isAuth() bool { return k == kindAuth || k == kindOSAuth }
+func (k outputKind) isAuth() bool { return k == kindAuth || k == kindOSAuth || k == kindHelmAuth }
 
 type output struct {
 	kind    outputKind
@@ -67,7 +69,7 @@ func (o output) owner() *fileio.Ownership {
 	switch o.kind {
 	case kindAuth:
 		return &fileio.Ownership{UID: o.account.UID, GID: o.account.GID}
-	case kindOSAuth:
+	case kindOSAuth, kindHelmAuth:
 		return &fileio.Ownership{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid())}
 	default:
 		return nil
@@ -78,8 +80,8 @@ func (o output) owner() *fileio.Ownership {
 // when only intermediate directories are absent and opts does not create them.
 func openOutputDir(rw fileio.ReadWriter, file output, opts destinationOptions) (fileio.Anchor, error) {
 	switch file.kind {
-	case kindAuth:
-		return openDestination(rw, file.account, opts)
+	case kindAuth, kindHelmAuth:
+		return openDestination(rw, file, opts)
 	case kindOSAuth:
 		return openSystemDir(rw, "/etc", filepath.Dir(file.path), file.name(), opts)
 	default:
@@ -135,8 +137,11 @@ func (m *manager) planAuth(ctx context.Context, registries []v1beta1.RegistryCon
 		}
 		file := group.file
 		paths := []string{file.path}
-		if file.kind == kindAuth {
+		switch file.kind {
+		case kindAuth:
 			paths = ContainerAuthPaths(file.account.HomeDir)
+		case kindHelmAuth:
+			paths = append(paths, consts.RootContainersAuthPath)
 		}
 		if _, ok := plan.authored.First(paths); ok {
 			continue
@@ -196,9 +201,12 @@ func validateResources(resources *[]v1beta1.ConfigResource) ([]v1beta1.RegistryC
 			for _, consumer := range access.Consumers {
 				switch consumer.Type {
 				case v1beta1.Container:
-				case v1beta1.Os:
+				case v1beta1.Os, v1beta1.HelmChart:
 					if consumer.User != nil && !consumer.User.IsCurrentProcessUser() && *consumer.User != v1beta1.RootUsername {
-						return nil, fmt.Errorf("%w: OS registry consumer requires the system account", deviceerrors.ErrInvalidConfigResource)
+						return nil, fmt.Errorf("%w: %s registry consumer requires the system account", deviceerrors.ErrInvalidConfigResource, consumer.Type)
+					}
+					if consumer.Type == v1beta1.HelmChart && *access.Scope != "" {
+						return nil, fmt.Errorf("%w: Helm chart registry access requires registry-wide scope", deviceerrors.ErrInvalidConfigResource)
 					}
 				default:
 					return nil, fmt.Errorf("%w: unsupported registry consumer %q", deviceerrors.ErrInvalidConfigResource, consumer.Type)
@@ -339,8 +347,12 @@ func (m *manager) groupAccess(ctx context.Context, registries []v1beta1.Registry
 				if err := ctx.Err(); err != nil {
 					return nil, err
 				}
-				if consumer.Type == v1beta1.Os {
-					if err := addAccess(groups, output{kind: kindOSAuth, path: consts.OSTreeAuthPath}, key, entry); err != nil {
+				if consumer.Type == v1beta1.Os || consumer.Type == v1beta1.HelmChart {
+					file := output{kind: kindOSAuth, path: consts.OSTreeAuthPath}
+					if consumer.Type == v1beta1.HelmChart {
+						file = output{kind: kindHelmAuth, path: consts.HelmRegistryConfigPath, account: userutil.Account{HomeDir: rootHome}}
+					}
+					if err := addAccess(groups, file, key, entry); err != nil {
 						return nil, err
 					}
 					continue
@@ -432,24 +444,29 @@ type destinationOptions struct {
 }
 
 // openDestination returns a nil anchor when only the auth subdirectories are absent.
-func openDestination(rw fileio.ReadWriter, account userutil.Account, opts destinationOptions) (fileio.Anchor, error) {
-	a, err := openDirectory(rw, account.HomeDir, opts.readOnly)
+func openDestination(rw fileio.ReadWriter, file output, opts destinationOptions) (fileio.Anchor, error) {
+	home := file.account.HomeDir
+	rel, err := filepath.Rel(home, filepath.Dir(file.path))
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return nil, fmt.Errorf("%w: invalid destination %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(file.path))
+	}
+	a, err := openDirectory(rw, home, opts.readOnly)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkDirectoryOwner(a, account.UID); err != nil {
+	owner := file.owner()
+	if err := checkDirectoryOwner(a, owner.UID); err != nil {
 		_ = a.Close() // Preserve the home validation error.
 		return nil, err
 	}
-	owner := fileio.Ownership{UID: account.UID, GID: account.GID}
-	for _, component := range []string{".config", "containers"} {
+	for component := range strings.SplitSeq(rel, "/") {
 		if opts.create {
 			if err := a.Revalidate(); err != nil {
 				_ = a.Close() // Preserve the path validation error.
 				return nil, err
 			}
 		}
-		next, err := a.OpenDir(component, fileio.DirOptions{Create: opts.create, Owner: &owner})
+		next, err := a.OpenDir(component, fileio.DirOptions{Create: opts.create, Owner: owner})
 		_ = a.Close() // OpenDir handles durability before returning.
 		if !opts.create && errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
@@ -459,13 +476,13 @@ func openDestination(rw fileio.ReadWriter, account userutil.Account, opts destin
 		}
 		a = next
 		if opts.checkParentOwner {
-			if err := checkDirectoryOwner(a, account.UID); err != nil {
+			if err := checkDirectoryOwner(a, owner.UID); err != nil {
 				_ = a.Close() // Preserve the directory validation error.
 				return nil, err
 			}
 		}
 	}
-	return checkDestinationFile(a, authName, filepath.Join(account.HomeDir, consts.ContainersAuthRelativePath))
+	return checkDestinationFile(a, file.name(), file.path)
 }
 
 // openSystemDir opens dir beneath an existing base. It returns a nil anchor
