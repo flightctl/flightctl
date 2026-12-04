@@ -8,6 +8,8 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
+	inspectionstore "github.com/flightctl/flightctl/internal/store/appinspection"
+	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -40,6 +42,25 @@ func TestConfigResourcesSupport(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestResumeRenderWithoutConfigResourcesSupport(t *testing.T) {
+	orgID := uuid.New()
+	const name = "device"
+	devices := deviceservice.NewMockService(gomock.NewController(t))
+	logic := NewDeviceRenderLogic(logrus.New(), devices, nil, nil, nil, nil, &config.Config{})
+	state := logic.newRenderState(orgID, createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, name))
+	state.continuation = &inspectionstore.ReadyContinuation{ApplicationInspectionContinuation: model.ApplicationInspectionContinuation{
+		ID: uuid.New(), Snapshot: model.InspectionFingerprint{1},
+	}}
+	device := &domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr(name), ResourceVersion: lo.ToPtr("2")}}
+	devices.EXPECT().FailInspectionRender(gomock.Any(), orgID, name, deviceservice.RenderContinuation{
+		ID: state.continuation.ID, Snapshot: state.continuation.Snapshot, ResourceVersion: "2",
+	}, domain.Condition{
+		Type: domain.ConditionTypeDeviceSpecValid, Status: domain.ConditionStatusFalse,
+		Reason: domain.DeviceConditionUnsupportedConfigResourcesReason, Message: errUnsupportedConfigResources.Error(),
+	}).Return(statusOK)
+	require.NoError(t, state.publishRender(t.Context(), device, RenderedSpec{ConfigResources: []byte(`[{"type":"test"}]`)}, nil, "", false, deviceservice.RenderedDeviceOptions{}))
 }
 
 func TestRenderDevice_EmptyConfigResourcesCapabilityReport(t *testing.T) {
