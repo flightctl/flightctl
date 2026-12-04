@@ -390,8 +390,8 @@ type phaseFaultAnchor struct {
 	writes int
 }
 
-func (a *phaseFaultAnchor) ReplaceFileDurable(name string, data []byte, mode fs.FileMode) error {
-	if err := a.Anchor.ReplaceFileDurable(name, data, mode); err != nil {
+func (a *phaseFaultAnchor) ReplaceFileDurable(name string, data []byte, mode fs.FileMode, opts ...fileio.ReplaceOption) error {
+	if err := a.Anchor.ReplaceFileDurable(name, data, mode, opts...); err != nil {
 		return err
 	}
 	a.writes++
