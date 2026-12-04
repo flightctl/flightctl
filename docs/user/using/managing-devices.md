@@ -1350,18 +1350,12 @@ If you are using MicroShift, the kubeconfig is automatically available after the
 
 #### Authentication Configuration
 
-Flight Control can deliver registry-wide credentials from a matching OCI Repository for private Helm charts. The agent uses these credentials to prefetch charts and writes them to `/root/.config/helm/registry/config.json` when the device applies the approved configuration. If the credentials are removed from the desired configuration, the agent withdraws the managed file or entry when it applies that configuration. Until then, prefetch can still use the previously applied Helm credentials if no newer file takes precedence.
-
-Removing managed credentials does not revoke registry access. Helm can still use credentials available through its native credential helpers.
-
-For direct chart downloads over verified HTTPS, a Repository CA adds to the device's existing trust. Explicit HTTPS verification skip requires Helm 3.12 or later, and explicit plain HTTP requires Helm 3.13 or later. Ordinary OCI chart pulls still require Helm 3.8 or later. The Repository's chart transport settings do not apply to dependency downloads.
-
-Chart and workload-image authentication are separate. Registry-wide chart credentials do not authenticate image pulls, and generated image credentials are not a fallback for chart pulls.
+Helm applications may require authentication for OCI registries (to pull charts) and container registries (to pull images referenced by the chart). Configure authentication files on the device before deploying Helm applications.
 
 | Configuration File | Purpose |
 |--------------------|---------|
-| `/root/.config/containers/auth.json` | Container registry authentication for pulling images. A manually managed copy can also serve as a legacy Helm fallback. |
-| `/root/.config/helm/registry/config.json` | Helm OCI registry authentication in Docker config format. |
+| `/root/.config/containers/auth.json` | Container registry authentication for pulling images. This is also used as a fallback for Helm OCI registry authentication. |
+| `/root/.config/helm/registry/config.json` | Helm OCI registry authentication (Docker config format). If not present, the container auth file is used. |
 | `/root/.config/helm/repositories.yaml` | Helm repository configuration for non-OCI chart repositories. |
 | `/etc/crictl.yaml` | CRI runtime configuration for `crictl` to pull images. Required if your cluster uses a non-default CRI socket path. |
 
@@ -1383,7 +1377,7 @@ The registry authentication files follow the Docker config format:
 ```
 
 > [!NOTE]
-> To override delivered chart credentials, use the [Inline Config Provider](#specifying-configuration-inline-in-the-device-spec) to supply either the Helm registry file or the root container auth file. If you supply both, the Helm file wins. The agent uses the selected file as-is, without merging credentials. If you manage auth on the device instead, the agent checks the live Helm file first and uses a manually managed root container auth file as a fallback when neither authored nor staged auth applies.
+> Authentication files must exist on the device before deploying Helm applications. You can provision these files using the [Inline Config Provider](#specifying-configuration-inline-in-the-device-spec) or by including them in your OS image.
 
 #### CRI Configuration
 
