@@ -2,10 +2,12 @@ package dependency
 
 import (
 	"bytes"
+	"fmt"
 	"sync"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/client"
+	"github.com/flightctl/flightctl/internal/agent/device/config"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	"github.com/flightctl/flightctl/pkg/log"
 )
@@ -16,8 +18,10 @@ type PullConfigSpec struct {
 	Paths []string
 	// OptionFn creates a client option from the resolved path.
 	OptionFn func(string) client.ClientOption
-	// UseGenerated permits staged managed configuration for this pull context.
+	// UseGenerated enables staged registry authentication. Paths are ordered
+	// authored candidates, with the managed destination first.
 	UseGenerated bool
+	User         v1beta1.Username
 }
 
 // PullConfigResolver manages the lifecycle of pull configurations
@@ -36,9 +40,10 @@ type PullConfigResolver interface {
 	Cleanup()
 }
 
-// GeneratedConfigSource provides staged configuration for a live path.
+// GeneratedConfigSource provides private staging for registry authentication.
 type GeneratedConfigSource interface {
 	StagedPath(livePath string) (string, bool)
+	StageAuthoredAuth(user v1beta1.Username, data []byte) (string, error)
 }
 
 type PullConfigResolverOption func(*pullConfigResolver)
@@ -60,6 +65,7 @@ type pullConfigResolver struct {
 
 	mu       sync.Mutex
 	desired  *v1beta1.DeviceSpec
+	authored config.AuthoredFiles
 	resolved map[string]*resolvedConfig
 }
 
@@ -78,6 +84,14 @@ func (r *pullConfigResolver) BeforeUpdate(desired *v1beta1.DeviceSpec) {
 
 	oldDesired := r.desired
 	r.desired = desired
+	r.authored = nil
+	if desired != nil {
+		var err error
+		r.authored, err = config.NewAuthoredFiles(desired.Config)
+		if err != nil {
+			r.log.Warnf("Failed to index authored pull configuration: %v", err)
+		}
+	}
 
 	if oldDesired == nil {
 		r.resolved = make(map[string]*resolvedConfig)
@@ -90,15 +104,15 @@ func (r *pullConfigResolver) BeforeUpdate(desired *v1beta1.DeviceSpec) {
 	}
 
 	for path, cached := range r.resolved {
-		newFile := r.authFromSpec(desired, path)
+		newFile, authored := r.authored.File(path)
 
 		// exists only on disk
-		if newFile == nil && cached.inlineContent == nil {
+		if !authored && cached.inlineContent == nil {
 			continue
 		}
 
 		// exists inline in the spec
-		if newFile != nil {
+		if authored {
 			content, err := newFile.ContentsDecoded()
 			if err == nil && bytes.Equal(content, cached.inlineContent) {
 				continue
@@ -123,11 +137,23 @@ func (r *pullConfigResolver) Options(specs ...PullConfigSpec) ClientOptsFn {
 
 		var opts []client.ClientOption
 		for _, spec := range specs {
-			for _, path := range spec.Paths {
-				if staged, ok := r.stagedPath(path, spec.UseGenerated); ok {
-					opts = append(opts, spec.OptionFn(staged))
-					break
+			paths := spec.Paths
+			if spec.UseGenerated && len(paths) > 0 {
+				if path, ok := r.authored.First(paths); ok {
+					chosen, err := r.stageAuthoredAuth(spec.User, path)
+					opts = append(opts, client.WithRequiredPullSecret(chosen, err))
+					continue
 				}
+				if r.generated != nil {
+					if staged, ok := r.generated.StagedPath(paths[0]); ok {
+						opts = append(opts, spec.OptionFn(staged))
+						continue
+					}
+				}
+				// Preserve default client lookup for disk-only fallback candidates.
+				paths = paths[:1]
+			}
+			for _, path := range paths {
 				if cached, ok := r.resolved[path]; ok {
 					r.log.Debugf("Using cached inline config from device spec for %s", path)
 					opts = append(opts, spec.OptionFn(cached.path))
@@ -148,19 +174,25 @@ func (r *pullConfigResolver) Options(specs ...PullConfigSpec) ClientOptsFn {
 	}
 }
 
-func (r *pullConfigResolver) stagedPath(path string, enabled bool) (string, bool) {
-	if !enabled || r.generated == nil {
-		return "", false
+func (r *pullConfigResolver) stageAuthoredAuth(user v1beta1.Username, path string) (string, error) {
+	file, _ := r.authored.File(path)
+	data, err := file.ContentsDecoded()
+	if err != nil {
+		return "", fmt.Errorf("decode authored pull secret %q: %w", path, err)
 	}
-	if r.authFromSpec(r.desired, path) != nil {
-		return "", false // Exact-path authored auth takes precedence.
+	if r.generated == nil {
+		return "", fmt.Errorf("no staging source for authored pull secret %q", path)
 	}
-	return r.generated.StagedPath(path)
+	staged, err := r.generated.StageAuthoredAuth(user, data)
+	if err != nil {
+		return "", fmt.Errorf("stage authored pull secret %q: %w", path, err)
+	}
+	return staged, nil
 }
 
 func (r *pullConfigResolver) resolve(configPath string) (*resolvedConfig, bool) {
-	specFile := r.authFromSpec(r.desired, configPath)
-	if specFile != nil {
+	specFile, authored := r.authored.File(configPath)
+	if authored {
 		readWriter, err := r.rwFactory(specFile.User)
 		if err != nil {
 			r.log.Warnf("Failed to create read/writer for user %s: %v", specFile.User, err)
@@ -232,33 +264,6 @@ func (r *pullConfigResolver) resolve(configPath string) (*resolvedConfig, bool) 
 	return nil, false
 }
 
-func (r *pullConfigResolver) authFromSpec(device *v1beta1.DeviceSpec, authPath string) *v1beta1.FileSpec {
-	if device == nil || device.Config == nil {
-		return nil
-	}
-
-	for _, provider := range *device.Config {
-		pType, err := provider.Type()
-		if err != nil {
-			continue
-		}
-		if pType != v1beta1.InlineConfigProviderType {
-			continue
-		}
-		spec, err := provider.AsInlineConfigProviderSpec()
-		if err != nil {
-			continue
-		}
-		for _, file := range spec.Inline {
-			if file.Path == authPath {
-				return &file
-			}
-		}
-	}
-
-	return nil
-}
-
 func (r *pullConfigResolver) Cleanup() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -270,4 +275,5 @@ func (r *pullConfigResolver) Cleanup() {
 	}
 	r.resolved = nil
 	r.desired = nil
+	r.authored = nil
 }

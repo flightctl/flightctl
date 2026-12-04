@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
@@ -39,11 +40,20 @@ func TestContainerPullOptionsExecutionUser(t *testing.T) {
 			resolver := dependency.NewMockPullConfigResolver(gomock.NewController(t))
 			resolver.EXPECT().Options(gomock.Cond(func(value any) bool {
 				spec, ok := value.(dependency.PullConfigSpec)
-				return ok && spec.UseGenerated && len(spec.Paths) == 1 && spec.Paths[0] == filepath.Join(current.HomeDir, consts.ContainersAuthRelativePath)
+				return ok && spec.UseGenerated && spec.User == tc.user && slices.Equal(spec.Paths, []string{
+					filepath.Join(current.HomeDir, consts.ContainersAuthRelativePath),
+					filepath.Join(current.HomeDir, ".docker", "config.json"),
+				})
 			}))
 			containerPullOptions(resolver, tc.user)
 		})
 	}
+}
+
+func TestContainerPullOptionsUnresolvedHome(t *testing.T) {
+	resolver := dependency.NewMockPullConfigResolver(gomock.NewController(t))
+	resolver.EXPECT().Options()
+	containerPullOptions(resolver, "flightctl/nonexistent")
 }
 
 func TestExtractQuadletTargets(t *testing.T) {

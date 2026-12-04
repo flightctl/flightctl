@@ -171,8 +171,14 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		}
 		Expect(registryLogs).NotTo(ContainSubstring(password))
 
-		Expect(manager.Sync(ctx, desired)).To(Succeed())
-		Expect(config.NewController(rw, dataDir, logger).Sync(ctx, current, desired)).To(Succeed())
+		controller := config.NewController(rw, dataDir, logger)
+		apply := func(current, desired *v1beta1.DeviceSpec) []string {
+			outputs, err := manager.Sync(ctx, desired)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(controller.Sync(ctx, current, desired, config.WithHandlerOutputPaths(outputs))).To(Succeed())
+			return outputs
+		}
+		Expect(apply(current, desired)).To(Equal([]string{live}))
 		Expect(manager.AfterUpdate(ctx, desired)).To(Succeed())
 		info, err := os.Stat(rw.PathFor(live))
 		Expect(err).NotTo(HaveOccurred())
@@ -180,25 +186,68 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		Expect(rw.PathFor(ordinaryFile)).To(BeAnExistingFile())
 		Expect(stage).NotTo(BeAnExistingFile())
 
-		// A fresh store and an empty desired resource collection exercise the pull failure path.
-		prefetch.Cleanup()
-		setStorage(work, "unauthenticated")
-		Expect(manager.Sync(ctx, &v1beta1.DeviceSpec{})).To(Succeed())
-		desired.ConfigResources = nil
-		resolver.BeforeUpdate(desired)
-		Expect(manager.BeforeUpdate(ctx, desired)).To(Succeed())
-		prefetch.RegisterOCICollector(collector)
-		var pullErr error
-		Eventually(func() bool {
-			pullErr = prefetch.BeforeUpdate(ctx, current, desired)
-			return pullErr != nil && !errors.Is(pullErr, deviceerrors.ErrPrefetchNotReady)
-		}, 45*time.Second, 100*time.Millisecond).Should(BeTrue())
-		Expect(errors.Is(pullErr, deviceerrors.ErrAuthenticationFailed)).To(BeTrue(), "expected an authentication failure: %v", pullErr)
-		Expect(pullErr.Error()).NotTo(ContainSubstring(password))
-		Expect(pullErr.Error()).NotTo(ContainSubstring(encoded))
+		generated, err := rw.ReadFile(live)
+		Expect(err).NotTo(HaveOccurred())
+		working := fmt.Sprintf("{ \"auths\": { %q: {\"auth\": %q} } }\n", endpoint, encoded)
+		stale := strings.ReplaceAll(working, encoded, base64.StdEncoding.EncodeToString([]byte(registryUser+":incorrect")))
+		previous := desired
+		for _, tc := range []struct {
+			name, path, body string
+			base64, success  bool
+		}{
+			{name: "stale", path: live, body: stale},
+			{name: "working", path: filepath.Join(account.HomeDir, ".docker/config.json"), body: working, base64: true, success: true},
+			{name: "incomplete", path: account.HomeDir + "/.config/./containers/auth.json", body: "{ \"auths\": {} }\n"},
+		} {
+			By("prefetching with " + tc.name + " authored auth in a fresh image store")
+			prefetch.Cleanup()
+			setStorage(work, tc.name)
+			next := *desired
+			file := v1beta1.FileSpec{Path: tc.path, Content: tc.body}
+			if tc.base64 {
+				file.Content = base64.StdEncoding.EncodeToString([]byte(tc.body))
+				file.ContentEncoding = lo.ToPtr(v1beta1.EncodingBase64)
+			}
+			next.Config, err = config.FilesToProviderSpec([]v1beta1.FileSpec{file})
+			Expect(err).NotTo(HaveOccurred())
+			resolver.BeforeUpdate(&next)
+			Expect(manager.BeforeUpdate(ctx, &next)).To(Succeed())
+			_, ok := manager.StagedPath(live)
+			Expect(ok).To(BeFalse())
+			prefetch.RegisterOCICollector(collector)
+			var pullErr error
+			Eventually(func() bool {
+				pullErr = prefetch.BeforeUpdate(ctx, previous, &next)
+				return !errors.Is(pullErr, deviceerrors.ErrPrefetchNotReady)
+			}, 45*time.Second, 100*time.Millisecond).Should(BeTrue())
+			if tc.success {
+				Expect(pullErr).NotTo(HaveOccurred())
+			} else {
+				Expect(errors.Is(pullErr, deviceerrors.ErrAuthenticationFailed)).To(BeTrue(), "expected an authentication failure: %v", pullErr)
+				Expect(pullErr.Error()).NotTo(ContainSubstring(password))
+				Expect(pullErr.Error()).NotTo(ContainSubstring(encoded))
+			}
+			Expect(apply(previous, &next)).To(BeEmpty())
+			contents, err := rw.ReadFile(tc.path)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(contents)).To(Equal(tc.body))
+			if filepath.Clean(tc.path) != live {
+				Expect(rw.PathFor(live)).NotTo(BeAnExistingFile())
+			}
+			Expect(manager.AfterUpdate(ctx, &next)).To(Succeed())
+			previous = &next
+		}
+
+		By("handing the obsolete authored path back to the registry handler")
+		Expect(apply(previous, desired)).To(Equal([]string{live}))
+		contents, err := rw.ReadFile(live)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(contents).To(Equal(generated))
+		Expect(apply(desired, &v1beta1.DeviceSpec{})).To(BeEmpty())
+		Expect(rw.PathFor(live)).NotTo(BeAnExistingFile())
 	})
 
-	It("When the pull uses a named account it should read only that account's staged auth", func(ctx SpecContext) {
+	DescribeTable("When the pull uses a named account it should read only that account's staged auth", func(ctx SpecContext, authored bool) {
 		const uid, gid = 1, 1
 		const home = "/srv/workload"
 		GinkgoT().Setenv("TMPDIR", "/tmp")
@@ -221,6 +270,11 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		Expect(manager.BeforeUpdate(ctx, desired)).To(Succeed())
 		stage, ok := manager.StagedPath(live)
 		Expect(ok).To(BeTrue())
+		if authored {
+			var err error
+			stage, err = manager.StageAuthoredAuth("workload", []byte(`{"auths":{}}`))
+			Expect(err).NotTo(HaveOccurred())
+		}
 		parent, err := os.Stat(filepath.Dir(stage))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(parent.Sys().(*syscall.Stat_t).Uid).To(BeZero())
@@ -237,7 +291,9 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		Expect(canReadAs(uid, gid)).To(Succeed())
 		Expect(canReadAs(uid+1, gid+1)).To(BeAssignableToTypeOf(&exec.ExitError{}))
 
-		Expect(manager.Sync(ctx, desired)).To(Succeed())
+		outputs, err := manager.Sync(ctx, desired)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outputs).To(Equal([]string{live}))
 		Expect(stage).To(BeAnExistingFile())
 		Expect(manager.AfterUpdate(ctx, desired)).To(Succeed())
 		Expect(stage).NotTo(BeAnExistingFile())
@@ -246,7 +302,7 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		Expect(installed.Sys().(*syscall.Stat_t).Uid).To(BeEquivalentTo(uid))
 		Expect(installed.Sys().(*syscall.Stat_t).Gid).To(BeEquivalentTo(gid))
 		Expect(installed.Mode().Perm()).To(Equal(os.FileMode(0o600)))
-	})
+	}, Entry("generated authentication", false), Entry("authored authentication", true))
 
 	DescribeTable("When an auth parent is owned by a different user", func(ctx SpecContext, parent string) {
 		const uid, gid = 1, 1
@@ -271,7 +327,9 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		desired := &v1beta1.DeviceSpec{ConfigResources: &[]v1beta1.ConfigResource{resource}}
 		live := filepath.Join(home, consts.ContainersAuthRelativePath)
 
-		for _, err := range []error{manager.BeforeUpdate(ctx, desired), manager.Sync(ctx, desired)} {
+		prepareErr := manager.BeforeUpdate(ctx, desired)
+		_, syncErr := manager.Sync(ctx, desired)
+		for _, err := range []error{prepareErr, syncErr} {
 			Expect(err).To(MatchError(deviceerrors.ErrInvalidConfigResource))
 			Expect(err.Error()).To(ContainSubstring(logicalParent))
 		}
@@ -283,10 +341,12 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		Expect(info.Sys().(*syscall.Stat_t).Uid).To(BeZero())
 
 		Expect(os.Chown(path, uid, gid)).To(Succeed())
-		Expect(manager.Sync(ctx, desired)).To(Succeed())
+		_, err = manager.Sync(ctx, desired)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(filepath.Join(root, live)).To(BeAnExistingFile())
 		Expect(os.Chown(path, 0, 0)).To(Succeed())
-		Expect(manager.Sync(ctx, &v1beta1.DeviceSpec{})).To(Succeed())
+		_, err = manager.Sync(ctx, &v1beta1.DeviceSpec{})
+		Expect(err).NotTo(HaveOccurred())
 		Expect(filepath.Join(root, live)).NotTo(BeAnExistingFile())
 	},
 		Entry("it should refuse generated auth under a wrong-owner .config", ".config"),
