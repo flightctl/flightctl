@@ -35,6 +35,7 @@ import (
 	wire "github.com/flightctl/flightctl/internal/agentlink/devicelogs"
 	convert "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	"github.com/flightctl/flightctl/internal/api/server"
+	"github.com/flightctl/flightctl/internal/auth"
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/kvstore"
@@ -77,6 +78,23 @@ func (d *knownDevices) GetDevice(_ context.Context, _ uuid.UUID, name string) (*
 	return device, domain.StatusOK()
 }
 
+// grantOnly authorizes exactly one resource and operation and refuses every
+// other. It stands for a principal a deployment's own authorization backend
+// may define: every shipped role that holds console access also holds log
+// access, so the console-only direction has no built-in role to express it.
+type grantOnly struct {
+	resource string
+	op       string
+}
+
+func (g grantOnly) CheckPermission(_ context.Context, resource, op string) (bool, error) {
+	return resource == g.resource && op == g.op, nil
+}
+
+func (g grantOnly) GetUserPermissions(context.Context) (*api.PermissionList, error) {
+	return nil, nil
+}
+
 var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 	var (
 		kv      kvstore.KVStore
@@ -115,7 +133,10 @@ var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 	// A device named in versions reports that string; one that is not
 	// reports no status at all, which is how an agent that has not sent a
 	// status yet presents and is read as an unknown version.
-	endpointFor := func(pair *linkPair, device string, versions map[string]string, maxLines int64) func(device, query string) *httptest.ResponseRecorder {
+	// guard, when set, wraps the mounted router the way the server wraps it
+	// with its middlewares, so a spec can exercise the route as it is
+	// actually reached rather than rebuilding the chain beside it.
+	endpointFor := func(pair *linkPair, device string, versions map[string]string, maxLines int64, guard func(http.Handler) http.Handler) func(device, query string) *httptest.ResponseRecorder {
 		GinkgoHelper()
 
 		ctx := context.Background()
@@ -158,14 +179,17 @@ var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 		// Routed through the generated wrapper rather than called directly, so
 		// the query string is bound by the same code that binds it in the
 		// server.
-		router := server.HandlerWithOptions(handler, server.ChiServerOptions{})
+		var entry http.Handler = server.HandlerWithOptions(handler, server.ChiServerOptions{})
+		if guard != nil {
+			entry = guard(entry)
+		}
 
 		return func(device, query string) *httptest.ResponseRecorder {
 			w := httptest.NewRecorder()
 			target := fmt.Sprintf("/devices/%s/logs?%s", url.PathEscape(device), query)
 			r := httptest.NewRequest(http.MethodGet, target, nil)
 			r = r.WithContext(context.WithValue(r.Context(), consts.OrganizationIDCtxKey, orgID))
-			router.ServeHTTP(w, r)
+			entry.ServeHTTP(w, r)
 			return w
 		}
 	}
@@ -175,7 +199,7 @@ var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 	// under test.
 	endpointReporting := func(pair *linkPair, device string, versions map[string]string) func(device, query string) *httptest.ResponseRecorder {
 		GinkgoHelper()
-		return endpointFor(pair, device, versions, wire.DefaultMaxLines)
+		return endpointFor(pair, device, versions, wire.DefaultMaxLines, nil)
 	}
 
 	// endpointWithLineCap is the same thing under a given cap, for a device
@@ -183,7 +207,7 @@ var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 	// thing under test.
 	endpointWithLineCap := func(pair *linkPair, device string, maxLines int64) func(device, query string) *httptest.ResponseRecorder {
 		GinkgoHelper()
-		return endpointFor(pair, device, nil, maxLines)
+		return endpointFor(pair, device, nil, maxLines, nil)
 	}
 
 	// endpoint is the same thing under the default cap for a device that
@@ -191,7 +215,7 @@ var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 	// neither the cap nor the capability check is then the thing under test.
 	endpoint := func(pair *linkPair, device string) func(device, query string) *httptest.ResponseRecorder {
 		GinkgoHelper()
-		return endpointFor(pair, device, nil, wire.DefaultMaxLines)
+		return endpointFor(pair, device, nil, wire.DefaultMaxLines, nil)
 	}
 
 	// records splits a JSONL body, asserting each line is one JSON object.
@@ -641,6 +665,111 @@ var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 			s := status(w.Body.String())
 			Expect(s.Reason).To(Equal(devicelogsservice.ReasonInvalidParameters))
 			Expect(s.Message).To(ContainSubstring("priority"))
+			Expect(pair.journalctl.callCount()).To(BeZero())
+		})
+	})
+
+	Context("when a caller pages through a snapshot", func() {
+		// Lines are individually identifiable so that a page which repeated,
+		// skipped or reordered content could not pass by coincidence. The
+		// three l03 lines stand for one entry that renders as several lines,
+		// and the first page boundary falls between l03-a and l03-b, inside
+		// it: the window is denominated in rendered lines, so a boundary
+		// landing inside such an entry has to be honoured rather than rounded
+		// out to the entry.
+		const pageSize = 3
+		baseline := "l01\nl02\nl03-a\nl03-b\nl03-c\nl04\nl05\nl06\nl07\n"
+		const totalLines = 9
+
+		It("should stitch consecutive pages back into the whole with no gap or overlap", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith(baseline, "", 0)
+			call := endpoint(pair, "dev-stitch")
+
+			// With tailLines the window is the tailLines lines ending at the
+			// offset, measured from the end, so walking the offset down from
+			// the far end visits the pages in source order.
+			var stitched strings.Builder
+			var pages []string
+			for offset := totalLines - pageSize; offset >= 0; offset -= pageSize {
+				w := call("dev-stitch", fmt.Sprintf("source=journal&tailLines=%d&lineOffset=%d", pageSize, offset))
+				Expect(w.Code).To(Equal(http.StatusOK))
+
+				var page strings.Builder
+				for _, record := range records(w.Body.String()) {
+					Expect(record.Status).To(BeNil())
+					page.WriteString(*record.Content)
+				}
+				Expect(strings.Count(page.String(), "\n")).To(Equal(pageSize),
+					"a full page should carry exactly the number of lines asked for")
+				pages = append(pages, page.String())
+				stitched.WriteString(page.String())
+			}
+
+			Expect(pages).To(HaveLen(totalLines / pageSize))
+			// Equality is the whole property: a gap, an overlap, a reordering
+			// or a duplicated line would each break it.
+			Expect(stitched.String()).To(Equal(baseline))
+		})
+
+		It("should give an offset past the end an empty success rather than the last page again", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith(baseline, "", 0)
+			call := endpoint(pair, "dev-stitch-end")
+
+			w := call("dev-stitch-end", fmt.Sprintf("source=journal&lineOffset=%d", totalLines))
+
+			Expect(w.Code).To(Equal(http.StatusOK))
+			got := records(w.Body.String())
+			Expect(got).To(HaveLen(1))
+			Expect(*got[0].Content).To(BeEmpty())
+		})
+	})
+
+	Context("when the route is reached through the authorization middleware", func() {
+		// endpointGuardedBy is the same fixture as every other spec here,
+		// mounted behind the real authorization middleware. What it adds is
+		// the composition: the route the server mounts, the resource that route
+		// declares, the middleware's decision, and -- when that decision is
+		// allow -- the real retrieval behind it. Tested apart, a middleware
+		// proven against a stub handler and a route proven without a
+		// middleware leave exactly this seam uncovered.
+		endpointGuardedBy := func(pair *linkPair, device string, authZ auth.AuthZMiddleware) func(device, query string) *httptest.ResponseRecorder {
+			GinkgoHelper()
+			return endpointFor(pair, device, nil, wire.DefaultMaxLines, auth.CreateAuthZMiddleware(authZ, logger))
+		}
+
+		It("should serve a principal holding log access the content the device actually returned", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith("authorized-line\n", "", 0)
+			call := endpointGuardedBy(pair, "dev-authz-allow", grantOnly{resource: "devices/logs", op: "get"})
+
+			w := call("dev-authz-allow", "source=journal")
+
+			Expect(w.Code).To(Equal(http.StatusOK))
+			got := records(w.Body.String())
+			Expect(got).ToNot(BeEmpty())
+			var content strings.Builder
+			for _, record := range got {
+				Expect(record.Status).To(BeNil())
+				content.WriteString(*record.Content)
+			}
+			Expect(content.String()).To(Equal("authorized-line\n"))
+			// An allow that never reached the device would be a stub, not a
+			// retrieval.
+			Expect(pair.journalctl.callCount()).To(Equal(1))
+		})
+
+		It("should refuse a principal holding console access instead, and do no work on the device", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith("never-read\n", "", 0)
+			call := endpointGuardedBy(pair, "dev-authz-refuse", grantOnly{resource: "devices/console", op: "get"})
+
+			w := call("dev-authz-refuse", "source=journal")
+
+			Expect(w.Code).To(Equal(http.StatusForbidden))
+			Expect(w.Body.String()).ToNot(ContainSubstring("never-read"))
+			// The refusal has to happen ahead of the device, not after it.
 			Expect(pair.journalctl.callCount()).To(BeZero())
 		})
 	})
