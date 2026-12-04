@@ -22,14 +22,51 @@ func TestNewServiceHandlerRequiresItsDependencies(t *testing.T) {
 	log := logrus.New()
 
 	t.Run("When the dispatcher is missing it should refuse to construct", func(t *testing.T) {
-		_, err := NewServiceHandler(nil, nil, log)
+		_, err := NewServiceHandler(nil, nil, wire.DefaultMaxLines, log)
 		require.Error(t, err)
 	})
 
 	t.Run("When the logger is missing it should refuse to construct", func(t *testing.T) {
-		_, err := NewServiceHandler(nil, &agentlink.Dispatcher{}, nil)
+		_, err := NewServiceHandler(nil, &agentlink.Dispatcher{}, wire.DefaultMaxLines, nil)
 		require.Error(t, err)
 	})
+}
+
+func TestNewServiceHandlerLineCap(t *testing.T) {
+	devices := device.NewMockService(gomock.NewController(t))
+
+	testCases := []struct {
+		name     string
+		maxLines int64
+		expected int64
+	}{
+		{
+			name:     "When a cap is configured it should be used",
+			maxLines: 50,
+			expected: 50,
+		},
+		{
+			// A server reaching here with an unusable cap has already been
+			// refused by config.Validate, so this is the belt rather than the
+			// braces: an unconfigured composition still caps its responses.
+			name:     "When no cap is configured it should fall back to the default",
+			maxLines: 0,
+			expected: wire.DefaultMaxLines,
+		},
+		{
+			name:     "When the cap is negative it should fall back to the default",
+			maxLines: -1,
+			expected: wire.DefaultMaxLines,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, err := NewServiceHandler(devices, &agentlink.Dispatcher{}, tc.maxLines, logrus.New())
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, handler.maxLines)
+		})
+	}
 }
 
 func TestSubmitStatus(t *testing.T) {

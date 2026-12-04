@@ -83,6 +83,11 @@ func TestDecodeParamsAcceptsWellFormedRequests(t *testing.T) {
 			want: devicelogs.Params{Source: "journal", Journal: &devicelogs.JournalParams{}, Follow: true},
 		},
 		{
+			name: "When the service sets a line cap it should decode",
+			raw:  `{"source":"journal","journal":{},"maxLines":1000}`,
+			want: devicelogs.Params{Source: "journal", Journal: &devicelogs.JournalParams{}, MaxLines: 1000},
+		},
+		{
 			name: "When the source is a file it should decode the path",
 			raw:  `{"source":"file","file":{"path":"/var/log/flightctl-agent.log"},"tailLines":2}`,
 			want: devicelogs.Params{
@@ -127,6 +132,23 @@ func TestDecodeParamsRejectsIllFormedRequests(t *testing.T) {
 			name: "When the journal object carries an unknown member it should be rejected",
 			raw:  `{"source":"journal","journal":{"maxBytes":1024}}`,
 			want: `unknown member "maxBytes" in params.journal`,
+		},
+		{
+			// maxLines is line-denominated and legitimate; a byte-denominated
+			// member is not, under this spelling or any other.
+			name: "When a byte cap borrows the line cap's spelling it should still be rejected",
+			raw:  `{"source":"journal","journal":{},"maxLineBytes":1024}`,
+			want: `unknown member "maxLineBytes" in params`,
+		},
+		{
+			name: "When the line cap is zero it should be rejected rather than read as no cap",
+			raw:  `{"source":"journal","journal":{},"maxLines":0}`,
+			want: `"maxLines"`,
+		},
+		{
+			name: "When the line cap is negative it should be rejected",
+			raw:  `{"source":"journal","journal":{},"maxLines":-1}`,
+			want: `"maxLines"`,
 		},
 		{
 			name: "When neither source object is present it should be rejected",
@@ -261,6 +283,14 @@ func TestEncodeParamsRoundTripsThroughTheDecoder(t *testing.T) {
 				Source:  devicelogs.SourceJournal,
 				Follow:  true,
 				Journal: &devicelogs.JournalParams{SinceSeconds: 900},
+			},
+		},
+		{
+			name: "When the service sets its line cap",
+			params: devicelogs.Params{
+				Source:   devicelogs.SourceJournal,
+				MaxLines: devicelogs.DefaultMaxLines,
+				Journal:  &devicelogs.JournalParams{},
 			},
 		},
 		{

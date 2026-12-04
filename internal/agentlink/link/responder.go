@@ -1,6 +1,7 @@
 package link
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 
@@ -13,11 +14,21 @@ type responder struct {
 	endpoint *Endpoint
 	key      requestKey
 	state    *requestState
+	// ctx is the request's own context. Data waits on it rather than on the
+	// link's, so backpressure on a cancelled request ends with the request.
+	ctx context.Context
 }
 
 var errOutcomeFixed = errors.New("link: request outcome is already fixed")
 
-// Data enqueues one data message for this request.
+// Data enqueues one data message for this request, waiting for room in this
+// request's output queue if there is none.
+//
+// Waiting is the designed behaviour and not a fallback: a bounded output
+// queue is how a worker is made to stop reading its source rather than
+// accumulate output the link cannot yet carry. It waits only on its own
+// request -- a sibling's queue being full is not this one's concern, and the
+// reader never reaches this path at all.
 //
 // data and result are distinct kinds, so a failing result can never arrive
 // fused to payload bytes. The draining check, the resultSent check and the
@@ -31,7 +42,7 @@ func (r *responder) Data(payload json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	return r.endpoint.admitDataEnqueue(r.state, data)
+	return r.endpoint.enqueueBlocking(r.ctx, r.key, r.state, data)
 }
 
 // Result fixes this request's outcome. Only the first call takes effect.

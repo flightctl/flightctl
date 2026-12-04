@@ -16,6 +16,10 @@ import (
 
 const testBudget = 2 * time.Second
 
+// testCeiling stands in for wire.ResponseByteCeiling where a test is not
+// about the ceiling. It is large enough that nothing here reaches it.
+const testCeiling = 1 << 20
+
 func dataRecord(t *testing.T, payload wire.Payload) agentlink.Record {
 	t.Helper()
 	raw, err := wire.EncodePayload(payload)
@@ -57,7 +61,7 @@ func TestOpenStreamErrorTiming(t *testing.T) {
 		closed := false
 		stream, status := openStream(context.Background(),
 			recorded(resultRecord(protocol.ReasonSourceNotFound, "no such unit")),
-			func() { closed = true }, testBudget)
+			func() { closed = true }, testBudget, testCeiling)
 
 		assert.Nil(t, stream, "a pre-header failure must not commit the response to 200")
 		assert.Equal(t, int32(http.StatusNotFound), status.Code)
@@ -71,7 +75,7 @@ func TestOpenStreamErrorTiming(t *testing.T) {
 				dataRecord(t, wire.Payload{Content: "first line\n"}),
 				resultRecord(protocol.ReasonOK, ""),
 			),
-			func() {}, testBudget)
+			func() {}, testBudget, testCeiling)
 
 		require.Equal(t, int32(http.StatusOK), status.Code)
 		require.NotNil(t, stream)
@@ -87,7 +91,7 @@ func TestOpenStreamErrorTiming(t *testing.T) {
 				dataRecord(t, wire.Payload{Content: "partial\n"}),
 				resultRecord(protocol.ReasonRetrievalFailed, "journalctl exited with signal 9"),
 			),
-			func() {}, testBudget)
+			func() {}, testBudget, testCeiling)
 
 		require.Equal(t, int32(http.StatusOK), status.Code, "the header was already sent, so it cannot be rewritten")
 		records := drain(t, stream)
@@ -107,7 +111,7 @@ func TestOpenStreamErrorTiming(t *testing.T) {
 				dataRecord(t, wire.Payload{Content: "a lot of text\n"}),
 				resultRecord(protocol.ReasonResponseTooLarge, "the response would exceed the ceiling"),
 			),
-			func() {}, testBudget)
+			func() {}, testBudget, testCeiling)
 
 		require.Equal(t, int32(http.StatusOK), status.Code)
 		records := drain(t, stream)
@@ -124,7 +128,7 @@ func TestOpenStreamEmptySuccess(t *testing.T) {
 		// That is a success, so it must not present as 204 or as a 404 that a
 		// caller could not tell from a missing source.
 		stream, status := openStream(context.Background(),
-			recorded(resultRecord(protocol.ReasonOK, "")), func() {}, testBudget)
+			recorded(resultRecord(protocol.ReasonOK, "")), func() {}, testBudget, testCeiling)
 
 		require.Equal(t, int32(http.StatusOK), status.Code)
 		require.NotNil(t, stream)
@@ -142,7 +146,7 @@ func TestOpenStreamEmptySuccess(t *testing.T) {
 				dataRecord(t, wire.Payload{Content: "two\n"}),
 				resultRecord(protocol.ReasonOK, ""),
 			),
-			func() {}, testBudget)
+			func() {}, testBudget, testCeiling)
 
 		require.Equal(t, int32(http.StatusOK), status.Code)
 		records := drain(t, stream)
@@ -162,7 +166,7 @@ func TestOpenStreamFlags(t *testing.T) {
 				dataRecord(t, wire.Payload{Content: "last\n", Truncated: true}),
 				resultRecord(protocol.ReasonOK, ""),
 			),
-			func() {}, testBudget)
+			func() {}, testBudget, testCeiling)
 
 		require.Equal(t, int32(http.StatusOK), status.Code)
 		records := drain(t, stream)
@@ -175,7 +179,7 @@ func TestOpenStreamFlags(t *testing.T) {
 
 func TestOpenStreamFaults(t *testing.T) {
 	t.Run("When the channel closes with no record at all it should be a pre-header failure", func(t *testing.T) {
-		stream, status := openStream(context.Background(), recorded(), func() {}, testBudget)
+		stream, status := openStream(context.Background(), recorded(), func() {}, testBudget, testCeiling)
 		assert.Nil(t, stream)
 		assert.Equal(t, int32(http.StatusBadGateway), status.Code)
 		assert.Equal(t, ReasonRetrievalFailed, status.Reason)
@@ -185,7 +189,7 @@ func TestOpenStreamFaults(t *testing.T) {
 		// Ending the body silently here would present a truncated snapshot as
 		// a complete one, which is the one thing a log reader must not be told.
 		stream, status := openStream(context.Background(),
-			recorded(dataRecord(t, wire.Payload{Content: "partial\n"})), func() {}, testBudget)
+			recorded(dataRecord(t, wire.Payload{Content: "partial\n"})), func() {}, testBudget, testCeiling)
 
 		require.Equal(t, int32(http.StatusOK), status.Code)
 		records := drain(t, stream)
@@ -197,7 +201,7 @@ func TestOpenStreamFaults(t *testing.T) {
 	t.Run("When the first payload cannot be decoded it should be a pre-header failure", func(t *testing.T) {
 		stream, status := openStream(context.Background(),
 			recorded(agentlink.Record{Kind: agentlink.RecordData, Payload: json.RawMessage(`{"nope":1}`)}),
-			func() {}, testBudget)
+			func() {}, testBudget, testCeiling)
 
 		assert.Nil(t, stream)
 		assert.Equal(t, int32(http.StatusBadGateway), status.Code)
@@ -210,7 +214,7 @@ func TestOpenStreamFaults(t *testing.T) {
 				dataRecord(t, wire.Payload{Content: "good\n"}),
 				agentlink.Record{Kind: agentlink.RecordData, Payload: json.RawMessage(`not json`)},
 			),
-			func() {}, testBudget)
+			func() {}, testBudget, testCeiling)
 
 		require.Equal(t, int32(http.StatusOK), status.Code)
 		records := drain(t, stream)
@@ -223,7 +227,7 @@ func TestOpenStreamFaults(t *testing.T) {
 		closed := false
 		silent := make(chan agentlink.Record)
 		start := time.Now()
-		stream, status := openStream(context.Background(), silent, func() { closed = true }, 50*time.Millisecond)
+		stream, status := openStream(context.Background(), silent, func() { closed = true }, 50*time.Millisecond, testCeiling)
 
 		assert.Nil(t, stream)
 		assert.Equal(t, int32(http.StatusGatewayTimeout), status.Code)
@@ -237,7 +241,7 @@ func TestOpenStreamFaults(t *testing.T) {
 		cancel()
 		closed := false
 
-		stream, status := openStream(ctx, make(chan agentlink.Record), func() { closed = true }, testBudget)
+		stream, status := openStream(ctx, make(chan agentlink.Record), func() { closed = true }, testBudget, testCeiling)
 		assert.Nil(t, stream)
 		assert.Equal(t, int32(statusCodeClientClosedRequest), status.Code)
 		assert.True(t, closed)
@@ -248,7 +252,7 @@ func TestOpenStreamFaults(t *testing.T) {
 		records := make(chan agentlink.Record, 1)
 		records <- dataRecord(t, wire.Payload{Content: "first\n"})
 
-		stream, status := openStream(ctx, records, func() {}, testBudget)
+		stream, status := openStream(ctx, records, func() {}, testBudget, testCeiling)
 		require.Equal(t, int32(http.StatusOK), status.Code)
 
 		first, ok := stream.Next(ctx)
@@ -259,4 +263,128 @@ func TestOpenStreamFaults(t *testing.T) {
 		_, ok = stream.Next(ctx)
 		assert.False(t, ok, "a caller that left is told nothing further")
 	})
+}
+
+func TestStreamByteCeiling(t *testing.T) {
+	t.Run("When the content is exactly the ceiling it should succeed", func(t *testing.T) {
+		stream, status := openStream(context.Background(),
+			recorded(
+				dataRecord(t, wire.Payload{Content: "12345"}),
+				dataRecord(t, wire.Payload{Content: "67890"}),
+				resultRecord(protocol.ReasonOK, ""),
+			),
+			func() {}, testBudget, 10)
+
+		require.Equal(t, int32(http.StatusOK), status.Code)
+		records := drain(t, stream)
+		require.Len(t, records, 2)
+		assert.False(t, records[1].Terminal())
+	})
+
+	t.Run("When one byte more arrives it should fail in band", func(t *testing.T) {
+		stream, status := openStream(context.Background(),
+			recorded(
+				dataRecord(t, wire.Payload{Content: "12345"}),
+				dataRecord(t, wire.Payload{Content: "678901"}),
+				resultRecord(protocol.ReasonOK, ""),
+			),
+			func() {}, testBudget, 10)
+
+		// The header is already committed, so the ceiling can only be
+		// reported as the stream's last record.
+		require.Equal(t, int32(http.StatusOK), status.Code)
+		records := drain(t, stream)
+		require.Len(t, records, 2)
+		assert.Equal(t, "12345", records[0].Content)
+		require.True(t, records[1].Terminal())
+		assert.Equal(t, ReasonResponseTooLarge, records[1].Status.Reason)
+		assert.Equal(t, int32(http.StatusRequestEntityTooLarge), records[1].Status.Code)
+	})
+
+	t.Run("When the record that crosses the ceiling arrives it should not be delivered in part", func(t *testing.T) {
+		stream, status := openStream(context.Background(),
+			recorded(
+				dataRecord(t, wire.Payload{Content: "1234567890ab"}),
+				resultRecord(protocol.ReasonOK, ""),
+			),
+			func() {}, testBudget, 10)
+
+		// Nothing has been written yet, so this one is still pre-header.
+		assert.Nil(t, stream)
+		assert.Equal(t, int32(http.StatusRequestEntityTooLarge), status.Code)
+		assert.Equal(t, ReasonResponseTooLarge, status.Reason)
+	})
+
+	t.Run("When the ceiling is crossed it should not be reported as a truncation", func(t *testing.T) {
+		stream, status := openStream(context.Background(),
+			recorded(
+				dataRecord(t, wire.Payload{Content: "12345"}),
+				dataRecord(t, wire.Payload{Content: "678901"}),
+			),
+			func() {}, testBudget, 10)
+
+		require.Equal(t, int32(http.StatusOK), status.Code)
+		for _, record := range drain(t, stream) {
+			assert.False(t, record.Truncated,
+				"truncated marks a successful line cap and never a ceiling failure")
+		}
+	})
+
+	t.Run("When a line cap truncation arrives under the ceiling it should stay a success", func(t *testing.T) {
+		stream, status := openStream(context.Background(),
+			recorded(
+				dataRecord(t, wire.Payload{Content: "12345", Truncated: true}),
+				resultRecord(protocol.ReasonOK, ""),
+			),
+			func() {}, testBudget, 10)
+
+		require.Equal(t, int32(http.StatusOK), status.Code)
+		records := drain(t, stream)
+		require.Len(t, records, 1)
+		assert.True(t, records[0].Truncated)
+		assert.False(t, records[0].Terminal(), "a truncated response carries no terminal record")
+	})
+}
+
+func TestStreamByteCeilingCountsDecodedTextOnly(t *testing.T) {
+	// Six bytes of decoded content that occupy far more on the wire once the
+	// control characters are escaped. The ceiling admits them, because it is
+	// not charged for how the transport spells the text.
+	content := "a\tb\x01c\n"
+	require.Len(t, content, 6)
+
+	raw, err := wire.EncodePayload(wire.Payload{Content: content})
+	require.NoError(t, err)
+	require.Greater(t, len(raw), 6+len(`{"content":""}`),
+		"the escaped wire form must be larger than the decoded text for this to test anything")
+
+	stream, status := openStream(context.Background(),
+		recorded(
+			agentlink.Record{Kind: agentlink.RecordData, Payload: raw},
+			resultRecord(protocol.ReasonOK, ""),
+		),
+		func() {}, testBudget, 6)
+
+	require.Equal(t, int32(http.StatusOK), status.Code)
+	records := drain(t, stream)
+	require.Len(t, records, 1)
+	assert.Equal(t, content, records[0].Content)
+}
+
+func TestStreamByteCeilingIsPerResponseAndNotCumulative(t *testing.T) {
+	// Separate requests each get the whole ceiling; nothing is summed across
+	// them. Two streams built the same way behave identically.
+	for i := 0; i < 2; i++ {
+		stream, status := openStream(context.Background(),
+			recorded(
+				dataRecord(t, wire.Payload{Content: "1234567890"}),
+				resultRecord(protocol.ReasonOK, ""),
+			),
+			func() {}, testBudget, 10)
+
+		require.Equal(t, int32(http.StatusOK), status.Code)
+		records := drain(t, stream)
+		require.Len(t, records, 1)
+		assert.False(t, records[0].Terminal())
+	}
 }

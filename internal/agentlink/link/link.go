@@ -118,15 +118,6 @@ type requestState struct {
 	resultSent atomic.Bool
 }
 
-type outbound struct {
-	data []byte
-	// flushed, when set, is closed once the writer has processed this item.
-	// Because the writer is single and serves the queue in order, that also
-	// means everything queued before it has reached the socket. It is how
-	// shutdown knows the Close frame really is last.
-	flushed chan struct{}
-}
-
 // Endpoint is one side of a live link.
 type Endpoint struct {
 	ws   *websocket.Conn
@@ -145,7 +136,9 @@ type Endpoint struct {
 	linkCtx    context.Context
 	linkCancel context.CancelFunc
 
-	writeCh chan outbound
+	// out is everything waiting for the writer: one bounded output queue per
+	// request, serviced in a fair rotation, and the link's control queue.
+	out *sendQueues
 
 	mu sync.Mutex
 	// active holds peer-originated requests this endpoint is responding to.
@@ -209,7 +202,7 @@ func Serve(ctx context.Context, ws *websocket.Conn, cfg Config) error {
 		log:            cfg.Log,
 		handlers:       cfg.Handlers,
 		shutdownBudget: cfg.ShutdownBudget,
-		writeCh:        make(chan outbound, protocol.WriterQueueCapacity),
+		out:            newSendQueues(),
 		active:         map[requestKey]*requestState{},
 		originated:     map[requestKey]*Originated{},
 		completed:      newRingSet(protocol.RecentlyCompletedCapacity),
@@ -271,6 +264,9 @@ func Serve(ctx context.Context, ws *websocket.Conn, cfg Config) error {
 	// transport error and a reset differ in diagnostics and nothing else.
 	e.failAllActive()
 	e.linkCancel()
+	// Releases anyone still waiting for room or for a drain. The writer is
+	// gone, so a waiter left parked would wait for a turn that cannot come.
+	e.out.close()
 	_ = ws.Close()
 
 	<-shutdownDone

@@ -108,24 +108,13 @@ func (e *Endpoint) finishShutdown(outstanding []*Originated) {
 // waitForWriterDrain waits, briefly and finitely, for every message queued so
 // far to reach the socket.
 //
-// A queue-length check would not do: the writer can have dequeued a message
-// and not yet written it, so an empty queue does not mean a drained one.
-// Instead a barrier is queued behind everything else and waited on, which the
-// single in-order writer only reaches once the messages ahead of it are out.
+// A queue-length check would not do: the writer can have taken a message and
+// not yet written it, so empty queues do not mean a drained link. The signal
+// waited on here is raised only when the queues are empty *and* nothing is in
+// flight, which is the condition that makes the Close frame genuinely last.
 func (e *Endpoint) waitForWriterDrain() {
-	flushed := make(chan struct{})
 	select {
-	case e.writeCh <- outbound{flushed: flushed}:
-	case <-e.readerExited:
-		return
-	case <-e.linkCtx.Done():
-		return
-	case <-time.After(protocol.ControlWriteTimeout):
-		return
-	}
-
-	select {
-	case <-flushed:
+	case <-e.out.drainedSignal():
 	case <-e.readerExited:
 	case <-e.linkCtx.Done():
 	case <-time.After(protocol.ControlWriteTimeout):

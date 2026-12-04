@@ -341,6 +341,139 @@ func TestJournalSnapshotWindow(t *testing.T) {
 	}
 }
 
+func TestJournalSnapshotLineCap(t *testing.T) {
+	testCases := []struct {
+		name              string
+		entries           []fakeEntry
+		request           JournalRequest
+		expectedLines     []string
+		expectedTruncated bool
+		expectedExhausted bool
+	}{
+		{
+			name:              "When tailLines exceeds the cap it should return the cap's worth ending where the caller asked",
+			entries:           singleLineEntries(10),
+			request:           JournalRequest{TailLines: 8, MaxLines: 3},
+			expectedLines:     []string{"line-08", "line-09", "line-10"},
+			expectedTruncated: true,
+		},
+		{
+			name:              "When the cap and an offset combine it should keep the offset's end and lose the oldest lines",
+			entries:           singleLineEntries(10),
+			request:           JournalRequest{TailLines: 8, LineOffset: 2, MaxLines: 3},
+			expectedLines:     []string{"line-06", "line-07", "line-08"},
+			expectedTruncated: true,
+		},
+		{
+			name:          "When tailLines equals the cap it should not report truncation for getting exactly what was asked for",
+			entries:       singleLineEntries(10),
+			request:       JournalRequest{TailLines: 3, MaxLines: 3},
+			expectedLines: []string{"line-08", "line-09", "line-10"},
+		},
+		{
+			name:          "When tailLines is below the cap it should be unaffected by it",
+			entries:       singleLineEntries(10),
+			request:       JournalRequest{TailLines: 2, MaxLines: 5},
+			expectedLines: []string{"line-09", "line-10"},
+		},
+		{
+			// The distinction the probe line exists for: the cap was in force
+			// and the page is shorter than the request, yet nothing was cut.
+			name:              "When the result is shorter than the cap it should report exhaustion and not truncation",
+			entries:           singleLineEntries(2),
+			request:           JournalRequest{TailLines: 8, MaxLines: 5},
+			expectedLines:     []string{"line-01", "line-02"},
+			expectedExhausted: true,
+		},
+		{
+			name:              "When the result is exactly the cap it should not report truncation",
+			entries:           singleLineEntries(3),
+			request:           JournalRequest{TailLines: 8, MaxLines: 3},
+			expectedLines:     []string{"line-01", "line-02", "line-03"},
+			expectedExhausted: true,
+		},
+		{
+			name:              "When one line sits beyond the cap it should report truncation",
+			entries:           singleLineEntries(4),
+			request:           JournalRequest{TailLines: 8, MaxLines: 3},
+			expectedLines:     []string{"line-02", "line-03", "line-04"},
+			expectedTruncated: true,
+		},
+		{
+			name:              "When there is no tailLines the cap should take the head of the result",
+			entries:           singleLineEntries(10),
+			request:           JournalRequest{MaxLines: 3},
+			expectedLines:     []string{"line-01", "line-02", "line-03"},
+			expectedTruncated: true,
+			// The whole filtered result was collected to find its head, so
+			// the scan is complete whatever the cap then removed.
+			expectedExhausted: true,
+		},
+		{
+			name:              "When a head-relative offset precedes the cap it should skip first and cap second",
+			entries:           singleLineEntries(10),
+			request:           JournalRequest{LineOffset: 6, MaxLines: 2},
+			expectedLines:     []string{"line-07", "line-08"},
+			expectedTruncated: true,
+			expectedExhausted: true,
+		},
+		{
+			name:              "When a head-relative offset leaves less than the cap it should not report truncation",
+			entries:           singleLineEntries(10),
+			request:           JournalRequest{LineOffset: 9, MaxLines: 5},
+			expectedLines:     []string{"line-10"},
+			expectedExhausted: true,
+		},
+		{
+			name:              "When entries render to several lines each the cap should count rendered lines and not entries",
+			entries:           multiLineEntries(6, 3),
+			request:           JournalRequest{TailLines: 10, MaxLines: 4},
+			expectedLines:     []string{"entry-05/line-3", "entry-06/line-1", "entry-06/line-2", "entry-06/line-3"},
+			expectedTruncated: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			j := newJournalUnderTest(t, &fakeJournal{entries: tc.entries})
+
+			snapshot, err := j.Snapshot(context.Background(), tc.request)
+			require.NoError(err)
+			require.Equal(tc.expectedLines, snapshot.Lines)
+			require.Equal(tc.expectedTruncated, snapshot.Truncated)
+			require.Equal(tc.expectedExhausted, snapshot.Exhausted)
+			require.LessOrEqual(int64(len(snapshot.Lines)), tc.request.MaxLines,
+				"a page must never exceed the line cap")
+		})
+	}
+}
+
+func TestJournalSnapshotLineCapBoundsTheScan(t *testing.T) {
+	require := require.New(t)
+
+	// The cap narrows the window before the scan, so a request for far more
+	// lines than the deployment returns must not send journalctl looking for
+	// them. One probe line beyond the capped window is all the extra work the
+	// truncation decision is allowed to cost.
+	fake := &fakeJournal{entries: singleLineEntries(5000)}
+	j := newJournalUnderTest(t, fake)
+
+	snapshot, err := j.Snapshot(context.Background(), JournalRequest{TailLines: 5000, MaxLines: 10})
+	require.NoError(err)
+	require.Len(snapshot.Lines, 10)
+	require.True(snapshot.Truncated)
+	require.Equal([]int64{11}, fake.budgets,
+		"the entry budget must cover the capped window and the probe line, and nothing more")
+}
+
+func TestJournalSnapshotRejectsANegativeLineCap(t *testing.T) {
+	j := newJournalUnderTest(t, &fakeJournal{entries: singleLineEntries(3)})
+
+	_, err := j.Snapshot(context.Background(), JournalRequest{MaxLines: -1})
+	require.ErrorIs(t, err, errors.ErrLogInvalidParameters)
+}
+
 func TestJournalSnapshotCollectsConservatively(t *testing.T) {
 	require := require.New(t)
 
