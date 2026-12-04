@@ -152,6 +152,30 @@ func (s *testKVStore) DeleteIfMatch(_ context.Context, _ string, _ []byte) (bool
 	return false, nil
 }
 
+func (s *testKVStore) Exists(_ context.Context, _ string) (bool, error) {
+	return false, nil
+}
+
+func (s *testKVStore) StreamDelete(_ context.Context, _ string, _ ...string) error {
+	return nil
+}
+
+func (s *testKVStore) StreamAddBounded(_ context.Context, _ string, _ []byte, _ int64) (string, bool, error) {
+	return "", false, nil
+}
+
+func (s *testKVStore) StreamAddWithTTL(_ context.Context, _ string, _ []byte, _ time.Duration) (string, error) {
+	return "", nil
+}
+
+func (s *testKVStore) StreamAppendIfExists(_ context.Context, _ string, _ []byte, _ time.Duration) (string, bool, error) {
+	return "", false, nil
+}
+
+func (s *testKVStore) CompareAndSwapGuarded(_ context.Context, _ string, _, _ []byte, _ time.Duration, _ string, _ []byte) (bool, error) {
+	return false, nil
+}
+
 var _ kvstore.KVStore = (*testKVStore)(nil)
 
 type testHelmImageRenderer struct {

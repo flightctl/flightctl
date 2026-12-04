@@ -675,4 +675,28 @@ func (s *DummyKVStore) DeleteIfMatch(_ context.Context, _ string, _ []byte) (boo
 	return false, nil
 }
 
+func (s *DummyKVStore) Exists(_ context.Context, _ string) (bool, error) {
+	return false, nil
+}
+
+func (s *DummyKVStore) StreamDelete(_ context.Context, _ string, _ ...string) error {
+	return nil
+}
+
+func (s *DummyKVStore) StreamAddBounded(_ context.Context, _ string, _ []byte, _ int64) (string, bool, error) {
+	return "", false, nil
+}
+
+func (s *DummyKVStore) StreamAddWithTTL(_ context.Context, _ string, _ []byte, _ time.Duration) (string, error) {
+	return "", nil
+}
+
+func (s *DummyKVStore) StreamAppendIfExists(_ context.Context, _ string, _ []byte, _ time.Duration) (string, bool, error) {
+	return "", false, nil
+}
+
+func (s *DummyKVStore) CompareAndSwapGuarded(_ context.Context, _ string, _, _ []byte, _ time.Duration, _ string, _ []byte) (bool, error) {
+	return false, nil
+}
+
 func (s *DummyKVStore) Close() {}

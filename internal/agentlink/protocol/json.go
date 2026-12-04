@@ -1,6 +1,8 @@
 package protocol
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"unicode/utf16"
@@ -80,6 +82,81 @@ func (v *Value) Member(name string) (*Value, bool) {
 	}
 	m, ok := v.Object[name]
 	return m, ok
+}
+
+// Encode renders a parsed value back to JSON.
+//
+// It exists so a payload can be carried between replicas without the carrier
+// having to understand the method whose schema it belongs to. The round trip
+// is faithful rather than byte-identical: member order is preserved from the
+// parse, and a number is re-emitted from the raw lexeme the parser retained
+// rather than through a binary64 intermediate, so no precision is lost on the
+// way through. Insignificant whitespace is not preserved and is not meaningful.
+func (v *Value) Encode() ([]byte, error) {
+	var b bytes.Buffer
+	if err := v.encodeTo(&b); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
+}
+
+func (v *Value) encodeTo(b *bytes.Buffer) error {
+	if v == nil {
+		b.WriteString("null")
+		return nil
+	}
+
+	switch v.Kind {
+	case ValueNull:
+		b.WriteString("null")
+	case ValueBool:
+		if v.Bool {
+			b.WriteString("true")
+		} else {
+			b.WriteString("false")
+		}
+	case ValueNumber:
+		// The lexeme was validated as a JSON number by the parser, so it is
+		// emitted verbatim: reformatting it is what would lose precision.
+		b.WriteString(v.Num)
+	case ValueString:
+		raw, err := json.Marshal(v.Str)
+		if err != nil {
+			return fmt.Errorf("encoding string value: %w", err)
+		}
+		b.Write(raw)
+	case ValueArray:
+		b.WriteByte('[')
+		for i, elem := range v.Array {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			if err := elem.encodeTo(b); err != nil {
+				return err
+			}
+		}
+		b.WriteByte(']')
+	case ValueObject:
+		b.WriteByte('{')
+		for i, name := range v.Keys {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			key, err := json.Marshal(name)
+			if err != nil {
+				return fmt.Errorf("encoding member name: %w", err)
+			}
+			b.Write(key)
+			b.WriteByte(':')
+			if err := v.Object[name].encodeTo(b); err != nil {
+				return err
+			}
+		}
+		b.WriteByte('}')
+	default:
+		return fmt.Errorf("encoding value: unknown kind %d", v.Kind)
+	}
+	return nil
 }
 
 // fault records a strictness violation together with the path at which it

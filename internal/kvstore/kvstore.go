@@ -43,15 +43,65 @@ type KVStore interface {
 	// It returns false when the key is absent or has been taken over by
 	// another writer.
 	DeleteIfMatch(ctx context.Context, key string, expected []byte) (bool, error)
+
+	// Exists reports whether a key is present, whatever its type. It is how a
+	// reader observes that a heartbeat-driven TTL has lapsed on a key it
+	// cannot Get, such as a stream.
+	Exists(ctx context.Context, key string) (bool, error)
+
+	// StreamAddBounded appends to a stream only while that stream holds fewer
+	// than maxLen entries, and reports whether the entry was accepted.
+	//
+	// It rejects rather than trims. A capacity bound enforced by trimming
+	// would silently discard an entry some other request is owed, so a
+	// publication that would exceed the bound fails and its request is
+	// refused before it is accepted.
+	StreamAddBounded(ctx context.Context, key string, value []byte, maxLen int64) (string, bool, error)
+
+	// StreamDelete removes specific entries from a stream, which is how a
+	// consumer reclaims the capacity of the work it has finished. A stream
+	// bounded by rejecting at a length it never falls back below would stop
+	// accepting work permanently once that many entries had ever passed
+	// through it.
+	StreamDelete(ctx context.Context, key string, ids ...string) error
+
+	// StreamAddWithTTL creates the stream if absent, appends one entry, and
+	// sets the key's TTL -- in one step, so a created key is never left
+	// without an expiry.
+	StreamAddWithTTL(ctx context.Context, key string, value []byte, expiration time.Duration) (string, error)
+
+	// StreamAppendIfExists appends one entry and refreshes the TTL only if the
+	// stream is already present, reporting whether it was.
+	//
+	// Appending must not resurrect a key that has been released or has
+	// expired: recreating it would produce a stream with no reader and, since
+	// every append refreshes the TTL, one that need never expire.
+	StreamAppendIfExists(ctx context.Context, key string, value []byte, expiration time.Duration) (string, bool, error)
+
+	// CompareAndSwapGuarded sets key to next, with the given TTL, only if key
+	// currently holds expected and -- when guardKey is non-empty -- guardKey
+	// currently holds guardExpected. A zero expiration keeps the key's
+	// existing TTL rather than clearing it.
+	//
+	// The guard is what makes this more than a compare-and-set: it evaluates a
+	// predicate spanning two records in one atomic step, which is what a
+	// one-way phase transition predicated on a separate ownership record
+	// needs. An absent key never matches, so absence is refusal and never
+	// permission to create the state fresh.
+	CompareAndSwapGuarded(ctx context.Context, key string, expected, next []byte, expiration time.Duration, guardKey string, guardExpected []byte) (bool, error)
 }
 
 type kvStore struct {
-	log                 logrus.FieldLogger
-	client              *redis.Client
-	getSetNxScript      *redis.Script
-	setIfGreaterScript  *redis.Script
-	expireIfMatchScript *redis.Script
-	deleteIfMatchScript *redis.Script
+	log                       logrus.FieldLogger
+	client                    *redis.Client
+	getSetNxScript            *redis.Script
+	setIfGreaterScript        *redis.Script
+	expireIfMatchScript       *redis.Script
+	deleteIfMatchScript       *redis.Script
+	streamAddBoundedScript    *redis.Script
+	streamAddTTLScript        *redis.Script
+	streamAppendExistsScript  *redis.Script
+	compareAndSwapGuardScript *redis.Script
 }
 
 func NewKVStore(ctx context.Context, log logrus.FieldLogger, hostname string, port uint, password domain.SecureString) (KVStore, error) {
@@ -123,13 +173,72 @@ else
 end
 `)
 
+	// Lua script to append to a stream only while it is below a capacity
+	// bound, returning an empty id when it is not. The length is read and the
+	// entry appended in the same step, so two concurrent publishers cannot
+	// both observe room for the last slot.
+	streamAddBoundedScript := redis.NewScript(`
+local len = redis.call("xlen", KEYS[1])
+if len >= tonumber(ARGV[2]) then
+    return ""
+end
+return redis.call("xadd", KEYS[1], "*", "log", ARGV[1])
+`)
+
+	// Lua script to create-or-append a stream entry and set the key's TTL
+	// together, so a stream is never created without an expiry.
+	streamAddTTLScript := redis.NewScript(`
+local id = redis.call("xadd", KEYS[1], "*", "log", ARGV[1])
+redis.call("pexpire", KEYS[1], ARGV[2])
+return id
+`)
+
+	// Lua script to append and refresh the TTL only when the stream already
+	// exists, so an append cannot resurrect a released key.
+	streamAppendExistsScript := redis.NewScript(`
+if redis.call("exists", KEYS[1]) == 0 then
+    return ""
+end
+local id = redis.call("xadd", KEYS[1], "*", "log", ARGV[1])
+redis.call("pexpire", KEYS[1], ARGV[2])
+return id
+`)
+
+	// Lua script for a conditional write whose predicate spans two records:
+	// the key must hold its expected value and, when a guard key is supplied,
+	// that guard must hold its expected value too. An absent key yields false
+	// from GET and so never matches.
+	compareAndSwapGuardScript := redis.NewScript(`
+local current = redis.call("get", KEYS[1])
+if current ~= ARGV[1] then
+    return 0
+end
+if #KEYS > 1 then
+    local guard = redis.call("get", KEYS[2])
+    if guard ~= ARGV[4] then
+        return 0
+    end
+end
+local ttl = tonumber(ARGV[3])
+if ttl > 0 then
+    redis.call("set", KEYS[1], ARGV[2], "PX", ttl)
+else
+    redis.call("set", KEYS[1], ARGV[2], "KEEPTTL")
+end
+return 1
+`)
+
 	return &kvStore{
-		log:                 log,
-		client:              client,
-		getSetNxScript:      luaScript,
-		setIfGreaterScript:  setIfGreaterScript,
-		expireIfMatchScript: expireIfMatchScript,
-		deleteIfMatchScript: deleteIfMatchScript,
+		log:                       log,
+		client:                    client,
+		getSetNxScript:            luaScript,
+		setIfGreaterScript:        setIfGreaterScript,
+		expireIfMatchScript:       expireIfMatchScript,
+		deleteIfMatchScript:       deleteIfMatchScript,
+		streamAddBoundedScript:    streamAddBoundedScript,
+		streamAddTTLScript:        streamAddTTLScript,
+		streamAppendExistsScript:  streamAppendExistsScript,
+		compareAndSwapGuardScript: compareAndSwapGuardScript,
 	}, nil
 }
 
@@ -370,4 +479,103 @@ func (s *kvStore) DeleteIfMatch(ctx context.Context, key string, expected []byte
 		return false, fmt.Errorf("failed to delete key: %w", err)
 	}
 	return res.(int64) == 1, nil
+}
+
+// Exists reports whether a key is present, whatever its type.
+func (s *kvStore) Exists(ctx context.Context, key string) (bool, error) {
+	n, err := s.client.Exists(ctx, key).Result()
+	if err != nil {
+		return false, fmt.Errorf("failed checking key: %w", err)
+	}
+	return n > 0, nil
+}
+
+// StreamAddBounded appends to a stream only while it is below maxLen entries.
+func (s *kvStore) StreamAddBounded(ctx context.Context, key string, value []byte, maxLen int64) (string, bool, error) {
+	res, err := s.streamAddBoundedScript.Run(ctx, s.client, []string{key}, value, maxLen).Result()
+	if err != nil {
+		return "", false, fmt.Errorf("failed to add to bounded stream: %w", err)
+	}
+	id, err := scriptString(res)
+	if err != nil {
+		return "", false, fmt.Errorf("failed to add to bounded stream: %w", err)
+	}
+	if id == "" {
+		return "", false, nil
+	}
+	return id, true, nil
+}
+
+// StreamDelete removes specific entries from a stream.
+func (s *kvStore) StreamDelete(ctx context.Context, key string, ids ...string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := s.client.XDel(ctx, key, ids...).Err(); err != nil {
+		return fmt.Errorf("failed deleting stream entries: %w", err)
+	}
+	return nil
+}
+
+// StreamAddWithTTL creates or appends to a stream and sets its TTL.
+func (s *kvStore) StreamAddWithTTL(ctx context.Context, key string, value []byte, expiration time.Duration) (string, error) {
+	res, err := s.streamAddTTLScript.Run(ctx, s.client, []string{key}, value, expiration.Milliseconds()).Result()
+	if err != nil {
+		return "", fmt.Errorf("failed to add to stream: %w", err)
+	}
+	id, err := scriptString(res)
+	if err != nil {
+		return "", fmt.Errorf("failed to add to stream: %w", err)
+	}
+	return id, nil
+}
+
+// StreamAppendIfExists appends and refreshes the TTL only if the stream exists.
+func (s *kvStore) StreamAppendIfExists(ctx context.Context, key string, value []byte, expiration time.Duration) (string, bool, error) {
+	res, err := s.streamAppendExistsScript.Run(ctx, s.client, []string{key}, value, expiration.Milliseconds()).Result()
+	if err != nil {
+		return "", false, fmt.Errorf("failed to append to stream: %w", err)
+	}
+	id, err := scriptString(res)
+	if err != nil {
+		return "", false, fmt.Errorf("failed to append to stream: %w", err)
+	}
+	if id == "" {
+		return "", false, nil
+	}
+	return id, true, nil
+}
+
+// CompareAndSwapGuarded sets key to next only if key holds expected and, when
+// guardKey is non-empty, guardKey holds guardExpected.
+func (s *kvStore) CompareAndSwapGuarded(ctx context.Context, key string, expected, next []byte, expiration time.Duration, guardKey string, guardExpected []byte) (bool, error) {
+	keys := []string{key}
+	if guardKey != "" {
+		keys = append(keys, guardKey)
+	}
+	res, err := s.compareAndSwapGuardScript.Run(ctx, s.client, keys,
+		expected, next, expiration.Milliseconds(), guardExpected).Result()
+	if err != nil {
+		return false, fmt.Errorf("failed conditional write: %w", err)
+	}
+	n, ok := res.(int64)
+	if !ok {
+		return false, fmt.Errorf("unexpected type for conditional write result: %T", res)
+	}
+	return n == 1, nil
+}
+
+// scriptString normalizes the string a Lua script returned. Redis replies
+// decode as string or []byte depending on the client's protocol version.
+func scriptString(res any) (string, error) {
+	switch v := res.(type) {
+	case string:
+		return v, nil
+	case []byte:
+		return string(v), nil
+	case nil:
+		return "", nil
+	default:
+		return "", fmt.Errorf("unexpected type for script result: %T", res)
+	}
 }
