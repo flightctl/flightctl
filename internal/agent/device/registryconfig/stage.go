@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/client"
@@ -18,21 +20,52 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 )
 
+const (
+	stagingName    = "staging.json"
+	stagingPrefix  = "flightctl-registry-auth-"
+	stagingVersion = 1
+)
+
 type stagedOutput struct {
 	output
 	path string
-	dir  string
-	base string
 }
 
-func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec) error {
+type stagingJournal struct {
+	Version int            `json:"version"`
+	Staging []stagingEntry `json:"staging"`
+}
+
+type stagingEntry struct {
+	Base string `json:"base"`
+	Dir  string `json:"dir"`
+}
+
+func (m *manager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.DeviceSpec) error {
 	plan, err := m.plan(ctx, desired)
 	if err != nil {
 		return err
 	}
+	committed := plan
+	reconcileAuth := true
+	if current != desired {
+		var registries []v1beta1.RegistryConfigResource
+		registries, committed, err = planTrust(current)
+		if err != nil {
+			return err
+		}
+		// An incomplete committed auth plan cannot distinguish obsolete paths from unresolved accounts.
+		reconcileAuth = m.planAuth(ctx, registries, &committed) == nil
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if err := m.recoverStagingLocked(); err != nil {
+		return err
+	}
 	next := make(map[string]*stagedOutput, len(plan.files))
 	for _, path := range slices.Sorted(maps.Keys(plan.files)) {
 		if err := ctx.Err(); err != nil {
@@ -56,7 +89,7 @@ func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec)
 	m.preparedFor = desired
 	m.staged = next
 	m.insecure = plan.insecure
-	return m.prepareLive(ctx, plan)
+	return m.prepareLive(ctx, plan, committed, reconcileAuth)
 }
 
 func (m *manager) StageAuthoredAuth(user v1beta1.Username, data []byte) (string, error) {
@@ -82,6 +115,9 @@ func (m *manager) StageAuthoredAuth(user v1beta1.Username, data []byte) (string,
 }
 
 func (m *manager) stage(file output) (*stagedOutput, error) {
+	if err := m.recoverStagingLocked(); err != nil {
+		return nil, err
+	}
 	rw, err := m.factory(v1beta1.CurrentProcessUsername)
 	if err != nil {
 		return nil, err
@@ -93,15 +129,20 @@ func (m *manager) stage(file output) (*stagedOutput, error) {
 	}
 	// The parent anchor only locates the staging directory.
 	defer func() { _ = parent.Close() }()
-	name := "flightctl-registry-auth-" + rand.Text()
-	dir, err := parent.OpenDir(name, fileio.DirOptions{Create: true, Exclusive: true, Perm: 0o711})
+	entry := stagingEntry{Base: base, Dir: stagingPrefix + rand.Text()}
+	entries, err := m.readStagingLocked(rw)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.writeStagingLocked(rw, append(entries, entry)); err != nil {
+		return nil, err
+	}
+	dir, err := parent.OpenDir(entry.Dir, fileio.DirOptions{Create: true, Exclusive: true, Perm: 0o711})
 	if err != nil {
 		return nil, err
 	}
 	// ReplaceFileDurable checks the file close and directory sync.
 	defer func() { _ = dir.Close() }()
-	staged := &stagedOutput{output: file, dir: name, base: base, path: rw.PathFor(filepath.Join(dir.Path(), authName))}
-	m.all = append(m.all, staged)
 	if err := dir.Revalidate(); err != nil {
 		return nil, err
 	}
@@ -109,7 +150,7 @@ func (m *manager) stage(file output) (*stagedOutput, error) {
 	if err := dir.ReplaceFileDurable(authName, file.data, authMode, fileio.WithOwner(owner)); err != nil {
 		return nil, err
 	}
-	return staged, nil
+	return &stagedOutput{output: file, path: rw.PathFor(filepath.Join(dir.Path(), authName))}, nil
 }
 
 func openStageParent(rw fileio.ReadWriter, base string) (fileio.Anchor, error) {
@@ -175,28 +216,108 @@ func (m *manager) cleanupLocked() error {
 	m.staged = nil
 	m.insecure = nil
 	m.authored = nil
-	if len(m.all) == 0 {
+	rw, err := m.factory(v1beta1.CurrentProcessUsername)
+	if err != nil {
+		return err
+	}
+	return m.removeStagingLocked(rw)
+}
+
+// Recover the previous process's staging before creating any directories in
+// this process, where in-flight pulls can keep using older staging paths.
+func (m *manager) recoverStagingLocked() error {
+	if m.stagingRecovered {
 		return nil
 	}
 	rw, err := m.factory(v1beta1.CurrentProcessUsername)
 	if err != nil {
 		return err
 	}
-	var errs []error
-	remaining := m.all[:0]
-	for _, staged := range m.all {
-		if err := removeStaging(rw, staged); err != nil {
-			errs = append(errs, err)
-			remaining = append(remaining, staged)
+	if err := m.removeStagingLocked(rw); err != nil {
+		return err
+	}
+	m.stagingRecovered = true
+	return nil
+}
+
+func (m *manager) readStagingLocked(rw fileio.ReadWriter) ([]stagingEntry, error) {
+	dir, err := m.openRecordDir(rw, false)
+	if err != nil || dir == nil {
+		return nil, err
+	}
+	// The journal can be closed after reading its contents.
+	defer func() { _ = dir.Close() }()
+	data, err := dir.ReadFile(stagingName, maxRecordSize)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var journal stagingJournal
+	if err := json.Unmarshal(data, &journal); err != nil || journal.Version != stagingVersion {
+		return nil, fmt.Errorf("invalid registry staging journal")
+	}
+	for _, entry := range journal.Staging {
+		if !validStagingBase(entry.Base) || !validStagingDirName(entry.Dir) {
+			return nil, fmt.Errorf("invalid registry staging journal destination")
 		}
 	}
-	clear(m.all[len(remaining):])
-	m.all = remaining
+	return journal.Staging, nil
+}
+
+func validStagingBase(base string) bool {
+	return filepath.IsAbs(base) && filepath.Clean(base) == base && base != "/"
+}
+
+func validStagingDirName(name string) bool {
+	return strings.HasPrefix(name, stagingPrefix) && filepath.Base(name) == name
+}
+
+func (m *manager) writeStagingLocked(rw fileio.ReadWriter, entries []stagingEntry) error {
+	dir, err := m.openRecordDir(rw, len(entries) != 0)
+	if err != nil || dir == nil {
+		return err
+	}
+	// The replacement or unlink syncs the journal directory.
+	defer func() { _ = dir.Close() }()
+	if err := dir.Revalidate(); err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return dir.RemoveFile(stagingName)
+	}
+	data, err := json.Marshal(stagingJournal{Version: stagingVersion, Staging: entries})
+	if err != nil {
+		return err
+	}
+	if len(data) > maxRecordSize {
+		return fmt.Errorf("registry staging journal exceeds size limit")
+	}
+	return dir.ReplaceFileDurable(stagingName, data, authMode)
+}
+
+func (m *manager) removeStagingLocked(rw fileio.ReadWriter) error {
+	entries, err := m.readStagingLocked(rw)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	remaining := entries[:0]
+	for _, entry := range entries {
+		if err := removeStaging(rw, entry); err != nil {
+			errs = append(errs, err)
+			remaining = append(remaining, entry)
+		}
+	}
+	if len(remaining) != len(entries) {
+		errs = append(errs, m.writeStagingLocked(rw, remaining))
+	}
 	return errors.Join(errs...)
 }
 
-func removeStaging(rw fileio.ReadWriter, staged *stagedOutput) error {
-	parent, err := openStageParent(rw, staged.base)
+func removeStaging(rw fileio.ReadWriter, entry stagingEntry) error {
+	parent, err := openStageParent(rw, entry.Base)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -205,6 +326,20 @@ func removeStaging(rw fileio.ReadWriter, staged *stagedOutput) error {
 	}
 	// Preserve the removal result when releasing the parent anchor.
 	defer func() { _ = parent.Close() }()
-	_, err = parent.RemoveTree(context.Background(), staged.dir, fileio.RemoveBounds{MaxDepth: 1, MaxNodes: 2, MaxWork: 24})
-	return err
+	info, err := parent.Lstat(entry.Dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return parent.Sync()
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || int(info.UID) != os.Geteuid() {
+		// A replacement is left alone; sync the loss of the original directory before retiring the entry.
+		return parent.Sync()
+	}
+	// Allow the auth file and a temporary file from an interrupted replacement.
+	if _, err := parent.RemoveTree(context.Background(), entry.Dir, fileio.RemoveBounds{MaxDepth: 1, MaxNodes: 3, MaxWork: 24}); err != nil {
+		return err
+	}
+	return parent.Sync()
 }

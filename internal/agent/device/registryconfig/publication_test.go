@@ -117,12 +117,12 @@ func TestRegistryTrustInterruptedProvisionalInstall(t *testing.T) {
 				}}, err
 			}, dataDir, registryconfig.WithAccountLookup(fixtureAccount))
 			t.Cleanup(func() { require.NoError(t, mgr.Cleanup()) })
-			require.ErrorIs(t, mgr.BeforeUpdate(ctx, desired), interrupted)
+			require.ErrorIs(t, mgr.BeforeUpdate(ctx, &v1beta1.DeviceSpec{}, desired), interrupted)
 			path := filepath.Join(root, caPath(registry))
 			if tc.retry {
 				before, err := os.Stat(path)
 				require.NoError(t, err)
-				require.NoError(t, restarted.BeforeUpdate(ctx, desired))
+				require.NoError(t, restarted.BeforeUpdate(ctx, &v1beta1.DeviceSpec{}, desired))
 				after, err := os.Stat(path)
 				require.NoError(t, err)
 				require.True(t, os.SameFile(before, after))
@@ -203,7 +203,7 @@ func TestRegistryAuthReconcilesRollbackTarget(t *testing.T) {
 			livePath := live(processHome)
 			path := filepath.Join(root, livePath)
 			require.NoError(t, syncError(mgr.Sync(ctx, current)))
-			require.NoError(t, mgr.BeforeUpdate(ctx, next))
+			require.NoError(t, mgr.BeforeUpdate(ctx, current, next))
 			stage, ok := mgr.StagedPath(livePath)
 			require.True(t, ok)
 			if tc.applied {
@@ -245,7 +245,7 @@ func TestRegistryAuthRepairsDriftOnSameSpec(t *testing.T) {
 			require.NoError(t, syncError(mgr.Sync(ctx, desired)))
 			tc.edit(t, path)
 
-			require.NoError(t, mgr.BeforeUpdate(ctx, desired))
+			require.NoError(t, mgr.BeforeUpdate(ctx, desired, desired))
 			require.NoError(t, syncError(mgr.Sync(ctx, desired)))
 			require.NoError(t, mgr.AfterUpdate(ctx, desired))
 			assertAuth(t, path, map[string]string{"quay.io:5000": "test:" + secret})
