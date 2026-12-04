@@ -77,14 +77,17 @@ func TestRepositoryDevicePullAccessSchema(t *testing.T) {
 }
 
 // The device logs route is served from the authenticated API group, behind
-// middlewares that read a bearer token out of the Authorization header. This
-// document declares no root-level security, so an operation that declares none
-// of its own reads as public -- to anyone reading the spec and to every client
-// generated from it. The requirement is pinned here rather than left to the
-// YAML alone, and both halves of it are checked: a requirement is only worth
-// anything if it is non-empty, and only truthful if the scheme it names is one
-// the document actually defines and the server actually enforces.
-func TestDeviceLogsOperationDeclaresBearerSecurity(t *testing.T) {
+// middleware that reads a bearer token out of the Authorization header and
+// then checks the route's own permission. The document does not restate that
+// as an operation-level security requirement, and must not: the server builds
+// its request validator without an AuthenticationFunc, so a requirement the
+// validator is asked to check fails closed with 401 for every caller, however
+// well credentialed. Every other operation in this document is described the
+// same way, and the scheme stays in components.securitySchemes for the sake of
+// readers and generated clients. The absence of a requirement does not leave
+// the route public: it carries an x-rbac permission, which is what the
+// authorization middleware resolves and enforces.
+func TestDeviceLogsOperationLeavesAuthenticationToMiddleware(t *testing.T) {
 	spec, err := GetSpec()
 	require.NoError(t, err)
 
@@ -92,24 +95,17 @@ func TestDeviceLogsOperationDeclaresBearerSecurity(t *testing.T) {
 	require.NotNil(t, pathItem, "the device logs path is missing from the document")
 	require.NotNil(t, pathItem.Get, "the device logs path declares no GET operation")
 
-	security := pathItem.Get.Security
-	require.NotNil(t, security, "the device logs operation declares no security requirement")
-	require.NotEmpty(t, *security, "an empty security list means the operation requires no authentication")
+	require.Nil(t, pathItem.Get.Security,
+		"an operation-level security requirement makes the request validator reject every call to this route with 401")
 
-	for _, requirement := range *security {
-		require.NotEmpty(t, requirement, "a security requirement naming no scheme means no authentication")
-		for scheme := range requirement {
-			require.Contains(t, spec.Components.SecuritySchemes, scheme,
-				"the operation requires a security scheme that components.securitySchemes does not define")
-		}
-	}
-	require.Contains(t, (*security)[0], "bearerAuth",
-		"the route authenticates a bearer token, so that is the scheme it must require")
+	rbac, ok := pathItem.Get.Extensions["x-rbac"].(map[string]any)
+	require.True(t, ok, "the device logs operation declares no x-rbac permission, which would leave it ungated")
+	require.Equal(t, "devices/logs", rbac["resource"],
+		"the route keeps its own permission, separate from devices/console")
+	require.Equal(t, "get", rbac["action"])
 
-	// A scheme of the wrong kind would describe authentication the server does
-	// not perform, which is the same defect as declaring none at all.
 	bearer := spec.Components.SecuritySchemes["bearerAuth"]
-	require.NotNil(t, bearer)
+	require.NotNil(t, bearer, "the bearer scheme stays in the document even though no operation restates it")
 	require.Equal(t, "http", bearer.Value.Type)
 	require.Equal(t, "bearer", bearer.Value.Scheme)
 }

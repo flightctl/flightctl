@@ -15,6 +15,7 @@ import (
 	"github.com/flightctl/flightctl/internal/service/authprovider"
 	"github.com/flightctl/flightctl/internal/service/certificatesigningrequest"
 	"github.com/flightctl/flightctl/internal/service/device"
+	"github.com/flightctl/flightctl/internal/service/devicelogs"
 	"github.com/flightctl/flightctl/internal/service/enrollmentapprovalpolicy"
 	"github.com/flightctl/flightctl/internal/service/enrollmentconfig"
 	"github.com/flightctl/flightctl/internal/service/enrollmenthookpolicy"
@@ -38,6 +39,7 @@ type TransportHandler struct {
 	authprovider              authprovider.Service
 	certificatesigningrequest certificatesigningrequest.Service
 	device                    device.Service
+	devicelogs                devicelogs.Service
 	enrollmentapprovalpolicy  enrollmentapprovalpolicy.Service
 	enrollmenthookpolicy      enrollmenthookpolicy.Service
 	labelsyncmapping          labelsyncmapping.Service
@@ -69,6 +71,7 @@ func NewTransportHandler(
 	authproviderSvc authprovider.Service,
 	certificatesigningrequestSvc certificatesigningrequest.Service,
 	deviceSvc device.Service,
+	devicelogsSvc devicelogs.Service,
 	enrollmentapprovalpolicySvc enrollmentapprovalpolicy.Service,
 	enrollmenthookpolicySvc enrollmenthookpolicy.Service,
 	labelsyncmappingSvc labelsyncmapping.Service,
@@ -90,6 +93,7 @@ func NewTransportHandler(
 		authprovider:              authproviderSvc,
 		certificatesigningrequest: certificatesigningrequestSvc,
 		device:                    deviceSvc,
+		devicelogs:                devicelogsSvc,
 		enrollmentapprovalpolicy:  enrollmentapprovalpolicySvc,
 		enrollmenthookpolicy:      enrollmenthookpolicySvc,
 		labelsyncmapping:          labelsyncmappingSvc,

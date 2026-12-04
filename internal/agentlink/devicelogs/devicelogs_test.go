@@ -2,6 +2,7 @@ package devicelogs_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -362,4 +363,81 @@ func TestFormatTimestampTruncatesBelowMicroseconds(t *testing.T) {
 	// place that renders an instant, and never by the decoder on the far end.
 	got := devicelogs.FormatTimestamp(time.Date(2026, 11, 17, 9, 14, 2, 481913999, time.UTC))
 	require.Equal(t, "2026-11-17T09:14:02.481913Z", got)
+}
+
+func TestUnmarshalPayload(t *testing.T) {
+	t.Run("When a payload this package encoded is decoded it should round-trip", func(t *testing.T) {
+		for _, want := range []devicelogs.Payload{
+			{Content: "a line\n"},
+			{Content: ""},
+			{Content: "x", BacklogComplete: true},
+			{Content: "y", Truncated: true},
+			{Content: "z", Rotated: true},
+			{Content: "embedded\nnewline\n", BacklogComplete: true, Truncated: true, Rotated: true},
+		} {
+			raw, err := devicelogs.EncodePayload(want)
+			require.NoError(t, err)
+
+			got, err := devicelogs.UnmarshalPayload(raw)
+			require.NoError(t, err)
+			require.Equal(t, want, *got)
+		}
+	})
+
+	t.Run("When content is absent it should be refused rather than read as empty", func(t *testing.T) {
+		// A flag-only message carries an empty content, so absence and the
+		// empty string cannot be the same thing.
+		_, err := devicelogs.UnmarshalPayload([]byte(`{"truncated":true}`))
+		require.Error(t, err)
+	})
+
+	t.Run("When the payload is not an object it should be refused", func(t *testing.T) {
+		for _, raw := range []string{`not json`, `[]`, `{"content":1}`} {
+			_, err := devicelogs.UnmarshalPayload([]byte(raw))
+			require.Error(t, err, "payload %q", raw)
+		}
+	})
+}
+
+func TestUnitAndEnumVocabulary(t *testing.T) {
+	t.Run("When a unit pattern uses the supported wildcards it should be accepted", func(t *testing.T) {
+		for _, unit := range []string{"flightctl-agent.service", "sshd@*.service", "a?b.service", "a:b@c_d-e!f.service"} {
+			require.NoError(t, devicelogs.ValidateUnit(unit), "unit %q", unit)
+		}
+	})
+
+	t.Run("When a unit pattern uses a character class it should be rejected rather than matched literally", func(t *testing.T) {
+		// '[' and ']' are outside the charset on purpose: journalctl would
+		// match them literally and silently return nothing.
+		for _, unit := range []string{"fctl-[ab]*.service", "a]b", "a[b"} {
+			require.Error(t, devicelogs.ValidateUnit(unit), "unit %q", unit)
+		}
+	})
+
+	t.Run("When a unit pattern carries a shell metacharacter it should be rejected", func(t *testing.T) {
+		for _, unit := range []string{"a; touch /tmp/x", "a`b`", "a$(b)", "a|b", "a b", "a\nb"} {
+			require.Error(t, devicelogs.ValidateUnit(unit), "unit %q", unit)
+		}
+	})
+
+	t.Run("When a unit pattern is empty or over length it should be rejected", func(t *testing.T) {
+		require.Error(t, devicelogs.ValidateUnit(""))
+		require.Error(t, devicelogs.ValidateUnit(strings.Repeat("a", devicelogs.MaxUnitLength+1)))
+		require.NoError(t, devicelogs.ValidateUnit(strings.Repeat("a", devicelogs.MaxUnitLength)))
+	})
+
+	t.Run("When a priority or boot selector is checked it should accept only the names this API defines", func(t *testing.T) {
+		for _, name := range devicelogs.Priorities() {
+			require.True(t, devicelogs.ValidPriority(name), "priority %q", name)
+		}
+		for _, name := range []string{"", "emerg", "crit", "err", "informational", "DEBUG"} {
+			require.False(t, devicelogs.ValidPriority(name), "priority %q", name)
+		}
+		for _, name := range devicelogs.Boots() {
+			require.True(t, devicelogs.ValidBoot(name), "boot %q", name)
+		}
+		for _, name := range []string{"", "0", "-1", "Current"} {
+			require.False(t, devicelogs.ValidBoot(name), "boot %q", name)
+		}
+	})
 }
