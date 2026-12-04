@@ -392,7 +392,7 @@ var _ = Describe("DeviceRender", func() {
 			if previous {
 				_, _, _, err := deviceStore.Mutate(ctx, orgId, deviceName, nil, func(m *devicestore.DeviceMutation) error {
 					m.Rendered = old
-					m.OCIRepositoryAssociations = &model.OCIRepositoryAssociationSet{RepositoryNames: []string{repoName}}
+					m.OCIRepositoryAssociations = &[]string{repoName}
 					return nil
 				})
 				Expect(err).NotTo(HaveOccurred())

@@ -59,12 +59,12 @@ func TestRenderedOCIAssociationReplacement(t *testing.T) {
 	provider.EXPECT().NewPubSubPublisher(gomock.Any(), gomock.Any()).Return(nil, nil)
 	provider.EXPECT().NewPubSubSubscriber(gomock.Any(), gomock.Any()).Return(nil, nil)
 	require.NoError(t, rendered.Bus.Initialize(t.Context(), renderVersionTestKV{}, provider, time.Second, logrus.New()))
-	populated := &model.OCIRepositoryAssociationSet{RepositoryNames: []string{"repo"}}
-	empty := &model.OCIRepositoryAssociationSet{}
+	populated := &[]string{"repo"}
+	empty := &[]string{}
 	for _, tc := range []struct {
 		name, hash string
 		owner      *string
-		refs       *model.OCIRepositoryAssociationSet
+		refs       *[]string
 		generation int64
 		held       bool
 		conflict   bool
@@ -88,7 +88,7 @@ func TestRenderedOCIAssociationReplacement(t *testing.T) {
 			holdTestDevice(t, st, orgID, tc.owner, firmware, nil)
 			st.device.devices["dev"].Metadata.Generation = lo.ToPtr(int64(7))
 			status := svc.UpdateRenderedDevice(t.Context(), orgID, "dev", "new-config", "new-apps", "", tc.hash, "os:2", nil, false, nil,
-				RenderedDeviceOptions{ExpectedGeneration: &tc.generation, OCIRepositoryAssociations: tc.refs})
+				RenderedDeviceOptions{ExpectedGeneration: &tc.generation, ExpectedOwner: lo.ToPtr(""), OCIRepositoryAssociations: tc.refs})
 			switch {
 			case tc.conflict:
 				require.EqualValues(t, http.StatusConflict, status.Code)

@@ -26,7 +26,6 @@ import (
 	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
-	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/internal/util/validation"
 	"github.com/flightctl/flightctl/pkg/ignition"
@@ -458,10 +457,9 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		osHints.AppDeltaSizes = rendered.appDeltaSizes
 	}
 	options := deviceservice.RenderedDeviceOptions{
-		ExpectedGeneration: lo.ToPtr(lo.FromPtr(device.Metadata.Generation)),
-		OCIRepositoryAssociations: &model.OCIRepositoryAssociationSet{
-			FleetName: lo.FromPtr(t.ownerFleet), RepositoryNames: rendered.ociRepositoryNames,
-		},
+		ExpectedGeneration:        lo.ToPtr(lo.FromPtr(device.Metadata.Generation)),
+		ExpectedOwner:             lo.ToPtr(lo.FromPtr(device.Metadata.Owner)),
+		OCIRepositoryAssociations: &rendered.ociRepositoryNames,
 	}
 	status = t.deviceSvc.UpdateRenderedDevice(ctx, t.orgId, t.event.InvolvedObject.Name, string(rendered.Config), string(rendered.Applications), string(rendered.ConfigResources), specHash, rendered.OsImage, syncRefs, bypassHashCheck, osHints, options)
 	if deviceservice.IsFirmwareHold(status) {

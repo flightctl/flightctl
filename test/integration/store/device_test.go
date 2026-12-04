@@ -165,12 +165,12 @@ var _ = Describe("DeviceStore create", func() {
 				}
 				m.Device.Metadata.Annotations = &map[string]string{domain.DeviceAnnotationRenderedVersion: version}
 				m.Rendered = &devicestore.DeviceRendered{Config: `[]`, ConfigResources: `[]`, Applications: `[]`, OsImage: "image:v" + version}
-				m.OCIRepositoryAssociations = &model.OCIRepositoryAssociationSet{FleetName: owner, RepositoryNames: repositories}
+				m.OCIRepositoryAssociations = &repositories
 				return nil
 			})
 			return err
 		}
-		expectPublished := func(version, owner, repository string) {
+		expectPublished := func(version, repository string) {
 			device, err := devStore.GetRendered(ctx, orgId, name, nil, "")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(device.Version()).To(Equal(version))
@@ -178,21 +178,19 @@ var _ = Describe("DeviceStore create", func() {
 			associations, err := refs.ListByRefType(ctx, orgId, refType)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(associations).To(HaveLen(1))
-			Expect(associations[0].FleetName).To(Equal(lo.ToPtr(owner)))
+			Expect(associations[0].FleetName).To(Equal(lo.ToPtr("")))
 			Expect(associations[0].RepositoryName).To(Equal(lo.ToPtr(repository)))
 			configRefs, err := refs.ListByRefType(ctx, orgId, "git")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(configRefs).To(HaveLen(1))
 		}
 		Expect(publish("1", fleet, "previous")).To(Succeed())
-		expectPublished("1", fleet, "previous")
+		expectPublished("1", "previous")
 		// The duplicate key fails insertion after the previous association set was deleted.
 		Expect(publish("2", "", "next", "next")).To(HaveOccurred())
-		expectPublished("1", fleet, "previous")
-		Expect(publish("2", "missing-fleet", "next")).To(MatchError(flterrors.ErrResourceNotFound))
-		expectPublished("1", fleet, "previous")
+		expectPublished("1", "previous")
 		Expect(publish("2", "", "next")).To(Succeed())
-		expectPublished("2", "", "next")
+		expectPublished("2", "next")
 	})
 
 	It("Mutate device create mode race", func() {

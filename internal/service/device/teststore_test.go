@@ -89,7 +89,7 @@ type fakeDeviceStore struct {
 	repoRefsWriteErr  error
 	fleetRefs         map[string][]model.DependencyRef
 	fleetRefsWriteErr error
-	publishedOCIRefs  *model.OCIRepositoryAssociationSet
+	publishedOCIRefs  *[]string
 	// mutateCalls counts Mutate calls. beforeMutate, when set, runs at the
 	// start of each call, before the device is loaded, so a test can change
 	// the stored device between two mutations.
