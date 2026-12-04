@@ -8777,7 +8777,7 @@ components:
           $ref: "#/components/schemas/DeviceUpdatedStatusType"
         info:
           type: string
-          description: Human readable information about the last device update transition.
+          description: Human-readable detail about the current update status or last update outcome, including an available failure explanation.
     DeviceUpdateContext:
       type: string
       description: Reported terminal rollback result. Present only with an Updating condition whose status is False and reason is Error.

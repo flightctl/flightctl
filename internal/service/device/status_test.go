@@ -10,6 +10,23 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestManagedDeviceTerminalRollbackExplanation(t *testing.T) {
+	annotations := map[string]string{domain.DeviceAnnotationLastRolloutError: "old rollout error"}
+	device := &domain.Device{
+		Metadata: domain.ObjectMeta{Annotations: &annotations},
+		Status: &domain.DeviceStatus{
+			UpdateContext: lo.ToPtr(domain.DeviceUpdateContextRollbackFailed),
+			Conditions: []domain.Condition{{
+				Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusFalse,
+				Reason: string(domain.UpdateStateError), Message: "OS update failed; rollback failed: disk full",
+			}},
+		},
+	}
+	assert.Equal(t, "Device could not be updated to the fleet's latest device spec: OS update failed; rollback failed: disk full", managedDeviceOutOfDateMessage(device))
+	device.Status.UpdateContext = nil
+	assert.Equal(t, "Device could not be updated to the fleet's latest device spec: old rollout error", managedDeviceOutOfDateMessage(device))
+}
+
 func TestUpdateServerSideDeviceStatus_PostRestoreState(t *testing.T) {
 	// This test validates the critical post-restore state where ALL three conditions must be true:
 	// 1. awaitingReconnect annotation = "true"

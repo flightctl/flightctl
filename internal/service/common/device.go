@@ -280,6 +280,9 @@ func updateServerSideDeviceUpdatedStatus(device *domain.Device, ctx context.Cont
 
 func managedDeviceOutOfDateMessage(device *domain.Device) string {
 	baseMessage := "Device could not be updated to the fleet's latest device spec"
+	if message := TerminalRollbackMessage(device); message != "" {
+		return fmt.Sprintf("%s: %s", baseMessage, message)
+	}
 	if device.Metadata.Annotations != nil {
 		if lastRolloutError, ok := (*device.Metadata.Annotations)[domain.DeviceAnnotationLastRolloutError]; ok && lastRolloutError != "" {
 			return fmt.Sprintf("%s: %s", baseMessage, lastRolloutError)
@@ -291,6 +294,23 @@ func managedDeviceOutOfDateMessage(device *domain.Device) string {
 		}
 	}
 	return domain.DeviceOutOfSyncWithFleetText
+}
+
+// TerminalRollbackMessage returns the agent's explanation only for a confirmed terminal rollback.
+func TerminalRollbackMessage(device *domain.Device) string {
+	if device == nil || device.Status == nil || device.Status.UpdateContext == nil {
+		return ""
+	}
+	switch *device.Status.UpdateContext {
+	case domain.DeviceUpdateContextRollbackCompleted, domain.DeviceUpdateContextRollbackFailed, domain.DeviceUpdateContextRollbackTimedOut:
+	default:
+		return ""
+	}
+	condition := domain.FindStatusCondition(device.Status.Conditions, domain.ConditionTypeDeviceUpdating)
+	if condition == nil || condition.Status != domain.ConditionStatusFalse || condition.Reason != string(domain.UpdateStateError) {
+		return ""
+	}
+	return condition.Message
 }
 
 func updateServerSideApplicationStatus(device *domain.Device) bool {
