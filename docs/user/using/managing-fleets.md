@@ -286,6 +286,23 @@ advance again:
 * Move package-mode devices to a fleet whose template does not set an OS
   target.
 
+### Automatic guarding of mixed fleet templates
+
+The service guards the OS target of a fleet template automatically, so that
+package-mode devices render an empty OS image instead of rejecting the whole
+specification. A fleet is guarded only when it already owns at least one
+package-mode device, so a fleet whose members can all apply an OS image is left
+alone and receives no rollout.
+
+This check runs once per fleet, while the guarding pass is in progress. A fleet
+that becomes mixed later, because its first package-mode device enrolls after
+the pass has finished, is not revisited and is not guarded. To guard such a
+fleet, either add the condition to its template yourself, or ask an
+administrator to run the guarding pass again.
+
+To remove guards that were applied, see
+[Rolling back OS-mode guards](rolling-back-os-mode-guards.md).
+
 ## Defining Rollout Policies
 
 You can define policies that govern how a change to a fleet's device template gets rolled out across devices of the fleet. This gives you control over

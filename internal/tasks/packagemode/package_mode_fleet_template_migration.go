@@ -11,6 +11,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/domain"
 	checkpointservice "github.com/flightctl/flightctl/internal/service/checkpoint"
+	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -133,8 +134,11 @@ type PackageModeFleetTemplateMigrationTask struct {
 	fleetSvc    fleetservice.Service
 	checkpoints checkpointservice.Service
 	config      PackageModeTemplateMigrationConfig
-	mode        string           // "dry" or "live"
+	mode        string           // run mode, naming the durable checkpoint
 	now         func() time.Time // defaults to time.Now; test-injectable
+	// deviceSvc answers whether a fleet owns a package-mode device. It is
+	// optional; see WithPackageModeMemberProbe.
+	deviceSvc deviceservice.Service
 }
 
 func NewPackageModeFleetTemplateMigrationTask(
@@ -142,6 +146,7 @@ func NewPackageModeFleetTemplateMigrationTask(
 	checkpoints checkpointservice.Service,
 	config PackageModeTemplateMigrationConfig,
 	log logrus.FieldLogger,
+	opts ...PackageModeTemplateMigrationOption,
 ) (*PackageModeFleetTemplateMigrationTask, error) {
 	if fleetSvc == nil || checkpoints == nil {
 		return nil, errors.New("package-mode template migration requires a fleet service and checkpoint service")
@@ -171,14 +176,18 @@ func NewPackageModeFleetTemplateMigrationTask(
 		}
 		mode = reverseModeName(config.ReverseTarget, config.DryRun)
 	}
-	return &PackageModeFleetTemplateMigrationTask{
+	task := &PackageModeFleetTemplateMigrationTask{
 		log:         log,
 		fleetSvc:    fleetSvc,
 		checkpoints: checkpoints,
 		config:      config,
 		mode:        mode,
 		now:         time.Now,
-	}, nil
+	}
+	for _, opt := range opts {
+		opt(task)
+	}
+	return task, nil
 }
 
 // Poll advances one organization's migration.
@@ -533,6 +542,26 @@ func (t *PackageModeFleetTemplateMigrationTask) guardFleetOsImage(ctx context.Co
 		run.skipped++
 		return
 	}
+	// Confirm there is something to protect before writing. This runs for a
+	// preview too, so a preview reports what a live run would do.
+	if t.deviceSvc != nil {
+		hasMember, err := t.hasPackageModeMember(ctx, orgID, name)
+		if err != nil {
+			run.failed = true
+			t.rememberRetry(run, name)
+			t.log.WithError(err).WithFields(logrus.Fields{
+				"org_id": orgID.String(), "fleet": name,
+			}).Info("Deferring fleet template guard after a failed package-mode member probe")
+			return
+		}
+		if !hasMember {
+			t.log.WithFields(logrus.Fields{"org_id": orgID.String(), "fleet": name}).
+				Debug("Fleet owns no package-mode device, leaving its template unguarded")
+			run.skipped++
+			return
+		}
+	}
+
 	if t.config.DryRun {
 		t.log.WithFields(logrus.Fields{"org_id": orgID.String(), "fleet": name}).
 			Info("Would guard fleet template OS image")
