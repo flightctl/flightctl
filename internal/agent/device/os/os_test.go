@@ -994,6 +994,7 @@ func expectPullConfig(t *testing.T, mockResolver *dependency.MockPullConfigResol
 	mockResolver.EXPECT().Options(gomock.Any()).DoAndReturn(func(specs ...dependency.PullConfigSpec) dependency.ClientOptsFn {
 		require.NotEmpty(t, specs)
 		require.Equal(t, []string{"/etc/ostree/auth.json"}, specs[0].Paths)
+		require.True(t, specs[0].UseDeliveredRegistryConfig)
 		return func() []client.ClientOption { return nil }
 	}).AnyTimes()
 }
@@ -1022,6 +1023,11 @@ func expectDeltaCopy(mockExec *executer.MockExecuter, candidate string) {
 func expectDeltaSuccess(t *testing.T, mockExec *executer.MockExecuter, mockClient *MockClient, candidate string) {
 	t.Helper()
 	expectDeltaCopy(mockExec, candidate)
+	expectOSDeltaActivation(t, mockExec, mockClient)
+}
+
+func expectOSDeltaActivation(t *testing.T, mockExec *executer.MockExecuter, mockClient *MockClient) {
+	t.Helper()
 	mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "oci-delta", "apply", "--ostree-repo", "/ostree/repo", gomock.Any(), gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ string, args ...string) (string, string, int) {
 			require.True(t, strings.HasPrefix(args[len(args)-1], "oci:"))

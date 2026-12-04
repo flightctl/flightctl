@@ -10,6 +10,7 @@ import (
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
+	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/pkg/executer"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/poll"
@@ -43,37 +44,42 @@ func TestPullConfigResolverGeneratedPathPrecedence(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, rw.WriteFile(live, []byte("on disk"), 0o600))
 	source := stagedConfig{generated: make(map[string]string)}
-	resolver := NewPullConfigResolver(log.NewPrefixLogger("test"), factory, WithGeneratedConfigSource(source))
+	logger := log.NewPrefixLogger("test")
+	resolver := NewPullConfigResolver(logger, factory, WithGeneratedConfigSource(source))
 	t.Cleanup(resolver.Cleanup)
 	resolver.BeforeUpdate(&v1beta1.DeviceSpec{})
-	var path string
-	capture := func(p string) client.ClientOption {
-		path = p
-		return client.WithPullSecret(p)
-	}
-	options := resolver.Options(PullConfigSpec{Paths: []string{live}, OptionFn: capture, UseGenerated: true})
+	options := resolver.Options(PullConfigSpec{Paths: []string{live}, OptionFn: client.WithPullSecret, UseDeliveredRegistryConfig: true})
 
-	require.Len(t, options(), 1)
-	require.Equal(t, live, path)
-	for _, stage := range []string{"/tmp/auth-first", "/tmp/auth-second"} {
-		source.generated[live] = stage
-		require.Len(t, options(), 1)
-		require.Equal(t, stage, path)
+	const image = "quay.io/example/private:latest"
+	exec := executer.NewMockExecuter(gomock.NewController(t))
+	podman := client.NewPodman(logger, exec, rw, poll.Config{BaseDelay: time.Millisecond, Factor: 1, MaxSteps: 1})
+	assertPull := func(opts ClientOptsFn, path string) {
+		t.Helper()
+		exec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", []string{"pull", image, "--authfile", path}).Return("digest", "", 0)
+		_, err := podman.Pull(t.Context(), image, opts()...)
+		require.NoError(t, err)
 	}
-	otherContext := resolver.Options(PullConfigSpec{Paths: []string{live}, OptionFn: capture})
-	require.Len(t, otherContext(), 1)
-	require.Equal(t, live, path)
+	assertPull(options, live)
+	for _, stage := range []string{"/tmp/auth-first", "/tmp/auth-second"} {
+		require.NoError(t, rw.WriteFile(stage, []byte(`{"auths":{}}`), 0o600))
+		source.generated[live] = stage
+		assertPull(options, stage)
+	}
+	otherContext := resolver.Options(PullConfigSpec{Paths: []string{live}, OptionFn: client.WithPullSecret})
+	assertPull(otherContext, live)
+
+	source.generated[live] = "/tmp/missing-auth"
+	_, err = podman.Pull(t.Context(), image, options()...)
+	require.ErrorContains(t, err, "required pull secret")
+
 	resolver.BeforeUpdate(&v1beta1.DeviceSpec{})
 	delete(source.generated, live)
-	require.Len(t, options(), 1)
-	require.Equal(t, live, path)
+	assertPull(options, live)
 }
 
 func TestPullConfigResolverStagedRegistryTransport(t *testing.T) {
 	const image = "registry.example.com:5000/app:v1"
-	staged := client.RegistryTransport{
-		Insecure: map[string]bool{"registry.example.com:5000": true},
-	}
+	staged := client.RegistryTransport{Insecure: map[string]bool{"registry.example.com:5000": true}}
 	for _, tc := range []struct {
 		name      string
 		transport client.RegistryTransport
@@ -83,7 +89,7 @@ func TestPullConfigResolverStagedRegistryTransport(t *testing.T) {
 	}{
 		{
 			name: "When a container pull uses generated configuration it should pass the staged transport", transport: staged,
-			specs: []PullConfigSpec{{OptionFn: client.WithPullSecret, UseGenerated: true}},
+			specs: []PullConfigSpec{{OptionFn: client.WithPullSecret, UseDeliveredRegistryConfig: true}},
 			args:  []string{"--tls-verify=false"},
 		},
 		{
@@ -91,11 +97,11 @@ func TestPullConfigResolverStagedRegistryTransport(t *testing.T) {
 			specs: []PullConfigSpec{{Paths: []string{"/etc/ostree/auth.json"}, OptionFn: client.WithPullSecret}},
 		},
 		{
-			name: "When nothing is staged it should pass no transport", specs: []PullConfigSpec{{OptionFn: client.WithPullSecret, UseGenerated: true}},
+			name: "When nothing is staged it should pass no transport", specs: []PullConfigSpec{{OptionFn: client.WithPullSecret, UseDeliveredRegistryConfig: true}},
 		},
 		{
 			name: "When no generated source is configured it should pass no transport", noSource: true,
-			specs: []PullConfigSpec{{OptionFn: client.WithPullSecret, UseGenerated: true}},
+			specs: []PullConfigSpec{{OptionFn: client.WithPullSecret, UseDeliveredRegistryConfig: true}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -129,7 +135,7 @@ func TestContainerPullConfigLeavesDiskOnlyFallbackToTheRuntime(t *testing.T) {
 	require.NoError(t, rw.WriteFile(fallback, []byte(`{"auths":{}}`), 0o600))
 	resolver := NewPullConfigResolver(log.NewPrefixLogger("test"), factory)
 	resolver.BeforeUpdate(&v1beta1.DeviceSpec{})
-	require.Empty(t, resolver.Options(PullConfigSpec{Paths: []string{primary, fallback}, OptionFn: client.WithPullSecret, UseGenerated: true})())
+	require.Empty(t, resolver.Options(PullConfigSpec{Paths: []string{primary, fallback}, OptionFn: client.WithPullSecret, UseDeliveredRegistryConfig: true})())
 }
 
 func TestContainerPullAuthoredPrecedence(t *testing.T) {
@@ -163,7 +169,7 @@ func TestContainerPullAuthoredPrecedence(t *testing.T) {
 			}}
 			resolver := NewPullConfigResolver(logger, factory, WithGeneratedConfigSource(source))
 			t.Cleanup(resolver.Cleanup)
-			options := resolver.Options(PullConfigSpec{Paths: []string{primary, fallback}, OptionFn: client.WithPullSecret, UseGenerated: true, User: user})
+			options := resolver.Options(PullConfigSpec{Paths: []string{primary, fallback}, OptionFn: client.WithPullSecret, UseDeliveredRegistryConfig: true, User: user})
 			resolver.BeforeUpdate(&v1beta1.DeviceSpec{})
 			require.Len(t, options(), 1) // Cache the old primary file.
 			source.generated[primary] = "/tmp/generated.json"
@@ -183,6 +189,80 @@ func TestContainerPullAuthoredPrecedence(t *testing.T) {
 				require.NoError(t, err)
 			} else {
 				require.ErrorIs(t, err, tc.stagingError)
+			}
+		})
+	}
+}
+
+func TestOSPullAuth(t *testing.T) {
+	const image = "quay.io/systems/os:latest"
+	const authored = "{ \"auths\": {} }\n"
+	stageErr := errors.New("cannot stage OS auth")
+	for _, tc := range []struct {
+		name                        string
+		authored, generated, exists bool
+		stageErr                    error
+	}{
+		{name: "When scoped OS auth is staged it should pass the staged file", generated: true, exists: true},
+		{name: "When staged OS auth is gone it should fail instead of using default auth", generated: true},
+		{name: "When OS auth is authored it should pass its original bytes instead of generated auth", authored: true, generated: true, exists: true},
+		{name: "When authored OS auth cannot be staged it should fail without generated fallback", authored: true, generated: true, stageErr: stageErr},
+		{name: "When there is no OS auth it should preserve default Podman behavior"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := log.NewPrefixLogger("test")
+			staged := filepath.Join(t.TempDir(), "generated.json")
+			if tc.generated && tc.exists {
+				require.NoError(t, os.WriteFile(staged, []byte(`{"auths":{}}`), 0o600))
+			}
+			source := stagedConfig{generated: make(map[string]string)}
+			if tc.generated {
+				source.generated[consts.OSTreeAuthPath] = staged
+			}
+			authoredPath := filepath.Join(t.TempDir(), "authored.json")
+			source.stage = func(owner v1beta1.Username, data []byte) (string, error) {
+				require.True(t, tc.authored)
+				require.Equal(t, v1beta1.CurrentProcessUsername, owner)
+				require.Equal(t, authored, string(data))
+				if tc.stageErr != nil {
+					return "", tc.stageErr
+				}
+				return authoredPath, os.WriteFile(authoredPath, data, 0o600)
+			}
+			rooted := fileio.NewReadWriterFactory(t.TempDir())
+			resolver := NewPullConfigResolver(log, rooted, WithGeneratedConfigSource(source))
+			t.Cleanup(resolver.Cleanup)
+			desired := &v1beta1.DeviceSpec{}
+			if tc.authored {
+				desired = createDeviceSpecWithInlineConfig([]v1beta1.ConfigProviderSpec{
+					createInlineConfigProvider(t, "authored", []v1beta1.FileSpec{{Path: "/etc/ostree/./auth.json", Content: authored}}),
+				})
+			}
+			resolver.BeforeUpdate(desired)
+			opts := resolver.Options(PullConfigSpec{
+				Paths: []string{consts.OSTreeAuthPath}, OptionFn: client.WithPullSecret, UseDeliveredRegistryConfig: true,
+			})
+			exec := executer.NewMockExecuter(gomock.NewController(t))
+			rw := fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter())
+			podman := client.NewPodman(log, exec, rw, poll.Config{BaseDelay: time.Millisecond, Factor: 1, MaxSteps: 1})
+			args := []string{"pull", image}
+			if tc.authored {
+				args = append(args, "--authfile", authoredPath)
+			} else if tc.generated {
+				args = append(args, "--authfile", staged)
+			}
+			missing := tc.generated && !tc.exists && !tc.authored
+			if tc.stageErr == nil && !missing {
+				exec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", args).Return("digest", "", 0)
+			}
+			_, err := podman.Pull(t.Context(), image, opts()...)
+			switch {
+			case tc.stageErr != nil:
+				require.ErrorIs(t, err, tc.stageErr)
+			case missing:
+				require.ErrorContains(t, err, "required pull secret")
+			default:
+				require.NoError(t, err)
 			}
 		})
 	}

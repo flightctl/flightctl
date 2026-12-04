@@ -76,7 +76,7 @@ func TestRegistryAuthRejectsInvalidResourcesAndTargets(t *testing.T) {
 		{"invalid scope", `"scope":""`, `"scope":"../invalid"`, nil},
 		{"missing transport field", `"skipServerVerification":false,`, "", nil},
 		{"invalid Docker auth", `"username":"test"`, `"username":""`, nil},
-		{"unhandled OS consumer", `"type":"container"`, `"type":"os"`, nil},
+		{"OS consumer with a workload account", `"type":"container","user":"workload"`, `"type":"os","user":"workload"`, nil},
 		{"unhandled Helm chart consumer", `"type":"container"`, `"type":"helm-chart"`, nil},
 		{"unhandled Helm image consumer", `"type":"container"`, `"type":"helm-image"`, nil},
 		{"missing account", `"user":"workload"`, `"user":"unknown"`, nil},

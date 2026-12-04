@@ -56,7 +56,7 @@ func (f recordOutput) target() (output, bool) {
 		home, ok := strings.CutSuffix(f.Path, "/"+consts.ContainersAuthRelativePath)
 		file.account = userutil.Account{HomeDir: home, UID: f.UID, GID: f.GID}
 		return file, ok
-	case kindCA, kindPolicy:
+	case kindOSAuth, kindCA, kindPolicy:
 		return file, true
 	default:
 		return file, false
@@ -169,7 +169,7 @@ func planRecordedRecovery(rw fileio.ReadWriter, previous map[string]recordOutput
 	var obsolete []string
 	for _, path := range slices.Sorted(maps.Keys(previous)) {
 		entry := previous[path]
-		if entry.Kind != kindCA && (entry.Kind != kindAuth || !reconcileAuth) {
+		if entry.Kind != kindCA && !(entry.Kind.isAuth() && reconcileAuth) {
 			continue
 		}
 		if _, desired := plan.files[path]; desired {
@@ -410,6 +410,8 @@ func (m *manager) validRecordTarget(entry recordOutput) bool {
 	switch file.kind {
 	case kindAuth:
 		return m.allowedHome(file.account.HomeDir) && file.path == filepath.Join(file.account.HomeDir, consts.ContainersAuthRelativePath)
+	case kindOSAuth:
+		return file.path == consts.OSTreeAuthPath && !entry.CreatedDir
 	case kindCA:
 		host := filepath.Dir(file.path)
 		return validEndpointDir(filepath.Base(host)) && file.path == certificatePath(filepath.Base(host)) && filepath.Dir(host) == consts.ContainersCertsDir

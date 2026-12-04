@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -38,9 +39,12 @@ type outputKind string
 
 const (
 	kindAuth   outputKind = ""
+	kindOSAuth outputKind = "os-auth"
 	kindCA     outputKind = "ca"
 	kindPolicy outputKind = "policy"
 )
+
+func (k outputKind) isAuth() bool { return k == kindAuth || k == kindOSAuth }
 
 type output struct {
 	kind    outputKind
@@ -52,28 +56,35 @@ type output struct {
 func (o output) name() string { return filepath.Base(o.path) }
 
 func (o output) mode() fs.FileMode {
-	if o.kind == kindAuth {
+	if o.kind.isAuth() {
 		return authMode
 	}
 	return systemFileMode
 }
 
-// owner returns the account that owns the file, or nil for files owned by the
-// agent process.
+// owner returns the required ownership of a credential file.
 func (o output) owner() *fileio.Ownership {
-	if o.kind != kindAuth {
+	switch o.kind {
+	case kindAuth:
+		return &fileio.Ownership{UID: o.account.UID, GID: o.account.GID}
+	case kindOSAuth:
+		return &fileio.Ownership{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid())}
+	default:
 		return nil
 	}
-	return &fileio.Ownership{UID: o.account.UID, GID: o.account.GID}
 }
 
 // openOutputDir opens the directory that holds file. It returns a nil anchor
 // when only intermediate directories are absent and opts does not create them.
 func openOutputDir(rw fileio.ReadWriter, file output, opts destinationOptions) (fileio.Anchor, error) {
-	if file.kind == kindAuth {
+	switch file.kind {
+	case kindAuth:
 		return openDestination(rw, file.account, opts)
+	case kindOSAuth:
+		return openSystemDir(rw, "/etc", filepath.Dir(file.path), file.name(), opts)
+	default:
+		return openSystemDir(rw, containersConfigDir, filepath.Dir(file.path), file.name(), opts)
 	}
-	return openSystemDir(rw, filepath.Dir(file.path), file.name(), opts)
 }
 
 type desiredOutputs struct {
@@ -89,8 +100,8 @@ type authEntry struct {
 	Auth string `json:"auth"`
 }
 
-type accountAuth struct {
-	account userutil.Account
+type authGroup struct {
+	file    output
 	entries map[string]authEntry
 }
 
@@ -122,10 +133,15 @@ func (m *manager) planAuth(ctx context.Context, registries []v1beta1.RegistryCon
 		if len(group.entries) == 0 {
 			continue
 		}
-		if _, ok := plan.authored.First(ContainerAuthPaths(group.account.HomeDir)); ok {
+		file := group.file
+		paths := []string{file.path}
+		if file.kind == kindAuth {
+			paths = ContainerAuthPaths(file.account.HomeDir)
+		}
+		if _, ok := plan.authored.First(paths); ok {
 			continue
 		}
-		a, err := openDestination(rw, group.account, destinationOptions{readOnly: true, checkParentOwner: true})
+		a, err := openOutputDir(rw, file, destinationOptions{readOnly: true, checkParentOwner: true})
 		if err != nil {
 			return fmt.Errorf("%w: resolve destination: %w", deviceerrors.ErrInvalidConfigResource, err)
 		}
@@ -136,9 +152,10 @@ func (m *manager) planAuth(ctx context.Context, registries []v1beta1.RegistryCon
 			Auths map[string]authEntry `json:"auths"`
 		}{group.entries})
 		if err != nil {
-			return fmt.Errorf("encode container authentication: %w", err)
+			return fmt.Errorf("encode registry authentication: %w", err)
 		}
-		plan.files[path] = output{kind: kindAuth, path: path, account: group.account, data: data}
+		file.data = data
+		plan.files[path] = file
 	}
 	return nil
 }
@@ -177,7 +194,13 @@ func validateResources(resources *[]v1beta1.ConfigResource) ([]v1beta1.RegistryC
 		}
 		for _, access := range reg.Access {
 			for _, consumer := range access.Consumers {
-				if consumer.Type != v1beta1.Container {
+				switch consumer.Type {
+				case v1beta1.Container:
+				case v1beta1.Os:
+					if consumer.User != nil && !consumer.User.IsCurrentProcessUser() && *consumer.User != v1beta1.RootUsername {
+						return nil, fmt.Errorf("%w: OS registry consumer requires the system account", deviceerrors.ErrInvalidConfigResource)
+					}
+				default:
 					return nil, fmt.Errorf("%w: unsupported registry consumer %q", deviceerrors.ErrInvalidConfigResource, consumer.Type)
 				}
 			}
@@ -295,8 +318,8 @@ func ContainerAuthPaths(home string) []string {
 	}
 }
 
-func (m *manager) groupAccess(ctx context.Context, registries []v1beta1.RegistryConfigResource) (map[string]*accountAuth, error) {
-	groups := make(map[string]*accountAuth)
+func (m *manager) groupAccess(ctx context.Context, registries []v1beta1.RegistryConfigResource) (map[string]*authGroup, error) {
+	groups := make(map[string]*authGroup)
 	accounts := make(map[v1beta1.Username]userutil.Account)
 	for _, reg := range registries {
 		for _, access := range reg.Access {
@@ -316,6 +339,12 @@ func (m *manager) groupAccess(ctx context.Context, registries []v1beta1.Registry
 				if err := ctx.Err(); err != nil {
 					return nil, err
 				}
+				if consumer.Type == v1beta1.Os {
+					if err := addAccess(groups, output{kind: kindOSAuth, path: consts.OSTreeAuthPath}, key, entry); err != nil {
+						return nil, err
+					}
+					continue
+				}
 				var user v1beta1.Username
 				if consumer.User != nil {
 					user = *consumer.User
@@ -329,7 +358,11 @@ func (m *manager) groupAccess(ctx context.Context, registries []v1beta1.Registry
 					}
 					accounts[user] = account
 				}
-				if err := m.addAccess(groups, account, key, entry); err != nil {
+				if !m.allowedHome(account.HomeDir) {
+					return nil, fmt.Errorf("%w: invalid or protected home %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(account.HomeDir))
+				}
+				file := output{kind: kindAuth, path: filepath.Join(account.HomeDir, consts.ContainersAuthRelativePath), account: account}
+				if err := addAccess(groups, file, key, entry); err != nil {
 					return nil, err
 				}
 			}
@@ -338,17 +371,14 @@ func (m *manager) groupAccess(ctx context.Context, registries []v1beta1.Registry
 	return groups, nil
 }
 
-func (m *manager) addAccess(groups map[string]*accountAuth, account userutil.Account, key string, entry authEntry) error {
-	path := filepath.Join(account.HomeDir, consts.ContainersAuthRelativePath)
-	if !m.allowedHome(account.HomeDir) {
-		return fmt.Errorf("%w: invalid or protected home %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(account.HomeDir))
-	}
+func addAccess(groups map[string]*authGroup, file output, key string, entry authEntry) error {
+	path := file.path
 	group := groups[path]
 	if group == nil {
-		group = &accountAuth{account: account, entries: make(map[string]authEntry)}
+		group = &authGroup{file: file, entries: make(map[string]authEntry)}
 		groups[path] = group
 	}
-	if group.account != account {
+	if group.file.account != file.account {
 		return fmt.Errorf("%w: conflicting owners for %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(path))
 	}
 	if entry.Auth != "" {
@@ -438,16 +468,14 @@ func openDestination(rw fileio.ReadWriter, account userutil.Account, opts destin
 	return checkDestinationFile(a, authName, filepath.Join(account.HomeDir, consts.ContainersAuthRelativePath))
 }
 
-// openSystemDir opens dir beneath /etc/containers, creating missing
-// directories when requested. /etc/containers itself must exist. It returns a
-// nil anchor when only directories beneath it are absent and opts does not
-// create them.
-func openSystemDir(rw fileio.ReadWriter, dir, name string, opts destinationOptions) (fileio.Anchor, error) {
-	rel, err := filepath.Rel(containersConfigDir, dir)
+// openSystemDir opens dir beneath an existing base. It returns a nil anchor
+// when a directory beneath base is absent and opts does not create it.
+func openSystemDir(rw fileio.ReadWriter, base, dir, name string, opts destinationOptions) (fileio.Anchor, error) {
+	rel, err := filepath.Rel(base, dir)
 	if err != nil || rel == "." || !filepath.IsLocal(rel) {
 		return nil, fmt.Errorf("%w: invalid destination %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(dir))
 	}
-	a, err := openDirectory(rw, containersConfigDir, opts.readOnly)
+	a, err := openDirectory(rw, base, opts.readOnly)
 	if err != nil {
 		return nil, err
 	}
