@@ -197,6 +197,22 @@ var (
 	ErrLogBootUnavailable   = errors.New("requested boot is not present in the journal")
 	ErrLogScanIncomplete    = errors.New("log scan budget exhausted before the requested page was assembled")
 	ErrLogBufferExceeded    = errors.New("log working buffer exceeded")
+	// ErrLogSourceNotPermitted is a containment refusal: the path, or a file
+	// that replaced it, does not resolve inside a permitted root. It is
+	// deliberately distinct from "not found" -- telling the two apart is what
+	// lets a caller see that they asked for somewhere they may not read,
+	// rather than somewhere that happens to be empty.
+	ErrLogSourceNotPermitted = errors.New("log source is outside the permitted root")
+	// ErrLogSourceNotRegularFile reports a directory, FIFO, socket or device
+	// node where a regular file was required.
+	ErrLogSourceNotRegularFile = errors.New("log source is not a regular file")
+	// ErrLogSourceNotTextEncoded reports a source that is not text in an
+	// encoding this agent decodes, or that stopped being valid text partway
+	// through. No substitution character is ever emitted in its place.
+	ErrLogSourceNotTextEncoded = errors.New("log source is not text-encoded")
+	// ErrLogSourceNotReadable reports a source that exists and is permitted
+	// but could not be read.
+	ErrLogSourceNotReadable = errors.New("log source could not be read")
 
 	// lifecycle/hooks errors
 	ErrFailedToPushStatus                   = errors.New("failed to push status")
