@@ -15,6 +15,7 @@ import (
 	"github.com/flightctl/flightctl/internal/instrumentation/encryption"
 	"github.com/flightctl/flightctl/internal/service/common"
 	"github.com/flightctl/flightctl/internal/store"
+	dependencyrefstore "github.com/flightctl/flightctl/internal/store/dependencyref"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	enrollmentrequeststore "github.com/flightctl/flightctl/internal/store/enrollmentrequest"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
@@ -142,6 +143,54 @@ var _ = Describe("DeviceStore create", func() {
 		Expect(devStore.UpdateAnnotations(ctx, orgId, name, map[string]string{"test": "unchanged-resources"}, nil)).To(Succeed())
 		Expect(db.First(&after, "org_id = ? AND name = ?", orgId, name).Error).To(Succeed())
 		Expect(after.RenderedConfigResources).To(Equal(before.RenderedConfigResources))
+	})
+
+	It("When OCI association writes fail it should roll back the rendered version and keep the prior references", func() {
+		const name, fleet, refType = "oci-render", "oci-fleet", model.DependencyRefTypeOCIRepository
+		_, err := fleetstore.NewFleetStore(db, log).Create(ctx, orgId, &domain.Fleet{Metadata: domain.ObjectMeta{Name: lo.ToPtr(fleet)}})
+		Expect(err).NotTo(HaveOccurred())
+		device := &domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr(name), Owner: lo.ToPtr("Fleet/" + fleet)}, Spec: &domain.DeviceSpec{}}
+		_, err = devStore.Create(ctx, orgId, device, nil)
+		Expect(err).NotTo(HaveOccurred())
+		refs := dependencyrefstore.NewDependencyRefStore(db, log)
+		Expect(refs.Upsert(ctx, orgId, &model.DependencyRef{RefType: "git", ResourceKey: "git:config/main", DeviceName: lo.ToPtr(name)})).To(Succeed())
+		publish := func(version, owner string, repositories ...string) error {
+			_, _, _, err := devStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
+				if err := m.RequireExisting(); err != nil {
+					return err
+				}
+				m.Device.Metadata.Owner = nil
+				if owner != "" {
+					m.Device.Metadata.Owner = lo.ToPtr("Fleet/" + owner)
+				}
+				m.Device.Metadata.Annotations = &map[string]string{domain.DeviceAnnotationRenderedVersion: version}
+				m.Rendered = &devicestore.DeviceRendered{Config: `[]`, ConfigResources: `[]`, Applications: `[]`, OsImage: "image:v" + version}
+				m.OCIRepositoryAssociations = &repositories
+				return nil
+			})
+			return err
+		}
+		expectPublished := func(version, repository string) {
+			device, err := devStore.GetRendered(ctx, orgId, name, nil, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(device.Version()).To(Equal(version))
+			Expect(device.Spec.Os.Image).To(Equal("image:v" + version))
+			associations, err := refs.ListByRefType(ctx, orgId, refType)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(associations).To(HaveLen(1))
+			Expect(associations[0].FleetName).To(Equal(lo.ToPtr("")))
+			Expect(associations[0].RepositoryName).To(Equal(lo.ToPtr(repository)))
+			configRefs, err := refs.ListByRefType(ctx, orgId, "git")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(configRefs).To(HaveLen(1))
+		}
+		Expect(publish("1", fleet, "previous")).To(Succeed())
+		expectPublished("1", "previous")
+		// The duplicate key fails insertion after the previous association set was deleted.
+		Expect(publish("2", "", "next", "next")).To(HaveOccurred())
+		expectPublished("1", "previous")
+		Expect(publish("2", "", "next")).To(Succeed())
+		expectPublished("2", "next")
 	})
 
 	It("Mutate device create mode race", func() {

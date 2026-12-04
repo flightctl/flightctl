@@ -1292,10 +1292,9 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 		if err := m.RequireExisting(); err != nil {
 			return err
 		}
-		for _, option := range options {
-			if option.ExpectedGeneration != nil && lo.FromPtr(m.Device.Metadata.Generation) != *option.ExpectedGeneration {
-				return flterrors.ErrResourceVersionConflict
-			}
+		associations, err := checkRenderedDeviceOptions(m.Device, options)
+		if err != nil {
+			return err
 		}
 		// Capture pre-render conditions before applyRenderedUpdate sets SpecValid.
 		previous = snapshotDeviceForStatusUpdate(m.Device)
@@ -1317,6 +1316,7 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 			return err
 		}
 		renderedVersion = version
+		m.OCIRepositoryAssociations = associations
 		var statusBefore *domain.DeviceStatus
 		if m.Device.Status != nil {
 			st := *m.Device.Status

@@ -69,6 +69,11 @@ func (h *ServiceHandler) ListDependencyRefsByRefType(ctx context.Context, orgId 
 	return refs, common.StoreErrorToApiStatus(err, false, "", nil)
 }
 
+func (h *ServiceHandler) ListDependencyRefsByRepositoryName(ctx context.Context, orgId uuid.UUID, refType, repositoryName string, limit int, after *model.DependencyRef) ([]model.DependencyRef, domain.Status) {
+	refs, err := h.store.ListByRepositoryName(ctx, orgId, refType, repositoryName, limit, after)
+	return refs, common.StoreErrorToApiStatus(err, false, "", nil)
+}
+
 func (h *ServiceHandler) ListDueGitDependencies(ctx context.Context, orgId uuid.UUID, pollInterval time.Duration) ([]model.GitDependencyProbe, domain.Status) {
 	probes, err := h.store.ListDueGitDependencies(ctx, orgId, pollInterval)
 	return probes, common.StoreErrorToApiStatus(err, false, "", nil)

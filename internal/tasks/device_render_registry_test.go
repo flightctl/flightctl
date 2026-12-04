@@ -177,6 +177,44 @@ func TestRegistryRenderDeterminism(t *testing.T) {
 	require.Len(t, r.Access[0].Consumers, 2)
 }
 
+func TestRegistryRenderAssociations(t *testing.T) {
+	org := uuid.New()
+	var auth domain.OciAuth
+	require.NoError(t, auth.FromDockerAuth(domain.DockerAuth{AuthType: domain.Docker, Username: "account", Password: "test-password"}))
+	repository := func(name, registry, namespace string, enabled bool, auth *domain.OciAuth) domain.Repository {
+		r := domain.Repository{Metadata: domain.ObjectMeta{Name: &name}}
+		require.NoError(t, r.Spec.FromOciRepoSpec(domain.OciRepoSpec{
+			Type: domain.OciRepoSpecTypeOci, Registry: registry, Namespace: lo.EmptyableToPtr(namespace),
+			DevicePullAccess: &enabled, OciAuth: auth,
+		}))
+		return r
+	}
+	repositories := []domain.Repository{
+		repository("supplier", "quay.io", "team", true, &auth),
+		repository("trust", "quay.io", "", true, nil),
+		repository("blocked", "quay.io", "blocked", false, nil),
+		repository("volume", "vol.example.com", "", true, nil),
+		repository("delta", "delta.example.com", "", true, nil),
+		repository("os", "os.example.com", "", true, &auth),
+		repository("helm", "charts.example.com", "", true, &auth),
+	}
+	spec := registrySpec(t, `{"os":{"image":"os.example.com/os:v1"},"applications":[{"name":"worker","appType":"container","image":"quay.io/team/app:v1"},{"name":"blocked","appType":"container","image":"quay.io/blocked/app:v1"},{"name":"api","appType":"container","image":"quay.io/team/app:v1","deltaImage":"delta.example.com/delta:v1","volumes":[{"name":"data","image":{"reference":"vol.example.com/data:v1"}}]},{"appType":"container","image":"quay.io/team/app:v1"},{"appType":"helm","image":"oci://charts.example.com/team/chart:1.2.3"}]}`)
+	repos := repositoryservice.NewMockService(gomock.NewController(t))
+	repos.EXPECT().ListRepositories(gomock.Any(), org, domain.ListRepositoriesParams{}).DoAndReturn(func(context.Context, uuid.UUID, domain.ListRepositoriesParams) (*domain.RepositoryList, domain.Status) {
+		return &domain.RepositoryList{Items: repositories}, domain.StatusOK()
+	}).Times(2)
+	logic := NewDeviceRenderLogic(logrus.New(), nil, repos, nil, nil, newTestKVStore(), &config.Config{})
+	first, err := logic.RenderSpec(t.Context(), org, spec)
+	require.NoError(t, err)
+	require.Equal(t, []string{"delta", "helm", "os", "supplier", "trust", "volume"}, first.ociRepositoryNames)
+	slices.Reverse(*spec.Applications)
+	slices.Reverse(repositories)
+	second, err := logic.RenderSpec(t.Context(), org, spec)
+	require.NoError(t, err)
+	require.Equal(t, first.ociRepositoryNames, second.ociRepositoryNames)
+	require.Equal(t, first.ConfigResources, second.ConfigResources)
+}
+
 func TestRegistryRenderAuthoredPrecedence(t *testing.T) {
 	for _, tc := range []struct {
 		name, path string
@@ -196,7 +234,9 @@ func TestRegistryRenderAuthoredPrecedence(t *testing.T) {
 				require.Equal(t, tc.suppressed, needs[0].SuppressAuthentication)
 				var supplier domain.Repository
 				require.NoError(t, json.Unmarshal([]byte(`{"spec":{"type":"oci","registry":"quay.io","ociAuth":{"authType":"docker","username":"user","password":"secret"}}}`), &supplier))
+				supplier.Metadata.Name = lo.ToPtr("repo")
 				result := registryComposition(needs)
+				result.Endpoints[0].RepositoryNames = []string{"repo"}
 				result.Selections[0].Supplier = &supplier
 				result.Selections[0].Outcome = registryconfig.OutcomeSelected
 				return result, nil
@@ -205,8 +245,10 @@ func TestRegistryRenderAuthoredPrecedence(t *testing.T) {
 			require.NoError(t, err)
 			if tc.suppressed {
 				require.Empty(t, rendered.ConfigResources)
+				require.Empty(t, rendered.ociRepositoryNames)
 			} else {
 				require.NotEmpty(t, rendered.ConfigResources)
+				require.Equal(t, []string{"repo"}, rendered.ociRepositoryNames)
 			}
 		})
 	}

@@ -109,7 +109,11 @@ type SpecUpdateOptions struct {
 	FleetDependencyRefs *[]model.DependencyRef
 }
 
-// RenderedDeviceOptions rejects output rendered from a superseded generation.
 type RenderedDeviceOptions struct {
+	// ExpectedGeneration rejects output rendered from a superseded generation.
 	ExpectedGeneration *int64
+	// ExpectedOwner rejects output rendered for a different owner. An empty string expects a standalone device.
+	ExpectedOwner *string
+	// Nil preserves OCI associations; a supplied slice replaces them on publication.
+	OCIRepositoryAssociations *[]string
 }

@@ -158,16 +158,16 @@ func (StringArray) GormDataType() string {
 	return "text[]"
 }
 
-// DependencyRef maps a fleet or device to an external dependency (git repo,
-// HTTP resource, or K8s secret). The sync controller reads these rows as a
-// polling work list (git/HTTP) and fan-out lookup (all types).
+const DependencyRefTypeOCIRepository = "oci-repository"
+
+// DependencyRef maps a fleet or device to a named external dependency.
 type DependencyRef struct {
 	OrgID       uuid.UUID `gorm:"type:uuid;primaryKey"`
 	ResourceKey string    `gorm:"primaryKey"` // e.g. "git:repo/ref", "http:repo/path", "secret:ns/name"
 	FleetName   *string   `gorm:"primaryKey;default:''"`
 	DeviceName  *string   `gorm:"primaryKey;default:''"`
 
-	RefType             string // "git", "http", "secret"
+	RefType             string
 	RepositoryName      *string
 	Revision            *string
 	HTTPSuffix          *string
