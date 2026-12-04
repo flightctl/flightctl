@@ -36,8 +36,10 @@ func helmPullOptions(resolver dependency.PullConfigResolver) dependency.ClientOp
 	}
 	return resolver.Options(
 		dependency.PullConfigSpec{
-			Paths:    []string{consts.HelmRegistryConfigPath, consts.RootContainersAuthPath},
-			OptionFn: client.WithPullSecret,
+			Paths:                      []string{consts.HelmRegistryConfigPath, consts.RootContainersAuthPath},
+			OptionFn:                   client.WithPullSecret,
+			UseDeliveredRegistryConfig: true,
+			HelmChartAuth:              true,
 		},
 		dependency.PullConfigSpec{
 			Paths:    []string{consts.HelmRepositoryConfigPath},

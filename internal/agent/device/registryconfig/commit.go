@@ -265,6 +265,30 @@ func stillPublished(rw fileio.ReadWriter, entry recordOutput) (bool, error) {
 	return id != "", err
 }
 
+func (m *manager) IsManagedAuth(livePath string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	rw, err := m.factory(v1beta1.CurrentProcessUsername)
+	if err != nil {
+		return false, err
+	}
+	dir, err := m.openRecordDir(rw, false)
+	if err != nil || dir == nil {
+		return false, err
+	}
+	defer dir.Close()
+	outputs, err := m.readRecord(dir)
+	if err != nil {
+		return false, err
+	}
+	entry, ok := outputs[livePath]
+	if !ok || !entry.Kind.isAuth() {
+		return false, nil
+	}
+	return stillPublished(rw, entry)
+}
+
 func (m *manager) openRecordDir(rw fileio.ReadWriter, create bool) (fileio.Anchor, error) {
 	if !filepath.IsAbs(m.dataDir) || m.dataDir == "/" {
 		return nil, fmt.Errorf("invalid data directory for registry configuration")

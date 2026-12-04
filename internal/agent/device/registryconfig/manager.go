@@ -22,6 +22,8 @@ type Manager interface {
 	// AfterUpdate releases staging for the spec instance passed to BeforeUpdate.
 	AfterUpdate(ctx context.Context, desired *v1beta1.DeviceSpec) error
 	StagedPath(livePath string) (string, bool)
+	// IsManagedAuth reports whether the live file carries a recorded auth publication.
+	IsManagedAuth(livePath string) (bool, error)
 	// StagedTransport returns the transport settings staged for the spec
 	// passed to BeforeUpdate.
 	StagedTransport() client.RegistryTransport
