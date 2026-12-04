@@ -46,6 +46,7 @@ type manager struct {
 	preparedFor      *v1beta1.DeviceSpec
 	staged           map[string]*stagedOutput
 	insecure         map[string]bool
+	helmCharts       map[string]client.HelmChartTransport
 	authored         map[v1beta1.Username]*stagedOutput
 	stagingRecovered bool
 }

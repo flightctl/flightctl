@@ -1,6 +1,8 @@
 package registryconfig_test
 
 import (
+	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -67,4 +69,55 @@ func TestHelmAuthLifecycle(t *testing.T) {
 			require.NoFileExists(t, path)
 		})
 	}
+}
+
+func TestHelmChartStagesSupplementalCA(t *testing.T) {
+	const registry = "charts.example.com:5000"
+	for _, tc := range []struct {
+		name     string
+		authored bool
+	}{
+		{name: "When an anonymous chart endpoint has a delivered CA it should stage the endpoint CA"},
+		{name: "When an exact CA path is authored it should stage the authored bytes", authored: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, root := trustFixture(t)
+			ca := testCA(t, "Repository CA")
+			desired := spec(t, fmt.Sprintf(`{"name":"registry:%[1]s","type":"registry","registry":"%[1]s","scheme":"https","skipServerVerification":false,"ca.crt":%[2]q,"access":[{"scope":"","consumers":[{"type":"helm-chart"}]}]}`, registry, base64.StdEncoding.EncodeToString(ca)))
+			if tc.authored {
+				ca = testCA(t, "Operator CA")
+				withAuthored(t, desired, v1beta1.FileSpec{Path: caPath(registry), Content: string(ca)})
+			}
+			require.NoError(t, mgr.BeforeUpdate(t.Context(), &v1beta1.DeviceSpec{}, desired))
+			transport := mgr.StagedTransport()
+			require.Empty(t, transport.Insecure)
+			require.Len(t, transport.HelmCharts, 1)
+			profile := transport.HelmCharts[registry]
+			require.NotEmpty(t, profile.AdditionalCADir)
+			staged := filepath.Join(profile.AdditionalCADir, "ca.crt")
+			got, err := os.ReadFile(staged)
+			require.NoError(t, err)
+			require.Equal(t, ca, got)
+			require.NoFileExists(t, filepath.Join(root, caPath(registry)))
+			paths, err := mgr.Sync(t.Context(), desired)
+			require.NoError(t, err)
+			require.Empty(t, paths)
+			require.NoError(t, mgr.AfterUpdate(t.Context(), desired))
+			require.NoFileExists(t, staged)
+			require.Empty(t, mgr.StagedTransport().HelmCharts)
+		})
+	}
+}
+
+func TestHelmOnlyRegistryDoesNotPublishContainersPolicy(t *testing.T) {
+	mgr, _ := fixture(t)
+	desired := spec(t, `{"name":"registry:charts.example.com","type":"registry","registry":"charts.example.com","scheme":"http","skipServerVerification":true,"access":[{"scope":"","consumers":[{"type":"helm-chart"}]}]}`)
+	require.NoError(t, mgr.BeforeUpdate(t.Context(), &v1beta1.DeviceSpec{}, desired))
+	transport := mgr.StagedTransport()
+	require.Empty(t, transport.Insecure)
+	require.True(t, transport.HelmCharts["charts.example.com"].PlainHTTP)
+	require.Empty(t, transport.HelmCharts["charts.example.com"].AdditionalCADir)
+	paths, err := mgr.Sync(t.Context(), desired)
+	require.NoError(t, err)
+	require.Empty(t, paths)
 }
