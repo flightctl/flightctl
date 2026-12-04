@@ -29,6 +29,7 @@ import (
 	"strings"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	agentclient "github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/logs"
 	"github.com/flightctl/flightctl/internal/agentlink"
 	wire "github.com/flightctl/flightctl/internal/agentlink/devicelogs"
@@ -513,17 +514,83 @@ var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 			Expect(s.Reason).To(Equal(devicelogsservice.ReasonBootUnavailable))
 		})
 
-		It("should report a capability the agent lacks within the method as a retrieval failure", func() {
+		It("should stream a followed journal as backlog, a transition and live content", func() {
 			pair := newLinkPair()
-			call := endpoint(pair, "dev-follow")
+			pair.journalctl.answerWith("backlog-1\nbacklog-2\n"+
+				agentclient.JournalCursorPrefix+"s=abc;i=2\n", "", 0)
+			pair.journalctl.followReturns("live-1\nlive-2\n")
 
-			// follow decodes and is then refused by the agent. That is
-			// RetrievalFailed and not MethodNotSupported, because the agent
-			// does implement device.logs.get.
+			// The cap is what ends a healthy follow, so the whole session is
+			// observable through one synchronous call.
+			call := endpointWithLineCap(pair, "dev-follow", 3)
 			w := call("dev-follow", "source=journal&follow=true")
 
+			Expect(w.Code).To(Equal(http.StatusOK))
+			Expect(w.Header().Get("Content-Type")).To(Equal(transportv1beta1.ContentTypeJSONL))
+
+			got := records(w.Body.String())
+			var text strings.Builder
+			var markers int
+			for _, r := range got {
+				// Every record has one shape, so a caller never has to tell a
+				// missing flag from a false one.
+				Expect(r.BacklogComplete).ToNot(BeNil())
+				Expect(r.Truncated).ToNot(BeNil())
+				Expect(r.Rotated).ToNot(BeNil())
+				Expect(r.Status).To(BeNil(), "a successful follow carries no terminal record")
+				if *r.BacklogComplete {
+					markers++
+					Expect(*r.Content).To(BeEmpty())
+				}
+				text.WriteString(*r.Content)
+			}
+			Expect(markers).To(Equal(1), "the transition is announced exactly once")
+			Expect(text.String()).To(Equal("backlog-1\nbacklog-2\nlive-1\n"))
+			Expect(text.String()).ToNot(ContainSubstring(agentclient.JournalCursorPrefix))
+			Expect(*got[len(got)-1].Truncated).To(BeTrue())
+
+			live := strings.Join(pair.journalctl.liveArgsOf(0), " ")
+			Expect(live).To(ContainSubstring("--after-cursor=s=abc;i=2"))
+		})
+
+		It("should report a lost journal resume position as a retrieval failure before the header", func() {
+			pair := newLinkPair()
+			// Entries with no cursor behind them: nothing to resume after at
+			// all, which is the one case the agent can observe and refuse.
+			pair.journalctl.answerWith("backlog-1\n", "", 0)
+
+			call := endpoint(pair, "dev-no-cursor")
+			w := call("dev-no-cursor", "source=journal&follow=true")
+
+			// Nothing was committed, so this is still an HTTP status rather
+			// than an in-band terminal record.
 			Expect(w.Code).To(Equal(http.StatusBadGateway))
-			Expect(status(w.Body.String()).Reason).To(Equal(devicelogsservice.ReasonRetrievalFailed))
+			Expect(w.Header().Get("Content-Type")).To(ContainSubstring("application/json"))
+			s := status(w.Body.String())
+			Expect(s.Reason).To(Equal(devicelogsservice.ReasonRetrievalFailed))
+			Expect(s.Message).To(ContainSubstring("cursor"))
+		})
+
+		It("should report a followed journal that ends on its own as an in-band failure after the header", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith("backlog-1\n"+
+				agentclient.JournalCursorPrefix+"s=abc;i=1\n", "", 0)
+			// The live read ends by itself. A follow has no end of its own,
+			// so the session fails -- after the header is already committed.
+			pair.journalctl.followReturns("live-1\n")
+
+			call := endpoint(pair, "dev-ends")
+			w := call("dev-ends", "source=journal&follow=true")
+
+			Expect(w.Code).To(Equal(http.StatusOK))
+			got := records(w.Body.String())
+			Expect(len(got)).To(BeNumerically(">=", 2))
+
+			terminal := got[len(got)-1]
+			Expect(terminal.Status).ToNot(BeNil(), "the failure is the stream's final record")
+			Expect(terminal.Status.Reason).To(Equal(devicelogsservice.ReasonRetrievalFailed))
+			Expect(terminal.Content).To(BeNil())
+			Expect(terminal.Truncated).To(BeNil(), "a terminal record is never a truncation")
 		})
 	})
 

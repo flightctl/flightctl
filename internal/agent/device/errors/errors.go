@@ -213,6 +213,15 @@ var (
 	// ErrLogSourceNotReadable reports a source that exists and is permitted
 	// but could not be read.
 	ErrLogSourceNotReadable = errors.New("log source could not be read")
+	// ErrLogCursorLost reports that a live journal read has no usable position
+	// to resume from: the finished backlog named none, or the journal refused
+	// the one it was given.
+	//
+	// It covers only what is observable. A position that is accepted and then
+	// turns out to name an entry the journal no longer holds is seeked to
+	// approximately and reported as a success, so that case raises nothing
+	// here and is not detected at all.
+	ErrLogCursorLost = errors.New("journal resume position is missing or was refused")
 
 	// lifecycle/hooks errors
 	ErrFailedToPushStatus                   = errors.New("failed to push status")
