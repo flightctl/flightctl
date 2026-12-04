@@ -300,37 +300,36 @@ var _ = Describe("DeviceRender", func() {
 				})
 				Expect(err).NotTo(HaveOccurred())
 			}
-			expectPublished := func(version string, names ...string) {
+			expectPublished := func(version string, associated bool) {
 				published, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
 				Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
 				Expect(published.Version()).To(Equal(version))
 				refs, st := dependencyrefSvc.ListDependencyRefsByRepositoryName(ctx, orgId, refType, repoName)
 				Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
-				if len(names) == 0 {
+				if !associated {
 					Expect(refs).To(BeEmpty())
 					Expect(lo.FromPtr(published.Spec.ConfigResources)).To(BeEmpty())
 					return
 				}
 				Expect(lo.FromPtr(published.Spec.ConfigResources)).To(HaveLen(1))
 				Expect(refs).To(HaveLen(1))
-				Expect(refs[0].SelectedSupplier).To(BeTrue())
-				Expect(refs[0].ConfigurationContributor).To(BeTrue())
-				Expect(refs[0].ApplicationNames).To(Equal(model.StringArray(names)))
+				Expect(refs[0].DeviceName).To(Equal(&deviceName))
+				Expect(refs[0].RepositoryName).To(Equal(&repoName))
 			}
 			Expect(logic.RenderDevice(ctx, orgId, event)).To(Succeed())
-			expectPublished("1", "app-a", "quay.io/team/app:v1")
+			expectPublished("1", true)
 			setApplications(false, unnamedApp)
 			Expect(logic.RenderDevice(ctx, orgId, event)).To(MatchError(ContainSubstring("Upgrade the agent")))
-			expectPublished("1", "app-a", "quay.io/team/app:v1")
+			expectPublished("1", true)
 			setApplications(true, badApp)
 			Expect(logic.RenderDevice(ctx, orgId, event)).To(HaveOccurred())
-			expectPublished("1", "app-a", "quay.io/team/app:v1")
+			expectPublished("1", true)
 			setApplications(true, appA)
 			Expect(logic.RenderDevice(ctx, orgId, event)).To(Succeed())
-			expectPublished("2", "app-a")
+			expectPublished("2", true)
 			setApplications(true)
 			Expect(logic.RenderDevice(ctx, orgId, event)).To(Succeed())
-			expectPublished("3")
+			expectPublished("3", false)
 			gitRefs, err := refStore.ListByRefType(ctx, orgId, "git")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(gitRefs).To(HaveLen(1))
@@ -393,7 +392,7 @@ var _ = Describe("DeviceRender", func() {
 			if previous {
 				_, _, _, err := deviceStore.Mutate(ctx, orgId, deviceName, nil, func(m *devicestore.DeviceMutation) error {
 					m.Rendered = old
-					m.OCIRepositoryAssociations = &model.OCIRepositoryAssociationSet{Associations: []model.OCIRepositoryAssociation{{RepositoryName: repoName, ConfigurationContributor: true}}}
+					m.OCIRepositoryAssociations = &model.OCIRepositoryAssociationSet{RepositoryNames: []string{repoName}}
 					return nil
 				})
 				Expect(err).NotTo(HaveOccurred())
@@ -421,7 +420,7 @@ var _ = Describe("DeviceRender", func() {
 			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
 			if previous {
 				Expect(refs).To(HaveLen(1))
-				Expect(refs[0].ConfigurationContributor).To(BeTrue())
+				Expect(refs[0].DeviceName).To(Equal(&deviceName))
 				published, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
 				Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
 				Expect(got.Version()).To(Equal("1"))

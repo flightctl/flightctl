@@ -160,19 +160,11 @@ func (StringArray) GormDataType() string {
 
 const DependencyRefTypeOCIRepository = "oci-repository"
 
-// OCIRepositoryAssociation records a Repository's roles in delivered registry configuration.
-type OCIRepositoryAssociation struct {
-	RepositoryName           string
-	SelectedSupplier         bool
-	ConfigurationContributor bool
-	ApplicationNames         []string
-}
-
-// OCIRepositoryAssociationSet carries a device's complete association set.
+// OCIRepositoryAssociationSet carries the names of Repositories used in a device's delivered registry configuration.
 // An empty fleet name identifies a standalone device.
 type OCIRepositoryAssociationSet struct {
-	FleetName    string
-	Associations []OCIRepositoryAssociation
+	FleetName       string
+	RepositoryNames []string
 }
 
 // DependencyRef maps a fleet or device to a named external dependency.
@@ -190,10 +182,6 @@ type DependencyRef struct {
 	SecretNamespace     *string
 	ConfigProviderName  string
 	ConfigProviderNames StringArray `gorm:"type:text[]"`
-
-	SelectedSupplier         bool        `gorm:"not null;default:false"`
-	ConfigurationContributor bool        `gorm:"not null;default:false"`
-	ApplicationNames         StringArray `gorm:"type:text[]"`
 }
 
 func (DependencyRef) TableName() string {

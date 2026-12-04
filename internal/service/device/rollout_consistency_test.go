@@ -59,7 +59,7 @@ func TestRenderedOCIAssociationReplacement(t *testing.T) {
 	provider.EXPECT().NewPubSubPublisher(gomock.Any(), gomock.Any()).Return(nil, nil)
 	provider.EXPECT().NewPubSubSubscriber(gomock.Any(), gomock.Any()).Return(nil, nil)
 	require.NoError(t, rendered.Bus.Initialize(t.Context(), renderVersionTestKV{}, provider, time.Second, logrus.New()))
-	populated := &model.OCIRepositoryAssociationSet{Associations: []model.OCIRepositoryAssociation{{RepositoryName: "repo", SelectedSupplier: true, ApplicationNames: []string{"app"}}}}
+	populated := &model.OCIRepositoryAssociationSet{RepositoryNames: []string{"repo"}}
 	empty := &model.OCIRepositoryAssociationSet{}
 	for _, tc := range []struct {
 		name, hash string

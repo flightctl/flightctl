@@ -165,10 +165,7 @@ var _ = Describe("DeviceStore create", func() {
 				}
 				m.Device.Metadata.Annotations = &map[string]string{domain.DeviceAnnotationRenderedVersion: version}
 				m.Rendered = &devicestore.DeviceRendered{Config: `[]`, ConfigResources: `[]`, Applications: `[]`, OsImage: "image:v" + version}
-				m.OCIRepositoryAssociations = &model.OCIRepositoryAssociationSet{FleetName: owner}
-				for _, repo := range repositories {
-					m.OCIRepositoryAssociations.Associations = append(m.OCIRepositoryAssociations.Associations, model.OCIRepositoryAssociation{RepositoryName: repo, SelectedSupplier: true})
-				}
+				m.OCIRepositoryAssociations = &model.OCIRepositoryAssociationSet{FleetName: owner, RepositoryNames: repositories}
 				return nil
 			})
 			return err

@@ -460,7 +460,7 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 	options := deviceservice.RenderedDeviceOptions{
 		ExpectedGeneration: lo.ToPtr(lo.FromPtr(device.Metadata.Generation)),
 		OCIRepositoryAssociations: &model.OCIRepositoryAssociationSet{
-			FleetName: lo.FromPtr(t.ownerFleet), Associations: rendered.ociRepositoryAssociations,
+			FleetName: lo.FromPtr(t.ownerFleet), RepositoryNames: rendered.ociRepositoryNames,
 		},
 	}
 	status = t.deviceSvc.UpdateRenderedDevice(ctx, t.orgId, t.event.InvolvedObject.Name, string(rendered.Config), string(rendered.Applications), string(rendered.ConfigResources), specHash, rendered.OsImage, syncRefs, bypassHashCheck, osHints, options)
@@ -495,9 +495,9 @@ type RenderedSpec struct {
 	Applications    []byte
 	ConfigResources []byte
 
-	ociRepositoryAssociations []model.OCIRepositoryAssociation
-	configFingerprints        []ConfigRefFingerprint
-	osHints                   *deviceservice.RenderedOSHints
+	ociRepositoryNames []string
+	configFingerprints []ConfigRefFingerprint
+	osHints            *deviceservice.RenderedOSHints
 	// appDeltaSizes maps application name to its IEC-formatted control-plane
 	// delta payload size.
 	appDeltaSizes map[string]*string
