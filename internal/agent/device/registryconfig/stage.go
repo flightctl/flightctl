@@ -13,6 +13,7 @@ import (
 	"slices"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agent/client"
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 )
@@ -38,6 +39,11 @@ func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec)
 			return err
 		}
 		file := plan.files[path]
+		if file.kind != kindAuth {
+			// Pulls receive policy as explicit client options and find
+			// certificates installed at their native paths.
+			continue
+		}
 		staged := m.staged[path]
 		if staged == nil || staged.account != file.account || !bytes.Equal(staged.data, file.data) {
 			staged, err = m.stage(file)
@@ -49,7 +55,8 @@ func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec)
 	}
 	m.preparedFor = desired
 	m.staged = next
-	return nil
+	m.insecure = plan.insecure
+	return m.prepareLive(ctx, plan)
 }
 
 func (m *manager) StageAuthoredAuth(user v1beta1.Username, data []byte) (string, error) {
@@ -138,6 +145,16 @@ func (m *manager) StagedPath(livePath string) (string, bool) {
 	return "", false
 }
 
+func (m *manager) StagedTransport() client.RegistryTransport {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var transport client.RegistryTransport
+	if len(m.insecure) > 0 {
+		transport.Insecure = maps.Clone(m.insecure)
+	}
+	return transport
+}
+
 func (m *manager) AfterUpdate(_ context.Context, desired *v1beta1.DeviceSpec) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -156,6 +173,7 @@ func (m *manager) Cleanup() error {
 func (m *manager) cleanupLocked() error {
 	m.preparedFor = nil
 	m.staged = nil
+	m.insecure = nil
 	m.authored = nil
 	if len(m.all) == 0 {
 		return nil

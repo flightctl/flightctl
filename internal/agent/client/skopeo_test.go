@@ -313,12 +313,14 @@ func TestSkopeoListReferrers(t *testing.T) {
 		tag         bool
 		auth        bool
 		defaultAuth bool
+		transport   bool
 		fail        bool
 	}{
 		{name: "When an image is pinned it should invoke the agent registry helper"},
 		{name: "When an image has a tag it should resolve the digest before discovery", tag: true},
 		{name: "When a pull secret is supplied it should pass its path to the helper", auth: true},
 		{name: "When default auth is enabled it should use the executor user credentials", defaultAuth: true},
+		{name: "When staged registry settings cover the image it should pass them to the helper", transport: true},
 		{name: "When the registry helper fails it should propagate its error", fail: true},
 	}
 	for _, tc := range tests {
@@ -344,6 +346,12 @@ func TestSkopeoListReferrers(t *testing.T) {
 				opts = append(opts, WithDefaultAuth())
 			} else {
 				args = append(args, "--no-creds")
+			}
+			if tc.transport {
+				opts = append(opts, WithRegistryTransport(RegistryTransport{
+					Insecure: map[string]bool{"quay.io": true},
+				}))
+				args = append(args, "--tls-verify=false")
 			}
 			if tc.fail {
 				exec.EXPECT().ExecuteWithContext(args[0], args[1], args[2:]...).Return("", "registry request failed", 1)

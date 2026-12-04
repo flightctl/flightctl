@@ -85,6 +85,55 @@ func TestRegistryAuthInterruptedPublication(t *testing.T) {
 	}
 }
 
+func TestRegistryTrustInterruptedProvisionalInstall(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		replaced bool
+		retry    bool
+	}{
+		{name: "When installation fails before replacement it should roll back without leaving its directory"},
+		{name: "When installation stops after replacement it should roll back the installed CA", replaced: true},
+		{name: "When installation stops after replacement it should resume without rewriting", replaced: true, retry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			restarted, root := trustFixture(t)
+			const registry = "registry.example.com"
+			desired := registrySpec(t, endpoint{registry: registry, ca: testCA(t, "ca")})
+			factory := fileio.NewReadWriterFactory(root)
+			interrupted := errors.New("interrupted installation")
+			mgr := registryconfig.NewManager(func(user v1beta1.Username) (fileio.ReadWriter, error) {
+				rw, err := factory(user)
+				return publicationReadWriter{ReadWriter: rw, replace: func(dir, name string, write func() error) error {
+					if filepath.Join(dir, name) != caPath(registry) {
+						return write()
+					}
+					if tc.replaced {
+						if err := write(); err != nil {
+							return err
+						}
+					}
+					return interrupted
+				}}, err
+			}, dataDir, registryconfig.WithAccountLookup(fixtureAccount))
+			t.Cleanup(func() { require.NoError(t, mgr.Cleanup()) })
+			require.ErrorIs(t, mgr.BeforeUpdate(ctx, desired), interrupted)
+			path := filepath.Join(root, caPath(registry))
+			if tc.retry {
+				before, err := os.Stat(path)
+				require.NoError(t, err)
+				require.NoError(t, restarted.BeforeUpdate(ctx, desired))
+				after, err := os.Stat(path)
+				require.NoError(t, err)
+				require.True(t, os.SameFile(before, after))
+			}
+
+			require.NoError(t, syncError(restarted.Sync(ctx, &v1beta1.DeviceSpec{})))
+			require.NoDirExists(t, filepath.Dir(path))
+		})
+	}
+}
+
 func TestRegistryAuthWithdrawalRetriesDirectorySync(t *testing.T) {
 	ctx := t.Context()
 	mgr, root := fixture(t)

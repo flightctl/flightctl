@@ -5,18 +5,25 @@ import (
 	"sync"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	"github.com/flightctl/flightctl/pkg/userutil"
 )
 
-// Manager stages and applies native authentication from rendered registry resources.
+// Manager stages and applies native authentication, trust and transport
+// configuration from rendered registry resources.
 type Manager interface {
+	// BeforeUpdate stages authentication and transport for preparation pulls
+	// and installs certificates at their native paths. Sync reconciles them.
 	BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec) error
 	// Sync returns the live paths of the generated outputs it successfully reconciled.
 	Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]string, error)
 	// AfterUpdate releases staging for the spec instance passed to BeforeUpdate.
 	AfterUpdate(ctx context.Context, desired *v1beta1.DeviceSpec) error
 	StagedPath(livePath string) (string, bool)
+	// StagedTransport returns the transport settings staged for the spec
+	// passed to BeforeUpdate.
+	StagedTransport() client.RegistryTransport
 	StageAuthoredAuth(user v1beta1.Username, data []byte) (string, error)
 	Cleanup() error
 }
@@ -35,6 +42,7 @@ type manager struct {
 	mu          sync.Mutex
 	preparedFor *v1beta1.DeviceSpec
 	staged      map[string]*stagedOutput
+	insecure    map[string]bool
 	authored    map[v1beta1.Username]*stagedOutput
 	// Retain previous paths while in-flight pulls can still use them.
 	all []*stagedOutput

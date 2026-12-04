@@ -58,6 +58,8 @@ func TestListRegistryReferrers(t *testing.T) {
 		unsetHome        bool
 		accountHomeCerts bool
 		plainHTTP        bool
+		nativeInsecure   bool
+		stagedInsecure   string
 		mirror           bool
 		canceled         bool
 		wantError        bool
@@ -139,8 +141,17 @@ func TestListRegistryReferrers(t *testing.T) {
 			wantPaths: []string{"/v2/test/image/referrers/" + subject},
 		},
 		{
-			name: "When the registry is explicitly insecure it should allow plain HTTP", apiStatus: http.StatusOK, plainHTTP: true, wantCount: 1,
+			name: "When the registry is explicitly insecure it should allow plain HTTP", apiStatus: http.StatusOK, plainHTTP: true, nativeInsecure: true, wantCount: 1,
 			wantPaths: []string{"/v2/test/image/referrers/" + subject},
+		},
+		{
+			name: "When staged settings mark the endpoint insecure it should allow plain HTTP", apiStatus: http.StatusOK,
+			plainHTTP: true, stagedInsecure: "logical.invalid", wantCount: 1,
+			wantPaths: []string{"/v2/test/image/referrers/" + subject},
+		},
+		{
+			name: "When staged settings mark another endpoint insecure it should keep verified HTTPS", apiStatus: http.StatusOK,
+			plainHTTP: true, stagedInsecure: "other.invalid", wantError: true,
 		},
 		{
 			name: "When a mirror fails it should discover through the primary endpoint", apiStatus: http.StatusOK, mirror: true, wantCount: 1,
@@ -220,7 +231,7 @@ func TestListRegistryReferrers(t *testing.T) {
 			require.NoError(rw.MkdirAll("/etc/containers", 0755))
 			// Every successful request also proves registry prefix rewriting: the
 			// logical name is deliberately unreachable without this configuration.
-			registryConfig := fmt.Sprintf("[[registry]]\nprefix = \"logical.invalid/team\"\nlocation = %q\nblocked = %t\ninsecure = %t\n", host+"/test", tc.blocked, tc.plainHTTP)
+			registryConfig := fmt.Sprintf("[[registry]]\nprefix = \"logical.invalid/team\"\nlocation = %q\nblocked = %t\ninsecure = %t\n", host+"/test", tc.blocked, tc.nativeInsecure)
 			if tc.mirror {
 				registryConfig += fmt.Sprintf("[[registry.mirror]]\nlocation = %q\n", host+"/mirror")
 			}
@@ -250,7 +261,7 @@ func TestListRegistryReferrers(t *testing.T) {
 				authJSON := fmt.Sprintf(`{"auths":{%q:{"auth":%q}}}`, host+"/test", base64.StdEncoding.EncodeToString([]byte("test-user:test-password")))
 				require.NoError(rw.WriteFile("/auth.json", []byte(authJSON), 0600))
 			}
-			opts := []ClientOption{WithPullSecret(tc.pullSecret)}
+			opts := []ClientOption{WithPullSecret(tc.pullSecret), stagedInsecureTransport(tc.stagedInsecure)}
 			if tc.defaultAuth {
 				opts = append(opts, WithDefaultAuth())
 			}
@@ -278,6 +289,16 @@ func TestListRegistryReferrers(t *testing.T) {
 			require.Equal(tc.wantPaths, observedPaths)
 		})
 	}
+}
+
+// stagedInsecureTransport marks endpoint insecure; an empty endpoint stages
+// nothing.
+func stagedInsecureTransport(endpoint string) ClientOption {
+	var transport RegistryTransport
+	if endpoint != "" {
+		transport.Insecure = map[string]bool{endpoint: true}
+	}
+	return WithRegistryTransport(transport)
 }
 
 // runReferrersTestInSubprocess isolates the cached containers home resolver.

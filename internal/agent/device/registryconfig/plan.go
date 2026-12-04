@@ -1,6 +1,7 @@
 package registryconfig
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"maps"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
@@ -21,18 +23,66 @@ import (
 )
 
 const (
-	authName = "auth.json"
-	authMode = 0o600
+	authName       = "auth.json"
+	authMode       = 0o600
+	caName         = "ca.crt"
+	systemFileMode = 0o644
+	systemDirMode  = 0o755
+)
+
+var containersConfigDir = filepath.Dir(consts.ContainersRegistriesConfPath)
+
+// outputKind identifies a native file type written by the handler. The empty
+// value is container authentication.
+type outputKind string
+
+const (
+	kindAuth   outputKind = ""
+	kindCA     outputKind = "ca"
+	kindPolicy outputKind = "policy"
 )
 
 type output struct {
+	kind    outputKind
+	path    string
 	account userutil.Account
 	data    []byte
+}
+
+func (o output) name() string { return filepath.Base(o.path) }
+
+func (o output) mode() fs.FileMode {
+	if o.kind == kindAuth {
+		return authMode
+	}
+	return systemFileMode
+}
+
+// owner returns the account that owns the file, or nil for files owned by the
+// agent process.
+func (o output) owner() *fileio.Ownership {
+	if o.kind != kindAuth {
+		return nil
+	}
+	return &fileio.Ownership{UID: o.account.UID, GID: o.account.GID}
+}
+
+// openOutputDir opens the directory that holds file. It returns a nil anchor
+// when only intermediate directories are absent and opts does not create them.
+func openOutputDir(rw fileio.ReadWriter, file output, opts destinationOptions) (fileio.Anchor, error) {
+	if file.kind == kindAuth {
+		return openDestination(rw, file.account, opts)
+	}
+	return openSystemDir(rw, filepath.Dir(file.path), file.name(), opts)
 }
 
 type desiredOutputs struct {
 	files    map[string]output
 	authored config.AuthoredFiles
+	// insecure holds the endpoints that use containers/image insecure mode.
+	insecure map[string]bool
+	// policySuppressed is set when authored policy owns all registry policy.
+	policySuppressed bool
 }
 
 type authEntry struct {
@@ -61,6 +111,13 @@ func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec) (desire
 		return desiredOutputs{}, err
 	}
 	plan := desiredOutputs{files: make(map[string]output), authored: authored}
+	if err := planCertificates(registries, authored, plan.files); err != nil {
+		return desiredOutputs{}, err
+	}
+	plan.policySuppressed = policySuppressed(authored)
+	if !plan.policySuppressed {
+		planPolicy(registries, &plan)
+	}
 	if len(groups) == 0 {
 		return plan, nil
 	}
@@ -89,7 +146,7 @@ func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec) (desire
 		if err != nil {
 			return desiredOutputs{}, fmt.Errorf("encode container authentication: %w", err)
 		}
-		plan.files[path] = output{account: group.account, data: data}
+		plan.files[path] = output{kind: kindAuth, path: path, account: group.account, data: data}
 	}
 	return plan, nil
 }
@@ -117,6 +174,106 @@ func validateResources(resources *[]v1beta1.ConfigResource) ([]v1beta1.RegistryC
 		registries = append(registries, reg)
 	}
 	return registries, nil
+}
+
+// planCertificates adds the CA bundle of each endpoint unless its destination
+// is authored.
+func planCertificates(registries []v1beta1.RegistryConfigResource, authored config.AuthoredFiles, files map[string]output) error {
+	for _, reg := range registries {
+		if reg.CaCrt == nil {
+			continue
+		}
+		if !validEndpointDir(reg.Registry) {
+			return fmt.Errorf("%w: invalid registry endpoint %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(reg.Registry))
+		}
+		data, err := base64.StdEncoding.DecodeString(*reg.CaCrt)
+		if err != nil {
+			return fmt.Errorf("%w: decode CA bundle for %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(reg.Registry))
+		}
+		path := certificatePath(reg.Registry)
+		if _, ok := authored.File(path); ok {
+			continue
+		}
+		files[path] = output{kind: kindCA, path: path, data: data}
+	}
+	return nil
+}
+
+// planPolicy adds the policy aggregate when any endpoint uses insecure mode.
+func planPolicy(registries []v1beta1.RegistryConfigResource, plan *desiredOutputs) {
+	for _, reg := range registries {
+		if transportInsecure(reg) {
+			if plan.insecure == nil {
+				plan.insecure = make(map[string]bool)
+			}
+			plan.insecure[reg.Registry] = true
+		}
+	}
+	if len(plan.insecure) == 0 {
+		return
+	}
+	path := consts.ContainersPolicyAggregatePath
+	plan.files[path] = output{kind: kindPolicy, path: path, data: encodePolicyAggregate(plan.insecure)}
+}
+
+// policySuppressed reports whether an authored file at the main
+// registries.conf or directly in its drop-in directory with a .conf suffix
+// exists. Its presence alone makes all registry policy operator-owned; its
+// contents are never read.
+func policySuppressed(authored config.AuthoredFiles) bool {
+	for path := range authored {
+		if path == consts.ContainersRegistriesConfPath || (filepath.Dir(path) == consts.ContainersRegistriesConfDir && strings.HasSuffix(path, ".conf")) {
+			return true
+		}
+	}
+	return false
+}
+
+// transportInsecure maps rendered transport settings to containers/image
+// insecure mode, which is also the only way containers/image permits HTTP.
+// A CA or credential never relaxes verification.
+func transportInsecure(reg v1beta1.RegistryConfigResource) bool {
+	return reg.Scheme == v1beta1.RegistrySchemeHTTP || (reg.SkipServerVerification != nil && *reg.SkipServerVerification)
+}
+
+// encodePolicyAggregate renders one registries.conf table per endpoint in
+// sorted order, so equivalent inputs always produce identical bytes. Endpoints
+// are validated host[:port] values, which need no TOML escaping beyond quoting.
+func encodePolicyAggregate(insecure map[string]bool) []byte {
+	var b strings.Builder
+	b.WriteString("# Generated by the Flight Control agent. Local changes are overwritten.\n")
+	for _, registry := range slices.Sorted(maps.Keys(insecure)) {
+		fmt.Fprintf(&b, "\n[[registry]]\nlocation = %q\ninsecure = true\n", registry)
+	}
+	return []byte(b.String())
+}
+
+// decodePolicyAggregate recovers the endpoints of an aggregate produced by
+// encodePolicyAggregate. It returns nil for any other content.
+func decodePolicyAggregate(data []byte) map[string]bool {
+	insecure := make(map[string]bool)
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if value, ok := strings.CutPrefix(line, "location = "); ok {
+			registry, err := strconv.Unquote(value)
+			if err != nil {
+				return nil
+			}
+			insecure[registry] = true
+		}
+	}
+	if !bytes.Equal(encodePolicyAggregate(insecure), data) {
+		return nil
+	}
+	return insecure
+}
+
+func certificatePath(registry string) string {
+	return filepath.Join(consts.ContainersCertsDir, registry, caName)
+}
+
+// validEndpointDir reports whether name is usable as a single directory entry.
+func validEndpointDir(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
 }
 
 // ContainerAuthPaths lists the persistent authored authentication candidates for a container account.
@@ -267,15 +424,54 @@ func openDestination(rw fileio.ReadWriter, account userutil.Account, opts destin
 			}
 		}
 	}
-	info, err := a.Lstat(authName)
-	if errors.Is(err, fs.ErrNotExist) || (err == nil && info.IsRegular() && info.Nlink == 1) {
-		return a, nil
+	return checkDestinationFile(a, authName, filepath.Join(account.HomeDir, consts.ContainersAuthRelativePath))
+}
+
+// openSystemDir opens dir beneath /etc/containers, creating missing
+// directories when requested. /etc/containers itself must exist. It returns a
+// nil anchor when only directories beneath it are absent and opts does not
+// create them.
+func openSystemDir(rw fileio.ReadWriter, dir, name string, opts destinationOptions) (fileio.Anchor, error) {
+	rel, err := filepath.Rel(containersConfigDir, dir)
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return nil, fmt.Errorf("%w: invalid destination %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(dir))
 	}
-	_ = a.Close() // Preserve the auth file validation error.
+	a, err := openDirectory(rw, containersConfigDir, opts.readOnly)
 	if err != nil {
 		return nil, err
 	}
-	return nil, fmt.Errorf("%w: %w", deviceerrors.ErrUnsafeFileType, deviceerrors.WithElement(filepath.Join(account.HomeDir, consts.ContainersAuthRelativePath)))
+	for component := range strings.SplitSeq(rel, "/") {
+		if opts.create {
+			if err := a.Revalidate(); err != nil {
+				_ = a.Close() // Preserve the path validation error.
+				return nil, err
+			}
+		}
+		next, err := a.OpenDir(component, fileio.DirOptions{Create: opts.create, Perm: systemDirMode})
+		_ = a.Close() // OpenDir handles durability before returning.
+		if !opts.create && errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		a = next
+	}
+	return checkDestinationFile(a, name, filepath.Join(dir, name))
+}
+
+// checkDestinationFile returns dir when name is absent or a regular file with
+// a single link, and closes dir otherwise.
+func checkDestinationFile(dir fileio.Anchor, name, path string) (fileio.Anchor, error) {
+	info, err := dir.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && info.IsRegular() && info.Nlink == 1) {
+		return dir, nil
+	}
+	_ = dir.Close() // Preserve the destination validation error.
+	if err != nil {
+		return nil, err
+	}
+	return nil, fmt.Errorf("%w: %w", deviceerrors.ErrUnsafeFileType, deviceerrors.WithElement(path))
 }
 
 func checkDirectoryOwner(dir fileio.Anchor, uid uint32) error {
