@@ -22,9 +22,13 @@ const (
 	// checkpoint written under a different version is discarded, which is what
 	// stops a run completed by an earlier build from suppressing work that a
 	// later build would do.
-	packageModeTemplateMigrationVersion = 1
-	// packageModeTemplateMigrationKey is the per-organization checkpoint key.
+	packageModeTemplateMigrationVersion = 3
+	// packageModeTemplateMigrationKey is the per-organization checkpoint key
+	// for live runs.
 	packageModeTemplateMigrationKey = "migration"
+	// packageModeTemplateMigrationKeyDry is the per-organization checkpoint
+	// key for dry-run previews, so a preview never overwrites live progress.
+	packageModeTemplateMigrationKeyDry = "migration-dry"
 	// maxPackageModeTemplateMigrationRetries bounds how many fleet names are
 	// carried in the checkpoint for retry, so one organization's checkpoint
 	// cannot grow without limit.
@@ -40,6 +44,12 @@ const (
 	packageModeMigrationPending  = "pending"
 	packageModeMigrationRunning  = "running"
 	packageModeMigrationComplete = "complete"
+)
+
+// Migration run modes.
+const (
+	packageModeMigrationModeDry  = "dry"
+	packageModeMigrationModeLive = "live"
 )
 
 // PackageModeTemplateMigrationConfig bounds the work performed by one poll.
@@ -106,6 +116,7 @@ type PackageModeFleetTemplateMigrationTask struct {
 	fleetSvc    fleetservice.Service
 	checkpoints checkpointservice.Service
 	config      PackageModeTemplateMigrationConfig
+	mode        string           // "dry" or "live"
 	now         func() time.Time // defaults to time.Now; test-injectable
 }
 
@@ -130,11 +141,16 @@ func NewPackageModeFleetTemplateMigrationTask(
 	if log == nil {
 		log = logrus.New()
 	}
+	mode := packageModeMigrationModeLive
+	if config.DryRun {
+		mode = packageModeMigrationModeDry
+	}
 	return &PackageModeFleetTemplateMigrationTask{
 		log:         log,
 		fleetSvc:    fleetSvc,
 		checkpoints: checkpoints,
 		config:      config,
+		mode:        mode,
 		now:         time.Now,
 	}, nil
 }
@@ -449,9 +465,8 @@ func (t *PackageModeFleetTemplateMigrationTask) queueRetryOrKeepPending(run *mig
 	return true
 }
 
-// applyToFleet classifies one fleet and acts on the classification. Rewriting
-// is not in place yet, so an eligible fleet is counted and left alone.
-func (t *PackageModeFleetTemplateMigrationTask) applyToFleet(_ context.Context, _ uuid.UUID, run *migrationRun, fleet *domain.Fleet) {
+// applyToFleet classifies one fleet and acts on the classification.
+func (t *PackageModeFleetTemplateMigrationTask) applyToFleet(ctx context.Context, orgID uuid.UUID, run *migrationRun, fleet *domain.Fleet) {
 	if fleet == nil || fleet.Metadata.Name == nil {
 		return
 	}
@@ -464,9 +479,62 @@ func (t *PackageModeFleetTemplateMigrationTask) applyToFleet(_ context.Context, 
 		t.rememberDeferred(run, *fleet.Metadata.Name, owner)
 	case dispositionTransform:
 		run.eligible++
+		t.guardFleetOsImage(ctx, orgID, run, fleet)
 	default:
 		run.skipped++
 	}
+}
+
+// guardFleetOsImage rewrites one fleet's OS image so that it is emitted only
+// for devices that can apply it.
+//
+// The fleet is written back exactly as it was read with one string changed, so
+// every other field, including a catalog item reference, round-trips untouched.
+// The resource version that was read goes back with it, which is what makes the
+// write conditional on nothing else having changed the fleet meanwhile.
+func (t *PackageModeFleetTemplateMigrationTask) guardFleetOsImage(ctx context.Context, orgID uuid.UUID, run *migrationRun, fleet *domain.Fleet) {
+	name := *fleet.Metadata.Name
+	current := fleet.Spec.Template.Spec.Os.Image
+	guarded := guardedOsImage(current)
+	if guarded == current {
+		// Nothing would change, so do not write: a write would produce a new
+		// template version and a rollout for no reason.
+		run.skipped++
+		return
+	}
+	if t.config.DryRun {
+		t.log.WithFields(logrus.Fields{"org_id": orgID.String(), "fleet": name}).
+			Info("Would guard fleet template OS image")
+		run.skipped++
+		return
+	}
+
+	updated := *fleet
+	osSpec := *fleet.Spec.Template.Spec.Os
+	osSpec.Image = guarded
+	updated.Spec.Template.Spec.Os = &osSpec
+
+	// Count the attempt, not the success, so a fleet that keeps conflicting
+	// cannot consume the whole poll.
+	run.writes++
+	_, status := t.fleetSvc.ReplaceFleetRequireExisting(ctx, orgID, name, updated)
+	if status.Code == http.StatusNotFound {
+		// The fleet was deleted between our read and this write. Do not
+		// re-create it and do not retry: the fleet is gone.
+		t.log.WithFields(logrus.Fields{
+			"org_id": orgID.String(), "fleet": name,
+		}).Debug("Fleet deleted between read and write, skipping guard")
+		return
+	}
+	if status.Code >= http.StatusBadRequest {
+		run.failed = true
+		t.rememberRetry(run, name)
+		t.log.WithFields(logrus.Fields{
+			"org_id": orgID.String(), "fleet": name, "code": status.Code,
+		}).Info("Deferring fleet template guard to the next poll")
+		return
+	}
+	run.checkpoint.Transformed++
 }
 
 // rememberDeferred records a fleet the migration will not rewrite together with
@@ -532,6 +600,7 @@ func (t *PackageModeFleetTemplateMigrationTask) persist(ctx context.Context, org
 		"org_id":      orgID.String(),
 		"phase":       run.checkpoint.Phase,
 		"processed":   run.processed,
+		"eligible":    run.eligible,
 		"skipped":     run.skipped,
 		"deferred":    run.deferred,
 		"transformed": run.checkpoint.Transformed,
@@ -546,7 +615,7 @@ func (t *PackageModeFleetTemplateMigrationTask) loadCheckpoint(ctx context.Conte
 		Version: packageModeTemplateMigrationVersion,
 		Phase:   packageModeMigrationPending,
 	}
-	raw, status := t.checkpoints.GetCheckpoint(ctx, packageModeTemplateMigrationConsumer, packageModeMigrationCheckpointKey(orgID))
+	raw, status := t.checkpoints.GetCheckpoint(ctx, packageModeTemplateMigrationConsumer, packageModeMigrationCheckpointKey(orgID, t.mode))
 	if status.Code == http.StatusNotFound {
 		return fresh, nil
 	}
@@ -584,12 +653,16 @@ func (t *PackageModeFleetTemplateMigrationTask) persistCheckpoint(ctx context.Co
 	// pattern in internal/delta_worker/tasks/generate/handler.go.
 	writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), packageModeTemplateMigrationPersistTimeout)
 	defer writeCancel()
-	if status := t.checkpoints.SetCheckpoint(writeCtx, packageModeTemplateMigrationConsumer, packageModeMigrationCheckpointKey(orgID), encoded); status.Code >= http.StatusBadRequest {
+	if status := t.checkpoints.SetCheckpoint(writeCtx, packageModeTemplateMigrationConsumer, packageModeMigrationCheckpointKey(orgID, t.mode), encoded); status.Code >= http.StatusBadRequest {
 		return fmt.Errorf("writing migration checkpoint returned %d: %s", status.Code, status.Message)
 	}
 	return nil
 }
 
-func packageModeMigrationCheckpointKey(orgID uuid.UUID) string {
-	return fmt.Sprintf("%s/%s", orgID.String(), packageModeTemplateMigrationKey)
+func packageModeMigrationCheckpointKey(orgID uuid.UUID, mode string) string {
+	key := packageModeTemplateMigrationKey
+	if mode == packageModeMigrationModeDry {
+		key = packageModeTemplateMigrationKeyDry
+	}
+	return fmt.Sprintf("%s/%s", orgID.String(), key)
 }
