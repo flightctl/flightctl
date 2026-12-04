@@ -293,8 +293,8 @@ func registryConfigResources(composition *registryconfig.Composition, files regi
 				return nil, errors.New("registry selection has no endpoint configuration")
 			}
 		case registryconfig.OutcomeUnmatched:
-			// Helm credentials are registry-wide; matching path scopes can still supply endpoint trust and transport.
-			if selection.Need.Consumer != registryconfig.ConsumerHelmChart || !ok {
+			// Helm credentials are registry-wide; this chart's matching path scopes can still supply endpoint settings.
+			if selection.Need.Consumer != registryconfig.ConsumerHelmChart || !selection.EndpointMatched || !ok {
 				continue
 			}
 		default:

@@ -63,6 +63,8 @@ type Selection struct {
 	Scope    string
 	Outcome  Outcome
 	Supplier *domain.Repository
+	// EndpointMatched is set by Compose when an enabled Repository matching this need contributes endpoint settings.
+	EndpointMatched bool
 }
 
 type Composer interface {
