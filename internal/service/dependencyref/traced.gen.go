@@ -78,10 +78,10 @@ func (_d *TracedService) ListDependencyRefsByRefType(ctx context.Context, orgId 
 	return da1, s1
 }
 
-func (_d *TracedService) ListDependencyRefsByRepositoryName(ctx context.Context, orgId uuid.UUID, refType string, repositoryName string) (da1 []model.DependencyRef, s1 domain.Status) {
+func (_d *TracedService) ListDependencyRefsByRepositoryName(ctx context.Context, orgId uuid.UUID, refType string, repositoryName string, limit int, after *model.DependencyRef) (da1 []model.DependencyRef, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "ListDependencyRefsByRepositoryName")
 
-	da1, s1 = _d.inner.ListDependencyRefsByRepositoryName(ctx, orgId, refType, repositoryName)
+	da1, s1 = _d.inner.ListDependencyRefsByRepositoryName(ctx, orgId, refType, repositoryName, limit, after)
 	endSpan(span, s1)
 	return da1, s1
 }

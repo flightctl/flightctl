@@ -85,7 +85,7 @@ var _ = Describe("DependencyRefStore", func() {
 			for _, index := range []string{"idx_dependency_refs_repository", "idx_dependency_refs_device_type"} {
 				Expect(db.Migrator().HasIndex(&model.DependencyRef{}, index)).To(BeTrue(), index)
 			}
-			refs, err := dependencyRefStore.ListByRepositoryName(ctx, orgId, "git", "repo")
+			refs, err := dependencyRefStore.ListByRepositoryName(ctx, orgId, "git", "repo", 2, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(refs).To(HaveLen(1))
 			Expect(refs[0].ResourceKey).To(Equal("git:repo/main"))
@@ -113,7 +113,7 @@ var _ = Describe("DependencyRefStore", func() {
 		}
 		replace(otherOrg, "repo")
 		replace(orgId, "repo", "repo-suffix")
-		refs, err := dependencyRefStore.ListByRepositoryName(ctx, orgId, refType, "repo")
+		refs, err := dependencyRefStore.ListByRepositoryName(ctx, orgId, refType, "repo", 2, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(refs).To(HaveLen(1))
 		Expect(refs[0].OrgID).To(Equal(orgId))
@@ -123,17 +123,48 @@ var _ = Describe("DependencyRefStore", func() {
 		refs, err = dependencyRefStore.ListByRefType(ctx, orgId, refType)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(refs).To(BeEmpty())
-		refs, err = dependencyRefStore.ListByRepositoryName(ctx, otherOrg, refType, "repo")
+		refs, err = dependencyRefStore.ListByRepositoryName(ctx, otherOrg, refType, "repo", 2, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(refs).To(HaveLen(1))
 		Expect(refs[0].OrgID).To(Equal(otherOrg))
 		for _, configRef := range configRefs {
-			refs, err = dependencyRefStore.ListByRepositoryName(ctx, orgId, configRef.RefType, "repo")
+			refs, err = dependencyRefStore.ListByRepositoryName(ctx, orgId, configRef.RefType, "repo", 2, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(refs).To(HaveLen(1))
 			Expect(refs[0].ResourceKey).To(Equal(configRef.ResourceKey))
 		}
 	})
+
+	It("When a Repository has many devices it should return bounded pages in key order", func() {
+		const refType = model.DependencyRefTypeOCIRepository
+		for _, name := range []string{"device-c", "device-a", "device-b"} {
+			_, err := deviceStore.Create(ctx, orgId, &domain.Device{Metadata: domain.ObjectMeta{Name: &name}, Spec: &domain.DeviceSpec{}}, nil)
+			Expect(err).NotTo(HaveOccurred())
+			_, _, _, err = deviceStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
+				m.Rendered = &devicestore.DeviceRendered{}
+				m.OCIRepositoryAssociations = &[]string{"repo"}
+				return nil
+			})
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		var after *model.DependencyRef
+		for _, name := range []string{"device-a", "device-b", "device-c"} {
+			refs, err := dependencyRefStore.ListByRepositoryName(ctx, orgId, refType, "repo", 1, after)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(refs).To(HaveLen(1))
+			Expect(refs[0].DeviceName).To(Equal(&name))
+			after = &refs[0]
+		}
+		refs, err := dependencyRefStore.ListByRepositoryName(ctx, orgId, refType, "repo", 1, after)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(refs).To(BeEmpty())
+	})
+
+	DescribeTable("When the Repository lookup limit is non-positive it should reject the request", func(limit int) {
+		_, err := dependencyRefStore.ListByRepositoryName(ctx, orgId, model.DependencyRefTypeOCIRepository, "repo", limit, nil)
+		Expect(err).To(MatchError("dependency reference page limit must be positive"))
+	}, Entry("zero limit", 0), Entry("negative limit", -1))
 
 	It("When a fleet is deleted it should keep OCI associations for its devices", func() {
 		const fleetName, deviceName = "fleet", "device"
@@ -154,7 +185,7 @@ var _ = Describe("DependencyRefStore", func() {
 			Expect(err).NotTo(HaveOccurred())
 		}
 		list := func() []model.DependencyRef {
-			refs, err := dependencyRefStore.ListByRepositoryName(ctx, orgId, model.DependencyRefTypeOCIRepository, "repo")
+			refs, err := dependencyRefStore.ListByRepositoryName(ctx, orgId, model.DependencyRefTypeOCIRepository, "repo", 2, nil)
 			Expect(err).NotTo(HaveOccurred())
 			return refs
 		}
@@ -187,7 +218,7 @@ var _ = Describe("DependencyRefStore", func() {
 			})).To(Succeed())
 		}
 		expectConsumers := func(tenant uuid.UUID, names ...string) {
-			refs, err := dependencyRefStore.ListByRepositoryName(ctx, tenant, typ, "repo")
+			refs, err := dependencyRefStore.ListByRepositoryName(ctx, tenant, typ, "repo", len(names)+1, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(refs).To(HaveLen(len(names)))
 			for _, name := range names {

@@ -478,7 +478,7 @@ var _ = Describe("DeviceRender", func() {
 				published, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
 				Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
 				Expect(published.Version()).To(Equal(version))
-				refs, st := dependencyrefSvc.ListDependencyRefsByRepositoryName(ctx, orgId, refType, repoName)
+				refs, st := dependencyrefSvc.ListDependencyRefsByRepositoryName(ctx, orgId, refType, repoName, 2, nil)
 				Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
 				if !associated {
 					Expect(refs).To(BeEmpty())
@@ -596,7 +596,7 @@ var _ = Describe("DeviceRender", func() {
 			Expect(condition).NotTo(BeNil())
 			Expect(condition.Status).To(Equal(api.ConditionStatusFalse))
 			Expect(condition.Message).To(Equal(message))
-			refs, st := dependencyrefSvc.ListDependencyRefsByRepositoryName(ctx, orgId, refType, repoName)
+			refs, st := dependencyrefSvc.ListDependencyRefsByRepositoryName(ctx, orgId, refType, repoName, 2, nil)
 			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
 			if previous {
 				Expect(refs).To(HaveLen(1))
@@ -627,7 +627,7 @@ var _ = Describe("DeviceRender", func() {
 			Expect(logic.RenderDevice(ctx, orgId, event)).To(Succeed())
 			published, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
 			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
-			refs, st = dependencyrefSvc.ListDependencyRefsByRepositoryName(ctx, orgId, refType, repoName)
+			refs, st = dependencyrefSvc.ListDependencyRefsByRepositoryName(ctx, orgId, refType, repoName, 2, nil)
 			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
 			Expect(refs).To(BeEmpty())
 			Expect(published.Spec.Os.Image).To(Equal("quay.io/team/new:v2"))

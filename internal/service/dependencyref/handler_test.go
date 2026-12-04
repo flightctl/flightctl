@@ -31,6 +31,8 @@ type fakeDependencyRefStore struct {
 	listedRefType                  string
 	listedOrg                      uuid.UUID
 	listedRepository               string
+	listedLimit                    int
+	listedAfter                    *model.DependencyRef
 	pollInterval                   time.Duration
 	secretNamespace                string
 	secretName                     string
@@ -58,8 +60,9 @@ func (f *fakeDependencyRefStore) ListByRefType(_ context.Context, _ uuid.UUID, r
 	return f.refsByType, nil
 }
 
-func (f *fakeDependencyRefStore) ListByRepositoryName(_ context.Context, orgID uuid.UUID, refType, repositoryName string) ([]model.DependencyRef, error) {
+func (f *fakeDependencyRefStore) ListByRepositoryName(_ context.Context, orgID uuid.UUID, refType, repositoryName string, limit int, after *model.DependencyRef) ([]model.DependencyRef, error) {
 	f.listedOrg, f.listedRefType, f.listedRepository = orgID, refType, repositoryName
+	f.listedLimit, f.listedAfter = limit, after
 	return f.refsByType, f.err
 }
 
@@ -245,12 +248,17 @@ func TestListDependencyRefsByRepositoryName(t *testing.T) {
 			h, store := newTestHandler()
 			store.refsByType, store.err = tc.refs, tc.err
 			orgID := uuid.New()
-			refs, status := h.ListDependencyRefsByRepositoryName(t.Context(), orgID, "oci-repository", "repo")
+			const limit = 4
+			deviceName := "device-a"
+			after := &model.DependencyRef{ResourceKey: "oci-repository:repo", DeviceName: &deviceName}
+			refs, status := h.ListDependencyRefsByRepositoryName(t.Context(), orgID, "oci-repository", "repo", limit, after)
 			require.Equal(t, tc.code, status.Code)
 			require.Equal(t, tc.refs, refs)
 			require.Equal(t, orgID, store.listedOrg)
 			require.Equal(t, "oci-repository", store.listedRefType)
 			require.Equal(t, "repo", store.listedRepository)
+			require.Equal(t, limit, store.listedLimit)
+			require.Equal(t, after, store.listedAfter)
 		})
 	}
 }

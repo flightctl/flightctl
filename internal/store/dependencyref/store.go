@@ -2,6 +2,7 @@ package dependencyref
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/store/storeutil"
 	"github.com/google/uuid"
+	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -19,7 +21,8 @@ type Store interface {
 	InitialMigration(ctx context.Context) error
 	Upsert(ctx context.Context, orgID uuid.UUID, ref *model.DependencyRef) error
 	ListByRefType(ctx context.Context, orgID uuid.UUID, refType string) ([]model.DependencyRef, error)
-	ListByRepositoryName(ctx context.Context, orgID uuid.UUID, refType, repositoryName string) ([]model.DependencyRef, error)
+	// ListByRepositoryName returns up to limit references. Pass nil for the first page and the last reference to continue.
+	ListByRepositoryName(ctx context.Context, orgID uuid.UUID, refType, repositoryName string, limit int, after *model.DependencyRef) ([]model.DependencyRef, error)
 	// ReplaceOCIRepositoryRefs requires the device write to be part of the same transaction.
 	ReplaceOCIRepositoryRefs(ctx context.Context, orgID uuid.UUID, deviceName string, repositoryNames []string) error
 	DeleteByFleet(ctx context.Context, orgID uuid.UUID, fleetName string) error
@@ -87,9 +90,16 @@ func (s *DependencyRefStore) ListByRefType(ctx context.Context, orgID uuid.UUID,
 	return refs, nil
 }
 
-func (s *DependencyRefStore) ListByRepositoryName(ctx context.Context, orgID uuid.UUID, refType, repositoryName string) ([]model.DependencyRef, error) {
+func (s *DependencyRefStore) ListByRepositoryName(ctx context.Context, orgID uuid.UUID, refType, repositoryName string, limit int, after *model.DependencyRef) ([]model.DependencyRef, error) {
+	if limit <= 0 {
+		return nil, errors.New("dependency reference page limit must be positive")
+	}
+	query := s.getDB(ctx).Where("org_id = ? AND ref_type = ? AND repository_name = ?", orgID, refType, repositoryName)
+	if after != nil {
+		query = query.Where("(resource_key, fleet_name, device_name) > (?, ?, ?)", after.ResourceKey, lo.FromPtr(after.FleetName), lo.FromPtr(after.DeviceName))
+	}
 	var refs []model.DependencyRef
-	err := s.getDB(ctx).Where("org_id = ? AND ref_type = ? AND repository_name = ?", orgID, refType, repositoryName).Find(&refs).Error
+	err := query.Order("resource_key, fleet_name, device_name").Limit(limit).Find(&refs).Error
 	return refs, storeutil.ErrorFromGormError(err)
 }
 
