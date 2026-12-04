@@ -53,12 +53,13 @@ func TestHelmPullAuth(t *testing.T) {
 	for _, tc := range []struct {
 		name                         string
 		liveHelm, generated, managed bool
+		withdrawLiveHelm             bool
 		authoredPaths                []string
 		err                          error
 		want                         string
 	}{
 		{name: "When Helm auth is staged it should win over live Helm auth", liveHelm: true, generated: true, want: "staged"},
-		{name: "When only the committed Helm file remains it should retain live auth during preparation", liveHelm: true, managed: true, want: consts.HelmRegistryConfigPath},
+		{name: "When live Helm auth is withdrawn it should recheck the unmanaged fallback", liveHelm: true, withdrawLiveHelm: true, want: consts.HelmRegistryConfigPath},
 		{name: "When legacy root container auth is unmanaged it should be available as fallback", want: consts.RootContainersAuthPath},
 		{name: "When root container auth is managed it should never serve the chart", managed: true},
 		{name: "When fallback provenance is unreadable it should fail closed", err: provenanceErr},
@@ -112,7 +113,7 @@ func TestHelmPullAuth(t *testing.T) {
 			resolver.BeforeUpdate(desired)
 			options := resolver.Options(PullConfigSpec{
 				Paths: []string{consts.HelmRegistryConfigPath, consts.RootContainersAuthPath}, OptionFn: client.WithPullSecret,
-				UseDeliveredRegistryConfig: true, HelmChartAuth: true,
+				UseDeliveredRegistryConfig: true,
 			})
 			exec := executer.NewMockExecuter(gomock.NewController(t))
 			args := []string{"pull", "oci://charts.example.com/team/chart", "--untar", "--destination", "/tmp/charts", "--version", "1.0.0"}
@@ -120,15 +121,21 @@ func TestHelmPullAuth(t *testing.T) {
 				if tc.want == "staged" {
 					exec.EXPECT().ExecuteWithContextFromDir(gomock.Any(), "", "helm", append(args, "--registry-config", stagedPath), gomock.Any()).Return("", "", 0)
 				} else {
+					pullArgs := args
 					if tc.want != "" {
-						args = append(args, "--registry-config", tc.want)
+						pullArgs = append(pullArgs, "--registry-config", tc.want)
 					}
-					exec.EXPECT().ExecuteWithContext(gomock.Any(), "helm", args).Return("", "", 0)
+					exec.EXPECT().ExecuteWithContext(gomock.Any(), "helm", pullArgs).Return("", "", 0)
 				}
 			}
 			helm := client.NewHelm(logger, exec, rw, "/tmp", poll.Config{})
 			err = helm.Pull(t.Context(), chartRef, "/tmp/charts", options()...)
 			require.ErrorIs(t, err, tc.err)
+			if tc.withdrawLiveHelm {
+				require.NoError(t, rw.RemoveFile(consts.HelmRegistryConfigPath))
+				exec.EXPECT().ExecuteWithContext(gomock.Any(), "helm", append(args, "--registry-config", consts.RootContainersAuthPath)).Return("", "", 0)
+				require.NoError(t, helm.Pull(t.Context(), chartRef, "/tmp/charts", options()...))
+			}
 		})
 	}
 }
