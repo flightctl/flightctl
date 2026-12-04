@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
@@ -196,6 +197,8 @@ func applyRenderedDeltaEstimates(device *model.Device, estimates *DeviceDeltaEst
 type DeviceMutation struct {
 	Device   *domain.Device
 	Rendered *DeviceRendered
+	// StoredRendered reads the rendered fields from this attempt's snapshot.
+	StoredRendered func() (*DeviceRendered, error)
 	// PreserveGeneration keeps metadata.generation unchanged on PersistUpdate
 	// even when Spec changes (e.g. decommission historically did not bump it).
 	PreserveGeneration bool
@@ -213,7 +216,7 @@ func (m *DeviceMutation) Resource() *domain.Device { return m.Device }
 func (m *DeviceMutation) SetResource(device *domain.Device) { m.Device = device }
 
 func (m *DeviceMutation) Clone() (store.ResourceMutation[domain.Device], error) {
-	out := &DeviceMutation{PreserveGeneration: m.PreserveGeneration}
+	out := &DeviceMutation{PreserveGeneration: m.PreserveGeneration, StoredRendered: m.StoredRendered}
 	if m.RepositoryRefs != nil {
 		refs := append([]string{}, (*m.RepositoryRefs)...)
 		out.RepositoryRefs = &refs
@@ -276,6 +279,7 @@ type DeviceApplyFunc func(m *DeviceMutation) error
 
 type mutateConfig struct {
 	withTimestamp                        bool
+	withStoredRendered                   bool
 	allowDecommissionManagedLabelCleanup bool
 	preserveOmittedManagedLabels         bool
 	explicitLabelRemovalPaths            map[string]struct{}
@@ -289,6 +293,14 @@ type MutateOption func(*mutateConfig)
 func WithTimestamp() MutateOption {
 	return func(c *mutateConfig) {
 		c.withTimestamp = true
+	}
+}
+
+// WithStoredRendered supplies a lazy reader for the mutation's stored rendered snapshot.
+func WithStoredRendered() MutateOption {
+	return func(c *mutateConfig) {
+		c.withTimestamp = true
+		c.withStoredRendered = true
 	}
 }
 
@@ -868,14 +880,15 @@ func (s *DeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, 
 	if previous != nil && lo.FromPtr(previous.Metadata.Name) != name {
 		previous = nil
 	}
-	// previous without LastSeen would defeat WithTimestamp on attempt 0; force a joined load.
-	if cfg.withTimestamp && previous != nil && (previous.Status == nil || previous.Status.LastSeen == nil) {
+	// The joined load supplies the rendered snapshot and LastSeen.
+	if cfg.withStoredRendered || cfg.withTimestamp && previous != nil && (previous.Status == nil || previous.Status.LastSeen == nil) {
 		previous = nil
 	}
 
+	var storedRendered func() (*DeviceRendered, error)
 	hooks := store.MutateHooks[domain.Device]{
 		Wrap: func(device *domain.Device) store.ResourceMutation[domain.Device] {
-			return &DeviceMutation{Device: device}
+			return &DeviceMutation{Device: device, StoredRendered: storedRendered}
 		},
 		PersistCreate: func(ctx context.Context, orgId uuid.UUID, m store.ResourceMutation[domain.Device]) (*domain.Device, error) {
 			dm := m.(*DeviceMutation)
@@ -917,11 +930,20 @@ func (s *DeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, 
 	}
 	if cfg.withTimestamp {
 		hooks.Load = func(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, error) {
-			device, err := s.getWithTimestamp(ctx, orgId, name)
+			storedRendered = nil
+			row, err := s.loadWithTimestamp(ctx, orgId, name)
 			if errors.Is(err, flterrors.ErrResourceNotFound) {
 				return nil, nil
 			}
-			return device, err
+			if err != nil {
+				return nil, err
+			}
+			if cfg.withStoredRendered {
+				storedRendered = sync.OnceValues(func() (*DeviceRendered, error) {
+					return storedDeviceRendered(ctx, &row.Device)
+				})
+			}
+			return row.ToApiResource()
 		}
 	}
 
@@ -1259,6 +1281,14 @@ func preserveDeltaEstimatesFromSnapshot(updated, existing *model.Device) {
 }
 
 func (s *DeviceStore) getWithTimestamp(ctx context.Context, orgId uuid.UUID, name string, opts ...model.APIResourceOption) (*domain.Device, error) {
+	row, err := s.loadWithTimestamp(ctx, orgId, name)
+	if err != nil {
+		return nil, err
+	}
+	return row.ToApiResource(opts...)
+}
+
+func (s *DeviceStore) loadWithTimestamp(ctx context.Context, orgId uuid.UUID, name string) (*model.DeviceWithTimestamp, error) {
 	var deviceModel model.DeviceWithTimestamp
 	// LEFT JOIN so a devices row without a device_timestamps row still loads
 	// (LastSeen nil → disconnected), instead of masquerading as not-found/create.
@@ -1272,11 +1302,35 @@ func (s *DeviceStore) getWithTimestamp(ctx context.Context, orgId uuid.UUID, nam
 	if device.RowsAffected == 0 {
 		return nil, flterrors.ErrResourceNotFound
 	}
-	ret, err := deviceModel.ToApiResource(opts...)
+	return &deviceModel, nil
+}
+
+func storedDeviceRendered(ctx context.Context, row *model.Device) (*DeviceRendered, error) {
+	if row.Annotations[domain.DeviceAnnotationRenderedVersion] == "" {
+		return nil, nil
+	}
+	config, apps, resources, err := row.DecryptRenderedFields(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return ret, nil
+	rendered := &DeviceRendered{Config: string(config), Applications: string(apps), ConfigResources: string(resources)}
+	if row.RenderedOs != nil {
+		rendered.OsImage = row.RenderedOs.Data.Image
+		rendered.DeltaImage = row.RenderedOs.Data.DeltaImage
+	}
+	if row.ServiceConditions != nil && row.ServiceConditions.Data.DeltaEstimates != nil {
+		stored := row.ServiceConditions.Data.DeltaEstimates
+		rendered.DeltaEstimates = &DeviceDeltaEstimates{
+			ApplicationDeltaSizes: make(map[string]*string, len(stored.Applications)),
+		}
+		if stored.OS != nil {
+			rendered.DeltaEstimates.OSDeltaSize = stored.OS.DeltaSize
+		}
+		for name, estimate := range stored.Applications {
+			rendered.DeltaEstimates.ApplicationDeltaSizes[name] = estimate.DeltaSize
+		}
+	}
+	return rendered, nil
 }
 
 func (s *DeviceStore) Get(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, error) {
@@ -1532,7 +1586,10 @@ var firmwareHoldSQL = fmt.Sprintf(`(COALESCE(jsonb_typeof(spec -> 'firmware'), '
 	COALESCE(status -> 'firmware' -> 'attempt' ->> 'phase', '') NOT IN ('%s', '%s', '%s')))`,
 	domain.FirmwareAttemptPhaseSucceeded, domain.FirmwareAttemptPhaseFailed, domain.FirmwareAttemptPhaseCanceled)
 
-// CompletionCounts is used for finding if a rollout batch is complete or to set the success percentage of the batch.
+var capabilityBlockedSQL = fmt.Sprintf(`COALESCE(service_conditions->'conditions' @> '[{"type":"%s","status":"%s"}]'::jsonb, false)`,
+	domain.ConditionTypeDeviceAgentCompatible, domain.ConditionStatusFalse)
+
+// CompletionCounts counts devices eligible to complete the rollout batch, excluding capability-blocked devices.
 // The result is a count of devices grouped by some fields:
 // - rendered_template_version: taken from the annotation 'device-controller/renderedTemplateVersion'
 // - summary_status: taken from the field 'status.summary.status'
@@ -1562,9 +1619,9 @@ func (s *DeviceStore) CompletionCounts(ctx context.Context, orgId uuid.UUID, own
 						    LIMIT 1
 							) subquery ON TRUE
 						     where
-						        org_id = ? and owner = ? and annotations ? '%s' and deleted_at is null
+						        org_id = ? and owner = ? and annotations ? '%s' and deleted_at is null and not %s
 						        group by same_rendered_version, updating_reason, same_template_version, update_timed_out`,
-		domain.DeviceAnnotationRenderedVersion, firmwareHoldSQL, domain.DeviceAnnotationRenderedTemplateVersion, domain.DeviceAnnotationSelectedForRollout),
+		domain.DeviceAnnotationRenderedVersion, firmwareHoldSQL, domain.DeviceAnnotationRenderedTemplateVersion, domain.DeviceAnnotationSelectedForRollout, capabilityBlockedSQL),
 		templateVersion,
 		updateTimeoutValue,
 		orgId,
@@ -1668,7 +1725,7 @@ func (s *DeviceStore) CountByLabels(ctx context.Context, orgId uuid.UUID, listPa
 
 	args := lo.Interleave(lo.ToAnySlice(groupBy), lo.Map(labelSymbols, func(s string, _ int) any { return gorm.Expr(quoteIdentifier(s)) }))
 	args = append(args, gorm.Expr("status -> 'summary' ->> 'status' <> 'Unknown'"), gorm.Expr("connected"))
-	args = append(args, gorm.Expr("status -> 'summary' ->> 'status' <> 'Unknown' and status -> 'config' ->> 'renderedVersion' <> annotations ->> ?",
+	args = append(args, gorm.Expr("status -> 'summary' ->> 'status' <> 'Unknown' and status -> 'config' ->> 'renderedVersion' <> annotations ->> ? and not "+capabilityBlockedSQL,
 		domain.DeviceAnnotationRenderedVersion), gorm.Expr("busy_connected"))
 
 	query.Select(strings.Join(selectList, ","), args...)
@@ -1833,24 +1890,26 @@ func (s *DeviceStore) processAwaitingReconnectAnnotation(ctx context.Context, or
 		s.log.Infof("Device %s is up to date, will be set to online status", deviceName)
 	}
 
-	// Use raw SQL with parameterized queries to avoid JSON path syntax issues
-	sql := `
+	sql := fmt.Sprintf(`
 		UPDATE devices
 		SET
-			annotations = (annotations - $1) || CASE
-				WHEN $2 THEN jsonb_build_object($3::text, 'true')
+			annotations = (annotations - ?::text) || CASE
+				WHEN ? THEN jsonb_build_object(?::text, 'true')
 				ELSE '{}'::jsonb
 			END,
 			status = jsonb_set(
 				jsonb_set(
-					jsonb_set(COALESCE(status, '{}'::jsonb), '{summary}', jsonb_build_object('status', $4::text, 'info', $5::text), true),
-					'{updated}', jsonb_build_object('status', $9::text), true
+					jsonb_set(COALESCE(status, '{}'::jsonb), '{summary}', jsonb_build_object('status', ?::text, 'info', ?::text), true),
+					'{updated}', CASE WHEN %s
+						THEN COALESCE(status->'updated', '{}'::jsonb) || jsonb_build_object('status', ?::text)
+						ELSE jsonb_build_object('status', ?::text)
+					END, true
 				),
-				'{config,renderedVersion}', to_jsonb($8::text), true
+				'{config,renderedVersion}', to_jsonb(?::text), true
 			),
 			resource_version = COALESCE(resource_version, 0) + 1
-		WHERE org_id = $6 AND name = $7 AND deleted_at IS NULL
-	`
+		WHERE org_id = ? AND name = ? AND deleted_at IS NULL
+	`, capabilityBlockedSQL)
 
 	var status string
 	if willBeConflictPaused {
@@ -1882,10 +1941,11 @@ func (s *DeviceStore) processAwaitingReconnectAnnotation(ctx context.Context, or
 		domain.DeviceAnnotationConflictPaused,
 		status,
 		infoMessage,
+		domain.DeviceUpdatedStatusOutOfDate,
+		updatedStatus,
+		deviceReportedVersionStr,
 		orgId,
 		deviceName,
-		deviceReportedVersionStr,
-		updatedStatus,
 	)
 	err := store.ErrorFromGormError(result.Error)
 	if err != nil {

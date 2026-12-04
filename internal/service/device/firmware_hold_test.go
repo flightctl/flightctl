@@ -131,16 +131,12 @@ func TestUpdateRenderedDeviceFirmwareHold(t *testing.T) {
 		assert.Equal(t, writes, st.device.deviceWrites)
 	})
 
-	t.Run("When firmware state appears before an unchanged render marks the spec valid it should hold instead", func(t *testing.T) {
+	t.Run("When the stored device has firmware state an unchanged render should hold instead", func(t *testing.T) {
 		st, ev, svc := newTestHandler()
 		orgId := uuid.New()
 		holdTestDevice(t, st, orgId, nil, nil, nil)
 		st.device.devices["dev"].Status.Conditions = []domain.Condition{{Type: domain.ConditionTypeDeviceSpecValid, Status: domain.ConditionStatusFalse, Reason: "Invalid"}}
-		st.device.beforeMutate = func(call int) {
-			if call == 2 {
-				st.device.devices["dev"].Status.Firmware = holdTestAttempt(domain.FirmwareAttemptPhaseStaging)
-			}
-		}
+		st.device.devices["dev"].Status.Firmware = holdTestAttempt(domain.FirmwareAttemptPhaseStaging)
 
 		status := svc.UpdateRenderedDevice(context.Background(), orgId, "dev", "config", "apps", "", "hash", "", nil, false, nil)
 

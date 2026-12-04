@@ -22,6 +22,35 @@ func (s *stubFleetStore) Get(_ context.Context, _ uuid.UUID, _ string, _ ...flee
 	return s.fleet, nil
 }
 
+func TestBlockedDeviceUpdatedStatusPrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name, owner  string
+		disconnected bool
+		updating     bool
+		wantSummary  domain.DeviceSummaryStatusType
+	}{
+		{name: "standalone is disconnected", disconnected: true, wantSummary: domain.DeviceSummaryStatusUnknown},
+		{name: "fleet member is updating", owner: "Fleet/fleet", updating: true, wantSummary: domain.DeviceSummaryStatusOnline},
+	} {
+		t.Run("When a blocked "+tc.name+" it should report OutOfDate without losing other signals", func(t *testing.T) {
+			status := domain.NewDeviceStatus()
+			status.LastSeen = lo.ToPtr(time.Now())
+			if tc.disconnected {
+				status.LastSeen = lo.ToPtr(time.Now().Add(-2 * domain.DeviceDisconnectedTimeout))
+			}
+			status.Conditions = []domain.Condition{{Type: domain.ConditionTypeDeviceAgentCompatible, Status: domain.ConditionStatusFalse}}
+			if tc.updating {
+				status.Conditions = append(status.Conditions, domain.Condition{Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusTrue})
+			}
+			device := &domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr("device"), Owner: lo.ToPtr(tc.owner)}, Status: &status}
+			UpdateServiceSideStatus(context.Background(), uuid.New(), device, &stubFleetStore{}, logrus.New())
+			assert.Equal(t, domain.DeviceUpdatedStatusOutOfDate, status.Updated.Status)
+			assert.Equal(t, tc.wantSummary, status.Summary.Status)
+			assert.Equal(t, tc.updating, device.IsUpdating())
+		})
+	}
+}
+
 func TestComputeDeviceStatusChanges_DeviceUpdateFailed(t *testing.T) {
 	ctx := context.Background()
 	orgId := uuid.New()

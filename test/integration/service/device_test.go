@@ -2173,6 +2173,12 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			const payload = `[{"name":"registry:quay.io","type":"registry","registry":"quay.io","scheme":"https","skipServerVerification":false,"access":[{"scope":"","authentication":{"authType":"docker","username":"device","password":"publication-sentinel"},"consumers":[{"type":"os"}]}]}]`
 			_, status := suite.Device.CreateDevice(suite.Ctx, suite.OrgID, api.Device{Metadata: api.ObjectMeta{Name: lo.ToPtr(name)}, Spec: &api.DeviceSpec{}})
 			Expect(status.Code).To(Equal(int32(201)))
+			report := api.NewDeviceStatus()
+			report.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
+			_, status = suite.Device.ReplaceDeviceStatus(suite.Ctx, suite.OrgID, name, api.Device{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(name)}, Status: &report,
+			}, false)
+			Expect(status.Code).To(Equal(int32(200)), status.Message)
 			publish := func(collection string, force bool) domain.Status {
 				return suite.Device.UpdateRenderedDevice(suite.Ctx, suite.OrgID, name, "[]", "[]", collection, "stable-hash", "os-image", nil, force, nil)
 			}

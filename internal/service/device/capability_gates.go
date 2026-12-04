@@ -1,0 +1,103 @@
+package device
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/flightctl/flightctl/internal/domain"
+	devicestore "github.com/flightctl/flightctl/internal/store/device"
+	"github.com/flightctl/flightctl/internal/util"
+	"github.com/samber/lo"
+)
+
+const unsupportedCapabilitiesReason = "UnsupportedCapabilities"
+
+type capabilityGate struct {
+	requires         func(gateInput) (bool, error)
+	withholdRendered func(*devicestore.DeviceRendered)
+}
+
+type gateInput struct {
+	Device         *domain.Device
+	Candidate      *devicestore.DeviceRendered
+	StoredRendered func() (*devicestore.DeviceRendered, error)
+}
+
+var capabilityGates = map[domain.AgentCapability]capabilityGate{
+	domain.AgentCapabilityConfigResources: {
+		requires: func(in gateInput) (bool, error) {
+			if strings.TrimSpace(in.Candidate.ConfigResources) == "" {
+				return false, nil
+			}
+			var resources []json.RawMessage
+			if err := json.Unmarshal([]byte(in.Candidate.ConfigResources), &resources); err != nil {
+				return false, fmt.Errorf("decoding rendered configuration resources: %w", err)
+			}
+			return len(resources) != 0, nil
+		},
+		withholdRendered: func(candidate *devicestore.DeviceRendered) { candidate.ConfigResources = "[]" },
+	},
+}
+
+// IsCapabilityBlocked identifies the intentional hold returned by a rendered write.
+func IsCapabilityBlocked(status domain.Status) bool {
+	return status.Code == http.StatusConflict && status.Reason == unsupportedCapabilitiesReason
+}
+
+func missingCapabilities(in gateInput, definitions []domain.AgentCapabilityDefinition, gates map[domain.AgentCapability]capabilityGate) (string, error) {
+	var info *domain.DeviceSystemInfo
+	if in.Device.Status != nil {
+		info = &in.Device.Status.SystemInfo
+	}
+	decommissioning := in.Device.Spec != nil && in.Device.Spec.Decommissioning != nil
+	var missing []string
+	var withholders []func(*devicestore.DeviceRendered)
+	for _, definition := range definitions {
+		gate, ok := gates[definition.Name]
+		if !ok || definition.Supported(info) {
+			continue
+		}
+		required, err := gate.requires(in)
+		if err != nil {
+			return "", err
+		}
+		if !required {
+			continue
+		}
+		if decommissioning {
+			if gate.withholdRendered != nil {
+				withholders = append(withholders, gate.withholdRendered)
+			}
+		} else {
+			missing = append(missing, definition.Description)
+		}
+	}
+	for _, withhold := range withholders {
+		withhold(in.Candidate)
+	}
+	slices.Sort(missing)
+	return strings.Join(missing, ", "), nil
+}
+
+func recordCapabilityBlock(device *domain.Device, missing, specHash string) (string, bool) {
+	message := fmt.Sprintf("Device agent does not support: %s. Upgrade the agent before applying this configuration.", missing)
+	conditionChanged := setRenderedCondition(device, domain.Condition{
+		Type:    domain.ConditionTypeDeviceAgentCompatible,
+		Status:  domain.ConditionStatusFalse,
+		Reason:  unsupportedCapabilitiesReason,
+		Message: message,
+	})
+	ann := util.EnsureMap(lo.FromPtr(device.Metadata.Annotations))
+	storedHash, hasHash := ann[domain.DeviceAnnotationRenderedSpecHash]
+	markersChanged := !hasHash || storedHash != specHash
+	ann[domain.DeviceAnnotationRenderedSpecHash] = specHash
+	if template, ok := ann[domain.DeviceAnnotationTemplateVersion]; ok {
+		markersChanged = markersChanged || ann[domain.DeviceAnnotationRenderedTemplateVersion] != template
+		ann[domain.DeviceAnnotationRenderedTemplateVersion] = template
+	}
+	device.Metadata.Annotations = &ann
+	return message, conditionChanged || markersChanged
+}
