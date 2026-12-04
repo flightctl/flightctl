@@ -10,26 +10,21 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
-	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/samber/lo"
 )
 
-func checkRenderedDeviceOptions(device *domain.Device, options []RenderedDeviceOptions) (*model.OCIRepositoryAssociationSet, error) {
-	var associations *model.OCIRepositoryAssociationSet
+func checkRenderedDeviceOptions(device *domain.Device, options []RenderedDeviceOptions) (*[]string, error) {
+	var associations *[]string
 	for _, option := range options {
 		if option.ExpectedGeneration != nil && lo.FromPtr(device.Metadata.Generation) != *option.ExpectedGeneration {
 			return nil, flterrors.ErrResourceVersionConflict
 		}
-		if set := option.OCIRepositoryAssociations; set != nil {
-			owner := ""
-			if set.FleetName != "" {
-				owner = util.ResourceOwner(domain.FleetKind, set.FleetName)
-			}
-			if lo.FromPtr(device.Metadata.Owner) != owner {
-				return nil, flterrors.ErrResourceVersionConflict
-			}
-			associations = set
+		if option.ExpectedOwner != nil && lo.FromPtr(device.Metadata.Owner) != *option.ExpectedOwner {
+			return nil, flterrors.ErrResourceVersionConflict
+		}
+		if option.OCIRepositoryAssociations != nil {
+			associations = option.OCIRepositoryAssociations
 		}
 	}
 	return associations, nil

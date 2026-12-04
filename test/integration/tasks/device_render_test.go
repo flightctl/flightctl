@@ -493,7 +493,13 @@ var _ = Describe("DeviceRender", func() {
 			Expect(logic.RenderDevice(ctx, orgId, event)).To(Succeed())
 			expectPublished("1", true)
 			setApplications(false, unnamedApp)
-			Expect(logic.RenderDevice(ctx, orgId, event)).To(MatchError(ContainSubstring("Upgrade the agent")))
+			Expect(logic.RenderDevice(ctx, orgId, event)).To(Succeed())
+			blocked, st := deviceSvc.GetDevice(ctx, orgId, deviceName)
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+			condition := api.FindStatusCondition(blocked.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)
+			Expect(condition).NotTo(BeNil())
+			Expect(condition.Status).To(Equal(api.ConditionStatusFalse))
+			Expect(condition.Reason).To(Equal("UnsupportedCapabilities"))
 			expectPublished("1", true)
 			setApplications(true, badApp)
 			Expect(logic.RenderDevice(ctx, orgId, event)).To(HaveOccurred())
@@ -566,7 +572,7 @@ var _ = Describe("DeviceRender", func() {
 			if previous {
 				_, _, _, err := deviceStore.Mutate(ctx, orgId, deviceName, nil, func(m *devicestore.DeviceMutation) error {
 					m.Rendered = old
-					m.OCIRepositoryAssociations = &model.OCIRepositoryAssociationSet{RepositoryNames: []string{repoName}}
+					m.OCIRepositoryAssociations = &[]string{repoName}
 					return nil
 				})
 				Expect(err).NotTo(HaveOccurred())

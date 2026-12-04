@@ -26,7 +26,12 @@ func TestRenderDeviceCapabilityEventRechecksWithoutForcing(t *testing.T) {
 	devices.EXPECT().GetDevice(gomock.Any(), orgID, name).Return(device, statusOK)
 	devices.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, name, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
 	devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), "", gomock.Any(), false,
-		gomock.Any(), deviceservice.RenderedDeviceOptions{CapabilityRecheck: true, ExpectedGeneration: lo.ToPtr(int64(0))}).
+		gomock.Any(), deviceservice.RenderedDeviceOptions{
+			ExpectedGeneration:        lo.ToPtr(int64(0)),
+			ExpectedOwner:             lo.ToPtr(""),
+			CapabilityRecheck:         true,
+			OCIRepositoryAssociations: lo.ToPtr([]string(nil)),
+		}).
 		Return(domain.NewFailureStatus(409, "UnsupportedCapabilities", "agent support required"))
 	logic := NewDeviceRenderLogic(logrus.New(), devices, nil, nil, nil, newTestKVStore(), &config.Config{})
 	require.NoError(t, logic.RenderDevice(ctx, orgID, newDepChangeEvent(name, "device:agentCapabilities", "configResources")))

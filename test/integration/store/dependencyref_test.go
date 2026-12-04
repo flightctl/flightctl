@@ -77,12 +77,12 @@ var _ = Describe("DependencyRefStore", func() {
 			adminDB, err := testdb.OpenMinimalAdminDB(adminCfg, log)
 			Expect(err).NotTo(HaveOccurred())
 			defer testdb.CloseDB(adminDB)
-			Expect(adminDB.Exec(`DROP INDEX idx_dependency_refs_repository, idx_dependency_refs_device_type, idx_dependency_refs_fleet_type`).Error).To(Succeed())
+			Expect(adminDB.Exec(`DROP INDEX idx_dependency_refs_repository, idx_dependency_refs_device_type`).Error).To(Succeed())
 			Expect(db.Exec(`INSERT INTO dependency_refs (org_id, resource_key, ref_type, repository_name) VALUES (?, 'git:repo/main', 'git', 'repo')`, orgId).Error).To(Succeed())
 			for range 2 {
 				Expect(dependencyrefstore.NewDependencyRefStore(adminDB, log).InitialMigration(ctx)).To(Succeed())
 			}
-			for _, index := range []string{"idx_dependency_refs_repository", "idx_dependency_refs_device_type", "idx_dependency_refs_fleet_type"} {
+			for _, index := range []string{"idx_dependency_refs_repository", "idx_dependency_refs_device_type"} {
 				Expect(db.Migrator().HasIndex(&model.DependencyRef{}, index)).To(BeTrue(), index)
 			}
 			refs, err := dependencyRefStore.ListByRepositoryName(ctx, orgId, "git", "repo")
@@ -108,7 +108,7 @@ var _ = Describe("DependencyRefStore", func() {
 		Expect(dependencyRefStore.ReplaceByStandaloneDevice(ctx, orgId, device, configRefs)).To(Succeed())
 		replace := func(tenant uuid.UUID, repositories ...string) {
 			Expect(db.Transaction(func(tx *gorm.DB) error {
-				return dependencyrefstore.NewDependencyRefStore(tx, log).ReplaceOCIRepositoryRefs(ctx, tenant, device, model.OCIRepositoryAssociationSet{RepositoryNames: repositories})
+				return dependencyrefstore.NewDependencyRefStore(tx, log).ReplaceOCIRepositoryRefs(ctx, tenant, device, repositories)
 			})).To(Succeed())
 		}
 		replace(otherOrg, "repo")
@@ -135,9 +135,45 @@ var _ = Describe("DependencyRefStore", func() {
 		}
 	})
 
+	It("When a fleet is deleted it should keep OCI associations for its devices", func() {
+		const fleetName, deviceName = "fleet", "device"
+		fleet := fleetstore.NewFleetStore(db, log)
+		_, err := fleet.Create(ctx, orgId, &domain.Fleet{Metadata: domain.ObjectMeta{Name: lo.ToPtr(fleetName)}})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = deviceStore.Create(ctx, orgId, &domain.Device{Metadata: domain.ObjectMeta{
+			Name: lo.ToPtr(deviceName), Owner: lo.ToPtr("Fleet/" + fleetName),
+		}, Spec: &domain.DeviceSpec{}}, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		publish := func(repositories ...string) {
+			_, _, _, err := deviceStore.Mutate(ctx, orgId, deviceName, nil, func(m *devicestore.DeviceMutation) error {
+				m.Rendered = &devicestore.DeviceRendered{}
+				m.OCIRepositoryAssociations = &repositories
+				return nil
+			})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		list := func() []model.DependencyRef {
+			refs, err := dependencyRefStore.ListByRepositoryName(ctx, orgId, model.DependencyRefTypeOCIRepository, "repo")
+			Expect(err).NotTo(HaveOccurred())
+			return refs
+		}
+
+		publish("repo")
+		before := list()
+		Expect(before).To(HaveLen(1))
+		Expect(before[0].DeviceName).To(Equal(lo.ToPtr(deviceName)))
+		Expect(before[0].FleetName).To(Equal(lo.ToPtr("")))
+		Expect(fleet.Delete(ctx, orgId, fleetName, nil)).To(Succeed())
+		Expect(list()).To(Equal(before))
+		publish("repo")
+		Expect(list()).To(Equal(before))
+		publish()
+		Expect(list()).To(BeEmpty())
+	})
+
 	It("When consumers are deleted it should remove only their OCI associations", func() {
-		fleetSvc := fleetstore.NewFleetStore(db, log)
-		fleetName, standalone, owned := "fleet", "standalone", "owned"
+		const standalone, otherDevice = "standalone", "other-device"
 		const typ = model.DependencyRefTypeOCIRepository
 		otherOrg := uuid.New()
 		Expect(testutil.CreateTestOrganization(ctx, organizationStore, otherOrg)).To(Succeed())
@@ -145,12 +181,10 @@ var _ = Describe("DependencyRefStore", func() {
 			_, err := deviceStore.Create(ctx, tenant, &domain.Device{Metadata: domain.ObjectMeta{Name: &device}, Spec: &domain.DeviceSpec{}}, nil)
 			Expect(err).NotTo(HaveOccurred())
 		}
-		replace := func(tenant uuid.UUID, device, fleet string) error {
-			return db.Transaction(func(tx *gorm.DB) error {
-				return dependencyrefstore.NewDependencyRefStore(tx, log).ReplaceOCIRepositoryRefs(ctx, tenant, device, model.OCIRepositoryAssociationSet{
-					FleetName: fleet, RepositoryNames: []string{"repo"},
-				})
-			})
+		replace := func(tenant uuid.UUID, device string) {
+			Expect(db.Transaction(func(tx *gorm.DB) error {
+				return dependencyrefstore.NewDependencyRefStore(tx, log).ReplaceOCIRepositoryRefs(ctx, tenant, device, []string{"repo"})
+			})).To(Succeed())
 		}
 		expectConsumers := func(tenant uuid.UUID, names ...string) {
 			refs, err := dependencyRefStore.ListByRepositoryName(ctx, tenant, typ, "repo")
@@ -160,47 +194,39 @@ var _ = Describe("DependencyRefStore", func() {
 				Expect(refs).To(ContainElement(HaveField("DeviceName", Equal(lo.ToPtr(name)))))
 			}
 		}
-		_, err := fleetSvc.Create(ctx, orgId, &domain.Fleet{Metadata: domain.ObjectMeta{Name: &fleetName}, Spec: domain.FleetSpec{}})
-		Expect(err).NotTo(HaveOccurred())
 		addDevice(orgId, standalone)
-		addDevice(orgId, owned)
-		addDevice(otherOrg, owned)
-		Expect(replace(orgId, standalone, "")).To(Succeed())
-		Expect(replace(orgId, owned, fleetName)).To(Succeed())
-		Expect(replace(otherOrg, owned, "")).To(Succeed())
-		Expect(dependencyRefStore.Upsert(ctx, orgId, &model.DependencyRef{RefType: "git", ResourceKey: "git:repo/main", DeviceName: &standalone})).To(Succeed())
-		expectConsumers(orgId, standalone, owned)
+		addDevice(orgId, otherDevice)
+		addDevice(otherOrg, otherDevice)
+		replace(orgId, standalone)
+		replace(orgId, otherDevice)
+		replace(otherOrg, otherDevice)
+		Expect(dependencyRefStore.Upsert(ctx, orgId, &model.DependencyRef{RefType: "git", ResourceKey: "git:repo/main", DeviceName: lo.ToPtr(standalone)})).To(Succeed())
+		expectConsumers(orgId, standalone, otherDevice)
 
 		deleted, err := deviceStore.Delete(ctx, orgId, standalone, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(deleted).To(BeTrue())
-		expectConsumers(orgId, owned)
+		expectConsumers(orgId, otherDevice)
 		refs, err := dependencyRefStore.ListByRefType(ctx, orgId, "git")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(refs).To(HaveLen(1))
 		addDevice(orgId, standalone)
-		Expect(replace(orgId, standalone, "")).To(Succeed())
+		replace(orgId, standalone)
 		Expect(dependencyRefStore.DeleteByDevice(ctx, orgId, standalone)).To(Succeed())
-		expectConsumers(orgId, standalone, owned)
+		expectConsumers(orgId, standalone, otherDevice)
 		refs, err = dependencyRefStore.ListByRefType(ctx, orgId, "git")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(refs).To(BeEmpty())
 
-		Expect(fleetSvc.Delete(ctx, orgId, fleetName, nil)).To(Succeed())
-		expectConsumers(orgId, standalone)
-		Expect(replace(orgId, owned, fleetName)).ToNot(Succeed())
-		expectConsumers(otherOrg, owned)
-
-		for _, name := range []string{standalone, owned} {
+		for _, name := range []string{standalone, otherDevice} {
 			_, err := deviceStore.Delete(ctx, orgId, name, nil)
 			Expect(err).NotTo(HaveOccurred())
 		}
 		// Organization deletion requires its device rows to be gone. Seed a dangling association to exercise its cleanup directly.
-		Expect(db.Create(&model.DependencyRef{OrgID: orgId, ResourceKey: "oci-repository:repo", RefType: typ, DeviceName: &standalone, RepositoryName: lo.ToPtr("repo")}).Error).To(Succeed())
+		Expect(db.Create(&model.DependencyRef{OrgID: orgId, ResourceKey: "oci-repository:repo", RefType: typ, DeviceName: lo.ToPtr(standalone), RepositoryName: lo.ToPtr("repo")}).Error).To(Succeed())
 		Expect(db.Delete(&model.Organization{ID: orgId}).Error).To(Succeed())
 		expectConsumers(orgId)
-		Expect(replace(orgId, standalone, "")).ToNot(Succeed())
-		expectConsumers(otherOrg, owned)
+		expectConsumers(otherOrg, otherDevice)
 	})
 
 	Context("When upserting and listing by ref type", func() {

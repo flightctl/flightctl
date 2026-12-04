@@ -1545,10 +1545,11 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 				if err != nil {
 					return err
 				}
-				m.OCIRepositoryAssociations = associations
 				if associations != nil && candidate.ConfigResources != renderedConfigResources {
-					m.OCIRepositoryAssociations = &model.OCIRepositoryAssociationSet{FleetName: associations.FleetName}
+					// Capability gating withheld registry configuration during decommissioning.
+					associations = &[]string{}
 				}
+				m.OCIRepositoryAssociations = associations
 			}
 			if recovering {
 				setRenderedCondition(device, domain.Condition{Type: domain.ConditionTypeDeviceAgentCompatible, Status: domain.ConditionStatusTrue, Reason: "Compatible"})

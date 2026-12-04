@@ -59,16 +59,18 @@ func TestRenderedOCIAssociationReplacement(t *testing.T) {
 	provider.EXPECT().NewPubSubPublisher(gomock.Any(), gomock.Any()).Return(nil, nil)
 	provider.EXPECT().NewPubSubSubscriber(gomock.Any(), gomock.Any()).Return(nil, nil)
 	require.NoError(t, rendered.Bus.Initialize(t.Context(), renderVersionTestKV{}, provider, time.Second, logrus.New()))
-	populated := &model.OCIRepositoryAssociationSet{RepositoryNames: []string{"repo"}}
-	empty := &model.OCIRepositoryAssociationSet{}
+	populated := &[]string{"repo"}
+	empty := &[]string{}
 	for _, tc := range []struct {
-		name, hash string
-		owner      *string
-		refs       *model.OCIRepositoryAssociationSet
-		generation int64
-		held       bool
-		conflict   bool
-		wantWrite  bool
+		name, hash      string
+		owner           *string
+		refs            *[]string
+		generation      int64
+		held            bool
+		conflict        bool
+		blocked         bool
+		decommissioning bool
+		wantWrite       bool
 	}{
 		{name: "When publication succeeds it should forward the replacement", hash: "next", refs: populated, generation: 7, wantWrite: true},
 		{name: "When publication has no OCI needs it should forward an empty replacement", hash: "next", refs: empty, generation: 7, wantWrite: true},
@@ -77,6 +79,8 @@ func TestRenderedOCIAssociationReplacement(t *testing.T) {
 		{name: "When generation changes it should reject new OCI associations", hash: "next", refs: empty, generation: 6, conflict: true},
 		{name: "When fleet ownership changes it should reject new OCI associations", hash: "next", refs: empty, generation: 7, owner: lo.ToPtr("Fleet/new"), conflict: true},
 		{name: "When firmware holds publication it should leave OCI refs alone", hash: "next", refs: empty, generation: 7, held: true},
+		{name: "When capability blocks publication it should keep the previous OCI refs", hash: "next", refs: populated, generation: 7, blocked: true},
+		{name: "When decommissioning withholds registry configuration it should clear the OCI refs", hash: "next", refs: populated, generation: 7, decommissioning: true, wantWrite: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st, _, svc := newTestHandler()
@@ -86,21 +90,38 @@ func TestRenderedOCIAssociationReplacement(t *testing.T) {
 				firmware = &domain.FirmwareSpec{}
 			}
 			holdTestDevice(t, st, orgID, tc.owner, firmware, nil)
-			st.device.devices["dev"].Metadata.Generation = lo.ToPtr(int64(7))
-			status := svc.UpdateRenderedDevice(t.Context(), orgID, "dev", "new-config", "new-apps", "", tc.hash, "os:2", nil, false, nil,
-				RenderedDeviceOptions{ExpectedGeneration: &tc.generation, OCIRepositoryAssociations: tc.refs})
+			device := st.device.devices["dev"]
+			device.Metadata.Generation = lo.ToPtr(int64(7))
+			var configResources string
+			var wantRefs *[]string
+			if tc.wantWrite {
+				wantRefs = tc.refs
+			}
+			if tc.blocked || tc.decommissioning {
+				configResources = `[{"name":"registry:example.com"}]`
+				previous := &[]string{"previous-repo"}
+				st.device.publishedOCIRefs = previous
+				wantRefs = previous
+			}
+			if tc.decommissioning {
+				device.Spec.Decommissioning = &domain.DeviceDecommission{Target: domain.DeviceDecommissionTargetTypeUnenroll}
+				wantRefs = empty
+			}
+			status := svc.UpdateRenderedDevice(t.Context(), orgID, "dev", "new-config", "new-apps", configResources, tc.hash, "os:2", nil, false, nil,
+				RenderedDeviceOptions{ExpectedGeneration: &tc.generation, ExpectedOwner: lo.ToPtr(""), OCIRepositoryAssociations: tc.refs})
 			switch {
 			case tc.conflict:
 				require.EqualValues(t, http.StatusConflict, status.Code)
 			case tc.held:
 				require.True(t, IsFirmwareHold(status), status.Message)
+			case tc.blocked:
+				require.True(t, IsCapabilityBlocked(status), status.Message)
 			default:
 				require.EqualValues(t, http.StatusOK, status.Code, status.Message)
 			}
-			if tc.wantWrite {
-				require.Equal(t, tc.refs, st.device.publishedOCIRefs)
-			} else {
-				require.Nil(t, st.device.publishedOCIRefs)
+			require.Equal(t, wantRefs, st.device.publishedOCIRefs)
+			if tc.decommissioning {
+				require.Equal(t, "[]", st.device.rendered["dev"].ConfigResources)
 			}
 		})
 	}

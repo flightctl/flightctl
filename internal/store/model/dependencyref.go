@@ -160,22 +160,15 @@ func (StringArray) GormDataType() string {
 
 const DependencyRefTypeOCIRepository = "oci-repository"
 
-// OCIRepositoryAssociationSet carries the names of Repositories used in a device's delivered registry configuration.
-// An empty fleet name identifies a standalone device.
-type OCIRepositoryAssociationSet struct {
-	FleetName       string
-	RepositoryNames []string
-}
-
 // DependencyRef maps a fleet or device to a named external dependency.
 type DependencyRef struct {
-	OrgID       uuid.UUID `gorm:"type:uuid;primaryKey;index:idx_dependency_refs_repository,priority:1;index:idx_dependency_refs_device_type,priority:1;index:idx_dependency_refs_fleet_type,priority:1"`
+	OrgID       uuid.UUID `gorm:"type:uuid;primaryKey"`
 	ResourceKey string    `gorm:"primaryKey"` // e.g. "git:repo/ref", "http:repo/path", "secret:ns/name"
-	FleetName   *string   `gorm:"primaryKey;default:'';index:idx_dependency_refs_fleet_type,priority:2"`
-	DeviceName  *string   `gorm:"primaryKey;default:'';index:idx_dependency_refs_device_type,priority:2"`
+	FleetName   *string   `gorm:"primaryKey;default:''"`
+	DeviceName  *string   `gorm:"primaryKey;default:''"`
 
-	RefType             string  `gorm:"index:idx_dependency_refs_repository,priority:2;index:idx_dependency_refs_device_type,priority:3;index:idx_dependency_refs_fleet_type,priority:3"`
-	RepositoryName      *string `gorm:"index:idx_dependency_refs_repository,priority:3"`
+	RefType             string
+	RepositoryName      *string
 	Revision            *string
 	HTTPSuffix          *string
 	SecretName          *string

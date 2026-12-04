@@ -63,7 +63,7 @@ func (f *fakeDependencyRefStore) ListByRepositoryName(_ context.Context, orgID u
 	return f.refsByType, f.err
 }
 
-func (f *fakeDependencyRefStore) ReplaceOCIRepositoryRefs(_ context.Context, _ uuid.UUID, _ string, _ model.OCIRepositoryAssociationSet) error {
+func (f *fakeDependencyRefStore) ReplaceOCIRepositoryRefs(_ context.Context, _ uuid.UUID, _ string, _ []string) error {
 	return f.err
 }
 

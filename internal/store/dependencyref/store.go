@@ -21,7 +21,7 @@ type Store interface {
 	ListByRefType(ctx context.Context, orgID uuid.UUID, refType string) ([]model.DependencyRef, error)
 	ListByRepositoryName(ctx context.Context, orgID uuid.UUID, refType, repositoryName string) ([]model.DependencyRef, error)
 	// ReplaceOCIRepositoryRefs requires the device write to be part of the same transaction.
-	ReplaceOCIRepositoryRefs(ctx context.Context, orgID uuid.UUID, deviceName string, set model.OCIRepositoryAssociationSet) error
+	ReplaceOCIRepositoryRefs(ctx context.Context, orgID uuid.UUID, deviceName string, repositoryNames []string) error
 	DeleteByFleet(ctx context.Context, orgID uuid.UUID, fleetName string) error
 	DeleteByDevice(ctx context.Context, orgID uuid.UUID, deviceName string) error
 	ReplaceByFleet(ctx context.Context, orgID uuid.UUID, fleetName string, refs []model.DependencyRef) error
@@ -59,7 +59,7 @@ func (s *DependencyRefStore) InitialMigration(ctx context.Context) error {
 		if err := tx.AutoMigrate(&model.DependencyRef{}); err != nil {
 			return err
 		}
-		return migrateOCIAssociationCleanup(tx)
+		return migrateOCIAssociations(tx)
 	})
 }
 
@@ -135,36 +135,17 @@ func (s *DependencyRefStore) ReplaceByStandaloneDevice(ctx context.Context, orgI
 	return s.replaceConfigRefs(ctx, orgID, "fleet_name = '' AND device_name = ?", []any{deviceName}, refs)
 }
 
-func (s *DependencyRefStore) ReplaceOCIRepositoryRefs(ctx context.Context, orgID uuid.UUID, deviceName string, set model.OCIRepositoryAssociationSet) error {
-	refs := make([]model.DependencyRef, 0, len(set.RepositoryNames))
-	for _, name := range set.RepositoryNames {
+func (s *DependencyRefStore) ReplaceOCIRepositoryRefs(ctx context.Context, orgID uuid.UUID, deviceName string, repositoryNames []string) error {
+	refs := make([]model.DependencyRef, 0, len(repositoryNames))
+	for _, name := range repositoryNames {
 		refs = append(refs, model.DependencyRef{
-			ResourceKey: ociRepositoryKeyPrefix + name,
-			FleetName:   &set.FleetName, DeviceName: &deviceName,
-			RefType: model.DependencyRefTypeOCIRepository, RepositoryName: &name,
+			ResourceKey:    ociRepositoryKeyPrefix + name,
+			DeviceName:     &deviceName,
+			RefType:        model.DependencyRefTypeOCIRepository,
+			RepositoryName: &name,
 		})
 	}
-	return s.getDB(ctx).Transaction(func(tx *gorm.DB) error {
-		if len(refs) > 0 {
-			if err := lockOCIAssociationParents(tx, orgID, set.FleetName); err != nil {
-				return err
-			}
-		}
-		return replaceRefs(tx, orgID, []string{model.DependencyRefTypeOCIRepository}, "device_name = ?", []any{deviceName}, refs)
-	})
-}
-
-// The device write holds its row lock. Keep the other parents live until the delete hooks can see the new rows.
-func lockOCIAssociationParents(tx *gorm.DB, orgID uuid.UUID, fleetName string) error {
-	lock := clause.Locking{Strength: "KEY SHARE"}
-	if err := tx.Clauses(lock).Select("id").Take(&model.Organization{}, "id = ?", orgID).Error; err != nil {
-		return storeutil.ErrorFromGormError(err)
-	}
-	if fleetName != "" {
-		err := tx.Clauses(lock).Select("name").Take(&model.Fleet{}, "org_id = ? AND name = ? AND spec IS NOT NULL", orgID, fleetName).Error
-		return storeutil.ErrorFromGormError(err)
-	}
-	return nil
+	return replaceRefs(s.getDB(ctx), orgID, []string{model.DependencyRefTypeOCIRepository}, "device_name = ?", []any{deviceName}, refs)
 }
 
 func validateConfigRef(ref model.DependencyRef) error {

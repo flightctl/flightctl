@@ -211,7 +211,7 @@ type DeviceMutation struct {
 	// FleetDependencyRefs is committed atomically with the owner-checked device update.
 	FleetDependencyRefs *[]model.DependencyRef
 	// OCIRepositoryAssociations is committed atomically with the rendered output.
-	OCIRepositoryAssociations *model.OCIRepositoryAssociationSet
+	OCIRepositoryAssociations *[]string
 }
 
 func (m *DeviceMutation) hasReferenceUpdates() bool {
@@ -236,11 +236,8 @@ func (m *DeviceMutation) Clone() (store.ResourceMutation[domain.Device], error) 
 		out.FleetDependencyRefs = refs
 	}
 	if m.OCIRepositoryAssociations != nil {
-		associations, err := store.CloneJSON(m.OCIRepositoryAssociations)
-		if err != nil {
-			return nil, err
-		}
-		out.OCIRepositoryAssociations = associations
+		refs := append([]string{}, (*m.OCIRepositoryAssociations)...)
+		out.OCIRepositoryAssociations = &refs
 	}
 	if m.Device != nil {
 		cloned, err := store.CloneJSON(m.Device)
