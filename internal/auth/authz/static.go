@@ -23,6 +23,11 @@ type StaticAuthZ struct {
 //  1. A specific resource entry always overrides the wildcard "*".
 //  2. An empty verb list (e.g. "resource": {}) is an explicit denial.
 //  3. If no specific entry exists, the wildcard verbs apply.
+//
+// A resource may also be named explicitly where the wildcard would already
+// grant it (e.g. "devices/logs"), so that the grant is deliberate and survives
+// any future narrowing of "*". Note that doing so also narrows the verb set to
+// the ones listed, by rule 1.
 var resourcePermissions = map[string]map[string][]string{
 	v1beta1.RoleOrgAdmin: {
 		"*": {"*"}, // Org admin has access to all resources and all operations within their organization
@@ -52,10 +57,12 @@ var resourcePermissions = map[string]map[string][]string{
 		"devices/applications/lifecycle":   {"update"},      // stop/start/restart a device's application
 		"fleets/applications/lifecycle":    {"update"},      // stop/start an application across a fleet
 		"devices/enrollmenthooks/override": {"update"},      // ManualOverride a failed enrollment hook
+		"devices/logs":                     {"get"},         // Structured device log retrieval, independent of console access
 		"*":                                {"get", "list"}, // Default read access for other resources
 	},
 	v1beta1.RoleViewer: {
 		"*":                                {"get", "list"}, // Default read access to all resources
+		"devices/logs":                     {"get"},         // Structured device log retrieval, independent of console access
 		"devices/console":                  {},              // Explicitly denied - console access requires operator or admin role
 		"devices/applications/console":     {},              // Explicitly denied - console access requires operator or admin role
 		"imageexports/download":            {},              // Explicitly denied - empty list overrides wildcard

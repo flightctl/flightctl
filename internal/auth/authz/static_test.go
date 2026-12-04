@@ -401,6 +401,57 @@ func TestStaticAuthZ_CheckPermission(t *testing.T) {
 			op:       "update",
 			expected: false,
 		},
+		// Structured device log retrieval RBAC. The subresource is granted
+		// independently of console access in both directions.
+		{
+			name:     "When a viewer gets device logs it should be allowed",
+			roles:    []string{v1beta1.RoleViewer},
+			resource: "devices/logs",
+			op:       "get",
+			expected: true,
+		},
+		{
+			name:     "When an operator gets device logs it should be allowed",
+			roles:    []string{v1beta1.RoleOperator},
+			resource: "devices/logs",
+			op:       "get",
+			expected: true,
+		},
+		{
+			name:     "When an admin gets device logs it should be allowed",
+			roles:    []string{v1beta1.RoleAdmin},
+			resource: "devices/logs",
+			op:       "get",
+			expected: true,
+		},
+		{
+			name:     "When an org-admin gets device logs it should be allowed",
+			roles:    []string{v1beta1.RoleOrgAdmin},
+			resource: "devices/logs",
+			op:       "get",
+			expected: true,
+		},
+		{
+			name:     "When an installer gets device logs it should be denied",
+			roles:    []string{v1beta1.RoleInstaller},
+			resource: "devices/logs",
+			op:       "get",
+			expected: false,
+		},
+		{
+			name:     "When a viewer lists device logs it should be denied",
+			roles:    []string{v1beta1.RoleViewer},
+			resource: "devices/logs",
+			op:       "list",
+			expected: false,
+		},
+		{
+			name:     "When an operator lists device logs it should be denied",
+			roles:    []string{v1beta1.RoleOperator},
+			resource: "devices/logs",
+			op:       "list",
+			expected: false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -478,6 +529,10 @@ func TestStaticAuthZ_GetUserPermissions(t *testing.T) {
 				{
 					Resource:   "devices/enrollmenthooks/override",
 					Operations: []string{"update"},
+				},
+				{
+					Resource:   "devices/logs",
+					Operations: []string{"get"},
 				},
 				{
 					Resource:   "enrollmenthookpolicies",
@@ -562,6 +617,10 @@ func TestStaticAuthZ_GetUserPermissions(t *testing.T) {
 					Operations: []string{}, // Explicitly denied - ManualOverride requires operator or admin role
 				},
 				{
+					Resource:   "devices/logs",
+					Operations: []string{"get"}, // Granted independently of console access
+				},
+				{
 					Resource:   "imageexports/download",
 					Operations: []string{}, // Explicitly denied
 				},
@@ -624,6 +683,10 @@ func TestStaticAuthZ_GetUserPermissions(t *testing.T) {
 				{
 					Resource:   "devices/enrollmenthooks/override",
 					Operations: []string{}, // Explicitly denied by viewer, installer does not grant it
+				},
+				{
+					Resource:   "devices/logs",
+					Operations: []string{"get"}, // Granted by viewer, installer does not grant it
 				},
 				{
 					Resource:   "enrollmentrequests",
@@ -1270,4 +1333,78 @@ func TestResourcePermissions_AllRolesDefined(t *testing.T) {
 	}
 
 	assert.Len(t, permissions, len(roles), "resourcePermissions contains roles beyond the known set")
+}
+
+// TestResourcePermissions_DeviceLogsSubresource pins the devices/logs grant and
+// its independence from console access. The subresource exists so log access can
+// be granted without devices/console, which carries arbitrary command execution,
+// so this test guards both halves of that separation: that the grant is explicit
+// rather than inherited from the "*" wildcard (and so survives any future
+// narrowing of it), and that adding it changed no console permission on any role.
+func TestResourcePermissions_DeviceLogsSubresource(t *testing.T) {
+	const (
+		logsResource    = "devices/logs"
+		consoleResource = "devices/console"
+		appConsole      = "devices/applications/console"
+	)
+
+	permissions := GetResourcePermissions()
+
+	for _, role := range []string{v1beta1.RoleViewer, v1beta1.RoleOperator} {
+		t.Run("When the "+role+" role is inspected it should grant devices/logs explicitly with only the get verb", func(t *testing.T) {
+			ops, exists := permissions[role][logsResource]
+			require.True(t, exists, "role %q has no explicit %q entry; the grant must not rely on the wildcard", role, logsResource)
+			assert.Equal(t, []string{"get"}, ops)
+		})
+	}
+
+	for _, role := range []string{v1beta1.RoleOrgAdmin, v1beta1.RoleAdmin, v1beta1.RoleInstaller} {
+		t.Run("When the "+role+" role is inspected it should have no explicit devices/logs entry", func(t *testing.T) {
+			_, exists := permissions[role][logsResource]
+			assert.False(t, exists, "role %q unexpectedly names %q; only viewer and operator receive it", role, logsResource)
+		})
+	}
+
+	t.Run("When the viewer role is inspected its console denials should be unchanged", func(t *testing.T) {
+		for _, resource := range []string{consoleResource, appConsole} {
+			ops, exists := permissions[v1beta1.RoleViewer][resource]
+			require.True(t, exists, "viewer lost its explicit %q denial", resource)
+			assert.Empty(t, ops, "viewer's %q denial must stay an empty verb list", resource)
+		}
+	})
+
+	t.Run("When the operator role is inspected its console access should stay inherited from the wildcard", func(t *testing.T) {
+		operatorPerms := permissions[v1beta1.RoleOperator]
+		for _, resource := range []string{consoleResource, appConsole} {
+			_, exists := operatorPerms[resource]
+			assert.False(t, exists, "operator gained an explicit %q entry; its console access is inherited and must stay that way", resource)
+		}
+		assert.ElementsMatch(t, []string{"get", "list"}, operatorPerms["*"],
+			"operator's wildcard changed, which would alter its inherited console access")
+	})
+
+	t.Run("When permissions are expanded for the ClusterRole generator it should emit devices/logs for viewer and operator only", func(t *testing.T) {
+		// Mirrors genroles: devices/logs reaches the expansion through the
+		// explicit role entries, independently of the OpenAPI-derived list.
+		allResources := []string{"devices", consoleResource, appConsole}
+
+		for _, role := range []string{v1beta1.RoleViewer, v1beta1.RoleOperator} {
+			expanded := ExpandPermissions(permissions[role], allResources)
+			assert.Equal(t, []string{"get"}, expanded[logsResource],
+				"role %q should expand to a get-only %q rule", role, logsResource)
+		}
+
+		viewerExpanded := ExpandPermissions(permissions[v1beta1.RoleViewer], allResources)
+		assert.NotContains(t, viewerExpanded, consoleResource, "viewer must not gain a console rule")
+		assert.NotContains(t, viewerExpanded, appConsole, "viewer must not gain an application console rule")
+
+		operatorExpanded := ExpandPermissions(permissions[v1beta1.RoleOperator], allResources)
+		assert.ElementsMatch(t, []string{"get", "list"}, operatorExpanded[consoleResource],
+			"operator's inherited console rule must be unchanged")
+		assert.ElementsMatch(t, []string{"get", "list"}, operatorExpanded[appConsole],
+			"operator's inherited application console rule must be unchanged")
+
+		installerExpanded := ExpandPermissions(permissions[v1beta1.RoleInstaller], allResources)
+		assert.NotContains(t, installerExpanded, logsResource, "installer must not gain a device log rule")
+	})
 }
