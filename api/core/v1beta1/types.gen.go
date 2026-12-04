@@ -2839,11 +2839,17 @@ type FirmwareStatus struct {
 	// ObservedAt Time at which the firmware status was observed.
 	ObservedAt time.Time `json:"observedAt"`
 
-	// Support FirmwareSupportStatus reports whether the agent can manage firmware on the device and which updater releases it can run. Agents that support firmware report it even when no firmware is managed.
-	Support FirmwareSupportStatus `json:"support"`
+	// ObservedBootTimeNs Diagnostic monotonic nanoseconds since boot when the observation was collected.
+	ObservedBootTimeNs *int64 `json:"observedBootTimeNs,omitempty"`
+
+	// ReportSequence Durable sequence for ordering firmware reports across boots. Required on full firmware status writes. Older stored statuses may omit it.
+	ReportSequence *int64 `json:"reportSequence,omitempty"`
+
+	// Support FirmwareSupportStatus reports whether the agent can manage firmware on the device and which updater releases it can run. Agents report readiness even when no firmware is managed. Omission of support from a firmware status means eligibility is unknown.
+	Support *FirmwareSupportStatus `json:"support,omitempty"`
 }
 
-// FirmwareSupportStatus FirmwareSupportStatus reports whether the agent can manage firmware on the device and which updater releases it can run. Agents that support firmware report it even when no firmware is managed.
+// FirmwareSupportStatus FirmwareSupportStatus reports whether the agent can manage firmware on the device and which updater releases it can run. Agents report readiness even when no firmware is managed. Omission of support from a firmware status means eligibility is unknown.
 type FirmwareSupportStatus struct {
 	// ApiVersion Version of the firmware support contract that the agent reports.
 	ApiVersion int `json:"apiVersion"`

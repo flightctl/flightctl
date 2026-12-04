@@ -153,6 +153,19 @@ func (d *ManagementDelegate) PatchDeviceStatus(
 	return m.PatchDeviceStatus(ctx, name, patch, rcb...)
 }
 
+func (d *ManagementDelegate) PatchDeviceStatusWithResult(
+	ctx context.Context,
+	name string,
+	patch api.PatchRequest,
+	rcb ...agentclient.RequestEditorFn,
+) (*api.Device, error) {
+	m, err := d.mgmt()
+	if err != nil {
+		return nil, err
+	}
+	return m.PatchDeviceStatusWithResult(ctx, name, patch, rcb...)
+}
+
 func (d *ManagementDelegate) CreateCertificateSigningRequest(
 	ctx context.Context,
 	csr api.CertificateSigningRequest,

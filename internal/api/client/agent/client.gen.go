@@ -992,6 +992,7 @@ type PatchDeviceStatusResponse struct {
 	JSON401      *externalRef0.Status
 	JSON403      *externalRef0.Status
 	JSON404      *externalRef0.Status
+	JSON409      *externalRef0.Status
 	JSON429      *externalRef0.Status
 	JSON503      *externalRef0.Status
 }
@@ -1027,6 +1028,7 @@ type ReplaceDeviceStatusResponse struct {
 	JSON400      *externalRef0.Status
 	JSON401      *externalRef0.Status
 	JSON404      *externalRef0.Status
+	JSON409      *externalRef0.Status
 	JSON429      *externalRef0.Status
 }
 
@@ -1635,6 +1637,13 @@ func ParsePatchDeviceStatusResponse(rsp *http.Response) (*PatchDeviceStatusRespo
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest externalRef0.Status
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
 		var dest externalRef0.Status
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -1695,6 +1704,13 @@ func ParseReplaceDeviceStatusResponse(rsp *http.Response) (*ReplaceDeviceStatusR
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest externalRef0.Status
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
 		var dest externalRef0.Status
