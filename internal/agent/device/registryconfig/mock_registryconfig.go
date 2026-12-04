@@ -83,6 +83,21 @@ func (mr *MockManagerMockRecorder) Cleanup() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Cleanup", reflect.TypeOf((*MockManager)(nil).Cleanup))
 }
 
+// IsManagedAuth mocks base method.
+func (m *MockManager) IsManagedAuth(livePath string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "IsManagedAuth", livePath)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// IsManagedAuth indicates an expected call of IsManagedAuth.
+func (mr *MockManagerMockRecorder) IsManagedAuth(livePath any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "IsManagedAuth", reflect.TypeOf((*MockManager)(nil).IsManagedAuth), livePath)
+}
+
 // StageAuthoredAuth mocks base method.
 func (m *MockManager) StageAuthoredAuth(user v1beta1.Username, data []byte) (string, error) {
 	m.ctrl.T.Helper()

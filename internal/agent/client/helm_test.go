@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -389,6 +390,59 @@ func TestHelm_DependencyUpdate(t *testing.T) {
 			}
 			require.NoError(err)
 		})
+	}
+}
+
+func TestHelmRequiredRegistryConfig(t *testing.T) {
+	const secret = "/tmp/flightctl-auth-stage/auth.json"
+	prepErr := errors.New("could not stage chart auth")
+	for _, command := range []string{"pull", "dependency update"} {
+		for _, tc := range []struct {
+			name    string
+			path    string
+			exists  bool
+			prepErr error
+			wantErr string
+		}{
+			{name: "When private registry config is available it should isolate Docker fallback", path: secret, exists: true},
+			{name: "When private registry config is missing it should stop", path: secret, wantErr: "required pull secret"},
+			{name: "When required registry config has no path it should stop", wantErr: "required pull secret"},
+			{name: "When registry config preparation failed it should propagate the error", prepErr: prepErr, wantErr: prepErr.Error()},
+		} {
+			t.Run(command+"/"+tc.name, func(t *testing.T) {
+				t.Setenv("DOCKER_CONFIG", "/user/docker-config")
+				ctrl := gomock.NewController(t)
+				exec := executer.NewMockExecuter(ctrl)
+				rw := fileio.NewMockReadWriter(ctrl)
+				hel := NewHelm(log.NewPrefixLogger("test"), exec, rw, "/tmp", testBackoffConfig)
+				args := []string{"dependency", "update", "/tmp/chart"}
+				if command == "pull" {
+					args = []string{"pull", "oci://charts.example.com/mychart", "--untar", "--destination", "/tmp", "--version", "1.0.0"}
+				}
+				if tc.path != "" {
+					rw.EXPECT().PathExists(tc.path).Return(tc.exists, nil)
+				}
+				if tc.wantErr == "" {
+					exec.EXPECT().ExecuteWithContextFromDir(gomock.Any(), "", "helm", append(args, "--registry-config", secret), gomock.Any()).DoAndReturn(
+						func(_ context.Context, _, _ string, _ []string, env ...string) (string, string, int) {
+							require.Contains(t, env, "DOCKER_CONFIG=/tmp/flightctl-auth-stage")
+							return "", "", 0
+						})
+				}
+				option := WithRequiredPullSecret(tc.path, tc.prepErr)
+				var err error
+				if command == "pull" {
+					err = hel.Pull(t.Context(), "oci://charts.example.com/mychart:1.0.0", "/tmp", option)
+				} else {
+					err = hel.DependencyUpdate(t.Context(), "/tmp/chart", option)
+				}
+				if tc.wantErr != "" {
+					require.ErrorContains(t, err, tc.wantErr)
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		}
 	}
 }
 

@@ -289,26 +289,51 @@ func (h *Helm) Pull(ctx context.Context, chartRef, destDir string, opts ...Clien
 		args = append(args, "--version", version)
 	}
 
-	if options.pullSecretPath != "" {
-		exists, err := h.readWriter.PathExists(options.pullSecretPath)
-		if err != nil {
-			return fmt.Errorf("check registry config path: %w", err)
-		}
-		if !exists {
-			h.log.Errorf("Registry config path does not exist: %s", options.pullSecretPath)
-		} else {
-			args = append(args, "--registry-config", options.pullSecretPath)
-		}
+	args, err := h.registryConfigArgs(args, options)
+	if err != nil {
+		return err
 	}
-
 	h.log.Debugf("Pulling helm chart %s to %s (timeout: %v)", chartRef, destDir, timeout)
-	_, stderr, exitCode := h.exec.ExecuteWithContext(ctx, helmCmd, args...)
+	_, stderr, exitCode := h.executeChartCommand(ctx, args, options, nil)
 	if exitCode != 0 {
 		return fmt.Errorf("helm pull: %w", errors.FromStderr(stderr, exitCode))
 	}
 	h.log.Debugf("Helm chart %s pulled successfully", chartRef)
 
 	return nil
+}
+
+func (h *Helm) registryConfigArgs(args []string, options *clientOptions) ([]string, error) {
+	path, err := options.pullSecret()
+	if err != nil || path == "" {
+		return args, err
+	}
+	exists, err := h.readWriter.PathExists(path)
+	if err != nil {
+		return nil, fmt.Errorf("check registry config path: %w", err)
+	}
+	if exists {
+		return append(args, "--registry-config", path), nil
+	}
+	if options.pullSecretRequired {
+		return nil, fmt.Errorf("required pull secret does not exist: %s", path)
+	}
+	h.log.Errorf("Registry config path does not exist: %s", path)
+	return args, nil
+}
+
+func (h *Helm) executeChartCommand(ctx context.Context, args []string, options *clientOptions, env map[string]string) (string, string, int) {
+	if options.pullSecretRequired {
+		if env == nil {
+			env = make(map[string]string, 1)
+		}
+		// Helm consults Docker config after the explicit registry store misses.
+		env["DOCKER_CONFIG"] = filepath.Dir(options.pullSecretPath)
+	}
+	if len(env) != 0 {
+		return h.exec.ExecuteWithContextFromDir(ctx, "", helmCmd, args, helmEnv(&helmOptions{helmEnv: env})...)
+	}
+	return h.exec.ExecuteWithContext(ctx, helmCmd, args...)
 }
 
 // DependencyUpdate updates the dependencies for a chart at the specified path.
@@ -340,20 +365,13 @@ func (h *Helm) DependencyUpdate(ctx context.Context, chartPath string, opts ...C
 		}
 	}
 
-	if options.pullSecretPath != "" {
-		exists, err := h.readWriter.PathExists(options.pullSecretPath)
-		if err != nil {
-			return fmt.Errorf("check registry config path: %w", err)
-		}
-		if !exists {
-			h.log.Errorf("Registry config path does not exist: %s", options.pullSecretPath)
-		} else {
-			args = append(args, "--registry-config", options.pullSecretPath)
-		}
+	args, err := h.registryConfigArgs(args, options)
+	if err != nil {
+		return err
 	}
 
 	h.log.Debugf("Updating helm chart dependencies at %s (timeout: %v)", chartPath, timeout)
-	_, stderr, exitCode := h.exec.ExecuteWithContext(ctx, helmCmd, args...)
+	_, stderr, exitCode := h.executeChartCommand(ctx, args, options, nil)
 	if exitCode != 0 {
 		return fmt.Errorf("helm dependency update: %w", errors.FromStderr(stderr, exitCode))
 	}
