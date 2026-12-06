@@ -38,6 +38,7 @@ const (
 	ConditionTypeEnrollmentRequestApproved            = v1beta1.ConditionTypeEnrollmentRequestApproved
 	ConditionTypeEnrollmentRequestDenied              = v1beta1.ConditionTypeCertificateSigningRequestDenied
 	ConditionTypeEnrollmentRequestTPMVerified         = v1beta1.ConditionTypeEnrollmentRequestTPMVerified
+	ConditionTypeEnrollmentRequestAutoApprovalPending = v1beta1.ConditionTypeEnrollmentRequestAutoApprovalPending
 	ConditionTypeFleetDeltaPreparing                  = v1beta1.ConditionTypeFleetDeltaPreparing
 	ConditionTypeDeviceDeltaPreparing                 = v1beta1.ConditionTypeDeviceDeltaPreparing
 	ConditionTypeLabelSyncMappingReady                = v1beta1.ConditionTypeLabelSyncMappingReady

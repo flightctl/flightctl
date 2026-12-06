@@ -156,7 +156,8 @@ var _ = Describe("Enrollment VM launcher image selection", func() {
 		repositorySvc = repositoryservice.NewServiceHandler(repoStore, eventsSvc, log)
 		var tpmVerifier tpmcsr.Verifier
 		csrSvc := csrservice.NewServiceHandler(csrstore.NewCertificateSigningRequestStore(db, log, caCfg.DeviceEnrollmentSignerName), &tpmVerifier, caClient, eventsSvc, log, "", "")
-		enrollmentSvc = enrollmentrequestservice.NewServiceHandler(erStore, deviceStore, csrSvc, caClient, kvStoreInst, eventsSvc, log, []string{}, "", "", nil, nil)
+		enrollmentSvc, err = enrollmentrequestservice.NewServiceHandler(erStore, deviceStore, csrSvc, caClient, kvStoreInst, eventsSvc, log, []string{}, "", "", nil, nil)
+		Expect(err).NotTo(HaveOccurred())
 		tpmVerifier = *tpmcsr.NewVerifier(enrollmentSvc)
 
 		ctx = context.WithValue(ctx, consts.MappedIdentityCtxKey, identity.NewMappedIdentity("admin", "uid-admin", nil, nil, true, nil))

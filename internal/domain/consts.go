@@ -97,6 +97,10 @@ const (
 	EventAnnotationDelayDeviceRender = v1beta1.EventAnnotationDelayDeviceRender
 	// EventAnnotationDeltaGeneration ties a device render notification to its prepared spec.
 	EventAnnotationDeltaGeneration = "flightctl.io/delta-generation"
+
+	EventAnnotationEnrollmentCertificateName       = "flightctl.io/enrollment-certificate-name"
+	EventAnnotationEnrollmentPolicyName            = "flightctl.io/enrollment-policy-name"
+	EventAnnotationEnrollmentPolicyResourceVersion = "flightctl.io/enrollment-policy-resource-version"
 )
 
 // ========== Repository ==========
