@@ -62,6 +62,26 @@ curl -H "Flightctl-API-Version: v1beta1" \
 
 A repository resource defines how flightctl can access an external configuration source.  While flightctl currently supports git as the sole repository type, others may be added in the future.
 
+## Certificate signing requests
+
+A `CertificateSigningRequest` resource requests a signed certificate from a configured signer. Enrollment credentials and device service certificates use this resource type. The `spec.signerName` field identifies the signer that processes the request.
+
+The `status.conditions` field reports the request state. Evaluate the conditions in the following order:
+
+| State | Condition rule |
+|-------|----------------|
+| Denied | `Denied=True` |
+| Failed | `Failed=True` and `status.certificate` is empty |
+| Approved and issued | `Approved=True` and `status.certificate` is set |
+| Approved and issuing | `Approved=True`, no `status.certificate`, and `Failed` is not `True` |
+| Pending | None of `Approved`, `Denied`, or `Failed` is `True` |
+
+`Failed` can coexist with `Approved=True` when certificate signing fails after approval. `TPMVerified` is an independent condition that reports TPM verification. It can be present while the request is pending, and it does not indicate approval or denial.
+
+An empty `status.conditions` list means `Pending`; clients must not treat it as an unknown state. A request created for the device enrollment signer is auto-approved and normally has `Approved=True` and a certificate. A general list of certificate signing requests that includes other signers can contain pending requests that wait for approval.
+
+For enrollment credential trust and revocation, see [Enrollment credential trust and revocation](certificate-architecture.md#enrollment-credential-trust-and-revocation).
+
 ## EnrollmentRequests
 
 Once you boot a device that runs the flightctl agent, the agent will contact the service to create an EnrollmentRequest resource.

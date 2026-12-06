@@ -1170,7 +1170,7 @@ type CertificateSigningRequestStatus struct {
 	// Certificate The issued signed certificate, immutable once populated.
 	Certificate *[]byte `json:"certificate,omitempty"`
 
-	// Conditions Conditions applied to the request. Known conditions are Approved, Denied, and Failed.
+	// Conditions Conditions applied to the request. Known conditions are Approved, Denied, and Failed. A request is Pending when none of Approved, Denied, or Failed is True. TPMVerified is an independent condition and may be present while the request is pending. Failed can coexist with Approved when signing failed after approval.
 	Conditions []Condition `json:"conditions"`
 
 	// IssuedAt Server-owned enrollment certificate publication time, immutable once published and unknown for historical issuance.
