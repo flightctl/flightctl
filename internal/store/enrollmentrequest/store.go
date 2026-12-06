@@ -177,10 +177,7 @@ func (s *EnrollmentRequestStore) Delete(ctx context.Context, orgId uuid.UUID, na
 		if locked.Error != nil {
 			return fmt.Errorf("lock enrollment request %q for deletion: %w", name, locked.Error)
 		}
-		if locked.RowsAffected == 0 {
-			return nil
-		}
-		if request.Status != nil && request.Status.Data.Rejection != nil {
+		if locked.RowsAffected != 0 && request.Status != nil && request.Status.Data.Rejection != nil {
 			return ErrEnrollmentRequestRejected
 		}
 		// Read the Device after waiting for any admission that owns the request row.
@@ -190,6 +187,9 @@ func (s *EnrollmentRequestStore) Delete(ctx context.Context, orgId uuid.UUID, na
 		}
 		if devices != 0 {
 			return ErrEnrolledDeviceExists
+		}
+		if locked.RowsAffected == 0 {
+			return nil
 		}
 		var err error
 		deleted, err = s.genericStore.Delete(txCtx, request)

@@ -38,7 +38,9 @@ const (
 )
 
 func manuallyRejected(request *domain.EnrollmentRequest) bool {
-	return request != nil && request.Status != nil && request.Status.Rejection != nil
+	return request != nil && request.Status != nil && request.Status.Rejection != nil &&
+		(request.Status.Approval == nil || !request.Status.Approval.Approved) &&
+		!domain.IsStatusConditionTrue(request.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved)
 }
 
 func normalizedRejectionReason(reason *string) (string, error) {
@@ -209,7 +211,7 @@ func (h *ServiceHandler) ApproveEnrollmentRequest(ctx context.Context, orgID uui
 	if reasonErr != nil {
 		return nil, domain.StatusBadRequest(reasonErr.Error())
 	}
-	if !approval.Approved && (approval.Labels != nil || approval.ReplaceLabels != nil) {
+	if !approval.Approved && (approval.Labels != nil || lo.FromPtr(approval.ReplaceLabels)) {
 		return nil, domain.StatusBadRequest("labels and replaceLabels are not allowed when rejecting an enrollment request")
 	}
 	if approval.Approved && rejectionReason != "" {

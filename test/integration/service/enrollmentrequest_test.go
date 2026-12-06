@@ -461,6 +461,25 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 			Expect(status.Code).To(BeEquivalentTo(http.StatusNotFound))
 		})
 
+		It("should report the device conflict when the enrollment request row is absent", func() {
+			er := CreateTestER()
+			erName := lo.FromPtr(er.Metadata.Name)
+
+			By("creating a device without an enrollment request")
+			device := api.Device{
+				Metadata: api.ObjectMeta{
+					Name: &erName,
+				},
+			}
+			_, deviceStatus := suite.Device.CreateDevice(suite.Ctx, suite.OrgID, device)
+			Expect(deviceStatus.Code).To(BeEquivalentTo(http.StatusCreated))
+
+			By("attempting to delete the absent EnrollmentRequest")
+			status := suite.EnrollmentRequest.DeleteEnrollmentRequest(suite.Ctx, suite.OrgID, erName)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusConflict))
+			Expect(status.Message).To(ContainSubstring("device exists"))
+		})
+
 		It("should prevent deletion when live device exists", func() {
 			er := CreateTestER()
 			erName := lo.FromPtr(er.Metadata.Name)

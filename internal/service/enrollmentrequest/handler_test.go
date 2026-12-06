@@ -971,6 +971,20 @@ func TestManualEnrollmentRejection(t *testing.T) {
 		require.Equal(t, "Suspected cloned identity by admin", denied.Message)
 	})
 
+	t.Run("When the schema default replaceLabels=false is present it should still record the rejection", func(t *testing.T) {
+		handler, requests, _, _, _ := newTestHandler(t)
+		name := "reject-schema-default-labels"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{
+			Approved: false, ReplaceLabels: lo.ToPtr(false),
+		})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		require.NotNil(t, requests.items[name].Status.Rejection)
+	})
+
 	t.Run("When a rejection reason is blank it should use the default", func(t *testing.T) {
 		handler, requests, _, _, _ := newTestHandler(t)
 		name := "reject-blank-reason"
@@ -1798,4 +1812,27 @@ func TestGetEnrollmentConfigRestored(t *testing.T) {
 			require.Empty(t, result.EnrollmentService.Authentication.ClientCertificateData)
 		})
 	}
+}
+
+func TestManuallyRejectedPredicate(t *testing.T) {
+	rejected := &domain.EnrollmentRequest{Status: &domain.EnrollmentRequestStatus{
+		Rejection: &domain.EnrollmentRequestRejectionStatus{RejectedAt: time.Now().UTC(), RejectedBy: "admin", Reason: "why"},
+		Approval:  &domain.EnrollmentRequestApprovalStatus{Approved: false},
+		Conditions: []domain.Condition{{
+			Type: domain.ConditionTypeEnrollmentRequestApproved, Status: domain.ConditionStatusFalse,
+		}},
+	}}
+	require.True(t, manuallyRejected(rejected))
+
+	overridden := &domain.EnrollmentRequest{Status: &domain.EnrollmentRequestStatus{
+		Rejection: &domain.EnrollmentRequestRejectionStatus{RejectedAt: time.Now().UTC(), RejectedBy: "admin", Reason: "why"},
+		Approval:  &domain.EnrollmentRequestApprovalStatus{Approved: true},
+		Conditions: []domain.Condition{{
+			Type: domain.ConditionTypeEnrollmentRequestApproved, Status: domain.ConditionStatusTrue,
+		}},
+	}}
+	require.False(t, manuallyRejected(overridden))
+
+	require.False(t, manuallyRejected(&domain.EnrollmentRequest{Status: &domain.EnrollmentRequestStatus{}}))
+	require.False(t, manuallyRejected(nil))
 }

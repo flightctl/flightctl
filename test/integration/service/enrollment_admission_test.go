@@ -543,6 +543,7 @@ var _ = Describe("Enrollment admission", func() {
 		updated, status := handler.ReplaceEnrollmentRequest(suite.Ctx, suite.OrgID, name, replacement)
 		Expect(status.Code).To(Equal(int32(200)), status.Message)
 		Expect(updated.Status.Rejection).NotTo(BeNil())
+		Expect(*updated.Status.Rejection).To(Equal(*rejected.Status.Rejection))
 		Expect(updated.Status.Approval.Approved).To(BeFalse())
 
 		status = handler.DeleteEnrollmentRequest(suite.Ctx, suite.OrgID, name)
@@ -558,9 +559,17 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(approved.Approved).To(BeTrue())
 		final := load(name)
 		Expect(final.Status.Rejection).NotTo(BeNil())
+		Expect(*final.Status.Rejection).To(Equal(*rejected.Status.Rejection))
 		Expect(final.Status.Approval.Approved).To(BeTrue())
 		Expect(final.Status.Certificate).NotTo(BeNil())
 		Expect(domain.FindStatusCondition(final.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied)).To(BeNil())
+
+		changedValue := any("changed-after-override")
+		_, status = handler.PatchEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.PatchRequest{{
+			Op: "add", Path: "/spec/knownRenderedVersion", Value: changedValue,
+		}})
+		Expect(status.Code).To(Equal(int32(409)), status.Message)
+
 		Expect(count()).To(BeZero())
 	})
 	It("When a policy is deleted it should reevaluate pending requests", func() {
