@@ -7,6 +7,8 @@ AAP
 ACM
 AES
 Alertmanager
+allowlist
+allowlisted
 amd64
 API
 APIs
@@ -44,6 +46,7 @@ e.g.
 ECDSA
 EL9
 EL10
+EnrollmentApprovalPolicy
 EnrollmentRequest
 EnrollmentRequests
 Envoy
