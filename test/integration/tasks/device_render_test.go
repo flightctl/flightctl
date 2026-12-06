@@ -577,10 +577,12 @@ var _ = Describe("DeviceRender", func() {
 				Expect(err).NotTo(HaveOccurred())
 				Expect(got.Version()).To(Equal("1"))
 			} else {
-				Expect(err).To(MatchError(ContainSubstring("Upgrade the agent")))
-				condition := api.FindStatusCondition(got.Status.Conditions, api.ConditionTypeDeviceSpecValid)
+				Expect(err).NotTo(HaveOccurred())
+				condition := api.FindStatusCondition(got.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)
 				Expect(condition).NotTo(BeNil())
-				Expect(condition.Reason).To(Equal(api.DeviceConditionUnsupportedConfigResourcesReason))
+				Expect(condition.Status).To(Equal(api.ConditionStatusFalse))
+				Expect(condition.Reason).To(Equal("UnsupportedCapabilities"))
+				Expect(condition.Message).To(ContainSubstring("Upgrade the agent"))
 				Expect(got.Version()).To(BeEmpty())
 			}
 		}, Entry("unreported", (*bool)(nil), false), Entry("false", lo.ToPtr(false), false), Entry("true", lo.ToPtr(true), true))
