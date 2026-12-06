@@ -18,6 +18,25 @@ Users with the `GetRenderedDevice` permission can run the following command to v
 flightctl get device/${device_name} -o yaml --rendered
 ```
 
+## Troubleshooting automatic enrollment approval
+
+When an Enrollment Request stays pending, inspect its conditions first:
+
+```console
+flightctl get enrollmentrequest/<request_name> -o yaml
+```
+
+Check the `AutoApprovalPending` condition for the reason that automatic approval did not complete. Check `TPMVerified` when the policy requires TPM verification. A `Denied` condition with reason `EnrollmentCredentialRevoked` is final for that request.
+
+Inspect the policy and the enrollment credential when the condition points to policy matching or credential state:
+
+```console
+flightctl get eap/<policy_name> -o yaml
+flightctl get csr/<credential_name> -o yaml
+```
+
+For the full condition-reason table and operator actions, see [Troubleshooting automatic approval](enrollment-approval-policies.md#troubleshooting-automatic-approval).
+
 ## Troubleshooting delta generation and delivery
 
 Use these checks to diagnose generation, registry access, and delta downloads.

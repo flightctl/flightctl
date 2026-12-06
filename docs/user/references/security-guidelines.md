@@ -82,7 +82,7 @@ Devices authenticate using X.509 client certificates:
 
 1. **Hardware Identity**: Device generates cryptographic key pair using TPM
 2. **Certificate Signing Request**: Device submits CSR with hardware fingerprint
-3. **Manual Approval**: Administrator approves enrollment request
+3. **Approval**: An administrator or an enrollment approval policy approves the enrollment request
 4. **Certificate Issuance**: Service issues device-specific management certificate
 5. **Secure Communication**: Device uses management certificate for all subsequent communications
 
@@ -95,6 +95,8 @@ Devices authenticate using X.509 client certificates:
 - **Automatic Rotation**: The device **management certificate** is automatically renewed
   by the agent before expiration. Rotation is handled internally by the agent
   and does not require re-enrollment or administrator action.
+
+An `EnrollmentApprovalPolicy` can automate the approval step for requests that were authenticated with one enrollment credential. Revoking that credential disables the bound policies, denies pending requests, and flags admitted devices without evicting them. See [Using enrollment approval policies](../using/enrollment-approval-policies.md) and [Enrollment credential trust and revocation](certificate-architecture.md#enrollment-credential-trust-and-revocation).
 
 ### Authorization
 
@@ -244,7 +246,7 @@ Devices authenticate using X.509 client certificates:
 
 1. **Hardware Identity**: Device generates cryptographic key pair using TPM
 2. **Certificate Signing Request**: Device submits CSR with hardware fingerprint
-3. **Manual Approval**: Administrator approves enrollment request
+3. **Approval**: An administrator or an enrollment approval policy approves the enrollment request
 4. **Certificate Issuance**: Service issues device-specific management certificate
 5. **Secure Communication**: Device uses management certificate for all subsequent communications
 
@@ -257,6 +259,8 @@ Devices authenticate using X.509 client certificates:
 - **Automatic Rotation**: The device **management certificate** is automatically renewed
   by the agent before expiration. Rotation is handled internally by the agent
   and does not require re-enrollment or administrator action.
+
+An `EnrollmentApprovalPolicy` can automate the approval step for requests that were authenticated with one enrollment credential. Revoking that credential disables the bound policies, denies pending requests, and flags admitted devices without evicting them. See [Using enrollment approval policies](../using/enrollment-approval-policies.md) and [Enrollment credential trust and revocation](certificate-architecture.md#enrollment-credential-trust-and-revocation).
 
 ### Authorization
 

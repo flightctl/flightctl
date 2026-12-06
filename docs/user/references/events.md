@@ -95,6 +95,10 @@ For an automatic approval, the `EnrollmentRequestApproved` event uses the `servi
 - `flightctl.io/enrollment-policy-name` identifies the policy that approved the request.
 - `flightctl.io/enrollment-policy-resource-version` identifies the policy revision evaluated at approval.
 
+The Enrollment Request also records the policy name and resource version in `status.enrollmentPolicyName` and `status.enrollmentPolicyResourceVersion`. A request that remains pending for automatic approval does not emit an approval event. Inspect its `AutoApprovalPending` condition for the reason; if a TPM challenge is in progress, automatic evaluation waits without setting that condition. A request that revocation denies records a `Denied` condition with reason `EnrollmentCredentialRevoked`.
+
+The `EnrollmentCredentialRevoked` event starts the asynchronous revocation consequences. It denies pending requests that use the credential and flags devices that the credential admitted. Revocation also disables the enabled policies that are bound to the credential before the revoke command returns success. See [Revoking enrollment credentials](../using/managing-devices.md#revoking-enrollment-credentials).
+
 ### Dependency sync events
 
 When [auto-sync](../using/auto-syncing-dependencies.md) is active, Flight Control emits events to track dependency change detection and probe failures. Each event has `involvedObject.kind` set to `Fleet` or `Device` depending on what owns the dependency.
