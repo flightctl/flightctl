@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"os/exec"
 	"os/user"
 	"strings"
 	"sync"
@@ -22,6 +24,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 type lockBuffer struct {
@@ -54,6 +57,7 @@ type vars struct {
 	stdoutBuffer     lockBuffer
 	stderrBuffer     lockBuffer
 	errBuffer        lockBuffer
+	closed           chan struct{}
 	once             sync.Once
 }
 
@@ -82,6 +86,7 @@ func setupVars(t *testing.T) *vars {
 			mockWatcher,
 			logger),
 		recvChan: make(chan lo.Tuple2[*grpc_v1.StreamResponse, error]),
+		closed:   make(chan struct{}),
 	}
 
 	t.Cleanup(func() { ctrl.Finish() }) // Equivalent to AfterEach
@@ -147,28 +152,36 @@ func mockSend(v *vars, times int) {
 
 func mockRecv(v *vars) {
 	v.mockStreamClient.EXPECT().Recv().DoAndReturn(func() (*grpc_v1.StreamResponse, error) {
-		val, ok := <-v.recvChan
-		if ok {
+		select {
+		case val := <-v.recvChan:
 			return val.A, val.B
+		case <-v.closed:
+			return nil, io.EOF
 		}
-		return nil, io.EOF
 	}).AnyTimes()
 }
 
 func mockCloseSend(v *vars) {
 	v.mockStreamClient.EXPECT().CloseSend().DoAndReturn(func() error {
 		v.once.Do(func() {
-			close(v.recvChan)
+			close(v.closed)
 		})
 		return nil
 	}).AnyTimes()
 }
 
-func sendInput(v *vars, id byte, b []byte) {
-	v.recvChan <- lo.Tuple2[*grpc_v1.StreamResponse, error]{
+func sendInput(t *testing.T, v *vars, id byte, b []byte) {
+	t.Helper()
+	select {
+	case v.recvChan <- lo.Tuple2[*grpc_v1.StreamResponse, error]{
 		A: &grpc_v1.StreamResponse{
 			Payload: append([]byte{id}, b...),
 		},
+	}:
+	case <-v.closed:
+		t.Fatal("console stream closed before input")
+	case <-time.After(2 * time.Second):
+		t.Fatal("console did not receive input")
 	}
 }
 
@@ -246,8 +259,8 @@ func TestConsole(t *testing.T) {
 
 		v.controller.sync(v.ctx, desiredSpec(consoleDef))
 
-		sendInput(v, StdinID, []byte("before\n"))
-		sendInput(v, CloseID, []byte{StdinID})
+		sendInput(t, v, StdinID, []byte("before\n"))
+		sendInput(t, v, CloseID, []byte{StdinID})
 
 		require.Eventually(t, func() bool {
 			return bytes.Contains([]byte(v.stdoutBuffer.String()), []byte("after"))
@@ -294,29 +307,87 @@ func TestConsole(t *testing.T) {
 			Height: 50,
 		}, nil, true))
 
+		// Keep the real PTY and console streams. Only replace the login shell,
+		// whose prompt and startup files depend on the runner.
+		checkpoint, release, err := os.Pipe()
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_ = checkpoint.Close()
+			_ = release.Close()
+		})
+		executor := executer.NewMockExecuter(v.ctrl)
+		v.controller.executor = executor
+		executor.EXPECT().CommandContext(gomock.Any(), "sudo", "-u", v.controller.user, "--login").
+			DoAndReturn(func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+				cmd := exec.CommandContext(ctx, "/bin/sh", "-c", `set -eu
+test -t 0 && test -t 1 || exit 1
+echo starting
+IFS= read -r _ <&3
+echo READY
+IFS= read -r line
+printf 'received <%s>\n' "$line"
+IFS= read -r line
+test "$line" = EXIT
+echo draining
+IFS= read -r _ <&3
+echo drained`)
+				cmd.ExtraFiles = []*os.File{checkpoint}
+				return cmd
+			})
+
 		mockStream(v)
 		mockCloseSend(v)
 		mockRecv(v)
 		mockSend(v, 0)
 
-		v.controller.sync(v.ctx, desiredSpec(consoleDef))
+		ctx, cancel := context.WithCancel(v.ctx)
+		v.controller.sync(ctx, desiredSpec(consoleDef))
+		done := make(chan struct{})
+		go func() {
+			v.controller.sessionWg.Wait()
+			close(done)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Error("console session did not drain")
+			}
+		})
 
+		// Hold startup and the final write independently of PTY stdin so both
+		// orderings are exercised even when the child runs immediately.
+		releaseAt := func(stage string, timeout time.Duration) {
+			t.Helper()
+			require.Eventually(t, func() bool {
+				return strings.Contains(v.stdoutBuffer.String(), stage)
+			}, timeout, 50*time.Millisecond, "child did not reach %s", stage)
+			require.Empty(t, v.errBuffer.String(), "process status before %s completed", stage)
+			_, err := release.WriteString("\n")
+			require.NoError(t, err)
+		}
+		releaseAt("starting", 3*time.Second)
 		require.Eventually(t, func() bool {
-			return v.stdoutBuffer.String() != ""
-		}, 3*time.Second, 50*time.Millisecond, "Expected to get bash prompt")
-
-		sendInput(v, StdinID, []byte("echo hello world"))
-
+			return strings.Contains(v.stdoutBuffer.String(), "READY")
+		}, 3*time.Second, 50*time.Millisecond, "PTY child did not signal readiness")
+		sendInput(t, v, StdinID, []byte("hello world\n"))
 		require.Eventually(t, func() bool {
-			return strings.Contains(v.stdoutBuffer.String(), "echo hello world")
-		}, 2*time.Second, 50*time.Millisecond, "Expected stdout to contain 'hello world' got %s", &v.stdoutBuffer)
+			return strings.Contains(v.stdoutBuffer.String(), "received <hello world>")
+		}, 2*time.Second, 50*time.Millisecond, "PTY child did not process stdin")
+		require.Empty(t, v.errBuffer.String())
 
-		require.Equal(t, v.errBuffer.String(), "")
-
-		sendInput(v, StdinID, []byte("\nexit\n"))
-
-		require.Eventually(t, func() bool {
-			return v.errBuffer.String() != ""
-		}, 2*time.Second, 50*time.Millisecond, "Expected the process to exit")
+		sendInput(t, v, StdinID, []byte("EXIT\n"))
+		releaseAt("draining", 2*time.Second)
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("console session did not finish after EXIT")
+		}
+		require.Contains(t, v.stdoutBuffer.String(), "drained")
+		var status metav1.Status
+		require.NoError(t, json.Unmarshal([]byte(v.errBuffer.String()), &status))
+		require.Equal(t, metav1.StatusSuccess, status.Status)
+		require.Zero(t, status.Code)
 	})
 }
