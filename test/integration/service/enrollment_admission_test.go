@@ -523,6 +523,30 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(count()).To(BeZero())
 		Expect(lo.FromPtr(approvalEvent(name).Metadata.Annotations)).NotTo(HaveKey(domain.EventAnnotationEnrollmentPolicyName))
 	})
+	It("When an unbound request is manually rejected it should allow an explicit override", func() {
+		request := CreateTestER()
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		created, err := requests.Create(suite.Ctx, suite.OrgID, &request)
+		Expect(err).NotTo(HaveOccurred())
+		name := *created.Metadata.Name
+
+		_, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{Approved: false})
+		Expect(status.Code).To(Equal(int32(200)), status.Message)
+		rejected := load(name)
+		Expect(rejected.Status.Rejection).NotTo(BeNil())
+		Expect(rejected.Status.EnrollmentCertificateName).To(BeNil())
+
+		approved, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{
+			Approved: true, ResourceVersion: rejected.Metadata.ResourceVersion,
+		})
+		Expect(status.Code).To(Equal(int32(200)), status.Message)
+		Expect(approved.Approved).To(BeTrue())
+
+		final := load(name)
+		Expect(final.Status.Certificate).NotTo(BeNil())
+		Expect(final.Status.Rejection).NotTo(BeNil())
+		Expect(final.Status.Approval.Approved).To(BeTrue())
+	})
 	It("When a request is manually rejected it should keep the rejection across reports, deletion, and explicit override", func() {
 		request := create()
 		name := *request.Metadata.Name

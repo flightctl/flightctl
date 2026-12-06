@@ -11,6 +11,7 @@ import (
 	"errors"
 	"maps"
 	"math/big"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -95,6 +96,12 @@ func (f *fakeEnrollmentRequestStore) WithTransaction(ctx context.Context, apply 
 }
 
 func (f *fakeEnrollmentRequestStore) SaveAdmission(_ context.Context, _ uuid.UUID, request *domain.EnrollmentRequest, _ *domain.CertificateSigningRequest, _ *domain.EnrollmentApprovalPolicy) (*domain.EnrollmentRequest, error) {
+	if request.Metadata.ResourceVersion != nil {
+		if current, err := strconv.Atoi(*request.Metadata.ResourceVersion); err == nil {
+			next := strconv.Itoa(current + 1)
+			request.Metadata.ResourceVersion = &next
+		}
+	}
 	f.items[*request.Metadata.Name] = request
 	return store.CloneJSON(request)
 }
@@ -1131,21 +1138,22 @@ func TestManualEnrollmentRejection(t *testing.T) {
 	t.Run("When a rejected request is approved with a stale resource version it should return conflict", func(t *testing.T) {
 		handler, requests, _, _, _ := newTestHandler(t)
 		name := "override-stale-version"
+		orgID := uuid.New()
 		request := testEnrollmentRequest(name)
 		request.Metadata.ResourceVersion = lo.ToPtr("7")
 		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
 		requests.items[name] = &request
 
-		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{Approved: false})
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: false})
 		require.Equal(t, statusSuccessCode, status.Code, status.Message)
-		requests.items[name].Metadata.ResourceVersion = lo.ToPtr("8")
-		_, status = handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{Approved: true, ResourceVersion: lo.ToPtr("7")})
+		_, status = handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: true, ResourceVersion: lo.ToPtr("7")})
 		require.Equal(t, statusConflictCode, status.Code, status.Message)
 	})
 
 	t.Run("When a rejected request is approved with its current resource version it should enroll and retain the rejection", func(t *testing.T) {
 		handler, requests, devices, _, _, csrService := newTestHandlerWithCSR(t)
 		name := "override-current-version"
+		orgID := uuid.New()
 		credentialName := "override-credential"
 		credential := enrollmentCredentialFixture(t, credentialName, handler.ca.Cfg.DeviceEnrollmentSignerName)
 		csrService.items[credentialName] = &credential
@@ -1159,12 +1167,13 @@ func TestManualEnrollmentRejection(t *testing.T) {
 		}
 		requests.items[name] = &request
 
-		rejected, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{Approved: false})
+		rejected, status := handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: false})
 		require.Equal(t, statusSuccessCode, status.Code, status.Message)
 		originalRejection := *requests.items[name].Status.Rejection
+		currentVersion := requests.items[name].Metadata.ResourceVersion
 
 		otherActor := context.WithValue(context.Background(), consts.MappedIdentityCtxKey, identity.NewMappedIdentity("other", "uid-other", nil, nil, true, nil))
-		approved, status := handler.ApproveEnrollmentRequest(otherActor, uuid.New(), name, domain.EnrollmentRequestApproval{Approved: true, ResourceVersion: lo.ToPtr("7")})
+		approved, status := handler.ApproveEnrollmentRequest(otherActor, orgID, name, domain.EnrollmentRequestApproval{Approved: true, ResourceVersion: currentVersion})
 		require.Equal(t, statusSuccessCode, status.Code, status.Message)
 		require.True(t, approved.Approved)
 		require.Equal(t, "other", approved.ApprovedBy)
@@ -1179,6 +1188,37 @@ func TestManualEnrollmentRejection(t *testing.T) {
 		require.Len(t, devices.items, 1)
 		require.True(t, domain.IsStatusConditionTrue(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved))
 		require.Nil(t, domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied))
+	})
+
+	t.Run("When an unbound request is rejected it should allow an explicit override", func(t *testing.T) {
+		handler, requests, devices, _, _ := newTestHandler(t)
+		name := "override-unbound"
+		orgID := uuid.New()
+		request := domain.EnrollmentRequest{
+			Metadata: domain.ObjectMeta{Name: &name, ResourceVersion: lo.ToPtr("7")},
+			Spec:     domain.EnrollmentRequestSpec{Csr: csrPEM(t, name)},
+			Status:   &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}},
+		}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: false})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		rejected := requests.items[name]
+		require.NotNil(t, rejected.Status.Rejection)
+		require.Nil(t, rejected.Status.EnrollmentCertificateName)
+		currentVersion := rejected.Metadata.ResourceVersion
+
+		approved, status := handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{
+			Approved: true, ResourceVersion: currentVersion,
+		})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		require.True(t, approved.Approved)
+
+		current := requests.items[name]
+		require.NotNil(t, current.Status.Certificate)
+		require.True(t, current.Status.Approval.Approved)
+		require.NotNil(t, current.Status.Rejection)
+		require.Len(t, devices.items, 1)
 	})
 
 	t.Run("When rejection carries label options it should return bad request", func(t *testing.T) {

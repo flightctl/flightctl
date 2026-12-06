@@ -259,13 +259,20 @@ func (h *ServiceHandler) overrideRejection(ctx context.Context, orgID uuid.UUID,
 	if h.ca == nil || h.ca.Cfg == nil || h.events == nil || h.deviceStore == nil {
 		return nil, domain.StatusConflict("enrollment admission is unavailable")
 	}
-	certificate, reason := enrollmentCredential(snapshot.Credential, h.ca.Cfg.DeviceEnrollmentSignerName, time.Now())
-	if reason != "" {
-		return nil, domain.StatusConflict(errEnrollmentCredentialInvalid.Error())
+	// Requests created without an enrollment credential (for example, by an
+	// administrator) can still be approved; there is no bound credential to
+	// validate in that case.
+	validUntil := time.Time{}
+	if lo.FromPtr(request.Status.EnrollmentCertificateName) != "" {
+		certificate, reason := enrollmentCredential(snapshot.Credential, h.ca.Cfg.DeviceEnrollmentSignerName, time.Now())
+		if reason != "" {
+			return nil, domain.StatusConflict(errEnrollmentCredentialInvalid.Error())
+		}
+		validUntil = certificate.NotAfter
 	}
 	return h.commitManualApproval(ctx, orgID, name, snapshot, &domain.EnrollmentRequestApprovalStatus{
 		Approved: true, ApprovedAt: time.Now(), ApprovedBy: actor, Labels: approval.Labels, ReplaceLabels: approval.ReplaceLabels,
-	}, certificate.NotAfter)
+	}, validUntil)
 }
 
 func (h *ServiceHandler) commitManualApproval(ctx context.Context, orgID uuid.UUID, name string, snapshot *enrollmentstore.AdmissionSnapshot, approval *domain.EnrollmentRequestApprovalStatus, validUntil time.Time) (*domain.EnrollmentRequestApprovalStatus, domain.Status) {

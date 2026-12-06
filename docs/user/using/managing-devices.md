@@ -107,7 +107,7 @@ flightctl approve enrollmentrequest/<name>
 ```
 
 When the request is rejected, the approval is version-checked. The command reads the current request version. The server rejects the override if the request changes before the approval is applied, and the command fails with `409 Conflict`. Review the request and retry.
-The override checks that the bound enrollment credential is still valid and not revoked, and it does not consume an automatic approval quota. The original rejection remains visible in `status.rejection` after the override.
+If the request is bound to an enrollment credential, the override checks that the credential is still valid and not revoked. Requests created without an enrollment credential can also be rejected and later approved. The override does not consume an automatic approval quota. The original rejection remains visible in `status.rejection` after the override.
 
 ### Overriding a failed enrollment hook
 
