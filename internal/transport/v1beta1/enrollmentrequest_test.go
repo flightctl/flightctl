@@ -81,3 +81,30 @@ func TestApproveEnrollmentRequestThroughRouterAcceptsRejectionBody(t *testing.T)
 
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 }
+
+func TestApproveEnrollmentRequestThroughRouterAcceptsPaddedReason(t *testing.T) {
+	orgID := uuid.New()
+	ctx := util.WithOrganizationID(context.Background(), orgID)
+	service := enrollmentrequestservice.NewMockService(gomock.NewController(t))
+	padded := "  " + strings.Repeat("a", 1024) + "  "
+	service.EXPECT().ApproveEnrollmentRequest(gomock.Any(), orgID, "test", gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ uuid.UUID, _ string, approval domain.EnrollmentRequestApproval) (*domain.EnrollmentRequestApprovalStatus, domain.Status) {
+			require.NotNil(t, approval.Reason)
+			require.Equal(t, padded, *approval.Reason)
+			return &domain.EnrollmentRequestApprovalStatus{Approved: false}, domain.StatusOK()
+		})
+	handler := &TransportHandler{enrollmentrequest: service, converter: convertv1beta1.NewConverter()}
+	spec, err := apiv1beta1.GetSpec()
+	require.NoError(t, err)
+	router := chi.NewRouter()
+	router.Use(oapimiddleware.OapiRequestValidatorWithOptions(spec, &oapimiddleware.Options{SilenceServersWarning: true}))
+	apiserver.HandlerWithOptions(handler, apiserver.ChiServerOptions{BaseRouter: router, BaseURL: "/api/v1"})
+	request := httptest.NewRequest(http.MethodPut, "/api/v1/enrollmentrequests/test/approval",
+		strings.NewReader(`{"approved":false,"reason":"`+padded+`"}`)).WithContext(ctx)
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+
+	router.ServeHTTP(response, request)
+
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+}

@@ -1031,6 +1031,19 @@ func TestManualEnrollmentRejection(t *testing.T) {
 		require.Equal(t, statusBadRequestCode, status.Code, status.Message)
 	})
 
+	t.Run("When a blank reason is supplied with approval it should return bad request", func(t *testing.T) {
+		handler, requests, _, _, _ := newTestHandler(t)
+		name := "approve-with-blank-reason"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{
+			Approved: true, Reason: lo.ToPtr("   "),
+		})
+		require.Equal(t, statusBadRequestCode, status.Code, status.Message)
+	})
+
 	t.Run("When the rejection reason is too long it should return bad request", func(t *testing.T) {
 		handler, requests, _, _, _ := newTestHandler(t)
 		name := "reject-long-reason"

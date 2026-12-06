@@ -214,7 +214,7 @@ func (h *ServiceHandler) ApproveEnrollmentRequest(ctx context.Context, orgID uui
 	if !approval.Approved && (approval.Labels != nil || lo.FromPtr(approval.ReplaceLabels)) {
 		return nil, domain.StatusBadRequest("labels and replaceLabels are not allowed when rejecting an enrollment request")
 	}
-	if approval.Approved && rejectionReason != "" {
+	if approval.Approved && approval.Reason != nil {
 		return nil, domain.StatusBadRequest("reason is only allowed when rejecting an enrollment request")
 	}
 	identity, ok := contextutil.GetMappedIdentityFromContext(ctx)
