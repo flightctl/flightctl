@@ -996,9 +996,9 @@ func (h *DeviceServiceHandler) GetRenderedDevice(ctx context.Context, orgId uuid
 		return nil, domain.StatusConflict(fmt.Sprintf("device is gated by enrollment hooks (reason: %s)", reason))
 	}
 	// GetRendered composes non-rendered fields from the current desired spec. Do
-	// not expose those staged fleet fields to the agent until rollout selection
-	// allows the held template version to be rendered.
-	if domain.DeviceHasPendingFleetRenderHold(result) {
+	// not expose those staged fields to the agent while a Fleet rollout or an
+	// agent-capability gate is holding the rendered write.
+	if domain.DeviceHasPendingFleetRenderHold(result) || domain.DeviceHasPendingOneTimeWindowsRenderHold(result) {
 		if consoleNotification {
 			consoleResponse := renderedConsoleOnlyResponse(result)
 			h.clearConsoleNotification(ctx, orgId, name)

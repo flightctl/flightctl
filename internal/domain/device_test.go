@@ -202,6 +202,73 @@ func TestDeviceHasPendingFleetRenderHold(t *testing.T) {
 	}
 }
 
+func TestDeviceHasPendingOneTimeWindowsRenderHold(t *testing.T) {
+	oneTimeSchedule := &UpdateSchedule{OneTimeWindows: &[]OneTimeWindow{{Date: "2030-01-02", StartTime: "03:04"}}}
+	blocked := func(spec *DeviceSpec) *Device {
+		return &Device{
+			Spec: spec,
+			Status: &DeviceStatus{Conditions: []Condition{{
+				Type:    ConditionTypeDeviceAgentCompatible,
+				Status:  ConditionStatusFalse,
+				Message: "Device agent does not support: one-time maintenance windows.",
+			}}},
+		}
+	}
+	blockedFor := func(spec *DeviceSpec, message string) *Device {
+		device := blocked(spec)
+		device.Status.Conditions[0].Message = message
+		return device
+	}
+
+	tests := []struct {
+		name     string
+		device   *Device
+		expected bool
+	}{
+		{
+			name:     "When device is nil it should not be held",
+			device:   nil,
+			expected: false,
+		},
+		{
+			name:     "When device is not capability-blocked it should not be held",
+			device:   &Device{Spec: &DeviceSpec{UpdatePolicy: &DeviceUpdatePolicySpec{UpdateSchedule: oneTimeSchedule}}},
+			expected: false,
+		},
+		{
+			name: "When capability-blocked device has no one-time windows it should not be held",
+			device: blockedFor(&DeviceSpec{UpdatePolicy: &DeviceUpdatePolicySpec{
+				UpdateSchedule: &UpdateSchedule{At: "0 4 * * 1"},
+			}}, "Device agent does not support: registry configuration resources."),
+			expected: false,
+		},
+		{
+			name: "When capability-blocked device has one-time windows it should be held",
+			device: blocked(&DeviceSpec{UpdatePolicy: &DeviceUpdatePolicySpec{
+				UpdateSchedule: oneTimeSchedule,
+			}}),
+			expected: true,
+		},
+		{
+			name: "When device is blocked for another capability it should not be held",
+			device: &Device{
+				Status: &DeviceStatus{Conditions: []Condition{{
+					Type:    ConditionTypeDeviceAgentCompatible,
+					Status:  ConditionStatusFalse,
+					Message: "Device agent does not support: registry configuration resources.",
+				}}},
+			},
+			expected: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, DeviceHasPendingOneTimeWindowsRenderHold(tt.device))
+		})
+	}
+}
+
 func TestDeviceStatusOsMode(t *testing.T) {
 	image := OsModeImage
 	packageMode := OsModePackage

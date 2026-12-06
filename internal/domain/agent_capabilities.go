@@ -9,9 +9,10 @@ import (
 type AgentCapability string
 
 const (
-	AgentCapabilityConfigResources AgentCapability = "configResources"
-	AgentCapabilityOneTimeWindows  AgentCapability = "oneTimeWindows"
-	AgentCapabilitiesResourceKey                   = "device:agentCapabilities"
+	AgentCapabilityConfigResources           AgentCapability = "configResources"
+	AgentCapabilityOneTimeWindows            AgentCapability = "oneTimeWindows"
+	AgentCapabilitiesResourceKey                             = "device:agentCapabilities"
+	AgentCapabilityOneTimeWindowsDescription                 = "one-time maintenance windows"
 )
 
 type AgentCapabilityDefinition struct {
@@ -32,7 +33,7 @@ var agentCapabilities = []AgentCapabilityDefinition{
 	},
 	{
 		Name:        AgentCapabilityOneTimeWindows,
-		Description: "one-time maintenance windows",
+		Description: AgentCapabilityOneTimeWindowsDescription,
 		Supported: func(info *DeviceSystemInfo) bool {
 			return info != nil && info.OneTimeWindowsEligible != nil && *info.OneTimeWindowsEligible
 		},

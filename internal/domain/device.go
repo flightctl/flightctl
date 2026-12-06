@@ -2,6 +2,7 @@ package domain
 
 import (
 	"strconv"
+	"strings"
 
 	v1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
 )
@@ -263,6 +264,19 @@ func DeviceHasPendingFleetRenderHold(device *Device) bool {
 	}
 	renderedTemplateVersion, hasRenderedTemplateVersion := annotations[DeviceAnnotationRenderedTemplateVersion]
 	return !hasRenderedTemplateVersion || renderedTemplateVersion != heldTemplateVersion
+}
+
+// DeviceHasPendingOneTimeWindowsRenderHold reports whether a capability-blocked
+// device is held because it requires one-time-window support. The rendered
+// device is already sanitized by the store before this predicate runs, so the
+// capability-block condition is the durable signal that the desired spec is
+// waiting for a compatible agent.
+func DeviceHasPendingOneTimeWindowsRenderHold(device *Device) bool {
+	if device == nil || !device.IsAgentCapabilityBlocked() || device.Status == nil {
+		return false
+	}
+	condition := FindStatusCondition(device.Status.Conditions, ConditionTypeDeviceAgentCompatible)
+	return condition != nil && strings.Contains(condition.Message, AgentCapabilityOneTimeWindowsDescription)
 }
 
 // DeviceStatusOsMode returns the effective OS management mode reported for a
