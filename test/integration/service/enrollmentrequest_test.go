@@ -389,7 +389,7 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 				BeEquivalentTo(http.StatusOK),
 			),
 
-			Entry("external request after approval should preserve admission and discard pending status",
+			Entry("external request after approval should preserve the stored approval and discard submitted decision conditions",
 				true, // Approve first
 				func(er api.EnrollmentRequest) api.EnrollmentRequest {
 					er.Status = &api.EnrollmentRequestStatus{
@@ -405,6 +405,12 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 								Status:  api.ConditionStatusTrue,
 								Reason:  "NoMatchingPolicy",
 								Message: "Previously pending",
+							},
+							{
+								Type:    api.ConditionTypeCertificateSigningRequestDenied,
+								Status:  api.ConditionStatusTrue,
+								Reason:  "ReportedDenial",
+								Message: "Callers cannot add a denial beside an approval",
 							},
 						},
 					}
@@ -423,7 +429,7 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 					er.Status = &api.EnrollmentRequestStatus{
 						Conditions: []api.Condition{
 							{
-								Type:    api.ConditionTypeCertificateSigningRequestDenied,
+								Type:    api.ConditionType("ReportedCondition"),
 								Status:  api.ConditionStatusFalse,
 								Reason:  "DifferentCreationTimestamp",
 								Message: "Should be allowed",

@@ -100,6 +100,7 @@ func (h *ServiceHandler) updateStatus(ctx context.Context, orgId uuid.UUID, reso
 		status.Rejection = nil
 		domain.RemoveStatusCondition(&status.Conditions, domain.ConditionTypeEnrollmentRequestApproved)
 		domain.RemoveStatusCondition(&status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending)
+		domain.RemoveStatusCondition(&status.Conditions, domain.ConditionTypeEnrollmentRequestDenied)
 		if current.Status != nil {
 			status.Certificate = current.Status.Certificate
 			status.Approval = current.Status.Approval
