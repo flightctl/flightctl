@@ -61,9 +61,13 @@ func TestDenyValidate(t *testing.T) {
 			errorContains: "reason must be at most 1024 characters",
 		},
 	}
+	configDir := t.TempDir()
+	configPath := filepath.Join(configDir, "client.yaml")
+	require.NoError(t, os.WriteFile(configPath, []byte("service:\n  server: https://example.invalid\n"), 0600))
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			options := DefaultDenyOptions()
+			options.ConfigFilePath = configPath
 			options.Reason = tc.reason
 			err := options.Validate(tc.args)
 			if tc.expectError {
