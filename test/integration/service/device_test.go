@@ -2839,7 +2839,7 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 				"DeviceAnnotationRenderedVersion must not be bumped by a console notification")
 		})
 
-		It("returns only console state when a console notification arrives during a held fleet render", func() {
+		It("returns a backward-compatible console-only response when a console notification arrives during a held fleet render", func() {
 			deviceName := "console-notification-held-render-" + uuid.New().String()[:8]
 			fleetName := "console-notification-held-fleet-" + uuid.New().String()[:8]
 			oldSystemd := &struct {
@@ -2907,7 +2907,10 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
 			params := domain.GetRenderedDeviceParams{KnownRenderedVersion: lo.ToPtr(knownVersion)}
 			result, status := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, params)
-			Expect(status.Code).To(Equal(int32(202)))
+			// Keep this response at 200 so an older agent can consume the console
+			// notification. Newer agents route the marked response to their
+			// console-only watcher and do not treat it as a rendered spec update.
+			Expect(status.Code).To(Equal(int32(200)))
 			Expect(result).ToNot(BeNil())
 			Expect(result.Spec).ToNot(BeNil())
 			Expect(result.Spec.Systemd).To(BeNil())

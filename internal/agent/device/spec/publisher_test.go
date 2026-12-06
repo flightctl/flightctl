@@ -219,7 +219,7 @@ func TestDevicePublisher_ConsoleOnlyUpdate(t *testing.T) {
 		Spec:     &v1beta1.DeviceSpec{Consoles: &[]v1beta1.DeviceConsole{}},
 	}
 	v.mockClient.EXPECT().GetRenderedDevice(gomock.Any(), v.deviceName, gomock.Any()).
-		Return(consoleUpdate, http.StatusAccepted, nil)
+		Return(consoleUpdate, http.StatusOK, nil)
 
 	require.NoError(t, v.notifier.pollAndPublish(v.ctx))
 	publishedConsoleUpdate, popped, err := v.consoleWatcher.TryPop()

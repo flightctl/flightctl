@@ -1002,7 +1002,12 @@ func (h *DeviceServiceHandler) GetRenderedDevice(ctx context.Context, orgId uuid
 		if consoleNotification {
 			consoleResponse := renderedConsoleOnlyResponse(result)
 			h.clearConsoleNotification(ctx, orgId, name)
-			return consoleResponse, domain.Status{Code: int32(http.StatusAccepted)}
+			// Keep the response at 200 for compatibility with agents predating the
+			// console-only response code. Those agents deliver every 200 response to
+			// their console watcher, while newer agents use the marker to route this
+			// response away from the regular spec watcher. The response contains no
+			// staged fields from the held spec.
+			return consoleResponse, domain.StatusOK()
 		}
 		return nil, domain.StatusNoContent()
 	}
