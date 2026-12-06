@@ -213,12 +213,10 @@ func approveAndSignEnrollmentRequest(ctx context.Context, ca *crypto.CAClient, e
 		Message: "Approved by " + approval.ApprovedBy,
 	}
 	domain.SetStatusCondition(&enrollmentRequest.Status.Conditions, condition)
-	if domain.FindStatusCondition(enrollmentRequest.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied) != nil {
-		domain.SetStatusCondition(&enrollmentRequest.Status.Conditions, domain.Condition{
-			Type: domain.ConditionTypeEnrollmentRequestDenied, Status: domain.ConditionStatusFalse,
-			Reason: conditionReasonManuallyApproved, Message: "Approved by " + approval.ApprovedBy,
-		})
-	}
+	// Agents treat the presence of a Denied condition as a denial regardless of
+	// its status, so an override must remove it rather than set it to False.
+	// Older agents cannot be changed, and status.rejection keeps the audit trail.
+	domain.RemoveStatusCondition(&enrollmentRequest.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied)
 	return nil
 }
 

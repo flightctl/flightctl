@@ -557,6 +557,7 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(final.Status.Rejection).NotTo(BeNil())
 		Expect(final.Status.Approval.Approved).To(BeTrue())
 		Expect(final.Status.Certificate).NotTo(BeNil())
+		Expect(domain.FindStatusCondition(final.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied)).To(BeNil())
 		Expect(count()).To(BeZero())
 	})
 	It("When a policy is deleted it should reevaluate pending requests", func() {

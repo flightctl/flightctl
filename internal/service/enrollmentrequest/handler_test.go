@@ -1070,7 +1070,7 @@ func TestManualEnrollmentRejection(t *testing.T) {
 		require.Equal(t, originalRejection, *current.Status.Rejection)
 		require.Len(t, devices.items, 1)
 		require.True(t, domain.IsStatusConditionTrue(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved))
-		require.True(t, domain.IsStatusConditionFalse(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied))
+		require.Nil(t, domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied))
 	})
 
 	t.Run("When rejection carries label options it should return bad request", func(t *testing.T) {
