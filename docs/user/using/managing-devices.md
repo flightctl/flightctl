@@ -80,26 +80,25 @@ NAME                                                  APPROVAL  APPROVER  APPROV
 Once approved, the device will get issued its initial management certificate and get registered to the device inventory and is now ready to be managed.
 Flight Control records the approval and management certificate as part of that operation.
 Repeating the approval returns the recorded approver, timestamp, and labels.
-If an enrollment request changes while approval is in progress, the API returns `409 Conflict`. Review the current request before retrying approval.
+If an enrollment request changes while approval is in progress, the approval fails with `409 Conflict`. Review the current request before retrying approval.
 
 ### Rejecting an enrollment request
 
-An authorized administrator can reject a pending Enrollment Request through the approval API:
+An authorized administrator can reject a pending Enrollment Request using the `flightctl deny` command and the name of the Enrollment Request to be rejected:
 
 ```console
-PUT /api/v1/enrollmentrequests/<name>/approval
-{"approved": false}
+flightctl deny enrollmentrequest/<name>
 ```
 
 Rejection changes only that request. It does not revoke the enrollment credential, create a device, or affect other requests or enrolled devices. Flight Control records the rejecting actor and time in `status.rejection` and refuses to delete the rejected request, so the request cannot be recreated to bypass the decision.
 
-A manually rejected request is not approved by policy changes, agent resubmissions, or worker retries. To reverse the decision, explicitly approve the same request and include its current `resourceVersion`:
+A manually rejected request is not approved by policy changes, agent resubmissions, or worker retries. To reverse the decision, approve the same request with the `flightctl approve` command:
 
 ```console
-PUT /api/v1/enrollmentrequests/<name>/approval
-{"approved": true, "resourceVersion": "<current-resource-version>"}
+flightctl approve enrollmentrequest/<name>
 ```
 
+When the request is rejected, the approval is version-checked. The command reads the current request version. The server rejects the override if the request changes before the approval is applied, and the command fails with `409 Conflict`. Review the request and retry.
 The override checks that the bound enrollment credential is still valid and not revoked, and it does not consume an automatic approval quota. The original rejection remains visible in `status.rejection` after the override.
 
 ### Overriding a failed enrollment hook

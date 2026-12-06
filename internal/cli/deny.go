@@ -25,13 +25,13 @@ func DefaultDenyOptions() *DenyOptions {
 func NewCmdDeny() *cobra.Command {
 	o := DefaultDenyOptions()
 	cmd := &cobra.Command{
-		Use:   "deny csr/NAME [or] csr NAME",
-		Short: "Deny a certificate signing request.",
+		Use:   "deny TYPE/NAME or TYPE NAME",
+		Short: "Deny a certificate signing or enrollment request.",
 		Args:  cobra.RangeArgs(1, 2),
 		ValidArgsFunction: KindNameAutocomplete{
 			Options:            o,
 			AllowMultipleNames: false,
-			AllowedKinds:       []ResourceKind{CertificateSigningRequestKind},
+			AllowedKinds:       []ResourceKind{EnrollmentRequestKind, CertificateSigningRequestKind},
 		}.ValidArgsFunction,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := o.Complete(cmd, args); err != nil {
@@ -72,8 +72,8 @@ func (o *DenyOptions) Validate(args []string) error {
 		return err
 	}
 
-	if kind != CertificateSigningRequestKind {
-		return fmt.Errorf("kind must be %s", CertificateSigningRequestKind)
+	if kind != EnrollmentRequestKind && kind != CertificateSigningRequestKind {
+		return fmt.Errorf("kind must be either %s or %s", EnrollmentRequestKind, CertificateSigningRequestKind)
 	}
 
 	if len(name) == 0 {
@@ -102,6 +102,9 @@ func (o *DenyOptions) Run(ctx context.Context, args []string) error {
 	var getResponse *apiclient.GetCertificateSigningRequestResponse
 
 	switch {
+	case kind == EnrollmentRequestKind:
+		httpResponse, err := c.ApproveEnrollmentRequest(ctx, name, api.EnrollmentRequestApproval{Approved: false})
+		return processApprovalResponse(httpResponse, err, "denying", kind, name)
 	case kind == CertificateSigningRequestKind:
 		getResponse, err = c.GetCertificateSigningRequestWithResponse(ctx, name)
 		if err != nil {
