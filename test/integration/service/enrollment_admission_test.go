@@ -547,6 +547,23 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(final.Status.Rejection).NotTo(BeNil())
 		Expect(final.Status.Approval.Approved).To(BeTrue())
 	})
+	It("When an overridden request retains a rejection it should still be deletable", func() {
+		request := CreateTestER()
+		request.Status = &domain.EnrollmentRequestStatus{
+			Conditions:  []domain.Condition{},
+			Approval:    &domain.EnrollmentRequestApprovalStatus{Approved: true, ApprovedAt: time.Now().UTC(), ApprovedBy: "admin"},
+			Rejection:   &domain.EnrollmentRequestRejectionStatus{RejectedAt: time.Now().UTC(), RejectedBy: "admin", Reason: "why"},
+			Certificate: lo.ToPtr("management-certificate"),
+		}
+		created, err := requests.Create(suite.Ctx, suite.OrgID, &request)
+		Expect(err).NotTo(HaveOccurred())
+		name := *created.Metadata.Name
+
+		status := handler.DeleteEnrollmentRequest(suite.Ctx, suite.OrgID, name)
+		Expect(status.Code).To(Equal(int32(200)), status.Message)
+		_, status = handler.GetEnrollmentRequest(suite.Ctx, suite.OrgID, name)
+		Expect(status.Code).To(Equal(int32(404)))
+	})
 	It("When a request is manually rejected it should keep the rejection across reports, deletion, and explicit override", func() {
 		request := create()
 		name := *request.Metadata.Name

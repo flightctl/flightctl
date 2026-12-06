@@ -1238,6 +1238,7 @@ func TestManualEnrollmentRejection(t *testing.T) {
 	t.Run("When a rejected request has a revoked credential it should refuse the override", func(t *testing.T) {
 		handler, requests, devices, _, _, csrService := newTestHandlerWithCSR(t)
 		name := "override-revoked-credential"
+		orgID := uuid.New()
 		credentialName := "revoked-credential"
 		credential := enrollmentCredentialFixture(t, credentialName, handler.ca.Cfg.DeviceEnrollmentSignerName)
 		credential.Status.Revocation = &domain.EnrollmentCertificateRevocation{RevokedAt: time.Now().UTC(), RevokedBy: "security", Reason: "compromised"}
@@ -1252,10 +1253,12 @@ func TestManualEnrollmentRejection(t *testing.T) {
 		}
 		requests.items[name] = &request
 
-		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{Approved: false})
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: false})
 		require.Equal(t, statusSuccessCode, status.Code, status.Message)
-		_, status = handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{Approved: true, ResourceVersion: lo.ToPtr("3")})
+		currentVersion := requests.items[name].Metadata.ResourceVersion
+		_, status = handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: true, ResourceVersion: currentVersion})
 		require.Equal(t, statusConflictCode, status.Code, status.Message)
+		require.Contains(t, status.Message, "the bound enrollment credential is unavailable or no longer valid")
 		require.Nil(t, requests.items[name].Status.Certificate)
 		require.NotNil(t, requests.items[name].Status.Rejection)
 		require.Empty(t, devices.items)

@@ -80,13 +80,16 @@ func TestDenyValidate(t *testing.T) {
 }
 
 func TestCmdDenyEnrollmentRequest(t *testing.T) {
+	const rejectedStatus = `{"conditions":[],"rejection":{"rejectedAt":"2026-01-01T00:00:00Z","rejectedBy":"admin","reason":"Manually rejected"}}`
 	tests := []struct {
-		name       string
-		statusCode int
-		response   string
-		reason     string
-		wantReason string
-		wantError  string
+		name        string
+		statusCode  int
+		response    string
+		getStatus   int
+		getResponse string
+		reason      string
+		wantReason  string
+		wantError   string
 	}{
 		{
 			name:       "When a pending enrollment request is denied it should commit the rejection",
@@ -106,6 +109,14 @@ func TestCmdDenyEnrollmentRequest(t *testing.T) {
 			response:   `{"code":409,"message":"Enrollment request is already approved"}`,
 			wantError:  "Enrollment request is already approved",
 		},
+		{
+			name:        "When the server does not record the rejection it should report an error",
+			statusCode:  http.StatusOK,
+			response:    `{"kind":"EnrollmentRequest","metadata":{"name":"er-a"}}`,
+			getStatus:   http.StatusOK,
+			getResponse: `{"kind":"EnrollmentRequest","metadata":{"name":"er-a"},"status":{"conditions":[]}}`,
+			wantError:   "server did not record the rejection",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -114,14 +125,30 @@ func TestCmdDenyEnrollmentRequest(t *testing.T) {
 				path   string
 				body   api.EnrollmentRequestApproval
 			}
-			requests := make(chan requestRecord, 1)
+			requests := make(chan requestRecord, 2)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				record := requestRecord{method: r.Method, path: r.URL.Path}
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodGet {
+					requests <- record
+					status := tt.getStatus
+					if status == 0 {
+						status = http.StatusOK
+					}
+					body := tt.getResponse
+					if body == "" {
+						body = `{"kind":"EnrollmentRequest","metadata":{"name":"er-a"},"status":` + rejectedStatus + `}`
+					}
+					w.WriteHeader(status)
+					if _, err := io.WriteString(w, body); err != nil {
+						t.Errorf("writing enrollment request response: %v", err)
+					}
+					return
+				}
 				if err := json.NewDecoder(r.Body).Decode(&record.body); err != nil {
 					t.Errorf("decoding denial request: %v", err)
 				}
 				requests <- record
-				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tt.statusCode)
 				if _, err := io.WriteString(w, tt.response); err != nil {
 					t.Errorf("writing denial response: %v", err)
@@ -157,6 +184,9 @@ func TestCmdDenyEnrollmentRequest(t *testing.T) {
 				require.NotNil(t, record.body.Reason)
 				require.Equal(t, tt.wantReason, *record.body.Reason)
 			}
+			verify := <-requests
+			require.Equal(t, http.MethodGet, verify.method)
+			require.Equal(t, "/api/v1/enrollmentrequests/er-a", verify.path)
 		})
 	}
 }

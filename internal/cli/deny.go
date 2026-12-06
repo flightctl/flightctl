@@ -126,7 +126,22 @@ func (o *DenyOptions) Run(ctx context.Context, args []string) error {
 			approval.Reason = &reason
 		}
 		httpResponse, err := c.ApproveEnrollmentRequest(ctx, name, approval)
-		return processApprovalResponse(httpResponse, err, "denying", kind, name)
+		if err := processApprovalResponse(httpResponse, err, "denying", kind, name); err != nil {
+			return err
+		}
+		// Older servers accept approved:false as a no-op, so only report
+		// success after confirming the rejection was persisted.
+		rejection, getErr := c.GetEnrollmentRequestWithResponse(ctx, name)
+		if getErr != nil {
+			return fmt.Errorf("verifying enrollment request rejection: %w", getErr)
+		}
+		if rejection.StatusCode() != http.StatusOK {
+			return &CLIError{Context: fmt.Sprintf("verifying enrollment request %q", name), Err: &APIError{Status: ParseStatusFromBody(rejection.Body)}}
+		}
+		if rejection.JSON200 == nil || rejection.JSON200.Status == nil || rejection.JSON200.Status.Rejection == nil {
+			return fmt.Errorf("server did not record the rejection of enrollment request %q; the server may not support manual rejection", name)
+		}
+		return nil
 	case kind == CertificateSigningRequestKind:
 		getResponse, err = c.GetCertificateSigningRequestWithResponse(ctx, name)
 		if err != nil {

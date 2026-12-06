@@ -177,7 +177,8 @@ func (s *EnrollmentRequestStore) Delete(ctx context.Context, orgId uuid.UUID, na
 		if locked.Error != nil {
 			return fmt.Errorf("lock enrollment request %q for deletion: %w", name, locked.Error)
 		}
-		if locked.RowsAffected != 0 && request.Status != nil && request.Status.Data.Rejection != nil {
+		if locked.RowsAffected != 0 && request.Status != nil && request.Status.Data.Rejection != nil &&
+			(request.Status.Data.Approval == nil || !request.Status.Data.Approval.Approved) {
 			return ErrEnrollmentRequestRejected
 		}
 		// Read the Device after waiting for any admission that owns the request row.
