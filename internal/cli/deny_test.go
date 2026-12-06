@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
@@ -18,6 +19,7 @@ func TestDenyValidate(t *testing.T) {
 	tests := []struct {
 		name          string
 		args          []string
+		reason        string
 		expectError   bool
 		errorContains string
 	}{
@@ -39,10 +41,30 @@ func TestDenyValidate(t *testing.T) {
 			expectError:   true,
 			errorContains: "kind must be either enrollmentrequest or certificatesigningrequest",
 		},
+		{
+			name:   "When a reason is supplied for an enrollment request it should accept it",
+			args:   []string{"enrollmentrequest/er-a"},
+			reason: "  Suspected cloned identity  ",
+		},
+		{
+			name:          "When a reason is supplied for a certificate signing request it should reject it",
+			args:          []string{"csr/csr-a"},
+			reason:        "reason",
+			expectError:   true,
+			errorContains: "reason only applies to rejecting an enrollmentrequest",
+		},
+		{
+			name:          "When the reason is too long it should reject it",
+			args:          []string{"enrollmentrequest/er-a"},
+			reason:        strings.Repeat("a", 1025),
+			expectError:   true,
+			errorContains: "reason must be at most 1024 characters",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			options := DefaultDenyOptions()
+			options.Reason = tc.reason
 			err := options.Validate(tc.args)
 			if tc.expectError {
 				require.ErrorContains(t, err, tc.errorContains)
@@ -58,12 +80,21 @@ func TestCmdDenyEnrollmentRequest(t *testing.T) {
 		name       string
 		statusCode int
 		response   string
+		reason     string
+		wantReason string
 		wantError  string
 	}{
 		{
 			name:       "When a pending enrollment request is denied it should commit the rejection",
 			statusCode: http.StatusOK,
 			response:   `{"kind":"EnrollmentRequest","metadata":{"name":"er-a"}}`,
+		},
+		{
+			name:       "When a reason is supplied it should send it with the rejection",
+			statusCode: http.StatusOK,
+			response:   `{"kind":"EnrollmentRequest","metadata":{"name":"er-a"}}`,
+			reason:     "  Suspected cloned identity  ",
+			wantReason: "Suspected cloned identity",
 		},
 		{
 			name:       "When the enrollment request is already approved it should report the API conflict",
@@ -99,7 +130,11 @@ func TestCmdDenyEnrollmentRequest(t *testing.T) {
 
 			cmd := NewCmdDeny()
 			cmd.SilenceErrors = true
-			cmd.SetArgs([]string{"--config-dir", configDir, "enrollmentrequest/er-a"})
+			args := []string{"--config-dir", configDir, "enrollmentrequest/er-a"}
+			if tt.reason != "" {
+				args = append(args, "--reason", tt.reason)
+			}
+			cmd.SetArgs(args)
 			err := cmd.ExecuteContext(t.Context())
 			if tt.wantError != "" {
 				require.ErrorContains(t, err, tt.wantError)
@@ -112,6 +147,12 @@ func TestCmdDenyEnrollmentRequest(t *testing.T) {
 			require.False(t, record.body.Approved)
 			require.Nil(t, record.body.Labels)
 			require.Nil(t, record.body.ReplaceLabels)
+			if tt.wantReason == "" {
+				require.Nil(t, record.body.Reason)
+			} else {
+				require.NotNil(t, record.body.Reason)
+				require.Equal(t, tt.wantReason, *record.body.Reason)
+			}
 		})
 	}
 }

@@ -40,15 +40,16 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		Expect(createResp.JSON201.Status).NotTo(BeNil())
 		Expect(createResp.JSON201.Status.EnrollmentCertificateName).To(HaveValue(Equal(credentialName)))
 
-		By("rejecting the enrollment request with the CLI")
-		out, err := harness.ManageResource(util.DenyAction, fmt.Sprintf("%s/%s", util.EnrollmentRequest, deviceName))
+		By("rejecting the enrollment request with a custom reason")
+		rejectionReason := "e2e enrollment identity mismatch"
+		out, err := harness.ManageResource(util.DenyAction, fmt.Sprintf("%s/%s", util.EnrollmentRequest, deviceName), "--reason", rejectionReason)
 		Expect(err).NotTo(HaveOccurred(), out)
 
 		By("verifying the committed rejection")
 		rejected := getEnrollmentRequestThroughCLI(harness, deviceName)
 		Expect(rejected.Status).NotTo(BeNil())
 		Expect(rejected.Status.Rejection).NotTo(BeNil())
-		Expect(rejected.Status.Rejection.Reason).To(Equal("Manually rejected"))
+		Expect(rejected.Status.Rejection.Reason).To(Equal(rejectionReason))
 		Expect(rejected.Status.Rejection.RejectedBy).NotTo(BeEmpty())
 		Expect(rejected.Status.Rejection.RejectedAt.IsZero()).To(BeFalse())
 		Expect(rejected.Status.Approval).NotTo(BeNil())

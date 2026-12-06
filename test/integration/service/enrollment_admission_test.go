@@ -526,12 +526,15 @@ var _ = Describe("Enrollment admission", func() {
 	It("When a request is manually rejected it should keep the rejection across reports, deletion, and explicit override", func() {
 		request := create()
 		name := *request.Metadata.Name
-		_, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{Approved: false})
+		_, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{
+			Approved: false, Reason: lo.ToPtr("Device identity mismatch"),
+		})
 		Expect(status.Code).To(Equal(int32(200)))
 
 		rejected := load(name)
 		Expect(rejected.Status.Rejection).NotTo(BeNil())
 		Expect(rejected.Status.Rejection.RejectedBy).To(Equal("test-admin"))
+		Expect(rejected.Status.Rejection.Reason).To(Equal("Device identity mismatch"))
 		Expect(rejected.Status.Approval.Approved).To(BeFalse())
 		Expect(enrollmentstore.Pending(rejected)).To(BeFalse())
 

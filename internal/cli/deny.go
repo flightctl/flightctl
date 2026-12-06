@@ -5,15 +5,19 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	apiclient "github.com/flightctl/flightctl/internal/api/client"
+	"github.com/flightctl/flightctl/internal/util/validation"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
 
 type DenyOptions struct {
 	GlobalOptions
+
+	Reason string
 }
 
 func DefaultDenyOptions() *DenyOptions {
@@ -27,7 +31,12 @@ func NewCmdDeny() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "deny TYPE/NAME or TYPE NAME",
 		Short: "Deny a certificate signing or enrollment request.",
-		Args:  cobra.RangeArgs(1, 2),
+		Example: `  # Deny an enrollment request with the default rejection reason
+  flightctl deny enrollmentrequest/my-device
+
+  # Deny an enrollment request with a custom rejection reason
+  flightctl deny enrollmentrequest/my-device --reason "Suspected cloned identity"`,
+		Args: cobra.RangeArgs(1, 2),
 		ValidArgsFunction: KindNameAutocomplete{
 			Options:            o,
 			AllowMultipleNames: false,
@@ -52,6 +61,8 @@ func NewCmdDeny() *cobra.Command {
 
 func (o *DenyOptions) Bind(fs *pflag.FlagSet) {
 	o.GlobalOptions.Bind(fs)
+
+	fs.StringVarP(&o.Reason, "reason", "r", "", `Reason for rejecting the enrollment request. Defaults to "Manually rejected".`)
 }
 
 func (o *DenyOptions) Complete(cmd *cobra.Command, args []string) error {
@@ -80,6 +91,13 @@ func (o *DenyOptions) Validate(args []string) error {
 		return fmt.Errorf("specify a specific request resource to deny")
 	}
 
+	if strings.TrimSpace(o.Reason) != "" && kind != EnrollmentRequestKind {
+		return fmt.Errorf("reason only applies to rejecting an %s", EnrollmentRequestKind)
+	}
+	if _, err := validation.NormalizeEnrollmentRequestRejectionReason(o.Reason); err != nil {
+		return fmt.Errorf("invalid --reason: %w", err)
+	}
+
 	return nil
 }
 
@@ -103,7 +121,11 @@ func (o *DenyOptions) Run(ctx context.Context, args []string) error {
 
 	switch {
 	case kind == EnrollmentRequestKind:
-		httpResponse, err := c.ApproveEnrollmentRequest(ctx, name, api.EnrollmentRequestApproval{Approved: false})
+		approval := api.EnrollmentRequestApproval{Approved: false}
+		if reason := strings.TrimSpace(o.Reason); reason != "" {
+			approval.Reason = &reason
+		}
+		httpResponse, err := c.ApproveEnrollmentRequest(ctx, name, approval)
 		return processApprovalResponse(httpResponse, err, "denying", kind, name)
 	case kind == CertificateSigningRequestKind:
 		getResponse, err = c.GetCertificateSigningRequestWithResponse(ctx, name)

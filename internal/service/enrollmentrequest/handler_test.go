@@ -11,6 +11,7 @@ import (
 	"errors"
 	"maps"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -948,6 +949,86 @@ func TestManualEnrollmentRejection(t *testing.T) {
 		require.Equal(t, "ManuallyRejected", denied.Reason)
 		require.True(t, domain.IsStatusConditionFalse(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved))
 		require.Empty(t, events.createdWithReason(domain.EventReasonEnrollmentRequestApproved))
+	})
+
+	t.Run("When a rejection reason is supplied it should record the trimmed reason", func(t *testing.T) {
+		handler, requests, _, _, _ := newTestHandler(t)
+		name := "reject-custom-reason"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{
+			Approved: false, Reason: lo.ToPtr("  Suspected cloned identity  "),
+		})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+
+		current := requests.items[name]
+		require.NotNil(t, current.Status.Rejection)
+		require.Equal(t, "Suspected cloned identity", current.Status.Rejection.Reason)
+		denied := domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied)
+		require.NotNil(t, denied)
+		require.Equal(t, "Suspected cloned identity by admin", denied.Message)
+	})
+
+	t.Run("When a rejection reason is blank it should use the default", func(t *testing.T) {
+		handler, requests, _, _, _ := newTestHandler(t)
+		name := "reject-blank-reason"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{
+			Approved: false, Reason: lo.ToPtr("   "),
+		})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		require.Equal(t, "Manually rejected", requests.items[name].Status.Rejection.Reason)
+	})
+
+	t.Run("When a rejection is repeated with a different reason it should keep the original decision", func(t *testing.T) {
+		handler, requests, _, _, _ := newTestHandler(t)
+		name := "reject-repeated-reason"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{
+			Approved: false, Reason: lo.ToPtr("first reason"),
+		})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+
+		_, status = handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{
+			Approved: false, Reason: lo.ToPtr("second reason"),
+		})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		require.Equal(t, "first reason", requests.items[name].Status.Rejection.Reason)
+	})
+
+	t.Run("When a reason is supplied with approval it should return bad request", func(t *testing.T) {
+		handler, requests, _, _, _ := newTestHandler(t)
+		name := "approve-with-reason"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{
+			Approved: true, Reason: lo.ToPtr("why"),
+		})
+		require.Equal(t, statusBadRequestCode, status.Code, status.Message)
+	})
+
+	t.Run("When the rejection reason is too long it should return bad request", func(t *testing.T) {
+		handler, requests, _, _, _ := newTestHandler(t)
+		name := "reject-long-reason"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{
+			Approved: false, Reason: lo.ToPtr(strings.Repeat("a", 1025)),
+		})
+		require.Equal(t, statusBadRequestCode, status.Code, status.Message)
+		require.Nil(t, requests.items[name].Status.Rejection)
 	})
 
 	t.Run("When the request is already approved it should refuse rejection", func(t *testing.T) {

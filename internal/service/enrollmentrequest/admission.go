@@ -20,6 +20,7 @@ import (
 	enrollmentstore "github.com/flightctl/flightctl/internal/store/enrollmentrequest"
 	"github.com/flightctl/flightctl/internal/tpm"
 	"github.com/flightctl/flightctl/internal/util"
+	"github.com/flightctl/flightctl/internal/util/validation"
 	"github.com/flightctl/flightctl/pkg/crypto"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -38,6 +39,13 @@ const (
 
 func manuallyRejected(request *domain.EnrollmentRequest) bool {
 	return request != nil && request.Status != nil && request.Status.Rejection != nil
+}
+
+func normalizedRejectionReason(reason *string) (string, error) {
+	if reason == nil {
+		return "", nil
+	}
+	return validation.NormalizeEnrollmentRequestRejectionReason(*reason)
 }
 
 const autoApprovalActor = "service:enrollment-approval-policy"
@@ -197,8 +205,15 @@ func (h *ServiceHandler) ApproveEnrollmentRequest(ctx context.Context, orgID uui
 	}
 	request := snapshot.Request
 	addStatusIfNeeded(request)
+	rejectionReason, reasonErr := normalizedRejectionReason(approval.Reason)
+	if reasonErr != nil {
+		return nil, domain.StatusBadRequest(reasonErr.Error())
+	}
 	if !approval.Approved && (approval.Labels != nil || approval.ReplaceLabels != nil) {
 		return nil, domain.StatusBadRequest("labels and replaceLabels are not allowed when rejecting an enrollment request")
+	}
+	if approval.Approved && rejectionReason != "" {
+		return nil, domain.StatusBadRequest("reason is only allowed when rejecting an enrollment request")
 	}
 	identity, ok := contextutil.GetMappedIdentityFromContext(ctx)
 	if !ok {
@@ -212,7 +227,10 @@ func (h *ServiceHandler) ApproveEnrollmentRequest(ctx context.Context, orgID uui
 	}
 	observedVersion := request.Metadata.ResourceVersion
 	if !approval.Approved {
-		return h.rejectEnrollment(ctx, orgID, name, actor, approval, observedVersion)
+		if rejectionReason == "" {
+			rejectionReason = manualRejectionReason
+		}
+		return h.rejectEnrollment(ctx, orgID, name, actor, approval, observedVersion, rejectionReason)
 	}
 	if request.Status.Rejection != nil && !domain.IsStatusConditionTrue(request.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved) {
 		return h.overrideRejection(ctx, orgID, name, actor, approval, snapshot)
@@ -271,7 +289,7 @@ func (h *ServiceHandler) commitManualApproval(ctx context.Context, orgID uuid.UU
 }
 
 // rejectEnrollment saves the manual decision against the request version it observed.
-func (h *ServiceHandler) rejectEnrollment(ctx context.Context, orgID uuid.UUID, name, actor string, approval domain.EnrollmentRequestApproval, observedVersion *string) (*domain.EnrollmentRequestApprovalStatus, domain.Status) {
+func (h *ServiceHandler) rejectEnrollment(ctx context.Context, orgID uuid.UUID, name, actor string, approval domain.EnrollmentRequestApproval, observedVersion *string, reason string) (*domain.EnrollmentRequestApprovalStatus, domain.Status) {
 	snapshot, err := h.store.GetAdmissionSnapshot(ctx, orgID, name)
 	if err != nil {
 		return nil, common.StoreErrorToApiStatus(err, false, domain.EnrollmentRequestKind, &name)
@@ -300,14 +318,14 @@ func (h *ServiceHandler) rejectEnrollment(ctx context.Context, orgID uuid.UUID, 
 	now := time.Now().UTC()
 	decision := &domain.EnrollmentRequestApprovalStatus{Approved: false, ApprovedAt: now, ApprovedBy: actor}
 	request.Status.Approval = decision
-	request.Status.Rejection = &domain.EnrollmentRequestRejectionStatus{RejectedAt: now, RejectedBy: actor, Reason: manualRejectionReason}
+	request.Status.Rejection = &domain.EnrollmentRequestRejectionStatus{RejectedAt: now, RejectedBy: actor, Reason: reason}
 	domain.SetStatusCondition(&request.Status.Conditions, domain.Condition{
 		Type: domain.ConditionTypeEnrollmentRequestApproved, Status: domain.ConditionStatusFalse,
-		Reason: conditionReasonManuallyRejected, Message: manualRejectionReason + " by " + actor,
+		Reason: conditionReasonManuallyRejected, Message: reason + " by " + actor,
 	})
 	domain.SetStatusCondition(&request.Status.Conditions, domain.Condition{
 		Type: domain.ConditionTypeEnrollmentRequestDenied, Status: domain.ConditionStatusTrue,
-		Reason: conditionReasonManuallyRejected, Message: manualRejectionReason + " by " + actor,
+		Reason: conditionReasonManuallyRejected, Message: reason + " by " + actor,
 	})
 	if _, err := h.store.SaveAdmission(ctx, orgID, request, nil, nil); err != nil {
 		if errors.Is(err, flterrors.ErrResourceVersionConflict) {

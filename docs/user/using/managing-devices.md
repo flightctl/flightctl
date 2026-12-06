@@ -90,7 +90,15 @@ An authorized administrator can reject a pending Enrollment Request using the `f
 flightctl deny enrollmentrequest/<name>
 ```
 
-Rejection changes only that request. It does not revoke the enrollment credential, create a device, or affect other requests or enrolled devices. Flight Control records the rejecting actor and time in `status.rejection` and refuses to delete the rejected request, so the request cannot be recreated to bypass the decision.
+To explain the decision, add an optional reason of up to 1,024 characters:
+
+```console
+flightctl deny enrollmentrequest/<name> --reason "<reason>"
+```
+
+When you omit the reason, Flight Control records `Manually rejected`.
+
+Rejection changes only that request. It does not revoke the enrollment credential, create a device, or affect other requests or enrolled devices. Flight Control records the rejecting actor, time, and reason in `status.rejection` and refuses to delete the rejected request, so the request cannot be recreated to bypass the decision.
 
 A manually rejected request is not approved by policy changes, agent resubmissions, or worker retries. To reverse the decision, approve the same request with the `flightctl approve` command:
 
