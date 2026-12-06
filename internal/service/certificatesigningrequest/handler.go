@@ -215,7 +215,13 @@ func (h *ServiceHandler) ListCertificateSigningRequests(ctx context.Context, org
 		return nil, status
 	}
 
-	result, err := h.store.List(ctx, orgId, *listParams)
+	var result *domain.CertificateSigningRequestList
+	var err error
+	if params.EnrollmentCredential != nil && *params.EnrollmentCredential {
+		result, err = h.store.ListEnrollmentCredentials(ctx, orgId, *listParams)
+	} else {
+		result, err = h.store.List(ctx, orgId, *listParams)
+	}
 	if err == nil {
 		return result, domain.StatusOK()
 	}

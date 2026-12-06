@@ -25,6 +25,7 @@ type Store interface {
 	CreateOrUpdate(ctx context.Context, orgId uuid.UUID, certificatesigningrequest *domain.CertificateSigningRequest) (*domain.CertificateSigningRequest, *domain.CertificateSigningRequest, bool, error)
 	Get(ctx context.Context, orgId uuid.UUID, name string) (*domain.CertificateSigningRequest, error)
 	List(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (*domain.CertificateSigningRequestList, error)
+	ListEnrollmentCredentials(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (*domain.CertificateSigningRequestList, error)
 	Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error)
 	WithTransaction(ctx context.Context, fn func(ctx context.Context) error) error
 	Mutate(ctx context.Context, orgId uuid.UUID, name string, previous *domain.CertificateSigningRequest, apply CertificateSigningRequestApplyFunc) (*domain.CertificateSigningRequest, *domain.CertificateSigningRequest, bool, error)
@@ -141,6 +142,11 @@ func (s *CertificateSigningRequestStore) InitialMigration(ctx context.Context) e
 			return err
 		}
 	}
+	if db.Dialector.Name() == "postgres" {
+		if err := db.Exec("CREATE INDEX IF NOT EXISTS idx_csr_org_signer_name ON certificate_signing_requests (org_id, (spec->>'signerName'))").Error; err != nil {
+			return err
+		}
+	}
 
 	// Create GIN index for CertificateSigningRequest labels
 	if !db.Migrator().HasIndex(&model.CertificateSigningRequest{}, "idx_csr_labels") {
@@ -191,6 +197,18 @@ func (s *CertificateSigningRequestStore) Get(ctx context.Context, orgId uuid.UUI
 
 func (s *CertificateSigningRequestStore) List(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (*domain.CertificateSigningRequestList, error) {
 	return s.genericStore.List(ctx, orgId, listParams)
+}
+
+// ListEnrollmentCredentials lists only CSRs signed by the configured enrollment
+// signer. The signer name stays server-side so clients can select enrollment
+// credentials without depending on deployment-specific configuration.
+func (s *CertificateSigningRequestStore) ListEnrollmentCredentials(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (*domain.CertificateSigningRequestList, error) {
+	return s.genericStore.ListWithQuery(ctx, orgId, listParams, func(query *gorm.DB) *gorm.DB {
+		if s.enrollmentSignerName == "" {
+			return query.Where("1 = 0")
+		}
+		return query.Where("spec ->> 'signerName' = ?", s.enrollmentSignerName)
+	})
 }
 
 func (s *CertificateSigningRequestStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {

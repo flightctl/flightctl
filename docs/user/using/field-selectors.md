@@ -28,6 +28,7 @@ The following table lists the fields supported for filtering for each resource k
 | **Certificate Signing Request** | `status.certificate`                                |
 | **Device**                      | `status.summary.status`<br/>`status.applicationsSummary.status`<br/>`status.updated.status`<br/>`status.systemInfo.osMode`<br/>`status.capabilities.osMode` (deprecated)<br/>`lastSeen`<br/>`status.lifecycle.status`<br/>`enrollmentCertificateName`<br/>`status.enrollmentCredential.revoked`<br/>`status.enrollmentCredential.override` |
 | **Enrollment Request**          | `status.approval.approved`<br/>`status.certificate`<br/>`status.enrollmentCertificateName` |
+| **Enrollment Approval Policy**  | `spec.certificateName`                              |
 | **Fleet**                       | `spec.template.spec.os.image`                       |
 | **Repository**                  | `spec.type`<br/>`spec.url`                          |
 | **Resource Sync**               | `spec.repository`                                   |
