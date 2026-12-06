@@ -39,6 +39,12 @@ For Enrollment Requests, use `status.enrollmentCertificateName` to select reques
 
 For Devices admitted with an enrollment credential, use `enrollmentCertificateName` to select devices by issuing credential. The filter resolves the credential name from the same-name Enrollment Request. Use `status.enrollmentCredential.revoked=true` to select devices with an active revocation flag and `status.enrollmentCredential.override` to find devices whose flag was dismissed.
 
+For Enrollment Approval Policies, use `spec.certificateName` to select policies bound to a specific enrollment credential:
+
+```bash
+flightctl get enrollmentapprovalpolicies --field-selector 'spec.certificateName=my-credential'
+```
+
 For catalog items, use `fleet in (fleet-a,fleet-b)` on `GET /api/v1/catalogitems` to list items referenced by either fleet. The filter includes OS images, application images, and application volume images. You can specify up to 100 fleet names, each at most 253 characters long.
 
 #### Example 1: Excluding a Specific Device by Name
