@@ -10705,7 +10705,12 @@ components:
           type: string
         conditions:
           type: array
-          description: Conditions applied to the request. Known conditions are Approved, Denied, and Failed.
+          description: >-
+            Conditions applied to the request. Known conditions are Approved,
+            Denied, and Failed. A request is Pending when none of Approved,
+            Denied, or Failed is True. TPMVerified is an independent condition
+            and may be present while the request is pending. Failed can coexist
+            with Approved when signing failed after approval.
           items:
             $ref: '#/components/schemas/Condition'
       required:

@@ -152,6 +152,8 @@ Certificates used for device services and issued using the `Device Services` sig
 
 An enrollment credential is a `CertificateSigningRequest` resource with an issued certificate from the `Device Enrollment` signer. The agent presents the issued certificate as its mTLS client certificate while it enrolls. The certificate is a bootstrap credential: it authenticates enrollment traffic and is not the device management certificate that the agent uses after approval.
 
+For the CSR condition precedence that distinguishes Pending, Denied, Failed, approved, and issued requests, see [Certificate signing requests](api-resources.md#certificate-signing-requests).
+
 The server binds each Enrollment Request to the enrollment credential that authenticated the request. The credential name is recorded in `status.enrollmentCertificateName`, and the server sets it from the authenticated session. A client cannot choose a different credential by changing the request body.
 
 An `EnrollmentApprovalPolicy` uses the same binding. The policy applies only to requests that were authenticated with the credential named in `spec.certificateName`. The credential must be issued by the device enrollment signer, currently valid, and not revoked. When Flight Control evaluates a request for automatic approval, it verifies that the issued certificate matches the public key in the credential CSR. If the credential is missing, invalid, expired, or revoked, automatic approval fails closed and the request stays pending or is denied.
