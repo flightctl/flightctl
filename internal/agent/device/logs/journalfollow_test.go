@@ -440,10 +440,15 @@ func TestJournalFollowFreezesTheLowerBoundAndCarriesTheUpperOne(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		req  JournalRequest
+		// asWritten is the request's own spelling of the lower bound, where
+		// it has one that must not survive into the invocation. An absolute
+		// bound arrives as an instant already, so it has nothing to exclude.
+		asWritten string
 	}{
 		{
-			name: "a relative lower bound",
-			req:  JournalRequest{Follow: true, SinceSeconds: 600},
+			name:      "a relative lower bound",
+			req:       JournalRequest{Follow: true, SinceSeconds: 600},
+			asWritten: "600",
 		},
 		{
 			name: "an absolute lower bound",
@@ -463,16 +468,22 @@ func TestJournalFollowFreezesTheLowerBoundAndCarriesTheUpperOne(t *testing.T) {
 			f.start(ctx, f.journal(), tc.req)
 			f.waitForMarker()
 
-			backlogArgs := f.backlogArgv()
-			require.Contains(backlogArgs, "--since", "the backlog carries the resolved bound")
-			// The raw relative value "600" must not reach journalctl as its
-			// own argument. Searching the joined command line for "600" is
-			// fragile because a valid absolute timestamp can contain those
-			// digits in its fractional seconds (e.g. ".600000").
-			require.NotContains(backlogArgs, "600", "a relative window is resolved to an instant")
+			// Read out of the argv elements rather than matched inside the
+			// joined command line. A rendered instant is a run of digits, so
+			// searching the whole line for a relative window's own digits
+			// answers for whichever microsecond the clock happened to
+			// produce, and fails on the ones that happen to contain them.
+			backlog := f.backlogArgv()
+			since, resolved := timeArg(backlog, "--since")
+			require.True(resolved, "the backlog carries the resolved bound as an instant: %v", backlog)
+			require.False(since.IsZero())
+			if tc.asWritten != "" {
+				require.NotContains(backlog, tc.asWritten,
+					"a relative window reaches journalctl resolved, never as it was written")
+			}
 
-			live := strings.Join(f.liveArgv(), " ")
-			require.Contains(live, "--after-cursor=")
+			live := f.liveArgv()
+			require.Contains(live, "--after-cursor=s=abc;i=1")
 			require.NotContains(live, "--since",
 				"journalctl refuses a lower bound alongside a cursor, so this read carries none")
 
