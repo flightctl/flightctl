@@ -199,11 +199,17 @@ func (m *manager) Status(ctx context.Context, deviceStatus *v1beta1.DeviceStatus
 	deviceStatus.SystemInfo, deviceStatus.SystemInfoStatus = m.systemInfoFromCache()
 	m.applyGPU(&deviceStatus.SystemInfo)
 	m.applyKVM(&deviceStatus.SystemInfo)
+	ApplyAgentCapabilities(&deviceStatus.SystemInfo)
 
 	oneTimeWindowsEligible := true
 	deviceStatus.SystemInfo.OneTimeWindowsEligible = &oneTimeWindowsEligible
 
 	return nil
+}
+
+// ApplyAgentCapabilities reports support provided by the agent build.
+func ApplyAgentCapabilities(info *v1beta1.DeviceSystemInfo) {
+	info.ConfigResourcesSupported = new(true)
 }
 
 // Run starts periodic system info collection and stops when ctx is cancelled.

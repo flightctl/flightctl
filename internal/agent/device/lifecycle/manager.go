@@ -19,6 +19,7 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/hook"
 	deviceos "github.com/flightctl/flightctl/internal/agent/device/os"
 	"github.com/flightctl/flightctl/internal/agent/device/status"
+	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
 	"github.com/flightctl/flightctl/internal/agent/identity"
 	"github.com/flightctl/flightctl/internal/tpm"
 	"github.com/flightctl/flightctl/internal/util/validation"
@@ -520,6 +521,7 @@ func (m *LifecycleManager) enrollmentRequest(ctx context.Context, deviceStatus *
 
 	if deviceStatus != nil {
 		deviceos.ApplyDeltaSystemInfo(&deviceStatus.SystemInfo, m.caps)
+		systeminfo.ApplyAgentCapabilities(&deviceStatus.SystemInfo)
 	}
 
 	var hookLabels map[string]string
