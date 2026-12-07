@@ -142,7 +142,7 @@ func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutput
 			}
 		}
 		if remove {
-			if err := removeOutput(rw, entry); err != nil {
+			if _, err := removeOutput(rw, entry, false); err != nil {
 				return err
 			}
 		}
@@ -152,19 +152,13 @@ func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutput
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		entry := published[path]
-		if entry.Kind == kindAuth {
-			removed, err := removeOutputFile(rw, entry, true)
-			if err != nil {
-				return err
-			}
-			if !removed {
-				continue
-			}
-		} else if err := removeOutput(rw, entry); err != nil {
+		removed, err := removeOutput(rw, published[path], true)
+		if err != nil {
 			return err
 		}
-		delete(published, path)
+		if removed {
+			delete(published, path)
+		}
 	}
 	if !maps.Equal(journal, published) {
 		return writeRecord(dir, published)
@@ -188,7 +182,7 @@ func planRecordedRecovery(rw fileio.ReadWriter, previous map[string]recordOutput
 		if file, ok := committed.files[path]; ok {
 			if authored {
 				// Keep an authored replacement already installed by ordinary config.
-				installed, err := stillPublished(rw, entry)
+				installed, err := publishedForHandover(rw, entry)
 				if err != nil {
 					return nil, err
 				}
@@ -271,6 +265,15 @@ func stillPublished(rw fileio.ReadWriter, entry recordOutput) (bool, error) {
 	return id != "", err
 }
 
+// An unsafe leaf belongs to ordinary config during an authored handover.
+func publishedForHandover(rw fileio.ReadWriter, entry recordOutput) (bool, error) {
+	installed, err := stillPublished(rw, entry)
+	if errors.Is(err, errUnsafeDestinationLeaf) {
+		return false, nil
+	}
+	return installed, err
+}
+
 func (m *manager) openRecordDir(rw fileio.ReadWriter, create bool) (fileio.Anchor, error) {
 	if !filepath.IsAbs(m.dataDir) || m.dataDir == "/" {
 		return nil, fmt.Errorf("invalid data directory for registry configuration")
@@ -313,7 +316,7 @@ func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.An
 		entry := previous[path]
 		if _, authored := plan.authored.File(path); authored {
 			// Keep accounting for the generated file until ordinary config replaces it.
-			installed, err := stillPublished(rw, entry)
+			installed, err := publishedForHandover(rw, entry)
 			if err != nil {
 				return err
 			}
@@ -322,7 +325,7 @@ func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.An
 			}
 			continue
 		}
-		if err := removeOutput(rw, entry); err != nil {
+		if _, err := removeOutput(rw, entry, false); err != nil {
 			return err
 		}
 	}
@@ -544,19 +547,19 @@ func createsDirectory(rw fileio.ReadWriter, file output) (bool, error) {
 	return false, nil
 }
 
-func removeOutput(rw fileio.ReadWriter, entry recordOutput) error {
-	if _, err := removeOutputFile(rw, entry, false); err != nil {
-		return err
+// removeOutput reports whether withdrawal is complete. Preparation keeps
+// unmarked replacements and their records for reconciliation after approval.
+func removeOutput(rw fileio.ReadWriter, entry recordOutput, publishedOnly bool) (bool, error) {
+	removed, err := removeOutputFile(rw, entry, publishedOnly)
+	if err != nil || !removed {
+		return false, err
 	}
 	if entry.CreatedDir {
-		_, err := rw.RemoveEmptyDir(filepath.Dir(entry.Path))
-		return err
+		_, err = rw.RemoveEmptyDir(filepath.Dir(entry.Path))
 	}
-	return nil
+	return err == nil, err
 }
 
-// removeOutputFile reports whether file withdrawal is complete. Preparation
-// keeps unmarked auth and its record for reconciliation after approval.
 func removeOutputFile(rw fileio.ReadWriter, entry recordOutput, publishedOnly bool) (bool, error) {
 	file, _ := entry.target() // readRecord has validated the path.
 	dir, err := openOutputDir(rw, file, destinationOptions{})
@@ -578,9 +581,11 @@ func removeOutputFile(rw fileio.ReadWriter, entry recordOutput, publishedOnly bo
 		}
 		if id == "" {
 			if publishedOnly {
-				return false, nil
+				if _, err := dir.Lstat(file.name()); !errors.Is(err, fs.ErrNotExist) {
+					return false, err
+				}
 			}
-			// Complete any interrupted unlink before dropping the pending entry.
+			// Complete any interrupted unlink before retiring accounting.
 			err := dir.Sync()
 			return err == nil, err
 		}

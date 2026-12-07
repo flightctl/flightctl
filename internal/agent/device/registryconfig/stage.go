@@ -56,7 +56,7 @@ func (m *manager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.De
 		if err != nil {
 			return err
 		}
-		// An incomplete committed auth plan cannot distinguish obsolete paths from unresolved accounts.
+		// A complete committed auth plan is required to identify obsolete paths.
 		reconcileAuth = m.planAuth(ctx, registries, &committed) == nil
 		if err := ctx.Err(); err != nil {
 			return err
@@ -203,6 +203,9 @@ func openStageParent(rw fileio.ReadWriter, base string) (fileio.Anchor, error) {
 		return nil, fmt.Errorf("temporary directory must be an absolute non-root path")
 	}
 	a, err := openDirectory(rw, base, false)
+	if errors.Is(err, deviceerrors.ErrUnsafeFileType) {
+		return nil, fmt.Errorf("%w %q: %w", errUntrustedStagingParent, base, err)
+	}
 	if err != nil {
 		return nil, err
 	}

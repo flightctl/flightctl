@@ -58,7 +58,7 @@ func TestRegistryTrustSupersession(t *testing.T) {
 				assertSystemFile(t, path(restoreHost), committed)
 				assertSystemFile(t, path(replaceHost), selected)
 				assertSystemFile(t, path(authoredHost), provisional)
-				require.NoFileExists(t, path(dropHost))
+				require.NoDirExists(t, filepath.Dir(path(dropHost)))
 				require.True(t, os.SameFile(stable, statFile(t, path(stableHost))))
 
 				if rollback {
@@ -140,10 +140,11 @@ func TestRegistryAuthRecoveryAfterInterruptedCommit(t *testing.T) {
 	for _, tc := range []struct {
 		name, current, selected, wantLive string
 		accountUnavailable, authored      bool
-		applied                           bool
+		applied, localReplacement         bool
 	}{
 		{name: "When selected access is anonymous it should withdraw uncommitted auth before fallback lookup"},
 		{name: "When committed auth was rotated it should restore committed auth", current: oldPassword, wantLive: oldPassword},
+		{name: "When a local file replaces committed auth it should restore the managed credentials", current: oldPassword, wantLive: oldPassword, localReplacement: true},
 		{name: "When selected intent generates auth at the same path it should stage auth without modifying the live file", selected: selectedPassword, wantLive: interruptedPassword},
 		{name: "When the interrupted version is reselected it should leave live auth for sync", selected: interruptedPassword, wantLive: interruptedPassword},
 		{name: "When the previously applied version is reselected it should preserve auth and CA inodes", selected: interruptedPassword, wantLive: interruptedPassword, applied: true},
@@ -189,6 +190,10 @@ func TestRegistryAuthRecoveryAfterInterruptedCommit(t *testing.T) {
 				require.ErrorIs(t, syncError(breaking.Sync(ctx, older)), interrupted)
 			}
 			assertAuth(t, liveAuth, map[string]string{host: "test:" + interruptedPassword})
+			if tc.localReplacement {
+				require.NoError(t, os.Remove(liveAuth))
+				require.NoError(t, os.WriteFile(liveAuth, []byte(`{"auths":{}}`), 0o600))
+			}
 			authBefore, caBefore := statFile(t, liveAuth), statFile(t, liveCA)
 			restarted := registryconfig.NewManager(factory, dataDir, registryconfig.WithAccountLookup(func(name v1beta1.Username) (userutil.Account, error) {
 				if tc.accountUnavailable {
@@ -253,6 +258,77 @@ func TestRegistryAuthPreservesReplacementUntilApproval(t *testing.T) {
 
 	require.NoError(t, syncError(restarted.Sync(ctx, selected)))
 	require.NoFileExists(t, path)
+}
+
+func TestRegistryTrustPreservesReplacementUntilApproval(t *testing.T) {
+	mgr, root := trustFixture(t)
+	ctx := t.Context()
+	const host = "superseded.example.com"
+	provisional, replacement := testCA(t, "provisional"), testCA(t, "local")
+	empty := &v1beta1.DeviceSpec{}
+	older := registrySpec(t, endpoint{registry: host, ca: provisional})
+	require.NoError(t, mgr.BeforeUpdate(ctx, empty, older))
+	path := filepath.Join(root, caPath(host))
+	assertSystemFile(t, path, provisional)
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.WriteFile(path, replacement, 0o600))
+	before := statFile(t, path)
+
+	restarted := registryconfig.NewManager(fileio.NewReadWriterFactory(root), dataDir, registryconfig.WithAccountLookup(fixtureAccount))
+	require.NoError(t, restarted.BeforeUpdate(ctx, empty, empty))
+	require.True(t, os.SameFile(before, statFile(t, path)))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, replacement, got)
+
+	require.NoError(t, syncError(restarted.Sync(ctx, empty)))
+	require.NoDirExists(t, filepath.Dir(path))
+}
+
+func TestRegistryAuthoredHandoverWithHardLinkedOutput(t *testing.T) {
+	const host = "handover.example.com"
+	for _, tc := range []struct {
+		name, path string
+		auth       bool
+	}{
+		{name: "When a hard link occupies the auth destination it should hand over to authored config", path: live(processHome), auth: true},
+		{name: "When a hard link occupies the CA destination it should hand over to authored config", path: caPath(host)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			mgr, root := trustFixture(t)
+			current := spec(t, valid)
+			if !tc.auth {
+				current = registrySpec(t, endpoint{registry: host, ca: testCA(t, "committed")})
+			}
+			require.NoError(t, syncError(mgr.Sync(ctx, current)))
+			path, other := filepath.Join(root, tc.path), filepath.Join(root, "local")
+			const local, authored = "local content", "authored content"
+			require.NoError(t, os.Remove(path))
+			require.NoError(t, os.WriteFile(other, []byte(local), 0o600))
+			require.NoError(t, os.Link(other, path))
+			selected := withAuthored(t, &v1beta1.DeviceSpec{}, v1beta1.FileSpec{
+				Path: tc.path, Content: authored, User: v1beta1.Username(strconv.Itoa(os.Geteuid())), Group: strconv.Itoa(os.Getegid()),
+			})
+			factory := fileio.NewReadWriterFactory(root)
+			rw, err := factory(v1beta1.CurrentProcessUsername)
+			require.NoError(t, err)
+			controller := config.NewController(rw, dataDir, log.NewPrefixLogger("handover"))
+			restarted := registryconfig.NewManager(factory, dataDir, registryconfig.WithAccountLookup(fixtureAccount))
+			require.NoError(t, restarted.BeforeUpdate(ctx, current, selected))
+			outputs, err := restarted.Sync(ctx, selected)
+			require.NoError(t, err)
+			require.NotContains(t, outputs, tc.path)
+			require.True(t, os.SameFile(statFile(t, other), statFile(t, path)))
+			require.NoError(t, controller.Sync(ctx, current, selected, config.WithHandlerOutputPaths(outputs)))
+			got, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, authored, string(got))
+			got, err = os.ReadFile(other)
+			require.NoError(t, err)
+			require.Equal(t, local, string(got))
+		})
+	}
 }
 
 func TestRegistryStagingRecovery(t *testing.T) {
@@ -413,23 +489,46 @@ func TestRegistryStagingRecoveryRetainsFailedCleanup(t *testing.T) {
 	path, ok := mgr.StagedPath(live(processHome))
 	require.True(t, ok)
 	tmp := filepath.Join(root, "tmp")
-	require.NoError(t, os.Chmod(tmp, 0o777))
-	restarted := registryconfig.NewManager(fileio.NewReadWriterFactory(root), dataDir, registryconfig.WithAccountLookup(fixtureAccount))
-	unrelated := &v1beta1.DeviceSpec{}
-	require.NoError(t, restarted.BeforeUpdate(t.Context(), current, unrelated))
-	require.NoError(t, syncError(restarted.Sync(t.Context(), unrelated)))
-	require.NoError(t, restarted.AfterUpdate(t.Context(), unrelated))
-	require.ErrorContains(t, restarted.Cleanup(), "untrusted registry authentication staging directory")
-	require.ErrorContains(t, restarted.BeforeUpdate(t.Context(), current, desired), "untrusted registry authentication staging directory")
+	for _, tc := range []struct{ name, kind string }{
+		{name: "When the parent is writable without the sticky bit it should defer cleanup", kind: "writable"},
+		{name: "When a file replaces the parent it should defer cleanup", kind: "file"},
+		{name: "When a symlink replaces the parent it should defer cleanup", kind: "symlink"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			saved := tmp + ".saved"
+			if tc.kind == "writable" {
+				require.NoError(t, os.Chmod(tmp, 0o777))
+				t.Cleanup(func() { require.NoError(t, os.Chmod(tmp, 0o700)) })
+			} else {
+				require.NoError(t, os.Rename(tmp, saved))
+				if tc.kind == "symlink" {
+					require.NoError(t, os.Symlink(saved, tmp))
+				} else {
+					require.NoError(t, os.WriteFile(tmp, []byte("replacement"), 0o600))
+				}
+				t.Cleanup(func() {
+					require.NoError(t, os.Remove(tmp))
+					require.NoError(t, os.Rename(saved, tmp))
+				})
+				require.FileExists(t, filepath.Join(saved, filepath.Base(filepath.Dir(path)), filepath.Base(path)))
+			}
+			restarted := registryconfig.NewManager(fileio.NewReadWriterFactory(root), dataDir, registryconfig.WithAccountLookup(fixtureAccount))
+			unrelated := &v1beta1.DeviceSpec{}
+			require.NoError(t, restarted.BeforeUpdate(t.Context(), current, unrelated))
+			require.NoError(t, syncError(restarted.Sync(t.Context(), unrelated)))
+			require.NoError(t, restarted.AfterUpdate(t.Context(), unrelated))
+			require.ErrorContains(t, restarted.Cleanup(), "untrusted registry authentication staging directory")
+			require.ErrorContains(t, restarted.BeforeUpdate(t.Context(), current, desired), "untrusted registry authentication staging directory")
+			journal := filepath.Join(root, dataDir, "registry-config/staging.json")
+			data, err := os.ReadFile(journal)
+			require.NoError(t, err)
+			require.Contains(t, string(data), filepath.Base(filepath.Dir(path)))
+		})
+	}
 	require.FileExists(t, path)
-	journal := filepath.Join(root, dataDir, "registry-config/staging.json")
-	data, err := os.ReadFile(journal)
-	require.NoError(t, err)
-	require.Contains(t, string(data), filepath.Base(filepath.Dir(path)))
-	require.NoError(t, os.Chmod(tmp, 0o700))
-	require.NoError(t, restarted.Cleanup())
+	require.NoError(t, mgr.Cleanup())
 	require.NoFileExists(t, path)
-	require.NoFileExists(t, journal)
+	require.NoFileExists(t, filepath.Join(root, dataDir, "registry-config/staging.json"))
 }
 
 func TestRegistryRecoveryAfterInterruptedNativeChanges(t *testing.T) {

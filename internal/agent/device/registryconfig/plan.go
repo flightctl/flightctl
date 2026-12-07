@@ -30,7 +30,10 @@ const (
 	systemDirMode  = 0o755
 )
 
-var containersConfigDir = filepath.Dir(consts.ContainersRegistriesConfPath)
+var (
+	containersConfigDir      = filepath.Dir(consts.ContainersRegistriesConfPath)
+	errUnsafeDestinationLeaf = fmt.Errorf("%w: invalid registry output leaf", deviceerrors.ErrUnsafeFileType)
+)
 
 // outputKind identifies a native file type written by the handler. The empty
 // value is container authentication.
@@ -482,7 +485,7 @@ func checkDestinationFile(dir fileio.Anchor, name, path string) (fileio.Anchor, 
 	if err != nil {
 		return nil, err
 	}
-	return nil, fmt.Errorf("%w: %w", deviceerrors.ErrUnsafeFileType, deviceerrors.WithElement(path))
+	return nil, fmt.Errorf("%w: %w", errUnsafeDestinationLeaf, deviceerrors.WithElement(path))
 }
 
 func checkDirectoryOwner(dir fileio.Anchor, uid uint32) error {
