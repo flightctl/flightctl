@@ -76,6 +76,17 @@ parameters = { "path.fleet" = "default" }
 include-path = "/devices/{name}/rendered"
 request-timeout = 60.0
 
+# Device-log streaming requires an online agent link that the generic suite
+# does not provision.  Without one the dispatcher waits for a link (up to 30 s)
+# then returns 503 DeviceUnreachable, but the suite's 10 s request-timeout
+# fires first and reports a network error.  Raising the timeout would only
+# convert the failure into a 5xx check violation, and setting follow=true can
+# keep the connection open indefinitely.
+# Dedicated integration coverage lives in test/integration/agentlink/devicelogs_rest_test.go.
+[[operations]]
+include-path = "/devices/{name}/logs"
+enabled = false
+
 [reports]
 directory = "/app/results"
 
