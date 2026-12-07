@@ -88,8 +88,6 @@ The `device.status.updated.status` field can have the following values:
 
 A device with `AgentCompatible=False` reports `OutOfDate` regardless of the other rules in this table. The condition identifies which capabilities the agent lacks. Flight Control retains the last successfully rendered version and excludes the blocked device from rollout busy and batch completion counts.
 
-Adding, updating, or removing rendered configuration resources requires an agent that reports `status.systemInfo.configResourcesSupported: true`. If the device needs to remove previously rendered resources but the agent lacks support, Flight Control retains the previous version until the agent reports support. Decommissioning can proceed without delivering those resources.
-
 <sup>1</sup> For the detailed definitions derived from the device specs and statuses, see [Helper Definitions](#helper-definitions).
 
 The `device.status.conditions.Updating.Reason` field contains the current state of the update in progress and can take the following values:
