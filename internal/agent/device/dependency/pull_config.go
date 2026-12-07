@@ -37,12 +37,12 @@ func CRIConfigSpec() PullConfigSpec {
 func NewCRIRuntimeResolver(log *log.PrefixLogger, factory fileio.ReadWriterFactory, cri *client.CRI) func(context.Context, *v1beta1.DeviceSpec) (*client.CRIRuntimeInfo, error) {
 	return func(ctx context.Context, desired *v1beta1.DeviceSpec) (*client.CRIRuntimeInfo, error) {
 		if desired == nil {
-			return cri.RuntimeInfo(ctx, client.WithCRIConfig(client.DefaultCRIConfigPath))
+			return cri.ImageRuntimeInfo(ctx, client.WithCRIConfig(client.DefaultCRIConfigPath))
 		}
 		resolver := NewPullConfigResolver(log, factory)
 		defer resolver.Cleanup()
 		resolver.BeforeUpdate(desired)
-		return cri.RuntimeInfo(ctx, resolver.Options(CRIConfigSpec())()...)
+		return cri.ImageRuntimeInfo(ctx, resolver.Options(CRIConfigSpec())()...)
 	}
 }
 

@@ -37,6 +37,39 @@ func TestCRIPullRequiresStagedAuth(t *testing.T) {
 	}
 }
 
+func TestCRIImageRuntimeInfoUsesEffectiveEndpoints(t *testing.T) {
+	const runtimeEndpoint = "unix:///run/runtime.sock"
+	const imageEndpoint = "unix:///run/images.sock"
+	for _, tc := range []struct {
+		name     string
+		imageEnv string
+		wantErr  bool
+	}{
+		{name: "When the environment selects a separate image service it should reject native detection", imageEnv: imageEndpoint, wantErr: true},
+		{name: "When the environment selects matching services it should identify the runtime", imageEnv: runtimeEndpoint},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CONTAINER_RUNTIME_ENDPOINT", runtimeEndpoint)
+			t.Setenv("IMAGE_SERVICE_ENDPOINT", tc.imageEnv)
+			root := t.TempDir()
+			rw := fileio.NewReadWriter(fileio.NewReader(fileio.WithReaderRootDir(root)), fileio.NewWriter(fileio.WithWriterRootDir(root)))
+			require.NoError(t, rw.WriteFile(DefaultCRIConfigPath, []byte("runtime-endpoint: "+imageEndpoint+"\nimage-endpoint: "+runtimeEndpoint+"\n"), 0o600))
+			exec := executer.NewMockExecuter(gomock.NewController(t))
+			if !tc.wantErr {
+				exec.EXPECT().ExecuteWithContext(gomock.Any(), "crictl", "--config", DefaultCRIConfigPath, "version").Return("RuntimeName: cri-o\n", "", 0)
+			}
+			cri := NewCRI(log.NewPrefixLogger("test"), exec, rw, poll.Config{})
+			info, err := cri.ImageRuntimeInfo(t.Context())
+			if tc.wantErr {
+				require.ErrorContains(t, err, "image-endpoint differs from runtime-endpoint")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, CRIRuntimeCRIO, info.Name)
+		})
+	}
+}
+
 func TestNormalizeImageRef(t *testing.T) {
 	testCases := []struct {
 		name     string

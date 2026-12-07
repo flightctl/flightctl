@@ -153,9 +153,11 @@ func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutput
 			}
 		}
 		if remove {
-			if policyChanged, err = withdrawPolicy(rw, entry); err != nil {
+			if policyChanged, err = withdrawPolicy(rw, dir, journal, entry); err != nil {
 				return err
 			}
+		} else if policyChanged, err = policyMissingAfterPublication(rw, entry); err != nil {
+			return err
 		}
 		delete(published, path)
 	}
@@ -361,11 +363,15 @@ func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.An
 			}
 			if installed {
 				current[path] = entry
+			} else if path == policy {
+				if policyChanged, err = policyMissingAfterPublication(rw, entry); err != nil {
+					return err
+				}
 			}
 			continue
 		}
 		if path == policy {
-			if policyChanged, err = withdrawPolicy(rw, entry); err != nil {
+			if policyChanged, err = withdrawPolicy(rw, dir, journal, entry); err != nil {
 				return err
 			}
 		} else if _, err := removeOutput(rw, entry, false); err != nil {
@@ -383,7 +389,7 @@ func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.An
 
 // withdrawPolicy includes interrupted removals of confirmed publications.
 // A pending initial write only requires activation if it reached the live path.
-func withdrawPolicy(rw fileio.ReadWriter, entry recordOutput) (bool, error) {
+func withdrawPolicy(rw fileio.ReadWriter, dir fileio.Anchor, journal map[string]recordOutput, entry recordOutput) (bool, error) {
 	changed := entry.Installed != ""
 	if !changed {
 		var err error
@@ -391,9 +397,39 @@ func withdrawPolicy(rw fileio.ReadWriter, entry recordOutput) (bool, error) {
 		if err != nil {
 			return false, err
 		}
+		if changed {
+			// Confirm publication durably while the file still proves it was installed.
+			confirmed := entry
+			confirmed.Installed, confirmed.Pending = entry.Pending, ""
+			journal[entry.Path] = confirmed
+			if err := writeRecord(dir, journal); err != nil {
+				return false, err
+			}
+		}
 	}
 	_, err := removeOutput(rw, entry, false)
 	return changed, err
+}
+
+// A missing policy during an authored handover may be an interrupted withdrawal.
+func policyMissingAfterPublication(rw fileio.ReadWriter, entry recordOutput) (bool, error) {
+	if entry.Installed == "" {
+		return false, nil
+	}
+	file, _ := entry.target() // readRecord has validated the path.
+	dir, err := openOutputDir(rw, file, destinationOptions{readOnly: true})
+	if errors.Is(err, errUnsafeDestinationLeaf) {
+		return false, nil
+	}
+	if err != nil || dir == nil {
+		return dir == nil, err
+	}
+	defer dir.Close()
+	_, err = dir.Lstat(file.name())
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	return false, err
 }
 
 func (m *manager) requestPolicyReload(ctx context.Context, plan desiredOutputs) {

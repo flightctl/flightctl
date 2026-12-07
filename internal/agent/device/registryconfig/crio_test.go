@@ -118,13 +118,19 @@ func TestCRIORegistryPreparationAndRollback(t *testing.T) {
 func TestCRIOPolicyRecoveryAfterInterruptedMutation(t *testing.T) {
 	const policy = consts.ContainersPolicyAggregatePath
 	for _, tc := range []struct {
-		name      string
-		withdraw  bool
-		published bool
+		name              string
+		withdraw          bool
+		published         bool
+		pendingWithdrawal bool
+		authoredHandover  bool
+		syncWithdrawal    bool
 	}{
 		{name: "When publication stops before writing it should abandon unused policy without reloading"},
 		{name: "When publication stops after writing it should activate the pending policy once", published: true},
 		{name: "When removal stops after unlinking it should activate the withdrawal once", withdraw: true},
+		{name: "When preparation withdraws a pending publication it should reload after an interrupted unlink", withdraw: true, pendingWithdrawal: true},
+		{name: "When sync withdraws a pending publication it should reload after an interrupted unlink", withdraw: true, pendingWithdrawal: true, syncWithdrawal: true},
+		{name: "When an authored handover withdraws a pending publication it should reload after an interrupted unlink", withdraw: true, pendingWithdrawal: true, authoredHandover: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, root := trustFixture(t)
@@ -143,14 +149,41 @@ func TestCRIOPolicyRecoveryAfterInterruptedMutation(t *testing.T) {
 			withPolicy := spec(t, `{"name":"registry:example.com","type":"registry","registry":"example.com","scheme":"http","skipServerVerification":false,"access":[{"scope":"app","consumers":[{"type":"helm-image"}]}]}`)
 			current, desired := empty, withPolicy
 			ctx := t.Context()
+			interrupted := errors.New("interrupted registry change")
 			if tc.withdraw {
 				current, desired = withPolicy, empty
-				mgr := registryconfig.NewManager(factory, dataDir, runtime)
-				require.NoError(t, syncError(mgr.Sync(ctx, current)))
+				if tc.authoredHandover {
+					desired = withAuthored(t, &v1beta1.DeviceSpec{}, v1beta1.FileSpec{Path: policy})
+				}
+				publishFactory := factory
+				if tc.pendingWithdrawal {
+					publishFactory = func(user v1beta1.Username) (fileio.ReadWriter, error) {
+						rw, err := factory(user)
+						return publicationReadWriter{ReadWriter: rw, replace: func(dir, name string, write func() error) error {
+							if name == "outputs.json" && reloads > 0 {
+								return interrupted
+							}
+							return write()
+						}}, err
+					}
+				}
+				mgr := registryconfig.NewManager(publishFactory, dataDir, runtime)
+				err := syncError(mgr.Sync(ctx, current))
+				if tc.pendingWithdrawal {
+					require.ErrorIs(t, err, interrupted)
+				} else {
+					require.NoError(t, err)
+				}
+				require.FileExists(t, path)
 				require.Equal(t, 1, reloads)
 				reloads = 0
 			}
-			interrupted := errors.New("interrupted registry change")
+			reconcile := func(mgr registryconfig.Manager) error {
+				if tc.syncWithdrawal {
+					return syncError(mgr.Sync(ctx, desired))
+				}
+				return mgr.BeforeUpdate(ctx, current, desired)
+			}
 			breaking := registryconfig.NewManager(func(user v1beta1.Username) (fileio.ReadWriter, error) {
 				rw, err := factory(user)
 				return publicationReadWriter{ReadWriter: rw, replace: func(dir, name string, write func() error) error {
@@ -169,7 +202,7 @@ func TestCRIOPolicyRecoveryAfterInterruptedMutation(t *testing.T) {
 					return nil
 				}}, err
 			}, dataDir, runtime)
-			require.ErrorIs(t, breaking.BeforeUpdate(ctx, current, desired), interrupted)
+			require.ErrorIs(t, reconcile(breaking), interrupted)
 			require.Zero(t, reloads)
 
 			restarted := registryconfig.NewManager(factory, dataDir, runtime)
@@ -181,7 +214,7 @@ func TestCRIOPolicyRecoveryAfterInterruptedMutation(t *testing.T) {
 				require.Equal(t, 1, reloads)
 			case tc.withdraw:
 				require.NoFileExists(t, path)
-				require.NoError(t, restarted.BeforeUpdate(ctx, current, desired))
+				require.NoError(t, reconcile(restarted))
 				require.Equal(t, 1, reloads)
 			default:
 				desired = empty
@@ -245,20 +278,23 @@ func TestHelmImageRegistryRuntime(t *testing.T) {
 	const helmImage = `{"name":"registry:images.example.com","type":"registry","registry":"images.example.com","scheme":%q,"skipServerVerification":false,"access":[{"scope":"team/image","authentication":{"authType":"docker","username":%q,"password":%q},"consumers":[{"type":"helm-image","user":"root"}]}]}`
 	const container = `{"name":"registry:quay.io:5000","type":"registry","registry":"quay.io:5000","scheme":"https","skipServerVerification":false,"access":[{"scope":"","authentication":{"authType":"docker","username":%q,"password":%q},"consumers":[{"type":"container"}]}]}`
 	const chart = `{"name":"registry:charts.example.com","type":"registry","registry":"charts.example.com","scheme":"http","skipServerVerification":false,"access":[{"scope":"","consumers":[{"type":"helm-chart"}]}]}`
-	const criConfig = "runtime-endpoint: unix:///run/selected-cri.sock\n"
+	const runtimeEndpoint = "unix:///run/selected-cri.sock"
+	const otherEndpoint = "unix:///run/other-cri.sock"
 	for _, tc := range []struct {
-		name        string
-		scheme      string
-		runtime     string
-		unreachable bool
-		wantError   string
+		name          string
+		scheme        string
+		runtime       string
+		imageEndpoint string
+		unreachable   bool
+		wantError     string
 	}{
 		{name: "When a first Helm image needs native settings it should detect the configured CRI-O endpoint", scheme: "http", runtime: client.CRIRuntimeCRIO},
+		{name: "When both endpoints match it should detect the configured image runtime", scheme: "http", runtime: client.CRIRuntimeCRIO, imageEndpoint: runtimeEndpoint},
+		{name: "When the endpoints differ it should reject required native settings", scheme: "http", imageEndpoint: otherEndpoint, wantError: "image-endpoint differs from runtime-endpoint"},
 		{name: "When the runtime is unreachable it should reject required native settings", scheme: "http", unreachable: true, wantError: "detect CRI runtime"},
 		{name: "When the runtime name is unknown it should reject required native settings", scheme: "http", runtime: "unknown", wantError: "unsupported CRI runtime"},
 		{name: "When containerd is selected it should reject required native settings", scheme: "http", runtime: client.CRIRuntimeContainerd, wantError: "unsupported CRI runtime"},
-		{name: "When only credentials are needed it should allow preparation without a known runtime", scheme: "https", unreachable: true},
-		{name: "When containerd only needs credentials it should stage auth without publishing policy", scheme: "https", runtime: client.CRIRuntimeContainerd},
+		{name: "When only credentials are needed it should stage auth without probing the runtime", scheme: "https", imageEndpoint: otherEndpoint},
 		{name: "When only chart and Podman contexts are present it should not query CRI"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -266,8 +302,12 @@ func TestHelmImageRegistryRuntime(t *testing.T) {
 			factory := fileio.NewReadWriterFactory(root)
 			rw, err := factory(v1beta1.CurrentProcessUsername)
 			require.NoError(t, err)
+			criConfig := "runtime-endpoint: " + runtimeEndpoint + "\n"
+			if tc.imageEndpoint != "" {
+				criConfig += "image-endpoint: " + tc.imageEndpoint + "\n"
+			}
 			mockExec := executer.NewMockExecuter(gomock.NewController(t))
-			if tc.scheme != "" {
+			if tc.runtime != "" || tc.unreachable {
 				mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "crictl", "--config", gomock.Any(), "version").DoAndReturn(
 					func(_ context.Context, _ string, args ...string) (string, string, int) {
 						require.NotEqual(t, client.DefaultCRIConfigPath, args[1])

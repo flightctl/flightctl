@@ -142,24 +142,24 @@ func (m *manager) plan(ctx context.Context, desired, runtimeSpec *v1beta1.Device
 }
 
 func (m *manager) helmRuntime(ctx context.Context, registries []v1beta1.RegistryConfigResource, plan desiredOutputs) (string, error) {
-	var helmImage, needsNative bool
+	var needsNative bool
 	for _, reg := range registries {
 		if !usesRegistryConfig(reg, v1beta1.HelmImage) {
 			continue
 		}
-		helmImage = true
 		_, authoredCA := plan.authored.File(certificatePath(reg.Registry))
-		needsNative = needsNative || (reg.CaCrt != nil && !authoredCA) || (transportInsecure(reg) && !plan.policySuppressed)
+		if (reg.CaCrt != nil && !authoredCA) || (transportInsecure(reg) && !plan.policySuppressed) {
+			needsNative = true
+			break
+		}
 	}
-	if !helmImage {
+	// Credentials travel with the pull request and work across CRI runtimes.
+	if !needsNative {
 		return "", nil
 	}
 	runtime, err := m.detectRuntime(ctx, plan.runtimeSpec)
 	if ctx.Err() != nil {
 		return "", ctx.Err()
-	}
-	if !needsNative {
-		return runtime, nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("%w: detect CRI runtime for Helm image configuration: %w", deviceerrors.ErrInvalidConfigResource, err)

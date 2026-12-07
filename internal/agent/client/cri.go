@@ -346,6 +346,15 @@ func (c *CRI) ImageReferences(ctx context.Context, opts ...ClientOption) (map[st
 // RuntimeInfo returns the runtime connected to crictl and, for containerd, its
 // socket path for ctr imports.
 func (c *CRI) RuntimeInfo(ctx context.Context, opts ...ClientOption) (*CRIRuntimeInfo, error) {
+	return c.runtimeInfo(ctx, false, opts...)
+}
+
+// ImageRuntimeInfo identifies the runtime for native image pull configuration.
+func (c *CRI) ImageRuntimeInfo(ctx context.Context, opts ...ClientOption) (*CRIRuntimeInfo, error) {
+	return c.runtimeInfo(ctx, true, opts...)
+}
+
+func (c *CRI) runtimeInfo(ctx context.Context, forImage bool, opts ...ClientOption) (*CRIRuntimeInfo, error) {
 	options := &clientOptions{}
 	for _, opt := range opts {
 		opt(options)
@@ -359,13 +368,30 @@ func (c *CRI) RuntimeInfo(ctx context.Context, opts ...ClientOption) (*CRIRuntim
 	defer cancel()
 
 	args := []string{}
-	if options.criConfigPath != "" {
-		exists, err := c.readWriter.PathExists(options.criConfigPath)
+	configPath := options.criConfigPath
+	if forImage && configPath == "" {
+		configPath = DefaultCRIConfigPath
+	}
+	var config crictlConfig
+	if configPath != "" {
+		exists, err := c.readWriter.PathExists(configPath)
 		if err != nil {
 			return nil, fmt.Errorf("check crictl config path: %w", err)
 		}
 		if exists {
-			args = append(args, "--config", options.criConfigPath)
+			args = append(args, "--config", configPath)
+			if forImage {
+				if config, err = c.readConfig(configPath); err != nil {
+					return nil, err
+				}
+			}
+		} else if forImage && configPath != DefaultCRIConfigPath {
+			return nil, fmt.Errorf("resolved crictl configuration is missing")
+		}
+	}
+	if forImage {
+		if err := checkImageEndpoint(config); err != nil {
+			return nil, err
 		}
 	}
 	args = append(args, "version")
@@ -403,6 +429,33 @@ type crictlConfig struct {
 	ImageEndpoint   string `yaml:"image-endpoint"`
 }
 
+func checkImageEndpoint(config crictlConfig) error {
+	// crictl version uses the runtime service, so its identity applies to
+	// image pulls only when they use the same endpoint.
+	if endpoint, set := os.LookupEnv("CONTAINER_RUNTIME_ENDPOINT"); set {
+		config.RuntimeEndpoint = endpoint
+	}
+	if endpoint, set := os.LookupEnv("IMAGE_SERVICE_ENDPOINT"); set {
+		config.ImageEndpoint = endpoint
+	}
+	if config.ImageEndpoint != "" && config.ImageEndpoint != config.RuntimeEndpoint {
+		return fmt.Errorf("crictl image-endpoint differs from runtime-endpoint")
+	}
+	return nil
+}
+
+func (c *CRI) readConfig(path string) (crictlConfig, error) {
+	var config crictlConfig
+	data, err := c.readWriter.ReadFile(path)
+	if err != nil {
+		return config, fmt.Errorf("read crictl config: %w", err)
+	}
+	if err := yaml.Unmarshal(data, &config); err != nil {
+		return config, fmt.Errorf("parse crictl config: %w", err)
+	}
+	return config, nil
+}
+
 func (c *CRI) containerdEndpoint(options *clientOptions) (string, error) {
 	configPath := options.criConfigPath
 	if configPath == "" {
@@ -422,13 +475,9 @@ func (c *CRI) containerdEndpoint(options *clientOptions) (string, error) {
 		if !exists {
 			continue
 		}
-		data, err := c.readWriter.ReadFile(path)
+		config, err := c.readConfig(path)
 		if err != nil {
-			return "", fmt.Errorf("read crictl config: %w", err)
-		}
-		var config crictlConfig
-		if err := yaml.Unmarshal(data, &config); err != nil {
-			return "", fmt.Errorf("parse crictl config: %w", err)
+			return "", err
 		}
 		endpoint = config.RuntimeEndpoint
 		if endpoint == "" {
