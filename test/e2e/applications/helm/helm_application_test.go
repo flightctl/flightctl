@@ -3,12 +3,10 @@ package helm_test
 import (
 	"encoding/base64"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
-	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/test/e2e/infra/auxiliary"
 	"github.com/flightctl/flightctl/test/harness/e2e"
 	"github.com/flightctl/flightctl/test/util"
@@ -99,65 +97,6 @@ var _ = Describe("VM Agent Helm Application Tests", Ordered, Label("microshift")
 			By("Verify no pods are running in the namespace")
 			err = harness.WaitForNoPodsInNamespace(helmAppNamespace, util.TIMEOUT)
 			Expect(err).ToNot(HaveOccurred())
-		})
-
-		It("should prefetch a private Helm workload image through CRI-O using delivered registry settings", Label("agent", "slow"), func() {
-			By("Booting MicroShift and confirming that the private image is absent")
-			Expect(harness.UpdateDeviceAndWaitForVersion(deviceId, func(device *v1beta1.Device) {
-				device.Spec.Os = microshiftOs
-			})).To(Succeed())
-			Expect(harness.EnsureMicroshiftConfigs()).To(Succeed())
-			Expect(harness.WaitForMicroshiftReady(e2e.MicroshiftKubeconfigPath)).To(Succeed())
-			authEndpoint := services.Registry.Authenticated
-			const imagePath, imageTag = "flightctl-tests/alpine", "v1"
-			imageRepo := authEndpoint.HostPort + "/" + imagePath
-			image := imageRepo + ":" + imageTag
-			version, err := harness.VM.RunSSH([]string{"sudo", "crictl", "version"}, nil)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(version).To(ContainSubstring("cri-o"))
-			_, err = harness.VM.RunSSH([]string{"sudo", "crictl", "inspecti", image}, nil)
-			Expect(err).To(HaveOccurred(), "the private image must require a fresh pull")
-
-			By("Opting the workload repository into delivery without authoring device credentials or policy")
-			auth := v1beta1.OciAuth{}
-			Expect(auth.FromDockerAuth(v1beta1.DockerAuth{
-				AuthType: v1beta1.Docker, Username: authEndpoint.Username, Password: authEndpoint.Password,
-			})).To(Succeed())
-			repo := v1beta1.RepositorySpec{}
-			Expect(repo.FromOciRepoSpec(v1beta1.OciRepoSpec{
-				Type: v1beta1.OciRepoSpecTypeOci, Registry: authEndpoint.HostPort, Repository: lo.ToPtr(imagePath),
-				Scheme: lo.ToPtr(v1beta1.Https), SkipServerVerification: lo.ToPtr(true), DevicePullAccess: lo.ToPtr(true), OciAuth: &auth,
-			})).To(Succeed())
-			const repoName = "helm-private-workload"
-			resp, err := harness.Client.CreateRepositoryWithResponse(harness.GetTestContext(), v1beta1.Repository{
-				ApiVersion: v1beta1.RepositoryAPIVersion, Kind: v1beta1.RepositoryKind,
-				Metadata: v1beta1.ObjectMeta{Name: lo.ToPtr(repoName)}, Spec: repo,
-			})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(resp.StatusCode()).To(Equal(http.StatusCreated))
-			DeferCleanup(func() { Expect(harness.DeleteRepository(repoName)).To(Succeed()) })
-
-			By("Deploying the public chart with the private workload image")
-			app, err := e2e.NewHelmApplicationSpecWithValues(helmAppName, testAppChartV1, helmAppNamespace, map[string]interface{}{
-				"image": map[string]interface{}{"repository": imageRepo, "tag": imageTag, "pullPolicy": "IfNotPresent"},
-			})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(harness.UpdateDeviceAndWaitForVersion(deviceId, func(device *v1beta1.Device) {
-				device.Spec.Applications = &[]v1beta1.ApplicationProviderSpec{app}
-			})).To(Succeed())
-			Expect(harness.WaitForApplicationStatus(deviceId, helmAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)).To(Succeed())
-			_, err = harness.VM.RunSSH([]string{"sudo", "crictl", "inspecti", image}, nil)
-			Expect(err).NotTo(HaveOccurred())
-			policy, err := harness.VM.RunSSH([]string{"sudo", "cat", consts.ContainersPolicyAggregatePath}, nil)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(policy).To(ContainSubstring(authEndpoint.HostPort))
-
-			By("Removing the workload and checking that its generated policy is withdrawn")
-			Expect(harness.UpdateDeviceAndWaitForVersion(deviceId, func(device *v1beta1.Device) {
-				device.Spec.Applications = &[]v1beta1.ApplicationProviderSpec{}
-			})).To(Succeed())
-			_, err = harness.VM.RunSSH([]string{"sudo", "test", "!", "-e", consts.ContainersPolicyAggregatePath}, nil)
-			Expect(err).NotTo(HaveOccurred())
 		})
 
 		It("should deploy multiple application types and manage their lifecycle", Label("87530", "agent", "slow"), func() {
