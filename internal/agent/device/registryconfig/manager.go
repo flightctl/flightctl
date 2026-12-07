@@ -13,6 +13,8 @@ import (
 
 // Manager stages and applies native authentication, trust and transport
 // configuration from rendered registry resources.
+// The device loop serializes BeforeUpdate, Sync, AfterUpdate, and Cleanup.
+// Prefetch can look up or stage pull configuration concurrently.
 type Manager interface {
 	// BeforeUpdate stages pull authentication and transport, installs native
 	// pull prerequisites, and reconciles recorded outputs from earlier attempts.
@@ -52,8 +54,9 @@ type manager struct {
 	systemd     serviceReloader
 	log         *log.PrefixLogger
 
+	preparedFor *v1beta1.DeviceSpec // Owned by the device reconciliation loop.
+
 	mu               sync.Mutex
-	preparedFor      *v1beta1.DeviceSpec
 	staged           map[string]*stagedOutput
 	insecure         map[string]bool
 	helmCharts       map[string]client.HelmChartTransport

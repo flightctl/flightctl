@@ -73,12 +73,10 @@ func (f recordOutput) target() (output, bool) {
 
 func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]string, error) {
 	var runtimeSpec *v1beta1.DeviceSpec
-	m.mu.Lock()
 	// Rollback skips preparation and uses the live endpoint.
 	if m.preparedFor == desired {
 		runtimeSpec = desired
 	}
-	m.mu.Unlock()
 	plan, err := m.plan(ctx, desired, runtimeSpec)
 	if err != nil {
 		return nil, err

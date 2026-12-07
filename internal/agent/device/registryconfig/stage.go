@@ -270,22 +270,20 @@ func (m *manager) StagedTransport() client.RegistryTransport {
 }
 
 func (m *manager) AfterUpdate(_ context.Context, desired *v1beta1.DeviceSpec) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.preparedFor != desired {
 		return nil
 	}
-	return m.cleanupLocked(true)
+	return m.cleanup(true)
 }
 
 func (m *manager) Cleanup() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.cleanupLocked(false)
+	return m.cleanup(false)
 }
 
-func (m *manager) cleanupLocked(deferUntrustedParent bool) error {
+func (m *manager) cleanup(deferUntrustedParent bool) error {
 	m.preparedFor = nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.staged = nil
 	m.insecure = nil
 	m.helmCharts = nil
