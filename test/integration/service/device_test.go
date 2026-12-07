@@ -10,6 +10,7 @@ import (
 
 	v1alpha1 "github.com/flightctl/flightctl/api/core/v1alpha1"
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agent/device/policy"
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
@@ -21,6 +22,7 @@ import (
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	labelsyncmappingstore "github.com/flightctl/flightctl/internal/store/labelsyncmapping"
 	"github.com/flightctl/flightctl/internal/util"
+	pkglog "github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
@@ -2842,6 +2844,8 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 		It("returns a backward-compatible console-only response when a console notification arrives during a held fleet render", func() {
 			deviceName := "console-notification-held-render-" + uuid.New().String()[:8]
 			fleetName := "console-notification-held-fleet-" + uuid.New().String()[:8]
+			futureSchedule := time.Now().Add(2 * time.Hour)
+			oldScheduleAt := fmt.Sprintf("%d %d * * *", futureSchedule.Minute(), futureSchedule.Hour())
 			oldSystemd := &struct {
 				MatchPatterns *[]string `json:"matchPatterns,omitempty"`
 			}{MatchPatterns: lo.ToPtr([]string{"old.service"})}
@@ -2859,7 +2863,7 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 				Spec: &api.DeviceSpec{
 					Systemd: oldSystemd,
 					UpdatePolicy: &api.DeviceUpdatePolicySpec{
-						UpdateSchedule: &api.UpdateSchedule{At: api.CronExpression("0 4 * * 1")},
+						UpdateSchedule: &api.UpdateSchedule{At: oldScheduleAt, StartGraceDuration: api.Duration("1m")},
 					},
 				},
 			}
@@ -2914,16 +2918,25 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 			Expect(result).ToNot(BeNil())
 			Expect(result.Spec).ToNot(BeNil())
 			Expect(result.Spec.Systemd).To(BeNil())
-			Expect(result.Spec.UpdatePolicy).To(BeNil())
+			Expect(result.Spec.UpdatePolicy).ToNot(BeNil())
+			Expect(result.Spec.UpdatePolicy.UpdateSchedule).ToNot(BeNil())
+			Expect(result.Spec.UpdatePolicy.UpdateSchedule.At).To(Equal(oldScheduleAt))
 			Expect(result.Spec.Consoles).ToNot(BeNil())
 			Expect(*result.Spec.Consoles).To(HaveLen(1))
 			Expect((*result.Spec.Consoles)[0].SessionID).To(Equal("sess-held"))
 			Expect(result.Metadata.Annotations).ToNot(BeNil())
 			Expect(*result.Metadata.Annotations).To(HaveKeyWithValue(api.DeviceAnnotationRenderedConsoleOnly, "true"))
 
+			// A legacy publisher delivers every successful response to the regular
+			// spec watcher. The real policy manager must therefore retain the
+			// admitted maintenance schedule while the console state is consumed.
+			legacyPolicyManager := policy.NewManager(pkglog.NewPrefixLogger("legacy-agent"))
+			Expect(legacyPolicyManager.Sync(suite.Ctx, result.Spec)).To(Succeed())
+			Expect(legacyPolicyManager.IsReady(suite.Ctx, policy.Update)).To(BeFalse())
+
 			flagVal, err := testKvStore.Get(suite.Ctx, consolePendingKey)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(flagVal).To(BeNil(), "console notification should be consumed after the 202 response")
+			Expect(flagVal).To(BeNil(), "console notification should be consumed after the 200 response")
 			deviceAfter, devStatus := suite.Device.GetDevice(suite.Ctx, suite.OrgID, deviceName)
 			Expect(devStatus.Code).To(Equal(int32(200)))
 			Expect((*deviceAfter.Metadata.Annotations)[api.DeviceAnnotationRenderedVersion]).To(Equal(knownVersion))
@@ -3036,10 +3049,18 @@ func setDeviceRendered(ctx context.Context, s devicestore.Store, orgId uuid.UUID
 			ann[domain.DeviceAnnotationRenderedTemplateVersion] = ann[domain.DeviceAnnotationTemplateVersion]
 		}
 		m.Device.Metadata.Annotations = &ann
+		var renderedUpdatePolicy *domain.DeviceUpdatePolicySpec
+		if m.Device.Spec != nil {
+			renderedUpdatePolicy, err = store.CloneJSON(m.Device.Spec.UpdatePolicy)
+			if err != nil {
+				return err
+			}
+		}
 		m.Rendered = &devicestore.DeviceRendered{
 			Config:       renderedConfig,
 			Applications: renderedApplications,
 			OsImage:      osImage,
+			UpdatePolicy: renderedUpdatePolicy,
 		}
 		version = next
 		return nil

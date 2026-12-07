@@ -46,6 +46,11 @@ type Device struct {
 	// The rendered OS image resolved from a catalog item ref.
 	RenderedOs *JSONField[domain.DeviceOsSpec] `gorm:"type:jsonb"`
 
+	// The update policy that was admitted with the rendered state. Keeping this
+	// separately from Spec prevents a console-only response from exposing a
+	// staged policy while a render is held.
+	RenderedUpdatePolicy *JSONField[*domain.DeviceUpdatePolicySpec] `gorm:"type:jsonb"`
+
 	// Join table with the relationship of devices to repositories (only maintained for standalone devices)
 	Repositories []Repository `gorm:"many2many:device_repos;constraint:OnDelete:CASCADE;"`
 
@@ -352,6 +357,9 @@ func (d *Device) ToApiResource(opts ...APIResourceOption) (*domain.Device, error
 		ctx := apiOpts.ctx
 		if ctx == nil {
 			ctx = context.Background()
+		}
+		if d.RenderedUpdatePolicy != nil {
+			spec.UpdatePolicy = d.RenderedUpdatePolicy.Data
 		}
 
 		annotations := util.EnsureMap(d.Annotations)

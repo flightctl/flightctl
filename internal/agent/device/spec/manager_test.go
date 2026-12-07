@@ -2,12 +2,87 @@ package spec
 
 import (
 	"context"
+	"fmt"
 	"testing"
+	"time"
 
+	"github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agent/device/policy"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
+
+func TestLegacyPublisherConsoleResponsePreservesQueuedUpdatePolicy(t *testing.T) {
+	require := require.New(t)
+	ctx := context.Background()
+	logger := log.NewPrefixLogger("test")
+	policyManager := policy.NewManager(logger)
+
+	future := time.Now().Add(2 * time.Hour)
+	activeSchedule := &v1beta1.UpdateSchedule{
+		At:                 fmt.Sprintf("%d %d * * *", future.Minute(), future.Hour()),
+		StartGraceDuration: "1m",
+	}
+	activePolicy := &v1beta1.DeviceUpdatePolicySpec{
+		DownloadSchedule: activeSchedule,
+		UpdateSchedule:   activeSchedule,
+	}
+	activeSpec := &v1beta1.DeviceSpec{UpdatePolicy: activePolicy}
+	require.NoError(policyManager.Sync(ctx, activeSpec))
+
+	cache := newCache(logger)
+	cache.current.renderedVersion = "1"
+	cache.desired.renderedVersion = "1"
+	queue := newQueueManager(
+		defaultSpecQueueMaxSize,
+		defaultSpecRequeueMaxRetries,
+		defaultSpecPollConfig,
+		policyManager,
+		cache,
+		logger,
+	)
+	queuedUpdate := newVersionedDevice("2")
+	queuedUpdate.Spec = &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: "next"}}
+	queue.Add(ctx, queuedUpdate)
+
+	blocked, available := queue.Next(ctx)
+	require.False(available)
+	require.Equal("2", blocked.Version())
+
+	// An older publisher sends a successful console-only response to the
+	// regular watcher. The spec handler must consume the console state without
+	// replacing the active policy used by the queued update.
+	legacyWatcher := newWatcher()
+	consoleResponse := &v1beta1.Device{
+		Metadata: v1beta1.ObjectMeta{Annotations: &map[string]string{
+			v1beta1.DeviceAnnotationRenderedConsoleOnly: "true",
+		}},
+		Spec: &v1beta1.DeviceSpec{
+			Consoles:     &[]v1beta1.DeviceConsole{{SessionID: "sess-legacy"}},
+			UpdatePolicy: activePolicy,
+		},
+	}
+	require.NoError(legacyWatcher.buffer.Push(consoleResponse))
+
+	s := &manager{
+		log:           logger,
+		watcher:       legacyWatcher,
+		queue:         queue,
+		cache:         cache,
+		policyManager: policyManager,
+	}
+	consumed, err := s.consumeLatest(ctx)
+	require.NoError(err)
+	require.True(consumed)
+	require.NotNil(s.lastConsumedDevice)
+	require.Equal("sess-legacy", (*s.lastConsumedDevice.Spec.Consoles)[0].SessionID)
+	require.False(policyManager.IsReady(ctx, policy.Update))
+
+	blocked, available = queue.Next(ctx)
+	require.False(available)
+	require.Equal("2", blocked.Version())
+}
 
 func TestConsumeLatestSkipsFailedVersion(t *testing.T) {
 	require := require.New(t)

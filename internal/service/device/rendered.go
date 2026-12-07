@@ -61,7 +61,8 @@ func renderedContentChanged(in gateInput, specHash string, fingerprints []domain
 	candidate := in.Candidate
 	return stored == nil || stored.OsImage != candidate.OsImage || !equalStrings(stored.DeltaImage, candidate.DeltaImage) ||
 		!sameRenderedJSON(stored.Config, candidate.Config) || !sameRenderedJSON(stored.ConfigResources, candidate.ConfigResources) ||
-		!sameRenderedJSON(stored.Applications, candidate.Applications) || !sameDeltaEstimates(stored.DeltaEstimates, candidate.DeltaEstimates), nil
+		!sameRenderedJSON(stored.Applications, candidate.Applications) || !reflect.DeepEqual(stored.UpdatePolicy, candidate.UpdatePolicy) ||
+		!sameDeltaEstimates(stored.DeltaEstimates, candidate.DeltaEstimates), nil
 }
 
 func sameDependencyFingerprints(status *domain.DeviceStatus, candidate []domain.DependencySyncConfigRefStatus) bool {

@@ -1006,7 +1006,8 @@ func (h *DeviceServiceHandler) GetRenderedDevice(ctx context.Context, orgId uuid
 			// console-only response code. Those agents deliver every 200 response to
 			// their console watcher, while newer agents use the marker to route this
 			// response away from the regular spec watcher. The response contains no
-			// staged fields from the held spec.
+			// staged fields from the held spec; its policy is from the last admitted
+			// render.
 			return consoleResponse, domain.StatusOK()
 		}
 		return nil, domain.StatusNoContent()
@@ -1038,9 +1039,13 @@ func (h *DeviceServiceHandler) clearConsoleNotification(ctx context.Context, org
 func renderedConsoleOnlyResponse(device *domain.Device) *domain.Device {
 	annotations := map[string]string{domain.DeviceAnnotationRenderedConsoleOnly: "true"}
 	var consoles *[]domain.DeviceConsole
+	var updatePolicy *domain.DeviceUpdatePolicySpec
 	if device != nil && device.Spec != nil && device.Spec.Consoles != nil {
 		copy := append([]domain.DeviceConsole(nil), (*device.Spec.Consoles)...)
 		consoles = &copy
+	}
+	if device != nil && device.Spec != nil {
+		updatePolicy = device.Spec.UpdatePolicy
 	}
 	var name *string
 	if device != nil {
@@ -1053,7 +1058,7 @@ func renderedConsoleOnlyResponse(device *domain.Device) *domain.Device {
 			Name:        name,
 			Annotations: &annotations,
 		},
-		Spec: &domain.DeviceSpec{Consoles: consoles},
+		Spec: &domain.DeviceSpec{Consoles: consoles, UpdatePolicy: updatePolicy},
 	}
 }
 
@@ -1358,7 +1363,21 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 			return err
 		}
 
-		candidate := &devicestore.DeviceRendered{Config: renderedConfig, Applications: renderedApplications, ConfigResources: renderedConfigResources, OsImage: osImage}
+		var renderedUpdatePolicy *domain.DeviceUpdatePolicySpec
+		if device.Spec != nil {
+			var cloneErr error
+			renderedUpdatePolicy, cloneErr = store.CloneJSON(device.Spec.UpdatePolicy)
+			if cloneErr != nil {
+				return cloneErr
+			}
+		}
+		candidate := &devicestore.DeviceRendered{
+			Config:          renderedConfig,
+			Applications:    renderedApplications,
+			ConfigResources: renderedConfigResources,
+			OsImage:         osImage,
+			UpdatePolicy:    renderedUpdatePolicy,
+		}
 		if osHints != nil {
 			candidate.DeltaImage = osHints.DeltaImage
 			candidate.DeltaEstimates = &devicestore.DeviceDeltaEstimates{OSDeltaSize: osHints.DeltaSize, ApplicationDeltaSizes: osHints.AppDeltaSizes}

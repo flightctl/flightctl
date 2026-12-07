@@ -140,6 +140,7 @@ type DeviceRendered struct {
 	ConfigResources string
 	Applications    string
 	OsImage         string
+	UpdatePolicy    *domain.DeviceUpdatePolicySpec
 	// DeltaImage is the control-plane hint stored in the rendered OS spec.
 	DeltaImage     *string
 	DeltaEstimates *DeviceDeltaEstimates
@@ -241,6 +242,13 @@ func (m *DeviceMutation) Clone() (store.ResourceMutation[domain.Device], error) 
 	}
 	if m.Rendered != nil {
 		rendered := *m.Rendered
+		if m.Rendered.UpdatePolicy != nil {
+			updatePolicy, err := store.CloneJSON(m.Rendered.UpdatePolicy)
+			if err != nil {
+				return nil, err
+			}
+			rendered.UpdatePolicy = updatePolicy
+		}
 		if m.Rendered.DeltaEstimates != nil {
 			estimates := *m.Rendered.DeltaEstimates
 			if estimates.ApplicationDeltaSizes != nil {
@@ -1142,6 +1150,7 @@ func (s *DeviceStore) Create(ctx context.Context, orgId uuid.UUID, device *domai
 		}
 		deviceModel.RenderedApplications = model.MakeJSONField(json.RawMessage(apps))
 		deviceModel.RenderedOs = model.MakeJSONField(renderedOsSpec(rendered))
+		deviceModel.RenderedUpdatePolicy = model.MakeJSONField(rendered.UpdatePolicy)
 		deviceModel.RenderTimestamp = time.Now()
 		applyRenderedDeltaEstimates(deviceModel, rendered.DeltaEstimates)
 	}
@@ -1231,6 +1240,7 @@ func (s *DeviceStore) update(ctx context.Context, orgId uuid.UUID, before, devic
 		updates["rendered_config"] = &cfg
 		updates["rendered_applications"] = &apps
 		updates["rendered_os"] = model.MakeJSONField(renderedOsSpec(rendered))
+		updates["rendered_update_policy"] = model.MakeJSONField(rendered.UpdatePolicy)
 		updates["render_timestamp"] = time.Now()
 	}
 
@@ -1317,6 +1327,9 @@ func storedDeviceRendered(ctx context.Context, row *model.Device) (*DeviceRender
 	if row.RenderedOs != nil {
 		rendered.OsImage = row.RenderedOs.Data.Image
 		rendered.DeltaImage = row.RenderedOs.Data.DeltaImage
+	}
+	if row.RenderedUpdatePolicy != nil {
+		rendered.UpdatePolicy = row.RenderedUpdatePolicy.Data
 	}
 	if row.ServiceConditions != nil && row.ServiceConditions.Data.DeltaEstimates != nil {
 		stored := row.ServiceConditions.Data.DeltaEstimates
