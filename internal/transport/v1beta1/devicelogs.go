@@ -98,6 +98,16 @@ var knownLogParams = map[string]bool{
 	"source": true, "units": true, "priority": true, "boot": true,
 	"path": true, "follow": true, "tailLines": true, "lineOffset": true,
 	"sinceSeconds": true, "sinceTime": true, "untilTime": true,
+
+	// The organization selector is not a log parameter, and is listed here
+	// only so that refusing unknown parameters does not refuse it. It is the
+	// transport-wide credential declared as the orgId security scheme, which
+	// every client appends to every request once an organization is
+	// configured, and the organization middleware reads and acts on it before
+	// this handler runs. Admitting the name changes nothing about who may
+	// read what: the authorized organization still reaches the service from
+	// the request context, decided upstream, and never from this query.
+	apiv1beta1.OrganizationIDQueryKey: true,
 }
 
 // rejectUnknownLogParams refuses a request carrying a parameter this endpoint

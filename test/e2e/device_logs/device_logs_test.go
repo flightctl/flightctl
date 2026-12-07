@@ -37,6 +37,13 @@ const (
 	http403Substring   = "403"
 	logRoot            = "/var/log"
 
+	// serviceAccountSubjectKind is the subject kind the RBAC provider uses to
+	// bind a service account rather than a user.
+	serviceAccountSubjectKind = "ServiceAccount"
+	// serviceAccountTokenTTL keeps a minted token short-lived; it only has to
+	// outlast the spec that mints it.
+	serviceAccountTokenTTL = 30 * time.Minute
+
 	streamBound         = 2 * time.Minute
 	requestBound        = time.Minute
 	sshBound            = 2 * time.Minute
@@ -228,7 +235,13 @@ var _ = Describe("Device logs", Label("device-logs", "sanity", "agent", "client"
 	// principal: run concurrently, one spec's grant would satisfy the other's
 	// negative assertion.
 	Context("when roles separate log access from console access", Serial, Label("device-logs-rbac", "rbac"), func() {
-		var rbac infra.RBACProvider
+		var (
+			rbac infra.RBACProvider
+			// accounts is set only where the restricted principal has to be
+			// a service account; namespace goes with it.
+			accounts  infra.ServiceAccountProvider
+			namespace string
+		)
 
 		BeforeEach(func() {
 			providers := setup.GetDefaultProviders()
@@ -236,6 +249,22 @@ var _ = Describe("Device logs", Label("device-logs", "sanity", "agent", "client"
 			infra.SkipIfRBACNotSupported(providers.RBAC)
 			rbac = providers.RBAC
 			Expect(rbac).ToNot(BeNil())
+			Expect(providers.Infra).ToNot(BeNil(), "an infra provider is required")
+
+			accounts, namespace = nil, ""
+			// Only a Kind deployment has no one to log in as. OpenShift and
+			// Quadlet both authenticate a real user with a password, and the
+			// Kubernetes provider serves OpenShift as well as Kind, so it is
+			// the environment and not the provider type that decides.
+			if providers.Infra.GetEnvironmentType() == infra.EnvironmentKind {
+				var ok bool
+				accounts, ok = rbac.(infra.ServiceAccountProvider)
+				Expect(ok).To(BeTrue(),
+					"a Kubernetes deployment must be able to provision a service account to act as a restricted principal")
+				namespace = providers.Infra.GetExternalNamespace()
+				Expect(namespace).ToNot(BeEmpty(),
+					"the namespace the service reads role bindings from must be known")
+			}
 		})
 
 		It("should let a logs-only role read a journal payload while refusing it a console", Label("device-logs-rbac-logs-only"), func() {
@@ -246,24 +275,16 @@ var _ = Describe("Device logs", Label("device-logs", "sanity", "agent", "client"
 			Expect(runTransientUnit(harness, unit, []string{line})).To(Succeed())
 			awaitJournalContent(harness, deviceID, unit, line)
 
-			By("granting only log access, keeping the device read the console fixture also needs")
-			grantClusterRole(rbac, roleNames(testID, "logs"), []infra.Permission{
+			By("signing in as a principal granted only log access")
+			signInAsRestrictedPrincipal(harness, rbac, accounts, namespace, testID, "logs", []infra.Permission{
 				{Resources: []string{"devices"}, Verbs: []string{"get", "list"}},
 				{Resources: []string{"devices/logs"}, Verbs: []string{"get"}},
 			})
-			switchToNonAdmin(harness)
 
 			By("reading the journal as the logs-only principal")
-			// A freshly created binding may take a moment to be visible to the
-			// authorization backend, so the allow is awaited rather than
-			// assumed on the first call.
-			var res logsResponse
-			Eventually(func() (int, error) {
-				got, err := getDeviceLogs(harness, deviceID, journalParams(unit))
-				res = got
-				return got.code, err
-			}, authPropagateBound, authPropagatePoll).Should(Equal(http.StatusOK),
-				"a logs-only principal should be allowed to read logs")
+			res := awaitAuthorized(func() (logsResponse, error) {
+				return getDeviceLogs(harness, deviceID, journalParams(unit))
+			})
 			Expect(res.status).To(BeNil())
 			Expect(res.content).To(ContainSubstring(line), "an authorized caller should get the payload")
 
@@ -278,12 +299,11 @@ var _ = Describe("Device logs", Label("device-logs", "sanity", "agent", "client"
 			path := uniqueLogPath(testID, "rbac-console")
 			Expect(harness.WriteAgentFile(path, joinLines([]string{"consoleonly-" + testID}))).To(Succeed())
 
-			By("granting only console access, keeping the device read the console fixture also needs")
-			grantClusterRole(rbac, roleNames(testID, "console"), []infra.Permission{
+			By("signing in as a principal granted only console access")
+			signInAsRestrictedPrincipal(harness, rbac, accounts, namespace, testID, "console", []infra.Permission{
 				{Resources: []string{"devices"}, Verbs: []string{"get", "list"}},
 				{Resources: []string{"devices/console"}, Verbs: []string{"get"}},
 			})
-			switchToNonAdmin(harness)
 
 			By("checking the legitimate console still works")
 			var out string
@@ -306,18 +326,27 @@ var _ = Describe("Device logs", Label("device-logs", "sanity", "agent", "client"
 	})
 })
 
-// clusterRoleNames is the per-spec pair of names a grant creates, so two specs
-// never create, or delete, each other's objects.
-type clusterRoleNames struct {
+// principalNames is the per-spec set of objects one grant creates, so that
+// two specs never create, or delete, each other's.
+type principalNames struct {
+	account string
 	role    string
 	binding string
 }
 
-// roleNames builds the per-spec role and binding names for one grant.
-func roleNames(testID, kind string) clusterRoleNames {
-	return clusterRoleNames{
-		role:    fmt.Sprintf("device-logs-%s-role-%s", kind, testID),
-		binding: fmt.Sprintf("device-logs-%s-binding-%s", kind, testID),
+// principalFor builds the per-spec object names for one grant.
+//
+// Each is a DNS-1123 subdomain: lowercase, and short enough that the longest
+// of them stays well inside the 253-character bound even if the test ID grows.
+func principalFor(testID, kind string) principalNames {
+	id := strings.ToLower(testID)
+	if len(id) > 40 {
+		id = id[:40]
+	}
+	return principalNames{
+		account: fmt.Sprintf("dl-%s-sa-%s", kind, id),
+		role:    fmt.Sprintf("dl-%s-role-%s", kind, id),
+		binding: fmt.Sprintf("dl-%s-binding-%s", kind, id),
 	}
 }
 
@@ -502,50 +531,138 @@ func runOnVM(harness *e2e.Harness, command string) (string, error) {
 	return out.String(), nil
 }
 
-// grantClusterRole creates a cluster role and binds the unprivileged user to
-// it, registering cleanup for exactly what it managed to create so a partial
-// setup leaves nothing behind.
-func grantClusterRole(rbac infra.RBACProvider, names clusterRoleNames, permissions []infra.Permission) {
+// signInAsRestrictedPrincipal provisions a principal holding exactly the
+// given permissions and moves the session, and both clients it drives, to it.
+//
+// Where a real user can log in, that user is granted a cluster role exactly
+// as the other RBAC suites grant one. Where the deployment authenticates
+// against Kubernetes with no user to log in as, accounts is set and the
+// principal is a per-spec service account instead: the role is namespaced and
+// lives in the namespace the service reads role bindings from, which is also
+// the namespace it asks about when it checks access, so one Role and one
+// RoleBinding make the account both known to the service and permitted, and
+// nothing cluster-wide is created.
+//
+// Cleanup for each object is registered the moment that object exists, so a
+// failure part-way through still removes what was made. Administrator rights
+// are restored last to register and therefore first to run, because every
+// deletion above needs them.
+func signInAsRestrictedPrincipal(harness *e2e.Harness, rbac infra.RBACProvider, accounts infra.ServiceAccountProvider, namespace, testID, kind string, permissions []infra.Permission) {
 	GinkgoHelper()
-	// Cleanup runs against the suite context: the spec's own context may
-	// already be cancelled by the time it runs.
+	names := principalFor(testID, kind)
 	cleanupCtx := e2e.GetWorkerContext()
 
-	Expect(rbac.CreateClusterRole(cleanupCtx, &infra.RoleSpec{
-		Name:        names.role,
-		Permissions: permissions,
-	})).To(Succeed(), "creating cluster role %s", names.role)
+	// The role is named for the spec, so it is never the administrator role
+	// the service treats as unrestricted.
+	Expect(names.role).ToNot(Equal(v1beta1.ExternalRoleAdmin),
+		"a restricted principal must not hold the administrator role")
+
+	if accounts == nil {
+		Expect(rbac.CreateClusterRole(cleanupCtx, &infra.RoleSpec{
+			Name:        names.role,
+			Permissions: permissions,
+		})).To(Succeed(), "creating cluster role %s", names.role)
+		DeferCleanup(func() {
+			Expect(rbac.DeleteClusterRole(cleanupCtx, names.role)).
+				To(Succeed(), "deleting cluster role %s", names.role)
+		})
+
+		Expect(rbac.CreateClusterRoleBinding(cleanupCtx, &infra.RoleBindingSpec{
+			Name:     names.binding,
+			RoleName: names.role,
+			Subject:  nonAdminUser,
+		})).To(Succeed(), "creating cluster role binding %s", names.binding)
+		DeferCleanup(func() {
+			Expect(rbac.DeleteClusterRoleBinding(cleanupCtx, names.binding)).
+				To(Succeed(), "deleting cluster role binding %s", names.binding)
+		})
+
+		DeferCleanup(restoreAdministrator, harness)
+		Expect(login.Login(harness, nonAdminUser, nonAdminUser)).To(Succeed())
+		Expect(harness.RefreshClient()).To(Succeed())
+		return
+	}
+
+	Expect(accounts.CreateServiceAccount(cleanupCtx, namespace, names.account)).
+		To(Succeed(), "creating service account %s", names.account)
 	DeferCleanup(func() {
-		Expect(rbac.DeleteClusterRole(cleanupCtx, names.role)).To(Succeed(),
-			"deleting cluster role %s", names.role)
+		Expect(accounts.DeleteServiceAccount(cleanupCtx, namespace, names.account)).
+			To(Succeed(), "deleting service account %s", names.account)
 	})
 
-	Expect(rbac.CreateClusterRoleBinding(cleanupCtx, &infra.RoleBindingSpec{
-		Name:     names.binding,
-		RoleName: names.role,
-		Subject:  nonAdminUser,
-	})).To(Succeed(), "creating cluster role binding %s", names.binding)
+	Expect(rbac.CreateRole(cleanupCtx, &infra.RoleSpec{
+		Name:        names.role,
+		Namespace:   namespace,
+		Permissions: permissions,
+	})).To(Succeed(), "creating role %s", names.role)
 	DeferCleanup(func() {
-		Expect(rbac.DeleteClusterRoleBinding(cleanupCtx, names.binding)).To(Succeed(),
-			"deleting cluster role binding %s", names.binding)
+		Expect(rbac.DeleteRole(cleanupCtx, namespace, names.role)).
+			To(Succeed(), "deleting role %s", names.role)
 	})
+
+	Expect(rbac.CreateRoleBinding(cleanupCtx, &infra.RoleBindingSpec{
+		Name:             names.binding,
+		Namespace:        namespace,
+		RoleName:         names.role,
+		Subject:          names.account,
+		SubjectKind:      serviceAccountSubjectKind,
+		SubjectNamespace: namespace,
+	})).To(Succeed(), "creating role binding %s", names.binding)
+	DeferCleanup(func() {
+		Expect(rbac.DeleteRoleBinding(cleanupCtx, namespace, names.binding)).
+			To(Succeed(), "deleting role binding %s", names.binding)
+	})
+
+	DeferCleanup(restoreAdministrator, harness)
+
+	// The token is a credential. It goes straight to the login helper and is
+	// never logged, matched on, or named in a failure message.
+	token, err := accounts.CreateServiceAccountToken(cleanupCtx, namespace, names.account, serviceAccountTokenTTL)
+	Expect(err).ToNot(HaveOccurred(), "minting a token for service account %s", names.account)
+	Expect(token).ToNot(BeEmpty(), "service account %s yielded no token", names.account)
+	// LoginToFlightctl writes the CLI config and refreshes the generated
+	// client, so the console command and the API client act as one principal.
+	Expect(login.LoginToFlightctl(harness, token)).To(Succeed(),
+		"signing in as service account %s", names.account)
 }
 
-// switchToNonAdmin moves the session, and the API client it drives, to the
-// unprivileged user, and registers the restore of administrator rights.
-//
-// The restore is registered here, immediately before rights are dropped, so
-// that it runs ahead of the role cleanups registered earlier: those need an
-// administrator, and they must not depend on how the spec ended.
-func switchToNonAdmin(harness *e2e.Harness) {
-	GinkgoHelper()
-	DeferCleanup(func() {
-		_, err := login.LoginToAPIWithToken(harness)
-		Expect(err).ToNot(HaveOccurred(), "restoring administrator rights")
-		Expect(harness.RefreshClient()).To(Succeed())
-	})
-	Expect(login.Login(harness, nonAdminUser, nonAdminUser)).To(Succeed())
+// restoreAdministrator puts the session, and the clients it drives, back to
+// the administrator so that the cleanups registered before it can run.
+func restoreAdministrator(harness *e2e.Harness) {
+	_, err := login.LoginToAPIWithToken(harness)
+	Expect(err).ToNot(HaveOccurred(), "restoring administrator rights")
 	Expect(harness.RefreshClient()).To(Succeed())
+}
+
+// awaitAuthorized issues a request that should be allowed, tolerating only
+// the refusal a freshly created binding produces before the service has
+// observed it. Any other answer is returned at once rather than retried, so a
+// permanent refusal fails the spec immediately instead of at the bound.
+func awaitAuthorized(call func() (logsResponse, error)) logsResponse {
+	GinkgoHelper()
+	var res logsResponse
+	Eventually(func() (int, error) {
+		got, err := call()
+		if err != nil {
+			return 0, StopTrying("log request failed").Wrap(err)
+		}
+		res = got
+		if got.code == http.StatusForbidden {
+			// The binding exists but the service has not picked it up yet.
+			return got.code, nil
+		}
+		if got.code != http.StatusOK {
+			reason := ""
+			if got.status != nil {
+				reason = got.status.Reason
+			}
+			return got.code, StopTrying(fmt.Sprintf(
+				"log request answered %d (%s), which no delay will change", got.code, reason))
+		}
+		return got.code, nil
+	}, authPropagateBound, authPropagatePoll).Should(Equal(http.StatusOK),
+		"an authorized principal should be allowed to read logs")
+	return res
 }
 
 // shellQuote renders s as a single-quoted shell word.

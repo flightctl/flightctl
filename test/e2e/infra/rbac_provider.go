@@ -3,6 +3,7 @@ package infra
 
 import (
 	"context"
+	"time"
 )
 
 // Permission defines access to resources.
@@ -100,4 +101,28 @@ type RBACProvider interface {
 
 	// DeleteOrganization deletes an organization (K8s: namespace; PAM: org-<name> group).
 	DeleteOrganization(ctx context.Context, name string) error
+}
+
+// ServiceAccountProvider is an optional capability of an RBACProvider, for
+// environments whose only way to be a principal other than the administrator
+// is a service account.
+//
+// It is deliberately not part of RBACProvider. Only one environment needs it,
+// and folding it into the main interface would oblige every other provider to
+// carry methods it can only refuse. A caller that needs it type-asserts for
+// it and says so when it is absent.
+type ServiceAccountProvider interface {
+	// CreateServiceAccount creates a service account in the given namespace.
+	CreateServiceAccount(ctx context.Context, namespace, name string) error
+
+	// DeleteServiceAccount deletes a service account.
+	DeleteServiceAccount(ctx context.Context, namespace, name string) error
+
+	// CreateServiceAccountToken mints a short-lived bearer token for a
+	// service account, for the cluster's default audience so that the service
+	// validates it as it validates any other token.
+	//
+	// The returned value is a credential: callers pass it to a login helper
+	// and keep it out of logs, assertions and diagnostics.
+	CreateServiceAccountToken(ctx context.Context, namespace, name string, ttl time.Duration) (string, error)
 }

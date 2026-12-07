@@ -23,13 +23,20 @@ between.
 - **An RBAC provider**, for the two specs under `when roles separate log access
   from console access` only. That context skips on its own when
   `setup.GetDefaultProviders().RBAC` is unavailable, so a deployment without
-  RBAC still runs the retrieval coverage. The context is `Serial`: both specs
-  bind a cluster role to the same shared principal, so running them
-  concurrently would let one spec's grant satisfy the other's negative
-  assertion. Role and binding names carry the per-spec test ID, and each
-  grant registers checked cleanup for exactly what it created.
-- **The `demouser1` account**, which the shipped test environments provision
-  and the RBAC specs bind their cluster roles to.
+  RBAC still runs the retrieval coverage. The context is `Serial`: each spec
+  signs the shared session in as its own principal, so running them
+  concurrently would let one spec's identity serve the other's assertions.
+- **A restricted principal.** Where a real user can log in -- OpenShift and
+  Quadlet -- each spec grants the shared unprivileged account a cluster role,
+  as the other RBAC suites do. A Kind deployment has no user/password login,
+  so there each spec instead provisions its own namespaced ServiceAccount and
+  signs in with a short-lived TokenRequest token. Its Role and RoleBinding go
+  in the namespace the service reads role bindings from, which is also the
+  namespace it asks about when it checks access, so one Role and one
+  RoleBinding make the account both known and permitted and nothing
+  cluster-wide is created. Object names carry the per-spec test ID; the role
+  is never the administrator role.
+- **The shared unprivileged account**, on the environments that use it.
 
 ## Teardown order
 
@@ -41,9 +48,13 @@ through the CLI as whoever is logged in. Registering suite teardown first, in
 the outer `BeforeEach`, makes it the last cleanup to run, so the order is:
 
 1. administrator session restored,
-2. cluster role binding removed,
-3. cluster role removed,
-4. enrolled device and other test resources cleaned up.
+2. role binding removed,
+3. role removed,
+4. service account removed, where one was created,
+5. enrolled device and other test resources cleaned up.
+
+Each object's cleanup is registered the moment that object exists, so a
+failure part-way through setup still removes what was made.
 
 The suite context is restored even when teardown fails.
 
