@@ -89,6 +89,12 @@ The event `details` contain `detailType: DeviceVulnerabilityCVE` with the follow
 | **Repositories**      | `RepositoryAccessible`, `RepositoryInaccessible`                                              |
 | **ResourceSync**      | `ResourceSyncAccessible`, `ResourceSyncInaccessible`, `ResourceSyncCommitDetected`, `ResourceSyncParsed`, `ResourceSyncParsingFailed`, `ResourceSyncSynced`, `ResourceSyncSyncFailed`, `ResourceSyncCompleted` |
 
+For an automatic approval, the `EnrollmentRequestApproved` event uses the `service:enrollment-approval-policy` actor. The event annotations record the details of the approval, including the policy that approved it.
+
+- `flightctl.io/enrollment-certificate-name` identifies the issuing enrollment credential.
+- `flightctl.io/enrollment-policy-name` identifies the policy that approved the request.
+- `flightctl.io/enrollment-policy-resource-version` identifies the policy revision evaluated at approval.
+
 ### Dependency sync events
 
 When [auto-sync](../using/auto-syncing-dependencies.md) is active, Flight Control emits events to track dependency change detection and probe failures. Each event has `involvedObject.kind` set to `Fleet` or `Device` depending on what owns the dependency.

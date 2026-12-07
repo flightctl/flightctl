@@ -136,6 +136,9 @@ The service can be deployed locally in kind with the following command:
 make deploy
 ```
 
+`flightctl-worker` requires the enrollment signing CA certificate and key at startup.
+The Helm chart and Quadlet mount these files. For a standalone worker, set `ca.internalConfig` to the location of the signing files before startup.
+
 Note: An update to firewalld may need to be made if the agent is unable to connect to the api instance:
 
 ```bash

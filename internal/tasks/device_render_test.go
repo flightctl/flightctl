@@ -21,6 +21,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/oci"
+	"github.com/flightctl/flightctl/internal/registryconfig"
 	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
 	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
@@ -990,6 +991,7 @@ func TestRenderDevice_PermanentAppError(t *testing.T) {
 		Spec: &domain.DeviceSpec{
 			Applications: &invalidApp,
 		},
+		Status: &domain.DeviceStatus{SystemInfo: domain.DeviceSystemInfo{ConfigResourcesSupported: lo.ToPtr(true)}},
 	}
 
 	mockSvc := deviceservice.NewMockService(ctrl)
@@ -1175,10 +1177,10 @@ func TestRenderDevice_CatalogItemRef_ResolvesOsImage(t *testing.T) {
 	mockCatalogSvc.EXPECT().GetCatalogItem(gomock.Any(), orgId, catalogName, itemName).Return(catalogItem, statusOK)
 
 	expectedOsImage := artifactUri + ":" + containerRef
-	mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), expectedOsImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
+	mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), expectedOsImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, nil, mockCatalogSvc, nil, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), mockCatalogSvc, nil, newTestKVStore(), &config.Config{})
 
 	err := logic.RenderDevice(context.Background(), orgId, event)
 	require.NoError(t, err)
@@ -1210,10 +1212,10 @@ func TestRenderDevice_NoCatalogItemRef_PassesPlainOsImage(t *testing.T) {
 	mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
 	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
 
-	mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), plainImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
+	mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), plainImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, nil, nil, nil, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
 
 	err := logic.RenderDevice(context.Background(), orgId, event)
 	require.NoError(t, err)
@@ -1249,10 +1251,10 @@ func TestRenderDevice_CatalogRefAndPlainImage_ResolveIndependently(t *testing.T)
 	mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(catalogDevice, statusOK)
 	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
 	mockCatalogSvc.EXPECT().GetCatalogItem(gomock.Any(), orgId, catalogName, itemName).Return(catalogItem, statusOK)
-	mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), expectedCatalogOsImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
+	mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), expectedCatalogOsImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, nil, mockCatalogSvc, nil, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), mockCatalogSvc, nil, newTestKVStore(), &config.Config{})
 	require.NoError(t, logic.RenderDevice(context.Background(), orgId, event))
 
 	// Plain-image spec: passes the image through directly.
@@ -1268,7 +1270,7 @@ func TestRenderDevice_CatalogRefAndPlainImage_ResolveIndependently(t *testing.T)
 	gomock.InOrder(
 		mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(plainDevice, statusOK),
 		mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK),
-		mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), plainImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK),
+		mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), plainImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK),
 	)
 
 	event2 := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
@@ -1572,7 +1574,7 @@ func TestRenderSpec_WhenCatalogItemRefItShouldResolveOsImageWithoutPersisting(t 
 	mockCatalogSvc := catalogservice.NewMockService(ctrl)
 	mockCatalogSvc.EXPECT().GetCatalogItem(gomock.Any(), orgId, catalogName, itemName).Return(catalogItem, statusOK)
 
-	logic := NewDeviceRenderLogic(logrus.New(), nil, nil, mockCatalogSvc, nil, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), nil, emptyRegistryRepositories(ctrl), mockCatalogSvc, nil, newTestKVStore(), &config.Config{})
 
 	spec := &domain.DeviceSpec{
 		Os: &domain.DeviceOsSpec{
@@ -1611,6 +1613,7 @@ func TestRenderSpec_WhenHTTPConfigItShouldIncludeFetchedBodyWithoutPersisting(t 
 	repo := makeHTTPRepository(repoName, srv.URL)
 	mockRepoSvc := repositoryservice.NewMockService(ctrl)
 	mockRepoSvc.EXPECT().GetRepository(gomock.Any(), orgId, repoName).Return(repo, statusOK)
+	mockRepoSvc.EXPECT().ListRepositories(gomock.Any(), orgId, domain.ListRepositoriesParams{}).Return(&domain.RepositoryList{}, statusOK)
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, "device-1")
 	logic := newFleetOwnedLogic(mockRepoSvc, nil, newTestKVStore(), orgId, event, fleet, tv)
@@ -1653,7 +1656,7 @@ func TestRenderDevice_SucceededGenerationSetsDeltaImageAndDeltaSize(t *testing.T
 	mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
 	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
 	mockDeviceSvc.EXPECT().UpdateRenderedDevice(
-		gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), osImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, _, _, _, _ string, _ []domain.DependencySyncConfigRefStatus, _ bool, hints *deviceservice.RenderedOSHints, _ ...deviceservice.RenderedDeviceOptions) domain.Status {
+		gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), osImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, _, _, _, _, _ string, _ []domain.DependencySyncConfigRefStatus, _ bool, hints *deviceservice.RenderedOSHints, _ ...deviceservice.RenderedDeviceOptions) domain.Status {
 		require.NotNil(t, hints)
 		require.Equal(t, deltaRef, lo.FromPtr(hints.DeltaImage))
 		require.Equal(t, "45 MiB", lo.FromPtr(hints.DeltaSize))
@@ -1666,7 +1669,7 @@ func TestRenderDevice_SucceededGenerationSetsDeltaImageAndDeltaSize(t *testing.T
 		return oci.ImageDigestPair{SourceDigest: src, TargetDigest: tgt}, nil
 	})
 	require.NoError(t, err)
-	logic, err := newDeviceRenderLogicWithDeltaLookup(logrus.New(), mockDeviceSvc, nil, nil, nil, kv, &stubGenerationLookup{
+	logic, err := newDeviceRenderLogicWithDeltaLookup(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), nil, nil, kv, &stubGenerationLookup{
 		gen: &deltamodel.DeltaGeneration{
 			Status:    deltamodel.DeltaGenerationSucceeded,
 			DeltaRef:  &deltaRef,
@@ -1674,8 +1677,21 @@ func TestRenderDevice_SucceededGenerationSetsDeltaImageAndDeltaSize(t *testing.T
 		},
 	}, &config.Config{})
 	require.NoError(t, err)
+	compositionCalls := 0
+	logic.WithRegistryConfigSnapshotFactory(func(id uuid.UUID, candidates []registryconfig.Candidate) (registryconfig.Composer, error) {
+		require.Equal(t, orgId, id)
+		return registryFixtureComposer(func(needs []registryconfig.PullNeed) (*registryconfig.Composition, error) {
+			compositionCalls++
+			require.ElementsMatch(t, []registryconfig.PullNeed{
+				{Reference: osImage, Consumer: registryconfig.ConsumerOS, User: "root", Destination: "os:root"},
+				{Reference: deltaRef, Consumer: registryconfig.ConsumerOS, User: "root", Destination: "os:root"},
+			}, needs)
+			return &registryconfig.Composition{}, nil
+		}), nil
+	})
 
 	require.NoError(t, logic.RenderDevice(context.Background(), orgId, event))
+	require.Equal(t, 1, compositionCalls)
 }
 
 func TestDeviceRender_NonDeviceKind(t *testing.T) {
@@ -1703,7 +1719,7 @@ func TestDeviceRender_DetachedContextSurvivesParentDeadline(t *testing.T) {
 			return device, statusOK
 		})
 	mockSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
-	mockSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
+	mockSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
 
 	expiredCtx, cancel := context.WithTimeout(context.Background(), 0)
 	defer cancel()
@@ -1731,7 +1747,7 @@ func TestDeviceRender_ExplicitCancelPropagates(t *testing.T) {
 			return device, statusOK
 		})
 	mockSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK).AnyTimes()
-	mockSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK).AnyTimes()
+	mockSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK).AnyTimes()
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
 	renderer, err := newDeviceRenderLogicWithDeltaLookup(logrus.New(), mockSvc, nil, nil, nil, newTestKVStore(), &stubGenerationLookup{}, &config.Config{})
@@ -1778,13 +1794,13 @@ func TestRenderDevice_DeltaCompletionGeneration(t *testing.T) {
 			devices.EXPECT().GetDevice(gomock.Any(), orgID, name).Return(device, statusOK)
 			if tt.wantRender {
 				devices.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, name, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
-				devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), gomock.Any(), image, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
+				devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), image, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
 			}
 			event := createTestEvent(domain.DeviceKind, domain.EventReasonDeltaGenerationCompleted, name)
 			if tt.eventGeneration != "" {
 				event.Metadata.Annotations = &map[string]string{domain.EventAnnotationDeltaGeneration: tt.eventGeneration}
 			}
-			logic := NewDeviceRenderLogic(logrus.New(), devices, nil, nil, nil, newTestKVStore(), &config.Config{})
+			logic := NewDeviceRenderLogic(logrus.New(), devices, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
 			require.NoError(t, logic.RenderDevice(context.Background(), orgID, event))
 			if !tt.wantRender {
 				require.True(t, domain.IsStatusConditionTrue(device.Status.Conditions, domain.ConditionTypeDeviceDeltaPreparing))
@@ -1824,7 +1840,7 @@ func TestRenderDeviceRepositoryReferenceOutcomes(t *testing.T) {
 				if tt.outcome == common.RepositoryRefsStale {
 					renderStatus = domain.StatusConflict("device generation changed")
 				}
-				devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), gomock.Any(), image, gomock.Any(), gomock.Any(), gomock.Any(), deviceservice.RenderedDeviceOptions{ExpectedGeneration: &generation}).Return(renderStatus)
+				devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), image, gomock.Any(), gomock.Any(), gomock.Any(), deviceservice.RenderedDeviceOptions{ExpectedGeneration: &generation}).Return(renderStatus)
 			} else {
 				devices.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgID, name, gomock.Any()).DoAndReturn(
 					func(_ context.Context, _ uuid.UUID, _ string, conditions []domain.Condition) domain.Status {
@@ -1837,7 +1853,7 @@ func TestRenderDeviceRepositoryReferenceOutcomes(t *testing.T) {
 			}
 			event := createTestEvent(domain.DeviceKind, domain.EventReasonDeltaGenerationCompleted, name)
 			event.Metadata.Annotations = &map[string]string{domain.EventAnnotationDeltaGeneration: "5"}
-			logic := NewDeviceRenderLogic(logrus.New(), devices, nil, nil, nil, newTestKVStore(), &config.Config{})
+			logic := NewDeviceRenderLogic(logrus.New(), devices, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
 
 			err := logic.RenderDevice(context.Background(), orgID, event)
 			if tt.outcome == common.RepositoryRefsStale {
@@ -1875,11 +1891,11 @@ func TestRenderDevice_WhenTheRenderedWriteIsHeldForFirmwareItShouldNotRecordARen
 	mockDeviceSvc := deviceservice.NewMockService(ctrl)
 	mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
 	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsIncomplete, statusOK)
-	mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+	mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(domain.NewFailureStatus(http.StatusConflict, domain.DeviceSpecValidReasonFirmwareUnsupported, "device is held"))
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, nil, nil, nil, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
 
 	require.NoError(t, logic.RenderDevice(context.Background(), orgId, event))
 }
@@ -1923,11 +1939,11 @@ func TestRenderDevice_UnchangedSpecFirmwareHoldReconciliation(t *testing.T) {
 			mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
 			if tt.expectRender {
 				mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
-				mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
+				mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
 			}
 
 			event := createTestEvent(domain.DeviceKind, domain.EventReasonReferencedRepositoryUpdated, deviceName)
-			logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, nil, nil, nil, newTestKVStore(), &config.Config{})
+			logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
 
 			require.NoError(t, logic.RenderDevice(context.Background(), orgId, event))
 		})
@@ -1973,11 +1989,11 @@ func TestRenderDevice_RedundantRolloutSelectionReconcilesFirmwareHold(t *testing
 			mockDeviceSvc := deviceservice.NewMockService(ctrl)
 			mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
 			mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
-			mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), false, gomock.Any(), gomock.Any()).
+			mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), gomock.Any(), gomock.Any(), false, gomock.Any(), gomock.Any()).
 				Return(statusOK)
 
 			event := createTestEvent(domain.DeviceKind, domain.EventReasonFleetRolloutDeviceSelected, deviceName)
-			logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, nil, nil, nil, newTestKVStore(), &config.Config{})
+			logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
 
 			require.NoError(t, logic.RenderDevice(context.Background(), orgId, event))
 		})

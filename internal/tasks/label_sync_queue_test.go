@@ -7,6 +7,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
+	enrollmentrequestservice "github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
@@ -34,7 +35,7 @@ func TestLaunchConsumersWhenStartingItShouldAllocateOneLoopPerQueue(t *testing.T
 		provider.EXPECT().NewQueueConsumer(gomock.Any(), name).Return(consumer, nil).Times(1)
 		consumer.EXPECT().Consume(gomock.Any(), gomock.Any()).Return(nil).Times(1)
 	}
-	require.NoError(t, LaunchConsumers(context.Background(), provider, TaskConsumer{}, 1, 1))
+	require.NoError(t, LaunchConsumers(context.Background(), provider, TaskConsumer{EnrollmentRequestSvc: enrollmentrequestservice.NewMockService(ctrl)}, 1, 1))
 }
 
 func TestLaunchConsumersWhenLabelSyncStartupFailsItShouldReturnTheError(t *testing.T) {
@@ -57,7 +58,7 @@ func TestLaunchConsumersWhenLabelSyncStartupFailsItShouldReturnTheError(t *testi
 			} else {
 				provider.EXPECT().NewQueueConsumer(gomock.Any(), consts.DeviceLabelSyncTaskQueue).Return(nil, failure)
 			}
-			require.ErrorIs(t, LaunchConsumers(context.Background(), provider, TaskConsumer{}, 1, 1), failure)
+			require.ErrorIs(t, LaunchConsumers(context.Background(), provider, TaskConsumer{EnrollmentRequestSvc: enrollmentrequestservice.NewMockService(ctrl)}, 1, 1), failure)
 		})
 	}
 }

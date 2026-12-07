@@ -309,7 +309,9 @@ var _ = Describe("enrollmentRequestStore create", func() {
 				Message:            "verified",
 				LastTransitionTime: time.Now().UTC(),
 			}
-			createRequest("pending-a", "credential-a", []api.Condition{existingCondition}, nil)
+			createRequest("pending-a", "credential-a", []api.Condition{existingCondition, {
+				Type: api.ConditionTypeEnrollmentRequestAutoApprovalPending, Status: api.ConditionStatusTrue, Reason: "NoMatchingPolicy",
+			}}, nil)
 			createRequest("pending-a-two", "credential-a", nil, nil)
 			createRequest("approved-a", "credential-a", []api.Condition{{
 				Type:   api.ConditionTypeEnrollmentRequestApproved,
@@ -338,6 +340,7 @@ var _ = Describe("enrollmentRequestStore create", func() {
 				Expect(condition).ToNot(BeNil())
 				Expect(condition.Status).To(Equal(api.ConditionStatusTrue))
 				Expect(condition.Reason).To(Equal(api.EnrollmentCredentialRevokedReason))
+				Expect(api.FindStatusCondition(pending.Status.Conditions, api.ConditionTypeEnrollmentRequestAutoApprovalPending)).To(BeNil())
 				Expect(pending.Status.EnrollmentCertificateName).To(Equal(lo.ToPtr("credential-a")))
 			}
 

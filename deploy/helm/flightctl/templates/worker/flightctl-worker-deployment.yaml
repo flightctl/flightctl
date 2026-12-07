@@ -61,6 +61,9 @@ spec:
             {{- end }}
           volumeMounts:
             {{- include "flightctl.firmwareUpdaterCatalogMount" . | nindent 12 }}
+            - mountPath: /root/.flightctl/certs/enrollment
+              name: enrollment-signing
+              readOnly: true
             - mountPath: /root/.flightctl/config.yaml
               name: flightctl-worker-config
               subPath: config.yaml
@@ -75,6 +78,17 @@ spec:
       restartPolicy: Always
       volumes:
         {{- include "flightctl.firmwareUpdaterCatalogVolume" . | nindent 8 }}
+        - name: enrollment-signing
+          projected:
+            sources:
+              - secret:
+                  name: flightctl-client-signer-ca
+                  optional: true
+                  items:
+                    - key: tls.crt
+                      path: client-signer.crt
+                    - key: tls.key
+                      path: client-signer.key
         - name: flightctl-worker-config
           configMap:
             name: flightctl-worker-config

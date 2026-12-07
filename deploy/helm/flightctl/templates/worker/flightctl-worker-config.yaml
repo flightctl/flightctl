@@ -26,6 +26,9 @@ data:
         sslcert: /etc/ssl/postgres/client-cert.pem
         {{- end }}
         {{- end }}
+    ca:
+        internalConfig:
+            certStore: /root/.flightctl/certs/enrollment
     service: {}
     worker:
         {{- if .Values.worker.renderTimeout }}

@@ -289,16 +289,21 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 		return nil, fmt.Errorf("NewTestHarness: failed to initialize rendered bus: %w", err)
 	}
 
-	// create server
+	ctrl := gomock.NewController(GinkgoT())
+	mockK8sClient := k8sclient.NewMockK8SClient(ctrl)
+	workerServer, err := workerserver.New(&serverCfg, serverLog, db, provider, mockK8sClient, nil)
+	if err != nil {
+		kvStore.Close()
+		cancel()
+		ctrl.Finish()
+		return nil, fmt.Errorf("NewTestHarness: initialize worker: %w", err)
+	}
+
 	apiServer, listener, err := testutil.NewTestApiServer(serverLog, &serverCfg, db, ca, serverCerts, provider)
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("NewTestHarness: %w", err)
 	}
-
-	ctrl := gomock.NewController(GinkgoT())
-	mockK8sClient := k8sclient.NewMockK8SClient(ctrl)
-	workerServer := workerserver.New(&serverCfg, serverLog, db, provider, mockK8sClient, nil)
 
 	agentServer, agentListener, err := testutil.NewTestAgentServer(ctx, serverLog, &serverCfg, db, ca, serverCerts, provider)
 	if err != nil {
@@ -313,37 +318,17 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 	var serversWg sync.WaitGroup
 	serversFinished := make(chan struct{})
 
-	// start main api server
-	serversWg.Add(1)
-	go func() {
-		defer serversWg.Done()
-		err := apiServer.Run(ctx)
-		if err != nil && !errors.Is(err, context.Canceled) {
-			goRoutineErrorHandler(fmt.Errorf("error starting main api server: %w", err))
-			cancel() // cascade failure to other servers
-		}
-	}()
-
-	serversWg.Add(1)
-	go func() {
-		defer serversWg.Done()
-		err := workerServer.Run(ctx)
-		if err != nil && !errors.Is(err, context.Canceled) {
-			goRoutineErrorHandler(fmt.Errorf("error starting worker server: %w", err))
-			cancel() // cascade failure to other servers
-		}
-	}()
-
-	// start agent api server
-	serversWg.Add(1)
-	go func() {
-		defer serversWg.Done()
-		err := agentServer.Run(ctx)
-		if err != nil && !errors.Is(err, context.Canceled) {
-			goRoutineErrorHandler(fmt.Errorf("error starting main agent api server: %w", err))
-			cancel() // cascade failure to other servers
-		}
-	}()
+	startServer := func(name string, run func(context.Context) error) {
+		serversWg.Go(func() {
+			if err := run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				goRoutineErrorHandler(fmt.Errorf("error starting %s: %w", name, err))
+				cancel()
+			}
+		})
+	}
+	startServer("main api server", apiServer.Run)
+	startServer("worker server", workerServer.Run)
+	startServer("main agent api server", agentServer.Run)
 
 	// Close serversFinished when all servers exit
 	go func() {
@@ -434,7 +419,13 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 
 	var tpmVerifier tpmcsr.Verifier
 	testHarness.CertificateSigningRequest = certificatesigningrequestservice.NewServiceHandler(csrStore, &tpmVerifier, ca, eventsSvc, serverLog, "", "")
-	testHarness.EnrollmentRequest = enrollmentrequestservice.NewServiceHandler(enrollmentRequestStore, deviceStore, testHarness.CertificateSigningRequest, ca, kvStore, eventsSvc, serverLog, []string{}, "", "", nil, nil)
+	testHarness.EnrollmentRequest, err = enrollmentrequestservice.NewServiceHandler(enrollmentRequestStore, deviceStore, testHarness.CertificateSigningRequest, ca, kvStore, eventsSvc, serverLog, []string{}, "", "", nil, nil)
+	if err != nil {
+		kvStore.Close()
+		cancel()
+		ctrl.Finish()
+		return nil, fmt.Errorf("NewTestHarness: initialize enrollment request service: %w", err)
+	}
 	tpmVerifier = *tpmcsr.NewVerifier(testHarness.EnrollmentRequest)
 
 	// Only auto-start agent if not explicitly disabled via WithoutAutoStartAgent()

@@ -21,6 +21,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	helmruntime "github.com/flightctl/flightctl/internal/helm"
 	"github.com/flightctl/flightctl/internal/kvstore"
+	"github.com/flightctl/flightctl/internal/registryconfig"
 	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
 	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
@@ -83,16 +84,17 @@ func deviceRender(ctx context.Context, orgId uuid.UUID, event domain.Event, logi
 }
 
 type DeviceRenderLogic struct {
-	log                 logrus.FieldLogger
-	deviceSvc           deviceservice.Service
-	repositorySvc       repositoryservice.Service
-	catalogSvc          catalogservice.Service
-	k8sClient           k8sclient.K8SClient
-	kvStore             kvstore.KVStore
-	cfg                 *config.Config
-	vmConverterOverride VmConverterFn
-	helmRenderer        helmImageRenderer
-	deltaLookup         generationLookup
+	log                     logrus.FieldLogger
+	deviceSvc               deviceservice.Service
+	repositorySvc           repositoryservice.Service
+	catalogSvc              catalogservice.Service
+	k8sClient               k8sclient.K8SClient
+	kvStore                 kvstore.KVStore
+	cfg                     *config.Config
+	vmConverterOverride     VmConverterFn
+	helmRenderer            helmImageRenderer
+	deltaLookup             generationLookup
+	registrySnapshotFactory registryconfig.SnapshotFactory
 }
 
 type helmImageRenderer interface {
@@ -109,6 +111,9 @@ func NewDeviceRenderLogic(log logrus.FieldLogger, deviceSvc deviceservice.Servic
 		kvStore:       kvStore,
 		cfg:           cfg,
 		helmRenderer:  helmruntime.NewRenderer(nil, log),
+		registrySnapshotFactory: func(orgID uuid.UUID, candidates []registryconfig.Candidate) (registryconfig.Composer, error) {
+			return registryconfig.NewSnapshot(orgID, candidates)
+		},
 	}
 }
 
@@ -232,6 +237,7 @@ type deviceRenderState struct {
 	log             logrus.FieldLogger
 	orgId           uuid.UUID
 	event           domain.Event
+	device          *domain.Device
 	ownerFleet      *string
 	templateVersion *string
 	vmConverter     VmConverterFn
@@ -294,6 +300,7 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		}
 	}
 
+	t.device = device
 	t.bindVmLauncher(device)
 
 	// Calculate hash including device spec and selected virt-launcher image.
@@ -405,11 +412,16 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 	}
 
 	rendered, renderErr := t.renderSpec(ctx, spec)
-	if renderErr == nil {
-		renderErr = t.resolveRenderedAppDeltaHints(ctx, device, &rendered)
-	}
 	if errors.Is(renderErr, errIgnitionConversion) {
 		return t.setErrorStatus(ctx, renderErr)
+	}
+	if renderErr == nil {
+		if err := checkConfigResourcesSupport(device, rendered.ConfigResources); err != nil {
+			if isPermanentRenderError(err) {
+				t.markPermanentRenderFailure(ctx, specHash)
+			}
+			return t.setErrorStatus(ctx, err)
+		}
 	}
 	if device.Metadata.Owner == nil || *device.Metadata.Owner == "" {
 		var outcome common.RepositoryRefsOutcome
@@ -437,14 +449,14 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		syncRefs = append(syncRefs, ref)
 	}
 
-	osHints := t.resolveOSDeltaHint(ctx, device, rendered)
+	osHints := rendered.osHints
 	if len(rendered.appDeltaSizes) > 0 {
 		if osHints == nil {
 			osHints = &deviceservice.RenderedOSHints{}
 		}
 		osHints.AppDeltaSizes = rendered.appDeltaSizes
 	}
-	status = t.deviceSvc.UpdateRenderedDevice(ctx, t.orgId, t.event.InvolvedObject.Name, string(rendered.Config), string(rendered.Applications), specHash, rendered.OsImage, syncRefs, bypassHashCheck, osHints, deviceservice.RenderedDeviceOptions{ExpectedGeneration: lo.ToPtr(lo.FromPtr(device.Metadata.Generation))})
+	status = t.deviceSvc.UpdateRenderedDevice(ctx, t.orgId, t.event.InvolvedObject.Name, string(rendered.Config), string(rendered.Applications), string(rendered.ConfigResources), specHash, rendered.OsImage, syncRefs, bypassHashCheck, osHints, deviceservice.RenderedDeviceOptions{ExpectedGeneration: lo.ToPtr(lo.FromPtr(device.Metadata.Generation))})
 	if deviceservice.IsFirmwareHold(status) {
 		t.log.Infof("Rendered output of device %s/%s is held: %s", t.orgId, t.event.InvolvedObject.Name, status.Message)
 		return nil
@@ -471,11 +483,13 @@ func firmwareHoldRecorded(device *domain.Device) bool {
 }
 
 type RenderedSpec struct {
-	OsImage      string
-	Config       []byte
-	Applications []byte
+	OsImage         string
+	Config          []byte
+	Applications    []byte
+	ConfigResources []byte
 
 	configFingerprints []ConfigRefFingerprint
+	osHints            *deviceservice.RenderedOSHints
 	// appDeltaSizes maps application name to its IEC-formatted control-plane
 	// delta payload size.
 	appDeltaSizes map[string]*string
@@ -483,7 +497,8 @@ type RenderedSpec struct {
 
 // RenderSpec resolves a spec for orgId without device-event state.
 func (t *DeviceRenderLogic) RenderSpec(ctx context.Context, orgId uuid.UUID, spec *domain.DeviceSpec) (RenderedSpec, error) {
-	return t.newRenderState(orgId, domain.Event{}).renderSpec(ctx, spec)
+	state := t.newRenderState(orgId, domain.Event{})
+	return state.renderSpec(ctx, spec)
 }
 
 // RenderSpecForDevice resolves a spec using the VM render options selected for
@@ -535,7 +550,40 @@ func (t *deviceRenderState) renderSpec(ctx context.Context, spec *domain.DeviceS
 		return result, err
 	}
 	result.Applications = renderedApplications
+	if t.device != nil {
+		if err := t.resolveRenderedAppDeltaHints(ctx, t.device, &result); err != nil {
+			return result, err
+		}
+		result.osHints = t.resolveOSDeltaHint(ctx, t.device, result)
+	}
+	if err := t.renderRegistryConfigResources(ctx, &result, result.osHints); err != nil {
+		return result, err
+	}
 	return result, nil
+}
+
+func validateConfigResourcesSupport(support *bool, candidate []domain.ConfigResource) error {
+	if !lo.FromPtr(support) && len(candidate) > 0 {
+		return errUnsupportedConfigResources
+	}
+	return nil
+}
+
+func checkConfigResourcesSupport(device *domain.Device, resources []byte) error {
+	var support *bool
+	if device.Status != nil {
+		support = device.Status.SystemInfo.ConfigResourcesSupported
+	}
+	if lo.FromPtr(support) {
+		return nil
+	}
+	var candidate []domain.ConfigResource
+	if len(resources) > 0 {
+		if err := json.Unmarshal(resources, &candidate); err != nil {
+			return fmt.Errorf("decoding rendered configuration resources: %w", err)
+		}
+	}
+	return validateConfigResourcesSupport(support, candidate)
 }
 
 func (t *deviceRenderState) markPermanentRenderFailure(ctx context.Context, specHash string) {
@@ -560,6 +608,9 @@ func (t *deviceRenderState) setErrorStatus(ctx context.Context, renderErr error)
 		Status:  domain.ConditionStatusFalse,
 		Reason:  "Invalid",
 		Message: renderErr.Error(),
+	}
+	if errors.Is(renderErr, errUnsupportedConfigResources) {
+		condition.Reason = domain.DeviceConditionUnsupportedConfigResourcesReason
 	}
 
 	status := t.deviceSvc.SetDeviceServiceConditions(ctx, t.orgId, t.event.InvolvedObject.Name, []domain.Condition{condition})

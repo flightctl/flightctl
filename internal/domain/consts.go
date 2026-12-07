@@ -95,6 +95,10 @@ const (
 	EventAnnotationDelayDeviceRender = v1beta1.EventAnnotationDelayDeviceRender
 	// EventAnnotationDeltaGeneration ties a device render notification to its prepared spec.
 	EventAnnotationDeltaGeneration = "flightctl.io/delta-generation"
+
+	EventAnnotationEnrollmentCertificateName       = "flightctl.io/enrollment-certificate-name"
+	EventAnnotationEnrollmentPolicyName            = "flightctl.io/enrollment-policy-name"
+	EventAnnotationEnrollmentPolicyResourceVersion = "flightctl.io/enrollment-policy-resource-version"
 )
 
 // ========== Repository ==========
@@ -306,9 +310,10 @@ const (
 // ========== Condition Reasons ==========
 
 const (
-	DeviceConditionBootstrapReason     = v1beta1.DeviceConditionBootstrapReason
-	EnrollmentCredentialRevokedReason  = v1beta1.EnrollmentCredentialRevokedReason
-	EnrollmentCredentialRevokedMessage = "The enrollment credential that admitted this device was revoked"
+	DeviceConditionBootstrapReason                  = v1beta1.DeviceConditionBootstrapReason
+	EnrollmentCredentialRevokedReason               = v1beta1.EnrollmentCredentialRevokedReason
+	EnrollmentCredentialRevokedMessage              = "The enrollment credential that admitted this device was revoked"
+	DeviceConditionUnsupportedConfigResourcesReason = v1beta1.DeviceConditionUnsupportedConfigResourcesReason
 )
 
 // EnrollmentCredentialRevocationBatchSize bounds how many enrollment requests

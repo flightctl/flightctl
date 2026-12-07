@@ -36,7 +36,8 @@ func (s *Snapshot) Compose(needs []PullNeed) (*Composition, error) {
 	// peers whose credentials lose selection can still contribute endpoint settings.
 	// Repository identity deduplicates contributions across shared or repeated needs.
 	contributors := make(map[string]map[string]repository)
-	for _, selection := range selections {
+	for i := range selections {
+		selection := &selections[i]
 		// A blocked need contributes nothing; allowed needs on the same endpoint
 		// can still supply host-wide trust shared by both paths.
 		if selection.Outcome == OutcomeBlocked {
@@ -60,6 +61,7 @@ func (s *Snapshot) Compose(needs []PullNeed) (*Composition, error) {
 					contributors[selection.Registry] = make(map[string]repository)
 				}
 				contributors[selection.Registry][peer.name] = peer
+				selection.EndpointMatched = true
 			}
 		}
 	}
