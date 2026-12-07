@@ -36,3 +36,30 @@ func TestDeviceSystemInfoConfigResourcesSupportedJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestDeviceSystemInfoOneTimeWindowsEligibleJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value *bool
+	}{
+		{"When eligibility is absent it should omit the field", nil},
+		{"When eligibility is false it should preserve false", lo.ToPtr(false)},
+		{"When eligibility is true it should preserve true", lo.ToPtr(true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := DeviceSystemInfo{OneTimeWindowsEligible: tc.value}
+			data, err := json.Marshal(info)
+			require.NoError(t, err)
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(data, &fields))
+			if tc.value == nil {
+				assert.NotContains(t, fields, "oneTimeWindowsEligible")
+			} else {
+				assert.JSONEq(t, strconv.FormatBool(*tc.value), string(fields["oneTimeWindowsEligible"]))
+			}
+			var decoded DeviceSystemInfo
+			require.NoError(t, json.Unmarshal(data, &decoded))
+			assert.Equal(t, tc.value, decoded.OneTimeWindowsEligible)
+		})
+	}
+}

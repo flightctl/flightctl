@@ -57,6 +57,7 @@ type LastStatusInvalidator interface {
 type Publisher interface {
 	Run(ctx context.Context)
 	Watch() Watcher
+	WatchConsoles() Watcher
 	SetClient(client.Management)
 	SetOnConflictPausedInvalidator(LastStatusInvalidator)
 	ResetVersion(version string)
@@ -66,6 +67,7 @@ type publisher struct {
 	managementClient            client.Management
 	deviceName                  string
 	watchers                    []*watcher
+	consoleWatchers             []*watcher
 	lastKnownVersion            string
 	stopped                     atomic.Bool
 	log                         *log.PrefixLogger
@@ -132,6 +134,16 @@ func (n *publisher) getRenderedFromManagementAPIWithRetry(
 		*rendered = *resp
 		return true, nil
 
+	case http.StatusAccepted:
+		if resp == nil {
+			return false, errors.ErrNilResponse
+		}
+		if !isConsoleOnlyResponse(resp) {
+			return false, fmt.Errorf("%w: accepted response was not a console-only update", errors.ErrGettingDeviceSpec)
+		}
+		*rendered = *resp
+		return true, nil
+
 	case http.StatusNoContent, http.StatusConflict:
 		// no new content available, spec unchanged
 		return true, errors.ErrNoContent
@@ -151,6 +163,24 @@ func (n *publisher) Watch() Watcher {
 		w.buffer.Stop()
 	}
 	return w
+}
+
+func (n *publisher) WatchConsoles() Watcher {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	w := newWatcher()
+	n.consoleWatchers = append(n.consoleWatchers, w)
+	if n.stopped.Load() {
+		w.buffer.Stop()
+	}
+	return w
+}
+
+func isConsoleOnlyResponse(device *v1beta1.Device) bool {
+	if device == nil || device.Metadata.Annotations == nil {
+		return false
+	}
+	return (*device.Metadata.Annotations)[v1beta1.DeviceAnnotationRenderedConsoleOnly] == "true"
 }
 
 func (n *publisher) SetClient(client client.Management) {
@@ -208,6 +238,16 @@ func (n *publisher) pollAndPublish(ctx context.Context) error {
 		}
 		n.log.Errorf("Received non-retryable error from management service: %v", err)
 		return err
+	}
+	if isConsoleOnlyResponse(newDesired) {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		for _, w := range n.consoleWatchers {
+			if err := w.buffer.Push(newDesired); err != nil {
+				n.log.Errorf("Failed to notify console watcher: %v", err)
+			}
+		}
+		return nil
 	}
 
 	n.mu.Lock()
@@ -298,6 +338,9 @@ func (n *publisher) stop() {
 	defer n.mu.Unlock()
 	n.stopped.Store(true)
 	for _, w := range n.watchers {
+		w.buffer.Stop()
+	}
+	for _, w := range n.consoleWatchers {
 		w.buffer.Stop()
 	}
 }

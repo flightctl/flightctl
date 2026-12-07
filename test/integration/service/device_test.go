@@ -10,6 +10,7 @@ import (
 
 	v1alpha1 "github.com/flightctl/flightctl/api/core/v1alpha1"
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agent/device/policy"
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
@@ -21,6 +22,7 @@ import (
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	labelsyncmappingstore "github.com/flightctl/flightctl/internal/store/labelsyncmapping"
 	"github.com/flightctl/flightctl/internal/util"
+	pkglog "github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
@@ -1387,7 +1389,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 		})
 	})
 
-	Context("GetRenderedDevice when AwaitingReconnect moves to ConflictPaused", func() {
+	Context("GetRenderedDevice agent response behavior", func() {
 		var (
 			suite           *ServiceTestSuite
 			testKvStore     kvstore.KVStore
@@ -1522,6 +1524,156 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			// gets a 200 with the current device and can re-push its status.
 			Expect(status.Code).To(Equal(int32(200)))
 			Expect(result).ToNot(BeNil())
+		})
+
+		It("When a fleet rollout is held it should withhold every staged field until selection", func() {
+			fleetName := "pending-fleet-render-hold-" + uuid.New().String()[:8]
+			deviceName := fleetName + "-device"
+			oldSystemd := &struct {
+				MatchPatterns *[]string `json:"matchPatterns,omitempty"`
+			}{MatchPatterns: lo.ToPtr([]string{"old.service"})}
+			newSystemd := &struct {
+				MatchPatterns *[]string `json:"matchPatterns,omitempty"`
+			}{MatchPatterns: lo.ToPtr([]string{"new.service"})}
+			recurringSchedule := &api.UpdateSchedule{At: api.CronExpression("0 4 * * 1")}
+			oneTimeSchedule := &api.UpdateSchedule{OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
+				Date:               "2030-01-02",
+				StartTime:          "03:04",
+				StartGraceDuration: "1h",
+			}})}
+			_, fleetStatus := suite.Fleet.CreateFleet(suite.Ctx, suite.OrgID, api.Fleet{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(fleetName)},
+				Spec: api.FleetSpec{
+					Selector: &api.LabelSelector{MatchLabels: &map[string]string{"fleet": fleetName}},
+				},
+			})
+			Expect(fleetStatus.Code).To(Equal(int32(201)))
+
+			device := api.Device{
+				Metadata: api.ObjectMeta{
+					Name:   lo.ToPtr(deviceName),
+					Owner:  lo.ToPtr("Fleet/" + fleetName),
+					Labels: &map[string]string{"fleet": fleetName},
+					Annotations: &map[string]string{
+						api.DeviceAnnotationTemplateVersion: "v1",
+					},
+				},
+				Spec: &api.DeviceSpec{
+					Systemd: oldSystemd,
+					UpdatePolicy: &api.DeviceUpdatePolicySpec{
+						UpdateSchedule: recurringSchedule,
+					},
+				},
+				Status: &api.DeviceStatus{SystemInfo: api.DeviceSystemInfo{OneTimeWindowsEligible: lo.ToPtr(true)}},
+			}
+			_, err := suite.DeviceStore.Create(suite.Ctx, suite.OrgID, &device, nil)
+			Expect(err).ToNot(HaveOccurred())
+			defer func() {
+				_, deleteErr := suite.DeviceStore.Delete(suite.Ctx, suite.OrgID, deviceName, nil)
+				Expect(deleteErr).ToNot(HaveOccurred())
+			}()
+
+			oldRenderedVersion, err := setDeviceRendered(suite.Ctx, suite.DeviceStore, suite.OrgID, deviceName, "", "", "old-hash", "", nil, false)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(oldRenderedVersion).To(Equal("1"))
+
+			_, _, _, err = suite.DeviceStore.Mutate(suite.Ctx, suite.OrgID, deviceName, nil, func(m *devicestore.DeviceMutation) error {
+				if err := m.RequireExisting(); err != nil {
+					return err
+				}
+				m.Device.Spec = &api.DeviceSpec{
+					Systemd: newSystemd,
+					UpdatePolicy: &api.DeviceUpdatePolicySpec{
+						UpdateSchedule: oneTimeSchedule,
+					},
+				}
+				annotations := util.EnsureMap(lo.FromPtr(m.Device.Metadata.Annotations))
+				annotations[domain.DeviceAnnotationTemplateVersion] = "v2"
+				annotations[domain.DeviceAnnotationFleetRolloutRenderHold] = "v2"
+				m.Device.Metadata.Annotations = &annotations
+				return nil
+			})
+			Expect(err).ToNot(HaveOccurred())
+
+			// The staged non-schedule change exists in desired state, but the agent
+			// must not receive a partial response while the rollout budget holds it.
+			staged, stagedStatus := suite.Device.GetDevice(suite.Ctx, suite.OrgID, deviceName)
+			Expect(stagedStatus.Code).To(Equal(int32(200)))
+			Expect(*staged.Spec.Systemd.MatchPatterns).To(Equal([]string{"new.service"}))
+
+			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
+			pending, pendingStatus := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, domain.GetRenderedDeviceParams{})
+			Expect(pendingStatus.Code).To(Equal(int32(204)))
+			Expect(pending).To(BeNil(), "the endpoint must withhold the staged systemd and schedule fields")
+
+			// A successful render represents the selector granting this device a slot.
+			status := suite.Device.UpdateRenderedDevice(suite.Ctx, suite.OrgID, deviceName, "", "", "", "new-hash", "", nil, true, nil)
+			Expect(status.Code).To(Equal(int32(200)))
+			selected, selectedStatus := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, domain.GetRenderedDeviceParams{})
+			Expect(selectedStatus.Code).To(Equal(int32(200)))
+			Expect(*selected.Spec.Systemd.MatchPatterns).To(Equal([]string{"new.service"}))
+			Expect(selected.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows).ToNot(BeNil())
+		})
+
+		It("When a standalone device is capability-blocked it should withhold every staged field", func() {
+			deviceName := "pending-capability-render-hold-" + uuid.New().String()[:8]
+			oldSystemd := &struct {
+				MatchPatterns *[]string `json:"matchPatterns,omitempty"`
+			}{MatchPatterns: lo.ToPtr([]string{"old.service"})}
+			newSystemd := &struct {
+				MatchPatterns *[]string `json:"matchPatterns,omitempty"`
+			}{MatchPatterns: lo.ToPtr([]string{"new.service"})}
+			oneTimeSchedule := &api.UpdateSchedule{OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
+				Date:               "2030-01-02",
+				StartTime:          "03:04",
+				StartGraceDuration: "1h",
+			}})}
+			device := api.Device{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(deviceName)},
+				Spec: &api.DeviceSpec{
+					Systemd: oldSystemd,
+					UpdatePolicy: &api.DeviceUpdatePolicySpec{
+						UpdateSchedule: &api.UpdateSchedule{At: api.CronExpression("0 4 * * 1")},
+					},
+				},
+				Status: &api.DeviceStatus{SystemInfo: api.DeviceSystemInfo{OneTimeWindowsEligible: lo.ToPtr(false)}},
+			}
+			_, err := suite.DeviceStore.Create(suite.Ctx, suite.OrgID, &device, nil)
+			Expect(err).ToNot(HaveOccurred())
+			defer func() {
+				_, deleteErr := suite.DeviceStore.Delete(suite.Ctx, suite.OrgID, deviceName, nil)
+				Expect(deleteErr).ToNot(HaveOccurred())
+			}()
+
+			oldRenderedVersion, err := setDeviceRendered(suite.Ctx, suite.DeviceStore, suite.OrgID, deviceName, "", "", "old-hash", "", nil, false)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(oldRenderedVersion).To(Equal("1"))
+
+			_, _, _, err = suite.DeviceStore.Mutate(suite.Ctx, suite.OrgID, deviceName, nil, func(m *devicestore.DeviceMutation) error {
+				if err := m.RequireExisting(); err != nil {
+					return err
+				}
+				m.Device.Spec = &api.DeviceSpec{
+					Systemd: newSystemd,
+					UpdatePolicy: &api.DeviceUpdatePolicySpec{
+						UpdateSchedule: oneTimeSchedule,
+					},
+				}
+				return nil
+			})
+			Expect(err).ToNot(HaveOccurred())
+
+			staged, stagedStatus := suite.Device.GetDevice(suite.Ctx, suite.OrgID, deviceName)
+			Expect(stagedStatus.Code).To(Equal(int32(200)))
+			Expect(*staged.Spec.Systemd.MatchPatterns).To(Equal([]string{"new.service"}))
+
+			blockedStatus := suite.Device.UpdateRenderedDevice(suite.Ctx, suite.OrgID, deviceName, "", "", "", "new-hash", "", nil, false, nil)
+			Expect(blockedStatus.Code).To(Equal(int32(409)))
+
+			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
+			pending, pendingStatus := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, domain.GetRenderedDeviceParams{})
+			Expect(pendingStatus.Code).To(Equal(int32(204)))
+			Expect(pending).To(BeNil(), "the endpoint must withhold staged systemd and schedule fields")
 		})
 	})
 
@@ -2173,6 +2325,12 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			const payload = `[{"name":"registry:quay.io","type":"registry","registry":"quay.io","scheme":"https","skipServerVerification":false,"access":[{"scope":"","authentication":{"authType":"docker","username":"device","password":"publication-sentinel"},"consumers":[{"type":"os"}]}]}]`
 			_, status := suite.Device.CreateDevice(suite.Ctx, suite.OrgID, api.Device{Metadata: api.ObjectMeta{Name: lo.ToPtr(name)}, Spec: &api.DeviceSpec{}})
 			Expect(status.Code).To(Equal(int32(201)))
+			report := api.NewDeviceStatus()
+			report.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
+			_, status = suite.Device.ReplaceDeviceStatus(suite.Ctx, suite.OrgID, name, api.Device{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(name)}, Status: &report,
+			}, false)
+			Expect(status.Code).To(Equal(int32(200)), status.Message)
 			publish := func(collection string, force bool) domain.Status {
 				return suite.Device.UpdateRenderedDevice(suite.Ctx, suite.OrgID, name, "[]", "[]", collection, "stable-hash", "os-image", nil, force, nil)
 			}
@@ -2599,6 +2757,9 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 			// Even though the spec version hasn't changed, the console-pending flag causes a 200.
 			Expect(status.Code).To(Equal(int32(200)))
 			Expect(result).ToNot(BeNil())
+			Expect(result.Spec).ToNot(BeNil())
+			Expect(result.Spec.Os).ToNot(BeNil())
+			Expect(*result.Metadata.Annotations).To(HaveKeyWithValue(api.DeviceAnnotationRenderedConsoleOnly, "true"))
 		})
 
 		It("clears the console-pending KV flag after returning 200", func() {
@@ -2681,6 +2842,113 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 			Expect(device.Metadata.Annotations).ToNot(BeNil())
 			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedVersion]).To(Equal(knownVersion),
 				"DeviceAnnotationRenderedVersion must not be bumped by a console notification")
+		})
+
+		It("returns a backward-compatible console-only response when a console notification arrives during a held fleet render", func() {
+			deviceName := "console-notification-held-render-" + uuid.New().String()[:8]
+			fleetName := "console-notification-held-fleet-" + uuid.New().String()[:8]
+			futureSchedule := time.Now().Add(2 * time.Hour)
+			oldScheduleAt := fmt.Sprintf("%d %d * * *", futureSchedule.Minute(), futureSchedule.Hour())
+			oldSystemd := &struct {
+				MatchPatterns *[]string `json:"matchPatterns,omitempty"`
+			}{MatchPatterns: lo.ToPtr([]string{"old.service"})}
+			newSystemd := &struct {
+				MatchPatterns *[]string `json:"matchPatterns,omitempty"`
+			}{MatchPatterns: lo.ToPtr([]string{"new.service"})}
+			device := api.Device{
+				Metadata: api.ObjectMeta{
+					Name:  lo.ToPtr(deviceName),
+					Owner: lo.ToPtr("Fleet/" + fleetName),
+					Annotations: &map[string]string{
+						api.DeviceAnnotationTemplateVersion: "v1",
+					},
+				},
+				Spec: &api.DeviceSpec{
+					Systemd: oldSystemd,
+					UpdatePolicy: &api.DeviceUpdatePolicySpec{
+						UpdateSchedule: &api.UpdateSchedule{At: oldScheduleAt, StartGraceDuration: api.Duration("1m")},
+					},
+				},
+			}
+			_, err := suite.DeviceStore.Create(suite.Ctx, suite.OrgID, &device, nil)
+			Expect(err).ToNot(HaveOccurred())
+			defer func() {
+				_, deleteErr := suite.DeviceStore.Delete(suite.Ctx, suite.OrgID, deviceName, nil)
+				Expect(deleteErr).ToNot(HaveOccurred())
+			}()
+
+			knownVersion, err := setDeviceRendered(suite.Ctx, suite.DeviceStore, suite.OrgID, deviceName, buildRenderedConfig("cfg"), "", "held-console-hash", "", nil, false)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(knownVersion).To(Equal("1"))
+			_, _, _, err = suite.DeviceStore.Mutate(suite.Ctx, suite.OrgID, deviceName, nil, func(m *devicestore.DeviceMutation) error {
+				if err := m.RequireExisting(); err != nil {
+					return err
+				}
+				m.Device.Spec = &api.DeviceSpec{
+					Systemd: newSystemd,
+					UpdatePolicy: &api.DeviceUpdatePolicySpec{
+						UpdateSchedule: &api.UpdateSchedule{OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
+							Date: "2030-01-02", StartTime: "03:04", StartGraceDuration: "1h",
+						}})},
+					},
+				}
+				annotations := util.EnsureMap(lo.FromPtr(m.Device.Metadata.Annotations))
+				annotations[api.DeviceAnnotationTemplateVersion] = "v2"
+				annotations[domain.DeviceAnnotationFleetRolloutRenderHold] = "v2"
+				m.Device.Metadata.Annotations = &annotations
+				return nil
+			})
+			Expect(err).ToNot(HaveOccurred())
+			err = suite.DeviceStore.UpdateAnnotations(suite.Ctx, suite.OrgID, deviceName, map[string]string{
+				api.DeviceAnnotationConsole: `[{"sessionID":"sess-held","sessionMetadata":"{\"tty\":true}"}]`,
+			}, nil)
+			Expect(err).ToNot(HaveOccurred())
+
+			renderedKey := fmt.Sprintf("v1/%s/device/%s/rendered", suite.OrgID, deviceName)
+			_, err = testKvStore.GetOrSetNX(suite.Ctx, renderedKey, []byte(knownVersion))
+			Expect(err).ToNot(HaveOccurred())
+			consolePendingKey := fmt.Sprintf("v1/%s/device/%s/console-pending", suite.OrgID, deviceName)
+			_, err = testKvStore.SetNX(suite.Ctx, consolePendingKey, []byte("1"))
+			Expect(err).ToNot(HaveOccurred())
+
+			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
+			params := domain.GetRenderedDeviceParams{KnownRenderedVersion: lo.ToPtr(knownVersion)}
+			result, status := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, params)
+			// Keep this response at 200 so an older agent can consume the console
+			// notification. Newer agents route the marked response to their
+			// console-only watcher and do not treat it as a rendered spec update.
+			Expect(status.Code).To(Equal(int32(200)))
+			Expect(result).ToNot(BeNil())
+			Expect(result.Spec).ToNot(BeNil())
+			Expect(result.Spec.Systemd).To(BeNil())
+			Expect(result.Spec.UpdatePolicy).ToNot(BeNil())
+			Expect(result.Spec.UpdatePolicy.UpdateSchedule).ToNot(BeNil())
+			Expect(result.Spec.UpdatePolicy.UpdateSchedule.At).To(Equal(oldScheduleAt))
+			Expect(result.Spec.Consoles).ToNot(BeNil())
+			Expect(*result.Spec.Consoles).To(HaveLen(1))
+			Expect((*result.Spec.Consoles)[0].SessionID).To(Equal("sess-held"))
+			Expect(result.Metadata.Annotations).ToNot(BeNil())
+			Expect(*result.Metadata.Annotations).To(HaveKeyWithValue(api.DeviceAnnotationRenderedConsoleOnly, "true"))
+
+			// A legacy publisher delivers every successful response to the regular
+			// spec watcher. The real policy manager must therefore retain the
+			// admitted maintenance schedule while the console state is consumed.
+			legacyPolicyManager := policy.NewManager(pkglog.NewPrefixLogger("legacy-agent"))
+			Expect(legacyPolicyManager.Sync(suite.Ctx, result.Spec)).To(Succeed())
+			Expect(legacyPolicyManager.IsReady(suite.Ctx, policy.Update)).To(BeFalse())
+
+			flagVal, err := testKvStore.Get(suite.Ctx, consolePendingKey)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(flagVal).To(BeNil(), "console notification should be consumed after the 200 response")
+			deviceAfter, devStatus := suite.Device.GetDevice(suite.Ctx, suite.OrgID, deviceName)
+			Expect(devStatus.Code).To(Equal(int32(200)))
+			Expect((*deviceAfter.Metadata.Annotations)[api.DeviceAnnotationRenderedVersion]).To(Equal(knownVersion))
+			Expect((*deviceAfter.Metadata.Annotations)[domain.DeviceAnnotationRenderedTemplateVersion]).To(Equal("v1"))
+
+			// The one-shot console response does not become a regular spec response.
+			next, nextStatus := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, domain.GetRenderedDeviceParams{})
+			Expect(nextStatus.Code).To(Equal(int32(204)))
+			Expect(next).To(BeNil())
 		})
 
 		It("returns 200 on fresh connect even when console-pending flag is absent (backward compat)", func() {
@@ -2784,10 +3052,18 @@ func setDeviceRendered(ctx context.Context, s devicestore.Store, orgId uuid.UUID
 			ann[domain.DeviceAnnotationRenderedTemplateVersion] = ann[domain.DeviceAnnotationTemplateVersion]
 		}
 		m.Device.Metadata.Annotations = &ann
+		var renderedUpdatePolicy *domain.DeviceUpdatePolicySpec
+		if m.Device.Spec != nil {
+			renderedUpdatePolicy, err = store.CloneJSON(m.Device.Spec.UpdatePolicy)
+			if err != nil {
+				return err
+			}
+		}
 		m.Rendered = &devicestore.DeviceRendered{
 			Config:       renderedConfig,
 			Applications: renderedApplications,
 			OsImage:      osImage,
+			UpdatePolicy: renderedUpdatePolicy,
 		}
 		version = next
 		return nil

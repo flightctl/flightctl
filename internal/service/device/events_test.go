@@ -24,6 +24,90 @@ func prepareTestDeviceForEvents(name string) *domain.Device {
 	}
 }
 
+func TestEmitAgentCapabilityChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		old, new    *bool
+		created     bool
+		writeErr    error
+		fingerprint *string
+	}{
+		{name: "support is gained", new: lo.ToPtr(true), fingerprint: lo.ToPtr("configResources")},
+		{name: "support is lost", old: lo.ToPtr(true), new: lo.ToPtr(false), fingerprint: lo.ToPtr("")},
+		{name: "support is omitted", old: lo.ToPtr(true), fingerprint: lo.ToPtr("")},
+		{name: "false replaces absence", new: lo.ToPtr(false)},
+		{name: "absence replaces false", old: lo.ToPtr(false)},
+		{name: "only version and labels change", old: lo.ToPtr(true), new: lo.ToPtr(true)},
+		{name: "the device is created", created: true, new: lo.ToPtr(true)},
+		{name: "the write fails", writeErr: errors.New("update failed"), new: lo.ToPtr(true)},
+	} {
+		t.Run("When "+tc.name, func(t *testing.T) {
+			oldDevice := prepareTestDeviceForEvents("dev1")
+			newDevice := prepareTestDeviceForEvents("dev1")
+			oldDevice.Status.SystemInfo.ConfigResourcesSupported = tc.old
+			newDevice.Status.SystemInfo.ConfigResourcesSupported = tc.new
+			newDevice.Status.SystemInfo.AgentVersion = "99.0.0"
+			newDevice.Metadata.Labels = &map[string]string{"configResourcesSupported": "true"}
+			ev := &fakeEvents{}
+			EmitDeviceUpdatedEvent(context.Background(), ev, logrus.New(), domain.DeviceKind, uuid.New(), "dev1", oldDevice, newDevice, tc.created, tc.writeErr)
+			var changes []*domain.Event
+			for _, event := range ev.created {
+				if event.Reason == domain.EventReasonDependencyChangeDetected {
+					changes = append(changes, event)
+				}
+			}
+			if tc.fingerprint == nil {
+				require.Empty(t, changes)
+				return
+			}
+			require.Len(t, changes, 1)
+			require.Equal(t, domain.DeviceKind, changes[0].InvolvedObject.Kind)
+			require.Equal(t, "dev1", changes[0].InvolvedObject.Name)
+			details, err := changes[0].Details.AsDependencyChangeDetectedDetails()
+			require.NoError(t, err)
+			require.Equal(t, "device:agentCapabilities", details.ResourceKey)
+			require.Equal(t, *tc.fingerprint, details.Fingerprint)
+		})
+	}
+}
+
+func TestEmitOneTimeWindowsCapabilityChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		old, new    *bool
+		fingerprint *string
+	}{
+		{name: "support is gained", new: lo.ToPtr(true), fingerprint: lo.ToPtr("oneTimeWindows")},
+		{name: "support is lost", old: lo.ToPtr(true), new: lo.ToPtr(false), fingerprint: lo.ToPtr("")},
+		{name: "support is omitted", old: lo.ToPtr(true), fingerprint: lo.ToPtr("")},
+		{name: "false replaces absence", new: lo.ToPtr(false)},
+		{name: "absence replaces false", old: lo.ToPtr(false)},
+	} {
+		t.Run("When "+tc.name, func(t *testing.T) {
+			oldDevice := prepareTestDeviceForEvents("dev1")
+			newDevice := prepareTestDeviceForEvents("dev1")
+			oldDevice.Status.SystemInfo.OneTimeWindowsEligible = tc.old
+			newDevice.Status.SystemInfo.OneTimeWindowsEligible = tc.new
+			ev := &fakeEvents{}
+			EmitDeviceUpdatedEvent(context.Background(), ev, logrus.New(), domain.DeviceKind, uuid.New(), "dev1", oldDevice, newDevice, false, nil)
+			var changes []*domain.Event
+			for _, event := range ev.created {
+				if event.Reason == domain.EventReasonDependencyChangeDetected {
+					changes = append(changes, event)
+				}
+			}
+			if tc.fingerprint == nil {
+				require.Empty(t, changes)
+				return
+			}
+			require.Len(t, changes, 1)
+			details, err := changes[0].Details.AsDependencyChangeDetectedDetails()
+			require.NoError(t, err)
+			require.Equal(t, *tc.fingerprint, details.Fingerprint)
+		})
+	}
+}
+
 func TestEmitDeviceUpdatedEvent(t *testing.T) {
 	t.Run("When err is non-nil it should emit a creation/update failure event", func(t *testing.T) {
 		ev := &fakeEvents{}

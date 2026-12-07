@@ -1064,6 +1064,11 @@ func (f FleetRolloutsLogic) updateDeviceInStore(ctx context.Context, device *dom
 	var status domain.Status
 	setAnnotations := map[string]string{domain.DeviceAnnotationTemplateVersion: templateVersionName}
 	deleteAnnotations := []string{domain.DeviceAnnotationLastRolloutError}
+	if delayDeviceRender {
+		setAnnotations[domain.DeviceAnnotationFleetRolloutRenderHold] = templateVersionName
+	} else {
+		deleteAnnotations = append(deleteAnnotations, domain.DeviceAnnotationFleetRolloutRenderHold)
+	}
 	for i := 0; i < 10; i++ {
 		if device.Metadata.Owner == nil || *device.Metadata.Owner != f.owner {
 			return fmt.Errorf("device owner changed, skipping rollout")
