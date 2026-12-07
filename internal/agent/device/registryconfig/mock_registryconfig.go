@@ -56,22 +56,17 @@ func (mr *MockManagerMockRecorder) AfterUpdate(ctx, desired any) *gomock.Call {
 }
 
 // BeforeUpdate mocks base method.
-func (m *MockManager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.DeviceSpec, criOpts ...client.ClientOption) error {
+func (m *MockManager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.DeviceSpec) error {
 	m.ctrl.T.Helper()
-	varargs := []any{ctx, current, desired}
-	for _, a := range criOpts {
-		varargs = append(varargs, a)
-	}
-	ret := m.ctrl.Call(m, "BeforeUpdate", varargs...)
+	ret := m.ctrl.Call(m, "BeforeUpdate", ctx, current, desired)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // BeforeUpdate indicates an expected call of BeforeUpdate.
-func (mr *MockManagerMockRecorder) BeforeUpdate(ctx, current, desired any, criOpts ...any) *gomock.Call {
+func (mr *MockManagerMockRecorder) BeforeUpdate(ctx, current, desired any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	varargs := append([]any{ctx, current, desired}, criOpts...)
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BeforeUpdate", reflect.TypeOf((*MockManager)(nil).BeforeUpdate), varargs...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BeforeUpdate", reflect.TypeOf((*MockManager)(nil).BeforeUpdate), ctx, current, desired)
 }
 
 // Cleanup mocks base method.
@@ -148,21 +143,16 @@ func (mr *MockManagerMockRecorder) StagedTransport() *gomock.Call {
 }
 
 // Sync mocks base method.
-func (m *MockManager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec, criOpts ...client.ClientOption) ([]string, error) {
+func (m *MockManager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]string, error) {
 	m.ctrl.T.Helper()
-	varargs := []any{ctx, desired}
-	for _, a := range criOpts {
-		varargs = append(varargs, a)
-	}
-	ret := m.ctrl.Call(m, "Sync", varargs...)
+	ret := m.ctrl.Call(m, "Sync", ctx, desired)
 	ret0, _ := ret[0].([]string)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // Sync indicates an expected call of Sync.
-func (mr *MockManagerMockRecorder) Sync(ctx, desired any, criOpts ...any) *gomock.Call {
+func (mr *MockManagerMockRecorder) Sync(ctx, desired any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	varargs := append([]any{ctx, desired}, criOpts...)
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Sync", reflect.TypeOf((*MockManager)(nil).Sync), varargs...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Sync", reflect.TypeOf((*MockManager)(nil).Sync), ctx, desired)
 }

@@ -103,6 +103,7 @@ type desiredOutputs struct {
 	// helmInsecure is the subset required by the runtime during preparation.
 	helmInsecure map[string]bool
 	runtime      string
+	runtimeSpec  *v1beta1.DeviceSpec
 	// policySuppressed is set when authored policy owns all registry policy.
 	policySuppressed bool
 }
@@ -116,7 +117,7 @@ type authGroup struct {
 	entries map[string]authEntry
 }
 
-func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec, criOpts ...client.ClientOption) (desiredOutputs, error) {
+func (m *manager) plan(ctx context.Context, desired, runtimeSpec *v1beta1.DeviceSpec) (desiredOutputs, error) {
 	if err := ctx.Err(); err != nil {
 		return desiredOutputs{}, err
 	}
@@ -124,7 +125,8 @@ func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec, criOpts
 	if err != nil {
 		return desiredOutputs{}, err
 	}
-	plan.runtime, err = m.helmRuntime(ctx, registries, plan, criOpts)
+	plan.runtimeSpec = runtimeSpec
+	plan.runtime, err = m.helmRuntime(ctx, registries, plan)
 	if err != nil {
 		return desiredOutputs{}, err
 	}
@@ -139,7 +141,7 @@ func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec, criOpts
 	return plan, nil
 }
 
-func (m *manager) helmRuntime(ctx context.Context, registries []v1beta1.RegistryConfigResource, plan desiredOutputs, criOpts []client.ClientOption) (string, error) {
+func (m *manager) helmRuntime(ctx context.Context, registries []v1beta1.RegistryConfigResource, plan desiredOutputs) (string, error) {
 	var helmImage, needsNative bool
 	for _, reg := range registries {
 		if !usesRegistryConfig(reg, v1beta1.HelmImage) {
@@ -152,7 +154,7 @@ func (m *manager) helmRuntime(ctx context.Context, registries []v1beta1.Registry
 	if !helmImage {
 		return "", nil
 	}
-	runtime, err := m.detectRuntime(ctx, criOpts)
+	runtime, err := m.detectRuntime(ctx, plan.runtimeSpec)
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
@@ -168,14 +170,11 @@ func (m *manager) helmRuntime(ctx context.Context, registries []v1beta1.Registry
 	return runtime, nil
 }
 
-func (m *manager) detectRuntime(ctx context.Context, criOpts []client.ClientOption) (string, error) {
+func (m *manager) detectRuntime(ctx context.Context, runtimeSpec *v1beta1.DeviceSpec) (string, error) {
 	if m.runtimeInfo == nil {
 		return "", fmt.Errorf("runtime lookup is unavailable")
 	}
-	if len(criOpts) == 0 {
-		criOpts = []client.ClientOption{client.WithCRIConfig(client.DefaultCRIConfigPath)}
-	}
-	info, err := m.runtimeInfo(ctx, criOpts...)
+	info, err := m.runtimeInfo(ctx, runtimeSpec)
 	if err != nil {
 		return "", err
 	}

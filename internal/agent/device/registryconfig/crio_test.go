@@ -16,6 +16,7 @@ import (
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	"github.com/flightctl/flightctl/internal/agent/device/registryconfig"
+	"github.com/flightctl/flightctl/internal/agent/device/systemd"
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/pkg/executer"
 	"github.com/flightctl/flightctl/pkg/log"
@@ -52,17 +53,21 @@ func TestCRIORegistryPreparationAndRollback(t *testing.T) {
 			}
 			const notInstalled = ""
 			var observed []string
-			mgr := registryconfig.NewManager(fileio.NewReadWriterFactory(root), dataDir, registryconfig.WithCRIRuntime(
-				func(context.Context, ...client.ClientOption) (*client.CRIRuntimeInfo, error) {
-					return &client.CRIRuntimeInfo{Name: client.CRIRuntimeCRIO}, nil
-				}, func(context.Context) error {
+			systemdMgr := systemd.NewMockManager(gomock.NewController(t))
+			if tc.http {
+				systemdMgr.EXPECT().RequestReload(gomock.Any(), "crio.service").DoAndReturn(func(context.Context, string) error {
 					data, err := os.ReadFile(policy)
 					if err != nil && !errors.Is(err, os.ErrNotExist) {
 						return err
 					}
 					observed = append(observed, string(data))
 					return tc.err
-				}, log.NewPrefixLogger("test")))
+				}).Times(4)
+			}
+			mgr := registryconfig.NewManager(fileio.NewReadWriterFactory(root), dataDir, registryconfig.WithCRIRuntime(
+				func(context.Context, *v1beta1.DeviceSpec) (*client.CRIRuntimeInfo, error) {
+					return &client.CRIRuntimeInfo{Name: client.CRIRuntimeCRIO}, nil
+				}, systemdMgr, log.NewPrefixLogger("test")))
 			t.Cleanup(func() { require.NoError(t, mgr.Cleanup()) })
 			ctx := t.Context()
 			current := makeSpec(firstCA, tc.http, v1beta1.HelmImage, true)
@@ -126,12 +131,14 @@ func TestCRIOPolicyRecoveryAfterInterruptedMutation(t *testing.T) {
 			path := filepath.Join(root, policy)
 			factory := fileio.NewReadWriterFactory(root)
 			var reloads int
-			runtime := registryconfig.WithCRIRuntime(func(context.Context, ...client.ClientOption) (*client.CRIRuntimeInfo, error) {
-				return &client.CRIRuntimeInfo{Name: client.CRIRuntimeCRIO}, nil
-			}, func(context.Context) error {
+			systemdMgr := systemd.NewMockManager(gomock.NewController(t))
+			systemdMgr.EXPECT().RequestReload(gomock.Any(), "crio.service").DoAndReturn(func(context.Context, string) error {
 				reloads++
 				return nil
-			}, log.NewPrefixLogger("test"))
+			}).AnyTimes()
+			runtime := registryconfig.WithCRIRuntime(func(context.Context, *v1beta1.DeviceSpec) (*client.CRIRuntimeInfo, error) {
+				return &client.CRIRuntimeInfo{Name: client.CRIRuntimeCRIO}, nil
+			}, systemdMgr, log.NewPrefixLogger("test"))
 			empty := &v1beta1.DeviceSpec{}
 			withPolicy := spec(t, `{"name":"registry:example.com","type":"registry","registry":"example.com","scheme":"http","skipServerVerification":false,"access":[{"scope":"app","consumers":[{"type":"helm-image"}]}]}`)
 			current, desired := empty, withPolicy
@@ -188,6 +195,52 @@ func TestCRIOPolicyRecoveryAfterInterruptedMutation(t *testing.T) {
 	}
 }
 
+func TestCRIORegistrySyncEndpoint(t *testing.T) {
+	_, root := trustFixture(t)
+	factory := fileio.NewReadWriterFactory(root)
+	rw, err := factory(v1beta1.CurrentProcessUsername)
+	require.NoError(t, err)
+	ctx := t.Context()
+	logger := log.NewPrefixLogger("test")
+	ctrl := gomock.NewController(t)
+	exec := executer.NewMockExecuter(ctrl)
+	systemdMgr := systemd.NewMockManager(ctrl)
+	cri := client.NewCRI(logger, exec, rw, poll.Config{})
+	mgr := registryconfig.NewManager(factory, dataDir, registryconfig.WithCRIRuntime(
+		dependency.NewCRIRuntimeResolver(logger, factory, cri), systemdMgr, logger))
+
+	const liveConfig = "runtime-endpoint: unix:///run/live-cri.sock\n"
+	const preparedConfig = "runtime-endpoint: unix:///run/desired-cri.sock\n"
+	require.NoError(t, rw.WriteFile(client.DefaultCRIConfigPath, []byte(liveConfig), 0o600))
+	const registry = `{"name":"registry:%[1]s","type":"registry","registry":"%[1]s","scheme":"http","skipServerVerification":false,"access":[{"scope":"app","consumers":[{"type":"helm-image"}]}]}`
+	committed := spec(t, fmt.Sprintf(registry, "committed.example.com"))
+	withAuthored(t, committed, v1beta1.FileSpec{Path: client.DefaultCRIConfigPath, Content: "runtime-endpoint: unix:///run/committed-cri.sock\n"})
+	desired := spec(t, fmt.Sprintf(registry, "desired.example.com"))
+	withAuthored(t, desired, v1beta1.FileSpec{Path: client.DefaultCRIConfigPath, Content: preparedConfig})
+
+	probe := func(wantConfig string) *gomock.Call {
+		return exec.EXPECT().ExecuteWithContext(gomock.Any(), "crictl", "--config", gomock.Any(), "version").DoAndReturn(func(_ context.Context, _ string, args ...string) (string, string, int) {
+			if wantConfig == liveConfig {
+				require.Equal(t, client.DefaultCRIConfigPath, args[1])
+			} else {
+				require.NotEqual(t, client.DefaultCRIConfigPath, args[1])
+			}
+			data, err := rw.ReadFile(args[1])
+			require.NoError(t, err)
+			require.Equal(t, wantConfig, string(data))
+			return "RuntimeName: cri-o\n", "", 0
+		})
+	}
+	gomock.InOrder(
+		probe(preparedConfig), systemdMgr.EXPECT().RequestReload(ctx, "crio.service"),
+		probe(preparedConfig),
+		probe(liveConfig), systemdMgr.EXPECT().RequestReload(ctx, "crio.service"),
+	)
+	require.NoError(t, mgr.BeforeUpdate(ctx, committed, desired))
+	require.NoError(t, syncError(mgr.Sync(ctx, desired)))
+	require.NoError(t, syncError(mgr.Sync(ctx, committed)))
+}
+
 func TestHelmImageRegistryRuntime(t *testing.T) {
 	const helmImage = `{"name":"registry:images.example.com","type":"registry","registry":"images.example.com","scheme":%q,"skipServerVerification":false,"access":[{"scope":"team/image","authentication":{"authType":"docker","username":%q,"password":%q},"consumers":[{"type":"helm-image","user":"root"}]}]}`
 	const container = `{"name":"registry:quay.io:5000","type":"registry","registry":"quay.io:5000","scheme":"https","skipServerVerification":false,"access":[{"scope":"","authentication":{"authType":"docker","username":%q,"password":%q},"consumers":[{"type":"container"}]}]}`
@@ -240,7 +293,7 @@ func TestHelmImageRegistryRuntime(t *testing.T) {
 				return account, err
 			}
 			mgr := registryconfig.NewManager(factory, dataDir,
-				registryconfig.WithAccountLookup(lookup), registryconfig.WithCRIRuntime(cri.RuntimeInfo, nil, logger))
+				registryconfig.WithAccountLookup(lookup), registryconfig.WithCRIRuntime(dependency.NewCRIRuntimeResolver(logger, factory, cri), nil, logger))
 			t.Cleanup(func() { require.NoError(t, mgr.Cleanup()) })
 
 			containerUser, containerPassword := rand.Text(), rand.Text()
@@ -256,11 +309,7 @@ func TestHelmImageRegistryRuntime(t *testing.T) {
 				desired = spec(t, containerResource, chart, fmt.Sprintf(helmImage, tc.scheme, username, password))
 			}
 			withAuthored(t, desired, v1beta1.FileSpec{Path: client.DefaultCRIConfigPath, Content: criConfig})
-			resolver := dependency.NewPullConfigResolver(logger, factory, dependency.WithGeneratedConfigSource(mgr))
-			t.Cleanup(resolver.Cleanup)
-			resolver.BeforeUpdate(desired)
-			criOpts := resolver.Options(dependency.CRIConfigSpec())()
-			err = mgr.BeforeUpdate(t.Context(), current, desired, criOpts...)
+			err = mgr.BeforeUpdate(t.Context(), current, desired)
 			if tc.wantError != "" {
 				require.ErrorIs(t, err, deviceerrors.ErrInvalidConfigResource)
 				require.ErrorContains(t, err, tc.wantError)

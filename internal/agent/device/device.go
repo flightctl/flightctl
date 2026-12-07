@@ -782,8 +782,7 @@ func (a *Agent) beforeUpdate(ctx context.Context, current, desired *v1beta1.Devi
 	}
 
 	a.pullConfigResolver.BeforeUpdate(desired.Spec)
-	criOpts := a.pullConfigResolver.Options(dependency.CRIConfigSpec())()
-	if err := a.registryConfig.BeforeUpdate(ctx, current.Spec, desired.Spec, criOpts...); err != nil {
+	if err := a.registryConfig.BeforeUpdate(ctx, current.Spec, desired.Spec); err != nil {
 		return fmt.Errorf("%w: %w", errors.ErrComponentConfig, err)
 	}
 
@@ -863,11 +862,7 @@ func (a *Agent) syncDevice(ctx context.Context, current, desired *v1beta1.Device
 		}
 	}
 
-	var criOpts []client.ClientOption
-	if !spec.IsRollback(current, desired) {
-		criOpts = a.pullConfigResolver.Options(dependency.CRIConfigSpec())()
-	}
-	handlerOutputs, err := a.registryConfig.Sync(ctx, desired.Spec, criOpts...)
+	handlerOutputs, err := a.registryConfig.Sync(ctx, desired.Spec)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errors.ErrComponentConfig, err)
 	}

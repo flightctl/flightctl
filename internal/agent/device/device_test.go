@@ -84,9 +84,7 @@ func TestRegistryConfigUpdateGates(t *testing.T) {
 				specs.EXPECT().CheckPolicy(ctx, policy.Download, desired.Version()).Return(tc.download),
 			}
 			if tc.download == nil {
-				calls = append(calls, resolver.EXPECT().BeforeUpdate(desired.Spec),
-					resolver.EXPECT().Options(gomock.Any()).Return(func() []client.ClientOption { return nil }),
-					registry.EXPECT().BeforeUpdate(ctx, current.Spec, desired.Spec).Return(tc.prepare))
+				calls = append(calls, resolver.EXPECT().BeforeUpdate(desired.Spec), registry.EXPECT().BeforeUpdate(ctx, current.Spec, desired.Spec).Return(tc.prepare))
 				if tc.prepare == nil {
 					calls = append(calls,
 						prefetch.EXPECT().RegisterOCICollector(apps), specs.EXPECT().ShouldApplyOSImageUpdate().Return(false), specs.EXPECT().IsUpgrading().Return(false),
@@ -96,9 +94,7 @@ func TestRegistryConfigUpdateGates(t *testing.T) {
 						specs.EXPECT().CheckPolicy(ctx, policy.Update, desired.Version()).Return(tc.update),
 					)
 					if tc.update == nil {
-						calls = append(calls, specs.EXPECT().IsUpgrading().Return(false),
-							resolver.EXPECT().Options(gomock.Any()).Return(func() []client.ClientOption { return nil }),
-							registry.EXPECT().Sync(ctx, desired.Spec).Return(nil, tc.apply))
+						calls = append(calls, specs.EXPECT().IsUpgrading().Return(false), registry.EXPECT().Sync(ctx, desired.Spec).Return(nil, tc.apply))
 						if tc.apply == nil {
 							calls = append(calls, hooks.EXPECT().Sync(current.Spec, desired.Spec), systemdMgr.EXPECT().EnsurePatterns(gomock.Any()),
 								lifecycleMgr.EXPECT().Sync(ctx, current.Spec, desired.Spec), registry.EXPECT().AfterUpdate(ctx, desired.Spec).Return(tc.after))
@@ -132,10 +128,8 @@ func TestSyncDeviceKeepsReconciledRegistryOutputs(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	specs := spec.NewMockManager(ctrl)
 	specs.EXPECT().IsUpgrading().Return(false)
-	resolver := dependency.NewMockPullConfigResolver(ctrl)
-	resolver.EXPECT().Options(gomock.Any()).Return(func() []client.ClientOption { return nil })
 	registry := registryconfig.NewMockManager(ctrl)
-	registry.EXPECT().Sync(ctx, desired.Spec).DoAndReturn(func(context.Context, *v1beta1.DeviceSpec, ...client.ClientOption) ([]string, error) {
+	registry.EXPECT().Sync(ctx, desired.Spec).DoAndReturn(func(context.Context, *v1beta1.DeviceSpec) ([]string, error) {
 		return []string{live}, rw.WriteFile(live, []byte("generated"), 0o600)
 	})
 	hooks := hook.NewMockManager(ctrl)
@@ -147,7 +141,7 @@ func TestSyncDeviceKeepsReconciledRegistryOutputs(t *testing.T) {
 	logger := log.NewPrefixLogger("test")
 	podmanFactory := client.NewPodmanFactory(logger, testutil.NewPollConfig(), factory)
 	a := &Agent{
-		log: logger, specManager: specs, registryConfig: registry, pullConfigResolver: resolver, hookManager: hooks, systemdManager: systemdMgr, lifecycleManager: lifecycleMgr,
+		log: logger, specManager: specs, registryConfig: registry, hookManager: hooks, systemdManager: systemdMgr, lifecycleManager: lifecycleMgr,
 		applicationsController: applications.NewController(podmanFactory, nil, nil, factory, logger, ""),
 		configController:       config.NewController(rw, "/var/lib/flightctl", logger),
 	}
@@ -198,7 +192,6 @@ func TestRegistryFilesFollowSelectedVersion(t *testing.T) {
 			specs.EXPECT().GetDesired(ctx).Return(desired, false, nil), specs.EXPECT().Read(spec.Current).Return(current, nil),
 			resources.EXPECT().BeforeUpdate(ctx, desired.Spec), resources.EXPECT().IsCriticalAlert(gomock.Any()).Times(2),
 			specs.EXPECT().CheckPolicy(ctx, policy.Download, desired.Version()), resolver.EXPECT().BeforeUpdate(desired.Spec),
-			resolver.EXPECT().Options(gomock.Any()).Return(func() []client.ClientOption { return nil }),
 			registry.EXPECT().BeforeUpdate(ctx, current.Spec, desired.Spec), prefetch.EXPECT().RegisterOCICollector(apps),
 			specs.EXPECT().ShouldApplyOSImageUpdate(), pruning.EXPECT().RecordReferences(ctx, current, desired),
 			specs.EXPECT().ShouldApplyOSImageUpdatePending(ctx), osMgr.EXPECT().BeforeUpdate(ctx, current.Spec, desired.Spec),
@@ -207,7 +200,6 @@ func TestRegistryFilesFollowSelectedVersion(t *testing.T) {
 		)
 		if desired == v12 {
 			gomock.InOrder(
-				resolver.EXPECT().Options(gomock.Any()).Return(func() []client.ClientOption { return nil }),
 				registry.EXPECT().Sync(ctx, v12.Spec).Return(nil, nil),
 				hooks.EXPECT().Sync(current.Spec, v12.Spec), systemdMgr.EXPECT().EnsurePatterns(gomock.Any()),
 				lifecycleMgr.EXPECT().Sync(ctx, current.Spec, v12.Spec), registry.EXPECT().AfterUpdate(ctx, v12.Spec),
@@ -555,7 +547,6 @@ func TestSync(t *testing.T) {
 			mockOSManager.EXPECT().BeforeUpdate(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).AnyTimes()
 			mockPruningManager := imagepruning.NewMockManager(ctrl)
 			mockPullConfigResolver := dependency.NewMockPullConfigResolver(ctrl)
-			mockPullConfigResolver.EXPECT().Options(gomock.Any()).Return(func() []client.ClientOption { return nil }).AnyTimes()
 			registry := registryconfig.NewMockManager(ctrl)
 			registry.EXPECT().BeforeUpdate(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 			registry.EXPECT().Sync(gomock.Any(), gomock.Any()).AnyTimes()
@@ -663,7 +654,7 @@ func TestRollbackRestoresRegistryOutputsBeforeConfigCleanup(t *testing.T) {
 	gomock.InOrder(
 		statuses.EXPECT().Update(ctx, gomock.Any(), gomock.Any()).Return(nil, nil),
 		specs.EXPECT().ShouldApplyOSImageUpdate().Return(false), specs.EXPECT().Rollback(ctx), specs.EXPECT().IsUpgrading().Return(false),
-		registry.EXPECT().Sync(ctx, committed.Spec).DoAndReturn(func(context.Context, *v1beta1.DeviceSpec, ...client.ClientOption) ([]string, error) {
+		registry.EXPECT().Sync(ctx, committed.Spec).DoAndReturn(func(context.Context, *v1beta1.DeviceSpec) ([]string, error) {
 			return []string{live}, rw.WriteFile(live, []byte("committed registry output"), 0o644)
 		}),
 		hooks.EXPECT().Sync(failed.Spec, committed.Spec), systemdMgr.EXPECT().EnsurePatterns(gomock.Any()), lifecycleMgr.EXPECT().Sync(ctx, failed.Spec, committed.Spec),

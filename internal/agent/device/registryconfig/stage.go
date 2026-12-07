@@ -43,8 +43,8 @@ type stagingEntry struct {
 	Dir  string `json:"dir"`
 }
 
-func (m *manager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.DeviceSpec, criOpts ...client.ClientOption) error {
-	plan, err := m.plan(ctx, desired, criOpts...)
+func (m *manager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.DeviceSpec) error {
+	plan, err := m.plan(ctx, desired, desired)
 	if err != nil {
 		return err
 	}
@@ -113,7 +113,7 @@ func (m *manager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.De
 	m.staged = next
 	m.insecure = plan.insecure
 	m.helmCharts = plan.helmCharts
-	return m.prepareLive(ctx, plan, committed, reconcileAuth, criOpts)
+	return m.prepareLive(ctx, plan, committed, reconcileAuth)
 }
 
 func (m *manager) matchingInstalledAuth(files map[string]output) (map[string]bool, error) {

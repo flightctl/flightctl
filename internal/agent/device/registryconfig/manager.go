@@ -16,9 +16,9 @@ import (
 type Manager interface {
 	// BeforeUpdate stages pull authentication and transport, installs native
 	// pull prerequisites, and reconciles recorded outputs from earlier attempts.
-	BeforeUpdate(ctx context.Context, current, desired *v1beta1.DeviceSpec, criOpts ...client.ClientOption) error
+	BeforeUpdate(ctx context.Context, current, desired *v1beta1.DeviceSpec) error
 	// Sync returns the live paths of the generated outputs it successfully reconciled.
-	Sync(ctx context.Context, desired *v1beta1.DeviceSpec, criOpts ...client.ClientOption) ([]string, error)
+	Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]string, error)
 	// AfterUpdate releases staging for the spec instance passed to BeforeUpdate.
 	AfterUpdate(ctx context.Context, desired *v1beta1.DeviceSpec) error
 	StagedPath(livePath string) (string, bool)
@@ -38,9 +38,9 @@ func WithAccountLookup(lookup func(v1beta1.Username) (userutil.Account, error)) 
 }
 
 // WithCRIRuntime configures local runtime detection and CRI-O policy activation.
-func WithCRIRuntime(runtimeInfo func(context.Context, ...client.ClientOption) (*client.CRIRuntimeInfo, error), reloadCRIO func(context.Context) error, logger *log.PrefixLogger) Option {
+func WithCRIRuntime(runtimeInfo func(context.Context, *v1beta1.DeviceSpec) (*client.CRIRuntimeInfo, error), systemd serviceReloader, logger *log.PrefixLogger) Option {
 	return func(m *manager) {
-		m.runtimeInfo, m.reloadCRIO, m.log = runtimeInfo, reloadCRIO, logger
+		m.runtimeInfo, m.systemd, m.log = runtimeInfo, systemd, logger
 	}
 }
 
@@ -48,8 +48,8 @@ type manager struct {
 	factory     fileio.ReadWriterFactory
 	dataDir     string
 	lookup      func(v1beta1.Username) (userutil.Account, error)
-	runtimeInfo func(context.Context, ...client.ClientOption) (*client.CRIRuntimeInfo, error)
-	reloadCRIO  func(context.Context) error
+	runtimeInfo func(context.Context, *v1beta1.DeviceSpec) (*client.CRIRuntimeInfo, error)
+	systemd     serviceReloader
 	log         *log.PrefixLogger
 
 	mu               sync.Mutex

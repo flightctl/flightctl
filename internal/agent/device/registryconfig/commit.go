@@ -32,6 +32,10 @@ const (
 	publicationLimit = 64
 )
 
+type serviceReloader interface {
+	RequestReload(ctx context.Context, unit string) error
+}
+
 type record struct {
 	Version int            `json:"version"`
 	Outputs []recordOutput `json:"outputs"`
@@ -67,8 +71,15 @@ func (f recordOutput) target() (output, bool) {
 	}
 }
 
-func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec, criOpts ...client.ClientOption) ([]string, error) {
-	plan, err := m.plan(ctx, desired, criOpts...)
+func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]string, error) {
+	var runtimeSpec *v1beta1.DeviceSpec
+	m.mu.Lock()
+	// Rollback skips preparation and uses the live endpoint.
+	if m.preparedFor == desired {
+		runtimeSpec = desired
+	}
+	m.mu.Unlock()
+	plan, err := m.plan(ctx, desired, runtimeSpec)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +97,7 @@ func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec, criOpts
 	if err != nil {
 		return nil, err
 	}
-	if err := m.apply(ctx, rw, dir, previous, plan, criOpts); err != nil {
+	if err := m.apply(ctx, rw, dir, previous, plan); err != nil {
 		return nil, err
 	}
 	return slices.Sorted(maps.Keys(plan.files)), nil
@@ -95,7 +106,7 @@ func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec, criOpts
 // prepareLive publishes native pull prerequisites and reconciles recorded
 // outputs against committed intent. Approval gates live auth and policy
 // expansions unrelated to runtime prefetch.
-func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutputs, reconcileAuth bool, criOpts []client.ClientOption) error {
+func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutputs, reconcileAuth bool) error {
 	files := make(map[string]output)
 	for path, file := range plan.files {
 		if file.kind == kindCA {
@@ -163,7 +174,7 @@ func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutput
 		}
 	}
 	if policyChanged {
-		m.requestPolicyReload(ctx, plan.runtime, criOpts)
+		m.requestPolicyReload(ctx, plan)
 	}
 	if !maps.Equal(journal, published) {
 		return writeRecord(dir, published)
@@ -325,7 +336,7 @@ func (m *manager) openRecordDir(rw fileio.ReadWriter, create bool) (fileio.Ancho
 	return dir, err
 }
 
-func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.Anchor, previous map[string]recordOutput, plan desiredOutputs, criOpts []client.ClientOption) error {
+func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.Anchor, previous map[string]recordOutput, plan desiredOutputs) error {
 	journal, published, err := publish(ctx, rw, dir, previous, plan.files)
 	if err != nil {
 		return err
@@ -364,7 +375,7 @@ func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.An
 		}
 	}
 	if policyChanged {
-		m.requestPolicyReload(ctx, plan.runtime, criOpts)
+		m.requestPolicyReload(ctx, plan)
 	}
 	if !maps.Equal(journal, current) {
 		return writeRecord(dir, current)
@@ -387,20 +398,21 @@ func withdrawPolicy(rw fileio.ReadWriter, entry recordOutput) (bool, error) {
 	return changed, err
 }
 
-func (m *manager) requestPolicyReload(ctx context.Context, runtime string, criOpts []client.ClientOption) {
-	if m.reloadCRIO == nil {
+func (m *manager) requestPolicyReload(ctx context.Context, plan desiredOutputs) {
+	if m.systemd == nil {
 		return
 	}
+	runtime := plan.runtime
 	if runtime == "" {
 		var err error
-		runtime, err = m.detectRuntime(ctx, criOpts)
+		runtime, err = m.detectRuntime(ctx, plan.runtimeSpec)
 		if err != nil {
 			m.log.Debugf("Could not identify the runtime for registry policy activation: %v", err)
 			return
 		}
 	}
 	if runtime == client.CRIRuntimeCRIO {
-		if err := m.reloadCRIO(ctx); err != nil {
+		if err := m.systemd.RequestReload(ctx, "crio.service"); err != nil {
 			m.log.Warnf("Could not request CRI-O registry policy reload: %v", err)
 		}
 	}
