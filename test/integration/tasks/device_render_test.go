@@ -2002,7 +2002,7 @@ var _ = Describe("DeviceRender", func() {
 			Expect(compatibility.Reason).To(Equal("Compatible"))
 		})
 
-		It("When a rendered device becomes incompatible it should not expose the held one-time schedule", func() {
+		It("When a rendered device becomes incompatible it should preserve the admitted recurring schedule and hide the held one-time schedule", func() {
 			testDeviceName := deviceName + "-compatibility-endpoint-" + uuid.New().String()[:8]
 			recurringPolicy := &api.DeviceUpdatePolicySpec{
 				UpdateSchedule: &api.UpdateSchedule{At: api.CronExpression("0 4 * * 1")},
@@ -2058,7 +2058,9 @@ var _ = Describe("DeviceRender", func() {
 			Expect((*rendered.Metadata.Annotations)[api.DeviceAnnotationRenderedVersion]).To(Equal("1"))
 			Expect(rendered.Spec).ToNot(BeNil())
 			Expect(rendered.Spec.UpdatePolicy).ToNot(BeNil())
-			Expect(rendered.Spec.UpdatePolicy.UpdateSchedule).To(BeNil())
+			Expect(rendered.Spec.UpdatePolicy.UpdateSchedule).ToNot(BeNil())
+			Expect(rendered.Spec.UpdatePolicy.UpdateSchedule.At).To(Equal(api.CronExpression("0 4 * * 1")))
+			Expect(rendered.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows).To(BeNil())
 
 			current, err := deviceStore.Get(ctx, orgId, testDeviceName)
 			Expect(err).ToNot(HaveOccurred())
