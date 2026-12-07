@@ -2,13 +2,17 @@ package service_test
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
+	"github.com/jackc/pgx/v5/pgconn"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
+	"gorm.io/gorm"
 )
 
 // Suite-level tracer is initialized once in service_suite_test.go.
@@ -263,5 +267,286 @@ var _ = Describe("ReplaceFleetRequireExisting", func() {
 		created, status := suite.Fleet.ReplaceFleet(suite.Ctx, suite.OrgID, "public-create-fleet", fleet, false)
 		Expect(status.Code).To(Equal(int32(http.StatusCreated)))
 		Expect(lo.FromPtr(created.Metadata.Name)).To(Equal("public-create-fleet"))
+	})
+})
+
+var _ = Describe("MutateFleetOsImage", func() {
+	var suite *ServiceTestSuite
+
+	BeforeEach(func() {
+		suite = NewServiceTestSuite()
+		suite.Setup()
+	})
+
+	AfterEach(func() {
+		suite.Teardown()
+	})
+
+	It("should return NotFound when the fleet does not exist", func() {
+		_, status := suite.Fleet.MutateFleetOsImage(suite.Ctx, suite.OrgID, "absent",
+			func(_ *api.Fleet) (string, bool) { return "guarded", true })
+		Expect(status.Code).To(Equal(int32(http.StatusNotFound)))
+	})
+
+	It("should guard an eligible OS image and advance generation", func() {
+		fleet := api.Fleet{
+			Metadata: api.ObjectMeta{Name: lo.ToPtr("guard-fleet")},
+			Spec:     api.FleetSpec{},
+		}
+		fleet.Spec.Template.Spec.Os = &api.DeviceOsSpec{Image: "quay.io/org/os:v1"}
+		created, status := suite.Fleet.ReplaceFleet(suite.Ctx, suite.OrgID, "guard-fleet", fleet, false)
+		Expect(status.Code).To(Equal(int32(http.StatusCreated)))
+		oldGen := lo.FromPtr(created.Metadata.Generation)
+
+		result, status := suite.Fleet.MutateFleetOsImage(suite.Ctx, suite.OrgID, "guard-fleet",
+			func(f *api.Fleet) (string, bool) {
+				return "{{ if deviceHasImageMode }}" + f.Spec.Template.Spec.Os.Image + "{{ end }}", true
+			})
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+		Expect(result).NotTo(BeNil())
+		Expect(result.Spec.Template.Spec.Os.Image).To(Equal("{{ if deviceHasImageMode }}quay.io/org/os:v1{{ end }}"))
+		Expect(lo.FromPtr(result.Metadata.Generation)).To(BeNumerically(">", oldGen))
+	})
+
+	It("should skip the write when mutate returns false", func() {
+		fleet := api.Fleet{
+			Metadata: api.ObjectMeta{Name: lo.ToPtr("skip-fleet")},
+			Spec:     api.FleetSpec{},
+		}
+		fleet.Spec.Template.Spec.Os = &api.DeviceOsSpec{Image: "quay.io/org/os:v1"}
+		created, status := suite.Fleet.ReplaceFleet(suite.Ctx, suite.OrgID, "skip-fleet", fleet, false)
+		Expect(status.Code).To(Equal(int32(http.StatusCreated)))
+		oldRV := lo.FromPtr(created.Metadata.ResourceVersion)
+
+		result, status := suite.Fleet.MutateFleetOsImage(suite.Ctx, suite.OrgID, "skip-fleet",
+			func(_ *api.Fleet) (string, bool) { return "", false })
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+		Expect(result).To(BeNil())
+
+		// Verify the fleet was not modified.
+		fetched, status := suite.Fleet.GetFleet(suite.Ctx, suite.OrgID, "skip-fleet", api.GetFleetParams{})
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+		Expect(lo.FromPtr(fetched.Metadata.ResourceVersion)).To(Equal(oldRV))
+	})
+
+	It("should skip when the new image equals the current image", func() {
+		fleet := api.Fleet{
+			Metadata: api.ObjectMeta{Name: lo.ToPtr("noop-fleet")},
+			Spec:     api.FleetSpec{},
+		}
+		fleet.Spec.Template.Spec.Os = &api.DeviceOsSpec{Image: "quay.io/org/os:v1"}
+		created, status := suite.Fleet.ReplaceFleet(suite.Ctx, suite.OrgID, "noop-fleet", fleet, false)
+		Expect(status.Code).To(Equal(int32(http.StatusCreated)))
+		oldRV := lo.FromPtr(created.Metadata.ResourceVersion)
+
+		result, status := suite.Fleet.MutateFleetOsImage(suite.Ctx, suite.OrgID, "noop-fleet",
+			func(f *api.Fleet) (string, bool) { return f.Spec.Template.Spec.Os.Image, true })
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+		Expect(result).To(BeNil())
+
+		fetched, status := suite.Fleet.GetFleet(suite.Ctx, suite.OrgID, "noop-fleet", api.GetFleetParams{})
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+		Expect(lo.FromPtr(fetched.Metadata.ResourceVersion)).To(Equal(oldRV))
+	})
+
+	It("should not apply stale state to a fleet that was deleted and recreated with the same name", func() {
+		// Create a fleet, note its resource version (RV=1).
+		fleet := api.Fleet{
+			Metadata: api.ObjectMeta{Name: lo.ToPtr("race-fleet")},
+			Spec:     api.FleetSpec{},
+		}
+		fleet.Spec.Template.Spec.Os = &api.DeviceOsSpec{Image: "quay.io/org/os:v1"}
+		original, status := suite.Fleet.ReplaceFleet(suite.Ctx, suite.OrgID, "race-fleet", fleet, false)
+		Expect(status.Code).To(Equal(int32(http.StatusCreated)))
+		Expect(lo.FromPtr(original.Metadata.ResourceVersion)).To(Equal("1"))
+
+		// Delete the fleet (hard delete removes the row).
+		status = suite.Fleet.DeleteFleet(suite.Ctx, suite.OrgID, "race-fleet", false)
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+
+		// Recreate the fleet with a different image and a ResourceSync owner.
+		// The new fleet starts at RV=1 again — matching the original.
+		recreated := api.Fleet{
+			Metadata: api.ObjectMeta{
+				Name:  lo.ToPtr("race-fleet"),
+				Owner: lo.ToPtr("ResourceSync/my-sync"),
+			},
+			Spec: api.FleetSpec{},
+		}
+		recreated.Spec.Template.Spec.Os = &api.DeviceOsSpec{Image: "quay.io/org/os:v2"}
+		created2, status := suite.Fleet.ReplaceFleet(suite.Ctx, suite.OrgID, "race-fleet", recreated, false)
+		Expect(status.Code).To(Equal(int32(http.StatusCreated)))
+		Expect(lo.FromPtr(created2.Metadata.ResourceVersion)).To(Equal("1"),
+			"a recreated fleet must start at resource version 1")
+		Expect(lo.FromPtr(created2.Metadata.Owner)).To(Equal("ResourceSync/my-sync"))
+
+		// MutateFleetOsImage derives eligibility from the locked row.
+		// The callback should see the recreated fleet (owner=ResourceSync)
+		// and skip the write.
+		var calledWithOwner *string
+		result, status := suite.Fleet.MutateFleetOsImage(suite.Ctx, suite.OrgID, "race-fleet",
+			func(f *api.Fleet) (string, bool) {
+				calledWithOwner = f.Metadata.Owner
+				// If the owner is a ResourceSync, skip (defer to the sync).
+				if lo.FromPtr(f.Metadata.Owner) != "" {
+					return "", false
+				}
+				return "guarded:" + f.Spec.Template.Spec.Os.Image, true
+			})
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+		Expect(result).To(BeNil(), "the write must be skipped for the recreated fleet")
+		Expect(lo.FromPtr(calledWithOwner)).To(Equal("ResourceSync/my-sync"),
+			"the callback must see the recreated fleet's owner, not the original's")
+
+		// Verify the recreated fleet is completely untouched.
+		fetched, status := suite.Fleet.GetFleet(suite.Ctx, suite.OrgID, "race-fleet", api.GetFleetParams{})
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+		Expect(fetched.Spec.Template.Spec.Os.Image).To(Equal("quay.io/org/os:v2"),
+			"the recreated fleet's image must remain unchanged")
+	})
+
+	It("should derive the guarded image from the current row, not stale listing data", func() {
+		// Create a fleet with image v1.
+		fleet := api.Fleet{
+			Metadata: api.ObjectMeta{Name: lo.ToPtr("derive-fleet")},
+			Spec:     api.FleetSpec{},
+		}
+		fleet.Spec.Template.Spec.Os = &api.DeviceOsSpec{Image: "quay.io/org/os:v1"}
+		_, status := suite.Fleet.ReplaceFleet(suite.Ctx, suite.OrgID, "derive-fleet", fleet, false)
+		Expect(status.Code).To(Equal(int32(http.StatusCreated)))
+
+		// Delete and recreate with image v2 (same name, RV resets to 1).
+		status = suite.Fleet.DeleteFleet(suite.Ctx, suite.OrgID, "derive-fleet", false)
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+		fleet.Spec.Template.Spec.Os = &api.DeviceOsSpec{Image: "quay.io/org/os:v2"}
+		_, status = suite.Fleet.ReplaceFleet(suite.Ctx, suite.OrgID, "derive-fleet", fleet, false)
+		Expect(status.Code).To(Equal(int32(http.StatusCreated)))
+
+		// The guard must use the current image (v2), not a stale v1.
+		result, status := suite.Fleet.MutateFleetOsImage(suite.Ctx, suite.OrgID, "derive-fleet",
+			func(f *api.Fleet) (string, bool) {
+				return "guarded:" + f.Spec.Template.Spec.Os.Image, true
+			})
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+		Expect(result).NotTo(BeNil())
+		Expect(result.Spec.Template.Spec.Os.Image).To(Equal("guarded:quay.io/org/os:v2"),
+			"the guard must use the current image, not a stale one")
+	})
+
+	It("should return NotFound when the fleet is deleted between listing and guard", func() {
+		fleet := api.Fleet{
+			Metadata: api.ObjectMeta{Name: lo.ToPtr("vanish-fleet")},
+			Spec:     api.FleetSpec{},
+		}
+		fleet.Spec.Template.Spec.Os = &api.DeviceOsSpec{Image: "quay.io/org/os:v1"}
+		_, status := suite.Fleet.ReplaceFleet(suite.Ctx, suite.OrgID, "vanish-fleet", fleet, false)
+		Expect(status.Code).To(Equal(int32(http.StatusCreated)))
+
+		status = suite.Fleet.DeleteFleet(suite.Ctx, suite.OrgID, "vanish-fleet", false)
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+
+		_, status = suite.Fleet.MutateFleetOsImage(suite.Ctx, suite.OrgID, "vanish-fleet",
+			func(_ *api.Fleet) (string, bool) { return "guarded", true })
+		Expect(status.Code).To(Equal(int32(http.StatusNotFound)))
+	})
+
+	It("should hold a row lock that blocks a concurrent delete until the guard completes", func() {
+		fleet := api.Fleet{
+			Metadata: api.ObjectMeta{
+				Name:   lo.ToPtr("lock-fleet"),
+				Labels: &map[string]string{"team": "edge"},
+				Owner:  lo.ToPtr("Fleet/parent"),
+			},
+			Spec: api.FleetSpec{},
+		}
+		fleet.Spec.Template.Spec.Os = &api.DeviceOsSpec{Image: "quay.io/org/os:v1"}
+		created, status := suite.Fleet.ReplaceFleet(suite.Ctx, suite.OrgID, "lock-fleet", fleet, false)
+		Expect(status.Code).To(Equal(int32(http.StatusCreated)))
+		Expect(lo.FromPtr(created.Metadata.ResourceVersion)).To(Equal("1"))
+
+		// The mutation callback runs while the row is locked by the
+		// enclosing transaction. Inside the callback, attempt a DELETE
+		// on a second connection with a short lock_timeout. The DELETE
+		// must fail with SQLSTATE 55P03 (lock_not_available), proving
+		// the row lock is held. No goroutines or sleeps are needed: the
+		// callback runs synchronously within the locked transaction.
+		var deleteErr error
+		result, status := suite.Fleet.MutateFleetOsImage(suite.Ctx, suite.OrgID, "lock-fleet",
+			func(f *api.Fleet) (string, bool) {
+				// Attempt a DELETE on a separate DB session while the
+				// row is locked by the outer transaction.
+				deleteErr = suite.DB.Session(&gorm.Session{NewDB: true}).Transaction(func(tx *gorm.DB) error {
+					if err := tx.Exec(`SET LOCAL lock_timeout = '500ms'`).Error; err != nil {
+						return err
+					}
+					return tx.Exec(
+						`DELETE FROM fleets WHERE org_id = ? AND name = ?`,
+						suite.OrgID, "lock-fleet",
+					).Error
+				})
+				return "{{ if deviceHasImageMode }}" + f.Spec.Template.Spec.Os.Image + "{{ end }}", true
+			})
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+		Expect(result).NotTo(BeNil())
+
+		Expect(deleteErr).To(HaveOccurred(),
+			"concurrent DELETE must fail while the guard holds the row lock")
+		var pgErr *pgconn.PgError
+		Expect(errors.As(deleteErr, &pgErr)).To(BeTrue(),
+			"error must unwrap to a PgError")
+		Expect(pgErr.Code).To(Equal("55P03"),
+			"SQLSTATE must be 55P03 (lock_not_available)")
+
+		// Verify the guarded fleet has the correct image and preserved metadata.
+		fetched, status := suite.Fleet.GetFleet(suite.Ctx, suite.OrgID, "lock-fleet", api.GetFleetParams{})
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+		Expect(fetched.Spec.Template.Spec.Os.Image).To(Equal(
+			"{{ if deviceHasImageMode }}quay.io/org/os:v1{{ end }}"))
+		Expect(lo.FromPtr(fetched.Metadata.Owner)).To(Equal("Fleet/parent"),
+			"owner must be preserved through the locked mutation")
+		Expect(lo.FromPtr(fetched.Metadata.Labels)).To(HaveKeyWithValue("team", "edge"),
+			"labels must be preserved through the locked mutation")
+		Expect(lo.FromPtr(fetched.Metadata.Generation)).To(BeNumerically("==", 2),
+			"generation must advance exactly once for the spec change")
+	})
+
+	It("should reject a guarded image that exceeds the OCI reference length limit", func() {
+		fleet := api.Fleet{
+			Metadata: api.ObjectMeta{Name: lo.ToPtr("val-fleet")},
+			Spec:     api.FleetSpec{},
+		}
+		fleet.Spec.Template.Spec.Os = &api.DeviceOsSpec{Image: "quay.io/org/os:v1"}
+		created, status := suite.Fleet.ReplaceFleet(suite.Ctx, suite.OrgID, "val-fleet", fleet, false)
+		Expect(status.Code).To(Equal(int32(http.StatusCreated)))
+		oldRV := lo.FromPtr(created.Metadata.ResourceVersion)
+		oldGen := lo.FromPtr(created.Metadata.Generation)
+
+		// A callback that returns an image exceeding the 2048-char OCI limit
+		// must be rejected with no write, no RV/generation change, no event.
+		result, status := suite.Fleet.MutateFleetOsImage(suite.Ctx, suite.OrgID, "val-fleet",
+			func(_ *api.Fleet) (string, bool) {
+				return strings.Repeat("x", 2049), true
+			})
+		Expect(status.Code).To(Equal(int32(http.StatusBadRequest)),
+			"a guarded image exceeding the OCI reference length limit must be rejected")
+		Expect(result).To(BeNil())
+
+		// Verify the fleet was not modified.
+		fetched, status := suite.Fleet.GetFleet(suite.Ctx, suite.OrgID, "val-fleet", api.GetFleetParams{})
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+		Expect(lo.FromPtr(fetched.Metadata.ResourceVersion)).To(Equal(oldRV),
+			"RV must not change on rejected guard")
+		Expect(lo.FromPtr(fetched.Metadata.Generation)).To(Equal(oldGen),
+			"generation must not change on rejected guard")
+		Expect(fetched.Spec.Template.Spec.Os.Image).To(Equal("quay.io/org/os:v1"),
+			"image must remain unchanged on rejected guard")
+
+		// A valid-length guarded image must succeed.
+		result2, status := suite.Fleet.MutateFleetOsImage(suite.Ctx, suite.OrgID, "val-fleet",
+			func(f *api.Fleet) (string, bool) {
+				return "{{ if deviceHasImageMode }}" + f.Spec.Template.Spec.Os.Image + "{{ end }}", true
+			})
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+		Expect(result2).NotTo(BeNil(), "a valid guarded image must be accepted")
 	})
 })

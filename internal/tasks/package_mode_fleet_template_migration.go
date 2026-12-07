@@ -488,19 +488,22 @@ func (t *PackageModeFleetTemplateMigrationTask) applyToFleet(ctx context.Context
 // guardFleetOsImage rewrites one fleet's OS image so that it is emitted only
 // for devices that can apply it.
 //
-// The fleet is written back exactly as it was read with one string changed, so
-// every other field, including a catalog item reference, round-trips untouched.
-// The resource version that was read goes back with it, which is what makes the
-// write conditional on nothing else having changed the fleet meanwhile.
+// The write is fully atomic: a transaction-scoped row lock ensures that
+// eligibility and the guarded image are derived from the current database
+// state, not from a stale listing snapshot. This prevents a
+// delete-then-recreate race (where resource_version restarts at 1) from
+// applying a stale spec to a different fleet incarnation.
 func (t *PackageModeFleetTemplateMigrationTask) guardFleetOsImage(ctx context.Context, orgID uuid.UUID, run *migrationRun, fleet *domain.Fleet) {
 	name := *fleet.Metadata.Name
-	current := fleet.Spec.Template.Spec.Os.Image
-	guarded := guardedOsImage(current)
-	if guarded == current {
-		// Nothing would change, so do not write: a write would produce a new
-		// template version and a rollout for no reason.
-		run.skipped++
-		return
+
+	// Pre-screen from listing data for dry-run and cheap skip.
+	if fleet.Spec.Template.Spec.Os != nil {
+		current := fleet.Spec.Template.Spec.Os.Image
+		guarded := guardedOsImage(current)
+		if guarded == current {
+			run.skipped++
+			return
+		}
 	}
 	if t.config.DryRun {
 		t.log.WithFields(logrus.Fields{"org_id": orgID.String(), "fleet": name}).
@@ -509,18 +512,25 @@ func (t *PackageModeFleetTemplateMigrationTask) guardFleetOsImage(ctx context.Co
 		return
 	}
 
-	updated := *fleet
-	osSpec := *fleet.Spec.Template.Spec.Os
-	osSpec.Image = guarded
-	updated.Spec.Template.Spec.Os = &osSpec
-
 	// Count the attempt, not the success, so a fleet that keeps conflicting
 	// cannot consume the whole poll.
 	run.writes++
-	_, status := t.fleetSvc.ReplaceFleetRequireExisting(ctx, orgID, name, updated)
+	result, status := t.fleetSvc.MutateFleetOsImage(ctx, orgID, name,
+		func(current *domain.Fleet) (string, bool) {
+			// Re-derive eligibility from the locked row.
+			d, _ := classifyFleetForMigration(current)
+			if d != dispositionTransform {
+				return "", false
+			}
+			if current.Spec.Template.Spec.Os == nil {
+				return "", false
+			}
+			img := current.Spec.Template.Spec.Os.Image
+			guarded := guardedOsImage(img)
+			return guarded, guarded != img
+		},
+	)
 	if status.Code == http.StatusNotFound {
-		// The fleet was deleted between our read and this write. Do not
-		// re-create it and do not retry: the fleet is gone.
 		t.log.WithFields(logrus.Fields{
 			"org_id": orgID.String(), "fleet": name,
 		}).Debug("Fleet deleted between read and write, skipping guard")
@@ -534,7 +544,9 @@ func (t *PackageModeFleetTemplateMigrationTask) guardFleetOsImage(ctx context.Co
 		}).Info("Deferring fleet template guard to the next poll")
 		return
 	}
-	run.checkpoint.Transformed++
+	if result != nil {
+		run.checkpoint.Transformed++
+	}
 }
 
 // rememberDeferred records a fleet the migration will not rewrite together with

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
@@ -255,6 +256,30 @@ func (h *ServiceHandler) ReplaceFleetRequireExisting(ctx context.Context, orgId 
 		return result, callbackStatus
 	}
 	return result, common.StoreErrorToApiStatus(err, created, domain.FleetKind, &name)
+}
+
+// MutateFleetOsImage atomically locks a fleet row, calls mutate under the
+// lock to decide whether and how to transform the OS image, and persists the
+// narrow change. Only the OS image (and consequently generation and
+// resource_version) is written; every other field round-trips untouched
+// through the locked row. The event callback fires only on a real write.
+// If the derived image fails fleet-template OS-image validation (e.g.
+// exceeds the OCI reference length limit), the transaction is rolled back
+// and StatusBadRequest is returned with no event.
+func (h *ServiceHandler) MutateFleetOsImage(ctx context.Context, orgId uuid.UUID, name string,
+	mutate func(fleet *domain.Fleet) (newImage string, write bool),
+) (*domain.Fleet, domain.Status) {
+	before, result, applied, err := h.store.GuardOsImage(ctx, orgId, name, mutate)
+	if applied {
+		h.callEventCallback(ctx, h.callbackFleetUpdated, orgId, name, before, result, false, err)
+	}
+	if err != nil {
+		if strings.Contains(err.Error(), "invalid guarded OS image") {
+			return nil, domain.StatusBadRequest(err.Error())
+		}
+		return result, common.StoreErrorToApiStatus(err, false, domain.FleetKind, &name)
+	}
+	return result, domain.StatusOK()
 }
 
 // fleetOwnershipConflict reports whether replacing/patching an owned fleet's spec or
