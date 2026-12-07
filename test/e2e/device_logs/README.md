@@ -77,17 +77,34 @@ scenario (`device-logs-journal`, `device-logs-file`, `device-logs-follow`,
 
 ## Not covered here
 
-**Whether log retrieval starts a shell process on the device is not tested,
-at any layer.** This suite does not assert it and no existing test proves it.
+**This suite does not assert whether log retrieval starts a process on the
+device.** None of the specs above observes the device that way, and two
+things that look like proof are not: the absence of a remote-session
+annotation is a record the service keeps rather than an observation of the
+device, and the agent refusing an unknown link method shows only that an
+unknown name is rejected, not what the method it does accept goes on to do.
 
-Two things that look like proof are not. The absence of a remote-session
-annotation is a record the service keeps, not an observation of the device.
-The agent refusing an unknown link method shows only that an unknown name is
-rejected; it says nothing about what the method it does accept goes on to do.
-What the pinned tree does establish is narrower and worth stating exactly: the
-agent's link handler registers `device.logs.get` as its only method
-(`internal/agent/device/link/devicelogs_test.go`), which bounds the surface the
-link exposes without bounding the processes that surface may create.
+What *is* established lives at the agent layer, and the bounds are worth
+stating exactly:
 
-Proving the claim needs an observation of the device's process table that is
-not racy against unrelated agent activity, which this suite does not attempt.
+| Where | What it establishes |
+|-------|---------------------|
+| `internal/agent/device/link/devicelogs_test.go` | A dispatched file read and a file follow make no invocation through the executer the agent is given, with a journal read in the same test as the control: it reaches that executer once, at an absolute command path, with each filter a discrete argument. |
+| `internal/agent/device/logs` | The sources a file retrieval is made of neither import the package that starts a process nor name the syscalls that would do it another way. The journal half is the control, and a new source in the package has to be classified into one half or the other. |
+| `internal/agent/device/link/devicelogs_test.go` | The agent's link handler registers `device.logs.get` as its only method, which bounds the surface the link exposes. |
+
+Those cover the seam the agent is handed and the source files on the file
+path. Neither says anything about what a package those files import may do on
+their behalf, and neither observes behaviour at run time. A claim about the
+device's own process table still needs an observation of it that is not racy
+against unrelated agent activity, which this suite does not attempt.
+
+A followed file is also not rotated on a real device here. Rename and
+copytruncate rotation, including a rotation that lands while the backlog is
+still being delivered and a session that outlives several of them, are
+covered against disposable fixture trees where the file source is tested.
+
+Reading logs through the web console is out of scope for this suite as well.
+It is browser behaviour, tracked separately and belonging in a Cypress
+harness like the one the auth-provider suite keeps
+(`test/e2e/authprovider/cypress`), not in a Go suite that drives the API.
