@@ -32,6 +32,14 @@ type Service interface {
 	GetFleetRepositoryRefs(ctx context.Context, orgId uuid.UUID, name string) (*domain.RepositoryList, domain.Status)
 	StopFleetApplication(ctx context.Context, orgId uuid.UUID, name string, appName string) (*domain.Fleet, domain.Status)
 	StartFleetApplication(ctx context.Context, orgId uuid.UUID, name string, appName string) (*domain.Fleet, domain.Status)
+	// MutateFleetOsImage atomically locks a fleet row, calls mutate under the
+	// lock to decide whether and how to transform the OS image, and persists
+	// the narrow change. When mutate returns write=false or the new image
+	// equals the current one, no write occurs and the returned fleet is nil.
+	// The event callback fires only on a real write.
+	MutateFleetOsImage(ctx context.Context, orgId uuid.UUID, name string,
+		mutate func(fleet *domain.Fleet) (newImage string, write bool),
+	) (*domain.Fleet, domain.Status)
 	// UnsetOwner clears fleet ownership for the given owner string. Joins an
 	// active store transaction from ctx when present (e.g. ResourceSync delete cascade).
 	UnsetOwner(ctx context.Context, orgId uuid.UUID, owner string) error

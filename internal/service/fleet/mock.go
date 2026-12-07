@@ -161,6 +161,21 @@ func (mr *MockServiceMockRecorder) ListFleets(ctx, orgId, params any) *gomock.Ca
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListFleets", reflect.TypeOf((*MockService)(nil).ListFleets), ctx, orgId, params)
 }
 
+// MutateFleetOsImage mocks base method.
+func (m *MockService) MutateFleetOsImage(ctx context.Context, orgId uuid.UUID, name string, mutate func(*domain.Fleet) (string, bool)) (*domain.Fleet, domain.Status) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "MutateFleetOsImage", ctx, orgId, name, mutate)
+	ret0, _ := ret[0].(*domain.Fleet)
+	ret1, _ := ret[1].(domain.Status)
+	return ret0, ret1
+}
+
+// MutateFleetOsImage indicates an expected call of MutateFleetOsImage.
+func (mr *MockServiceMockRecorder) MutateFleetOsImage(ctx, orgId, name, mutate any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MutateFleetOsImage", reflect.TypeOf((*MockService)(nil).MutateFleetOsImage), ctx, orgId, name, mutate)
+}
+
 // PatchFleet mocks base method.
 func (m *MockService) PatchFleet(ctx context.Context, orgId uuid.UUID, name string, patch domain.PatchRequest, enforceOwnership bool) (*domain.Fleet, domain.Status) {
 	m.ctrl.T.Helper()

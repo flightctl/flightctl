@@ -19,8 +19,13 @@ import (
 )
 
 // allowWrites permits writes without asserting on them, for tests whose subject
-// is the walk rather than what it writes.
+// is the walk rather than what it writes. It mocks both the locked forward
+// path (MutateFleetOsImage) and the legacy whole-spec path
+// (ReplaceFleetRequireExisting) so the helper works for forward migration,
+// reverse migration, and merged-tree tests alike.
 func allowWrites(fleetSvc *fleetservice.MockService) {
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
+		Return(&domain.Fleet{}, domain.StatusOK()).AnyTimes()
 	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(&domain.Fleet{}, domain.StatusOK()).AnyTimes()
 }
@@ -490,14 +495,14 @@ func TestMigrationProgressesAcrossPollsWhenListingConsumesTheBudget(t *testing.T
 			f := fleetWithImage("a", "quay.io/org/os:v1")
 			return &f, domain.StatusOK()
 		}).Times(1)
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "a", gomock.Any()).
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "a", gomock.Any()).
 		Return(&domain.Fleet{}, domain.StatusOK()).Times(1)
 	fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ uuid.UUID, params domain.ListFleetsParams) (*domain.FleetList, domain.Status) {
 			require.Equal(t, "page2", lo.FromPtr(params.Continue))
 			return fleetList(nil, fleetWithImage("b", "quay.io/org/os:v2")), domain.StatusOK()
 		}).Times(1)
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "b", gomock.Any()).
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "b", gomock.Any()).
 		Return(&domain.Fleet{}, domain.StatusOK()).Times(1)
 	task2, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, config, testLogger())
 	require.NoError(t, err)
@@ -542,7 +547,7 @@ func TestMigrationStopsMidPageAfterBudgetAndDoesNotSkip(t *testing.T) {
 			fleetWithImage("b", "quay.io/org/os:v2"),
 			fleetWithImage("c", "quay.io/org/os:v3"),
 		), domain.StatusOK()).Times(1)
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "a", gomock.Any()).
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "a", gomock.Any()).
 		Return(&domain.Fleet{}, domain.StatusOK()).Times(1)
 
 	require.NoError(t, task.poll(t.Context(), orgID))
@@ -665,7 +670,7 @@ func TestMigrationScanReachedAfterExpensiveRetry(t *testing.T) {
 		Return(nil, domain.Status{Code: http.StatusInternalServerError, Message: "boom"}).Times(1)
 	fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
 		Return(fleetList(nil, fleetWithImage("b", "quay.io/org/os:v1")), domain.StatusOK()).Times(1)
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "b", gomock.Any()).
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "b", gomock.Any()).
 		Return(&domain.Fleet{}, domain.StatusOK()).Times(1)
 
 	now = epoch.Add(5 * time.Minute) // reset clock for poll 2
@@ -732,7 +737,7 @@ func TestMigrationPendingPageDeletedFleet(t *testing.T) {
 			f := fleetWithImage("b", "quay.io/org/os:v1")
 			return &f, domain.StatusOK()
 		}).Times(1)
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "b", gomock.Any()).
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "b", gomock.Any()).
 		Return(&domain.Fleet{}, domain.StatusOK()).Times(1)
 	// After pending is drained, cursor advances to "page2" and listing starts.
 	fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
@@ -2202,17 +2207,17 @@ func TestMigrationWritesGuardedImageAndPreservesEverythingElse(t *testing.T) {
 
 	fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
 		Return(fleetList(nil, original), domain.StatusOK()).Times(1)
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "a", gomock.Any()).
-		DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, fleet domain.Fleet) (*domain.Fleet, domain.Status) {
-			require.Equal(t, "{{ if deviceHasImageMode }}quay.io/org/os:v2{{ end }}", fleet.Spec.Template.Spec.Os.Image)
-			require.Equal(t, "7", lo.FromPtr(fleet.Metadata.ResourceVersion),
-				"the resource version that was read must go back with the write")
-			apps := lo.FromPtr(fleet.Spec.Template.Spec.Applications)
-			require.Len(t, apps, 1)
-			require.Equal(t, catalogRef, applicationCatalogRef(t, apps[0]),
-				"a catalog item reference must survive the migration unchanged")
-			require.Equal(t, map[string]string{"team": "edge"}, lo.FromPtr(fleet.Metadata.Labels))
-			return &fleet, domain.StatusOK()
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "a", gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, mutate func(*domain.Fleet) (string, bool)) (*domain.Fleet, domain.Status) {
+			// Call the mutate callback with the original fleet to verify it
+			// derives the guarded image correctly from the current state.
+			current := original
+			current.Metadata.ResourceVersion = lo.ToPtr("7")
+			newImage, write := mutate(&current)
+			require.True(t, write, "the callback must request a write for an eligible fleet")
+			require.Equal(t, "{{ if deviceHasImageMode }}quay.io/org/os:v2{{ end }}", newImage,
+				"the callback must produce the guarded image from the locked state")
+			return &current, domain.StatusOK()
 		}).Times(1)
 
 	task, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, migrationTestConfig(), testLogger())
@@ -2222,6 +2227,47 @@ func TestMigrationWritesGuardedImageAndPreservesEverythingElse(t *testing.T) {
 	stored := checkpoints.stored(t, orgID)
 	require.Equal(t, packageModeMigrationComplete, stored.Phase)
 	require.Equal(t, 1, stored.Transformed)
+}
+
+func TestMigrationCallbackUsesLockedRowNotStaleListing(t *testing.T) {
+	// When the fleet's owner changes between the listing and the guard,
+	// the callback (which runs under the row lock) must see the current
+	// owner and skip the write, even though the listing showed it as
+	// eligible. Similarly, when the image changes, the callback must
+	// derive the guard from the current image, not the stale one.
+	ctrl := gomock.NewController(t)
+	fleetSvc := fleetservice.NewMockService(ctrl)
+	checkpoints := newFakeCheckpoints()
+	orgID := uuid.New()
+
+	// The listing returns a fleet with no owner and image v1.
+	staleListed := fleetWithImage("a", "quay.io/org/os:v1")
+
+	fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
+		Return(fleetList(nil, staleListed), domain.StatusOK()).Times(1)
+
+	// The service mock calls the callback with the CURRENT DB state:
+	// owner changed to ResourceSync (should skip), image changed to v2.
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "a", gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, mutate func(*domain.Fleet) (string, bool)) (*domain.Fleet, domain.Status) {
+			// Simulate the locked row having a ResourceSync owner.
+			currentRow := fleetWithImage("a", "quay.io/org/os:v2")
+			currentRow.Metadata.Owner = lo.ToPtr("ResourceSync/the-sync")
+			newImage, write := mutate(&currentRow)
+			require.False(t, write,
+				"the callback must skip a fleet whose current owner is a ResourceSync")
+			require.Empty(t, newImage)
+			return nil, domain.StatusOK()
+		}).Times(1)
+
+	task, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, migrationTestConfig(), testLogger())
+	require.NoError(t, err)
+	task.Poll(t.Context(), orgID)
+
+	stored := checkpoints.stored(t, orgID)
+	require.Equal(t, packageModeMigrationComplete, stored.Phase)
+	require.Equal(t, 0, stored.Transformed,
+		"no transformation when the locked row is owned by a ResourceSync")
 }
 
 func TestMigrationSecondRunMakesNoWrites(t *testing.T) {
@@ -2282,11 +2328,8 @@ func TestMigrationRetriesAConflictOnTheNextPollAfterABudgetStop(t *testing.T) {
 	gomock.InOrder(
 		fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
 			Return(fleetList(lo.ToPtr("page2"), conflicted, fleetWithImage("b", "quay.io/org/os:v3")), domain.StatusOK()).Times(1),
-		fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "a", gomock.Any()).
-			DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, fleet domain.Fleet) (*domain.Fleet, domain.Status) {
-				require.Equal(t, "1", lo.FromPtr(fleet.Metadata.ResourceVersion))
-				return nil, domain.Status{Code: 409, Message: "conflict"}
-			}).Times(1),
+		fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "a", gomock.Any()).
+			Return(nil, domain.Status{Code: 409, Message: "conflict"}).Times(1),
 	)
 
 	task, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, config, testLogger())
@@ -2306,7 +2349,7 @@ func TestMigrationRetriesAConflictOnTheNextPollAfterABudgetStop(t *testing.T) {
 	refreshedB.Metadata.ResourceVersion = lo.ToPtr("5")
 	fleetSvc.EXPECT().GetFleet(gomock.Any(), orgID, "b", gomock.Any()).
 		Return(&refreshedB, domain.StatusOK()).Times(1)
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "b", gomock.Any()).
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "b", gomock.Any()).
 		Return(&domain.Fleet{}, domain.StatusOK()).Times(1)
 
 	task2, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, config, testLogger())
@@ -2327,12 +2370,15 @@ func TestMigrationRetriesAConflictOnTheNextPollAfterABudgetStop(t *testing.T) {
 	refreshed.Metadata.ResourceVersion = lo.ToPtr("9")
 	fleetSvc.EXPECT().GetFleet(gomock.Any(), orgID, "a", gomock.Any()).
 		Return(&refreshed, domain.StatusOK()).Times(1)
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "a", gomock.Any()).
-		DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, fleet domain.Fleet) (*domain.Fleet, domain.Status) {
-			require.Equal(t, "9", lo.FromPtr(fleet.Metadata.ResourceVersion),
-				"the retry must use the freshly read resource version")
-			require.Equal(t, "{{ if deviceHasImageMode }}quay.io/org/os:v2{{ end }}", fleet.Spec.Template.Spec.Os.Image)
-			return &fleet, domain.StatusOK()
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "a", gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, mutate func(*domain.Fleet) (string, bool)) (*domain.Fleet, domain.Status) {
+			// Call the mutate callback with the refreshed fleet to verify
+			// it derives the guarded image from the current state.
+			current := refreshed
+			newImage, write := mutate(&current)
+			require.True(t, write)
+			require.Equal(t, "{{ if deviceHasImageMode }}quay.io/org/os:v2{{ end }}", newImage)
+			return &current, domain.StatusOK()
 		}).Times(1)
 	fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
 		DoAndReturn(func(_ context.Context, _ uuid.UUID, params domain.ListFleetsParams) (*domain.FleetList, domain.Status) {
@@ -2363,7 +2409,7 @@ func TestMigrationDoesNotLosePageRemainderAtTheBatchLimit(t *testing.T) {
 				fleetWithImage("a", "quay.io/org/os:v1"),
 				fleetWithImage("b", "quay.io/org/os:v2")), domain.StatusOK()
 		}).Times(1)
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "a", gomock.Any()).
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "a", gomock.Any()).
 		Return(&domain.Fleet{}, domain.StatusOK()).Times(1)
 
 	task, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, config, testLogger())
@@ -2394,7 +2440,7 @@ func TestMigrationRestartsAfterAScaffoldOnlyCompletion(t *testing.T) {
 
 	fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
 		Return(fleetList(nil, fleetWithImage("a", "quay.io/org/os:v2")), domain.StatusOK()).Times(1)
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "a", gomock.Any()).
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "a", gomock.Any()).
 		Return(&domain.Fleet{}, domain.StatusOK()).Times(1)
 
 	task, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, migrationTestConfig(), testLogger())
@@ -2471,7 +2517,7 @@ func TestMigrationReplaysTheListingWhenTheRetryListIsFull(t *testing.T) {
 
 	fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
 		Return(fleetList(lo.ToPtr("page2"), fleets...), domain.StatusOK()).Times(1)
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, gomock.Any(), gomock.Any()).
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, gomock.Any(), gomock.Any()).
 		Return(nil, domain.Status{Code: http.StatusConflict, Message: "conflict"}).Times(overflow)
 
 	task, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, config, testLogger())
@@ -2515,7 +2561,7 @@ func TestMigrationDryRunDoesNotBlockLiveRun(t *testing.T) {
 	// Live: sees same fleet "a", MUST write it exactly once.
 	fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
 		Return(fleetList(nil, fleetWithImage("a", "quay.io/org/os:v1")), domain.StatusOK()).Times(1)
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "a", gomock.Any()).
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "a", gomock.Any()).
 		Return(&domain.Fleet{}, domain.StatusOK()).Times(1)
 
 	liveTask, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, migrationTestConfig(), testLogger())
@@ -2595,7 +2641,7 @@ func TestMigrationLivePartialThenDryThenLiveResumes(t *testing.T) {
 			f.Metadata.ResourceVersion = lo.ToPtr("rv-fresh")
 			return &f, domain.StatusOK()
 		}).Times(1)
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "retry-a", gomock.Any()).
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "retry-a", gomock.Any()).
 		Return(&domain.Fleet{}, domain.StatusOK()).Times(1)
 
 	// pending-b is resumed via GetFleet.
@@ -2605,7 +2651,7 @@ func TestMigrationLivePartialThenDryThenLiveResumes(t *testing.T) {
 			f.Metadata.ResourceVersion = lo.ToPtr("rv-fresh-b")
 			return &f, domain.StatusOK()
 		}).Times(1)
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "pending-b", gomock.Any()).
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "pending-b", gomock.Any()).
 		Return(&domain.Fleet{}, domain.StatusOK()).Times(1)
 
 	// After pending drained, listing continues from page2.
@@ -2655,7 +2701,7 @@ func TestMigrationLegacyV2CompletedCheckpointIsReplayedByLiveV3(t *testing.T) {
 					fleetWithImage("a", "quay.io/org/os:v1"),
 					fleetWithImage("already-guarded", guardedOsImage("quay.io/org/os:v2")),
 				), domain.StatusOK()).Times(1)
-			fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "a", gomock.Any()).
+			fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "a", gomock.Any()).
 				Return(&domain.Fleet{}, domain.StatusOK()).Times(1)
 			// already-guarded must NOT be written — no mock means gomock fails if called.
 
@@ -2693,7 +2739,7 @@ func TestMigrationLegacyV2RunningCheckpointIsReplayedByLiveV3(t *testing.T) {
 			), domain.StatusOK()
 		}).Times(1)
 	// eligible must be written.
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "eligible", gomock.Any()).
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "eligible", gomock.Any()).
 		Return(&domain.Fleet{}, domain.StatusOK()).Times(1)
 	// already-guarded must NOT be written — no mock means gomock would fail if called.
 
@@ -2719,7 +2765,7 @@ func TestMigrationDeletedFleetBetweenReadAndWriteStaysAbsent(t *testing.T) {
 
 	fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
 		Return(fleetList(nil, fleetWithImage("a", "quay.io/org/os:v1")), domain.StatusOK()).Times(1)
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "a", gomock.Any()).
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "a", gomock.Any()).
 		Return(nil, domain.StatusResourceNotFound("Fleet", "a")).Times(1)
 
 	task, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, migrationTestConfig(), testLogger())
@@ -2784,15 +2830,15 @@ func TestMigrationPersistent409FairnessWithBatchSizeOne(t *testing.T) {
 			return &f, domain.StatusOK()
 		}).AnyTimes()
 
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "a", gomock.Any()).
-		DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, _ domain.Fleet) (*domain.Fleet, domain.Status) {
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "a", gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, _ func(*domain.Fleet) (string, bool)) (*domain.Fleet, domain.Status) {
 			aWriteCalls++
 			writesThisPoll++
 			return nil, domain.Status{Code: 409, Message: "conflict"}
 		}).AnyTimes()
 	// "b" is written exactly once — strict Times(1).
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "b", gomock.Any()).
-		DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, _ domain.Fleet) (*domain.Fleet, domain.Status) {
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "b", gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, _ func(*domain.Fleet) (string, bool)) (*domain.Fleet, domain.Status) {
 			bWritten = true
 			writesThisPoll++
 			return &domain.Fleet{}, domain.StatusOK()
