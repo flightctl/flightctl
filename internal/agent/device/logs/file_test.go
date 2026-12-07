@@ -850,6 +850,40 @@ func TestFileWindow(t *testing.T) {
 			req:      FileRequest{TailLines: 1, LineOffset: 1 << 40},
 			expected: "",
 		},
+		// The edges of the window, where a page either stops holding
+		// anything or holds exactly what is left. A reader paging backwards
+		// walks onto each of these in turn and has to be able to tell the
+		// last page from the one after it.
+		{
+			name:     "When lineOffset stops one line short of the result it should return the final line",
+			req:      FileRequest{LineOffset: 11},
+			expected: "tail\n",
+		},
+		{
+			name:     "When lineOffset equals the number of lines it should be an empty success",
+			req:      FileRequest{LineOffset: 12},
+			expected: "",
+		},
+		{
+			name:     "When tailLines equals the number of lines it should return every line",
+			req:      FileRequest{TailLines: 12},
+			expected: rendered,
+		},
+		{
+			name:     "When a tail window reaches past the head it should return only the lines that are there",
+			req:      FileRequest{TailLines: 3, LineOffset: 10},
+			expected: "line01\nline02\n",
+		},
+		{
+			name:     "When an offset leaves one line and tailLines asks for it the window should be that line",
+			req:      FileRequest{TailLines: 1, LineOffset: 11},
+			expected: "line01\n",
+		},
+		{
+			name:     "When an offset consumes every line a tail window should be an empty success",
+			req:      FileRequest{TailLines: 1, LineOffset: 12},
+			expected: "",
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
