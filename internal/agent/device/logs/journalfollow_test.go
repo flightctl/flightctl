@@ -660,3 +660,63 @@ func TestJournalFollowDoesNotCarryTheScanBudgetIntoTheLivePhase(t *testing.T) {
 	cancel()
 	require.ErrorIs(f.wait(), context.Canceled)
 }
+
+// argValues returns the value that follows each occurrence of flag, so a
+// repeated filter is read as the list it is rather than matched inside the
+// joined command line.
+func argValues(argv []string, flag string) []string {
+	var values []string
+	for i, arg := range argv {
+		if arg == flag && i+1 < len(argv) {
+			values = append(values, argv[i+1])
+		}
+	}
+	return values
+}
+
+// TestJournalFollowCarriesTheMatchFiltersIntoBothPhases checks that what the
+// caller asked to match reaches the live read and not only the backlog.
+//
+// The two phases are separate invocations built by separate code: the backlog
+// adds bounds and a cursor request, the live read adds the cursor, -n all and
+// -f. Only the backlog's filters were ever asserted, and only on the snapshot
+// path. A live read that dropped a unit, a priority or a boot selector would
+// have gone on delivering -- just delivering more than the caller asked for,
+// which is the failure mode worth catching, because nothing downstream
+// filters again.
+func TestJournalFollowCarriesTheMatchFiltersIntoBothPhases(t *testing.T) {
+	require := require.New(t)
+	f := newFollowFixture(t, staticBacklog("one\n"+cursorLine("s=abc;i=1")))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	f.start(ctx, f.journal(), JournalRequest{
+		Follow:   true,
+		Units:    []string{"flightctl-agent.service", "fctl-*.service"},
+		Priority: client.JournalPriorityWarning,
+		Boot:     client.JournalBootCurrent,
+	})
+	f.waitForMarker()
+	f.waitForLiveStart()
+
+	for phase, argv := range map[string][]string{
+		"backlog": f.backlogArgv(),
+		"live":    f.liveArgv(),
+	} {
+		require.Equal([]string{"flightctl-agent.service", "fctl-*.service"}, argValues(argv, "-u"),
+			"the %s read matches the units the caller asked for, in order and one argument each", phase)
+		require.Equal([]string{"4"}, argValues(argv, "-p"),
+			"the %s read carries the requested severity", phase)
+		require.Equal([]string{"0"}, argValues(argv, "-b"),
+			"the %s read carries the requested boot", phase)
+	}
+
+	// The live read is a follow resuming from the backlog's cursor, which is
+	// what makes it the second invocation rather than a repeat of the first.
+	live := f.liveArgv()
+	require.Contains(live, "-f")
+	require.Contains(live, "--after-cursor=s=abc;i=1")
+
+	cancel()
+	require.ErrorIs(f.wait(), context.Canceled)
+}
