@@ -15,6 +15,51 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
+// guardWrite records one forward guard write captured by guardWriteSpy.
+type guardWrite struct {
+	orgID uuid.UUID
+	name  string
+	image string
+}
+
+// guardWriteSpy embeds MockService and captures forward guard writes from
+// both the old path (ReplaceFleetRequireExisting) and the locked path
+// (MutateFleetOsImage) so the same assertions work at both baselines.
+type guardWriteSpy struct {
+	*fleetservice.MockService
+	writes []guardWrite
+	fleet  *domain.Fleet
+}
+
+// ReplaceFleetRequireExisting captures a forward guard write from the old path.
+func (s *guardWriteSpy) ReplaceFleetRequireExisting(_ context.Context, orgID uuid.UUID, name string, fleet domain.Fleet) (*domain.Fleet, domain.Status) {
+	img := ""
+	if fleet.Spec.Template.Spec.Os != nil {
+		img = fleet.Spec.Template.Spec.Os.Image
+	}
+	s.writes = append(s.writes, guardWrite{orgID: orgID, name: name, image: img})
+	return &fleet, domain.StatusOK()
+}
+
+// MutateFleetOsImage captures a forward guard write from the locked path.
+func (s *guardWriteSpy) MutateFleetOsImage(_ context.Context, orgID uuid.UUID, name string, mutate func(*domain.Fleet) (string, bool)) (*domain.Fleet, domain.Status) {
+	if s.fleet == nil {
+		return nil, domain.StatusResourceNotFound("Fleet", "")
+	}
+	newImage, write := mutate(s.fleet)
+	if !write {
+		return nil, domain.StatusOK()
+	}
+	s.writes = append(s.writes, guardWrite{orgID: orgID, name: name, image: newImage})
+	result := *s.fleet
+	if result.Spec.Template.Spec.Os != nil {
+		os := *result.Spec.Template.Spec.Os
+		os.Image = newImage
+		result.Spec.Template.Spec.Os = &os
+	}
+	return &result, domain.StatusOK()
+}
+
 func deviceList(devices ...domain.Device) *domain.DeviceList {
 	return &domain.DeviceList{Items: devices}
 }
@@ -49,21 +94,20 @@ func TestMigrationGuardsOnlyFleetsWithAPackageModeMember(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
-			fleetSvc := fleetservice.NewMockService(ctrl)
+			mock := fleetservice.NewMockService(ctrl)
 			deviceSvc := deviceservice.NewMockService(ctrl)
 			checkpoints := newFakeCheckpoints()
 			orgID := uuid.New()
 
-			fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
-				Return(fleetList(nil, fleetWithImage("f1", "quay.io/org/os:v2")), domain.StatusOK())
+			srcFleet := fleetWithImage("f1", "quay.io/org/os:v2")
+			spy := &guardWriteSpy{MockService: mock, fleet: &srcFleet}
+
+			mock.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
+				Return(fleetList(nil, srcFleet), domain.StatusOK())
 			deviceSvc.EXPECT().ListDevices(gomock.Any(), orgID, gomock.Any(), gomock.Nil()).
 				Return(tt.members, domain.StatusOK())
-			if tt.wantWrite {
-				fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "f1", gomock.Any()).
-					Return(&domain.Fleet{}, domain.StatusOK())
-			}
 
-			task, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, migrationTestConfig(), testLogger(),
+			task, err := NewPackageModeFleetTemplateMigrationTask(spy, checkpoints, migrationTestConfig(), testLogger(),
 				WithPackageModeMemberProbe(deviceSvc))
 			require.NoError(t, err)
 			task.Poll(context.Background(), orgID)
@@ -72,8 +116,13 @@ func TestMigrationGuardsOnlyFleetsWithAPackageModeMember(t *testing.T) {
 			require.Equal(t, packageModeMigrationComplete, stored.Phase)
 			if tt.wantWrite {
 				require.Equal(t, 1, stored.Transformed)
+				require.Len(t, spy.writes, 1, "exactly one guard write expected")
+				require.Equal(t, orgID, spy.writes[0].orgID)
+				require.Equal(t, "f1", spy.writes[0].name)
+				require.Contains(t, spy.writes[0].image, "quay.io/org/os:v2")
 			} else {
 				require.Zero(t, stored.Transformed)
+				require.Empty(t, spy.writes, "no write must occur when no package-mode member exists")
 			}
 		})
 	}
@@ -154,16 +203,18 @@ func TestMigrationTreatsAFailedProbeAsARetryNotAnAbsentMember(t *testing.T) {
 
 func TestMigrationRecoversAfterAFailedProbe(t *testing.T) {
 	ctrl := gomock.NewController(t)
-	fleetSvc := fleetservice.NewMockService(ctrl)
+	mock := fleetservice.NewMockService(ctrl)
 	deviceSvc := deviceservice.NewMockService(ctrl)
 	checkpoints := newFakeCheckpoints()
 	orgID := uuid.New()
 
-	fleet := fleetWithImage("f1", "quay.io/org/os:v2")
-	fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
-		Return(fleetList(nil, fleet), domain.StatusOK()).AnyTimes()
-	fleetSvc.EXPECT().GetFleet(gomock.Any(), orgID, "f1", gomock.Any()).
-		Return(&fleet, domain.StatusOK()).AnyTimes()
+	srcFleet := fleetWithImage("f1", "quay.io/org/os:v2")
+	spy := &guardWriteSpy{MockService: mock, fleet: &srcFleet}
+
+	mock.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
+		Return(fleetList(nil, srcFleet), domain.StatusOK()).AnyTimes()
+	mock.EXPECT().GetFleet(gomock.Any(), orgID, "f1", gomock.Any()).
+		Return(&srcFleet, domain.StatusOK()).AnyTimes()
 
 	gomock.InOrder(
 		deviceSvc.EXPECT().ListDevices(gomock.Any(), orgID, gomock.Any(), gomock.Nil()).
@@ -171,20 +222,22 @@ func TestMigrationRecoversAfterAFailedProbe(t *testing.T) {
 		deviceSvc.EXPECT().ListDevices(gomock.Any(), orgID, gomock.Any(), gomock.Nil()).
 			Return(deviceList(packageModeDevice("d1")), domain.StatusOK()).AnyTimes(),
 	)
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "f1", gomock.Any()).
-		Return(&domain.Fleet{}, domain.StatusOK()).AnyTimes()
 
-	task, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, migrationTestConfig(), testLogger(),
+	task, err := NewPackageModeFleetTemplateMigrationTask(spy, checkpoints, migrationTestConfig(), testLogger(),
 		WithPackageModeMemberProbe(deviceSvc))
 	require.NoError(t, err)
 
 	task.Poll(context.Background(), orgID)
 	require.Equal(t, []string{"f1"}, checkpoints.stored(t, orgID).Retry)
+	require.Empty(t, spy.writes, "no write before the probe succeeds")
 
 	task.Poll(context.Background(), orgID)
 	stored := checkpoints.stored(t, orgID)
 	require.Empty(t, stored.Retry, "the fleet must no longer owe a retry once the probe succeeds")
 	require.GreaterOrEqual(t, stored.Transformed, 1)
+	require.GreaterOrEqual(t, len(spy.writes), 1)
+	require.Equal(t, orgID, spy.writes[0].orgID)
+	require.Equal(t, "f1", spy.writes[0].name)
 }
 
 func TestMigrationProbesDuringADryRun(t *testing.T) {
@@ -262,18 +315,23 @@ func TestReverseDoesNotProbeForPackageModeMembers(t *testing.T) {
 
 func TestMigrationGuardsEveryEligibleFleetWithoutAProbe(t *testing.T) {
 	ctrl := gomock.NewController(t)
-	fleetSvc := fleetservice.NewMockService(ctrl)
+	mock := fleetservice.NewMockService(ctrl)
 	checkpoints := newFakeCheckpoints()
 	orgID := uuid.New()
 
-	fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
-		Return(fleetList(nil, fleetWithImage("f1", "quay.io/org/os:v2")), domain.StatusOK())
-	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "f1", gomock.Any()).
-		Return(&domain.Fleet{}, domain.StatusOK())
+	srcFleet := fleetWithImage("f1", "quay.io/org/os:v2")
+	spy := &guardWriteSpy{MockService: mock, fleet: &srcFleet}
 
-	task, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, migrationTestConfig(), testLogger())
+	mock.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
+		Return(fleetList(nil, srcFleet), domain.StatusOK())
+
+	task, err := NewPackageModeFleetTemplateMigrationTask(spy, checkpoints, migrationTestConfig(), testLogger())
 	require.NoError(t, err)
 	task.Poll(context.Background(), orgID)
 
 	require.Equal(t, 1, checkpoints.stored(t, orgID).Transformed)
+	require.Len(t, spy.writes, 1, "exactly one guard write expected without a probe")
+	require.Equal(t, orgID, spy.writes[0].orgID)
+	require.Equal(t, "f1", spy.writes[0].name)
+	require.Contains(t, spy.writes[0].image, "quay.io/org/os:v2")
 }
