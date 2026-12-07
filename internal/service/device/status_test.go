@@ -1,17 +1,24 @@
 package device
 
 import (
+	"context"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/flightctl/flightctl/internal/service/fleet"
+	"github.com/google/uuid"
 	"github.com/samber/lo"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
+	"go.uber.org/mock/gomock"
 )
 
 func TestManagedDeviceTerminalRollbackExplanation(t *testing.T) {
-	annotations := map[string]string{domain.DeviceAnnotationLastRolloutError: "old rollout error"}
+	annotations := map[string]string{domain.DeviceAnnotationTemplateVersion: "v1", domain.DeviceAnnotationLastRolloutError: "old rollout error"}
+	fleet := &domain.Fleet{Metadata: domain.ObjectMeta{Annotations: &map[string]string{domain.FleetAnnotationTemplateVersion: "v1"}}}
 	device := &domain.Device{
 		Metadata: domain.ObjectMeta{Annotations: &annotations},
 		Status: &domain.DeviceStatus{
@@ -22,9 +29,33 @@ func TestManagedDeviceTerminalRollbackExplanation(t *testing.T) {
 			}},
 		},
 	}
-	assert.Equal(t, "Device could not be updated to the fleet's latest device spec: OS update failed; rollback failed: disk full", managedDeviceOutOfDateMessage(device))
+	assert.Equal(t, "Device could not be updated to the fleet's latest device spec: OS update failed; rollback failed: disk full", managedDeviceOutOfDateMessage(device, fleet))
+	(*fleet.Metadata.Annotations)[domain.FleetAnnotationTemplateVersion] = "v2"
+	assert.Equal(t, "Device could not be updated to the fleet's latest device spec: old rollout error", managedDeviceOutOfDateMessage(device, fleet))
 	device.Status.UpdateContext = nil
-	assert.Equal(t, "Device could not be updated to the fleet's latest device spec: old rollout error", managedDeviceOutOfDateMessage(device))
+	assert.Equal(t, "Device could not be updated to the fleet's latest device spec: old rollout error", managedDeviceOutOfDateMessage(device, fleet))
+}
+
+func TestRollbackExplanationChangeUpdatesManagedStatus(t *testing.T) {
+	annotations := map[string]string{domain.DeviceAnnotationTemplateVersion: "v1", domain.DeviceAnnotationLastRolloutError: "new template rendering failed"}
+	device := &domain.Device{
+		Metadata: domain.ObjectMeta{Name: lo.ToPtr("device"), Owner: lo.ToPtr("Fleet/test-fleet"), Annotations: &annotations},
+		Spec:     &domain.DeviceSpec{},
+		Status: &domain.DeviceStatus{
+			LastSeen:      lo.ToPtr(time.Now()),
+			Updated:       domain.DeviceUpdatedStatus{Status: domain.DeviceUpdatedStatusOutOfDate, Info: lo.ToPtr("old rollback explanation")},
+			UpdateContext: lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted),
+			Conditions: []domain.Condition{{Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusFalse,
+				Reason: string(domain.UpdateStateError), Message: "old rollback explanation"}},
+		},
+	}
+	fleetData := &domain.Fleet{Metadata: domain.ObjectMeta{Annotations: &map[string]string{domain.FleetAnnotationTemplateVersion: "v2"}}}
+	fleets := fleet.NewMockService(gomock.NewController(t))
+	fleets.EXPECT().GetFleet(gomock.Any(), gomock.Any(), "test-fleet", domain.GetFleetParams{}).Return(fleetData, domain.Status{Code: http.StatusOK})
+	changed := updateServerSideDeviceUpdatedStatus(device, context.Background(), fleets, logrus.New(), uuid.New())
+	assert.True(t, changed)
+	assert.Equal(t, domain.DeviceUpdatedStatusOutOfDate, device.Status.Updated.Status)
+	assert.Contains(t, lo.FromPtr(device.Status.Updated.Info), "new template rendering failed")
 }
 
 func TestUpdateServerSideDeviceStatus_PostRestoreState(t *testing.T) {

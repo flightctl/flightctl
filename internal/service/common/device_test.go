@@ -823,9 +823,10 @@ func TestUpdateServerSideDeviceUpdatedStatus_ManagedDeviceErrorPriority(t *testi
 
 			changed := updateServerSideDeviceUpdatedStatus(device, ctx, fs, log, orgId)
 
-			assert.False(t, changed, "status enum did not change so changed must be false")
+			assert.True(t, changed, "the explanation changed even though the status did not")
 			assert.Equal(t, domain.DeviceUpdatedStatusOutOfDate, device.Status.Updated.Status)
 			assert.Contains(t, *device.Status.Updated.Info, tt.expectedContain)
+			assert.False(t, updateServerSideDeviceUpdatedStatus(device, ctx, fs, log, orgId), "an unchanged explanation must not trigger another write")
 		})
 	}
 }

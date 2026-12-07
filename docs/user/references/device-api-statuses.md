@@ -109,7 +109,7 @@ An absent field does not imply that rollback succeeded or timed out.
 
 The `device.status.updated.info` field contains human-readable detail about the current update status or last outcome.
 For a reported terminal rollback, it includes the update failure and rollback result or cause.
-For fleet-managed devices, this agent explanation takes precedence over an older rollout error; ordinary failures keep the existing rollout-error priority.
+For fleet-managed devices, this agent explanation takes precedence over an older rollout error. If a newer fleet template fails to render, the new rollout error takes precedence. Ordinary failures keep the existing rollout-error priority.
 
 Before a standalone device update, the service can prepare OS and application deltas. While the update is waiting for preparation, `device.status.conditions[]` includes `DeviceDeltaPreparing` with status `True`.
 
