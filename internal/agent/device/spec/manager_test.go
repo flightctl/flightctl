@@ -90,6 +90,55 @@ func TestLegacyPublisherConsoleResponsePreservesQueuedUpdatePolicy(t *testing.T)
 	require.Equal("2", blocked.Version())
 }
 
+func TestGetDesiredSavesRecoveredConfigResources(t *testing.T) {
+	require := require.New(t)
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	ctx := context.Background()
+	logger := log.NewPrefixLogger("test")
+	policyManager := policy.NewManager(logger)
+	cache := newCache(logger)
+	watcher := newWatcher()
+	rw := fileio.NewMockReadWriter(ctrl)
+	const desiredPath = "desired.json"
+	s := &manager{
+		log:              logger,
+		deviceReadWriter: rw,
+		desiredPath:      desiredPath,
+		cache:            cache,
+		watcher:          watcher,
+		queue:            newQueueManager(defaultSpecQueueMaxSize, defaultSpecRequeueMaxRetries, defaultSpecPollConfig, policyManager, cache, logger),
+		policyManager:    policyManager,
+	}
+
+	previous := newVersionedDevice("1")
+	previous.Spec = &v1beta1.DeviceSpec{}
+	previousData, err := json.Marshal(previous)
+	require.NoError(err)
+	rw.EXPECT().ReadFile(desiredPath).Return(previousData, nil)
+	_, err = s.Read(Desired)
+	require.NoError(err)
+	cache.update(Current, previous)
+
+	var resource v1beta1.ConfigResource
+	require.NoError(resource.FromRegistryConfigResource(v1beta1.RegistryConfigResource{
+		Name: "registry:quay.io", Type: v1beta1.Registry, Registry: "quay.io", Scheme: v1beta1.RegistrySchemeHTTPS,
+	}))
+	recovered := newVersionedDevice("2")
+	recovered.Spec = &v1beta1.DeviceSpec{ConfigResources: &[]v1beta1.ConfigResource{resource}}
+	recoveredData, err := json.Marshal(recovered)
+	require.NoError(err)
+	rw.EXPECT().WriteFile(desiredPath, recoveredData, fileio.DefaultFilePermissions).Return(nil)
+	require.NoError(watcher.buffer.Push(recovered))
+
+	got, requeue, err := s.GetDesired(ctx)
+	require.NoError(err)
+	require.False(requeue)
+	require.Equal(recovered, got)
+	require.Equal("2", s.RenderedVersion(Desired))
+}
+
 func TestConsumeLatestSkipsFailedVersion(t *testing.T) {
 	require := require.New(t)
 	ctrl := gomock.NewController(t)

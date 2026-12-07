@@ -67,23 +67,43 @@ func TestCapabilityGateEvaluation(t *testing.T) {
 }
 
 func TestConfigResourcesCapabilityRequirement(t *testing.T) {
+	readErr := errors.New("snapshot unavailable")
 	for _, tc := range []struct {
 		name, resources string
+		stored          *devicestore.DeviceRendered
+		readErr         error
+		wantRead        bool
 		wantMissing     bool
 		wantError       bool
 	}{
-		{name: "empty text"},
-		{name: "an empty array", resources: "[]"},
-		{name: "null", resources: "null"},
-		{name: "a nonempty array", resources: "[{}]", wantMissing: true},
-		{name: "malformed JSON", resources: "[", wantError: true},
-		{name: "a non-array value", resources: "{}", wantError: true},
+		{name: "no candidate or previous render", wantRead: true},
+		{name: "empty candidate and previous resources", resources: "[]", stored: &devicestore.DeviceRendered{ConfigResources: "null"}, wantRead: true},
+		{name: "empty candidate text and previous resources", stored: &devicestore.DeviceRendered{ConfigResources: "[{}]"}, wantRead: true, wantMissing: true},
+		{name: "an empty candidate array and previous resources", resources: "[]", stored: &devicestore.DeviceRendered{ConfigResources: "[{}]"}, wantRead: true, wantMissing: true},
+		{name: "null candidate resources and previous resources", resources: "null", stored: &devicestore.DeviceRendered{ConfigResources: "[{}]"}, wantRead: true, wantMissing: true},
+		{name: "a nonempty candidate array", resources: "[{}]", wantMissing: true},
+		{name: "malformed candidate JSON", resources: "[", wantError: true},
+		{name: "a non-array candidate value", resources: "{}", wantError: true},
+		{name: "malformed stored JSON", stored: &devicestore.DeviceRendered{ConfigResources: "["}, wantRead: true, wantError: true},
+		{name: "an unreadable snapshot", readErr: readErr, wantRead: true, wantError: true},
 	} {
-		t.Run("When an unsupported agent gets "+tc.name+" it should require support only for a nonempty array", func(t *testing.T) {
-			in := gateInput{Device: &domain.Device{}, Candidate: &devicestore.DeviceRendered{ConfigResources: tc.resources}}
+		t.Run(tc.name, func(t *testing.T) {
+			read := false
+			in := gateInput{
+				Device:    &domain.Device{},
+				Candidate: &devicestore.DeviceRendered{ConfigResources: tc.resources},
+				StoredRendered: func() (*devicestore.DeviceRendered, error) {
+					read = true
+					return tc.stored, tc.readErr
+				},
+			}
 			missing, err := missingCapabilities(in, domain.AgentCapabilities(), capabilityGates)
+			require.Equal(t, tc.wantRead, read)
 			if tc.wantError {
 				require.Error(t, err)
+				if tc.readErr != nil {
+					require.ErrorIs(t, err, tc.readErr)
+				}
 				require.Empty(t, missing)
 				return
 			}
@@ -114,7 +134,10 @@ func TestOneTimeWindowsCapabilityRequirement(t *testing.T) {
 				device.Spec.UpdatePolicy.UpdateSchedule = &domain.UpdateSchedule{At: "0 4 * * 1", StartGraceDuration: "1h"}
 			}
 			device.Status = &domain.DeviceStatus{SystemInfo: domain.DeviceSystemInfo{OneTimeWindowsEligible: tc.supported}}
-			missing, err := missingCapabilities(gateInput{Device: device, Candidate: &devicestore.DeviceRendered{}}, domain.AgentCapabilities(), capabilityGates)
+			missing, err := missingCapabilities(gateInput{
+				Device: device, Candidate: &devicestore.DeviceRendered{},
+				StoredRendered: func() (*devicestore.DeviceRendered, error) { return nil, nil },
+			}, domain.AgentCapabilities(), capabilityGates)
 			require.NoError(t, err)
 			if tc.wantMissing {
 				require.Equal(t, "one-time maintenance windows", missing)

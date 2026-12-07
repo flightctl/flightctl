@@ -28,16 +28,7 @@ type gateInput struct {
 
 var capabilityGates = map[domain.AgentCapability]capabilityGate{
 	domain.AgentCapabilityConfigResources: {
-		requires: func(in gateInput) (bool, error) {
-			if strings.TrimSpace(in.Candidate.ConfigResources) == "" {
-				return false, nil
-			}
-			var resources []json.RawMessage
-			if err := json.Unmarshal([]byte(in.Candidate.ConfigResources), &resources); err != nil {
-				return false, fmt.Errorf("decoding rendered configuration resources: %w", err)
-			}
-			return len(resources) != 0, nil
-		},
+		requires:         configResourcesRequired,
 		withholdRendered: func(candidate *devicestore.DeviceRendered) { candidate.ConfigResources = "[]" },
 	},
 	domain.AgentCapabilityOneTimeWindows: {
@@ -45,6 +36,30 @@ var capabilityGates = map[domain.AgentCapability]capabilityGate{
 			return domain.DeviceSpecHasOneTimeWindows(in.Device.Spec), nil
 		},
 	},
+}
+
+func configResourcesRequired(in gateInput) (bool, error) {
+	required, err := hasConfigResources(in.Candidate.ConfigResources)
+	if err != nil || required {
+		return required, err
+	}
+	// Removing previously published resources requires agent-side cleanup.
+	stored, err := in.StoredRendered()
+	if err != nil || stored == nil {
+		return false, err
+	}
+	return hasConfigResources(stored.ConfigResources)
+}
+
+func hasConfigResources(raw string) (bool, error) {
+	if strings.TrimSpace(raw) == "" {
+		return false, nil
+	}
+	var resources []json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &resources); err != nil {
+		return false, fmt.Errorf("decoding rendered configuration resources: %w", err)
+	}
+	return len(resources) != 0, nil
 }
 
 // IsCapabilityBlocked identifies the intentional hold returned by a rendered write.
