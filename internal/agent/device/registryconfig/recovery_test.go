@@ -232,6 +232,29 @@ func TestRegistryAuthRecoveryAfterInterruptedCommit(t *testing.T) {
 	}
 }
 
+func TestRegistryAuthPreservesReplacementUntilApproval(t *testing.T) {
+	mgr, root := fixture(t)
+	ctx := t.Context()
+	current, superseded := spec(t), spec(t, valid)
+	require.NoError(t, syncError(mgr.Sync(ctx, superseded)))
+	path := filepath.Join(root, live(processHome))
+	assertAuth(t, path, map[string]string{"quay.io:5000": "test:" + secret})
+
+	require.NoError(t, os.Remove(path))
+	const replacement = `{"auths":{}}`
+	require.NoError(t, os.WriteFile(path, []byte(replacement), 0o600))
+
+	restarted := registryconfig.NewManager(fileio.NewReadWriterFactory(root), dataDir, registryconfig.WithAccountLookup(fixtureAccount))
+	selected := spec(t)
+	require.NoError(t, restarted.BeforeUpdate(ctx, current, selected))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, replacement, string(got))
+
+	require.NoError(t, syncError(restarted.Sync(ctx, selected)))
+	require.NoFileExists(t, path)
+}
+
 func TestRegistryStagingRecovery(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -270,7 +293,17 @@ func TestRegistryStagingRecovery(t *testing.T) {
 			journal := filepath.Join(root, dataDir, "registry-config/staging.json")
 			data, err := os.ReadFile(journal)
 			require.NoError(t, err)
-			require.NotContains(t, string(data), secret)
+			var record map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(data, &record))
+			require.Len(t, record, 2)
+			require.JSONEq(t, `1`, string(record["version"]))
+			var recorded []map[string]string
+			require.NoError(t, json.Unmarshal(record["staging"], &recorded))
+			want := make([]map[string]string, 0, len(entries))
+			for _, entry := range entries {
+				want = append(want, map[string]string{"base": "/tmp", "dir": entry.Name()})
+			}
+			require.ElementsMatch(t, want, recorded)
 			require.Equal(t, os.FileMode(0o600), statFile(t, journal).Mode().Perm())
 			if tc.missing {
 				for _, entry := range entries {
@@ -382,6 +415,11 @@ func TestRegistryStagingRecoveryRetainsFailedCleanup(t *testing.T) {
 	tmp := filepath.Join(root, "tmp")
 	require.NoError(t, os.Chmod(tmp, 0o777))
 	restarted := registryconfig.NewManager(fileio.NewReadWriterFactory(root), dataDir, registryconfig.WithAccountLookup(fixtureAccount))
+	unrelated := &v1beta1.DeviceSpec{}
+	require.NoError(t, restarted.BeforeUpdate(t.Context(), current, unrelated))
+	require.NoError(t, syncError(restarted.Sync(t.Context(), unrelated)))
+	require.NoError(t, restarted.AfterUpdate(t.Context(), unrelated))
+	require.ErrorContains(t, restarted.Cleanup(), "untrusted registry authentication staging directory")
 	require.ErrorContains(t, restarted.BeforeUpdate(t.Context(), current, desired), "untrusted registry authentication staging directory")
 	require.FileExists(t, path)
 	journal := filepath.Join(root, dataDir, "registry-config/staging.json")

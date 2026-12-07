@@ -26,6 +26,8 @@ const (
 	stagingVersion = 1
 )
 
+var errUntrustedStagingParent = errors.New("untrusted registry authentication staging directory")
+
 type stagedOutput struct {
 	output
 	path string
@@ -211,7 +213,7 @@ func openStageParent(rw fileio.ReadWriter, base string) (fileio.Anchor, error) {
 	}
 	if (info.UID != 0 && int(info.UID) != os.Geteuid()) || (info.Perm&0o022 != 0 && info.Perm&fs.ModeSticky == 0) {
 		_ = a.Close() // Release the rejected staging directory.
-		return nil, fmt.Errorf("untrusted registry authentication staging directory %q", base)
+		return nil, fmt.Errorf("%w %q", errUntrustedStagingParent, base)
 	}
 	if err := a.Revalidate(); err != nil {
 		_ = a.Close() // Preserve the staging path validation error.
@@ -245,16 +247,16 @@ func (m *manager) AfterUpdate(_ context.Context, desired *v1beta1.DeviceSpec) er
 	if m.preparedFor != desired {
 		return nil
 	}
-	return m.cleanupLocked()
+	return m.cleanupLocked(true)
 }
 
 func (m *manager) Cleanup() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.cleanupLocked()
+	return m.cleanupLocked(false)
 }
 
-func (m *manager) cleanupLocked() error {
+func (m *manager) cleanupLocked(deferUntrustedParent bool) error {
 	m.preparedFor = nil
 	m.staged = nil
 	m.insecure = nil
@@ -263,7 +265,7 @@ func (m *manager) cleanupLocked() error {
 	if err != nil {
 		return err
 	}
-	return m.removeStagingLocked(rw)
+	return m.removeStagingLocked(rw, deferUntrustedParent)
 }
 
 // Recover the previous process's staging before creating any directories in
@@ -276,7 +278,7 @@ func (m *manager) recoverStagingLocked() error {
 	if err != nil {
 		return err
 	}
-	if err := m.removeStagingLocked(rw); err != nil {
+	if err := m.removeStagingLocked(rw, true); err != nil {
 		return err
 	}
 	m.stagingRecovered = true
@@ -340,7 +342,9 @@ func (m *manager) writeStagingLocked(rw fileio.ReadWriter, entries []stagingEntr
 	return dir.ReplaceFileDurable(stagingName, data, authMode)
 }
 
-func (m *manager) removeStagingLocked(rw fileio.ReadWriter) error {
+// Keep entries under untrusted parents for a later cleanup, allowing updates
+// to proceed while staging itself still validates its destination.
+func (m *manager) removeStagingLocked(rw fileio.ReadWriter, deferUntrustedParent bool) error {
 	entries, err := m.readStagingLocked(rw)
 	if err != nil {
 		return err
@@ -349,7 +353,9 @@ func (m *manager) removeStagingLocked(rw fileio.ReadWriter) error {
 	remaining := entries[:0]
 	for _, entry := range entries {
 		if err := removeStaging(rw, entry); err != nil {
-			errs = append(errs, err)
+			if !deferUntrustedParent || !errors.Is(err, errUntrustedStagingParent) {
+				errs = append(errs, err)
+			}
 			remaining = append(remaining, entry)
 		}
 	}

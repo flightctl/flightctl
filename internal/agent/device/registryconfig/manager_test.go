@@ -218,14 +218,14 @@ func TestRegistryAuthLifecycle(t *testing.T) {
 
 func TestRegistryAuthPreservesExactAuthoredDestination(t *testing.T) {
 	mgr, root := fixture(t)
-	desired := spec(t, valid)
-	require.NoError(t, syncError(mgr.Sync(t.Context(), desired)))
+	current, desired := spec(t, valid), spec(t, valid)
+	require.NoError(t, syncError(mgr.Sync(t.Context(), current)))
 	path := live(namedHome)
 	var err error
 	const authored = `{"auths":{}}`
 	desired.Config, err = config.FilesToProviderSpec([]v1beta1.FileSpec{{Path: path, Content: authored}})
 	require.NoError(t, err)
-	require.NoError(t, mgr.BeforeUpdate(t.Context(), &v1beta1.DeviceSpec{}, desired))
+	require.NoError(t, mgr.BeforeUpdate(t.Context(), current, desired))
 	_, ok := mgr.StagedPath(path)
 	require.False(t, ok)
 	require.NoError(t, syncError(mgr.Sync(t.Context(), desired)))
@@ -250,8 +250,8 @@ func TestRegistryAuthAuthoredHandover(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr, root := fixture(t)
-			desired := spec(t, valid)
-			paths, err := mgr.Sync(t.Context(), desired)
+			current := spec(t, valid)
+			paths, err := mgr.Sync(t.Context(), current)
 			require.NoError(t, err)
 			require.ElementsMatch(t, []string{primary, live(processHome)}, paths)
 			const authored = "{ \"auths\": {} }\n"
@@ -261,10 +261,13 @@ func TestRegistryAuthAuthoredHandover(t *testing.T) {
 				require.NoError(t, os.Remove(authoredPath))
 			}
 			require.NoError(t, os.WriteFile(authoredPath, []byte(authored), 0o600))
-			desired = spec(t, strings.ReplaceAll(valid, secret, "rotated"))
+			desired := spec(t, strings.ReplaceAll(valid, secret, "rotated"))
 			desired.Config, err = config.FilesToProviderSpec([]v1beta1.FileSpec{{Path: tc.path, Content: authored}})
 			require.NoError(t, err)
-			require.NoError(t, mgr.BeforeUpdate(t.Context(), &v1beta1.DeviceSpec{}, desired))
+			require.NoError(t, mgr.BeforeUpdate(t.Context(), current, desired))
+			if !tc.keepLive {
+				assertAuth(t, filepath.Join(root, primary), map[string]string{"quay.io:5000/team/nested": "test:named"})
+			}
 			_, ok := mgr.StagedPath(primary)
 			require.False(t, ok)
 			processStage, ok := mgr.StagedPath(live(processHome))

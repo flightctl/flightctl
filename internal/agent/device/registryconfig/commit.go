@@ -152,7 +152,16 @@ func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutput
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := removeOutput(rw, published[path]); err != nil {
+		entry := published[path]
+		if entry.Kind == kindAuth {
+			removed, err := removeOutputFile(rw, entry, true)
+			if err != nil {
+				return err
+			}
+			if !removed {
+				continue
+			}
+		} else if err := removeOutput(rw, entry); err != nil {
 			return err
 		}
 		delete(published, path)
@@ -536,39 +545,46 @@ func createsDirectory(rw fileio.ReadWriter, file output) (bool, error) {
 }
 
 func removeOutput(rw fileio.ReadWriter, entry recordOutput) error {
-	file, _ := entry.target() // readRecord has validated the path.
-	if err := removeOutputFile(rw, file, entry); err != nil {
+	if _, err := removeOutputFile(rw, entry, false); err != nil {
 		return err
 	}
 	if entry.CreatedDir {
-		_, err := rw.RemoveEmptyDir(filepath.Dir(file.path))
+		_, err := rw.RemoveEmptyDir(filepath.Dir(entry.Path))
 		return err
 	}
 	return nil
 }
 
-func removeOutputFile(rw fileio.ReadWriter, file output, entry recordOutput) error {
+// removeOutputFile reports whether file withdrawal is complete. Preparation
+// keeps unmarked auth and its record for reconciliation after approval.
+func removeOutputFile(rw fileio.ReadWriter, entry recordOutput, publishedOnly bool) (bool, error) {
+	file, _ := entry.target() // readRecord has validated the path.
 	dir, err := openOutputDir(rw, file, destinationOptions{})
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return true, nil
 	}
 	if err != nil || dir == nil {
-		return err
+		return err == nil, err
 	}
 	// Withdrawal checks directory sync before releasing the anchor.
 	defer func() { _ = dir.Close() }()
 	if err := dir.Revalidate(); err != nil {
-		return err
+		return false, err
 	}
-	if entry.Installed == "" {
+	if publishedOnly || entry.Installed == "" {
 		id, err := publishedID(dir, file.name(), entry)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if id == "" {
+			if publishedOnly {
+				return false, nil
+			}
 			// Complete any interrupted unlink before dropping the pending entry.
-			return dir.Sync()
+			err := dir.Sync()
+			return err == nil, err
 		}
 	}
-	return dir.RemoveFile(file.name())
+	err = dir.RemoveFile(file.name())
+	return err == nil, err
 }
