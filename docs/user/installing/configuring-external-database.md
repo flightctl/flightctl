@@ -228,7 +228,16 @@ The following resources will NOT be created when `db.type=external`:
 - `flightctl-db` PersistentVolumeClaim
 - `flightctl-db` ConfigMap
 
-Instead, a `flightctl-db` ExternalName service will be created pointing to your external database.
+Instead, a `flightctl-db` ExternalName service will be created pointing to your external database. To skip it, for example when your cluster does not allow ExternalName services, set `db.external.service.enabled` to `false`:
+
+```yaml
+db:
+  type: "external"
+  external:
+    hostname: "your-postgres-hostname.example.com"
+    service:
+      enabled: false
+```
 
 **Verification Commands:**
 

@@ -11,6 +11,7 @@ import (
 type Device = v1beta1.Device
 type DeviceList = v1beta1.DeviceList
 type DeviceSpec = v1beta1.DeviceSpec
+type ConfigResource = v1beta1.ConfigResource
 type DeviceStatus = v1beta1.DeviceStatus
 
 // ========== Status Subtypes ==========
@@ -32,6 +33,8 @@ type CustomDeviceInfo = v1beta1.CustomDeviceInfo
 type DeviceCapabilities = v1beta1.DeviceCapabilities
 type DeviceEnrollmentHooksStatus = v1beta1.DeviceEnrollmentHooksStatus
 type DeviceEnrollmentCredentialStatus = v1beta1.DeviceEnrollmentCredentialStatus
+type DeviceEnrollmentCredentialOverride = v1beta1.DeviceEnrollmentCredentialOverride
+type DeviceEnrollmentCredentialOverrideRequest = v1beta1.DeviceEnrollmentCredentialOverrideRequest
 type EnrollmentHookSnapshot = v1beta1.EnrollmentHookSnapshot
 type EnrollmentHookSnapshotAction = v1beta1.EnrollmentHookSnapshotAction
 

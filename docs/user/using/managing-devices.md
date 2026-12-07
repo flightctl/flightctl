@@ -11,6 +11,28 @@ When the device is not yet enrolled, the agent performs service discovery to fin
 > **before it expires**, once it reaches approximately **75% of its lifetime**.
 > Renewal happens proactively to avoid service disruption and does not require user action.
 
+### Automatic enrollment approval
+
+An enrollment approval policy applies to requests authenticated with its issuing credential.
+An Enrollment Request qualifies for automatic approval when exactly one enabled policy passes the matching, TPM, issuance-window, and quota checks.
+Flight Control also needs a valid enrollment signer to issue the device certificate and complete approval.
+When an enrollment approval policy is created, updated, or deleted, Flight Control re-evaluates pending requests in the organization.
+A request stays pending if no policy passes or if more than one policy passes.
+A candidate that cannot be evaluated does not prevent another candidate from passing.
+Flight Control evaluates up to 32 enabled policies per enrollment certificate.
+If a certificate has more than 32 enabled policies, requests that use it stay pending with reason `PolicyCandidateLimitExceeded`. Disable or delete policies for that certificate to bring the count within the limit.
+
+For a device that starts a TPM challenge, automatic evaluation waits for the challenge result.
+If the challenge fails, evaluation continues: a policy that requires TPM verification cannot approve the request, but a policy that does not require it can.
+If the request provides no TPM proof, a policy that requires TPM verification leaves the request pending with reason `TPMVerificationRequired`, while a policy that does not require TPM verification can still approve it.
+A matching policy with available approval quota can require a new challenge when the enrollment certificate changes.
+A pending request remains available for manual approval.
+Omit `spec.approvalLimit` to allow unlimited approvals under a policy.
+Set it to `0` to block automatic approvals under that policy.
+
+The policy assigns labels from `spec.deviceLabels` and copies incoming labels listed in `spec.allowedIncomingLabels`.
+Static policy values take precedence when the same label key appears in both.
+
 ### Enrolling using the Web UI
 
 ### Enrolling using the CLI
@@ -56,6 +78,9 @@ NAME                                                  APPROVAL  APPROVER  APPROV
 ```
 
 Once approved, the device will get issued its initial management certificate and get registered to the device inventory and is now ready to be managed.
+Flight Control records the approval and management certificate as part of that operation.
+Repeating the approval returns the recorded approver, timestamp, and labels.
+If an enrollment request changes while approval is in progress, the API returns `409 Conflict`. Review the current request before retrying approval.
 
 ### Overriding a failed enrollment hook
 
@@ -124,15 +149,37 @@ flightctl revoke csr/<name> --reason "<reason>"
 Revocation has the following consequences:
 
 - Blocks new enrollment with the credential.
+- Disables enabled `EnrollmentApprovalPolicy` resources bound to the revoked CSR
+  in the same organization. Flight Control saves `spec.enabled` as `false` before
+  the command returns success. Each policy keeps its binding and enrollment count.
 - Denies pending Enrollment Requests bound to the revoked CSR. Each request receives a `Denied=True` condition with reason `EnrollmentCredentialRevoked`.
 - Flags devices admitted with the credential. Each device has `status.enrollmentCredential.revoked` set to `true` and receives an `EnrollmentCredentialRevoked` condition.
 - Sets `status.revocation.flaggingCompletedAt` on the CSR after all consequences complete.
 
 Revocation does not evict admitted devices or stop management certificate renewal. It also does not change service client behavior.
 
-The denial does not create a terminal approval block. An administrator can approve a denied Enrollment Request explicitly later.
+Revocation denial is final for the affected request. Approving the request again returns a conflict, including for requests that were denied before an upgrade.
+To enroll the device after a credential revocation, delete its Enrollment Request and enroll the device again with an enrollment credential that has not been revoked.
 
 To list devices flagged by credential revocation, use the `status.enrollmentCredential.revoked=true` field selector. See [Filter by enrollment credential provenance](field-selectors.md#example-5-filter-by-enrollment-credential-provenance) for the command that lists flagged devices.
+
+### Dismissing a revoked enrollment credential flag
+
+An administrator can dismiss the flag on one flagged device using the CLI.
+
+```shell
+flightctl override device/<device_name> --reason "Reviewed device enrollment"
+```
+
+To call the API directly, send a `POST` request to `/api/v1/devices/<device_name>/enrollmentcredential/override` with `Content-Type: application/json` and a reason in the request body.
+
+```json
+{"reason": "Reviewed the device's enrollment history"}
+```
+
+The response contains the updated Device. The server removes the `EnrollmentCredentialRevoked` condition and records the administrator, time, and reason in `status.enrollmentCredential.override`. The first successful dismissal also records a `ResourceUpdated` event with the Device, administrator, and a message describing the dismissal. Repeating the request returns the original audit record.
+
+The Device shows that its admitting credential was revoked in `status.enrollmentCredential.revoked`. Device status patches cannot change the flag or the audit record. Enrollment with the revoked credential stays blocked and denied Enrollment Requests retain their denial. Use the [audit field selector](field-selectors.md#example-5-filter-by-enrollment-credential-provenance) to find devices with a dismissed flag.
 
 ## Viewing the Device Inventory and Device Details
 

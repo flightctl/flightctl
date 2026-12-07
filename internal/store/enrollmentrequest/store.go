@@ -2,6 +2,9 @@ package enrollmentrequest
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"reflect"
 
 	"github.com/flightctl/flightctl/internal/domain"
@@ -15,8 +18,15 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+var ErrEnrolledDeviceExists = errors.New("enrolled device exists")
+
 type Store interface {
 	InitialMigration(ctx context.Context) error
+	GetAdmissionSnapshot(ctx context.Context, orgID uuid.UUID, name string) (*AdmissionSnapshot, error)
+	ListEnabledPolicies(ctx context.Context, orgID uuid.UUID, certificateName string) ([]domain.EnrollmentApprovalPolicy, error)
+	WithTransaction(ctx context.Context, apply func(context.Context) error) error
+	SaveAdmission(ctx context.Context, orgID uuid.UUID, request *domain.EnrollmentRequest, credential *domain.CertificateSigningRequest, policy *domain.EnrollmentApprovalPolicy) (*domain.EnrollmentRequest, error)
+	PendingNames(ctx context.Context, orgID uuid.UUID, after string, limit int) ([]string, error)
 
 	Create(ctx context.Context, orgId uuid.UUID, req *domain.EnrollmentRequest) (*domain.EnrollmentRequest, error)
 	Update(ctx context.Context, orgId uuid.UUID, req *domain.EnrollmentRequest) (*domain.EnrollmentRequest, *domain.EnrollmentRequest, error)
@@ -40,7 +50,8 @@ type EnrollmentRequestStore struct {
 // EnrollmentRequestMutation is the unit apply mutates. Handlers decide all field changes.
 // EnrollmentRequest is nil on the create path until apply assigns it.
 type EnrollmentRequestMutation struct {
-	EnrollmentRequest *domain.EnrollmentRequest
+	EnrollmentRequest   *domain.EnrollmentRequest
+	TPMCredentialDigest *string
 }
 
 func (m *EnrollmentRequestMutation) Resource() *domain.EnrollmentRequest {
@@ -56,7 +67,7 @@ func (m *EnrollmentRequestMutation) Clone() (store.ResourceMutation[domain.Enrol
 	if err != nil {
 		return nil, err
 	}
-	return &EnrollmentRequestMutation{EnrollmentRequest: cloned}, nil
+	return &EnrollmentRequestMutation{EnrollmentRequest: cloned, TPMCredentialDigest: m.TPMCredentialDigest}, nil
 }
 
 // RequireExisting returns ErrResourceNotFound when EnrollmentRequest is nil (create path).
@@ -87,7 +98,7 @@ func NewEnrollmentRequestStore(db *gorm.DB, log logrus.FieldLogger) Store {
 }
 
 func (s *EnrollmentRequestStore) getDB(ctx context.Context) *gorm.DB {
-	return s.dbHandler.WithContext(ctx)
+	return store.DB(ctx, s.dbHandler)
 }
 
 func (s *EnrollmentRequestStore) InitialMigration(ctx context.Context) error {
@@ -155,7 +166,30 @@ func (s *EnrollmentRequestStore) List(ctx context.Context, orgId uuid.UUID, list
 }
 
 func (s *EnrollmentRequestStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
-	return s.genericStore.Delete(ctx, model.EnrollmentRequest{Resource: model.Resource{OrgID: orgId, Name: name}})
+	var deleted bool
+	err := store.WithTransaction(ctx, s.dbHandler, func(txCtx context.Context) error {
+		tx := s.getDB(txCtx)
+		var request model.EnrollmentRequest
+		locked := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("org_id = ? AND name = ?", orgId, name).Find(&request)
+		if locked.Error != nil {
+			return fmt.Errorf("lock enrollment request %q for deletion: %w", name, locked.Error)
+		}
+		// Read the Device after waiting for any admission that owns the request row.
+		var devices int64
+		if err := tx.Model(&model.Device{}).Where("org_id = ? AND name = ? AND spec IS NOT NULL", orgId, name).Count(&devices).Error; err != nil {
+			return fmt.Errorf("check for device %q before enrollment request deletion: %w", name, err)
+		}
+		if devices != 0 {
+			return ErrEnrolledDeviceExists
+		}
+		if locked.RowsAffected == 0 {
+			return nil
+		}
+		var err error
+		deleted, err = s.genericStore.Delete(txCtx, request)
+		return err
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	return deleted, err
 }
 
 // Mutate applies an atomic create-or-update; apply decides which resource fields change.
@@ -195,9 +229,15 @@ func (s *EnrollmentRequestStore) persistMutation(ctx context.Context, orgId uuid
 		"status":           proposed.Status,
 		"resource_version": gorm.Expr("COALESCE(resource_version, 0) + 1"),
 	}
+	if digest := mutation.(*EnrollmentRequestMutation).TPMCredentialDigest; digest != nil {
+		updates["tpm_credential_digest"] = *digest
+	}
 	if !proposed.HasSameSpecAs(record) {
 		updates["spec"] = proposed.Spec
 		updates["generation"] = gorm.Expr("COALESCE(generation, 0) + 1")
+		if proposed.Spec.Data.Csr != record.Spec.Data.Csr {
+			updates["tpm_credential_digest"] = ""
+		}
 	}
 	if !reflect.DeepEqual(proposed.Labels, record.Labels) {
 		updates["labels"] = proposed.Labels
@@ -206,7 +246,7 @@ func (s *EnrollmentRequestStore) persistMutation(ctx context.Context, orgId uuid
 		updates["annotations"] = proposed.Annotations
 	}
 	result := s.getDB(ctx).Model(record).
-		Where("org_id = ? AND name = ? AND created_at = ? AND (resource_version IS NULL OR resource_version = ?)", orgId, name, *before.Metadata.CreationTimestamp, lo.FromPtr(record.ResourceVersion)).
+		Where("org_id = ? AND name = ? AND created_at = ? AND resource_version IS NOT DISTINCT FROM ?", orgId, name, *before.Metadata.CreationTimestamp, record.ResourceVersion).
 		Clauses(clause.Returning{}).Updates(updates)
 	if result.Error != nil {
 		return false, store.ErrorFromGormError(result.Error)
@@ -256,7 +296,7 @@ func (s *EnrollmentRequestStore) DenyEnrollmentRequestsForRevokedCredential(ctx 
 					SELECT jsonb_agg(condition_json ORDER BY ordinal)
 					FROM jsonb_array_elements(COALESCE(NULLIF(er.status->'conditions', 'null'::jsonb), '[]'::jsonb))
 						WITH ORDINALITY AS condition_rows(condition_json, ordinal)
-					WHERE condition_json->>'type' <> CAST(@condition_type AS text)
+					WHERE condition_json->>'type' NOT IN (CAST(@condition_type AS text), CAST(@pending_type AS text))
 				), '[]'::jsonb) || jsonb_build_array(jsonb_build_object(
 					'type', CAST(@condition_type AS text),
 					'status', CAST(@condition_status AS text),
@@ -276,6 +316,7 @@ func (s *EnrollmentRequestStore) DenyEnrollmentRequestsForRevokedCredential(ctx 
 		"approved_type":     string(domain.ConditionTypeEnrollmentRequestApproved),
 		"denied_type":       string(domain.ConditionTypeEnrollmentRequestDenied),
 		"condition_type":    string(domain.ConditionTypeEnrollmentRequestDenied),
+		"pending_type":      string(domain.ConditionTypeEnrollmentRequestAutoApprovalPending),
 		"condition_status":  string(domain.ConditionStatusTrue),
 		"condition_reason":  domain.EnrollmentCredentialRevokedReason,
 		"condition_message": domain.EnrollmentCredentialRevokedEnrollmentRequestMessage(credentialName),

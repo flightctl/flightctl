@@ -216,7 +216,14 @@ flightctl revoke TYPE NAME --reason <reason>
 
 ### Description
 
-Revocation blocks new enrollment with the credential, denies pending Enrollment Requests bound to it, and flags devices admitted with it. It does not evict devices or stop management certificate renewal. Revoking an already revoked credential succeeds without changing the original revocation.
+Revocation blocks new enrollment with the credential. Before the command returns
+success, Flight Control disables the enabled `EnrollmentApprovalPolicy` resources
+bound to that credential in the same organization.
+
+Revocation also denies pending Enrollment Requests bound to the credential and
+flags devices admitted with it. It does not evict devices or stop management
+certificate renewal. Revoking an already revoked credential succeeds without
+changing the original revocation.
 
 ### Examples
 
@@ -232,6 +239,33 @@ flightctl revoke certificatesigningrequest my-enrollment-credential --reason "de
 
 * `0` - Success
 * Non-zero - Error
+
+---
+
+## flightctl override
+
+Dismiss a revoked enrollment credential flag on one Device.
+
+### Synopsis
+
+```shell
+flightctl override device/NAME --reason <reason>
+flightctl override device NAME --reason <reason>
+```
+
+### Flags
+
+* `-r, --reason <reason>` - Required audit reason for the dismissal. Provide 1 to 1024 characters with at least one non-whitespace character.
+
+### Description
+
+An administrator can dismiss the Device's flag. The server records the administrator, time, and reason. Repeating the command succeeds and preserves the first audit record. The revoked credential continues to block new enrollment.
+
+### Example
+
+```shell
+flightctl override device/my-device --reason "Reviewed device enrollment"
+```
 
 ---
 

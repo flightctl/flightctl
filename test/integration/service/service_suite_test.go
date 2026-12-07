@@ -190,7 +190,8 @@ func (s *ServiceTestSuite) Setup() {
 
 	var tpmVerifier tpmcsr.Verifier
 	s.CertificateSigningRequest = certificatesigningrequestservice.NewServiceHandler(csrStore, &tpmVerifier, s.caClient, eventsSvc, s.Log, "", "")
-	s.EnrollmentRequest = enrollmentrequestservice.NewServiceHandler(enrollmentRequestStore, s.DeviceStore, s.CertificateSigningRequest, s.caClient, kvStore, eventsSvc, s.Log, []string{}, "", "", s.EnrollmentHookPolicy, notifySecretsStore)
+	s.EnrollmentRequest, err = enrollmentrequestservice.NewServiceHandler(enrollmentRequestStore, s.DeviceStore, s.CertificateSigningRequest, s.caClient, kvStore, eventsSvc, s.Log, []string{}, "", "", s.EnrollmentHookPolicy, notifySecretsStore)
+	Expect(err).NotTo(HaveOccurred())
 	tpmVerifier = *tpmcsr.NewVerifier(s.EnrollmentRequest)
 	s.Fleet = fleetservice.NewServiceHandler(fleetStore, catalogStore, eventsSvc, s.Log)
 	s.Repository = repositoryservice.NewServiceHandler(repositoryStore, eventsSvc, s.Log)

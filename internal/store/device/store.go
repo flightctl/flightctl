@@ -135,9 +135,10 @@ type DeviceStore struct {
 // that are not represented directly on domain.Device. When set on
 // DeviceMutation, Mutate persists them and bumps render_timestamp.
 type DeviceRendered struct {
-	Config       string
-	Applications string
-	OsImage      string
+	Config          string
+	ConfigResources string
+	Applications    string
+	OsImage         string
 	// DeltaImage is the control-plane hint stored in the rendered OS spec.
 	DeltaImage     *string
 	DeltaEstimates *DeviceDeltaEstimates
@@ -405,10 +406,10 @@ func (s *DeviceStore) clearDeltaPreparingIfCurrent(ctx context.Context, orgID uu
 }
 
 // FlagDevicesForRevokedEnrollmentCredential flags up to limit devices whose
-// enrollmentCredential projection references credentialName. Conditions are
-// merged in place so unrelated service conditions survive, and already-flagged
-// devices are skipped to preserve the original transition time. Callers repeat
-// the call until it returns zero rows.
+// same-name Enrollment Request references credentialName. Conditions are
+// merged in place so unrelated service conditions survive. Already-flagged
+// devices keep their original transition time and dismissed flags stay dismissed.
+// Callers repeat the call until it returns zero rows.
 func (s *DeviceStore) FlagDevicesForRevokedEnrollmentCredential(ctx context.Context, orgId uuid.UUID, credentialName string, limit int) (int64, error) {
 	if credentialName == "" || limit <= 0 {
 		return 0, nil
@@ -426,6 +427,7 @@ func (s *DeviceStore) FlagDevicesForRevokedEnrollmentCredential(ctx context.Cont
 				    AND er.deleted_at IS NULL
 				    AND er.status->>'enrollmentCertificateName' = CAST(@credential_name AS text)
 			  )
+			  AND d.service_conditions #>> '{enrollmentCredential,override}' IS NULL
 			  AND (
 				  d.service_conditions->'conditions' IS NULL
 				  OR COALESCE(d.service_conditions->'enrollmentCredential'->>'revoked', 'false') <> 'true'
@@ -1107,6 +1109,11 @@ func (s *DeviceStore) Create(ctx context.Context, orgId uuid.UUID, device *domai
 			cfg = "[]"
 		}
 		deviceModel.RenderedConfig = model.MakeJSONField(json.RawMessage(cfg))
+		resources := rendered.ConfigResources
+		if strings.TrimSpace(resources) == "" {
+			resources = "[]"
+		}
+		deviceModel.RenderedConfigResources = model.MakeJSONField(json.RawMessage(resources))
 		apps := rendered.Applications
 		if strings.TrimSpace(apps) == "" {
 			apps = "[]"
@@ -1194,6 +1201,11 @@ func (s *DeviceStore) update(ctx context.Context, orgId uuid.UUID, before, devic
 		if strings.TrimSpace(apps) == "" {
 			apps = "[]"
 		}
+		resources := rendered.ConfigResources
+		if strings.TrimSpace(resources) == "" {
+			resources = "[]"
+		}
+		updates["rendered_config_resources"] = &resources
 		updates["rendered_config"] = &cfg
 		updates["rendered_applications"] = &apps
 		updates["rendered_os"] = model.MakeJSONField(renderedOsSpec(rendered))

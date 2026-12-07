@@ -25,6 +25,8 @@ type PullNeed struct {
 	User      string
 	// Destination identifies the logical auth store shared by compatible consumers.
 	Destination string
+	// SuppressAuthentication leaves authored authentication in control while retaining trust and transport needs.
+	SuppressAuthentication bool
 }
 
 type Outcome string
@@ -61,4 +63,12 @@ type Selection struct {
 	Scope    string
 	Outcome  Outcome
 	Supplier *domain.Repository
+	// EndpointMatched is set by Compose when an enabled Repository matching this need contributes endpoint settings.
+	EndpointMatched bool
 }
+
+type Composer interface {
+	Compose(needs []PullNeed) (*Composition, error)
+}
+
+type SnapshotFactory func(orgID uuid.UUID, candidates []Candidate) (Composer, error)

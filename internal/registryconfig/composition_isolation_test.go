@@ -36,6 +36,7 @@ func TestCompositionBlockedNeeds(t *testing.T) {
 			got, err := s.Compose(needs)
 			require.NoError(t, err)
 			require.Equal(t, rc.OutcomeBlocked, got.Selections[0].Outcome)
+			require.False(t, got.Selections[0].EndpointMatched)
 			require.Equal(t, "other.example", got.Endpoints[0].Registry)
 			if tt.bundle == "" {
 				require.Len(t, got.Endpoints, 1)
@@ -143,6 +144,7 @@ func TestCompositionConsumers(t *testing.T) {
 				require.NoError(t, err)
 				got, err := s.Compose([]rc.PullNeed{input})
 				require.NoError(t, err)
+				selected[0].EndpointMatched = true
 				require.Equal(t, selected, got.Selections)
 				require.Equal(t, cert, got.Endpoints[0].CABundle)
 				if hostAuth && consumer == rc.ConsumerHelmChart {
@@ -161,6 +163,40 @@ func TestCompositionConsumers(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, rc.OutcomeBlocked, got.Selections[0].Outcome)
 		require.Empty(t, got.Endpoints)
+	})
+}
+
+func TestCompositionEndpointApplicability(t *testing.T) {
+	inputs := []rc.Candidate{
+		trust(t, "path", "quay.io", "team", certificate(t, 18)),
+		changed(t, trust(t, "disabled", "quay.io", "disabled", certificate(t, 19)), func(s *domain.OciRepoSpec) { s.DevicePullAccess = lo.ToPtr(false) }),
+	}
+	needs := []rc.PullNeed{
+		need("quay.io/team/app"),
+		{Reference: "oci://quay.io/team/chart:1", Consumer: rc.ConsumerHelmChart, Destination: "helm"},
+		{Reference: "oci://quay.io/other/chart:1", Consumer: rc.ConsumerHelmChart, Destination: "helm"},
+		{Reference: "oci://quay.io/teammate/chart:1", Consumer: rc.ConsumerHelmChart, Destination: "helm"},
+		{Reference: "oci://quay.io/disabled/chart:1", Consumer: rc.ConsumerHelmChart, Destination: "helm"},
+	}
+	t.Run("When needs share an endpoint it should mark only enabled matching contributors independently of order", func(t *testing.T) {
+		for _, candidates := range rotations(inputs) {
+			s, err := rc.NewSnapshot(orgID, candidates)
+			require.NoError(t, err)
+			for _, pulls := range rotations(needs) {
+				got, err := s.Compose(pulls)
+				require.NoError(t, err)
+				require.Len(t, got.Endpoints, 1)
+				require.Equal(t, []string{"path"}, got.Endpoints[0].RepositoryNames)
+				for _, selection := range got.Selections {
+					want := selection.Need.Reference == "quay.io/team/app" || selection.Need.Reference == "oci://quay.io/team/chart:1"
+					require.Equal(t, want, selection.EndpointMatched, selection.Need.Reference)
+					if selection.Need.Consumer == rc.ConsumerHelmChart {
+						require.Equal(t, rc.OutcomeUnmatched, selection.Outcome)
+						require.Nil(t, selection.Supplier)
+					}
+				}
+			}
+		}
 	})
 }
 
