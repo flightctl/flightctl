@@ -547,7 +547,18 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(final.Status.Rejection).NotTo(BeNil())
 		Expect(final.Status.Approval.Approved).To(BeTrue())
 	})
-	It("When a request is manually rejected it should keep the rejection across reports, deletion, and explicit override", func() {
+	It("When a manually rejected request has no device it should be deletable", func() {
+		request := create()
+		name := *request.Metadata.Name
+		_, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{Approved: false})
+		Expect(status.Code).To(Equal(int32(200)), status.Message)
+
+		status = handler.DeleteEnrollmentRequest(suite.Ctx, suite.OrgID, name)
+		Expect(status.Code).To(Equal(int32(200)), status.Message)
+		_, status = handler.GetEnrollmentRequest(suite.Ctx, suite.OrgID, name)
+		Expect(status.Code).To(Equal(int32(404)))
+	})
+	It("When a request is manually rejected it should keep the rejection across reports and explicit override", func() {
 		request := create()
 		name := *request.Metadata.Name
 		_, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{
@@ -569,11 +580,6 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(updated.Status.Rejection).NotTo(BeNil())
 		Expect(*updated.Status.Rejection).To(Equal(*rejected.Status.Rejection))
 		Expect(updated.Status.Approval.Approved).To(BeFalse())
-
-		status = handler.DeleteEnrollmentRequest(suite.Ctx, suite.OrgID, name)
-		Expect(status.Code).To(Equal(int32(409)))
-		Expect(status.Reason).To(Equal("EnrollmentRequestRejected"))
-		Expect(load(name).Status.Rejection).NotTo(BeNil())
 
 		current := load(name)
 		approved, status := handler.ApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{

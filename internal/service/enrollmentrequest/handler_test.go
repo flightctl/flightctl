@@ -226,12 +226,8 @@ func (f *fakeEnrollmentRequestStore) Delete(ctx context.Context, orgId uuid.UUID
 	if device := f.devices.items[name]; device != nil && device.Spec != nil && f.devices.orgs[name] == orgId {
 		return false, enrollmentrequeststore.ErrEnrolledDeviceExists
 	}
-	request, exists := f.items[name]
-	if !exists {
+	if _, exists := f.items[name]; !exists {
 		return false, nil
-	}
-	if request.Status != nil && request.Status.Rejection != nil {
-		return false, enrollmentrequeststore.ErrEnrollmentRequestRejected
 	}
 	delete(f.items, name)
 	return true, nil
@@ -785,8 +781,8 @@ func TestDeleteEnrollmentRequest(t *testing.T) {
 		require.Contains(t, fakeStore.items, "foo")
 	})
 
-	t.Run("When the enrollment request is manually rejected it should refuse deletion", func(t *testing.T) {
-		h, fakeStore, _, _, fakeEvents := newTestHandler(t)
+	t.Run("When the enrollment request is manually rejected it should allow deletion", func(t *testing.T) {
+		h, fakeStore, _, _, _ := newTestHandler(t)
 		er := testEnrollmentRequest("foo")
 		er.Status = &domain.EnrollmentRequestStatus{
 			Approval:  &domain.EnrollmentRequestApprovalStatus{Approved: false, ApprovedAt: time.Now().UTC(), ApprovedBy: "admin"},
@@ -798,10 +794,8 @@ func TestDeleteEnrollmentRequest(t *testing.T) {
 		fakeStore.items["foo"] = &er
 
 		status := h.DeleteEnrollmentRequest(context.Background(), uuid.New(), "foo")
-		require.Equal(t, statusConflictCode, status.Code, status.Message)
-		require.Equal(t, "EnrollmentRequestRejected", status.Reason)
-		require.Contains(t, fakeStore.items, "foo")
-		require.Empty(t, fakeEvents.deleted)
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		require.NotContains(t, fakeStore.items, "foo")
 	})
 }
 

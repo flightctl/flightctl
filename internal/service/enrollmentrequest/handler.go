@@ -594,9 +594,6 @@ func (h *ServiceHandler) DeleteEnrollmentRequest(ctx context.Context, orgId uuid
 	if errors.Is(err, enrollmentrequeststore.ErrEnrolledDeviceExists) {
 		return domain.StatusConflict(fmt.Sprintf("cannot delete ER %q: device exists", name))
 	}
-	if errors.Is(err, enrollmentrequeststore.ErrEnrollmentRequestRejected) {
-		return domain.NewFailureStatus(409, "EnrollmentRequestRejected", fmt.Sprintf("cannot delete ER %q: enrollment request is manually rejected", name))
-	}
 	if err == nil && deleted {
 		h.callbackEnrollmentRequestDeleted(ctx, domain.EnrollmentRequestKind, orgId, name, nil, nil, false, nil)
 	}

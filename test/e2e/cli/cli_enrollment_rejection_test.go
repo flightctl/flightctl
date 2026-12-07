@@ -62,11 +62,6 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		Expect(denied.Reason).To(Equal("ManuallyRejected"))
 		Expect(api.IsStatusConditionTrue(rejected.Status.Conditions, api.ConditionTypeEnrollmentRequestApproved)).To(BeFalse())
 
-		By("verifying the rejected request cannot be deleted")
-		out, err = harness.ManageResource("delete", fmt.Sprintf("%s/%s", util.EnrollmentRequest, deviceName))
-		Expect(err).To(HaveOccurred())
-		Expect(out).To(ContainSubstring("manually rejected"))
-
 		By("overriding the rejection by approving the request")
 		out, err = harness.ManageResource("approve", fmt.Sprintf("%s/%s", util.EnrollmentRequest, deviceName))
 		Expect(err).NotTo(HaveOccurred(), out)
