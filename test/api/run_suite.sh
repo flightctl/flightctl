@@ -35,7 +35,10 @@ fi
 # Step 2: Run pytest-based version probe tests
 export SPEC_PATH="$SPEC"
 export API_VERSION=$(basename $(dirname "$CONFIG"))
-timeout 600 pytest /app/config/test_version_probes.py /app/config/test_hooks.py /app/config/test_hypothesis_settings.py \
+# Full suite identity (e.g. core/v1beta1). API_VERSION alone does not
+# separate the core and imagebuilder suites, which share version names.
+export API_SUITE=$(basename $(dirname $(dirname "$CONFIG")))/$(basename $(dirname "$CONFIG"))
+timeout 600 pytest /app/config/test_version_probes.py /app/config/test_hooks.py /app/config/test_hypothesis_settings.py /app/config/test_device_logs.py \
     -p no:cacheprovider \
     -W ignore::hypothesis.errors.HypothesisSideeffectWarning \
     -W ignore::urllib3.exceptions.InsecureRequestWarning \

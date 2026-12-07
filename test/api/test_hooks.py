@@ -280,3 +280,88 @@ def test_before_call_preserves_linked_catalog_response_identity(monkeypatch, cat
         assert case.body["spec"]["type"] == "container"
     assert expressions.evaluate("$response.body#/metadata/name", catalog_output) == "created-catalog"
     assert catalog_output.response.json() == original
+
+
+# ---------------------------------------------------------------------------
+# GET /devices/{name}/logs is always asked about a device that does not exist
+# ---------------------------------------------------------------------------
+_DEVICE_LOGS_SPEC = {
+    "openapi": "3.0.3",
+    "info": {"title": "device logs", "version": "v1beta1"},
+    "paths": {
+        "/devices/{name}/logs": {
+            "get": {
+                "operationId": "getDeviceLogs",
+                "parameters": [
+                    {"name": "name", "in": "path", "required": True,
+                     "schema": {"type": "string"}},
+                    {"name": "source", "in": "query", "required": True,
+                     "schema": {"type": "string"}},
+                ],
+                "responses": {"200": {"description": "OK"}},
+            }
+        },
+        "/devices/{name}": {
+            "get": {
+                "operationId": "getDevice",
+                "parameters": [
+                    {"name": "name", "in": "path", "required": True,
+                     "schema": {"type": "string"}},
+                ],
+                "responses": {"200": {"description": "OK"}},
+            }
+        },
+    },
+}
+
+
+@pytest.fixture
+def v1beta1_logs_hook():
+    """Import the v1beta1 hooks without leaving their version registration behind.
+
+    Importing the module calls register_version, which writes the shared
+    common.hooks.VERSION that every suite's tests read. These tests run in all
+    three suites, so the value is restored and nothing here depends on the
+    order tests are collected in.
+    """
+    previous = hooks.VERSION
+    from core.v1beta1 import hooks as v1beta1_hooks
+    hooks.VERSION = previous
+    try:
+        yield v1beta1_hooks
+    finally:
+        hooks.VERSION = previous
+
+
+def _dispatch_get(path, path_parameters, query=None):
+    """Run the registered before_call hooks over one generated GET case."""
+    schema_obj = schemathesis.openapi.from_dict(_DEVICE_LOGS_SPEC)
+    operation = schema_obj[path]["GET"]
+    case = operation.Case(path_parameters=dict(path_parameters), query=dict(query or {}))
+    dispatch_before_call(GLOBAL_HOOK_DISPATCHER, context=HookContext(operation=operation),
+                         case=case, kwargs={})
+    return case
+
+
+def test_device_logs_calls_target_a_device_that_was_never_created(v1beta1_logs_hook):
+    case = _dispatch_get("/devices/{name}/logs", {"name": "st-created-device"},
+                         {"source": "journal", "tailLines": "5"})
+
+    assert case.path_parameters["name"] == v1beta1_logs_hook.ABSENT_DEVICE_NAME
+    assert case.path_parameters["name"] != "st-created-device"
+    # The generated query is what exercises request validation; the hook must
+    # not touch it.
+    assert case.query == {"source": "journal", "tailLines": "5"}
+
+
+def test_device_logs_absent_name_is_a_valid_resource_name(v1beta1_logs_hook):
+    """The name must be legal, so the service answers 404 and not 400."""
+    assert hooks._RFC1123_RE.match(v1beta1_logs_hook.ABSENT_DEVICE_NAME)
+    assert len(v1beta1_logs_hook.ABSENT_DEVICE_NAME) <= 253
+
+
+def test_other_device_operations_keep_their_generated_name(v1beta1_logs_hook):
+    """The rewrite is scoped to the logs operation and nothing else."""
+    case = _dispatch_get("/devices/{name}", {"name": "st-created-device"})
+
+    assert case.path_parameters["name"] == "st-created-device"
