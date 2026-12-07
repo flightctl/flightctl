@@ -27,6 +27,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	agentclient "github.com/flightctl/flightctl/internal/agent/client"
@@ -95,6 +96,54 @@ func (g grantOnly) GetUserPermissions(context.Context) (*api.PermissionList, err
 	return nil, nil
 }
 
+// streamRecorder is a response writer a spec may read while the handler is
+// still writing to it.
+//
+// httptest.ResponseRecorder cannot be read that way: its body is a plain
+// buffer, so watching a stream in progress through one is a data race. Every
+// spec that ends a request mid-flight needs to know the request really was
+// mid-flight, and this is what lets it wait for that rather than assume it.
+type streamRecorder struct {
+	mu     sync.Mutex
+	header http.Header
+	code   int
+	body   strings.Builder
+}
+
+func newStreamRecorder() *streamRecorder {
+	return &streamRecorder{header: make(http.Header), code: http.StatusOK}
+}
+
+func (s *streamRecorder) Header() http.Header { return s.header }
+
+func (s *streamRecorder) WriteHeader(code int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.code = code
+}
+
+func (s *streamRecorder) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.body.Write(p)
+}
+
+// Flush is what the transport asks for after every record, so implementing it
+// keeps the delivery pattern the same as the server's.
+func (s *streamRecorder) Flush() {}
+
+func (s *streamRecorder) status() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.code
+}
+
+func (s *streamRecorder) written() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.body.String()
+}
+
 var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 	var (
 		kv      kvstore.KVStore
@@ -126,9 +175,15 @@ var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 		}
 	})
 
-	// endpointFor brings up one device whose link this replica holds, under a
+	// serveUnder brings up one device whose link this replica holds, under a
 	// given service line cap and reporting the given agent versions, and
-	// returns a function that issues one HTTP request against it.
+	// returns a function that serves one HTTP request against it into a
+	// writer the caller supplies, under a context the caller owns.
+	//
+	// Owning both is what lets a spec watch a stream while it is still open
+	// and end it the way a client that walks away ends one. Almost nothing
+	// needs that, so endpointFor below supplies a recorder and a context of
+	// its own, and is what the specs use.
 	//
 	// A device named in versions reports that string; one that is not
 	// reports no status at all, which is how an agent that has not sent a
@@ -136,7 +191,7 @@ var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 	// guard, when set, wraps the mounted router the way the server wraps it
 	// with its middlewares, so a spec can exercise the route as it is
 	// actually reached rather than rebuilding the chain beside it.
-	endpointFor := func(pair *linkPair, device string, versions map[string]string, maxLines int64, guard func(http.Handler) http.Handler) func(device, query string) *httptest.ResponseRecorder {
+	serveUnder := func(pair *linkPair, device string, versions map[string]string, maxLines int64, guard func(http.Handler) http.Handler) func(ctx context.Context, w http.ResponseWriter, device, query string) {
 		GinkgoHelper()
 
 		ctx := context.Background()
@@ -184,12 +239,23 @@ var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 			entry = guard(entry)
 		}
 
-		return func(device, query string) *httptest.ResponseRecorder {
-			w := httptest.NewRecorder()
+		return func(ctx context.Context, w http.ResponseWriter, device, query string) {
 			target := fmt.Sprintf("/devices/%s/logs?%s", url.PathEscape(device), query)
 			r := httptest.NewRequest(http.MethodGet, target, nil)
-			r = r.WithContext(context.WithValue(r.Context(), consts.OrganizationIDCtxKey, orgID))
+			r = r.WithContext(context.WithValue(ctx, consts.OrganizationIDCtxKey, orgID))
 			entry.ServeHTTP(w, r)
+		}
+	}
+
+	// endpointFor is serveUnder with a recorder and a context per request, so
+	// a call returns when the answer is complete. It is what every spec that
+	// is not about watching or ending a live stream uses.
+	endpointFor := func(pair *linkPair, device string, versions map[string]string, maxLines int64, guard func(http.Handler) http.Handler) func(device, query string) *httptest.ResponseRecorder {
+		GinkgoHelper()
+		serve := serveUnder(pair, device, versions, maxLines, guard)
+		return func(device, query string) *httptest.ResponseRecorder {
+			w := httptest.NewRecorder()
+			serve(context.Background(), w, device, query)
 			return w
 		}
 	}
@@ -577,6 +643,49 @@ var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 			Expect(live).To(ContainSubstring("--after-cursor=s=abc;i=2"))
 		})
 
+		It("should end a followed journal inside its backlog without announcing a transition", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith("b-1\nb-2\nb-3\n"+
+				agentclient.JournalCursorPrefix+"s=abc;i=3\n", "", 0)
+			// Reached before the backlog runs out, so the session never gets
+			// as far as live content.
+			call := endpointWithLineCap(pair, "dev-follow-backlog-cap", 2)
+
+			w := call("dev-follow-backlog-cap", "source=journal&follow=true")
+
+			Expect(w.Code).To(Equal(http.StatusOK))
+			got := records(w.Body.String())
+			Expect(got).ToNot(BeEmpty())
+
+			var text strings.Builder
+			for _, r := range got {
+				Expect(r.Status).To(BeNil(), "a cap reached is a success, whichever phase reaches it")
+				Expect(*r.BacklogComplete).To(BeFalse(),
+					"a stream that ends inside its backlog never reaches the transition, so it must not claim to")
+				text.WriteString(*r.Content)
+			}
+			Expect(text.String()).To(Equal("b-1\nb-2\n"))
+			Expect(*got[len(got)-1].Truncated).To(BeTrue())
+		})
+
+		It("should refuse a follow of a device with no link rather than opening a live read", func() {
+			// Like the capability spec above, this waits out the acceptance
+			// budget, because that is how long the dispatcher looks for a
+			// registration that will never appear. It is paid once: a follow
+			// has to be refused by the same lookup a snapshot is, before any
+			// live read is opened, and nothing else establishes that.
+			pair := newLinkPair()
+			call := endpointReporting(pair, "dev-follow-linked", map[string]string{"dev-follow-unlinked": ""})
+
+			w := call("dev-follow-unlinked", "source=journal&follow=true")
+
+			Expect(w.Code).To(Equal(http.StatusServiceUnavailable))
+			Expect(status(w.Body.String()).Reason).To(Equal(devicelogsservice.ReasonDeviceUnreachable))
+			Expect(pair.journalctl.liveCallCount()).To(BeZero(),
+				"an unreachable device must not have a live read opened for it")
+			Expect(pair.journalctl.callCount()).To(BeZero())
+		})
+
 		It("should report a lost journal resume position as a retrieval failure before the header", func() {
 			pair := newLinkPair()
 			// Entries with no cursor behind them: nothing to resume after at
@@ -723,6 +832,106 @@ var _ = Describe("Device logs over the REST endpoint", Ordered, func() {
 			got := records(w.Body.String())
 			Expect(got).To(HaveLen(1))
 			Expect(*got[0].Content).To(BeEmpty())
+		})
+	})
+
+	Context("when the caller leaves before the answer is complete", func() {
+		// A caller walking away is ordinary: a client closes a followed
+		// stream, or a browser tab goes away mid-snapshot. What has to follow
+		// from it is that the work stops on the device rather than only in
+		// the service, that nothing is invented for the caller who left, and
+		// that the link is still there for the next request. Nothing waits on
+		// a clock here: each step waits for a signal the previous one
+		// produced.
+		type inflight struct {
+			recorder *streamRecorder
+			finished chan struct{}
+		}
+
+		begin := func(ctx context.Context, serve func(context.Context, http.ResponseWriter, string, string), device, query string) *inflight {
+			GinkgoHelper()
+			req := &inflight{recorder: newStreamRecorder(), finished: make(chan struct{})}
+			go func() {
+				defer GinkgoRecover()
+				defer close(req.finished)
+				serve(ctx, req.recorder, device, query)
+			}()
+			return req
+		}
+
+		It("should abandon a quiet snapshot on the device and leave the link usable", func() {
+			pair := newLinkPair()
+			serve := serveUnder(pair, "dev-leave-quiet", nil, wire.DefaultMaxLines, nil)
+
+			// The read parks inside the device, so the request is provably in
+			// flight and has produced nothing.
+			release := pair.journalctl.blockUntilReleased()
+			DeferCleanup(release)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			req := begin(ctx, serve, "dev-leave-quiet", "source=journal")
+			Eventually(pair.journalctl.callCount, eventTimeout).Should(Equal(1),
+				"the request must reach the device before the caller leaves")
+
+			cancel()
+			Eventually(req.finished, eventTimeout).Should(BeClosed(),
+				"the handler must return once its caller is gone")
+
+			// The departure stopped the work rather than only the waiting for
+			// it: the parked invocation ended by cancellation.
+			Eventually(pair.journalctl.abandoned.Load, eventTimeout).Should(BeNumerically("==", 1))
+			// Nothing had been committed, so nothing is written -- not a body
+			// and not a status, because there is no longer anyone to read one.
+			Expect(req.recorder.written()).To(BeEmpty())
+
+			// The link carried one request that ended badly; it must still
+			// carry the next one.
+			release()
+			pair.journalctl.answerWith("after-the-departure\n", "", 0)
+
+			reused := newStreamRecorder()
+			serve(context.Background(), reused, "dev-leave-quiet", "source=journal")
+			Expect(reused.status()).To(Equal(http.StatusOK))
+
+			var text strings.Builder
+			for _, r := range records(reused.written()) {
+				Expect(r.Status).To(BeNil())
+				text.WriteString(*r.Content)
+			}
+			Expect(text.String()).To(Equal("after-the-departure\n"))
+		})
+
+		It("should end a followed stream the caller left without inventing an outcome", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith("backlog-1\n"+
+				agentclient.JournalCursorPrefix+"s=abc;i=1\n", "", 0)
+			// The live read is left unset, so it stays open until its context
+			// ends, which is what a healthy follow on a quiet journal does.
+			serve := serveUnder(pair, "dev-leave-live", nil, wire.DefaultMaxLines, nil)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			req := begin(ctx, serve, "dev-leave-live", "source=journal&follow=true")
+
+			// Waiting for the backlog to be written is what makes this a
+			// departure from an open stream rather than from a request that
+			// had not answered yet.
+			pair.journalctl.awaitLive()
+			Eventually(func() string { return req.recorder.written() }, eventTimeout).
+				Should(ContainSubstring("backlog-1"))
+
+			cancel()
+			Eventually(req.finished, eventTimeout).Should(BeClosed())
+
+			Expect(req.recorder.status()).To(Equal(http.StatusOK),
+				"the header was committed before the caller left")
+			got := records(req.recorder.written())
+			Expect(got).ToNot(BeEmpty())
+			for _, r := range got {
+				Expect(r.Status).To(BeNil(),
+					"a caller who leaves is not a failure of the stream, so no terminal record is written")
+			}
+			Expect(pair.journalctl.liveCallCount()).To(Equal(1),
+				"the departure must not have been answered by opening another live read")
 		})
 	})
 
