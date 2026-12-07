@@ -1207,7 +1207,8 @@ paths:
             status.updateStage field accepts equality with Downloading, Staged, Applying,
             Rebooting, or RollingBack. It selects the active stage before pagination;
             devices disconnected beyond the timeout are excluded even if their last
-            reported status and condition match. status.updated.status=Updating
+            reported status and condition match. Rebooting requires a released agent
+            version 1.5 or newer. status.updated.status=Updating
             continues to select all updating devices.
           schema:
             type: string
