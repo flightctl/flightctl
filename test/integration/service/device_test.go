@@ -2757,6 +2757,9 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 			// Even though the spec version hasn't changed, the console-pending flag causes a 200.
 			Expect(status.Code).To(Equal(int32(200)))
 			Expect(result).ToNot(BeNil())
+			Expect(result.Spec).ToNot(BeNil())
+			Expect(result.Spec.Os).ToNot(BeNil())
+			Expect(*result.Metadata.Annotations).To(HaveKeyWithValue(api.DeviceAnnotationRenderedConsoleOnly, "true"))
 		})
 
 		It("clears the console-pending KV flag after returning 200", func() {

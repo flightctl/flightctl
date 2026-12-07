@@ -1023,9 +1023,23 @@ func (h *DeviceServiceHandler) GetRenderedDevice(ctx context.Context, orgId uuid
 		}
 	}
 	if consoleNotification {
+		// The current rendered spec is safe to return here because no render is
+		// being held. Mark it so newer agents route the console session to their
+		// console-only watcher while older agents continue consuming the full
+		// response through the regular watcher.
+		consoleResponse := renderedConsoleNotificationResponse(result)
 		h.clearConsoleNotification(ctx, orgId, name)
+		return consoleResponse, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 	}
 	return result, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+}
+
+func renderedConsoleNotificationResponse(device *domain.Device) *domain.Device {
+	response := *device
+	annotations := util.EnsureMap(maps.Clone(lo.FromPtr(device.Metadata.Annotations)))
+	annotations[domain.DeviceAnnotationRenderedConsoleOnly] = "true"
+	response.Metadata.Annotations = &annotations
+	return &response
 }
 
 func (h *DeviceServiceHandler) clearConsoleNotification(ctx context.Context, orgId uuid.UUID, name string) {
