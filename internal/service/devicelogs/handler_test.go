@@ -9,6 +9,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/agentlink"
 	wire "github.com/flightctl/flightctl/internal/agentlink/devicelogs"
+	"github.com/flightctl/flightctl/internal/agentlink/protocol"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/service/device"
 	"github.com/google/uuid"
@@ -185,4 +186,68 @@ func TestGetDeviceLogsValidatesBeforeReadingTheDevice(t *testing.T) {
 
 	assert.Equal(t, int32(http.StatusBadRequest), status.Code)
 	assert.Equal(t, ReasonInvalidParameters, status.Reason)
+}
+
+// TestGetDeviceLogsCarriesTheDeviceLookupFailureUnchanged pins what a caller
+// sees when the device itself cannot be read.
+//
+// The lookup's status is returned as it stands, so a caller's view of a
+// missing device, a device in another organization or a database fault is
+// the device service's answer and not a log-flavoured retelling of it.
+// Nothing may reach the dispatcher, so it is left nil and a dispatch would
+// panic rather than pass quietly.
+func TestGetDeviceLogsCarriesTheDeviceLookupFailureUnchanged(t *testing.T) {
+	testCases := []struct {
+		name   string
+		status domain.Status
+	}{
+		{
+			name:   "When the device does not exist it should carry the lookup's own not-found",
+			status: domain.StatusResourceNotFound(domain.DeviceKind, "dev-absent"),
+		},
+		{
+			name:   "When the lookup itself fails it should carry that failure rather than blaming the device",
+			status: domain.StatusInternalServerError("the device store is unavailable"),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			devices := device.NewMockService(ctrl)
+			devices.EXPECT().
+				GetDevice(gomock.Any(), gomock.Any(), "dev-absent").
+				Return(nil, tc.status)
+
+			handler := &ServiceHandler{devices: devices, dispatcher: nil, log: logrus.New()}
+
+			stream, status := handler.GetDeviceLogs(context.Background(), uuid.New(), "dev-absent",
+				Request{Source: wire.SourceJournal})
+
+			assert.Nil(t, stream)
+			assert.Equal(t, tc.status, status, "the lookup's status reaches the caller as it stands")
+		})
+	}
+}
+
+// TestAnAbsentDeviceAndAnAbsentSourceAreTheSameCodeForDifferentReasons keeps
+// the two things a caller can be told are missing apart.
+//
+// Both answer 404, and they mean opposite things: one says the name is not a
+// device here, the other says the device is fine and the log it was asked for
+// is not there. A caller branches on the reason -- the first is worth
+// correcting, the second is worth retrying against another path -- so the
+// reasons differing is the contract, not an accident of two code paths.
+func TestAnAbsentDeviceAndAnAbsentSourceAreTheSameCodeForDifferentReasons(t *testing.T) {
+	absentDevice := domain.StatusResourceNotFound(domain.DeviceKind, "dev-absent")
+	absentSource := statusFromLinkResult(&protocol.Status{Reason: protocol.ReasonSourceNotFound})
+
+	require.Equal(t, int32(http.StatusNotFound), absentDevice.Code)
+	require.Equal(t, int32(http.StatusNotFound), absentSource.Code)
+
+	require.Equal(t, ReasonSourceNotFound, absentSource.Reason)
+	require.NotEqual(t, absentDevice.Reason, absentSource.Reason,
+		"a device that is not here and a log that is not there must not read alike")
+	require.NotEmpty(t, absentDevice.Message)
+	require.NotEmpty(t, absentSource.Message)
 }
