@@ -85,6 +85,21 @@ func (mr *MockServiceMockRecorder) DeleteEnrollmentRequest(ctx, orgId, name any)
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteEnrollmentRequest", reflect.TypeOf((*MockService)(nil).DeleteEnrollmentRequest), ctx, orgId, name)
 }
 
+// DenyEnrollmentRequestsForRevokedCredential mocks base method.
+func (m *MockService) DenyEnrollmentRequestsForRevokedCredential(ctx context.Context, orgId uuid.UUID, credentialName string, limit int) (int64, domain.Status) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "DenyEnrollmentRequestsForRevokedCredential", ctx, orgId, credentialName, limit)
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(domain.Status)
+	return ret0, ret1
+}
+
+// DenyEnrollmentRequestsForRevokedCredential indicates an expected call of DenyEnrollmentRequestsForRevokedCredential.
+func (mr *MockServiceMockRecorder) DenyEnrollmentRequestsForRevokedCredential(ctx, orgId, credentialName, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DenyEnrollmentRequestsForRevokedCredential", reflect.TypeOf((*MockService)(nil).DenyEnrollmentRequestsForRevokedCredential), ctx, orgId, credentialName, limit)
+}
+
 // GetEnrollmentRequest mocks base method.
 func (m *MockService) GetEnrollmentRequest(ctx context.Context, orgId uuid.UUID, name string) (*domain.EnrollmentRequest, domain.Status) {
 	m.ctrl.T.Helper()
@@ -130,6 +145,21 @@ func (mr *MockServiceMockRecorder) ListEnrollmentRequests(ctx, orgId, params any
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListEnrollmentRequests", reflect.TypeOf((*MockService)(nil).ListEnrollmentRequests), ctx, orgId, params)
 }
 
+// ListPendingEnrollmentRequests mocks base method.
+func (m *MockService) ListPendingEnrollmentRequests(ctx context.Context, orgID uuid.UUID, after string, limit int) ([]string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListPendingEnrollmentRequests", ctx, orgID, after, limit)
+	ret0, _ := ret[0].([]string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListPendingEnrollmentRequests indicates an expected call of ListPendingEnrollmentRequests.
+func (mr *MockServiceMockRecorder) ListPendingEnrollmentRequests(ctx, orgID, after, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListPendingEnrollmentRequests", reflect.TypeOf((*MockService)(nil).ListPendingEnrollmentRequests), ctx, orgID, after, limit)
+}
+
 // PatchEnrollmentRequest mocks base method.
 func (m *MockService) PatchEnrollmentRequest(ctx context.Context, orgId uuid.UUID, name string, patch domain.PatchRequest) (*domain.EnrollmentRequest, domain.Status) {
 	m.ctrl.T.Helper()
@@ -173,4 +203,18 @@ func (m *MockService) ReplaceEnrollmentRequestStatus(ctx context.Context, orgId 
 func (mr *MockServiceMockRecorder) ReplaceEnrollmentRequestStatus(ctx, orgId, name, er any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReplaceEnrollmentRequestStatus", reflect.TypeOf((*MockService)(nil).ReplaceEnrollmentRequestStatus), ctx, orgId, name, er)
+}
+
+// TryAutoApproveEnrollmentRequest mocks base method.
+func (m *MockService) TryAutoApproveEnrollmentRequest(ctx context.Context, orgID uuid.UUID, name string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TryAutoApproveEnrollmentRequest", ctx, orgID, name)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// TryAutoApproveEnrollmentRequest indicates an expected call of TryAutoApproveEnrollmentRequest.
+func (mr *MockServiceMockRecorder) TryAutoApproveEnrollmentRequest(ctx, orgID, name any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TryAutoApproveEnrollmentRequest", reflect.TypeOf((*MockService)(nil).TryAutoApproveEnrollmentRequest), ctx, orgID, name)
 }

@@ -2,6 +2,7 @@ package workerserver
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/signal"
 	"sync"
@@ -9,6 +10,8 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/internal/config"
+	"github.com/flightctl/flightctl/internal/config/ca"
+	"github.com/flightctl/flightctl/internal/crypto"
 	deltastore "github.com/flightctl/flightctl/internal/delta_worker/store/deltageneration"
 	"github.com/flightctl/flightctl/internal/instrumentation/encryption"
 	"github.com/flightctl/flightctl/internal/instrumentation/metrics/worker"
@@ -17,8 +20,10 @@ import (
 	"github.com/flightctl/flightctl/internal/rendered"
 	canaryservice "github.com/flightctl/flightctl/internal/service/canary"
 	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
+	certificatesigningrequestservice "github.com/flightctl/flightctl/internal/service/certificatesigningrequest"
 	dependencyrefservice "github.com/flightctl/flightctl/internal/service/dependencyref"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
+	enrollmenthookpolicyservice "github.com/flightctl/flightctl/internal/service/enrollmenthookpolicy"
 	enrollmentrequestservice "github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
 	"github.com/flightctl/flightctl/internal/service/events"
@@ -26,12 +31,15 @@ import (
 	labelsyncmappingservice "github.com/flightctl/flightctl/internal/service/labelsyncmapping"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
 	templateversionservice "github.com/flightctl/flightctl/internal/service/templateversion"
+	updatercatalogservice "github.com/flightctl/flightctl/internal/service/updatercatalog"
 	canarystore "github.com/flightctl/flightctl/internal/store/canary"
 	catalogstore "github.com/flightctl/flightctl/internal/store/catalog"
+	certificatesigningrequeststore "github.com/flightctl/flightctl/internal/store/certificatesigningrequest"
 	checkpointstore "github.com/flightctl/flightctl/internal/store/checkpoint"
 	dependencyrefstore "github.com/flightctl/flightctl/internal/store/dependencyref"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	enrollmenthooknotifysecrets "github.com/flightctl/flightctl/internal/store/enrollmenthooknotifysecrets"
+	enrollmenthookpolicystore "github.com/flightctl/flightctl/internal/store/enrollmenthookpolicy"
 	enrollmentrequeststore "github.com/flightctl/flightctl/internal/store/enrollmentrequest"
 	eventstore "github.com/flightctl/flightctl/internal/store/event"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
@@ -48,6 +56,7 @@ import (
 
 type Server struct {
 	cfg            *config.Config
+	ca             *crypto.CAClient
 	log            logrus.FieldLogger
 	db             *gorm.DB
 	queuesProvider queues.Provider
@@ -63,15 +72,55 @@ func New(
 	queuesProvider queues.Provider,
 	k8sClient k8sclient.K8SClient,
 	workerMetrics *worker.WorkerCollector,
-) *Server {
+) (*Server, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("worker configuration is required")
+	}
+	client, err := enrollmentSigner(cfg.CA)
+	if err != nil {
+		return nil, fmt.Errorf("initialize worker enrollment signer: %w", err)
+	}
 	return &Server{
 		cfg:            cfg,
+		ca:             client,
 		log:            log,
 		db:             db,
 		queuesProvider: queuesProvider,
 		k8sClient:      k8sClient,
 		workerMetrics:  workerMetrics,
+	}, nil
+}
+
+func enrollmentSigner(cfg *ca.Config) (*crypto.CAClient, error) {
+	if cfg == nil || cfg.InternalConfig == nil || cfg.DeviceEnrollmentSignerName == "" || cfg.DeviceManagementSignerName == "" {
+		return nil, fmt.Errorf("enrollment signing configuration is incomplete")
 	}
+	if cfg.CAType != ca.InternalCA {
+		return nil, fmt.Errorf("enrollment signing backend is unsupported")
+	}
+	if cfg.InternalConfig.SerialFile != "" {
+		return nil, fmt.Errorf("ca.internalConfig.serialFile is unsupported for worker enrollment; use random serial allocation")
+	}
+	backend, err := crypto.LoadInternalCA(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("load enrollment signing certificate and key: %w", err)
+	}
+	certificates := backend.GetCABundleX509()
+	if len(certificates) == 0 {
+		return nil, fmt.Errorf("enrollment signing certificate is unavailable")
+	}
+	if err := crypto.ValidateSigningCA(certificates[0]); err != nil {
+		return nil, err
+	}
+	return crypto.NewCAClient(cfg, backend), nil
+}
+
+func (s *Server) newEnrollmentService(deviceStore devicestore.Store, csrSvc certificatesigningrequestservice.Service, kvStore kvstore.KVStore, eventsSvc events.Service, notifySecretsStore enrollmenthooknotifysecrets.Store) (*enrollmentrequestservice.ServiceHandler, error) {
+	enrollmentStore := enrollmentrequeststore.NewEnrollmentRequestStore(s.db, s.log.WithField("pkg", "enrollmentrequest-store"))
+	hookStore := enrollmenthookpolicystore.NewStore(s.db, s.log.WithField("pkg", "enrollmenthookpolicy-store"))
+	hookService := enrollmenthookpolicyservice.WrapWithTracing(enrollmenthookpolicyservice.NewServiceHandler(hookStore, eventsSvc, s.log))
+	return enrollmentrequestservice.NewServiceHandler(enrollmentStore, deviceStore, csrSvc, s.ca, kvStore, eventsSvc, s.log,
+		nil, s.cfg.Service.BaseAgentEndpointUrl, s.cfg.Service.BaseUIUrl, hookService, notifySecretsStore)
 }
 
 func (s *Server) Run(ctx context.Context) error {
@@ -100,6 +149,7 @@ func (s *Server) Run(ctx context.Context) error {
 		s.log.WithError(err).Error("failed to create kvStore")
 		return err
 	}
+	defer kvStore.Close()
 
 	workerClient := worker_client.NewWorkerClient(publisher, s.log, worker_client.WithDeltaPublisher(deltaPublisher), worker_client.WithLabelSyncPublisher(labelSyncPublisher))
 	if err = rendered.Bus.Initialize(ctx, kvStore, s.queuesProvider, time.Duration(s.cfg.Service.RenderedWaitTimeout), s.log); err != nil {
@@ -123,10 +173,16 @@ func (s *Server) Run(ctx context.Context) error {
 	catStore := catalogstore.NewCatalogStore(s.db, s.log.WithField("pkg", "catalog-store"))
 	deltaStore := deltastore.NewStore(s.db, s.log.WithField("pkg", "delta-store"))
 
-	enrollmentRequestStore := enrollmentrequeststore.NewEnrollmentRequestStore(s.db, s.log.WithField("pkg", "enrollmentrequest-store"))
 	notifySecretsStore := enrollmenthooknotifysecrets.NewStore(s.db, s.log.WithField("pkg", "enrollmenthooknotifysecret-store"))
 
+	updaterProvider, err := updatercatalogservice.Bootstrap(ctx, s.db, s.cfg.FirmwareUpdaterCatalogFile)
+	if err != nil {
+		return fmt.Errorf("initialize approved updater catalog: %w", err)
+	}
+
 	eventsSvc := events.NewServiceHandler(eventStore, workerClient, s.log)
+	csrStore := certificatesigningrequeststore.NewCertificateSigningRequestStore(s.db, s.log.WithField("pkg", "csr-store"), s.ca.Cfg.DeviceEnrollmentSignerName)
+	csrSvc := certificatesigningrequestservice.WrapWithTracing(certificatesigningrequestservice.NewServiceHandler(csrStore, nil, nil, eventsSvc, s.log, "", ""))
 	labelSyncMappingStore := labelsyncmappingstore.NewStore(s.db, s.log.WithField("pkg", "labelsyncmapping-store"))
 	labelSyncMappingEvaluator, err := labelsyncmappingservice.NewEvaluator()
 	if err != nil {
@@ -140,16 +196,18 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	labelSyncMappingSvc := labelsyncmappingservice.WrapWithTracing(labelSyncMappingHandler)
 
-	fleetSvc := fleetservice.WrapWithTracing(fleetservice.NewServiceHandler(fleetStore, catStore, eventsSvc, s.log))
+	fleetSvc := fleetservice.WrapWithTracing(fleetservice.NewServiceHandler(fleetStore, catStore, eventsSvc, s.log, fleetservice.WithApprovedDescriptorProvider(updaterProvider)))
 	templateVersionSvc := templateversionservice.WrapWithTracing(templateversionservice.NewServiceHandler(templateVersionStore, kvStore, eventsSvc, s.log))
-	deviceSvc := deviceservice.WrapWithTracing(deviceservice.NewDeviceServiceHandler(deviceStore, catStore, fleetStore, eventsSvc, kvStore, "", s.log))
+	deviceSvc := deviceservice.WrapWithTracing(deviceservice.NewDeviceServiceHandler(deviceStore, catStore, fleetStore, eventsSvc, kvStore, "", s.log, deviceservice.WithApprovedDescriptorProvider(updaterProvider)))
 	dependencyrefSvc := dependencyrefservice.WrapWithTracing(dependencyrefservice.NewServiceHandler(dependencyRefStore, s.log))
 	repositorySvc := repositoryservice.WrapWithTracing(repositoryservice.NewServiceHandler(repositoryStore, eventsSvc, s.log))
 	catalogSvc := catalogservice.WrapWithTracing(catalogservice.NewServiceHandler(catStore, deviceStore, fleetStore, eventsSvc, s.log))
 	eventSvc := eventservice.WrapWithTracing(eventservice.NewServiceHandler(eventStore, eventsSvc))
-	enrollmentRequestSvc := enrollmentrequestservice.WrapWithTracing(enrollmentrequestservice.NewServiceHandler(
-		enrollmentRequestStore, deviceStore, nil, nil, kvStore, eventsSvc, s.log, nil, "", "", nil, notifySecretsStore,
-	))
+	enrollmentRequestHandler, err := s.newEnrollmentService(deviceStore, csrSvc, kvStore, eventsSvc, notifySecretsStore)
+	if err != nil {
+		return fmt.Errorf("initialize worker enrollment request service: %w", err)
+	}
+	enrollmentRequestSvc := enrollmentrequestservice.WrapWithTracing(enrollmentRequestHandler)
 
 	encryptionMigrator := tasks.NewEncryptionMigrator(
 		ctx,
@@ -186,6 +244,7 @@ func (s *Server) Run(ctx context.Context) error {
 		CatalogSvc:           catalogSvc,
 		EventSvc:             eventSvc,
 		EnrollmentRequestSvc: enrollmentRequestSvc,
+		CSRService:           csrSvc,
 		NotifySecretsStore:   notifySecretsStore,
 		K8sClient:            s.k8sClient,
 		KVStore:              kvStore,
@@ -200,9 +259,19 @@ func (s *Server) Run(ctx context.Context) error {
 		s.log.WithError(err).Error("failed to launch consumers")
 		return err
 	}
+	policyNotifier, err := rendered.NewFirmwarePolicyNotifier(s.queuesProvider)
+	if err != nil {
+		return err
+	}
+	policyRefresh, err := tasks.NewUpdaterCatalogRefresh(updaterProvider, policyNotifier, s.log)
+	if err != nil {
+		return err
+	}
 	enqueueCtx, cancelEnqueue := context.WithCancel(ctx)
 	var enqueueWG sync.WaitGroup
-	enqueueWG.Add(1)
+	enqueueWG.Add(2)
+	go func() { defer enqueueWG.Done(); policyRefresh.Run(enqueueCtx) }()
+
 	go func() {
 		defer enqueueWG.Done()
 		if err := tasks.EnqueueEncryptionMigrationIfNeeded(enqueueCtx, publisher, encryptionMigrator, s.log); err != nil {
@@ -212,13 +281,20 @@ func (s *Server) Run(ctx context.Context) error {
 	}()
 	sigShutdown := make(chan os.Signal, 1)
 	signal.Notify(sigShutdown, os.Interrupt, syscall.SIGHUP, syscall.SIGTERM, syscall.SIGQUIT)
+	defer signal.Stop(sigShutdown)
+	stopped := make(chan struct{})
+	defer close(stopped)
 	go func() {
-		<-sigShutdown
+		select {
+		case <-sigShutdown:
+		case <-ctx.Done():
+		case <-stopped:
+			return
+		}
 		s.log.Println("Shutdown signal received")
 		cancelEnqueue()
 		enqueueWG.Wait()
 		s.queuesProvider.Stop()
-		kvStore.Close()
 	}()
 	s.queuesProvider.Wait()
 	cancelEnqueue()

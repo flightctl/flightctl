@@ -7,7 +7,7 @@
 %global selinuxtype targeted
 %define selinux_policyver 3.14.3-67
 
-# RHEL-compatible builds use the OpenSSL FIPS validator.
+# RHEL-compatible builds use the native Go FIPS module.
 %global fips_enabled 0%{?rhel}
 
 Name:           flightctl
@@ -25,9 +25,9 @@ URL:            %{gourl}
 Source0:         1%{?dist}
 
 %if %{fips_enabled}
-BuildRequires:  (golang >= 1.26.10 with golang < 1.27)
+BuildRequires:  (golang >= 1.27.3 with golang < 1.28)
 %else
-BuildRequires:  golang
+BuildRequires:  golang >= 1.27.3
 %endif
 BuildRequires:  make
 BuildRequires:  git
@@ -333,7 +333,7 @@ fi
     %make_build --directory packaging/selinux
 
 %if %{fips_enabled}
-    GOFLAGS='' GOBIN="$PWD/bin" go install github.com/flightctl/fips-validator@v0.0.0-20250930084220-ceca2caa6e48
+    GOFLAGS='' GOBIN="$PWD/bin" go install github.com/flightctl/fips-validator@v0.0.0-20261112194341-8ad0f0fbb0d1
 %endif
 
 
@@ -357,6 +357,7 @@ fi
     install -m 0755 packaging/greenboot/flightctl-agent-pre-rollback.sh %{buildroot}/usr/lib/greenboot/red.d/40_flightctl_agent_pre_rollback.sh
     mkdir -p %{buildroot}/usr/libexec/flightctl
     install -m 0755 packaging/flightctl/mask-bootc-timer.sh %{buildroot}/usr/libexec/flightctl/mask-bootc-timer.sh
+    install -m 0755 bin/flightctl-phase-launcher %{buildroot}/usr/libexec/flightctl/phase-launcher
     install -m 0644 packaging/systemd/flightctl-mask-bootc-timer.service %{buildroot}/usr/lib/systemd/system
     cp bin/flightctl-agent %{buildroot}/usr/bin
     cp packaging/must-gather/flightctl-must-gather %{buildroot}/usr/bin
@@ -488,7 +489,7 @@ fi
     bin/fips-validator binary %{buildroot}%{_bindir}/flightctl-agent
     bin/fips-validator binary %{buildroot}%{_bindir}/flightctl-backup
     bin/fips-validator binary %{buildroot}%{_bindir}/flightctl-restore
-    GOLANG_FIPS=1 OPENSSL_FORCE_FIPS_MODE=1 LD_DEBUG=symbols bin/flightctl version |& grep OPENSSL
+    GODEBUG=fips140=on bin/flightctl version -o json | grep -q '"fipsMode": true'
 %endif
 
 %pre selinux
@@ -526,6 +527,7 @@ fi
     %license LICENSE
     %dir /etc/flightctl
     %{_bindir}/flightctl-agent
+    /usr/libexec/flightctl/phase-launcher
     %{_bindir}/flightctl-must-gather
     /usr/lib/flightctl/hooks.d/afterupdating/00-default.yaml
     /usr/lib/systemd/system/flightctl-agent.service

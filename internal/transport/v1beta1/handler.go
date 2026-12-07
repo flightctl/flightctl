@@ -1,6 +1,10 @@
 package transportv1beta1
 
 import (
+	"encoding/json"
+	"fmt"
+	"io"
+
 	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	"github.com/flightctl/flightctl/internal/api/server"
 	"github.com/flightctl/flightctl/internal/auth"
@@ -11,6 +15,7 @@ import (
 	"github.com/flightctl/flightctl/internal/service/authprovider"
 	"github.com/flightctl/flightctl/internal/service/certificatesigningrequest"
 	"github.com/flightctl/flightctl/internal/service/device"
+	"github.com/flightctl/flightctl/internal/service/enrollmentapprovalpolicy"
 	"github.com/flightctl/flightctl/internal/service/enrollmentconfig"
 	"github.com/flightctl/flightctl/internal/service/enrollmenthookpolicy"
 	"github.com/flightctl/flightctl/internal/service/enrollmentrequest"
@@ -33,6 +38,7 @@ type TransportHandler struct {
 	authprovider              authprovider.Service
 	certificatesigningrequest certificatesigningrequest.Service
 	device                    device.Service
+	enrollmentapprovalpolicy  enrollmentapprovalpolicy.Service
 	enrollmenthookpolicy      enrollmenthookpolicy.Service
 	labelsyncmapping          labelsyncmapping.Service
 	enrollmentrequest         enrollmentrequest.Service
@@ -63,6 +69,7 @@ func NewTransportHandler(
 	authproviderSvc authprovider.Service,
 	certificatesigningrequestSvc certificatesigningrequest.Service,
 	deviceSvc device.Service,
+	enrollmentapprovalpolicySvc enrollmentapprovalpolicy.Service,
 	enrollmenthookpolicySvc enrollmenthookpolicy.Service,
 	labelsyncmappingSvc labelsyncmapping.Service,
 	enrollmentrequestSvc enrollmentrequest.Service,
@@ -83,6 +90,7 @@ func NewTransportHandler(
 		authprovider:              authproviderSvc,
 		certificatesigningrequest: certificatesigningrequestSvc,
 		device:                    deviceSvc,
+		enrollmentapprovalpolicy:  enrollmentapprovalpolicySvc,
 		enrollmenthookpolicy:      enrollmenthookpolicySvc,
 		labelsyncmapping:          labelsyncmappingSvc,
 		enrollmentrequest:         enrollmentrequestSvc,
@@ -98,6 +106,17 @@ func NewTransportHandler(
 		authTokenProxy:            authTokenProxy,
 		authUserInfoProxy:         authUserInfoProxy,
 		authZ:                     authZ,
+	}
+}
+
+func requireJSONEnd(decoder *json.Decoder) error {
+	switch err := decoder.Decode(new(any)); err {
+	case io.EOF:
+		return nil
+	case nil:
+		return fmt.Errorf("exactly one JSON document is required")
+	default:
+		return fmt.Errorf("exactly one JSON document is required: %w", err)
 	}
 }
 

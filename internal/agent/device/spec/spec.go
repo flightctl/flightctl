@@ -36,13 +36,14 @@ var defaultSpecPollConfig = func() poll.Config {
 	}
 }()
 
-// RollbackInfo contains the desired version, spec hash, and optional sync error
-// from the rollback spec. These identify the spec we were upgrading to when the
-// rollback was created and, when present, the reason the update failed.
+// RollbackInfo contains the failed update and reported rollback result stored
+// in rollback.json so the explanation survives a reboot.
 type RollbackInfo struct {
 	Version      string
 	SpecHash     string
 	ErrorMessage string
+	Cause        string
+	Outcome      v1beta1.DeviceUpdateContext
 }
 
 // Watcher provides a way to watch for device spec updates.
@@ -95,12 +96,15 @@ type Manager interface {
 	// sync error stored in rollback.json. These identify the spec we were
 	// upgrading to when the rollback was created.
 	GetRollbackInfo() (RollbackInfo, error)
-	// RecordRollbackError stores the sync error that caused a rollback in
-	// rollback.json so the message survives the rollback reboot.
+	// RecordRollbackError stores the sync error in rollback.json and clears any
+	// prior terminal result so a new attempt cannot inherit it.
 	RecordRollbackError(ctx context.Context, message string) error
+	// RecordRollbackResult persists the original error and terminal result in one write.
+	RecordRollbackResult(ctx context.Context, outcome v1beta1.DeviceUpdateContext, cause, errorMessage string) error
 	// Rollback reverts the device to the state of the rollback rendered spec.
 	Rollback(ctx context.Context, opts ...RollbackOption) error
 	// GetDesired returns the desired rendered device from the management API.
+	// A non-nil device with requeue=true is blocked by both update policies.
 	GetDesired(ctx context.Context) (*v1beta1.Device, bool, error)
 	// CheckPolicy validates the update policy is ready to process.
 	CheckPolicy(ctx context.Context, policyType policy.Type, version string) error
@@ -112,7 +116,8 @@ type Manager interface {
 type PriorityQueue interface {
 	// Add adds a new spec to the scheduler
 	Add(ctx context.Context, spec *v1beta1.Device)
-	// Next returns the next spec to process
+	// Next returns the next spec to process. A spec with false means both policies block it;
+	// nil with false means the queue is empty or backing off.
 	Next(ctx context.Context) (*v1beta1.Device, bool)
 	// Remove removes a spec from the scheduler
 	Remove(version int64)

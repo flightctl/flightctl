@@ -25,8 +25,9 @@ type ReliableWorkerClient interface {
 }
 
 type EventWithOrgId struct {
-	OrgId uuid.UUID    `json:"orgId"`
-	Event domain.Event `json:"event"`
+	OrgId                    uuid.UUID    `json:"orgId"`
+	Event                    domain.Event `json:"event"`
+	EnrollmentAdmissionAfter string       `json:"enrollmentAdmissionAfter,omitempty"`
 }
 
 type ClientOption func(*workerClient)
@@ -168,6 +169,7 @@ func (t *workerClient) enqueueWithError(ctx context.Context, orgId uuid.UUID, ev
 }
 
 var eventReasons = map[domain.EventReason]struct{}{
+	domain.EventReasonEnrollmentCredentialRevoked:        {},
 	domain.EventReasonResourceCreated:                    {},
 	domain.EventReasonResourceUpdated:                    {},
 	domain.EventReasonDeviceLabelReconciliationRequested: {},

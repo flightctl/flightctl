@@ -194,6 +194,81 @@ flightctl cancel imageexport my-export
 
 ---
 
+## flightctl revoke
+
+Revoke an issued enrollment credential.
+
+### Synopsis
+
+```shell
+flightctl revoke TYPE/NAME --reason <reason>
+flightctl revoke TYPE NAME --reason <reason>
+```
+
+### Arguments
+
+* `TYPE/NAME` or `TYPE NAME` - Resource type and name (both forms are accepted). Supported types:
+  * `certificatesigningrequest` (`csr`) - Enrollment credential CSR to revoke
+
+### Flags
+
+* `-r, --reason <reason>` - Required security reason for the revocation. The reason must be 1 to 1024 characters.
+
+### Description
+
+Revocation blocks new enrollment with the credential. Before the command returns
+success, Flight Control disables the enabled `EnrollmentApprovalPolicy` resources
+bound to that credential in the same organization.
+
+Revocation also denies pending Enrollment Requests bound to the credential and
+flags devices admitted with it. It does not evict devices or stop management
+certificate renewal. Revoking an already revoked credential succeeds without
+changing the original revocation.
+
+### Examples
+
+```shell
+# Revoke an enrollment credential
+flightctl revoke csr/my-enrollment-credential --reason "device compromised"
+
+# Use the type and name as separate arguments
+flightctl revoke certificatesigningrequest my-enrollment-credential --reason "device compromised"
+```
+
+### Exit Status
+
+* `0` - Success
+* Non-zero - Error
+
+---
+
+## flightctl override
+
+Dismiss a revoked enrollment credential flag on one Device.
+
+### Synopsis
+
+```shell
+flightctl override device/NAME --reason <reason>
+flightctl override device NAME --reason <reason>
+```
+
+### Flags
+
+* `-r, --reason <reason>` - Required audit reason for the dismissal. Provide 1 to 1024 characters with at least one non-whitespace character.
+
+### Description
+
+An administrator can dismiss the Device's flag. The server records the administrator, time, and reason. Repeating the command succeeds and preserves the first audit record. The revoked credential continues to block new enrollment.
+
+### Example
+
+```shell
+flightctl override device/my-device --reason "Reviewed device enrollment"
+```
+
+---
+
 ## Managing enrollment hook policies
 
 Manage the enrollment hook policy used when devices are approved for enrollment.

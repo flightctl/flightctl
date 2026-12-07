@@ -84,10 +84,16 @@ The event `details` contain `detailType: DeviceVulnerabilityCVE` with the follow
 | Category               | Event Reasons                                                                                  |
 |------------------------|------------------------------------------------------------------------------------------------|
 | **General**           | `ResourceCreated`, `ResourceCreationFailed`, `ResourceUpdated`, `ResourceUpdateFailed`, `ResourceDeleted`, `ResourceDeletionFailed` |
-| **Enrollment**        | `EnrollmentRequestApproved`, `EnrollmentRequestApprovalFailed`                                 |
+| **Enrollment**        | `EnrollmentRequestApproved`, `EnrollmentRequestApprovalFailed`, `EnrollmentCredentialRevoked`  |
 | **Fleet Rollouts**    | `FleetRolloutCreated`, `FleetRolloutStarted`, `FleetRolloutBatchCompleted`                     |
 | **Repositories**      | `RepositoryAccessible`, `RepositoryInaccessible`                                              |
 | **ResourceSync**      | `ResourceSyncAccessible`, `ResourceSyncInaccessible`, `ResourceSyncCommitDetected`, `ResourceSyncParsed`, `ResourceSyncParsingFailed`, `ResourceSyncSynced`, `ResourceSyncSyncFailed`, `ResourceSyncCompleted` |
+
+For an automatic approval, the `EnrollmentRequestApproved` event uses the `service:enrollment-approval-policy` actor. The event annotations record the details of the approval, including the policy that approved it.
+
+- `flightctl.io/enrollment-certificate-name` identifies the issuing enrollment credential.
+- `flightctl.io/enrollment-policy-name` identifies the policy that approved the request.
+- `flightctl.io/enrollment-policy-resource-version` identifies the policy revision evaluated at approval.
 
 ### Dependency sync events
 

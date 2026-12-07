@@ -5,7 +5,9 @@ import (
 )
 
 const (
-	DeviceConditionBootstrapReason = "Bootstrapping"
+	DeviceConditionBootstrapReason                  = "Bootstrapping"
+	EnrollmentCredentialRevokedReason               = "EnrollmentCredentialRevoked"
+	DeviceConditionUnsupportedConfigResourcesReason = "UnsupportedConfigResources"
 )
 
 // Adapted from apimachinery

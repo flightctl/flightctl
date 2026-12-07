@@ -11,6 +11,7 @@ import (
 type Device = v1beta1.Device
 type DeviceList = v1beta1.DeviceList
 type DeviceSpec = v1beta1.DeviceSpec
+type ConfigResource = v1beta1.ConfigResource
 type DeviceStatus = v1beta1.DeviceStatus
 
 // ========== Status Subtypes ==========
@@ -31,6 +32,9 @@ type DeviceSystemInfo = v1beta1.DeviceSystemInfo
 type CustomDeviceInfo = v1beta1.CustomDeviceInfo
 type DeviceCapabilities = v1beta1.DeviceCapabilities
 type DeviceEnrollmentHooksStatus = v1beta1.DeviceEnrollmentHooksStatus
+type DeviceEnrollmentCredentialStatus = v1beta1.DeviceEnrollmentCredentialStatus
+type DeviceEnrollmentCredentialOverride = v1beta1.DeviceEnrollmentCredentialOverride
+type DeviceEnrollmentCredentialOverrideRequest = v1beta1.DeviceEnrollmentCredentialOverrideRequest
 type EnrollmentHookSnapshot = v1beta1.EnrollmentHookSnapshot
 type EnrollmentHookSnapshotAction = v1beta1.EnrollmentHookSnapshotAction
 
@@ -38,6 +42,34 @@ type EnrollmentHookSnapshotAction = v1beta1.EnrollmentHookSnapshotAction
 
 type DeviceOsSpec = v1beta1.DeviceOsSpec
 type DeviceUpdatePolicySpec = v1beta1.DeviceUpdatePolicySpec
+
+// ========== Firmware Types ==========
+
+type FirmwareSpec = v1beta1.FirmwareSpec
+type FirmwareUpdaterSpec = v1beta1.FirmwareUpdaterSpec
+type FirmwareStatus = v1beta1.FirmwareStatus
+type FirmwareAttemptStatus = v1beta1.FirmwareAttemptStatus
+type FirmwareAttemptPhase = v1beta1.FirmwareAttemptPhase
+type FirmwareError = v1beta1.FirmwareError
+type FirmwareObservationBackend = v1beta1.FirmwareObservationBackend
+type FirmwareComponentStatus = v1beta1.FirmwareComponentStatus
+type FirmwareSupportStatus = v1beta1.FirmwareSupportStatus
+type FirmwareRecoveryAction = v1beta1.FirmwareRecoveryAction
+
+// FirmwareErrorReasonResourceLimitExceeded is the reason of a firmware error
+// that reports an exceeded resource budget.
+const FirmwareErrorReasonResourceLimitExceeded = v1beta1.FirmwareErrorReasonResourceLimitExceeded
+
+const (
+	FirmwareAttemptPhasePreparing        = v1beta1.FirmwareAttemptPhasePreparing
+	FirmwareAttemptPhaseWaitingForPolicy = v1beta1.FirmwareAttemptPhaseWaitingForPolicy
+	FirmwareAttemptPhaseStaging          = v1beta1.FirmwareAttemptPhaseStaging
+	FirmwareAttemptPhaseAwaitingReboot   = v1beta1.FirmwareAttemptPhaseAwaitingReboot
+	FirmwareAttemptPhaseVerifying        = v1beta1.FirmwareAttemptPhaseVerifying
+	FirmwareAttemptPhaseSucceeded        = v1beta1.FirmwareAttemptPhaseSucceeded
+	FirmwareAttemptPhaseFailed           = v1beta1.FirmwareAttemptPhaseFailed
+	FirmwareAttemptPhaseCanceled         = v1beta1.FirmwareAttemptPhaseCanceled
+)
 
 // ========== Operations ==========
 
@@ -233,6 +265,36 @@ func DeviceStatusOsMode(status *DeviceStatus) *OsModeType {
 		return status.Capabilities.OsMode
 	}
 	return nil
+}
+
+// FirmwareAttemptOutstanding reports whether a firmware attempt has not
+// reached a terminal phase (Succeeded, Failed or Canceled). An unrecognized
+// phase counts as outstanding, so an attempt is never treated as finished
+// unless it says so.
+func FirmwareAttemptOutstanding(attempt *FirmwareAttemptStatus) bool {
+	if attempt == nil {
+		return false
+	}
+	switch attempt.Phase {
+	case FirmwareAttemptPhaseSucceeded, FirmwareAttemptPhaseFailed, FirmwareAttemptPhaseCanceled:
+		return false
+	default:
+		return true
+	}
+}
+
+// DeviceRequiresFirmwareHold reports whether a device has firmware state that
+// reconciliation must not discard: desired firmware, or an outstanding
+// firmware attempt, including one that remains after desired firmware was
+// withdrawn. Terminal attempt history alone does not count.
+func DeviceRequiresFirmwareHold(device *Device) bool {
+	if device == nil {
+		return false
+	}
+	if device.Spec != nil && device.Spec.Firmware != nil {
+		return true
+	}
+	return device.Status != nil && device.Status.Firmware != nil && FirmwareAttemptOutstanding(device.Status.Firmware.Attempt)
 }
 
 // GetNextDeviceRenderedVersion calculates the next rendered version for a device.

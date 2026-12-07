@@ -12,10 +12,20 @@ import (
 
 	cacfg "github.com/flightctl/flightctl/internal/config/ca"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/flterrors"
 	fcrypto "github.com/flightctl/flightctl/pkg/crypto"
+	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 )
+
+func TestCredentialMutationsRejectNilBeforeLocking(t *testing.T) {
+	credentials := NewCertificateSigningRequestStore(nil, logrus.New(), cacfg.DefaultDeviceEnrollmentSignerName)
+	_, _, err := credentials.Update(t.Context(), uuid.Nil, nil)
+	require.ErrorIs(t, err, flterrors.ErrResourceIsNil)
+	_, _, _, err = credentials.CreateOrUpdate(t.Context(), uuid.Nil, nil)
+	require.ErrorIs(t, err, flterrors.ErrResourceIsNil)
+}
 
 // TestNewCertificateSigningRequestStore_ReturnsNonNilStore proves the
 // constructor builds a working Store without dialing the database. This also
@@ -102,4 +112,50 @@ func testCertificatePEM(t *testing.T) []byte {
 	certificatePEM, err := fcrypto.EncodeCertificatePEM(certificate)
 	require.NoError(t, err)
 	return certificatePEM
+}
+
+func TestPreserveExistingCertificateDigest(t *testing.T) {
+	digest := "certificate-digest"
+	unchangedCertificate := []byte("certificate")
+	changedCertificate := []byte("replacement")
+
+	tests := []struct {
+		name     string
+		existing *string
+		before   *[]byte
+		after    *[]byte
+		want     *string
+	}{
+		{
+			name:     "When the retained certificate is unchanged it should preserve the existing digest",
+			existing: &digest,
+			before:   &unchangedCertificate,
+			after:    &unchangedCertificate,
+			want:     &digest,
+		},
+		{
+			name:     "When the retained certificate changes it should not preserve the existing digest",
+			existing: &digest,
+			before:   &unchangedCertificate,
+			after:    &changedCertificate,
+		},
+		{
+			name:   "When no digest exists it should not fabricate one",
+			before: &unchangedCertificate,
+			after:  &unchangedCertificate,
+		},
+		{
+			name:     "When the certificate is absent it should not preserve a digest",
+			existing: &digest,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			before := &domain.CertificateSigningRequest{Status: &domain.CertificateSigningRequestStatus{Certificate: test.before}}
+			after := &domain.CertificateSigningRequest{Status: &domain.CertificateSigningRequestStatus{Certificate: test.after}}
+
+			require.Equal(t, test.want, preserveExistingCertificateDigest(test.existing, before, after))
+		})
+	}
 }

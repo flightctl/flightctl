@@ -122,7 +122,7 @@ func TestValidateUpdateScheduleCron(t *testing.T) {
 			schedule := UpdateSchedule{
 				At:                 tt.schedule,
 				TimeZone:           lo.ToPtr("America/New_York"),
-				StartGraceDuration: "30s",
+				StartGraceDuration: Duration("30s"),
 			}
 
 			errs := schedule.Validate()
@@ -131,6 +131,206 @@ func TestValidateUpdateScheduleCron(t *testing.T) {
 				return
 			}
 			require.Empty(errs)
+		})
+	}
+}
+
+func TestValidateUpdateScheduleForms(t *testing.T) {
+	validOneTimeWindows := lo.ToPtr([]OneTimeWindow{
+		{
+			Date:               "2026-11-15",
+			StartTime:          "22:00",
+			StartGraceDuration: "90m",
+		},
+	})
+
+	tests := []struct {
+		name     string
+		schedule UpdateSchedule
+		wantErr  bool
+	}{
+		{
+			name: "When one-time windows are provided without recurring fields it should pass",
+			schedule: UpdateSchedule{
+				OneTimeWindows: validOneTimeWindows,
+			},
+		},
+		{
+			name: "When recurring fields are provided it should pass",
+			schedule: UpdateSchedule{
+				At:                 CronExpression("0 4 * * 1"),
+				StartGraceDuration: Duration("1h"),
+			},
+		},
+		{
+			name: "When recurring and one-time fields are provided it should pass",
+			schedule: UpdateSchedule{
+				At:                 CronExpression("0 4 * * 1"),
+				StartGraceDuration: Duration("1h"),
+				OneTimeWindows:     validOneTimeWindows,
+			},
+		},
+		{
+			name: "When only at is provided it should fail",
+			schedule: UpdateSchedule{
+				At: CronExpression("0 4 * * 1"),
+			},
+			wantErr: true,
+		},
+		{
+			name: "When only start grace duration is provided it should fail",
+			schedule: UpdateSchedule{
+				StartGraceDuration: Duration("1h"),
+			},
+			wantErr: true,
+		},
+		{
+			name:     "When no schedule form is provided it should fail",
+			schedule: UpdateSchedule{},
+			wantErr:  true,
+		},
+		{
+			name: "When one-time windows are empty it should fail",
+			schedule: UpdateSchedule{
+				OneTimeWindows: lo.ToPtr([]OneTimeWindow{}),
+			},
+			wantErr: true,
+		},
+		{
+			name: "When a one-time window has invalid values it should fail",
+			schedule: UpdateSchedule{
+				OneTimeWindows: lo.ToPtr([]OneTimeWindow{
+					{
+						Date:               "2026-02-31",
+						StartTime:          "24:00",
+						StartGraceDuration: "invalid",
+					},
+				}),
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			errs := tt.schedule.Validate()
+			if tt.wantErr {
+				require.NotEmpty(t, errs)
+				return
+			}
+			require.Empty(t, errs)
+		})
+	}
+}
+
+func TestValidateUpdateScheduleOneTimeWindows(t *testing.T) {
+	tests := []struct {
+		name        string
+		schedule    UpdateSchedule
+		wantErrText string
+	}{
+		{
+			name: "When a one-time-only schedule is valid it should pass",
+			schedule: UpdateSchedule{
+				OneTimeWindows: lo.ToPtr([]OneTimeWindow{{
+					Date:               "2026-11-15",
+					StartTime:          "22:00",
+					StartGraceDuration: "90m",
+				}}),
+			},
+		},
+		{
+			name: "When a combined recurring and one-time schedule is valid it should pass",
+			schedule: UpdateSchedule{
+				At:                 CronExpression("0 4 * * 1"),
+				StartGraceDuration: Duration("1h"),
+				OneTimeWindows: lo.ToPtr([]OneTimeWindow{{
+					Date:               "2026-11-16",
+					StartTime:          "04:00",
+					StartGraceDuration: "2h",
+				}}),
+			},
+		},
+		{
+			name: "When the schedule is empty it should fail with a schedule error",
+			schedule: UpdateSchedule{
+				TimeZone: lo.ToPtr(TimeZone("UTC")),
+			},
+			wantErrText: "schedule",
+		},
+		{
+			name: "When a one-time date is invalid it should identify the date field",
+			schedule: UpdateSchedule{
+				OneTimeWindows: lo.ToPtr([]OneTimeWindow{{
+					Date:               "2026-02-30",
+					StartTime:          "22:00",
+					StartGraceDuration: "90m",
+				}}),
+			},
+			wantErrText: "oneTimeWindows[0].date",
+		},
+		{
+			name: "When a one-time start time is invalid it should identify the startTime field",
+			schedule: UpdateSchedule{
+				OneTimeWindows: lo.ToPtr([]OneTimeWindow{{
+					Date:               "2026-11-15",
+					StartTime:          "24:00",
+					StartGraceDuration: "90m",
+				}}),
+			},
+			wantErrText: "oneTimeWindows[0].startTime",
+		},
+		{
+			name: "When a one-time window omits both time fields it should fail",
+			schedule: UpdateSchedule{
+				OneTimeWindows: lo.ToPtr([]OneTimeWindow{{
+					Date:               "2026-11-15",
+					StartGraceDuration: "90m",
+				}}),
+			},
+			wantErrText: "oneTimeWindows[0].startTime",
+		},
+		{
+			name: "When a one-time duration is not positive it should identify the duration field",
+			schedule: UpdateSchedule{
+				OneTimeWindows: lo.ToPtr([]OneTimeWindow{{
+					Date:               "2026-11-15",
+					StartTime:          "22:00",
+					StartGraceDuration: "0s",
+				}}),
+			},
+			wantErrText: "oneTimeWindows[0].startGraceDuration",
+		},
+		{
+			name: "When a one-time duration uses an unsupported unit it should identify the duration field",
+			schedule: UpdateSchedule{
+				OneTimeWindows: lo.ToPtr([]OneTimeWindow{{
+					Date:               "2026-11-15",
+					StartTime:          "22:00",
+					StartGraceDuration: "1ms",
+				}}),
+			},
+			wantErrText: "oneTimeWindows[0].startGraceDuration",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			errs := tt.schedule.Validate()
+			if tt.wantErrText == "" {
+				require.Empty(t, errs)
+				return
+			}
+
+			require.NotEmpty(t, errs)
+			assert.Condition(t, func() bool {
+				for _, err := range errs {
+					if strings.Contains(err.Error(), tt.wantErrText) {
+						return true
+					}
+				}
+				return false
+			})
 		})
 	}
 }
@@ -193,9 +393,9 @@ func TestValidateUpdateScheduleTimeZone(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			schedule := UpdateSchedule{
-				At:                 "* * * * *",
+				At:                 CronExpression("* * * * *"),
 				TimeZone:           lo.ToPtr(tt.timeZone),
-				StartGraceDuration: "30s",
+				StartGraceDuration: Duration("30s"),
 			}
 
 			errs := schedule.Validate()
@@ -215,6 +415,7 @@ func TestValidateGraceDuration(t *testing.T) {
 		cronExpression string
 		duration       string
 		expectError    error
+		wantErrText    string
 	}{
 		{
 			name:           "graceDuration within interval",
@@ -254,6 +455,18 @@ func TestValidateGraceDuration(t *testing.T) {
 			duration:       "4h",              // shortest interval is 3 hours
 			expectError:    ErrStartGraceDurationExceedsCronInterval,
 		},
+		{
+			name:           "zero graceDuration should be rejected",
+			cronExpression: "0 * * * *",
+			duration:       "0s",
+			wantErrText:    "must be positive",
+		},
+		{
+			name:           "negative graceDuration should be rejected",
+			cronExpression: "0 * * * *",
+			duration:       "-1m",
+			wantErrText:    "must be positive",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -264,6 +477,10 @@ func TestValidateGraceDuration(t *testing.T) {
 			err = validateGraceDuration(schedule, tt.duration)
 			if tt.expectError != nil {
 				require.Error(err)
+				return
+			}
+			if tt.wantErrText != "" {
+				require.ErrorContains(err, tt.wantErrText)
 				return
 			}
 			require.NoError(err)
@@ -287,7 +504,7 @@ func TestValidateScheduleAndGraceDuration(t *testing.T) {
 		{
 			name:           "valid cron expression, invalid duration",
 			cronExpression: "0 * * * *", // every hr
-			duration:       "",
+			duration:       "invalid",
 			errMsg:         "invalid duration",
 		},
 		// basic case that is handled more in depth in the TestValidateGraceDuration cases
@@ -546,6 +763,24 @@ func TestValidateParametersInString(t *testing.T) {
 			paramString:    `{{if index .metadata.labels "my-key"}}yes{{end}}`,
 			containsParams: true,
 			expectError:    0,
+		},
+		{
+			name:           "deviceHasImageMode guard",
+			paramString:    `{{ if deviceHasImageMode }}quay.io/org/os:v2{{ end }}`,
+			containsParams: true,
+			expectError:    0,
+		},
+		{
+			name:           "deviceHasImageMode guard with a label reference in the body",
+			paramString:    `{{ if deviceHasImageMode }}quay.io/org/os:{{ .metadata.labels.version }}{{ end }}`,
+			containsParams: true,
+			expectError:    0,
+		},
+		{
+			name:           "deviceHasImageMode with an argument is rejected",
+			paramString:    `{{ if deviceHasImageMode .metadata.labels }}yes{{ end }}`,
+			containsParams: true,
+			expectError:    1,
 		},
 		{
 			name:           "excessive nesting depth is rejected",

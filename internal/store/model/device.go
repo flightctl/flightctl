@@ -35,6 +35,8 @@ type Device struct {
 	// keeping the tag prevents GORM from attempting a column type migration.
 	RenderedConfig *JSONField[json.RawMessage] `gorm:"type:jsonb"`
 
+	RenderedConfigResources *JSONField[json.RawMessage] `gorm:"type:jsonb"`
+
 	// Timestamp when the device was rendered
 	RenderTimestamp time.Time
 
@@ -88,10 +90,11 @@ type DeviceLabel struct {
 }
 
 type ServiceConditions struct {
-	Conditions      *[]domain.Condition           `json:"conditions,omitempty"`
-	DependencySync  *domain.DependencySyncStatus  `json:"dependencySync,omitempty"`
-	DeltaGeneration *domain.DeltaGenerationStatus `json:"deltaGeneration,omitempty"`
-	DeltaEstimates  *DeviceDeltaEstimates         `json:"deltaEstimates,omitempty"`
+	Conditions           *[]domain.Condition                      `json:"conditions,omitempty"`
+	EnrollmentCredential *domain.DeviceEnrollmentCredentialStatus `json:"enrollmentCredential,omitempty"`
+	DependencySync       *domain.DependencySyncStatus             `json:"dependencySync,omitempty"`
+	DeltaGeneration      *domain.DeltaGenerationStatus            `json:"deltaGeneration,omitempty"`
+	DeltaEstimates       *DeviceDeltaEstimates                    `json:"deltaEstimates,omitempty"`
 }
 
 // DeviceDeltaEstimates stores control-plane size estimates separately from
@@ -192,6 +195,7 @@ func (d *Device) mergeServiceConditions(status *domain.DeviceStatus) {
 		if d.ServiceConditions.Data.DependencySync != nil {
 			status.DependencySync = d.ServiceConditions.Data.DependencySync
 		}
+		status.EnrollmentCredential = d.ServiceConditions.Data.EnrollmentCredential
 		status.DeltaGeneration = d.ServiceConditions.Data.DeltaGeneration
 		deltaEstimates = d.ServiceConditions.Data.DeltaEstimates
 	}
@@ -240,6 +244,10 @@ func NewDeviceFromApiResource(resource *domain.Device) (*Device, error) {
 	if status.DeltaGeneration != nil {
 		serviceConditions.DeltaGeneration = status.DeltaGeneration
 		status.DeltaGeneration = nil
+	}
+	if status.EnrollmentCredential != nil {
+		serviceConditions.EnrollmentCredential = status.EnrollmentCredential
+		status.EnrollmentCredential = nil
 	}
 
 	var resourceVersion *int64
@@ -363,6 +371,15 @@ func (d *Device) ToApiResource(opts ...APIResourceOption) (*domain.Device, error
 				return nil, fmt.Errorf("unmarshal rendered config: %w", err)
 			}
 			spec.Config = &config
+		}
+		if data, err := decryptRenderedField(ctx, d.RenderedConfigResources); err != nil {
+			return nil, fmt.Errorf("decrypt rendered config resources: %w", err)
+		} else if data != nil {
+			var resources []domain.ConfigResource
+			if err := json.Unmarshal(data, &resources); err != nil {
+				return nil, fmt.Errorf("unmarshal rendered config resources: %w", err)
+			}
+			spec.ConfigResources = &resources
 		}
 		if data, err := decryptRenderedField(ctx, d.RenderedApplications); err != nil {
 			return nil, fmt.Errorf("decrypt rendered applications: %w", err)

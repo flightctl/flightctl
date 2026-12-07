@@ -2,7 +2,9 @@ package device
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
+	stdos "os"
 	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
@@ -14,6 +16,7 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/dependency"
 	"github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
+	firmwarepolicy "github.com/flightctl/flightctl/internal/agent/device/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/agent/device/hook"
 	imagepruning "github.com/flightctl/flightctl/internal/agent/device/image_pruning"
 	"github.com/flightctl/flightctl/internal/agent/device/lifecycle"
@@ -31,6 +34,9 @@ import (
 
 // Agent is responsible for managing the applications, configuration and status of the device.
 type Agent struct {
+	firmwarePolicy         *firmwarepolicy.Manager
+	firmwarePolicyUpdates  spec.Watcher
+	firmwarePolicyChecked  bool
 	name                   string
 	systemdClient          *client.Systemd
 	deviceWriter           fileio.Writer
@@ -57,8 +63,26 @@ type Agent struct {
 	statusUpdateInterval util.Duration
 	statusUpdateJitter   util.Duration
 
-	backoff wait.Backoff
-	log     *log.PrefixLogger
+	backoff               wait.Backoff
+	log                   *log.PrefixLogger
+	readyToUpdateVersion  string
+	policyBlockedVersion  string
+	pendingRollbackResult *spec.RollbackInfo
+}
+
+type AgentOption func(*Agent)
+
+func WithFirmwarePolicyReceiver(receiver *firmwarepolicy.Manager, updates spec.Watcher) AgentOption {
+	return func(a *Agent) {
+		a.firmwarePolicy = receiver
+		a.firmwarePolicyUpdates = updates
+	}
+}
+
+func WithPendingRollbackResult(result *spec.RollbackInfo) AgentOption {
+	return func(a *Agent) {
+		a.pendingRollbackResult = result
+	}
 }
 
 // NewAgent creates a new device agent.
@@ -89,8 +113,9 @@ func NewAgent(
 	criticalCh <-chan struct{},
 	backoff wait.Backoff,
 	log *log.PrefixLogger,
+	opts ...AgentOption,
 ) *Agent {
-	return &Agent{
+	agent := &Agent{
 		name:                   name,
 		systemdClient:          systemdClient,
 		deviceWriter:           deviceWriter,
@@ -118,6 +143,10 @@ func NewAgent(
 		backoff:                backoff,
 		log:                    log,
 	}
+	for _, opt := range opts {
+		opt(agent)
+	}
+	return agent
 }
 
 // Run starts the device agent reconciliation loop.
@@ -158,7 +187,44 @@ func (a *Agent) sync(ctx context.Context, current, desired *v1beta1.Device) erro
 	return nil
 }
 
+func (a *Agent) syncFirmwarePolicy() {
+	if a.firmwarePolicy != nil {
+		if !a.firmwarePolicyChecked {
+			for _, kind := range []spec.Type{spec.Current, spec.Desired, spec.Rollback} {
+				device, err := a.specManager.Read(kind)
+				if err != nil && !stderrors.Is(err, stdos.ErrNotExist) {
+					// An unreadable target cannot establish that firmware is unused.
+					a.firmwarePolicy.RequirePolicy()
+				}
+				a.requireFirmwarePolicy(device)
+			}
+			a.firmwarePolicyChecked = true
+		}
+		// Observe published targets before the download/update policy queue.
+		// A maintenance window must not delay authorization revocations.
+		for a.firmwarePolicyUpdates != nil {
+			device, ok, err := a.firmwarePolicyUpdates.TryPop()
+			if err != nil {
+				a.firmwarePolicy.RequirePolicy()
+				break
+			}
+			if !ok {
+				break
+			}
+			a.requireFirmwarePolicy(device)
+		}
+	}
+}
+
+func (a *Agent) requireFirmwarePolicy(device *v1beta1.Device) {
+	if device != nil && ((device.Spec != nil && device.Spec.Firmware != nil) ||
+		(device.Status != nil && device.Status.Firmware != nil && device.Status.Firmware.Attempt != nil)) {
+		a.firmwarePolicy.RequirePolicy()
+	}
+}
+
 func (a *Agent) syncDeviceSpec(ctx context.Context) {
+	a.syncFirmwarePolicy()
 	startTime := time.Now()
 	a.log.Trace("Starting sync of device spec")
 	defer func() {
@@ -175,9 +241,11 @@ func (a *Agent) syncDeviceSpec(ctx context.Context) {
 		return
 	}
 	if requeue {
+		a.reportQueuedPreparing(ctx, desired)
 		a.log.Trace("Requeueing spec")
 		return
 	}
+	a.policyBlockedVersion = ""
 
 	a.log.Debugf("Reconciling spec version %s", desired.Version())
 
@@ -196,21 +264,24 @@ func (a *Agent) syncDeviceSpec(ctx context.Context) {
 			if setErr := a.specManager.SetUpgradeFailed(desired.Version(), desired.SpecHash()); setErr != nil {
 				a.log.Errorf("Failed to set upgrade failed: %v", setErr)
 			}
-			if rbErr := a.rollbackDevice(ctx, current, desired, err, a.sync); rbErr != nil {
-				a.log.Errorf("Rollback did not complete cleanly: %v", rbErr)
-			}
-			a.handleSyncError(ctx, desired, err)
+			a.handleFailedUpgrade(ctx, current, desired, err)
 		}
 		return
 	}
 
 	if syncErr := a.sync(ctx, current, desired); syncErr != nil {
+		if !errors.Is(syncErr, errors.ErrUpdatePolicyNotReady) {
+			a.readyToUpdateVersion = ""
+		}
 		// if context is canceled return to exit the sync loop
 		if errors.Is(syncErr, context.Canceled) {
 			return
 		}
 
 		if !a.specManager.IsUpgrading() {
+			if a.failPendingRollback(ctx, syncErr) {
+				return
+			}
 			// if the device is not upgrading, we should never see a sync error
 			// because the device is in a steady state. this is a potential bug in
 			// the reconciliation loop if the error is not retryable.
@@ -235,20 +306,19 @@ func (a *Agent) syncDeviceSpec(ctx context.Context) {
 			a.handlePrefetchNotReady(ctx, syncErr)
 			return
 		}
+		if errors.Is(syncErr, errors.ErrUpdatePolicyNotReady) || errors.Is(syncErr, errors.ErrDownloadPolicyNotReady) {
+			a.log.Debugf("Waiting for update policy: %v", syncErr)
+			return
+		}
 
-		// Policy or critical resource alerts may defer update; in all cases, warn and roll back to the previous renderedVersion.
-		if errors.Is(syncErr, errors.ErrUpdatePolicyNotReady) || errors.Is(syncErr, errors.ErrDownloadPolicyNotReady) ||
-			errors.Is(syncErr, errors.ErrCriticalResourceAlert) {
+		// Critical resource alerts may defer update; in all cases, warn and roll back to the previous renderedVersion.
+		if errors.Is(syncErr, errors.ErrCriticalResourceAlert) {
 			a.log.Warnf("Requeuing version %s: %s", current.Version(), syncErr.Error())
 		} else {
 			a.log.Warnf("Attempting to rollback to previous renderedVersion: %s", current.Version())
 		}
 
-		if err := a.rollbackDevice(ctx, current, desired, syncErr, a.sync); err != nil {
-			a.log.Errorf("Rollback did not complete cleanly: %v", err)
-		}
-
-		a.handleSyncError(ctx, desired, syncErr)
+		a.handleFailedUpgrade(ctx, current, desired, syncErr)
 		return
 	}
 
@@ -280,6 +350,7 @@ func (a *Agent) syncDeviceSpec(ctx context.Context) {
 		}
 		a.pruningManager.RequestPrune()
 	} else {
+		a.confirmPendingRollback(ctx, desired)
 		a.log.Debug("No upgrade in progress, skipping status update")
 	}
 
@@ -336,16 +407,76 @@ func (a *Agent) handleMissingSpec(ctx context.Context, err error) bool {
 	return true
 }
 
-func (a *Agent) rollbackDevice(ctx context.Context, current, desired *v1beta1.Device, syncErr error, syncFn func(context.Context, *v1beta1.Device, *v1beta1.Device) error) error {
-	updateErr := a.statusManager.UpdateCondition(ctx, v1beta1.Condition{
-		Type:    v1beta1.ConditionTypeDeviceUpdating,
-		Status:  v1beta1.ConditionStatusTrue,
-		Reason:  string(v1beta1.UpdateStateRollingBack),
-		Message: "Device is rolling back to the previous renderedVersion: " + current.Version(),
-	})
-	if updateErr != nil {
-		a.log.Warnf("Failed setting status: %v", updateErr)
+func (a *Agent) handleFailedUpgrade(ctx context.Context, current, desired *v1beta1.Device, syncErr error) {
+	rebootPending, rollbackErr := a.rollbackDevice(ctx, current, desired, syncErr, a.sync)
+	if rollbackErr != nil {
+		a.log.Errorf("Rollback did not complete cleanly: %v", rollbackErr)
 	}
+	if rebootPending {
+		return
+	}
+	if rollbackErr == nil && errors.IsRetryable(syncErr) {
+		a.handleSyncError(ctx, desired, syncErr)
+		return
+	}
+
+	outcome := v1beta1.DeviceUpdateContextRollbackCompleted
+	cause := ""
+	if rollbackErr != nil {
+		outcome = v1beta1.DeviceUpdateContextRollbackFailed
+		cause = rollbackErr.Error()
+	}
+	a.pullConfigResolver.Cleanup()
+	a.prefetchManager.Cleanup()
+	originalError := formatSyncErrorMessage(desired, syncErr)
+	a.log.Error(fmt.Sprintf("Failed to update to renderedVersion: %s: %v", desired.Version(), syncErr), errors.FormatError(syncErr).Timestamp)
+	result := spec.RollbackInfo{
+		ErrorMessage: originalError,
+		Cause:        cause,
+		Outcome:      outcome,
+	}
+	if err := a.specManager.RecordRollbackResult(ctx, outcome, cause, originalError); err != nil {
+		a.log.Errorf("Failed to persist rollback result: %v", err)
+		a.pendingRollbackResult = &result
+		return
+	}
+	if err := reportTerminalRollback(ctx, a.statusManager, result); err != nil {
+		a.log.Warnf("Failed to report rollback result: %v", err)
+	}
+}
+
+func reportTerminalRollback(ctx context.Context, manager status.Manager, info spec.RollbackInfo) error {
+	_, err := manager.Update(ctx, status.SetCondition(v1beta1.Condition{
+		Type:    v1beta1.ConditionTypeDeviceUpdating,
+		Status:  v1beta1.ConditionStatusFalse,
+		Reason:  string(v1beta1.UpdateStateError),
+		Message: rollbackResultMessage(info),
+	}), func(deviceStatus *v1beta1.DeviceStatus) error {
+		deviceStatus.UpdateContext = &info.Outcome
+		return nil
+	})
+	return err
+}
+
+func rollbackResultMessage(info spec.RollbackInfo) string {
+	result := "rollback completed"
+	switch info.Outcome {
+	case v1beta1.DeviceUpdateContextRollbackFailed:
+		result = "rollback failed"
+	case v1beta1.DeviceUpdateContextRollbackTimedOut:
+		result = "rollback timed out"
+	}
+	if info.Cause != "" {
+		result += ": " + log.Truncate(info.Cause, 80)
+	}
+	if info.ErrorMessage == "" {
+		return result
+	}
+	return log.Truncate(info.ErrorMessage, status.MaxMessageLength-len(result)-5) + "; " + result
+}
+
+func (a *Agent) rollbackDevice(ctx context.Context, current, desired *v1beta1.Device, syncErr error, syncFn func(context.Context, *v1beta1.Device, *v1beta1.Device) error) (bool, error) {
+	a.reportRollingBack(ctx, current)
 
 	needsOSRollback := false
 	if !errors.IsRetryable(syncErr) && a.specManager.ShouldApplyOSImageUpdate() {
@@ -358,28 +489,56 @@ func (a *Agent) rollbackDevice(ctx context.Context, current, desired *v1beta1.De
 	}
 
 	if needsOSRollback {
-		if err := syncFn(ctx, desired, current); err != nil {
-			a.log.Warnf("Rollback sync completed with errors, proceeding with OS rollback: %v", err)
+		rollbackSyncErr := syncFn(ctx, desired, current)
+		if rollbackSyncErr != nil {
+			a.log.Warnf("Rollback sync completed with errors, proceeding with OS rollback: %v", rollbackSyncErr)
 		}
+		a.reportRollingBack(ctx, current)
 		syncMsg := formatSyncErrorMessage(desired, syncErr)
-		a.handleSyncError(ctx, desired, syncErr)
-		// Persisting the error is best-effort and must not prevent rebooting into the rollback OS.
-		if err := a.specManager.RecordRollbackError(ctx, syncMsg); err != nil {
+		// shortcut: a failed disk write can lose the original error after reboot;
+		// keep rebooting to recover the OS and add a second durable store if needed.
+		if rollbackSyncErr != nil {
+			if err := a.specManager.RecordRollbackResult(ctx, v1beta1.DeviceUpdateContextRollbackFailed, rollbackSyncErr.Error(), syncMsg); err != nil {
+				a.log.Errorf("Failed to persist rollback sync failure: %v", err)
+			}
+		} else if err := a.specManager.RecordRollbackError(ctx, syncMsg); err != nil {
 			a.log.Errorf("Failed to persist rollback error: %v", err)
 		}
 
 		rollbackDevice, err := a.specManager.Read(spec.Rollback)
 		if err != nil {
-			return fmt.Errorf("reading rollback spec for OS rollback: %w", err)
+			return false, fmt.Errorf("reading rollback spec for OS rollback: %w", err)
 		}
-		return a.rebootIntoRollbackOS(ctx, rollbackDevice.Spec, syncMsg)
+		if err := a.rebootIntoRollbackOS(ctx, rollbackDevice.Spec, syncMsg); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 
 	if err := a.specManager.Rollback(ctx); err != nil {
-		return err
+		return false, err
 	}
 
-	return syncFn(ctx, desired, current)
+	return false, syncFn(ctx, desired, current)
+}
+
+func (a *Agent) reportRollingBack(ctx context.Context, current *v1beta1.Device) {
+	_, err := a.statusManager.Update(ctx, func(deviceStatus *v1beta1.DeviceStatus) error {
+		if deviceStatus.Summary.Status == v1beta1.DeviceSummaryStatusRebooting {
+			// Unknown inherits the stored reboot summary; Online lets the server recalculate it.
+			deviceStatus.Summary.Status = v1beta1.DeviceSummaryStatusOnline
+			deviceStatus.Summary.Info = nil
+		}
+		return nil
+	}, status.SetCondition(v1beta1.Condition{
+		Type:    v1beta1.ConditionTypeDeviceUpdating,
+		Status:  v1beta1.ConditionStatusTrue,
+		Reason:  string(v1beta1.UpdateStateRollingBack),
+		Message: "Device is rolling back to the previous renderedVersion: " + current.Version(),
+	}))
+	if err != nil {
+		a.log.Warnf("Failed setting status: %v", err)
+	}
 }
 
 func (a *Agent) rebootIntoRollbackOS(ctx context.Context, rollbackSpec *v1beta1.DeviceSpec, syncMsg string) error {
@@ -396,17 +555,12 @@ func (a *Agent) rebootIntoRollbackOS(ctx context.Context, rollbackSpec *v1beta1.
 	_, updateErr := a.statusManager.Update(ctx, status.SetDeviceSummary(v1beta1.DeviceSummaryStatus{
 		Status: v1beta1.DeviceSummaryStatusRebooting,
 		Info:   lo.ToPtr(infoMsg),
-	}))
-	if updateErr != nil {
-		a.log.Warnf("Failed setting status: %v", updateErr)
-	}
-
-	updateErr = a.statusManager.UpdateCondition(ctx, v1beta1.Condition{
+	}), status.SetCondition(v1beta1.Condition{
 		Type:    v1beta1.ConditionTypeDeviceUpdating,
 		Status:  v1beta1.ConditionStatusTrue,
-		Reason:  string(v1beta1.UpdateStateRebooting),
+		Reason:  string(v1beta1.UpdateStateRollingBack),
 		Message: infoMsg,
-	})
+	}))
 	if updateErr != nil {
 		a.log.Warnf("Failed setting status: %v", updateErr)
 	}
@@ -459,8 +613,84 @@ func (a *Agent) statusUpdate(ctx context.Context) {
 		a.log.Tracef("Completed pushing device status in: %v", duration)
 	}()
 
+	a.retryPendingRollbackResult(ctx)
 	if err := a.statusManager.Sync(ctx); err != nil {
 		a.log.Errorf("Syncing status: %v", err)
+	}
+}
+
+func (a *Agent) retryPendingRollbackResult(ctx context.Context) {
+	if a.pendingRollbackResult == nil || a.pendingRollbackResult.Outcome == "" {
+		return
+	}
+	result := *a.pendingRollbackResult
+	if err := a.specManager.RecordRollbackResult(ctx, result.Outcome, result.Cause, result.ErrorMessage); err != nil {
+		a.log.Warnf("Retrying rollback result persistence: %v", err)
+		return
+	}
+	a.pendingRollbackResult = nil
+	if err := reportTerminalRollback(ctx, a.statusManager, result); err != nil {
+		a.log.Warnf("Failed to report persisted rollback result: %v", err)
+	}
+}
+
+func (a *Agent) failPendingRollback(ctx context.Context, syncErr error) bool {
+	if a.pendingRollbackResult == nil || a.pendingRollbackResult.Outcome != "" || errors.IsRetryable(syncErr) {
+		return false
+	}
+	a.pendingRollbackResult.Outcome = v1beta1.DeviceUpdateContextRollbackFailed
+	a.pendingRollbackResult.Cause = syncErr.Error()
+	a.retryPendingRollbackResult(ctx)
+	return true
+}
+
+func (a *Agent) confirmPendingRollback(ctx context.Context, desired *v1beta1.Device) {
+	if a.pendingRollbackResult == nil || a.pendingRollbackResult.Outcome != "" || desired == nil || desired.Spec == nil {
+		return
+	}
+	info := *a.pendingRollbackResult
+	if desired.Spec.Os != nil && desired.Spec.Os.Image != "" {
+		_, reconciled, err := a.specManager.CheckOsReconciliation(ctx)
+		if err != nil {
+			a.log.Warnf("Confirming OS rollback result: %v", err)
+			return
+		}
+		if !reconciled {
+			return
+		}
+	}
+	info.Outcome = v1beta1.DeviceUpdateContextRollbackCompleted
+	if err := a.specManager.RecordRollbackResult(ctx, info.Outcome, "", info.ErrorMessage); err != nil {
+		a.pendingRollbackResult = &info
+		a.log.Warnf("Persisting confirmed rollback result: %v", err)
+		return
+	}
+	a.pendingRollbackResult = nil
+	if err := reportTerminalRollback(ctx, a.statusManager, info); err != nil {
+		a.log.Warnf("Reporting confirmed rollback result: %v", err)
+	}
+}
+
+func (a *Agent) reportPreparing(ctx context.Context, desired *v1beta1.Device) bool {
+	a.pendingRollbackResult = nil
+	a.readyToUpdateVersion = ""
+	if err := a.statusManager.UpdateCondition(ctx, v1beta1.Condition{
+		Type:    v1beta1.ConditionTypeDeviceUpdating,
+		Status:  v1beta1.ConditionStatusTrue,
+		Reason:  string(v1beta1.UpdateStatePreparing),
+		Message: fmt.Sprintf("Device is preparing an update to renderedVersion: %s", desired.Version()),
+	}); err != nil {
+		a.log.Warnf("Failed setting status: %v", err)
+		return false
+	}
+	return true
+}
+
+func (a *Agent) reportQueuedPreparing(ctx context.Context, desired *v1beta1.Device) {
+	if desired != nil && a.policyBlockedVersion != desired.Version() {
+		if a.reportPreparing(ctx, desired) {
+			a.policyBlockedVersion = desired.Version()
+		}
 	}
 }
 
@@ -478,23 +708,13 @@ func (a *Agent) beforeUpdate(ctx context.Context, current, desired *v1beta1.Devi
 			fmt.Errorf("%w: %w", errors.WithElement("Memory"), errors.ErrCriticalResourceAlert))
 	}
 
-	if err := a.specManager.CheckPolicy(ctx, policy.Download, desired.Version()); err != nil {
-		return fmt.Errorf("%w: %w", errors.ErrComponentDownloadPolicy, err)
+	// Keep readiness visible when only the update-policy gate is being retried.
+	if a.specManager.IsUpgrading() && a.readyToUpdateVersion != desired.Version() {
+		a.reportPreparing(ctx, desired)
 	}
 
-	// the agent is validating the desired device spec and downloading
-	// dependencies. no changes have been made to the device's configuration
-	// yet.
-	if a.specManager.IsUpgrading() {
-		updateErr := a.statusManager.UpdateCondition(ctx, v1beta1.Condition{
-			Type:    v1beta1.ConditionTypeDeviceUpdating,
-			Status:  v1beta1.ConditionStatusTrue,
-			Reason:  string(v1beta1.UpdateStatePreparing),
-			Message: fmt.Sprintf("Device is preparing an update to renderedVersion: %s", desired.Version()),
-		})
-		if updateErr != nil {
-			a.log.Warnf("Failed setting status: %v", updateErr)
-		}
+	if err := a.specManager.CheckPolicy(ctx, policy.Download, desired.Version()); err != nil {
+		return fmt.Errorf("%w: %w", errors.ErrComponentDownloadPolicy, err)
 	}
 
 	a.pullConfigResolver.BeforeUpdate(desired.Spec)
@@ -539,13 +759,7 @@ func (a *Agent) beforeUpdate(ctx context.Context, current, desired *v1beta1.Devi
 		return fmt.Errorf("%w: %w", errors.ErrComponentHooks, err)
 	}
 
-	if err := a.specManager.CheckPolicy(ctx, policy.Update, desired.Version()); err != nil {
-		return fmt.Errorf("%w: %w", errors.ErrComponentUpdatePolicy, err)
-	}
-
-	// the agent has validated the desired spec, downloaded all dependencies,
-	// and is ready to update. no changes have been made to the device's
-	// configuration yet.
+	// Report readiness before the update-policy gate so a wait remains Staged.
 	if a.specManager.IsUpgrading() {
 		updateErr := a.statusManager.UpdateCondition(ctx, v1beta1.Condition{
 			Type:    v1beta1.ConditionTypeDeviceUpdating,
@@ -555,8 +769,15 @@ func (a *Agent) beforeUpdate(ctx context.Context, current, desired *v1beta1.Devi
 		})
 		if updateErr != nil {
 			a.log.Warnf("Failed setting status: %v", updateErr)
+		} else {
+			a.readyToUpdateVersion = desired.Version()
 		}
 	}
+
+	if err := a.specManager.CheckPolicy(ctx, policy.Update, desired.Version()); err != nil {
+		return fmt.Errorf("%w: %w", errors.ErrComponentUpdatePolicy, err)
+	}
+	a.readyToUpdateVersion = ""
 
 	return nil
 }

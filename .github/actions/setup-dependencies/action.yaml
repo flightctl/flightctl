@@ -32,7 +32,7 @@ runs:
         if: ${{ inputs.skip_package_install != 'true' }}
         uses: actions/setup-go@v5
         with:
-          go-version: '1.26.7'
+          go-version: '1.27.3'
           cache-dependency-path: go.sum
 
       - name: Prepare apt cache directory
@@ -111,7 +111,10 @@ runs:
             echo "Unsupported architecture: ${ARCH}" >&2
             exit 1
           fi
-          curl -fsSL -o /tmp/crun "https://github.com/containers/crun/releases/download/${CRUN_VERSION}/crun-${CRUN_VERSION}-linux-${CRUN_ARCH}"
+          # GitHub release downloads intermittently return a non-standard HTTP 618
+          # on hosted runners, so retry HTTP error responses as well as transport errors.
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 \
+            -o /tmp/crun "https://github.com/containers/crun/releases/download/${CRUN_VERSION}/crun-${CRUN_VERSION}-linux-${CRUN_ARCH}"
           echo "${CRUN_SHA256}  /tmp/crun" | sha256sum -c -
           sudo install -m 0755 /tmp/crun /usr/bin/crun
           rm -f /tmp/crun
@@ -130,7 +133,8 @@ runs:
             PROTOC_ARCH=aarch_64
             PROTOC_SHA256=6427349140e01f06e049e707a58709a4f221ae73ab9a0425bc4a00c8d0e1ab32
           fi
-          curl -Lo protoc.zip "https://github.com/protocolbuffers/protobuf/releases/download/v29.3/protoc-29.3-linux-${PROTOC_ARCH}.zip"
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 \
+            -o protoc.zip "https://github.com/protocolbuffers/protobuf/releases/download/v29.3/protoc-29.3-linux-${PROTOC_ARCH}.zip"
           echo "${PROTOC_SHA256}  protoc.zip" | sha256sum -c -
           sudo unzip -q -o protoc.zip bin/protoc -d /usr/local
           sudo chmod a+x /usr/local/bin/protoc

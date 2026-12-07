@@ -1,6 +1,6 @@
 # flightctl
 
-![Version: 0.1.1](https://img.shields.io/badge/Version-0.1.1-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: latest](https://img.shields.io/badge/AppVersion-latest-informational?style=flat-square)
+![Version: 0.1.3](https://img.shields.io/badge/Version-0.1.3-informational?style=flat-square) ![Type: application](https://img.shields.io/badge/Type-application-informational?style=flat-square) ![AppVersion: latest](https://img.shields.io/badge/AppVersion-latest-informational?style=flat-square)
 
 A helm chart for FlightControl
 
@@ -285,7 +285,7 @@ For more detailed configuration options, see the [Values](#values) section below
 | clusterCli.image.image | string | `"quay.io/openshift/origin-cli"` | Cluster CLI container image |
 | clusterCli.image.pullPolicy | string | `""` | Image pull policy for cluster CLI container |
 | clusterCli.image.tag | string | `"4.20.0"` | Cluster CLI image tag |
-| db | object | `{"builtin":{"additionalPVCLabels":null,"applicationUserSecretName":"","fsGroup":"","image":{"image":"quay.io/sclorg/postgresql-16-c9s","pullPolicy":"","tag":"20250214"},"masterUserSecretName":"","maxConnections":200,"migrationUserSecretName":"","resources":{"requests":{"cpu":"512m","memory":"512Mi"}},"selector":{"matchLabels":{}},"storage":{"size":"60Gi"},"volumeName":""},"external":{"applicationUserSecretName":"","hostname":"","migrationUserSecretName":"","port":5432,"sslmode":"","tlsConfigMapName":"","tlsSecretName":""},"name":"flightctl","type":"builtin"}` | Database Configuration |
+| db | object | `{"builtin":{"additionalPVCLabels":null,"applicationUserSecretName":"","fsGroup":"","image":{"image":"quay.io/sclorg/postgresql-16-c9s","pullPolicy":"","tag":"20250214"},"masterUserSecretName":"","maxConnections":200,"migrationUserSecretName":"","resources":{"requests":{"cpu":"512m","memory":"512Mi"}},"selector":{"matchLabels":{}},"storage":{"size":"60Gi"},"volumeName":""},"external":{"applicationUserSecretName":"","hostname":"","migrationUserSecretName":"","port":5432,"service":{"enabled":true},"sslmode":"","tlsConfigMapName":"","tlsSecretName":""},"name":"flightctl","type":"builtin"}` | Database Configuration |
 | db.builtin | object | `{"additionalPVCLabels":null,"applicationUserSecretName":"","fsGroup":"","image":{"image":"quay.io/sclorg/postgresql-16-c9s","pullPolicy":"","tag":"20250214"},"masterUserSecretName":"","maxConnections":200,"migrationUserSecretName":"","resources":{"requests":{"cpu":"512m","memory":"512Mi"}},"selector":{"matchLabels":{}},"storage":{"size":"60Gi"},"volumeName":""}` | Settings for builtin DB |
 | db.builtin.additionalPVCLabels | string | `nil` | Additional labels for DB PVCs. |
 | db.builtin.applicationUserSecretName | string | `""` | Database application user secret name containing username/password. If not provided, the secret will be generated |
@@ -305,6 +305,7 @@ For more detailed configuration options, see the [Values](#values) section below
 | db.external.hostname | string | `""` | External database hostname |
 | db.external.migrationUserSecretName | string | `""` | Database migration user secret name containing username/password. |
 | db.external.port | int | `5432` | Database port number |
+| db.external.service.enabled | bool | `true` | Create the flightctl-db ExternalName Service pointing to the external database hostname |
 | db.external.sslmode | string | `""` | SSL mode for database connections (disable, allow, prefer, require, verify-ca, verify-full) |
 | db.external.tlsConfigMapName | string | `""` | ConfigMap containing CA certificate (automatically mounted at /etc/ssl/postgres/) |
 | db.external.tlsSecretName | string | `""` | Secret containing client certificates (automatically mounted at /etc/ssl/postgres/) |
@@ -339,6 +340,8 @@ For more detailed configuration options, see the [Values](#values) section below
 | encryption.keys | list | `[{"file":"key","id":"default"}]` | List of available encryption keys. Old keys remain available for decryption during rotation. |
 | global.additionalPVCLabels | string | `nil` | Additional labels for PVCs. |
 | global.additionalRouteLabels | string | `nil` | Additional labels for routes. |
+| global.agentApiUrl | string | `""` | External URL of the agent API without a path, overriding the one constructed from baseDomain. IPv6 literal addresses are not supported. |
+| global.apiUrl | string | `""` | Base URL of the API, overriding the one constructed from baseDomain. IPv6 literal addresses are not supported. |
 | global.auth.aap.apiUrl | string | `""` | The URL of the AAP Gateway API endpoint |
 | global.auth.aap.authorizationUrl | string | `""` | OAuth2 authorization endpoint URL |
 | global.auth.aap.clientId | string | `""` | OAuth2 client ID |
@@ -378,9 +381,13 @@ For more detailed configuration options, see the [Values](#values) section below
 | global.auth.type | string | `""` | Type of authentication to use. Allowed values: 'k8s', 'oidc', 'aap', 'openshift', 'oauth2', or 'none'. When left empty (default and recommended), authentication type is auto-detected: 'openshift' on OpenShift clusters, 'k8s' otherwise. |
 | global.baseDomain | string | `""` | Base domain to construct the FQDN for the service endpoints. |
 | global.baseDomainTlsSecretName | string | `""` | Secret containing TLS ca/cert/key. It should be valid for *.${baseDomain}. This certificate is only used for non-mTLS endpoints, mTLS endpoints like agent-api, etc will use different certificates. |
+| global.cliArtifactsUrl | string | `""` | Base URL of the CLI artifacts, overriding the one constructed from baseDomain. IPv6 literal addresses are not supported. |
 | global.enableMulticlusterExtensions | string | `"auto"` | Enable MultiCluster Engine extensions - one of 'auto', 'true', 'false'. |
 | global.enableOpenShiftExtensions | string | `"auto"` | Enable OpenShift extensions - one of 'auto', 'true', 'false'. |
 | global.exposeServicesMethod | string | `"auto"` | How the Flight Control services should be exposed. Can be either 'auto', 'route', 'gateway' (experimental) or 'none' |
+| global.firmwareUpdaterCatalog | object | `{"configMapName":"","key":"updaters.yaml"}` | Administrator-owned firmware updater catalog input. This is independent of the application Catalog API. |
+| global.firmwareUpdaterCatalog.configMapName | string | `""` | Existing ConfigMap name in each runtime namespace. Empty uses retained database state. Use a new immutable ConfigMap name for each higher revision. |
+| global.firmwareUpdaterCatalog.key | string | `"updaters.yaml"` | ConfigMap data key containing the complete validated administrator catalog document. |
 | global.gateway | object | `{"gatewayClassName":"","ports":{"http":80,"tls":443}}` | Configuration for 'gateway' service exposure method |
 | global.gateway.gatewayClassName | string | `""` | Gateway API class name for gateway exposure method |
 | global.gateway.ports.http | int | `80` | HTTP port for Gateway API configuration |
@@ -393,6 +400,7 @@ For more detailed configuration options, see the [Values](#values) section below
 | global.routeExternalCertificate | string | `"auto"` | Whether to use generated TLS certificates on edge-terminated routes via externalCertificate. - auto: use externalCertificate for synchronous builtin certificates, or configure it after the generated Secret exists for asynchronous certificates. - true: use externalCertificate; with cert-manager, configure it after the generated Secret exists. - false: never use externalCertificate (rely on default router cert). |
 | global.sshKnownHosts.data | string | `""` | SSH known hosts file content for Git repository host key verification. |
 | global.storageClassName | string | `""` | Storage class name for the PVCs. Keep empty to use the default storage class. Note: for a component that also sets volumeName or selector.matchLabels for static PV binding, leaving this empty makes the chart render storageClassName: "" for that PVC instead of omitting the field — see the volumeName comments below. |
+| global.uiUrl | string | `""` | Base URL of the UI, overriding the one constructed from baseDomain. IPv6 literal addresses are not supported. |
 | imageBuilderApi | object | `{"enabled":true,"image":{"image":"quay.io/flightctl/flightctl-imagebuilder-api-el9","pullPolicy":"","tag":""}}` | ImageBuilder API Configuration |
 | imageBuilderApi.enabled | bool | `true` | Enable imagebuilder API service |
 | imageBuilderApi.image.image | string | `"quay.io/flightctl/flightctl-imagebuilder-api-el9"` | ImageBuilder API container image |
@@ -555,6 +563,23 @@ helm install my-flightctl oci://quay.io/flightctl/charts/flightctl -f values.acm
 # Combine multiple values files (later files override earlier ones)
 helm install my-flightctl oci://quay.io/flightctl/charts/flightctl -f values.yaml -f values.acm.yaml -f my-custom.yaml
 ```
+
+## Firmware updater catalog
+
+Set `global.firmwareUpdaterCatalog.configMapName` to an administrator-created
+ConfigMap containing the complete catalog under the data key selected by
+`global.firmwareUpdaterCatalog.key` (default `updaters.yaml`). The API process
+(including the agent API), worker, and periodic pods mount this input read-only.
+This configuration is independent of the application Catalog API.
+
+Provide identical ConfigMaps in the release namespace and, when different,
+`global.internalNamespace`. Use a new immutable ConfigMap name for each higher
+catalog revision so updating the Helm value rolls all authorization runtimes.
+There is no file watcher. Removing the ConfigMap name uses previously accepted
+database state; it does not erase authorization history or revoke releases.
+
+See the [updater catalog contract](../../../docs/developer/architecture/updater-catalog.md)
+for validation, retained revocations, failure recovery, and execution gates.
 
 ## Contributing
 

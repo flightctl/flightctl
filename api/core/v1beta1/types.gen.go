@@ -110,12 +110,14 @@ const (
 	ConditionTypeCertificateSigningRequestTPMVerified ConditionType = "TPMVerified"
 	ConditionTypeDeviceDecommissioning                ConditionType = "DeviceDecommissioning"
 	ConditionTypeDeviceDeltaPreparing                 ConditionType = "DeviceDeltaPreparing"
+	ConditionTypeDeviceEnrollmentCredentialRevoked    ConditionType = "EnrollmentCredentialRevoked"
 	ConditionTypeDeviceEnrollmentHooks                ConditionType = "EnrollmentHooks"
 	ConditionTypeDeviceLabelsSynced                   ConditionType = "LabelsSynced"
 	ConditionTypeDeviceMultipleOwners                 ConditionType = "MultipleOwners"
 	ConditionTypeDeviceSpecValid                      ConditionType = "SpecValid"
 	ConditionTypeDeviceUpdating                       ConditionType = "Updating"
 	ConditionTypeEnrollmentRequestApproved            ConditionType = "Approved"
+	ConditionTypeEnrollmentRequestAutoApprovalPending ConditionType = "AutoApprovalPending"
 	ConditionTypeEnrollmentRequestTPMVerified         ConditionType = "TPMVerified"
 	ConditionTypeFleetDeltaPreparing                  ConditionType = "FleetDeltaPreparing"
 	ConditionTypeFleetRolloutInProgress               ConditionType = "RolloutInProgress"
@@ -251,6 +253,13 @@ const (
 	DeviceSummaryStatusUnknown           DeviceSummaryStatusType = "Unknown"
 )
 
+// Defines values for DeviceUpdateContext.
+const (
+	DeviceUpdateContextRollbackCompleted DeviceUpdateContext = "RollbackCompleted"
+	DeviceUpdateContextRollbackFailed    DeviceUpdateContext = "RollbackFailed"
+	DeviceUpdateContextRollbackTimedOut  DeviceUpdateContext = "RollbackTimedOut"
+)
+
 // Defines values for DeviceUpdatedStatusType.
 const (
 	DeviceUpdatedStatusOutOfDate DeviceUpdatedStatusType = "OutOfDate"
@@ -314,6 +323,7 @@ const (
 	EventReasonDeviceVulnerabilityCVEWarning      EventReason = "DeviceVulnerabilityCVEWarning"
 	EventReasonEncryptionMigrationCompleted       EventReason = "EncryptionMigrationCompleted"
 	EventReasonEncryptionMigrationStarted         EventReason = "EncryptionMigrationStarted"
+	EventReasonEnrollmentCredentialRevoked        EventReason = "EnrollmentCredentialRevoked"
 	EventReasonEnrollmentHookFailed               EventReason = "EnrollmentHookFailed"
 	EventReasonEnrollmentHookManualOverride       EventReason = "EnrollmentHookManualOverride"
 	EventReasonEnrollmentHookNotifyFailed         EventReason = "EnrollmentHookNotifyFailed"
@@ -368,6 +378,37 @@ const (
 	FileOperationCreated FileOperation = "created"
 	FileOperationRemoved FileOperation = "removed"
 	FileOperationUpdated FileOperation = "updated"
+)
+
+// Defines values for FirmwareAttemptPhase.
+const (
+	FirmwareAttemptPhaseAwaitingReboot   FirmwareAttemptPhase = "AwaitingReboot"
+	FirmwareAttemptPhaseCanceled         FirmwareAttemptPhase = "Canceled"
+	FirmwareAttemptPhaseFailed           FirmwareAttemptPhase = "Failed"
+	FirmwareAttemptPhasePreparing        FirmwareAttemptPhase = "Preparing"
+	FirmwareAttemptPhaseStaging          FirmwareAttemptPhase = "Staging"
+	FirmwareAttemptPhaseSucceeded        FirmwareAttemptPhase = "Succeeded"
+	FirmwareAttemptPhaseVerifying        FirmwareAttemptPhase = "Verifying"
+	FirmwareAttemptPhaseWaitingForPolicy FirmwareAttemptPhase = "WaitingForPolicy"
+)
+
+// Defines values for FirmwareCancellationReason.
+const (
+	FirmwareCancellationReasonSuperseded FirmwareCancellationReason = "Superseded"
+)
+
+// Defines values for FirmwareComponentState.
+const (
+	FirmwareComponentStateActive  FirmwareComponentState = "Active"
+	FirmwareComponentStateFailed  FirmwareComponentState = "Failed"
+	FirmwareComponentStatePending FirmwareComponentState = "Pending"
+	FirmwareComponentStateUnknown FirmwareComponentState = "Unknown"
+)
+
+// Defines values for FirmwareComponentType.
+const (
+	FirmwareComponentTypeFirmware FirmwareComponentType = "firmware"
+	FirmwareComponentTypeOverlay  FirmwareComponentType = "overlay"
 )
 
 // Defines values for FleetRolloutBatchCompletedDetailsDetailType.
@@ -527,6 +568,25 @@ const (
 	ReferencedRepositoryUpdated ReferencedRepositoryUpdatedDetailsDetailType = "ReferencedRepositoryUpdated"
 )
 
+// Defines values for RegistryConfigConsumerType.
+const (
+	Container RegistryConfigConsumerType = "container"
+	HelmChart RegistryConfigConsumerType = "helm-chart"
+	HelmImage RegistryConfigConsumerType = "helm-image"
+	Os        RegistryConfigConsumerType = "os"
+)
+
+// Defines values for RegistryConfigResourceScheme.
+const (
+	RegistrySchemeHTTP  RegistryConfigResourceScheme = "http"
+	RegistrySchemeHTTPS RegistryConfigResourceScheme = "https"
+)
+
+// Defines values for RegistryConfigResourceType.
+const (
+	Registry RegistryConfigResourceType = "registry"
+)
+
 // Defines values for RepoSpecType.
 const (
 	RepoSpecTypeGit  RepoSpecType = "git"
@@ -546,6 +606,7 @@ const (
 	ResourceKindAuthProvider              ResourceKind = "AuthProvider"
 	ResourceKindCertificateSigningRequest ResourceKind = "CertificateSigningRequest"
 	ResourceKindDevice                    ResourceKind = "Device"
+	ResourceKindEnrollmentApprovalPolicy  ResourceKind = "EnrollmentApprovalPolicy"
 	ResourceKindEnrollmentRequest         ResourceKind = "EnrollmentRequest"
 	ResourceKindFleet                     ResourceKind = "Fleet"
 	ResourceKindRepository                ResourceKind = "Repository"
@@ -577,6 +638,7 @@ const (
 	SpecSelector                    ResourceUpdatedDetailsUpdatedFields = "spec.selector"
 	SpecTemplate                    ResourceUpdatedDetailsUpdatedFields = "spec.template"
 	StatusConditionsEnrollmentHooks ResourceUpdatedDetailsUpdatedFields = "status.conditions.EnrollmentHooks"
+	StatusFirmware                  ResourceUpdatedDetailsUpdatedFields = "status.firmware"
 )
 
 // Defines values for Rfc7662IntrospectionSpecType.
@@ -1112,6 +1174,9 @@ type CertificateSigningRequestStatus struct {
 
 	// IssuedAt Server-owned enrollment certificate publication time, immutable once published and unknown for historical issuance.
 	IssuedAt *time.Time `json:"issuedAt,omitempty"`
+
+	// Revocation Server-owned immutable enrollment credential revocation state.
+	Revocation *EnrollmentCertificateRevocation `json:"revocation,omitempty"`
 }
 
 // CheckRepositoryOciImageRequest Request to check if a specific OCI image is accessible in a registry.
@@ -1213,6 +1278,11 @@ type ConditionType string
 
 // ConfigProviderSpec defines model for ConfigProviderSpec.
 type ConfigProviderSpec struct {
+	union json.RawMessage
+}
+
+// ConfigResource Typed configuration intent for device components.
+type ConfigResource struct {
 	union json.RawMessage
 }
 
@@ -1482,6 +1552,33 @@ type DeviceDeltaApplyStatus struct {
 	Outcome DeviceDeltaApplyOutcomeType `json:"outcome"`
 }
 
+// DeviceEnrollmentCredentialOverride Immutable server-owned record of a revoked enrollment credential flag dismissal.
+type DeviceEnrollmentCredentialOverride struct {
+	// OverriddenAt The time at which the flag was dismissed.
+	OverriddenAt time.Time `json:"overriddenAt"`
+
+	// OverriddenBy The authenticated administrator who dismissed the flag.
+	OverriddenBy string `json:"overriddenBy"`
+
+	// Reason The administrator's reason for dismissing the flag.
+	Reason string `json:"reason"`
+}
+
+// DeviceEnrollmentCredentialOverrideRequest Request to dismiss the revoked enrollment credential flag on a device.
+type DeviceEnrollmentCredentialOverrideRequest struct {
+	// Reason The administrator's reason for dismissing the flag.
+	Reason string `json:"reason"`
+}
+
+// DeviceEnrollmentCredentialStatus Server-owned enrollment credential revocation state for a device.
+type DeviceEnrollmentCredentialStatus struct {
+	// Override Immutable server-owned record of a revoked enrollment credential flag dismissal.
+	Override *DeviceEnrollmentCredentialOverride `json:"override,omitempty"`
+
+	// Revoked Whether the credential that admitted the device was revoked.
+	Revoked bool `json:"revoked"`
+}
+
 // DeviceEnrollmentHooksStatus Enrollment hooks state for a device.
 type DeviceEnrollmentHooksStatus struct {
 	// Snapshot Immutable non-secret copy of EnrollmentHookPolicy fields captured at approval time.
@@ -1719,11 +1816,17 @@ type DeviceSpec struct {
 	// Config List of config providers.
 	Config *[]ConfigProviderSpec `json:"config,omitempty"`
 
+	// ConfigResources Configuration resources that the agent translates into component-specific settings.
+	ConfigResources *[]ConfigResource `json:"configResources,omitempty"`
+
 	// Consoles The list of active console sessions.
 	Consoles *[]DeviceConsole `json:"consoles,omitempty"`
 
 	// Decommissioning Metadata about a device decommissioning request.
 	Decommissioning *DeviceDecommission `json:"decommissioning,omitempty"`
+
+	// Firmware FirmwareSpec declares the desired firmware of a device: the approved updater release that applies it, the qualified firmware profile, the version intent of each managed firmware component and the device tree overlays that must be active. When firmware is absent, the device firmware is unmanaged and its installed firmware is left unchanged.
+	Firmware *FirmwareSpec `json:"firmware,omitempty"`
 
 	// Os Either a specific OCI image reference, or a reference to a catalog item version that can be resolved to an OCI image ref.
 	Os *DeviceOsSpec `json:"os,omitempty"`
@@ -1764,8 +1867,14 @@ type DeviceStatus struct {
 	// DependencySync DependencySyncStatus represents the synchronization fingerprints for external dependencies of a device, captured at render time.
 	DependencySync *DependencySyncStatus `json:"dependencySync,omitempty"`
 
+	// EnrollmentCredential Server-owned enrollment credential revocation state for a device.
+	EnrollmentCredential *DeviceEnrollmentCredentialStatus `json:"enrollmentCredential,omitempty"`
+
 	// EnrollmentHooks Enrollment hooks state for a device.
 	EnrollmentHooks *DeviceEnrollmentHooksStatus `json:"enrollmentHooks,omitempty"`
+
+	// Firmware FirmwareStatus reports firmware support on the device, the current or most recent firmware attempt and the observed state of each firmware component and overlay.
+	Firmware *FirmwareStatus `json:"firmware,omitempty"`
 
 	// Integrity Summary status of the integrity of the device.
 	Integrity DeviceIntegrityStatus `json:"integrity"`
@@ -1793,6 +1902,9 @@ type DeviceStatus struct {
 
 	// Systemd List of systemd unit statuses.
 	Systemd *[]SystemdUnitStatus `json:"systemd,omitempty"`
+
+	// UpdateContext Reported terminal rollback result. Present only with an Updating condition whose status is False and reason is Error.
+	UpdateContext *DeviceUpdateContext `json:"updateContext,omitempty"`
 
 	// Updated Current status of the device update.
 	Updated DeviceUpdatedStatus `json:"updated"`
@@ -1823,6 +1935,9 @@ type DeviceSystemInfo struct {
 
 	// BootcVersion Version reported by `bootc --version`. Absent when bootc is not installed or the version command fails.
 	BootcVersion *string `json:"bootcVersion,omitempty"`
+
+	// ConfigResourcesSupported Whether the agent supports registry configuration resources. Only true permits generated registry configuration resources. Omitted when the agent does not report support.
+	ConfigResourcesSupported *bool `json:"configResourcesSupported,omitempty"`
 
 	// CustomInfo User-defined information about the device.
 	CustomInfo *CustomDeviceInfo `json:"customInfo,omitempty"`
@@ -1871,12 +1986,15 @@ type DeviceSystemInfoSummaryStatus struct {
 	Status SystemInfoSummaryStatusType `json:"status"`
 }
 
+// DeviceUpdateContext Reported terminal rollback result. Present only with an Updating condition whose status is False and reason is Error.
+type DeviceUpdateContext string
+
 // DeviceUpdatePolicySpec Specifies the policy for managing device updates, including when updates should be downloaded and applied.
 type DeviceUpdatePolicySpec struct {
-	// DownloadSchedule Defines the schedule for automatic downloading and updates, including timing and optional timeout.
+	// DownloadSchedule Defines a schedule for an activity. A schedule may contain a complete recurring definition (at and startGraceDuration), one or more oneTimeWindows, or both. at and startGraceDuration must be provided together. The schedule-level timeZone applies to the recurring schedule and to all one-time windows in this object.
 	DownloadSchedule *UpdateSchedule `json:"downloadSchedule,omitempty"`
 
-	// UpdateSchedule Defines the schedule for automatic downloading and updates, including timing and optional timeout.
+	// UpdateSchedule Defines a schedule for an activity. A schedule may contain a complete recurring definition (at and startGraceDuration), one or more oneTimeWindows, or both. at and startGraceDuration must be provided together. The schedule-level timeZone applies to the recurring schedule and to all one-time windows in this object.
 	UpdateSchedule *UpdateSchedule `json:"updateSchedule,omitempty"`
 }
 
@@ -1978,6 +2096,108 @@ type Duration = string
 
 // EncodingType Specifies the encoding type used for data representation.
 type EncodingType string
+
+// EnrollmentApprovalPolicy Tenant-scoped enrollment approval policy.
+type EnrollmentApprovalPolicy struct {
+	// ApiVersion APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources.
+	ApiVersion ApiVersion `json:"apiVersion"`
+
+	// Kind REST resource kind.
+	Kind string `json:"kind"`
+
+	// Metadata ObjectMeta is metadata that all persisted resources must have, which includes all objects users must create.
+	Metadata ObjectMeta `json:"metadata"`
+
+	// Spec Administrative enrollment policy configuration.
+	Spec EnrollmentApprovalPolicySpec `json:"spec"`
+
+	// Status Server-owned enrollment policy accounting.
+	Status *EnrollmentApprovalPolicyStatus `json:"status,omitempty"`
+}
+
+// EnrollmentApprovalPolicyList Tenant-scoped collection of enrollment approval policies.
+type EnrollmentApprovalPolicyList struct {
+	// ApiVersion APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources.
+	ApiVersion ApiVersion `json:"apiVersion"`
+
+	// Items Enrollment approval policies in this tenant.
+	Items []EnrollmentApprovalPolicy `json:"items"`
+
+	// Kind REST resource kind.
+	Kind string `json:"kind"`
+
+	// Metadata ListMeta describes metadata that synthetic resources must have, including lists and various status objects. A resource may have only one of {ObjectMeta, ListMeta}.
+	Metadata ListMeta `json:"metadata"`
+}
+
+// EnrollmentApprovalPolicyPatchOp A JSON Patch operation supported by enrollment approval policies.
+type EnrollmentApprovalPolicyPatchOp = PatchRequestOp
+
+// EnrollmentApprovalPolicyPatchRequest Policy patch operations, including null values for optional limits.
+type EnrollmentApprovalPolicyPatchRequest = []struct {
+	// Op A JSON Patch operation supported by enrollment approval policies.
+	Op EnrollmentApprovalPolicyPatchOp `json:"op"`
+
+	// Path A JSON Pointer path.
+	Path string `json:"path"`
+
+	// Value The value to add, replace, or test. A remove operation may omit the value.
+	Value EnrollmentApprovalPolicyPatchValue `json:"value,omitempty"`
+}
+
+// EnrollmentApprovalPolicySpec Administrative enrollment policy configuration.
+type EnrollmentApprovalPolicySpec struct {
+	// AllowedIncomingLabels Exact incoming label keys permitted to supplement static device labels.
+	AllowedIncomingLabels *[]string `json:"allowedIncomingLabels,omitempty"`
+
+	// ApprovalLimit Lifetime automatic approval cap; absent or null is unlimited and zero blocks approvals.
+	ApprovalLimit *int32 `json:"approvalLimit,omitempty"`
+
+	// AutoApprovalWindowDays Optional issuance-relative window in whole days. An enabled policy with a window requires authoritative credential issuance time.
+	AutoApprovalWindowDays *int32 `json:"autoApprovalWindowDays,omitempty"`
+
+	// CertificateName Immutable name of an enrollment credential CSR in this tenant. An enabled policy requires a currently valid, issued, unrevoked credential.
+	CertificateName string `json:"certificateName"`
+
+	// DeviceLabels Static labels assigned to automatically approved devices; may be empty.
+	DeviceLabels map[string]string `json:"deviceLabels"`
+
+	// Enabled Whether this policy participates in automatic approval. Defaults to false.
+	Enabled bool `json:"enabled,omitempty"`
+
+	// MatchExpression Restricted boolean CEL expression. The server validates it when creating an enabled policy, enabling a policy, or changing the expression of an enabled policy.
+	MatchExpression string `json:"matchExpression"`
+
+	// RequireTPMVerification Whether server-verified TPM identity is required. Defaults to false.
+	RequireTPMVerification bool `json:"requireTPMVerification,omitempty"`
+}
+
+// EnrollmentApprovalPolicyStatus Server-owned enrollment policy accounting.
+type EnrollmentApprovalPolicyStatus struct {
+	// EnrollmentCount Server-owned lifetime count of committed automatic approvals, initialized to zero.
+	EnrollmentCount int64 `json:"enrollmentCount"`
+}
+
+// EnrollmentCertificateRevocation Immutable server-owned enrollment credential revocation state.
+type EnrollmentCertificateRevocation struct {
+	// FlaggingCompletedAt The time at which affected-device flagging completed.
+	FlaggingCompletedAt *time.Time `json:"flaggingCompletedAt,omitempty"`
+
+	// Reason The security reason supplied by the authenticated actor.
+	Reason string `json:"reason"`
+
+	// RevokedAt The time at which the enrollment credential was revoked.
+	RevokedAt time.Time `json:"revokedAt"`
+
+	// RevokedBy The authenticated actor that revoked the enrollment credential.
+	RevokedBy string `json:"revokedBy"`
+}
+
+// EnrollmentCertificateRevocationRequest Request to revoke an issued enrollment credential.
+type EnrollmentCertificateRevocationRequest struct {
+	// Reason The security reason for revoking the enrollment credential.
+	Reason string `json:"reason"`
+}
 
 // EnrollmentConfig defines model for EnrollmentConfig.
 type EnrollmentConfig struct {
@@ -2199,6 +2419,12 @@ type EnrollmentRequestStatus struct {
 
 	// EnrollmentCertificateName Optional tenant-local enrollment credential CSR reference. Consumers must resolve authoritative state before use; absence does not prevent enrollment.
 	EnrollmentCertificateName *string `json:"enrollmentCertificateName,omitempty"`
+
+	// EnrollmentPolicyName The enrollment approval policy that approved this request.
+	EnrollmentPolicyName *string `json:"enrollmentPolicyName,omitempty"`
+
+	// EnrollmentPolicyResourceVersion The resource version of the enrollment approval policy used for automatic approval.
+	EnrollmentPolicyResourceVersion *string `json:"enrollmentPolicyResourceVersion,omitempty"`
 }
 
 // EnrollmentService EnrollmentService contains information about how to communicate with a Flight Control enrollment service.
@@ -2342,6 +2568,348 @@ type FileSpec struct {
 
 	// User The file's owner, specified either as a name or numeric ID. Defaults to "root".
 	User Username `json:"user,omitempty"`
+}
+
+// FirmwareActualState FirmwareActualState reports the firmware observed on the device. Values that cannot be observed are absent.
+type FirmwareActualState struct {
+	// Active Whether an overlay has been verified active by its activation check.
+	Active *bool `json:"active,omitempty"`
+
+	// RawVersion Firmware version text as reported by the device firmware.
+	RawVersion *string `json:"rawVersion,omitempty"`
+
+	// Version Observed firmware version.
+	Version *string `json:"version,omitempty"`
+}
+
+// FirmwareAttemptPhase Phase of a firmware attempt. Succeeded, Failed and Canceled are terminal phases.
+type FirmwareAttemptPhase string
+
+// FirmwareAttemptStatus FirmwareAttemptStatus reports the current or most recent firmware attempt. An attempt canceled because newer desired firmware superseded it keeps its own identity; a cancellation is neither a successful nor a failed activation.
+type FirmwareAttemptStatus struct {
+	// CancellationReason Reason a firmware attempt was canceled. It is required when the attempt phase is Canceled.
+	CancellationReason *FirmwareCancellationReason `json:"cancellationReason,omitempty"`
+
+	// Changed Whether the attempt has changed firmware or boot configuration on the device.
+	Changed bool `json:"changed"`
+
+	// Error FirmwareError describes a firmware failure.
+	Error *FirmwareError `json:"error,omitempty"`
+
+	// Id Identifier of the attempt.
+	Id string `json:"id"`
+
+	// Phase Phase of a firmware attempt. Succeeded, Failed and Canceled are terminal phases.
+	Phase FirmwareAttemptPhase `json:"phase"`
+
+	// Recovery Recovery actions available to the operator.
+	Recovery []FirmwareRecoveryAction `json:"recovery"`
+
+	// RenderedVersion Rendered device version that the attempt applies.
+	RenderedVersion string `json:"renderedVersion"`
+
+	// RetryGeneration Retry generation that the attempt consumed.
+	RetryGeneration int64 `json:"retryGeneration"`
+
+	// SpecHash Hash of the firmware specification that the attempt applies.
+	SpecHash string `json:"specHash"`
+
+	// StartedAt Time at which the attempt started.
+	StartedAt time.Time `json:"startedAt"`
+
+	// UpdatedAt Time at which the attempt status last changed.
+	UpdatedAt time.Time `json:"updatedAt"`
+
+	// Updater FirmwareAttemptUpdater identifies the updater release pinned for an attempt. It is absent when the attempt was rejected before an updater release was selected.
+	Updater *FirmwareAttemptUpdater `json:"updater,omitempty"`
+}
+
+// FirmwareAttemptUpdater FirmwareAttemptUpdater identifies the updater release pinned for an attempt. It is absent when the attempt was rejected before an updater release was selected.
+type FirmwareAttemptUpdater struct {
+	// BuildDigest Digest of the immutable delivery image of the updater release.
+	BuildDigest string `json:"buildDigest"`
+
+	// ConfigDigest Digest of the updater configuration that the attempt applies.
+	ConfigDigest string `json:"configDigest"`
+
+	// ManifestDigest Digest of the verified extraction manifest of the updater package. It is required before the updater changes the device.
+	ManifestDigest *string `json:"manifestDigest,omitempty"`
+
+	// Name Name of the updater.
+	Name string `json:"name"`
+
+	// Protocol Version of the firmware workflow protocol that the updater release implements.
+	Protocol int `json:"protocol"`
+
+	// SchemaDigest Digest of the configuration schema that the attempt was validated against.
+	SchemaDigest string `json:"schemaDigest"`
+
+	// Version Version of the updater release.
+	Version string `json:"version"`
+}
+
+// FirmwareBudgetKey Name of the resource budget that a ResourceLimitExceeded failure exceeded. It is required when the reason is ResourceLimitExceeded and must be absent for every other reason. The updater release defines the valid budget names.
+type FirmwareBudgetKey = string
+
+// FirmwareCancellationReason Reason a firmware attempt was canceled. It is required when the attempt phase is Canceled.
+type FirmwareCancellationReason string
+
+// FirmwareComponentSpec FirmwareComponentSpec declares the version intent for one firmware component.
+type FirmwareComponentSpec struct {
+	// ArtifactDigest SHA-256 digest of the artifact to select when several artifacts provide the requested version.
+	ArtifactDigest *string `json:"artifactDigest,omitempty"`
+
+	// Name Name of the firmware component, a lowercase RFC 1123 label. It must be unique across the components and overlays of the firmware specification.
+	Name string `json:"name"`
+
+	// Version FirmwareVersionConstraints expresses version intent using the firmware's own version semantics rather than semantic versioning. Set at least one of exact, minimum or maximum, or set latest to true. All set constraints apply together. Versions are compared by the updater on the device, not by the service.
+	Version FirmwareVersionConstraints `json:"version"`
+}
+
+// FirmwareComponentState Observed state of a firmware component or overlay.
+type FirmwareComponentState string
+
+// FirmwareComponentStatus FirmwareComponentStatus reports the selected and the observed state of one firmware component or overlay. Selected and observed values are reported separately, and an observed value that is not known is absent.
+type FirmwareComponentStatus struct {
+	// Actual FirmwareActualState reports the firmware observed on the device. Values that cannot be observed are absent.
+	Actual *FirmwareActualState `json:"actual,omitempty"`
+
+	// BootID Boot ID of the device when the component was observed.
+	BootID string `json:"bootID"`
+
+	// Error FirmwareError describes a firmware failure.
+	Error *FirmwareError `json:"error,omitempty"`
+
+	// Managed Whether the firmware specification manages the component.
+	Managed bool `json:"managed"`
+
+	// Name Name of the firmware component or overlay.
+	Name string `json:"name"`
+
+	// Observation FirmwareObservation carries evidence about a firmware component or overlay observed on the device.
+	Observation *FirmwareObservation `json:"observation,omitempty"`
+
+	// ObservedAt Time at which the component was observed.
+	ObservedAt time.Time `json:"observedAt"`
+
+	// Selected FirmwareSelectedArtifact identifies the artifact selected for a firmware component or overlay.
+	Selected *FirmwareSelectedArtifact `json:"selected,omitempty"`
+
+	// State Observed state of a firmware component or overlay.
+	State FirmwareComponentState `json:"state"`
+
+	// Type Type of a firmware status entry, either a firmware component or a device tree overlay.
+	Type FirmwareComponentType `json:"type"`
+}
+
+// FirmwareComponentType Type of a firmware status entry, either a firmware component or a device tree overlay.
+type FirmwareComponentType string
+
+// FirmwareError FirmwareError describes a firmware failure.
+type FirmwareError struct {
+	// Component Name of the affected firmware component or overlay, when known.
+	Component *string `json:"component,omitempty"`
+
+	// ExceededBudget Name of the resource budget that a ResourceLimitExceeded failure exceeded. It is required when the reason is ResourceLimitExceeded and must be absent for every other reason. The updater release defines the valid budget names.
+	ExceededBudget *FirmwareBudgetKey `json:"exceededBudget,omitempty"`
+
+	// Message Human-readable description of the failure.
+	Message string `json:"message"`
+
+	// Phase Phase of a firmware attempt. Succeeded, Failed and Canceled are terminal phases.
+	Phase *FirmwareAttemptPhase `json:"phase,omitempty"`
+
+	// Reason Machine-readable reason for the failure. ResourceLimitExceeded is the reason for every failure caused by exceeding a resource budget of the updater release, and such an error must name the budget in exceededBudget.
+	Reason string `json:"reason"`
+
+	// Retryable Whether the agent retries preparation automatically. It does not permit retrying activation.
+	Retryable bool `json:"retryable"`
+}
+
+// FirmwareObservation FirmwareObservation carries evidence about a firmware component or overlay observed on the device.
+type FirmwareObservation struct {
+	// Backend FirmwareObservationBackend carries updater-specific observation data and identifies the schema that defines it.
+	Backend *FirmwareObservationBackend `json:"backend,omitempty"`
+
+	// ProducerIdentity Identity of the component that produced the observation, when known.
+	ProducerIdentity *string `json:"producerIdentity,omitempty"`
+}
+
+// FirmwareObservationBackend FirmwareObservationBackend carries updater-specific observation data and identifies the schema that defines it.
+type FirmwareObservationBackend struct {
+	// Data Updater-specific observation data. The observation schema identified by updater and schemaDigest defines every allowed field.
+	Data map[string]interface{} `json:"data"`
+
+	// SchemaDigest Digest of the observation schema that defines data.
+	SchemaDigest string `json:"schemaDigest"`
+
+	// Updater Name of the updater that produced the observation.
+	Updater string `json:"updater"`
+}
+
+// FirmwareOverlayCompatibility FirmwareOverlayCompatibility names a firmware component and, optionally, the range of its versions that an overlay is compatible with.
+type FirmwareOverlayCompatibility struct {
+	// Component Name of the firmware component.
+	Component string `json:"component"`
+
+	// Exact Exact compatible firmware version.
+	Exact *string `json:"exact,omitempty"`
+
+	// Maximum Highest compatible firmware version.
+	Maximum *string `json:"maximum,omitempty"`
+
+	// Minimum Lowest compatible firmware version.
+	Minimum *string `json:"minimum,omitempty"`
+}
+
+// FirmwareOverlaySpec FirmwareOverlaySpec declares a required device tree overlay and the firmware it is compatible with. The updater configuration defines the overlay's artifact source, format and signature.
+type FirmwareOverlaySpec struct {
+	// CompatibleFirmware Firmware components, and optionally their version ranges, that the overlay is compatible with.
+	CompatibleFirmware []FirmwareOverlayCompatibility `json:"compatibleFirmware"`
+
+	// Name Name of the overlay. It must be unique across the components and overlays of the firmware specification.
+	Name string `json:"name"`
+}
+
+// FirmwareRecoveryAction FirmwareRecoveryAction describes an operator action that recovers from a firmware failure.
+type FirmwareRecoveryAction struct {
+	// Code Identifier of the recovery action.
+	Code string `json:"code"`
+
+	// DocumentationURL Link to documentation for the recovery action.
+	DocumentationURL *string `json:"documentationURL,omitempty"`
+
+	// Message Description of the recovery action.
+	Message string `json:"message"`
+
+	// RequiresPhysicalAccess Whether the recovery action requires physical access to the device.
+	RequiresPhysicalAccess bool `json:"requiresPhysicalAccess"`
+}
+
+// FirmwareSelectedArtifact FirmwareSelectedArtifact identifies the artifact selected for a firmware component or overlay.
+type FirmwareSelectedArtifact struct {
+	// Source FirmwareSelectedSource identifies where a selected artifact comes from and its immutable digest, without credentials or signed URL parameters.
+	Source FirmwareSelectedSource `json:"source"`
+
+	// Version Firmware version of the selected artifact.
+	Version *string `json:"version,omitempty"`
+}
+
+// FirmwareSelectedSource FirmwareSelectedSource identifies where a selected artifact comes from and its immutable digest, without credentials or signed URL parameters.
+type FirmwareSelectedSource struct {
+	// Digest Digest of the selected artifact.
+	Digest string `json:"digest"`
+
+	// Identity Sanitized identity of the artifact source.
+	Identity string `json:"identity"`
+
+	// Kind Kind of the artifact source, for example http.
+	Kind string `json:"kind"`
+}
+
+// FirmwareSpec FirmwareSpec declares the desired firmware of a device: the approved updater release that applies it, the qualified firmware profile, the version intent of each managed firmware component and the device tree overlays that must be active. When firmware is absent, the device firmware is unmanaged and its installed firmware is left unchanged.
+type FirmwareSpec struct {
+	// Components Firmware components to manage, each with its version intent. Component and overlay names must be unique across the firmware specification. Removing a component stops managing it without restoring earlier firmware.
+	Components []FirmwareComponentSpec `json:"components"`
+
+	// Overlays Device tree overlays that must be active. Every listed overlay is required. An empty list requests the removal of previously managed overlays.
+	Overlays []FirmwareOverlaySpec `json:"overlays"`
+
+	// Profile Name of the qualified firmware profile for the device hardware. In a fleet template the value may use template parameters.
+	Profile string `json:"profile"`
+
+	// RetryGeneration Counter that requests a new firmware attempt with unchanged versions and artifacts. Increase it only after the cause of a failed attempt has been resolved. It is not a command to force flashing.
+	RetryGeneration *int64 `json:"retryGeneration,omitempty"`
+
+	// Updater FirmwareUpdaterSpec selects the approved updater release that applies the firmware, by exact name and version, together with its updater-specific configuration. Executable paths, runtime flags, privileges and trust anchors are not configurable; the approved updater release defines them.
+	Updater FirmwareUpdaterSpec `json:"updater"`
+}
+
+// FirmwareStatus FirmwareStatus reports firmware support on the device, the current or most recent firmware attempt and the observed state of each firmware component and overlay.
+type FirmwareStatus struct {
+	// Attempt FirmwareAttemptStatus reports the current or most recent firmware attempt. An attempt canceled because newer desired firmware superseded it keeps its own identity; a cancellation is neither a successful nor a failed activation.
+	Attempt *FirmwareAttemptStatus `json:"attempt,omitempty"`
+
+	// BootID Boot ID of the device when the firmware status was observed.
+	BootID string `json:"bootID"`
+
+	// Components Observed state of each firmware component and overlay.
+	Components []FirmwareComponentStatus `json:"components"`
+
+	// ObservedAt Time at which the firmware status was observed.
+	ObservedAt time.Time `json:"observedAt"`
+
+	// Support FirmwareSupportStatus reports whether the agent can manage firmware on the device and which updater releases it can run. Agents that support firmware report it even when no firmware is managed.
+	Support FirmwareSupportStatus `json:"support"`
+}
+
+// FirmwareSupportStatus FirmwareSupportStatus reports whether the agent can manage firmware on the device and which updater releases it can run. Agents that support firmware report it even when no firmware is managed.
+type FirmwareSupportStatus struct {
+	// ApiVersion Version of the firmware support contract that the agent reports.
+	ApiVersion int `json:"apiVersion"`
+
+	// Profile Firmware profile detected for the device hardware, when known.
+	Profile *string `json:"profile,omitempty"`
+
+	// ProfileRevision Revision of the detected firmware profile, when known.
+	ProfileRevision *string `json:"profileRevision,omitempty"`
+
+	// Reason Reason firmware management is or is not supported.
+	Reason *string `json:"reason,omitempty"`
+
+	// Supported Whether firmware management is supported on the device.
+	Supported bool `json:"supported"`
+
+	// Updaters Updater releases that the agent can run.
+	Updaters []FirmwareSupportedUpdater `json:"updaters"`
+}
+
+// FirmwareSupportedUpdater FirmwareSupportedUpdater identifies an updater release that the agent can run.
+type FirmwareSupportedUpdater struct {
+	// BuildDigest Digest of the immutable delivery image of the updater release.
+	BuildDigest string `json:"buildDigest"`
+
+	// Cached Whether the updater release is already available on the device. An updater release that is not cached can still be fetched when it is needed.
+	Cached *bool `json:"cached,omitempty"`
+
+	// Name Name of the updater.
+	Name string `json:"name"`
+
+	// Protocol Version of the firmware workflow protocol that the updater release implements.
+	Protocol int `json:"protocol"`
+
+	// SchemaDigest Digest of the configuration schema of the updater release.
+	SchemaDigest string `json:"schemaDigest"`
+
+	// Version Version of the updater release.
+	Version string `json:"version"`
+}
+
+// FirmwareUpdaterSpec FirmwareUpdaterSpec selects the approved updater release that applies the firmware, by exact name and version, together with its updater-specific configuration. Executable paths, runtime flags, privileges and trust anchors are not configurable; the approved updater release defines them.
+type FirmwareUpdaterSpec struct {
+	// Config Updater-specific configuration, such as resource mappings, candidate firmware releases and their artifact sources. The closed configuration schema of the selected updater release defines every allowed field. In a fleet template, only string fields that the updater release designates as templatable may use template parameters.
+	Config map[string]interface{} `json:"config"`
+
+	// Name Name of the approved updater. In a fleet template the value may use template parameters.
+	Name string `json:"name"`
+
+	// Version Exact version of the approved updater release. In a fleet template the value may use template parameters.
+	Version string `json:"version"`
+}
+
+// FirmwareVersionConstraints FirmwareVersionConstraints expresses version intent using the firmware's own version semantics rather than semantic versioning. Set at least one of exact, minimum or maximum, or set latest to true. All set constraints apply together. Versions are compared by the updater on the device, not by the service.
+type FirmwareVersionConstraints struct {
+	// Exact Exact firmware version to select.
+	Exact *string `json:"exact,omitempty"`
+
+	// Latest Whether to select the newest compatible version that satisfies the other constraints.
+	Latest *bool `json:"latest,omitempty"`
+
+	// Maximum Highest acceptable firmware version.
+	Maximum *string `json:"maximum,omitempty"`
+
+	// Minimum Lowest acceptable firmware version.
+	Minimum *string `json:"minimum,omitempty"`
 }
 
 // Fleet Fleet represents a set of devices.
@@ -3170,6 +3738,9 @@ type OciRepoSpec struct {
 	// DeltaStorageTarget When true, generated deltas are pushed to this object (at most one per org). Auth is the existing ociAuth / accessMode. Placement follows repository / namespace / registry-only as above.
 	DeltaStorageTarget *bool `json:"deltaStorageTarget,omitempty"`
 
+	// DevicePullAccess Deliver this Repository's existing credentials, CA and transport settings to devices. This does not change the permissions of the configured credentials. False or omitted disables delivery for both Read and ReadWrite access modes. Service-side Repository access is unchanged.
+	DevicePullAccess *bool `json:"devicePullAccess,omitempty"`
+
 	// Namespace Optional org/subpath under spec.registry (e.g. my-org). Concrete names are spec.registry/namespace/<name>. Mutually exclusive with repository. Used by delta push (`{registry}/{namespace}/{imageName}`). Invalid on an ImageBuild or ImageExport destination Repository.
 	Namespace *string `json:"namespace,omitempty"`
 
@@ -3200,6 +3771,18 @@ type OciRepoSpecScheme string
 
 // OciRepoSpecType The repository type discriminator.
 type OciRepoSpecType string
+
+// OneTimeWindow A date-specific maintenance window.
+type OneTimeWindow struct {
+	// Date Exact calendar date on which the one-time window opens, for example 2026-11-15.
+	Date string `json:"date"`
+
+	// StartGraceDuration The maximum duration allowed for the action to complete. The duration should be specified as a positive integer followed by a time unit. Supported time units are: `s` for seconds, `m` for minutes, `h` for hours.
+	StartGraceDuration Duration `json:"startGraceDuration"`
+
+	// StartTime Local time at which the one-time window opens on the specified date, relative to the schedule timeZone or the device local time zone when timeZone is omitted, for example 22:00.
+	StartTime string `json:"startTime"`
+}
 
 // OpenShiftProviderSpec OpenShiftProviderSpec describes an OpenShift OAuth provider configuration.
 type OpenShiftProviderSpec struct {
@@ -3283,6 +3866,9 @@ type OrganizationSpec struct {
 
 	// ExternalId External ID of the organization.
 	ExternalId *string `json:"externalId,omitempty"`
+
+	// OriginalExternalId Original organization ID from the authenticating provider, scoped to that provider instance. Currently populated only for authenticated AAP Gateway identities with a positive, unambiguous Gateway organization ID, formatted as a decimal string. Omitted for unsupported providers or unknown organizations.
+	OriginalExternalId *string `json:"originalExternalId,omitempty"`
 }
 
 // OsModeType OS management mode. "image" indicates the OS is managed via bootc or rpm-ostree image updates. "package" indicates no image-based OS management is available.
@@ -3399,6 +3985,60 @@ type ReferencedRepositoryUpdatedDetails struct {
 
 // ReferencedRepositoryUpdatedDetailsDetailType The type of detail for discriminator purposes.
 type ReferencedRepositoryUpdatedDetailsDetailType string
+
+// RegistryConfigAccess Scoped authentication and the pull contexts authorized to use it.
+type RegistryConfigAccess struct {
+	// Authentication Authentication for OCI registries.
+	Authentication *OciAuth `json:"authentication,omitempty"`
+
+	// Consumers Device pull contexts using this scoped access.
+	Consumers []RegistryConfigConsumer `json:"consumers"`
+
+	// Scope Relative OCI repository path; the empty string denotes registry-wide access.
+	Scope *string `json:"scope"`
+}
+
+// RegistryConfigConsumer A device pull context and its optional local execution user.
+type RegistryConfigConsumer struct {
+	// Type Kind of device pull context.
+	Type RegistryConfigConsumerType `json:"type"`
+
+	// User Local account name; omitted or empty selects the existing execution context.
+	User *Username `json:"user,omitempty"`
+}
+
+// RegistryConfigConsumerType Kind of device pull context.
+type RegistryConfigConsumerType string
+
+// RegistryConfigResource Registry connection settings with scoped access for device pull contexts.
+type RegistryConfigResource struct {
+	// Access Scoped registry access settings.
+	Access []RegistryConfigAccess `json:"access"`
+
+	// CaCrt Optional base64-encoded PEM certificate bundle.
+	CaCrt *string `json:"ca.crt,omitempty"`
+
+	// Name The literal registry prefix followed by the normalized endpoint.
+	Name string `json:"name"`
+
+	// Registry Normalized registry host with an optional explicit port.
+	Registry string `json:"registry"`
+
+	// Scheme Protocol used to connect to the registry.
+	Scheme RegistryConfigResourceScheme `json:"scheme"`
+
+	// SkipServerVerification Whether to skip server certificate verification.
+	SkipServerVerification *bool `json:"skipServerVerification"`
+
+	// Type Configuration resource kind.
+	Type RegistryConfigResourceType `json:"type"`
+}
+
+// RegistryConfigResourceScheme Protocol used to connect to the registry.
+type RegistryConfigResourceScheme string
+
+// RegistryConfigResourceType Configuration resource kind.
+type RegistryConfigResourceType string
 
 // RelativePath Represents a relative file path.
 type RelativePath struct {
@@ -3771,11 +4411,17 @@ type TemplateVersionStatus struct {
 	// Config List of config providers.
 	Config *[]ConfigProviderSpec `json:"config,omitempty"`
 
+	// ConfigResources Configuration resources that the agent translates into component-specific settings.
+	ConfigResources *[]ConfigResource `json:"configResources,omitempty"`
+
 	// Consoles The list of active console sessions.
 	Consoles *[]DeviceConsole `json:"consoles,omitempty"`
 
 	// Decommissioning Metadata about a device decommissioning request.
 	Decommissioning *DeviceDecommission `json:"decommissioning,omitempty"`
+
+	// Firmware FirmwareSpec declares the desired firmware of a device: the approved updater release that applies it, the qualified firmware profile, the version intent of each managed firmware component and the device tree overlays that must be active. When firmware is absent, the device firmware is unmanaged and its installed firmware is left unchanged.
+	Firmware *FirmwareSpec `json:"firmware,omitempty"`
 
 	// Os Either a specific OCI image reference, or a reference to a catalog item version that can be resolved to an OCI image ref.
 	Os *DeviceOsSpec `json:"os,omitempty"`
@@ -3853,16 +4499,16 @@ type TokenResponse struct {
 // TokenResponseTokenType Token type.
 type TokenResponseTokenType string
 
-// UpdateSchedule Defines the schedule for automatic downloading and updates, including timing and optional timeout.
+// UpdateSchedule defines model for UpdateSchedule.
 type UpdateSchedule struct {
-	// At Cron expression format for scheduling times.
-	// The format is `* * * * *`: - Minutes: `*` matches 0-59. - Hours: `*` matches 0-23. - Day of Month: `*` matches 1-31. - Month: `*` matches 1-12. - Day of Week: `*` matches 0-6.
-	// Supported operators: - `*`: Matches any value (e.g., `*` in hours matches every hour). - `-`: Range (e.g., `0-8` for 12 AM to 8 AM). - `,`: List (e.g., `1,12` for 1st and 12th minute). - `/`: Step (e.g., `*/12` for every 12th minute). - Single value (e.g., `8` matches the 8th minute).
-	// Example: `* 0-8,16-23 * * *`.
-	At CronExpression `json:"at"`
+	// At Cron expression format for the recurring schedule. See CronExpression for the supported syntax.
+	At CronExpression `json:"at,omitempty"`
 
-	// StartGraceDuration The maximum duration allowed for the action to complete. The duration should be specified as a positive integer followed by a time unit. Supported time units are: `s` for seconds, `m` for minutes, `h` for hours.
-	StartGraceDuration Duration `json:"startGraceDuration"`
+	// OneTimeWindows Date-specific windows in which the corresponding operation may start.
+	OneTimeWindows *[]OneTimeWindow `json:"oneTimeWindows,omitempty"`
+
+	// StartGraceDuration The maximum duration allowed for the recurring action to complete.
+	StartGraceDuration Duration `json:"startGraceDuration,omitempty"`
 
 	// TimeZone Time zone identifiers follow the IANA format AREA/LOCATION, where AREA represents a continent or ocean, and LOCATION specifies a particular site within that area, for example America/New_York, Europe/Paris. Only unambiguous 3-character time zones are supported ("GMT", "UTC").
 	TimeZone *TimeZone `json:"timeZone,omitempty"`
@@ -3990,6 +4636,21 @@ type ListDevicesParams struct {
 type GetRenderedDeviceParams struct {
 	// KnownRenderedVersion The last known renderedVersion.
 	KnownRenderedVersion *string `form:"knownRenderedVersion,omitempty" json:"knownRenderedVersion,omitempty"`
+}
+
+// ListEnrollmentApprovalPoliciesParams defines parameters for ListEnrollmentApprovalPolicies.
+type ListEnrollmentApprovalPoliciesParams struct {
+	// Continue An optional parameter to query more results from the server. The value of the paramter must match the value of the 'continue' field in the previous list response.
+	Continue *string `form:"continue,omitempty" json:"continue,omitempty"`
+
+	// LabelSelector A selector to restrict the list of returned objects by their labels. Defaults to everything.
+	LabelSelector *string `form:"labelSelector,omitempty" json:"labelSelector,omitempty"`
+
+	// FieldSelector A selector to restrict the list of returned objects by their fields, supporting operators like '=', '==', and '!=' (e.g., "key1=value1,key2!=value2").
+	FieldSelector *string `form:"fieldSelector,omitempty" json:"fieldSelector,omitempty"`
+
+	// Limit The maximum number of results returned in the list response. The server will set the 'continue' field in the list response if more results exist. The continue value may then be specified as parameter in a subsequent query.
+	Limit *int32 `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // GetEnrollmentConfigParams defines parameters for GetEnrollmentConfig.
@@ -4193,6 +4854,9 @@ type ReplaceCertificateSigningRequestJSONRequestBody = CertificateSigningRequest
 // UpdateCertificateSigningRequestApprovalJSONRequestBody defines body for UpdateCertificateSigningRequestApproval for application/json ContentType.
 type UpdateCertificateSigningRequestApprovalJSONRequestBody = CertificateSigningRequest
 
+// RevokeCertificateSigningRequestJSONRequestBody defines body for RevokeCertificateSigningRequest for application/json ContentType.
+type RevokeCertificateSigningRequestJSONRequestBody = EnrollmentCertificateRevocationRequest
+
 // ResumeDevicesJSONRequestBody defines body for ResumeDevices for application/json ContentType.
 type ResumeDevicesJSONRequestBody = DeviceResumeRequest
 
@@ -4208,11 +4872,23 @@ type ReplaceDeviceJSONRequestBody = Device
 // DecommissionDeviceJSONRequestBody defines body for DecommissionDevice for application/json ContentType.
 type DecommissionDeviceJSONRequestBody = DeviceDecommission
 
+// OverrideDeviceEnrollmentCredentialJSONRequestBody defines body for OverrideDeviceEnrollmentCredential for application/json ContentType.
+type OverrideDeviceEnrollmentCredentialJSONRequestBody = DeviceEnrollmentCredentialOverrideRequest
+
 // PatchDeviceStatusApplicationJSONPatchPlusJSONRequestBody defines body for PatchDeviceStatus for application/json-patch+json ContentType.
 type PatchDeviceStatusApplicationJSONPatchPlusJSONRequestBody = PatchRequest
 
 // ReplaceDeviceStatusJSONRequestBody defines body for ReplaceDeviceStatus for application/json ContentType.
 type ReplaceDeviceStatusJSONRequestBody = Device
+
+// CreateEnrollmentApprovalPolicyJSONRequestBody defines body for CreateEnrollmentApprovalPolicy for application/json ContentType.
+type CreateEnrollmentApprovalPolicyJSONRequestBody = EnrollmentApprovalPolicy
+
+// PatchEnrollmentApprovalPolicyApplicationJSONPatchPlusJSONRequestBody defines body for PatchEnrollmentApprovalPolicy for application/json-patch+json ContentType.
+type PatchEnrollmentApprovalPolicyApplicationJSONPatchPlusJSONRequestBody = EnrollmentApprovalPolicyPatchRequest
+
+// ReplaceEnrollmentApprovalPolicyJSONRequestBody defines body for ReplaceEnrollmentApprovalPolicy for application/json ContentType.
+type ReplaceEnrollmentApprovalPolicyJSONRequestBody = EnrollmentApprovalPolicy
 
 // CreateEnrollmentHookPolicyJSONRequestBody defines body for CreateEnrollmentHookPolicy for application/json ContentType.
 type CreateEnrollmentHookPolicyJSONRequestBody = EnrollmentHookPolicy
@@ -4346,6 +5022,14 @@ func (a *DeviceSystemInfo) UnmarshalJSON(b []byte) error {
 		delete(object, "bootcVersion")
 	}
 
+	if raw, found := object["configResourcesSupported"]; found {
+		err = json.Unmarshal(raw, &a.ConfigResourcesSupported)
+		if err != nil {
+			return fmt.Errorf("error reading 'configResourcesSupported': %w", err)
+		}
+		delete(object, "configResourcesSupported")
+	}
+
 	if raw, found := object["customInfo"]; found {
 		err = json.Unmarshal(raw, &a.CustomInfo)
 		if err != nil {
@@ -4440,6 +5124,13 @@ func (a DeviceSystemInfo) MarshalJSON() ([]byte, error) {
 		object["bootcVersion"], err = json.Marshal(a.BootcVersion)
 		if err != nil {
 			return nil, fmt.Errorf("error marshaling 'bootcVersion': %w", err)
+		}
+	}
+
+	if a.ConfigResourcesSupported != nil {
+		object["configResourcesSupported"], err = json.Marshal(a.ConfigResourcesSupported)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'configResourcesSupported': %w", err)
 		}
 	}
 
@@ -5575,6 +6266,65 @@ func (t ConfigProviderSpec) MarshalJSON() ([]byte, error) {
 }
 
 func (t *ConfigProviderSpec) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsRegistryConfigResource returns the union data inside the ConfigResource as a RegistryConfigResource
+func (t ConfigResource) AsRegistryConfigResource() (RegistryConfigResource, error) {
+	var body RegistryConfigResource
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromRegistryConfigResource overwrites any union data inside the ConfigResource as the provided RegistryConfigResource
+func (t *ConfigResource) FromRegistryConfigResource(v RegistryConfigResource) error {
+	v.Type = "registry"
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeRegistryConfigResource performs a merge with any union data inside the ConfigResource, using the provided RegistryConfigResource
+func (t *ConfigResource) MergeRegistryConfigResource(v RegistryConfigResource) error {
+	v.Type = "registry"
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t ConfigResource) Discriminator() (string, error) {
+	var discriminator struct {
+		Discriminator string `json:"type"`
+	}
+	err := json.Unmarshal(t.union, &discriminator)
+	return discriminator.Discriminator, err
+}
+
+func (t ConfigResource) ValueByDiscriminator() (interface{}, error) {
+	discriminator, err := t.Discriminator()
+	if err != nil {
+		return nil, err
+	}
+	switch discriminator {
+	case "registry":
+		return t.AsRegistryConfigResource()
+	default:
+		return nil, errors.New("unknown discriminator value: " + discriminator)
+	}
+}
+
+func (t ConfigResource) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *ConfigResource) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
 	return err
 }

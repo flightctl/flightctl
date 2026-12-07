@@ -2,8 +2,13 @@ package v1beta1
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 )
+
+// EnrollmentApprovalPolicyPatchValue uses nil for an omitted value and the
+// JSON bytes `null` for an explicit clear.
+type EnrollmentApprovalPolicyPatchValue = json.RawMessage
 
 type DeviceCommand struct {
 	Command string   `json:"command,omitempty"`
@@ -128,3 +133,9 @@ var _ CatalogItemRefSource = (*QuadletApplication)(nil)
 var _ CatalogItemRefSource = (*ContainerApplication)(nil)
 var _ CatalogItemRefSource = (*ComposeApplication)(nil)
 var _ CatalogItemRefSource = (*HelmApplication)(nil)
+
+// HasRevocation reports whether the status carries an enrollment credential
+// revocation.
+func (s CertificateSigningRequestStatus) HasRevocation() bool {
+	return s.Revocation != nil
+}

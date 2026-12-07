@@ -13,6 +13,7 @@ The table below contains the routes, names, resource names, and verbs for Flight
 |`PATCH /api/v1/certificatesigningrequests/{name}`|`PatchCertificateSigningRequest`|`certificatesigningrequests`|`patch`|
 |`PUT /api/v1/certificatesigningrequests/{name}`|`ReplaceCertificateSigningRequest`|`certificatesigningrequests`|`update`|
 |`DELETE /api/v1/certificatesigningrequests/{name}/approval`|`DenyCertificateSigningRequest`|`certificatesigningrequests/approval`|`delete`|
+|`POST /api/v1/certificatesigningrequests/{name}/revocation`|`RevokeCertificateSigningRequest`|`certificatesigningrequests/revocation`|`create`|
 |`POST /api/v1/devices`|`CreateDevice`|`devices`|`create`|
 |`GET /api/v1/devices`|`ListDevices`|`devices`|`list`|
 |`GET /api/v1/devices/{name}`|`ReadDevice`|`devices`|`get`|
@@ -23,6 +24,7 @@ The table below contains the routes, names, resource names, and verbs for Flight
 |`GET /api/v1/devices/{name}/rendered`|`GetRenderedDevice`|`devices/rendered`|`get`|
 |`GET /api/v1/devices/{name}/lastseen`|`GetDeviceLastSeen`|`devices/lastseen`|`get`|
 |`PUT /api/v1/devices/{name}/decommission`|`DecommissionDevice`|`devices/decommission`|`update`|
+|`POST /api/v1/devices/{name}/enrollmentcredential/override`|`OverrideDeviceEnrollmentCredential`|`devices/enrollmentcredential/override`|`update`|
 |`GET /ws/v1/devices/{name}/console`|`DeviceConsole`|`devices/console`|`get`|
 |`GET /ws/v1/devices/{name}/applications/{appname}/console`|`GetDeviceApplicationConsole`|`devices/applications/console`|`get`|
 |`POST /api/v1/devices/{name}/applications/{appname}/actions/stop`|`StopDeviceApplication`|`devices/applications/lifecycle`|`update`|

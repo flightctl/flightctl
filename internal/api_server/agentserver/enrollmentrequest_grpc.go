@@ -10,13 +10,62 @@ import (
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	pb "github.com/flightctl/flightctl/api/grpc/v1"
+	"github.com/flightctl/flightctl/internal/crypto"
+	fcsigner "github.com/flightctl/flightctl/internal/crypto/signer"
+	"github.com/flightctl/flightctl/internal/org"
+	"github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/tpm"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/samber/lo"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+const tpmChallengeFullMethod = pb.Enrollment_TPMChallenge_FullMethodName
+
+func (s *AgentGrpcServer) enrollmentCSRStatusStreamInterceptor(
+	srv any,
+	stream grpc.ServerStream,
+	info *grpc.StreamServerInfo,
+	handler grpc.StreamHandler,
+) error {
+	if info != nil && info.FullMethod == tpmChallengeFullMethod {
+		if err := s.authorizeEnrollmentCertificate(stream.Context()); err != nil {
+			return err
+		}
+	}
+	return handler(srv, stream)
+}
+
+func (s *AgentGrpcServer) authorizeEnrollmentCertificate(ctx context.Context) error {
+	cert, err := verifiedPeerCertificate(ctx)
+	if err != nil {
+		return err
+	}
+	if s.ca == nil || s.ca.Cfg == nil {
+		return status.Error(codes.Internal, "CA not configured")
+	}
+	signerName, err := fcsigner.GetSignerNameExtension(cert)
+	if err != nil {
+		return status.Errorf(codes.Unauthenticated, "invalid client certificate: %v", err)
+	}
+	if signerName != s.ca.Cfg.DeviceEnrollmentSignerName {
+		return status.Error(codes.Unauthenticated, "unexpected client certificate signer")
+	}
+	orgId, present, err := fcsigner.GetOrgIDExtensionFromCert(cert)
+	if err != nil {
+		return status.Errorf(codes.Unauthenticated, "failed to extract organization ID: %v", err)
+	}
+	if !present {
+		orgId = org.DefaultID
+	}
+	if _, allowed, _ := s.enrollmentAuthMiddleware.CSRStatusAllowsEnrollment(ctx, orgId, cert); !allowed {
+		return status.Error(codes.Unauthenticated, "Enrollment certificate is not approved")
+	}
+	return nil
+}
 
 // classifyStreamRecvError converts stream.Recv() errors to appropriate gRPC status codes
 func classifyStreamRecvError(err error, contextMsg string) error {
@@ -67,6 +116,9 @@ func (s *AgentGrpcServer) updateEnrollmentRequestStatus(
 		orgId = store.NullOrgId
 	}
 	_, responseStatus := s.service.ReplaceEnrollmentRequestStatus(ctx, orgId, enrollmentRequestName, *enrollmentRequest)
+	if responseStatus.Code == http.StatusConflict {
+		return status.Errorf(codes.Aborted, "enrollment request %s changed during TPM challenge", enrollmentRequestName)
+	}
 	if responseStatus.Code != http.StatusOK {
 		if err := s.sendErrorResponse(stream, streamErrorMessage); err != nil {
 			s.log.Errorf("Failed to send error response: %v", err)
@@ -265,6 +317,22 @@ func (s *AgentGrpcServer) TPMChallenge(stream pb.Enrollment_TPMChallengeServer) 
 	if err != nil {
 		s.log.Errorf("Failed to validate enrollment request %s: %v", enrollmentRequestName, err)
 		return err
+	}
+
+	if binding := enrollmentRequest.Status.EnrollmentCertificateName; binding != nil {
+		leaf, err := verifiedPeerCertificate(ctx)
+		if err != nil {
+			return err
+		}
+		orgID, ok := util.GetOrgIdFromContext(ctx)
+		if !ok {
+			orgID = org.DefaultID
+		}
+		name, allowed, _ := s.enrollmentAuthMiddleware.CSRStatusAllowsEnrollment(ctx, orgID, leaf)
+		if !allowed || lo.FromPtr(name) != *binding {
+			return status.Error(codes.PermissionDenied, "TPM challenge credential does not match the enrollment request")
+		}
+		ctx = enrollmentrequest.WithTPMChallengeCredential(ctx, crypto.CertificateDigest(leaf.Raw))
 	}
 
 	challenge, err := s.generateAndSendChallenge(stream, parsed)

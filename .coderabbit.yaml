@@ -13,7 +13,7 @@ tone_instructions: >-
   For security issues, state severity and blast radius.
 
 reviews:
-  profile: "assertive"
+  profile: "chill"
   request_changes_workflow: false
   high_level_summary: true
   high_level_summary_instructions: >-
@@ -344,7 +344,13 @@ reviews:
         **Design:**
         - Values.yaml: new values must have sensible defaults and be documented
         - Templates: use helper templates (_helpers.tpl) for repeated patterns
-        - Chart.yaml: version bump required for any template change
+        - Chart.yaml version: Flightctl CI and publishing supply the chart
+          version via `helm package --version`, so a template change alone does
+          not require a version bump. Flag a missing bump only when the
+          packaging path preserves the checked-in chart version or when an
+          intentional upgrade from the source chart needs the updated
+          `helm.sh/chart` label for the pre-upgrade scale-down hook. Where
+          Chart.yaml is generated, update Chart.yaml.gotmpl and regenerate.
 
         **Security (prodsec-skills):**
         - securityContext: runAsNonRoot, readOnlyRootFilesystem,

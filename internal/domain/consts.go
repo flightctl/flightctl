@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"fmt"
+
 	v1alpha1 "github.com/flightctl/flightctl/api/core/v1alpha1"
 	v1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
 	apiversioning "github.com/flightctl/flightctl/api/versioning"
@@ -93,6 +95,10 @@ const (
 	EventAnnotationDelayDeviceRender = v1beta1.EventAnnotationDelayDeviceRender
 	// EventAnnotationDeltaGeneration ties a device render notification to its prepared spec.
 	EventAnnotationDeltaGeneration = "flightctl.io/delta-generation"
+
+	EventAnnotationEnrollmentCertificateName       = "flightctl.io/enrollment-certificate-name"
+	EventAnnotationEnrollmentPolicyName            = "flightctl.io/enrollment-policy-name"
+	EventAnnotationEnrollmentPolicyResourceVersion = "flightctl.io/enrollment-policy-resource-version"
 )
 
 // ========== Repository ==========
@@ -101,6 +107,14 @@ const (
 	RepositoryAPIVersion = v1beta1.RepositoryAPIVersion
 	RepositoryKind       = v1beta1.RepositoryKind
 	RepositoryListKind   = v1beta1.RepositoryListKind
+)
+
+// ========== EnrollmentApprovalPolicy ==========
+
+const (
+	EnrollmentApprovalPolicyAPIVersion = v1beta1.EnrollmentApprovalPolicyAPIVersion
+	EnrollmentApprovalPolicyKind       = v1beta1.EnrollmentApprovalPolicyKind
+	EnrollmentApprovalPolicyListKind   = v1beta1.EnrollmentApprovalPolicyListKind
 )
 
 // ========== EnrollmentHookPolicy ==========
@@ -275,6 +289,9 @@ const (
 	EnrollmentHooksReasonSucceeded      = v1beta1.EnrollmentHooksReasonSucceeded
 	EnrollmentHooksReasonContinued      = v1beta1.EnrollmentHooksReasonContinued
 	EnrollmentHooksReasonManualOverride = v1beta1.EnrollmentHooksReasonManualOverride
+
+	FleetValidReasonFirmwareRenderingUnsupported = v1beta1.FleetValidReasonFirmwareRenderingUnsupported
+	DeviceSpecValidReasonFirmwareUnsupported     = v1beta1.DeviceSpecValidReasonFirmwareUnsupported
 )
 
 // ========== Device Text ==========
@@ -286,7 +303,20 @@ const (
 
 // ========== Condition Reasons ==========
 
-const DeviceConditionBootstrapReason = v1beta1.DeviceConditionBootstrapReason
+const (
+	DeviceConditionBootstrapReason                  = v1beta1.DeviceConditionBootstrapReason
+	EnrollmentCredentialRevokedReason               = v1beta1.EnrollmentCredentialRevokedReason
+	EnrollmentCredentialRevokedMessage              = "The enrollment credential that admitted this device was revoked"
+	DeviceConditionUnsupportedConfigResourcesReason = v1beta1.DeviceConditionUnsupportedConfigResourcesReason
+)
+
+// EnrollmentCredentialRevocationBatchSize bounds how many enrollment requests
+// or devices a single revocation bulk update may touch.
+const EnrollmentCredentialRevocationBatchSize = 1000
+
+func EnrollmentCredentialRevokedEnrollmentRequestMessage(credentialName string) string {
+	return fmt.Sprintf("Enrollment credential %q was revoked; enrollment request rejected", credentialName)
+}
 
 // ========== Template Functions ==========
 

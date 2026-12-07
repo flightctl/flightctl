@@ -38,15 +38,20 @@ var (
 	ErrOsTargetNotSupportedOnPackageMode = errors.New("OS target is not supported on package-mode devices")
 
 	// csr
-	ErrInvalidPEMBlock = errors.New("not a valid PEM block")
-	ErrUnknownPEMType  = errors.New("unknown PEM type")
-	ErrCNLength        = errors.New("CN must be at least 16 chars")
-	ErrCSRParse        = errors.New("could not parse CSR")
-	ErrCSRInvalid      = errors.New("invalid CSR")
-	ErrSignature       = errors.New("signature error")
-	ErrSignCert        = errors.New("error signing certificate")
-	ErrParseCert       = errors.New("could not parse certificate")
-	ErrEncodeCert      = errors.New("error encoding certificate")
+	ErrInvalidPEMBlock               = errors.New("not a valid PEM block")
+	ErrUnknownPEMType                = errors.New("unknown PEM type")
+	ErrCNLength                      = errors.New("CN must be at least 16 chars")
+	ErrCSRParse                      = errors.New("could not parse CSR")
+	ErrCSRInvalid                    = errors.New("invalid CSR")
+	ErrSignature                     = errors.New("signature error")
+	ErrSignCert                      = errors.New("error signing certificate")
+	ErrParseCert                     = errors.New("could not parse certificate")
+	ErrEncodeCert                    = errors.New("error encoding certificate")
+	ErrRevocationConsequencesPending = errors.New("enrollment credential revocation consequences are still pending")
+
+	// enrollment approval policies
+	ErrImmutableCertificateBinding  = errors.New("certificateName is immutable")
+	ErrEnrollmentCredentialRetained = errors.New("enrollment credential is retained by policy bindings or audit history")
 
 	// certificate extensions
 	ErrExtensionNotFound = errors.New("certificate extension not found")

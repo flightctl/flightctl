@@ -1,8 +1,10 @@
 package device
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -130,6 +132,7 @@ func TestSync(t *testing.T) {
 				mockAppManager.EXPECT().AfterUpdate(ctx).Return(nil).AnyTimes()
 				mockSpecManager.EXPECT().SetUpgradeFailed(desired.Version(), desired.SpecHash()).Return(nil).AnyTimes()
 				mockSpecManager.EXPECT().Rollback(ctx).Return(nil).AnyTimes()
+				mockSpecManager.EXPECT().RecordRollbackResult(gomock.Any(), v1beta1.DeviceUpdateContextRollbackFailed, gomock.Any(), gomock.Any()).Return(nil).MinTimes(1)
 				mockPrefetchManager.EXPECT().Cleanup().AnyTimes()
 				// Upgrade should NOT be called when sync fails, but allow it for flexibility
 				mockSpecManager.EXPECT().Upgrade(gomock.Any()).Return(nil).AnyTimes()
@@ -579,7 +582,7 @@ func TestRollbackDevice(t *testing.T) {
 
 			// Pass a non-retryable error to trigger rollback logic
 			syncErr := errors.New("non-retryable sync error")
-			err = agent.rollbackDevice(ctx, tc.current, tc.desired, syncErr, mockSync.sync)
+			_, err = agent.rollbackDevice(ctx, tc.current, tc.desired, syncErr, mockSync.sync)
 			if tc.wantSyncErr != nil {
 				require.Error(err)
 				require.Equal(tc.wantSyncErr.Error(), err.Error())
@@ -605,17 +608,245 @@ func TestRollbackDevice(t *testing.T) {
 	}
 }
 
+type rollbackStatusReport struct {
+	summary v1beta1.DeviceSummaryStatusType
+	status  v1beta1.ConditionStatus
+	reason  string
+}
+
+func TestForwardOSReboot(t *testing.T) {
+	ctx := context.Background()
+	deviceName := "test-device"
+	desired := &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: "quay.io/org/os:v2"}}
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockOSManager := os.NewMockManager(ctrl)
+	mockHookManager := hook.NewMockManager(ctrl)
+	mockSpecManager := spec.NewMockManager(ctrl)
+	mockManagementClient := client.NewMockManagement(ctrl)
+	statusManager := status.NewManager(deviceName, log.NewPrefixLogger("test"))
+	statusManager.SetClient(mockManagementClient)
+	var reports []rollbackStatusReport
+
+	mockOSManager.EXPECT().AfterUpdate(ctx, desired).Return(nil)
+	mockHookManager.EXPECT().OnBeforeRebooting(ctx).Return(nil)
+	mockSpecManager.EXPECT().CreateRollback(ctx).Return(nil)
+	mockManagementClient.EXPECT().UpdateDeviceStatus(gomock.Any(), deviceName, gomock.Any()).DoAndReturn(captureRollbackStatus(&reports)).AnyTimes()
+	mockOSManager.EXPECT().Reboot(ctx, desired).Return(nil)
+
+	agent := &Agent{
+		log: log.NewPrefixLogger("test"), statusManager: statusManager,
+		specManager: mockSpecManager, hookManager: mockHookManager, osManager: mockOSManager,
+	}
+	require.NoError(t, agent.afterUpdateOS(ctx, desired))
+	require.NotEmpty(t, reports)
+	last := reports[len(reports)-1]
+	require.Equal(t, v1beta1.DeviceSummaryStatusRebooting, last.summary)
+	require.Equal(t, v1beta1.ConditionStatusTrue, last.status)
+	require.Equal(t, string(v1beta1.UpdateStateRebooting), last.reason)
+}
+
+func TestTerminalRollbackLogsRawSyncError(t *testing.T) {
+	ctx := context.Background()
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	logger := log.NewPrefixLogger("test")
+	var logs bytes.Buffer
+	logger.SetOutput(&logs)
+	specManager := spec.NewMockManager(ctrl)
+	management := client.NewMockManagement(ctrl)
+	statusManager := status.NewManager("test-device", logger)
+	statusManager.SetClient(management)
+	pullConfig := dependency.NewMockPullConfigResolver(ctrl)
+	prefetch := dependency.NewMockPrefetchManager(ctrl)
+	current := newVersionedDevice("1")
+	desired := newVersionedDevice("2")
+	syncErr := errors.New("prefetch failed for quay.io/example/missing:v1")
+	rollbackErr := errors.New("rollback unavailable")
+
+	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "test-device", gomock.Any()).Return(nil).AnyTimes()
+	specManager.EXPECT().ShouldApplyOSImageUpdate().Return(false)
+	specManager.EXPECT().Rollback(ctx).Return(rollbackErr)
+	pullConfig.EXPECT().Cleanup()
+	prefetch.EXPECT().Cleanup()
+	specManager.EXPECT().RecordRollbackResult(ctx, v1beta1.DeviceUpdateContextRollbackFailed, rollbackErr.Error(), gomock.Any()).Return(nil)
+
+	agent := &Agent{
+		log: logger, statusManager: statusManager, specManager: specManager,
+		pullConfigResolver: pullConfig, prefetchManager: prefetch,
+	}
+	agent.handleFailedUpgrade(ctx, current, desired, syncErr)
+
+	require.Contains(t, logs.String(), "Failed to update to renderedVersion: 2: "+syncErr.Error())
+	condition := v1beta1.FindStatusCondition(statusManager.Get(ctx).Conditions, v1beta1.ConditionTypeDeviceUpdating)
+	require.NotNil(t, condition)
+	require.Equal(t, v1beta1.ConditionStatusFalse, condition.Status)
+	require.Equal(t, string(v1beta1.UpdateStateError), condition.Reason)
+	require.Contains(t, condition.Message, "rollback failed")
+}
+
+func TestReportTerminalRollback(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	management := client.NewMockManagement(ctrl)
+	manager := status.NewManager("test-device", log.NewPrefixLogger("test"))
+	manager.SetClient(management)
+	var reported *v1beta1.DeviceStatus
+	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "test-device", gomock.Any()).DoAndReturn(captureDeviceStatus(&reported))
+
+	err := reportTerminalRollback(context.Background(), manager, spec.RollbackInfo{
+		ErrorMessage: "failed to apply requested image",
+		Cause:        "disk write failed",
+		Outcome:      v1beta1.DeviceUpdateContextRollbackFailed,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, reported)
+	require.NotNil(t, reported.UpdateContext)
+	require.Equal(t, v1beta1.DeviceUpdateContextRollbackFailed, *reported.UpdateContext)
+	condition := v1beta1.FindStatusCondition(reported.Conditions, v1beta1.ConditionTypeDeviceUpdating)
+	require.NotNil(t, condition)
+	require.Equal(t, v1beta1.ConditionStatusFalse, condition.Status)
+	require.Equal(t, string(v1beta1.UpdateStateError), condition.Reason)
+	require.Equal(t, "failed to apply requested image; rollback failed: disk write failed", condition.Message)
+}
+
+func TestRetryPendingRollbackResult(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	management := client.NewMockManagement(ctrl)
+	specManager := spec.NewMockManager(ctrl)
+	statusManager := status.NewManager("test-device", log.NewPrefixLogger("test"))
+	statusManager.SetClient(management)
+	result := spec.RollbackInfo{
+		ErrorMessage: "failed to apply requested image",
+		Cause:        "rollback disk write failed",
+		Outcome:      v1beta1.DeviceUpdateContextRollbackFailed,
+	}
+	agent := &Agent{
+		statusManager:         statusManager,
+		specManager:           specManager,
+		pendingRollbackResult: &result,
+		log:                   log.NewPrefixLogger("test"),
+	}
+	specManager.EXPECT().RecordRollbackResult(gomock.Any(), result.Outcome, result.Cause, result.ErrorMessage).Return(errors.New("disk unavailable"))
+	agent.retryPendingRollbackResult(context.Background())
+	require.NotNil(t, agent.pendingRollbackResult)
+
+	specManager.EXPECT().RecordRollbackResult(gomock.Any(), result.Outcome, result.Cause, result.ErrorMessage).Return(nil)
+	var reported *v1beta1.DeviceStatus
+	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "test-device", gomock.Any()).DoAndReturn(captureDeviceStatus(&reported))
+	agent.retryPendingRollbackResult(context.Background())
+	require.Nil(t, agent.pendingRollbackResult)
+	require.NotNil(t, reported)
+	require.NotNil(t, reported.UpdateContext)
+	require.Equal(t, result.Outcome, *reported.UpdateContext)
+}
+
+func TestFailedRestoredSpecSyncReportsRollbackFailure(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	management := client.NewMockManagement(ctrl)
+	specManager := spec.NewMockManager(ctrl)
+	statusManager := status.NewManager("test-device", log.NewPrefixLogger("test"))
+	statusManager.SetClient(management)
+	info := spec.RollbackInfo{ErrorMessage: "requested update failed"}
+	agent := &Agent{statusManager: statusManager, specManager: specManager, pendingRollbackResult: &info, log: log.NewPrefixLogger("test")}
+	cause := errors.New("restored config cannot be applied")
+
+	specManager.EXPECT().RecordRollbackResult(gomock.Any(), v1beta1.DeviceUpdateContextRollbackFailed, cause.Error(), info.ErrorMessage).Return(nil)
+	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "test-device", gomock.Any()).Return(nil)
+	require.True(t, agent.failPendingRollback(context.Background(), cause))
+
+	require.Nil(t, agent.pendingRollbackResult)
+	reported := statusManager.Get(context.Background())
+	require.NotNil(t, reported.UpdateContext)
+	require.Equal(t, v1beta1.DeviceUpdateContextRollbackFailed, *reported.UpdateContext)
+	condition := v1beta1.FindStatusCondition(reported.Conditions, v1beta1.ConditionTypeDeviceUpdating)
+	require.NotNil(t, condition)
+	require.Contains(t, condition.Message, info.ErrorMessage)
+	require.Contains(t, condition.Message, cause.Error())
+}
+
+func TestFailedRestoredSpecSyncWaitsForDurableResult(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	specManager := spec.NewMockManager(ctrl)
+	info := spec.RollbackInfo{ErrorMessage: "requested update failed"}
+	agent := &Agent{specManager: specManager, pendingRollbackResult: &info, log: log.NewPrefixLogger("test")}
+	cause := errors.New("restored config cannot be applied")
+	specManager.EXPECT().RecordRollbackResult(gomock.Any(), v1beta1.DeviceUpdateContextRollbackFailed, cause.Error(), info.ErrorMessage).Return(errors.New("disk unavailable"))
+
+	require.True(t, agent.failPendingRollback(context.Background(), cause))
+	require.NotNil(t, agent.pendingRollbackResult)
+	require.Equal(t, v1beta1.DeviceUpdateContextRollbackFailed, agent.pendingRollbackResult.Outcome)
+	require.Equal(t, cause.Error(), agent.pendingRollbackResult.Cause)
+}
+
+func TestRetryableRestoredSpecSyncKeepsRollbackPending(t *testing.T) {
+	info := spec.RollbackInfo{ErrorMessage: "requested update failed"}
+	agent := &Agent{pendingRollbackResult: &info}
+	require.False(t, agent.failPendingRollback(context.Background(), fmt.Errorf("%w: retry", errors.ErrRetryable)))
+	require.Empty(t, agent.pendingRollbackResult.Outcome)
+}
+
+func TestConfirmPendingConfigRollback(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	management := client.NewMockManagement(ctrl)
+	specManager := spec.NewMockManager(ctrl)
+	statusManager := status.NewManager("test-device", log.NewPrefixLogger("test"))
+	statusManager.SetClient(management)
+	info := spec.RollbackInfo{ErrorMessage: "config update failed"}
+	agent := &Agent{statusManager: statusManager, specManager: specManager, pendingRollbackResult: &info, log: log.NewPrefixLogger("test")}
+	specManager.EXPECT().RecordRollbackResult(gomock.Any(), v1beta1.DeviceUpdateContextRollbackCompleted, "", info.ErrorMessage).Return(nil)
+	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "test-device", gomock.Any()).Return(nil)
+
+	agent.confirmPendingRollback(context.Background(), newVersionedDevice("5"))
+	require.Nil(t, agent.pendingRollbackResult)
+	reported := statusManager.Get(context.Background())
+	require.NotNil(t, reported.UpdateContext)
+	require.Equal(t, v1beta1.DeviceUpdateContextRollbackCompleted, *reported.UpdateContext)
+}
+
+func TestConfirmPendingOSRollbackAfterStatusQueryRecovers(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	management := client.NewMockManagement(ctrl)
+	specManager := spec.NewMockManager(ctrl)
+	statusManager := status.NewManager("test-device", log.NewPrefixLogger("test"))
+	statusManager.SetClient(management)
+	info := spec.RollbackInfo{ErrorMessage: "OS update failed"}
+	agent := &Agent{statusManager: statusManager, specManager: specManager, pendingRollbackResult: &info, log: log.NewPrefixLogger("test")}
+	desired := newVersionedDeviceWithOS("5", "previous-image")
+	specManager.EXPECT().CheckOsReconciliation(gomock.Any()).Return("", false, errors.New("status unavailable"))
+	agent.confirmPendingRollback(context.Background(), desired)
+	require.NotNil(t, agent.pendingRollbackResult)
+	require.Empty(t, agent.pendingRollbackResult.Outcome)
+
+	specManager.EXPECT().CheckOsReconciliation(gomock.Any()).Return("previous-image", true, nil)
+	specManager.EXPECT().RecordRollbackResult(gomock.Any(), v1beta1.DeviceUpdateContextRollbackCompleted, "", info.ErrorMessage).Return(nil)
+	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "test-device", gomock.Any()).Return(nil)
+	agent.confirmPendingRollback(context.Background(), desired)
+	require.Nil(t, agent.pendingRollbackResult)
+	reported := statusManager.Get(context.Background())
+	require.NotNil(t, reported.UpdateContext)
+	require.Equal(t, v1beta1.DeviceUpdateContextRollbackCompleted, *reported.UpdateContext)
+}
+
 func TestOSRollback(t *testing.T) {
 	deviceName := "test-device"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	testCases := []struct {
-		name       string
-		current    *v1beta1.Device
-		desired    *v1beta1.Device
-		syncFnErr  error
-		setupMocks func(
+		name                 string
+		current              *v1beta1.Device
+		desired              *v1beta1.Device
+		syncFnErr            error
+		initialForwardReboot bool
+		syncChangesCondition bool
+		setupMocks           func(
 			mockSpecManager *spec.MockManager,
 			mockManagementClient *client.MockManagement,
 			mockHookManager *hook.MockManager,
@@ -634,7 +865,6 @@ func TestOSRollback(t *testing.T) {
 				mockHookManager *hook.MockManager,
 				mockOSManager *os.MockManager,
 			) {
-				mockManagementClient.EXPECT().UpdateDeviceStatus(gomock.Any(), deviceName, gomock.Any()).Return(nil).AnyTimes()
 				mockSpecManager.EXPECT().ShouldApplyOSImageUpdate().Return(true)
 				mockSpecManager.EXPECT().CheckOsReconciliation(gomock.Any()).Return("quay.io/org/os:v2", true, nil)
 				mockSpecManager.EXPECT().RecordRollbackError(gomock.Any(), gomock.Any()).Return(nil)
@@ -657,10 +887,9 @@ func TestOSRollback(t *testing.T) {
 				mockHookManager *hook.MockManager,
 				mockOSManager *os.MockManager,
 			) {
-				mockManagementClient.EXPECT().UpdateDeviceStatus(gomock.Any(), deviceName, gomock.Any()).Return(nil).AnyTimes()
 				mockSpecManager.EXPECT().ShouldApplyOSImageUpdate().Return(true)
 				mockSpecManager.EXPECT().CheckOsReconciliation(gomock.Any()).Return("quay.io/org/os:v2", true, nil)
-				mockSpecManager.EXPECT().RecordRollbackError(gomock.Any(), gomock.Any()).Return(nil)
+				mockSpecManager.EXPECT().RecordRollbackResult(gomock.Any(), v1beta1.DeviceUpdateContextRollbackFailed, "helm deps missing", gomock.Any()).Return(nil)
 				mockSpecManager.EXPECT().Read(spec.Rollback).Return(&v1beta1.Device{
 					Spec: &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: "quay.io/org/os:v1"}},
 				}, nil)
@@ -679,7 +908,6 @@ func TestOSRollback(t *testing.T) {
 				mockHookManager *hook.MockManager,
 				mockOSManager *os.MockManager,
 			) {
-				mockManagementClient.EXPECT().UpdateDeviceStatus(gomock.Any(), deviceName, gomock.Any()).Return(nil).AnyTimes()
 				mockSpecManager.EXPECT().ShouldApplyOSImageUpdate().Return(true)
 				mockSpecManager.EXPECT().CheckOsReconciliation(gomock.Any()).Return("quay.io/org/os:v2", true, nil)
 				mockSpecManager.EXPECT().RecordRollbackError(gomock.Any(), gomock.Any()).Return(errors.New("write error"))
@@ -692,21 +920,29 @@ func TestOSRollback(t *testing.T) {
 			wantReboot: true,
 		},
 		{
-			name:    "When OS is not reconciled it should not trigger OS rollback",
-			current: newVersionedDeviceWithOS("5", "quay.io/org/os:v1"),
-			desired: newVersionedDeviceWithOS("6", "quay.io/org/os:v2"),
+			name:                 "When a failed forward reboot leaves OS unchanged it should clear the reboot summary",
+			current:              newVersionedDeviceWithOS("5", "quay.io/org/os:v1"),
+			desired:              newVersionedDeviceWithOS("6", "quay.io/org/os:v2"),
+			initialForwardReboot: true,
 			setupMocks: func(
 				mockSpecManager *spec.MockManager,
 				mockManagementClient *client.MockManagement,
 				mockHookManager *hook.MockManager,
 				mockOSManager *os.MockManager,
 			) {
-				mockManagementClient.EXPECT().UpdateDeviceStatus(gomock.Any(), deviceName, gomock.Any()).Return(nil).AnyTimes()
 				mockSpecManager.EXPECT().ShouldApplyOSImageUpdate().Return(true)
 				mockSpecManager.EXPECT().CheckOsReconciliation(gomock.Any()).Return("quay.io/org/os:v1", false, nil)
 				mockSpecManager.EXPECT().Rollback(gomock.Any()).Return(nil)
 			},
 			wantReboot: false,
+		},
+		{
+			name:                 "When rollback sync overwrites the condition and the reboot hook fails it should restore RollingBack",
+			current:              newVersionedDeviceWithOS("5", "quay.io/org/os:v1"),
+			desired:              newVersionedDeviceWithOS("6", "quay.io/org/os:v2"),
+			syncChangesCondition: true,
+			setupMocks:           setupOSRollbackHookFailure,
+			wantErr:              errors.New("hook failed"),
 		},
 		{
 			name:    "When there is no OS update it should not trigger OS rollback",
@@ -718,7 +954,6 @@ func TestOSRollback(t *testing.T) {
 				mockHookManager *hook.MockManager,
 				mockOSManager *os.MockManager,
 			) {
-				mockManagementClient.EXPECT().UpdateDeviceStatus(gomock.Any(), deviceName, gomock.Any()).Return(nil).AnyTimes()
 				mockSpecManager.EXPECT().ShouldApplyOSImageUpdate().Return(false)
 				mockSpecManager.EXPECT().Rollback(gomock.Any()).Return(nil)
 			},
@@ -743,12 +978,27 @@ func TestOSRollback(t *testing.T) {
 			mockPrefetchManager.EXPECT().Cleanup().AnyTimes()
 			mockPullConfigResolver.EXPECT().Cleanup().AnyTimes()
 
+			var reports []rollbackStatusReport
+			mockManagementClient.EXPECT().UpdateDeviceStatus(gomock.Any(), deviceName, gomock.Any()).DoAndReturn(
+				captureRollbackStatus(&reports),
+			).AnyTimes()
+
 			tc.setupMocks(mockSpecManager, mockManagementClient, mockHookManager, mockOSManager)
 
 			log := log.NewPrefixLogger("test")
 			log.SetLevel(logrus.DebugLevel)
 			statusManager := status.NewManager(deviceName, log)
 			statusManager.SetClient(mockManagementClient)
+			if tc.initialForwardReboot {
+				_, err := statusManager.Update(ctx,
+					status.SetDeviceSummary(v1beta1.DeviceSummaryStatus{Status: v1beta1.DeviceSummaryStatusRebooting}),
+					status.SetCondition(v1beta1.Condition{
+						Type: v1beta1.ConditionTypeDeviceUpdating, Status: v1beta1.ConditionStatusTrue,
+						Reason: string(v1beta1.UpdateStateRebooting),
+					}))
+				require.NoError(err)
+				reports = nil
+			}
 
 			agent := Agent{
 				log:                log,
@@ -763,17 +1013,58 @@ func TestOSRollback(t *testing.T) {
 			syncFnCalled := false
 			mockSyncFn := func(ctx context.Context, c, d *v1beta1.Device) error {
 				syncFnCalled = true
+				if tc.syncChangesCondition {
+					if err := statusManager.UpdateCondition(ctx, v1beta1.Condition{
+						Type: v1beta1.ConditionTypeDeviceUpdating, Status: v1beta1.ConditionStatusTrue,
+						Reason: string(v1beta1.UpdateStateApplyingUpdate),
+					}); err != nil {
+						return err
+					}
+				}
 				return tc.syncFnErr
 			}
 
 			syncErr := errors.New("non-retryable sync error")
-			err := agent.rollbackDevice(ctx, tc.current, tc.desired, syncErr, mockSyncFn)
+			rebootPending, err := agent.rollbackDevice(ctx, tc.current, tc.desired, syncErr, mockSyncFn)
+			if tc.wantErr != nil {
+				require.EqualError(err, tc.wantErr.Error())
+			} else {
+				require.NoError(err)
+			}
 
 			if tc.wantReboot {
-				require.NoError(err)
+				require.True(rebootPending)
 				require.True(syncFnCalled, "syncFn should be called before OS rollback")
+				require.NotEmpty(reports)
+				last := reports[len(reports)-1]
+				require.Equal(v1beta1.DeviceSummaryStatusRebooting, last.summary)
+				require.Equal(v1beta1.ConditionStatusTrue, last.status)
+				require.Equal(string(v1beta1.UpdateStateRollingBack), last.reason)
 			} else {
+				require.False(rebootPending)
 				require.True(syncFnCalled, "syncFn should be called for non-OS rollback")
+			}
+			rebootReports := 0
+			for _, report := range reports {
+				require.Equal(v1beta1.ConditionStatusTrue, report.status)
+				if tc.syncChangesCondition && report.reason == string(v1beta1.UpdateStateApplyingUpdate) {
+					continue
+				}
+				require.Equal(string(v1beta1.UpdateStateRollingBack), report.reason)
+				if report.summary == v1beta1.DeviceSummaryStatusRebooting {
+					rebootReports++
+				}
+			}
+			if tc.wantReboot {
+				require.Equal(1, rebootReports, "the reboot summary and reason should be reported together once")
+			} else {
+				require.Zero(rebootReports)
+			}
+			if tc.initialForwardReboot {
+				require.Equal(v1beta1.DeviceSummaryStatusOnline, reports[0].summary)
+			}
+			if tc.syncChangesCondition {
+				require.Equal(string(v1beta1.UpdateStateRollingBack), reports[len(reports)-1].reason)
 			}
 		})
 	}
@@ -1012,6 +1303,7 @@ func TestSyncDeviceSpecPackageModeRejection(t *testing.T) {
 				return nil
 			},
 		)
+		mockSpecManager.EXPECT().RecordRollbackResult(gomock.Any(), v1beta1.DeviceUpdateContextRollbackCompleted, "", gomock.Any()).Return(nil)
 		mockManagementClient.EXPECT().UpdateDeviceStatus(gomock.Any(), deviceName, gomock.Any()).DoAndReturn(
 			func(_ context.Context, _ string, device v1beta1.Device, _ ...interface{}) error {
 				lastStatusDevice = &device
@@ -1073,6 +1365,8 @@ func TestSyncDeviceSpecPackageModeRejection(t *testing.T) {
 		require.NotNil(t, cond)
 		require.Equal(t, string(v1beta1.UpdateStateError), cond.Reason)
 		require.Contains(t, cond.Message, "package-mode device cannot satisfy spec with os.image")
+		require.NotNil(t, lastStatusDevice.Status.UpdateContext)
+		require.Equal(t, v1beta1.DeviceUpdateContextRollbackCompleted, *lastStatusDevice.Status.UpdateContext)
 	})
 
 	t.Run("When package-mode and not upgrading with os.image it should reject without rollback", func(t *testing.T) {
@@ -1137,4 +1431,40 @@ func (m *mockSync) sync(ctx context.Context, currentSpec *v1beta1.Device, desire
 		return errors.New("desired version mismatch")
 	}
 	return nil
+}
+
+func captureRollbackStatus(reports *[]rollbackStatusReport) func(context.Context, string, v1beta1.Device, ...interface{}) error {
+	return func(_ context.Context, _ string, device v1beta1.Device, _ ...interface{}) error {
+		if device.Status == nil {
+			return errors.New("device status is nil")
+		}
+		condition := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceUpdating)
+		if condition == nil {
+			return errors.New("Updating condition is missing")
+		}
+		*reports = append(*reports, rollbackStatusReport{device.Status.Summary.Status, condition.Status, condition.Reason})
+		return nil
+	}
+}
+
+func captureDeviceStatus(destination **v1beta1.DeviceStatus) func(context.Context, string, v1beta1.Device, ...interface{}) error {
+	return func(_ context.Context, _ string, device v1beta1.Device, _ ...interface{}) error {
+		*destination = device.Status
+		return nil
+	}
+}
+
+func setupOSRollbackHookFailure(
+	mockSpecManager *spec.MockManager,
+	_ *client.MockManagement,
+	mockHookManager *hook.MockManager,
+	_ *os.MockManager,
+) {
+	mockSpecManager.EXPECT().ShouldApplyOSImageUpdate().Return(true)
+	mockSpecManager.EXPECT().CheckOsReconciliation(gomock.Any()).Return("quay.io/org/os:v2", true, nil)
+	mockSpecManager.EXPECT().RecordRollbackError(gomock.Any(), gomock.Any()).Return(nil)
+	mockSpecManager.EXPECT().Read(spec.Rollback).Return(&v1beta1.Device{
+		Spec: &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: "quay.io/org/os:v1"}},
+	}, nil)
+	mockHookManager.EXPECT().OnBeforeRebooting(gomock.Any()).Return(errors.New("hook failed"))
 }

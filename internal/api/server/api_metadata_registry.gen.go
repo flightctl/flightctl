@@ -15,16 +15,19 @@ const (
 	API_RESOURCE_CATALOGS_ITEMS = "catalogs/items"
 	API_RESOURCE_CERTIFICATESIGNINGREQUESTS = "certificatesigningrequests"
 	API_RESOURCE_CERTIFICATESIGNINGREQUESTS_APPROVAL = "certificatesigningrequests/approval"
+	API_RESOURCE_CERTIFICATESIGNINGREQUESTS_REVOCATION = "certificatesigningrequests/revocation"
 	API_RESOURCE_DEVICES = "devices"
 	API_RESOURCE_DEVICES_APPLICATIONS_CONSOLE = "devices/applications/console"
 	API_RESOURCE_DEVICES_APPLICATIONS_LIFECYCLE = "devices/applications/lifecycle"
 	API_RESOURCE_DEVICES_CONSOLE = "devices/console"
 	API_RESOURCE_DEVICES_DECOMMISSION = "devices/decommission"
+	API_RESOURCE_DEVICES_ENROLLMENTCREDENTIAL_OVERRIDE = "devices/enrollmentcredential/override"
 	API_RESOURCE_DEVICES_ENROLLMENTHOOKS_OVERRIDE = "devices/enrollmenthooks/override"
 	API_RESOURCE_DEVICES_LASTSEEN = "devices/lastseen"
 	API_RESOURCE_DEVICES_RENDERED = "devices/rendered"
 	API_RESOURCE_DEVICES_RESUME = "devices/resume"
 	API_RESOURCE_DEVICES_STATUS = "devices/status"
+	API_RESOURCE_ENROLLMENTAPPROVALPOLICIES = "enrollmentapprovalpolicies"
 	API_RESOURCE_ENROLLMENTCONFIG = "enrollmentconfig"
 	API_RESOURCE_ENROLLMENTHOOKPOLICIES = "enrollmenthookpolicies"
 	API_RESOURCE_ENROLLMENTREQUESTS = "enrollmentrequests"
@@ -347,6 +350,14 @@ var APIMetadataMap = map[string]*apimetadata.EndpointMetadata{
 			{Version: "v1beta1", DeprecatedAt: nil},
 		},
 	},
+	"POST:/certificatesigningrequests/{name}/revocation": {
+		OperationID: "revokeCertificateSigningRequest",
+		Resource:    "certificatesigningrequests/revocation",
+		Action:      "create",
+		Versions: []apimetadata.EndpointMetadataVersion{
+			{Version: "v1beta1", DeprecatedAt: nil},
+		},
+	},
 	"POST:/deviceactions/resume": {
 		OperationID: "resumeDevices",
 		Resource:    "devices/resume",
@@ -435,6 +446,14 @@ var APIMetadataMap = map[string]*apimetadata.EndpointMetadata{
 			{Version: "v1beta1", DeprecatedAt: nil},
 		},
 	},
+	"POST:/devices/{name}/enrollmentcredential/override": {
+		OperationID: "overrideDeviceEnrollmentCredential",
+		Resource:    "devices/enrollmentcredential/override",
+		Action:      "update",
+		Versions: []apimetadata.EndpointMetadataVersion{
+			{Version: "v1beta1", DeprecatedAt: nil},
+		},
+	},
 	"POST:/devices/{name}/enrollmenthooks/override": {
 		OperationID: "overrideDeviceEnrollmentHook",
 		Resource:    "devices/enrollmenthooks/override",
@@ -486,6 +505,54 @@ var APIMetadataMap = map[string]*apimetadata.EndpointMetadata{
 	"PUT:/devices/{name}/status": {
 		OperationID: "replaceDeviceStatus",
 		Resource:    "devices/status",
+		Action:      "update",
+		Versions: []apimetadata.EndpointMetadataVersion{
+			{Version: "v1beta1", DeprecatedAt: nil},
+		},
+	},
+	"GET:/enrollmentapprovalpolicies": {
+		OperationID: "listEnrollmentApprovalPolicies",
+		Resource:    "enrollmentapprovalpolicies",
+		Action:      "list",
+		Versions: []apimetadata.EndpointMetadataVersion{
+			{Version: "v1beta1", DeprecatedAt: nil},
+		},
+	},
+	"POST:/enrollmentapprovalpolicies": {
+		OperationID: "createEnrollmentApprovalPolicy",
+		Resource:    "enrollmentapprovalpolicies",
+		Action:      "create",
+		Versions: []apimetadata.EndpointMetadataVersion{
+			{Version: "v1beta1", DeprecatedAt: nil},
+		},
+	},
+	"DELETE:/enrollmentapprovalpolicies/{name}": {
+		OperationID: "deleteEnrollmentApprovalPolicy",
+		Resource:    "enrollmentapprovalpolicies",
+		Action:      "delete",
+		Versions: []apimetadata.EndpointMetadataVersion{
+			{Version: "v1beta1", DeprecatedAt: nil},
+		},
+	},
+	"GET:/enrollmentapprovalpolicies/{name}": {
+		OperationID: "getEnrollmentApprovalPolicy",
+		Resource:    "enrollmentapprovalpolicies",
+		Action:      "get",
+		Versions: []apimetadata.EndpointMetadataVersion{
+			{Version: "v1beta1", DeprecatedAt: nil},
+		},
+	},
+	"PATCH:/enrollmentapprovalpolicies/{name}": {
+		OperationID: "patchEnrollmentApprovalPolicy",
+		Resource:    "enrollmentapprovalpolicies",
+		Action:      "patch",
+		Versions: []apimetadata.EndpointMetadataVersion{
+			{Version: "v1beta1", DeprecatedAt: nil},
+		},
+	},
+	"PUT:/enrollmentapprovalpolicies/{name}": {
+		OperationID: "replaceEnrollmentApprovalPolicy",
+		Resource:    "enrollmentapprovalpolicies",
 		Action:      "update",
 		Versions: []apimetadata.EndpointMetadataVersion{
 			{Version: "v1beta1", DeprecatedAt: nil},

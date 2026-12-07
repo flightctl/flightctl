@@ -21,6 +21,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	helmruntime "github.com/flightctl/flightctl/internal/helm"
 	"github.com/flightctl/flightctl/internal/kvstore"
+	"github.com/flightctl/flightctl/internal/registryconfig"
 	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
 	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
@@ -83,16 +84,17 @@ func deviceRender(ctx context.Context, orgId uuid.UUID, event domain.Event, logi
 }
 
 type DeviceRenderLogic struct {
-	log                 logrus.FieldLogger
-	deviceSvc           deviceservice.Service
-	repositorySvc       repositoryservice.Service
-	catalogSvc          catalogservice.Service
-	k8sClient           k8sclient.K8SClient
-	kvStore             kvstore.KVStore
-	cfg                 *config.Config
-	vmConverterOverride VmConverterFn
-	helmRenderer        helmImageRenderer
-	deltaLookup         generationLookup
+	log                     logrus.FieldLogger
+	deviceSvc               deviceservice.Service
+	repositorySvc           repositoryservice.Service
+	catalogSvc              catalogservice.Service
+	k8sClient               k8sclient.K8SClient
+	kvStore                 kvstore.KVStore
+	cfg                     *config.Config
+	vmConverterOverride     VmConverterFn
+	helmRenderer            helmImageRenderer
+	deltaLookup             generationLookup
+	registrySnapshotFactory registryconfig.SnapshotFactory
 }
 
 type helmImageRenderer interface {
@@ -109,6 +111,9 @@ func NewDeviceRenderLogic(log logrus.FieldLogger, deviceSvc deviceservice.Servic
 		kvStore:       kvStore,
 		cfg:           cfg,
 		helmRenderer:  helmruntime.NewRenderer(nil, log),
+		registrySnapshotFactory: func(orgID uuid.UUID, candidates []registryconfig.Candidate) (registryconfig.Composer, error) {
+			return registryconfig.NewSnapshot(orgID, candidates)
+		},
 	}
 }
 
@@ -232,6 +237,7 @@ type deviceRenderState struct {
 	log             logrus.FieldLogger
 	orgId           uuid.UUID
 	event           domain.Event
+	device          *domain.Device
 	ownerFleet      *string
 	templateVersion *string
 	vmConverter     VmConverterFn
@@ -294,6 +300,7 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		}
 	}
 
+	t.device = device
 	t.bindVmLauncher(device)
 
 	// Calculate hash including device spec and selected virt-launcher image.
@@ -335,14 +342,21 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 			templateVersion, hasTemplateVersion := annotations[domain.DeviceAnnotationTemplateVersion]
 			renderedTemplateVersion, hasRenderedTemplateVersion := annotations[domain.DeviceAnnotationRenderedTemplateVersion]
 			if hasTemplateVersion && hasRenderedTemplateVersion && templateVersion == renderedTemplateVersion {
-				t.log.Infof("Device %s already rendered for template version %s, skipping redundant rollout selection event", t.event.InvolvedObject.Name, templateVersion)
-				return nil
+				if firmwareHoldRecorded(device) == domain.DeviceRequiresFirmwareHold(device) {
+					t.log.Infof("Device %s already rendered for template version %s, skipping redundant rollout selection event", t.event.InvolvedObject.Name, templateVersion)
+					return nil
+				}
+				// The rendered output is already current; only the firmware-hold
+				// condition needs reconciliation, so do not force a new render.
+				bypassHashCheck = false
 			}
 		}
 
 		// Don't render if the device spec hash hasn't changed since the last render, unless
-		// bypassHashCheck says this event must always produce a fresh render.
-		if !bypassHashCheck {
+		// bypassHashCheck says this event must always produce a fresh render, or the firmware
+		// hold condition does not match the device's firmware state, which the rendered write
+		// must then record or clear.
+		if !bypassHashCheck && firmwareHoldRecorded(device) == domain.DeviceRequiresFirmwareHold(device) {
 			if val, ok := annotations[domain.DeviceAnnotationRenderedSpecHash]; ok {
 				if val == specHash {
 					t.log.Infof("Device %s spec hash hasn't changed since the last render", t.event.InvolvedObject.Name)
@@ -398,16 +412,25 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 	}
 
 	rendered, renderErr := t.renderSpec(ctx, spec)
-	if renderErr == nil {
-		renderErr = t.resolveRenderedAppDeltaHints(ctx, device, &rendered)
-	}
 	if errors.Is(renderErr, errIgnitionConversion) {
 		return t.setErrorStatus(ctx, renderErr)
 	}
+	if renderErr == nil {
+		if err := checkConfigResourcesSupport(device, rendered.ConfigResources); err != nil {
+			if isPermanentRenderError(err) {
+				t.markPermanentRenderFailure(ctx, specHash)
+			}
+			return t.setErrorStatus(ctx, err)
+		}
+	}
 	if device.Metadata.Owner == nil || *device.Metadata.Owner == "" {
-		status = t.deviceSvc.OverwriteDeviceRepositoryRefs(ctx, t.orgId, *device.Metadata.Name, rendered.referencedRepos...)
+		var outcome common.RepositoryRefsOutcome
+		outcome, status = t.deviceSvc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, t.orgId, *device.Metadata.Name, lo.FromPtr(device.Metadata.Generation), device.Spec)
 		if status.Code != http.StatusOK {
 			return t.setErrorStatus(ctx, fmt.Errorf("setting repository references: %s", status.Message))
+		}
+		if outcome != common.RepositoryRefsReplaced {
+			t.log.Infof("Repository references of device %s/%s left unchanged (%s): the device changed since it was read or its firmware references are not known yet", t.orgId, *device.Metadata.Name, outcome)
 		}
 	}
 	if renderErr != nil {
@@ -426,15 +449,22 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		syncRefs = append(syncRefs, ref)
 	}
 
-	osHints := t.resolveOSDeltaHint(ctx, device, rendered)
+	osHints := rendered.osHints
 	if len(rendered.appDeltaSizes) > 0 {
 		if osHints == nil {
 			osHints = &deviceservice.RenderedOSHints{}
 		}
 		osHints.AppDeltaSizes = rendered.appDeltaSizes
 	}
-	status = t.deviceSvc.UpdateRenderedDevice(ctx, t.orgId, t.event.InvolvedObject.Name, string(rendered.Config), string(rendered.Applications), specHash, rendered.OsImage, syncRefs, bypassHashCheck, osHints)
+	status = t.deviceSvc.UpdateRenderedDevice(ctx, t.orgId, t.event.InvolvedObject.Name, string(rendered.Config), string(rendered.Applications), string(rendered.ConfigResources), specHash, rendered.OsImage, syncRefs, bypassHashCheck, osHints, deviceservice.RenderedDeviceOptions{ExpectedGeneration: lo.ToPtr(lo.FromPtr(device.Metadata.Generation))})
+	if deviceservice.IsFirmwareHold(status) {
+		t.log.Infof("Rendered output of device %s/%s is held: %s", t.orgId, t.event.InvolvedObject.Name, status.Message)
+		return nil
+	}
 	if err := common.ApiStatusToErr(status); err != nil {
+		if status.Code == http.StatusConflict {
+			return err
+		}
 		return t.setErrorStatus(ctx, err)
 	}
 	return nil
@@ -442,13 +472,24 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 
 var errIgnitionConversion = errors.New("failed converting ignition config to rendered config")
 
-type RenderedSpec struct {
-	OsImage      string
-	Config       []byte
-	Applications []byte
+// firmwareHoldRecorded reports whether the device carries the condition of a
+// firmware hold.
+func firmwareHoldRecorded(device *domain.Device) bool {
+	if device.Status == nil {
+		return false
+	}
+	condition := domain.FindStatusCondition(device.Status.Conditions, domain.ConditionTypeDeviceSpecValid)
+	return condition != nil && condition.Reason == domain.DeviceSpecValidReasonFirmwareUnsupported
+}
 
-	referencedRepos    []string
+type RenderedSpec struct {
+	OsImage         string
+	Config          []byte
+	Applications    []byte
+	ConfigResources []byte
+
 	configFingerprints []ConfigRefFingerprint
+	osHints            *deviceservice.RenderedOSHints
 	// appDeltaSizes maps application name to its IEC-formatted control-plane
 	// delta payload size.
 	appDeltaSizes map[string]*string
@@ -456,7 +497,8 @@ type RenderedSpec struct {
 
 // RenderSpec resolves a spec for orgId without device-event state.
 func (t *DeviceRenderLogic) RenderSpec(ctx context.Context, orgId uuid.UUID, spec *domain.DeviceSpec) (RenderedSpec, error) {
-	return t.newRenderState(orgId, domain.Event{}).renderSpec(ctx, spec)
+	state := t.newRenderState(orgId, domain.Event{})
+	return state.renderSpec(ctx, spec)
 }
 
 // RenderSpecForDevice resolves a spec using the VM render options selected for
@@ -478,14 +520,13 @@ func (t *deviceRenderState) renderSpec(ctx context.Context, spec *domain.DeviceS
 		}
 	}
 
-	ignitionConfig, referencedRepos, configFingerprints, renderErr := t.renderConfig(ctx, deviceConfig)
+	ignitionConfig, configFingerprints, renderErr := t.renderConfig(ctx, deviceConfig)
 	renderedConfig, err := ignitionConfigToRenderedConfig(ignitionConfig)
 	if err != nil {
-		return RenderedSpec{referencedRepos: referencedRepos, configFingerprints: configFingerprints}, fmt.Errorf("%w: %v", errIgnitionConversion, err)
+		return RenderedSpec{configFingerprints: configFingerprints}, fmt.Errorf("%w: %v", errIgnitionConversion, err)
 	}
 	result := RenderedSpec{
 		Config:             renderedConfig,
-		referencedRepos:    referencedRepos,
 		configFingerprints: configFingerprints,
 	}
 	if renderErr != nil {
@@ -509,7 +550,40 @@ func (t *deviceRenderState) renderSpec(ctx context.Context, spec *domain.DeviceS
 		return result, err
 	}
 	result.Applications = renderedApplications
+	if t.device != nil {
+		if err := t.resolveRenderedAppDeltaHints(ctx, t.device, &result); err != nil {
+			return result, err
+		}
+		result.osHints = t.resolveOSDeltaHint(ctx, t.device, result)
+	}
+	if err := t.renderRegistryConfigResources(ctx, &result, result.osHints); err != nil {
+		return result, err
+	}
 	return result, nil
+}
+
+func validateConfigResourcesSupport(support *bool, candidate []domain.ConfigResource) error {
+	if !lo.FromPtr(support) && len(candidate) > 0 {
+		return errUnsupportedConfigResources
+	}
+	return nil
+}
+
+func checkConfigResourcesSupport(device *domain.Device, resources []byte) error {
+	var support *bool
+	if device.Status != nil {
+		support = device.Status.SystemInfo.ConfigResourcesSupported
+	}
+	if lo.FromPtr(support) {
+		return nil
+	}
+	var candidate []domain.ConfigResource
+	if len(resources) > 0 {
+		if err := json.Unmarshal(resources, &candidate); err != nil {
+			return fmt.Errorf("decoding rendered configuration resources: %w", err)
+		}
+	}
+	return validateConfigResourcesSupport(support, candidate)
 }
 
 func (t *deviceRenderState) markPermanentRenderFailure(ctx context.Context, specHash string) {
@@ -534,6 +608,9 @@ func (t *deviceRenderState) setErrorStatus(ctx context.Context, renderErr error)
 		Status:  domain.ConditionStatusFalse,
 		Reason:  "Invalid",
 		Message: renderErr.Error(),
+	}
+	if errors.Is(renderErr, errUnsupportedConfigResources) {
+		condition.Reason = domain.DeviceConditionUnsupportedConfigResourcesReason
 	}
 
 	status := t.deviceSvc.SetDeviceServiceConditions(ctx, t.orgId, t.event.InvolvedObject.Name, []domain.Condition{condition})
@@ -590,7 +667,7 @@ func (t *deviceRenderState) renderApplications(ctx context.Context, applications
 	return renderedApplicationBytes, nil
 }
 
-func (t *deviceRenderState) renderConfig(ctx context.Context, deviceConfig *[]domain.ConfigProviderSpec) (*config_latest_types.Config, []string, []ConfigRefFingerprint, error) {
+func (t *deviceRenderState) renderConfig(ctx context.Context, deviceConfig *[]domain.ConfigProviderSpec) (*config_latest_types.Config, []ConfigRefFingerprint, error) {
 	ignitionConfig := &config_latest_types.Config{
 		Ignition: config_latest_types.Ignition{
 			Version: config_latest_types.MaxVersion.String(),
@@ -598,20 +675,15 @@ func (t *deviceRenderState) renderConfig(ctx context.Context, deviceConfig *[]do
 	}
 
 	if deviceConfig == nil {
-		return ignitionConfig, nil, nil, nil
+		return ignitionConfig, nil, nil
 	}
 
 	invalidConfigs := []string{}
-	referencedRepos := []string{}
 	var fingerprints []ConfigRefFingerprint
 	var firstError error
 	for i := range *deviceConfig {
 		configItem := (*deviceConfig)[i]
-		name, repoName, fingerprint, err := t.renderConfigItem(ctx, &configItem, &ignitionConfig)
-
-		if repoName != nil {
-			referencedRepos = append(referencedRepos, *repoName)
-		}
+		name, _, fingerprint, err := t.renderConfigItem(ctx, &configItem, &ignitionConfig)
 
 		if err != nil {
 			invalidConfigs = append(invalidConfigs, util.DefaultIfNil(name, "<unknown>"))
@@ -633,10 +705,10 @@ func (t *deviceRenderState) renderConfig(ctx context.Context, deviceConfig *[]do
 			configurationStr += "s"
 			errorStr = "First error"
 		}
-		return nil, referencedRepos, nil, fmt.Errorf("%d invalid %s: %s. %s: %w", len(invalidConfigs), configurationStr, strings.Join(invalidConfigs, ", "), errorStr, firstError)
+		return nil, nil, fmt.Errorf("%d invalid %s: %s. %s: %w", len(invalidConfigs), configurationStr, strings.Join(invalidConfigs, ", "), errorStr, firstError)
 	}
 
-	return ignitionConfig, referencedRepos, fingerprints, nil
+	return ignitionConfig, fingerprints, nil
 }
 
 // ConfigRefFingerprint holds the fingerprint captured for one config provider at render time.

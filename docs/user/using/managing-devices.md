@@ -4,12 +4,34 @@
 
 The first time the Flight Control Agent runs, it generates a cryptographic key pair that serves as the device's unique cryptographic identity. The pair's private key never leaves the device, so that the device cannot be duplicated or impersonated. The cryptographic identity is registered with the Flight Control Service during enrollment and gets wiped during device decommissioning.
 
-When the device is not yet enrolled, the agent performs service discovery to find its Flight Control Service instance. It then establishes a secure, mTLS-protected network connection to the Service using the X.509 enrollment certificate it has been provided with during image building or device provisioning. Next, it submits an Enrollment Request to the service that includes a description of the device's hardware and operating system as well as an X.509 Certificate Signing Request (CSR) including its cryptographic identity to obtain its initial management certificate. At this point, the device is not yet considered trusted and therefore remains quarantined in a "device lobby" until its Enrollment Request has been approved or denied by an authorized user (e.g. a administrator, an installer persona, or an auto-approver process).
+When the device is not yet enrolled, the agent performs service discovery to find its Flight Control Service instance. It then establishes a secure, mTLS-protected network connection to the Service using the X.509 enrollment certificate it has been provided with during image building or device provisioning. The Service accepts that certificate only while the Certificate Signing Request that issued it is approved. Next, the device submits an Enrollment Request that includes a description of its hardware and operating system as well as an X.509 Certificate Signing Request (CSR) containing its cryptographic identity to obtain its initial management certificate. At this point, the device is not yet considered trusted and therefore remains quarantined in a "device lobby" until its Enrollment Request has been approved or denied by an authorized user (for example, an administrator, an installer persona, or an auto-approver process).
 
 > [!NOTE]
 > The device **management certificate** is automatically renewed by the `flightctl-agent`
 > **before it expires**, once it reaches approximately **75% of its lifetime**.
 > Renewal happens proactively to avoid service disruption and does not require user action.
+
+### Automatic enrollment approval
+
+An enrollment approval policy applies to requests authenticated with its issuing credential.
+An Enrollment Request qualifies for automatic approval when exactly one enabled policy passes the matching, TPM, issuance-window, and quota checks.
+Flight Control also needs a valid enrollment signer to issue the device certificate and complete approval.
+When an enrollment approval policy is created, updated, or deleted, Flight Control re-evaluates pending requests in the organization.
+A request stays pending if no policy passes or if more than one policy passes.
+A candidate that cannot be evaluated does not prevent another candidate from passing.
+Flight Control evaluates up to 32 enabled policies per enrollment certificate.
+If a certificate has more than 32 enabled policies, requests that use it stay pending with reason `PolicyCandidateLimitExceeded`. Disable or delete policies for that certificate to bring the count within the limit.
+
+For a device that starts a TPM challenge, automatic evaluation waits for the challenge result.
+If the challenge fails, evaluation continues: a policy that requires TPM verification cannot approve the request, but a policy that does not require it can.
+If the request provides no TPM proof, a policy that requires TPM verification leaves the request pending with reason `TPMVerificationRequired`, while a policy that does not require TPM verification can still approve it.
+A matching policy with available approval quota can require a new challenge when the enrollment certificate changes.
+A pending request remains available for manual approval.
+Omit `spec.approvalLimit` to allow unlimited approvals under a policy.
+Set it to `0` to block automatic approvals under that policy.
+
+The policy assigns labels from `spec.deviceLabels` and copies incoming labels listed in `spec.allowedIncomingLabels`.
+Static policy values take precedence when the same label key appears in both.
 
 ### Enrolling using the Web UI
 
@@ -56,6 +78,9 @@ NAME                                                  APPROVAL  APPROVER  APPROV
 ```
 
 Once approved, the device will get issued its initial management certificate and get registered to the device inventory and is now ready to be managed.
+Flight Control records the approval and management certificate as part of that operation.
+Repeating the approval returns the recorded approver, timestamp, and labels.
+If an enrollment request changes while approval is in progress, the API returns `409 Conflict`. Review the current request before retrying approval.
 
 ### Overriding a failed enrollment hook
 
@@ -66,6 +91,95 @@ An authorized administrator or operator can send a `POST` request to `/api/v1/de
 The agent can report hook outcomes by changing `Pending` to `Succeeded`, `Continued`, or `Failed` through a device-status patch. Other condition changes and removal are rejected. Use the override endpoint to clear a recorded failure.
 
 For hook configuration, failure policies, and restart behavior, see [Using enrollment hooks](enrollment-hooks.md).
+
+### Writing an enrollment policy expression
+
+Set `spec.matchExpression` on an `EnrollmentApprovalPolicy` to a CEL expression
+that returns `true` or `false`. Use `systemInfo` to access any field reported in
+`spec.deviceStatus.systemInfo`, including nested objects and lists. Custom
+collector output appears under `systemInfo.customInfo`. Enrollment labels are
+reported separately in `spec.labels`.
+
+Use `==` to compare a field with a value of the same type, `in` to test for a
+value in a list, and `&&` to require several conditions. Use quoted keys in
+brackets when a field name contains punctuation, and use an integer index to
+select an item from a list. The server rejects `null` comparisons, including
+for fields that a device can omit.
+
+The following expression compares a reported field with a string.
+
+```cel
+systemInfo["<field_name>"] == "<expected_text>"
+```
+
+Replace `<field_name>` with the reported field name and `<expected_text>` with
+the expected string value.
+
+The server checks the expression when you create an enabled policy, enable a
+saved draft, or change the expression on an enabled policy. Expressions can
+contain up to 1,000 Unicode code points and 256 expression nodes, such as
+operators, field selections, and literals. For expression errors, the
+`InvalidPolicy` response points to `spec.matchExpression` and explains the issue.
+
+When evaluating one enrollment request, the evaluator checks up to 32
+expressions and reports which ones matched. One match gives a matched result.
+Multiple matches report a conflict. With zero matches, the result reports an
+evaluation failure if any expression failed, or no match if all were false or
+the group was empty.
+
+Each expression has a budget of 10,000 CEL cost units. If the evaluator needs a
+field or list item that the request did not report, reads a string longer than
+4,096 bytes, or exceeds its cost budget, that expression fails. The other
+expressions can still match. See the
+[enrollment expression evaluation reference](../../developer/architecture/cel-runtime.md#enrollment-expressions)
+for the result values and evaluation behavior.
+
+Use `flightctl approve` to approve enrollment requests.
+
+### Revoking enrollment credentials
+
+Revocation applies to an issued enrollment credential and has consequences for new enrollment, pending Enrollment Requests, and admitted devices.
+
+To revoke an issued enrollment credential, run:
+
+```console
+flightctl revoke csr/<name> --reason "<reason>"
+```
+
+Revocation has the following consequences:
+
+- Blocks new enrollment with the credential.
+- Disables enabled `EnrollmentApprovalPolicy` resources bound to the revoked CSR
+  in the same organization. Flight Control saves `spec.enabled` as `false` before
+  the command returns success. Each policy keeps its binding and enrollment count.
+- Denies pending Enrollment Requests bound to the revoked CSR. Each request receives a `Denied=True` condition with reason `EnrollmentCredentialRevoked`.
+- Flags devices admitted with the credential. Each device has `status.enrollmentCredential.revoked` set to `true` and receives an `EnrollmentCredentialRevoked` condition.
+- Sets `status.revocation.flaggingCompletedAt` on the CSR after all consequences complete.
+
+Revocation does not evict admitted devices or stop management certificate renewal. It also does not change service client behavior.
+
+Revocation denial is final for the affected request. Approving the request again returns a conflict, including for requests that were denied before an upgrade.
+To enroll the device after a credential revocation, delete its Enrollment Request and enroll the device again with an enrollment credential that has not been revoked.
+
+To list devices flagged by credential revocation, use the `status.enrollmentCredential.revoked=true` field selector. See [Filter by enrollment credential provenance](field-selectors.md#example-5-filter-by-enrollment-credential-provenance) for the command that lists flagged devices.
+
+### Dismissing a revoked enrollment credential flag
+
+An administrator can dismiss the flag on one flagged device using the CLI.
+
+```shell
+flightctl override device/<device_name> --reason "Reviewed device enrollment"
+```
+
+To call the API directly, send a `POST` request to `/api/v1/devices/<device_name>/enrollmentcredential/override` with `Content-Type: application/json` and a reason in the request body.
+
+```json
+{"reason": "Reviewed the device's enrollment history"}
+```
+
+The response contains the updated Device. The server removes the `EnrollmentCredentialRevoked` condition and records the administrator, time, and reason in `status.enrollmentCredential.override`. The first successful dismissal also records a `ResourceUpdated` event with the Device, administrator, and a message describing the dismissal. Repeating the request returns the original audit record.
+
+The Device shows that its admitting credential was revoked in `status.enrollmentCredential.revoked`. Device status patches cannot change the flag or the audit record. Enrollment with the revoked credential stays blocked and denied Enrollment Requests retain their denial. Use the [audit field selector](field-selectors.md#example-5-filter-by-enrollment-credential-provenance) to find devices with a dismissed flag.
 
 ## Viewing the Device Inventory and Device Details
 
@@ -2268,13 +2382,35 @@ Each device can define two independent schedules in the `updatePolicy` section o
 * **`downloadSchedule`**: Defines when the device is allowed to download update artifacts such as OS image layers.
 * **`updateSchedule`**: Defines when the device is allowed to apply updates.
 
+Firmware updater authorization metadata can be refreshed outside download windows
+so that devices can receive updater revocations. This does not download updater
+programs or firmware artifacts.
+
 Each schedule supports:
 
 | Parameter              | Description                                                                 |
 |------------------------|-----------------------------------------------------------------------------|
-| `at`                   | (Required) A [cron expression](https://man7.org/linux/man-pages/man5/crontab.5.html) specifying valid run times. |
+| `at`                   | (Required for a recurring schedule) A [cron expression](https://man7.org/linux/man-pages/man5/crontab.5.html) specifying valid run times. It must be configured together with `startGraceDuration`. |
 | `timeZone`             | (Optional) The time zone used to evaluate the schedule. Defaults to the device's local system time zone. Must be a valid [IANA time zone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones). |
-| `startGraceDuration`   | (Required) A duration string that extends the allowed start time window after a schedule trigger. Follows the [Go duration format](https://pkg.go.dev/time#ParseDuration), such as `"1h"` or `"45m"`. |
+| `startGraceDuration`   | (Required for a recurring schedule) A duration string that extends the allowed start time window after a schedule trigger. It must be configured together with `at`. Follows the [Go duration format](https://pkg.go.dev/time#ParseDuration), such as `"1h"` or `"45m"`. |
+| `oneTimeWindows`       | (Optional) A non-empty list of date-specific windows. It can be used by itself or together with the recurring schedule. |
+
+Each `oneTimeWindows` entry contains a `date` in `YYYY-MM-DD` format, a local
+`startTime` in `HH:mm` format, and its own positive `startGraceDuration`.
+
+A schedule must contain one of the following configurations:
+
+- A recurring schedule with both `at` and `startGraceDuration`.
+- One or more `oneTimeWindows`.
+- Both a recurring schedule and one or more `oneTimeWindows`.
+
+The recurring fields are a pair. A schedule that contains only one of `at` or
+`startGraceDuration`, or none of these scheduling fields, is invalid. The
+schedule-level `timeZone` applies to the recurring schedule and to every
+one-time window in that schedule.
+
+Each one-time window contains a `date`, a local `startTime` in `HH:mm` format,
+and a positive `startGraceDuration`.
 
 The Flight Control agent evaluates these schedules during its control loop to determine whether each policy is currently allowed to proceed. While the device waits for the update window the device status will read `OutOfDate`. For more details please see [Device API Statuses](../references/device-api-statuses.md).
 
@@ -2303,6 +2439,32 @@ updatePolicy:
     startGraceDuration: "2h"      # allow update until 7:00 AM
 ```
 
+The following example defines a one-time window without a recurring schedule:
+
+```yaml
+updatePolicy:
+  updateSchedule:
+    timeZone: "Asia/Jerusalem"
+    oneTimeWindows:
+      - date: "2026-11-15"
+        startTime: "22:00"
+        startGraceDuration: "90m"
+```
+
+The following example combines a recurring schedule with a one-time window:
+
+```yaml
+updatePolicy:
+  updateSchedule:
+    at: "0 4 * * 1"               # every Monday at 4:00 AM
+    timeZone: "UTC"
+    startGraceDuration: "1h"      # allow updates until 5:00 AM
+    oneTimeWindows:
+      - date: "2026-11-16"
+        startTime: "04:00"
+        startGraceDuration: "2h"  # allow the one-time update until 6:00 AM
+```
+
 > [!NOTE]
-> The `startGraceDuration` field is required and allows for potential delays in agent execution. Without a sufficient grace period, the update window may be missed.
+> For a recurring schedule, `startGraceDuration` is required together with `at` and allows for potential delays in agent execution. One-time windows define their own `startGraceDuration`. Without a sufficient grace period, the update window may be missed.
 > Once an update begins within the allowed window, there is no enforced timeout the update may continue running beyond the grace period.

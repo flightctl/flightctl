@@ -2,12 +2,20 @@ package v1beta1
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	core "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/stretchr/testify/require"
 )
+
+func TestAgentRenderedConfigResources(t *testing.T) {
+	spec, err := GetSpec()
+	require.NoError(t, err)
+	device := spec.Paths.Find("/devices/{name}/rendered").Get.Responses.Status(200).Value.Content["application/json"].Schema.Value
+	require.NotNil(t, device.Properties["spec"].Value.Properties["configResources"])
+}
 
 func TestAgentStatusDeltaOutcomes(t *testing.T) {
 	spec, err := GetSpec()
@@ -62,4 +70,18 @@ func TestAgentStatusDeltaOutcomes(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestPrivateFirmwarePolicyContract(t *testing.T) {
+	spec, err := GetSpec()
+	require.NoError(t, err)
+	route := spec.Paths.Find("/devices/{name}/firmwarepolicy")
+	require.NotNil(t, route)
+	require.NotNil(t, route.Get)
+	require.NotNil(t, route.Put)
+	policy := spec.Components.Schemas["FirmwarePolicy"].Value
+	require.Error(t, policy.VisitJSON(map[string]any{"revision": float64(1), "digest": "bad", "document": "e30="}))
+	require.Error(t, policy.VisitJSON(map[string]any{"revision": float64(0), "digest": "sha256:" + strings.Repeat("a", 64), "document": "e30="}))
+	receipt := spec.Components.Schemas["FirmwarePolicyReceipt"].Value
+	require.Error(t, receipt.VisitJSON(map[string]any{"revision": float64(1), "digest": "sha256:" + strings.Repeat("a", 64), "approved": true}))
 }

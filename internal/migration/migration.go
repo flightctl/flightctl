@@ -22,6 +22,7 @@ import (
 	checkpointstore "github.com/flightctl/flightctl/internal/store/checkpoint"
 	dependencyrefstore "github.com/flightctl/flightctl/internal/store/dependencyref"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
+	enrollmentapprovalpolicystore "github.com/flightctl/flightctl/internal/store/enrollmentapprovalpolicy"
 	enrollmenthooknotifysecretsstore "github.com/flightctl/flightctl/internal/store/enrollmenthooknotifysecrets"
 	enrollmenthookpolicystore "github.com/flightctl/flightctl/internal/store/enrollmenthookpolicy"
 	enrollmentrequeststore "github.com/flightctl/flightctl/internal/store/enrollmentrequest"
@@ -34,6 +35,7 @@ import (
 	resourcesyncstore "github.com/flightctl/flightctl/internal/store/resourcesync"
 	syncstatestore "github.com/flightctl/flightctl/internal/store/syncstate"
 	templateversionstore "github.com/flightctl/flightctl/internal/store/templateversion"
+	updatercatalogstore "github.com/flightctl/flightctl/internal/store/updatercatalog"
 	vulnerabilityfindingstore "github.com/flightctl/flightctl/internal/store/vulnerabilityfinding"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
@@ -108,6 +110,14 @@ func runMainStoreMigrations(ctx context.Context, tx *gorm.DB, log logrus.FieldLo
 	if err := devicestore.NewDeviceStore(tx, log).InitialMigration(ctx); err != nil {
 		return err
 	}
+	catalogStore, err := updatercatalogstore.NewStore(tx)
+	if err != nil {
+		return err
+	}
+	if err := catalogStore.InitialMigration(ctx); err != nil {
+		return err
+	}
+
 	if err := enrollmentrequeststore.NewEnrollmentRequestStore(tx, log).InitialMigration(ctx); err != nil {
 		return err
 	}
@@ -122,6 +132,13 @@ func runMainStoreMigrations(ctx context.Context, tx *gorm.DB, log logrus.FieldLo
 	}
 	if err := repositorystore.NewRepositoryStore(tx, log).InitialMigration(ctx); err != nil {
 		return err
+	}
+	enrollmentApprovalPolicies, err := enrollmentapprovalpolicystore.NewStore(tx, log)
+	if err != nil {
+		return fmt.Errorf("initialize enrollment approval policy store: %w", err)
+	}
+	if err := enrollmentApprovalPolicies.InitialMigration(ctx); err != nil {
+		return fmt.Errorf("migrate enrollment approval policies: %w", err)
 	}
 	if err := enrollmenthookpolicystore.NewStore(tx, log).InitialMigration(ctx); err != nil {
 		return err

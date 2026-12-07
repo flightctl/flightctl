@@ -68,6 +68,14 @@ func (_d *TracedService) DeleteEnrollmentRequest(ctx context.Context, orgId uuid
 	return s1
 }
 
+func (_d *TracedService) DenyEnrollmentRequestsForRevokedCredential(ctx context.Context, orgId uuid.UUID, credentialName string, limit int) (i1 int64, s1 domain.Status) {
+	ctx, span := startSpan(ctx, "DenyEnrollmentRequestsForRevokedCredential")
+
+	i1, s1 = _d.inner.DenyEnrollmentRequestsForRevokedCredential(ctx, orgId, credentialName, limit)
+	endSpan(span, s1)
+	return i1, s1
+}
+
 func (_d *TracedService) GetEnrollmentRequest(ctx context.Context, orgId uuid.UUID, name string) (ep1 *domain.EnrollmentRequest, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "GetEnrollmentRequest")
 
@@ -92,6 +100,18 @@ func (_d *TracedService) ListEnrollmentRequests(ctx context.Context, orgId uuid.
 	return ep1, s1
 }
 
+func (_d *TracedService) ListPendingEnrollmentRequests(ctx context.Context, orgID uuid.UUID, after string, limit int) (sa1 []string, err error) {
+	ctx, span := startSpan(ctx, "ListPendingEnrollmentRequests")
+
+	sa1, err = _d.inner.ListPendingEnrollmentRequests(ctx, orgID, after, limit)
+	st := domain.StatusOK()
+	if err != nil {
+		st = domain.StatusInternalServerError(err.Error())
+	}
+	endSpan(span, st)
+	return sa1, err
+}
+
 func (_d *TracedService) PatchEnrollmentRequest(ctx context.Context, orgId uuid.UUID, name string, patch domain.PatchRequest) (ep1 *domain.EnrollmentRequest, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "PatchEnrollmentRequest")
 
@@ -114,4 +134,16 @@ func (_d *TracedService) ReplaceEnrollmentRequestStatus(ctx context.Context, org
 	ep1, s1 = _d.inner.ReplaceEnrollmentRequestStatus(ctx, orgId, name, er)
 	endSpan(span, s1)
 	return ep1, s1
+}
+
+func (_d *TracedService) TryAutoApproveEnrollmentRequest(ctx context.Context, orgID uuid.UUID, name string) (err error) {
+	ctx, span := startSpan(ctx, "TryAutoApproveEnrollmentRequest")
+
+	err = _d.inner.TryAutoApproveEnrollmentRequest(ctx, orgID, name)
+	st := domain.StatusOK()
+	if err != nil {
+		st = domain.StatusInternalServerError(err.Error())
+	}
+	endSpan(span, st)
+	return err
 }

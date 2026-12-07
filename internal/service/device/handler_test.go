@@ -2,18 +2,24 @@ package device
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
+	"github.com/flightctl/flightctl/internal/identity"
+	"github.com/flightctl/flightctl/internal/service/common"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -516,6 +522,16 @@ func TestPatchDeviceStatus(t *testing.T) {
 		require.Equal(t, int32(http.StatusBadRequest), status.Code)
 	})
 
+	t.Run("When patching enrollmentCredential it should return bad request", func(t *testing.T) {
+		svc, orgId := setup(t)
+		var value interface{} = map[string]interface{}{"revoked": true}
+		patch := domain.PatchRequest{
+			{Op: "add", Path: "/status/enrollmentCredential", Value: &value},
+		}
+		_, status := svc.PatchDeviceStatus(context.Background(), orgId, "foo", patch, false)
+		require.Equal(t, int32(http.StatusBadRequest), status.Code)
+	})
+
 	t.Run("When the device does not exist it should return not found", func(t *testing.T) {
 		svc, orgId := setup(t)
 		var value interface{} = "a"
@@ -527,39 +543,149 @@ func TestPatchDeviceStatus(t *testing.T) {
 	})
 }
 
-// TestDeviceRepositoryRefs directly exercises AC-2: GetDeviceRepositoryRefs and
-// OverwriteDeviceRepositoryRefs must be present on device.Service and must delegate to (and
-// translate errors from) the Device store's own repository-association methods, with no
-// separate repositorystore.Store dependency.
-func TestDeviceRepositoryRefs(t *testing.T) {
-	t.Run("When overwriting refs for a nonexistent device it should return not found", func(t *testing.T) {
-		_, _, svc := newTestHandler()
-		ctx := context.Background()
-		orgId := uuid.New()
-		status := svc.OverwriteDeviceRepositoryRefs(ctx, orgId, "missing", "repo1")
-		require.Equal(t, int32(http.StatusNotFound), status.Code)
-	})
+// stubFirmwareDescriptors is a test stub of the approved descriptor
+// provider that serves one release.
+type stubFirmwareDescriptors struct {
+	descriptor *common.ApprovedDescriptor
+	err        error
+}
 
-	t.Run("When overwriting and then reading refs it should round-trip", func(t *testing.T) {
-		st, _, svc := newTestHandler()
-		ctx := context.Background()
-		orgId := uuid.New()
-		_, err := st.device.Create(ctx, orgId, &domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr("foo")}}, nil)
+func (s stubFirmwareDescriptors) LookupRelease(context.Context, string, string) (*common.ApprovedDescriptor, error) {
+	return s.descriptor, s.err
+}
+
+func (s stubFirmwareDescriptors) LookupSchemaByDigest(context.Context, string, string) (*common.RetainedSchemaEvidence, error) {
+	return nil, common.ErrApprovedDescriptorsUnavailable
+}
+
+const testRefsFirmwareJSON = `{
+  "profile": "orin-example-profile",
+  "updater": {"name": "nvidia-orin", "version": "0.1.0", "config": {
+    "releases": [{"artifact": {"source": {"repository": "firmware-artifacts"}}}],
+    "overlays": [{"artifact": {"authentication": {"signature": {"source": {"repository": "firmware-signatures"}}}}}]
+  }},
+  "components": [{"name": "system", "version": {"latest": true}}],
+  "overlays": []
+}`
+
+func testRefsSpec(t *testing.T, withFirmware bool) *domain.DeviceSpec {
+	t.Helper()
+	var config []domain.ConfigProviderSpec
+	require.NoError(t, json.Unmarshal([]byte(`[{"name": "git", "gitRef": {"repository": "firmware-artifacts", "targetRevision": "main", "path": "/etc"}},
+		{"name": "http", "httpRef": {"repository": "config-http", "filePath": "/etc/http.conf"}}]`), &config))
+	spec := &domain.DeviceSpec{Config: &config}
+	if withFirmware {
+		var firmware domain.FirmwareSpec
+		require.NoError(t, json.Unmarshal([]byte(testRefsFirmwareJSON), &firmware))
+		spec.Firmware = &firmware
+	}
+	return spec
+}
+
+func testRefsDescriptor() *common.ApprovedDescriptor {
+	return &common.ApprovedDescriptor{
+		Name: "nvidia-orin", Version: "0.1.0", Approved: true,
+		ConfigSchema: json.RawMessage(`{"type": "object"}`),
+		ReferencePaths: []common.FirmwareReferencePath{
+			{Path: "releases[].artifact.source.repository", Kind: common.FirmwareReferenceArtifact},
+			{Path: "overlays[].artifact.authentication.signature.source.repository", Kind: common.FirmwareReferenceSignature},
+		},
+	}
+}
+
+func TestReplaceDeviceRepositoryRefsIfCurrent(t *testing.T) {
+	ctx := context.Background()
+	newDevice := func(t *testing.T, st *fakeStore, orgId uuid.UUID, owner *string) int64 {
+		device, err := st.device.Create(ctx, orgId, &domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr("foo"), Owner: owner}}, nil)
 		require.NoError(t, err)
-
-		status := svc.OverwriteDeviceRepositoryRefs(ctx, orgId, "foo", "repo1", "repo2")
-		require.Equal(t, int32(http.StatusOK), status.Code)
-
+		return lo.FromPtr(device.Metadata.Generation)
+	}
+	refNames := func(t *testing.T, svc Service, orgId uuid.UUID) []string {
 		refs, status := svc.GetDeviceRepositoryRefs(ctx, orgId, "foo")
 		require.Equal(t, int32(http.StatusOK), status.Code)
-		require.Len(t, refs.Items, 2)
+		return lo.Map(refs.Items, func(r domain.Repository, _ int) string { return lo.FromPtr(r.Metadata.Name) })
+	}
+
+	t.Run("When the device has no firmware it should store the configuration references", func(t *testing.T) {
+		st, _, svc := newTestHandler()
+		orgId := uuid.New()
+		generation := newDevice(t, st, orgId, nil)
+
+		outcome, status := svc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, "foo", generation, testRefsSpec(t, false))
+		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+		assert.Equal(t, common.RepositoryRefsReplaced, outcome)
+		assert.Equal(t, []string{"config-http", "firmware-artifacts"}, refNames(t, svc, orgId))
+	})
+
+	t.Run("When the device has firmware and its release is known it should store configuration and firmware references", func(t *testing.T) {
+		st, ev, _ := newTestHandler()
+		svc := NewDeviceServiceHandler(st.device, st.catalog, st.fleet, ev, nil, "agent.example.com", logrus.New(),
+			WithApprovedDescriptorProvider(stubFirmwareDescriptors{descriptor: testRefsDescriptor()}))
+		orgId := uuid.New()
+		generation := newDevice(t, st, orgId, nil)
+
+		outcome, status := svc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, "foo", generation, testRefsSpec(t, true))
+		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+		assert.Equal(t, common.RepositoryRefsReplaced, outcome)
+		assert.Equal(t, []string{"config-http", "firmware-artifacts", "firmware-signatures"}, refNames(t, svc, orgId))
+	})
+
+	t.Run("When firmware references cannot be known it should leave the stored references unchanged", func(t *testing.T) {
+		st, _, svc := newTestHandler()
+		orgId := uuid.New()
+		generation := newDevice(t, st, orgId, nil)
+		_, status := svc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, "foo", generation, testRefsSpec(t, false))
+		require.Equal(t, int32(http.StatusOK), status.Code)
+
+		outcome, status := svc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, "foo", generation, testRefsSpec(t, true))
+		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+		assert.Equal(t, common.RepositoryRefsIncomplete, outcome)
+		assert.Equal(t, []string{"config-http", "firmware-artifacts"}, refNames(t, svc, orgId))
+	})
+
+	t.Run("When the snapshot generation is stale it should leave the stored references unchanged", func(t *testing.T) {
+		st, _, svc := newTestHandler()
+		orgId := uuid.New()
+		generation := newDevice(t, st, orgId, nil)
+
+		outcome, status := svc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, "foo", generation+1, testRefsSpec(t, false))
+		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+		assert.Equal(t, common.RepositoryRefsStale, outcome)
+		assert.Empty(t, refNames(t, svc, orgId))
+	})
+
+	t.Run("When the device is owned by a fleet it should not store references", func(t *testing.T) {
+		st, _, svc := newTestHandler()
+		orgId := uuid.New()
+		generation := newDevice(t, st, orgId, lo.ToPtr("Fleet/f"))
+
+		outcome, status := svc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, "foo", generation, testRefsSpec(t, false))
+		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+		assert.Equal(t, common.RepositoryRefsStale, outcome)
+		assert.Empty(t, refNames(t, svc, orgId))
+	})
+
+	t.Run("When the release lookup fails it should report an internal error and leave the references unchanged", func(t *testing.T) {
+		st, ev, _ := newTestHandler()
+		svc := NewDeviceServiceHandler(st.device, st.catalog, st.fleet, ev, nil, "agent.example.com", logrus.New(),
+			WithApprovedDescriptorProvider(stubFirmwareDescriptors{err: errors.New("descriptor backend timeout")}))
+		orgId := uuid.New()
+		generation := newDevice(t, st, orgId, nil)
+
+		_, status := svc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, "foo", generation, testRefsSpec(t, true))
+		assert.Equal(t, int32(http.StatusInternalServerError), status.Code)
+		assert.Empty(t, refNames(t, svc, orgId))
+	})
+
+	t.Run("When the device does not exist it should return not found", func(t *testing.T) {
+		_, _, svc := newTestHandler()
+		_, status := svc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, uuid.New(), "missing", 1, testRefsSpec(t, false))
+		require.Equal(t, int32(http.StatusNotFound), status.Code)
 	})
 
 	t.Run("When reading refs for a nonexistent device it should return not found", func(t *testing.T) {
 		_, _, svc := newTestHandler()
-		ctx := context.Background()
-		orgId := uuid.New()
-		_, status := svc.GetDeviceRepositoryRefs(ctx, orgId, "missing")
+		_, status := svc.GetDeviceRepositoryRefs(ctx, uuid.New(), "missing")
 		require.Equal(t, int32(http.StatusNotFound), status.Code)
 	})
 }
@@ -635,7 +761,7 @@ func TestUpdateServerSideDeviceStatus_ManagedDevice(t *testing.T) {
 
 	err = svc.UpdateServerSideDeviceStatus(ctx, orgId, "foo")
 	require.NoError(t, err)
-	require.Equal(t, 1, st.fleet.getCalls, "expected UpdateServiceSideStatus to reach fleet.Service.GetFleet() for a managed device")
+	require.Equal(t, 2, st.fleet.getCalls, "service-side status is recomputed against the freshly stored device")
 }
 
 func TestUpdateServerSideDeviceStatus_UnmanagedDevice(t *testing.T) {
@@ -950,8 +1076,12 @@ func TestUpdateRenderedDevice(t *testing.T) {
 		Status: lo.ToPtr(domain.NewDeviceStatus()),
 	}, nil)
 	require.NoError(t, err)
-	status := svc.UpdateRenderedDevice(ctx, orgId, "foo", "config", "apps", "hash", "", nil, false, nil)
+	status := svc.UpdateRenderedDevice(ctx, orgId, "foo", "config", "apps", "[]", "hash", "", nil, false, nil)
 	require.Equal(t, int32(http.StatusOK), status.Code)
+	stored, err := st.device.Get(ctx, orgId, "foo")
+	require.NoError(t, err)
+	require.Equal(t, "1", stored.Version())
+	require.Nil(t, st.device.rendered["foo"])
 }
 
 func TestServiceConditionsFromDevice(t *testing.T) {
@@ -1127,6 +1257,316 @@ func TestSetDeviceServiceConditions(t *testing.T) {
 			{Type: domain.ConditionTypeDeviceSpecValid, Status: domain.ConditionStatusTrue},
 		})
 		require.Equal(t, int32(http.StatusNotFound), status.Code)
+	})
+}
+
+func TestOverrideDeviceEnrollmentCredentialRejectsInvalidRequests(t *testing.T) {
+	const deviceName = "reviewed-device"
+	const validReason = "Reviewed device enrollment"
+	reviewer := &identity.MappedIdentity{Username: "reviewer"}
+	cases := []struct {
+		name     string
+		target   string
+		reason   string
+		actor    *identity.MappedIdentity
+		revoked  bool
+		wantCode int32
+	}{
+		{
+			name:     "When the reason is blank it should reject the override",
+			target:   deviceName,
+			reason:   " \t",
+			actor:    reviewer,
+			revoked:  true,
+			wantCode: http.StatusBadRequest,
+		},
+		{
+			name:     "When the reason exceeds the character limit it should reject the override",
+			target:   deviceName,
+			reason:   strings.Repeat("é", 1025),
+			actor:    reviewer,
+			revoked:  true,
+			wantCode: http.StatusBadRequest,
+		},
+		{
+			name:     "When the actor is missing it should reject the override",
+			target:   deviceName,
+			reason:   validReason,
+			revoked:  true,
+			wantCode: http.StatusForbidden,
+		},
+		{
+			name:     "When the username is blank it should reject the override",
+			target:   deviceName,
+			reason:   validReason,
+			actor:    &identity.MappedIdentity{Username: " "},
+			revoked:  true,
+			wantCode: http.StatusForbidden,
+		},
+		{
+			name:     "When the target Device is missing it should return not found",
+			target:   "missing-device",
+			reason:   validReason,
+			actor:    reviewer,
+			revoked:  true,
+			wantCode: http.StatusNotFound,
+		},
+		{
+			name:     "When the Device credential is unrevoked it should return conflict",
+			target:   deviceName,
+			reason:   validReason,
+			actor:    reviewer,
+			wantCode: http.StatusConflict,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st, _, svc := newTestHandler()
+			ctx := context.Background()
+			if tc.actor != nil {
+				ctx = context.WithValue(ctx, consts.MappedIdentityCtxKey, tc.actor)
+			}
+			orgID := uuid.New()
+			status := domain.NewDeviceStatus()
+			status.EnrollmentCredential = &domain.DeviceEnrollmentCredentialStatus{Revoked: tc.revoked}
+			_, err := st.device.Create(ctx, orgID, &domain.Device{
+				Metadata: domain.ObjectMeta{Name: lo.ToPtr(deviceName)},
+				Status:   &status,
+			}, nil)
+			require.NoError(t, err)
+
+			result, response := svc.OverrideDeviceEnrollmentCredential(ctx, orgID, tc.target, domain.DeviceEnrollmentCredentialOverrideRequest{Reason: tc.reason})
+			require.Equal(t, tc.wantCode, response.Code, response.Message)
+			require.Nil(t, result)
+			stored, response := svc.GetDevice(ctx, orgID, deviceName)
+			require.Equal(t, domain.StatusOK(), response)
+			require.Equal(t, tc.revoked, stored.Status.EnrollmentCredential.Revoked)
+			require.Nil(t, stored.Status.EnrollmentCredential.Override)
+		})
+	}
+}
+
+func TestFlagDevicesForRevokedEnrollmentCredential(t *testing.T) {
+	ctx := context.Background()
+	orgId := uuid.New()
+	priorTransition := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name   string
+		setup  func(*testing.T, *fakeDeviceStore)
+		assert func(*testing.T, *fakeDeviceStore, int64, domain.Status)
+	}{
+		{
+			name: "When a credential is revoked it should flag every matching device in one update",
+			setup: func(t *testing.T, deviceStore *fakeDeviceStore) {
+				createDevice := func(name, credentialName string, revoked bool, conditions []domain.Condition) {
+					_, err := deviceStore.Create(ctx, orgId, &domain.Device{
+						Metadata: domain.ObjectMeta{Name: lo.ToPtr(name)},
+						Status: &domain.DeviceStatus{
+							Conditions: conditions,
+							EnrollmentCredential: &domain.DeviceEnrollmentCredentialStatus{
+								Revoked: revoked,
+							},
+						},
+					}, nil)
+					require.NoError(t, err)
+					deviceStore.setEnrollmentCredential(name, credentialName)
+				}
+				createDevice("device-1", "credential-1", false, nil)
+				createDevice("device-2", "credential-1", false, nil)
+				createDevice("partially-revoked", "credential-1", true, nil)
+				createDevice("already-revoked", "credential-1", true, []domain.Condition{{
+					Type:               domain.ConditionTypeDeviceEnrollmentCredentialRevoked,
+					Status:             domain.ConditionStatusTrue,
+					Reason:             domain.EnrollmentCredentialRevokedReason,
+					Message:            "prior",
+					LastTransitionTime: priorTransition,
+				}})
+				createDevice("other-device", "credential-2", false, nil)
+			},
+			assert: func(t *testing.T, deviceStore *fakeDeviceStore, count int64, status domain.Status) {
+				require.Equal(t, int32(http.StatusOK), status.Code)
+				require.Equal(t, int64(3), count)
+
+				for _, name := range []string{"device-1", "device-2", "partially-revoked"} {
+					stored := deviceStore.devices[name]
+					require.True(t, stored.Status.EnrollmentCredential.Revoked)
+					condition := domain.FindStatusCondition(stored.Status.Conditions, domain.ConditionTypeDeviceEnrollmentCredentialRevoked)
+					require.NotNil(t, condition)
+					require.Equal(t, domain.ConditionStatusTrue, condition.Status)
+					require.Equal(t, domain.EnrollmentCredentialRevokedReason, condition.Reason)
+				}
+
+				alreadyRevoked := deviceStore.devices["already-revoked"]
+				condition := domain.FindStatusCondition(alreadyRevoked.Status.Conditions, domain.ConditionTypeDeviceEnrollmentCredentialRevoked)
+				require.NotNil(t, condition)
+				require.Equal(t, priorTransition, condition.LastTransitionTime)
+				require.Equal(t, "prior", condition.Message)
+
+				other := deviceStore.devices["other-device"]
+				require.False(t, other.Status.EnrollmentCredential.Revoked)
+				require.Nil(t, domain.FindStatusCondition(other.Status.Conditions, domain.ConditionTypeDeviceEnrollmentCredentialRevoked))
+			},
+		},
+		{
+			name: "When no device references the credential it should return zero",
+			setup: func(t *testing.T, deviceStore *fakeDeviceStore) {
+				_, err := deviceStore.Create(ctx, orgId, &domain.Device{
+					Metadata: domain.ObjectMeta{Name: lo.ToPtr("device-1")},
+					Status: &domain.DeviceStatus{EnrollmentCredential: &domain.DeviceEnrollmentCredentialStatus{
+						Revoked: false,
+					}},
+				}, nil)
+				require.NoError(t, err)
+				deviceStore.setEnrollmentCredential("device-1", "other-credential")
+			},
+			assert: func(t *testing.T, _ *fakeDeviceStore, count int64, status domain.Status) {
+				require.Equal(t, int32(http.StatusOK), status.Code)
+				require.Zero(t, count)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, _, svc := newTestHandler()
+			tt.setup(t, st.device)
+
+			results, status := svc.FlagDevicesForRevokedEnrollmentCredential(ctx, orgId, "credential-1", domain.EnrollmentCredentialRevocationBatchSize)
+
+			tt.assert(t, st.device, results, status)
+		})
+	}
+}
+
+func TestReplaceDeviceStatusPreservesEnrollmentCredentialStatus(t *testing.T) {
+	t.Run("When an agent replaces status it should preserve enrollment credential provenance", func(t *testing.T) {
+		st, _, svc := newTestHandler()
+		ctx := context.Background()
+		orgId := uuid.New()
+		projection := domain.DeviceEnrollmentCredentialStatus{
+			Revoked: true,
+		}
+		_, err := st.device.Create(ctx, orgId, &domain.Device{
+			Metadata: domain.ObjectMeta{Name: lo.ToPtr("reported-device")},
+			Status:   &domain.DeviceStatus{Conditions: []domain.Condition{}, EnrollmentCredential: &projection},
+		}, nil)
+		require.NoError(t, err)
+
+		incomingStatus := domain.NewDeviceStatus()
+		result, status := svc.ReplaceDeviceStatus(ctx, orgId, "reported-device", domain.Device{
+			Metadata: domain.ObjectMeta{Name: lo.ToPtr("reported-device")},
+			Status:   &incomingStatus,
+		}, true)
+
+		require.Equal(t, int32(http.StatusOK), status.Code)
+		require.NotNil(t, result.Status.EnrollmentCredential)
+		require.Equal(t, projection, *result.Status.EnrollmentCredential)
+		stored := st.device.devices["reported-device"]
+		require.NotNil(t, stored.Status.EnrollmentCredential)
+		require.Equal(t, projection, *stored.Status.EnrollmentCredential)
+	})
+}
+
+func TestPatchDeviceStatusPreservesEnrollmentCredentialCondition(t *testing.T) {
+	revoked := domain.Condition{
+		Type:               domain.ConditionTypeDeviceEnrollmentCredentialRevoked,
+		Status:             domain.ConditionStatusTrue,
+		Reason:             domain.EnrollmentCredentialRevokedReason,
+		LastTransitionTime: time.Now().UTC(),
+	}
+	reported := domain.Condition{
+		Type:               domain.ConditionTypeDeviceUpdating,
+		Status:             domain.ConditionStatusTrue,
+		Reason:             string(domain.UpdateStatePreparing),
+		LastTransitionTime: time.Now().UTC(),
+	}
+	forged := revoked
+	forged.Status = domain.ConditionStatusFalse
+
+	for _, tc := range []struct {
+		name         string
+		patch        domain.PatchRequest
+		agent        bool
+		expectedCode int32
+	}{
+		{
+			name:         "When an agent replaces its conditions it should preserve the revocation condition",
+			patch:        domain.PatchRequest{{Op: "replace", Path: "/status/conditions", Value: []domain.Condition{reported}}},
+			agent:        true,
+			expectedCode: http.StatusOK,
+		},
+		{
+			name:         "When an agent supplies a changed revocation condition it should reject the patch",
+			patch:        domain.PatchRequest{{Op: "replace", Path: "/status/conditions", Value: []domain.Condition{reported, forged}}},
+			agent:        true,
+			expectedCode: http.StatusBadRequest,
+		},
+		{
+			name:         "When an agent directly removes the revocation condition it should reject the patch",
+			patch:        domain.PatchRequest{{Op: "remove", Path: "/status/conditions/0"}},
+			agent:        true,
+			expectedCode: http.StatusBadRequest,
+		},
+		{
+			name:         "When an admin omits the revocation condition it should reject the patch",
+			patch:        domain.PatchRequest{{Op: "replace", Path: "/status/conditions", Value: []domain.Condition{reported}}},
+			expectedCode: http.StatusBadRequest,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, _, svc := newTestHandler()
+			ctx := context.Background()
+			orgID := uuid.New()
+			initialStatus := domain.NewDeviceStatus()
+			initialStatus.EnrollmentCredential = &domain.DeviceEnrollmentCredentialStatus{Revoked: true}
+			initialStatus.Conditions = []domain.Condition{revoked}
+			_, err := st.device.Create(ctx, orgID, &domain.Device{
+				Metadata: domain.ObjectMeta{Name: lo.ToPtr("flagged-device")},
+				Status:   &initialStatus,
+			}, nil)
+			require.NoError(t, err)
+
+			result, status := svc.PatchDeviceStatus(ctx, orgID, "flagged-device", tc.patch, tc.agent)
+			require.Equal(t, tc.expectedCode, status.Code, status.Message)
+			stored := st.device.devices["flagged-device"].Status
+			require.Equal(t, &revoked, domain.FindStatusCondition(stored.Conditions, revoked.Type))
+			require.Equal(t, initialStatus.EnrollmentCredential, stored.EnrollmentCredential)
+			if tc.expectedCode == http.StatusOK {
+				require.Equal(t, &reported, domain.FindStatusCondition(result.Status.Conditions, reported.Type))
+				require.Equal(t, &reported, domain.FindStatusCondition(stored.Conditions, reported.Type))
+			}
+		})
+	}
+}
+
+func TestReplaceServiceOwnedStatusPreservesEnrollmentCredentialStatus(t *testing.T) {
+	t.Run("When an administrator replaces service-owned status it should preserve enrollment credential provenance", func(t *testing.T) {
+		st, _, svc := newTestHandler()
+		ctx := context.Background()
+		orgId := uuid.New()
+		projection := domain.DeviceEnrollmentCredentialStatus{
+			Revoked: true,
+		}
+		_, err := st.device.Create(ctx, orgId, &domain.Device{
+			Metadata: domain.ObjectMeta{Name: lo.ToPtr("admin-status-device")},
+			Status:   &domain.DeviceStatus{Conditions: []domain.Condition{}, EnrollmentCredential: &projection},
+		}, nil)
+		require.NoError(t, err)
+
+		forgedStatus := domain.NewDeviceStatus()
+		forgedStatus.EnrollmentCredential = &domain.DeviceEnrollmentCredentialStatus{
+			Revoked: false,
+		}
+		result, status := svc.ReplaceServiceOwnedStatus(ctx, orgId, "admin-status-device", domain.Device{
+			Metadata: domain.ObjectMeta{Name: lo.ToPtr("admin-status-device")},
+			Status:   &forgedStatus,
+		})
+
+		require.Equal(t, int32(http.StatusOK), status.Code)
+		require.Equal(t, projection, *result.Status.EnrollmentCredential)
+		stored := st.device.devices["admin-status-device"]
+		require.Equal(t, projection, *stored.Status.EnrollmentCredential)
 	})
 }
 

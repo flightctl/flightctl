@@ -80,6 +80,33 @@ var _ = Describe("cli operation", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(out).To(ContainSubstring("200 OK"))
 		})
+
+		It("preserves recurring and one-time schedules through generic apply and get", Label("sanity", "client"), func() {
+			harness := e2e.GetWorkerHarness()
+			fleetName := "schedule-roundtrip-" + harness.GetTestIDFromContext()
+			fleet := fleetWithScheduleRoundTrip(fleetName, harness)
+
+			fleetYAML, err := yaml.Marshal(&fleet)
+			Expect(err).NotTo(HaveOccurred())
+
+			out, err := harness.CLIWithStdin(string(fleetYAML), applyOperation, "-f", "-")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(out).To(ContainSubstring("201 Created"))
+
+			out, err = harness.CLI("get", "fleet/"+fleetName, "-o", "yaml")
+			Expect(err).NotTo(HaveOccurred())
+
+			var retrievedFleet v1beta1.Fleet
+			Expect(yaml.Unmarshal([]byte(out), &retrievedFleet)).To(Succeed())
+			Expect(retrievedFleet.Metadata.Name).NotTo(BeNil())
+			Expect(*retrievedFleet.Metadata.Name).To(Equal(fleetName))
+
+			actualPolicyJSON, err := json.Marshal(retrievedFleet.Spec.Template.Spec.UpdatePolicy)
+			Expect(err).NotTo(HaveOccurred())
+			expectedPolicyJSON, err := json.Marshal(fleet.Spec.Template.Spec.UpdatePolicy)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(actualPolicyJSON).To(MatchJSON(expectedPolicyJSON))
+		})
 	})
 
 	Context("certificate generation per user", func() {
@@ -546,19 +573,19 @@ var _ = Describe("cli operation", func() {
 
 			harness := e2e.GetWorkerHarness()
 
-			By("Checking that OpenSSL symbols are loaded when running with FIPS environment variables")
-			// Run flightctl version with FIPS environment and capture stderr for symbol loading info
-			fipsEnv := map[string]string{
-				"GOLANG_FIPS":             "1",
-				"OPENSSL_FORCE_FIPS_MODE": "1",
-				"LD_DEBUG":                "symbols",
+			By("Checking that the native FIPS module is active")
+			fipsEnv := map[string]string{"GODEBUG": "fips140=on"}
+			output, err := harness.CLIWithEnvAndShell(fipsEnv, fmt.Sprintf("%s version -o json", harness.GetFlightctlPath()))
+			Expect(err).ToNot(HaveOccurred())
+			var result struct {
+				ClientVersion struct {
+					FIPSMode   bool   `json:"fipsMode"`
+					FIPSModule string `json:"fipsModule"`
+				} `json:"clientVersion"`
 			}
-			flightctlPath := harness.GetFlightctlPath()
-			openSSLOutput, err := harness.CLIWithEnvAndShell(fipsEnv, fmt.Sprintf("%s version 2>&1 | grep OPENSSL", flightctlPath))
-			Expect(err).ToNot(HaveOccurred(), "Failed to run flightctl with FIPS environment")
-			Expect(openSSLOutput).ToNot(BeEmpty(), "No OpenSSL symbols found in output")
-			Expect(openSSLOutput).To(ContainSubstring("OPENSSL"), "OpenSSL symbols should be loaded")
-			GinkgoWriter.Printf("OpenSSL symbol loading output: %s\n", openSSLOutput)
+			Expect(json.Unmarshal([]byte(output), &result)).To(Succeed())
+			Expect(result.ClientVersion.FIPSMode).To(BeTrue())
+			Expect(result.ClientVersion.FIPSModule).To(Equal("v1.0.0"))
 
 			By("Checking that version YAML output contains strictfipsruntime")
 			yamlOut, err := harness.CLI("version", "-o", "yaml")
@@ -1526,6 +1553,49 @@ spec:
         matchLabels:
             fleet: label-for-standalone-fleet-test
 `
+
+func fleetWithScheduleRoundTrip(name string, harness *e2e.Harness) v1beta1.Fleet {
+	selectorLabels := map[string]string{"fleet": "schedule-roundtrip"}
+	downloadAt := v1beta1.CronExpression("0 3 * * 1")
+	downloadDuration := v1beta1.Duration("1h")
+	downloadTimeZone := v1beta1.TimeZone("Asia/Jerusalem")
+	updateTimeZone := v1beta1.TimeZone("UTC")
+
+	fleet := v1beta1.Fleet{
+		ApiVersion: v1beta1.FleetAPIVersion,
+		Kind:       v1beta1.FleetKind,
+		Metadata: v1beta1.ObjectMeta{
+			Name: &name,
+		},
+		Spec: v1beta1.FleetSpec{
+			Selector: &v1beta1.LabelSelector{MatchLabels: &selectorLabels},
+		},
+	}
+	fleet.Spec.Template.Spec.Os = &v1beta1.DeviceOsSpec{Image: "quay.io/redhat/rhde:9.2"}
+	fleet.Spec.Template.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{
+		DownloadSchedule: &v1beta1.UpdateSchedule{
+			At:                 downloadAt,
+			StartGraceDuration: downloadDuration,
+			TimeZone:           &downloadTimeZone,
+			OneTimeWindows: &[]v1beta1.OneTimeWindow{{
+				Date:               "2026-12-01",
+				StartTime:          "22:00",
+				StartGraceDuration: "90m",
+			}},
+		},
+		UpdateSchedule: &v1beta1.UpdateSchedule{
+			TimeZone: &updateTimeZone,
+			OneTimeWindows: &[]v1beta1.OneTimeWindow{{
+				Date:               "2000-01-01",
+				StartTime:          "00:00",
+				StartGraceDuration: "2h",
+			}},
+		},
+	}
+	harness.SetLabelsForFleetMetadata(&fleet.Metadata, nil)
+
+	return fleet
+}
 
 var (
 	newTestKey = "testKey"

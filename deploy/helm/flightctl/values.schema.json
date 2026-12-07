@@ -9,6 +9,30 @@
       "description": "Global parameters common to all components and subcharts",
       "additionalProperties": true,
       "properties": {
+        "firmwareUpdaterCatalog": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Administrator-owned immutable updater catalog ConfigMap input for API, worker and periodic runtimes.",
+          "properties": {
+            "configMapName": {
+              "type": "string",
+              "maxLength": 253,
+              "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$",
+              "description": "Existing administrator ConfigMap name in each runtime namespace; empty uses retained database state."
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 253,
+              "pattern": "^[-._a-zA-Z0-9]+$",
+              "description": "Data key containing the complete administrator catalog."
+            }
+          },
+          "required": [
+            "configMapName",
+            "key"
+          ]
+        },
         "enableOpenShiftExtensions": {
           "type": "string",
           "description": "Enable OpenShift extensions - one of 'auto', 'true', 'false'.",
@@ -40,6 +64,26 @@
           "type": "string",
           "description": "Secret containing TLS ca/cert/key. It should be valid for *.${baseDomain}. This certificate is only used for non-mTLS endpoints, mTLS endpoints like agent-api, etc will use different certificates.",
           "default": "flightctl-api-server-tls"
+        },
+        "uiUrl": {
+          "type": "string",
+          "description": "Base URL of the UI, overriding the one constructed from baseDomain. IPv6 literal addresses are not supported.",
+          "pattern": "^$|^https?://[^/?#@\\s\\[\\]]+(/[^?#\\s]*[^/?#\\s])?$"
+        },
+        "apiUrl": {
+          "type": "string",
+          "description": "Base URL of the API, overriding the one constructed from baseDomain. IPv6 literal addresses are not supported.",
+          "pattern": "^$|^https://[^/?#@\\s\\[\\]]+(/[^?#\\s]*[^/?#\\s])?$"
+        },
+        "agentApiUrl": {
+          "type": "string",
+          "description": "External URL of the agent API without a path, overriding the one constructed from baseDomain. IPv6 literal addresses are not supported.",
+          "pattern": "^$|^https://[^/?#@\\s\\[\\]]+$"
+        },
+        "cliArtifactsUrl": {
+          "type": "string",
+          "description": "Base URL of the CLI artifacts, overriding the one constructed from baseDomain. IPv6 literal addresses are not supported.",
+          "pattern": "^$|^https?://[^/?#@\\s\\[\\]]+(/[^?#\\s]*[^/?#\\s])?$"
         },
         "routeExternalCertificate": {
           "type": "string",
@@ -346,7 +390,14 @@
               "enum": ["", "disable", "allow", "prefer", "require", "verify-ca", "verify-full"]
             },
             "tlsConfigMapName": { "type": "string", "description": "ConfigMap containing CA certificate (automatically mounted at /etc/ssl/postgres/)" },
-            "tlsSecretName": { "type": "string", "description": "Secret containing client certificates (automatically mounted at /etc/ssl/postgres/)" }
+            "tlsSecretName": { "type": "string", "description": "Secret containing client certificates (automatically mounted at /etc/ssl/postgres/)" },
+            "service": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean", "description": "Create the flightctl-db ExternalName Service pointing to the external database hostname" }
+              }
+            }
           }
         }
       }
