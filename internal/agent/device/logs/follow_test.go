@@ -421,6 +421,174 @@ func TestFollowCopytruncate(t *testing.T) {
 	require.Equal(1, rotated, "a truncation in place is a generation boundary and is marked like one")
 }
 
+// gatedSession is a follow whose sink hands over one chunk at a time and
+// waits for the test to take it.
+//
+// startFollow buffers, which is what most cases want: the session runs ahead
+// and the test checks what arrived. A case about what happens *while* the
+// backlog is still being delivered cannot use that, because by the time the
+// test acts the backlog may already be over. Here the session is provably
+// parked inside the sink holding the next chunk, so anything the test does to
+// the file happens during the phase the chunk belongs to.
+type gatedSession struct {
+	t      *testing.T
+	chunks chan Chunk
+	done   chan error
+
+	content strings.Builder
+}
+
+func startGatedFollow(t *testing.T, root string, req FileRequest, opts ...FileOption) *gatedSession {
+	t.Helper()
+	req.Follow = true
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &gatedSession{t: t, chunks: make(chan Chunk), done: make(chan error, 1)}
+
+	f := NewFile(nil, append([]FileOption{withRoots(root)}, followOptions(opts...)...)...)
+	go func() {
+		defer close(s.chunks)
+		s.done <- f.Retrieve(ctx, req, func(c Chunk) error {
+			// The sink blocks until the test takes the chunk, and gives up
+			// only when the session is cancelled, so a test that stops
+			// reading ends the session rather than wedging it.
+			select {
+			case s.chunks <- c:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		// Drain whatever the sink is still holding so the session can see
+		// the cancellation and return.
+		for {
+			select {
+			case _, ok := <-s.chunks:
+				if !ok {
+					return
+				}
+			case <-s.done:
+				return
+			case <-time.After(awaitTimeout):
+				t.Error("the gated follow did not stop after its context was cancelled")
+				return
+			}
+		}
+	})
+	return s
+}
+
+// next takes the chunk the session is holding, leaving it parked on the one
+// after it.
+func (s *gatedSession) next() Chunk {
+	s.t.Helper()
+	select {
+	case chunk, ok := <-s.chunks:
+		if !ok {
+			s.t.Fatalf("the session ended; content so far %q", s.content.String())
+		}
+		s.content.WriteString(chunk.Content)
+		return chunk
+	case <-time.After(awaitTimeout):
+		s.t.Fatalf("timed out waiting for a chunk; content so far %q", s.content.String())
+		return Chunk{}
+	}
+}
+
+// TestFollowRotationDuringTheBacklog covers a rotation that lands while the
+// backlog is still being delivered.
+//
+// Every other rotation case rotates after the transition marker, when the
+// session is in its live loop. A writer does not wait for that. The backlog
+// is read through a descriptor the session already holds, so replacing the
+// name underneath it must neither lose nor reorder what is left of the
+// backlog, and the replacement must still arrive after the marker rather than
+// being spliced into the backlog ahead of it.
+func TestFollowRotationDuringTheBacklog(t *testing.T) {
+	require := require.New(t)
+	root := t.TempDir()
+	p := writeFixture(t, root, "early.log", []byte("old-1\nold-2\nold-3\n"))
+
+	// The smallest chunk the writer will use, so a backlog of three lines is
+	// several chunks and taking one leaves the session parked on another.
+	s := startGatedFollow(t, root, FileRequest{Path: p}, WithChunkBytes(minChunkBytes))
+
+	first := s.next()
+	require.NotEmpty(first.Content, "the first chunk is backlog content")
+	require.False(first.BacklogComplete, "the backlog is not over, so the session is parked inside it")
+
+	// The session is holding the next backlog chunk, so this rotation lands
+	// inside the backlog phase rather than after it.
+	require.NoError(os.Rename(p, p+".1"))
+	writeFixture(t, root, "early.log", []byte("new-1\n"))
+
+	var ordered strings.Builder
+	ordered.WriteString(first.Content)
+
+	marker, index := -1, 1
+	var rotated []int
+	for !strings.Contains(ordered.String(), "new-1") {
+		chunk := s.next()
+		ordered.WriteString(chunk.Content)
+		if chunk.BacklogComplete {
+			require.Equal(-1, marker, "the transition is announced once")
+			marker = index
+		}
+		if chunk.Rotated {
+			rotated = append(rotated, index)
+		}
+		index++
+	}
+
+	require.Equal("old-1\nold-2\nold-3\nnew-1\n", ordered.String(),
+		"the backlog arrives whole and in order, and the replacement after it")
+	require.GreaterOrEqual(marker, 0, "the backlog still ends with a transition marker")
+	require.Len(rotated, 1, "the boundary is marked once")
+	require.Greater(rotated[0], marker, "the replacement is live content, not backlog")
+}
+
+// TestFollowSeveralRotations covers a session that outlives more than one
+// rotation, which a long-lived follow on a busy log does routinely.
+//
+// Each generation is drained before the next rotation, so the ordering this
+// asserts is the session's and not the test's timing. The state a rotation
+// leaves behind -- the held descriptor, the decoder, the pending boundary --
+// is per generation, so a leak would show as a missing marker, a duplicated
+// line, or content arriving out of order on the third pass rather than the
+// first.
+func TestFollowSeveralRotations(t *testing.T) {
+	require := require.New(t)
+	root := t.TempDir()
+	p := writeFixture(t, root, "repeated.log", []byte("gen-0\n"))
+
+	s := startFollow(t, root, FileRequest{Path: p})
+	require.Equal("gen-0\n", s.awaitMarker())
+
+	want := "gen-0\n"
+	for generation := 1; generation <= 3; generation++ {
+		require.NoError(os.Rename(p, fmt.Sprintf("%s.%d", p, generation)))
+		line := fmt.Sprintf("gen-%d\n", generation)
+		writeFixture(t, root, "repeated.log", []byte(line))
+
+		want += line
+		s.awaitContent(want)
+	}
+
+	var rotated []Chunk
+	for _, chunk := range s.chunksSoFar() {
+		if chunk.Rotated {
+			rotated = append(rotated, chunk)
+		}
+	}
+	require.Len(rotated, 3, "each generation announces its own boundary exactly once")
+	for i, chunk := range rotated {
+		require.Contains(chunk.Content, fmt.Sprintf("gen-%d", i+1),
+			"a boundary rides the first content of the generation it opens")
+	}
+}
+
 // TestOpenGenerationKeepsTheHeldDescriptorWhenTheNameIsGone pins the
 // invariant the replacement grace rests on.
 //
