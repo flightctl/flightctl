@@ -79,7 +79,7 @@ func TestRegistryAuthRejectsInvalidResourcesAndTargets(t *testing.T) {
 		{"OS consumer with a workload account", `"type":"container","user":"workload"`, `"type":"os","user":"workload"`, nil},
 		{"Helm chart consumer with a path scope", `"type":"container","user":"workload"`, `"type":"helm-chart","user":"root"`, nil},
 		{"Helm chart consumer with a workload account", `"type":"container","user":""`, `"type":"helm-chart","user":"workload"`, nil},
-		{"unhandled Helm image consumer", `"type":"container"`, `"type":"helm-image"`, nil},
+		{"Helm image consumer with a workload account", `"type":"container","user":"workload"`, `"type":"helm-image","user":"workload"`, nil},
 		{"missing account", `"user":"workload"`, `"user":"unknown"`, nil},
 		{"protected home", `"user":"workload"`, `"user":"protected"`, nil},
 		{"relative home", `"user":"workload"`, `"user":"relative"`, nil},

@@ -147,6 +147,8 @@ The agent tracks prefetch tasks and saved delta outcomes by image reference, sto
 
 Helm chart packages continue through the chart cache. Rendered workload images use the configured CRI runtime store for delta source checks and imports. CRI-O imports into its container storage; containerd imports through its configured socket into the Kubernetes namespace.
 
+After download approval, the agent detects the configured CRI runtime for delivered Helm workload image settings. It passes image credentials with each CRI pull request, independently of chart credentials. On CRI-O, the agent installs delivered CA trust and registry policy needed for prefetch at the shared containers/image paths. A change to the generated policy triggers a best-effort CRI-O reload, including during rollback. Shared files remain while a selected consumer still needs them. Containerd supports per-request credentials in this flow, but preparation fails if delivered settings require native CA trust or transport configuration.
+
 Digest-pinned CRI workload images remain eligible for deltas. Source checks use registry digests recorded in CRI, including source images from another repository. Discovery selects the smallest locally usable artifact, with lexical reference order breaking ties.
 
 Referrer discovery queries the OCI Distribution Referrers API and collects paginated results. When the registry does not support that API, discovery reads the Referrers Tag Schema index. These requests use the image storage owner's registry configuration, credentials, mirrors, and certificates.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/containerd/platforms"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
@@ -14,6 +15,27 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
+
+func TestCRIPullRequiresStagedAuth(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		path  string
+		stage error
+		want  string
+	}{
+		{name: "When staging fails it should surface the error", stage: fmt.Errorf("staging failed"), want: "staging failed"},
+		{name: "When the staged file is missing it should fail before invoking crictl", path: "/missing.json", want: "required pull secret"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			rw := fileio.NewReadWriter(fileio.NewReader(fileio.WithReaderRootDir(root)), fileio.NewWriter(fileio.WithWriterRootDir(root)))
+			mockExec := executer.NewMockExecuter(gomock.NewController(t))
+			cri := NewCRI(log.NewPrefixLogger("test"), mockExec, rw, poll.NewConfig(time.Millisecond, 1))
+			_, err := cri.Pull(t.Context(), "registry.example.com/app:latest", WithRequiredPullSecret(tc.path, tc.stage))
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
 
 func TestNormalizeImageRef(t *testing.T) {
 	testCases := []struct {

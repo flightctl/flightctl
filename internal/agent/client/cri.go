@@ -23,7 +23,6 @@ const (
 	crictlCmd                 = "crictl"
 	ctrCmd                    = "ctr"
 	defaultCRITimeout         = 2 * time.Minute
-	defaultCRIConfigPath      = "/etc/crictl.yaml"
 	defaultContainerdEndpoint = "/run/containerd/containerd.sock"
 	containerdKubernetesNS    = "k8s.io"
 	ociDeltaLayoutImageTag    = "img"
@@ -35,6 +34,9 @@ const (
 	// CRIRuntimeContainerd is the RuntimeName value reported by containerd.
 	CRIRuntimeContainerd = "containerd"
 )
+
+// DefaultCRIConfigPath is the default crictl configuration file.
+const DefaultCRIConfigPath = "/etc/crictl.yaml"
 
 // CRIRuntimeInfo describes the local CRI implementation and the containerd
 // socket used by Kubernetes, when applicable.
@@ -120,8 +122,12 @@ func (c *CRI) pull(ctx context.Context, image string, options *clientOptions) (s
 	// environment - it only receives the explicitly provided variables. Therefore,
 	// we must include os.Environ() to preserve PATH and other necessary variables.
 	env := os.Environ()
-	if options.pullSecretPath != "" {
-		authString, err := c.getAuthStringForImage(image, options.pullSecretPath)
+	pullSecret, err := options.pullSecret()
+	if err != nil {
+		return "", err
+	}
+	if pullSecret != "" {
+		authString, err := c.getAuthStringForImage(image, pullSecret, options.pullSecretRequired)
 		if err != nil {
 			return "", fmt.Errorf("get credentials for %s: %w", image, err)
 		}
@@ -400,13 +406,13 @@ type crictlConfig struct {
 func (c *CRI) containerdEndpoint(options *clientOptions) (string, error) {
 	configPath := options.criConfigPath
 	if configPath == "" {
-		configPath = defaultCRIConfigPath
+		configPath = DefaultCRIConfigPath
 	}
 
 	endpoint := ""
 	configPaths := []string{configPath}
-	if configPath != defaultCRIConfigPath {
-		configPaths = append(configPaths, defaultCRIConfigPath)
+	if configPath != DefaultCRIConfigPath {
+		configPaths = append(configPaths, DefaultCRIConfigPath)
 	}
 	for _, path := range configPaths {
 		exists, err := c.readWriter.PathExists(path)
@@ -539,12 +545,15 @@ func (c *CRI) cleanupContainerdImage(ctx context.Context, endpoint, image string
 
 // getAuthStringForImage retrieves the base64-encoded auth string for a specific image from an auth file.
 // This returns the auth string in the format expected by crictl --auth flag.
-func (c *CRI) getAuthStringForImage(image, authPath string) (string, error) {
+func (c *CRI) getAuthStringForImage(image, authPath string, required bool) (string, error) {
 	config, exists, err := parseAuthFile(c.readWriter, authPath)
 	if err != nil {
 		return "", err
 	}
 	if !exists {
+		if required {
+			return "", fmt.Errorf("required pull secret path %q does not exist", authPath)
+		}
 		c.log.Errorf("Pull secret path does not exist: %s", authPath)
 		return "", nil
 	}

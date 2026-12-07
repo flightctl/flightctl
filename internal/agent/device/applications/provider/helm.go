@@ -12,6 +12,7 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/dependency"
 	"github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
+	"github.com/flightctl/flightctl/internal/agent/device/registryconfig"
 	"github.com/flightctl/flightctl/internal/chartutil"
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/pkg/log"
@@ -22,8 +23,6 @@ import (
 const (
 	helmValuesPath     = "/var/lib/flightctl/helm/values"
 	helmValuesFileName = "flightctl-values.yaml"
-
-	criConfigPath = "/etc/crictl.yaml"
 
 	dryRunTimeout = 90 * time.Second
 )
@@ -54,15 +53,24 @@ func CRIImageOptions(resolver dependency.PullConfigResolver) dependency.ClientOp
 		return nil
 	}
 	return resolver.Options(
-		dependency.PullConfigSpec{
-			Paths:    []string{criConfigPath},
-			OptionFn: client.WithCRIConfig,
-		},
+		dependency.CRIConfigSpec(),
 		dependency.PullConfigSpec{
 			Paths:    []string{consts.RootContainersAuthPath},
 			OptionFn: client.WithPullSecret,
 		},
 	)
+}
+
+func helmImagePullOptions(resolver dependency.PullConfigResolver) dependency.ClientOptsFn {
+	if resolver == nil {
+		return nil
+	}
+	return resolver.Options(dependency.CRIConfigSpec(), dependency.PullConfigSpec{
+		Paths:                      registryconfig.ContainerAuthPaths("/root"),
+		OptionFn:                   client.WithPullSecret,
+		UseDeliveredRegistryConfig: true,
+		User:                       v1beta1.RootUsername,
+	})
 }
 
 var helmBinaryDeps = []dependencyBins{
@@ -330,7 +338,7 @@ func (p *helmProvider) extractNestedTargets(ctx context.Context, configProvider 
 			Type:         dependency.OCITypeCRIImage,
 			Reference:    img,
 			PullPolicy:   v1beta1.PullIfNotPresent,
-			ClientOptsFn: CRIImageOptions(configProvider),
+			ClientOptsFn: helmImagePullOptions(configProvider),
 		})
 	}
 

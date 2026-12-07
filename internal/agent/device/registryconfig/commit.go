@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agent/client"
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	"github.com/flightctl/flightctl/internal/consts"
@@ -66,8 +67,8 @@ func (f recordOutput) target() (output, bool) {
 	}
 }
 
-func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]string, error) {
-	plan, err := m.plan(ctx, desired)
+func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec, criOpts ...client.ClientOption) ([]string, error) {
+	plan, err := m.plan(ctx, desired, criOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -85,16 +86,16 @@ func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	if err := m.apply(ctx, rw, dir, previous, plan); err != nil {
+	if err := m.apply(ctx, rw, dir, previous, plan, criOpts); err != nil {
 		return nil, err
 	}
 	return slices.Sorted(maps.Keys(plan.files)), nil
 }
 
-// prepareLive installs certificates for native lookup during pulls and
-// reconciles outputs left by earlier attempts against committed intent.
-// Desired live auth and the full desired policy are applied after approval.
-func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutputs, reconcileAuth bool) error {
+// prepareLive publishes native pull prerequisites and reconciles recorded
+// outputs against committed intent. Approval gates live auth and policy
+// expansions unrelated to runtime prefetch.
+func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutputs, reconcileAuth bool, criOpts []client.ClientOption) error {
 	files := make(map[string]output)
 	for path, file := range plan.files {
 		if file.kind == kindCA {
@@ -105,7 +106,7 @@ func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutput
 	if err != nil {
 		return err
 	}
-	dir, err := m.openRecordDir(rw, len(files) > 0)
+	dir, err := m.openRecordDir(rw, len(files) > 0 || len(plan.helmInsecure) > 0)
 	if err != nil || dir == nil {
 		return err
 	}
@@ -119,20 +120,18 @@ func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutput
 		return err
 	}
 	path := consts.ContainersPolicyAggregatePath
-	withdraw := false
-	if entry, ok := previous[path]; ok {
-		var tightened *output
-		if tightened, withdraw, err = provisionalPolicy(rw, entry, plan); err != nil {
-			return err
-		}
-		if tightened != nil {
-			files[path] = *tightened
-		}
+	policy, withdraw, err := provisionalPolicy(rw, previous[path], plan)
+	if err != nil {
+		return err
+	}
+	if policy != nil {
+		files[path] = *policy
 	}
 	journal, published, err := publish(ctx, rw, dir, previous, files)
 	if err != nil {
 		return err
 	}
+	policyChanged := previous[path].Installed != published[path].Installed
 	if withdraw {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -140,12 +139,12 @@ func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutput
 		entry := published[path]
 		remove := true
 		if _, authored := plan.authored.File(path); authored {
-			if remove, err = stillPublished(rw, entry); err != nil {
+			if remove, err = publishedForHandover(rw, entry); err != nil {
 				return err
 			}
 		}
 		if remove {
-			if _, err := removeOutput(rw, entry, false); err != nil {
+			if policyChanged, err = withdrawPolicy(rw, entry); err != nil {
 				return err
 			}
 		}
@@ -162,6 +161,9 @@ func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutput
 		if removed {
 			delete(published, path)
 		}
+	}
+	if policyChanged {
+		m.requestPolicyReload(ctx, plan.runtime, criOpts)
 	}
 	if !maps.Equal(journal, published) {
 		return writeRecord(dir, published)
@@ -201,17 +203,19 @@ func planRecordedRecovery(rw fileio.ReadWriter, previous map[string]recordOutput
 	return obsolete, nil
 }
 
-// provisionalPolicy decides how the published policy aggregate described by
-// entry changes before preparation pulls. It returns a replacement limited to
-// the endpoints that stay insecure, or reports that the aggregate must be
-// withdrawn.
+// provisionalPolicy retains eligible live entries and adds the policy needed
+// by CRI-O prefetch. Authored policy takes precedence over the whole aggregate.
 func provisionalPolicy(rw fileio.ReadWriter, entry recordOutput, plan desiredOutputs) (*output, bool, error) {
 	if plan.policySuppressed {
-		return nil, true, nil
+		return nil, entry.Path != "", nil
 	}
-	live, present, err := livePolicy(rw, entry)
-	if err != nil || !present {
-		return nil, false, err
+	var live map[string]bool
+	if entry.Path != "" {
+		var err error
+		live, err = livePolicy(rw, entry)
+		if err != nil {
+			return nil, false, err
+		}
 	}
 	kept := make(map[string]bool)
 	for registry := range live {
@@ -219,40 +223,37 @@ func provisionalPolicy(rw fileio.ReadWriter, entry recordOutput, plan desiredOut
 			kept[registry] = true
 		}
 	}
+	maps.Copy(kept, plan.helmInsecure)
 	switch {
 	case len(kept) == 0:
-		return nil, true, nil
-	case len(kept) == len(live):
+		return nil, entry.Path != "", nil
+	case len(plan.helmInsecure) == 0 && maps.Equal(kept, live) && entry.Pending == "":
 		return nil, false, nil
 	default:
-		return &output{kind: kindPolicy, path: entry.Path, data: encodePolicyAggregate(kept)}, false, nil
+		return &output{kind: kindPolicy, path: consts.ContainersPolicyAggregatePath, data: encodePolicyAggregate(kept)}, false, nil
 	}
 }
 
-// livePolicy returns the endpoints of the installed policy aggregate. It
-// reports whether a file is installed, and returns no endpoints when the file
-// is not a recognizable published aggregate.
-func livePolicy(rw fileio.ReadWriter, entry recordOutput) (map[string]bool, bool, error) {
+// livePolicy returns endpoints from a recognized published aggregate.
+func livePolicy(rw fileio.ReadWriter, entry recordOutput) (map[string]bool, error) {
 	file, _ := entry.target() // readRecord has validated the path.
 	dir, err := openOutputDir(rw, file, destinationOptions{readOnly: true})
 	if err != nil || dir == nil {
-		return nil, false, err
+		return nil, err
 	}
 	defer dir.Close()
 	data, err := dir.ReadFile(file.name(), maxPolicySize)
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil, false, nil
-	case errors.Is(err, deviceerrors.ErrFileLimitExceeded):
-		return nil, true, nil
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, deviceerrors.ErrFileLimitExceeded):
+		return nil, nil
 	case err != nil:
-		return nil, false, err
+		return nil, err
 	}
 	id, err := publishedID(dir, file.name(), entry)
 	if err != nil || id == "" {
-		return nil, true, err
+		return nil, err
 	}
-	return decodePolicyAggregate(data), true, nil
+	return decodePolicyAggregate(data), nil
 }
 
 // stillPublished reports whether the file at entry's path carries one of its
@@ -324,11 +325,13 @@ func (m *manager) openRecordDir(rw fileio.ReadWriter, create bool) (fileio.Ancho
 	return dir, err
 }
 
-func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.Anchor, previous map[string]recordOutput, plan desiredOutputs) error {
+func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.Anchor, previous map[string]recordOutput, plan desiredOutputs, criOpts []client.ClientOption) error {
 	journal, published, err := publish(ctx, rw, dir, previous, plan.files)
 	if err != nil {
 		return err
 	}
+	policy := consts.ContainersPolicyAggregatePath
+	policyChanged := previous[policy].Installed != published[policy].Installed
 	current := make(map[string]recordOutput, len(plan.files))
 	for path := range plan.files {
 		current[path] = published[path]
@@ -352,14 +355,55 @@ func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.An
 			}
 			continue
 		}
-		if _, err := removeOutput(rw, entry, false); err != nil {
+		if path == policy {
+			if policyChanged, err = withdrawPolicy(rw, entry); err != nil {
+				return err
+			}
+		} else if _, err := removeOutput(rw, entry, false); err != nil {
 			return err
 		}
+	}
+	if policyChanged {
+		m.requestPolicyReload(ctx, plan.runtime, criOpts)
 	}
 	if !maps.Equal(journal, current) {
 		return writeRecord(dir, current)
 	}
 	return nil
+}
+
+// withdrawPolicy includes interrupted removals of confirmed publications.
+// A pending initial write only requires activation if it reached the live path.
+func withdrawPolicy(rw fileio.ReadWriter, entry recordOutput) (bool, error) {
+	changed := entry.Installed != ""
+	if !changed {
+		var err error
+		changed, err = stillPublished(rw, entry)
+		if err != nil {
+			return false, err
+		}
+	}
+	_, err := removeOutput(rw, entry, false)
+	return changed, err
+}
+
+func (m *manager) requestPolicyReload(ctx context.Context, runtime string, criOpts []client.ClientOption) {
+	if m.reloadCRIO == nil {
+		return
+	}
+	if runtime == "" {
+		var err error
+		runtime, err = m.detectRuntime(ctx, criOpts)
+		if err != nil {
+			m.log.Debugf("Could not identify the runtime for registry policy activation: %v", err)
+			return
+		}
+	}
+	if runtime == client.CRIRuntimeCRIO {
+		if err := m.reloadCRIO(ctx); err != nil {
+			m.log.Warnf("Could not request CRI-O registry policy reload: %v", err)
+		}
+	}
 }
 
 // publish writes files that differ from their live contents. It returns the

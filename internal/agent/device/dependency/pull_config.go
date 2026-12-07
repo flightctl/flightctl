@@ -26,6 +26,11 @@ type PullConfigSpec struct {
 	User                       v1beta1.Username
 }
 
+// CRIConfigSpec describes the crictl endpoint configuration.
+func CRIConfigSpec() PullConfigSpec {
+	return PullConfigSpec{Paths: []string{client.DefaultCRIConfigPath}, OptionFn: client.WithCRIConfig}
+}
+
 // PullConfigResolver manages the lifecycle of pull configurations
 // with centralized cleanup after update completion.
 type PullConfigResolver interface {
