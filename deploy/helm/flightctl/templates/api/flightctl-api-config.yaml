@@ -9,6 +9,13 @@ metadata:
 data:
   config.yaml: |-
     {{- include "flightctl.firmwareUpdaterCatalogConfig" . | nindent 4 }}
+    {{- with include "flightctl.registrySeedSource" . }}
+    registryCredentials:
+      seed:
+        enabled: true
+        source:
+          {{- . | nindent 10 }}
+    {{- end }}
     database:
         hostname: {{ include "flightctl.dbHostname" . }}
         type: "pgsql"

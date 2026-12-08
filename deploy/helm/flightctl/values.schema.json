@@ -466,6 +466,35 @@
         }
       }
     },
+    "registryCredentials": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "seed": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "source": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "secretRef": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "namespace": { "type": "string" },
+                    "name": { "type": "string" },
+                    "key": { "type": "string" }
+                  }
+                },
+                "authFile": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
     "organizations": {
       "type": "object",
       "description": "Initial LabelSyncMapping provisioning configuration",
