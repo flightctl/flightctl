@@ -460,6 +460,8 @@ For more detailed configuration options, see the [Values](#values) section below
 | periodic.tasks.labelMappingScan.pageSize | int | `1000` | Maximum number of devices in each label mapping scan page (1–1000) |
 | periodic.tasks.labelMappingScan.schedule.interval | string | `"2m"` | How often to scan devices after a label mapping changes |
 | periodic.tasks.labelMappingScan.timeBudget | string | `"30s"` | Maximum work time per label mapping scan invocation |
+| registryCredentials.seed.enabled | bool | `false` | Resolve the installation credential for registry.redhat.io at API startup. |
+| registryCredentials.seed.source | object | `{}` | Configure one source: secretRef (namespace, name, key) or authFile (a path already mounted in the API container). When enabled on OpenShift, an empty source uses openshift-config/pull-secret, key .dockerconfigjson. |
 | remoteAccess | object | `{"enabled":true,"env":{},"image":{"image":"quay.io/flightctl/flightctl-remote-access-el9","pullPolicy":"","tag":""},"logLevel":"info","resources":{"limits":{"cpu":"500m","memory":"256Mi"},"requests":{"cpu":"100m","memory":"128Mi"}}}` | Remote Access Configuration |
 | remoteAccess.enabled | bool | `true` | Enable remote access service |
 | remoteAccess.env | object | `{}` | Additional environment variables for the remote access container |

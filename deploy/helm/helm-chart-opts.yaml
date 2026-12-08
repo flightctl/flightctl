@@ -52,6 +52,7 @@ community-el9:
       image: registry.access.redhat.com/ubi9/ubi-minimal
       tag: "9.8-1793578971"
 rhem-el9:
+  registrySeedEnabled: true
   name: redhat-rhem
   description: A helm chart for Red Hat Edge Manager
   home: https://red.ht/rhem
@@ -161,6 +162,7 @@ community-el10:
       image: registry.access.redhat.com/ubi10/ubi-minimal
       tag: "10.2-1793642335"
 rhem-el10:
+  registrySeedEnabled: true
   name: redhat-rhem
   description: A helm chart for Red Hat Edge Manager
   home: https://red.ht/rhem
