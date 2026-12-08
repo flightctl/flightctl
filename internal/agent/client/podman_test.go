@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -578,6 +580,45 @@ func TestPodman_RemoveArtifact(t *testing.T) {
 				require.NoError(err)
 			}
 		})
+	}
+}
+
+func TestPodmanRequiredPullSecret(t *testing.T) {
+	prepErr := fmt.Errorf("staging failed")
+	for _, artifact := range []bool{false, true} {
+		for _, tc := range []struct {
+			name      string
+			path      string
+			stageErr  error
+			accessErr error
+		}{
+			{name: "When staging fails it should return that error", stageErr: prepErr},
+			{name: "When the staged file is missing it should fail without running podman", path: "/staged/auth.json"},
+			{name: "When the staged file is unreadable it should return the access error", path: "/staged/auth.json", accessErr: fs.ErrPermission},
+		} {
+			t.Run(fmt.Sprintf("artifact=%t/%s", artifact, tc.name), func(t *testing.T) {
+				ctrl := gomock.NewController(t)
+				mockExec := executer.NewMockExecuter(ctrl)
+				rw := fileio.NewMockReadWriter(ctrl)
+				if tc.path != "" {
+					rw.EXPECT().PathExists(tc.path).Return(false, tc.accessErr)
+				}
+				podman := NewPodman(log.NewPrefixLogger("test"), mockExec, rw, poll.Config{BaseDelay: time.Millisecond, Factor: 1, MaxSteps: 1})
+				pull := podman.Pull
+				if artifact {
+					pull = podman.PullArtifact
+				}
+				_, err := pull(t.Context(), "quay.io/example/private:latest", WithRequiredPullSecret(tc.path, tc.stageErr))
+				switch {
+				case tc.stageErr != nil:
+					require.ErrorIs(t, err, tc.stageErr)
+				case tc.accessErr != nil:
+					require.ErrorIs(t, err, tc.accessErr)
+				default:
+					require.ErrorContains(t, err, "required pull secret")
+				}
+			})
+		}
 	}
 }
 

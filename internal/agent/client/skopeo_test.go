@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -454,6 +455,18 @@ func TestSkopeoInspectPlatformDigestUsesPinnedDigestAlgorithm(t *testing.T) {
 	got, err := skopeo.InspectPlatformDigest(context.Background(), image)
 	require.NoError(err)
 	require.Equal(pinnedDigest.String(), got)
+}
+
+func TestSkopeoRequiredAuthPreparationError(t *testing.T) {
+	mockExec := executer.NewMockExecuter(gomock.NewController(t))
+	rw := fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter())
+	skopeo := NewSkopeo(log.NewPrefixLogger("test"), mockExec, rw)
+	prepErr := fmt.Errorf("staging failed")
+	option := WithRequiredPullSecret("", prepErr)
+	const image = "quay.io/example/private:latest"
+	_, err := skopeo.InspectDigest(t.Context(), image, option)
+	require.ErrorIs(t, err, prepErr)
+	require.ErrorIs(t, skopeo.Copy(t.Context(), "docker://"+image, "oci-archive:/tmp/image.oci", option), prepErr)
 }
 
 func TestSkopeoCopyAuthentication(t *testing.T) {

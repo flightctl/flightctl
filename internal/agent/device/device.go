@@ -862,7 +862,8 @@ func (a *Agent) syncDevice(ctx context.Context, current, desired *v1beta1.Device
 		}
 	}
 
-	if err := a.registryConfig.Sync(ctx, desired.Spec); err != nil {
+	handlerOutputs, err := a.registryConfig.Sync(ctx, desired.Spec)
+	if err != nil {
 		return fmt.Errorf("%w: %w", errors.ErrComponentConfig, err)
 	}
 
@@ -874,7 +875,7 @@ func (a *Agent) syncDevice(ctx context.Context, current, desired *v1beta1.Device
 		return fmt.Errorf("%w: %w", errors.ErrComponentHooks, err)
 	}
 
-	if err := a.configController.Sync(ctx, current.Spec, desired.Spec); err != nil {
+	if err := a.configController.Sync(ctx, current.Spec, desired.Spec, config.WithHandlerOutputPaths(handlerOutputs)); err != nil {
 		return fmt.Errorf("%w: %w", errors.ErrComponentConfig, err)
 	}
 
