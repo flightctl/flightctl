@@ -122,6 +122,50 @@ var _ = Describe("Rollout Policies", Label("rollout"), func() {
 		})
 	})
 
+	Context("One-time maintenance windows", Label("slow"), func() {
+		It("When a rollout is blocked by an expired one-time window it should honor the update timeout", Label("slow"), func() {
+			By("enrolling a device selected by the rollout")
+			err := tc.setupFleetAndDevices(ctx, 1, []map[string]string{{}})
+			Expect(err).NotTo(HaveOccurred())
+
+			deviceSpec, err := tc.createDeviceSpec()
+			Expect(err).NotTo(HaveOccurred())
+			timeZone := api.TimeZone("UTC")
+			now := time.Now().UTC().Add(-48 * time.Hour)
+			expiredWindow := api.OneTimeWindow{
+				Date:               now.Format("2006-01-02"),
+				StartTime:          now.Format("15:04"),
+				StartGraceDuration: "1m",
+			}
+			deviceSpec.UpdatePolicy = &api.DeviceUpdatePolicySpec{
+				DownloadSchedule: &api.UpdateSchedule{
+					TimeZone:       &timeZone,
+					OneTimeWindows: &[]api.OneTimeWindow{expiredWindow},
+				},
+				UpdateSchedule: &api.UpdateSchedule{
+					TimeZone:       &timeZone,
+					OneTimeWindows: &[]api.OneTimeWindow{expiredWindow},
+				},
+			}
+
+			fleetSpec := createFleetSpecWithoutDeviceSelection(lo.ToPtr(api.Percentage(SuccessThreshold)), deviceSpec)
+			updateTimeout := "30s"
+			fleetSpec.RolloutPolicy.DefaultUpdateTimeout = &updateTimeout
+			Expect(tc.harness.CreateOrUpdateTestFleet(fleetName, fleetSpec)).To(Succeed())
+
+			By("waiting for the rollout to select the device")
+			tc.harness.WaitForBatchStart(fleetName, 0)
+
+			By("waiting for the rollout to suspend at the configured timeout")
+			rolloutStarted := time.Now()
+			tc.harness.WaitForFleetUpdateToFail(fleetName)
+			Expect(time.Since(rolloutStarted)).To(BeNumerically("<", 3*time.Minute))
+			rolloutStatus, err := tc.harness.GetRolloutStatus(fleetName)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(rolloutStatus.Message).To(ContainSubstring("timed out=1"))
+		})
+	})
+
 	Context("Rollout Disruption Budget", Label("79649"), func() {
 		It("should enforce the rollout disruption budget during rollouts", func() {
 			By("creating a fleet with disruption budget")

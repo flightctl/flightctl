@@ -271,6 +271,92 @@ var _ = Describe("cli operation", func() {
 				Expect(actualPolicyJSON).To(MatchJSON(baselinePolicyJSON), "the rejected payload must not change the existing fleet")
 			}
 		})
+
+		It("When a recurring-only fleet is reapplied it should preserve recurring schedules without migration", Label("client"), func() {
+			harness := e2e.GetWorkerHarness()
+			fleetName := "recurring-only-schedule-" + harness.GetTestIDFromContext()
+			fleet := fleetWithScheduleRoundTrip(fleetName, harness)
+			policy := fleet.Spec.Template.Spec.UpdatePolicy
+			Expect(policy).NotTo(BeNil())
+			Expect(policy.DownloadSchedule).NotTo(BeNil())
+			Expect(policy.UpdateSchedule).NotTo(BeNil())
+			policy.DownloadSchedule.OneTimeWindows = nil
+			policy.UpdateSchedule.OneTimeWindows = nil
+
+			fleetYAML, err := yaml.Marshal(&fleet)
+			Expect(err).NotTo(HaveOccurred())
+
+			By("applying a recurring-only fleet")
+			out, err := harness.CLIWithStdin(string(fleetYAML), applyOperation, "-f", "-")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(out).To(ContainSubstring("201 Created"))
+
+			By("reapplying the unchanged recurring-only fleet")
+			out, err = harness.CLIWithStdin(string(fleetYAML), applyOperation, "-f", "-")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(out).To(ContainSubstring("200 OK"))
+
+			retrievedFleet, err := harness.GetFleet(fleetName)
+			Expect(err).NotTo(HaveOccurred())
+			retrievedPolicy := retrievedFleet.Spec.Template.Spec.UpdatePolicy
+			Expect(retrievedPolicy).NotTo(BeNil())
+			Expect(retrievedPolicy.DownloadSchedule).NotTo(BeNil())
+			Expect(retrievedPolicy.UpdateSchedule).NotTo(BeNil())
+			Expect(retrievedPolicy.DownloadSchedule.At).To(Equal(v1beta1.CronExpression("0 3 * * 1")))
+			Expect(retrievedPolicy.DownloadSchedule.StartGraceDuration).To(Equal(v1beta1.Duration("1h")))
+			Expect(retrievedPolicy.DownloadSchedule.OneTimeWindows).To(BeNil())
+			Expect(retrievedPolicy.UpdateSchedule.At).To(Equal(v1beta1.CronExpression("0 4 * * 1")))
+			Expect(retrievedPolicy.UpdateSchedule.StartGraceDuration).To(Equal(v1beta1.Duration("1h")))
+			Expect(retrievedPolicy.UpdateSchedule.OneTimeWindows).To(BeNil())
+		})
+
+		It("When a one-time-only schedule is dated next year it should remain non-recurring", Label("client"), func() {
+			harness := e2e.GetWorkerHarness()
+			fleetName := "future-one-time-schedule-" + harness.GetTestIDFromContext()
+			fleet := fleetWithScheduleRoundTrip(fleetName, harness)
+			futureDate := time.Now().UTC().AddDate(1, 0, 0).Format("2006-01-02")
+			policy := fleet.Spec.Template.Spec.UpdatePolicy
+			Expect(policy).NotTo(BeNil())
+			Expect(policy.DownloadSchedule).NotTo(BeNil())
+			Expect(policy.UpdateSchedule).NotTo(BeNil())
+			policy.DownloadSchedule.At = ""
+			policy.DownloadSchedule.StartGraceDuration = ""
+			policy.DownloadSchedule.OneTimeWindows = &[]v1beta1.OneTimeWindow{{
+				Date:               futureDate,
+				StartTime:          "23:30",
+				StartGraceDuration: "2h",
+				TimeZone:           policy.DownloadSchedule.TimeZone,
+			}}
+			policy.UpdateSchedule.At = ""
+			policy.UpdateSchedule.StartGraceDuration = ""
+			policy.UpdateSchedule.OneTimeWindows = &[]v1beta1.OneTimeWindow{{
+				Date:               futureDate,
+				StartTime:          "23:30",
+				StartGraceDuration: "2h",
+				TimeZone:           policy.UpdateSchedule.TimeZone,
+			}}
+
+			fleetYAML, err := yaml.Marshal(&fleet)
+			Expect(err).NotTo(HaveOccurred())
+			out, err := harness.CLIWithStdin(string(fleetYAML), applyOperation, "-f", "-")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(out).To(ContainSubstring("201 Created"))
+
+			retrievedFleet, err := harness.GetFleet(fleetName)
+			Expect(err).NotTo(HaveOccurred())
+			retrievedPolicy := retrievedFleet.Spec.Template.Spec.UpdatePolicy
+			Expect(retrievedPolicy).NotTo(BeNil())
+			Expect(retrievedPolicy.DownloadSchedule).NotTo(BeNil())
+			Expect(retrievedPolicy.DownloadSchedule.At).To(BeEmpty())
+			Expect(retrievedPolicy.DownloadSchedule.StartGraceDuration).To(BeEmpty())
+			Expect(retrievedPolicy.DownloadSchedule.OneTimeWindows).To(HaveLen(1))
+			Expect((*retrievedPolicy.DownloadSchedule.OneTimeWindows)[0].Date).To(Equal(futureDate))
+			Expect(retrievedPolicy.UpdateSchedule).NotTo(BeNil())
+			Expect(retrievedPolicy.UpdateSchedule.At).To(BeEmpty())
+			Expect(retrievedPolicy.UpdateSchedule.StartGraceDuration).To(BeEmpty())
+			Expect(retrievedPolicy.UpdateSchedule.OneTimeWindows).To(HaveLen(1))
+			Expect((*retrievedPolicy.UpdateSchedule.OneTimeWindows)[0].Date).To(Equal(futureDate))
+		})
 	})
 
 	Context("certificate generation per user", func() {
