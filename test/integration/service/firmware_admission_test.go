@@ -252,7 +252,7 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 		device, err := devStore.Get(ctx, orgId, "orin-selection")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(device.Spec.Firmware).To(Equal(&firmware))
-		status = deviceSvc.UpdateRenderedDevice(ctx, orgId, "orin-selection", "[]", "[]", "orin-fixture", "", nil, false, nil)
+		status = deviceSvc.UpdateRenderedDevice(ctx, orgId, "orin-selection", "[]", "[]", "orin-fixture", "", "", nil, false, nil)
 		Expect(deviceservice.IsFirmwareHold(status)).To(BeTrue(), status.Message)
 
 		_, status = fleetSvc.CreateFleet(ctx, orgId, newFleet("orin-selection", &firmware))
