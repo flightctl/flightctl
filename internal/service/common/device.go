@@ -313,7 +313,8 @@ func HasNewerRolloutError(device *domain.Device, fleet *domain.Fleet) bool {
 	deviceAnnotations := *device.Metadata.Annotations
 	fleetAnnotations := *fleet.Metadata.Annotations
 	return deviceAnnotations[domain.DeviceAnnotationLastRolloutError] != "" &&
-		fleetAnnotations[domain.FleetAnnotationTemplateVersion] != "" &&
+		deviceAnnotations[domain.DeviceAnnotationLastRolloutErrorTemplateVersion] != "" &&
+		deviceAnnotations[domain.DeviceAnnotationLastRolloutErrorTemplateVersion] == fleetAnnotations[domain.FleetAnnotationTemplateVersion] &&
 		deviceAnnotations[domain.DeviceAnnotationTemplateVersion] != fleetAnnotations[domain.FleetAnnotationTemplateVersion]
 }
 

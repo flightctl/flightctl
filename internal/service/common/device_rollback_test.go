@@ -27,21 +27,24 @@ func TestTerminalRollbackFailureExplanation(t *testing.T) {
 		message      string
 		want         string
 		fleetVersion string
+		errorVersion string
 	}{
-		{"When rollback completes it should prefer the agent explanation", lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), domain.ConditionStatusFalse, string(domain.UpdateStateError), failure, base + failure, "v1"},
-		{"When rollback fails it should prefer the agent explanation", lo.ToPtr(domain.DeviceUpdateContextRollbackFailed), domain.ConditionStatusFalse, string(domain.UpdateStateError), "OS update failed; rollback failed: disk full", base + "OS update failed; rollback failed: disk full", "v1"},
-		{"When rollback times out it should prefer the agent explanation", lo.ToPtr(domain.DeviceUpdateContextRollbackTimedOut), domain.ConditionStatusFalse, string(domain.UpdateStateError), "OS update failed; rollback timed out", base + "OS update failed; rollback timed out", "v1"},
-		{"When a newer fleet template fails it should show the new rollout error", lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), domain.ConditionStatusFalse, string(domain.UpdateStateError), failure, base + rolloutError, "v2"},
-		{"When no outcome is reported it should retain rollout error priority", nil, domain.ConditionStatusFalse, string(domain.UpdateStateError), failure, base + rolloutError, "v1"},
-		{"When an outcome has no message it should retain rollout error priority", lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), domain.ConditionStatusFalse, string(domain.UpdateStateError), "", base + rolloutError, "v1"},
-		{"When an outcome conflicts with condition status it should remain updating", lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), domain.ConditionStatusTrue, string(domain.UpdateStateError), failure, failure, "v1"},
-		{"When an outcome conflicts with condition reason it should retain rollout error priority", lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), domain.ConditionStatusFalse, string(domain.UpdateStateApplyingUpdate), failure, base + rolloutError, "v1"},
+		{"When rollback completes it should prefer the agent explanation", lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), domain.ConditionStatusFalse, string(domain.UpdateStateError), failure, base + failure, "v1", "v1"},
+		{"When rollback fails it should prefer the agent explanation", lo.ToPtr(domain.DeviceUpdateContextRollbackFailed), domain.ConditionStatusFalse, string(domain.UpdateStateError), "OS update failed; rollback failed: disk full", base + "OS update failed; rollback failed: disk full", "v1", "v1"},
+		{"When rollback times out it should prefer the agent explanation", lo.ToPtr(domain.DeviceUpdateContextRollbackTimedOut), domain.ConditionStatusFalse, string(domain.UpdateStateError), "OS update failed; rollback timed out", base + "OS update failed; rollback timed out", "v1", "v1"},
+		{"When a newer fleet template fails it should show the new rollout error", lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), domain.ConditionStatusFalse, string(domain.UpdateStateError), failure, base + rolloutError, "v2", "v2"},
+		{"When an old rollout error remains after the fleet advances it should keep the rollback explanation", lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), domain.ConditionStatusFalse, string(domain.UpdateStateError), failure, base + failure, "v2", "v1"},
+		{"When no outcome is reported it should retain rollout error priority", nil, domain.ConditionStatusFalse, string(domain.UpdateStateError), failure, base + rolloutError, "v1", "v1"},
+		{"When an outcome has no message it should retain rollout error priority", lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), domain.ConditionStatusFalse, string(domain.UpdateStateError), "", base + rolloutError, "v1", "v1"},
+		{"When an outcome conflicts with condition status it should remain updating", lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), domain.ConditionStatusTrue, string(domain.UpdateStateError), failure, failure, "v1", "v1"},
+		{"When an outcome conflicts with condition reason it should retain rollout error priority", lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), domain.ConditionStatusFalse, string(domain.UpdateStateApplyingUpdate), failure, base + rolloutError, "v1", "v1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			annotations := map[string]string{
-				domain.DeviceAnnotationTemplateVersion:  "v1",
-				domain.DeviceAnnotationLastRolloutError: rolloutError,
+				domain.DeviceAnnotationTemplateVersion:                 "v1",
+				domain.DeviceAnnotationLastRolloutError:                rolloutError,
+				domain.DeviceAnnotationLastRolloutErrorTemplateVersion: tt.errorVersion,
 			}
 			device := &domain.Device{
 				Metadata: domain.ObjectMeta{Name: lo.ToPtr("device"), Owner: lo.ToPtr("Fleet/test-fleet"), Annotations: &annotations},
@@ -106,8 +109,9 @@ func TestStandaloneFailureExplanation(t *testing.T) {
 
 func TestRollbackExplanationChangePersistsWithoutStatusChange(t *testing.T) {
 	annotations := map[string]string{
-		domain.DeviceAnnotationTemplateVersion:  "v1",
-		domain.DeviceAnnotationLastRolloutError: "new template rendering failed",
+		domain.DeviceAnnotationTemplateVersion:                 "v1",
+		domain.DeviceAnnotationLastRolloutError:                "new template rendering failed",
+		domain.DeviceAnnotationLastRolloutErrorTemplateVersion: "v2",
 	}
 	device := &domain.Device{
 		Metadata: domain.ObjectMeta{Name: lo.ToPtr("device"), Owner: lo.ToPtr("Fleet/test-fleet"), Annotations: &annotations},

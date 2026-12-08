@@ -37,21 +37,22 @@ const (
 
 // Device annotation keys
 const (
-	DeviceAnnotationConsole                   = v1beta1.DeviceAnnotationConsole
-	DeviceAnnotationRenderedConsoleOnly       = v1beta1.DeviceAnnotationRenderedConsoleOnly
-	DeviceAnnotationRemoteSession             = v1beta1.DeviceAnnotationRemoteSession
-	DeviceAnnotationRenderedVersion           = v1beta1.DeviceAnnotationRenderedVersion
-	DeviceAnnotationManagedLabels             = v1beta1.DeviceAnnotationManagedLabels
-	DeviceAnnotationAwaitingReconnect         = v1beta1.DeviceAnnotationAwaitingReconnect
-	DeviceAnnotationConflictPaused            = v1beta1.DeviceAnnotationConflictPaused
-	DeviceAnnotationTemplateVersion           = v1beta1.DeviceAnnotationTemplateVersion
-	DeviceAnnotationRenderedTemplateVersion   = v1beta1.DeviceAnnotationRenderedTemplateVersion
-	DeviceAnnotationRenderedSpecHash          = v1beta1.DeviceAnnotationRenderedSpecHash
-	DeviceAnnotationFleetRolloutRenderHold    = "fleet-controller/renderHold"
-	DeviceAnnotationSelectedForRollout        = v1beta1.DeviceAnnotationSelectedForRollout
-	DeviceAnnotationLastRolloutError          = v1beta1.DeviceAnnotationLastRolloutError
-	DeviceAnnotationApplicationLifecycle      = v1beta1.DeviceAnnotationApplicationLifecycle
-	DeviceAnnotationFleetApplicationLifecycle = v1beta1.DeviceAnnotationFleetApplicationLifecycle
+	DeviceAnnotationConsole                         = v1beta1.DeviceAnnotationConsole
+	DeviceAnnotationRenderedConsoleOnly             = v1beta1.DeviceAnnotationRenderedConsoleOnly
+	DeviceAnnotationRemoteSession                   = v1beta1.DeviceAnnotationRemoteSession
+	DeviceAnnotationRenderedVersion                 = v1beta1.DeviceAnnotationRenderedVersion
+	DeviceAnnotationManagedLabels                   = v1beta1.DeviceAnnotationManagedLabels
+	DeviceAnnotationAwaitingReconnect               = v1beta1.DeviceAnnotationAwaitingReconnect
+	DeviceAnnotationConflictPaused                  = v1beta1.DeviceAnnotationConflictPaused
+	DeviceAnnotationTemplateVersion                 = v1beta1.DeviceAnnotationTemplateVersion
+	DeviceAnnotationRenderedTemplateVersion         = v1beta1.DeviceAnnotationRenderedTemplateVersion
+	DeviceAnnotationRenderedSpecHash                = v1beta1.DeviceAnnotationRenderedSpecHash
+	DeviceAnnotationFleetRolloutRenderHold          = "fleet-controller/renderHold"
+	DeviceAnnotationSelectedForRollout              = v1beta1.DeviceAnnotationSelectedForRollout
+	DeviceAnnotationLastRolloutError                = v1beta1.DeviceAnnotationLastRolloutError
+	DeviceAnnotationLastRolloutErrorTemplateVersion = "fleet-controller/lastRolloutErrorTemplateVersion"
+	DeviceAnnotationApplicationLifecycle            = v1beta1.DeviceAnnotationApplicationLifecycle
+	DeviceAnnotationFleetApplicationLifecycle       = v1beta1.DeviceAnnotationFleetApplicationLifecycle
 )
 
 const DeviceDisconnectedTimeout = v1beta1.DeviceDisconnectedTimeout

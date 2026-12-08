@@ -17,7 +17,7 @@ import (
 )
 
 func TestManagedDeviceTerminalRollbackExplanation(t *testing.T) {
-	annotations := map[string]string{domain.DeviceAnnotationTemplateVersion: "v1", domain.DeviceAnnotationLastRolloutError: "old rollout error"}
+	annotations := map[string]string{domain.DeviceAnnotationTemplateVersion: "v1", domain.DeviceAnnotationLastRolloutError: "old rollout error", domain.DeviceAnnotationLastRolloutErrorTemplateVersion: "v2"}
 	fleet := &domain.Fleet{Metadata: domain.ObjectMeta{Annotations: &map[string]string{domain.FleetAnnotationTemplateVersion: "v1"}}}
 	device := &domain.Device{
 		Metadata: domain.ObjectMeta{Annotations: &annotations},
@@ -32,12 +32,14 @@ func TestManagedDeviceTerminalRollbackExplanation(t *testing.T) {
 	assert.Equal(t, "Device could not be updated to the fleet's latest device spec: OS update failed; rollback failed: disk full", managedDeviceOutOfDateMessage(device, fleet))
 	(*fleet.Metadata.Annotations)[domain.FleetAnnotationTemplateVersion] = "v2"
 	assert.Equal(t, "Device could not be updated to the fleet's latest device spec: old rollout error", managedDeviceOutOfDateMessage(device, fleet))
+	annotations[domain.DeviceAnnotationLastRolloutErrorTemplateVersion] = "v1"
+	assert.Equal(t, "Device could not be updated to the fleet's latest device spec: OS update failed; rollback failed: disk full", managedDeviceOutOfDateMessage(device, fleet))
 	device.Status.UpdateContext = nil
 	assert.Equal(t, "Device could not be updated to the fleet's latest device spec: old rollout error", managedDeviceOutOfDateMessage(device, fleet))
 }
 
 func TestRollbackExplanationChangeUpdatesManagedStatus(t *testing.T) {
-	annotations := map[string]string{domain.DeviceAnnotationTemplateVersion: "v1", domain.DeviceAnnotationLastRolloutError: "new template rendering failed"}
+	annotations := map[string]string{domain.DeviceAnnotationTemplateVersion: "v1", domain.DeviceAnnotationLastRolloutError: "new template rendering failed", domain.DeviceAnnotationLastRolloutErrorTemplateVersion: "v2"}
 	device := &domain.Device{
 		Metadata: domain.ObjectMeta{Name: lo.ToPtr("device"), Owner: lo.ToPtr("Fleet/test-fleet"), Annotations: &annotations},
 		Spec:     &domain.DeviceSpec{},
