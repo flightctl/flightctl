@@ -132,6 +132,7 @@ func newK8sProviders(config *infra.EnvironmentConfig) (*infra.Providers, error) 
 		Secrets:             secretsP,
 		TPM:                 tpmP,
 		CollectorDeployment: collectorP,
+		UpdaterCatalog:      k8s.NewUpdaterCatalogActivator(infraP, lifecycleP),
 	}, nil
 }
 

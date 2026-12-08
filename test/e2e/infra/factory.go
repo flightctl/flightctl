@@ -29,6 +29,8 @@ type Providers struct {
 	// the same question everywhere instead of branching on the deployment type
 	// or on a nil provider.
 	CollectorDeployment CollectorDeployer
+	// UpdaterCatalog is available for Helm deployments.
+	UpdaterCatalog UpdaterCatalogActivator
 }
 
 // EnvironmentConfig holds configuration for the test environment.
