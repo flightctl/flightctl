@@ -1680,6 +1680,57 @@ func TestGetRenderedDevice(t *testing.T) {
 	require.Zero(t, st.device.getCalls, "rendered-device lookup should not issue a separate Get")
 }
 
+func TestGetRenderedDeviceWithFirmwarePolicyCheck(t *testing.T) {
+	tests := []struct {
+		name     string
+		device   domain.Device
+		required bool
+	}{
+		{
+			name: "When device has firmware intent it should report policy required",
+			device: domain.Device{
+				Metadata: domain.ObjectMeta{Name: lo.ToPtr("with-firmware")},
+				Spec:     &domain.DeviceSpec{Firmware: &domain.FirmwareSpec{Profile: "orin"}},
+			},
+			required: true,
+		},
+		{
+			name: "When device has no firmware intent it should not report policy required",
+			device: domain.Device{
+				Metadata: domain.ObjectMeta{Name: lo.ToPtr("without-firmware")},
+			},
+			required: false,
+		},
+		{
+			name: "When device is decommissioning it should not report policy required",
+			device: domain.Device{
+				Metadata: domain.ObjectMeta{Name: lo.ToPtr("decommissioning")},
+				Spec: &domain.DeviceSpec{
+					Firmware:        &domain.FirmwareSpec{Profile: "orin"},
+					Decommissioning: &domain.DeviceDecommission{},
+				},
+			},
+			required: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, _, svc := newTestHandler()
+			ctx := context.Background()
+			orgId := uuid.New()
+			_, err := st.device.Create(ctx, orgId, &tt.device, nil)
+			require.NoError(t, err)
+
+			result, required, status := svc.GetRenderedDeviceWithFirmwarePolicyCheck(ctx, orgId, lo.FromPtr(tt.device.Metadata.Name), domain.GetRenderedDeviceParams{})
+			require.Equal(t, int32(http.StatusOK), status.Code)
+			require.NotNil(t, result)
+			require.Equal(t, tt.required, required)
+			require.Equal(t, 1, st.device.getRenderedCalls)
+			require.Zero(t, st.device.getCalls, "policy check must reuse GetRendered without a separate Get")
+		})
+	}
+}
+
 func TestGetRenderedDevice_EnrollmentHooksGateWhenRenderedSpecIsUnavailable(t *testing.T) {
 	st, _, svc := newTestHandler()
 	ctx := context.Background()

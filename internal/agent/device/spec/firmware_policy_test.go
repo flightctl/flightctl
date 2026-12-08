@@ -74,12 +74,11 @@ func TestPublisherStartsFirmwarePolicyWithoutNewRender(t *testing.T) {
 	}()
 
 	renderParams := domain.GetRenderedDeviceParams{KnownRenderedVersion: lo.ToPtr("7")}
-	svc.EXPECT().GetRenderedDevice(gomock.Any(), org, v.deviceName, renderParams).Return(nil, domain.StatusNoContent()).Times(3)
 	gomock.InOrder(
-		svc.EXPECT().GetDevice(gomock.Any(), org, v.deviceName).Return(&domain.Device{}, domain.StatusOK()),
-		svc.EXPECT().GetDevice(gomock.Any(), org, v.deviceName).Return(&domain.Device{
-			Spec: &domain.DeviceSpec{Firmware: &domain.FirmwareSpec{}},
-		}, domain.StatusOK()),
+		svc.EXPECT().GetRenderedDeviceWithFirmwarePolicyCheck(gomock.Any(), org, v.deviceName, renderParams).
+			Return(nil, false, domain.StatusNoContent()),
+		svc.EXPECT().GetRenderedDeviceWithFirmwarePolicyCheck(gomock.Any(), org, v.deviceName, renderParams).
+			Return(nil, true, domain.StatusNoContent()),
 	)
 	require.NoError(t, v.notifier.pollAndPublish(ctx))
 	require.False(t, receiver.PolicyRequired())
@@ -90,6 +89,7 @@ func TestPublisherStartsFirmwarePolicyWithoutNewRender(t *testing.T) {
 	require.NoError(t, v.notifier.pollAndPublish(ctx))
 	require.True(t, receiver.PolicyRequired())
 	// Once activated, the publisher stops checking stored intent on spec polls.
+	svc.EXPECT().GetRenderedDevice(gomock.Any(), org, v.deviceName, renderParams).Return(nil, domain.StatusNoContent())
 	require.NoError(t, v.notifier.pollAndPublish(ctx))
 
 	path := filepath.Join(dataDir, "firmware", "policy.json")

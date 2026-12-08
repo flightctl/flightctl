@@ -201,13 +201,14 @@ operations invokes an updater or grants reboot permission.
 
 An agent without firmware work or retained policy does not issue policy requests.
 While its receiver is idle, the agent adds `Flightctl-Check-Firmware-Policy: true`
-to the existing authenticated rendered-device request. If the enrolled device has
-stored firmware intent, the server returns `Flightctl-Firmware-Policy-Required: true`
-even when the rendered target is unchanged and the response is 204. The agent
-starts policy delivery and stops asking for the signal. Reading the current
-intent on each requested check allows the agent to discover it after reconnecting.
-The header only starts the receiver. The render hold and the separate
-authorization checks still apply.
+to the existing authenticated rendered-device request. The server derives
+`Flightctl-Firmware-Policy-Required: true` from the same rendered-device load,
+including timed-out long polls that would otherwise return 204 without reading
+the device. The rendered target and version are unchanged. The agent starts
+policy delivery and stops asking for the signal. Re-checking on each idle
+rendered request lets a reconnecting agent discover newly stored intent. The
+header only starts the receiver. The render hold and the separate authorization
+checks still apply.
 
 The sequential engine also checks retained current, desired, and rollback
 specifications at startup and observes published targets before download and

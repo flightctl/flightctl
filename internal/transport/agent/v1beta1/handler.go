@@ -13,6 +13,7 @@ import (
 	"github.com/flightctl/flightctl/internal/api_server/middleware"
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/crypto"
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/service"
 	"github.com/flightctl/flightctl/internal/service/certificatesigningrequest"
 	"github.com/flightctl/flightctl/internal/service/device"
@@ -94,18 +95,23 @@ func (s *AgentTransportHandler) GetRenderedDevice(w http.ResponseWriter, r *http
 	}
 
 	domainParams := s.converter.Device().GetRenderedParamsToDomain(params)
-	body, status := s.device.GetRenderedDevice(ctx, org, fingerprint, domainParams)
+	var (
+		body           *domain.Device
+		status         domain.Status
+		policyRequired bool
+	)
 	if checkPolicy {
+		// Derive the startup signal from the rendered-path load. Timed-out
+		// long polls still perform that one load when the check is requested.
+		body, policyRequired, status = s.device.GetRenderedDeviceWithFirmwarePolicyCheck(ctx, org, fingerprint, domainParams)
 		switch status.Code {
 		case http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusConflict:
-			// Read persisted intent after the long poll. The rendered response may
-			// be empty or contain only console state while a render is held.
-			current, currentStatus := s.device.GetDevice(ctx, org, fingerprint)
-			if currentStatus.Code == http.StatusOK && current != nil && current.Spec != nil &&
-				current.Spec.Decommissioning == nil && current.Spec.Firmware != nil {
+			if policyRequired {
 				w.Header().Set(agentapi.FirmwarePolicyRequiredHeader, "true")
 			}
 		}
+	} else {
+		body, status = s.device.GetRenderedDevice(ctx, org, fingerprint, domainParams)
 	}
 	apiResult := s.converter.Device().FromDomain(body)
 	s.SetResponse(w, apiResult, status)

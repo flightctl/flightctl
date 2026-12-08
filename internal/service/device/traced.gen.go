@@ -189,6 +189,14 @@ func (_d *TracedDeviceService) GetRenderedDevice(ctx context.Context, orgId uuid
 	return dp1, s1
 }
 
+func (_d *TracedDeviceService) GetRenderedDeviceWithFirmwarePolicyCheck(ctx context.Context, orgId uuid.UUID, name string, params domain.GetRenderedDeviceParams) (dp1 *domain.Device, b1 bool, s1 domain.Status) {
+	ctx, span := startSpan(ctx, "GetRenderedDeviceWithFirmwarePolicyCheck")
+
+	dp1, b1, s1 = _d.inner.GetRenderedDeviceWithFirmwarePolicyCheck(ctx, orgId, name, params)
+	endSpan(span, s1)
+	return dp1, b1, s1
+}
+
 func (_d *TracedDeviceService) HealthcheckDevices(ctx context.Context, orgId uuid.UUID, names []string) (err error) {
 	ctx, span := startSpan(ctx, "HealthcheckDevices")
 
