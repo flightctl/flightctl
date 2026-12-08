@@ -808,6 +808,206 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			Expect(harness.WaitForDeviceNewRenderedVersion(deviceId, nextVersion)).To(Succeed())
 		})
 
+		It("When a queued one-time window is edited or removed it should re-evaluate pending work", Label("agent", "slow"), func() {
+			harness := e2e.GetWorkerHarness()
+			deviceNow, err := readDeviceClock(harness)
+			Expect(err).NotTo(HaveOccurred())
+			timeZone := v1beta1.TimeZone("UTC")
+			scheduleFor := func(window v1beta1.OneTimeWindow) *v1beta1.UpdateSchedule {
+				return &v1beta1.UpdateSchedule{
+					TimeZone:       &timeZone,
+					OneTimeWindows: &[]v1beta1.OneTimeWindow{window},
+				}
+			}
+			futureWindow := oneTimeWindowAt(deviceNow.Add(10*time.Minute), "5m", nil)
+			activeWindow := oneTimeWindowAt(deviceNow.Add(-5*time.Minute), "30m", nil)
+
+			currentVersion, err := harness.GetCurrentDeviceRenderedVersion(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			nextVersion, err := harness.PrepareNextDeviceVersion(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			inlineConfig, err := newInlineConfigVersion(nextVersion)
+			Expect(err).NotTo(HaveOccurred())
+
+			By("queuing work behind a future one-time window")
+			err = harness.UpdateDeviceWithRetries(deviceId, func(device *v1beta1.Device) {
+				device.Spec.Config = &[]v1beta1.ConfigProviderSpec{inlineConfig}
+				device.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{
+					DownloadSchedule: scheduleFor(futureWindow),
+					UpdateSchedule:   scheduleFor(futureWindow),
+				}
+			})
+			Expect(err).NotTo(HaveOccurred())
+			harness.EnsureDeviceContents(deviceId, "the future one-time window should keep work queued", func(device *v1beta1.Device) bool {
+				return device.Status != nil && device.Status.Config.RenderedVersion == strconv.Itoa(currentVersion)
+			}, "30s")
+
+			By("editing the queued window to an active interval")
+			err = harness.UpdateDeviceWithRetries(deviceId, func(device *v1beta1.Device) {
+				device.Spec.UpdatePolicy.DownloadSchedule = scheduleFor(activeWindow)
+				device.Spec.UpdatePolicy.UpdateSchedule = scheduleFor(activeWindow)
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(harness.WaitForDeviceNewRenderedVersion(deviceId, nextVersion)).To(Succeed())
+
+			By("removing the one-time policy from a second queued update")
+			removedVersion, err := harness.PrepareNextDeviceVersion(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			removedConfig, err := newInlineConfigVersion(removedVersion)
+			Expect(err).NotTo(HaveOccurred())
+			err = harness.UpdateDeviceWithRetries(deviceId, func(device *v1beta1.Device) {
+				device.Spec.Config = &[]v1beta1.ConfigProviderSpec{removedConfig}
+				device.Spec.UpdatePolicy = nil
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(harness.WaitForDeviceNewRenderedVersion(deviceId, removedVersion)).To(Succeed())
+		})
+
+		It("When a one-time window is closed it should retry at its inclusive end boundary", Label("agent", "slow", "clock"), func() {
+			harness := e2e.GetWorkerHarness()
+			deviceNow, err := readDeviceClock(harness)
+			Expect(err).NotTo(HaveOccurred())
+
+			windowStart := deviceNow.UTC().Truncate(time.Minute).Add(5 * time.Minute)
+			window := oneTimeWindowAt(windowStart, "1m", nil)
+			timeZone := v1beta1.TimeZone("UTC")
+			schedule := &v1beta1.UpdateSchedule{
+				TimeZone:       &timeZone,
+				OneTimeWindows: &[]v1beta1.OneTimeWindow{window},
+			}
+
+			By("holding the device just before the one-time window")
+			registerDeviceClockCleanup(harness)
+			Expect(setDeviceClock(harness, windowStart.Add(-2*time.Minute))).To(Succeed())
+
+			currentVersion, err := harness.GetCurrentDeviceRenderedVersion(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			nextVersion, err := harness.PrepareNextDeviceVersion(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			inlineConfig, err := newInlineConfigVersion(nextVersion)
+			Expect(err).NotTo(HaveOccurred())
+
+			By("queuing the update while the window is closed")
+			err = harness.UpdateDeviceWithRetries(deviceId, func(device *v1beta1.Device) {
+				device.Spec.Config = &[]v1beta1.ConfigProviderSpec{inlineConfig}
+				device.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{
+					DownloadSchedule: schedule,
+					UpdateSchedule:   schedule,
+				}
+			})
+			Expect(err).NotTo(HaveOccurred())
+			harness.EnsureDeviceContents(deviceId, "the update should remain queued before the one-time window", func(device *v1beta1.Device) bool {
+				return device.Status != nil && device.Status.Config.RenderedVersion == strconv.Itoa(currentVersion)
+			}, "30s")
+
+			By("moving to the exact inclusive end boundary")
+			Expect(setDeviceClock(harness, windowStart.Add(time.Minute))).To(Succeed())
+			Expect(harness.WaitForDeviceNewRenderedVersion(deviceId, nextVersion)).To(Succeed())
+
+			By("verifying a later queued update is not admitted after the window ends")
+			laterVersion, err := harness.PrepareNextDeviceVersion(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			laterConfig, err := newInlineConfigVersion(laterVersion)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(setDeviceClock(harness, windowStart.Add(time.Minute+time.Second))).To(Succeed())
+			err = harness.UpdateDeviceWithRetries(deviceId, func(device *v1beta1.Device) {
+				device.Spec.Config = &[]v1beta1.ConfigProviderSpec{laterConfig}
+				device.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{
+					DownloadSchedule: schedule,
+					UpdateSchedule:   schedule,
+				}
+			})
+			Expect(err).NotTo(HaveOccurred())
+			harness.EnsureDeviceContents(deviceId, "the later update should remain queued after the one-time window", func(device *v1beta1.Device) bool {
+				return device.Status != nil && device.Status.Config.RenderedVersion == strconv.Itoa(nextVersion)
+			}, "30s")
+		})
+
+		It("When a one-time window crosses midnight it should remain active after the date changes", Label("agent", "slow", "clock"), func() {
+			harness := e2e.GetWorkerHarness()
+			deviceNow, err := readDeviceClock(harness)
+			Expect(err).NotTo(HaveOccurred())
+
+			windowStart := time.Date(deviceNow.Year(), deviceNow.Month(), deviceNow.Day(), 23, 59, 0, 0, time.UTC)
+			if !windowStart.After(deviceNow.Add(2 * time.Minute)) {
+				windowStart = windowStart.AddDate(0, 0, 1)
+			}
+			window := oneTimeWindowAt(windowStart, "2m", nil)
+			timeZone := v1beta1.TimeZone("UTC")
+			schedule := &v1beta1.UpdateSchedule{
+				TimeZone:       &timeZone,
+				OneTimeWindows: &[]v1beta1.OneTimeWindow{window},
+			}
+
+			By("holding the device before the 23:59 window")
+			registerDeviceClockCleanup(harness)
+			Expect(setDeviceClock(harness, windowStart.Add(-time.Minute))).To(Succeed())
+
+			currentVersion, err := harness.GetCurrentDeviceRenderedVersion(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			nextVersion, err := harness.PrepareNextDeviceVersion(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			inlineConfig, err := newInlineConfigVersion(nextVersion)
+			Expect(err).NotTo(HaveOccurred())
+			err = harness.UpdateDeviceWithRetries(deviceId, func(device *v1beta1.Device) {
+				device.Spec.Config = &[]v1beta1.ConfigProviderSpec{inlineConfig}
+				device.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{
+					DownloadSchedule: schedule,
+					UpdateSchedule:   schedule,
+				}
+			})
+			Expect(err).NotTo(HaveOccurred())
+			harness.EnsureDeviceContents(deviceId, "the update should remain queued before midnight", func(device *v1beta1.Device) bool {
+				return device.Status != nil && device.Status.Config.RenderedVersion == strconv.Itoa(currentVersion)
+			}, "30s")
+
+			By("moving to midnight inside the same one-time window")
+			Expect(setDeviceClock(harness, windowStart.Add(time.Minute))).To(Succeed())
+			Expect(harness.WaitForDeviceNewRenderedVersion(deviceId, nextVersion)).To(Succeed())
+		})
+
+		It("When a per-window timezone spans a DST transition it should evaluate the local window correctly", Label("agent", "slow", "clock"), func() {
+			harness := e2e.GetWorkerHarness()
+			deviceNow, err := readDeviceClock(harness)
+			Expect(err).NotTo(HaveOccurred())
+			location, err := time.LoadLocation("America/New_York")
+			Expect(err).NotTo(HaveOccurred())
+			transitionDay, ok := nextTimezoneOffsetChange(deviceNow, location)
+			if !ok {
+				Skip("America/New_York has no DST transition in the next year")
+			}
+
+			windowStart := time.Date(transitionDay.Year(), transitionDay.Month(), transitionDay.Day(), 1, 30, 0, 0, location)
+			windowTimeZone := v1beta1.TimeZone("America/New_York")
+			scheduleTimeZone := v1beta1.TimeZone("UTC")
+			window := oneTimeWindowAt(windowStart, "2h", &windowTimeZone)
+			schedule := &v1beta1.UpdateSchedule{
+				TimeZone:       &scheduleTimeZone,
+				OneTimeWindows: &[]v1beta1.OneTimeWindow{window},
+			}
+
+			By("holding the device before the local DST window")
+			registerDeviceClockCleanup(harness)
+			Expect(setDeviceClock(harness, windowStart.Add(-time.Minute))).To(Succeed())
+
+			nextVersion, err := harness.PrepareNextDeviceVersion(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			inlineConfig, err := newInlineConfigVersion(nextVersion)
+			Expect(err).NotTo(HaveOccurred())
+			err = harness.UpdateDeviceWithRetries(deviceId, func(device *v1beta1.Device) {
+				device.Spec.Config = &[]v1beta1.ConfigProviderSpec{inlineConfig}
+				device.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{
+					DownloadSchedule: schedule,
+					UpdateSchedule:   schedule,
+				}
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			By("moving through the DST transition while the local window is open")
+			Expect(setDeviceClock(harness, windowStart.Add(90*time.Minute))).To(Succeed())
+			Expect(harness.WaitForDeviceNewRenderedVersion(deviceId, nextVersion)).To(Succeed())
+		})
+
 		It("Should not crash in case of unexpected services configs", Label("78711", "sanity", "agent"), func() {
 			// Get harness directly - no shared package-level variable
 			harness := e2e.GetWorkerHarness()
@@ -1203,4 +1403,71 @@ var flightDemosHttpRepoConfig = v1beta1.HttpConfigProviderSpec{
 func newInlineConfigVersion(version int) (v1beta1.ConfigProviderSpec, error) {
 	content := fmt.Sprintf("%s %d", inlineConfig.Content, version)
 	return util.BuildInlineConfigSpec(validInlineConfig.Name, inlineConfig.Path, content, "")
+}
+
+func readDeviceClock(harness *e2e.Harness) (time.Time, error) {
+	stdout, err := harness.VM.RunSSH([]string{"date", "-u", "-Iseconds"}, nil)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read device clock: %w", err)
+	}
+	deviceTime, err := time.Parse(time.RFC3339, strings.TrimSpace(stdout.String()))
+	if err != nil {
+		return time.Time{}, fmt.Errorf("parse device clock: %w", err)
+	}
+	return deviceTime, nil
+}
+
+func setDeviceClock(harness *e2e.Harness, target time.Time) error {
+	if _, err := harness.VM.RunSSH([]string{"sudo", "systemctl", "stop", "chronyd.service"}, nil); err != nil {
+		return fmt.Errorf("stop chronyd before setting device clock: %w", err)
+	}
+	if _, err := harness.VM.RunSSH([]string{"sudo", "date", "-u", "-s", target.UTC().Format("2006-01-02T15:04:05")}, nil); err != nil {
+		return fmt.Errorf("set device clock to %s: %w", target.UTC().Format(time.RFC3339), err)
+	}
+	return nil
+}
+
+func restoreDeviceClock(harness *e2e.Harness) error {
+	syncErr := harness.SyncVMClock()
+	_, startErr := harness.VM.RunSSH([]string{"sudo", "systemctl", "start", "chronyd.service"}, nil)
+	if syncErr != nil {
+		return fmt.Errorf("restore device clock: %w", syncErr)
+	}
+	if startErr != nil {
+		return fmt.Errorf("restart chronyd after restoring device clock: %w", startErr)
+	}
+	return nil
+}
+
+func registerDeviceClockCleanup(harness *e2e.Harness) {
+	DeferCleanup(func() {
+		Expect(restoreDeviceClock(harness)).To(Succeed())
+	})
+}
+
+func oneTimeWindowAt(start time.Time, duration v1beta1.Duration, timeZone *v1beta1.TimeZone) v1beta1.OneTimeWindow {
+	localStart := start
+	if timeZone != nil {
+		location, err := time.LoadLocation(string(*timeZone))
+		Expect(err).NotTo(HaveOccurred())
+		localStart = start.In(location)
+	}
+	return v1beta1.OneTimeWindow{
+		Date:               localStart.Format("2006-01-02"),
+		StartTime:          localStart.Format("15:04"),
+		StartGraceDuration: duration,
+		TimeZone:           timeZone,
+	}
+}
+
+func nextTimezoneOffsetChange(from time.Time, location *time.Location) (time.Time, bool) {
+	_, previousOffset := from.In(location).Zone()
+	for day := 1; day <= 366; day++ {
+		candidate := from.AddDate(0, 0, day).In(location)
+		_, offset := candidate.Zone()
+		if offset != previousOffset {
+			return candidate, true
+		}
+	}
+	return time.Time{}, false
 }
