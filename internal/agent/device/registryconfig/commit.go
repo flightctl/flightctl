@@ -64,7 +64,7 @@ func (f recordOutput) target() (output, bool) {
 	case kindHelmAuth:
 		file.account.HomeDir = rootHome
 		return file, true
-	case kindOSAuth, kindCA, kindPolicy:
+	case kindOSAuth, kindCA, kindPolicy, kindContainerdHosts, kindContainerdCA:
 		return file, true
 	default:
 		return file, false
@@ -107,7 +107,7 @@ func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]stri
 func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutputs, reconcileAuth bool) error {
 	files := make(map[string]output)
 	for path, file := range plan.files {
-		if file.kind == kindCA {
+		if file.kind.isNativeTrust() {
 			files[path] = file
 		}
 	}
@@ -188,7 +188,7 @@ func planRecordedRecovery(rw fileio.ReadWriter, previous map[string]recordOutput
 	var obsolete []string
 	for _, path := range slices.Sorted(maps.Keys(previous)) {
 		entry := previous[path]
-		if entry.Kind != kindCA && !(entry.Kind.isAuth() && reconcileAuth) {
+		if !entry.Kind.isNativeTrust() && !(entry.Kind.isAuth() && reconcileAuth) {
 			continue
 		}
 		if _, desired := plan.files[path]; desired {
@@ -478,6 +478,10 @@ func publish(ctx context.Context, rw fileio.ReadWriter, dir fileio.Anchor, previ
 				return nil, nil, err
 			}
 		}
+		if file.kind.isContainerd() {
+			// Either sibling may outlive the other and need to remove the directory.
+			entry.CreatedDir = entry.CreatedDir || previous[containerdSibling(file)].CreatedDir
+		}
 		if !matches {
 			entry.Pending = rand.Text()
 		}
@@ -548,6 +552,8 @@ func (m *manager) validRecordTarget(entry recordOutput) bool {
 		return validEndpointDir(filepath.Base(host)) && file.path == certificatePath(filepath.Base(host)) && filepath.Dir(host) == consts.ContainersCertsDir
 	case kindPolicy:
 		return file.path == consts.ContainersPolicyAggregatePath
+	case kindContainerdHosts, kindContainerdCA:
+		return validContainerdTarget(file)
 	default:
 		return false
 	}
@@ -651,10 +657,9 @@ func matchesOutput(dir fileio.Anchor, desired output) (bool, error) {
 	return bytes.Equal(data, desired.data), err
 }
 
-// createsDirectory reports whether publishing a certificate creates its host
-// directory.
+// createsDirectory reports whether publishing native trust creates its host directory.
 func createsDirectory(rw fileio.ReadWriter, file output) (bool, error) {
-	if file.kind != kindCA {
+	if !file.kind.isNativeTrust() {
 		return false, nil
 	}
 	dir, err := openOutputDir(rw, file, destinationOptions{readOnly: true})

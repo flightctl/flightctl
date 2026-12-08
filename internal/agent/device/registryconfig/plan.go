@@ -43,14 +43,18 @@ var (
 type outputKind string
 
 const (
-	kindAuth     outputKind = ""
-	kindOSAuth   outputKind = "os-auth"
-	kindHelmAuth outputKind = "helm-auth"
-	kindCA       outputKind = "ca"
-	kindPolicy   outputKind = "policy"
+	kindAuth            outputKind = ""
+	kindOSAuth          outputKind = "os-auth"
+	kindHelmAuth        outputKind = "helm-auth"
+	kindCA              outputKind = "ca"
+	kindPolicy          outputKind = "policy"
+	kindContainerdHosts outputKind = "containerd-hosts"
+	kindContainerdCA    outputKind = "containerd-ca"
 )
 
-func (k outputKind) isAuth() bool { return k == kindAuth || k == kindOSAuth || k == kindHelmAuth }
+func (k outputKind) isAuth() bool        { return k == kindAuth || k == kindOSAuth || k == kindHelmAuth }
+func (k outputKind) isContainerd() bool  { return k == kindContainerdHosts || k == kindContainerdCA }
+func (k outputKind) isNativeTrust() bool { return k == kindCA || k.isContainerd() }
 
 type output struct {
 	kind    outputKind
@@ -86,7 +90,7 @@ func openOutputDir(rw fileio.ReadWriter, file output, opts destinationOptions) (
 	switch file.kind {
 	case kindAuth, kindHelmAuth:
 		return openDestination(rw, file, opts)
-	case kindOSAuth:
+	case kindOSAuth, kindContainerdHosts, kindContainerdCA:
 		return openSystemDir(rw, "/etc", filepath.Dir(file.path), file.name(), opts)
 	default:
 		return openSystemDir(rw, containersConfigDir, filepath.Dir(file.path), file.name(), opts)
@@ -130,10 +134,14 @@ func (m *manager) plan(ctx context.Context, desired, runtimeSpec *v1beta1.Device
 	if err != nil {
 		return desiredOutputs{}, err
 	}
-	if plan.runtime == client.CRIRuntimeCRIO {
-		if err := planCRITrust(registries, &plan); err != nil {
-			return desiredOutputs{}, err
-		}
+	switch plan.runtime {
+	case client.CRIRuntimeCRIO:
+		err = planCRITrust(registries, &plan)
+	case client.CRIRuntimeContainerd:
+		err = planContainerdTrust(registries, &plan)
+	}
+	if err != nil {
+		return desiredOutputs{}, err
 	}
 	if err := m.planAuth(ctx, registries, &plan); err != nil {
 		return desiredOutputs{}, err
@@ -148,7 +156,9 @@ func (m *manager) helmRuntime(ctx context.Context, registries []v1beta1.Registry
 			continue
 		}
 		_, authoredCA := plan.authored.File(certificatePath(reg.Registry))
-		if (reg.CaCrt != nil && !authoredCA) || (transportInsecure(reg) && !plan.policySuppressed) {
+		needsCRIO := (reg.CaCrt != nil && !authoredCA) || (transportInsecure(reg) && !plan.policySuppressed)
+		hosts, ca := containerdPaths(reg, plan.authored)
+		if needsCRIO || hosts != "" || ca != "" {
 			needsNative = true
 			break
 		}
@@ -164,7 +174,7 @@ func (m *manager) helmRuntime(ctx context.Context, registries []v1beta1.Registry
 	if err != nil {
 		return "", fmt.Errorf("%w: detect CRI runtime for Helm image configuration: %w", deviceerrors.ErrInvalidConfigResource, err)
 	}
-	if runtime != client.CRIRuntimeCRIO {
+	if runtime != client.CRIRuntimeCRIO && runtime != client.CRIRuntimeContainerd {
 		return "", fmt.Errorf("%w: unsupported CRI runtime %q for Helm image configuration", deviceerrors.ErrInvalidConfigResource, runtime)
 	}
 	return runtime, nil
