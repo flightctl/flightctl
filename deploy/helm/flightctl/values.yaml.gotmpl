@@ -274,6 +274,13 @@ alertmanager:
     # -- Label selector for binding this PVC to a pre-provisioned PersistentVolume by matching labels on the PV. Same immutability caveat as volumeName applies. Leave empty to disable label-based selection.
     matchLabels: {}
 
+registryCredentials:
+  seed:
+    # -- Resolve the installation credential for registry.redhat.io at API startup.
+    enabled: {{ .RegistrySeedEnabled }}
+    # -- Configure one source: secretRef (namespace, name, key) or authFile (a path already mounted in the API container). When enabled on OpenShift, an empty source uses openshift-config/pull-secret, key .dockerconfigjson.
+    source: {}
+
 # -- Initial LabelSyncMapping provisioning configuration
 organizations:
   # -- YAML sequence of LabelSyncMapping resources attempted for each new or existing organization. Replaces the defaults; set to [] to disable automatic mapping creation.

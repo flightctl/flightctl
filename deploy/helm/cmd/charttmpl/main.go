@@ -25,12 +25,13 @@ type image struct {
 }
 
 type templateContext struct {
-	Name        string           `yaml:"name"`
-	Description string           `yaml:"description"`
-	Home        string           `yaml:"home"`
-	Icon        string           `yaml:"icon"`
-	Annotations annotations      `yaml:"annotations"`
-	Images      map[string]image `yaml:"images"`
+	Name                string           `yaml:"name"`
+	Description         string           `yaml:"description"`
+	Home                string           `yaml:"home"`
+	Icon                string           `yaml:"icon"`
+	Annotations         annotations      `yaml:"annotations"`
+	Images              map[string]image `yaml:"images"`
+	RegistrySeedEnabled bool             `yaml:"registrySeedEnabled"`
 }
 
 // chart is one chart rendered from helm-chart-opts.yaml.
