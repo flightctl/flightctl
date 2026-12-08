@@ -15,7 +15,6 @@ import (
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/store/selector"
 	"github.com/flightctl/flightctl/internal/util"
-	"github.com/flightctl/flightctl/internal/util/validation"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -795,14 +794,18 @@ func (s *FleetStore) GuardOsImage(ctx context.Context, orgId uuid.UUID, name str
 			return specErr
 		}
 
-		// Persist within the locked transaction.
+		// Persist within the locked transaction. Use explicit WHERE
+		// for org_id, name and resource_version instead of relying on
+		// GORM's primary-key extraction from the model struct, which
+		// silently drops zero-valued fields from the clause.
 		updates := map[string]interface{}{
 			"spec":             specHolder.Spec,
 			"generation":       generation,
 			"resource_version": gorm.Expr("resource_version + 1"),
 		}
-		writeResult := tx.Model(&model.Fleet{Resource: model.Resource{OrgID: orgId, Name: name}}).
-			Where("resource_version = ?", lo.FromPtr(current.ResourceVersion)).
+		writeResult := tx.Model(&model.Fleet{}).
+			Where("org_id = ? AND name = ? AND resource_version = ?",
+				orgId, name, lo.FromPtr(current.ResourceVersion)).
 			Updates(updates)
 		if writeResult.Error != nil {
 			return store.ErrorFromGormError(writeResult.Error)
@@ -829,14 +832,12 @@ func (s *FleetStore) GuardOsImage(ctx context.Context, orgId uuid.UUID, name str
 	return before, after, applied, err
 }
 
-// validateFleetOsImage checks the guarded image length against the same OCI
-// reference limit that the fleet API enforces. The image body was already
-// validated when the fleet was created or updated through the normal API; the
-// guard only wraps it in a conditional frame, so the only new constraint is
-// that the wrapped string must not exceed the maximum length.
+// validateFleetOsImage runs the canonical fleet-template OS-image validation
+// (conditional guard, OCI grammar, template parameters, length) on the
+// derived image, preventing persistence of a value that the normal fleet
+// replacement API would reject.
 func validateFleetOsImage(image string) []error {
-	return validation.ValidateString(&image, "spec.template.spec.os.image",
-		1, validation.OciImageReferenceMaxLength, nil, "")
+	return domain.ValidateFleetTemplateOsImage(&image, "spec.template.spec.os.image")
 }
 
 // replaceFleetRepositoryRefs makes db's fleet_repos rows for the fleet match

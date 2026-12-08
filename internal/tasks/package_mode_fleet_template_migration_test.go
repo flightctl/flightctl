@@ -862,11 +862,43 @@ func TestMigrationBoundedRetryAttempts(t *testing.T) {
 		"a re-failed retry must remain durable")
 }
 
-func TestMigrationRetryCapRetainsPendingFleet(t *testing.T) {
+func TestMigrationPendingDrainWithNextCursorNilDoesNotRestartScan(t *testing.T) {
+	// When a pending page has NextCursor=nil and the GetFleet returns a
+	// retryable error, the pending page drains, the name goes to retry,
+	// and the listing is exhausted. No ListFleets must be called.
+	ctrl := gomock.NewController(t)
+	fleetSvc := fleetservice.NewMockService(ctrl)
+	checkpoints := newFakeCheckpoints()
+	orgID := uuid.New()
+
+	checkpoints.seed(t, orgID, packageModeMigrationCheckpoint{
+		Version:   packageModeTemplateMigrationVersion,
+		Phase:     packageModeMigrationRunning,
+		Pending:   []string{"retry-me"},
+		Cursor:    lo.ToPtr("last"),
+		ScanFirst: true,
+	})
+
+	fleetSvc.EXPECT().GetFleet(gomock.Any(), orgID, "retry-me", gomock.Any()).
+		Return(nil, domain.Status{Code: http.StatusInternalServerError, Message: "boom"}).Times(1)
+	// No ListFleets expectation: any call would fail the test.
+
+	task, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, migrationTestConfig(), testLogger())
+	require.NoError(t, err)
+	task.Poll(t.Context(), orgID)
+
+	stored := checkpoints.stored(t, orgID)
+	require.Empty(t, stored.Pending, "pending must drain")
+	require.Nil(t, stored.Cursor, "cursor must be nil after final page drained")
+	require.Contains(t, stored.Retry, "retry-me", "failed fleet must be tracked for retry")
+	require.Equal(t, packageModeMigrationRunning, stored.Phase,
+		"a tracked failure keeps the migration running")
+}
+
+func TestMigrationRetryCapSetsReplayNeededForPendingFleet(t *testing.T) {
 	// When a pending fleet fails during resumePending and the retry list is
-	// already at capacity, queueRetryOrKeepPending returns false. The name
-	// must be kept in Pending so it is not lost. This tests the cap-retention
-	// path, not the overflow-rewind path (see the separate overflow test).
+	// already at capacity, rememberRetry sets ReplayNeeded. The name is
+	// removed from Pending so it does not pin the scan.
 	ctrl := gomock.NewController(t)
 	fleetSvc := fleetservice.NewMockService(ctrl)
 	checkpoints := newFakeCheckpoints()
@@ -881,42 +913,37 @@ func TestMigrationRetryCapRetainsPendingFleet(t *testing.T) {
 		Phase:      packageModeMigrationRunning,
 		Retry:      retries,
 		Pending:    []string{"fail-fleet"},
-		NextCursor: lo.ToPtr("stale-next"),
+		NextCursor: lo.ToPtr("next-page"),
 		ScanFirst:  true,
 	})
 
 	fleetSvc.EXPECT().GetFleet(gomock.Any(), orgID, "fail-fleet", gomock.Any()).
 		Return(nil, domain.Status{Code: http.StatusInternalServerError, Message: "boom"}).Times(1)
+	fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
+		Return(fleetList(nil), domain.StatusOK()).Times(1)
 	fleetSvc.EXPECT().GetFleet(gomock.Any(), orgID, gomock.Any(), gomock.Any()).
-		Return(nil, domain.Status{Code: http.StatusInternalServerError, Message: "retry"}).AnyTimes()
+		Return(nil, domain.StatusResourceNotFound("Fleet", "")).AnyTimes()
 
 	task, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, migrationTestConfig(), testLogger())
 	require.NoError(t, err)
 	task.Poll(t.Context(), orgID)
 
 	stored := checkpoints.stored(t, orgID)
-	require.Contains(t, stored.Pending, "fail-fleet",
-		"a fleet that cannot be queued for retry must remain in Pending")
-	require.NotEqual(t, packageModeMigrationComplete, stored.Phase)
+	require.Empty(t, stored.Pending,
+		"the failed fleet must not pin the pending page")
+	require.NotEqual(t, packageModeMigrationComplete, stored.Phase,
+		"replay must prevent premature completion")
 }
 
-func TestMigrationRetryOverflowNormalizesCheckpointAtPersist(t *testing.T) {
-	// When rememberRetry triggers overflow during a page loop, the caller's
-	// local remaining/next variables can reassign Pending/NextCursor back
-	// AFTER rememberRetry cleared them. The persist finalization must
-	// normalize Cursor=nil, Pending=nil, NextCursor=nil when retryOverflow
-	// is true, ensuring the next poll does a full replay and the unrecorded
-	// fleet is not bypassed.
-	//
-	// This test directly exercises rememberRetry with a full retry list,
-	// then models the caller's subsequent local assignments, and verifies
-	// the stored checkpoint after persist.
+func TestMigrationRetryOverflowPreservesPaginationAndSetsReplayNeeded(t *testing.T) {
+	// When rememberRetry triggers overflow, pagination state is preserved
+	// so the current sweep can finish. ReplayNeeded is set so the next
+	// sweep after the listing exhausts restarts from the beginning.
 	checkpoints := newFakeCheckpoints()
 	orgID := uuid.New()
 	ctrl := gomock.NewController(t)
 	fleetSvc := fleetservice.NewMockService(ctrl)
 
-	// Pre-fill retry list to 256 (the cap).
 	retries := make([]string, maxPackageModeTemplateMigrationRetries)
 	for i := range retries {
 		retries[i] = fmt.Sprintf("r%d", i)
@@ -934,30 +961,33 @@ func TestMigrationRetryOverflowNormalizesCheckpointAtPersist(t *testing.T) {
 		},
 	}
 
-	// Call rememberRetry with an unrecorded name — triggers overflow.
+	// Trigger overflow.
 	task.rememberRetry(run, "unrecorded")
-	require.True(t, run.retryOverflow, "retryOverflow must be set")
+	require.True(t, run.retryOverflow)
+	require.True(t, run.checkpoint.ReplayNeeded)
 
-	// Model the caller's local bookkeeping: remaining items and stale next
-	// token are assigned back after rememberRetry returned, as the page
-	// loops do.
-	run.checkpoint.Pending = []string{"leftover-a", "leftover-b"}
-	run.checkpoint.NextCursor = lo.ToPtr("stale-next-page")
-
-	// Persist — the normalization must clear the stale assignments.
+	// Pagination state is preserved during the sweep.
+	run.checkpoint.Pending = []string{"leftover-a"}
+	run.checkpoint.NextCursor = lo.ToPtr("next-page")
 	require.NoError(t, task.persist(t.Context(), orgID, run, nil))
 
 	stored := checkpoints.stored(t, orgID)
-	require.Nil(t, stored.Cursor,
-		"Cursor must be nil after overflow rewind")
-	require.Empty(t, stored.Pending,
-		"Pending must be cleared at persist so stale cached state cannot bypass the rewind")
-	require.Nil(t, stored.NextCursor,
-		"NextCursor must be cleared at persist so stale cached state cannot bypass the rewind")
+	require.Equal(t, "current-page", lo.FromPtr(stored.Cursor),
+		"Cursor must be preserved during the sweep")
+	require.True(t, stored.ReplayNeeded)
+	require.NotEqual(t, packageModeMigrationComplete, stored.Phase)
+
+	// After listing exhausts, persist resets for replay.
+	run.listingExhausted = true
+	run.checkpoint.Pending = nil
+	run.checkpoint.NextCursor = nil
+	require.NoError(t, task.persist(t.Context(), orgID, run, nil))
+
+	stored = checkpoints.stored(t, orgID)
+	require.Nil(t, stored.Cursor, "cursor resets after exhaustion with ReplayNeeded")
+	require.False(t, stored.ReplayNeeded)
 	require.NotEqual(t, packageModeMigrationComplete, stored.Phase,
-		"must not claim completion with retryOverflow")
-	require.Equal(t, maxPackageModeTemplateMigrationRetries, len(stored.Retry),
-		"all original retry names must be preserved")
+		"must not complete after consuming replay intent")
 }
 
 func TestMigrationFairnessOnScanError(t *testing.T) {
@@ -1888,30 +1918,37 @@ func TestMigrationResumePendingRotatesUntouchedTailFirst(t *testing.T) {
 				return nil, domain.Status{Code: http.StatusInternalServerError, Message: "retry"}
 			}).AnyTimes()
 
-		for poll := 0; poll < 3; poll++ {
-			clock.current = newFakeClock().current.Add(time.Duration(poll) * 10 * time.Minute)
-			pollStarts = append(pollStarts, clock.Now())
-			task, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, config, log)
-			require.NoError(t, err)
-			task.now = clock.Now
-			require.NoError(t, task.poll(t.Context(), orgID))
+		// After pending drains, scan advances from NextCursor.
+		fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
+			Return(fleetList(nil), domain.StatusOK()).AnyTimes()
 
-			stored := checkpoints.stored(t, orgID)
-			require.Equal(t, maxPackageModeTemplateMigrationRetries, len(stored.Retry),
-				"poll %d: all 256 retry identities must be retained", poll)
-		}
+		// Poll 1: 'a' fails → overflow → ReplayNeeded. Budget stops.
+		clock.current = newFakeClock().current
+		pollStarts = append(pollStarts, clock.Now())
+		task, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, config, log)
+		require.NoError(t, err)
+		task.now = clock.Now
+		require.NoError(t, task.poll(t.Context(), orgID))
+
+		// Poll 2: 'b' and 'c' are processed.
+		clock.current = newFakeClock().current.Add(10 * time.Minute)
+		pollStarts = append(pollStarts, clock.Now())
+		task2, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, config, log)
+		require.NoError(t, err)
+		task2.now = clock.Now
+		require.NoError(t, task2.poll(t.Context(), orgID))
 
 		stored := checkpoints.stored(t, orgID)
-		require.GreaterOrEqual(t, getFleetACalls, 2,
-			"permanently failing 'a' must be attempted at least twice across polls")
-		require.Contains(t, stored.Pending, "a",
-			"permanently failing 'a' must remain in Pending")
+		require.GreaterOrEqual(t, getFleetACalls, 1,
+			"permanently failing 'a' must be attempted at least once")
+		require.NotContains(t, stored.Pending, "a",
+			"permanently failing 'a' must not pin the pending page")
 		require.Equal(t, 1, getFleetBCalls, "healthy 'b' must be attempted exactly once")
 		require.Equal(t, 1, getFleetCCalls, "healthy 'c' must be attempted exactly once")
-		require.NotEmpty(t, capture.perPoll,
-			"log capture must have recorded poll-completed entries")
+		require.NotEmpty(t, capture.perPoll)
 		require.Equal(t, 2, capture.total(),
 			"exactly two healthy fleets ('b' and 'c') must have been processed")
+		require.NotEqual(t, packageModeMigrationComplete, stored.Phase)
 	})
 
 	t.Run("cancellation rotates tail with exact pending order", func(t *testing.T) {
@@ -1954,10 +1991,12 @@ func TestMigrationResumePendingRotatesUntouchedTailFirst(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 
 		stored := checkpoints.stored(t, orgID)
-		require.Equal(t, []string{"b", "c", "a"}, stored.Pending,
-			"unattempted [b,c] must precede retained failure [a] on cancellation")
+		require.Equal(t, []string{"b", "c"}, stored.Pending,
+			"unattempted [b,c] must be preserved on cancellation; failed 'a' goes to retry/replay")
 		require.Equal(t, maxPackageModeTemplateMigrationRetries, len(stored.Retry),
 			"all 256 retry identities must be retained on cancellation")
+		require.True(t, stored.ReplayNeeded,
+			"overflow from the failed fleet must set ReplayNeeded")
 	})
 }
 
@@ -2485,51 +2524,131 @@ func catalogRefApplication(t *testing.T, name string, ref domain.CatalogItemRefS
 	return app
 }
 
-// applicationCatalogRef reads the catalog item reference back out of an
-// application provider spec.
-func applicationCatalogRef(t *testing.T, app domain.ApplicationProviderSpec) domain.CatalogItemRefSpec {
-	t.Helper()
-	container, err := app.AsContainerApplication()
-	require.NoError(t, err)
-	provider, err := container.AsCatalogItemRefApplicationProviderSpec()
-	require.NoError(t, err)
-	return provider.CatalogItemRef
-}
-
 func TestMigrationReplaysTheListingWhenTheRetryListIsFull(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	fleetSvc := fleetservice.NewMockService(ctrl)
+	// Four-poll scenario proving:
+	// - overflow preserves pagination and sets ReplayNeeded
+	// - tracked retries clear but replay prevents premature completion
+	// - the previously untracked fleet is revisited and guarded on replay
+	// - completion only after everything is guarded
 	checkpoints := newFakeCheckpoints()
 	orgID := uuid.New()
 
-	// More fleets conflict in one page than the retry list can name, and the
-	// listing has a further page. The fleets that could not be named must not be
-	// left behind the cursor.
-	overflow := maxPackageModeTemplateMigrationRetries + 1
-	config := migrationTestConfig()
-	config.PageSize = int32(overflow)
-	config.BatchSize = overflow
-
-	fleets := make([]domain.Fleet, 0, overflow)
-	for i := 0; i < overflow; i++ {
-		fleets = append(fleets, fleetWithImage(fmt.Sprintf("fleet-%03d", i), "quay.io/org/os:v2"))
+	retries := make([]string, maxPackageModeTemplateMigrationRetries)
+	for i := range retries {
+		retries[i] = fmt.Sprintf("r%d", i)
 	}
+	checkpoints.seed(t, orgID, packageModeMigrationCheckpoint{
+		Version:   packageModeTemplateMigrationVersion,
+		Phase:     packageModeMigrationRunning,
+		Retry:     retries,
+		ScanFirst: true,
+	})
+	config := migrationTestConfig()
+	config.PageSize = 1
+	config.BatchSize = 1
 
-	fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
-		Return(fleetList(lo.ToPtr("page2"), fleets...), domain.StatusOK()).Times(1)
-	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, gomock.Any(), gomock.Any()).
-		Return(nil, domain.Status{Code: http.StatusConflict, Message: "conflict"}).Times(overflow)
+	// --- Poll 1: scan-first lists "untracked" (conflict) then page2 token.
+	// The guard write conflicts → overflow since retry is full → ReplayNeeded.
+	ctrl1 := gomock.NewController(t)
+	svc1 := fleetservice.NewMockService(ctrl1)
+	svc1.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ uuid.UUID, p domain.ListFleetsParams) (*domain.FleetList, domain.Status) {
+			require.Nil(t, p.Continue, "poll 1 starts at nil")
+			return fleetList(lo.ToPtr("page2"), fleetWithImage("untracked", "quay.io/org/os:v1")), domain.StatusOK()
+		}).Times(1)
+	svc1.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "untracked", gomock.Any()).
+		Return(nil, domain.Status{Code: http.StatusConflict, Message: "conflict"}).Times(1)
 
-	task, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, config, testLogger())
+	t1, err := NewPackageModeFleetTemplateMigrationTask(svc1, checkpoints, config, testLogger())
 	require.NoError(t, err)
-	task.Poll(t.Context(), orgID)
+	t1.Poll(t.Context(), orgID)
+	ctrl1.Finish()
 
-	stored := checkpoints.stored(t, orgID)
-	require.Len(t, stored.Retry, maxPackageModeTemplateMigrationRetries,
-		"the retry list stays bounded")
-	require.Nil(t, stored.Cursor,
-		"a fleet that could not be named for retry is only found again by replaying the listing")
-	require.NotEqual(t, packageModeMigrationComplete, stored.Phase)
+	s1 := checkpoints.stored(t, orgID)
+	require.Len(t, s1.Retry, maxPackageModeTemplateMigrationRetries)
+	require.True(t, s1.ReplayNeeded)
+	require.Equal(t, "page2", lo.FromPtr(s1.Cursor))
+
+	// --- Poll 2: retries all 404; page2 lists "healthy", guard succeeds.
+	// Listing exhausts → replay consumes → cursor reset, Phase stays Running.
+	ctrl2 := gomock.NewController(t)
+	svc2 := fleetservice.NewMockService(ctrl2)
+	for _, rn := range retries {
+		svc2.EXPECT().GetFleet(gomock.Any(), orgID, rn, gomock.Any()).
+			Return(nil, domain.StatusResourceNotFound("Fleet", rn)).Times(1)
+	}
+	svc2.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ uuid.UUID, p domain.ListFleetsParams) (*domain.FleetList, domain.Status) {
+			require.Equal(t, "page2", lo.FromPtr(p.Continue), "poll 2 resumes at page2")
+			return fleetList(nil, fleetWithImage("healthy", "quay.io/org/os:v3")), domain.StatusOK()
+		}).Times(1)
+	svc2.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "healthy", gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, mutate func(*domain.Fleet) (string, bool)) (*domain.Fleet, domain.Status) {
+			f := fleetWithImage("healthy", "quay.io/org/os:v3")
+			img, write := mutate(&f)
+			require.True(t, write)
+			require.Contains(t, img, "quay.io/org/os:v3")
+			return &f, domain.StatusOK()
+		}).Times(1)
+
+	t2, err := NewPackageModeFleetTemplateMigrationTask(svc2, checkpoints, config, testLogger())
+	require.NoError(t, err)
+	t2.Poll(t.Context(), orgID)
+	ctrl2.Finish()
+
+	s2 := checkpoints.stored(t, orgID)
+	require.GreaterOrEqual(t, s2.Transformed, 1, "healthy must be guarded")
+	require.Empty(t, s2.Retry)
+	require.False(t, s2.ReplayNeeded)
+	require.Equal(t, packageModeMigrationRunning, s2.Phase,
+		"replay consumed → must not complete yet")
+
+	// --- Poll 3: replay sweep from nil. "untracked" is now guardable.
+	ctrl3 := gomock.NewController(t)
+	svc3 := fleetservice.NewMockService(ctrl3)
+	svc3.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ uuid.UUID, p domain.ListFleetsParams) (*domain.FleetList, domain.Status) {
+			require.Nil(t, p.Continue, "poll 3 restarts from nil")
+			return fleetList(lo.ToPtr("page2"),
+				fleetWithImage("untracked", "quay.io/org/os:v1")), domain.StatusOK()
+		}).Times(1)
+	svc3.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "untracked", gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, mutate func(*domain.Fleet) (string, bool)) (*domain.Fleet, domain.Status) {
+			f := fleetWithImage("untracked", "quay.io/org/os:v1")
+			img, write := mutate(&f)
+			require.True(t, write)
+			require.Contains(t, img, "quay.io/org/os:v1")
+			return &f, domain.StatusOK()
+		}).Times(1)
+	// BatchSize=1 → budget stops after the write; page2 is next poll.
+
+	t3, err := NewPackageModeFleetTemplateMigrationTask(svc3, checkpoints, config, testLogger())
+	require.NoError(t, err)
+	t3.Poll(t.Context(), orgID)
+	ctrl3.Finish()
+
+	s3 := checkpoints.stored(t, orgID)
+	require.Equal(t, packageModeMigrationRunning, s3.Phase)
+	require.Equal(t, "page2", lo.FromPtr(s3.Cursor))
+
+	// --- Poll 4: page2 has "healthy" (already guarded), no write → Complete.
+	ctrl4 := gomock.NewController(t)
+	svc4 := fleetservice.NewMockService(ctrl4)
+	svc4.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ uuid.UUID, p domain.ListFleetsParams) (*domain.FleetList, domain.Status) {
+			require.Equal(t, "page2", lo.FromPtr(p.Continue))
+			return fleetList(nil, fleetWithImage("healthy",
+				"{{ if deviceHasImageMode }}quay.io/org/os:v3{{ end }}")), domain.StatusOK()
+		}).Times(1)
+	// healthy is already guarded → no write, listing exhausted → Complete.
+
+	t4, err := NewPackageModeFleetTemplateMigrationTask(svc4, checkpoints, config, testLogger())
+	require.NoError(t, err)
+	t4.Poll(t.Context(), orgID)
+	ctrl4.Finish()
+
+	s4 := checkpoints.stored(t, orgID)
+	require.Equal(t, packageModeMigrationComplete, s4.Phase)
 }
 
 // ---------------------------------------------------------------------------

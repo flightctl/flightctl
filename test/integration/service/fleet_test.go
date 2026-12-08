@@ -8,6 +8,7 @@ import (
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -425,11 +426,12 @@ var _ = Describe("MutateFleetOsImage", func() {
 		// The guard must use the current image (v2), not a stale v1.
 		result, status := suite.Fleet.MutateFleetOsImage(suite.Ctx, suite.OrgID, "derive-fleet",
 			func(f *api.Fleet) (string, bool) {
-				return "guarded:" + f.Spec.Template.Spec.Os.Image, true
+				return "{{ if deviceHasImageMode }}" + f.Spec.Template.Spec.Os.Image + "{{ end }}", true
 			})
 		Expect(status.Code).To(Equal(int32(http.StatusOK)))
 		Expect(result).NotTo(BeNil())
-		Expect(result.Spec.Template.Spec.Os.Image).To(Equal("guarded:quay.io/org/os:v2"),
+		Expect(result.Spec.Template.Spec.Os.Image).To(Equal(
+			"{{ if deviceHasImageMode }}quay.io/org/os:v2{{ end }}"),
 			"the guard must use the current image, not a stale one")
 	})
 
@@ -548,5 +550,105 @@ var _ = Describe("MutateFleetOsImage", func() {
 			})
 		Expect(status.Code).To(Equal(int32(http.StatusOK)))
 		Expect(result2).NotTo(BeNil(), "a valid guarded image must be accepted")
+	})
+
+	It("should admit, guard and round-trip a fleet with a multiline template tag", func() {
+		// A template action may contain whitespace including a newline
+		// before the closing delimiter. The image is valid and must be
+		// accepted by Fleet.Validate, admitted by ReplaceFleet, and
+		// correctly guarded by MutateFleetOsImage.
+		multilineImage := "quay.io/org/os:{{ .metadata.labels.version\n}}"
+		fleet := api.Fleet{
+			Metadata: api.ObjectMeta{Name: lo.ToPtr("ml-fleet")},
+			Spec:     api.FleetSpec{},
+		}
+		fleet.Spec.Template.Spec.Os = &api.DeviceOsSpec{Image: multilineImage}
+		created, status := suite.Fleet.ReplaceFleet(suite.Ctx, suite.OrgID, "ml-fleet", fleet, false)
+		Expect(status.Code).To(Equal(int32(http.StatusCreated)))
+		Expect(created.Spec.Template.Spec.Os.Image).To(Equal(multilineImage))
+
+		// Guard wraps it in a conditional; the multiline body must split correctly.
+		result, status := suite.Fleet.MutateFleetOsImage(suite.Ctx, suite.OrgID, "ml-fleet",
+			func(f *api.Fleet) (string, bool) {
+				return "{{ if deviceHasImageMode }}" + f.Spec.Template.Spec.Os.Image + "{{ end }}", true
+			})
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+		Expect(result).NotTo(BeNil())
+		guarded := "{{ if deviceHasImageMode }}" + multilineImage + "{{ end }}"
+		Expect(result.Spec.Template.Spec.Os.Image).To(Equal(guarded))
+
+		// The stored value must survive an ordinary update (Fleet.Validate round-trip).
+		fetched, status := suite.Fleet.GetFleet(suite.Ctx, suite.OrgID, "ml-fleet", api.GetFleetParams{})
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+		Expect(fetched.Spec.Template.Spec.Os.Image).To(Equal(guarded))
+
+		// A bare-newline OCI body (invalid) must be rejected with 400.
+		fleet2 := api.Fleet{
+			Metadata: api.ObjectMeta{Name: lo.ToPtr("bad-ml-fleet")},
+			Spec:     api.FleetSpec{},
+		}
+		fleet2.Spec.Template.Spec.Os = &api.DeviceOsSpec{Image: "quay.io/org/os:v1"}
+		created2, status := suite.Fleet.ReplaceFleet(suite.Ctx, suite.OrgID, "bad-ml-fleet", fleet2, false)
+		Expect(status.Code).To(Equal(int32(http.StatusCreated)))
+		oldRV := lo.FromPtr(created2.Metadata.ResourceVersion)
+		oldGen := lo.FromPtr(created2.Metadata.Generation)
+
+		_, status = suite.Fleet.MutateFleetOsImage(suite.Ctx, suite.OrgID, "bad-ml-fleet",
+			func(_ *api.Fleet) (string, bool) {
+				return "quay.io/org/\nos:v1", true // bare newline in OCI name
+			})
+		Expect(status.Code).To(Equal(int32(http.StatusBadRequest)))
+
+		bad, status := suite.Fleet.GetFleet(suite.Ctx, suite.OrgID, "bad-ml-fleet", api.GetFleetParams{})
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+		Expect(bad.Spec.Template.Spec.Os.Image).To(Equal("quay.io/org/os:v1"))
+		Expect(lo.FromPtr(bad.Metadata.ResourceVersion)).To(Equal(oldRV))
+		Expect(lo.FromPtr(bad.Metadata.Generation)).To(Equal(oldGen))
+	})
+
+	It("should scope the write to the target org and not affect a same-name fleet in another org", func() {
+		fleet := api.Fleet{
+			Metadata: api.ObjectMeta{Name: lo.ToPtr("tenant-fleet")},
+			Spec:     api.FleetSpec{},
+		}
+		fleet.Spec.Template.Spec.Os = &api.DeviceOsSpec{Image: "quay.io/org/os:v1"}
+		created, status := suite.Fleet.ReplaceFleet(suite.Ctx, suite.OrgID, "tenant-fleet", fleet, false)
+		Expect(status.Code).To(Equal(int32(http.StatusCreated)))
+		oldRV := lo.FromPtr(created.Metadata.ResourceVersion)
+		oldGen := lo.FromPtr(created.Metadata.Generation)
+		otherOrgID := uuid.New()
+		Expect(otherOrgID).NotTo(Equal(suite.OrgID), "other org must differ from default")
+		Expect(suite.DB.Exec(`INSERT INTO organizations (id) VALUES (?)`, otherOrgID).Error).To(Succeed())
+		otherFleet := api.Fleet{
+			Metadata: api.ObjectMeta{Name: lo.ToPtr("tenant-fleet")},
+			Spec:     api.FleetSpec{},
+		}
+		otherFleet.Spec.Template.Spec.Os = &api.DeviceOsSpec{Image: "quay.io/other/os:v9"}
+		created2, status := suite.Fleet.ReplaceFleet(suite.Ctx, otherOrgID, "tenant-fleet", otherFleet, false)
+		Expect(status.Code).To(Equal(int32(http.StatusCreated)))
+		otherRV := lo.FromPtr(created2.Metadata.ResourceVersion)
+		otherGen := lo.FromPtr(created2.Metadata.Generation)
+
+		result, status := suite.Fleet.MutateFleetOsImage(suite.Ctx, suite.OrgID, "tenant-fleet",
+			func(f *api.Fleet) (string, bool) {
+				return "{{ if deviceHasImageMode }}" + f.Spec.Template.Spec.Os.Image + "{{ end }}", true
+			})
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+		Expect(result).NotTo(BeNil())
+		Expect(result.Spec.Template.Spec.Os.Image).To(Equal(
+			"{{ if deviceHasImageMode }}quay.io/org/os:v1{{ end }}"))
+
+		// Verify the target org's fleet was updated.
+		fetched, status := suite.Fleet.GetFleet(suite.Ctx, suite.OrgID, "tenant-fleet", api.GetFleetParams{})
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+		Expect(lo.FromPtr(fetched.Metadata.ResourceVersion)).NotTo(Equal(oldRV))
+		Expect(lo.FromPtr(fetched.Metadata.Generation)).To(BeNumerically(">", oldGen))
+
+		// The other org's fleet must be completely untouched.
+		otherFetched, status := suite.Fleet.GetFleet(suite.Ctx, otherOrgID, "tenant-fleet", api.GetFleetParams{})
+		Expect(status.Code).To(Equal(int32(http.StatusOK)))
+		Expect(otherFetched.Spec.Template.Spec.Os.Image).To(Equal("quay.io/other/os:v9"))
+		Expect(lo.FromPtr(otherFetched.Metadata.ResourceVersion)).To(Equal(otherRV))
+		Expect(lo.FromPtr(otherFetched.Metadata.Generation)).To(Equal(otherGen))
 	})
 })
