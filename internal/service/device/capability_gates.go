@@ -43,6 +43,10 @@ func configResourcesRequired(in gateInput) (bool, error) {
 	if err != nil || required {
 		return required, err
 	}
+	// An empty decommission revision can proceed without inspecting prior resources.
+	if in.Device.Spec != nil && in.Device.Spec.Decommissioning != nil {
+		return false, nil
+	}
 	// Removing previously published resources requires agent-side cleanup.
 	stored, err := in.StoredRendered()
 	if err != nil || stored == nil {

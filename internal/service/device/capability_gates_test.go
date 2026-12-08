@@ -70,6 +70,7 @@ func TestConfigResourcesCapabilityRequirement(t *testing.T) {
 	readErr := errors.New("snapshot unavailable")
 	for _, tc := range []struct {
 		name, resources string
+		decommissioning bool
 		stored          *devicestore.DeviceRendered
 		readErr         error
 		wantRead        bool
@@ -86,11 +87,16 @@ func TestConfigResourcesCapabilityRequirement(t *testing.T) {
 		{name: "a non-array candidate value", resources: "{}", wantError: true},
 		{name: "malformed stored JSON", stored: &devicestore.DeviceRendered{ConfigResources: "["}, wantRead: true, wantError: true},
 		{name: "an unreadable snapshot", readErr: readErr, wantRead: true, wantError: true},
+		{name: "When decommissioning with an empty candidate it should proceed without a stored snapshot", resources: "[]", decommissioning: true, readErr: readErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			device := &domain.Device{}
+			if tc.decommissioning {
+				device.Spec = &domain.DeviceSpec{Decommissioning: &domain.DeviceDecommission{}}
+			}
 			read := false
 			in := gateInput{
-				Device:    &domain.Device{},
+				Device:    device,
 				Candidate: &devicestore.DeviceRendered{ConfigResources: tc.resources},
 				StoredRendered: func() (*devicestore.DeviceRendered, error) {
 					read = true
