@@ -782,7 +782,7 @@ func (a *Agent) beforeUpdate(ctx context.Context, current, desired *v1beta1.Devi
 	}
 
 	a.pullConfigResolver.BeforeUpdate(desired.Spec)
-	if err := a.registryConfig.BeforeUpdate(ctx, desired.Spec); err != nil {
+	if err := a.registryConfig.BeforeUpdate(ctx, current.Spec, desired.Spec); err != nil {
 		return fmt.Errorf("%w: %w", errors.ErrComponentConfig, err)
 	}
 

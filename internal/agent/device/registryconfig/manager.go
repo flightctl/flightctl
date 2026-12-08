@@ -13,9 +13,10 @@ import (
 // Manager stages and applies native authentication, trust and transport
 // configuration from rendered registry resources.
 type Manager interface {
-	// BeforeUpdate stages authentication and transport for preparation pulls
-	// and installs certificates at their native paths. Sync reconciles them.
-	BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec) error
+	// BeforeUpdate stages authentication and transport for preparation pulls,
+	// installs desired certificates, and reconciles recorded certificates and
+	// live authentication against committed intent where needed for pulls.
+	BeforeUpdate(ctx context.Context, current, desired *v1beta1.DeviceSpec) error
 	// Sync returns the live paths of the generated outputs it successfully reconciled.
 	Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]string, error)
 	// AfterUpdate releases staging for the spec instance passed to BeforeUpdate.
@@ -39,13 +40,12 @@ type manager struct {
 	dataDir string
 	lookup  func(v1beta1.Username) (userutil.Account, error)
 
-	mu          sync.Mutex
-	preparedFor *v1beta1.DeviceSpec
-	staged      map[string]*stagedOutput
-	insecure    map[string]bool
-	authored    map[v1beta1.Username]*stagedOutput
-	// Retain previous paths while in-flight pulls can still use them.
-	all []*stagedOutput
+	mu               sync.Mutex
+	preparedFor      *v1beta1.DeviceSpec
+	staged           map[string]*stagedOutput
+	insecure         map[string]bool
+	authored         map[v1beta1.Username]*stagedOutput
+	stagingRecovered bool
 }
 
 func NewManager(factory fileio.ReadWriterFactory, dataDir string, opts ...Option) Manager {

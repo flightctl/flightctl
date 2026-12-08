@@ -30,7 +30,10 @@ const (
 	systemDirMode  = 0o755
 )
 
-var containersConfigDir = filepath.Dir(consts.ContainersRegistriesConfPath)
+var (
+	containersConfigDir      = filepath.Dir(consts.ContainersRegistriesConfPath)
+	errUnsafeDestinationLeaf = fmt.Errorf("%w: invalid registry output leaf", deviceerrors.ErrUnsafeFileType)
+)
 
 // outputKind identifies a native file type written by the handler. The empty
 // value is container authentication.
@@ -98,44 +101,36 @@ func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec) (desire
 	if err := ctx.Err(); err != nil {
 		return desiredOutputs{}, err
 	}
-	registries, err := validateResources(desired.ConfigResources)
+	registries, plan, err := planTrust(desired)
 	if err != nil {
 		return desiredOutputs{}, err
 	}
-	authored, err := config.NewAuthoredFiles(desired.Config)
-	if err != nil {
-		return desiredOutputs{}, fmt.Errorf("%w: %w", deviceerrors.ErrInvalidConfigResource, err)
+	if err := m.planAuth(ctx, registries, &plan); err != nil {
+		return desiredOutputs{}, err
 	}
+	return plan, nil
+}
+
+func (m *manager) planAuth(ctx context.Context, registries []v1beta1.RegistryConfigResource, plan *desiredOutputs) error {
 	groups, err := m.groupAccess(ctx, registries)
-	if err != nil {
-		return desiredOutputs{}, err
-	}
-	plan := desiredOutputs{files: make(map[string]output), authored: authored}
-	if err := planCertificates(registries, authored, plan.files); err != nil {
-		return desiredOutputs{}, err
-	}
-	plan.policySuppressed = policySuppressed(authored)
-	if !plan.policySuppressed {
-		planPolicy(registries, &plan)
-	}
-	if len(groups) == 0 {
-		return plan, nil
+	if err != nil || len(groups) == 0 {
+		return err
 	}
 	rw, err := m.factory(v1beta1.CurrentProcessUsername)
 	if err != nil {
-		return desiredOutputs{}, err
+		return err
 	}
 	for _, path := range slices.Sorted(maps.Keys(groups)) {
 		group := groups[path]
 		if len(group.entries) == 0 {
 			continue
 		}
-		if _, ok := authored.First(ContainerAuthPaths(group.account.HomeDir)); ok {
+		if _, ok := plan.authored.First(ContainerAuthPaths(group.account.HomeDir)); ok {
 			continue
 		}
 		a, err := openDestination(rw, group.account, destinationOptions{readOnly: true, checkParentOwner: true})
 		if err != nil {
-			return desiredOutputs{}, fmt.Errorf("%w: resolve destination: %w", deviceerrors.ErrInvalidConfigResource, err)
+			return fmt.Errorf("%w: resolve destination: %w", deviceerrors.ErrInvalidConfigResource, err)
 		}
 		if a != nil {
 			_ = a.Close() // The read-only destination check has finished.
@@ -144,11 +139,30 @@ func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec) (desire
 			Auths map[string]authEntry `json:"auths"`
 		}{group.entries})
 		if err != nil {
-			return desiredOutputs{}, fmt.Errorf("encode container authentication: %w", err)
+			return fmt.Errorf("encode container authentication: %w", err)
 		}
 		plan.files[path] = output{kind: kindAuth, path: path, account: group.account, data: data}
 	}
-	return plan, nil
+	return nil
+}
+
+func planTrust(spec *v1beta1.DeviceSpec) ([]v1beta1.RegistryConfigResource, desiredOutputs, error) {
+	registries, err := validateResources(spec.ConfigResources)
+	if err != nil {
+		return nil, desiredOutputs{}, err
+	}
+	authored, err := config.NewAuthoredFiles(spec.Config)
+	if err != nil {
+		return nil, desiredOutputs{}, fmt.Errorf("%w: %w", deviceerrors.ErrInvalidConfigResource, err)
+	}
+	plan := desiredOutputs{files: make(map[string]output), authored: authored, policySuppressed: policySuppressed(authored)}
+	if err := planCertificates(registries, authored, plan.files); err != nil {
+		return nil, desiredOutputs{}, err
+	}
+	if !plan.policySuppressed {
+		planPolicy(registries, &plan)
+	}
+	return registries, plan, nil
 }
 
 func validateResources(resources *[]v1beta1.ConfigResource) ([]v1beta1.RegistryConfigResource, error) {
@@ -471,7 +485,7 @@ func checkDestinationFile(dir fileio.Anchor, name, path string) (fileio.Anchor, 
 	if err != nil {
 		return nil, err
 	}
-	return nil, fmt.Errorf("%w: %w", deviceerrors.ErrUnsafeFileType, deviceerrors.WithElement(path))
+	return nil, fmt.Errorf("%w: %w", errUnsafeDestinationLeaf, deviceerrors.WithElement(path))
 }
 
 func checkDirectoryOwner(dir fileio.Anchor, uid uint32) error {

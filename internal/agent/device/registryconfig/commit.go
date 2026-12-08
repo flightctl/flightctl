@@ -88,14 +88,10 @@ func (m *manager) Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]stri
 	return slices.Sorted(maps.Keys(plan.files)), nil
 }
 
-// prepareLive installs planned certificates at their live paths so that
-// preparation pulls find them through native lookup. It also limits a
-// previously published policy aggregate to endpoints that stay insecure, and
-// withdraws it when none remain, when it is not recognizable, or when authored
-// policy takes over. An authored file that already replaced the aggregate at
-// the same path is kept. No endpoint becomes insecure before Sync, and all
-// other recorded outputs are left for Sync to reconcile.
-func (m *manager) prepareLive(ctx context.Context, plan desiredOutputs) error {
+// prepareLive installs certificates for native lookup during pulls and
+// reconciles outputs left by earlier attempts against committed intent.
+// Desired live auth and the full desired policy are applied after approval.
+func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutputs, reconcileAuth bool) error {
 	files := make(map[string]output)
 	for path, file := range plan.files {
 		if file.kind == kindCA {
@@ -112,6 +108,10 @@ func (m *manager) prepareLive(ctx context.Context, plan desiredOutputs) error {
 	}
 	defer dir.Close()
 	previous, err := m.readRecord(dir)
+	if err != nil {
+		return err
+	}
+	obsolete, err := planRecordedRecovery(rw, previous, plan, committed, files, reconcileAuth)
 	if err != nil {
 		return err
 	}
@@ -142,16 +142,60 @@ func (m *manager) prepareLive(ctx context.Context, plan desiredOutputs) error {
 			}
 		}
 		if remove {
-			if err := removeOutput(rw, entry); err != nil {
+			if _, err := removeOutput(rw, entry, false); err != nil {
 				return err
 			}
 		}
 		delete(published, path)
 	}
+	for _, path := range obsolete {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		removed, err := removeOutput(rw, published[path], true)
+		if err != nil {
+			return err
+		}
+		if removed {
+			delete(published, path)
+		}
+	}
 	if !maps.Equal(journal, published) {
 		return writeRecord(dir, published)
 	}
 	return nil
+}
+
+// planRecordedRecovery adds committed files to the preparation writes and
+// returns previously recorded paths that neither intent owns.
+func planRecordedRecovery(rw fileio.ReadWriter, previous map[string]recordOutput, plan, committed desiredOutputs, files map[string]output, reconcileAuth bool) ([]string, error) {
+	var obsolete []string
+	for _, path := range slices.Sorted(maps.Keys(previous)) {
+		entry := previous[path]
+		if entry.Kind != kindCA && (entry.Kind != kindAuth || !reconcileAuth) {
+			continue
+		}
+		if _, desired := plan.files[path]; desired {
+			continue
+		}
+		_, authored := plan.authored.File(path)
+		if file, ok := committed.files[path]; ok {
+			if authored {
+				// Keep an authored replacement already installed by ordinary config.
+				installed, err := publishedForHandover(rw, entry)
+				if err != nil {
+					return nil, err
+				}
+				if !installed {
+					continue
+				}
+			}
+			files[path] = file
+		} else if _, committedAuthored := committed.authored.File(path); !authored && !committedAuthored {
+			obsolete = append(obsolete, path)
+		}
+	}
+	return obsolete, nil
 }
 
 // provisionalPolicy decides how the published policy aggregate described by
@@ -221,6 +265,15 @@ func stillPublished(rw fileio.ReadWriter, entry recordOutput) (bool, error) {
 	return id != "", err
 }
 
+// An unsafe leaf belongs to ordinary config during an authored handover.
+func publishedForHandover(rw fileio.ReadWriter, entry recordOutput) (bool, error) {
+	installed, err := stillPublished(rw, entry)
+	if errors.Is(err, errUnsafeDestinationLeaf) {
+		return false, nil
+	}
+	return installed, err
+}
+
 func (m *manager) openRecordDir(rw fileio.ReadWriter, create bool) (fileio.Anchor, error) {
 	if !filepath.IsAbs(m.dataDir) || m.dataDir == "/" {
 		return nil, fmt.Errorf("invalid data directory for registry configuration")
@@ -254,14 +307,25 @@ func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.An
 		current[path] = published[path]
 	}
 	for _, path := range slices.Sorted(maps.Keys(previous)) {
-		_, authored := plan.authored.File(path)
-		if _, keep := current[path]; keep || authored {
+		if _, keep := current[path]; keep {
 			continue
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := removeOutput(rw, previous[path]); err != nil {
+		entry := previous[path]
+		if _, authored := plan.authored.File(path); authored {
+			// Keep accounting for the generated file until ordinary config replaces it.
+			installed, err := publishedForHandover(rw, entry)
+			if err != nil {
+				return err
+			}
+			if installed {
+				current[path] = entry
+			}
+			continue
+		}
+		if _, err := removeOutput(rw, entry, false); err != nil {
 			return err
 		}
 	}
@@ -483,40 +547,49 @@ func createsDirectory(rw fileio.ReadWriter, file output) (bool, error) {
 	return false, nil
 }
 
-func removeOutput(rw fileio.ReadWriter, entry recordOutput) error {
-	file, _ := entry.target() // readRecord has validated the path.
-	if err := removeOutputFile(rw, file, entry); err != nil {
-		return err
+// removeOutput reports whether withdrawal is complete. Preparation keeps
+// unmarked replacements and their records for reconciliation after approval.
+func removeOutput(rw fileio.ReadWriter, entry recordOutput, publishedOnly bool) (bool, error) {
+	removed, err := removeOutputFile(rw, entry, publishedOnly)
+	if err != nil || !removed {
+		return false, err
 	}
 	if entry.CreatedDir {
-		_, err := rw.RemoveEmptyDir(filepath.Dir(file.path))
-		return err
+		_, err = rw.RemoveEmptyDir(filepath.Dir(entry.Path))
 	}
-	return nil
+	return err == nil, err
 }
 
-func removeOutputFile(rw fileio.ReadWriter, file output, entry recordOutput) error {
+func removeOutputFile(rw fileio.ReadWriter, entry recordOutput, publishedOnly bool) (bool, error) {
+	file, _ := entry.target() // readRecord has validated the path.
 	dir, err := openOutputDir(rw, file, destinationOptions{})
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+		return true, nil
 	}
 	if err != nil || dir == nil {
-		return err
+		return err == nil, err
 	}
 	// Withdrawal checks directory sync before releasing the anchor.
 	defer func() { _ = dir.Close() }()
 	if err := dir.Revalidate(); err != nil {
-		return err
+		return false, err
 	}
-	if entry.Installed == "" {
+	if publishedOnly || entry.Installed == "" {
 		id, err := publishedID(dir, file.name(), entry)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if id == "" {
-			// Complete any interrupted unlink before dropping the pending entry.
-			return dir.Sync()
+			if publishedOnly {
+				if _, err := dir.Lstat(file.name()); !errors.Is(err, fs.ErrNotExist) {
+					return false, err
+				}
+			}
+			// Complete any interrupted unlink before retiring accounting.
+			err := dir.Sync()
+			return err == nil, err
 		}
 	}
-	return dir.RemoveFile(file.name())
+	err = dir.RemoveFile(file.name())
+	return err == nil, err
 }

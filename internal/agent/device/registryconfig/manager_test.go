@@ -110,7 +110,7 @@ func TestRegistryAuthRejectsInvalidResourcesAndTargets(t *testing.T) {
 				tc.setup(t, root)
 			}
 			desired := spec(t, strings.ReplaceAll(valid, tc.from, tc.to))
-			for _, err := range []error{mgr.BeforeUpdate(t.Context(), desired), syncError(mgr.Sync(t.Context(), desired))} {
+			for _, err := range []error{mgr.BeforeUpdate(t.Context(), &v1beta1.DeviceSpec{}, desired), syncError(mgr.Sync(t.Context(), desired))} {
 				require.ErrorIs(t, err, deviceerrors.ErrInvalidConfigResource)
 				require.NotContains(t, err.Error(), secret)
 			}
@@ -151,7 +151,7 @@ func TestRegistryAuthLifecycle(t *testing.T) {
 	processAuth := map[string]string{"quay.io:5000": "test:" + secret}
 	namedAuth := map[string]string{"quay.io:5000/team/nested": "test:named"}
 
-	require.NoError(t, mgr.BeforeUpdate(t.Context(), desired))
+	require.NoError(t, mgr.BeforeUpdate(t.Context(), &v1beta1.DeviceSpec{}, desired))
 	processStage, ok := mgr.StagedPath(processFile)
 	require.True(t, ok)
 	namedStage, ok := mgr.StagedPath(namedFile)
@@ -168,7 +168,7 @@ func TestRegistryAuthLifecycle(t *testing.T) {
 	}
 	require.NoFileExists(t, filepath.Join(root, processFile))
 	require.NoFileExists(t, filepath.Join(root, namedFile))
-	require.NoError(t, mgr.BeforeUpdate(t.Context(), desired))
+	require.NoError(t, mgr.BeforeUpdate(t.Context(), &v1beta1.DeviceSpec{}, desired))
 	again, ok := mgr.StagedPath(processFile)
 	require.True(t, ok)
 	require.Equal(t, processStage, again)
@@ -218,18 +218,25 @@ func TestRegistryAuthLifecycle(t *testing.T) {
 
 func TestRegistryAuthPreservesExactAuthoredDestination(t *testing.T) {
 	mgr, root := fixture(t)
-	desired := spec(t, valid)
-	require.NoError(t, syncError(mgr.Sync(t.Context(), desired)))
+	current, desired := spec(t, valid), spec(t, valid)
+	require.NoError(t, syncError(mgr.Sync(t.Context(), current)))
 	path := live(namedHome)
 	var err error
-	desired.Config, err = config.FilesToProviderSpec([]v1beta1.FileSpec{{Path: path}})
+	const authored = `{"auths":{}}`
+	desired.Config, err = config.FilesToProviderSpec([]v1beta1.FileSpec{{Path: path, Content: authored}})
 	require.NoError(t, err)
-	require.NoError(t, mgr.BeforeUpdate(t.Context(), desired))
+	require.NoError(t, mgr.BeforeUpdate(t.Context(), current, desired))
 	_, ok := mgr.StagedPath(path)
 	require.False(t, ok)
 	require.NoError(t, syncError(mgr.Sync(t.Context(), desired)))
+	// Ordinary config replaces the generated file during handover.
+	require.NoError(t, os.Remove(filepath.Join(root, path)))
+	require.NoError(t, os.WriteFile(filepath.Join(root, path), []byte(authored), 0o600))
+	require.NoError(t, syncError(mgr.Sync(t.Context(), desired)))
 	require.NoError(t, syncError(mgr.Sync(t.Context(), spec(t))))
-	assertAuth(t, filepath.Join(root, path), map[string]string{"quay.io:5000/team/nested": "test:named"})
+	data, err := os.ReadFile(filepath.Join(root, path))
+	require.NoError(t, err)
+	require.Equal(t, authored, string(data))
 }
 
 func TestRegistryAuthAuthoredHandover(t *testing.T) {
@@ -243,8 +250,8 @@ func TestRegistryAuthAuthoredHandover(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr, root := fixture(t)
-			desired := spec(t, valid)
-			paths, err := mgr.Sync(t.Context(), desired)
+			current := spec(t, valid)
+			paths, err := mgr.Sync(t.Context(), current)
 			require.NoError(t, err)
 			require.ElementsMatch(t, []string{primary, live(processHome)}, paths)
 			const authored = "{ \"auths\": {} }\n"
@@ -254,10 +261,13 @@ func TestRegistryAuthAuthoredHandover(t *testing.T) {
 				require.NoError(t, os.Remove(authoredPath))
 			}
 			require.NoError(t, os.WriteFile(authoredPath, []byte(authored), 0o600))
-			desired = spec(t, strings.ReplaceAll(valid, secret, "rotated"))
+			desired := spec(t, strings.ReplaceAll(valid, secret, "rotated"))
 			desired.Config, err = config.FilesToProviderSpec([]v1beta1.FileSpec{{Path: tc.path, Content: authored}})
 			require.NoError(t, err)
-			require.NoError(t, mgr.BeforeUpdate(t.Context(), desired))
+			require.NoError(t, mgr.BeforeUpdate(t.Context(), current, desired))
+			if !tc.keepLive {
+				assertAuth(t, filepath.Join(root, primary), map[string]string{"quay.io:5000/team/nested": "test:named"})
+			}
 			_, ok := mgr.StagedPath(primary)
 			require.False(t, ok)
 			processStage, ok := mgr.StagedPath(live(processHome))
@@ -301,7 +311,9 @@ func TestRegistryAuthRequiresOutputRecord(t *testing.T) {
 	mgr, root := fixture(t)
 	path := filepath.Join(root, dataDir, "registry-config")
 	require.NoError(t, os.WriteFile(path, []byte("not a directory"), 0o600))
+	t.Cleanup(func() { require.NoError(t, os.Remove(path)) })
 	require.Error(t, syncError(mgr.Sync(t.Context(), spec(t, valid))))
+	require.Error(t, mgr.Cleanup())
 	require.NoFileExists(t, filepath.Join(root, live(processHome)))
 	require.NoFileExists(t, filepath.Join(root, live(namedHome)))
 }
@@ -345,7 +357,7 @@ func TestRegistryAuthKeepsOtherEntriesForTheSameUser(t *testing.T) {
 	const otherPort = `{"name":"registry:quay.io:5001","type":"registry","registry":"quay.io:5001","scheme":"https","skipServerVerification":false,"access":[{"scope":"team/nested","authentication":{"authType":"docker","username":"test","password":"alternate"},"consumers":[{"type":"container","user":"workload"}]}]}`
 	path := live(namedHome)
 	desired := spec(t, valid, otherPort)
-	require.NoError(t, mgr.BeforeUpdate(t.Context(), desired))
+	require.NoError(t, mgr.BeforeUpdate(t.Context(), &v1beta1.DeviceSpec{}, desired))
 	stage, ok := mgr.StagedPath(path)
 	require.True(t, ok)
 	assertAuth(t, stage, map[string]string{
@@ -373,7 +385,7 @@ func TestRegistryAuthRejectsUnusableStaging(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mgr, root := fixture(t)
 			tc.setup(t, filepath.Join(root, "tmp"))
-			err := mgr.BeforeUpdate(t.Context(), spec(t, valid))
+			err := mgr.BeforeUpdate(t.Context(), &v1beta1.DeviceSpec{}, spec(t, valid))
 			require.Error(t, err)
 			require.NotContains(t, err.Error(), secret)
 			_, ok := mgr.StagedPath(live(processHome))
@@ -390,7 +402,7 @@ func TestRegistryAuthCancelledBeforeUpdateLeavesExistingState(t *testing.T) {
 	require.NoError(t, syncError(mgr.Sync(t.Context(), desired)))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.ErrorIs(t, mgr.BeforeUpdate(ctx, spec(t, strings.ReplaceAll(valid, secret, "rotated"))), context.Canceled)
+	require.ErrorIs(t, mgr.BeforeUpdate(ctx, &v1beta1.DeviceSpec{}, spec(t, strings.ReplaceAll(valid, secret, "rotated"))), context.Canceled)
 	require.Empty(t, stagedDirectories(t, root))
 	assertAuth(t, filepath.Join(root, live(processHome)), map[string]string{"quay.io:5000": "test:" + secret})
 }
@@ -426,12 +438,12 @@ func TestRegistryAuthRetainsStagingUntilCleanup(t *testing.T) {
 	mgr, _ := fixture(t)
 	desired := spec(t, valid)
 	path := live(processHome)
-	require.NoError(t, mgr.BeforeUpdate(t.Context(), desired))
+	require.NoError(t, mgr.BeforeUpdate(t.Context(), &v1beta1.DeviceSpec{}, desired))
 	old, ok := mgr.StagedPath(path)
 	require.True(t, ok)
 	updated := strings.ReplaceAll(valid, secret, "rotated")
 	updated = strings.ReplaceAll(updated, `"scheme":"https","skipServerVerification":false`, `"scheme":"http","skipServerVerification":true`)
-	require.NoError(t, mgr.BeforeUpdate(t.Context(), spec(t, updated)))
+	require.NoError(t, mgr.BeforeUpdate(t.Context(), &v1beta1.DeviceSpec{}, spec(t, updated)))
 	newPath, ok := mgr.StagedPath(path)
 	require.True(t, ok)
 	require.NotEqual(t, old, newPath)
