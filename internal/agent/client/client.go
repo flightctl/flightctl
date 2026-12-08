@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"os/exec"
 	"runtime"
+	"strings"
 	"time"
 
+	"github.com/containers/image/v5/docker/reference"
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	client "github.com/flightctl/flightctl/internal/api/client/agent"
 	baseclient "github.com/flightctl/flightctl/internal/client"
@@ -109,6 +111,54 @@ type clientOptions struct {
 	criConfigPath        string
 	timeout              time.Duration
 	defaultAuth          bool
+	registryTransport    RegistryTransport
+}
+
+// RegistryTransport holds staged containers/image transport settings keyed by
+// normalized registry endpoint (host[:port]).
+type RegistryTransport struct {
+	// Insecure marks endpoints that use containers/image insecure mode.
+	Insecure map[string]bool
+}
+
+// WithRegistryTransport passes staged transport settings to containers/image
+// pulls for the endpoints they cover.
+func WithRegistryTransport(t RegistryTransport) ClientOption {
+	return func(opts *clientOptions) {
+		opts.registryTransport = t
+	}
+}
+
+// insecureFor reports whether staged transport relaxes verification for
+// image. Runtimes resolve short names against their search registries, so
+// only references that name their registry receive the override.
+func (opts *clientOptions) insecureFor(image string) bool {
+	if !namesRegistry(image) {
+		return false
+	}
+	named, err := reference.ParseNormalizedNamed(image)
+	if err != nil {
+		return false
+	}
+	return opts.registryTransport.Insecure[reference.Domain(named)]
+}
+
+// namesRegistry reports whether the first path component of image is a
+// registry host, using the containers/image short-name rule.
+func namesRegistry(image string) bool {
+	first, _, ok := strings.Cut(image, "/")
+	return ok && (strings.ContainsAny(first, ".:") || first == "localhost")
+}
+
+// appendTransportArgs appends containers/image CLI settings for image. The
+// prefix selects a side of a copy, such as "src-" or "dest-". Verification is
+// only ever relaxed, so authored or native policy is never overridden toward
+// verification.
+func (opts *clientOptions) appendTransportArgs(args []string, image, prefix string) []string {
+	if opts.insecureFor(image) {
+		args = append(args, "--"+prefix+"tls-verify=false")
+	}
+	return args
 }
 
 // WithPullSecret sets the path to the pull secret. If unset uses the default

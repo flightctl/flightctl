@@ -223,6 +223,7 @@ func (p *Podman) pullImage(ctx context.Context, image string, options *clientOpt
 	if err != nil {
 		return "", err
 	}
+	args = options.appendTransportArgs(args, image, "")
 	if options.signaturePolicyPath != "" {
 		args = append(args, "--signature-policy", options.signaturePolicyPath)
 	}
@@ -262,6 +263,7 @@ func (p *Podman) pullArtifact(ctx context.Context, artifact string, options *cli
 	if err != nil {
 		return "", err
 	}
+	args = options.appendTransportArgs(args, artifact, "")
 	if err := p.EnsureArtifactSupport(ctx); err != nil {
 		return "", err
 	}

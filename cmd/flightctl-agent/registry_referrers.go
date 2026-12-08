@@ -8,6 +8,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/containers/image/v5/docker/reference"
 	"github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 )
@@ -20,6 +21,7 @@ func runRegistryReferrers(args []string, output io.Writer) error {
 	image := flags.String("image", "", "Repository and manifest digest to discover referrers for")
 	authFile := flags.String("authfile", "", "Containers registry authentication file")
 	noCredentials := flags.Bool("no-creds", false, "Disable default registry credential lookup")
+	tlsVerify := flags.Bool("tls-verify", true, "Require HTTPS and verify registry certificates unless registries configuration allows otherwise")
 	timeout := flags.Duration("timeout", 2*time.Minute, "Timeout for registry discovery")
 	if err := flags.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -33,7 +35,17 @@ func runRegistryReferrers(args []string, output io.Writer) error {
 	if *noCredentials && *authFile != "" {
 		return fmt.Errorf("--no-creds and --authfile are mutually exclusive")
 	}
-	opts := []client.ClientOption{client.WithPullSecret(*authFile)}
+	named, err := reference.ParseNormalizedNamed(*image)
+	if err != nil {
+		return fmt.Errorf("parse referrers subject: %w", err)
+	}
+	endpoint := reference.Domain(named)
+	opts := []client.ClientOption{
+		client.WithPullSecret(*authFile),
+		client.WithRegistryTransport(client.RegistryTransport{
+			Insecure: map[string]bool{endpoint: !*tlsVerify},
+		}),
+	}
 	if !*noCredentials {
 		opts = append(opts, client.WithDefaultAuth())
 	}

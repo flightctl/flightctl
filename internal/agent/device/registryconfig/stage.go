@@ -13,6 +13,7 @@ import (
 	"slices"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agent/client"
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 )
@@ -29,7 +30,8 @@ func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec)
 	if err != nil {
 		return err
 	}
-	if err := m.skipInstalledAuth(plan.files); err != nil {
+	installed, err := m.matchingInstalledAuth(plan.files)
+	if err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -40,7 +42,15 @@ func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if installed[path] {
+			continue
+		}
 		file := plan.files[path]
+		if file.kind != kindAuth {
+			// Pulls receive policy as explicit client options and find
+			// certificates installed at their native paths.
+			continue
+		}
 		staged := m.staged[path]
 		if staged == nil || staged.account != file.account || !bytes.Equal(staged.data, file.data) {
 			staged, err = m.stage(file)
@@ -52,42 +62,44 @@ func (m *manager) BeforeUpdate(ctx context.Context, desired *v1beta1.DeviceSpec)
 	}
 	m.preparedFor = desired
 	m.staged = next
-	return nil
+	m.insecure = plan.insecure
+	return m.prepareLive(ctx, plan)
 }
 
-func (m *manager) skipInstalledAuth(files map[string]output) error {
+func (m *manager) matchingInstalledAuth(files map[string]output) (map[string]bool, error) {
 	if len(files) == 0 {
-		return nil
+		return nil, nil
 	}
 	rw, err := m.factory(v1beta1.CurrentProcessUsername)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	dir, err := m.openRecordDir(rw, false)
 	if err != nil || dir == nil {
-		return err
+		return nil, err
 	}
 	// The read-only journal lookup finishes before releasing the anchor.
 	defer func() { _ = dir.Close() }()
 	previous, err := m.readRecord(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	installed := make(map[string]bool)
 	for _, path := range slices.Sorted(maps.Keys(files)) {
-		installed := previous[path].Installed
-		if installed == "" {
+		file, entry := files[path], previous[path]
+		if file.kind != kindAuth || entry.Kind != kindAuth || entry.Installed == "" {
 			continue
 		}
 		// Reuse the confirmed publication; a pending replacement still needs staging.
-		_, matches, err := inspectAuthFile(rw, files[path], recordOutput{Installed: installed})
+		_, matches, err := inspectOutput(rw, file, recordOutput{Installed: entry.Installed})
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if matches {
-			delete(files, path)
+			installed[path] = true
 		}
 	}
-	return nil
+	return installed, nil
 }
 
 func (m *manager) StageAuthoredAuth(user v1beta1.Username, data []byte) (string, error) {
@@ -176,6 +188,16 @@ func (m *manager) StagedPath(livePath string) (string, bool) {
 	return "", false
 }
 
+func (m *manager) StagedTransport() client.RegistryTransport {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var transport client.RegistryTransport
+	if len(m.insecure) > 0 {
+		transport.Insecure = maps.Clone(m.insecure)
+	}
+	return transport
+}
+
 func (m *manager) AfterUpdate(_ context.Context, desired *v1beta1.DeviceSpec) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -194,6 +216,7 @@ func (m *manager) Cleanup() error {
 func (m *manager) cleanupLocked() error {
 	m.preparedFor = nil
 	m.staged = nil
+	m.insecure = nil
 	m.authored = nil
 	if len(m.all) == 0 {
 		return nil

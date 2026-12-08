@@ -114,8 +114,9 @@ func containerPullOptions(resolver dependency.PullConfigResolver, username v1bet
 	}
 	account, err := userutil.LookupExecutionUser(username)
 	if err != nil || account.HomeDir == "" {
-		// An unresolved home leaves authentication to the container client's default lookup.
-		return resolver.Options()
+		// An unresolved home leaves authentication to the container client's
+		// default lookup while staged transport still applies.
+		return resolver.Options(dependency.PullConfigSpec{UseGenerated: true})
 	}
 	return resolver.Options(dependency.PullConfigSpec{
 		Paths:        registryconfig.ContainerAuthPaths(account.HomeDir),

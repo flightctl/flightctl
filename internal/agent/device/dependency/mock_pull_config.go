@@ -13,6 +13,7 @@ import (
 	reflect "reflect"
 
 	v1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
+	client "github.com/flightctl/flightctl/internal/agent/client"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -132,4 +133,18 @@ func (m *MockGeneratedConfigSource) StagedPath(livePath string) (string, bool) {
 func (mr *MockGeneratedConfigSourceMockRecorder) StagedPath(livePath any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StagedPath", reflect.TypeOf((*MockGeneratedConfigSource)(nil).StagedPath), livePath)
+}
+
+// StagedTransport mocks base method.
+func (m *MockGeneratedConfigSource) StagedTransport() client.RegistryTransport {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "StagedTransport")
+	ret0, _ := ret[0].(client.RegistryTransport)
+	return ret0
+}
+
+// StagedTransport indicates an expected call of StagedTransport.
+func (mr *MockGeneratedConfigSourceMockRecorder) StagedTransport() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "StagedTransport", reflect.TypeOf((*MockGeneratedConfigSource)(nil).StagedTransport))
 }

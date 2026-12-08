@@ -125,6 +125,7 @@ func (s *Skopeo) InspectManifest(ctx context.Context, image string, opts ...Clie
 	if err != nil {
 		return nil, err
 	}
+	args = options.appendTransportArgs(args, image, "")
 
 	stdout, stderr, exitCode := s.exec.ExecuteWithContext(ctx, skopeoCmd, args...)
 	if exitCode != 0 {
@@ -185,6 +186,12 @@ func (s *Skopeo) copy(ctx context.Context, src, dest string, preserveDigests boo
 		args = append(args, "--src-authfile", pullSecretPath)
 	} else if !options.defaultAuth {
 		args = append(args, "--src-no-creds")
+	}
+	if image, ok := strings.CutPrefix(src, "docker://"); ok {
+		args = options.appendTransportArgs(args, image, "src-")
+	}
+	if image, ok := strings.CutPrefix(dest, "docker://"); ok {
+		args = options.appendTransportArgs(args, image, "dest-")
 	}
 	_, stderr, exitCode := s.exec.ExecuteWithContext(ctx, skopeoCmd, args...)
 	if exitCode != 0 {
@@ -310,6 +317,7 @@ func (s *Skopeo) ListReferrers(ctx context.Context, image string, opts ...Client
 	if err != nil {
 		return nil, err
 	}
+	args = options.appendTransportArgs(args, name+"@"+digest, "")
 	stdout, stderr, exitCode := s.exec.ExecuteWithContext(ctx, "flightctl-agent", args...)
 	if exitCode != 0 {
 		return nil, fmt.Errorf("list referrers: %w", errors.FromStderr(stderr, exitCode))
@@ -341,6 +349,7 @@ func (s *Skopeo) inspectDigest(ctx context.Context, image string, options *clien
 	if err != nil {
 		return "", err
 	}
+	args = options.appendTransportArgs(args, image, "")
 	stdout, stderr, exitCode := s.exec.ExecuteWithContext(ctx, skopeoCmd, args...)
 	if exitCode != 0 {
 		return "", fmt.Errorf("inspect digest: %w", errors.FromStderr(stderr, exitCode))
@@ -354,6 +363,7 @@ func (s *Skopeo) inspectRaw(ctx context.Context, image string, options *clientOp
 	if err != nil {
 		return "", err
 	}
+	args = options.appendTransportArgs(args, image, "")
 	stdout, stderr, exitCode := s.exec.ExecuteWithContext(ctx, skopeoCmd, args...)
 	if exitCode != 0 {
 		return "", fmt.Errorf("inspect manifest: %w", errors.FromStderr(stderr, exitCode))

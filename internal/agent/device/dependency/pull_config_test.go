@@ -19,7 +19,12 @@ import (
 
 type stagedConfig struct {
 	generated map[string]string
+	transport client.RegistryTransport
 	stage     func(v1beta1.Username, []byte) (string, error)
+}
+
+func (src stagedConfig) StagedTransport() client.RegistryTransport {
+	return src.transport
 }
 
 func (src stagedConfig) StagedPath(path string) (string, bool) {
@@ -62,6 +67,57 @@ func TestPullConfigResolverGeneratedPathPrecedence(t *testing.T) {
 	delete(source.generated, live)
 	require.Len(t, options(), 1)
 	require.Equal(t, live, path)
+}
+
+func TestPullConfigResolverStagedRegistryTransport(t *testing.T) {
+	const image = "registry.example.com:5000/app:v1"
+	staged := client.RegistryTransport{
+		Insecure: map[string]bool{"registry.example.com:5000": true},
+	}
+	for _, tc := range []struct {
+		name      string
+		transport client.RegistryTransport
+		specs     []PullConfigSpec
+		noSource  bool
+		args      []string
+	}{
+		{
+			name: "When a container pull uses generated configuration it should pass the staged transport", transport: staged,
+			specs: []PullConfigSpec{{OptionFn: client.WithPullSecret, UseGenerated: true}},
+			args:  []string{"--tls-verify=false"},
+		},
+		{
+			name: "When a pull does not use generated configuration it should not pass the staged transport", transport: staged,
+			specs: []PullConfigSpec{{Paths: []string{"/etc/ostree/auth.json"}, OptionFn: client.WithPullSecret}},
+		},
+		{
+			name: "When nothing is staged it should pass no transport", specs: []PullConfigSpec{{OptionFn: client.WithPullSecret, UseGenerated: true}},
+		},
+		{
+			name: "When no generated source is configured it should pass no transport", noSource: true,
+			specs: []PullConfigSpec{{OptionFn: client.WithPullSecret, UseGenerated: true}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger := log.NewPrefixLogger("test")
+			factory := fileio.NewReadWriterFactory(t.TempDir())
+			var opts []PullConfigResolverOption
+			if !tc.noSource {
+				opts = append(opts, WithGeneratedConfigSource(stagedConfig{transport: tc.transport}))
+			}
+			resolver := NewPullConfigResolver(logger, factory, opts...)
+			t.Cleanup(resolver.Cleanup)
+			resolver.BeforeUpdate(&v1beta1.DeviceSpec{})
+
+			mockExec := executer.NewMockExecuter(gomock.NewController(t))
+			hostRW, err := fileio.NewReadWriterFactory("")(v1beta1.CurrentProcessUsername)
+			require.NoError(t, err)
+			podman := client.NewPodman(logger, mockExec, hostRW, poll.Config{BaseDelay: time.Millisecond, Factor: 1, MaxSteps: 1})
+			mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", append([]string{"pull", image}, tc.args...)).Return("digest", "", 0)
+			_, err = podman.Pull(t.Context(), image, resolver.Options(tc.specs...)()...)
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestContainerPullConfigLeavesDiskOnlyFallbackToTheRuntime(t *testing.T) {
