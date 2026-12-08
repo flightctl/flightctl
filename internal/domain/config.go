@@ -138,6 +138,7 @@ const (
 
 // ========== Update Schedule ==========
 
+type OneTimeWindow = v1beta1.OneTimeWindow
 type UpdateSchedule = v1beta1.UpdateSchedule
 
 // ========== Version ==========

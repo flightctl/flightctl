@@ -2,6 +2,8 @@ package device
 
 import (
 	"context"
+	"slices"
+	"strings"
 
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
@@ -9,6 +11,7 @@ import (
 	"github.com/flightctl/flightctl/internal/service/events"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
+	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 )
 
@@ -57,6 +60,13 @@ func EmitDeviceUpdatedEvent(ctx context.Context, eventsService events.Service, l
 	}
 	if oldDevice == nil || newDevice == nil {
 		return
+	}
+
+	previous := domain.SupportedAgentCapabilities(oldDevice.Status)
+	current := domain.SupportedAgentCapabilities(newDevice.Status)
+	if !slices.Equal(previous, current) {
+		fingerprint := strings.Join(lo.Map(current, func(name domain.AgentCapability, _ int) string { return string(name) }), ",")
+		eventsService.CreateEvent(ctx, orgId, common.GetDependencyChangeDetectedEvent(ctx, domain.DeviceKind, name, domain.AgentCapabilitiesResourceKey, fingerprint))
 	}
 
 	updateDetails := common.ComputeResourceUpdatedDetails(oldDevice.Metadata, newDevice.Metadata)

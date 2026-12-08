@@ -86,6 +86,8 @@ The `device.status.updated.status` field can have the following values:
 | `OutOfDate` | The device is not updating and either not updated to its device spec or - if it is member of a fleet - its spec is not yet of the same template version as its fleet's device template. | `!deviceIsUpdating && (!deviceIsUpdatedToDeviceSpec \|\| (deviceIsManaged && !deviceIsUpdatedToFleetSpec))` |
 | `Unknown` | The device's agent either never reported status or its last reported status was `Updating` and the device has been disconnected since. | `deviceIsDisconnected && lastStatus == Updating` |
 
+A device with `AgentCompatible=False` reports `OutOfDate` regardless of the other rules in this table. The condition identifies which capabilities the agent lacks. Flight Control retains the last successfully rendered version and excludes the blocked device from rollout busy and batch completion counts.
+
 <sup>1</sup> For the detailed definitions derived from the device specs and statuses, see [Helper Definitions](#helper-definitions).
 
 The `device.status.conditions.Updating.Reason` field contains the current state of the update in progress and can take the following values:

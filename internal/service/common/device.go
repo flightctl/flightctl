@@ -200,6 +200,12 @@ func updateServerSideLifecycleStatus(device *domain.Device) bool {
 
 func updateServerSideDeviceUpdatedStatus(device *domain.Device, ctx context.Context, fleetStore fleetstore.Store, log logrus.FieldLogger, orgId uuid.UUID) bool {
 	lastUpdated := device.Status.Updated
+	if device.IsAgentCapabilityBlocked() {
+		condition := domain.FindStatusCondition(device.Status.Conditions, domain.ConditionTypeDeviceAgentCompatible)
+		device.Status.Updated.Status = domain.DeviceUpdatedStatusOutOfDate
+		device.Status.Updated.Info = lo.ToPtr(util.DefaultString(condition.Message, domain.DeviceOutOfDateText+"."))
+		return !reflect.DeepEqual(device.Status.Updated, lastUpdated)
+	}
 	if device.IsDisconnected(domain.DeviceDisconnectedTimeout) && device.Status != nil && device.Status.LastSeen != nil && !device.Status.LastSeen.IsZero() {
 		device.Status.Updated.Status = domain.DeviceUpdatedStatusUnknown
 		device.Status.Updated.Info = lo.ToPtr(fmt.Sprintf("Device is disconnected (last seen more than %s).", humanize.Time(time.Now().Add(-domain.DeviceDisconnectedTimeout))))

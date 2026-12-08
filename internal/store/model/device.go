@@ -46,6 +46,11 @@ type Device struct {
 	// The rendered OS image resolved from a catalog item ref.
 	RenderedOs *JSONField[domain.DeviceOsSpec] `gorm:"type:jsonb"`
 
+	// The update policy that was admitted with the rendered state. Keeping this
+	// separately from Spec prevents a console-only response from exposing a
+	// staged policy while a render is held.
+	RenderedUpdatePolicy *JSONField[*domain.DeviceUpdatePolicySpec] `gorm:"type:jsonb"`
+
 	// Join table with the relationship of devices to repositories (only maintained for standalone devices)
 	Repositories []Repository `gorm:"many2many:device_repos;constraint:OnDelete:CASCADE;"`
 
@@ -307,6 +312,32 @@ func decryptRenderedField(ctx context.Context, field *JSONField[json.RawMessage]
 	return raw, nil
 }
 
+// DecryptRenderedFields returns the persisted rendered arrays without overlaying the live spec.
+func (d *Device) DecryptRenderedFields(ctx context.Context) (config, applications, resources []byte, err error) {
+	if config, err = decryptRenderedField(ctx, d.RenderedConfig); err != nil {
+		return nil, nil, nil, fmt.Errorf("decrypt rendered config: %w", err)
+	}
+	if resources, err = decryptRenderedField(ctx, d.RenderedConfigResources); err != nil {
+		return nil, nil, nil, fmt.Errorf("decrypt rendered config resources: %w", err)
+	}
+	if applications, err = decryptRenderedField(ctx, d.RenderedApplications); err != nil {
+		return nil, nil, nil, fmt.Errorf("decrypt rendered applications: %w", err)
+	}
+	return config, applications, resources, nil
+}
+
+func (d *Device) withholdUnsupportedLiveSpecFields(spec *domain.DeviceSpec, capabilities []domain.AgentCapabilityDefinition) {
+	var info *domain.DeviceSystemInfo
+	if d.Status != nil {
+		info = &d.Status.Data.SystemInfo
+	}
+	for _, capability := range capabilities {
+		if capability.WithholdFromSpec != nil && !capability.Supported(info) {
+			capability.WithholdFromSpec(spec)
+		}
+	}
+}
+
 func (d *Device) ToApiResource(opts ...APIResourceOption) (*domain.Device, error) {
 	if d == nil {
 		return &domain.Device{}, nil
@@ -326,6 +357,9 @@ func (d *Device) ToApiResource(opts ...APIResourceOption) (*domain.Device, error
 		ctx := apiOpts.ctx
 		if ctx == nil {
 			ctx = context.Background()
+		}
+		if d.RenderedUpdatePolicy != nil {
+			spec.UpdatePolicy = d.RenderedUpdatePolicy.Data
 		}
 
 		annotations := util.EnsureMap(d.Annotations)
@@ -363,37 +397,36 @@ func (d *Device) ToApiResource(opts ...APIResourceOption) (*domain.Device, error
 		// TODO: handle multiple consoles, for now we just encapsulate our one console in a list
 		spec.Consoles = &consoles
 
-		if data, err := decryptRenderedField(ctx, d.RenderedConfig); err != nil {
-			return nil, fmt.Errorf("decrypt rendered config: %w", err)
-		} else if data != nil {
-			var config []domain.ConfigProviderSpec
-			if err := json.Unmarshal(data, &config); err != nil {
+		config, applications, resources, err := d.DecryptRenderedFields(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if config != nil {
+			var items []domain.ConfigProviderSpec
+			if err := json.Unmarshal(config, &items); err != nil {
 				return nil, fmt.Errorf("unmarshal rendered config: %w", err)
 			}
-			spec.Config = &config
+			spec.Config = &items
 		}
-		if data, err := decryptRenderedField(ctx, d.RenderedConfigResources); err != nil {
-			return nil, fmt.Errorf("decrypt rendered config resources: %w", err)
-		} else if data != nil {
-			var resources []domain.ConfigResource
-			if err := json.Unmarshal(data, &resources); err != nil {
+		if resources != nil {
+			var items []domain.ConfigResource
+			if err := json.Unmarshal(resources, &items); err != nil {
 				return nil, fmt.Errorf("unmarshal rendered config resources: %w", err)
 			}
-			spec.ConfigResources = &resources
+			spec.ConfigResources = &items
 		}
-		if data, err := decryptRenderedField(ctx, d.RenderedApplications); err != nil {
-			return nil, fmt.Errorf("decrypt rendered applications: %w", err)
-		} else if data != nil {
-			var apps []domain.ApplicationProviderSpec
-			if err := json.Unmarshal(data, &apps); err != nil {
+		if applications != nil {
+			var items []domain.ApplicationProviderSpec
+			if err := json.Unmarshal(applications, &items); err != nil {
 				return nil, fmt.Errorf("unmarshal rendered applications: %w", err)
 			}
-			spec.Applications = &apps
+			spec.Applications = &items
 		}
 
 		if d.RenderedOs != nil && d.RenderedOs.Data.Image != "" {
 			spec.Os = &d.RenderedOs.Data
 		}
+		d.withholdUnsupportedLiveSpecFields(&spec, domain.AgentCapabilities())
 	}
 
 	status := domain.NewDeviceStatus()

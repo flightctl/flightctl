@@ -2722,6 +2722,26 @@ var _ = Describe("DeviceStore create", func() {
 	})
 
 	Context("ProcessAwaitingReconnectAnnotation", func() {
+		It("When a capability-blocked device reconnects at the retained version it should remain OutOfDate", func() {
+			const name, version = "blocked-reconnecting-device", "5"
+			status := api.NewDeviceStatus()
+			status.Updated = api.DeviceUpdatedStatus{Status: api.DeviceUpdatedStatusOutOfDate, Info: lo.ToPtr("Agent capability required")}
+			status.Conditions = []api.Condition{{Type: api.ConditionTypeDeviceAgentCompatible, Status: api.ConditionStatusFalse}}
+			_, err := devStore.Create(ctx, orgId, &api.Device{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(name), Annotations: lo.ToPtr(map[string]string{
+					api.DeviceAnnotationAwaitingReconnect: "true", api.DeviceAnnotationRenderedVersion: version,
+				})},
+				Spec: &api.DeviceSpec{}, Status: &status,
+			}, nil)
+			Expect(err).NotTo(HaveOccurred())
+			paused, err := devStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, name, lo.ToPtr(version))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(paused).To(BeFalse())
+			device, err := devStore.Get(ctx, orgId, name)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(device.Status.Updated).To(Equal(status.Updated))
+			Expect(device.Status.Summary.Status).To(Equal(api.DeviceSummaryStatusOnline))
+		})
 		It("should return false when device has no awaiting reconnect annotation", func() {
 			// Create a device without awaiting reconnect annotation
 			deviceName := "no-awaiting-reconnect-device"

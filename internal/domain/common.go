@@ -27,6 +27,7 @@ const (
 	ConditionTypeCertificateSigningRequestDenied      = v1beta1.ConditionTypeCertificateSigningRequestDenied
 	ConditionTypeCertificateSigningRequestFailed      = v1beta1.ConditionTypeCertificateSigningRequestFailed
 	ConditionTypeCertificateSigningRequestTPMVerified = v1beta1.ConditionTypeCertificateSigningRequestTPMVerified
+	ConditionTypeDeviceAgentCompatible                = v1beta1.ConditionTypeDeviceAgentCompatible
 	ConditionTypeDeviceDecommissioning                = v1beta1.ConditionTypeDeviceDecommissioning
 	ConditionTypeDeviceEnrollmentHooks                = v1beta1.ConditionTypeDeviceEnrollmentHooks
 	ConditionTypeDeviceEnrollmentCredentialRevoked    = v1beta1.ConditionTypeDeviceEnrollmentCredentialRevoked

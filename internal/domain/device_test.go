@@ -120,6 +120,155 @@ func TestIsDeviceEnrollmentHooksGated(t *testing.T) {
 	}
 }
 
+func TestStripOneTimeWindowsPreservesRecurringSchedule(t *testing.T) {
+	timeZone := v1beta1.TimeZone("America/New_York")
+	windows := []v1beta1.OneTimeWindow{{Date: "2030-01-02", StartTime: "03:04", StartGraceDuration: "1h"}}
+	spec := DeviceSpec{UpdatePolicy: &DeviceUpdatePolicySpec{
+		UpdateSchedule: &UpdateSchedule{
+			At:                 "0 4 * * 1",
+			StartGraceDuration: "2h",
+			TimeZone:           &timeZone,
+			OneTimeWindows:     &windows,
+		},
+	}}
+
+	StripOneTimeWindows(&spec)
+
+	schedule := spec.UpdatePolicy.UpdateSchedule
+	require.NotNil(t, schedule)
+	require.Equal(t, "0 4 * * 1", schedule.At)
+	require.Equal(t, "2h", schedule.StartGraceDuration)
+	require.Equal(t, &timeZone, schedule.TimeZone)
+	require.Nil(t, schedule.OneTimeWindows)
+	require.Len(t, windows, 1, "the desired input must remain unchanged")
+}
+
+func TestDeviceHasPendingFleetRenderHold(t *testing.T) {
+	tests := []struct {
+		name     string
+		device   *Device
+		expected bool
+	}{
+		{
+			name:     "When device is nil it should not be held",
+			device:   nil,
+			expected: false,
+		},
+		{
+			name:     "When device has no annotations it should not be held",
+			device:   &Device{},
+			expected: false,
+		},
+		{
+			name: "When held template version is not current it should not be held",
+			device: &Device{Metadata: ObjectMeta{Annotations: &map[string]string{
+				DeviceAnnotationFleetRolloutRenderHold: "v1",
+				DeviceAnnotationTemplateVersion:        "v2",
+			}}},
+			expected: false,
+		},
+		{
+			name: "When current template version is not rendered it should be held",
+			device: &Device{Metadata: ObjectMeta{Annotations: &map[string]string{
+				DeviceAnnotationFleetRolloutRenderHold:  "v2",
+				DeviceAnnotationTemplateVersion:         "v2",
+				DeviceAnnotationRenderedTemplateVersion: "v1",
+			}}},
+			expected: true,
+		},
+		{
+			name: "When current template version has not rendered before it should be held",
+			device: &Device{Metadata: ObjectMeta{Annotations: &map[string]string{
+				DeviceAnnotationFleetRolloutRenderHold: "v2",
+				DeviceAnnotationTemplateVersion:        "v2",
+			}}},
+			expected: true,
+		},
+		{
+			name: "When held template version is rendered it should no longer be held",
+			device: &Device{Metadata: ObjectMeta{Annotations: &map[string]string{
+				DeviceAnnotationFleetRolloutRenderHold:  "v2",
+				DeviceAnnotationTemplateVersion:         "v2",
+				DeviceAnnotationRenderedTemplateVersion: "v2",
+			}}},
+			expected: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, DeviceHasPendingFleetRenderHold(tt.device))
+		})
+	}
+}
+
+func TestDeviceHasPendingOneTimeWindowsRenderHold(t *testing.T) {
+	oneTimeSchedule := &UpdateSchedule{OneTimeWindows: &[]OneTimeWindow{{Date: "2030-01-02", StartTime: "03:04"}}}
+	blocked := func(spec *DeviceSpec) *Device {
+		return &Device{
+			Spec: spec,
+			Status: &DeviceStatus{Conditions: []Condition{{
+				Type:    ConditionTypeDeviceAgentCompatible,
+				Status:  ConditionStatusFalse,
+				Message: "Device agent does not support: one-time maintenance windows.",
+			}}},
+		}
+	}
+	blockedFor := func(spec *DeviceSpec, message string) *Device {
+		device := blocked(spec)
+		device.Status.Conditions[0].Message = message
+		return device
+	}
+
+	tests := []struct {
+		name     string
+		device   *Device
+		expected bool
+	}{
+		{
+			name:     "When device is nil it should not be held",
+			device:   nil,
+			expected: false,
+		},
+		{
+			name:     "When device is not capability-blocked it should not be held",
+			device:   &Device{Spec: &DeviceSpec{UpdatePolicy: &DeviceUpdatePolicySpec{UpdateSchedule: oneTimeSchedule}}},
+			expected: false,
+		},
+		{
+			name: "When capability-blocked device has no one-time windows it should not be held",
+			device: blockedFor(&DeviceSpec{UpdatePolicy: &DeviceUpdatePolicySpec{
+				UpdateSchedule: &UpdateSchedule{At: "0 4 * * 1"},
+			}}, "Device agent does not support: registry configuration resources."),
+			expected: false,
+		},
+		{
+			name: "When capability-blocked device has one-time windows it should be held",
+			device: blocked(&DeviceSpec{UpdatePolicy: &DeviceUpdatePolicySpec{
+				UpdateSchedule: oneTimeSchedule,
+			}}),
+			expected: true,
+		},
+		{
+			name: "When device is blocked for another capability it should not be held",
+			device: &Device{
+				Status: &DeviceStatus{Conditions: []Condition{{
+					Type:    ConditionTypeDeviceAgentCompatible,
+					Status:  ConditionStatusFalse,
+					Message: "Device agent does not support: registry configuration resources.",
+				}}},
+			},
+			expected: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, DeviceHasPendingOneTimeWindowsRenderHold(tt.device))
+		})
+	}
+}
+
 func TestDeviceStatusOsMode(t *testing.T) {
 	image := OsModeImage
 	packageMode := OsModePackage

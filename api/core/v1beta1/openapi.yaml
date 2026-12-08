@@ -2273,6 +2273,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Device'
+        "202":
+          description: Console state update without a rendered-spec revision.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Device'
         "204":
           description: No Content
           content: {}
@@ -8223,6 +8229,12 @@ components:
             Whether the agent supports registry configuration resources.
             Only true permits generated registry configuration resources.
             Omitted when the agent does not report support.
+        oneTimeWindowsEligible:
+          type: boolean
+          description: >-
+            Whether this device can consume schedules containing one-time
+            maintenance windows. Omitted when the agent does not report the
+            capability.
         deltaEligible:
           type: boolean
           description: >-
@@ -10566,6 +10578,7 @@ components:
       - 'RolloutInProgress'     # Fleet
       - 'Updating'              # Device
       - 'SpecValid'             # Device (service condition)
+      - 'AgentCompatible'       # Device (service condition)
       - 'MultipleOwners'        # Device (service condition)
       - 'LabelsSynced'          # Device (service condition)
       - 'DeviceDecommissioning' # Device
@@ -10590,6 +10603,7 @@ components:
       - FleetRolloutInProgress
       - DeviceUpdating
       - DeviceSpecValid
+      - DeviceAgentCompatible
       - DeviceMultipleOwners
       - DeviceLabelsSynced
       - DeviceDecommissioning

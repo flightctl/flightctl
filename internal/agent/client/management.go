@@ -90,8 +90,8 @@ func (m *management) PatchDeviceStatus(ctx context.Context, name string, patch v
 
 // GetRenderedDevice returns the rendered device spec for the given device
 // and the response code. If the server returns a 200, the rendered device spec
-// is returned. If the server returns a 204, the rendered device spec is nil,
-// and the response code is returned which should be evaluated but the caller.
+// is returned. A 202 returns a console-only update, while a 204 has no body and
+// returns its response code for the caller to evaluate.
 func (m *management) GetRenderedDevice(ctx context.Context, name string, params *v1beta1.GetRenderedDeviceParams, rcb ...client.RequestEditorFn) (*v1beta1.Device, int, error) {
 	start := time.Now()
 
@@ -110,6 +110,9 @@ func (m *management) GetRenderedDevice(ctx context.Context, name string, params 
 
 	if resp.JSON200 != nil {
 		return resp.JSON200, resp.StatusCode(), nil
+	}
+	if resp.JSON202 != nil {
+		return resp.JSON202, resp.StatusCode(), nil
 	}
 
 	// Check for 404 device not found - only if body contains specific content

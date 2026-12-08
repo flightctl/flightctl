@@ -291,6 +291,10 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 	if status.Code != http.StatusOK {
 		return fmt.Errorf("failed getting device %s/%s: %s", t.orgId, t.event.InvolvedObject.Name, status.Message)
 	}
+	if !canRenderPendingFleetDevice(device, t.event) {
+		t.log.Infof("Device %s is waiting for a matching fleet rollout selection; skipping render for event %s", t.event.InvolvedObject.Name, t.event.Reason)
+		return nil
+	}
 	if t.event.Reason == domain.EventReasonDeltaGenerationCompleted {
 		generation := device.Metadata.Generation
 		completedGeneration := lo.FromPtr(t.event.Metadata.Annotations)[domain.EventAnnotationDeltaGeneration]
@@ -300,15 +304,19 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		}
 	}
 
+	_, resourceKey := t.getDepChangeDetails()
+	capabilityRecheck := resourceKey == domain.AgentCapabilitiesResourceKey
+	if capabilityRecheck && domain.DeviceHasStagedFleetTemplate(device) {
+		return nil
+	}
+
 	t.device = device
 	t.bindVmLauncher(device)
 
 	// Calculate hash including device spec and selected virt-launcher image.
 	specHash := hashRenderedWithSpec(device.Spec, t.vmRenderOptions.LauncherImage)
 
-	// bypassHashCheck is true for event reasons that must always produce a fresh render even
-	// though specHash (computed from device.Spec alone) hasn't changed: dependency changes and
-	// application lifecycle changes affect the rendered output without changing device.Spec.
+	// Dependency and application lifecycle changes can affect output without changing the desired spec.
 	bypassHashCheck := lo.Contains([]domain.EventReason{
 		domain.EventReasonDependencyChangeDetected,
 		domain.EventReasonFleetRolloutDeviceSelected,
@@ -415,14 +423,6 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 	if errors.Is(renderErr, errIgnitionConversion) {
 		return t.setErrorStatus(ctx, renderErr)
 	}
-	if renderErr == nil {
-		if err := checkConfigResourcesSupport(device, rendered.ConfigResources); err != nil {
-			if isPermanentRenderError(err) {
-				t.markPermanentRenderFailure(ctx, specHash)
-			}
-			return t.setErrorStatus(ctx, err)
-		}
-	}
 	if device.Metadata.Owner == nil || *device.Metadata.Owner == "" {
 		var outcome common.RepositoryRefsOutcome
 		outcome, status = t.deviceSvc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, t.orgId, *device.Metadata.Name, lo.FromPtr(device.Metadata.Generation), device.Spec)
@@ -456,8 +456,10 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		}
 		osHints.AppDeltaSizes = rendered.appDeltaSizes
 	}
-	status = t.deviceSvc.UpdateRenderedDevice(ctx, t.orgId, t.event.InvolvedObject.Name, string(rendered.Config), string(rendered.Applications), string(rendered.ConfigResources), specHash, rendered.OsImage, syncRefs, bypassHashCheck, osHints, deviceservice.RenderedDeviceOptions{ExpectedGeneration: lo.ToPtr(lo.FromPtr(device.Metadata.Generation))})
-	if deviceservice.IsFirmwareHold(status) {
+	status = t.deviceSvc.UpdateRenderedDevice(ctx, t.orgId, t.event.InvolvedObject.Name, string(rendered.Config), string(rendered.Applications), string(rendered.ConfigResources), specHash, rendered.OsImage, syncRefs, bypassHashCheck && !capabilityRecheck, osHints, deviceservice.RenderedDeviceOptions{
+		ExpectedGeneration: lo.ToPtr(lo.FromPtr(device.Metadata.Generation)), CapabilityRecheck: capabilityRecheck,
+	})
+	if deviceservice.IsFirmwareHold(status) || deviceservice.IsCapabilityBlocked(status) {
 		t.log.Infof("Rendered output of device %s/%s is held: %s", t.orgId, t.event.InvolvedObject.Name, status.Message)
 		return nil
 	}
@@ -468,6 +470,46 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		return t.setErrorStatus(ctx, err)
 	}
 	return nil
+}
+
+// canRenderPendingFleetDevice keeps every render trigger behind the same rollout
+// admission check. A held Fleet-owned device may render only after selection for
+// the exact held template version. Successful decommission is the terminal
+// exception because decommission clears Fleet ownership before emitting its event.
+func canRenderPendingFleetDevice(device *domain.Device, event domain.Event) bool {
+	if !domain.DeviceHasPendingFleetRenderHold(device) {
+		return true
+	}
+
+	if event.Reason == domain.EventReasonDeviceDecommissioned &&
+		device.Metadata.Owner == nil && device.Spec != nil && device.Spec.Decommissioning != nil {
+		return true
+	}
+
+	if event.Reason != domain.EventReasonFleetRolloutDeviceSelected {
+		return false
+	}
+
+	if event.Details == nil {
+		return false
+	}
+	details, err := event.Details.AsFleetRolloutDeviceSelectedDetails()
+	if err != nil || details.FleetName == "" || details.TemplateVersion == "" || device.Metadata.Owner == nil {
+		return false
+	}
+
+	ownerKind, ownerName, err := util.GetResourceOwner(device.Metadata.Owner)
+	if err != nil || ownerKind != domain.FleetKind {
+		return false
+	}
+
+	annotations := lo.FromPtr(device.Metadata.Annotations)
+	heldTemplateVersion, hasRenderHold := annotations[domain.DeviceAnnotationFleetRolloutRenderHold]
+	templateVersion, hasTemplateVersion := annotations[domain.DeviceAnnotationTemplateVersion]
+	return hasRenderHold && hasTemplateVersion &&
+		details.FleetName == ownerName &&
+		details.TemplateVersion == heldTemplateVersion &&
+		details.TemplateVersion == templateVersion
 }
 
 var errIgnitionConversion = errors.New("failed converting ignition config to rendered config")
@@ -562,30 +604,6 @@ func (t *deviceRenderState) renderSpec(ctx context.Context, spec *domain.DeviceS
 	return result, nil
 }
 
-func validateConfigResourcesSupport(support *bool, candidate []domain.ConfigResource) error {
-	if !lo.FromPtr(support) && len(candidate) > 0 {
-		return errUnsupportedConfigResources
-	}
-	return nil
-}
-
-func checkConfigResourcesSupport(device *domain.Device, resources []byte) error {
-	var support *bool
-	if device.Status != nil {
-		support = device.Status.SystemInfo.ConfigResourcesSupported
-	}
-	if lo.FromPtr(support) {
-		return nil
-	}
-	var candidate []domain.ConfigResource
-	if len(resources) > 0 {
-		if err := json.Unmarshal(resources, &candidate); err != nil {
-			return fmt.Errorf("decoding rendered configuration resources: %w", err)
-		}
-	}
-	return validateConfigResourcesSupport(support, candidate)
-}
-
 func (t *deviceRenderState) markPermanentRenderFailure(ctx context.Context, specHash string) {
 	annotations := map[string]string{
 		domain.DeviceAnnotationRenderedSpecHash: specHash,
@@ -594,7 +612,7 @@ func (t *deviceRenderState) markPermanentRenderFailure(ctx context.Context, spec
 		annotations[domain.DeviceAnnotationRenderedTemplateVersion] = *t.templateVersion
 	}
 
-	status := t.deviceSvc.UpdateDeviceAnnotations(ctx, t.orgId, t.event.InvolvedObject.Name, annotations, nil)
+	status := t.deviceSvc.UpdateDeviceAnnotations(ctx, t.orgId, t.event.InvolvedObject.Name, annotations, []string{domain.DeviceAnnotationFleetRolloutRenderHold})
 	if status.Code != http.StatusOK {
 		t.log.Errorf("Failed writing render-failure annotations for device %s/%s: %s", t.orgId, t.event.InvolvedObject.Name, status.Message)
 	}
@@ -609,10 +627,6 @@ func (t *deviceRenderState) setErrorStatus(ctx context.Context, renderErr error)
 		Reason:  "Invalid",
 		Message: renderErr.Error(),
 	}
-	if errors.Is(renderErr, errUnsupportedConfigResources) {
-		condition.Reason = domain.DeviceConditionUnsupportedConfigResourcesReason
-	}
-
 	status := t.deviceSvc.SetDeviceServiceConditions(ctx, t.orgId, t.event.InvolvedObject.Name, []domain.Condition{condition})
 	if status.Code != http.StatusOK {
 		t.log.Errorf("Failed setting condition for device %s/%s: %s", t.orgId, t.event.InvolvedObject.Name, status.Message)
