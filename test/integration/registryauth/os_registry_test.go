@@ -150,7 +150,7 @@ func prepareOSImage(ctx SpecContext, work string, desired *v1beta1.DeviceSpec, t
 	DeferCleanup(resolver.Cleanup)
 	manager := osManagerForPull(logger, resolver, hostRW, podman, skopeo, desired, targetDigest, tc)
 	prefetch := dependency.NewPrefetchManager(logger, podmanFactory, skopeoFactory, nil, rw,
-		util.Duration(25*time.Second), resource.NewManager(logger, nil), backoff)
+		util.Duration(25*time.Second), resource.NewManager(logger, nil, v1beta1.OsModeImage), backoff)
 	workerCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
