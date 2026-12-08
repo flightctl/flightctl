@@ -20,7 +20,9 @@ func TestGetSecret(t *testing.T) {
 			t.Error("unexpected subsequent Kubernetes request")
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Secret","data":{"key":"c2FtcGxl"}}`)
+		if _, err := io.WriteString(w, `{"apiVersion":"v1","kind":"Secret","data":{"key":"c2FtcGxl"}}`); err != nil {
+			t.Errorf("writing fake Secret response: %v", err)
+		}
 	}))
 	defer server.Close()
 	client, err := newClient(&rest.Config{Host: server.URL})
