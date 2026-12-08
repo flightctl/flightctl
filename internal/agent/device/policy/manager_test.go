@@ -796,7 +796,7 @@ func TestMalformedScheduleFailsClosed(t *testing.T) {
 			schedule: &v1beta1.UpdateSchedule{
 				OneTimeWindows: lo.ToPtr([]v1beta1.OneTimeWindow{{
 					Date:               "2026-01-01",
-					At:                 "12:00",
+					StartTime:          "12:00",
 					StartGraceDuration: "1h",
 					TimeZone:           lo.ToPtr(v1beta1.TimeZone("Invalid/Timezone")),
 				}}),

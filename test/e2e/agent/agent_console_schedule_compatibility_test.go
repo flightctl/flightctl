@@ -27,7 +27,7 @@ var _ = Describe("VM Agent console and schedule compatibility", Label("agent-con
 		device, err := harness.GetDevice(deviceID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(device).NotTo(BeNil())
-		if device.Status != nil && device.Status.Capabilities != nil && device.Status.Capabilities.OneTimeWindowsEligible != nil {
+		if device.Status != nil && device.Status.SystemInfo.OneTimeWindowsEligible != nil {
 			Skip("requires a legacy agent fixture that omits one-time-window capability")
 		}
 
@@ -88,11 +88,11 @@ var _ = Describe("VM Agent console and schedule compatibility", Label("agent-con
 			if device == nil || device.Status == nil {
 				return false
 			}
-			condition := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceOneTimeWindowsCompatible)
+			condition := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceAgentCompatible)
 			return condition != nil &&
 				condition.Status == v1beta1.ConditionStatusFalse &&
-				condition.Reason == v1beta1.OneTimeWindowsUnsupportedReason &&
-				condition.Message == "Agent does not support one-time maintenance windows"
+				condition.Reason == "UnsupportedCapabilities" &&
+				strings.Contains(condition.Message, "one-time maintenance windows")
 		}, TIMEOUT)
 
 		By("opening the console while the update is queued")
@@ -106,11 +106,11 @@ var _ = Describe("VM Agent console and schedule compatibility", Label("agent-con
 			if device == nil || device.Status == nil {
 				return false
 			}
-			condition := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceOneTimeWindowsCompatible)
+			condition := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceAgentCompatible)
 			return device.Status.Config.RenderedVersion == strconv.Itoa(admittedVersion) &&
 				condition != nil &&
 				condition.Status == v1beta1.ConditionStatusFalse &&
-				condition.Reason == v1beta1.OneTimeWindowsUnsupportedReason
+				condition.Reason == "UnsupportedCapabilities"
 		}, "45s")
 	})
 })
