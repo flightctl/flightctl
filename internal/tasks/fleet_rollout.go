@@ -315,7 +315,8 @@ func (f FleetRolloutsLogic) updateDeviceToFleetTemplate(ctx context.Context, dev
 	newDeviceSpec, depRefs, errs := assembleDesiredSpec(device, templateVersion)
 	if len(errs) > 0 {
 		annotations := map[string]string{
-			domain.DeviceAnnotationLastRolloutError: errors.Join(errs...).Error(),
+			domain.DeviceAnnotationLastRolloutError:                errors.Join(errs...).Error(),
+			domain.DeviceAnnotationLastRolloutErrorTemplateVersion: *templateVersion.Metadata.Name,
 		}
 		status := f.deviceSvc.UpdateDeviceAnnotations(ctx, f.orgId, *device.Metadata.Name, annotations, nil)
 		if status.Code != http.StatusOK {
@@ -1063,7 +1064,7 @@ func (f FleetRolloutsLogic) replaceHTTPConfigParameters(device *domain.Device, c
 func (f FleetRolloutsLogic) updateDeviceInStore(ctx context.Context, device *domain.Device, newDeviceSpec *domain.DeviceSpec, templateVersionName string, delayDeviceRender bool, refs []model.DependencyRef) error {
 	var status domain.Status
 	setAnnotations := map[string]string{domain.DeviceAnnotationTemplateVersion: templateVersionName}
-	deleteAnnotations := []string{domain.DeviceAnnotationLastRolloutError}
+	deleteAnnotations := []string{domain.DeviceAnnotationLastRolloutError, domain.DeviceAnnotationLastRolloutErrorTemplateVersion}
 	if delayDeviceRender {
 		setAnnotations[domain.DeviceAnnotationFleetRolloutRenderHold] = templateVersionName
 	} else {
