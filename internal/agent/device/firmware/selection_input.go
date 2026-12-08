@@ -30,6 +30,10 @@ func attachSelectionInput(ctx context.Context, call phaseInvocation, spec api.Fi
 	if err != nil || int64(len(intent)) >= maxBytes {
 		return phaseInvocation{}, &nvidia.SelectionError{Reason: "InvalidVersionConstraints"}
 	}
+	intentDigest := policy.Hash(intent)
+	if id.IntentDigest != "" && id.IntentDigest != intentDigest {
+		return phaseInvocation{}, &nvidia.SelectionError{Reason: "AttemptStateUnavailable"}
+	}
 	evidence, err := probe.ReadFirmwareEvidence(ctx, maxBytes-int64(len(intent)))
 	if err != nil {
 		return phaseInvocation{}, &nvidia.SelectionError{Reason: "EvidenceUnavailable"}
@@ -42,7 +46,7 @@ func attachSelectionInput(ctx context.Context, call phaseInvocation, spec api.Fi
 	if err != nil || int64(len(data)) > maxBytes {
 		return phaseInvocation{}, &nvidia.SelectionError{Reason: "EvidenceUnavailable"}
 	}
-	id.IntentDigest = policy.Hash(intent)
+	id.IntentDigest = intentDigest
 	id.SelectionInputDigest = policy.Hash(data)
 	call.request.SelectionInput = data
 	return call, nil
@@ -65,7 +69,10 @@ func (r *phaseRunner) prepareSelection(ctx context.Context, call phaseInvocation
 		return phaseResult{}, err
 	}
 	if failure := selectionFailure(result); failure != nil {
-		evidence, _ := json.Marshal(failure)
+		evidence, err := json.Marshal(failure)
+		if err != nil {
+			evidence = []byte(`{"reason":"FirmwareNotSupported"}`)
+		}
 		return phaseResult{Identity: result.Identity, Kind: phaseFailed, Evidence: evidence}, failure
 	}
 	return result, nil

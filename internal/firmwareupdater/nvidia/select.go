@@ -202,9 +202,10 @@ func selectComponent(intent api.FirmwareComponentSpec, guid string, resource Res
 			!slices.ContainsFunc(allBounds, func(item bounds) bool { return !item.contains(version) })
 	}
 	pinned := func(digest string) bool { return intent.ArtifactDigest == nil || *intent.ArtifactDigest == digest }
-	overlayActive := !slices.ContainsFunc(capsuleOverlays, func(name string) bool { return platform.ActiveOverlays[name] == "" })
-	if !latest && eligible(resource.Installed) && digestPattern.MatchString(resource.VerifiedDigest) && pinned(resource.VerifiedDigest) && overlayActive {
-		return SelectedArtifact{Kind: "component", Name: intent.Name, Version: resource.Installed.String(), Digest: resource.VerifiedDigest, ResourceGUID: guid}, Release{}, nil
+	installedRelease := releaseMatchingInstalledOverlays(resource, platform, releases, eligible, pinned, capsuleOverlays)
+	if !latest && (len(capsuleOverlays) == 0 || installedRelease.Component != "") &&
+		digestPattern.MatchString(resource.VerifiedDigest) && pinned(resource.VerifiedDigest) {
+		return SelectedArtifact{Kind: "component", Name: intent.Name, Version: resource.Installed.String(), Digest: resource.VerifiedDigest, ResourceGUID: guid}, installedRelease, nil
 	}
 	var best Release
 	var highest Version
@@ -234,6 +235,27 @@ func selectComponent(intent api.FirmwareComponentSpec, guid string, resource Res
 		member.Artifact = &best.Artifact
 	}
 	return member, best, nil
+}
+
+func releaseMatchingInstalledOverlays(resource Resource, platform Platform, releases []Release,
+	eligible func(Version) bool, pinned func(string) bool, capsuleOverlays []string) Release {
+	for _, release := range releases {
+		version, _ := ParseVersion(release.Version) // Config.Validate checked every release.
+		if version != resource.Installed || !slices.Contains(release.Profiles, platform.Profile) ||
+			!pinned(release.Artifact.Digest) || !eligible(version) || release.Artifact.Digest != resource.VerifiedDigest ||
+			!overlaysMatchRelease(release, capsuleOverlays, platform.ActiveOverlays) {
+			continue
+		}
+		return release
+	}
+	return Release{}
+}
+
+func overlaysMatchRelease(release Release, capsuleOverlays []string, activeOverlays map[string]string) bool {
+	return !slices.ContainsFunc(capsuleOverlays, func(name string) bool {
+		active, found := activeOverlays[name]
+		return !found || active == "" || includedDigest(release, name) != active
+	})
 }
 
 func includedDigest(release Release, overlay string) string {

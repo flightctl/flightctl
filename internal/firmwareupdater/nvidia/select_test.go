@@ -210,20 +210,35 @@ func TestSelectExternalOverlaysInStableOrder(t *testing.T) {
 	require.Equal(t, signature.Digest, got.Artifacts[1].Signature.Digest)
 }
 
-func TestSelectRetainsCurrentCapsuleOverlayIdentity(t *testing.T) {
-	config := fixtureConfig()
-	config.Overlays = []nvidia.Overlay{{Name: "carrier", CapsuleRef: "system"}}
-	digest := "sha256:" + strings.Repeat("b", 64)
-	intent := nvidia.SelectionIntent{Profile: "fixture",
-		Components: []api.FirmwareComponentSpec{{Name: "system", Version: api.FirmwareVersionConstraints{Minimum: ptr.To("36.4.9")}}},
-		Overlays:   []api.FirmwareOverlaySpec{{Name: "carrier", CompatibleFirmware: []api.FirmwareOverlayCompatibility{{Component: "system"}}}},
+func TestSelectComparesCurrentCapsuleOverlayIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		active     string
+		wantChange bool
+	}{
+		{name: "When the active digest matches its release it should retain the current tree", active: "sha256:" + strings.Repeat("a", 64)},
+		{name: "When the same-name overlay has another digest it should select the release tree", active: "sha256:" + strings.Repeat("c", 64), wantChange: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := fixtureConfig()
+			firmwareDigest := "sha256:" + strings.Repeat("b", 64)
+			overlayDigest := "sha256:" + strings.Repeat("a", 64)
+			config.Releases[0].Version = "36.4.9"
+			config.Releases[0].Artifact.Digest = firmwareDigest
+			config.Releases[0].IncludedOverlays = []nvidia.IncludedOverlay{{Name: "carrier", Digest: overlayDigest}}
+			config.Overlays = []nvidia.Overlay{{Name: "carrier", CapsuleRef: "system"}}
+			intent := nvidia.SelectionIntent{Profile: "fixture",
+				Components: []api.FirmwareComponentSpec{{Name: "system", Version: api.FirmwareVersionConstraints{Minimum: ptr.To("36.4.9")}}},
+				Overlays:   []api.FirmwareOverlaySpec{{Name: "carrier", CompatibleFirmware: []api.FirmwareOverlayCompatibility{{Component: "system"}}}},
+			}
+			platform := nvidia.Platform{Profile: "fixture", Resources: map[string]nvidia.Resource{
+				resourceGUID: {Installed: nvidia.Version{36, 4, 9}, VerifiedDigest: firmwareDigest},
+			}, ActiveOverlays: map[string]string{"carrier": tc.active}}
+			got, err := nvidia.Select(intent, config, platform)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantChange, got.Changed)
+			require.Len(t, got.Artifacts, 2)
+			require.Equal(t, overlayDigest, got.Artifacts[1].Digest)
+		})
 	}
-	platform := nvidia.Platform{Profile: "fixture", Resources: map[string]nvidia.Resource{
-		resourceGUID: {Installed: nvidia.Version{36, 4, 9}, VerifiedDigest: digest},
-	}, ActiveOverlays: map[string]string{"carrier": digest}}
-	got, err := nvidia.Select(intent, config, platform)
-	require.NoError(t, err)
-	require.False(t, got.Changed)
-	require.Len(t, got.Artifacts, 2)
-	require.Equal(t, digest, got.Artifacts[1].Digest)
 }

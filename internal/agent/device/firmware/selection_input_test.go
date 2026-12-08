@@ -39,6 +39,9 @@ func TestAttachSelectionInput(t *testing.T) {
 		Overlays:   []api.FirmwareOverlaySpec{},
 	}
 	probe := &testEvidenceProbe{evidence: nvidia.PlatformEvidence{DMI: "fixture"}}
+	intent, err := json.Marshal(nvidia.SelectionIntent{Profile: spec.Profile, Components: spec.Components, Overlays: spec.Overlays})
+	require.NoError(t, err)
+	invocation.request.Identity.IntentDigest = policy.Hash(intent)
 	got, err := attachSelectionInput(t.Context(), invocation, spec, probe, d.Limits.MaxRequestBytes)
 	require.NoError(t, err)
 	validation, err := newPhaseValidationContext(m, d, got.request, nil)
@@ -90,6 +93,9 @@ func TestAttachSelectionInputRejectsInvalidLocalInputs(t *testing.T) {
 		{name: "When updater configuration differs from its digest it should reject", edit: func(_ *phaseInvocation, spec *api.FirmwareSpec, _ **testEvidenceProbe, _ *int64) {
 			spec.Updater.Config = map[string]any{"value": 2.0}
 		}, wantError: "AttemptStateUnavailable"},
+		{name: "When the supplied intent digest differs it should reject", edit: func(call *phaseInvocation, _ *api.FirmwareSpec, _ **testEvidenceProbe, _ *int64) {
+			call.request.Identity.IntentDigest = policy.Hash([]byte("different intent"))
+		}, wantError: "AttemptStateUnavailable"},
 		{name: "When canonical intent exceeds its budget it should reject before probing", edit: func(_ *phaseInvocation, _ *api.FirmwareSpec, _ **testEvidenceProbe, maxBytes *int64) {
 			*maxBytes = 1
 		}, wantError: "InvalidVersionConstraints"},
@@ -104,6 +110,7 @@ func TestAttachSelectionInputRejectsInvalidLocalInputs(t *testing.T) {
 			request.Identity.Action = phasePrepare
 			request.Identity.ObservationDigest = ""
 			request.Observation = nil
+			request.Identity.IntentDigest = ""
 			invocation := phaseInvocation{request: request}
 			spec := api.FirmwareSpec{
 				Profile: "fixture", Updater: api.FirmwareUpdaterSpec{Name: descriptor.Name, Version: descriptor.Version, Config: map[string]any{"value": 1.25}},
