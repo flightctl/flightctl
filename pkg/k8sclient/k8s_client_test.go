@@ -1,10 +1,35 @@
 package k8sclient
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"k8s.io/client-go/rest"
 )
+
+func TestGetSecret(t *testing.T) {
+	requests := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case requests <- r.Method + " " + r.URL.RequestURI():
+		default:
+			t.Error("unexpected subsequent Kubernetes request")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"apiVersion":"v1","kind":"Secret","data":{"key":"c2FtcGxl"}}`)
+	}))
+	defer server.Close()
+	client, err := newClient(&rest.Config{Host: server.URL})
+	require.NoError(t, err)
+	secret, err := client.GetSecret(t.Context(), "install", "pull-secret")
+	require.NoError(t, err)
+	require.Equal(t, "GET /api/v1/namespaces/install/secrets/pull-secret", <-requests)
+	require.Equal(t, []byte("sample"), secret.Data["key"])
+}
 
 func TestWithLabelSelector(t *testing.T) {
 	tests := []struct {
