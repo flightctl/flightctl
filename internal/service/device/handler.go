@@ -1048,9 +1048,9 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 			if !checkFirmwarePolicy {
 				return nil, false, domain.StatusNoContent()
 			}
-			result, status := h.loadRenderedDevice(ctx, orgId, name)
-			if status.Code != http.StatusOK {
-				return nil, false, status
+			result, err := h.loadRenderedDevice(ctx, orgId, name)
+			if err != nil {
+				return h.firmwarePolicyWhenRenderedUnavailable(ctx, orgId, name, err)
 			}
 			return nil, deviceRequiresFirmwarePolicy(result), domain.StatusNoContent()
 		}
@@ -1071,9 +1071,12 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 		}
 	}
 
-	result, status := h.loadRenderedDevice(ctx, orgId, name)
-	if status.Code != http.StatusOK {
-		return nil, false, status
+	result, err := h.loadRenderedDevice(ctx, orgId, name)
+	if err != nil {
+		if checkFirmwarePolicy {
+			return h.firmwarePolicyWhenRenderedUnavailable(ctx, orgId, name, err)
+		}
+		return nil, false, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 	}
 	policyRequired := checkFirmwarePolicy && deviceRequiresFirmwarePolicy(result)
 	if domain.IsDeviceEnrollmentHooksGated(result) {
@@ -1117,18 +1120,35 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 		// response through the regular watcher.
 		consoleResponse := renderedConsoleNotificationResponse(result)
 		h.clearConsoleNotification(ctx, orgId, name)
-		return consoleResponse, policyRequired, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+		return consoleResponse, policyRequired, domain.StatusOK()
 	}
-	return result, policyRequired, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+	return result, policyRequired, domain.StatusOK()
 }
 
-func (h *DeviceServiceHandler) loadRenderedDevice(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, domain.Status) {
+func (h *DeviceServiceHandler) loadRenderedDevice(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, error) {
 	result, err := h.deviceStore.GetRendered(ctx, orgId, name, nil, h.agentEndpoint)
 	if err != nil {
 		h.log.Errorf("GetRenderedDevice %s/%s: failed to get rendered device: %v", orgId, name, err)
-		return nil, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+		return nil, err
 	}
-	return result, domain.StatusOK()
+	return result, nil
+}
+
+// firmwarePolicyWhenRenderedUnavailable handles policy-check requests when
+// GetRendered cannot return a body. Firmware hold before the first render leaves
+// no renderedVersion annotation; ErrNoRenderedVersion must still surface stored
+// desired firmware so the agent can start its private policy receiver. The
+// response stays empty and does not write a rendered version or release the hold.
+func (h *DeviceServiceHandler) firmwarePolicyWhenRenderedUnavailable(ctx context.Context, orgId uuid.UUID, name string, renderErr error) (*domain.Device, bool, domain.Status) {
+	if !errors.Is(renderErr, flterrors.ErrNoRenderedVersion) {
+		return nil, false, common.StoreErrorToApiStatus(renderErr, false, domain.DeviceKind, &name)
+	}
+	current, err := h.deviceStore.Get(ctx, orgId, name)
+	if err != nil {
+		h.log.Errorf("GetRenderedDevice %s/%s: failed to read desired firmware for policy check: %v", orgId, name, err)
+		return nil, false, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+	}
+	return nil, deviceRequiresFirmwarePolicy(current), domain.StatusNoContent()
 }
 
 // deviceRequiresFirmwarePolicy reports whether stored desired firmware should

@@ -1731,6 +1731,47 @@ func TestGetRenderedDeviceWithFirmwarePolicyCheck(t *testing.T) {
 	}
 }
 
+func TestGetRenderedDeviceWithFirmwarePolicyCheck_NoRenderedVersion(t *testing.T) {
+	tests := []struct {
+		name     string
+		device   domain.Device
+		required bool
+	}{
+		{
+			name: "When firmware intent exists before the first render it should signal policy required",
+			device: domain.Device{
+				Metadata: domain.ObjectMeta{Name: lo.ToPtr("held-firmware")},
+				Spec:     &domain.DeviceSpec{Firmware: &domain.FirmwareSpec{Profile: "orin"}},
+			},
+			required: true,
+		},
+		{
+			name: "When no firmware intent exists without a rendered version it should not signal",
+			device: domain.Device{
+				Metadata: domain.ObjectMeta{Name: lo.ToPtr("unrendered")},
+			},
+			required: false,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, _, svc := newTestHandler()
+			ctx := context.Background()
+			orgId := uuid.New()
+			_, err := st.device.Create(ctx, orgId, &tt.device, nil)
+			require.NoError(t, err)
+			st.device.getRenderedErr = flterrors.ErrNoRenderedVersion
+
+			result, required, status := svc.GetRenderedDeviceWithFirmwarePolicyCheck(ctx, orgId, lo.FromPtr(tt.device.Metadata.Name), domain.GetRenderedDeviceParams{})
+			require.Equal(t, int32(http.StatusNoContent), status.Code)
+			require.Nil(t, result, "must not expose staged fields when no rendered version exists")
+			require.Equal(t, tt.required, required)
+			require.Equal(t, 1, st.device.getRenderedCalls)
+			require.Equal(t, 1, st.device.getCalls, "desired-intent probe runs only after ErrNoRenderedVersion")
+		})
+	}
+}
+
 func TestGetRenderedDevice_EnrollmentHooksGateWhenRenderedSpecIsUnavailable(t *testing.T) {
 	st, _, svc := newTestHandler()
 	ctx := context.Background()
