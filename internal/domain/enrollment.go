@@ -13,6 +13,7 @@ type EnrollmentRequestStatus = v1beta1.EnrollmentRequestStatus
 
 type EnrollmentRequestApproval = v1beta1.EnrollmentRequestApproval
 type EnrollmentRequestApprovalStatus = v1beta1.EnrollmentRequestApprovalStatus
+type EnrollmentRequestRejectionStatus = v1beta1.EnrollmentRequestRejectionStatus
 
 // ========== Enrollment Config ==========
 

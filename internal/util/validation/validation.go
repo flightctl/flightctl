@@ -458,6 +458,20 @@ func NormalizeEnrollmentCredentialAuditReason(reason string) (string, error) {
 	return reason, nil
 }
 
+// MaxEnrollmentRequestRejectionReasonCharacters bounds the optional actor-supplied
+// reason recorded for a rejected enrollment request.
+const MaxEnrollmentRequestRejectionReasonCharacters = 1024
+
+// NormalizeEnrollmentRequestRejectionReason trims an optional rejection reason and
+// validates its length. An empty result means the caller applies the default.
+func NormalizeEnrollmentRequestRejectionReason(reason string) (string, error) {
+	reason = strings.TrimSpace(reason)
+	if utf8.RuneCountInString(reason) > MaxEnrollmentRequestRejectionReasonCharacters {
+		return "", fmt.Errorf("reason must be at most %d characters", MaxEnrollmentRequestRejectionReasonCharacters)
+	}
+	return reason, nil
+}
+
 // TODO: this should log a warning if less than minExpirationSeconds using the configured logger
 func ValidateExpirationSeconds(e *int32) []error {
 	return nil
