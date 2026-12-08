@@ -692,11 +692,19 @@ func TestStatusClearsAnAllowListedValueWhenTheScriptIsMissingAfterReload(t *test
 
 func TestStatusReportsSelectedBuiltInSources(t *testing.T) {
 	require := require.New(t)
+	tmpDir := t.TempDir()
+	dataDir := filepath.Join("etc", "flightctl")
+	readWriter := fileio.NewReadWriter(
+		fileio.NewReader(fileio.WithReaderRootDir(tmpDir)),
+		fileio.NewWriter(fileio.WithWriterRootDir(tmpDir)),
+	)
+	require.NoError(readWriter.MkdirAll(dataDir, 0755))
+
 	manager := NewManager(
 		log.NewPrefixLogger("test"),
 		executer.NewCommonExecuter(),
-		fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()),
-		"etc/flightctl",
+		readWriter,
+		dataDir,
 		[]string{common.ArchitectureKey},
 		[]string{},
 		util.Duration(time.Second),
