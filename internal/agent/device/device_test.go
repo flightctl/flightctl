@@ -18,6 +18,7 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/dependency"
 	"github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
+	"github.com/flightctl/flightctl/internal/agent/device/firmware"
 	"github.com/flightctl/flightctl/internal/agent/device/hook"
 	imagepruning "github.com/flightctl/flightctl/internal/agent/device/image_pruning"
 	"github.com/flightctl/flightctl/internal/agent/device/lifecycle"
@@ -1580,4 +1581,58 @@ func expectRenderedResourceVersion(management *client.MockManagement, name strin
 	management.EXPECT().GetRenderedDevice(gomock.Any(), name, nil).Return(&v1beta1.Device{
 		Metadata: v1beta1.ObjectMeta{ResourceVersion: lo.ToPtr("1")},
 	}, http.StatusOK, nil).AnyTimes()
+}
+
+func TestSyncDeviceSpecHoldsFirmwareBeforeUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		prepare          func(*v1beta1.Device, *v1beta1.Device)
+		readinessMissing bool
+		localStatus      *v1beta1.DeviceStatus
+	}{
+		{name: "When desired firmware is present it should hold the update", prepare: func(_, desired *v1beta1.Device) {
+			desired.Spec.Firmware = &v1beta1.FirmwareSpec{}
+		}},
+		{name: "When a target removes managed firmware it should hold the update", prepare: func(current, _ *v1beta1.Device) {
+			current.Spec.Firmware = &v1beta1.FirmwareSpec{}
+		}},
+		{name: "When an attempt remains outstanding it should hold the update", prepare: func(current, _ *v1beta1.Device) {
+			current.Status = &v1beta1.DeviceStatus{Firmware: &v1beta1.FirmwareStatus{
+				Attempt: &v1beta1.FirmwareAttemptStatus{Phase: v1beta1.FirmwareAttemptPhaseAwaitingReboot},
+			}}
+		}},
+		{name: "When only local status has an outstanding attempt it should hold the update", localStatus: &v1beta1.DeviceStatus{
+			Firmware: &v1beta1.FirmwareStatus{Attempt: &v1beta1.FirmwareAttemptStatus{Phase: v1beta1.FirmwareAttemptPhaseStaging}},
+		}},
+		{name: "When the readiness manager is unavailable it should still hold firmware", readinessMissing: true, prepare: func(_, desired *v1beta1.Device) {
+			desired.Spec.Firmware = &v1beta1.FirmwareSpec{}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			specManager := spec.NewMockManager(ctrl)
+			statusManager := status.NewMockManager(ctrl)
+			current, desired := newVersionedDevice("1"), newVersionedDevice("2")
+			if tc.prepare != nil {
+				tc.prepare(current, desired)
+			}
+			if tc.localStatus != nil {
+				statusManager.EXPECT().Get(gomock.Any()).Return(tc.localStatus)
+			}
+			specManager.EXPECT().GetDesired(gomock.Any()).Return(desired, false, nil)
+			specManager.EXPECT().Read(spec.Current).Return(current, nil)
+			statusManager.EXPECT().UpdateCondition(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, c v1beta1.Condition) error {
+				require.Equal(t, "FirmwareAdmissionHeld", c.Reason)
+				return nil
+			})
+			a := &Agent{specManager: specManager, statusManager: statusManager, log: log.NewPrefixLogger("test")}
+			manager := firmware.NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) {
+				return systeminfo.FirmwareHostInfo{BootID: "boot"}, nil
+			}, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
+			if !tc.readinessMissing {
+				WithFirmwareReadiness(manager)(a)
+			}
+			a.syncDeviceSpec(context.Background())
+		})
+	}
 }

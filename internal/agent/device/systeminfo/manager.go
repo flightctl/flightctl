@@ -200,6 +200,9 @@ func (m *manager) Status(ctx context.Context, deviceStatus *v1beta1.DeviceStatus
 	m.applyGPU(&deviceStatus.SystemInfo)
 	m.applyKVM(&deviceStatus.SystemInfo)
 
+	oneTimeWindowsEligible := true
+	deviceStatus.SystemInfo.OneTimeWindowsEligible = &oneTimeWindowsEligible
+
 	return nil
 }
 

@@ -25,6 +25,7 @@ type DeviceIntegrityStatus = v1beta1.DeviceIntegrityStatus
 type DeviceIntegrityCheckStatus = v1beta1.DeviceIntegrityCheckStatus
 type DeviceLifecycleStatus = v1beta1.DeviceLifecycleStatus
 type DeviceUpdatedStatus = v1beta1.DeviceUpdatedStatus
+type DeviceUpdateContext = v1beta1.DeviceUpdateContext
 type DeviceResourceStatus = v1beta1.DeviceResourceStatus
 type DeviceLastSeen = v1beta1.DeviceLastSeen
 type DeviceOsStatus = v1beta1.DeviceOsStatus

@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -229,4 +230,28 @@ func TestManagementClient_GetRenderedDeviceReturnsConsoleOnly202(t *testing.T) {
 	require.Equal(http.StatusAccepted, statusCode)
 	require.NotNil(device)
 	require.Equal("true", (*device.Metadata.Annotations)[v1beta1.DeviceAnnotationRenderedConsoleOnly])
+}
+
+func TestUpdateDeviceStatusRecognizesFirmwareSequenceConflict(t *testing.T) {
+	for _, reason := range []string{v1beta1.StatusReasonFirmwareReportSequenceConflict, "Conflict"} {
+		t.Run(reason, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				_, err := fmt.Fprintf(w, `{"code":409,"reason":%q}`, reason)
+				require.NoError(t, err)
+			}))
+			defer server.Close()
+			config := &baseclient.Config{Service: baseclient.Service{Server: server.URL}}
+			httpClient, err := NewFromConfig(config, log.NewPrefixLogger("test"))
+			require.NoError(t, err)
+			err = NewManagement(httpClient, nil).UpdateDeviceStatus(context.Background(), "device", v1beta1.Device{})
+			require.Error(t, err)
+			if reason == v1beta1.StatusReasonFirmwareReportSequenceConflict {
+				require.ErrorIs(t, err, ErrFirmwareReportSequenceConflict)
+			} else {
+				require.NotErrorIs(t, err, ErrFirmwareReportSequenceConflict)
+			}
+		})
+	}
 }

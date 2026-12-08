@@ -1710,6 +1710,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Status'
+        "409":
+          description: Stale or conflicting firmware report sequence
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
         "429":
           description: Too Many Requests
           content:
@@ -8789,7 +8795,7 @@ components:
           $ref: "#/components/schemas/DeviceUpdatedStatusType"
         info:
           type: string
-          description: Human readable information about the last device update transition.
+          description: Human-readable detail about the current update status or last update outcome, including an available failure explanation.
     DeviceUpdateContext:
       type: string
       description: Reported terminal rollback result. Present only with an Updating condition whose status is False and reason is Error.
@@ -9652,11 +9658,20 @@ components:
         FirmwareStatus reports firmware support on the device, the current or most recent
         firmware attempt and the observed state of each firmware component and overlay.
       required:
-        - support
         - components
         - observedAt
         - bootID
       properties:
+        reportSequence:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Durable sequence for ordering firmware reports across boots. Required on full firmware status writes. Older stored statuses may omit it.
+        observedBootTimeNs:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Diagnostic monotonic nanoseconds since boot when the observation was collected.
         support:
           $ref: '#/components/schemas/FirmwareSupportStatus'
         attempt:
@@ -9679,8 +9694,8 @@ components:
       type: object
       description: >-
         FirmwareSupportStatus reports whether the agent can manage firmware on the device and
-        which updater releases it can run. Agents that support firmware report it even when no
-        firmware is managed.
+        which updater releases it can run. Agents report readiness even when no firmware is
+        managed. Omission of support from a firmware status means eligibility is unknown.
       required:
         - apiVersion
         - supported

@@ -49,15 +49,18 @@ type ResourceManager struct {
 	cpuMonitor    Monitor[CPUUsage]
 	diskMonitor   Monitor[DiskUsage]
 	memoryMonitor Monitor[MemoryUsage]
+	osMode        v1beta1.OsModeType
 	log           *log.PrefixLogger
 }
 
 // NewManager creates a new resource Manager.
 // statusChangeNotify is called (non-blocking) when a critical alert transitions
 // state. Pass nil to disable notifications.
+// osMode selects the default disk monitor path (package -> "/", otherwise "/sysroot").
 func NewManager(
 	log *log.PrefixLogger,
 	statusChangeNotify func(),
+	osMode v1beta1.OsModeType,
 ) Manager {
 	if statusChangeNotify == nil {
 		statusChangeNotify = func() {}
@@ -66,6 +69,7 @@ func NewManager(
 		cpuMonitor:    NewCPUMonitor(log, statusChangeNotify),
 		diskMonitor:   NewDiskMonitor(log, statusChangeNotify),
 		memoryMonitor: NewMemoryMonitor(log, statusChangeNotify),
+		osMode:        osMode,
 		log:           log,
 	}
 }
@@ -124,7 +128,7 @@ func (m *ResourceManager) ResetAlertDefaults() error {
 	}
 
 	// disk
-	diskMonitor, err := defaultDiskResourceMonitor()
+	diskMonitor, err := defaultDiskResourceMonitor(m.osMode)
 	if err != nil {
 		errs = append(errs, err)
 	}
@@ -441,7 +445,14 @@ func defaultCPUResourceMonitor() (*v1beta1.ResourceMonitor, error) {
 	return rm, err
 }
 
-func defaultDiskResourceMonitor() (*v1beta1.ResourceMonitor, error) {
+func defaultDiskMonitorPath(osMode v1beta1.OsModeType) string {
+	if osMode == v1beta1.OsModePackage {
+		return "/"
+	}
+	return "/sysroot"
+}
+
+func defaultDiskResourceMonitor(osMode v1beta1.OsModeType) (*v1beta1.ResourceMonitor, error) {
 	spec := v1beta1.DiskResourceMonitorSpec{
 		SamplingInterval: DefaultSamplingInterval.String(),
 		MonitorType:      DiskMonitorType,
@@ -459,7 +470,7 @@ func defaultDiskResourceMonitor() (*v1beta1.ResourceMonitor, error) {
 				Description: "", // use generated description
 			},
 		},
-		Path: "/sysroot",
+		Path: defaultDiskMonitorPath(osMode),
 	}
 	rm := &v1beta1.ResourceMonitor{}
 	err := rm.FromDiskResourceMonitorSpec(spec)

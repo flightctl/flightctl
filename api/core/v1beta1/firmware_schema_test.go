@@ -232,7 +232,7 @@ func TestFirmwareSchemaFieldConstraints(t *testing.T) {
 		{path: "spec.firmware.overlays[].compatibleFirmware[].exact", typ: openapi3.TypeString, minLength: 1},
 		{path: "spec.firmware.overlays[].compatibleFirmware[].minimum", typ: openapi3.TypeString, minLength: 1},
 		{path: "spec.firmware.overlays[].compatibleFirmware[].maximum", typ: openapi3.TypeString, minLength: 1},
-		{path: "status.firmware", typ: openapi3.TypeObject, required: []string{"support", "components", "observedAt", "bootID"}},
+		{path: "status.firmware", typ: openapi3.TypeObject, required: []string{"components", "observedAt", "bootID"}},
 		{path: "status.firmware.observedAt", typ: openapi3.TypeString, format: "date-time"},
 		{path: "status.firmware.bootID", typ: openapi3.TypeString, minLength: 1},
 		{path: "status.firmware.support", typ: openapi3.TypeObject, required: []string{"apiVersion", "supported", "updaters"}},

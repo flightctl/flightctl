@@ -132,6 +132,7 @@ var (
 	// policy
 	ErrDownloadPolicyNotReady = errors.New("download policy not ready")
 	ErrUpdatePolicyNotReady   = errors.New("update policy not ready")
+	ErrFirmwareAdmissionHeld  = errors.New("firmware admission held")
 	ErrInvalidPolicyType      = errors.New("invalid policy type")
 
 	// prefetch
@@ -317,6 +318,7 @@ var (
 		ErrDownloadPolicyNotReady: codes.FailedPrecondition,
 		ErrUpdatePolicyNotReady:   codes.FailedPrecondition,
 		ErrPrefetchNotReady:       codes.FailedPrecondition,
+		ErrFirmwareAdmissionHeld:  codes.FailedPrecondition,
 		ErrOCICollectorNotReady:   codes.FailedPrecondition,
 
 		// resource exhausted
@@ -508,7 +510,7 @@ func IsRetryable(err error) bool {
 		return true
 	case errors.Is(err, ErrNetwork):
 		return true
-	case errors.Is(err, ErrDownloadPolicyNotReady), errors.Is(err, ErrUpdatePolicyNotReady):
+	case errors.Is(err, ErrDownloadPolicyNotReady), errors.Is(err, ErrUpdatePolicyNotReady), errors.Is(err, ErrFirmwareAdmissionHeld):
 		return true
 	case errors.Is(err, ErrCriticalResourceAlert):
 		return true

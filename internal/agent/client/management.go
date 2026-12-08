@@ -15,9 +15,11 @@ import (
 var _ Management = (*management)(nil)
 
 var (
-	ErrEmptyResponse  = errors.New("empty response")
-	ErrDeviceNotFound = errors.New("device not found - certificate should be wiped and agent restarted")
-	ErrStatusConflict = errors.New("device status version conflict")
+	ErrFirmwareAttemptMissing         = errors.New("outstanding firmware attempt missing from report")
+	ErrFirmwareReportSequenceConflict = errors.New("firmware report sequence conflict")
+	ErrEmptyResponse                  = errors.New("empty response")
+	ErrDeviceNotFound                 = errors.New("device not found - certificate should be wiped and agent restarted")
+	ErrStatusConflict                 = errors.New("device status version conflict")
 )
 
 func NewManagement(
@@ -57,6 +59,12 @@ func (m *management) UpdateDeviceStatus(ctx context.Context, name string, device
 		defer func() { _ = resp.HTTPResponse.Body.Close() }()
 	}
 
+	if resp.JSON400 != nil && resp.JSON400.Reason == v1beta1.StatusReasonFirmwareAttemptMissing {
+		return ErrFirmwareAttemptMissing
+	}
+	if resp.JSON409 != nil && resp.JSON409.Reason == v1beta1.StatusReasonFirmwareReportSequenceConflict {
+		return ErrFirmwareReportSequenceConflict
+	}
 	if resp.StatusCode() != http.StatusOK {
 		if resp.StatusCode() == http.StatusConflict {
 			return fmt.Errorf("update device status failed: %s: %w", resp.Status(), ErrStatusConflict)
@@ -71,6 +79,11 @@ func (m *management) UpdateDeviceStatus(ctx context.Context, name string, device
 }
 
 func (m *management) PatchDeviceStatus(ctx context.Context, name string, patch v1beta1.PatchRequest, rcb ...client.RequestEditorFn) error {
+	_, err := m.PatchDeviceStatusWithResult(ctx, name, patch, rcb...)
+	return err
+}
+
+func (m *management) PatchDeviceStatusWithResult(ctx context.Context, name string, patch v1beta1.PatchRequest, rcb ...client.RequestEditorFn) (*v1beta1.Device, error) {
 	start := time.Now()
 	resp, err := m.client.PatchDeviceStatusWithApplicationJSONPatchPlusJSONBodyWithResponse(ctx, name, patch, rcb...)
 
@@ -79,17 +92,17 @@ func (m *management) PatchDeviceStatus(ctx context.Context, name string, patch v
 	}
 
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if resp.HTTPResponse != nil {
 		defer resp.HTTPResponse.Body.Close()
 	}
 
 	if resp.StatusCode() < 200 || resp.StatusCode() >= 300 {
-		return fmt.Errorf("patch device status failed: %s", resp.Status())
+		return nil, fmt.Errorf("patch device status failed: %s", resp.Status())
 	}
 
-	return nil
+	return resp.JSON200, nil
 }
 
 // GetRenderedDevice returns the rendered device spec for the given device

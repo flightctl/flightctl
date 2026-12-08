@@ -8,6 +8,7 @@ import (
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/client"
+	agentclient "github.com/flightctl/flightctl/internal/api/client/agent"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
@@ -492,4 +493,113 @@ func expectStatusResourceVersion(management *client.MockManagement) {
 	management.EXPECT().GetRenderedDevice(gomock.Any(), "test-device", nil).Return(&v1beta1.Device{
 		Metadata: v1beta1.ObjectMeta{ResourceVersion: lo.ToPtr("1")},
 	}, http.StatusOK, nil).AnyTimes()
+}
+
+func TestFirmwareConflictRetriesTelemetryAndRequestsSequenceRecovery(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		first error
+		retry error
+	}{
+		{name: "When firmware conflicts it should retry telemetry and reserve a new sequence", first: client.ErrFirmwareReportSequenceConflict},
+		{name: "When the telemetry retry fails it should return the failure", first: client.ErrFirmwareReportSequenceConflict, retry: errors.New("server unavailable")},
+		{name: "When a conflict is unrelated it should return the failure", first: errors.New("update device status failed: 409 Conflict")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			management := client.NewMockManagement(ctrl)
+			exporter := NewMockExporter(ctrl)
+			manager := NewManager("device", log.NewPrefixLogger("test"))
+			manager.SetClient(management)
+			management.EXPECT().GetRenderedDevice(gomock.Any(), "device", nil).Return(&v1beta1.Device{
+				Metadata: v1beta1.ObjectMeta{ResourceVersion: lo.ToPtr("1")},
+			}, http.StatusOK, nil)
+			manager.RegisterStatusExporter(exporter)
+			firmware := &v1beta1.FirmwareStatus{ReportSequence: lo.ToPtr(int64(1))}
+			exporter.EXPECT().Status(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, s *v1beta1.DeviceStatus, _ ...CollectorOpt) error {
+					s.Firmware = firmware
+					s.Os.Image = "current-image"
+					return nil
+				})
+			initial := management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
+				func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
+					require.Equal(t, firmware, d.Status.Firmware)
+					return test.first
+				})
+			if !errors.Is(test.first, client.ErrFirmwareReportSequenceConflict) {
+				require.ErrorIs(t, manager.Sync(context.Background()), test.first)
+				return
+			}
+			management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).After(initial).DoAndReturn(
+				func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
+					require.Nil(t, d.Status.Firmware)
+					require.Equal(t, "current-image", d.Status.Os.Image)
+					return test.retry
+				})
+			if test.retry != nil {
+				require.ErrorIs(t, manager.Sync(context.Background()), test.retry)
+				require.Nil(t, manager.lastStatus)
+			} else {
+				require.NoError(t, manager.Sync(context.Background()))
+				require.Nil(t, manager.lastStatus.Firmware)
+			}
+			require.Equal(t, firmware, manager.Get(context.Background()).Firmware)
+
+			recovered := &v1beta1.FirmwareStatus{ReportSequence: lo.ToPtr(int64(100))}
+			exporter.EXPECT().Status(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, s *v1beta1.DeviceStatus, options ...CollectorOpt) error {
+					var opts CollectorOpts
+					for _, option := range options {
+						option(&opts)
+					}
+					require.True(t, opts.RecoverFirmwareSequence)
+					s.Firmware = recovered
+					return nil
+				})
+			management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
+				func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
+					require.Equal(t, recovered, d.Status.Firmware)
+					return nil
+				})
+			require.NoError(t, manager.Sync(context.Background()))
+		})
+	}
+}
+
+func TestMissingFirmwareAttemptRetainsTelemetryAndClearsUnknownSupport(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	management := client.NewMockManagement(ctrl)
+	manager := NewManager("device", log.NewPrefixLogger("test"))
+	manager.SetClient(management)
+	management.EXPECT().GetRenderedDevice(gomock.Any(), "device", nil).Return(&v1beta1.Device{
+		Metadata: v1beta1.ObjectMeta{ResourceVersion: lo.ToPtr("1")},
+	}, http.StatusOK, nil)
+	report := &v1beta1.FirmwareStatus{BootID: "boot", ReportSequence: lo.ToPtr(int64(2))}
+	manager.device.Status.Firmware = report
+	stored := &v1beta1.FirmwareStatus{
+		ReportSequence: lo.ToPtr(int64(1)),
+		Support:        &v1beta1.FirmwareSupportStatus{Supported: true},
+		Attempt:        &v1beta1.FirmwareAttemptStatus{Phase: v1beta1.FirmwareAttemptPhaseStaging},
+	}
+	gomock.InOrder(
+		management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).Return(client.ErrFirmwareAttemptMissing),
+		management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
+			func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
+				require.Nil(t, d.Status.Firmware)
+				return nil
+			}),
+		management.EXPECT().PatchDeviceStatusWithResult(gomock.Any(), "device", v1beta1.PatchRequest{
+			{Op: v1beta1.Test, Path: "/metadata/name", Value: "device"},
+		}).Return(&v1beta1.Device{Status: &v1beta1.DeviceStatus{Firmware: stored}}, nil),
+		management.EXPECT().PatchDeviceStatusWithResult(gomock.Any(), "device", v1beta1.PatchRequest{
+			{Op: v1beta1.Test, Path: "/status/firmware", Value: stored},
+			{Op: v1beta1.Remove, Path: "/status/firmware/support"},
+			{Op: v1beta1.Replace, Path: "/status/firmware/bootID", Value: report.BootID},
+			{Op: v1beta1.Replace, Path: "/status/firmware/observedAt", Value: report.ObservedAt},
+			{Op: v1beta1.Add, Path: "/status/firmware/reportSequence", Value: int64(2)},
+		}).Return(nil, nil),
+	)
+	require.NoError(t, manager.Sync(context.Background()))
+	require.Nil(t, manager.lastStatus.Firmware)
 }
