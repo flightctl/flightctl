@@ -51,6 +51,7 @@ type Config struct {
 	DeltaGeneration            *deltaconfig.DeltaGenerationConfig `json:"deltaGeneration,omitempty"`
 	DependenciesSync           *DependenciesSyncConfig            `json:"dependenciesSync,omitempty"`
 	Encryption                 *EncryptionConfig                  `json:"encryption,omitempty"`
+	RegistryCredentials        *RegistryCredentialsConfig         `json:"registryCredentials,omitempty"`
 }
 
 // CryptoPolicyConfig contains cryptographic policy configuration for all protocols.
@@ -1760,6 +1761,10 @@ func Save(cfg *Config, cfgFile string) error {
 }
 
 func Validate(cfg *Config) error {
+	if err := cfg.RegistryCredentials.validate(); err != nil {
+		return err
+	}
+
 	allowedGitOpsIgnoreResourceUpdates := map[string]struct{}{
 		"/metadata/resourceVersion": {},
 	}
