@@ -551,10 +551,15 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			deviceNow, err := time.Parse(time.RFC3339, strings.TrimSpace(stdout.String()))
 			Expect(err).NotTo(HaveOccurred())
 
+			activeTimeZone := v1beta1.TimeZone("America/New_York")
+			activeLocation, err := time.LoadLocation(string(activeTimeZone))
+			Expect(err).NotTo(HaveOccurred())
+			activeStart := deviceNow.In(activeLocation).Add(-5 * time.Minute)
 			activeWindow := v1beta1.OneTimeWindow{
-				Date:               deviceNow.Add(-5 * time.Minute).Format("2006-01-02"),
-				StartTime:          deviceNow.Add(-5 * time.Minute).Format("15:04"),
+				Date:               activeStart.Format("2006-01-02"),
+				StartTime:          activeStart.Format("15:04"),
 				StartGraceDuration: "30m",
+				TimeZone:           &activeTimeZone,
 			}
 			expiredWindow := v1beta1.OneTimeWindow{
 				Date:               deviceNow.Add(-48 * time.Hour).Format("2006-01-02"),
@@ -619,6 +624,77 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			Expect(currentVersion).To(BeNumerically("<", activeVersion))
 			Expect(expiredVersion).To(BeNumerically(">", activeVersion))
 		})
+
+		It("When an agent omits one-time-window capability it should block the rendered schedule", Label("agent", "slow"), func() {
+			harness := e2e.GetWorkerHarness()
+			device, err := harness.GetDevice(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(device).NotTo(BeNil())
+			if device.Status != nil && device.Status.Capabilities != nil && device.Status.Capabilities.OneTimeWindowsEligible != nil {
+				Skip("requires a legacy agent fixture that omits one-time-window capability")
+			}
+
+			currentVersion, err := harness.GetCurrentDeviceRenderedVersion(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+
+			By("verifying the agent omits the one-time-window capability")
+			Eventually(func() bool {
+				device, err := harness.GetDevice(deviceId)
+				return err == nil && device != nil && device.Status != nil &&
+					(device.Status.Capabilities == nil || device.Status.Capabilities.OneTimeWindowsEligible == nil)
+			}, TIMEOUT).Should(BeTrue())
+
+			windowDate := time.Now().UTC().Format("2006-01-02")
+			window := v1beta1.OneTimeWindow{
+				Date:               windowDate,
+				StartTime:          "00:00",
+				StartGraceDuration: "1h",
+			}
+			timeZone := v1beta1.TimeZone("UTC")
+
+			By("applying a device spec containing a one-time update schedule")
+			err = harness.UpdateDeviceWithRetries(deviceId, func(device *v1beta1.Device) {
+				if device.Spec == nil {
+					device.Spec = &v1beta1.DeviceSpec{}
+				}
+				device.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{
+					DownloadSchedule: &v1beta1.UpdateSchedule{
+						TimeZone:       &timeZone,
+						OneTimeWindows: &[]v1beta1.OneTimeWindow{window},
+					},
+					UpdateSchedule: &v1beta1.UpdateSchedule{
+						TimeZone:       &timeZone,
+						OneTimeWindows: &[]v1beta1.OneTimeWindow{window},
+					},
+				}
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			By("waiting for the service to report the missing capability")
+			harness.WaitForDeviceContents(deviceId, "device should be blocked by missing one-time-window capability", func(device *v1beta1.Device) bool {
+				if device == nil || device.Status == nil {
+					return false
+				}
+				condition := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceOneTimeWindowsCompatible)
+				return condition != nil &&
+					condition.Status == v1beta1.ConditionStatusFalse &&
+					condition.Reason == v1beta1.OneTimeWindowsUnsupportedReason &&
+					condition.Message == "Agent does not support one-time maintenance windows"
+			}, TIMEOUT)
+
+			blockedDevice, err := harness.GetDevice(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(blockedDevice.Spec.UpdatePolicy).NotTo(BeNil())
+			Expect(blockedDevice.Spec.UpdatePolicy.DownloadSchedule).NotTo(BeNil())
+			Expect(blockedDevice.Spec.UpdatePolicy.DownloadSchedule.OneTimeWindows).NotTo(BeNil())
+			Expect(*blockedDevice.Spec.UpdatePolicy.DownloadSchedule.OneTimeWindows).To(ConsistOf(window))
+			Expect(blockedDevice.Spec.UpdatePolicy.UpdateSchedule).NotTo(BeNil())
+			Expect(blockedDevice.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows).NotTo(BeNil())
+			Expect(*blockedDevice.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows).To(ConsistOf(window))
+			Expect(blockedDevice.Status).NotTo(BeNil())
+			Expect(blockedDevice.Status.Config.RenderedVersion).To(Equal(strconv.Itoa(currentVersion)))
+		})
+
 		It("Should not crash in case of unexpected services configs", Label("78711", "sanity", "agent"), func() {
 			// Get harness directly - no shared package-level variable
 			harness := e2e.GetWorkerHarness()
