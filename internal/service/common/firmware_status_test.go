@@ -504,14 +504,14 @@ func toPtr[T any](v T) *T { return &v }
 
 func firmwareAttempt(id string, phase domain.FirmwareAttemptPhase) *domain.FirmwareStatus {
 	return &domain.FirmwareStatus{
-		Support: domain.FirmwareSupportStatus{ApiVersion: 1},
+		Support: &domain.FirmwareSupportStatus{ApiVersion: 1},
 		Attempt: &domain.FirmwareAttemptStatus{Id: id, Phase: phase, Recovery: []domain.FirmwareRecoveryAction{}},
 	}
 }
 
 func TestCheckFirmwareAttemptRetained(t *testing.T) {
 	const erasure = "status.firmware.attempt: cannot erase an outstanding attempt"
-	withoutAttempt := &domain.FirmwareStatus{Support: domain.FirmwareSupportStatus{ApiVersion: 1}}
+	withoutAttempt := &domain.FirmwareStatus{Support: &domain.FirmwareSupportStatus{ApiVersion: 1}}
 	tests := []struct {
 		name      string
 		stored    *domain.FirmwareStatus

@@ -217,6 +217,12 @@ paths:
             application/json:
               schema:
                 $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Status'
+        "409":
+          description: Stale or conflicting firmware report sequence
+          content:
+            application/json:
+              schema:
+                $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Status'
         "429":
           description: Too Many Requests
           content:
@@ -268,6 +274,12 @@ paths:
                 $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Status'
         "404":
           description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Status'
+        "409":
+          description: Stale or conflicting firmware report sequence
           content:
             application/json:
               schema:
