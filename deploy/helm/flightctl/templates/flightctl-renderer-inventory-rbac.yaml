@@ -1,0 +1,52 @@
+{{/*
+Read access to the pods of every namespace that can hold a service which
+parses or renders a fleet template.
+
+A service that is about to accept a fleet template using a function older
+builds cannot evaluate has to know which renderers are running. It establishes
+that from the pods of those namespaces, matched by the same flightctl.service
+label the renderer Deployments already select on, so a renderer this chart
+created cannot be missed.
+
+A Role and a RoleBinding are created in each such namespace, because the API
+stays in the release namespace while the other services move to the internal
+namespace when one is configured, and every renderer has to be able to read
+both. The grant is namespaced rather than cluster-wide and allows reading
+pods and nothing else: no write verb, and no other resource.
+*/}}
+{{- $accounts := include "flightctl.rendererServiceAccounts" . | fromYamlArray }}
+{{- range $index, $namespace := include "flightctl.rendererNamespaces" . | fromYamlArray }}
+{{- if $index }}
+---
+{{- end }}
+kind: Role
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: flightctl-renderer-inventory
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "flightctl.standardLabels" $ | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+
+---
+kind: RoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: flightctl-renderer-inventory
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "flightctl.standardLabels" $ | nindent 4 }}
+subjects:
+  {{- range $account := $accounts }}
+  - kind: ServiceAccount
+    name: {{ $account.name }}
+    namespace: {{ $account.namespace }}
+  {{- end }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: flightctl-renderer-inventory
+{{- end }}

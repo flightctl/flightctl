@@ -3,6 +3,7 @@ package kvstore
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
@@ -24,6 +25,9 @@ type KVStore interface {
 	SetNX(ctx context.Context, key string, value []byte) (bool, error)
 	SetIfGreater(ctx context.Context, key string, newVal int64) (bool, error)
 	Get(ctx context.Context, key string) ([]byte, error)
+	// ListByPrefix returns every unexpired key starting with prefix, with its
+	// value. A key that expires while the scan is running is simply absent.
+	ListByPrefix(ctx context.Context, prefix string) (map[string][]byte, error)
 	GetOrSetNX(ctx context.Context, key string, value []byte) ([]byte, error)
 	DeleteKeysForTemplateVersion(ctx context.Context, key string) error
 	DeleteAllKeys(ctx context.Context) error
@@ -147,6 +151,58 @@ func (s *kvStore) Get(ctx context.Context, key string) ([]byte, error) {
 		return nil, fmt.Errorf("failed getting key: %w", err)
 	}
 	return result, nil
+}
+
+// listByPrefixScanCount is the amount of work each SCAN step asks the server
+// for. It bounds how long any one call occupies the server while keeping the
+// number of round trips small for the short key spaces this is used on.
+const listByPrefixScanCount = 256
+
+// ListByPrefix returns every unexpired key starting with prefix, with its
+// value.
+//
+// SCAN is used rather than KEYS so that a large key space cannot block the
+// server. SCAN gives no point-in-time snapshot: a key added or removed during
+// the scan may or may not appear. Callers use this for liveness evidence,
+// where a key that is racing its own expiry is correctly treated as absent.
+func (s *kvStore) ListByPrefix(ctx context.Context, prefix string) (map[string][]byte, error) {
+	if prefix == "" {
+		return nil, fmt.Errorf("refusing to scan the key-value store without a prefix")
+	}
+
+	results := map[string][]byte{}
+	iter := s.client.Scan(ctx, 0, escapeGlobPattern(prefix)+"*", listByPrefixScanCount).Iterator()
+	for iter.Next(ctx) {
+		key := iter.Val()
+		value, err := s.client.Get(ctx, key).Bytes()
+		if err == redis.Nil {
+			// The key expired between being listed and being read.
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed getting key %s: %w", key, err)
+		}
+		results[key] = value
+	}
+	if err := iter.Err(); err != nil {
+		return nil, fmt.Errorf("failed scanning keys with prefix %s: %w", prefix, err)
+	}
+	return results, nil
+}
+
+// escapeGlobPattern quotes the characters SCAN treats as pattern syntax, so a
+// prefix is matched literally.
+func escapeGlobPattern(prefix string) string {
+	var escaped strings.Builder
+	escaped.Grow(len(prefix))
+	for _, r := range prefix {
+		switch r {
+		case '*', '?', '[', ']', '^', '\\':
+			escaped.WriteByte('\\')
+		}
+		escaped.WriteRune(r)
+	}
+	return escaped.String()
 }
 
 func (s *kvStore) GetOrSetNX(ctx context.Context, key string, value []byte) ([]byte, error) {

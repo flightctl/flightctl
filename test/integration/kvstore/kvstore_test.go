@@ -3,6 +3,7 @@ package kvstore_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/kvstore"
@@ -189,5 +190,82 @@ var _ = Describe("FleetSelector", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(ret).To(BeEmpty())
 		})
+	})
+})
+
+// ListByPrefix is exercised against a real server because its behaviour comes
+// from SCAN and from how the prefix is turned into a match pattern, neither of
+// which an in-memory stand-in reproduces.
+var _ = Describe("ListByPrefix", func() {
+	var (
+		ctx     context.Context
+		kvStore kvstore.KVStore
+		log     *logrus.Logger
+		prefix  string
+	)
+
+	BeforeEach(func() {
+		ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
+		log = flightlog.InitLogs()
+		var err error
+		kvStore, err = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(kvStore.DeleteAllKeys(ctx)).To(Succeed())
+		prefix = "listbyprefix-test/" + uuid.NewString() + "/"
+	})
+
+	AfterEach(func() {
+		if kvStore != nil {
+			kvStore.Close()
+		}
+	})
+
+	It("returns only the keys under the prefix, with their values", func() {
+		Expect(kvStore.Set(ctx, prefix+"a", []byte("first"), 0)).To(Succeed())
+		Expect(kvStore.Set(ctx, prefix+"b", []byte("second"), 0)).To(Succeed())
+		Expect(kvStore.Set(ctx, "other/c", []byte("third"), 0)).To(Succeed())
+
+		entries, err := kvStore.ListByPrefix(ctx, prefix)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(entries).To(HaveLen(2))
+		Expect(entries).To(HaveKeyWithValue(prefix+"a", []byte("first")))
+		Expect(entries).To(HaveKeyWithValue(prefix+"b", []byte("second")))
+	})
+
+	It("omits a key whose expiry has passed", func() {
+		Expect(kvStore.Set(ctx, prefix+"short", []byte("gone soon"), time.Second)).To(Succeed())
+		Expect(kvStore.Set(ctx, prefix+"long", []byte("still here"), time.Minute)).To(Succeed())
+
+		Eventually(func() map[string][]byte {
+			entries, err := kvStore.ListByPrefix(ctx, prefix)
+			Expect(err).ToNot(HaveOccurred())
+			return entries
+		}, 10*time.Second, 250*time.Millisecond).Should(And(
+			HaveLen(1), HaveKey(prefix+"long"),
+		))
+	})
+
+	It("treats pattern characters in the prefix literally", func() {
+		// A prefix holding glob syntax must match itself, not act as a
+		// wildcard that reaches keys belonging to something else.
+		literal := prefix + "a[0]*?/"
+		Expect(kvStore.Set(ctx, literal+"x", []byte("mine"), 0)).To(Succeed())
+		Expect(kvStore.Set(ctx, prefix+"a0/x", []byte("not mine"), 0)).To(Succeed())
+
+		entries, err := kvStore.ListByPrefix(ctx, literal)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(entries).To(HaveLen(1))
+		Expect(entries).To(HaveKeyWithValue(literal+"x", []byte("mine")))
+	})
+
+	It("returns nothing for a prefix with no keys", func() {
+		entries, err := kvStore.ListByPrefix(ctx, prefix+"absent/")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(entries).To(BeEmpty())
+	})
+
+	It("refuses to scan without a prefix", func() {
+		_, err := kvStore.ListByPrefix(ctx, "")
+		Expect(err).To(HaveOccurred())
 	})
 })

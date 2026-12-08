@@ -118,6 +118,20 @@ service:
 #       # re-enabling resumes where it stopped. Defaults to true.
 #       enabled: true
 
+# Renderer capability gating. The services work out among themselves which
+# fleet template functions every running renderer supports, so installing and
+# upgrading need nothing here. These keys only tune timing, or withhold a
+# capability ahead of a planned downgrade.
+# rendererCapability:
+#   # How often each service republishes its renderer support report.
+#   reportInterval: 10s
+#   # How long a capability decision is reused before it is derived again.
+#   cacheTTL: 10s
+#   # Withhold every gated capability before downgrading to a service version
+#   # that cannot evaluate it. This only ever withholds a capability; there is
+#   # no value of it that turns one on, so it is never part of an upgrade.
+#   plannedDowngrade: false
+
 grafana:
   oauth:
     enabled:

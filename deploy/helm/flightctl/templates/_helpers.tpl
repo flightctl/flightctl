@@ -1141,3 +1141,85 @@ firmwareUpdaterCatalogFile: /etc/flightctl/firmware/updaters.yaml
         path: updaters.yaml
 {{- end -}}
 {{- end -}}
+
+
+{{/*
+Renderer capability configuration, shared by every service that parses or
+renders a fleet template.
+
+The topology is fixed to kubernetes because this chart is the Kubernetes
+deployment: the gate establishes the running renderers from the pods of this
+namespace, using the same flightctl.service label the renderer Deployments
+already select on. Nothing here asserts that a renderer supports anything;
+each process reports that for itself.
+*/}}
+{{- define "flightctl.rendererCapabilityConfig" -}}
+{{- $rc := .Values.rendererCapability | default dict -}}
+rendererCapability:
+    topology: kubernetes
+    namespaces:
+    {{- range include "flightctl.rendererNamespaces" . | fromYamlArray }}
+        - {{ . | quote }}
+    {{- end }}
+    {{- with $rc.reportInterval }}
+    reportInterval: {{ . | quote }}
+    {{- end }}
+    {{- with $rc.cacheTTL }}
+    cacheTTL: {{ . | quote }}
+    {{- end }}
+    {{- if $rc.plannedDowngrade }}
+    plannedDowngrade: true
+    {{- end }}
+{{- end -}}
+
+
+{{/*
+Downward API environment giving a renderer the identity its support report is
+published under. The gate lists pods and matches them to reports by pod name,
+so the two must agree.
+*/}}
+{{- define "flightctl.rendererIdentityEnv" -}}
+- name: POD_NAME
+  valueFrom:
+    fieldRef:
+      fieldPath: metadata.name
+- name: POD_NAMESPACE
+  valueFrom:
+    fieldRef:
+      fieldPath: metadata.namespace
+{{- end -}}
+
+
+{{/*
+Every namespace that can hold a service which parses or renders a fleet
+template.
+
+The API stays in the release namespace because it is user-facing, while the
+worker, periodic and delta-worker services move to the internal namespace
+when one is configured. Both therefore have to be listed: a renderer in a
+namespace nobody lists is invisible to the inventory, and an inventory with a
+blind spot would look complete while an older service was still running in
+it.
+*/}}
+{{- define "flightctl.rendererNamespaces" -}}
+{{- $namespaces := list .Release.Namespace -}}
+{{- with .Values.global.internalNamespace -}}
+{{- $namespaces = append $namespaces . -}}
+{{- end -}}
+{{- uniq $namespaces | toYaml -}}
+{{- end -}}
+
+
+{{/*
+The service accounts of the services that parse or render a fleet template,
+each with the namespace it is actually created in.
+*/}}
+{{- define "flightctl.rendererServiceAccounts" -}}
+{{- $internal := default .Release.Namespace .Values.global.internalNamespace -}}
+{{- $accounts := list
+      (dict "name" "flightctl-api" "namespace" .Release.Namespace)
+      (dict "name" "flightctl-worker" "namespace" $internal)
+      (dict "name" "flightctl-periodic" "namespace" $internal)
+      (dict "name" "flightctl-delta-worker" "namespace" $internal) -}}
+{{- toYaml $accounts -}}
+{{- end -}}

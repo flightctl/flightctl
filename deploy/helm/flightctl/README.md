@@ -468,6 +468,10 @@ For more detailed configuration options, see the [Values](#values) section below
 | remoteAccess.image.tag | string | `""` | Remote access image tag (leave empty to use chart appVersion) |
 | remoteAccess.logLevel | string | `"info"` | Log level for the remote access service |
 | remoteAccess.resources | object | `{"limits":{"cpu":"500m","memory":"256Mi"},"requests":{"cpu":"100m","memory":"128Mi"}}` | Resource requests and limits for the remote access container |
+| rendererCapability | object | `{"cacheTTL":"10s","plannedDowngrade":false,"reportInterval":"10s"}` | Renderer capability gating. Needs no action on deploy or upgrade. |
+| rendererCapability.cacheTTL | string | `"10s"` | How long a capability decision is reused before it is derived again (Go duration). |
+| rendererCapability.plannedDowngrade | bool | `false` | Withhold every gated capability ahead of a downgrade to a service version that cannot evaluate it. Only ever withholds; never enables. |
+| rendererCapability.reportInterval | string | `"10s"` | How often each service republishes its renderer support report (Go duration). |
 | telemetryGateway.additionalRouteLabels | string | `nil` |  |
 | telemetryGateway.extraEnvs | list | `[]` | Extra environment variables for the telemetry gateway container. Use to inject secrets for forward header values via ${VAR} expansion. |
 | telemetryGateway.extraVolumeMounts | list | `[]` | Extra volume mounts for the telemetry gateway container. Use to mount TLS certificates for mTLS forward connections. |

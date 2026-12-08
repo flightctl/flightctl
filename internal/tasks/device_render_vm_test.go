@@ -169,6 +169,16 @@ func (f *fakeKVStore) Get(_ context.Context, key string) ([]byte, error) {
 	return f.data[key], nil
 }
 
+func (f *fakeKVStore) ListByPrefix(_ context.Context, prefix string) (map[string][]byte, error) {
+	out := map[string][]byte{}
+	for key, value := range f.data {
+		if strings.HasPrefix(key, prefix) {
+			out[key] = value
+		}
+	}
+	return out, nil
+}
+
 var _ kvstore.KVStore = (*fakeKVStore)(nil)
 
 // ─── renderVmApplication ──────────────────────────────────────────────────────

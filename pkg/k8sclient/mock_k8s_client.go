@@ -56,6 +56,21 @@ func (mr *MockK8SClientMockRecorder) GetSecret(ctx, namespace, name any) *gomock
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetSecret", reflect.TypeOf((*MockK8SClient)(nil).GetSecret), ctx, namespace, name)
 }
 
+// ListPods mocks base method.
+func (m *MockK8SClient) ListPods(ctx context.Context, namespace, labelSelector string) (*v1.PodList, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ListPods", ctx, namespace, labelSelector)
+	ret0, _ := ret[0].(*v1.PodList)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ListPods indicates an expected call of ListPods.
+func (mr *MockK8SClientMockRecorder) ListPods(ctx, namespace, labelSelector any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ListPods", reflect.TypeOf((*MockK8SClient)(nil).ListPods), ctx, namespace, labelSelector)
+}
+
 // ListProjects mocks base method.
 func (m *MockK8SClient) ListProjects(ctx context.Context, token string, opts ...ListProjectsOption) ([]byte, error) {
 	m.ctrl.T.Helper()

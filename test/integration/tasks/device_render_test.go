@@ -79,6 +79,10 @@ func (m *failingK8sClient) GetSecret(ctx context.Context, namespace, name string
 	return nil, fmt.Errorf("secret %s/%s not found", namespace, name)
 }
 
+func (m *failingK8sClient) ListPods(ctx context.Context, namespace, labelSelector string) (*corev1.PodList, error) {
+	return nil, fmt.Errorf("k8s client failure")
+}
+
 func (m *failingK8sClient) PostCRD(ctx context.Context, crdGVK string, body []byte, opts ...k8sclient.Option) ([]byte, error) {
 	return nil, nil
 }
@@ -93,6 +97,10 @@ func (m *failingK8sClient) ListProjects(ctx context.Context, token string, opts 
 
 func (m *failingK8sClient) ListRoleBindingsForUser(ctx context.Context, namespace, username string, groups []string) ([]string, error) {
 	return nil, nil
+}
+
+func (m *mockK8sClient) ListPods(ctx context.Context, namespace, labelSelector string) (*corev1.PodList, error) {
+	return &corev1.PodList{}, nil
 }
 
 func (m *mockK8sClient) PostCRD(ctx context.Context, crdGVK string, body []byte, opts ...k8sclient.Option) ([]byte, error) {

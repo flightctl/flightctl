@@ -51,6 +51,147 @@ type Config struct {
 	DeltaGeneration            *deltaconfig.DeltaGenerationConfig `json:"deltaGeneration,omitempty"`
 	DependenciesSync           *DependenciesSyncConfig            `json:"dependenciesSync,omitempty"`
 	Encryption                 *EncryptionConfig                  `json:"encryption,omitempty"`
+	RendererCapability         *RendererCapabilityConfig          `json:"rendererCapability,omitempty"`
+}
+
+// RendererTopology names the way a deployment runs its renderer processes,
+// which determines how the complete set of them can be enumerated.
+type RendererTopology string
+
+const (
+	// RendererTopologyKubernetes enumerates renderers from the pods of the
+	// release namespace.
+	RendererTopologyKubernetes RendererTopology = "kubernetes"
+	// RendererTopologySingleHost enumerates renderers from the roster of a
+	// deployment that runs one container per role on one host.
+	RendererTopologySingleHost RendererTopology = "single-host"
+)
+
+// RendererCapabilityConfig describes how this deployment establishes which
+// fleet template features every running renderer supports.
+//
+// Topology, Namespace and Roster are written by the deployment manifests
+// themselves — the Helm templates and the generated quadlet configuration —
+// not filled in by an operator. They say how to enumerate renderers; they
+// never assert that a renderer supports anything.
+type RendererCapabilityConfig struct {
+	// Topology selects how the running renderers are enumerated. An unset or
+	// unrecognized value leaves every gated capability off, because a
+	// deployment that cannot be enumerated cannot be shown to be free of
+	// renderers that predate a capability.
+	Topology RendererTopology `json:"topology,omitempty"`
+	// Namespaces are the namespaces holding the renderer pods. A deployment
+	// may spread them over more than one: the chart keeps the user-facing API
+	// in the release namespace while the other services can be moved to a
+	// separate internal namespace. Every namespace that can hold a renderer
+	// has to be listed, because a renderer in a namespace nobody lists is a
+	// renderer the inventory cannot see. Empty falls back to the pod's own
+	// projected namespace, which covers a single-namespace deployment.
+	Namespaces []string `json:"namespaces,omitempty"`
+	// Roster lists the renderer roles a single-host deployment runs. Empty
+	// means all of them.
+	Roster []string `json:"roster,omitempty"`
+	// ReportInterval is how often a renderer republishes its support report.
+	ReportInterval util.Duration `json:"reportInterval,omitempty"`
+	// CacheTTL bounds how long a capability decision is reused.
+	CacheTTL util.Duration `json:"cacheTTL,omitempty"`
+	// PlannedDowngrade turns every gated capability off ahead of a downgrade
+	// to a service version that cannot evaluate them. It only ever withholds
+	// a capability: there is no value of it that turns one on, so it is never
+	// part of deploying or upgrading.
+	PlannedDowngrade bool `json:"plannedDowngrade,omitempty"`
+}
+
+// ResolvedTopology returns the configured topology, or an empty topology when
+// it is unset or unrecognized.
+func (c RendererCapabilityConfig) ResolvedTopology() RendererTopology {
+	switch c.Topology {
+	case RendererTopologyKubernetes, RendererTopologySingleHost:
+		return c.Topology
+	default:
+		return ""
+	}
+}
+
+// ResolvedReportInterval returns the publishing interval, defaulted.
+func (c RendererCapabilityConfig) ResolvedReportInterval() time.Duration {
+	if c.ReportInterval <= 0 {
+		return DefaultRendererReportInterval
+	}
+	return time.Duration(c.ReportInterval)
+}
+
+// ResolvedCacheTTL returns the decision cache lifetime, defaulted.
+func (c RendererCapabilityConfig) ResolvedCacheTTL() time.Duration {
+	if c.CacheTTL <= 0 {
+		return DefaultRendererCacheTTL
+	}
+	return time.Duration(c.CacheTTL)
+}
+
+// ReportTTL is how long a published report stays readable. It outlives
+// several missed publications, so a brief stall does not read as a departed
+// renderer, while a stopped process disappears from the evidence quickly.
+func (c RendererCapabilityConfig) ReportTTL() time.Duration {
+	return c.ResolvedReportInterval() * rendererReportTTLFactor
+}
+
+const (
+	// DefaultRendererReportInterval is how often a renderer republishes its
+	// support report when the deployment does not say.
+	DefaultRendererReportInterval = 10 * time.Second
+	// DefaultRendererCacheTTL bounds how long a capability decision is reused
+	// when the deployment does not say.
+	DefaultRendererCacheTTL = 10 * time.Second
+	// rendererReportTTLFactor turns the publishing interval into the lifetime
+	// of a published report.
+	rendererReportTTLFactor = 4
+	// maxRendererReportInterval keeps the evidence recent enough to be
+	// liveness. A longer interval would let a departed renderer keep counting
+	// as present for minutes.
+	maxRendererReportInterval = 5 * time.Minute
+	// maxRendererCacheTTL bounds how long the control plane may act on a
+	// renderer population that has already changed.
+	maxRendererCacheTTL = 1 * time.Minute
+)
+
+// RendererCapabilitySettings returns the renderer capability configuration,
+// using defaults when the section is absent. An absent section still leaves
+// capabilities off, because it carries no topology.
+func (cfg *Config) RendererCapabilitySettings() RendererCapabilityConfig {
+	if cfg == nil || cfg.RendererCapability == nil {
+		return RendererCapabilityConfig{}
+	}
+	return *cfg.RendererCapability
+}
+
+func validateRendererCapability(cfg *Config) error {
+	if cfg == nil || cfg.RendererCapability == nil {
+		return nil
+	}
+	rc := cfg.RendererCapability
+	if rc.Topology != "" && rc.ResolvedTopology() == "" {
+		return fmt.Errorf("rendererCapability.topology must be %q or %q, got %q",
+			RendererTopologyKubernetes, RendererTopologySingleHost, rc.Topology)
+	}
+	if rc.ReportInterval < 0 {
+		return fmt.Errorf("rendererCapability.reportInterval must not be negative")
+	}
+	if time.Duration(rc.ReportInterval) > maxRendererReportInterval {
+		return fmt.Errorf("rendererCapability.reportInterval must not exceed %s", maxRendererReportInterval)
+	}
+	if rc.CacheTTL < 0 {
+		return fmt.Errorf("rendererCapability.cacheTTL must not be negative")
+	}
+	if time.Duration(rc.CacheTTL) > maxRendererCacheTTL {
+		return fmt.Errorf("rendererCapability.cacheTTL must not exceed %s", maxRendererCacheTTL)
+	}
+	for _, role := range rc.Roster {
+		if strings.TrimSpace(role) == "" {
+			return fmt.Errorf("rendererCapability.roster must not contain an empty role")
+		}
+	}
+	return nil
 }
 
 // CryptoPolicyConfig contains cryptographic policy configuration for all protocols.
@@ -1876,6 +2017,10 @@ func Validate(cfg *Config) error {
 	}
 
 	if err := validateDeltaGeneration(cfg); err != nil {
+		return err
+	}
+
+	if err := validateRendererCapability(cfg); err != nil {
 		return err
 	}
 

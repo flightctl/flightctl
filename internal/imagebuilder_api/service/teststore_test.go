@@ -645,6 +645,10 @@ func (s *DummyKVStore) SetIfGreater(ctx context.Context, key string, newVal int6
 	return false, nil
 }
 
+func (s *DummyKVStore) ListByPrefix(ctx context.Context, prefix string) (map[string][]byte, error) {
+	return map[string][]byte{}, nil
+}
+
 func (s *DummyKVStore) Get(ctx context.Context, key string) ([]byte, error) {
 	return nil, nil
 }

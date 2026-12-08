@@ -71,7 +71,10 @@ var _ = Describe("PackageModeFleetTemplateMigration", func() {
 
 		// The catalog store is wired in so that catalog item references are
 		// validated for real on every create and on the migration's own write.
-		fleetSvc = fleetservice.NewServiceHandler(fStore, cStore, eventsSvc, log)
+		// Every renderer of this deployment supports the OS-mode helper, which
+		// is what lets the migration's guard be written at all.
+		fleetSvc = fleetservice.NewServiceHandler(fStore, cStore, eventsSvc, log,
+			fleetservice.WithRendererCapabilityGate(&fixedRendererGate{enabled: true}))
 		catalogSvc = catalogservice.NewServiceHandler(cStore, dStore, fStore, eventsSvc, log)
 		checkpointSvc = checkpointservice.NewServiceHandler(cpStore)
 		migrationCfg = packagemode.PackageModeTemplateMigrationConfig{

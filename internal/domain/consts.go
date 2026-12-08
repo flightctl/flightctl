@@ -331,6 +331,13 @@ func EnrollmentCredentialRevokedEnrollmentRequestMessage(credentialName string) 
 var (
 	GetGoTemplateFuncMap      = v1beta1.GetGoTemplateFuncMap
 	ExecuteGoTemplateOnDevice = v1beta1.ExecuteGoTemplateOnDevice
+	FindGatedFuncUses         = v1beta1.FindGatedFuncUses
+	NewGatedFuncUses          = v1beta1.NewGatedFuncUses
+	GatedTemplateFuncs        = v1beta1.GatedTemplateFuncs
 )
+
+// GatedFuncUse is one fleet template field that calls a gated template
+// function.
+type GatedFuncUse = v1beta1.GatedFuncUse
 
 const DeviceHasImageModeFunc = v1beta1.DeviceHasImageModeFunc

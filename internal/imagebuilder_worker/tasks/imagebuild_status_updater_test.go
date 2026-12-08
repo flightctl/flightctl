@@ -183,6 +183,10 @@ func (m *mockKVStore) SetNX(ctx context.Context, key string, value []byte) (bool
 func (m *mockKVStore) SetIfGreater(ctx context.Context, key string, newVal int64) (bool, error) {
 	return false, nil
 }
+func (m *mockKVStore) ListByPrefix(ctx context.Context, prefix string) (map[string][]byte, error) {
+	return map[string][]byte{}, nil
+}
+
 func (m *mockKVStore) Get(ctx context.Context, key string) ([]byte, error) { return nil, nil }
 func (m *mockKVStore) GetOrSetNX(ctx context.Context, key string, value []byte) ([]byte, error) {
 	return nil, nil

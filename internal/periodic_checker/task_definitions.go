@@ -13,6 +13,7 @@ import (
 	"github.com/flightctl/flightctl/internal/flterrors"
 	periodicmetrics "github.com/flightctl/flightctl/internal/instrumentation/metrics/periodic"
 	"github.com/flightctl/flightctl/internal/instrumentation/metrics/worker"
+	"github.com/flightctl/flightctl/internal/renderercapability"
 	"github.com/flightctl/flightctl/internal/rollout/device_selection"
 	"github.com/flightctl/flightctl/internal/rollout/disruption_budget"
 	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
@@ -241,12 +242,16 @@ type PackageModeTemplateMigrationExecutor struct {
 	deviceSvc  deviceservice.Service
 	checkpoint checkpointservice.Service
 	config     *config.Config
+	// rendererCapabilities holds the forward pass back until every running
+	// renderer can evaluate the guard it writes.
+	rendererCapabilities renderercapability.Gate
 }
 
 func (e *PackageModeTemplateMigrationExecutor) Execute(ctx context.Context, _ logrus.FieldLogger, orgID uuid.UUID) {
 	taskCtx := createTaskContext(ctx, PeriodicTaskTypePackageModeTemplateMigration)
 	task, err := packagemode.NewPackageModeFleetTemplateMigrationTask(e.fleetSvc, e.checkpoint, packageModeTemplateMigrationConfigFromConfig(e.config), e.log,
-		packagemode.WithPackageModeMemberProbe(e.deviceSvc))
+		packagemode.WithPackageModeMemberProbe(e.deviceSvc),
+		packagemode.WithRendererCapabilityGate(e.rendererCapabilities))
 	if err != nil {
 		e.log.WithError(err).Error("Failed to create package-mode fleet template migration task")
 		return
@@ -472,6 +477,7 @@ func InitializeTaskExecutors(
 	},
 	prepareSvc deltaprepare.Service,
 	tvSvc templateversionservice.Service,
+	rendererCapabilities renderercapability.Gate,
 ) map[PeriodicTaskType]PeriodicTaskExecutor {
 	executors := map[PeriodicTaskType]PeriodicTaskExecutor{
 		PeriodicTaskTypeRepositoryTester: &RepositoryTesterExecutor{
@@ -498,11 +504,12 @@ func InitializeTaskExecutors(
 			config:     cfg,
 		},
 		PeriodicTaskTypePackageModeTemplateMigration: &PackageModeTemplateMigrationExecutor{
-			log:        log.WithField("pkg", "package-mode-fleet-template-migration"),
-			fleetSvc:   fleetSvc,
-			deviceSvc:  deviceSvc,
-			checkpoint: checkpointSvc,
-			config:     cfg,
+			log:                  log.WithField("pkg", "package-mode-fleet-template-migration"),
+			fleetSvc:             fleetSvc,
+			deviceSvc:            deviceSvc,
+			checkpoint:           checkpointSvc,
+			config:               cfg,
+			rendererCapabilities: rendererCapabilities,
 		},
 		PeriodicTaskTypeRolloutDeviceSelection: &RolloutDeviceSelectionExecutor{
 			deviceSvc: deviceSvc,

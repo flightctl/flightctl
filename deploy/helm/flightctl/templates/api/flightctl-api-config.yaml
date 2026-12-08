@@ -124,3 +124,4 @@ data:
             ca.crt: {{ $defaultRepo.caCrt | quote }}
             {{- end }}
     {{- end }}
+{{- include "flightctl.rendererCapabilityConfig" . | nindent 4 }}

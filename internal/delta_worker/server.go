@@ -26,6 +26,7 @@ import (
 	"github.com/flightctl/flightctl/internal/instrumentation/metrics/worker"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/oci"
+	"github.com/flightctl/flightctl/internal/renderercapability"
 	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/service/events"
@@ -40,6 +41,7 @@ import (
 	tvstore "github.com/flightctl/flightctl/internal/store/templateversion"
 	internaltasks "github.com/flightctl/flightctl/internal/tasks"
 	"github.com/flightctl/flightctl/internal/worker_client"
+	"github.com/flightctl/flightctl/pkg/k8sclient"
 	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/google/uuid"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -63,6 +65,10 @@ type Server struct {
 	repositorySvc  repositoryservice.Service
 	eventsHandler  *events.ServiceHandler
 	resolver       *preparetask.Resolver
+	// rendererReporter publishes this process's renderer support report. It
+	// is nil when the process has no way to publish one, which leaves it
+	// looking absent to the gate and so keeps gated capabilities off.
+	rendererReporter *renderercapability.Reporter
 }
 
 func New(log logrus.FieldLogger, cfg *config.Config, db *gorm.DB, kvStore kvstore.KVStore, queuesProvider queues.Provider, workerMetrics *worker.WorkerCollector) (*Server, error) {
@@ -83,7 +89,14 @@ func New(log logrus.FieldLogger, cfg *config.Config, db *gorm.DB, kvStore kvstor
 	eventSvc := events.NewServiceHandler(eventStore, nil, log)
 	status := workerservice.NewStorePreparingStatus(fleetStore, deviceStore, log)
 	deviceSvc := deviceservice.WrapWithTracing(deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventSvc, kvStore, "", log))
-	fleetSvc := fleetservice.WrapWithTracing(fleetservice.NewServiceHandler(fleetStore, nil, eventSvc, log))
+	// The delta worker renders candidate device specifications from fleet
+	// templates, so it both contributes a support report and reads the gate.
+	// The report is published from Run, which owns the server's lifetime.
+	rendererSettings := cfg.RendererCapabilitySettings()
+	rendererReporter := renderercapability.NewProcessReporter(rendererSettings, kvStore, renderercapability.RoleDeltaWorker, log)
+	rendererCapabilities := renderercapability.NewGate(rendererSettings, kvStore, k8sclient.NewK8SClient)
+	fleetSvc := fleetservice.WrapWithTracing(fleetservice.NewServiceHandler(fleetStore, nil, eventSvc, log,
+		fleetservice.WithRendererCapabilityGate(rendererCapabilities)))
 	repositorySvc := repositoryservice.WrapWithTracing(repositoryservice.NewServiceHandler(repositoryStore, eventSvc, log))
 	catalogSvc := catalogservice.WrapWithTracing(catalogservice.NewServiceHandler(catalogStore, deviceStore, fleetStore, eventSvc, log))
 	templateVersionSvc := templateversionservice.WrapWithTracing(templateversionservice.NewServiceHandler(templateVersionStore, kvStore, eventSvc, log))
@@ -97,24 +110,28 @@ func New(log logrus.FieldLogger, cfg *config.Config, db *gorm.DB, kvStore kvstor
 	prepareGenerationSvc := deltapreparegeneration.WrapWithTracing(deltapreparegeneration.NewServiceHandler(deltaPrepareGenerationStore, generationSvc, eventSvc))
 
 	return &Server{
-		cfg:            deltaConfig,
-		log:            log,
-		queuesProvider: queuesProvider,
-		workerMetrics:  workerMetrics,
-		generationSvc:  generationSvc,
-		prepareSvc:     prepareSvc,
-		prepareGenSvc:  prepareGenerationSvc,
-		progressSvc:    progressSvc,
-		prepareHandler: prepareHandler,
-		status:         status,
-		kvStore:        kvStore,
-		repositorySvc:  repositorySvc,
-		resolver:       serviceResolver(cfg, fleetSvc, deviceSvc, templateVersionSvc, repositorySvc, catalogSvc, kvStore, log),
-		eventsHandler:  eventSvc,
+		cfg:              deltaConfig,
+		log:              log,
+		queuesProvider:   queuesProvider,
+		workerMetrics:    workerMetrics,
+		generationSvc:    generationSvc,
+		prepareSvc:       prepareSvc,
+		prepareGenSvc:    prepareGenerationSvc,
+		progressSvc:      progressSvc,
+		prepareHandler:   prepareHandler,
+		status:           status,
+		kvStore:          kvStore,
+		repositorySvc:    repositorySvc,
+		resolver:         serviceResolver(cfg, fleetSvc, deviceSvc, templateVersionSvc, repositorySvc, catalogSvc, kvStore, log),
+		eventsHandler:    eventSvc,
+		rendererReporter: rendererReporter,
 	}, nil
 }
 
 func (s *Server) Run(ctx context.Context) error {
+	if s.rendererReporter != nil {
+		go s.rendererReporter.Run(ctx)
+	}
 	workerPublisher, err := worker_client.QueuePublisher(ctx, s.queuesProvider)
 	if err != nil {
 		return fmt.Errorf("worker publisher: %w", err)

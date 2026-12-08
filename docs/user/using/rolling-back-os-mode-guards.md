@@ -40,13 +40,57 @@ Read these limits before you plan a downgrade.
 * The rollback does not rewrite template versions that were already rendered.
   A device that is mid-rollout against a guarded template version continues
   against that version until a new one is rendered.
-* Nothing in this procedure makes it safe to run two service versions that
-  render templates differently at the same time. The rollback removes guards;
-  it does not coordinate renderers. Treat renderer compatibility as a separate
-  requirement of your upgrade or downgrade plan.
+* The rollback removes guards; it does not coordinate renderers. It does not
+  need to. The service refuses to add a guard while any running service is
+  too old to evaluate it, and lifts that refusal on its own once none is left
+  (see [Renderer compatibility](#renderer-compatibility)). Before a downgrade,
+  set `rendererCapability.plannedDowngrade`, described below, so that no new
+  guard is added while you are on the way down.
 * `--to-literal` unwraps only a guard that this tool recognizes exactly. A
   template whose condition was edited by hand, combined with another condition,
   or given an alternate branch is reported and left unchanged.
+
+## Renderer compatibility
+
+A guard calls a template function that older services do not have. A service
+that lacks it cannot parse a guarded template at all, so it cannot render the
+devices of a guarded fleet.
+
+You do not have to arrange this yourself. Each service publishes, while it
+runs, the set of template functions it can evaluate. Before the service
+accepts a template that introduces a call to a gated function, it compares
+those reports against the services the deployment actually has: on Kubernetes
+the labelled pods of the release namespace and of the internal namespace, if
+one is configured; on a single host the one container per role.
+A service that is running but publishes nothing is counted as unable to
+evaluate the function, which is how a service older than this mechanism
+appears, so the deployment is never assumed to be ready. While any such
+service is present, a submission that introduces a call is refused with HTTP
+400 and a message naming the fields and what is missing, and the guarding
+pass does not add guards.
+
+Nothing has to be turned on afterwards. When the last service that could not
+evaluate the function stops running, the next check finds every remaining
+service reporting support, and guarded templates become acceptable within
+seconds.
+
+What stays available while this is refused:
+
+* Fleets that already carry a guard can still be edited, as long as the
+  guarded fields themselves are unchanged.
+* A guard can always be removed or rewritten into a form that needs no gated
+  function, which is exactly what the rollback in this document does.
+* Every template that does not call a gated function is unaffected.
+
+### Withholding the capability before a downgrade
+
+Set `rendererCapability.plannedDowngrade` to `true` to refuse new guards even
+while every running service supports them. Use it before downgrading to a
+service version that cannot evaluate a guard, so no new guard is added during
+the window in which you are rolling back and then downgrading.
+
+This setting only ever withholds. There is no value of it that permits a
+capability, so it is never something you set in order to upgrade.
 
 ## Before you start
 

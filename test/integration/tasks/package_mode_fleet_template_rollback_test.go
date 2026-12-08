@@ -6,6 +6,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/renderercapability"
 	checkpointservice "github.com/flightctl/flightctl/internal/service/checkpoint"
 	"github.com/flightctl/flightctl/internal/service/events"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
@@ -48,6 +49,28 @@ type osGuardFixture struct {
 	fleetSvc      fleetservice.Service
 	checkpointSvc checkpointservice.Service
 	baseConfig    packagemode.PackageModeTemplateMigrationConfig
+	// rendererGate stands in for the renderer population of the deployment,
+	// so a spec can say whether every running renderer supports the helper.
+	rendererGate *fixedRendererGate
+}
+
+// fixedRendererGate reports a renderer population the spec chooses.
+type fixedRendererGate struct {
+	enabled bool
+}
+
+func (g *fixedRendererGate) Assess(context.Context, string) renderercapability.Assessment {
+	if g.enabled {
+		return renderercapability.Assessment{Enabled: true}
+	}
+	return renderercapability.Assessment{
+		Enabled: false,
+		Reason:  "flightctl-worker (flightctl-worker-old) did not report renderer support",
+	}
+}
+
+func (g *fixedRendererGate) Enabled(ctx context.Context, capability string) bool {
+	return g.Assess(ctx, capability).Enabled
 }
 
 // newOsGuardFixture registers the setup and teardown for one spec tree.
@@ -72,10 +95,15 @@ func newOsGuardFixture() *osGuardFixture {
 			eventstore.NewEventStore(f.db, f.log.WithField("pkg", "event-store")),
 			worker_client.NewWorkerClient(producer, f.log), f.log)
 
+		// Every renderer of this deployment supports the OS-mode helper, which
+		// is what lets a guard be written at all. The refusal that applies
+		// when one does not is exercised separately below.
+		f.rendererGate = &fixedRendererGate{enabled: true}
 		f.fleetSvc = fleetservice.NewServiceHandler(
 			fleetstore.NewFleetStore(f.db, f.log.WithField("pkg", "fleet-store")),
 			catalogstore.NewCatalogStore(f.db, f.log.WithField("pkg", "catalog-store")),
-			eventsSvc, f.log)
+			eventsSvc, f.log,
+			fleetservice.WithRendererCapabilityGate(f.rendererGate))
 		f.checkpointSvc = checkpointservice.NewServiceHandler(cpStore)
 		f.baseConfig = packagemode.PackageModeTemplateMigrationConfig{PageSize: 50, BatchSize: 50, TimeBudget: time.Minute}
 	})
@@ -234,5 +262,70 @@ var _ = Describe("PackageModeFleetTemplateRollback", func() {
 		f.forwardTask().Poll(f.ctx, f.orgID)
 		Expect(f.resourceVersion("literal")).To(Equal(afterUndo),
 			"an undo must not clear the forward state and cause a re-guard")
+	})
+})
+
+// This exercises the refusal and its exemptions against a real database and
+// the real fleet service, so the behaviour is observed on the path a
+// deployment actually writes through rather than against a stubbed store.
+var _ = Describe("RendererCapabilityGate", func() {
+	f := newOsGuardFixture()
+
+	Context("when a running renderer cannot evaluate the OS-mode helper", func() {
+		It("refuses a new use, keeps stored fleets usable, and reopens by itself", func() {
+			// A fleet guarded while every renderer supported the helper.
+			f.createFleet("guarded", osGuardHelperForm, nil)
+			f.createFleet("plain", "quay.io/org/os:v1", nil)
+
+			// A service that predates the helper appears.
+			f.rendererGate.enabled = false
+
+			By("refusing a fleet that introduces the helper")
+			_, status := f.fleetSvc.CreateFleet(f.ctx, f.orgID, domain.Fleet{
+				ApiVersion: domain.FleetAPIVersion,
+				Kind:       domain.FleetKind,
+				Metadata:   domain.ObjectMeta{Name: lo.ToPtr("new-guarded")},
+				Spec: domain.FleetSpec{Template: struct {
+					Metadata *domain.ObjectMeta `json:"metadata,omitempty"`
+					Spec     domain.DeviceSpec  `json:"spec"`
+				}{Spec: domain.DeviceSpec{Os: &domain.DeviceOsSpec{Image: osGuardHelperForm}}}},
+			})
+			Expect(status.Code).To(BeEquivalentTo(400))
+			Expect(status.Message).To(ContainSubstring("deviceHasImageMode"))
+
+			By("leaving ordinary fleets alone")
+			stored := f.readFleet("plain")
+			stored.Spec.Template.Spec.Os.Image = "quay.io/org/os:v3"
+			_, status = f.fleetSvc.ReplaceFleet(f.ctx, f.orgID, "plain", *stored, false)
+			Expect(status.Code).To(BeEquivalentTo(200))
+
+			By("keeping an already guarded fleet editable")
+			guarded := f.readFleet("guarded")
+			guarded.Metadata.Labels = &map[string]string{"team": "edge"}
+			_, status = f.fleetSvc.ReplaceFleet(f.ctx, f.orgID, "guarded", *guarded, false)
+			Expect(status.Code).To(BeEquivalentTo(200))
+
+			By("allowing the rollback to remove the helper")
+			guarded = f.readFleet("guarded")
+			guarded.Spec.Template.Spec.Os.Image = osGuardPredicateForm
+			_, status = f.fleetSvc.ReplaceFleet(f.ctx, f.orgID, "guarded", *guarded, false)
+			Expect(status.Code).To(BeEquivalentTo(200))
+			Expect(f.image("guarded")).To(Equal(osGuardPredicateForm))
+
+			By("holding the forward pass back without touching its progress")
+			gatedTask, err := packagemode.NewPackageModeFleetTemplateMigrationTask(
+				f.fleetSvc, f.checkpointSvc, f.baseConfig, f.log,
+				packagemode.WithRendererCapabilityGate(f.rendererGate))
+			Expect(err).NotTo(HaveOccurred())
+			gatedTask.Poll(f.ctx, f.orgID)
+			Expect(f.image("plain")).To(Equal("quay.io/org/os:v3"), "no guard was written while the gate was closed")
+
+			By("accepting the helper again once every renderer supports it")
+			f.rendererGate.enabled = true
+			reopened := f.readFleet("guarded")
+			reopened.Spec.Template.Spec.Os.Image = osGuardHelperForm
+			_, status = f.fleetSvc.ReplaceFleet(f.ctx, f.orgID, "guarded", *reopened, false)
+			Expect(status.Code).To(BeEquivalentTo(200), status.Message)
+		})
 	})
 })

@@ -48,6 +48,7 @@ spec:
               name: metrics
               protocol: TCP
           env:
+{{- include "flightctl.rendererIdentityEnv" . | nindent 12 }}
             - name: HOME
               value: "/root"
             - name: KV_PASSWORD

@@ -32,6 +32,7 @@ spec:
           image: {{ include "flightctl.ensureOsQualifiedImage" (dict "root" . "imageName" .Values.api.image.image) }}:{{ default .Chart.AppVersion .Values.api.image.tag }}
           imagePullPolicy: {{ default .Values.global.imagePullPolicy .Values.api.image.pullPolicy }}
           env:
+{{- include "flightctl.rendererIdentityEnv" . | nindent 12 }}
             - name: HOME
               value: "/root"
             - name: KV_PASSWORD

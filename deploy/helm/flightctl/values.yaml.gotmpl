@@ -797,6 +797,19 @@ deltaGeneration:
   # -- Optional prepare wait cap (Go duration, e.g. 10m). Omitted means no deadline. 0s generates then resumes immediately.
   # maxWaitForDelta: 10m
 
+# Renderer capability gating. The services establish between themselves which
+# fleet template functions every running renderer supports before accepting a
+# template that uses one. This needs no action on deploy or upgrade; the keys
+# below only tune timing, or withhold a capability ahead of a downgrade.
+# -- Renderer capability gating. Needs no action on deploy or upgrade.
+rendererCapability:
+  # -- How often each service republishes its renderer support report (Go duration).
+  reportInterval: 10s
+  # -- How long a capability decision is reused before it is derived again (Go duration).
+  cacheTTL: 10s
+  # -- Withhold every gated capability ahead of a downgrade to a service version that cannot evaluate it. Only ever withholds; never enables.
+  plannedDowngrade: false
+
 # -- Upgrade hooks
 upgradeHooks:
   scaleDown:

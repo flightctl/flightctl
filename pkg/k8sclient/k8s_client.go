@@ -20,6 +20,7 @@ const (
 
 type K8SClient interface {
 	GetSecret(ctx context.Context, namespace, name string) (*corev1.Secret, error)
+	ListPods(ctx context.Context, namespace, labelSelector string) (*corev1.PodList, error)
 	PostCRD(ctx context.Context, crdGVK string, body []byte, opts ...Option) ([]byte, error)
 	ListRoleBindings(ctx context.Context, namespace string) (*rbacv1.RoleBindingList, error)
 	ListProjects(ctx context.Context, token string, opts ...ListProjectsOption) ([]byte, error)
@@ -70,6 +71,20 @@ func (k *k8sClient) GetSecret(ctx context.Context, namespace, name string) (*cor
 		return nil, fmt.Errorf("failed to get secret %s/%s: %w", namespace, name, err)
 	}
 	return secret, nil
+}
+
+// ListPods returns the pods of one namespace that match labelSelector.
+//
+// The namespace is taken from the caller rather than searched for, so a
+// binding that grants only namespace-scoped read access is enough.
+func (k *k8sClient) ListPods(ctx context.Context, namespace, labelSelector string) (*corev1.PodList, error) {
+	pods, err := k.clientset.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: labelSelector,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list pods in namespace %s: %w", namespace, err)
+	}
+	return pods, nil
 }
 
 func (k *k8sClient) PostCRD(ctx context.Context, crdGVK string, body []byte, opts ...Option) ([]byte, error) {

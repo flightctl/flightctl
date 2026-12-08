@@ -1159,6 +1159,25 @@
         }
       }
     },
+    "rendererCapability": {
+      "type": "object",
+      "description": "Renderer capability gating: how the service establishes which fleet template functions every running renderer supports",
+      "additionalProperties": false,
+      "properties": {
+        "reportInterval": {
+          "type": "string",
+          "description": "How often each service republishes its renderer support report (Go duration)"
+        },
+        "cacheTTL": {
+          "type": "string",
+          "description": "How long a capability decision is reused before it is derived again (Go duration)"
+        },
+        "plannedDowngrade": {
+          "type": "boolean",
+          "description": "Withhold every gated capability ahead of a planned downgrade. Only ever withholds; never enables."
+        }
+      }
+    },
     "upgradeHooks": {
       "type": "object",
       "description": "Upgrade hooks configuration",

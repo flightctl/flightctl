@@ -147,3 +147,4 @@ data:
             {{- end }}
         {{- end }}
     {{- end }}
+{{- include "flightctl.rendererCapabilityConfig" . | nindent 4 }}

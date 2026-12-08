@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/renderercapability"
 	checkpointservice "github.com/flightctl/flightctl/internal/service/checkpoint"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
@@ -143,6 +144,10 @@ type PackageModeFleetTemplateMigrationTask struct {
 	// deviceSvc answers whether a fleet owns a package-mode device. It is
 	// optional; see WithPackageModeMemberProbe.
 	deviceSvc deviceservice.Service
+	// rendererCapabilities reports whether every running renderer can
+	// evaluate the helper a forward run writes. It is optional; see
+	// WithRendererCapabilityGate.
+	rendererCapabilities renderercapability.Gate
 }
 
 func NewPackageModeFleetTemplateMigrationTask(
@@ -203,6 +208,15 @@ func (t *PackageModeFleetTemplateMigrationTask) Poll(ctx context.Context, orgID 
 
 func (t *PackageModeFleetTemplateMigrationTask) poll(ctx context.Context, orgID uuid.UUID) error {
 	if t.config.Disabled {
+		return nil
+	}
+	// Checked before the checkpoint is read, so a run that cannot write yet
+	// touches nothing at all: no read, no listing, and no checkpoint write
+	// that would have to be unwound. Recorded progress is left exactly as it
+	// was, so the run resumes rather than restarts once the gate opens.
+	if supported, reason := t.rendererSupportsGuard(ctx); !supported {
+		t.log.WithField("orgID", orgID).Infof(
+			"Package-mode fleet template migration is waiting before it guards any template: %s", reason)
 		return nil
 	}
 	checkpoint, err := t.loadCheckpoint(ctx, orgID)

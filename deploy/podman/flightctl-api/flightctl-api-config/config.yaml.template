@@ -195,3 +195,21 @@ encryption:
       path: {{ .path }}
   {{- end }}
 {{- end }}
+# Renderer capability gating. The topology is single-host because these units
+# run one container per role on this host, each with a fixed container name,
+# so a role cannot have a second instance hiding behind the one that reports.
+# Nothing here asserts that a renderer supports anything; each process reports
+# that for itself, and the services sort it out between them on upgrade.
+rendererCapability:
+  topology: single-host
+{{- with .rendererCapability }}
+{{- if .reportInterval }}
+  reportInterval: {{ .reportInterval }}
+{{- end }}
+{{- if .cacheTTL }}
+  cacheTTL: {{ .cacheTTL }}
+{{- end }}
+{{- if .plannedDowngrade }}
+  plannedDowngrade: true
+{{- end }}
+{{- end }}

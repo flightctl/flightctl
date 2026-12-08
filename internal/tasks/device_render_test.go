@@ -106,6 +106,18 @@ func (s *testKVStore) Get(_ context.Context, key string) ([]byte, error) {
 	return v, nil
 }
 
+func (s *testKVStore) ListByPrefix(_ context.Context, prefix string) (map[string][]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string][]byte{}
+	for key, value := range s.store {
+		if strings.HasPrefix(key, prefix) {
+			out[key] = value
+		}
+	}
+	return out, nil
+}
+
 func (s *testKVStore) GetOrSetNX(_ context.Context, key string, value []byte) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

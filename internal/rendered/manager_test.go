@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -55,6 +56,18 @@ func (f *fakeKVStore) Get(_ context.Context, key string) ([]byte, error) {
 		return nil, nil
 	}
 	return v, nil
+}
+
+func (f *fakeKVStore) ListByPrefix(_ context.Context, prefix string) (map[string][]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string][]byte{}
+	for key, value := range f.data {
+		if strings.HasPrefix(key, prefix) {
+			out[key] = value
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeKVStore) SetNX(_ context.Context, key string, value []byte) (bool, error) {

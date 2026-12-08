@@ -11,6 +11,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
+	"github.com/flightctl/flightctl/internal/renderercapability"
 	"github.com/flightctl/flightctl/internal/service/common"
 	"github.com/flightctl/flightctl/internal/service/events"
 	"github.com/flightctl/flightctl/internal/store"
@@ -24,13 +25,14 @@ import (
 )
 
 type ServiceHandler struct {
-	store             fleetstore.Store
-	catalogStore      catalogstore.Store
-	events            events.Service
-	log               logrus.FieldLogger
-	callEventCallback store.EventCallbackCaller
-	descriptors       common.ApprovedDescriptorProvider
-	getRepository     common.RepositoryGetter
+	store                fleetstore.Store
+	catalogStore         catalogstore.Store
+	events               events.Service
+	log                  logrus.FieldLogger
+	callEventCallback    store.EventCallbackCaller
+	descriptors          common.ApprovedDescriptorProvider
+	getRepository        common.RepositoryGetter
+	rendererCapabilities renderercapability.Gate
 }
 
 // HandlerOption configures optional dependencies of a fleet ServiceHandler.
@@ -56,6 +58,18 @@ func WithRepositoryGetter(getRepository common.RepositoryGetter) HandlerOption {
 	}
 }
 
+// WithRendererCapabilityGate sets the source of truth for which fleet
+// template functions every running renderer can evaluate. Without it, a
+// template that introduces a call to a gated function is refused, because a
+// handler with no way to establish renderer support cannot establish it.
+func WithRendererCapabilityGate(gate renderercapability.Gate) HandlerOption {
+	return func(h *ServiceHandler) {
+		if gate != nil {
+			h.rendererCapabilities = gate
+		}
+	}
+}
+
 // NewServiceHandler creates a new fleet ServiceHandler instance.
 // catalogStore is optional — when nil, catalog item ref validation is skipped.
 func NewServiceHandler(fleetStore fleetstore.Store, catalogStore catalogstore.Store, events events.Service, log logrus.FieldLogger, opts ...HandlerOption) *ServiceHandler {
@@ -66,6 +80,9 @@ func NewServiceHandler(fleetStore fleetstore.Store, catalogStore catalogstore.St
 		log:               log,
 		callEventCallback: store.CallEventCallback(domain.FleetKind, log),
 		descriptors:       common.UnavailableDescriptorProvider{},
+		rendererCapabilities: renderercapability.ClosedGate{
+			Reason: "this service was not given a way to establish which template functions the running renderers support",
+		},
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -111,6 +128,12 @@ func (h *ServiceHandler) CreateFleet(ctx context.Context, orgId uuid.UUID, fleet
 
 	name := lo.FromPtr(fleet.Metadata.Name)
 	if _, status := h.admitFirmware(ctx, orgId, name, nil, &fleet.Spec.Template.Spec, true); status.Code != http.StatusOK {
+		return nil, status
+	}
+
+	// A fleet being created has nothing stored, so every gated call in it is
+	// a new one.
+	if status := h.admitGatedTemplateFuncs(ctx, nil, &fleet.Spec.Template.Spec); status.Code != http.StatusOK {
 		return nil, status
 	}
 
@@ -165,6 +188,10 @@ func (h *ServiceHandler) ReplaceFleet(ctx context.Context, orgId uuid.UUID, name
 				callbackStatus = admitted
 				return common.ApiStatusToErr(admitted)
 			}
+			if admitted := h.admitGatedTemplateFuncs(ctx, nil, &fleet.Spec.Template.Spec); admitted.Code != http.StatusOK {
+				callbackStatus = admitted
+				return common.ApiStatusToErr(admitted)
+			}
 			m.Fleet = &domain.Fleet{
 				ApiVersion: domain.FleetAPIVersion,
 				Kind:       domain.FleetKind,
@@ -188,6 +215,13 @@ func (h *ServiceHandler) ReplaceFleet(ctx context.Context, orgId uuid.UUID, name
 			return flterrors.ErrUpdatingResourceWithOwnerNotAllowed
 		}
 		if _, admitted := h.admitFirmware(ctx, orgId, name, &current.Spec.Template.Spec, &incoming.Spec.Template.Spec, false); admitted.Code != http.StatusOK {
+			callbackStatus = admitted
+			return common.ApiStatusToErr(admitted)
+		}
+		// Compared against the version this mutation is replacing, so a
+		// concurrent edit is caught by the resource version check above
+		// rather than by comparing against a separately read fleet.
+		if admitted := h.admitGatedTemplateFuncs(ctx, &current.Spec.Template.Spec, &incoming.Spec.Template.Spec); admitted.Code != http.StatusOK {
 			callbackStatus = admitted
 			return common.ApiStatusToErr(admitted)
 		}
@@ -236,6 +270,10 @@ func (h *ServiceHandler) ReplaceFleetRequireExisting(ctx context.Context, orgId 
 			return common.ApiStatusToErr(callbackStatus)
 		}
 		if _, admitted := h.admitFirmware(ctx, orgId, name, &current.Spec.Template.Spec, &fleet.Spec.Template.Spec, false); admitted.Code != http.StatusOK {
+			callbackStatus = admitted
+			return common.ApiStatusToErr(admitted)
+		}
+		if admitted := h.admitGatedTemplateFuncs(ctx, &current.Spec.Template.Spec, &fleet.Spec.Template.Spec); admitted.Code != http.StatusOK {
 			callbackStatus = admitted
 			return common.ApiStatusToErr(admitted)
 		}
@@ -355,6 +393,10 @@ func (h *ServiceHandler) PatchFleet(ctx context.Context, orgId uuid.UUID, name s
 			callbackStatus = admitted
 			return common.ApiStatusToErr(admitted)
 		}
+		if admitted := h.admitGatedTemplateFuncs(ctx, &current.Spec.Template.Spec, &patched.Spec.Template.Spec); admitted.Code != http.StatusOK {
+			callbackStatus = admitted
+			return common.ApiStatusToErr(admitted)
+		}
 		// Annotations/owner were nil'd as managed fields; keep current's then prune lifecycle.
 		current.Spec = patched.Spec
 		current.Metadata.Labels = patched.Metadata.Labels
@@ -375,8 +417,10 @@ func (h *ServiceHandler) validateFleetPatch(ctx context.Context, orgId uuid.UUID
 	if status := common.ValidateCatalogItemRefs(ctx, orgId, h.catalogStore, &patched.Spec.Template.Spec); status != domain.StatusOK() {
 		return status
 	}
-	_, status := h.admitFirmware(ctx, orgId, name, &current.Spec.Template.Spec, &patched.Spec.Template.Spec, false)
-	return status
+	if _, status := h.admitFirmware(ctx, orgId, name, &current.Spec.Template.Spec, &patched.Spec.Template.Spec, false); status.Code != http.StatusOK {
+		return status
+	}
+	return h.admitGatedTemplateFuncs(ctx, &current.Spec.Template.Spec, &patched.Spec.Template.Spec)
 }
 
 func applyFleetPatch(ctx context.Context, current *domain.Fleet, patch domain.PatchRequest, name string) (*domain.Fleet, error) {

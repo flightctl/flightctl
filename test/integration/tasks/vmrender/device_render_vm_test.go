@@ -43,6 +43,10 @@ func (m *mockK8sClient) GetSecret(_ context.Context, _, _ string) (*corev1.Secre
 	return &corev1.Secret{}, nil
 }
 
+func (m *mockK8sClient) ListPods(_ context.Context, _, _ string) (*corev1.PodList, error) {
+	return &corev1.PodList{}, nil
+}
+
 func (m *mockK8sClient) PostCRD(_ context.Context, _ string, _ []byte, _ ...k8sclient.Option) ([]byte, error) {
 	return nil, nil
 }
