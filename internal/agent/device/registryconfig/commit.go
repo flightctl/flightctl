@@ -182,8 +182,8 @@ func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutput
 	return nil
 }
 
-// planRecordedRecovery adds committed files to the preparation writes and
-// returns previously recorded paths that neither intent owns.
+// planRecordedRecovery restores committed prerequisites and identifies
+// recorded overrides to withdraw before prefetch.
 func planRecordedRecovery(rw fileio.ReadWriter, previous map[string]recordOutput, plan, committed desiredOutputs, files map[string]output, reconcileAuth bool) ([]string, error) {
 	var obsolete []string
 	for _, path := range slices.Sorted(maps.Keys(previous)) {
@@ -195,7 +195,9 @@ func planRecordedRecovery(rw fileio.ReadWriter, previous map[string]recordOutput
 			continue
 		}
 		_, authored := plan.authored.File(path)
-		if file, ok := committed.files[path]; ok {
+		// Retained Helm registries returning to default trust must stop using their generated overrides.
+		useDefault := entry.Kind.isContainerd() && plan.containerdDefaults[filepath.Base(filepath.Dir(path))]
+		if file, ok := committed.files[path]; ok && (!useDefault || authored) {
 			if authored {
 				// Keep an authored replacement already installed by ordinary config.
 				installed, err := publishedForHandover(rw, entry)

@@ -18,7 +18,7 @@ const (
 )
 
 func containerdPaths(reg v1beta1.RegistryConfigResource, authored config.AuthoredFiles) (hosts, ca string) {
-	if reg.CaCrt == nil && !transportInsecure(reg) {
+	if containerdUsesDefaultTrust(reg) {
 		return "", ""
 	}
 	dir := filepath.Join(containerdCertsDir, reg.Registry)
@@ -31,6 +31,20 @@ func containerdPaths(reg v1beta1.RegistryConfigResource, authored config.Authore
 		ca = caPath
 	}
 	return hosts, ca
+}
+
+func containerdDefaultEndpoints(registries []v1beta1.RegistryConfigResource) map[string]bool {
+	defaults := make(map[string]bool)
+	for _, reg := range registries {
+		if usesRegistryConfig(reg, v1beta1.HelmImage) && containerdUsesDefaultTrust(reg) {
+			defaults[reg.Registry] = true
+		}
+	}
+	return defaults
+}
+
+func containerdUsesDefaultTrust(reg v1beta1.RegistryConfigResource) bool {
+	return reg.CaCrt == nil && !transportInsecure(reg)
 }
 
 func planContainerdTrust(registries []v1beta1.RegistryConfigResource, plan *desiredOutputs) error {

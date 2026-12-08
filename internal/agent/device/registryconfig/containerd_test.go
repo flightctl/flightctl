@@ -142,6 +142,57 @@ func TestContainerdRegistryLifecycle(t *testing.T) {
 	require.NoDirExists(t, dir)
 }
 
+func TestContainerdRegistryReturnsToDefaultTrustBeforePrefetch(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		scheme string
+		skip   bool
+		withCA bool
+	}{
+		{name: "When the registry switches from HTTP it should use default HTTPS", scheme: "http"},
+		{name: "When certificate verification is enabled it should withdraw skip_verify", scheme: "https", skip: true},
+		{name: "When the custom CA is removed it should withdraw both native files", scheme: "https", withCA: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, root := trustFixture(t)
+			factory := fileio.NewReadWriterFactory(root)
+			mgr := registryconfig.NewManager(factory, dataDir, containerdRuntime(t))
+			ctx := t.Context()
+			const host = "registry.example.com:5000"
+			dir := filepath.Join(root, containerdRoot, host)
+			hosts := filepath.Join(dir, "hosts.toml")
+			var ca []byte
+			if tc.withCA {
+				ca = testCA(t, "registry")
+			}
+			current := spec(t, helmImageRegistry(host, tc.scheme, tc.skip, ca, "app"))
+			desired := spec(t, helmImageRegistry(host, "https", false, nil, "app"))
+			require.NoError(t, syncError(mgr.Sync(ctx, current)))
+			original, err := os.ReadFile(hosts)
+			require.NoError(t, err)
+
+			// Default transport needs no new runtime detection just to withdraw recorded overrides.
+			mgr = registryconfig.NewManager(factory, dataDir)
+			require.NoError(t, mgr.BeforeUpdate(ctx, current, desired))
+			require.NoDirExists(t, dir)
+			require.NoError(t, mgr.BeforeUpdate(ctx, current, desired))
+			require.NoDirExists(t, dir)
+
+			mgr = registryconfig.NewManager(factory, dataDir, containerdRuntime(t))
+			require.NoError(t, syncError(mgr.Sync(ctx, current)))
+			assertSystemFile(t, hosts, original)
+			if tc.withCA {
+				assertSystemFile(t, filepath.Join(dir, "ca.crt"), ca)
+			}
+			require.NoError(t, mgr.BeforeUpdate(ctx, current, desired))
+			adopted, err := mgr.Sync(ctx, desired)
+			require.NoError(t, err)
+			require.Empty(t, adopted)
+			require.NoDirExists(t, dir)
+		})
+	}
+}
+
 func TestContainerdRegistryResumesInterruptedOutput(t *testing.T) {
 	_, root := trustFixture(t)
 	factory := fileio.NewReadWriterFactory(root)

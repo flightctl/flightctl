@@ -106,8 +106,10 @@ type desiredOutputs struct {
 	insecure map[string]bool
 	// helmInsecure is the subset required by the runtime during preparation.
 	helmInsecure map[string]bool
-	runtime      string
-	runtimeSpec  *v1beta1.DeviceSpec
+	// containerdDefaults identifies Helm image endpoints that use default runtime trust.
+	containerdDefaults map[string]bool
+	runtime            string
+	runtimeSpec        *v1beta1.DeviceSpec
 	// policySuppressed is set when authored policy owns all registry policy.
 	policySuppressed bool
 }
@@ -129,6 +131,7 @@ func (m *manager) plan(ctx context.Context, desired, runtimeSpec *v1beta1.Device
 	if err != nil {
 		return desiredOutputs{}, err
 	}
+	plan.containerdDefaults = containerdDefaultEndpoints(registries)
 	plan.runtimeSpec = runtimeSpec
 	plan.runtime, err = m.helmRuntime(ctx, registries, plan)
 	if err != nil {

@@ -79,6 +79,10 @@ var _ = Describe("Containerd registry configuration", Serial, func() {
 		reused, err := os.Stat(f.rw.PathFor(hostsFile))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(os.SameFile(original, reused)).To(BeTrue())
+
+		defaultTrust := f.spec(nil, f.password)
+		Expect(f.prefetch(ctx, goodTrust, defaultTrust, f.publish(ctx, "default-trust"))).To(MatchError(ContainSubstring("x509")))
+		Expect(f.rw.PathFor(dir)).NotTo(BeADirectory())
 		Expect(f.apply(ctx, goodTrust, empty)).To(BeEmpty())
 		Expect(f.rw.PathFor(dir)).NotTo(BeADirectory())
 		f.expectOperatorFiles()
@@ -187,9 +191,9 @@ state = "/run/flightctl-fixture"
 	Expect(err).NotTo(HaveOccurred())
 	binary, err := d.CopyFileFromContainer(ctx, "/usr/local/bin/crictl")
 	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(binary.Close)
 	buf, err := io.ReadAll(binary)
 	Expect(err).NotTo(HaveOccurred())
-	Expect(binary.Close()).To(Succeed())
 	crictl := filepath.Join(f.work, "crictl")
 	Expect(os.WriteFile(crictl, buf, 0o700)).To(Succeed()) //nolint:gosec // crictl executes from the private fixture directory.
 	f.cri = client.NewCRI(f.logger, &fixtureCRIExecuter{Executer: executer.NewCommonExecuter(), binary: crictl, rw: f.rw}, fixtureCRIReadWriter{ReadWriter: f.rw, root: root}, containerdBackoff)
@@ -223,7 +227,9 @@ func (f *containerdDevice) spec(ca []byte, password string) *v1beta1.DeviceSpec 
 	}
 	if !f.plainHTTP {
 		res.Scheme = v1beta1.RegistrySchemeHTTPS
-		res.CaCrt = lo.ToPtr(base64.StdEncoding.EncodeToString(ca))
+		if len(ca) != 0 {
+			res.CaCrt = lo.ToPtr(base64.StdEncoding.EncodeToString(ca))
+		}
 	}
 	var typed v1beta1.ConfigResource
 	Expect(typed.FromRegistryConfigResource(res)).To(Succeed())
