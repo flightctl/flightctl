@@ -59,11 +59,20 @@ func (s *OrganizationStore) InitialMigration(ctx context.Context) error {
 			DisplayName: org.DefaultDisplayName,
 		}
 
-		if err := tx.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "id"}},
-			DoNothing: true,
-		}).Create(defaultOrg).Error; err != nil {
+		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(defaultOrg)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected > 0 {
+			return nil
+		}
+
+		var existingOrgs []model.Organization
+		if err := tx.Where("id = ? OR external_id = ?", org.DefaultID, org.DefaultExternalID).Find(&existingOrgs).Error; err != nil {
 			return err
+		}
+		if len(existingOrgs) != 1 || existingOrgs[0].ID != org.DefaultID || existingOrgs[0].ExternalID != org.DefaultExternalID {
+			return errors.New("default organization ID and external ID conflict with an existing organization")
 		}
 
 		return nil
