@@ -3,7 +3,16 @@ package domain
 import (
 	"fmt"
 	"slices"
+
+	api "github.com/flightctl/flightctl/api/core/v1beta1"
 )
+
+// ValidateFleetTemplateOsImage validates an OS image reference as a fleet
+// template, enforcing the same length, grammar, and conditional constraints
+// as the full fleet replacement API.
+func ValidateFleetTemplateOsImage(imageRef *string, path string) []error {
+	return api.ValidateFleetTemplateOsImage(imageRef, path)
+}
 
 // ValidateConditions validates condition lists against business rules.
 // It checks that:

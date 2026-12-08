@@ -1989,6 +1989,14 @@ func validateGraceDuration(schedule cron.Schedule, duration string) error {
 	return nil
 }
 
+// ValidateFleetTemplateOsImage validates an OS image reference as a fleet
+// template: it accepts conditional guards, template parameters, and plain
+// OCI references, enforcing the same length and grammar constraints as the
+// full fleet replacement API.
+func ValidateFleetTemplateOsImage(imageRef *string, path string) []error {
+	return validateOsImageReference(imageRef, path, true)
+}
+
 // validateOsImageReference validates a device OS image reference, with template
 // support if fleetTemplate is true. A fleet template may wrap the whole
 // reference in a conditional so that devices the image does not apply to render

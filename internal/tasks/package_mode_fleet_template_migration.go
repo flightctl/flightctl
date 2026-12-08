@@ -83,6 +83,11 @@ type packageModeMigrationCheckpoint struct {
 	// the next poll with a freshly read resource version. It is durable because
 	// a budget may end the poll long before the listing is exhausted.
 	Retry []string `json:"retry,omitempty"`
+	// ReplayNeeded is set when the retry list overflows. It preserves the
+	// current scan position so the in-progress sweep can finish; once the
+	// listing is exhausted the next poll clears this flag and restarts from
+	// cursor=nil so the overflowed names are revisited.
+	ReplayNeeded bool `json:"replay_needed,omitempty"`
 	// Deferred records fleets left to their owner, with that owner's identity.
 	Deferred []deferredFleet `json:"deferred,omitempty"`
 	// Transformed counts fleets rewritten across the whole run.
@@ -364,11 +369,6 @@ func (t *PackageModeFleetTemplateMigrationTask) scanPages(ctx context.Context, o
 			return nil
 		}
 
-		if run.retryOverflow {
-			run.checkpoint.Cursor = nil
-			return nil
-		}
-
 		if next == nil {
 			run.listingExhausted = true
 			run.checkpoint.Cursor = nil
@@ -398,7 +398,7 @@ func (t *PackageModeFleetTemplateMigrationTask) completePendingPage(ctx context.
 		return false, errors.New("fleet listing did not advance its cursor")
 	}
 	run.checkpoint.Cursor = cloneString(next)
-	if run.checkpoint.Cursor == nil && !run.failed && !run.retryOverflow {
+	if next == nil {
 		run.listingExhausted = true
 	}
 	return true, nil
@@ -438,31 +438,13 @@ func (t *PackageModeFleetTemplateMigrationTask) resumePending(ctx context.Contex
 				run.attemptedRetries = make(map[string]bool)
 			}
 			run.attemptedRetries[name] = true
-			if !t.queueRetryOrKeepPending(run, name) {
-				remaining = append(remaining, name)
-			}
+			t.rememberRetry(run, name)
 			continue
 		}
 		t.applyToFleet(ctx, orgID, run, fleet)
 	}
 	run.checkpoint.Pending = remaining
 	return nil
-}
-
-// queueRetryOrKeepPending tries to move a failed name to the retry list.
-// If the retry list is full, it returns false so the caller can keep the
-// name in the pending list instead, preserving it without advancing past it.
-func (t *PackageModeFleetTemplateMigrationTask) queueRetryOrKeepPending(run *migrationRun, name string) bool {
-	for _, existing := range run.checkpoint.Retry {
-		if existing == name {
-			return true // already in retry
-		}
-	}
-	if len(run.checkpoint.Retry) >= maxPackageModeTemplateMigrationRetries {
-		return false
-	}
-	run.checkpoint.Retry = append(run.checkpoint.Retry, name)
-	return true
 }
 
 // applyToFleet classifies one fleet and acts on the classification.
@@ -560,9 +542,10 @@ func (t *PackageModeFleetTemplateMigrationTask) rememberDeferred(run *migrationR
 	run.checkpoint.Deferred = append(run.checkpoint.Deferred, deferredFleet{Name: name, Owner: owner})
 }
 
-// rememberRetry records that a fleet must be reattempted on the next poll. When
-// the retry list is full the cursor is rewound to the start of the listing so
-// that nothing is dropped, at the cost of re-listing.
+// rememberRetry records that a fleet must be reattempted on the next poll.
+// When the retry list is full the overflow flag is set so the current sweep
+// can finish before a full replay is triggered, without discarding
+// committed pagination state.
 func (t *PackageModeFleetTemplateMigrationTask) rememberRetry(run *migrationRun, name string) {
 	for _, existing := range run.checkpoint.Retry {
 		if existing == name {
@@ -571,31 +554,30 @@ func (t *PackageModeFleetTemplateMigrationTask) rememberRetry(run *migrationRun,
 	}
 	if len(run.checkpoint.Retry) >= maxPackageModeTemplateMigrationRetries {
 		run.retryOverflow = true
-		run.checkpoint.Cursor = nil
-		// Invalidate any cached page so the full replay from cursor=nil
-		// cannot be bypassed by a stale Pending/NextCursor.
-		run.checkpoint.Pending = nil
-		run.checkpoint.NextCursor = nil
+		run.checkpoint.ReplayNeeded = true
 		return
 	}
 	run.checkpoint.Retry = append(run.checkpoint.Retry, name)
 }
 
 func (t *PackageModeFleetTemplateMigrationTask) persist(ctx context.Context, orgID uuid.UUID, run *migrationRun, cause error) error {
-	// When retry overflow triggered, normalize the checkpoint so that
-	// caller-local bookkeeping (remaining/next assignments after
-	// rememberRetry returned) cannot restore stale Pending/NextCursor and
-	// bypass the intended full replay from cursor=nil.
-	if run.retryOverflow {
+	// When the listing is exhausted and a replay is needed (retry overflow
+	// happened earlier in this sweep), reset the cursor so the next poll
+	// starts a fresh sweep. The sweep that consumed replay intent must NOT
+	// mark complete — the untracked fleet has not been revisited yet.
+	replayConsumed := false
+	if run.listingExhausted && run.checkpoint.ReplayNeeded {
 		run.checkpoint.Cursor = nil
 		run.checkpoint.Pending = nil
 		run.checkpoint.NextCursor = nil
+		run.checkpoint.ReplayNeeded = false
+		replayConsumed = true
 	}
 
 	// Completion requires that the listing ran out, nothing is waiting for a
-	// retry or pending processing, no fleet failed, no retry overflow, and
-	// no bound cut the poll short. Any of those means eligible work may remain.
-	if run.listingExhausted &&
+	// retry or pending processing, no fleet failed, no retry overflow, no
+	// bound cut the poll short, and no replay was just consumed.
+	if run.listingExhausted && !replayConsumed &&
 		len(run.checkpoint.Retry) == 0 &&
 		len(run.checkpoint.Pending) == 0 &&
 		!run.failed && !run.budgetStopped && !run.retryOverflow && cause == nil {

@@ -381,9 +381,18 @@ func TestSplitOuterConditional(t *testing.T) {
 			wantOk: false,
 		},
 		{
-			name:   "When the body spans multiple lines it should not split",
-			value:  "{{ if deviceHasImageMode }}quay.io/org/\nos:v2{{ end }}",
-			wantOk: false,
+			name:      "When the body has a template tag with internal whitespace it should split",
+			value:     "{{ if deviceHasImageMode }}quay.io/org/os:{{ .metadata.labels.version\n}}{{ end }}",
+			wantOk:    true,
+			wantGuard: "deviceHasImageMode",
+			wantBody:  "quay.io/org/os:{{ .metadata.labels.version\n}}",
+		},
+		{
+			name:      "When the body has a bare newline in the OCI name it should still split",
+			value:     "{{ if deviceHasImageMode }}quay.io/org/\nos:v2{{ end }}",
+			wantOk:    true,
+			wantGuard: "deviceHasImageMode",
+			wantBody:  "quay.io/org/\nos:v2",
 		},
 	}
 
