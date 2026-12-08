@@ -292,6 +292,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	resourceManager := resource.NewManager(
 		a.log,
 		statusManager.CriticalChangeNotifier(),
+		caps.OsMode,
 	)
 
 	// create hook manager

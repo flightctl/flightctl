@@ -127,7 +127,7 @@ var _ = Describe("Container registry credentials", Serial, func() {
 		resolver := dependency.NewPullConfigResolver(logger, factory, dependency.WithGeneratedConfigSource(manager))
 		DeferCleanup(resolver.Cleanup)
 		skopeoFactory := client.NewSkopeoFactory(logger, hostFactory)
-		prefetch := dependency.NewPrefetchManager(logger, podmanFactory, skopeoFactory, nil, rw, util.Duration(25*time.Second), resource.NewManager(logger, nil), backoff)
+		prefetch := dependency.NewPrefetchManager(logger, podmanFactory, skopeoFactory, nil, rw, util.Duration(25*time.Second), resource.NewManager(logger, nil, v1beta1.OsModeImage), backoff)
 		workerCtx, cancel := context.WithCancel(ctx)
 		workerDone := make(chan struct{})
 		go func() {
