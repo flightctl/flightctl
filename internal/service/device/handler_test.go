@@ -818,6 +818,8 @@ func TestListDevicesUpdateStageSelector(t *testing.T) {
 		{name: "When Rebooting is selected it should accept the stage", selector: "status.updateStage=Rebooting", wantCode: http.StatusOK, wantStage: lo.ToPtr("Rebooting")},
 		{name: "When Rolling back is selected it should accept the stage", selector: "status.updateStage=RollingBack", wantCode: http.StatusOK, wantStage: lo.ToPtr("RollingBack")},
 		{name: "When another field is combined it should retain it", selector: "metadata.owner=Fleet/f1,status.updateStage=Applying", wantCode: http.StatusOK, wantStage: lo.ToPtr("Applying")},
+		{name: "When a stage has a trailing comma it should reject the selector", selector: "status.updateStage=Staged,", wantCode: http.StatusBadRequest},
+		{name: "When two ordinary fields are combined it should retain both", selector: "metadata.name=edge-01,metadata.owner=Fleet/f1", wantCode: http.StatusOK},
 		{name: "When stage is unknown it should reject the selector", selector: "status.updateStage=Unknown", wantCode: http.StatusBadRequest},
 		{name: "When stage has an unsupported operator it should reject the selector", selector: "status.updateStage!=Applying", wantCode: http.StatusBadRequest},
 		{name: "When stage has a set operator it should reject the selector", selector: "status.updateStage in (Applying,Staged)", wantCode: http.StatusBadRequest},
@@ -834,6 +836,14 @@ func TestListDevicesUpdateStageSelector(t *testing.T) {
 			require.Equal(t, tt.wantStage, st.device.lastListParams.UpdateStage)
 			if tt.wantStage != nil && tt.selector == "metadata.owner=Fleet/f1,status.updateStage=Applying" {
 				require.NotNil(t, st.device.lastListParams.FieldSelector)
+			}
+			if tt.selector == "metadata.name=edge-01,metadata.owner=Fleet/f1" {
+				resolver, err := selector.NewCompositeSelectorResolver(&model.Device{})
+				require.NoError(t, err)
+				_, args, err := st.device.lastListParams.FieldSelector.Parse(context.Background(), resolver)
+				require.NoError(t, err)
+				require.Contains(t, args, "edge-01")
+				require.Contains(t, args, "Fleet/f1")
 			}
 		})
 	}
