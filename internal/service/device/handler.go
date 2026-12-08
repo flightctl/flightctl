@@ -29,7 +29,6 @@ import (
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/internal/util/validation"
 	"github.com/flightctl/flightctl/pkg/jsonpatch"
-	"github.com/flightctl/flightctl/pkg/k8s/selector/fields"
 	"github.com/flightctl/flightctl/pkg/k8s/selector/selection"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -244,65 +243,31 @@ func convertDeviceListParams(params domain.ListDevicesParams, annotationSelector
 }
 
 func convertDeviceStageListParams(params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector) (*devicestore.DeviceListParams, domain.Status) {
-	var stage *string
-	if params.FieldSelector != nil {
-		var remaining []string
-		for _, term := range splitFieldSelectorTerms(*params.FieldSelector) {
-			parsed, err := fields.ParseSelector(term)
-			if err != nil {
-				return nil, domain.StatusBadRequest(fmt.Sprintf("failed to parse field selector: %v", err))
-			}
-			requirements, _ := parsed.Requirements()
-			if len(requirements) != 1 || requirements[0].Key().String() != "status.updateStage" {
-				remaining = append(remaining, term)
-				continue
-			}
-			requirement := requirements[0]
-			values := requirement.Values()
-			if stage != nil || (requirement.Operator() != selection.Equals && requirement.Operator() != selection.DoubleEquals) || len(values) != 1 {
-				return nil, domain.StatusBadRequest("status.updateStage requires one equality value")
-			}
-			value := values[0].String()
-			switch value {
-			case "Downloading", "Staged", "Applying", "Rebooting", "RollingBack":
-				stage = &value
-			default:
-				return nil, domain.StatusBadRequest("unsupported status.updateStage value")
-			}
-		}
-		if stage != nil {
-			cleaned := strings.Join(remaining, ",")
-			params.FieldSelector = &cleaned
-		}
-	}
 	storeParams, status := convertDeviceListParams(params, annotationSelector)
 	if status.Code != http.StatusOK {
 		return nil, status
 	}
-	storeParams.UpdateStage = stage
-	return storeParams, domain.StatusOK()
-}
-
-func splitFieldSelectorTerms(input string) []string {
-	var terms []string
-	start, depth := 0, 0
-	escaped := false
-	for i := 0; i < len(input); i++ {
-		switch {
-		case escaped:
-			escaped = false
-		case input[i] == '\\':
-			escaped = true
-		case input[i] == '(':
-			depth++
-		case input[i] == ')':
-			depth--
-		case input[i] == ',' && depth == 0:
-			terms = append(terms, input[start:i])
-			start = i + 1
-		}
+	remaining, stages, _ := storeParams.FieldSelector.Partition("status.updateStage")
+	if len(stages) == 0 {
+		return storeParams, status
 	}
-	return append(terms, input[start:])
+	if len(stages) != 1 {
+		return nil, domain.StatusBadRequest("status.updateStage requires one equality value")
+	}
+	requirement := stages[0]
+	values := requirement.Values()
+	if (requirement.Operator() != selection.Equals && requirement.Operator() != selection.DoubleEquals) || len(values) != 1 {
+		return nil, domain.StatusBadRequest("status.updateStage requires one equality value")
+	}
+	stage := values[0].String()
+	switch stage {
+	case "Downloading", "Staged", "Applying", "Rebooting", "RollingBack":
+		storeParams.FieldSelector = remaining
+		storeParams.UpdateStage = &stage
+		return storeParams, status
+	default:
+		return nil, domain.StatusBadRequest("unsupported status.updateStage value")
+	}
 }
 
 func (h *DeviceServiceHandler) ListDevices(ctx context.Context, orgId uuid.UUID, params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector) (*domain.DeviceList, domain.Status) {
