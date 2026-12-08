@@ -78,8 +78,15 @@ func firmwareIntent(release updatercatalog.ReleaseBinding) v1beta1.FirmwareSpec 
 func enrollWithFirmwareIntent(ctx context.Context, harness *e2e.Harness, intent v1beta1.FirmwareSpec) string {
 	GinkgoHelper()
 	deviceID, _ := harness.EnrollAndWaitForOnlineStatus()
-	_, err := harness.GetCurrentDeviceRenderedVersion(deviceID)
-	Expect(err).NotTo(HaveOccurred())
+	// The shared rendered-version wait prints resource diffs. Keep the
+	// positive-path fixture's public response private until it is checked.
+	Eventually(func(g Gomega) {
+		device, err := harness.GetDevice(deviceID)
+		g.Expect(err == nil && device != nil && device.Status != nil).To(BeTrue(), "read the device before setting firmware intent")
+		g.Expect(device.Status.Updated.Status == v1beta1.DeviceUpdatedStatusUpToDate).To(BeTrue(), "device should have applied its initial target")
+		_, err = e2e.GetRenderedVersion(device)
+		g.Expect(err == nil).To(BeTrue(), "device should report a rendered version")
+	}, util.DURATION_TIMEOUT, util.POLLING).Should(Succeed())
 	patch := v1beta1.PatchRequest{{Op: "add", Path: "/spec/firmware", Value: intent}}
 	response, err := harness.Client.PatchDeviceWithApplicationJSONPatchPlusJSONBodyWithResponse(ctx, deviceID, patch)
 	Expect(err == nil && response != nil).To(BeTrue(), "firmware intent write must return an API response")

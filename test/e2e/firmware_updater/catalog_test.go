@@ -20,6 +20,10 @@ var _ = Describe("Firmware updater catalog and policy", Serial, Label("firmware-
 			verifyCatalogPolicyRefresh(ctx, catalog)
 		})
 
+		It("retains the revoked policy across an agent service restart", func(ctx SpecContext) {
+			verifyRevokedPolicyRetention(ctx, catalog)
+		})
+
 		DescribeTable("rejects invalid firmware intent without changing the rendered version",
 			func(ctx SpecContext, changeUpdater func(*v1beta1.FirmwareUpdaterSpec), field, reason string) {
 				harness := e2e.GetWorkerHarness()
