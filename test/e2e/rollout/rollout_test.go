@@ -164,6 +164,51 @@ var _ = Describe("Rollout Policies", Label("rollout"), func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(rolloutStatus.Message).To(ContainSubstring("timed out=1"))
 		})
+
+		It("When the update window is open but download is not admitted it should still honor the rollout timeout", Label("slow"), func() {
+			By("enrolling a device selected by the rollout")
+			err := tc.setupFleetAndDevices(ctx, 1, []map[string]string{{}})
+			Expect(err).NotTo(HaveOccurred())
+
+			deviceSpec, err := tc.createDeviceSpec()
+			Expect(err).NotTo(HaveOccurred())
+			timeZone := api.TimeZone("UTC")
+			now := time.Now().UTC()
+			expiredDownloadWindow := api.OneTimeWindow{
+				Date:               now.Add(-48 * time.Hour).Format("2006-01-02"),
+				StartTime:          now.Add(-48 * time.Hour).Format("15:04"),
+				StartGraceDuration: "1m",
+			}
+			openUpdateWindow := api.OneTimeWindow{
+				Date:               now.Add(-1 * time.Minute).Format("2006-01-02"),
+				StartTime:          now.Add(-1 * time.Minute).Format("15:04"),
+				StartGraceDuration: "1h",
+			}
+			deviceSpec.UpdatePolicy = &api.DeviceUpdatePolicySpec{
+				DownloadSchedule: &api.UpdateSchedule{
+					TimeZone:       &timeZone,
+					OneTimeWindows: &[]api.OneTimeWindow{expiredDownloadWindow},
+				},
+				UpdateSchedule: &api.UpdateSchedule{
+					TimeZone:       &timeZone,
+					OneTimeWindows: &[]api.OneTimeWindow{openUpdateWindow},
+				},
+			}
+
+			fleetSpec := createFleetSpecWithoutDeviceSelection(lo.ToPtr(api.Percentage(SuccessThreshold)), deviceSpec)
+			updateTimeout := "30s"
+			fleetSpec.RolloutPolicy.DefaultUpdateTimeout = &updateTimeout
+			Expect(tc.harness.CreateOrUpdateTestFleet(fleetName, fleetSpec)).To(Succeed())
+
+			By("waiting for the rollout to time out despite the open update window")
+			rolloutStarted := time.Now()
+			tc.harness.WaitForBatchStart(fleetName, 0)
+			tc.harness.WaitForFleetUpdateToFail(fleetName)
+			Expect(time.Since(rolloutStarted)).To(BeNumerically("<", 3*time.Minute))
+			rolloutStatus, err := tc.harness.GetRolloutStatus(fleetName)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(rolloutStatus.Message).To(ContainSubstring("timed out=1"))
+		})
 	})
 
 	Context("Rollout Disruption Budget", Label("79649"), func() {
