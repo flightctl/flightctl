@@ -9,9 +9,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	agentapi "github.com/flightctl/flightctl/api/agent/v1beta1"
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/errors"
+	agentclient "github.com/flightctl/flightctl/internal/api/client/agent"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/poll"
 	"github.com/flightctl/flightctl/pkg/ring_buffer"
@@ -54,12 +56,18 @@ type LastStatusInvalidator interface {
 	InvalidateLastStatus()
 }
 
+type FirmwarePolicyReceiver interface {
+	PolicyRequired() bool
+	RequirePolicy()
+}
+
 type Publisher interface {
 	Run(ctx context.Context)
 	Watch() Watcher
 	WatchConsoles() Watcher
 	SetClient(client.Management)
 	SetOnConflictPausedInvalidator(LastStatusInvalidator)
+	SetFirmwarePolicyReceiver(FirmwarePolicyReceiver)
 	ResetVersion(version string)
 }
 
@@ -75,6 +83,7 @@ type publisher struct {
 	errorBackoff                poll.Config
 	deviceNotFoundHandler       func() error
 	onConflictPausedInvalidator LastStatusInvalidator
+	firmwarePolicy              FirmwarePolicyReceiver
 	mu                          sync.Mutex
 }
 
@@ -118,11 +127,22 @@ func (n *publisher) getRenderedFromManagementAPIWithRetry(
 	if renderedVersion != "" {
 		params.KnownRenderedVersion = &renderedVersion
 	}
+	checkPolicy := n.firmwarePolicy != nil && !n.firmwarePolicy.PolicyRequired()
+	var editors []agentclient.RequestEditorFn
+	if checkPolicy {
+		editors = append(editors, func(_ context.Context, req *http.Request) error {
+			req.Header.Set(agentapi.CheckFirmwarePolicyHeader, "true")
+			return nil
+		})
+	}
 
-	resp, statusCode, err := n.managementClient.GetRenderedDevice(ctx, n.deviceName, params)
+	resp, statusCode, policyRequired, err := n.managementClient.GetRenderedDevice(ctx, n.deviceName, params, editors...)
 	if err != nil {
 		n.log.Debugf("Failed to get rendered device spec: %v", err)
 		return false, fmt.Errorf("%w: %w", errors.ErrGettingDeviceSpec, err)
+	}
+	if checkPolicy && policyRequired {
+		n.firmwarePolicy.RequirePolicy()
 	}
 
 	switch statusCode {
@@ -185,6 +205,10 @@ func isConsoleOnlyResponse(device *v1beta1.Device) bool {
 
 func (n *publisher) SetClient(client client.Management) {
 	n.managementClient = client
+}
+
+func (n *publisher) SetFirmwarePolicyReceiver(receiver FirmwarePolicyReceiver) {
+	n.firmwarePolicy = receiver
 }
 
 func (n *publisher) SetOnConflictPausedInvalidator(invalidator LastStatusInvalidator) {

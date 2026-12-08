@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	agentapi "github.com/flightctl/flightctl/api/agent/v1beta1"
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	agentServer "github.com/flightctl/flightctl/internal/api/server/agent"
@@ -69,7 +70,7 @@ func (s *AgentTransportHandler) GetRenderedDevice(w http.ResponseWriter, r *http
 		return
 	}
 	identity, ok := val.(*middleware.AgentIdentity)
-	if !ok {
+	if !ok || identity == nil {
 		s.log.Error("invalid agent identity type in context")
 		status := api.StatusInternalServerError(http.StatusText(http.StatusInternalServerError))
 		s.SetResponse(w, status, status)
@@ -85,8 +86,27 @@ func (s *AgentTransportHandler) GetRenderedDevice(w http.ResponseWriter, r *http
 		return
 	}
 
+	org := transport.OrgIDFromContext(ctx)
+	checkPolicy := r.Header.Get(agentapi.CheckFirmwarePolicyHeader) == "true"
+	if checkPolicy && identity.GetOrgID() != org.String() {
+		s.SetResponse(w, nil, api.StatusForbidden("authenticated organization does not match request"))
+		return
+	}
+
 	domainParams := s.converter.Device().GetRenderedParamsToDomain(params)
-	body, status := s.device.GetRenderedDevice(ctx, transport.OrgIDFromContext(ctx), fingerprint, domainParams)
+	body, status := s.device.GetRenderedDevice(ctx, org, fingerprint, domainParams)
+	if checkPolicy {
+		switch status.Code {
+		case http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusConflict:
+			// Read persisted intent after the long poll. The rendered response may
+			// be empty or contain only console state while a render is held.
+			current, currentStatus := s.device.GetDevice(ctx, org, fingerprint)
+			if currentStatus.Code == http.StatusOK && current != nil && current.Spec != nil &&
+				current.Spec.Decommissioning == nil && current.Spec.Firmware != nil {
+				w.Header().Set(agentapi.FirmwarePolicyRequiredHeader, "true")
+			}
+		}
+	}
 	apiResult := s.converter.Device().FromDomain(body)
 	s.SetResponse(w, apiResult, status)
 }

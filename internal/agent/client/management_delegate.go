@@ -132,10 +132,10 @@ func (d *ManagementDelegate) GetRenderedDevice(
 	name string,
 	params *api.GetRenderedDeviceParams,
 	rcb ...agentclient.RequestEditorFn,
-) (*api.Device, int, error) {
+) (*api.Device, int, bool, error) {
 	m, err := d.mgmt()
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	return m.GetRenderedDevice(ctx, name, params, rcb...)
 }

@@ -499,6 +499,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("initialize firmware policy receiver: %w", err)
 	}
+	specManager.Publisher().SetFirmwarePolicyReceiver(firmwarePolicy)
 
 	// create agent
 	agent := device.NewAgent(
