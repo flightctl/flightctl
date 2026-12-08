@@ -131,6 +131,47 @@ runs ginkgo in the same process tree without filtering. The remote-VM path
 (`E2E_SSH_HOST`) has not been verified to forward it; run this suite from the
 host that drives the deployment.
 
+## Additional suites
+
+### Mixed-fleet steady-state operations
+
+Verifies operations on a fleet that already has the guard in place (the
+post-migration steady state) and uses a rollout policy (100% single-batch
+with `DeviceSelection`) so the `RolloutInProgress` condition is tracked:
+
+- OS target write rejection at API admission for standalone and fleet-bound
+  package-mode devices
+- Separate git-config and application failure fixtures with dispatched-but-
+  not-applied version verification and recovery
+- An incompatible literal OS target suspends the batched rollout
+  (`Suspended`, not `Inactive`) and completes after the guard is restored
+- An applicable configuration change pushed while the package-mode agent is
+  paused (systemctl stop) does not complete the rollout until the agent
+  resumes and converges
+- A different bootc OS target is applied by the image-mode member while the
+  package-mode member takes only configuration
+
+### Reverse migration rollback
+
+Runs the forward migration, then calls the real `flightctl migrate os-guards
+--to-literal` CLI to remove the guard. Asserts that the template returns to
+a literal OS image, the image-mode device keeps its OS target, the
+package-mode device becomes OutOfDate (since the guard no longer clears the
+OS image for it), and the periodic worker stays stopped (re-guarding
+quiesced).
+
+Prerequisite: the CLI binary must be built (`make build`) and the API pod must
+accept exec with write access to `/tmp`.
+
+### ResourceSync-owned fleet migration deferral
+
+Creates a fleet owned by a ResourceSync (via test-local Git), enrolls a
+package-mode device into it, and runs the forward migration. Verifies that
+the migration completes (checkpoint) but the ResourceSync-owned fleet is
+unchanged (deferred). The fleet's eligibility criteria (literal OS target
+and package-mode member) are verified independently, so the test proves the
+fleet was considered and deferred rather than simply not reached.
+
 ## CI
 
 The default `GO_E2E_DIRS` is `./test/e2e/...` (`test/test.mk`), so this
