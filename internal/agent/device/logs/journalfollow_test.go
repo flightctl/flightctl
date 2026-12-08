@@ -449,6 +449,10 @@ func TestJournalFollowFreezesTheLowerBoundAndCarriesTheUpperOne(t *testing.T) {
 			name: "an absolute lower bound",
 			req:  JournalRequest{Follow: true, SinceTime: ptrTime(time.Now().Add(-10 * time.Minute).UTC())},
 		},
+		{
+			name: "a timestamp whose fractional seconds contain 600",
+			req:  JournalRequest{Follow: true, SinceTime: ptrTime(time.Date(2024, 1, 1, 12, 0, 0, 600_000_000, time.UTC))},
+		},
 	} {
 		t.Run("When "+tc.name+" is given it should reach the backlog resolved and be dropped from a cursor-bearing live read", func(t *testing.T) {
 			require := require.New(t)
@@ -459,9 +463,13 @@ func TestJournalFollowFreezesTheLowerBoundAndCarriesTheUpperOne(t *testing.T) {
 			f.start(ctx, f.journal(), tc.req)
 			f.waitForMarker()
 
-			backlog := strings.Join(f.backlogArgv(), " ")
-			require.Contains(backlog, "--since", "the backlog carries the resolved bound")
-			require.NotContains(backlog, "600", "a relative window is resolved to an instant")
+			backlogArgs := f.backlogArgv()
+			require.Contains(backlogArgs, "--since", "the backlog carries the resolved bound")
+			// The raw relative value "600" must not reach journalctl as its
+			// own argument. Searching the joined command line for "600" is
+			// fragile because a valid absolute timestamp can contain those
+			// digits in its fractional seconds (e.g. ".600000").
+			require.NotContains(backlogArgs, "600", "a relative window is resolved to an instant")
 
 			live := strings.Join(f.liveArgv(), " ")
 			require.Contains(live, "--after-cursor=")
