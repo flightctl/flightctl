@@ -260,8 +260,8 @@ func startAnonymousRegistry(ctx context.Context, dir string, caPEM []byte, caKey
 	return "localhost:" + port.Port()
 }
 
-func configureRegistryTLS(req *testcontainers.ContainerRequest, dir string, ca []byte, key *ecdsa.PrivateKey) {
-	certPath, keyPath := serverCertificate(dir, ca, key)
+func configureRegistryTLS(req *testcontainers.ContainerRequest, dir string, ca []byte, key *ecdsa.PrivateKey, dnsNames ...string) {
+	certPath, keyPath := serverCertificate(dir, ca, key, dnsNames...)
 	if req.Env == nil {
 		req.Env = make(map[string]string)
 	}
@@ -273,11 +273,11 @@ func configureRegistryTLS(req *testcontainers.ContainerRequest, dir string, ca [
 	)
 }
 
-func serverCertificate(dir string, caPEM []byte, caKey *ecdsa.PrivateKey) (string, string) {
+func serverCertificate(dir string, caPEM []byte, caKey *ecdsa.PrivateKey, dnsNames ...string) (string, string) {
 	cert, key := issueCertificate(caPEM, caKey, &x509.Certificate{
 		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "localhost"},
 		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour),
-		DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames: append([]string{"localhost"}, dnsNames...), IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	})
 	certPath, keyPath := filepath.Join(dir, "registry.crt"), filepath.Join(dir, "registry.key")
