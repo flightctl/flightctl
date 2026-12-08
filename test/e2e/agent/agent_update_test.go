@@ -695,6 +695,119 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			Expect(blockedDevice.Status.Config.RenderedVersion).To(Equal(strconv.Itoa(currentVersion)))
 		})
 
+		It("When an agent lacks per-window timezone capability it should block timezone overrides", Label("agent", "slow"), func() {
+			harness := e2e.GetWorkerHarness()
+			device, err := harness.GetDevice(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(device).NotTo(BeNil())
+			if device.Status == nil || device.Status.Capabilities == nil ||
+				device.Status.Capabilities.OneTimeWindowsEligible == nil ||
+				!*device.Status.Capabilities.OneTimeWindowsEligible {
+				Skip("requires an agent that supports one-time windows")
+			}
+			if device.Status.Capabilities.OneTimeWindowTimeZoneEligible != nil {
+				Skip("requires an agent fixture without per-window timezone capability")
+			}
+
+			currentVersion, err := harness.GetCurrentDeviceRenderedVersion(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			windowTimeZone := v1beta1.TimeZone("America/New_York")
+			timeZone := v1beta1.TimeZone("UTC")
+			window := v1beta1.OneTimeWindow{
+				Date:               time.Now().UTC().Format("2006-01-02"),
+				StartTime:          "00:00",
+				StartGraceDuration: "1h",
+				TimeZone:           &windowTimeZone,
+			}
+
+			By("applying a one-time schedule with a per-window timezone override")
+			err = harness.UpdateDeviceWithRetries(deviceId, func(device *v1beta1.Device) {
+				device.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{
+					DownloadSchedule: &v1beta1.UpdateSchedule{
+						TimeZone:       &timeZone,
+						OneTimeWindows: &[]v1beta1.OneTimeWindow{window},
+					},
+					UpdateSchedule: &v1beta1.UpdateSchedule{
+						TimeZone:       &timeZone,
+						OneTimeWindows: &[]v1beta1.OneTimeWindow{window},
+					},
+				}
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			harness.WaitForDeviceContents(deviceId, "device should be blocked by missing per-window timezone capability", func(device *v1beta1.Device) bool {
+				if device == nil || device.Status == nil {
+					return false
+				}
+				condition := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceOneTimeWindowsCompatible)
+				return condition != nil &&
+					condition.Status == v1beta1.ConditionStatusFalse &&
+					condition.Reason == v1beta1.OneTimeWindowTimeZoneUnsupportedReason &&
+					condition.Message == "Agent does not support per-window time zone overrides"
+			}, TIMEOUT)
+
+			blockedDevice, err := harness.GetDevice(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(blockedDevice.Status).NotTo(BeNil())
+			Expect(blockedDevice.Status.Config.RenderedVersion).To(Equal(strconv.Itoa(currentVersion)))
+		})
+
+		It("When download is admitted before update it should continue independently after the download window closes", Label("agent", "slow"), func() {
+			harness := e2e.GetWorkerHarness()
+			stdout, err := harness.VM.RunSSH([]string{"date", "-u", "-Iseconds"}, nil)
+			Expect(err).NotTo(HaveOccurred())
+			deviceNow, err := time.Parse(time.RFC3339, strings.TrimSpace(stdout.String()))
+			Expect(err).NotTo(HaveOccurred())
+
+			timeZone := v1beta1.TimeZone("UTC")
+			window := func(start time.Time, duration v1beta1.Duration) v1beta1.OneTimeWindow {
+				return v1beta1.OneTimeWindow{
+					Date:               start.Format("2006-01-02"),
+					StartTime:          start.Format("15:04"),
+					StartGraceDuration: duration,
+				}
+			}
+			downloadActive := window(deviceNow.Add(-1*time.Minute), "2m")
+			updateFuture := window(deviceNow.Add(3*time.Minute), "30m")
+
+			oneTimeSchedule := func(oneTimeWindow v1beta1.OneTimeWindow) *v1beta1.UpdateSchedule {
+				return &v1beta1.UpdateSchedule{
+					TimeZone:       &timeZone,
+					OneTimeWindows: &[]v1beta1.OneTimeWindow{oneTimeWindow},
+				}
+			}
+
+			currentVersion, err := harness.GetCurrentDeviceRenderedVersion(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			nextVersion, err := harness.PrepareNextDeviceVersion(deviceId)
+			Expect(err).NotTo(HaveOccurred())
+			inlineConfig, err := newInlineConfigVersion(nextVersion)
+			Expect(err).NotTo(HaveOccurred())
+
+			By("admitting the download while keeping the update window closed")
+			err = harness.UpdateDeviceWithRetries(deviceId, func(device *v1beta1.Device) {
+				device.Spec.Config = &[]v1beta1.ConfigProviderSpec{inlineConfig}
+				device.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{
+					DownloadSchedule: oneTimeSchedule(downloadActive),
+					UpdateSchedule:   oneTimeSchedule(updateFuture),
+				}
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			harness.WaitForDeviceContents(deviceId, "download should complete while update remains blocked", func(device *v1beta1.Device) bool {
+				if device == nil || device.Status == nil || device.Status.Config.RenderedVersion != strconv.Itoa(currentVersion) {
+					return false
+				}
+				condition := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceUpdating)
+				return condition != nil &&
+					condition.Status == v1beta1.ConditionStatusTrue &&
+					condition.Reason == string(v1beta1.UpdateStateReadyToUpdate)
+			}, TIMEOUT)
+
+			By("waiting for the update window after the download window closes")
+			Expect(harness.WaitForDeviceNewRenderedVersion(deviceId, nextVersion)).To(Succeed())
+		})
+
 		It("Should not crash in case of unexpected services configs", Label("78711", "sanity", "agent"), func() {
 			// Get harness directly - no shared package-level variable
 			harness := e2e.GetWorkerHarness()
