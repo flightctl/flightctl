@@ -186,6 +186,7 @@ func TestGetDesiredSelectsNewVersionWhileUpdateIsHeld(t *testing.T) {
 		require.NoError(t, rw.WriteFile(filepath.Join(dataDir, string(kind)+".json"), data, fileio.DefaultFilePermissions))
 	}
 	s := NewManager("test", dataDir, gates, rw, nil, os.Capabilities{}, poll.Config{}, poll.Config{}, nil, nil, log.NewPrefixLogger("test"))
+	gates.EXPECT().Sync(context.TODO(), newVersionedDevice("10").Spec).Return(nil)
 	require.NoError(t, s.Ensure())
 	watcher := NewMockWatcher(ctrl)
 	s.watcher = watcher
