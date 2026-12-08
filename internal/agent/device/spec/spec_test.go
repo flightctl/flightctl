@@ -197,7 +197,7 @@ func TestEnsure(t *testing.T) {
 		}
 
 		mockReadWriter.EXPECT().PathExists(gomock.Any()).Return(false, fileErr)
-		err := s.Ensure()
+		err := s.Ensure(context.Background())
 		require.ErrorIs(err, errors.ErrCheckingFileExists)
 	})
 
@@ -220,7 +220,7 @@ func TestEnsure(t *testing.T) {
 		mockReadWriter.EXPECT().PathExists(gomock.Any()).Times(3).Return(false, nil)
 		// write loop: attempt to write first file and fail
 		mockReadWriter.EXPECT().WriteFile(gomock.Any(), gomock.Any(), gomock.Any()).Return(fileErr)
-		err := s.Ensure()
+		err := s.Ensure(context.Background())
 		require.ErrorIs(err, errors.ErrWritingRenderedSpec)
 	})
 
@@ -249,7 +249,7 @@ func TestEnsure(t *testing.T) {
 		mockReadWriter.EXPECT().WriteFileDurable(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 		mockReadWriter.EXPECT().ReadFile(gomock.Any()).Return([]byte(`{}`), nil).Times(3)
 		mockPriorityQueue.EXPECT().Add(gomock.Any(), gomock.Any()).Times(1)
-		err := s.Ensure()
+		err := s.Ensure(context.Background())
 		require.NoError(err)
 
 		// publisher version should be reset to "0" during recovery
@@ -276,7 +276,7 @@ func TestEnsure(t *testing.T) {
 		mockReadWriter.EXPECT().PathExists(gomock.Any()).Times(3).Return(true, nil)
 		mockReadWriter.EXPECT().ReadFile(gomock.Any()).Return([]byte(`{}`), nil).Times(3)
 		mockPriorityQueue.EXPECT().Add(gomock.Any(), gomock.Any()).Times(1)
-		err := s.Ensure()
+		err := s.Ensure(context.Background())
 		require.NoError(err)
 	})
 
@@ -313,14 +313,16 @@ func TestEnsure(t *testing.T) {
 
 		mockPriorityQueue := NewMockPriorityQueue(ctrl)
 		mockPolicyManager := policy.NewMockManager(ctrl)
-		mockPolicyManager.EXPECT().Sync(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, restored *v1beta1.DeviceSpec) error {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		mockPolicyManager.EXPECT().Sync(ctx, gomock.Any()).DoAndReturn(func(_ context.Context, restored *v1beta1.DeviceSpec) error {
 			require.NotNil(restored.UpdatePolicy)
 			require.Equal(desired.Spec.UpdatePolicy.UpdateSchedule.At, restored.UpdatePolicy.UpdateSchedule.At)
 			require.Equal(desired.Spec.UpdatePolicy.UpdateSchedule.StartGraceDuration, restored.UpdatePolicy.UpdateSchedule.StartGraceDuration)
 			require.Equal(desired.Spec.UpdatePolicy.UpdateSchedule.TimeZone, restored.UpdatePolicy.UpdateSchedule.TimeZone)
 			return nil
 		})
-		mockPriorityQueue.EXPECT().Add(gomock.Any(), gomock.Any())
+		mockPriorityQueue.EXPECT().Add(ctx, gomock.Any())
 
 		s := &manager{
 			currentPath:      "current.json",
@@ -333,7 +335,7 @@ func TestEnsure(t *testing.T) {
 			log:              log,
 		}
 
-		require.NoError(s.Ensure())
+		require.NoError(s.Ensure(ctx))
 	})
 }
 

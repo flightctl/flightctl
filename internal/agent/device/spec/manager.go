@@ -137,7 +137,7 @@ func (s *manager) Initialize(ctx context.Context) error {
 	return nil
 }
 
-func (s *manager) Ensure() error {
+func (s *manager) Ensure(ctx context.Context) error {
 	// Check and recreate missing spec files.
 	// Distinguishes between first startup (bootstrap) and recovery from corruption.
 
@@ -180,7 +180,7 @@ func (s *manager) Ensure() error {
 				}
 			}
 
-			if err := s.write(context.TODO(), specType, newVersionedDevice("0"), reason); err != nil {
+			if err := s.write(ctx, specType, newVersionedDevice("0"), reason); err != nil {
 				return err
 			}
 		}
@@ -214,14 +214,14 @@ func (s *manager) Ensure() error {
 	// can admit a policy-blocked update during the first reconciliation after a
 	// restart.
 	if desired.Spec != nil && s.policyManager != nil {
-		if err := s.policyManager.Sync(context.TODO(), desired.Spec); err != nil {
+		if err := s.policyManager.Sync(ctx, desired.Spec); err != nil {
 			s.log.Errorf("Failed to sync persisted device version %s policy manager: %v", desired.Version(), err)
 		}
 	}
 
 	// add the desired spec to the queue this ensures that the device will
 	// reconcile the desired spec on startup.
-	s.queue.Add(context.TODO(), desired)
+	s.queue.Add(ctx, desired)
 
 	return nil
 }
