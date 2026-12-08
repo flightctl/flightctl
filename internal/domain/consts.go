@@ -38,6 +38,7 @@ const (
 // Device annotation keys
 const (
 	DeviceAnnotationConsole                   = v1beta1.DeviceAnnotationConsole
+	DeviceAnnotationRenderedConsoleOnly       = v1beta1.DeviceAnnotationRenderedConsoleOnly
 	DeviceAnnotationRemoteSession             = v1beta1.DeviceAnnotationRemoteSession
 	DeviceAnnotationRenderedVersion           = v1beta1.DeviceAnnotationRenderedVersion
 	DeviceAnnotationManagedLabels             = v1beta1.DeviceAnnotationManagedLabels
@@ -46,6 +47,7 @@ const (
 	DeviceAnnotationTemplateVersion           = v1beta1.DeviceAnnotationTemplateVersion
 	DeviceAnnotationRenderedTemplateVersion   = v1beta1.DeviceAnnotationRenderedTemplateVersion
 	DeviceAnnotationRenderedSpecHash          = v1beta1.DeviceAnnotationRenderedSpecHash
+	DeviceAnnotationFleetRolloutRenderHold    = "fleet-controller/renderHold"
 	DeviceAnnotationSelectedForRollout        = v1beta1.DeviceAnnotationSelectedForRollout
 	DeviceAnnotationLastRolloutError          = v1beta1.DeviceAnnotationLastRolloutError
 	DeviceAnnotationApplicationLifecycle      = v1beta1.DeviceAnnotationApplicationLifecycle
@@ -304,10 +306,9 @@ const (
 // ========== Condition Reasons ==========
 
 const (
-	DeviceConditionBootstrapReason                  = v1beta1.DeviceConditionBootstrapReason
-	EnrollmentCredentialRevokedReason               = v1beta1.EnrollmentCredentialRevokedReason
-	EnrollmentCredentialRevokedMessage              = "The enrollment credential that admitted this device was revoked"
-	DeviceConditionUnsupportedConfigResourcesReason = v1beta1.DeviceConditionUnsupportedConfigResourcesReason
+	DeviceConditionBootstrapReason     = v1beta1.DeviceConditionBootstrapReason
+	EnrollmentCredentialRevokedReason  = v1beta1.EnrollmentCredentialRevokedReason
+	EnrollmentCredentialRevokedMessage = "The enrollment credential that admitted this device was revoked"
 )
 
 // EnrollmentCredentialRevocationBatchSize bounds how many enrollment requests

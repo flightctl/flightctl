@@ -711,6 +711,7 @@ func TestStatusReportsSelectedBuiltInSources(t *testing.T) {
 	require.Empty(deviceStatus.SystemInfoStatus.Statuses.CustomInfo)
 	require.Nil(deviceStatus.SystemInfoStatus.Statuses.SystemInfo[common.ArchitectureKey].Message)
 	require.Equal(v1beta1.SystemInfoSummaryStatusHealthy, deviceStatus.SystemInfoStatus.Summary.Status)
+	require.Nil(deviceStatus.SystemInfo.OneTimeWindowsEligible)
 }
 
 func TestInfoFromCacheCombinesSelectedValuesFromASharedSource(t *testing.T) {

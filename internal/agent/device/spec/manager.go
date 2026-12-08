@@ -678,6 +678,12 @@ func (s *manager) Watch() Watcher {
 	return s.publisher.Watch()
 }
 
+// WatchConsoles returns a watcher for console-only updates that do not change
+// the admitted device spec.
+func (s *manager) WatchConsoles() Watcher {
+	return s.publisher.WatchConsoles()
+}
+
 // Publisher returns the spec publisher that polls the management server
 // for spec updates. This is exposed separately to make the spec fetching goroutine
 // explicit and isolated from other spec manager operations.

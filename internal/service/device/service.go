@@ -109,7 +109,8 @@ type SpecUpdateOptions struct {
 	FleetDependencyRefs *[]model.DependencyRef
 }
 
-// RenderedDeviceOptions rejects output rendered from a superseded generation.
+// RenderedDeviceOptions constrains which render can be published.
 type RenderedDeviceOptions struct {
 	ExpectedGeneration *int64
+	CapabilityRecheck  bool
 }

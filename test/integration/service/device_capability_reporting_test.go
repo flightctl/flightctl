@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/store"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
 )
 
-// The agent reports device capabilities as structured status.systemInfo fields.
+// The agent reports device capabilities as structured status.capabilities fields.
 // These specs cover how the service persists and returns them, and how OS mode
 // resolves from status.systemInfo.osMode with a fallback to the deprecated
 // status.capabilities.osMode reported by older agents.
@@ -100,6 +101,52 @@ var _ = Describe("Device capability reporting", func() {
 			Entry("false replaces true", lo.ToPtr(false)),
 		)
 
+		It("When replacement and patch change effective support they should emit one event each and preserve service conditions", func() {
+			name := "config-resources-reporter"
+			reportStatus(name, func(status *api.DeviceStatus) {})
+			condition := api.Condition{Type: api.ConditionTypeDeviceAgentCompatible, Status: api.ConditionStatusFalse, Reason: "UnsupportedCapabilities"}
+			status := suite.Device.SetDeviceServiceConditions(suite.Ctx, suite.OrgID, name, []api.Condition{condition})
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+
+			report := api.NewDeviceStatus()
+			report.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
+			for _, version := range []string{"1.4.0", "1.5.0"} {
+				report.SystemInfo.AgentVersion = version
+				device, status := suite.Device.ReplaceDeviceStatus(suite.Ctx, suite.OrgID, name, api.Device{
+					Metadata: api.ObjectMeta{Name: &name}, Status: &report,
+				}, false)
+				Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+				stored := api.FindStatusCondition(device.Status.Conditions, condition.Type)
+				Expect(stored).NotTo(BeNil())
+				Expect(stored.Status).To(Equal(api.ConditionStatusFalse))
+			}
+			value := any(false)
+			_, status = suite.Device.PatchDeviceStatus(suite.Ctx, suite.OrgID, name, api.PatchRequest{
+				{Op: "replace", Path: "/status/systemInfo/configResourcesSupported", Value: &value},
+			}, false)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+			report.SystemInfo.ConfigResourcesSupported = nil
+			_, status = suite.Device.ReplaceDeviceStatus(suite.Ctx, suite.OrgID, name, api.Device{
+				Metadata: api.ObjectMeta{Name: &name}, Status: &report,
+			}, false)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+
+			result, err := suite.EventStore.List(suite.Ctx, suite.OrgID, store.ListParams{Limit: 100})
+			Expect(err).NotTo(HaveOccurred())
+			var fingerprints []string
+			for _, event := range result.Items {
+				if event.Reason == api.EventReasonDependencyChangeDetected {
+					Expect(event.InvolvedObject.Kind).To(Equal(string(api.DeviceKind)))
+					Expect(event.InvolvedObject.Name).To(Equal(name))
+					details, err := event.Details.AsDependencyChangeDetectedDetails()
+					Expect(err).NotTo(HaveOccurred())
+					Expect(details.ResourceKey).To(Equal("device:agentCapabilities"))
+					fingerprints = append(fingerprints, details.Fingerprint)
+				}
+			}
+			Expect(fingerprints).To(ConsistOf("configResources", ""))
+		})
+
 		It("When a status patch reports false it should preserve the explicit value", func() {
 			name := "config-resources-reporter"
 			reportStatus(name, func(status *api.DeviceStatus) {})
@@ -183,6 +230,40 @@ var _ = Describe("Device capability reporting", func() {
 			reportStatus("kvm-silent-reporter", func(status *api.DeviceStatus) {})
 
 			Expect(getSystemInfo("kvm-silent-reporter").Kvm).To(BeNil())
+		})
+	})
+
+	Context("one-time window capability reporting", func() {
+		It("When a device reports one-time window eligibility it should persist true", func() {
+			reportStatus("one-time-window-eligible-reporter", func(status *api.DeviceStatus) {
+				status.SystemInfo.OneTimeWindowsEligible = lo.ToPtr(true)
+			})
+
+			device, status := suite.Device.GetDevice(suite.Ctx, suite.OrgID, "one-time-window-eligible-reporter")
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+			eligible := device.Status.SystemInfo.OneTimeWindowsEligible
+			Expect(eligible).ToNot(BeNil())
+			Expect(lo.FromPtr(eligible)).To(BeTrue())
+		})
+
+		It("When a device reports one-time window ineligibility it should preserve false", func() {
+			reportStatus("one-time-window-ineligible-reporter", func(status *api.DeviceStatus) {
+				status.SystemInfo.OneTimeWindowsEligible = lo.ToPtr(false)
+			})
+
+			device, status := suite.Device.GetDevice(suite.Ctx, suite.OrgID, "one-time-window-ineligible-reporter")
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+			eligible := device.Status.SystemInfo.OneTimeWindowsEligible
+			Expect(eligible).ToNot(BeNil(), "false must remain distinguishable from an omitted capability")
+			Expect(lo.FromPtr(eligible)).To(BeFalse())
+		})
+
+		It("When an older agent does not report one-time window eligibility it should leave the field absent", func() {
+			reportStatus("one-time-window-silent-reporter", func(status *api.DeviceStatus) {})
+
+			device, status := suite.Device.GetDevice(suite.Ctx, suite.OrgID, "one-time-window-silent-reporter")
+			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+			Expect(device.Status.SystemInfo.OneTimeWindowsEligible).To(BeNil())
 		})
 	})
 

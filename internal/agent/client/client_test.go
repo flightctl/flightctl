@@ -206,3 +206,27 @@ func TestManagementClient_DeviceNotFoundHandling(t *testing.T) {
 func statusConflictResponse(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusConflict)
 }
+
+func TestManagementClient_GetRenderedDeviceReturnsConsoleOnly202(t *testing.T) {
+	require := require.New(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_, err := w.Write([]byte(`{"apiVersion":"v1beta1","kind":"Device","metadata":{"name":"test-device","annotations":{"device-controller/renderedConsoleOnly":"true"}},"spec":{"consoles":[]}}`))
+		require.NoError(err)
+	}))
+	defer server.Close()
+
+	config := &baseclient.Config{Service: baseclient.Service{Server: server.URL}}
+	retryConfig := poll.Config{BaseDelay: 10 * time.Millisecond, Factor: 2.0, MaxDelay: 100 * time.Millisecond, MaxSteps: 3}
+	logger := log.NewPrefixLogger("test")
+	httpClient, err := NewFromConfig(config, logger, WithHTTPRetry(retryConfig))
+	require.NoError(err)
+	managementClient := NewManagement(httpClient, nil)
+
+	device, statusCode, err := managementClient.GetRenderedDevice(context.Background(), "test-device", nil)
+	require.NoError(err)
+	require.Equal(http.StatusAccepted, statusCode)
+	require.NotNil(device)
+	require.Equal("true", (*device.Metadata.Annotations)[v1beta1.DeviceAnnotationRenderedConsoleOnly])
+}
