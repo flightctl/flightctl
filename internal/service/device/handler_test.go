@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -15,6 +16,8 @@ import (
 	"github.com/flightctl/flightctl/internal/identity"
 	"github.com/flightctl/flightctl/internal/service/common"
 	"github.com/flightctl/flightctl/internal/store"
+	"github.com/flightctl/flightctl/internal/store/model"
+	"github.com/flightctl/flightctl/internal/store/selector"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -844,6 +847,19 @@ func TestListDevicesUpdateStageSelector(t *testing.T) {
 		}, nil)
 		require.Equal(t, int32(http.StatusBadRequest), status.Code)
 	})
+}
+
+func TestListDevicesUpdateStagePreservesEscapedSelector(t *testing.T) {
+	st, _, svc := newTestHandler()
+	fieldSelector := `status.updateStage=Staged,metadata.name notin (edge-01\,edge-02)`
+	_, status := svc.ListDevices(context.Background(), uuid.New(), domain.ListDevicesParams{FieldSelector: &fieldSelector}, nil)
+	require.Equal(t, int32(http.StatusOK), status.Code)
+	require.Equal(t, lo.ToPtr("Staged"), st.device.lastListParams.UpdateStage)
+	resolver, err := selector.NewCompositeSelectorResolver(&model.Device{})
+	require.NoError(t, err)
+	_, args, err := st.device.lastListParams.FieldSelector.Parse(context.Background(), resolver)
+	require.NoError(t, err)
+	require.Contains(t, fmt.Sprint(args), "edge-01,edge-02")
 }
 
 func TestListConnectivityChangedDevices(t *testing.T) {

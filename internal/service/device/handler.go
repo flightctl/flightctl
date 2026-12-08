@@ -29,7 +29,6 @@ import (
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/internal/util/validation"
 	"github.com/flightctl/flightctl/pkg/jsonpatch"
-	k8sselector "github.com/flightctl/flightctl/pkg/k8s/selector"
 	"github.com/flightctl/flightctl/pkg/k8s/selector/fields"
 	"github.com/flightctl/flightctl/pkg/k8s/selector/selection"
 	"github.com/google/uuid"
@@ -247,17 +246,18 @@ func convertDeviceListParams(params domain.ListDevicesParams, annotationSelector
 func convertDeviceStageListParams(params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector) (*devicestore.DeviceListParams, domain.Status) {
 	var stage *string
 	if params.FieldSelector != nil {
-		parsed, err := fields.ParseSelector(*params.FieldSelector)
-		if err != nil {
-			return nil, domain.StatusBadRequest(fmt.Sprintf("failed to parse field selector: %v", err))
-		}
-		requirements, _ := parsed.Requirements()
-		remaining := make(k8sselector.Requirements, 0, len(requirements))
-		for _, requirement := range requirements {
-			if requirement.Key().String() != "status.updateStage" {
-				remaining = append(remaining, requirement)
+		var remaining []string
+		for _, term := range splitFieldSelectorTerms(*params.FieldSelector) {
+			parsed, err := fields.ParseSelector(term)
+			if err != nil {
+				return nil, domain.StatusBadRequest(fmt.Sprintf("failed to parse field selector: %v", err))
+			}
+			requirements, _ := parsed.Requirements()
+			if len(requirements) != 1 || requirements[0].Key().String() != "status.updateStage" {
+				remaining = append(remaining, term)
 				continue
 			}
+			requirement := requirements[0]
 			values := requirement.Values()
 			if stage != nil || (requirement.Operator() != selection.Equals && requirement.Operator() != selection.DoubleEquals) || len(values) != 1 {
 				return nil, domain.StatusBadRequest("status.updateStage requires one equality value")
@@ -271,7 +271,7 @@ func convertDeviceStageListParams(params domain.ListDevicesParams, annotationSel
 			}
 		}
 		if stage != nil {
-			cleaned := remaining.String()
+			cleaned := strings.Join(remaining, ",")
 			params.FieldSelector = &cleaned
 		}
 	}
@@ -281,6 +281,28 @@ func convertDeviceStageListParams(params domain.ListDevicesParams, annotationSel
 	}
 	storeParams.UpdateStage = stage
 	return storeParams, domain.StatusOK()
+}
+
+func splitFieldSelectorTerms(input string) []string {
+	var terms []string
+	start, depth := 0, 0
+	escaped := false
+	for i := 0; i < len(input); i++ {
+		switch {
+		case escaped:
+			escaped = false
+		case input[i] == '\\':
+			escaped = true
+		case input[i] == '(':
+			depth++
+		case input[i] == ')':
+			depth--
+		case input[i] == ',' && depth == 0:
+			terms = append(terms, input[start:i])
+			start = i + 1
+		}
+	}
+	return append(terms, input[start:])
 }
 
 func (h *DeviceServiceHandler) ListDevices(ctx context.Context, orgId uuid.UUID, params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector) (*domain.DeviceList, domain.Status) {
