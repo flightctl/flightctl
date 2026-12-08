@@ -8235,8 +8235,8 @@ components:
           type: boolean
           description: >-
             Whether this device can consume schedules containing one-time
-            maintenance windows. Omitted when the agent does not report the
-            capability.
+            maintenance windows, including per-window time zone overrides.
+            Omitted when the agent does not report the capability.
         deltaEligible:
           type: boolean
           description: >-

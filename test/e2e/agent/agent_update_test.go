@@ -552,7 +552,7 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			Expect(err).NotTo(HaveOccurred())
 
 			activeTimeZone := v1beta1.TimeZone("America/New_York")
-			activeLocation, err := time.LoadLocation(string(activeTimeZone))
+			activeLocation, err := time.LoadLocation(activeTimeZone)
 			Expect(err).NotTo(HaveOccurred())
 			activeStart := deviceNow.In(activeLocation).Add(-5 * time.Minute)
 			activeWindow := v1beta1.OneTimeWindow{
@@ -691,63 +691,6 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			Expect(blockedDevice.Spec.UpdatePolicy.UpdateSchedule).NotTo(BeNil())
 			Expect(blockedDevice.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows).NotTo(BeNil())
 			Expect(*blockedDevice.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows).To(ConsistOf(window))
-			Expect(blockedDevice.Status).NotTo(BeNil())
-			Expect(blockedDevice.Status.Config.RenderedVersion).To(Equal(strconv.Itoa(currentVersion)))
-		})
-
-		It("When an agent lacks per-window timezone capability it should block timezone overrides", Label("agent", "slow"), func() {
-			harness := e2e.GetWorkerHarness()
-			device, err := harness.GetDevice(deviceId)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(device).NotTo(BeNil())
-			if device.Status == nil || device.Status.Capabilities == nil ||
-				device.Status.Capabilities.OneTimeWindowsEligible == nil ||
-				!*device.Status.Capabilities.OneTimeWindowsEligible {
-				Skip("requires an agent that supports one-time windows")
-			}
-			if device.Status.Capabilities.OneTimeWindowTimeZoneEligible != nil {
-				Skip("requires an agent fixture without per-window timezone capability")
-			}
-
-			currentVersion, err := harness.GetCurrentDeviceRenderedVersion(deviceId)
-			Expect(err).NotTo(HaveOccurred())
-			windowTimeZone := v1beta1.TimeZone("America/New_York")
-			timeZone := v1beta1.TimeZone("UTC")
-			window := v1beta1.OneTimeWindow{
-				Date:               time.Now().UTC().Format("2006-01-02"),
-				StartTime:          "00:00",
-				StartGraceDuration: "1h",
-				TimeZone:           &windowTimeZone,
-			}
-
-			By("applying a one-time schedule with a per-window timezone override")
-			err = harness.UpdateDeviceWithRetries(deviceId, func(device *v1beta1.Device) {
-				device.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{
-					DownloadSchedule: &v1beta1.UpdateSchedule{
-						TimeZone:       &timeZone,
-						OneTimeWindows: &[]v1beta1.OneTimeWindow{window},
-					},
-					UpdateSchedule: &v1beta1.UpdateSchedule{
-						TimeZone:       &timeZone,
-						OneTimeWindows: &[]v1beta1.OneTimeWindow{window},
-					},
-				}
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			harness.WaitForDeviceContents(deviceId, "device should be blocked by missing per-window timezone capability", func(device *v1beta1.Device) bool {
-				if device == nil || device.Status == nil {
-					return false
-				}
-				condition := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceOneTimeWindowsCompatible)
-				return condition != nil &&
-					condition.Status == v1beta1.ConditionStatusFalse &&
-					condition.Reason == v1beta1.OneTimeWindowTimeZoneUnsupportedReason &&
-					condition.Message == "Agent does not support per-window time zone overrides"
-			}, TIMEOUT)
-
-			blockedDevice, err := harness.GetDevice(deviceId)
-			Expect(err).NotTo(HaveOccurred())
 			Expect(blockedDevice.Status).NotTo(BeNil())
 			Expect(blockedDevice.Status.Config.RenderedVersion).To(Equal(strconv.Itoa(currentVersion)))
 		})
@@ -1611,7 +1554,7 @@ func registerDeviceClockCleanup(harness *e2e.Harness) {
 func oneTimeWindowAt(start time.Time, duration v1beta1.Duration, timeZone *v1beta1.TimeZone) v1beta1.OneTimeWindow {
 	localStart := start
 	if timeZone != nil {
-		location, err := time.LoadLocation(string(*timeZone))
+		location, err := time.LoadLocation(*timeZone)
 		Expect(err).NotTo(HaveOccurred())
 		localStart = start.In(location)
 	}

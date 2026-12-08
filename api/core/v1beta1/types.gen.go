@@ -1955,7 +1955,7 @@ type DeviceSystemInfo struct {
 	// OciDeltaVersion Version reported by `oci-delta --version`, or from Go module build information when that flag is unsupported. Absent when oci-delta is not installed or its version cannot be determined.
 	OciDeltaVersion *string `json:"ociDeltaVersion,omitempty"`
 
-	// OneTimeWindowsEligible Whether this device can consume schedules containing one-time maintenance windows. Omitted when the agent does not report the capability.
+	// OneTimeWindowsEligible Whether this device can consume schedules containing one-time maintenance windows, including per-window time zone overrides. Omitted when the agent does not report the capability.
 	OneTimeWindowsEligible *bool `json:"oneTimeWindowsEligible,omitempty"`
 
 	// OperatingSystem The Operating System reported by the device.
