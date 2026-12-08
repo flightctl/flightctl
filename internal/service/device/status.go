@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -146,12 +147,11 @@ func updateServerSideLifecycleStatus(device *domain.Device) bool {
 }
 
 func updateServerSideDeviceUpdatedStatus(device *domain.Device, ctx context.Context, fleets fleet.Service, log logrus.FieldLogger, orgId uuid.UUID) bool {
-	lastUpdateStatus := device.Status.Updated.Status
-	lastUpdateInfo := lo.FromPtr(device.Status.Updated.Info)
+	lastUpdated := device.Status.Updated
 	if device.IsDisconnected(domain.DeviceDisconnectedTimeout) && device.Status != nil && device.Status.LastSeen != nil && !device.Status.LastSeen.IsZero() {
 		device.Status.Updated.Status = domain.DeviceUpdatedStatusUnknown
 		device.Status.Updated.Info = lo.ToPtr(fmt.Sprintf("Device is disconnected (last seen more than %s).", humanize.Time(time.Now().Add(-domain.DeviceDisconnectedTimeout))))
-		return device.Status.Updated.Status != lastUpdateStatus || lo.FromPtr(device.Status.Updated.Info) != lastUpdateInfo
+		return !reflect.DeepEqual(device.Status.Updated, lastUpdated)
 	}
 	if device.IsUpdating() {
 		var agentInfoMessage string
@@ -160,12 +160,12 @@ func updateServerSideDeviceUpdatedStatus(device *domain.Device, ctx context.Cont
 		}
 		device.Status.Updated.Status = domain.DeviceUpdatedStatusUpdating
 		device.Status.Updated.Info = lo.ToPtr(util.DefaultString(agentInfoMessage, "Device is updating to the latest device spec."))
-		return device.Status.Updated.Status != lastUpdateStatus || lo.FromPtr(device.Status.Updated.Info) != lastUpdateInfo
+		return !reflect.DeepEqual(device.Status.Updated, lastUpdated)
 	}
 	if !device.IsManaged() && !device.IsUpdatedToDeviceSpec() {
 		device.Status.Updated.Status = domain.DeviceUpdatedStatusOutOfDate
 		device.Status.Updated.Info = lo.ToPtr(unmanagedDeviceOutOfDateMessage(device))
-		return device.Status.Updated.Status != lastUpdateStatus || lo.FromPtr(device.Status.Updated.Info) != lastUpdateInfo
+		return !reflect.DeepEqual(device.Status.Updated, lastUpdated)
 	}
 	if device.IsManaged() {
 		_, fleetName, err := util.GetResourceOwner(device.Metadata.Owner)
@@ -190,7 +190,7 @@ func updateServerSideDeviceUpdatedStatus(device *domain.Device, ctx context.Cont
 		device.Status.Updated.Info = lo.ToPtr("Device was updated to the latest device spec.")
 	}
 
-	return device.Status.Updated.Status != lastUpdateStatus || lo.FromPtr(device.Status.Updated.Info) != lastUpdateInfo
+	return !reflect.DeepEqual(device.Status.Updated, lastUpdated)
 }
 
 func managedDeviceOutOfDateMessage(device *domain.Device, fleet *domain.Fleet) string {
