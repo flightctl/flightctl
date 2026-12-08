@@ -206,6 +206,34 @@ func TestProcessInstallManifest(t *testing.T) {
 			},
 		},
 		{
+			name: "When rendering the API it should prepare the optional credential mount before startup",
+			setup: func(t *testing.T, _ string, config *RendererConfig) []InstallAction {
+				for _, action := range servicesManifest(config) {
+					if filepath.Base(action.Source) == "flightctl-api.container" {
+						action.Source = filepath.Join(repositoryRoot(t), action.Source)
+						return []InstallAction{action}
+					}
+				}
+				t.Fatal("API unit is missing from the install manifest")
+				return nil
+			},
+			verify: func(t *testing.T, config *RendererConfig) {
+				contents, err := os.ReadFile(filepath.Join(config.QuadletFilesOutputDir, "flightctl-api.container"))
+				require.NoError(t, err)
+				unit := string(contents)
+				render := "--output-file /etc/flightctl/flightctl-api/config.yaml"
+				resolve := "ExecStartPre=/usr/libexec/flightctl/resolve-installation-pull-auth"
+				require.Contains(t, unit, render)
+				require.Contains(t, unit, resolve)
+				require.Less(t, strings.Index(unit, render), strings.Index(unit, resolve))
+				require.Contains(t, unit, "RuntimeDirectory=flightctl-api\nRuntimeDirectoryMode=0700\n")
+				require.Contains(t, unit, "EnvironmentFile=-/run/flightctl-api/installation-pull-auth.env\n")
+				require.Contains(t, unit, "PodmanArgs=$FLIGHTCTL_INSTALLATION_PULL_AUTH_MOUNT\n")
+				require.Contains(t, unit, "ExecStopPost=/usr/bin/rm -f /run/flightctl/installation-pull-auth.json\n")
+				require.NotContains(t, unit, "Volume=/run/flightctl")
+			},
+		},
+		{
 			name: "copy file with executable permissions",
 			setup: func(t *testing.T, sourceDir string, config *RendererConfig) []InstallAction {
 				srcFile := createTempFile(t, sourceDir, "script.sh", "#!/bin/bash\necho hello")

@@ -122,6 +122,17 @@ auth:
       {{with .global.auth.oidc.organizationAssignment.organizationNamePrefix}}organizationNamePrefix: {{.}}{{end}}
       {{with .global.auth.oidc.organizationAssignment.organizationNameSuffix}}organizationNameSuffix: {{.}}{{end}}
 {{- end}}
+{{- with .registryCredentials }}
+{{- with .seed }}
+{{- if eq .enabled true }}
+registryCredentials:
+  seed:
+    enabled: true
+    source:
+      authFile: /run/flightctl/installation-pull-auth.json
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if eq .vulnerabilityReporting.enabled true}}
 vulnerabilityReporting:
   enabled: true

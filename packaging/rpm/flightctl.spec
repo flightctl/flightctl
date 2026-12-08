@@ -450,9 +450,10 @@ fi
     cp packaging/sosreport/sos/report/plugins/flightctl.py %{buildroot}/usr/share/sosreport
 
     # install observability
-     # Install pre-upgrade helper script to libexec
+     # Install host service helpers to libexec
      mkdir -p %{buildroot}%{_libexecdir}/flightctl
      install -Dpm 0755 deploy/scripts/pre-upgrade-dry-run.sh %{buildroot}%{_libexecdir}/flightctl/pre-upgrade-dry-run.sh
+     install -Dpm 0755 deploy/podman/flightctl-api/resolve-installation-pull-auth %{buildroot}%{_libexecdir}/flightctl/resolve-installation-pull-auth
 
      # Observability quadlets are now rendered together with regular services above
      # using flightctl-standalone render quadlets, which processes all components in deploy/podman/
@@ -736,9 +737,10 @@ fi
     %attr(0755,root,root) %{_datadir}/flightctl/generate-certificates.sh
     %attr(0755,root,root) %{_datadir}/flightctl/generate-encryption-key.sh
 
-    # flightctl-services pre upgrade checks
+    # Host service helpers
     %dir %{_libexecdir}/flightctl
     %attr(0755,root,root) %{_libexecdir}/flightctl/pre-upgrade-dry-run.sh
+    %attr(0755,root,root) %{_libexecdir}/flightctl/resolve-installation-pull-auth
 
     # Files mounted to lib dir
     /usr/lib/systemd/system/flightctl.target

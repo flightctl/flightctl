@@ -17,12 +17,13 @@ import (
 )
 
 const (
-	installationRegistry = "registry.redhat.io"
-	apiConfigPath        = "/etc/flightctl/flightctl-api/config.yaml"
-	installationAuthPath = "/run/flightctl/installation-pull-auth.json"
+	installationRegistry     = "registry.redhat.io"
+	apiConfigPath            = "/etc/flightctl/flightctl-api/config.yaml"
+	installationAuthPath     = "/run/flightctl/installation-pull-auth.json"
+	installationAuthMountEnv = "/run/flightctl-api/installation-pull-auth.env"
 )
 
-func NewResolveInstallationPullAuthCommand(configPath, authPath string) *cobra.Command {
+func NewResolveInstallationPullAuthCommand(configPath, authPath, mountEnvPath string) *cobra.Command {
 	return &cobra.Command{
 		Use:          "resolve-installation-pull-auth",
 		Short:        "Prepare the installation registry credential for the API service",
@@ -30,12 +31,19 @@ func NewResolveInstallationPullAuthCommand(configPath, authPath string) *cobra.C
 		Hidden:       true,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return resolveInstallationPullAuth(configPath, authPath, cmd.OutOrStdout())
+			return resolveInstallationPullAuth(configPath, authPath, mountEnvPath, cmd.OutOrStdout())
 		},
 	}
 }
 
-func resolveInstallationPullAuth(configPath, authPath string, diagnostics io.Writer) error {
+func resolveInstallationPullAuth(configPath, authPath, mountEnvPath string, diagnostics io.Writer) error {
+	if err := os.Remove(mountEnvPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("clear installation pull auth mount: %w", err)
+	}
+	if err := os.Remove(authPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("clear installation pull auth: %w", err)
+	}
+
 	data, err := os.ReadFile(configPath) //nolint:gosec // The API configuration path is set by the service.
 	if err != nil {
 		return fmt.Errorf("read API configuration: %w", err)
@@ -54,20 +62,27 @@ func resolveInstallationPullAuth(configPath, authPath string, diagnostics io.Wri
 		return errors.New("the configured installation auth file must match the runtime path")
 	}
 
-	if err := os.Remove(authPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("clear installation pull auth: %w", err)
-	}
-
 	ctx := &types.SystemContext{AuthFilePath: os.Getenv("REGISTRY_AUTH_FILE")}
 	creds, err := authconfig.GetCredentials(ctx, installationRegistry)
 	if err != nil || creds.Username == "" || creds.Password == "" {
 		_, _ = fmt.Fprintln(diagnostics, "Warning: Installation registry credential unavailable for registry.redhat.io")
 		return nil
 	}
-	return writeInstallationPullAuth(authPath, creds)
+	if err := writeInstallationPullAuth(authPath, creds); err != nil {
+		return err
+	}
+	mount := fmt.Sprintf("FLIGHTCTL_INSTALLATION_PULL_AUTH_MOUNT=--volume=%s:%s:ro,Z\n", authPath, authPath)
+	if err := os.WriteFile(mountEnvPath, []byte(mount), 0o600); err != nil {
+		return fmt.Errorf("configure installation pull auth mount: %w", err)
+	}
+	return nil
 }
 
 func writeInstallationPullAuth(path string, creds types.DockerAuthConfig) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("create installation pull auth directory: %w", err)
+	}
+
 	type authEntry struct {
 		Auth string `json:"auth"`
 	}

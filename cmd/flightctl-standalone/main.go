@@ -28,7 +28,7 @@ func NewStandaloneCommand() *cobra.Command {
 
 	cmd.AddCommand(NewRenderCommand())
 	cmd.AddCommand(NewAAPCommand())
-	cmd.AddCommand(NewResolveInstallationPullAuthCommand(apiConfigPath, installationAuthPath))
+	cmd.AddCommand(NewResolveInstallationPullAuthCommand(apiConfigPath, installationAuthPath, installationAuthMountEnv))
 
 	return cmd
 }

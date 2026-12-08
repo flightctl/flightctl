@@ -6,9 +6,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/flightctl/flightctl/internal/api_server/registryseed"
+	"github.com/flightctl/flightctl/internal/config"
+	"github.com/flightctl/flightctl/pkg/k8sclient"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
+	"sigs.k8s.io/yaml"
 )
 
 const testPullAuthRegistry = "registry.redhat.io"
@@ -78,11 +84,12 @@ func TestResolveInstallationPullAuth(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			configPath, outputPath, authFile := pullAuthFixture(t)
+			mountEnv := filepath.Join(filepath.Dir(outputPath), "installation-pull-auth.env")
 			if tc.disabledConfig != "" {
 				require.NoError(t, os.WriteFile(configPath, []byte(tc.disabledConfig), 0o600))
-			} else {
-				require.NoError(t, os.WriteFile(outputPath, []byte(testRegistryAuth("stale:stale-token")), 0o600))
 			}
+			require.NoError(t, os.WriteFile(outputPath, []byte(testRegistryAuth("stale:stale-token")), 0o600))
+			require.NoError(t, os.WriteFile(mountEnv, []byte("stale\n"), 0o600))
 			if tc.overrideAuth {
 				require.NoError(t, os.WriteFile(authFile, []byte(testRegistryAuth("default:default-token")), 0o600))
 				authFile = filepath.Join(t.TempDir(), "auth.json")
@@ -98,7 +105,7 @@ func TestResolveInstallationPullAuth(t *testing.T) {
 			}
 
 			var diagnostics bytes.Buffer
-			cmd := NewResolveInstallationPullAuthCommand(configPath, outputPath)
+			cmd := NewResolveInstallationPullAuthCommand(configPath, outputPath, mountEnv)
 			cmd.SetArgs([]string{})
 			cmd.SetOut(&diagnostics)
 			require.NoError(t, cmd.Execute())
@@ -111,6 +118,8 @@ func TestResolveInstallationPullAuth(t *testing.T) {
 			if tc.wantAuth == "" {
 				_, err := os.Lstat(outputPath)
 				require.ErrorIs(t, err, os.ErrNotExist)
+				_, err = os.Lstat(mountEnv)
+				require.ErrorIs(t, err, os.ErrNotExist)
 				return
 			}
 			info, err := os.Stat(outputPath)
@@ -120,6 +129,9 @@ func TestResolveInstallationPullAuth(t *testing.T) {
 			data, err := os.ReadFile(outputPath)
 			require.NoError(t, err)
 			require.JSONEq(t, testRegistryAuth(tc.wantAuth), string(data))
+			mount, err := os.ReadFile(mountEnv)
+			require.NoError(t, err)
+			require.Equal(t, fmt.Sprintf("FLIGHTCTL_INSTALLATION_PULL_AUTH_MOUNT=--volume=%s:%s:ro,Z\n", outputPath, outputPath), string(mount))
 		})
 	}
 }
@@ -128,9 +140,75 @@ func TestResolveInstallationPullAuthCannotClearStaleOutput(t *testing.T) {
 	configPath, outputPath, _ := pullAuthFixture(t)
 	require.NoError(t, os.Mkdir(outputPath, 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(outputPath, "leftover"), nil, 0o600))
-	cmd := NewResolveInstallationPullAuthCommand(configPath, outputPath)
+	mountEnv := filepath.Join(filepath.Dir(outputPath), "installation-pull-auth.env")
+	cmd := NewResolveInstallationPullAuthCommand(configPath, outputPath, mountEnv)
 	cmd.SetArgs([]string{})
 	require.ErrorContains(t, cmd.Execute(), "clear installation pull auth")
+	require.NoFileExists(t, mountEnv)
+}
+
+func TestInstallationPullAuthStartupHandoff(t *testing.T) {
+	configPath, outputPath, authFile := pullAuthFixture(t)
+	outputPath = filepath.Join(filepath.Dir(outputPath), "flightctl", filepath.Base(outputPath))
+	mountEnv := filepath.Join(filepath.Dir(configPath), "installation-pull-auth.env")
+	serviceConfigPath := filepath.Join(filepath.Dir(configPath), "service-config.yaml")
+	serviceConfig := `global:
+  baseDomain: flightctl.example
+  auth:
+    type: none
+    insecureSkipTlsVerify: true
+service:
+  rateLimit:
+    enabled: true
+db:
+  type: builtin
+registryCredentials:
+  seed:
+    enabled: true
+`
+	require.NoError(t, os.WriteFile(serviceConfigPath, []byte(serviceConfig), 0o600))
+	render := NewRenderTemplateCommand()
+	render.SetArgs([]string{
+		"--config", serviceConfigPath,
+		"--input-file", "../../deploy/podman/flightctl-api/flightctl-api-config/config.yaml.template",
+		"--output-file", configPath,
+	})
+	require.NoError(t, render.Execute())
+	rendered, err := os.ReadFile(configPath)
+	require.NoError(t, err)
+	require.Contains(t, string(rendered), "authFile: /run/flightctl/installation-pull-auth.json")
+	// Map the mounted container path to a temporary host path for this test.
+	rendered = []byte(strings.Replace(string(rendered), "/run/flightctl/installation-pull-auth.json", outputPath, 1))
+	require.NoError(t, os.WriteFile(configPath, rendered, 0o600))
+	var cfg struct {
+		RegistryCredentials config.RegistryCredentialsConfig `json:"registryCredentials"`
+	}
+	require.NoError(t, yaml.Unmarshal(rendered, &cfg))
+	seed := cfg.RegistryCredentials.Seed
+	logger := logrus.New()
+	newK8SClient := func() (k8sclient.K8SClient, error) {
+		t.Fatal("the Quadlet auth-file source must not use Kubernetes")
+		return nil, nil
+	}
+	startup := func() {
+		t.Helper()
+		cmd := NewResolveInstallationPullAuthCommand(configPath, outputPath, mountEnv)
+		cmd.SetArgs([]string{})
+		require.NoError(t, cmd.Execute())
+	}
+	for _, password := range []string{"first-token", "rotated-token"} {
+		require.NoError(t, os.WriteFile(authFile, []byte(testRegistryAuth("service:"+password)), 0o600))
+		startup()
+		got := registryseed.ResolveStartup(t.Context(), seed, newK8SClient, logger)
+		require.NotNil(t, got)
+		require.Equal(t, "service", got.Username)
+		require.Equal(t, password, got.Password)
+	}
+	require.NoError(t, os.Remove(authFile))
+	startup()
+	require.Nil(t, registryseed.ResolveStartup(t.Context(), seed, newK8SClient, logger))
+	require.NoFileExists(t, outputPath)
+	require.NoFileExists(t, mountEnv)
 }
 
 func pullAuthFixture(t *testing.T) (string, string, string) {
