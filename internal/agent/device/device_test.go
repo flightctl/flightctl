@@ -552,6 +552,7 @@ func TestSyncDoesNotRecheckPolicyAfterAdmission(t *testing.T) {
 	mockPruningManager := imagepruning.NewMockManager(ctrl)
 	mockOSManager.EXPECT().BeforeUpdate(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil)
 	mockPullConfigResolver := dependency.NewMockPullConfigResolver(ctrl)
+	mockRegistryConfig := registryconfig.NewMockManager(ctrl)
 
 	gomock.InOrder(
 		mockSpecManager.EXPECT().CheckPolicy(ctx, policy.Download, desired.Version()).Return(nil),
@@ -562,6 +563,7 @@ func TestSyncDoesNotRecheckPolicyAfterAdmission(t *testing.T) {
 	mockSpecManager.EXPECT().IsUpgrading().Return(true).AnyTimes()
 	mockPruningManager.EXPECT().RecordReferences(ctx, current, desired).Return(nil)
 	mockPullConfigResolver.EXPECT().BeforeUpdate(desired.Spec)
+	mockRegistryConfig.EXPECT().BeforeUpdate(ctx, desired.Spec).Return(nil)
 	mockPrefetchManager.EXPECT().RegisterOCICollector(mockAppManager)
 	mockSpecManager.EXPECT().ShouldApplyOSImageUpdate().Return(false)
 	mockSpecManager.EXPECT().ShouldApplyOSImageUpdatePending(ctx).Return(false, nil)
@@ -571,10 +573,12 @@ func TestSyncDoesNotRecheckPolicyAfterAdmission(t *testing.T) {
 	mockHookManager.EXPECT().Sync(current.Spec, desired.Spec).Return(nil)
 	mockSystemdManager.EXPECT().EnsurePatterns(gomock.Any()).Return(nil)
 	mockLifecycleManager.EXPECT().Sync(ctx, current.Spec, desired.Spec).Return(nil)
+	mockRegistryConfig.EXPECT().Sync(ctx, desired.Spec).Return(nil)
 	mockLifecycleManager.EXPECT().AfterUpdate(ctx, current.Spec, desired.Spec).Return(nil)
 	mockSpecManager.EXPECT().CheckOsReconciliation(ctx).Return("", true, nil)
 	mockHookManager.EXPECT().OnAfterUpdating(ctx, current.Spec, desired.Spec, false).Return(nil)
 	mockAppManager.EXPECT().AfterUpdate(ctx).Return(nil)
+	mockRegistryConfig.EXPECT().AfterUpdate(ctx, desired.Spec).Return(nil)
 
 	log := log.NewPrefixLogger("test")
 	tempDir := t.TempDir()
@@ -607,6 +611,7 @@ func TestSyncDoesNotRecheckPolicyAfterAdmission(t *testing.T) {
 		osManager:              mockOSManager,
 		pruningManager:         mockPruningManager,
 		pullConfigResolver:     mockPullConfigResolver,
+		registryConfig:         mockRegistryConfig,
 	}
 
 	require.NoError(t, agent.sync(ctx, current, desired))
