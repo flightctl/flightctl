@@ -42,25 +42,25 @@ func TestAttachSelectionInput(t *testing.T) {
 	intent, err := json.Marshal(nvidia.SelectionIntent{Profile: spec.Profile, Components: spec.Components, Overlays: spec.Overlays})
 	require.NoError(t, err)
 	invocation.request.Identity.IntentDigest = policy.Hash(intent)
-	got, err := attachSelectionInput(t.Context(), invocation, spec, probe, d.Limits.MaxRequestBytes)
+	got, err := attachOrinSelectionInput(t.Context(), invocation, spec, probe, d.Limits.MaxRequestBytes)
 	require.NoError(t, err)
 	validation, err := newPhaseValidationContext(m, d, got.request, nil)
 	require.NoError(t, err)
 	_, err = validation.encodeRequest()
 	require.NoError(t, err)
 	spec.RetryGeneration = ptr.To(int64(4))
-	retry, err := attachSelectionInput(t.Context(), invocation, spec, probe, d.Limits.MaxRequestBytes)
+	retry, err := attachOrinSelectionInput(t.Context(), invocation, spec, probe, d.Limits.MaxRequestBytes)
 	require.NoError(t, err)
 	require.Equal(t, got.request.Identity.IntentDigest, retry.request.Identity.IntentDigest)
 	require.Equal(t, got.request.SelectionInput, retry.request.SelectionInput)
 
 	probe.err = errors.New("canary-private-probe-data")
-	_, err = attachSelectionInput(t.Context(), invocation, spec, probe, d.Limits.MaxRequestBytes)
+	_, err = attachOrinSelectionInput(t.Context(), invocation, spec, probe, d.Limits.MaxRequestBytes)
 	require.ErrorContains(t, err, "EvidenceUnavailable")
 	require.NotContains(t, err.Error(), "canary-private-probe-data")
 
 	invocation.request.Identity.Action = phaseVerify
-	_, err = attachSelectionInput(t.Context(), invocation, spec, probe, d.Limits.MaxRequestBytes)
+	_, err = attachOrinSelectionInput(t.Context(), invocation, spec, probe, d.Limits.MaxRequestBytes)
 	require.ErrorContains(t, err, "FirmwareNotSupported")
 	require.Equal(t, 3, probe.calls)
 }
@@ -129,11 +129,11 @@ func TestAttachSelectionInputRejectsInvalidLocalInputs(t *testing.T) {
 				require.NoError(t, err)
 				maxBytes = int64(len(intent) + len(evidence))
 			}
-			var evidenceProbe FirmwareEvidenceProbe = probe
+			var evidenceProbe orinFixtureEvidenceProbe = probe
 			if probe == nil {
 				evidenceProbe = nil
 			}
-			_, err := attachSelectionInput(t.Context(), invocation, spec, evidenceProbe, maxBytes)
+			_, err := attachOrinSelectionInput(t.Context(), invocation, spec, evidenceProbe, maxBytes)
 			require.ErrorContains(t, err, tc.wantError)
 		})
 	}
@@ -145,7 +145,7 @@ func TestSelectionFailureEvidence(t *testing.T) {
 		{`{"reason":"EvidenceUnavailable","raw":"canary-private-probe-data"}`, "FirmwareNotSupported", ""},
 		{`{"reason":"canary-private-probe-data"}`, "FirmwareNotSupported", ""},
 	} {
-		err := selectionFailure(phaseResult{Kind: phaseFailed, Evidence: json.RawMessage(tc.raw)})
+		err := orinSelectionFailure(phaseResult{Kind: phaseFailed, Evidence: json.RawMessage(tc.raw)})
 		var failure *nvidia.SelectionError
 		require.ErrorAs(t, err, &failure)
 		require.Equal(t, tc.reason, failure.Reason)
@@ -165,7 +165,7 @@ func TestPrepareSelectionRequiresApprovedCheckpointCapability(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			runner := phaseRunner{selfContainedCheckpoints: tc.selfContainedCheckpoints}
-			_, err := runner.prepareSelection(t.Context(), phaseInvocation{}, api.FirmwareSpec{}, nil)
+			_, err := prepareOrinFixture(t.Context(), &runner, phaseInvocation{}, api.FirmwareSpec{}, nil)
 			require.ErrorContains(t, err, tc.wantError)
 		})
 	}
@@ -186,6 +186,6 @@ func TestPrepareSelectionPropagatesLocalInputRejection(t *testing.T) {
 	}}}
 	runner := phaseRunner{selfContainedCheckpoints: true}
 
-	_, err = runner.prepareSelection(t.Context(), call, api.FirmwareSpec{}, nil)
+	_, err = prepareOrinFixture(t.Context(), &runner, call, api.FirmwareSpec{}, nil)
 	require.ErrorContains(t, err, "FirmwareNotSupported")
 }

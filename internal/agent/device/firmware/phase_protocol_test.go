@@ -348,7 +348,7 @@ func TestPrepareSelectionInputBinding(t *testing.T) {
 			r.SelectionInput = nil
 			r.Identity.SelectionInputDigest = ""
 		}},
-		{name: "When both input fields are bound it should allow selection"},
+		{name: "When updater-defined intent and evidence are bound it should allow selection"},
 		{name: "When the input digest is alone it should reject", edit: func(r *phaseRequest, _ *policy.ReleaseDescriptor) { r.SelectionInput = nil }, wantError: true},
 		{name: "When the input body is alone it should reject", edit: func(r *phaseRequest, _ *policy.ReleaseDescriptor) { r.Identity.SelectionInputDigest = "" }, wantError: true},
 		{name: "When intent bytes differ it should reject", edit: func(r *phaseRequest, _ *policy.ReleaseDescriptor) {
@@ -378,9 +378,9 @@ func TestPrepareSelectionInputBinding(t *testing.T) {
 				r.Observation = nil
 				r.Identity.ObservationDigest = ""
 			}
-			r.SelectionInput = []byte(`{"intent":{ "profile": "test" },"evidence":{}}`)
+			r.SelectionInput = []byte(`{"intent":{ "desiredRelease": "2" },"evidence":{"installedRelease":"1"}}`)
 			r.Identity.SelectionInputDigest = policy.Hash(r.SelectionInput)
-			r.Identity.IntentDigest = policy.Hash([]byte(`{ "profile": "test" }`))
+			r.Identity.IntentDigest = policy.Hash([]byte(`{ "desiredRelease": "2" }`))
 			if tc.edit != nil {
 				tc.edit(&r, d)
 			}

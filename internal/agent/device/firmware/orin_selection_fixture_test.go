@@ -11,12 +11,11 @@ import (
 	"github.com/flightctl/flightctl/internal/firmwareupdater/nvidia"
 )
 
-// FirmwareEvidenceProbe reads a bounded snapshot from fixed, approved platform inputs.
-type FirmwareEvidenceProbe interface {
+type orinFixtureEvidenceProbe interface {
 	ReadFirmwareEvidence(ctx context.Context, maxBytes int64) (nvidia.PlatformEvidence, error)
 }
 
-func attachSelectionInput(ctx context.Context, call phaseInvocation, spec api.FirmwareSpec, probe FirmwareEvidenceProbe, maxBytes int64) (phaseInvocation, error) {
+func attachOrinSelectionInput(ctx context.Context, call phaseInvocation, spec api.FirmwareSpec, probe orinFixtureEvidenceProbe, maxBytes int64) (phaseInvocation, error) {
 	id := &call.request.Identity
 	if id.Action != phasePrepare || call.source != nil || probe == nil || maxBytes <= 0 ||
 		spec.Updater.Name != id.Name || spec.Updater.Version != id.Version || len(spec.Validate(false)) != 0 {
@@ -52,7 +51,7 @@ func attachSelectionInput(ctx context.Context, call phaseInvocation, spec api.Fi
 	return call, nil
 }
 
-func (r *phaseRunner) prepareSelection(ctx context.Context, call phaseInvocation, spec api.FirmwareSpec, probe FirmwareEvidenceProbe) (phaseResult, error) {
+func prepareOrinFixture(ctx context.Context, r *phaseRunner, call phaseInvocation, spec api.FirmwareSpec, probe orinFixtureEvidenceProbe) (phaseResult, error) {
 	if !r.selfContainedCheckpoints {
 		return phaseResult{}, &nvidia.SelectionError{Reason: "FirmwareNotSupported"}
 	}
@@ -60,7 +59,7 @@ func (r *phaseRunner) prepareSelection(ctx context.Context, call phaseInvocation
 	if err != nil {
 		return phaseResult{}, &nvidia.SelectionError{Reason: "FirmwareNotSupported"}
 	}
-	call, err = attachSelectionInput(ctx, call, spec, probe, descriptor.Limits.MaxRequestBytes)
+	call, err = attachOrinSelectionInput(ctx, call, spec, probe, descriptor.Limits.MaxRequestBytes)
 	if err != nil {
 		return phaseResult{}, err
 	}
@@ -68,7 +67,7 @@ func (r *phaseRunner) prepareSelection(ctx context.Context, call phaseInvocation
 	if err != nil {
 		return phaseResult{}, err
 	}
-	if failure := selectionFailure(result); failure != nil {
+	if failure := orinSelectionFailure(result); failure != nil {
 		evidence, err := json.Marshal(failure)
 		if err != nil {
 			evidence = []byte(`{"reason":"FirmwareNotSupported"}`)
@@ -80,7 +79,7 @@ func (r *phaseRunner) prepareSelection(ctx context.Context, call phaseInvocation
 
 var downgradeMessage = regexp.MustCompile(`^in-band downgrade is unsupported: installed [0-9]{1,10}\.[0-9]{1,10}\.[0-9]{1,10}, maximum allowed [0-9]{1,10}\.[0-9]{1,10}\.[0-9]{1,10}$`)
 
-func selectionFailure(result phaseResult) *nvidia.SelectionError {
+func orinSelectionFailure(result phaseResult) *nvidia.SelectionError {
 	if result.Kind != phaseFailed {
 		return nil
 	}

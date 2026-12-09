@@ -478,7 +478,7 @@ func TestOrinSelectionNativePrepare(t *testing.T) {
 		Config: config,
 	}}
 	probe := nativeFixtureProbe{evidence: fixture.Evidence}
-	got, err := runner.prepareSelection(t.Context(), call, spec, probe)
+	got, err := prepareOrinFixture(t.Context(), &runner, call, spec, probe)
 	require.NoError(t, err)
 	require.Equal(t, phaseCheckpointResult, got.Kind)
 	require.Nil(t, got.Prepared)
@@ -497,7 +497,7 @@ func TestOrinSelectionNativePrepare(t *testing.T) {
 		exactSpec.Components = slices.Clone(spec.Components)
 		exactVersion := "36.4.9"
 		exactSpec.Components[0].Version = api.FirmwareVersionConstraints{Exact: &exactVersion}
-		result, err := runner.prepareSelection(t.Context(), exactCall, exactSpec, probe)
+		result, err := prepareOrinFixture(t.Context(), &runner, exactCall, exactSpec, probe)
 		require.NoError(t, err)
 		require.Equal(t, phaseCheckpointResult, result.Kind)
 		require.Nil(t, result.Prepared)
@@ -518,7 +518,7 @@ func TestOrinSelectionNativePrepare(t *testing.T) {
 	id.CallID = phaseCallID(2)
 	id.CheckpointDigest, id.CheckpointFormat, id.CheckpointRevision = got.Checkpoint.Digest, got.Checkpoint.Format, got.Checkpoint.Revision
 	call.request.Checkpoint = got.Checkpoint
-	result, err := reopened.prepareSelection(t.Context(), call, spec, probe)
+	result, err := prepareOrinFixture(t.Context(), &reopened, call, spec, probe)
 	require.ErrorContains(t, err, "FirmwareNotSupported")
 	require.Equal(t, phaseFailed, result.Kind)
 	require.Equal(t, phaseCallID(2), result.Identity.CallID)
@@ -531,7 +531,7 @@ func TestOrinSelectionNativePrepare(t *testing.T) {
 	corrupt.Bytes = []byte("{}")
 	id.CallID = phaseCallID(3)
 	call.request.Checkpoint = &corrupt
-	_, err = reopened.prepareSelection(t.Context(), call, spec, probe)
+	_, err = prepareOrinFixture(t.Context(), &reopened, call, spec, probe)
 	require.ErrorContains(t, err, "invalid phase checkpoint identity")
 	call.request.Checkpoint = got.Checkpoint
 
@@ -544,7 +544,7 @@ func TestOrinSelectionNativePrepare(t *testing.T) {
 	call.request.Config, err = json.Marshal(changed.Updater.Config)
 	require.NoError(t, err)
 	id.ConfigDigest, id.CallID = policy.Hash(call.request.Config), phaseCallID(3)
-	_, err = reopened.prepareSelection(t.Context(), call, changed, probe)
+	_, err = prepareOrinFixture(t.Context(), &reopened, call, changed, probe)
 	require.ErrorContains(t, err, "differs from durable runner input")
 	record, err = (phaseRecordStore{dir: cache.firmware, attemptID: pin.AttemptID}).load()
 	require.NoError(t, err)
@@ -592,7 +592,7 @@ func assertOrinSelectionAlternatives(t *testing.T, runner *phaseRunner, retentio
 			if tc.invalidEvidence {
 				evidence.evidence.ESRT = nil
 			}
-			result, err := runner.prepareSelection(t.Context(), testCall, desired, evidence)
+			result, err := prepareOrinFixture(t.Context(), runner, testCall, desired, evidence)
 			if tc.reason != "" {
 				require.ErrorContains(t, err, tc.reason)
 				require.Equal(t, phaseFailed, result.Kind)

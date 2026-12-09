@@ -265,6 +265,7 @@ func compilePhaseSchema(doc policy.SchemaDocument) (*jsonschema.Schema, error) {
 	return schema, nil
 }
 
+// The approved updater's request schema defines the contents of these documents.
 type phaseSelectionInput struct {
 	Intent   json.RawMessage `json:"intent"`
 	Evidence json.RawMessage `json:"evidence"`
