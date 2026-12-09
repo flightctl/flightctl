@@ -50,7 +50,22 @@ const firmwareConfigSchema = `{
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "intent": {"type": "object"},
+    "intent": {"type": "object", "additionalProperties": false, "properties": {
+      "profile": {"type": "string"},
+      "components": {"type": "array", "items": {"type": "object", "additionalProperties": false, "properties": {
+        "name": {"type": "string"},
+        "artifactDigest": {"type": "string"},
+        "version": {"type": "object", "additionalProperties": false, "properties": {
+          "exact": {"type": "string"}, "minimum": {"type": "string"}, "maximum": {"type": "string"}, "latest": {"type": "boolean"}
+        }}
+      }}},
+      "overlays": {"type": "array", "items": {"type": "object", "additionalProperties": false, "properties": {
+        "name": {"type": "string"},
+        "compatibleFirmware": {"type": "array", "items": {"type": "object", "additionalProperties": false, "properties": {
+          "component": {"type": "string"}, "exact": {"type": "string"}, "minimum": {"type": "string"}, "maximum": {"type": "string"}
+        }}}
+      }}}
+    }},
     "resources": {"type": "array", "items": {"type": "object", "additionalProperties": false,
       "required": ["component", "targetGuid"],
       "properties": {"component": {"type": "string", "minLength": 1}, "targetGuid": {"type": "string", "format": "uuid"}}}},
