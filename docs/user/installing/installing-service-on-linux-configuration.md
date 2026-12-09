@@ -69,9 +69,9 @@ Apply the setting by restarting the API service:
 sudo systemctl restart flightctl-api.service
 ```
 
-At each start, the API service resolves the current credential, including credentials stored by a Podman credential helper. It passes only the `registry.redhat.io` credential to the API container as a Podman secret. The service manages that secret and removes it on stop.
+When seeding is enabled, the API service resolves the current `registry.redhat.io` credential at each start, including credentials stored by a Podman credential helper. It passes only that credential to the API container as a Podman secret and removes the secret on stop.
 
-If the credential is unavailable, the service logs a warning and starts without seeding. Existing Repository resources remain unchanged by seeding in this case.
+If the credential is unavailable, the service mounts an empty credential document, logs a warning, and starts without seeding. Existing Repository resources remain unchanged by seeding in this case. When seeding is disabled, the service mounts an empty document without looking up credentials. Podman must be able to create the secret for the API service to start.
 
 ### Delta generation configuration
 

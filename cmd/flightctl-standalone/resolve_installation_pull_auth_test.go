@@ -25,70 +25,66 @@ func TestResolveInstallationPullAuth(t *testing.T) {
 		input          string
 		helper         string
 		overrideAuth   bool
-		wantAuth       string
-		wantWarning    bool
+		wantUser       string
+		wantPassword   string
 	}{
 		{
-			name:           "When seeding is omitted it should skip auth lookup",
+			name:           "When seeding is omitted it should publish an empty secret",
 			disabledConfig: "{}\n",
-			input:          `invalid JSON`,
+			input:          testRegistryAuth("service:registry-token"),
 		},
 		{
-			name:           "When seeding is disabled it should skip auth lookup",
+			name:           "When seeding is disabled it should publish an empty secret",
 			disabledConfig: "registryCredentials: {seed: {enabled: false}}\n",
-			input:          `invalid JSON`,
+			input:          testRegistryAuth("service:registry-token"),
 		},
 		{
-			name:     "When rootful file auth contains several registries it should export only the target",
-			input:    `{"auths":{"registry.redhat.io":{"auth":"` + testEncodedAuth("service:registry-token") + `"},"quay.io":{"auth":"` + testEncodedAuth("other:other-token") + `"}}}`,
-			wantAuth: "service:registry-token",
+			name:         "When rootful file auth contains several registries it should export only the target",
+			input:        `{"auths":{"registry.redhat.io":{"auth":"` + testEncodedAuth("service:registry-token") + `"},"quay.io":{"auth":"` + testEncodedAuth("other:other-token") + `"}}}`,
+			wantUser:     "service",
+			wantPassword: "registry-token",
 		},
 		{
-			name:     "When registry auth is helper-backed it should export the resolved pair",
-			input:    `{"credHelpers":{"registry.redhat.io":"flightctl-test"}}`,
-			helper:   "read -r registry\n[ \"$1\" = get ] && [ \"$registry\" = registry.redhat.io ] || exit 1\nprintf '%s' '{\"Username\":\"helper-user\",\"Secret\":\"helper-token\"}'\n",
-			wantAuth: "helper-user:helper-token",
+			name:         "When registry auth is helper-backed it should export the resolved pair",
+			input:        `{"credHelpers":{"registry.redhat.io":"flightctl-test"}}`,
+			helper:       "read -r registry\n[ \"$1\" = get ] && [ \"$registry\" = registry.redhat.io ] || exit 1\nprintf '%s' '{\"Username\":\"helper-user\",\"Secret\":\"helper-token\"}'\n",
+			wantUser:     "helper-user",
+			wantPassword: "helper-token",
 		},
 		{
 			name:         "When the service specifies REGISTRY_AUTH_FILE it should take precedence",
 			input:        testRegistryAuth("override:registry-token"),
 			overrideAuth: true,
-			wantAuth:     "override:registry-token",
+			wantUser:     "override",
+			wantPassword: "registry-token",
 		},
 		{
-			name:        "When only unrelated user or repository auth exists it should clear stale output",
-			input:       `{"auths":{"registry.redhat.io/some-project":{"auth":"` + testEncodedAuth("project:token") + `"}}}`,
-			wantWarning: true,
+			name:  "When only unrelated user or repository auth exists it should publish an empty secret",
+			input: `{"auths":{"registry.redhat.io/some-project":{"auth":"` + testEncodedAuth("project:token") + `"}}}`,
 		},
 		{
-			name:        "When host auth is missing it should clear stale output",
-			wantWarning: true,
+			name: "When host auth is missing it should publish an empty secret",
 		},
 		{
-			name:        "When host auth is malformed it should clear stale output",
-			input:       `{"auths":{"registry.redhat.io":{"auth":"bad-secret!"}}}`,
-			wantWarning: true,
+			name:  "When host auth is malformed it should publish an empty secret",
+			input: `{"auths":{"registry.redhat.io":{"auth":"bad-secret!"}}}`,
 		},
 		{
-			name:        "When host auth is incomplete it should clear stale output",
-			input:       testRegistryAuth("service:"),
-			wantWarning: true,
+			name:  "When host auth is incomplete it should publish an empty secret",
+			input: testRegistryAuth("service:"),
 		},
 		{
-			name:        "When the credential helper fails it should warn without printing the helper response",
-			input:       `{"credHelpers":{"registry.redhat.io":"flightctl-test"}}`,
-			helper:      "printf '%s' 'bad-secret!'\nexit 1\n",
-			wantWarning: true,
+			name:   "When the credential helper fails it should publish an empty secret",
+			input:  `{"credHelpers":{"registry.redhat.io":"flightctl-test"}}`,
+			helper: "printf '%s' 'bad-secret!'\nexit 1\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			configPath, secretPath, authFile, podmanPath := pullAuthFixture(t)
-			mountEnv := filepath.Join(filepath.Dir(secretPath), "installation-pull-auth.env")
 			if tc.disabledConfig != "" {
 				require.NoError(t, os.WriteFile(configPath, []byte(tc.disabledConfig), 0o600))
 			}
 			require.NoError(t, os.WriteFile(secretPath, []byte(testRegistryAuth("stale:stale-token")), 0o600))
-			require.NoError(t, os.WriteFile(mountEnv, []byte("stale\n"), 0o600))
 			if tc.overrideAuth {
 				require.NoError(t, os.WriteFile(authFile, []byte(testRegistryAuth("default:default-token")), 0o600))
 				authFile = filepath.Join(t.TempDir(), "auth.json")
@@ -103,30 +99,16 @@ func TestResolveInstallationPullAuth(t *testing.T) {
 				t.Setenv("PATH", helperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			}
 
-			var diagnostics bytes.Buffer
-			cmd := NewResolveInstallationPullAuthCommand(configPath, podmanPath, mountEnv)
+			cmd := NewResolveInstallationPullAuthCommand(configPath, podmanPath)
 			cmd.SetArgs([]string{})
-			cmd.SetOut(&diagnostics)
 			require.NoError(t, cmd.Execute())
-			if tc.wantWarning {
-				require.Contains(t, diagnostics.String(), "Installation registry credential unavailable")
-				require.NotContains(t, diagnostics.String(), "bad-secret!")
-			} else {
-				require.Empty(t, diagnostics.String())
-			}
-			if tc.wantAuth == "" {
-				_, err := os.Lstat(secretPath)
-				require.ErrorIs(t, err, os.ErrNotExist)
-				_, err = os.Lstat(mountEnv)
-				require.ErrorIs(t, err, os.ErrNotExist)
-				return
+			want := `{"auths":{}}`
+			if tc.wantUser != "" {
+				want = fmt.Sprintf(`{"auths":{%q:{"username":%q,"password":%q}}}`, testPullAuthRegistry, tc.wantUser, tc.wantPassword)
 			}
 			data, err := os.ReadFile(secretPath)
 			require.NoError(t, err)
-			require.JSONEq(t, testRegistryAuth(tc.wantAuth), string(data))
-			mount, err := os.ReadFile(mountEnv)
-			require.NoError(t, err)
-			require.Equal(t, "FLIGHTCTL_INSTALLATION_PULL_AUTH_SECRET=--secret=flightctl-installation-pull-auth,type=mount,mode=0600\n", string(mount))
+			require.JSONEq(t, want, string(data))
 		})
 	}
 }
@@ -134,26 +116,38 @@ func TestResolveInstallationPullAuth(t *testing.T) {
 func TestResolveInstallationPullAuthPodmanFailure(t *testing.T) {
 	for _, stage := range []string{"rm", "create"} {
 		t.Run(stage, func(t *testing.T) {
-			configPath, secretPath, authFile, podmanPath := pullAuthFixture(t)
+			configPath, secretPath, _, podmanPath := pullAuthFixture(t)
 			t.Setenv("TEST_PODMAN_FAILURE", stage)
-			mountEnv := filepath.Join(filepath.Dir(secretPath), "installation-pull-auth.env")
-			require.NoError(t, os.WriteFile(mountEnv, []byte("stale\n"), 0o600))
-			require.NoError(t, os.WriteFile(authFile, []byte(testRegistryAuth("service:registry-token")), 0o600))
-			cmd := NewResolveInstallationPullAuthCommand(configPath, podmanPath, mountEnv)
+			require.NoError(t, os.WriteFile(secretPath, []byte(testRegistryAuth("stale:stale-token")), 0o600))
+			require.NoError(t, os.WriteFile(configPath, []byte("{}\n"), 0o600))
+			cmd := NewResolveInstallationPullAuthCommand(configPath, podmanPath)
 			var output bytes.Buffer
 			cmd.SetArgs([]string{})
 			cmd.SetOut(&output)
 			cmd.SetErr(&output)
 			require.ErrorContains(t, cmd.Execute(), "installation pull auth secret")
 			require.NotContains(t, output.String(), "raw-podman-error")
-			require.NoFileExists(t, mountEnv)
+			if stage == "create" {
+				require.NoFileExists(t, secretPath)
+			}
 		})
+	}
+}
+
+func TestResolveInstallationPullAuthRemove(t *testing.T) {
+	configPath, secretPath, _, podmanPath := pullAuthFixture(t)
+	require.NoError(t, os.Remove(configPath))
+	require.NoError(t, os.WriteFile(secretPath, []byte(testRegistryAuth("service:registry-token")), 0o600))
+	for range 2 {
+		cmd := NewResolveInstallationPullAuthCommand(configPath, podmanPath)
+		cmd.SetArgs([]string{"--rm"})
+		require.NoError(t, cmd.Execute())
+		require.NoFileExists(t, secretPath)
 	}
 }
 
 func TestInstallationPullAuthStartupHandoff(t *testing.T) {
 	configPath, secretPath, authFile, podmanPath := pullAuthFixture(t)
-	mountEnv := filepath.Join(filepath.Dir(configPath), "installation-pull-auth.env")
 	serviceConfigPath := filepath.Join(filepath.Dir(configPath), "service-config.yaml")
 	serviceConfig := `global:
   baseDomain: flightctl.example
@@ -187,14 +181,16 @@ registryCredentials:
 	seed := cfg.RegistryCredentials.Seed
 	// The fixture's Podman command exposes stored data at this path.
 	seed.Source.AuthFile = &secretPath
+	var diagnostics bytes.Buffer
 	logger := logrus.New()
+	logger.SetOutput(&diagnostics)
 	newK8SClient := func() (k8sclient.K8SClient, error) {
 		t.Fatal("the Quadlet auth-file source must not use Kubernetes")
 		return nil, nil
 	}
 	startup := func() {
 		t.Helper()
-		cmd := NewResolveInstallationPullAuthCommand(configPath, podmanPath, mountEnv)
+		cmd := NewResolveInstallationPullAuthCommand(configPath, podmanPath)
 		cmd.SetArgs([]string{})
 		require.NoError(t, cmd.Execute())
 	}
@@ -208,9 +204,9 @@ registryCredentials:
 	}
 	require.NoError(t, os.Remove(authFile))
 	startup()
+	require.Empty(t, diagnostics.String())
 	require.Nil(t, registryseed.ResolveStartup(t.Context(), seed, newK8SClient, logger))
-	require.NoFileExists(t, secretPath)
-	require.NoFileExists(t, mountEnv)
+	require.Contains(t, diagnostics.String(), "Installation registry credential unavailable")
 }
 
 func pullAuthFixture(t *testing.T) (configPath, secretPath, authFile, podmanPath string) {

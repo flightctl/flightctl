@@ -206,7 +206,7 @@ func TestProcessInstallManifest(t *testing.T) {
 			},
 		},
 		{
-			name: "When rendering the API it should prepare the optional credential mount before startup",
+			name: "When rendering the API it should prepare the credential secret before startup",
 			setup: func(t *testing.T, _ string, config *RendererConfig) []InstallAction {
 				for _, action := range servicesManifest(config) {
 					if filepath.Base(action.Source) == "flightctl-api.container" {
@@ -226,10 +226,8 @@ func TestProcessInstallManifest(t *testing.T) {
 				require.Contains(t, unit, render)
 				require.Contains(t, unit, resolve)
 				require.Less(t, strings.Index(unit, render), strings.Index(unit, resolve))
-				require.Contains(t, unit, "RuntimeDirectory=flightctl-api\nRuntimeDirectoryMode=0700\n")
-				require.Contains(t, unit, "EnvironmentFile=-/run/flightctl-api/installation-pull-auth.env\n")
-				require.Contains(t, unit, "PodmanArgs=$FLIGHTCTL_INSTALLATION_PULL_AUTH_SECRET\n")
-				require.Contains(t, unit, "ExecStopPost=/usr/bin/podman secret rm --ignore flightctl-installation-pull-auth\n")
+				require.Contains(t, unit, "Secret=flightctl-installation-pull-auth,type=mount,mode=0600\n")
+				require.Contains(t, unit, "ExecStopPost=/usr/libexec/flightctl/resolve-installation-pull-auth --rm\n")
 				require.NotContains(t, unit, "Volume=/run/flightctl")
 			},
 		},
