@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/flightctl/flightctl/internal/firmwareupdater/nvidia"
+	"github.com/flightctl/flightctl/updaters/nvidia"
 	"github.com/stretchr/testify/require"
 )
 

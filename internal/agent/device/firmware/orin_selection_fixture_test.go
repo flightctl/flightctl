@@ -8,7 +8,7 @@ import (
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
-	"github.com/flightctl/flightctl/internal/firmwareupdater/nvidia"
+	"github.com/flightctl/flightctl/updaters/nvidia"
 )
 
 type orinFixtureEvidenceProbe interface {

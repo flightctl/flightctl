@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
-	"github.com/flightctl/flightctl/internal/firmwareupdater/nvidia"
+	"github.com/flightctl/flightctl/updaters/nvidia"
 	"github.com/stretchr/testify/require"
 	"k8s.io/utils/ptr"
 )

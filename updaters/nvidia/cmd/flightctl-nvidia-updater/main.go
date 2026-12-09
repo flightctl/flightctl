@@ -9,7 +9,7 @@ import (
 	"slices"
 
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
-	"github.com/flightctl/flightctl/internal/firmwareupdater/nvidia"
+	"github.com/flightctl/flightctl/updaters/nvidia"
 )
 
 const (

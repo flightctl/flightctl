@@ -10,12 +10,12 @@ import (
 	"testing"
 
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
-	"github.com/flightctl/flightctl/internal/firmwareupdater/nvidia"
+	"github.com/flightctl/flightctl/updaters/nvidia"
 	"github.com/stretchr/testify/require"
 )
 
 func TestPrepareEntrypoint(t *testing.T) {
-	data, err := os.ReadFile("../../internal/firmwareupdater/nvidia/testdata/prepare.json")
+	data, err := os.ReadFile("../../testdata/prepare.json")
 	require.NoError(t, err)
 	var fixture struct {
 		Profile  nvidia.Profile
@@ -93,7 +93,7 @@ func TestPrepareEntrypoint(t *testing.T) {
 }
 
 func TestExecuteRejectsMalformedRequest(t *testing.T) {
-	data, err := os.ReadFile("../../internal/firmwareupdater/nvidia/testdata/prepare.json")
+	data, err := os.ReadFile("../../testdata/prepare.json")
 	require.NoError(t, err)
 	var fixture struct {
 		Profile nvidia.Profile
@@ -159,7 +159,7 @@ func TestExecuteRejectsMalformedRequest(t *testing.T) {
 }
 
 func TestExecuteReportsSanitizedFailures(t *testing.T) {
-	data, err := os.ReadFile("../../internal/firmwareupdater/nvidia/testdata/prepare.json")
+	data, err := os.ReadFile("../../testdata/prepare.json")
 	require.NoError(t, err)
 	var fixture struct {
 		Profile  nvidia.Profile
@@ -341,7 +341,7 @@ func TestExecuteReportsSanitizedFailures(t *testing.T) {
 }
 
 func TestExecuteReturnsOutputWriteFailure(t *testing.T) {
-	data, err := os.ReadFile("../../internal/firmwareupdater/nvidia/testdata/prepare.json")
+	data, err := os.ReadFile("../../testdata/prepare.json")
 	require.NoError(t, err)
 	var fixture struct {
 		Profile  nvidia.Profile

@@ -219,7 +219,7 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 		return fleet
 	}
 	It("When the synthetic Orin release is approved it should round-trip bounded intent and reject malformed candidates", func() {
-		const root = "../../../internal/firmwareupdater/nvidia"
+		const root = "../../../updaters/nvidia"
 		config, err := firmwarecatalog.NewOrin(os.DirFS(root + "/schemas/v1"))
 		Expect(err).NotTo(HaveOccurred())
 		st, err := catalogstore.NewStore(suite.DB)

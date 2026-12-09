@@ -23,10 +23,10 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	receiver "github.com/flightctl/flightctl/internal/agent/device/firmwarepolicy"
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
-	"github.com/flightctl/flightctl/internal/firmwareupdater/nvidia"
 	"github.com/flightctl/flightctl/pkg/executer"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/test/util/firmwarecatalog"
+	"github.com/flightctl/flightctl/updaters/nvidia"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -423,11 +423,11 @@ func TestOrinSelectionNativePrepare(t *testing.T) {
 	}
 	require.Zero(t, os.Geteuid())
 	t.Setenv("TMPDIR", "/usr/libexec")
-	const fixtureRoot = "../../../firmwareupdater/nvidia"
+	const fixtureRoot = "../../../../updaters/nvidia"
 	cfg, err := firmwarecatalog.NewOrin(os.DirFS(fixtureRoot + "/schemas/v1"))
 	require.NoError(t, err)
 	buildFile := filepath.Join(t.TempDir(), "nvidia-updater")
-	command := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", buildFile, "./cmd/flightctl-nvidia-updater")
+	command := exec.CommandContext(t.Context(), "go", "build", "-buildvcs=false", "-o", buildFile, "./updaters/nvidia/cmd/flightctl-nvidia-updater")
 	command.Dir = "../../../.."
 	command.Env = append(os.Environ(), "CGO_ENABLED=0")
 	output, err := command.CombinedOutput()

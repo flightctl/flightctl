@@ -10,8 +10,8 @@ import (
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
-	"github.com/flightctl/flightctl/internal/firmwareupdater/nvidia"
 	"github.com/flightctl/flightctl/test/util/firmwarecatalog"
+	"github.com/flightctl/flightctl/updaters/nvidia"
 	"github.com/stretchr/testify/require"
 	"k8s.io/utils/ptr"
 )
@@ -172,7 +172,7 @@ func TestPrepareSelectionRequiresApprovedCheckpointCapability(t *testing.T) {
 }
 
 func TestPrepareSelectionPropagatesLocalInputRejection(t *testing.T) {
-	const schemaPath = "../../../firmwareupdater/nvidia/schemas/v1"
+	const schemaPath = "../../../../updaters/nvidia/schemas/v1"
 	catalog, err := firmwarecatalog.NewOrin(os.DirFS(schemaPath))
 	require.NoError(t, err)
 	release := catalog.Releases[0]
