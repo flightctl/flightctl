@@ -38,7 +38,10 @@ func TestCRISourceReferencesContinuesLocalLookupsAfterRemoteBudgetExpires(t *tes
 	).Return("RuntimeName: containerd\n", "", 0)
 	firstLocalLookup := exec.EXPECT().ExecuteWithContext(
 		gomock.Any(), "ctr", "--address", "/run/containerd/containerd.sock", "--namespace", "k8s.io", "content", "get", repositoryDigestA,
-	).Return("", "content not found", 1)
+	).DoAndReturn(func(context.Context, string, ...string) (string, string, int) {
+		time.Sleep(5 * time.Millisecond)
+		return "", "content not found", 1
+	})
 	remoteLookup := exec.EXPECT().ExecuteWithContext(
 		gomock.Any(), "skopeo", "inspect", "--raw", "docker://"+repositoryRefA, "--no-creds",
 	).DoAndReturn(func(ctx context.Context, _ string, _ ...string) (string, string, int) {

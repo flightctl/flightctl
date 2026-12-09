@@ -288,8 +288,7 @@ func (m *prefetchManager) criSourceReferences(ctx context.Context, cri *client.C
 	if runtimeErr != nil {
 		m.log.Debugf("Could not identify the CRI runtime for delta sources: %v", runtimeErr)
 	}
-	remoteCtx, cancel := context.WithTimeout(ctx, m.criRemoteInspectionBudget())
-	defer cancel()
+	var remoteCtx context.Context
 	repositoryDigests := make([]string, 0, len(repositoryRefs))
 	for repositoryDigest := range repositoryRefs {
 		repositoryDigests = append(repositoryDigests, repositoryDigest)
@@ -310,6 +309,11 @@ func (m *prefetchManager) criSourceReferences(ctx context.Context, cri *client.C
 			}
 		}
 		if platformDigest == "" {
+			if remoteCtx == nil {
+				var cancel context.CancelFunc
+				remoteCtx, cancel = context.WithTimeout(ctx, m.criRemoteInspectionBudget())
+				defer cancel()
+			}
 			if remoteCtx.Err() != nil {
 				m.log.Debugf("Skipped remote inspection of CRI image %q for delta sources: %v", repositoryRef, remoteCtx.Err())
 				continue
