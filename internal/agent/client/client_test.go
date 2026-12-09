@@ -97,7 +97,7 @@ func TestManagementClient_DeviceNotFoundHandling(t *testing.T) {
 
 		// Call GetRenderedDevice
 		ctx := context.Background()
-		device, statusCode, err := managementClient.GetRenderedDevice(ctx, "test-device", nil)
+		device, statusCode, _, err := managementClient.GetRenderedDevice(ctx, "test-device", nil)
 
 		// Verify the response
 		if err == nil {
@@ -142,7 +142,7 @@ func TestManagementClient_DeviceNotFoundHandling(t *testing.T) {
 
 		// Call GetRenderedDevice
 		ctx := context.Background()
-		device, statusCode, err := managementClient.GetRenderedDevice(ctx, "test-device", nil)
+		device, statusCode, _, err := managementClient.GetRenderedDevice(ctx, "test-device", nil)
 
 		// Verify the response - should be generic 404, not ErrDeviceNotFound
 		require.NoError(err)
@@ -182,7 +182,7 @@ func TestManagementClient_DeviceNotFoundHandling(t *testing.T) {
 
 		// Call GetRenderedDevice
 		ctx := context.Background()
-		device, statusCode, err := managementClient.GetRenderedDevice(ctx, "test-device", nil)
+		device, statusCode, _, err := managementClient.GetRenderedDevice(ctx, "test-device", nil)
 
 		// Verify the response - should be generic 404, not ErrDeviceNotFound
 		require.NoError(err)
@@ -208,7 +208,7 @@ func TestManagementClient_GetRenderedDeviceReturnsConsoleOnly202(t *testing.T) {
 	require.NoError(err)
 	managementClient := NewManagement(httpClient, nil)
 
-	device, statusCode, err := managementClient.GetRenderedDevice(context.Background(), "test-device", nil)
+	device, statusCode, _, err := managementClient.GetRenderedDevice(context.Background(), "test-device", nil)
 	require.NoError(err)
 	require.Equal(http.StatusAccepted, statusCode)
 	require.NotNil(device)

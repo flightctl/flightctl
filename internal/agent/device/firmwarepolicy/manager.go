@@ -93,6 +93,16 @@ func (m *Manager) RequirePolicy() {
 	m.require.Do(func() { close(m.required) })
 }
 
+// PolicyRequired reports whether the policy receiver has been activated.
+func (m *Manager) PolicyRequired() bool {
+	select {
+	case <-m.required:
+		return true
+	default:
+		return false
+	}
+}
+
 func clone(view policy.View) policy.View {
 	view.Document = append([]byte(nil), view.Document...)
 	return view

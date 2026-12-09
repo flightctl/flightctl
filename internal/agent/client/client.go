@@ -61,7 +61,7 @@ type Management interface {
 	GetFirmwarePolicy(ctx context.Context, name string, known firmwarepolicy.Receipt, rcb ...client.RequestEditorFn) (*firmwarepolicy.View, int, error)
 	AcknowledgeFirmwarePolicy(ctx context.Context, name string, receipt firmwarepolicy.Receipt, rcb ...client.RequestEditorFn) (int, error)
 	UpdateDeviceStatus(ctx context.Context, name string, device v1beta1.Device, rcb ...client.RequestEditorFn) error
-	GetRenderedDevice(ctx context.Context, name string, params *v1beta1.GetRenderedDeviceParams, rcb ...client.RequestEditorFn) (*v1beta1.Device, int, error)
+	GetRenderedDevice(ctx context.Context, name string, params *v1beta1.GetRenderedDeviceParams, rcb ...client.RequestEditorFn) (device *v1beta1.Device, status int, firmwarePolicyRequired bool, err error)
 	PatchDeviceStatusWithResult(ctx context.Context, name string, patch v1beta1.PatchRequest, rcb ...client.RequestEditorFn) (*v1beta1.Device, error)
 	PatchDeviceStatus(ctx context.Context, name string, patch v1beta1.PatchRequest, rcb ...client.RequestEditorFn) error
 	SetRPCMetricsCallback(cb RPCMetricsCallback)

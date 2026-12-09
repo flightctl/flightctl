@@ -107,7 +107,7 @@ func TestManagementLongPollsShareHTTP2Connection(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("policy request did not reach server")
 			}
-			_, status, err := management.GetRenderedDevice(ctx, "device", nil)
+			_, status, _, err := management.GetRenderedDevice(ctx, "device", nil)
 			require.NoError(t, err)
 			require.Equal(t, http.StatusNoContent, status)
 			second := <-requests

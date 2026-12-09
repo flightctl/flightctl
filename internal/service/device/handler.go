@@ -1007,6 +1007,15 @@ func allowedAgentEnrollmentHooksOutcome(before, after *domain.Condition) bool {
 }
 
 func (h *DeviceServiceHandler) GetRenderedDevice(ctx context.Context, orgId uuid.UUID, name string, params domain.GetRenderedDeviceParams) (*domain.Device, domain.Status) {
+	device, _, status := h.getRenderedDevice(ctx, orgId, name, params, false)
+	return device, status
+}
+
+func (h *DeviceServiceHandler) GetRenderedDeviceWithFirmwarePolicyCheck(ctx context.Context, orgId uuid.UUID, name string, params domain.GetRenderedDeviceParams) (*domain.Device, bool, domain.Status) {
+	return h.getRenderedDevice(ctx, orgId, name, params, true)
+}
+
+func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid.UUID, name string, params domain.GetRenderedDeviceParams, checkFirmwarePolicy bool) (*domain.Device, bool, domain.Status) {
 	var (
 		kvRenderedVersion       string
 		kvSpecUpdated           bool
@@ -1019,7 +1028,7 @@ func (h *DeviceServiceHandler) GetRenderedDevice(ctx context.Context, orgId uuid
 	if _, isAgent = ctx.Value(consts.AgentCtxKey).(string); isAgent {
 		if err := healthchecker.HealthChecks.Instance().Add(ctx, orgId, name); err != nil {
 			h.log.WithError(err).Errorf("failed to add healthcheck to device %s", name)
-			return nil, domain.StatusInternalServerError(fmt.Sprintf("failed to add healthcheck to device %s: %v", name, err))
+			return nil, false, domain.StatusInternalServerError(fmt.Sprintf("failed to add healthcheck to device %s: %v", name, err))
 		}
 
 		// Process awaiting reconnect annotation if present and KV store contains the awaiting reconnection key
@@ -1030,10 +1039,20 @@ func (h *DeviceServiceHandler) GetRenderedDevice(ctx context.Context, orgId uuid
 		n, gotNotification, err := rendered.Bus.Instance().WaitForNotification(ctx, orgId, name, *params.KnownRenderedVersion)
 		if err != nil {
 			h.log.Errorf("GetRenderedDevice %s/%s: failed to wait for notification: %v", orgId, name, err)
-			return nil, domain.StatusInternalServerError(fmt.Sprintf("failed to wait for notification: %v", err))
+			return nil, false, domain.StatusInternalServerError(fmt.Sprintf("failed to wait for notification: %v", err))
 		}
 		if !gotNotification {
-			return nil, domain.StatusNoContent()
+			// Idle long-polls normally return 204 without a store read. When the
+			// agent asks for the firmware-policy signal, perform that one load
+			// here so the transport does not need a follow-up GetDevice.
+			if !checkFirmwarePolicy {
+				return nil, false, domain.StatusNoContent()
+			}
+			result, err := h.loadRenderedDevice(ctx, orgId, name)
+			if err != nil {
+				return h.firmwarePolicyWhenRenderedUnavailable(ctx, orgId, name, err)
+			}
+			return nil, deviceRequiresFirmwarePolicy(result), domain.StatusNoContent()
 		}
 		switch n.Type {
 		case rendered.NotificationTypeSpecUpdated:
@@ -1052,19 +1071,20 @@ func (h *DeviceServiceHandler) GetRenderedDevice(ctx context.Context, orgId uuid
 		}
 	}
 
-	// Gate on the existing rendered-device read so idle long-polls keep returning
-	// 204 without an extra store round-trip.
-	result, err := h.deviceStore.GetRendered(ctx, orgId, name, nil, h.agentEndpoint)
+	result, err := h.loadRenderedDevice(ctx, orgId, name)
 	if err != nil {
-		h.log.Errorf("GetRenderedDevice %s/%s: failed to get rendered device: %v", orgId, name, err)
-		return nil, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+		if checkFirmwarePolicy {
+			return h.firmwarePolicyWhenRenderedUnavailable(ctx, orgId, name, err)
+		}
+		return nil, false, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 	}
+	policyRequired := checkFirmwarePolicy && deviceRequiresFirmwarePolicy(result)
 	if domain.IsDeviceEnrollmentHooksGated(result) {
 		reason := ""
 		if cond := domain.FindStatusCondition(result.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks); cond != nil {
 			reason = cond.Reason
 		}
-		return nil, domain.StatusConflict(fmt.Sprintf("device is gated by enrollment hooks (reason: %s)", reason))
+		return nil, policyRequired, domain.StatusConflict(fmt.Sprintf("device is gated by enrollment hooks (reason: %s)", reason))
 	}
 	// GetRendered composes non-rendered fields from the current desired spec. Do
 	// not expose those staged fields to the agent while a Fleet rollout or an
@@ -1079,9 +1099,9 @@ func (h *DeviceServiceHandler) GetRenderedDevice(ctx context.Context, orgId uuid
 			// response away from the regular spec watcher. The response contains no
 			// staged fields from the held spec; its policy is from the last admitted
 			// render.
-			return consoleResponse, domain.StatusOK()
+			return consoleResponse, policyRequired, domain.StatusOK()
 		}
-		return nil, domain.StatusNoContent()
+		return nil, policyRequired, domain.StatusNoContent()
 	}
 	newVersion := result.Version()
 	if kvSpecUpdated && newVersion != "" && kvRenderedVersion != newVersion {
@@ -1100,9 +1120,41 @@ func (h *DeviceServiceHandler) GetRenderedDevice(ctx context.Context, orgId uuid
 		// response through the regular watcher.
 		consoleResponse := renderedConsoleNotificationResponse(result)
 		h.clearConsoleNotification(ctx, orgId, name)
-		return consoleResponse, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+		return consoleResponse, policyRequired, domain.StatusOK()
 	}
-	return result, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+	return result, policyRequired, domain.StatusOK()
+}
+
+func (h *DeviceServiceHandler) loadRenderedDevice(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, error) {
+	result, err := h.deviceStore.GetRendered(ctx, orgId, name, nil, h.agentEndpoint)
+	if err != nil {
+		h.log.Errorf("GetRenderedDevice %s/%s: failed to get rendered device: %v", orgId, name, err)
+		return nil, err
+	}
+	return result, nil
+}
+
+// firmwarePolicyWhenRenderedUnavailable handles policy-check requests when
+// GetRendered cannot return a body. Firmware hold before the first render leaves
+// no renderedVersion annotation; ErrNoRenderedVersion must still surface stored
+// desired firmware so the agent can start its private policy receiver. The
+// response stays empty and does not write a rendered version or release the hold.
+func (h *DeviceServiceHandler) firmwarePolicyWhenRenderedUnavailable(ctx context.Context, orgId uuid.UUID, name string, renderErr error) (*domain.Device, bool, domain.Status) {
+	if !errors.Is(renderErr, flterrors.ErrNoRenderedVersion) {
+		return nil, false, common.StoreErrorToApiStatus(renderErr, false, domain.DeviceKind, &name)
+	}
+	current, err := h.deviceStore.Get(ctx, orgId, name)
+	if err != nil {
+		h.log.Errorf("GetRenderedDevice %s/%s: failed to read desired firmware for policy check: %v", orgId, name, err)
+		return nil, false, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+	}
+	return nil, deviceRequiresFirmwarePolicy(current), domain.StatusNoContent()
+}
+
+// deviceRequiresFirmwarePolicy reports whether stored desired firmware should
+// start the agent's private policy receiver. Decommissioning devices are excluded.
+func deviceRequiresFirmwarePolicy(device *domain.Device) bool {
+	return device != nil && device.Spec != nil && device.Spec.Decommissioning == nil && device.Spec.Firmware != nil
 }
 
 func renderedConsoleNotificationResponse(device *domain.Device) *domain.Device {
