@@ -2805,18 +2805,6 @@ func NewListCertificateSigningRequestsRequest(server string, params *ListCertifi
 
 		}
 
-		if params.EnrollmentCredential != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "enrollmentCredential", *params.EnrollmentCredential, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
-				return nil, err
-			} else {
-				for _, qp := range strings.Split(queryFrag, "&") {
-					rawQueryFragments = append(rawQueryFragments, qp)
-				}
-			}
-
-		}
-
 		if params.Limit != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int32"}); err != nil {

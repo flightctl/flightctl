@@ -22,10 +22,10 @@ A candidate that cannot be evaluated does not prevent another candidate from pas
 Flight Control evaluates up to 32 enabled policies per enrollment certificate.
 If a certificate has more than 32 enabled policies, requests that use it stay pending with reason `PolicyCandidateLimitExceeded`. Disable or delete policies for that certificate to bring the count within the limit.
 
-To list only the CSR resources that are enrollment credentials for this service, use the `enrollmentCredential=true` list filter. The server resolves the configured enrollment signer, so the filter also works when the signer name is customized:
+To list only the CSR resources that are enrollment credentials for this service, use the `enrollmentCredential` field selector. The server resolves the configured enrollment signer, so the filter also works when the signer name is customized:
 
-```text
-GET /api/v1/certificatesigningrequests?enrollmentCredential=true
+```bash
+flightctl get csr --field-selector 'enrollmentCredential=true'
 ```
 
 To list the approval policies bound to a credential, use the `spec.certificateName` field selector. See [Field selectors](field-selectors.md) for the command.

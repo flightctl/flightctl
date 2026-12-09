@@ -118,11 +118,11 @@ func TestRevokeCertificateSigningRequestRoute(t *testing.T) {
 	}
 }
 
-func TestListCertificateSigningRequestsEnrollmentCredentialFilter(t *testing.T) {
+func TestListCertificateSigningRequestsEnrollmentCredentialFieldSelector(t *testing.T) {
 	orgID := uuid.New()
 	service := certificatesigningrequestservice.NewMockService(gomock.NewController(t))
 	service.EXPECT().
-		ListCertificateSigningRequests(gomock.Any(), orgID, domain.ListCertificateSigningRequestsParams{EnrollmentCredential: lo.ToPtr(true)}).
+		ListCertificateSigningRequests(gomock.Any(), orgID, domain.ListCertificateSigningRequestsParams{FieldSelector: lo.ToPtr("enrollmentCredential=true")}).
 		Return(&domain.CertificateSigningRequestList{}, domain.StatusOK())
 
 	handler := &TransportHandler{
@@ -142,7 +142,7 @@ func TestListCertificateSigningRequestsEnrollmentCredentialFilter(t *testing.T) 
 	client, err := apiclient.NewClientWithResponses(testServer.URL)
 	require.NoError(t, err)
 	response, err := client.ListCertificateSigningRequestsWithResponse(context.Background(), &apiv1beta1.ListCertificateSigningRequestsParams{
-		EnrollmentCredential: lo.ToPtr(true),
+		FieldSelector: lo.ToPtr("enrollmentCredential=true"),
 	})
 	require.NoError(t, err)
 	require.Equal(t, http.StatusOK, response.StatusCode())

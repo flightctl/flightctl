@@ -4,6 +4,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/store"
 	csrstore "github.com/flightctl/flightctl/internal/store/certificatesigningrequest"
+	"github.com/flightctl/flightctl/internal/store/selector"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -34,7 +35,9 @@ var _ = Describe("Enrollment credential filtering", func() {
 			}
 		}
 
-		filtered, err := provider.ListEnrollmentCredentials(suite.Ctx, suite.OrgID, store.ListParams{})
+		filtered, err := provider.List(suite.Ctx, suite.OrgID, store.ListParams{
+			FieldSelector: selector.NewFieldSelectorOrDie("enrollmentCredential=true"),
+		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(lo.Map(filtered.Items, func(csr domain.CertificateSigningRequest, _ int) string {
 			return lo.FromPtr(csr.Metadata.Name)
@@ -52,9 +55,28 @@ var _ = Describe("Enrollment credential filtering", func() {
 		_, err := provider.Create(suite.Ctx, suite.OrgID, &csr)
 		Expect(err).NotTo(HaveOccurred())
 
-		filtered, err := provider.ListEnrollmentCredentials(suite.Ctx, suite.OrgID, store.ListParams{})
+		filtered, err := provider.List(suite.Ctx, suite.OrgID, store.ListParams{
+			FieldSelector: selector.NewFieldSelectorOrDie("enrollmentCredential=true"),
+		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(filtered.Items).To(BeEmpty())
+	})
+
+	It("When selecting non-enrollment credentials it should return only other signers", func() {
+		provider := csrstore.NewCertificateSigningRequestStore(suite.DB, suite.Log, enrollmentSignerName)
+		for _, signer := range []string{enrollmentSignerName, otherSignerName} {
+			csr := newStoredCSR()
+			csr.Spec.SignerName = signer
+			_, err := provider.Create(suite.Ctx, suite.OrgID, &csr)
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		filtered, err := provider.List(suite.Ctx, suite.OrgID, store.ListParams{
+			FieldSelector: selector.NewFieldSelectorOrDie("enrollmentCredential=false"),
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(filtered.Items).To(HaveLen(1))
+		Expect(filtered.Items[0].Spec.SignerName).To(Equal(otherSignerName))
 	})
 
 	It("When filtering and paginating it should paginate the filtered set", func() {
@@ -66,14 +88,15 @@ var _ = Describe("Enrollment credential filtering", func() {
 			Expect(err).NotTo(HaveOccurred())
 		}
 
-		first, err := provider.ListEnrollmentCredentials(suite.Ctx, suite.OrgID, store.ListParams{Limit: 2})
+		fieldSelector := selector.NewFieldSelectorOrDie("enrollmentCredential=true")
+		first, err := provider.List(suite.Ctx, suite.OrgID, store.ListParams{FieldSelector: fieldSelector, Limit: 2})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(first.Items).To(HaveLen(2))
 		Expect(first.Metadata.Continue).NotTo(BeNil())
 
 		cont, err := store.ParseContinueString(first.Metadata.Continue)
 		Expect(err).NotTo(HaveOccurred())
-		second, err := provider.ListEnrollmentCredentials(suite.Ctx, suite.OrgID, store.ListParams{Limit: 2, Continue: cont})
+		second, err := provider.List(suite.Ctx, suite.OrgID, store.ListParams{FieldSelector: fieldSelector, Limit: 2, Continue: cont})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(second.Items).To(HaveLen(1))
 		Expect(second.Metadata.Continue).To(BeNil())

@@ -4162,14 +4162,9 @@ paths:
             type: string
         - name: fieldSelector
           in: query
-          description: A selector to restrict the list of returned objects by their fields, supporting operators like '=', '==', and '!=' (e.g., "key1=value1,key2!=value2").
+          description: A selector to restrict the list of returned objects by their fields, supporting operators like '=', '==', and '!=' (e.g., "key1=value1,key2!=value2"). Use "enrollmentCredential=true" to select CSRs signed by the service's configured enrollment signer.
           schema:
             type: string
-        - name: enrollmentCredential
-          in: query
-          description: When true, only return CertificateSigningRequests signed by the service's configured enrollment signer. The signer name stays server-side; clients do not need to know it.
-          schema:
-            type: boolean
         - name: limit
           in: query
           description: The maximum number of results returned in the list response. The server will set the 'continue' field in the list response if more results exist. The continue value may then be specified as parameter in a subsequent query.

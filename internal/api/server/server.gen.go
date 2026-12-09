@@ -1197,19 +1197,6 @@ func (siw *ServerInterfaceWrapper) ListCertificateSigningRequests(w http.Respons
 		return
 	}
 
-	// ------------- Optional query parameter "enrollmentCredential" -------------
-
-	err = runtime.BindQueryParameterWithOptions("form", true, false, "enrollmentCredential", r.URL.Query(), &params.EnrollmentCredential, runtime.BindQueryParameterOptions{Type: "boolean", Format: ""})
-	if err != nil {
-		var requiredError *runtime.RequiredParameterError
-		if errors.As(err, &requiredError) {
-			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "enrollmentCredential"})
-		} else {
-			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "enrollmentCredential", Err: err})
-		}
-		return
-	}
-
 	// ------------- Optional query parameter "limit" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "limit", r.URL.Query(), &params.Limit, runtime.BindQueryParameterOptions{Type: "integer", Format: "int32"})

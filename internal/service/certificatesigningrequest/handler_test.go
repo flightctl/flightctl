@@ -45,12 +45,10 @@ const (
 // fakeCertificateSigningRequestStore is a small in-memory implementation of
 // internal/store/certificatesigningrequest.Store.
 type fakeCertificateSigningRequestStore struct {
-	items                         map[string]*domain.CertificateSigningRequest
-	enrollmentCredentials         *domain.CertificateSigningRequestList
-	listEnrollmentCredentialCalls int
-	revokeErr                     error
-	deleteErr                     error
-	casMissRevocation             *domain.EnrollmentCertificateRevocation
+	items             map[string]*domain.CertificateSigningRequest
+	revokeErr         error
+	deleteErr         error
+	casMissRevocation *domain.EnrollmentCertificateRevocation
 }
 
 var _ csrstore.Store = (*fakeCertificateSigningRequestStore)(nil)
@@ -118,14 +116,6 @@ func (f *fakeCertificateSigningRequestStore) List(ctx context.Context, orgId uui
 		items = append(items, *csr)
 	}
 	return &domain.CertificateSigningRequestList{Items: items}, nil
-}
-
-func (f *fakeCertificateSigningRequestStore) ListEnrollmentCredentials(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (*domain.CertificateSigningRequestList, error) {
-	f.listEnrollmentCredentialCalls++
-	if f.enrollmentCredentials != nil {
-		return f.enrollmentCredentials, nil
-	}
-	return f.List(ctx, orgId, listParams)
 }
 
 func (f *fakeCertificateSigningRequestStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
@@ -998,25 +988,6 @@ func TestListCertificateSigningRequests(t *testing.T) {
 	result, status := h.ListCertificateSigningRequests(context.Background(), uuid.New(), domain.ListCertificateSigningRequestsParams{})
 	require.Equal(t, statusSuccessCode, status.Code)
 	require.Len(t, result.Items, 1)
-}
-
-func TestListCertificateSigningRequestsFiltersEnrollmentCredentials(t *testing.T) {
-	h, fakeStore, _, _, _ := newTestHandler(t)
-	filtered := &domain.CertificateSigningRequestList{Items: []domain.CertificateSigningRequest{
-		{Metadata: domain.ObjectMeta{Name: lo.ToPtr("filtered")}},
-	}}
-	fakeStore.enrollmentCredentials = filtered
-
-	result, status := h.ListCertificateSigningRequests(context.Background(), uuid.New(), domain.ListCertificateSigningRequestsParams{EnrollmentCredential: lo.ToPtr(true)})
-	require.Equal(t, statusSuccessCode, status.Code)
-	require.Same(t, filtered, result)
-	require.Equal(t, 1, fakeStore.listEnrollmentCredentialCalls)
-
-	fakeStore.enrollmentCredentials = nil
-	fakeStore.listEnrollmentCredentialCalls = 0
-	_, status = h.ListCertificateSigningRequests(context.Background(), uuid.New(), domain.ListCertificateSigningRequestsParams{})
-	require.Equal(t, statusSuccessCode, status.Code)
-	require.Zero(t, fakeStore.listEnrollmentCredentialCalls)
 }
 
 func TestGetCertificateSigningRequest(t *testing.T) {
