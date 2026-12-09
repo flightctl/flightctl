@@ -48,6 +48,8 @@ flightctl get csr --field-selector 'enrollmentCredential=true'
 flightctl get csr --field-selector 'enrollmentCredential=false'
 ```
 
+The `enrollmentCredential` selector supports only the `=`, `==`, and `!=` operators. The general Boolean `in`, `notin`, and existence operators do not apply to this derived selector.
+
 For Enrollment Approval Policies, use `spec.certificateName` to select policies bound to a specific enrollment credential:
 
 ```bash
