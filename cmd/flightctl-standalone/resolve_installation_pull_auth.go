@@ -1,13 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+	"os/exec"
 
 	authconfig "github.com/containers/image/v5/pkg/docker/config"
 	"github.com/containers/image/v5/types"
@@ -19,11 +21,12 @@ import (
 const (
 	installationRegistry     = "registry.redhat.io"
 	apiConfigPath            = "/etc/flightctl/flightctl-api/config.yaml"
-	installationAuthPath     = "/run/flightctl/installation-pull-auth.json"
+	installationAuthSecret   = "flightctl-installation-pull-auth"
+	installationAuthPath     = "/run/secrets/" + installationAuthSecret
 	installationAuthMountEnv = "/run/flightctl-api/installation-pull-auth.env"
 )
 
-func NewResolveInstallationPullAuthCommand(configPath, authPath, mountEnvPath string) *cobra.Command {
+func NewResolveInstallationPullAuthCommand(configPath, podmanPath, mountEnvPath string) *cobra.Command {
 	return &cobra.Command{
 		Use:          "resolve-installation-pull-auth",
 		Short:        "Prepare the installation registry credential for the API service",
@@ -31,17 +34,17 @@ func NewResolveInstallationPullAuthCommand(configPath, authPath, mountEnvPath st
 		Hidden:       true,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return resolveInstallationPullAuth(configPath, authPath, mountEnvPath, cmd.OutOrStdout())
+			return resolveInstallationPullAuth(cmd.Context(), configPath, podmanPath, mountEnvPath, cmd.OutOrStdout())
 		},
 	}
 }
 
-func resolveInstallationPullAuth(configPath, authPath, mountEnvPath string, diagnostics io.Writer) error {
+func resolveInstallationPullAuth(ctx context.Context, configPath, podmanPath, mountEnvPath string, diagnostics io.Writer) error {
 	if err := os.Remove(mountEnvPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("clear installation pull auth mount: %w", err)
 	}
-	if err := os.Remove(authPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("clear installation pull auth: %w", err)
+	if err := exec.CommandContext(ctx, podmanPath, "secret", "rm", "--ignore", installationAuthSecret).Run(); err != nil {
+		return fmt.Errorf("clear installation pull auth secret: %w", err)
 	}
 
 	data, err := os.ReadFile(configPath) //nolint:gosec // The API configuration path is set by the service.
@@ -58,31 +61,26 @@ func resolveInstallationPullAuth(configPath, authPath, mountEnvPath string, diag
 	if !seed.Enabled {
 		return nil
 	}
-	if seed.Source.SecretRef != nil || seed.Source.AuthFile == nil || *seed.Source.AuthFile != authPath {
-		return errors.New("the configured installation auth file must match the runtime path")
+	if seed.Source.SecretRef != nil || seed.Source.AuthFile == nil || *seed.Source.AuthFile != installationAuthPath {
+		return errors.New("the configured installation auth file must match the Podman secret mount")
 	}
 
-	ctx := &types.SystemContext{AuthFilePath: os.Getenv("REGISTRY_AUTH_FILE")}
-	creds, err := authconfig.GetCredentials(ctx, installationRegistry)
+	creds, err := authconfig.GetCredentials(&types.SystemContext{AuthFilePath: os.Getenv("REGISTRY_AUTH_FILE")}, installationRegistry)
 	if err != nil || creds.Username == "" || creds.Password == "" {
 		_, _ = fmt.Fprintln(diagnostics, "Warning: Installation registry credential unavailable for registry.redhat.io")
 		return nil
 	}
-	if err := writeInstallationPullAuth(authPath, creds); err != nil {
+	if err := createInstallationPullAuthSecret(ctx, podmanPath, creds); err != nil {
 		return err
 	}
-	mount := fmt.Sprintf("FLIGHTCTL_INSTALLATION_PULL_AUTH_MOUNT=--volume=%s:%s:ro,Z\n", authPath, authPath)
+	mount := fmt.Sprintf("FLIGHTCTL_INSTALLATION_PULL_AUTH_SECRET=--secret=%s,type=mount,mode=0600\n", installationAuthSecret)
 	if err := os.WriteFile(mountEnvPath, []byte(mount), 0o600); err != nil {
 		return fmt.Errorf("configure installation pull auth mount: %w", err)
 	}
 	return nil
 }
 
-func writeInstallationPullAuth(path string, creds types.DockerAuthConfig) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("create installation pull auth directory: %w", err)
-	}
-
+func createInstallationPullAuthSecret(ctx context.Context, podmanPath string, creds types.DockerAuthConfig) error {
 	type authEntry struct {
 		Auth string `json:"auth"`
 	}
@@ -94,21 +92,14 @@ func writeInstallationPullAuth(path string, creds types.DockerAuthConfig) error 
 		},
 	}
 
-	file, err := os.CreateTemp(filepath.Dir(path), ".installation-pull-auth-*")
+	payload, err := json.Marshal(document)
 	if err != nil {
-		return fmt.Errorf("create installation pull auth: %w", err)
+		return fmt.Errorf("encode installation pull auth secret: %w", err)
 	}
-	defer func() { _ = os.Remove(file.Name()) }()
-	writeErr := file.Chmod(0o600)
-	if writeErr == nil {
-		writeErr = json.NewEncoder(file).Encode(document)
-	}
-	closeErr := file.Close()
-	if err := errors.Join(writeErr, closeErr); err != nil {
-		return fmt.Errorf("write installation pull auth: %w", err)
-	}
-	if err := os.Rename(file.Name(), path); err != nil {
-		return fmt.Errorf("publish installation pull auth: %w", err)
+	cmd := exec.CommandContext(ctx, podmanPath, "secret", "create", installationAuthSecret, "-")
+	cmd.Stdin = bytes.NewReader(payload)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("create installation pull auth secret: %w", err)
 	}
 	return nil
 }
