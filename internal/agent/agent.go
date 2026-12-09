@@ -501,6 +501,24 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	specManager.Publisher().SetFirmwarePolicyReceiver(firmwarePolicy)
 	specManager.Publisher().SetFirmwareReportProvider(statusManager)
+	acquisitionPullConfig := dependency.NewPullConfigResolver(a.log, rwFactory)
+	firmwareFetcher, err := firmware.NewFetcher(a.config.DataDir, rootPodmanClient, firmwarePolicy,
+		acquisitionPullConfig, rootReadWriter, a.config, a.log)
+	if err != nil {
+		return fmt.Errorf("initialize firmware updater fetcher: %w", err)
+	}
+	firmwareRetention := firmware.NewRetention(a.config.DataDir, rootReadWriter, a.log)
+	firmwareExtractor := firmware.NewExtractor(a.config.DataDir, rootPodmanClient, firmwarePolicy,
+		rootReadWriter, firmwareRetention, a.log)
+	firmwareReadiness.ConfigureAcquisitionQualification(firmwareFetcher, func(ctx context.Context) (string, error) {
+		booted, err := osClient.Status(ctx)
+		if err != nil || booted == nil {
+			return "", err
+		}
+		return booted.GetBootedImageDigest(), nil
+	})
+	firmwareAcquisition := firmware.NewAcquisitionCoordinator(deviceName, firmwareReadiness, bootstrap.ManagementClient(),
+		statusManager.AcknowledgedFirmwareReport, firmwareFetcher, firmwareExtractor, firmwareRetention, acquisitionPullConfig)
 
 	// create agent
 	agent := device.NewAgent(
@@ -534,6 +552,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		device.WithFirmwarePolicyReceiver(firmwarePolicy, specManager.Watch()),
 		device.WithPendingRollbackResult(bootstrap.PendingRollbackResult()),
 		device.WithFirmwareReadiness(firmwareReadiness),
+		device.WithFirmwareAcquisition(firmwareAcquisition),
 	)
 
 	// Populate collectors registered during startup before asynchronous work begins.
@@ -545,6 +564,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	reloadManager.Register(statusManager.ReloadCollect)
 	reloadManager.Register(certManager.Sync)
 	reloadManager.Register(pruningManager.ReloadConfig)
+	reloadManager.Register(firmwareFetcher.ReloadConfig)
 
 	// When the server returns ConflictPaused (e.g. post-restore), clear lastStatus so the next status sync pushes device details.
 	specManager.Publisher().SetOnConflictPausedInvalidator(statusManager)

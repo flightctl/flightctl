@@ -17,6 +17,7 @@ import (
 	client "github.com/flightctl/flightctl/internal/api/client/agent"
 	container "github.com/flightctl/flightctl/internal/container"
 	firmwarepolicy "github.com/flightctl/flightctl/internal/firmwarepolicy"
+	firmwaretransport "github.com/flightctl/flightctl/internal/firmwaretransport"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -82,6 +83,22 @@ func (mr *MockManagementMockRecorder) CreateCertificateSigningRequest(ctx, csr a
 	mr.mock.ctrl.T.Helper()
 	varargs := append([]any{ctx, csr}, rcb...)
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateCertificateSigningRequest", reflect.TypeOf((*MockManagement)(nil).CreateCertificateSigningRequest), varargs...)
+}
+
+// GetAcquisitionRender mocks base method.
+func (m *MockManagement) GetAcquisitionRender(ctx context.Context, name, bootID string, sequence int64) (*v1beta1.Device, firmwaretransport.Binding, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetAcquisitionRender", ctx, name, bootID, sequence)
+	ret0, _ := ret[0].(*v1beta1.Device)
+	ret1, _ := ret[1].(firmwaretransport.Binding)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// GetAcquisitionRender indicates an expected call of GetAcquisitionRender.
+func (mr *MockManagementMockRecorder) GetAcquisitionRender(ctx, name, bootID, sequence any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAcquisitionRender", reflect.TypeOf((*MockManagement)(nil).GetAcquisitionRender), ctx, name, bootID, sequence)
 }
 
 // GetCertificateSigningRequest mocks base method.

@@ -50,6 +50,9 @@ func TestAcquisitionAdmissionRequiresCurrentReport(t *testing.T) {
 		{"When the agent reports legacy readiness it should stay held", func(s *domain.FirmwareStatus, _ *AgentRenderedDeviceParams) {
 			s.Support.ApiVersion, s.Support.AcquisitionReady = 1, nil
 		}, false},
+		{"When the agent omits firmware readiness it should stay held", func(s *domain.FirmwareStatus, _ *AgentRenderedDeviceParams) {
+			s.Support = nil
+		}, false},
 		{"When the server has a newer report it should stay held", func(s *domain.FirmwareStatus, _ *AgentRenderedDeviceParams) {
 			s.ReportSequence = lo.ToPtr(int64(2))
 		}, false},
@@ -60,14 +63,14 @@ func TestAcquisitionAdmissionRequiresCurrentReport(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			status := &domain.FirmwareStatus{
 				BootID: "qualified-boot", ObservedAt: time.Now(), ReportSequence: lo.ToPtr(int64(1)),
-				Support: &domain.FirmwareSupportStatus{ApiVersion: 2, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("lab-1")},
+				Support: &domain.FirmwareSupportStatus{ApiVersion: 2, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("qualification-1")},
 			}
 			params := AgentRenderedDeviceParams{FirmwareBootID: lo.ToPtr("qualified-boot"), FirmwareReportSequence: lo.ToPtr(int64(1))}
 			test.edit(status, &params)
 			device := &domain.Device{Status: &domain.DeviceStatus{Firmware: status}}
 			require.Equal(t, test.ok, matchesAcquisitionReport(storedFirmwareStatus(device), params) && reportsAcquisitionReady(status))
 			h := &DeviceServiceHandler{acquisition: []firmwarepolicy.AcquisitionAuthorization{
-				{Organization: org.String(), Device: "device", Profile: "orin", ProfileRevision: "lab-1", DescriptorDigest: digest},
+				{Organization: org.String(), Device: "device", Profile: "orin", ProfileRevision: "qualification-1", DescriptorDigest: digest},
 			}}
 			ready, err := h.acquisitionReady(t.Context(), org, "device", device)
 			require.NoError(t, err)
@@ -88,7 +91,7 @@ func TestFirmwareRenderRetriesUnavailableBackendAndHoldsDecommission(t *testing.
 	require.NoError(t, json.Unmarshal([]byte(admissionFirmwareJSON), &intent))
 	target := &domain.Device{Spec: &domain.DeviceSpec{Firmware: &intent}, Status: &domain.DeviceStatus{Firmware: &domain.FirmwareStatus{
 		BootID: "boot", ObservedAt: time.Now(), ReportSequence: lo.ToPtr(int64(1)),
-		Support: &domain.FirmwareSupportStatus{ApiVersion: 2, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("lab"),
+		Support: &domain.FirmwareSupportStatus{ApiVersion: 2, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("qualification"),
 			Updaters: []domain.FirmwareSupportedUpdater{{Name: descriptor.Name, Version: descriptor.Version, Protocol: 1, DescriptorDigest: &digest}}},
 	}}}
 	var missing bool
@@ -98,7 +101,7 @@ func TestFirmwareRenderRetriesUnavailableBackendAndHoldsDecommission(t *testing.
 	logger := logrus.New()
 	logger.SetOutput(&logs)
 	h := &DeviceServiceHandler{log: logger, descriptors: provider, acquisition: []firmwarepolicy.AcquisitionAuthorization{
-		{Organization: org.String(), Device: "device", Profile: "orin", ProfileRevision: "lab", DescriptorDigest: digest},
+		{Organization: org.String(), Device: "device", Profile: "orin", ProfileRevision: "qualification", DescriptorDigest: digest},
 	}, getRepository: func(_ context.Context, _ uuid.UUID, name string) (*domain.Repository, domain.Status) {
 		if missing {
 			return nil, domain.StatusResourceNotFound(domain.RepositoryKind, name)

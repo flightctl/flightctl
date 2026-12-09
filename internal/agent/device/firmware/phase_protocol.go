@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
+	"github.com/flightctl/flightctl/internal/firmwaretransport"
 	"github.com/santhosh-tekuri/jsonschema/v5"
 )
 
@@ -57,6 +58,8 @@ type phaseIdentity struct {
 	ConfigDigest         string          `json:"configDigest"`
 	IntentDigest         string          `json:"intentDigest"`
 	SelectionInputDigest string          `json:"selectionInputDigest,omitempty"`
+	AcquisitionSelection bool            `json:"acquisitionSelection,omitempty"`
+	SourceIdentityDigest string          `json:"sourceIdentityDigest,omitempty"`
 	PlanDigest           string          `json:"planDigest,omitempty"`
 	ObservationDigest    string          `json:"observationDigest,omitempty"`
 	Schemas              ManifestSchemas `json:"schemas"`
@@ -122,25 +125,28 @@ func (t phaseTarget) key() phaseTargetKey {
 }
 
 type phaseResult struct {
-	Identity          phaseIdentity          `json:"identity"`
-	Kind              phaseResultKind        `json:"kind"`
-	Checkpoint        *phaseCheckpoint       `json:"checkpoint,omitempty"`
-	Observations      []phaseObservation     `json:"observations,omitempty"`
-	Evidence          json.RawMessage        `json:"evidence,omitempty"`
-	Prepared          *phasePreparedEvidence `json:"prepared,omitempty"`
-	OSReadiness       string                 `json:"osReadiness,omitempty"`
-	ActivationReceipt json.RawMessage        `json:"activationReceipt,omitempty"`
+	Identity              phaseIdentity          `json:"identity"`
+	Kind                  phaseResultKind        `json:"kind"`
+	Checkpoint            *phaseCheckpoint       `json:"checkpoint,omitempty"`
+	Observations          []phaseObservation     `json:"observations,omitempty"`
+	Evidence              json.RawMessage        `json:"evidence,omitempty"`
+	Prepared              *phasePreparedEvidence `json:"prepared,omitempty"`
+	OSReadiness           string                 `json:"osReadiness,omitempty"`
+	ActivationReceipt     json.RawMessage        `json:"activationReceipt,omitempty"`
+	RequestedRepositories []string               `json:"requestedRepositories,omitzero"`
 }
 
 type phaseValidationContext struct {
-	request          phaseRequest
-	limits           policy.ExecutionLimits
-	targets          []phaseTarget
-	configSchema     *jsonschema.Schema
-	requestSchema    *jsonschema.Schema
-	resultSchema     *jsonschema.Schema
-	observation      *jsonschema.Schema
-	checkpointSchema *jsonschema.Schema
+	request               phaseRequest
+	limits                policy.ExecutionLimits
+	targets               []phaseTarget
+	configSchema          *jsonschema.Schema
+	requestSchema         *jsonschema.Schema
+	resultSchema          *jsonschema.Schema
+	observation           *jsonschema.Schema
+	checkpointSchema      *jsonschema.Schema
+	acquisitionCapable    bool
+	acquisitionAuthorized bool
 }
 
 func newPhaseValidationContext(manifest *Manifest, descriptor *policy.ReleaseDescriptor, req phaseRequest, targets []phaseTarget) (phaseValidationContext, error) {
@@ -157,7 +163,7 @@ func newPhaseValidationContext(manifest *Manifest, descriptor *policy.ReleaseDes
 	if err := validatePhaseLimits(limits); err != nil {
 		return phaseValidationContext{}, err
 	}
-	ctx := phaseValidationContext{request: req, limits: limits, targets: slices.Clone(targets)}
+	ctx := phaseValidationContext{request: req, limits: limits, targets: slices.Clone(targets), acquisitionCapable: descriptor.AcquisitionContinuation}
 	for _, schema := range []struct {
 		name   string
 		doc    policy.SchemaDocument
@@ -225,6 +231,9 @@ func validatePhaseIdentity(id phaseIdentity, manifest *Manifest, descriptor *pol
 	}
 	if id.ObservationDigest != "" && !schemaDigestPattern.MatchString(id.ObservationDigest) {
 		return errors.New("invalid phase observation digest")
+	}
+	if id.SourceIdentityDigest != "" && (!schemaDigestPattern.MatchString(id.SourceIdentityDigest) || id.Action != phasePrepare) {
+		return errors.New("invalid phase source identity digest")
 	}
 	return nil
 }
@@ -294,7 +303,15 @@ func (r phaseRequest) validateSelectionInput(maxBytes int64) error {
 
 func (c phaseValidationContext) encodeRequest() ([]byte, error) {
 	req := c.request
-	if err := req.validateSelectionInput(c.limits.MaxRequestBytes); err != nil {
+	if req.Identity.AcquisitionSelection && (!c.acquisitionCapable || req.Identity.Action != phasePrepare ||
+		req.Checkpoint != nil || len(req.SelectionInput) == 0 || req.Identity.SourceIdentityDigest != "") {
+		return nil, errors.New("invalid acquisition selection request")
+	}
+	if req.Identity.SourceIdentityDigest != "" {
+		if !c.acquisitionAuthorized {
+			return nil, errors.New("acquisition lacks a durable selection and authorized release")
+		}
+	} else if err := req.validateSelectionInput(c.limits.MaxRequestBytes); err != nil {
 		return nil, err
 	}
 	if int64(len(req.Config)) > c.limits.MaxRequestBytes || policy.Hash(req.Config) != req.Identity.ConfigDigest {
@@ -329,6 +346,37 @@ func (c phaseValidationContext) encodeRequest() ([]byte, error) {
 		return nil, fmt.Errorf("invalid phase request: %w", err)
 	}
 	return data, nil
+}
+
+func (c *phaseValidationContext) authorizeAcquisitionContinuation(record phaseRecord) error {
+	req, state := c.request, record.Acquisition
+	id := req.Identity
+	if id.SourceIdentityDigest == "" {
+		return nil
+	}
+	if !c.acquisitionCapable || id.Action != phasePrepare || req.SelectionInput != nil || record.Dispatches == 0 ||
+		record.AttemptID != id.AttemptID || record.Binding != phaseBinding(id) || record.Pending != nil || record.Retired ||
+		state == nil || state.Complete || len(state.Repositories) == 0 || state.SelectionInputDigest == "" ||
+		state.SelectionInputDigest != id.SelectionInputDigest || req.Checkpoint == nil || !samePhaseCheckpoint(record.Checkpoint, req.Checkpoint) {
+		return errors.New("acquisition lacks a durable selection and authorized release")
+	}
+	if state.SourceIdentityDigest != "" && (state.SourceIdentityDigest != id.SourceIdentityDigest || state.GrantDigest != id.GrantDigest) {
+		return errors.New("acquisition differs from the durable source authorization")
+	}
+	c.acquisitionAuthorized = true
+	return nil
+}
+
+func validRequestedRepositories(names []string) bool {
+	if names == nil || len(names) > firmwaretransport.MaxAcquisitionEndpoints {
+		return false
+	}
+	for i, name := range names {
+		if !firmwaretransport.ValidRepositoryName(name) || (i > 0 && names[i-1] >= name) {
+			return false
+		}
+	}
+	return true
 }
 
 func (c phaseValidationContext) validateInputCheckpoint(checkpoint *phaseCheckpoint) error {
@@ -398,12 +446,26 @@ func boundedPhaseCheckpoint(doc any, maxBytes int64) bool {
 	return int64(decoded-(len(encoded)-len(strings.TrimRight(encoded, "=")))) <= maxBytes
 }
 
+func (c phaseValidationContext) validateRequestedRepositories(result phaseResult) error {
+	if c.request.Identity.AcquisitionSelection && result.Kind == phaseCheckpointResult {
+		if !validRequestedRepositories(result.RequestedRepositories) {
+			return errors.New("selection checkpoint lacks a canonical Repository set")
+		}
+	} else if result.RequestedRepositories != nil {
+		return errors.New("Repository access may be requested only by selection")
+	}
+	return nil
+}
+
 func (c phaseValidationContext) validateResult(result phaseResult) error {
 	if !result.Kind.validFor(c.request.Identity.Action) {
 		return errors.New("phase result kind is not admitted for the dispatched action")
 	}
 	if result.Kind != phaseVerified && len(result.Observations) != 0 {
 		return errors.New("observations are only allowed on a verified result")
+	}
+	if err := c.validateRequestedRepositories(result); err != nil {
+		return err
 	}
 	if result.Checkpoint != nil {
 		if result.Kind != phaseCheckpointResult && result.Kind != phasePrepared {
@@ -420,7 +482,7 @@ func (c phaseValidationContext) validateResult(result phaseResult) error {
 		return errors.New("checkpoint result is missing its checkpoint")
 	}
 	if result.Kind == phasePrepared {
-		if c.request.SelectionInput != nil {
+		if c.request.SelectionInput != nil || c.request.Identity.SourceIdentityDigest != "" {
 			return errors.New("selection-only prepare cannot produce authenticated preparation evidence")
 		}
 		if len(result.Observations) != 0 || len(result.Evidence) != 0 {

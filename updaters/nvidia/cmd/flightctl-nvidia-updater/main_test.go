@@ -2,14 +2,21 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
+	"github.com/flightctl/flightctl/internal/firmwaretransport"
 	"github.com/flightctl/flightctl/updaters/nvidia"
 	"github.com/stretchr/testify/require"
 )
@@ -66,7 +73,7 @@ func TestPrepareEntrypoint(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(requestPath, raw, 0o600))
 			var output bytes.Buffer
-			require.NoError(t, execute(requestPath, profilePath, &output))
+			require.NoError(t, execute(requestPath, profilePath, nil, &output, ""))
 			var result prepareResult
 			require.NoError(t, json.Unmarshal(output.Bytes(), &result))
 			require.JSONEq(t, string(id), string(result.Identity))
@@ -93,7 +100,7 @@ func TestPrepareEntrypoint(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(requestPath, raw, 0o600))
 			output.Reset()
-			require.NoError(t, execute(requestPath, profilePath, &output))
+			require.NoError(t, execute(requestPath, profilePath, nil, &output, ""))
 			var resumed prepareResult
 			require.NoError(t, json.Unmarshal(output.Bytes(), &resumed))
 			require.Equal(t, "Failed", resumed.Kind)
@@ -156,7 +163,7 @@ func TestExecuteRejectsMalformedRequest(t *testing.T) {
 				}
 				require.NoError(t, os.WriteFile(tc.path, raw, 0o600))
 			}
-			err := execute(tc.path, profileFile, &bytes.Buffer{})
+			err := execute(tc.path, profileFile, nil, &bytes.Buffer{}, "")
 			require.Error(t, err)
 		})
 	}
@@ -328,7 +335,7 @@ func TestExecuteReportsSanitizedFailures(t *testing.T) {
 			requestFile := filepath.Join(t.TempDir(), "request.json")
 			require.NoError(t, os.WriteFile(requestFile, raw, 0o600))
 			var output bytes.Buffer
-			require.NoError(t, execute(requestFile, currentProfile, &output))
+			require.NoError(t, execute(requestFile, currentProfile, nil, &output, ""))
 			var result prepareResult
 			require.NoError(t, json.Unmarshal(output.Bytes(), &result))
 			require.Equal(t, "Failed", result.Kind)
@@ -362,7 +369,7 @@ func TestExecuteReturnsOutputWriteFailure(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(profileFile, profile, 0o600))
 
-	require.ErrorIs(t, execute(requestFile, profileFile, failingWriter{}), errOutputClosed)
+	require.ErrorIs(t, execute(requestFile, profileFile, nil, failingWriter{}, ""), errOutputClosed)
 }
 
 var errOutputClosed = errors.New("output closed")
@@ -396,4 +403,80 @@ func setConfiguredIntent(t *testing.T, request *prepareRequest, input selectionI
 	request.SelectionInput, err = json.Marshal(input)
 	require.NoError(t, err)
 	sealRequestDigests(t, request)
+}
+
+func TestNativePrepareAdvancesAnAcquisitionSelection(t *testing.T) {
+	raw, err := os.ReadFile("../../testdata/prepare.json")
+	require.NoError(t, err)
+	var fixture struct {
+		Profile  json.RawMessage
+		Config   nvidia.Config
+		Evidence json.RawMessage
+	}
+	require.NoError(t, json.Unmarshal(raw, &fixture))
+	const payload = "verified cached capsule"
+	digest := policy.Hash([]byte(payload))
+	fixture.Config.Releases[1].Artifact.Digest = digest
+	config, err := json.Marshal(fixture.Config)
+	require.NoError(t, err)
+	input, err := json.Marshal(selectionInput{Intent: fixture.Config.Intent, Evidence: fixture.Evidence})
+	require.NoError(t, err)
+	var projected selectionInput
+	require.NoError(t, json.Unmarshal(input, &projected))
+	identity := requestIdentity{Protocol: 1, Action: "prepare", ConfigDigest: policy.Hash(config), IntentDigest: policy.Hash(projected.Intent),
+		SelectionInputDigest: policy.Hash(input), AcquisitionSelection: true}
+	req := prepareRequest{Config: config, SelectionInput: input}
+	workspace := t.TempDir()
+	profile := filepath.Join(t.TempDir(), "profile.json")
+	require.NoError(t, os.WriteFile(profile, fixture.Profile, 0o600))
+	requestPath := filepath.Join(t.TempDir(), "request.json")
+	run := func(source io.Reader) (prepareResult, []byte) {
+		t.Helper()
+		req.Identity, err = json.Marshal(identity)
+		require.NoError(t, err)
+		data, err := json.Marshal(req)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(requestPath, data, 0o600))
+		var output bytes.Buffer
+		require.NoError(t, execute(requestPath, profile, source, &output, workspace))
+		var result prepareResult
+		require.NoError(t, json.Unmarshal(output.Bytes(), &result))
+		return result, output.Bytes()
+	}
+	selected, _ := run(nil)
+	require.Equal(t, "Checkpoint", selected.Kind)
+	require.Equal(t, []string{"firmware-artifacts"}, selected.RequestedRepositories)
+	require.EqualValues(t, 1, selected.Checkpoint.Revision)
+
+	// Reopening a retained workspace should rehash the file and require no
+	// network request when all selected objects are already present.
+	require.NoError(t, os.WriteFile(filepath.Join(workspace, strings.TrimPrefix(digest, "sha256:")), []byte(payload), 0o600))
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	defer server.Close()
+	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	transport := firmwaretransport.AcquisitionInput{
+		WorkspaceBytes: 4096,
+		Dial:           map[string][]netip.Addr{"firmware-artifacts": {netip.MustParseAddr("192.0.2.1")}},
+		Binding: firmwaretransport.Binding{APIVersion: firmwaretransport.Version, Sources: []firmwaretransport.Source{
+			{Repository: "firmware-artifacts", URL: "https://fixture.example/orin", CACrt: base64.StdEncoding.EncodeToString(cert),
+				Auth: &firmwaretransport.Auth{Token: "native-phase-canary", Modes: []string{"bearer"}}},
+		}},
+	}
+	wire, err := transport.Marshal()
+	require.NoError(t, err)
+	req.Checkpoint, req.SelectionInput = selected.Checkpoint, nil
+	identity.AcquisitionSelection = false
+	identity.CheckpointFormat, identity.CheckpointRevision, identity.CheckpointDigest = req.Checkpoint.Format, req.Checkpoint.Revision, req.Checkpoint.Digest
+	identity.SourceIdentityDigest, err = firmwaretransport.IdentityDigest(transport.Binding)
+	require.NoError(t, err)
+	acquired, output := run(bytes.NewReader(wire))
+	require.Equal(t, "Checkpoint", acquired.Kind)
+	require.EqualValues(t, 2, acquired.Checkpoint.Revision)
+	require.Nil(t, acquired.RequestedRepositories)
+	require.NotContains(t, string(output), "native-phase-canary")
+	require.NotContains(t, string(acquired.Checkpoint.Bytes), "native-phase-canary")
+	var checkpoint nvidia.AcquisitionCheckpoint
+	require.NoError(t, json.Unmarshal(acquired.Checkpoint.Bytes, &checkpoint))
+	require.Equal(t, identity.SourceIdentityDigest, checkpoint.SourceIdentityDigest)
+	require.Equal(t, digest, checkpoint.Objects[0].Digest)
 }

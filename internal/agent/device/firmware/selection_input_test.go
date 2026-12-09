@@ -22,9 +22,12 @@ type testEvidenceProbe struct {
 	evidence nvidia.PlatformEvidence
 }
 
-func (p *testEvidenceProbe) ReadFirmwareEvidence(context.Context, int64) (nvidia.PlatformEvidence, error) {
+func (p *testEvidenceProbe) ReadFirmwareEvidence(context.Context, int64) (json.RawMessage, error) {
 	p.calls++
-	return p.evidence, p.err
+	if p.err != nil {
+		return nil, p.err
+	}
+	return json.Marshal(p.evidence)
 }
 
 func TestAttachSelectionInput(t *testing.T) {
@@ -125,7 +128,7 @@ func TestAttachSelectionInputRejectsInvalidLocalInputs(t *testing.T) {
 				require.NoError(t, err)
 				maxBytes = int64(len(intent) + len(evidence))
 			}
-			var evidenceProbe orinFixtureEvidenceProbe = probe
+			var evidenceProbe orinEvidenceProbe = probe
 			if probe == nil {
 				evidenceProbe = nil
 			}

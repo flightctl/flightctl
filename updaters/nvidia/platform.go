@@ -60,10 +60,14 @@ type SelectionError struct {
 	Reason    string `json:"reason"`
 	Component string `json:"component,omitempty"`
 	Message   string `json:"message,omitempty"`
+	Limit     string `json:"limit,omitempty"`
 }
 
 func (e *SelectionError) Sanitized() SelectionError {
 	out := *e
+	if out.Reason != "ResourceLimitExceeded" || out.Limit != "maxScratchBytes" {
+		out.Limit = ""
+	}
 	if !componentNamePattern.MatchString(out.Component) {
 		out.Component = ""
 	}

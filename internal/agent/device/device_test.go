@@ -1844,3 +1844,28 @@ func TestSyncDeviceSpecHoldsFirmwareBeforeUpdate(t *testing.T) {
 		})
 	}
 }
+
+type acquisitionHoldCoordinator struct {
+	message string
+}
+
+func (c acquisitionHoldCoordinator) Reconcile(context.Context) (bool, string) {
+	return true, c.message
+}
+
+func TestSyncDeviceSpecStopsAtTheAcquisitionCheckpoint(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	statusManager := status.NewMockManager(ctrl)
+	statusManager.EXPECT().UpdateCondition(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, condition v1beta1.Condition) error {
+			require.Equal(t, v1beta1.ConditionTypeDeviceUpdating, condition.Type)
+			require.Equal(t, v1beta1.ConditionStatusTrue, condition.Status)
+			require.Equal(t, "FirmwareAdmissionHeld", condition.Reason)
+			require.Equal(t, "FirmwareLifecycleUnavailable", condition.Message)
+			return nil
+		})
+
+	agent := &Agent{statusManager: statusManager, log: log.NewPrefixLogger("test")}
+	WithFirmwareAcquisition(acquisitionHoldCoordinator{message: "FirmwareLifecycleUnavailable"})(agent)
+	agent.syncDeviceSpec(t.Context())
+}

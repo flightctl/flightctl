@@ -109,6 +109,13 @@
         "selectionInputDigest": {
           "type": "string",
           "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "acquisitionSelection": {
+          "const": true
+        },
+        "sourceIdentityDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
         }
       },
       "required": [
@@ -173,7 +180,11 @@
             "AmbiguousArtifact",
             "FirmwareNotSupported",
             "EvidenceUnavailable",
-            "AttemptStateUnavailable"
+            "AttemptStateUnavailable",
+            "ArtifactUnavailable",
+            "SourceRejected",
+            "ResourceLimitExceeded",
+            "ArtifactDigestMismatch"
           ]
         },
         "component": {
@@ -183,11 +194,23 @@
         "message": {
           "type": "string",
           "pattern": "^in-band downgrade is unsupported: installed [0-9]+\\.[0-9]+\\.[0-9]+, maximum allowed [0-9]+\\.[0-9]+\\.[0-9]+$"
+        },
+        "limit": {
+          "const": "maxScratchBytes"
         }
       },
       "required": [
         "reason"
       ]
+    },
+    "requestedRepositories": {
+      "type": "array",
+      "maxItems": 256,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$"
+      }
     }
   },
   "required": [
@@ -207,6 +230,9 @@
         },
         "checkpoint": {
           "$ref": "#/properties/checkpoint"
+        },
+        "requestedRepositories": {
+          "$ref": "#/properties/requestedRepositories"
         }
       },
       "required": [

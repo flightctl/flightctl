@@ -39,6 +39,7 @@ type Agent struct {
 	firmwarePolicyUpdates  spec.Watcher
 	firmwarePolicyChecked  bool
 	firmwareReadiness      firmwareAdmission
+	firmwareAcquisition    firmwareAcquisitionCoordinator
 	name                   string
 	systemdClient          *client.Systemd
 	deviceWriter           fileio.Writer
@@ -92,9 +93,18 @@ type firmwareAdmission interface {
 	CheckAdmission(context.Context, *v1beta1.FirmwareSpec) error
 }
 
+type firmwareAcquisitionCoordinator interface {
+	Reconcile(context.Context) (bool, string)
+}
+
 // WithFirmwareReadiness supplies the firmware admission check.
 func WithFirmwareReadiness(readiness firmwareAdmission) AgentOption {
 	return func(a *Agent) { a.firmwareReadiness = readiness }
+}
+
+// WithFirmwareAcquisition supplies the firmware-only prepare coordinator.
+func WithFirmwareAcquisition(acquisition firmwareAcquisitionCoordinator) AgentOption {
+	return func(a *Agent) { a.firmwareAcquisition = acquisition }
 }
 
 // NewAgent creates a new device agent.
@@ -245,7 +255,16 @@ func (a *Agent) syncDeviceSpec(ctx context.Context) {
 		duration := time.Since(startTime)
 		a.log.Tracef("Completed sync of device spec in %v", duration)
 	}()
+	if a.firmwareAcquisition != nil {
+		if hold, message := a.firmwareAcquisition.Reconcile(ctx); hold {
+			a.reportFirmwareHold(ctx, message)
+			return
+		}
+	}
+	a.reconcileDeviceSpec(ctx)
+}
 
+func (a *Agent) reconcileDeviceSpec(ctx context.Context) {
 	desired, requeue, err := a.specManager.GetDesired(ctx)
 	if err != nil {
 		if a.handleMissingSpec(ctx, err) {
@@ -387,16 +406,20 @@ func (a *Agent) holdFirmwareUpdate(ctx context.Context, current, desired *v1beta
 	if err == nil {
 		return false
 	}
+	a.reportFirmwareHold(ctx, err.Error())
+	return true
+}
+
+func (a *Agent) reportFirmwareHold(ctx context.Context, message string) {
 	a.readyToUpdateVersion = ""
 	if ctx.Err() == nil {
 		if err := a.statusManager.UpdateCondition(ctx, v1beta1.Condition{
 			Type: v1beta1.ConditionTypeDeviceUpdating, Status: v1beta1.ConditionStatusTrue,
-			Reason: "FirmwareAdmissionHeld", Message: err.Error(),
+			Reason: "FirmwareAdmissionHeld", Message: message,
 		}); err != nil {
 			a.log.Warnf("Failed setting firmware admission status: %v", err)
 		}
 	}
-	return true
 }
 
 func firmwareAttemptOutstanding(status *v1beta1.DeviceStatus) bool {
