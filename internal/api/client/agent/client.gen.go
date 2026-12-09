@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"strings"
 
-	. "github.com/flightctl/flightctl/api/core/v1beta1"
 	externalRef0 "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/oapi-codegen/runtime"
 )
@@ -541,6 +540,30 @@ func NewGetRenderedDeviceRequest(server string, name string, params *GetRendered
 
 		}
 
+		if params.FirmwareBootID != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "firmwareBootID", *params.FirmwareBootID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.FirmwareReportSequence != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "firmwareReportSequence", *params.FirmwareReportSequence, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
 		if encoded := queryValues.Encode(); encoded != "" {
 			rawQueryFragments = append(rawQueryFragments, encoded)
 		}
@@ -953,7 +976,7 @@ func (r AcknowledgeFirmwarePolicyResponse) ContentType() string {
 type GetRenderedDeviceResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	JSON200      *externalRef0.Device
+	JSON200      *RenderedDevice
 	JSON202      *externalRef0.Device
 	JSON401      *externalRef0.Status
 	JSON403      *externalRef0.Status
@@ -1551,7 +1574,7 @@ func ParseGetRenderedDeviceResponse(rsp *http.Response) (*GetRenderedDeviceRespo
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest externalRef0.Device
+		var dest RenderedDevice
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}

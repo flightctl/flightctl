@@ -8,6 +8,8 @@
       "$ref": "#/definitions/PublisherBinding"
     },
     "protocol": true,
+    "acquisitionContinuation": { "type": "boolean" },
+
     "schemas": {
       "$ref": "#/definitions/SchemaBundle"
     },

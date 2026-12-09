@@ -109,7 +109,11 @@ func (m *management) PatchDeviceStatusWithResult(ctx context.Context, name strin
 func (m *management) GetRenderedDevice(ctx context.Context, name string, params *v1beta1.GetRenderedDeviceParams, rcb ...client.RequestEditorFn) (*v1beta1.Device, int, bool, error) {
 	start := time.Now()
 
-	resp, err := m.client.GetRenderedDeviceWithResponse(ctx, name, params, rcb...)
+	var agentParams *client.GetRenderedDeviceParams
+	if params != nil {
+		agentParams = &client.GetRenderedDeviceParams{KnownRenderedVersion: params.KnownRenderedVersion}
+	}
+	resp, err := m.client.GetRenderedDeviceWithResponse(ctx, name, agentParams, rcb...)
 
 	if m.rpcMetricsCallbackFunc != nil {
 		m.rpcMetricsCallbackFunc("get_rendered_device_spec_duration", time.Since(start).Seconds(), err)
@@ -128,7 +132,9 @@ func (m *management) GetRenderedDevice(ctx context.Context, name string, params 
 		required = resp.HTTPResponse.Header.Get(agentapi.FirmwarePolicyRequiredHeader) == "true"
 	}
 	if resp.JSON200 != nil {
-		return resp.JSON200, resp.StatusCode(), required, nil
+		rendered := resp.JSON200
+		return &v1beta1.Device{ApiVersion: rendered.ApiVersion, Kind: rendered.Kind, Metadata: rendered.Metadata,
+			Spec: rendered.Spec, Status: rendered.Status}, resp.StatusCode(), required, nil
 	}
 	if resp.JSON202 != nil {
 		return resp.JSON202, resp.StatusCode(), required, nil

@@ -8,10 +8,26 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/samber/lo"
 )
+
+func cloneRenderedUpdatePolicy(device *domain.Device) (*domain.DeviceUpdatePolicySpec, error) {
+	if device.Spec == nil {
+		return nil, nil
+	}
+	return store.CloneJSON(device.Spec.UpdatePolicy)
+}
+
+func setRenderedOSHints(candidate *devicestore.DeviceRendered, hints *RenderedOSHints) {
+	if hints != nil {
+		candidate.DeltaImage = hints.DeltaImage
+		candidate.DeltaEstimates = &devicestore.DeviceDeltaEstimates{OSDeltaSize: hints.DeltaSize, ApplicationDeltaSizes: hints.AppDeltaSizes}
+	}
+}
 
 func applyRenderedUpdate(m *devicestore.DeviceMutation, candidate *devicestore.DeviceRendered, specHash string, configFingerprints []domain.DependencySyncConfigRefStatus) (string, error) {
 	device := m.Device
@@ -47,7 +63,7 @@ func renderedContentChanged(in gateInput, specHash string, fingerprints []domain
 	if in.Device.Version() == "" || !hashExists || storedHash != specHash {
 		return true, nil
 	}
-	if !capabilityRecheck && len(fingerprints) == 0 {
+	if !capabilityRecheck && len(fingerprints) == 0 && len(in.Candidate.Firmware) == 0 {
 		return false, nil
 	}
 	if len(fingerprints) != 0 && !sameDependencyFingerprints(in.Device.Status, fingerprints) {
@@ -62,7 +78,15 @@ func renderedContentChanged(in gateInput, specHash string, fingerprints []domain
 	return stored == nil || stored.OsImage != candidate.OsImage || !equalStrings(stored.DeltaImage, candidate.DeltaImage) ||
 		!sameRenderedJSON(stored.Config, candidate.Config) || !sameRenderedJSON(stored.ConfigResources, candidate.ConfigResources) ||
 		!sameRenderedJSON(stored.Applications, candidate.Applications) || !reflect.DeepEqual(stored.UpdatePolicy, candidate.UpdatePolicy) ||
-		!sameDeltaEstimates(stored.DeltaEstimates, candidate.DeltaEstimates), nil
+		!sameDeltaEstimates(stored.DeltaEstimates, candidate.DeltaEstimates) || !sameRenderedFirmware(stored.Firmware, candidate.Firmware), nil
+}
+
+func sameRenderedFirmware(stored, candidate json.RawMessage) bool {
+	if len(stored) == 0 && len(candidate) == 0 {
+		return true
+	}
+	var before, after common.FirmwareTransportSnapshot
+	return json.Unmarshal(stored, &before) == nil && json.Unmarshal(candidate, &after) == nil && matchesFirmwareTransport(&before, &after)
 }
 
 func sameDependencyFingerprints(status *domain.DeviceStatus, candidate []domain.DependencySyncConfigRefStatus) bool {

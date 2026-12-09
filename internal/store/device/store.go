@@ -12,6 +12,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
+	"github.com/flightctl/flightctl/internal/instrumentation/encryption"
 	"github.com/flightctl/flightctl/internal/store"
 	dependencyrefstore "github.com/flightctl/flightctl/internal/store/dependencyref"
 	"github.com/flightctl/flightctl/internal/store/model"
@@ -87,6 +88,7 @@ type Store interface {
 	Labels(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (domain.LabelList, error)
 	Delete(ctx context.Context, orgId uuid.UUID, name string, eventCallback store.EventCallback) (bool, error)
 	GetRendered(ctx context.Context, orgId uuid.UUID, name string, knownRenderedVersion *string, consoleGrpcEndpoint string) (*domain.Device, error)
+	GetRenderedSnapshot(ctx context.Context, orgId uuid.UUID, name string, knownRenderedVersion *string) (*RenderedSnapshot, error)
 	Healthcheck(ctx context.Context, orgId uuid.UUID, names []string) error
 	ProcessAwaitingReconnectAnnotation(ctx context.Context, orgId uuid.UUID, deviceName string, deviceReportedVersion *string) (bool, error)
 	GetLastSeen(ctx context.Context, orgId uuid.UUID, name string) (*time.Time, error)
@@ -139,11 +141,23 @@ type DeviceRendered struct {
 	Config          string
 	ConfigResources string
 	Applications    string
+	Firmware        json.RawMessage
 	OsImage         string
 	UpdatePolicy    *domain.DeviceUpdatePolicySpec
 	// DeltaImage is the control-plane hint stored in the rendered OS spec.
 	DeltaImage     *string
 	DeltaEstimates *DeviceDeltaEstimates
+}
+
+// RenderedSnapshot associates a public Device with private data from the same row.
+type RenderedSnapshot struct {
+	Device *domain.Device
+	row    *model.Device
+}
+
+// DecryptFirmware returns the private binding for an authenticated rendered read.
+func (s *RenderedSnapshot) DecryptFirmware(ctx context.Context) ([]byte, error) {
+	return s.row.DecryptRenderedFirmware(ctx)
 }
 
 // DeviceDeltaEstimates carries control-plane size estimates through a render
@@ -1149,6 +1163,13 @@ func (s *DeviceStore) Create(ctx context.Context, orgId uuid.UUID, device *domai
 			apps = "[]"
 		}
 		deviceModel.RenderedApplications = model.MakeJSONField(json.RawMessage(apps))
+		if len(rendered.Firmware) != 0 {
+			sealed, err := sealRenderedFirmware(ctx, rendered.Firmware)
+			if err != nil {
+				return nil, err
+			}
+			deviceModel.RenderedFirmware = model.MakeJSONField(json.RawMessage(sealed))
+		}
 		deviceModel.RenderedOs = model.MakeJSONField(renderedOsSpec(rendered))
 		deviceModel.RenderedUpdatePolicy = model.MakeJSONField(rendered.UpdatePolicy)
 		deviceModel.RenderTimestamp = time.Now()
@@ -1239,6 +1260,14 @@ func (s *DeviceStore) update(ctx context.Context, orgId uuid.UUID, before, devic
 		updates["rendered_config_resources"] = &resources
 		updates["rendered_config"] = &cfg
 		updates["rendered_applications"] = &apps
+		updates["rendered_firmware"] = nil
+		if len(rendered.Firmware) != 0 {
+			sealed, err := sealRenderedFirmware(ctx, rendered.Firmware)
+			if err != nil {
+				return false, err
+			}
+			updates["rendered_firmware"] = &sealed
+		}
 		updates["rendered_os"] = model.MakeJSONField(renderedOsSpec(rendered))
 		updates["rendered_update_policy"] = model.MakeJSONField(rendered.UpdatePolicy)
 		updates["render_timestamp"] = time.Now()
@@ -1270,6 +1299,15 @@ func (s *DeviceStore) update(ctx context.Context, orgId uuid.UUID, before, devic
 	device.Metadata.Generation = lo.ToPtr(generation)
 	device.Metadata.ResourceVersion = lo.ToPtr(strconv.FormatInt(lo.FromPtr(existing.ResourceVersion)+1, 10))
 	return false, nil
+}
+
+func sealRenderedFirmware(ctx context.Context, data json.RawMessage) (string, error) {
+	ciphertext, err := encryption.Encrypt(ctx, encryption.Plaintext(data))
+	if err != nil {
+		return "", errors.New("could not encrypt rendered firmware binding")
+	}
+	quoted, err := json.Marshal(string(ciphertext))
+	return string(quoted), err
 }
 
 // preserveDeltaEstimatesFromSnapshot keeps delta estimates service-owned for
@@ -1324,6 +1362,10 @@ func storedDeviceRendered(ctx context.Context, row *model.Device) (*DeviceRender
 		return nil, err
 	}
 	rendered := &DeviceRendered{Config: string(config), Applications: string(apps), ConfigResources: string(resources)}
+	rendered.Firmware, err = row.DecryptRenderedFirmware(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if row.RenderedOs != nil {
 		rendered.OsImage = row.RenderedOs.Data.Image
 		rendered.DeltaImage = row.RenderedOs.Data.DeltaImage
@@ -1995,6 +2037,14 @@ func (s *DeviceStore) SetOutOfDate(ctx context.Context, orgId uuid.UUID, owner s
 }
 
 func (s *DeviceStore) GetRendered(ctx context.Context, orgId uuid.UUID, name string, knownRenderedVersion *string, consoleGrpcEndpoint string) (*domain.Device, error) {
+	snapshot, err := s.GetRenderedSnapshot(ctx, orgId, name, knownRenderedVersion)
+	if err != nil {
+		return nil, err
+	}
+	return snapshot.Device, nil
+}
+
+func (s *DeviceStore) GetRenderedSnapshot(ctx context.Context, orgId uuid.UUID, name string, knownRenderedVersion *string) (*RenderedSnapshot, error) {
 	deviceModel := model.Device{
 		Resource: model.Resource{OrgID: orgId, Name: name},
 	}
@@ -2003,7 +2053,11 @@ func (s *DeviceStore) GetRendered(ctx context.Context, orgId uuid.UUID, name str
 		return nil, store.ErrorFromGormError(result.Error)
 	}
 
-	return deviceModel.ToApiResource(model.WithRendered(ctx, knownRenderedVersion))
+	device, err := deviceModel.ToApiResource(model.WithRendered(ctx, knownRenderedVersion))
+	if err != nil {
+		return nil, err
+	}
+	return &RenderedSnapshot{Device: device, row: &deviceModel}, nil
 }
 
 func (s *DeviceStore) GetLastSeen(ctx context.Context, orgId uuid.UUID, name string) (*time.Time, error) {

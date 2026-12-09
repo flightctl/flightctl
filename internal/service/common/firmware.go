@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/santhosh-tekuri/jsonschema/v5"
@@ -54,6 +55,7 @@ type ApprovedDescriptor struct {
 	BuildDigest string
 	// SchemaDigest identifies ConfigSchema.
 	SchemaDigest string
+
 	// ConfigSchema is the closed JSON Schema for updater.config. It is
 	// validated as supplied and never loads external schemas.
 	ConfigSchema json.RawMessage
@@ -70,6 +72,10 @@ type ApprovedDescriptor struct {
 	TemplatablePaths []string
 	// BudgetKeySet lists the valid resource budget names of the release.
 	BudgetKeySet []string
+	// PrepareAccess bounds candidate source delivery for the approved release.
+	PrepareAccess           *firmwarepolicy.AccessGrant
+	Protocol                int
+	AcquisitionContinuation bool
 }
 
 // FirmwareReferenceKind is the role of a repository reference in updater
@@ -223,10 +229,14 @@ func ValidateFirmwareIntent(ctx context.Context, orgId uuid.UUID, provider Appro
 	case !descriptor.Approved:
 		return rejectFirmware([]error{fmt.Errorf("%s: updater release %s/%s is not authorized", firmwareUpdaterPath, name, version)})
 	}
+	return validateResolvedFirmwareIntent(ctx, orgId, descriptor, getRepository, firmware, mode)
+}
 
+func validateResolvedFirmwareIntent(ctx context.Context, orgId uuid.UUID, descriptor *ApprovedDescriptor,
+	getRepository RepositoryGetter, firmware *domain.FirmwareSpec, mode FirmwareValidationMode) (FirmwareAdmission, domain.Status) {
 	release, err := compileFirmwareDescriptor(descriptor)
 	if err != nil {
-		return FirmwareAdmission{}, domain.StatusInternalServerError(fmt.Sprintf("approved updater release %s/%s has an invalid descriptor: %v", name, version, err))
+		return FirmwareAdmission{}, domain.StatusInternalServerError(fmt.Sprintf("approved updater release %s/%s has an invalid descriptor: %v", descriptor.Name, descriptor.Version, err))
 	}
 	config, err := decodeFirmwareConfig(firmware.Updater.Config)
 	if err != nil {
