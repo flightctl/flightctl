@@ -41,21 +41,31 @@ func phaseBinding(id phaseIdentity) phaseAttemptBinding {
 }
 
 type phaseRecord struct {
-	Version         int                    `json:"version"`
-	AttemptID       string                 `json:"attemptID"`
-	Binding         phaseAttemptBinding    `json:"binding"`
-	Dispatches      int64                  `json:"dispatches"`
-	Pending         *phaseIdentity         `json:"pending,omitempty"`
-	CheckpointRaw   []byte                 `json:"checkpoint,omitempty"`
-	SelectedRaw     []byte                 `json:"selected,omitempty"`
-	Checkpoint      *phaseCheckpoint       `json:"-"`
-	Selected        *phasePreparedEvidence `json:"-"`
-	Accepted        []byte                 `json:"accepted,omitempty"`
-	PendingReceipt  *policy.Receipt        `json:"pendingReceipt,omitempty"`
-	AcceptedReceipt *policy.Receipt        `json:"acceptedReceipt,omitempty"`
-	Retired         bool                   `json:"-"`
+	Version         int                     `json:"version"`
+	AttemptID       string                  `json:"attemptID"`
+	Binding         phaseAttemptBinding     `json:"binding"`
+	Dispatches      int64                   `json:"dispatches"`
+	Pending         *phaseIdentity          `json:"pending,omitempty"`
+	CheckpointRaw   []byte                  `json:"checkpoint,omitempty"`
+	SelectedRaw     []byte                  `json:"selected,omitempty"`
+	Checkpoint      *phaseCheckpoint        `json:"-"`
+	Selected        *phasePreparedEvidence  `json:"-"`
+	Accepted        []byte                  `json:"accepted,omitempty"`
+	PendingReceipt  *policy.Receipt         `json:"pendingReceipt,omitempty"`
+	AcceptedReceipt *policy.Receipt         `json:"acceptedReceipt,omitempty"`
+	Retired         bool                    `json:"-"`
+	Acquisition     *phaseAcquisitionRecord `json:"acquisition,omitempty"`
 
 	acceptedIdentity phaseIdentity
+}
+
+type phaseAcquisitionRecord struct {
+	SelectionInputDigest string    `json:"selectionInputDigest"`
+	Repositories         []string  `json:"repositories"`
+	SourceIdentityDigest string    `json:"sourceIdentityDigest,omitempty"`
+	GrantDigest          string    `json:"grantDigest,omitempty"`
+	LastResultAt         time.Time `json:"lastResultAt,omitzero"`
+	Complete             bool      `json:"complete,omitempty"`
 }
 
 type phaseRetiredMarker struct {
@@ -171,7 +181,22 @@ func (s phaseRecordStore) load() (phaseRecord, error) {
 		}
 		record.Selected = &selected
 	}
+	if err := record.validateAcquisition(); err != nil {
+		return phaseRecord{}, err
+	}
 	return record, nil
+}
+
+func (record phaseRecord) validateAcquisition() error {
+	if state := record.Acquisition; state != nil && (record.Checkpoint == nil || record.Dispatches == 0 ||
+		!validRequestedRepositories(state.Repositories) || !schemaDigestPattern.MatchString(state.SelectionInputDigest) ||
+		(state.SourceIdentityDigest == "") != (state.GrantDigest == "") ||
+		(state.SourceIdentityDigest != "" && (!schemaDigestPattern.MatchString(state.SourceIdentityDigest) || !schemaDigestPattern.MatchString(state.GrantDigest))) ||
+		(len(state.Repositories) == 0 && !state.Complete) ||
+		(state.Complete && len(state.Repositories) > 0 && state.SourceIdentityDigest == "")) {
+		return errors.New("inconsistent firmware acquisition runner state")
+	}
+	return nil
 }
 
 func (s phaseRecordStore) save(record phaseRecord) error {

@@ -3,6 +3,7 @@ package executer
 import (
 	"bytes"
 	"errors"
+	"net/netip"
 	"os"
 	"time"
 
@@ -51,9 +52,17 @@ type PhaseExecSpec struct {
 	Args           []string
 	WritableWork   bool
 	SourceFD       *os.File
+	Acquisition    *PhaseAcquisitionSpec
 	LauncherPath   string
 	HostNamespaces PhaseNamespaceIdentity
 	Limits         PhaseExecLimits
+}
+
+// PhaseAcquisitionSpec supplies the confined workspace and network for one call.
+type PhaseAcquisitionSpec struct {
+	AttemptID     string
+	WorkspaceRoot string
+	Destinations  []netip.AddrPort
 }
 
 // PhaseExecOutput contains independently bounded result and diagnostic bytes.

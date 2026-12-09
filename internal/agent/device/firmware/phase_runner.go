@@ -11,7 +11,9 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/flightctl/flightctl/internal/agent/config"
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
+	"github.com/flightctl/flightctl/internal/firmwaretransport"
 	"github.com/flightctl/flightctl/pkg/executer"
 )
 
@@ -62,6 +64,9 @@ func executeRecordedPhase(ctx context.Context, store phaseRecordStore, approval 
 	if err := checkRecordedPhase(record, validation, ceiling); err != nil {
 		return phaseResult{}, err
 	}
+	if err := validation.authorizeAcquisitionContinuation(record); err != nil {
+		return phaseResult{}, err
+	}
 	if record.Selected != nil {
 		validation.targets = record.Selected.Artifacts
 	}
@@ -70,6 +75,10 @@ func executeRecordedPhase(ctx context.Context, store phaseRecordStore, approval 
 		record.Binding = phaseBinding(id)
 		record.Dispatches++
 		record.PendingReceipt = &receipt
+		if id.SourceIdentityDigest != "" {
+			record.Acquisition.SourceIdentityDigest = id.SourceIdentityDigest
+			record.Acquisition.GrantDigest = id.GrantDigest
+		}
 		if err := record.checkResultCapacity(validation.limits.MaxResultBytes); err != nil {
 			return err
 		}
@@ -94,38 +103,51 @@ func executeRecordedPhase(ctx context.Context, store phaseRecordStore, approval 
 	if err != nil {
 		return phaseResult{}, err
 	}
-	var checkpointRaw, selectedRaw json.RawMessage
-	if accepted.Checkpoint != nil {
-		checkpointRaw, err = phaseResultRawField(out.Result, "checkpoint")
-		if err != nil || len(checkpointRaw) == 0 {
-			return phaseResult{}, errors.New("accepted phase checkpoint is missing its wire value")
-		}
-	}
-	if accepted.Prepared != nil {
-		selectedRaw, err = phaseResultRawField(out.Result, "prepared")
-		if err != nil || len(selectedRaw) == 0 {
-			return phaseResult{}, errors.New("accepted phase selection is missing its wire value")
-		}
-	}
 	err = approval.WithApprovedRelease(ctx, id.Name, id.Version, id.DescriptorDigest, func(receipt policy.Receipt) error {
-		record.Pending = nil
-		record.PendingReceipt = nil
-		record.Accepted = bytes.Clone(out.Result)
-		record.AcceptedReceipt = &receipt
-		if accepted.Checkpoint != nil {
-			record.Checkpoint = accepted.Checkpoint
-			record.CheckpointRaw = checkpointRaw
-		}
-		if accepted.Prepared != nil {
-			record.Selected = accepted.Prepared
-			record.SelectedRaw = selectedRaw
-		}
-		return store.save(record)
+		return commitPhaseResult(store, record, accepted, out.Result, receipt)
 	})
 	if err != nil {
 		return phaseResult{}, err
 	}
 	return accepted, nil
+}
+
+func commitPhaseResult(store phaseRecordStore, record phaseRecord, accepted phaseResult, wire []byte, receipt policy.Receipt) error {
+	id := accepted.Identity
+	var checkpointRaw, selectedRaw json.RawMessage
+	var err error
+	if accepted.Checkpoint != nil {
+		checkpointRaw, err = phaseResultRawField(wire, "checkpoint")
+		if err != nil || len(checkpointRaw) == 0 {
+			return errors.New("accepted phase checkpoint is missing its wire value")
+		}
+	}
+	if accepted.Prepared != nil {
+		selectedRaw, err = phaseResultRawField(wire, "prepared")
+		if err != nil || len(selectedRaw) == 0 {
+			return errors.New("accepted phase selection is missing its wire value")
+		}
+	}
+	record.Pending, record.PendingReceipt = nil, nil
+	record.Accepted, record.AcceptedReceipt = bytes.Clone(wire), &receipt
+	if id.SourceIdentityDigest != "" {
+		record.Acquisition.LastResultAt = time.Now().UTC()
+	}
+	if accepted.Checkpoint != nil {
+		record.Checkpoint, record.CheckpointRaw = accepted.Checkpoint, checkpointRaw
+		if accepted.RequestedRepositories != nil {
+			record.Acquisition = &phaseAcquisitionRecord{
+				SelectionInputDigest: id.SelectionInputDigest, Repositories: accepted.RequestedRepositories,
+				Complete: len(accepted.RequestedRepositories) == 0,
+			}
+		} else if id.SourceIdentityDigest != "" {
+			record.Acquisition.Complete = true
+		}
+	}
+	if accepted.Prepared != nil {
+		record.Selected, record.SelectedRaw = accepted.Prepared, selectedRaw
+	}
+	return store.save(record)
 }
 
 func checkRecordedPhase(record phaseRecord, validation phaseValidationContext, ceiling int64) error {
@@ -182,6 +204,7 @@ type phaseInvocation struct {
 type phaseSource struct {
 	repository string
 	file       *os.File
+	binding    *firmwaretransport.Binding
 }
 
 type phaseRunner struct {
@@ -190,6 +213,8 @@ type phaseRunner struct {
 	executor                 *executer.LinuxPhaseExecutor
 	launcherPath             string
 	selfContainedCheckpoints bool
+	acquisitionWorkspace     string
+	access                   config.UpdaterAccessPolicy
 }
 
 func (r *phaseRunner) runPhase(ctx context.Context, invocation phaseInvocation) (result phaseResult, err error) {
@@ -210,7 +235,7 @@ func (r *phaseRunner) runPhase(ctx context.Context, invocation phaseInvocation) 
 		return phaseResult{}, ErrPinConflict
 	}
 	req := invocation.request
-	grant, err := minimalPhaseGrant(descriptor, req.Identity.Action, invocation.source)
+	grant, err := r.invocationGrant(descriptor, invocation)
 	if err != nil {
 		return phaseResult{}, err
 	}
@@ -238,10 +263,6 @@ func (r *phaseRunner) runPhase(ctx context.Context, invocation phaseInvocation) 
 	if err != nil {
 		return phaseResult{}, err
 	}
-	requestBytes, err := validation.encodeRequest()
-	if err != nil {
-		return phaseResult{}, err
-	}
 	store := phaseRecordStore{dir: payload.state, attemptID: req.Identity.AttemptID}
 	record, err := store.load()
 	if err != nil {
@@ -253,6 +274,13 @@ func (r *phaseRunner) runPhase(ctx context.Context, invocation phaseInvocation) 
 	if record.Pending != nil {
 		return phaseResult{}, errPhasePending
 	}
+	if err := validation.authorizeAcquisitionContinuation(record); err != nil {
+		return phaseResult{}, err
+	}
+	requestBytes, err := validation.encodeRequest()
+	if err != nil {
+		return phaseResult{}, err
+	}
 	if err := payload.project(ctx, req.Identity.AttemptID, requestBytes, record.Dispatches); err != nil {
 		return phaseResult{}, err
 	}
@@ -263,11 +291,47 @@ func (r *phaseRunner) runPhase(ctx context.Context, invocation phaseInvocation) 
 	if err != nil {
 		return phaseResult{}, err
 	}
+	if req.Identity.SourceIdentityDigest != "" {
+		if err := checkRecordedPhase(record, validation, invocation.dispatchCeiling); err != nil {
+			return phaseResult{}, err
+		}
+		input, acquisition, err := prepareAcquisitionInput(ctx, *invocation.source.binding, grant, req.Identity, record, r.acquisitionWorkspace, descriptor.Limits.MaxScratchBytes)
+		if err != nil {
+			return phaseResult{}, err
+		}
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			return phaseResult{}, err
+		}
+		defer reader.Close()
+		defer writer.Close()
+		spec.SourceFD, spec.Acquisition = reader, acquisition
+		go func() {
+			defer writer.Close()
+			// The updater only accepts a complete, bounded input document.
+			_, _ = writer.Write(input)
+		}()
+	}
 	job, err := r.executor.PreparePhase(ctx, spec)
 	if err != nil {
 		return phaseResult{}, err
 	}
 	return executeRecordedPhase(ctx, store, r.approval, job, validation, invocation.dispatchCeiling)
+}
+
+func (r *phaseRunner) invocationGrant(descriptor *policy.ReleaseDescriptor, invocation phaseInvocation) (*policy.AccessGrant, error) {
+	id, source := invocation.request.Identity, invocation.source
+	privateSource := source != nil && source.binding != nil
+	if privateSource != (id.SourceIdentityDigest != "") {
+		return nil, errors.New("acquisition continuation and private Repository binding must be supplied together")
+	}
+	if descriptor.AcquisitionContinuation && id.Action == phasePrepare {
+		return acquisitionGrant(descriptor, id.Action, source, r.access)
+	}
+	if privateSource {
+		return nil, errors.New("release does not authorize an acquisition source")
+	}
+	return minimalPhaseGrant(descriptor, id.Action, source)
 }
 
 func minimalPhaseGrant(d *policy.ReleaseDescriptor, action phaseAction, source *phaseSource) (*policy.AccessGrant, error) {
