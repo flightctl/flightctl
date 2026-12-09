@@ -1,7 +1,7 @@
 #!/bin/sh
 
 # Keep raw credential-helper diagnostics out of the service journal.
-if ! /usr/bin/flightctl-standalone resolve-installation-pull-auth 2>/dev/null; then
-    printf '%s\n' 'Failed to prepare the installation registry credential' >&2
+if ! /usr/bin/flightctl-standalone resolve-installation-pull-auth "$@" 2>/dev/null; then
+    printf '%s\n' 'Failed to manage the installation registry credential secret' >&2
     exit 1
 fi

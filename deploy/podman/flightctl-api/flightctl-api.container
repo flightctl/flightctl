@@ -13,6 +13,7 @@ AddHost=%H:host-gateway
 EnvironmentFile=/etc/flightctl/flightctl-api/env
 Secret=flightctl-postgresql-user-password,type=env,target=DB_PASSWORD
 Secret=flightctl-kv-password,type=env,target=KV_PASSWORD
+Secret=flightctl-installation-pull-auth,type=mount,mode=0600
 Environment=DB_USER=flightctl_app
 
 Volume=/etc/flightctl/pki/flightctl-api/server.crt:/root/.flightctl/certs/server.crt:ro,z
@@ -31,25 +32,18 @@ Volume=flightctl-listeners:/var/run/flightctl-listeners/:z
 # This ensures that the unix socket allows root group access
 PodmanArgs=--umask=0002
 
-# The pre-start helper supplies a secret mount when a credential is available.
-PodmanArgs=$FLIGHTCTL_INSTALLATION_PULL_AUTH_SECRET
-
 Ulimit=nofile=300000:300000
 
 [Service]
 Restart=always
 RestartSec=30
 LimitNOFILE=300000
-RuntimeDirectory=flightctl-api
-RuntimeDirectoryMode=0700
-Environment=FLIGHTCTL_INSTALLATION_PULL_AUTH_SECRET=
-EnvironmentFile=-/run/flightctl-api/installation-pull-auth.env
 
 ExecStartPre=/usr/bin/flightctl-standalone render template --input-file /usr/share/flightctl/flightctl-api/config.yaml.template --output-file /etc/flightctl/flightctl-api/config.yaml
 ExecStartPre=/usr/bin/flightctl-standalone render template --input-file /usr/share/flightctl/flightctl-api/env.template --output-file /etc/flightctl/flightctl-api/env
 ExecStartPre=/usr/libexec/flightctl/resolve-installation-pull-auth
 ExecStartPost=bash -c '! systemctl is-active --quiet flightctl-gateway || podman exec flightctl-gateway nginx -s reload'
-ExecStopPost=/usr/bin/podman secret rm --ignore flightctl-installation-pull-auth
+ExecStopPost=/usr/libexec/flightctl/resolve-installation-pull-auth --rm
 
 [Install]
 WantedBy=flightctl.target
