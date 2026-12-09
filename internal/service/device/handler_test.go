@@ -1690,7 +1690,7 @@ func TestGetRenderedDeviceWithFirmwarePolicyCheck(t *testing.T) {
 			name: "When device has firmware intent it should report policy required",
 			device: domain.Device{
 				Metadata: domain.ObjectMeta{Name: lo.ToPtr("with-firmware")},
-				Spec:     &domain.DeviceSpec{Firmware: &domain.FirmwareSpec{Profile: "orin"}},
+				Spec:     &domain.DeviceSpec{Firmware: &domain.FirmwareSpec{Updater: domain.FirmwareUpdaterSpec{Name: "vendor-updater", Version: "1.0.0", Config: map[string]any{}}}},
 			},
 			required: true,
 		},
@@ -1706,7 +1706,7 @@ func TestGetRenderedDeviceWithFirmwarePolicyCheck(t *testing.T) {
 			device: domain.Device{
 				Metadata: domain.ObjectMeta{Name: lo.ToPtr("decommissioning")},
 				Spec: &domain.DeviceSpec{
-					Firmware:        &domain.FirmwareSpec{Profile: "orin"},
+					Firmware:        &domain.FirmwareSpec{Updater: domain.FirmwareUpdaterSpec{Name: "vendor-updater", Version: "1.0.0", Config: map[string]any{}}},
 					Decommissioning: &domain.DeviceDecommission{},
 				},
 			},
@@ -1741,7 +1741,7 @@ func TestGetRenderedDeviceWithFirmwarePolicyCheck_NoRenderedVersion(t *testing.T
 			name: "When firmware intent exists before the first render it should signal policy required",
 			device: domain.Device{
 				Metadata: domain.ObjectMeta{Name: lo.ToPtr("held-firmware")},
-				Spec:     &domain.DeviceSpec{Firmware: &domain.FirmwareSpec{Profile: "orin"}},
+				Spec:     &domain.DeviceSpec{Firmware: &domain.FirmwareSpec{Updater: domain.FirmwareUpdaterSpec{Name: "vendor-updater", Version: "1.0.0", Config: map[string]any{}}}},
 			},
 			required: true,
 		},
