@@ -201,7 +201,7 @@ func selectComponent(intent ComponentIntent, guid string, resource Resource, pla
 	}
 	pinned := func(digest string) bool { return intent.ArtifactDigest == nil || *intent.ArtifactDigest == digest }
 	installedRelease := releaseMatchingInstalledOverlays(resource, platform, releases, eligible, pinned, capsuleOverlays)
-	if !latest && (len(capsuleOverlays) == 0 || installedRelease.Component != "") &&
+	if !latest && eligible(resource.Installed) && (len(capsuleOverlays) == 0 || installedRelease.Component != "") &&
 		digestPattern.MatchString(resource.VerifiedDigest) && pinned(resource.VerifiedDigest) {
 		return SelectedArtifact{Kind: "component", Name: intent.Name, Version: resource.Installed.String(), Digest: resource.VerifiedDigest, ResourceGUID: guid}, installedRelease, nil
 	}

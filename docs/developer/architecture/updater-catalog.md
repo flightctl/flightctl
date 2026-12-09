@@ -48,6 +48,13 @@ the Device template for a Fleet). The schema defines allowed fields, and the
 release descriptor declares template permissions and Repository references.
 Firmware delivery and execution remain subject to the existing hold.
 
+Protocol 1 prepare requests can carry bounded `selectionInput` bytes encoding
+a JSON object with `intent` and `evidence` documents defined by the updater. The
+`selectionInputDigest` binds the full input, and `intentDigest` binds the
+exact intent bytes within it. The agent requires the input and its digest as
+a pair on prepare and rejects them on verify. The Orin selection fixture
+exercises this extension.
+
 Publisher policy version 1 supports keyed `sigstoreSigned` with embedded base64
 PKIX PEM public-key data and an `exactRepository` signed identity. The repository
 must be explicit and contain no tag or digest. Key paths, keyless policy, and
