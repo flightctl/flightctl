@@ -21,6 +21,7 @@ import (
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
+	"github.com/flightctl/flightctl/pkg/executer"
 	"github.com/flightctl/flightctl/pkg/log"
 )
 
@@ -438,6 +439,10 @@ func (r *Retention) Release(attemptID string) error {
 	for _, p := range pins {
 		if p.AttemptID != attemptID {
 			kept = append(kept, p)
+		} else if p.Role == PinRoleActive && strings.HasPrefix(attemptID, acquisitionAttemptPrefix) && p.WorkspaceDir != "" {
+			if err := executer.RetireAcquisitionWorkspace(p.WorkspaceDir, attemptID); err != nil {
+				return fmt.Errorf("retire firmware acquisition workspace: %w", err)
+			}
 		}
 	}
 	if len(kept) != len(pins) {
@@ -482,7 +487,7 @@ func releasePhaseRecord(state fileio.Anchor, attemptID string) error {
 	case !errors.Is(err, fs.ErrNotExist):
 		return err
 	}
-	if record.AttemptID != "" {
+	if record.AttemptID != "" || strings.HasPrefix(attemptID, acquisitionAttemptPrefix) {
 		if err := store.retire(); err != nil {
 			return fmt.Errorf("retire firmware runner state: %w", err)
 		}

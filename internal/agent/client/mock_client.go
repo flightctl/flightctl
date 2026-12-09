@@ -84,6 +84,21 @@ func (mr *MockManagementMockRecorder) CreateCertificateSigningRequest(ctx, csr a
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateCertificateSigningRequest", reflect.TypeOf((*MockManagement)(nil).CreateCertificateSigningRequest), varargs...)
 }
 
+// GetAcquisitionRender mocks base method.
+func (m *MockManagement) GetAcquisitionRender(ctx context.Context, name string) (*v1beta1.Device, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetAcquisitionRender", ctx, name)
+	ret0, _ := ret[0].(*v1beta1.Device)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetAcquisitionRender indicates an expected call of GetAcquisitionRender.
+func (mr *MockManagementMockRecorder) GetAcquisitionRender(ctx, name any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAcquisitionRender", reflect.TypeOf((*MockManagement)(nil).GetAcquisitionRender), ctx, name)
+}
+
 // GetCertificateSigningRequest mocks base method.
 func (m *MockManagement) GetCertificateSigningRequest(ctx context.Context, name string, rcb ...client.RequestEditorFn) (*v1beta1.CertificateSigningRequest, int, error) {
 	m.ctrl.T.Helper()

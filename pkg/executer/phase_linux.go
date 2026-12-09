@@ -17,6 +17,7 @@ import (
 	"time"
 
 	systemd "github.com/coreos/go-systemd/v22/dbus"
+	"github.com/flightctl/flightctl/pkg/phasebootstrap"
 	"github.com/godbus/dbus/v5"
 	"golang.org/x/sys/unix"
 )
@@ -31,6 +32,8 @@ type PhaseJob struct {
 	cancelBus context.CancelFunc
 	unit      string
 	launcher  string
+	network   *phaseNetworkLease
+	workspace string
 
 	stdout, stderr     *os.File
 	result, diagnostic *os.File
@@ -109,6 +112,17 @@ func (*LinuxPhaseExecutor) PreparePhase(ctx context.Context, spec PhaseExecSpec)
 	if err := job.prepareStreams(); err != nil {
 		return nil, errors.Join(err, job.Close())
 	}
+	if spec.Acquisition != nil {
+		acquisition := spec.Acquisition
+		job.workspace, err = provisionAcquisitionWorkspace(acquisition.WorkspaceRoot, acquisition.AttemptID, spec.Limits.ScratchBytes)
+		if err != nil {
+			return nil, errors.Join(err, job.Close())
+		}
+		job.network, err = provisionPhaseNetwork(setupCtx, token, acquisition.Destinations, spec.Limits.Cleanup)
+		if err != nil {
+			return nil, errors.Join(err, job.Close())
+		}
+	}
 	return job, nil
 }
 
@@ -146,6 +160,14 @@ func validatePhaseSpec(spec PhaseExecSpec) error {
 	}
 	if err := validatePhaseLimits(spec); err != nil {
 		return err
+	}
+	if spec.Acquisition != nil {
+		if spec.Acquisition.AttemptID == "" || !spec.WritableWork || spec.SourceFD == nil {
+			return errors.New("acquisition requires a scoped writable workspace and a source pipe")
+		}
+		if err := validateAcquisitionDestinations(spec.Acquisition.Destinations); err != nil {
+			return err
+		}
 	}
 	return validatePhaseSource(spec.SourceFD)
 }
@@ -231,6 +253,9 @@ func (j *PhaseJob) properties() []systemd.Property {
 	queueTimeout, startTimeout, runTimeout := phaseManagerTimeouts(l.Invocation)
 	launcherCommand := []string{phaseLauncherRootPath}
 	launcherCommand = append(launcherCommand, phaseNamespaceLauncherArgs(spec.HostNamespaces)...)
+	if j.network != nil {
+		launcherCommand = append(launcherCommand, phasebootstrap.AcquisitionArgs(j.network.namespace)...)
+	}
 	launcherCommand = append(launcherCommand, "--", spec.Entrypoint)
 	launcherCommand = append(launcherCommand, spec.Args...)
 	props := []systemd.Property{
@@ -267,7 +292,12 @@ func (j *PhaseJob) properties() []systemd.Property {
 	filter := struct {
 		Allow bool
 		Names []string
-	}{Names: []string{"io_uring_setup", "io_uring_enter", "io_uring_register", "socket", "socketpair"}}
+	}{Names: []string{"io_uring_setup", "io_uring_enter", "io_uring_register", "socketpair"}}
+	if j.network == nil {
+		filter.Names = append(filter.Names, "socket")
+	} else {
+		props = append(props, j.acquisitionProperties()...)
+	}
 	if j.source != nil {
 		props = append(props, phaseProperty("StandardInputFileDescriptor", dbus.UnixFD(j.source.Fd())))
 	} else {
@@ -277,13 +307,31 @@ func (j *PhaseJob) properties() []systemd.Property {
 	type temporaryMount struct{ Path, Options string }
 	const empty = "ro,nodev,nosuid,noexec,mode=000,size=65536,nr_inodes=32"
 	mounts := []temporaryMount{{"/sys", empty}, {"/dev", empty}, {"/run", empty}}
-	if spec.WritableWork {
+	if spec.WritableWork && j.workspace == "" {
 		scratch := l.ScratchBytes / int64(os.Getpagesize()) * int64(os.Getpagesize())
 		option := fmt.Sprintf("rw,nodev,nosuid,noexec,size=%d,nr_inodes=%d,mode=0700,uid=65534,gid=65534",
 			scratch, scratch/int64(os.Getpagesize()))
 		mounts = append(mounts, temporaryMount{"/work", option})
 	}
 	return append(props, phaseProperty("TemporaryFileSystem", mounts))
+}
+
+func (j *PhaseJob) acquisitionProperties() []systemd.Property {
+	families := struct {
+		Allow bool
+		Names []string
+	}{true, []string{"AF_INET", "AF_INET6"}}
+	type bindMount struct {
+		Source, Destination string
+		IgnoreMissing       bool
+		Flags               uint64
+	}
+	return []systemd.Property{
+		phaseProperty("NetworkNamespacePath", j.network.path),
+		phaseProperty("RestrictAddressFamilies", families),
+		phaseProperty("BindPaths", []bindMount{{Source: j.workspace, Destination: "/work"}}),
+		phaseProperty("ReadWritePaths", []string{"/work"}),
+	}
 }
 
 func phaseManagerTimeouts(invocation time.Duration) (queue, startup, runtime time.Duration) {
@@ -435,9 +483,12 @@ func (j *PhaseJob) release() error {
 		}
 	}
 	var err error
+	if j.network != nil {
+		err = j.network.close(j.spec.Limits.Cleanup)
+	}
 	if j.cleanupConfirmed {
 		if removeErr := removeStagedPhaseLauncher(j.spec.RootDir, j.launcher); removeErr != nil {
-			err = fmt.Errorf("%w: remove staged phase launcher: %w", ErrPhaseCleanup, removeErr)
+			err = errors.Join(err, fmt.Errorf("%w: remove staged phase launcher: %w", ErrPhaseCleanup, removeErr))
 		}
 	}
 	j.closeSource()

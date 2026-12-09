@@ -62,6 +62,49 @@ Use `status.firmware.support.supported` to select explicit eligibility and `stat
 
 Sequenced firmware envelopes cannot be deleted. If the agent cannot report an outstanding attempt, it retries telemetry without firmware. A fresh unknown eligibility observation can clear stored support using a conditional PATCH that advances the sequence and leaves lifecycle observations intact.
 
+## Acquisition-only manual qualification
+
+The acquisition profile targets an enrolled NVIDIA AGX Orin device on an exact
+RHEL 10.2 bootc image. Before enabling acquisition, manually validate network
+and storage confinement on that exact profile. Record the image digest, kernel
+release, systemd binary digest, board compatible value, carrier, SKU, and
+firmware build for each run. Use SELinux enforcing and a dedicated XFS mount
+with `prjquota`, `nodev`, `nosuid`, and `noexec`. The agent owns the workspace
+root. The system manager and agent must share the host namespace baseline.
+Enable routing for the address families used by the approved Repositories.
+
+After qualification, an administrator can provision the root-owned
+`/run/flightctl/firmware-acquisition.json` record before starting the installed
+agent. Use `flightctl.io/firmware-acquisition/v1` for `apiVersion`. Record the
+approved `profile` and `revision`, and populate these fields from the qualified
+boot and test evidence.
+
+| Fields | Values |
+| --- | --- |
+| `bootID`, `boardCompatible`, `carrier`, `sku`, `firmwareBuild`, `kernelRelease` | Current boot and exact platform observations |
+| `imageDigest`, `agentDigest`, `launcherDigest`, `systemdDigest` | Exact booted image and SHA-256 digests of the installed agent, phase launcher, and PID 1 executable |
+| `workspaceRoot`, `networkQualified`, `quotaQualified` | Qualified XFS workspace location and results of the live enforcement checks |
+| `updater` | Approved updater `name`, `version`, and `descriptorDigest` |
+| `evidence` | Current-boot NVIDIA platform evidence for the approved updater's selection profile |
+
+Authorize the exact enrolled device, profile revision, and updater release
+in the service's `firmwareAcquisition` allowlist. A qualified agent reports
+`support.apiVersion: 2` and `acquisitionReady: true`, with `supported: false`.
+The service checks the accepted readiness report when rendering. The agent
+checks its current boot and report before dispatching acquisition. Older agents
+remain held. A missing or stale local qualification record also holds acquisition.
+
+Use authenticated HTTPS fixtures containing a payload and a detached sidecar
+to exercise the installed agent. Interrupt a sidecar transfer and verify that
+the next dispatch reuses the accepted selection and rehashes the retained
+payload. For a withdrawal test, revoke the sidecar Repository after the first
+failure and render that change before the retry. The agent holds the retry
+when the current render omits the withdrawn binding, leaving the checkpoint
+and remaining dispatch budget intact.
+A crash or timeout that leaves a pending dispatch holds the attempt for
+recovery. Successful acquisition preserves the applied Device version and
+stops at the acquisition checkpoint with the firmware lifecycle held.
+
 ## Repository credentials for acquisition
 
 The rendered Device carries the firmware target and authorized HTTP Repository

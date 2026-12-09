@@ -47,6 +47,7 @@ type ReadinessManager struct {
 	sequencePath    string
 	recoverSequence func(context.Context, Readiness) (int64, error)
 	statusMu        sync.Mutex
+	acquisition     *acquisitionHostCheck
 }
 
 // NewReadinessManager starts with no production-qualified platform profiles.
@@ -73,6 +74,11 @@ func (m *ReadinessManager) Assess(ctx context.Context) Readiness {
 	}
 	if err != nil || host.BootID == "" || host.Carrier == "" || host.SKU == "" ||
 		host.OSID == "" || host.OSVersion == "" || host.KernelRelease == "" || host.FirmwareBuild == "" {
+		return result
+	}
+	if acquisition := m.assessAcquisition(ctx, host); acquisition != nil {
+		result.State, result.Reason = ReadinessUnsupported, "FirmwareLifecycleUnavailable"
+		result.Support = acquisition.support()
 		return result
 	}
 	var evidence qualificationEvidence
