@@ -4,7 +4,9 @@ import (
 	"context"
 	"testing"
 
+	"github.com/flightctl/flightctl/pkg/k8s/selector/selection"
 	"github.com/flightctl/flightctl/pkg/queryparser"
+	"github.com/stretchr/testify/require"
 )
 
 func TestFieldSelectorTypes(t *testing.T) {
@@ -76,6 +78,47 @@ func TestFieldSelectorTypes(t *testing.T) {
 			t.Errorf("%v: did not get expected error\n", test)
 		}
 	}
+}
+
+func TestFieldSelectorPartition(t *testing.T) {
+	resolver, err := SelectorFieldResolver(&goodTestModel{})
+	require.NoError(t, err)
+
+	fieldSelector, err := NewFieldSelector("model.field1=true,model.field2=1")
+	require.NoError(t, err)
+
+	remaining, taken, found := fieldSelector.Partition("model.field1")
+	require.True(t, found)
+	require.Len(t, taken, 1)
+	require.Equal(t, "model.field1", taken[0].Key().String())
+	require.Equal(t, selection.Equals, taken[0].Operator())
+	require.Equal(t, "true", taken[0].Values()[0].String())
+	require.NotNil(t, remaining)
+	query, _, err := remaining.Parse(context.Background(), resolver)
+	require.NoError(t, err)
+	require.Contains(t, query, "field2")
+	require.NotContains(t, query, "field1")
+
+	remaining, taken, found = fieldSelector.Partition("model.field2")
+	require.True(t, found)
+	require.Len(t, taken, 1)
+	require.NotNil(t, remaining)
+	query, _, err = remaining.Parse(context.Background(), resolver)
+	require.NoError(t, err)
+	require.Contains(t, query, "field1")
+	require.NotContains(t, query, "field2")
+
+	remaining, taken, found = fieldSelector.Partition("model.missing")
+	require.False(t, found)
+	require.Nil(t, taken)
+	require.Same(t, fieldSelector, remaining)
+
+	onlyCredential, err := NewFieldSelector("model.field1=true")
+	require.NoError(t, err)
+	remaining, taken, found = onlyCredential.Partition("model.field1")
+	require.True(t, found)
+	require.Len(t, taken, 1)
+	require.Nil(t, remaining)
 }
 
 func TestFieldSelectorQueries(t *testing.T) {

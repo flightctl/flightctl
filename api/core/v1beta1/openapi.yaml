@@ -4162,7 +4162,7 @@ paths:
             type: string
         - name: fieldSelector
           in: query
-          description: A selector to restrict the list of returned objects by their fields, supporting operators like '=', '==', and '!=' (e.g., "key1=value1,key2!=value2").
+          description: A selector to restrict the list of returned objects by their fields, supporting operators like '=', '==', and '!=' (e.g., "key1=value1,key2!=value2"). Use "enrollmentCredential=true" to select CSRs whose spec.signerName is the service's configured enrollment signer, and "enrollmentCredential=false" for any other signer. enrollmentCredential supports only '=', '==', and '!='.
           schema:
             type: string
         - name: limit

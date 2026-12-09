@@ -168,6 +168,36 @@ func (fs *FieldSelector) Add(src *FieldSelector) *FieldSelector {
 	return fs
 }
 
+// Partition separates the requirements that use name from the selector. The
+// receiver is not modified. The returned remaining selector contains all other
+// requirements, or nil when no requirements remain.
+func (fs *FieldSelector) Partition(name string) (remaining *FieldSelector, taken selector.Requirements, found bool) {
+	if fs == nil || fs.selector == nil {
+		return fs, nil, false
+	}
+	requirements, selectable := fs.selector.Requirements()
+	if !selectable {
+		return fs, nil, false
+	}
+
+	remainingSelector := selector.NewSelector()
+	for _, requirement := range requirements {
+		if requirement.Key().String() == name {
+			taken = append(taken, requirement)
+			found = true
+			continue
+		}
+		remainingSelector = remainingSelector.Add(requirement)
+	}
+	if !found {
+		return fs, nil, false
+	}
+	if remainingSelector.Empty() {
+		return nil, taken, true
+	}
+	return &FieldSelector{selector: remainingSelector, privateSelectors: fs.privateSelectors}, taken, true
+}
+
 // Parse translates a FieldSelector into a SQL query with parameters.
 // It resolves field names, operators, and values using the provided `resolver`
 // and generates a corresponding SQL query that can be executed against a database.

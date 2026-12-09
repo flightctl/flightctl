@@ -105,7 +105,12 @@ func NewCertificateSigningRequestStore(db *gorm.DB, log logrus.FieldLogger, enro
 		(*model.CertificateSigningRequest).ToApiResource,
 		model.CertificateSigningRequestsToApiResource,
 	)
-	return &CertificateSigningRequestStore{dbHandler: db, log: log, enrollmentSignerName: enrollmentSignerName, genericStore: genericStore}
+	return &CertificateSigningRequestStore{
+		dbHandler:            db,
+		log:                  log,
+		enrollmentSignerName: enrollmentSignerName,
+		genericStore:         genericStore,
+	}
 }
 
 // certificateSigningRequestToModel derives the private leaf digest only for enrollment CSRs.
@@ -138,6 +143,11 @@ func (s *CertificateSigningRequestStore) InitialMigration(ctx context.Context) e
 	}
 	if !db.Migrator().HasIndex(&model.CertificateSigningRequest{}, "idx_csr_org_certificate_digest") {
 		if err := db.Exec("CREATE INDEX idx_csr_org_certificate_digest ON certificate_signing_requests (org_id, certificate_digest)").Error; err != nil {
+			return err
+		}
+	}
+	if db.Dialector.Name() == "postgres" {
+		if err := db.Exec("CREATE INDEX IF NOT EXISTS idx_csr_org_signer_name ON certificate_signing_requests (org_id, (spec->>'signerName'))").Error; err != nil {
 			return err
 		}
 	}
@@ -190,7 +200,12 @@ func (s *CertificateSigningRequestStore) Get(ctx context.Context, orgId uuid.UUI
 }
 
 func (s *CertificateSigningRequestStore) List(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (*domain.CertificateSigningRequestList, error) {
-	return s.genericStore.List(ctx, orgId, listParams)
+	fieldSelector, modify, err := enrollmentCredentialFilter(listParams.FieldSelector, s.enrollmentSignerName)
+	if err != nil {
+		return nil, err
+	}
+	listParams.FieldSelector = fieldSelector
+	return s.genericStore.ListWithQuery(ctx, orgId, listParams, modify)
 }
 
 func (s *CertificateSigningRequestStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
