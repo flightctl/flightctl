@@ -1,0 +1,63 @@
+{
+  "name": "catalog-e2e",
+  "version": "1.0.0",
+  "packageDigest": "sha256:f9a440d848332dc4837af580e76bada9255db84526d2d9eae6463f4aede5864e",
+  "publisher": {
+    "identity": "catalog-e2e",
+    "policyDigest": "sha256:cad1cbf57933f8529ce4316fae2d0b9a9ca5033235a9b4663ebabaedc0506eec",
+    "policy": {
+      "version": 1,
+      "type": "sigstoreSigned",
+      "keyData": "LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUNvd0JRWURLMlZ3QXlFQVNMWmZhcExlT1U4NjcwUXk2YVRwYkZWRXh3Uml2S0tLbEtFa05KNUlMaG89Ci0tLS0tRU5EIFBVQkxJQyBLRVktLS0tLQo=",
+      "signedIdentity": {
+        "type": "exactRepository",
+        "dockerRepository": "example.invalid/flightctl/catalog-e2e"
+      }
+    }
+  },
+  "protocol": 1,
+  "schemas": {
+    "config": {
+      "bytes": "{\"type\":\"object\",\"properties\":{\"channel\":{\"type\":\"string\"}},\"required\":[\"channel\"],\"additionalProperties\":false}",
+      "digest": "sha256:3c4f658dd06ca6785c538f64a710c66f44056f1b7044dc01df9db57f15c4b184"
+    },
+    "observation": {
+      "bytes": "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}",
+      "digest": "sha256:32062bdb9024160d3b9816f12ba2f337808ee107449f8bf08d55b0026944f51e"
+    },
+    "request": {
+      "bytes": "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}",
+      "digest": "sha256:32062bdb9024160d3b9816f12ba2f337808ee107449f8bf08d55b0026944f51e"
+    },
+    "result": {
+      "bytes": "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}",
+      "digest": "sha256:32062bdb9024160d3b9816f12ba2f337808ee107449f8bf08d55b0026944f51e"
+    },
+    "checkpoint": {
+      "bytes": "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}",
+      "digest": "sha256:32062bdb9024160d3b9816f12ba2f337808ee107449f8bf08d55b0026944f51e"
+    }
+  },
+  "dependencies": [],
+  "access": {
+    "prepare": {},
+    "apply": {},
+    "verify": {}
+  },
+  "limits": {
+    "maxRequestBytes": 4096,
+    "maxResultBytes": 4096,
+    "maxStderrBytes": 4096,
+    "maxCheckpointBytes": 4096,
+    "maxScratchBytes": 4096,
+    "maxMemoryBytes": 1048576,
+    "maxProcesses": 1,
+    "maxInvocationSeconds": 1,
+    "maxCycles": 1,
+    "maxReboots": 1,
+    "maxAttempts": 1
+  },
+  "budgetKeySet": [
+    "maxAttempts"
+  ]
+}
