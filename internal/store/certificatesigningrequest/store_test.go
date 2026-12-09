@@ -13,7 +13,6 @@ import (
 	cacfg "github.com/flightctl/flightctl/internal/config/ca"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
-	"github.com/flightctl/flightctl/internal/store/selector"
 	fcrypto "github.com/flightctl/flightctl/pkg/crypto"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
@@ -38,41 +37,6 @@ func TestNewCertificateSigningRequestStore_ReturnsNonNilStore(t *testing.T) {
 	s := NewCertificateSigningRequestStore(nil, logrus.New(), cacfg.DefaultDeviceEnrollmentSignerName)
 
 	req.NotNil(s)
-}
-
-func TestEnrollmentCredentialSelector(t *testing.T) {
-	resolver := newEnrollmentCredentialResolver(cacfg.DefaultDeviceEnrollmentSignerName)
-
-	fields, err := resolver.ResolveFields(selector.NewSelectorName("enrollmentCredential"))
-	require.NoError(t, err)
-	require.Len(t, fields, 1)
-	require.Equal(t, selector.SelectorType(selector.Bool), fields[0].Type)
-	require.Equal(t, "(spec ->> 'signerName' = 'flightctl.io/enrollment')", fields[0].FieldName)
-
-	fields, err = resolver.ResolveFields(selector.NewSelectorName("status.certificate"))
-	require.NoError(t, err)
-	require.Len(t, fields, 1)
-
-	found := false
-	for _, name := range resolver.List() {
-		if name.String() == "enrollmentCredential" {
-			found = true
-			break
-		}
-	}
-	require.True(t, found)
-}
-
-func TestEnrollmentCredentialSelectorWithoutConfiguredSigner(t *testing.T) {
-	fields, err := newEnrollmentCredentialResolver("").ResolveFields(selector.NewSelectorName("enrollmentCredential"))
-	require.NoError(t, err)
-	require.Len(t, fields, 1)
-	require.Equal(t, "false", fields[0].FieldName)
-}
-
-func TestSQLStringLiteral(t *testing.T) {
-	require.Equal(t, "'flightctl.io/enrollment'", sqlStringLiteral("flightctl.io/enrollment"))
-	require.Equal(t, "'a''b'", sqlStringLiteral("a'b"))
 }
 
 func TestCertificateSigningRequestToModel_ScopesDigestToEnrollmentSigner(t *testing.T) {

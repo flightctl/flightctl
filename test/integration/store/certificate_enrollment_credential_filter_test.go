@@ -79,6 +79,22 @@ var _ = Describe("Enrollment credential filtering", func() {
 		Expect(filtered.Items[0].Spec.SignerName).To(Equal(otherSignerName))
 	})
 
+	It("When the enrollment signer contains a bind placeholder it should still match", func() {
+		signerName := "custom?enrollment"
+		provider := csrstore.NewCertificateSigningRequestStore(suite.DB, suite.Log, signerName)
+		csr := newStoredCSR()
+		csr.Spec.SignerName = signerName
+		_, err := provider.Create(suite.Ctx, suite.OrgID, &csr)
+		Expect(err).NotTo(HaveOccurred())
+
+		filtered, err := provider.List(suite.Ctx, suite.OrgID, store.ListParams{
+			FieldSelector: selector.NewFieldSelectorOrDie("enrollmentCredential=true"),
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(filtered.Items).To(HaveLen(1))
+		Expect(filtered.Items[0].Spec.SignerName).To(Equal(signerName))
+	})
+
 	It("When filtering and paginating it should paginate the filtered set", func() {
 		provider := csrstore.NewCertificateSigningRequestStore(suite.DB, suite.Log, enrollmentSignerName)
 		for _, signer := range []string{enrollmentSignerName, otherSignerName, enrollmentSignerName, otherSignerName, enrollmentSignerName} {

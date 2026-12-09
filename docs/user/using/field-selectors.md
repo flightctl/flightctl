@@ -39,10 +39,13 @@ For Enrollment Requests, use `status.enrollmentCertificateName` to select reques
 
 For Devices admitted with an enrollment credential, use `enrollmentCertificateName` to select devices by issuing credential. The filter resolves the credential name from the same-name Enrollment Request. Use `status.enrollmentCredential.revoked=true` to select devices with an active revocation flag and `status.enrollmentCredential.override` to find devices whose flag was dismissed.
 
-For Certificate Signing Requests, use `enrollmentCredential=true` to select CSR resources signed by the service's configured enrollment signer. The signer name stays server-side, so the filter also works when the signer is customized. Use `enrollmentCredential=false` to select CSR resources signed by any other signer:
+For Certificate Signing Requests, use `enrollmentCredential=true` to select CSR resources that request the service's configured enrollment signer in `spec.signerName`. The signer name stays server-side, so the filter also works when the signer is customized. Use `enrollmentCredential=false` to select CSR resources that request any other signer:
 
 ```bash
+# CSRs that request the configured enrollment signer
 flightctl get csr --field-selector 'enrollmentCredential=true'
+# CSRs that request any other signer
+flightctl get csr --field-selector 'enrollmentCredential=false'
 ```
 
 For Enrollment Approval Policies, use `spec.certificateName` to select policies bound to a specific enrollment credential:

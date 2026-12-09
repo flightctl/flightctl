@@ -4,21 +4,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"reflect"
-	"strings"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
-	"github.com/flightctl/flightctl/internal/store/selector"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	gormschema "gorm.io/gorm/schema"
 )
 
 type Store interface {
@@ -41,7 +37,6 @@ type CertificateSigningRequestStore struct {
 	dbHandler            *gorm.DB
 	log                  logrus.FieldLogger
 	enrollmentSignerName string
-	resolver             selector.Resolver
 	genericStore         *store.GenericStore[*model.CertificateSigningRequest, model.CertificateSigningRequest, domain.CertificateSigningRequest, domain.CertificateSigningRequestList]
 }
 
@@ -114,52 +109,8 @@ func NewCertificateSigningRequestStore(db *gorm.DB, log logrus.FieldLogger, enro
 		dbHandler:            db,
 		log:                  log,
 		enrollmentSignerName: enrollmentSignerName,
-		resolver:             newEnrollmentCredentialResolver(enrollmentSignerName),
 		genericStore:         genericStore,
 	}
-}
-
-// enrollmentCredentialResolver adds the derived enrollmentCredential selector
-// on top of the model's native selectors. The selector compares the CSR's
-// signer to the server's configured enrollment signer, so clients do not need
-// to know the deployment-specific signer name.
-type enrollmentCredentialResolver struct {
-	selector.Resolver
-	signerName string
-}
-
-func newEnrollmentCredentialResolver(signerName string) selector.Resolver {
-	base, err := selector.SelectorFieldResolver(&model.CertificateSigningRequest{})
-	if err != nil {
-		base = selector.EmptyResolver{}
-	}
-	return &enrollmentCredentialResolver{Resolver: base, signerName: signerName}
-}
-
-func (r *enrollmentCredentialResolver) ResolveFields(name selector.SelectorName) ([]*selector.SelectorField, error) {
-	if name.String() == "enrollmentCredential" {
-		if r.signerName == "" {
-			return []*selector.SelectorField{{
-				Type:      selector.Bool,
-				FieldName: "false",
-				FieldType: gormschema.Bool,
-			}}, nil
-		}
-		return []*selector.SelectorField{{
-			Type:      selector.Bool,
-			FieldName: fmt.Sprintf("(spec ->> 'signerName' = %s)", sqlStringLiteral(r.signerName)),
-			FieldType: gormschema.Bool,
-		}}, nil
-	}
-	return r.Resolver.ResolveFields(name)
-}
-
-func (r *enrollmentCredentialResolver) List() []selector.SelectorName {
-	return append(r.Resolver.List(), selector.NewSelectorName("enrollmentCredential"))
-}
-
-func sqlStringLiteral(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }
 
 // certificateSigningRequestToModel derives the private leaf digest only for enrollment CSRs.
@@ -249,7 +200,12 @@ func (s *CertificateSigningRequestStore) Get(ctx context.Context, orgId uuid.UUI
 }
 
 func (s *CertificateSigningRequestStore) List(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (*domain.CertificateSigningRequestList, error) {
-	return s.genericStore.ListWithQuery(ctx, orgId, listParams, nil, store.WithSelectorResolver(s.resolver))
+	fieldSelector, modify, err := enrollmentCredentialFilter(listParams.FieldSelector, s.enrollmentSignerName)
+	if err != nil {
+		return nil, err
+	}
+	listParams.FieldSelector = fieldSelector
+	return s.genericStore.ListWithQuery(ctx, orgId, listParams, modify)
 }
 
 func (s *CertificateSigningRequestStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {

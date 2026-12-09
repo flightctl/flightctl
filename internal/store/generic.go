@@ -505,13 +505,13 @@ func (s *GenericStore[P, M, A, AL]) List(ctx context.Context, orgId uuid.UUID, l
 	return s.ListWithQuery(ctx, orgId, listParams, nil)
 }
 
-func (s *GenericStore[P, M, A, AL]) ListWithQuery(ctx context.Context, orgId uuid.UUID, listParams ListParams, modify ListQueryModifier, opts ...ListQueryOption) (*AL, error) {
+func (s *GenericStore[P, M, A, AL]) ListWithQuery(ctx context.Context, orgId uuid.UUID, listParams ListParams, modify ListQueryModifier) (*AL, error) {
 	var resourceList []M
 	var nextContinue *string
 	var numRemaining *int64
 
 	var resource M
-	query, err := ListQuery(&resource, opts...).Build(ctx, s.getDB(ctx), orgId, listParams)
+	query, err := ListQuery(&resource).Build(ctx, s.getDB(ctx), orgId, listParams)
 	if err != nil {
 		return nil, err
 	}
@@ -561,7 +561,7 @@ func (s *GenericStore[P, M, A, AL]) ListWithQuery(ctx context.Context, orgId uui
 				numRemainingVal = 1
 			}
 		} else {
-			countQuery, err := ListQuery(&resource, opts...).Build(ctx, s.getDB(ctx), orgId, listParams)
+			countQuery, err := ListQuery(&resource).Build(ctx, s.getDB(ctx), orgId, listParams)
 			if err != nil {
 				return nil, err
 			}
