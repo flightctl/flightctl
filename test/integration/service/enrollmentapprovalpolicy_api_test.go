@@ -272,6 +272,35 @@ var _ = Describe("EnrollmentApprovalPolicyAPI", func() {
 		Entry("When enabling a saved draft", http.MethodPatch, true),
 	)
 
+	It("When listing policies by certificate name it should return only the bound policies", func() {
+		createCredential(suite.OrgID, "other-commissioning")
+		handler := makeHandler(policyAPIValidator{})
+
+		for _, policy := range []struct {
+			name       string
+			credential string
+		}{
+			{name: "west", credential: "commissioning"},
+			{name: "east", credential: "other-commissioning"},
+		} {
+			var candidate api.EnrollmentApprovalPolicy
+			Expect(json.Unmarshal(policyJSON, &candidate)).To(Succeed())
+			candidate.Metadata.Name = lo.ToPtr(policy.name)
+			candidate.Spec.CertificateName = policy.credential
+			body, err := json.Marshal(candidate)
+			Expect(err).NotTo(HaveOccurred())
+			created := request(handler, http.MethodPost, "", body, suite.Ctx)
+			Expect(created.Code).To(Equal(http.StatusCreated), created.Body.String())
+		}
+
+		listed := request(handler, http.MethodGet, "?fieldSelector=spec.certificateName%3Dcommissioning", nil, suite.Ctx)
+		Expect(listed.Code).To(Equal(http.StatusOK), listed.Body.String())
+		var result api.EnrollmentApprovalPolicyList
+		Expect(json.Unmarshal(listed.Body.Bytes(), &result)).To(Succeed())
+		Expect(result.Items).To(HaveLen(1))
+		Expect(lo.FromPtr(result.Items[0].Metadata.Name)).To(Equal("west"))
+	})
+
 	It("When an enrollment credential is revoked it should disable its live policies and preserve accounting", func() {
 		policies := newService(newStore(), policyAPIValidator{})
 		ctx := suite.Ctx
