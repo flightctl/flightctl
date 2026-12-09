@@ -228,8 +228,8 @@ func TestProcessInstallManifest(t *testing.T) {
 				require.Less(t, strings.Index(unit, render), strings.Index(unit, resolve))
 				require.Contains(t, unit, "RuntimeDirectory=flightctl-api\nRuntimeDirectoryMode=0700\n")
 				require.Contains(t, unit, "EnvironmentFile=-/run/flightctl-api/installation-pull-auth.env\n")
-				require.Contains(t, unit, "PodmanArgs=$FLIGHTCTL_INSTALLATION_PULL_AUTH_MOUNT\n")
-				require.Contains(t, unit, "ExecStopPost=/usr/bin/rm -f /run/flightctl/installation-pull-auth.json\n")
+				require.Contains(t, unit, "PodmanArgs=$FLIGHTCTL_INSTALLATION_PULL_AUTH_SECRET\n")
+				require.Contains(t, unit, "ExecStopPost=/usr/bin/podman secret rm --ignore flightctl-installation-pull-auth\n")
 				require.NotContains(t, unit, "Volume=/run/flightctl")
 			},
 		},
