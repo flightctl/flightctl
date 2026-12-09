@@ -63,7 +63,7 @@ func TestInstallationRegistrySeedPodmanRendering(t *testing.T) {
 			require.True(t, seed.Enabled)
 			require.Nil(t, seed.Source.SecretRef)
 			require.NotNil(t, seed.Source.AuthFile)
-			require.Equal(t, "/run/flightctl/installation-pull-auth.json", *seed.Source.AuthFile)
+			require.Equal(t, "/run/secrets/flightctl-installation-pull-auth", *seed.Source.AuthFile)
 		})
 	}
 }

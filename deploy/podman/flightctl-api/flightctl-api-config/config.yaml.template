@@ -129,7 +129,7 @@ registryCredentials:
   seed:
     enabled: true
     source:
-      authFile: /run/flightctl/installation-pull-auth.json
+      authFile: /run/secrets/flightctl-installation-pull-auth
 {{- end }}
 {{- end }}
 {{- end }}
