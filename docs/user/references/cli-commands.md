@@ -347,6 +347,92 @@ flightctl delete enrollmenthookpolicy/default
 
 ---
 
+## Managing enrollment approval policies
+
+Manage the policies that approve enrollment requests automatically for one enrollment credential.
+
+### Synopsis
+
+```shell
+flightctl apply -f FILENAME [flags]
+flightctl get enrollmentapprovalpolicies [flags]
+flightctl get enrollmentapprovalpolicy/NAME [flags]
+flightctl edit enrollmentapprovalpolicy/NAME [flags]
+flightctl delete enrollmentapprovalpolicy/NAME [flags]
+```
+
+### Arguments
+
+* `FILENAME` - YAML or JSON file containing an `EnrollmentApprovalPolicy` resource with `apiVersion: flightctl.io/v1beta1`.
+* Resource type - `enrollmentapprovalpolicy`, `enrollmentapprovalpolicies`, or the short name `eap`.
+* Resource name - the name of the policy. Commands also accept the `TYPE NAME` form, such as `flightctl get eap my-policy`.
+
+### Flags
+
+| Command | Flag | Description |
+|---------|------|-------------|
+| `apply` | `-f, --filename <policy_file>` | File containing the policy to create or replace |
+| `apply` | `--dry-run` | Print the resource without sending it to the service |
+| `get` | `-o, --output <format>` | Output format: `json`, `yaml`, `wide`, or `name`; the default is a table |
+| `get` | `--label-selector <selector>` | Restrict the list by policy labels |
+| `get` | `--field-selector <selector>` | Restrict the list by policy fields |
+| `get` | `--limit <n>` | Maximum number of policies returned in the list response |
+| `get` | `--continue <token>` | Continue a previous list request from the returned token |
+| `edit` | `-o, --output <format>` | Format used in the editor: `yaml` (default) or `json` |
+| `edit` | `--editor <editor>` | Editor to use; otherwise, select it from `FLIGHTCTL_EDITOR`, `VISUAL`, or `EDITOR`, falling back to `vi` |
+| All | `--org <organization_id>` | Use the specified organization instead of the organization in your client configuration |
+
+### Description
+
+An enrollment approval policy applies to requests that are authenticated with the enrollment credential in `spec.certificateName`. The policy requires exactly one matching expression and passes the request through the configured TPM, issuance-window, and quota checks before automatic approval.
+
+The `get` table shows the policy name, whether the policy is enabled, the bound enrollment credential, and the committed enrollment count against the configured limit. An unlimited policy shows `count/∞`.
+
+`metadata.name` and `spec.certificateName` are immutable. The server validates `spec.matchExpression` when you create an enabled policy, enable a disabled policy, or change the expression of an enabled policy. Flight Control re-evaluates pending requests when a policy is created, updated, or deleted.
+
+Deleting a policy stops future automatic approvals. Flight Control retains the policy name, credential binding, and lifetime enrollment count, and you cannot create another policy with the same name.
+
+For policy fields, examples, and troubleshooting, see [Using enrollment approval policies](../using/enrollment-approval-policies.md).
+
+### Examples
+
+Create or replace a policy from a file:
+
+```shell
+flightctl apply -f enrollment-approval-policy.yaml
+```
+
+List the policies in your organization:
+
+```shell
+flightctl get enrollmentapprovalpolicies
+```
+
+Display a policy in YAML using its short name:
+
+```shell
+flightctl get eap/berlin-production -o yaml
+```
+
+Edit a policy in your default editor:
+
+```shell
+flightctl edit enrollmentapprovalpolicy/berlin-production
+```
+
+Delete a policy:
+
+```shell
+flightctl delete enrollmentapprovalpolicy/berlin-production
+```
+
+### Exit status
+
+* `0` - Success
+* Non-zero - Error, such as an invalid policy, a missing policy, an immutable field change, or insufficient permissions
+
+---
+
 ## Managing label sync mappings
 
 Manage the mappings that derive labels for a resource type from a CEL expression.

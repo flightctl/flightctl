@@ -55,12 +55,32 @@ curl -H "Flightctl-API-Version: v1beta1" \
 
 | Version | Resources | Status | Support Guarantee |
 |---------|-----------|--------|-------------------|
-| v1beta1 | Device, Fleet, Repository, EnrollmentRequest, TemplateVersion, ResourceSync, CertificateSigningRequest, Event, AuthProvider, AuthConfig, Organization, LabelSyncMapping | Current | Supported throughout the 1.x.x major version |
+| v1beta1 | Device, Fleet, Repository, EnrollmentRequest, EnrollmentApprovalPolicy, TemplateVersion, ResourceSync, CertificateSigningRequest, Event, AuthProvider, AuthConfig, Organization, LabelSyncMapping | Current | Supported throughout the 1.x.x major version |
 | v1alpha1 | ImageBuild, ImageExport | Alpha | No breaking changes anticipated, but may evolve as the feature matures |
 
 ## Repositories
 
 A repository resource defines how flightctl can access an external configuration source.  While flightctl currently supports git as the sole repository type, others may be added in the future.
+
+## Certificate signing requests
+
+A `CertificateSigningRequest` resource requests a signed certificate from a configured signer. Enrollment credentials and device service certificates use this resource type. The `spec.signerName` field identifies the signer that processes the request.
+
+The `status.conditions` field reports the request state. Evaluate the conditions in the following order:
+
+| State | Condition rule |
+|-------|----------------|
+| Denied | `Denied=True` |
+| Failed | `Failed=True` and `status.certificate` is empty |
+| Approved and issued | `Approved=True` and `status.certificate` is set |
+| Approved and issuing | `Approved=True`, no `status.certificate`, and `Failed` is not `True` |
+| Pending | None of `Approved`, `Denied`, or `Failed` is `True` |
+
+`Failed` can coexist with `Approved=True` when certificate signing fails after approval. `TPMVerified` is an independent condition that reports TPM verification. It can be present while the request is pending, and it does not indicate approval or denial.
+
+An empty `status.conditions` list means `Pending`; clients must not treat it as an unknown state. A request created for the device enrollment signer is auto-approved and normally has `Approved=True` and a certificate. A general list of certificate signing requests that includes other signers can contain pending requests that wait for approval.
+
+For enrollment credential trust and revocation, see [Enrollment credential trust and revocation](certificate-architecture.md#enrollment-credential-trust-and-revocation).
 
 ## EnrollmentRequests
 
@@ -72,6 +92,16 @@ If you recognize this device, approve the enrollment request.  Doing so will cau
 * approvedBy: The name of the approver
 
 Approved enrollment requests remain in the system and serve as a record of who approved each device and when.
+
+You can also approve requests automatically with an `EnrollmentApprovalPolicy`. See [Enrollment approval policies](#enrollment-approval-policies) in this reference and [Using enrollment approval policies](../using/enrollment-approval-policies.md).
+
+## Enrollment approval policies
+
+An `EnrollmentApprovalPolicy` resource approves enrollment requests automatically when a request matches a restricted CEL expression. The policy applies within one organization and only to requests authenticated with the enrollment credential named in `spec.certificateName`. The policy can also require a server-verified TPM proof, limit automatic approvals by count and credential age, and seal device labels for fleet placement.
+
+The policy is disabled by default. A request is approved automatically when exactly one enabled policy passes the expression, TPM, issuance-window, and quota checks. If no policy passes, the request stays pending and remains available for manual approval. If more than one policy passes, the request stays pending with reason `AmbiguousPolicyMatch`.
+
+The policy records the approval policy name and resource version on the Enrollment Request. Revoking the enrollment credential disables the bound policies, denies pending requests that use the credential, and flags devices that the credential admitted without evicting them. For policy authoring, examples, and troubleshooting, see [Using enrollment approval policies](../using/enrollment-approval-policies.md). For credential trust and revocation details, see [Enrollment credential trust and revocation](certificate-architecture.md#enrollment-credential-trust-and-revocation).
 
 ## Devices
 
