@@ -1,6 +1,7 @@
 package registryconfig_test
 
 import (
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -17,6 +18,8 @@ import (
 // aliasAccess delivers registry-wide auth to the agent's account and Helm
 // charts, and path-scoped auth to two named accounts.
 const aliasAccess = `{"name":"registry:quay.io:5000","type":"registry","registry":"quay.io:5000","scheme":"https","skipServerVerification":false,"access":[{"scope":"","authentication":{"authType":"docker","username":"root","password":"fixture"},"consumers":[{"type":"container"},{"type":"helm-chart"}]},{"scope":"team","authentication":{"authType":"docker","username":"named","password":"fixture"},"consumers":[{"type":"container","user":"workload"},{"type":"container","user":"svc"}]}]}`
+
+const workloadAccess = `{"name":"registry:quay.io:5000","type":"registry","registry":"quay.io:5000","scheme":"https","skipServerVerification":false,"access":[{"scope":"team","authentication":{"authType":"docker","username":"named","password":"fixture"},"consumers":[{"type":"container","user":"workload"}]}]}`
 
 // imageModeFixture lays out the image-mode aliases /root -> var/roothome,
 // /home -> var/home and /srv -> var/srv beneath a test root.
@@ -99,5 +102,59 @@ func TestRegistryAuthFollowsTrustedHomeAliases(t *testing.T) {
 		linked, err := os.Readlink(filepath.Join(root, name))
 		require.NoError(err)
 		require.Equal(target, linked)
+	}
+}
+
+func TestRegistryAuthKeepsFileWhenHomeMovesBetweenAliases(t *testing.T) {
+	testCases := []struct {
+		name    string
+		prepare bool
+	}{
+		{name: "When an update moves the home to an alias it should keep the file through preparation and sync", prepare: true},
+		{name: "When a sync without preparation moves the home to an alias it should keep the file"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			root := imageModeFixture(t)
+			home := "/var/home/workload"
+			lookup := func(name v1beta1.Username) (userutil.Account, error) {
+				if name != "workload" {
+					return userutil.Account{}, fs.ErrNotExist
+				}
+				uid, gid := uint32(os.Geteuid()), uint32(os.Getegid()) //nolint:gosec // effective IDs are nonnegative
+				return userutil.Account{UID: uid, GID: gid, HomeDir: home}, nil
+			}
+			mgr := registryconfig.NewManager(fileio.NewReadWriterFactory(root), dataDir, registryconfig.WithAccountLookup(lookup))
+			t.Cleanup(func() { require.NoError(mgr.Cleanup()) })
+			file := filepath.Join(root, "var/home/workload/.config/containers/auth.json")
+			want := map[string]string{"quay.io:5000/team": "named:fixture"}
+			current := spec(t, workloadAccess)
+			require.NoError(syncError(mgr.Sync(t.Context(), current)))
+			assertAuth(t, file, want)
+
+			home = "/home/workload"
+			desired := spec(t, workloadAccess)
+			if tc.prepare {
+				require.NoError(mgr.BeforeUpdate(t.Context(), current, desired))
+				assertAuth(t, file, want)
+			}
+			paths, err := mgr.Sync(t.Context(), desired)
+			require.NoError(err)
+			require.Equal([]string{live(home)}, paths)
+			require.NoError(mgr.AfterUpdate(t.Context(), desired))
+			assertAuth(t, file, want)
+
+			data, err := os.ReadFile(filepath.Join(root, dataDir, "registry-config/outputs.json"))
+			require.NoError(err)
+			var record struct {
+				Outputs []struct {
+					Path string `json:"path"`
+				} `json:"outputs"`
+			}
+			require.NoError(json.Unmarshal(data, &record))
+			require.Len(record.Outputs, 1)
+			require.Equal(live(home), record.Outputs[0].Path)
+		})
 	}
 }
