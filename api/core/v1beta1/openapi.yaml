@@ -9620,6 +9620,9 @@ components:
         supported:
           type: boolean
           description: Whether firmware management is supported on the device.
+        acquisitionReady:
+          type: boolean
+          description: Whether the current boot can run firmware acquisition under an approved acquisition profile. Requires support API version 2. This does not authorize apply.
         profile:
           type: string
           description: Firmware profile detected for the device hardware, when known.
@@ -9657,6 +9660,10 @@ components:
           type: string
           minLength: 1
           description: Digest of the immutable delivery image of the updater release.
+        descriptorDigest:
+          type: string
+          pattern: '^sha256:[a-f0-9]{64}$'
+          description: Digest of the exact approved release descriptor reported for acquisition.
         protocol:
           type: integer
           description: Version of the firmware workflow protocol that the updater release implements.

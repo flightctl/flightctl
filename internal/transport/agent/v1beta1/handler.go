@@ -59,51 +59,27 @@ func NewAgentTransportHandler(
 }
 
 // (GET /api/v1/devices/{name}/rendered)
-func (s *AgentTransportHandler) GetRenderedDevice(w http.ResponseWriter, r *http.Request, name string, params api.GetRenderedDeviceParams) {
+func (s *AgentTransportHandler) GetRenderedDevice(w http.ResponseWriter, r *http.Request, name string, params agentapi.GetRenderedDeviceParams) {
+	if !s.authorizePolicyDevice(w, r, name) {
+		return
+	}
 	ctx := r.Context()
-
-	// Extract device fingerprint from context (set by middleware)
-	val := ctx.Value(consts.IdentityCtxKey)
-	if val == nil {
-		s.log.Error("agent identity is missing from context")
-		status := api.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
-		s.SetResponse(w, status, status)
-		return
+	agentParams := device.AgentRenderedDeviceParams{
+		GetRenderedDeviceParams: domain.GetRenderedDeviceParams{KnownRenderedVersion: params.KnownRenderedVersion},
+		FirmwareBootID:          params.FirmwareBootID,
+		FirmwareReportSequence:  params.FirmwareReportSequence,
 	}
-	identity, ok := val.(*middleware.AgentIdentity)
-	if !ok || identity == nil {
-		s.log.Error("invalid agent identity type in context")
-		status := api.StatusInternalServerError(http.StatusText(http.StatusInternalServerError))
-		s.SetResponse(w, status, status)
-		return
-	}
-	fingerprint := identity.GetUsername() // This is the device fingerprint for agents
-
-	// Validate that the authenticated device matches the requested device name
-	if fingerprint != name {
-		s.log.Errorf("attempt to access device %q with certificate fingerprint %q has been detected", name, fingerprint)
-		status := api.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
-		s.SetResponse(w, status, status)
-		return
-	}
-
 	org := transport.OrgIDFromContext(ctx)
 	checkPolicy := r.Header.Get(agentapi.CheckFirmwarePolicyHeader) == "true"
-	if checkPolicy && identity.GetOrgID() != org.String() {
-		s.SetResponse(w, nil, api.StatusForbidden("authenticated organization does not match request"))
-		return
-	}
-
-	domainParams := s.converter.Device().GetRenderedParamsToDomain(params)
 	var (
-		body           *domain.Device
+		body           *device.AgentRenderedDevice
 		status         domain.Status
 		policyRequired bool
 	)
 	if checkPolicy {
 		// Derive the startup signal from the rendered-path load. Timed-out
 		// long polls still perform that one load when the check is requested.
-		body, policyRequired, status = s.device.GetRenderedDeviceWithFirmwarePolicyCheck(ctx, org, fingerprint, domainParams)
+		body, policyRequired, status = s.device.GetAgentRenderedDeviceWithFirmwarePolicyCheck(ctx, org, name, agentParams)
 		switch status.Code {
 		case http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusConflict:
 			if policyRequired {
@@ -111,9 +87,19 @@ func (s *AgentTransportHandler) GetRenderedDevice(w http.ResponseWriter, r *http
 			}
 		}
 	} else {
-		body, status = s.device.GetRenderedDevice(ctx, org, fingerprint, domainParams)
+		body, status = s.device.GetAgentRenderedDevice(ctx, org, name, agentParams)
 	}
-	apiResult := s.converter.Device().FromDomain(body)
+	if body == nil {
+		s.SetResponse(w, nil, status)
+		return
+	}
+	apiResult := struct {
+		*api.Device
+		FirmwareTransport json.RawMessage `json:"firmwareTransport,omitempty"`
+	}{s.converter.Device().FromDomain(body.Device), body.FirmwareTransport}
+	if len(body.FirmwareTransport) != 0 {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	s.SetResponse(w, apiResult, status)
 }
 

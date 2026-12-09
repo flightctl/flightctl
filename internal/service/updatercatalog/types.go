@@ -14,11 +14,13 @@ type AdministratorConfig struct {
 }
 
 type ReleaseBinding struct {
-	Name             string              `json:"name" yaml:"name"`
-	Version          string              `json:"version" yaml:"version"`
-	PackageDigest    string              `json:"packageDigest" yaml:"packageDigest"`
-	Publisher        PublisherBinding    `json:"publisher" yaml:"publisher"`
-	Protocol         int                 `json:"protocol" yaml:"protocol"`
+	Name                    string           `json:"name" yaml:"name"`
+	Version                 string           `json:"version" yaml:"version"`
+	PackageDigest           string           `json:"packageDigest" yaml:"packageDigest"`
+	Publisher               PublisherBinding `json:"publisher" yaml:"publisher"`
+	Protocol                int              `json:"protocol" yaml:"protocol"`
+	AcquisitionContinuation bool             `json:"acquisitionContinuation,omitempty" yaml:"acquisitionContinuation,omitempty"`
+
 	Schemas          SchemaBundle        `json:"schemas" yaml:"schemas"`
 	Dependencies     []RuntimeDependency `json:"dependencies" yaml:"dependencies"`
 	Access           *PhaseAccess        `json:"access" yaml:"access"`

@@ -125,6 +125,22 @@ func (_d *TracedDeviceService) ForceUpdateServerSideDeviceStatus(ctx context.Con
 	return err
 }
 
+func (_d *TracedDeviceService) GetAgentRenderedDevice(ctx context.Context, orgId uuid.UUID, name string, params AgentRenderedDeviceParams) (ap1 *AgentRenderedDevice, s1 domain.Status) {
+	ctx, span := startSpan(ctx, "GetAgentRenderedDevice")
+
+	ap1, s1 = _d.inner.GetAgentRenderedDevice(ctx, orgId, name, params)
+	endSpan(span, s1)
+	return ap1, s1
+}
+
+func (_d *TracedDeviceService) GetAgentRenderedDeviceWithFirmwarePolicyCheck(ctx context.Context, orgId uuid.UUID, name string, params AgentRenderedDeviceParams) (ap1 *AgentRenderedDevice, b1 bool, s1 domain.Status) {
+	ctx, span := startSpan(ctx, "GetAgentRenderedDeviceWithFirmwarePolicyCheck")
+
+	ap1, b1, s1 = _d.inner.GetAgentRenderedDeviceWithFirmwarePolicyCheck(ctx, orgId, name, params)
+	endSpan(span, s1)
+	return ap1, b1, s1
+}
+
 func (_d *TracedDeviceService) GetDevice(ctx context.Context, orgId uuid.UUID, name string) (dp1 *domain.Device, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "GetDevice")
 

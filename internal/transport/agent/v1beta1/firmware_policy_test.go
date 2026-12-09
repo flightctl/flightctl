@@ -9,7 +9,6 @@ import (
 	"time"
 
 	agentapi "github.com/flightctl/flightctl/api/agent/v1beta1"
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	convert "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	"github.com/flightctl/flightctl/internal/api_server/middleware"
 	"github.com/flightctl/flightctl/internal/consts"
@@ -80,7 +79,7 @@ func TestRenderedFirmwarePolicySignalAuthentication(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
 			req.Header.Set(agentapi.CheckFirmwarePolicyHeader, "true")
 			w := httptest.NewRecorder()
-			handler.GetRenderedDevice(w, req, tc.device, api.GetRenderedDeviceParams{})
+			handler.GetRenderedDevice(w, req, tc.device, agentapi.GetRenderedDeviceParams{})
 			require.Equal(t, tc.status, w.Code)
 			require.Empty(t, w.Header().Get(agentapi.FirmwarePolicyRequiredHeader))
 		})

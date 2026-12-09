@@ -178,6 +178,37 @@ func (mr *MockServiceMockRecorder) ForceUpdateServerSideDeviceStatus(ctx, orgId,
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ForceUpdateServerSideDeviceStatus", reflect.TypeOf((*MockService)(nil).ForceUpdateServerSideDeviceStatus), ctx, orgId, name)
 }
 
+// GetAgentRenderedDevice mocks base method.
+func (m *MockService) GetAgentRenderedDevice(ctx context.Context, orgId uuid.UUID, name string, params AgentRenderedDeviceParams) (*AgentRenderedDevice, domain.Status) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetAgentRenderedDevice", ctx, orgId, name, params)
+	ret0, _ := ret[0].(*AgentRenderedDevice)
+	ret1, _ := ret[1].(domain.Status)
+	return ret0, ret1
+}
+
+// GetAgentRenderedDevice indicates an expected call of GetAgentRenderedDevice.
+func (mr *MockServiceMockRecorder) GetAgentRenderedDevice(ctx, orgId, name, params any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAgentRenderedDevice", reflect.TypeOf((*MockService)(nil).GetAgentRenderedDevice), ctx, orgId, name, params)
+}
+
+// GetAgentRenderedDeviceWithFirmwarePolicyCheck mocks base method.
+func (m *MockService) GetAgentRenderedDeviceWithFirmwarePolicyCheck(ctx context.Context, orgId uuid.UUID, name string, params AgentRenderedDeviceParams) (*AgentRenderedDevice, bool, domain.Status) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetAgentRenderedDeviceWithFirmwarePolicyCheck", ctx, orgId, name, params)
+	ap1, _ := ret[0].(*AgentRenderedDevice)
+	b1, _ := ret[1].(bool)
+	s1, _ := ret[2].(domain.Status)
+	return ap1, b1, s1
+}
+
+// GetAgentRenderedDeviceWithFirmwarePolicyCheck indicates an expected call of this method.
+func (mr *MockServiceMockRecorder) GetAgentRenderedDeviceWithFirmwarePolicyCheck(ctx, orgId, name, params any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAgentRenderedDeviceWithFirmwarePolicyCheck", reflect.TypeOf((*MockService)(nil).GetAgentRenderedDeviceWithFirmwarePolicyCheck), ctx, orgId, name, params)
+}
+
 // GetDevice mocks base method.
 func (m *MockService) GetDevice(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, domain.Status) {
 	m.ctrl.T.Helper()

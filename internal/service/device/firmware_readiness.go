@@ -6,9 +6,14 @@ import (
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/samber/lo"
 )
 
 var errFirmwareReportSequenceConflict = errors.New("status.firmware: stale report or conflicting report sequence")
+
+func reportsAcquisitionReady(report *domain.FirmwareStatus) bool {
+	return report != nil && report.Support != nil && report.Support.ApiVersion == 2 && lo.FromPtr(report.Support.AcquisitionReady)
+}
 
 func checkFirmwareReportSequence(stored, reported *domain.FirmwareStatus) error {
 	if stored == nil || reported == nil || stored.ReportSequence == nil || reported.ReportSequence == nil {

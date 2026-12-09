@@ -2,6 +2,7 @@ package device
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -73,7 +74,8 @@ func EmitDeviceUpdatedEvent(ctx context.Context, eventsService events.Service, l
 	// Spec changes must trigger ResourceUpdated even when Generation is missing/unchanged
 	// on the before/after snapshots (render tasks key off UpdatedFields=Spec).
 	updateDetails = ensureSpecUpdatedField(updateDetails, oldDevice, newDevice)
-	if domain.DeviceRequiresFirmwareHold(oldDevice) != domain.DeviceRequiresFirmwareHold(newDevice) {
+	if domain.DeviceRequiresFirmwareHold(oldDevice) != domain.DeviceRequiresFirmwareHold(newDevice) ||
+		acquisitionReadinessChanged(storedFirmwareStatus(oldDevice), storedFirmwareStatus(newDevice)) {
 		updateDetails = ensureUpdatedField(updateDetails, domain.UpdatedFieldStatusFirmware)
 	}
 	// Fleet matching needs an explicit gate-change field when the agent reports
@@ -98,6 +100,13 @@ func EmitDeviceUpdatedEvent(ctx context.Context, eventsService events.Service, l
 	if holdStandalone {
 		emitStandalonePrepareDeltas(ctx, eventsService, log, orgId, name, newDevice)
 	}
+}
+
+func acquisitionReadinessChanged(before, after *domain.FirmwareStatus) bool {
+	if !reportsAcquisitionReady(before) && !reportsAcquisitionReady(after) {
+		return false
+	}
+	return before == nil || after == nil || before.BootID != after.BootID || !reflect.DeepEqual(before.Support, after.Support)
 }
 
 func hasFleetOwner(device *domain.Device) bool {

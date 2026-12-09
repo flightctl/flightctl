@@ -42,6 +42,7 @@ var encryptionRegistry = []EncryptedField{
 	{domain.DeviceKind, []string{"RenderedConfig"}},
 	{domain.DeviceKind, []string{"RenderedConfigResources"}},
 	{domain.DeviceKind, []string{"RenderedApplications"}},
+	{domain.DeviceKind, []string{"RenderedFirmware"}},
 	{EnrollmentHookNotifySecretKind, []string{"BearerToken"}},
 }
 

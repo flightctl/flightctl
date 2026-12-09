@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 
-	. "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/go-chi/chi/v5"
 	"github.com/oapi-codegen/runtime"
 )
@@ -253,6 +252,32 @@ func (siw *ServerInterfaceWrapper) GetRenderedDevice(w http.ResponseWriter, r *h
 			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "knownRenderedVersion"})
 		} else {
 			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "knownRenderedVersion", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "firmwareBootID" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "firmwareBootID", r.URL.Query(), &params.FirmwareBootID, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "firmwareBootID"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "firmwareBootID", Err: err})
+		}
+		return
+	}
+
+	// ------------- Optional query parameter "firmwareReportSequence" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "firmwareReportSequence", r.URL.Query(), &params.FirmwareReportSequence, runtime.BindQueryParameterOptions{Type: "integer", Format: "int64"})
+	if err != nil {
+		var requiredError *runtime.RequiredParameterError
+		if errors.As(err, &requiredError) {
+			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "firmwareReportSequence"})
+		} else {
+			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "firmwareReportSequence", Err: err})
 		}
 		return
 	}

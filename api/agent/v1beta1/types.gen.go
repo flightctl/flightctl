@@ -7,6 +7,18 @@ import (
 	externalRef0 "github.com/flightctl/flightctl/api/core/v1beta1"
 )
 
+// Defines values for FirmwareTransportApiVersion.
+const (
+	FirmwareTransportv1 FirmwareTransportApiVersion = "firmware-transport/v1"
+)
+
+// Defines values for FirmwareTransportAuthModes.
+const (
+	Basic     FirmwareTransportAuthModes = "basic"
+	Bearer    FirmwareTransportAuthModes = "bearer"
+	ClientTLS FirmwareTransportAuthModes = "clientTLS"
+)
+
 // FirmwarePolicy Private updater authorization view. The canonical document is bounded to 8 MiB before base64 encoding and its digest binds all retained evidence.
 type FirmwarePolicy struct {
 	// Digest SHA-256 of the exact canonical document bytes.
@@ -28,6 +40,53 @@ type FirmwarePolicyReceipt struct {
 	Revision int64 `json:"revision"`
 }
 
+// FirmwareTransport defines model for FirmwareTransport.
+type FirmwareTransport struct {
+	ApiVersion FirmwareTransportApiVersion `json:"apiVersion"`
+	Sources    []FirmwareTransportSource   `json:"sources"`
+}
+
+// FirmwareTransportApiVersion defines model for FirmwareTransport.ApiVersion.
+type FirmwareTransportApiVersion string
+
+// FirmwareTransportAuth defines model for FirmwareTransportAuth.
+type FirmwareTransportAuth struct {
+	Modes    []FirmwareTransportAuthModes `json:"modes"`
+	Password *string                      `json:"password,omitempty"`
+	TlsCrt   *string                      `json:"tlsCrt,omitempty"`
+	TlsKey   *string                      `json:"tlsKey,omitempty"`
+	Token    *string                      `json:"token,omitempty"`
+	Username *string                      `json:"username,omitempty"`
+}
+
+// FirmwareTransportAuthModes defines model for FirmwareTransportAuth.Modes.
+type FirmwareTransportAuthModes string
+
+// FirmwareTransportSource defines model for FirmwareTransportSource.
+type FirmwareTransportSource struct {
+	Auth       *FirmwareTransportAuth `json:"auth,omitempty"`
+	CaCrt      *string                `json:"caCrt,omitempty"`
+	Repository string                 `json:"repository"`
+	Url        string                 `json:"url"`
+}
+
+// RenderedDevice An admitted Device and its private, acquisition-only firmware transport when authorized.
+type RenderedDevice struct {
+	// ApiVersion APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources.
+	ApiVersion        externalRef0.ApiVersion `json:"apiVersion"`
+	FirmwareTransport *FirmwareTransport      `json:"firmwareTransport,omitempty"`
+	Kind              string                  `json:"kind"`
+
+	// Metadata ObjectMeta is metadata that all persisted resources must have, which includes all objects users must create.
+	Metadata externalRef0.ObjectMeta `json:"metadata"`
+
+	// Spec DeviceSpec describes a device.
+	Spec *externalRef0.DeviceSpec `json:"spec,omitempty"`
+
+	// Status DeviceStatus represents information about the status of a device. Status may trail the actual state of a device.
+	Status *externalRef0.DeviceStatus `json:"status,omitempty"`
+}
+
 // GetFirmwarePolicyParams defines parameters for GetFirmwarePolicy.
 type GetFirmwarePolicyParams struct {
 	// KnownRevision Last durably accepted policy revision, paired with knownDigest.
@@ -41,6 +100,12 @@ type GetFirmwarePolicyParams struct {
 type GetRenderedDeviceParams struct {
 	// KnownRenderedVersion The last known renderedVersion.
 	KnownRenderedVersion *string `form:"knownRenderedVersion,omitempty" json:"knownRenderedVersion,omitempty"`
+
+	// FirmwareBootID Boot ID in the latest accepted acquisition readiness report.
+	FirmwareBootID *string `form:"firmwareBootID,omitempty" json:"firmwareBootID,omitempty"`
+
+	// FirmwareReportSequence Sequence of the latest accepted acquisition readiness report.
+	FirmwareReportSequence *int64 `form:"firmwareReportSequence,omitempty" json:"firmwareReportSequence,omitempty"`
 }
 
 // CreateCertificateSigningRequestJSONRequestBody defines body for CreateCertificateSigningRequest for application/json ContentType.

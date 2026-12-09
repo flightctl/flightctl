@@ -13,6 +13,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/healthchecker"
 	"github.com/flightctl/flightctl/internal/kvstore"
@@ -51,10 +52,16 @@ type DeviceServiceHandler struct {
 	policyWait        time.Duration
 	descriptors       common.ApprovedDescriptorProvider
 	getRepository     common.RepositoryGetter
+	acquisition       []firmwarepolicy.AcquisitionAuthorization
 }
 
 // HandlerOption configures optional dependencies of a DeviceServiceHandler.
 type HandlerOption func(*DeviceServiceHandler)
+
+// WithFirmwareAcquisition permits acquisition on explicitly qualified devices.
+func WithFirmwareAcquisition(allowed []firmwarepolicy.AcquisitionAuthorization) HandlerOption {
+	return func(h *DeviceServiceHandler) { h.acquisition = slices.Clone(allowed) }
+}
 
 // WithApprovedDescriptorProvider sets the source of approved firmware updater
 // releases. Without it, every lookup reports the releases as unavailable.
@@ -638,6 +645,9 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 		return nil, domain.StatusBadRequest("device status is required")
 	}
 	suppliedFirmware := incomingDevice.Status.Firmware
+	if !refreshLastSeen && reportsAcquisitionReady(suppliedFirmware) {
+		return nil, domain.StatusForbidden("firmware acquisition readiness must be reported by the Device")
+	}
 	if suppliedFirmware != nil && suppliedFirmware.ReportSequence == nil {
 		return nil, domain.StatusBadRequest("status.firmware.reportSequence is required for a full firmware report")
 	}
@@ -848,6 +858,10 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 	if err := applyFirmwareStatusPatchOutcome(firmwareOutcome, storedFirmwareStatus(current), patched, patch); err != nil {
 		return nil, err
 	}
+	if !refreshLastSeen && reportsAcquisitionReady(storedFirmwareStatus(patched)) &&
+		!common.FirmwareStatusEqual(storedFirmwareStatus(current), storedFirmwareStatus(patched)) {
+		return nil, errors.New("firmware acquisition readiness must be reported by the Device")
+	}
 	common.NilOutManagedObjectMetaProperties(&patched.Metadata)
 	patched.Metadata.ResourceVersion = nil
 	return patched, nil
@@ -1007,15 +1021,17 @@ func allowedAgentEnrollmentHooksOutcome(before, after *domain.Condition) bool {
 }
 
 func (h *DeviceServiceHandler) GetRenderedDevice(ctx context.Context, orgId uuid.UUID, name string, params domain.GetRenderedDeviceParams) (*domain.Device, domain.Status) {
-	device, _, status := h.getRenderedDevice(ctx, orgId, name, params, false)
+	device, _, status := h.getRenderedDevice(ctx, orgId, name, params, false, h.deviceStore.GetRendered)
 	return device, status
 }
 
 func (h *DeviceServiceHandler) GetRenderedDeviceWithFirmwarePolicyCheck(ctx context.Context, orgId uuid.UUID, name string, params domain.GetRenderedDeviceParams) (*domain.Device, bool, domain.Status) {
-	return h.getRenderedDevice(ctx, orgId, name, params, true)
+	return h.getRenderedDevice(ctx, orgId, name, params, true, h.deviceStore.GetRendered)
 }
 
-func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid.UUID, name string, params domain.GetRenderedDeviceParams, checkFirmwarePolicy bool) (*domain.Device, bool, domain.Status) {
+type renderedDeviceReader func(context.Context, uuid.UUID, string, *string, string) (*domain.Device, error)
+
+func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid.UUID, name string, params domain.GetRenderedDeviceParams, checkFirmwarePolicy bool, read renderedDeviceReader) (*domain.Device, bool, domain.Status) {
 	var (
 		kvRenderedVersion       string
 		kvSpecUpdated           bool
@@ -1071,7 +1087,9 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 		}
 	}
 
-	result, err := h.loadRenderedDevice(ctx, orgId, name)
+	// Gate on the existing rendered-device read so idle long-polls keep returning
+	// 204 without an extra store round-trip.
+	result, err := read(ctx, orgId, name, nil, h.agentEndpoint)
 	if err != nil {
 		if checkFirmwarePolicy {
 			return h.firmwarePolicyWhenRenderedUnavailable(ctx, orgId, name, err)
@@ -1493,20 +1511,20 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 				return flterrors.ErrResourceVersionConflict
 			}
 		}
-		if domain.DeviceRequiresFirmwareHold(device) {
+		firmware, acquire, err := h.renderFirmwareTransport(ctx, orgId, name, device)
+		if err != nil {
+			return err
+		}
+		if domain.DeviceRequiresFirmwareHold(device) && !acquire {
 			held = true
 			_, _, err := h.holdForFirmware(ctx, orgId, device)
 			wrote = err == nil
 			return err
 		}
 
-		var renderedUpdatePolicy *domain.DeviceUpdatePolicySpec
-		if device.Spec != nil {
-			var cloneErr error
-			renderedUpdatePolicy, cloneErr = store.CloneJSON(device.Spec.UpdatePolicy)
-			if cloneErr != nil {
-				return cloneErr
-			}
+		renderedUpdatePolicy, err := cloneRenderedUpdatePolicy(device)
+		if err != nil {
+			return err
 		}
 		candidate := &devicestore.DeviceRendered{
 			Config:          renderedConfig,
@@ -1514,11 +1532,9 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 			ConfigResources: renderedConfigResources,
 			OsImage:         osImage,
 			UpdatePolicy:    renderedUpdatePolicy,
+			Firmware:        firmware,
 		}
-		if osHints != nil {
-			candidate.DeltaImage = osHints.DeltaImage
-			candidate.DeltaEstimates = &devicestore.DeviceDeltaEstimates{OSDeltaSize: osHints.DeltaSize, ApplicationDeltaSizes: osHints.AppDeltaSizes}
-		}
+		setRenderedOSHints(candidate, osHints)
 		input := gateInput{Device: device, Candidate: candidate, StoredRendered: m.StoredRendered}
 		missing, err := missingCapabilities(input, definitions, capabilityGates)
 		if err != nil {

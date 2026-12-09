@@ -108,6 +108,40 @@ var _ = Describe("DeviceStore create", func() {
 		Expect(testdb.DeleteTestDB(ctx, log, cfg, db, dbName)).To(Succeed())
 	})
 
+	It("When a firmware binding is rendered it should encrypt it and keep it out of Device conversion", func() {
+		const name = "rendered-firmware"
+		const payload = `{"binding":{"sources":[{"auth":{"token":"firmware-store-canary"}}]}}`
+		device := &domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr(name), Annotations: &map[string]string{domain.DeviceAnnotationRenderedVersion: "1"}}, Spec: &domain.DeviceSpec{}}
+		_, err := devStore.Create(ctx, orgId, device, &devicestore.DeviceRendered{Firmware: json.RawMessage(payload)})
+		Expect(err).ToNot(HaveOccurred())
+		var row model.Device
+		Expect(db.First(&row, "org_id = ? AND name = ?", orgId, name).Error).To(Succeed())
+		Expect(row.RenderedFirmware).NotTo(BeNil())
+		Expect(string(row.RenderedFirmware.Data)).To(ContainSubstring("enc:v1:default:"))
+		Expect(string(row.RenderedFirmware.Data)).NotTo(ContainSubstring("firmware-store-canary"))
+		snapshot, err := devStore.GetRenderedSnapshot(ctx, orgId, name, nil)
+		Expect(err).ToNot(HaveOccurred())
+		data, err := json.Marshal(snapshot.Device)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(string(data)).NotTo(ContainSubstring("firmware-store-canary"))
+		private, err := snapshot.DecryptFirmware(ctx)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(string(private)).To(MatchJSON(payload))
+
+		_, _, _, err = devStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
+			(*m.Device.Metadata.Annotations)[domain.DeviceAnnotationRenderedVersion] = "2"
+			m.Rendered = &devicestore.DeviceRendered{}
+			return nil
+		})
+		Expect(err).ToNot(HaveOccurred())
+		snapshot, err = devStore.GetRenderedSnapshot(ctx, orgId, name, nil)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(snapshot.Device.Version()).To(Equal("2"))
+		private, err = snapshot.DecryptFirmware(ctx)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(private).To(BeEmpty())
+	})
+
 	It("When rendered resources are published it should encrypt them and reject partial writes", func() {
 		const payload = `[{"name":"registry:quay.io","type":"registry","registry":"quay.io","scheme":"https","skipServerVerification":false,"access":[{"scope":"","authentication":{"authType":"docker","username":"device","password":"resource-store-sentinel"},"consumers":[{"type":"os"}]}]}]`
 		const name = "rendered-resources"

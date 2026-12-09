@@ -320,6 +320,19 @@ paths:
           required: false
           schema:
             type: string
+        - name: firmwareBootID
+          in: query
+          description: Boot ID in the latest accepted acquisition readiness report.
+          schema:
+            type: string
+            minLength: 1
+        - name: firmwareReportSequence
+          in: query
+          description: Sequence of the latest accepted acquisition readiness report.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
       responses:
         "200":
           description: OK
@@ -329,7 +342,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Device'
+                $ref: '#/components/schemas/RenderedDevice'
         "202":
           description: Console state update without a rendered-spec revision.
           headers:
@@ -601,6 +614,73 @@ components:
       schema:
         type: boolean
   schemas:
+    RenderedDevice:
+      type: object
+      additionalProperties: false
+      description: An admitted Device and its private, acquisition-only firmware transport when authorized.
+      required: [apiVersion, kind, metadata]
+      properties:
+        apiVersion:
+          $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/ApiVersion'
+        kind:
+          type: string
+        metadata:
+          $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/ObjectMeta'
+        spec:
+          $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/DeviceSpec'
+        status:
+          $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/DeviceStatus'
+        firmwareTransport:
+          $ref: '#/components/schemas/FirmwareTransport'
+    FirmwareTransport:
+      type: object
+      additionalProperties: false
+      required: [apiVersion, sources]
+      properties:
+        apiVersion:
+          type: string
+          enum: [firmware-transport/v1]
+        sources:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/FirmwareTransportSource'
+    FirmwareTransportSource:
+      type: object
+      additionalProperties: false
+      required: [repository, url]
+      properties:
+        repository:
+          type: string
+        url:
+          type: string
+          format: uri
+        caCrt:
+          type: string
+        auth:
+          $ref: '#/components/schemas/FirmwareTransportAuth'
+    FirmwareTransportAuth:
+      type: object
+      additionalProperties: false
+      required: [modes]
+      properties:
+        modes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            type: string
+            enum: [basic, bearer, clientTLS]
+        username:
+          type: string
+        password:
+          type: string
+        token:
+          type: string
+        tlsCrt:
+          type: string
+        tlsKey:
+          type: string
     FirmwarePolicy:
       type: object
       additionalProperties: false

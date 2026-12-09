@@ -120,6 +120,9 @@ func (f *fakeDeviceStore) Delete(context.Context, uuid.UUID, string, store.Event
 func (f *fakeDeviceStore) GetRendered(context.Context, uuid.UUID, string, *string, string) (*domain.Device, error) {
 	panic("not implemented")
 }
+func (f *fakeDeviceStore) GetRenderedSnapshot(context.Context, uuid.UUID, string, *string) (*devicestore.RenderedSnapshot, error) {
+	panic("not implemented")
+}
 func (f *fakeDeviceStore) Healthcheck(context.Context, uuid.UUID, []string) error {
 	panic("not implemented")
 }

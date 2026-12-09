@@ -3,5 +3,14 @@ package client
 import agentapi "github.com/flightctl/flightctl/api/agent/v1beta1"
 
 type GetFirmwarePolicyParams = agentapi.GetFirmwarePolicyParams
+
+type GetRenderedDeviceParams = agentapi.GetRenderedDeviceParams
+
+type RenderedDevice = agentapi.RenderedDevice
+
+type CreateCertificateSigningRequestJSONRequestBody = agentapi.CreateCertificateSigningRequestJSONRequestBody
+type PatchDeviceStatusApplicationJSONPatchPlusJSONRequestBody = agentapi.PatchDeviceStatusApplicationJSONPatchPlusJSONRequestBody
+type ReplaceDeviceStatusJSONRequestBody = agentapi.ReplaceDeviceStatusJSONRequestBody
+type CreateEnrollmentRequestJSONRequestBody = agentapi.CreateEnrollmentRequestJSONRequestBody
 type FirmwarePolicy = agentapi.FirmwarePolicy
 type AcknowledgeFirmwarePolicyJSONRequestBody = agentapi.AcknowledgeFirmwarePolicyJSONRequestBody

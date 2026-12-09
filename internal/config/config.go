@@ -14,6 +14,7 @@ import (
 	authprovider "github.com/flightctl/flightctl/internal/auth/provider"
 	"github.com/flightctl/flightctl/internal/config/ca"
 	deltaconfig "github.com/flightctl/flightctl/internal/delta_worker/config"
+	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/org"
 	"github.com/flightctl/flightctl/internal/util"
 	"sigs.k8s.io/yaml"
@@ -28,29 +29,30 @@ const (
 
 type Config struct {
 	// FirmwareUpdaterCatalogFile is trusted administrator input; empty uses retained accepted state.
-	FirmwareUpdaterCatalogFile string                             `json:"firmwareUpdaterCatalogFile,omitempty"`
-	Database                   *dbConfig                          `json:"database,omitempty"`
-	Service                    *svcConfig                         `json:"service,omitempty"`
-	RemoteAccessService        *RemoteAccessServiceConfig         `json:"remoteAccessService,omitempty"`
-	ImageBuilderService        *ImageBuilderServiceConfig         `json:"imageBuilderService,omitempty"`
-	ImageBuilderWorker         *imageBuilderWorkerConfig          `json:"imageBuilderWorker,omitempty"`
-	Worker                     *workerConfig                      `json:"worker,omitempty"`
-	KV                         *kvConfig                          `json:"kv,omitempty"`
-	Alertmanager               *alertmanagerConfig                `json:"alertmanager,omitempty"`
-	Auth                       *authConfig                        `json:"auth,omitempty"`
-	Metrics                    *metricsConfig                     `json:"metrics,omitempty"`
-	CA                         *ca.Config                         `json:"ca,omitempty"`
-	Tracing                    *TracingConfig                     `json:"tracing,omitempty"`
-	Profiling                  *ProfilingConfig                   `json:"profiling,omitempty"`
-	GitOps                     *gitOpsConfig                      `json:"gitOps,omitempty"`
-	CryptoPolicy               *CryptoPolicyConfig                `json:"cryptoPolicy,omitempty"`
-	Periodic                   *periodicConfig                    `json:"periodic,omitempty"`
-	Organizations              *organizationsConfig               `json:"organizations,omitempty"`
-	TelemetryGateway           *telemetryGatewayConfig            `json:"telemetrygateway,omitempty"`
-	VulnerabilityReporting     *VulnerabilityConfig               `json:"vulnerabilityReporting,omitempty"`
-	DeltaGeneration            *deltaconfig.DeltaGenerationConfig `json:"deltaGeneration,omitempty"`
-	DependenciesSync           *DependenciesSyncConfig            `json:"dependenciesSync,omitempty"`
-	Encryption                 *EncryptionConfig                  `json:"encryption,omitempty"`
+	FirmwareUpdaterCatalogFile string                                    `json:"firmwareUpdaterCatalogFile,omitempty"`
+	FirmwareAcquisition        []firmwarepolicy.AcquisitionAuthorization `json:"firmwareAcquisition,omitempty"`
+	Database                   *dbConfig                                 `json:"database,omitempty"`
+	Service                    *svcConfig                                `json:"service,omitempty"`
+	RemoteAccessService        *RemoteAccessServiceConfig                `json:"remoteAccessService,omitempty"`
+	ImageBuilderService        *ImageBuilderServiceConfig                `json:"imageBuilderService,omitempty"`
+	ImageBuilderWorker         *imageBuilderWorkerConfig                 `json:"imageBuilderWorker,omitempty"`
+	Worker                     *workerConfig                             `json:"worker,omitempty"`
+	KV                         *kvConfig                                 `json:"kv,omitempty"`
+	Alertmanager               *alertmanagerConfig                       `json:"alertmanager,omitempty"`
+	Auth                       *authConfig                               `json:"auth,omitempty"`
+	Metrics                    *metricsConfig                            `json:"metrics,omitempty"`
+	CA                         *ca.Config                                `json:"ca,omitempty"`
+	Tracing                    *TracingConfig                            `json:"tracing,omitempty"`
+	Profiling                  *ProfilingConfig                          `json:"profiling,omitempty"`
+	GitOps                     *gitOpsConfig                             `json:"gitOps,omitempty"`
+	CryptoPolicy               *CryptoPolicyConfig                       `json:"cryptoPolicy,omitempty"`
+	Periodic                   *periodicConfig                           `json:"periodic,omitempty"`
+	Organizations              *organizationsConfig                      `json:"organizations,omitempty"`
+	TelemetryGateway           *telemetryGatewayConfig                   `json:"telemetrygateway,omitempty"`
+	VulnerabilityReporting     *VulnerabilityConfig                      `json:"vulnerabilityReporting,omitempty"`
+	DeltaGeneration            *deltaconfig.DeltaGenerationConfig        `json:"deltaGeneration,omitempty"`
+	DependenciesSync           *DependenciesSyncConfig                   `json:"dependenciesSync,omitempty"`
+	Encryption                 *EncryptionConfig                         `json:"encryption,omitempty"`
 }
 
 // CryptoPolicyConfig contains cryptographic policy configuration for all protocols.
