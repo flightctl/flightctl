@@ -18,6 +18,7 @@ import (
 	apiserver "github.com/flightctl/flightctl/internal/api_server"
 	"github.com/flightctl/flightctl/internal/api_server/versioning"
 	"github.com/flightctl/flightctl/internal/consts"
+	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
@@ -831,6 +832,54 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 			slices.Sort(refs)
 			return refs
 		}
+
+		It("When an approved release owns its desired state it should round-trip without Orin fields", func() {
+			config, err := firmwarecatalog.New()
+			Expect(err).NotTo(HaveOccurred())
+			release := config.Releases[0]
+			release.Name = "generic-firmware-fixture"
+			release.ConfigOnlyIntent = true
+			release.Schemas.Config.Bytes = `{"type":"object","additionalProperties":false,"required":["deviceId","repository"],
+				"properties":{"deviceId":{"type":"string","minLength":1},"repository":{"type":"string","minLength":1}}}`
+			release.Schemas.Config.Digest = firmwarepolicy.Hash([]byte(release.Schemas.Config.Bytes))
+			release.ReferencePaths = []catalogservice.ReferencePath{{Path: "repository", Kind: common.FirmwareReferenceArtifact}}
+			config.Releases = append(config.Releases, release)
+			st, err := catalogstore.NewStore(suite.DB)
+			Expect(err).NotTo(HaveOccurred())
+			provider, err := catalogservice.NewService(st)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = provider.Activate(ctx, config)
+			Expect(err).NotTo(HaveOccurred())
+			descriptors.fixture = provider
+
+			const desired = `{"intentMode":"updaterConfig","retryGeneration":0,"updater":{"name":"generic-firmware-fixture","version":"0.1.0",
+				"config":{"deviceId":"example-device","repository":"firmware-artifacts"}}}`
+			code, body := send(http.MethodPost, "/devices", deviceBody("generic-intent", desired))
+			Expect(code).To(Equal(http.StatusCreated), body)
+			Expect(member(read("/devices/generic-intent"), "spec", "firmware")).To(Equal(decodedJSON(desired)))
+			Expect(deviceRefs("generic-intent")).To(ConsistOf("config-http", "firmware-artifacts"))
+			status := deviceSvc.UpdateRenderedDevice(ctx, orgId, "generic-intent", "[]", "[]", "generic-fixture", "", "", nil, false, nil)
+			Expect(deviceservice.IsFirmwareHold(status)).To(BeTrue(), status.Message)
+
+			code, body = send(http.MethodPost, "/fleets", fleetBody("generic-intent", desired))
+			Expect(code).To(Equal(http.StatusCreated), body)
+			Expect(member(read("/fleets/generic-intent"), "spec", "template", "spec", "firmware")).To(Equal(decodedJSON(desired)))
+
+			for _, tc := range []struct{ input, reason string }{
+				{strings.Replace(desired, "generic-firmware-fixture", "nvidia-orin", 1), "requires profile"},
+				{strings.Replace(desired, "firmware-artifacts", "other-signatures", 1), "repository"},
+				{strings.Replace(desired, "deviceId", "unapprovedField", 1), "deviceId"},
+			} {
+				code, body := send(http.MethodPost, "/devices", deviceBody("invalid-generic-intent", tc.input))
+				Expect(code).To(Equal(http.StatusBadRequest), body)
+				Expect(body).To(ContainSubstring(tc.reason))
+			}
+
+			code, body = send(http.MethodPatch, "/devices/generic-intent",
+				`[{"op":"add","path":"/spec/firmware/overlays","value":[]}]`)
+			Expect(code).To(Equal(http.StatusBadRequest), body)
+			Expect(member(read("/devices/generic-intent"), "spec", "firmware")).To(Equal(decodedJSON(desired)))
+		})
 
 		It("When a device with every firmware field is created, replaced and patched over HTTP it should read back every field exactly", func() {
 			code, body := send(http.MethodPost, "/devices", deviceBody("device-full", fullFirmwareJSON))

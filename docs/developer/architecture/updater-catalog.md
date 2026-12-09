@@ -41,6 +41,16 @@ protocol, schemas, dependencies, phase access, finite execution limits, budget
 keys, and permitted configuration paths. Changes to these bindings require a new
 release identity. A descriptor by itself never grants current authorization.
 
+An updater release can opt into the experimental config-only intent mode by
+setting `configOnlyIntent: true` in its approved descriptor. A Device or Fleet
+selects that release with `spec.firmware.intentMode: updaterConfig` (under the
+Device template for a Fleet) and puts the desired state in `updater.config`.
+The release's closed config schema still governs validation, templating, and
+Repository references. Config-only intent omits the firmware profile, components,
+and overlays. Existing releases use those fields and omit `intentMode`.
+The new mode is available for admission and storage. Firmware delivery and
+execution remain subject to the existing hold.
+
 Publisher policy version 1 supports keyed `sigstoreSigned` with embedded base64
 PKIX PEM public-key data and an `exactRepository` signed identity. The repository
 must be explicit and contain no tag or digest. Key paths, keyless policy, and

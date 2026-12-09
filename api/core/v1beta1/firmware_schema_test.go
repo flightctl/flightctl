@@ -190,6 +190,40 @@ func TestFirmwareSchemasValidateUnknownFieldsByObject(t *testing.T) {
 	}
 }
 
+func TestFirmwareIntentModes(t *testing.T) {
+	spec, err := GetSpec()
+	require.NoError(t, err)
+	schema := spec.Components.Schemas["FirmwareSpec"].Value
+	for _, tc := range []struct {
+		name, fields string
+		valid        bool
+	}{
+		{"When config owns intent it needs no Orin fields", `,"intentMode":"updaterConfig"`, true},
+		{"When the mode is omitted it requires legacy fields", "", false},
+		{"When config intent includes a profile it rejects the mixture", `,"intentMode":"updaterConfig","profile":"orin"`, false},
+		{"When config intent includes components it rejects the mixture", `,"intentMode":"updaterConfig","components":[]`, false},
+		{"When config intent includes an empty overlays list it rejects the mixture", `,"intentMode":"updaterConfig","overlays":[]`, false},
+		{"When the mode is unknown it should reject it", `,"intentMode":"unknown"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := `{"updater":{"name":"fixture","version":"1","config":{"device":"demo"}}` + tc.fields + "}"
+			err := schema.VisitJSON(decodeFirmwareJSON(t, raw))
+			var f FirmwareSpec
+			require.NoError(t, json.Unmarshal([]byte(raw), &f))
+			if tc.valid {
+				require.NoError(t, err)
+				require.Empty(t, f.Validate(false))
+				encoded, err := json.Marshal(f)
+				require.NoError(t, err)
+				require.JSONEq(t, raw, string(encoded))
+			} else {
+				require.Error(t, err)
+				require.NotEmpty(t, f.Validate(false))
+			}
+		})
+	}
+}
+
 func TestFirmwareSchemaFieldConstraints(t *testing.T) {
 	roots := firmwareRootSchemas(t)
 	componentNamePattern := `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`
@@ -207,7 +241,7 @@ func TestFirmwareSchemaFieldConstraints(t *testing.T) {
 		minimum   *float64
 		def       any
 	}{
-		{path: "spec.firmware", typ: openapi3.TypeObject, required: []string{"profile", "updater", "components", "overlays"}},
+		{path: "spec.firmware", typ: openapi3.TypeObject, required: []string{"updater"}},
 		{path: "spec.firmware.retryGeneration", typ: openapi3.TypeInteger, format: "int64", minimum: lo.ToPtr(0.0), def: 0.0},
 		{path: "spec.firmware.profile", typ: openapi3.TypeString, minLength: 1},
 		{path: "spec.firmware.updater", typ: openapi3.TypeObject, required: []string{"name", "version", "config"}},

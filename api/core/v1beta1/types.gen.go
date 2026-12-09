@@ -412,6 +412,11 @@ const (
 	FirmwareComponentTypeOverlay  FirmwareComponentType = "overlay"
 )
 
+// Defines values for FirmwareSpecIntentMode.
+const (
+	FirmwareIntentModeUpdaterConfig FirmwareSpecIntentMode = "updaterConfig"
+)
+
 // Defines values for FleetRolloutBatchCompletedDetailsDetailType.
 const (
 	FleetRolloutBatchCompleted FleetRolloutBatchCompletedDetailsDetailType = "FleetRolloutBatchCompleted"
@@ -1826,7 +1831,7 @@ type DeviceSpec struct {
 	// Decommissioning Metadata about a device decommissioning request.
 	Decommissioning *DeviceDecommission `json:"decommissioning,omitempty"`
 
-	// Firmware FirmwareSpec declares the desired firmware of a device: the approved updater release that applies it, the qualified firmware profile, the version intent of each managed firmware component and the device tree overlays that must be active. When firmware is absent, the device firmware is unmanaged and its installed firmware is left unchanged.
+	// Firmware Desired firmware and the approved updater release that interprets it. The default intent uses a firmware profile, component constraints and overlays. The experimental updaterConfig mode puts desired state in the approved release's configuration object. When firmware is absent, installed device firmware is left unmanaged.
 	Firmware *FirmwareSpec `json:"firmware,omitempty"`
 
 	// Os Either a specific OCI image reference, or a reference to a catalog item version that can be resolved to an OCI image ref.
@@ -2838,16 +2843,19 @@ type FirmwareSelectedSource struct {
 	Kind string `json:"kind"`
 }
 
-// FirmwareSpec FirmwareSpec declares the desired firmware of a device: the approved updater release that applies it, the qualified firmware profile, the version intent of each managed firmware component and the device tree overlays that must be active. When firmware is absent, the device firmware is unmanaged and its installed firmware is left unchanged.
+// FirmwareSpec Desired firmware and the approved updater release that interprets it. The default intent uses a firmware profile, component constraints and overlays. The experimental updaterConfig mode puts desired state in the approved release's configuration object. When firmware is absent, installed device firmware is left unmanaged.
 type FirmwareSpec struct {
 	// Components Firmware components to manage, each with its version intent. Component and overlay names must be unique across the firmware specification. Removing a component stops managing it without restoring earlier firmware.
-	Components []FirmwareComponentSpec `json:"components"`
+	Components []FirmwareComponentSpec `json:"components,omitzero"`
+
+	// IntentMode Experimental mode for a release that declares configOnlyIntent. Desired state is expressed entirely in updater.config. Omit profile, components and overlays. If intentMode is omitted, profile, components and overlays are required.
+	IntentMode *FirmwareSpecIntentMode `json:"intentMode,omitempty"`
 
 	// Overlays Device tree overlays that must be active. Every listed overlay is required. An empty list requests the removal of previously managed overlays.
-	Overlays []FirmwareOverlaySpec `json:"overlays"`
+	Overlays []FirmwareOverlaySpec `json:"overlays,omitzero"`
 
 	// Profile Name of the qualified firmware profile for the device hardware. In a fleet template the value may use template parameters.
-	Profile string `json:"profile"`
+	Profile string `json:"profile,omitzero"`
 
 	// RetryGeneration Counter that requests a new firmware attempt with unchanged versions and artifacts. Increase it only after the cause of a failed attempt has been resolved. It is not a command to force flashing.
 	RetryGeneration *int64 `json:"retryGeneration,omitempty"`
@@ -2855,6 +2863,9 @@ type FirmwareSpec struct {
 	// Updater FirmwareUpdaterSpec selects the approved updater release that applies the firmware, by exact name and version, together with its updater-specific configuration. Executable paths, runtime flags, privileges and trust anchors are not configurable; the approved updater release defines them.
 	Updater FirmwareUpdaterSpec `json:"updater"`
 }
+
+// FirmwareSpecIntentMode Experimental mode for a release that declares configOnlyIntent. Desired state is expressed entirely in updater.config. Omit profile, components and overlays. If intentMode is omitted, profile, components and overlays are required.
+type FirmwareSpecIntentMode string
 
 // FirmwareStatus FirmwareStatus reports firmware support on the device, the current or most recent firmware attempt and the observed state of each firmware component and overlay.
 type FirmwareStatus struct {
@@ -4457,7 +4468,7 @@ type TemplateVersionStatus struct {
 	// Decommissioning Metadata about a device decommissioning request.
 	Decommissioning *DeviceDecommission `json:"decommissioning,omitempty"`
 
-	// Firmware FirmwareSpec declares the desired firmware of a device: the approved updater release that applies it, the qualified firmware profile, the version intent of each managed firmware component and the device tree overlays that must be active. When firmware is absent, the device firmware is unmanaged and its installed firmware is left unchanged.
+	// Firmware Desired firmware and the approved updater release that interprets it. The default intent uses a firmware profile, component constraints and overlays. The experimental updaterConfig mode puts desired state in the approved release's configuration object. When firmware is absent, installed device firmware is left unmanaged.
 	Firmware *FirmwareSpec `json:"firmware,omitempty"`
 
 	// Os Either a specific OCI image reference, or a reference to a catalog item version that can be resolved to an OCI image ref.

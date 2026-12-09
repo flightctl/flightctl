@@ -60,11 +60,20 @@ var (
 func (f FirmwareSpec) Validate(fleetTemplate bool) []error {
 	path := field.NewPath("spec", "firmware")
 	var errs []error
-	errs = append(errs, validateTemplatableFirmwareString(f.Profile, path.Child("profile"), fleetTemplate)...)
 	if f.RetryGeneration != nil && *f.RetryGeneration < 0 {
 		errs = append(errs, field.Invalid(path.Child("retryGeneration"), *f.RetryGeneration, "must be greater than or equal to 0"))
 	}
 	errs = append(errs, validateFirmwareUpdater(f.Updater, path.Child("updater"), fleetTemplate)...)
+	if f.IntentMode != nil {
+		if *f.IntentMode != FirmwareIntentModeUpdaterConfig {
+			errs = append(errs, field.NotSupported(path.Child("intentMode"), *f.IntentMode, []FirmwareSpecIntentMode{FirmwareIntentModeUpdaterConfig}))
+		}
+		if f.Profile != "" || f.Components != nil || f.Overlays != nil {
+			errs = append(errs, field.Forbidden(path.Child("intentMode"), "updaterConfig cannot be combined with profile, components or overlays"))
+		}
+		return errs
+	}
+	errs = append(errs, validateTemplatableFirmwareString(f.Profile, path.Child("profile"), fleetTemplate)...)
 
 	// Status reports components and overlays in one list keyed by name, so
 	// a name must be unique across both.

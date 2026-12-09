@@ -9518,16 +9518,21 @@ components:
     FirmwareSpec:
       type: object
       description: >-
-        FirmwareSpec declares the desired firmware of a device: the approved updater release
-        that applies it, the qualified firmware profile, the version intent of each managed
-        firmware component and the device tree overlays that must be active. When firmware is
-        absent, the device firmware is unmanaged and its installed firmware is left unchanged.
+        Desired firmware and the approved updater release that interprets it. The default
+        intent uses a firmware profile, component constraints and overlays. The experimental
+        updaterConfig mode puts desired state in the approved release's configuration object.
+        When firmware is absent, installed device firmware is left unmanaged.
       required:
-        - profile
         - updater
-        - components
-        - overlays
       properties:
+        intentMode:
+          type: string
+          enum: [updaterConfig]
+          x-enum-varnames: [FirmwareIntentModeUpdaterConfig]
+          description: >-
+            Experimental mode for a release that declares configOnlyIntent. Desired state
+            is expressed entirely in updater.config. Omit profile, components and overlays.
+            If intentMode is omitted, profile, components and overlays are required.
         retryGeneration:
           type: integer
           format: int64
@@ -9538,6 +9543,9 @@ components:
             Increase it only after the cause of a failed attempt has been resolved. It is not a
             command to force flashing.
         profile:
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: false
+          x-omitzero: true
           type: string
           minLength: 1
           description: >-
@@ -9546,6 +9554,9 @@ components:
         updater:
           $ref: '#/components/schemas/FirmwareUpdaterSpec'
         components:
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: false
+          x-omitzero: true
           type: array
           minItems: 1
           description: >-
@@ -9555,6 +9566,9 @@ components:
           items:
             $ref: '#/components/schemas/FirmwareComponentSpec'
         overlays:
+          x-go-type-skip-optional-pointer: true
+          x-omitempty: false
+          x-omitzero: true
           type: array
           description: >-
             Device tree overlays that must be active. Every listed overlay is required. An empty
@@ -9562,6 +9576,22 @@ components:
           items:
             $ref: '#/components/schemas/FirmwareOverlaySpec'
       additionalProperties: false
+      not:
+        anyOf:
+          - required: [intentMode]
+            anyOf:
+              - required: [profile]
+              - required: [components]
+              - required: [overlays]
+          - not:
+              required: [intentMode]
+            anyOf:
+              - not:
+                  required: [profile]
+              - not:
+                  required: [components]
+              - not:
+                  required: [overlays]
     FirmwareUpdaterSpec:
       type: object
       description: >-

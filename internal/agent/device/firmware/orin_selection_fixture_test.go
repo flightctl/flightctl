@@ -18,7 +18,7 @@ type orinFixtureEvidenceProbe interface {
 func attachOrinSelectionInput(ctx context.Context, call phaseInvocation, spec api.FirmwareSpec, probe orinFixtureEvidenceProbe, maxBytes int64) (phaseInvocation, error) {
 	id := &call.request.Identity
 	if id.Action != phasePrepare || call.source != nil || probe == nil || maxBytes <= 0 ||
-		spec.Updater.Name != id.Name || spec.Updater.Version != id.Version || len(spec.Validate(false)) != 0 {
+		spec.Updater.Name != id.Name || spec.Updater.Version != id.Version || spec.IntentMode != nil || len(spec.Validate(false)) != 0 {
 		return phaseInvocation{}, &nvidia.SelectionError{Reason: "FirmwareNotSupported"}
 	}
 	config, err := json.Marshal(spec.Updater.Config)
