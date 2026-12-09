@@ -37,25 +37,14 @@ func TestDeviceSpecFirmwareJSONRoundTrip(t *testing.T) {
 	firmware := spec.Firmware
 	require.NotNil(t, firmware.RetryGeneration)
 	assert.Equal(t, int64(1), *firmware.RetryGeneration)
-	assert.Equal(t, "orin-example-profile", firmware.Profile)
 	assert.Equal(t, "nvidia-orin", firmware.Updater.Name)
 	assert.Equal(t, "0.1.0", firmware.Updater.Version)
 	assert.Equal(t, 3.0, firmware.Updater.Config["maxStagingAttempts"])
 	assert.Equal(t, true, firmware.Updater.Config["verifyActivation"])
-	require.Len(t, firmware.Components, 2)
-	assert.Equal(t, "system", firmware.Components[0].Name)
-	assert.Equal(t, "36.5.2", *firmware.Components[0].Version.Exact)
-	assert.Equal(t, "36.4.2", *firmware.Components[0].Version.Minimum)
-	assert.Equal(t, "36.5.2", *firmware.Components[0].Version.Maximum)
-	assert.Equal(t, testFirmwareDigest, *firmware.Components[0].ArtifactDigest)
-	assert.True(t, *firmware.Components[1].Version.Latest)
-	assert.Nil(t, firmware.Components[1].ArtifactDigest)
-	require.Len(t, firmware.Overlays, 1)
-	assert.Equal(t, "camera", firmware.Overlays[0].Name)
-	require.Len(t, firmware.Overlays[0].CompatibleFirmware, 2)
-	assert.Equal(t, "bootloader", firmware.Overlays[0].CompatibleFirmware[1].Component)
-	assert.Equal(t, "36.4.2", *firmware.Overlays[0].CompatibleFirmware[1].Minimum)
-
+	intent := firmware.Updater.Config["intent"].(map[string]any)
+	assert.Equal(t, "orin-example-profile", intent["profile"])
+	require.Len(t, intent["components"], 2)
+	require.Len(t, intent["overlays"], 1)
 	out, err := json.Marshal(spec)
 	require.NoError(t, err)
 	assert.JSONEq(t, input, string(out), "every firmware field, including updater-defined config, must survive a round trip")
@@ -159,12 +148,6 @@ func TestFirmwareTypesRejectMismatchedJSONTypes(t *testing.T) {
 		{
 			name:   "When updater.config is a JSON string it should fail to decode",
 			mutate: func(f map[string]any) { f["updater"].(map[string]any)["config"] = "resources" },
-		},
-		{
-			name: "When the latest constraint holds template syntax it should fail to decode",
-			mutate: func(f map[string]any) {
-				f["components"].([]any)[1].(map[string]any)["version"].(map[string]any)["latest"] = "{{ .metadata.labels.latest }}"
-			},
 		},
 		{
 			name:   "When retryGeneration holds template syntax it should fail to decode",

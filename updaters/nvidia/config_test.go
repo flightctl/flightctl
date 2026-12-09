@@ -14,6 +14,7 @@ const resourceGUID = "d1430cf6-c2c0-4634-b194-fde4368bfb21"
 
 func fixtureConfig() nvidia.Config {
 	return nvidia.Config{
+		Intent:    json.RawMessage(`{"profile":"fixture","components":[{"name":"system","version":{"latest":true}}],"overlays":[]}`),
 		Resources: []nvidia.ResourceMapping{{Component: "system", TargetGUID: resourceGUID}},
 		Releases: []nvidia.Release{{
 			Component: "system", Version: "36.4.10", VersionFormat: nvidia.VersionFormat,

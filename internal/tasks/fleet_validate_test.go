@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
@@ -606,10 +605,7 @@ func TestFleetValidateLogic_FirmwareTemplateHold(t *testing.T) {
 		fleet := createTestFleet(fleetName, nil)
 		fleet.Metadata.ResourceVersion = lo.ToPtr("1")
 		fleet.Spec.Template.Spec.Firmware = &domain.FirmwareSpec{
-			Profile:    "board-a",
-			Updater:    domain.FirmwareUpdaterSpec{Name: "vendor-updater", Version: "1.0.0", Config: map[string]interface{}{}},
-			Components: []api.FirmwareComponentSpec{{Name: "bios", Version: api.FirmwareVersionConstraints{Exact: lo.ToPtr("2.0")}}},
-			Overlays:   []api.FirmwareOverlaySpec{},
+			Updater: domain.FirmwareUpdaterSpec{Name: "vendor-updater", Version: "1.0.0", Config: map[string]interface{}{}},
 		}
 		if len(configs) > 0 {
 			fleet.Spec.Template.Spec.Config = &configs

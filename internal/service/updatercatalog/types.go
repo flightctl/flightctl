@@ -19,7 +19,6 @@ type ReleaseBinding struct {
 	PackageDigest    string              `json:"packageDigest" yaml:"packageDigest"`
 	Publisher        PublisherBinding    `json:"publisher" yaml:"publisher"`
 	Protocol         int                 `json:"protocol" yaml:"protocol"`
-	ConfigOnlyIntent bool                `json:"configOnlyIntent,omitempty" yaml:"configOnlyIntent,omitempty"`
 	Schemas          SchemaBundle        `json:"schemas" yaml:"schemas"`
 	Dependencies     []RuntimeDependency `json:"dependencies" yaml:"dependencies"`
 	Access           *PhaseAccess        `json:"access" yaml:"access"`

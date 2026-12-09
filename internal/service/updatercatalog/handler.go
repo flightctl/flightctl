@@ -205,7 +205,7 @@ func (r ReleaseBinding) Descriptor() (*common.ApprovedDescriptor, error) {
 	if err != nil {
 		return nil, err
 	}
-	descriptor := &common.ApprovedDescriptor{Name: r.Name, Version: r.Version, BuildDigest: r.PackageDigest, SchemaDigest: r.Schemas.Config.Digest, ConfigOnlyIntent: r.ConfigOnlyIntent, ConfigSchema: json.RawMessage(r.Schemas.Config.Bytes), ObservationSchemaDigest: r.Schemas.Observation.Digest, ObservationSchema: json.RawMessage(r.Schemas.Observation.Bytes), BudgetKeySet: slices.Clone(r.BudgetKeySet), GUIDPaths: slices.Clone(r.GUIDPaths), TemplatablePaths: slices.Clone(r.TemplatablePaths), DescriptorJSON: data}
+	descriptor := &common.ApprovedDescriptor{Name: r.Name, Version: r.Version, BuildDigest: r.PackageDigest, SchemaDigest: r.Schemas.Config.Digest, ConfigSchema: json.RawMessage(r.Schemas.Config.Bytes), ObservationSchemaDigest: r.Schemas.Observation.Digest, ObservationSchema: json.RawMessage(r.Schemas.Observation.Bytes), BudgetKeySet: slices.Clone(r.BudgetKeySet), GUIDPaths: slices.Clone(r.GUIDPaths), TemplatablePaths: slices.Clone(r.TemplatablePaths), DescriptorJSON: data}
 	for _, ref := range r.ReferencePaths {
 		descriptor.ReferencePaths = append(descriptor.ReferencePaths, common.FirmwareReferencePath{Path: ref.Path, Kind: ref.Kind})
 	}

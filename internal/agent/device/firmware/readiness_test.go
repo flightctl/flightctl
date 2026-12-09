@@ -114,11 +114,9 @@ func TestReadinessAssessment(t *testing.T) {
 				require.ErrorContains(t, hold, tc.reason)
 			} else {
 				require.ErrorContains(t, hold, "FirmwareLifecycleUnavailable")
-				target := &api.FirmwareSpec{Profile: p.name, Updater: api.FirmwareUpdaterSpec{Name: updater.Name, Version: updater.Version}}
+				target := &api.FirmwareSpec{Updater: api.FirmwareUpdaterSpec{Name: updater.Name, Version: updater.Version}}
 				require.ErrorContains(t, m.CheckAdmission(context.Background(), target), "FirmwareLifecycleUnavailable")
 				target.Updater.Version = "different"
-				require.ErrorContains(t, m.CheckAdmission(context.Background(), target), "UnqualifiedFirmwareTarget")
-				target.Profile = "different"
 				require.ErrorContains(t, m.CheckAdmission(context.Background(), target), "UnqualifiedFirmwareTarget")
 			}
 			if tc.state == ReadinessSupported {

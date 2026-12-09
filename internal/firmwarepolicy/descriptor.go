@@ -25,7 +25,6 @@ type ReleaseDescriptor struct {
 	PackageDigest    string              `json:"packageDigest"`
 	Publisher        PublisherBinding    `json:"publisher"`
 	Protocol         int                 `json:"protocol"`
-	ConfigOnlyIntent bool                `json:"configOnlyIntent,omitempty"`
 	Schemas          SchemaBundle        `json:"schemas"`
 	Dependencies     []RuntimeDependency `json:"dependencies"`
 	Access           *PhaseAccess        `json:"access"`

@@ -54,8 +54,6 @@ type ApprovedDescriptor struct {
 	BuildDigest string
 	// SchemaDigest identifies ConfigSchema.
 	SchemaDigest string
-	// ConfigOnlyIntent opts the release into desired state carried entirely in updater.config.
-	ConfigOnlyIntent bool
 	// ConfigSchema is the closed JSON Schema for updater.config. It is
 	// validated as supplied and never loads external schemas.
 	ConfigSchema json.RawMessage
@@ -226,13 +224,6 @@ func ValidateFirmwareIntent(ctx context.Context, orgId uuid.UUID, provider Appro
 		return rejectFirmware([]error{fmt.Errorf("%s: updater release %s/%s is not authorized", firmwareUpdaterPath, name, version)})
 	}
 
-	if descriptor.ConfigOnlyIntent != (firmware.IntentMode != nil) {
-		message := "the approved updater release requires profile, components and overlays"
-		if descriptor.ConfigOnlyIntent {
-			message = "the approved updater release requires updaterConfig mode"
-		}
-		return rejectFirmware([]error{fmt.Errorf("spec.firmware.intentMode: %s", message)})
-	}
 	release, err := compileFirmwareDescriptor(descriptor)
 	if err != nil {
 		return FirmwareAdmission{}, domain.StatusInternalServerError(fmt.Sprintf("approved updater release %s/%s has an invalid descriptor: %v", name, version, err))

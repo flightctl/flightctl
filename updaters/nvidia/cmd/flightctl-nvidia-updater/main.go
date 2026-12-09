@@ -110,8 +110,11 @@ func selectCheckpoint(request prepareRequest, identity requestIdentity, profileF
 	var config nvidia.Config
 	var intent nvidia.SelectionIntent
 	if jsonv2.Unmarshal(request.Config, &config, jsonv2.RejectUnknownMembers(true)) != nil ||
-		jsonv2.Unmarshal(input.Intent, &intent, jsonv2.RejectUnknownMembers(true)) != nil {
+		jsonv2.Unmarshal(config.Intent, &intent, jsonv2.RejectUnknownMembers(true)) != nil {
 		return nil, &nvidia.SelectionError{Reason: "FirmwareNotSupported"}
+	}
+	if policy.Hash(config.Intent) != identity.IntentDigest {
+		return nil, &nvidia.SelectionError{Reason: "AttemptStateUnavailable"}
 	}
 	var profile nvidia.Profile
 	if err := readInput(profileFile, &profile); err != nil {

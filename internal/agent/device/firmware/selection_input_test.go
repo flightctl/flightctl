@@ -28,18 +28,16 @@ func (p *testEvidenceProbe) ReadFirmwareEvidence(context.Context, int64) (nvidia
 }
 
 func TestAttachSelectionInput(t *testing.T) {
-	m, d, request := phaseProtocolFixture(t)
+	m, d, request := orinSelectionProtocolFixture(t)
 	request.Identity.Action = phasePrepare
 	request.Identity.ObservationDigest = ""
 	request.Observation = nil
 	invocation := phaseInvocation{request: request}
 	spec := api.FirmwareSpec{
-		Profile: "fixture", Updater: api.FirmwareUpdaterSpec{Name: d.Name, Version: d.Version, Config: map[string]any{"value": 1.25}},
-		Components: []api.FirmwareComponentSpec{{Name: "system", Version: api.FirmwareVersionConstraints{Latest: ptr.To(true)}}},
-		Overlays:   []api.FirmwareOverlaySpec{},
+		Updater: api.FirmwareUpdaterSpec{Name: d.Name, Version: d.Version, Config: map[string]any{"value": 1.25, "intent": map[string]any{"profile": "fixture"}}},
 	}
 	probe := &testEvidenceProbe{evidence: nvidia.PlatformEvidence{DMI: "fixture"}}
-	intent, err := json.Marshal(nvidia.SelectionIntent{Profile: spec.Profile, Components: spec.Components, Overlays: spec.Overlays})
+	intent, err := json.Marshal(spec.Updater.Config["intent"])
 	require.NoError(t, err)
 	invocation.request.Identity.IntentDigest = policy.Hash(intent)
 	got, err := attachOrinSelectionInput(t.Context(), invocation, spec, probe, d.Limits.MaxRequestBytes)
@@ -106,16 +104,14 @@ func TestAttachSelectionInputRejectsInvalidLocalInputs(t *testing.T) {
 		{name: "When the combined input wrapper exceeds its budget it should reject", combinedByteCeil: true, wantError: "EvidenceUnavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, descriptor, request := phaseProtocolFixture(t)
+			_, descriptor, request := orinSelectionProtocolFixture(t)
 			request.Identity.Action = phasePrepare
 			request.Identity.ObservationDigest = ""
 			request.Observation = nil
 			request.Identity.IntentDigest = ""
 			invocation := phaseInvocation{request: request}
 			spec := api.FirmwareSpec{
-				Profile: "fixture", Updater: api.FirmwareUpdaterSpec{Name: descriptor.Name, Version: descriptor.Version, Config: map[string]any{"value": 1.25}},
-				Components: []api.FirmwareComponentSpec{{Name: "system", Version: api.FirmwareVersionConstraints{Latest: ptr.To(true)}}},
-				Overlays:   []api.FirmwareOverlaySpec{},
+				Updater: api.FirmwareUpdaterSpec{Name: descriptor.Name, Version: descriptor.Version, Config: map[string]any{"value": 1.25, "intent": map[string]any{"profile": "fixture"}}},
 			}
 			probe := &testEvidenceProbe{evidence: nvidia.PlatformEvidence{DMI: "fixture"}}
 			maxBytes := descriptor.Limits.MaxRequestBytes
@@ -123,7 +119,7 @@ func TestAttachSelectionInputRejectsInvalidLocalInputs(t *testing.T) {
 				tc.edit(&invocation, &spec, &probe, &maxBytes)
 			}
 			if tc.combinedByteCeil {
-				intent, err := json.Marshal(nvidia.SelectionIntent{Profile: spec.Profile, Components: spec.Components, Overlays: spec.Overlays})
+				intent, err := json.Marshal(spec.Updater.Config["intent"])
 				require.NoError(t, err)
 				evidence, err := json.Marshal(probe.evidence)
 				require.NoError(t, err)
@@ -188,4 +184,16 @@ func TestPrepareSelectionPropagatesLocalInputRejection(t *testing.T) {
 
 	_, err = prepareOrinFixture(t.Context(), &runner, call, api.FirmwareSpec{}, nil)
 	require.ErrorContains(t, err, "FirmwareNotSupported")
+}
+
+func orinSelectionProtocolFixture(t *testing.T) (*Manifest, *policy.ReleaseDescriptor, phaseRequest) {
+	t.Helper()
+	m, d, request := phaseProtocolFixture(t)
+	schema := phaseSchemaFixture(`{"type":"object","additionalProperties":false,"required":["value","intent"],"properties":{"value":{"type":"number"},"intent":{"type":"object"}}}`)
+	d.Schemas.Config = schema
+	m.Schemas.Config = schema.Digest
+	request.Identity.Schemas.Config = schema.Digest
+	request.Config = []byte(`{"intent":{"profile":"fixture"},"value":1.25}`)
+	request.Identity.ConfigDigest = policy.Hash(request.Config)
+	return m, d, request
 }

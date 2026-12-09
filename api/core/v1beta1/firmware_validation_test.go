@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 
 	"github.com/samber/lo"
@@ -46,8 +45,6 @@ func requireFirmwareErrors(t *testing.T, errs []error, want []string) {
 }
 
 func TestFirmwareSpecValidateStructure(t *testing.T) {
-	const tooLongName = "a123456789b123456789c123456789d123456789e123456789f123456789g1234"
-
 	tests := []struct {
 		name     string
 		mutate   func(f *FirmwareSpec)
@@ -56,11 +53,6 @@ func TestFirmwareSpecValidateStructure(t *testing.T) {
 		{
 			name:   "When the firmware spec is complete it should pass",
 			mutate: func(f *FirmwareSpec) {},
-		},
-		{
-			name:     "When profile is empty it should be required",
-			mutate:   func(f *FirmwareSpec) { f.Profile = "" },
-			wantErrs: []string{"spec.firmware.profile: Required value"},
 		},
 		{
 			name:     "When the updater name is empty it should be required",
@@ -93,161 +85,6 @@ func TestFirmwareSpecValidateStructure(t *testing.T) {
 		{
 			name:   "When retryGeneration is omitted it should pass",
 			mutate: func(f *FirmwareSpec) { f.RetryGeneration = nil },
-		},
-		{
-			name:     "When components are absent it should require at least one component",
-			mutate:   func(f *FirmwareSpec) { f.Components = nil },
-			wantErrs: []string{"spec.firmware.components: Required value"},
-		},
-		{
-			name:     "When components are empty it should require at least one component",
-			mutate:   func(f *FirmwareSpec) { f.Components = []FirmwareComponentSpec{} },
-			wantErrs: []string{"spec.firmware.components: Required value"},
-		},
-		{
-			name:     "When overlays are absent it should require the overlay list",
-			mutate:   func(f *FirmwareSpec) { f.Overlays = nil },
-			wantErrs: []string{"spec.firmware.overlays: Required value"},
-		},
-		{
-			name:   "When overlays are an empty list it should pass",
-			mutate: func(f *FirmwareSpec) { f.Overlays = []FirmwareOverlaySpec{} },
-		},
-		{
-			name:     "When a component name is empty it should be required",
-			mutate:   func(f *FirmwareSpec) { f.Components[0].Name = "" },
-			wantErrs: []string{"spec.firmware.components[0].name: Required value"},
-		},
-		{
-			name:     "When a component name is not a lowercase label it should be rejected",
-			mutate:   func(f *FirmwareSpec) { f.Components[0].Name = "System_1" },
-			wantErrs: []string{`spec.firmware.components[0].name: Invalid value: "System_1"`},
-		},
-		{
-			name:     "When a component name ends with a hyphen it should be rejected",
-			mutate:   func(f *FirmwareSpec) { f.Components[1].Name = "bootloader-" },
-			wantErrs: []string{`spec.firmware.components[1].name: Invalid value: "bootloader-"`},
-		},
-		{
-			name:     "When a component name exceeds 63 characters it should be rejected",
-			mutate:   func(f *FirmwareSpec) { f.Components[0].Name = tooLongName },
-			wantErrs: []string{"spec.firmware.components[0].name: Invalid value"},
-		},
-		{
-			name:     "When two components share a name it should report the duplicate",
-			mutate:   func(f *FirmwareSpec) { f.Components[1].Name = "system" },
-			wantErrs: []string{`spec.firmware.components[1].name: Duplicate value: "system"`},
-		},
-		{
-			name:     "When an overlay reuses a component name it should report the duplicate",
-			mutate:   func(f *FirmwareSpec) { f.Overlays[0].Name = "bootloader" },
-			wantErrs: []string{`spec.firmware.overlays[0].name: Duplicate value: "bootloader"`},
-		},
-		{
-			name: "When two overlays share a name it should report the duplicate",
-			mutate: func(f *FirmwareSpec) {
-				f.Overlays = append(f.Overlays, f.Overlays[0])
-			},
-			wantErrs: []string{`spec.firmware.overlays[1].name: Duplicate value: "camera"`},
-		},
-		{
-			name: "When the artifact digest is not a sha256 digest it should be rejected",
-			mutate: func(f *FirmwareSpec) {
-				f.Components[0].ArtifactDigest = lo.ToPtr("md5:0123456789abcdef0123456789abcdef")
-			},
-			wantErrs: []string{`spec.firmware.components[0].artifactDigest: Invalid value: "md5:0123456789abcdef0123456789abcdef"`},
-		},
-		{
-			name:     "When the artifact digest uses uppercase hex it should be rejected",
-			mutate:   func(f *FirmwareSpec) { f.Components[0].ArtifactDigest = lo.ToPtr(strings.ToUpper(testFirmwareDigest)) },
-			wantErrs: []string{"spec.firmware.components[0].artifactDigest: Invalid value"},
-		},
-		{
-			name: "When the artifact digest is truncated it should be rejected",
-			mutate: func(f *FirmwareSpec) {
-				f.Components[0].ArtifactDigest = lo.ToPtr(testFirmwareDigest[:len(testFirmwareDigest)-1])
-			},
-			wantErrs: []string{"spec.firmware.components[0].artifactDigest: Invalid value"},
-		},
-		{
-			name:     "When a component has no version constraint it should be rejected",
-			mutate:   func(f *FirmwareSpec) { f.Components[0].Version = FirmwareVersionConstraints{} },
-			wantErrs: []string{"spec.firmware.components[0].version: Required value"},
-		},
-		{
-			name:     "When latest is false and no other constraint is set it should be rejected",
-			mutate:   func(f *FirmwareSpec) { f.Components[0].Version = FirmwareVersionConstraints{Latest: lo.ToPtr(false)} },
-			wantErrs: []string{"spec.firmware.components[0].version: Required value"},
-		},
-		{
-			name:     "When an exact constraint is empty it should be rejected",
-			mutate:   func(f *FirmwareSpec) { f.Components[0].Version.Exact = lo.ToPtr("") },
-			wantErrs: []string{`spec.firmware.components[0].version.exact: Invalid value: ""`},
-		},
-		{
-			name:     "When a minimum constraint is empty it should be rejected",
-			mutate:   func(f *FirmwareSpec) { f.Components[0].Version.Minimum = lo.ToPtr("") },
-			wantErrs: []string{`spec.firmware.components[0].version.minimum: Invalid value: ""`},
-		},
-		{
-			name:     "When a maximum constraint is empty it should be rejected",
-			mutate:   func(f *FirmwareSpec) { f.Components[0].Version.Maximum = lo.ToPtr("") },
-			wantErrs: []string{`spec.firmware.components[0].version.maximum: Invalid value: ""`},
-		},
-		{
-			name:     "When an overlay name is empty it should be required",
-			mutate:   func(f *FirmwareSpec) { f.Overlays[0].Name = "" },
-			wantErrs: []string{"spec.firmware.overlays[0].name: Required value"},
-		},
-		{
-			name:     "When an overlay name is not an RFC 1123 label it should be rejected",
-			mutate:   func(f *FirmwareSpec) { f.Overlays[0].Name = "camera.dtbo" },
-			wantErrs: []string{"spec.firmware.overlays[0].name: Invalid value"},
-		},
-		{
-			name:   "When an overlay name is an RFC 1123 label it should pass",
-			mutate: func(f *FirmwareSpec) { f.Overlays[0].Name = "camera-overlay" },
-		},
-		{
-			name:     "When an overlay lists no compatible firmware it should be rejected",
-			mutate:   func(f *FirmwareSpec) { f.Overlays[0].CompatibleFirmware = []FirmwareOverlayCompatibility{} },
-			wantErrs: []string{"spec.firmware.overlays[0].compatibleFirmware: Required value"},
-		},
-		{
-			name:     "When an overlay omits compatible firmware it should be rejected",
-			mutate:   func(f *FirmwareSpec) { f.Overlays[0].CompatibleFirmware = nil },
-			wantErrs: []string{"spec.firmware.overlays[0].compatibleFirmware: Required value"},
-		},
-		{
-			name:     "When a compatible firmware entry has no component it should be required",
-			mutate:   func(f *FirmwareSpec) { f.Overlays[0].CompatibleFirmware[0].Component = "" },
-			wantErrs: []string{"spec.firmware.overlays[0].compatibleFirmware[0].component: Required value"},
-		},
-		{
-			name:     "When a compatible firmware bound is empty it should be rejected",
-			mutate:   func(f *FirmwareSpec) { f.Overlays[0].CompatibleFirmware[1].Maximum = lo.ToPtr("") },
-			wantErrs: []string{`spec.firmware.overlays[0].compatibleFirmware[1].maximum: Invalid value: ""`},
-		},
-		{
-			name: "When a compatible firmware entry has only a component it should pass",
-			mutate: func(f *FirmwareSpec) {
-				f.Overlays[0].CompatibleFirmware = []FirmwareOverlayCompatibility{{Component: "system"}}
-			},
-		},
-		{
-			name: "When several structural errors exist it should report each of them",
-			mutate: func(f *FirmwareSpec) {
-				f.Profile = ""
-				f.Components[1].Name = "system"
-				f.Components[0].ArtifactDigest = lo.ToPtr("sha256:short")
-				f.Overlays[0].CompatibleFirmware = nil
-			},
-			wantErrs: []string{
-				"spec.firmware.profile: Required value",
-				`spec.firmware.components[1].name: Duplicate value: "system"`,
-				"spec.firmware.components[0].artifactDigest: Invalid value",
-				"spec.firmware.overlays[0].compatibleFirmware: Required value",
-			},
 		},
 	}
 
@@ -306,54 +143,11 @@ func TestFirmwareConfigTemplateValidationBounds(t *testing.T) {
 	})
 }
 
-func TestFirmwareSpecValidateVersionConstraintShapes(t *testing.T) {
-	tests := []struct {
-		name        string
-		constraints FirmwareVersionConstraints
-	}{
-		{name: "When only exact is set it should pass", constraints: FirmwareVersionConstraints{Exact: lo.ToPtr("36.4.4")}},
-		{name: "When only minimum is set it should pass", constraints: FirmwareVersionConstraints{Minimum: lo.ToPtr("36.4.2")}},
-		{name: "When only maximum is set it should pass", constraints: FirmwareVersionConstraints{Maximum: lo.ToPtr("36.4.4")}},
-		{name: "When only latest is set it should pass", constraints: FirmwareVersionConstraints{Latest: lo.ToPtr(true)}},
-		{
-			name:        "When exact, minimum and maximum are combined it should keep all three",
-			constraints: FirmwareVersionConstraints{Exact: lo.ToPtr("36.4.4"), Minimum: lo.ToPtr("36.4.2"), Maximum: lo.ToPtr("36.4.4")},
-		},
-		{
-			name:        "When minimum, maximum and latest are combined it should pass",
-			constraints: FirmwareVersionConstraints{Minimum: lo.ToPtr("36.4.2"), Maximum: lo.ToPtr("36.4.4"), Latest: lo.ToPtr(true)},
-		},
-		{
-			name:        "When minimum exceeds maximum it should pass because the updater compares versions",
-			constraints: FirmwareVersionConstraints{Minimum: lo.ToPtr("36.5.0"), Maximum: lo.ToPtr("36.4.4")},
-		},
-		{
-			name:        "When versions do not follow semantic versioning it should pass unchanged",
-			constraints: FirmwareVersionConstraints{Exact: lo.ToPtr("r36 rev 4.4 (gcid-1)")},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			spec := newTestFirmwareSpec(t)
-			spec.Components[0].Version = tt.constraints
-			requireFirmwareErrors(t, spec.Validate(false), nil)
-
-			raw, err := json.Marshal(spec)
-			require.NoError(t, err)
-			var decoded FirmwareSpec
-			require.NoError(t, json.Unmarshal(raw, &decoded))
-			assert.Equal(t, tt.constraints, decoded.Components[0].Version, "constraints must be kept exactly as requested")
-		})
-	}
-}
-
 func TestFirmwareSpecValidateTemplates(t *testing.T) {
 	const (
 		labelParameter   = "{{ .metadata.labels.board }}"
 		unclosedTemplate = "{{ .metadata.labels.board"
 		standaloneDetail = "template parameters are only supported in fleet templates"
-		forbiddenDetail  = "template parameters are not supported in this field"
 	)
 
 	tests := []struct {
@@ -364,18 +158,18 @@ func TestFirmwareSpecValidateTemplates(t *testing.T) {
 		wantText      []string
 	}{
 		{
-			name:          "When profile and updater identity use template parameters in a fleet template it should pass",
+			name:          "When config and updater identity use template parameters in a fleet template it should pass",
 			fleetTemplate: true,
 			mutate: func(f *FirmwareSpec) {
-				f.Profile = "{{ .metadata.labels.profile }}"
+				f.Updater.Config["profile"] = "{{ .metadata.labels.profile }}"
 				f.Updater.Name = "{{ .metadata.labels.updater }}"
 				f.Updater.Version = "{{ .metadata.labels.version }}"
 			},
 		},
 		{
-			name:          "When a templated profile mixes literal text and parameters in a fleet template it should pass",
+			name:          "When a templated config string mixes literal text and parameters in a fleet template it should pass",
 			fleetTemplate: true,
-			mutate:        func(f *FirmwareSpec) { f.Profile = "orin-" + labelParameter },
+			mutate:        func(f *FirmwareSpec) { f.Updater.Config["profile"] = "orin-" + labelParameter },
 		},
 		{
 			name:          "When a templated field uses template functions in a fleet template it should pass",
@@ -385,10 +179,10 @@ func TestFirmwareSpecValidateTemplates(t *testing.T) {
 			},
 		},
 		{
-			name:          "When a templated profile has invalid syntax in a fleet template it should be rejected",
+			name:          "When a templated config string has invalid syntax in a fleet template it should be rejected",
 			fleetTemplate: true,
-			mutate:        func(f *FirmwareSpec) { f.Profile = unclosedTemplate },
-			wantErrs:      []string{"spec.firmware.profile: Invalid value"},
+			mutate:        func(f *FirmwareSpec) { f.Updater.Config["profile"] = unclosedTemplate },
+			wantErrs:      []string{"spec.firmware.updater.config.profile: Invalid value"},
 			wantText:      []string{"invalid parameter syntax"},
 		},
 		{
@@ -396,51 +190,6 @@ func TestFirmwareSpecValidateTemplates(t *testing.T) {
 			fleetTemplate: true,
 			mutate:        func(f *FirmwareSpec) { f.Updater.Name = "{{ .metadata.annotations.updater }}" },
 			wantErrs:      []string{"spec.firmware.updater.name: Invalid value"},
-		},
-		{
-			name:          "When a component name uses template parameters in a fleet template it should be rejected",
-			fleetTemplate: true,
-			mutate:        func(f *FirmwareSpec) { f.Components[0].Name = labelParameter },
-			wantErrs:      []string{"spec.firmware.components[0].name: Invalid value"},
-			wantText:      []string{forbiddenDetail},
-		},
-		{
-			name:          "When an artifact digest uses template parameters in a fleet template it should be rejected",
-			fleetTemplate: true,
-			mutate:        func(f *FirmwareSpec) { f.Components[0].ArtifactDigest = lo.ToPtr("sha256:" + labelParameter) },
-			wantErrs:      []string{"spec.firmware.components[0].artifactDigest: Invalid value"},
-			wantText:      []string{forbiddenDetail},
-		},
-		{
-			name:          "When version constraints use template parameters in a fleet template it should reject each of them",
-			fleetTemplate: true,
-			mutate: func(f *FirmwareSpec) {
-				f.Components[0].Version = FirmwareVersionConstraints{Exact: lo.ToPtr(labelParameter), Minimum: lo.ToPtr(labelParameter), Maximum: lo.ToPtr(labelParameter)}
-			},
-			wantErrs: []string{
-				"spec.firmware.components[0].version.exact: Invalid value",
-				"spec.firmware.components[0].version.minimum: Invalid value",
-				"spec.firmware.components[0].version.maximum: Invalid value",
-			},
-		},
-		{
-			name:          "When an overlay name uses template parameters in a fleet template it should be rejected",
-			fleetTemplate: true,
-			mutate:        func(f *FirmwareSpec) { f.Overlays[0].Name = labelParameter },
-			wantErrs:      []string{"spec.firmware.overlays[0].name: Invalid value"},
-			wantText:      []string{forbiddenDetail},
-		},
-		{
-			name:          "When compatible firmware fields use template parameters in a fleet template it should reject each of them",
-			fleetTemplate: true,
-			mutate: func(f *FirmwareSpec) {
-				f.Overlays[0].CompatibleFirmware[0].Component = labelParameter
-				f.Overlays[0].CompatibleFirmware[0].Exact = lo.ToPtr(labelParameter)
-			},
-			wantErrs: []string{
-				"spec.firmware.overlays[0].compatibleFirmware[0].component: Invalid value",
-				"spec.firmware.overlays[0].compatibleFirmware[0].exact: Invalid value",
-			},
 		},
 		{
 			name:          "When a config string uses template parameters in a fleet template it should leave placement to the updater release",
@@ -464,24 +213,9 @@ func TestFirmwareSpecValidateTemplates(t *testing.T) {
 			wantText:      []string{"spec.firmware.updater.config.{{ .metadata.labels.board }}"},
 		},
 		{
-			name:          "When template syntax is allowed it should still report every structural error",
-			fleetTemplate: true,
-			mutate: func(f *FirmwareSpec) {
-				f.Profile = labelParameter
-				f.Components[1].Name = "system"
-				f.Components[0].ArtifactDigest = lo.ToPtr("sha256:short")
-				f.Updater.Config = nil
-			},
-			wantErrs: []string{
-				`spec.firmware.components[1].name: Duplicate value: "system"`,
-				"spec.firmware.components[0].artifactDigest: Invalid value",
-				"spec.firmware.updater.config: Required value",
-			},
-		},
-		{
-			name:     "When profile uses template parameters on a standalone device it should be rejected",
-			mutate:   func(f *FirmwareSpec) { f.Profile = labelParameter },
-			wantErrs: []string{"spec.firmware.profile: Invalid value"},
+			name:     "When a config string uses template parameters on a standalone device it should be rejected",
+			mutate:   func(f *FirmwareSpec) { f.Updater.Config["profile"] = labelParameter },
+			wantErrs: []string{"spec.firmware.updater.config.profile: Invalid value"},
 			wantText: []string{standaloneDetail},
 		},
 		{
@@ -513,12 +247,6 @@ func TestFirmwareSpecValidateTemplates(t *testing.T) {
 			name:     "When a config key uses template parameters on a standalone device it should be rejected",
 			mutate:   func(f *FirmwareSpec) { f.Updater.Config[labelParameter] = "value" },
 			wantErrs: []string{"template parameters are not supported in configuration keys"},
-		},
-		{
-			name:     "When a component name uses template parameters on a standalone device it should be rejected",
-			mutate:   func(f *FirmwareSpec) { f.Components[0].Name = labelParameter },
-			wantErrs: []string{"spec.firmware.components[0].name: Invalid value"},
-			wantText: []string{forbiddenDetail},
 		},
 	}
 
@@ -553,10 +281,6 @@ func TestFirmwareSpecUpdaterIdentityTemplated(t *testing.T) {
 			want:   true,
 		},
 		{
-			name:   "When only the profile uses template parameters it should report a concrete identity",
-			mutate: func(f *FirmwareSpec) { f.Profile = "{{ .metadata.labels.profile }}" },
-		},
-		{
 			name:   "When only a config string uses template parameters it should report a concrete identity",
 			mutate: func(f *FirmwareSpec) { firmwareConfigResource(f, 0)["targetGuid"] = "{{ .metadata.labels.guid }}" },
 		},
@@ -572,16 +296,16 @@ func TestFirmwareSpecUpdaterIdentityTemplated(t *testing.T) {
 }
 
 func TestResourceValidationIncludesFirmware(t *testing.T) {
-	templatedProfile := func(t *testing.T) *FirmwareSpec {
+	templatedConfig := func(t *testing.T) *FirmwareSpec {
 		spec := newTestFirmwareSpec(t)
-		spec.Profile = "{{ .metadata.labels.profile }}"
+		spec.Updater.Config["profile"] = "{{ .metadata.labels.profile }}"
 		return &spec
 	}
 
 	t.Run("When a device spec has invalid firmware it should report the firmware errors", func(t *testing.T) {
 		firmware := newTestFirmwareSpec(t)
-		firmware.Components[0].ArtifactDigest = lo.ToPtr("sha256:short")
-		requireFirmwareErrors(t, DeviceSpec{Firmware: &firmware}.Validate(false), []string{"spec.firmware.components[0].artifactDigest: Invalid value"})
+		firmware.Updater.Config = nil
+		requireFirmwareErrors(t, DeviceSpec{Firmware: &firmware}.Validate(false), []string{"spec.firmware.updater.config: Required value"})
 	})
 
 	t.Run("When a device spec has no firmware it should not report firmware errors", func(t *testing.T) {
@@ -589,8 +313,8 @@ func TestResourceValidationIncludesFirmware(t *testing.T) {
 	})
 
 	t.Run("When a standalone device uses firmware template parameters it should be rejected", func(t *testing.T) {
-		device := Device{Metadata: ObjectMeta{Name: lo.ToPtr("orin-1")}, Spec: &DeviceSpec{Firmware: templatedProfile(t)}}
-		requireFirmwareErrors(t, device.Validate(), []string{"spec.firmware.profile: Invalid value"})
+		device := Device{Metadata: ObjectMeta{Name: lo.ToPtr("orin-1")}, Spec: &DeviceSpec{Firmware: templatedConfig(t)}}
+		requireFirmwareErrors(t, device.Validate(), []string{"spec.firmware.updater.config.profile: Invalid value"})
 	})
 
 	t.Run("When a fleet template uses firmware template parameters it should pass", func(t *testing.T) {
@@ -600,7 +324,7 @@ func TestResourceValidationIncludesFirmware(t *testing.T) {
 				Selector: &LabelSelector{MatchLabels: &map[string]string{"board": "orin"}},
 			},
 		}
-		fleet.Spec.Template.Spec.Firmware = templatedProfile(t)
+		fleet.Spec.Template.Spec.Firmware = templatedConfig(t)
 		requireFirmwareErrors(t, fleet.Validate(), nil)
 	})
 }

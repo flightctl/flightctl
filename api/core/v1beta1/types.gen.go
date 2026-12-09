@@ -412,11 +412,6 @@ const (
 	FirmwareComponentTypeOverlay  FirmwareComponentType = "overlay"
 )
 
-// Defines values for FirmwareSpecIntentMode.
-const (
-	FirmwareIntentModeUpdaterConfig FirmwareSpecIntentMode = "updaterConfig"
-)
-
 // Defines values for FleetRolloutBatchCompletedDetailsDetailType.
 const (
 	FleetRolloutBatchCompleted FleetRolloutBatchCompletedDetailsDetailType = "FleetRolloutBatchCompleted"
@@ -1831,7 +1826,7 @@ type DeviceSpec struct {
 	// Decommissioning Metadata about a device decommissioning request.
 	Decommissioning *DeviceDecommission `json:"decommissioning,omitempty"`
 
-	// Firmware Desired firmware and the approved updater release that interprets it. The default intent uses a firmware profile, component constraints and overlays. The experimental updaterConfig mode puts desired state in the approved release's configuration object. When firmware is absent, installed device firmware is left unmanaged.
+	// Firmware Desired firmware is expressed in the approved updater release's configuration object. When firmware is absent, installed device firmware is left unmanaged.
 	Firmware *FirmwareSpec `json:"firmware,omitempty"`
 
 	// Os Either a specific OCI image reference, or a reference to a catalog item version that can be resolved to an OCI image ref.
@@ -2690,18 +2685,6 @@ type FirmwareBudgetKey = string
 // FirmwareCancellationReason Reason a firmware attempt was canceled. It is required when the attempt phase is Canceled.
 type FirmwareCancellationReason string
 
-// FirmwareComponentSpec FirmwareComponentSpec declares the version intent for one firmware component.
-type FirmwareComponentSpec struct {
-	// ArtifactDigest SHA-256 digest of the artifact to select when several artifacts provide the requested version.
-	ArtifactDigest *string `json:"artifactDigest,omitempty"`
-
-	// Name Name of the firmware component, a lowercase RFC 1123 label. It must be unique across the components and overlays of the firmware specification.
-	Name string `json:"name"`
-
-	// Version FirmwareVersionConstraints expresses version intent using the firmware's own version semantics rather than semantic versioning. Set at least one of exact, minimum or maximum, or set latest to true. All set constraints apply together. Versions are compared by the updater on the device, not by the service.
-	Version FirmwareVersionConstraints `json:"version"`
-}
-
 // FirmwareComponentState Observed state of a firmware component or overlay.
 type FirmwareComponentState string
 
@@ -2783,30 +2766,6 @@ type FirmwareObservationBackend struct {
 	Updater string `json:"updater"`
 }
 
-// FirmwareOverlayCompatibility FirmwareOverlayCompatibility names a firmware component and, optionally, the range of its versions that an overlay is compatible with.
-type FirmwareOverlayCompatibility struct {
-	// Component Name of the firmware component.
-	Component string `json:"component"`
-
-	// Exact Exact compatible firmware version.
-	Exact *string `json:"exact,omitempty"`
-
-	// Maximum Highest compatible firmware version.
-	Maximum *string `json:"maximum,omitempty"`
-
-	// Minimum Lowest compatible firmware version.
-	Minimum *string `json:"minimum,omitempty"`
-}
-
-// FirmwareOverlaySpec FirmwareOverlaySpec declares a required device tree overlay and the firmware it is compatible with. The updater configuration defines the overlay's artifact source, format and signature.
-type FirmwareOverlaySpec struct {
-	// CompatibleFirmware Firmware components, and optionally their version ranges, that the overlay is compatible with.
-	CompatibleFirmware []FirmwareOverlayCompatibility `json:"compatibleFirmware"`
-
-	// Name Name of the overlay. It must be unique across the components and overlays of the firmware specification.
-	Name string `json:"name"`
-}
-
 // FirmwareRecoveryAction FirmwareRecoveryAction describes an operator action that recovers from a firmware failure.
 type FirmwareRecoveryAction struct {
 	// Code Identifier of the recovery action.
@@ -2843,29 +2802,14 @@ type FirmwareSelectedSource struct {
 	Kind string `json:"kind"`
 }
 
-// FirmwareSpec Desired firmware and the approved updater release that interprets it. The default intent uses a firmware profile, component constraints and overlays. The experimental updaterConfig mode puts desired state in the approved release's configuration object. When firmware is absent, installed device firmware is left unmanaged.
+// FirmwareSpec Desired firmware is expressed in the approved updater release's configuration object. When firmware is absent, installed device firmware is left unmanaged.
 type FirmwareSpec struct {
-	// Components Firmware components to manage, each with its version intent. Component and overlay names must be unique across the firmware specification. Removing a component stops managing it without restoring earlier firmware.
-	Components []FirmwareComponentSpec `json:"components,omitzero"`
-
-	// IntentMode Experimental mode for a release that declares configOnlyIntent. Desired state is expressed entirely in updater.config. Omit profile, components and overlays. If intentMode is omitted, profile, components and overlays are required.
-	IntentMode *FirmwareSpecIntentMode `json:"intentMode,omitempty"`
-
-	// Overlays Device tree overlays that must be active. Every listed overlay is required. An empty list requests the removal of previously managed overlays.
-	Overlays []FirmwareOverlaySpec `json:"overlays,omitzero"`
-
-	// Profile Name of the qualified firmware profile for the device hardware. In a fleet template the value may use template parameters.
-	Profile string `json:"profile,omitzero"`
-
 	// RetryGeneration Counter that requests a new firmware attempt with unchanged versions and artifacts. Increase it only after the cause of a failed attempt has been resolved. It is not a command to force flashing.
 	RetryGeneration *int64 `json:"retryGeneration,omitempty"`
 
 	// Updater FirmwareUpdaterSpec selects the approved updater release that applies the firmware, by exact name and version, together with its updater-specific configuration. Executable paths, runtime flags, privileges and trust anchors are not configurable; the approved updater release defines them.
 	Updater FirmwareUpdaterSpec `json:"updater"`
 }
-
-// FirmwareSpecIntentMode Experimental mode for a release that declares configOnlyIntent. Desired state is expressed entirely in updater.config. Omit profile, components and overlays. If intentMode is omitted, profile, components and overlays are required.
-type FirmwareSpecIntentMode string
 
 // FirmwareStatus FirmwareStatus reports firmware support on the device, the current or most recent firmware attempt and the observed state of each firmware component and overlay.
 type FirmwareStatus struct {
@@ -2935,7 +2879,7 @@ type FirmwareSupportedUpdater struct {
 
 // FirmwareUpdaterSpec FirmwareUpdaterSpec selects the approved updater release that applies the firmware, by exact name and version, together with its updater-specific configuration. Executable paths, runtime flags, privileges and trust anchors are not configurable; the approved updater release defines them.
 type FirmwareUpdaterSpec struct {
-	// Config Updater-specific configuration, such as resource mappings, candidate firmware releases and their artifact sources. The closed configuration schema of the selected updater release defines every allowed field. In a fleet template, only string fields that the updater release designates as templatable may use template parameters.
+	// Config Updater-specific desired state and configuration. The updater defines its target model, version intent, and artifact sources. The closed configuration schema of the selected updater release defines every allowed field. In a fleet template, only string fields that the updater release designates as templatable may use template parameters.
 	Config map[string]interface{} `json:"config"`
 
 	// Name Name of the approved updater. In a fleet template the value may use template parameters.
@@ -2943,21 +2887,6 @@ type FirmwareUpdaterSpec struct {
 
 	// Version Exact version of the approved updater release. In a fleet template the value may use template parameters.
 	Version string `json:"version"`
-}
-
-// FirmwareVersionConstraints FirmwareVersionConstraints expresses version intent using the firmware's own version semantics rather than semantic versioning. Set at least one of exact, minimum or maximum, or set latest to true. All set constraints apply together. Versions are compared by the updater on the device, not by the service.
-type FirmwareVersionConstraints struct {
-	// Exact Exact firmware version to select.
-	Exact *string `json:"exact,omitempty"`
-
-	// Latest Whether to select the newest compatible version that satisfies the other constraints.
-	Latest *bool `json:"latest,omitempty"`
-
-	// Maximum Highest acceptable firmware version.
-	Maximum *string `json:"maximum,omitempty"`
-
-	// Minimum Lowest acceptable firmware version.
-	Minimum *string `json:"minimum,omitempty"`
 }
 
 // Fleet Fleet represents a set of devices.
@@ -4468,7 +4397,7 @@ type TemplateVersionStatus struct {
 	// Decommissioning Metadata about a device decommissioning request.
 	Decommissioning *DeviceDecommission `json:"decommissioning,omitempty"`
 
-	// Firmware Desired firmware and the approved updater release that interprets it. The default intent uses a firmware profile, component constraints and overlays. The experimental updaterConfig mode puts desired state in the approved release's configuration object. When firmware is absent, installed device firmware is left unmanaged.
+	// Firmware Desired firmware is expressed in the approved updater release's configuration object. When firmware is absent, installed device firmware is left unmanaged.
 	Firmware *FirmwareSpec `json:"firmware,omitempty"`
 
 	// Os Either a specific OCI image reference, or a reference to a catalog item version that can be resolved to an OCI image ref.

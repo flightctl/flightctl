@@ -16,10 +16,6 @@ import (
 // reject fields that the API schema does not define.
 var firmwareClosedObjectPaths = []string{
 	"spec.firmware",
-	"spec.firmware.components[]",
-	"spec.firmware.components[].version",
-	"spec.firmware.overlays[]",
-	"spec.firmware.overlays[].compatibleFirmware[]",
 	"spec.firmware.updater",
 	"status.firmware",
 	"status.firmware.attempt",
@@ -190,44 +186,19 @@ func TestFirmwareSchemasValidateUnknownFieldsByObject(t *testing.T) {
 	}
 }
 
-func TestFirmwareIntentModes(t *testing.T) {
+func TestFirmwareIntentUsesOnlyUpdaterConfig(t *testing.T) {
 	spec, err := GetSpec()
 	require.NoError(t, err)
 	schema := spec.Components.Schemas["FirmwareSpec"].Value
-	for _, tc := range []struct {
-		name, fields string
-		valid        bool
-	}{
-		{"When config owns intent it needs no Orin fields", `,"intentMode":"updaterConfig"`, true},
-		{"When the mode is omitted it requires legacy fields", "", false},
-		{"When config intent includes a profile it rejects the mixture", `,"intentMode":"updaterConfig","profile":"orin"`, false},
-		{"When config intent includes components it rejects the mixture", `,"intentMode":"updaterConfig","components":[]`, false},
-		{"When config intent includes an empty overlays list it rejects the mixture", `,"intentMode":"updaterConfig","overlays":[]`, false},
-		{"When the mode is unknown it should reject it", `,"intentMode":"unknown"`, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			raw := `{"updater":{"name":"fixture","version":"1","config":{"device":"demo"}}` + tc.fields + "}"
-			err := schema.VisitJSON(decodeFirmwareJSON(t, raw))
-			var f FirmwareSpec
-			require.NoError(t, json.Unmarshal([]byte(raw), &f))
-			if tc.valid {
-				require.NoError(t, err)
-				require.Empty(t, f.Validate(false))
-				encoded, err := json.Marshal(f)
-				require.NoError(t, err)
-				require.JSONEq(t, raw, string(encoded))
-			} else {
-				require.Error(t, err)
-				require.NotEmpty(t, f.Validate(false))
-			}
-		})
+	const base = `{"updater":{"name":"fixture","version":"1","config":{"device":"demo"}}`
+	require.NoError(t, schema.VisitJSON(decodeFirmwareJSON(t, base+"}")))
+	for _, field := range []string{`"profile":"orin"`, `"components":[]`, `"overlays":[]`, `"intentMode":"updaterConfig"`} {
+		require.Error(t, schema.VisitJSON(decodeFirmwareJSON(t, base+","+field+"}")))
 	}
 }
 
 func TestFirmwareSchemaFieldConstraints(t *testing.T) {
 	roots := firmwareRootSchemas(t)
-	componentNamePattern := `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`
-	digestPattern := `^sha256:[a-f0-9]{64}$`
 
 	tests := []struct {
 		path      string
@@ -243,29 +214,10 @@ func TestFirmwareSchemaFieldConstraints(t *testing.T) {
 	}{
 		{path: "spec.firmware", typ: openapi3.TypeObject, required: []string{"updater"}},
 		{path: "spec.firmware.retryGeneration", typ: openapi3.TypeInteger, format: "int64", minimum: lo.ToPtr(0.0), def: 0.0},
-		{path: "spec.firmware.profile", typ: openapi3.TypeString, minLength: 1},
 		{path: "spec.firmware.updater", typ: openapi3.TypeObject, required: []string{"name", "version", "config"}},
 		{path: "spec.firmware.updater.name", typ: openapi3.TypeString, minLength: 1},
 		{path: "spec.firmware.updater.version", typ: openapi3.TypeString, minLength: 1},
 		{path: "spec.firmware.updater.config", typ: openapi3.TypeObject},
-		{path: "spec.firmware.components", typ: openapi3.TypeArray, minItems: 1},
-		{path: "spec.firmware.components[]", typ: openapi3.TypeObject, required: []string{"name", "version"}},
-		{path: "spec.firmware.components[].name", typ: openapi3.TypeString, pattern: componentNamePattern},
-		{path: "spec.firmware.components[].artifactDigest", typ: openapi3.TypeString, pattern: digestPattern},
-		{path: "spec.firmware.components[].version", typ: openapi3.TypeObject},
-		{path: "spec.firmware.components[].version.exact", typ: openapi3.TypeString, minLength: 1},
-		{path: "spec.firmware.components[].version.minimum", typ: openapi3.TypeString, minLength: 1},
-		{path: "spec.firmware.components[].version.maximum", typ: openapi3.TypeString, minLength: 1},
-		{path: "spec.firmware.components[].version.latest", typ: openapi3.TypeBoolean, def: false},
-		{path: "spec.firmware.overlays", typ: openapi3.TypeArray},
-		{path: "spec.firmware.overlays[]", typ: openapi3.TypeObject, required: []string{"name", "compatibleFirmware"}},
-		{path: "spec.firmware.overlays[].name", typ: openapi3.TypeString, pattern: `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`, minLength: 1},
-		{path: "spec.firmware.overlays[].compatibleFirmware", typ: openapi3.TypeArray, minItems: 1},
-		{path: "spec.firmware.overlays[].compatibleFirmware[]", typ: openapi3.TypeObject, required: []string{"component"}},
-		{path: "spec.firmware.overlays[].compatibleFirmware[].component", typ: openapi3.TypeString, minLength: 1},
-		{path: "spec.firmware.overlays[].compatibleFirmware[].exact", typ: openapi3.TypeString, minLength: 1},
-		{path: "spec.firmware.overlays[].compatibleFirmware[].minimum", typ: openapi3.TypeString, minLength: 1},
-		{path: "spec.firmware.overlays[].compatibleFirmware[].maximum", typ: openapi3.TypeString, minLength: 1},
 		{path: "status.firmware", typ: openapi3.TypeObject, required: []string{"components", "observedAt", "bootID"}},
 		{path: "status.firmware.observedAt", typ: openapi3.TypeString, format: "date-time"},
 		{path: "status.firmware.bootID", typ: openapi3.TypeString, minLength: 1},

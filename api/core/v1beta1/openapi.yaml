@@ -9518,21 +9518,11 @@ components:
     FirmwareSpec:
       type: object
       description: >-
-        Desired firmware and the approved updater release that interprets it. The default
-        intent uses a firmware profile, component constraints and overlays. The experimental
-        updaterConfig mode puts desired state in the approved release's configuration object.
-        When firmware is absent, installed device firmware is left unmanaged.
+        Desired firmware is expressed in the approved updater release's configuration
+        object. When firmware is absent, installed device firmware is left unmanaged.
       required:
         - updater
       properties:
-        intentMode:
-          type: string
-          enum: [updaterConfig]
-          x-enum-varnames: [FirmwareIntentModeUpdaterConfig]
-          description: >-
-            Experimental mode for a release that declares configOnlyIntent. Desired state
-            is expressed entirely in updater.config. Omit profile, components and overlays.
-            If intentMode is omitted, profile, components and overlays are required.
         retryGeneration:
           type: integer
           format: int64
@@ -9542,56 +9532,9 @@ components:
             Counter that requests a new firmware attempt with unchanged versions and artifacts.
             Increase it only after the cause of a failed attempt has been resolved. It is not a
             command to force flashing.
-        profile:
-          x-go-type-skip-optional-pointer: true
-          x-omitempty: false
-          x-omitzero: true
-          type: string
-          minLength: 1
-          description: >-
-            Name of the qualified firmware profile for the device hardware. In a fleet template
-            the value may use template parameters.
         updater:
           $ref: '#/components/schemas/FirmwareUpdaterSpec'
-        components:
-          x-go-type-skip-optional-pointer: true
-          x-omitempty: false
-          x-omitzero: true
-          type: array
-          minItems: 1
-          description: >-
-            Firmware components to manage, each with its version intent. Component and overlay
-            names must be unique across the firmware specification. Removing a component stops
-            managing it without restoring earlier firmware.
-          items:
-            $ref: '#/components/schemas/FirmwareComponentSpec'
-        overlays:
-          x-go-type-skip-optional-pointer: true
-          x-omitempty: false
-          x-omitzero: true
-          type: array
-          description: >-
-            Device tree overlays that must be active. Every listed overlay is required. An empty
-            list requests the removal of previously managed overlays.
-          items:
-            $ref: '#/components/schemas/FirmwareOverlaySpec'
       additionalProperties: false
-      not:
-        anyOf:
-          - required: [intentMode]
-            anyOf:
-              - required: [profile]
-              - required: [components]
-              - required: [overlays]
-          - not:
-              required: [intentMode]
-            anyOf:
-              - not:
-                  required: [profile]
-              - not:
-                  required: [components]
-              - not:
-                  required: [overlays]
     FirmwareUpdaterSpec:
       type: object
       description: >-
@@ -9616,100 +9559,10 @@ components:
           type: object
           additionalProperties: true
           description: >-
-            Updater-specific configuration, such as resource mappings, candidate firmware releases
-            and their artifact sources. The closed configuration schema of the selected updater
+            Updater-specific desired state and configuration. The updater defines its target model,
+            version intent, and artifact sources. The closed configuration schema of the selected updater
             release defines every allowed field. In a fleet template, only string fields that the
             updater release designates as templatable may use template parameters.
-      additionalProperties: false
-    FirmwareComponentSpec:
-      type: object
-      description: FirmwareComponentSpec declares the version intent for one firmware component.
-      required:
-        - name
-        - version
-      properties:
-        name:
-          type: string
-          pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
-          description: >-
-            Name of the firmware component, a lowercase RFC 1123 label. It must be unique across
-            the components and overlays of the firmware specification.
-        version:
-          $ref: '#/components/schemas/FirmwareVersionConstraints'
-        artifactDigest:
-          type: string
-          pattern: '^sha256:[a-f0-9]{64}$'
-          description: SHA-256 digest of the artifact to select when several artifacts provide the requested version.
-      additionalProperties: false
-    FirmwareVersionConstraints:
-      type: object
-      description: >-
-        FirmwareVersionConstraints expresses version intent using the firmware's own version
-        semantics rather than semantic versioning. Set at least one of exact, minimum or maximum,
-        or set latest to true. All set constraints apply together. Versions are compared by the
-        updater on the device, not by the service.
-      properties:
-        exact:
-          type: string
-          minLength: 1
-          description: Exact firmware version to select.
-        minimum:
-          type: string
-          minLength: 1
-          description: Lowest acceptable firmware version.
-        maximum:
-          type: string
-          minLength: 1
-          description: Highest acceptable firmware version.
-        latest:
-          type: boolean
-          default: false
-          description: Whether to select the newest compatible version that satisfies the other constraints.
-      additionalProperties: false
-    FirmwareOverlaySpec:
-      type: object
-      description: >-
-        FirmwareOverlaySpec declares a required device tree overlay and the firmware it is
-        compatible with. The updater configuration defines the overlay's artifact source, format
-        and signature.
-      required:
-        - name
-        - compatibleFirmware
-      properties:
-        name:
-          type: string
-          minLength: 1
-          pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
-          description: Name of the overlay. It must be unique across the components and overlays of the firmware specification.
-        compatibleFirmware:
-          type: array
-          minItems: 1
-          description: Firmware components, and optionally their version ranges, that the overlay is compatible with.
-          items:
-            $ref: '#/components/schemas/FirmwareOverlayCompatibility'
-      additionalProperties: false
-    FirmwareOverlayCompatibility:
-      type: object
-      description: FirmwareOverlayCompatibility names a firmware component and, optionally, the range of its versions that an overlay is compatible with.
-      required:
-        - component
-      properties:
-        component:
-          type: string
-          minLength: 1
-          description: Name of the firmware component.
-        exact:
-          type: string
-          minLength: 1
-          description: Exact compatible firmware version.
-        minimum:
-          type: string
-          minLength: 1
-          description: Lowest compatible firmware version.
-        maximum:
-          type: string
-          minLength: 1
-          description: Highest compatible firmware version.
       additionalProperties: false
     FirmwareStatus:
       type: object

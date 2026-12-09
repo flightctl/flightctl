@@ -14,16 +14,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPrepareEntrypoint(t *testing.T) {
+type prepareFixture struct {
+	Profile  nvidia.Profile
+	Config   json.RawMessage
+	Intent   json.RawMessage
+	Evidence json.RawMessage
+}
+
+func readPrepareFixture(t *testing.T) prepareFixture {
+	t.Helper()
 	data, err := os.ReadFile("../../testdata/prepare.json")
 	require.NoError(t, err)
-	var fixture struct {
-		Profile  nvidia.Profile
-		Config   json.RawMessage
-		Intent   json.RawMessage
-		Evidence json.RawMessage
-	}
+	var fixture prepareFixture
 	require.NoError(t, json.Unmarshal(data, &fixture))
+	var config nvidia.Config
+	require.NoError(t, json.Unmarshal(fixture.Config, &config))
+	fixture.Intent = config.Intent
+	return fixture
+}
+
+func TestPrepareEntrypoint(t *testing.T) {
+	fixture := readPrepareFixture(t)
 	input, err := json.Marshal(selectionInput{Intent: fixture.Intent, Evidence: fixture.Evidence})
 	require.NoError(t, err)
 	var projection selectionInput
@@ -93,14 +104,7 @@ func TestPrepareEntrypoint(t *testing.T) {
 }
 
 func TestExecuteRejectsMalformedRequest(t *testing.T) {
-	data, err := os.ReadFile("../../testdata/prepare.json")
-	require.NoError(t, err)
-	var fixture struct {
-		Profile nvidia.Profile
-		Config  json.RawMessage
-		Intent  json.RawMessage
-	}
-	require.NoError(t, json.Unmarshal(data, &fixture))
+	fixture := readPrepareFixture(t)
 	input, err := json.Marshal(selectionInput{Intent: fixture.Intent, Evidence: json.RawMessage(`{}`)})
 	require.NoError(t, err)
 	var projection selectionInput
@@ -159,15 +163,7 @@ func TestExecuteRejectsMalformedRequest(t *testing.T) {
 }
 
 func TestExecuteReportsSanitizedFailures(t *testing.T) {
-	data, err := os.ReadFile("../../testdata/prepare.json")
-	require.NoError(t, err)
-	var fixture struct {
-		Profile  nvidia.Profile
-		Config   json.RawMessage
-		Intent   json.RawMessage
-		Evidence json.RawMessage
-	}
-	require.NoError(t, json.Unmarshal(data, &fixture))
+	fixture := readPrepareFixture(t)
 	input, err := json.Marshal(selectionInput{Intent: fixture.Intent, Evidence: fixture.Evidence})
 	require.NoError(t, err)
 	var projection selectionInput
@@ -232,13 +228,20 @@ func TestExecuteReportsSanitizedFailures(t *testing.T) {
 			require.NoError(t, err)
 			return profileFile
 		}, want: "EvidenceUnavailable"},
-		{name: "When intent has an unsupported member it should fail closed", edit: func(r *prepareRequest) string {
+		{name: "When bound input and configured intent differ it should reject", edit: func(r *prepareRequest) string {
 			var selection selectionInput
 			require.NoError(t, json.Unmarshal(r.SelectionInput, &selection))
-			selection.Intent = []byte(`{"profile":"fixture","unexpected":"canary-private-probe-data"}`)
+			selection.Intent = json.RawMessage(`{"profile":"other"}`)
 			r.SelectionInput, err = json.Marshal(selection)
 			require.NoError(t, err)
 			sealRequestDigests(t, r)
+			return profileFile
+		}, want: "AttemptStateUnavailable"},
+		{name: "When configured intent has an unsupported member it should fail closed", edit: func(r *prepareRequest) string {
+			var selection selectionInput
+			require.NoError(t, json.Unmarshal(r.SelectionInput, &selection))
+			selection.Intent = json.RawMessage(`{"profile":"fixture","unexpected":"canary-private-probe-data"}`)
+			setConfiguredIntent(t, r, selection)
 			return profileFile
 		}, want: "FirmwareNotSupported", wantClean: "canary-private-probe-data"},
 		{name: "When the profile is unavailable it should fail closed", edit: func(*prepareRequest) string {
@@ -275,9 +278,7 @@ func TestExecuteReportsSanitizedFailures(t *testing.T) {
 			intent.Components[0].ArtifactDigest = &digest
 			selection.Intent, err = json.Marshal(intent)
 			require.NoError(t, err)
-			r.SelectionInput, err = json.Marshal(selection)
-			require.NoError(t, err)
-			sealRequestDigests(t, r)
+			setConfiguredIntent(t, r, selection)
 			return profileFile
 		}, want: "NoCompatibleArtifact"},
 		{name: "When checkpoint metadata is present without a checkpoint it should reject the attempt", edit: func(r *prepareRequest) string {
@@ -341,15 +342,7 @@ func TestExecuteReportsSanitizedFailures(t *testing.T) {
 }
 
 func TestExecuteReturnsOutputWriteFailure(t *testing.T) {
-	data, err := os.ReadFile("../../testdata/prepare.json")
-	require.NoError(t, err)
-	var fixture struct {
-		Profile  nvidia.Profile
-		Config   json.RawMessage
-		Intent   json.RawMessage
-		Evidence json.RawMessage
-	}
-	require.NoError(t, json.Unmarshal(data, &fixture))
+	fixture := readPrepareFixture(t)
 	input, err := json.Marshal(selectionInput{Intent: fixture.Intent, Evidence: fixture.Evidence})
 	require.NoError(t, err)
 	var projection selectionInput
@@ -384,9 +377,23 @@ func sealRequestDigests(t *testing.T, request *prepareRequest) {
 	require.NoError(t, json.Unmarshal(request.SelectionInput, &input))
 	var identity requestIdentity
 	require.NoError(t, json.Unmarshal(request.Identity, &identity))
+	identity.ConfigDigest = policy.Hash(request.Config)
 	identity.IntentDigest = policy.Hash(input.Intent)
 	identity.SelectionInputDigest = policy.Hash(request.SelectionInput)
 	identityBytes, err := json.Marshal(identity)
 	require.NoError(t, err)
 	request.Identity = identityBytes
+}
+
+func setConfiguredIntent(t *testing.T, request *prepareRequest, input selectionInput) {
+	t.Helper()
+	var config nvidia.Config
+	require.NoError(t, json.Unmarshal(request.Config, &config))
+	config.Intent = input.Intent
+	var err error
+	request.Config, err = json.Marshal(config)
+	require.NoError(t, err)
+	request.SelectionInput, err = json.Marshal(input)
+	require.NoError(t, err)
+	sealRequestDigests(t, request)
 }

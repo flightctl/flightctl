@@ -663,10 +663,7 @@ var _ = Describe("Rollout batch sequence test", func() {
 			return report
 		}
 		completionFirmware := &api.FirmwareSpec{
-			Profile:    "board-a",
-			Updater:    api.FirmwareUpdaterSpec{Name: "vendor-updater", Version: "1.0.0", Config: map[string]interface{}{}},
-			Components: []api.FirmwareComponentSpec{{Name: "bios", Version: api.FirmwareVersionConstraints{Exact: lo.ToPtr("2.0")}}},
-			Overlays:   []api.FirmwareOverlaySpec{},
+			Updater: api.FirmwareUpdaterSpec{Name: "vendor-updater", Version: "1.0.0", Config: map[string]interface{}{}},
 		}
 		completionAttempt := func(phase api.FirmwareAttemptPhase) *api.FirmwareStatus {
 			return &api.FirmwareStatus{

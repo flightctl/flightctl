@@ -18,15 +18,15 @@ type orinFixtureEvidenceProbe interface {
 func attachOrinSelectionInput(ctx context.Context, call phaseInvocation, spec api.FirmwareSpec, probe orinFixtureEvidenceProbe, maxBytes int64) (phaseInvocation, error) {
 	id := &call.request.Identity
 	if id.Action != phasePrepare || call.source != nil || probe == nil || maxBytes <= 0 ||
-		spec.Updater.Name != id.Name || spec.Updater.Version != id.Version || spec.IntentMode != nil || len(spec.Validate(false)) != 0 {
+		spec.Updater.Name != id.Name || spec.Updater.Version != id.Version || len(spec.Validate(false)) != 0 {
 		return phaseInvocation{}, &nvidia.SelectionError{Reason: "FirmwareNotSupported"}
 	}
 	config, err := json.Marshal(spec.Updater.Config)
 	if err != nil || policy.Hash(config) != id.ConfigDigest {
 		return phaseInvocation{}, &nvidia.SelectionError{Reason: "AttemptStateUnavailable"}
 	}
-	intent, err := json.Marshal(nvidia.SelectionIntent{Profile: spec.Profile, Components: spec.Components, Overlays: spec.Overlays})
-	if err != nil || int64(len(intent)) >= maxBytes {
+	intent, err := json.Marshal(spec.Updater.Config["intent"])
+	if err != nil || len(intent) == 0 || intent[0] != '{' || int64(len(intent)) >= maxBytes {
 		return phaseInvocation{}, &nvidia.SelectionError{Reason: "InvalidVersionConstraints"}
 	}
 	intentDigest := policy.Hash(intent)

@@ -1,14 +1,14 @@
 package nvidia
 
 import (
+	"encoding/json"
 	"regexp"
 	"slices"
 	"strings"
-
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 )
 
 type Config struct {
+	Intent    json.RawMessage   `json:"intent"`
 	Resources []ResourceMapping `json:"resources"`
 	Releases  []Release         `json:"releases"`
 	Overlays  []Overlay         `json:"overlays"`
@@ -53,9 +53,34 @@ type Overlay struct {
 }
 
 type SelectionIntent struct {
-	Profile    string                      `json:"profile"`
-	Components []api.FirmwareComponentSpec `json:"components"`
-	Overlays   []api.FirmwareOverlaySpec   `json:"overlays"`
+	Profile    string            `json:"profile"`
+	Components []ComponentIntent `json:"components"`
+	Overlays   []OverlayIntent   `json:"overlays"`
+}
+
+type ComponentIntent struct {
+	Name           string             `json:"name"`
+	Version        VersionConstraints `json:"version"`
+	ArtifactDigest *string            `json:"artifactDigest,omitempty"`
+}
+
+type VersionConstraints struct {
+	Exact   *string `json:"exact,omitempty"`
+	Minimum *string `json:"minimum,omitempty"`
+	Maximum *string `json:"maximum,omitempty"`
+	Latest  *bool   `json:"latest,omitempty"`
+}
+
+type OverlayIntent struct {
+	Name               string                 `json:"name"`
+	CompatibleFirmware []OverlayCompatibility `json:"compatibleFirmware"`
+}
+
+type OverlayCompatibility struct {
+	Component string  `json:"component"`
+	Exact     *string `json:"exact,omitempty"`
+	Minimum   *string `json:"minimum,omitempty"`
+	Maximum   *string `json:"maximum,omitempty"`
 }
 
 var (

@@ -50,6 +50,7 @@ const firmwareConfigSchema = `{
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "intent": {"type": "object"},
     "resources": {"type": "array", "items": {"type": "object", "additionalProperties": false,
       "required": ["component", "targetGuid"],
       "properties": {"component": {"type": "string", "minLength": 1}, "targetGuid": {"type": "string", "format": "uuid"}}}},
@@ -66,37 +67,35 @@ const firmwareConfigSchema = `{
 }`
 
 const firmwareJSON = `{
-  "profile": "orin-example-profile",
   "updater": {"name": "nvidia-orin", "version": "0.1.0", "config": {
     "resources": [{"component": "system", "targetGuid": "00000000-0000-4000-8000-000000000001"},
                   {"component": "camera", "targetGuid": "00000000-0000-4000-8000-000000000002"}],
     "releases": [{"artifact": {"source": {"repository": "firmware-artifacts"}}}],
     "overlays": [{"artifact": {"authentication": {"signature": {"source": {"repository": "firmware-signatures"}}}}}]
-  }},
-  "components": [{"name": "system", "version": {"latest": true}}],
-  "overlays": []
+  }}
 }`
 
-// fullFirmwareJSON sets every desired firmware field. Version values are
-// vendor strings that the server stores without ordering them, so the camera
-// minimum is deliberately above its maximum in plain string order.
+// fullFirmwareJSON includes nested updater-owned intent. Version values use
+// the test release's format and pass through the server without interpretation.
 const fullFirmwareJSON = `{
-  "profile": "orin-example-profile",
   "retryGeneration": 3,
   "updater": {"name": "nvidia-orin", "version": "0.1.0", "config": {
     "resources": [{"component": "system", "targetGuid": "00000000-0000-4000-8000-000000000001"},
                   {"component": "camera", "targetGuid": "00000000-0000-4000-8000-000000000002"}],
     "releases": [{"artifact": {"source": {"repository": "firmware-artifacts"}}}],
-    "overlays": [{"artifact": {"authentication": {"signature": {"source": {"repository": "firmware-signatures"}}}}}]
-  }},
-  "components": [
-    {"name": "system", "version": {"exact": "36.4.4-rc.1+build.7"}, "artifactDigest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
-    {"name": "camera", "version": {"minimum": "1.10.0", "maximum": "1.2.0"}},
-    {"name": "uefi", "version": {"latest": true, "minimum": "2024.05"}}
-  ],
-  "overlays": [{"name": "camera-overlay", "compatibleFirmware": [
-    {"component": "camera", "minimum": "1.2.0", "maximum": "1.10.0"},
-    {"component": "system", "exact": "36.4.4-rc.1+build.7"}]}]
+    "overlays": [{"artifact": {"authentication": {"signature": {"source": {"repository": "firmware-signatures"}}}}}],
+    "intent": {
+      "profile": "orin-example-profile",
+      "components": [
+        {"name": "system", "version": {"exact": "36.4.4-rc.1+build.7"}, "artifactDigest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
+        {"name": "camera", "version": {"minimum": "1.10.0", "maximum": "1.2.0"}},
+        {"name": "uefi", "version": {"latest": true, "minimum": "2024.05"}}
+      ],
+      "overlays": [{"name": "camera-overlay", "compatibleFirmware": [
+        {"component": "camera", "minimum": "1.2.0", "maximum": "1.10.0"},
+        {"component": "system", "exact": "36.4.4-rc.1+build.7"}]}]
+    }
+  }}
 }`
 
 // firmwareDescriptors is a test stub of the approved descriptor provider that
@@ -233,18 +232,17 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 		raw, err := os.ReadFile(root + "/testdata/prepare.json")
 		Expect(err).NotTo(HaveOccurred())
 		var fixture struct {
-			Intent json.RawMessage
 			Config map[string]any
 		}
 		Expect(json.Unmarshal(raw, &fixture)).To(Succeed())
-		var firmware api.FirmwareSpec
-		Expect(json.Unmarshal(fixture.Intent, &firmware)).To(Succeed())
 		release := config.Releases[0]
-		firmware.Updater = api.FirmwareUpdaterSpec{Name: release.Name, Version: release.Version, Config: fixture.Config}
-		component := &firmware.Components[0]
-		component.Version.Exact = lo.ToPtr("36.4.10")
-		component.ArtifactDigest = lo.ToPtr("sha256:" + strings.Repeat("a", 64))
-		firmware.Overlays = []api.FirmwareOverlaySpec{{Name: "carrier", CompatibleFirmware: []api.FirmwareOverlayCompatibility{{Component: "system", Exact: lo.ToPtr("36.4.10")}}}}
+		firmware := api.FirmwareSpec{Updater: api.FirmwareUpdaterSpec{Name: release.Name, Version: release.Version, Config: fixture.Config}}
+		component := firmwareConfig(&firmware, "intent", "components", 0)
+		component["version"] = map[string]any{"exact": "36.4.10"}
+		component["artifactDigest"] = "sha256:" + strings.Repeat("a", 64)
+		firmwareConfig(&firmware, "intent")["overlays"] = []any{map[string]any{
+			"name": "carrier", "compatibleFirmware": []any{map[string]any{"component": "system", "exact": "36.4.10"}},
+		}}
 		firmware.Updater.Config["overlays"] = []any{map[string]any{"name": "carrier", "capsuleRef": "system"}}
 		firmwareConfig(&firmware, "releases", 1)["includedOverlays"] = []any{map[string]any{"name": "carrier", "digest": "sha256:" + strings.Repeat("d", 64)}}
 
@@ -280,6 +278,8 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 		}{
 			{candidate, "versionFormat", "semver"},
 			{artifact, "digest", "sha256:invalid"},
+			{component, "artifactDigest", "sha256:invalid"},
+			{firmwareConfig(&firmware, "intent", "components", 0, "version"), "exact", "invalid"},
 			{resource, "targetGuid", "invalid-guid"},
 			{candidate, "unsupportedField", "unexpected"},
 		} {
@@ -652,7 +652,7 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 		}
 
 		It("When a device body has an unknown firmware field it should reject it before the service runs", func() {
-			code, body := send(http.MethodPost, "/devices", deviceBody("device-1", strings.Replace(firmwareDocument(nil), `"profile"`, `"flashNow": true, "profile"`, 1)))
+			code, body := send(http.MethodPost, "/devices", deviceBody("device-1", strings.Replace(firmwareDocument(nil), `"updater"`, `"flashNow": true, "updater"`, 1)))
 
 			Expect(code).To(Equal(http.StatusBadRequest), body)
 			Expect(body).To(ContainSubstring("flashNow"))
@@ -786,12 +786,6 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 			if _, ok := firmware["retryGeneration"]; !ok {
 				firmware["retryGeneration"] = float64(0)
 			}
-			for _, entry := range firmware["components"].([]any) {
-				version := entry.(map[string]any)["version"].(map[string]any)
-				if _, ok := version["latest"]; !ok {
-					version["latest"] = false
-				}
-			}
 			return firmware
 		}
 		read := func(path string) map[string]any {
@@ -818,11 +812,14 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 			Expect(err).ToNot(HaveOccurred())
 			return string(raw)
 		}
-		component := func(firmware map[string]any, index int) map[string]any {
-			return firmware["components"].([]any)[index].(map[string]any)
-		}
 		updaterConfig := func(firmware map[string]any) map[string]any {
 			return firmware["updater"].(map[string]any)["config"].(map[string]any)
+		}
+		intent := func(firmware map[string]any) map[string]any {
+			return updaterConfig(firmware)["intent"].(map[string]any)
+		}
+		component := func(firmware map[string]any, index int) map[string]any {
+			return intent(firmware)["components"].([]any)[index].(map[string]any)
 		}
 		configResource := func(firmware map[string]any, index int) map[string]any {
 			return updaterConfig(firmware)["resources"].([]any)[index].(map[string]any)
@@ -838,7 +835,6 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 			Expect(err).NotTo(HaveOccurred())
 			release := config.Releases[0]
 			release.Name = "generic-firmware-fixture"
-			release.ConfigOnlyIntent = true
 			release.Schemas.Config.Bytes = `{"type":"object","additionalProperties":false,"required":["deviceId","repository"],
 				"properties":{"deviceId":{"type":"string","minLength":1},"repository":{"type":"string","minLength":1}}}`
 			release.Schemas.Config.Digest = firmwarepolicy.Hash([]byte(release.Schemas.Config.Bytes))
@@ -852,7 +848,7 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 			Expect(err).NotTo(HaveOccurred())
 			descriptors.fixture = provider
 
-			const desired = `{"intentMode":"updaterConfig","retryGeneration":0,"updater":{"name":"generic-firmware-fixture","version":"0.1.0",
+			const desired = `{"retryGeneration":0,"updater":{"name":"generic-firmware-fixture","version":"0.1.0",
 				"config":{"deviceId":"example-device","repository":"firmware-artifacts"}}}`
 			code, body := send(http.MethodPost, "/devices", deviceBody("generic-intent", desired))
 			Expect(code).To(Equal(http.StatusCreated), body)
@@ -866,7 +862,7 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 			Expect(member(read("/fleets/generic-intent"), "spec", "template", "spec", "firmware")).To(Equal(decodedJSON(desired)))
 
 			for _, tc := range []struct{ input, reason string }{
-				{strings.Replace(desired, "generic-firmware-fixture", "nvidia-orin", 1), "requires profile"},
+				{strings.Replace(desired, `"retryGeneration":0`, `"profile":"orin","retryGeneration":0`, 1), "profile"},
 				{strings.Replace(desired, "firmware-artifacts", "other-signatures", 1), "repository"},
 				{strings.Replace(desired, "deviceId", "unapprovedField", 1), "deviceId"},
 			} {
@@ -896,12 +892,12 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 			Expect(member(read("/devices/device-full"), "spec", "firmware")).To(Equal(withSchemaDefaults(replaced)))
 
 			code, body = send(http.MethodPatch, "/devices/device-full", `[
-				{"op": "replace", "path": "/spec/firmware/components/0/version/exact", "value": "36.4.5"},
-				{"op": "add", "path": "/spec/firmware/overlays/0/compatibleFirmware/-", "value": {"component": "uefi", "minimum": "2024.05"}}]`)
+				{"op": "replace", "path": "/spec/firmware/updater/config/intent/components/0/version/exact", "value": "36.4.5"},
+				{"op": "add", "path": "/spec/firmware/updater/config/intent/overlays/0/compatibleFirmware/-", "value": {"component": "uefi", "minimum": "2024.05"}}]`)
 			Expect(code).To(Equal(http.StatusOK), body)
 			patched := editedDocument(replaced, func(fw map[string]any) {
 				component(fw, 0)["version"] = map[string]any{"exact": "36.4.5"}
-				overlay := fw["overlays"].([]any)[0].(map[string]any)
+				overlay := intent(fw)["overlays"].([]any)[0].(map[string]any)
 				overlay["compatibleFirmware"] = append(overlay["compatibleFirmware"].([]any), map[string]any{"component": "uefi", "minimum": "2024.05"})
 			})
 			Expect(member(read("/devices/device-full"), "spec", "firmware")).To(Equal(withSchemaDefaults(patched)))
@@ -921,7 +917,7 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 			Expect(member(read("/fleets/fleet-full"), "spec", "template", "spec", "firmware")).To(Equal(withSchemaDefaults(created)))
 
 			replaced := editedDocument(created, func(fw map[string]any) {
-				fw["profile"] = "orin-example-profile-b"
+				intent(fw)["profile"] = "orin-example-profile-b"
 				component(fw, 2)["version"] = map[string]any{"maximum": "2025.01"}
 			})
 			code, body = send(http.MethodPut, "/fleets/fleet-full", fleetBody("fleet-full", replaced))
@@ -940,11 +936,7 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 				edit func(fw map[string]any)
 			}{
 				{key: "flash", edit: func(fw map[string]any) { fw["updater"].(map[string]any)["flash"] = true }},
-				{key: "Exact", edit: func(fw map[string]any) { component(fw, 0)["version"] = map[string]any{"Exact": "36.4.4"} }},
-				{key: "rollback", edit: func(fw map[string]any) { component(fw, 1)["rollback"] = true }},
-				{key: "required", edit: func(fw map[string]any) {
-					fw["overlays"].([]any)[0].(map[string]any)["compatibleFirmware"].([]any)[0].(map[string]any)["required"] = true
-				}},
+				{key: "Version", edit: func(fw map[string]any) { fw["updater"].(map[string]any)["Version"] = "0.1.0" }},
 			} {
 				code, body := send(http.MethodPost, "/devices", deviceBody("device-nested", editedDocument(fullFirmwareJSON, tc.edit)))
 				Expect(code).To(Equal(http.StatusBadRequest), "%s: %s", tc.key, body)
@@ -952,23 +944,6 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 				Expect(deviceExists("device-nested")).To(BeFalse())
 			}
 			Expect(descriptors.lookups.Load()).To(BeZero())
-		})
-
-		It("When a device body has an invalid version constraint or digest it should reject it with the field path and store nothing", func() {
-			for _, tc := range []struct {
-				path string
-				edit func(fw map[string]any)
-			}{
-				{path: "spec.firmware.components[1].version", edit: func(fw map[string]any) { component(fw, 1)["version"] = map[string]any{} }},
-				{path: "spec.firmware.components[1].version", edit: func(fw map[string]any) { component(fw, 1)["version"] = map[string]any{"latest": false} }},
-				{path: "components", edit: func(fw map[string]any) { component(fw, 1)["version"] = map[string]any{"minimum": ""} }},
-				{path: "artifactDigest", edit: func(fw map[string]any) { component(fw, 0)["artifactDigest"] = "sha256:XYZ" }},
-			} {
-				code, body := send(http.MethodPost, "/devices", deviceBody("device-invalid", editedDocument(fullFirmwareJSON, tc.edit)))
-				Expect(code).To(Equal(http.StatusBadRequest), "%s: %s", tc.path, body)
-				Expect(body).To(ContainSubstring(tc.path))
-				Expect(deviceExists("device-invalid")).To(BeFalse())
-			}
 		})
 
 		It("When a fleet body has a literal updater identity it should reject an unknown configuration field, a forbidden template and a missing repository now", func() {
@@ -996,20 +971,13 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 				fw["updater"].(map[string]any)["version"] = "{{ .metadata.labels.updaterVersion }}"
 			}
 
-			code, body := send(http.MethodPost, "/fleets", fleetBody("fleet-digest", editedDocument(fullFirmwareJSON, func(fw map[string]any) {
+			code, body := send(http.MethodPost, "/fleets", fleetBody("fleet-retry", editedDocument(fullFirmwareJSON, func(fw map[string]any) {
 				templatedVersion(fw)
-				component(fw, 0)["artifactDigest"] = "sha256:XYZ"
+				fw["retryGeneration"] = -1
 			})))
 			Expect(code).To(Equal(http.StatusBadRequest), body)
-			Expect(body).To(ContainSubstring("artifactDigest"))
-			Expect(fleetExists("fleet-digest")).To(BeFalse())
-
-			code, body = send(http.MethodPost, "/fleets", fleetBody("fleet-templated-digest", editedDocument(fullFirmwareJSON, func(fw map[string]any) {
-				templatedVersion(fw)
-				component(fw, 0)["artifactDigest"] = "{{ .metadata.labels.digest }}"
-			})))
-			Expect(code).To(Equal(http.StatusBadRequest), body)
-			Expect(fleetExists("fleet-templated-digest")).To(BeFalse())
+			Expect(body).To(ContainSubstring("retryGeneration"))
+			Expect(fleetExists("fleet-retry")).To(BeFalse())
 
 			accepted := editedDocument(fullFirmwareJSON, templatedVersion)
 			code, body = send(http.MethodPost, "/fleets", fleetBody("fleet-1", accepted))

@@ -4,8 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 )
 
 type SelectedArtifact struct {
@@ -145,7 +143,7 @@ func Select(intent SelectionIntent, config Config, platform Platform) (Selection
 	return result, nil
 }
 
-func mappedComponents(desired []api.FirmwareComponentSpec, mappings map[string]string) (map[string]bool, error) {
+func mappedComponents(desired []ComponentIntent, mappings map[string]string) (map[string]bool, error) {
 	components := make(map[string]bool, len(desired))
 	for _, component := range desired {
 		if components[component.Name] || mappings[component.Name] == "" {
@@ -170,7 +168,7 @@ func selectOverlay(overlay Overlay, selected map[string]Release, mappings, activ
 	return member
 }
 
-func componentBounds(intent api.FirmwareComponentSpec) (bounds, bool, error) {
+func componentBounds(intent ComponentIntent) (bounds, bool, error) {
 	limits := intent.Version
 	latest := limits.Latest != nil && *limits.Latest
 	if limits.Exact == nil && limits.Minimum == nil && limits.Maximum == nil && !latest ||
@@ -181,7 +179,7 @@ func componentBounds(intent api.FirmwareComponentSpec) (bounds, bool, error) {
 	return primary, latest, err
 }
 
-func selectComponent(intent api.FirmwareComponentSpec, guid string, resource Resource, platform Platform,
+func selectComponent(intent ComponentIntent, guid string, resource Resource, platform Platform,
 	releases []Release, compatibility []bounds, capsuleOverlays []string) (SelectedArtifact, Release, error) {
 	failure := func(reason string) (SelectedArtifact, Release, error) {
 		return SelectedArtifact{}, Release{}, &SelectionError{Reason: reason, Component: intent.Name}

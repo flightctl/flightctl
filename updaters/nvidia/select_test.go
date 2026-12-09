@@ -4,7 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/updaters/nvidia"
 	"github.com/stretchr/testify/require"
 	"k8s.io/utils/ptr"
@@ -43,9 +42,9 @@ func TestSelect(t *testing.T) {
 				second.Artifact.Digest = digestB
 				config.Releases = append(config.Releases, second)
 			}
-			intent := nvidia.SelectionIntent{Profile: "fixture", Components: []api.FirmwareComponentSpec{{
+			intent := nvidia.SelectionIntent{Profile: "fixture", Components: []nvidia.ComponentIntent{{
 				Name: "system", ArtifactDigest: tc.pin,
-				Version: api.FirmwareVersionConstraints{Exact: tc.exact, Minimum: tc.min, Maximum: tc.max, Latest: ptr.To(tc.latest)},
+				Version: nvidia.VersionConstraints{Exact: tc.exact, Minimum: tc.min, Maximum: tc.max, Latest: ptr.To(tc.latest)},
 			}}}
 			platform := nvidia.Platform{Profile: "fixture", Resources: map[string]nvidia.Resource{resourceGUID: {Installed: installed, VerifiedDigest: tc.verified}}}
 			got, err := nvidia.Select(intent, config, platform)
@@ -68,8 +67,8 @@ func TestSelectRequiredOverlay(t *testing.T) {
 	config := fixtureConfig()
 	digest := config.Releases[0].Artifact.Digest
 	config.Overlays = []nvidia.Overlay{{Name: "extra", CapsuleRef: "system"}}
-	intent := nvidia.SelectionIntent{Profile: "fixture", Components: []api.FirmwareComponentSpec{{Name: "system", Version: api.FirmwareVersionConstraints{Latest: ptr.To(true)}}},
-		Overlays: []api.FirmwareOverlaySpec{{Name: "extra", CompatibleFirmware: []api.FirmwareOverlayCompatibility{{Component: "system", Minimum: ptr.To("36.4.10")}}}}}
+	intent := nvidia.SelectionIntent{Profile: "fixture", Components: []nvidia.ComponentIntent{{Name: "system", Version: nvidia.VersionConstraints{Latest: ptr.To(true)}}},
+		Overlays: []nvidia.OverlayIntent{{Name: "extra", CompatibleFirmware: []nvidia.OverlayCompatibility{{Component: "system", Minimum: ptr.To("36.4.10")}}}}}
 	platform := nvidia.Platform{Profile: "fixture", Resources: map[string]nvidia.Resource{resourceGUID: {Installed: nvidia.Version{36, 4, 9}}}}
 	_, err := nvidia.Select(intent, config, platform)
 	require.ErrorContains(t, err, "NoCompatibleArtifact")
@@ -91,10 +90,10 @@ func TestSelectRejectsConflictingPremergedTrees(t *testing.T) {
 		{Name: "a", Artifact: &first, Signature: &first, ArtifactFormat: "dtb"},
 		{Name: "b", Artifact: &second, Signature: &first, ArtifactFormat: "dtb"},
 	}
-	compatibility := []api.FirmwareOverlayCompatibility{{Component: "system"}}
+	compatibility := []nvidia.OverlayCompatibility{{Component: "system"}}
 	intent := nvidia.SelectionIntent{Profile: "fixture",
-		Components: []api.FirmwareComponentSpec{{Name: "system", Version: api.FirmwareVersionConstraints{Latest: ptr.To(true)}}},
-		Overlays:   []api.FirmwareOverlaySpec{{Name: "a", CompatibleFirmware: compatibility}, {Name: "b", CompatibleFirmware: compatibility}},
+		Components: []nvidia.ComponentIntent{{Name: "system", Version: nvidia.VersionConstraints{Latest: ptr.To(true)}}},
+		Overlays:   []nvidia.OverlayIntent{{Name: "a", CompatibleFirmware: compatibility}, {Name: "b", CompatibleFirmware: compatibility}},
 	}
 	platform := nvidia.Platform{Profile: "fixture", Resources: map[string]nvidia.Resource{resourceGUID: {Installed: nvidia.Version{36, 4, 9}}}}
 	_, err := nvidia.Select(intent, config, platform)
@@ -103,7 +102,7 @@ func TestSelectRejectsConflictingPremergedTrees(t *testing.T) {
 
 func TestSelectRejectsKnownProfileRestriction(t *testing.T) {
 	config := fixtureConfig()
-	intent := nvidia.SelectionIntent{Profile: "fixture", Components: []api.FirmwareComponentSpec{{Name: "system", Version: api.FirmwareVersionConstraints{Latest: ptr.To(true)}}}}
+	intent := nvidia.SelectionIntent{Profile: "fixture", Components: []nvidia.ComponentIntent{{Name: "system", Version: nvidia.VersionConstraints{Latest: ptr.To(true)}}}}
 	platform := nvidia.Platform{Profile: "fixture", Resources: map[string]nvidia.Resource{resourceGUID: {
 		Installed: nvidia.Version{36, 4, 9}, Denied: map[nvidia.Version]bool{{36, 4, 10}: true},
 	}}}
@@ -139,34 +138,34 @@ func TestSelectRejectsInvalidIntents(t *testing.T) {
 			i.Components[0].ArtifactDigest = ptr.To("raw-digest")
 		}, wantError: "InvalidVersionConstraints"},
 		{name: "When an overlay is not declared it should reject", edit: func(i *nvidia.SelectionIntent, _ *nvidia.Config, _ *nvidia.Platform) {
-			i.Overlays = []api.FirmwareOverlaySpec{{Name: "missing", CompatibleFirmware: []api.FirmwareOverlayCompatibility{{Component: "system"}}}}
+			i.Overlays = []nvidia.OverlayIntent{{Name: "missing", CompatibleFirmware: []nvidia.OverlayCompatibility{{Component: "system"}}}}
 		}, wantError: "NoCompatibleArtifact"},
 		{name: "When an overlay is requested twice it should reject", edit: func(i *nvidia.SelectionIntent, c *nvidia.Config, _ *nvidia.Platform) {
 			c.Overlays = []nvidia.Overlay{{Name: "carrier", CapsuleRef: "system"}}
-			overlay := api.FirmwareOverlaySpec{Name: "carrier", CompatibleFirmware: []api.FirmwareOverlayCompatibility{{Component: "system"}}}
-			i.Overlays = []api.FirmwareOverlaySpec{overlay, overlay}
+			overlay := nvidia.OverlayIntent{Name: "carrier", CompatibleFirmware: []nvidia.OverlayCompatibility{{Component: "system"}}}
+			i.Overlays = []nvidia.OverlayIntent{overlay, overlay}
 		}, wantError: "NoCompatibleArtifact"},
 		{name: "When an overlay collides with a component name it should reject", edit: func(i *nvidia.SelectionIntent, c *nvidia.Config, _ *nvidia.Platform) {
 			c.Overlays = []nvidia.Overlay{{Name: "system", CapsuleRef: "system"}}
-			i.Overlays = []api.FirmwareOverlaySpec{{Name: "system", CompatibleFirmware: []api.FirmwareOverlayCompatibility{{Component: "system"}}}}
+			i.Overlays = []nvidia.OverlayIntent{{Name: "system", CompatibleFirmware: []nvidia.OverlayCompatibility{{Component: "system"}}}}
 		}, wantError: "NoCompatibleArtifact"},
 		{name: "When an overlay has no compatibility constraint it should reject", edit: func(i *nvidia.SelectionIntent, c *nvidia.Config, _ *nvidia.Platform) {
 			c.Overlays = []nvidia.Overlay{{Name: "carrier", CapsuleRef: "system"}}
-			i.Overlays = []api.FirmwareOverlaySpec{{Name: "carrier"}}
+			i.Overlays = []nvidia.OverlayIntent{{Name: "carrier"}}
 		}, wantError: "NoCompatibleArtifact"},
 		{name: "When overlay compatibility names an unrequested component it should reject", edit: func(i *nvidia.SelectionIntent, c *nvidia.Config, _ *nvidia.Platform) {
 			c.Overlays = []nvidia.Overlay{{Name: "carrier", CapsuleRef: "system"}}
-			i.Overlays = []api.FirmwareOverlaySpec{{Name: "carrier", CompatibleFirmware: []api.FirmwareOverlayCompatibility{{Component: "other"}}}}
+			i.Overlays = []nvidia.OverlayIntent{{Name: "carrier", CompatibleFirmware: []nvidia.OverlayCompatibility{{Component: "other"}}}}
 		}, wantError: "NoCompatibleArtifact"},
 		{name: "When overlay version bounds conflict it should reject", edit: func(i *nvidia.SelectionIntent, c *nvidia.Config, _ *nvidia.Platform) {
 			c.Overlays = []nvidia.Overlay{{Name: "carrier", CapsuleRef: "system"}}
-			i.Overlays = []api.FirmwareOverlaySpec{{Name: "carrier", CompatibleFirmware: []api.FirmwareOverlayCompatibility{{Component: "system", Minimum: ptr.To("36.4.10"), Maximum: ptr.To("36.4.9")}}}}
+			i.Overlays = []nvidia.OverlayIntent{{Name: "carrier", CompatibleFirmware: []nvidia.OverlayCompatibility{{Component: "system", Minimum: ptr.To("36.4.10"), Maximum: ptr.To("36.4.9")}}}}
 		}, wantError: "InvalidVersionConstraints"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := fixtureConfig()
-			intent := nvidia.SelectionIntent{Profile: "fixture", Components: []api.FirmwareComponentSpec{{
-				Name: "system", Version: api.FirmwareVersionConstraints{Latest: ptr.To(true)},
+			intent := nvidia.SelectionIntent{Profile: "fixture", Components: []nvidia.ComponentIntent{{
+				Name: "system", Version: nvidia.VersionConstraints{Latest: ptr.To(true)},
 			}}}
 			platform := nvidia.Platform{Profile: "fixture", Resources: map[string]nvidia.Resource{
 				resourceGUID: {Installed: nvidia.Version{36, 4, 9}},
@@ -188,10 +187,10 @@ func TestSelectExternalOverlaysInStableOrder(t *testing.T) {
 		{Name: "z-carrier", Artifact: &artifact, Signature: &signature, ArtifactFormat: "dtbo"},
 		{Name: "a-carrier", Artifact: &artifact, Signature: &signature, ArtifactFormat: "dtbo"},
 	}
-	compatibility := []api.FirmwareOverlayCompatibility{{Component: "system"}}
+	compatibility := []nvidia.OverlayCompatibility{{Component: "system"}}
 	intent := nvidia.SelectionIntent{Profile: "fixture",
-		Components: []api.FirmwareComponentSpec{{Name: "system", Version: api.FirmwareVersionConstraints{Latest: ptr.To(true)}}},
-		Overlays: []api.FirmwareOverlaySpec{
+		Components: []nvidia.ComponentIntent{{Name: "system", Version: nvidia.VersionConstraints{Latest: ptr.To(true)}}},
+		Overlays: []nvidia.OverlayIntent{
 			{Name: "z-carrier", CompatibleFirmware: compatibility},
 			{Name: "a-carrier", CompatibleFirmware: compatibility},
 		},
@@ -228,8 +227,8 @@ func TestSelectComparesCurrentCapsuleOverlayIdentity(t *testing.T) {
 			config.Releases[0].IncludedOverlays = []nvidia.IncludedOverlay{{Name: "carrier", Digest: overlayDigest}}
 			config.Overlays = []nvidia.Overlay{{Name: "carrier", CapsuleRef: "system"}}
 			intent := nvidia.SelectionIntent{Profile: "fixture",
-				Components: []api.FirmwareComponentSpec{{Name: "system", Version: api.FirmwareVersionConstraints{Minimum: ptr.To("36.4.9")}}},
-				Overlays:   []api.FirmwareOverlaySpec{{Name: "carrier", CompatibleFirmware: []api.FirmwareOverlayCompatibility{{Component: "system"}}}},
+				Components: []nvidia.ComponentIntent{{Name: "system", Version: nvidia.VersionConstraints{Minimum: ptr.To("36.4.9")}}},
+				Overlays:   []nvidia.OverlayIntent{{Name: "carrier", CompatibleFirmware: []nvidia.OverlayCompatibility{{Component: "system"}}}},
 			}
 			platform := nvidia.Platform{Profile: "fixture", Resources: map[string]nvidia.Resource{
 				resourceGUID: {Installed: nvidia.Version{36, 4, 9}, VerifiedDigest: firmwareDigest},
