@@ -145,10 +145,16 @@ func openAnchorWithSys(rw ReadWriter, p string, opts DirOptions, sys *sysOps) (A
 }
 
 func (a *anchor) checkTrusted(st *unix.Stat_t, display string) error {
+	return checkTrustedDir(st, a.euid, display)
+}
+
+// checkTrustedDir requires a directory owned by root or euid without group or
+// other write access.
+func checkTrustedDir(st *unix.Stat_t, euid int, display string) error {
 	switch {
 	case st.Mode&unix.S_IFMT != unix.S_IFDIR:
 		return fmt.Errorf("%w %w: not a directory", errors.ErrUntrustedDirectory, errors.WithElement(display))
-	case st.Uid != 0 && int64(st.Uid) != int64(a.euid):
+	case st.Uid != 0 && int64(st.Uid) != int64(euid):
 		return fmt.Errorf("%w %w: owned by uid %d", errors.ErrUntrustedDirectory, errors.WithElement(display), st.Uid)
 	case st.Mode&0o022 != 0:
 		return fmt.Errorf("%w %w: writable by group or others", errors.ErrUntrustedDirectory, errors.WithElement(display))
