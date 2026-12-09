@@ -12,7 +12,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-var _ = Describe("Firmware updater catalog and policy", Serial, Label("firmware-updater"), func() {
+var _ = Describe("Firmware updater catalog and policy", Serial, Label("firmware-updater", "agent", e2e.NeedVMLabel, "slow"), func() {
 	catalog := newCatalogFixture()
 
 	Context("administrator catalog", func() {
