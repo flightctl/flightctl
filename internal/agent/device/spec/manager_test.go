@@ -92,15 +92,13 @@ func TestLegacyPublisherConsoleResponsePreservesQueuedUpdatePolicy(t *testing.T)
 
 func TestGetDesiredSavesRecoveredConfigResources(t *testing.T) {
 	require := require.New(t)
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-
-	ctx := context.Background()
+	ctx := t.Context()
 	logger := log.NewPrefixLogger("test")
 	policyManager := policy.NewManager(logger)
 	cache := newCache(logger)
 	watcher := newWatcher()
-	rw := fileio.NewMockReadWriter(ctrl)
+	root := t.TempDir()
+	rw := fileio.NewReadWriter(fileio.NewReader(fileio.WithReaderRootDir(root)), fileio.NewWriter(fileio.WithWriterRootDir(root)))
 	const desiredPath = "desired.json"
 	s := &manager{
 		log:              logger,
@@ -116,7 +114,7 @@ func TestGetDesiredSavesRecoveredConfigResources(t *testing.T) {
 	previous.Spec = &v1beta1.DeviceSpec{}
 	previousData, err := json.Marshal(previous)
 	require.NoError(err)
-	rw.EXPECT().ReadFile(desiredPath).Return(previousData, nil)
+	require.NoError(rw.WriteFile(desiredPath, previousData, fileio.DefaultFilePermissions))
 	_, err = s.Read(Desired)
 	require.NoError(err)
 	cache.update(Current, previous)
@@ -129,7 +127,6 @@ func TestGetDesiredSavesRecoveredConfigResources(t *testing.T) {
 	recovered.Spec = &v1beta1.DeviceSpec{ConfigResources: &[]v1beta1.ConfigResource{resource}}
 	recoveredData, err := json.Marshal(recovered)
 	require.NoError(err)
-	rw.EXPECT().WriteFile(desiredPath, recoveredData, fileio.DefaultFilePermissions).Return(nil)
 	require.NoError(watcher.buffer.Push(recovered))
 
 	got, requeue, err := s.GetDesired(ctx)
@@ -137,6 +134,9 @@ func TestGetDesiredSavesRecoveredConfigResources(t *testing.T) {
 	require.False(requeue)
 	require.Equal(recovered, got)
 	require.Equal("2", s.RenderedVersion(Desired))
+	saved, err := rw.ReadFile(desiredPath)
+	require.NoError(err)
+	require.JSONEq(string(recoveredData), string(saved))
 }
 
 func TestConsumeLatestSkipsFailedVersion(t *testing.T) {
