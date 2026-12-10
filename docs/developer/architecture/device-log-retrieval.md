@@ -7,7 +7,7 @@ agent-side sources that answer it — how a request's filters become a
 decoded, and how a page of lines is selected from what comes back.
 
 The two are joined by the [agent link](agent-link.md), over which the service
-originates `device.logs.get` and the agent responds.
+originates the `log` request arm and the agent responds.
 
 ## The REST endpoint
 
@@ -113,7 +113,7 @@ status-rewriting mechanism is invented.
 
 The agent's `result.status.reason` maps onto these as a **string identity for
 every shared name**. The one exception is `MethodNotSupported`, which means "I
-do not implement this method" and which a caller reads as a verdict about the
+do not implement this" and which a caller reads as a verdict about the
 device, so it becomes `CapabilityUnsupported`.
 
 `Cancelled` is not in the table. By the time the agent confirms a cancel the
@@ -159,12 +159,12 @@ versions would order `1.5.0-rc1` *below* `1.5.0` and refuse the very builds
 that introduce the feature.
 
 Registration presence is deliberately not consulted. A live link proves the
-agent speaks the link protocol and says nothing about which methods it
+agent speaks the link protocol and says nothing about which arms it
 implements, and registration absence cannot separate a too-old agent from one
 that is merely offline.
 
 After dispatch there is a second route to the same reason: a connected agent
-that answers `device.logs.get` with `MethodNotSupported` also maps to `501
+that answers the `log` arm with `METHOD_NOT_SUPPORTED` also maps to `501
 CapabilityUnsupported`. Both routes mean the same thing to a caller — this
 device cannot serve logs, upgrade its agent.
 
@@ -182,7 +182,7 @@ limit on a log response that a deployment chooses; the Helm value is
 
 Reaching it is a **success**. The final content record is marked
 `"truncated": true`, the result is `OK`, and no terminal record appears. The
-cap is carried to the agent on every request as the `maxLines` param, so
+cap is carried to the agent on every request as the `max_lines` member, so
 changing it takes effect on the next request and reaches no device until one
 is made.
 
@@ -212,17 +212,18 @@ bytes — of log text**. Unlike the line cap it is:
 - **A failure, not a truncation.** Crossing it ends the request with
   `ResponseTooLarge` — 413 before the header, the in-band terminal record
   after it. `truncated` is never set for it and the result never carries `OK`.
-- **Not configurable, and not a request parameter.** There is no `limitBytes`,
-  no `maxBytes`, and no way for a caller to set, raise or lower it. Such a
-  query parameter is rejected as unknown rather than ignored.
+- **Not configurable, and not a request parameter.** There is no
+  byte-denominated member in the schema at all, and no way for a caller to
+  set, raise or lower the ceiling. Such a query parameter is rejected as
+  unknown rather than ignored.
 - **Per response.** Separate requests each get the whole ceiling; it is never
   summed across them, across a link or across a device.
-- **Counted on decoded log text only** — exactly the bytes in the `content`
-  fields once JSON string decoding has been undone. Record envelopes, member
-  names, escaping syntax, the flags and the terminal `Status` cost nothing
-  against it, so a caller predicts it from the logs they asked for rather than
-  from how the transport encodes them. Input the agent scanned and discarded,
-  and lines the window or the cap removed, are not counted either.
+- **Counted on log text only** — exactly the bytes of the `content` members.
+  Envelopes, field tags, length prefixes, the flags and the terminal result
+  cost nothing against it, so a caller predicts it from the logs they asked
+  for rather than from how the transport frames them. Input the agent scanned
+  and discarded, and lines the window or the cap removed, are not counted
+  either.
 - **Exact and inclusive at its boundary.** Exactly the ceiling is within it;
   only a response that would exceed it fails. A response is never cut mid-rune
   to land on it, and the record that would cross it is not delivered in part.
@@ -590,7 +591,7 @@ a caller is told about; these three are sizing.
 
 ## Over the agent link
 
-The method is `device.logs.get`: one `request` from the service, zero or more
+The arm is `log`: one `request` from the service, zero or more
 `data` messages from the agent, exactly one terminal `result`.
 
 ### Parameters
@@ -603,22 +604,22 @@ instant has one accepted spelling, an RFC 3339 UTC instant with a literal `Z`
 offset and microsecond precision.
 
 Three structural rules are rejections rather than silent precedence, because
-each would otherwise answer a question the caller did not ask: the source
-object must match `source`, `sinceSeconds` and `sinceTime` are mutually
-exclusive, and `lineOffset` may not accompany `follow`. Unknown members are
-rejected rather than ignored, which is what keeps a byte-denominated limit
-from returning under a new name and being quietly discarded.
+each would otherwise answer a question the caller did not ask: exactly one
+source arm is set, at most one lower bound is stated, and `line_offset` may
+not accompany `follow`. The first two are structural in the schema and
+refused on the encoded bytes before the decode, so a request setting both
+arms of either oneof is rejected rather than silently resolved last-wins.
 
-`maxLines` is the one param a caller never writes. The service sets it from
+`max_lines` is the one member a caller never writes. The service sets it from
 `service.deviceLogs.maxLines` on every request it originates, and the agent
 applies it because that is the only place the cap can be enforced without
-transferring the lines it removes first. It is line-denominated; a
-byte-denominated member remains unknown under any spelling.
+transferring the lines it removes first. It is line-denominated, and the
+schema defines no byte-denominated member at all.
 
 **This build serves finite snapshots of both sources, and follows a file.** A
 `follow` naming the journal source decodes — it is part of the schema — and is
-then refused with `RetrievalFailed`. Not `MethodNotSupported`: that reason is a
-verdict about the whole method, and the agent does implement it.
+then refused with `RETRIEVAL_FAILED`. Not `METHOD_NOT_SUPPORTED`: that code is
+a verdict about the whole arm, and the agent does implement it.
 
 ### Concurrency
 
@@ -658,25 +659,25 @@ on the originator's own side instead, with `RetrievalFailed` and "link ended
 before a result was received". A receiver can therefore see a partial page
 followed by a failure, or by nothing further from the agent at all. **Content
 is incomplete until a terminal `OK` arrives** — `OK` is the only statement
-that the whole page was delivered, and no count of `data` messages stands in
+that the whole page was delivered, and no count of content chunks stands in
 for it.
 
-Each line is written with its terminator, so a message ends on a newline
-boundary and no reader buffers waiting for one. Chunk capacity is a compiled-in
-constant inside the agent — 32 KiB of decoded text — and is **not** a result
-limit: a larger snapshot is more messages and the same snapshot. It is sized
-against the *escaped* form, because a JSON string expands under escaping by up
-to six bytes per input byte for a control character written as `\u00XX`; six
-times 32 KiB leaves the envelope comfortable room inside the 256 KiB composing
-bound.
+Each line is written with its terminator, so a chunk ends on a newline
+boundary and no reader buffers waiting for one. Chunk capacity is a
+compiled-in constant inside the agent — 32 KiB of log text — and is **not** a
+result limit: a larger snapshot is more chunks and the same snapshot. A
+protobuf string is length-delimited UTF-8, so content costs its own bytes
+plus a tag and a length varint and nothing expands under escaping; 32 KiB
+therefore sits an order of magnitude below the 256 KiB composing bound,
+leaving the envelope's own members room many times over.
 
 A single logical line longer than one chunk is the exception: it is split
-across messages on a UTF-8 rune boundary, never mid-code-point, and the message
+across chunks on a UTF-8 rune boundary, never mid-code-point, and the chunk
 carrying its first part does not end with a newline, which is how a
-continuation is marked. Message boundaries are invisible either way — the lines
+continuation is marked. Chunk boundaries are invisible either way — the lines
 a caller reconstitutes are the lines the source rendered.
 
-An empty selection sends no `data` message at all. The `OK` alone says the
+An empty selection sends no content chunk at all. The `OK` alone says the
 filtered result was empty, which a zero-length content message would say no
 more clearly and a reader would have to tell apart from a flag-only one.
 
@@ -710,14 +711,14 @@ separates them for an operator.
 | `internal/service/devicelogs/validate.go` | parameter validation, and the link parameters a legal request becomes |
 | `internal/service/devicelogs/reason.go` | the reason table: link result to HTTP status and `Status.reason` |
 | `internal/service/devicelogs/handler.go` | device lookup, dispatch, the error-timing rule, and the record stream |
-| `internal/agentlink/devicelogs/` | the `device.logs.get` params and payload schema, and the filter vocabulary, shared by both ends |
+| `internal/agentlink/devicelogs/` | the `log` arm's request and chunk semantics, and the filter vocabulary, shared by both ends |
 | `internal/agent/client/journalctl.go` | argv construction, timestamp normalization, stderr classification |
 | `internal/agent/device/logs/journal.go` | request validation, the collect-and-widen scan |
 | `internal/agent/device/logs/logs.go` | rendered-line splitting and the window, shared with the file source |
 | `internal/agent/device/logs/file.go` | permitted roots, contained open, the finite scan, and chunked emission |
 | `internal/agent/device/logs/follow.go` | the follow poll loop, rotation detection, and generation boundaries |
 | `internal/agent/device/logs/text.go` | byte-order mark detection and the strict UTF-8/UTF-16/UTF-32 decoder |
-| `internal/agent/device/link/devicelogs.go` | the method handler: parameter mapping, chunking, reason mapping |
+| `internal/agent/device/link/devicelogs.go` | the arm handler: parameter mapping, chunking, outcome mapping |
 
 The filter vocabulary — the unit charset, the priority spellings and the boot
 selectors — lives in `internal/agentlink/devicelogs` rather than in either
