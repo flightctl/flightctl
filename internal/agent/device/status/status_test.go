@@ -41,6 +41,47 @@ func TestInvalidateLastStatus_CausesNextSyncToPush(t *testing.T) {
 	require.NoError(mgr.Sync(ctx))
 }
 
+func TestLatestAcceptedFirmwareReportOnlyReturnsAcceptedAcquisitionReadiness(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	management := client.NewMockManagement(ctrl)
+	manager := NewManager("device", log.NewPrefixLogger("test"))
+	manager.SetClient(management)
+	sequence := int64(9)
+	ready := true
+	manager.device.Status.Firmware = &v1beta1.FirmwareStatus{
+		BootID:         "boot-current",
+		ReportSequence: &sequence,
+		Support:        &v1beta1.FirmwareSupportStatus{AcquisitionReady: &ready},
+	}
+	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).Return(nil)
+	require.NoError(t, manager.Sync(context.Background()))
+
+	bootID, gotSequence, ok := manager.LatestAcceptedFirmwareReport()
+	require.True(t, ok)
+	require.Equal(t, "boot-current", bootID)
+	require.Equal(t, sequence, gotSequence)
+
+	manager.InvalidateLastStatus()
+	_, _, ok = manager.LatestAcceptedFirmwareReport()
+	require.False(t, ok, "invalidated status is no longer an acknowledged report")
+}
+
+func TestLatestAcceptedFirmwareReportOmitsUnqualifiedOrMissingReports(t *testing.T) {
+	sequence := int64(2)
+	for _, firmware := range []*v1beta1.FirmwareStatus{
+		nil,
+		{BootID: "boot", ReportSequence: &sequence},
+		{BootID: "boot", ReportSequence: &sequence, Support: &v1beta1.FirmwareSupportStatus{}},
+	} {
+		manager := NewManager("device", log.NewPrefixLogger("test"))
+		if firmware != nil {
+			manager.lastStatus = &v1beta1.DeviceStatus{Firmware: firmware}
+		}
+		_, _, ok := manager.LatestAcceptedFirmwareReport()
+		require.False(t, ok)
+	}
+}
+
 func TestUpdateConditionClearsPreviousRollbackOutcome(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()

@@ -17,6 +17,15 @@ func TestAgentRenderedConfigResources(t *testing.T) {
 	require.NotNil(t, device.Properties["spec"].Value.Properties["configResources"])
 }
 
+func TestFirmwareTransportEnumsExposeStableNames(t *testing.T) {
+	spec, err := GetSpec()
+	require.NoError(t, err)
+	transport := spec.Components.Schemas["FirmwareTransport"].Value
+	require.Equal(t, []interface{}{"FirmwareTransportv1"}, transport.Properties["apiVersion"].Value.Extensions["x-enum-varnames"])
+	authModes := spec.Components.Schemas["FirmwareTransportAuth"].Value.Properties["modes"].Value.Items.Value
+	require.Equal(t, []interface{}{"Basic", "Bearer", "ClientTLS"}, authModes.Extensions["x-enum-varnames"])
+}
+
 func TestAgentStatusDeltaOutcomes(t *testing.T) {
 	spec, err := GetSpec()
 	require.NoError(t, err)

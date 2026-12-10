@@ -130,9 +130,9 @@ func (d *ManagementDelegate) UpdateDeviceStatus(
 func (d *ManagementDelegate) GetRenderedDevice(
 	ctx context.Context,
 	name string,
-	params *api.GetRenderedDeviceParams,
+	params *RenderedDeviceParams,
 	rcb ...agentclient.RequestEditorFn,
-) (*api.Device, int, bool, error) {
+) (*RenderedDevice, int, bool, error) {
 	m, err := d.mgmt()
 	if err != nil {
 		return nil, 0, false, err

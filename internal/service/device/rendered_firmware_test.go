@@ -4,16 +4,38 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
+	"github.com/flightctl/flightctl/internal/firmwaretransport"
 	"github.com/flightctl/flightctl/internal/service/common"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMatchesFirmwareTransportRejectsCredentialChanges(t *testing.T) {
+	makeSnapshot := func(token string) *common.FirmwareTransportSnapshot {
+		binding, err := firmwaretransport.Canonicalize(firmwaretransport.Binding{
+			APIVersion: firmwaretransport.Version,
+			Sources: []firmwaretransport.Source{{
+				Repository: "payload",
+				URL:        "https://firmware.example/orin",
+				Auth:       &firmwaretransport.Auth{Token: token},
+			}},
+		})
+		require.NoError(t, err)
+		return &common.FirmwareTransportSnapshot{IntentDigest: "intent", DescriptorDigest: "descriptor", Binding: binding}
+	}
+
+	admitted := makeSnapshot("old-canary")
+	require.False(t, matchesFirmwareTransport(admitted, makeSnapshot("new-canary")))
+	require.True(t, matchesFirmwareTransport(admitted, makeSnapshot("old-canary")))
+}
 
 func TestAcquisitionAdmissionRequiresCurrentReport(t *testing.T) {
 	org := uuid.New()
@@ -72,7 +94,10 @@ func TestFirmwareRenderRetriesUnavailableBackendAndHoldsDecommission(t *testing.
 	var missing bool
 	var outage bool
 	provider := newRecordingDescriptors(descriptor)
-	h := &DeviceServiceHandler{descriptors: provider, acquisition: []firmwarepolicy.AcquisitionAuthorization{
+	var logs strings.Builder
+	logger := logrus.New()
+	logger.SetOutput(&logs)
+	h := &DeviceServiceHandler{log: logger, descriptors: provider, acquisition: []firmwarepolicy.AcquisitionAuthorization{
 		{Organization: org.String(), Device: "device", Profile: "orin", ProfileRevision: "lab", DescriptorDigest: digest},
 	}, getRepository: func(_ context.Context, _ uuid.UUID, name string) (*domain.Repository, domain.Status) {
 		if missing {
@@ -100,6 +125,8 @@ func TestFirmwareRenderRetriesUnavailableBackendAndHoldsDecommission(t *testing.
 	_, ready, err = h.renderFirmwareTransport(t.Context(), org, "device", target)
 	require.NoError(t, err)
 	require.False(t, ready)
+	require.Contains(t, logs.String(), "firmware Repository transport is unavailable")
+	require.NotContains(t, logs.String(), "old-canary")
 	missing = false
 	data, ready, err := h.renderFirmwareTransport(t.Context(), org, "device", target)
 	require.NoError(t, err)

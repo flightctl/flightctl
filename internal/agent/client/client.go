@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os/exec"
@@ -24,6 +25,21 @@ import (
 
 // RPCMetricsCallback defines the signature for RPC metrics callback functions.
 type RPCMetricsCallback func(operation string, durationSeconds float64, err error)
+
+// RenderedDeviceParams contains the agent-only rendered query parameters.
+// Firmware readiness is omitted unless the agent has a current accepted report.
+type RenderedDeviceParams struct {
+	KnownRenderedVersion   *string
+	FirmwareBootID         *string
+	FirmwareReportSequence *int64
+}
+
+// RenderedDevice keeps private acquisition transport separate from the core Device
+// so it cannot be persisted with ordinary rendered specs or status.
+type RenderedDevice struct {
+	Device            *v1beta1.Device
+	FirmwareTransport json.RawMessage
+}
 
 // NewFromConfig returns a new Flight Control API client from the given config.
 func NewFromConfig(config *baseclient.Config, log *log.PrefixLogger, opts ...HTTPClientOption) (*client.ClientWithResponses, error) {
@@ -61,7 +77,7 @@ type Management interface {
 	GetFirmwarePolicy(ctx context.Context, name string, known firmwarepolicy.Receipt, rcb ...client.RequestEditorFn) (*firmwarepolicy.View, int, error)
 	AcknowledgeFirmwarePolicy(ctx context.Context, name string, receipt firmwarepolicy.Receipt, rcb ...client.RequestEditorFn) (int, error)
 	UpdateDeviceStatus(ctx context.Context, name string, device v1beta1.Device, rcb ...client.RequestEditorFn) error
-	GetRenderedDevice(ctx context.Context, name string, params *v1beta1.GetRenderedDeviceParams, rcb ...client.RequestEditorFn) (device *v1beta1.Device, status int, firmwarePolicyRequired bool, err error)
+	GetRenderedDevice(ctx context.Context, name string, params *RenderedDeviceParams, rcb ...client.RequestEditorFn) (device *RenderedDevice, status int, firmwarePolicyRequired bool, err error)
 	PatchDeviceStatusWithResult(ctx context.Context, name string, patch v1beta1.PatchRequest, rcb ...client.RequestEditorFn) (*v1beta1.Device, error)
 	PatchDeviceStatus(ctx context.Context, name string, patch v1beta1.PatchRequest, rcb ...client.RequestEditorFn) error
 	SetRPCMetricsCallback(cb RPCMetricsCallback)

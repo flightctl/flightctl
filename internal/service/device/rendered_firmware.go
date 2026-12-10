@@ -1,8 +1,9 @@
 package device
 
 import (
-	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -153,18 +154,30 @@ func acquisitionTargetProfile(support *domain.FirmwareSupportStatus) string {
 
 func (h *DeviceServiceHandler) renderFirmwareTransport(ctx context.Context, orgId uuid.UUID, name string, device *domain.Device) (json.RawMessage, bool, error) {
 	ready, err := h.acquisitionReady(ctx, orgId, name, device)
-	if err != nil || !ready {
+	if err != nil {
+		h.logFirmwareTransportUnavailable(name, "firmware acquisition readiness could not be checked")
+		return nil, false, err
+	}
+	if !ready {
 		return nil, false, err
 	}
 	snapshot, err := common.ResolveFirmwareTransport(ctx, orgId, h.descriptors, h.getRepository, device.Spec.Firmware)
 	if errors.Is(err, common.ErrFirmwareTransportBackendUnavailable) {
+		h.logFirmwareTransportUnavailable(name, "firmware transport authorization backend is unavailable")
 		return nil, false, err
 	}
 	if err != nil {
+		h.logFirmwareTransportUnavailable(name, "firmware Repository transport is unavailable")
 		return nil, false, nil
 	}
 	data, err := json.Marshal(snapshot)
 	return data, err == nil, err
+}
+
+func (h *DeviceServiceHandler) logFirmwareTransportUnavailable(name, message string) {
+	if h.log != nil {
+		h.log.WithField("device", name).Warn(message)
+	}
 }
 
 func matchesFirmwareTransport(admitted, current *common.FirmwareTransportSnapshot) bool {
@@ -179,5 +192,10 @@ func matchesFirmwareTransport(admitted, current *common.FirmwareTransportSnapsho
 		return false
 	}
 	canonical, err := firmwaretransport.Canonicalize(binding)
-	return err == nil && bytes.Equal(canonical, current.Binding)
+	if err != nil {
+		return false
+	}
+	admittedDigest := sha256.Sum256(canonical)
+	currentDigest := sha256.Sum256(current.Binding)
+	return subtle.ConstantTimeCompare(admittedDigest[:], currentDigest[:]) == 1
 }

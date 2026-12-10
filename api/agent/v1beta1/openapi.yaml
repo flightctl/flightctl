@@ -640,6 +640,7 @@ components:
         apiVersion:
           type: string
           enum: [firmware-transport/v1]
+          x-enum-varnames: [FirmwareTransportv1]
         sources:
           type: array
           minItems: 1
@@ -671,6 +672,7 @@ components:
           items:
             type: string
             enum: [basic, bearer, clientTLS]
+            x-enum-varnames: [Basic, Bearer, ClientTLS]
         username:
           type: string
         password:

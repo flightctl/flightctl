@@ -110,6 +110,9 @@ type Manager interface {
 	CheckPolicy(ctx context.Context, policyType policy.Type, version string) error
 	// SetClient sets the management client for fetching specs.
 	SetClient(client client.Management)
+	// ConsumeFirmwareTransport returns the one-time private binding for a
+	// rendered version without placing it in the Device spec or spec files.
+	ConsumeFirmwareTransport(renderedVersion string) ([]byte, bool)
 	status.Exporter
 }
 
