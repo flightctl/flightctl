@@ -9,6 +9,7 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/logs"
 	"github.com/flightctl/flightctl/internal/agentlink/devicelogs"
 	"github.com/flightctl/flightctl/internal/agentlink/protocol"
+	"github.com/flightctl/flightctl/internal/agentlink/wirepb"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -31,7 +32,7 @@ var _ = Describe("Device log retrieval over the agent link", func() {
 				},
 			})
 
-			Expect(result.status.Reason).To(Equal(protocol.ReasonOK))
+			Expect(result.result.GetCode()).To(Equal(protocol.CodeOK))
 			Expect(result.content()).To(Equal(
 				"Nov 17 09:14:02 dev-01 agent[912]: syncing spec v42\n" +
 					"Nov 17 09:14:03 dev-01 agent[912]: spec v42 applied\n"))
@@ -72,7 +73,7 @@ var _ = Describe("Device log retrieval over the agent link", func() {
 				Journal:    &devicelogs.JournalParams{},
 				LineOffset: &two,
 			})
-			Expect(head.status.Reason).To(Equal(protocol.ReasonOK))
+			Expect(head.result.GetCode()).To(Equal(protocol.CodeOK))
 			Expect(head.content()).To(Equal("b-2\nb-3\nc-1\n"))
 		})
 
@@ -87,7 +88,7 @@ var _ = Describe("Device log retrieval over the agent link", func() {
 
 			result := pair.request("req-large", journalParams())
 
-			Expect(result.status.Reason).To(Equal(protocol.ReasonOK))
+			Expect(result.result.GetCode()).To(Equal(protocol.CodeOK))
 			Expect(len(result.payloads)).To(BeNumerically(">", 1),
 				"a snapshot this size must cross the agent's chunk bound")
 			Expect(result.content()).To(Equal(source.String()))
@@ -99,7 +100,7 @@ var _ = Describe("Device log retrieval over the agent link", func() {
 
 			result := pair.request("req-empty", journalParams())
 
-			Expect(result.status.Reason).To(Equal(protocol.ReasonOK))
+			Expect(result.result.GetCode()).To(Equal(protocol.CodeOK))
 			Expect(result.payloads).To(BeEmpty())
 		})
 	})
@@ -114,7 +115,7 @@ var _ = Describe("Device log retrieval over the agent link", func() {
 				Journal: &devicelogs.JournalParams{Boot: "previous"},
 			})
 
-			Expect(result.status.Reason).To(Equal(protocol.ReasonBootUnavailable))
+			Expect(result.result.GetCode()).To(Equal(protocol.CodeBootUnavailable))
 			Expect(result.payloads).To(BeEmpty())
 		})
 
@@ -125,7 +126,7 @@ var _ = Describe("Device log retrieval over the agent link", func() {
 
 			result := pair.request("req-budget", journalParams())
 
-			Expect(result.status.Reason).To(Equal(protocol.ReasonDeviceTimeout))
+			Expect(result.result.GetCode()).To(Equal(protocol.CodeDeviceTimeout))
 			Expect(result.payloads).To(BeEmpty(),
 				"a budget reached before the page was assembled fails loudly rather than returning what it had")
 		})
@@ -141,14 +142,14 @@ var _ = Describe("Device log retrieval over the agent link", func() {
 				Source:  devicelogs.SourceJournal,
 				Journal: &devicelogs.JournalParams{Units: []string{"crio[0-9].service"}},
 			})
-			Expect(bad.status.Reason).To(Equal(protocol.ReasonRetrievalFailed))
-			Expect(bad.status.Message).To(ContainSubstring("unsupported character"))
+			Expect(bad.result.GetCode()).To(Equal(protocol.CodeRetrievalFailed))
+			Expect(bad.result.GetMessage()).To(ContainSubstring("unsupported character"))
 			Expect(bad.payloads).To(BeEmpty())
 			Expect(pair.journalctl.argsOf(0)).To(BeNil(), "a refused request must start no source work")
 
 			// The refusal was request-scoped: the link carries on.
 			good := pair.request("req-after-bad", journalParams())
-			Expect(good.status.Reason).To(Equal(protocol.ReasonOK))
+			Expect(good.result.GetCode()).To(Equal(protocol.CodeOK))
 			Expect(good.content()).To(Equal("never-read\n"))
 		})
 
@@ -168,7 +169,7 @@ var _ = Describe("Device log retrieval over the agent link", func() {
 			// Reaching the line cap is how a follow ends successfully, which
 			// is what lets this spec assert a whole session without depending
 			// on wall-clock timing.
-			Expect(follow.status.Reason).To(Equal(protocol.ReasonOK))
+			Expect(follow.result.GetCode()).To(Equal(protocol.CodeOK))
 			Expect(follow.content()).To(Equal("backlog-1\nbacklog-2\nlive-1\n"))
 			Expect(follow.content()).ToNot(ContainSubstring(agentclient.JournalCursorPrefix))
 
@@ -205,8 +206,8 @@ var _ = Describe("Device log retrieval over the agent link", func() {
 				Follow:  true,
 			})
 
-			Expect(follow.status.Reason).To(Equal(protocol.ReasonRetrievalFailed))
-			Expect(follow.status.Message).To(ContainSubstring("cursor"))
+			Expect(follow.result.GetCode()).To(Equal(protocol.CodeRetrievalFailed))
+			Expect(follow.result.GetMessage()).To(ContainSubstring("cursor"))
 			Expect(follow.payloads).To(BeEmpty())
 			Expect(pair.journalctl.liveCallCount()).To(Equal(0))
 		})
@@ -237,41 +238,33 @@ var _ = Describe("Device log retrieval over the agent link", func() {
 
 			session.cancel()
 			result := session.await()
-			Expect(result.status.Reason).To(Equal(protocol.ReasonCancelled))
+			Expect(result.result.GetCode()).To(Equal(protocol.CodeCancelled))
 		})
 	})
 
 	Context("when a method is not implemented in the role the request asks for", func() {
-		It("should answer a service-originated unknown method with one MethodNotSupported", func() {
+		It("should refuse a log request asked of the service, which would read control-plane host logs", func() {
 			pair := newLinkPair()
 
-			originated, err := pair.service.Originate("req-unknown", "device.config.apply", []byte(`{}`), nil)
+			logReq, err := devicelogs.EncodeRequest(journalParams())
+			Expect(err).ToNot(HaveOccurred())
+
+			// The allowlist is per endpoint. This is the same arm in the other
+			// direction, and the service implements no arm at all, so the
+			// refusal is a property of which endpoint was asked rather than of
+			// the request.
+			originated, err := pair.agent.Originate("ag-logs-1", &wirepb.Request{
+				Kind: &wirepb.Request_Log{Log: logReq}})
 			Expect(err).ToNot(HaveOccurred())
 			result := drain(originated)
 
-			Expect(result.status.Reason).To(Equal(protocol.ReasonMethodNotSupported))
+			Expect(result.result.GetCode()).To(Equal(protocol.CodeMethodNotSupported))
 			Expect(result.payloads).To(BeEmpty())
 
-			// The link is untouched: a sibling request still works.
+			// The link is untouched: a request in the direction that is
+			// implemented still works.
 			pair.journalctl.answerWith("still-here\n", "", 0)
-			Expect(pair.request("req-after-unknown", journalParams()).status.Reason).To(Equal(protocol.ReasonOK))
-		})
-
-		It("should refuse device.logs.get asked of the service, which would read control-plane host logs", func() {
-			pair := newLinkPair()
-
-			raw, err := devicelogs.EncodeParams(journalParams())
-			Expect(err).ToNot(HaveOccurred())
-
-			// The allowlist is keyed by method and responder role. This is the
-			// same method name in the other direction, and no endpoint
-			// implements it that way round.
-			originated, err := pair.agent.Originate("ag-logs-1", devicelogs.Method, raw, nil)
-			Expect(err).ToNot(HaveOccurred())
-			result := drain(originated)
-
-			Expect(result.status.Reason).To(Equal(protocol.ReasonMethodNotSupported))
-			Expect(result.payloads).To(BeEmpty())
+			Expect(pair.request("req-after-unknown", journalParams()).result.GetCode()).To(Equal(protocol.CodeOK))
 		})
 	})
 
@@ -304,8 +297,8 @@ var _ = Describe("Device log retrieval over the agent link", func() {
 			release()
 
 			firstResult, secondResult := drain(first), drain(second)
-			Expect(firstResult.status.Reason).To(Equal(protocol.ReasonOK))
-			Expect(secondResult.status.Reason).To(Equal(protocol.ReasonOK))
+			Expect(firstResult.result.GetCode()).To(Equal(protocol.CodeOK))
+			Expect(secondResult.result.GetCode()).To(Equal(protocol.CodeOK))
 			Expect(firstResult.content()).To(Equal("logs for a.service\n"))
 			Expect(secondResult.content()).To(Equal("logs for b.service\n"))
 		})
@@ -333,16 +326,16 @@ var _ = Describe("Device log retrieval over the agent link", func() {
 			})
 			Eventually(pair.journalctl.callCount, eventTimeout).Should(Equal(2))
 
-			Expect(cancelled.Cancel(protocol.ReasonCancelled, "client disconnected")).To(Succeed())
+			Expect(cancelled.Cancel("Cancelled", "client disconnected")).To(Succeed())
 
 			// The cancel reached the device and stopped that invocation. The
 			// sibling's is still blocked, so exactly one was abandoned.
 			Eventually(func() int64 { return pair.journalctl.abandoned.Load() }, eventTimeout).Should(Equal(int64(1)))
-			Expect(drain(cancelled).status.Reason).To(Equal(protocol.ReasonCancelled))
+			Expect(drain(cancelled).result.GetCode()).To(Equal(protocol.CodeCancelled))
 
 			release()
 			survived := drain(survivor)
-			Expect(survived.status.Reason).To(Equal(protocol.ReasonOK))
+			Expect(survived.result.GetCode()).To(Equal(protocol.CodeOK))
 			Expect(survived.content()).To(Equal("logs for kept.service\n"))
 		})
 	})
@@ -362,11 +355,11 @@ var _ = Describe("Device log retrieval over the agent link", func() {
 			pair.stopAgent()
 
 			result := drain(running)
-			Expect(result.status).ToNot(BeNil(), "a request's end is never inferred from the connection closing")
+			Expect(result.result).ToNot(BeNil(), "a request's end is never inferred from the connection closing")
 			// Which non-OK reason arrives depends on whether the agent's own
 			// result won the race with the link ending. Both are correct and
 			// neither is a success: a clean Close is never a request's OK.
-			Expect(result.status.Reason).ToNot(Equal(protocol.ReasonOK))
+			Expect(result.result.GetCode()).ToNot(Equal(protocol.CodeOK))
 			Expect(result.payloads).To(BeEmpty())
 
 			Eventually(pair.agentEnded, eventTimeout).Should(Receive())

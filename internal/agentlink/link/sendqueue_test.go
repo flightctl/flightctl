@@ -7,7 +7,7 @@ import (
 )
 
 func key(id string) requestKey {
-	return requestKey{origin: "service", id: id}
+	return requestKey(id)
 }
 
 // drain takes everything the writer would write, in the order it would write
@@ -19,7 +19,7 @@ func drain(s *sendQueues) []string {
 		if !ok {
 			return order
 		}
-		order = append(order, item.key.id)
+		order = append(order, string(item.key))
 		s.written()
 	}
 }
