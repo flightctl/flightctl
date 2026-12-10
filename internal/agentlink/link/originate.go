@@ -1,11 +1,11 @@
 package link
 
 import (
-	"encoding/json"
 	"fmt"
 	"sync"
 
 	"github.com/flightctl/flightctl/internal/agentlink/protocol"
+	"github.com/flightctl/flightctl/internal/agentlink/wirepb"
 )
 
 // OriginatedQueueCapacity bounds one originated request's inbound queue. The
@@ -16,11 +16,25 @@ const OriginatedQueueCapacity = 32
 // Event is one message the responder sent for a request this endpoint
 // originated.
 type Event struct {
-	Kind protocol.Kind
-	// Payload is set for a data event.
-	Payload *protocol.Value
-	// Status is set for a result event and fixes the request's outcome.
-	Status *protocol.Status
+	// Response carries exactly one arm: a non-terminal chunk, or the
+	// terminal result that fixes this request's outcome.
+	Response *wirepb.Response
+}
+
+// IsTerminal reports whether this event fixes the request's outcome.
+func (ev Event) IsTerminal() bool { return ev.Response.GetResult() != nil }
+
+// Result returns the terminal outcome, or nil when this event is not one.
+func (ev Event) Result() *wirepb.Result { return ev.Response.GetResult() }
+
+// Log returns the non-terminal log response, or nil when this event is not
+// one.
+func (ev Event) Log() *wirepb.LogResponse { return ev.Response.GetLog() }
+
+func resultEvent(code protocol.Code, message string) Event {
+	return Event{Response: &wirepb.Response{Kind: &wirepb.Response_Result{
+		Result: &wirepb.Result{Code: code, Message: message},
+	}}}
 }
 
 // Originated is a handle on a request this endpoint originated and still has
@@ -40,15 +54,17 @@ type Originated struct {
 }
 
 // Originate sends a request on this link and returns a handle over which the
-// responder's data messages and its single terminal result arrive.
+// responder's non-terminal responses and its single terminal result arrive.
 //
-// id must be unique within this endpoint's namespace and must never be
-// reused, including after the link that carried it is replaced. That is what
-// makes a late message from a superseded link unambiguously stale.
-func (e *Endpoint) Originate(id, method string, params json.RawMessage, trace map[string]string) (*Originated, error) {
-	key := requestKey{origin: e.role, id: id}
+// id must be unique within the connection -- the namespace is shared with the
+// peer, in both directions -- and must never be reused, including after the
+// link that carried it is replaced. That is what makes a late message from a
+// superseded link unambiguously stale. A fresh UUID per logical request
+// satisfies this.
+func (e *Endpoint) Originate(id string, req *wirepb.Request) (*Originated, error) {
+	key := requestKey(id)
 
-	data, err := protocol.EncodeRequest(e.role, id, method, params, trace)
+	data, err := protocol.EncodeRequest(id, req)
 	if err != nil {
 		return nil, fmt.Errorf("composing request %s: %w", key, err)
 	}
@@ -64,9 +80,17 @@ func (e *Endpoint) Originate(id, method string, params json.RawMessage, trace ma
 		e.mu.Unlock()
 		return nil, fmt.Errorf("originating %s: endpoint is shutting down", key)
 	}
+	// The namespace is shared with the peer, so an identifier the peer is
+	// already using for a request we are serving is as unusable as one of our
+	// own. Checking both is what keeps a single key from ever naming two
+	// requests at once.
 	if _, exists := e.originated[key]; exists {
 		e.mu.Unlock()
 		return nil, fmt.Errorf("originating %s: identifier is already outstanding", key)
+	}
+	if _, serving := e.active[key]; serving {
+		e.mu.Unlock()
+		return nil, fmt.Errorf("originating %s: identifier is already serving a peer request", key)
 	}
 	e.originated[key] = o
 	// Enqueue under the lock. The channel send is non-blocking (select with
@@ -82,9 +106,10 @@ func (e *Endpoint) Originate(id, method string, params json.RawMessage, trace ma
 	return o, nil
 }
 
-// Events yields this request's data events followed by exactly one result
-// event, after which the channel is closed. A closed channel with no result
-// event never happens: a request whose link ended is failed explicitly.
+// Events yields this request's non-terminal events followed by exactly one
+// terminal event, after which the channel is closed. A closed channel with no
+// terminal event never happens: a request whose link ended is failed
+// explicitly.
 func (o *Originated) Events() <-chan Event { return o.ch }
 
 // Cancel stops this one retrieval without disturbing the link or any
@@ -95,7 +120,7 @@ func (o *Originated) Events() <-chan Event { return o.ch }
 // and the resources released here, and the confirmation is cleanup
 // accounting only.
 func (o *Originated) Cancel(reason, message string) error {
-	o.fail(protocol.ReasonCancelled, message)
+	o.fail(protocol.CodeCancelled, message)
 	return o.e.cancelOnLink(o.key, reason, message)
 }
 
@@ -108,18 +133,18 @@ func (o *Originated) offer(env *protocol.Envelope) {
 	o.mu.Lock()
 	if o.finished {
 		o.mu.Unlock()
-		// Responder-kind messages naming a pair already completed are
-		// dropped idempotently and counted.
+		// Responses naming a request already completed are dropped
+		// idempotently and counted. A late response never attaches.
 		o.e.counters.DroppedUnknownPair.Add(1)
 		return
 	}
 
-	if env.Kind == protocol.KindResult {
+	if env.IsTerminal() {
 		// In-order handoff: the result is enqueued behind this request's
-		// pending data, never dispatched around it, and the reserved
+		// pending content, never dispatched around it, and the reserved
 		// terminal slot means it always fits.
 		o.finished = true
-		o.sendLocked(Event{Kind: protocol.KindResult, Status: env.Status})
+		o.sendLocked(Event{Response: env.Response})
 		o.mu.Unlock()
 		o.retire()
 		return
@@ -128,27 +153,24 @@ func (o *Originated) offer(env *protocol.Envelope) {
 	// Leave the terminal slot free for the outcome.
 	if len(o.ch) >= cap(o.ch)-1 {
 		// A full queue means this request's consumer is not keeping up. It
-		// fails exactly one request, visibly: data is never silently
+		// fails exactly one request, visibly: content is never silently
 		// dropped and a request is never quietly shortened into a success.
 		// The connection is not closed.
 		o.finished = true
-		o.sendLocked(Event{Kind: protocol.KindResult, Status: &protocol.Status{
-			Reason:  protocol.ReasonRetrievalFailed,
-			Message: "consumer did not keep up",
-		}})
+		o.sendLocked(resultEvent(protocol.CodeRetrievalFailed, "consumer did not keep up"))
 		o.mu.Unlock()
 		o.retire()
 
 		o.e.log.Warnf("Agent link: queue overrun on %s, failing that request", o.key)
 		// The cancel is enqueued to the writer rather than sent from the
 		// reader.
-		if err := o.e.cancelOnLink(o.key, protocol.ReasonRetrievalFailed, "queue overrun"); err != nil {
+		if err := o.e.cancelOnLink(o.key, "RetrievalFailed", "queue overrun"); err != nil {
 			o.e.log.Debugf("Agent link: could not cancel %s after overrun: %v", o.key, err)
 		}
 		return
 	}
 
-	o.sendLocked(Event{Kind: protocol.KindData, Payload: env.Payload})
+	o.sendLocked(Event{Response: env.Response})
 	o.mu.Unlock()
 }
 
@@ -159,7 +181,7 @@ func (o *Originated) sendLocked(ev Event) {
 	select {
 	case o.ch <- ev:
 	default:
-		o.e.log.Errorf("Agent link: dropped a %s event for %s with no slot available", ev.Kind, o.key)
+		o.e.log.Errorf("Agent link: dropped an event for %s with no slot available", o.key)
 	}
 }
 
@@ -167,14 +189,14 @@ func (o *Originated) sendLocked(ev Event) {
 //
 // The finished flag and the channel send are both under o.mu so a concurrent
 // offer cannot send to a channel this method is about to close.
-func (o *Originated) fail(reason, message string) {
+func (o *Originated) fail(code protocol.Code, message string) {
 	o.mu.Lock()
 	if o.finished {
 		o.mu.Unlock()
 		return
 	}
 	o.finished = true
-	o.sendLocked(Event{Kind: protocol.KindResult, Status: &protocol.Status{Reason: reason, Message: message}})
+	o.sendLocked(resultEvent(code, message))
 	o.mu.Unlock()
 	o.retire()
 }
@@ -201,7 +223,7 @@ func (o *Originated) retire() {
 // locally before reaching here -- the local completion does not depend on
 // the cancel being delivered.
 func (e *Endpoint) cancelOnLink(key requestKey, reason, message string) error {
-	data, err := protocol.EncodeCancel(key.origin, key.id, reason, message)
+	data, err := protocol.EncodeCancel(string(key), reason, message)
 	if err != nil {
 		return fmt.Errorf("composing cancel for %s: %w", key, err)
 	}

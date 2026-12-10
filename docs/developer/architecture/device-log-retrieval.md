@@ -7,7 +7,7 @@ agent-side journal source that answers it — how a request's filters become a
 back.
 
 The two are joined by the [agent link](agent-link.md), over which the service
-originates `device.logs.get` and the agent responds.
+originates the `log` request arm and the agent responds.
 
 ## The REST endpoint
 
@@ -154,7 +154,7 @@ implements, and registration absence cannot separate a too-old agent from one
 that is merely offline.
 
 After dispatch there is a second route to the same reason: a connected agent
-that answers `device.logs.get` with `MethodNotSupported` also maps to `501
+that answers the `log` arm with `METHOD_NOT_SUPPORTED` also maps to `501
 CapabilityUnsupported`. Both routes mean the same thing to a caller — this
 device cannot serve logs, upgrade its agent.
 
@@ -334,7 +334,7 @@ follow lifetime and not an inactivity timer.
 
 ## Over the agent link
 
-The method is `device.logs.get`: one `request` from the service, zero or more
+The arm is `log`: one `request` from the service, zero or more
 `data` messages from the agent, exactly one terminal `result`.
 
 ### Parameters
@@ -356,7 +356,7 @@ from returning under a new name and being quietly discarded.
 **This build serves the journal source and finite snapshots only.** `follow`
 and `source: "file"` decode — they are part of the schema — and are then
 refused with `RetrievalFailed`. Not `MethodNotSupported`: that reason is a
-verdict about the whole method, and the agent does implement it.
+verdict about the whole arm, and the agent does implement it.
 
 ### Concurrency
 
@@ -445,11 +445,11 @@ separates them for an operator.
 | `internal/service/devicelogs/validate.go` | parameter validation, and the link parameters a legal request becomes |
 | `internal/service/devicelogs/reason.go` | the reason table: link result to HTTP status and `Status.reason` |
 | `internal/service/devicelogs/handler.go` | device lookup, dispatch, the error-timing rule, and the record stream |
-| `internal/agentlink/devicelogs/` | the `device.logs.get` params and payload schema, and the filter vocabulary, shared by both ends |
+| `internal/agentlink/devicelogs/` | the `log` arm's request and chunk semantics, and the filter vocabulary, shared by both ends |
 | `internal/agent/client/journalctl.go` | argv construction, timestamp normalization, stderr classification |
 | `internal/agent/device/logs/journal.go` | request validation, the collect-and-widen scan |
 | `internal/agent/device/logs/logs.go` | rendered-line splitting and the window, shared with the file source |
-| `internal/agent/device/link/devicelogs.go` | the method handler: parameter mapping, chunking, reason mapping |
+| `internal/agent/device/link/devicelogs.go` | the arm handler: parameter mapping, chunking, outcome mapping |
 
 The filter vocabulary — the unit charset, the priority spellings and the boot
 selectors — lives in `internal/agentlink/devicelogs` rather than in either

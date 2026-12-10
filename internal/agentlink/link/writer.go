@@ -25,9 +25,8 @@ var errLinkClosed = errors.New("link: closed")
 //
 // Within a single logical request output keeps its order. Fair rotation
 // between concurrent requests is an ordering discipline this queue does not
-// yet need: the link carries no method, so no request streams. It arrives
-// with the first method that does, together with that method's bounded
-// per-request output buffer.
+// yet need: no request implemented here streams. It arrives with the first
+// arm that does, together with that arm's bounded per-request output buffer.
 func (e *Endpoint) runWriter() {
 	for {
 		select {
@@ -48,7 +47,7 @@ func (e *Endpoint) runWriter() {
 				e.failLink(websocket.CloseInternalServerErr, "write fault")
 				return
 			}
-			err := e.ws.WriteMessage(websocket.TextMessage, msg.data)
+			err := e.ws.WriteMessage(websocket.BinaryMessage, msg.data)
 			if msg.flushed != nil {
 				close(msg.flushed)
 			}
@@ -101,18 +100,18 @@ func (e *Endpoint) enqueue(data []byte) error {
 // cutoff can no longer be lost to a draining flag set just after the choice.
 //
 // Encoding happens here, under the lock. A result is bounded by
-// construction -- a fixed reason, a message truncated to
+// construction -- a fixed code, a message truncated to
 // MaxStatusMessageLen and an identifier bounded by MaxIDLen -- so this is a
 // bounded CPU step. The lock is never held across I/O, a close or a wait:
 // enqueue is a non-blocking send, and failing the link happens in
 // reportResultAdmission after the caller unlocks.
-func (e *Endpoint) admitResultLocked(key requestKey, reason, message string) error {
+func (e *Endpoint) admitResultLocked(key requestKey, code protocol.Code, message string) error {
 	if e.draining {
 		// Past the cutoff: dropped rather than queued behind the barrier,
 		// and the identifier is left for a replacement link to reuse.
 		return errLinkClosed
 	}
-	data, err := protocol.EncodeResult(key.origin, key.id, reason, message)
+	data, err := protocol.EncodeResult(string(key), code, message)
 	if err != nil {
 		return fmt.Errorf("composing result for %s: %w", key, err)
 	}
@@ -159,8 +158,8 @@ func (e *Endpoint) reportResultAdmission(key requestKey, err error) {
 //
 // A genuine pre-cutoff full queue is an observable failure: the link is
 // failed immediately because the one-result-each contract is broken.
-func (e *Endpoint) sendResultOnce(key requestKey, st *requestState, reason, message string) error {
-	data, err := protocol.EncodeResult(key.origin, key.id, reason, message)
+func (e *Endpoint) sendResultOnce(key requestKey, st *requestState, code protocol.Code, message string) error {
+	data, err := protocol.EncodeResult(string(key), code, message)
 	if err != nil {
 		return fmt.Errorf("composing result for %s: %w", key, err)
 	}
