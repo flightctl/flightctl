@@ -83,6 +83,7 @@ func TestStatusReportRetriesAfterVersionLookupFailure(t *testing.T) {
 	}{
 		{name: "When rendered lookup has a transport error it should retry", err: errors.New("rendered lookup failed")},
 		{name: "When rendered lookup returns a server error it should retry", code: http.StatusServiceUnavailable},
+		{name: "When a render hold returns no content it should retry", code: http.StatusNoContent},
 		{name: "When rendered lookup omits the version it should retry", device: &v1beta1.Device{}, code: http.StatusOK},
 	}
 
