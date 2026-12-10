@@ -34,11 +34,11 @@ type Manager struct {
 	config   *baseclient.Config
 	log      *log.PrefixLogger
 
-	// handlers is the closed, compiled-in allowlist of methods the agent
+	// handlers is the closed, compiled-in allowlist of request arms the agent
 	// implements in the responder role. It is empty: the agent speaks the
-	// envelope but implements no method yet, so every well-formed request
-	// is answered with one MethodNotSupported and starts no work.
-	handlers map[string]link.Handler
+	// envelope but implements no arm yet, so every well-formed request is
+	// answered with one MethodNotSupported and starts no work.
+	handlers map[protocol.Arm]link.Handler
 
 	// healthyAfter is how long a link must stay up before it counts as
 	// demonstrably healthy and the retry sequence starts over. One
@@ -158,7 +158,7 @@ func (m *Manager) runOnce(ctx context.Context) (bool, time.Duration, error) {
 	m.log.Infof("Agent link established to %s", url)
 	establishedAt := time.Now()
 	err = link.Serve(ctx, conn, link.Config{
-		Role:     protocol.OriginAgent,
+		Role:     protocol.RoleAgent,
 		Handlers: m.handlers,
 		Log:      m.log,
 	})

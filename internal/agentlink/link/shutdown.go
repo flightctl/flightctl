@@ -85,7 +85,7 @@ func (e *Endpoint) drainRunning(running []*requestState) {
 // Close frame, which is the last thing that happens on the link.
 func (e *Endpoint) finishShutdown(outstanding []*Originated) {
 	for _, o := range outstanding {
-		o.fail(protocol.ReasonRetrievalFailed, "endpoint is shutting down")
+		o.fail(protocol.CodeRetrievalFailed, "endpoint is shutting down")
 	}
 
 	// Set the final admission cutoff before the barrier. After this, the
@@ -162,6 +162,6 @@ func (e *Endpoint) failAllActive() {
 	// Reconnection is not replay: a request in flight on a broken link fails
 	// here and the replacement link starts nothing on its behalf.
 	for _, o := range outstanding {
-		o.fail(protocol.ReasonRetrievalFailed, "link ended before a result was received")
+		o.fail(protocol.CodeRetrievalFailed, "link ended before a result was received")
 	}
 }

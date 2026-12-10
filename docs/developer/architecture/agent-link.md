@@ -1,11 +1,11 @@
 # Agent link
 
 The agent link is a persistent WebSocket connection between a device agent and
-`flightctl-api`, carrying a small JSON envelope protocol. The agent opens it on
-startup and keeps it open, so work dispatched over it needs no per-request
-connection setup.
+`flightctl-api`, carrying a typed binary envelope protocol defined in protocol
+buffers. The agent opens it on startup and keeps it open, so work dispatched
+over it needs no per-request connection setup.
 
-This document describes the transport and the envelope. **No method is
+This document describes the transport and the envelope. **No request arm is
 implemented yet**: the link carries the envelope and nothing that uses it, so
 every well-formed request is currently answered with one `MethodNotSupported`.
 
@@ -43,62 +43,100 @@ redirected by the agent process's environment.
 
 ## The envelope
 
-Every message is a WebSocket TEXT frame carrying exactly one JSON object with
-four routing members plus a kind-specific body.
+Every message is a WebSocket BINARY frame carrying exactly one encoded
+`flightctl.agentlink.v1.Envelope`.
 
 | Member | Type | Meaning |
 |---|---|---|
-| `v` | integer | Exactly `1` on this subprotocol |
-| `kind` | string | `request`, `data`, `result` or `cancel` |
-| `origin` | string | `service` or `agent`: which side's identifier namespace `id` belongs to |
-| `id` | string | The request identifier within that namespace |
+| `version` | `uint32` | Exactly `1` on this subprotocol |
+| `request_id` | `string` | Non-empty, bounded; correlates every message of one logical request |
+| `body` | `oneof` | Exactly one of `request`, `response` or `cancel` |
 
-| `kind` | Direction | Body |
+| Body | Direction | Contents |
 |---|---|---|
-| `request` | originator → responder | `method` (string), `params` (object), `trace` (object, optional) |
-| `data` | responder → originator | `payload` (object) |
-| `result` | responder → originator | `status.reason` (string), `status.message` (optional). Terminal |
-| `cancel` | originator → responder | `reason`, `message` (both optional) |
+| `request` | requester → responder | `trace` (optional) plus a `kind` oneof naming the operation |
+| `response` | responder → requester | a `kind` oneof: either `result` (terminal) or one content arm such as `log` |
+| `cancel` | requester → responder | `reason`, `message` |
 
-`origin` is a routing key and nothing else. It is never an authentication
-claim and never a device or organization assertion — those come only from the
-client certificate.
+The envelope carries **no originator member**. Both peers share a single
+request-identifier namespace per connection, and a message's direction is
+established by which side holds the identifier: a response matches only a
+request this endpoint originated, and a cancel matches only one it is serving.
+A message that names a live identifier in the other direction is dropped and
+counted, never re-resolved against the other side. The requester allocates a
+fresh UUID per logical request, so the two directions do not collide in
+practice; a collision that did occur fails the link rather than letting one
+identifier name two requests.
+
+There is no method-name string: a request selects its operation by which oneof
+arm it sets. An unimplemented operation is therefore a field this build does
+not have, rather than a string it failed to recognise.
+
+`result.code` is an enumeration, not free text. `RESULT_CODE_UNSPECIFIED` is
+never a valid outcome: proto3 cannot distinguish an absent scalar from one set
+to zero, so accepting it would turn a result whose code never arrived into a
+definite outcome.
+
+### The JSON preview does not interoperate
+
+An earlier revision of this subprotocol carried one JSON object per TEXT
+frame. It negotiates the same `flightctl.agentlink.v1` token, so a peer still
+speaking it completes the handshake and then cannot be understood. The
+mismatch surfaces as a link-scoped protocol error on the first message rather
+than as a partially understood session: a TEXT frame is refused outright, and
+there is no JSON fallback on this link. Both ends must be built from the same
+revision.
 
 ### Decoding is strict
 
-`encoding/json` cannot enforce this contract, which is why
-`internal/agentlink/protocol` carries its own reader. Three rules are outside
-what the standard decoder offers at any setting: duplicate member names are
-rejected rather than resolved last-wins, `null` is never read as an absent
-member, and unpaired surrogate escapes are rejected rather than replaced with
-U+FFFD. Silently rewriting a decoded string would corrupt content and, in an
-`id` or `method`, would rewrite a routing key.
+The generated decoder is not sufficient on its own, so
+`internal/agentlink/protocol` scans the encoded bytes before decoding them.
+Two things protobuf resolves silently must not be resolved silently here.
 
-Also enforced: unknown members are rejected rather than ignored, types are
-exact with no coercion, integers decode through a lossless decimal path rather
-than a binary64 intermediate, every member has a finite length bound, the
-decoder has a finite nesting depth, and a leading byte-order mark is rejected.
+A `oneof` encoded with more than one arm keeps the last arm on the wire and
+discards the others, so a sender that set both a journal source and a file
+source would have one erased and the receiver would act on a request the
+sender never made. Every such conflict is rejected instead.
+
+An unrecognised field number is retained as an opaque unknown field, so a
+request naming an operation this build does not implement would otherwise
+decode as a request naming no operation at all. Unknown numbers are therefore
+classified rather than ignored: exactly one unrecognised arm on a `request` or
+a `response`, with no recognised arm beside it, is a **future arm**; anything
+else is malformed.
+
+Also enforced: unknown members anywhere other than those two arm positions are
+rejected rather than ignored, the group encoding is refused, every string
+member has a finite length bound, and proto3 string fields must be valid
+UTF-8, so an identifier that is not text never reaches attribution.
 
 ### Fault scope
 
 Attributable faults fail one request; unattributable faults fail the link.
 Nothing in between silently continues.
 
-* **Link-scoped** — the message cannot be attributed at all: invalid JSON or
-  not an object, invalid UTF-8, a BINARY frame, a missing or non-string
-  routing member, a duplicate name or bad escape *in a routing member*, a `v`
-  other than `1`, or a request naming a currently live identifier. The
-  receiver closes with the applicable code (`1002`, `1007`, `1008`, `1009`)
-  and every request on the link fails explicitly.
-* **Request-scoped** — the message could be attributed: an unknown member, a
-  wrong type, an unrecognised status reason. Exactly one request fails and the
-  link continues. A malformed `request` is answered with one result so its
-  originator is not left waiting; a malformed `data`, `result` or `cancel` is
-  dropped and counted and never answered, which makes an error loop between
-  two peers structurally impossible.
+* **Link-scoped** — the message cannot be attributed at all: bytes that are
+  not a valid envelope, a TEXT frame, a `version` other than `1`, a missing,
+  empty or over-long `request_id`, no body arm, more than one body arm, an
+  unknown member on the envelope itself, or a request naming a currently live
+  identifier. The receiver closes with the applicable code (`1002`, `1008`,
+  `1009`) and every request on the link fails explicitly.
+* **Request-scoped** — the message could be attributed: conflicting arms
+  inside a body, an unknown member inside a body, an unrecognised result code,
+  or a bounded member over its limit. Exactly one request fails and the link
+  continues. A malformed `request` is answered with one result so its
+  requester is not left waiting; a malformed `response` or `cancel` is dropped
+  and counted and never answered, which makes an error loop between two peers
+  structurally impossible.
 
-An unimplemented method is request-scoped in both directions: exactly one
-`MethodNotSupported` result, no work started.
+An unimplemented request arm is request-scoped: exactly one
+`MethodNotSupported` result, no work started, siblings untouched. An
+unrecognised **response** arm fails only the request it names, and nothing is
+sent back.
+
+A `response` is terminal only when it carries `result`. A content arm is never
+terminal, including a log chunk whose `backlog_complete` is set: that reports
+a position in the stream, not an outcome.
 
 ## Lifecycle
 
@@ -137,8 +175,10 @@ the requests still running on it:
 
 While a connection is open, the replica holding it registers the device under
 `v1/agentlink/dispatch/{orgId}/{deviceName}` with a unique `linkId` and a 60s
-TTL, refreshed every 20s. `linkId` stays internal and never appears in any
-JSON message.
+TTL, refreshed every 20s. The registration value is JSON in the key-value
+store; that representation is internal to the service and unrelated to the
+agent-facing wire format. `linkId` stays internal and never appears in any
+message on the link.
 
 The newest link wins. Refresh and deletion compare the stored value, so only
 the current holder may keep or remove its own registration and a closing link
@@ -149,13 +189,14 @@ requests already running on it continue to their own terminal results.
 Registration absence proves little — an agent too old to dial and a supporting
 agent that is merely offline both present the same way — and registration
 presence proves only that the agent completed the handshake and speaks the
-envelope, never that it implements any particular method.
+envelope, never that it implements any particular operation.
 
 ## Where the code lives
 
 | Path | Responsibility |
 |---|---|
-| `internal/agentlink/protocol/` | Wire contract: envelope types, strict decoder, encoders, limits. Pure, no I/O |
+| `internal/agentlink/wirepb/` | `agent_link.proto` and its generated bindings |
+| `internal/agentlink/protocol/` | Wire contract: strict decoder, structural guard, encoders, limits. Pure, no I/O |
 | `internal/agentlink/link/` | The live link: reader, writer, supervisor, attribution, shutdown. Shared by both ends |
 | `internal/agentlink/registry.go` | Dispatch registration in the key-value store |
 | `internal/api_server/agentserver/link.go` | The service-side route and upgrade |
@@ -163,6 +204,23 @@ envelope, never that it implements any particular method.
 
 Both ends run the same link machinery, so the contract is enforced once rather
 than twice.
+
+### Regenerating the bindings
+
+`agent_link.proto` and `agent_link.pb.go` live together in
+`internal/agentlink/wirepb/`. The bindings are produced by the `go:generate`
+directives in that package, so `make generate` regenerates them and the CI
+generated-file check covers them. The schema declares messages only, so no
+gRPC service stubs are generated.
+
+Generation needs `protoc` on `PATH` at the version CI installs
+(`.github/actions/setup-dependencies`); the `protoc-gen-go` plugin is pinned
+in `tools/go.mod` and installed by the directives themselves. Do not edit
+`agent_link.pb.go` by hand.
+
+Field numbers are part of the wire contract. An incompatible change to the
+envelope costs a new subprotocol token rather than a renumbered or reused
+field.
 
 ## Resource budgets
 

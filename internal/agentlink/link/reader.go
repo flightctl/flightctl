@@ -34,11 +34,13 @@ func (e *Endpoint) runReader() error {
 			return e.classifyReadError(err)
 		}
 
-		if msgType != websocket.TextMessage {
-			// A BINARY message cannot be attributed and is a link-level
-			// protocol violation.
-			e.failLink(websocket.CloseProtocolError, "binary frames are not used")
-			return errors.New("link: received a binary message")
+		if msgType != websocket.BinaryMessage {
+			// One envelope travels in one BINARY message. A TEXT message is
+			// the earlier JSON preview of this subprotocol, which negotiates
+			// the same token and does not interoperate; it is refused on the
+			// first message rather than partially understood.
+			e.failLink(websocket.CloseProtocolError, "only binary frames carry this subprotocol")
+			return errors.New("link: received a non-binary message")
 		}
 
 		env, err := protocol.Decode(data)
@@ -86,33 +88,39 @@ func (e *Endpoint) classifyReadError(err error) error {
 // handleRequestViolation reports a fault in a message that could be
 // attributed. Exactly one request fails; the link and its siblings continue.
 func (e *Endpoint) handleRequestViolation(rv *protocol.RequestViolation) {
-	e.log.Debugf("Agent link: request-scoped protocol violation for %s/%s: %v", rv.Origin, rv.ID, rv.Err)
+	e.log.Debugf("Agent link: request-scoped protocol violation for %s: %v", rv.ID, rv.Err)
 
-	// Enforce sender roles on the error path, not only the happy path.
-	// Without this a wrong-role message with a decode fault would bypass
-	// dispatch's SenderMayUse check and could cancel active work.
-	if !protocol.SenderMayUse(e.peerRole(), rv.Kind, rv.Origin) {
-		e.counters.DroppedRoleViolation.Add(1)
-		e.log.Debugf("Agent link: dropping violation for %s/%s from the wrong sender role", rv.Origin, rv.ID)
-		return
-	}
-
-	key := requestKey{origin: rv.Origin, id: rv.ID}
+	key := requestKey(rv.ID)
 
 	e.mu.Lock()
 	st, live := e.active[key]
 	orig, outstanding := e.originated[key]
 	finished := e.completed.has(key)
 
+	// A malformed message is only ever acted on in the direction its kind
+	// allows. A faulty response touches a request we originated; a faulty
+	// cancel touches one we are serving. Without this split a malformed
+	// response could cancel work we are performing for the peer, or a
+	// malformed cancel could fail a request we asked for.
+	wrongDirection := false
+	switch rv.Kind {
+	case protocol.KindResponse:
+		wrongDirection = live
+		live = false
+	case protocol.KindCancel:
+		wrongDirection = outstanding
+		outstanding = false
+	}
+
 	// A malformed request is answered with exactly one result, so its
-	// originator is not left waiting. This cannot loop: a result is itself
+	// requester is not left waiting. This cannot loop: a result is itself
 	// never replied to. The answer is decided and admitted in this one
 	// critical section, for the same reason dispatchRequest's refusal is:
 	// the cutoff must not fall between the two.
 	answering := !live && !outstanding && rv.Kind == protocol.KindRequest && !finished
 	var admitErr error
 	if answering {
-		admitErr = e.admitResultLocked(key, rv.Reason, "request rejected: "+rv.Err.Error())
+		admitErr = e.admitResultLocked(key, rv.Code, "request rejected: "+rv.Err.Error())
 	}
 	e.mu.Unlock()
 
@@ -124,14 +132,17 @@ func (e *Endpoint) handleRequestViolation(rv *protocol.RequestViolation) {
 	case outstanding:
 		// A request we originated: fix its outcome locally. Nothing is sent
 		// back, because a malformed responder message is not itself answered.
-		orig.fail(rv.Reason, rv.Err.Error())
+		orig.fail(rv.Code, rv.Err.Error())
 	case answering:
 		e.reportResultAdmission(key, admitErr)
 	case rv.Kind == protocol.KindRequest:
 		// Its identifier is already retired, so this is a stale duplicate.
 		e.counters.DroppedStaleDuplicate.Add(1)
+	case wrongDirection:
+		e.counters.DroppedWrongDirection.Add(1)
+		e.log.Debugf("Agent link: dropping a malformed %s for %s, which is live in the other direction", rv.Kind, rv.ID)
 	default:
-		// A malformed data, result or late cancel naming nothing we know:
+		// A malformed response or late cancel naming nothing we know:
 		// dropped and counted, never acted on and never answered.
 		e.counters.DroppedUnknownPair.Add(1)
 	}
@@ -142,38 +153,38 @@ func (e *Endpoint) handleRequestViolation(rv *protocol.RequestViolation) {
 // place, because attributable faults fail one request and unattributable
 // faults fail the link, with nothing in between silently continuing.
 func (e *Endpoint) dispatch(env *protocol.Envelope) *protocol.LinkViolation {
-	// Sender role is enforced, not assumed. A request or cancel from the
-	// endpoint that is not the named originator, or a data or result from
-	// the endpoint that is, is dropped and counted -- nothing started,
-	// nothing answered, and never re-resolved as though it came from the
-	// other side.
-	if !protocol.SenderMayUse(e.peerRole(), env.Kind, env.Origin) {
-		e.counters.DroppedRoleViolation.Add(1)
-		e.log.Debugf("Agent link: dropping %s message for %s/%s sent by the wrong role",
-			env.Kind, env.Origin, env.ID)
-		return nil
-	}
-
 	switch env.Kind {
 	case protocol.KindRequest:
 		return e.dispatchRequest(env)
 	case protocol.KindCancel:
 		e.dispatchCancel(env)
 		return nil
-	case protocol.KindData, protocol.KindResult:
-		e.dispatchResponderMessage(env)
+	case protocol.KindResponse:
+		e.dispatchResponse(env)
 		return nil
 	default:
 		return nil
 	}
 }
 
-// dispatchRequest resolves a peer-originated request. Only request may create
-// state; data, result and cancel are moves on work that already exists.
+// dispatchRequest resolves a peer-originated request. Only a request may
+// create state; a response and a cancel are moves on work that already exists.
 func (e *Endpoint) dispatchRequest(env *protocol.Envelope) *protocol.LinkViolation {
-	key := requestKey{origin: env.Origin, id: env.ID}
+	key := requestKey(env.RequestID)
 
 	e.mu.Lock()
+	if _, ours := e.originated[key]; ours {
+		e.mu.Unlock()
+		// The identifier is live in the other direction. With one namespace
+		// per connection there is no way to tell which request owns it, and
+		// no identifier is recycled to resolve the collision: the link fails
+		// rather than risk delivering either request's data to the other.
+		return &protocol.LinkViolation{
+			CloseCode: websocket.ClosePolicyViolation,
+			Text:      "duplicate live request identifier",
+			Err:       fmt.Errorf("request names identifier %s, which this endpoint has outstanding", key),
+		}
+	}
 	if st, live := e.active[key]; live {
 		if st.resultSent.Load() {
 			e.mu.Unlock()
@@ -208,30 +219,29 @@ func (e *Endpoint) dispatchRequest(env *protocol.Envelope) *protocol.LinkViolati
 		// cutoff cannot fall between choosing the refusal and queuing it.
 		// Either this refusal goes out ahead of the writer barrier, or
 		// the cutoff was already taken when it was chosen.
-		admitErr := e.admitResultLocked(key, protocol.ReasonRetrievalFailed, "endpoint is shutting down")
+		admitErr := e.admitResultLocked(key, protocol.CodeRetrievalFailed, "endpoint is shutting down")
 		e.mu.Unlock()
 		e.reportResultAdmission(key, admitErr)
 		return nil
 	}
 
-	// Method resolution happens after the envelope and before the
-	// parameters, which is what makes MethodNotSupported reachable: under
-	// the strict unknown-member rule the params of an unimplemented method
-	// is a shape this endpoint cannot validate.
+	// The arm is resolved after the envelope and before the arm's own body,
+	// which is what makes MethodNotSupported reachable: an arm this build
+	// does not implement carries a shape this endpoint cannot validate.
 	//
 	// handlers is the compiled-in allowlist, fixed when the endpoint was
 	// built and never written again, so resolving it here costs one map
-	// read and lets the refusal below share this critical section.
-	handler, ok := e.handlers[env.Method]
+	// read and lets the refusal below share this critical section. A
+	// request whose arm this build does not recognise at all reaches the
+	// same refusal, because ArmUnknown is never in the allowlist.
+	handler, ok := e.handlers[env.Arm]
 	if !ok {
 		// Exactly one result, no work started, link and siblings untouched.
-		// The diagnostic is bounded before it is built, so an oversized
-		// method cannot force an oversized reply.
-		admitErr := e.admitResultLocked(key, protocol.ReasonMethodNotSupported,
-			fmt.Sprintf("method %q is not implemented", env.Method))
+		admitErr := e.admitResultLocked(key, protocol.CodeMethodNotSupported,
+			describeUnsupportedArm(env))
 		e.mu.Unlock()
 		e.counters.MethodNotSupported.Add(1)
-		e.log.Debugf("Agent link: refusing unimplemented method %q for %s", env.Method, key)
+		e.log.Debugf("Agent link: refusing unimplemented request arm %q for %s", env.Arm, key)
 		e.reportResultAdmission(key, admitErr)
 		return nil
 	}
@@ -248,17 +258,25 @@ func (e *Endpoint) dispatchRequest(env *protocol.Envelope) *protocol.LinkViolati
 	return nil
 }
 
+// describeUnsupportedArm names the refused operation without echoing peer
+// input: the arm is either one of this build's own constants or a variant it
+// has no name for at all.
+func describeUnsupportedArm(env *protocol.Envelope) string {
+	if env.FutureArm {
+		return "the requested operation is not implemented by this endpoint"
+	}
+	return fmt.Sprintf("operation %q is not implemented by this endpoint", env.Arm)
+}
+
 // startWorker begins a new retrieval worker for a request dispatchRequest
 // has already registered in active. Registration happened in the same
 // critical section as the decision to start it, so there is no refusing
 // re-check here and no window in which shutdown could slip between the two.
 func (e *Endpoint) startWorker(key requestKey, env *protocol.Envelope, st *requestState, ctx context.Context, cancel context.CancelFunc, handler Handler) {
 	req := &Request{
-		Origin: env.Origin,
-		ID:     env.ID,
-		Method: env.Method,
-		Params: env.Params,
-		Trace:  env.Trace,
+		ID:  env.RequestID,
+		Arm: env.Arm,
+		Msg: env.Request,
 	}
 
 	go func() {
@@ -271,13 +289,13 @@ func (e *Endpoint) startWorker(key requestKey, env *protocol.Envelope, st *reque
 
 // finishRequest retires a request. One result each: if the handler returned
 // without fixing an outcome, the endpoint fixes it rather than leaving the
-// originator waiting. sendResultOnce never uncommits the terminal flag, so
+// requester waiting. sendResultOnce never uncommits the terminal flag, so
 // if it committed but could not enqueue, it has already failed the link.
 func (e *Endpoint) finishRequest(key requestKey, st *requestState) {
 	if !st.resultSent.Load() {
 		// The handler returned without calling Result. Send the fallback.
 		// If this also fails, sendResultOnce fails the link.
-		if err := e.sendResultOnce(key, st, protocol.ReasonRetrievalFailed, "handler returned without a result"); err != nil {
+		if err := e.sendResultOnce(key, st, protocol.CodeRetrievalFailed, "handler returned without a result"); err != nil {
 			e.log.Debugf("Agent link: fallback result for %s failed: %v", key, err)
 		}
 	}
@@ -290,14 +308,28 @@ func (e *Endpoint) finishRequest(key requestKey, st *requestState) {
 // dispatchCancel hands a cancel to the named request's worker. A cancel is
 // per request and never touches the link: it must not close the connection
 // and must not disturb any sibling.
+//
+// It is matched against active and nothing else. A cancel names a request its
+// sender originated, which is one this endpoint is serving; matching it
+// against originated would let a peer stop work this endpoint asked for.
 func (e *Endpoint) dispatchCancel(env *protocol.Envelope) {
-	key := requestKey{origin: env.Origin, id: env.ID}
+	key := requestKey(env.RequestID)
 
 	e.mu.Lock()
 	st, ok := e.active[key]
+	_, ours := e.originated[key]
 	e.mu.Unlock()
 
 	if !ok {
+		if ours {
+			// The identifier names a request this endpoint originated. A peer
+			// does not get to stop work this endpoint asked for by naming it
+			// in a cancel, so the message is dropped rather than re-resolved
+			// against the other direction.
+			e.counters.DroppedWrongDirection.Add(1)
+			e.log.Debugf("Agent link: dropping a cancel naming %s, which this endpoint originated", key)
+			return
+		}
 		// A cancel naming an unknown or finished identifier is dropped
 		// idempotently.
 		e.counters.DroppedUnknownPair.Add(1)
@@ -307,19 +339,41 @@ func (e *Endpoint) dispatchCancel(env *protocol.Envelope) {
 	st.cancel()
 }
 
-// dispatchResponderMessage routes a data or result message to the request
-// this endpoint originated. One naming an unknown or finished pair is dropped
-// and counted: it never creates work.
-func (e *Endpoint) dispatchResponderMessage(env *protocol.Envelope) {
-	key := requestKey{origin: env.Origin, id: env.ID}
+// dispatchResponse routes a response to the request this endpoint originated.
+// One naming an unknown or finished identifier is dropped and counted: it
+// never creates work and never attaches late.
+//
+// It is matched against originated and nothing else, so a response can never
+// be delivered to a request this endpoint is serving for the peer.
+func (e *Endpoint) dispatchResponse(env *protocol.Envelope) {
+	key := requestKey(env.RequestID)
 
 	e.mu.Lock()
 	orig, ok := e.originated[key]
+	_, serving := e.active[key]
 	e.mu.Unlock()
 
 	if !ok {
+		if serving {
+			// The identifier names a request this endpoint is serving for the
+			// peer. Delivering a response into it would hand one request's
+			// data to another, so it is dropped rather than re-resolved.
+			e.counters.DroppedWrongDirection.Add(1)
+			e.log.Debugf("Agent link: dropping a response naming %s, which this endpoint is serving", key)
+			return
+		}
 		e.counters.DroppedUnknownPair.Add(1)
-		e.log.Debugf("Agent link: dropping %s naming unknown pair %s", env.Kind, key)
+		e.log.Debugf("Agent link: dropping response naming unknown request %s", key)
+		return
+	}
+
+	if env.FutureArm {
+		// A response this build cannot read fails the one request it names.
+		// Nothing is sent back, so there is no exchange two peers could loop
+		// on.
+		e.counters.RequestViolations.Add(1)
+		e.log.Debugf("Agent link: response for %s carries an unimplemented arm", key)
+		orig.fail(protocol.CodeRetrievalFailed, "responder sent a response this endpoint cannot read")
 		return
 	}
 
