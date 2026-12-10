@@ -483,6 +483,15 @@ func TestPatchDeviceStatus(t *testing.T) {
 		require.Equal(t, "a", result.Status.SystemInfo.AgentVersion)
 	})
 
+	t.Run("When an agent reports one-time-window eligibility during a render hold it should save the capability", func(t *testing.T) {
+		svc, orgId := setup(t)
+		patch := domain.PatchRequest{{Op: domain.PatchOpAdd, Path: "/status/systemInfo/oneTimeWindowsEligible", Value: true}}
+		result, status := svc.PatchDeviceStatus(context.Background(), orgId, "foo", patch, true)
+		require.Equal(t, int32(http.StatusOK), status.Code)
+		require.NotNil(t, result.Status.SystemInfo.OneTimeWindowsEligible)
+		require.True(t, *result.Status.SystemInfo.OneTimeWindowsEligible)
+	})
+
 	t.Run("When a status patch commits it should request label reconciliation", func(t *testing.T) {
 		st, ev, svc := newTestHandler()
 		ctx := context.Background()
@@ -1788,15 +1797,12 @@ func TestGetRenderedDevice_EnrollmentHooksGateWhenRenderedSpecIsUnavailable(t *t
 	require.NoError(t, err)
 	st.device.getRenderedErr = flterrors.ErrNoRenderedVersion
 
-	// Gate runs only on a successful GetRendered result so we do not add a
-	// fallback Get on this hot path. No rendered version keeps the existing
-	// store-error status.
 	result, status := svc.GetRenderedDevice(ctx, orgId, "gate-test", domain.GetRenderedDeviceParams{})
 	require.Nil(t, result)
 	require.Equal(t, int32(http.StatusConflict), status.Code)
-	require.Equal(t, flterrors.ErrNoRenderedVersion.Error(), status.Message)
+	require.Equal(t, domain.StatusMessageEnrollmentHooksGated+" (reason: "+domain.EnrollmentHooksReasonPending+")", status.Message)
 	require.Equal(t, 1, st.device.getRenderedCalls)
-	require.Zero(t, st.device.getCalls, "rendered-device lookup should not issue a separate Get")
+	require.Equal(t, 1, st.device.getCalls, "the enrollment gate needs a desired-device lookup when no render exists")
 }
 
 func TestGetRenderedDevice_EnrollmentHooksGate(t *testing.T) {
