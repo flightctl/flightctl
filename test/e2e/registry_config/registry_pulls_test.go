@@ -62,9 +62,11 @@ var _ = Describe("Delivered registry configuration", Label(registryLabel, "agent
 			image, err := publishRegistryImage(ctx, GinkgoT().TempDir(), registry, scope+"/app", registry.URL+"/"+workloadBase, scope, "sleep", "3600")
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(image.remove, registry.URL)
-			volume, err := publishRegistryImage(ctx, GinkgoT().TempDir(), registry, scope+"/volume", "scratch", scope)
+			volumeRepository := scope + "/volume"
+			volume, err := publishRegistryImage(ctx, GinkgoT().TempDir(), registry, volumeRepository, "scratch", volumeRepository)
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(volume.remove, registry.URL)
+			Expect(volume.layer).NotTo(Equal(image.layer), "each fixture must require its own layer download")
 			for _, fixture := range []registryImage{image, volume} {
 				Expect(fixture.checkAbsent(harness)).To(Succeed())
 				Expect(fixture.checkFixtureCredentials(harness, registry.Authenticated)).To(Succeed())
@@ -91,7 +93,7 @@ var _ = Describe("Delivered registry configuration", Label(registryLabel, "agent
 			}
 			marker, err := runningVolumeMarker(harness, image.reference())
 			Expect(err).NotTo(HaveOccurred())
-			Expect(marker).To(Equal(scope))
+			Expect(marker).To(Equal(volumeRepository))
 			fileMode, err := harness.VM.RunSSH([]string{"sudo", "stat", "-c", "%U:%a", authFile}, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(strings.TrimSpace(fileMode.String())).To(Equal("root:600"))
@@ -234,7 +236,10 @@ func publishRegistryImage(ctx context.Context, dir string, registry *auxiliary.R
 	if _, err := registryFixtureCommand(ctx, "podman", "build", "--tls-verify=false", "--tag", tag, dir); err != nil {
 		return registryImage{}, err
 	}
-	defer func() { _, _ = registryFixtureCommand(ctx, "podman", "image", "rm", tag) }()
+	DeferCleanup(func(cleanupCtx SpecContext) error {
+		_, err := registryFixtureCommand(cleanupCtx, "podman", "image", "rm", "--ignore", tag)
+		return err
+	}, NodeTimeout(util.TIMEOUT))
 	if _, err := registryFixtureCommand(ctx, "podman", "push", "--tls-verify=false", tag); err != nil {
 		return registryImage{}, err
 	}

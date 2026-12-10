@@ -99,7 +99,7 @@ WantedBy=default.target
 `, scope, workload, volumeName, mountPath)
 		Expect(os.WriteFile(filepath.Join(dir, "worker.container"), []byte(unit), 0600)).To(Succeed())
 		packageRepository := scope + "/package"
-		Expect(auxiliary.PublishQuadletApp(registry.URL+"/"+packageRepository+":"+fixtureTag, dir)).To(Succeed())
+		Expect(auxiliary.PublishQuadletApp(ctx, registry.URL+"/"+packageRepository+":"+fixtureTag, dir)).To(Succeed())
 		pkg, err := readRegistryFixture(ctx, registry, packageRepository)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(pkg.remove, registry.URL)
@@ -107,7 +107,7 @@ WantedBy=default.target
 		volumeDir := GinkgoT().TempDir()
 		Expect(os.WriteFile(filepath.Join(volumeDir, markerName), []byte(scope), 0600)).To(Succeed())
 		volumeRepository := scope + "/artifact-volume"
-		Expect(auxiliary.PublishQuadletVolume(registry.URL+"/"+volumeRepository+":"+fixtureTag, volumeDir)).To(Succeed())
+		Expect(auxiliary.PublishQuadletVolume(ctx, registry.URL+"/"+volumeRepository+":"+fixtureTag, volumeDir)).To(Succeed())
 		volume, err := readRegistryFixture(ctx, registry, volumeRepository)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(volume.remove, registry.URL)
