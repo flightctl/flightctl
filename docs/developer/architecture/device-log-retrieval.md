@@ -6,8 +6,8 @@ describes the agent-side journal source: how a request's filters become a
 back.
 
 **Nothing here is wired to the [agent link](agent-link.md) yet.** The retrieval
-logic is callable in isolation; the link still answers every method with
-`MethodNotSupported`, and no REST endpoint reaches this code.
+logic is callable in isolation; the link still answers every request arm
+with `MethodNotSupported`, and no REST endpoint reaches this code.
 
 ## Invocation
 
