@@ -312,9 +312,9 @@ func TestValidateAcceptance(t *testing.T) {
 		})
 		require.Equal(t, int32(http.StatusOK), status.Code)
 
-		encoded, err := wire.EncodeParams(params)
+		encoded, err := wire.EncodeRequest(params)
 		require.NoError(t, err)
-		assert.NotEmpty(t, encoded)
+		assert.NotNil(t, encoded.GetJournal())
 	})
 }
 

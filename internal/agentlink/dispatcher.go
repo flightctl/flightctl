@@ -2,12 +2,12 @@ package agentlink
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/agentlink/link"
 	"github.com/flightctl/flightctl/internal/agentlink/protocol"
+	"github.com/flightctl/flightctl/internal/agentlink/wirepb"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
@@ -80,7 +80,7 @@ func (s *Session) Close() {
 // It returns an error only when nothing was started. Once a session exists
 // the request's outcome arrives as its terminal record, never as a second
 // error from here.
-func (d *Dispatcher) Submit(ctx context.Context, orgID uuid.UUID, deviceName, method string, params json.RawMessage, trace map[string]string) (*Session, error) {
+func (d *Dispatcher) Submit(ctx context.Context, orgID uuid.UUID, deviceName string, req *wirepb.Request) (*Session, error) {
 	// One identifier, allocated once, used everywhere and never reused. A
 	// re-delivery or a re-resolution reuses it verbatim; that is what makes a
 	// late record naming an old identifier unambiguously stale.
@@ -114,7 +114,7 @@ func (d *Dispatcher) Submit(ctx context.Context, orgID uuid.UUID, deviceName, me
 
 		if registration.ReplicaID == d.replicaID {
 			if endpoint, held := d.holder.Lookup(orgID, deviceName, registration.LinkID); held {
-				return d.submitLocal(ctx, requestID, endpoint, method, params, trace, logger)
+				return d.submitLocal(ctx, requestID, endpoint, req, logger)
 			}
 			// Registered to this replica but not held here: the registration
 			// is stale, left by a connection this process no longer has.
@@ -129,7 +129,7 @@ func (d *Dispatcher) Submit(ctx context.Context, orgID uuid.UUID, deviceName, me
 			continue
 		}
 
-		session, refused, err := d.submitForwarded(ctx, requestID, orgID, deviceName, registration, method, params, trace, deadline, logger)
+		session, refused, err := d.submitForwarded(ctx, requestID, orgID, deviceName, registration, req, deadline, logger)
 		if err != nil {
 			return nil, err
 		}
@@ -163,8 +163,8 @@ func (d *Dispatcher) Submit(ctx context.Context, orgID uuid.UUID, deviceName, me
 // context is the liveness signal. The in-process equivalents of the claim
 // phase are the endpoint's own identifier bookkeeping, which refuses an
 // identifier already outstanding.
-func (d *Dispatcher) submitLocal(ctx context.Context, requestID string, endpoint *link.Endpoint, method string, params json.RawMessage, trace map[string]string, logger logrus.FieldLogger) (*Session, error) {
-	originated, err := endpoint.Originate(requestID, method, params, trace)
+func (d *Dispatcher) submitLocal(ctx context.Context, requestID string, endpoint *link.Endpoint, req *wirepb.Request, logger logrus.FieldLogger) (*Session, error) {
+	originated, err := endpoint.Originate(requestID, req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrRetrievalFailed, err)
 	}
@@ -195,14 +195,15 @@ func (d *Dispatcher) pumpLocal(ctx context.Context, s *Session, originated *link
 			if !ok {
 				return
 			}
-			if ev.Kind == protocol.KindResult {
-				s.emit(ctx, Record{Kind: RecordResult, Status: ev.Status})
+			if ev.IsTerminal() {
+				s.emit(ctx, Record{Kind: RecordResult,
+					Status: NewStatus(ev.Result().GetCode(), ev.Result().GetMessage())})
 				return
 			}
-			payload, err := ev.Payload.Encode()
+			payload, err := EncodeLinkResponse(ev.Response)
 			if err != nil {
-				d.log.Errorf("Agent link: could not encode payload for %s: %v", s.RequestID, err)
-				s.emit(ctx, terminal(protocol.ReasonRetrievalFailed, "payload could not be encoded"))
+				d.log.Errorf("Agent link: could not encode response for %s: %v", s.RequestID, err)
+				s.emit(ctx, terminal(protocol.CodeRetrievalFailed, "response could not be encoded"))
 				return
 			}
 			s.emit(ctx, Record{Kind: RecordData, Payload: payload})
@@ -210,7 +211,7 @@ func (d *Dispatcher) pumpLocal(ctx context.Context, s *Session, originated *link
 		case <-ctx.Done():
 			// The caller is gone. The retrieval is cancelled on the link so
 			// the agent stops its source; siblings are untouched.
-			if err := originated.Cancel(protocol.ReasonCancelled, "caller is no longer present"); err != nil {
+			if err := originated.Cancel("Cancelled", "caller is no longer present"); err != nil {
 				d.log.Debugf("Agent link: could not cancel %s: %v", s.RequestID, err)
 			}
 			return
@@ -226,9 +227,7 @@ func (d *Dispatcher) submitForwarded(
 	orgID uuid.UUID,
 	deviceName string,
 	registration *Registration,
-	method string,
-	params json.RawMessage,
-	trace map[string]string,
+	req *wirepb.Request,
 	deadline time.Time,
 	logger logrus.FieldLogger,
 ) (*Session, bool, error) {
@@ -244,15 +243,19 @@ func (d *Dispatcher) submitForwarded(
 		return nil, false, err
 	}
 
+	linkRequest, err := EncodeLinkRequest(req)
+	if err != nil {
+		d.releaseState(ctx, requestID)
+		return nil, false, err
+	}
+
 	forwarded, err := ForwardedRequest{
 		RequestID:        requestID,
 		OrgID:            orgID,
 		DeviceName:       deviceName,
 		LinkID:           registration.LinkID,
 		ServingReplicaID: d.replicaID,
-		Method:           method,
-		Params:           params,
-		Trace:            trace,
+		Request:          linkRequest,
 	}.encode()
 	if err != nil {
 		d.releaseState(ctx, requestID)
@@ -390,7 +393,7 @@ func (d *Dispatcher) pumpForwarded(ctx context.Context, s *Session, orgID uuid.U
 				// owner loss looks like from here. A claimed request may
 				// already be running on an agent this replica can no longer
 				// observe, so it fails and is never re-resolved.
-				s.emit(ctx, terminal(protocol.ReasonRetrievalFailed, "owner stopped refreshing the response"))
+				s.emit(ctx, terminal(protocol.CodeRetrievalFailed, "owner stopped refreshing the response"))
 				return
 			}
 			continue
@@ -402,7 +405,7 @@ func (d *Dispatcher) pumpForwarded(ctx context.Context, s *Session, orgID uuid.U
 			if ctx.Err() != nil {
 				return
 			}
-			s.emit(ctx, terminal(protocol.ReasonRetrievalFailed, "response could not be read"))
+			s.emit(ctx, terminal(protocol.CodeRetrievalFailed, "response could not be read"))
 			return
 		}
 
@@ -445,6 +448,6 @@ func (d *Dispatcher) releaseState(ctx context.Context, requestID string) {
 	}
 }
 
-func terminal(reason, message string) Record {
-	return Record{Kind: RecordResult, Status: &protocol.Status{Reason: reason, Message: message}}
+func terminal(code protocol.Code, message string) Record {
+	return Record{Kind: RecordResult, Status: NewStatus(code, message)}
 }
