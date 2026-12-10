@@ -4188,6 +4188,18 @@ func TestDeviceSpecValidate_OsImageConditionalTemplate(t *testing.T) {
 			fleetTemplate: true,
 		},
 		{
+			name:          "When the guard declares a variable used in the body tag it should pass as a fleet template",
+			image:         `{{ if $version := .metadata.labels.version }}quay.io/org/os:{{ $version }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a guard-scoped variable is the entire body it should fail",
+			image:         `{{ if $v := .metadata.labels.version }}{{ $v }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"spec.os.image"},
+		},
+		{
 			name:          "When the guarded body exceeds the maximum reference length it should fail",
 			image:         `{{ if deviceHasImageMode }}quay.io/org/` + strings.Repeat("a", 3000) + `:v2{{ end }}`,
 			fleetTemplate: true,
