@@ -188,13 +188,23 @@ func (o *Owner) start(ctx context.Context, req *ForwardedRequest) {
 		return
 	}
 
-	originated, err := endpoint.Originate(req.RequestID, req.Method, req.Params, req.Trace)
+	linkRequest, err := req.LinkRequest()
+	if err != nil {
+		// The claim is won and the forwarded request does not read back as
+		// something the link can send. It is refused rather than forwarded
+		// as a different request.
+		logger.Warnf("Agent link: forwarded request is unreadable: %v", err)
+		o.publishTerminal(ctx, req, key, protocol.CodeRetrievalFailed, "forwarded request could not be read")
+		return
+	}
+
+	originated, err := endpoint.Originate(req.RequestID, linkRequest)
 	if err != nil {
 		// The claim is won and the send could not complete. This request
 		// fails; it is never re-attempted elsewhere, because the caller
 		// cannot tell a send that failed from one that arrived.
 		logger.Warnf("Agent link: failed to send request on link: %v", err)
-		o.publishTerminal(ctx, req, key, protocol.ReasonRetrievalFailed, "request could not be sent on the link")
+		o.publishTerminal(ctx, req, key, protocol.CodeRetrievalFailed, "request could not be sent on the link")
 		return
 	}
 
@@ -231,12 +241,12 @@ func (o *Owner) pump(ctx context.Context, req *ForwardedRequest, key string, ori
 				// No consumer remains for this request's output. Cancel it
 				// on the link so the agent stops retrieving logs with no
 				// reader to deliver them to.
-				if err := originated.Cancel(protocol.ReasonCancelled, "response publication stopped"); err != nil {
+				if err := originated.Cancel("Cancelled", "response publication stopped"); err != nil {
 					logger.Debugf("Agent link: could not cancel request after publication failure: %v", err)
 				}
 				return
 			}
-			if ev.Kind == protocol.KindResult {
+			if ev.IsTerminal() {
 				if err := o.state.close(pubCtx, req.RequestID); err != nil {
 					logger.Debugf("Agent link: could not close request state: %v", err)
 				}
@@ -266,7 +276,7 @@ func (o *Owner) pump(ctx context.Context, req *ForwardedRequest, key string, ori
 				// and its retrieval cancelled; the shared connection and the
 				// device's other requests are untouched.
 				logger.Debugf("Agent link: caller is gone, cancelling the request")
-				if err := originated.Cancel(protocol.ReasonCancelled, "caller is no longer present"); err != nil {
+				if err := originated.Cancel("Cancelled", "caller is no longer present"); err != nil {
 					logger.Debugf("Agent link: could not cancel request: %v", err)
 				}
 				return
@@ -275,8 +285,8 @@ func (o *Owner) pump(ctx context.Context, req *ForwardedRequest, key string, ori
 		case <-ctx.Done():
 			// The owner is shutting down. The request fails visibly rather
 			// than being left for a reader that would wait out its TTL.
-			o.publishTerminal(pubCtx, req, key, protocol.ReasonRetrievalFailed, "owner replica is shutting down")
-			if err := originated.Cancel(protocol.ReasonCancelled, "owner replica is shutting down"); err != nil {
+			o.publishTerminal(pubCtx, req, key, protocol.CodeRetrievalFailed, "owner replica is shutting down")
+			if err := originated.Cancel("Cancelled", "owner replica is shutting down"); err != nil {
 				logger.Debugf("Agent link: could not cancel request on shutdown: %v", err)
 			}
 			return
@@ -288,12 +298,13 @@ func (o *Owner) pump(ctx context.Context, req *ForwardedRequest, key string, ori
 // publishing may continue.
 func (o *Owner) publishEvent(ctx context.Context, req *ForwardedRequest, key string, ev link.Event, logger logrus.FieldLogger) bool {
 	var rec Record
-	if ev.Kind == protocol.KindResult {
-		rec = Record{Kind: RecordResult, Status: ev.Status}
+	if ev.IsTerminal() {
+		rec = Record{Kind: RecordResult,
+			Status: NewStatus(ev.Result().GetCode(), ev.Result().GetMessage())}
 	} else {
-		payload, err := ev.Payload.Encode()
+		payload, err := EncodeLinkResponse(ev.Response)
 		if err != nil {
-			logger.Errorf("Agent link: could not re-encode payload: %v", err)
+			logger.Errorf("Agent link: could not re-encode response: %v", err)
 			return false
 		}
 		rec = Record{Kind: RecordData, Payload: payload}
@@ -322,8 +333,8 @@ func (o *Owner) publishEvent(ctx context.Context, req *ForwardedRequest, key str
 
 // publishTerminal writes a terminal record for a request whose outcome this
 // replica had to fix itself, and closes its phase.
-func (o *Owner) publishTerminal(ctx context.Context, req *ForwardedRequest, key, reason, message string) {
-	raw, err := Record{Kind: RecordResult, Status: &protocol.Status{Reason: reason, Message: message}}.encode()
+func (o *Owner) publishTerminal(ctx context.Context, req *ForwardedRequest, key string, code protocol.Code, message string) {
+	raw, err := Record{Kind: RecordResult, Status: NewStatus(code, message)}.encode()
 	if err != nil {
 		o.log.Errorf("Agent link: %v", err)
 		return

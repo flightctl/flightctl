@@ -276,10 +276,26 @@ is stale and resolves to nothing. Starting the request on whatever connection
 happens to be current instead would run it on a link it was never authorized
 against.
 
+### Two encodings, one schema
+
+The agent-facing wire is binary; the streams and keys between replicas are
+JSON. The two typed messages that cross that boundary — the request going out
+and each non-terminal response coming back — are therefore rendered with
+`protojson` rather than re-modelled by hand, so the forwarded form is the same
+schema in a different encoding. A hand-written JSON mirror of these messages
+is what would let the two representations drift apart with nothing failing.
+
+The translation happens at the replica boundary and nowhere else. No JSON
+travels inside a WebSocket payload, and no protobuf is written to a key.
+Outcome codes cross as their schema names, so a record stays readable in the
+store and an unrecognised value cannot be mistaken for a defined outcome by
+arriving as a plausible integer; a name this replica does not know reads back
+as the generic failure rather than as a guess.
+
 ### One identifier
 
 A single service-wide-unique `requestId`, allocated once by the serving
-replica, is the envelope `id` on the link, the response-key component, the
+replica, is the envelope's `request_id` on the link, the response-key component, the
 state-key component, and the unit of cancellation. It is never reused, so a
 late record naming an old one is unambiguously stale.
 
