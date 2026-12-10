@@ -39,7 +39,8 @@ func (s *Services) UploadQuadlets() error {
 				continue
 			}
 			appDir := filepath.Join(appsDir, entry.Name())
-			if err := s.uploadQuadletApp(appDir, entry.Name()); err != nil {
+			artifactRef := fmt.Sprintf("%s/flightctl/quadlets/%s:latest", s.Registry.URL, entry.Name())
+			if err := PublishQuadletApp(artifactRef, appDir); err != nil {
 				return err
 			}
 			artifactCount++
@@ -57,7 +58,8 @@ func (s *Services) UploadQuadlets() error {
 				continue
 			}
 			volumeDir := filepath.Join(volumesDir, entry.Name())
-			if err := s.uploadQuadletVolume(volumeDir, entry.Name()); err != nil {
+			artifactRef := fmt.Sprintf("%s/flightctl/quadlets/%s:latest", s.Registry.URL, entry.Name())
+			if err := PublishQuadletVolume(artifactRef, volumeDir); err != nil {
 				return err
 			}
 			artifactCount++
@@ -68,24 +70,21 @@ func (s *Services) UploadQuadlets() error {
 	return nil
 }
 
-func (s *Services) uploadQuadletApp(appDir, appName string) error {
+// PublishQuadletApp bundles a directory of Quadlet units and pushes it to artifactRef.
+func PublishQuadletApp(artifactRef, appDir string) error {
 	tmpDir, err := os.MkdirTemp("", "quadlet-*")
 	if err != nil {
 		return fmt.Errorf("failed to create temp dir: %w", err)
 	}
 	defer os.RemoveAll(tmpDir)
 
-	tarball := filepath.Join(tmpDir, appName+".tar.gz")
-	logrus.Infof("Bundling quadlet app: %s", appName)
-
+	tarball := filepath.Join(tmpDir, filepath.Base(appDir)+".tar.gz")
 	if err := createTarGz(tarball, appDir); err != nil {
 		return fmt.Errorf("failed to create tarball: %w", err)
 	}
 
-	artifactRef := fmt.Sprintf("%s/flightctl/quadlets/%s:latest", s.Registry.URL, appName)
-	logrus.Infof("Pushing %s to %s", appName, artifactRef)
-
-	return s.pushArtifact(artifactRef, tarball)
+	logrus.Infof("Pushing Quadlet app to %s", artifactRef)
+	return pushArtifact(artifactRef, tarball)
 }
 
 func createTarGz(tarballPath, srcDir string) error {
@@ -139,7 +138,8 @@ func createTarGz(tarballPath, srcDir string) error {
 	})
 }
 
-func (s *Services) uploadQuadletVolume(volumeDir, volumeName string) error {
+// PublishQuadletVolume pushes the files in volumeDir as a volume artifact.
+func PublishQuadletVolume(artifactRef, volumeDir string) error {
 	entries, err := os.ReadDir(volumeDir)
 	if err != nil {
 		return fmt.Errorf("failed to read volume directory: %w", err)
@@ -157,33 +157,27 @@ func (s *Services) uploadQuadletVolume(volumeDir, volumeName string) error {
 		return nil
 	}
 
-	artifactRef := fmt.Sprintf("%s/flightctl/quadlets/%s:latest", s.Registry.URL, volumeName)
-	logrus.Infof("Pushing volume artifact: %s to %s", volumeName, artifactRef)
-
-	return s.pushVolumeArtifact(artifactRef, volumeDir, files)
-}
-
-func (s *Services) pushArtifact(artifactRef, filePath string) error {
+	logrus.Infof("Pushing Quadlet volume to %s", artifactRef)
 	if hasPodmanArtifact() {
-		return s.pushArtifactViaPodman(artifactRef, filePath)
+		return pushArtifactViaPodman(artifactRef, files)
 	}
 	if hasOras() {
-		return s.pushArtifactViaOras(artifactRef, filePath)
+		return pushVolumeArtifactViaOras(artifactRef, volumeDir, files)
 	}
 	return fmt.Errorf("neither 'podman artifact' (podman 5.4+) nor 'oras' is available")
 }
 
-func (s *Services) pushVolumeArtifact(artifactRef, dir string, files []string) error {
+func pushArtifact(artifactRef, filePath string) error {
 	if hasPodmanArtifact() {
-		return s.pushVolumeArtifactViaPodman(artifactRef, files)
+		return pushArtifactViaPodman(artifactRef, []string{filePath})
 	}
 	if hasOras() {
-		return s.pushVolumeArtifactViaOras(artifactRef, dir, files)
+		return pushArtifactViaOras(artifactRef, filePath)
 	}
 	return fmt.Errorf("neither 'podman artifact' (podman 5.4+) nor 'oras' is available")
 }
 
-func (s *Services) pushVolumeArtifactViaPodman(artifactRef string, files []string) error {
+func pushArtifactViaPodman(artifactRef string, files []string) error {
 	_ = exec.Command("podman", "artifact", "rm", artifactRef).Run()
 
 	args := []string{"artifact", "add", artifactRef}
@@ -193,16 +187,15 @@ func (s *Services) pushVolumeArtifactViaPodman(artifactRef string, files []strin
 		return fmt.Errorf("podman artifact add failed: %w, output: %s", err, string(out))
 	}
 
+	defer func() { _ = exec.Command("podman", "artifact", "rm", artifactRef).Run() }()
 	pushCmd := exec.Command("podman", "artifact", "push", "--tls-verify=false", artifactRef)
 	if out, err := pushCmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("podman artifact push failed: %w, output: %s", err, string(out))
 	}
-
-	_ = exec.Command("podman", "artifact", "rm", artifactRef).Run()
 	return nil
 }
 
-func (s *Services) pushVolumeArtifactViaOras(artifactRef, dir string, files []string) error {
+func pushVolumeArtifactViaOras(artifactRef, dir string, files []string) error {
 	var orasFiles []string
 	for _, f := range files {
 		orasFiles = append(orasFiles, fmt.Sprintf("%s:text/plain", filepath.Base(f)))
@@ -218,24 +211,7 @@ func (s *Services) pushVolumeArtifactViaOras(artifactRef, dir string, files []st
 	return nil
 }
 
-func (s *Services) pushArtifactViaPodman(artifactRef, filePath string) error {
-	_ = exec.Command("podman", "artifact", "rm", artifactRef).Run()
-
-	addCmd := exec.Command("podman", "artifact", "add", artifactRef, filePath)
-	if out, err := addCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("podman artifact add failed: %w, output: %s", err, string(out))
-	}
-
-	pushCmd := exec.Command("podman", "artifact", "push", "--tls-verify=false", artifactRef)
-	if out, err := pushCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("podman artifact push failed: %w, output: %s", err, string(out))
-	}
-
-	_ = exec.Command("podman", "artifact", "rm", artifactRef).Run()
-	return nil
-}
-
-func (s *Services) pushArtifactViaOras(artifactRef, filePath string) error {
+func pushArtifactViaOras(artifactRef, filePath string) error {
 	dir := filepath.Dir(filePath)
 	filename := filepath.Base(filePath)
 	fileArg := fmt.Sprintf("%s:application/x-gzip", filename)

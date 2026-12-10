@@ -133,6 +133,7 @@ var _ = Describe("DeviceRender", func() {
 		fleetStore         fleetstore.Store
 		tvStore            templateversionstore.Store
 		repoStore          repositorystore.Store
+		eventStore         eventstore.Store
 		deviceSvc          deviceservice.Service
 		repositorySvc      repositoryservice.Service
 		catalogSvc         catalogservice.Service
@@ -172,7 +173,7 @@ var _ = Describe("DeviceRender", func() {
 		newRepoStore := repositorystore.NewRepositoryStore(db, log.WithField("pkg", "repository-store"))
 		newCatalogStore := catalogstore.NewCatalogStore(db, log.WithField("pkg", "catalog-store"))
 		dependencyrefStore := dependencyrefstore.NewDependencyRefStore(db, log.WithField("pkg", "dependencyref-store"))
-		eventStore := eventstore.NewEventStore(db, log.WithField("pkg", "event-store"))
+		eventStore = eventstore.NewEventStore(db, log.WithField("pkg", "event-store"))
 		ctrl = gomock.NewController(GinkgoT())
 		mockQueueProducer = queues.NewMockQueueProducer(ctrl)
 		mockQueueProducer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
@@ -702,6 +703,91 @@ var _ = Describe("DeviceRender", func() {
 				Expect(got.Version()).To(BeEmpty())
 			}
 		}, Entry("unreported", (*bool)(nil), false), Entry("false", lo.ToPtr(false), false), Entry("true", lo.ToPtr(true), true))
+
+		It("When the agent reports configResources support it should render the held registry workload without a spec change", func() {
+			const registry = "registry.example.test"
+			const scope = "team/workload"
+			status := api.NewDeviceStatus()
+			_, err := deviceStore.Create(ctx, orgId, &api.Device{
+				Metadata: api.ObjectMeta{Name: &deviceName}, Spec: &api.DeviceSpec{}, Status: &status,
+			}, nil)
+			Expect(err).NotTo(HaveOccurred())
+			var auth api.OciAuth
+			Expect(auth.FromDockerAuth(api.DockerAuth{AuthType: api.Docker, Username: "device", Password: rand.Text()})).To(Succeed())
+			var repoSpec api.RepositorySpec
+			Expect(repoSpec.FromOciRepoSpec(api.OciRepoSpec{
+				Type: api.OciRepoSpecTypeOci, Registry: registry, Repository: lo.ToPtr(scope), DevicePullAccess: lo.ToPtr(true), OciAuth: &auth,
+			})).To(Succeed())
+			_, err = repoStore.Create(ctx, orgId, &api.Repository{Metadata: api.ObjectMeta{Name: &repoName}, Spec: repoSpec})
+			Expect(err).NotTo(HaveOccurred())
+			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStoreInst, cfg)
+			trigger := api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: deviceName}}
+			Expect(logic.RenderDevice(ctx, orgId, trigger)).To(Succeed())
+
+			ref := registry + "/" + scope + ":v1"
+			var app api.ApplicationProviderSpec
+			Expect(json.Unmarshal(fmt.Appendf(nil, `{"name":"workload","appType":"container","image":%q}`, ref), &app)).To(Succeed())
+			_, _, _, err = deviceStore.Mutate(ctx, orgId, deviceName, nil, func(m *devicestore.DeviceMutation) error {
+				m.Device.Spec.Applications = &[]api.ApplicationProviderSpec{app}
+				return nil
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(logic.RenderDevice(ctx, orgId, trigger)).To(Succeed())
+			held, st := deviceSvc.GetDevice(ctx, orgId, deviceName)
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(held.Version()).To(Equal("1"))
+			condition := api.FindStatusCondition(held.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)
+			Expect(condition).NotTo(BeNil())
+			Expect(condition.Status).To(Equal(api.ConditionStatusFalse))
+			Expect(condition.Reason).To(Equal("UnsupportedCapabilities"))
+			baseline, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(lo.FromPtr(baseline.Spec.Applications)).To(BeEmpty())
+			Expect(lo.FromPtr(baseline.Spec.ConfigResources)).To(BeEmpty())
+
+			report := api.NewDeviceStatus()
+			report.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
+			_, st = deviceSvc.ReplaceDeviceStatus(ctx, orgId, deviceName, api.Device{
+				Metadata: api.ObjectMeta{Name: &deviceName}, Status: &report,
+			}, false)
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+			list, err := eventStore.List(ctx, orgId, store.ListParams{Limit: 100})
+			Expect(err).NotTo(HaveOccurred())
+			changes := lo.Filter(list.Items, func(event api.Event, _ int) bool {
+				return event.Reason == api.EventReasonDependencyChangeDetected && event.InvolvedObject.Kind == string(api.DeviceKind) && event.InvolvedObject.Name == deviceName
+			})
+			Expect(changes).To(HaveLen(1))
+			details, err := changes[0].Details.AsDependencyChangeDetectedDetails()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(details.ResourceKey).To(Equal(domain.AgentCapabilitiesResourceKey))
+			Expect(details.Fingerprint).To(Equal(string(domain.AgentCapabilityConfigResources)))
+			Expect(logic.RenderDevice(ctx, orgId, changes[0])).To(Succeed())
+
+			recovered, st := deviceSvc.GetDevice(ctx, orgId, deviceName)
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(recovered.Version()).To(Equal("2"))
+			Expect(recovered.Spec).To(Equal(held.Spec))
+			Expect(recovered.Metadata.Generation).To(Equal(held.Metadata.Generation))
+			Expect(api.IsStatusConditionTrue(recovered.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)).To(BeTrue())
+			published, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			apps := lo.FromPtr(published.Spec.Applications)
+			Expect(apps).To(HaveLen(1))
+			container, err := apps[0].AsContainerApplication()
+			Expect(err).NotTo(HaveOccurred())
+			image, err := container.AsImageApplicationProviderSpec()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(image.Image).To(Equal(ref))
+			resources := lo.FromPtr(published.Spec.ConfigResources)
+			Expect(resources).To(HaveLen(1))
+			resource, err := resources[0].AsRegistryConfigResource()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(resource.Registry).To(Equal(registry))
+			Expect(resource.Access).To(HaveLen(1))
+			Expect(resource.Access[0].Scope).To(Equal(lo.ToPtr(scope)))
+			Expect(resource.Access[0].Authentication).NotTo(BeNil())
+			Expect(resource.Access[0].Consumers).To(ConsistOf(api.RegistryConfigConsumer{Type: api.Container}))
+		})
 
 		It("When a VM is converted it should collect the actual launcher with its execution identity", func() {
 			var spec api.DeviceSpec

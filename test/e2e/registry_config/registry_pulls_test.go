@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/test/e2e/infra/auxiliary"
 	"github.com/flightctl/flightctl/test/harness/e2e"
 	"github.com/flightctl/flightctl/test/util"
@@ -22,11 +23,12 @@ import (
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/samber/lo"
+	"k8s.io/apimachinery/pkg/util/wait"
 )
 
 const (
 	registryLabel = "registry-config"
-	authFile      = "/root/.config/containers/auth.json"
+	authFile      = consts.RootContainersAuthPath
 	appName       = "private-container"
 	workloadBase  = "flightctl-tests/alpine:v1"
 	fixtureTag    = "fixture"
@@ -49,7 +51,10 @@ var _ = Describe("Delivered registry configuration", Label(registryLabel, "agent
 		var scope string
 
 		BeforeEach(func(ctx SpecContext) {
-			harness, deviceID, scope = enrollRegistryDevice(ctx)
+			harness = e2e.GetWorkerHarness()
+			var err error
+			deviceID, scope, err = enrollRegistryDevice(ctx, harness)
+			Expect(err).NotTo(HaveOccurred())
 		})
 
 		It("pulls a private container and image volume, then removes the last consumer's auth", func(ctx SpecContext) {
@@ -77,7 +82,7 @@ var _ = Describe("Delivered registry configuration", Label(registryLabel, "agent
 			app, err := e2e.NewContainerApplicationSpec(appName, image.reference(), nil, nil, nil, &[]v1beta1.ApplicationVolume{mounted})
 			Expect(err).NotTo(HaveOccurred())
 			since := time.Now()
-			Expect(harness.UpdateDeviceAndWaitForVersion(deviceID, setRegistryApps(app))).To(Succeed())
+			Expect(harness.SetDeviceApplications(deviceID, &[]v1beta1.ApplicationProviderSpec{app})).To(Succeed())
 			Expect(harness.WaitForApplicationStatus(deviceID, appName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)).To(Succeed())
 
 			By("Checking fresh authenticated downloads, mounted data and private auth permissions")
@@ -92,19 +97,11 @@ var _ = Describe("Delivered registry configuration", Label(registryLabel, "agent
 			Expect(strings.TrimSpace(fileMode.String())).To(Equal("root:600"))
 
 			By("Removing the last consumer while leaving the Repository enabled")
-			Expect(harness.UpdateDeviceAndWaitForVersion(deviceID, setRegistryApps())).To(Succeed())
+			Expect(harness.SetDeviceApplications(deviceID, &[]v1beta1.ApplicationProviderSpec{})).To(Succeed())
 			device, err := harness.GetDevice(deviceID)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(device.Status.Applications).To(BeEmpty())
 			Expect(harness.PathDoesNotExistOnDevice(authFile)).To(Succeed())
-		})
-
-		It("pulls the private launcher selected by the worker and boots the VM", Label("vm"), Serial, func(ctx SpecContext) {
-			testPrivateVMLauncher(ctx, harness, deviceID, scope)
-		})
-
-		It("pulls a private Quadlet package and mounts a separate private volume artifact", func(ctx SpecContext) {
-			testPrivateQuadletArtifacts(ctx, harness, deviceID, scope)
 		})
 
 		It("reports an ordinary pull failure without enabled repository credentials", func(ctx SpecContext) {
@@ -148,51 +145,36 @@ var _ = Describe("Delivered registry configuration", Label(registryLabel, "agent
 			Expect(harness.PathDoesNotExistOnDevice(authFile)).To(Succeed())
 		})
 	})
-
-	It("pulls a private fleet workload using the local home of the same account on each guest", Label("rootless"), func(ctx SpecContext) {
-		testFleetRegistryHomes(ctx)
-	})
-
-	Context("Trust and transport", func() {
-		It("pulls anonymously with a delivered CA, insecure TLS, and HTTP fallback", testRegistryTransport)
-	})
-
-	Context("Authored overrides", func() {
-		It("withdraws generated registry policy when an authored drop-in is added", testAuthoredRegistryPolicy)
-
-		DescribeTable("uses authored auth without falling back to generated credentials", Label("rootless"), testAuthoredRegistryAuth,
-			Entry("from Inline config", "inline"),
-			Entry("from Git config", "git"),
-			Entry("from HTTP config", "http"),
-		)
-	})
-
-	Context("Preparation and recovery", func() {
-		It("prefetches a private workload while the update schedule holds application", testGatedRegistryPrefetch)
-		It("rolls back provisional registry trust after a configuration write fails", testRegistryTrustRollback)
-		It("recovers registry delivery when the enrolled agent starts reporting support", Label("legacy-agent"), testRegistryCapabilityRecovery)
-	})
 })
 
-func enrollRegistryDevice(ctx SpecContext) (*e2e.Harness, string, string) {
-	GinkgoHelper()
-	harness := e2e.GetWorkerHarness()
-	Expect(harness.StartFlightCtlAgent()).To(Succeed())
-	deviceID, _ := harness.EnrollAndWaitForOnlineStatus()
-	Eventually(ctx, supportsRegistryConfig).WithArguments(harness, deviceID).
-		WithTimeout(util.TIMEOUT).WithPolling(util.POLLING).
-		Should(BeTrue(), "the prepared guest agent must report configResourcesSupported")
-	Expect(harness.PathDoesNotExistOnDevice(authFile)).To(Succeed())
-	return harness, deviceID, "registry-config/" + harness.GetTestIDFromContext()
+// enrollRegistryDevice starts the prepared guest and checks that it can apply registry configuration.
+func enrollRegistryDevice(ctx context.Context, harness *e2e.Harness) (deviceID, scope string, err error) {
+	if err := harness.StartAgentWithRetry(); err != nil {
+		return "", "", err
+	}
+	deviceID, _ = harness.EnrollAndWaitForOnlineStatus()
+	if err := waitForRegistryConfig(ctx, harness, deviceID); err != nil {
+		return "", "", err
+	}
+	if err := harness.PathDoesNotExistOnDevice(authFile); err != nil {
+		return "", "", err
+	}
+	return deviceID, "registry-config/" + harness.GetTestIDFromContext(), nil
 }
 
-// supportsRegistryConfig uses the capability reported by the enrolled agent.
-func supportsRegistryConfig(h *e2e.Harness, deviceID string) (bool, error) {
-	device, err := h.GetDevice(deviceID)
+// waitForRegistryConfig waits for the agent to report registry configuration support.
+func waitForRegistryConfig(ctx context.Context, h *e2e.Harness, deviceID string) error {
+	err := wait.PollUntilContextTimeout(ctx, util.POLLING, util.TIMEOUT, true, func(context.Context) (bool, error) {
+		device, err := h.GetDevice(deviceID)
+		if err != nil {
+			return false, err
+		}
+		return device.Status != nil && lo.FromPtr(device.Status.SystemInfo.ConfigResourcesSupported), nil
+	})
 	if err != nil {
-		return false, err
+		return fmt.Errorf("guest %s must report configResourcesSupported: %w", deviceID, err)
 	}
-	return device.Status != nil && lo.FromPtr(device.Status.SystemInfo.ConfigResourcesSupported), nil
+	return nil
 }
 
 // setRegistryApps replaces only the device's workload list.
@@ -221,21 +203,14 @@ func dockerRegistryAuth(username, password string) (*v1beta1.OciAuth, error) {
 	return auth, auth.FromDockerAuth(v1beta1.DockerAuth{AuthType: v1beta1.Docker, Username: username, Password: password})
 }
 
+// createOCIRegistryRepository encodes a typed OCI spec for the shared Repository helper.
 func createOCIRegistryRepository(h *e2e.Harness, name string, spec v1beta1.OciRepoSpec) error {
 	spec.Type = v1beta1.OciRepoSpecTypeOci
-	repo := v1beta1.Repository{ApiVersion: v1beta1.RepositoryAPIVersion, Kind: v1beta1.RepositoryKind, Metadata: v1beta1.ObjectMeta{Name: &name}}
-	if err := repo.Spec.FromOciRepoSpec(spec); err != nil {
+	var repositorySpec v1beta1.RepositorySpec
+	if err := repositorySpec.FromOciRepoSpec(spec); err != nil {
 		return err
 	}
-	h.SetLabelsForRepositoryMetadata(&repo.Metadata, nil)
-	response, err := h.Client.CreateRepositoryWithResponse(h.GetTestContext(), repo)
-	if err != nil {
-		return err
-	}
-	if response.StatusCode() != http.StatusCreated {
-		return fmt.Errorf("create Repository %s: HTTP %d", name, response.StatusCode())
-	}
-	return nil
+	return h.CreateRepository(repositorySpec, v1beta1.ObjectMeta{Name: &name})
 }
 
 // publishRegistryImage adds one spec-specific layer and pushes via the anonymous
@@ -305,6 +280,11 @@ func (i registryImage) manifestPath() string {
 	return "/v2/" + i.repository + "/manifests/" + i.manifest
 }
 
+// layerPath identifies the request for the unique fixture layer.
+func (i registryImage) layerPath() string {
+	return "/v2/" + i.repository + "/blobs/" + i.layer
+}
+
 // checkAbsent distinguishes an absent image from failures querying Podman storage.
 func (i registryImage) checkAbsent(h *e2e.Harness) error {
 	return i.checkAbsentAsUser(h, rootUser)
@@ -332,7 +312,7 @@ func (i registryImage) checkPull(ctx context.Context, endpoint auxiliary.Registr
 	if err != nil {
 		return err
 	}
-	layerPath := "/v2/" + i.repository + "/blobs/" + i.layer
+	layerPath := i.layerPath()
 	var manifest, layer bool
 	for _, request := range requests {
 		if request.Method != http.MethodGet || request.Status != http.StatusOK {
