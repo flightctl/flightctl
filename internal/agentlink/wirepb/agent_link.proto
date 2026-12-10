@@ -1,0 +1,98 @@
+syntax = "proto3";
+package flightctl.agentlink.v1;
+option go_package = "github.com/flightctl/flightctl/internal/agentlink/wirepb";
+
+message Envelope {
+  uint32 version = 1; // Must be 1.
+
+  // Required and nonempty on every envelope. Both peers share one request ID
+  // namespace per WebSocket connection. The requester chooses a fresh UUID
+  // string for each new Request. Neither peer may reuse an ID for a different
+  // request on the same connection. Every Response (each chunk and the
+  // terminal Result) and Cancel echoes the original Request's ID unchanged.
+  string request_id = 2;
+
+  oneof body {
+    Request request = 3;   // Requester to responder.
+    Response response = 4; // Responder to requester.
+    Cancel cancel = 5;     // Requester to responder.
+  }
+}
+
+message Request {
+  TraceContext trace = 1;
+  oneof kind {
+    LogRequest log = 2;
+  }
+}
+
+message Response {
+  oneof kind {
+    Result result = 1;   // Terminal, shared by all request types.
+    LogResponse log = 2; // One non-terminal log chunk.
+  }
+}
+
+message Cancel {
+  string reason = 1;
+  string message = 2;
+}
+
+message TraceContext {
+  optional string traceparent = 1;
+  optional string tracestate = 2;
+}
+
+message LogRequest {
+  oneof source {
+    JournalParams journal = 1;
+    FileParams file = 2;
+  }
+  bool follow = 3;
+  optional int64 tail_lines = 4;
+  optional int64 line_offset = 5;
+  optional int64 max_lines = 6;
+}
+
+message JournalParams {
+  repeated string units = 1;
+  string priority = 2;
+  string boot = 3;
+  oneof since {
+    int64 since_seconds = 4;
+    string since_time = 5; // RFC 3339 UTC, exactly six fractional digits.
+  }
+  optional string until_time = 6; // Same format as since_time.
+}
+
+message FileParams {
+  string path = 1;
+}
+
+message LogResponse {
+  optional string content = 1; // Must be present; empty UTF-8 text is valid.
+  bool backlog_complete = 2;
+  bool truncated = 3;
+  bool rotated = 4;
+}
+
+message Result {
+  ResultCode code = 1;
+  string message = 2;
+}
+
+enum ResultCode {
+  RESULT_CODE_UNSPECIFIED = 0;
+  RESULT_CODE_OK = 1;
+  RESULT_CODE_CANCELLED = 2;
+  RESULT_CODE_METHOD_NOT_SUPPORTED = 3;
+  RESULT_CODE_RETRIEVAL_FAILED = 4;
+  RESULT_CODE_SOURCE_NOT_FOUND = 5;
+  RESULT_CODE_BOOT_UNAVAILABLE = 6;
+  RESULT_CODE_DEVICE_TIMEOUT = 7;
+  RESULT_CODE_RESPONSE_TOO_LARGE = 8;
+  RESULT_CODE_SOURCE_NOT_PERMITTED = 9;
+  RESULT_CODE_SOURCE_NOT_REGULAR_FILE = 10;
+  RESULT_CODE_SOURCE_NOT_TEXT_ENCODED = 11;
+  RESULT_CODE_SOURCE_NOT_READABLE = 12;
+}
