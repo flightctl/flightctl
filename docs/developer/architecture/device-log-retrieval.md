@@ -5,10 +5,10 @@ describes the agent-side journal source: how a request's filters become a
 `journalctl` invocation, and how a page of lines is selected from what comes
 back.
 
-It is reached over the [agent link](agent-link.md), as the `device.logs.get`
-method the agent implements in the responder role. **No REST endpoint reaches
-it yet**: nothing selects a link for an HTTP caller and nothing forwards a
-result across replicas.
+It is reached over the [agent link](agent-link.md), as the `log` request arm
+the agent implements in the responder role. **No REST endpoint reaches it
+yet**: nothing selects a link for an HTTP caller and nothing forwards a result
+across replicas.
 
 ## Invocation
 

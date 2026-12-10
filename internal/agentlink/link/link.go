@@ -12,7 +12,6 @@ package link
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/internal/agentlink/protocol"
+	"github.com/flightctl/flightctl/internal/agentlink/wirepb"
 	"github.com/gorilla/websocket"
 	"github.com/sirupsen/logrus"
 )
@@ -37,43 +37,40 @@ type Handler func(ctx context.Context, req *Request, out Responder)
 
 // Request is an accepted peer-originated request.
 type Request struct {
-	Origin protocol.Origin
-	ID     string
-	Method string
-	// Params is the request's parameter object, validated only as an object.
-	// A method decodes it against its own schema after it has been resolved.
-	Params *protocol.Value
-	// Trace carries W3C trace context for this request. It is per request
-	// because a request arriving long after the connection opened cannot
-	// inherit anything from the handshake.
-	Trace map[string]string
+	// ID is the requester-allocated identifier every message for this request
+	// carries. It is unique within the connection, in both directions.
+	ID string
+	// Arm names the request variant the peer selected.
+	Arm protocol.Arm
+	// Msg is the decoded request, including its trace context. Trace is per
+	// request because a request arriving long after the connection opened
+	// cannot inherit anything from the handshake.
+	Msg *wirepb.Request
 }
 
 // Responder is how a handler emits output for its own request.
 type Responder interface {
-	// Data enqueues one data message for this request.
-	Data(payload json.RawMessage) error
+	// Data enqueues one non-terminal response for this request. A terminal
+	// result is refused: an outcome is fixed only through Result.
+	Data(resp *wirepb.Response) error
 	// Result fixes this request's outcome. Only the first call takes effect;
 	// later calls are ignored, because a request's outcome is fixed exactly
 	// once and later events never overwrite it.
-	Result(reason, message string) error
+	Result(code protocol.Code, message string) error
 }
 
 // Config describes one endpoint.
 type Config struct {
-	// Role is which endpoint this side is. It decides which identifier
-	// namespace this side allocates into and which sender role each received
-	// kind requires.
-	Role protocol.Origin
+	// Role is which endpoint this side is. It is a local property used for
+	// diagnostics and for deciding which arms this side answers; it is never
+	// placed on the wire and never asserted by a peer.
+	Role protocol.Role
 
-	// Handlers is the closed, compiled-in allowlist of methods this endpoint
-	// implements in the responder role. A method absent from it is answered
-	// with exactly one MethodNotSupported result and starts no work.
-	//
-	// It is deliberately empty in the current build: the link carries no
-	// method yet, so every well-formed request is refused that way. Adding a
-	// method is not an envelope change and involves no version bump.
-	Handlers map[string]Handler
+	// Handlers is the closed, compiled-in allowlist of request arms this
+	// endpoint implements in the responder role. An arm absent from it is
+	// answered with exactly one MethodNotSupported result and starts no work,
+	// as is an arm this build does not recognise at all.
+	Handlers map[protocol.Arm]Handler
 
 	Log logrus.FieldLogger
 
@@ -92,12 +89,14 @@ type Config struct {
 	OnConnect func(*Endpoint)
 }
 
-type requestKey struct {
-	origin protocol.Origin
-	id     string
-}
+// requestKey identifies one logical request. Both peers share a single
+// identifier namespace per connection, so the key is the identifier alone:
+// there is no originator member on the wire to qualify it with, and a
+// request, its responses and its cancel all name the same key regardless of
+// which side sent them.
+type requestKey string
 
-func (k requestKey) String() string { return string(k.origin) + "/" + k.id }
+func (k requestKey) String() string { return string(k) }
 
 // Counters records messages that were dropped rather than acted on. A drop is
 // silent on the wire -- it is never answered with a result, a cancel or an
@@ -106,7 +105,13 @@ func (k requestKey) String() string { return string(k.origin) + "/" + k.id }
 type Counters struct {
 	DroppedUnknownPair    atomic.Uint64
 	DroppedStaleDuplicate atomic.Uint64
-	DroppedRoleViolation  atomic.Uint64
+	// DroppedWrongDirection counts messages that named a live identifier in
+	// the other direction: a response naming a request this endpoint is
+	// serving, or a cancel naming one it originated. The envelope carries no
+	// originator, so direction is established by which map holds the
+	// identifier, and a message that reaches the wrong one is dropped rather
+	// than re-resolved against the other.
+	DroppedWrongDirection atomic.Uint64
 	RequestViolations     atomic.Uint64
 	MethodNotSupported    atomic.Uint64
 }
@@ -129,11 +134,14 @@ type outbound struct {
 
 // Endpoint is one side of a live link.
 type Endpoint struct {
-	ws   *websocket.Conn
-	role protocol.Origin
-	log  logrus.FieldLogger
+	ws *websocket.Conn
+	// log already names this endpoint's own role, so the role is not kept
+	// as a field: it decides nothing at run time. Which arms this side
+	// answers comes from the handler allowlist, and a message's direction
+	// comes from which map holds its identifier.
+	log logrus.FieldLogger
 
-	handlers       map[string]Handler
+	handlers       map[protocol.Arm]Handler
 	counters       Counters
 	shutdownBudget time.Duration
 
@@ -149,9 +157,16 @@ type Endpoint struct {
 
 	mu sync.Mutex
 	// active holds peer-originated requests this endpoint is responding to.
+	// An incoming cancel is matched against it and nothing else.
 	active map[requestKey]*requestState
 	// originated holds requests this endpoint originated and still has
-	// outstanding, against which an incoming data or result is matched.
+	// outstanding. An incoming response is matched against it and nothing
+	// else, so a response can never be delivered to a request this endpoint
+	// is serving rather than one it asked for.
+	//
+	// The two maps share one identifier namespace, so an identifier live in
+	// either of them is live for the connection: a peer naming one of ours
+	// is refused rather than quietly given a second meaning.
 	originated map[requestKey]*Originated
 	// completed is the bounded recently-completed set. A request naming an
 	// identifier still in it is a stale duplicate; one naming an evicted
@@ -199,14 +214,16 @@ func Serve(ctx context.Context, ws *websocket.Conn, cfg Config) error {
 	if cfg.Log == nil {
 		return errors.New("link: a logger is required")
 	}
-	if cfg.Role != protocol.OriginService && cfg.Role != protocol.OriginAgent {
+	if cfg.Role != protocol.RoleService && cfg.Role != protocol.RoleAgent {
 		return fmt.Errorf("link: invalid role %q", cfg.Role)
 	}
 
 	e := &Endpoint{
-		ws:             ws,
-		role:           cfg.Role,
-		log:            cfg.Log,
+		ws: ws,
+		// Naming the endpoint's own side on every line is what makes a log
+		// from one half of a link readable on its own: both ends run the
+		// same machinery and emit the same messages.
+		log:            cfg.Log.WithField("linkRole", string(cfg.Role)),
 		handlers:       cfg.Handlers,
 		shutdownBudget: cfg.ShutdownBudget,
 		writeCh:        make(chan outbound, protocol.WriterQueueCapacity),
@@ -280,7 +297,3 @@ func Serve(ctx context.Context, ws *websocket.Conn, cfg Config) error {
 
 // Counters returns the endpoint's drop counters.
 func (e *Endpoint) Counters() *Counters { return &e.counters }
-
-// peerRole is the role the endpoint on the other end of this connection
-// plays. Every received message is checked against it.
-func (e *Endpoint) peerRole() protocol.Origin { return e.role.Opposite() }
