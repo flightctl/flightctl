@@ -7991,7 +7991,10 @@ components:
         - type: object
           properties:
             timeZone:
-              $ref: '#/components/schemas/TimeZone'
+              allOf:
+                - $ref: '#/components/schemas/TimeZone'
+              description: Time zone identifiers follow the IANA format AREA/LOCATION, where AREA represents a continent or ocean, and LOCATION specifies a particular site within that area, for example America/New_York, Europe/Paris. Only unambiguous 3-character time zones are supported ("GMT", "UTC").
+              default: "Local"
             at:
               allOf:
                 - $ref: '#/components/schemas/CronExpression'
@@ -8040,10 +8043,11 @@ components:
           x-go-type-skip-optional-pointer: true
         startGraceDuration:
           $ref: '#/components/schemas/Duration'
+        timeZone:
+          $ref: '#/components/schemas/TimeZone'
     TimeZone:
       type: string
       description: Time zone identifiers follow the IANA format AREA/LOCATION, where AREA represents a continent or ocean, and LOCATION specifies a particular site within that area, for example America/New_York, Europe/Paris. Only unambiguous 3-character time zones are supported ("GMT", "UTC").
-      default: "Local"
     CronExpression:
       type: string
       description: 'Cron expression format for scheduling times.
@@ -8239,8 +8243,8 @@ components:
           type: boolean
           description: >-
             Whether this device can consume schedules containing one-time
-            maintenance windows. Omitted when the agent does not report the
-            capability.
+            maintenance windows, including per-window time zone overrides.
+            Omitted when the agent does not report the capability.
         deltaEligible:
           type: boolean
           description: >-

@@ -116,6 +116,11 @@ var _ = Describe("Fleet schedule validation and persistence", func() {
 			timeZone := api.TimeZone("Not/A_Time_Zone")
 			fleet.Spec.Template.Spec.UpdatePolicy.DownloadSchedule.TimeZone = &timeZone
 		}, "invalid time zone"),
+		Entry("invalid one-time window timezone", func(fleet *api.Fleet) {
+			windows := fleet.Spec.Template.Spec.UpdatePolicy.DownloadSchedule.OneTimeWindows
+			timeZone := api.TimeZone("Not/A_Time_Zone")
+			(*windows)[0].TimeZone = &timeZone
+		}, "oneTimeWindows[0].timeZone"),
 		Entry("incomplete recurring schedule", func(fleet *api.Fleet) {
 			schedule := fleet.Spec.Template.Spec.UpdatePolicy.DownloadSchedule
 			schedule.StartGraceDuration = ""
@@ -127,7 +132,9 @@ func fleetWithSchedules(name string) api.Fleet {
 	downloadAt := api.CronExpression("0 2 * * *")
 	downloadDuration := api.Duration("1h")
 	downloadTimeZone := api.TimeZone("Asia/Jerusalem")
+	downloadWindowTimeZone := api.TimeZone("America/New_York")
 	updateTimeZone := api.TimeZone("UTC")
+	updateWindowTimeZone := api.TimeZone("Europe/Paris")
 
 	fleet := api.Fleet{
 		Metadata: api.ObjectMeta{Name: &name},
@@ -141,6 +148,11 @@ func fleetWithSchedules(name string) api.Fleet {
 				Date:               "2026-11-15",
 				StartTime:          "22:00",
 				StartGraceDuration: "90m",
+				TimeZone:           &downloadWindowTimeZone,
+			}, {
+				Date:               "2026-11-16",
+				StartTime:          "08:00",
+				StartGraceDuration: "45m",
 			}},
 		},
 		UpdateSchedule: &api.UpdateSchedule{
@@ -149,6 +161,7 @@ func fleetWithSchedules(name string) api.Fleet {
 				Date:               "2000-01-01",
 				StartTime:          "00:00",
 				StartGraceDuration: "2h",
+				TimeZone:           &updateWindowTimeZone,
 			}},
 		},
 	}

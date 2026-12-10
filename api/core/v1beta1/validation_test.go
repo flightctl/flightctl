@@ -236,6 +236,7 @@ func TestValidateUpdateScheduleOneTimeWindows(t *testing.T) {
 					Date:               "2026-11-15",
 					StartTime:          "22:00",
 					StartGraceDuration: "90m",
+					TimeZone:           lo.ToPtr(TimeZone("America/New_York")),
 				}}),
 			},
 		},
@@ -311,6 +312,65 @@ func TestValidateUpdateScheduleOneTimeWindows(t *testing.T) {
 				}}),
 			},
 			wantErrText: "oneTimeWindows[0].startGraceDuration",
+		},
+		{
+			name: "invalid one-time time zone",
+			schedule: UpdateSchedule{
+				OneTimeWindows: lo.ToPtr([]OneTimeWindow{{
+					Date:               "2026-11-15",
+					StartTime:          "22:00",
+					StartGraceDuration: "90m",
+					TimeZone:           lo.ToPtr(TimeZone("America/Not_A_Time_Zone")),
+				}}),
+			},
+			wantErrText: "oneTimeWindows[0].timeZone",
+		},
+		{
+			name: "nonexistent one-time local time in an explicit time zone",
+			schedule: UpdateSchedule{
+				OneTimeWindows: lo.ToPtr([]OneTimeWindow{{
+					Date:               "2026-03-08",
+					StartTime:          "02:30",
+					StartGraceDuration: "90m",
+					TimeZone:           lo.ToPtr(TimeZone("America/New_York")),
+				}}),
+			},
+			wantErrText: "oneTimeWindows[0].startTime",
+		},
+		{
+			name: "nonexistent inherited local time in the schedule time zone",
+			schedule: UpdateSchedule{
+				TimeZone: lo.ToPtr(TimeZone("America/New_York")),
+				OneTimeWindows: lo.ToPtr([]OneTimeWindow{{
+					Date:               "2026-03-08",
+					StartTime:          "02:30",
+					StartGraceDuration: "90m",
+				}}),
+			},
+			wantErrText: "oneTimeWindows[0].startTime",
+		},
+		{
+			name: "valid local time immediately after a spring-forward transition",
+			schedule: UpdateSchedule{
+				OneTimeWindows: lo.ToPtr([]OneTimeWindow{{
+					Date:               "2026-03-08",
+					StartTime:          "03:30",
+					StartGraceDuration: "90m",
+					TimeZone:           lo.ToPtr(TimeZone("America/New_York")),
+				}}),
+			},
+		},
+		{
+			name: "empty one-time time zone",
+			schedule: UpdateSchedule{
+				OneTimeWindows: lo.ToPtr([]OneTimeWindow{{
+					Date:               "2026-11-15",
+					StartTime:          "22:00",
+					StartGraceDuration: "90m",
+					TimeZone:           lo.ToPtr(TimeZone("")),
+				}}),
+			},
+			wantErrText: "oneTimeWindows[0].timeZone",
 		},
 	}
 

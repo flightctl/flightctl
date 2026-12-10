@@ -81,7 +81,7 @@ var _ = Describe("cli operation", func() {
 			Expect(out).To(ContainSubstring("200 OK"))
 		})
 
-		It("preserves recurring and one-time schedules through generic apply and get", Label("sanity", "client"), func() {
+		It("When a fleet contains recurring and one-time schedules it should preserve them and support declarative edits", Label("sanity", "client"), func() {
 			harness := e2e.GetWorkerHarness()
 			fleetName := "schedule-roundtrip-" + harness.GetTestIDFromContext()
 			fleet := fleetWithScheduleRoundTrip(fleetName, harness)
@@ -106,6 +106,260 @@ var _ = Describe("cli operation", func() {
 			expectedPolicyJSON, err := json.Marshal(fleet.Spec.Template.Spec.UpdatePolicy)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(actualPolicyJSON).To(MatchJSON(expectedPolicyJSON))
+
+			By("editing one-time window start times and removing one-time windows declaratively")
+			Expect(harness.UpdateFleet(fleetName, func(currentFleet *v1beta1.Fleet) {
+				policy := currentFleet.Spec.Template.Spec.UpdatePolicy
+				Expect(policy).NotTo(BeNil())
+				Expect(policy.DownloadSchedule).NotTo(BeNil())
+				Expect(policy.UpdateSchedule).NotTo(BeNil())
+				Expect(policy.DownloadSchedule.OneTimeWindows).NotTo(BeNil())
+				Expect(policy.UpdateSchedule.OneTimeWindows).NotTo(BeNil())
+
+				downloadWindows := *policy.DownloadSchedule.OneTimeWindows
+				downloadWindows[0].StartTime = "23:00"
+				*policy.DownloadSchedule.OneTimeWindows = downloadWindows[:1]
+
+				updateWindows := *policy.UpdateSchedule.OneTimeWindows
+				updateWindows[0].StartTime = "05:00"
+				*policy.UpdateSchedule.OneTimeWindows = updateWindows[:1]
+			})).To(Succeed())
+
+			updatedFleet, err := harness.GetFleet(fleetName)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(updatedFleet.Spec.Template.Spec.UpdatePolicy).NotTo(BeNil())
+			updatedPolicy := updatedFleet.Spec.Template.Spec.UpdatePolicy
+			Expect(updatedPolicy.DownloadSchedule).NotTo(BeNil())
+			Expect(updatedPolicy.UpdateSchedule).NotTo(BeNil())
+			Expect(updatedPolicy.DownloadSchedule.TimeZone).NotTo(BeNil())
+			Expect(*updatedPolicy.DownloadSchedule.TimeZone).To(Equal(v1beta1.TimeZone("Asia/Jerusalem")))
+			Expect(updatedPolicy.DownloadSchedule.At).To(Equal(v1beta1.CronExpression("0 3 * * 1")))
+			Expect(updatedPolicy.DownloadSchedule.OneTimeWindows).NotTo(BeNil())
+			Expect(*updatedPolicy.DownloadSchedule.OneTimeWindows).To(HaveLen(1))
+			downloadWindow := (*updatedPolicy.DownloadSchedule.OneTimeWindows)[0]
+			Expect(downloadWindow.Date).To(Equal("2026-12-01"))
+			Expect(downloadWindow.StartTime).To(Equal("23:00"))
+			Expect(downloadWindow.StartGraceDuration).To(Equal("90m"))
+			Expect(downloadWindow.TimeZone).NotTo(BeNil())
+			Expect(*downloadWindow.TimeZone).To(Equal(v1beta1.TimeZone("America/New_York")))
+			Expect(updatedPolicy.UpdateSchedule.TimeZone).NotTo(BeNil())
+			Expect(*updatedPolicy.UpdateSchedule.TimeZone).To(Equal(v1beta1.TimeZone("UTC")))
+			Expect(updatedPolicy.UpdateSchedule.At).To(Equal(v1beta1.CronExpression("0 4 * * 1")))
+			Expect(updatedPolicy.UpdateSchedule.OneTimeWindows).NotTo(BeNil())
+			Expect(*updatedPolicy.UpdateSchedule.OneTimeWindows).To(HaveLen(1))
+			updateWindow := (*updatedPolicy.UpdateSchedule.OneTimeWindows)[0]
+			Expect(updateWindow.Date).To(Equal("2026-12-03"))
+			Expect(updateWindow.StartTime).To(Equal("05:00"))
+			Expect(updateWindow.StartGraceDuration).To(Equal("2h"))
+			Expect(updateWindow.TimeZone).NotTo(BeNil())
+			Expect(*updateWindow.TimeZone).To(Equal(v1beta1.TimeZone("Europe/Paris")))
+
+			By("removing all one-time windows while preserving recurring schedules")
+			Expect(harness.UpdateFleet(fleetName, func(currentFleet *v1beta1.Fleet) {
+				policy := currentFleet.Spec.Template.Spec.UpdatePolicy
+				Expect(policy).NotTo(BeNil())
+				Expect(policy.DownloadSchedule).NotTo(BeNil())
+				Expect(policy.UpdateSchedule).NotTo(BeNil())
+				policy.DownloadSchedule.OneTimeWindows = nil
+				policy.UpdateSchedule.OneTimeWindows = nil
+			})).To(Succeed())
+
+			removedFleet, err := harness.GetFleet(fleetName)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(removedFleet.Spec.Template.Spec.UpdatePolicy).NotTo(BeNil())
+			removedPolicy := removedFleet.Spec.Template.Spec.UpdatePolicy
+			Expect(removedPolicy.DownloadSchedule).NotTo(BeNil())
+			Expect(removedPolicy.DownloadSchedule.OneTimeWindows).To(BeNil())
+			Expect(removedPolicy.DownloadSchedule.At).To(Equal(v1beta1.CronExpression("0 3 * * 1")))
+			Expect(removedPolicy.UpdateSchedule).NotTo(BeNil())
+			Expect(removedPolicy.UpdateSchedule.OneTimeWindows).To(BeNil())
+			Expect(removedPolicy.UpdateSchedule.At).To(Equal(v1beta1.CronExpression("0 4 * * 1")))
+		})
+
+		It("When a schedule payload is invalid it should reject it without changing the fleet", Label("client"), func() {
+			harness := e2e.GetWorkerHarness()
+			fleetName := "schedule-validation-" + harness.GetTestIDFromContext()
+			baselineFleet := fleetWithScheduleRoundTrip(fleetName, harness)
+			baselineYAML, err := yaml.Marshal(&baselineFleet)
+			Expect(err).NotTo(HaveOccurred())
+
+			out, err := harness.CLIWithStdin(string(baselineYAML), applyOperation, "-f", "-")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(out).To(ContainSubstring("201 Created"))
+
+			invalidSchedules := []struct {
+				name           string
+				mutate         func(*v1beta1.Fleet)
+				expectedOutput string
+			}{
+				{
+					name: "invalid date",
+					mutate: func(fleet *v1beta1.Fleet) {
+						fleet.Spec.Template.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows = &[]v1beta1.OneTimeWindow{{
+							Date:               "2026-02-30",
+							StartTime:          "04:00",
+							StartGraceDuration: "1h",
+						}}
+					},
+					expectedOutput: "oneTimeWindows[0].date",
+				},
+				{
+					name: "invalid start time",
+					mutate: func(fleet *v1beta1.Fleet) {
+						fleet.Spec.Template.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows = &[]v1beta1.OneTimeWindow{{
+							Date:               "2026-12-01",
+							StartTime:          "24:00",
+							StartGraceDuration: "1h",
+						}}
+					},
+					expectedOutput: "/oneTimeWindows/0/startTime",
+				},
+				{
+					name: "non-positive one-time duration",
+					mutate: func(fleet *v1beta1.Fleet) {
+						fleet.Spec.Template.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows = &[]v1beta1.OneTimeWindow{{
+							Date:               "2026-12-01",
+							StartTime:          "04:00",
+							StartGraceDuration: "0m",
+						}}
+					},
+					expectedOutput: "oneTimeWindows[0].startGraceDuration",
+				},
+				{
+					name: "invalid schedule time zone",
+					mutate: func(fleet *v1beta1.Fleet) {
+						invalidTimeZone := v1beta1.TimeZone("Mars/Olympus")
+						fleet.Spec.Template.Spec.UpdatePolicy.UpdateSchedule.TimeZone = &invalidTimeZone
+					},
+					expectedOutput: "invalid time zone",
+				},
+				{
+					name: "invalid one-time window time zone",
+					mutate: func(fleet *v1beta1.Fleet) {
+						invalidTimeZone := v1beta1.TimeZone("Mars/Olympus")
+						windows := fleet.Spec.Template.Spec.UpdatePolicy.DownloadSchedule.OneTimeWindows
+						(*windows)[0].TimeZone = &invalidTimeZone
+					},
+					expectedOutput: "oneTimeWindows[0].timeZone",
+				},
+				{
+					name: "incomplete recurring definition",
+					mutate: func(fleet *v1beta1.Fleet) {
+						schedule := fleet.Spec.Template.Spec.UpdatePolicy.UpdateSchedule
+						schedule.StartGraceDuration = ""
+					},
+					expectedOutput: "/startGraceDuration",
+				},
+			}
+
+			for _, testCase := range invalidSchedules {
+				By("rejecting " + testCase.name)
+				invalidFleet := fleetWithScheduleRoundTrip(fleetName, harness)
+				testCase.mutate(&invalidFleet)
+				invalidYAML, err := yaml.Marshal(&invalidFleet)
+				Expect(err).NotTo(HaveOccurred())
+
+				out, err := harness.CLIWithStdin(string(invalidYAML), applyOperation, "-f", "-")
+				Expect(err).To(HaveOccurred())
+				Expect(out).To(ContainSubstring("response status: 400"))
+				Expect(out).To(ContainSubstring(testCase.expectedOutput))
+
+				currentFleet, err := harness.GetFleet(fleetName)
+				Expect(err).NotTo(HaveOccurred())
+				actualPolicyJSON, err := json.Marshal(currentFleet.Spec.Template.Spec.UpdatePolicy)
+				Expect(err).NotTo(HaveOccurred())
+				baselinePolicyJSON, err := json.Marshal(baselineFleet.Spec.Template.Spec.UpdatePolicy)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(actualPolicyJSON).To(MatchJSON(baselinePolicyJSON), "the rejected payload must not change the existing fleet")
+			}
+		})
+
+		It("When a recurring-only fleet is reapplied it should preserve recurring schedules without migration", Label("client"), func() {
+			harness := e2e.GetWorkerHarness()
+			fleetName := "recurring-only-schedule-" + harness.GetTestIDFromContext()
+			fleet := fleetWithScheduleRoundTrip(fleetName, harness)
+			policy := fleet.Spec.Template.Spec.UpdatePolicy
+			Expect(policy).NotTo(BeNil())
+			Expect(policy.DownloadSchedule).NotTo(BeNil())
+			Expect(policy.UpdateSchedule).NotTo(BeNil())
+			policy.DownloadSchedule.OneTimeWindows = nil
+			policy.UpdateSchedule.OneTimeWindows = nil
+
+			fleetYAML, err := yaml.Marshal(&fleet)
+			Expect(err).NotTo(HaveOccurred())
+
+			By("applying a recurring-only fleet")
+			out, err := harness.CLIWithStdin(string(fleetYAML), applyOperation, "-f", "-")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(out).To(ContainSubstring("201 Created"))
+
+			By("reapplying the unchanged recurring-only fleet")
+			out, err = harness.CLIWithStdin(string(fleetYAML), applyOperation, "-f", "-")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(out).To(ContainSubstring("200 OK"))
+
+			retrievedFleet, err := harness.GetFleet(fleetName)
+			Expect(err).NotTo(HaveOccurred())
+			retrievedPolicy := retrievedFleet.Spec.Template.Spec.UpdatePolicy
+			Expect(retrievedPolicy).NotTo(BeNil())
+			Expect(retrievedPolicy.DownloadSchedule).NotTo(BeNil())
+			Expect(retrievedPolicy.UpdateSchedule).NotTo(BeNil())
+			Expect(retrievedPolicy.DownloadSchedule.At).To(Equal(v1beta1.CronExpression("0 3 * * 1")))
+			Expect(retrievedPolicy.DownloadSchedule.StartGraceDuration).To(Equal(v1beta1.Duration("1h")))
+			Expect(retrievedPolicy.DownloadSchedule.OneTimeWindows).To(BeNil())
+			Expect(retrievedPolicy.UpdateSchedule.At).To(Equal(v1beta1.CronExpression("0 4 * * 1")))
+			Expect(retrievedPolicy.UpdateSchedule.StartGraceDuration).To(Equal(v1beta1.Duration("1h")))
+			Expect(retrievedPolicy.UpdateSchedule.OneTimeWindows).To(BeNil())
+		})
+
+		It("When a one-time-only schedule is dated next year it should remain non-recurring", Label("client"), func() {
+			harness := e2e.GetWorkerHarness()
+			fleetName := "future-one-time-schedule-" + harness.GetTestIDFromContext()
+			fleet := fleetWithScheduleRoundTrip(fleetName, harness)
+			futureDate := time.Now().UTC().AddDate(1, 0, 0).Format("2006-01-02")
+			policy := fleet.Spec.Template.Spec.UpdatePolicy
+			Expect(policy).NotTo(BeNil())
+			Expect(policy.DownloadSchedule).NotTo(BeNil())
+			Expect(policy.UpdateSchedule).NotTo(BeNil())
+			policy.DownloadSchedule.At = ""
+			policy.DownloadSchedule.StartGraceDuration = ""
+			policy.DownloadSchedule.OneTimeWindows = &[]v1beta1.OneTimeWindow{{
+				Date:               futureDate,
+				StartTime:          "23:30",
+				StartGraceDuration: "2h",
+				TimeZone:           policy.DownloadSchedule.TimeZone,
+			}}
+			policy.UpdateSchedule.At = ""
+			policy.UpdateSchedule.StartGraceDuration = ""
+			policy.UpdateSchedule.OneTimeWindows = &[]v1beta1.OneTimeWindow{{
+				Date:               futureDate,
+				StartTime:          "23:30",
+				StartGraceDuration: "2h",
+				TimeZone:           policy.UpdateSchedule.TimeZone,
+			}}
+
+			fleetYAML, err := yaml.Marshal(&fleet)
+			Expect(err).NotTo(HaveOccurred())
+			out, err := harness.CLIWithStdin(string(fleetYAML), applyOperation, "-f", "-")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(out).To(ContainSubstring("201 Created"))
+
+			retrievedFleet, err := harness.GetFleet(fleetName)
+			Expect(err).NotTo(HaveOccurred())
+			retrievedPolicy := retrievedFleet.Spec.Template.Spec.UpdatePolicy
+			Expect(retrievedPolicy).NotTo(BeNil())
+			Expect(retrievedPolicy.DownloadSchedule).NotTo(BeNil())
+			Expect(retrievedPolicy.DownloadSchedule.At).To(BeEmpty())
+			Expect(retrievedPolicy.DownloadSchedule.StartGraceDuration).To(BeEmpty())
+			Expect(retrievedPolicy.DownloadSchedule.OneTimeWindows).NotTo(BeNil())
+			Expect(*retrievedPolicy.DownloadSchedule.OneTimeWindows).To(HaveLen(1))
+			Expect((*retrievedPolicy.DownloadSchedule.OneTimeWindows)[0].Date).To(Equal(futureDate))
+			Expect(retrievedPolicy.UpdateSchedule).NotTo(BeNil())
+			Expect(retrievedPolicy.UpdateSchedule.At).To(BeEmpty())
+			Expect(retrievedPolicy.UpdateSchedule.StartGraceDuration).To(BeEmpty())
+			Expect(retrievedPolicy.UpdateSchedule.OneTimeWindows).NotTo(BeNil())
+			Expect(*retrievedPolicy.UpdateSchedule.OneTimeWindows).To(HaveLen(1))
+			Expect((*retrievedPolicy.UpdateSchedule.OneTimeWindows)[0].Date).To(Equal(futureDate))
 		})
 	})
 
@@ -1560,7 +1814,11 @@ func fleetWithScheduleRoundTrip(name string, harness *e2e.Harness) v1beta1.Fleet
 	downloadAt := v1beta1.CronExpression("0 3 * * 1")
 	downloadDuration := v1beta1.Duration("1h")
 	downloadTimeZone := v1beta1.TimeZone("Asia/Jerusalem")
+	downloadWindowTimeZone := v1beta1.TimeZone("America/New_York")
+	downloadWindowTimeZone2 := v1beta1.TimeZone("Asia/Tokyo")
 	updateTimeZone := v1beta1.TimeZone("UTC")
+	updateWindowTimeZone := v1beta1.TimeZone("Europe/Paris")
+	updateWindowTimeZone2 := v1beta1.TimeZone("America/Los_Angeles")
 
 	fleet := v1beta1.Fleet{
 		ApiVersion: v1beta1.FleetAPIVersion,
@@ -1578,19 +1836,39 @@ func fleetWithScheduleRoundTrip(name string, harness *e2e.Harness) v1beta1.Fleet
 			At:                 downloadAt,
 			StartGraceDuration: downloadDuration,
 			TimeZone:           &downloadTimeZone,
-			OneTimeWindows: &[]v1beta1.OneTimeWindow{{
-				Date:               "2026-12-01",
-				StartTime:          "22:00",
-				StartGraceDuration: "90m",
-			}},
+			OneTimeWindows: &[]v1beta1.OneTimeWindow{
+				{
+					Date:               "2026-12-01",
+					StartTime:          "22:00",
+					StartGraceDuration: "90m",
+					TimeZone:           &downloadWindowTimeZone,
+				},
+				{
+					Date:               "2026-12-02",
+					StartTime:          "23:00",
+					StartGraceDuration: "2h",
+					TimeZone:           &downloadWindowTimeZone2,
+				},
+			},
 		},
 		UpdateSchedule: &v1beta1.UpdateSchedule{
-			TimeZone: &updateTimeZone,
-			OneTimeWindows: &[]v1beta1.OneTimeWindow{{
-				Date:               "2000-01-01",
-				StartTime:          "00:00",
-				StartGraceDuration: "2h",
-			}},
+			At:                 "0 4 * * 1",
+			StartGraceDuration: "1h",
+			TimeZone:           &updateTimeZone,
+			OneTimeWindows: &[]v1beta1.OneTimeWindow{
+				{
+					Date:               "2026-12-03",
+					StartTime:          "04:00",
+					StartGraceDuration: "2h",
+					TimeZone:           &updateWindowTimeZone,
+				},
+				{
+					Date:               "2026-12-03",
+					StartTime:          "05:00",
+					StartGraceDuration: "2h",
+					TimeZone:           &updateWindowTimeZone2,
+				},
+			},
 		},
 	}
 	harness.SetLabelsForFleetMetadata(&fleet.Metadata, nil)

@@ -706,7 +706,7 @@ func (u UpdateSchedule) Validate() []error {
 			allErrs = append(allErrs, errors.New("oneTimeWindows must contain at least one window"))
 		} else {
 			for i, window := range *u.OneTimeWindows {
-				allErrs = append(allErrs, validateOneTimeWindow(i, window)...)
+				allErrs = append(allErrs, validateOneTimeWindow(i, window, u.TimeZone)...)
 			}
 		}
 	}
@@ -718,16 +718,35 @@ func (u UpdateSchedule) Validate() []error {
 	return allErrs
 }
 
-func validateOneTimeWindow(index int, window OneTimeWindow) []error {
+func validateOneTimeWindow(index int, window OneTimeWindow, scheduleTimeZone *TimeZone) []error {
 	fieldPrefix := fmt.Sprintf("oneTimeWindows[%d]", index)
 	var allErrs []error
 
-	if _, err := time.Parse("2006-01-02", window.Date); err != nil {
-		allErrs = append(allErrs, fmt.Errorf("%s.date must be a valid calendar date: %w", fieldPrefix, err))
+	parsedDate, dateErr := time.Parse("2006-01-02", window.Date)
+	if dateErr != nil {
+		allErrs = append(allErrs, fmt.Errorf("%s.date must be a valid calendar date: %w", fieldPrefix, dateErr))
 	}
 
-	if _, err := time.Parse("15:04", window.StartTime); err != nil {
-		allErrs = append(allErrs, fmt.Errorf("%s.startTime must be a valid local time: %w", fieldPrefix, err))
+	_, startTimeErr := time.Parse("15:04", window.StartTime)
+	if startTimeErr != nil {
+		allErrs = append(allErrs, fmt.Errorf("%s.startTime must be a valid local time: %w", fieldPrefix, startTimeErr))
+	}
+
+	if dateErr == nil && startTimeErr == nil {
+		timeZone := window.TimeZone
+		if timeZone == nil {
+			timeZone = scheduleTimeZone
+		}
+		if timeZone != nil && !strings.EqualFold(*timeZone, "local") {
+			location, locationErr := time.LoadLocation(*timeZone)
+			if locationErr == nil {
+				localDateTime := parsedDate.Format("2006-01-02") + " " + window.StartTime
+				parsedDateTime, parseErr := time.ParseInLocation("2006-01-02 15:04", localDateTime, location)
+				if parseErr == nil && parsedDateTime.Format("2006-01-02 15:04") != localDateTime {
+					allErrs = append(allErrs, fmt.Errorf("%s.startTime does not exist in time zone %q", fieldPrefix, *timeZone))
+				}
+			}
+		}
 	}
 
 	durationValue := window.StartGraceDuration
@@ -738,6 +757,12 @@ func validateOneTimeWindow(index int, window OneTimeWindow) []error {
 		allErrs = append(allErrs, fmt.Errorf("%s.startGraceDuration must be a positive integer followed by s, m, or h", fieldPrefix))
 	} else if duration <= 0 {
 		allErrs = append(allErrs, fmt.Errorf("%s.startGraceDuration must be positive", fieldPrefix))
+	}
+
+	if window.TimeZone != nil {
+		for _, err := range validateTimeZone(lo.FromPtr(window.TimeZone)) {
+			allErrs = append(allErrs, fmt.Errorf("%s.timeZone: %w", fieldPrefix, err))
+		}
 	}
 
 	return allErrs
