@@ -22,6 +22,14 @@ A candidate that cannot be evaluated does not prevent another candidate from pas
 Flight Control evaluates up to 32 enabled policies per enrollment certificate.
 If a certificate has more than 32 enabled policies, requests that use it stay pending with reason `PolicyCandidateLimitExceeded`. Disable or delete policies for that certificate to bring the count within the limit.
 
+To list only the CSR resources that request the service's configured enrollment signer, use the `enrollmentCredential` field selector. The server resolves the configured signer, so the filter also works when the signer name is customized:
+
+```bash
+flightctl get csr --field-selector 'enrollmentCredential=true'
+```
+
+To list the approval policies bound to a credential, use the `spec.certificateName` field selector. See [Field selectors](field-selectors.md) for the command.
+
 For a device that starts a TPM challenge, automatic evaluation waits for the challenge result.
 If the challenge fails, evaluation continues: a policy that requires TPM verification cannot approve the request, but a policy that does not require it can.
 If the request provides no TPM proof, a policy that requires TPM verification leaves the request pending with reason `TPMVerificationRequired`, while a policy that does not require TPM verification can still approve it.
@@ -80,7 +88,34 @@ NAME                                                  APPROVAL  APPROVER  APPROV
 Once approved, the device will get issued its initial management certificate and get registered to the device inventory and is now ready to be managed.
 Flight Control records the approval and management certificate as part of that operation.
 Repeating the approval returns the recorded approver, timestamp, and labels.
-If an enrollment request changes while approval is in progress, the API returns `409 Conflict`. Review the current request before retrying approval.
+If an enrollment request changes while approval is in progress, the approval fails with `409 Conflict`. Review the current request before retrying approval.
+
+### Rejecting an enrollment request
+
+An authorized administrator can reject a pending Enrollment Request using the `flightctl deny` command and the name of the Enrollment Request to be rejected:
+
+```console
+flightctl deny enrollmentrequest/<name>
+```
+
+To explain the decision, add an optional reason of up to 1,024 characters:
+
+```console
+flightctl deny enrollmentrequest/<name> --reason "<reason>"
+```
+
+When you omit the reason, Flight Control records `Manually rejected`.
+
+Rejection changes only that request. It does not revoke the enrollment credential, create a device, or affect other requests or enrolled devices. Flight Control records the rejecting actor, time, and reason in `status.rejection`.
+
+A manually rejected request is not approved by policy changes, agent resubmissions, or worker retries. To reverse the decision, approve the same request with the `flightctl approve` command:
+
+```console
+flightctl approve enrollmentrequest/<name>
+```
+
+When the request is rejected, the approval is version-checked. The command reads the current request version. The server rejects the override if the request changes before the approval is applied, and the command fails with `409 Conflict`. Review the request and retry.
+If the request is bound to an enrollment credential, the override checks that the credential is still valid and not revoked. Requests created without an enrollment credential can also be rejected and later approved. The override does not consume an automatic approval quota. The original rejection remains visible in `status.rejection` after the override.
 
 ### Overriding a failed enrollment hook
 

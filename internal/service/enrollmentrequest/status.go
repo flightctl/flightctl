@@ -39,7 +39,9 @@ func (h *ServiceHandler) completeTPMChallenge(ctx context.Context, orgID uuid.UU
 			}
 			current := mutation.EnrollmentRequest
 			if !enrollmentrequeststore.Pending(current) {
-				return store.ErrMutateSkipWrite
+				// A decision committed while the challenge ran; report the
+				// conflict instead of acknowledging a proof that was discarded.
+				return flterrors.ErrResourceVersionConflict
 			}
 			// An automatic policy may use this proof only for the CSR that
 			// was challenged. Unrelated edits can leave the proof intact.
@@ -95,14 +97,17 @@ func (h *ServiceHandler) updateStatus(ctx context.Context, orgId uuid.UUID, reso
 		status.EnrollmentCertificateName = nil
 		status.EnrollmentPolicyName = nil
 		status.EnrollmentPolicyResourceVersion = nil
+		status.Rejection = nil
 		domain.RemoveStatusCondition(&status.Conditions, domain.ConditionTypeEnrollmentRequestApproved)
 		domain.RemoveStatusCondition(&status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending)
+		domain.RemoveStatusCondition(&status.Conditions, domain.ConditionTypeEnrollmentRequestDenied)
 		if current.Status != nil {
 			status.Certificate = current.Status.Certificate
 			status.Approval = current.Status.Approval
 			status.EnrollmentCertificateName = current.Status.EnrollmentCertificateName
 			status.EnrollmentPolicyName = current.Status.EnrollmentPolicyName
 			status.EnrollmentPolicyResourceVersion = current.Status.EnrollmentPolicyResourceVersion
+			status.Rejection = current.Status.Rejection
 			if approved := domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved); approved != nil {
 				domain.SetStatusCondition(&status.Conditions, *approved)
 			}

@@ -9,4 +9,6 @@ const (
 	ContainersRegistriesConfPath = "/etc/containers/registries.conf"
 	ContainersRegistriesConfDir  = "/etc/containers/registries.conf.d"
 	ContainersCertsDir           = "/etc/containers/certs.d"
+	// ContainersPolicyAggregatePath holds all generated containers registry policy.
+	ContainersPolicyAggregatePath = ContainersRegistriesConfDir + "/90-flightctl.conf"
 )

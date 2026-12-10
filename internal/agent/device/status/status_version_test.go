@@ -26,7 +26,7 @@ func TestStatusReportsUseResourceVersion(t *testing.T) {
 	manager.SetClient(management)
 	var reportedVersions []string
 
-	management.EXPECT().GetRenderedDevice(gomock.Any(), statusVersionTestName, nil).Return(statusVersionDevice("5"), http.StatusOK, nil)
+	management.EXPECT().GetRenderedDevice(gomock.Any(), statusVersionTestName, nil).Return(statusVersionDevice("5"), http.StatusOK, false, nil)
 	management.EXPECT().UpdateDeviceStatus(gomock.Any(), statusVersionTestName, gomock.Any()).Do(captureStatusVersion(&reportedVersions)).Return(nil)
 	management.EXPECT().UpdateDeviceStatus(gomock.Any(), statusVersionTestName, gomock.Any()).Do(captureStatusVersion(&reportedVersions)).Return(nil)
 
@@ -44,9 +44,9 @@ func TestStatusReportRefreshesAfterVersionConflict(t *testing.T) {
 	manager.SetClient(management)
 	var reportedVersions []string
 
-	management.EXPECT().GetRenderedDevice(gomock.Any(), statusVersionTestName, nil).Return(statusVersionDevice("5"), http.StatusOK, nil)
+	management.EXPECT().GetRenderedDevice(gomock.Any(), statusVersionTestName, nil).Return(statusVersionDevice("5"), http.StatusOK, false, nil)
 	management.EXPECT().UpdateDeviceStatus(gomock.Any(), statusVersionTestName, gomock.Any()).Do(captureStatusVersion(&reportedVersions)).Return(client.ErrStatusConflict)
-	management.EXPECT().GetRenderedDevice(gomock.Any(), statusVersionTestName, nil).Return(statusVersionDevice("8"), http.StatusOK, nil)
+	management.EXPECT().GetRenderedDevice(gomock.Any(), statusVersionTestName, nil).Return(statusVersionDevice("8"), http.StatusOK, false, nil)
 	management.EXPECT().UpdateDeviceStatus(gomock.Any(), statusVersionTestName, gomock.Any()).Do(captureStatusVersion(&reportedVersions)).Return(nil)
 
 	require.Error(t, manager.UpdateCondition(ctx, statusVersionCondition(v1beta1.UpdateStatePreparing)))
@@ -64,7 +64,7 @@ func TestStatusReportDuringRenderedGate(t *testing.T) {
 	manager.SetClient(management)
 	var reportedVersions []string
 
-	management.EXPECT().GetRenderedDevice(gomock.Any(), statusVersionTestName, nil).Return(nil, http.StatusConflict, nil)
+	management.EXPECT().GetRenderedDevice(gomock.Any(), statusVersionTestName, nil).Return(nil, http.StatusConflict, false, nil)
 	management.EXPECT().UpdateDeviceStatus(gomock.Any(), statusVersionTestName, gomock.Any()).Do(captureStatusVersion(&reportedVersions)).Return(nil)
 
 	require.NoError(t, manager.UpdateCondition(ctx, v1beta1.Condition{
@@ -97,10 +97,10 @@ func TestStatusReportRetriesAfterVersionLookupFailure(t *testing.T) {
 			manager.SetClient(management)
 			var reportedVersions []string
 
-			management.EXPECT().GetRenderedDevice(gomock.Any(), statusVersionTestName, nil).Return(tt.device, tt.code, tt.err)
+			management.EXPECT().GetRenderedDevice(gomock.Any(), statusVersionTestName, nil).Return(tt.device, tt.code, false, tt.err)
 			require.ErrorIs(t, manager.UpdateCondition(ctx, statusVersionCondition(v1beta1.UpdateStatePreparing)), deviceerrors.ErrFailedToPushStatus)
 
-			management.EXPECT().GetRenderedDevice(gomock.Any(), statusVersionTestName, nil).Return(statusVersionDevice("7"), http.StatusOK, nil)
+			management.EXPECT().GetRenderedDevice(gomock.Any(), statusVersionTestName, nil).Return(statusVersionDevice("7"), http.StatusOK, false, nil)
 			management.EXPECT().UpdateDeviceStatus(gomock.Any(), statusVersionTestName, gomock.Any()).Do(captureStatusVersion(&reportedVersions)).Return(nil)
 			require.NoError(t, manager.UpdateCondition(ctx, statusVersionCondition(v1beta1.UpdateStateApplyingUpdate)))
 			require.Equal(t, []string{"7"}, reportedVersions)

@@ -2,14 +2,19 @@ package tasks
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/registryconfig"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
 	"github.com/google/uuid"
@@ -184,12 +189,14 @@ func TestRegistryRenderAuthoredPrecedence(t *testing.T) {
 	}{
 		{"When root auth is authored it should suppress root credential selection", "/root/.config/containers/auth.json", true},
 		{"When another home is authored it should retain selection", "/home/alice/.config/containers/auth.json", false},
+		{"When the device-only root fallback is authored it should retain selection", "/root/.docker/config.json", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			org := uuid.New()
 			spec := registrySpec(t, `{"applications":[{"name":"app","appType":"container","runAs":"root","image":"quay.io/team/app:v1"}]}`)
+			const body = "{ \"auths\": {} }\n"
 			var cfg domain.ConfigProviderSpec
-			require.NoError(t, cfg.FromInlineConfigProviderSpec(api.InlineConfigProviderSpec{Inline: []api.FileSpec{{Path: tc.path, Content: "{}"}, {Path: "/etc/containers/registries.conf", Content: ""}}}))
+			require.NoError(t, cfg.FromInlineConfigProviderSpec(api.InlineConfigProviderSpec{Inline: []api.FileSpec{{Path: tc.path, Content: body}, {Path: "/etc/containers/registries.conf", Content: ""}}}))
 			spec.Config = &[]domain.ConfigProviderSpec{cfg}
 			logic := registryRenderLogic(t, org, func(needs []registryconfig.PullNeed) (*registryconfig.Composition, error) {
 				require.Len(t, needs, 1)
@@ -203,11 +210,92 @@ func TestRegistryRenderAuthoredPrecedence(t *testing.T) {
 			})
 			rendered, err := logic.RenderSpec(context.Background(), org, spec)
 			require.NoError(t, err)
+			requireRenderedAuthFile(t, rendered.Config, tc.path, body)
 			if tc.suppressed {
 				require.Empty(t, rendered.ConfigResources)
 			} else {
 				require.NotEmpty(t, rendered.ConfigResources)
 			}
+		})
+	}
+}
+
+func requireRenderedAuthFile(t *testing.T, rendered []byte, path, body string) {
+	t.Helper()
+	var providers []api.ConfigProviderSpec
+	require.NoError(t, json.Unmarshal(rendered, &providers))
+	require.Len(t, providers, 1)
+	inline, err := providers[0].AsInlineConfigProviderSpec()
+	require.NoError(t, err)
+	for _, file := range inline.Inline {
+		if file.Path == path {
+			contents, err := file.ContentsDecoded()
+			require.NoError(t, err)
+			require.Equal(t, body, string(contents))
+			return
+		}
+	}
+	t.Fatalf("rendered auth file %s is missing", path)
+}
+
+func TestRegistryRenderFlattensAuthoredFiles(t *testing.T) {
+	const (
+		name    = "auth-source"
+		path    = "/root/.config/containers/auth.json"
+		body    = "{ \"auths\": {} }\n"
+		fleet   = "fleet"
+		version = "1"
+	)
+	for _, source := range []string{"Git", "HTTP"} {
+		t.Run("When auth is authored via "+source+" it should preserve the bytes and suppress credential selection", func(t *testing.T) {
+			org := uuid.New()
+			kv := newTestKVStore()
+			repos := repositoryservice.NewMockService(gomock.NewController(t))
+			var item domain.ConfigProviderSpec
+			var repo *domain.Repository
+			switch source {
+			case "Git":
+				const url = "http://127.0.0.1:1/config.git"
+				repo = makeGitRepository(name, url)
+				item = makeGitConfigItem(t, name, name, "main")
+				git, err := item.AsGitConfigProviderSpec()
+				require.NoError(t, err)
+				urlKey := kvstore.RepositoryUrlKey{OrgID: org, Fleet: fleet, TemplateVersion: version, Repository: name}
+				revKey := kvstore.GitRevisionKey{OrgID: org, Fleet: fleet, TemplateVersion: version, Repository: name, TargetRevision: git.GitRef.TargetRevision}
+				contentsKey := kvstore.GitContentsKey{OrgID: org, Fleet: fleet, TemplateVersion: version, Repository: name, TargetRevision: git.GitRef.TargetRevision, Path: git.GitRef.Path}
+				ignition := fmt.Sprintf(`{"ignition":{"version":"3.4.0"},"storage":{"files":[{"path":%q,"contents":{"source":"data:;base64,%s"}}]}}`, path, base64.StdEncoding.EncodeToString([]byte(body)))
+				kv.seed(urlKey.ComposeKey(), []byte(url))
+				kv.seed(revKey.ComposeKey(), []byte("cached-commit"))
+				kv.seed(contentsKey.ComposeKey(), []byte(ignition))
+			case "HTTP":
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if _, err := w.Write([]byte(body)); err != nil {
+						t.Errorf("write authored auth response: %v", err)
+					}
+				}))
+				t.Cleanup(server.Close)
+				repo = makeHTTPRepository(name, server.URL)
+				item = makeHTTPConfigItem(name, name, "/auth.json", path)
+			}
+			repos.EXPECT().GetRepository(gomock.Any(), org, name).Return(repo, domain.StatusOK())
+			repos.EXPECT().ListRepositories(gomock.Any(), org, gomock.Any()).Return(&domain.RepositoryList{}, domain.StatusOK())
+			logic := NewDeviceRenderLogic(logrus.New(), nil, repos, nil, nil, kv, &config.Config{}).
+				WithRegistryConfigSnapshotFactory(func(uuid.UUID, []registryconfig.Candidate) (registryconfig.Composer, error) {
+					return registryFixtureComposer(func(needs []registryconfig.PullNeed) (*registryconfig.Composition, error) {
+						require.Len(t, needs, 1)
+						require.True(t, needs[0].SuppressAuthentication)
+						return &registryconfig.Composition{}, nil
+					}), nil
+				})
+			state := logic.newRenderState(org, createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, "device"))
+			state.ownerFleet = lo.ToPtr(fleet)
+			state.templateVersion = lo.ToPtr(version)
+			spec := registrySpec(t, `{"applications":[{"name":"app","appType":"container","runAs":"root","image":"quay.io/team/app:v1"}]}`)
+			spec.Config = &[]domain.ConfigProviderSpec{item}
+			rendered, err := state.renderSpec(t.Context(), spec)
+			require.NoError(t, err)
+			requireRenderedAuthFile(t, rendered.Config, path, body)
+			require.Empty(t, rendered.ConfigResources)
 		})
 	}
 }

@@ -1,8 +1,16 @@
 package cli
 
 import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
+	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/stretchr/testify/require"
 )
 
@@ -155,6 +163,92 @@ func TestParseAndValidateKindNameFromArgsApprove(t *testing.T) {
 			require.NoError(err, "unexpected error")
 			require.Equal(tc.expectedKind, kind, "unexpected kind")
 			require.Equal(tc.expectedName, name, "unexpected name")
+		})
+	}
+}
+
+func TestCmdApproveEnrollmentRequest(t *testing.T) {
+	tests := []struct {
+		name        string
+		rejected    bool
+		wantVersion string
+		getStatus   int
+		getResponse string
+		wantError   string
+	}{
+		{
+			name:     "When a pending request is approved it should not send a resource version",
+			rejected: false,
+		},
+		{
+			name:        "When a rejected request is approved it should override with the observed resource version",
+			rejected:    true,
+			wantVersion: "7",
+		},
+		{
+			name:        "When the request cannot be read it should report the API error",
+			getStatus:   http.StatusNotFound,
+			getResponse: `{"code":404,"message":"enrollment request not found"}`,
+			wantError:   "enrollment request not found",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			type requestRecord struct {
+				method string
+				path   string
+				body   api.EnrollmentRequestApproval
+			}
+			approvals := make(chan requestRecord, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet:
+					if tt.getStatus != 0 {
+						w.WriteHeader(tt.getStatus)
+						_, _ = io.WriteString(w, tt.getResponse)
+						return
+					}
+					status := `{}`
+					if tt.rejected {
+						status = `{"conditions":[],"rejection":{"rejectedAt":"2026-01-01T00:00:00Z","rejectedBy":"admin","reason":"Manually rejected"}}`
+					}
+					_, _ = fmt.Fprintf(w, `{"kind":"EnrollmentRequest","metadata":{"name":"er-a","resourceVersion":"7"},"spec":{},"status":%s}`, status)
+				case r.Method == http.MethodPut:
+					record := requestRecord{method: r.Method, path: r.URL.Path}
+					if err := json.NewDecoder(r.Body).Decode(&record.body); err != nil {
+						t.Errorf("decoding approval request: %v", err)
+					}
+					approvals <- record
+					_, _ = io.WriteString(w, `{"kind":"EnrollmentRequest","metadata":{"name":"er-a"}}`)
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusMethodNotAllowed)
+				}
+			}))
+			defer server.Close()
+			configDir := t.TempDir()
+			config := fmt.Appendf(nil, "service:\n  server: %s\n", server.URL)
+			require.NoError(t, os.WriteFile(filepath.Join(configDir, "client.yaml"), config, 0600))
+
+			cmd := NewCmdApprove()
+			cmd.SilenceErrors = true
+			cmd.SetArgs([]string{"--config-dir", configDir, "enrollmentrequest/er-a"})
+			err := cmd.ExecuteContext(t.Context())
+			if tt.wantError != "" {
+				require.ErrorContains(t, err, tt.wantError)
+				return
+			}
+			require.NoError(t, err)
+			record := <-approvals
+			require.Equal(t, "/api/v1/enrollmentrequests/er-a/approval", record.path)
+			require.True(t, record.body.Approved)
+			if tt.wantVersion == "" {
+				require.Nil(t, record.body.ResourceVersion)
+			} else {
+				require.NotNil(t, record.body.ResourceVersion)
+				require.Equal(t, tt.wantVersion, *record.body.ResourceVersion)
+			}
 		})
 	}
 }

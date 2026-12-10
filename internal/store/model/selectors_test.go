@@ -9,6 +9,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/store/selector"
+	"github.com/stretchr/testify/require"
 )
 
 type selectorTest struct {
@@ -34,6 +35,16 @@ func TestModelSchemaSelectors(t *testing.T) {
 			t.Errorf("%v: error %v (%#v)\n", test, err, err)
 		}
 	}
+}
+
+func TestEnrollmentApprovalPolicyCertificateNameSelector(t *testing.T) {
+	resolver, err := selector.SelectorFieldResolver(&EnrollmentApprovalPolicy{})
+	require.NoError(t, err)
+
+	fields, err := resolver.ResolveFields(selector.NewSelectorName("spec.certificateName"))
+	require.NoError(t, err)
+	require.Len(t, fields, 1)
+	require.Equal(t, "certificate_name", fields[0].FieldName)
 }
 
 func TestDeviceOsModeSelector(t *testing.T) {

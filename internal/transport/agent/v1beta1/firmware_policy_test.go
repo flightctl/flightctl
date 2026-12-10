@@ -9,6 +9,7 @@ import (
 	"time"
 
 	agentapi "github.com/flightctl/flightctl/api/agent/v1beta1"
+	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	convert "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	"github.com/flightctl/flightctl/internal/api_server/middleware"
 	"github.com/flightctl/flightctl/internal/consts"
@@ -56,6 +57,32 @@ func TestFirmwarePolicyAuthentication(t *testing.T) {
 				}
 				require.Equal(t, tc.status, w.Code)
 			}
+		})
+	}
+}
+
+func TestRenderedFirmwarePolicySignalAuthentication(t *testing.T) {
+	org := uuid.New()
+	identity := middleware.NewAgentIdentity("device", org.String(), "device", time.Now().Add(time.Hour))
+	for _, tc := range []struct {
+		name   string
+		org    uuid.UUID
+		device string
+		status int
+	}{
+		{"When the device differs it should deny the signal", org, "other", http.StatusUnauthorized},
+		{"When the organization differs it should deny the signal", uuid.New(), "device", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := device.NewMockService(gomock.NewController(t))
+			handler := NewAgentTransportHandler(svc, nil, nil, convert.NewConverter(), nil, logrus.New())
+			ctx := context.WithValue(util.WithOrganizationID(context.Background(), tc.org), consts.IdentityCtxKey, identity)
+			req := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
+			req.Header.Set(agentapi.CheckFirmwarePolicyHeader, "true")
+			w := httptest.NewRecorder()
+			handler.GetRenderedDevice(w, req, tc.device, api.GetRenderedDeviceParams{})
+			require.Equal(t, tc.status, w.Code)
+			require.Empty(t, w.Header().Get(agentapi.FirmwarePolicyRequiredHeader))
 		})
 	}
 }

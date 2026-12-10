@@ -2352,8 +2352,14 @@ type EnrollmentRequestApproval struct {
 	// Labels Labels to set on the device. If replaceLabels is false (default), labels are merged with agent-provided labels from the enrollment request. If replaceLabels is true, labels are used as the complete final set ignoring agent-provided labels.
 	Labels *map[string]string `json:"labels,omitempty"`
 
+	// Reason Actor-supplied reason of up to 1,024 characters, recorded in status.rejection.reason when rejecting an enrollment request. Defaults to "Manually rejected" when omitted or blank, and is only allowed when approved is false. The limit applies to the trimmed value.
+	Reason *string `json:"reason,omitempty"`
+
 	// ReplaceLabels Controls whether labels are merged or replaced during approval. If false (default), labels are merged with agent-provided labels from the enrollment request. If true, labels are used as the complete final set and agent-provided labels are ignored.
 	ReplaceLabels *bool `json:"replaceLabels,omitempty"`
+
+	// ResourceVersion Expected EnrollmentRequest resource version. Required to explicitly approve a manually rejected request; for pending requests it prevents a decision that races another decision.
+	ResourceVersion *string `json:"resourceVersion,omitempty"`
 }
 
 // EnrollmentRequestApprovalStatus defines model for EnrollmentRequestApprovalStatus.
@@ -2370,8 +2376,14 @@ type EnrollmentRequestApprovalStatus struct {
 	// Labels Labels to set on the device. If replaceLabels is false (default), labels are merged with agent-provided labels from the enrollment request. If replaceLabels is true, labels are used as the complete final set ignoring agent-provided labels.
 	Labels *map[string]string `json:"labels,omitempty"`
 
+	// Reason Actor-supplied reason of up to 1,024 characters, recorded in status.rejection.reason when rejecting an enrollment request. Defaults to "Manually rejected" when omitted or blank, and is only allowed when approved is false. The limit applies to the trimmed value.
+	Reason *string `json:"reason,omitempty"`
+
 	// ReplaceLabels Controls whether labels are merged or replaced during approval. If false (default), labels are merged with agent-provided labels from the enrollment request. If true, labels are used as the complete final set and agent-provided labels are ignored.
 	ReplaceLabels *bool `json:"replaceLabels,omitempty"`
+
+	// ResourceVersion Expected EnrollmentRequest resource version. Required to explicitly approve a manually rejected request; for pending requests it prevents a decision that races another decision.
+	ResourceVersion *string `json:"resourceVersion,omitempty"`
 }
 
 // EnrollmentRequestList EnrollmentRequestList is a list of EnrollmentRequest.
@@ -2387,6 +2399,18 @@ type EnrollmentRequestList struct {
 
 	// Metadata ListMeta describes metadata that synthetic resources must have, including lists and various status objects. A resource may have only one of {ObjectMeta, ListMeta}.
 	Metadata ListMeta `json:"metadata"`
+}
+
+// EnrollmentRequestRejectionStatus EnrollmentRequestRejectionStatus is the retained server-owned snapshot of a committed manual rejection.
+type EnrollmentRequestRejectionStatus struct {
+	// Reason The actor-supplied rejection reason, or "Manually rejected" when none was provided.
+	Reason string `json:"reason"`
+
+	// RejectedAt The time at which the request was rejected.
+	RejectedAt time.Time `json:"rejectedAt"`
+
+	// RejectedBy The name of the rejecter.
+	RejectedBy string `json:"rejectedBy"`
 }
 
 // EnrollmentRequestSpec EnrollmentRequestSpec is a description of a EnrollmentRequest's target state.
@@ -2429,6 +2453,9 @@ type EnrollmentRequestStatus struct {
 
 	// EnrollmentPolicyResourceVersion The resource version of the enrollment approval policy used for automatic approval.
 	EnrollmentPolicyResourceVersion *string `json:"enrollmentPolicyResourceVersion,omitempty"`
+
+	// Rejection EnrollmentRequestRejectionStatus is the retained server-owned snapshot of a committed manual rejection.
+	Rejection *EnrollmentRequestRejectionStatus `json:"rejection,omitempty"`
 }
 
 // EnrollmentService EnrollmentService contains information about how to communicate with a Flight Control enrollment service.
@@ -4614,7 +4641,7 @@ type ListCertificateSigningRequestsParams struct {
 	// LabelSelector A selector to restrict the list of returned objects by their labels. Defaults to everything.
 	LabelSelector *string `form:"labelSelector,omitempty" json:"labelSelector,omitempty"`
 
-	// FieldSelector A selector to restrict the list of returned objects by their fields, supporting operators like '=', '==', and '!=' (e.g., "key1=value1,key2!=value2").
+	// FieldSelector A selector to restrict the list of returned objects by their fields, supporting operators like '=', '==', and '!=' (e.g., "key1=value1,key2!=value2"). Use "enrollmentCredential=true" to select CSRs whose spec.signerName is the service's configured enrollment signer, and "enrollmentCredential=false" for any other signer. enrollmentCredential supports only '=', '==', and '!='.
 	FieldSelector *string `form:"fieldSelector,omitempty" json:"fieldSelector,omitempty"`
 
 	// Limit The maximum number of results returned in the list response. The server will set the 'continue' field in the list response if more results exist. The continue value may then be specified as parameter in a subsequent query.

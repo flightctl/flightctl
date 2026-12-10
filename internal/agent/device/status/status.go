@@ -292,7 +292,7 @@ func (m *StatusManager) update(ctx context.Context) error {
 }
 
 func (m *StatusManager) refreshResourceVersion(ctx context.Context) error {
-	device, code, err := m.managementClient.GetRenderedDevice(ctx, m.deviceName, nil)
+	device, code, _, err := m.managementClient.GetRenderedDevice(ctx, m.deviceName, nil)
 	if err != nil {
 		return err
 	}

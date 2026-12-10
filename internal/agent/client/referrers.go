@@ -75,10 +75,13 @@ func ListRegistryReferrers(ctx context.Context, rw fileio.ReadWriter, image stri
 			return nil, fmt.Errorf("resolve registry endpoints: %w", err)
 		}
 	}
+	// Staged settings follow the requested endpoint across every pull source,
+	// as the equivalent containers/image CLI options do.
+	insecure := options.insecureFor(image)
 	var failures []error
 	var empty *OCIIndex
 	for _, source := range sources {
-		index, err := registrySourceReferrers(ctx, rw, sys, source, subject.Digest())
+		index, err := registrySourceReferrers(ctx, rw, sys, source, subject.Digest(), insecure)
 		if err == nil {
 			if len(index.Manifests) > 0 {
 				return index, nil
@@ -97,7 +100,7 @@ func ListRegistryReferrers(ctx context.Context, rw fileio.ReadWriter, image stri
 	return nil, fmt.Errorf("query registry referrers: %w", errors.Join(failures...))
 }
 
-func registrySourceReferrers(ctx context.Context, rw fileio.ReadWriter, sys *types.SystemContext, source sysregistriesv2.PullSource, subject digest.Digest) (*OCIIndex, error) {
+func registrySourceReferrers(ctx context.Context, rw fileio.ReadWriter, sys *types.SystemContext, source sysregistriesv2.PullSource, subject digest.Digest, stagedInsecure bool) (*OCIIndex, error) {
 	repo, err := remote.NewRepository(source.Reference.Name())
 	if err != nil {
 		return nil, err
@@ -106,7 +109,8 @@ func registrySourceReferrers(ctx context.Context, rw fileio.ReadWriter, sys *typ
 	if err != nil {
 		return nil, fmt.Errorf("load registry credentials: %w", err)
 	}
-	tlsConfig, err := registryTLSConfig(rw, reference.Domain(source.Reference), source.Endpoint.Insecure)
+	insecure := source.Endpoint.Insecure || stagedInsecure
+	tlsConfig, err := registryTLSConfig(rw, reference.Domain(source.Reference), insecure)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +131,7 @@ func registrySourceReferrers(ctx context.Context, rw fileio.ReadWriter, sys *typ
 	// Match containers/image's insecure-registry behavior: allow plain HTTP
 	// after a failed HTTPS connection, but never downgrade an HTTP API error.
 	var connectionError *url.Error
-	if source.Endpoint.Insecure && errors.As(err, &connectionError) && ctx.Err() == nil {
+	if insecure && errors.As(err, &connectionError) && ctx.Err() == nil {
 		repo.PlainHTTP = true
 		index, err = fetchRegistryReferrers(ctx, repo, subject)
 	}
