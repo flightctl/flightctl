@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/flightctl/flightctl/internal/agentlink"
 	"github.com/flightctl/flightctl/internal/agentlink/protocol"
 	"github.com/flightctl/flightctl/internal/domain"
 )
@@ -12,9 +13,9 @@ import (
 // string, never by parsing the message, so each one names a distinct condition
 // and no two conditions share a name.
 //
-// Seven of them are the agent's own reasons carried through as a string
-// identity -- the same name means the same thing on both sides, which is what
-// makes a single numeric transport code insufficient and the named reason
+// Seven of them name the same condition the link's outcome codes name -- the
+// same condition means the same thing on both sides, which is what makes a
+// single numeric transport status insufficient and the named reason
 // necessary. Four are decided here and the agent never sends them. Two,
 // DeviceTimeout and ResponseTooLarge, can be reached from either side and read
 // the same either way.
@@ -36,18 +37,18 @@ const (
 	// ReasonSourceNotPermitted is produced on both sides: here for a path that
 	// is not absolute or resolves outside the permitted root, and by the agent
 	// for a path or a post-rotation replacement that fails the same check.
-	ReasonSourceNotPermitted = protocol.ReasonSourceNotPermitted
+	ReasonSourceNotPermitted = "SourceNotPermitted"
 
 	// ReasonSourceNotFound is the agent's: the named source does not exist.
-	ReasonSourceNotFound = protocol.ReasonSourceNotFound
+	ReasonSourceNotFound = "SourceNotFound"
 	// ReasonSourceNotRegularFile is the agent's: a directory, FIFO or device
 	// node.
-	ReasonSourceNotRegularFile = protocol.ReasonSourceNotRegularFile
+	ReasonSourceNotRegularFile = "SourceNotRegularFile"
 	// ReasonSourceNotReadable is the agent's: the source exists but cannot be
 	// read.
-	ReasonSourceNotReadable = protocol.ReasonSourceNotReadable
+	ReasonSourceNotReadable = "SourceNotReadable"
 	// ReasonSourceNotTextEncoded is the agent's: the source is not text.
-	ReasonSourceNotTextEncoded = protocol.ReasonSourceNotTextEncoded
+	ReasonSourceNotTextEncoded = "SourceNotTextEncoded"
 	// ReasonBootUnavailable is the agent's: the requested boot is not in the
 	// journal. It is the ordinary outcome of boot=previous where journald is
 	// volatile, not a device fault.
@@ -71,7 +72,7 @@ const (
 	//
 	// Ahead of the request, from a reported agent version below the minimum
 	// (see capability.go). And after it, as the one non-identity mapping in
-	// the table below: a connected agent that answers device.logs.get with
+	// the table below: a connected agent that answers the log arm with
 	// MethodNotSupported cannot serve logs at all, which is a capability
 	// verdict rather than a retrieval failure.
 	//
@@ -80,43 +81,49 @@ const (
 	ReasonCapabilityUnsupported = "CapabilityUnsupported"
 )
 
-// linkReasonStatus maps an agent-link result reason onto the HTTP status and
+// linkCodeStatus maps an agent-link outcome code onto the HTTP status and the
 // reason a caller sees.
 //
-// Every shared name maps as a string identity. The one exception is
-// MethodNotSupported, which the agent sends to mean "I do not implement this
-// method" and which a caller reads as a capability verdict about the device.
+// The reason a caller receives is part of the public HTTP contract and is
+// written out here rather than derived from the code's schema name, so a
+// change to either representation cannot silently rename the other. Every
+// entry but one carries the shared name the two sides already agree on. The
+// exception is the unimplemented-arm code, which the agent sends to mean "I
+// do not implement this" and which a caller reads as a capability verdict
+// about the device.
 //
 // Cancelled is deliberately absent. By the time the agent confirms a cancel
 // the caller's outcome is already fixed -- usually because the caller itself
 // went away -- so it never names an outcome anyone is told about, and seeing
 // it here means something else fixed the outcome first.
-// Each entry carries a description as well as a code, because the agent's
+// Each entry carries a description as well as a status, because the agent's
 // message is human-readable detail that it is under no obligation to send: a
-// reason that arrived without one would otherwise reach a caller as a failure
+// code that arrived without one would otherwise reach a caller as a failure
 // that says nothing.
-var linkReasonStatus = map[string]struct {
+var linkCodeStatus = map[protocol.Code]struct {
 	code        int32
+	reason      string
 	description string
 }{
-	protocol.ReasonRetrievalFailed:    {http.StatusBadGateway, "the device failed to retrieve the logs"},
-	protocol.ReasonSourceNotFound:     {http.StatusNotFound, "the log source does not exist on the device"},
-	protocol.ReasonBootUnavailable:    {http.StatusUnprocessableEntity, "the requested boot is not present in the device's journal"},
-	protocol.ReasonDeviceTimeout:      {http.StatusGatewayTimeout, "the device's own budget for assembling the response expired"},
-	protocol.ReasonResponseTooLarge:   {http.StatusRequestEntityTooLarge, "the response would exceed the maximum size"},
-	protocol.ReasonMethodNotSupported: {http.StatusNotImplemented, "the device's agent does not implement log retrieval"},
+	protocol.CodeRetrievalFailed:  {http.StatusBadGateway, ReasonRetrievalFailed, "the device failed to retrieve the logs"},
+	protocol.CodeSourceNotFound:   {http.StatusNotFound, ReasonSourceNotFound, "the log source does not exist on the device"},
+	protocol.CodeBootUnavailable:  {http.StatusUnprocessableEntity, ReasonBootUnavailable, "the requested boot is not present in the device's journal"},
+	protocol.CodeDeviceTimeout:    {http.StatusGatewayTimeout, ReasonDeviceTimeout, "the device's own budget for assembling the response expired"},
+	protocol.CodeResponseTooLarge: {http.StatusRequestEntityTooLarge, ReasonResponseTooLarge, "the response would exceed the maximum size"},
+	protocol.CodeMethodNotSupported: {http.StatusNotImplemented, ReasonCapabilityUnsupported,
+		"the device's agent does not implement log retrieval"},
 
-	// The file-source reasons. Each is carried through as a string identity,
-	// so the name the agent sends is the name the caller reads.
-	ReasonSourceNotPermitted:   {http.StatusBadRequest, "the log source is outside the permitted root"},
-	ReasonSourceNotRegularFile: {http.StatusUnprocessableEntity, "the log source is not a regular file"},
-	ReasonSourceNotReadable:    {http.StatusUnprocessableEntity, "the log source exists but could not be read"},
-	ReasonSourceNotTextEncoded: {http.StatusUnprocessableEntity, "the log source is not text-encoded"},
+	// The file-source codes. The agent sends these now, and each keeps the
+	// name the caller already matches against.
+	protocol.CodeSourceNotPermitted:   {http.StatusBadRequest, ReasonSourceNotPermitted, "the log source is outside the permitted root"},
+	protocol.CodeSourceNotRegularFile: {http.StatusUnprocessableEntity, ReasonSourceNotRegularFile, "the log source is not a regular file"},
+	protocol.CodeSourceNotReadable:    {http.StatusUnprocessableEntity, ReasonSourceNotReadable, "the log source exists but could not be read"},
+	protocol.CodeSourceNotTextEncoded: {http.StatusUnprocessableEntity, ReasonSourceNotTextEncoded, "the log source is not text-encoded"},
 }
 
 // statusFromLinkResult converts one terminal result into the failure a caller
 // is told about. It must not be called for a successful result.
-func statusFromLinkResult(status *protocol.Status) domain.Status {
+func statusFromLinkResult(status *agentlink.Status) domain.Status {
 	if status == nil {
 		// A link that ended with no result for this request. The retrieval
 		// neither succeeded nor reported why it did not, and a caller that was
@@ -125,28 +132,27 @@ func statusFromLinkResult(status *protocol.Status) domain.Status {
 			"the device link ended without a result for this request")
 	}
 
-	reason := status.Reason
-
-	mapped, known := linkReasonStatus[reason]
+	mapped, known := linkCodeStatus[status.ResultCode()]
 	if !known {
-		// An unrecognised or absent reason, or Cancelled arriving where an
-		// outcome was expected. Reported rather than guessed at: a reason is
-		// a contract, and a new one has to be mapped deliberately.
+		// An unrecognised or absent code, or Cancelled arriving where an
+		// outcome was expected. Reported rather than guessed at: an outcome
+		// is a contract, and a new one has to be mapped deliberately.
 		return domain.NewFailureStatus(http.StatusBadGateway, ReasonRetrievalFailed,
-			fmt.Sprintf("the device reported an unmapped result reason %q", trim(reason)))
+			fmt.Sprintf("the device reported an unmapped result code %q", trim(status.Code)))
+	}
+
+	if mapped.reason == ReasonCapabilityUnsupported {
+		// The one non-identity mapping. "I do not implement this" is a
+		// verdict about what the device can do, not about this retrieval, so
+		// the agent's own wording is replaced rather than passed through.
+		return domain.NewFailureStatus(mapped.code, mapped.reason, mapped.description)
 	}
 
 	message := status.Message
 	if message == "" {
 		message = mapped.description
 	}
-	if reason == protocol.ReasonMethodNotSupported {
-		// The one non-identity mapping. "I do not implement this method" is a
-		// verdict about what the device can do, not about this retrieval, so
-		// the agent's own wording is replaced rather than passed through.
-		return domain.NewFailureStatus(mapped.code, ReasonCapabilityUnsupported, mapped.description)
-	}
-	return domain.NewFailureStatus(mapped.code, reason, message)
+	return domain.NewFailureStatus(mapped.code, mapped.reason, message)
 }
 
 // trim bounds device-supplied text placed in a message, so a diagnostic never
@@ -158,3 +164,8 @@ func trim(s string) string {
 	}
 	return s[:max] + "..."
 }
+
+// reasonCancelled marks a status that is never rendered: the caller is gone
+// before the outcome was fixed, so nothing is written to it. It deliberately
+// does not appear in the reasons a caller can receive.
+const reasonCancelled = "Cancelled"

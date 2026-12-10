@@ -2,7 +2,6 @@ package link
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -18,36 +17,38 @@ import (
 	"github.com/flightctl/flightctl/internal/agentlink/devicelogs"
 	agentlink "github.com/flightctl/flightctl/internal/agentlink/link"
 	"github.com/flightctl/flightctl/internal/agentlink/protocol"
+	"github.com/flightctl/flightctl/internal/agentlink/wirepb"
 	"github.com/flightctl/flightctl/pkg/executer"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+	"google.golang.org/protobuf/proto"
 )
 
 const testRequestID = "01JD4M2Q7F0000000000000001"
 
 // recordingResponder captures what a handler emitted for its one request.
 //
-// Each data message is composed and decoded through the real encoders, not
+// Each response is composed and decoded through the real encoders, not
 // inspected as a Go value, because two of the properties under test are
 // properties of the wire form: that a chunk fits inside the composing bound
-// once escaped, and that the strict decoder accepts what the agent builds.
+// once encoded, and that the strict decoder accepts what the agent builds.
 type recordingResponder struct {
 	// id is the request this responder answers for, so a test holding
 	// several at once composes each one's messages under its own identifier.
 	id string
 
 	payloads []devicelogs.Payload
-	// wireBytes is the serialized size of each data message.
+	// wireBytes is the serialized size of each response.
 	wireBytes []int
 
 	resultSent bool
-	reason     string
+	code       protocol.Code
 	message    string
 }
 
-func (r *recordingResponder) Data(payload json.RawMessage) error {
-	msg, err := protocol.EncodeData(protocol.OriginService, r.id, payload)
+func (r *recordingResponder) Data(resp *wirepb.Response) error {
+	msg, err := protocol.EncodeResponse(r.id, resp)
 	if err != nil {
 		return err
 	}
@@ -55,7 +56,7 @@ func (r *recordingResponder) Data(payload json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	decoded, err := devicelogs.DecodePayload(env.Payload)
+	decoded, err := devicelogs.DecodeResponse(env.LogChunk())
 	if err != nil {
 		return err
 	}
@@ -64,18 +65,18 @@ func (r *recordingResponder) Data(payload json.RawMessage) error {
 	return nil
 }
 
-func (r *recordingResponder) Result(reason, message string) error {
+func (r *recordingResponder) Result(code protocol.Code, message string) error {
 	if r.resultSent {
 		return nil
 	}
-	if _, err := protocol.EncodeResult(protocol.OriginService, r.id, reason, message); err != nil {
+	if _, err := protocol.EncodeResult(r.id, code, message); err != nil {
 		return err
 	}
-	r.resultSent, r.reason, r.message = true, reason, message
+	r.resultSent, r.code, r.message = true, code, message
 	return nil
 }
 
-// content is everything the handler sent, concatenated. Message boundaries are
+// content is everything the handler sent, concatenated. Chunk boundaries are
 // invisible to a reader, so this is the only thing a caller sees.
 func (r *recordingResponder) content() string {
 	var b strings.Builder
@@ -102,8 +103,8 @@ func journalReturning(t *testing.T, stdout, stderr string, exitCode int) *logs.J
 		agentclient.NewJournalctl(mockExec, v1beta1.Username("")))
 }
 
-// logHandler returns the agent's one device.logs.get handler, built the way
-// the agent builds it: once. The manager shares the allowlist unchanged across
+// logHandler returns the agent's one log handler, built the way the agent
+// builds it: once. The manager shares the allowlist unchanged across
 // every link it opens, so anything the handler holds -- the admission gate in
 // particular -- is held for the life of the agent and not per request, per
 // call or per connection. Tests that care about that property reuse the
@@ -119,9 +120,29 @@ func logHandlerWith(t *testing.T, journal *logs.Journal, file *logs.File) agentl
 	t.Helper()
 
 	handlers := Handlers(journal, file, log.NewPrefixLogger("test"))
-	handler, ok := handlers[devicelogs.Method]
-	require.True(t, ok, "the agent must implement %s", devicelogs.Method)
+	handler, ok := handlers[protocol.ArmLog]
+	require.True(t, ok, "the agent must implement the %s request arm", protocol.ArmLog)
 	return handler
+}
+
+// logRequest builds a journal log request, applying any adjustments a test
+// needs. The journal source is the default because it is the only one this
+// build serves.
+func logRequest(mutators ...func(*wirepb.LogRequest)) *wirepb.LogRequest {
+	req := &wirepb.LogRequest{Source: &wirepb.LogRequest_Journal{Journal: &wirepb.JournalParams{}}}
+	for _, m := range mutators {
+		m(req)
+	}
+	return req
+}
+
+func journal(mutators ...func(*wirepb.JournalParams)) func(*wirepb.LogRequest) {
+	return func(req *wirepb.LogRequest) {
+		j := req.GetJournal()
+		for _, m := range mutators {
+			m(j)
+		}
+	}
 }
 
 // decodeRequest builds one request through the real envelope decoder, so a
@@ -130,54 +151,50 @@ func logHandlerWith(t *testing.T, journal *logs.Journal, file *logs.File) agentl
 // It is separate from running the handler because a request run on another
 // goroutine must do its decoding here: require stops the test goroutine and
 // may not be called from any other.
-func decodeRequest(t *testing.T, id, rawParams string) *agentlink.Request {
+func decodeRequest(t *testing.T, id string, log *wirepb.LogRequest) *agentlink.Request {
 	t.Helper()
 
-	msg := fmt.Sprintf(`{"v":1,"kind":"request","origin":"service","id":%q,"method":%q,"params":%s}`,
-		id, devicelogs.Method, rawParams)
-	env, err := protocol.Decode([]byte(msg))
+	msg, err := protocol.EncodeRequest(id, &wirepb.Request{Kind: &wirepb.Request_Log{Log: log}})
 	require.NoError(t, err)
 
-	return &agentlink.Request{
-		Origin: env.Origin,
-		ID:     env.ID,
-		Method: env.Method,
-		Params: env.Params,
-	}
+	env, err := protocol.Decode(msg)
+	require.NoError(t, err)
+
+	return &agentlink.Request{ID: env.RequestID, Arm: env.Arm, Msg: env.Request}
 }
 
 // invoke runs one request to its terminal result on the calling goroutine.
-func invoke(t *testing.T, ctx context.Context, handler agentlink.Handler, id, rawParams string) *recordingResponder {
+func invoke(t *testing.T, ctx context.Context, handler agentlink.Handler, id string, params *wirepb.LogRequest) *recordingResponder {
 	t.Helper()
 
 	out := &recordingResponder{id: id}
-	handler(ctx, decodeRequest(t, id, rawParams), out)
+	handler(ctx, decodeRequest(t, id, params), out)
 	require.True(t, out.resultSent, "a handler must always fix an outcome")
 	return out
 }
 
 // runHandler decodes raw params through the envelope and runs the handler.
-func runHandler(t *testing.T, ctx context.Context, journal *logs.Journal, rawParams string) *recordingResponder {
+func runHandler(t *testing.T, ctx context.Context, src *logs.Journal, params *wirepb.LogRequest) *recordingResponder {
 	t.Helper()
-	return invoke(t, ctx, logHandler(t, journal), testRequestID, rawParams)
+	return invoke(t, ctx, logHandler(t, src), testRequestID, params)
 }
 
-func TestHandlersImplementsOnlyTheLogMethod(t *testing.T) {
+func TestHandlersImplementsOnlyTheLogArm(t *testing.T) {
 	// The allowlist is closed. Anything outside it is refused by the link with
 	// one MethodNotSupported and never reaches a handler, so the test of that
 	// property is that the map has nothing else in it.
 	handlers := Handlers(journalReturning(t, "", "", 0), NewFileSource(log.NewPrefixLogger("test")), log.NewPrefixLogger("test"))
 	require.Len(t, handlers, 1)
-	require.Contains(t, handlers, devicelogs.Method)
+	require.Contains(t, handlers, protocol.ArmLog)
 }
 
 func TestDeviceLogsHandlerReturnsTheRequestedLines(t *testing.T) {
 	stdout := "line-1\nline-2\nline-3\n"
 
 	out := runHandler(t, context.Background(), journalReturning(t, stdout, "", 0),
-		`{"source":"journal","journal":{"units":["flightctl-agent.service"],"priority":"info"}}`)
+		logRequest(journal(func(j *wirepb.JournalParams) { j.Units = []string{"flightctl-agent.service"}; j.Priority = "info" })))
 
-	require.Equal(t, protocol.ReasonOK, out.reason)
+	require.Equal(t, protocol.CodeOK, out.code)
 	require.Equal(t, stdout, out.content())
 	require.Len(t, out.payloads, 1)
 	require.False(t, out.payloads[0].Truncated)
@@ -192,27 +209,27 @@ func TestDeviceLogsHandlerAppliesTheRenderedLineWindow(t *testing.T) {
 
 	testCases := []struct {
 		name   string
-		params string
+		params *wirepb.LogRequest
 		want   string
 	}{
 		{
 			name:   "When tailLines is given it should count back from the end",
-			params: `{"source":"journal","journal":{},"tailLines":2}`,
+			params: logRequest(func(r *wirepb.LogRequest) { r.TailLines = proto.Int64(2) }),
 			want:   "c-2\nc-3\n",
 		},
 		{
 			name:   "When tailLines and lineOffset are given it should drop the trailing offset first",
-			params: `{"source":"journal","journal":{},"tailLines":2,"lineOffset":1}`,
+			params: logRequest(func(r *wirepb.LogRequest) { r.TailLines = proto.Int64(2); r.LineOffset = proto.Int64(1) }),
 			want:   "c-1\nc-2\n",
 		},
 		{
 			name:   "When only lineOffset is given it should skip from the head",
-			params: `{"source":"journal","journal":{},"lineOffset":4}`,
+			params: logRequest(func(r *wirepb.LogRequest) { r.LineOffset = proto.Int64(4) }),
 			want:   "c-2\nc-3\n",
 		},
 		{
 			name:   "When the offset is past the end it should be an empty success",
-			params: `{"source":"journal","journal":{},"lineOffset":99}`,
+			params: logRequest(func(r *wirepb.LogRequest) { r.LineOffset = proto.Int64(99) }),
 			want:   "",
 		},
 	}
@@ -220,7 +237,7 @@ func TestDeviceLogsHandlerAppliesTheRenderedLineWindow(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			out := runHandler(t, context.Background(), journalReturning(t, stdout, "", 0), tc.params)
-			require.Equal(t, protocol.ReasonOK, out.reason)
+			require.Equal(t, protocol.CodeOK, out.code)
 			require.Equal(t, tc.want, out.content())
 		})
 	}
@@ -228,9 +245,9 @@ func TestDeviceLogsHandlerAppliesTheRenderedLineWindow(t *testing.T) {
 
 func TestDeviceLogsHandlerSendsNoDataForAnEmptySelection(t *testing.T) {
 	out := runHandler(t, context.Background(), journalReturning(t, "", "", 0),
-		`{"source":"journal","journal":{"units":["nothing-matches.service"]}}`)
+		logRequest(journal(func(j *wirepb.JournalParams) { j.Units = []string{"nothing-matches.service"} })))
 
-	require.Equal(t, protocol.ReasonOK, out.reason)
+	require.Equal(t, protocol.CodeOK, out.code)
 	require.Empty(t, out.payloads, "an empty selection is an empty success, not an empty content message")
 }
 
@@ -244,9 +261,9 @@ func TestDeviceLogsHandlerChunksLargeSnapshots(t *testing.T) {
 	}
 
 	out := runHandler(t, context.Background(), journalReturning(t, source.String(), "", 0),
-		`{"source":"journal","journal":{}}`)
+		logRequest())
 
-	require.Equal(t, protocol.ReasonOK, out.reason)
+	require.Equal(t, protocol.CodeOK, out.code)
 	require.Greater(t, len(out.payloads), 1, "a snapshot this size must span several messages")
 	require.Equal(t, source.String(), out.content(), "message boundaries must not change the content")
 
@@ -267,9 +284,9 @@ func TestDeviceLogsHandlerSplitsAnOverlongLineOnARuneBoundary(t *testing.T) {
 	source := line + "\n"
 
 	out := runHandler(t, context.Background(), journalReturning(t, source, "", 0),
-		`{"source":"journal","journal":{}}`)
+		logRequest())
 
-	require.Equal(t, protocol.ReasonOK, out.reason)
+	require.Equal(t, protocol.CodeOK, out.code)
 	require.Greater(t, len(out.payloads), 1)
 	require.Equal(t, source, out.content())
 
@@ -295,9 +312,9 @@ func TestDeviceLogsHandlerChunkBoundHoldsAgainstWorstCaseEscaping(t *testing.T) 
 	source := strings.Repeat("\x01", ContentChunkBytes*3) + "\n"
 
 	out := runHandler(t, context.Background(), journalReturning(t, source, "", 0),
-		`{"source":"journal","journal":{}}`)
+		logRequest())
 
-	require.Equal(t, protocol.ReasonOK, out.reason)
+	require.Equal(t, protocol.CodeOK, out.code)
 	require.Equal(t, source, out.content())
 	require.Greater(t, len(out.payloads), 1)
 	for i, size := range out.wireBytes {
@@ -309,33 +326,41 @@ func TestDeviceLogsHandlerChunkBoundHoldsAgainstWorstCaseEscaping(t *testing.T) 
 func TestDeviceLogsHandlerRefusesParametersItCannotServe(t *testing.T) {
 	testCases := []struct {
 		name   string
-		params string
+		params *wirepb.LogRequest
 		want   string
 	}{
 		{
-			name:   "When the parameters are malformed it should fail the request",
-			params: `{"source":"journal","journal":{},"limitBytes":100}`,
-			want:   `unknown member "limitBytes"`,
+			name: "When an offset accompanies a follow it should fail the request",
+			params: logRequest(func(r *wirepb.LogRequest) {
+				r.Follow = true
+				r.LineOffset = proto.Int64(0)
+			}),
+			want: `"line_offset" may not be combined with "follow"`,
 		},
 		{
 			name:   "When a unit pattern is outside the charset it should fail the request",
-			params: `{"source":"journal","journal":{"units":["crio[0-9].service"]}}`,
+			params: logRequest(journal(func(j *wirepb.JournalParams) { j.Units = []string{"crio[0-9].service"} })),
 			want:   "unsupported character",
 		},
 		{
 			name:   "When the priority is unknown it should fail the request",
-			params: `{"source":"journal","journal":{"priority":"verbose"}}`,
+			params: logRequest(journal(func(j *wirepb.JournalParams) { j.Priority = "verbose" })),
 			want:   "unknown priority",
 		},
 		{
-			name:   "When follow is requested it should fail the request rather than claim the method is absent",
-			params: `{"source":"journal","journal":{},"follow":true}`,
+			name:   "When follow is requested it should fail the request rather than claim the arm is absent",
+			params: logRequest(func(r *wirepb.LogRequest) { r.Follow = true }),
 			want:   "follow is not implemented",
 		},
 		{
-			name:   "When follow is requested for a file it should fail the request rather than claim the method is absent",
-			params: `{"source":"file","file":{"path":"/var/log/messages"},"follow":true}`,
-			want:   "follow is not implemented",
+			name: "When follow is requested for a file it should fail the request rather than claim the arm is absent",
+			params: func() *wirepb.LogRequest {
+				r := &wirepb.LogRequest{Source: &wirepb.LogRequest_File{
+					File: &wirepb.FileParams{Path: "/var/log/messages"}}}
+				r.Follow = true
+				return r
+			}(),
+			want: "follow is not implemented",
 		},
 	}
 
@@ -345,37 +370,37 @@ func TestDeviceLogsHandlerRefusesParametersItCannotServe(t *testing.T) {
 			// RetrievalFailed and not MethodNotSupported: the agent does
 			// implement this method, and saying otherwise would be read as a
 			// capability verdict about the whole method.
-			require.Equal(t, protocol.ReasonRetrievalFailed, out.reason)
+			require.Equal(t, protocol.CodeRetrievalFailed, out.code)
 			require.Contains(t, out.message, tc.want)
 			require.Empty(t, out.payloads, "a refused request must start no source work")
 		})
 	}
 }
 
-func TestDeviceLogsHandlerMapsDeviceFailuresOntoStatusReasons(t *testing.T) {
+func TestDeviceLogsHandlerMapsDeviceFailuresOntoOutcomeCodes(t *testing.T) {
 	testCases := []struct {
 		name     string
 		stderr   string
 		exitCode int
-		want     string
+		want     protocol.Code
 	}{
 		{
 			name:     "When the requested boot is absent it should report BootUnavailable",
 			stderr:   "Failed to look up boot -1: No such boot ID in journal",
 			exitCode: 1,
-			want:     protocol.ReasonBootUnavailable,
+			want:     protocol.CodeBootUnavailable,
 		},
 		{
 			name:     "When journalctl is missing it should report SourceNotFound",
 			stderr:   "exec: \"journalctl\": executable file not found in $PATH",
 			exitCode: 127,
-			want:     protocol.ReasonSourceNotFound,
+			want:     protocol.CodeSourceNotFound,
 		},
 		{
 			name:     "When journalctl fails for an unclassified reason it should report RetrievalFailed",
 			stderr:   "Permission denied while opening the journal",
 			exitCode: 1,
-			want:     protocol.ReasonRetrievalFailed,
+			want:     protocol.CodeRetrievalFailed,
 		},
 	}
 
@@ -383,9 +408,9 @@ func TestDeviceLogsHandlerMapsDeviceFailuresOntoStatusReasons(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			out := runHandler(t, context.Background(),
 				journalReturning(t, "", tc.stderr, tc.exitCode),
-				`{"source":"journal","journal":{"boot":"previous"}}`)
+				logRequest(journal(func(j *wirepb.JournalParams) { j.Boot = "previous" })))
 
-			require.Equal(t, tc.want, out.reason)
+			require.Equal(t, tc.want, out.code)
 			require.Empty(t, out.payloads, "a pre-content failure must arrive with no data in front of it")
 		})
 	}
@@ -409,10 +434,10 @@ func TestDeviceLogsHandlerReportsAnAgentBudgetAsDeviceTimeout(t *testing.T) {
 		agentclient.NewJournalctl(mockExec, v1beta1.Username("")),
 		logs.WithScanBudget(50*time.Millisecond))
 
-	out := runHandler(t, context.Background(), journal, `{"source":"journal","journal":{}}`)
+	out := runHandler(t, context.Background(), journal, logRequest())
 
 	// The agent's own budget, not the caller's: the caller's context is live.
-	require.Equal(t, protocol.ReasonDeviceTimeout, out.reason)
+	require.Equal(t, protocol.CodeDeviceTimeout, out.code)
 	require.Empty(t, out.payloads)
 }
 
@@ -435,11 +460,11 @@ func TestDeviceLogsHandlerReportsCancellationAsCancelled(t *testing.T) {
 	journal := logs.NewJournal(log.NewPrefixLogger("test"),
 		agentclient.NewJournalctl(mockExec, v1beta1.Username("")))
 
-	out := runHandler(t, ctx, journal, `{"source":"journal","journal":{}}`)
+	out := runHandler(t, ctx, journal, logRequest())
 
 	// Cancellation means the originator already fixed this outcome, so
 	// whatever the source reported on its way out is a consequence.
-	require.Equal(t, protocol.ReasonCancelled, out.reason)
+	require.Equal(t, protocol.CodeCancelled, out.code)
 	require.Empty(t, out.payloads)
 }
 
@@ -458,15 +483,15 @@ func TestDeviceLogsHandlerReportsAWorkingBufferOverrunRatherThanTruncating(t *te
 		agentclient.NewJournalctl(mockExec, v1beta1.Username("")),
 		logs.WithMaxBufferBytes(bufferLimit))
 
-	out := runHandler(t, context.Background(), journal, `{"source":"journal","journal":{}}`)
+	out := runHandler(t, context.Background(), journal, logRequest())
 
-	require.Equal(t, protocol.ReasonResponseTooLarge, out.reason)
+	require.Equal(t, protocol.CodeResponseTooLarge, out.code)
 	require.Empty(t, out.payloads, "the bytes that fit are never returned as a success")
 }
 
 // anyJournalParams is a request every one of the admission tests can send,
 // since none of them is about the filters.
-const anyJournalParams = `{"source":"journal","journal":{}}`
+func anyJournalParams() *wirepb.LogRequest { return logRequest() }
 
 // gatedJournal is a Journal whose journalctl invocations park inside the
 // source until the test releases them.
@@ -540,7 +565,7 @@ func (g *gatedJournal) hold(t *testing.T, ctx context.Context, handler agentlink
 
 	held := &heldRequests{results: make(chan *recordingResponder, n), count: n}
 	for i := 0; i < n; i++ {
-		req := decodeRequest(t, fmt.Sprintf("held-%02d", i), anyJournalParams)
+		req := decodeRequest(t, fmt.Sprintf("held-%02d", i), anyJournalParams())
 		out := &recordingResponder{id: req.ID}
 		go func() {
 			handler(ctx, req, out)
@@ -582,7 +607,7 @@ func TestDeviceLogsHandlerAdmitsUpToTheConcurrentSnapshotLimit(t *testing.T) {
 
 	g.releaseAll()
 	for _, out := range held.collect(t) {
-		require.Equal(t, protocol.ReasonOK, out.reason)
+		require.Equal(t, protocol.CodeOK, out.code)
 		require.Equal(t, "line\n", out.content())
 	}
 }
@@ -595,12 +620,12 @@ func TestDeviceLogsHandlerRefusesASnapshotBeyondTheConcurrentLimit(t *testing.T)
 
 	// The next request finds every slot taken. It is refused rather than
 	// queued, so this returns without the held requests having to finish.
-	out := invoke(t, context.Background(), handler, "over-limit", anyJournalParams)
+	out := invoke(t, context.Background(), handler, "over-limit", anyJournalParams())
 
 	// RetrievalFailed and not MethodNotSupported: the agent implements this
 	// method and is merely busy, and saying otherwise would be read as a
 	// capability verdict about the whole method.
-	require.Equal(t, protocol.ReasonRetrievalFailed, out.reason)
+	require.Equal(t, protocol.CodeRetrievalFailed, out.code)
 	require.Contains(t, out.message, "concurrent log snapshots")
 	require.Empty(t, out.payloads, "a refused request must send no page data")
 	require.EqualValues(t, MaxConcurrentSnapshots, g.calls.Load(),
@@ -609,7 +634,7 @@ func TestDeviceLogsHandlerRefusesASnapshotBeyondTheConcurrentLimit(t *testing.T)
 	// The refusal fails only its own request: the siblings still complete.
 	g.releaseAll()
 	for _, sibling := range held.collect(t) {
-		require.Equal(t, protocol.ReasonOK, sibling.reason)
+		require.Equal(t, protocol.CodeOK, sibling.code)
 	}
 }
 
@@ -620,13 +645,13 @@ func TestDeviceLogsHandlerReclaimsASlotWhenARequestCompletes(t *testing.T) {
 	held := g.hold(t, context.Background(), handler, MaxConcurrentSnapshots)
 	g.releaseAll()
 	for _, out := range held.collect(t) {
-		require.Equal(t, protocol.ReasonOK, out.reason)
+		require.Equal(t, protocol.CodeOK, out.code)
 	}
 
 	// The same handler, after the first set has drained: the gate is a count
 	// of what is in flight, not a budget spent once for the agent's life.
-	out := invoke(t, context.Background(), handler, "after-completion", anyJournalParams)
-	require.Equal(t, protocol.ReasonOK, out.reason)
+	out := invoke(t, context.Background(), handler, "after-completion", anyJournalParams())
+	require.Equal(t, protocol.CodeOK, out.code)
 	require.EqualValues(t, MaxConcurrentSnapshots+1, g.calls.Load())
 }
 
@@ -641,17 +666,17 @@ func TestDeviceLogsHandlerReclaimsASlotWhenARequestIsCancelled(t *testing.T) {
 	held := g.hold(t, ctx, handler, MaxConcurrentSnapshots)
 
 	// Confirm the slots really are taken before cancelling them.
-	refused := invoke(t, context.Background(), handler, "while-held", anyJournalParams)
-	require.Equal(t, protocol.ReasonRetrievalFailed, refused.reason)
+	refused := invoke(t, context.Background(), handler, "while-held", anyJournalParams())
+	require.Equal(t, protocol.CodeRetrievalFailed, refused.code)
 
 	cancel()
 	for _, out := range held.collect(t) {
-		require.Equal(t, protocol.ReasonCancelled, out.reason)
+		require.Equal(t, protocol.CodeCancelled, out.code)
 	}
 
 	g.releaseAll()
-	out := invoke(t, context.Background(), handler, "after-cancellation", anyJournalParams)
-	require.Equal(t, protocol.ReasonOK, out.reason)
+	out := invoke(t, context.Background(), handler, "after-cancellation", anyJournalParams())
+	require.Equal(t, protocol.CodeOK, out.code)
 }
 
 func TestDeviceLogsHandlerTakesNoSlotForARequestItRefusesBeforeTheSource(t *testing.T) {
@@ -662,30 +687,34 @@ func TestDeviceLogsHandlerTakesNoSlotForARequestItRefusesBeforeTheSource(t *test
 	// malformed requests would deny service as effectively as a real one.
 	testCases := []struct {
 		name   string
-		params string
-		reason string
+		params *wirepb.LogRequest
+		code   protocol.Code
 	}{
 		{
-			name:   "When the parameters are malformed it should take no slot",
-			params: `{"source":"journal","journal":{},"limitBytes":100}`,
-			reason: protocol.ReasonRetrievalFailed,
+			name: "When the parameters are malformed it should take no slot",
+			params: logRequest(func(r *wirepb.LogRequest) {
+				r.Follow = true
+				r.LineOffset = proto.Int64(0)
+			}),
+			code: protocol.CodeRetrievalFailed,
 		},
 		{
 			name:   "When follow is requested it should take no slot",
-			params: `{"source":"journal","journal":{},"follow":true}`,
-			reason: protocol.ReasonRetrievalFailed,
+			params: logRequest(func(r *wirepb.LogRequest) { r.Follow = true }),
+			code:   protocol.CodeRetrievalFailed,
 		},
 		{
-			name:   "When a file path is outside the permitted root it should take no slot",
-			params: `{"source":"file","file":{"path":"/etc/shadow"}}`,
-			reason: protocol.ReasonSourceNotPermitted,
+			name: "When a file path is outside the permitted root it should take no slot",
+			params: &wirepb.LogRequest{Source: &wirepb.LogRequest_File{
+				File: &wirepb.FileParams{Path: "/etc/shadow"}}},
+			code: protocol.CodeSourceNotPermitted,
 		},
 	}
 
 	for i, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			out := invoke(t, context.Background(), handler, fmt.Sprintf("refused-%02d", i), tc.params)
-			require.Equal(t, tc.reason, out.reason)
+			require.Equal(t, tc.code, out.code)
 		})
 	}
 	require.Zero(t, g.calls.Load(), "none of these may open a source")
@@ -694,7 +723,7 @@ func TestDeviceLogsHandlerTakesNoSlotForARequestItRefusesBeforeTheSource(t *test
 	held := g.hold(t, context.Background(), handler, MaxConcurrentSnapshots)
 	g.releaseAll()
 	for _, out := range held.collect(t) {
-		require.Equal(t, protocol.ReasonOK, out.reason)
+		require.Equal(t, protocol.CodeOK, out.code)
 	}
 }
 
@@ -707,15 +736,15 @@ func TestDeviceLogsHandlerTakesNoSlotForAnAlreadyCancelledRequest(t *testing.T) 
 
 	// The originator fixed this outcome before the handler ran, so the
 	// request is answered without opening a source and without taking a slot.
-	out := invoke(t, ctx, handler, "already-cancelled", anyJournalParams)
-	require.Equal(t, protocol.ReasonCancelled, out.reason)
+	out := invoke(t, ctx, handler, "already-cancelled", anyJournalParams())
+	require.Equal(t, protocol.CodeCancelled, out.code)
 	require.Empty(t, out.payloads)
 	require.Zero(t, g.calls.Load(), "an already-cancelled request must open no source")
 
 	held := g.hold(t, context.Background(), handler, MaxConcurrentSnapshots)
 	g.releaseAll()
 	for _, sibling := range held.collect(t) {
-		require.Equal(t, protocol.ReasonOK, sibling.reason)
+		require.Equal(t, protocol.CodeOK, sibling.code)
 	}
 }
 
@@ -723,10 +752,10 @@ func TestDeviceLogsHandlerAppliesTheLineCap(t *testing.T) {
 	stdout := "line-1\nline-2\nline-3\nline-4\nline-5\n"
 
 	out := runHandler(t, context.Background(), journalReturning(t, stdout, "", 0),
-		`{"source":"journal","journal":{},"maxLines":2}`)
+		logRequest(func(r *wirepb.LogRequest) { r.MaxLines = proto.Int64(2) }))
 
 	// A cap reached is a success, and the flag is the only thing that says so.
-	require.Equal(t, protocol.ReasonOK, out.reason)
+	require.Equal(t, protocol.CodeOK, out.code)
 	require.Equal(t, "line-1\nline-2\n", out.content())
 	require.NotEmpty(t, out.payloads)
 	require.True(t, out.payloads[len(out.payloads)-1].Truncated)
@@ -745,9 +774,9 @@ func TestDeviceLogsHandlerMarksOnlyTheFinalMessageTruncated(t *testing.T) {
 	}
 
 	out := runHandler(t, context.Background(), journalReturning(t, b.String(), "", 0),
-		`{"source":"journal","journal":{},"maxLines":100}`)
+		logRequest(func(r *wirepb.LogRequest) { r.MaxLines = proto.Int64(100) }))
 
-	require.Equal(t, protocol.ReasonOK, out.reason)
+	require.Equal(t, protocol.CodeOK, out.code)
 	require.Greater(t, len(out.payloads), 1, "the content must span several messages for this to test anything")
 	for i, payload := range out.payloads[:len(out.payloads)-1] {
 		require.False(t, payload.Truncated, "message %d is not the last one", i)
@@ -762,9 +791,9 @@ func TestDeviceLogsHandlerDoesNotMarkAnUncappedResultTruncated(t *testing.T) {
 	stdout := "line-1\nline-2\nline-3\n"
 
 	out := runHandler(t, context.Background(), journalReturning(t, stdout, "", 0),
-		`{"source":"journal","journal":{},"maxLines":3}`)
+		logRequest(func(r *wirepb.LogRequest) { r.MaxLines = proto.Int64(3) }))
 
-	require.Equal(t, protocol.ReasonOK, out.reason)
+	require.Equal(t, protocol.CodeOK, out.code)
 	require.Equal(t, stdout, out.content())
 	for _, payload := range out.payloads {
 		require.False(t, payload.Truncated)
@@ -817,21 +846,13 @@ func TestContentBytesCountsDecodedTextOnly(t *testing.T) {
 
 // runHandlerAtCeiling runs the real handler with the byte ceiling lowered, so
 // the boundary can be crossed without composing a hundred mebibytes.
-func runHandlerAtCeiling(t *testing.T, journal *logs.Journal, rawParams string, ceiling int64) *recordingResponder {
+func runHandlerAtCeiling(t *testing.T, src *logs.Journal, params *wirepb.LogRequest, ceiling int64) *recordingResponder {
 	t.Helper()
 
-	msg := fmt.Sprintf(`{"v":1,"kind":"request","origin":"service","id":%q,"method":%q,"params":%s}`,
-		testRequestID, devicelogs.Method, rawParams)
-	env, err := protocol.Decode([]byte(msg))
-	require.NoError(t, err)
-
-	out := &recordingResponder{id: env.ID}
-	deviceLogsHandler(journal, NewFileSource(log.NewPrefixLogger("test")), log.NewPrefixLogger("test"), ceiling)(context.Background(), &agentlink.Request{
-		Origin: env.Origin,
-		ID:     env.ID,
-		Method: env.Method,
-		Params: env.Params,
-	}, out)
+	req := decodeRequest(t, testRequestID, params)
+	out := &recordingResponder{id: req.ID}
+	deviceLogsHandler(src, NewFileSource(log.NewPrefixLogger("test")),
+		log.NewPrefixLogger("test"), ceiling)(context.Background(), req, out)
 	require.True(t, out.resultSent, "a handler must always fix an outcome")
 	return out
 }
@@ -844,17 +865,17 @@ func TestDeviceLogsHandlerByteCeilingBoundary(t *testing.T) {
 
 	t.Run("When the response is exactly the ceiling it should succeed", func(t *testing.T) {
 		out := runHandlerAtCeiling(t, journalReturning(t, stdout, "", 0),
-			`{"source":"journal","journal":{}}`, exact)
+			logRequest(), exact)
 
-		require.Equal(t, protocol.ReasonOK, out.reason)
+		require.Equal(t, protocol.CodeOK, out.code)
 		require.Equal(t, stdout, out.content())
 	})
 
 	t.Run("When the response is one byte past the ceiling it should fail", func(t *testing.T) {
 		out := runHandlerAtCeiling(t, journalReturning(t, stdout, "", 0),
-			`{"source":"journal","journal":{}}`, exact-1)
+			logRequest(), exact-1)
 
-		require.Equal(t, protocol.ReasonResponseTooLarge, out.reason)
+		require.Equal(t, protocol.CodeResponseTooLarge, out.code)
 		require.Empty(t, out.payloads, "a response past the ceiling is a failure, never a shorter success")
 	})
 }
@@ -866,9 +887,9 @@ func TestDeviceLogsHandlerByteCeilingIsAFailureAndNotATruncation(t *testing.T) {
 	stdout := "aaaaaaaa\nbbbbbbbb\ncccccccc\ndddddddd\n"
 
 	out := runHandlerAtCeiling(t, journalReturning(t, stdout, "", 0),
-		`{"source":"journal","journal":{},"maxLines":2}`, 8)
+		logRequest(func(r *wirepb.LogRequest) { r.MaxLines = proto.Int64(2) }), 8)
 
-	require.Equal(t, protocol.ReasonResponseTooLarge, out.reason)
+	require.Equal(t, protocol.CodeResponseTooLarge, out.code)
 	require.Empty(t, out.payloads)
 	for _, payload := range out.payloads {
 		require.False(t, payload.Truncated, "truncated marks a success and never a ceiling failure")
@@ -885,24 +906,24 @@ func TestDeviceLogsHandlerByteCeilingCountsOnlyWhatIsReturned(t *testing.T) {
 	}
 
 	out := runHandlerAtCeiling(t, journalReturning(t, b.String(), "", 0),
-		`{"source":"journal","journal":{},"maxLines":2}`, 18)
+		logRequest(func(r *wirepb.LogRequest) { r.MaxLines = proto.Int64(2) }), 18)
 
-	require.Equal(t, protocol.ReasonOK, out.reason)
+	require.Equal(t, protocol.CodeOK, out.code)
 	require.Equal(t, "aaaaaaaa\naaaaaaaa\n", out.content())
 	require.True(t, out.payloads[len(out.payloads)-1].Truncated)
 }
 
-func TestDeviceLogsHandlerByteCeilingIgnoresEscapingCost(t *testing.T) {
-	// Each line is one tab, which costs one decoded byte and two on the wire.
-	// Four lines are 8 decoded bytes and would be 12 escaped. A ceiling of 8
-	// admits them, because the ceiling counts what the caller asked for and
-	// not how the transport spells it.
+func TestDeviceLogsHandlerByteCeilingIgnoresFramingCost(t *testing.T) {
+	// Each line is one tab and its terminator: 8 decoded bytes in all, which
+	// the envelope and its members then frame into a larger message. A
+	// ceiling of 8 admits them, because the ceiling counts the text a caller
+	// asked for and not how the transport frames it.
 	stdout := "\t\n\t\n\t\n\t\n"
 
 	out := runHandlerAtCeiling(t, journalReturning(t, stdout, "", 0),
-		`{"source":"journal","journal":{}}`, 8)
+		logRequest(), 8)
 
-	require.Equal(t, protocol.ReasonOK, out.reason)
+	require.Equal(t, protocol.CodeOK, out.code)
 	require.Equal(t, stdout, out.content())
 }
 
@@ -917,33 +938,33 @@ func TestDeviceLogsHandlerByteCeilingIgnoresEscapingCost(t *testing.T) {
 func TestDeviceLogsFileDispatch(t *testing.T) {
 	testCases := []struct {
 		name   string
-		params string
-		reason string
+		params *wirepb.LogRequest
+		code   protocol.Code
 	}{
 		{
 			name:   "When the path is outside the permitted root it should be refused as not permitted",
-			params: `{"source":"file","file":{"path":"/etc/shadow"}}`,
-			reason: protocol.ReasonSourceNotPermitted,
+			params: fileRequestFor("/etc/shadow"),
+			code:   protocol.CodeSourceNotPermitted,
 		},
 		{
 			name:   "When the path carries a parent segment it should be refused as not permitted",
-			params: `{"source":"file","file":{"path":"/var/log/../../etc/shadow"}}`,
-			reason: protocol.ReasonSourceNotPermitted,
+			params: fileRequestFor("/var/log/../../etc/shadow"),
+			code:   protocol.CodeSourceNotPermitted,
 		},
 		{
 			name:   "When the path only looks like the permitted root it should be refused as not permitted",
-			params: `{"source":"file","file":{"path":"/var/logger/messages"}}`,
-			reason: protocol.ReasonSourceNotPermitted,
+			params: fileRequestFor("/var/logger/messages"),
+			code:   protocol.CodeSourceNotPermitted,
 		},
 		{
 			name:   "When the path is relative it should be refused as not permitted",
-			params: `{"source":"file","file":{"path":"relative/messages"}}`,
-			reason: protocol.ReasonSourceNotPermitted,
+			params: fileRequestFor("relative/messages"),
+			code:   protocol.CodeSourceNotPermitted,
 		},
 		{
 			name:   "When the file does not exist it should be refused as not found",
-			params: `{"source":"file","file":{"path":"/var/log/flightctl-absent-fixture-fcc1f0c3.log"}}`,
-			reason: protocol.ReasonSourceNotFound,
+			params: fileRequestFor("/var/log/flightctl-absent-fixture-fcc1f0c3.log"),
+			code:   protocol.CodeSourceNotFound,
 		},
 	}
 	for _, tc := range testCases {
@@ -954,7 +975,7 @@ func TestDeviceLogsFileDispatch(t *testing.T) {
 			handler(context.Background(), decodeRequest(t, testRequestID, tc.params), out)
 
 			require.True(out.resultSent)
-			require.Equal(tc.reason, out.reason)
+			require.Equal(tc.code, out.code)
 			require.Empty(out.payloads, "a refused request must send no content")
 		})
 	}
@@ -971,10 +992,10 @@ func TestDeviceLogsFileRejectsADirectory(t *testing.T) {
 	out := &recordingResponder{id: testRequestID}
 	handler := logHandler(t, journalReturning(t, "", "", 0))
 	handler(context.Background(),
-		decodeRequest(t, testRequestID, `{"source":"file","file":{"path":"`+logs.PermittedFileRoot+`"}}`), out)
+		decodeRequest(t, testRequestID, fileRequestFor(logs.PermittedFileRoot)), out)
 
 	require.True(out.resultSent)
-	require.Equal(protocol.ReasonSourceNotRegularFile, out.reason)
+	require.Equal(protocol.CodeSourceNotRegularFile, out.code)
 	require.Empty(out.payloads)
 }
 
@@ -986,9 +1007,18 @@ func TestDeviceLogsFileFollowIsNotImplemented(t *testing.T) {
 	out := &recordingResponder{id: testRequestID}
 	handler := logHandler(t, journalReturning(t, "", "", 0))
 	handler(context.Background(),
-		decodeRequest(t, testRequestID, `{"source":"file","follow":true,"file":{"path":"/var/log/messages"}}`), out)
+		decodeRequest(t, testRequestID, func() *wirepb.LogRequest {
+			r := fileRequestFor("/var/log/messages")
+			r.Follow = true
+			return r
+		}()), out)
 
 	require.True(out.resultSent)
-	require.Equal(protocol.ReasonRetrievalFailed, out.reason)
+	require.Equal(protocol.CodeRetrievalFailed, out.code)
 	require.Contains(out.message, "follow")
+}
+
+// fileRequestFor builds a file log request for the given path.
+func fileRequestFor(path string) *wirepb.LogRequest {
+	return &wirepb.LogRequest{Source: &wirepb.LogRequest_File{File: &wirepb.FileParams{Path: path}}}
 }

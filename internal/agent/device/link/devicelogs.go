@@ -16,24 +16,23 @@ import (
 	"github.com/flightctl/flightctl/pkg/log"
 )
 
-// ContentChunkBytes bounds how much decoded log text rides in one data
-// message.
+// ContentChunkBytes bounds how much log text rides in one response.
 //
 // It is an implementation-owned constant inside the agent: not negotiated, not
 // configurable, and not a result limit. It never shortens, caps or terminates
-// a result -- a snapshot larger than one chunk is sent as several data
-// messages and is the same snapshot.
+// a result -- a snapshot larger than one chunk is sent as several responses
+// and is the same snapshot.
 //
-// It is sized against the *escaped* form, because a JSON string expands under
-// escaping by up to six bytes per input byte for control characters written as
-// \u00XX. Six times this constant is 192 KiB, which leaves the envelope's
-// routing members and the payload's own keys comfortable room inside the
-// 256 KiB composing bound, so a legitimate chunk can never be refused before
-// the write and can never approach the peer's read limit.
+// A protobuf string is length-delimited UTF-8, so content costs its own bytes
+// plus a tag and a length varint and nothing expands under escaping. This
+// constant therefore sits an order of magnitude below the 256 KiB composing
+// bound, which leaves the envelope's own members room many times over: a
+// legitimate chunk can never be refused before the write and can never
+// approach the peer's read limit.
 const ContentChunkBytes = 32 << 10
 
-// MaxConcurrentSnapshots bounds how many device.logs.get requests may hold a
-// log source open on this device at once.
+// MaxConcurrentSnapshots bounds how many log requests may hold a log source
+// open on this device at once.
 //
 // The link starts one worker per accepted request, and each admitted worker
 // holds its own source -- a journalctl invocation and the rendered candidate
@@ -49,17 +48,17 @@ const ContentChunkBytes = 32 << 10
 // refused before any source is opened.
 const MaxConcurrentSnapshots = 4
 
-// Handlers returns the closed, compiled-in allowlist of methods the agent
+// Handlers returns the closed, compiled-in allowlist of request arms the agent
 // implements in the responder role.
 //
-// Keying by method alone would be wrong, but the link supplies the other half:
-// a request may only arrive from the endpoint its origin names, and the agent's
-// peer is the service, so every request reaching a handler here is
+// The allowlist supplies only half the restriction; the link supplies the
+// other half. A handler runs only for a request the peer originated, and the
+// agent's peer is the service, so every request reaching a handler here is
 // service-originated by construction. There is no path by which the agent is
-// asked to take the originator role for one of these methods.
-func Handlers(journal *logs.Journal, file *logs.File, logger *log.PrefixLogger) map[string]link.Handler {
-	return map[string]link.Handler{
-		devicelogs.Method: deviceLogsHandler(journal, file, logger, devicelogs.ResponseByteCeiling),
+// asked to take the requester role for one of these arms.
+func Handlers(journal *logs.Journal, file *logs.File, logger *log.PrefixLogger) map[protocol.Arm]link.Handler {
+	return map[protocol.Arm]link.Handler{
+		protocol.ArmLog: deviceLogsHandler(journal, file, logger, devicelogs.ResponseByteCeiling),
 	}
 }
 
@@ -67,16 +66,16 @@ func Handlers(journal *logs.Journal, file *logs.File, logger *log.PrefixLogger) 
 // from, sized by the transport constants above.
 //
 // The sizing lives here rather than at the composition root because both
-// numbers are facts about this wire: the chunk has to fit the link's message
-// bound once escaped, and the ceiling is the profile's. Choosing them anywhere
-// else is how the source and the transport drift apart.
+// numbers are facts about this wire: the chunk has to fit inside the link's
+// composing bound once framed, and the ceiling is the profile's. Choosing
+// them anywhere else is how the source and the transport drift apart.
 func NewFileSource(logger *log.PrefixLogger) *logs.File {
 	return logs.NewFile(logger,
 		logs.WithChunkBytes(ContentChunkBytes),
 		logs.WithMaxContentBytes(devicelogs.ResponseByteCeiling))
 }
 
-// deviceLogsHandler runs one device.logs.get request to a terminal result.
+// deviceLogsHandler runs one log request to a terminal result.
 //
 // It owns its request and nothing else: it never touches the link, never
 // observes a sibling, and returns when its context is cancelled. The one thing
@@ -98,22 +97,22 @@ func deviceLogsHandler(journal *logs.Journal, file *logs.File, logger *log.Prefi
 	snapshots := make(chan struct{}, MaxConcurrentSnapshots)
 
 	return func(ctx context.Context, req *link.Request, out link.Responder) {
-		params, err := devicelogs.DecodeParams(req.Params)
+		params, err := devicelogs.DecodeRequest(req.Msg.GetLog())
 		if err != nil {
 			// A parameter fault is request-scoped and starts no source work.
-			logger.Debugf("Agent link: rejecting %s for %s: %v", req.Method, req.ID, err)
-			respond(out, logger, protocol.ReasonRetrievalFailed, err.Error())
+			logger.Debugf("Agent link: rejecting %s request %s: %v", req.Arm, req.ID, err)
+			respond(out, logger, protocol.CodeRetrievalFailed, err.Error())
 			return
 		}
 
 		// One capability this build does not have. It is refused as
-		// RetrievalFailed rather than MethodNotSupported: that reason means
-		// "this responder does not implement this method", and answering it
-		// for a method the agent does implement would tell the service this
-		// agent cannot serve logs at all, which is false and would be read as
-		// a capability verdict.
+		// RetrievalFailed rather than MethodNotSupported: that code means
+		// "this responder does not implement this arm", and answering it for
+		// an arm the agent does implement would tell the service this agent
+		// cannot serve logs at all, which is false and would be read as a
+		// capability verdict.
 		if params.Follow {
-			respond(out, logger, protocol.ReasonRetrievalFailed, "follow is not implemented by this agent")
+			respond(out, logger, protocol.CodeRetrievalFailed, "follow is not implemented by this agent")
 			return
 		}
 
@@ -126,9 +125,10 @@ func deviceLogsHandler(journal *logs.Journal, file *logs.File, logger *log.Prefi
 		if params.Source == devicelogs.SourceFile {
 			fileReq = fileRequest(params)
 			if err := fileReq.Validate(); err != nil {
-				reason := reasonFor(ctx, err)
-				logger.Debugf("Agent link: rejecting %s for %s with %s: %v", req.Method, req.ID, reason, err)
-				respond(out, logger, reason, err.Error())
+				code := codeFor(ctx, err)
+				logger.Debugf("Agent link: rejecting %s request %s with %s: %v",
+					req.Arm, req.ID, protocol.CodeName(code), err)
+				respond(out, logger, code, err.Error())
 				return
 			}
 		}
@@ -139,7 +139,7 @@ func deviceLogsHandler(journal *logs.Journal, file *logs.File, logger *log.Prefi
 		// a slot to discover that would let a cancelled burst crowd out live
 		// requests.
 		if ctx.Err() != nil {
-			respond(out, logger, protocol.ReasonCancelled, ctx.Err().Error())
+			respond(out, logger, protocol.CodeCancelled, ctx.Err().Error())
 			return
 		}
 
@@ -157,9 +157,9 @@ func deviceLogsHandler(journal *logs.Journal, file *logs.File, logger *log.Prefi
 			// has left.
 			defer func() { <-snapshots }()
 		default:
-			logger.Debugf("Agent link: refusing %s for %s: %d journal snapshots are already in flight",
-				req.Method, req.ID, MaxConcurrentSnapshots)
-			respond(out, logger, protocol.ReasonRetrievalFailed,
+			logger.Debugf("Agent link: refusing %s request %s: %d journal snapshots are already in flight",
+				req.Arm, req.ID, MaxConcurrentSnapshots)
+			respond(out, logger, protocol.CodeRetrievalFailed,
 				fmt.Sprintf("device is already serving %d concurrent log snapshots", MaxConcurrentSnapshots))
 			return
 		}
@@ -171,9 +171,10 @@ func deviceLogsHandler(journal *logs.Journal, file *logs.File, logger *log.Prefi
 
 		snapshot, err := journal.Snapshot(ctx, journalRequest(params))
 		if err != nil {
-			reason := reasonFor(ctx, err)
-			logger.Debugf("Agent link: %s for %s failed with %s: %v", req.Method, req.ID, reason, err)
-			respond(out, logger, reason, err.Error())
+			code := codeFor(ctx, err)
+			logger.Debugf("Agent link: %s request %s failed with %s: %v",
+				req.Arm, req.ID, protocol.CodeName(code), err)
+			respond(out, logger, code, err.Error())
 			return
 		}
 
@@ -186,8 +187,8 @@ func deviceLogsHandler(journal *logs.Journal, file *logs.File, logger *log.Prefi
 		// HTTP status rather than a prefix of a response it must not read as
 		// a success.
 		if total := contentBytes(snapshot.Lines); total > ceiling {
-			logger.Debugf("Agent link: %s for %s exceeds the byte ceiling at %d bytes", req.Method, req.ID, total)
-			respond(out, logger, protocol.ReasonResponseTooLarge,
+			logger.Debugf("Agent link: %s request %s exceeds the byte ceiling at %d bytes", req.Arm, req.ID, total)
+			respond(out, logger, protocol.CodeResponseTooLarge,
 				fmt.Sprintf("the response would carry %d bytes of log text, and the maximum is %d",
 					total, ceiling))
 			return
@@ -204,11 +205,11 @@ func deviceLogsHandler(journal *logs.Journal, file *logs.File, logger *log.Prefi
 			// originator fixes this request's outcome on its own side rather
 			// than hearing it from here.
 			logger.Warnf("Agent link: could not send log content for %s: %v", req.ID, err)
-			respond(out, logger, protocol.ReasonRetrievalFailed, "sending log content failed")
+			respond(out, logger, protocol.CodeRetrievalFailed, "sending log content failed")
 			return
 		}
 
-		respond(out, logger, protocol.ReasonOK, "")
+		respond(out, logger, protocol.CodeOK, "")
 	}
 }
 
@@ -231,16 +232,13 @@ var errSendFailed = stderrors.New("sending log content failed")
 func serveFile(ctx context.Context, file *logs.File, req logs.FileRequest,
 	out link.Responder, logger *log.PrefixLogger, id string) {
 	sink := func(chunk logs.Chunk) error {
-		payload, err := devicelogs.EncodePayload(devicelogs.Payload{
+		resp := devicelogs.EncodeResponse(devicelogs.Payload{
 			Content:         chunk.Content,
 			BacklogComplete: chunk.BacklogComplete,
 			Truncated:       chunk.Truncated,
 			Rotated:         chunk.Rotated,
 		})
-		if err != nil {
-			return fmt.Errorf("encoding log content: %w", err)
-		}
-		if err := out.Data(payload); err != nil {
+		if err := out.Data(resp); err != nil {
 			return fmt.Errorf("%w: %w", errSendFailed, err)
 		}
 		return nil
@@ -252,15 +250,16 @@ func serveFile(ctx context.Context, file *logs.File, req logs.FileRequest,
 			// request; if that write fails too the link is ending, and the
 			// originator fixes this request's outcome on its own side.
 			logger.Warnf("Agent link: could not send log content for %s: %v", id, err)
-			respond(out, logger, protocol.ReasonRetrievalFailed, "sending log content failed")
+			respond(out, logger, protocol.CodeRetrievalFailed, "sending log content failed")
 			return
 		}
-		reason := reasonFor(ctx, err)
-		logger.Debugf("Agent link: %s for %s failed with %s: %v", devicelogs.Method, id, reason, err)
-		respond(out, logger, reason, err.Error())
+		code := codeFor(ctx, err)
+		logger.Debugf("Agent link: %s request %s failed with %s: %v",
+			protocol.ArmLog, id, protocol.CodeName(code), err)
+		respond(out, logger, code, err.Error())
 		return
 	}
-	respond(out, logger, protocol.ReasonOK, "")
+	respond(out, logger, protocol.CodeOK, "")
 }
 
 // fileRequest maps the decoded wire parameters onto a file request.
@@ -304,67 +303,67 @@ func journalRequest(p *devicelogs.Params) logs.JournalRequest {
 	return req
 }
 
-// reasonFor maps a retrieval failure onto the status reason the originator
-// sees. Anything unrecognised is the generic failure: a reason is a contract
-// with the REST layer above, so a new device-side error must be mapped
-// deliberately rather than guessed at from its text.
-func reasonFor(ctx context.Context, err error) string {
+// codeFor maps a retrieval failure onto the outcome code the requester sees.
+// Anything unrecognised is the generic failure: a code is a contract with the
+// REST layer above, so a new device-side error must be mapped deliberately
+// rather than guessed at from its text.
+func codeFor(ctx context.Context, err error) protocol.Code {
 	// Checked first, and from the context rather than the error: cancellation
-	// means the originator already fixed this request's outcome, so whatever
+	// means the requester already fixed this request's outcome, so whatever
 	// the source reported on its way out is a consequence and not the cause.
 	if ctx.Err() != nil {
-		return protocol.ReasonCancelled
+		return protocol.CodeCancelled
 	}
 
 	switch {
 	case stderrors.Is(err, errors.ErrLogInvalidParameters):
-		return protocol.ReasonRetrievalFailed
+		return protocol.CodeRetrievalFailed
 	case stderrors.Is(err, errors.ErrLogBootUnavailable):
-		return protocol.ReasonBootUnavailable
+		return protocol.CodeBootUnavailable
 	case stderrors.Is(err, errors.ErrLogBufferExceeded):
-		return protocol.ReasonResponseTooLarge
+		return protocol.CodeResponseTooLarge
 	case stderrors.Is(err, errors.ErrLogScanIncomplete):
 		// Both ways the scan can run out of room -- the wall-clock budget and
-		// the entry budget -- arrive here. They are one reason to the caller
+		// the entry budget -- arrive here. They are one code to the caller
 		// because the remedy is the same, a narrower filter or a smaller page;
-		// the status message is what separates them for an operator.
-		return protocol.ReasonDeviceTimeout
+		// the result message is what separates them for an operator.
+		return protocol.CodeDeviceTimeout
 	case stderrors.Is(err, errors.ErrNotFound):
-		return protocol.ReasonSourceNotFound
+		return protocol.CodeSourceNotFound
 	case stderrors.Is(err, errors.ErrLogSourceNotPermitted):
-		return protocol.ReasonSourceNotPermitted
+		return protocol.CodeSourceNotPermitted
 	case stderrors.Is(err, errors.ErrLogSourceNotRegularFile):
-		return protocol.ReasonSourceNotRegularFile
+		return protocol.CodeSourceNotRegularFile
 	case stderrors.Is(err, errors.ErrLogSourceNotTextEncoded):
-		return protocol.ReasonSourceNotTextEncoded
+		return protocol.CodeSourceNotTextEncoded
 	case stderrors.Is(err, errors.ErrLogSourceNotReadable):
-		return protocol.ReasonSourceNotReadable
+		return protocol.CodeSourceNotReadable
 	default:
-		return protocol.ReasonRetrievalFailed
+		return protocol.CodeRetrievalFailed
 	}
 }
 
 // respond fixes the request's outcome. A failure here means the link is
 // ending; the endpoint fails every request still on it, so there is nothing
 // further this handler can usefully do.
-func respond(out link.Responder, logger *log.PrefixLogger, reason, message string) {
-	if err := out.Result(reason, message); err != nil {
-		logger.Debugf("Agent link: could not send %s result: %v", reason, err)
+func respond(out link.Responder, logger *log.PrefixLogger, code protocol.Code, message string) {
+	if err := out.Result(code, message); err != nil {
+		logger.Debugf("Agent link: could not send %s result: %v", protocol.CodeName(code), err)
 	}
 }
 
-// emitContent sends the snapshot as one or more data messages.
+// emitContent sends the snapshot as one or more responses.
 //
-// Each line is written with its terminator, so every message ends on a newline
+// Each line is written with its terminator, so every chunk ends on a newline
 // boundary and no reader has to buffer waiting for one. A single logical line
-// longer than one chunk is the exception and is split across messages on a
-// UTF-8 rune boundary, never mid-code-point; the message that carries its
-// first part does not end with a newline, which is exactly how a continuation
-// is marked. Message boundaries are invisible either way: the lines a caller
+// longer than one chunk is the exception and is split across chunks on a
+// UTF-8 rune boundary, never mid-code-point; the chunk that carries its first
+// part does not end with a newline, which is exactly how a continuation is
+// marked. Chunk boundaries are invisible either way: the lines a caller
 // reconstitutes are the lines the source rendered.
 //
-// An empty snapshot sends no data message at all. The result alone says the
-// filtered selection was empty, which a zero-length content message would say
+// An empty snapshot sends no content at all. The result alone says the
+// filtered selection was empty, which a zero-length content chunk would say
 // no more clearly and a reader would have to distinguish from a flag-only one.
 //
 // truncated marks the line cap, and it rides on the final message rather than
@@ -385,14 +384,10 @@ func emitContent(out link.Responder, lines []string, truncated bool) error {
 	haveHeld := false
 
 	send := func(content string, last bool) error {
-		payload, err := devicelogs.EncodePayload(devicelogs.Payload{
+		return out.Data(devicelogs.EncodeResponse(devicelogs.Payload{
 			Content:   content,
 			Truncated: truncated && last,
-		})
-		if err != nil {
-			return fmt.Errorf("encoding log content: %w", err)
-		}
-		return out.Data(payload)
+		}))
 	}
 
 	flush := func() error {
