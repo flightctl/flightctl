@@ -145,61 +145,59 @@ A `response` is terminal only when it carries `result`. A content arm is never
 terminal, including a log chunk whose `backlog_complete` is set: that reports
 a position in the stream, not an outcome.
 
-## Methods
+## Request arms
 
-A method is resolved against a closed, compiled-in allowlist **after** the
-envelope and **before** its parameters. That order is what makes
-`MethodNotSupported` reachable: under the strict unknown-member rule the
-`params` of an unimplemented method is a shape the endpoint cannot validate,
-so deciding `params` first would report every future method as a failure.
+An arm is resolved against a closed, compiled-in allowlist **after** the
+envelope and **before** the arm's own body. That order is what makes
+`MethodNotSupported` reachable: the body of an unimplemented arm is a shape
+the endpoint cannot validate, so deciding the body first would report every
+future arm as a failure.
 
-**The allowlist is keyed by method *and* responder role, never by method
-alone.** The sender-role check supplies the second half: a `request` may only
-arrive from the endpoint its `origin` names, so a request reaching an agent
-handler is service-originated by construction.
+**The allowlist belongs to one endpoint, not to the link.** The correlation
+rules supply the second half: a handler runs only for a request the peer
+originated, so a request reaching an agent handler is service-originated by
+construction.
 
-| Method | Responder | Originator |
+| Arm | Responder | Requester |
 |---|---|---|
-| `device.logs.get` | agent | service |
+| `log` | agent | service |
 
-`device.logs.get` asked of the *service* — a `request` naming it with
-`"origin":"agent"` — would be asking the control plane to read logs from its
-own host. No endpoint implements that pairing, so it is answered with one
-`MethodNotSupported`: no source is opened, no RBAC decision is taken and it
-maps onto no REST path. A responder matching the method string alone would
-turn this envelope into a way to read control-plane host logs over a device
-link.
+The `log` arm asked of the *service* would be asking the control plane to read
+logs from its own host. The service implements no arm, so such a request is
+answered with one `MethodNotSupported`: no source is opened, no RBAC decision
+is taken and it maps onto no REST path. An endpoint that answered an arm
+regardless of which side was asked would turn this envelope into a way to read
+control-plane host logs over a device link.
 
-The method schema lives in `internal/agentlink/devicelogs` and versions
-separately from the envelope. Adding a method, or extending one, is not an
-envelope change and involves no subprotocol bump; the envelope only has to
-carry a method name, a `params` object and a `payload` object, and knows
-nothing about what is in them.
+The arm's semantics live in `internal/agentlink/devicelogs` and version
+separately from the envelope. Adding an arm, or extending one, is not an
+envelope change and involves no subprotocol bump.
 
-### Status reasons
+### Outcome codes
 
-The reason set is closed and compiled in, and both ends are built from the
-same constant. It is deliberately the set the implemented methods can
-actually produce rather than every reason the design anticipates: a reason no
-responder sends is one no originator has to decide what to do with.
+The code set is the schema's enumeration, and both ends are built from it. It
+is deliberately the set the implemented arms can actually produce rather than
+every outcome the design anticipates: a code no responder sends is one no
+requester has to decide what to do with. `RESULT_CODE_UNSPECIFIED` is never a
+valid outcome.
 
-| Reason | Meaning |
+| Code | Meaning |
 |---|---|
-| `OK` | Success. Sent after any final data message for the same request |
-| `Cancelled` | Confirms that a cancelled request stopped its work |
-| `MethodNotSupported` | This responder does not implement this method in the role asked of it |
-| `RetrievalFailed` | Generic request-scoped failure: a malformed request, parameters the responder will not act on, or a device-side fault with no more specific reason |
-| `SourceNotFound` | The named source does not exist |
-| `BootUnavailable` | The requested boot is not present in the journal |
-| `DeviceTimeout` | The agent's own budget for assembling the response expired |
-| `ResponseTooLarge` | The response would exceed a fixed byte ceiling. A stated failure, never a silent truncation |
+| `OK` | Success. Sent after any final content chunk for the same request |
+| `CANCELLED` | Confirms that a cancelled request stopped its work |
+| `METHOD_NOT_SUPPORTED` | This responder does not implement the arm asked of it |
+| `RETRIEVAL_FAILED` | Generic request-scoped failure: a malformed request, parameters the responder will not act on, or a device-side fault with no more specific code |
+| `SOURCE_NOT_FOUND` | The named source does not exist |
+| `BOOT_UNAVAILABLE` | The requested boot is not present in the journal |
+| `DEVICE_TIMEOUT` | The agent's own budget for assembling the response expired |
+| `RESPONSE_TOO_LARGE` | The response would exceed a fixed byte ceiling. A stated failure, never a silent truncation |
 
 Two of these are capability-shaped and must not be confused.
-`MethodNotSupported` is a verdict about the **method**, and a future REST layer
+`METHOD_NOT_SUPPORTED` is a verdict about the **arm**, and a future REST layer
 is expected to read it as "this agent cannot serve logs at all". A capability
-the agent lacks *within* a method it does implement — following a live stream,
+the agent lacks *within* an arm it does implement — following a live stream,
 or the file source, neither of which this build has — is therefore
-`RetrievalFailed`, not `MethodNotSupported`.
+`RETRIEVAL_FAILED`, not `METHOD_NOT_SUPPORTED`.
 
 ## Lifecycle
 
