@@ -67,7 +67,7 @@ func TestInitialization(t *testing.T) {
 			) {
 				gomock.InOrder(
 					mockExecutor.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "--version").Return("podman version 5.4.2", "", 0),
-					mockSpecManager.EXPECT().Ensure().Return(nil),
+					mockSpecManager.EXPECT().Ensure(gomock.Any()).Return(nil),
 					mockStatusManager.EXPECT().Collect(gomock.Any()).Return(nil),
 					mockStatusManager.EXPECT().Get(gomock.Any()).Return(&v1beta1.DeviceStatus{}),
 					mockLifecycleInitializer.EXPECT().Initialize(gomock.Any(), gomock.Any()).Return(nil),
@@ -103,7 +103,7 @@ func TestInitialization(t *testing.T) {
 				bootedOSVersion := "2.0.0"
 				gomock.InOrder(
 					mockExecutor.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "--version").Return("podman version 5.4.2", "", 0),
-					mockSpecManager.EXPECT().Ensure().Return(nil),
+					mockSpecManager.EXPECT().Ensure(gomock.Any()).Return(nil),
 					mockStatusManager.EXPECT().Collect(gomock.Any()).Return(nil),
 					mockStatusManager.EXPECT().Get(gomock.Any()).Return(&v1beta1.DeviceStatus{}),
 					mockLifecycleInitializer.EXPECT().Initialize(gomock.Any(), gomock.Any()).Return(nil),
@@ -136,7 +136,7 @@ func TestInitialization(t *testing.T) {
 			) {
 				gomock.InOrder(
 					mockExecutor.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "--version").Return("podman version 5.4.2", "", 0),
-					mockSpecManager.EXPECT().Ensure().Return(nil),
+					mockSpecManager.EXPECT().Ensure(gomock.Any()).Return(nil),
 					mockStatusManager.EXPECT().Collect(gomock.Any()).Return(nil),
 					mockStatusManager.EXPECT().Get(gomock.Any()).Return(&v1beta1.DeviceStatus{}),
 					mockLifecycleInitializer.EXPECT().Initialize(gomock.Any(), gomock.Any()).Return(nil),
@@ -1015,7 +1015,7 @@ func TestBootstrapInitializePostEnrollmentOrdering(t *testing.T) {
 				// Verify the ordering: SetClient → waitEnrollmentHooks → ShouldApplyOSImageUpdate (ensureBootstrap)
 				gomock.InOrder(
 					mockExecutor.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "--version").Return("podman version 5.4.2", "", 0),
-					mockSpecManager.EXPECT().Ensure().Return(nil),
+					mockSpecManager.EXPECT().Ensure(gomock.Any()).Return(nil),
 					mockStatusManager.EXPECT().Collect(gomock.Any()).Return(nil),
 					mockStatusManager.EXPECT().Get(gomock.Any()).Return(&v1beta1.DeviceStatus{}),
 					mockLifecycleInitializer.EXPECT().Initialize(gomock.Any(), gomock.Any()).Return(nil),
@@ -1057,7 +1057,7 @@ func TestBootstrapInitializePostEnrollmentOrdering(t *testing.T) {
 			) {
 				gomock.InOrder(
 					mockExecutor.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "--version").Return("podman version 5.4.2", "", 0),
-					mockSpecManager.EXPECT().Ensure().Return(nil),
+					mockSpecManager.EXPECT().Ensure(gomock.Any()).Return(nil),
 					mockStatusManager.EXPECT().Collect(gomock.Any()).Return(nil),
 					mockStatusManager.EXPECT().Get(gomock.Any()).Return(&v1beta1.DeviceStatus{}),
 					mockLifecycleInitializer.EXPECT().Initialize(gomock.Any(), gomock.Any()).Return(nil),
@@ -1165,7 +1165,7 @@ func setupSavedRollbackFailure(
 ) {
 	gomock.InOrder(
 		mockExecutor.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "--version").Return("podman version 5.4.2", "", 0),
-		mockSpecManager.EXPECT().Ensure().Return(nil),
+		mockSpecManager.EXPECT().Ensure(gomock.Any()).Return(nil),
 		mockStatusManager.EXPECT().Collect(gomock.Any()).Return(nil),
 		mockStatusManager.EXPECT().Get(gomock.Any()).Return(&v1beta1.DeviceStatus{}),
 		mockLifecycleInitializer.EXPECT().Initialize(gomock.Any(), gomock.Any()).Return(nil),
