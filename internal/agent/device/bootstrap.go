@@ -288,7 +288,7 @@ func (b *Bootstrap) updateStatus(ctx context.Context) {
 }
 
 func (b *Bootstrap) ensureSpecFiles(ctx context.Context) error {
-	if err := b.specManager.Ensure(); err != nil {
+	if err := b.specManager.Ensure(ctx); err != nil {
 		return fmt.Errorf("ensuring spec files: %w", err)
 	}
 	return nil
