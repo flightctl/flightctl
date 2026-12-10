@@ -113,7 +113,7 @@ func (h *agentLinkHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// The identity was established by the middleware chain before this
 	// handler ran, and is read only from the verified client certificate.
-	// Nothing in the HTTP request and nothing in any JSON message may set or
+	// Nothing in the HTTP request and nothing in any link message may set or
 	// override it.
 	deviceName, orgID, err := agentLinkIdentity(r.Context())
 	if err != nil {
@@ -216,9 +216,9 @@ func (h *agentLinkHandler) runLink(ctx context.Context, conn *websocket.Conn, de
 	withdraw := func() {}
 
 	err = link.Serve(ctx, conn, link.Config{
-		Role: protocol.OriginService,
-		// No method is implemented on the service side yet: the link carries
-		// the envelope and nothing that uses it, so a well-formed
+		Role: protocol.RoleService,
+		// No request arm is implemented on the service side yet: the link
+		// carries the envelope and nothing that uses it, so a well-formed
 		// agent-originated request is answered with one MethodNotSupported.
 		Handlers: nil,
 		Log:      logger,
