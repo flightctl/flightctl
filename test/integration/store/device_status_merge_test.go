@@ -9,6 +9,7 @@ import (
 	"github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
+	"github.com/flightctl/flightctl/internal/store/selector"
 	flightlog "github.com/flightctl/flightctl/pkg/log"
 	testutil "github.com/flightctl/flightctl/test/util"
 	"github.com/flightctl/flightctl/test/util/testdb"
@@ -62,10 +63,48 @@ var _ = Describe("Device status updates with a merge", func() {
 	}
 	firmwareAttempt := func(id string) *api.FirmwareStatus {
 		return &api.FirmwareStatus{
-			Support: api.FirmwareSupportStatus{ApiVersion: 1, Updaters: []api.FirmwareSupportedUpdater{}},
+			Support: &api.FirmwareSupportStatus{ApiVersion: 1, Updaters: []api.FirmwareSupportedUpdater{}},
 			Attempt: &api.FirmwareAttemptStatus{Id: id, Phase: api.FirmwareAttemptPhaseStaging, Recovery: []api.FirmwareRecoveryAction{}},
 		}
 	}
+
+	It("When filtering firmware readiness it should match only explicit support and phase", func() {
+		for _, fixture := range []struct {
+			name    string
+			support *bool
+			phase   api.FirmwareAttemptPhase
+		}{
+			{name: "firmware-supported", support: lo.ToPtr(true), phase: api.FirmwareAttemptPhaseSucceeded},
+			{name: "firmware-unsupported", support: lo.ToPtr(false), phase: api.FirmwareAttemptPhaseFailed},
+			{name: "firmware-unknown"},
+		} {
+			testutil.CreateTestDevice(ctx, devStore, orgId, fixture.name, nil, nil, nil)
+			device, err := devStore.Get(ctx, orgId, fixture.name)
+			Expect(err).NotTo(HaveOccurred())
+			device.Status.Firmware = &api.FirmwareStatus{Components: []api.FirmwareComponentStatus{}, BootID: "boot"}
+			if fixture.support != nil {
+				device.Status.Firmware.Support = &api.FirmwareSupportStatus{ApiVersion: 1, Supported: *fixture.support, Updaters: []api.FirmwareSupportedUpdater{}}
+			}
+			if fixture.phase != "" {
+				device.Status.Firmware.Attempt = &api.FirmwareAttemptStatus{Phase: fixture.phase}
+			}
+			_, _, err = devStore.UpdateStatus(ctx, orgId, device, nil)
+			Expect(err).NotTo(HaveOccurred())
+		}
+		for _, filter := range []struct{ query, name string }{
+			{"status.firmware.support.supported=true", "firmware-supported"},
+			{"status.firmware.support.supported=false", "firmware-unsupported"},
+			{"status.firmware.attempt.phase=Succeeded", "firmware-supported"},
+			{"status.firmware.attempt.phase=Failed", "firmware-unsupported"},
+		} {
+			list, err := devStore.List(ctx, orgId, devicestore.DeviceListParams{
+				ListParams: store.ListParams{Limit: 10, FieldSelector: selector.NewFieldSelectorOrDie(filter.query)},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(list.Items).To(HaveLen(1))
+			Expect(list.Items[0].Metadata.Name).To(HaveValue(Equal(filter.name)))
+		}
+	})
 
 	It("When a merge is given it should derive the written status from the device loaded for every attempt", func() {
 		original := stored()

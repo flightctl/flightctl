@@ -126,6 +126,23 @@ func (o *ApproveOptions) Run(ctx context.Context, args []string) error {
 			Labels:        &labels,
 			ReplaceLabels: &o.ReplaceLabels,
 		}
+		// Approving a manually rejected request is an explicit override that must
+		// match the version the caller observed. Read the current version so the
+		// server rejects the override if the request changes after this command
+		// reads it.
+		getResponse, getErr := c.GetEnrollmentRequestWithResponse(ctx, name)
+		if getErr != nil {
+			return fmt.Errorf("getting enrollment request: %w", getErr)
+		}
+		if getResponse.StatusCode() != http.StatusOK {
+			return &CLIError{Context: fmt.Sprintf("getting enrollment request %q", name), Err: &APIError{Status: ParseStatusFromBody(getResponse.Body)}}
+		}
+		if getResponse.JSON200 == nil {
+			return fmt.Errorf("getting enrollment request: empty response")
+		}
+		if getResponse.JSON200.Status != nil && getResponse.JSON200.Status.Rejection != nil {
+			approval.ResourceVersion = getResponse.JSON200.Metadata.ResourceVersion
+		}
 		response, err = c.ApproveEnrollmentRequest(ctx, name, approval)
 	case kind == CertificateSigningRequestKind:
 		getResponse, err = c.GetCertificateSigningRequestWithResponse(ctx, name)
@@ -156,11 +173,11 @@ func (o *ApproveOptions) Run(ctx context.Context, args []string) error {
 		return fmt.Errorf("unsupported resource kind: %s", kind)
 	}
 
-	return processApprovalReponse(response, err, kind, name)
+	return processApprovalResponse(response, err, "approving", kind, name)
 }
 
-func processApprovalReponse(response *http.Response, err error, kind ResourceKind, name string) error {
-	errorPrefix := fmt.Sprintf("approving %s/%s", kind, name)
+func processApprovalResponse(response *http.Response, err error, action string, kind ResourceKind, name string) error {
+	errorPrefix := fmt.Sprintf("%s %s/%s", action, kind, name)
 	if err != nil {
 		return fmt.Errorf("%s: %w", errorPrefix, err)
 	}

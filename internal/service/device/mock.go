@@ -298,6 +298,22 @@ func (mr *MockServiceMockRecorder) GetRenderedDevice(ctx, orgId, name, params an
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetRenderedDevice", reflect.TypeOf((*MockService)(nil).GetRenderedDevice), ctx, orgId, name, params)
 }
 
+// GetRenderedDeviceWithFirmwarePolicyCheck mocks base method.
+func (m *MockService) GetRenderedDeviceWithFirmwarePolicyCheck(ctx context.Context, orgId uuid.UUID, name string, params domain.GetRenderedDeviceParams) (*domain.Device, bool, domain.Status) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetRenderedDeviceWithFirmwarePolicyCheck", ctx, orgId, name, params)
+	ret0, _ := ret[0].(*domain.Device)
+	ret1, _ := ret[1].(bool)
+	ret2, _ := ret[2].(domain.Status)
+	return ret0, ret1, ret2
+}
+
+// GetRenderedDeviceWithFirmwarePolicyCheck indicates an expected call of GetRenderedDeviceWithFirmwarePolicyCheck.
+func (mr *MockServiceMockRecorder) GetRenderedDeviceWithFirmwarePolicyCheck(ctx, orgId, name, params any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetRenderedDeviceWithFirmwarePolicyCheck", reflect.TypeOf((*MockService)(nil).GetRenderedDeviceWithFirmwarePolicyCheck), ctx, orgId, name, params)
+}
+
 // HealthcheckDevices mocks base method.
 func (m *MockService) HealthcheckDevices(ctx context.Context, orgId uuid.UUID, names []string) error {
 	m.ctrl.T.Helper()

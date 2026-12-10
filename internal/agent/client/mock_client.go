@@ -127,7 +127,7 @@ func (mr *MockManagementMockRecorder) GetFirmwarePolicy(ctx, name, known any, rc
 }
 
 // GetRenderedDevice mocks base method.
-func (m *MockManagement) GetRenderedDevice(ctx context.Context, name string, params *v1beta1.GetRenderedDeviceParams, rcb ...client.RequestEditorFn) (*v1beta1.Device, int, error) {
+func (m *MockManagement) GetRenderedDevice(ctx context.Context, name string, params *v1beta1.GetRenderedDeviceParams, rcb ...client.RequestEditorFn) (*v1beta1.Device, int, bool, error) {
 	m.ctrl.T.Helper()
 	varargs := []any{ctx, name, params}
 	for _, a := range rcb {
@@ -136,8 +136,9 @@ func (m *MockManagement) GetRenderedDevice(ctx context.Context, name string, par
 	ret := m.ctrl.Call(m, "GetRenderedDevice", varargs...)
 	ret0, _ := ret[0].(*v1beta1.Device)
 	ret1, _ := ret[1].(int)
-	ret2, _ := ret[2].(error)
-	return ret0, ret1, ret2
+	ret2, _ := ret[2].(bool)
+	ret3, _ := ret[3].(error)
+	return ret0, ret1, ret2, ret3
 }
 
 // GetRenderedDevice indicates an expected call of GetRenderedDevice.
@@ -164,6 +165,26 @@ func (mr *MockManagementMockRecorder) PatchDeviceStatus(ctx, name, patch any, rc
 	mr.mock.ctrl.T.Helper()
 	varargs := append([]any{ctx, name, patch}, rcb...)
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PatchDeviceStatus", reflect.TypeOf((*MockManagement)(nil).PatchDeviceStatus), varargs...)
+}
+
+// PatchDeviceStatusWithResult mocks base method.
+func (m *MockManagement) PatchDeviceStatusWithResult(ctx context.Context, name string, patch v1beta1.PatchRequest, rcb ...client.RequestEditorFn) (*v1beta1.Device, error) {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, name, patch}
+	for _, a := range rcb {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "PatchDeviceStatusWithResult", varargs...)
+	ret0, _ := ret[0].(*v1beta1.Device)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// PatchDeviceStatusWithResult indicates an expected call of PatchDeviceStatusWithResult.
+func (mr *MockManagementMockRecorder) PatchDeviceStatusWithResult(ctx, name, patch any, rcb ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, name, patch}, rcb...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PatchDeviceStatusWithResult", reflect.TypeOf((*MockManagement)(nil).PatchDeviceStatusWithResult), varargs...)
 }
 
 // SetRPCMetricsCallback mocks base method.

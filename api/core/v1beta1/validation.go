@@ -505,6 +505,11 @@ func (er *EnrollmentRequest) ValidateUpdate(newObj *EnrollmentRequest) []error {
 func (r EnrollmentRequestApproval) Validate() []error {
 	allErrs := []error{}
 	allErrs = append(allErrs, validation.ValidateLabelsWithPath(r.Labels, "labels")...)
+	if r.Reason != nil {
+		if _, err := validation.NormalizeEnrollmentRequestRejectionReason(*r.Reason); err != nil {
+			allErrs = append(allErrs, err)
+		}
+	}
 	return allErrs
 }
 

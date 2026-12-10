@@ -158,6 +158,43 @@ func runeIndex(haystack, needle []rune) int {
 	return -1
 }
 
+func TestPrintDevicesTableUpdateStage(t *testing.T) {
+	tests := []struct {
+		name, updated, reason, agentVersion, want string
+		conditionStatus                           api.ConditionStatus
+	}{
+		{"When preparing it should show Downloading", "Updating", "Preparing", "1.4.0", "Updating (Downloading)", api.ConditionStatusTrue},
+		{"When ready it should show Staged", "Updating", "ReadyToUpdate", "1.5.0", "Updating (Staged)", api.ConditionStatusTrue},
+		{"When applying it should show Applying", "Updating", "ApplyingUpdate", "1.5.0", "Updating (Applying)", api.ConditionStatusTrue},
+		{"When a stable new agent reboots it should show Rebooting", "Updating", "Rebooting", "v1.5.0", "Updating (Rebooting)", api.ConditionStatusTrue},
+		{"When rollback reboots it should show Rolling back", "Updating", "RollingBack", "1.5.0", "Updating (Rolling back)", api.ConditionStatusTrue},
+		{"When an older agent reboots it should show unavailable detail", "Updating", "Rebooting", "1.4.9", "Updating (Stage unavailable)", api.ConditionStatusTrue},
+		{"When a development agent reboots it should show unavailable detail", "Updating", "Rebooting", "1.5.0-dev", "Updating (Stage unavailable)", api.ConditionStatusTrue},
+		{"When agent version is unknown it should show unavailable detail", "Updating", "Rebooting", "development", "Updating (Stage unavailable)", api.ConditionStatusTrue},
+		{"When the reason is unknown it should show unavailable detail", "Updating", "Other", "1.5.0", "Updating (Stage unavailable)", api.ConditionStatusTrue},
+		{"When the condition is not active it should show unavailable detail", "Updating", "Preparing", "1.5.0", "Updating (Stage unavailable)", api.ConditionStatusFalse},
+		{"When an update fails it should show no active stage", "OutOfDate", "Error", "1.5.0", "OutOfDate", api.ConditionStatusFalse},
+		{"When disconnected it should show no active stage", "Unknown", "RollingBack", "1.5.0", "Unknown", api.ConditionStatusTrue},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			name := "device"
+			info := "update failed; rollback completed"
+			device := api.Device{Metadata: api.ObjectMeta{Name: &name}, Status: &api.DeviceStatus{
+				Updated:    api.DeviceUpdatedStatus{Status: api.DeviceUpdatedStatusType(tt.updated), Info: &info},
+				SystemInfo: api.DeviceSystemInfo{AgentVersion: tt.agentVersion},
+				Conditions: []api.Condition{{Type: api.ConditionTypeDeviceUpdating, Status: tt.conditionStatus, Reason: tt.reason}},
+			}}
+			var buf bytes.Buffer
+			writer := newTestWriter(&buf)
+			require.NoError(t, (&TableFormatter{}).printDevicesTable(writer, false, device))
+			require.NoError(t, writer.Flush())
+			require.Contains(t, lineContaining(buf.String(), name), tt.want)
+			require.Equal(t, info, *device.Status.Updated.Info)
+		})
+	}
+}
+
 func TestPrintDevicesTableSystemInfoColumn(t *testing.T) {
 	deviceName := "test-device-001"
 

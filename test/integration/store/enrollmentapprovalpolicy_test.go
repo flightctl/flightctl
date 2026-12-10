@@ -16,6 +16,7 @@ import (
 	policystore "github.com/flightctl/flightctl/internal/store/enrollmentapprovalpolicy"
 	"github.com/flightctl/flightctl/internal/store/model"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
+	"github.com/flightctl/flightctl/internal/store/selector"
 	flightlog "github.com/flightctl/flightctl/pkg/log"
 	testutil "github.com/flightctl/flightctl/test/util"
 	"github.com/flightctl/flightctl/test/util/testdb"
@@ -130,6 +131,39 @@ var _ = Describe("EnrollmentApprovalPolicyStore", func() {
 		Entry("When existing live and retained rows are valid it should migrate idempotently", false),
 		Entry("When retained history is orphaned it should reject and roll back the migration", true),
 	)
+
+	It("When filtering by certificate name it should return only policies bound to that credential", func() {
+		Expect(db.WithContext(ctx).Create(&model.CertificateSigningRequest{
+			Resource: model.Resource{OrgID: orgID, Name: "other-credential"},
+			Spec:     model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: "enrollment"}),
+		}).Error).To(Succeed())
+
+		for _, policy := range []struct {
+			name       string
+			credential string
+		}{
+			{name: "west", credential: "credential"},
+			{name: "east", credential: "other-credential"},
+		} {
+			_, _, err := mutatePolicy(ctx, policies, orgID, policy.name, func(_ *domain.EnrollmentApprovalPolicy) (*domain.EnrollmentApprovalPolicy, error) {
+				return &domain.EnrollmentApprovalPolicy{
+					Metadata: domain.ObjectMeta{Name: lo.ToPtr(policy.name)},
+					Spec: domain.EnrollmentApprovalPolicySpec{
+						CertificateName: policy.credential,
+						MatchExpression: "true",
+						DeviceLabels:    map[string]string{},
+					},
+				}, nil
+			})
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		fieldSelector := selector.NewFieldSelectorFromMapOrDie(map[string]string{"spec.certificateName": "credential"})
+		listed, err := policies.List(ctx, orgID, store.ListParams{FieldSelector: fieldSelector})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(listed.Items).To(HaveLen(1), "unexpected policies: %v", listed.Items)
+		Expect(lo.FromPtr(listed.Items[0].Metadata.Name)).To(Equal("west"))
+	})
 
 	It("When tenants share a credential name it should enforce the qualified reference and immutable binding", func() {
 		other := uuid.New()

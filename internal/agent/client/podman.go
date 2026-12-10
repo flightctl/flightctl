@@ -219,19 +219,11 @@ func (p *Podman) pullImage(ctx context.Context, image string, options *clientOpt
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	pullSecretPath := options.pullSecretPath
-	args := []string{"pull", image}
-	if pullSecretPath != "" {
-		exists, err := p.readWriter.PathExists(pullSecretPath)
-		if err != nil {
-			return "", fmt.Errorf("check pull secret path: %w", err)
-		}
-		if !exists {
-			p.log.Errorf("Pull secret path %s does not exist", pullSecretPath)
-		} else {
-			args = append(args, "--authfile", pullSecretPath)
-		}
+	args, err := p.appendAuthArgs([]string{"pull", image}, options)
+	if err != nil {
+		return "", err
 	}
+	args = options.appendTransportArgs(args, image, "")
 	if options.signaturePolicyPath != "" {
 		args = append(args, "--signature-policy", options.signaturePolicyPath)
 	}
@@ -267,22 +259,13 @@ func (p *Podman) pullArtifact(ctx context.Context, artifact string, options *cli
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	if err := p.EnsureArtifactSupport(ctx); err != nil {
+	args, err := p.appendAuthArgs([]string{"artifact", "pull", artifact}, options)
+	if err != nil {
 		return "", err
 	}
-
-	pullSecretPath := options.pullSecretPath
-	args := []string{"artifact", "pull", artifact}
-	if pullSecretPath != "" {
-		exists, err := p.readWriter.PathExists(pullSecretPath)
-		if err != nil {
-			return "", fmt.Errorf("check pull secret path: %w", err)
-		}
-		if !exists {
-			p.log.Errorf("Pull secret path %s does not exist", pullSecretPath)
-		} else {
-			args = append(args, "--authfile", pullSecretPath)
-		}
+	args = options.appendTransportArgs(args, artifact, "")
+	if err := p.EnsureArtifactSupport(ctx); err != nil {
+		return "", err
 	}
 
 	stdout, stderr, exitCode := p.exec.ExecuteWithContext(ctx, podmanCmd, args...)
@@ -290,6 +273,28 @@ func (p *Podman) pullArtifact(ctx context.Context, artifact string, options *cli
 		return "", fmt.Errorf("pull artifact: %w", deviceerrors.FromStderr(stderr, exitCode))
 	}
 	return strings.TrimSpace(stdout), nil
+}
+
+func (p *Podman) appendAuthArgs(args []string, options *clientOptions) ([]string, error) {
+	path, err := options.pullSecret()
+	if err != nil {
+		return nil, err
+	}
+	if path == "" {
+		return args, nil
+	}
+	exists, err := p.readWriter.PathExists(path)
+	if err != nil {
+		return nil, fmt.Errorf("check pull secret path: %w", err)
+	}
+	if exists {
+		return append(args, "--authfile", path), nil
+	}
+	if options.pullSecretRequired {
+		return nil, fmt.Errorf("required pull secret %q does not exist", path)
+	}
+	p.log.Errorf("Pull secret path %s does not exist", path)
+	return args, nil
 }
 
 // ExtractArtifact to the given destination, which should be an already existing directory if the artifact contains multiple layers, otherwise podman will extract a single layer in the artifact to the destination path directly as a file.

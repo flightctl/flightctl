@@ -174,7 +174,7 @@ func TestQueuedSpecDoesNotLoseDesiredAdmissionOnRestart(t *testing.T) {
 		Desired:  desiredA,
 		Rollback: current,
 	} {
-		require.NoError(t, writeDeviceToFile(readWriter, device, string(specType)+".json", specType == Rollback))
+		require.NoError(t, writeDeviceToFile(readWriter, device, string(specType)+".json"))
 	}
 
 	// Seed A's durable admission as if its one-time window was open when A was

@@ -165,7 +165,7 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 		testID := harness.GetTestIDFromContext()
 
 		By("creating an enrollment credential for the simulated devices")
-		csrName, configPath := createEnrollmentCredentialForRevocation(harness, testID)
+		csrName, configPath := createEnrollmentCredential(harness, testID)
 
 		simulators = make([]*exec.Cmd, 0, 2)
 
@@ -327,10 +327,10 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 	})
 })
 
-// createEnrollmentCredentialForRevocation requests a unique enrollment certificate and
-// prepares an agent config plus the fixed certificate file names expected by the
-// device simulator.
-func createEnrollmentCredentialForRevocation(harness *e2e.Harness, testID string) (string, string) {
+// createEnrollmentCredential requests a unique enrollment certificate and
+// prepares a config plus the fixed certificate file names used by enrollment API
+// clients and the device simulator.
+func createEnrollmentCredential(harness *e2e.Harness, testID string) (string, string) {
 	GinkgoHelper()
 
 	baseDir := GinkgoT().TempDir()

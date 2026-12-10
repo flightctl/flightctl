@@ -1121,9 +1121,9 @@ var _ = Describe("cli login", func() {
 				By("verifying `flightctl deny -h` prints usage")
 				out, err = harness.ManageResource(util.DenyAction, "-h")
 				Expect(err).NotTo(HaveOccurred())
-				Expect(out).To(ContainSubstring("Deny a certificate signing request."))
+				Expect(out).To(ContainSubstring("Deny a certificate signing or enrollment request."))
 				Expect(out).To(ContainSubstring("Usage:"))
-				Expect(out).To(ContainSubstring("flightctl deny csr/NAME"))
+				Expect(out).To(ContainSubstring("flightctl deny TYPE/NAME or TYPE NAME"))
 
 				By(fmt.Sprintf("denying csr/%s", csrName))
 				out, err = harness.ManageResource(util.DenyAction, fmt.Sprintf("csr/%s", csrName))
@@ -1531,12 +1531,13 @@ var _ = Describe("cli login", func() {
 		ExpectCompletion(harness, []string{"approve", util.CertificateSigningRequest, csrName[:1]}, csrName)
 		ExpectCompletion(harness, []string{"approve", util.EnrollmentRequest, erName[:1]}, erName)
 
-		By("Autocompletion: Scenario D (deny csr <prefix> in both ways)")
-		// Deny only supports certificateSigningRequest, not enrollmentrequest.
+		By("Autocompletion: Scenario D (deny csr/er <prefix> in both ways)")
 		// Slash
 		ExpectCompletion(harness, []string{"deny", fmt.Sprintf("%s/%s", util.CertificateSigningRequest, csrName[:1])}, csrName)
+		ExpectCompletion(harness, []string{"deny", fmt.Sprintf("%s/%s", util.EnrollmentRequest, erName[:1])}, erName)
 		// Space
 		ExpectCompletion(harness, []string{"deny", util.CertificateSigningRequest, csrName[:1]}, csrName)
+		ExpectCompletion(harness, []string{"deny", util.EnrollmentRequest, erName[:1]}, erName)
 
 		By("Autocompletion: Scenario E (decommission device <prefix> in both ways)")
 		// Slash

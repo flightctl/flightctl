@@ -16,6 +16,73 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestDefaultDiskMonitorPath(t *testing.T) {
+	testCases := []struct {
+		name     string
+		osMode   v1beta1.OsModeType
+		wantPath string
+	}{
+		{
+			name:     "When osMode is package it should monitor /",
+			osMode:   v1beta1.OsModePackage,
+			wantPath: "/",
+		},
+		{
+			name:     "When osMode is image it should monitor /sysroot",
+			osMode:   v1beta1.OsModeImage,
+			wantPath: "/sysroot",
+		},
+		{
+			name:     "When osMode is empty it should monitor /sysroot",
+			osMode:   "",
+			wantPath: "/sysroot",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			require.Equal(tc.wantPath, defaultDiskMonitorPath(tc.osMode))
+
+			monitor, err := defaultDiskResourceMonitor(tc.osMode)
+			require.NoError(err)
+			spec, err := monitor.AsDiskResourceMonitorSpec()
+			require.NoError(err)
+			require.Equal(tc.wantPath, spec.Path)
+		})
+	}
+}
+
+func TestResetAlertDefaultsUsesOsModeDiskPath(t *testing.T) {
+	testCases := []struct {
+		name     string
+		osMode   v1beta1.OsModeType
+		wantPath string
+	}{
+		{
+			name:     "When package mode it should reset disk path to /",
+			osMode:   v1beta1.OsModePackage,
+			wantPath: "/",
+		},
+		{
+			name:     "When image mode it should reset disk path to /sysroot",
+			osMode:   v1beta1.OsModeImage,
+			wantPath: "/sysroot",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			logger := log.NewPrefixLogger("test")
+			mgr := NewManager(logger, nil, tc.osMode).(*ResourceManager)
+
+			require.NoError(mgr.ResetAlertDefaults())
+			require.Equal(tc.wantPath, mgr.diskMonitor.(*DiskMonitor).getPath())
+		})
+	}
+}
+
 func TestDiskMonitor(t *testing.T) {
 	require := require.New(t)
 	ctx, cancel := context.WithCancel(context.Background())

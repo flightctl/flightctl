@@ -193,20 +193,30 @@ func approveAndSignEnrollmentRequest(ctx context.Context, ca *crypto.CAClient, e
 	}
 
 	enrollmentCertificateName := enrollmentRequest.Status.EnrollmentCertificateName
+	rejection := enrollmentRequest.Status.Rejection
+	policyName := enrollmentRequest.Status.EnrollmentPolicyName
+	policyResourceVersion := enrollmentRequest.Status.EnrollmentPolicyResourceVersion
 	enrollmentRequest.Status = &domain.EnrollmentRequestStatus{
-		Certificate:               lo.ToPtr(string(certData)),
-		Conditions:                existingConditions,
-		Approval:                  approval,
-		EnrollmentCertificateName: enrollmentCertificateName,
+		Certificate:                     lo.ToPtr(string(certData)),
+		Conditions:                      existingConditions,
+		Approval:                        approval,
+		Rejection:                       rejection,
+		EnrollmentCertificateName:       enrollmentCertificateName,
+		EnrollmentPolicyName:            policyName,
+		EnrollmentPolicyResourceVersion: policyResourceVersion,
 	}
 
 	condition := domain.Condition{
 		Type:    domain.ConditionTypeEnrollmentRequestApproved,
 		Status:  domain.ConditionStatusTrue,
-		Reason:  "ManuallyApproved",
+		Reason:  conditionReasonManuallyApproved,
 		Message: "Approved by " + approval.ApprovedBy,
 	}
 	domain.SetStatusCondition(&enrollmentRequest.Status.Conditions, condition)
+	// Agents treat the presence of a Denied condition as a denial regardless of
+	// its status, so an override must remove it rather than set it to False.
+	// Older agents cannot be changed, and status.rejection keeps the audit trail.
+	domain.RemoveStatusCondition(&enrollmentRequest.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied)
 	return nil
 }
 
@@ -496,7 +506,7 @@ func (h *ServiceHandler) ReplaceEnrollmentRequest(ctx context.Context, orgId uui
 		if err := common.CheckResourceVersionConflict(&current.Metadata, &er.Metadata); err != nil {
 			return err
 		}
-		if !enrollmentrequeststore.Pending(current) && !reflect.DeepEqual(current.Spec, er.Spec) {
+		if !enrollmentrequeststore.Pending(current) && !manuallyRejected(current) && !reflect.DeepEqual(current.Spec, er.Spec) {
 			return flterrors.ErrResourceVersionConflict
 		}
 		if current.Spec.Csr != er.Spec.Csr {
@@ -542,7 +552,7 @@ func (h *ServiceHandler) PatchEnrollmentRequest(ctx context.Context, orgId uuid.
 	if errs := currentObj.ValidateUpdate(newObj); len(errs) > 0 {
 		return nil, domain.StatusBadRequest(errors.Join(errs...).Error())
 	}
-	if !enrollmentrequeststore.Pending(currentObj) && !reflect.DeepEqual(currentObj.Spec, newObj.Spec) {
+	if !enrollmentrequeststore.Pending(currentObj) && !manuallyRejected(currentObj) && !reflect.DeepEqual(currentObj.Spec, newObj.Spec) {
 		return nil, domain.StatusConflict("enrollment admission inputs are immutable after a decision")
 	}
 

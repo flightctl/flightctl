@@ -204,19 +204,27 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 				_, status := handler.PatchEnrollmentRequest(ctx, suite.OrgID, name, domain.PatchRequest{{Op: "replace", Path: "/spec/csr", Value: &value}})
 				Expect(status.Code).To(Equal(int32(200)), status.Message)
 				queued = nil
+			case "rejected":
+				_, status := handler.ApproveEnrollmentRequest(ctx, suite.OrgID, name, domain.EnrollmentRequestApproval{Approved: false})
+				Expect(status.Code).To(Equal(int32(200)), status.Message)
+				queued = nil
 			case "revoked":
 				_, status := suite.CertificateSigningRequest.RevokeCertificateSigningRequest(ctx, suite.OrgID, *credential.Metadata.Name, domain.EnrollmentCertificateRevocationRequest{Reason: "revoked during proof"})
 				Expect(status.Code).To(Equal(int32(200)), status.Message)
 			}
 		}
 		proofErr := server.TPMChallenge(stream)
-		if change == "replaced" {
+		if change == "replaced" || change == "rejected" {
 			Expect(grpcstatus.Code(proofErr)).To(Equal(codes.Aborted))
 			Expect(stream.replies).To(HaveLen(1), "the agent should receive a retryable status without a failed-proof payload")
 			current, status := handler.GetEnrollmentRequest(ctx, suite.OrgID, name)
 			Expect(status.Code).To(Equal(int32(200)), status.Message)
 			Expect(domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestTPMVerified).Reason).NotTo(Equal(domain.TPMChallengeFailedReason))
 			Expect(queued).To(BeEmpty())
+			if change == "rejected" {
+				Expect(current.Status.Rejection).NotTo(BeNil())
+				Expect(current.Status.Certificate).To(BeNil())
+			}
 			return
 		}
 		Expect(proofErr).NotTo(HaveOccurred())
@@ -287,5 +295,6 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 		Entry("when the previous challenge used a different enrollment leaf", "changed-credential"),
 		Entry("when the TPM policy has no quota for another approval", "quota"),
 		Entry("when the enrollment CSR changes during the challenge", "replaced"),
+		Entry("when the enrollment request is rejected during the challenge", "rejected"),
 		Entry("when the issuing credential is revoked during the challenge", "revoked"))
 })

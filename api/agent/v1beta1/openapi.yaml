@@ -217,6 +217,12 @@ paths:
             application/json:
               schema:
                 $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Status'
+        "409":
+          description: Stale or conflicting firmware report sequence
+          content:
+            application/json:
+              schema:
+                $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Status'
         "429":
           description: Too Many Requests
           content:
@@ -272,6 +278,12 @@ paths:
             application/json:
               schema:
                 $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Status'
+        "409":
+          description: Stale or conflicting firmware report sequence
+          content:
+            application/json:
+              schema:
+                $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Status'
         "429":
           description: Too Many Requests
           content:
@@ -291,7 +303,9 @@ paths:
     get:
       tags:
         - device
-      description: Get the rendered device resource.
+      description: |
+        Get the rendered device resource. Set the Flightctl-Check-Firmware-Policy
+        request header to true to request the firmware policy polling signal.
       operationId: getRenderedDevice
       parameters:
         - name: name
@@ -309,21 +323,36 @@ paths:
       responses:
         "200":
           description: OK
+          headers:
+            Flightctl-Firmware-Policy-Required:
+              $ref: '#/components/headers/FirmwarePolicyRequired'
           content:
             application/json:
               schema:
                 $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Device'
         "202":
           description: Console state update without a rendered-spec revision.
+          headers:
+            Flightctl-Firmware-Policy-Required:
+              $ref: '#/components/headers/FirmwarePolicyRequired'
           content:
             application/json:
               schema:
                 $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Device'
         "204":
           description: No Content
+          headers:
+            Flightctl-Firmware-Policy-Required:
+              $ref: '#/components/headers/FirmwarePolicyRequired'
           content: {}
         "401":
           description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Status'
+        "403":
+          description: The authenticated organization does not match the request.
           content:
             application/json:
               schema:
@@ -336,6 +365,9 @@ paths:
                 $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Status'
         "409":
           description: Conflict
+          headers:
+            Flightctl-Firmware-Policy-Required:
+              $ref: '#/components/headers/FirmwarePolicyRequired'
           content:
             application/json:
               schema:
@@ -563,6 +595,11 @@ paths:
 
 
 components:
+  headers:
+    FirmwarePolicyRequired:
+      description: Present with value true if the authenticated device should start policy polling. It does not grant authorization or advance the rendered version.
+      schema:
+        type: boolean
   schemas:
     FirmwarePolicy:
       type: object

@@ -1710,6 +1710,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Status'
+        "409":
+          description: Stale or conflicting firmware report sequence
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
         "429":
           description: Too Many Requests
           content:
@@ -4156,7 +4162,7 @@ paths:
             type: string
         - name: fieldSelector
           in: query
-          description: A selector to restrict the list of returned objects by their fields, supporting operators like '=', '==', and '!=' (e.g., "key1=value1,key2!=value2").
+          description: A selector to restrict the list of returned objects by their fields, supporting operators like '=', '==', and '!=' (e.g., "key1=value1,key2!=value2"). Use "enrollmentCredential=true" to select CSRs whose spec.signerName is the service's configured enrollment signer, and "enrollmentCredential=false" for any other signer. enrollmentCredential supports only '=', '==', and '!='.
           schema:
             type: string
         - name: limit
@@ -8793,7 +8799,7 @@ components:
           $ref: "#/components/schemas/DeviceUpdatedStatusType"
         info:
           type: string
-          description: Human readable information about the last device update transition.
+          description: Human-readable detail about the current update status or last update outcome, including an available failure explanation.
     DeviceUpdateContext:
       type: string
       description: Reported terminal rollback result. Present only with an Updating condition whose status is False and reason is Error.
@@ -8944,6 +8950,14 @@ components:
         approved:
           type: boolean
           description: Indicates whether the request has been approved.
+        resourceVersion:
+          type: string
+          writeOnly: true
+          description: Expected EnrollmentRequest resource version. Required to explicitly approve a manually rejected request; for pending requests it prevents a decision that races another decision.
+        reason:
+          type: string
+          writeOnly: true
+          description: Actor-supplied reason of up to 1,024 characters, recorded in status.rejection.reason when rejecting an enrollment request. Defaults to "Manually rejected" when omitted or blank, and is only allowed when approved is false. The limit applies to the trimmed value.
       required:
         - approved
     EnrollmentRequestApprovalStatus:
@@ -9117,9 +9131,30 @@ components:
             $ref: '#/components/schemas/Condition'
         approval:
           $ref: '#/components/schemas/EnrollmentRequestApprovalStatus'
+        rejection:
+          $ref: '#/components/schemas/EnrollmentRequestRejectionStatus'
       required:
         - conditions
       description: EnrollmentRequestStatus represents information about the status of a EnrollmentRequest.
+
+    EnrollmentRequestRejectionStatus:
+      type: object
+      description: EnrollmentRequestRejectionStatus is the retained server-owned snapshot of a committed manual rejection.
+      properties:
+        rejectedAt:
+          type: string
+          format: date-time
+          description: The time at which the request was rejected.
+        rejectedBy:
+          type: string
+          description: The name of the rejecter.
+        reason:
+          type: string
+          description: The actor-supplied rejection reason, or "Manually rejected" when none was provided.
+      required:
+        - rejectedAt
+        - rejectedBy
+        - reason
 
     PreEnrollmentActionResult:
       type: object
@@ -9656,11 +9691,20 @@ components:
         FirmwareStatus reports firmware support on the device, the current or most recent
         firmware attempt and the observed state of each firmware component and overlay.
       required:
-        - support
         - components
         - observedAt
         - bootID
       properties:
+        reportSequence:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Durable sequence for ordering firmware reports across boots. Required on full firmware status writes. Older stored statuses may omit it.
+        observedBootTimeNs:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Diagnostic monotonic nanoseconds since boot when the observation was collected.
         support:
           $ref: '#/components/schemas/FirmwareSupportStatus'
         attempt:
@@ -9683,8 +9727,8 @@ components:
       type: object
       description: >-
         FirmwareSupportStatus reports whether the agent can manage firmware on the device and
-        which updater releases it can run. Agents that support firmware report it even when no
-        firmware is managed.
+        which updater releases it can run. Agents report readiness even when no firmware is
+        managed. Omission of support from a firmware status means eligibility is unknown.
       required:
         - apiVersion
         - supported

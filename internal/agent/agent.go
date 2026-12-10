@@ -292,6 +292,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	resourceManager := resource.NewManager(
 		a.log,
 		statusManager.CriticalChangeNotifier(),
+		caps.OsMode,
 	)
 
 	// create hook manager
@@ -427,6 +428,10 @@ func (a *Agent) Run(ctx context.Context) error {
 		return fmt.Errorf("bootstrap failed: %w", err)
 	}
 
+	firmwareReadiness := firmware.NewReadinessManager(systemInfoManager.ReadFirmwareHostInfo, rootReadWriter, a.config.DataDir)
+	firmwareReadiness.ConfigureReportRecovery(deviceName, bootstrap.ManagementClient())
+	statusManager.RegisterStatusExporter(firmwareReadiness)
+
 	// Initialize certificate manager
 	certManager, err := certmanager.NewAgentCertManager(
 		ctx, a.log,
@@ -494,6 +499,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("initialize firmware policy receiver: %w", err)
 	}
+	specManager.Publisher().SetFirmwarePolicyReceiver(firmwarePolicy)
 
 	// create agent
 	agent := device.NewAgent(
@@ -526,6 +532,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.log,
 		device.WithFirmwarePolicyReceiver(firmwarePolicy, specManager.Watch()),
 		device.WithPendingRollbackResult(bootstrap.PendingRollbackResult()),
+		device.WithFirmwareReadiness(firmwareReadiness),
 	)
 
 	// Populate collectors registered during startup before asynchronous work begins.

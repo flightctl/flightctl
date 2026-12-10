@@ -389,7 +389,7 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 				BeEquivalentTo(http.StatusOK),
 			),
 
-			Entry("external request after approval should preserve admission and discard pending status",
+			Entry("external request after approval should preserve the stored approval and discard submitted decision conditions",
 				true, // Approve first
 				func(er api.EnrollmentRequest) api.EnrollmentRequest {
 					er.Status = &api.EnrollmentRequestStatus{
@@ -405,6 +405,12 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 								Status:  api.ConditionStatusTrue,
 								Reason:  "NoMatchingPolicy",
 								Message: "Previously pending",
+							},
+							{
+								Type:    api.ConditionTypeCertificateSigningRequestDenied,
+								Status:  api.ConditionStatusTrue,
+								Reason:  "ReportedDenial",
+								Message: "Callers cannot add a denial beside an approval",
 							},
 						},
 					}
@@ -423,7 +429,7 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 					er.Status = &api.EnrollmentRequestStatus{
 						Conditions: []api.Condition{
 							{
-								Type:    api.ConditionTypeCertificateSigningRequestDenied,
+								Type:    api.ConditionType("ReportedCondition"),
 								Status:  api.ConditionStatusFalse,
 								Reason:  "DifferentCreationTimestamp",
 								Message: "Should be allowed",
@@ -459,6 +465,25 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 			By("verifying the EnrollmentRequest is deleted")
 			_, status = suite.EnrollmentRequest.GetEnrollmentRequest(suite.Ctx, suite.OrgID, erName)
 			Expect(status.Code).To(BeEquivalentTo(http.StatusNotFound))
+		})
+
+		It("should report the device conflict when the enrollment request row is absent", func() {
+			er := CreateTestER()
+			erName := lo.FromPtr(er.Metadata.Name)
+
+			By("creating a device without an enrollment request")
+			device := api.Device{
+				Metadata: api.ObjectMeta{
+					Name: &erName,
+				},
+			}
+			_, deviceStatus := suite.Device.CreateDevice(suite.Ctx, suite.OrgID, device)
+			Expect(deviceStatus.Code).To(BeEquivalentTo(http.StatusCreated))
+
+			By("attempting to delete the absent EnrollmentRequest")
+			status := suite.EnrollmentRequest.DeleteEnrollmentRequest(suite.Ctx, suite.OrgID, erName)
+			Expect(status.Code).To(BeEquivalentTo(http.StatusConflict))
+			Expect(status.Message).To(ContainSubstring("device exists"))
 		})
 
 		It("should prevent deletion when live device exists", func() {
@@ -543,10 +568,9 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 				Not(HaveField("Status.Approval.Labels", PointTo(HaveKeyWithValue("second", "attempt")))),
 			))
 
-			By("submitting a false approval and verifying it returns the existing approval")
-			existing, st := suite.EnrollmentRequest.ApproveEnrollmentRequest(ctx, suite.OrgID, erName, api.EnrollmentRequestApproval{Approved: false})
-			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
-			Expect(existing).To(Equal(approved.Status.Approval))
+			By("submitting a false approval and verifying a committed approval cannot be rejected")
+			_, st = suite.EnrollmentRequest.ApproveEnrollmentRequest(ctx, suite.OrgID, erName, api.EnrollmentRequestApproval{Approved: false})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusConflict))
 
 			By("verifying the original decision remains recorded")
 			final, st := suite.EnrollmentRequest.GetEnrollmentRequest(ctx, suite.OrgID, erName)

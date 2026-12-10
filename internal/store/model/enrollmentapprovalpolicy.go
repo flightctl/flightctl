@@ -15,7 +15,7 @@ import (
 type EnrollmentApprovalPolicy struct {
 	Resource
 
-	CertificateName string `gorm:"not null"`
+	CertificateName string `gorm:"not null" selector:"spec.certificateName"`
 
 	Spec   *JSONField[domain.EnrollmentApprovalPolicySpec]   `gorm:"type:jsonb"`
 	Status *JSONField[domain.EnrollmentApprovalPolicyStatus] `gorm:"type:jsonb"`

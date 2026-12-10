@@ -683,7 +683,7 @@ var _ = Describe("Rollout batch sequence test", func() {
 		}
 		completionAttempt := func(phase api.FirmwareAttemptPhase) *api.FirmwareStatus {
 			return &api.FirmwareStatus{
-				Support:    api.FirmwareSupportStatus{ApiVersion: 1, Updaters: []api.FirmwareSupportedUpdater{}},
+				Support:    &api.FirmwareSupportStatus{ApiVersion: 1, Updaters: []api.FirmwareSupportedUpdater{}},
 				Components: []api.FirmwareComponentStatus{},
 				Attempt:    &api.FirmwareAttemptStatus{Id: "attempt-1", Phase: phase, Recovery: []api.FirmwareRecoveryAction{}},
 			}

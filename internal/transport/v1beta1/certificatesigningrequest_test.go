@@ -117,3 +117,33 @@ func TestRevokeCertificateSigningRequestRoute(t *testing.T) {
 		})
 	}
 }
+
+func TestListCertificateSigningRequestsEnrollmentCredentialFieldSelector(t *testing.T) {
+	orgID := uuid.New()
+	service := certificatesigningrequestservice.NewMockService(gomock.NewController(t))
+	service.EXPECT().
+		ListCertificateSigningRequests(gomock.Any(), orgID, domain.ListCertificateSigningRequestsParams{FieldSelector: lo.ToPtr("enrollmentCredential=true")}).
+		Return(&domain.CertificateSigningRequestList{}, domain.StatusOK())
+
+	handler := &TransportHandler{
+		certificatesigningrequest: service,
+		converter:                 convertv1beta1.NewConverter(),
+	}
+	router := chi.NewRouter()
+	router.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(util.WithOrganizationID(r.Context(), orgID)))
+		})
+	})
+	apiserver.HandlerFromMux(handler, router)
+	testServer := httptest.NewServer(router)
+	defer testServer.Close()
+
+	client, err := apiclient.NewClientWithResponses(testServer.URL)
+	require.NoError(t, err)
+	response, err := client.ListCertificateSigningRequestsWithResponse(context.Background(), &apiv1beta1.ListCertificateSigningRequestsParams{
+		FieldSelector: lo.ToPtr("enrollmentCredential=true"),
+	})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, response.StatusCode())
+}

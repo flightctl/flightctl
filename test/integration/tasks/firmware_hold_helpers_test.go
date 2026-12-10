@@ -38,7 +38,7 @@ func holdFirmwareStatus(phase api.FirmwareAttemptPhase) *api.FirmwareStatus {
 	return &api.FirmwareStatus{
 		BootID:     "boot-1",
 		ObservedAt: observedAt,
-		Support:    api.FirmwareSupportStatus{ApiVersion: 1, Supported: true, Updaters: []api.FirmwareSupportedUpdater{}},
+		Support:    &api.FirmwareSupportStatus{ApiVersion: 1, Supported: true, Updaters: []api.FirmwareSupportedUpdater{}},
 		Components: []api.FirmwareComponentStatus{{
 			Name:       "bios",
 			Type:       api.FirmwareComponentTypeFirmware,

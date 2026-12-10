@@ -173,6 +173,28 @@ func TestLifecycleManager_verifyEnrollment(t *testing.T) {
 			expectedError:  "",
 		},
 		{
+			name: "enrollment approved after a manual rejection override",
+			setupMocks: func(mockEnrollment *client.MockEnrollment, mockIdentity *identity.MockProvider, mockReadWriter *fileio.MockReadWriter) {
+				certificate := generateTestCertificate(t)
+				enrollmentRequest := &v1beta1.EnrollmentRequest{
+					Status: &v1beta1.EnrollmentRequestStatus{
+						Conditions: []v1beta1.Condition{
+							{Type: "Approved", Status: "True", Reason: "ManuallyApproved"},
+						},
+						Certificate: &certificate,
+					},
+				}
+				mockEnrollment.EXPECT().GetEnrollmentRequest(gomock.Any(), "test-device").Return(enrollmentRequest, nil)
+				mockIdentity.EXPECT().StoreCertificate([]byte(certificate)).Return(nil)
+				mockReadWriter.EXPECT().PathExists("certs/agent.csr").Return(true, nil)
+				mockReadWriter.EXPECT().ReadFile("certs/agent.csr").Return([]byte("test-csr"), nil)
+				mockReadWriter.EXPECT().PathExists("certs/agent.csr").Return(true, nil)
+				mockReadWriter.EXPECT().OverwriteAndWipe("certs/agent.csr").Return(nil)
+			},
+			expectedResult: true,
+			expectedError:  "",
+		},
+		{
 			name: "enrollment approved but no certificate yet",
 			setupMocks: func(mockEnrollment *client.MockEnrollment, mockIdentity *identity.MockProvider, mockReadWriter *fileio.MockReadWriter) {
 				enrollmentRequest := &v1beta1.EnrollmentRequest{

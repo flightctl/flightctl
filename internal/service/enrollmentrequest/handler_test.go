@@ -10,6 +10,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"maps"
+	"math/big"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,6 +96,12 @@ func (f *fakeEnrollmentRequestStore) WithTransaction(ctx context.Context, apply 
 }
 
 func (f *fakeEnrollmentRequestStore) SaveAdmission(_ context.Context, _ uuid.UUID, request *domain.EnrollmentRequest, _ *domain.CertificateSigningRequest, _ *domain.EnrollmentApprovalPolicy) (*domain.EnrollmentRequest, error) {
+	if request.Metadata.ResourceVersion != nil {
+		if current, err := strconv.Atoi(*request.Metadata.ResourceVersion); err == nil {
+			next := strconv.Itoa(current + 1)
+			request.Metadata.ResourceVersion = &next
+		}
+	}
 	f.items[*request.Metadata.Name] = request
 	return store.CloneJSON(request)
 }
@@ -450,6 +459,41 @@ func csrPEM(t *testing.T, cn string) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrBytes}))
 }
 
+func enrollmentCredentialFixture(t *testing.T, name, signerName string) domain.CertificateSigningRequest {
+	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	csrTemplate := x509.CertificateRequest{
+		Subject:            pkix.Name{CommonName: name},
+		SignatureAlgorithm: x509.ECDSAWithSHA256,
+	}
+	csrBytes, err := x509.CreateCertificateRequest(rand.Reader, &csrTemplate, privateKey)
+	require.NoError(t, err)
+	now := time.Now()
+	certificateTemplate := x509.Certificate{
+		SerialNumber:       big.NewInt(1),
+		Subject:            pkix.Name{CommonName: name},
+		NotBefore:          now.Add(-time.Hour),
+		NotAfter:           now.Add(time.Hour),
+		KeyUsage:           x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:        []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		SignatureAlgorithm: x509.ECDSAWithSHA256,
+	}
+	certificateBytes, err := x509.CreateCertificate(rand.Reader, &certificateTemplate, &certificateTemplate, &privateKey.PublicKey, privateKey)
+	require.NoError(t, err)
+	return domain.CertificateSigningRequest{
+		Metadata: domain.ObjectMeta{Name: lo.ToPtr(name)},
+		Spec: domain.CertificateSigningRequestSpec{
+			SignerName: signerName,
+			Request:    pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrBytes}),
+		},
+		Status: &domain.CertificateSigningRequestStatus{
+			Certificate: lo.ToPtr(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificateBytes})),
+			Conditions:  []domain.Condition{{Type: domain.ConditionTypeCertificateSigningRequestApproved, Status: domain.ConditionStatusTrue}},
+			IssuedAt:    lo.ToPtr(now.Add(-time.Hour)),
+		},
+	}
+}
+
 func testEnrollmentRequest(name string) domain.EnrollmentRequest {
 	return domain.EnrollmentRequest{
 		ApiVersion: "v1beta1",
@@ -737,6 +781,22 @@ func TestDeleteEnrollmentRequest(t *testing.T) {
 		require.Contains(t, fakeStore.items, "foo")
 	})
 
+	t.Run("When the enrollment request is manually rejected it should allow deletion", func(t *testing.T) {
+		h, fakeStore, _, _, _ := newTestHandler(t)
+		er := testEnrollmentRequest("foo")
+		er.Status = &domain.EnrollmentRequestStatus{
+			Approval:  &domain.EnrollmentRequestApprovalStatus{Approved: false, ApprovedAt: time.Now().UTC(), ApprovedBy: "admin"},
+			Rejection: &domain.EnrollmentRequestRejectionStatus{RejectedAt: time.Now().UTC(), RejectedBy: "admin", Reason: "Manually rejected"},
+			Conditions: []domain.Condition{{
+				Type: domain.ConditionTypeEnrollmentRequestDenied, Status: domain.ConditionStatusTrue, Reason: "ManuallyRejected",
+			}},
+		}
+		fakeStore.items["foo"] = &er
+
+		status := h.DeleteEnrollmentRequest(context.Background(), uuid.New(), "foo")
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		require.NotContains(t, fakeStore.items, "foo")
+	})
 }
 
 func TestGetEnrollmentRequestStatus(t *testing.T) {
@@ -856,6 +916,371 @@ func TestApproveEnrollmentRequest(t *testing.T) {
 		require.Len(t, fakeEvents.createdWithReason(domain.EventReasonEnrollmentRequestApproved), 1)
 	})
 
+}
+
+func TestManualEnrollmentRejection(t *testing.T) {
+	t.Run("When a pending request is rejected it should record the manual rejection without enrolling", func(t *testing.T) {
+		handler, requests, devices, _, events := newTestHandler(t)
+		name := "reject-pending"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		result, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{Approved: false})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		require.NotNil(t, result)
+		require.False(t, result.Approved)
+		require.Equal(t, "admin", result.ApprovedBy)
+		require.False(t, result.ApprovedAt.IsZero())
+
+		current := requests.items[name]
+		require.NotNil(t, current.Status)
+		require.NotNil(t, current.Status.Rejection)
+		require.Equal(t, "Manually rejected", current.Status.Rejection.Reason)
+		require.Equal(t, "admin", current.Status.Rejection.RejectedBy)
+		require.Equal(t, result.ApprovedAt, current.Status.Rejection.RejectedAt)
+		require.NotNil(t, current.Status.Approval)
+		require.False(t, current.Status.Approval.Approved)
+		require.Nil(t, current.Status.Certificate)
+		require.Empty(t, devices.items)
+
+		denied := domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied)
+		require.NotNil(t, denied)
+		require.Equal(t, domain.ConditionStatusTrue, denied.Status)
+		require.Equal(t, "ManuallyRejected", denied.Reason)
+		require.True(t, domain.IsStatusConditionFalse(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved))
+		require.Empty(t, events.createdWithReason(domain.EventReasonEnrollmentRequestApproved))
+	})
+
+	t.Run("When a rejection reason is supplied it should record the trimmed reason", func(t *testing.T) {
+		handler, requests, _, _, _ := newTestHandler(t)
+		name := "reject-custom-reason"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{
+			Approved: false, Reason: lo.ToPtr("  Suspected cloned identity  "),
+		})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+
+		current := requests.items[name]
+		require.NotNil(t, current.Status.Rejection)
+		require.Equal(t, "Suspected cloned identity", current.Status.Rejection.Reason)
+		denied := domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied)
+		require.NotNil(t, denied)
+		require.Equal(t, "Suspected cloned identity by admin", denied.Message)
+	})
+
+	t.Run("When the schema default replaceLabels=false is present it should still record the rejection", func(t *testing.T) {
+		handler, requests, _, _, _ := newTestHandler(t)
+		name := "reject-schema-default-labels"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{
+			Approved: false, ReplaceLabels: lo.ToPtr(false),
+		})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		require.NotNil(t, requests.items[name].Status.Rejection)
+	})
+
+	t.Run("When a rejection reason is blank it should use the default", func(t *testing.T) {
+		handler, requests, _, _, _ := newTestHandler(t)
+		name := "reject-blank-reason"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{
+			Approved: false, Reason: lo.ToPtr("   "),
+		})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		require.Equal(t, "Manually rejected", requests.items[name].Status.Rejection.Reason)
+	})
+
+	t.Run("When a rejection is repeated with a different reason it should keep the original decision", func(t *testing.T) {
+		handler, requests, _, _, _ := newTestHandler(t)
+		name := "reject-repeated-reason"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{
+			Approved: false, Reason: lo.ToPtr("first reason"),
+		})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+
+		_, status = handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{
+			Approved: false, Reason: lo.ToPtr("second reason"),
+		})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		require.Equal(t, "first reason", requests.items[name].Status.Rejection.Reason)
+	})
+
+	t.Run("When a reason is supplied with approval it should return bad request", func(t *testing.T) {
+		handler, requests, _, _, _ := newTestHandler(t)
+		name := "approve-with-reason"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{
+			Approved: true, Reason: lo.ToPtr("why"),
+		})
+		require.Equal(t, statusBadRequestCode, status.Code, status.Message)
+	})
+
+	t.Run("When a blank reason is supplied with approval it should return bad request", func(t *testing.T) {
+		handler, requests, _, _, _ := newTestHandler(t)
+		name := "approve-with-blank-reason"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{
+			Approved: true, Reason: lo.ToPtr("   "),
+		})
+		require.Equal(t, statusBadRequestCode, status.Code, status.Message)
+	})
+
+	t.Run("When the rejection reason is too long it should return bad request", func(t *testing.T) {
+		handler, requests, _, _, _ := newTestHandler(t)
+		name := "reject-long-reason"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{
+			Approved: false, Reason: lo.ToPtr(strings.Repeat("a", 1025)),
+		})
+		require.Equal(t, statusBadRequestCode, status.Code, status.Message)
+		require.Nil(t, requests.items[name].Status.Rejection)
+	})
+
+	t.Run("When the request is already approved it should refuse rejection", func(t *testing.T) {
+		handler, requests, devices, _, _ := newTestHandler(t)
+		name := "reject-approved"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{
+			Certificate: lo.ToPtr("management-certificate"),
+			Approval:    &domain.EnrollmentRequestApprovalStatus{Approved: true, ApprovedAt: time.Now().UTC(), ApprovedBy: "original"},
+			Conditions: []domain.Condition{{
+				Type: domain.ConditionTypeEnrollmentRequestApproved, Status: domain.ConditionStatusTrue, Reason: "ManuallyApproved",
+			}},
+		}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{Approved: false})
+		require.Equal(t, statusConflictCode, status.Code, status.Message)
+		require.Nil(t, requests.items[name].Status.Rejection)
+		require.True(t, requests.items[name].Status.Approval.Approved)
+		require.Equal(t, "management-certificate", lo.FromPtr(requests.items[name].Status.Certificate))
+		require.Empty(t, devices.items)
+	})
+
+	t.Run("When the request was denied by certificate revocation it should refuse manual decisions", func(t *testing.T) {
+		handler, requests, _, _, _ := newTestHandler(t)
+		name := "revocation-denied"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{{
+			Type: domain.ConditionTypeEnrollmentRequestDenied, Status: domain.ConditionStatusTrue, Reason: domain.EnrollmentCredentialRevokedReason,
+		}}}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{Approved: false})
+		require.Equal(t, statusConflictCode, status.Code, status.Message)
+		_, status = handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{Approved: true})
+		require.Equal(t, statusConflictCode, status.Code, status.Message)
+		require.Nil(t, requests.items[name].Status.Rejection)
+		require.True(t, domain.IsStatusConditionTrue(requests.items[name].Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied))
+	})
+
+	t.Run("When the same rejection is retried it should return the original decision", func(t *testing.T) {
+		handler, requests, _, _, _ := newTestHandler(t)
+		name := "reject-retry"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		first, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{Approved: false})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+
+		otherActor := context.WithValue(context.Background(), consts.MappedIdentityCtxKey, identity.NewMappedIdentity("other", "uid-other", nil, nil, true, nil))
+		retry, status := handler.ApproveEnrollmentRequest(otherActor, uuid.New(), name, domain.EnrollmentRequestApproval{Approved: false})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		require.Equal(t, first.ApprovedBy, retry.ApprovedBy)
+		require.Equal(t, first.ApprovedAt, retry.ApprovedAt)
+		require.Equal(t, "admin", requests.items[name].Status.Rejection.RejectedBy)
+		require.Equal(t, first.ApprovedAt, requests.items[name].Status.Rejection.RejectedAt)
+	})
+
+	t.Run("When a rejected request is approved without a resource version it should return bad request", func(t *testing.T) {
+		handler, requests, _, _, _ := newTestHandler(t)
+		name := "override-missing-version"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{Approved: false})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		_, status = handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{Approved: true})
+		require.Equal(t, statusBadRequestCode, status.Code, status.Message)
+	})
+
+	t.Run("When a rejected request is approved with a stale resource version it should return conflict", func(t *testing.T) {
+		handler, requests, _, _, _ := newTestHandler(t)
+		name := "override-stale-version"
+		orgID := uuid.New()
+		request := testEnrollmentRequest(name)
+		request.Metadata.ResourceVersion = lo.ToPtr("7")
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: false})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		_, status = handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: true, ResourceVersion: lo.ToPtr("7")})
+		require.Equal(t, statusConflictCode, status.Code, status.Message)
+	})
+
+	t.Run("When a rejected request is approved with its current resource version it should enroll and retain the rejection", func(t *testing.T) {
+		handler, requests, devices, _, _, csrService := newTestHandlerWithCSR(t)
+		name := "override-current-version"
+		orgID := uuid.New()
+		credentialName := "override-credential"
+		credential := enrollmentCredentialFixture(t, credentialName, handler.ca.Cfg.DeviceEnrollmentSignerName)
+		csrService.items[credentialName] = &credential
+
+		request := testEnrollmentRequest(name)
+		request.Metadata.ResourceVersion = lo.ToPtr("7")
+		request.Spec.Csr = csrPEM(t, name)
+		request.Status = &domain.EnrollmentRequestStatus{
+			Conditions:                []domain.Condition{},
+			EnrollmentCertificateName: lo.ToPtr(credentialName),
+		}
+		requests.items[name] = &request
+
+		rejected, status := handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: false})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		originalRejection := *requests.items[name].Status.Rejection
+		currentVersion := requests.items[name].Metadata.ResourceVersion
+
+		otherActor := context.WithValue(context.Background(), consts.MappedIdentityCtxKey, identity.NewMappedIdentity("other", "uid-other", nil, nil, true, nil))
+		approved, status := handler.ApproveEnrollmentRequest(otherActor, orgID, name, domain.EnrollmentRequestApproval{Approved: true, ResourceVersion: currentVersion})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		require.True(t, approved.Approved)
+		require.Equal(t, "other", approved.ApprovedBy)
+		require.NotEqual(t, rejected.ApprovedAt, approved.ApprovedAt)
+
+		current := requests.items[name]
+		require.NotNil(t, current.Status.Certificate)
+		require.True(t, current.Status.Approval.Approved)
+		require.Equal(t, "other", current.Status.Approval.ApprovedBy)
+		require.NotNil(t, current.Status.Rejection)
+		require.Equal(t, originalRejection, *current.Status.Rejection)
+		require.Len(t, devices.items, 1)
+		require.True(t, domain.IsStatusConditionTrue(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved))
+		require.Nil(t, domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied))
+	})
+
+	t.Run("When an unbound request is rejected it should allow an explicit override", func(t *testing.T) {
+		handler, requests, devices, _, _ := newTestHandler(t)
+		name := "override-unbound"
+		orgID := uuid.New()
+		request := domain.EnrollmentRequest{
+			Metadata: domain.ObjectMeta{Name: &name, ResourceVersion: lo.ToPtr("7")},
+			Spec:     domain.EnrollmentRequestSpec{Csr: csrPEM(t, name)},
+			Status:   &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}},
+		}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: false})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		rejected := requests.items[name]
+		require.NotNil(t, rejected.Status.Rejection)
+		require.Nil(t, rejected.Status.EnrollmentCertificateName)
+		currentVersion := rejected.Metadata.ResourceVersion
+
+		approved, status := handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{
+			Approved: true, ResourceVersion: currentVersion,
+		})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		require.True(t, approved.Approved)
+
+		current := requests.items[name]
+		require.NotNil(t, current.Status.Certificate)
+		require.True(t, current.Status.Approval.Approved)
+		require.NotNil(t, current.Status.Rejection)
+		require.Len(t, devices.items, 1)
+	})
+
+	t.Run("When rejection carries label options it should return bad request", func(t *testing.T) {
+		handler, requests, _, _, _ := newTestHandler(t)
+		name := "reject-with-labels"
+		request := testEnrollmentRequest(name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{
+			Approved: false, Labels: &map[string]string{"env": "production"},
+		})
+		require.Equal(t, statusBadRequestCode, status.Code, status.Message)
+		require.Nil(t, requests.items[name].Status.Rejection)
+	})
+
+	t.Run("When a rejected request has a revoked credential it should refuse the override", func(t *testing.T) {
+		handler, requests, devices, _, _, csrService := newTestHandlerWithCSR(t)
+		name := "override-revoked-credential"
+		orgID := uuid.New()
+		credentialName := "revoked-credential"
+		credential := enrollmentCredentialFixture(t, credentialName, handler.ca.Cfg.DeviceEnrollmentSignerName)
+		credential.Status.Revocation = &domain.EnrollmentCertificateRevocation{RevokedAt: time.Now().UTC(), RevokedBy: "security", Reason: "compromised"}
+		csrService.items[credentialName] = &credential
+
+		request := testEnrollmentRequest(name)
+		request.Metadata.ResourceVersion = lo.ToPtr("3")
+		request.Spec.Csr = csrPEM(t, name)
+		request.Status = &domain.EnrollmentRequestStatus{
+			Conditions:                []domain.Condition{},
+			EnrollmentCertificateName: lo.ToPtr(credentialName),
+		}
+		requests.items[name] = &request
+
+		_, status := handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: false})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		currentVersion := requests.items[name].Metadata.ResourceVersion
+		_, status = handler.ApproveEnrollmentRequest(adminContext(), orgID, name, domain.EnrollmentRequestApproval{Approved: true, ResourceVersion: currentVersion})
+		require.Equal(t, statusConflictCode, status.Code, status.Message)
+		require.Contains(t, status.Message, "the bound enrollment credential is unavailable or no longer valid")
+		require.Nil(t, requests.items[name].Status.Certificate)
+		require.NotNil(t, requests.items[name].Status.Rejection)
+		require.Empty(t, devices.items)
+	})
+
+	t.Run("When an approval is retried it should return the original decision", func(t *testing.T) {
+		handler, requests, devices, _, _ := newTestHandler(t)
+		name := "approve-retry-device-1234"
+		request := testEnrollmentRequest(name)
+		request.Spec.Csr = csrPEM(t, name)
+		request.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+		requests.items[name] = &request
+
+		first, status := handler.ApproveEnrollmentRequest(adminContext(), uuid.New(), name, domain.EnrollmentRequestApproval{
+			Approved: true, Labels: &map[string]string{"env": "first"},
+		})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+
+		otherActor := context.WithValue(context.Background(), consts.MappedIdentityCtxKey, identity.NewMappedIdentity("other", "uid-other", nil, nil, true, nil))
+		retry, status := handler.ApproveEnrollmentRequest(otherActor, uuid.New(), name, domain.EnrollmentRequestApproval{
+			Approved: true, Labels: &map[string]string{"env": "second"},
+		})
+		require.Equal(t, statusSuccessCode, status.Code, status.Message)
+		require.Equal(t, "admin", retry.ApprovedBy)
+		require.Equal(t, first.ApprovedAt, retry.ApprovedAt)
+		require.Equal(t, "first", (*requests.items[name].Status.Approval.Labels)["env"])
+		require.Len(t, devices.items, 1)
+	})
 }
 
 func TestEnrollmentRequestSnapshots(testingT *testing.T) {
@@ -1009,6 +1434,111 @@ func TestReplaceEnrollmentRequestStatusPreservesRevocationDenial(t *testing.T) {
 	condition := domain.FindStatusCondition(result.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied)
 	require.NotNil(t, condition)
 	require.Equal(t, domain.EnrollmentCredentialRevokedReason, condition.Reason)
+}
+
+func TestReplaceEnrollmentRequestStatusPreservesManualRejection(t *testing.T) {
+	handler, requests, _, _, _ := newTestHandler(t)
+	name := "manually-rejected"
+	rejectedAt := time.Now().UTC()
+	rejection := &domain.EnrollmentRequestRejectionStatus{RejectedAt: rejectedAt, RejectedBy: "admin", Reason: "Manually rejected"}
+	approval := &domain.EnrollmentRequestApprovalStatus{Approved: false, ApprovedAt: rejectedAt, ApprovedBy: "admin"}
+	committed := &domain.EnrollmentRequestStatus{
+		EnrollmentCertificateName: lo.ToPtr("credential"),
+		Approval:                  approval,
+		Rejection:                 rejection,
+		Conditions: []domain.Condition{
+			{Type: domain.ConditionTypeEnrollmentRequestApproved, Status: domain.ConditionStatusFalse, Reason: "ManuallyRejected"},
+			{Type: domain.ConditionTypeEnrollmentRequestDenied, Status: domain.ConditionStatusTrue, Reason: "ManuallyRejected"},
+		},
+	}
+	requests.items[name] = &domain.EnrollmentRequest{Metadata: domain.ObjectMeta{Name: lo.ToPtr(name)}, Status: committed}
+
+	result, status := handler.ReplaceEnrollmentRequestStatus(context.Background(), uuid.New(), name, domain.EnrollmentRequest{
+		Metadata: domain.ObjectMeta{Name: lo.ToPtr(name)},
+		Status:   &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}},
+	})
+
+	require.Equal(t, statusSuccessCode, status.Code)
+	require.NotNil(t, result.Status.Rejection)
+	require.True(t, rejection.RejectedAt.Equal(result.Status.Rejection.RejectedAt))
+	require.Equal(t, rejection.RejectedBy, result.Status.Rejection.RejectedBy)
+	require.Equal(t, rejection.Reason, result.Status.Rejection.Reason)
+	require.NotNil(t, result.Status.Approval)
+	require.False(t, result.Status.Approval.Approved)
+	require.Equal(t, approval.ApprovedBy, result.Status.Approval.ApprovedBy)
+	require.True(t, approval.ApprovedAt.Equal(result.Status.Approval.ApprovedAt))
+	require.True(t, domain.IsStatusConditionFalse(result.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved))
+	require.True(t, domain.IsStatusConditionTrue(result.Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied))
+
+	pending := "pending"
+	pendingRejection := &domain.EnrollmentRequestRejectionStatus{RejectedAt: rejectedAt, RejectedBy: "agent", Reason: "Untrusted"}
+	requests.items[pending] = &domain.EnrollmentRequest{
+		Metadata: domain.ObjectMeta{Name: lo.ToPtr(pending)},
+		Status:   &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}},
+	}
+	result, status = handler.ReplaceEnrollmentRequestStatus(context.Background(), uuid.New(), pending, domain.EnrollmentRequest{
+		Metadata: domain.ObjectMeta{Name: lo.ToPtr(pending)},
+		Status:   &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}, Rejection: pendingRejection},
+	})
+	require.Equal(t, statusSuccessCode, status.Code)
+	require.Nil(t, result.Status.Rejection)
+}
+
+func TestReplaceEnrollmentRequestPreservesRejectionOnReportUpdate(t *testing.T) {
+	handler, requests, _, _, _ := newTestHandler(t)
+	name := "rejected-report-update"
+	rejectedAt := time.Now().UTC()
+	rejection := &domain.EnrollmentRequestRejectionStatus{RejectedAt: rejectedAt, RejectedBy: "admin", Reason: "Manually rejected"}
+	requests.items[name] = &domain.EnrollmentRequest{
+		Metadata: domain.ObjectMeta{Name: lo.ToPtr(name), ResourceVersion: lo.ToPtr("5")},
+		Spec:     domain.EnrollmentRequestSpec{Csr: csrPEM(t, name)},
+		Status: &domain.EnrollmentRequestStatus{
+			Approval:  &domain.EnrollmentRequestApprovalStatus{Approved: false, ApprovedAt: rejectedAt, ApprovedBy: "admin"},
+			Rejection: rejection,
+			Conditions: []domain.Condition{
+				{Type: domain.ConditionTypeEnrollmentRequestApproved, Status: domain.ConditionStatusFalse, Reason: "ManuallyRejected"},
+				{Type: domain.ConditionTypeEnrollmentRequestDenied, Status: domain.ConditionStatusTrue, Reason: "ManuallyRejected"},
+			},
+		},
+	}
+	replacement := testEnrollmentRequest(name)
+	replacement.Metadata.ResourceVersion = lo.ToPtr("5")
+	replacement.Spec.Csr = csrPEM(t, name)
+	replacement.Spec.DeviceStatus = lo.ToPtr(domain.NewDeviceStatus())
+	replacement.Status = &domain.EnrollmentRequestStatus{Conditions: []domain.Condition{}}
+
+	result, status := handler.ReplaceEnrollmentRequest(context.Background(), uuid.New(), name, replacement)
+	require.Equal(t, statusSuccessCode, status.Code, status.Message)
+	require.NotNil(t, result.Status.Rejection)
+	require.Equal(t, rejection.RejectedBy, result.Status.Rejection.RejectedBy)
+	require.NotNil(t, result.Spec.DeviceStatus)
+}
+
+func TestPatchEnrollmentRequestPreservesRejectionOnReportUpdate(t *testing.T) {
+	handler, requests, _, _, _ := newTestHandler(t)
+	name := "rejected-report-patch"
+	rejectedAt := time.Now().UTC()
+	rejection := &domain.EnrollmentRequestRejectionStatus{RejectedAt: rejectedAt, RejectedBy: "admin", Reason: "Manually rejected"}
+	requests.items[name] = &domain.EnrollmentRequest{
+		Metadata: domain.ObjectMeta{Name: lo.ToPtr(name), ResourceVersion: lo.ToPtr("4")},
+		Spec:     domain.EnrollmentRequestSpec{Csr: csrPEM(t, name)},
+		Status: &domain.EnrollmentRequestStatus{
+			Approval:  &domain.EnrollmentRequestApprovalStatus{Approved: false, ApprovedAt: rejectedAt, ApprovedBy: "admin"},
+			Rejection: rejection,
+			Conditions: []domain.Condition{
+				{Type: domain.ConditionTypeEnrollmentRequestApproved, Status: domain.ConditionStatusFalse, Reason: "ManuallyRejected"},
+				{Type: domain.ConditionTypeEnrollmentRequestDenied, Status: domain.ConditionStatusTrue, Reason: "ManuallyRejected"},
+			},
+		},
+	}
+	var value any = domain.NewDeviceStatus()
+	patch := domain.PatchRequest{{Op: "add", Path: "/spec/deviceStatus", Value: &value}}
+
+	result, status := handler.PatchEnrollmentRequest(context.Background(), uuid.New(), name, patch)
+	require.Equal(t, statusSuccessCode, status.Code, status.Message)
+	require.NotNil(t, result.Status.Rejection)
+	require.Equal(t, rejection.RejectedBy, result.Status.Rejection.RejectedBy)
+	require.NotNil(t, result.Spec.DeviceStatus)
 }
 
 func TestCreateDeviceFromEnrollmentRequestOsMode(t *testing.T) {
@@ -1332,4 +1862,27 @@ func TestGetEnrollmentConfigRestored(t *testing.T) {
 			require.Empty(t, result.EnrollmentService.Authentication.ClientCertificateData)
 		})
 	}
+}
+
+func TestManuallyRejectedPredicate(t *testing.T) {
+	rejected := &domain.EnrollmentRequest{Status: &domain.EnrollmentRequestStatus{
+		Rejection: &domain.EnrollmentRequestRejectionStatus{RejectedAt: time.Now().UTC(), RejectedBy: "admin", Reason: "why"},
+		Approval:  &domain.EnrollmentRequestApprovalStatus{Approved: false},
+		Conditions: []domain.Condition{{
+			Type: domain.ConditionTypeEnrollmentRequestApproved, Status: domain.ConditionStatusFalse,
+		}},
+	}}
+	require.True(t, manuallyRejected(rejected))
+
+	overridden := &domain.EnrollmentRequest{Status: &domain.EnrollmentRequestStatus{
+		Rejection: &domain.EnrollmentRequestRejectionStatus{RejectedAt: time.Now().UTC(), RejectedBy: "admin", Reason: "why"},
+		Approval:  &domain.EnrollmentRequestApprovalStatus{Approved: true},
+		Conditions: []domain.Condition{{
+			Type: domain.ConditionTypeEnrollmentRequestApproved, Status: domain.ConditionStatusTrue,
+		}},
+	}}
+	require.False(t, manuallyRejected(overridden))
+
+	require.False(t, manuallyRejected(&domain.EnrollmentRequest{Status: &domain.EnrollmentRequestStatus{}}))
+	require.False(t, manuallyRejected(nil))
 }

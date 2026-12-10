@@ -5,15 +5,19 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	apiclient "github.com/flightctl/flightctl/internal/api/client"
+	"github.com/flightctl/flightctl/internal/util/validation"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
 
 type DenyOptions struct {
 	GlobalOptions
+
+	Reason string
 }
 
 func DefaultDenyOptions() *DenyOptions {
@@ -25,13 +29,18 @@ func DefaultDenyOptions() *DenyOptions {
 func NewCmdDeny() *cobra.Command {
 	o := DefaultDenyOptions()
 	cmd := &cobra.Command{
-		Use:   "deny csr/NAME [or] csr NAME",
-		Short: "Deny a certificate signing request.",
-		Args:  cobra.RangeArgs(1, 2),
+		Use:   "deny TYPE/NAME or TYPE NAME",
+		Short: "Deny a certificate signing or enrollment request.",
+		Example: `  # Deny an enrollment request with the default rejection reason
+  flightctl deny enrollmentrequest/my-device
+
+  # Deny an enrollment request with a custom rejection reason
+  flightctl deny enrollmentrequest/my-device --reason "Suspected cloned identity"`,
+		Args: cobra.RangeArgs(1, 2),
 		ValidArgsFunction: KindNameAutocomplete{
 			Options:            o,
 			AllowMultipleNames: false,
-			AllowedKinds:       []ResourceKind{CertificateSigningRequestKind},
+			AllowedKinds:       []ResourceKind{EnrollmentRequestKind, CertificateSigningRequestKind},
 		}.ValidArgsFunction,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := o.Complete(cmd, args); err != nil {
@@ -52,6 +61,8 @@ func NewCmdDeny() *cobra.Command {
 
 func (o *DenyOptions) Bind(fs *pflag.FlagSet) {
 	o.GlobalOptions.Bind(fs)
+
+	fs.StringVarP(&o.Reason, "reason", "r", "", `Reason for rejecting the enrollment request. Defaults to "Manually rejected".`)
 }
 
 func (o *DenyOptions) Complete(cmd *cobra.Command, args []string) error {
@@ -72,12 +83,19 @@ func (o *DenyOptions) Validate(args []string) error {
 		return err
 	}
 
-	if kind != CertificateSigningRequestKind {
-		return fmt.Errorf("kind must be %s", CertificateSigningRequestKind)
+	if kind != EnrollmentRequestKind && kind != CertificateSigningRequestKind {
+		return fmt.Errorf("kind must be either %s or %s", EnrollmentRequestKind, CertificateSigningRequestKind)
 	}
 
 	if len(name) == 0 {
 		return fmt.Errorf("specify a specific request resource to deny")
+	}
+
+	if strings.TrimSpace(o.Reason) != "" && kind != EnrollmentRequestKind {
+		return fmt.Errorf("reason only applies to rejecting an %s", EnrollmentRequestKind)
+	}
+	if _, err := validation.NormalizeEnrollmentRequestRejectionReason(o.Reason); err != nil {
+		return fmt.Errorf("invalid --reason: %w", err)
 	}
 
 	return nil
@@ -102,6 +120,28 @@ func (o *DenyOptions) Run(ctx context.Context, args []string) error {
 	var getResponse *apiclient.GetCertificateSigningRequestResponse
 
 	switch {
+	case kind == EnrollmentRequestKind:
+		approval := api.EnrollmentRequestApproval{Approved: false}
+		if reason := strings.TrimSpace(o.Reason); reason != "" {
+			approval.Reason = &reason
+		}
+		httpResponse, err := c.ApproveEnrollmentRequest(ctx, name, approval)
+		if err := processApprovalResponse(httpResponse, err, "denying", kind, name); err != nil {
+			return err
+		}
+		// Older servers accept approved:false as a no-op, so only report
+		// success after confirming the rejection was persisted.
+		rejection, getErr := c.GetEnrollmentRequestWithResponse(ctx, name)
+		if getErr != nil {
+			return fmt.Errorf("verifying enrollment request rejection: %w", getErr)
+		}
+		if rejection.StatusCode() != http.StatusOK {
+			return &CLIError{Context: fmt.Sprintf("verifying enrollment request %q", name), Err: &APIError{Status: ParseStatusFromBody(rejection.Body)}}
+		}
+		if rejection.JSON200 == nil || rejection.JSON200.Status == nil || rejection.JSON200.Status.Rejection == nil {
+			return fmt.Errorf("server did not record the rejection of enrollment request %q; the server may not support manual rejection", name)
+		}
+		return nil
 	case kind == CertificateSigningRequestKind:
 		getResponse, err = c.GetCertificateSigningRequestWithResponse(ctx, name)
 		if err != nil {

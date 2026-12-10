@@ -668,6 +668,20 @@ func TestFirmwareStatusValidate(t *testing.T) {
 			wantErrs: []string{"status.firmware.attempt.error.message: Required value"},
 		},
 		{
+			name:   "When support is omitted it should accept unknown eligibility",
+			mutate: func(s *FirmwareStatus) { s.Support = nil },
+		},
+		{
+			name:     "When the report sequence is zero it should be rejected",
+			mutate:   func(s *FirmwareStatus) { s.ReportSequence = lo.ToPtr(int64(0)) },
+			wantErrs: []string{"status.firmware.reportSequence: Invalid value: 0"},
+		},
+		{
+			name:     "When the boot-relative observation time is negative it should be rejected",
+			mutate:   func(s *FirmwareStatus) { s.ObservedBootTimeNs = lo.ToPtr(int64(-1)) },
+			wantErrs: []string{"status.firmware.observedBootTimeNs: Invalid value: -1"},
+		},
+		{
 			name:     "When the support contract version is below 1 it should be rejected",
 			mutate:   func(s *FirmwareStatus) { s.Support.ApiVersion = 0 },
 			wantErrs: []string{"status.firmware.support.apiVersion: Invalid value: 0"},

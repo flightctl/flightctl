@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"os/exec"
 	"runtime"
+	"strings"
 	"time"
 
+	"github.com/containers/image/v5/docker/reference"
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	client "github.com/flightctl/flightctl/internal/api/client/agent"
 	baseclient "github.com/flightctl/flightctl/internal/client"
@@ -59,7 +61,8 @@ type Management interface {
 	GetFirmwarePolicy(ctx context.Context, name string, known firmwarepolicy.Receipt, rcb ...client.RequestEditorFn) (*firmwarepolicy.View, int, error)
 	AcknowledgeFirmwarePolicy(ctx context.Context, name string, receipt firmwarepolicy.Receipt, rcb ...client.RequestEditorFn) (int, error)
 	UpdateDeviceStatus(ctx context.Context, name string, device v1beta1.Device, rcb ...client.RequestEditorFn) error
-	GetRenderedDevice(ctx context.Context, name string, params *v1beta1.GetRenderedDeviceParams, rcb ...client.RequestEditorFn) (*v1beta1.Device, int, error)
+	GetRenderedDevice(ctx context.Context, name string, params *v1beta1.GetRenderedDeviceParams, rcb ...client.RequestEditorFn) (device *v1beta1.Device, status int, firmwarePolicyRequired bool, err error)
+	PatchDeviceStatusWithResult(ctx context.Context, name string, patch v1beta1.PatchRequest, rcb ...client.RequestEditorFn) (*v1beta1.Device, error)
 	PatchDeviceStatus(ctx context.Context, name string, patch v1beta1.PatchRequest, rcb ...client.RequestEditorFn) error
 	SetRPCMetricsCallback(cb RPCMetricsCallback)
 	CreateCertificateSigningRequest(ctx context.Context, csr v1beta1.CertificateSigningRequest, rcb ...client.RequestEditorFn) (*v1beta1.CertificateSigningRequest, int, error)
@@ -101,11 +104,61 @@ type ClientOption func(*clientOptions)
 
 type clientOptions struct {
 	pullSecretPath       string
+	pullSecretErr        error
+	pullSecretRequired   bool
 	signaturePolicyPath  string
 	repositoryConfigPath string
 	criConfigPath        string
 	timeout              time.Duration
 	defaultAuth          bool
+	registryTransport    RegistryTransport
+}
+
+// RegistryTransport holds staged containers/image transport settings keyed by
+// normalized registry endpoint (host[:port]).
+type RegistryTransport struct {
+	// Insecure marks endpoints that use containers/image insecure mode.
+	Insecure map[string]bool
+}
+
+// WithRegistryTransport passes staged transport settings to containers/image
+// pulls for the endpoints they cover.
+func WithRegistryTransport(t RegistryTransport) ClientOption {
+	return func(opts *clientOptions) {
+		opts.registryTransport = t
+	}
+}
+
+// insecureFor reports whether staged transport relaxes verification for
+// image. Runtimes resolve short names against their search registries, so
+// only references that name their registry receive the override.
+func (opts *clientOptions) insecureFor(image string) bool {
+	if !namesRegistry(image) {
+		return false
+	}
+	named, err := reference.ParseNormalizedNamed(image)
+	if err != nil {
+		return false
+	}
+	return opts.registryTransport.Insecure[reference.Domain(named)]
+}
+
+// namesRegistry reports whether the first path component of image is a
+// registry host, using the containers/image short-name rule.
+func namesRegistry(image string) bool {
+	first, _, ok := strings.Cut(image, "/")
+	return ok && (strings.ContainsAny(first, ".:") || first == "localhost")
+}
+
+// appendTransportArgs appends containers/image CLI settings for image. The
+// prefix selects a side of a copy, such as "src-" or "dest-". Verification is
+// only ever relaxed, so authored or native policy is never overridden toward
+// verification.
+func (opts *clientOptions) appendTransportArgs(args []string, image, prefix string) []string {
+	if opts.insecureFor(image) {
+		args = append(args, "--"+prefix+"tls-verify=false")
+	}
+	return args
 }
 
 // WithPullSecret sets the path to the pull secret. If unset uses the default
@@ -114,6 +167,25 @@ func WithPullSecret(path string) ClientOption {
 	return func(opts *clientOptions) {
 		opts.pullSecretPath = path
 	}
+}
+
+// WithRequiredPullSecret requires the staged file or returns its preparation error.
+func WithRequiredPullSecret(path string, err error) ClientOption {
+	return func(opts *clientOptions) {
+		opts.pullSecretPath = path
+		opts.pullSecretErr = err
+		opts.pullSecretRequired = true
+	}
+}
+
+func (opts *clientOptions) pullSecret() (string, error) {
+	if opts.pullSecretErr != nil {
+		return "", opts.pullSecretErr
+	}
+	if opts.pullSecretRequired && opts.pullSecretPath == "" {
+		return "", fmt.Errorf("required pull secret path is empty")
+	}
+	return opts.pullSecretPath, nil
 }
 
 // WithSignaturePolicy sets the signature policy file that an image pull must

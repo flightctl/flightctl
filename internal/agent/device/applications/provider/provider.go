@@ -20,9 +20,9 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/dependency"
 	"github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
+	"github.com/flightctl/flightctl/internal/agent/device/registryconfig"
 	"github.com/flightctl/flightctl/internal/api/common"
 	"github.com/flightctl/flightctl/internal/chartutil"
-	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/quadlet"
 	"github.com/flightctl/flightctl/internal/util/validation"
 	"github.com/flightctl/flightctl/pkg/log"
@@ -106,30 +106,24 @@ type ApplicationSpec struct {
 	RestartGeneration int
 }
 
-func pullAuthPathForUser(username v1beta1.Username) string {
-	account, err := userutil.LookupExecutionUser(username)
-	if err != nil || account.HomeDir == "" {
-		// An unresolved home leaves authentication to the container client's default lookup.
-		return ""
-	}
-	return filepath.Join(account.HomeDir, consts.ContainersAuthRelativePath)
-}
-
 // containerPullOptions returns a lazy function for resolving container pull options.
 // Resolver may be nil when extracting metadata from already-pulled images (e.g., image pruning).
 func containerPullOptions(resolver dependency.PullConfigResolver, username v1beta1.Username) dependency.ClientOptsFn {
 	if resolver == nil {
 		return nil
 	}
-	authPath := pullAuthPathForUser(username)
-	if len(authPath) > 0 {
-		return resolver.Options(dependency.PullConfigSpec{
-			Paths:        []string{authPath},
-			OptionFn:     client.WithPullSecret,
-			UseGenerated: true,
-		})
+	account, err := userutil.LookupExecutionUser(username)
+	if err != nil || account.HomeDir == "" {
+		// An unresolved home leaves authentication to the container client's
+		// default lookup while staged transport still applies.
+		return resolver.Options(dependency.PullConfigSpec{UseGenerated: true})
 	}
-	return resolver.Options()
+	return resolver.Options(dependency.PullConfigSpec{
+		Paths:        registryconfig.ContainerAuthPaths(account.HomeDir),
+		OptionFn:     client.WithPullSecret,
+		UseGenerated: true,
+		User:         username,
+	})
 }
 
 // CollectOpt is a functional option for CollectOCITargets.

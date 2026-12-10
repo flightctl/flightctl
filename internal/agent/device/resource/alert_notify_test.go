@@ -91,7 +91,7 @@ func TestInjectedNotifierCalledOnCriticalTransition(t *testing.T) {
 	var notifyCount atomic.Int32
 	notifier := func() { notifyCount.Add(1) }
 
-	_ = NewManager(logger, notifier)
+	_ = NewManager(logger, notifier, v1beta1.OsModeImage)
 
 	// The notifier is injected — it's called by the monitor's sync loop
 	// when a critical alert transitions. We verify the injection works
@@ -104,7 +104,7 @@ func TestInjectedNotifierCalledOnCriticalTransition(t *testing.T) {
 func TestNilNotifierDoesNotPanic(t *testing.T) {
 	logger := log.NewPrefixLogger("test")
 	// Passing nil should not panic — NewManager wraps it with a no-op
-	mgr := NewManager(logger, nil)
+	mgr := NewManager(logger, nil, v1beta1.OsModeImage)
 	require.NotNil(t, mgr)
 }
 

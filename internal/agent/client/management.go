@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	agentapi "github.com/flightctl/flightctl/api/agent/v1beta1"
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	client "github.com/flightctl/flightctl/internal/api/client/agent"
 )
@@ -15,8 +16,10 @@ import (
 var _ Management = (*management)(nil)
 
 var (
-	ErrEmptyResponse  = errors.New("empty response")
-	ErrDeviceNotFound = errors.New("device not found - certificate should be wiped and agent restarted")
+	ErrFirmwareAttemptMissing         = errors.New("outstanding firmware attempt missing from report")
+	ErrFirmwareReportSequenceConflict = errors.New("firmware report sequence conflict")
+	ErrEmptyResponse                  = errors.New("empty response")
+	ErrDeviceNotFound                 = errors.New("device not found - certificate should be wiped and agent restarted")
 )
 
 func NewManagement(
@@ -56,6 +59,12 @@ func (m *management) UpdateDeviceStatus(ctx context.Context, name string, device
 		defer func() { _ = resp.HTTPResponse.Body.Close() }()
 	}
 
+	if resp.JSON400 != nil && resp.JSON400.Reason == v1beta1.StatusReasonFirmwareAttemptMissing {
+		return ErrFirmwareAttemptMissing
+	}
+	if resp.JSON409 != nil && resp.JSON409.Reason == v1beta1.StatusReasonFirmwareReportSequenceConflict {
+		return ErrFirmwareReportSequenceConflict
+	}
 	if resp.StatusCode() != http.StatusOK {
 		if resp.JSON400 != nil && resp.JSON400.Message != "" {
 			return fmt.Errorf("update device status failed: %s: %s", resp.Status(), resp.JSON400.Message)
@@ -67,6 +76,11 @@ func (m *management) UpdateDeviceStatus(ctx context.Context, name string, device
 }
 
 func (m *management) PatchDeviceStatus(ctx context.Context, name string, patch v1beta1.PatchRequest, rcb ...client.RequestEditorFn) error {
+	_, err := m.PatchDeviceStatusWithResult(ctx, name, patch, rcb...)
+	return err
+}
+
+func (m *management) PatchDeviceStatusWithResult(ctx context.Context, name string, patch v1beta1.PatchRequest, rcb ...client.RequestEditorFn) (*v1beta1.Device, error) {
 	start := time.Now()
 	resp, err := m.client.PatchDeviceStatusWithApplicationJSONPatchPlusJSONBodyWithResponse(ctx, name, patch, rcb...)
 
@@ -75,24 +89,24 @@ func (m *management) PatchDeviceStatus(ctx context.Context, name string, patch v
 	}
 
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if resp.HTTPResponse != nil {
 		defer resp.HTTPResponse.Body.Close()
 	}
 
 	if resp.StatusCode() < 200 || resp.StatusCode() >= 300 {
-		return fmt.Errorf("patch device status failed: %s", resp.Status())
+		return nil, fmt.Errorf("patch device status failed: %s", resp.Status())
 	}
 
-	return nil
+	return resp.JSON200, nil
 }
 
 // GetRenderedDevice returns the rendered device spec for the given device
 // and the response code. If the server returns a 200, the rendered device spec
 // is returned. A 202 returns a console-only update, while a 204 has no body and
 // returns its response code for the caller to evaluate.
-func (m *management) GetRenderedDevice(ctx context.Context, name string, params *v1beta1.GetRenderedDeviceParams, rcb ...client.RequestEditorFn) (*v1beta1.Device, int, error) {
+func (m *management) GetRenderedDevice(ctx context.Context, name string, params *v1beta1.GetRenderedDeviceParams, rcb ...client.RequestEditorFn) (*v1beta1.Device, int, bool, error) {
 	start := time.Now()
 
 	resp, err := m.client.GetRenderedDeviceWithResponse(ctx, name, params, rcb...)
@@ -102,17 +116,22 @@ func (m *management) GetRenderedDevice(ctx context.Context, name string, params 
 	}
 
 	if err != nil {
-		return nil, http.StatusInternalServerError, err
+		return nil, http.StatusInternalServerError, false, err
 	}
 	if resp.HTTPResponse != nil {
 		defer func() { _ = resp.HTTPResponse.Body.Close() }()
 	}
 
+	required := false
+	switch resp.StatusCode() {
+	case http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusConflict:
+		required = resp.HTTPResponse.Header.Get(agentapi.FirmwarePolicyRequiredHeader) == "true"
+	}
 	if resp.JSON200 != nil {
-		return resp.JSON200, resp.StatusCode(), nil
+		return resp.JSON200, resp.StatusCode(), required, nil
 	}
 	if resp.JSON202 != nil {
-		return resp.JSON202, resp.StatusCode(), nil
+		return resp.JSON202, resp.StatusCode(), required, nil
 	}
 
 	// Check for 404 device not found - only if body contains specific content
@@ -123,17 +142,17 @@ func (m *management) GetRenderedDevice(ctx context.Context, name string, params 
 			// Check for the exact device not found error pattern from the server
 			// Server returns: "Device of name \"<device-name>\" not found"
 			if strings.Contains(string(resp.Body), "Device of name") && strings.Contains(string(resp.Body), "not found") {
-				return nil, resp.StatusCode(), ErrDeviceNotFound
+				return nil, resp.StatusCode(), false, ErrDeviceNotFound
 			}
 		}
 		// 404 but not the specific device not found case - return generic 404
-		return nil, resp.StatusCode(), nil
+		return nil, resp.StatusCode(), false, nil
 	}
 
 	// since there is no JSON204 to return, we have to let the caller evaluate
 	// the status code
 
-	return nil, resp.StatusCode(), nil
+	return nil, resp.StatusCode(), required, nil
 }
 
 // CreateCertificateSigningRequest submits a new CSR to the management server for certificate approval.
