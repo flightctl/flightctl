@@ -2008,7 +2008,15 @@ func validateOsImageReference(imageRef *string, path string, fleetTemplate bool)
 			if _, errs := validateParametersInString(imageRef, path, fleetTemplate); len(errs) > 0 {
 				return errs
 			}
-			return validateOciImageReference(&body, path, fleetTemplate)
+			// Validate the body against OCI grammar only: the full value
+			// was already template-parsed above, so guard-scoped variables
+			// (e.g. $version from {{ if $version := expr }}) are valid
+			// there but would be reported as undefined when parsed again
+			// in isolation.
+			if strings.Contains(body, "{{") {
+				return validation.ValidateOciImageReferenceWithTemplates(&body, path)
+			}
+			return validation.ValidateOciImageReference(&body, path)
 		}
 	}
 	return validateOciImageReference(imageRef, path, fleetTemplate)
