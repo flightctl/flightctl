@@ -36,3 +36,27 @@ make prepare-e2e-test
 make run-e2e-test GO_E2E_DIRS=./test/e2e/registry_config \
   GINKGO_LABEL_FILTER=registry-config GINKGO_PROCS=1
 ```
+
+## OS updates
+
+Use the bootc QCOW2 and `base`/`v2` image bundle from the same agent build so
+registry configuration support is available both before and after reboot. The
+worker must support rendering credentials stored with encryption at rest.
+
+The hosted delta specs use the deployed delta worker and an unused organization
+`deltaStorageTarget` slot. Run on a dedicated deployment with no pre-existing
+writable target or deployment-default delta destination. The workers read the
+reserved `flightctl-tests/os-registry-delta` fixture namespace through the
+auxiliary registry backing store. The bootc guest uses the private full-image
+endpoint on port 5002 and a separate, dynamically mapped TLS endpoint for the
+delta. The delta worker must also reach that dynamic endpoint to publish the
+artifact. Allow connectivity from the bootc guest and deployment to the
+published ports; use the shared-network `E2E_AUX_HOST` address on OpenShift if
+needed.
+
+```sh
+make run-e2e-test GO_E2E_DIRS=./test/e2e/registry_config \
+  GINKGO_FOCUS='OS updates with registry configuration' GINKGO_PROCS=1
+```
+
+Use `E2E_ENVIRONMENT=ocp` with the same command on a prepared OpenShift deployment.

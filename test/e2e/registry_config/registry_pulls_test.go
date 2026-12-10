@@ -219,11 +219,16 @@ func createOCIRegistryRepository(h *e2e.Harness, name string, spec v1beta1.OciRe
 // publishRegistryImage adds one spec-specific layer and pushes via the anonymous
 // endpoint. The authenticated endpoint exposes the same manifest and layers.
 func publishRegistryImage(ctx context.Context, dir string, registry *auxiliary.Registry, repository, source, marker string, command ...string) (registryImage, error) {
+	return publishRegistryImageWithMarker(ctx, dir, registry, repository, source, marker, "/"+markerName, command...)
+}
+
+// publishRegistryImageWithMarker puts the marker at a path retained by the target runtime.
+func publishRegistryImageWithMarker(ctx context.Context, dir string, registry *auxiliary.Registry, repository, source, marker, markerPath string, command ...string) (registryImage, error) {
 	tag := registry.URL + "/" + repository + ":" + fixtureTag
 	if err := os.WriteFile(filepath.Join(dir, markerName), []byte(marker), 0600); err != nil {
 		return registryImage{}, err
 	}
-	containerfile := fmt.Sprintf("FROM %s\nCOPY %s /%s\n", source, markerName, markerName)
+	containerfile := fmt.Sprintf("FROM %s\nCOPY %s %s\n", source, markerName, markerPath)
 	if len(command) > 0 {
 		cmd, err := json.Marshal(command)
 		if err != nil {
