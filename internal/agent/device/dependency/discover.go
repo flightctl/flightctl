@@ -288,34 +288,35 @@ func (m *prefetchManager) criSourceReferences(ctx context.Context, cri *client.C
 	if runtimeErr != nil {
 		m.log.Debugf("Could not identify the CRI runtime for delta sources: %v", runtimeErr)
 	}
-	var remoteCtx context.Context
-	repositoryDigests := make([]string, 0, len(repositoryRefs))
+	repositoryDigests := make([]string, 0, len(repositoryRefs)-len(sourceRefs))
 	for repositoryDigest := range repositoryRefs {
-		repositoryDigests = append(repositoryDigests, repositoryDigest)
+		if _, exactMatch := wanted[repositoryDigest]; !exactMatch {
+			repositoryDigests = append(repositoryDigests, repositoryDigest)
+		}
 	}
 	sort.Strings(repositoryDigests)
+
+	// Cache local lookups before starting the remote inspection budget.
+	localDigests := make(map[string]string)
+	if runtimeErr == nil && runtimeInfo.Name == client.CRIRuntimeContainerd {
+		for _, repositoryDigest := range repositoryDigests {
+			localDigest, err := cri.ContainerdImagePlatformDigest(ctx, runtimeInfo.Endpoint, repositoryDigest, opts...)
+			if err != nil {
+				m.log.Debugf("Could not inspect local containerd image %q for delta sources: %v", repositoryRefs[repositoryDigest], err)
+				continue
+			}
+			localDigests[repositoryDigest] = localDigest
+		}
+	}
+
+	remoteCtx, cancel := context.WithTimeout(ctx, m.criRemoteInspectionBudget())
+	defer cancel()
 	for _, repositoryDigest := range repositoryDigests {
 		repositoryRef := repositoryRefs[repositoryDigest]
-		if _, ok := wanted[repositoryDigest]; ok {
-			continue
-		}
-		platformDigest := ""
-		if runtimeErr == nil && runtimeInfo.Name == client.CRIRuntimeContainerd {
-			localDigest, err := cri.ContainerdImagePlatformDigest(ctx, runtimeInfo.Endpoint, repositoryDigest, opts...)
-			if err == nil {
-				platformDigest = localDigest
-			} else {
-				m.log.Debugf("Could not inspect local containerd image %q for delta sources: %v", repositoryRef, err)
-			}
-		}
+		platformDigest := localDigests[repositoryDigest]
 		if platformDigest == "" {
-			if remoteCtx == nil {
-				var cancel context.CancelFunc
-				remoteCtx, cancel = context.WithTimeout(ctx, m.criRemoteInspectionBudget())
-				defer cancel()
-			}
-			if remoteCtx.Err() != nil {
-				m.log.Debugf("Skipped remote inspection of CRI image %q for delta sources: %v", repositoryRef, remoteCtx.Err())
+			if err := remoteCtx.Err(); err != nil {
+				m.log.Debugf("Skipped remote inspection of CRI image %q for delta sources: %v", repositoryRef, err)
 				continue
 			}
 			remoteDigest, err := skopeo.InspectPlatformDigest(remoteCtx, repositoryRef, opts...)
