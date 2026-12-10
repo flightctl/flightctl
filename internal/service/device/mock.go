@@ -197,13 +197,13 @@ func (mr *MockServiceMockRecorder) GetAgentRenderedDevice(ctx, orgId, name, para
 func (m *MockService) GetAgentRenderedDeviceWithFirmwarePolicyCheck(ctx context.Context, orgId uuid.UUID, name string, params AgentRenderedDeviceParams) (*AgentRenderedDevice, bool, domain.Status) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "GetAgentRenderedDeviceWithFirmwarePolicyCheck", ctx, orgId, name, params)
-	ap1, _ := ret[0].(*AgentRenderedDevice)
-	b1, _ := ret[1].(bool)
-	s1, _ := ret[2].(domain.Status)
-	return ap1, b1, s1
+	ret0, _ := ret[0].(*AgentRenderedDevice)
+	ret1, _ := ret[1].(bool)
+	ret2, _ := ret[2].(domain.Status)
+	return ret0, ret1, ret2
 }
 
-// GetAgentRenderedDeviceWithFirmwarePolicyCheck indicates an expected call of this method.
+// GetAgentRenderedDeviceWithFirmwarePolicyCheck indicates an expected call of GetAgentRenderedDeviceWithFirmwarePolicyCheck.
 func (mr *MockServiceMockRecorder) GetAgentRenderedDeviceWithFirmwarePolicyCheck(ctx, orgId, name, params any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAgentRenderedDeviceWithFirmwarePolicyCheck", reflect.TypeOf((*MockService)(nil).GetAgentRenderedDeviceWithFirmwarePolicyCheck), ctx, orgId, name, params)

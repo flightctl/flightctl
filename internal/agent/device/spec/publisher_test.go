@@ -2,6 +2,7 @@ package spec
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -25,6 +26,20 @@ type vars struct {
 	deviceName     string
 	watcher        Watcher
 	consoleWatcher Watcher
+}
+
+func renderedResponse(device *v1beta1.Device) *client.RenderedDevice {
+	return &client.RenderedDevice{Device: device}
+}
+
+type acceptedFirmwareReport struct {
+	bootID   string
+	sequence int64
+	ok       bool
+}
+
+func (r acceptedFirmwareReport) LatestAcceptedFirmwareReport() (string, int64, bool) {
+	return r.bootID, r.sequence, r.ok
 }
 
 func (v *vars) finish() {
@@ -107,7 +122,7 @@ func Test_getRenderedFromManagementAPIWithRetry(t *testing.T) {
 			Metadata: v1beta1.ObjectMeta{Annotations: &annotations},
 			Spec:     &v1beta1.DeviceSpec{Consoles: &[]v1beta1.DeviceConsole{}},
 		}
-		v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, gomock.Any()).Return(device, http.StatusAccepted, false, nil)
+		v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, gomock.Any()).Return(renderedResponse(device), http.StatusAccepted, false, nil)
 
 		rendered := &v1beta1.Device{}
 		success, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1", rendered)
@@ -118,7 +133,7 @@ func Test_getRenderedFromManagementAPIWithRetry(t *testing.T) {
 	t.Run("rejects 202 without console-only marker", func(tt *testing.T) {
 		v := setup(tt)
 		defer v.finish()
-		v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, gomock.Any()).Return(&v1beta1.Device{}, http.StatusAccepted, false, nil)
+		v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, gomock.Any()).Return(renderedResponse(&v1beta1.Device{}), http.StatusAccepted, false, nil)
 
 		_, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1", &v1beta1.Device{})
 		v.assertions.ErrorIs(err, errors.ErrGettingDeviceSpec)
@@ -137,8 +152,8 @@ func Test_getRenderedFromManagementAPIWithRetry(t *testing.T) {
 		v := setup(tt)
 		defer v.finish()
 		device := createTestRenderedDevice("requested-image:latest")
-		params := &v1beta1.GetRenderedDeviceParams{}
-		v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, params).Return(device, http.StatusOK, false, nil)
+		params := &client.RenderedDeviceParams{}
+		v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, params).Return(renderedResponse(device), http.StatusOK, false, nil)
 
 		rendered := &v1beta1.Device{}
 		success, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "", rendered)
@@ -152,8 +167,8 @@ func Test_getRenderedFromManagementAPIWithRetry(t *testing.T) {
 		defer v.finish()
 		device := createTestRenderedDevice("requested-image:latest")
 		renderedVersion := "24"
-		params := &v1beta1.GetRenderedDeviceParams{KnownRenderedVersion: &renderedVersion}
-		v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, params).Return(device, http.StatusOK, false, nil)
+		params := &client.RenderedDeviceParams{KnownRenderedVersion: &renderedVersion}
+		v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, params).Return(renderedResponse(device), http.StatusOK, false, nil)
 
 		rendered := &v1beta1.Device{}
 		success, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "24", rendered)
@@ -161,7 +176,57 @@ func Test_getRenderedFromManagementAPIWithRetry(t *testing.T) {
 		v.assertions.True(success)
 		v.assertions.Equal(device, rendered)
 	})
+
+	t.Run("sends the last accepted acquisition report and keeps transport outside Device", func(tt *testing.T) {
+		v := setup(tt)
+		defer v.finish()
+		v.notifier.SetFirmwareReportProvider(acceptedFirmwareReport{bootID: "boot-7", sequence: 7, ok: true})
+		device := createTestRenderedDevice("requested-image:latest")
+		device.Spec.Firmware = &v1beta1.FirmwareSpec{}
+		binding := []byte(`{"apiVersion":"firmware-transport/v1","sources":[{"repository":"payload","url":"https://firmware.example/","auth":{"modes":["bearer"],"token":"rendered-canary"}}]}`)
+		version := "24"
+		response := &client.RenderedDevice{Device: device, FirmwareTransport: binding}
+		params := &client.RenderedDeviceParams{
+			KnownRenderedVersion:   &version,
+			FirmwareBootID:         strPointer("boot-7"),
+			FirmwareReportSequence: int64Ptr(7),
+		}
+		v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, params).Return(response, http.StatusOK, false, nil)
+
+		rendered := &v1beta1.Device{}
+		success, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, version, rendered)
+		require.NoError(tt, err)
+		require.True(tt, success)
+		require.Equal(tt, device, rendered)
+		renderedJSON, err := json.Marshal(rendered)
+		require.NoError(tt, err)
+		require.NotContains(tt, string(renderedJSON), "rendered-canary")
+
+		got, ok := v.notifier.ConsumeFirmwareTransport(device.Version())
+		require.True(tt, ok)
+		require.Equal(tt, binding, got)
+		_, ok = v.notifier.ConsumeFirmwareTransport(device.Version())
+		require.False(tt, ok, "private transport is one-time")
+	})
+
+	t.Run("omits readiness identifiers until an affirmative report is accepted", func(tt *testing.T) {
+		for _, report := range []acceptedFirmwareReport{
+			{}, {bootID: "boot-7", sequence: 7, ok: false},
+		} {
+			v := setup(tt)
+			v.notifier.SetFirmwareReportProvider(report)
+			params := &client.RenderedDeviceParams{KnownRenderedVersion: strPointer("24")}
+			v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, params).Return(renderedResponse(createTestRenderedDevice("image")), http.StatusOK, false, nil)
+			_, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "24", &v1beta1.Device{})
+			require.NoError(tt, err)
+			v.finish()
+		}
+	})
 }
+
+func strPointer(value string) *string { return &value }
+
+func int64Ptr(value int64) *int64 { return &value }
 
 func TestSetClient(t *testing.T) {
 	require := require.New(t)
@@ -201,7 +266,7 @@ func TestDevicePublisher_pollAndNotify(t *testing.T) {
 		v := setup(tt)
 		defer v.finish()
 		renderedDesiredSpec := createTestRenderedDevice("flightctl-device:v2")
-		v.mockClient.EXPECT().GetRenderedDevice(gomock.Any(), gomock.Any(), gomock.Any()).Return(renderedDesiredSpec, 200, false, nil)
+		v.mockClient.EXPECT().GetRenderedDevice(gomock.Any(), gomock.Any(), gomock.Any()).Return(renderedResponse(renderedDesiredSpec), 200, false, nil)
 		require.NoError(tt, v.notifier.pollAndPublish(v.ctx))
 		result, popped, err := v.watcher.TryPop()
 		require.NoError(t, err)
@@ -219,7 +284,7 @@ func TestDevicePublisher_ConsoleOnlyUpdate(t *testing.T) {
 		Spec:     &v1beta1.DeviceSpec{Consoles: &[]v1beta1.DeviceConsole{}},
 	}
 	v.mockClient.EXPECT().GetRenderedDevice(gomock.Any(), v.deviceName, gomock.Any()).
-		Return(consoleUpdate, http.StatusOK, false, nil)
+		Return(renderedResponse(consoleUpdate), http.StatusOK, false, nil)
 
 	require.NoError(t, v.notifier.pollAndPublish(v.ctx))
 	publishedConsoleUpdate, popped, err := v.consoleWatcher.TryPop()
@@ -383,7 +448,7 @@ func TestDevicePublisher_ConflictPausedCallback(t *testing.T) {
 			device.Metadata.Annotations = &map[string]string{}
 		}
 		(*device.Metadata.Annotations)[v1beta1.DeviceAnnotationConflictPaused] = "true"
-		v.mockClient.EXPECT().GetRenderedDevice(gomock.Any(), v.deviceName, gomock.Any()).Return(device, http.StatusOK, false, nil)
+		v.mockClient.EXPECT().GetRenderedDevice(gomock.Any(), v.deviceName, gomock.Any()).Return(renderedResponse(device), http.StatusOK, false, nil)
 
 		invalidator := &fakeLastStatusInvalidator{}
 		v.notifier.SetOnConflictPausedInvalidator(invalidator)
@@ -397,7 +462,7 @@ func TestDevicePublisher_ConflictPausedCallback(t *testing.T) {
 		defer v.finish()
 
 		device := createTestRenderedDevice("requested-image:latest")
-		v.mockClient.EXPECT().GetRenderedDevice(gomock.Any(), v.deviceName, gomock.Any()).Return(device, http.StatusOK, false, nil)
+		v.mockClient.EXPECT().GetRenderedDevice(gomock.Any(), v.deviceName, gomock.Any()).Return(renderedResponse(device), http.StatusOK, false, nil)
 
 		invalidator := &fakeLastStatusInvalidator{}
 		v.notifier.SetOnConflictPausedInvalidator(invalidator)
@@ -515,7 +580,7 @@ func TestVersionComparison(t *testing.T) {
 			newDevice := newVersionedDevice(tt.newVersion)
 
 			// Mock the API call to return the new device
-			v.mockClient.EXPECT().GetRenderedDevice(gomock.Any(), v.deviceName, gomock.Any()).Return(newDevice, http.StatusOK, false, nil)
+			v.mockClient.EXPECT().GetRenderedDevice(gomock.Any(), v.deviceName, gomock.Any()).Return(renderedResponse(newDevice), http.StatusOK, false, nil)
 
 			// Record the initial version
 			initialVersion := v.notifier.lastKnownVersion
@@ -546,7 +611,7 @@ func TestVersionComparisonWithRealAPI(t *testing.T) {
 
 		// Create a device with version "7" (greater than initial "3")
 		newDevice := newVersionedDevice("7")
-		v.mockClient.EXPECT().GetRenderedDevice(gomock.Any(), v.deviceName, gomock.Any()).Return(newDevice, http.StatusOK, false, nil)
+		v.mockClient.EXPECT().GetRenderedDevice(gomock.Any(), v.deviceName, gomock.Any()).Return(renderedResponse(newDevice), http.StatusOK, false, nil)
 
 		// Call pollAndPublish
 		require.NoError(t, v.notifier.pollAndPublish(v.ctx))
@@ -567,7 +632,7 @@ func TestVersionComparisonWithRealAPI(t *testing.T) {
 
 		// Create a device with version "5" (less than initial "10")
 		newDevice := newVersionedDevice("5")
-		v.mockClient.EXPECT().GetRenderedDevice(gomock.Any(), v.deviceName, gomock.Any()).Return(newDevice, http.StatusOK, false, nil)
+		v.mockClient.EXPECT().GetRenderedDevice(gomock.Any(), v.deviceName, gomock.Any()).Return(renderedResponse(newDevice), http.StatusOK, false, nil)
 
 		// Call pollAndPublish
 		require.NoError(t, v.notifier.pollAndPublish(v.ctx))

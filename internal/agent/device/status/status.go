@@ -146,6 +146,22 @@ func (m *StatusManager) InvalidateLastStatus() {
 	m.lastStatus = nil
 }
 
+// LatestAcceptedFirmwareReport returns the boot and sequence from the last
+// firmware report whose status update was accepted by the management service.
+func (m *StatusManager) LatestAcceptedFirmwareReport() (string, int64, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.lastStatus == nil || m.lastStatus.Firmware == nil {
+		return "", 0, false
+	}
+	report := m.lastStatus.Firmware
+	if report.BootID == "" || report.ReportSequence == nil || *report.ReportSequence <= 0 ||
+		report.Support == nil || report.Support.AcquisitionReady == nil || !*report.Support.AcquisitionReady {
+		return "", 0, false
+	}
+	return report.BootID, *report.ReportSequence, true
+}
+
 func (m *StatusManager) Get(ctx context.Context) *v1beta1.DeviceStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()

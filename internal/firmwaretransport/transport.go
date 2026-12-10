@@ -93,7 +93,10 @@ func IdentityDigest(binding Binding) (string, error) {
 	for _, source := range canonical.Sources {
 		src := sourceIdentity{Repository: source.Repository, URL: source.URL}
 		if source.CACrt != "" {
-			certificates, _ := base64.StdEncoding.DecodeString(source.CACrt)
+			certificates, err := base64.StdEncoding.DecodeString(source.CACrt)
+			if err != nil {
+				return "", fmt.Errorf("firmware Repository %q has an invalid CA bundle: %w", source.Repository, err)
+			}
 			src.CA = firmwarepolicy.Hash(certificates)
 		}
 		if source.Auth != nil {

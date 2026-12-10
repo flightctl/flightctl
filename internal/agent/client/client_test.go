@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -212,7 +213,42 @@ func TestManagementClient_GetRenderedDeviceReturnsConsoleOnly202(t *testing.T) {
 	require.NoError(err)
 	require.Equal(http.StatusAccepted, statusCode)
 	require.NotNil(device)
-	require.Equal("true", (*device.Metadata.Annotations)[api.DeviceAnnotationRenderedConsoleOnly])
+	require.NotNil(device.Device)
+	require.Equal("true", (*device.Device.Metadata.Annotations)[api.DeviceAnnotationRenderedConsoleOnly])
+}
+
+func TestManagementClient_GetRenderedDevicePreservesPrivateTransportAndReadinessPair(t *testing.T) {
+	const canary = "private-transport-canary"
+	var gotBootID, gotSequence string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotBootID = r.URL.Query().Get("firmwareBootID")
+		gotSequence = r.URL.Query().Get("firmwareReportSequence")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, err := fmt.Fprintf(w, `{"apiVersion":"v1beta1","kind":"Device","metadata":{"name":"device"},"firmwareTransport":{"apiVersion":"firmware-transport/v1","sources":[{"repository":"payload","url":"https://firmware.example/","auth":{"modes":["bearer"],"token":%q}}]}}`, canary)
+		require.NoError(t, err)
+	}))
+	defer server.Close()
+
+	config := &baseclient.Config{Service: baseclient.Service{Server: server.URL}}
+	httpClient, err := NewFromConfig(config, log.NewPrefixLogger("test"))
+	require.NoError(t, err)
+	bootID := "boot-current"
+	sequence := int64(8)
+	rendered, statusCode, _, err := NewManagement(httpClient, nil).GetRenderedDevice(context.Background(), "device", &RenderedDeviceParams{
+		FirmwareBootID:         &bootID,
+		FirmwareReportSequence: &sequence,
+	})
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, statusCode)
+	require.Equal(t, bootID, gotBootID)
+	require.Equal(t, "8", gotSequence)
+	require.NotNil(t, rendered)
+	require.Equal(t, "device", *rendered.Device.Metadata.Name)
+	require.Contains(t, string(rendered.FirmwareTransport), canary)
+	deviceJSON, err := json.Marshal(rendered.Device)
+	require.NoError(t, err)
+	require.NotContains(t, string(deviceJSON), canary, "credentials must stay outside the core Device")
 }
 
 func TestUpdateDeviceStatusRecognizesFirmwareSequenceConflict(t *testing.T) {
