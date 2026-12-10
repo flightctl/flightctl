@@ -216,7 +216,7 @@ func TestEnsure(t *testing.T) {
 		mockReadWriter.EXPECT().PathExists(gomock.Any()).Times(3).Return(false, nil)
 		// write loop: attempt to write first file and fail
 		mockReadWriter.EXPECT().WriteFileDurable(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(fileErr)
-		err := s.Ensure()
+		err := s.Ensure(context.Background())
 		require.ErrorIs(err, errors.ErrWritingRenderedSpec)
 	})
 
@@ -244,7 +244,7 @@ func TestEnsure(t *testing.T) {
 		mockReadWriter.EXPECT().WriteFileDurable(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Times(3).Return(nil)
 		mockReadWriter.EXPECT().ReadFile(gomock.Any()).Return([]byte(`{}`), nil).Times(3)
 		mockPriorityQueue.EXPECT().Add(gomock.Any(), gomock.Any()).Times(1)
-		err := s.Ensure()
+		err := s.Ensure(context.Background())
 		require.NoError(err)
 
 		// publisher version should be reset to "0" during recovery
