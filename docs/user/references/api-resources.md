@@ -177,9 +177,9 @@ erDiagram
 ## Firmware intent and observations
 
 Devices accept optional `spec.firmware`; fleets use `spec.template.spec.firmware`.
-The firmware contract declares a hardware profile, an approved updater release and its
-configuration, component version constraints, artifact digests, required overlays, and a
-nonnegative `retryGeneration`. Version ordering belongs to the updater, not the API server.
+Select an approved updater release by name and version and supply its desired state in
+`updater.config`. The release's configuration schema defines the available fields. Use
+the optional nonnegative `retryGeneration` to request another attempt after a failure.
 
 Firmware delivery is not enabled by this API extension. The service currently has no
 production source of approved updater descriptors. Requests needing concrete release

@@ -45,15 +45,12 @@ const (
 )
 
 const admissionFirmwareJSON = `{
-  "profile": "orin-example-profile",
   "updater": {"name": "nvidia-orin", "version": "0.1.0", "config": {
     "resources": [{"component": "system", "targetGuid": "` + admissionGUID + `"},
                   {"component": "camera", "targetGuid": "` + admissionOtherGUID + `"}],
     "releases": [{"artifact": {"source": {"repository": "firmware-artifacts"}}}],
     "overlays": [{"artifact": {"authentication": {"signature": {"source": {"repository": "firmware-signatures"}}}}}]
-  }},
-  "components": [{"name": "system", "version": {"latest": true}}],
-  "overlays": []
+  }}
 }`
 
 func admissionDescriptor() *common.ApprovedDescriptor {
@@ -361,13 +358,13 @@ func TestCreateFleetFirmwareAdmission(t *testing.T) {
 			wantCode: http.StatusCreated,
 		},
 		{
-			name: "When the updater identity is templated and a component name is templated it should reject it without lookups",
+			name: "When the updater identity is templated and a configuration template is malformed it should reject it without lookups",
 			mutate: func(firmware *domain.FirmwareSpec) {
 				firmware.Updater.Version = "{{ .metadata.labels.updaterVersion }}"
-				firmware.Components[0].Name = "{{ .metadata.labels.component }}"
+				firmware.Updater.Config["deviceId"] = "{{ .metadata.labels.device"
 			},
 			wantCode: http.StatusBadRequest,
-			wantErr:  []string{"spec.firmware.components[0].name"},
+			wantErr:  []string{"spec.firmware.updater.config.deviceId"},
 		},
 		{
 			name:        "When no repository lookup is configured it should fail closed for literal repositories",

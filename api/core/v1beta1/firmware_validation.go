@@ -16,7 +16,6 @@ const FirmwareErrorReasonResourceLimitExceeded = "ResourceLimitExceeded"
 
 const (
 	firmwareStandaloneTemplateDetail = "template parameters are only supported in fleet templates"
-	firmwareFixedFieldTemplateDetail = "template parameters are not supported in this field"
 	firmwareConfigKeyTemplateDetail  = "template parameters are not supported in configuration keys"
 	firmwareNameDetail               = "must be a lowercase RFC 1123 label of at most 63 characters: lowercase alphanumeric characters or '-', starting and ending with an alphanumeric character"
 )
@@ -29,7 +28,6 @@ const (
 
 var (
 	firmwareComponentNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-	firmwareDigestPattern        = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 
 	firmwareAttemptPhases = []FirmwareAttemptPhase{
 		FirmwareAttemptPhasePreparing,
@@ -51,27 +49,15 @@ var (
 	}
 )
 
-// Validate checks the structure of desired firmware without consulting any
-// updater release. In a fleet template, profile, updater.name,
-// updater.version and string values inside updater.config may contain
-// template parameters, and only their syntax is checked here: which
-// configuration fields may hold them is defined by the selected updater
-// release. A standalone device must not contain template parameters.
+// Validate checks the common firmware envelope. The approved updater release
+// defines the contents and template permissions of updater.config.
 func (f FirmwareSpec) Validate(fleetTemplate bool) []error {
 	path := field.NewPath("spec", "firmware")
 	var errs []error
-	errs = append(errs, validateTemplatableFirmwareString(f.Profile, path.Child("profile"), fleetTemplate)...)
 	if f.RetryGeneration != nil && *f.RetryGeneration < 0 {
 		errs = append(errs, field.Invalid(path.Child("retryGeneration"), *f.RetryGeneration, "must be greater than or equal to 0"))
 	}
-	errs = append(errs, validateFirmwareUpdater(f.Updater, path.Child("updater"), fleetTemplate)...)
-
-	// Status reports components and overlays in one list keyed by name, so
-	// a name must be unique across both.
-	names := map[string]struct{}{}
-	errs = append(errs, validateFirmwareComponents(f.Components, path.Child("components"), names)...)
-	errs = append(errs, validateFirmwareOverlays(f.Overlays, path.Child("overlays"), names)...)
-	return errs
+	return append(errs, validateFirmwareUpdater(f.Updater, path.Child("updater"), fleetTemplate)...)
 }
 
 // UpdaterIdentityTemplated reports whether updater.name or updater.version
@@ -154,31 +140,6 @@ func validateTemplatableFirmwareString(value string, path *field.Path, fleetTemp
 }
 
 // validateFixedFirmwareString checks a required string that must be literal.
-func validateFixedFirmwareString(value string, path *field.Path) []error {
-	if value == "" {
-		return []error{field.Required(path, "")}
-	}
-	if hasTemplateParameters(value) {
-		return []error{field.Invalid(path, value, firmwareFixedFieldTemplateDetail)}
-	}
-	return nil
-}
-
-// validateFirmwareVersionValue checks an optional version string that must be
-// literal when it is set.
-func validateFirmwareVersionValue(value *string, path *field.Path) []error {
-	if value == nil {
-		return nil
-	}
-	if *value == "" {
-		return []error{field.Invalid(path, *value, "must not be empty")}
-	}
-	if hasTemplateParameters(*value) {
-		return []error{field.Invalid(path, *value, firmwareFixedFieldTemplateDetail)}
-	}
-	return nil
-}
-
 func validateFirmwareUpdater(updater FirmwareUpdaterSpec, path *field.Path, fleetTemplate bool) []error {
 	var errs []error
 	errs = append(errs, validateTemplatableFirmwareString(updater.Name, path.Child("name"), fleetTemplate)...)
@@ -268,81 +229,6 @@ func (v *firmwareConfigTemplateValidator) walk(value any, path *field.Path) {
 		_, errs := validateParametersInString(&typedValue, path.String(), true)
 		v.addErrors(errs...)
 	}
-}
-
-func validateFirmwareName(value string, path *field.Path) []error {
-	errs := validateFixedFirmwareString(value, path)
-	if len(errs) == 0 && !firmwareComponentNamePattern.MatchString(value) {
-		errs = append(errs, field.Invalid(path, value, firmwareNameDetail))
-	}
-	return errs
-}
-
-func validateFirmwareComponents(components []FirmwareComponentSpec, path *field.Path, names map[string]struct{}) []error {
-	if len(components) == 0 {
-		return []error{field.Required(path, "at least one firmware component is required")}
-	}
-	var errs []error
-	for i, component := range components {
-		componentPath := path.Index(i)
-		namePath := componentPath.Child("name")
-		errs = append(errs, validateFirmwareName(component.Name, namePath)...)
-		errs = append(errs, checkFirmwareNameUnique(component.Name, namePath, names)...)
-		errs = append(errs, validateFirmwareVersionConstraints(component.Version, componentPath.Child("version"))...)
-
-		if component.ArtifactDigest != nil {
-			digestPath := componentPath.Child("artifactDigest")
-			digest := *component.ArtifactDigest
-			switch {
-			case hasTemplateParameters(digest):
-				errs = append(errs, field.Invalid(digestPath, digest, firmwareFixedFieldTemplateDetail))
-			case !firmwareDigestPattern.MatchString(digest):
-				errs = append(errs, field.Invalid(digestPath, digest, "must be a SHA-256 digest of the form sha256:<64 lowercase hexadecimal characters>"))
-			}
-		}
-	}
-	return errs
-}
-
-// validateFirmwareVersionConstraints checks the shape of version intent.
-// Versions are not compared: firmware version semantics belong to the updater,
-// so the service accepts combinations such as a minimum above the maximum.
-func validateFirmwareVersionConstraints(constraints FirmwareVersionConstraints, path *field.Path) []error {
-	var errs []error
-	errs = append(errs, validateFirmwareVersionValue(constraints.Exact, path.Child("exact"))...)
-	errs = append(errs, validateFirmwareVersionValue(constraints.Minimum, path.Child("minimum"))...)
-	errs = append(errs, validateFirmwareVersionValue(constraints.Maximum, path.Child("maximum"))...)
-	if constraints.Exact == nil && constraints.Minimum == nil && constraints.Maximum == nil && !lo.FromPtr(constraints.Latest) {
-		errs = append(errs, field.Required(path, "set at least one of exact, minimum or maximum, or set latest to true"))
-	}
-	return errs
-}
-
-func validateFirmwareOverlays(overlays []FirmwareOverlaySpec, path *field.Path, names map[string]struct{}) []error {
-	if overlays == nil {
-		return []error{field.Required(path, "the list may be empty")}
-	}
-	var errs []error
-	for i, overlay := range overlays {
-		overlayPath := path.Index(i)
-		namePath := overlayPath.Child("name")
-		errs = append(errs, validateFirmwareName(overlay.Name, namePath)...)
-		errs = append(errs, checkFirmwareNameUnique(overlay.Name, namePath, names)...)
-
-		compatibilityPath := overlayPath.Child("compatibleFirmware")
-		if len(overlay.CompatibleFirmware) == 0 {
-			errs = append(errs, field.Required(compatibilityPath, "at least one compatible firmware entry is required"))
-			continue
-		}
-		for j, compatibility := range overlay.CompatibleFirmware {
-			entryPath := compatibilityPath.Index(j)
-			errs = append(errs, validateFixedFirmwareString(compatibility.Component, entryPath.Child("component"))...)
-			errs = append(errs, validateFirmwareVersionValue(compatibility.Exact, entryPath.Child("exact"))...)
-			errs = append(errs, validateFirmwareVersionValue(compatibility.Minimum, entryPath.Child("minimum"))...)
-			errs = append(errs, validateFirmwareVersionValue(compatibility.Maximum, entryPath.Child("maximum"))...)
-		}
-	}
-	return errs
 }
 
 func checkFirmwareNameUnique(name string, path *field.Path, names map[string]struct{}) []error {

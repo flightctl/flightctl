@@ -529,7 +529,6 @@ func TestFirmwareStatusComponentBudgetWithoutAttempt(t *testing.T) {
 	t.Run("When a component without an attempt names a budget of its own observation while the desired firmware names another release it should accept it without a release lookup", func(t *testing.T) {
 		f := newStatusFixture(t, nil)
 		f.store.device.devices["foo"].Spec.Firmware = &domain.FirmwareSpec{
-			Profile: "orin-example-profile",
 			Updater: domain.FirmwareUpdaterSpec{Name: "other-updater", Version: "9.9.9", Config: map[string]any{}},
 		}
 		firmware := outstandingFirmwareStatus(t)

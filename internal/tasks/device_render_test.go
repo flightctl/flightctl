@@ -1951,10 +1951,7 @@ func TestRenderDevice_WhenTheRenderedWriteIsHeldForFirmwareItShouldNotRecordARen
 		Spec: &domain.DeviceSpec{
 			Os: &domain.DeviceOsSpec{Image: "quay.io/org/image:v1.0"},
 			Firmware: &domain.FirmwareSpec{
-				Profile:    "board-a",
-				Updater:    domain.FirmwareUpdaterSpec{Name: "vendor-updater", Version: "1.0.0", Config: map[string]interface{}{}},
-				Components: []api.FirmwareComponentSpec{{Name: "bios", Version: api.FirmwareVersionConstraints{Exact: lo.ToPtr("2.0")}}},
-				Overlays:   []api.FirmwareOverlaySpec{},
+				Updater: domain.FirmwareUpdaterSpec{Name: "vendor-updater", Version: "1.0.0", Config: map[string]interface{}{}},
 			},
 		},
 	}

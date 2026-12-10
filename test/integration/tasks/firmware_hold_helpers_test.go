@@ -21,14 +21,11 @@ const (
 // repository as the source of its artifacts.
 func holdFirmwareSpec(repository string) *api.FirmwareSpec {
 	return &api.FirmwareSpec{
-		Profile: "board-a",
 		Updater: api.FirmwareUpdaterSpec{
 			Name:    holdUpdaterName,
 			Version: holdUpdaterVersion,
 			Config:  map[string]interface{}{"source": map[string]interface{}{"repository": repository}},
 		},
-		Components: []api.FirmwareComponentSpec{{Name: "bios", Version: api.FirmwareVersionConstraints{Exact: lo.ToPtr("2.0")}}},
-		Overlays:   []api.FirmwareOverlaySpec{},
 	}
 }
 

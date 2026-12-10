@@ -125,7 +125,6 @@ const testConfigSchema = `{
 // testFirmwareJSON is a complete, valid, all-literal firmware specification
 // for the descriptor returned by newTestDescriptor.
 const testFirmwareJSON = `{
-  "profile": "orin-example-profile",
   "updater": {
     "name": "nvidia-orin",
     "version": "0.1.0",
@@ -157,9 +156,7 @@ const testFirmwareJSON = `{
         }
       }]
     }
-  },
-  "components": [{"name": "system", "version": {"minimum": "36.5.0", "maximum": "36.4.4"}}],
-  "overlays": [{"name": "camera", "compatibleFirmware": [{"component": "system"}]}]
+  }
 }`
 
 // newTestDescriptor returns a test stub of an approved updater release
@@ -524,23 +521,15 @@ func TestValidateFirmwareIntentResolvesTheUpdaterRelease(t *testing.T) {
 		},
 		{
 			name:     "When a required firmware field is missing it should reject it before any lookup",
-			mutate:   func(t *testing.T, f *domain.FirmwareSpec) { f.Profile = "" },
+			mutate:   func(t *testing.T, f *domain.FirmwareSpec) { f.Updater.Config = nil },
 			wantCode: http.StatusBadRequest,
-			wantErrs: []string{"spec.firmware.profile: Required value"},
+			wantErrs: []string{"spec.firmware.updater.config: Required value"},
 		},
 		{
 			name:     "When the literal updater version is empty it should reject it before any lookup",
 			mutate:   func(t *testing.T, f *domain.FirmwareSpec) { f.Updater.Version = "" },
 			wantCode: http.StatusBadRequest,
 			wantErrs: []string{"spec.firmware.updater.version: Required value"},
-		},
-		{
-			name: "When the firmware is structurally invalid it should reject it before any lookup",
-			mutate: func(t *testing.T, f *domain.FirmwareSpec) {
-				f.Components = append(f.Components, f.Components[0])
-			},
-			wantCode: http.StatusBadRequest,
-			wantErrs: []string{`spec.firmware.components[1].name: Duplicate value: "system"`},
 		},
 	}
 	for _, tt := range tests {
@@ -1156,10 +1145,10 @@ func TestValidateFirmwareIntentWithTemplatedUpdaterIdentity(t *testing.T) {
 			mode: FirmwareFleetTemplate,
 			mutate: func(t *testing.T, f *domain.FirmwareSpec) {
 				f.Updater.Name = "{{ .metadata.labels.updater }}"
-				f.Components[0].ArtifactDigest = lo.ToPtr("sha256:short")
+				f.RetryGeneration = lo.ToPtr(int64(-1))
 			},
 			wantCode: http.StatusBadRequest,
-			wantErrs: []string{"spec.firmware.components[0].artifactDigest: Invalid value"},
+			wantErrs: []string{"spec.firmware.retryGeneration: Invalid value"},
 		},
 		{
 			name: "When the updater identity is templated it should still reject invalid template syntax in the configuration",
