@@ -670,6 +670,12 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 		}
 	}
 
+	_, isAgent := ctx.Value(consts.AgentCtxKey).(string)
+	if isAgent {
+		if err := common.CheckResourceVersionConflict(&originalDevice.Metadata, &incomingDevice.Metadata); err != nil {
+			return nil, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+		}
+	}
 	deviceToStore := &domain.Device{}
 	*deviceToStore = *originalDevice
 
@@ -682,6 +688,11 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	// supplied one may not erase an outstanding attempt.
 	reported := deviceToStore.Status
 	mergeFirmware := func(current *domain.Device) (*domain.DeviceStatus, error) {
+		if isAgent {
+			if err := common.CheckResourceVersionConflict(&current.Metadata, &incomingDevice.Metadata); err != nil {
+				return nil, err
+			}
+		}
 		status := *reported
 		stored := storedFirmwareStatus(current)
 		if suppliedFirmware == nil {
@@ -699,7 +710,9 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	}
 
 	result, before, err := h.deviceStore.UpdateStatus(ctx, orgId, deviceToStore, originalDevice, devicestore.WithStatusMerge(mergeFirmware))
-	h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
+	if !errors.Is(err, flterrors.ErrResourceVersionConflict) {
+		h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
+	}
 	if errors.Is(err, errFirmwareReportSequenceConflict) {
 		return nil, firmwareStatusWriteError(err)
 	}
@@ -738,6 +751,9 @@ func (h *DeviceServiceHandler) PatchDeviceStatus(ctx context.Context, orgId uuid
 	if err != nil {
 		return nil, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 	}
+	if err := checkDeviceStatusPatchVersion(currentObj, patch); err != nil {
+		return nil, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+	}
 
 	// Fast-fail validation against the pre-mutate snapshot (400s). The Mutate callback
 	// reapplies the patch against the CAS-fresh current on every attempt.
@@ -764,6 +780,9 @@ func (h *DeviceServiceHandler) PatchDeviceStatus(ctx context.Context, orgId uuid
 		if err := rejectDecommissionedDevice(m.Device); err != nil {
 			return err
 		}
+		if err := checkDeviceStatusPatchVersion(m.Device, patch); err != nil {
+			return err
+		}
 		patched, err := applyDeviceStatusPatch(ctx, m.Device, patch, name, refreshLastSeen)
 		if err != nil {
 			callbackStatus = firmwareStatusWriteError(err)
@@ -777,11 +796,25 @@ func (h *DeviceServiceHandler) PatchDeviceStatus(ctx context.Context, orgId uuid
 		_ = common.UpdateServiceSideStatus(ctx, orgId, m.Device, h.fleetStore, h.log)
 		return nil
 	}, devicestore.WithTimestamp())
-	h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
+	if !errors.Is(err, flterrors.ErrResourceVersionConflict) {
+		h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
+	}
 	if err != nil && callbackStatus.Code != 0 {
 		return result, callbackStatus
 	}
 	return result, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+}
+
+func checkDeviceStatusPatchVersion(current *domain.Device, patch domain.PatchRequest) error {
+	for _, operation := range patch {
+		if operation.Op == domain.PatchOpTest && operation.Path == "/metadata/resourceVersion" {
+			version, ok := operation.Value.(string)
+			if !ok || current.Metadata.ResourceVersion == nil || version != *current.Metadata.ResourceVersion {
+				return flterrors.ErrResourceVersionConflict
+			}
+		}
+	}
+	return nil
 }
 
 func (h *DeviceServiceHandler) validateDeviceStatusPatch(ctx context.Context, current *domain.Device, patch domain.PatchRequest, name string, refreshLastSeen bool) domain.Status {
@@ -1076,15 +1109,17 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 		if checkFirmwarePolicy {
 			return h.firmwarePolicyWhenRenderedUnavailable(ctx, orgId, name, err)
 		}
+		if errors.Is(err, flterrors.ErrNoRenderedVersion) {
+			current, getErr := h.deviceStore.Get(ctx, orgId, name)
+			if getErr == nil && domain.IsDeviceEnrollmentHooksGated(current) {
+				return nil, false, enrollmentHooksGateStatus(current)
+			}
+		}
 		return nil, false, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 	}
 	policyRequired := checkFirmwarePolicy && deviceRequiresFirmwarePolicy(result)
 	if domain.IsDeviceEnrollmentHooksGated(result) {
-		reason := ""
-		if cond := domain.FindStatusCondition(result.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks); cond != nil {
-			reason = cond.Reason
-		}
-		return nil, policyRequired, domain.StatusConflict(fmt.Sprintf("device is gated by enrollment hooks (reason: %s)", reason))
+		return nil, policyRequired, enrollmentHooksGateStatus(result)
 	}
 	// GetRendered composes non-rendered fields from the current desired spec. Do
 	// not expose those staged fields to the agent while a Fleet rollout or an
@@ -1123,6 +1158,14 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 		return consoleResponse, policyRequired, domain.StatusOK()
 	}
 	return result, policyRequired, domain.StatusOK()
+}
+
+func enrollmentHooksGateStatus(device *domain.Device) domain.Status {
+	reason := ""
+	if condition := domain.FindStatusCondition(device.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks); condition != nil {
+		reason = condition.Reason
+	}
+	return domain.StatusConflict(fmt.Sprintf("%s (reason: %s)", domain.StatusMessageEnrollmentHooksGated, reason))
 }
 
 func (h *DeviceServiceHandler) loadRenderedDevice(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, error) {

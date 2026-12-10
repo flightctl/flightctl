@@ -3,6 +3,7 @@ package status
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
@@ -34,6 +35,9 @@ func TestInvalidateLastStatus_CausesNextSyncToPush(t *testing.T) {
 	mgr.RegisterStatusExporter(mockExporter)
 
 	mockExporter.EXPECT().Status(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil).Times(2)
+	mockClient.EXPECT().GetRenderedDevice(gomock.Any(), deviceName, nil).Return(&v1beta1.Device{
+		Metadata: v1beta1.ObjectMeta{ResourceVersion: lo.ToPtr("1")},
+	}, http.StatusOK, false, nil)
 	mockClient.EXPECT().UpdateDeviceStatus(gomock.Any(), deviceName, gomock.Any()).Return(nil).Times(2)
 
 	require.NoError(mgr.Sync(ctx))
@@ -47,6 +51,7 @@ func TestUpdateConditionClearsPreviousRollbackOutcome(t *testing.T) {
 	management := client.NewMockManagement(ctrl)
 	manager := NewManager("test-device", log.NewPrefixLogger("test"))
 	manager.SetClient(management)
+	expectStatusResourceVersion(management)
 	outcome := v1beta1.DeviceUpdateContextRollbackFailed
 	manager.device.Status.UpdateContext = &outcome
 	condition := v1beta1.Condition{
@@ -67,6 +72,7 @@ func TestRejectedTerminalRollbackReportRetriesOnSync(t *testing.T) {
 	management := client.NewMockManagement(ctrl)
 	manager := NewManager("test-device", log.NewPrefixLogger("test"))
 	manager.SetClient(management)
+	expectStatusResourceVersion(management)
 	outcome := v1beta1.DeviceUpdateContextRollbackFailed
 	manager.device.Status.UpdateContext = &outcome
 	condition := v1beta1.Condition{
@@ -483,6 +489,12 @@ func TestDiffStatusToPatch_NoChanges(t *testing.T) {
 	require.Empty(ops, "identical status should produce no ops")
 }
 
+func expectStatusResourceVersion(management *client.MockManagement) {
+	management.EXPECT().GetRenderedDevice(gomock.Any(), "test-device", nil).Return(&v1beta1.Device{
+		Metadata: v1beta1.ObjectMeta{ResourceVersion: lo.ToPtr("1")},
+	}, http.StatusOK, false, nil).AnyTimes()
+}
+
 func TestFirmwareConflictRetriesTelemetryAndRequestsSequenceRecovery(t *testing.T) {
 	for _, test := range []struct {
 		name  string
@@ -499,6 +511,9 @@ func TestFirmwareConflictRetriesTelemetryAndRequestsSequenceRecovery(t *testing.
 			exporter := NewMockExporter(ctrl)
 			manager := NewManager("device", log.NewPrefixLogger("test"))
 			manager.SetClient(management)
+			management.EXPECT().GetRenderedDevice(gomock.Any(), "device", nil).Return(&v1beta1.Device{
+				Metadata: v1beta1.ObjectMeta{ResourceVersion: lo.ToPtr("1")},
+			}, http.StatusOK, false, nil)
 			manager.RegisterStatusExporter(exporter)
 			firmware := &v1beta1.FirmwareStatus{ReportSequence: lo.ToPtr(int64(1))}
 			exporter.EXPECT().Status(gomock.Any(), gomock.Any()).DoAndReturn(
@@ -557,6 +572,9 @@ func TestMissingFirmwareAttemptRetainsTelemetryAndClearsUnknownSupport(t *testin
 	management := client.NewMockManagement(ctrl)
 	manager := NewManager("device", log.NewPrefixLogger("test"))
 	manager.SetClient(management)
+	management.EXPECT().GetRenderedDevice(gomock.Any(), "device", nil).Return(&v1beta1.Device{
+		Metadata: v1beta1.ObjectMeta{ResourceVersion: lo.ToPtr("1")},
+	}, http.StatusOK, false, nil)
 	report := &v1beta1.FirmwareStatus{BootID: "boot", ReportSequence: lo.ToPtr(int64(2))}
 	manager.device.Status.Firmware = report
 	stored := &v1beta1.FirmwareStatus{

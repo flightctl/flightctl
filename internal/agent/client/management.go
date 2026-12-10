@@ -20,6 +20,7 @@ var (
 	ErrFirmwareReportSequenceConflict = errors.New("firmware report sequence conflict")
 	ErrEmptyResponse                  = errors.New("empty response")
 	ErrDeviceNotFound                 = errors.New("device not found - certificate should be wiped and agent restarted")
+	ErrStatusConflict                 = errors.New("device status version conflict")
 )
 
 func NewManagement(
@@ -66,6 +67,9 @@ func (m *management) UpdateDeviceStatus(ctx context.Context, name string, device
 		return ErrFirmwareReportSequenceConflict
 	}
 	if resp.StatusCode() != http.StatusOK {
+		if resp.StatusCode() == http.StatusConflict {
+			return fmt.Errorf("update device status failed: %s: %w", resp.Status(), ErrStatusConflict)
+		}
 		if resp.JSON400 != nil && resp.JSON400.Message != "" {
 			return fmt.Errorf("update device status failed: %s: %s", resp.Status(), resp.JSON400.Message)
 		}
@@ -132,6 +136,9 @@ func (m *management) GetRenderedDevice(ctx context.Context, name string, params 
 	}
 	if resp.JSON202 != nil {
 		return resp.JSON202, resp.StatusCode(), required, nil
+	}
+	if resp.StatusCode() == http.StatusConflict && (resp.JSON409 == nil || !strings.HasPrefix(resp.JSON409.Message, v1beta1.StatusMessageEnrollmentHooksGated+" (")) {
+		return nil, resp.StatusCode(), required, fmt.Errorf("rendered device unavailable: %s", resp.Status())
 	}
 
 	// Check for 404 device not found - only if body contains specific content

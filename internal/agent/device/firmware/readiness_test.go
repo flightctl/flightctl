@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/http"
 	"testing"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
@@ -263,6 +264,9 @@ func TestFirmwareSequenceFailureDoesNotBlockDeviceStatus(t *testing.T) {
 	condition := api.Condition{Type: api.ConditionTypeDeviceUpdating, Status: api.ConditionStatusTrue, Reason: "Preparing"}
 
 	gomock.InOrder(
+		client.EXPECT().GetRenderedDevice(gomock.Any(), name, nil).Return(&api.Device{
+			Metadata: api.ObjectMeta{ResourceVersion: lo.ToPtr("1")},
+		}, http.StatusOK, false, nil),
 		client.EXPECT().UpdateDeviceStatus(gomock.Any(), name, gomock.Any()).DoAndReturn(
 			func(_ context.Context, _ string, d api.Device, _ ...agentclient.RequestEditorFn) error {
 				require.Nil(t, d.Status.Firmware)

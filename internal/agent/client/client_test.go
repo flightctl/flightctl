@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/api/core/v1beta1"
 	baseclient "github.com/flightctl/flightctl/internal/client"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/poll"
@@ -59,6 +59,19 @@ func TestNewFromConfigWithRetry(t *testing.T) {
 	// should succeeded after 3 attempts
 	require.Equal(3, attempts)
 	require.Equal(http.StatusOK, resp.StatusCode())
+}
+
+func TestManagementClient_StatusConflict(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(statusConflictResponse))
+	defer server.Close()
+
+	config := &baseclient.Config{Service: baseclient.Service{Server: server.URL}}
+	httpClient, err := NewFromConfig(config, log.NewPrefixLogger("test"))
+	require.NoError(t, err)
+
+	management := NewManagement(httpClient, nil)
+	err = management.UpdateDeviceStatus(context.Background(), "test-device", v1beta1.Device{})
+	require.ErrorIs(t, err, ErrStatusConflict)
 }
 
 func TestManagementClient_DeviceNotFoundHandling(t *testing.T) {
@@ -191,6 +204,10 @@ func TestManagementClient_DeviceNotFoundHandling(t *testing.T) {
 	})
 }
 
+func statusConflictResponse(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusConflict)
+}
+
 func TestManagementClient_GetRenderedDeviceReturnsConsoleOnly202(t *testing.T) {
 	require := require.New(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -212,11 +229,11 @@ func TestManagementClient_GetRenderedDeviceReturnsConsoleOnly202(t *testing.T) {
 	require.NoError(err)
 	require.Equal(http.StatusAccepted, statusCode)
 	require.NotNil(device)
-	require.Equal("true", (*device.Metadata.Annotations)[api.DeviceAnnotationRenderedConsoleOnly])
+	require.Equal("true", (*device.Metadata.Annotations)[v1beta1.DeviceAnnotationRenderedConsoleOnly])
 }
 
 func TestUpdateDeviceStatusRecognizesFirmwareSequenceConflict(t *testing.T) {
-	for _, reason := range []string{api.StatusReasonFirmwareReportSequenceConflict, "Conflict"} {
+	for _, reason := range []string{v1beta1.StatusReasonFirmwareReportSequenceConflict, "Conflict"} {
 		t.Run(reason, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -228,13 +245,49 @@ func TestUpdateDeviceStatusRecognizesFirmwareSequenceConflict(t *testing.T) {
 			config := &baseclient.Config{Service: baseclient.Service{Server: server.URL}}
 			httpClient, err := NewFromConfig(config, log.NewPrefixLogger("test"))
 			require.NoError(t, err)
-			err = NewManagement(httpClient, nil).UpdateDeviceStatus(context.Background(), "device", api.Device{})
+			err = NewManagement(httpClient, nil).UpdateDeviceStatus(context.Background(), "device", v1beta1.Device{})
 			require.Error(t, err)
-			if reason == api.StatusReasonFirmwareReportSequenceConflict {
+			if reason == v1beta1.StatusReasonFirmwareReportSequenceConflict {
 				require.ErrorIs(t, err, ErrFirmwareReportSequenceConflict)
 			} else {
 				require.NotErrorIs(t, err, ErrFirmwareReportSequenceConflict)
 			}
 		})
 	}
+}
+
+func TestGetRenderedDeviceDistinguishesEnrollmentGate(t *testing.T) {
+	tests := []struct {
+		name    string
+		message string
+		wantErr bool
+	}{
+		{name: "When enrollment hooks gate the render it should preserve the conflict", message: v1beta1.StatusMessageEnrollmentHooksGated + " (reason: Pending)"},
+		{name: "When no rendered version exists it should reject the conflict", message: "no rendered version", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := renderedConflictServer(tt.message)
+			defer server.Close()
+			config := &baseclient.Config{Service: baseclient.Service{Server: server.URL}}
+			httpClient, err := NewFromConfig(config, log.NewPrefixLogger("test"))
+			require.NoError(t, err)
+			device, code, _, err := NewManagement(httpClient, nil).GetRenderedDevice(context.Background(), "device", nil)
+			require.Nil(t, device)
+			require.Equal(t, http.StatusConflict, code)
+			if tt.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func renderedConflictServer(message string) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = fmt.Fprintf(w, `{"code":409,"message":%q}`, message)
+	}))
 }
