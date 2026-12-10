@@ -101,6 +101,11 @@ service:
     authWindow: 1h
     trustedProxies: []
 
+registryCredentials:
+  seed:
+    # Resolve the installation registry credential on API service startup.
+    enabled: false
+
 # Optional periodic task configuration. Uncomment to override task defaults.
 # periodic:
 #   tasks:

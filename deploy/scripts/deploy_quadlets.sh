@@ -21,6 +21,8 @@ DEFAULT_INITIAL_MAPPINGS_FILE="${SCRIPT_DIR}/../../packaging/flightctl/label-syn
   "$DEFAULT_INITIAL_MAPPINGS_FILE" \
   /etc/flightctl/label-sync/mappings.yaml
 
+install -D -m 0755 "${SCRIPT_DIR}/../podman/flightctl-api/resolve-installation-pull-auth" /usr/libexec/flightctl/resolve-installation-pull-auth
+
 # Render quadlet files
 bin/flightctl-standalone render quadlets --config "packaging/images/${OS}/local-images.yaml"
 

@@ -53,6 +53,26 @@ For more information on configuring organizations, see [Organizations](configuri
 > [!NOTE]
 > Organization support is currently only available with OIDC authentication providers. Kubernetes and AAP Gateway authentication do not support multi-organization deployments.
 
+### Seeding registry credentials on Podman
+
+Credential seeding is off by default. To reuse the host's rootful Podman credential for `registry.redhat.io`, set the following in `/etc/flightctl/service-config.yaml`:
+
+```yaml
+registryCredentials:
+  seed:
+    enabled: true
+```
+
+Apply the setting by restarting the API service:
+
+```console
+sudo systemctl restart flightctl-api.service
+```
+
+When seeding is enabled, the API service resolves the current `registry.redhat.io` credential at each start, including credentials stored by a Podman credential helper. It passes only that credential to the API container as a Podman secret and removes the secret on stop.
+
+If the credential is unavailable, the service mounts an empty credential document, logs a warning, and starts without seeding. Existing Repository resources remain unchanged by seeding in this case. When seeding is disabled, the service mounts an empty document without looking up credentials. Podman must be able to create the secret for the API service to start.
+
 ### Delta generation configuration
 
 You can customize deployment defaults for OS and application delta generation under `deltaGeneration`. For Helm deployments, set these values in the values file used for installation or upgrade. For packaged Podman deployments, set them in `/etc/flightctl/service-config.yaml`. The service renders this input into its component-specific `config.yaml` at startup.
