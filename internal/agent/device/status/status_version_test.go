@@ -83,6 +83,7 @@ func TestStatusReportRetriesAfterVersionLookupFailure(t *testing.T) {
 	}{
 		{name: "When rendered lookup has a transport error it should retry", err: errors.New("rendered lookup failed")},
 		{name: "When rendered lookup returns a server error it should retry", code: http.StatusServiceUnavailable},
+		{name: "When rendered lookup returns a non-enrollment conflict it should retry", code: http.StatusConflict, err: errors.New("no rendered version")},
 		{name: "When a render hold returns no content it should retry", code: http.StatusNoContent},
 		{name: "When rendered lookup omits the version it should retry", device: &v1beta1.Device{}, code: http.StatusOK},
 	}
@@ -109,6 +110,45 @@ func TestStatusReportRetriesAfterVersionLookupFailure(t *testing.T) {
 	}
 }
 
+func TestStatusReportsOneTimeWindowEligibilityWhenVersionUnavailable(t *testing.T) {
+	tests := []struct {
+		name string
+		code int
+		err  error
+	}{
+		{name: "When a render hold returns no content it should report eligibility", code: http.StatusNoContent},
+		{name: "When no rendered version exists it should report eligibility", code: http.StatusConflict, err: errors.New("no rendered version")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+			management := client.NewMockManagement(ctrl)
+			manager := NewManager(statusVersionTestName, log.NewPrefixLogger("test"))
+			manager.SetClient(management)
+			var patches []v1beta1.PatchRequest
+			var reportedVersions []string
+
+			gomock.InOrder(
+				management.EXPECT().GetRenderedDevice(gomock.Any(), statusVersionTestName, nil).Return(nil, tt.code, false, tt.err),
+				management.EXPECT().PatchDeviceStatus(gomock.Any(), statusVersionTestName, gomock.Any()).Do(captureStatusPatch(&patches)).Return(nil),
+				management.EXPECT().GetRenderedDevice(gomock.Any(), statusVersionTestName, nil).Return(nil, tt.code, false, tt.err),
+				management.EXPECT().GetRenderedDevice(gomock.Any(), statusVersionTestName, nil).Return(statusVersionDevice("7"), http.StatusOK, false, nil),
+				management.EXPECT().UpdateDeviceStatus(gomock.Any(), statusVersionTestName, gomock.Any()).Do(captureStatusVersion(&reportedVersions)).Return(nil),
+			)
+
+			_, err := manager.Update(ctx, statusVersionSetEligibility)
+			require.ErrorIs(t, err, deviceerrors.ErrFailedToPushStatus)
+			require.ErrorIs(t, manager.UpdateCondition(ctx, statusVersionCondition(v1beta1.UpdateStatePreparing)), deviceerrors.ErrFailedToPushStatus)
+			require.NoError(t, manager.UpdateCondition(ctx, statusVersionCondition(v1beta1.UpdateStateApplyingUpdate)))
+			require.Len(t, patches, 1)
+			require.Equal(t, v1beta1.PatchRequest{{Op: v1beta1.Add, Path: "/status/systemInfo/oneTimeWindowsEligible", Value: true}}, patches[0])
+			require.Equal(t, []string{"7"}, reportedVersions)
+		})
+	}
+}
+
 func statusVersionDevice(version string) *v1beta1.Device {
 	return &v1beta1.Device{Metadata: v1beta1.ObjectMeta{ResourceVersion: lo.ToPtr(version)}}
 }
@@ -125,5 +165,16 @@ func captureStatusVersion(versions *[]string) func(context.Context, string, v1be
 		if device.Metadata.ResourceVersion != nil {
 			*versions = append(*versions, *device.Metadata.ResourceVersion)
 		}
+	}
+}
+
+func statusVersionSetEligibility(status *v1beta1.DeviceStatus) error {
+	status.SystemInfo.OneTimeWindowsEligible = lo.ToPtr(true)
+	return nil
+}
+
+func captureStatusPatch(patches *[]v1beta1.PatchRequest) func(context.Context, string, v1beta1.PatchRequest, ...any) {
+	return func(_ context.Context, _ string, patch v1beta1.PatchRequest, _ ...any) {
+		*patches = append(*patches, patch)
 	}
 }

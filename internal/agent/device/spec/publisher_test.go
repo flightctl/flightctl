@@ -2,6 +2,7 @@ package spec
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -161,6 +162,14 @@ func Test_getRenderedFromManagementAPIWithRetry(t *testing.T) {
 		v.assertions.True(success)
 		v.assertions.Equal(device, rendered)
 	})
+}
+
+func TestRenderedConflictWithLookupErrorKeepsSpecUnchanged(t *testing.T) {
+	v := setup(t)
+	defer v.finish()
+	v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, gomock.Any()).Return(nil, http.StatusConflict, false, fmt.Errorf("no rendered version"))
+	_, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1", &v1beta1.Device{})
+	v.assertions.ErrorIs(err, errors.ErrNoContent)
 }
 
 func TestSetClient(t *testing.T) {

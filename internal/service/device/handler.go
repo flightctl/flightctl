@@ -1109,15 +1109,17 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 		if checkFirmwarePolicy {
 			return h.firmwarePolicyWhenRenderedUnavailable(ctx, orgId, name, err)
 		}
+		if errors.Is(err, flterrors.ErrNoRenderedVersion) {
+			current, getErr := h.deviceStore.Get(ctx, orgId, name)
+			if getErr == nil && domain.IsDeviceEnrollmentHooksGated(current) {
+				return nil, false, enrollmentHooksGateStatus(current)
+			}
+		}
 		return nil, false, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 	}
 	policyRequired := checkFirmwarePolicy && deviceRequiresFirmwarePolicy(result)
 	if domain.IsDeviceEnrollmentHooksGated(result) {
-		reason := ""
-		if cond := domain.FindStatusCondition(result.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks); cond != nil {
-			reason = cond.Reason
-		}
-		return nil, policyRequired, domain.StatusConflict(fmt.Sprintf("device is gated by enrollment hooks (reason: %s)", reason))
+		return nil, policyRequired, enrollmentHooksGateStatus(result)
 	}
 	// GetRendered composes non-rendered fields from the current desired spec. Do
 	// not expose those staged fields to the agent while a Fleet rollout or an
@@ -1156,6 +1158,14 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 		return consoleResponse, policyRequired, domain.StatusOK()
 	}
 	return result, policyRequired, domain.StatusOK()
+}
+
+func enrollmentHooksGateStatus(device *domain.Device) domain.Status {
+	reason := ""
+	if condition := domain.FindStatusCondition(device.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks); condition != nil {
+		reason = condition.Reason
+	}
+	return domain.StatusConflict(fmt.Sprintf("%s (reason: %s)", domain.StatusMessageEnrollmentHooksGated, reason))
 }
 
 func (h *DeviceServiceHandler) loadRenderedDevice(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, error) {

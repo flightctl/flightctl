@@ -255,3 +255,39 @@ func TestUpdateDeviceStatusRecognizesFirmwareSequenceConflict(t *testing.T) {
 		})
 	}
 }
+
+func TestGetRenderedDeviceDistinguishesEnrollmentGate(t *testing.T) {
+	tests := []struct {
+		name    string
+		message string
+		wantErr bool
+	}{
+		{name: "When enrollment hooks gate the render it should preserve the conflict", message: v1beta1.StatusMessageEnrollmentHooksGated + " (reason: Pending)"},
+		{name: "When no rendered version exists it should reject the conflict", message: "no rendered version", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := renderedConflictServer(tt.message)
+			defer server.Close()
+			config := &baseclient.Config{Service: baseclient.Service{Server: server.URL}}
+			httpClient, err := NewFromConfig(config, log.NewPrefixLogger("test"))
+			require.NoError(t, err)
+			device, code, _, err := NewManagement(httpClient, nil).GetRenderedDevice(context.Background(), "device", nil)
+			require.Nil(t, device)
+			require.Equal(t, http.StatusConflict, code)
+			if tt.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func renderedConflictServer(message string) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = fmt.Fprintf(w, `{"code":409,"message":%q}`, message)
+	}))
+}

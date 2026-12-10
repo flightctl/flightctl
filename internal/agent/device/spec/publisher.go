@@ -137,14 +137,16 @@ func (n *publisher) getRenderedFromManagementAPIWithRetry(
 	}
 
 	resp, statusCode, policyRequired, err := n.managementClient.GetRenderedDevice(ctx, n.deviceName, params, editors...)
-	if err != nil {
-		n.log.Debugf("Failed to get rendered device spec: %v", err)
-		return false, fmt.Errorf("%w: %w", errors.ErrGettingDeviceSpec, err)
-	}
 	if checkPolicy && policyRequired {
 		n.firmwarePolicy.RequirePolicy()
 	}
-
+	if err != nil {
+		if statusCode == http.StatusConflict {
+			return true, errors.ErrNoContent
+		}
+		n.log.Debugf("Failed to get rendered device spec: %v", err)
+		return false, fmt.Errorf("%w: %w", errors.ErrGettingDeviceSpec, err)
+	}
 	switch statusCode {
 	case http.StatusOK:
 		if resp == nil {

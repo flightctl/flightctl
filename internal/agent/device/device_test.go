@@ -1721,7 +1721,7 @@ func setupOSRollbackHookFailure(
 func expectRenderedResourceVersion(management *client.MockManagement, name string) {
 	management.EXPECT().GetRenderedDevice(gomock.Any(), name, nil).Return(&v1beta1.Device{
 		Metadata: v1beta1.ObjectMeta{ResourceVersion: lo.ToPtr("1")},
-	}, http.StatusOK, nil).AnyTimes()
+	}, http.StatusOK, false, nil).AnyTimes()
 }
 
 func TestSyncDeviceSpecHoldsFirmwareBeforeUpdate(t *testing.T) {

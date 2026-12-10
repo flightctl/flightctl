@@ -137,6 +137,9 @@ func (m *management) GetRenderedDevice(ctx context.Context, name string, params 
 	if resp.JSON202 != nil {
 		return resp.JSON202, resp.StatusCode(), required, nil
 	}
+	if resp.StatusCode() == http.StatusConflict && (resp.JSON409 == nil || !strings.HasPrefix(resp.JSON409.Message, v1beta1.StatusMessageEnrollmentHooksGated+" (")) {
+		return nil, resp.StatusCode(), required, fmt.Errorf("rendered device unavailable: %s", resp.Status())
+	}
 
 	// Check for 404 device not found - only if body contains specific content
 	if resp.StatusCode() == http.StatusNotFound {

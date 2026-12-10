@@ -266,7 +266,7 @@ func TestFirmwareSequenceFailureDoesNotBlockDeviceStatus(t *testing.T) {
 	gomock.InOrder(
 		client.EXPECT().GetRenderedDevice(gomock.Any(), name, nil).Return(&api.Device{
 			Metadata: api.ObjectMeta{ResourceVersion: lo.ToPtr("1")},
-		}, http.StatusOK, nil),
+		}, http.StatusOK, false, nil),
 		client.EXPECT().UpdateDeviceStatus(gomock.Any(), name, gomock.Any()).DoAndReturn(
 			func(_ context.Context, _ string, d api.Device, _ ...agentclient.RequestEditorFn) error {
 				require.Nil(t, d.Status.Firmware)

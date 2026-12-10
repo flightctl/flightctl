@@ -71,16 +71,17 @@ func (m *StatusManager) CriticalChangeNotifier() func() {
 
 // StatusManager aggregates device status from various exporters.
 type StatusManager struct {
-	mu                      sync.Mutex
-	deviceName              string
-	managementClient        client.Management
-	exporters               []Exporter
-	criticalExporters       []Exporter
-	criticalCh              chan struct{}
-	device                  *v1beta1.Device
-	lastStatus              *v1beta1.DeviceStatus
-	omitFirmware            bool
-	recoverFirmwareSequence bool
+	mu                            sync.Mutex
+	deviceName                    string
+	managementClient              client.Management
+	exporters                     []Exporter
+	criticalExporters             []Exporter
+	criticalCh                    chan struct{}
+	device                        *v1beta1.Device
+	lastStatus                    *v1beta1.DeviceStatus
+	omitFirmware                  bool
+	recoverFirmwareSequence       bool
+	oneTimeWindowsEligibilitySent bool
 
 	log *log.PrefixLogger
 }
@@ -293,6 +294,16 @@ func (m *StatusManager) update(ctx context.Context) error {
 
 func (m *StatusManager) refreshResourceVersion(ctx context.Context) error {
 	device, code, _, err := m.managementClient.GetRenderedDevice(ctx, m.deviceName, nil)
+	if (code == http.StatusNoContent || (code == http.StatusConflict && err != nil)) && !m.oneTimeWindowsEligibilitySent &&
+		m.device.Status.SystemInfo.OneTimeWindowsEligible != nil && *m.device.Status.SystemInfo.OneTimeWindowsEligible {
+		patch := v1beta1.PatchRequest{{
+			Op: v1beta1.Add, Path: "/status/systemInfo/oneTimeWindowsEligible", Value: true,
+		}}
+		if err := m.managementClient.PatchDeviceStatus(ctx, m.deviceName, patch); err != nil {
+			return fmt.Errorf("reporting one-time-window eligibility: %w", err)
+		}
+		m.oneTimeWindowsEligibilitySent = true
+	}
 	if err != nil {
 		return err
 	}
