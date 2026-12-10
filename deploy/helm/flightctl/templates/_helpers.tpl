@@ -10,6 +10,31 @@
   {{- $isOpenShift }}
 {{- end }}
 
+{{- define "flightctl.registrySeedSource" -}}
+  {{- $credentials := .Values.registryCredentials | default dict -}}
+  {{- $seed := $credentials.seed | default dict -}}
+  {{- if $seed.enabled -}}
+    {{- $source := $seed.source | default dict -}}
+    {{- if and (empty $source) (.Capabilities.APIVersions.Has "config.openshift.io/v1") -}}
+      {{- $source = dict "secretRef" (dict "namespace" "openshift-config" "name" "pull-secret" "key" ".dockerconfigjson") -}}
+    {{- end -}}
+    {{- $hasSecret := hasKey $source "secretRef" -}}
+    {{- $hasFile := hasKey $source "authFile" -}}
+    {{- if eq $hasSecret $hasFile -}}
+      {{- fail "registryCredentials.seed.source requires exactly one of secretRef or authFile" -}}
+    {{- end -}}
+    {{- if $hasSecret -}}
+      {{- $ref := $source.secretRef -}}
+      {{- if not (and (trim ($ref.namespace | default "")) (trim ($ref.name | default "")) (trim ($ref.key | default ""))) -}}
+        {{- fail "registryCredentials.seed.source.secretRef requires nonblank namespace, name, and key" -}}
+      {{- end -}}
+    {{- else if not (trim $source.authFile) -}}
+      {{- fail "registryCredentials.seed.source.authFile must be nonblank" -}}
+    {{- end -}}
+    {{- toYaml $source -}}
+  {{- end -}}
+{{- end -}}
+
 {{- define "flightctl.enableMulticlusterExtensions" }}
   {{- $enabled := "false" }}
   {{- if eq .Values.global.enableMulticlusterExtensions "true" }}
