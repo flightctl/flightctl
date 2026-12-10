@@ -12,6 +12,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/agentlink/link"
 	"github.com/flightctl/flightctl/internal/agentlink/protocol"
+	"github.com/flightctl/flightctl/internal/agentlink/wirepb"
 	baseclient "github.com/flightctl/flightctl/internal/client"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/gorilla/websocket"
@@ -62,7 +63,7 @@ func newServiceSide(t *testing.T) *serviceSide {
 		}()
 
 		_ = link.Serve(ctx, conn, link.Config{
-			Role: protocol.OriginService,
+			Role: protocol.RoleService,
 			Log:  logger,
 			OnConnect: func(e *link.Endpoint) {
 				select {
@@ -120,10 +121,10 @@ func (s *serviceSide) nextEndpoint(t *testing.T) *link.Endpoint {
 	}
 }
 
-// TestAgentAnswersUnimplementedMethod is the end-to-end shape of the current
-// build: the link comes up, carries the envelope, and refuses every method
-// because none is implemented yet.
-func TestAgentAnswersUnimplementedMethod(t *testing.T) {
+// TestAgentAnswersUnimplementedArm is the end-to-end shape of the current
+// build: the link comes up, carries the envelope, and refuses every request
+// arm because none is implemented yet.
+func TestAgentAnswersUnimplementedArm(t *testing.T) {
 	require := require.New(t)
 
 	service := newServiceSide(t)
@@ -135,13 +136,15 @@ func TestAgentAnswersUnimplementedMethod(t *testing.T) {
 
 	endpoint := service.nextEndpoint(t)
 
-	originated, err := endpoint.Originate("req-1", "device.logs.get", nil, nil)
+	originated, err := endpoint.Originate("req-1", &wirepb.Request{Kind: &wirepb.Request_Log{Log: &wirepb.LogRequest{
+		Source: &wirepb.LogRequest_Journal{Journal: &wirepb.JournalParams{}},
+	}}})
 	require.NoError(err)
 
 	select {
 	case ev := <-originated.Events():
-		require.Equal(protocol.KindResult, ev.Kind)
-		require.Equal(protocol.ReasonMethodNotSupported, ev.Status.Reason)
+		require.True(ev.IsTerminal())
+		require.Equal(protocol.CodeMethodNotSupported, ev.Result().GetCode())
 	case <-time.After(testTimeout):
 		t.Fatal("no result from the agent")
 	}
@@ -173,12 +176,14 @@ func TestManagerRedialsAfterTheLinkIsSevered(t *testing.T) {
 	require.NotSame(first, second, "the replacement must be a new endpoint, not the old one resumed")
 
 	// The replacement link is fully usable and starts with no requests.
-	originated, err := second.Originate("req-after-reconnect", "device.logs.get", nil, nil)
+	originated, err := second.Originate("req-after-reconnect", &wirepb.Request{Kind: &wirepb.Request_Log{Log: &wirepb.LogRequest{
+		Source: &wirepb.LogRequest_Journal{Journal: &wirepb.JournalParams{}},
+	}}})
 	require.NoError(err)
 
 	select {
 	case ev := <-originated.Events():
-		require.Equal(protocol.ReasonMethodNotSupported, ev.Status.Reason)
+		require.Equal(protocol.CodeMethodNotSupported, ev.Result().GetCode())
 	case <-time.After(testTimeout):
 		t.Fatal("the replacement link did not answer")
 	}

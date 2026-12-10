@@ -39,7 +39,7 @@ func (e *Endpoint) runWriter() {
 		// forever.
 		err := e.ws.SetWriteDeadline(time.Now().Add(protocol.WriteTimeout))
 		if err == nil {
-			err = e.ws.WriteMessage(websocket.TextMessage, msg.data)
+			err = e.ws.WriteMessage(websocket.BinaryMessage, msg.data)
 		}
 		e.out.written()
 		if err != nil {
@@ -133,18 +133,18 @@ func (e *Endpoint) enqueueBlocking(ctx context.Context, key requestKey, st *requ
 // cutoff can no longer be lost to a draining flag set just after the choice.
 //
 // Encoding happens here, under the lock. A result is bounded by
-// construction -- a fixed reason, a message truncated to
+// construction -- a fixed code, a message truncated to
 // MaxStatusMessageLen and an identifier bounded by MaxIDLen -- so this is a
 // bounded CPU step. The lock is never held across I/O, a close or a wait:
 // enqueue is a non-blocking send, and failing the link happens in
 // reportResultAdmission after the caller unlocks.
-func (e *Endpoint) admitResultLocked(key requestKey, reason, message string) error {
+func (e *Endpoint) admitResultLocked(key requestKey, code protocol.Code, message string) error {
 	if e.draining {
 		// Past the cutoff: dropped rather than queued behind the barrier,
 		// and the identifier is left for a replacement link to reuse.
 		return errLinkClosed
 	}
-	data, err := protocol.EncodeResult(key.origin, key.id, reason, message)
+	data, err := protocol.EncodeResult(string(key), code, message)
 	if err != nil {
 		return fmt.Errorf("composing result for %s: %w", key, err)
 	}
@@ -192,8 +192,8 @@ func (e *Endpoint) reportResultAdmission(key requestKey, err error) {
 //
 // A genuine pre-cutoff full queue is an observable failure: the link is
 // failed immediately because the one-result-each contract is broken.
-func (e *Endpoint) sendResultOnce(key requestKey, st *requestState, reason, message string) error {
-	data, err := protocol.EncodeResult(key.origin, key.id, reason, message)
+func (e *Endpoint) sendResultOnce(key requestKey, st *requestState, code protocol.Code, message string) error {
+	data, err := protocol.EncodeResult(string(key), code, message)
 	if err != nil {
 		return fmt.Errorf("composing result for %s: %w", key, err)
 	}

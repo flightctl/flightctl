@@ -35,22 +35,16 @@ const (
 // Per-member length bounds. Every member is bounded, not only the payload.
 //
 // Two consequences are requirements rather than conveniences. A request whose
-// id or method fills the read limit with one huge literal is rejected on these
-// bounds before any reply is composed, so an oversized input can never force
-// an oversized MethodNotSupported response. And a responder never echoes
-// unbounded input: a diagnostic message naming a rejected method is truncated
-// to MaxStatusMessageLen before it is built.
+// id fills the read limit with one huge string is rejected on these bounds
+// before any reply is composed, so an oversized input can never force an
+// oversized MethodNotSupported response. And a responder never echoes
+// unbounded input: a diagnostic naming rejected input is truncated to
+// MaxStatusMessageLen before it is built.
 const (
 	MaxIDLen            = 128
-	MaxMethodLen        = 128
 	MaxReasonLen        = 64
 	MaxStatusMessageLen = 1024
 	MaxTraceMemberLen   = 512
-	MaxTraceMembers     = 2
-	MaxNestingDepth     = 32
-	// MaxIntegerDigits bounds an integer lexeme before conversion. 19 digits
-	// is the width of math.MaxInt64.
-	MaxIntegerDigits = 19
 )
 
 // Link liveness and write timing.

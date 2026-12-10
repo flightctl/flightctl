@@ -34,15 +34,15 @@ type Manager struct {
 	config   *baseclient.Config
 	log      *log.PrefixLogger
 
-	// handlers is the closed, compiled-in allowlist of methods the agent
-	// implements in the responder role. A method absent from it is answered
+	// handlers is the closed, compiled-in allowlist of request arms the agent
+	// implements in the responder role. An arm absent from it is answered
 	// with exactly one MethodNotSupported result and starts no work.
 	//
 	// It is fixed for the life of the manager and shared unchanged by every
 	// link the manager opens: reconnect is recovery, not renegotiation, so
 	// what the agent implements never depends on which connection a request
 	// arrived on.
-	handlers map[string]link.Handler
+	handlers map[protocol.Arm]link.Handler
 
 	// healthyAfter is how long a link must stay up before it counts as
 	// demonstrably healthy and the retry sequence starts over. One
@@ -59,7 +59,7 @@ type Manager struct {
 
 // NewManager returns a link manager for the given management service
 // configuration, serving the given methods in the responder role.
-func NewManager(identityProvider identity.Provider, config *baseclient.Config, logger *log.PrefixLogger, handlers map[string]link.Handler) *Manager {
+func NewManager(identityProvider identity.Provider, config *baseclient.Config, logger *log.PrefixLogger, handlers map[protocol.Arm]link.Handler) *Manager {
 	m := &Manager{
 		identity:     identityProvider,
 		config:       config,
@@ -162,7 +162,7 @@ func (m *Manager) runOnce(ctx context.Context) (bool, time.Duration, error) {
 	m.log.Infof("Agent link established to %s", url)
 	establishedAt := time.Now()
 	err = link.Serve(ctx, conn, link.Config{
-		Role:     protocol.OriginAgent,
+		Role:     protocol.RoleAgent,
 		Handlers: m.handlers,
 		Log:      m.log,
 	})

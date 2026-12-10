@@ -13,11 +13,13 @@ import (
 
 	"github.com/flightctl/flightctl/internal/agentlink/link"
 	"github.com/flightctl/flightctl/internal/agentlink/protocol"
+	"github.com/flightctl/flightctl/internal/agentlink/wirepb"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 // testTimeout bounds every wait here. Nothing in these tests depends on a
@@ -54,7 +56,7 @@ func linkPair(t *testing.T) (*link.Endpoint, *agentPeer) {
 			return
 		}
 		_ = link.Serve(ctx, conn, link.Config{
-			Role:      protocol.OriginService,
+			Role:      protocol.RoleService,
 			Log:       discardLog(),
 			OnConnect: func(e *link.Endpoint) { ready <- e },
 		})
@@ -91,6 +93,14 @@ func linkPair(t *testing.T) (*link.Endpoint, *agentPeer) {
 	}
 }
 
+// logRequest is the one arm this stack dispatches. Tests that only need
+// "some well-formed request" use it.
+func logRequest() *wirepb.Request {
+	return &wirepb.Request{Kind: &wirepb.Request_Log{Log: &wirepb.LogRequest{
+		Source: &wirepb.LogRequest_Journal{Journal: &wirepb.JournalParams{}},
+	}}}
+}
+
 // awaitRequest returns the next request envelope the service sent.
 func (p *agentPeer) awaitRequest(t *testing.T) *protocol.Envelope {
 	t.Helper()
@@ -108,18 +118,19 @@ func (p *agentPeer) awaitRequest(t *testing.T) *protocol.Envelope {
 	}
 }
 
-func (p *agentPeer) sendData(t *testing.T, id string, payload string) {
+func (p *agentPeer) sendData(t *testing.T, id string, content string) {
 	t.Helper()
-	raw, err := protocol.EncodeData(protocol.OriginService, id, json.RawMessage(payload))
+	raw, err := protocol.EncodeResponse(id, &wirepb.Response{Kind: &wirepb.Response_Log{
+		Log: &wirepb.LogResponse{Content: proto.String(content)}}})
 	require.NoError(t, err)
-	require.NoError(t, p.conn.WriteMessage(websocket.TextMessage, raw))
+	require.NoError(t, p.conn.WriteMessage(websocket.BinaryMessage, raw))
 }
 
-func (p *agentPeer) sendResult(t *testing.T, id, reason string) {
+func (p *agentPeer) sendResult(t *testing.T, id string, code protocol.Code) {
 	t.Helper()
-	raw, err := protocol.EncodeResult(protocol.OriginService, id, reason, "")
+	raw, err := protocol.EncodeResult(id, code, "")
 	require.NoError(t, err)
-	require.NoError(t, p.conn.WriteMessage(websocket.TextMessage, raw))
+	require.NoError(t, p.conn.WriteMessage(websocket.BinaryMessage, raw))
 }
 
 // collect drains a session until its terminal record and returns everything
@@ -198,7 +209,7 @@ func TestDispatcherLocalPath(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(holder.Add(testOrg, testDevice, lease.LinkID(), endpoint))
 
-	session, err := dispatcher.Submit(ctx, testOrg, testDevice, "device.logs.get", json.RawMessage(`{"source":"journal"}`), nil)
+	session, err := dispatcher.Submit(ctx, testOrg, testDevice, logRequest())
 	require.NoError(t, err)
 
 	assert.True(t, session.Local, "a request for a link this process holds must skip the forwarding hop")
@@ -208,16 +219,16 @@ func TestDispatcherLocalPath(t *testing.T) {
 		"the local path must create no response key")
 
 	req := peer.awaitRequest(t)
-	assert.Equal(t, session.RequestID, req.ID, "the envelope id must be the one request identifier")
-	peer.sendData(t, req.ID, `{"lines":["hello"]}`)
-	peer.sendResult(t, req.ID, protocol.ReasonOK)
+	assert.Equal(t, session.RequestID, req.RequestID, "the envelope id must be the one request identifier")
+	peer.sendData(t, req.RequestID, "hello")
+	peer.sendResult(t, req.RequestID, protocol.CodeOK)
 
 	records := collect(t, session)
 	require.Len(t, records, 2)
 	assert.Equal(t, RecordData, records[0].Kind)
-	assert.JSONEq(t, `{"lines":["hello"]}`, string(records[0].Payload))
+	assert.JSONEq(t, `{"log":{"content":"hello"}}`, string(records[0].Payload))
 	require.True(t, records[1].Terminal())
-	assert.Equal(t, protocol.ReasonOK, records[1].Status.Reason)
+	assert.Equal(t, protocol.CodeOK, records[1].Status.ResultCode())
 }
 
 func TestDispatcherLocalPathIgnoresStaleRegistration(t *testing.T) {
@@ -239,7 +250,7 @@ func TestDispatcherLocalPathIgnoresStaleRegistration(t *testing.T) {
 	_, err := registry.Register(ctx, testOrg, testDevice, "link-stale")
 	require.NoError(t, err)
 
-	_, err = dispatcher.Submit(ctx, testOrg, testDevice, "device.logs.get", nil, nil)
+	_, err = dispatcher.Submit(ctx, testOrg, testDevice, logRequest())
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrDeviceUnreachable),
 		"a stale registration must not resolve to a different connection, got %v", err)
@@ -255,7 +266,7 @@ func TestDispatcherUnreachableDevice(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
 
-	_, err := dispatcher.Submit(ctx, testOrg, testDevice, "device.logs.get", nil, nil)
+	_, err := dispatcher.Submit(ctx, testOrg, testDevice, logRequest())
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrDeviceUnreachable) || errors.Is(err, context.DeadlineExceeded),
 		"a device with no registration must not start a request, got %v", err)
@@ -326,24 +337,24 @@ func TestDispatcherForwardedPath(t *testing.T) {
 	f.runOwner(t)
 
 	ctx := context.Background()
-	session, err := f.dispatcher.Submit(ctx, testOrg, testDevice, "device.logs.get", json.RawMessage(`{"source":"journal"}`), nil)
+	session, err := f.dispatcher.Submit(ctx, testOrg, testDevice, logRequest())
 	require.NoError(t, err)
 	assert.False(t, session.Local, "a link held by another replica must be reached by forwarding")
 
 	req := f.peer.awaitRequest(t)
-	assert.Equal(t, session.RequestID, req.ID,
+	assert.Equal(t, session.RequestID, req.RequestID,
 		"the requestId allocated by the serving replica must be the envelope id the agent sees")
 
-	f.peer.sendData(t, req.ID, `{"lines":["one"]}`)
-	f.peer.sendData(t, req.ID, `{"lines":["two"]}`)
-	f.peer.sendResult(t, req.ID, protocol.ReasonOK)
+	f.peer.sendData(t, req.RequestID, "one")
+	f.peer.sendData(t, req.RequestID, "two")
+	f.peer.sendResult(t, req.RequestID, protocol.CodeOK)
 
 	records := collect(t, session)
 	require.Len(t, records, 3, "content records must arrive in order ahead of the terminal record")
-	assert.JSONEq(t, `{"lines":["one"]}`, string(records[0].Payload))
-	assert.JSONEq(t, `{"lines":["two"]}`, string(records[1].Payload))
+	assert.JSONEq(t, `{"log":{"content":"one"}}`, string(records[0].Payload))
+	assert.JSONEq(t, `{"log":{"content":"two"}}`, string(records[1].Payload))
 	require.True(t, records[2].Terminal())
-	assert.Equal(t, protocol.ReasonOK, records[2].Status.Reason)
+	assert.Equal(t, protocol.CodeOK, records[2].Status.ResultCode())
 }
 
 func TestForwardedDuplicateDelivery(t *testing.T) {
@@ -367,12 +378,12 @@ func TestForwardedDuplicateDelivery(t *testing.T) {
 		DeviceName:       testDevice,
 		LinkID:           f.linkID,
 		ServingReplicaID: testServing,
-		Method:           "device.logs.get",
+		Request:          mustEncodeLinkRequest(t),
 	}
 
 	f.owner.start(ctx, req)
 	first := f.peer.awaitRequest(t)
-	require.Equal(t, requestID, first.ID)
+	require.Equal(t, requestID, first.RequestID)
 
 	key := responseKey(testOrg, testDevice, requestID)
 	acceptedAfterFirst := f.kv.streamLen(key)
@@ -389,12 +400,12 @@ func TestForwardedDuplicateDelivery(t *testing.T) {
 
 	// Nothing further reaches the agent: the only request on the link is the
 	// first one, so finishing it must drain the peer completely.
-	f.peer.sendResult(t, first.ID, protocol.ReasonOK)
+	f.peer.sendResult(t, first.RequestID, protocol.CodeOK)
 
 	select {
 	case env, ok := <-f.peer.received:
 		if ok && env.Kind == protocol.KindRequest {
-			t.Fatalf("a duplicate delivery started a second request: %s", env.ID)
+			t.Fatalf("a duplicate delivery started a second request: %s", env.RequestID)
 		}
 	case <-time.After(500 * time.Millisecond):
 	}
@@ -420,7 +431,7 @@ func TestForwardedRefusalWhenLinkMoved(t *testing.T) {
 		DeviceName:       testDevice,
 		LinkID:           "link-that-moved",
 		ServingReplicaID: testServing,
-		Method:           "device.logs.get",
+		Request:          mustEncodeLinkRequest(t),
 	})
 
 	entries, err := f.kv.StreamRead(ctx, responseKey(testOrg, testDevice, requestID), "0", 0, 0)
@@ -456,7 +467,7 @@ func TestForwardedRefusalIsRetriedAndCanSucceed(t *testing.T) {
 	submitted := make(chan *Session, 1)
 	submitErr := make(chan error, 1)
 	go func() {
-		s, err := f.dispatcher.Submit(ctx, testOrg, testDevice, "device.logs.get", nil, nil)
+		s, err := f.dispatcher.Submit(ctx, testOrg, testDevice, logRequest())
 		if err != nil {
 			submitErr <- err
 			return
@@ -475,14 +486,14 @@ func TestForwardedRefusalIsRetriedAndCanSucceed(t *testing.T) {
 		t.Fatalf("a retried request should have succeeded once the link resolved, got %v", err)
 	case session := <-submitted:
 		req := f.peer.awaitRequest(t)
-		assert.Equal(t, session.RequestID, req.ID,
+		assert.Equal(t, session.RequestID, req.RequestID,
 			"a re-resolved request must reuse its original identifier")
-		f.peer.sendResult(t, req.ID, protocol.ReasonOK)
+		f.peer.sendResult(t, req.RequestID, protocol.CodeOK)
 
 		records := collect(t, session)
 		require.NotEmpty(t, records)
 		require.True(t, records[len(records)-1].Terminal())
-		assert.Equal(t, protocol.ReasonOK, records[len(records)-1].Status.Reason)
+		assert.Equal(t, protocol.CodeOK, records[len(records)-1].Status.ResultCode())
 	case <-time.After(testTimeout):
 		t.Fatal("timed out waiting for the retried request")
 	}
@@ -497,7 +508,7 @@ func TestForwardedOrganizationIsolation(t *testing.T) {
 	defer cancel()
 
 	// The device name is identical; only the organization differs.
-	_, err := f.dispatcher.Submit(ctx, other, testDevice, "device.logs.get", nil, nil)
+	_, err := f.dispatcher.Submit(ctx, other, testDevice, logRequest())
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrDeviceUnreachable) || errors.Is(err, context.DeadlineExceeded),
 		"a link registered in one organization must not be reachable from another, got %v", err)
@@ -530,7 +541,7 @@ func TestForwardedPublicationRejectedAtCapacity(t *testing.T) {
 
 	submitCtx, cancel := context.WithTimeout(ctx, testTimeout)
 	defer cancel()
-	_, err = f.dispatcher.Submit(submitCtx, testOrg, testDevice, "device.logs.get", nil, nil)
+	_, err = f.dispatcher.Submit(submitCtx, testOrg, testDevice, logRequest())
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrOverloaded,
 		"a request that could not be published must fail before it was accepted")
@@ -544,11 +555,11 @@ func TestForwardedOwnerLossFailsTheRequest(t *testing.T) {
 	f.runOwner(t)
 
 	ctx := context.Background()
-	session, err := f.dispatcher.Submit(ctx, testOrg, testDevice, "device.logs.get", nil, nil)
+	session, err := f.dispatcher.Submit(ctx, testOrg, testDevice, logRequest())
 	require.NoError(t, err)
 
 	req := f.peer.awaitRequest(t)
-	f.peer.sendData(t, req.ID, `{"lines":["before the owner went away"]}`)
+	f.peer.sendData(t, req.RequestID, "before the owner went away")
 
 	// Drain the content record so the reader is caught up, then let the
 	// response key's heartbeat-driven TTL lapse, which is what owner loss
@@ -566,7 +577,7 @@ func TestForwardedOwnerLossFailsTheRequest(t *testing.T) {
 	case rec, ok := <-session.Records():
 		require.True(t, ok, "owner loss must produce a terminal record, not a silent close")
 		require.True(t, rec.Terminal())
-		assert.Equal(t, protocol.ReasonRetrievalFailed, rec.Status.Reason,
+		assert.Equal(t, protocol.CodeRetrievalFailed, rec.Status.ResultCode(),
 			"a request whose owner vanished fails and is never re-resolved onto another owner")
 	case <-time.After(testTimeout):
 		t.Fatal("timed out waiting for the owner-loss failure")
@@ -583,7 +594,7 @@ func TestForwardedCallerDepartureReleasesTheFence(t *testing.T) {
 	f.runOwner(t)
 
 	ctx := context.Background()
-	session, err := f.dispatcher.Submit(ctx, testOrg, testDevice, "device.logs.get", nil, nil)
+	session, err := f.dispatcher.Submit(ctx, testOrg, testDevice, logRequest())
 	require.NoError(t, err)
 
 	f.peer.awaitRequest(t)
@@ -624,10 +635,10 @@ func TestOwnerCancelsAnOrphanedRequest(t *testing.T) {
 		DeviceName:       testDevice,
 		LinkID:           f.linkID,
 		ServingReplicaID: testServing,
-		Method:           "device.logs.get",
+		Request:          mustEncodeLinkRequest(t),
 	})
 	req := f.peer.awaitRequest(t)
-	require.Equal(t, requestID, req.ID)
+	require.Equal(t, requestID, req.RequestID)
 
 	// The caller goes away.
 	require.NoError(t, state.release(ctx, requestID))
@@ -639,7 +650,7 @@ func TestOwnerCancelsAnOrphanedRequest(t *testing.T) {
 		case env, ok := <-f.peer.received:
 			require.True(t, ok, "the link closed instead of cancelling one request")
 			if env.Kind == protocol.KindCancel {
-				assert.Equal(t, requestID, env.ID, "the cancel must name the orphaned request and no other")
+				assert.Equal(t, requestID, env.RequestID, "the cancel must name the orphaned request and no other")
 				return
 			}
 		case <-deadline:
@@ -656,7 +667,7 @@ func TestRecordRoundTrip(t *testing.T) {
 		{name: "When an acceptance record is encoded it should round trip", rec: Record{Kind: RecordAccepted}},
 		{name: "When a refusal record is encoded it should round trip", rec: Record{Kind: RecordRefused, Message: "link moved"}},
 		{name: "When a data record is encoded it should round trip", rec: Record{Kind: RecordData, Payload: json.RawMessage(`{"a":1}`)}},
-		{name: "When a result record is encoded it should round trip", rec: Record{Kind: RecordResult, Status: &protocol.Status{Reason: protocol.ReasonOK}}},
+		{name: "When a result record is encoded it should round trip", rec: Record{Kind: RecordResult, Status: NewStatus(protocol.CodeOK, "")}},
 	}
 
 	for _, tt := range tests {
@@ -684,8 +695,7 @@ func TestForwardedRequestRoundTrip(t *testing.T) {
 		DeviceName:       testDevice,
 		LinkID:           testLinkID,
 		ServingReplicaID: testServing,
-		Method:           "device.logs.get",
-		Params:           json.RawMessage(`{"source":"journal"}`),
+		Request:          mustEncodeLinkRequest(t),
 	}
 
 	raw, err := req.encode()
@@ -696,10 +706,25 @@ func TestForwardedRequestRoundTrip(t *testing.T) {
 	assert.Equal(t, req.RequestID, got.RequestID)
 	assert.Equal(t, req.OrgID, got.OrgID)
 	assert.Equal(t, req.LinkID, got.LinkID)
-	assert.JSONEq(t, string(req.Params), string(got.Params))
+	assert.JSONEq(t, string(req.Request), string(got.Request))
+
+	// The request must read back as the same message the link would send,
+	// not merely as the same bytes.
+	linkReq, err := got.LinkRequest()
+	require.NoError(t, err)
+	assert.NotNil(t, linkReq.GetLog().GetJournal())
 
 	t.Run("When a forwarded request is missing its linkId it should be refused", func(t *testing.T) {
 		_, err := decodeForwardedRequest([]byte(`{"requestId":"r","deviceName":"d"}`))
 		assert.Error(t, err)
 	})
+}
+
+// mustEncodeLinkRequest renders the one dispatched arm for a forwarded
+// request literal.
+func mustEncodeLinkRequest(t *testing.T) json.RawMessage {
+	t.Helper()
+	raw, err := EncodeLinkRequest(logRequest())
+	require.NoError(t, err)
+	return raw
 }
