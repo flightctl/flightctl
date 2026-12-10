@@ -13,7 +13,7 @@ import (
 // LinkViolation is a fault that cannot be attributed to a single request. The
 // receiver closes the connection with CloseCode and fails every request on
 // it. The close code is a diagnostic about the connection and is never
-// rendered as a request's status.
+// rendered as a request's outcome.
 type LinkViolation struct {
 	// CloseCode is the WebSocket close code to send. The complete set this
 	// profile sends is 1000, 1001, 1002, 1007, 1008, 1009 and 1011.
@@ -33,20 +33,19 @@ func (e *LinkViolation) Unwrap() error { return e.Err }
 // RequestViolation is a fault in a message that could be attributed. Exactly
 // one request fails; the link and its siblings continue.
 type RequestViolation struct {
-	Origin Origin
-	ID     string
+	ID string
 	// Kind is the kind of the offending message. It decides whether the
 	// receiver answers: a malformed request is answered with one result, so
-	// its originator is not left waiting, while a malformed data, result or
-	// cancel is dropped and counted and never answered.
+	// its requester is not left waiting, while a malformed response or cancel
+	// is dropped and counted and never answered.
 	Kind Kind
-	// Reason is the status reason to report, always one this profile defines.
-	Reason string
-	Err    error
+	// Code is the outcome to report, always one this profile defines.
+	Code Code
+	Err  error
 }
 
 func (e *RequestViolation) Error() string {
-	return fmt.Sprintf("request violation (%s/%s, %s): %v", e.Origin, e.ID, e.Reason, e.Err)
+	return fmt.Sprintf("request violation (%s, %s): %v", e.ID, CodeName(e.Code), e.Err)
 }
 
 func (e *RequestViolation) Unwrap() error { return e.Err }
@@ -63,10 +62,9 @@ func protocolFault(format string, args ...any) *LinkViolation {
 
 func requestFault(env *Envelope, format string, args ...any) *RequestViolation {
 	return &RequestViolation{
-		Origin: env.Origin,
-		ID:     env.ID,
-		Kind:   env.Kind,
-		Reason: ReasonRetrievalFailed,
-		Err:    fmt.Errorf(format, args...),
+		ID:   env.RequestID,
+		Kind: env.Kind,
+		Code: CodeRetrievalFailed,
+		Err:  fmt.Errorf(format, args...),
 	}
 }

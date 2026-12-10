@@ -1,38 +1,33 @@
-// Package devicelogs is the wire schema of the device.logs.get method: its
-// params, its data payload, and the strict decoders both ends use.
+// Package devicelogs carries the semantics of the link's log request arm:
+// the shape of a request, the shape of one content chunk, and the validation
+// both ends apply to them.
 //
-// It is separate from the envelope because they version separately. Adding a
-// method or changing what one of its params means is not an envelope change
-// and involves no subprotocol bump; the envelope only has to carry a method
-// name, a params object and a payload object, and knows nothing about what is
-// in them.
+// It is separate from the envelope because they version separately. Adding an
+// arm or changing what one of its members means is not an envelope change and
+// involves no subprotocol bump; the envelope only has to carry the arm, and
+// knows nothing about what is in it.
 //
-// Like the envelope, the package is pure: no I/O, no goroutines, and shared
-// verbatim by the agent, which decodes params and encodes payloads, and the
-// service, which does the reverse. One schema, enforced once.
+// The generated bindings decide the wire shape. What is left to this package
+// is everything the schema cannot state: which combinations of members make a
+// request answerable, the one accepted spelling of an instant, and the
+// translation between the generated messages and the Go values the agent and
+// the service work with. Like the envelope, the package is pure: no I/O, no
+// goroutines, and shared verbatim by the agent, which reads requests and
+// writes chunks, and the service, which does the reverse.
 package devicelogs
 
 import (
-	"encoding/json"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
-	"github.com/flightctl/flightctl/internal/agentlink/protocol"
+	"github.com/flightctl/flightctl/internal/agentlink/wirepb"
+	"google.golang.org/protobuf/proto"
 )
 
-// Method is the request method name.
-//
-// The allowlist that resolves it is keyed by method *and* responder role. This
-// method is implemented by the agent as responder, for a service-originated
-// request, and in no other combination: a request naming it with
-// "origin":"agent" asks the service to read logs from the control-plane host,
-// which no endpoint implements and which is answered with one
-// MethodNotSupported.
-const Method = "device.logs.get"
-
-// Sources a request may name.
+// Sources a request may name. They name the oneof arm a request sets rather
+// than a member it carries: the schema has no source discriminator, because a
+// request that set one could disagree with the arm it chose.
 const (
 	SourceJournal = "journal"
 	SourceFile    = "file"
@@ -84,26 +79,10 @@ const DefaultMaxLines int64 = 1000
 // resolution journal timestamps actually have.
 const timestampLayout = "2006-01-02T15:04:05.000000Z"
 
-var (
-	paramsMembers = map[string]bool{
-		"source": true, "journal": true, "file": true,
-		"follow": true, "tailLines": true, "lineOffset": true,
-		"maxLines": true,
-	}
-	journalMembers = map[string]bool{
-		"units": true, "priority": true, "boot": true,
-		"sinceSeconds": true, "sinceTime": true, "untilTime": true,
-	}
-	fileMembers    = map[string]bool{"path": true}
-	payloadMembers = map[string]bool{
-		"content": true, "backlogComplete": true, "truncated": true, "rotated": true,
-	}
-)
-
-// Params is one decoded device.logs.get request.
+// Params is one decoded log request.
 type Params struct {
-	// Source is SourceJournal or SourceFile and selects which of the two
-	// source objects below is present.
+	// Source is SourceJournal or SourceFile and names which of the two source
+	// objects below is present.
 	Source string
 	// Journal is set when Source is SourceJournal, and nil otherwise.
 	Journal *JournalParams
@@ -120,8 +99,8 @@ type Params struct {
 	//
 	// It is a pointer rather than a plain int64 because zero is a legitimate
 	// present value and presence is what the follow rule turns on: an explicit
-	// "lineOffset": 0 alongside "follow": true is rejected, since there is no
-	// end of a live stream to count back from.
+	// zero offset alongside a follow is rejected, since there is no end of a
+	// live stream to count back from.
 	LineOffset *int64
 	// MaxLines is the service's line cap for this response: the most rendered
 	// logical content lines the responder may return before it stops, marks
@@ -134,9 +113,9 @@ type Params struct {
 	// change it without reaching the devices, and the responder is the only
 	// place that can apply it without transferring the lines first.
 	//
-	// It bounds lines and never bytes. A byte-denominated member under any
-	// name is unknown to this schema and rejected; ResponseByteCeiling is
-	// fixed and is not negotiated here.
+	// It bounds lines and never bytes. The schema defines no byte-denominated
+	// member, so one cannot be sent; ResponseByteCeiling is fixed and is not
+	// negotiated here.
 	MaxLines int64
 }
 
@@ -165,195 +144,174 @@ type FileParams struct {
 	Path string
 }
 
-// Payload is one data message's body.
+// Payload is one content chunk.
 type Payload struct {
-	// Content is log text. A message whose content does not end with a
-	// newline is a continuation of the same logical line: message boundaries
-	// are invisible to the reader and never change which lines a result has.
+	// Content is log text. A chunk whose content does not end with a newline
+	// is a continuation of the same logical line: chunk boundaries are
+	// invisible to the reader and never change which lines a result has.
 	Content string
-	// BacklogComplete marks the backlog-to-live transition of a follow.
+	// BacklogComplete marks the backlog-to-live transition of a follow. It is
+	// a position in the stream and never an outcome.
 	BacklogComplete bool
 	// Truncated reports that a line cap was reached, making this the final
-	// content message.
+	// content chunk.
 	Truncated bool
 	// Rotated reports the first content from a replacement file after
 	// rotation. It is informational; the retrieval continues.
 	Rotated bool
 }
 
-// DecodeParams validates and decodes a device.logs.get params object.
+// DecodeRequest validates a log request and converts it.
 //
-// Three structural rules are rejections rather than silent precedence, because
-// each of them would otherwise answer a question the caller did not ask:
-// exactly one of journal and file is present and it matches source; at most
-// one of sinceSeconds and sinceTime is present; and lineOffset is rejected
-// when follow is true.
+// The structural exclusions the schema states -- one source arm, at most one
+// since arm -- are already enforced on the encoded bytes before the decode, so
+// what is left here is the combinations a oneof cannot express: a source arm
+// must be present, and an offset may not be combined with a follow.
 //
 // Every failure is request-scoped: the caller answers one result and starts no
 // source work.
-func DecodeParams(params *protocol.Value) (*Params, error) {
-	if err := protocol.RejectUnknownMembers(params, paramsMembers, "params"); err != nil {
-		return nil, err
+func DecodeRequest(req *wirepb.LogRequest) (*Params, error) {
+	if req == nil {
+		return nil, fmt.Errorf("log request is absent")
 	}
 
-	source, present, err := protocol.StringMember(params, "source", "params")
-	if err != nil {
-		return nil, err
-	}
-	if !present {
-		return nil, fmt.Errorf("missing required member %q in params", "source")
-	}
-	if source != SourceJournal && source != SourceFile {
-		return nil, fmt.Errorf("member %q in params is %q, not %q or %q",
-			"source", trim(source), SourceJournal, SourceFile)
-	}
+	out := &Params{Follow: req.GetFollow()}
 
-	out := &Params{Source: source}
-
-	if out.Follow, _, err = protocol.BoolMember(params, "follow", "params"); err != nil {
-		return nil, err
+	if req.TailLines != nil {
+		if req.GetTailLines() < 1 {
+			return nil, fmt.Errorf("member %q must be at least 1", "tail_lines")
+		}
+		out.TailLines = req.GetTailLines()
 	}
-	if out.TailLines, _, err = protocol.Int64Member(params, "tailLines", "params", 1, math.MaxInt64); err != nil {
-		return nil, err
+	if req.MaxLines != nil {
+		if req.GetMaxLines() < 1 {
+			return nil, fmt.Errorf("member %q must be at least 1", "max_lines")
+		}
+		out.MaxLines = req.GetMaxLines()
 	}
-	if out.MaxLines, _, err = protocol.Int64Member(params, "maxLines", "params", 1, math.MaxInt64); err != nil {
-		return nil, err
-	}
-	offset, offsetPresent, err := protocol.Int64Member(params, "lineOffset", "params", 0, math.MaxInt64)
-	if err != nil {
-		return nil, err
-	}
-	if offsetPresent {
+	if req.LineOffset != nil {
+		if req.GetLineOffset() < 0 {
+			return nil, fmt.Errorf("member %q may not be negative", "line_offset")
+		}
 		if out.Follow {
 			// A live stream has no end to count back from and no fixed head to
 			// skip forward from, so an offset into it is not a request that can
 			// be answered rather than one with an obvious reading.
-			return nil, fmt.Errorf("member %q in params may not be combined with %q", "lineOffset", "follow")
+			return nil, fmt.Errorf("member %q may not be combined with %q", "line_offset", "follow")
 		}
+		offset := req.GetLineOffset()
 		out.LineOffset = &offset
 	}
 
-	journal, hasJournal, err := protocol.ObjectMember(params, "journal", "params")
-	if err != nil {
-		return nil, err
-	}
-	file, hasFile, err := protocol.ObjectMember(params, "file", "params")
-	if err != nil {
-		return nil, err
-	}
-	if hasJournal == hasFile {
-		return nil, fmt.Errorf("exactly one of %q and %q must be present in params", "journal", "file")
-	}
-	if hasJournal != (source == SourceJournal) {
-		return nil, fmt.Errorf("source %q in params does not match the source object present", source)
-	}
-
-	if hasJournal {
-		if out.Journal, err = decodeJournalParams(journal); err != nil {
+	switch source := req.GetSource().(type) {
+	case *wirepb.LogRequest_Journal:
+		journal, err := decodeJournalParams(source.Journal)
+		if err != nil {
 			return nil, err
 		}
-	} else {
-		if out.File, err = decodeFileParams(file); err != nil {
+		out.Source, out.Journal = SourceJournal, journal
+	case *wirepb.LogRequest_File:
+		file, err := decodeFileParams(source.File)
+		if err != nil {
 			return nil, err
 		}
+		out.Source, out.File = SourceFile, file
+	default:
+		return nil, fmt.Errorf("the request names no log source")
 	}
 
 	return out, nil
 }
 
-func decodeJournalParams(obj *protocol.Value) (*JournalParams, error) {
-	const where = "params.journal"
-	if err := protocol.RejectUnknownMembers(obj, journalMembers, where); err != nil {
-		return nil, err
+func decodeJournalParams(in *wirepb.JournalParams) (*JournalParams, error) {
+	if in == nil {
+		return nil, fmt.Errorf("journal parameters are absent")
+	}
+	if len(in.GetUnits()) > MaxUnits {
+		return nil, fmt.Errorf("member %q carries more than %d patterns", "units", MaxUnits)
 	}
 
-	out := &JournalParams{}
-	var err error
-	if out.Units, _, err = protocol.StringArrayMember(obj, "units", where, MaxUnits); err != nil {
-		return nil, err
-	}
-	if out.Priority, _, err = protocol.StringMember(obj, "priority", where); err != nil {
-		return nil, err
-	}
-	if out.Boot, _, err = protocol.StringMember(obj, "boot", where); err != nil {
-		return nil, err
-	}
-	if out.SinceSeconds, _, err = protocol.Int64Member(obj, "sinceSeconds", where, 1, math.MaxInt64); err != nil {
-		return nil, err
-	}
-	if out.SinceTime, err = timestampMember(obj, "sinceTime", where); err != nil {
-		return nil, err
-	}
-	if out.UntilTime, err = timestampMember(obj, "untilTime", where); err != nil {
-		return nil, err
+	out := &JournalParams{
+		Units:    in.GetUnits(),
+		Priority: in.GetPriority(),
+		Boot:     in.GetBoot(),
 	}
 
-	// Rejected rather than resolved by precedence.
-	if out.SinceSeconds > 0 && out.SinceTime != nil {
-		return nil, fmt.Errorf("members %q and %q in %s are mutually exclusive", "sinceSeconds", "sinceTime", where)
+	switch since := in.GetSince().(type) {
+	case *wirepb.JournalParams_SinceSeconds:
+		if since.SinceSeconds < 1 {
+			return nil, fmt.Errorf("member %q must be at least 1", "since_seconds")
+		}
+		out.SinceSeconds = since.SinceSeconds
+	case *wirepb.JournalParams_SinceTime:
+		parsed, err := parseTimestamp(since.SinceTime, "since_time")
+		if err != nil {
+			return nil, err
+		}
+		out.SinceTime = parsed
+	case nil:
+		// The since arm is optional: a read with no lower bound is a request
+		// for everything the journal still holds.
 	}
+
+	if in.UntilTime != nil {
+		parsed, err := parseTimestamp(in.GetUntilTime(), "until_time")
+		if err != nil {
+			return nil, err
+		}
+		out.UntilTime = parsed
+	}
+
 	return out, nil
 }
 
-func decodeFileParams(obj *protocol.Value) (*FileParams, error) {
-	const where = "params.file"
-	if err := protocol.RejectUnknownMembers(obj, fileMembers, where); err != nil {
-		return nil, err
+func decodeFileParams(in *wirepb.FileParams) (*FileParams, error) {
+	if in == nil {
+		return nil, fmt.Errorf("file parameters are absent")
 	}
-	path, present, err := protocol.StringMember(obj, "path", where)
-	if err != nil {
-		return nil, err
+	if in.GetPath() == "" {
+		return nil, fmt.Errorf("member %q is required", "path")
 	}
-	if !present || path == "" {
-		return nil, fmt.Errorf("missing required member %q in %s", "path", where)
-	}
-	return &FileParams{Path: path}, nil
+	return &FileParams{Path: in.GetPath()}, nil
 }
 
-// timestampMember reads an optional instant.
+// parseTimestamp reads an instant.
 //
 // Exactly one spelling is accepted. An offset other than Z is rejected rather
 // than converted, because a caller that wrote one is reasoning in a timezone
 // the device does not share; and sub-microsecond digits are rejected rather
 // than rounded, because the bound would then not be the bound that was asked
 // for and the rounding direction would be invisible.
-func timestampMember(obj *protocol.Value, name, where string) (*time.Time, error) {
-	raw, present, err := protocol.StringMember(obj, name, where)
-	if err != nil {
-		return nil, err
-	}
-	if !present {
-		return nil, nil
-	}
+func parseTimestamp(raw, name string) (*time.Time, error) {
 	parsed, err := time.Parse(timestampLayout, raw)
 	if err != nil {
-		return nil, fmt.Errorf("member %q in %s is not an RFC 3339 UTC instant with microsecond precision and a Z offset: %q",
-			name, where, trim(raw))
+		return nil, fmt.Errorf("member %q is not an RFC 3339 UTC instant with microsecond precision and a Z offset: %q",
+			name, trim(raw))
 	}
 	utc := parsed.UTC()
 	return &utc, nil
 }
 
-// EncodeParams builds the params object for a request. It is the originator's
-// half of the same schema DecodeParams enforces, so a request this function
-// builds is one that function accepts.
-func EncodeParams(p *Params) (json.RawMessage, error) {
+// EncodeRequest builds the request arm for a log retrieval. It is the
+// requester's half of the same schema DecodeRequest enforces, so a request
+// this function builds is one that function accepts.
+func EncodeRequest(p *Params) (*wirepb.LogRequest, error) {
 	if p == nil {
-		return nil, fmt.Errorf("params are required")
+		return nil, fmt.Errorf("log parameters are required")
+	}
+	if p.LineOffset != nil && p.Follow {
+		return nil, fmt.Errorf("member %q may not be combined with %q", "line_offset", "follow")
 	}
 
-	wire := map[string]any{"source": p.Source}
-	if p.Follow {
-		wire["follow"] = true
-	}
+	out := &wirepb.LogRequest{Follow: p.Follow}
 	if p.TailLines > 0 {
-		wire["tailLines"] = p.TailLines
+		out.TailLines = proto.Int64(p.TailLines)
 	}
 	if p.MaxLines > 0 {
-		wire["maxLines"] = p.MaxLines
+		out.MaxLines = proto.Int64(p.MaxLines)
 	}
 	if p.LineOffset != nil {
-		wire["lineOffset"] = *p.LineOffset
+		out.LineOffset = proto.Int64(*p.LineOffset)
 	}
 
 	switch p.Source {
@@ -361,124 +319,79 @@ func EncodeParams(p *Params) (json.RawMessage, error) {
 		if p.Journal == nil {
 			return nil, fmt.Errorf("source %q requires journal parameters", SourceJournal)
 		}
-		journal := map[string]any{}
-		if len(p.Journal.Units) > 0 {
-			journal["units"] = p.Journal.Units
+		if len(p.Journal.Units) > MaxUnits {
+			return nil, fmt.Errorf("member %q carries more than %d patterns", "units", MaxUnits)
 		}
-		if p.Journal.Priority != "" {
-			journal["priority"] = p.Journal.Priority
+		if p.Journal.SinceSeconds > 0 && p.Journal.SinceTime != nil {
+			return nil, fmt.Errorf("a journal read states at most one lower bound")
 		}
-		if p.Journal.Boot != "" {
-			journal["boot"] = p.Journal.Boot
+		journal := &wirepb.JournalParams{
+			Units:    p.Journal.Units,
+			Priority: p.Journal.Priority,
+			Boot:     p.Journal.Boot,
 		}
-		if p.Journal.SinceSeconds > 0 {
-			journal["sinceSeconds"] = p.Journal.SinceSeconds
-		}
-		if p.Journal.SinceTime != nil {
-			journal["sinceTime"] = FormatTimestamp(*p.Journal.SinceTime)
+		switch {
+		case p.Journal.SinceSeconds > 0:
+			journal.Since = &wirepb.JournalParams_SinceSeconds{SinceSeconds: p.Journal.SinceSeconds}
+		case p.Journal.SinceTime != nil:
+			journal.Since = &wirepb.JournalParams_SinceTime{SinceTime: FormatTimestamp(*p.Journal.SinceTime)}
 		}
 		if p.Journal.UntilTime != nil {
-			journal["untilTime"] = FormatTimestamp(*p.Journal.UntilTime)
+			journal.UntilTime = proto.String(FormatTimestamp(*p.Journal.UntilTime))
 		}
-		wire["journal"] = journal
+		out.Source = &wirepb.LogRequest_Journal{Journal: journal}
 	case SourceFile:
 		if p.File == nil {
 			return nil, fmt.Errorf("source %q requires file parameters", SourceFile)
 		}
-		wire["file"] = map[string]any{"path": p.File.Path}
+		if p.File.Path == "" {
+			return nil, fmt.Errorf("member %q is required", "path")
+		}
+		out.Source = &wirepb.LogRequest_File{File: &wirepb.FileParams{Path: p.File.Path}}
 	default:
 		return nil, fmt.Errorf("unknown source %q", trim(p.Source))
 	}
 
-	return json.Marshal(wire)
+	return out, nil
 }
 
 // FormatTimestamp renders an instant in the one spelling the wire accepts.
 // Sub-microsecond digits are truncated here rather than rejected, because this
-// is the originator stating a bound it has already chosen.
+// is the requester stating a bound it has already chosen.
 func FormatTimestamp(t time.Time) string {
 	return t.UTC().Truncate(time.Microsecond).Format(timestampLayout)
 }
 
-// EncodePayload builds one data message body.
+// EncodeResponse builds one content chunk.
 //
-// Absent flags are omitted rather than written as false. The decoder treats
-// absence and false identically for these three, so the choice is only about
-// how many bytes a chunk of ordinary content costs.
-func EncodePayload(p Payload) (json.RawMessage, error) {
-	wire := map[string]any{"content": p.Content}
-	if p.BacklogComplete {
-		wire["backlogComplete"] = true
-	}
-	if p.Truncated {
-		wire["truncated"] = true
-	}
-	if p.Rotated {
-		wire["rotated"] = true
-	}
-	return json.Marshal(wire)
+// Content is always written, including when it is empty: a flag-only chunk
+// carries an empty string, and the reader must be able to tell that from a
+// chunk whose content member never arrived.
+func EncodeResponse(p Payload) *wirepb.Response {
+	return &wirepb.Response{Kind: &wirepb.Response_Log{Log: &wirepb.LogResponse{
+		Content:         proto.String(p.Content),
+		BacklogComplete: p.BacklogComplete,
+		Truncated:       p.Truncated,
+		Rotated:         p.Rotated,
+	}}}
 }
 
-// UnmarshalPayload decodes one data message body from the JSON the link
-// carries it as.
-//
-// It is the originator's half of the schema, used by the service once a
-// payload has already passed the envelope's strict decoder at the link
-// boundary and been re-encoded for the record it travels in. Validating
-// strictly a second time would be checking the service's own output, so this
-// is an ordinary decode; the member names are the same ones DecodePayload
-// enforces.
-func UnmarshalPayload(raw json.RawMessage) (*Payload, error) {
-	var wire struct {
-		Content         *string `json:"content"`
-		BacklogComplete bool    `json:"backlogComplete"`
-		Truncated       bool    `json:"truncated"`
-		Rotated         bool    `json:"rotated"`
+// DecodeResponse validates one content chunk and converts it.
+func DecodeResponse(resp *wirepb.LogResponse) (*Payload, error) {
+	if resp == nil {
+		return nil, fmt.Errorf("log response is absent")
 	}
-	if err := json.Unmarshal(raw, &wire); err != nil {
-		return nil, fmt.Errorf("decoding payload: %w", err)
-	}
-	if wire.Content == nil {
-		// The empty string is a legitimate content value, so absence cannot
-		// be read as empty.
-		return nil, fmt.Errorf("missing required member %q in payload", "content")
+	if resp.Content == nil {
+		// The empty string is a legitimate content value -- a flag-only chunk
+		// carries one -- so absence cannot be read as empty.
+		return nil, fmt.Errorf("member %q is required", "content")
 	}
 	return &Payload{
-		Content:         *wire.Content,
-		BacklogComplete: wire.BacklogComplete,
-		Truncated:       wire.Truncated,
-		Rotated:         wire.Rotated,
+		Content:         resp.GetContent(),
+		BacklogComplete: resp.GetBacklogComplete(),
+		Truncated:       resp.GetTruncated(),
+		Rotated:         resp.GetRotated(),
 	}, nil
-}
-
-// DecodePayload validates and decodes one data message body.
-func DecodePayload(payload *protocol.Value) (*Payload, error) {
-	const where = "payload"
-	if err := protocol.RejectUnknownMembers(payload, payloadMembers, where); err != nil {
-		return nil, err
-	}
-
-	content, present, err := protocol.StringMember(payload, "content", where)
-	if err != nil {
-		return nil, err
-	}
-	if !present {
-		// The empty string is a legitimate content value -- a flag-only
-		// message carries one -- so absence cannot be read as empty.
-		return nil, fmt.Errorf("missing required member %q in %s", "content", where)
-	}
-
-	out := &Payload{Content: content}
-	if out.BacklogComplete, _, err = protocol.BoolMember(payload, "backlogComplete", where); err != nil {
-		return nil, err
-	}
-	if out.Truncated, _, err = protocol.BoolMember(payload, "truncated", where); err != nil {
-		return nil, err
-	}
-	if out.Rotated, _, err = protocol.BoolMember(payload, "rotated", where); err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 // trim bounds peer input placed in a diagnostic, so a refusal never echoes an
