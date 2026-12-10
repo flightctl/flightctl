@@ -29,6 +29,7 @@ import (
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/internal/util/validation"
 	"github.com/flightctl/flightctl/pkg/jsonpatch"
+	"github.com/flightctl/flightctl/pkg/k8s/selector/selection"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -241,14 +242,45 @@ func convertDeviceListParams(params domain.ListDevicesParams, annotationSelector
 	}, domain.StatusOK()
 }
 
-func (h *DeviceServiceHandler) ListDevices(ctx context.Context, orgId uuid.UUID, params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector) (*domain.DeviceList, domain.Status) {
+func convertDeviceStageListParams(params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector) (*devicestore.DeviceListParams, domain.Status) {
 	storeParams, status := convertDeviceListParams(params, annotationSelector)
+	if status.Code != http.StatusOK {
+		return nil, status
+	}
+	remaining, stages, _ := storeParams.FieldSelector.Partition("status.updateStage")
+	if len(stages) == 0 {
+		return storeParams, status
+	}
+	if len(stages) != 1 {
+		return nil, domain.StatusBadRequest("status.updateStage requires one equality value")
+	}
+	requirement := stages[0]
+	values := requirement.Values()
+	if (requirement.Operator() != selection.Equals && requirement.Operator() != selection.DoubleEquals) || len(values) != 1 {
+		return nil, domain.StatusBadRequest("status.updateStage requires one equality value")
+	}
+	stage := values[0].String()
+	switch stage {
+	case "Downloading", "Staged", "Applying", "Rebooting", "RollingBack":
+		storeParams.FieldSelector = remaining
+		storeParams.UpdateStage = &stage
+		return storeParams, status
+	default:
+		return nil, domain.StatusBadRequest("unsupported status.updateStage value")
+	}
+}
+
+func (h *DeviceServiceHandler) ListDevices(ctx context.Context, orgId uuid.UUID, params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector) (*domain.DeviceList, domain.Status) {
+	storeParams, status := convertDeviceStageListParams(params, annotationSelector)
 	if status.Code != http.StatusOK {
 		return nil, status
 	}
 
 	// Check if SummaryOnly is true
 	if params.SummaryOnly != nil && *params.SummaryOnly {
+		if storeParams.UpdateStage != nil {
+			return nil, domain.StatusBadRequest("status.updateStage is not supported with summaryOnly")
+		}
 		// Check for unsupported parameters
 		if params.Limit != nil || params.Continue != nil {
 			return nil, domain.StatusBadRequest("parameters such as 'limit', and 'continue' are not supported when 'summaryOnly' is true")

@@ -47,6 +47,8 @@ func TestDeviceIsConfirmedUpdateReboot(t *testing.T) {
 	}{
 		{name: "When stable 1.5 agent reports Rebooting it should confirm update reboot", version: "v1.5.0", reason: UpdateStateRebooting, want: true},
 		{name: "When newer stable agent reports Rebooting it should confirm update reboot", version: "v1.6.1", reason: UpdateStateRebooting, want: true},
+		{name: "When stable agent has valid build metadata it should confirm update reboot", version: "v1.5.0+build.1", reason: UpdateStateRebooting, want: true},
+		{name: "When agent has invalid build metadata it should leave direction unknown", version: "v1.5.0+bad..meta", reason: UpdateStateRebooting},
 		{name: "When older agent reports Rebooting it should leave direction unknown", version: "v1.4.9", reason: UpdateStateRebooting},
 		{name: "When prerelease agent reports Rebooting it should leave direction unknown", version: "v1.5.0-rc1", reason: UpdateStateRebooting},
 		{name: "When development agent reports Rebooting it should leave direction unknown", version: "v1.5.0-9-gabcdef123", reason: UpdateStateRebooting},
