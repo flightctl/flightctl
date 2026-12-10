@@ -1,38 +1,27 @@
 package devicelogs_test
 
 import (
-	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/agentlink/devicelogs"
 	"github.com/flightctl/flightctl/internal/agentlink/protocol"
+	"github.com/flightctl/flightctl/internal/agentlink/wirepb"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 )
 
-// Params and payloads are reached through the real envelope decoder rather
-// than built by hand, because the two halves of the contract only hold
-// together if the shape this package validates is the shape that decoder
-// produces.
-
-func paramsValue(t *testing.T, raw string) *protocol.Value {
-	t.Helper()
-	msg := fmt.Sprintf(`{"v":1,"kind":"request","origin":"service","id":"req-1","method":%q,"params":%s}`,
-		devicelogs.Method, raw)
-	env, err := protocol.Decode([]byte(msg))
-	require.NoError(t, err, "the envelope itself must decode; the test is about params")
-	return env.Params
+func journalArm(j *wirepb.JournalParams) *wirepb.LogRequest {
+	return &wirepb.LogRequest{Source: &wirepb.LogRequest_Journal{Journal: j}}
 }
 
-func payloadValue(t *testing.T, raw string) *protocol.Value {
-	t.Helper()
-	msg := fmt.Sprintf(`{"v":1,"kind":"data","origin":"service","id":"req-1","payload":%s}`, raw)
-	env, err := protocol.Decode([]byte(msg))
-	require.NoError(t, err)
-	return env.Payload
+func fileArm(path string) *wirepb.LogRequest {
+	return &wirepb.LogRequest{Source: &wirepb.LogRequest_File{File: &wirepb.FileParams{Path: path}}}
 }
 
-func TestDecodeParamsAcceptsWellFormedRequests(t *testing.T) {
+func TestDecodeRequestAcceptsWellFormedRequests(t *testing.T) {
 	sinceTime := time.Date(2026, 11, 17, 9, 14, 2, 481913000, time.UTC)
 	untilTime := time.Date(2026, 11, 17, 9, 20, 0, 0, time.UTC)
 	offset := int64(5)
@@ -40,19 +29,28 @@ func TestDecodeParamsAcceptsWellFormedRequests(t *testing.T) {
 
 	testCases := []struct {
 		name string
-		raw  string
+		req  *wirepb.LogRequest
 		want devicelogs.Params
 	}{
 		{
-			name: "When only the required members are present it should default everything else",
-			raw:  `{"source":"journal","journal":{}}`,
+			name: "When only the source arm is present it should default everything else",
+			req:  journalArm(&wirepb.JournalParams{}),
 			want: devicelogs.Params{Source: "journal", Journal: &devicelogs.JournalParams{}},
 		},
 		{
 			name: "When every journal filter is present it should decode all of them",
-			raw: `{"source":"journal","tailLines":100,"lineOffset":5,"journal":{` +
-				`"units":["flightctl-agent.service","crio.*"],"priority":"info","boot":"previous",` +
-				`"sinceTime":"2026-11-17T09:14:02.481913Z","untilTime":"2026-11-17T09:20:00.000000Z"}}`,
+			req: func() *wirepb.LogRequest {
+				r := journalArm(&wirepb.JournalParams{
+					Units:     []string{"flightctl-agent.service", "crio.*"},
+					Priority:  "info",
+					Boot:      "previous",
+					Since:     &wirepb.JournalParams_SinceTime{SinceTime: devicelogs.FormatTimestamp(sinceTime)},
+					UntilTime: proto.String(devicelogs.FormatTimestamp(untilTime)),
+				})
+				r.TailLines = proto.Int64(100)
+				r.LineOffset = proto.Int64(5)
+				return r
+			}(),
 			want: devicelogs.Params{
 				Source:     "journal",
 				TailLines:  100,
@@ -67,166 +65,194 @@ func TestDecodeParamsAcceptsWellFormedRequests(t *testing.T) {
 			},
 		},
 		{
-			name: "When sinceSeconds is used it should decode without a sinceTime",
-			raw:  `{"source":"journal","journal":{"sinceSeconds":600}}`,
-			want: devicelogs.Params{Source: "journal", Journal: &devicelogs.JournalParams{SinceSeconds: 600}},
+			name: "When the since arm is a duration it should decode as seconds",
+			req: journalArm(&wirepb.JournalParams{
+				Since: &wirepb.JournalParams_SinceSeconds{SinceSeconds: 60}}),
+			want: devicelogs.Params{Source: "journal",
+				Journal: &devicelogs.JournalParams{SinceSeconds: 60}},
 		},
 		{
-			name: "When lineOffset is explicitly zero it should be present rather than absent",
-			raw:  `{"source":"journal","journal":{},"lineOffset":0}`,
-			want: devicelogs.Params{Source: "journal", Journal: &devicelogs.JournalParams{}, LineOffset: &zeroOffset},
+			name: "When a follow is requested it should decode without an offset",
+			req:  func() *wirepb.LogRequest { r := journalArm(&wirepb.JournalParams{}); r.Follow = true; return r }(),
+			want: devicelogs.Params{Source: "journal", Follow: true, Journal: &devicelogs.JournalParams{}},
 		},
 		{
-			name: "When follow is requested without an offset it should decode",
-			raw:  `{"source":"journal","journal":{},"follow":true}`,
-			want: devicelogs.Params{Source: "journal", Journal: &devicelogs.JournalParams{}, Follow: true},
+			name: "When the offset is an explicit zero it should stay present rather than absent",
+			req: func() *wirepb.LogRequest {
+				r := journalArm(&wirepb.JournalParams{})
+				r.LineOffset = proto.Int64(0)
+				return r
+			}(),
+			want: devicelogs.Params{Source: "journal", LineOffset: &zeroOffset,
+				Journal: &devicelogs.JournalParams{}},
 		},
 		{
-			name: "When the source is a file it should decode the path",
-			raw:  `{"source":"file","file":{"path":"/var/log/flightctl-agent.log"},"tailLines":2}`,
-			want: devicelogs.Params{
-				Source:    "file",
-				TailLines: 2,
-				File:      &devicelogs.FileParams{Path: "/var/log/flightctl-agent.log"},
-			},
+			name: "When the source arm names a file it should decode its path",
+			req:  fileArm("/var/log/messages"),
+			want: devicelogs.Params{Source: "file", File: &devicelogs.FileParams{Path: "/var/log/messages"}},
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := devicelogs.DecodeParams(paramsValue(t, tc.raw))
-			require.NoError(t, err)
-			require.Equal(t, &tc.want, got)
+			require := require.New(t)
+
+			got, err := devicelogs.DecodeRequest(tc.req)
+			require.NoError(err)
+			require.Equal(tc.want, *got)
 		})
 	}
 }
 
-func TestDecodeParamsRejectsIllFormedRequests(t *testing.T) {
+func TestDecodeRequestRejectsIllFormedRequests(t *testing.T) {
 	testCases := []struct {
 		name string
-		raw  string
+		req  *wirepb.LogRequest
 		want string
 	}{
 		{
-			name: "When source is absent it should be rejected",
-			raw:  `{"journal":{}}`,
-			want: `missing required member "source"`,
+			name: "When no source arm is set it should be rejected",
+			req:  &wirepb.LogRequest{},
+			want: "names no log source",
 		},
 		{
-			name: "When source names something unknown it should be rejected",
-			raw:  `{"source":"syslog","journal":{}}`,
-			want: `not "journal" or "file"`,
+			name: "When the request is absent it should be rejected",
+			req:  nil,
+			want: "log request is absent",
 		},
 		{
-			name: "When a byte-denominated limit is sent it should be rejected as an unknown member",
-			raw:  `{"source":"journal","journal":{},"limitBytes":1024}`,
-			want: `unknown member "limitBytes" in params`,
+			name: "When the journal arm carries no parameters it should be rejected",
+			req:  journalArm(nil),
+			want: "journal parameters are absent",
 		},
 		{
-			name: "When the journal object carries an unknown member it should be rejected",
-			raw:  `{"source":"journal","journal":{"maxBytes":1024}}`,
-			want: `unknown member "maxBytes" in params.journal`,
+			name: "When a limit this build does not honour is sent it should be rejected rather than ignored",
+			req: func() *wirepb.LogRequest {
+				r := journalArm(&wirepb.JournalParams{})
+				r.MaxLines = proto.Int64(500)
+				return r
+			}(),
+			want: `"max_lines" is not implemented`,
 		},
 		{
-			name: "When neither source object is present it should be rejected",
-			raw:  `{"source":"journal"}`,
-			want: `exactly one of "journal" and "file" must be present`,
+			name: "When an offset accompanies a follow it should be rejected",
+			req: func() *wirepb.LogRequest {
+				r := journalArm(&wirepb.JournalParams{})
+				r.Follow = true
+				r.LineOffset = proto.Int64(0)
+				return r
+			}(),
+			want: `"line_offset" may not be combined with "follow"`,
 		},
 		{
-			name: "When both source objects are present it should be rejected",
-			raw:  `{"source":"journal","journal":{},"file":{"path":"/var/log/x"}}`,
-			want: `exactly one of "journal" and "file" must be present`,
+			name: "When tail_lines is zero it should be rejected rather than read as absent",
+			req: func() *wirepb.LogRequest {
+				r := journalArm(&wirepb.JournalParams{})
+				r.TailLines = proto.Int64(0)
+				return r
+			}(),
+			want: `"tail_lines" must be at least 1`,
 		},
 		{
-			name: "When the source object does not match source it should be rejected",
-			raw:  `{"source":"file","journal":{}}`,
-			want: `does not match the source object present`,
+			name: "When the offset is negative it should be rejected",
+			req: func() *wirepb.LogRequest {
+				r := journalArm(&wirepb.JournalParams{})
+				r.LineOffset = proto.Int64(-1)
+				return r
+			}(),
+			want: `"line_offset" may not be negative`,
 		},
 		{
-			name: "When sinceSeconds and sinceTime are both present it should be rejected rather than ranked",
-			raw:  `{"source":"journal","journal":{"sinceSeconds":60,"sinceTime":"2026-11-17T09:14:02.481913Z"}}`,
-			want: `mutually exclusive`,
+			name: "When since_seconds is zero it should be rejected rather than read as absent",
+			req: journalArm(&wirepb.JournalParams{
+				Since: &wirepb.JournalParams_SinceSeconds{SinceSeconds: 0}}),
+			want: `"since_seconds" must be at least 1`,
 		},
 		{
-			name: "When lineOffset accompanies follow it should be rejected",
-			raw:  `{"source":"journal","journal":{},"follow":true,"lineOffset":0}`,
-			want: `"lineOffset" in params may not be combined with "follow"`,
+			name: "When more unit patterns are sent than the cap allows it should name the reason",
+			req: journalArm(&wirepb.JournalParams{
+				Units: make([]string, devicelogs.MaxUnits+1)}),
+			want: "more than 128 patterns",
 		},
 		{
-			name: "When tailLines is zero it should be rejected rather than read as absent",
-			raw:  `{"source":"journal","journal":{},"tailLines":0}`,
-			want: `outside 1..`,
+			name: "When since_time carries a numeric offset it should be rejected rather than converted",
+			req: journalArm(&wirepb.JournalParams{
+				Since: &wirepb.JournalParams_SinceTime{SinceTime: "2026-11-17T09:14:02.481913+01:00"}}),
+			want: "not an RFC 3339 UTC instant",
 		},
 		{
-			name: "When lineOffset is negative it should be rejected",
-			raw:  `{"source":"journal","journal":{},"lineOffset":-1}`,
-			want: `outside 0..`,
+			name: "When since_time carries sub-microsecond digits it should be rejected rather than rounded",
+			req: journalArm(&wirepb.JournalParams{
+				Since: &wirepb.JournalParams_SinceTime{SinceTime: "2026-11-17T09:14:02.481913123Z"}}),
+			want: "not an RFC 3339 UTC instant",
 		},
 		{
-			name: "When tailLines is a string it should not be coerced",
-			raw:  `{"source":"journal","journal":{},"tailLines":"100"}`,
-			want: `is a string, not an integer`,
+			name: "When since_time omits the fractional part it should be rejected",
+			req: journalArm(&wirepb.JournalParams{
+				Since: &wirepb.JournalParams_SinceTime{SinceTime: "2026-11-17T09:14:02Z"}}),
+			want: "not an RFC 3339 UTC instant",
 		},
 		{
-			name: "When tailLines is integral but written with an exponent it should be rejected",
-			raw:  `{"source":"journal","journal":{},"tailLines":1e2}`,
-			want: `has a fraction or exponent`,
-		},
-		{
-			name: "When follow is the number one it should not be read as true",
-			raw:  `{"source":"journal","journal":{},"follow":1}`,
-			want: `is a number, not a boolean`,
-		},
-		{
-			name: "When follow is explicitly null it should be rejected rather than treated as absent",
-			raw:  `{"source":"journal","journal":{},"follow":null}`,
-			want: `is a null, not a boolean`,
-		},
-		{
-			name: "When units is a bare string it should be rejected rather than wrapped",
-			raw:  `{"source":"journal","journal":{"units":"crio.service"}}`,
-			want: `is a string, not an array`,
-		},
-		{
-			name: "When a unit element is not a string it should fail the member",
-			raw:  `{"source":"journal","journal":{"units":["crio.service",7]}}`,
-			want: `element 1 of member "units"`,
-		},
-		{
-			name: "When sinceTime carries a numeric offset it should be rejected rather than converted",
-			raw:  `{"source":"journal","journal":{"sinceTime":"2026-11-17T09:14:02.481913+01:00"}}`,
-			want: `not an RFC 3339 UTC instant`,
-		},
-		{
-			name: "When sinceTime carries sub-microsecond digits it should be rejected rather than rounded",
-			raw:  `{"source":"journal","journal":{"sinceTime":"2026-11-17T09:14:02.481913123Z"}}`,
-			want: `not an RFC 3339 UTC instant`,
-		},
-		{
-			name: "When sinceTime omits the fractional part it should be rejected",
-			raw:  `{"source":"journal","journal":{"sinceTime":"2026-11-17T09:14:02Z"}}`,
-			want: `not an RFC 3339 UTC instant`,
+			name: "When until_time is ill formed it should be rejected",
+			req: journalArm(&wirepb.JournalParams{
+				UntilTime: proto.String("yesterday")}),
+			want: "not an RFC 3339 UTC instant",
 		},
 		{
 			name: "When the file path is empty it should be rejected",
-			raw:  `{"source":"file","file":{"path":""}}`,
-			want: `missing required member "path"`,
+			req:  fileArm(""),
+			want: `"path" is required`,
+		},
+		{
+			name: "When the file arm carries no parameters it should be rejected",
+			req:  &wirepb.LogRequest{Source: &wirepb.LogRequest_File{}},
+			want: "file parameters are absent",
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := devicelogs.DecodeParams(paramsValue(t, tc.raw))
-			require.Error(t, err)
-			require.Contains(t, err.Error(), tc.want)
+			require := require.New(t)
+
+			_, err := devicelogs.DecodeRequest(tc.req)
+			require.Error(err)
+			require.Contains(err.Error(), tc.want)
 		})
 	}
 }
 
-func TestEncodeParamsRoundTripsThroughTheDecoder(t *testing.T) {
-	// The originator's half and the responder's half are one schema. A request
+func TestConflictingSourceArmsAreRefusedByTheEnvelope(t *testing.T) {
+	// A request that set both source arms would have one of them erased by the
+	// protobuf decoder, so the refusal has to happen before the decode. It is
+	// the envelope's structural guard that does it, not this package.
+	require := require.New(t)
+
+	msg := protowire.AppendTag(nil, 1, protowire.VarintType)
+	msg = protowire.AppendVarint(msg, uint64(protocol.Version))
+	msg = protowire.AppendTag(msg, 2, protowire.BytesType)
+	msg = protowire.AppendString(msg, "req-1")
+
+	both := protowire.AppendTag(nil, 1, protowire.BytesType)
+	both = protowire.AppendBytes(both, nil)
+	both = protowire.AppendTag(both, 2, protowire.BytesType)
+	both = protowire.AppendBytes(both, protowire.AppendString(
+		protowire.AppendTag(nil, 1, protowire.BytesType), "/var/log/x"))
+
+	logArm := protowire.AppendTag(nil, 2, protowire.BytesType)
+	logArm = protowire.AppendBytes(logArm, both)
+
+	msg = protowire.AppendTag(msg, 3, protowire.BytesType)
+	msg = protowire.AppendBytes(msg, logArm)
+
+	_, err := protocol.Decode(msg)
+	require.Error(err)
+	require.Contains(err.Error(), `"source" arm`)
+}
+
+func TestEncodeRequestRoundTripsThroughTheDecoder(t *testing.T) {
+	// The requester's half and the responder's half are one schema. A request
 	// the encoder builds must be one the decoder accepts unchanged, or the two
-	// ends disagree about a method neither of them versions.
+	// ends disagree about an arm neither of them versions.
 	since := time.Date(2026, 11, 17, 9, 14, 2, 481913000, time.UTC)
 	until := time.Date(2026, 11, 17, 9, 20, 0, 0, time.UTC)
 	offset := int64(0)
@@ -236,17 +262,17 @@ func TestEncodeParamsRoundTripsThroughTheDecoder(t *testing.T) {
 		params devicelogs.Params
 	}{
 		{
-			name:   "When nothing optional is set",
+			name:   "a minimal journal read",
 			params: devicelogs.Params{Source: devicelogs.SourceJournal, Journal: &devicelogs.JournalParams{}},
 		},
 		{
-			name: "When every journal filter is set",
+			name: "a fully filtered journal read",
 			params: devicelogs.Params{
 				Source:     devicelogs.SourceJournal,
-				TailLines:  250,
+				TailLines:  50,
 				LineOffset: &offset,
 				Journal: &devicelogs.JournalParams{
-					Units:     []string{"flightctl-agent.service"},
+					Units:     []string{"crio.service"},
 					Priority:  "warning",
 					Boot:      "current",
 					SinceTime: &since,
@@ -255,111 +281,175 @@ func TestEncodeParamsRoundTripsThroughTheDecoder(t *testing.T) {
 			},
 		},
 		{
-			name: "When a relative lower bound is used",
+			name: "a journal read bounded by a duration",
 			params: devicelogs.Params{
 				Source:  devicelogs.SourceJournal,
-				Follow:  true,
 				Journal: &devicelogs.JournalParams{SinceSeconds: 900},
 			},
 		},
 		{
-			name: "When the source is a file",
+			name: "a followed journal read",
 			params: devicelogs.Params{
-				Source:    devicelogs.SourceFile,
-				TailLines: 2,
-				File:      &devicelogs.FileParams{Path: "/var/log/flightctl-agent.log"},
+				Source:  devicelogs.SourceJournal,
+				Follow:  true,
+				Journal: &devicelogs.JournalParams{},
+			},
+		},
+		{
+			name: "a file read",
+			params: devicelogs.Params{
+				Source: devicelogs.SourceFile,
+				File:   &devicelogs.FileParams{Path: "/var/log/messages"},
 			},
 		},
 	}
 
 	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			raw, err := devicelogs.EncodeParams(&tc.params)
-			require.NoError(t, err)
+		t.Run("When the encoder builds "+tc.name+" the decoder should accept it unchanged", func(t *testing.T) {
+			require := require.New(t)
 
-			got, err := devicelogs.DecodeParams(paramsValue(t, string(raw)))
-			require.NoError(t, err)
-			require.Equal(t, &tc.params, got)
+			encoded, err := devicelogs.EncodeRequest(&tc.params)
+			require.NoError(err)
+
+			// Through a real envelope, so the structural guard sees it too.
+			msg, err := protocol.EncodeRequest("req-1", &wirepb.Request{
+				Kind: &wirepb.Request_Log{Log: encoded}})
+			require.NoError(err)
+
+			env, err := protocol.Decode(msg)
+			require.NoError(err)
+			require.Equal(protocol.ArmLog, env.Arm)
+
+			got, err := devicelogs.DecodeRequest(env.Request.GetLog())
+			require.NoError(err)
+			require.Equal(tc.params, *got)
 		})
 	}
 }
 
-func TestPayloadRoundTrip(t *testing.T) {
+func TestEncodeRequestRefusesParametersTheDecoderWouldReject(t *testing.T) {
+	offset := int64(0)
+
+	testCases := []struct {
+		name   string
+		params *devicelogs.Params
+		want   string
+	}{
+		{
+			name:   "When the parameters are absent it should refuse",
+			params: nil,
+			want:   "required",
+		},
+		{
+			name: "When an offset accompanies a follow it should refuse",
+			params: &devicelogs.Params{Source: devicelogs.SourceJournal, Follow: true,
+				LineOffset: &offset, Journal: &devicelogs.JournalParams{}},
+			want: `"line_offset" may not be combined with "follow"`,
+		},
+		{
+			name: "When two lower bounds are stated it should refuse rather than rank them",
+			params: &devicelogs.Params{Source: devicelogs.SourceJournal,
+				Journal: &devicelogs.JournalParams{SinceSeconds: 60, SinceTime: &time.Time{}}},
+			want: "at most one lower bound",
+		},
+		{
+			name:   "When the source is unknown it should refuse",
+			params: &devicelogs.Params{Source: "syslog"},
+			want:   "unknown source",
+		},
+		{
+			name:   "When a journal read carries no journal parameters it should refuse",
+			params: &devicelogs.Params{Source: devicelogs.SourceJournal},
+			want:   "requires journal parameters",
+		},
+		{
+			name:   "When a file read carries no file parameters it should refuse",
+			params: &devicelogs.Params{Source: devicelogs.SourceFile},
+			want:   "requires file parameters",
+		},
+		{
+			name: "When a file read carries an empty path it should refuse",
+			params: &devicelogs.Params{Source: devicelogs.SourceFile,
+				File: &devicelogs.FileParams{Path: ""}},
+			want: `"path" is required`,
+		},
+		{
+			name: "When more unit patterns are given than the cap allows it should refuse",
+			params: &devicelogs.Params{Source: devicelogs.SourceJournal,
+				Journal: &devicelogs.JournalParams{Units: make([]string, devicelogs.MaxUnits+1)}},
+			want: "more than 128 patterns",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+
+			_, err := devicelogs.EncodeRequest(tc.params)
+			require.Error(err)
+			require.Contains(err.Error(), tc.want)
+		})
+	}
+}
+
+func TestResponseRoundTrip(t *testing.T) {
 	testCases := []struct {
 		name    string
 		payload devicelogs.Payload
 	}{
-		{
-			name:    "When it carries ordinary content",
-			payload: devicelogs.Payload{Content: "Nov 17 09:14:02 dev-01 agent[912]: syncing spec v42\n"},
-		},
-		{
-			name:    "When it is a flag-only message its empty content is still content",
-			payload: devicelogs.Payload{Content: "", BacklogComplete: true},
-		},
-		{
-			name:    "When every flag is set",
-			payload: devicelogs.Payload{Content: "x", BacklogComplete: true, Truncated: true, Rotated: true},
-		},
-		{
-			name:    "When the content needs escaping",
-			payload: devicelogs.Payload{Content: "tab\there \"quoted\" \x1b[0m \\ and \u0001\n"},
-		},
+		{name: "content only", payload: devicelogs.Payload{Content: "one\ntwo\n"}},
+		{name: "an empty content chunk carrying flags", payload: devicelogs.Payload{
+			Content: "", BacklogComplete: true}},
+		{name: "every flag set", payload: devicelogs.Payload{
+			Content: "x", BacklogComplete: true, Truncated: true, Rotated: true}},
 	}
 
 	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			raw, err := devicelogs.EncodePayload(tc.payload)
-			require.NoError(t, err)
+		t.Run("When a chunk carries "+tc.name+" it should decode back unchanged", func(t *testing.T) {
+			require := require.New(t)
 
-			got, err := devicelogs.DecodePayload(payloadValue(t, string(raw)))
-			require.NoError(t, err)
-			require.Equal(t, &tc.payload, got)
+			msg, err := protocol.EncodeResponse("req-1", devicelogs.EncodeResponse(tc.payload))
+			require.NoError(err)
+
+			env, err := protocol.Decode(msg)
+			require.NoError(err)
+			require.False(env.IsTerminal(), "a content chunk never fixes an outcome")
+
+			got, err := devicelogs.DecodeResponse(env.LogChunk())
+			require.NoError(err)
+			require.Equal(tc.payload, *got)
 		})
 	}
 }
 
-func TestDecodePayloadRejectsIllFormedMessages(t *testing.T) {
-	testCases := []struct {
-		name string
-		raw  string
-		want string
-	}{
-		{
-			name: "When content is absent it should be rejected rather than defaulted to empty",
-			raw:  `{"backlogComplete":true}`,
-			want: `missing required member "content"`,
-		},
-		{
-			name: "When content is explicitly null it should be rejected",
-			raw:  `{"content":null}`,
-			want: `is a null, not a string`,
-		},
-		{
-			name: "When an unknown flag is present it should be rejected rather than ignored",
-			raw:  `{"content":"x","compressed":true}`,
-			want: `unknown member "compressed" in payload`,
-		},
-		{
-			name: "When a flag is a string it should not be coerced",
-			raw:  `{"content":"x","truncated":"true"}`,
-			want: `is a string, not a boolean`,
-		},
-	}
+func TestDecodeResponseSeparatesAbsentContentFromEmptyContent(t *testing.T) {
+	// A flag-only chunk carries the empty string, so absence cannot be read
+	// as empty: the two mean different things and the schema keeps them apart.
+	require := require.New(t)
 
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := devicelogs.DecodePayload(payloadValue(t, tc.raw))
-			require.Error(t, err)
-			require.Contains(t, err.Error(), tc.want)
-		})
-	}
+	empty, err := devicelogs.DecodeResponse(&wirepb.LogResponse{Content: proto.String("")})
+	require.NoError(err)
+	require.Equal("", empty.Content)
+
+	_, err = devicelogs.DecodeResponse(&wirepb.LogResponse{BacklogComplete: true})
+	require.Error(err)
+	require.Contains(err.Error(), `"content" is required`)
+
+	_, err = devicelogs.DecodeResponse(nil)
+	require.Error(err)
 }
 
 func TestFormatTimestampTruncatesBelowMicroseconds(t *testing.T) {
-	// The originator has already chosen its bound, so a sub-microsecond digit
-	// is dropped rather than refused -- but it is dropped here, in the one
-	// place that renders an instant, and never by the decoder on the far end.
-	got := devicelogs.FormatTimestamp(time.Date(2026, 11, 17, 9, 14, 2, 481913999, time.UTC))
-	require.Equal(t, "2026-11-17T09:14:02.481913Z", got)
+	require := require.New(t)
+
+	instant := time.Date(2026, 11, 17, 9, 14, 2, 481913999, time.UTC)
+	require.Equal("2026-11-17T09:14:02.481913Z", devicelogs.FormatTimestamp(instant))
+}
+
+func TestDiagnosticsNeverEchoUnboundedInput(t *testing.T) {
+	require := require.New(t)
+
+	_, err := devicelogs.EncodeRequest(&devicelogs.Params{Source: strings.Repeat("s", 4096)})
+	require.Error(err)
+	require.Less(len(err.Error()), 256)
 }

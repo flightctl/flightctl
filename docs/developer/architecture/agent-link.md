@@ -1,15 +1,15 @@
 # Agent link
 
 The agent link is a persistent WebSocket connection between a device agent and
-`flightctl-api`, carrying a small JSON envelope protocol. The agent opens it on
-startup and keeps it open, so work dispatched over it needs no per-request
-connection setup.
+`flightctl-api`, carrying a typed binary envelope protocol defined in protocol
+buffers. The agent opens it on startup and keeps it open, so work dispatched
+over it needs no per-request connection setup.
 
-This document describes the transport, the envelope and the one method the
-link carries: `device.logs.get`, which the agent implements as responder to a
+This document describes the transport, the envelope and the one request arm
+the link carries: `log`, which the agent implements as responder to a
 service-originated request. Every other well-formed request, in either
-direction, is answered with one `MethodNotSupported`. What that method
-actually reads from the device is described in
+direction, is answered with one `MethodNotSupported`. What that arm actually
+reads from the device is described in
 [Device log retrieval](device-log-retrieval.md).
 
 **No REST endpoint reaches this yet.** The service can originate a request on a
@@ -50,118 +50,154 @@ redirected by the agent process's environment.
 
 ## The envelope
 
-Every message is a WebSocket TEXT frame carrying exactly one JSON object with
-four routing members plus a kind-specific body.
+Every message is a WebSocket BINARY frame carrying exactly one encoded
+`flightctl.agentlink.v1.Envelope`.
 
 | Member | Type | Meaning |
 |---|---|---|
-| `v` | integer | Exactly `1` on this subprotocol |
-| `kind` | string | `request`, `data`, `result` or `cancel` |
-| `origin` | string | `service` or `agent`: which side's identifier namespace `id` belongs to |
-| `id` | string | The request identifier within that namespace |
+| `version` | `uint32` | Exactly `1` on this subprotocol |
+| `request_id` | `string` | Non-empty, bounded; correlates every message of one logical request |
+| `body` | `oneof` | Exactly one of `request`, `response` or `cancel` |
 
-| `kind` | Direction | Body |
+| Body | Direction | Contents |
 |---|---|---|
-| `request` | originator → responder | `method` (string), `params` (object), `trace` (object, optional) |
-| `data` | responder → originator | `payload` (object) |
-| `result` | responder → originator | `status.reason` (string), `status.message` (optional). Terminal |
-| `cancel` | originator → responder | `reason`, `message` (both optional) |
+| `request` | requester → responder | `trace` (optional) plus a `kind` oneof naming the operation |
+| `response` | responder → requester | a `kind` oneof: either `result` (terminal) or one content arm such as `log` |
+| `cancel` | requester → responder | `reason`, `message` |
 
-`origin` is a routing key and nothing else. It is never an authentication
-claim and never a device or organization assertion — those come only from the
-client certificate.
+The envelope carries **no originator member**. Both peers share a single
+request-identifier namespace per connection, and a message's direction is
+established by which side holds the identifier: a response matches only a
+request this endpoint originated, and a cancel matches only one it is serving.
+A message that names a live identifier in the other direction is dropped and
+counted, never re-resolved against the other side. The requester allocates a
+fresh UUID per logical request, so the two directions do not collide in
+practice; a collision that did occur fails the link rather than letting one
+identifier name two requests.
+
+There is no method-name string: a request selects its operation by which oneof
+arm it sets. An unimplemented operation is therefore a field this build does
+not have, rather than a string it failed to recognise.
+
+`result.code` is an enumeration, not free text. `RESULT_CODE_UNSPECIFIED` is
+never a valid outcome: proto3 cannot distinguish an absent scalar from one set
+to zero, so accepting it would turn a result whose code never arrived into a
+definite outcome.
+
+### The JSON preview does not interoperate
+
+An earlier revision of this subprotocol carried one JSON object per TEXT
+frame. It negotiates the same `flightctl.agentlink.v1` token, so a peer still
+speaking it completes the handshake and then cannot be understood. The
+mismatch surfaces as a link-scoped protocol error on the first message rather
+than as a partially understood session: a TEXT frame is refused outright, and
+there is no JSON fallback on this link. Both ends must be built from the same
+revision.
 
 ### Decoding is strict
 
-`encoding/json` cannot enforce this contract, which is why
-`internal/agentlink/protocol` carries its own reader. Three rules are outside
-what the standard decoder offers at any setting: duplicate member names are
-rejected rather than resolved last-wins, `null` is never read as an absent
-member, and unpaired surrogate escapes are rejected rather than replaced with
-U+FFFD. Silently rewriting a decoded string would corrupt content and, in an
-`id` or `method`, would rewrite a routing key.
+The generated decoder is not sufficient on its own, so
+`internal/agentlink/protocol` scans the encoded bytes before decoding them.
+Two things protobuf resolves silently must not be resolved silently here.
 
-Also enforced: unknown members are rejected rather than ignored, types are
-exact with no coercion, integers decode through a lossless decimal path rather
-than a binary64 intermediate, every member has a finite length bound, the
-decoder has a finite nesting depth, and a leading byte-order mark is rejected.
+A `oneof` encoded with more than one arm keeps the last arm on the wire and
+discards the others, so a sender that set both a journal source and a file
+source would have one erased and the receiver would act on a request the
+sender never made. Every such conflict is rejected instead.
+
+An unrecognised field number is retained as an opaque unknown field, so a
+request naming an operation this build does not implement would otherwise
+decode as a request naming no operation at all. Unknown numbers are therefore
+classified rather than ignored: exactly one unrecognised arm on a `request` or
+a `response`, with no recognised arm beside it, is a **future arm**; anything
+else is malformed.
+
+Also enforced: unknown members anywhere other than those two arm positions are
+rejected rather than ignored, the group encoding is refused, every string
+member has a finite length bound, and proto3 string fields must be valid
+UTF-8, so an identifier that is not text never reaches attribution.
 
 ### Fault scope
 
 Attributable faults fail one request; unattributable faults fail the link.
 Nothing in between silently continues.
 
-* **Link-scoped** — the message cannot be attributed at all: invalid JSON or
-  not an object, invalid UTF-8, a BINARY frame, a missing or non-string
-  routing member, a duplicate name or bad escape *in a routing member*, a `v`
-  other than `1`, or a request naming a currently live identifier. The
-  receiver closes with the applicable code (`1002`, `1007`, `1008`, `1009`)
-  and every request on the link fails explicitly.
-* **Request-scoped** — the message could be attributed: an unknown member, a
-  wrong type, an unrecognised status reason. Exactly one request fails and the
-  link continues. A malformed `request` is answered with one result so its
-  originator is not left waiting; a malformed `data`, `result` or `cancel` is
-  dropped and counted and never answered, which makes an error loop between
-  two peers structurally impossible.
+* **Link-scoped** — the message cannot be attributed at all: bytes that are
+  not a valid envelope, a TEXT frame, a `version` other than `1`, a missing,
+  empty or over-long `request_id`, no body arm, more than one body arm, an
+  unknown member on the envelope itself, or a request naming a currently live
+  identifier. The receiver closes with the applicable code (`1002`, `1008`,
+  `1009`) and every request on the link fails explicitly.
+* **Request-scoped** — the message could be attributed: conflicting arms
+  inside a body, an unknown member inside a body, an unrecognised result code,
+  or a bounded member over its limit. Exactly one request fails and the link
+  continues. A malformed `request` is answered with one result so its
+  requester is not left waiting; a malformed `response` or `cancel` is dropped
+  and counted and never answered, which makes an error loop between two peers
+  structurally impossible.
 
-An unimplemented method is request-scoped in both directions: exactly one
-`MethodNotSupported` result, no work started.
+An unimplemented request arm is request-scoped: exactly one
+`MethodNotSupported` result, no work started, siblings untouched. An
+unrecognised **response** arm fails only the request it names, and nothing is
+sent back.
 
-## Methods
+A `response` is terminal only when it carries `result`. A content arm is never
+terminal, including a log chunk whose `backlog_complete` is set: that reports
+a position in the stream, not an outcome.
 
-A method is resolved against a closed, compiled-in allowlist **after** the
-envelope and **before** its parameters. That order is what makes
-`MethodNotSupported` reachable: under the strict unknown-member rule the
-`params` of an unimplemented method is a shape the endpoint cannot validate,
-so deciding `params` first would report every future method as a failure.
+## Request arms
 
-**The allowlist is keyed by method *and* responder role, never by method
-alone.** The sender-role check supplies the second half: a `request` may only
-arrive from the endpoint its `origin` names, so a request reaching an agent
-handler is service-originated by construction.
+An arm is resolved against a closed, compiled-in allowlist **after** the
+envelope and **before** the arm's own body. That order is what makes
+`MethodNotSupported` reachable: the body of an unimplemented arm is a shape
+the endpoint cannot validate, so deciding the body first would report every
+future arm as a failure.
 
-| Method | Responder | Originator |
+**The allowlist belongs to one endpoint, not to the link.** The correlation
+rules supply the second half: a handler runs only for a request the peer
+originated, so a request reaching an agent handler is service-originated by
+construction.
+
+| Arm | Responder | Requester |
 |---|---|---|
-| `device.logs.get` | agent | service |
+| `log` | agent | service |
 
-`device.logs.get` asked of the *service* — a `request` naming it with
-`"origin":"agent"` — would be asking the control plane to read logs from its
-own host. No endpoint implements that pairing, so it is answered with one
-`MethodNotSupported`: no source is opened, no RBAC decision is taken and it
-maps onto no REST path. A responder matching the method string alone would
-turn this envelope into a way to read control-plane host logs over a device
-link.
+The `log` arm asked of the *service* would be asking the control plane to read
+logs from its own host. The service implements no arm, so such a request is
+answered with one `MethodNotSupported`: no source is opened, no RBAC decision
+is taken and it maps onto no REST path. An endpoint that answered an arm
+regardless of which side was asked would turn this envelope into a way to read
+control-plane host logs over a device link.
 
-The method schema lives in `internal/agentlink/devicelogs` and versions
-separately from the envelope. Adding a method, or extending one, is not an
-envelope change and involves no subprotocol bump; the envelope only has to
-carry a method name, a `params` object and a `payload` object, and knows
-nothing about what is in them.
+The arm's semantics live in `internal/agentlink/devicelogs` and version
+separately from the envelope. Adding an arm, or extending one, is not an
+envelope change and involves no subprotocol bump.
 
-### Status reasons
+### Outcome codes
 
-The reason set is closed and compiled in, and both ends are built from the
-same constant. It is deliberately the set the implemented methods can
-actually produce rather than every reason the design anticipates: a reason no
-responder sends is one no originator has to decide what to do with.
+The code set is the schema's enumeration, and both ends are built from it. It
+is deliberately the set the implemented arms can actually produce rather than
+every outcome the design anticipates: a code no responder sends is one no
+requester has to decide what to do with. `RESULT_CODE_UNSPECIFIED` is never a
+valid outcome.
 
-| Reason | Meaning |
+| Code | Meaning |
 |---|---|
-| `OK` | Success. Sent after any final data message for the same request |
-| `Cancelled` | Confirms that a cancelled request stopped its work |
-| `MethodNotSupported` | This responder does not implement this method in the role asked of it |
-| `RetrievalFailed` | Generic request-scoped failure: a malformed request, parameters the responder will not act on, or a device-side fault with no more specific reason |
-| `SourceNotFound` | The named source does not exist |
-| `BootUnavailable` | The requested boot is not present in the journal |
-| `DeviceTimeout` | The agent's own budget for assembling the response expired |
-| `ResponseTooLarge` | The response would exceed a fixed byte ceiling. A stated failure, never a silent truncation |
+| `OK` | Success. Sent after any final content chunk for the same request |
+| `CANCELLED` | Confirms that a cancelled request stopped its work |
+| `METHOD_NOT_SUPPORTED` | This responder does not implement the arm asked of it |
+| `RETRIEVAL_FAILED` | Generic request-scoped failure: a malformed request, parameters the responder will not act on, or a device-side fault with no more specific code |
+| `SOURCE_NOT_FOUND` | The named source does not exist |
+| `BOOT_UNAVAILABLE` | The requested boot is not present in the journal |
+| `DEVICE_TIMEOUT` | The agent's own budget for assembling the response expired |
+| `RESPONSE_TOO_LARGE` | The response would exceed a fixed byte ceiling. A stated failure, never a silent truncation |
 
 Two of these are capability-shaped and must not be confused.
-`MethodNotSupported` is a verdict about the **method**, and a future REST layer
+`METHOD_NOT_SUPPORTED` is a verdict about the **arm**, and a future REST layer
 is expected to read it as "this agent cannot serve logs at all". A capability
-the agent lacks *within* a method it does implement — following a live stream,
+the agent lacks *within* an arm it does implement — following a live stream,
 or the file source, neither of which this build has — is therefore
-`RetrievalFailed`, not `MethodNotSupported`.
+`RETRIEVAL_FAILED`, not `METHOD_NOT_SUPPORTED`.
 
 ## Lifecycle
 
@@ -200,8 +236,10 @@ the requests still running on it:
 
 While a connection is open, the replica holding it registers the device under
 `v1/agentlink/dispatch/{orgId}/{deviceName}` with a unique `linkId` and a 60s
-TTL, refreshed every 20s. `linkId` stays internal and never appears in any
-JSON message.
+TTL, refreshed every 20s. The registration value is JSON in the key-value
+store; that representation is internal to the service and unrelated to the
+agent-facing wire format. `linkId` stays internal and never appears in any
+message on the link.
 
 The newest link wins. Refresh and deletion compare the stored value, so only
 the current holder may keep or remove its own registration and a closing link
@@ -212,21 +250,39 @@ requests already running on it continue to their own terminal results.
 Registration absence proves little — an agent too old to dial and a supporting
 agent that is merely offline both present the same way — and registration
 presence proves only that the agent completed the handshake and speaks the
-envelope, never that it implements any particular method.
+envelope, never that it implements any particular operation.
 
 ## Where the code lives
 
 | Path | Responsibility |
 |---|---|
-| `internal/agentlink/protocol/` | Wire contract: envelope types, strict decoder, encoders, limits. Pure, no I/O |
-| `internal/agentlink/devicelogs/` | The `device.logs.get` schema: params, payload, their strict decoders. Pure, shared by both ends |
+| `internal/agentlink/wirepb/` | `agent_link.proto` and its generated bindings |
+| `internal/agentlink/protocol/` | Wire contract: strict decoder, structural guard, encoders, limits. Pure, no I/O |
+| `internal/agentlink/devicelogs/` | The `log` arm's semantics: validation and mapping over the generated types. Pure, shared by both ends |
 | `internal/agentlink/link/` | The live link: reader, writer, supervisor, attribution, shutdown. Shared by both ends |
 | `internal/agentlink/registry.go` | Dispatch registration in the key-value store |
 | `internal/api_server/agentserver/link.go` | The service-side route and upgrade |
-| `internal/agent/device/link/` | The agent-side manager: dialing, reconnect, backoff, and the method allowlist the agent serves |
+| `internal/agent/device/link/` | The agent-side manager: dialing, reconnect, backoff, and the arm allowlist the agent serves |
 
 Both ends run the same link machinery, so the contract is enforced once rather
 than twice.
+
+### Regenerating the bindings
+
+`agent_link.proto` and `agent_link.pb.go` live together in
+`internal/agentlink/wirepb/`. The bindings are produced by the `go:generate`
+directives in that package, so `make generate` regenerates them and the CI
+generated-file check covers them. The schema declares messages only, so no
+gRPC service stubs are generated.
+
+Generation needs `protoc` on `PATH` at the version CI installs
+(`.github/actions/setup-dependencies`); the `protoc-gen-go` plugin is pinned
+in `tools/go.mod` and installed by the directives themselves. Do not edit
+`agent_link.pb.go` by hand.
+
+Field numbers are part of the wire contract. An incompatible change to the
+envelope costs a new subprotocol token rather than a renumbered or reused
+field.
 
 ## Resource budgets
 
