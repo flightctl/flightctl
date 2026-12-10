@@ -94,17 +94,20 @@ func setEncryptionConfigOnAllServices(enc *internalconfig.EncryptionConfig) erro
 	return nil
 }
 
-// setRawConfigOnAllServices writes a raw YAML config string to all three services.
-// Used for restoring a previously saved raw config snapshot.
-func setRawConfigOnAllServices(config string) error {
-	p := setup.GetDefaultProviders()
+// restoreEncryptionConfigOnAllServices restores only encryption settings. Each
+// service must retain its own worker, periodic, CA, metrics, and connection config.
+func restoreEncryptionConfigOnAllServices(p *infra.Providers, config string) error {
 	if p == nil || p.Infra == nil {
-		return fmt.Errorf("setRawConfigOnAllServices: providers not initialized")
+		return fmt.Errorf("restoreEncryptionConfigOnAllServices: providers not initialized")
+	}
+	enc, err := infra.ParseEncryptionConfig(config)
+	if err != nil {
+		return fmt.Errorf("restore encryption config: %w", err)
 	}
 	for _, svc := range []infra.ServiceName{infra.ServiceAPI, infra.ServiceWorker, infra.ServicePeriodic} {
-		if err := p.Infra.SetServiceConfig(svc, "config.yaml", config); err != nil {
-			GinkgoWriter.Printf("setRawConfigOnAllServices: failed to set config on %s: %v\n", svc, err)
-			return fmt.Errorf("set config on %s: %w", svc, err)
+		if err := p.Infra.SetEncryptionConfig(svc, enc); err != nil {
+			GinkgoWriter.Printf("restoreEncryptionConfigOnAllServices: failed to set config on %s: %v\n", svc, err)
+			return fmt.Errorf("set encryption config on %s: %w", svc, err)
 		}
 	}
 	return nil
@@ -207,13 +210,14 @@ func removeEncryptionKey(keyIDToRemove string) (savedConfig string, err error) {
 	return savedConfig, nil
 }
 
-// restoreEncryptionConfig restores the original saved raw config to all services.
+// restoreEncryptionConfig restores the encryption section of the saved API config
+// without replacing component-specific settings in any service.
 // The caller must restart services after this call.
 func restoreEncryptionConfig(savedConfig string) error {
 	if savedConfig == "" {
 		return fmt.Errorf("restoreEncryptionConfig: savedConfig is empty")
 	}
-	return setRawConfigOnAllServices(savedConfig)
+	return restoreEncryptionConfigOnAllServices(setup.GetDefaultProviders(), savedConfig)
 }
 
 // resetEncryptionConfigToDefault rewrites the encryption section on all services to use only the
@@ -294,7 +298,7 @@ func cleanUpStableEncryptionResources(h *e2e.Harness) {
 	}
 }
 
-// recoverServicesToOriginalConfig restores all services to the config captured at suite start
+// recoverServicesToOriginalConfig restores the encryption settings captured at suite start
 // and resets the encryption key Secret to only the default "key" entry.
 // Falls back to resetEncryptionConfigToDefault if no original config was saved.
 // The caller must restart services after this call.
@@ -309,7 +313,7 @@ func recoverServicesToOriginalConfig() error {
 	// ValidateCanaries on startup will crash-loop (it cannot decrypt them with the restored config).
 	deleteStaleCanaries(defaultKeyID)
 	if originalServiceConfig != "" {
-		return setRawConfigOnAllServices(originalServiceConfig)
+		return restoreEncryptionConfig(originalServiceConfig)
 	}
 	return resetEncryptionConfigToDefault()
 }
