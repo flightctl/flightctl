@@ -1389,8 +1389,11 @@ func TestDeviceLogsFileRetrievalMakesNoProcessInvocation(t *testing.T) {
 	// The control. Without it, a recorder that observed nothing at all would
 	// make every assertion below pass for the wrong reason.
 	journal := invoke(t, context.Background(), handler, "journal-read",
-		`{"source":"journal","journal":{"units":["flightctl-agent.service"],"priority":"info"}}`)
-	require.Equal(t, protocol.ReasonOK, journal.reason)
+		logRequest(journal(func(j *wirepb.JournalParams) {
+			j.Units = []string{"flightctl-agent.service"}
+			j.Priority = "info"
+		})))
+	require.Equal(t, protocol.CodeOK, journal.code)
 	require.Equal(t, "line-1\n", journal.content())
 
 	recorded := recorder.invocations()
@@ -1418,15 +1421,19 @@ func TestDeviceLogsFileRetrievalMakesNoProcessInvocation(t *testing.T) {
 	// is the one the open produced, not the one validation would have.
 	for _, tc := range []struct {
 		name   string
-		params string
+		params *wirepb.LogRequest
 	}{
 		{
 			name:   "read",
-			params: `{"source":"file","file":{"path":"/var/log/flightctl-absent-fixture-fcc1f0c3.log"}}`,
+			params: fileRequestFor("/var/log/flightctl-absent-fixture-fcc1f0c3.log"),
 		},
 		{
-			name:   "follow",
-			params: `{"source":"file","follow":true,"file":{"path":"/var/log/flightctl-absent-fixture-fcc1f0c3.log"}}`,
+			name: "follow",
+			params: func() *wirepb.LogRequest {
+				r := fileRequestFor("/var/log/flightctl-absent-fixture-fcc1f0c3.log")
+				r.Follow = true
+				return r
+			}(),
 		},
 	} {
 		t.Run("When a file "+tc.name+" is dispatched it should make no invocation", func(t *testing.T) {
@@ -1434,7 +1441,7 @@ func TestDeviceLogsFileRetrievalMakesNoProcessInvocation(t *testing.T) {
 			before := len(recorder.invocations())
 
 			out := invoke(t, context.Background(), handler, "file-"+tc.name, tc.params)
-			require.Equal(protocol.ReasonSourceNotFound, out.reason,
+			require.Equal(protocol.CodeSourceNotFound, out.code,
 				"the request must reach the open, or it proves nothing about reading")
 
 			require.Len(recorder.invocations(), before,

@@ -240,7 +240,7 @@ func TestGetDeviceLogsCarriesTheDeviceLookupFailureUnchanged(t *testing.T) {
 // reasons differing is the contract, not an accident of two code paths.
 func TestAnAbsentDeviceAndAnAbsentSourceAreTheSameCodeForDifferentReasons(t *testing.T) {
 	absentDevice := domain.StatusResourceNotFound(domain.DeviceKind, "dev-absent")
-	absentSource := statusFromLinkResult(&protocol.Status{Reason: protocol.ReasonSourceNotFound})
+	absentSource := statusFromLinkResult(agentlink.NewStatus(protocol.CodeSourceNotFound, ""))
 
 	require.Equal(t, int32(http.StatusNotFound), absentDevice.Code)
 	require.Equal(t, int32(http.StatusNotFound), absentSource.Code)
