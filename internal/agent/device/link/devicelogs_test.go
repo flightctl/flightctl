@@ -322,9 +322,12 @@ func TestDeviceLogsHandlerRefusesParametersItCannotServe(t *testing.T) {
 		want   string
 	}{
 		{
-			name:   "When a member this build does not honour is sent it should fail the request",
-			params: logRequest(func(r *wirepb.LogRequest) { r.MaxLines = proto.Int64(100) }),
-			want:   `"max_lines" is not implemented`,
+			name: "When an offset accompanies a follow it should fail the request",
+			params: logRequest(func(r *wirepb.LogRequest) {
+				r.Follow = true
+				r.LineOffset = proto.Int64(0)
+			}),
+			want: `"line_offset" may not be combined with "follow"`,
 		},
 		{
 			name:   "When a unit pattern is outside the charset it should fail the request",
@@ -674,8 +677,11 @@ func TestDeviceLogsHandlerTakesNoSlotForARequestItRefusesBeforeTheSource(t *test
 		params *wirepb.LogRequest
 	}{
 		{
-			name:   "When the parameters are malformed it should take no slot",
-			params: logRequest(func(r *wirepb.LogRequest) { r.MaxLines = proto.Int64(100) }),
+			name: "When the parameters are malformed it should take no slot",
+			params: logRequest(func(r *wirepb.LogRequest) {
+				r.Follow = true
+				r.LineOffset = proto.Int64(0)
+			}),
 		},
 		{
 			name:   "When follow is requested it should take no slot",
@@ -728,10 +734,10 @@ func TestDeviceLogsHandlerAppliesTheLineCap(t *testing.T) {
 	stdout := "line-1\nline-2\nline-3\nline-4\nline-5\n"
 
 	out := runHandler(t, context.Background(), journalReturning(t, stdout, "", 0),
-		`{"source":"journal","journal":{},"maxLines":2}`)
+		logRequest(func(r *wirepb.LogRequest) { r.MaxLines = proto.Int64(2) }))
 
 	// A cap reached is a success, and the flag is the only thing that says so.
-	require.Equal(t, protocol.ReasonOK, out.reason)
+	require.Equal(t, protocol.CodeOK, out.code)
 	require.Equal(t, "line-1\nline-2\n", out.content())
 	require.NotEmpty(t, out.payloads)
 	require.True(t, out.payloads[len(out.payloads)-1].Truncated)
@@ -750,9 +756,9 @@ func TestDeviceLogsHandlerMarksOnlyTheFinalMessageTruncated(t *testing.T) {
 	}
 
 	out := runHandler(t, context.Background(), journalReturning(t, b.String(), "", 0),
-		`{"source":"journal","journal":{},"maxLines":100}`)
+		logRequest(func(r *wirepb.LogRequest) { r.MaxLines = proto.Int64(100) }))
 
-	require.Equal(t, protocol.ReasonOK, out.reason)
+	require.Equal(t, protocol.CodeOK, out.code)
 	require.Greater(t, len(out.payloads), 1, "the content must span several messages for this to test anything")
 	for i, payload := range out.payloads[:len(out.payloads)-1] {
 		require.False(t, payload.Truncated, "message %d is not the last one", i)
@@ -767,9 +773,9 @@ func TestDeviceLogsHandlerDoesNotMarkAnUncappedResultTruncated(t *testing.T) {
 	stdout := "line-1\nline-2\nline-3\n"
 
 	out := runHandler(t, context.Background(), journalReturning(t, stdout, "", 0),
-		`{"source":"journal","journal":{},"maxLines":3}`)
+		logRequest(func(r *wirepb.LogRequest) { r.MaxLines = proto.Int64(3) }))
 
-	require.Equal(t, protocol.ReasonOK, out.reason)
+	require.Equal(t, protocol.CodeOK, out.code)
 	require.Equal(t, stdout, out.content())
 	for _, payload := range out.payloads {
 		require.False(t, payload.Truncated)
@@ -822,21 +828,12 @@ func TestContentBytesCountsDecodedTextOnly(t *testing.T) {
 
 // runHandlerAtCeiling runs the real handler with the byte ceiling lowered, so
 // the boundary can be crossed without composing a hundred mebibytes.
-func runHandlerAtCeiling(t *testing.T, journal *logs.Journal, rawParams string, ceiling int64) *recordingResponder {
+func runHandlerAtCeiling(t *testing.T, src *logs.Journal, params *wirepb.LogRequest, ceiling int64) *recordingResponder {
 	t.Helper()
 
-	msg := fmt.Sprintf(`{"v":1,"kind":"request","origin":"service","id":%q,"method":%q,"params":%s}`,
-		testRequestID, devicelogs.Method, rawParams)
-	env, err := protocol.Decode([]byte(msg))
-	require.NoError(t, err)
-
-	out := &recordingResponder{id: env.ID}
-	deviceLogsHandler(journal, log.NewPrefixLogger("test"), ceiling)(context.Background(), &agentlink.Request{
-		Origin: env.Origin,
-		ID:     env.ID,
-		Method: env.Method,
-		Params: env.Params,
-	}, out)
+	req := decodeRequest(t, testRequestID, params)
+	out := &recordingResponder{id: req.ID}
+	deviceLogsHandler(src, log.NewPrefixLogger("test"), ceiling)(context.Background(), req, out)
 	require.True(t, out.resultSent, "a handler must always fix an outcome")
 	return out
 }
@@ -849,17 +846,17 @@ func TestDeviceLogsHandlerByteCeilingBoundary(t *testing.T) {
 
 	t.Run("When the response is exactly the ceiling it should succeed", func(t *testing.T) {
 		out := runHandlerAtCeiling(t, journalReturning(t, stdout, "", 0),
-			`{"source":"journal","journal":{}}`, exact)
+			logRequest(), exact)
 
-		require.Equal(t, protocol.ReasonOK, out.reason)
+		require.Equal(t, protocol.CodeOK, out.code)
 		require.Equal(t, stdout, out.content())
 	})
 
 	t.Run("When the response is one byte past the ceiling it should fail", func(t *testing.T) {
 		out := runHandlerAtCeiling(t, journalReturning(t, stdout, "", 0),
-			`{"source":"journal","journal":{}}`, exact-1)
+			logRequest(), exact-1)
 
-		require.Equal(t, protocol.ReasonResponseTooLarge, out.reason)
+		require.Equal(t, protocol.CodeResponseTooLarge, out.code)
 		require.Empty(t, out.payloads, "a response past the ceiling is a failure, never a shorter success")
 	})
 }
@@ -871,9 +868,9 @@ func TestDeviceLogsHandlerByteCeilingIsAFailureAndNotATruncation(t *testing.T) {
 	stdout := "aaaaaaaa\nbbbbbbbb\ncccccccc\ndddddddd\n"
 
 	out := runHandlerAtCeiling(t, journalReturning(t, stdout, "", 0),
-		`{"source":"journal","journal":{},"maxLines":2}`, 8)
+		logRequest(func(r *wirepb.LogRequest) { r.MaxLines = proto.Int64(2) }), 8)
 
-	require.Equal(t, protocol.ReasonResponseTooLarge, out.reason)
+	require.Equal(t, protocol.CodeResponseTooLarge, out.code)
 	require.Empty(t, out.payloads)
 	for _, payload := range out.payloads {
 		require.False(t, payload.Truncated, "truncated marks a success and never a ceiling failure")
@@ -890,23 +887,23 @@ func TestDeviceLogsHandlerByteCeilingCountsOnlyWhatIsReturned(t *testing.T) {
 	}
 
 	out := runHandlerAtCeiling(t, journalReturning(t, b.String(), "", 0),
-		`{"source":"journal","journal":{},"maxLines":2}`, 18)
+		logRequest(func(r *wirepb.LogRequest) { r.MaxLines = proto.Int64(2) }), 18)
 
-	require.Equal(t, protocol.ReasonOK, out.reason)
+	require.Equal(t, protocol.CodeOK, out.code)
 	require.Equal(t, "aaaaaaaa\naaaaaaaa\n", out.content())
 	require.True(t, out.payloads[len(out.payloads)-1].Truncated)
 }
 
-func TestDeviceLogsHandlerByteCeilingIgnoresEscapingCost(t *testing.T) {
-	// Each line is one tab, which costs one decoded byte and two on the wire.
-	// Four lines are 8 decoded bytes and would be 12 escaped. A ceiling of 8
-	// admits them, because the ceiling counts what the caller asked for and
-	// not how the transport spells it.
+func TestDeviceLogsHandlerByteCeilingIgnoresFramingCost(t *testing.T) {
+	// Each line is one tab and its terminator: 8 decoded bytes in all, which
+	// the envelope and its members then frame into a larger message. A
+	// ceiling of 8 admits them, because the ceiling counts the text a caller
+	// asked for and not how the transport frames it.
 	stdout := "\t\n\t\n\t\n\t\n"
 
 	out := runHandlerAtCeiling(t, journalReturning(t, stdout, "", 0),
-		`{"source":"journal","journal":{}}`, 8)
+		logRequest(), 8)
 
-	require.Equal(t, protocol.ReasonOK, out.reason)
+	require.Equal(t, protocol.CodeOK, out.code)
 	require.Equal(t, stdout, out.content())
 }
