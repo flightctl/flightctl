@@ -56,6 +56,8 @@ var (
 		{"stage-09-disconnected", "Preparing", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusUnknown},
 		{"stage-10-terminal", "Error", "", api.DeviceUpdatedStatusOutOfDate, api.ConditionStatusFalse, api.DeviceSummaryStatusOnline},
 		{"stage-11-false-condition", "Preparing", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusFalse, api.DeviceSummaryStatusOnline},
+		{"stage-12-valid-build-reboot", "Rebooting", "v1.5.0+build.1", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
+		{"stage-13-invalid-build-reboot", "Rebooting", "v1.5.0+bad..meta", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
 	}
 	updateStageChecks = []struct {
 		stage string
@@ -64,7 +66,7 @@ var (
 		{"Downloading", []string{"stage-01-downloading"}},
 		{"Staged", []string{"stage-02-staged", "stage-06-staged"}},
 		{"Applying", []string{"stage-03-applying"}},
-		{"Rebooting", []string{"stage-04-rebooting"}},
+		{"Rebooting", []string{"stage-04-rebooting", "stage-12-valid-build-reboot"}},
 		{"RollingBack", []string{"stage-05-rollback-reboot"}},
 	}
 )

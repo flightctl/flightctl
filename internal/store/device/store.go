@@ -1407,7 +1407,7 @@ func (s *DeviceStore) List(ctx context.Context, orgId uuid.UUID, listParams Devi
 			WHERE dt.org_id = devices.org_id AND dt.name = devices.name AND dt.last_seen >= ?)`,
 			time.Now().UTC().Add(-domain.DeviceDisconnectedTimeout))
 		if *listParams.UpdateStage == "Rebooting" {
-			baseQuery = baseQuery.Where(`CASE WHEN devices.status->'systemInfo'->>'agentVersion' ~ '^v?[0-9]{1,18}\.[0-9]{1,18}\.[0-9]{1,18}(\+[0-9A-Za-z.-]+)?$'
+			baseQuery = baseQuery.Where(`CASE WHEN devices.status->'systemInfo'->>'agentVersion' ~ '^v?[0-9]{1,18}\.[0-9]{1,18}\.[0-9]{1,18}(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
 				THEN split_part(ltrim(devices.status->'systemInfo'->>'agentVersion', 'v'), '.', 1)::numeric > 1
 					OR (split_part(ltrim(devices.status->'systemInfo'->>'agentVersion', 'v'), '.', 1)::numeric = 1
 						AND split_part(ltrim(devices.status->'systemInfo'->>'agentVersion', 'v'), '.', 2)::numeric >= 5)
