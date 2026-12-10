@@ -179,28 +179,27 @@ var _ = Describe("Rollout batch sequence test", func() {
 		})
 		Expect(err).ToNot(HaveOccurred())
 	}
-	setLongOneTimeWindow := func(deviceName string) {
+	setLongOneTimeWindow := func(deviceName string) *api.DeviceUpdatePolicySpec {
 		windowStart := time.Now().UTC().Add(-time.Minute)
-		spec := &api.DeviceSpec{
-			UpdatePolicy: &api.DeviceUpdatePolicySpec{
-				UpdateSchedule: &api.UpdateSchedule{
-					TimeZone: lo.ToPtr(api.TimeZone("UTC")),
-					OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
-						Date:               windowStart.Format("2006-01-02"),
-						StartTime:          windowStart.Format("15:04"),
-						StartGraceDuration: "1h",
-					}}),
-				},
+		policy := &api.DeviceUpdatePolicySpec{
+			UpdateSchedule: &api.UpdateSchedule{
+				TimeZone: lo.ToPtr(api.TimeZone("UTC")),
+				OneTimeWindows: lo.ToPtr([]api.OneTimeWindow{{
+					Date:               windowStart.Format("2006-01-02"),
+					StartTime:          windowStart.Format("15:04"),
+					StartGraceDuration: "1h",
+				}}),
 			},
 		}
 		_, _, _, err := deviceStore.Mutate(ctx, store.NullOrgId, deviceName, nil, func(m *devicestore.DeviceMutation) error {
 			if err := m.RequireExisting(); err != nil {
 				return err
 			}
-			m.Device.Spec = spec
+			m.Device.Spec = &api.DeviceSpec{UpdatePolicy: policy}
 			return nil
 		})
 		Expect(err).ToNot(HaveOccurred())
+		return policy
 	}
 	setRolledOut := func(deviceName string) {
 		annotations := map[string]string{
@@ -210,14 +209,18 @@ var _ = Describe("Rollout batch sequence test", func() {
 		Expect(err).ToNot(HaveOccurred())
 	}
 
-	setRendered := func(deviceName string) {
+	setRendered := func(deviceName string, renderedUpdatePolicy *api.DeviceUpdatePolicySpec) {
 		annotations := map[string]string{
 			api.DeviceAnnotationRenderedTemplateVersion: tvName,
 			api.DeviceAnnotationRenderedVersion:         "5",
 		}
 		err := deviceStore.UpdateAnnotations(ctx, store.NullOrgId, deviceName, annotations, nil)
 		Expect(err).ToNot(HaveOccurred())
-		Expect(db.WithContext(ctx).Model(&model.Device{}).Where("org_id = ? and name = ?", store.NullOrgId, deviceName).Update("render_timestamp", time.Now()).Error).ToNot(HaveOccurred())
+		updates := map[string]any{"render_timestamp": time.Now()}
+		if renderedUpdatePolicy != nil {
+			updates["rendered_update_policy"] = model.MakeJSONField(renderedUpdatePolicy)
+		}
+		Expect(db.WithContext(ctx).Model(&model.Device{}).Where("org_id = ? and name = ?", store.NullOrgId, deviceName).Updates(updates).Error).ToNot(HaveOccurred())
 	}
 
 	setRenderTimestamp := func(deviceName string, durationDelta time.Duration) {
@@ -510,9 +513,9 @@ var _ = Describe("Rollout batch sequence test", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(devices.Items).To(HaveLen(6))
 			for _, d := range devices.Items {
-				setLongOneTimeWindow(lo.FromPtr(d.Metadata.Name))
+				longPolicy := setLongOneTimeWindow(lo.FromPtr(d.Metadata.Name))
 				setRolledOut(lo.FromPtr(d.Metadata.Name))
-				setRendered(lo.FromPtr(d.Metadata.Name))
+				setRendered(lo.FromPtr(d.Metadata.Name), longPolicy)
 			}
 			Expect(selection.IsRolledOut(ctx)).To(Equal(true))
 			Expect(selection.IsComplete(ctx)).To(Equal(false))
@@ -521,6 +524,16 @@ var _ = Describe("Rollout batch sequence test", func() {
 			}
 			Expect(selection.IsRolledOut(ctx)).To(Equal(true))
 			Expect(selection.IsComplete(ctx)).To(Equal(true))
+			Expect(selection.SetCompletionReport(ctx)).To(Succeed())
+			fleet, err := fleetStore.Get(ctx, store.NullOrgId, FleetName)
+			Expect(err).ToNot(HaveOccurred())
+			var report api.RolloutBatchCompletionReport
+			reportData, exists := util.GetFromMap(lo.FromPtr(fleet.Metadata.Annotations), api.FleetAnnotationLastBatchCompletionReport)
+			Expect(exists).To(BeTrue())
+			Expect(json.Unmarshal([]byte(reportData), &report)).To(Succeed())
+			Expect(report.Total).To(Equal(int64(6)))
+			Expect(report.Successful).To(Equal(int64(0)))
+			Expect(report.TimedOut).To(Equal(int64(6)))
 		})
 		DescribeTable("may approve automatically",
 			func(lastSuccessPercentage int, automaticApproval bool, threshold *string, expectedMayApprove bool) {
@@ -595,7 +608,7 @@ var _ = Describe("Rollout batch sequence test", func() {
 			}
 			applyRange(selected, setSelected)
 			applyRange(rolledOut, setRolledOut)
-			applyRange(rendered, setRendered)
+			applyRange(rendered, func(name string) { setRendered(name, nil) })
 			applyRange(renderedVersion, setRenderedVersion)
 			applyRange(failed, setFailed)
 			applyRange(timedOut, func(name string) { setRenderTimestamp(name, 21*time.Hour) })

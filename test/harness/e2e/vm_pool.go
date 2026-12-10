@@ -659,6 +659,12 @@ func (p *VMPool) CleanupAll() error {
 
 // GetBaseDiskPath finds the base qcow2 disk path
 func GetBaseDiskPath() (string, error) {
+	if configuredPath := strings.TrimSpace(os.Getenv("E2E_LEGACY_AGENT_BASE_DISK")); configuredPath != "" {
+		if _, err := os.Stat(configuredPath); err != nil {
+			return "", fmt.Errorf("legacy agent base disk not found at %s: %w", configuredPath, err)
+		}
+		return configuredPath, nil
+	}
 
 	currentWorkDirectory, err := os.Getwd()
 	if err != nil {

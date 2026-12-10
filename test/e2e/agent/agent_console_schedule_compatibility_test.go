@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -27,9 +28,10 @@ var _ = Describe("VM Agent console and schedule compatibility", Label("agent-con
 		device, err := harness.GetDevice(deviceID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(device).NotTo(BeNil())
-		if device.Status != nil && device.Status.SystemInfo.OneTimeWindowsEligible != nil {
-			Skip("requires a legacy agent fixture that omits one-time-window capability")
-		}
+		requireLegacyAgentFixture()
+		harness.WaitForDeviceContents(deviceID, "the legacy fixture should omit one-time-window capability", func(device *v1beta1.Device) bool {
+			return device != nil && device.Status != nil && device.Status.SystemInfo.OneTimeWindowsEligible == nil
+		}, TIMEOUT)
 
 		admittedVersion, err := harness.GetCurrentDeviceRenderedVersion(deviceID)
 		Expect(err).NotTo(HaveOccurred())
@@ -98,7 +100,7 @@ var _ = Describe("VM Agent console and schedule compatibility", Label("agent-con
 		By("opening the console while the update is queued")
 		console := harness.NewConsoleSession(deviceID)
 		DeferCleanup(console.Close)
-		console.MustSend("echo console-compatibility-ok")
+		console.MustSend("printf 'console-compatibility-%s\\n' ok")
 		console.MustExpect("console-compatibility-ok")
 
 		By("ensuring the queued update remains behind the admitted maintenance schedule")
@@ -124,10 +126,10 @@ func clearRenderedUpdatePolicy(harness *e2e.Harness, deviceID string) error {
 	// Clear only the rendered snapshot so the test can model an upgraded device
 	// without changing its desired spec through the API.
 	query := "WITH updated AS (" +
-		"UPDATE devices SET rendered_update_policy = NULL WHERE org_id = " + sqlStringLiteral(orgID) +
-		" AND name = " + sqlStringLiteral(deviceID) +
+		"UPDATE devices SET rendered_update_policy = NULL WHERE org_id = $1" +
+		" AND name = $2" +
 		" RETURNING name) SELECT name FROM updated"
-	result, err := infra.QueryDB(setup.GetDefaultProviders(), query)
+	result, err := infra.QueryDBWithParams(setup.GetDefaultProviders(), query, orgID, deviceID)
 	if err != nil {
 		return fmt.Errorf("clear rendered update policy for %s: %w", deviceID, err)
 	}
@@ -137,6 +139,8 @@ func clearRenderedUpdatePolicy(harness *e2e.Harness, deviceID string) error {
 	return nil
 }
 
-func sqlStringLiteral(value string) string {
-	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+func requireLegacyAgentFixture() {
+	if strings.TrimSpace(os.Getenv("E2E_LEGACY_AGENT_BASE_DISK")) == "" {
+		Skip("requires E2E_LEGACY_AGENT_BASE_DISK pointing to an agent image without one-time-window capability")
+	}
 }

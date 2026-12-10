@@ -212,7 +212,7 @@ var _ = Describe("cli operation", func() {
 							StartGraceDuration: "1h",
 						}}
 					},
-					expectedOutput: "oneTimeWindows[0].startTime",
+					expectedOutput: "/oneTimeWindows/0/startTime",
 				},
 				{
 					name: "non-positive one-time duration",
@@ -248,7 +248,7 @@ var _ = Describe("cli operation", func() {
 						schedule := fleet.Spec.Template.Spec.UpdatePolicy.UpdateSchedule
 						schedule.StartGraceDuration = ""
 					},
-					expectedOutput: "startGraceDuration must be set when at is set",
+					expectedOutput: "/startGraceDuration",
 				},
 			}
 

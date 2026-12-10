@@ -7,6 +7,31 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+// ParameterizedDBQuerier is implemented by infrastructure providers that can
+// execute a query with PostgreSQL parameters when the database is external.
+// It is intentionally optional so existing providers that only support raw
+// queries keep the legacy QueryDB API.
+type ParameterizedDBQuerier interface {
+	QueryDBExternalWithParams(sql string, args ...any) (string, error)
+}
+
+// PSQLQueryArgs converts PostgreSQL positional parameters to psql variables.
+// The values are passed separately to psql with -v, so callers do not need to
+// interpolate user or resource identifiers into SQL text.
+func PSQLQueryArgs(sql string, args ...any) (string, []string, error) {
+	variables := make([]string, 0, len(args))
+	for i := len(args); i >= 1; i-- {
+		placeholder := fmt.Sprintf("$%d", i)
+		if !strings.Contains(sql, placeholder) {
+			return "", nil, fmt.Errorf("PSQLQueryArgs: query is missing parameter %s", placeholder)
+		}
+		variable := fmt.Sprintf("flightctl_query_arg_%d", i)
+		sql = strings.ReplaceAll(sql, placeholder, ":'"+variable+"'")
+		variables = append([]string{variable + "=" + fmt.Sprint(args[i-1])}, variables...)
+	}
+	return sql, variables, nil
+}
+
 // ParseDBParamsFromAPIConfig parses database connection parameters from the raw YAML
 // content of the API service config (the "database" block). It applies defaults for
 // port (5432) and dbname (flightctl), and validates that hostname is present.
@@ -82,4 +107,34 @@ func QueryDB(p *Providers, sql string) (string, error) {
 		return strings.TrimSpace(output), nil
 	}
 	return p.Infra.QueryDBExternal(sql)
+}
+
+// QueryDBWithParams executes a parameterized PostgreSQL query against the
+// flightctl database and returns the trimmed output.
+func QueryDBWithParams(p *Providers, sql string, args ...any) (string, error) {
+	if p == nil || p.Infra == nil {
+		return "", fmt.Errorf("QueryDBWithParams: providers not initialized")
+	}
+	if p.Infra.BuiltinDatabaseWorkloadAvailable() {
+		psqlSQL, variables, err := PSQLQueryArgs(sql, args...)
+		if err != nil {
+			return "", err
+		}
+		command := []string{"psql", "-d", "flightctl", "-t", "-A"}
+		for _, variable := range variables {
+			command = append(command, "-v", variable)
+		}
+		command = append(command, "-c", psqlSQL)
+		output, err := p.Infra.ExecInService(ServiceDB, command)
+		if err != nil {
+			return "", fmt.Errorf("psql query failed: %w; output: %s", err, strings.TrimSpace(output))
+		}
+		return strings.TrimSpace(output), nil
+	}
+
+	querier, ok := p.Infra.(ParameterizedDBQuerier)
+	if !ok {
+		return "", fmt.Errorf("QueryDBWithParams: infrastructure provider does not support parameters")
+	}
+	return querier.QueryDBExternalWithParams(sql, args...)
 }

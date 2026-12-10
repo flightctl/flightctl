@@ -317,6 +317,15 @@ func (p *InfraProvider) resolveDBSetupImageFromAPI() dbMigrationJobSpec {
 // internal namespace. The Job runs psql inside the cluster where the DB is reachable,
 // collects output from the pod logs, then deletes the Job.
 func (p *InfraProvider) queryDBViaJob(sql string) (string, error) {
+	return p.queryDBViaJobWithParams(sql)
+}
+
+func (p *InfraProvider) queryDBViaJobWithParams(sql string, args ...any) (string, error) {
+	psqlSQL, psqlVariables, err := infra.PSQLQueryArgs(sql, args...)
+	if err != nil {
+		return "", err
+	}
+
 	params, err := p.getDBConnectionParams()
 	if err != nil {
 		return "", fmt.Errorf("queryDBViaJob: get DB connection params: %w", err)
@@ -433,15 +442,14 @@ func (p *InfraProvider) queryDBViaJob(sql string) (string, error) {
 							Image:           migSpec.image,
 							ImagePullPolicy: corev1.PullIfNotPresent,
 							Command:         []string{"psql"},
-							Args: []string{
+							Args: append(append([]string{
 								"-h", params.Hostname,
 								"-p", params.Port,
 								"-U", params.User,
 								"-d", params.DBName,
 								"-t", "-A",
 								"-w", // never prompt for password; fail immediately if password required
-								"-c", sql,
-							},
+							}, psqlVariableArgs(psqlVariables)...), "-c", psqlSQL),
 							Env:          env,
 							VolumeMounts: volumeMounts,
 							// Do not set RunAsUser — OCP restricted-v2 SCC rejects UIDs outside
@@ -456,7 +464,6 @@ func (p *InfraProvider) queryDBViaJob(sql string) (string, error) {
 			},
 		},
 	}
-
 	ctx := context.Background()
 	_, err = p.client.BatchV1().Jobs(ns).Create(ctx, job, metav1.CreateOptions{})
 	if err != nil {
@@ -495,6 +502,14 @@ func (p *InfraProvider) queryDBViaJob(sql string) (string, error) {
 		return "", fmt.Errorf("queryDBViaJob: collect logs: %w", err)
 	}
 	return strings.TrimSpace(output), nil
+}
+
+func psqlVariableArgs(variables []string) []string {
+	args := make([]string, 0, len(variables)*2)
+	for _, variable := range variables {
+		args = append(args, "-v", variable)
+	}
+	return args
 }
 
 // waitForJobCompletion polls the Job status until it succeeds, fails, or times out.

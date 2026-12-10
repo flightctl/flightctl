@@ -9,6 +9,8 @@ import (
 	"time"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/test/e2e/infra"
+	"github.com/flightctl/flightctl/test/e2e/infra/setup"
 	"github.com/flightctl/flightctl/test/harness/e2e"
 	"github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
@@ -157,10 +159,14 @@ var _ = Describe("Rollout Policies", Label("rollout"), func() {
 			By("waiting for the rollout to select the device")
 			tc.harness.WaitForBatchStart(fleetName, 0)
 
+			By("waiting for the selected device to be rendered")
+			renderedAt := waitForSelectedDeviceRender(tc.harness, fleetName)
+
 			By("waiting for the rollout to suspend at the configured timeout")
-			rolloutStarted := time.Now()
 			tc.harness.WaitForFleetUpdateToFail(fleetName)
-			Expect(time.Since(rolloutStarted)).To(BeNumerically("<", 3*time.Minute))
+			rolloutDuration := time.Since(renderedAt)
+			Expect(rolloutDuration).To(BeNumerically(">=", 25*time.Second))
+			Expect(rolloutDuration).To(BeNumerically("<", 3*time.Minute))
 			rolloutStatus, err := tc.harness.GetRolloutStatus(fleetName)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(rolloutStatus.Message).To(ContainSubstring("timed out=1"))
@@ -202,11 +208,15 @@ var _ = Describe("Rollout Policies", Label("rollout"), func() {
 			fleetSpec.RolloutPolicy.DefaultUpdateTimeout = &updateTimeout
 			Expect(tc.harness.CreateOrUpdateTestFleet(fleetName, fleetSpec)).To(Succeed())
 
-			By("waiting for the rollout to time out despite the open update window")
-			rolloutStarted := time.Now()
+			By("waiting for the selected device to be rendered")
 			tc.harness.WaitForBatchStart(fleetName, 0)
+			renderedAt := waitForSelectedDeviceRender(tc.harness, fleetName)
+
+			By("waiting for the rollout to time out despite the open update window")
 			tc.harness.WaitForFleetUpdateToFail(fleetName)
-			Expect(time.Since(rolloutStarted)).To(BeNumerically("<", 3*time.Minute))
+			rolloutDuration := time.Since(renderedAt)
+			Expect(rolloutDuration).To(BeNumerically(">=", 25*time.Second))
+			Expect(rolloutDuration).To(BeNumerically("<", 3*time.Minute))
 			rolloutStatus, err := tc.harness.GetRolloutStatus(fleetName)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(rolloutStatus.Message).To(ContainSubstring("timed out=1"))
@@ -1049,4 +1059,48 @@ func (tc *TestContext) getCurrentBatchNumber(ctx context.Context, fleetName stri
 	}
 
 	return batchNumber, nil
+}
+
+func waitForSelectedDeviceRender(harness *e2e.Harness, fleetName string) time.Time {
+	var renderedAt time.Time
+	Eventually(func() bool {
+		selected, err := harness.GetSelectedDevicesForBatch(fleetName)
+		if err != nil || len(selected) == 0 {
+			return false
+		}
+		fleet, err := harness.GetFleet(fleetName)
+		if err != nil || fleet.Metadata.Annotations == nil {
+			return false
+		}
+		templateVersion, ok := (*fleet.Metadata.Annotations)[api.FleetAnnotationTemplateVersion]
+		if !ok || templateVersion == "" {
+			return false
+		}
+
+		orgID, err := harness.GetOrganizationID()
+		if err != nil {
+			return false
+		}
+		for _, device := range selected {
+			if device == nil || device.Metadata.Name == nil || device.Metadata.Annotations == nil {
+				continue
+			}
+			if (*device.Metadata.Annotations)[api.DeviceAnnotationRenderedTemplateVersion] != templateVersion {
+				continue
+			}
+			query := "SELECT EXTRACT(EPOCH FROM render_timestamp) FROM devices WHERE org_id = $1 AND name = $2"
+			result, queryErr := infra.QueryDBWithParams(setup.GetDefaultProviders(), query, orgID, *device.Metadata.Name)
+			if queryErr != nil {
+				return false
+			}
+			seconds, parseErr := strconv.ParseFloat(strings.TrimSpace(result), 64)
+			if parseErr != nil || seconds <= 0 {
+				return false
+			}
+			renderedAt = time.Unix(0, int64(seconds*float64(time.Second))).UTC()
+			return true
+		}
+		return false
+	}, LONGTIMEOUT, POLLING).Should(BeTrue(), "selected device was not rendered for fleet %s", fleetName)
+	return renderedAt
 }

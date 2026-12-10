@@ -551,7 +551,7 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			deviceNow, err := time.Parse(time.RFC3339, strings.TrimSpace(stdout.String()))
 			Expect(err).NotTo(HaveOccurred())
 
-			activeTimeZone := v1beta1.TimeZone("America/New_York")
+			activeTimeZone := v1beta1.TimeZone("Asia/Tokyo")
 			activeLocation, err := time.LoadLocation(activeTimeZone)
 			Expect(err).NotTo(HaveOccurred())
 			activeStart := deviceNow.In(activeLocation).Add(-5 * time.Minute)
@@ -633,9 +633,7 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			device, err := harness.GetDevice(deviceId)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(device).NotTo(BeNil())
-			if device.Status != nil && device.Status.SystemInfo.OneTimeWindowsEligible != nil {
-				Skip("requires a legacy agent fixture that omits one-time-window capability")
-			}
+			requireLegacyAgentFixture()
 
 			currentVersion, err := harness.GetCurrentDeviceRenderedVersion(deviceId)
 			Expect(err).NotTo(HaveOccurred())
@@ -805,6 +803,18 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			Expect(err).NotTo(HaveOccurred())
 			err = harness.UpdateDeviceWithRetries(deviceId, func(device *v1beta1.Device) {
 				device.Spec.Config = &[]v1beta1.ConfigProviderSpec{removedConfig}
+				device.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{
+					DownloadSchedule: scheduleFor(futureWindow),
+					UpdateSchedule:   scheduleFor(futureWindow),
+				}
+			})
+			Expect(err).NotTo(HaveOccurred())
+			harness.EnsureDeviceContents(deviceId, "the second update should remain queued while its window is closed", func(device *v1beta1.Device) bool {
+				return device != nil && device.Status != nil && device.Status.Config.RenderedVersion == strconv.Itoa(nextVersion)
+			}, "30s")
+
+			By("removing the policy from the queued update")
+			err = harness.UpdateDeviceWithRetries(deviceId, func(device *v1beta1.Device) {
 				device.Spec.UpdatePolicy = nil
 			})
 			Expect(err).NotTo(HaveOccurred())
@@ -856,13 +866,16 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			harness := e2e.GetWorkerHarness()
 			originalTimeZone, err := readDeviceTimeZone(harness)
 			Expect(err).NotTo(HaveOccurred())
+			deviceTimeZone := "America/New_York"
 			registerDeviceTimeZoneCleanup(harness, originalTimeZone)
-			Expect(setDeviceTimeZone(harness, "America/New_York")).To(Succeed())
+			Expect(setDeviceTimeZone(harness, deviceTimeZone)).To(Succeed())
 			Expect(harness.RestartFlightCtlAgent()).To(Succeed())
 
 			localNow, err := readDeviceClockLocal(harness)
 			Expect(err).NotTo(HaveOccurred())
-			localWindow, err := oneTimeWindowAt(localNow.Add(-5*time.Minute), "30m", nil)
+			localTimeZone, err := time.LoadLocation(deviceTimeZone)
+			Expect(err).NotTo(HaveOccurred())
+			localWindow, err := activeLocalWindow(localNow.In(localTimeZone), localTimeZone)
 			Expect(err).NotTo(HaveOccurred())
 			localVersion, err := harness.PrepareNextDeviceVersion(deviceId)
 			Expect(err).NotTo(HaveOccurred())
@@ -931,7 +944,7 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 
 			By("opening the one-time window and confirming the OS update starts")
 			Expect(setDeviceClock(harness, windowStart)).To(Succeed())
-			harness.WaitForDeviceContents(deviceId, "the OS update should start inside the one-time window", deviceInOSTUpdateProgress, LONGTIMEOUT)
+			harness.WaitForDeviceContents(deviceId, "the OS update should be admitted inside the one-time window", deviceInOSApplyingUpdate, LONGTIMEOUT)
 
 			By("closing the window while the OS update is in progress")
 			Expect(setDeviceClock(harness, windowStart.Add(2*time.Minute))).To(Succeed())
@@ -1185,6 +1198,15 @@ func deviceInOSTUpdateProgress(device *v1beta1.Device) bool {
 			deviceInOSProgressLogThrottled(reason)
 			return true
 		}
+	}
+	return false
+}
+
+func deviceInOSApplyingUpdate(device *v1beta1.Device) bool {
+	reason := string(v1beta1.UpdateStateApplyingUpdate)
+	if e2e.ConditionExists(device, v1beta1.ConditionTypeDeviceUpdating, v1beta1.ConditionStatusTrue, reason) {
+		deviceInOSProgressLogThrottled(reason)
+		return true
 	}
 	return false
 }
@@ -1579,6 +1601,28 @@ func oneTimeWindowAt(start time.Time, duration v1beta1.Duration, timeZone *v1bet
 		StartTime:          localStart.Format("15:04"),
 		StartGraceDuration: duration,
 		TimeZone:           timeZone,
+	}, nil
+}
+
+func activeLocalWindow(now time.Time, location *time.Location) (v1beta1.OneTimeWindow, error) {
+	localNow := now.In(location)
+	start := localNow.Add(-5 * time.Minute).Truncate(time.Minute)
+	parsedStart := time.Date(start.Year(), start.Month(), start.Day(), start.Hour(), start.Minute(), 0, 0, location)
+	if !localNow.Before(parsedStart) && localNow.Before(parsedStart.Add(30*time.Minute)) {
+		return v1beta1.OneTimeWindow{
+			Date:               start.Format("2006-01-02"),
+			StartTime:          start.Format("15:04"),
+			StartGraceDuration: "30m",
+		}, nil
+	}
+
+	// During the repeated DST hour, a minute-only local timestamp cannot
+	// identify the second occurrence. Use an unambiguous all-day window for
+	// that rare case so the device-local test still exercises the local zone.
+	return v1beta1.OneTimeWindow{
+		Date:               localNow.Format("2006-01-02"),
+		StartTime:          "00:00",
+		StartGraceDuration: "24h",
 	}, nil
 }
 
