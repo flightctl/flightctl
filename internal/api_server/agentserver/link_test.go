@@ -12,6 +12,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/agentlink"
 	"github.com/flightctl/flightctl/internal/agentlink/protocol"
+	"github.com/flightctl/flightctl/internal/agentlink/wirepb"
 	fcmiddleware "github.com/flightctl/flightctl/internal/api_server/middleware"
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/kvstore"
@@ -263,8 +264,11 @@ func TestAgentLinkAnswersUnimplementedMethod(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 	defer func() { _ = resp.Body.Close() }()
 
-	request := `{"v":1,"kind":"request","origin":"agent","id":"a1","method":"service.something","params":{}}`
-	require.NoError(conn.WriteMessage(websocket.TextMessage, []byte(request)))
+	request, err := protocol.EncodeRequest("a1", &wirepb.Request{Kind: &wirepb.Request_Log{
+		Log: &wirepb.LogRequest{Source: &wirepb.LogRequest_Journal{Journal: &wirepb.JournalParams{}}},
+	}})
+	require.NoError(err)
+	require.NoError(conn.WriteMessage(websocket.BinaryMessage, request))
 
 	require.NoError(conn.SetReadDeadline(time.Now().Add(5 * time.Second)))
 	_, data, err := conn.ReadMessage()
@@ -272,9 +276,9 @@ func TestAgentLinkAnswersUnimplementedMethod(t *testing.T) {
 
 	env, err := protocol.Decode(data)
 	require.NoError(err)
-	require.Equal(protocol.KindResult, env.Kind)
-	require.Equal("a1", env.ID)
-	require.Equal(protocol.ReasonMethodNotSupported, env.Status.Reason)
+	require.True(env.IsTerminal())
+	require.Equal("a1", env.RequestID)
+	require.Equal(protocol.CodeMethodNotSupported, env.Result().GetCode())
 }
 
 func TestAgentLinkReleasesItsRegistrationWhenTheLinkEnds(t *testing.T) {

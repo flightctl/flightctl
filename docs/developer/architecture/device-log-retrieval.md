@@ -5,10 +5,10 @@ describes the agent-side journal source: how a request's filters become a
 `journalctl` invocation, and how a page of lines is selected from what comes
 back.
 
-It is reached over the [agent link](agent-link.md), as the `device.logs.get`
-method the agent implements in the responder role. **No REST endpoint reaches
-it yet**: nothing selects a link for an HTTP caller and nothing forwards a
-result across replicas.
+It is reached over the [agent link](agent-link.md), as the `log` request arm
+the agent implements in the responder role. **No REST endpoint reaches it
+yet**: nothing selects a link for an HTTP caller and nothing forwards a result
+across replicas.
 
 ## Invocation
 
@@ -186,7 +186,7 @@ follow lifetime and not an inactivity timer.
 
 ## Over the agent link
 
-The method is `device.logs.get`: one `request` from the service, zero or more
+The arm is `log`: one `request` from the service, zero or more
 `data` messages from the agent, exactly one terminal `result`.
 
 ### Parameters
@@ -208,7 +208,7 @@ from returning under a new name and being quietly discarded.
 **This build serves the journal source and finite snapshots only.** `follow`
 and `source: "file"` decode — they are part of the schema — and are then
 refused with `RetrievalFailed`. Not `MethodNotSupported`: that reason is a
-verdict about the whole method, and the agent does implement it.
+verdict about the whole arm, and the agent does implement it.
 
 ### Concurrency
 
@@ -295,5 +295,5 @@ separates them for an operator.
 | `internal/agent/client/journalctl.go` | argv construction, unit-charset validation, timestamp normalization, stderr classification |
 | `internal/agent/device/logs/journal.go` | request validation, the collect-and-widen scan |
 | `internal/agent/device/logs/logs.go` | rendered-line splitting and the window, shared with the file source |
-| `internal/agentlink/devicelogs/` | the `device.logs.get` params and payload schema, shared by both ends |
-| `internal/agent/device/link/devicelogs.go` | the method handler: parameter mapping, chunking, reason mapping |
+| `internal/agentlink/devicelogs/` | the `log` arm's request and chunk semantics, shared by both ends |
+| `internal/agent/device/link/devicelogs.go` | the arm handler: parameter mapping, chunking, outcome mapping |
