@@ -121,11 +121,12 @@ func clearRenderedUpdatePolicy(harness *e2e.Harness, deviceID string) error {
 		return fmt.Errorf("get organization ID: %w", err)
 	}
 
-	query := fmt.Sprintf(
-		"UPDATE devices SET rendered_update_policy = NULL WHERE org_id = %s AND name = %s RETURNING name",
-		sqlStringLiteral(orgID),
-		sqlStringLiteral(deviceID),
-	)
+	// Clear only the rendered snapshot so the test can model an upgraded device
+	// without changing its desired spec through the API.
+	query := "WITH updated AS (" +
+		"UPDATE devices SET rendered_update_policy = NULL WHERE org_id = " + sqlStringLiteral(orgID) +
+		" AND name = " + sqlStringLiteral(deviceID) +
+		" RETURNING name) SELECT name FROM updated"
 	result, err := infra.QueryDB(setup.GetDefaultProviders(), query)
 	if err != nil {
 		return fmt.Errorf("clear rendered update policy for %s: %w", deviceID, err)

@@ -633,6 +633,19 @@ func TestIsReadyOneTimeWindows(t *testing.T) {
 			wantReady: false,
 		},
 		{
+			name:        "When the current time equals a one-time window grace period end it should be ready",
+			currentTime: time.Date(2026, 11, 16, 6, 0, 0, 0, utc),
+			updateSchedule: &v1beta1.UpdateSchedule{
+				TimeZone: lo.ToPtr("UTC"),
+				OneTimeWindows: lo.ToPtr([]v1beta1.OneTimeWindow{{
+					Date:               "2026-11-16",
+					StartTime:          "04:00",
+					StartGraceDuration: "2h",
+				}}),
+			},
+			wantReady: true,
+		},
+		{
 			name:        "When a one-time window uses a non-UTC timezone it should be evaluated in that timezone",
 			currentTime: time.Date(2026, 11, 16, 2, 30, 0, 0, utc), // 04:30 in Asia/Jerusalem
 			updateSchedule: &v1beta1.UpdateSchedule{
@@ -727,6 +740,23 @@ func TestOneTimeWindowTimeZoneOverrides(t *testing.T) {
 
 	now = time.Date(2026, 1, 1, 16, 30, 0, 0, time.UTC)
 	require.False(t, s.IsReady(logger), "neither window should be ready")
+}
+
+func TestScheduleParseRejectsNonexistentOneTimeWindowTime(t *testing.T) {
+	logger := log.NewPrefixLogger("test")
+	schedule := newSchedule(Update)
+
+	err := schedule.Parse(logger, &v1beta1.UpdateSchedule{
+		TimeZone: lo.ToPtr(v1beta1.TimeZone("UTC")),
+		OneTimeWindows: lo.ToPtr([]v1beta1.OneTimeWindow{{
+			Date:               "2026-03-08",
+			StartTime:          "02:30",
+			StartGraceDuration: "1h",
+			TimeZone:           lo.ToPtr(v1beta1.TimeZone("America/New_York")),
+		}}),
+	})
+
+	require.ErrorContains(t, err, "does not exist in time zone")
 }
 
 func TestScheduleParseRejectsNonPositiveGraceDuration(t *testing.T) {

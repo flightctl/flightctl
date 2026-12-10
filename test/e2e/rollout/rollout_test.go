@@ -148,7 +148,8 @@ var _ = Describe("Rollout Policies", Label("rollout"), func() {
 				},
 			}
 
-			fleetSpec := createFleetSpecWithoutDeviceSelection(lo.ToPtr(api.Percentage(SuccessThreshold)), deviceSpec)
+			batchSequence := api.BatchSequence{Sequence: &[]api.Batch{{Limit: intLimit(1)}}}
+			fleetSpec := createFleetSpec(batchSequence, lo.ToPtr(api.Percentage(SuccessThreshold)), deviceSpec)
 			updateTimeout := "30s"
 			fleetSpec.RolloutPolicy.DefaultUpdateTimeout = &updateTimeout
 			Expect(tc.harness.CreateOrUpdateTestFleet(fleetName, fleetSpec)).To(Succeed())
@@ -195,7 +196,8 @@ var _ = Describe("Rollout Policies", Label("rollout"), func() {
 				},
 			}
 
-			fleetSpec := createFleetSpecWithoutDeviceSelection(lo.ToPtr(api.Percentage(SuccessThreshold)), deviceSpec)
+			batchSequence := api.BatchSequence{Sequence: &[]api.Batch{{Limit: intLimit(1)}}}
+			fleetSpec := createFleetSpec(batchSequence, lo.ToPtr(api.Percentage(SuccessThreshold)), deviceSpec)
 			updateTimeout := "30s"
 			fleetSpec.RolloutPolicy.DefaultUpdateTimeout = &updateTimeout
 			Expect(tc.harness.CreateOrUpdateTestFleet(fleetName, fleetSpec)).To(Succeed())

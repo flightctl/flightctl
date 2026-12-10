@@ -198,9 +198,13 @@ func parseOneTimeWindow(window v1beta1.OneTimeWindow, scheduleLocation *time.Loc
 		return oneTimeWindow{}, fmt.Errorf("invalid time zone: %w", err)
 	}
 
-	start, err := time.ParseInLocation("2006-01-02 15:04", window.Date+" "+window.StartTime, location)
+	localDateTime := window.Date + " " + window.StartTime
+	start, err := time.ParseInLocation("2006-01-02 15:04", localDateTime, location)
 	if err != nil {
 		return oneTimeWindow{}, fmt.Errorf("invalid date/time: %w", err)
+	}
+	if start.Format("2006-01-02 15:04") != localDateTime {
+		return oneTimeWindow{}, fmt.Errorf("date/time %q does not exist in time zone %s", localDateTime, location)
 	}
 
 	graceDuration, err := time.ParseDuration(window.StartGraceDuration)

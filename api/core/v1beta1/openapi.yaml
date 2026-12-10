@@ -7985,7 +7985,10 @@ components:
         - type: object
           properties:
             timeZone:
-              $ref: '#/components/schemas/TimeZone'
+              allOf:
+                - $ref: '#/components/schemas/TimeZone'
+              description: Time zone identifiers follow the IANA format AREA/LOCATION, where AREA represents a continent or ocean, and LOCATION specifies a particular site within that area, for example America/New_York, Europe/Paris. Only unambiguous 3-character time zones are supported ("GMT", "UTC").
+              default: "Local"
             at:
               allOf:
                 - $ref: '#/components/schemas/CronExpression'
@@ -8039,7 +8042,6 @@ components:
     TimeZone:
       type: string
       description: Time zone identifiers follow the IANA format AREA/LOCATION, where AREA represents a continent or ocean, and LOCATION specifies a particular site within that area, for example America/New_York, Europe/Paris. Only unambiguous 3-character time zones are supported ("GMT", "UTC").
-      default: "Local"
     CronExpression:
       type: string
       description: 'Cron expression format for scheduling times.

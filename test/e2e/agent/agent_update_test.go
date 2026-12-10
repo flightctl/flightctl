@@ -608,18 +608,21 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			Expect(err).NotTo(HaveOccurred())
 
 			harness.WaitForDeviceContents(deviceId, "the expired one-time window should leave the device out of date", func(device *v1beta1.Device) bool {
-				return device.Status.Updated.Status == v1beta1.DeviceUpdatedStatusOutOfDate &&
+				return device != nil && device.Status != nil &&
+					device.Status.Updated.Status == v1beta1.DeviceUpdatedStatusOutOfDate &&
 					device.Status.Config.RenderedVersion == strconv.Itoa(activeVersion)
 			}, TIMEOUT)
 			harness.EnsureDeviceContents(deviceId, "the expired one-time window should not be retried", func(device *v1beta1.Device) bool {
-				return device.Status.Config.RenderedVersion == strconv.Itoa(activeVersion)
+				return device != nil && device.Status != nil &&
+					device.Status.Config.RenderedVersion == strconv.Itoa(activeVersion)
 			}, "45s")
 
 			device, err := harness.GetDevice(deviceId)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(device.Spec.UpdatePolicy).NotTo(BeNil())
 			Expect(device.Spec.UpdatePolicy.UpdateSchedule).NotTo(BeNil())
-			Expect(device.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows).To(HaveLen(1))
+			Expect(device.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows).NotTo(BeNil())
+			Expect(*device.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows).To(HaveLen(1))
 			Expect((*device.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows)[0]).To(Equal(expiredWindow))
 			Expect(currentVersion).To(BeNumerically("<", activeVersion))
 			Expect(expiredVersion).To(BeNumerically(">", activeVersion))
@@ -762,8 +765,10 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 					OneTimeWindows: &[]v1beta1.OneTimeWindow{window},
 				}
 			}
-			futureWindow := oneTimeWindowAt(deviceNow.Add(10*time.Minute), "5m", nil)
-			activeWindow := oneTimeWindowAt(deviceNow.Add(-5*time.Minute), "30m", nil)
+			futureWindow, err := oneTimeWindowAt(deviceNow.Add(10*time.Minute), "5m", nil)
+			Expect(err).NotTo(HaveOccurred())
+			activeWindow, err := oneTimeWindowAt(deviceNow.Add(-5*time.Minute), "30m", nil)
+			Expect(err).NotTo(HaveOccurred())
 
 			currentVersion, err := harness.GetCurrentDeviceRenderedVersion(deviceId)
 			Expect(err).NotTo(HaveOccurred())
@@ -812,7 +817,8 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			Expect(err).NotTo(HaveOccurred())
 
 			windowStart := deviceNow.UTC().Truncate(time.Minute).Add(5 * time.Minute)
-			window := oneTimeWindowAt(windowStart, "1m", nil)
+			window, err := oneTimeWindowAt(windowStart, "1m", nil)
+			Expect(err).NotTo(HaveOccurred())
 			timeZone := v1beta1.TimeZone("UTC")
 			schedule := &v1beta1.UpdateSchedule{
 				TimeZone:       &timeZone,
@@ -852,10 +858,12 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			Expect(err).NotTo(HaveOccurred())
 			registerDeviceTimeZoneCleanup(harness, originalTimeZone)
 			Expect(setDeviceTimeZone(harness, "America/New_York")).To(Succeed())
+			Expect(harness.RestartFlightCtlAgent()).To(Succeed())
 
 			localNow, err := readDeviceClockLocal(harness)
 			Expect(err).NotTo(HaveOccurred())
-			localWindow := oneTimeWindowAt(localNow.Add(-5*time.Minute), "30m", nil)
+			localWindow, err := oneTimeWindowAt(localNow.Add(-5*time.Minute), "30m", nil)
+			Expect(err).NotTo(HaveOccurred())
 			localVersion, err := harness.PrepareNextDeviceVersion(deviceId)
 			Expect(err).NotTo(HaveOccurred())
 			localConfig, err := newInlineConfigVersion(localVersion)
@@ -873,7 +881,8 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			By("verifying a schedule-level timezone is used when the window has no override")
 			scheduleTimeZone := v1beta1.TimeZone("UTC")
 			utcNow := localNow.UTC()
-			utcWindow := oneTimeWindowAt(utcNow.Add(-5*time.Minute), "30m", nil)
+			utcWindow, err := oneTimeWindowAt(utcNow.Add(-5*time.Minute), "30m", nil)
+			Expect(err).NotTo(HaveOccurred())
 			utcVersion, err := harness.PrepareNextDeviceVersion(deviceId)
 			Expect(err).NotTo(HaveOccurred())
 			utcConfig, err := newInlineConfigVersion(utcVersion)
@@ -904,7 +913,8 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			deviceNow, err := readDeviceClock(harness)
 			Expect(err).NotTo(HaveOccurred())
 			windowStart := deviceNow.UTC().Truncate(time.Minute).Add(5 * time.Minute)
-			window := oneTimeWindowAt(windowStart, "1m", nil)
+			window, err := oneTimeWindowAt(windowStart, "1m", nil)
+			Expect(err).NotTo(HaveOccurred())
 			timeZone := v1beta1.TimeZone("UTC")
 			schedule := &v1beta1.UpdateSchedule{TimeZone: &timeZone, OneTimeWindows: &[]v1beta1.OneTimeWindow{window}}
 
@@ -938,7 +948,8 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			Expect(err).NotTo(HaveOccurred())
 
 			windowStart := deviceNow.UTC().Truncate(time.Minute).Add(5 * time.Minute)
-			window := oneTimeWindowAt(windowStart, "1m", nil)
+			window, err := oneTimeWindowAt(windowStart, "1m", nil)
+			Expect(err).NotTo(HaveOccurred())
 			timeZone := v1beta1.TimeZone("UTC")
 			schedule := &v1beta1.UpdateSchedule{
 				TimeZone:       &timeZone,
@@ -969,8 +980,8 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 				return device.Status != nil && device.Status.Config.RenderedVersion == strconv.Itoa(currentVersion)
 			}, "30s")
 
-			By("moving to the exact inclusive end boundary")
-			Expect(setDeviceClock(harness, windowStart.Add(time.Minute))).To(Succeed())
+			By("moving just inside the inclusive end boundary")
+			Expect(setDeviceClock(harness, windowStart.Add(time.Minute-time.Second))).To(Succeed())
 			Expect(harness.WaitForDeviceNewRenderedVersion(deviceId, nextVersion)).To(Succeed())
 
 			By("verifying a later queued update is not admitted after the window ends")
@@ -1001,7 +1012,8 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			if !windowStart.After(deviceNow.Add(2 * time.Minute)) {
 				windowStart = windowStart.AddDate(0, 0, 1)
 			}
-			window := oneTimeWindowAt(windowStart, "2m", nil)
+			window, err := oneTimeWindowAt(windowStart, "2m", nil)
+			Expect(err).NotTo(HaveOccurred())
 			timeZone := v1beta1.TimeZone("UTC")
 			schedule := &v1beta1.UpdateSchedule{
 				TimeZone:       &timeZone,
@@ -1041,15 +1053,16 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			Expect(err).NotTo(HaveOccurred())
 			location, err := time.LoadLocation("America/New_York")
 			Expect(err).NotTo(HaveOccurred())
-			transitionDay, ok := nextTimezoneOffsetChange(deviceNow, location)
+			transition, ok := nextTimezoneOffsetChange(deviceNow, location)
 			if !ok {
 				Skip("America/New_York has no DST transition in the next year")
 			}
 
-			windowStart := time.Date(transitionDay.Year(), transitionDay.Month(), transitionDay.Day(), 1, 30, 0, 0, location)
+			windowStart := transition.In(location).Add(-30 * time.Minute)
 			windowTimeZone := v1beta1.TimeZone("America/New_York")
 			scheduleTimeZone := v1beta1.TimeZone("UTC")
-			window := oneTimeWindowAt(windowStart, "2h", &windowTimeZone)
+			window, err := oneTimeWindowAt(windowStart, "2h", &windowTimeZone)
+			Expect(err).NotTo(HaveOccurred())
 			schedule := &v1beta1.UpdateSchedule{
 				TimeZone:       &scheduleTimeZone,
 				OneTimeWindows: &[]v1beta1.OneTimeWindow{window},
@@ -1520,6 +1533,7 @@ func setDeviceTimeZone(harness *e2e.Harness, timeZone string) error {
 func registerDeviceTimeZoneCleanup(harness *e2e.Harness, timeZone string) {
 	DeferCleanup(func() {
 		Expect(setDeviceTimeZone(harness, timeZone)).To(Succeed())
+		Expect(harness.RestartFlightCtlAgent()).To(Succeed())
 	})
 }
 
@@ -1551,11 +1565,13 @@ func registerDeviceClockCleanup(harness *e2e.Harness) {
 	})
 }
 
-func oneTimeWindowAt(start time.Time, duration v1beta1.Duration, timeZone *v1beta1.TimeZone) v1beta1.OneTimeWindow {
+func oneTimeWindowAt(start time.Time, duration v1beta1.Duration, timeZone *v1beta1.TimeZone) (v1beta1.OneTimeWindow, error) {
 	localStart := start
 	if timeZone != nil {
 		location, err := time.LoadLocation(*timeZone)
-		Expect(err).NotTo(HaveOccurred())
+		if err != nil {
+			return v1beta1.OneTimeWindow{}, fmt.Errorf("load time zone %q: %w", *timeZone, err)
+		}
 		localStart = start.In(location)
 	}
 	return v1beta1.OneTimeWindow{
@@ -1563,17 +1579,32 @@ func oneTimeWindowAt(start time.Time, duration v1beta1.Duration, timeZone *v1bet
 		StartTime:          localStart.Format("15:04"),
 		StartGraceDuration: duration,
 		TimeZone:           timeZone,
-	}
+	}, nil
 }
 
 func nextTimezoneOffsetChange(from time.Time, location *time.Location) (time.Time, bool) {
-	_, previousOffset := from.In(location).Zone()
+	previousSample := from.In(location)
+	_, previousOffset := previousSample.Zone()
 	for day := 1; day <= 366; day++ {
 		candidate := from.AddDate(0, 0, day).In(location)
 		_, offset := candidate.Zone()
-		if offset != previousOffset {
-			return candidate, true
+		if offset == previousOffset {
+			previousSample = candidate
+			continue
 		}
+
+		low := previousSample
+		high := candidate
+		for high.Sub(low) > time.Second {
+			mid := low.Add(high.Sub(low) / 2)
+			_, midOffset := mid.In(location).Zone()
+			if midOffset == previousOffset {
+				low = mid
+			} else {
+				high = mid
+			}
+		}
+		return high, true
 	}
 	return time.Time{}, false
 }

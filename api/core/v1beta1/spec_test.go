@@ -25,6 +25,21 @@ func TestGetSpecIsCached(t *testing.T) {
 	require.Same(t, first, second)
 }
 
+func TestTimeZoneDefaultIsScopedToSchedules(t *testing.T) {
+	spec, err := GetSpec()
+	require.NoError(t, err)
+
+	timeZoneSchema := spec.Components.Schemas["TimeZone"].Value
+	require.Nil(t, timeZoneSchema.Default)
+
+	updateScheduleSchema := spec.Components.Schemas["UpdateSchedule"].Value
+	scheduleTimeZone := updateScheduleSchema.AllOf[0].Value.Properties["timeZone"].Value
+	require.Equal(t, "Local", scheduleTimeZone.Default)
+
+	oneTimeWindowSchema := spec.Components.Schemas["OneTimeWindow"].Value
+	require.Nil(t, oneTimeWindowSchema.Properties["timeZone"].Value.Default)
+}
+
 func TestRepositoryDevicePullAccessSchema(t *testing.T) {
 	spec, err := GetSpec()
 	require.NoError(t, err)
