@@ -18,13 +18,13 @@ const testBudget = 2 * time.Second
 
 func dataRecord(t *testing.T, payload wire.Payload) agentlink.Record {
 	t.Helper()
-	raw, err := wire.EncodePayload(payload)
+	raw, err := agentlink.EncodeLinkResponse(wire.EncodeResponse(payload))
 	require.NoError(t, err)
 	return agentlink.Record{Kind: agentlink.RecordData, Payload: raw}
 }
 
-func resultRecord(reason, message string) agentlink.Record {
-	return agentlink.Record{Kind: agentlink.RecordResult, Status: &protocol.Status{Reason: reason, Message: message}}
+func resultRecord(code protocol.Code, message string) agentlink.Record {
+	return agentlink.Record{Kind: agentlink.RecordResult, Status: agentlink.NewStatus(code, message)}
 }
 
 // recorded feeds a closed channel of records, which is what every retrieval
@@ -56,7 +56,7 @@ func TestOpenStreamErrorTiming(t *testing.T) {
 	t.Run("When the first message is a failure it should be reported before the header and open no stream", func(t *testing.T) {
 		closed := false
 		stream, status := openStream(context.Background(),
-			recorded(resultRecord(protocol.ReasonSourceNotFound, "no such unit")),
+			recorded(resultRecord(protocol.CodeSourceNotFound, "no such unit")),
 			func() { closed = true }, testBudget)
 
 		assert.Nil(t, stream, "a pre-header failure must not commit the response to 200")
@@ -69,7 +69,7 @@ func TestOpenStreamErrorTiming(t *testing.T) {
 		stream, status := openStream(context.Background(),
 			recorded(
 				dataRecord(t, wire.Payload{Content: "first line\n"}),
-				resultRecord(protocol.ReasonOK, ""),
+				resultRecord(protocol.CodeOK, ""),
 			),
 			func() {}, testBudget)
 
@@ -85,7 +85,7 @@ func TestOpenStreamErrorTiming(t *testing.T) {
 		stream, status := openStream(context.Background(),
 			recorded(
 				dataRecord(t, wire.Payload{Content: "partial\n"}),
-				resultRecord(protocol.ReasonRetrievalFailed, "journalctl exited with signal 9"),
+				resultRecord(protocol.CodeRetrievalFailed, "journalctl exited with signal 9"),
 			),
 			func() {}, testBudget)
 
@@ -105,7 +105,7 @@ func TestOpenStreamErrorTiming(t *testing.T) {
 		stream, status := openStream(context.Background(),
 			recorded(
 				dataRecord(t, wire.Payload{Content: "a lot of text\n"}),
-				resultRecord(protocol.ReasonResponseTooLarge, "the response would exceed the ceiling"),
+				resultRecord(protocol.CodeResponseTooLarge, "the response would exceed the ceiling"),
 			),
 			func() {}, testBudget)
 
@@ -124,7 +124,7 @@ func TestOpenStreamEmptySuccess(t *testing.T) {
 		// That is a success, so it must not present as 204 or as a 404 that a
 		// caller could not tell from a missing source.
 		stream, status := openStream(context.Background(),
-			recorded(resultRecord(protocol.ReasonOK, "")), func() {}, testBudget)
+			recorded(resultRecord(protocol.CodeOK, "")), func() {}, testBudget)
 
 		require.Equal(t, int32(http.StatusOK), status.Code)
 		require.NotNil(t, stream)
@@ -140,7 +140,7 @@ func TestOpenStreamEmptySuccess(t *testing.T) {
 			recorded(
 				dataRecord(t, wire.Payload{Content: "one\n"}),
 				dataRecord(t, wire.Payload{Content: "two\n"}),
-				resultRecord(protocol.ReasonOK, ""),
+				resultRecord(protocol.CodeOK, ""),
 			),
 			func() {}, testBudget)
 
@@ -160,7 +160,7 @@ func TestOpenStreamFlags(t *testing.T) {
 				dataRecord(t, wire.Payload{Content: "", BacklogComplete: true}),
 				dataRecord(t, wire.Payload{Content: "live\n", Rotated: true}),
 				dataRecord(t, wire.Payload{Content: "last\n", Truncated: true}),
-				resultRecord(protocol.ReasonOK, ""),
+				resultRecord(protocol.CodeOK, ""),
 			),
 			func() {}, testBudget)
 

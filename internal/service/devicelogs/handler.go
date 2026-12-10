@@ -10,12 +10,14 @@ import (
 	"github.com/flightctl/flightctl/internal/agentlink"
 	wire "github.com/flightctl/flightctl/internal/agentlink/devicelogs"
 	"github.com/flightctl/flightctl/internal/agentlink/protocol"
+	"github.com/flightctl/flightctl/internal/agentlink/wirepb"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/service/device"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
+	"google.golang.org/protobuf/proto"
 )
 
 // FirstMessageBudget bounds the wait for the agent's first message, measured
@@ -111,7 +113,7 @@ func (h *ServiceHandler) GetDeviceLogs(ctx context.Context, orgId uuid.UUID, nam
 		return nil, statusCapabilityUnsupported(name, device.Status.SystemInfo.AgentVersion)
 	}
 
-	encoded, err := wire.EncodeParams(params)
+	logRequest, err := wire.EncodeRequest(params)
 	if err != nil {
 		// The parameters passed validation, so failing to encode them is this
 		// service disagreeing with itself rather than anything the caller did.
@@ -119,7 +121,10 @@ func (h *ServiceHandler) GetDeviceLogs(ctx context.Context, orgId uuid.UUID, nam
 		return nil, domain.StatusInternalServerError("the log request could not be encoded")
 	}
 
-	session, err := h.dispatcher.Submit(ctx, orgId, name, wire.Method, encoded, traceContext(ctx))
+	session, err := h.dispatcher.Submit(ctx, orgId, name, &wirepb.Request{
+		Trace: traceContext(ctx),
+		Kind:  &wirepb.Request_Log{Log: logRequest},
+	})
 	if err != nil {
 		return nil, h.submitStatus(ctx, name, err)
 	}
@@ -282,7 +287,7 @@ func (s *Stream) Close() {
 
 // contentRecord decodes one data record's payload.
 func contentRecord(record agentlink.Record) (Record, domain.Status) {
-	payload, err := wire.UnmarshalPayload(record.Payload)
+	payload, err := linkContent(record)
 	if err != nil {
 		// A payload that cannot be read is a protocol violation scoped to
 		// this request, and a violation is never quietly upgraded into a
@@ -302,20 +307,43 @@ func terminalRecord(status domain.Status) Record {
 	return Record{Status: &status}
 }
 
-func isSuccess(status *protocol.Status) bool {
-	return status != nil && status.Reason == protocol.ReasonOK
+// linkContent reads one data record back into the log chunk the agent sent.
+func linkContent(record agentlink.Record) (*wire.Payload, error) {
+	resp, err := record.LinkResponse()
+	if err != nil {
+		return nil, err
+	}
+	log := resp.GetLog()
+	if log == nil {
+		return nil, fmt.Errorf("the record carries no log content")
+	}
+	return wire.DecodeResponse(log)
+}
+
+func isSuccess(status *agentlink.Status) bool {
+	return status != nil && status.ResultCode() == protocol.CodeOK
 }
 
 // traceContext carries the caller's span into the envelope, so the agent
 // parents its work on the request that asked for it rather than on the link
 // or the handshake, which outlive every request on them.
-func traceContext(ctx context.Context) map[string]string {
+func traceContext(ctx context.Context) *wirepb.TraceContext {
 	carrier := propagation.MapCarrier{}
 	otel.GetTextMapPropagator().Inject(ctx, carrier)
 	if len(carrier) == 0 {
 		return nil
 	}
-	return carrier
+	trace := &wirepb.TraceContext{}
+	if v, ok := carrier["traceparent"]; ok {
+		trace.Traceparent = proto.String(v)
+	}
+	if v, ok := carrier["tracestate"]; ok {
+		trace.Tracestate = proto.String(v)
+	}
+	if trace.Traceparent == nil && trace.Tracestate == nil {
+		return nil
+	}
+	return trace
 }
 
 // statusCallerGone reports that the caller's context ended before the outcome
@@ -324,10 +352,10 @@ func traceContext(ctx context.Context) map[string]string {
 // It is never rendered. The transport checks the request context before it
 // writes, because writing to a connection that is already gone would at best
 // be discarded and at worst be a header written after the body. It carries the
-// link's Cancelled reason, which for exactly this reason is not one of the
+// link's Cancelled name, which for exactly this reason is not one of the
 // reasons a caller can ever receive.
 func statusCallerGone() domain.Status {
-	return domain.NewFailureStatus(statusCodeClientClosedRequest, protocol.ReasonCancelled,
+	return domain.NewFailureStatus(statusCodeClientClosedRequest, reasonCancelled,
 		"the caller is no longer present")
 }
 
