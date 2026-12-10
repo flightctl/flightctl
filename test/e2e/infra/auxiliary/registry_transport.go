@@ -34,9 +34,46 @@ func (e AnonymousEndpoint) Terminate() error {
 
 // StartAnonymousEndpoint publishes a temporary listener on a dynamically assigned port.
 func (r *Registry) StartAnonymousEndpoint(ctx context.Context, useTLS bool) (AnonymousEndpoint, error) {
+	endpoint, ca, err := r.startRegistryListener(ctx, useTLS, false)
+	return AnonymousEndpoint{RegistryEndpoint: endpoint, CA: ca}, err
+}
+
+// PrivateTLSListener is a spec-owned registry listener with its own port and CA.
+type PrivateTLSListener struct {
+	AuthenticatedEndpoint
+	CA []byte
+}
+
+// Terminate removes the temporary listener while retaining the shared backend.
+func (e PrivateTLSListener) Terminate() error {
+	return testcontainers.TerminateContainer(e.container)
+}
+
+// StartPrivateTLSListener starts a second TLS endpoint requiring fixture credentials.
+func (r *Registry) StartPrivateTLSListener(ctx context.Context) (PrivateTLSListener, error) {
+	endpoint, ca, err := r.startRegistryListener(ctx, true, true)
+	if err != nil {
+		return PrivateTLSListener{}, err
+	}
+	_, port, err := net.SplitHostPort(endpoint.HostPort)
+	if err != nil {
+		return PrivateTLSListener{}, errors.Join(err, testcontainers.TerminateContainer(endpoint.container))
+	}
+	return PrivateTLSListener{
+		AuthenticatedEndpoint: AuthenticatedEndpoint{
+			RegistryEndpoint: endpoint, Port: port,
+			Username: defaultAuthUsername, Password: defaultAuthPassword,
+			AlternateUsername: alternateAuthUsername, AlternatePassword: alternateAuthPassword,
+		},
+		CA: ca,
+	}, nil
+}
+
+// startRegistryListener proxies the shared backend through a dynamically mapped port.
+func (r *Registry) startRegistryListener(ctx context.Context, useTLS, requireAuth bool) (RegistryEndpoint, []byte, error) {
 	host := GetHostIP()
 	readiness := wait.ForHTTP("/v2/").WithPort(privateRegistryPort)
-	conf := generateNginxConf(net.JoinHostPort(r.Host, r.Port), useTLS, false)
+	conf := generateNginxConf(net.JoinHostPort(r.Host, r.Port), useTLS, requireAuth)
 	req := testcontainers.ContainerRequest{
 		Image:        privateRegistryNginxImage,
 		ExposedPorts: []string{privateRegistryPort},
@@ -45,13 +82,20 @@ func (r *Registry) StartAnonymousEndpoint(ctx context.Context, useTLS bool) (Ano
 		},
 		WaitingFor: readiness,
 	}
+	if requireAuth {
+		users := generateHtpasswd(defaultAuthUsername, defaultAuthPassword) + generateHtpasswd(alternateAuthUsername, alternateAuthPassword)
+		req.Files = append(req.Files, testcontainers.ContainerFile{
+			Reader: strings.NewReader(users), ContainerFilePath: "/auth/htpasswd", FileMode: 0644,
+		})
+		readiness.WithBasicAuth(defaultAuthUsername, defaultAuthPassword)
+	}
 	var ca []byte
 	if useTLS {
 		var cert, key []byte
 		var err error
 		ca, cert, key, err = newRegistryListenerTLS(host)
 		if err != nil {
-			return AnonymousEndpoint{}, err
+			return RegistryEndpoint{}, nil, err
 		}
 		req.Files = append(req.Files,
 			testcontainers.ContainerFile{Reader: bytes.NewReader(cert), ContainerFilePath: "/certs/registry.crt", FileMode: 0644},
@@ -67,16 +111,13 @@ func (r *Registry) StartAnonymousEndpoint(ctx context.Context, useTLS bool) (Ano
 	}
 	container, err := containers.GenericStart(ctx, req, false, WithNetwork(network), WithHostAccess())
 	if err != nil {
-		return AnonymousEndpoint{}, errors.Join(err, testcontainers.TerminateContainer(container))
+		return RegistryEndpoint{}, nil, errors.Join(err, testcontainers.TerminateContainer(container))
 	}
 	port, err := container.MappedPort(ctx, privateRegistryPort)
 	if err != nil {
-		return AnonymousEndpoint{}, errors.Join(err, testcontainers.TerminateContainer(container))
+		return RegistryEndpoint{}, nil, errors.Join(err, testcontainers.TerminateContainer(container))
 	}
-	return AnonymousEndpoint{
-		RegistryEndpoint: RegistryEndpoint{HostPort: net.JoinHostPort(host, port.Port()), container: container},
-		CA:               ca,
-	}, nil
+	return RegistryEndpoint{HostPort: net.JoinHostPort(host, port.Port()), container: container}, ca, nil
 }
 
 // newRegistryListenerTLS creates an independent CA and issues a server certificate for the listener's DNS name or IP address.
