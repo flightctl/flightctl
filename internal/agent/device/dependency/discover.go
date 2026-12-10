@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"time"
 
@@ -299,13 +300,23 @@ func (m *prefetchManager) criSourceReferences(ctx context.Context, cri *client.C
 	// Cache local lookups before starting the remote inspection budget.
 	localDigests := make(map[string]string)
 	if runtimeErr == nil && runtimeInfo.Name == client.CRIRuntimeContainerd {
-		for _, repositoryDigest := range repositoryDigests {
+		remaining := maps.Clone(wanted)
+		for digest := range sourceRefs {
+			delete(remaining, digest)
+		}
+		for i, repositoryDigest := range repositoryDigests {
 			localDigest, err := cri.ContainerdImagePlatformDigest(ctx, runtimeInfo.Endpoint, repositoryDigest, opts...)
 			if err != nil {
 				m.log.Debugf("Could not inspect local containerd image %q for delta sources: %v", repositoryRefs[repositoryDigest], err)
 				continue
 			}
 			localDigests[repositoryDigest] = localDigest
+			delete(remaining, localDigest)
+			if len(remaining) == 0 {
+				// This prefix covers all sources and preserves earlier remote candidates.
+				repositoryDigests = repositoryDigests[:i+1]
+				break
+			}
 		}
 	}
 
