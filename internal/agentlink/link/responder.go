@@ -1,10 +1,10 @@
 package link
 
 import (
-	"encoding/json"
 	"errors"
 
 	"github.com/flightctl/flightctl/internal/agentlink/protocol"
+	"github.com/flightctl/flightctl/internal/agentlink/wirepb"
 )
 
 // responder is the Responder handed to a handler. It is scoped to one
@@ -17,17 +17,18 @@ type responder struct {
 
 var errOutcomeFixed = errors.New("link: request outcome is already fixed")
 
-// Data enqueues one data message for this request.
+// Data enqueues one non-terminal response for this request.
 //
-// data and result are distinct kinds, so a failing result can never arrive
-// fused to payload bytes. The draining check, the resultSent check and the
-// enqueue are all under e.mu so Data cannot follow a committed Result on
-// overlap and cannot land after the writer barrier.
-func (r *responder) Data(payload json.RawMessage) error {
+// Content and result are distinct arms, so a failing outcome can never arrive
+// fused to payload bytes; EncodeResponse refuses a terminal result outright.
+// The draining check, the resultSent check and the enqueue are all under e.mu
+// so Data cannot follow a committed Result on overlap and cannot land after
+// the writer barrier.
+func (r *responder) Data(resp *wirepb.Response) error {
 	if r.state.resultSent.Load() {
 		return errOutcomeFixed
 	}
-	data, err := protocol.EncodeData(r.key.origin, r.key.id, payload)
+	data, err := protocol.EncodeResponse(string(r.key), resp)
 	if err != nil {
 		return err
 	}
@@ -35,8 +36,8 @@ func (r *responder) Data(payload json.RawMessage) error {
 }
 
 // Result fixes this request's outcome. Only the first call takes effect.
-func (r *responder) Result(reason, message string) error {
-	return r.endpoint.sendResultOnce(r.key, r.state, reason, message)
+func (r *responder) Result(code protocol.Code, message string) error {
+	return r.endpoint.sendResultOnce(r.key, r.state, code, message)
 }
 
 // ringSet is a bounded set with first-in-first-out eviction. It holds the

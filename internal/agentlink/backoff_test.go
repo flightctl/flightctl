@@ -34,7 +34,7 @@ func TestRepeatedRefusalDoesNotFloodTheRequestStream(t *testing.T) {
 	submitCtx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
 
-	_, err = f.dispatcher.Submit(submitCtx, testOrg, testDevice, "device.logs.get", nil, nil)
+	_, err = f.dispatcher.Submit(submitCtx, testOrg, testDevice, logRequest())
 	require.Error(t, err, "a device whose link is never held must not start a request")
 	assert.NotErrorIs(t, err, ErrOverloaded,
 		"a single caller's retries must not fill the shared stream and report it as capacity")
