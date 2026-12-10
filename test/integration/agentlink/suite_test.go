@@ -36,6 +36,7 @@ import (
 	"github.com/flightctl/flightctl/internal/agentlink/devicelogs"
 	"github.com/flightctl/flightctl/internal/agentlink/link"
 	"github.com/flightctl/flightctl/internal/agentlink/protocol"
+	"github.com/flightctl/flightctl/internal/agentlink/wirepb"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/gorilla/websocket"
 	. "github.com/onsi/ginkgo/v2"
@@ -270,10 +271,10 @@ func newLinkPair(opts ...logs.JournalOption) *linkPair {
 			return
 		}
 		// Handlers is nil on this side on purpose: the service implements no
-		// method in the responder role, so an agent-originated request --
-		// including device.logs.get -- is answered with MethodNotSupported.
+		// arm in the responder role, so an agent-originated request --
+		// including the log arm -- is answered with MethodNotSupported.
 		serviceEnded <- link.Serve(serviceCtx, conn, link.Config{
-			Role:           protocol.OriginService,
+			Role:           protocol.RoleService,
 			Handlers:       nil,
 			Log:            logger,
 			ShutdownBudget: 250 * time.Millisecond,
@@ -290,7 +291,7 @@ func newLinkPair(opts ...logs.JournalOption) *linkPair {
 	agentEnded := make(chan error, 1)
 	go func() {
 		agentEnded <- link.Serve(agentCtx, conn, link.Config{
-			Role:           protocol.OriginAgent,
+			Role:           protocol.RoleAgent,
 			Handlers:       devicelink.Handlers(journal, devicelink.NewFileSource(prefixed), prefixed),
 			Log:            logger,
 			ShutdownBudget: 250 * time.Millisecond,
@@ -319,10 +320,10 @@ func newLinkPair(opts ...logs.JournalOption) *linkPair {
 // outcome is everything one request produced.
 type outcome struct {
 	payloads []devicelogs.Payload
-	status   *protocol.Status
+	result   *wirepb.Result
 }
 
-// content is the log text the caller reconstitutes. Message boundaries are
+// content is the log text the caller reconstitutes. Chunk boundaries are
 // invisible to it, which is the point: concatenating is all a reader does.
 func (o outcome) content() string {
 	var b strings.Builder
@@ -343,20 +344,20 @@ func drain(o *link.Originated) outcome {
 		select {
 		case ev, ok := <-o.Events():
 			if !ok {
-				Expect(result.status).ToNot(BeNil(), "the event channel closed without a terminal result")
+				Expect(result.result).ToNot(BeNil(), "the event channel closed without a terminal result")
 				return result
 			}
-			switch ev.Kind {
-			case protocol.KindData:
-				payload, err := devicelogs.DecodePayload(ev.Payload)
+			switch {
+			case ev.IsTerminal():
+				Expect(result.result).To(BeNil(), "a request's outcome is fixed exactly once")
+				result.result = ev.Result()
+			case ev.Log() != nil:
+				payload, err := devicelogs.DecodeResponse(ev.Log())
 				Expect(err).ToNot(HaveOccurred())
-				Expect(result.status).To(BeNil(), "data arrived after the outcome was fixed")
+				Expect(result.result).To(BeNil(), "content arrived after the outcome was fixed")
 				result.payloads = append(result.payloads, *payload)
-			case protocol.KindResult:
-				Expect(result.status).To(BeNil(), "a request's outcome is fixed exactly once")
-				result.status = ev.Status
 			default:
-				Fail("unexpected event kind " + string(ev.Kind))
+				Fail("unexpected event carrying no known response arm")
 			}
 		case <-deadline:
 			Fail("timed out waiting for a request to reach a terminal result")
@@ -364,19 +365,20 @@ func drain(o *link.Originated) outcome {
 	}
 }
 
-// originate sends one device.logs.get from the service without waiting for it.
+// originate sends one log request from the service without waiting for it.
 func (p *linkPair) originate(id string, params *devicelogs.Params) *link.Originated {
 	GinkgoHelper()
 
-	raw, err := devicelogs.EncodeParams(params)
+	logReq, err := devicelogs.EncodeRequest(params)
 	Expect(err).ToNot(HaveOccurred())
 
-	originated, err := p.service.Originate(id, devicelogs.Method, raw, nil)
+	originated, err := p.service.Originate(id, &wirepb.Request{
+		Kind: &wirepb.Request_Log{Log: logReq}})
 	Expect(err).ToNot(HaveOccurred())
 	return originated
 }
 
-// request originates one device.logs.get from the service and drains it.
+// request originates one log request from the service and drains it.
 func (p *linkPair) request(id string, params *devicelogs.Params) outcome {
 	GinkgoHelper()
 	return drain(p.originate(id, params))
@@ -389,13 +391,13 @@ type session struct {
 
 	mu        sync.Mutex
 	payloads  []devicelogs.Payload
-	status    *protocol.Status
+	result    *wirepb.Result
 	decodeErr error
 
 	done chan struct{}
 }
 
-// begin originates one device.logs.get and collects its events in the
+// begin originates one log request and collects its events in the
 // background.
 func (p *linkPair) begin(id string, params *devicelogs.Params) *session {
 	GinkgoHelper()
@@ -405,20 +407,20 @@ func (p *linkPair) begin(id string, params *devicelogs.Params) *session {
 		defer close(s.done)
 		for ev := range s.o.Events() {
 			s.mu.Lock()
-			switch ev.Kind {
-			case protocol.KindData:
+			switch {
+			case ev.IsTerminal():
+				s.result = ev.Result()
+			case ev.Log() != nil:
 				// Gomega may not assert off the main goroutine, so a decode
 				// fault is recorded and checked where the spec runs.
-				payload, err := devicelogs.DecodePayload(ev.Payload)
+				payload, err := devicelogs.DecodeResponse(ev.Log())
 				if err != nil {
 					s.decodeErr = err
 				} else {
 					s.payloads = append(s.payloads, *payload)
 				}
-			case protocol.KindResult:
-				s.status = ev.Status
 			}
-			finished := s.status != nil
+			finished := s.result != nil
 			s.mu.Unlock()
 			if finished {
 				return
@@ -447,12 +449,12 @@ func (s *session) payloadAt(i int) devicelogs.Payload {
 func (s *session) finished() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.status != nil
+	return s.result != nil
 }
 
 func (s *session) cancel() {
 	GinkgoHelper()
-	Expect(s.o.Cancel(protocol.ReasonCancelled, "client disconnected")).To(Succeed())
+	Expect(s.o.Cancel("Cancelled", "client disconnected")).To(Succeed())
 }
 
 // await waits for the terminal result and returns everything the request
@@ -467,8 +469,8 @@ func (s *session) await() outcome {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	Expect(s.decodeErr).ToNot(HaveOccurred())
-	Expect(s.status).ToNot(BeNil(), "the event channel closed without a terminal result")
-	return outcome{payloads: append([]devicelogs.Payload(nil), s.payloads...), status: s.status}
+	Expect(s.result).ToNot(BeNil(), "the event channel closed without a terminal result")
+	return outcome{payloads: append([]devicelogs.Payload(nil), s.payloads...), result: s.result}
 }
 
 // journalParams is the common case: a journal read with no filters.
