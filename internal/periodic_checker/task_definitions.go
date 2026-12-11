@@ -238,13 +238,15 @@ func (e *LabelMappingScanExecutor) Execute(ctx context.Context, _ logrus.FieldLo
 type PackageModeTemplateMigrationExecutor struct {
 	log        logrus.FieldLogger
 	fleetSvc   fleetservice.Service
+	deviceSvc  deviceservice.Service
 	checkpoint checkpointservice.Service
 	config     *config.Config
 }
 
 func (e *PackageModeTemplateMigrationExecutor) Execute(ctx context.Context, _ logrus.FieldLogger, orgID uuid.UUID) {
 	taskCtx := createTaskContext(ctx, PeriodicTaskTypePackageModeTemplateMigration)
-	task, err := packagemode.NewPackageModeFleetTemplateMigrationTask(e.fleetSvc, e.checkpoint, packageModeTemplateMigrationConfigFromConfig(e.config), e.log)
+	task, err := packagemode.NewPackageModeFleetTemplateMigrationTask(e.fleetSvc, e.checkpoint, packageModeTemplateMigrationConfigFromConfig(e.config), e.log,
+		packagemode.WithPackageModeMemberProbe(e.deviceSvc))
 	if err != nil {
 		e.log.WithError(err).Error("Failed to create package-mode fleet template migration task")
 		return
@@ -497,6 +499,7 @@ func InitializeTaskExecutors(
 		PeriodicTaskTypePackageModeTemplateMigration: &PackageModeTemplateMigrationExecutor{
 			log:        log.WithField("pkg", "package-mode-fleet-template-migration"),
 			fleetSvc:   fleetSvc,
+			deviceSvc:  deviceSvc,
 			checkpoint: checkpointSvc,
 			config:     cfg,
 		},
