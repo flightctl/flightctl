@@ -39,7 +39,7 @@ var _ = Describe("Registry file recovery", Serial, func() {
 			Expect(os.Mkdir(certs, 0o700)).To(Succeed())
 			Expect(os.WriteFile(filepath.Join(certs, "ca.crt"), ca, 0o600)).To(Succeed())
 			tlsImage := tlsEndpoint + "/" + trustRepo + ":latest"
-			tlsSubject := tlsEndpoint + "/" + trustRepo + "@" + publishAnonymous(ctx, work, tlsImage, "--cert-dir", certs)
+			tlsSubject := tlsEndpoint + "/" + trustRepo + "@" + publishTestImage(ctx, work, tlsImage, "--cert-dir", certs)
 
 			logger := log.NewPrefixLogger("registry-recovery-it")
 			backoff := poll.Config{BaseDelay: 20 * time.Millisecond, Factor: 1, MaxSteps: 1}
@@ -152,7 +152,7 @@ var _ = Describe("Registry file recovery", Serial, func() {
 
 			setStorage(work, "preparation")
 			pullOpts := resolver.Options(dependency.PullConfigSpec{
-				Paths: registryconfig.ContainerAuthPaths(account.HomeDir), UseGenerated: true,
+				Paths: registryconfig.ContainerAuthPaths(account.HomeDir), UseDeliveredRegistryConfig: true,
 				OptionFn: func(path string) client.ClientOption {
 					if stage == "" {
 						Expect(path).To(Equal(authPath))
@@ -252,7 +252,7 @@ var _ = Describe("Registry file recovery", Serial, func() {
 		Expect(restarted.BeforeUpdate(ctx, v10, v12)).To(Succeed())
 		setStorage(work, "selected")
 		options := resolver.Options(dependency.PullConfigSpec{
-			Paths: paths, UseGenerated: true,
+			Paths: paths, UseDeliveredRegistryConfig: true,
 			OptionFn: func(path string) client.ClientOption {
 				if path == paths[0] {
 					path = rw.PathFor(path)

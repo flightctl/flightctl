@@ -81,7 +81,7 @@ func (m *manager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.De
 			continue
 		}
 		file := plan.files[path]
-		if file.kind != kindAuth {
+		if !file.kind.isAuth() {
 			// Pulls receive policy as explicit client options and find
 			// certificates installed at their native paths.
 			continue
@@ -191,8 +191,11 @@ func (m *manager) stage(file output) (*stagedOutput, error) {
 	if err := dir.Revalidate(); err != nil {
 		return nil, err
 	}
-	owner := fileio.Ownership{UID: file.account.UID, GID: file.account.GID}
-	if err := dir.ReplaceFileDurable(authName, file.data, authMode, fileio.WithOwner(owner)); err != nil {
+	var opts []fileio.ReplaceOption
+	if owner := file.owner(); owner != nil {
+		opts = append(opts, fileio.WithOwner(*owner))
+	}
+	if err := dir.ReplaceFileDurable(authName, file.data, authMode, opts...); err != nil {
 		return nil, err
 	}
 	return &stagedOutput{output: file, path: rw.PathFor(filepath.Join(dir.Path(), authName))}, nil
