@@ -1588,12 +1588,17 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 	if blockedMessage != "" {
 		return domain.NewFailureStatus(http.StatusConflict, unsupportedCapabilitiesReason, blockedMessage)
 	}
-	if renderedVersion != "" && h.renderedVersions != nil {
-		if err := h.renderedVersions.StoreAndNotify(ctx, orgId, name, renderedVersion); err != nil {
-			h.log.Errorf("Failed to publish rendered device %s/%s: %v", orgId, name, err)
-		}
-	}
+	h.publishRenderedVersion(ctx, orgId, name, renderedVersion)
 	return domain.StatusOK()
+}
+
+func (h *DeviceServiceHandler) publishRenderedVersion(ctx context.Context, orgId uuid.UUID, name, version string) {
+	if version == "" || h.renderedVersions == nil {
+		return
+	}
+	if err := h.renderedVersions.StoreAndNotify(ctx, orgId, name, version); err != nil {
+		h.log.Errorf("Failed to publish rendered device %s/%s: %v", orgId, name, err)
+	}
 }
 
 func shouldPublishRenderedDevice(device *domain.Device, recovering, forceUpdate, capabilityRecheck bool) bool {
