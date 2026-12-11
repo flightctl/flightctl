@@ -65,6 +65,7 @@ type AgentServer struct {
 	tlsConfig                *tls.Config
 	agentGrpcServer          *AgentGrpcServer
 	policyHub                *rendered.FirmwarePolicyHub
+	stopHealthchecks         func()
 	deviceSvc                deviceservice.Service
 	enrollmentRequestSvc     enrollmentrequestservice.Service
 	csrSvc                   certificatesigningrequestservice.Service
@@ -149,9 +150,22 @@ func (s *AgentServer) init(ctx context.Context) error {
 		return fmt.Errorf("initialize firmware policy notifications: %w", err)
 	}
 
+	versions, err := rendered.NewVersionManager(ctx, s.kvStore, s.queuesProvider, time.Duration(s.cfg.Service.RenderedWaitTimeout), s.log)
+	if err != nil {
+		return fmt.Errorf("initialize rendered version manager: %w", err)
+	}
+	if err := versions.Start(ctx); err != nil {
+		return fmt.Errorf("start rendered version manager: %w", err)
+	}
+	healthchecks, err := healthchecker.New(deviceStore, s.log)
+	if err != nil {
+		return fmt.Errorf("initialize health checker: %w", err)
+	}
+	s.stopHealthchecks = healthchecks.Start(ctx)
 	s.deviceSvc = deviceservice.WrapWithTracing(
-		deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventsSvc, s.kvStore, s.cfg.Service.AgentEndpointAddress, s.log, deviceservice.WithApprovedDescriptorProvider(updaterProvider), deviceservice.WithFirmwarePolicy(updaterProvider, s.policyHub, 0)))
-	healthchecker.HealthChecks.Initialize(ctx, s.deviceSvc, s.log)
+		deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventsSvc, s.kvStore, s.cfg.Service.AgentEndpointAddress, s.log,
+			deviceservice.WithApprovedDescriptorProvider(updaterProvider), deviceservice.WithFirmwarePolicy(updaterProvider, s.policyHub, 0),
+			deviceservice.WithRenderedVersions(versions), deviceservice.WithHealthchecks(healthchecks)))
 	ehPolicyStore := enrollmenthookpolicystore.NewStore(s.db, s.log.WithField("pkg", "enrollmenthookpolicy-store"))
 	ehPolicySvc := enrollmenthookpolicyservice.WrapWithTracing(
 		enrollmenthookpolicyservice.NewServiceHandler(ehPolicyStore, eventsSvc, s.log))
@@ -193,7 +207,7 @@ func (s *AgentServer) init(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	s.agentGrpcServer, err = NewAgentGrpcServer(s.log, s.cfg, s.ca, s.enrollmentRequestSvc, s.deviceSvc, s.enrollmentAuthMiddleware)
+	s.agentGrpcServer, err = NewAgentGrpcServer(s.log, s.cfg, s.ca, s.enrollmentRequestSvc, s.deviceSvc, s.enrollmentAuthMiddleware, versions)
 	if err != nil {
 		return err
 	}
@@ -217,6 +231,9 @@ func (s *AgentServer) Stop() {
 	if s.enrollmentAuthMiddleware != nil {
 		s.enrollmentAuthMiddleware.Stop()
 	}
+	if s.stopHealthchecks != nil {
+		s.stopHealthchecks()
+	}
 	if s.kvStore != nil {
 		s.kvStore.Close()
 	}
@@ -238,15 +255,23 @@ func (s *AgentServer) Run(ctx context.Context) error {
 
 	httpAPIHandler, err := s.prepareHTTPHandler(ctx)
 	if err != nil {
+		s.Stop()
 		return err
 	}
 
 	handler := grpcMuxHandlerFunc(s.agentGrpcServer.server, httpAPIHandler, s.log)
 	srv := fcmiddleware.NewHTTPServerWithTLSContext(handler, s.log, s.cfg.Service.AgentEndpointAddress, s.cfg)
 
+	serveCtx, cancelServe := context.WithCancel(ctx)
+	done := make(chan struct{})
+	defer func() {
+		cancelServe()
+		<-done
+	}()
 	go func() {
-		<-ctx.Done()
-		s.log.Println("Shutdown signal received:", ctx.Err())
+		defer close(done)
+		<-serveCtx.Done()
+		s.log.Println("Shutdown signal received:", serveCtx.Err())
 		ctxTimeout, cancel := context.WithTimeout(context.Background(), apiserver.GracefulShutdownTimeout)
 		defer cancel()
 

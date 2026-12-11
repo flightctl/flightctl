@@ -8,7 +8,6 @@ import (
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
-	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	dependencyrefservice "github.com/flightctl/flightctl/internal/service/dependencyref"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
@@ -39,13 +38,7 @@ import (
 	"gorm.io/gorm"
 )
 
-var (
-	suiteCtx      context.Context
-	redisHost     string
-	redisPort     uint
-	redisPassword domain.SecureString
-	redisCleanup  func()
-)
+var suiteCtx context.Context
 
 func TestController(t *testing.T) {
 	RegisterFailHandler(Fail)
@@ -55,17 +48,6 @@ func TestController(t *testing.T) {
 var _ = BeforeSuite(func() {
 	suiteCtx = testutil.InitSuiteTracerForGinkgo("Tasks Suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
-
-	var err error
-	redisHost, redisPort, redisPassword, redisCleanup, err = testdb.CreateTestRedis(
-		suiteCtx, flightlog.InitLogs())
-	Expect(err).NotTo(HaveOccurred())
-})
-
-var _ = AfterSuite(func() {
-	if redisCleanup != nil {
-		redisCleanup()
-	}
 })
 
 var _ = Describe("FleetRollout", func() {
@@ -112,6 +94,7 @@ var _ = Describe("FleetRollout", func() {
 		mockQueueProducer = queues.NewMockQueueProducer(ctrl)
 		mockQueueProducer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 		workerClient = worker_client.NewWorkerClient(mockQueueProducer, log)
+		redisHost, redisPort, redisPassword := testutil.StartSpecRedis(ctx, log)
 		kvStore, err := kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
 		Expect(err).ToNot(HaveOccurred())
 		eventsSvc := events.NewServiceHandler(eventStore, workerClient, log)

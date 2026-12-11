@@ -14,16 +14,13 @@ import (
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
-	"github.com/flightctl/flightctl/internal/healthchecker"
 	"github.com/flightctl/flightctl/internal/kvstore"
-	"github.com/flightctl/flightctl/internal/rendered"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	labelsyncmappingstore "github.com/flightctl/flightctl/internal/store/labelsyncmapping"
 	"github.com/flightctl/flightctl/internal/util"
 	pkglog "github.com/flightctl/flightctl/pkg/log"
-	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -38,10 +35,6 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 	BeforeEach(func() {
 		suite = NewServiceTestSuite()
 		suite.Setup()
-	})
-
-	AfterEach(func() {
-		suite.Teardown()
 	})
 
 	// Helper function to get events for a specific device
@@ -1390,37 +1383,6 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 	})
 
 	Context("GetRenderedDevice agent response behavior", func() {
-		var (
-			suite           *ServiceTestSuite
-			testKvStore     kvstore.KVStore
-			queuesProvider  queues.Provider
-			renderedInitErr error
-		)
-
-		BeforeEach(func() {
-			suite = NewServiceTestSuite()
-			suite.Setup()
-
-			// GetRenderedDevice with agent context calls healthchecker.HealthChecks.Instance().Add()
-			healthchecker.HealthChecks.Initialize(suite.Ctx, suite.Device, suite.Log)
-
-			var err error
-			// Reuse one KV store for the whole context so rendered.Bus (initialized once) and tests share the same instance.
-			if testKvStore == nil {
-				testKvStore, err = kvstore.NewKVStore(suite.Ctx, suite.Log, redisHost, redisPort, redisPassword)
-				Expect(err).ToNot(HaveOccurred())
-				processID := fmt.Sprintf("get-rendered-device-test-%s", uuid.New().String())
-				queuesProvider, err = queues.NewRedisProvider(suite.Ctx, suite.Log, processID, redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
-				Expect(err).ToNot(HaveOccurred())
-				renderedInitErr = rendered.Bus.Initialize(suite.Ctx, testKvStore, queuesProvider, 10*time.Second, suite.Log)
-				Expect(renderedInitErr).ToNot(HaveOccurred())
-			}
-		})
-
-		AfterEach(func() {
-			suite.Teardown()
-		})
-
 		createMinimalRenderedConfig := func(contents string) (string, error) {
 			provider := api.ConfigProviderSpec{}
 			files := []api.FileSpec{{Content: contents}}
@@ -1461,12 +1423,12 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 
 			// Set KV: awaiting reconnection key so processAwaitingReconnectIfNeeded runs
 			awaitKey := kvstore.AwaitingReconnectionKey{OrgID: suite.OrgID, DeviceName: deviceName}
-			_, err = testKvStore.SetNX(suite.Ctx, awaitKey.ComposeKey(), []byte("true"))
+			_, err = suite.kvStore.SetNX(suite.Ctx, awaitKey.ComposeKey(), []byte("true"))
 			Expect(err).ToNot(HaveOccurred())
 
 			// Set KV: rendered version "5" so WaitForNewVersion(known "5") returns isNew=false (no new spec)
 			renderedKey := fmt.Sprintf("v1/%s/device/%s/rendered", suite.OrgID, deviceName)
-			_, err = testKvStore.GetOrSetNX(suite.Ctx, renderedKey, []byte(deviceReportedVer))
+			_, err = suite.kvStore.GetOrSetNX(suite.Ctx, renderedKey, []byte(deviceReportedVer))
 			Expect(err).ToNot(HaveOccurred())
 
 			// Call GetRenderedDevice as agent with KnownRenderedVersion="5" (unchanged; would normally get 204)
@@ -1508,11 +1470,11 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			awaitKey := kvstore.AwaitingReconnectionKey{OrgID: suite.OrgID, DeviceName: deviceName}
-			_, err = testKvStore.SetNX(suite.Ctx, awaitKey.ComposeKey(), []byte("true"))
+			_, err = suite.kvStore.SetNX(suite.Ctx, awaitKey.ComposeKey(), []byte("true"))
 			Expect(err).ToNot(HaveOccurred())
 
 			renderedKey := fmt.Sprintf("v1/%s/device/%s/rendered", suite.OrgID, deviceName)
-			_, err = testKvStore.GetOrSetNX(suite.Ctx, renderedKey, []byte(knownVersion))
+			_, err = suite.kvStore.GetOrSetNX(suite.Ctx, renderedKey, []byte(knownVersion))
 			Expect(err).ToNot(HaveOccurred())
 
 			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
@@ -1678,34 +1640,6 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 	})
 
 	Context("GetRenderedDevice when the KV rendered version is missing", func() {
-		var (
-			suite          *ServiceTestSuite
-			testKvStore    kvstore.KVStore
-			queuesProvider queues.Provider
-		)
-
-		BeforeEach(func() {
-			suite = NewServiceTestSuite()
-			suite.Setup()
-
-			healthchecker.HealthChecks.Initialize(suite.Ctx, suite.Device, suite.Log)
-
-			var err error
-			if testKvStore == nil {
-				testKvStore, err = kvstore.NewKVStore(suite.Ctx, suite.Log, redisHost, redisPort, redisPassword)
-				Expect(err).ToNot(HaveOccurred())
-				processID := fmt.Sprintf("missing-kv-rendered-version-test-%s", uuid.New().String())
-				queuesProvider, err = queues.NewRedisProvider(suite.Ctx, suite.Log, processID, redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
-				Expect(err).ToNot(HaveOccurred())
-				err = rendered.Bus.Initialize(suite.Ctx, testKvStore, queuesProvider, 10*time.Second, suite.Log)
-				Expect(err).ToNot(HaveOccurred())
-			}
-		})
-
-		AfterEach(func() {
-			suite.Teardown()
-		})
-
 		It("restores the KV rendered version so the next long-poll returns 204", func() {
 			deviceName := "missing-kv-rendered-version-device"
 
@@ -1726,7 +1660,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			// Simulate a KV store restart without persistence: the rendered version key is gone
 			// while the agent is up to date with the version stored in the database.
 			renderedKey := fmt.Sprintf("v1/%s/device/%s/rendered", suite.OrgID, deviceName)
-			Expect(testKvStore.Delete(suite.Ctx, renderedKey)).To(Succeed())
+			Expect(suite.kvStore.Delete(suite.Ctx, renderedKey)).To(Succeed())
 
 			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
 			params := domain.GetRenderedDeviceParams{KnownRenderedVersion: lo.ToPtr(knownVersion)}
@@ -1736,7 +1670,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			Expect(status.Code).To(Equal(int32(200)))
 			Expect(result).ToNot(BeNil())
 
-			kvVersion, err := testKvStore.Get(suite.Ctx, renderedKey)
+			kvVersion, err := suite.kvStore.Get(suite.Ctx, renderedKey)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(string(kvVersion)).To(Equal(knownVersion), "the missing KV rendered version should be restored")
 
@@ -2293,24 +2227,6 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 	})
 
 	Context("UpdateRenderedDevice", func() {
-		var (
-			testKvStore    kvstore.KVStore
-			queuesProvider queues.Provider
-		)
-
-		BeforeEach(func() {
-			var err error
-			if testKvStore == nil {
-				testKvStore, err = kvstore.NewKVStore(suite.Ctx, suite.Log, redisHost, redisPort, redisPassword)
-				Expect(err).ToNot(HaveOccurred())
-				processID := fmt.Sprintf("update-rendered-device-test-%s", uuid.New().String())
-				queuesProvider, err = queues.NewRedisProvider(suite.Ctx, suite.Log, processID, redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
-				Expect(err).ToNot(HaveOccurred())
-				err = rendered.Bus.Initialize(suite.Ctx, testKvStore, queuesProvider, 10*time.Second, suite.Log)
-				Expect(err).ToNot(HaveOccurred())
-			}
-		})
-
 		buildRenderedConfig := func(contents string) (string, error) {
 			provider := api.ConfigProviderSpec{}
 			if err := provider.FromInlineConfigProviderSpec(api.InlineConfigProviderSpec{Inline: []api.FileSpec{{Content: contents}}}); err != nil {
@@ -2342,7 +2258,6 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			data, err := json.Marshal(device.Spec.ConfigResources)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(string(data)).To(MatchJSON(payload))
-			healthchecker.HealthChecks.Initialize(suite.Ctx, suite.Device, suite.Log)
 			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, name)
 			delivered, status := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, name, domain.GetRenderedDeviceParams{})
 			Expect(status.Code).To(Equal(int32(200)))
@@ -2426,10 +2341,6 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 	BeforeEach(func() {
 		suite = NewServiceTestSuite()
 		suite.Setup()
-	})
-
-	AfterEach(func() {
-		suite.Teardown()
 	})
 
 	Describe("GetDeviceLastSeen", func() {
@@ -2690,34 +2601,6 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 	})
 
 	Context("Console notification via GetRenderedDevice", func() {
-		var (
-			suite          *ServiceTestSuite
-			testKvStore    kvstore.KVStore
-			queuesProvider queues.Provider
-		)
-
-		BeforeEach(func() {
-			suite = NewServiceTestSuite()
-			suite.Setup()
-
-			healthchecker.HealthChecks.Initialize(suite.Ctx, suite.Device, suite.Log)
-
-			var err error
-			if testKvStore == nil {
-				testKvStore, err = kvstore.NewKVStore(suite.Ctx, suite.Log, redisHost, redisPort, redisPassword)
-				Expect(err).ToNot(HaveOccurred())
-				processID := fmt.Sprintf("console-notification-test-%s", uuid.New().String())
-				queuesProvider, err = queues.NewRedisProvider(suite.Ctx, suite.Log, processID, redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
-				Expect(err).ToNot(HaveOccurred())
-				err = rendered.Bus.Initialize(suite.Ctx, testKvStore, queuesProvider, 10*time.Second, suite.Log)
-				Expect(err).ToNot(HaveOccurred())
-			}
-		})
-
-		AfterEach(func() {
-			suite.Teardown()
-		})
-
 		buildRenderedConfig := func(contents string) string {
 			provider := api.ConfigProviderSpec{}
 			files := []api.FileSpec{{Content: contents}}
@@ -2742,12 +2625,12 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 
 			// Prime the KV rendered-version to match what the agent reports.
 			renderedKey := fmt.Sprintf("v1/%s/device/%s/rendered", suite.OrgID, deviceName)
-			_, err = testKvStore.GetOrSetNX(suite.Ctx, renderedKey, []byte(knownVersion))
+			_, err = suite.kvStore.GetOrSetNX(suite.Ctx, renderedKey, []byte(knownVersion))
 			Expect(err).ToNot(HaveOccurred())
 
 			// Set the console-pending flag as the console manager would do.
 			consolePendingKey := fmt.Sprintf("v1/%s/device/%s/console-pending", suite.OrgID, deviceName)
-			_, err = testKvStore.SetNX(suite.Ctx, consolePendingKey, []byte("1"))
+			_, err = suite.kvStore.SetNX(suite.Ctx, consolePendingKey, []byte("1"))
 			Expect(err).ToNot(HaveOccurred())
 
 			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
@@ -2776,11 +2659,11 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			renderedKey := fmt.Sprintf("v1/%s/device/%s/rendered", suite.OrgID, deviceName)
-			_, err = testKvStore.GetOrSetNX(suite.Ctx, renderedKey, []byte(knownVersion))
+			_, err = suite.kvStore.GetOrSetNX(suite.Ctx, renderedKey, []byte(knownVersion))
 			Expect(err).ToNot(HaveOccurred())
 
 			consolePendingKey := fmt.Sprintf("v1/%s/device/%s/console-pending", suite.OrgID, deviceName)
-			_, err = testKvStore.SetNX(suite.Ctx, consolePendingKey, []byte("1"))
+			_, err = suite.kvStore.SetNX(suite.Ctx, consolePendingKey, []byte("1"))
 			Expect(err).ToNot(HaveOccurred())
 
 			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
@@ -2792,7 +2675,7 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 			Expect(result).ToNot(BeNil())
 
 			// Verify the flag was cleared.
-			flagVal, err := testKvStore.Get(suite.Ctx, consolePendingKey)
+			flagVal, err := suite.kvStore.Get(suite.Ctx, consolePendingKey)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(flagVal).To(BeNil(), "console-pending KV flag should be cleared after GetRenderedDevice returns 200")
 
@@ -2821,11 +2704,11 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			renderedKey := fmt.Sprintf("v1/%s/device/%s/rendered", suite.OrgID, deviceName)
-			_, err = testKvStore.GetOrSetNX(suite.Ctx, renderedKey, []byte(knownVersion))
+			_, err = suite.kvStore.GetOrSetNX(suite.Ctx, renderedKey, []byte(knownVersion))
 			Expect(err).ToNot(HaveOccurred())
 
 			consolePendingKey := fmt.Sprintf("v1/%s/device/%s/console-pending", suite.OrgID, deviceName)
-			_, err = testKvStore.SetNX(suite.Ctx, consolePendingKey, []byte("1"))
+			_, err = suite.kvStore.SetNX(suite.Ctx, consolePendingKey, []byte("1"))
 			Expect(err).ToNot(HaveOccurred())
 
 			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
@@ -2905,10 +2788,10 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			renderedKey := fmt.Sprintf("v1/%s/device/%s/rendered", suite.OrgID, deviceName)
-			_, err = testKvStore.GetOrSetNX(suite.Ctx, renderedKey, []byte(knownVersion))
+			_, err = suite.kvStore.GetOrSetNX(suite.Ctx, renderedKey, []byte(knownVersion))
 			Expect(err).ToNot(HaveOccurred())
 			consolePendingKey := fmt.Sprintf("v1/%s/device/%s/console-pending", suite.OrgID, deviceName)
-			_, err = testKvStore.SetNX(suite.Ctx, consolePendingKey, []byte("1"))
+			_, err = suite.kvStore.SetNX(suite.Ctx, consolePendingKey, []byte("1"))
 			Expect(err).ToNot(HaveOccurred())
 
 			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
@@ -2937,7 +2820,7 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 			Expect(legacyPolicyManager.Sync(suite.Ctx, result.Spec)).To(Succeed())
 			Expect(legacyPolicyManager.IsReady(suite.Ctx, policy.Update)).To(BeFalse())
 
-			flagVal, err := testKvStore.Get(suite.Ctx, consolePendingKey)
+			flagVal, err := suite.kvStore.Get(suite.Ctx, consolePendingKey)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(flagVal).To(BeNil(), "console notification should be consumed after the 200 response")
 			deviceAfter, devStatus := suite.Device.GetDevice(suite.Ctx, suite.OrgID, deviceName)

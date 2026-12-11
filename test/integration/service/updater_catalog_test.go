@@ -59,7 +59,6 @@ var _ = Describe("Durable updater catalog provider", func() {
 		provider, err = catalogservice.NewService(st)
 		Expect(err).NotTo(HaveOccurred())
 	})
-	AfterEach(func() { suite.Teardown() })
 	It("When no catalog is accepted it should fail closed while unmanaged intent remains valid", func() {
 		_, err := provider.LookupRelease(suite.Ctx, "nvidia-orin", "0.1.0")
 		Expect(errors.Is(err, common.ErrApprovedDescriptorsUnavailable)).To(BeTrue())

@@ -72,6 +72,7 @@ var _ = Describe("Durable updater policy fanout", func() {
 		var err error
 		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
+		redisHost, redisPort, redisPassword := testutil.StartSpecRedis(ctx, log)
 		kv, err = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
 		Expect(err).NotTo(HaveOccurred())
 		broker, err = queues.NewRedisProvider(ctx, log, "policy-test-"+uuid.NewString(), redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())

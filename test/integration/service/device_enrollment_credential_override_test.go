@@ -46,7 +46,6 @@ var _ = Describe("Device enrollment credential override API", func() {
 	BeforeEach(func() {
 		suite = NewServiceTestSuite()
 		suite.Setup()
-		DeferCleanup(suite.Teardown)
 		authorizer := authz.NewStaticAuthZ(suite.Log)
 		eventSvc := event.NewServiceHandler(suite.EventStore, events.NewServiceHandler(suite.EventStore, nil, suite.Log))
 		transportHandler := transport.NewTransportHandler(nil, suite.CertificateSigningRequest, suite.Device, nil, nil, nil, suite.EnrollmentRequest, nil, eventSvc, nil, nil, nil, nil, nil, convert.NewConverter(), nil, nil, nil, authorizer)
@@ -371,7 +370,7 @@ var _ = Describe("Device enrollment credential override API", func() {
 
 		ctx, cancel := context.WithCancel(suite.Ctx)
 		DeferCleanup(cancel)
-		broker, err := queues.NewRedisProvider(ctx, suite.Log, uuid.NewString(), redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
+		broker, err := queues.NewRedisProvider(ctx, suite.Log, uuid.NewString(), suite.cfg.KV.Hostname, suite.cfg.KV.Port, suite.cfg.KV.Password, queues.DefaultRetryConfig())
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() {
 			cancel()

@@ -148,7 +148,6 @@ var _ = Describe("DeviceRender", func() {
 		mockQueueProducer  *queues.MockQueueProducer
 		ctrl               *gomock.Controller
 		kvStoreInst        kvstore.KVStore
-		queuesProvider     queues.Provider
 	)
 
 	BeforeEach(func() {
@@ -176,25 +175,24 @@ var _ = Describe("DeviceRender", func() {
 		mockQueueProducer = queues.NewMockQueueProducer(ctrl)
 		mockQueueProducer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 		workerClient = worker_client.NewWorkerClient(mockQueueProducer, log)
+		redisHost, redisPort, redisPassword := testutil.StartSpecRedis(ctx, log)
 		kvStoreInst, err = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
 		Expect(err).ToNot(HaveOccurred())
 		eventsSvc := events.NewServiceHandler(eventStore, workerClient, log)
-		deviceSvc = deviceservice.NewDeviceServiceHandler(deviceWriteStore, nil, newFleetStore, eventsSvc, kvStoreInst, "", log)
+		DeferCleanup(kvStoreInst.Close)
+		processID := fmt.Sprintf("device-render-test-%s", uuid.New().String())
+		queuesProvider, err := queues.NewRedisProvider(ctx, log, processID, redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { queuesProvider.Stop(); queuesProvider.Wait() })
+		versions, err := rendered.NewVersionManager(ctx, kvStoreInst, queuesProvider, 10*time.Second, log)
+		Expect(err).NotTo(HaveOccurred())
+		deviceSvc = deviceservice.NewDeviceServiceHandler(deviceWriteStore, nil, newFleetStore, eventsSvc, kvStoreInst, "", log, deviceservice.WithRenderedVersions(versions))
 		repositorySvc = repositoryservice.NewServiceHandler(newRepoStore, eventsSvc, log)
 		catalogSvc = catalogservice.NewServiceHandler(newCatalogStore, deviceStore, newFleetStore, eventsSvc, log)
 		fleetSvc = fleetservice.NewServiceHandler(newFleetStore, nil, eventsSvc, log)
 		templateVersionSvc = templateversionservice.NewServiceHandler(newTvStore, kvStoreInst, eventsSvc, log)
 		dependencyrefSvc = dependencyrefservice.NewServiceHandler(dependencyrefStore, log)
 
-		// Initialize queues provider and rendered.Bus for successful device rendering
-		// Only initialize once (singleton pattern), subsequent calls are no-ops
-		if queuesProvider == nil {
-			processID := fmt.Sprintf("device-render-test-%s", uuid.New().String())
-			queuesProvider, err = queues.NewRedisProvider(ctx, log, processID, redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
-			Expect(err).ToNot(HaveOccurred())
-			err = rendered.Bus.Initialize(ctx, kvStoreInst, queuesProvider, 10*time.Second, log)
-			Expect(err).ToNot(HaveOccurred())
-		}
 	})
 
 	AfterEach(func() {

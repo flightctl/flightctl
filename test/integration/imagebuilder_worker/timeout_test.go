@@ -110,12 +110,14 @@ var _ = Describe("Timeout Check Integration Tests", func() {
 
 		// Create kvStore for Redis operations
 		var kvErr error
+		redisHost, redisPort, redisPassword := testutilpkg.StartSpecRedis(ctx, log)
 		kvStoreInst, kvErr = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
 		Expect(kvErr).ToNot(HaveOccurred())
+		DeferCleanup(kvStoreInst.Close)
 
-		// Create config with defaults (must keep integration DB/KV endpoints, not localhost:5432)
 		cfg = config.NewDefault()
 		testdb.ApplyIntegrationConnectionOverrides(cfg)
+		cfg.KV.Hostname, cfg.KV.Port, cfg.KV.Password = redisHost, redisPort, redisPassword
 
 		// Create imagebuilder service
 		imageBuilderService = service.NewService(ctx, cfg, imageBuilderStore, catalogSvc, repositorySvc, events.NewServiceHandler(eventStore, nil, log), nil, kvStoreInst, log)

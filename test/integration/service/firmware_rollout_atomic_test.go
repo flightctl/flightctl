@@ -33,7 +33,6 @@ var _ = Describe("Atomic firmware rollout safeguards", func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(dependencyrefstore.NewDependencyRefStore(suite.DB, suite.Log).ReplaceFleetScopedDeviceRefs(suite.Ctx, suite.OrgID, deviceName, refs("old", "old-ref"))).To(Succeed())
 	})
-	AfterEach(func() { suite.Teardown() })
 	write := func() api.Status {
 		replacement := refs("old", "new-ref")
 		_, status := suite.Device.ReplaceDeviceSpec(suite.Ctx, suite.OrgID, deviceName, lo.ToPtr(owner), api.DeviceSpec{Os: &api.DeviceOsSpec{Image: "os:new"}}, map[string]string{domain.DeviceAnnotationTemplateVersion: "new-version"}, nil, deviceservice.SpecUpdateOptions{FleetDependencyRefs: &replacement})
