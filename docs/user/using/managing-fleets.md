@@ -298,7 +298,8 @@ This check runs once per fleet, while the guarding pass is in progress. A fleet
 that becomes mixed later, because its first package-mode device enrolls after
 the pass has finished, is not revisited and is not guarded. To guard such a
 fleet, either add the condition to its template yourself, or ask an
-administrator to run the guarding pass again.
+administrator to scan the organization again with
+`flightctl migrate reset-os-guard-scan`.
 
 To remove guards that were applied, see
 [Rolling back OS-mode guards](rolling-back-os-mode-guards.md).

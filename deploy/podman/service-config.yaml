@@ -112,6 +112,11 @@ service:
 #     deltaPrepareDeadline:
 #       schedule:
 #         interval: 1m
+#     packageModeTemplateMigration:
+#       # Set to false to stop the OS-guard migration from discovering,
+#       # rewriting, or recording progress. Recorded progress is kept, so
+#       # re-enabling resumes where it stopped. Defaults to true.
+#       enabled: true
 
 grafana:
   oauth:
