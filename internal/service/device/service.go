@@ -116,6 +116,11 @@ type SpecUpdateOptions struct {
 
 // RenderedDeviceOptions constrains which render can be published.
 type RenderedDeviceOptions struct {
+	// ExpectedGeneration rejects output rendered from a superseded generation.
 	ExpectedGeneration *int64
-	CapabilityRecheck  bool
+	// ExpectedOwner rejects output rendered for a different owner. An empty string expects a standalone device.
+	ExpectedOwner     *string
+	CapabilityRecheck bool
+	// Nil preserves OCI associations; a supplied slice replaces them on publication.
+	OCIRepositoryAssociations *[]string
 }

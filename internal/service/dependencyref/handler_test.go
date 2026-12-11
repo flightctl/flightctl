@@ -29,6 +29,10 @@ type fakeDependencyRefStore struct {
 	replacedStandaloneDevice       string
 	bulkUpsertedRefs               []model.DependencyRef
 	listedRefType                  string
+	listedOrg                      uuid.UUID
+	listedRepository               string
+	listedLimit                    int
+	listedAfter                    *model.DependencyRef
 	pollInterval                   time.Duration
 	secretNamespace                string
 	secretName                     string
@@ -54,6 +58,16 @@ func (f *fakeDependencyRefStore) ListByRefType(_ context.Context, _ uuid.UUID, r
 		return nil, f.err
 	}
 	return f.refsByType, nil
+}
+
+func (f *fakeDependencyRefStore) ListByRepositoryName(_ context.Context, orgID uuid.UUID, refType, repositoryName string, limit int, after *model.DependencyRef) ([]model.DependencyRef, error) {
+	f.listedOrg, f.listedRefType, f.listedRepository = orgID, refType, repositoryName
+	f.listedLimit, f.listedAfter = limit, after
+	return f.refsByType, f.err
+}
+
+func (f *fakeDependencyRefStore) ReplaceOCIRepositoryRefs(_ context.Context, _ uuid.UUID, _ string, _ []string) error {
+	return f.err
 }
 
 func (f *fakeDependencyRefStore) DeleteByFleet(_ context.Context, _ uuid.UUID, fleetName string) error {
@@ -217,6 +231,36 @@ func TestListDependencyRefsByRefType(t *testing.T) {
 		_, status := h.ListDependencyRefsByRefType(context.Background(), uuid.New(), "git")
 		require.Equal(t, int32(404), status.Code)
 	})
+}
+
+func TestListDependencyRefsByRepositoryName(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		refs []model.DependencyRef
+		err  error
+		code int32
+	}{
+		{"When a Repository has associations it should return them", []model.DependencyRef{{ResourceKey: "oci-repository:repo"}}, nil, 200},
+		{"When no Repository matches it should return an empty list", nil, nil, 200},
+		{"When lookup fails it should return an error status", nil, errors.New("store failure"), 500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, store := newTestHandler()
+			store.refsByType, store.err = tc.refs, tc.err
+			orgID := uuid.New()
+			const limit = 4
+			deviceName := "device-a"
+			after := &model.DependencyRef{ResourceKey: "oci-repository:repo", DeviceName: &deviceName}
+			refs, status := h.ListDependencyRefsByRepositoryName(t.Context(), orgID, "oci-repository", "repo", limit, after)
+			require.Equal(t, tc.code, status.Code)
+			require.Equal(t, tc.refs, refs)
+			require.Equal(t, orgID, store.listedOrg)
+			require.Equal(t, "oci-repository", store.listedRefType)
+			require.Equal(t, "repo", store.listedRepository)
+			require.Equal(t, limit, store.listedLimit)
+			require.Equal(t, after, store.listedAfter)
+		})
+	}
 }
 
 func TestListDueGitDependencies(t *testing.T) {

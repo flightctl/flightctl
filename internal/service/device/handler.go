@@ -1488,10 +1488,9 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 		if capabilityRecheck && domain.DeviceHasStagedFleetTemplate(device) {
 			return store.ErrMutateSkipWrite
 		}
-		for _, option := range options {
-			if option.ExpectedGeneration != nil && lo.FromPtr(device.Metadata.Generation) != *option.ExpectedGeneration {
-				return flterrors.ErrResourceVersionConflict
-			}
+		associations, err := checkRenderedDeviceOptions(device, options)
+		if err != nil {
+			return err
 		}
 		if domain.DeviceRequiresFirmwareHold(device) {
 			held = true
@@ -1546,6 +1545,11 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 				if err != nil {
 					return err
 				}
+				if associations != nil && candidate.ConfigResources != renderedConfigResources {
+					// Capability gating withheld registry configuration during decommissioning.
+					associations = &[]string{}
+				}
+				m.OCIRepositoryAssociations = associations
 			}
 			if recovering {
 				setRenderedCondition(device, domain.Condition{Type: domain.ConditionTypeDeviceAgentCompatible, Status: domain.ConditionStatusTrue, Reason: "Compatible"})

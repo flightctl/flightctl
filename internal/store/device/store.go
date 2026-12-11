@@ -210,6 +210,12 @@ type DeviceMutation struct {
 	RepositoryRefs *[]string
 	// FleetDependencyRefs is committed atomically with the owner-checked device update.
 	FleetDependencyRefs *[]model.DependencyRef
+	// OCIRepositoryAssociations is committed atomically with the rendered output.
+	OCIRepositoryAssociations *[]string
+}
+
+func (m *DeviceMutation) hasReferenceUpdates() bool {
+	return m.RepositoryRefs != nil || m.FleetDependencyRefs != nil || m.OCIRepositoryAssociations != nil
 }
 
 func (m *DeviceMutation) Resource() *domain.Device { return m.Device }
@@ -228,6 +234,10 @@ func (m *DeviceMutation) Clone() (store.ResourceMutation[domain.Device], error) 
 			return nil, err
 		}
 		out.FleetDependencyRefs = refs
+	}
+	if m.OCIRepositoryAssociations != nil {
+		refs := append([]string{}, (*m.OCIRepositoryAssociations)...)
+		out.OCIRepositoryAssociations = &refs
 	}
 	if m.Device != nil {
 		cloned, err := store.CloneJSON(m.Device)
@@ -866,8 +876,14 @@ func (s *DeviceStore) replaceMutationReferences(ctx context.Context, orgID uuid.
 			return err
 		}
 	}
+	refs := dependencyrefstore.NewDependencyRefStore(s.getDB(ctx), s.log)
 	if mutation.FleetDependencyRefs != nil {
-		return dependencyrefstore.NewDependencyRefStore(s.getDB(ctx), s.log).ReplaceFleetScopedDeviceRefs(ctx, orgID, name, *mutation.FleetDependencyRefs)
+		if err := refs.ReplaceFleetScopedDeviceRefs(ctx, orgID, name, *mutation.FleetDependencyRefs); err != nil {
+			return err
+		}
+	}
+	if mutation.OCIRepositoryAssociations != nil {
+		return refs.ReplaceOCIRepositoryRefs(ctx, orgID, name, *mutation.OCIRepositoryAssociations)
 	}
 	return nil
 }
@@ -900,7 +916,7 @@ func (s *DeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, 
 		},
 		PersistCreate: func(ctx context.Context, orgId uuid.UUID, m store.ResourceMutation[domain.Device]) (*domain.Device, error) {
 			dm := m.(*DeviceMutation)
-			if dm.RepositoryRefs == nil && dm.FleetDependencyRefs == nil {
+			if !dm.hasReferenceUpdates() {
 				return s.Create(ctx, orgId, dm.Device, dm.Rendered)
 			}
 			var created *domain.Device
@@ -918,7 +934,7 @@ func (s *DeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, 
 		},
 		PersistUpdate: func(ctx context.Context, orgId uuid.UUID, _ string, before *domain.Device, m store.ResourceMutation[domain.Device]) (bool, error) {
 			dm := m.(*DeviceMutation)
-			if dm.RepositoryRefs == nil && dm.FleetDependencyRefs == nil {
+			if !dm.hasReferenceUpdates() {
 				return s.update(ctx, orgId, before, dm.Device, dm.Rendered, dm.PreserveGeneration, cfg)
 			}
 			retry := false

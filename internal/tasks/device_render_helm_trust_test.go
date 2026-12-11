@@ -76,9 +76,11 @@ func TestRegistryRenderHelmPathTrust(t *testing.T) {
 			require.NoError(t, err)
 			if tc.unrelated || tc.disabled || tc.hostBlocked || tc.empty {
 				require.Empty(t, rendered.ConfigResources)
+				require.Empty(t, rendered.ociRepositoryNames)
 				return
 			}
 			require.NotEmpty(t, rendered.ConfigResources, "Helm trust and transport must survive unmatched credential selection")
+			require.Equal(t, []string{"path"}, rendered.ociRepositoryNames)
 			var resources []api.ConfigResource
 			require.NoError(t, json.Unmarshal(rendered.ConfigResources, &resources))
 			require.Len(t, resources, 1)

@@ -456,9 +456,13 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		}
 		osHints.AppDeltaSizes = rendered.appDeltaSizes
 	}
-	status = t.deviceSvc.UpdateRenderedDevice(ctx, t.orgId, t.event.InvolvedObject.Name, string(rendered.Config), string(rendered.Applications), string(rendered.ConfigResources), specHash, rendered.OsImage, syncRefs, bypassHashCheck && !capabilityRecheck, osHints, deviceservice.RenderedDeviceOptions{
-		ExpectedGeneration: lo.ToPtr(lo.FromPtr(device.Metadata.Generation)), CapabilityRecheck: capabilityRecheck,
-	})
+	options := deviceservice.RenderedDeviceOptions{
+		ExpectedGeneration:        lo.ToPtr(lo.FromPtr(device.Metadata.Generation)),
+		ExpectedOwner:             lo.ToPtr(lo.FromPtr(device.Metadata.Owner)),
+		CapabilityRecheck:         capabilityRecheck,
+		OCIRepositoryAssociations: &rendered.ociRepositoryNames,
+	}
+	status = t.deviceSvc.UpdateRenderedDevice(ctx, t.orgId, t.event.InvolvedObject.Name, string(rendered.Config), string(rendered.Applications), string(rendered.ConfigResources), specHash, rendered.OsImage, syncRefs, bypassHashCheck && !capabilityRecheck, osHints, options)
 	if deviceservice.IsFirmwareHold(status) || deviceservice.IsCapabilityBlocked(status) {
 		t.log.Infof("Rendered output of device %s/%s is held: %s", t.orgId, t.event.InvolvedObject.Name, status.Message)
 		return nil
@@ -530,6 +534,7 @@ type RenderedSpec struct {
 	Applications    []byte
 	ConfigResources []byte
 
+	ociRepositoryNames []string
 	configFingerprints []ConfigRefFingerprint
 	osHints            *deviceservice.RenderedOSHints
 	// appDeltaSizes maps application name to its IEC-formatted control-plane

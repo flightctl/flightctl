@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -268,7 +269,7 @@ func (t *deviceRenderState) renderRegistryConfigResources(ctx context.Context, r
 	if err != nil {
 		return err
 	}
-	resources, err := registryConfigResources(composition, authored)
+	resources, repositoryNames, err := registryConfigResources(composition, authored)
 	if err != nil {
 		return err
 	}
@@ -276,21 +277,25 @@ func (t *deviceRenderState) renderRegistryConfigResources(ctx context.Context, r
 		return nil
 	}
 	rendered.ConfigResources, err = json.Marshal(resources)
+	if err == nil {
+		rendered.ociRepositoryNames = repositoryNames
+	}
 	return err
 }
 
-func registryConfigResources(composition *registryconfig.Composition, files registryAuthoredFiles) ([]domain.ConfigResource, error) {
+func registryConfigResources(composition *registryconfig.Composition, files registryAuthoredFiles) ([]domain.ConfigResource, []string, error) {
 	endpoints := map[string]registryconfig.EndpointConfig{}
 	for _, endpoint := range composition.Endpoints {
 		endpoints[endpoint.Registry] = endpoint
 	}
 	grouped := map[string]map[string]*api.RegistryConfigAccess{}
+	repositories := make(map[string]struct{})
 	for _, selection := range composition.Selections {
 		endpoint, ok := endpoints[selection.Registry]
 		switch selection.Outcome {
 		case registryconfig.OutcomeSelected, registryconfig.OutcomeAllowed:
 			if !ok {
-				return nil, errors.New("registry selection has no endpoint configuration")
+				return nil, nil, errors.New("registry selection has no endpoint configuration")
 			}
 		case registryconfig.OutcomeUnmatched:
 			// Helm credentials are registry-wide; this chart's matching path scopes can still supply endpoint settings.
@@ -304,7 +309,7 @@ func registryConfigResources(composition *registryconfig.Composition, files regi
 		if selection.Outcome == registryconfig.OutcomeSelected && selection.Supplier != nil && !selection.Need.SuppressAuthentication && !files.auth(selection.Need) {
 			spec, err := selection.Supplier.Spec.AsOciRepoSpec()
 			if err != nil {
-				return nil, errors.New("decoding selected registry authentication")
+				return nil, nil, errors.New("decoding selected registry authentication")
 			}
 			auth = spec.OciAuth
 		}
@@ -313,7 +318,7 @@ func registryConfigResources(composition *registryconfig.Composition, files regi
 		}
 		authBytes, err := json.Marshal(auth)
 		if err != nil {
-			return nil, errors.New("encoding selected registry authentication")
+			return nil, nil, errors.New("encoding selected registry authentication")
 		}
 		key := selection.Scope + "\x00" + string(authBytes)
 		if grouped[selection.Registry] == nil {
@@ -329,6 +334,9 @@ func registryConfigResources(composition *registryconfig.Composition, files regi
 			consumer.User = lo.ToPtr(api.Username(selection.Need.User))
 		}
 		access.Consumers = append(access.Consumers, consumer)
+		if auth != nil {
+			repositories[lo.FromPtr(selection.Supplier.Metadata.Name)] = struct{}{}
+		}
 	}
 	compareConsumers := func(a, b api.RegistryConfigConsumer) int {
 		return cmp.Or(cmp.Compare(a.Type, b.Type), cmp.Compare(lo.FromPtr(a.User), lo.FromPtr(b.User)))
@@ -357,12 +365,16 @@ func registryConfigResources(composition *registryconfig.Composition, files regi
 		})
 		var union domain.ConfigResource
 		if err := union.FromRegistryConfigResource(resource); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		resources = append(resources, union)
+		for _, repository := range endpoint.RepositoryNames {
+			repositories[repository] = struct{}{}
+		}
 	}
 	if errs := api.ValidateConfigResources(resources); len(errs) > 0 {
-		return nil, fmt.Errorf("invalid rendered registry configuration: %w", errors.Join(errs...))
+		return nil, nil, fmt.Errorf("invalid rendered registry configuration: %w", errors.Join(errs...))
 	}
-	return resources, nil
+	delete(repositories, "")
+	return resources, slices.Sorted(maps.Keys(repositories)), nil
 }
