@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -190,19 +191,23 @@ func enrollOSRegistryDevice(ctx SpecContext, harness *e2e.Harness, requireDelta 
 		return "", "", osRegistryState{}, fmt.Errorf("read initial bootc deployment: %w", err)
 	}
 	var state osRegistryState
+	var lastStateErr error
 	err = wait.PollUntilContextTimeout(ctx, util.POLLING, util.TIMEOUT, true, func(context.Context) (bool, error) {
 		device, err := harness.GetDevice(deviceID)
-		if err != nil || device.Status == nil {
+		if err != nil {
 			return false, err
+		}
+		state, lastStateErr = osRegistryStateFromDevice(device)
+		if lastStateErr != nil {
+			return false, nil
 		}
 		if requireDelta && (!lo.FromPtr(device.Status.SystemInfo.DeltaEligible) || lo.FromPtr(device.Status.SystemInfo.BootcVersion) == "") {
 			return false, nil
 		}
-		state, err = osRegistryStateFromDevice(device)
-		return err == nil && device.Status.Updated.Status == v1beta1.DeviceUpdatedStatusUpToDate, nil
+		return device.Status.Updated.Status == v1beta1.DeviceUpdatedStatusUpToDate, nil
 	})
 	if err != nil {
-		return "", "", osRegistryState{}, fmt.Errorf("wait for a settled bootc device (require delta support: %t): %w", requireDelta, err)
+		return "", "", osRegistryState{}, fmt.Errorf("wait for a settled bootc device (require delta support: %t): %w", requireDelta, errors.Join(err, lastStateErr))
 	}
 	return deviceID, scope, state, nil
 }
@@ -277,6 +282,7 @@ func createPrivateOSRepository(harness *e2e.Harness, name, scope string, endpoin
 // waitForOSRegistryRender selects the exact new target without logging rendered credentials.
 func waitForOSRegistryRender(ctx context.Context, harness *e2e.Harness, deviceID, ref string, after int, wantDelta bool) (osRegistryRender, error) {
 	var rendered osRegistryRender
+	var lastVersionErr error
 	err := wait.PollUntilContextTimeout(ctx, util.POLLING, util.LONG_TIMEOUT, true, func(ctx context.Context) (bool, error) {
 		resp, err := harness.Client.GetRenderedDeviceWithResponse(ctx, deviceID, nil)
 		if err != nil {
@@ -285,15 +291,16 @@ func waitForOSRegistryRender(ctx context.Context, harness *e2e.Harness, deviceID
 		if resp.JSON200 == nil || resp.JSON200.Spec == nil || resp.JSON200.Spec.Os == nil || resp.JSON200.Spec.Os.Image != ref {
 			return false, nil
 		}
-		version, err := strconv.Atoi(resp.JSON200.Version())
-		if err != nil || version <= after {
+		var version int
+		version, lastVersionErr = strconv.Atoi(resp.JSON200.Version())
+		if lastVersionErr != nil || version <= after {
 			return false, nil
 		}
 		rendered = osRegistryRender{version, lo.FromPtr(resp.JSON200.Spec.Os.DeltaImage)}
 		return (rendered.delta != "") == wantDelta, nil
 	})
 	if err != nil {
-		return osRegistryRender{}, fmt.Errorf("wait for rendered OS target %s after version %d (delta expected: %t): %w", ref, after, wantDelta, err)
+		return osRegistryRender{}, fmt.Errorf("wait for rendered OS target %s after version %d (delta expected: %t): %w", ref, after, wantDelta, errors.Join(err, lastVersionErr))
 	}
 	return rendered, nil
 }
@@ -301,12 +308,14 @@ func waitForOSRegistryRender(ctx context.Context, harness *e2e.Harness, deviceID
 // waitForOSRegistryBoot polls the applied identity without logging resource diffs containing authored auth.
 func waitForOSRegistryBoot(ctx context.Context, harness *e2e.Harness, deviceID, ref, imageDigest string, version int, priorBootID string) (osRegistryState, error) {
 	var after osRegistryState
+	var lastStateErr error
 	err := wait.PollUntilContextTimeout(ctx, util.POLLING, util.LONG_TIMEOUT, true, func(context.Context) (bool, error) {
 		device, err := harness.GetDevice(deviceID)
 		if err != nil {
 			return false, err
 		}
 		state, err := osRegistryStateFromDevice(device)
+		lastStateErr = err
 		if err != nil {
 			return false, nil
 		}
@@ -315,7 +324,7 @@ func waitForOSRegistryBoot(ctx context.Context, harness *e2e.Harness, deviceID, 
 			device.Status.Updated.Status == v1beta1.DeviceUpdatedStatusUpToDate, nil
 	})
 	if err != nil {
-		return after, fmt.Errorf("wait for OS %s at rendered version %d after boot %s (last state: %+v): %w", ref, version, priorBootID, after, err)
+		return after, fmt.Errorf("wait for OS %s at rendered version %d after boot %s (last state: %+v): %w", ref, version, priorBootID, after, errors.Join(err, lastStateErr))
 	}
 	return after, nil
 }
