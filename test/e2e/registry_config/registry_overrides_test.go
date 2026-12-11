@@ -126,6 +126,7 @@ var _ = Describe("Registry configuration with authored auth", Label(registryLabe
 	)
 })
 
+// publishAuthOverrideImage pushes a private fixture, registers its cleanup, and checks the workload user's image cache.
 func publishAuthOverrideImage(ctx SpecContext, harness *e2e.Harness, repository, user string) (registryImage, error) {
 	image, err := publishRegistryImage(ctx, GinkgoT().TempDir(), registry, repository, registry.URL+"/"+workloadBase, repository, "sleep", "3600")
 	if err != nil {
@@ -135,11 +136,13 @@ func publishAuthOverrideImage(ctx SpecContext, harness *e2e.Harness, repository,
 	return image, image.checkAbsentAsUser(harness, user)
 }
 
+// authoredRegistryAuth builds auth.json content with credentials for a single registry scope.
 func authoredRegistryAuth(scope, user, password string) string {
 	auth := base64.StdEncoding.EncodeToString([]byte(user + ":" + password))
 	return fmt.Sprintf("{\n  \"auths\": {\n    %q: { \"auth\": %q }\n  }\n}\n", scope, auth)
 }
 
+// sourceRegistryAuth prepares valid and stale auth configurations from the same Inline, Git, or HTTP source type.
 func sourceRegistryAuth(ctx SpecContext, harness *e2e.Harness, source, valid, stale string) (validConfig, staleConfig v1beta1.ConfigProviderSpec, err error) {
 	const configName = "registry-auth"
 	name := "auth-" + harness.GetTestIDFromContext()
@@ -219,7 +222,8 @@ func sourceRegistryAuth(ctx SpecContext, harness *e2e.Harness, source, valid, st
 	return configs[0], configs[1], nil
 }
 
-// Poll only status and versions so spec diffs cannot log inline auth contents.
+// waitForAuthoredRegistryUpdate confirms the expected apply or prefetch failure
+// using status and version checks that keep inline auth contents out of test diffs.
 func waitForAuthoredRegistryUpdate(ctx SpecContext, harness *e2e.Harness, deviceID string, baseline int, failure bool) int {
 	GinkgoHelper()
 	var applied int
@@ -247,6 +251,7 @@ func waitForAuthoredRegistryUpdate(ctx SpecContext, harness *e2e.Harness, device
 	return applied
 }
 
+// guestFileSHA256 hashes a file on the guest so callers can compare it without reading its contents.
 func guestFileSHA256(ctx SpecContext, harness *e2e.Harness, path string) (string, error) {
 	out, err := harness.VM.RunSSHContext(ctx, []string{"sudo", "sha256sum", path}, nil)
 	if err != nil {

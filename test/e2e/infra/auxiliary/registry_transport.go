@@ -27,6 +27,7 @@ type AnonymousEndpoint struct {
 	CA []byte
 }
 
+// Terminate removes the spec's proxy container and leaves the shared registry running.
 func (e AnonymousEndpoint) Terminate() error {
 	return testcontainers.TerminateContainer(e.container)
 }
@@ -78,6 +79,7 @@ func (r *Registry) StartAnonymousEndpoint(ctx context.Context, useTLS bool) (Ano
 	}, nil
 }
 
+// newRegistryListenerTLS creates an independent CA and issues a server certificate for the listener's DNS name or IP address.
 func newRegistryListenerTLS(host string) (caPEM, certPEM, keyPEM []byte, err error) {
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

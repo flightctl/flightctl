@@ -215,6 +215,7 @@ func mountReadOnlyConfigDir(ctx SpecContext, harness *e2e.Harness) (string, erro
 	return dir, nil
 }
 
+// runningRegistryContainers lists the guest's running container IDs for the pinned fixture image.
 func runningRegistryContainers(harness *e2e.Harness, image registryImage) (string, error) {
 	out, err := harness.RunShellAsUserOnVM(rootUser, "podman ps -q --filter 'ancestor="+image.reference()+"'")
 	return strings.TrimSpace(out), err

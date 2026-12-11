@@ -85,6 +85,8 @@ func TestRegistryCertificateMatchesHost(t *testing.T) {
 	}
 }
 
+// TestRegistryListenerTLS verifies that DNS and IP listener certificates validate
+// against their own CA and are rejected by an unrelated CA.
 func TestRegistryListenerTLS(t *testing.T) {
 	for _, tc := range []struct{ name, host string }{
 		{name: "When using a DNS name it should verify with its own CA", host: registryCertificateHostname},

@@ -200,6 +200,7 @@ func createRegistryRepository(h *e2e.Harness, name, scope, endpoint, username, p
 	})
 }
 
+// dockerRegistryAuth encodes username and password as the Docker variant of OCI repository auth.
 func dockerRegistryAuth(username, password string) (*v1beta1.OciAuth, error) {
 	auth := &v1beta1.OciAuth{}
 	return auth, auth.FromDockerAuth(v1beta1.DockerAuth{AuthType: v1beta1.Docker, Username: username, Password: password})
@@ -246,6 +247,8 @@ func publishRegistryImage(ctx context.Context, dir string, registry *auxiliary.R
 	return readRegistryFixture(ctx, registry, repository)
 }
 
+// readRegistryFixture resolves the immutable manifest and last layer digests
+// from the shared registry for use in pull assertions.
 func readRegistryFixture(ctx context.Context, registry *auxiliary.Registry, repository string) (registryImage, error) {
 	out, err := registryFixtureCommand(ctx, "skopeo", "inspect", "--tls-verify=false", "--raw", "docker://"+registry.URL+"/"+repository+":"+fixtureTag)
 	if err != nil {
@@ -295,6 +298,7 @@ func (i registryImage) checkAbsent(h *e2e.Harness) error {
 	return i.checkAbsentAsUser(h, rootUser)
 }
 
+// checkAbsentAsUser requires Podman's explicit image-absent result for the guest account's image store.
 func (i registryImage) checkAbsentAsUser(h *e2e.Harness, user string) error {
 	_, err := h.RunShellAsUserOnVM(user, fmt.Sprintf("rc=0; podman image exists '%s' || rc=$?; test \"$rc\" -eq 1", i.reference()))
 	return err

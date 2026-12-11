@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestPushArtifactViaPodmanCleansUpAfterCancellation checks that removal runs after
+// a cancelled push and that both errors are reported.
 func TestPushArtifactViaPodmanCleansUpAfterCancellation(t *testing.T) {
 	dir := t.TempDir()
 	pushStarted := filepath.Join(dir, "push-started")

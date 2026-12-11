@@ -179,6 +179,7 @@ func PublishQuadletVolume(ctx context.Context, artifactRef, volumeDir string) er
 	return fmt.Errorf("neither 'podman artifact' (podman 5.4+) nor 'oras' is available")
 }
 
+// pushArtifact publishes a Quadlet archive using Podman when available or ORAS otherwise.
 func pushArtifact(ctx context.Context, artifactRef, filePath string) error {
 	if hasPodmanArtifact(ctx) {
 		return pushArtifactViaPodman(ctx, artifactRef, []string{filePath})
@@ -189,6 +190,8 @@ func pushArtifact(ctx context.Context, artifactRef, filePath string) error {
 	return fmt.Errorf("neither 'podman artifact' (podman 5.4+) nor 'oras' is available")
 }
 
+// pushArtifactViaPodman builds and pushes an artifact, then removes the local tag
+// under a separate deadline so cleanup can finish after cancellation.
 func pushArtifactViaPodman(ctx context.Context, artifactRef string, files []string) (err error) {
 	if err := removeLocalArtifact(ctx, artifactRef); err != nil {
 		return err
@@ -228,6 +231,7 @@ func removeLocalArtifact(ctx context.Context, artifactRef string) error {
 	return nil
 }
 
+// pushVolumeArtifactViaOras uploads each volume file as a separate layer.
 func pushVolumeArtifactViaOras(ctx context.Context, artifactRef, dir string, files []string) error {
 	var orasFiles []string
 	for _, f := range files {
@@ -244,6 +248,7 @@ func pushVolumeArtifactViaOras(ctx context.Context, artifactRef, dir string, fil
 	return nil
 }
 
+// pushArtifactViaOras uploads the Quadlet archive as a gzip layer.
 func pushArtifactViaOras(ctx context.Context, artifactRef, filePath string) error {
 	dir := filepath.Dir(filePath)
 	filename := filepath.Base(filePath)
@@ -257,6 +262,7 @@ func pushArtifactViaOras(ctx context.Context, artifactRef, filePath string) erro
 	return nil
 }
 
+// hasPodmanArtifact reports whether the host has Podman 5.4 or newer.
 func hasPodmanArtifact(ctx context.Context) bool {
 	out, err := exec.CommandContext(ctx, "podman", "--version").Output()
 	if err != nil {

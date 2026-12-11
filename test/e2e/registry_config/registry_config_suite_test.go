@@ -12,6 +12,7 @@ import (
 	. "github.com/onsi/gomega"
 )
 
+// TestRegistryConfig runs the delivered registry configuration E2E suite.
 func TestRegistryConfig(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Registry Configuration E2E Suite")
