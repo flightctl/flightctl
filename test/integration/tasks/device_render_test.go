@@ -16,6 +16,7 @@ import (
 	deltastore "github.com/flightctl/flightctl/internal/delta_worker/store/deltageneration"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
+	"github.com/flightctl/flightctl/internal/instrumentation/encryption"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/oci"
 	"github.com/flightctl/flightctl/internal/registryconfig"
@@ -441,6 +442,59 @@ var _ = Describe("DeviceRender", func() {
 	})
 
 	Context("registry configuration", func() {
+		It("When the selected Repository password is encrypted it should deliver usable registry credentials", func() {
+			password := rand.Text()
+			var auth api.OciAuth
+			Expect(auth.FromDockerAuth(api.DockerAuth{AuthType: api.Docker, Username: "registry-user", Password: password})).To(Succeed())
+			var repoSpec api.RepositorySpec
+			Expect(repoSpec.FromOciRepoSpec(api.OciRepoSpec{
+				Type: api.OciRepoSpecTypeOci, Registry: "quay.io", Namespace: lo.ToPtr("team"), DevicePullAccess: lo.ToPtr(true), OciAuth: &auth,
+			})).To(Succeed())
+			_, err := repoStore.Create(ctx, orgId, &api.Repository{Metadata: api.ObjectMeta{Name: &repoName}, Spec: repoSpec})
+			Expect(err).NotTo(HaveOccurred())
+			readStoredPassword := func() string {
+				repo, err := repoStore.Get(ctx, orgId, repoName)
+				Expect(err).NotTo(HaveOccurred())
+				spec, err := repo.Spec.AsOciRepoSpec()
+				Expect(err).NotTo(HaveOccurred())
+				stored, err := spec.OciAuth.AsDockerAuth()
+				Expect(err).NotTo(HaveOccurred())
+				return stored.Password
+			}
+			ciphertext := readStoredPassword()
+			Expect(encryption.IsEncrypted([]byte(ciphertext))).To(BeTrue(), "the Repository password should be encrypted at rest")
+
+			status := api.NewDeviceStatus()
+			status.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
+			var spec api.DeviceSpec
+			Expect(json.Unmarshal([]byte(`{"applications":[{"name":"app","appType":"container","image":"quay.io/team/app:v1"}]}`), &spec)).To(Succeed())
+			_, err = deviceStore.Create(ctx, orgId, &api.Device{Metadata: api.ObjectMeta{Name: &deviceName}, Spec: &spec, Status: &status}, nil)
+			Expect(err).NotTo(HaveOccurred())
+			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStoreInst, cfg)
+			event := api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: deviceName}}
+			Expect(logic.RenderDevice(ctx, orgId, event)).To(Succeed())
+
+			var stored model.Device
+			Expect(db.WithContext(ctx).Take(&stored, "org_id = ? AND name = ?", orgId, deviceName).Error).To(Succeed())
+			Expect(stored.RenderedConfigResources).NotTo(BeNil())
+			var encryptedResources string
+			Expect(json.Unmarshal(stored.RenderedConfigResources.Data, &encryptedResources)).To(Succeed())
+			Expect(encryption.IsEncrypted([]byte(encryptedResources))).To(BeTrue(), "rendered resources should be encrypted at rest")
+			Expect(readStoredPassword() == ciphertext).To(BeTrue(), "rendering should leave the Repository password unchanged")
+
+			published, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			resources := lo.FromPtr(published.Spec.ConfigResources)
+			Expect(resources).To(HaveLen(1))
+			resource, err := resources[0].AsRegistryConfigResource()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(resource.Access).To(HaveLen(1))
+			credential, err := resource.Access[0].Authentication.AsDockerAuth()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(credential.Username).To(Equal("registry-user"))
+			Expect(credential.Password == password).To(BeTrue(), "the device should receive the original registry password")
+		})
+
 		It("When required image decoding fails it should retain the last complete payload", func() {
 			status := api.NewDeviceStatus()
 			status.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
