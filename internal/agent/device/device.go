@@ -184,7 +184,12 @@ func (a *Agent) Run(ctx context.Context) error {
 }
 
 func (a *Agent) sync(ctx context.Context, current, desired *v1beta1.Device) error {
-	if !spec.IsRollback(current, desired) {
+	if spec.IsRollback(current, desired) {
+		// Registry sync needs the restored endpoint before probing the live runtime.
+		if err := a.configController.Sync(ctx, current.Spec, desired.Spec, config.WithOnlyFile(client.DefaultCRIConfigPath)); err != nil {
+			return fmt.Errorf("%w: %w: restore CRI configuration: %w", errors.ErrPhaseApplyingUpdate, errors.ErrComponentConfig, err)
+		}
+	} else {
 		if err := a.beforeUpdate(ctx, current, desired); err != nil {
 			return fmt.Errorf("%w: %w", errors.ErrPhasePreparing, err)
 		}

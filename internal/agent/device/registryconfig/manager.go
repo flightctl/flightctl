@@ -7,15 +7,17 @@ import (
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
+	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/userutil"
 )
 
 // Manager stages and applies native authentication, trust and transport
 // configuration from rendered registry resources.
+// The device loop serializes BeforeUpdate, Sync, AfterUpdate, and Cleanup.
+// Prefetch can look up or stage pull configuration concurrently.
 type Manager interface {
-	// BeforeUpdate stages authentication and transport for preparation pulls,
-	// installs desired certificates, and reconciles recorded certificates and
-	// live authentication against committed intent where needed for pulls.
+	// BeforeUpdate stages pull authentication and transport, installs native
+	// pull prerequisites, and reconciles recorded outputs from earlier attempts.
 	BeforeUpdate(ctx context.Context, current, desired *v1beta1.DeviceSpec) error
 	// Sync returns the live paths of the generated outputs it successfully reconciled.
 	Sync(ctx context.Context, desired *v1beta1.DeviceSpec) ([]string, error)
@@ -37,13 +39,24 @@ func WithAccountLookup(lookup func(v1beta1.Username) (userutil.Account, error)) 
 	return func(m *manager) { m.lookup = lookup }
 }
 
+// WithCRIRuntime configures local runtime detection and CRI-O policy activation.
+func WithCRIRuntime(runtimeInfo func(context.Context, *v1beta1.DeviceSpec) (*client.CRIRuntimeInfo, error), systemd serviceReloader, logger *log.PrefixLogger) Option {
+	return func(m *manager) {
+		m.runtimeInfo, m.systemd, m.log = runtimeInfo, systemd, logger
+	}
+}
+
 type manager struct {
-	factory fileio.ReadWriterFactory
-	dataDir string
-	lookup  func(v1beta1.Username) (userutil.Account, error)
+	factory     fileio.ReadWriterFactory
+	dataDir     string
+	lookup      func(v1beta1.Username) (userutil.Account, error)
+	runtimeInfo func(context.Context, *v1beta1.DeviceSpec) (*client.CRIRuntimeInfo, error)
+	systemd     serviceReloader
+	log         *log.PrefixLogger
+
+	preparedFor *v1beta1.DeviceSpec // Owned by the device reconciliation loop.
 
 	mu               sync.Mutex
-	preparedFor      *v1beta1.DeviceSpec
 	staged           map[string]*stagedOutput
 	insecure         map[string]bool
 	helmCharts       map[string]client.HelmChartTransport

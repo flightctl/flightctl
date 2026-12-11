@@ -100,6 +100,10 @@ type desiredOutputs struct {
 	helmCAs    map[string]output
 	// insecure holds the endpoints that use containers/image insecure mode.
 	insecure map[string]bool
+	// helmInsecure is the subset required by the runtime during preparation.
+	helmInsecure map[string]bool
+	runtime      string
+	runtimeSpec  *v1beta1.DeviceSpec
 	// policySuppressed is set when authored policy owns all registry policy.
 	policySuppressed bool
 }
@@ -113,7 +117,7 @@ type authGroup struct {
 	entries map[string]authEntry
 }
 
-func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec) (desiredOutputs, error) {
+func (m *manager) plan(ctx context.Context, desired, runtimeSpec *v1beta1.DeviceSpec) (desiredOutputs, error) {
 	if err := ctx.Err(); err != nil {
 		return desiredOutputs{}, err
 	}
@@ -121,10 +125,60 @@ func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec) (desire
 	if err != nil {
 		return desiredOutputs{}, err
 	}
+	plan.runtimeSpec = runtimeSpec
+	plan.runtime, err = m.helmRuntime(ctx, registries, plan)
+	if err != nil {
+		return desiredOutputs{}, err
+	}
+	if plan.runtime == client.CRIRuntimeCRIO {
+		if err := planCRITrust(registries, &plan); err != nil {
+			return desiredOutputs{}, err
+		}
+	}
 	if err := m.planAuth(ctx, registries, &plan); err != nil {
 		return desiredOutputs{}, err
 	}
 	return plan, nil
+}
+
+func (m *manager) helmRuntime(ctx context.Context, registries []v1beta1.RegistryConfigResource, plan desiredOutputs) (string, error) {
+	var needsNative bool
+	for _, reg := range registries {
+		if !usesRegistryConfig(reg, v1beta1.HelmImage) {
+			continue
+		}
+		_, authoredCA := plan.authored.File(certificatePath(reg.Registry))
+		if (reg.CaCrt != nil && !authoredCA) || (transportInsecure(reg) && !plan.policySuppressed) {
+			needsNative = true
+			break
+		}
+	}
+	// Credentials travel with the pull request and work across CRI runtimes.
+	if !needsNative {
+		return "", nil
+	}
+	runtime, err := m.detectRuntime(ctx, plan.runtimeSpec)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if err != nil {
+		return "", fmt.Errorf("%w: detect CRI runtime for Helm image configuration: %w", deviceerrors.ErrInvalidConfigResource, err)
+	}
+	if runtime != client.CRIRuntimeCRIO {
+		return "", fmt.Errorf("%w: unsupported CRI runtime %q for Helm image configuration", deviceerrors.ErrInvalidConfigResource, runtime)
+	}
+	return runtime, nil
+}
+
+func (m *manager) detectRuntime(ctx context.Context, runtimeSpec *v1beta1.DeviceSpec) (string, error) {
+	if m.runtimeInfo == nil {
+		return "", fmt.Errorf("runtime lookup is unavailable")
+	}
+	info, err := m.runtimeInfo(ctx, runtimeSpec)
+	if err != nil {
+		return "", err
+	}
+	return info.Name, nil
 }
 
 func (m *manager) planAuth(ctx context.Context, registries []v1beta1.RegistryConfigResource, plan *desiredOutputs) error {
@@ -181,7 +235,7 @@ func planTrust(spec *v1beta1.DeviceSpec) ([]v1beta1.RegistryConfigResource, desi
 		return nil, desiredOutputs{}, fmt.Errorf("%w: %w", deviceerrors.ErrInvalidConfigResource, err)
 	}
 	plan := desiredOutputs{files: make(map[string]output), authored: authored, policySuppressed: policySuppressed(authored)}
-	if err := planCertificates(registries, authored, plan.files); err != nil {
+	if err := planCertificates(registries, authored, plan.files, v1beta1.Container, v1beta1.Os); err != nil {
 		return nil, desiredOutputs{}, err
 	}
 	if !plan.policySuppressed {
@@ -210,7 +264,7 @@ func validateResources(resources *[]v1beta1.ConfigResource) ([]v1beta1.RegistryC
 			for _, consumer := range access.Consumers {
 				switch consumer.Type {
 				case v1beta1.Container:
-				case v1beta1.Os, v1beta1.HelmChart:
+				case v1beta1.Os, v1beta1.HelmChart, v1beta1.HelmImage:
 					if consumer.User != nil && !consumer.User.IsCurrentProcessUser() && *consumer.User != v1beta1.RootUsername {
 						return nil, fmt.Errorf("%w: %s registry consumer requires the system account", deviceerrors.ErrInvalidConfigResource, consumer.Type)
 					}
@@ -229,9 +283,9 @@ func validateResources(resources *[]v1beta1.ConfigResource) ([]v1beta1.RegistryC
 
 // planCertificates adds the CA bundle of each endpoint unless its destination
 // is authored.
-func planCertificates(registries []v1beta1.RegistryConfigResource, authored config.AuthoredFiles, files map[string]output) error {
+func planCertificates(registries []v1beta1.RegistryConfigResource, authored config.AuthoredFiles, files map[string]output, consumers ...v1beta1.RegistryConfigConsumerType) error {
 	for _, reg := range registries {
-		if reg.CaCrt == nil || !usesRegistryConfig(reg, v1beta1.Container, v1beta1.Os) {
+		if reg.CaCrt == nil || !usesRegistryConfig(reg, consumers...) {
 			continue
 		}
 		if !validEndpointDir(reg.Registry) {
@@ -265,6 +319,32 @@ func planPolicy(registries []v1beta1.RegistryConfigResource, plan *desiredOutput
 	}
 	path := consts.ContainersPolicyAggregatePath
 	plan.files[path] = output{kind: kindPolicy, path: path, data: encodePolicyAggregate(plan.insecure)}
+}
+
+func planCRITrust(registries []v1beta1.RegistryConfigResource, plan *desiredOutputs) error {
+	if err := planCertificates(registries, plan.authored, plan.files, v1beta1.HelmImage); err != nil {
+		return err
+	}
+	if plan.policySuppressed {
+		return nil
+	}
+	for _, reg := range registries {
+		if usesRegistryConfig(reg, v1beta1.HelmImage) && transportInsecure(reg) {
+			if plan.helmInsecure == nil {
+				plan.helmInsecure = make(map[string]bool)
+			}
+			plan.helmInsecure[reg.Registry] = true
+		}
+	}
+	if len(plan.helmInsecure) > 0 {
+		if plan.insecure == nil {
+			plan.insecure = make(map[string]bool)
+		}
+		maps.Copy(plan.insecure, plan.helmInsecure)
+		path := consts.ContainersPolicyAggregatePath
+		plan.files[path] = output{kind: kindPolicy, path: path, data: encodePolicyAggregate(plan.insecure)}
+	}
+	return nil
 }
 
 // policySuppressed reports whether an authored file at the main
@@ -419,7 +499,9 @@ func (m *manager) groupAccess(ctx context.Context, registries []v1beta1.Registry
 					continue
 				}
 				var user v1beta1.Username
-				if consumer.User != nil {
+				if consumer.Type == v1beta1.HelmImage {
+					user = v1beta1.RootUsername
+				} else if consumer.User != nil {
 					user = *consumer.User
 				}
 				account, ok := accounts[user]

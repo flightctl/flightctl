@@ -30,6 +30,7 @@ func TestRegistryPullConfigPaths(t *testing.T) {
 		name    string
 		options func(dependency.PullConfigResolver) dependency.ClientOptsFn
 		paths   [][]string
+		image   bool
 	}{
 		{
 			name:    "When pulling a Helm chart it should prefer Helm auth and retain the containers fallback",
@@ -40,7 +41,16 @@ func TestRegistryPullConfigPaths(t *testing.T) {
 			},
 		},
 		{
-			name:    "When pulling a CRI image it should use CRI config and root containers auth",
+			name:    "When preparing a Helm image it should select delivered root auth and transport",
+			options: helmImagePullOptions,
+			paths: [][]string{
+				{"/etc/crictl.yaml"},
+				{"/root/.config/containers/auth.json", "/root/.docker/config.json"},
+			},
+			image: true,
+		},
+		{
+			name:    "When inspecting a CRI image it should use CRI config and root containers auth",
 			options: CRIImageOptions,
 			paths: [][]string{
 				{"/etc/crictl.yaml"},
@@ -58,6 +68,10 @@ func TestRegistryPullConfigPaths(t *testing.T) {
 				require.Len(specs, len(tc.paths))
 				for i, spec := range specs {
 					require.Equal(tc.paths[i], spec.Paths)
+				}
+				if tc.image {
+					require.True(specs[1].UseDeliveredRegistryConfig)
+					require.Equal(v1beta1.RootUsername, specs[1].User)
 				}
 				return nil
 			})

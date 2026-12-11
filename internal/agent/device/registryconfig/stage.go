@@ -44,7 +44,7 @@ type stagingEntry struct {
 }
 
 func (m *manager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.DeviceSpec) error {
-	plan, err := m.plan(ctx, desired)
+	plan, err := m.plan(ctx, desired, desired)
 	if err != nil {
 		return err
 	}
@@ -54,6 +54,10 @@ func (m *manager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.De
 		var registries []v1beta1.RegistryConfigResource
 		registries, committed, err = planTrust(current)
 		if err != nil {
+			return err
+		}
+		// Recovery restores committed trust only for destinations in the output record.
+		if err := planCertificates(registries, committed.authored, committed.files, v1beta1.HelmImage); err != nil {
 			return err
 		}
 		// A complete committed auth plan is required to identify obsolete paths.
@@ -82,8 +86,7 @@ func (m *manager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.De
 		}
 		file := plan.files[path]
 		if !file.kind.isAuth() {
-			// Pulls receive policy as explicit client options and find
-			// certificates installed at their native paths.
+			// Native trust and policy use live destinations during preparation.
 			continue
 		}
 		staged, err := m.stageIfChanged(file)
@@ -267,22 +270,20 @@ func (m *manager) StagedTransport() client.RegistryTransport {
 }
 
 func (m *manager) AfterUpdate(_ context.Context, desired *v1beta1.DeviceSpec) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.preparedFor != desired {
 		return nil
 	}
-	return m.cleanupLocked(true)
+	return m.cleanup(true)
 }
 
 func (m *manager) Cleanup() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.cleanupLocked(false)
+	return m.cleanup(false)
 }
 
-func (m *manager) cleanupLocked(deferUntrustedParent bool) error {
+func (m *manager) cleanup(deferUntrustedParent bool) error {
 	m.preparedFor = nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.staged = nil
 	m.insecure = nil
 	m.helmCharts = nil

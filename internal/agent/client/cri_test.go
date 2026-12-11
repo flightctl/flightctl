@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/containerd/platforms"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
@@ -14,6 +15,60 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
+
+func TestCRIPullRequiresStagedAuth(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		path  string
+		stage error
+		want  string
+	}{
+		{name: "When staging fails it should surface the error", stage: fmt.Errorf("staging failed"), want: "staging failed"},
+		{name: "When the staged file is missing it should fail before invoking crictl", path: "/missing.json", want: "required pull secret"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			rw := fileio.NewReadWriter(fileio.NewReader(fileio.WithReaderRootDir(root)), fileio.NewWriter(fileio.WithWriterRootDir(root)))
+			mockExec := executer.NewMockExecuter(gomock.NewController(t))
+			cri := NewCRI(log.NewPrefixLogger("test"), mockExec, rw, poll.NewConfig(time.Millisecond, 1))
+			_, err := cri.Pull(t.Context(), "registry.example.com/app:latest", WithRequiredPullSecret(tc.path, tc.stage))
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+func TestCRIImageRuntimeInfoUsesEffectiveEndpoints(t *testing.T) {
+	const runtimeEndpoint = "unix:///run/runtime.sock"
+	const imageEndpoint = "unix:///run/images.sock"
+	for _, tc := range []struct {
+		name     string
+		imageEnv string
+		wantErr  bool
+	}{
+		{name: "When the environment selects a separate image service it should reject native detection", imageEnv: imageEndpoint, wantErr: true},
+		{name: "When the environment selects matching services it should identify the runtime", imageEnv: runtimeEndpoint},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CONTAINER_RUNTIME_ENDPOINT", runtimeEndpoint)
+			t.Setenv("IMAGE_SERVICE_ENDPOINT", tc.imageEnv)
+			root := t.TempDir()
+			rw := fileio.NewReadWriter(fileio.NewReader(fileio.WithReaderRootDir(root)), fileio.NewWriter(fileio.WithWriterRootDir(root)))
+			require.NoError(t, rw.WriteFile(DefaultCRIConfigPath, []byte("runtime-endpoint: "+imageEndpoint+"\nimage-endpoint: "+runtimeEndpoint+"\n"), 0o600))
+			exec := executer.NewMockExecuter(gomock.NewController(t))
+			if !tc.wantErr {
+				exec.EXPECT().ExecuteWithContext(gomock.Any(), "crictl", "--config", DefaultCRIConfigPath, "version").Return("RuntimeName: cri-o\n", "", 0)
+			}
+			cri := NewCRI(log.NewPrefixLogger("test"), exec, rw, poll.Config{})
+			info, err := cri.ImageRuntimeInfo(t.Context())
+			if tc.wantErr {
+				require.ErrorContains(t, err, "image-endpoint differs from runtime-endpoint")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, CRIRuntimeCRIO, info.Name)
+		})
+	}
+}
 
 func TestNormalizeImageRef(t *testing.T) {
 	testCases := []struct {

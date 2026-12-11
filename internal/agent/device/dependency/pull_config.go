@@ -2,6 +2,7 @@ package dependency
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"sync"
 
@@ -24,6 +25,25 @@ type PullConfigSpec struct {
 	// first; without paths only transport applies.
 	UseDeliveredRegistryConfig bool
 	User                       v1beta1.Username
+}
+
+// CRIConfigSpec describes the crictl endpoint configuration.
+func CRIConfigSpec() PullConfigSpec {
+	return PullConfigSpec{Paths: []string{client.DefaultCRIConfigPath}, OptionFn: client.WithCRIConfig}
+}
+
+// NewCRIRuntimeResolver resolves the same endpoint configuration as workload pulls.
+// A nil spec probes the live crictl configuration.
+func NewCRIRuntimeResolver(log *log.PrefixLogger, factory fileio.ReadWriterFactory, cri *client.CRI) func(context.Context, *v1beta1.DeviceSpec) (*client.CRIRuntimeInfo, error) {
+	return func(ctx context.Context, desired *v1beta1.DeviceSpec) (*client.CRIRuntimeInfo, error) {
+		if desired == nil {
+			return cri.ImageRuntimeInfo(ctx, client.WithCRIConfig(client.DefaultCRIConfigPath))
+		}
+		resolver := NewPullConfigResolver(log, factory)
+		defer resolver.Cleanup()
+		resolver.BeforeUpdate(desired)
+		return cri.ImageRuntimeInfo(ctx, resolver.Options(CRIConfigSpec())()...)
+	}
 }
 
 // PullConfigResolver manages the lifecycle of pull configurations

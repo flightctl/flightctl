@@ -39,6 +39,7 @@ func NewController(
 
 type syncOptions struct {
 	handlerOutputs []string
+	onlyFile       string
 }
 
 type SyncOption func(*syncOptions)
@@ -46,6 +47,11 @@ type SyncOption func(*syncOptions)
 // WithHandlerOutputPaths keeps successfully reconciled handler outputs during obsolete-file cleanup.
 func WithHandlerOutputPaths(paths []string) SyncOption {
 	return func(opts *syncOptions) { opts.handlerOutputs = paths }
+}
+
+// WithOnlyFile restricts ordinary config reconciliation to one destination.
+func WithOnlyFile(path string) SyncOption {
+	return func(opts *syncOptions) { opts.onlyFile = path }
 }
 
 func (c *Controller) Sync(ctx context.Context, current, desired *v1beta1.DeviceSpec, opts ...SyncOption) error {
@@ -69,7 +75,25 @@ func (c *Controller) Sync(ctx context.Context, current, desired *v1beta1.DeviceS
 	for _, opt := range opts {
 		opt(&options)
 	}
+	if options.onlyFile != "" {
+		currentFiles = filesAtPath(currentFiles, options.onlyFile)
+		desiredFiles = filesAtPath(desiredFiles, options.onlyFile)
+		if len(currentFiles) == 0 && len(desiredFiles) == 0 {
+			return nil
+		}
+	}
 	return c.ensureConfigFiles(currentFiles, desiredFiles, options.handlerOutputs)
+}
+
+func filesAtPath(files []v1beta1.FileSpec, path string) []v1beta1.FileSpec {
+	var matching []v1beta1.FileSpec
+	for _, file := range files {
+		if filepath.Clean(file.Path) == path {
+			file.Path = path
+			matching = append(matching, file)
+		}
+	}
+	return matching
 }
 
 // reservedRoots returns the directories that hold agent-managed state beneath
