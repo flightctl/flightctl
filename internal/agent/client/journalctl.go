@@ -10,6 +10,7 @@ import (
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/device/errors"
+	"github.com/flightctl/flightctl/internal/agentlink/devicelogs"
 	"github.com/flightctl/flightctl/pkg/executer"
 )
 
@@ -24,10 +25,8 @@ const (
 	// device log API returns, byte-identical to what operators read today.
 	JournalFormatShort = "short"
 
-	// JournalMaxUnitLength is the longest unit name or pattern accepted. A
-	// systemd unit name cannot exceed 256 bytes, so a longer value is a
-	// malformed request rather than a pattern that merely matches nothing.
-	JournalMaxUnitLength = 256
+	// JournalMaxUnitLength is the longest unit name or pattern accepted.
+	JournalMaxUnitLength = devicelogs.MaxUnitLength
 
 	// journalTimestampLayout is the systemd.time(7) absolute form, to the
 	// microsecond. The zone is appended separately: "UTC" is not a layout
@@ -46,15 +45,18 @@ const MaxJournalSinceSeconds = math.MaxInt64 / int64(time.Second)
 // Filtering on a priority selects that level and every more severe one.
 type JournalPriority string
 
+// The spellings come from the wire schema both ends share rather than being
+// written out again here, so the set this type can name and the set a REST
+// caller may send are one set.
 const (
-	JournalPriorityEmergency JournalPriority = "emergency"
-	JournalPriorityAlert     JournalPriority = "alert"
-	JournalPriorityCritical  JournalPriority = "critical"
-	JournalPriorityError     JournalPriority = "error"
-	JournalPriorityWarning   JournalPriority = "warning"
-	JournalPriorityNotice    JournalPriority = "notice"
-	JournalPriorityInfo      JournalPriority = "info"
-	JournalPriorityDebug     JournalPriority = "debug"
+	JournalPriorityEmergency JournalPriority = devicelogs.PriorityEmergency
+	JournalPriorityAlert     JournalPriority = devicelogs.PriorityAlert
+	JournalPriorityCritical  JournalPriority = devicelogs.PriorityCritical
+	JournalPriorityError     JournalPriority = devicelogs.PriorityError
+	JournalPriorityWarning   JournalPriority = devicelogs.PriorityWarning
+	JournalPriorityNotice    JournalPriority = devicelogs.PriorityNotice
+	JournalPriorityInfo      JournalPriority = devicelogs.PriorityInfo
+	JournalPriorityDebug     JournalPriority = devicelogs.PriorityDebug
 )
 
 // journalPriorityLevels maps each named priority onto its syslog numeric
@@ -84,12 +86,12 @@ func (p JournalPriority) Level() (int, bool) {
 type JournalBoot string
 
 const (
-	JournalBootCurrent JournalBoot = "current"
+	JournalBootCurrent JournalBoot = devicelogs.BootCurrent
 	// JournalBootPrevious reads the boot before the current one. It returns
 	// data only on a device whose journal persists across reboots; supported
 	// device images keep journald volatile, so the ordinary outcome is
 	// errors.ErrLogBootUnavailable.
-	JournalBootPrevious JournalBoot = "previous"
+	JournalBootPrevious JournalBoot = devicelogs.BootPrevious
 )
 
 // Offset returns the journalctl -b argument for b, and whether b is a selector
@@ -117,43 +119,17 @@ var journalBootUnavailableMarkers = []string{
 }
 
 // ValidateJournalUnit reports whether unit is a unit name or pattern this API
-// accepts.
+// accepts, as a device-side error.
 //
-// The charset is [0-9a-zA-Z:@._\-!*?]. '*' and '?' are the wildcards
-// journalctl -u honours and the only ones supported; '[' and ']' are
-// deliberately absent, so a character-class pattern is rejected rather than
-// passed through to be matched literally and silently return nothing. Every
-// shell metacharacter is outside the charset too, which is defence in depth
-// only: journalctl is invoked with an argv array and never through a shell.
+// The rule itself belongs to the wire schema both ends share, because the REST
+// service applies it before dispatch so a caller learns which parameter is at
+// fault, and a second copy of the charset here would change which patterns
+// match if the two ever drifted.
 func ValidateJournalUnit(unit string) error {
-	if unit == "" {
-		return fmt.Errorf("%w: unit pattern is empty", errors.ErrLogInvalidParameters)
-	}
-	if len(unit) > JournalMaxUnitLength {
-		return fmt.Errorf("%w: unit pattern is %d bytes, the maximum is %d", errors.ErrLogInvalidParameters, len(unit), JournalMaxUnitLength)
-	}
-	for _, r := range unit {
-		if !isJournalUnitRune(r) {
-			return fmt.Errorf("%w: unit pattern %q contains unsupported character %q", errors.ErrLogInvalidParameters, unit, r)
-		}
+	if err := devicelogs.ValidateUnit(unit); err != nil {
+		return fmt.Errorf("%w: %w", errors.ErrLogInvalidParameters, err)
 	}
 	return nil
-}
-
-func isJournalUnitRune(r rune) bool {
-	switch {
-	case r >= '0' && r <= '9':
-		return true
-	case r >= 'a' && r <= 'z':
-		return true
-	case r >= 'A' && r <= 'Z':
-		return true
-	}
-	switch r {
-	case ':', '@', '.', '_', '-', '!', '*', '?':
-		return true
-	}
-	return false
 }
 
 // JournalTickCeil rounds t up to the next journal microsecond tick, the

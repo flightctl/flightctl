@@ -1,14 +1,162 @@
 # Device log retrieval
 
 The device log API returns a snapshot of a device's logs. This document
-describes the agent-side journal source: how a request's filters become a
+describes both halves: the REST endpoint a user or the console calls, and the
+agent-side journal source that answers it — how a request's filters become a
 `journalctl` invocation, and how a page of lines is selected from what comes
 back.
 
-It is reached over the [agent link](agent-link.md), as the `log` request arm
-the agent implements in the responder role. **No REST endpoint reaches it
-yet**: nothing selects a link for an HTTP caller and nothing forwards a result
-across replicas.
+The two are joined by the [agent link](agent-link.md), over which the service
+originates the `log` request arm and the agent responds.
+
+## The REST endpoint
+
+`GET /api/v1/devices/{name}/logs`, gated on the `devices/logs` subresource with
+the `get` verb. That permission is independent of `devices/console`: reading a
+device's journal no longer requires the ability to run commands on it.
+
+### Parameters
+
+| Parameter | Rules |
+|---|---|
+| `source` | Required; `journal` or `file`. It decides which of the others are permitted |
+| `units` | Repeated. Journal source only. Unit names or `*`/`?` patterns, held to the charset below |
+| `priority` | Journal source only. That severity and every more severe one |
+| `boot` | Journal source only. `current` or `previous` |
+| `path` | Required for, and permitted only with, the file source. Absolute, within `/var/log` |
+| `follow` | Live stream rather than a finite snapshot |
+| `tailLines` | At least 1. Rendered logical content lines, counted from the end of the result |
+| `lineOffset` | At least 0. End-relative with `tailLines`, head-relative without it. Rejected with `follow` |
+| `sinceSeconds` | At least 1. Journal source only. Mutually exclusive with `sinceTime` |
+| `sinceTime` | RFC 3339 instant. Journal source only. Inclusive lower bound |
+| `untilTime` | RFC 3339 instant. Journal source only. Inclusive upper bound |
+
+Everything is checked before anything is dispatched, and every refusal names
+the parameter at fault. The structural rules — a journal filter with
+`source=file`, both time-bound forms at once, an offset into a live stream —
+are rejections rather than silent precedence, because each would otherwise
+answer a question the caller did not ask.
+
+The two time bounds are inclusive and the wire resolution is the microsecond,
+so a bound given more precisely is moved to a representable tick: the lower
+bound up, the upper bound down. Rounding both the same way would admit entries
+outside the interval that was asked for.
+
+Two layers validate, and they differ in what they report. The shared OpenAPI
+request validator runs first and rejects anything that contradicts the spec's
+types and bounds, as it does for every endpoint, with the service's standard
+`Bad Request` status. Everything beyond that — the cross-parameter rules, the
+unit charset, the priority and boot spellings, the path root, and the time
+formats — is decided by the service and carries reason `InvalidParameters`.
+
+### Response framing
+
+`200 OK`, `Content-Type: application/jsonl`: one JSON object per line. Log
+content is JSON-escaped, so an entry with embedded newlines is still one
+record. Each content record is
+`{"content":"…","backlogComplete":false,"truncated":false,"rotated":false}`,
+with the flags written out even when false so every line has one shape. A
+record whose content does not end in a newline continues the same logical
+line; record boundaries are invisible to a reader.
+
+A valid source with no matching content is a **success**: one record whose
+content is the empty string, and no error reason. Truncation is likewise a
+success, marked `truncated` on the final content record.
+
+### Error timing
+
+The response header is withheld until the agent's first message arrives.
+
+- **Before it**, nothing is committed, so a failure is an HTTP error status
+  with the standard flightctl `Status` body.
+- **After it**, the status is 200 and cannot be rewritten, so a failure is the
+  stream's final record: `{"status":{…}}`, carrying the HTTP code the failure
+  *would* have been given. A caller must not read the delivered prefix as a
+  success — the terminal record is a failure, and `truncated` is never set on
+  it.
+
+The byte ceiling is why the rule exists: a response that crosses it has by
+definition already sent data, so the bytes delivered cannot be unsent and no
+status-rewriting mechanism is invented.
+
+### Status reasons
+
+| Condition | HTTP | `reason` |
+|---|---|---|
+| Caller lacks `devices/logs` | 403 | `Forbidden` |
+| Parameter validation failure | 400 | `InvalidParameters` |
+| `path` not absolute, or outside `/var/log` | 400 | `SourceNotPermitted` |
+| Device does not exist | 404 | *(the standard not-found status)* |
+| No link for the device | 503 | `DeviceUnreachable` |
+| The owning replica is at request capacity | 429 | `DeviceBusy` |
+| The agent did not respond in time | 504 | `DeviceTimeout` |
+| Source does not exist | 404 | `SourceNotFound` |
+| Source is not a regular file | 422 | `SourceNotRegularFile` |
+| Source is not text-encoded | 422 | `SourceNotTextEncoded` |
+| Source cannot be read | 422 | `SourceNotReadable` |
+| Previous boot not in the journal | 422 | `BootUnavailable` |
+| Response exceeds the byte ceiling | 413 | `ResponseTooLarge` |
+| Retrieval failed on the device | 502 | `RetrievalFailed` |
+| A connected agent cannot serve logs | 501 | `CapabilityUnsupported` |
+
+The agent's `result.status.reason` maps onto these as a **string identity for
+every shared name**. The one exception is `MethodNotSupported`, which means "I
+do not implement this method" and which a caller reads as a verdict about the
+device, so it becomes `CapabilityUnsupported`.
+
+`Cancelled` is not in the table. By the time the agent confirms a cancel the
+caller's outcome is already fixed — usually because the caller itself left —
+so it never names an outcome anyone is told about. A protocol violation is
+never upgraded into a success either: an absent or unrecognised reason is
+`RetrievalFailed`.
+
+### What this build does not do
+
+- **`source=file` and `follow=true` validate and dispatch, and the agent
+  refuses both** with `RetrievalFailed`, so they reach a caller as 502. The
+  parameters are part of the API and are checked as such; the retrieval
+  behind them is not implemented.
+- **There is no service line cap and no response byte ceiling.** Nothing sets
+  `truncated`, and `ResponseTooLarge` is mapped but unreachable.
+- **`DeviceBusy` comes from the owning replica's inbound request stream being
+  full**, which is the only admission bound that exists; there is no
+  per-device concurrency limit.
+
+## Capability
+
+Log retrieval needs **agent 1.5 or later**. The service decides this before
+it dispatches anything, from `status.systemInfo.agentVersion` on the device
+read it already performs to tell a missing device from an unreachable one, so
+the check costs no second read.
+
+| What the device reports | Outcome |
+|---|---|
+| 1.5 or later | The request proceeds |
+| Readable and below 1.5 | `501 CapabilityUnsupported`, before the device is contacted |
+| Absent, `unknown`, or unparseable | **Not a verdict.** The request proceeds and reports what is actually known — `503 DeviceUnreachable` if no link exists |
+
+The asymmetry is the design, not an oversight. A version that is present,
+readable and too old is a fact about the device, and refusing early saves a
+round trip to an agent that would refuse anyway. Everything else is an
+*absence of information*, and an absence of information is not evidence of
+incapability — a device nobody has heard from must never be reported as too
+old.
+
+The comparison is on the **major and minor** numbers alone. Every spelling of
+a release line — `v1.5.0`, `v1.5.3`, `v1.5.0-rc1`, `v1.5.0-15-gabcdef123`,
+`v1.5.0-dirty` — is the 1.5 line and is admitted. Comparing full semantic
+versions would order `1.5.0-rc1` *below* `1.5.0` and refuse the very builds
+that introduce the feature.
+
+Registration presence is deliberately not consulted. A live link proves the
+agent speaks the link protocol and says nothing about which methods it
+implements, and registration absence cannot separate a too-old agent from one
+that is merely offline.
+
+After dispatch there is a second route to the same reason: a connected agent
+that answers the `log` arm with `METHOD_NOT_SUPPORTED` also maps to `501
+CapabilityUnsupported`. Both routes mean the same thing to a caller — this
+device cannot serve logs, upgrade its agent.
 
 ## Invocation
 
@@ -292,8 +440,21 @@ separates them for an operator.
 
 | Path | Role |
 |---|---|
-| `internal/agent/client/journalctl.go` | argv construction, unit-charset validation, timestamp normalization, stderr classification |
+| `api/core/v1beta1/openapi.yaml` | the route, its parameters, and the `DeviceLogRecord` schema |
+| `internal/transport/v1beta1/devicelogs.go` | the REST handler: parameter mapping and JSONL framing, and nothing else |
+| `internal/service/devicelogs/validate.go` | parameter validation, and the link parameters a legal request becomes |
+| `internal/service/devicelogs/reason.go` | the reason table: link result to HTTP status and `Status.reason` |
+| `internal/service/devicelogs/handler.go` | device lookup, dispatch, the error-timing rule, and the record stream |
+| `internal/agentlink/devicelogs/` | the `log` arm's request and chunk semantics, and the filter vocabulary, shared by both ends |
+| `internal/agent/client/journalctl.go` | argv construction, timestamp normalization, stderr classification |
 | `internal/agent/device/logs/journal.go` | request validation, the collect-and-widen scan |
 | `internal/agent/device/logs/logs.go` | rendered-line splitting and the window, shared with the file source |
-| `internal/agentlink/devicelogs/` | the `log` arm's request and chunk semantics, shared by both ends |
 | `internal/agent/device/link/devicelogs.go` | the arm handler: parameter mapping, chunking, outcome mapping |
+
+The filter vocabulary — the unit charset, the priority spellings and the boot
+selectors — lives in `internal/agentlink/devicelogs` rather than in either
+end, because the REST service rejects a bad value before dispatch and the
+agent rejects one that reaches it anyway. Two copies would not fail loudly if
+they drifted: a priority the service accepted and the agent did not would
+surface as an opaque device-side failure, and a unit charset differing by one
+character would change which patterns match with nothing to catch it.

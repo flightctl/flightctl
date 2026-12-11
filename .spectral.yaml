@@ -724,6 +724,15 @@ overrides:
       - "**#/paths/~1api~1v1~1imageexports~1%7Bname%7D~1log"
     rules:
       response-media-type-2xx: off
+  # Device log retrieval returns application/jsonl: a sequence of JSON documents,
+  # one per line, rather than one document. It cannot be application/json, because
+  # a reader that buffered the body as a single JSON value would have to wait for a
+  # stream that may not end. Error responses are ordinary JSON Status bodies and
+  # keep every 4xx/5xx rule.
+  - files:
+      - "**/api/core/v1beta1/openapi.yaml#/paths/~1devices~1%7Bname%7D~1logs"
+    rules:
+      response-media-type-2xx: off
   # WebSocket upgrade endpoints return 101 (1xx) on success, not a 2xx.
   # Error responses intentionally have no body (http.Error sends text/plain; changing
   # that would break existing clients). Exempt from operation-success-response which
