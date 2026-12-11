@@ -16,7 +16,7 @@ import (
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	eventstore "github.com/flightctl/flightctl/internal/store/event"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
-	"github.com/flightctl/flightctl/internal/tasks"
+	"github.com/flightctl/flightctl/internal/tasks/packagemode"
 	"github.com/flightctl/flightctl/internal/worker_client"
 	flightlog "github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/queues"
@@ -42,9 +42,9 @@ var _ = Describe("PackageModeFleetTemplateMigration", func() {
 		fleetSvc         fleetservice.Service
 		catalogSvc       catalogservice.Service
 		checkpointSvc    checkpointservice.Service
-		migrationTask    *tasks.PackageModeFleetTemplateMigrationTask
+		migrationTask    *packagemode.PackageModeFleetTemplateMigrationTask
 		ctrl             *gomock.Controller
-		migrationCfg     tasks.PackageModeTemplateMigrationConfig
+		migrationCfg     packagemode.PackageModeTemplateMigrationConfig
 		createFleetNamed func(name, image string, owner *string)
 		readFleet        func(name string) *domain.Fleet
 	)
@@ -74,12 +74,12 @@ var _ = Describe("PackageModeFleetTemplateMigration", func() {
 		fleetSvc = fleetservice.NewServiceHandler(fStore, cStore, eventsSvc, log)
 		catalogSvc = catalogservice.NewServiceHandler(cStore, dStore, fStore, eventsSvc, log)
 		checkpointSvc = checkpointservice.NewServiceHandler(cpStore)
-		migrationCfg = tasks.PackageModeTemplateMigrationConfig{
+		migrationCfg = packagemode.PackageModeTemplateMigrationConfig{
 			PageSize:   50,
 			BatchSize:  50,
 			TimeBudget: time.Minute,
 		}
-		migrationTask, err = tasks.NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpointSvc, migrationCfg, log)
+		migrationTask, err = packagemode.NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpointSvc, migrationCfg, log)
 		Expect(err).NotTo(HaveOccurred())
 
 		createFleetNamed = func(name, image string, owner *string) {
@@ -162,7 +162,7 @@ var _ = Describe("PackageModeFleetTemplateMigration", func() {
 
 			// A fresh task so the second run starts from the durable checkpoint
 			// rather than any in-process state.
-			secondTask, err := tasks.NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpointSvc, migrationCfg, log)
+			secondTask, err := packagemode.NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpointSvc, migrationCfg, log)
 			Expect(err).NotTo(HaveOccurred())
 			secondTask.Poll(ctx, orgId)
 
