@@ -122,6 +122,19 @@ func (f *registryCompositionFixture) Compose(needs []registryconfig.PullNeed) (*
 	return f.result, f.err
 }
 
+type renderDependencyHook struct {
+	deviceservice.Service
+	afterReplace func()
+}
+
+func (s *renderDependencyHook) ReplaceDeviceRepositoryRefsIfCurrent(ctx context.Context, orgID uuid.UUID, name string, generation int64, spec *domain.DeviceSpec) (common.RepositoryRefsOutcome, domain.Status) {
+	outcome, status := s.Service.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgID, name, generation, spec)
+	if s.afterReplace != nil {
+		s.afterReplace()
+	}
+	return outcome, status
+}
+
 var _ = Describe("DeviceRender", func() {
 	var (
 		log                *logrus.Logger
@@ -465,7 +478,8 @@ var _ = Describe("DeviceRender", func() {
 			refStore := dependencyrefstore.NewDependencyRefStore(db, log)
 			Expect(refStore.Upsert(ctx, orgId, &model.DependencyRef{RefType: "git", ResourceKey: "git:config/main", DeviceName: &deviceName})).To(Succeed())
 			var rotateDuringSelection bool
-			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStoreInst, nil).
+			renderDeviceSvc := &renderDependencyHook{Service: deviceSvc}
+			logic := tasks.NewDeviceRenderLogic(log, renderDeviceSvc, repositorySvc, nil, nil, kvStoreInst, nil).
 				WithRegistryConfigSnapshotFactory(func(orgID uuid.UUID, candidates []registryconfig.Candidate) (registryconfig.Composer, error) {
 					if rotateDuringSelection {
 						rotateDuringSelection = false
@@ -545,7 +559,21 @@ var _ = Describe("DeviceRender", func() {
 			before, st = deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
 			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
 			setConfig(&[]api.ConfigProviderSpec{broken})
-			Expect(repoStore.Delete(ctx, orgId, repoName)).To(BeTrue())
+			beforeFailure, st := deviceSvc.GetDevice(ctx, orgId, deviceName)
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+			renderDeviceSvc.afterReplace = func() {
+				Expect(repoStore.Delete(ctx, orgId, repoName)).To(BeTrue())
+				renderDeviceSvc.afterReplace = nil
+			}
+			Expect(logic.RenderDevice(ctx, orgId, event)).To(MatchError(flterrors.ErrOCIRepositoryRevisionConflict))
+			expectPublished("2", true)
+			stale, st = deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+			Expect(stale.Spec).To(Equal(before.Spec))
+			staleDevice, st := deviceSvc.GetDevice(ctx, orgId, deviceName)
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+			Expect(api.FindStatusCondition(staleDevice.Status.Conditions, api.ConditionTypeDeviceSpecValid)).To(Equal(api.FindStatusCondition(beforeFailure.Status.Conditions, api.ConditionTypeDeviceSpecValid)))
+			Expect(lo.FromPtr(staleDevice.Metadata.Annotations)[api.DeviceAnnotationRenderedSpecHash]).To(Equal(lo.FromPtr(beforeFailure.Metadata.Annotations)[api.DeviceAnnotationRenderedSpecHash]))
 			Expect(logic.RenderDevice(ctx, orgId, event)).To(MatchError(tasks.ErrUnknownConfigName))
 			expectPublished("2", true)
 			failed, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
@@ -2272,6 +2300,101 @@ var _ = Describe("DeviceRender", func() {
 			Expect(compatibility).ToNot(BeNil())
 			Expect(compatibility.Status).To(Equal(api.ConditionStatusFalse))
 		})
+	})
+
+	It("When suppliers are added for resolved app and OS deltas it should retry and select their actual scopes", func() {
+		const (
+			src      = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			tgt      = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+			digest   = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+			appRepo  = "quay.io/team/app"
+			osRepo   = "quay.io/team/os"
+			appDelta = "quay.io/artifacts/app@" + digest
+			osDelta  = "deltas.example.com:5443/os-store/os@" + digest
+		)
+		var app api.ApplicationProviderSpec
+		Expect(json.Unmarshal([]byte(fmt.Sprintf(`{"name":"app","appType":"container","image":%q}`, appRepo+"@"+tgt)), &app)).To(Succeed())
+		status := api.NewDeviceStatus()
+		status.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
+		status.Os.ImageDigest = src
+		status.Applications = []api.DeviceApplicationStatus{{Name: "app", ImageDigests: &[]api.ApplicationImageDigest{{Image: appRepo + ":previous", Digest: src}}}}
+		_, err := deviceStore.Create(ctx, orgId, &api.Device{
+			Metadata: api.ObjectMeta{Name: &deviceName}, Status: &status,
+			Spec: &api.DeviceSpec{Os: &api.DeviceOsSpec{Image: osRepo + "@" + tgt}, Applications: &[]api.ApplicationProviderSpec{app}},
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+		addSupplier := func(name, host, scope string) {
+			var auth api.OciAuth
+			Expect(auth.FromDockerAuth(api.DockerAuth{AuthType: api.Docker, Username: name, Password: "test-password"})).To(Succeed())
+			var spec api.RepositorySpec
+			Expect(spec.FromOciRepoSpec(api.OciRepoSpec{Type: api.OciRepoSpecTypeOci, Registry: host, Namespace: &scope, DevicePullAccess: lo.ToPtr(true), OciAuth: &auth})).To(Succeed())
+			_, err := repoStore.Create(ctx, orgId, &api.Repository{Metadata: api.ObjectMeta{Name: &name}, Spec: spec})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		addSupplier("target-supplier", "quay.io", "team")
+
+		event := api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: deviceName}}
+		initial := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStoreInst, nil)
+		Expect(initial.RenderDevice(ctx, orgId, event)).To(Succeed())
+		getRendered := func() *api.Device {
+			published, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+			return published
+		}
+		expectDeltaHints := func(published *api.Device, os, app *string) {
+			Expect(published.Spec.Os.Image).To(Equal(osRepo + "@" + tgt))
+			Expect(published.Spec.Os.DeltaImage).To(Equal(os))
+			container, err := (*published.Spec.Applications)[0].AsContainerApplication()
+			Expect(err).NotTo(HaveOccurred())
+			image, err := container.AsImageApplicationProviderSpec()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(image.Image).To(Equal(appRepo + "@" + tgt))
+			Expect(image.DeltaImage).To(Equal(app))
+		}
+		before := getRendered()
+		expectDeltaHints(before, nil, nil)
+
+		deltaStore := deltastore.NewStore(db, log)
+		for imageRepo, ref := range map[string]string{appRepo: appDelta, osRepo: osDelta} {
+			_, err = deltaStore.InsertDeltaGenerations(ctx, []*deltamodel.DeltaGeneration{{
+				OrgID: orgId, ImageRepository: imageRepo, SourceDigest: src, TargetDigest: tgt,
+				Status: deltamodel.DeltaGenerationSucceeded, DeltaRef: &ref,
+			}})
+			Expect(err).NotTo(HaveOccurred())
+			_, err = oci.CachedImageDigestPair(ctx, log, kvStoreInst, orgId, imageRepo+"@"+tgt, src, nil, 15*time.Minute, nil, func(context.Context, string) (oci.ImageDigestPair, error) {
+				return oci.ImageDigestPair{SourceDigest: src, TargetDigest: tgt}, nil
+			})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		hook := &renderDependencyHook{Service: deviceSvc}
+		hook.afterReplace = func() {
+			addSupplier("app-delta-supplier", "quay.io", "artifacts")
+			addSupplier("os-delta-supplier", "deltas.example.com:5443", "os-store")
+			hook.afterReplace = nil
+		}
+		logic, err := tasks.NewDeviceRenderLogicWithDeltaStore(log, hook, repositorySvc, nil, nil, kvStoreInst, deltaStore, nil)
+		Expect(err).NotTo(HaveOccurred())
+		change := common.GetDependencyChangeDetectedEvent(ctx, api.DeviceKind, deviceName, model.DependencyRefTypeOCIRepository, "target-supplier")
+		Expect(logic.RenderDevice(ctx, orgId, *change)).To(MatchError(flterrors.ErrOCIRepositoryRevisionConflict))
+		Expect(getRendered().Spec).To(Equal(before.Spec))
+		Expect(getRendered().Version()).To(Equal(before.Version()))
+		for _, name := range []string{"app-delta-supplier", "os-delta-supplier"} {
+			refs, st := dependencyrefSvc.ListDependencyRefsByRepositoryName(ctx, orgId, model.DependencyRefTypeOCIRepository, name, 2, nil)
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+			Expect(refs).To(BeEmpty())
+		}
+
+		Expect(logic.RenderDevice(ctx, orgId, *change)).To(Succeed())
+		published := getRendered()
+		expectDeltaHints(published, lo.ToPtr(osDelta), lo.ToPtr(appDelta))
+		Expect(published.Version()).To(Equal("2"))
+		Expect(lo.FromPtr(published.Spec.ConfigResources)).To(HaveLen(2))
+		for _, name := range []string{"target-supplier", "app-delta-supplier", "os-delta-supplier"} {
+			refs, st := dependencyrefSvc.ListDependencyRefsByRepositoryName(ctx, orgId, model.DependencyRefTypeOCIRepository, name, 2, nil)
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+			Expect(refs).To(HaveLen(1))
+			Expect(refs[0].DeviceName).To(Equal(&deviceName))
+		}
 	})
 
 	Context("OS delta hint after prepare resume", func() {

@@ -240,7 +240,7 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 			returnErr = errors.New(errorMessage)
 		}
 
-		// Complete the message processing (either successfully or after emitting failure event)
+		// Complete the message, scheduling a retry for any returned error.
 		ackCtx, cancelAck := context.WithTimeout(context.Background(), AckTimeout)
 		defer cancelAck()
 		if err := consumer.Complete(ackCtx, entryID, payload, returnErr); err != nil {
@@ -252,7 +252,7 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 		if d.WorkerMetrics != nil {
 			d.WorkerMetrics.ObserveProcessingDuration(time.Since(startTime))
 
-			if len(errorMessages) > 0 {
+			if returnErr != nil {
 				d.WorkerMetrics.IncMessagesProcessed("queued_for_retry")
 			} else {
 				d.WorkerMetrics.IncMessagesProcessed("success")

@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
+	"github.com/flightctl/flightctl/internal/instrumentation/metrics/worker"
 	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
@@ -19,6 +21,8 @@ import (
 	"github.com/flightctl/flightctl/internal/worker_client"
 	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
+	promtest "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
@@ -655,7 +659,10 @@ func TestDispatchTasksRetriesStaleOCISelection(t *testing.T) {
 		mock.MatchedBy(func(err error) bool { return errors.Is(err, flterrors.ErrOCIRepositoryRevisionConflict) })).Return(nil).Once()
 	consumer.On("Complete", mock.Anything, "attempt-2", payload, nil).Return(nil).Once()
 	logic := NewDeviceRenderLogic(logrus.New(), devices, repos, nil, nil, newTestKVStore(), &config.Config{})
-	handler := TaskConsumer{DeviceRenderer: logic, EventSvc: eventservice.NewMockService(ctrl)}.dispatch()
+	metrics := worker.NewWorkerCollector(t.Context(), logrus.New(), &config.Config{}, nil)
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(metrics)
+	handler := TaskConsumer{DeviceRenderer: logic, EventSvc: eventservice.NewMockService(ctrl), WorkerMetrics: metrics}.dispatch()
 	for _, tc := range []struct {
 		entry    string
 		revision int64
@@ -672,6 +679,7 @@ func TestDispatchTasksRetriesStaleOCISelection(t *testing.T) {
 			devices.EXPECT().GetDevice(gomock.Any(), orgID, name).Return(device, domain.StatusOK()),
 			repos.EXPECT().GetOCIRepositoryRevision(gomock.Any(), orgID).Return(tc.revision, domain.StatusOK()),
 			devices.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, name, int64(5), device.Spec).Return(common.RepositoryRefsReplaced, domain.StatusOK()),
+			repos.EXPECT().GetOCIRepositoryRevision(gomock.Any(), orgID).Return(tc.revision, domain.StatusOK()),
 			devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), "", gomock.Any(), false, gomock.Any(), options).Return(tc.result),
 		)
 		err := handler(t.Context(), payload, tc.entry, consumer, logrus.New())
@@ -682,6 +690,12 @@ func TestDispatchTasksRetriesStaleOCISelection(t *testing.T) {
 		}
 	}
 	consumer.AssertExpectations(t)
+	require.NoError(t, promtest.GatherAndCompare(registry, strings.NewReader(`
+# HELP flightctl_worker_messages_processed_total Total number of messages processed by final outcome
+# TYPE flightctl_worker_messages_processed_total counter
+flightctl_worker_messages_processed_total{status="queued_for_retry"} 1
+flightctl_worker_messages_processed_total{status="success"} 1
+`), "flightctl_worker_messages_processed_total"))
 }
 
 func TestDispatchTasks_WithNilMetrics(t *testing.T) {

@@ -423,29 +423,13 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		spec = &specCopy
 	}
 
-	revision, revisionStatus := t.repositorySvc.GetOCIRepositoryRevision(ctx, t.orgId)
-	if err := common.ApiStatusToErr(revisionStatus); err != nil {
-		return fmt.Errorf("%w: %w", errReadOCIRepositoryRevision, err)
+	revision, err := t.readOCIRepositoryRevision(ctx)
+	if err != nil {
+		return err
 	}
 	rendered, renderErr := t.renderSpec(ctx, spec)
-	if errors.Is(renderErr, errIgnitionConversion) {
-		return t.setErrorStatus(ctx, renderErr)
-	}
-	if device.Metadata.Owner == nil || *device.Metadata.Owner == "" {
-		var outcome common.RepositoryRefsOutcome
-		outcome, status = t.deviceSvc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, t.orgId, *device.Metadata.Name, lo.FromPtr(device.Metadata.Generation), device.Spec)
-		if status.Code != http.StatusOK {
-			return t.setErrorStatus(ctx, fmt.Errorf("setting repository references: %s", status.Message))
-		}
-		if outcome != common.RepositoryRefsReplaced {
-			t.log.Infof("Repository references of device %s/%s left unchanged (%s): the device changed since it was read or its firmware references are not known yet", t.orgId, *device.Metadata.Name, outcome)
-		}
-	}
-	if renderErr != nil {
-		if isPermanentRenderError(renderErr) {
-			t.markPermanentRenderFailure(ctx, specHash)
-		}
-		return t.setErrorStatus(ctx, renderErr)
+	if err := t.finalizeRenderAttempt(ctx, device, revision, specHash, renderErr); err != nil {
+		return err
 	}
 
 	var syncRefs []domain.DependencySyncConfigRefStatus
@@ -484,6 +468,51 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 			return err
 		}
 		return t.setErrorStatus(ctx, err)
+	}
+	return nil
+}
+
+func (t *deviceRenderState) finalizeRenderAttempt(ctx context.Context, device *domain.Device, revision int64, specHash string, renderErr error) error {
+	var refsErr error
+	if !errors.Is(renderErr, errIgnitionConversion) && lo.FromPtr(device.Metadata.Owner) == "" {
+		outcome, status := t.deviceSvc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, t.orgId, *device.Metadata.Name, lo.FromPtr(device.Metadata.Generation), device.Spec)
+		if status.Code != http.StatusOK {
+			refsErr = fmt.Errorf("setting repository references: %s", status.Message)
+		} else if outcome != common.RepositoryRefsReplaced {
+			t.log.Infof("Repository references of device %s/%s left unchanged (%s): the device changed since it was read or its firmware references are not known yet", t.orgId, *device.Metadata.Name, outcome)
+		}
+	}
+
+	if err := t.recheckOCIRepositoryRevision(ctx, revision); err != nil {
+		return err
+	}
+	if refsErr != nil {
+		return t.setErrorStatus(ctx, refsErr)
+	}
+	if renderErr != nil {
+		if isPermanentRenderError(renderErr) {
+			t.markPermanentRenderFailure(ctx, specHash)
+		}
+		return t.setErrorStatus(ctx, renderErr)
+	}
+	return nil
+}
+
+func (t *deviceRenderState) readOCIRepositoryRevision(ctx context.Context) (int64, error) {
+	revision, status := t.repositorySvc.GetOCIRepositoryRevision(ctx, t.orgId)
+	if err := common.ApiStatusToErr(status); err != nil {
+		return 0, fmt.Errorf("%w: %w", errReadOCIRepositoryRevision, err)
+	}
+	return revision, nil
+}
+
+func (t *deviceRenderState) recheckOCIRepositoryRevision(ctx context.Context, expected int64) error {
+	current, err := t.readOCIRepositoryRevision(ctx)
+	if err != nil {
+		return err
+	}
+	if current != expected {
+		return flterrors.ErrOCIRepositoryRevisionConflict
 	}
 	return nil
 }
