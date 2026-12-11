@@ -59,7 +59,12 @@ func TestRegistryRenderAnonymousTrust(t *testing.T) {
 func TestRegistryRenderCredentialIsolation(t *testing.T) {
 	org := uuid.New()
 	var supplierA, supplierB domain.Repository
-	require.NoError(t, json.Unmarshal([]byte(`{"spec":{"type":"oci","registry":"quay.io","ociAuth":{"authType":"docker","username":"a","password":"secret-a"}}}`), &supplierA))
+	encryptedAuth := makeDockerOciAuth("a", "secret-a")
+	require.NoError(t, supplierA.Spec.FromOciRepoSpec(domain.OciRepoSpec{
+		Type: domain.OciRepoSpecTypeOci, Registry: "quay.io", OciAuth: encryptedAuth,
+	}))
+	original, err := encryptedAuth.AsDockerAuth()
+	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal([]byte(`{"spec":{"type":"oci","registry":"quay.io","ociAuth":{"authType":"docker","username":"b","password":"secret-b"}}}`), &supplierB))
 	logic := registryRenderLogic(t, org, func(needs []registryconfig.PullNeed) (*registryconfig.Composition, error) {
 		require.Len(t, needs, 2)
@@ -84,7 +89,34 @@ func TestRegistryRenderCredentialIsolation(t *testing.T) {
 		auth, err := r.Access[i].Authentication.AsDockerAuth()
 		require.NoError(t, err)
 		require.Equal(t, []string{"a", "b"}[i], auth.Username)
+		require.True(t, auth.Password == []string{"secret-a", "secret-b"}[i], "rendered auth should contain the original password")
 	}
+	source, err := supplierA.Spec.AsOciRepoSpec()
+	require.NoError(t, err)
+	stored, err := source.OciAuth.AsDockerAuth()
+	require.NoError(t, err)
+	require.True(t, stored == original, "rendering should leave the supplier credentials unchanged")
+}
+
+func TestRegistryRenderRejectsInvalidCiphertext(t *testing.T) {
+	var supplier domain.Repository
+	var auth api.OciAuth
+	invalid := "invalid-registry-password"
+	require.NoError(t, auth.FromDockerAuth(api.DockerAuth{AuthType: api.Docker, Username: "registry-user", Password: "enc:" + invalid + ":payload"}))
+	require.NoError(t, supplier.Spec.FromOciRepoSpec(domain.OciRepoSpec{
+		Type: domain.OciRepoSpecTypeOci, Registry: "quay.io", OciAuth: &auth,
+	}))
+	org := uuid.New()
+	logic := registryRenderLogic(t, org, func(needs []registryconfig.PullNeed) (*registryconfig.Composition, error) {
+		result := registryComposition(needs)
+		result.Selections[0].Outcome = registryconfig.OutcomeSelected
+		result.Selections[0].Supplier = &supplier
+		return result, nil
+	})
+	rendered, err := logic.RenderSpec(t.Context(), org, registrySpec(t, `{"os":{"image":"quay.io/team/os:v1"}}`))
+	require.ErrorContains(t, err, "decrypting selected registry password")
+	require.Empty(t, rendered.ConfigResources)
+	require.NotContains(t, err.Error(), invalid)
 }
 
 func TestRegistryRenderInvalidComposition(t *testing.T) {

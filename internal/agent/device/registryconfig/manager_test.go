@@ -59,7 +59,7 @@ func fixture(t *testing.T) (registryconfig.Manager, string) {
 
 func fixtureAccount(name v1beta1.Username) (userutil.Account, error) {
 	uid, gid := uint32(os.Geteuid()), uint32(os.Getegid()) //nolint:gosec // effective IDs are nonnegative
-	homes := map[v1beta1.Username]string{"": processHome, "workload": namedHome, "protected": dataDir, "relative": "relative/home", "missinghome": "/nonexistent", "linked": "/home-alias/workload"}
+	homes := map[v1beta1.Username]string{"": processHome, "workload": namedHome, "protected": dataDir, "relative": "relative/home", "missinghome": "/nonexistent", "linked": "/shared/alias/workload", "protectedalias": "/protected-alias"}
 	home, ok := homes[name]
 	if !ok {
 		return userutil.Account{}, fs.ErrNotExist
@@ -84,8 +84,14 @@ func TestRegistryAuthRejectsInvalidResourcesAndTargets(t *testing.T) {
 		{"protected home", `"user":"workload"`, `"user":"protected"`, nil},
 		{"relative home", `"user":"workload"`, `"user":"relative"`, nil},
 		{"missing home", `"user":"workload"`, `"user":"missinghome"`, nil},
-		{"linked home ancestor", `"user":"workload"`, `"user":"linked"`, func(t *testing.T, root string) {
-			require.NoError(t, os.Symlink(filepath.Join(root, "/srv/custom"), filepath.Join(root, "home-alias")))
+		{"home ancestor linked from a directory others can write", `"user":"workload"`, `"user":"linked"`, func(t *testing.T, root string) {
+			shared := filepath.Join(root, "shared")
+			require.NoError(t, os.Mkdir(shared, 0o700))
+			require.NoError(t, os.Chmod(shared, 0o777))
+			require.NoError(t, os.Symlink("../srv/custom", filepath.Join(shared, "alias")))
+		}},
+		{"home linked into the protected directory", `"user":"workload"`, `"user":"protectedalias"`, func(t *testing.T, root string) {
+			require.NoError(t, os.Symlink(strings.TrimPrefix(dataDir, "/"), filepath.Join(root, "protected-alias")))
 		}},
 		{"linked config directory", "", "", func(t *testing.T, root string) {
 			require.NoError(t, os.Symlink(filepath.Join(root, dataDir), filepath.Join(root, namedHome, ".config")))

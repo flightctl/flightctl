@@ -186,6 +186,7 @@ func (m *manager) prepareLive(ctx context.Context, plan, committed desiredOutput
 // recorded overrides to withdraw before prefetch.
 func planRecordedRecovery(rw fileio.ReadWriter, previous map[string]recordOutput, plan, committed desiredOutputs, files map[string]output, reconcileAuth bool) ([]string, error) {
 	var obsolete []string
+	aliased := desiredAlias(rw, plan.files)
 	for _, path := range slices.Sorted(maps.Keys(previous)) {
 		entry := previous[path]
 		if !entry.Kind.isNativeTrust() && !(entry.Kind.isAuth() && reconcileAuth) {
@@ -209,11 +210,30 @@ func planRecordedRecovery(rw fileio.ReadWriter, previous map[string]recordOutput
 				}
 			}
 			files[path] = file
-		} else if _, committedAuthored := committed.authored.File(path); !authored && !committedAuthored {
+		} else if _, committedAuthored := committed.authored.File(path); !authored && !committedAuthored && !aliased(path) {
 			obsolete = append(obsolete, path)
 		}
 	}
 	return obsolete, nil
+}
+
+// desiredAlias reports whether a recorded path reaches the same file as a
+// desired output through trusted links. Retiring such a record leaves the
+// file to the desired output. Paths that cannot be resolved never match.
+func desiredAlias(rw fileio.ReadWriter, files map[string]output) func(string) bool {
+	var desired map[string]bool
+	return func(path string) bool {
+		if desired == nil {
+			desired = make(map[string]bool, len(files))
+			for file := range files {
+				if resolved, err := rw.ResolveTrustedPath(file); err == nil {
+					desired[resolved] = true
+				}
+			}
+		}
+		resolved, err := rw.ResolveTrustedPath(path)
+		return err == nil && desired[resolved]
+	}
 }
 
 // provisionalPolicy retains eligible live entries and adds the policy needed
@@ -349,6 +369,7 @@ func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.An
 	for path := range plan.files {
 		current[path] = published[path]
 	}
+	aliased := desiredAlias(rw, plan.files)
 	for _, path := range slices.Sorted(maps.Keys(previous)) {
 		if _, keep := current[path]; keep {
 			continue
@@ -376,8 +397,10 @@ func (m *manager) apply(ctx context.Context, rw fileio.ReadWriter, dir fileio.An
 			if policyChanged, err = withdrawPolicy(rw, dir, journal, entry); err != nil {
 				return err
 			}
-		} else if _, err := removeOutput(rw, entry, false); err != nil {
-			return err
+		} else if !aliased(path) {
+			if _, err := removeOutput(rw, entry, false); err != nil {
+				return err
+			}
 		}
 	}
 	if policyChanged {

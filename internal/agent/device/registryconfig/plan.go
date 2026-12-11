@@ -219,6 +219,11 @@ func (m *manager) planAuth(ctx context.Context, registries []v1beta1.RegistryCon
 		if _, ok := plan.authored.First(paths); ok {
 			continue
 		}
+		if file.kind == kindAuth {
+			if err := m.checkResolvedHome(rw, file.account.HomeDir); err != nil {
+				return err
+			}
+		}
 		a, err := openOutputDir(rw, file, destinationOptions{readOnly: true, checkParentOwner: true})
 		if err != nil {
 			return fmt.Errorf("%w: resolve destination: %w", deviceerrors.ErrInvalidConfigResource, err)
@@ -566,6 +571,19 @@ func (m *manager) allowedHome(home string) bool {
 	return !within(protected, home) && !within(protected, filepath.Join(home, consts.ContainersAuthRelativePath))
 }
 
+// checkResolvedHome applies the protected-home check to the directory that a
+// home reached through trusted links actually names.
+func (m *manager) checkResolvedHome(rw fileio.ReadWriter, home string) error {
+	resolved, err := rw.ResolveTrustedPath(home)
+	if err != nil {
+		return fmt.Errorf("%w: resolve destination: %w", deviceerrors.ErrInvalidConfigResource, err)
+	}
+	if !m.allowedHome(resolved) {
+		return fmt.Errorf("%w: invalid or protected home %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(home))
+	}
+	return nil
+}
+
 func within(root, path string) bool {
 	rel, err := filepath.Rel(root, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
@@ -593,6 +611,17 @@ func openDirectory(rw fileio.ReadWriter, path string, readOnly bool) (fileio.Anc
 	return a, nil
 }
 
+// openResolvedDirectory follows only links that root or the agent placed,
+// such as /root -> var/roothome on image-mode systems. openDirectory then
+// opens the result without following links, so a link added later is refused.
+func openResolvedDirectory(rw fileio.ReadWriter, path string, readOnly bool) (fileio.Anchor, error) {
+	resolved, err := rw.ResolveTrustedPath(path)
+	if err != nil {
+		return nil, err
+	}
+	return openDirectory(rw, resolved, readOnly)
+}
+
 type destinationOptions struct {
 	create           bool
 	readOnly         bool
@@ -606,7 +635,7 @@ func openDestination(rw fileio.ReadWriter, file output, opts destinationOptions)
 	if err != nil || rel == "." || !filepath.IsLocal(rel) {
 		return nil, fmt.Errorf("%w: invalid destination %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(file.path))
 	}
-	a, err := openDirectory(rw, home, opts.readOnly)
+	a, err := openResolvedDirectory(rw, home, opts.readOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -648,7 +677,7 @@ func openSystemDir(rw fileio.ReadWriter, base, dir, name string, opts destinatio
 	if err != nil || rel == "." || !filepath.IsLocal(rel) {
 		return nil, fmt.Errorf("%w: invalid destination %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(dir))
 	}
-	a, err := openDirectory(rw, base, opts.readOnly)
+	a, err := openResolvedDirectory(rw, base, opts.readOnly)
 	if err != nil {
 		return nil, err
 	}
