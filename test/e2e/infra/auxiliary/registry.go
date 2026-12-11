@@ -1,6 +1,7 @@
 package auxiliary
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
@@ -8,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -39,15 +41,83 @@ const (
 	privateRegistryHostPort      = "5002"
 	defaultAuthUsername          = "testuser"
 	defaultAuthPassword          = "testpassword"
+	alternateAuthUsername        = "testuser-alt"
+	alternateAuthPassword        = "testpassword-alt"
+	registryAccessLogPrefix      = "registry-access "
 )
 
 // AuthenticatedEndpoint holds connection details for the credential-required view of this registry (same backend, nginx + basic auth on another port).
 // HostPort is for docker:// / oci:// style refs (host:port), not an OAuth issuer or login URL.
 type AuthenticatedEndpoint struct {
+	RegistryEndpoint
+	Port              string
+	Username          string
+	Password          string
+	AlternateUsername string
+	AlternatePassword string
+}
+
+// RegistryEndpoint is a proxy into the shared registry store with scoped access observations.
+type RegistryEndpoint struct {
 	HostPort string
-	Port     string
-	Username string
-	Password string
+
+	container testcontainers.Container
+}
+
+// RegistryRequest records one response from the registry proxy. Username is the
+// claimed Basic Auth identity; Status indicates whether the request succeeded.
+type RegistryRequest struct {
+	UnixSeconds float64 `json:"time"`
+	Source      string  `json:"source"`
+	Username    string  `json:"username"`
+	Method      string  `json:"method"`
+	Path        string  `json:"path"`
+	Scheme      string  `json:"scheme"`
+	Status      int     `json:"status"`
+}
+
+// Requests returns proxy access records for an exact OCI repository (such as
+// team/image) since the supplied time. Source is the peer address seen by nginx.
+func (e RegistryEndpoint) Requests(ctx context.Context, repository string, since time.Time) (requests []RegistryRequest, err error) {
+	if e.container == nil {
+		return nil, fmt.Errorf("registry proxy is not started")
+	}
+	logs, err := e.container.Logs(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read registry proxy logs: %w", err)
+	}
+	defer func() {
+		if closeErr := logs.Close(); closeErr != nil && err == nil {
+			err = fmt.Errorf("close registry proxy logs: %w", closeErr)
+		}
+	}()
+
+	minTime := float64(since.UnixMilli()) / 1000
+	manifestPrefix := "/v2/" + repository + "/manifests/"
+	blobPrefix := "/v2/" + repository + "/blobs/"
+	foundAccessLog := false
+	scanner := bufio.NewScanner(logs)
+	for scanner.Scan() {
+		payload, found := strings.CutPrefix(scanner.Text(), registryAccessLogPrefix)
+		if !found {
+			continue
+		}
+		foundAccessLog = true
+		var request RegistryRequest
+		if err := json.Unmarshal([]byte(payload), &request); err != nil {
+			return nil, fmt.Errorf("decode registry access record: %w", err)
+		}
+		if request.UnixSeconds >= minTime && (strings.HasPrefix(request.Path, manifestPrefix) || strings.HasPrefix(request.Path, blobPrefix)) {
+			requests = append(requests, request)
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("scan registry proxy logs: %w", err)
+	}
+	if !foundAccessLog {
+		return nil, fmt.Errorf("proxy access records unavailable: start a fresh auxiliary registry on the dedicated test host")
+	}
+	return requests, nil
 }
 
 // Registry holds connection info and the container for the aux registry.
@@ -198,22 +268,9 @@ func (r *Registry) startAuthenticatedEndpoint(ctx context.Context, certDir, netw
 	certPath := filepath.Join(certDir, "registry.crt")
 	keyPath := filepath.Join(certDir, "registry.key")
 
-	htpasswdContent := generateHtpasswd(defaultAuthUsername, defaultAuthPassword)
-	nginxConf := generateNginxConf(r.Host, r.Port)
+	htpasswdContent := generateHtpasswd(defaultAuthUsername, defaultAuthPassword) + generateHtpasswd(alternateAuthUsername, alternateAuthPassword)
+	nginxConf := generateNginxConf(net.JoinHostPort(r.Host, r.Port), true, true)
 	logrus.Debugf("Nginx config:\n%s", nginxConf)
-
-	tmpDir, err := os.MkdirTemp("", "e2e-registry-auth-*")
-	if err != nil {
-		return fmt.Errorf("failed to create temp dir for auth files: %w", err)
-	}
-	htpasswdPath := filepath.Join(tmpDir, "htpasswd")
-	if err := os.WriteFile(htpasswdPath, []byte(htpasswdContent), 0600); err != nil {
-		return fmt.Errorf("failed to write htpasswd: %w", err)
-	}
-	nginxConfPath := filepath.Join(tmpDir, "nginx.conf")
-	if err := os.WriteFile(nginxConfPath, []byte(nginxConf), 0600); err != nil {
-		return fmt.Errorf("failed to write nginx.conf: %w", err)
-	}
 
 	req := testcontainers.ContainerRequest{
 		Image:        privateRegistryNginxImage,
@@ -222,14 +279,14 @@ func (r *Registry) startAuthenticatedEndpoint(ctx context.Context, certDir, netw
 		Files: []testcontainers.ContainerFile{
 			{HostFilePath: certPath, ContainerFilePath: "/certs/registry.crt", FileMode: 0644},
 			{HostFilePath: keyPath, ContainerFilePath: "/certs/registry.key", FileMode: 0600},
-			{HostFilePath: htpasswdPath, ContainerFilePath: "/auth/htpasswd", FileMode: 0644},
-			{HostFilePath: nginxConfPath, ContainerFilePath: "/etc/nginx/nginx.conf", FileMode: 0644},
+			{Reader: strings.NewReader(htpasswdContent), ContainerFilePath: "/auth/htpasswd", FileMode: 0644},
+			{Reader: strings.NewReader(nginxConf), ContainerFilePath: "/etc/nginx/nginx.conf", FileMode: 0644},
 		},
 		WaitingFor: wait.ForHTTP("/v2/").WithPort(privateRegistryHostPort).WithTLS(true).WithAllowInsecure(true).WithBasicAuth(defaultAuthUsername, defaultAuthPassword),
 		SkipReaper: reuse,
 	}
 
-	_, err = CreateContainer(ctx, req, reuse, WithNetwork(network), WithHostAccess())
+	container, err := CreateContainer(ctx, req, reuse, WithNetwork(network), WithHostAccess())
 	if err != nil {
 		logrus.Errorf("Authenticated registry endpoint container failed to start. Attempting to fetch logs...")
 		if logs, logErr := getContainerLogs(privateRegistryContainerName); logErr == nil {
@@ -241,10 +298,15 @@ func (r *Registry) startAuthenticatedEndpoint(ctx context.Context, certDir, netw
 	}
 
 	r.Authenticated = AuthenticatedEndpoint{
-		HostPort: net.JoinHostPort(r.Host, privateRegistryHostPort),
-		Port:     privateRegistryHostPort,
-		Username: defaultAuthUsername,
-		Password: defaultAuthPassword,
+		RegistryEndpoint: RegistryEndpoint{
+			HostPort:  net.JoinHostPort(r.Host, privateRegistryHostPort),
+			container: container,
+		},
+		Port:              privateRegistryHostPort,
+		Username:          defaultAuthUsername,
+		Password:          defaultAuthPassword,
+		AlternateUsername: alternateAuthUsername,
+		AlternatePassword: alternateAuthPassword,
 	}
 
 	logrus.Infof("Authenticated registry endpoint started: %s", r.Authenticated.HostPort)
@@ -289,11 +351,21 @@ func registryCertificateMatchesHost(cert *x509.Certificate, host string) (bool, 
 	return cert.VerifyHostname(host) == nil, nil
 }
 
-// generateNginxConf returns an nginx configuration that proxies HTTPS requests
-// on port 5002 to the upstream TLS registry at registryHost:registryPort,
-// requiring HTTP Basic Auth via /auth/htpasswd.
-func generateNginxConf(registryHost, registryPort string) string {
-	upstreamAddr := net.JoinHostPort(registryHost, registryPort)
+// generateNginxConf serves the shared TLS backend via an HTTP or HTTPS listener.
+func generateNginxConf(upstreamAddr string, useTLS, requireAuth bool) string {
+	listener := `listen 5002;
+    listen [::]:5002;`
+	if useTLS {
+		listener = `listen 5002 ssl;
+    listen [::]:5002 ssl;
+    ssl_certificate /certs/registry.crt;
+    ssl_certificate_key /certs/registry.key;`
+	}
+	var auth string
+	if requireAuth {
+		auth = `auth_basic "Private Registry";
+      auth_basic_user_file /auth/htpasswd;`
+	}
 	return fmt.Sprintf(`error_log /dev/stderr warn;
 
 events {
@@ -301,22 +373,22 @@ events {
 }
 
 http {
+  log_format registry_access escape=json '%s{"time":$msec,"source":"$remote_addr","username":"$remote_user",'
+    '"method":"$request_method","path":"$uri","scheme":"$scheme","status":$status}';
+  access_log /dev/stdout registry_access;
+
   upstream registry {
     server %s;
   }
 
   server {
-    listen 5002 ssl;
-    listen [::]:5002 ssl;
-    ssl_certificate /certs/registry.crt;
-    ssl_certificate_key /certs/registry.key;
+    %s
 
     client_max_body_size 0;
     chunked_transfer_encoding on;
 
     location / {
-      auth_basic "Private Registry";
-      auth_basic_user_file /auth/htpasswd;
+      %s
       proxy_pass https://registry;
       proxy_ssl_verify off;
       proxy_set_header Host $http_host;
@@ -326,7 +398,7 @@ http {
     }
   }
 }
-`, upstreamAddr)
+`, registryAccessLogPrefix, upstreamAddr, listener, auth)
 }
 
 // generateHtpasswd creates an Apache-style htpasswd entry using SHA1.

@@ -1,9 +1,12 @@
 package auxiliary
 
 import (
+	"crypto/tls"
 	"crypto/x509"
 	"net"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -79,6 +82,36 @@ func TestRegistryCertificateMatchesHost(t *testing.T) {
 		if got != test.want {
 			t.Errorf("%s: registryCertificateMatchesHost() = %t, want %t", test.name, got, test.want)
 		}
+	}
+}
+
+// TestRegistryListenerTLS verifies that DNS and IP listener certificates validate
+// against their own CA and are rejected by an unrelated CA.
+func TestRegistryListenerTLS(t *testing.T) {
+	for _, tc := range []struct{ name, host string }{
+		{name: "When using a DNS name it should verify with its own CA", host: registryCertificateHostname},
+		{name: "When using an IPv4 address it should verify with its own CA", host: registryCertificateIPv4},
+		{name: "When using an IPv6 address it should verify with its own CA", host: "2001:db8::1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ca, cert, key, err := newRegistryListenerTLS(tc.host)
+			require.NoError(t, err)
+			pair, err := tls.X509KeyPair(cert, key)
+			require.NoError(t, err)
+			leaf, err := x509.ParseCertificate(pair.Certificate[0])
+			require.NoError(t, err)
+			roots := x509.NewCertPool()
+			require.True(t, roots.AppendCertsFromPEM(ca))
+			_, err = leaf.Verify(x509.VerifyOptions{DNSName: tc.host, Roots: roots})
+			require.NoError(t, err)
+
+			otherCA, _, _, err := newRegistryListenerTLS(tc.host)
+			require.NoError(t, err)
+			otherRoots := x509.NewCertPool()
+			require.True(t, otherRoots.AppendCertsFromPEM(otherCA))
+			_, err = leaf.Verify(x509.VerifyOptions{DNSName: tc.host, Roots: otherRoots})
+			require.ErrorAs(t, err, new(x509.UnknownAuthorityError))
+		})
 	}
 }
 
