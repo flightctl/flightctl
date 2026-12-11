@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	osexec "os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1301,4 +1302,150 @@ func TestDeviceLogsHandlerAnnouncesAnEmptyJournalBacklogAtOnce(t *testing.T) {
 // fileRequestFor builds a file log request for the given path.
 func fileRequestFor(path string) *wirepb.LogRequest {
 	return &wirepb.LogRequest{Source: &wirepb.LogRequest_File{File: &wirepb.FileParams{Path: path}}}
+}
+
+// invocationRecorder is an executer that records every invocation made
+// through it and starts nothing.
+//
+// The executer is the one dependency the agent's log sources have that can
+// start a process: the journal source is handed one, and the file source is
+// constructed without one. Recording every method of the interface therefore
+// says, for one request, whether the retrieval reached for that seam at all.
+type invocationRecorder struct {
+	// stdout is what a recorded bounded read answers with, so the journal
+	// half of a test can succeed and act as a control.
+	stdout string
+
+	mu    sync.Mutex
+	calls [][]string
+}
+
+// record keeps one invocation as the command followed by its arguments, which
+// is the shape a caller would have to build to start a process.
+func (r *invocationRecorder) record(command string, args []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, append([]string{command}, args...))
+}
+
+func (r *invocationRecorder) invocations() [][]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([][]string, 0, len(r.calls))
+	for _, call := range r.calls {
+		out = append(out, append([]string(nil), call...))
+	}
+	return out
+}
+
+func (r *invocationRecorder) CommandContext(ctx context.Context, command string, args ...string) *osexec.Cmd {
+	r.record(command, args)
+	// Nothing in these tests follows a journal, so this is only reached if a
+	// retrieval that should not start a process does. Returning a command
+	// that reads an empty input keeps the count, not the panic, as the thing
+	// that fails the test.
+	cmd := osexec.CommandContext(ctx, "cat")
+	cmd.Stdin = strings.NewReader("")
+	return cmd
+}
+
+func (r *invocationRecorder) Execute(command string, args ...string) (string, string, int) {
+	r.record(command, args)
+	return r.stdout, "", 0
+}
+
+func (r *invocationRecorder) ExecuteWithContext(_ context.Context, command string, args ...string) (string, string, int) {
+	r.record(command, args)
+	return r.stdout, "", 0
+}
+
+func (r *invocationRecorder) ExecuteWithContextFromDir(_ context.Context, _ string, command string, args []string, _ ...string) (string, string, int) {
+	r.record(command, args)
+	return r.stdout, "", 0
+}
+
+func (r *invocationRecorder) ExecuteWithBoundedOutputFromDir(_ context.Context, _ string, command string, args []string, _ int, _ ...string) (string, string, int) {
+	r.record(command, args)
+	return r.stdout, "", 0
+}
+
+// TestDeviceLogsFileRetrievalMakesNoProcessInvocation watches the executer
+// across both halves of the dispatch.
+//
+// What it establishes is bounded, and worth stating exactly: for these
+// requests, a journal retrieval reaches the executer with one discrete
+// argument vector, and a file retrieval reaches it not at all. It observes
+// the seam the agent is given, so it says nothing about a caller that reached
+// past that seam, and nothing about what the process a journal read does
+// start goes on to do. The import guard beside the file source covers the one
+// way the file half could reach past it.
+func TestDeviceLogsFileRetrievalMakesNoProcessInvocation(t *testing.T) {
+	recorder := &invocationRecorder{stdout: "line-1\n"}
+	handler := logHandlerWith(t,
+		logs.NewJournal(log.NewPrefixLogger("test"),
+			agentclient.NewJournalctl(recorder, v1beta1.Username(""))),
+		NewFileSource(log.NewPrefixLogger("test")))
+
+	// The control. Without it, a recorder that observed nothing at all would
+	// make every assertion below pass for the wrong reason.
+	journal := invoke(t, context.Background(), handler, "journal-read",
+		logRequest(journal(func(j *wirepb.JournalParams) {
+			j.Units = []string{"flightctl-agent.service"}
+			j.Priority = "info"
+		})))
+	require.Equal(t, protocol.CodeOK, journal.code)
+	require.Equal(t, "line-1\n", journal.content())
+
+	recorded := recorder.invocations()
+	require.Len(t, recorded, 1, "a journal read is one invocation")
+	require.True(t, filepath.IsAbs(recorded[0][0]),
+		"the command is named by an absolute path rather than looked up on a search path: %q", recorded[0][0])
+	require.Equal(t, "journalctl", filepath.Base(recorded[0][0]))
+
+	// The filters arrive as discrete arguments, each flag and value its own
+	// element. The scan's own upper bound closes the vector; it is checked
+	// for being a rendered instant rather than for a value, because the value
+	// is whenever the scan started.
+	argv := recorded[0][1:]
+	require.Len(t, argv, 10)
+	require.Equal(t, []string{
+		"--no-pager", "--quiet", "-o", "short",
+		"-u", "flightctl-agent.service",
+		"-p", "6",
+		"--until",
+	}, argv[:9])
+	_, err := time.ParseInLocation("2006-01-02 15:04:05.000000 UTC", argv[9], time.UTC)
+	require.NoError(t, err, "the upper bound is a rendered instant: %q", argv[9])
+
+	// Both halves of the file dispatch, each reaching the source: the reason
+	// is the one the open produced, not the one validation would have.
+	for _, tc := range []struct {
+		name   string
+		params *wirepb.LogRequest
+	}{
+		{
+			name:   "read",
+			params: fileRequestFor("/var/log/flightctl-absent-fixture-fcc1f0c3.log"),
+		},
+		{
+			name: "follow",
+			params: func() *wirepb.LogRequest {
+				r := fileRequestFor("/var/log/flightctl-absent-fixture-fcc1f0c3.log")
+				r.Follow = true
+				return r
+			}(),
+		},
+	} {
+		t.Run("When a file "+tc.name+" is dispatched it should make no invocation", func(t *testing.T) {
+			require := require.New(t)
+			before := len(recorder.invocations())
+
+			out := invoke(t, context.Background(), handler, "file-"+tc.name, tc.params)
+			require.Equal(protocol.CodeSourceNotFound, out.code,
+				"the request must reach the open, or it proves nothing about reading")
+
+			require.Len(recorder.invocations(), before,
+				"a file retrieval must not reach the executer")
+		})
+	}
 }

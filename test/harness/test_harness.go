@@ -236,6 +236,15 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 	if err != nil {
 		return nil, fmt.Errorf("NewTestHarness: CreateTestDB: %w", err)
 	}
+	// The handle is about to be shared by the stores, both API servers and
+	// the worker, and the database it was opened over was cloned from an
+	// already-migrated template, so its schema cache is empty. Fill it here,
+	// while this is still the only goroutine holding the handle; see
+	// schema_cache.go for why a cold cache is not safe to share.
+	if err := warmSchemaCache(db); err != nil {
+		testdb.CloseDB(db)
+		return nil, fmt.Errorf("NewTestHarness: warming the schema cache for %s: %w", dbName, err)
+	}
 	deviceStore := devicestore.NewDeviceStore(db, serverLog.WithField("pkg", "device-store"))
 	fleetStore := fleetstore.NewFleetStore(db, serverLog.WithField("pkg", "fleet-store"))
 	enrollmentRequestStore := enrollmentrequeststore.NewEnrollmentRequestStore(db, serverLog.WithField("pkg", "enrollmentrequest-store"))

@@ -3,6 +3,7 @@ package logs
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -206,6 +207,26 @@ func TestFileContained(t *testing.T) {
 			err:  errors.ErrLogSourceNotPermitted,
 		},
 		{
+			name: "When the path extends the root's last component it should be refused as not permitted",
+			path: "/var/log2/messages",
+			err:  errors.ErrLogSourceNotPermitted,
+		},
+		{
+			name: "When the path is a prefix of the root rather than inside it it should be refused as not permitted",
+			path: "/var/lo",
+			err:  errors.ErrLogSourceNotPermitted,
+		},
+		{
+			name: "When the path is the root's parent it should be refused as not permitted",
+			path: "/var",
+			err:  errors.ErrLogSourceNotPermitted,
+		},
+		{
+			name: "When the path is the filesystem root it should be refused as not permitted",
+			path: "/",
+			err:  errors.ErrLogSourceNotPermitted,
+		},
+		{
 			name: "When the path is outside the permitted root it should be refused as not permitted",
 			path: "/etc/shadow",
 			err:  errors.ErrLogSourceNotPermitted,
@@ -224,6 +245,22 @@ func TestFileContained(t *testing.T) {
 			require.Equal(tc.rel, rel)
 		})
 	}
+}
+
+// TestPermittedFileRootsIsOneCompiledRoot pins the allowlist itself.
+//
+// Every other case here asks what happens to one path. None of them would
+// notice a second tree appearing in the table, because a widened allowlist
+// refuses nothing it refused before -- it only starts permitting something
+// new. Pinning the table makes widening it a deliberate edit to this
+// expectation rather than a silent one.
+func TestPermittedFileRootsIsOneCompiledRoot(t *testing.T) {
+	require := require.New(t)
+
+	require.Equal([]string{PermittedFileRoot}, permittedFileRoots,
+		"the permitted set is one compiled root")
+	require.Equal(permittedFileRoots, NewFile(nil).roots,
+		"a file source with no options reads from exactly the compiled set")
 }
 
 func TestFileAdmission(t *testing.T) {
@@ -358,6 +395,186 @@ func TestFileAdmissionUnreadableFile(t *testing.T) {
 
 	_, err := collect(newTestFile(t, root), FileRequest{Path: p})
 	require.ErrorIs(err, errors.ErrLogSourceNotReadable)
+}
+
+// TestFileEligibleContent covers the shapes of eligible log data that the
+// admission cases above do not: a structured payload, a file with nothing in
+// it read through a window, and the same bytes behind two different modes.
+func TestFileEligibleContent(t *testing.T) {
+	// Structured lines are ordinary content: the braces, quotes and colons a
+	// serialized record is made of are text like any other, and the source
+	// returns the bytes rather than anything derived from them.
+	structured := `{"level":"info","msg":"first","seq":1}` + "\n" +
+		`{"level":"warn","msg":"second","seq":2}` + "\n"
+
+	t.Run("When a structured log file is read it should be returned byte for byte", func(t *testing.T) {
+		require := require.New(t)
+		root := t.TempDir()
+		p := writeFixture(t, root, "structured.log", []byte(structured))
+
+		chunks, err := collect(newTestFile(t, root), FileRequest{Path: p})
+		require.NoError(err)
+		require.Equal(structured, content(chunks))
+	})
+
+	t.Run("When a structured log file is windowed it should keep whole records", func(t *testing.T) {
+		require := require.New(t)
+		root := t.TempDir()
+		p := writeFixture(t, root, "structured.log", []byte(structured))
+
+		chunks, err := collect(newTestFile(t, root), FileRequest{Path: p, TailLines: 1})
+		require.NoError(err)
+		require.Equal(`{"level":"warn","msg":"second","seq":2}`+"\n", content(chunks))
+	})
+
+	// An empty source is text, so every window over it is an ordinary empty
+	// success rather than a refusal, and nothing was cut short.
+	for _, tc := range []struct {
+		name    string
+		request FileRequest
+	}{
+		{name: "no window", request: FileRequest{}},
+		{name: "a tail window", request: FileRequest{TailLines: 5}},
+		{name: "a head offset", request: FileRequest{LineOffset: 3}},
+		{name: "a tail window past an offset", request: FileRequest{TailLines: 5, LineOffset: 3}},
+		{name: "a line cap", request: FileRequest{MaxLines: 2}},
+	} {
+		t.Run("When an empty file is read through "+tc.name+" it should succeed carrying nothing", func(t *testing.T) {
+			require := require.New(t)
+			root := t.TempDir()
+			request := tc.request
+			request.Path = writeFixture(t, root, "empty.log", nil)
+
+			chunks, err := collect(newTestFile(t, root), request)
+			require.NoError(err)
+			require.Empty(content(chunks))
+			for _, chunk := range chunks {
+				require.False(chunk.Truncated, "nothing was dropped, so nothing is truncated")
+			}
+		})
+	}
+
+	// Which user owns a fixture is the test runner's, not something the
+	// source decides; what it does decide is that a mode it can open is read
+	// the same way whichever mode that is.
+	for _, mode := range []os.FileMode{0o600, 0o640, 0o644} {
+		t.Run(fmt.Sprintf("When a readable file carries mode %#o it should be read like any other", mode), func(t *testing.T) {
+			require := require.New(t)
+			root := t.TempDir()
+			p := filepath.Join(root, "modal.log")
+			require.NoError(os.WriteFile(p, []byte("alpha\nbeta\n"), mode))
+
+			chunks, err := collect(newTestFile(t, root), FileRequest{Path: p})
+			require.NoError(err)
+			require.Equal("alpha\nbeta\n", content(chunks))
+		})
+	}
+}
+
+// TestFileIneligibleKindsAreDistinguished checks that the kinds a retrieval
+// refuses are told apart from one another.
+//
+// Each kind already has a case of its own, but a source that collapsed them
+// onto one reason would still pass every one of those: they assert what a
+// path is refused for, never that two paths are refused differently. A caller
+// branches on the reason, so the distinctions are the contract.
+func TestFileIneligibleKindsAreDistinguished(t *testing.T) {
+	root := t.TempDir()
+	f := newTestFile(t, root)
+
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "dir"), 0o755))
+	require.NoError(t, syscall.Mkfifo(filepath.Join(root, "pipe"), 0o644))
+
+	socket := filepath.Join(root, "sock")
+	listener, err := net.Listen("unix", socket)
+	require.NoError(t, err, "a unix socket is needed to stand for a non-regular file that is not a pipe")
+	t.Cleanup(func() { _ = listener.Close() })
+
+	// A NUL byte with no byte-order mark is what makes a file unreadable as
+	// text. It is ordinary binary data, not a payload: the point is only that
+	// the decoder refuses it.
+	writeFixture(t, root, "binary.log", []byte("alpha\x00beta\n"))
+
+	testCases := []struct {
+		name string
+		path string
+		err  error
+	}{
+		{
+			name: "a directory",
+			path: filepath.Join(root, "dir"),
+			err:  errors.ErrLogSourceNotRegularFile,
+		},
+		{
+			name: "a named pipe",
+			path: filepath.Join(root, "pipe"),
+			err:  errors.ErrLogSourceNotRegularFile,
+		},
+		{
+			// Not the shape refusal the directory and the pipe get: the
+			// kernel refuses to open a socket by name at all, so this one is
+			// decided by the open rather than by the stat that follows it.
+			name: "a socket",
+			path: socket,
+			err:  errors.ErrLogSourceNotReadable,
+		},
+		{
+			name: "a regular file that is not text",
+			path: filepath.Join(root, "binary.log"),
+			err:  errors.ErrLogSourceNotTextEncoded,
+		},
+		{
+			name: "a name nothing occupies",
+			path: filepath.Join(root, "absent.log"),
+			err:  errors.ErrNotFound,
+		},
+	}
+
+	refusals := make(map[string]error, len(testCases))
+	for _, tc := range testCases {
+		t.Run("When the path names "+tc.name+" it should be refused for that reason alone", func(t *testing.T) {
+			require := require.New(t)
+			chunks, err := collect(f, FileRequest{Path: tc.path})
+			require.ErrorIs(err, tc.err)
+			require.Empty(chunks, "a refused retrieval must emit nothing")
+			refusals[tc.name] = err
+		})
+	}
+
+	t.Run("When the refusals are compared they should not collapse onto one reason", func(t *testing.T) {
+		require := require.New(t)
+		require.Len(refusals, len(testCases), "every kind above must have been exercised")
+
+		// Shape, readability, encoding and absence are four different
+		// answers. A reader that retried on absence, gave up on shape and
+		// reported encoding to an operator needs them apart.
+		others := []error{
+			errors.ErrLogSourceNotRegularFile,
+			errors.ErrLogSourceNotReadable,
+			errors.ErrLogSourceNotTextEncoded,
+			errors.ErrNotFound,
+		}
+		for name, own := range map[string]error{
+			"a directory":                     errors.ErrLogSourceNotRegularFile,
+			"a socket":                        errors.ErrLogSourceNotReadable,
+			"a regular file that is not text": errors.ErrLogSourceNotTextEncoded,
+			"a name nothing occupies":         errors.ErrNotFound,
+		} {
+			got := refusals[name]
+			require.ErrorIs(got, own, "%s keeps its own reason", name)
+			for _, other := range others {
+				if other == own {
+					continue
+				}
+				require.NotErrorIs(got, other, "%s must not also read as another kind's reason", name)
+			}
+		}
+
+		// The pipe and the directory share the shape reason deliberately:
+		// both are refused for not being a regular file, and nothing about
+		// which non-regular shape they are reaches the caller.
+		require.ErrorIs(refusals["a named pipe"], errors.ErrLogSourceNotRegularFile)
+	})
 }
 
 func TestFileTextClassification(t *testing.T) {
@@ -631,6 +848,40 @@ func TestFileWindow(t *testing.T) {
 		{
 			name:     "When a huge pagination value is given it should not be used to size anything",
 			req:      FileRequest{TailLines: 1, LineOffset: 1 << 40},
+			expected: "",
+		},
+		// The edges of the window, where a page either stops holding
+		// anything or holds exactly what is left. A reader paging backwards
+		// walks onto each of these in turn and has to be able to tell the
+		// last page from the one after it.
+		{
+			name:     "When lineOffset stops one line short of the result it should return the final line",
+			req:      FileRequest{LineOffset: 11},
+			expected: "tail\n",
+		},
+		{
+			name:     "When lineOffset equals the number of lines it should be an empty success",
+			req:      FileRequest{LineOffset: 12},
+			expected: "",
+		},
+		{
+			name:     "When tailLines equals the number of lines it should return every line",
+			req:      FileRequest{TailLines: 12},
+			expected: rendered,
+		},
+		{
+			name:     "When a tail window reaches past the head it should return only the lines that are there",
+			req:      FileRequest{TailLines: 3, LineOffset: 10},
+			expected: "line01\nline02\n",
+		},
+		{
+			name:     "When an offset leaves one line and tailLines asks for it the window should be that line",
+			req:      FileRequest{TailLines: 1, LineOffset: 11},
+			expected: "line01\n",
+		},
+		{
+			name:     "When an offset consumes every line a tail window should be an empty success",
+			req:      FileRequest{TailLines: 1, LineOffset: 12},
 			expected: "",
 		},
 	}

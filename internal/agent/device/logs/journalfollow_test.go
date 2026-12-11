@@ -440,10 +440,15 @@ func TestJournalFollowFreezesTheLowerBoundAndCarriesTheUpperOne(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		req  JournalRequest
+		// asWritten is the request's own spelling of the lower bound, where
+		// it has one that must not survive into the invocation. An absolute
+		// bound arrives as an instant already, so it has nothing to exclude.
+		asWritten string
 	}{
 		{
-			name: "a relative lower bound",
-			req:  JournalRequest{Follow: true, SinceSeconds: 600},
+			name:      "a relative lower bound",
+			req:       JournalRequest{Follow: true, SinceSeconds: 600},
+			asWritten: "600",
 		},
 		{
 			name: "an absolute lower bound",
@@ -463,16 +468,22 @@ func TestJournalFollowFreezesTheLowerBoundAndCarriesTheUpperOne(t *testing.T) {
 			f.start(ctx, f.journal(), tc.req)
 			f.waitForMarker()
 
-			backlogArgs := f.backlogArgv()
-			require.Contains(backlogArgs, "--since", "the backlog carries the resolved bound")
-			// The raw relative value "600" must not reach journalctl as its
-			// own argument. Searching the joined command line for "600" is
-			// fragile because a valid absolute timestamp can contain those
-			// digits in its fractional seconds (e.g. ".600000").
-			require.NotContains(backlogArgs, "600", "a relative window is resolved to an instant")
+			// Read out of the argv elements rather than matched inside the
+			// joined command line. A rendered instant is a run of digits, so
+			// searching the whole line for a relative window's own digits
+			// answers for whichever microsecond the clock happened to
+			// produce, and fails on the ones that happen to contain them.
+			backlog := f.backlogArgv()
+			since, resolved := timeArg(backlog, "--since")
+			require.True(resolved, "the backlog carries the resolved bound as an instant: %v", backlog)
+			require.False(since.IsZero())
+			if tc.asWritten != "" {
+				require.NotContains(backlog, tc.asWritten,
+					"a relative window reaches journalctl resolved, never as it was written")
+			}
 
-			live := strings.Join(f.liveArgv(), " ")
-			require.Contains(live, "--after-cursor=")
+			live := f.liveArgv()
+			require.Contains(live, "--after-cursor=s=abc;i=1")
 			require.NotContains(live, "--since",
 				"journalctl refuses a lower bound alongside a cursor, so this read carries none")
 
@@ -645,6 +656,66 @@ func TestJournalFollowDoesNotCarryTheScanBudgetIntoTheLivePhase(t *testing.T) {
 		require.Fail(fmt.Sprintf("the session ended on its own: %v", err))
 	default:
 	}
+
+	cancel()
+	require.ErrorIs(f.wait(), context.Canceled)
+}
+
+// argValues returns the value that follows each occurrence of flag, so a
+// repeated filter is read as the list it is rather than matched inside the
+// joined command line.
+func argValues(argv []string, flag string) []string {
+	var values []string
+	for i, arg := range argv {
+		if arg == flag && i+1 < len(argv) {
+			values = append(values, argv[i+1])
+		}
+	}
+	return values
+}
+
+// TestJournalFollowCarriesTheMatchFiltersIntoBothPhases checks that what the
+// caller asked to match reaches the live read and not only the backlog.
+//
+// The two phases are separate invocations built by separate code: the backlog
+// adds bounds and a cursor request, the live read adds the cursor, -n all and
+// -f. Only the backlog's filters were ever asserted, and only on the snapshot
+// path. A live read that dropped a unit, a priority or a boot selector would
+// have gone on delivering -- just delivering more than the caller asked for,
+// which is the failure mode worth catching, because nothing downstream
+// filters again.
+func TestJournalFollowCarriesTheMatchFiltersIntoBothPhases(t *testing.T) {
+	require := require.New(t)
+	f := newFollowFixture(t, staticBacklog("one\n"+cursorLine("s=abc;i=1")))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	f.start(ctx, f.journal(), JournalRequest{
+		Follow:   true,
+		Units:    []string{"flightctl-agent.service", "fctl-*.service"},
+		Priority: client.JournalPriorityWarning,
+		Boot:     client.JournalBootCurrent,
+	})
+	f.waitForMarker()
+	f.waitForLiveStart()
+
+	for phase, argv := range map[string][]string{
+		"backlog": f.backlogArgv(),
+		"live":    f.liveArgv(),
+	} {
+		require.Equal([]string{"flightctl-agent.service", "fctl-*.service"}, argValues(argv, "-u"),
+			"the %s read matches the units the caller asked for, in order and one argument each", phase)
+		require.Equal([]string{"4"}, argValues(argv, "-p"),
+			"the %s read carries the requested severity", phase)
+		require.Equal([]string{"0"}, argValues(argv, "-b"),
+			"the %s read carries the requested boot", phase)
+	}
+
+	// The live read is a follow resuming from the backlog's cursor, which is
+	// what makes it the second invocation rather than a repeat of the first.
+	live := f.liveArgv()
+	require.Contains(live, "-f")
+	require.Contains(live, "--after-cursor=s=abc;i=1")
 
 	cancel()
 	require.ErrorIs(f.wait(), context.Canceled)

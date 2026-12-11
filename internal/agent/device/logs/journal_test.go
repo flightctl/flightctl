@@ -280,6 +280,37 @@ func TestJournalSnapshotWindow(t *testing.T) {
 			expectedLines:     nil,
 			expectedExhausted: true,
 		},
+		// The edges a reader paging backwards walks onto in turn: the last
+		// page that still holds something, the first that holds nothing, and
+		// the one in between whose window reaches past the head.
+		{
+			name:              "When the offset stops one line short of the result it should return the first line",
+			entries:           singleLineEntries(3),
+			request:           JournalRequest{TailLines: 2, LineOffset: 2},
+			expectedLines:     []string{"line-01"},
+			expectedExhausted: true,
+		},
+		{
+			name:              "When the offset equals the whole result it should return an empty page",
+			entries:           singleLineEntries(3),
+			request:           JournalRequest{TailLines: 2, LineOffset: 3},
+			expectedLines:     nil,
+			expectedExhausted: true,
+		},
+		{
+			name:              "When a tail window reaches past the head it should return only the lines that are there",
+			entries:           singleLineEntries(4),
+			request:           JournalRequest{TailLines: 3, LineOffset: 2},
+			expectedLines:     []string{"line-01", "line-02"},
+			expectedExhausted: true,
+		},
+		{
+			name:              "When a head offset equals the whole result it should return an empty page",
+			entries:           singleLineEntries(3),
+			request:           JournalRequest{LineOffset: 3},
+			expectedLines:     nil,
+			expectedExhausted: true,
+		},
 		{
 			name:    "When entries render to several lines each it should count rendered lines and not entries",
 			entries: multiLineEntries(4, 3),
