@@ -348,19 +348,9 @@ func TestDeviceLogsHandlerRefusesParametersItCannotServe(t *testing.T) {
 			want:   "unknown priority",
 		},
 		{
-			name:   "When follow is requested it should fail the request rather than claim the arm is absent",
+			name:   "When follow is requested for the journal it should fail the request rather than claim the arm is absent",
 			params: logRequest(func(r *wirepb.LogRequest) { r.Follow = true }),
-			want:   "follow is not implemented",
-		},
-		{
-			name: "When follow is requested for a file it should fail the request rather than claim the arm is absent",
-			params: func() *wirepb.LogRequest {
-				r := &wirepb.LogRequest{Source: &wirepb.LogRequest_File{
-					File: &wirepb.FileParams{Path: "/var/log/messages"}}}
-				r.Follow = true
-				return r
-			}(),
-			want: "follow is not implemented",
+			want:   "follow is not implemented for the journal source",
 		},
 	}
 
@@ -999,23 +989,40 @@ func TestDeviceLogsFileRejectsADirectory(t *testing.T) {
 	require.Empty(out.payloads)
 }
 
-// TestDeviceLogsFileFollowIsNotImplemented pins the one capability the file
-// source does not yet serve. It is refused as a retrieval failure and not as
-// an unsupported method, because the agent does implement this method.
-func TestDeviceLogsFileFollowIsNotImplemented(t *testing.T) {
-	require := require.New(t)
-	out := &recordingResponder{id: testRequestID}
-	handler := logHandler(t, journalReturning(t, "", "", 0))
-	handler(context.Background(),
-		decodeRequest(t, testRequestID, func() *wirepb.LogRequest {
-			r := fileRequestFor("/var/log/messages")
-			r.Follow = true
-			return r
-		}()), out)
+// TestDeviceLogsFollowIsFileOnly pins which half of follow this build serves.
+// A journal follow is refused as a retrieval failure and not as an unsupported
+// method, because the agent does implement this method; a file follow reaches
+// the source, where the path decides the outcome.
+func TestDeviceLogsFollowIsFileOnly(t *testing.T) {
+	t.Run("When the journal is followed it should be refused without reaching a source", func(t *testing.T) {
+		require := require.New(t)
+		out := &recordingResponder{id: testRequestID}
+		handler := logHandler(t, journalReturning(t, "", "", 0))
+		handler(context.Background(),
+			decodeRequest(t, testRequestID, logRequest(func(r *wirepb.LogRequest) { r.Follow = true })), out)
 
-	require.True(out.resultSent)
-	require.Equal(protocol.CodeRetrievalFailed, out.code)
-	require.Contains(out.message, "follow")
+		require.True(out.resultSent)
+		require.Equal(protocol.CodeRetrievalFailed, out.code)
+		require.Contains(out.message, "journal source")
+	})
+
+	t.Run("When a file is followed it should reach the file source", func(t *testing.T) {
+		require := require.New(t)
+		out := &recordingResponder{id: testRequestID}
+		handler := logHandler(t, journalReturning(t, "", "", 0))
+		handler(context.Background(),
+			decodeRequest(t, testRequestID,
+				func() *wirepb.LogRequest {
+					r := fileRequestFor("/var/log/flightctl-absent-fixture-fcc1f0c3.log")
+					r.Follow = true
+					return r
+				}()), out)
+
+		// It got as far as opening the path, which is the point: the follow
+		// was not refused for being a follow.
+		require.True(out.resultSent)
+		require.Equal(protocol.CodeSourceNotFound, out.code)
+	})
 }
 
 // fileRequestFor builds a file log request for the given path.

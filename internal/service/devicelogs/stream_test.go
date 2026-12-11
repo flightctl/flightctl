@@ -458,3 +458,66 @@ func TestEmptyFileIsASuccess(t *testing.T) {
 	assert.False(t, records[0].Rotated)
 	assert.False(t, records[0].BacklogComplete)
 }
+
+// TestFollowRecordsReachTheCaller pins the shapes only a follow produces: the
+// backlog-to-live transition, and the marker on the first content read from a
+// replacement file.
+//
+// Neither ends the response. A reader that treated either as terminal would
+// stop at the first rotation, which is the one thing following a rotated log
+// exists to avoid.
+func TestFollowRecordsReachTheCaller(t *testing.T) {
+	stream, status := openStream(context.Background(), recorded(
+		dataRecord(t, wire.Payload{Content: "backlog\n"}),
+		dataRecord(t, wire.Payload{BacklogComplete: true}),
+		dataRecord(t, wire.Payload{Content: "live\n"}),
+		dataRecord(t, wire.Payload{Content: "rotated\n", Rotated: true}),
+		dataRecord(t, wire.Payload{Content: "after\n"}),
+		resultRecord(protocol.CodeOK, ""),
+	), func() {}, testBudget, testCeiling)
+
+	require.Equal(t, int32(http.StatusOK), status.Code)
+	require.NotNil(t, stream)
+
+	records := drain(t, stream)
+	require.Len(t, records, 5)
+	for i, record := range records {
+		assert.False(t, record.Terminal(), "record %d must not end the response", i)
+	}
+
+	assert.Equal(t, "backlog\n", records[0].Content)
+
+	assert.True(t, records[1].BacklogComplete)
+	assert.Empty(t, records[1].Content, "the transition carries no content")
+
+	assert.Equal(t, "live\n", records[2].Content)
+	assert.False(t, records[2].BacklogComplete)
+
+	assert.True(t, records[3].Rotated, "the first content from a replacement says so")
+	assert.Equal(t, "rotated\n", records[3].Content)
+	assert.False(t, records[3].Truncated)
+
+	assert.False(t, records[4].Rotated, "the marker is informational and is not sticky")
+}
+
+// TestFollowFailureAfterRotationIsInBand pins the error timing for a session
+// that has already produced content: a replacement the device refuses ends the
+// stream as its last record, with the status it would have carried had it been
+// found before the header was sent.
+func TestFollowFailureAfterRotationIsInBand(t *testing.T) {
+	stream, status := openStream(context.Background(), recorded(
+		dataRecord(t, wire.Payload{Content: "before\n"}),
+		dataRecord(t, wire.Payload{BacklogComplete: true}),
+		resultRecord(protocol.CodeSourceNotPermitted, "the replacement left the permitted root"),
+	), func() {}, testBudget, testCeiling)
+
+	require.Equal(t, int32(http.StatusOK), status.Code,
+		"a failure after content is committed to 200 and reported in band")
+	require.NotNil(t, stream)
+
+	records := drain(t, stream)
+	require.Len(t, records, 3)
+	require.True(t, records[2].Terminal())
+	assert.Equal(t, ReasonSourceNotPermitted, records[2].Status.Reason)
+	assert.Equal(t, int32(http.StatusBadRequest), records[2].Status.Code)
+}

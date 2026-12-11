@@ -57,6 +57,27 @@ const (
 	minChunkBytes = utf8.UTFMax
 )
 
+// The follow-phase timings. All three are defaults chosen so that following is
+// implementable; none of them ends a healthy session, ends a result, or delays
+// data already read.
+const (
+	// DefaultPollInterval is how often a follow looks for new content and for
+	// a rotation. A shorter interval narrows the window in which a writer can
+	// truncate and regrow between two polls; no interval closes it.
+	DefaultPollInterval = 250 * time.Millisecond
+
+	// DefaultDrainQuantum bounds one uninterrupted pass of reading. Reaching
+	// it yields the goroutine and nothing else: it never switches generations,
+	// never ends a session, and never defers data already read.
+	DefaultDrainQuantum = 50 * time.Millisecond
+
+	// DefaultReplaceGrace is how long a path that does not resolve is
+	// tolerated before the session ends. It covers the window between a
+	// rotator renaming a file and recreating it; within it the session stays
+	// open and keeps delivering whatever the held descriptor still offers.
+	DefaultReplaceGrace = 30 * time.Second
+)
+
 // permittedFileRoots is the compiled table of roots a file retrieval may read
 // from. It is a table rather than a single constant so that permitting a
 // second tree is an edit here and nothing else; it is package state rather
@@ -211,6 +232,9 @@ type File struct {
 	maxBufferBytes  int64
 	maxLines        int64
 	scanBudget      time.Duration
+	pollInterval    time.Duration
+	drainQuantum    time.Duration
+	replaceGrace    time.Duration
 }
 
 // FileOption customises a File. The defaults are the design's budgets.
@@ -269,6 +293,36 @@ func WithFileScanBudget(budget time.Duration) FileOption {
 	}
 }
 
+// WithPollInterval sets how often a follow looks for new content and for a
+// rotation.
+func WithPollInterval(interval time.Duration) FileOption {
+	return func(f *File) {
+		if interval > 0 {
+			f.pollInterval = interval
+		}
+	}
+}
+
+// WithDrainQuantum sets how long one uninterrupted pass of reading may run
+// before the follow yields and resumes the same descriptor.
+func WithDrainQuantum(quantum time.Duration) FileOption {
+	return func(f *File) {
+		if quantum > 0 {
+			f.drainQuantum = quantum
+		}
+	}
+}
+
+// WithReplaceGrace sets how long a path that does not resolve is tolerated
+// before a follow ends.
+func WithReplaceGrace(grace time.Duration) FileOption {
+	return func(f *File) {
+		if grace > 0 {
+			f.replaceGrace = grace
+		}
+	}
+}
+
 // NewFile returns a file log source reading only from the compiled permitted
 // roots.
 func NewFile(logger *log.PrefixLogger, opts ...FileOption) *File {
@@ -280,6 +334,9 @@ func NewFile(logger *log.PrefixLogger, opts ...FileOption) *File {
 		maxBufferBytes:  int64(DefaultMaxBufferBytes),
 		maxLines:        DefaultMaxLines,
 		scanBudget:      DefaultScanBudget,
+		pollInterval:    DefaultPollInterval,
+		drainQuantum:    DefaultDrainQuantum,
+		replaceGrace:    DefaultReplaceGrace,
 	}
 	for _, opt := range opts {
 		opt(f)
@@ -292,6 +349,11 @@ func NewFile(logger *log.PrefixLogger, opts ...FileOption) *File {
 // to.
 type fileSource struct {
 	root *os.Root
+	// rel is the name inside root. A replacement is looked for under the same
+	// name through the same root, so a rotation can never widen the permitted
+	// set or re-resolve the request path against a different tree.
+	rel  string
+	path string
 	fh   *os.File
 	dec  *decoder
 	// info is the fstat taken on this descriptor at admission. It is the
@@ -302,12 +364,21 @@ type fileSource struct {
 	off int64
 }
 
+// close releases the descriptor and the root.
 func (s *fileSource) close() {
-	if s.fh != nil {
-		_ = s.fh.Close()
-	}
+	s.closeFile()
 	if s.root != nil {
 		_ = s.root.Close()
+		s.root = nil
+	}
+}
+
+// closeFile releases the descriptor alone, keeping the root open for the
+// generation that follows.
+func (s *fileSource) closeFile() {
+	if s.fh != nil {
+		_ = s.fh.Close()
+		s.fh = nil
 	}
 }
 
@@ -318,7 +389,7 @@ func (s *fileSource) close() {
 // source, because that sample is the first content of the retrieval and
 // reading or transcoding it twice would be both wasteful and a second chance
 // for the two reads to disagree.
-func (f *File) admit(path string) (*fileSource, string, error) {
+func (f *File) admit(path string, live bool) (*fileSource, string, error) {
 	root, rel, err := f.contained(path)
 	if err != nil {
 		return nil, "", err
@@ -330,16 +401,38 @@ func (f *File) admit(path string) (*fileSource, string, error) {
 			openReason(err), root, err)
 	}
 
-	src := &fileSource{root: r}
+	src := &fileSource{root: r, rel: rel, path: path}
+	head, err := f.openGeneration(src, live)
+	if err != nil {
+		src.close()
+		return nil, "", err
+	}
+	return src, head, nil
+}
+
+// openGeneration opens the source's name through its existing root and runs
+// every admission check against the descriptor it actually opened.
+//
+// It is the same sequence for the first generation and for every replacement,
+// which is the point: continuation never widens what may be read, so a file
+// swapped in mid-session faces the containment, regular-file and text checks
+// the original faced.
+//
+// live reports that more bytes of this generation will arrive, which is what
+// separates a classification sample ending mid-sequence from a truncated file.
+func (f *File) openGeneration(src *fileSource, live bool) (string, error) {
+	path := src.path
 	// O_NONBLOCK so that opening a FIFO succeeds immediately instead of
 	// waiting for a writer that may never arrive. The descriptor is checked
 	// below and closed if it is not a regular file; the flag is cleared
 	// before any read of one that is.
-	src.fh, err = r.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	fh, err := src.root.OpenFile(src.rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		src.close()
-		return nil, "", fmt.Errorf("%w: %s: %w", openReason(err), trimPath(path), err)
+		return "", fmt.Errorf("%w: %s: %w", openReason(err), trimPath(path), err)
 	}
+	src.closeFile()
+	src.fh = fh
+	src.off = 0
 
 	// Stat the descriptor and not the path. The path could name something
 	// else by now; this descriptor is what will be read, so it is what has to
@@ -349,39 +442,55 @@ func (f *File) admit(path string) (*fileSource, string, error) {
 	// FIFO, a device node or a /proc file reached inside the tree.
 	src.info, err = src.fh.Stat()
 	if err != nil {
-		src.close()
-		return nil, "", fmt.Errorf("%w: %s could not be stat'd: %w",
+		return "", fmt.Errorf("%w: %s could not be stat'd: %w",
 			errors.ErrLogSourceNotReadable, trimPath(path), err)
 	}
 	if !src.info.Mode().IsRegular() {
-		src.close()
-		return nil, "", fmt.Errorf("%w: %s is %s",
+		return "", fmt.Errorf("%w: %s is %s",
 			errors.ErrLogSourceNotRegularFile, trimPath(path), src.info.Mode().Type())
 	}
 
 	// A regular file never blocks on read, so the flag has done its work and
 	// is cleared rather than left to change read semantics.
 	if _, err := unix.FcntlInt(src.fh.Fd(), unix.F_SETFL, 0); err != nil {
-		src.close()
-		return nil, "", fmt.Errorf("%w: %s could not be set blocking: %w",
+		return "", fmt.Errorf("%w: %s could not be set blocking: %w",
 			errors.ErrLogSourceNotReadable, trimPath(path), err)
 	}
 
-	head, err := f.classifySource(src, path, src.info.Size())
-	if err != nil {
-		src.close()
-		return nil, "", err
+	end := src.info.Size()
+	if live {
+		// A followed generation has no end, so the sample is never the whole
+		// of it and a sequence it stops inside is a read boundary.
+		end = -1
 	}
-	return src, head, nil
+	return f.classifySource(src, path, end)
+}
+
+// reclassify rewinds the held descriptor and runs the text admission checks
+// again, for a writer that truncated the file in place.
+//
+// The content after a truncation is a new generation on the same descriptor:
+// its encoding is whatever the writer has started writing, and reading it
+// under the previous generation's assumptions is how a rotation between
+// differently encoded files produces a spliced or mojibake line.
+func (f *File) reclassify(src *fileSource) (string, error) {
+	if _, err := src.fh.Seek(0, io.SeekStart); err != nil {
+		return "", fmt.Errorf("%w: %s could not be rewound: %w",
+			errors.ErrLogSourceNotReadable, trimPath(src.path), err)
+	}
+	src.off = 0
+	return f.classifySource(src, src.path, -1)
 }
 
 // classifySource reads the admission sample and decides whether the source is
 // text, leaving the source positioned after what it read.
 func (f *File) classifySource(src *fileSource, path string, end int64) (string, error) {
 	// Bounded by the region as well as by the sample size, so classification
-	// never reads past the fixed end the retrieval committed to.
+	// never reads past the fixed end a finite retrieval committed to. A
+	// negative end means the region is open: a followed source grows, so
+	// there is no end to stop short of.
 	size := int64(ClassifySampleBytes)
-	if end < size {
+	if end >= 0 && end < size {
 		size = max(end, 0)
 	}
 	sample := make([]byte, size)
@@ -398,14 +507,14 @@ func (f *File) classifySource(src *fileSource, path string, end int64) (string, 
 
 	// The sample is the whole region exactly when it reached the fixed end;
 	// only then is a sequence it ends mid-way through malformed rather than
-	// merely unfinished.
-	dec, head, err := classify(sample[:n], src.off >= end)
+	// merely unfinished. An open region is never whole.
+	dec, head, err := classify(sample[:n], end >= 0 && src.off >= end)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", trimPath(path), err)
 	}
 	src.dec = dec
 	if f.log != nil {
-		f.log.Debugf("File log source admitted %s as %s, %d byte(s)", trimPath(path), dec.enc, end)
+		f.log.Debugf("File log source admitted %s as %s", trimPath(path), dec.enc)
 	}
 	return head, nil
 }
@@ -449,14 +558,14 @@ func (f *File) Retrieve(ctx context.Context, req FileRequest, sink Sink) error {
 	if err := req.Validate(); err != nil {
 		return err
 	}
-	if req.Follow {
-		return fmt.Errorf("%w: follow is not supported by this source", errors.ErrLogInvalidParameters)
-	}
 	// An already-cancelled request opens no source. The caller has fixed this
 	// outcome already, and admitting one would spend a descriptor and a stat
 	// to discover it.
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if req.Follow {
+		return f.follow(ctx, req, sink)
 	}
 
 	// The budget covers assembling the whole finite selection and ends at
@@ -465,7 +574,7 @@ func (f *File) Retrieve(ctx context.Context, req FileRequest, sink Sink) error {
 	scanCtx, cancel := context.WithTimeout(ctx, f.scanBudget)
 	defer cancel()
 
-	src, head, err := f.admit(req.Path)
+	src, head, err := f.admit(req.Path, false)
 	if err != nil {
 		return err
 	}
@@ -512,65 +621,24 @@ func (f *File) scan(ctx, scanCtx context.Context, src *fileSource, head string, 
 	if err != nil {
 		return nil, false, err
 	}
-	var split lineSplitter
 
-	feed := func(text string) error {
-		return split.push(text, win.add)
+	rd := newReader(f, src)
+	if err := rd.push(head, win.add); err != nil {
+		return nil, false, err
 	}
-	if err := feed(head); err != nil {
+	// A window completed before the end of the region is the whole answer, so
+	// the scan stops there: the bytes after it are neither returned nor
+	// validated, and reading them would only be to discard them.
+	if _, err := rd.pump(ctx, scanCtx, src.info.Size(), readUntilEnd,
+		func() bool { return win.done }, win.add); err != nil {
 		return nil, false, err
 	}
 
-	end := src.info.Size()
-	buf := make([]byte, readBufferBytes)
-	for src.off < end && !win.done {
-		if err := scanAlive(ctx, scanCtx, f.scanBudget); err != nil {
-			return nil, false, err
-		}
-		want := int64(len(buf))
-		if remaining := end - src.off; remaining < want {
-			want = remaining
-		}
-		n, err := src.fh.Read(buf[:want])
-		if n > 0 {
-			src.off += int64(n)
-			text, decodeErr := src.dec.decode(buf[:n], src.off >= end)
-			if decodeErr != nil {
-				return nil, false, decodeErr
-			}
-			if err := feed(text); err != nil {
-				return nil, false, err
-			}
-		}
-		if err != nil {
-			if stderrors.Is(err, io.EOF) {
-				break
-			}
-			return nil, false, fmt.Errorf("%w: reading %s: %w",
-				errors.ErrLogSourceNotReadable, trimPath(req.Path), err)
-		}
-		if n == 0 {
-			// No progress and no error: the file is shorter than its stat
-			// said, which is the end of the region as far as this read is
-			// concerned.
-			break
-		}
-	}
-
-	// A window completed before the end of the region is the whole answer, and
-	// the bytes after it are neither returned nor validated: the decoder is
-	// mid-stream rather than finished, so finalising it would report a
-	// perfectly ordinary partial sequence as malformed input.
+	// A window that stopped early leaves the decoder mid-stream rather than
+	// finished, so finalising it would report a perfectly ordinary partial
+	// sequence as malformed input.
 	if !win.done {
-		tail, err := src.dec.decode(nil, true)
-		if err != nil {
-			return nil, false, err
-		}
-		if err := feed(tail); err != nil {
-			return nil, false, err
-		}
-		// A source that ends without a terminator still ends with a line.
-		if err := split.flush(win.add); err != nil {
+		if err := rd.finish(win.add); err != nil {
 			return nil, false, err
 		}
 	}
@@ -580,6 +648,113 @@ func (f *File) scan(ctx, scanCtx context.Context, src *fileSource, head string, 
 	}
 	lines, truncated := win.window()
 	return lines, truncated, nil
+}
+
+// readUntilEnd is the pump deadline that never expires: a finite scan has a
+// fixed end to reach and nothing to yield to.
+var readUntilEnd = time.Time{}
+
+// reader reads one source, decodes it, and hands complete logical lines on.
+//
+// It holds the pieces that survive a generation boundary intact -- the split
+// of a stream into lines -- separately from the ones that must not, which the
+// decoder owns, so that resetting one cannot silently reset the other.
+type reader struct {
+	f     *File
+	src   *fileSource
+	buf   []byte
+	split lineSplitter
+}
+
+func newReader(f *File, src *fileSource) *reader {
+	return &reader{f: f, src: src, buf: make([]byte, readBufferBytes),
+		split: lineSplitter{maxBytes: f.maxBufferBytes}}
+}
+
+// push feeds already-decoded text through the line split.
+func (r *reader) push(text string, emit func(string) error) error {
+	return r.split.push(text, emit)
+}
+
+// pump reads from the source's current offset towards end, handing every
+// complete logical line to emit, and reports whether it reached the end.
+//
+// It returns false only when the deadline expired with content still to read.
+// Distinguishing that from the end is the whole contract: a caller that
+// treated a yield as an end would act on a rotation check while bytes of the
+// current generation were still unread.
+//
+// end bounds a finite region; a negative end reads until the source itself
+// reports EOF. A zero deadline never expires. stop, when given, ends the pump
+// as soon as the caller has all it needs.
+func (r *reader) pump(ctx, scanCtx context.Context, end int64, deadline time.Time,
+	stop func() bool, emit func(string) error) (bool, error) {
+	for {
+		if stop != nil && stop() {
+			return true, nil
+		}
+		if end >= 0 && r.src.off >= end {
+			return true, nil
+		}
+		if err := scanAlive(ctx, scanCtx, r.f.scanBudget); err != nil {
+			return false, err
+		}
+		if !deadline.IsZero() && !time.Now().Before(deadline) {
+			return false, nil
+		}
+
+		want := int64(len(r.buf))
+		if end >= 0 {
+			if remaining := end - r.src.off; remaining < want {
+				want = remaining
+			}
+		}
+		n, err := r.src.fh.Read(r.buf[:want])
+		if n > 0 {
+			r.src.off += int64(n)
+			// Never finalised here, however close to end this read lands.
+			// Reaching a region's end is not the same as reaching the end of
+			// the generation: a follow's backlog ends where the file happened
+			// to be when the session opened, and a writer caught mid-character
+			// leaves a sequence the next bytes complete. Only finish decides
+			// that no more bytes are coming, and only a finite read calls it.
+			text, decodeErr := r.src.dec.decode(r.buf[:n], false)
+			if decodeErr != nil {
+				return false, decodeErr
+			}
+			if err := r.push(text, emit); err != nil {
+				return false, err
+			}
+		}
+		if err != nil {
+			if stderrors.Is(err, io.EOF) {
+				return true, nil
+			}
+			return false, fmt.Errorf("%w: reading %s: %w",
+				errors.ErrLogSourceNotReadable, trimPath(r.src.path), err)
+		}
+		if n == 0 {
+			// No progress and no error: the source is shorter than its stat
+			// said, which is the end of the region as far as this read is
+			// concerned.
+			return true, nil
+		}
+	}
+}
+
+// finish ends the current generation: it finalises the decoder, so a sequence
+// still carried is malformed rather than merely unfinished, and flushes the
+// unterminated trailing line, because a source that ends without a terminator
+// still ends with a line.
+func (r *reader) finish(emit func(string) error) error {
+	text, err := r.src.dec.decode(nil, true)
+	if err != nil {
+		return err
+	}
+	if err := r.push(text, emit); err != nil {
+		return err
+	}
+	return r.split.flush(emit)
 }
 
 // scanAlive reports why a scan may not continue: the caller gave up, or the
@@ -612,6 +787,11 @@ func contentBytes(lines []string) int64 {
 // generation ends.
 type lineSplitter struct {
 	partial strings.Builder
+	// maxBytes bounds the unterminated remainder. A writer appending without
+	// terminators would otherwise accumulate here without limit, which is the
+	// one place in a follow that grows with the source rather than with the
+	// window. Zero is unbounded.
+	maxBytes int64
 }
 
 // push hands every complete line in text to emit and retains the rest.
@@ -620,6 +800,10 @@ func (s *lineSplitter) push(text string, emit func(string) error) error {
 		i := strings.IndexByte(text, '\n')
 		if i < 0 {
 			s.partial.WriteString(text)
+			if s.maxBytes > 0 && int64(s.partial.Len()) > s.maxBytes {
+				return fmt.Errorf("%w: one logical line reached %d bytes with no terminator, and the maximum is %d",
+					errors.ErrLogBufferExceeded, s.partial.Len(), s.maxBytes)
+			}
 			return nil
 		}
 		line := text[:i]
@@ -637,6 +821,11 @@ func (s *lineSplitter) push(text string, emit func(string) error) error {
 
 // flush hands over the held remainder as one final logical line. A source that
 // ends without a terminator has a last line like any other, counted once.
+//
+// Nothing of a held remainder has been emitted when this is called: only
+// complete lines are ever handed on, so a partial line is flushed whole here
+// and can never be spliced onto, or duplicated by, the generation that
+// follows.
 func (s *lineSplitter) flush(emit func(string) error) error {
 	if s.partial.Len() == 0 {
 		return nil
@@ -777,10 +966,11 @@ type chunkWriter struct {
 	ceiling int64
 	sent    int64
 	buf     strings.Builder
-	// pending holds flags set for the next message emitted. A flag describes
-	// the content it travels with, so it waits for content rather than being
-	// attached to whatever message happens to be in flight.
-	pending Chunk
+	// rotated is set when a replacement generation has begun and no content
+	// from it has been emitted yet. A flag describes the content it travels
+	// with, so it waits for content: a flag-only message would be a record a
+	// reader has to treat as neither content nor an outcome.
+	rotated bool
 }
 
 func newChunkWriter(sink Sink, limit int, ceiling int64) *chunkWriter {
@@ -822,28 +1012,44 @@ func (w *chunkWriter) write(s string) error {
 	return nil
 }
 
+// pendRotated marks the next message carrying content as the first from a
+// replacement generation. It stays pending until such a message exists, so a
+// rotation into a file that is still empty is announced when its first content
+// arrives rather than against content from the generation before it.
+func (w *chunkWriter) pendRotated() { w.rotated = true }
+
 // flush emits whatever is buffered as the final content message, carrying the
 // truncation flag when the line cap is why the content stops.
 func (w *chunkWriter) flush(truncated bool) error {
-	if w.buf.Len() == 0 {
-		if !truncated && w.pending == (Chunk{}) {
-			return nil
-		}
+	if w.buf.Len() == 0 && !truncated {
+		return nil
 	}
 	return w.emitBuffered(Chunk{Truncated: truncated})
 }
 
-// emitBuffered sends the buffer as one message, merging the pending flags with
-// the ones this call supplies.
+// marker emits a flag-only message with no content, which is how the
+// backlog-to-live transition of a follow is announced. Anything buffered goes
+// first, so the marker never overtakes content it should follow.
+func (w *chunkWriter) marker(flags Chunk) error {
+	if w.buf.Len() > 0 {
+		if err := w.emitBuffered(Chunk{}); err != nil {
+			return err
+		}
+	}
+	return w.sink(flags)
+}
+
+// emitBuffered sends the buffer as one message.
 func (w *chunkWriter) emitBuffered(flags Chunk) error {
 	chunk := Chunk{
-		Content:         w.buf.String(),
-		BacklogComplete: flags.BacklogComplete || w.pending.BacklogComplete,
-		Truncated:       flags.Truncated || w.pending.Truncated,
-		Rotated:         flags.Rotated || w.pending.Rotated,
+		Content:   w.buf.String(),
+		Truncated: flags.Truncated,
+		Rotated:   w.rotated && w.buf.Len() > 0,
 	}
 	w.buf.Reset()
-	w.pending = Chunk{}
+	if chunk.Rotated {
+		w.rotated = false
+	}
 
 	w.sent += int64(len(chunk.Content))
 	if w.ceiling > 0 && w.sent > w.ceiling {
