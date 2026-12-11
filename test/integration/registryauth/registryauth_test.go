@@ -437,6 +437,10 @@ func startRegistry(ctx context.Context, dir, password string) (testcontainers.Co
 }
 
 func startPrivateRegistry(ctx context.Context, dir, password string, ca []byte, caKey *ecdsa.PrivateKey) (testcontainers.Container, string) {
+	return startPrivateRegistryOnNetwork(ctx, dir, password, ca, caKey, "", "")
+}
+
+func startPrivateRegistryOnNetwork(ctx context.Context, dir, password string, ca []byte, caKey *ecdsa.PrivateKey, network, alias string) (testcontainers.Container, string) {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	Expect(err).NotTo(HaveOccurred())
 	passwd := filepath.Join(dir, "htpasswd")
@@ -452,8 +456,14 @@ func startPrivateRegistry(ctx context.Context, dir, password string, ca []byte, 
 		Files: []testcontainers.ContainerFile{{HostFilePath: passwd, ContainerFilePath: "/auth/htpasswd", FileMode: 0o644}},
 	}
 	ready := wait.ForHTTP("/v2/").WithPort("5000/tcp").WithBasicAuth(registryUser, password)
+	var dnsNames []string
+	if network != "" {
+		request.Networks = []string{network}
+		request.NetworkAliases = map[string][]string{network: {alias}}
+		dnsNames = append(dnsNames, alias)
+	}
 	if ca != nil {
-		configureRegistryTLS(&request, dir, ca, caKey)
+		configureRegistryTLS(&request, dir, ca, caKey, dnsNames...)
 		ready.WithTLS(true).WithAllowInsecure(true)
 	}
 	request.WaitingFor = ready

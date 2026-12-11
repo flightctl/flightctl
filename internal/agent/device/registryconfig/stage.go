@@ -60,6 +60,9 @@ func (m *manager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.De
 		if err := planCertificates(registries, committed.authored, committed.files, v1beta1.HelmImage); err != nil {
 			return err
 		}
+		if err := planContainerdTrust(registries, &committed); err != nil {
+			return err
+		}
 		// A complete committed auth plan is required to identify obsolete paths.
 		reconcileAuth = m.planAuth(ctx, registries, &committed) == nil
 		if err := ctx.Err(); err != nil {

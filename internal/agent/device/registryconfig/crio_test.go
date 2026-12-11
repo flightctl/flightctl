@@ -293,7 +293,7 @@ func TestHelmImageRegistryRuntime(t *testing.T) {
 		{name: "When the endpoints differ it should reject required native settings", scheme: "http", imageEndpoint: otherEndpoint, wantError: "image-endpoint differs from runtime-endpoint"},
 		{name: "When the runtime is unreachable it should reject required native settings", scheme: "http", unreachable: true, wantError: "detect CRI runtime"},
 		{name: "When the runtime name is unknown it should reject required native settings", scheme: "http", runtime: "unknown", wantError: "unsupported CRI runtime"},
-		{name: "When containerd is selected it should reject required native settings", scheme: "http", runtime: client.CRIRuntimeContainerd, wantError: "unsupported CRI runtime"},
+		{name: "When a first Helm image needs native settings it should detect the configured containerd endpoint", scheme: "http", runtime: client.CRIRuntimeContainerd},
 		{name: "When only credentials are needed it should stage auth without probing the runtime", scheme: "https", imageEndpoint: otherEndpoint},
 		{name: "When only chart and Podman contexts are present it should not query CRI"},
 	} {
@@ -366,8 +366,11 @@ func TestHelmImageRegistryRuntime(t *testing.T) {
 				staged, ok = mgr.StagedPath(live(processHome))
 				require.True(t, ok)
 				assertAuth(t, staged, map[string]string{"quay.io:5000": containerUser + ":" + containerPassword})
-				if tc.scheme == "https" {
+				if tc.scheme == "https" || tc.runtime == client.CRIRuntimeContainerd {
 					require.NoFileExists(t, filepath.Join(root, consts.ContainersPolicyAggregatePath))
+				}
+				if tc.runtime == client.CRIRuntimeContainerd {
+					require.FileExists(t, filepath.Join(root, "/etc/containerd/flightctl-certs.d/images.example.com/hosts.toml"))
 				}
 			}
 		})
