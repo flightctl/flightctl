@@ -29,6 +29,8 @@ GO_E2E_DIRS 			= ./test/e2e/...
 INTEGRATION_TEST_COUNT ?= 1
 # Optional Ginkgo focus regex for suites under test/integration that use Ginkgo (e.g. imagebuilder_worker, agent).
 INTEGRATION_GINKGO_FOCUS ?=
+# Extra Ginkgo CLI flags for integration-test diagnostics.
+INTEGRATION_GINKGO_ARGS ?=
 # Number of parallel test suite processes. Each suite gets its own ephemeral Redis container.
 # Set to 1 to disable parallel execution. Default: 4.
 INTEGRATION_PROCS ?= 4
@@ -69,6 +71,7 @@ _integration_test: $(REPORTS)
 		$(if $(VERBOSE),--vv) \
 		$(if $(strip $(INTEGRATION_GINKGO_FOCUS)),--focus="$(INTEGRATION_GINKGO_FOCUS)") \
 		$(if $(TESTS),--focus="$(TESTS)") \
+		$(INTEGRATION_GINKGO_ARGS) \
 		$${repeat_flag} \
 		$(if $(TEST_DIR),$(TEST_DIR),$(GO_INTEGRATIONTEST_DIRS))
 

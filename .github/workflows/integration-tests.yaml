@@ -46,7 +46,8 @@ jobs:
       - name: Running integration tests
         if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
         run: |
-          make integration-test INTEGRATION_PROCS=4
+          make integration-test INTEGRATION_PROCS=4 \
+            INTEGRATION_GINKGO_ARGS="--output-interceptor-mode=none --show-node-events"
         env:
           DISABLE_FIPS: true
 
