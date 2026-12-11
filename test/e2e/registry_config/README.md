@@ -60,3 +60,30 @@ make run-e2e-test GO_E2E_DIRS=./test/e2e/registry_config \
 ```
 
 Use `E2E_ENVIRONMENT=ocp` with the same command on a prepared OpenShift deployment.
+
+## Helm chart pulls on MicroShift
+
+Include the `v12` MicroShift image in the bootc bundle from the same
+registry-capable agent build as the QCOW2. Keep Repository encryption at rest
+enabled. The runner needs Helm and `tar` to package and publish charts. The
+agent VM and deployment must be able to reach the temporary HTTPS listener on
+`E2E_AUX_HOST` and trust its E2E deployment CA.
+
+The specs use synthetic credentials and marker-only OCI charts. The subchart
+is published separately, so installing its marker requires a registry download.
+The agent is stopped while the worker renders each revision so fixture validation
+and worker requests are outside the guest observation window. The withdrawal
+case keeps the installed chart revision until the new configuration syncs and
+removes the managed Helm auth file. It then requests a fresh revision and
+expects HTTP 401 while the path-scoped Repositories stay enabled. Deleting a
+Repository withdraws its credential from the device at sync; immediate cutoff
+requires revoking the credential at the registry. The authored case compares
+the installed auth file by digest and tests a fresh chart with stale credentials
+while the valid Repository remains enabled.
+
+```sh
+make run-e2e-test GO_E2E_DIRS=./test/e2e/registry_config \
+  GINKGO_LABEL_FILTER='registry-config && helm && microshift' GINKGO_PROCS=1
+```
+
+Use `E2E_ENVIRONMENT=ocp` on a prepared OpenShift deployment.
