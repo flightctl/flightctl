@@ -56,6 +56,9 @@ func (f recordOutput) target() (output, bool) {
 		home, ok := strings.CutSuffix(f.Path, "/"+consts.ContainersAuthRelativePath)
 		file.account = userutil.Account{HomeDir: home, UID: f.UID, GID: f.GID}
 		return file, ok
+	case kindHelmAuth:
+		file.account.HomeDir = rootHome
+		return file, true
 	case kindOSAuth, kindCA, kindPolicy:
 		return file, true
 	default:
@@ -274,6 +277,30 @@ func publishedForHandover(rw fileio.ReadWriter, entry recordOutput) (bool, error
 	return installed, err
 }
 
+func (m *manager) IsManagedAuth(livePath string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	rw, err := m.factory(v1beta1.CurrentProcessUsername)
+	if err != nil {
+		return false, err
+	}
+	dir, err := m.openRecordDir(rw, false)
+	if err != nil || dir == nil {
+		return false, err
+	}
+	defer dir.Close()
+	outputs, err := m.readRecord(dir)
+	if err != nil {
+		return false, err
+	}
+	entry, ok := outputs[livePath]
+	if !ok || !entry.Kind.isAuth() {
+		return false, nil
+	}
+	return stillPublished(rw, entry)
+}
+
 func (m *manager) openRecordDir(rw fileio.ReadWriter, create bool) (fileio.Anchor, error) {
 	if !filepath.IsAbs(m.dataDir) || m.dataDir == "/" {
 		return nil, fmt.Errorf("invalid data directory for registry configuration")
@@ -424,6 +451,8 @@ func (m *manager) validRecordTarget(entry recordOutput) bool {
 		return m.allowedHome(file.account.HomeDir) && file.path == filepath.Join(file.account.HomeDir, consts.ContainersAuthRelativePath)
 	case kindOSAuth:
 		return file.path == consts.OSTreeAuthPath && !entry.CreatedDir
+	case kindHelmAuth:
+		return file.path == consts.HelmRegistryConfigPath && !entry.CreatedDir
 	case kindCA:
 		host := filepath.Dir(file.path)
 		return validEndpointDir(filepath.Base(host)) && file.path == certificatePath(filepath.Base(host)) && filepath.Dir(host) == consts.ContainersCertsDir

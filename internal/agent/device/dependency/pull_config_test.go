@@ -21,6 +21,7 @@ import (
 type stagedConfig struct {
 	generated map[string]string
 	transport client.RegistryTransport
+	managed   func(string) (bool, error)
 	stage     func(v1beta1.Username, []byte) (string, error)
 }
 
@@ -35,6 +36,108 @@ func (src stagedConfig) StagedPath(path string) (string, bool) {
 
 func (src stagedConfig) StageAuthoredAuth(user v1beta1.Username, data []byte) (string, error) {
 	return src.stage(user, data)
+}
+
+func (src stagedConfig) IsManagedAuth(path string) (bool, error) {
+	if src.managed == nil {
+		return false, nil
+	}
+	return src.managed(path)
+}
+
+func TestHelmPullAuth(t *testing.T) {
+	const chartRef = "oci://charts.example.com/team/chart:1.0.0"
+	const authored = "{ \"auths\": {} }\n"
+	stageErr := errors.New("cannot stage authored auth")
+	provenanceErr := errors.New("cannot read registry journal")
+	for _, tc := range []struct {
+		name                         string
+		liveHelm, generated, managed bool
+		withdrawLiveHelm             bool
+		authoredPaths                []string
+		err                          error
+		want                         string
+	}{
+		{name: "When Helm auth is staged it should win over live Helm auth", liveHelm: true, generated: true, want: "staged"},
+		{name: "When live Helm auth is withdrawn it should recheck the unmanaged fallback", liveHelm: true, withdrawLiveHelm: true, want: consts.HelmRegistryConfigPath},
+		{name: "When legacy root container auth is unmanaged it should be available as fallback", want: consts.RootContainersAuthPath},
+		{name: "When root container auth is managed it should never serve the chart", managed: true},
+		{name: "When fallback provenance is unreadable it should fail closed", err: provenanceErr},
+		{name: "When both paths are authored it should prefer authored Helm bytes", generated: true, authoredPaths: []string{consts.HelmRegistryConfigPath, consts.RootContainersAuthPath}, want: "staged"},
+		{name: "When only root container auth is authored it should override staged and live Helm files", liveHelm: true, generated: true, authoredPaths: []string{consts.RootContainersAuthPath}, want: "staged"},
+		{name: "When authored staging fails it should fail before executing Helm", generated: true, authoredPaths: []string{consts.RootContainersAuthPath}, err: stageErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			factory := fileio.NewReadWriterFactory(t.TempDir())
+			rw, err := factory(v1beta1.CurrentProcessUsername)
+			require.NoError(t, err)
+			require.NoError(t, rw.WriteFile(consts.RootContainersAuthPath, []byte(`{"auths":{}}`), 0o600))
+			if tc.liveHelm {
+				require.NoError(t, rw.WriteFile(consts.HelmRegistryConfigPath, []byte(`{"auths":{}}`), 0o600))
+			}
+			const stagedPath = "/tmp/private/auth.json"
+			generated := map[string]string{}
+			if tc.generated {
+				generated[consts.HelmRegistryConfigPath] = stagedPath
+				require.NoError(t, rw.WriteFile(stagedPath, []byte(`{"auths":{}}`), 0o600))
+			}
+			source := stagedConfig{generated: generated, managed: func(path string) (bool, error) {
+				require.Equal(t, consts.RootContainersAuthPath, path)
+				if tc.err == provenanceErr {
+					return false, tc.err
+				}
+				return tc.managed, nil
+			}, stage: func(user v1beta1.Username, data []byte) (string, error) {
+				require.Equal(t, v1beta1.CurrentProcessUsername, user)
+				require.Equal(t, authored, string(data))
+				if tc.err == stageErr {
+					return "", tc.err
+				}
+				return stagedPath, rw.WriteFile(stagedPath, data, 0o600)
+			}}
+			desired := &v1beta1.DeviceSpec{}
+			if len(tc.authoredPaths) != 0 {
+				files := make([]v1beta1.FileSpec, 0, len(tc.authoredPaths))
+				for i, path := range tc.authoredPaths {
+					content := authored
+					if i > 0 {
+						content = "lower-priority bytes"
+					}
+					files = append(files, v1beta1.FileSpec{Path: path, Content: content})
+				}
+				desired = createDeviceSpecWithInlineConfig([]v1beta1.ConfigProviderSpec{createInlineConfigProvider(t, "authored", files)})
+			}
+			logger := log.NewPrefixLogger("test")
+			resolver := NewPullConfigResolver(logger, factory, WithGeneratedConfigSource(source))
+			t.Cleanup(resolver.Cleanup)
+			resolver.BeforeUpdate(desired)
+			options := resolver.Options(PullConfigSpec{
+				Paths: []string{consts.HelmRegistryConfigPath, consts.RootContainersAuthPath}, OptionFn: client.WithPullSecret,
+				UseDeliveredRegistryConfig: true,
+			})
+			exec := executer.NewMockExecuter(gomock.NewController(t))
+			args := []string{"pull", "oci://charts.example.com/team/chart", "--untar", "--destination", "/tmp/charts", "--version", "1.0.0"}
+			if tc.err == nil {
+				if tc.want == "staged" {
+					exec.EXPECT().ExecuteWithContextFromDir(gomock.Any(), "", "helm", append(args, "--registry-config", stagedPath), gomock.Any()).Return("", "", 0)
+				} else {
+					pullArgs := args
+					if tc.want != "" {
+						pullArgs = append(pullArgs, "--registry-config", tc.want)
+					}
+					exec.EXPECT().ExecuteWithContext(gomock.Any(), "helm", pullArgs).Return("", "", 0)
+				}
+			}
+			helm := client.NewHelm(logger, exec, rw, "/tmp", poll.Config{})
+			err = helm.Pull(t.Context(), chartRef, "/tmp/charts", options()...)
+			require.ErrorIs(t, err, tc.err)
+			if tc.withdrawLiveHelm {
+				require.NoError(t, rw.RemoveFile(consts.HelmRegistryConfigPath))
+				exec.EXPECT().ExecuteWithContext(gomock.Any(), "helm", append(args, "--registry-config", consts.RootContainersAuthPath)).Return("", "", 0)
+				require.NoError(t, helm.Pull(t.Context(), chartRef, "/tmp/charts", options()...))
+			}
+		})
+	}
 }
 
 func TestPullConfigResolverGeneratedPathPrecedence(t *testing.T) {
