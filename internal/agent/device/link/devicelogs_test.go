@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	osexec "os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,6 +46,10 @@ type recordingResponder struct {
 	resultSent bool
 	code       protocol.Code
 	message    string
+
+	// mu guards everything above, because a session that is still open is
+	// observed from the test goroutine while the handler is still writing.
+	mu sync.Mutex
 }
 
 func (r *recordingResponder) Data(resp *wirepb.Response) error {
@@ -60,12 +65,44 @@ func (r *recordingResponder) Data(resp *wirepb.Response) error {
 	if err != nil {
 		return err
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.payloads = append(r.payloads, *decoded)
 	r.wireBytes = append(r.wireBytes, len(msg))
 	return nil
 }
 
+// payloadCount is how many responses have been sent so far, safe to call
+// while the handler is still running.
+func (r *recordingResponder) payloadCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.payloads)
+}
+
+// payloadAt is one data message, safe to call while the handler is still
+// running.
+func (r *recordingResponder) payloadAt(i int) devicelogs.Payload {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.payloads[i]
+}
+
+// sentContent is content so far, safe to call while the handler is still
+// running.
+func (r *recordingResponder) sentContent() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var b strings.Builder
+	for _, p := range r.payloads {
+		b.WriteString(p.Content)
+	}
+	return b.String()
+}
+
 func (r *recordingResponder) Result(code protocol.Code, message string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.resultSent {
 		return nil
 	}
@@ -348,9 +385,12 @@ func TestDeviceLogsHandlerRefusesParametersItCannotServe(t *testing.T) {
 			want:   "unknown priority",
 		},
 		{
-			name:   "When follow is requested for the journal it should fail the request rather than claim the arm is absent",
-			params: logRequest(func(r *wirepb.LogRequest) { r.Follow = true }),
-			want:   "follow is not implemented for the journal source",
+			name: "When an offset accompanies follow it should fail the request rather than pick a reading",
+			params: logRequest(func(r *wirepb.LogRequest) {
+				r.Follow = true
+				r.LineOffset = proto.Int64(0)
+			}),
+			want: `"line_offset"`,
 		},
 	}
 
@@ -681,7 +721,7 @@ func TestDeviceLogsHandlerTakesNoSlotForARequestItRefusesBeforeTheSource(t *test
 		code   protocol.Code
 	}{
 		{
-			name: "When the parameters are malformed it should take no slot",
+			name: "When an offset accompanies follow it should take no slot",
 			params: logRequest(func(r *wirepb.LogRequest) {
 				r.Follow = true
 				r.LineOffset = proto.Int64(0)
@@ -689,8 +729,8 @@ func TestDeviceLogsHandlerTakesNoSlotForARequestItRefusesBeforeTheSource(t *test
 			code: protocol.CodeRetrievalFailed,
 		},
 		{
-			name:   "When follow is requested it should take no slot",
-			params: logRequest(func(r *wirepb.LogRequest) { r.Follow = true }),
+			name:   "When tail_lines is zero it should take no slot",
+			params: logRequest(func(r *wirepb.LogRequest) { r.TailLines = proto.Int64(0) }),
 			code:   protocol.CodeRetrievalFailed,
 		},
 		{
@@ -993,17 +1033,23 @@ func TestDeviceLogsFileRejectsADirectory(t *testing.T) {
 // A journal follow is refused as a retrieval failure and not as an unsupported
 // method, because the agent does implement this method; a file follow reaches
 // the source, where the path decides the outcome.
-func TestDeviceLogsFollowIsFileOnly(t *testing.T) {
-	t.Run("When the journal is followed it should be refused without reaching a source", func(t *testing.T) {
+func TestDeviceLogsFollowReachesEitherSource(t *testing.T) {
+	t.Run("When the journal is followed it should reach the journal source", func(t *testing.T) {
 		require := require.New(t)
-		out := &recordingResponder{id: testRequestID}
-		handler := logHandler(t, journalReturning(t, "", "", 0))
-		handler(context.Background(),
-			decodeRequest(t, testRequestID, logRequest(func(r *wirepb.LogRequest) { r.Follow = true })), out)
+		f := newFollowingJournal(t, "")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 
-		require.True(out.resultSent)
-		require.Equal(protocol.CodeRetrievalFailed, out.code)
-		require.Contains(out.message, "journal source")
+		req := startRequest(t, ctx, logHandler(t, f.journal), testRequestID,
+			logRequest(func(r *wirepb.LogRequest) { r.Follow = true }))
+		// It opened a live read and announced the transition, which is the
+		// point: the follow was not refused for naming the journal.
+		req.awaitPayloads(t, 1)
+		f.awaitLive(t)
+		require.True(req.out.payloadAt(0).BacklogComplete)
+
+		cancel()
+		require.Equal(protocol.CodeCancelled, req.await(t).code)
 	})
 
 	t.Run("When a file is followed it should reach the file source", func(t *testing.T) {
@@ -1023,6 +1069,233 @@ func TestDeviceLogsFollowIsFileOnly(t *testing.T) {
 		require.True(out.resultSent)
 		require.Equal(protocol.CodeSourceNotFound, out.code)
 	})
+}
+
+// followingJournal is a Journal whose backlog invocation answers with stdout
+// and whose live invocation relays whatever the test writes to it.
+//
+// The live half is a real child process reading a real pipe, so a quiet
+// source is genuinely quiet and an append genuinely arrives while the
+// session is open.
+type followingJournal struct {
+	journal *logs.Journal
+	writer  *os.File
+	started chan struct{}
+	calls   atomic.Int64
+}
+
+func newFollowingJournal(t *testing.T, backlog string) *followingJournal {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	t.Cleanup(ctrl.Finish)
+
+	reader, writer, err := os.Pipe()
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = writer.Close()
+		_ = reader.Close()
+	})
+
+	f := &followingJournal{writer: writer, started: make(chan struct{})}
+	mockExec := executer.NewMockExecuter(ctrl)
+	mockExec.EXPECT().
+		ExecuteWithBoundedOutputFromDir(gomock.Any(), "", gomock.Any(), gomock.Any(), gomock.Any()).
+		AnyTimes().
+		DoAndReturn(func(context.Context, string, string, []string, int, ...string) (string, string, int) {
+			f.calls.Add(1)
+			return backlog, "", 0
+		})
+
+	var once sync.Once
+	mockExec.EXPECT().
+		CommandContext(gomock.Any(), gomock.Any(), gomock.Any()).
+		AnyTimes().
+		DoAndReturn(func(ctx context.Context, _ string, args ...string) *osexec.Cmd {
+			cmd := osexec.CommandContext(ctx, "cat")
+			cmd.Stdin = reader
+			once.Do(func() { close(f.started) })
+			return cmd
+		})
+
+	f.journal = NewJournalSource(log.NewPrefixLogger("test"),
+		agentclient.NewJournalctl(mockExec, v1beta1.Username("")))
+	return f
+}
+
+func (f *followingJournal) feed(t *testing.T, lines ...string) {
+	t.Helper()
+	for _, line := range lines {
+		_, err := f.writer.WriteString(line + "\n")
+		require.NoError(t, err)
+	}
+}
+
+func (f *followingJournal) awaitLive(t *testing.T) {
+	t.Helper()
+	select {
+	case <-f.started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the live journal read never started")
+	}
+}
+
+// journalFollowParams is a live journal read, the shape most of the follow
+// cases below drive.
+func journalFollowParams() *wirepb.LogRequest {
+	return logRequest(func(r *wirepb.LogRequest) { r.Follow = true })
+}
+
+// asyncRequest runs one request on its own goroutine so the test can observe
+// a session while it is still open.
+type asyncRequest struct {
+	out  *recordingResponder
+	done chan struct{}
+}
+
+func startRequest(t *testing.T, ctx context.Context, handler agentlink.Handler, id string, params *wirepb.LogRequest) *asyncRequest {
+	t.Helper()
+	req := decodeRequest(t, id, params)
+	r := &asyncRequest{out: &recordingResponder{id: id}, done: make(chan struct{})}
+	go func() {
+		defer close(r.done)
+		handler(ctx, req, r.out)
+	}()
+	return r
+}
+
+func (r *asyncRequest) await(t *testing.T) *recordingResponder {
+	t.Helper()
+	select {
+	case <-r.done:
+		require.True(t, r.out.resultSent, "a handler must always fix an outcome")
+		return r.out
+	case <-time.After(15 * time.Second):
+		t.Fatal("the request never reached a terminal result")
+		return nil
+	}
+}
+
+func (r *asyncRequest) awaitPayloads(t *testing.T, n int) {
+	t.Helper()
+	require.Eventually(t, func() bool { return r.out.payloadCount() >= n },
+		10*time.Second, 5*time.Millisecond, "expected at least %d data messages", n)
+}
+
+func TestDeviceLogsHandlerFollowsTheJournal(t *testing.T) {
+	require := require.New(t)
+	f := newFollowingJournal(t, "alpha\nbravo\n"+agentclient.JournalCursorPrefix+"s=abc;i=2\n")
+	handler := logHandler(t, f.journal)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := startRequest(t, ctx, handler, testRequestID, journalFollowParams())
+
+	// Backlog, then the transition, then live content.
+	req.awaitPayloads(t, 2)
+	require.Equal("alpha\nbravo\n", req.out.payloadAt(0).Content)
+	require.Equal(devicelogs.Payload{BacklogComplete: true}, req.out.payloadAt(1),
+		"the transition is one empty record carrying only the flag")
+
+	f.feed(t, "charlie")
+	req.awaitPayloads(t, 3)
+	require.Equal("charlie\n", req.out.payloadAt(2).Content)
+	require.NotContains(req.out.sentContent(), agentclient.JournalCursorPrefix,
+		"the cursor control line never reaches the wire")
+
+	cancel()
+	require.Equal(protocol.CodeCancelled, req.await(t).code)
+}
+
+func TestDeviceLogsHandlerReportsALostJournalHandoffAsRetrievalFailed(t *testing.T) {
+	require := require.New(t)
+	// Rendered entries with no cursor behind them: there is no position to
+	// resume from at all, which is the one case that is observable and so the
+	// one that is refused.
+	f := newFollowingJournal(t, "alpha\nbravo\n")
+
+	out := invoke(t, context.Background(), logHandler(t, f.journal), testRequestID, journalFollowParams())
+	require.Equal(protocol.CodeRetrievalFailed, out.code)
+	require.Contains(out.message, "cursor")
+	require.Empty(out.payloads, "a failed handoff sends no content")
+}
+
+func TestDeviceLogsHandlerHoldsASlotForTheLifeOfAJournalFollow(t *testing.T) {
+	require := require.New(t)
+	f := newFollowingJournal(t, "alpha\n"+agentclient.JournalCursorPrefix+"s=abc;i=1\n")
+	handler := logHandler(t, f.journal)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sessions := make([]*asyncRequest, 0, MaxConcurrentSnapshots)
+	for i := 0; i < MaxConcurrentSnapshots; i++ {
+		r := startRequest(t, ctx, handler, fmt.Sprintf("follow-%02d", i), journalFollowParams())
+		r.awaitPayloads(t, 2)
+		sessions = append(sessions, r)
+	}
+
+	// Every slot is held by an open session, so the next request is refused
+	// without waiting for one and without disturbing the sessions.
+	refused := invoke(t, context.Background(), handler, "overflow", journalFollowParams())
+	require.Equal(protocol.CodeRetrievalFailed, refused.code)
+	require.Contains(refused.message, "concurrent log snapshots")
+
+	cancel()
+	for _, r := range sessions {
+		require.Equal(protocol.CodeCancelled, r.await(t).code)
+	}
+
+	// Ending the sessions returns every slot they held.
+	done := invoke(t, context.Background(), handler, "after-release", logRequest())
+	require.Equal(protocol.CodeOK, done.code)
+}
+
+func TestDeviceLogsHandlerCancelsOneFollowWithoutDisturbingASibling(t *testing.T) {
+	require := require.New(t)
+	f := newFollowingJournal(t, "alpha\n"+agentclient.JournalCursorPrefix+"s=abc;i=1\n")
+	handler := logHandler(t, f.journal)
+
+	keepCtx, keepCancel := context.WithCancel(context.Background())
+	defer keepCancel()
+	stopCtx, stopCancel := context.WithCancel(context.Background())
+
+	keep := startRequest(t, keepCtx, handler, "sibling-keep", journalFollowParams())
+	stop := startRequest(t, stopCtx, handler, "sibling-stop", journalFollowParams())
+	keep.awaitPayloads(t, 2)
+	stop.awaitPayloads(t, 2)
+
+	stopCancel()
+	require.Equal(protocol.CodeCancelled, stop.await(t).code)
+
+	// The surviving session is still open and still delivering.
+	f.feed(t, "after the cancel")
+	keep.awaitPayloads(t, 3)
+	require.Contains(keep.out.payloadAt(2).Content, "after the cancel")
+
+	keepCancel()
+	require.Equal(protocol.CodeCancelled, keep.await(t).code)
+}
+
+func TestDeviceLogsHandlerAnnouncesAnEmptyJournalBacklogAtOnce(t *testing.T) {
+	require := require.New(t)
+	f := newFollowingJournal(t, "")
+	handler := logHandler(t, f.journal)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := startRequest(t, ctx, handler, testRequestID, journalFollowParams())
+
+	req.awaitPayloads(t, 1)
+	require.Equal(devicelogs.Payload{BacklogComplete: true}, req.out.payloadAt(0),
+		"an empty backlog announces the transition and nothing else")
+	f.awaitLive(t)
+
+	f.feed(t, "the first match")
+	req.awaitPayloads(t, 2)
+	require.Equal("the first match\n", req.out.payloadAt(1).Content)
+
+	cancel()
+	require.Equal(protocol.CodeCancelled, req.await(t).code)
 }
 
 // fileRequestFor builds a file log request for the given path.

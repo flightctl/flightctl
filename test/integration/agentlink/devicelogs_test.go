@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	agentclient "github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/logs"
 	"github.com/flightctl/flightctl/internal/agentlink/devicelogs"
 	"github.com/flightctl/flightctl/internal/agentlink/protocol"
@@ -152,20 +153,92 @@ var _ = Describe("Device log retrieval over the agent link", func() {
 			Expect(good.content()).To(Equal("never-read\n"))
 		})
 
-		It("should refuse a capability it lacks without claiming the method is absent", func() {
+		It("should follow the journal from the cursor the backlog reported", func() {
 			pair := newLinkPair()
-			pair.journalctl.answerWith("ignored\n", "", 0)
+			pair.journalctl.answerWith("backlog-1\nbacklog-2\n"+
+				agentclient.JournalCursorPrefix+"s=abc;i=2\n", "", 0)
+			pair.journalctl.followReturns("live-1\nlive-2\n")
 
 			follow := pair.request("req-follow", &devicelogs.Params{
+				Source:   devicelogs.SourceJournal,
+				Journal:  &devicelogs.JournalParams{},
+				Follow:   true,
+				MaxLines: 3,
+			})
+
+			// Reaching the line cap is how a follow ends successfully, which
+			// is what lets this spec assert a whole session without depending
+			// on wall-clock timing.
+			Expect(follow.result.GetCode()).To(Equal(protocol.CodeOK))
+			Expect(follow.content()).To(Equal("backlog-1\nbacklog-2\nlive-1\n"))
+			Expect(follow.content()).ToNot(ContainSubstring(agentclient.JournalCursorPrefix))
+
+			// Exactly one empty record marks the transition, and it carries
+			// no content of its own.
+			var markers int
+			for _, p := range follow.payloads {
+				if p.BacklogComplete {
+					markers++
+					Expect(p.Content).To(BeEmpty())
+				}
+			}
+			Expect(markers).To(Equal(1))
+			Expect(follow.payloads[len(follow.payloads)-1].Truncated).To(BeTrue())
+
+			// The live read resumes after the entry the backlog ended at. It
+			// carries no lower time bound, which journalctl refuses alongside
+			// a cursor.
+			live := strings.Join(pair.journalctl.liveArgsOf(0), " ")
+			Expect(live).To(ContainSubstring("--after-cursor=s=abc;i=2"))
+			Expect(live).To(ContainSubstring("-f"))
+			Expect(live).ToNot(ContainSubstring("--since"))
+		})
+
+		It("should fail a follow whose backlog reported no cursor to resume after", func() {
+			pair := newLinkPair()
+			// Entries with no cursor behind them: no position to resume from
+			// at all, which is the one case the agent can observe and refuse.
+			pair.journalctl.answerWith("backlog-1\n", "", 0)
+
+			follow := pair.request("req-no-cursor", &devicelogs.Params{
 				Source:  devicelogs.SourceJournal,
 				Journal: &devicelogs.JournalParams{},
 				Follow:  true,
 			})
 
-			// MethodNotSupported would say the agent does not implement
-			// logs at all, which is a capability verdict and false.
 			Expect(follow.result.GetCode()).To(Equal(protocol.CodeRetrievalFailed))
-			Expect(follow.result.GetMessage()).To(ContainSubstring("follow is not implemented"))
+			Expect(follow.result.GetMessage()).To(ContainSubstring("cursor"))
+			Expect(follow.payloads).To(BeEmpty())
+			Expect(pair.journalctl.liveCallCount()).To(Equal(0))
+		})
+
+		It("should announce an empty journal at once and keep the session open", func() {
+			pair := newLinkPair()
+			pair.journalctl.answerWith("", "", 0)
+
+			session := pair.begin("req-empty", &devicelogs.Params{
+				Source:  devicelogs.SourceJournal,
+				Journal: &devicelogs.JournalParams{},
+				Follow:  true,
+			})
+
+			// The marker is sent before anything has been written to the
+			// journal, so a caller is told the backlog is complete rather
+			// than left unable to tell an empty source from a slow one.
+			Eventually(session.payloadCount, 30*time.Second, 10*time.Millisecond).Should(Equal(1))
+			Expect(session.payloadAt(0).BacklogComplete).To(BeTrue())
+			pair.journalctl.awaitLive()
+
+			// No cursor exists, so the live read starts at the head of the
+			// filtered set rather than resuming after an entry.
+			Expect(strings.Join(pair.journalctl.liveArgsOf(0), " ")).ToNot(ContainSubstring("--after-cursor"))
+
+			// A quiet session stays open: nothing ends it but the caller.
+			Consistently(session.finished, 300*time.Millisecond, 50*time.Millisecond).Should(BeFalse())
+
+			session.cancel()
+			result := session.await()
+			Expect(result.result.GetCode()).To(Equal(protocol.CodeCancelled))
 		})
 	})
 

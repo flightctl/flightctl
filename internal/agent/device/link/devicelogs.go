@@ -76,6 +76,24 @@ func NewFileSource(logger *log.PrefixLogger) *logs.File {
 		logs.WithMaxContentBytes(devicelogs.ResponseByteCeiling))
 }
 
+// NewJournalSource returns the journal log source this package serves journal
+// requests from, sized by the transport constants above.
+//
+// It is sized here for the same reason the file source is: a followed journal
+// emits chunks that have to fit inside this wire's composing bound once
+// framed, and the ceiling it counts them against is this profile's.
+//
+// Any further options are applied after the sizing, which is how a caller
+// shortens a budget without having to restate the two numbers that belong to
+// this wire.
+func NewJournalSource(logger *log.PrefixLogger, journalctl *client.Journalctl, opts ...logs.JournalOption) *logs.Journal {
+	sized := append([]logs.JournalOption{
+		logs.WithJournalChunkBytes(ContentChunkBytes),
+		logs.WithJournalMaxContentBytes(devicelogs.ResponseByteCeiling),
+	}, opts...)
+	return logs.NewJournal(logger, journalctl, sized...)
+}
+
 // deviceLogsHandler runs one log request to a terminal result.
 //
 // It owns its request and nothing else: it never touches the link, never
@@ -103,20 +121,6 @@ func deviceLogsHandler(journal *logs.Journal, file *logs.File, logger *log.Prefi
 			// A parameter fault is request-scoped and starts no source work.
 			logger.Debugf("Agent link: rejecting %s request %s: %v", req.Arm, req.ID, err)
 			respond(out, logger, protocol.CodeRetrievalFailed, err.Error())
-			return
-		}
-
-		// One capability this build does not have: following the journal,
-		// which needs a cursor handoff the journal source does not yet
-		// implement. Following a file is served. The refusal is
-		// RetrievalFailed rather than MethodNotSupported: that code means
-		// "this responder does not implement this arm", and answering it for
-		// an arm the agent does implement would tell the service this agent
-		// cannot serve logs at all, which is false and would be read as a
-		// capability verdict.
-		if params.Follow && params.Source != devicelogs.SourceFile {
-			respond(out, logger, protocol.CodeRetrievalFailed,
-				"follow is not implemented for the journal source by this agent")
 			return
 		}
 
@@ -169,11 +173,24 @@ func deviceLogsHandler(journal *logs.Journal, file *logs.File, logger *log.Prefi
 		}
 
 		if params.Source == devicelogs.SourceFile {
-			serveFile(ctx, file, fileReq, out, logger, req.ID)
+			serveStream(ctx, out, logger, req.ID, func(sink logs.Sink) error {
+				return file.Retrieve(ctx, fileReq, sink)
+			})
 			return
 		}
 
-		snapshot, err := journal.Snapshot(ctx, journalRequest(params))
+		journalReq := journalRequest(params)
+		if journalReq.Follow {
+			// A followed journal streams: it chunks its own content and counts
+			// it against the ceiling as it goes, so there is no assembled page
+			// to measure here.
+			serveStream(ctx, out, logger, req.ID, func(sink logs.Sink) error {
+				return journal.Follow(ctx, journalReq, sink)
+			})
+			return
+		}
+
+		snapshot, err := journal.Snapshot(ctx, journalReq)
 		if err != nil {
 			code := codeFor(ctx, err)
 			logger.Debugf("Agent link: %s request %s failed with %s: %v",
@@ -226,15 +243,15 @@ func deviceLogsHandler(journal *logs.Journal, file *logs.File, logger *log.Prefi
 // unchanged, which is what makes the distinction recoverable here.
 var errSendFailed = stderrors.New("sending log content failed")
 
-// serveFile runs one file retrieval to a terminal result.
+// serveStream runs one streaming retrieval to a terminal result.
 //
-// The file source streams: it counts the bytes it emits against the ceiling
-// as it goes and splits content into chunks itself, so there is no assembled
-// page to measure here. A finite read still assembles its window before the
-// first chunk leaves, so a source fault is a pre-content failure exactly as it
-// is for the journal.
-func serveFile(ctx context.Context, file *logs.File, req logs.FileRequest,
-	out link.Responder, logger *log.PrefixLogger, id string) {
+// A streaming source splits its own content into chunks and counts them
+// against the ceiling as it emits them, so there is no assembled page to
+// measure here. A finite read still assembles its window before the first
+// chunk leaves, so a source fault on one is a pre-content failure exactly as
+// it is for a journal snapshot.
+func serveStream(ctx context.Context, out link.Responder, logger *log.PrefixLogger, id string,
+	retrieve func(logs.Sink) error) {
 	sink := func(chunk logs.Chunk) error {
 		resp := devicelogs.EncodeResponse(devicelogs.Payload{
 			Content:         chunk.Content,
@@ -248,7 +265,7 @@ func serveFile(ctx context.Context, file *logs.File, req logs.FileRequest,
 		return nil
 	}
 
-	if err := file.Retrieve(ctx, req, sink); err != nil {
+	if err := retrieve(sink); err != nil {
 		if stderrors.Is(err, errSendFailed) {
 			// The link could not carry the content. Try to say so for this one
 			// request; if that write fails too the link is ending, and the
@@ -298,6 +315,7 @@ func journalRequest(p *devicelogs.Params) logs.JournalRequest {
 		SinceSeconds: p.Journal.SinceSeconds,
 		SinceTime:    p.Journal.SinceTime,
 		UntilTime:    p.Journal.UntilTime,
+		Follow:       p.Follow,
 		TailLines:    p.TailLines,
 		MaxLines:     p.MaxLines,
 	}
@@ -342,6 +360,15 @@ func codeFor(ctx context.Context, err error) protocol.Code {
 		return protocol.CodeSourceNotTextEncoded
 	case stderrors.Is(err, errors.ErrLogSourceNotReadable):
 		return protocol.CodeSourceNotReadable
+	case stderrors.Is(err, errors.ErrLogCursorLost):
+		// The device had no usable position to resume a live read from. It is
+		// a retrieval failure and not a source verdict: the source is there
+		// and readable, and the same request may well succeed next time. The
+		// message names the resume position, which is what tells an operator
+		// this one apart from any other retrieval failure. It covers only the
+		// missing or refused case; a position accepted and then found stale is
+		// not reported at all.
+		return protocol.CodeRetrievalFailed
 	default:
 		return protocol.CodeRetrievalFailed
 	}
