@@ -112,6 +112,45 @@ Defined in `common/checks.py`, these run on every response:
 - Invalid version header -> `406 Not Acceptable`
 - Missing version header -> response includes default version
 
+## Device logs: generated reads vs. the offline probe
+
+`GET /devices/{name}/logs` is the one operation whose generated calls are not
+pointed at the resources the run creates.
+
+The devices a run creates are API records with no agent behind them. Asked for
+logs from such a device the service waits for an agent link to appear, for its
+whole acceptance budget, which is longer than the client deadline -- so the
+call is cancelled with no response at all and the run records nothing it can
+judge. The `before_call` hook in `core/v1beta1/hooks.py` therefore rewrites the
+device name on that one operation to a name no test creates. Everything else
+about the operation stays generated: it keeps all phases, its generated query
+parameters and their validation, the ordinary deadline, and the schema and
+server-error checks. Its answer is then the documented `404`, at once.
+
+The hook selects the operation by comparing `ctx.operation.path` in the hook
+body. A `path=` filter on `apply_to` does **not** narrow a `before_call` hook
+to one path -- registered that way it also runs for the other `GET`
+operations and redirects them too.
+
+`test_device_logs.py` covers the outcome the rewrite gives up: it creates one
+device of its own, asks for its logs with a timeout that suits only this
+deliberately offline case, requires exactly `503` with reason
+`DeviceUnreachable`, and fails on anything else including every other 5xx.
+
+It is gated on `API_SUITE` (exported by `run_suite.sh` as e.g. `core/v1beta1`)
+rather than on a schema lookup: `API_VERSION` alone does not separate the core
+and imagebuilder suites, and a lookup guard would skip silently if the
+operation were unexpectedly missing. Where the gate matches, the probe always
+runs and reports.
+
+The device comes from a fixture that refuses to remove a name it did not
+create (a `409` on create is a failure, not something to clean up) and
+asserts on the delete, so a cleanup failure is raised as a separate error
+rather than printed -- a failing assertion and a failing cleanup are both
+reported. The log read itself uses a plain session: the shared session
+retries, and a retry could answer a genuine refusal with a second attempt and
+hide it.
+
 ## Prerequisites
 
 - Running flightctl deployment (`make deploy`)

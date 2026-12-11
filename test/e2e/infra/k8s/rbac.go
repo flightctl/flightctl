@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/flightctl/flightctl/test/e2e/infra"
 	"github.com/sirupsen/logrus"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -422,4 +424,63 @@ func (p *RBACProvider) buildPolicyRules(permissions []infra.Permission) []rbacv1
 		})
 	}
 	return rules
+}
+
+// CreateServiceAccount creates a ServiceAccount to act as a non-administrator
+// test principal.
+func (p *RBACProvider) CreateServiceAccount(ctx context.Context, namespace, name string) error {
+	if namespace == "" {
+		return errors.New("namespace is required to create a service account")
+	}
+	sa := &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+	}
+	if _, err := p.client.CoreV1().ServiceAccounts(namespace).Create(ctx, sa, metav1.CreateOptions{}); err != nil {
+		return fmt.Errorf("failed to create service account %s in namespace %s: %w", name, namespace, err)
+	}
+	logrus.Infof("K8s RBAC: created service account %s in namespace %s", name, namespace)
+	return nil
+}
+
+// DeleteServiceAccount deletes a ServiceAccount.
+func (p *RBACProvider) DeleteServiceAccount(ctx context.Context, namespace, name string) error {
+	if namespace == "" {
+		return errors.New("namespace is required to delete a service account")
+	}
+	if err := p.client.CoreV1().ServiceAccounts(namespace).Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
+		return fmt.Errorf("failed to delete service account %s in namespace %s: %w", name, namespace, err)
+	}
+	logrus.Infof("K8s RBAC: deleted service account %s in namespace %s", name, namespace)
+	return nil
+}
+
+// CreateServiceAccountToken mints a short-lived bearer token for a service
+// account through the TokenRequest API.
+//
+// No audience is requested, so the token carries the cluster's default
+// audience and the service validates it with an ordinary review, exactly as
+// it validates the token a person would log in with. The token is returned to
+// the caller and is never logged here: the diagnostics below name the account
+// and the namespace, which is what a failure needs, and nothing else.
+func (p *RBACProvider) CreateServiceAccountToken(ctx context.Context, namespace, name string, ttl time.Duration) (string, error) {
+	if namespace == "" {
+		return "", errors.New("namespace is required to mint a service account token")
+	}
+	if ttl <= 0 {
+		return "", fmt.Errorf("a positive token lifetime is required for service account %s", name)
+	}
+	seconds := int64(ttl.Seconds())
+	request := &authenticationv1.TokenRequest{
+		Spec: authenticationv1.TokenRequestSpec{ExpirationSeconds: &seconds},
+	}
+	response, err := p.client.CoreV1().ServiceAccounts(namespace).
+		CreateToken(ctx, name, request, metav1.CreateOptions{})
+	if err != nil {
+		return "", fmt.Errorf("failed to mint a token for service account %s in namespace %s: %w", name, namespace, err)
+	}
+	if response.Status.Token == "" {
+		return "", fmt.Errorf("token request for service account %s in namespace %s returned no token", name, namespace)
+	}
+	logrus.Infof("K8s RBAC: minted a token for service account %s in namespace %s", name, namespace)
+	return response.Status.Token, nil
 }

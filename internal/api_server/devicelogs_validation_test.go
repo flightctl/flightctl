@@ -14,6 +14,7 @@ import (
 	"github.com/flightctl/flightctl/internal/service/devicelogs"
 	transportv1beta1 "github.com/flightctl/flightctl/internal/transport/v1beta1"
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -151,6 +152,72 @@ func TestDeviceLogsPathRefusalsAtTheServerEntry(t *testing.T) {
 			got := callDeviceLogs(t, entry, tc.query)
 			require.Equal(t, tc.code, got.code, "body: %s", got.body)
 			require.Equal(t, tc.reason, got.reason, "body: %s", got.body)
+		})
+	}
+}
+
+// TestDeviceLogsAcceptsTheOrganizationSelector is the regression for a
+// request made the way every real client makes one.
+//
+// The organization selector is declared as the orgId security scheme, in
+// query position, and the client appends it to every request once an
+// organization is configured. It is not an operation parameter, so it reaches
+// the handler alongside the log parameters. Refusing it as unknown made the
+// endpoint unusable from any org-scoped client while every other endpoint,
+// which does not police its parameters at all, kept working.
+//
+// The request is otherwise ordinary and reaches dispatch, where this fixture
+// has no device link and the retrieval ends in the normal unreachable answer.
+// That is the point: the selector must not change where the request lands.
+func TestDeviceLogsAcceptsTheOrganizationSelector(t *testing.T) {
+	entry := deviceLogsEntry(t)
+	orgID := uuid.New().String()
+
+	testCases := []struct {
+		name  string
+		query string
+	}{
+		{
+			name:  "When a journal request carries the organization selector it should reach dispatch",
+			query: "source=journal&" + corev1beta1.OrganizationIDQueryKey + "=" + orgID,
+		},
+		{
+			name:  "When a file request carries the organization selector it should reach dispatch",
+			query: "source=file&path=/var/log/messages&" + corev1beta1.OrganizationIDQueryKey + "=" + orgID,
+		},
+		{
+			// Ordering is not significant: the selector is read off the query
+			// by name, so it must be accepted wherever a client puts it.
+			name:  "When the organization selector precedes the log parameters it should reach dispatch",
+			query: corev1beta1.OrganizationIDQueryKey + "=" + orgID + "&source=journal&tailLines=10",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := callDeviceLogs(t, entry, tc.query)
+			require.Equal(t, http.StatusServiceUnavailable, got.code, "body: %s", got.body)
+			require.Equal(t, devicelogs.ReasonDeviceUnreachable, got.reason, "body: %s", got.body)
+			require.NotContains(t, got.body, corev1beta1.OrganizationIDQueryKey,
+				"the organization selector must not be reported as an unknown parameter")
+		})
+	}
+}
+
+// TestDeviceLogsStillRefusesUnknownParameters keeps the other half of the
+// rule: admitting the organization selector must not admit anything else.
+func TestDeviceLogsStillRefusesUnknownParameters(t *testing.T) {
+	entry := deviceLogsEntry(t)
+
+	for _, query := range []string{
+		"source=journal&limitBytes=10",
+		"source=journal&maxBytes=10",
+		"source=journal&" + corev1beta1.OrganizationIDQueryKey + "=" + uuid.New().String() + "&limitBytes=10",
+	} {
+		t.Run(query, func(t *testing.T) {
+			got := callDeviceLogs(t, entry, query)
+			require.Equal(t, http.StatusBadRequest, got.code, "body: %s", got.body)
+			require.Equal(t, devicelogs.ReasonInvalidParameters, got.reason, "body: %s", got.body)
 		})
 	}
 }
