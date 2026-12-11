@@ -322,9 +322,10 @@ link is affected.
 Two other changes arrive in the same revision and are separate from this one.
 The agent-facing wire became binary, which is its own cutover and needs agents
 built from the same revision; see [The JSON preview does not
-interoperate](#the-json-preview-does-not-interoperate). The public
-`GET /api/v1/devices/{name}/logs` response is unchanged — the same path, the
-same parameters and the same newline-delimited JSON.
+interoperate](#the-json-preview-does-not-interoperate). The public HTTP log
+response is unaffected as well: where the REST layer serves
+`GET /api/v1/devices/{name}/logs`, this change alters neither its path, nor
+its parameters, nor its newline-delimited JSON.
 
 ### One identifier
 
