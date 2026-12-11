@@ -141,6 +141,7 @@ var _ = Describe("Enrollment VM launcher image selection", func() {
 		mockQueueProducer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 		workerClient := worker_client.NewWorkerClient(mockQueueProducer, log)
 
+		redisHost, redisPort, redisPassword := testutil.StartSpecRedis(ctx, log)
 		kvStoreInst, err = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
 		Expect(err).ToNot(HaveOccurred())
 		eventsSvc := events.NewServiceHandler(eventStore, workerClient, log)
@@ -149,7 +150,13 @@ var _ = Describe("Enrollment VM launcher image selection", func() {
 		caClient, _, err := icrypto.EnsureCA(caCfg)
 		Expect(err).ToNot(HaveOccurred())
 
-		deviceSvc = deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventsSvc, kvStoreInst, "", log)
+		DeferCleanup(kvStoreInst.Close)
+		queuesProvider, err := queues.NewRedisProvider(ctx, log, fmt.Sprintf("vm-enroll-launcher-%s", uuid.New().String()), redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { queuesProvider.Stop(); queuesProvider.Wait() })
+		versions, err := rendered.NewVersionManager(ctx, kvStoreInst, queuesProvider, 10*time.Second, log)
+		Expect(err).NotTo(HaveOccurred())
+		deviceSvc = deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventsSvc, kvStoreInst, "", log, deviceservice.WithRenderedVersions(versions))
 		fleetSvc = fleetservice.NewServiceHandler(fleetStore, nil, eventsSvc, log)
 		templateVersionSvc = templateversionservice.NewServiceHandler(tvStore, kvStoreInst, eventsSvc, log)
 		dependencyrefSvc = dependencyrefservice.NewServiceHandler(depStore, log)
@@ -161,10 +168,6 @@ var _ = Describe("Enrollment VM launcher image selection", func() {
 		tpmVerifier = *tpmcsr.NewVerifier(enrollmentSvc)
 
 		ctx = context.WithValue(ctx, consts.MappedIdentityCtxKey, identity.NewMappedIdentity("admin", "uid-admin", nil, nil, true, nil))
-
-		queuesProvider, err := queues.NewRedisProvider(ctx, log, fmt.Sprintf("vm-enroll-launcher-%s", uuid.New().String()), redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
-		Expect(err).ToNot(HaveOccurred())
-		Expect(rendered.Bus.Initialize(ctx, kvStoreInst, queuesProvider, 10*time.Second, log)).To(Succeed())
 
 		origPath, origPathSet = os.LookupEnv("PATH")
 		Expect(os.Setenv("PATH", filepath.Dir(vmBinaryPath)+string(os.PathListSeparator)+origPath)).To(Succeed())

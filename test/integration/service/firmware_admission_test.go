@@ -193,10 +193,6 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 			fleetservice.WithApprovedDescriptorProvider(descriptors), fleetservice.WithRepositoryGetter(suite.Repository.GetRepository))
 	})
 
-	AfterEach(func() {
-		suite.Teardown()
-	})
-
 	firmware := func() *api.FirmwareSpec {
 		var spec api.FirmwareSpec
 		Expect(json.Unmarshal([]byte(firmwareJSON), &spec)).To(Succeed())

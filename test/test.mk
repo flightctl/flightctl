@@ -106,7 +106,7 @@ $(BIN_PREFLIGHT): $(PREFLIGHT_SRC)
 build-integration-preflight: $(BIN_PREFLIGHT)
 
 # Start integration testcontainers (Postgres, Alertmanager) and run migrations.
-# Redis is NOT started here - each test suite creates its own ephemeral Redis container for isolation.
+# Specs that use Redis start their own ephemeral Redis containers.
 # Migrations are run via 'go run ./cmd/flightctl-db-migrate' to always use current source code.
 start-integration-services: $(BIN_PREFLIGHT)
 	@cd "$(ROOT_DIR)" && "$(BIN_PREFLIGHT)" start

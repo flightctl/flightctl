@@ -126,11 +126,12 @@ Integration tests use **testcontainers** to automatically start ephemeral Postgr
 Redis, and Alertmanager instances. No manual deployment or external containers are
 required - everything is managed by the test framework.
 
-- **Postgres**: A shared integration container runs migrations once; each test suite
-  gets its own isolated database cloned from the migrated template for fast,
-  parallel-safe execution.
-- **Redis**: Each test suite creates its own ephemeral Redis instance via
-  `testdb.CreateTestRedis()`.
+- **Postgres**: A shared integration container runs migrations once; test fixtures
+  clone isolated databases from the migrated template.
+- **Redis**: Each spec that uses Redis gets an ephemeral instance via
+  `testutil.StartSpecRedis()`. Pass its endpoint to all components started by the
+  spec, including subprocesses. Register component cleanup after provisioning Redis
+  so workers and clients stop before the instance is removed.
 - **Alertmanager**: Shared integration container for alert-related tests.
 
 The test framework handles service setup, migrations, and teardown automatically.

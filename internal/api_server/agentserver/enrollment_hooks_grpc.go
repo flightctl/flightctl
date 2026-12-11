@@ -9,7 +9,6 @@ import (
 	"github.com/flightctl/flightctl/internal/crypto/signer"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/org"
-	"github.com/flightctl/flightctl/internal/rendered"
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -40,7 +39,7 @@ func (s *AgentGrpcServer) WatchEnrollmentHooks(
 
 	// Subscribe before the snapshot read so a transition between the DB read
 	// and the wait cannot be dropped.
-	notifyCh, unsub := rendered.Bus.Instance().SubscribeEnrollmentHooks(orgID, fingerprint)
+	notifyCh, unsub := s.renderedVersions.SubscribeEnrollmentHooks(orgID, fingerprint)
 	defer unsub()
 
 	event, err := s.enrollmentHooksEvent(ctx, orgID, fingerprint)
@@ -57,7 +56,7 @@ func (s *AgentGrpcServer) WatchEnrollmentHooks(
 	for {
 		// Timeout and notification both fall through to a DB re-read so a
 		// missed wake still converges on current condition state.
-		_, waitErr := rendered.Bus.Instance().WaitOnEnrollmentHooksChannel(ctx, notifyCh)
+		_, waitErr := s.renderedVersions.WaitOnEnrollmentHooksChannel(ctx, notifyCh)
 		if waitErr != nil {
 			if ctx.Err() != nil {
 				return status.Error(codes.Canceled, "watch cancelled")

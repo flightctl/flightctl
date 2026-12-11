@@ -21,9 +21,6 @@ var _ = Describe("Fleet create", func() {
 		suite.Setup()
 	})
 
-	AfterEach(func() {
-		suite.Teardown()
-	})
 	DescribeTable("ReplaceFleet owner handling",
 		func(replace func(fleet api.Fleet) (*api.Fleet, api.Status), expectedOwner string) {
 			fleet := api.Fleet{
@@ -64,10 +61,6 @@ var _ = Describe("Fleet schedule validation and persistence", func() {
 	BeforeEach(func() {
 		suite = NewServiceTestSuite()
 		suite.Setup()
-	})
-
-	AfterEach(func() {
-		suite.Teardown()
 	})
 
 	It("accepts and persists independent download and update schedules", func() {

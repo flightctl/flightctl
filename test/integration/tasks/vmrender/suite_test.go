@@ -9,13 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/tasks"
-	flightlog "github.com/flightctl/flightctl/pkg/log"
 	containers "github.com/flightctl/flightctl/test/harness/containers"
 	"github.com/flightctl/flightctl/test/integration/integrationstack"
 	testutil "github.com/flightctl/flightctl/test/util"
-	"github.com/flightctl/flightctl/test/util/testdb"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/testcontainers/testcontainers-go"
@@ -26,11 +23,7 @@ const (
 )
 
 var (
-	suiteCtx      context.Context
-	redisHost     string
-	redisPort     uint
-	redisPassword domain.SecureString
-	redisCleanup  func()
+	suiteCtx context.Context
 
 	vmConverter     tasks.VmConverterFn
 	vmBinaryPath    string
@@ -44,7 +37,7 @@ func TestVmRender(t *testing.T) {
 
 // SynchronizedBeforeSuite ensures the expensive binary extraction runs only
 // once (on proc 1). The resulting path is broadcast as []byte to all procs,
-// which each initialise their own vmConverter, Redis connection, and tracer.
+// which each initialise their own vmConverter and tracer.
 var _ = SynchronizedBeforeSuite(
 	// Proc 1 only: extract the vm-to-quadlet binary from a container.
 	func(ctx context.Context) []byte {
@@ -59,24 +52,14 @@ var _ = SynchronizedBeforeSuite(
 		suiteCtx = testutil.InitSuiteTracerForGinkgo("VmRender Suite")
 		Expect(integrationstack.EnsureRunning(ctx)).To(Succeed())
 
-		var err error
-		redisHost, redisPort, redisPassword, redisCleanup, err = testdb.CreateTestRedis(
-			suiteCtx, flightlog.InitLogs())
-		Expect(err).NotTo(HaveOccurred())
-
 		vmBinaryPath = string(binaryPathBytes)
 		vmConverter = tasks.NewVmConverter(vmBinaryPath, tasks.DefaultVmRenderOptions())
 	},
 )
 
-// SynchronizedAfterSuite mirrors the above: per-process cleanup first, then
-// proc-1 teardown (binary container + temp dir) last.
+// Proc 1 removes the extracted binary after all workers have finished.
 var _ = SynchronizedAfterSuite(
-	func() {
-		if redisCleanup != nil {
-			redisCleanup()
-		}
-	},
+	func() {},
 	func() {
 		if vmBinaryCleanup != nil {
 			vmBinaryCleanup()

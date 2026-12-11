@@ -26,8 +26,8 @@ const redisImage = "docker.io/library/redis:7-alpine"
 type InitDBFunc func(cfg *config.Config, log *logrus.Logger) (*gorm.DB, error)
 
 // CreateTestRedis starts an ephemeral Redis container for test isolation.
-// Each test suite gets its own Redis instance, enabling parallel test execution.
-// Returns connection params and a cleanup function. Call cleanup in AfterSuite.
+// Returns connection params and a cleanup function. Call cleanup after stopping
+// the components using this instance.
 func CreateTestRedis(ctx context.Context, log *logrus.Logger) (host string, port uint, password domain.SecureString, cleanup func(), err error) {
 	containers.ConfigureDockerHost()
 	password = IntegrationRedisPassword()
@@ -43,6 +43,11 @@ func CreateTestRedis(ctx context.Context, log *logrus.Logger) (host string, port
 	c, err := containers.GenericStart(ctx, req, false,
 		containers.WithNetwork(network), containers.WithHostAccess())
 	if err != nil {
+		if c != nil {
+			if cleanupErr := c.Terminate(context.Background()); cleanupErr != nil {
+				log.WithError(cleanupErr).Warn("failed to terminate Redis container after startup error")
+			}
+		}
 		return "", 0, "", nil, fmt.Errorf("starting Redis container: %w", err)
 	}
 
@@ -54,7 +59,7 @@ func CreateTestRedis(ctx context.Context, log *logrus.Logger) (host string, port
 
 	host = "127.0.0.1"
 	cleanup = func() {
-		// Use Background context since the original ctx may be cancelled by the time AfterSuite runs
+		// Cleanup can run after the test context is canceled.
 		if err := c.Terminate(context.Background()); err != nil {
 			log.Warnf("failed to terminate Redis container: %v", err)
 		}

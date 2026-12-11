@@ -14,6 +14,7 @@ import (
 	"github.com/flightctl/flightctl/internal/console"
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/crypto"
+	"github.com/flightctl/flightctl/internal/rendered"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	enrollmentrequestservice "github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	grpcAuth "github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/auth"
@@ -36,6 +37,7 @@ type AgentGrpcServer struct {
 	service                  enrollmentrequestservice.Service
 	deviceSvc                deviceservice.Service
 	enrollmentAuthMiddleware *middleware.EnrollmentAuthMiddleware
+	renderedVersions         *rendered.VersionManager
 	pendingStreams           *sync.Map
 	server                   *grpc.Server
 }
@@ -48,9 +50,13 @@ func NewAgentGrpcServer(
 	svc enrollmentrequestservice.Service,
 	deviceSvc deviceservice.Service,
 	enrollmentAuthMiddleware *middleware.EnrollmentAuthMiddleware,
+	renderedVersions *rendered.VersionManager,
 ) (*AgentGrpcServer, error) {
 	if enrollmentAuthMiddleware == nil {
 		return nil, errors.New("enrollmentAuthMiddleware is required")
+	}
+	if renderedVersions == nil {
+		return nil, errors.New("renderedVersions is required")
 	}
 	agentServer := &AgentGrpcServer{
 		log:                      log,
@@ -59,6 +65,7 @@ func NewAgentGrpcServer(
 		service:                  svc,
 		deviceSvc:                deviceSvc,
 		enrollmentAuthMiddleware: enrollmentAuthMiddleware,
+		renderedVersions:         renderedVersions,
 		pendingStreams:           &sync.Map{},
 	}
 	agentServer.prepareGRPCService()

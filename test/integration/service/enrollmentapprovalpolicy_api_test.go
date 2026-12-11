@@ -155,7 +155,6 @@ var _ = Describe("EnrollmentApprovalPolicyAPI", func() {
 		suite.Ctx = util.WithOrganizationID(suite.Ctx, suite.OrgID)
 		createCredential(suite.OrgID, "commissioning")
 	})
-	AfterEach(func() { suite.Teardown() })
 	newStore := func() policystore.Store {
 		policies, err := policystore.NewStore(suite.DB, suite.Log)
 		Expect(err).NotTo(HaveOccurred())
@@ -389,11 +388,8 @@ var _ = Describe("EnrollmentApprovalPolicyAPI", func() {
 		caConfig := *cfg.CA
 		caConfig.DeviceEnrollmentSignerName = ""
 		cfg.CA = &caConfig
-		kvConfig := *cfg.KV
-		kvConfig.Hostname, kvConfig.Port, kvConfig.Password = redisHost, redisPort, redisPassword
-		cfg.KV = &kvConfig
 		Expect(config.Validate(&cfg)).To(Succeed())
-		broker, err := queues.NewRedisProvider(ctx, suite.Log, uuid.NewString(), redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
+		broker, err := queues.NewRedisProvider(ctx, suite.Log, uuid.NewString(), cfg.KV.Hostname, cfg.KV.Port, cfg.KV.Password, queues.DefaultRetryConfig())
 		Expect(err).NotTo(HaveOccurred())
 		defer func() { broker.Stop(); broker.Wait() }()
 		apiServer := apiserver.New(suite.Log, &cfg, suite.DB, suite.caClient, nil, broker, nil)

@@ -10,7 +10,7 @@ import (
 	"github.com/flightctl/flightctl/internal/config/ca"
 	"github.com/flightctl/flightctl/internal/consts"
 	icrypto "github.com/flightctl/flightctl/internal/crypto"
-	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/healthchecker"
 	"github.com/flightctl/flightctl/internal/identity"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/rendered"
@@ -38,7 +38,6 @@ import (
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
 	repositorystore "github.com/flightctl/flightctl/internal/store/repository"
 	"github.com/flightctl/flightctl/internal/worker_client"
-	flightlog "github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/flightctl/flightctl/test/integration/integrationstack"
 	testutil "github.com/flightctl/flightctl/test/util"
@@ -51,12 +50,7 @@ import (
 	"gorm.io/gorm"
 )
 
-var (
-	suiteCtx      context.Context
-	redisHost     string
-	redisPort     uint
-	redisPassword domain.SecureString
-)
+var suiteCtx context.Context
 
 func TestServiceSuite(t *testing.T) {
 	RegisterFailHandler(Fail)
@@ -66,27 +60,6 @@ func TestServiceSuite(t *testing.T) {
 var _ = BeforeSuite(func() {
 	suiteCtx = testutil.InitSuiteTracerForGinkgo("Service Integration Suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
-
-	var err error
-	var redisCleanup func()
-	log := flightlog.InitLogs()
-	redisHost, redisPort, redisPassword, redisCleanup, err = testdb.CreateTestRedis(suiteCtx, log)
-	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(redisCleanup)
-
-	// API startup can access the process-global rendered bus before any device spec.
-	// Its dependencies must remain usable until every spec in this worker has finished.
-	renderedKVStore, err := kvstore.NewKVStore(suiteCtx, log, redisHost, redisPort, redisPassword)
-	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(renderedKVStore.Close)
-
-	renderedProvider, err := queues.NewRedisProvider(suiteCtx, log, "service-rendered-"+uuid.NewString(), redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
-	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(func() {
-		renderedProvider.Stop()
-		renderedProvider.Wait()
-	})
-	Expect(rendered.Bus.Initialize(suiteCtx, renderedKVStore, renderedProvider, 10*time.Second, log)).To(Succeed())
 })
 
 // ServiceTestSuite provides common setup and teardown for service integration tests
@@ -120,13 +93,13 @@ type ServiceTestSuite struct {
 
 	// Implementation details
 	cfg               *config.Config
-	dbName            string
 	DB                *gorm.DB
 	ctrl              *gomock.Controller
 	mockQueueProducer *queues.MockQueueProducer
 	workerClient      worker_client.WorkerClient
 	caClient          *icrypto.CAClient
 	kvStore           kvstore.KVStore
+	renderedVersions  *rendered.VersionManager
 }
 
 // Setup performs common initialization for service tests
@@ -134,9 +107,11 @@ func (s *ServiceTestSuite) Setup() {
 	s.Ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
 	s.Log = testutil.InitLogsWithDebug()
 
-	var err error
-	s.cfg, s.dbName, s.DB, err = testdb.CreateTestDB(s.Ctx, s.Log, "", store.InitDB)
+	cfg, dbName, db, err := testdb.CreateTestDB(s.Ctx, s.Log, "", store.InitDB)
 	Expect(err).NotTo(HaveOccurred())
+	s.cfg, s.DB = cfg, db
+	DeferCleanup(func() error { return testdb.DeleteTestDB(s.Ctx, s.Log, cfg, db, dbName) })
+	s.cfg.KV.Hostname, s.cfg.KV.Port, s.cfg.KV.Password = testutil.StartSpecRedis(s.Ctx, s.Log)
 
 	s.AuthProviderStore = authproviderstore.NewAuthProviderStore(s.DB, s.Log.WithField("pkg", "authprovider-store"))
 	s.EventStore = eventstore.NewEventStore(s.DB, s.Log.WithField("pkg", "event-store"))
@@ -170,9 +145,19 @@ func (s *ServiceTestSuite) Setup() {
 	s.workerClient = worker_client.NewWorkerClient(s.mockQueueProducer, s.Log)
 	s.mockQueueProducer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
-	kvStore, err := kvstore.NewKVStore(s.Ctx, s.Log, redisHost, redisPort, redisPassword)
+	kvStore, err := kvstore.NewKVStore(s.Ctx, s.Log, s.cfg.KV.Hostname, s.cfg.KV.Port, s.cfg.KV.Password)
 	Expect(err).ToNot(HaveOccurred())
 	s.kvStore = kvStore
+	DeferCleanup(kvStore.Close)
+
+	broker, err := queues.NewRedisProvider(s.Ctx, s.Log, uuid.NewString(), s.cfg.KV.Hostname, s.cfg.KV.Port, s.cfg.KV.Password, queues.DefaultRetryConfig())
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(func() { broker.Stop(); broker.Wait() })
+	s.renderedVersions, err = rendered.NewVersionManager(s.Ctx, kvStore, broker, 10*time.Second, s.Log)
+	Expect(err).NotTo(HaveOccurred())
+	healthchecks, err := healthchecker.New(s.DeviceStore, s.Log)
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(healthchecks.Start(s.Ctx))
 
 	// Setup CA for CSR tests
 	testDirPath := GinkgoT().TempDir()
@@ -183,7 +168,8 @@ func (s *ServiceTestSuite) Setup() {
 	eventsSvc := events.NewServiceHandler(s.EventStore, s.workerClient, s.Log)
 	s.AuthProvider = authproviderservice.NewServiceHandler(s.AuthProviderStore, eventsSvc, s.Log)
 	s.Catalog = catalogservice.NewServiceHandler(catalogStore, s.DeviceStore, fleetStore, eventsSvc, s.Log)
-	s.Device = deviceservice.NewDeviceServiceHandler(s.DeviceStore, catalogStore, fleetStore, eventsSvc, kvStore, "", s.Log)
+	s.Device = deviceservice.NewDeviceServiceHandler(s.DeviceStore, catalogStore, fleetStore, eventsSvc, kvStore, "", s.Log,
+		deviceservice.WithRenderedVersions(s.renderedVersions), deviceservice.WithHealthchecks(healthchecks))
 	s.EnrollmentHookPolicy = enrollmenthookpolicyservice.NewServiceHandler(enrollmentHookPolicyStore, eventsSvc, s.Log)
 	notifySecretsStore := enrollmenthooknotifysecretsstore.NewStore(s.DB, s.Log.WithField("pkg", "enrollmenthooknotifysecrets-store"))
 	s.NotifySecretsStore = notifySecretsStore
@@ -198,14 +184,6 @@ func (s *ServiceTestSuite) Setup() {
 
 	// Default org for integration tests
 	s.OrgID = store.NullOrgId
-}
-
-// Teardown performs common cleanup for service tests
-func (s *ServiceTestSuite) Teardown() {
-	Expect(testdb.DeleteTestDB(s.Ctx, s.Log, s.cfg, s.DB, s.dbName)).To(Succeed())
-	if s.ctrl != nil {
-		s.ctrl.Finish()
-	}
 }
 
 // NewServiceTestSuite creates a new test suite instance

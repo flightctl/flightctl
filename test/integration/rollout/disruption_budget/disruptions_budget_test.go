@@ -7,7 +7,6 @@ import (
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
-	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/rollout/device_selection"
 	"github.com/flightctl/flightctl/internal/rollout/disruption_budget"
@@ -34,13 +33,7 @@ import (
 	"gorm.io/gorm"
 )
 
-var (
-	suiteCtx      context.Context
-	redisHost     string
-	redisPort     uint
-	redisPassword domain.SecureString
-	redisCleanup  func()
-)
+var suiteCtx context.Context
 
 func TestDisruptionBudget(t *testing.T) {
 	RegisterFailHandler(Fail)
@@ -50,17 +43,6 @@ func TestDisruptionBudget(t *testing.T) {
 var _ = BeforeSuite(func() {
 	suiteCtx = testutil.InitSuiteTracerForGinkgo("Disruption budget suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
-
-	var err error
-	redisHost, redisPort, redisPassword, redisCleanup, err = testdb.CreateTestRedis(
-		suiteCtx, flightlog.InitLogs())
-	Expect(err).NotTo(HaveOccurred())
-})
-
-var _ = AfterSuite(func() {
-	if redisCleanup != nil {
-		redisCleanup()
-	}
 })
 
 var _ = Describe("Rollout disruption budget test", func() {
@@ -254,8 +236,10 @@ var _ = Describe("Rollout disruption budget test", func() {
 		eventStore := eventstore.NewEventStore(db, log.WithField("pkg", "event-store"))
 		ctrl = gomock.NewController(GinkgoT())
 		mockWorkerClient = worker_client.NewMockWorkerClient(ctrl)
+		redisHost, redisPort, redisPassword := testutil.StartSpecRedis(ctx, log)
 		kvStore, err := kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
 		Expect(err).ToNot(HaveOccurred())
+		DeferCleanup(kvStore.Close)
 
 		eventsSvc := events.NewServiceHandler(eventStore, mockWorkerClient, log)
 		deviceSvc = deviceservice.NewDeviceServiceHandler(newDeviceStore, nil, newFleetStore, eventsSvc, kvStore, "", log)

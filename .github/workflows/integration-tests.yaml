@@ -2,6 +2,11 @@ name: "Integration tests"
 
 on:
   workflow_dispatch:
+    inputs:
+      ginkgo_seed:
+        description: Ginkgo randomization seed
+        type: number
+        required: false
   push:
     branches:
       - main
@@ -40,19 +45,20 @@ jobs:
             packaging/rpm/**
 
       - name: Setup all dependencies
-        if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
+        if: ${{ steps.changed-files.outputs.any_changed == 'true' || github.event_name == 'workflow_dispatch' }}
         uses: ./.github/actions/setup-dependencies
 
       - name: Running integration tests
-        if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
+        if: ${{ steps.changed-files.outputs.any_changed == 'true' || github.event_name == 'workflow_dispatch' }}
         run: |
           make integration-test INTEGRATION_PROCS=4 \
-            INTEGRATION_GINKGO_ARGS="--output-interceptor-mode=none --show-node-events"
+            INTEGRATION_GINKGO_ARGS="--output-interceptor-mode=none --show-node-events --seed=${GINKGO_SEED}"
         env:
           DISABLE_FIPS: true
+          GINKGO_SEED: ${{ inputs.ginkgo_seed || 1797019095 }}
 
       - name: Upload JUnit results
-        if: always() && steps.changed-files.outputs.any_changed == 'true'
+        if: always() && (steps.changed-files.outputs.any_changed == 'true' || github.event_name == 'workflow_dispatch')
         uses: actions/upload-artifact@v4
         with:
           name: junit-integration-test

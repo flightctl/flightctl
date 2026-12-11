@@ -85,10 +85,6 @@ var _ = Describe("Repository OCI check endpoints", func() {
 		suite.Setup()
 	})
 
-	AfterEach(func() {
-		suite.Teardown()
-	})
-
 	Describe("CheckRepositoryOciTag", func() {
 		When("the repository does not exist", func() {
 			It("should return 404", func() {
@@ -271,7 +267,6 @@ var _ = Describe("Repository device delivery", func() {
 		suite = NewServiceTestSuite()
 		suite.Setup()
 	})
-	AfterEach(func() { suite.Teardown() })
 
 	It("When delivery is edited it should preserve ordinary update semantics and stored secrets", func() {
 		for _, mode := range []api.OciRepoSpecAccessMode{api.Read, api.ReadWrite} {
@@ -377,10 +372,6 @@ var _ = Describe("Repository deltaStorageTarget", func() {
 	BeforeEach(func() {
 		suite = NewServiceTestSuite()
 		suite.Setup()
-	})
-
-	AfterEach(func() {
-		suite.Teardown()
 	})
 
 	createDeltaStorageTarget := func(name string, orgId uuid.UUID) api.Status {

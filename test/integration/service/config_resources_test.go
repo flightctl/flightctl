@@ -37,7 +37,6 @@ var _ = Describe("Configuration resource authored API boundaries", func() {
 		routes := transport.NewTransportHandler(nil, nil, suite.Device, nil, nil, nil, nil, nil, nil, suite.Fleet, nil, nil, nil, nil, convert.NewConverter(), nil, nil, nil, nil)
 		handler = server.HandlerWithOptions(routes, server.ChiServerOptions{BaseRouter: router, BaseURL: "/api/v1"})
 	})
-	AfterEach(func() { suite.Teardown() })
 
 	It("When authored fields are submitted it should reject every mutation route without changing stored state or events", func() {
 		name := "config-contract"

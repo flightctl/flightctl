@@ -31,10 +31,6 @@ var _ = Describe("CatalogItem device feature requirements", func() {
 		Expect(status.Code).To(BeEquivalentTo(http.StatusCreated), status.Message)
 	})
 
-	AfterEach(func() {
-		suite.Teardown()
-	})
-
 	getItem := func(name string) *api.CatalogItem {
 		GinkgoHelper()
 		fetched, status := suite.Catalog.GetCatalogItem(suite.Ctx, suite.OrgID, catalogName, name)

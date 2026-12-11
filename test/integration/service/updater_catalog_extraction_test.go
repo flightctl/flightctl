@@ -22,7 +22,6 @@ var _ = Describe("Updater catalog extraction budgets", func() {
 		provider, err = catalogservice.NewService(st)
 		Expect(err).NotTo(HaveOccurred())
 	})
-	AfterEach(func() { suite.Teardown() })
 
 	It("When a release declares a valid extraction object it should be activated and delivered in the release descriptor", func() {
 		config := approvedCatalog()

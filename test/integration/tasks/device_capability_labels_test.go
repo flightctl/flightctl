@@ -96,6 +96,7 @@ var _ = Describe("Device capability feature labels", func() {
 		producer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 		eventsSvc := events.NewServiceHandler(evStore, worker_client.NewWorkerClient(producer, log), log)
 
+		redisHost, redisPort, redisPassword := testutil.StartSpecRedis(ctx, log)
 		kvStoreInst, err = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
 		Expect(err).NotTo(HaveOccurred())
 		deviceSvc = deviceservice.NewDeviceServiceHandler(deviceStore, nil, nil, eventsSvc, kvStoreInst, "", log)

@@ -15,6 +15,7 @@ import (
 	"github.com/flightctl/flightctl/internal/tasks"
 	"github.com/flightctl/flightctl/internal/worker_client"
 	"github.com/flightctl/flightctl/pkg/queues"
+	testutil "github.com/flightctl/flightctl/test/util"
 	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -94,6 +95,7 @@ var _ = Describe("Queue Maintenance Integration Tests", func() {
 		ctx                  context.Context
 		cancel               context.CancelFunc
 		provider             queues.Provider
+		redisClient          *redis.Client
 		processID            string
 		mockCtrl             *gomock.Controller
 		mockCheckpointSvc    *checkpointservice.MockService
@@ -139,6 +141,12 @@ var _ = Describe("Queue Maintenance Integration Tests", func() {
 
 		// Create a Redis provider - skip test if Redis is not available
 		var err error
+		redisHost, redisPort, redisPassword := testutil.StartSpecRedis(ctx, log)
+		redisClient = redis.NewClient(&redis.Options{
+			Addr:     fmt.Sprintf("%s:%d", redisHost, redisPort),
+			Password: redisPassword.Value(),
+		})
+		DeferCleanup(redisClient.Close)
 		provider, err = queues.NewRedisProvider(ctx, log, processID, redisHost, redisPort, redisPassword, queues.RetryConfig{
 			BaseDelay:    100 * time.Millisecond,
 			MaxRetries:   3,
@@ -149,41 +157,9 @@ var _ = Describe("Queue Maintenance Integration Tests", func() {
 			Skip(fmt.Sprintf("Redis not available, skipping test: %v", err))
 		}
 
-		// Clean up Redis keys from previous tests
-		redisClient := redis.NewClient(&redis.Options{
-			Addr:     fmt.Sprintf("%s:%d", redisHost, redisPort),
-			Password: string(redisPassword),
-			DB:       0,
-		})
-		defer redisClient.Close()
-
-		keys, err := redisClient.Keys(ctx, "*").Result()
-		if err == nil && len(keys) > 0 {
-			var keysToDelete []string
-			for _, key := range keys {
-				if key == "in_flight_tasks" || key == "global_checkpoint" ||
-					key == "task-queue" || // Clean up the main task queue stream
-					strings.HasPrefix(key, "failed_messages:") ||
-					strings.HasPrefix(key, "test-queue-") {
-					keysToDelete = append(keysToDelete, key)
-				}
-			}
-			if len(keysToDelete) > 0 {
-				redisClient.Del(ctx, keysToDelete...)
-			}
-		}
-
-		// Also ensure we destroy any existing consumer groups for the task queue
-		redisClient.XGroupDestroy(ctx, "task-queue", "task-queue-group")
-
-		// Create worker client for the test
 		queuePublisher, err := worker_client.QueuePublisher(ctx, provider)
-		if err != nil {
-			Skip(fmt.Sprintf("Failed to create queue publisher: %v", err))
-		}
+		Expect(err).NotTo(HaveOccurred())
 		workerClient := worker_client.NewWorkerClient(queuePublisher, log)
-
-		// Create queue maintenance task
 		queueMaintenanceTask = tasks.NewQueueMaintenanceTask(log, mockCheckpointSvc, mockEventSvc, mockOrganizationSvc, 30*time.Minute, 10*time.Minute, provider, workerClient, nil)
 	})
 
@@ -282,12 +258,6 @@ var _ = Describe("Queue Maintenance Integration Tests", func() {
 				Expect(err).ToNot(HaveOccurred())
 
 				// Verify that events were republished by checking the Redis stream directly
-				redisClient := redis.NewClient(&redis.Options{
-					Addr:     fmt.Sprintf("%s:%d", redisHost, redisPort),
-					Password: string(redisPassword),
-					DB:       0,
-				})
-				defer redisClient.Close()
 
 				// Check that the task-queue stream has the expected number of entries
 				Eventually(func() int64 {
