@@ -32,6 +32,8 @@ jobs:
           - https://cdn-ubi.redhat.com/content/public/ubi/dist/ubi10/10/$basearch/baseos/os/
       # Fedora 44 currently ships Go 1.26; use the newer toolchain with FIPS disabled.
       fedora-44-x86_64: *epel9_go_toolchain
+      # Fedora 45 ships Go 1.27; native packages satisfy the build requirement.
+      fedora-45-x86_64: {}
     module_hotfixes: true
 
   - job: copr_build
@@ -42,6 +44,8 @@ jobs:
     targets:
       fedora-44-aarch64: *epel9_go_toolchain
       fedora-44-x86_64: *epel9_go_toolchain
+      fedora-45-aarch64: {}
+      fedora-45-x86_64: {}
       epel-9-aarch64: *epel9_go_toolchain
       epel-9-x86_64: *epel9_go_toolchain
       epel-10-aarch64: *epel10_go_toolchain
@@ -55,6 +59,8 @@ jobs:
     targets:
       fedora-44-aarch64: *epel9_go_toolchain
       fedora-44-x86_64: *epel9_go_toolchain
+      fedora-45-aarch64: {}
+      fedora-45-x86_64: {}
       epel-9-aarch64: *epel9_go_toolchain
       epel-9-x86_64: *epel9_go_toolchain
       epel-10-aarch64: *epel10_go_toolchain
