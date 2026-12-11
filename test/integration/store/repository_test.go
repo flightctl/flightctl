@@ -2,7 +2,9 @@ package store_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"math"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
@@ -23,6 +25,7 @@ import (
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
+	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm"
 )
 
@@ -84,6 +87,157 @@ var _ = Describe("RepositoryStore create", func() {
 
 	AfterEach(func() {
 		Expect(testdb.DeleteTestDB(ctx, log, cfg, db, dbName)).To(Succeed())
+	})
+
+	Context("OCI selection revision", func() {
+		makeOCI := func(name string) api.Repository {
+			repo := api.Repository{Metadata: api.ObjectMeta{Name: lo.ToPtr(name)}}
+			Expect(repo.Spec.FromOciRepoSpec(api.OciRepoSpec{Type: api.OciRepoSpecTypeOci, Registry: "quay.io", OciAuth: newOciAuth("user", "test-password")})).To(Succeed())
+			return repo
+		}
+		expectRevision := func(orgID uuid.UUID, expected int64) {
+			revision, err := repositoryStore.GetOCIRepositoryRevision(ctx, orgID)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(revision).To(Equal(expected))
+		}
+
+		It("When Repository writes change selection it should advance the organization revision once", func() {
+			otherOrg := uuid.New()
+			Expect(testutil.CreateTestOrganization(ctx, organizationStore, otherOrg)).To(Succeed())
+			expectRevision(orgId, 0)
+			repo := makeOCI("registry-revision")
+			original, _, created, err := repositoryStore.CreateOrUpdate(ctx, orgId, &repo)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(created).To(BeTrue())
+			expectRevision(orgId, 1)
+			originalAuth, err := original.Spec.AsOciRepoSpec()
+			Expect(err).NotTo(HaveOccurred())
+			originalPassword, err := originalAuth.OciAuth.AsDockerAuth()
+			Expect(err).NotTo(HaveOccurred())
+			_, err = repositoryStore.Create(ctx, orgId, &repo)
+			Expect(err).To(MatchError(flterrors.ErrDuplicateName))
+			expectRevision(orgId, 1)
+			repo.Metadata.Labels = &map[string]string{"test": "metadata-only"}
+			updated, _, created, err := repositoryStore.CreateOrUpdate(ctx, orgId, &repo)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(created).To(BeFalse())
+			updatedAuth, err := updated.Spec.AsOciRepoSpec()
+			Expect(err).NotTo(HaveOccurred())
+			updatedPassword, err := updatedAuth.OciAuth.AsDockerAuth()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(encryption.IsEncrypted([]byte(originalPassword.Password))).To(BeTrue())
+			Expect(encryption.IsEncrypted([]byte(updatedPassword.Password))).To(BeTrue())
+			Expect(originalPassword.Password == updatedPassword.Password).To(BeFalse(), "the two writes should use different ciphertext for the same password")
+			expectRevision(orgId, 1)
+			masked := makeOCI(*repo.Metadata.Name)
+			maskedSpec, err := masked.Spec.AsOciRepoSpec()
+			Expect(err).NotTo(HaveOccurred())
+			maskedSpec.OciAuth = newOciAuth("user", api.MaskedValuePlaceholder)
+			Expect(masked.Spec.FromOciRepoSpec(maskedSpec)).To(Succeed())
+			Expect(masked.PreserveSensitiveData(updated)).To(Succeed())
+			updated, _, err = repositoryStore.Update(ctx, orgId, &masked)
+			Expect(err).NotTo(HaveOccurred())
+			expectRevision(orgId, 1)
+			updated.Status.Conditions = []api.Condition{{Type: api.ConditionTypeRepositoryAccessible, Status: api.ConditionStatusFalse, Reason: "Inaccessible"}}
+			_, _, err = repositoryStore.UpdateStatus(ctx, orgId, updated)
+			Expect(err).NotTo(HaveOccurred())
+			expectRevision(orgId, 1)
+			spec, err := repo.Spec.AsOciRepoSpec()
+			Expect(err).NotTo(HaveOccurred())
+			spec.OciAuth = newOciAuth("user", "rotated-password")
+			Expect(repo.Spec.FromOciRepoSpec(spec)).To(Succeed())
+			_, _, err = repositoryStore.Update(ctx, orgId, &repo)
+			Expect(err).NotTo(HaveOccurred())
+			expectRevision(orgId, 2)
+			Expect(repositoryStore.Delete(ctx, orgId, *repo.Metadata.Name)).To(BeTrue())
+			expectRevision(orgId, 3)
+			Expect(repositoryStore.Delete(ctx, orgId, *repo.Metadata.Name)).To(BeFalse())
+			expectRevision(orgId, 3)
+			expectRevision(otherOrg, 0)
+		})
+
+		It("When an OCI Repository spec is unreadable it should allow deletion and invalidate selection", func() {
+			repo := makeOCI("unreadable-revision")
+			name := *repo.Metadata.Name
+			_, err := repositoryStore.Create(ctx, orgId, &repo)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(db.WithContext(ctx).Exec("UPDATE repositories SET spec = ?::jsonb WHERE org_id = ? AND name = ?",
+				`{"type":"oci","registry":42}`, orgId, name).Error).To(Succeed())
+
+			Expect(repositoryStore.Delete(ctx, orgId, name)).To(BeTrue())
+			expectRevision(orgId, 2)
+			_, err = repositoryStore.Get(ctx, orgId, name)
+			Expect(err).To(MatchError(flterrors.ErrResourceNotFound))
+		})
+
+		It("When a stored OCI password cannot be decrypted it should allow its replacement and invalidate selection", func() {
+			repo := makeOCI("repair-password")
+			name := *repo.Metadata.Name
+			_, err := repositoryStore.Create(ctx, orgId, &repo)
+			Expect(err).NotTo(HaveOccurred())
+			const unreadable = "enc:v1:missing-key:AA=="
+			_, _, err = encryption.Decrypt(ctx, encryption.Ciphertext(unreadable))
+			Expect(err).To(HaveOccurred())
+			Expect(db.WithContext(ctx).Exec("UPDATE repositories SET spec = jsonb_set(spec, '{ociAuth,password}', to_jsonb(CAST(? AS text))) WHERE org_id = ? AND name = ?",
+				unreadable, orgId, name).Error).To(Succeed())
+
+			_, _, err = repositoryStore.Update(ctx, orgId, &repo)
+			Expect(err).NotTo(HaveOccurred())
+			expectRevision(orgId, 2)
+			updated, err := repositoryStore.Get(ctx, orgId, name)
+			Expect(err).NotTo(HaveOccurred())
+			spec, err := updated.Spec.AsOciRepoSpec()
+			Expect(err).NotTo(HaveOccurred())
+			auth, err := spec.OciAuth.AsDockerAuth()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(decryptString(auth.Password)).To(Equal("test-password"))
+		})
+
+		It("When OCI Repository writes are concurrent it should retain both revision increments", func() {
+			var group errgroup.Group
+			for _, name := range []string{"concurrent-a", "concurrent-b"} {
+				repo := makeOCI(name)
+				group.Go(func() error {
+					_, err := repositoryStore.Create(ctx, orgId, &repo)
+					return err
+				})
+			}
+			Expect(group.Wait()).To(Succeed())
+			expectRevision(orgId, 2)
+		})
+
+		It("When a Repository mutation rolls back it should roll back its revision", func() {
+			repo := makeOCI("rollback-revision")
+			rollback := errors.New("test rollback")
+			Expect(store.WithTransaction(ctx, db, func(txCtx context.Context) error {
+				if _, err := repositoryStore.Create(txCtx, orgId, &repo); err != nil {
+					return err
+				}
+				return rollback
+			})).To(MatchError(rollback))
+			expectRevision(orgId, 0)
+			_, err := repositoryStore.Get(ctx, orgId, *repo.Metadata.Name)
+			Expect(err).To(MatchError(flterrors.ErrResourceNotFound))
+		})
+
+		It("When the revision cannot advance it should roll back the Repository write and delete", func() {
+			existing := makeOCI("existing-revision")
+			_, err := repositoryStore.Create(ctx, orgId, &existing)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(db.WithContext(ctx).Model(&model.Organization{}).Where("id = ?", orgId).
+				UpdateColumn("oci_repository_revision", int64(math.MaxInt64)).Error).To(Succeed())
+			repo := makeOCI("rejected-revision")
+			_, err = repositoryStore.Create(ctx, orgId, &repo)
+			Expect(err).To(HaveOccurred())
+			_, err = repositoryStore.Get(ctx, orgId, *repo.Metadata.Name)
+			Expect(err).To(MatchError(flterrors.ErrResourceNotFound))
+			deleted, err := repositoryStore.Delete(ctx, orgId, *existing.Metadata.Name)
+			Expect(err).To(HaveOccurred())
+			Expect(deleted).To(BeFalse())
+			_, err = repositoryStore.Get(ctx, orgId, *existing.Metadata.Name)
+			Expect(err).NotTo(HaveOccurred())
+			expectRevision(orgId, math.MaxInt64)
+		})
 	})
 
 	Context("Repository store", func() {

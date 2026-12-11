@@ -43,6 +43,9 @@ func (m *MockRepository) CreateOrUpdate(context.Context, uuid.UUID, *domain.Repo
 func (m *MockRepository) Get(context.Context, uuid.UUID, string) (*domain.Repository, error) {
 	return nil, nil
 }
+func (m *MockRepository) GetOCIRepositoryRevision(context.Context, uuid.UUID) (int64, error) {
+	return 0, nil
+}
 func (m *MockRepository) List(context.Context, uuid.UUID, store.ListParams) (*domain.RepositoryList, error) {
 	return nil, nil
 }

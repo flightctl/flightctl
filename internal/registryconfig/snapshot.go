@@ -52,7 +52,7 @@ func NewSnapshot(orgID uuid.UUID, candidates []Candidate) (*Snapshot, error) {
 		if spec.AccessMode != nil && *spec.AccessMode != domain.OciRepoAccessModeRead && *spec.AccessMode != domain.OciRepoAccessModeReadWrite {
 			return nil, fmt.Errorf("invalid access mode for Repository %q", name)
 		}
-		registry, scope, err := repositoryScope(spec)
+		registry, scope, err := RepositoryScope(spec)
 		if err != nil {
 			return nil, fmt.Errorf("invalid scope for Repository %q: %w", name, err)
 		}

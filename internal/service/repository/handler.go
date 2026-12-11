@@ -125,6 +125,11 @@ func (h *ServiceHandler) GetRepository(ctx context.Context, orgId uuid.UUID, nam
 	return result, common.StoreErrorToApiStatus(err, false, domain.RepositoryKind, &name)
 }
 
+func (h *ServiceHandler) GetOCIRepositoryRevision(ctx context.Context, orgID uuid.UUID) (int64, domain.Status) {
+	revision, err := h.store.GetOCIRepositoryRevision(ctx, orgID)
+	return revision, common.StoreErrorToApiStatus(err, false, domain.OrganizationKind, nil)
+}
+
 func (h *ServiceHandler) ReplaceRepository(ctx context.Context, orgId uuid.UUID, name string, repository domain.Repository) (*domain.Repository, domain.Status) {
 	if errs := repository.Validate(); len(errs) > 0 {
 		return nil, domain.StatusBadRequest(errors.Join(errs...).Error())

@@ -43,6 +43,7 @@ func registryRenderLogic(t *testing.T, org uuid.UUID, compose registryFixtureCom
 
 func emptyRegistryRepositories(ctrl *gomock.Controller) repositoryservice.Service {
 	repo := repositoryservice.NewMockService(ctrl)
+	repo.EXPECT().GetOCIRepositoryRevision(gomock.Any(), gomock.Any()).Return(int64(0), statusOK).AnyTimes()
 	repo.EXPECT().ListRepositories(gomock.Any(), gomock.Any(), gomock.Any()).Return(&domain.RepositoryList{}, domain.StatusOK()).AnyTimes()
 	return repo
 }

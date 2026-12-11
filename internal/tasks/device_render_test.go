@@ -19,6 +19,7 @@ import (
 	"github.com/flightctl/flightctl/internal/config"
 	deltamodel "github.com/flightctl/flightctl/internal/delta_worker/model"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/oci"
 	"github.com/flightctl/flightctl/internal/registryconfig"
@@ -841,7 +842,7 @@ func TestRenderDevice_PermanentError(t *testing.T) {
 	mockSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgId, deviceName).Return(nil)
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonFleetRolloutDeviceSelected, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), mockSvc, nil, nil, nil, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), mockSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
 
 	err := logic.RenderDevice(context.Background(), orgId, event)
 	require.Error(t, err)
@@ -954,7 +955,7 @@ func TestRenderDevice_RetryableError(t *testing.T) {
 	mockK8S.EXPECT().GetSecret(gomock.Any(), namespace, secretName).Return(nil, fmt.Errorf("connection to apiserver: %w", io.EOF))
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, nil, nil, mockK8S, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), nil, mockK8S, newTestKVStore(), &config.Config{})
 
 	err := logic.RenderDevice(context.Background(), orgId, event)
 	require.Error(t, err)
@@ -994,7 +995,7 @@ func TestRenderDevice_PermanentError_StandaloneDevice(t *testing.T) {
 	mockSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgId, deviceName).Return(nil)
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), mockSvc, nil, nil, nil, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), mockSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
 
 	err := logic.RenderDevice(context.Background(), orgId, event)
 	require.Error(t, err)
@@ -1043,7 +1044,7 @@ func TestRenderDevice_ExternalError_FleetOwned_NoAnnotations(t *testing.T) {
 	mockSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgId, deviceName).Return(nil)
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonFleetRolloutDeviceSelected, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), mockSvc, nil, nil, nil, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), mockSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
 
 	err := logic.RenderDevice(context.Background(), orgId, event)
 	require.Error(t, err)
@@ -1084,7 +1085,7 @@ func TestRenderDevice_PermanentAppError(t *testing.T) {
 	mockSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgId, deviceName).Return(nil)
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), mockSvc, nil, nil, nil, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), mockSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
 
 	err := logic.RenderDevice(context.Background(), orgId, event)
 	require.Error(t, err)
@@ -1376,7 +1377,7 @@ func TestRenderDevice_CatalogItemRef_WrongType(t *testing.T) {
 	mockDeviceSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgId, deviceName).Return(nil)
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, nil, mockCatalogSvc, nil, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), mockCatalogSvc, nil, newTestKVStore(), &config.Config{})
 
 	err := logic.RenderDevice(context.Background(), orgId, event)
 	require.Error(t, err)
@@ -1408,7 +1409,7 @@ func TestRenderDevice_CatalogItemRef_UnknownVersion(t *testing.T) {
 	mockDeviceSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgId, deviceName).Return(nil)
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, nil, mockCatalogSvc, nil, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), mockCatalogSvc, nil, newTestKVStore(), &config.Config{})
 
 	err := logic.RenderDevice(context.Background(), orgId, event)
 	require.Error(t, err)
@@ -1798,7 +1799,7 @@ func TestDeviceRender_DetachedContextSurvivesParentDeadline(t *testing.T) {
 	defer cancel()
 	<-expiredCtx.Done()
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-	renderer, err := newDeviceRenderLogicWithDeltaLookup(logrus.New(), mockSvc, nil, nil, nil, newTestKVStore(), &stubGenerationLookup{}, &config.Config{})
+	renderer, err := newDeviceRenderLogicWithDeltaLookup(logrus.New(), mockSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &stubGenerationLookup{}, &config.Config{})
 	require.NoError(t, err)
 	err = deviceRender(expiredCtx, orgId, event, renderer, logrus.New())
 	require.NoError(t, err)
@@ -1823,7 +1824,7 @@ func TestDeviceRender_ExplicitCancelPropagates(t *testing.T) {
 	mockSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK).AnyTimes()
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-	renderer, err := newDeviceRenderLogicWithDeltaLookup(logrus.New(), mockSvc, nil, nil, nil, newTestKVStore(), &stubGenerationLookup{}, &config.Config{})
+	renderer, err := newDeviceRenderLogicWithDeltaLookup(logrus.New(), mockSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &stubGenerationLookup{}, &config.Config{})
 	require.NoError(t, err)
 	done := make(chan struct{})
 	go func() {
@@ -1882,6 +1883,88 @@ func TestRenderDevice_DeltaCompletionGeneration(t *testing.T) {
 	}
 }
 
+func TestRenderDeviceRechecksOCIRevision(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		brokenConfig bool
+		revision     int64
+		recheck      domain.Status
+		wantErr      error
+	}{
+		{name: "When a removal render is stale it should retry without publishing", revision: 5, recheck: statusOK, wantErr: flterrors.ErrOCIRepositoryRevisionConflict},
+		{name: "When a permanent config failure is stale it should retry without recording failure", brokenConfig: true, revision: 5, recheck: statusOK, wantErr: flterrors.ErrOCIRepositoryRevisionConflict},
+		{name: "When a permanent config failure is current it should record failure", brokenConfig: true, revision: 4, recheck: statusOK, wantErr: ErrUnknownConfigName},
+		{name: "When the recheck cannot read the revision it should return an infrastructure error", brokenConfig: true, recheck: domain.StatusInternalServerError("database unavailable"), wantErr: errReadOCIRepositoryRevision},
+		{name: "When a removal render is current it should publish empty associations", revision: 4, recheck: statusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const name = "device"
+			orgID := uuid.New()
+			ctrl := gomock.NewController(t)
+			devices := deviceservice.NewMockService(ctrl)
+			repos := repositoryservice.NewMockService(ctrl)
+			device := &domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr(name)}, Spec: &domain.DeviceSpec{}}
+			if tc.brokenConfig {
+				device.Spec = registrySpec(t, `{"config":[{"name":"broken","configType":"UnsupportedTestConfig"}]}`)
+			}
+			calls := []any{
+				devices.EXPECT().GetDevice(gomock.Any(), orgID, name).Return(device, statusOK),
+				repos.EXPECT().GetOCIRepositoryRevision(gomock.Any(), orgID).Return(int64(4), statusOK),
+				devices.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, name, int64(0), device.Spec).Return(common.RepositoryRefsReplaced, statusOK),
+				repos.EXPECT().GetOCIRepositoryRevision(gomock.Any(), orgID).Return(tc.revision, tc.recheck),
+			}
+			switch tc.wantErr {
+			case nil:
+				options := deviceservice.RenderedDeviceOptions{
+					ExpectedGeneration: lo.ToPtr(int64(0)), ExpectedOwner: lo.ToPtr(""),
+					ExpectedOCIRepositoryRevision: lo.ToPtr(int64(4)), OCIRepositoryAssociations: lo.ToPtr([]string(nil)),
+				}
+				calls = append(calls, devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), "", gomock.Any(), false, gomock.Any(), options).Return(statusOK))
+			case ErrUnknownConfigName:
+				calls = append(calls,
+					devices.EXPECT().UpdateDeviceAnnotations(gomock.Any(), orgID, name, gomock.Any(), gomock.Any()).Return(statusOK),
+					devices.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgID, name, gomock.Any()).Return(statusOK),
+					devices.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgID, name).Return(nil),
+				)
+			}
+			gomock.InOrder(calls...)
+			logic := NewDeviceRenderLogic(logrus.New(), devices, repos, nil, nil, newTestKVStore(), &config.Config{})
+			event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, name)
+			require.ErrorIs(t, logic.RenderDevice(t.Context(), orgID, event), tc.wantErr)
+		})
+	}
+}
+
+func TestFinalizeRenderAttemptIgnitionConversionFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		revision int64
+		wantErr  error
+	}{
+		{"When the Ignition conversion failure is stale it should retry", 5, flterrors.ErrOCIRepositoryRevisionConflict},
+		{"When the Ignition conversion failure is current it should record the failure without replacing references", 4, errIgnitionConversion},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const name = "device"
+			orgID := uuid.New()
+			ctrl := gomock.NewController(t)
+			devices := deviceservice.NewMockService(ctrl)
+			repos := repositoryservice.NewMockService(ctrl)
+			recheck := repos.EXPECT().GetOCIRepositoryRevision(gomock.Any(), orgID).Return(tc.revision, statusOK)
+			if tc.wantErr == errIgnitionConversion {
+				gomock.InOrder(recheck,
+					devices.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgID, name, gomock.Any()).Return(statusOK),
+					devices.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgID, name).Return(nil),
+				)
+			}
+			logic := NewDeviceRenderLogic(logrus.New(), devices, repos, nil, nil, newTestKVStore(), &config.Config{})
+			state := logic.newRenderState(orgID, createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, name))
+			device := &domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr(name)}}
+			require.ErrorIs(t, state.finalizeRenderAttempt(t.Context(), device, 4, "hash", errIgnitionConversion), tc.wantErr)
+		})
+	}
+}
+
 func TestRenderDeviceRepositoryReferenceOutcomes(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
@@ -1913,7 +1996,7 @@ func TestRenderDeviceRepositoryReferenceOutcomes(t *testing.T) {
 				if tt.outcome == common.RepositoryRefsStale {
 					renderStatus = domain.StatusConflict("device generation changed")
 				}
-				devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), image, gomock.Any(), gomock.Any(), gomock.Any(), deviceservice.RenderedDeviceOptions{ExpectedGeneration: &generation, ExpectedOwner: lo.ToPtr(""), OCIRepositoryAssociations: lo.ToPtr([]string(nil))}).Return(renderStatus)
+				devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), image, gomock.Any(), gomock.Any(), gomock.Any(), deviceservice.RenderedDeviceOptions{ExpectedGeneration: &generation, ExpectedOwner: lo.ToPtr(""), ExpectedOCIRepositoryRevision: lo.ToPtr(int64(0)), OCIRepositoryAssociations: lo.ToPtr([]string(nil))}).Return(renderStatus)
 			} else {
 				devices.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgID, name, gomock.Any()).DoAndReturn(
 					func(_ context.Context, _ uuid.UUID, _ string, conditions []domain.Condition) domain.Status {

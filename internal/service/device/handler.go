@@ -1561,10 +1561,9 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 			return store.ErrMutateSkipWrite
 		}
 		return nil
-	}, devicestore.WithStoredRendered())
+	}, renderedMutationOptions(options)...)
 	if err != nil {
-		h.log.Errorf("Failed to update rendered device %s/%s: %v", orgId, name, err)
-		return common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+		return h.renderedUpdateErrorStatus(orgId, name, err)
 	}
 	if wrote {
 		if !held {
@@ -1584,6 +1583,14 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 		}
 	}
 	return domain.StatusOK()
+}
+
+func (h *DeviceServiceHandler) renderedUpdateErrorStatus(orgID uuid.UUID, name string, err error) domain.Status {
+	if errors.Is(err, flterrors.ErrOCIRepositoryRevisionConflict) {
+		return domain.NewFailureStatus(http.StatusConflict, staleOCIRepositoryRevisionReason, err.Error())
+	}
+	h.log.Errorf("Failed to update rendered device %s/%s: %v", orgID, name, err)
+	return common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 }
 
 func shouldPublishRenderedDevice(device *domain.Device, recovering, forceUpdate, capabilityRecheck bool) bool {

@@ -56,6 +56,24 @@ var _ = Describe("OrganizationStore Integration Tests", func() {
 			Expect(orgs[0].DisplayName).To(Equal("Default"))
 		})
 
+		It("When migrated or created it should start the OCI selection revision at zero", func() {
+			freshCfg, freshDBName, freshDB, err := testdb.CreateEmptyTestDB(ctx, log, "test_org_revision_", store.InitDB)
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(func() { Expect(testdb.DeleteTestDB(ctx, log, freshCfg, freshDB, freshDBName)).To(Succeed()) })
+			orgStore := organizationstore.NewOrganizationStore(freshDB)
+			Expect(orgStore.InitialMigration(ctx)).To(Succeed())
+			Expect(freshDB.WithContext(ctx).Migrator().DropColumn(&model.Organization{}, "oci_repository_revision")).To(Succeed())
+			Expect(orgStore.InitialMigration(ctx)).To(Succeed())
+			migrated, err := orgStore.GetByID(ctx, org.DefaultID)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(migrated.OCIRepositoryRevision).To(BeZero())
+			newID := uuid.New()
+			Expect(testutil.CreateTestOrganization(ctx, orgStore, newID)).To(Succeed())
+			created, err := orgStore.GetByID(ctx, newID)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(created.OCIRepositoryRevision).To(BeZero())
+		})
+
 		It("When initial migration runs, it should seed the default catalog for the default organization", func() {
 			catalog, err := catalogStore.Get(ctx, store.NullOrgId, domain.DefaultCatalogName)
 			Expect(err).ToNot(HaveOccurred())

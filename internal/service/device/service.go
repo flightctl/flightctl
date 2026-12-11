@@ -121,6 +121,8 @@ type RenderedDeviceOptions struct {
 	// ExpectedOwner rejects output rendered for a different owner. An empty string expects a standalone device.
 	ExpectedOwner     *string
 	CapabilityRecheck bool
+	// ExpectedOCIRepositoryRevision guards the Repository inputs used for rendering.
+	ExpectedOCIRepositoryRevision *int64
 	// Nil preserves OCI associations; a supplied slice replaces them on publication.
 	OCIRepositoryAssociations *[]string
 }

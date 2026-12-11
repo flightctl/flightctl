@@ -4,10 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/flterrors"
+	"github.com/flightctl/flightctl/internal/instrumentation/metrics/worker"
 	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
@@ -17,6 +21,8 @@ import (
 	"github.com/flightctl/flightctl/internal/worker_client"
 	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus"
+	promtest "github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
@@ -635,6 +641,61 @@ func TestDispatchTasks_EnrollmentHookNotifyUsesWorkerContext(t *testing.T) {
 	err = handler(context.Background(), payload, "entry-123", mockConsumer, log)
 	require.NoError(t, err)
 	mockConsumer.AssertExpectations(t)
+}
+
+func TestDispatchTasksRetriesStaleOCISelection(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	orgID := uuid.New()
+	const name = "revision-retry"
+	event := createTestEventWithAnnotations(domain.DeviceKind, domain.EventReasonDeltaGenerationCompleted, name,
+		map[string]string{domain.EventAnnotationDeltaGeneration: "5"})
+	payload, err := json.Marshal(worker_client.EventWithOrgId{OrgId: orgID, Event: event})
+	require.NoError(t, err)
+	devices := deviceservice.NewMockService(ctrl)
+	repos := repositoryservice.NewMockService(ctrl)
+	device := &domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr(name), Generation: lo.ToPtr(int64(5))}, Spec: &domain.DeviceSpec{}}
+	consumer := &MockConsumer{}
+	consumer.On("Complete", mock.Anything, "attempt-1", payload,
+		mock.MatchedBy(func(err error) bool { return errors.Is(err, flterrors.ErrOCIRepositoryRevisionConflict) })).Return(nil).Once()
+	consumer.On("Complete", mock.Anything, "attempt-2", payload, nil).Return(nil).Once()
+	logic := NewDeviceRenderLogic(logrus.New(), devices, repos, nil, nil, newTestKVStore(), &config.Config{})
+	metrics := worker.NewWorkerCollector(t.Context(), logrus.New(), &config.Config{}, nil)
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(metrics)
+	handler := TaskConsumer{DeviceRenderer: logic, EventSvc: eventservice.NewMockService(ctrl), WorkerMetrics: metrics}.dispatch()
+	for _, tc := range []struct {
+		entry    string
+		revision int64
+		result   domain.Status
+	}{
+		{"attempt-1", 0, domain.NewFailureStatus(409, "StaleOCIRepositoryRevision", "selection inputs changed")},
+		{"attempt-2", 1, domain.StatusOK()},
+	} {
+		options := deviceservice.RenderedDeviceOptions{
+			ExpectedGeneration: lo.ToPtr(int64(5)), ExpectedOwner: lo.ToPtr(""),
+			ExpectedOCIRepositoryRevision: lo.ToPtr(tc.revision), OCIRepositoryAssociations: lo.ToPtr([]string(nil)),
+		}
+		gomock.InOrder(
+			devices.EXPECT().GetDevice(gomock.Any(), orgID, name).Return(device, domain.StatusOK()),
+			repos.EXPECT().GetOCIRepositoryRevision(gomock.Any(), orgID).Return(tc.revision, domain.StatusOK()),
+			devices.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, name, int64(5), device.Spec).Return(common.RepositoryRefsReplaced, domain.StatusOK()),
+			repos.EXPECT().GetOCIRepositoryRevision(gomock.Any(), orgID).Return(tc.revision, domain.StatusOK()),
+			devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), "", gomock.Any(), false, gomock.Any(), options).Return(tc.result),
+		)
+		err := handler(t.Context(), payload, tc.entry, consumer, logrus.New())
+		if deviceservice.IsOCIRepositoryRevisionConflict(tc.result) {
+			require.ErrorIs(t, err, flterrors.ErrOCIRepositoryRevisionConflict)
+		} else {
+			require.NoError(t, err)
+		}
+	}
+	consumer.AssertExpectations(t)
+	require.NoError(t, promtest.GatherAndCompare(registry, strings.NewReader(`
+# HELP flightctl_worker_messages_processed_total Total number of messages processed by final outcome
+# TYPE flightctl_worker_messages_processed_total counter
+flightctl_worker_messages_processed_total{status="queued_for_retry"} 1
+flightctl_worker_messages_processed_total{status="success"} 1
+`), "flightctl_worker_messages_processed_total"))
 }
 
 func TestDispatchTasks_WithNilMetrics(t *testing.T) {

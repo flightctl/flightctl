@@ -76,6 +76,14 @@ func (_d *TracedService) DeleteRepository(ctx context.Context, orgId uuid.UUID, 
 	return s1
 }
 
+func (_d *TracedService) GetOCIRepositoryRevision(ctx context.Context, orgID uuid.UUID) (i1 int64, s1 domain.Status) {
+	ctx, span := startSpan(ctx, "GetOCIRepositoryRevision")
+
+	i1, s1 = _d.inner.GetOCIRepositoryRevision(ctx, orgID)
+	endSpan(span, s1)
+	return i1, s1
+}
+
 func (_d *TracedService) GetRepository(ctx context.Context, orgId uuid.UUID, name string) (rp1 *domain.Repository, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "GetRepository")
 

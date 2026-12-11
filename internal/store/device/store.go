@@ -298,6 +298,7 @@ type DeviceApplyFunc func(m *DeviceMutation) error
 type mutateConfig struct {
 	withTimestamp                        bool
 	withStoredRendered                   bool
+	expectedOCIRepositoryRevision        *int64
 	allowDecommissionManagedLabelCleanup bool
 	preserveOmittedManagedLabels         bool
 	explicitLabelRemovalPaths            map[string]struct{}
@@ -320,6 +321,11 @@ func WithStoredRendered() MutateOption {
 		c.withTimestamp = true
 		c.withStoredRendered = true
 	}
+}
+
+// WithExpectedOCIRepositoryRevision guards the write against changed OCI selection inputs.
+func WithExpectedOCIRepositoryRevision(expected int64) MutateOption {
+	return func(c *mutateConfig) { c.expectedOCIRepositoryRevision = &expected }
 }
 
 // WithDecommissionManagedLabelCleanup allows decommission to remove all labels
@@ -909,6 +915,12 @@ func (s *DeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, 
 		previous = nil
 	}
 
+	checkOCIRevision := func(txCtx context.Context, orgID uuid.UUID) error {
+		if cfg.expectedOCIRepositoryRevision == nil {
+			return nil
+		}
+		return store.CheckOCIRepositoryRevision(txCtx, s.dbHandler, orgID, *cfg.expectedOCIRepositoryRevision)
+	}
 	var storedRendered func() (*DeviceRendered, error)
 	hooks := store.MutateHooks[domain.Device]{
 		Wrap: func(device *domain.Device) store.ResourceMutation[domain.Device] {
@@ -916,11 +928,14 @@ func (s *DeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, 
 		},
 		PersistCreate: func(ctx context.Context, orgId uuid.UUID, m store.ResourceMutation[domain.Device]) (*domain.Device, error) {
 			dm := m.(*DeviceMutation)
-			if !dm.hasReferenceUpdates() {
+			if !dm.hasReferenceUpdates() && cfg.expectedOCIRepositoryRevision == nil {
 				return s.Create(ctx, orgId, dm.Device, dm.Rendered)
 			}
 			var created *domain.Device
 			err := s.inMutationTransaction(ctx, func(txCtx context.Context) error {
+				if err := checkOCIRevision(txCtx, orgId); err != nil {
+					return err
+				}
 				var createErr error
 				if created, createErr = s.Create(txCtx, orgId, dm.Device, dm.Rendered); createErr != nil {
 					return createErr
@@ -934,11 +949,14 @@ func (s *DeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, 
 		},
 		PersistUpdate: func(ctx context.Context, orgId uuid.UUID, _ string, before *domain.Device, m store.ResourceMutation[domain.Device]) (bool, error) {
 			dm := m.(*DeviceMutation)
-			if !dm.hasReferenceUpdates() {
+			if !dm.hasReferenceUpdates() && cfg.expectedOCIRepositoryRevision == nil {
 				return s.update(ctx, orgId, before, dm.Device, dm.Rendered, dm.PreserveGeneration, cfg)
 			}
 			retry := false
 			err := s.inMutationTransaction(ctx, func(txCtx context.Context) error {
+				if err := checkOCIRevision(txCtx, orgId); err != nil {
+					return err
+				}
 				var updateErr error
 				if retry, updateErr = s.update(txCtx, orgId, before, dm.Device, dm.Rendered, dm.PreserveGeneration, cfg); updateErr != nil {
 					return updateErr

@@ -18,6 +18,7 @@ var (
 	ErrLabelSyncConflict                   = errors.New("label key is already reserved by a mapping")
 	ErrManagedLabelConflict                = errors.New("cannot edit a managed label owned by a mapping")
 	ErrResourceVersionConflict             = errors.New("the object has been modified; please apply your changes to the latest version and try again")
+	ErrOCIRepositoryRevisionConflict       = errors.New("OCI Repository selection inputs changed during rendering")
 	ErrIllegalResourceVersionFormat        = errors.New("resource version does not match the required integer format")
 	ErrNoRowsUpdated                       = errors.New("no rows were updated; assuming resource version was updated or resource was deleted")
 	ErrFieldSelectorSyntax                 = errors.New("invalid field selector syntax")
