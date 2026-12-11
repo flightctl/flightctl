@@ -87,9 +87,26 @@ func TestDecodeRequestAcceptsWellFormedRequests(t *testing.T) {
 				Journal: &devicelogs.JournalParams{}},
 		},
 		{
+			name: "When the service sets a line cap it should decode",
+			req: func() *wirepb.LogRequest {
+				r := journalArm(&wirepb.JournalParams{})
+				r.MaxLines = proto.Int64(1000)
+				return r
+			}(),
+			want: devicelogs.Params{Source: "journal", Journal: &devicelogs.JournalParams{}, MaxLines: 1000},
+		},
+		{
 			name: "When the source arm names a file it should decode its path",
-			req:  fileArm("/var/log/messages"),
-			want: devicelogs.Params{Source: "file", File: &devicelogs.FileParams{Path: "/var/log/messages"}},
+			req: func() *wirepb.LogRequest {
+				r := fileArm("/var/log/flightctl-agent.log")
+				r.TailLines = proto.Int64(2)
+				return r
+			}(),
+			want: devicelogs.Params{
+				Source:    "file",
+				TailLines: 2,
+				File:      &devicelogs.FileParams{Path: "/var/log/flightctl-agent.log"},
+			},
 		},
 	}
 
@@ -126,13 +143,22 @@ func TestDecodeRequestRejectsIllFormedRequests(t *testing.T) {
 			want: "journal parameters are absent",
 		},
 		{
-			name: "When a limit this build does not honour is sent it should be rejected rather than ignored",
+			name: "When the line cap is zero it should be rejected rather than read as no cap",
 			req: func() *wirepb.LogRequest {
 				r := journalArm(&wirepb.JournalParams{})
-				r.MaxLines = proto.Int64(500)
+				r.MaxLines = proto.Int64(0)
 				return r
 			}(),
-			want: `"max_lines" is not implemented`,
+			want: `"max_lines" must be at least 1`,
+		},
+		{
+			name: "When the line cap is negative it should be rejected",
+			req: func() *wirepb.LogRequest {
+				r := journalArm(&wirepb.JournalParams{})
+				r.MaxLines = proto.Int64(-1)
+				return r
+			}(),
+			want: `"max_lines" must be at least 1`,
 		},
 		{
 			name: "When an offset accompanies a follow it should be rejected",
@@ -285,6 +311,14 @@ func TestEncodeRequestRoundTripsThroughTheDecoder(t *testing.T) {
 			params: devicelogs.Params{
 				Source:  devicelogs.SourceJournal,
 				Journal: &devicelogs.JournalParams{SinceSeconds: 900},
+			},
+		},
+		{
+			name: "a journal read with the service's line cap",
+			params: devicelogs.Params{
+				Source:   devicelogs.SourceJournal,
+				MaxLines: devicelogs.DefaultMaxLines,
+				Journal:  &devicelogs.JournalParams{},
 			},
 		},
 		{

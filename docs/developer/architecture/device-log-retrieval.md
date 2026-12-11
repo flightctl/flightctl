@@ -101,7 +101,7 @@ status-rewriting mechanism is invented.
 
 The agent's `result.status.reason` maps onto these as a **string identity for
 every shared name**. The one exception is `MethodNotSupported`, which means "I
-do not implement this method" and which a caller reads as a verdict about the
+do not implement this" and which a caller reads as a verdict about the
 device, so it becomes `CapabilityUnsupported`.
 
 `Cancelled` is not in the table. By the time the agent confirms a cancel the
@@ -116,8 +116,6 @@ never upgraded into a success either: an absent or unrecognised reason is
   refuses both** with `RetrievalFailed`, so they reach a caller as 502. The
   parameters are part of the API and are checked as such; the retrieval
   behind them is not implemented.
-- **There is no service line cap and no response byte ceiling.** Nothing sets
-  `truncated`, and `ResponseTooLarge` is mapped but unreachable.
 - **`DeviceBusy` comes from the owning replica's inbound request stream being
   full**, which is the only admission bound that exists; there is no
   per-device concurrency limit.
@@ -149,7 +147,7 @@ versions would order `1.5.0-rc1` *below* `1.5.0` and refuse the very builds
 that introduce the feature.
 
 Registration presence is deliberately not consulted. A live link proves the
-agent speaks the link protocol and says nothing about which methods it
+agent speaks the link protocol and says nothing about which arms it
 implements, and registration absence cannot separate a too-old agent from one
 that is merely offline.
 
@@ -157,6 +155,72 @@ After dispatch there is a second route to the same reason: a connected agent
 that answers the `log` arm with `METHOD_NOT_SUPPORTED` also maps to `501
 CapabilityUnsupported`. Both routes mean the same thing to a caller — this
 device cannot serve logs, upgrade its agent.
+
+## Result limits
+
+Two limits bound a response, and they differ in every way that matters to a
+caller.
+
+### The line cap
+
+`service.deviceLogs.maxLines` caps how many **rendered logical content lines**
+one request returns. **The default is 1000.** It is the only user-visible
+limit on a log response that a deployment chooses; the Helm value is
+`api.deviceLogs.maxLines`.
+
+Reaching it is a **success**. The final content record is marked
+`"truncated": true`, the result is `OK`, and no terminal record appears. The
+cap is carried to the agent on every request as the `max_lines` member, so
+changing it takes effect on the next request and reaches no device until one
+is made.
+
+The cap applies **at the window's own anchor**, so a page keeps the shape the
+caller asked for:
+
+| Request | Window | What the cap removes |
+|---|---|---|
+| `tailLines=N` | end-anchored | the oldest lines of the window |
+| `tailLines=N&lineOffset=K` | end-anchored at the offset | the oldest lines of the window |
+| `lineOffset=K` alone | head-anchored | the newest lines of the remainder |
+| neither | head-anchored | the newest lines of the result |
+
+`truncated` means the cap, and only the cap, is why the page stops where it
+does. A page shortened because the filtered result ran out is not truncated,
+and neither is one that happens to land exactly on the cap. The agent
+distinguishes the two by collecting one line beyond the capped window: if that
+line exists the cap bit, and if it does not the result was simply that long.
+Collecting it is the whole extra cost — a `tailLines=5000` request under a cap
+of 1000 scans for 1001 lines, not 5000.
+
+### The response byte ceiling
+
+A single response may not carry more than a fixed **100 MiB — 104,857,600
+bytes — of log text**. Unlike the line cap it is:
+
+- **A failure, not a truncation.** Crossing it ends the request with
+  `ResponseTooLarge` — 413 before the header, the in-band terminal record
+  after it. `truncated` is never set for it and the result never carries `OK`.
+- **Not configurable, and not a request parameter.** There is no
+  byte-denominated member in the schema at all, and no way for a caller to
+  set, raise or lower the ceiling. Such a query parameter is rejected as
+  unknown rather than ignored.
+- **Per response.** Separate requests each get the whole ceiling; it is never
+  summed across them, across a link or across a device.
+- **Counted on log text only** — exactly the bytes of the `content` members.
+  Envelopes, field tags, length prefixes, the flags and the terminal result
+  cost nothing against it, so a caller predicts it from the logs they asked
+  for rather than from how the transport frames them. Input the agent scanned
+  and discarded, and lines the window or the cap removed, are not counted
+  either.
+- **Exact and inclusive at its boundary.** Exactly the ceiling is within it;
+  only a response that would exceed it fails. A response is never cut mid-rune
+  to land on it, and the record that would cross it is not delivered in part.
+
+Both ends enforce it and both report the same reason, so which one counts
+first is invisible to a caller. The agent checks the page it assembled before
+sending anything, which is why this failure is normally pre-header; the
+service counts what it receives, because that is where the returned
+representation is actually produced.
 
 ## Invocation
 
@@ -332,6 +396,13 @@ success, and there is no byte-based truncation on this path.
 The scan budget ends at scan **completion**, not at first output. It is not a
 follow lifetime and not an inactivity timer.
 
+None of these is the byte ceiling, and the working buffer in particular must
+not be read as one: it sits *above* the ceiling so that a legitimate
+maximum-size response is never refused by the agent's own scratch space, it
+bounds what was scanned rather than what is returned, and it is a compiled
+constant rather than a figure a caller can predict. The ceiling is the limit
+a caller is told about; these three are sizing.
+
 ## Over the agent link
 
 The arm is `log`: one `request` from the service, zero or more
@@ -347,11 +418,17 @@ instant has one accepted spelling, an RFC 3339 UTC instant with a literal `Z`
 offset and microsecond precision.
 
 Three structural rules are rejections rather than silent precedence, because
-each would otherwise answer a question the caller did not ask: the source
-object must match `source`, `sinceSeconds` and `sinceTime` are mutually
-exclusive, and `lineOffset` may not accompany `follow`. Unknown members are
-rejected rather than ignored, which is what keeps a byte-denominated limit
-from returning under a new name and being quietly discarded.
+each would otherwise answer a question the caller did not ask: exactly one
+source arm is set, at most one lower bound is stated, and `line_offset` may
+not accompany `follow`. The first two are structural in the schema and
+refused on the encoded bytes before the decode, so a request setting both
+arms of either oneof is rejected rather than silently resolved last-wins.
+
+`max_lines` is the one member a caller never writes. The service sets it from
+`service.deviceLogs.maxLines` on every request it originates, and the agent
+applies it because that is the only place the cap can be enforced without
+transferring the lines it removes first. It is line-denominated, and the
+schema defines no byte-denominated member at all.
 
 **This build serves the journal source and finite snapshots only.** `follow`
 and `source: "file"` decode — they are part of the schema — and are then
@@ -393,25 +470,25 @@ on the originator's own side instead, with `RetrievalFailed` and "link ended
 before a result was received". A receiver can therefore see a partial page
 followed by a failure, or by nothing further from the agent at all. **Content
 is incomplete until a terminal `OK` arrives** — `OK` is the only statement
-that the whole page was delivered, and no count of `data` messages stands in
+that the whole page was delivered, and no count of content chunks stands in
 for it.
 
-Each line is written with its terminator, so a message ends on a newline
-boundary and no reader buffers waiting for one. Chunk capacity is a compiled-in
-constant inside the agent — 32 KiB of decoded text — and is **not** a result
-limit: a larger snapshot is more messages and the same snapshot. It is sized
-against the *escaped* form, because a JSON string expands under escaping by up
-to six bytes per input byte for a control character written as `\u00XX`; six
-times 32 KiB leaves the envelope comfortable room inside the 256 KiB composing
-bound.
+Each line is written with its terminator, so a chunk ends on a newline
+boundary and no reader buffers waiting for one. Chunk capacity is a
+compiled-in constant inside the agent — 32 KiB of log text — and is **not** a
+result limit: a larger snapshot is more chunks and the same snapshot. A
+protobuf string is length-delimited UTF-8, so content costs its own bytes
+plus a tag and a length varint and nothing expands under escaping; 32 KiB
+therefore sits an order of magnitude below the 256 KiB composing bound,
+leaving the envelope's own members room many times over.
 
 A single logical line longer than one chunk is the exception: it is split
-across messages on a UTF-8 rune boundary, never mid-code-point, and the message
+across chunks on a UTF-8 rune boundary, never mid-code-point, and the chunk
 carrying its first part does not end with a newline, which is how a
-continuation is marked. Message boundaries are invisible either way — the lines
+continuation is marked. Chunk boundaries are invisible either way — the lines
 a caller reconstitutes are the lines the source rendered.
 
-An empty selection sends no `data` message at all. The `OK` alone says the
+An empty selection sends no content chunk at all. The `OK` alone says the
 filtered result was empty, which a zero-length content message would say no
 more clearly and a reader would have to tell apart from a flag-only one.
 

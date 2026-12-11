@@ -11,6 +11,7 @@ import (
 	"time"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agentlink/devicelogs"
 	authprovider "github.com/flightctl/flightctl/internal/auth/provider"
 	"github.com/flightctl/flightctl/internal/config/ca"
 	deltaconfig "github.com/flightctl/flightctl/internal/delta_worker/config"
@@ -151,6 +152,20 @@ type svcConfig struct {
 	RateLimit              *RateLimitConfig `json:"rateLimit,omitempty"`
 	TPMCAPaths             []string         `json:"tpmCAPaths,omitempty"`
 	HealthChecks           *HealthChecks    `json:"healthChecks,omitempty"`
+	DeviceLogs             *DeviceLogs      `json:"deviceLogs,omitempty"`
+}
+
+// DeviceLogs holds the settings for device log retrieval.
+type DeviceLogs struct {
+	// MaxLines caps how many rendered logical content lines one request
+	// returns. Reaching it is a success: the response ends with its final
+	// record marked truncated, not with an error.
+	//
+	// It is the only user-visible limit on a log response that a deployment
+	// chooses. The response byte ceiling is fixed and the link's own budgets
+	// are compiled in; neither is configurable, and neither may be presented
+	// to an operator as though it were.
+	MaxLines int64 `json:"maxLines,omitempty"`
 }
 
 // HealthChecks holds health check endpoint configuration.
@@ -1203,6 +1218,7 @@ func NewDefault(opts ...ConfigOption) *Config {
 			EventRetentionPeriod:   util.Duration(7 * 24 * time.Hour), // 1 week
 			AlertPollingInterval:   util.Duration(1 * time.Minute),
 			RenderedWaitTimeout:    util.Duration(2 * time.Minute),
+			DeviceLogs:             &DeviceLogs{MaxLines: devicelogs.DefaultMaxLines},
 			HealthChecks: &HealthChecks{
 				Enabled:          true,
 				ReadinessPath:    "/readyz",
@@ -1770,6 +1786,13 @@ func Validate(cfg *Config) error {
 				return fmt.Errorf("invalid ignoreResourceUpdates value: %s", path)
 			}
 		}
+	}
+
+	if cfg.Service != nil && cfg.Service.DeviceLogs != nil && cfg.Service.DeviceLogs.MaxLines < 1 {
+		// Rejected rather than silently restored to the default: a deployment
+		// that wrote 0 meant something by it, and the two readings -- no cap
+		// at all, and the default cap -- are too far apart to pick one.
+		return fmt.Errorf("service.deviceLogs.maxLines must be at least 1, got %d", cfg.Service.DeviceLogs.MaxLines)
 	}
 
 	if cfg.Service != nil && cfg.Service.HealthChecks != nil && cfg.Service.HealthChecks.Enabled {

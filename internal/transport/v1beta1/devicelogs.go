@@ -2,9 +2,12 @@ package transportv1beta1
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
 
 	apiv1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/service/devicelogs"
 	"github.com/flightctl/flightctl/internal/transport"
 )
@@ -32,6 +35,11 @@ const ContentTypeJSONL = "application/jsonl"
 func (h *TransportHandler) GetDeviceLogs(w http.ResponseWriter, r *http.Request, name string, params apiv1beta1.GetDeviceLogsParams) {
 	ctx := r.Context()
 	orgId := transport.OrgIDFromContext(ctx)
+
+	if status := rejectUnknownLogParams(r); status.Code != http.StatusOK {
+		h.SetResponse(w, nil, status)
+		return
+	}
 
 	stream, status := h.devicelogs.GetDeviceLogs(ctx, orgId, name, logRequest(params))
 	if status.Code != http.StatusOK {
@@ -79,6 +87,47 @@ func (h *TransportHandler) GetDeviceLogs(w http.ResponseWriter, r *http.Request,
 			flusher.Flush()
 		}
 	}
+}
+
+// knownLogParams is the closed set of query parameters this endpoint accepts.
+// It is the REST half of the link's unknown-member rule, and both halves
+// exist for the same reason: a parameter nobody reads is indistinguishable
+// from one that was honoured, and the caller finds out only from the answer
+// being the wrong size.
+var knownLogParams = map[string]bool{
+	"source": true, "units": true, "priority": true, "boot": true,
+	"path": true, "follow": true, "tailLines": true, "lineOffset": true,
+	"sinceSeconds": true, "sinceTime": true, "untilTime": true,
+}
+
+// rejectUnknownLogParams refuses a request carrying a parameter this endpoint
+// does not define.
+//
+// It is what keeps a byte-denominated limit from coming back by accident.
+// There is no limitBytes, no maxBytes and nothing like them: the line cap is
+// the deployment's and the byte ceiling is fixed, so a caller who writes one
+// is told it does not exist rather than being given a full-size response and
+// left to infer that it was ignored. Nothing here is specific to those names
+// -- an unknown parameter is refused whatever it is called, which is the only
+// form of the rule that a future member cannot slip past.
+func rejectUnknownLogParams(r *http.Request) domain.Status {
+	for name := range r.URL.Query() {
+		if !knownLogParams[name] {
+			return domain.NewFailureStatus(http.StatusBadRequest, devicelogs.ReasonInvalidParameters,
+				fmt.Sprintf("%q is not a parameter of this endpoint", trimParam(name)))
+		}
+	}
+	return domain.StatusOK()
+}
+
+// trimParam bounds a caller-supplied name placed in a diagnostic, so a
+// refusal never echoes an unbounded string back.
+func trimParam(name string) string {
+	const max = 64
+	if len(name) <= max {
+		return name
+	}
+	return strings.ToValidUTF8(name[:max], "") + "..."
 }
 
 // logRequest maps the query parameters onto the service's request.

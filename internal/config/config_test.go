@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/flightctl/flightctl/internal/agentlink/devicelogs"
 	deltaconfig "github.com/flightctl/flightctl/internal/delta_worker/config"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/util"
@@ -921,4 +922,60 @@ func TestValidatePeriodicLabelMappingScanTaskConfig(t *testing.T) {
 			require.ErrorContains(t, err, tc.wantErrorText)
 		})
 	}
+}
+
+func TestDeviceLogsMaxLines(t *testing.T) {
+	testCases := []struct {
+		name      string
+		deviceLog *DeviceLogs
+		wantErr   bool
+	}{
+		{
+			name:      "When the section is absent it should be accepted and take the default",
+			deviceLog: nil,
+		},
+		{
+			name:      "When the cap is one it should be accepted",
+			deviceLog: &DeviceLogs{MaxLines: 1},
+		},
+		{
+			name:      "When the cap is the default it should be accepted",
+			deviceLog: &DeviceLogs{MaxLines: devicelogs.DefaultMaxLines},
+		},
+		{
+			// Rejected rather than quietly restored: "no cap at all" and "the
+			// default cap" are both readings of a zero, and they are too far
+			// apart to pick one on the deployment's behalf.
+			name:      "When the cap is zero it should be rejected rather than read as no cap",
+			deviceLog: &DeviceLogs{MaxLines: 0},
+			wantErr:   true,
+		},
+		{
+			name:      "When the cap is negative it should be rejected",
+			deviceLog: &DeviceLogs{MaxLines: -1},
+			wantErr:   true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := NewDefault()
+			cfg.Service.DeviceLogs = tc.deviceLog
+
+			err := Validate(cfg)
+			if tc.wantErr {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), "service.deviceLogs.maxLines")
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestDeviceLogsMaxLinesDefault(t *testing.T) {
+	cfg := NewDefault()
+	require.NotNil(t, cfg.Service.DeviceLogs)
+	require.Equal(t, devicelogs.DefaultMaxLines, cfg.Service.DeviceLogs.MaxLines,
+		"the shipped default is the one the design fixed")
 }

@@ -35,6 +35,14 @@ type JournalRequest struct {
 	// LineOffset is an offset in rendered lines: from the end of the result
 	// when TailLines is set, from the head when it is not.
 	LineOffset int64
+	// MaxLines is the service's line cap: the most rendered lines this
+	// snapshot may carry. Zero means unset, which is no cap.
+	//
+	// It is not a filter and it is not an error when it bites. A snapshot the
+	// cap shortened is a successful one that reports Truncated, which is the
+	// whole difference between it and the scan budgets below: those fail the
+	// request rather than return less than was asked for.
+	MaxLines int64
 }
 
 // Validate reports whether the request is one the agent will act on. Every
@@ -69,6 +77,9 @@ func (r *JournalRequest) Validate() error {
 	}
 	if r.LineOffset < 0 {
 		return fmt.Errorf("%w: lineOffset must not be negative, got %d", errors.ErrLogInvalidParameters, r.LineOffset)
+	}
+	if r.MaxLines < 0 {
+		return fmt.Errorf("%w: maxLines must be at least 1, got %d", errors.ErrLogInvalidParameters, r.MaxLines)
 	}
 	return nil
 }
@@ -283,24 +294,57 @@ func (j *Journal) Snapshot(ctx context.Context, req JournalRequest) (*Snapshot, 
 		if err != nil {
 			return nil, err
 		}
+		var window []string
+		var truncated bool
 		if req.TailLines == 0 {
-			return &Snapshot{Lines: HeadWindow(lines, req.LineOffset), Exhausted: true}, nil
+			// The cap is applied to the window afterwards, which costs nothing
+			// extra here because the whole result was collected anyway.
+			window, truncated = CapHeadLines(HeadWindow(lines, req.LineOffset), req.MaxLines)
+		} else {
+			// End-anchored: the lines the cap discards are the oldest ones.
+			window = TailWindow(lines, req.TailLines, req.LineOffset)
+			if req.MaxLines > 0 && int64(len(window)) > req.MaxLines {
+				window, truncated = window[int64(len(window))-req.MaxLines:], true
+			}
 		}
-		return &Snapshot{Lines: TailWindow(lines, req.TailLines, req.LineOffset), Exhausted: true}, nil
+		return &Snapshot{Lines: window, Exhausted: true, Truncated: truncated}, nil
 	}
 
 	// Tail-anchored scan: an entry budget and match filters only.
 	filters := req.filterOptions(bounds, j.maxBufferBytes, false)
 
-	need, ok := addInt64(req.TailLines, req.LineOffset)
+	// The cap narrows the window before the scan rather than after it: the
+	// window is end-anchored, so the lines the cap would discard are the
+	// oldest ones, and collecting them first only to drop them would scan
+	// further back for nothing.
+	tail := req.TailLines
+	capBinds := req.MaxLines > 0 && tail > req.MaxLines
+	if capBinds {
+		tail = req.MaxLines
+	}
+
+	need, ok := addInt64(tail, req.LineOffset)
 	if !ok {
 		return nil, fmt.Errorf("%w: tailLines + lineOffset overflows int64", errors.ErrLogInvalidParameters)
 	}
 
+	// Collect one line beyond the window when the cap binds, purely to learn
+	// whether it bit. Reaching it proves a line older than the window exists,
+	// which is what separates a page the cap shortened from one that is short
+	// because that is all there was. Without the probe the two are the same
+	// observation and `truncated` would have to be guessed from whether the
+	// count landed exactly on the cap.
+	target := need
+	if capBinds {
+		if target, ok = addInt64(need, 1); !ok {
+			return nil, fmt.Errorf("%w: tailLines + lineOffset overflows int64", errors.ErrLogInvalidParameters)
+		}
+	}
+
 	// Collect conservatively: an entry renders to at least one line, so an
-	// entry budget of need can never overshoot the window, and it is exactly
+	// entry budget of target can never overshoot the window, and it is exactly
 	// right whenever no entry renders to more than one line.
-	budget := need
+	budget := target
 	if budget >= j.maxEntryBudget {
 		// Start below the cap, leaving one widening round in hand. Opening at
 		// the cap would make the first round the last one: a window the cap
@@ -315,8 +359,10 @@ func (j *Journal) Snapshot(ctx context.Context, req JournalRequest) (*Snapshot, 
 			return nil, err
 		}
 
-		if int64(len(lines)) >= need {
-			return &Snapshot{Lines: TailWindow(lines, req.TailLines, req.LineOffset)}, nil
+		if int64(len(lines)) >= target {
+			// The probe line was reached, so when the cap binds there is
+			// provably an older line the uncapped window would have carried.
+			return &Snapshot{Lines: TailWindow(lines, tail, req.LineOffset), Truncated: capBinds}, nil
 		}
 		if int64(len(lines)) < budget {
 			// Proof of exhaustion, at entry level and from this one
@@ -331,16 +377,16 @@ func (j *Journal) Snapshot(ctx context.Context, req JournalRequest) (*Snapshot, 
 			// identically -- the same message logged twice in one second is
 			// byte-identical under the short format -- so rendered text is
 			// never entry identity.
-			return &Snapshot{Lines: TailWindow(lines, req.TailLines, req.LineOffset), Exhausted: true}, nil
+			return &Snapshot{Lines: TailWindow(lines, tail, req.LineOffset), Exhausted: true}, nil
 		}
 		if budget >= j.maxEntryBudget {
 			return nil, fmt.Errorf("%w: entry budget %d reached after %d rounds with %d of %d rendered lines",
-				errors.ErrLogScanIncomplete, budget, round, len(lines), need)
+				errors.ErrLogScanIncomplete, budget, round, len(lines), target)
 		}
 
-		budget = widen(budget, int64(len(lines)), need, j.maxEntryBudget)
+		budget = widen(budget, int64(len(lines)), target, j.maxEntryBudget)
 		if j.log != nil {
-			j.log.Debugf("Journal scan widening to %d entries after round %d yielded %d of %d rendered lines", budget, round, len(lines), need)
+			j.log.Debugf("Journal scan widening to %d entries after round %d yielded %d of %d rendered lines", budget, round, len(lines), target)
 		}
 	}
 }

@@ -213,6 +213,42 @@ one concurrent writer, so each side runs one reader, one writer, one
 supervisor and one worker per active request. The reader never waits on
 application work — it hands off through bounded, non-blocking offers.
 
+### Queues and backpressure
+
+Every retrieval on a device shares one connection, so an unread socket is
+unread for every request at once. Three bounded queues keep one request's
+slowness from reaching its siblings, and their failure scopes differ.
+
+| Queue | Capacity | Full means |
+|---|---|---|
+| Per-request **inbound** queue, on the originating side | 32, last slot reserved for the terminal result | That request's consumer is not keeping up. It is cancelled on the link and fails with `RetrievalFailed`; **the connection stays open** |
+| Per-request **output** queue, on the responding side | 32, last slot reserved for the terminal result | The link cannot yet carry this request's output. Its worker **waits**, which is how it is made to stop reading its source rather than accumulate |
+| Per-link **control** queue | 64 unreserved, plus one reserved slot per request | Unreachable by construction. A cancel or a cleanup always fits in its request's reserved slot; failing anyway is an **unrecoverable link-scoped fault** that closes the connection |
+
+All three are compiled implementation constants, not service settings, and
+**none of them shortens a successful result**. Log data is never silently
+dropped and a request is never quietly shortened into a success. A quiet or
+empty queue is not a stalled one.
+
+**Sending is fair.** The single writer takes one message per turn from each
+request with output pending, so one high-volume retrieval cannot starve a
+low-volume sibling indefinitely. Fairness is an ordering discipline only: it
+bounds how many of another request's messages may be interposed before yours
+and bounds nothing in wall-clock terms. When the transport stalls the rotation
+keeps its turn order and every request waits together. There is no credit
+scheme, no per-request window and no negotiated share.
+
+Within one request, order is absolute: a terminal result never overtakes
+content that request already queued. Control actions are the deliberate
+exception — a cancel is queued ahead of the rotation, because queueing it
+behind the backlog it exists to stop is the one place it could not work.
+
+Two failures escape the per-request scope and are labelled as escalations:
+control-queue exhaustion, and an unrecoverable write fault. The library is
+explicit that a timed-out write corrupts the connection and all later writes
+fail, so one writer and one socket means that failure fails **every** request
+on the link.
+
 **Liveness** is native Ping/Pong driven by elapsed time on the connection,
 never by application data, so an indefinitely quiet session stays alive. The
 Pong-wait is armed from the *successful return* of the Ping's `WriteControl`,

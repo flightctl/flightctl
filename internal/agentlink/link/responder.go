@@ -1,6 +1,7 @@
 package link
 
 import (
+	"context"
 	"errors"
 
 	"github.com/flightctl/flightctl/internal/agentlink/protocol"
@@ -13,11 +14,21 @@ type responder struct {
 	endpoint *Endpoint
 	key      requestKey
 	state    *requestState
+	// ctx is the request's own context. Data waits on it rather than on the
+	// link's, so backpressure on a cancelled request ends with the request.
+	ctx context.Context
 }
 
 var errOutcomeFixed = errors.New("link: request outcome is already fixed")
 
-// Data enqueues one non-terminal response for this request.
+// Data enqueues one non-terminal response for this request, waiting for room
+// in this request's output queue if there is none.
+//
+// Waiting is the designed behaviour and not a fallback: a bounded output
+// queue is how a worker is made to stop reading its source rather than
+// accumulate output the link cannot yet carry. It waits only on its own
+// request -- a sibling's queue being full is not this one's concern, and the
+// reader never reaches this path at all.
 //
 // Content and result are distinct arms, so a failing outcome can never arrive
 // fused to payload bytes; EncodeResponse refuses a terminal result outright.
@@ -32,7 +43,7 @@ func (r *responder) Data(resp *wirepb.Response) error {
 	if err != nil {
 		return err
 	}
-	return r.endpoint.admitDataEnqueue(r.state, data)
+	return r.endpoint.enqueueBlocking(r.ctx, r.key, r.state, data)
 }
 
 // Result fixes this request's outcome. Only the first call takes effect.

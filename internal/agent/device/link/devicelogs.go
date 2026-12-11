@@ -57,7 +57,7 @@ const MaxConcurrentSnapshots = 4
 // asked to take the requester role for one of these arms.
 func Handlers(journal *logs.Journal, logger *log.PrefixLogger) map[protocol.Arm]link.Handler {
 	return map[protocol.Arm]link.Handler{
-		protocol.ArmLog: deviceLogsHandler(journal, logger),
+		protocol.ArmLog: deviceLogsHandler(journal, logger, devicelogs.ResponseByteCeiling),
 	}
 }
 
@@ -67,7 +67,13 @@ func Handlers(journal *logs.Journal, logger *log.PrefixLogger) map[protocol.Arm]
 // observes a sibling, and returns when its context is cancelled. The one thing
 // it shares with its siblings is the admission gate below, which is a count of
 // them and not a view into any one.
-func deviceLogsHandler(journal *logs.Journal, logger *log.PrefixLogger) link.Handler {
+//
+// ceiling is a parameter rather than a reference to the constant so that the
+// behaviour at the boundary can be exercised without composing a hundred
+// mebibytes of log text to do it. There is exactly one production caller and
+// it passes devicelogs.ResponseByteCeiling: the ceiling remains fixed, and
+// nothing outside this package can choose another.
+func deviceLogsHandler(journal *logs.Journal, logger *log.PrefixLogger, ceiling int64) link.Handler {
 	// One gate per handler, which is one gate per agent: the manager builds
 	// this allowlist once and shares it unchanged across every link it opens,
 	// so the device's snapshot concurrency is bounded over the agent's life
@@ -139,12 +145,28 @@ func deviceLogsHandler(journal *logs.Journal, logger *log.PrefixLogger) link.Han
 			return
 		}
 
+		// The byte ceiling is evaluated on what is about to be returned, and
+		// only on that: the candidate entries the scan read and discarded,
+		// the lines dropped by lineOffset and the lines the cap removed were
+		// never part of this response and are not charged to it. Because the
+		// page is assembled before the first byte goes out, the ceiling is
+		// always reached before any content is sent, and the caller gets an
+		// HTTP status rather than a prefix of a response it must not read as
+		// a success.
+		if total := contentBytes(snapshot.Lines); total > ceiling {
+			logger.Debugf("Agent link: %s request %s exceeds the byte ceiling at %d bytes", req.Arm, req.ID, total)
+			respond(out, logger, protocol.CodeResponseTooLarge,
+				fmt.Sprintf("the response would carry %d bytes of log text, and the maximum is %d",
+					total, ceiling))
+			return
+		}
+
 		// The page is assembled before the first byte is sent, so a failure
 		// above is always a pre-content failure and arrives as a result with
 		// no data in front of it. Delivery from here is best effort and
 		// carries no such guarantee: chunks already handed to the link have
 		// been seen, so only the OK below says the page was delivered whole.
-		if err := emitContent(out, snapshot.Lines); err != nil {
+		if err := emitContent(out, snapshot.Lines, snapshot.Truncated); err != nil {
 			// The link could not carry the content. Try to say so for this one
 			// request; if that write fails too the link is ending, and the
 			// originator fixes this request's outcome on its own side rather
@@ -172,6 +194,7 @@ func journalRequest(p *devicelogs.Params) logs.JournalRequest {
 		SinceTime:    p.Journal.SinceTime,
 		UntilTime:    p.Journal.UntilTime,
 		TailLines:    p.TailLines,
+		MaxLines:     p.MaxLines,
 	}
 	if p.LineOffset != nil {
 		req.LineOffset = *p.LineOffset
@@ -233,16 +256,43 @@ func respond(out link.Responder, logger *log.PrefixLogger, code protocol.Code, m
 // An empty snapshot sends no content at all. The result alone says the
 // filtered selection was empty, which a zero-length content chunk would say
 // no more clearly and a reader would have to distinguish from a flag-only one.
-func emitContent(out link.Responder, lines []string) error {
+//
+// truncated marks the line cap, and it rides on the final message rather than
+// on each one: the flag means "this is the last content you will get and
+// there was more", which is only true once. A truncated snapshot still ends
+// with an OK result -- the cap is a successful outcome, not a failure, and
+// the flag is the whole of what distinguishes it from an untruncated one.
+func emitContent(out link.Responder, lines []string, truncated bool) error {
 	var buf strings.Builder
+
+	// One chunk of lookahead, so the flag lands on the message that turns out
+	// to be last. Which one that is cannot be known when it is built -- the
+	// buffer fills on a boundary the content chooses, not on the final line --
+	// and sending each chunk as it is built would leave the flag with nowhere
+	// to go whenever the content divides evenly. Holding one chunk costs
+	// ContentChunkBytes and no more.
+	var held string
+	haveHeld := false
+
+	send := func(content string, last bool) error {
+		return out.Data(devicelogs.EncodeResponse(devicelogs.Payload{
+			Content:   content,
+			Truncated: truncated && last,
+		}))
+	}
 
 	flush := func() error {
 		if buf.Len() == 0 {
 			return nil
 		}
-		resp := devicelogs.EncodeResponse(devicelogs.Payload{Content: buf.String()})
+		if haveHeld {
+			if err := send(held, false); err != nil {
+				return err
+			}
+		}
+		held, haveHeld = buf.String(), true
 		buf.Reset()
-		return out.Data(resp)
+		return nil
 	}
 
 	for _, line := range lines {
@@ -269,7 +319,35 @@ func emitContent(out link.Responder, lines []string) error {
 		}
 	}
 
-	return flush()
+	if err := flush(); err != nil {
+		return err
+	}
+	if !haveHeld {
+		return nil
+	}
+	return send(held, true)
+}
+
+// contentBytes is what this snapshot will cost against the byte ceiling: the
+// decoded log text, counted as the reader will reconstitute it.
+//
+// Each line is charged its own bytes plus the terminator that will be sent
+// with it, because that terminator is part of the content field and the
+// ceiling counts content. Nothing else is charged -- not the message
+// envelopes, not the member names, and not the escaping, which can multiply
+// a control character sixfold on the wire and would otherwise make the
+// ceiling depend on how the transport spells the text rather than on how much
+// of it there is.
+//
+// The sum cannot overflow and is not guarded against it: every line is a
+// string already held in memory, so the total is bounded by the size of the
+// address space and reaches nowhere near the width of an int64.
+func contentBytes(lines []string) int64 {
+	var total int64
+	for _, line := range lines {
+		total += int64(len(line)) + 1
+	}
+	return total
 }
 
 // runeBoundary returns the largest offset at or below max that starts a rune,
