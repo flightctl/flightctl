@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/flightctl/flightctl/internal/domain"
@@ -68,6 +69,27 @@ func TestOCISelectionChanged(t *testing.T) {
 	}
 	withAuth := base
 	withAuth.OciAuth = auth(t, "reader", "old-password")
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"Repository type", `{"type":42}`},
+		{"OCI spec", `{"type":"oci","registry":42}`},
+		{"OCI authentication", `{"type":"oci","registry":"quay.io","namespace":"team","ociAuth":{"authType":"docker","password":42}}`},
+		{"OCI password", `{"type":"oci","registry":"quay.io","namespace":"team","ociAuth":{"authType":"docker","username":"reader","password":"enc:v1:missing-key:AA=="}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			malformed := &domain.Repository{}
+			require.NoError(t, json.Unmarshal([]byte(tc.raw), &malformed.Spec))
+			valid := makeRepo(t, withAuth)
+			changed, err := ociSelectionChanged(t.Context(), malformed, valid)
+			require.NoError(t, err)
+			require.True(t, changed, "unreadable stored input should invalidate selection")
+			changed, err = ociSelectionChanged(t.Context(), valid, malformed)
+			require.Error(t, err, "unreadable replacement input should be rejected")
+			require.False(t, changed)
+		})
+	}
 	gitRepo := &domain.Repository{}
 	require.NoError(t, gitRepo.Spec.FromGitRepoSpec(domain.GitRepoSpec{Type: domain.GitRepoSpecType(domain.RepoSpecTypeGit), Url: "https://git.example/repo"}))
 	for _, tc := range []struct {

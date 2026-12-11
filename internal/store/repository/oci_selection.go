@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 
 	"github.com/flightctl/flightctl/internal/domain"
@@ -11,13 +12,14 @@ import (
 )
 
 func ociSelectionChanged(ctx context.Context, before, after *domain.Repository) (bool, error) {
-	oldSpec, err := ociSpec(before)
-	if err != nil {
-		return false, err
-	}
 	newSpec, err := ociSpec(after)
 	if err != nil {
 		return false, err
+	}
+	oldSpec, err := ociSpec(before)
+	if err != nil {
+		// Invalidate selection when replacing or removing unreadable stored inputs.
+		return true, nil
 	}
 	if oldSpec == nil || newSpec == nil {
 		return oldSpec != newSpec, nil
@@ -65,35 +67,40 @@ func ociAuthChanged(ctx context.Context, before, after *domain.OciAuth) (bool, e
 	if before == nil || after == nil {
 		return before != after, nil
 	}
-	oldAuth, err := before.AsDockerAuth()
-	if err != nil {
-		return false, errors.New("decoding Repository OCI authentication")
-	}
 	newAuth, err := after.AsDockerAuth()
 	if err != nil {
 		return false, errors.New("decoding Repository OCI authentication")
 	}
-	if oldAuth.AuthType != newAuth.AuthType || oldAuth.Username != newAuth.Username {
-		return true, nil
+	oldAuth, oldErr := before.AsDockerAuth()
+	if oldErr == nil {
+		if oldAuth.AuthType != newAuth.AuthType || oldAuth.Username != newAuth.Username {
+			return true, nil
+		}
+		if subtle.ConstantTimeCompare([]byte(oldAuth.Password), []byte(newAuth.Password)) == 1 {
+			return false, nil
+		}
 	}
-	if oldAuth.Password == newAuth.Password {
-		return false, nil
-	}
-	oldPassword, err := ociPassword(ctx, oldAuth.Password)
+	newPassword, err := ociPassword(ctx, []byte(newAuth.Password))
 	if err != nil {
 		return false, err
 	}
-	newPassword, err := ociPassword(ctx, newAuth.Password)
-	return oldPassword != newPassword, err
+	if oldErr != nil {
+		return true, nil
+	}
+	oldPassword, err := ociPassword(ctx, []byte(oldAuth.Password))
+	if err != nil {
+		return true, nil
+	}
+	return subtle.ConstantTimeCompare(oldPassword, newPassword) != 1, nil
 }
 
-func ociPassword(ctx context.Context, value string) (string, error) {
-	if !encryption.IsEncrypted([]byte(value)) {
+func ociPassword(ctx context.Context, value []byte) ([]byte, error) {
+	if !encryption.IsEncrypted(value) {
 		return value, nil
 	}
 	plain, _, err := encryption.Decrypt(ctx, encryption.Ciphertext(value))
 	if err != nil {
-		return "", errors.New("decrypting Repository OCI authentication for comparison")
+		return nil, errors.New("decrypting Repository OCI authentication for comparison")
 	}
-	return string(plain), nil
+	return plain, nil
 }

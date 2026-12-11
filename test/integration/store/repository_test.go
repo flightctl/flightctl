@@ -106,10 +106,14 @@ var _ = Describe("RepositoryStore create", func() {
 			Expect(testutil.CreateTestOrganization(ctx, organizationStore, otherOrg)).To(Succeed())
 			expectRevision(orgId, 0)
 			repo := makeOCI("registry-revision")
-			_, _, created, err := repositoryStore.CreateOrUpdate(ctx, orgId, &repo)
+			original, _, created, err := repositoryStore.CreateOrUpdate(ctx, orgId, &repo)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(created).To(BeTrue())
 			expectRevision(orgId, 1)
+			originalAuth, err := original.Spec.AsOciRepoSpec()
+			Expect(err).NotTo(HaveOccurred())
+			originalPassword, err := originalAuth.OciAuth.AsDockerAuth()
+			Expect(err).NotTo(HaveOccurred())
 			_, err = repositoryStore.Create(ctx, orgId, &repo)
 			Expect(err).To(MatchError(flterrors.ErrDuplicateName))
 			expectRevision(orgId, 1)
@@ -117,6 +121,13 @@ var _ = Describe("RepositoryStore create", func() {
 			updated, _, created, err := repositoryStore.CreateOrUpdate(ctx, orgId, &repo)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(created).To(BeFalse())
+			updatedAuth, err := updated.Spec.AsOciRepoSpec()
+			Expect(err).NotTo(HaveOccurred())
+			updatedPassword, err := updatedAuth.OciAuth.AsDockerAuth()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(encryption.IsEncrypted([]byte(originalPassword.Password))).To(BeTrue())
+			Expect(encryption.IsEncrypted([]byte(updatedPassword.Password))).To(BeTrue())
+			Expect(originalPassword.Password == updatedPassword.Password).To(BeFalse(), "the two writes should use different ciphertext for the same password")
 			expectRevision(orgId, 1)
 			masked := makeOCI(*repo.Metadata.Name)
 			maskedSpec, err := masked.Spec.AsOciRepoSpec()
@@ -143,6 +154,43 @@ var _ = Describe("RepositoryStore create", func() {
 			Expect(repositoryStore.Delete(ctx, orgId, *repo.Metadata.Name)).To(BeFalse())
 			expectRevision(orgId, 3)
 			expectRevision(otherOrg, 0)
+		})
+
+		It("When an OCI Repository spec is unreadable it should allow deletion and invalidate selection", func() {
+			repo := makeOCI("unreadable-revision")
+			name := *repo.Metadata.Name
+			_, err := repositoryStore.Create(ctx, orgId, &repo)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(db.WithContext(ctx).Exec("UPDATE repositories SET spec = ?::jsonb WHERE org_id = ? AND name = ?",
+				`{"type":"oci","registry":42}`, orgId, name).Error).To(Succeed())
+
+			Expect(repositoryStore.Delete(ctx, orgId, name)).To(BeTrue())
+			expectRevision(orgId, 2)
+			_, err = repositoryStore.Get(ctx, orgId, name)
+			Expect(err).To(MatchError(flterrors.ErrResourceNotFound))
+		})
+
+		It("When a stored OCI password cannot be decrypted it should allow its replacement and invalidate selection", func() {
+			repo := makeOCI("repair-password")
+			name := *repo.Metadata.Name
+			_, err := repositoryStore.Create(ctx, orgId, &repo)
+			Expect(err).NotTo(HaveOccurred())
+			const unreadable = "enc:v1:missing-key:AA=="
+			_, _, err = encryption.Decrypt(ctx, encryption.Ciphertext(unreadable))
+			Expect(err).To(HaveOccurred())
+			Expect(db.WithContext(ctx).Exec("UPDATE repositories SET spec = jsonb_set(spec, '{ociAuth,password}', to_jsonb(CAST(? AS text))) WHERE org_id = ? AND name = ?",
+				unreadable, orgId, name).Error).To(Succeed())
+
+			_, _, err = repositoryStore.Update(ctx, orgId, &repo)
+			Expect(err).NotTo(HaveOccurred())
+			expectRevision(orgId, 2)
+			updated, err := repositoryStore.Get(ctx, orgId, name)
+			Expect(err).NotTo(HaveOccurred())
+			spec, err := updated.Spec.AsOciRepoSpec()
+			Expect(err).NotTo(HaveOccurred())
+			auth, err := spec.OciAuth.AsDockerAuth()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(decryptString(auth.Password)).To(Equal("test-password"))
 		})
 
 		It("When OCI Repository writes are concurrent it should retain both revision increments", func() {
