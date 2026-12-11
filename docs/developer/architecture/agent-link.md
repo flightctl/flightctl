@@ -281,9 +281,12 @@ against.
 The agent-facing wire is binary; the streams and keys between replicas are
 JSON. The two typed messages that cross that boundary — the request going out
 and each non-terminal response coming back — are therefore rendered with
-`protojson` rather than re-modelled by hand, so the forwarded form is the same
-schema in a different encoding. A hand-written JSON mirror of these messages
-is what would let the two representations drift apart with nothing failing.
+`protojson` rather than re-modelled by hand, so the forwarded form carries the
+same schema the link carries, in a different encoding. A hand-written JSON
+mirror of these messages is what would let the two representations drift apart
+with nothing failing. That choice also changed the shape inside those two
+members; see [Upgrading from the earlier
+preview](#upgrading-from-the-earlier-preview).
 
 The translation happens at the replica boundary and nowhere else. No JSON
 travels inside a WebSocket payload, and no protobuf is written to a key.
@@ -291,6 +294,37 @@ Outcome codes cross as their schema names, so a record stays readable in the
 store and an unrecognised value cannot be mistaken for a defined outcome by
 arriving as a plausible integer; a name this replica does not know reads back
 as the generic failure rather than as a guess.
+
+### Upgrading from the earlier preview
+
+The forwarded request and the records that come back are still JSON, and the
+keys, stream names, record kinds and cancellation path are unchanged. The
+shape inside them is not. The request now carries its arm and its trace
+context under one `request` member, in place of a `method` string beside a
+`params` object. A content record nests its chunk under the arm that produced
+it. An outcome crosses as its schema name. Integer members render as JSON
+strings, which is how `protojson` writes a 64-bit integer.
+
+An old replica therefore cannot read a new replica's forwarded request or its
+records, and a new replica cannot read an old one's. Replicas of both versions
+sharing one key-value store cannot forward log requests to each other
+reliably, so upgrading from the earlier preview is coordinated rather than
+rolling:
+
+1. Stop admitting new log requests.
+2. Let in-flight requests finish, and cancel any long-running follow.
+3. Update every API replica that shares the key-value store together.
+4. Resume log traffic once every replica runs the new format.
+
+Only log requests cross this boundary, so nothing else dispatched over the
+link is affected.
+
+Two other changes arrive in the same revision and are separate from this one.
+The agent-facing wire became binary, which is its own cutover and needs agents
+built from the same revision; see [The JSON preview does not
+interoperate](#the-json-preview-does-not-interoperate). The public
+`GET /api/v1/devices/{name}/logs` response is unchanged — the same path, the
+same parameters and the same newline-delimited JSON.
 
 ### One identifier
 
