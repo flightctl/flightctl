@@ -2379,6 +2379,9 @@ Following continues across log rotation. When the file is renamed and recreated,
 
 Only files under `/var/log` can be read, and only regular text files. A symbolic link inside `/var/log` is followed as long as its target is also inside `/var/log`. The file must be text in UTF-8, UTF-16 or UTF-32 — the last two identified by a byte-order mark — and a file that is not is reported rather than returned with unreadable characters substituted into it.
 
+> [!WARNING]
+> Permitted text files under `/var/log` can contain sensitive or non-log content. The API serves file content without redaction. The agent reads the requested file with its own permissions, not the permissions of the user making the request. Grant `get` on `devices/logs` only to users who are allowed to see the full content of text files in that tree.
+
 Each failure says which one it was, so a request can be corrected without guessing:
 
 | Reason | HTTP | Meaning |
@@ -2404,10 +2407,26 @@ A fixed **byte ceiling** of 100 MiB limits the log text in one response. Unlike 
 A failure detected before any log content has been sent is returned as an ordinary HTTP error with a `Status` body. Once content has been sent the status is already `200`, so a later failure arrives as a final record carrying a `status` instead of `content` — a response is only complete if it ends without one.
 
 > [!NOTE]
-> Log retrieval requires Flight Control agent 1.5 or later. A device reporting an older agent version fails with reason `CapabilityUnsupported`, and the console-based approach below remains available to users who hold `devices/console`. A device that has not reported its agent version is not assumed to be too old: the request is attempted, and a device with no connection to the service fails with reason `DeviceUnreachable` instead. Requesting `source=file` or `follow=true` is accepted by the API but not yet served by the agent.
+> The Logs API requires Flight Control agent 1.5 or later. A device reporting an older agent version fails with reason `CapabilityUnsupported`. A device that has not reported its agent version is not assumed to be too old: the request is attempted, and a device with no connection to the service fails with reason `DeviceUnreachable` instead.
 
 > [!NOTE]
 > `boot=previous` returns data only on a device whose journal persists across reboots. Supported device images keep the journal in memory, so the usual outcome is a failure with reason `BootUnavailable`.
+
+### Using the Logs tab
+
+In versions of the web UI that support the Logs API, a **Logs** tab appears on eligible devices alongside the existing **Terminal** tab. The two tabs serve different purposes and require different permissions:
+
+* **Logs** uses the Logs API (`devices/logs`) and does not require console access. The built-in `flightctl-viewer` role grants `get` on `devices/logs`; `flightctl-operator` grants both `devices/logs` and `devices/console`.
+* **Terminal** requires `get` on `devices/console` and is unchanged.
+
+The Logs tab is available when the user holds a `get` grant on `devices/logs` or `devices/console`. Which backend the tab uses depends on the device's reported agent version and the grants the user holds:
+
+* **Supported device (agent 1.5 or later) or unknown agent version** (absent or not recognized): The Logs tab uses the Logs API when the user has a `devices/logs` grant. If the user holds only `devices/console`, the tab falls back to the legacy console-based log view.
+* **Known older agent version**: If the user holds `devices/console`, the tab uses the legacy console-based log view. If the user holds only `devices/logs`, the tab reports that the device does not support the Logs API; there is no silent fallback to console.
+
+When a snapshot or live request sent to the Logs API fails with an HTTP 501 `Status` response whose `reason` field is `CapabilityUnsupported`, and no log content has been received yet, the tab retries the request once over the console path if the user independently holds a `get` grant on `devices/console` at that moment. The tab does not retry on any other error, on a bare 501 without a structured `Status` body, or after content has already been received. A request that the user cancels or replaces with a new request is not retried.
+
+On the Logs API path, the existing **Show live logs** control sends `follow=true`. The API supports this parameter for both journal and file sources. The `tailLines` and `lineOffset` parameters are REST API pagination parameters described in the sections above, not Logs tab controls. Likewise, `backlogComplete`, `truncated`, and `rotated` are API response metadata and are not shown as separate indicators in the Logs tab.
 
 ## Decommissioning Devices
 
