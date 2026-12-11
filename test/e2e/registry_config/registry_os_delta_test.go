@@ -63,7 +63,8 @@ var _ = Describe(osRegistryDescribe+" and hosted deltas", Label(registryLabel, "
 			return device.Status != nil && device.Status.Os.ImageDigest == fixture.target.manifest && device.Status.Os.LastDelta != nil &&
 				device.Status.Os.LastDelta.Outcome == v1beta1.DeviceDeltaApplyOutcomeApplied
 		}, util.TIMEOUT_5M)
-		Expect(checkOSRegistryStage(ctx, harness, fixture.stagePath, fixture.before, after)).To(Succeed())
+		err = checkOSRegistryStage(ctx, harness, fixture.stagePath, fixture.before, after)
+		Expect(err).NotTo(HaveOccurred())
 	})
 
 	It("When a separately hosted OS delta is unusable it should fall back using the full-image Repository credential", Label("fallback"), func(ctx SpecContext) {

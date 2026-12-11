@@ -10,9 +10,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestDeltaWorkerOSRegistryRemap checks that the OS fixture remap is scoped to its registry and path.
 func TestDeltaWorkerOSRegistryRemap(t *testing.T) {
-	const registry = "192.0.2.20:5000"
-	const private = "192.0.2.20:5002"
+	const host = "registry.example.test"
+	const registry = host + ":5000"
+	const private = host + ":5002"
 	remap, _ := DeltaWorkerRegistryRemapFiles(registry)
 	config := filepath.Join(t.TempDir(), "registries.conf")
 	require.NoError(t, os.WriteFile(config, []byte(remap), 0600))
@@ -22,7 +24,7 @@ func TestDeltaWorkerOSRegistryRemap(t *testing.T) {
 	}{
 		{name: "When resolving an OS fixture it should use the backing store", image: private + "/" + OSRegistryDeltaPath + "/fixture", location: registry + "/" + OSRegistryDeltaPath},
 		{name: "When resolving a similar path it should leave the private endpoint unchanged", image: private + "/" + OSRegistryDeltaPath + "-other/fixture"},
-		{name: "When resolving a delta artifact on another port it should leave the endpoint unchanged", image: "192.0.2.20:5500/" + OSRegistryDeltaPath + "/fixture"},
+		{name: "When resolving a delta artifact on another port it should leave the endpoint unchanged", image: host + ":5500/" + OSRegistryDeltaPath + "/fixture"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
