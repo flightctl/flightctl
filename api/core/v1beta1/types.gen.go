@@ -4655,7 +4655,7 @@ type GetDeviceLogsParams struct {
 	// Boot Which boot to read the journal from. 'previous' returns data only on a Device whose journal persists across reboots; where it does not, the request fails with reason BootUnavailable. Permitted only when source is journal.
 	Boot *GetDeviceLogsParamsBoot `form:"boot,omitempty" json:"boot,omitempty"`
 
-	// Path Absolute path of the file to read. Must resolve within /var/log after lexical cleaning, with no '..' segment and no trailing '/'. Required when source is file, and rejected when source is journal.
+	// Path Absolute path of the file to read. Must resolve within /var/log after lexical cleaning, with no '..' segment, no trailing '/' and no NUL byte, and must be at most 4096 bytes. Required when source is file, and rejected when source is journal. The length bound is stated here rather than as a schema facet so that every way a supplied path can be refused carries the same reason, SourceNotPermitted, decided together with the traversal and root checks; a schema facet would be reported ahead of them as a generic bad request instead. An omitted or empty path is an incomplete request and is reported as InvalidParameters.
 	Path *string `form:"path,omitempty" json:"path,omitempty"`
 
 	// Follow Stream new log content as it is produced instead of returning a finite snapshot. Cannot be combined with lineOffset, because a live stream has no end to count back from.

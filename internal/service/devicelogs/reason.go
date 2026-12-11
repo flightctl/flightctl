@@ -36,7 +36,7 @@ const (
 
 	// ReasonSourceNotPermitted is produced on both sides: here for a path that
 	// is not absolute or resolves outside the permitted root, and by the agent
-	// for a post-rotation replacement that fails the same check.
+	// for a path or a post-rotation replacement that fails the same check.
 	ReasonSourceNotPermitted = "SourceNotPermitted"
 
 	// ReasonSourceNotFound is the agent's: the named source does not exist.
@@ -113,10 +113,8 @@ var linkCodeStatus = map[protocol.Code]struct {
 	protocol.CodeMethodNotSupported: {http.StatusNotImplemented, ReasonCapabilityUnsupported,
 		"the device's agent does not implement log retrieval"},
 
-	// The file-source codes. They complete the table of the link profile so
-	// that the file source, when it is implemented, needs no change here. No
-	// responder sends them today, but the schema defines them, so one
-	// arriving is mapped rather than rejected.
+	// The file-source codes. The agent sends these now, and each keeps the
+	// name the caller already matches against.
 	protocol.CodeSourceNotPermitted:   {http.StatusBadRequest, ReasonSourceNotPermitted, "the log source is outside the permitted root"},
 	protocol.CodeSourceNotRegularFile: {http.StatusUnprocessableEntity, ReasonSourceNotRegularFile, "the log source is not a regular file"},
 	protocol.CodeSourceNotReadable:    {http.StatusUnprocessableEntity, ReasonSourceNotReadable, "the log source exists but could not be read"},

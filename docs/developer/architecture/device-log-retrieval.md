@@ -2,9 +2,9 @@
 
 The device log API returns a snapshot of a device's logs. This document
 describes both halves: the REST endpoint a user or the console calls, and the
-agent-side journal source that answers it — how a request's filters become a
-`journalctl` invocation, and how a page of lines is selected from what comes
-back.
+agent-side sources that answer it — how a request's filters become a
+`journalctl` invocation, how a file under `/var/log` is contained, opened and
+decoded, and how a page of lines is selected from what comes back.
 
 The two are joined by the [agent link](agent-link.md), over which the service
 originates the `log` request arm and the agent responds.
@@ -46,8 +46,20 @@ Two layers validate, and they differ in what they report. The shared OpenAPI
 request validator runs first and rejects anything that contradicts the spec's
 types and bounds, as it does for every endpoint, with the service's standard
 `Bad Request` status. Everything beyond that — the cross-parameter rules, the
-unit charset, the priority and boot spellings, the path root, and the time
-formats — is decided by the service and carries reason `InvalidParameters`.
+unit charset, the priority and boot spellings, and the time formats — is
+decided by the service and carries reason `InvalidParameters`. A `path` the
+caller supplied is the exception: every way it can fail the service's checks
+is `SourceNotPermitted`, because each one says the caller named somewhere this
+API will not read from. Omitting `path` with `source=file`, or writing it
+empty, stays `InvalidParameters` — that request is incomplete rather than
+forbidden.
+
+The length bound on `path` is the service's rather than a schema facet, and
+deliberately so. As a facet the validator would refuse an over-long path ahead
+of the service with the generic status, so the same parameter would answer with
+two different reasons depending on which constraint it broke. The bound itself
+is unchanged at 4096 bytes, it stays in the parameter's documented contract,
+and the agent enforces it again on the device.
 
 ### Response framing
 
@@ -85,7 +97,7 @@ status-rewriting mechanism is invented.
 |---|---|---|
 | Caller lacks `devices/logs` | 403 | `Forbidden` |
 | Parameter validation failure | 400 | `InvalidParameters` |
-| `path` not absolute, or outside `/var/log` | 400 | `SourceNotPermitted` |
+| `path` supplied but not permitted — not absolute, over the length bound, carrying a NUL or a `..` segment, ending in `/`, or outside `/var/log` | 400 | `SourceNotPermitted` |
 | Device does not exist | 404 | *(the standard not-found status)* |
 | No link for the device | 503 | `DeviceUnreachable` |
 | The owning replica is at request capacity | 429 | `DeviceBusy` |
@@ -112,10 +124,10 @@ never upgraded into a success either: an absent or unrecognised reason is
 
 ### What this build does not do
 
-- **`source=file` and `follow=true` validate and dispatch, and the agent
-  refuses both** with `RetrievalFailed`, so they reach a caller as 502. The
-  parameters are part of the API and are checked as such; the retrieval
-  behind them is not implemented.
+- **`follow=true` validates and dispatches, and the agent refuses it** with
+  `RetrievalFailed`, so it reaches a caller as 502. The parameter is part of
+  the API and is checked as such; the live stream behind it is not
+  implemented.
 - **`DeviceBusy` comes from the owning replica's inbound request stream being
   full**, which is the only admission bound that exists; there is no
   per-device concurrency limit.
@@ -384,6 +396,89 @@ budget is reached before the window can be filled, the request fails with
 `errors.ErrLogScanIncomplete`. It never returns a short or shifted page as a
 success, and there is no byte-based truncation on this path.
 
+## The file source
+
+`source=file` reads one file named by an absolute `path`. Everything about it
+is a containment problem first and a decoding problem second.
+
+### Containment
+
+The agent holds a table of permitted roots compiled into it. It contains
+`/var/log` and nothing else, and no request, configuration file or caller can
+add to it; permitting another tree is a source change and a matching change to
+the API's validation list.
+
+A request path is refused before any syscall when it is not absolute, is longer
+than `PATH_MAX`, holds a NUL byte, ends with a separator, or contains a `..`
+segment — the last even where cleaning would resolve it back inside the root,
+because the cleaned form is not what the caller wrote. What survives is cleaned
+and matched against the table **at a path component boundary**, so `/var/logger`
+is not admitted by the `/var/log` root.
+
+Those checks are a pre-filter. The boundary that actually holds is `os.Root`,
+opened on the selected root, through which the remainder is resolved. There is
+no fallback to an unchecked open. A symlink staying inside the tree is
+followed; one pointing out of it, and any absolute symlink, fails as
+`SourceNotPermitted`. The API server performs the same shape and root checks
+before dispatch, so an illegal path reaches no device at all.
+
+### Admission
+
+`os.Root` contains name resolution but does not stop a FIFO, a device node or a
+`/proc` file reached inside the tree, so the open sequence is load-bearing
+rather than input validation:
+
+1. Open with `O_RDONLY|O_NONBLOCK`, so a FIFO returns immediately instead of
+   waiting for a writer that may never arrive.
+2. `fstat` **the descriptor**, not the path, and require a regular file. The
+   path could name something else by now; this descriptor is what will be read.
+   This closes the window between deciding and reading.
+3. Clear `O_NONBLOCK` with `fcntl` before reading the regular file that
+   survived.
+
+Open failures are told apart rather than collapsed: absent is `SourceNotFound`,
+a kernel-level failure is `SourceNotReadable`, and anything else — including
+`os.Root`'s own refusal to leave the tree — is `SourceNotPermitted`.
+
+### Text classification
+
+The first 8 KiB decide whether the source is text at all. An empty file is
+text and returns one record whose `content` is empty. A byte-order mark
+selects UTF-8, UTF-16LE/BE or UTF-32LE/BE and is stripped from the output;
+with no mark, a NUL byte is the binary signal and the file is rejected as
+`SourceNotTextEncoded`. The decoded sample must then be valid in its encoding
+and must keep non-exempt control characters below one in ten — tab, newline,
+carriage return, form feed, vertical tab and escape are exempt, because logs
+legitimately carry them.
+
+`net/http.DetectContentType` is deliberately not used: it matches a fixed
+signature table and reports unrecognised text, including JSON and YAML, as
+`application/octet-stream`.
+
+Decoding is **strict throughout**, and classification is an admission check
+rather than a guarantee: every subsequent read is validated the same way, and
+content that stops being valid partway through ends the retrieval. Nothing
+substitutes U+FFFD for input it could not read, so a replacement character in
+the output is one the source encoded. A sequence split across a read boundary
+is carried to the next read rather than rejected.
+
+### Selecting and emitting the page
+
+A finite read scans forward to the size the descriptor had at admission, so a
+file being appended to yields a point-in-time page. The scan is forward and
+complete rather than a seek near the end: UTF-16 and UTF-32 have no
+self-synchronising boundary to seek to, and starting partway through one would
+trade either the validation or the exactness of the page for the saving. Only
+the lines the window can still need are retained, and retention is bounded by
+the same working-buffer and line ceilings the journal source uses, which fail
+loudly rather than return a short page.
+
+Lines are then selected by the same rendered-line window as the journal, with
+`tailLines`, `lineOffset` and the line cap meaning exactly what they mean
+there. A source that ends without a terminator still has a last line, counted
+once. Content is emitted in chunks that never split a UTF-8 code point and
+prefer a line boundary, under the same response byte ceiling.
+
 ## Budgets
 
 | Budget | Default | What it bounds |
@@ -430,18 +525,19 @@ applies it because that is the only place the cap can be enforced without
 transferring the lines it removes first. It is line-denominated, and the
 schema defines no byte-denominated member at all.
 
-**This build serves the journal source and finite snapshots only.** `follow`
-and `source: "file"` decode — they are part of the schema — and are then
-refused with `RetrievalFailed`. Not `MethodNotSupported`: that reason is a
-verdict about the whole arm, and the agent does implement it.
+**This build serves finite snapshots of both sources.** `follow` decodes — it
+is part of the schema — and is then refused with `RETRIEVAL_FAILED`. Not
+`METHOD_NOT_SUPPORTED`: that code is a verdict about the whole arm, and the
+agent does implement it.
 
 ### Concurrency
 
 Requests sharing one link run concurrently, each with its own worker and its
-own source invocation. The device admits at most **four** journal snapshots at
-a time: the budgets above bound one snapshot, and this bounds the agent, which
-runs unattended on hardware where a burst of otherwise valid requests would
-start one `journalctl` process per request.
+own source. The device admits at most **four** log sources at a time: the
+budgets above bound one retrieval, and this bounds the agent, which runs
+unattended on hardware where a burst of otherwise valid requests would start
+one `journalctl` process, or hold one open descriptor and its retained window,
+per request.
 
 Admission is **not** a queue. A request arriving while four are in flight is
 refused at once with `RetrievalFailed` rather than waiting for a slot, because
@@ -526,6 +622,8 @@ separates them for an operator.
 | `internal/agent/client/journalctl.go` | argv construction, timestamp normalization, stderr classification |
 | `internal/agent/device/logs/journal.go` | request validation, the collect-and-widen scan |
 | `internal/agent/device/logs/logs.go` | rendered-line splitting and the window, shared with the file source |
+| `internal/agent/device/logs/file.go` | permitted roots, contained open, the finite scan, and chunked emission |
+| `internal/agent/device/logs/text.go` | byte-order mark detection and the strict UTF-8/UTF-16/UTF-32 decoder |
 | `internal/agent/device/link/devicelogs.go` | the arm handler: parameter mapping, chunking, outcome mapping |
 
 The filter vocabulary — the unit charset, the priority spellings and the boot

@@ -31,15 +31,16 @@ import (
 // approach the peer's read limit.
 const ContentChunkBytes = 32 << 10
 
-// MaxConcurrentSnapshots bounds how many log requests may hold a journal
-// snapshot on this device at once.
+// MaxConcurrentSnapshots bounds how many log requests may hold a log source
+// open on this device at once.
 //
 // The link starts one worker per accepted request, and each admitted worker
-// runs its own journalctl invocation and keeps the rendered candidate set
-// resident until its last chunk has been handed to the link. The per-snapshot
-// budgets in the logs package bound one request; this bounds the device, which
-// runs unattended on constrained hardware where a burst of otherwise valid
-// requests would start one journalctl process per request.
+// holds its own source -- a journalctl invocation and the rendered candidate
+// set for the journal, an open descriptor and the retained window for a file --
+// until its last chunk has been handed to the link. The per-request budgets in
+// the logs package bound one request; this bounds the device, which runs
+// unattended on constrained hardware where a burst of otherwise valid requests
+// would start one source per request.
 //
 // Like ContentChunkBytes it is implementation-owned: compiled in, not
 // negotiated, not configurable, and not a result limit. It never shortens or
@@ -55,10 +56,23 @@ const MaxConcurrentSnapshots = 4
 // agent's peer is the service, so every request reaching a handler here is
 // service-originated by construction. There is no path by which the agent is
 // asked to take the requester role for one of these arms.
-func Handlers(journal *logs.Journal, logger *log.PrefixLogger) map[protocol.Arm]link.Handler {
+func Handlers(journal *logs.Journal, file *logs.File, logger *log.PrefixLogger) map[protocol.Arm]link.Handler {
 	return map[protocol.Arm]link.Handler{
-		protocol.ArmLog: deviceLogsHandler(journal, logger, devicelogs.ResponseByteCeiling),
+		protocol.ArmLog: deviceLogsHandler(journal, file, logger, devicelogs.ResponseByteCeiling),
 	}
+}
+
+// NewFileSource returns the file log source this package serves file requests
+// from, sized by the transport constants above.
+//
+// The sizing lives here rather than at the composition root because both
+// numbers are facts about this wire: the chunk has to fit inside the link's
+// composing bound once framed, and the ceiling is the profile's. Choosing
+// them anywhere else is how the source and the transport drift apart.
+func NewFileSource(logger *log.PrefixLogger) *logs.File {
+	return logs.NewFile(logger,
+		logs.WithChunkBytes(ContentChunkBytes),
+		logs.WithMaxContentBytes(devicelogs.ResponseByteCeiling))
 }
 
 // deviceLogsHandler runs one log request to a terminal result.
@@ -72,8 +86,10 @@ func Handlers(journal *logs.Journal, logger *log.PrefixLogger) map[protocol.Arm]
 // behaviour at the boundary can be exercised without composing a hundred
 // mebibytes of log text to do it. There is exactly one production caller and
 // it passes devicelogs.ResponseByteCeiling: the ceiling remains fixed, and
-// nothing outside this package can choose another.
-func deviceLogsHandler(journal *logs.Journal, logger *log.PrefixLogger, ceiling int64) link.Handler {
+// nothing outside this package can choose another. It bounds the journal
+// source, which assembles its page here; the file source carries the same
+// ceiling internally because it counts what it emits as it emits it.
+func deviceLogsHandler(journal *logs.Journal, file *logs.File, logger *log.PrefixLogger, ceiling int64) link.Handler {
 	// One gate per handler, which is one gate per agent: the manager builds
 	// this allowlist once and shares it unchanged across every link it opens,
 	// so the device's snapshot concurrency is bounded over the agent's life
@@ -89,7 +105,7 @@ func deviceLogsHandler(journal *logs.Journal, logger *log.PrefixLogger, ceiling 
 			return
 		}
 
-		// Two capabilities this build does not have. Both are refused as
+		// One capability this build does not have. It is refused as
 		// RetrievalFailed rather than MethodNotSupported: that code means
 		// "this responder does not implement this arm", and answering it for
 		// an arm the agent does implement would tell the service this agent
@@ -99,10 +115,22 @@ func deviceLogsHandler(journal *logs.Journal, logger *log.PrefixLogger, ceiling 
 			respond(out, logger, protocol.CodeRetrievalFailed, "follow is not implemented by this agent")
 			return
 		}
-		if params.Source != devicelogs.SourceJournal {
-			respond(out, logger, protocol.CodeRetrievalFailed,
-				fmt.Sprintf("source %q is not implemented by this agent", params.Source))
-			return
+
+		// A file request whose shape the source refuses opens nothing, so it
+		// is refused before the admission gate below rather than after it.
+		// The rule is the source's own -- the same method Retrieve calls, and
+		// one that performs no syscall -- so running it early duplicates no
+		// policy and leaves the boundary in one place.
+		var fileReq logs.FileRequest
+		if params.Source == devicelogs.SourceFile {
+			fileReq = fileRequest(params)
+			if err := fileReq.Validate(); err != nil {
+				code := codeFor(ctx, err)
+				logger.Debugf("Agent link: rejecting %s request %s with %s: %v",
+					req.Arm, req.ID, protocol.CodeName(code), err)
+				respond(out, logger, code, err.Error())
+				return
+			}
 		}
 
 		// Nothing above opens a source, so a request refused up to here never
@@ -133,6 +161,11 @@ func deviceLogsHandler(journal *logs.Journal, logger *log.PrefixLogger, ceiling 
 				req.Arm, req.ID, MaxConcurrentSnapshots)
 			respond(out, logger, protocol.CodeRetrievalFailed,
 				fmt.Sprintf("device is already serving %d concurrent log snapshots", MaxConcurrentSnapshots))
+			return
+		}
+
+		if params.Source == devicelogs.SourceFile {
+			serveFile(ctx, file, fileReq, out, logger, req.ID)
 			return
 		}
 
@@ -178,6 +211,74 @@ func deviceLogsHandler(journal *logs.Journal, logger *log.PrefixLogger, ceiling 
 
 		respond(out, logger, protocol.CodeOK, "")
 	}
+}
+
+// errSendFailed marks a failure to hand content to the link, as opposed to a
+// failure of the source.
+//
+// The two are reported to the originator the same way but they are not the
+// same event, and collapsing them would attribute a dying connection to the
+// device's files. The file source returns whatever its sink returned
+// unchanged, which is what makes the distinction recoverable here.
+var errSendFailed = stderrors.New("sending log content failed")
+
+// serveFile runs one file retrieval to a terminal result.
+//
+// The file source streams: it counts the bytes it emits against the ceiling
+// as it goes and splits content into chunks itself, so there is no assembled
+// page to measure here. A finite read still assembles its window before the
+// first chunk leaves, so a source fault is a pre-content failure exactly as it
+// is for the journal.
+func serveFile(ctx context.Context, file *logs.File, req logs.FileRequest,
+	out link.Responder, logger *log.PrefixLogger, id string) {
+	sink := func(chunk logs.Chunk) error {
+		resp := devicelogs.EncodeResponse(devicelogs.Payload{
+			Content:         chunk.Content,
+			BacklogComplete: chunk.BacklogComplete,
+			Truncated:       chunk.Truncated,
+			Rotated:         chunk.Rotated,
+		})
+		if err := out.Data(resp); err != nil {
+			return fmt.Errorf("%w: %w", errSendFailed, err)
+		}
+		return nil
+	}
+
+	if err := file.Retrieve(ctx, req, sink); err != nil {
+		if stderrors.Is(err, errSendFailed) {
+			// The link could not carry the content. Try to say so for this one
+			// request; if that write fails too the link is ending, and the
+			// originator fixes this request's outcome on its own side.
+			logger.Warnf("Agent link: could not send log content for %s: %v", id, err)
+			respond(out, logger, protocol.CodeRetrievalFailed, "sending log content failed")
+			return
+		}
+		code := codeFor(ctx, err)
+		logger.Debugf("Agent link: %s request %s failed with %s: %v",
+			protocol.ArmLog, id, protocol.CodeName(code), err)
+		respond(out, logger, code, err.Error())
+		return
+	}
+	respond(out, logger, protocol.CodeOK, "")
+}
+
+// fileRequest maps the decoded wire parameters onto a file request.
+//
+// It translates and does not validate. The path's shape and its containment
+// are the source's rules, enforced there against the file it actually opens;
+// re-deciding them here would be a second copy of a security boundary, which
+// is how the two come to disagree.
+func fileRequest(p *devicelogs.Params) logs.FileRequest {
+	req := logs.FileRequest{
+		Path:      p.File.Path,
+		Follow:    p.Follow,
+		TailLines: p.TailLines,
+		MaxLines:  p.MaxLines,
+	}
+	if p.LineOffset != nil {
+		req.LineOffset = *p.LineOffset
+	}
+	return req
 }
 
 // journalRequest maps the decoded wire parameters onto a journal request.
@@ -229,6 +330,14 @@ func codeFor(ctx context.Context, err error) protocol.Code {
 		return protocol.CodeDeviceTimeout
 	case stderrors.Is(err, errors.ErrNotFound):
 		return protocol.CodeSourceNotFound
+	case stderrors.Is(err, errors.ErrLogSourceNotPermitted):
+		return protocol.CodeSourceNotPermitted
+	case stderrors.Is(err, errors.ErrLogSourceNotRegularFile):
+		return protocol.CodeSourceNotRegularFile
+	case stderrors.Is(err, errors.ErrLogSourceNotTextEncoded):
+		return protocol.CodeSourceNotTextEncoded
+	case stderrors.Is(err, errors.ErrLogSourceNotReadable):
+		return protocol.CodeSourceNotReadable
 	default:
 		return protocol.CodeRetrievalFailed
 	}

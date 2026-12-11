@@ -14,6 +14,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/service/devicelogs"
 	"github.com/google/uuid"
+	"github.com/oapi-codegen/runtime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -257,8 +258,10 @@ func TestGetDeviceLogsRequestMapping(t *testing.T) {
 		require.Equal(t, 1, svc.calls)
 		assert.Equal(t, "journal", svc.got.Source)
 		assert.Equal(t, units, svc.got.Units)
-		assert.Equal(t, "warning", svc.got.Priority)
-		assert.Equal(t, "previous", svc.got.Boot)
+		require.NotNil(t, svc.got.Priority)
+		assert.Equal(t, "warning", *svc.got.Priority)
+		require.NotNil(t, svc.got.Boot)
+		assert.Equal(t, "previous", *svc.got.Boot)
 		assert.True(t, svc.got.Follow)
 		assert.Equal(t, &tail, svc.got.TailLines)
 		assert.Equal(t, &offset, svc.got.LineOffset)
@@ -290,7 +293,8 @@ func TestGetDeviceLogsRequestMapping(t *testing.T) {
 		logsHandler(svc).GetDeviceLogs(w, r, "dev-01", api.GetDeviceLogsParams{Source: "file", Path: &path})
 
 		assert.Equal(t, "file", svc.got.Source)
-		assert.Equal(t, path, svc.got.Path)
+		require.NotNil(t, svc.got.Path)
+		assert.Equal(t, path, *svc.got.Path)
 	})
 }
 
@@ -362,4 +366,195 @@ func TestGetDeviceLogsAcceptsThePathParameter(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, 1, svc.calls)
+}
+
+// bindLogParams binds a query string the way the generated server wrapper
+// does, so the presence semantics under test are the real ones and not a
+// hand-built struct that assumes the answer.
+func bindLogParams(t *testing.T, query string) api.GetDeviceLogsParams {
+	t.Helper()
+	values := httptest.NewRequest(http.MethodGet, "/api/v1/devices/dev-01/logs?"+query, nil).URL.Query()
+
+	var params api.GetDeviceLogsParams
+	for _, binding := range []struct {
+		name string
+		dest any
+		kind string
+	}{
+		{"source", &params.Source, "string"},
+		{"units", &params.Units, "array"},
+		{"priority", &params.Priority, "string"},
+		{"boot", &params.Boot, "string"},
+		{"path", &params.Path, "string"},
+		{"follow", &params.Follow, "boolean"},
+		{"tailLines", &params.TailLines, "integer"},
+		{"lineOffset", &params.LineOffset, "integer"},
+		{"sinceSeconds", &params.SinceSeconds, "integer"},
+		{"sinceTime", &params.SinceTime, "string"},
+		{"untilTime", &params.UntilTime, "string"},
+	} {
+		required := binding.name == "source"
+		err := runtime.BindQueryParameterWithOptions("form", true, required, binding.name, values,
+			binding.dest, runtime.BindQueryParameterOptions{Type: binding.kind})
+		require.NoError(t, err, "binding %q", binding.name)
+	}
+	return params
+}
+
+// TestLogParameterPresenceSurvivesTheHTTPEdge pins the behaviour the service's
+// mutual-exclusion rules are decided on. A parameter written with an empty
+// value -- "?priority=" -- is a parameter the caller wrote, and it has to
+// arrive at the service as present rather than as absent.
+func TestLogParameterPresenceSurvivesTheHTTPEdge(t *testing.T) {
+	t.Run("When optional string parameters are written empty they should bind as present", func(t *testing.T) {
+		params := bindLogParams(t, "source=file&path=&priority=&boot=")
+
+		require.NotNil(t, params.Path)
+		require.NotNil(t, params.Priority)
+		require.NotNil(t, params.Boot)
+		assert.Equal(t, "", *params.Path)
+		assert.Equal(t, "", *params.Priority)
+
+		req := logRequest(params)
+		require.NotNil(t, req.Path, "an empty path is a path the caller named")
+		require.NotNil(t, req.Priority, "an empty priority is a priority the caller named")
+		require.NotNil(t, req.Boot)
+	})
+
+	t.Run("When optional parameters are omitted they should bind as absent", func(t *testing.T) {
+		params := bindLogParams(t, "source=journal")
+
+		req := logRequest(params)
+		assert.Nil(t, req.Path)
+		assert.Nil(t, req.Priority)
+		assert.Nil(t, req.Boot)
+		assert.Nil(t, req.TailLines)
+		assert.Nil(t, req.LineOffset)
+		assert.Empty(t, req.Units)
+		assert.False(t, req.Follow)
+	})
+}
+
+// TestGetDeviceLogsRefusesAtTheEdge drives the real transport, the real
+// validation and the real JSON encoder over a real query string.
+//
+// The service is the stand-in with no dispatch layer, which answers every
+// legal request with 503. A 400 therefore proves two things at once: the
+// refusal came from validation, and nothing was dispatched to a device.
+func TestGetDeviceLogsRefusesAtTheEdge(t *testing.T) {
+	testCases := []struct {
+		name   string
+		query  string
+		code   int
+		reason string
+		names  []string
+	}{
+		{
+			name:   "When a file request carries an explicitly empty journal filter it should be refused",
+			query:  "source=file&path=/var/log/messages&priority=",
+			code:   http.StatusBadRequest,
+			reason: devicelogs.ReasonInvalidParameters,
+			names:  []string{"priority"},
+		},
+		{
+			name:   "When a journal request carries an explicitly empty path it should be refused",
+			query:  "source=journal&path=",
+			code:   http.StatusBadRequest,
+			reason: devicelogs.ReasonInvalidParameters,
+			names:  []string{"path"},
+		},
+		{
+			name:   "When a file request omits the path it should be refused as an incomplete request",
+			query:  "source=file",
+			code:   http.StatusBadRequest,
+			reason: devicelogs.ReasonInvalidParameters,
+			names:  []string{"path"},
+		},
+		{
+			name:   "When a file request writes an empty path it should be an incomplete request",
+			query:  "source=file&path=",
+			code:   http.StatusBadRequest,
+			reason: devicelogs.ReasonInvalidParameters,
+			names:  []string{"path"},
+		},
+		{
+			name:   "When a file path escapes the permitted root it should be refused as not permitted",
+			query:  "source=file&path=/etc/shadow",
+			code:   http.StatusBadRequest,
+			reason: devicelogs.ReasonSourceNotPermitted,
+			names:  []string{"path"},
+		},
+		{
+			name:   "When a file path carries a parent segment it should be refused as not permitted",
+			query:  "source=file&path=/var/log/../../etc/shadow",
+			code:   http.StatusBadRequest,
+			reason: devicelogs.ReasonSourceNotPermitted,
+			names:  []string{".."},
+		},
+		{
+			// Shape and root are one answer, not two. A caller who broke a
+			// path constraint is told the path is not permitted whichever
+			// constraint it was, so they never have to parse the message to
+			// find out which.
+			name:   "When a file path ends with a separator it should be refused as not permitted",
+			query:  "source=file&path=/var/log/sub/",
+			code:   http.StatusBadRequest,
+			reason: devicelogs.ReasonSourceNotPermitted,
+			names:  []string{"path"},
+		},
+		{
+			name:   "When a file path is longer than the maximum it should be refused as not permitted",
+			query:  "source=file&path=/var/log/" + strings.Repeat("a", 4096),
+			code:   http.StatusBadRequest,
+			reason: devicelogs.ReasonSourceNotPermitted,
+			names:  []string{"path"},
+		},
+		{
+			name:   "When a file path carries a NUL byte it should be refused as not permitted",
+			query:  "source=file&path=/var/log/a%00b",
+			code:   http.StatusBadRequest,
+			reason: devicelogs.ReasonSourceNotPermitted,
+			names:  []string{"path"},
+		},
+		{
+			// The boundary itself is unchanged by that alignment: a path of
+			// exactly the maximum still reaches the root check rather than
+			// being refused for its length.
+			name:   "When a file path is exactly the maximum length it should still be judged on its root",
+			query:  "source=file&path=/var/log/" + strings.Repeat("a", 4096-len("/var/log/")),
+			code:   http.StatusServiceUnavailable,
+			reason: devicelogs.ReasonDeviceUnreachable,
+		},
+		{
+			name:   "When a file request combines lineOffset with follow it should be refused",
+			query:  "source=file&path=/var/log/messages&follow=true&lineOffset=0",
+			code:   http.StatusBadRequest,
+			reason: devicelogs.ReasonInvalidParameters,
+			names:  []string{"lineOffset", "follow"},
+		},
+		{
+			name:   "When a file request is legal it should reach dispatch and find none",
+			query:  "source=file&path=/var/log/messages&tailLines=10",
+			code:   http.StatusServiceUnavailable,
+			reason: devicelogs.ReasonDeviceUnreachable,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodGet, "/api/v1/devices/dev-01/logs?"+tc.query, nil)
+			logsHandler(devicelogs.NewUnavailableServiceHandler()).
+				GetDeviceLogs(w, r, "dev-01", bindLogParams(t, tc.query))
+
+			require.Equal(t, tc.code, w.Code, "body: %s", w.Body.String())
+
+			var status api.Status
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &status))
+			assert.Equal(t, tc.reason, status.Reason)
+			for _, name := range tc.names {
+				assert.Contains(t, status.Message, name)
+			}
+		})
+	}
 }

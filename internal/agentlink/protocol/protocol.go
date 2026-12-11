@@ -114,10 +114,23 @@ const (
 	// the bytes that fit are never returned as a success.
 	CodeResponseTooLarge = wirepb.ResultCode_RESULT_CODE_RESPONSE_TOO_LARGE
 
-	CodeSourceNotPermitted   = wirepb.ResultCode_RESULT_CODE_SOURCE_NOT_PERMITTED
+	// CodeSourceNotPermitted reports that the named source, or a file that
+	// replaced it while it was being followed, does not resolve inside a root
+	// the responder may read. It is distinct from CodeSourceNotFound because
+	// the two tell the requester different things: one is somewhere it may
+	// not look, the other is somewhere that is not there.
+	CodeSourceNotPermitted = wirepb.ResultCode_RESULT_CODE_SOURCE_NOT_PERMITTED
+	// CodeSourceNotRegularFile reports a directory, FIFO, socket or device
+	// node where a regular file was required.
 	CodeSourceNotRegularFile = wirepb.ResultCode_RESULT_CODE_SOURCE_NOT_REGULAR_FILE
+	// CodeSourceNotTextEncoded reports a source that is not text in an
+	// encoding the responder decodes, or that stopped being valid text
+	// partway through. No substitution character is ever returned in its
+	// place, so this code is the only way the requester learns of it.
 	CodeSourceNotTextEncoded = wirepb.ResultCode_RESULT_CODE_SOURCE_NOT_TEXT_ENCODED
-	CodeSourceNotReadable    = wirepb.ResultCode_RESULT_CODE_SOURCE_NOT_READABLE
+	// CodeSourceNotReadable reports a source that exists and is permitted but
+	// could not be read.
+	CodeSourceNotReadable = wirepb.ResultCode_RESULT_CODE_SOURCE_NOT_READABLE
 )
 
 // IsValidCode reports whether code is one this profile defines.
