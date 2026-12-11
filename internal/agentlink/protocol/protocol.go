@@ -94,13 +94,26 @@ const (
 	// responder does not implement. It starts no work and leaves the link and
 	// siblings untouched. It carries no version verdict.
 	CodeMethodNotSupported = wirepb.ResultCode_RESULT_CODE_METHOD_NOT_SUPPORTED
-	// CodeRetrievalFailed is the generic request-scoped failure.
+	// CodeRetrievalFailed is the generic request-scoped failure. It covers a
+	// malformed request, a request whose parameters this responder rejects,
+	// and any device-side failure with no more specific code below.
 	CodeRetrievalFailed = wirepb.ResultCode_RESULT_CODE_RETRIEVAL_FAILED
 
-	CodeSourceNotFound       = wirepb.ResultCode_RESULT_CODE_SOURCE_NOT_FOUND
-	CodeBootUnavailable      = wirepb.ResultCode_RESULT_CODE_BOOT_UNAVAILABLE
-	CodeDeviceTimeout        = wirepb.ResultCode_RESULT_CODE_DEVICE_TIMEOUT
-	CodeResponseTooLarge     = wirepb.ResultCode_RESULT_CODE_RESPONSE_TOO_LARGE
+	// CodeSourceNotFound reports that the named source does not exist.
+	CodeSourceNotFound = wirepb.ResultCode_RESULT_CODE_SOURCE_NOT_FOUND
+	// CodeBootUnavailable reports that the requested boot is not present in
+	// the journal. It is the ordinary outcome of the previous boot on a
+	// device whose journal is volatile, not a device fault.
+	CodeBootUnavailable = wirepb.ResultCode_RESULT_CODE_BOOT_UNAVAILABLE
+	// CodeDeviceTimeout reports that the agent's own budget for assembling
+	// the response expired before it could. It is the agent giving up, never
+	// the requester's deadline reflected back.
+	CodeDeviceTimeout = wirepb.ResultCode_RESULT_CODE_DEVICE_TIMEOUT
+	// CodeResponseTooLarge reports that the response would exceed a fixed
+	// byte ceiling. It is a stated failure rather than a silent truncation:
+	// the bytes that fit are never returned as a success.
+	CodeResponseTooLarge = wirepb.ResultCode_RESULT_CODE_RESPONSE_TOO_LARGE
+
 	CodeSourceNotPermitted   = wirepb.ResultCode_RESULT_CODE_SOURCE_NOT_PERMITTED
 	CodeSourceNotRegularFile = wirepb.ResultCode_RESULT_CODE_SOURCE_NOT_REGULAR_FILE
 	CodeSourceNotTextEncoded = wirepb.ResultCode_RESULT_CODE_SOURCE_NOT_TEXT_ENCODED

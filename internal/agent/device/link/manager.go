@@ -35,9 +35,13 @@ type Manager struct {
 	log      *log.PrefixLogger
 
 	// handlers is the closed, compiled-in allowlist of request arms the agent
-	// implements in the responder role. It is empty: the agent speaks the
-	// envelope but implements no arm yet, so every well-formed request is
-	// answered with one MethodNotSupported and starts no work.
+	// implements in the responder role. An arm absent from it is answered
+	// with exactly one MethodNotSupported result and starts no work.
+	//
+	// It is fixed for the life of the manager and shared unchanged by every
+	// link the manager opens: reconnect is recovery, not renegotiation, so
+	// what the agent implements never depends on which connection a request
+	// arrived on.
 	handlers map[protocol.Arm]link.Handler
 
 	// healthyAfter is how long a link must stay up before it counts as
@@ -54,13 +58,13 @@ type Manager struct {
 }
 
 // NewManager returns a link manager for the given management service
-// configuration.
-func NewManager(identityProvider identity.Provider, config *baseclient.Config, logger *log.PrefixLogger) *Manager {
+// configuration, serving the given methods in the responder role.
+func NewManager(identityProvider identity.Provider, config *baseclient.Config, logger *log.PrefixLogger, handlers map[protocol.Arm]link.Handler) *Manager {
 	m := &Manager{
 		identity:     identityProvider,
 		config:       config,
 		log:          logger,
-		handlers:     nil,
+		handlers:     handlers,
 		dial:         dialLink,
 		backoffFor:   backoff,
 		healthyAfter: protocol.PingInterval,

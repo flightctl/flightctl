@@ -5,11 +5,16 @@ The agent link is a persistent WebSocket connection between a device agent and
 buffers. The agent opens it on startup and keeps it open, so work dispatched
 over it needs no per-request connection setup.
 
-This document describes the transport and the envelope. **No request arm is
-implemented yet**: the link carries the envelope and nothing that uses it, so
-every well-formed request is currently answered with one `MethodNotSupported`.
-The agent-side log retrieval the first request arm will call is built and
-callable in isolation; see [Device log retrieval](device-log-retrieval.md).
+This document describes the transport, the envelope and the one request arm
+the link carries: `log`, which the agent implements as responder to a
+service-originated request. Every other well-formed request, in either
+direction, is answered with one `MethodNotSupported`. What that arm actually
+reads from the device is described in
+[Device log retrieval](device-log-retrieval.md).
+
+**No REST endpoint reaches this yet.** The service can originate a request on a
+link it holds, but nothing chooses a link for an HTTP caller and nothing
+forwards a result across replicas, so the only caller today is a test.
 
 ## Endpoint and handshake
 
@@ -140,6 +145,60 @@ A `response` is terminal only when it carries `result`. A content arm is never
 terminal, including a log chunk whose `backlog_complete` is set: that reports
 a position in the stream, not an outcome.
 
+## Request arms
+
+An arm is resolved against a closed, compiled-in allowlist **after** the
+envelope and **before** the arm's own body. That order is what makes
+`MethodNotSupported` reachable: the body of an unimplemented arm is a shape
+the endpoint cannot validate, so deciding the body first would report every
+future arm as a failure.
+
+**The allowlist belongs to one endpoint, not to the link.** The correlation
+rules supply the second half: a handler runs only for a request the peer
+originated, so a request reaching an agent handler is service-originated by
+construction.
+
+| Arm | Responder | Requester |
+|---|---|---|
+| `log` | agent | service |
+
+The `log` arm asked of the *service* would be asking the control plane to read
+logs from its own host. The service implements no arm, so such a request is
+answered with one `MethodNotSupported`: no source is opened, no RBAC decision
+is taken and it maps onto no REST path. An endpoint that answered an arm
+regardless of which side was asked would turn this envelope into a way to read
+control-plane host logs over a device link.
+
+The arm's semantics live in `internal/agentlink/devicelogs` and version
+separately from the envelope. Adding an arm, or extending one, is not an
+envelope change and involves no subprotocol bump.
+
+### Outcome codes
+
+The code set is the schema's enumeration, and both ends are built from it. It
+is deliberately the set the implemented arms can actually produce rather than
+every outcome the design anticipates: a code no responder sends is one no
+requester has to decide what to do with. `RESULT_CODE_UNSPECIFIED` is never a
+valid outcome.
+
+| Code | Meaning |
+|---|---|
+| `OK` | Success. Sent after any final content chunk for the same request |
+| `CANCELLED` | Confirms that a cancelled request stopped its work |
+| `METHOD_NOT_SUPPORTED` | This responder does not implement the arm asked of it |
+| `RETRIEVAL_FAILED` | Generic request-scoped failure: a malformed request, parameters the responder will not act on, or a device-side fault with no more specific code |
+| `SOURCE_NOT_FOUND` | The named source does not exist |
+| `BOOT_UNAVAILABLE` | The requested boot is not present in the journal |
+| `DEVICE_TIMEOUT` | The agent's own budget for assembling the response expired |
+| `RESPONSE_TOO_LARGE` | The response would exceed a fixed byte ceiling. A stated failure, never a silent truncation |
+
+Two of these are capability-shaped and must not be confused.
+`METHOD_NOT_SUPPORTED` is a verdict about the **arm**, and a future REST layer
+is expected to read it as "this agent cannot serve logs at all". A capability
+the agent lacks *within* an arm it does implement — following a live stream,
+or the file source, neither of which this build has — is therefore
+`RETRIEVAL_FAILED`, not `METHOD_NOT_SUPPORTED`.
+
 ## Lifecycle
 
 **One link, many logical requests.** The connection is not consumed by a
@@ -199,10 +258,11 @@ envelope, never that it implements any particular operation.
 |---|---|
 | `internal/agentlink/wirepb/` | `agent_link.proto` and its generated bindings |
 | `internal/agentlink/protocol/` | Wire contract: strict decoder, structural guard, encoders, limits. Pure, no I/O |
+| `internal/agentlink/devicelogs/` | The `log` arm's semantics: validation and mapping over the generated types. Pure, shared by both ends |
 | `internal/agentlink/link/` | The live link: reader, writer, supervisor, attribution, shutdown. Shared by both ends |
 | `internal/agentlink/registry.go` | Dispatch registration in the key-value store |
 | `internal/api_server/agentserver/link.go` | The service-side route and upgrade |
-| `internal/agent/device/link/` | The agent-side manager: dialing, reconnect, backoff |
+| `internal/agent/device/link/` | The agent-side manager: dialing, reconnect, backoff, and the arm allowlist the agent serves |
 
 Both ends run the same link machinery, so the contract is enforced once rather
 than twice.
