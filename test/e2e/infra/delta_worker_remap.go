@@ -10,8 +10,11 @@ import (
 	"github.com/flightctl/flightctl/test/util"
 )
 
-// DeltaWorkerRegistryRemapFiles returns registries.conf.d snippets that rewrite
-// quay.io/flightctl image refs to registryURL (host:port).
+// OSRegistryDeltaPath is the private image namespace whose backing store workers use for delta generation.
+const OSRegistryDeltaPath = "flightctl-tests/os-registry-delta"
+
+// DeltaWorkerRegistryRemapFiles returns registries.conf.d snippets that map
+// E2E image references to the auxiliary registry at registryURL (host:port).
 func DeltaWorkerRegistryRemapFiles(registryURL string) (remap, insecure string) {
 	host := registryURL
 	if i := strings.LastIndex(registryURL, ":"); i >= 0 {
@@ -36,7 +39,11 @@ location = "%s:5002/flightctl"
 [[registry]]
 prefix = "quay.io/flightctl-tests"
 location = "%s/flightctl-tests"
-`, registryURL, registryURL, registryURL, host, registryURL)
+
+[[registry]]
+prefix = "%s/%s"
+location = "%s/%s"
+`, registryURL, registryURL, registryURL, host, registryURL, net.JoinHostPort(strings.Trim(host, "[]"), "5002"), OSRegistryDeltaPath, registryURL, OSRegistryDeltaPath)
 	insecure = fmt.Sprintf(`[[registry]]
 location = "%s"
 insecure = true
