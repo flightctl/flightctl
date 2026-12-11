@@ -408,14 +408,22 @@ func generateHtpasswd(username, password string) string {
 	return fmt.Sprintf("%s:{SHA}%s\n", username, encoded)
 }
 
-// ensureRegistryCerts generates a TLS leaf certificate for the registry signed by
-// the e2e CA (created by prepare-e2e-test). Returns the cert directory path.
-func ensureRegistryCerts() (string, error) {
+// registryCertDir locates the deployment CA and registry leaf certificates.
+func registryCertDir() (string, error) {
 	projectRoot, err := getProjectRoot()
 	if err != nil {
 		return "", err
 	}
-	certDir := filepath.Join(projectRoot, "bin", "e2e-certs", "pki", "CA")
+	return filepath.Join(projectRoot, "bin", "e2e-certs", "pki", "CA"), nil
+}
+
+// ensureRegistryCerts generates a TLS leaf certificate for the registry signed by
+// the e2e CA (created by prepare-e2e-test). Returns the cert directory path.
+func ensureRegistryCerts() (string, error) {
+	certDir, err := registryCertDir()
+	if err != nil {
+		return "", err
+	}
 	caKeyPath := filepath.Join(certDir, "ca.key")
 	caCertPath := filepath.Join(certDir, "ca.crt")
 	registryKeyPath := filepath.Join(certDir, "registry.key")
