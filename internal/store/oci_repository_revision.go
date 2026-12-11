@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 
+	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -16,6 +17,18 @@ func OCIRepositoryRevision(ctx context.Context, db *gorm.DB, orgID uuid.UUID) (i
 func LockOCIRepositoryRevisionForWrite(ctx context.Context, db *gorm.DB, orgID uuid.UUID) error {
 	_, err := readOCIRepositoryRevision(DB(ctx, db).Clauses(clause.Locking{Strength: "NO KEY UPDATE"}), orgID)
 	return err
+}
+
+// CheckOCIRepositoryRevision keeps the selection inputs stable until the transaction completes.
+func CheckOCIRepositoryRevision(ctx context.Context, db *gorm.DB, orgID uuid.UUID, expected int64) error {
+	revision, err := readOCIRepositoryRevision(DB(ctx, db).Clauses(clause.Locking{Strength: "SHARE"}), orgID)
+	if err != nil {
+		return err
+	}
+	if revision != expected {
+		return flterrors.ErrOCIRepositoryRevisionConflict
+	}
+	return nil
 }
 
 func IncrementOCIRepositoryRevision(ctx context.Context, db *gorm.DB, orgID uuid.UUID) error {

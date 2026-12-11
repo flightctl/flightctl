@@ -11,6 +11,7 @@ import (
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/instrumentation/metrics/worker"
 	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
 	"github.com/flightctl/flightctl/internal/kvstore"
@@ -167,12 +168,17 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 			})
 			errorMessages = appendErrorMessage(errorMessages, taskName, err)
 		}
+		var renderRetry error
 		if shouldRenderDevice(ctx, eventWithOrgId.Event, log) {
 			taskName = "deviceRender"
 			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
 				return deviceRender(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.DeviceRenderer, log)
 			})
-			errorMessages = appendErrorMessage(errorMessages, taskName, err)
+			if errors.Is(err, flterrors.ErrOCIRepositoryRevisionConflict) {
+				renderRetry = err
+			} else {
+				errorMessages = appendErrorMessage(errorMessages, taskName, err)
+			}
 		}
 		if shouldUpdateRepositoryReferers(ctx, eventWithOrgId.Event, log) {
 			taskName = "repositoryUpdate"
@@ -223,7 +229,7 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 
 		// Emit InternalTaskFailedEvent for any unhandled task failures
 		// This serves as a safety net while preserving specific error handling within tasks
-		var returnErr error
+		returnErr := renderRetry
 		if len(errorMessages) > 0 {
 			errorMessage := fmt.Sprintf("%d tasks failed during reconciliation: %s", len(errorMessages), strings.Join(errorMessages, ", "))
 			log.WithError(errors.New(errorMessage)).Error("tasks failed during reconciliation")

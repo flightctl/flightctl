@@ -841,7 +841,7 @@ func TestRenderDevice_PermanentError(t *testing.T) {
 	mockSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgId, deviceName).Return(nil)
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonFleetRolloutDeviceSelected, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), mockSvc, nil, nil, nil, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), mockSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
 
 	err := logic.RenderDevice(context.Background(), orgId, event)
 	require.Error(t, err)
@@ -954,7 +954,7 @@ func TestRenderDevice_RetryableError(t *testing.T) {
 	mockK8S.EXPECT().GetSecret(gomock.Any(), namespace, secretName).Return(nil, fmt.Errorf("connection to apiserver: %w", io.EOF))
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, nil, nil, mockK8S, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), nil, mockK8S, newTestKVStore(), &config.Config{})
 
 	err := logic.RenderDevice(context.Background(), orgId, event)
 	require.Error(t, err)
@@ -994,7 +994,7 @@ func TestRenderDevice_PermanentError_StandaloneDevice(t *testing.T) {
 	mockSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgId, deviceName).Return(nil)
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), mockSvc, nil, nil, nil, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), mockSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
 
 	err := logic.RenderDevice(context.Background(), orgId, event)
 	require.Error(t, err)
@@ -1043,7 +1043,7 @@ func TestRenderDevice_ExternalError_FleetOwned_NoAnnotations(t *testing.T) {
 	mockSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgId, deviceName).Return(nil)
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonFleetRolloutDeviceSelected, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), mockSvc, nil, nil, nil, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), mockSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
 
 	err := logic.RenderDevice(context.Background(), orgId, event)
 	require.Error(t, err)
@@ -1084,7 +1084,7 @@ func TestRenderDevice_PermanentAppError(t *testing.T) {
 	mockSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgId, deviceName).Return(nil)
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), mockSvc, nil, nil, nil, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), mockSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
 
 	err := logic.RenderDevice(context.Background(), orgId, event)
 	require.Error(t, err)
@@ -1376,7 +1376,7 @@ func TestRenderDevice_CatalogItemRef_WrongType(t *testing.T) {
 	mockDeviceSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgId, deviceName).Return(nil)
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, nil, mockCatalogSvc, nil, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), mockCatalogSvc, nil, newTestKVStore(), &config.Config{})
 
 	err := logic.RenderDevice(context.Background(), orgId, event)
 	require.Error(t, err)
@@ -1408,7 +1408,7 @@ func TestRenderDevice_CatalogItemRef_UnknownVersion(t *testing.T) {
 	mockDeviceSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgId, deviceName).Return(nil)
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, nil, mockCatalogSvc, nil, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), mockCatalogSvc, nil, newTestKVStore(), &config.Config{})
 
 	err := logic.RenderDevice(context.Background(), orgId, event)
 	require.Error(t, err)
@@ -1798,7 +1798,7 @@ func TestDeviceRender_DetachedContextSurvivesParentDeadline(t *testing.T) {
 	defer cancel()
 	<-expiredCtx.Done()
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-	renderer, err := newDeviceRenderLogicWithDeltaLookup(logrus.New(), mockSvc, nil, nil, nil, newTestKVStore(), &stubGenerationLookup{}, &config.Config{})
+	renderer, err := newDeviceRenderLogicWithDeltaLookup(logrus.New(), mockSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &stubGenerationLookup{}, &config.Config{})
 	require.NoError(t, err)
 	err = deviceRender(expiredCtx, orgId, event, renderer, logrus.New())
 	require.NoError(t, err)
@@ -1823,7 +1823,7 @@ func TestDeviceRender_ExplicitCancelPropagates(t *testing.T) {
 	mockSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK).AnyTimes()
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-	renderer, err := newDeviceRenderLogicWithDeltaLookup(logrus.New(), mockSvc, nil, nil, nil, newTestKVStore(), &stubGenerationLookup{}, &config.Config{})
+	renderer, err := newDeviceRenderLogicWithDeltaLookup(logrus.New(), mockSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &stubGenerationLookup{}, &config.Config{})
 	require.NoError(t, err)
 	done := make(chan struct{})
 	go func() {
@@ -1913,7 +1913,7 @@ func TestRenderDeviceRepositoryReferenceOutcomes(t *testing.T) {
 				if tt.outcome == common.RepositoryRefsStale {
 					renderStatus = domain.StatusConflict("device generation changed")
 				}
-				devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), image, gomock.Any(), gomock.Any(), gomock.Any(), deviceservice.RenderedDeviceOptions{ExpectedGeneration: &generation, ExpectedOwner: lo.ToPtr(""), OCIRepositoryAssociations: lo.ToPtr([]string(nil))}).Return(renderStatus)
+				devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), image, gomock.Any(), gomock.Any(), gomock.Any(), deviceservice.RenderedDeviceOptions{ExpectedGeneration: &generation, ExpectedOwner: lo.ToPtr(""), ExpectedOCIRepositoryRevision: lo.ToPtr(int64(0)), OCIRepositoryAssociations: lo.ToPtr([]string(nil))}).Return(renderStatus)
 			} else {
 				devices.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgID, name, gomock.Any()).DoAndReturn(
 					func(_ context.Context, _ uuid.UUID, _ string, conditions []domain.Condition) domain.Status {

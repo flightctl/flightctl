@@ -3,6 +3,7 @@ package device
 import (
 	"encoding/json"
 	"maps"
+	"net/http"
 	"reflect"
 	"strings"
 	"time"
@@ -13,6 +14,23 @@ import (
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/samber/lo"
 )
+
+const staleOCIRepositoryRevisionReason = "StaleOCIRepositoryRevision"
+
+// IsOCIRepositoryRevisionConflict identifies a render rejected for stale Repository inputs.
+func IsOCIRepositoryRevisionConflict(status domain.Status) bool {
+	return status.Code == http.StatusConflict && status.Reason == staleOCIRepositoryRevisionReason
+}
+
+func renderedMutationOptions(options []RenderedDeviceOptions) []devicestore.MutateOption {
+	storeOptions := []devicestore.MutateOption{devicestore.WithStoredRendered()}
+	for _, option := range options {
+		if option.ExpectedOCIRepositoryRevision != nil {
+			storeOptions = append(storeOptions, devicestore.WithExpectedOCIRepositoryRevision(*option.ExpectedOCIRepositoryRevision))
+		}
+	}
+	return storeOptions
+}
 
 func checkRenderedDeviceOptions(device *domain.Device, options []RenderedDeviceOptions) (*[]string, error) {
 	var associations *[]string

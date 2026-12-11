@@ -193,6 +193,42 @@ var _ = Describe("DeviceStore create", func() {
 		expectPublished("2", "next")
 	})
 
+	It("When a guarded render writes it should hold the organization revision lock until commit", func() {
+		const name = "revision-locked-device"
+		device := &domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr(name)}, Spec: &domain.DeviceSpec{}}
+		_, err := devStore.Create(ctx, orgId, device, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(store.WithTransaction(ctx, db, func(txCtx context.Context) error {
+			_, _, _, err := devStore.Mutate(txCtx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
+				m.Device.Metadata.Annotations = &map[string]string{domain.DeviceAnnotationRenderedVersion: "1"}
+				m.Rendered = &devicestore.DeviceRendered{Config: `[]`, OsImage: "image:v1"}
+				return nil
+			}, devicestore.WithExpectedOCIRepositoryRevision(0))
+			Expect(err).NotTo(HaveOccurred())
+			var org model.Organization
+			err = db.WithContext(ctx).Raw("SELECT id FROM organizations WHERE id = ? FOR NO KEY UPDATE NOWAIT", orgId).Scan(&org).Error
+			Expect(err).To(MatchError(ContainSubstring("SQLSTATE 55P03")))
+			return nil
+		})).To(Succeed())
+		published, err := devStore.GetRendered(ctx, orgId, name, nil, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(published.Version()).To(Equal("1"))
+		Expect(devStore.Healthcheck(ctx, orgId, []string{name})).To(Succeed())
+		Expect(store.OCIRepositoryRevision(ctx, db, orgId)).To(Equal(int64(0)))
+		Expect(db.WithContext(ctx).Model(&model.Organization{}).Where("id = ?", orgId).
+			UpdateColumn("oci_repository_revision", 1).Error).To(Succeed())
+		_, _, _, err = devStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
+			m.Device.Metadata.Annotations = &map[string]string{domain.DeviceAnnotationRenderedVersion: "2"}
+			m.Rendered = &devicestore.DeviceRendered{Config: `[]`, OsImage: "stale:v2"}
+			return nil
+		}, devicestore.WithExpectedOCIRepositoryRevision(0))
+		Expect(err).To(MatchError(flterrors.ErrOCIRepositoryRevisionConflict))
+		published, err = devStore.GetRendered(ctx, orgId, name, nil, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(published.Version()).To(Equal("1"))
+		Expect(published.Spec.Os.Image).To(Equal("image:v1"))
+	})
+
 	It("Mutate device create mode race", func() {
 		imageName := "tv"
 		device := api.Device{

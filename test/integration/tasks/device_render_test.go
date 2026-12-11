@@ -464,7 +464,24 @@ var _ = Describe("DeviceRender", func() {
 			Expect(err).NotTo(HaveOccurred())
 			refStore := dependencyrefstore.NewDependencyRefStore(db, log)
 			Expect(refStore.Upsert(ctx, orgId, &model.DependencyRef{RefType: "git", ResourceKey: "git:config/main", DeviceName: &deviceName})).To(Succeed())
-			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStoreInst, nil)
+			var rotateDuringSelection bool
+			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStoreInst, nil).
+				WithRegistryConfigSnapshotFactory(func(orgID uuid.UUID, candidates []registryconfig.Candidate) (registryconfig.Composer, error) {
+					if rotateDuringSelection {
+						rotateDuringSelection = false
+						current, err := repoStore.Get(ctx, orgID, repoName)
+						Expect(err).NotTo(HaveOccurred())
+						newSpec, err := current.Spec.AsOciRepoSpec()
+						Expect(err).NotTo(HaveOccurred())
+						var rotated api.OciAuth
+						Expect(rotated.FromDockerAuth(api.DockerAuth{AuthType: api.Docker, Username: "device", Password: "rotated-password"})).To(Succeed())
+						newSpec.OciAuth = &rotated
+						Expect(current.Spec.FromOciRepoSpec(newSpec)).To(Succeed())
+						_, _, err = repoStore.Update(ctx, orgID, current)
+						Expect(err).NotTo(HaveOccurred())
+					}
+					return registryconfig.NewSnapshot(orgID, candidates)
+				})
 			event := api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: deviceName}}
 			setApplications := func(supportsResources bool, apps ...api.ApplicationProviderSpec) {
 				_, _, _, err := deviceStore.Mutate(ctx, orgId, deviceName, nil, func(m *devicestore.DeviceMutation) error {
@@ -505,9 +522,43 @@ var _ = Describe("DeviceRender", func() {
 			Expect(logic.RenderDevice(ctx, orgId, event)).To(HaveOccurred())
 			expectPublished("1", true)
 			setApplications(true, appA)
+			before, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+			rotateDuringSelection = true
+			Expect(logic.RenderDevice(ctx, orgId, event)).To(MatchError(flterrors.ErrOCIRepositoryRevisionConflict))
+			expectPublished("1", true)
+			stale, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+			Expect(stale.Spec).To(Equal(before.Spec))
 			Expect(logic.RenderDevice(ctx, orgId, event)).To(Succeed())
 			expectPublished("2", true)
-			setApplications(true)
+
+			var broken api.ConfigProviderSpec
+			Expect(json.Unmarshal([]byte(`{"name":"broken","configType":"UnsupportedTestConfig"}`), &broken)).To(Succeed())
+			setConfig := func(config *[]api.ConfigProviderSpec) {
+				_, _, _, err := deviceStore.Mutate(ctx, orgId, deviceName, nil, func(m *devicestore.DeviceMutation) error {
+					m.Device.Spec.Config = config
+					return nil
+				})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			before, st = deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+			setConfig(&[]api.ConfigProviderSpec{broken})
+			Expect(repoStore.Delete(ctx, orgId, repoName)).To(BeTrue())
+			Expect(logic.RenderDevice(ctx, orgId, event)).To(MatchError(tasks.ErrUnknownConfigName))
+			expectPublished("2", true)
+			failed, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+			Expect(failed.Spec).To(Equal(before.Spec))
+			failedDevice, st := deviceSvc.GetDevice(ctx, orgId, deviceName)
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+			condition = api.FindStatusCondition(failedDevice.Status.Conditions, api.ConditionTypeDeviceSpecValid)
+			Expect(condition).NotTo(BeNil())
+			Expect(condition.Status).To(Equal(api.ConditionStatusFalse))
+			var repaired api.ConfigProviderSpec
+			Expect(json.Unmarshal([]byte(`{"name":"repaired","configType":"InlineConfig","inline":[{"path":"/etc/repaired","content":"valid"}]}`), &repaired)).To(Succeed())
+			setConfig(&[]api.ConfigProviderSpec{repaired})
 			Expect(logic.RenderDevice(ctx, orgId, event)).To(Succeed())
 			expectPublished("3", false)
 			gitRefs, err := refStore.ListByRefType(ctx, orgId, "git")

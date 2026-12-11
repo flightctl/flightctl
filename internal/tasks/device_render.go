@@ -19,6 +19,7 @@ import (
 	"github.com/flightctl/flightctl/internal/config"
 	delta "github.com/flightctl/flightctl/internal/delta_worker/store/deltageneration"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/flterrors"
 	helmruntime "github.com/flightctl/flightctl/internal/helm"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/registryconfig"
@@ -75,6 +76,9 @@ func deviceRender(ctx context.Context, orgId uuid.UUID, event domain.Event, logi
 	}()
 
 	err := logic.renderDevice(renderCtx, orgId, event, log)
+	if errors.Is(err, flterrors.ErrOCIRepositoryRevisionConflict) || errors.Is(err, errReadOCIRepositoryRevision) {
+		return err
+	}
 	if err != nil {
 		log.Errorf("failed rendering device %s/%s: %v", orgId, event.InvolvedObject.Name, err)
 	} else {
@@ -419,6 +423,10 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		spec = &specCopy
 	}
 
+	revision, revisionStatus := t.repositorySvc.GetOCIRepositoryRevision(ctx, t.orgId)
+	if err := common.ApiStatusToErr(revisionStatus); err != nil {
+		return fmt.Errorf("%w: %w", errReadOCIRepositoryRevision, err)
+	}
 	rendered, renderErr := t.renderSpec(ctx, spec)
 	if errors.Is(renderErr, errIgnitionConversion) {
 		return t.setErrorStatus(ctx, renderErr)
@@ -457,15 +465,19 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		osHints.AppDeltaSizes = rendered.appDeltaSizes
 	}
 	options := deviceservice.RenderedDeviceOptions{
-		ExpectedGeneration:        lo.ToPtr(lo.FromPtr(device.Metadata.Generation)),
-		ExpectedOwner:             lo.ToPtr(lo.FromPtr(device.Metadata.Owner)),
-		CapabilityRecheck:         capabilityRecheck,
-		OCIRepositoryAssociations: &rendered.ociRepositoryNames,
+		ExpectedGeneration:            lo.ToPtr(lo.FromPtr(device.Metadata.Generation)),
+		ExpectedOwner:                 lo.ToPtr(lo.FromPtr(device.Metadata.Owner)),
+		CapabilityRecheck:             capabilityRecheck,
+		ExpectedOCIRepositoryRevision: &revision,
+		OCIRepositoryAssociations:     &rendered.ociRepositoryNames,
 	}
 	status = t.deviceSvc.UpdateRenderedDevice(ctx, t.orgId, t.event.InvolvedObject.Name, string(rendered.Config), string(rendered.Applications), string(rendered.ConfigResources), specHash, rendered.OsImage, syncRefs, bypassHashCheck && !capabilityRecheck, osHints, options)
 	if deviceservice.IsFirmwareHold(status) || deviceservice.IsCapabilityBlocked(status) {
 		t.log.Infof("Rendered output of device %s/%s is held: %s", t.orgId, t.event.InvolvedObject.Name, status.Message)
 		return nil
+	}
+	if deviceservice.IsOCIRepositoryRevisionConflict(status) {
+		return flterrors.ErrOCIRepositoryRevisionConflict
 	}
 	if err := common.ApiStatusToErr(status); err != nil {
 		if status.Code == http.StatusConflict {
@@ -516,7 +528,10 @@ func canRenderPendingFleetDevice(device *domain.Device, event domain.Event) bool
 		details.TemplateVersion == templateVersion
 }
 
-var errIgnitionConversion = errors.New("failed converting ignition config to rendered config")
+var (
+	errIgnitionConversion        = errors.New("failed converting ignition config to rendered config")
+	errReadOCIRepositoryRevision = errors.New("reading OCI Repository selection revision")
+)
 
 // firmwareHoldRecorded reports whether the device carries the condition of a
 // firmware hold.

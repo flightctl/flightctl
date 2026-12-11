@@ -27,13 +27,14 @@ func TestRenderDeviceCapabilityEventRechecksWithoutForcing(t *testing.T) {
 	devices.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, name, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
 	devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), "", gomock.Any(), false,
 		gomock.Any(), deviceservice.RenderedDeviceOptions{
-			ExpectedGeneration:        lo.ToPtr(int64(0)),
-			ExpectedOwner:             lo.ToPtr(""),
-			CapabilityRecheck:         true,
-			OCIRepositoryAssociations: lo.ToPtr([]string(nil)),
+			ExpectedGeneration:            lo.ToPtr(int64(0)),
+			ExpectedOwner:                 lo.ToPtr(""),
+			CapabilityRecheck:             true,
+			ExpectedOCIRepositoryRevision: lo.ToPtr(int64(0)),
+			OCIRepositoryAssociations:     lo.ToPtr([]string(nil)),
 		}).
 		Return(domain.NewFailureStatus(409, "UnsupportedCapabilities", "agent support required"))
-	logic := NewDeviceRenderLogic(logrus.New(), devices, nil, nil, nil, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), devices, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
 	require.NoError(t, logic.RenderDevice(ctx, orgID, newDepChangeEvent(name, "device:agentCapabilities", "configResources")))
 }
 
@@ -61,7 +62,7 @@ func TestRenderDevice_EmptyConfigResourcesCapabilityReport(t *testing.T) {
 					devices.EXPECT().GetDevice(gomock.Any(), orgID, name).Return(device, statusOK)
 					devices.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, name, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
 					devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), "", gomock.Any(), false, gomock.Any(), gomock.Any()).Return(statusOK)
-					logic := NewDeviceRenderLogic(logrus.New(), devices, nil, nil, nil, newTestKVStore(), &config.Config{})
+					logic := NewDeviceRenderLogic(logrus.New(), devices, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
 					err := logic.RenderDevice(context.Background(), orgID, createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, name))
 					require.NoError(t, err)
 				})
