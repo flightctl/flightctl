@@ -364,18 +364,23 @@ var _ = Describe("DeviceRender", func() {
 			Expect(get().Version()).To(Equal("2"))
 		})
 
-		It("When an unsupported agent is decommissioning it should get the revision without gated output", func() {
-			create(false, nil, true)
-			status := render("desired", nil, false)
-			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
-			result, status := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
-			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
-			Expect(result.Spec.Decommissioning).NotTo(BeNil())
-			Expect(lo.FromPtr(result.Spec.ConfigResources)).To(BeEmpty())
-		})
+		DescribeTable("When an unsupported agent is decommissioning it should get the revision without gated output",
+			func(candidate string, previous *devicestore.DeviceRendered, version string) {
+				create(false, previous, true)
+				status := deviceSvc.UpdateRenderedDevice(ctx, orgId, deviceName, "[]", "[]", candidate, "decommissioning", "", nil, false, nil)
+				Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+				result, status := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+				Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+				Expect(result.Version()).To(Equal(version))
+				Expect(result.Spec.Decommissioning).NotTo(BeNil())
+				Expect(lo.FromPtr(result.Spec.ConfigResources)).To(BeEmpty())
+			},
+			Entry("discard new output", resources, (*devicestore.DeviceRendered)(nil), "1"),
+			Entry("allow cleanup of published output", "[]", &devicestore.DeviceRendered{Config: "[]", Applications: "[]", ConfigResources: resources}, "2"),
+		)
 
-		DescribeTable("When a render has no candidate configResources it should publish regardless of support or previous resources",
-			func(support *bool, previousResources string, published bool) {
+		DescribeTable("When a render has no candidate configResources it should require support only for cleanup",
+			func(support *bool, previousResources string, published, blocked bool) {
 				status := api.NewDeviceStatus()
 				status.SystemInfo.ConfigResourcesSupported = support
 				status.SystemInfo.AgentVersion = "unknown"
@@ -403,14 +408,42 @@ var _ = Describe("DeviceRender", func() {
 				Expect(deviceStore.OverwriteRepositoryRefs(ctx, orgId, deviceName, repoName)).To(Succeed())
 
 				logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStoreInst, nil)
-				err = logic.RenderDevice(ctx, orgId, api.Event{
+				Expect(logic.RenderDevice(ctx, orgId, api.Event{
 					Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: deviceName},
-				})
-				got, getStatus := deviceSvc.GetDevice(ctx, orgId, deviceName)
-				Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK), getStatus.Message)
+				})).To(Succeed())
+				params := api.GetRenderedDeviceParams{}
+				got := get()
+				if blocked {
+					Expect(got.Version()).To(Equal("1"))
+					Expect(got.IsAgentCapabilityBlocked()).To(BeTrue())
+					Expect(got.Status.Updated.Status).To(Equal(api.DeviceUpdatedStatusOutOfDate))
+					previous, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, params)
+					Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+					Expect(previous.Spec.Os.Image).To(Equal("quay.io/example/os:old"))
+					encoded, err := json.Marshal(previous.Spec.ConfigResources)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(encoded).To(MatchJSON(previousResources))
+
+					report := api.NewDeviceStatus()
+					report.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
+					_, st = deviceSvc.ReplaceDeviceStatus(ctx, orgId, deviceName, api.Device{
+						Metadata: api.ObjectMeta{Name: &deviceName}, Status: &report,
+					}, false)
+					Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+					result, err := eventstore.NewEventStore(db, log).List(ctx, orgId, store.ListParams{Limit: 100})
+					Expect(err).NotTo(HaveOccurred())
+					changes := lo.Filter(result.Items, func(event api.Event, _ int) bool {
+						return event.Reason == api.EventReasonDependencyChangeDetected && event.InvolvedObject.Name == deviceName
+					})
+					Expect(changes).To(HaveLen(1))
+					Expect(logic.RenderDevice(ctx, orgId, changes[0])).To(Succeed())
+					Expect(logic.RenderDevice(ctx, orgId, changes[0])).To(Succeed())
+					got = get()
+					Expect(api.IsStatusConditionTrue(got.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)).To(BeTrue())
+					params.KnownRenderedVersion = lo.ToPtr("1")
+				}
 				condition := api.FindStatusCondition(got.Status.Conditions, api.ConditionTypeDeviceSpecValid)
 				Expect(condition).ToNot(BeNil())
-				Expect(err).ToNot(HaveOccurred())
 				Expect(condition.Status).To(Equal(api.ConditionStatusTrue))
 				Expect(condition.Reason).To(Equal("Valid"))
 				if published {
@@ -418,7 +451,7 @@ var _ = Describe("DeviceRender", func() {
 				} else {
 					Expect(got.Version()).To(Equal("1"))
 				}
-				renderedDevice, getStatus := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+				renderedDevice, getStatus := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, params)
 				Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK), getStatus.Message)
 				Expect(renderedDevice.Spec.Os.Image).To(Equal("quay.io/example/os:new"))
 				Expect(renderedDevice.Spec.Config).ToNot(BeNil())
@@ -428,15 +461,15 @@ var _ = Describe("DeviceRender", func() {
 				Expect(err).ToNot(HaveOccurred())
 				Expect(refs.Items).To(BeEmpty())
 			},
-			Entry("unsupported with previous resources", lo.ToPtr(false), resources, true),
-			Entry("unreported with previous resources", (*bool)(nil), resources, true),
-			Entry("supported with previous resources", lo.ToPtr(true), resources, true),
-			Entry("unsupported first file-only render", lo.ToPtr(false), "", false),
-			Entry("unreported first file-only render", (*bool)(nil), "", false),
-			Entry("supported first file-only render", lo.ToPtr(true), "", false),
-			Entry("unsupported file-only update", lo.ToPtr(false), `[]`, true),
-			Entry("unreported file-only update", (*bool)(nil), `[]`, true),
-			Entry("supported file-only update", lo.ToPtr(true), `[]`, true),
+			Entry("unsupported with previous resources", lo.ToPtr(false), resources, true, true),
+			Entry("unreported with previous resources", (*bool)(nil), resources, true, true),
+			Entry("supported with previous resources", lo.ToPtr(true), resources, true, false),
+			Entry("unsupported first file-only render", lo.ToPtr(false), "", false, false),
+			Entry("unreported first file-only render", (*bool)(nil), "", false, false),
+			Entry("supported first file-only render", lo.ToPtr(true), "", false, false),
+			Entry("unsupported file-only update", lo.ToPtr(false), `[]`, true, false),
+			Entry("unreported file-only update", (*bool)(nil), `[]`, true, false),
+			Entry("supported file-only update", lo.ToPtr(true), `[]`, true, false),
 		)
 	})
 

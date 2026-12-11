@@ -342,6 +342,7 @@ func TestStatusDoesNotCollect(t *testing.T) {
 	deviceStatus := &v1beta1.DeviceStatus{}
 	require.NoError(manager.Status(context.Background(), deviceStatus))
 	require.Equal(v1beta1.SystemInfoSummaryStatusUnknown, deviceStatus.SystemInfoStatus.Summary.Status)
+	require.Equal(new(true), deviceStatus.SystemInfo.ConfigResourcesSupported)
 }
 
 func TestStatusWithForceRequestsCollection(t *testing.T) {
@@ -444,6 +445,11 @@ func TestCollectPendingDoesNotRetryFailedSources(t *testing.T) {
 
 	require.Equal(1, calls)
 	require.True(manager.collection[0].executors[0].attempted)
+
+	deviceStatus := &v1beta1.DeviceStatus{}
+	require.NoError(manager.Status(context.Background(), deviceStatus))
+	require.Equal(v1beta1.SystemInfoSummaryStatusError, deviceStatus.SystemInfoStatus.Summary.Status)
+	require.Equal(new(true), deviceStatus.SystemInfo.ConfigResourcesSupported)
 }
 
 func TestStatusCachesCustomScriptResults(t *testing.T) {
@@ -721,6 +727,7 @@ func TestStatusReportsSelectedBuiltInSources(t *testing.T) {
 	require.Empty(deviceStatus.SystemInfoStatus.Statuses.CustomInfo)
 	require.Nil(deviceStatus.SystemInfoStatus.Statuses.SystemInfo[common.ArchitectureKey].Message)
 	require.Equal(v1beta1.SystemInfoSummaryStatusHealthy, deviceStatus.SystemInfoStatus.Summary.Status)
+	require.Equal(new(true), deviceStatus.SystemInfo.ConfigResourcesSupported)
 }
 
 func TestInfoFromCacheCombinesSelectedValuesFromASharedSource(t *testing.T) {
