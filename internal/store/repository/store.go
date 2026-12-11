@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/google/uuid"
@@ -21,6 +22,7 @@ type Store interface {
 	Update(ctx context.Context, orgId uuid.UUID, repository *domain.Repository) (*domain.Repository, *domain.Repository, error)
 	CreateOrUpdate(ctx context.Context, orgId uuid.UUID, repository *domain.Repository) (*domain.Repository, *domain.Repository, bool, error)
 	Get(ctx context.Context, orgId uuid.UUID, name string) (*domain.Repository, error)
+	GetOCIRepositoryRevision(ctx context.Context, orgID uuid.UUID) (int64, error)
 	List(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (*domain.RepositoryList, error)
 	Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error)
 	UpdateStatus(ctx context.Context, orgId uuid.UUID, resource *domain.Repository) (*domain.Repository, *domain.Repository, error)
@@ -114,15 +116,64 @@ func (s *RepositoryStore) createDeltaStorageTargetUniqueIndex(db *gorm.DB) error
 }
 
 func (s *RepositoryStore) Create(ctx context.Context, orgId uuid.UUID, resource *domain.Repository) (*domain.Repository, error) {
-	return s.genericStore.Create(ctx, orgId, resource)
+	_, after, err := s.mutateWithOCIRevision(ctx, orgId, func(ctx context.Context) (*domain.Repository, *domain.Repository, error) {
+		result, err := s.genericStore.Create(ctx, orgId, resource)
+		return nil, result, err
+	})
+	return after, err
 }
 
 func (s *RepositoryStore) Update(ctx context.Context, orgId uuid.UUID, resource *domain.Repository) (*domain.Repository, *domain.Repository, error) {
-	return s.genericStore.Update(ctx, orgId, resource, nil, nil)
+	before, after, err := s.mutateWithOCIRevision(ctx, orgId, func(ctx context.Context) (*domain.Repository, *domain.Repository, error) {
+		result, previous, err := s.genericStore.Update(ctx, orgId, resource, nil, nil)
+		return previous, result, err
+	})
+	return after, before, err
 }
 
 func (s *RepositoryStore) CreateOrUpdate(ctx context.Context, orgId uuid.UUID, resource *domain.Repository) (*domain.Repository, *domain.Repository, bool, error) {
-	return s.genericStore.CreateOrUpdate(ctx, orgId, resource, nil, nil)
+	var created bool
+	var previous *domain.Repository
+	_, after, err := s.mutateWithOCIRevision(ctx, orgId, func(ctx context.Context) (*domain.Repository, *domain.Repository, error) {
+		var result *domain.Repository
+		var err error
+		result, previous, created, err = s.genericStore.CreateOrUpdate(ctx, orgId, resource, nil, nil)
+		if created {
+			return nil, result, err
+		}
+		return previous, result, err
+	})
+	return after, previous, created, err
+}
+
+func (s *RepositoryStore) mutateWithOCIRevision(ctx context.Context, orgID uuid.UUID, mutate func(context.Context) (*domain.Repository, *domain.Repository, error)) (before, after *domain.Repository, err error) {
+	apply := func(txCtx context.Context) error {
+		if err := store.LockOCIRepositoryRevisionForWrite(txCtx, s.dbHandler, orgID); err != nil {
+			return err
+		}
+		before, after, err = mutate(txCtx)
+		if err != nil {
+			return err
+		}
+		changed, err := ociSelectionChanged(txCtx, before, after)
+		if err != nil || !changed {
+			return err
+		}
+		return store.IncrementOCIRepositoryRevision(txCtx, s.dbHandler, orgID)
+	}
+	if store.InTransaction(ctx) {
+		err = apply(ctx)
+	} else {
+		err = store.WithTransaction(ctx, s.dbHandler, apply)
+	}
+	if err != nil {
+		return before, nil, err
+	}
+	return before, after, nil
+}
+
+func (s *RepositoryStore) GetOCIRepositoryRevision(ctx context.Context, orgID uuid.UUID) (int64, error) {
+	return store.OCIRepositoryRevision(ctx, s.dbHandler, orgID)
 }
 
 func (s *RepositoryStore) Get(ctx context.Context, orgId uuid.UUID, name string) (*domain.Repository, error) {
@@ -156,7 +207,21 @@ func (s *RepositoryStore) GetDeltaStorageTarget(ctx context.Context, orgId uuid.
 }
 
 func (s *RepositoryStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
-	return s.genericStore.Delete(ctx, model.Repository{Resource: model.Resource{OrgID: orgId, Name: name}})
+	before, _, err := s.mutateWithOCIRevision(ctx, orgId, func(ctx context.Context) (*domain.Repository, *domain.Repository, error) {
+		previous, err := s.genericStore.Get(ctx, orgId, name)
+		if errors.Is(err, flterrors.ErrResourceNotFound) {
+			return nil, nil, nil
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		deleted, err := s.genericStore.Delete(ctx, model.Repository{Resource: model.Resource{OrgID: orgId, Name: name}})
+		if err != nil || !deleted {
+			return nil, nil, err
+		}
+		return previous, nil, nil
+	})
+	return err == nil && before != nil, err
 }
 
 func (s *RepositoryStore) GetInternal(ctx context.Context, orgId uuid.UUID, name string) (*model.Repository, error) {

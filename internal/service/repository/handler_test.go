@@ -80,6 +80,10 @@ func (f *fakeRepositoryStore) Get(_ context.Context, _ uuid.UUID, name string) (
 	return r, nil
 }
 
+func (f *fakeRepositoryStore) GetOCIRepositoryRevision(context.Context, uuid.UUID) (int64, error) {
+	return 0, nil
+}
+
 func (f *fakeRepositoryStore) List(_ context.Context, _ uuid.UUID, _ store.ListParams) (*domain.RepositoryList, error) {
 	var items []domain.Repository
 	for _, r := range f.items {

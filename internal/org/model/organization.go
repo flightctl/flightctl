@@ -15,6 +15,8 @@ type Organization struct {
 	// External identifier of the organization in the configured IdP.
 	ExternalID string `json:"external_id"`
 
+	OCIRepositoryRevision int64 `gorm:"not null;default:0" json:"-"`
+
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }

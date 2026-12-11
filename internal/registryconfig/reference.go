@@ -75,7 +75,8 @@ func normalizeRegistry(raw string) (string, error) {
 	return reference.Domain(named), nil
 }
 
-func repositoryScope(spec domain.OciRepoSpec) (registry, scope string, err error) {
+// RepositoryScope returns the normalized registry endpoint and path used for selection.
+func RepositoryScope(spec domain.OciRepoSpec) (registry, scope string, err error) {
 	registry, err = normalizeRegistry(spec.Registry)
 	if err != nil {
 		return "", "", fmt.Errorf("normalize registry: %w", err)

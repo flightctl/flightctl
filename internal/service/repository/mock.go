@@ -100,6 +100,21 @@ func (mr *MockServiceMockRecorder) DeleteRepository(ctx, orgId, name any) *gomoc
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteRepository", reflect.TypeOf((*MockService)(nil).DeleteRepository), ctx, orgId, name)
 }
 
+// GetOCIRepositoryRevision mocks base method.
+func (m *MockService) GetOCIRepositoryRevision(ctx context.Context, orgID uuid.UUID) (int64, domain.Status) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetOCIRepositoryRevision", ctx, orgID)
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(domain.Status)
+	return ret0, ret1
+}
+
+// GetOCIRepositoryRevision indicates an expected call of GetOCIRepositoryRevision.
+func (mr *MockServiceMockRecorder) GetOCIRepositoryRevision(ctx, orgID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetOCIRepositoryRevision", reflect.TypeOf((*MockService)(nil).GetOCIRepositoryRevision), ctx, orgID)
+}
+
 // GetRepository mocks base method.
 func (m *MockService) GetRepository(ctx context.Context, orgId uuid.UUID, name string) (*domain.Repository, domain.Status) {
 	m.ctrl.T.Helper()
