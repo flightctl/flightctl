@@ -22,9 +22,13 @@ const (
 	// checkpoint written under a different version is discarded, which is what
 	// stops a run completed by an earlier build from suppressing work that a
 	// later build would do.
-	packageModeTemplateMigrationVersion = 1
-	// packageModeTemplateMigrationKey is the per-organization checkpoint key.
+	packageModeTemplateMigrationVersion = 3
+	// packageModeTemplateMigrationKey is the per-organization checkpoint key
+	// for live runs.
 	packageModeTemplateMigrationKey = "migration"
+	// packageModeTemplateMigrationKeyDry is the per-organization checkpoint
+	// key for dry-run previews, so a preview never overwrites live progress.
+	packageModeTemplateMigrationKeyDry = "migration-dry"
 	// maxPackageModeTemplateMigrationRetries bounds how many fleet names are
 	// carried in the checkpoint for retry, so one organization's checkpoint
 	// cannot grow without limit.
@@ -40,6 +44,12 @@ const (
 	packageModeMigrationPending  = "pending"
 	packageModeMigrationRunning  = "running"
 	packageModeMigrationComplete = "complete"
+)
+
+// Migration run modes.
+const (
+	packageModeMigrationModeDry  = "dry"
+	packageModeMigrationModeLive = "live"
 )
 
 // PackageModeTemplateMigrationConfig bounds the work performed by one poll.
@@ -73,6 +83,11 @@ type packageModeMigrationCheckpoint struct {
 	// the next poll with a freshly read resource version. It is durable because
 	// a budget may end the poll long before the listing is exhausted.
 	Retry []string `json:"retry,omitempty"`
+	// ReplayNeeded is set when the retry list overflows. It preserves the
+	// current scan position so the in-progress sweep can finish; once the
+	// listing is exhausted the next poll clears this flag and restarts from
+	// cursor=nil so the overflowed names are revisited.
+	ReplayNeeded bool `json:"replay_needed,omitempty"`
 	// Deferred records fleets left to their owner, with that owner's identity.
 	Deferred []deferredFleet `json:"deferred,omitempty"`
 	// Transformed counts fleets rewritten across the whole run.
@@ -106,6 +121,7 @@ type PackageModeFleetTemplateMigrationTask struct {
 	fleetSvc    fleetservice.Service
 	checkpoints checkpointservice.Service
 	config      PackageModeTemplateMigrationConfig
+	mode        string           // "dry" or "live"
 	now         func() time.Time // defaults to time.Now; test-injectable
 }
 
@@ -130,11 +146,16 @@ func NewPackageModeFleetTemplateMigrationTask(
 	if log == nil {
 		log = logrus.New()
 	}
+	mode := packageModeMigrationModeLive
+	if config.DryRun {
+		mode = packageModeMigrationModeDry
+	}
 	return &PackageModeFleetTemplateMigrationTask{
 		log:         log,
 		fleetSvc:    fleetSvc,
 		checkpoints: checkpoints,
 		config:      config,
+		mode:        mode,
 		now:         time.Now,
 	}, nil
 }
@@ -348,11 +369,6 @@ func (t *PackageModeFleetTemplateMigrationTask) scanPages(ctx context.Context, o
 			return nil
 		}
 
-		if run.retryOverflow {
-			run.checkpoint.Cursor = nil
-			return nil
-		}
-
 		if next == nil {
 			run.listingExhausted = true
 			run.checkpoint.Cursor = nil
@@ -382,7 +398,7 @@ func (t *PackageModeFleetTemplateMigrationTask) completePendingPage(ctx context.
 		return false, errors.New("fleet listing did not advance its cursor")
 	}
 	run.checkpoint.Cursor = cloneString(next)
-	if run.checkpoint.Cursor == nil && !run.failed && !run.retryOverflow {
+	if next == nil {
 		run.listingExhausted = true
 	}
 	return true, nil
@@ -422,9 +438,7 @@ func (t *PackageModeFleetTemplateMigrationTask) resumePending(ctx context.Contex
 				run.attemptedRetries = make(map[string]bool)
 			}
 			run.attemptedRetries[name] = true
-			if !t.queueRetryOrKeepPending(run, name) {
-				remaining = append(remaining, name)
-			}
+			t.rememberRetry(run, name)
 			continue
 		}
 		t.applyToFleet(ctx, orgID, run, fleet)
@@ -433,25 +447,8 @@ func (t *PackageModeFleetTemplateMigrationTask) resumePending(ctx context.Contex
 	return nil
 }
 
-// queueRetryOrKeepPending tries to move a failed name to the retry list.
-// If the retry list is full, it returns false so the caller can keep the
-// name in the pending list instead, preserving it without advancing past it.
-func (t *PackageModeFleetTemplateMigrationTask) queueRetryOrKeepPending(run *migrationRun, name string) bool {
-	for _, existing := range run.checkpoint.Retry {
-		if existing == name {
-			return true // already in retry
-		}
-	}
-	if len(run.checkpoint.Retry) >= maxPackageModeTemplateMigrationRetries {
-		return false
-	}
-	run.checkpoint.Retry = append(run.checkpoint.Retry, name)
-	return true
-}
-
-// applyToFleet classifies one fleet and acts on the classification. Rewriting
-// is not in place yet, so an eligible fleet is counted and left alone.
-func (t *PackageModeFleetTemplateMigrationTask) applyToFleet(_ context.Context, _ uuid.UUID, run *migrationRun, fleet *domain.Fleet) {
+// applyToFleet classifies one fleet and acts on the classification.
+func (t *PackageModeFleetTemplateMigrationTask) applyToFleet(ctx context.Context, orgID uuid.UUID, run *migrationRun, fleet *domain.Fleet) {
 	if fleet == nil || fleet.Metadata.Name == nil {
 		return
 	}
@@ -464,8 +461,73 @@ func (t *PackageModeFleetTemplateMigrationTask) applyToFleet(_ context.Context, 
 		t.rememberDeferred(run, *fleet.Metadata.Name, owner)
 	case dispositionTransform:
 		run.eligible++
+		t.guardFleetOsImage(ctx, orgID, run, fleet)
 	default:
 		run.skipped++
+	}
+}
+
+// guardFleetOsImage rewrites one fleet's OS image so that it is emitted only
+// for devices that can apply it.
+//
+// The write is fully atomic: a transaction-scoped row lock ensures that
+// eligibility and the guarded image are derived from the current database
+// state, not from a stale listing snapshot. This prevents a
+// delete-then-recreate race (where resource_version restarts at 1) from
+// applying a stale spec to a different fleet incarnation.
+func (t *PackageModeFleetTemplateMigrationTask) guardFleetOsImage(ctx context.Context, orgID uuid.UUID, run *migrationRun, fleet *domain.Fleet) {
+	name := *fleet.Metadata.Name
+
+	// Pre-screen from listing data for dry-run and cheap skip.
+	if fleet.Spec.Template.Spec.Os != nil {
+		current := fleet.Spec.Template.Spec.Os.Image
+		guarded := guardedOsImage(current)
+		if guarded == current {
+			run.skipped++
+			return
+		}
+	}
+	if t.config.DryRun {
+		t.log.WithFields(logrus.Fields{"org_id": orgID.String(), "fleet": name}).
+			Info("Would guard fleet template OS image")
+		run.skipped++
+		return
+	}
+
+	// Count the attempt, not the success, so a fleet that keeps conflicting
+	// cannot consume the whole poll.
+	run.writes++
+	result, status := t.fleetSvc.MutateFleetOsImage(ctx, orgID, name,
+		func(current *domain.Fleet) (string, bool) {
+			// Re-derive eligibility from the locked row.
+			d, _ := classifyFleetForMigration(current)
+			if d != dispositionTransform {
+				return "", false
+			}
+			if current.Spec.Template.Spec.Os == nil {
+				return "", false
+			}
+			img := current.Spec.Template.Spec.Os.Image
+			guarded := guardedOsImage(img)
+			return guarded, guarded != img
+		},
+	)
+	if status.Code == http.StatusNotFound {
+		t.log.WithFields(logrus.Fields{
+			"org_id": orgID.String(), "fleet": name,
+		}).Debug("Fleet deleted between read and write, skipping guard")
+		return
+	}
+	if status.Code >= http.StatusBadRequest {
+		run.failed = true
+		t.rememberRetry(run, name)
+		t.log.WithFields(logrus.Fields{
+			"org_id": orgID.String(), "fleet": name, "code": status.Code,
+		}).Info("Deferring fleet template guard to the next poll")
+		return
+	}
+	if result != nil {
+		run.checkpoint.Transformed++
 	}
 }
 
@@ -480,9 +542,10 @@ func (t *PackageModeFleetTemplateMigrationTask) rememberDeferred(run *migrationR
 	run.checkpoint.Deferred = append(run.checkpoint.Deferred, deferredFleet{Name: name, Owner: owner})
 }
 
-// rememberRetry records that a fleet must be reattempted on the next poll. When
-// the retry list is full the cursor is rewound to the start of the listing so
-// that nothing is dropped, at the cost of re-listing.
+// rememberRetry records that a fleet must be reattempted on the next poll.
+// When the retry list is full the overflow flag is set so the current sweep
+// can finish before a full replay is triggered, without discarding
+// committed pagination state.
 func (t *PackageModeFleetTemplateMigrationTask) rememberRetry(run *migrationRun, name string) {
 	for _, existing := range run.checkpoint.Retry {
 		if existing == name {
@@ -491,31 +554,30 @@ func (t *PackageModeFleetTemplateMigrationTask) rememberRetry(run *migrationRun,
 	}
 	if len(run.checkpoint.Retry) >= maxPackageModeTemplateMigrationRetries {
 		run.retryOverflow = true
-		run.checkpoint.Cursor = nil
-		// Invalidate any cached page so the full replay from cursor=nil
-		// cannot be bypassed by a stale Pending/NextCursor.
-		run.checkpoint.Pending = nil
-		run.checkpoint.NextCursor = nil
+		run.checkpoint.ReplayNeeded = true
 		return
 	}
 	run.checkpoint.Retry = append(run.checkpoint.Retry, name)
 }
 
 func (t *PackageModeFleetTemplateMigrationTask) persist(ctx context.Context, orgID uuid.UUID, run *migrationRun, cause error) error {
-	// When retry overflow triggered, normalize the checkpoint so that
-	// caller-local bookkeeping (remaining/next assignments after
-	// rememberRetry returned) cannot restore stale Pending/NextCursor and
-	// bypass the intended full replay from cursor=nil.
-	if run.retryOverflow {
+	// When the listing is exhausted and a replay is needed (retry overflow
+	// happened earlier in this sweep), reset the cursor so the next poll
+	// starts a fresh sweep. The sweep that consumed replay intent must NOT
+	// mark complete — the untracked fleet has not been revisited yet.
+	replayConsumed := false
+	if run.listingExhausted && run.checkpoint.ReplayNeeded {
 		run.checkpoint.Cursor = nil
 		run.checkpoint.Pending = nil
 		run.checkpoint.NextCursor = nil
+		run.checkpoint.ReplayNeeded = false
+		replayConsumed = true
 	}
 
 	// Completion requires that the listing ran out, nothing is waiting for a
-	// retry or pending processing, no fleet failed, no retry overflow, and
-	// no bound cut the poll short. Any of those means eligible work may remain.
-	if run.listingExhausted &&
+	// retry or pending processing, no fleet failed, no retry overflow, no
+	// bound cut the poll short, and no replay was just consumed.
+	if run.listingExhausted && !replayConsumed &&
 		len(run.checkpoint.Retry) == 0 &&
 		len(run.checkpoint.Pending) == 0 &&
 		!run.failed && !run.budgetStopped && !run.retryOverflow && cause == nil {
@@ -532,6 +594,7 @@ func (t *PackageModeFleetTemplateMigrationTask) persist(ctx context.Context, org
 		"org_id":      orgID.String(),
 		"phase":       run.checkpoint.Phase,
 		"processed":   run.processed,
+		"eligible":    run.eligible,
 		"skipped":     run.skipped,
 		"deferred":    run.deferred,
 		"transformed": run.checkpoint.Transformed,
@@ -546,7 +609,7 @@ func (t *PackageModeFleetTemplateMigrationTask) loadCheckpoint(ctx context.Conte
 		Version: packageModeTemplateMigrationVersion,
 		Phase:   packageModeMigrationPending,
 	}
-	raw, status := t.checkpoints.GetCheckpoint(ctx, packageModeTemplateMigrationConsumer, packageModeMigrationCheckpointKey(orgID))
+	raw, status := t.checkpoints.GetCheckpoint(ctx, packageModeTemplateMigrationConsumer, packageModeMigrationCheckpointKey(orgID, t.mode))
 	if status.Code == http.StatusNotFound {
 		return fresh, nil
 	}
@@ -584,12 +647,16 @@ func (t *PackageModeFleetTemplateMigrationTask) persistCheckpoint(ctx context.Co
 	// pattern in internal/delta_worker/tasks/generate/handler.go.
 	writeCtx, writeCancel := context.WithTimeout(context.WithoutCancel(ctx), packageModeTemplateMigrationPersistTimeout)
 	defer writeCancel()
-	if status := t.checkpoints.SetCheckpoint(writeCtx, packageModeTemplateMigrationConsumer, packageModeMigrationCheckpointKey(orgID), encoded); status.Code >= http.StatusBadRequest {
+	if status := t.checkpoints.SetCheckpoint(writeCtx, packageModeTemplateMigrationConsumer, packageModeMigrationCheckpointKey(orgID, t.mode), encoded); status.Code >= http.StatusBadRequest {
 		return fmt.Errorf("writing migration checkpoint returned %d: %s", status.Code, status.Message)
 	}
 	return nil
 }
 
-func packageModeMigrationCheckpointKey(orgID uuid.UUID) string {
-	return fmt.Sprintf("%s/%s", orgID.String(), packageModeTemplateMigrationKey)
+func packageModeMigrationCheckpointKey(orgID uuid.UUID, mode string) string {
+	key := packageModeTemplateMigrationKey
+	if mode == packageModeMigrationModeDry {
+		key = packageModeTemplateMigrationKeyDry
+	}
+	return fmt.Sprintf("%s/%s", orgID.String(), key)
 }

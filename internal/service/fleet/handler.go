@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
@@ -207,6 +208,78 @@ func (h *ServiceHandler) ReplaceFleet(ctx context.Context, orgId uuid.UUID, name
 		return result, callbackStatus
 	}
 	return result, common.StoreErrorToApiStatus(err, created, domain.FleetKind, &name)
+}
+
+func (h *ServiceHandler) ReplaceFleetRequireExisting(ctx context.Context, orgId uuid.UUID, name string, fleet domain.Fleet) (*domain.Fleet, domain.Status) {
+	if errs := fleet.Validate(); len(errs) > 0 {
+		return nil, domain.StatusBadRequest(errors.Join(errs...).Error())
+	}
+	if name != *fleet.Metadata.Name {
+		return nil, domain.StatusBadRequest("resource name specified in metadata does not match name in path")
+	}
+
+	if status := common.ValidateCatalogItemRefs(ctx, orgId, h.catalogStore, &fleet.Spec.Template.Spec); status != domain.StatusOK() {
+		return nil, status
+	}
+
+	var callbackStatus domain.Status
+	result, before, created, err := h.store.Mutate(ctx, orgId, name, nil, func(m *fleetstore.FleetMutation) error {
+		if err := m.RequireExisting(); err != nil {
+			return err
+		}
+		current := m.Fleet
+		if err := common.CheckResourceVersionConflict(&current.Metadata, &fleet.Metadata); err != nil {
+			return err
+		}
+		if err := common.ValidateFirmwareReplacement(&fleet.Spec.Template.Spec, &current.Spec.Template.Spec, common.FleetFirmwarePatchPath); err != nil {
+			callbackStatus = domain.StatusBadRequest(err.Error())
+			return common.ApiStatusToErr(callbackStatus)
+		}
+		if _, admitted := h.admitFirmware(ctx, orgId, name, &current.Spec.Template.Spec, &fleet.Spec.Template.Spec, false); admitted.Code != http.StatusOK {
+			callbackStatus = admitted
+			return common.ApiStatusToErr(admitted)
+		}
+		current.Spec = fleet.Spec
+		if fleet.Metadata.Labels != nil {
+			current.Metadata.Labels = fleet.Metadata.Labels
+		}
+		if fleet.Metadata.Annotations != nil {
+			current.Metadata.Annotations = fleet.Metadata.Annotations
+		}
+		if fleet.Metadata.Owner != nil {
+			current.Metadata.Owner = fleet.Metadata.Owner
+		}
+		return pruneFleetLifecycleOnCurrent(h.log, current)
+	})
+	h.callEventCallback(ctx, h.callbackFleetUpdated, orgId, name, before, result, created, err)
+	if err != nil && callbackStatus.Code != 0 {
+		return result, callbackStatus
+	}
+	return result, common.StoreErrorToApiStatus(err, created, domain.FleetKind, &name)
+}
+
+// MutateFleetOsImage atomically locks a fleet row, calls mutate under the
+// lock to decide whether and how to transform the OS image, and persists the
+// narrow change. Only the OS image (and consequently generation and
+// resource_version) is written; every other field round-trips untouched
+// through the locked row. The event callback fires only on a real write.
+// If the derived image fails fleet-template OS-image validation (e.g.
+// exceeds the OCI reference length limit), the transaction is rolled back
+// and StatusBadRequest is returned with no event.
+func (h *ServiceHandler) MutateFleetOsImage(ctx context.Context, orgId uuid.UUID, name string,
+	mutate func(fleet *domain.Fleet) (newImage string, write bool),
+) (*domain.Fleet, domain.Status) {
+	before, result, applied, err := h.store.GuardOsImage(ctx, orgId, name, mutate)
+	if applied {
+		h.callEventCallback(ctx, h.callbackFleetUpdated, orgId, name, before, result, false, err)
+	}
+	if err != nil {
+		if strings.Contains(err.Error(), "invalid guarded OS image") {
+			return nil, domain.StatusBadRequest(err.Error())
+		}
+		return result, common.StoreErrorToApiStatus(err, false, domain.FleetKind, &name)
+	}
+	return result, domain.StatusOK()
 }
 
 // fleetOwnershipConflict reports whether replacing/patching an owned fleet's spec or

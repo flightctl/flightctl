@@ -122,6 +122,10 @@ func (m *MockFleetStore) CountByRolloutStatus(ctx context.Context, orgId *uuid.U
 	return m.rolloutStatusCounts, nil
 }
 
+func (m *MockFleetStore) GuardOsImage(ctx context.Context, orgId uuid.UUID, name string, mutate func(*domain.Fleet) (string, bool)) (*domain.Fleet, *domain.Fleet, bool, error) {
+	return nil, nil, false, nil
+}
+
 func TestFleetCollector(t *testing.T) {
 	// Provide mock SQL results for org/status aggregation using RolloutInProgress condition reasons
 	mockResults := []fleetstore.CountByRolloutStatusResult{
