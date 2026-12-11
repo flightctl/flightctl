@@ -119,6 +119,30 @@ func (f *fakeKVStore) DeleteIfMatch(_ context.Context, _ string, _ []byte) (bool
 	return false, nil
 }
 
+func (f *fakeKVStore) Exists(_ context.Context, _ string) (bool, error) {
+	return false, nil
+}
+
+func (f *fakeKVStore) StreamDelete(_ context.Context, _ string, _ ...string) error {
+	return nil
+}
+
+func (f *fakeKVStore) StreamAddBounded(_ context.Context, _ string, _ []byte, _ int64) (string, bool, error) {
+	return "", false, nil
+}
+
+func (f *fakeKVStore) StreamAddWithTTL(_ context.Context, _ string, _ []byte, _ time.Duration) (string, error) {
+	return "", nil
+}
+
+func (f *fakeKVStore) StreamAppendIfExists(_ context.Context, _ string, _ []byte, _ time.Duration) (string, bool, error) {
+	return "", false, nil
+}
+
+func (f *fakeKVStore) CompareAndSwapGuarded(_ context.Context, _ string, _, _ []byte, _ time.Duration, _ string, _ []byte) (bool, error) {
+	return false, nil
+}
+
 // recordingPublisher records the last Publish call.
 type recordingPublisher struct {
 	mu   sync.Mutex

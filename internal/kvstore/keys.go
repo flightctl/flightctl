@@ -168,3 +168,54 @@ type AgentLinkDispatchKey struct {
 func (k *AgentLinkDispatchKey) ComposeKey() string {
 	return fmt.Sprintf("v1/agentlink/dispatch/%s/%s", k.OrgID, k.DeviceName)
 }
+
+// AgentLinkRequestStreamKey is one replica's shared inbound stream of
+// forwarded requests. It is shared by every device that replica holds a link
+// for, so no single request's lifetime may expire it: it is bounded by
+// capacity at publication instead, and a publication that would exceed the
+// bound is rejected rather than trimming an entry another request is owed.
+type AgentLinkRequestStreamKey struct {
+	ReplicaID string
+}
+
+func (k *AgentLinkRequestStreamKey) ComposeKey() string {
+	return fmt.Sprintf("v1/agentlink/requests/%s", k.ReplicaID)
+}
+
+// AgentLinkResponseKey holds the ordered response records of one forwarded
+// logical request, including its terminal record.
+//
+// It is written by the replica holding the link the request runs on and read
+// by the replica serving the caller. Its TTL is refreshed by the owner for as
+// long as that link is still open -- deliberately not for as long as that link
+// is still the device's current dispatch registration, because a superseded
+// link keeps serving the requests already running on it.
+//
+// The key includes the requestId, which is service-wide unique and never
+// reused, so response keys cannot collide across devices, replicas, requests
+// or reconnects.
+type AgentLinkResponseKey struct {
+	OrgID      uuid.UUID
+	DeviceName string
+	RequestID  string
+}
+
+func (k *AgentLinkResponseKey) ComposeKey() string {
+	return fmt.Sprintf("v1/agentlink/responses/%s/%s/%s", k.OrgID, k.DeviceName, k.RequestID)
+}
+
+// AgentLinkRequestStateKey holds one forwarded request's claim phase together
+// with the proof that its caller is still connected.
+//
+// It is the fence that makes a start happen at most once. It deliberately does
+// not live on the response key, which is released once its reader is done: a
+// fence that disappears with the data it protects is no fence. The serving
+// replica creates it, renews it while its caller is there, and removes it when
+// the caller goes.
+type AgentLinkRequestStateKey struct {
+	RequestID string
+}
+
+func (k *AgentLinkRequestStateKey) ComposeKey() string {
+	return fmt.Sprintf("v1/agentlink/liveness/%s", k.RequestID)
+}

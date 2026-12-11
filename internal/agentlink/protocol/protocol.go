@@ -126,15 +126,22 @@ const (
 // scalar from one explicitly set to zero, so accepting the unspecified code
 // would turn a result whose code member never arrived into a definite outcome.
 func IsValidCode(code Code) bool {
-	switch code {
-	case CodeOK, CodeCancelled, CodeMethodNotSupported, CodeRetrievalFailed,
-		CodeSourceNotFound, CodeBootUnavailable, CodeDeviceTimeout,
-		CodeResponseTooLarge, CodeSourceNotPermitted, CodeSourceNotRegularFile,
-		CodeSourceNotTextEncoded, CodeSourceNotReadable:
-		return true
-	default:
-		return false
+	for _, defined := range definedCodes {
+		if code == defined {
+			return true
+		}
 	}
+	return false
+}
+
+// definedCodes is the closed set, written out once. Deriving it from the
+// generated enum would accept any value the schema happens to carry,
+// including one this build has no behaviour for.
+var definedCodes = []Code{
+	CodeOK, CodeCancelled, CodeMethodNotSupported, CodeRetrievalFailed,
+	CodeSourceNotFound, CodeBootUnavailable, CodeDeviceTimeout,
+	CodeResponseTooLarge, CodeSourceNotPermitted, CodeSourceNotRegularFile,
+	CodeSourceNotTextEncoded, CodeSourceNotReadable,
 }
 
 // CodeName renders a code for a log line or a diagnostic. An unrecognised code
@@ -168,4 +175,11 @@ func itoa(v int64) string {
 		buf[i] = '-'
 	}
 	return string(buf[i:])
+}
+
+// DefinedCodes returns the outcome codes this profile defines, in the order
+// the schema declares them. It is how a caller that has to map the set onto
+// another representation stays in step with IsValidCode.
+func DefinedCodes() []Code {
+	return append([]Code(nil), definedCodes...)
 }
