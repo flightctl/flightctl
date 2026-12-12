@@ -43,6 +43,9 @@ func EmitDeviceUpdatedEvent(ctx context.Context, eventsService events.Service, l
 		// only emit one DeviceDisconnected event
 		deviceDisconnectedEmitted := false
 		for _, update := range statusUpdates {
+			if ctx.Value(updateEventPersistedKey{}) == true && update.Reason == domain.EventReasonDeviceContentUpdating {
+				continue
+			}
 			if update.Reason == domain.EventReasonDeviceDisconnected {
 				if !deviceDisconnectedEmitted {
 					eventsService.CreateEvent(ctx, orgId, common.GetDeviceEventFromUpdateDetails(ctx, name, update))
