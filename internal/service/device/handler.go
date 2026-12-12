@@ -768,7 +768,12 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 		return &status, nil
 	}
 
-	result, before, err := h.deviceStore.UpdateStatus(ctx, orgId, deviceToStore, originalDevice, devicestore.WithStatusMerge(mergeFirmware))
+	result, before, eventPersisted, err := h.writeStatusWithUpdateEvent(ctx, orgId, name, func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
+		return h.deviceStore.UpdateStatus(txCtx, orgId, deviceToStore, originalDevice, devicestore.WithStatusMerge(mergeFirmware))
+	})
+	if eventPersisted {
+		ctx = context.WithValue(ctx, updateEventPersistedKey{}, true)
+	}
 	h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
 	if errors.Is(err, errFirmwareReportSequenceConflict) {
 		return nil, firmwareStatusWriteError(err)
@@ -827,26 +832,32 @@ func (h *DeviceServiceHandler) PatchDeviceStatus(ctx context.Context, orgId uuid
 	}
 
 	var callbackStatus domain.Status
-	result, before, _, err := h.deviceStore.Mutate(ctx, orgId, name, currentObj, func(m *devicestore.DeviceMutation) error {
-		if err := m.RequireExisting(); err != nil {
-			return err
-		}
-		if err := rejectDecommissionedDevice(m.Device); err != nil {
-			return err
-		}
-		patched, err := applyDeviceStatusPatch(ctx, m.Device, patch, name, refreshLastSeen)
-		if err != nil {
-			callbackStatus = firmwareStatusWriteError(err)
-			return err
-		}
-		if status := h.validateChangedFirmwareStatus(ctx, storedFirmwareStatus(m.Device), storedFirmwareStatus(patched)); status.Code != http.StatusOK {
-			callbackStatus = status
-			return common.ApiStatusToErr(status)
-		}
-		m.Device.Status = patched.Status
-		_ = common.UpdateServiceSideStatus(ctx, orgId, m.Device, h.fleetStore, h.log)
-		return nil
-	}, devicestore.WithTimestamp())
+	result, before, eventPersisted, err := h.writeStatusWithUpdateEvent(ctx, orgId, name, func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
+		result, before, _, err := h.deviceStore.Mutate(txCtx, orgId, name, currentObj, func(m *devicestore.DeviceMutation) error {
+			if err := m.RequireExisting(); err != nil {
+				return err
+			}
+			if err := rejectDecommissionedDevice(m.Device); err != nil {
+				return err
+			}
+			patched, err := applyDeviceStatusPatch(txCtx, m.Device, patch, name, refreshLastSeen)
+			if err != nil {
+				callbackStatus = firmwareStatusWriteError(err)
+				return err
+			}
+			if status := h.validateChangedFirmwareStatus(txCtx, storedFirmwareStatus(m.Device), storedFirmwareStatus(patched)); status.Code != http.StatusOK {
+				callbackStatus = status
+				return common.ApiStatusToErr(status)
+			}
+			m.Device.Status = patched.Status
+			_ = common.UpdateServiceSideStatus(txCtx, orgId, m.Device, h.fleetStore, h.log)
+			return nil
+		}, devicestore.WithTimestamp())
+		return result, before, err
+	})
+	if eventPersisted {
+		ctx = context.WithValue(ctx, updateEventPersistedKey{}, true)
+	}
 	h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
 	if err != nil && callbackStatus.Code != 0 {
 		return result, callbackStatus
@@ -1482,11 +1493,16 @@ func (h *DeviceServiceHandler) UpdateServerSideDeviceStatus(ctx context.Context,
 	}
 	previous := snapshotDeviceForStatusUpdate(device)
 	if changed := common.UpdateServiceSideStatus(ctx, orgId, device, h.fleetStore, h.log); changed {
-		result, before, err := h.deviceStore.UpdateStatus(ctx, orgId, device, previous, devicestore.WithStatusMerge(func(current *domain.Device) (*domain.DeviceStatus, error) {
-			fresh := snapshotDeviceForStatusUpdate(current)
-			common.UpdateServiceSideStatus(ctx, orgId, fresh, h.fleetStore, h.log)
-			return fresh.Status, nil
-		}))
+		result, before, eventPersisted, err := h.writeStatusWithUpdateEvent(ctx, orgId, name, func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
+			return h.deviceStore.UpdateStatus(txCtx, orgId, device, previous, devicestore.WithStatusMerge(func(current *domain.Device) (*domain.DeviceStatus, error) {
+				fresh := snapshotDeviceForStatusUpdate(current)
+				common.UpdateServiceSideStatus(txCtx, orgId, fresh, h.fleetStore, h.log)
+				return fresh.Status, nil
+			}))
+		})
+		if eventPersisted {
+			ctx = context.WithValue(ctx, updateEventPersistedKey{}, true)
+		}
 		h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
 		if err != nil {
 			h.log.WithError(err).Errorf("failed to update status for device %s/%s", orgId, name)
@@ -1503,11 +1519,16 @@ func (h *DeviceServiceHandler) ForceUpdateServerSideDeviceStatus(ctx context.Con
 	}
 	previous := snapshotDeviceForStatusUpdate(device)
 	common.UpdateServiceSideStatus(ctx, orgId, device, h.fleetStore, h.log)
-	result, before, err := h.deviceStore.UpdateStatus(ctx, orgId, device, previous, devicestore.WithStatusMerge(func(current *domain.Device) (*domain.DeviceStatus, error) {
-		fresh := snapshotDeviceForStatusUpdate(current)
-		common.UpdateServiceSideStatus(ctx, orgId, fresh, h.fleetStore, h.log)
-		return fresh.Status, nil
-	}))
+	result, before, eventPersisted, err := h.writeStatusWithUpdateEvent(ctx, orgId, name, func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
+		return h.deviceStore.UpdateStatus(txCtx, orgId, device, previous, devicestore.WithStatusMerge(func(current *domain.Device) (*domain.DeviceStatus, error) {
+			fresh := snapshotDeviceForStatusUpdate(current)
+			common.UpdateServiceSideStatus(txCtx, orgId, fresh, h.fleetStore, h.log)
+			return fresh.Status, nil
+		}))
+	})
+	if eventPersisted {
+		ctx = context.WithValue(ctx, updateEventPersistedKey{}, true)
+	}
 	h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
 	if err != nil {
 		h.log.WithError(err).Errorf("failed to update status for device %s/%s", orgId, name)
