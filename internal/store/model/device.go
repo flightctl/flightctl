@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -36,6 +37,7 @@ type Device struct {
 	RenderedConfig *JSONField[json.RawMessage] `gorm:"type:jsonb"`
 
 	RenderedConfigResources *JSONField[json.RawMessage] `gorm:"type:jsonb"`
+	RenderedFirmware        *JSONField[json.RawMessage] `gorm:"type:jsonb"`
 
 	// Timestamp when the device was rendered
 	RenderTimestamp time.Time
@@ -324,6 +326,22 @@ func (d *Device) DecryptRenderedFields(ctx context.Context) (config, application
 		return nil, nil, nil, fmt.Errorf("decrypt rendered applications: %w", err)
 	}
 	return config, applications, resources, nil
+}
+
+// DecryptRenderedFirmware reads the private binding from this exact database snapshot.
+func (d *Device) DecryptRenderedFirmware(ctx context.Context) ([]byte, error) {
+	if d.RenderedFirmware == nil || len(d.RenderedFirmware.Data) == 0 || bytes.Equal(bytes.TrimSpace(d.RenderedFirmware.Data), []byte("null")) {
+		return nil, nil
+	}
+	var ciphertext string
+	if err := json.Unmarshal(d.RenderedFirmware.Data, &ciphertext); err != nil || !encryption.IsEncrypted([]byte(ciphertext)) {
+		return nil, errors.New("rendered firmware binding is not encrypted")
+	}
+	data, _, err := encryption.Decrypt(ctx, encryption.Ciphertext(ciphertext))
+	if err != nil {
+		return nil, errors.New("could not decrypt rendered firmware binding")
+	}
+	return data, nil
 }
 
 func (d *Device) withholdUnsupportedLiveSpecFields(spec *domain.DeviceSpec, capabilities []domain.AgentCapabilityDefinition) {

@@ -20,11 +20,13 @@ import (
 // ReleaseDescriptor is the closed approved-release descriptor carried as exact
 // bytes in a policy Binding.
 type ReleaseDescriptor struct {
-	Name             string              `json:"name"`
-	Version          string              `json:"version"`
-	PackageDigest    string              `json:"packageDigest"`
-	Publisher        PublisherBinding    `json:"publisher"`
-	Protocol         int                 `json:"protocol"`
+	Name                    string           `json:"name"`
+	Version                 string           `json:"version"`
+	PackageDigest           string           `json:"packageDigest"`
+	Publisher               PublisherBinding `json:"publisher"`
+	Protocol                int              `json:"protocol"`
+	AcquisitionContinuation bool             `json:"acquisitionContinuation,omitempty"`
+
 	Schemas          SchemaBundle        `json:"schemas"`
 	Dependencies     []RuntimeDependency `json:"dependencies"`
 	Access           *PhaseAccess        `json:"access"`

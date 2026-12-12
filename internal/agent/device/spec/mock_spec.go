@@ -141,6 +141,21 @@ func (mr *MockManagerMockRecorder) ClearRollback() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearRollback", reflect.TypeOf((*MockManager)(nil).ClearRollback))
 }
 
+// ConsumeFirmwareTransport mocks base method.
+func (m *MockManager) ConsumeFirmwareTransport(renderedVersion string) ([]byte, bool) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ConsumeFirmwareTransport", renderedVersion)
+	ret0, _ := ret[0].([]byte)
+	ret1, _ := ret[1].(bool)
+	return ret0, ret1
+}
+
+// ConsumeFirmwareTransport indicates an expected call of ConsumeFirmwareTransport.
+func (mr *MockManagerMockRecorder) ConsumeFirmwareTransport(renderedVersion any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ConsumeFirmwareTransport", reflect.TypeOf((*MockManager)(nil).ConsumeFirmwareTransport), renderedVersion)
+}
+
 // CreateRollback mocks base method.
 func (m *MockManager) CreateRollback(ctx context.Context) error {
 	m.ctrl.T.Helper()

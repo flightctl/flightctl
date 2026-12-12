@@ -9,7 +9,6 @@ import (
 	"time"
 
 	agentapi "github.com/flightctl/flightctl/api/agent/v1beta1"
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	convert "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	"github.com/flightctl/flightctl/internal/api_server/middleware"
 	"github.com/flightctl/flightctl/internal/consts"
@@ -42,7 +41,10 @@ func TestFirmwarePolicyAuthentication(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			svc := device.NewMockService(ctrl)
-			handler := NewAgentTransportHandler(svc, nil, nil, convert.NewConverter(), nil, logrus.New())
+			var logOutput strings.Builder
+			logger := logrus.New()
+			logger.SetOutput(&logOutput)
+			handler := NewAgentTransportHandler(svc, nil, nil, convert.NewConverter(), nil, logger)
 			ctx := util.WithOrganizationID(context.Background(), tc.org)
 			if tc.identity != nil {
 				ctx = context.WithValue(ctx, consts.IdentityCtxKey, tc.identity)
@@ -57,6 +59,8 @@ func TestFirmwarePolicyAuthentication(t *testing.T) {
 				}
 				require.Equal(t, tc.status, w.Code)
 			}
+			require.Contains(t, logOutput.String(), "Rejected firmware policy request")
+			require.NotContains(t, logOutput.String(), "credential-canary")
 		})
 	}
 }
@@ -80,7 +84,7 @@ func TestRenderedFirmwarePolicySignalAuthentication(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
 			req.Header.Set(agentapi.CheckFirmwarePolicyHeader, "true")
 			w := httptest.NewRecorder()
-			handler.GetRenderedDevice(w, req, tc.device, api.GetRenderedDeviceParams{})
+			handler.GetRenderedDevice(w, req, tc.device, agentapi.GetRenderedDeviceParams{})
 			require.Equal(t, tc.status, w.Code)
 			require.Empty(t, w.Header().Get(agentapi.FirmwarePolicyRequiredHeader))
 		})

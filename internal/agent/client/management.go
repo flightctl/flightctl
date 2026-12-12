@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -106,10 +107,18 @@ func (m *management) PatchDeviceStatusWithResult(ctx context.Context, name strin
 // and the response code. If the server returns a 200, the rendered device spec
 // is returned. A 202 returns a console-only update, while a 204 has no body and
 // returns its response code for the caller to evaluate.
-func (m *management) GetRenderedDevice(ctx context.Context, name string, params *v1beta1.GetRenderedDeviceParams, rcb ...client.RequestEditorFn) (*v1beta1.Device, int, bool, error) {
+func (m *management) GetRenderedDevice(ctx context.Context, name string, params *RenderedDeviceParams, rcb ...client.RequestEditorFn) (*RenderedDevice, int, bool, error) {
 	start := time.Now()
 
-	resp, err := m.client.GetRenderedDeviceWithResponse(ctx, name, params, rcb...)
+	var agentParams *client.GetRenderedDeviceParams
+	if params != nil {
+		agentParams = &client.GetRenderedDeviceParams{
+			KnownRenderedVersion:   params.KnownRenderedVersion,
+			FirmwareBootID:         params.FirmwareBootID,
+			FirmwareReportSequence: params.FirmwareReportSequence,
+		}
+	}
+	resp, err := m.client.GetRenderedDeviceWithResponse(ctx, name, agentParams, rcb...)
 
 	if m.rpcMetricsCallbackFunc != nil {
 		m.rpcMetricsCallbackFunc("get_rendered_device_spec_duration", time.Since(start).Seconds(), err)
@@ -128,10 +137,25 @@ func (m *management) GetRenderedDevice(ctx context.Context, name string, params 
 		required = resp.HTTPResponse.Header.Get(agentapi.FirmwarePolicyRequiredHeader) == "true"
 	}
 	if resp.JSON200 != nil {
-		return resp.JSON200, resp.StatusCode(), required, nil
+		rendered := resp.JSON200
+		device := &v1beta1.Device{
+			ApiVersion: rendered.ApiVersion,
+			Kind:       rendered.Kind,
+			Metadata:   rendered.Metadata,
+			Spec:       rendered.Spec,
+			Status:     rendered.Status,
+		}
+		result := &RenderedDevice{Device: device}
+		if rendered.FirmwareTransport != nil {
+			result.FirmwareTransport, err = json.Marshal(rendered.FirmwareTransport)
+			if err != nil {
+				return nil, resp.StatusCode(), required, fmt.Errorf("encode private firmware transport: %w", err)
+			}
+		}
+		return result, resp.StatusCode(), required, nil
 	}
 	if resp.JSON202 != nil {
-		return resp.JSON202, resp.StatusCode(), required, nil
+		return &RenderedDevice{Device: resp.JSON202}, resp.StatusCode(), required, nil
 	}
 
 	// Check for 404 device not found - only if body contains specific content

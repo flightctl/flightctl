@@ -702,6 +702,10 @@ func (s *manager) SetClient(client client.Management) {
 	s.publisher.SetClient(client)
 }
 
+func (s *manager) ConsumeFirmwareTransport(renderedVersion string) ([]byte, bool) {
+	return s.publisher.ConsumeFirmwareTransport(renderedVersion)
+}
+
 // Watch returns a watcher to observe new device specs from the management API.
 func (s *manager) Watch() Watcher {
 	return s.publisher.Watch()

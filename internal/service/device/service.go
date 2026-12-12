@@ -62,6 +62,8 @@ type Service interface {
 	// long polls still perform that one load when the check is requested so the
 	// caller does not need a follow-up GetDevice.
 	GetRenderedDeviceWithFirmwarePolicyCheck(ctx context.Context, orgId uuid.UUID, name string, params domain.GetRenderedDeviceParams) (*domain.Device, bool, domain.Status)
+	GetAgentRenderedDevice(ctx context.Context, orgId uuid.UUID, name string, params AgentRenderedDeviceParams) (*AgentRenderedDevice, domain.Status)
+	GetAgentRenderedDeviceWithFirmwarePolicyCheck(ctx context.Context, orgId uuid.UUID, name string, params AgentRenderedDeviceParams) (*AgentRenderedDevice, bool, domain.Status)
 	PatchDevice(ctx context.Context, orgId uuid.UUID, name string, patch domain.PatchRequest, enforceOwnership bool, enforceCapabilities bool) (*domain.Device, domain.Status)
 	DecommissionDevice(ctx context.Context, orgId uuid.UUID, name string, decom domain.DeviceDecommission) (*domain.Device, domain.Status)
 	ResumeDevices(ctx context.Context, orgId uuid.UUID, request domain.DeviceResumeRequest) (domain.DeviceResumeResponse, domain.Status)

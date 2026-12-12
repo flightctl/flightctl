@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 
+	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
 	"github.com/flightctl/flightctl/internal/service/common"
 	"github.com/flightctl/flightctl/internal/store/model"
@@ -206,6 +207,14 @@ func (r ReleaseBinding) Descriptor() (*common.ApprovedDescriptor, error) {
 		return nil, err
 	}
 	descriptor := &common.ApprovedDescriptor{Name: r.Name, Version: r.Version, BuildDigest: r.PackageDigest, SchemaDigest: r.Schemas.Config.Digest, ConfigSchema: json.RawMessage(r.Schemas.Config.Bytes), ObservationSchemaDigest: r.Schemas.Observation.Digest, ObservationSchema: json.RawMessage(r.Schemas.Observation.Bytes), BudgetKeySet: slices.Clone(r.BudgetKeySet), GUIDPaths: slices.Clone(r.GUIDPaths), TemplatablePaths: slices.Clone(r.TemplatablePaths), DescriptorJSON: data}
+	descriptor.Protocol = r.Protocol
+	descriptor.AcquisitionContinuation = r.AcquisitionContinuation
+	if r.Access != nil && r.Access.Prepare != nil {
+		descriptor.PrepareAccess = &firmwarepolicy.AccessGrant{
+			NetworkRepositories:    slices.Clone(r.Access.Prepare.NetworkRepositories),
+			CredentialRepositories: slices.Clone(r.Access.Prepare.CredentialRepositories),
+		}
+	}
 	for _, ref := range r.ReferencePaths {
 		descriptor.ReferencePaths = append(descriptor.ReferencePaths, common.FirmwareReferencePath{Path: ref.Path, Kind: ref.Kind})
 	}

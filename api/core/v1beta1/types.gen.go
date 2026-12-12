@@ -2837,6 +2837,9 @@ type FirmwareStatus struct {
 
 // FirmwareSupportStatus FirmwareSupportStatus reports whether the agent can manage firmware on the device and which updater releases it can run. Agents report readiness even when no firmware is managed. Omission of support from a firmware status means eligibility is unknown.
 type FirmwareSupportStatus struct {
+	// AcquisitionReady Whether the current boot can run firmware acquisition under an approved acquisition profile. Requires support API version 2. This does not authorize apply.
+	AcquisitionReady *bool `json:"acquisitionReady,omitempty"`
+
 	// ApiVersion Version of the firmware support contract that the agent reports.
 	ApiVersion int `json:"apiVersion"`
 
@@ -2863,6 +2866,9 @@ type FirmwareSupportedUpdater struct {
 
 	// Cached Whether the updater release is already available on the device. An updater release that is not cached can still be fetched when it is needed.
 	Cached *bool `json:"cached,omitempty"`
+
+	// DescriptorDigest Digest of the exact approved release descriptor reported for acquisition.
+	DescriptorDigest *string `json:"descriptorDigest,omitempty"`
 
 	// Name Name of the updater.
 	Name string `json:"name"`

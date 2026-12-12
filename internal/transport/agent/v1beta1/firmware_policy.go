@@ -15,10 +15,16 @@ import (
 func (s *AgentTransportHandler) authorizePolicyDevice(w http.ResponseWriter, r *http.Request, name string) bool {
 	identity, ok := r.Context().Value(consts.IdentityCtxKey).(*middleware.AgentIdentity)
 	if !ok || identity == nil || identity.GetUsername() != name {
+		if s.log != nil {
+			s.log.WithField("device", name).Warn("Rejected firmware policy request: authenticated device identity does not match request")
+		}
 		s.SetResponse(w, nil, domain.StatusUnauthorized("authenticated device identity does not match request"))
 		return false
 	}
 	if identity.GetOrgID() != transport.OrgIDFromContext(r.Context()).String() {
+		if s.log != nil {
+			s.log.WithField("device", name).Warn("Rejected firmware policy request: authenticated organization does not match request")
+		}
 		s.SetResponse(w, nil, domain.StatusForbidden("authenticated organization does not match request"))
 		return false
 	}

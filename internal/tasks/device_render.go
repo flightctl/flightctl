@@ -322,6 +322,12 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		domain.EventReasonFleetRolloutDeviceSelected,
 		domain.EventReasonApplicationLifecycleChanged,
 	}, t.event.Reason)
+	if t.event.Reason == domain.EventReasonResourceUpdated && hasUpdatedFields(t.event.Details, t.log, domain.UpdatedFieldStatusFirmware) {
+		bypassHashCheck = true
+	}
+	if t.event.Reason == domain.EventReasonReferencedRepositoryUpdated && device.Spec != nil && device.Spec.Firmware != nil {
+		bypassHashCheck = true
+	}
 
 	if device.Metadata.Annotations != nil {
 		annotations := lo.FromPtr(device.Metadata.Annotations)
