@@ -61,7 +61,7 @@ type Manager interface {
 	// disk. If the files already exist, they are overwritten.
 	Initialize(ctx context.Context) error
 	// Ensure ensures that spec files exist on disk and re initializes them if they do not.
-	Ensure() error
+	Ensure(ctx context.Context) error
 	// RenderedVersion returns the rendered version of the specified spec type.
 	RenderedVersion(specType Type) string
 	// OSVersion returns the OS version of the specified spec type.

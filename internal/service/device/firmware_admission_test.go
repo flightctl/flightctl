@@ -38,14 +38,11 @@ const admissionConfigSchema = `{
 }`
 
 const admissionFirmwareJSON = `{
-  "profile": "orin-example-profile",
   "updater": {"name": "nvidia-orin", "version": "0.1.0", "config": {
     "resources": [{"component": "system", "targetGuid": "00000000-0000-4000-8000-000000000001"}],
     "releases": [{"artifact": {"source": {"repository": "firmware-artifacts"}}}],
     "overlays": [{"artifact": {"authentication": {"signature": {"source": {"repository": "firmware-signatures"}}}}}]
-  }},
-  "components": [{"name": "system", "version": {"latest": true}}],
-  "overlays": []
+  }}
 }`
 
 // admissionCredential is generated at run time so that tests can check that
@@ -541,7 +538,7 @@ func TestReplaceDeviceFirmwareAdmission(t *testing.T) {
 		f.storeDevice(t, "foo", admissionSpec(t, admissionFirmware(t)), lo.ToPtr("Fleet/fleet-1"))
 		f.resetRecords()
 		firmware := admissionFirmware(t)
-		firmware.Profile = "orin-other-profile"
+		firmware.Updater.Version = "0.2.0"
 
 		_, status := f.svc.ReplaceDevice(ctx, f.orgId, "foo", newAdmissionDevice("foo", admissionSpec(t, firmware)), nil, true, true)
 

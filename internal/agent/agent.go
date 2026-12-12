@@ -305,7 +305,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		return err
 	}
 
-	registryConfig := registryconfig.NewManager(rwFactory, a.config.DataDir)
+	criRuntime := dependency.NewCRIRuntimeResolver(a.log, rwFactory, criClient)
+	registryConfig := registryconfig.NewManager(rwFactory, a.config.DataDir,
+		registryconfig.WithCRIRuntime(criRuntime, rootSystemdManager, a.log))
 	pullConfigResolver := dependency.NewPullConfigResolver(a.log, rwFactory, dependency.WithGeneratedConfigSource(registryConfig))
 
 	// create application manager

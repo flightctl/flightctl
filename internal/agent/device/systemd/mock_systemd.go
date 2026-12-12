@@ -152,6 +152,20 @@ func (mr *MockManagerMockRecorder) RemoveExclusions(serviceNames ...any) *gomock
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RemoveExclusions", reflect.TypeOf((*MockManager)(nil).RemoveExclusions), serviceNames...)
 }
 
+// RequestReload mocks base method.
+func (m *MockManager) RequestReload(ctx context.Context, unit string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RequestReload", ctx, unit)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RequestReload indicates an expected call of RequestReload.
+func (mr *MockManagerMockRecorder) RequestReload(ctx, unit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RequestReload", reflect.TypeOf((*MockManager)(nil).RequestReload), ctx, unit)
+}
+
 // ResetFailed mocks base method.
 func (m *MockManager) ResetFailed(ctx context.Context, units ...string) error {
 	m.ctrl.T.Helper()

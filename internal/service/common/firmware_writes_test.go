@@ -33,7 +33,7 @@ func TestPreserveOmittedFirmware(t *testing.T) {
 
 	t.Run("When the incoming spec declares firmware it should be used unchanged", func(t *testing.T) {
 		incoming := &domain.DeviceSpec{Firmware: newTestFirmware(t)}
-		incoming.Firmware.Profile = "other-profile"
+		incoming.Firmware.Updater.Config = map[string]any{"profile": "other-profile"}
 
 		assert.Same(t, incoming, PreserveOmittedFirmware(incoming, stored))
 	})
@@ -118,7 +118,7 @@ func TestValidatePatchedFirmware(t *testing.T) {
 		{
 			name:    "When the request changes a firmware field it should accept it",
 			current: device,
-			patch:   domain.PatchRequest{{Op: "replace", Path: DeviceFirmwarePatchPath + "/profile", Value: "orin-other-profile"}},
+			patch:   domain.PatchRequest{{Op: "replace", Path: DeviceFirmwarePatchPath + "/updater/version", Value: "0.2.0"}},
 		},
 		{
 			name:    "When the request adds an updater configuration key it should leave it to the release schema",
@@ -138,12 +138,6 @@ func TestValidatePatchedFirmware(t *testing.T) {
 			wantErr: []string{"spec.firmware", `"flashNow"`},
 		},
 		{
-			name:    "When the request adds an unknown field inside a component it should reject it with the component's path",
-			current: device,
-			patch:   domain.PatchRequest{{Op: "add", Path: DeviceFirmwarePatchPath + "/components/0/flashNow", Value: true}},
-			wantErr: []string{"spec.firmware.components[0]", `"flashNow"`},
-		},
-		{
 			name:    "When the request replaces the spec with null it should leave the decision to the caller",
 			current: device,
 			patch:   domain.PatchRequest{{Op: "replace", Path: "/spec", Value: nil}},
@@ -152,9 +146,9 @@ func TestValidatePatchedFirmware(t *testing.T) {
 			name:    "When the request replaces the spec with firmware carrying an unknown field it should reject it",
 			current: withoutFirmware,
 			patch: domain.PatchRequest{{Op: "replace", Path: "/spec", Value: map[string]any{
-				"firmware": map[string]any{"profile": "p", "Profile": "q", "updater": map[string]any{"name": "u", "version": "1", "config": map[string]any{}}, "components": []any{}, "overlays": []any{}},
+				"firmware": map[string]any{"retryGeneration": 0, "RetryGeneration": 1, "updater": map[string]any{"name": "u", "version": "1", "config": map[string]any{}}},
 			}}},
-			wantErr: []string{"spec.firmware", `"Profile"`},
+			wantErr: []string{"spec.firmware", `"RetryGeneration"`},
 		},
 		{
 			name:    "When the request removes the firmware it should accept it",

@@ -73,6 +73,9 @@ func TestFilePolicyAdmissionStore(t *testing.T) {
 		downloadPolicySatisfied: true,
 		updatePolicySatisfied:   false,
 	}))
+	data, err := readWriter.ReadFile(policyAdmissionFileName)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"schemaVersion":1,"admissions":[{"renderedVersion":"7","specHash":"hash-7","downloadPolicySatisfied":true,"updatePolicySatisfied":false}]}`, string(data))
 
 	admission, ok := store.Load("7", "hash-7")
 	require.True(t, ok)
@@ -196,7 +199,7 @@ func TestQueuedSpecDoesNotLoseDesiredAdmissionOnRestart(t *testing.T) {
 		nil,
 		logger,
 	)
-	require.NoError(t, firstManager.Ensure())
+	require.NoError(t, firstManager.Ensure(context.Background()))
 
 	// Mirror consumeLatest's Sync + queue.Add handoff, stopping before
 	// getDeviceFromQueue can replace A in desired.json with B.
@@ -226,7 +229,7 @@ func TestQueuedSpecDoesNotLoseDesiredAdmissionOnRestart(t *testing.T) {
 		nil,
 		logger,
 	)
-	require.NoError(t, restartedManager.Ensure())
+	require.NoError(t, restartedManager.Ensure(context.Background()))
 
 	desired, _, err := restartedManager.GetDesired(ctx)
 	require.NoError(t, err)

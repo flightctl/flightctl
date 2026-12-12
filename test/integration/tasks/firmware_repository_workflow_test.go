@@ -92,14 +92,11 @@ func (workflowDescriptors) LookupSchemaByDigest(context.Context, string, string)
 func workflowFirmware(artifactRepository, signatureRepository string) *api.FirmwareSpec {
 	var spec api.FirmwareSpec
 	Expect(json.Unmarshal([]byte(fmt.Sprintf(`{
-  "profile": "orin-example-profile",
   "updater": {"name": "nvidia-orin", "version": "0.1.0", "config": {
     "resources": [{"component": "system", "targetGuid": "00000000-0000-4000-8000-000000000001"}],
     "releases": [{"artifact": {"source": {"repository": %q}}}],
     "overlays": [{"artifact": {"authentication": {"signature": {"source": {"repository": %q}}}}}]
-  }},
-  "components": [{"name": "system", "version": {"latest": true}}],
-  "overlays": []
+  }}
 }`, artifactRepository, signatureRepository)), &spec)).To(Succeed())
 	return &spec
 }

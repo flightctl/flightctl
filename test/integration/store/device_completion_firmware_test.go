@@ -81,8 +81,7 @@ var _ = Describe("Device completion counts with firmware state", func() {
 		return owner
 	}
 
-	const desiredFirmware = `{"profile":"board-a","updater":{"name":"vendor-updater","version":"1.0.0","config":{}},` +
-		`"components":[{"name":"bios","version":{"exact":"2.0"}}],"overlays":[]}`
+	const desiredFirmware = `{"updater":{"name":"vendor-updater","version":"1.0.0","config":{"targetVersion":"2.0"}}}`
 	attempt := func(phase string) string {
 		return fmt.Sprintf(`{"bootID":"boot-1","observedAt":"2026-01-02T03:04:05Z","support":{"apiVersion":1,"supported":true,"updaters":[]},`+
 			`"components":[],"attempt":{"id":"attempt-1","phase":%s,"recovery":[],"changed":false,"renderedVersion":"5","retryGeneration":0,`+

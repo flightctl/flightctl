@@ -156,17 +156,17 @@ func (mr *MockManagerMockRecorder) CreateRollback(ctx any) *gomock.Call {
 }
 
 // Ensure mocks base method.
-func (m *MockManager) Ensure() error {
+func (m *MockManager) Ensure(ctx context.Context) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "Ensure")
+	ret := m.ctrl.Call(m, "Ensure", ctx)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // Ensure indicates an expected call of Ensure.
-func (mr *MockManagerMockRecorder) Ensure() *gomock.Call {
+func (mr *MockManagerMockRecorder) Ensure(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Ensure", reflect.TypeOf((*MockManager)(nil).Ensure))
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Ensure", reflect.TypeOf((*MockManager)(nil).Ensure), ctx)
 }
 
 // GetDesired mocks base method.

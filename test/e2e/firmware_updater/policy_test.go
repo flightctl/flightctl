@@ -64,14 +64,9 @@ func (c *catalogFixture) activate(ctx context.Context) int64 {
 
 func firmwareIntent(release updatercatalog.ReleaseBinding) v1beta1.FirmwareSpec {
 	return v1beta1.FirmwareSpec{
-		Profile: "catalog-test",
 		Updater: v1beta1.FirmwareUpdaterSpec{
 			Name: release.Name, Version: release.Version, Config: map[string]any{"channel": "stable"},
 		},
-		Components: []v1beta1.FirmwareComponentSpec{{
-			Name: "system", Version: v1beta1.FirmwareVersionConstraints{Latest: new(true)},
-		}},
-		Overlays: []v1beta1.FirmwareOverlaySpec{},
 	}
 }
 

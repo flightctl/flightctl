@@ -2,9 +2,12 @@ package dependency
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +48,54 @@ type criDeltaTestCase struct {
 	fullFailure  bool
 	reason       string
 	outcome      v1beta1.DeviceDeltaApplyOutcomeType
+}
+
+func TestCRIRegistryOptionsFollowPullReference(t *testing.T) {
+	const (
+		target = "target.example.com/repo/app:latest"
+		hint   = "delta.example.com/repo/artifacts:latest"
+		auth   = "/staged/cri-auth.json"
+	)
+	rw, err := fileio.NewReadWriterFactory(t.TempDir())(v1beta1.CurrentProcessUsername)
+	require.NoError(t, err)
+	targetAuth := base64.StdEncoding.EncodeToString([]byte(rand.Text() + ":" + rand.Text()))
+	deltaAuth := base64.StdEncoding.EncodeToString([]byte(rand.Text() + ":" + rand.Text()))
+	authJSON := fmt.Sprintf(`{"auths":{"target.example.com/repo":{"auth":%q},"delta.example.com/repo":{"auth":%q}}}`, targetAuth, deltaAuth)
+	require.NoError(t, rw.WriteFile(auth, []byte(authJSON), 0o600))
+	require.NoError(t, rw.WriteFile("/etc/workload-cri.yaml", []byte("runtime-endpoint: unix:///run/crio/crio.sock\n"), fileio.DefaultFilePermissions))
+	exec := executer.NewMockExecuter(gomock.NewController(t))
+	logger := log.NewPrefixLogger("test")
+	cri := client.NewCRI(logger, exec, rw, poll.NewConfig(time.Millisecond, 1))
+	skopeo := client.NewSkopeo(logger, exec, rw)
+	manager := &prefetchManager{
+		log: logger, readWriter: rw, pullTimeout: time.Minute,
+		cliClients:    client.NewCLIClients(client.WithCRIClient(cri)),
+		skopeoFactory: func(v1beta1.Username) (*client.Skopeo, error) { return skopeo, nil },
+		ociDelta:      client.NewOCIDelta(logger, exec, time.Minute),
+	}
+	task := &prefetchTask{ociType: OCITypeCRIImage, delta: &OCIDeltaTarget{Hint: hint}, clientOptsFn: func() []client.ClientOption {
+		return []client.ClientOption{
+			client.WithCRIConfig("/etc/workload-cri.yaml"),
+			client.WithRequiredPullSecret(auth, nil),
+			client.WithRegistryTransport(client.RegistryTransport{Insecure: map[string]bool{"delta.example.com": true}}),
+		}
+	}}
+	targetDigest := "sha256:" + strings.Repeat("9", 64)
+	targetIndex, _ := testApplicationTargetIndex(t, targetDigest)
+	manifest := testApplicationDeltaManifest(t, podmanDeltaSource, targetDigest, 100)
+	images := fmt.Sprintf(`{"images":[{"id":"local-id","repoDigests":["target.example.com/repo/app@%s"]}]}`, podmanDeltaSource)
+	gomock.InOrder(
+		exec.EXPECT().ExecuteWithContext(gomock.Any(), "skopeo", "inspect", "--raw", "docker://"+hint, "--authfile", auth, "--tls-verify=false").Return(manifest, "", 0),
+		exec.EXPECT().ExecuteWithContext(gomock.Any(), "skopeo", "inspect", "--raw", "docker://"+target, "--authfile", auth).Return(targetIndex, "", 0),
+		exec.EXPECT().ExecuteWithContext(gomock.Any(), "crictl", "--config", "/etc/workload-cri.yaml", "images", "--output", "json").Return(images, "", 0),
+		exec.EXPECT().ExecuteWithContext(gomock.Any(), "crictl", "--config", "/etc/workload-cri.yaml", "version").Return("RuntimeName: cri-o\n", "", 0),
+		exec.EXPECT().ExecuteWithContext(gomock.Any(), "skopeo", "copy", "docker://"+hint, gomock.Any(), "--src-authfile", auth, "--src-tls-verify=false").Return("", "download failed", 1),
+		exec.EXPECT().ExecuteWithContextFromDir(gomock.Any(), "", "crictl", []string{"--config", "/etc/workload-cri.yaml", "pull", target}, gomock.Cond(func(value any) bool {
+			env, ok := value.([]string)
+			return ok && slices.Contains(env, "CRICTL_AUTH="+targetAuth) && !slices.Contains(env, "CRICTL_AUTH="+deltaAuth)
+		})).Return("", "", 0),
+	)
+	require.NoError(t, manager.pull(t.Context(), imageRef{image: target, ociType: OCITypeCRIImage}, task))
 }
 
 func TestCRIDeltaCandidatePrefetch(t *testing.T) {

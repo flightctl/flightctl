@@ -142,6 +142,7 @@ func (n *publisher) getRenderedFromManagementAPIWithRetry(
 	}
 	if err != nil {
 		if statusCode == http.StatusConflict {
+			n.log.Debugf("Rendered device lookup returned conflict: %v", err)
 			return true, errors.ErrNoContent
 		}
 		n.log.Debugf("Failed to get rendered device spec: %v", err)

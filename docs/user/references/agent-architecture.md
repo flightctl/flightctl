@@ -105,6 +105,8 @@ History protects the previous complete observed set and the current update. Repl
 
 When the rendered configuration includes registry credentials for a container workload, the agent selects the credentials scoped to its execution account. The agent resolves the local home directory and manages `.config/containers/auth.json` there. Workloads without a named account use the agent’s execution account. The auth file belongs to that account and has mode `0600`. Preparation fails if an existing `.config` or `containers` directory belongs to another user. The agent leaves the directory ownership unchanged.
 
+The agent follows a symbolic link on the way to a home directory only when the directory that contains the link belongs to root or the agent and other accounts cannot write to it. Image-mode aliases such as `/root` → `/var/roothome` and `/home` → `/var/home` therefore work, including for Helm chart credentials under `/root`. Preparation fails for a link in any other directory, for a symbolic link inside the home directory, and for a home that resolves into the agent data directory.
+
 After download approval, prefetch uses a private staged auth file for generated credentials unless the installed file already matches the desired contents, owner, and permissions. An authored auth file at the same destination takes precedence. Applying desired auth and ordinary device configuration changes still requires update approval. If a pending update omits credentials, prefetch can still fall back to live auth from the current approved configuration.
 
 If the agent successfully plans auth for the current approved configuration and neither configuration manages a recorded path, recovery removes leftover auth that the agent recognizes as generated. If planning fails, for example because a destination fails an ownership check, preparation leaves live auth unchanged. Prefetch can still use it through disk fallback.
@@ -166,6 +168,10 @@ For digest-pinned CRI-O images, the agent verifies the reconstructed image by it
 The refresh attaches the resolved target digest to the original repository name. Unqualified image names remain unqualified so the runtime can apply configured registry aliases.
 
 For OS updates, the agent reuses a desired image that is already booted or cached without verifying its digest against the registry. Only an image that needs fetching enters delta discovery or full-image prefetch. Without a usable delta, prefetch uses `PullIfNotPresent` before bootc stages the desired image. A failed required pull stops staging.
+
+During preparation, the agent privately stages delivered registry credentials scoped to OS consumers. Target images, hinted deltas, and referrers use the credentials and transport settings for their registry endpoints. Clients find provisionally installed CA certificates through native certificate lookup. An authored `/etc/ostree/auth.json` takes precedence: the agent stages its bytes as-is and never retries with delivered credentials. Trust and transport settings still apply.
+
+During configuration sync, the agent publishes generated OS credentials to `/etc/ostree/auth.json` with mode `0600`, or removes the managed file when the last delivered OS credential is withdrawn. When there are no authored or staged credentials, preparation can use the live file until configuration sync removes it.
 
 Top-level Compose bundles and Helm chart packages use regular preparation, ignore image-delta hints, and contribute neutral `NotRequired`. They do not participate in the workload delta snapshot. Nested workload images remain eligible for deltas. A hinted Quadlet parent artifact reports `Fallback` with a reason before following its regular artifact pull policy. Application results report `Partial` when an `Applied` target accompanies a `NotUsed` or `Fallback` target; `NotRequired` targets remain neutral. Multiple fallback reasons use the lexically first reason.
 

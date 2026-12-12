@@ -114,15 +114,21 @@ type clientOptions struct {
 	registryTransport    RegistryTransport
 }
 
-// RegistryTransport holds staged containers/image transport settings keyed by
-// normalized registry endpoint (host[:port]).
+// RegistryTransport holds staged settings keyed by normalized registry endpoint.
 type RegistryTransport struct {
 	// Insecure marks endpoints that use containers/image insecure mode.
-	Insecure map[string]bool
+	Insecure   map[string]bool
+	HelmCharts map[string]HelmChartTransport
 }
 
-// WithRegistryTransport passes staged transport settings to containers/image
-// pulls for the endpoints they cover.
+// HelmChartTransport holds settings for direct OCI chart downloads.
+type HelmChartTransport struct {
+	AdditionalCADir string
+	PlainHTTP       bool
+	SkipTLSVerify   bool
+}
+
+// WithRegistryTransport passes staged transport settings for matching endpoints.
 func WithRegistryTransport(t RegistryTransport) ClientOption {
 	return func(opts *clientOptions) {
 		opts.registryTransport = t

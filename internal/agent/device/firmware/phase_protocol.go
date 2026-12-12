@@ -44,25 +44,26 @@ const (
 )
 
 type phaseIdentity struct {
-	Protocol           int             `json:"protocol"`
-	Action             phaseAction     `json:"action"`
-	AttemptID          string          `json:"attemptID"`
-	CallID             string          `json:"callID"`
-	Cycle              int64           `json:"cycle"`
-	Name               string          `json:"name"`
-	Version            string          `json:"version"`
-	DescriptorDigest   string          `json:"descriptorDigest"`
-	PackageDigest      string          `json:"packageDigest"`
-	ManifestDigest     string          `json:"manifestDigest"`
-	ConfigDigest       string          `json:"configDigest"`
-	IntentDigest       string          `json:"intentDigest"`
-	PlanDigest         string          `json:"planDigest,omitempty"`
-	ObservationDigest  string          `json:"observationDigest,omitempty"`
-	Schemas            ManifestSchemas `json:"schemas"`
-	GrantDigest        string          `json:"grantDigest"`
-	CheckpointDigest   string          `json:"checkpointDigest,omitempty"`
-	CheckpointFormat   string          `json:"checkpointFormat,omitempty"`
-	CheckpointRevision int64           `json:"checkpointRevision,omitempty"`
+	Protocol             int             `json:"protocol"`
+	Action               phaseAction     `json:"action"`
+	AttemptID            string          `json:"attemptID"`
+	CallID               string          `json:"callID"`
+	Cycle                int64           `json:"cycle"`
+	Name                 string          `json:"name"`
+	Version              string          `json:"version"`
+	DescriptorDigest     string          `json:"descriptorDigest"`
+	PackageDigest        string          `json:"packageDigest"`
+	ManifestDigest       string          `json:"manifestDigest"`
+	ConfigDigest         string          `json:"configDigest"`
+	IntentDigest         string          `json:"intentDigest"`
+	SelectionInputDigest string          `json:"selectionInputDigest,omitempty"`
+	PlanDigest           string          `json:"planDigest,omitempty"`
+	ObservationDigest    string          `json:"observationDigest,omitempty"`
+	Schemas              ManifestSchemas `json:"schemas"`
+	GrantDigest          string          `json:"grantDigest"`
+	CheckpointDigest     string          `json:"checkpointDigest,omitempty"`
+	CheckpointFormat     string          `json:"checkpointFormat,omitempty"`
+	CheckpointRevision   int64           `json:"checkpointRevision,omitempty"`
 }
 
 type phaseCheckpoint struct {
@@ -73,10 +74,11 @@ type phaseCheckpoint struct {
 }
 
 type phaseRequest struct {
-	Identity    phaseIdentity    `json:"identity"`
-	Config      []byte           `json:"config"`
-	Checkpoint  *phaseCheckpoint `json:"checkpoint,omitempty"`
-	Observation []byte           `json:"observation,omitempty"`
+	Identity       phaseIdentity    `json:"identity"`
+	Config         []byte           `json:"config"`
+	Checkpoint     *phaseCheckpoint `json:"checkpoint,omitempty"`
+	Observation    []byte           `json:"observation,omitempty"`
+	SelectionInput []byte           `json:"selectionInput,omitempty"`
 }
 
 type phaseTargetKind string
@@ -173,11 +175,13 @@ func newPhaseValidationContext(manifest *Manifest, descriptor *policy.ReleaseDes
 		}
 		*schema.target = compiled
 	}
-	if int64(len(req.Config)) > limits.MaxRequestBytes || int64(len(req.Observation)) > limits.MaxRequestBytes {
+	if int64(len(req.Config)) > limits.MaxRequestBytes || int64(len(req.Observation)) > limits.MaxRequestBytes ||
+		int64(len(req.SelectionInput)) > limits.MaxRequestBytes {
 		return phaseValidationContext{}, errors.New("firmware phase input exceeds request limit")
 	}
 	ctx.request.Config = bytes.Clone(req.Config)
 	ctx.request.Observation = bytes.Clone(req.Observation)
+	ctx.request.SelectionInput = bytes.Clone(req.SelectionInput)
 	if req.Identity.Action == phaseVerify {
 		if len(req.Observation) == 0 || policy.Hash(req.Observation) != req.Identity.ObservationDigest ||
 			validatePhaseJSON(req.Observation, ctx.observation) != nil {
@@ -261,8 +265,38 @@ func compilePhaseSchema(doc policy.SchemaDocument) (*jsonschema.Schema, error) {
 	return schema, nil
 }
 
+// The approved updater's request schema defines the contents of these documents.
+type phaseSelectionInput struct {
+	Intent   json.RawMessage `json:"intent"`
+	Evidence json.RawMessage `json:"evidence"`
+}
+
+func (r phaseRequest) validateSelectionInput(maxBytes int64) error {
+	data, digest := r.SelectionInput, r.Identity.SelectionInputDigest
+	if data == nil && digest == "" {
+		return nil
+	}
+	if r.Identity.Action != phasePrepare || len(data) == 0 || int64(len(data)) > maxBytes ||
+		digest != policy.Hash(data) {
+		return errors.New("invalid prepare selection input or digest")
+	}
+	if _, err := parsePhaseJSON(data); err != nil {
+		return errors.New("invalid prepare selection input JSON")
+	}
+	var input phaseSelectionInput
+	if err := jsonv2.Unmarshal(data, &input, jsonv2.RejectUnknownMembers(true)); err != nil ||
+		len(input.Intent) == 0 || input.Intent[0] != '{' ||
+		len(input.Evidence) == 0 || input.Evidence[0] != '{' || r.Identity.IntentDigest != policy.Hash(input.Intent) {
+		return errors.New("prepare selection input differs from its pinned intent or lacks evidence")
+	}
+	return nil
+}
+
 func (c phaseValidationContext) encodeRequest() ([]byte, error) {
 	req := c.request
+	if err := req.validateSelectionInput(c.limits.MaxRequestBytes); err != nil {
+		return nil, err
+	}
 	if int64(len(req.Config)) > c.limits.MaxRequestBytes || policy.Hash(req.Config) != req.Identity.ConfigDigest {
 		return nil, errors.New("phase config differs from its approved identity or exceeds the request bound")
 	}
@@ -386,6 +420,9 @@ func (c phaseValidationContext) validateResult(result phaseResult) error {
 		return errors.New("checkpoint result is missing its checkpoint")
 	}
 	if result.Kind == phasePrepared {
+		if c.request.SelectionInput != nil {
+			return errors.New("selection-only prepare cannot produce authenticated preparation evidence")
+		}
 		if len(result.Observations) != 0 || len(result.Evidence) != 0 {
 			return errors.New("observation evidence is not allowed on a prepared result")
 		}

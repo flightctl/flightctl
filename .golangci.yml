@@ -82,6 +82,15 @@ linters:
             - pkg: "github.com/flightctl/flightctl/internal/agent/"
               desc: "Server-side code must not import agent internals"
 
+        core-no-updaters:
+          list-mode: lax
+          files:
+            - "**/internal/**"
+            - "!$test"
+          deny:
+            - pkg: "github.com/flightctl/flightctl/updaters/"
+              desc: "Run vendor updaters through the firmware phase protocol"
+
         service-no-api:
           list-mode: lax
           files:

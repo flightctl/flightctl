@@ -9,7 +9,6 @@ const testFirmwareDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abc
 // numbers and booleans that only the selected updater release schema defines.
 const testFirmwareSpecJSON = `{
   "retryGeneration": 1,
-  "profile": "orin-example-profile",
   "updater": {
     "name": "nvidia-orin",
     "version": "0.1.0",
@@ -41,29 +40,32 @@ const testFirmwareSpecJSON = `{
         }
       }],
       "maxStagingAttempts": 3,
-      "verifyActivation": true
+      "verifyActivation": true,
+      "intent": {
+        "profile": "orin-example-profile",
+        "components": [
+          {
+            "name": "system",
+            "version": {"exact": "36.5.2", "minimum": "36.4.2", "maximum": "36.5.2"},
+            "artifactDigest": "` + testFirmwareDigest + `"
+          },
+          {
+            "name": "bootloader",
+            "version": {"minimum": "36.4.2", "latest": true}
+          }
+        ],
+        "overlays": [
+          {
+            "name": "camera",
+            "compatibleFirmware": [
+              {"component": "system", "exact": "36.5.2"},
+              {"component": "bootloader", "minimum": "36.4.2", "maximum": "36.5.2"}
+            ]
+          }
+        ]
+      }
     }
-  },
-  "components": [
-    {
-      "name": "system",
-      "version": {"exact": "36.5.2", "minimum": "36.4.2", "maximum": "36.5.2"},
-      "artifactDigest": "` + testFirmwareDigest + `"
-    },
-    {
-      "name": "bootloader",
-      "version": {"minimum": "36.4.2", "latest": true}
-    }
-  ],
-  "overlays": [
-    {
-      "name": "camera",
-      "compatibleFirmware": [
-        {"component": "system", "exact": "36.5.2"},
-        {"component": "bootloader", "minimum": "36.4.2", "maximum": "36.5.2"}
-      ]
-    }
-  ]
+  }
 }`
 
 // testFirmwareStatusJSON is a complete firmware status document. Every

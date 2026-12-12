@@ -279,14 +279,16 @@ var _ = Describe("OrganizationStore Integration Tests", func() {
 			// This is the ACTUAL race condition scenario from EDM-2751
 			const numConcurrentCalls = 10
 			errChan := make(chan error, numConcurrentCalls)
+			start := make(chan struct{})
 
 			orgStore := organizationstore.NewOrganizationStore(freshGormDb)
 			for i := 0; i < numConcurrentCalls; i++ {
 				go func() {
-					err := orgStore.InitialMigration(freshCtx)
-					errChan <- err
+					<-start
+					errChan <- orgStore.InitialMigration(freshCtx)
 				}()
 			}
+			close(start)
 
 			// Collect all errors
 			errors := make([]error, 0, numConcurrentCalls)
@@ -310,9 +312,65 @@ var _ = Describe("OrganizationStore Integration Tests", func() {
 			Expect(orgs[0].DisplayName).To(Equal("Default"))
 		})
 
+		It("When existing rows claim a default organization key, it should reject mismatched mappings", func() {
+			freshCtx := testutil.StartSpecTracerForGinkgo(suiteCtx)
+			freshLog := flightlog.InitLogs()
+			freshCfg, freshDbName, freshGormDb, err := testdb.CreateEmptyTestDB(freshCtx, freshLog, "test_org_mapping_", store.InitDB)
+			Expect(err).NotTo(HaveOccurred())
+			defer func() {
+				Expect(testdb.DeleteTestDB(freshCtx, freshLog, freshCfg, freshGormDb, freshDbName)).To(Succeed())
+			}()
+
+			db := freshGormDb.WithContext(freshCtx)
+			Expect(db.AutoMigrate(&model.Organization{})).To(Succeed())
+			Expect(db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS org_external_id_idx
+				ON organizations (external_id) WHERE external_id <> ''`).Error).To(Succeed())
+
+			orgStore := organizationstore.NewOrganizationStore(freshGormDb)
+			conflictCases := []struct {
+				name string
+				orgs []model.Organization
+			}{
+				{
+					name: "reserved ID belongs to another external ID",
+					orgs: []model.Organization{{ID: org.DefaultID, ExternalID: "different-external-id", DisplayName: "Other organization"}},
+				},
+				{
+					name: "reserved external ID belongs to another ID",
+					orgs: []model.Organization{{ID: uuid.New(), ExternalID: org.DefaultExternalID, DisplayName: "Other organization"}},
+				},
+				{
+					name: "reserved ID and external ID belong to different rows",
+					orgs: []model.Organization{
+						{ID: org.DefaultID, ExternalID: "different-external-id", DisplayName: "Other organization"},
+						{ID: uuid.New(), ExternalID: org.DefaultExternalID, DisplayName: "Other organization"},
+					},
+				},
+			}
+			for _, conflictCase := range conflictCases {
+				By(conflictCase.name)
+				Expect(db.Exec("DELETE FROM organizations").Error).To(Succeed())
+				for _, conflictingOrg := range conflictCase.orgs {
+					Expect(db.Create(&conflictingOrg).Error).To(Succeed())
+				}
+
+				Expect(orgStore.InitialMigration(freshCtx)).To(HaveOccurred())
+
+				var orgs []*model.Organization
+				Expect(db.Find(&orgs).Error).To(Succeed())
+				Expect(orgs).To(HaveLen(len(conflictCase.orgs)))
+				for _, conflictingOrg := range conflictCase.orgs {
+					Expect(orgs).To(ContainElement(HaveField("ID", conflictingOrg.ID)))
+				}
+			}
+		})
+
 		// Table-driven test for InitialMigration idempotency on already-initialized database
 		DescribeTable("InitialMigration idempotency on initialized database",
 			func(parallel bool, runs int) {
+				const customizedDisplayName = "Customized default organization"
+				Expect(db.Model(&model.Organization{}).Where("id = ?", org.DefaultID).Update("display_name", customizedDisplayName).Error).To(Succeed())
+
 				errChan := make(chan error, runs)
 				run := func() {
 					errChan <- organizationStore.InitialMigration(ctx)
@@ -341,7 +399,7 @@ var _ = Describe("OrganizationStore Integration Tests", func() {
 				Expect(orgs).To(HaveLen(1), "Should still have exactly one default organization")
 				Expect(orgs[0].ID).To(Equal(store.NullOrgId))
 				Expect(orgs[0].ExternalID).To(Equal(org.DefaultExternalID))
-				Expect(orgs[0].DisplayName).To(Equal("Default"))
+				Expect(orgs[0].DisplayName).To(Equal(customizedDisplayName))
 			},
 			Entry("concurrent calls", true, 10),
 			Entry("sequential calls", false, 1),

@@ -32,8 +32,7 @@ var holdTerminalPhases = []domain.FirmwareAttemptPhase{
 
 func holdTestFirmware() *domain.FirmwareSpec {
 	var firmware domain.FirmwareSpec
-	if err := json.Unmarshal([]byte(`{"profile":"board-a","updater":{"name":"vendor-updater","version":"1.0.0","config":{}},`+
-		`"components":[{"name":"bios","version":{"exact":"2.0"}}],"overlays":[]}`), &firmware); err != nil {
+	if err := json.Unmarshal([]byte(`{"updater":{"name":"vendor-updater","version":"1.0.0","config":{"targetVersion":"2.0"}}}`), &firmware); err != nil {
 		panic(err)
 	}
 	return &firmware

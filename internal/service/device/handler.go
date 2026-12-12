@@ -1111,7 +1111,9 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 		}
 		if errors.Is(err, flterrors.ErrNoRenderedVersion) {
 			current, getErr := h.deviceStore.Get(ctx, orgId, name)
-			if getErr == nil && domain.IsDeviceEnrollmentHooksGated(current) {
+			if getErr != nil {
+				h.log.WithError(getErr).Warnf("failed to check enrollment hooks gate for device %s/%s", orgId, name)
+			} else if domain.IsDeviceEnrollmentHooksGated(current) {
 				return nil, false, enrollmentHooksGateStatus(current)
 			}
 		}

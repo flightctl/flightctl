@@ -13,7 +13,7 @@ import (
 
 const (
 	policyAdmissionFileName = "policy-admission.json"
-	policyAdmissionSchema   = 2
+	policyAdmissionSchema   = 1
 )
 
 // policyAdmission records which policy checks have already admitted a
@@ -35,13 +35,6 @@ type policyAdmissionEntry struct {
 type policyAdmissionRecord struct {
 	SchemaVersion int                    `json:"schemaVersion"`
 	Admissions    []policyAdmissionEntry `json:"admissions"`
-
-	// These fields allow a schema-1 record to be read and migrated when the
-	// agent first writes the new multi-entry format.
-	RenderedVersion         string `json:"renderedVersion"`
-	SpecHash                string `json:"specHash"`
-	DownloadPolicySatisfied bool   `json:"downloadPolicySatisfied"`
-	UpdatePolicySatisfied   bool   `json:"updatePolicySatisfied"`
 }
 
 type policyAdmissionStore interface {
@@ -106,11 +99,6 @@ func (s *filePolicyAdmissionStore) Save(renderedVersion, specHash string, admiss
 	if !updated {
 		record.Admissions = append(record.Admissions, entry)
 	}
-	// Clear the legacy fields once the record is migrated to schema 2.
-	record.RenderedVersion = ""
-	record.SpecHash = ""
-	record.DownloadPolicySatisfied = false
-	record.UpdatePolicySatisfied = false
 	return s.writeRecord(record)
 }
 
@@ -127,10 +115,6 @@ func (s *filePolicyAdmissionStore) Prune(renderedVersion, specHash string) error
 	}
 	record.SchemaVersion = policyAdmissionSchema
 	record.Admissions = kept
-	record.RenderedVersion = ""
-	record.SpecHash = ""
-	record.DownloadPolicySatisfied = false
-	record.UpdatePolicySatisfied = false
 	return s.writeRecord(record)
 }
 
@@ -148,15 +132,6 @@ func (s *filePolicyAdmissionStore) readRecord() (policyAdmissionRecord, bool) {
 	if err := json.Unmarshal(data, &record); err != nil {
 		s.warnf("Ignoring invalid policy admission state: %v", err)
 		return policyAdmissionRecord{}, false
-	}
-	if record.SchemaVersion == 1 {
-		record.Admissions = []policyAdmissionEntry{{
-			RenderedVersion:         record.RenderedVersion,
-			SpecHash:                record.SpecHash,
-			DownloadPolicySatisfied: record.DownloadPolicySatisfied,
-			UpdatePolicySatisfied:   record.UpdatePolicySatisfied,
-		}}
-		return record, true
 	}
 	if record.SchemaVersion != policyAdmissionSchema {
 		s.warnf("Ignoring unsupported policy admission schema version: %d", record.SchemaVersion)

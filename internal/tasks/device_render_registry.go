@@ -15,6 +15,7 @@ import (
 	"github.com/flightctl/flightctl/internal/appspec"
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/instrumentation/encryption"
 	"github.com/flightctl/flightctl/internal/registryconfig"
 	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
@@ -268,7 +269,7 @@ func (t *deviceRenderState) renderRegistryConfigResources(ctx context.Context, r
 	if err != nil {
 		return err
 	}
-	resources, err := registryConfigResources(composition, authored)
+	resources, err := registryConfigResources(ctx, composition, authored)
 	if err != nil {
 		return err
 	}
@@ -279,7 +280,7 @@ func (t *deviceRenderState) renderRegistryConfigResources(ctx context.Context, r
 	return err
 }
 
-func registryConfigResources(composition *registryconfig.Composition, files registryAuthoredFiles) ([]domain.ConfigResource, error) {
+func registryConfigResources(ctx context.Context, composition *registryconfig.Composition, files registryAuthoredFiles) ([]domain.ConfigResource, error) {
 	endpoints := map[string]registryconfig.EndpointConfig{}
 	for _, endpoint := range composition.Endpoints {
 		endpoints[endpoint.Registry] = endpoint
@@ -302,11 +303,11 @@ func registryConfigResources(composition *registryconfig.Composition, files regi
 		}
 		var auth *api.OciAuth
 		if selection.Outcome == registryconfig.OutcomeSelected && selection.Supplier != nil && !selection.Need.SuppressAuthentication && !files.auth(selection.Need) {
-			spec, err := selection.Supplier.Spec.AsOciRepoSpec()
+			selected, err := registrySupplierAuth(ctx, selection.Supplier)
 			if err != nil {
-				return nil, errors.New("decoding selected registry authentication")
+				return nil, err
 			}
-			auth = spec.OciAuth
+			auth = selected
 		}
 		if auth == nil && endpoint.CABundle == "" && files.policy(selection.Need.Consumer) {
 			continue
@@ -365,4 +366,29 @@ func registryConfigResources(composition *registryconfig.Composition, files regi
 		return nil, fmt.Errorf("invalid rendered registry configuration: %w", errors.Join(errs...))
 	}
 	return resources, nil
+}
+
+func registrySupplierAuth(ctx context.Context, supplier *domain.Repository) (*api.OciAuth, error) {
+	spec, err := supplier.Spec.AsOciRepoSpec()
+	if err != nil {
+		return nil, errors.New("decoding selected registry authentication")
+	}
+	if spec.OciAuth == nil {
+		return nil, nil
+	}
+	dockerAuth, err := spec.OciAuth.AsDockerAuth()
+	if err != nil {
+		return nil, errors.New("decoding selected registry authentication")
+	}
+	// The rendered resource carries the usable password and is encrypted separately at rest.
+	password, _, err := encryption.Decrypt(ctx, encryption.Ciphertext(dockerAuth.Password))
+	if err != nil {
+		return nil, errors.New("decrypting selected registry password")
+	}
+	dockerAuth.Password = password.String()
+	var auth api.OciAuth
+	if err := auth.FromDockerAuth(dockerAuth); err != nil {
+		return nil, errors.New("encoding selected registry authentication")
+	}
+	return &auth, nil
 }

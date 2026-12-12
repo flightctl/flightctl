@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"time"
 
@@ -288,30 +289,45 @@ func (m *prefetchManager) criSourceReferences(ctx context.Context, cri *client.C
 	if runtimeErr != nil {
 		m.log.Debugf("Could not identify the CRI runtime for delta sources: %v", runtimeErr)
 	}
-	remoteCtx, cancel := context.WithTimeout(ctx, m.criRemoteInspectionBudget())
-	defer cancel()
-	repositoryDigests := make([]string, 0, len(repositoryRefs))
+	repositoryDigests := make([]string, 0, len(repositoryRefs)-len(sourceRefs))
 	for repositoryDigest := range repositoryRefs {
-		repositoryDigests = append(repositoryDigests, repositoryDigest)
+		if _, exactMatch := wanted[repositoryDigest]; !exactMatch {
+			repositoryDigests = append(repositoryDigests, repositoryDigest)
+		}
 	}
 	sort.Strings(repositoryDigests)
-	for _, repositoryDigest := range repositoryDigests {
-		repositoryRef := repositoryRefs[repositoryDigest]
-		if _, ok := wanted[repositoryDigest]; ok {
-			continue
+
+	// Cache local lookups before starting the remote inspection budget.
+	localDigests := make(map[string]string)
+	if runtimeErr == nil && runtimeInfo.Name == client.CRIRuntimeContainerd {
+		remaining := maps.Clone(wanted)
+		for digest := range sourceRefs {
+			delete(remaining, digest)
 		}
-		platformDigest := ""
-		if runtimeErr == nil && runtimeInfo.Name == client.CRIRuntimeContainerd {
+		for i, repositoryDigest := range repositoryDigests {
 			localDigest, err := cri.ContainerdImagePlatformDigest(ctx, runtimeInfo.Endpoint, repositoryDigest, opts...)
-			if err == nil {
-				platformDigest = localDigest
-			} else {
-				m.log.Debugf("Could not inspect local containerd image %q for delta sources: %v", repositoryRef, err)
+			if err != nil {
+				m.log.Debugf("Could not inspect local containerd image %q for delta sources: %v", repositoryRefs[repositoryDigest], err)
+				continue
+			}
+			localDigests[repositoryDigest] = localDigest
+			delete(remaining, localDigest)
+			if len(remaining) == 0 {
+				// This prefix covers all sources and preserves earlier remote candidates.
+				repositoryDigests = repositoryDigests[:i+1]
+				break
 			}
 		}
+	}
+
+	remoteCtx, cancel := context.WithTimeout(ctx, m.criRemoteInspectionBudget())
+	defer cancel()
+	for _, repositoryDigest := range repositoryDigests {
+		repositoryRef := repositoryRefs[repositoryDigest]
+		platformDigest := localDigests[repositoryDigest]
 		if platformDigest == "" {
-			if remoteCtx.Err() != nil {
-				m.log.Debugf("Skipped remote inspection of CRI image %q for delta sources: %v", repositoryRef, remoteCtx.Err())
+			if err := remoteCtx.Err(); err != nil {
+				m.log.Debugf("Skipped remote inspection of CRI image %q for delta sources: %v", repositoryRef, err)
 				continue
 			}
 			remoteDigest, err := skopeo.InspectPlatformDigest(remoteCtx, repositoryRef, opts...)
