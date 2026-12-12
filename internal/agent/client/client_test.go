@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	baseclient "github.com/flightctl/flightctl/internal/client"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/poll"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -273,4 +275,68 @@ func TestUpdateDeviceStatusRecognizesFirmwareSequenceConflict(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAcquisitionRenderDoesNotReuseWithdrawnBinding(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		call := calls.Add(1)
+		if call < 3 {
+			assert.Equal(t, "boot-acquisition", r.URL.Query().Get("firmwareBootID"))
+			assert.Equal(t, "8", r.URL.Query().Get("firmwareReportSequence"))
+		} else {
+			assert.False(t, r.URL.Query().Has("firmwareBootID"))
+			assert.False(t, r.URL.Query().Has("firmwareReportSequence"))
+		}
+		assert.False(t, r.URL.Query().Has("knownRenderedVersion"))
+		assert.Empty(t, r.Header.Get("If-None-Match"))
+		assert.Empty(t, r.Header.Get("If-Modified-Since"))
+		assert.Contains(t, r.Header.Get("Cache-Control"), "no-cache")
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		switch call {
+		case 2:
+			w.WriteHeader(http.StatusConflict)
+			return
+		case 3:
+			w.Header().Del("Cache-Control")
+			_, _ = fmt.Fprint(w, `{"apiVersion":"v1beta1","kind":"Device",
+"metadata":{"name":"test","annotations":{"device-controller/renderedVersion":"2"}},"spec":{}}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"apiVersion":"v1beta1","kind":"Device",
+"metadata":{"name":"test","annotations":{"device-controller/renderedVersion":"1"}},
+"spec":{"firmware":{"profile":"orin","updater":{"name":"nvidia","version":"1.0.0","config":{}}}},
+"firmwareTransport":{"apiVersion":"firmware-transport/v1","sources":[{"repository":"sidecar","url":"https://sidecar.example/repo",
+"auth":{"modes":["bearer"],"token":"withdrawal-canary"}}]}}`)
+	}))
+	defer server.Close()
+	raw, err := NewFromConfig(&baseclient.Config{Service: baseclient.Service{Server: server.URL}}, log.NewPrefixLogger("test"))
+	require.NoError(t, err)
+	management := NewManagement(raw, nil)
+	device, binding, err := management.GetAcquisitionRender(t.Context(), "test", "boot-acquisition", 8)
+	require.NoError(t, err)
+	require.Equal(t, "1", device.Version())
+	require.Equal(t, "withdrawal-canary", binding.Sources[0].Auth.Token)
+	device, fresh, err := management.GetAcquisitionRender(t.Context(), "test", "boot-acquisition", 8)
+	require.ErrorIs(t, err, ErrFirmwareRenderUnavailable)
+	require.Nil(t, device)
+	require.Empty(t, fresh.Sources)
+	require.Equal(t, "withdrawal-canary", binding.Sources[0].Auth.Token)
+
+	device, fresh, err = management.GetAcquisitionRender(t.Context(), "test", "", 0)
+	require.NoError(t, err)
+	require.Nil(t, device.Spec.Firmware)
+	require.Empty(t, fresh.Sources)
+
+	device, fresh, err = management.GetAcquisitionRender(t.Context(), "test", "", 0)
+	require.ErrorIs(t, err, ErrFirmwareRenderUnavailable)
+	require.Nil(t, device)
+	require.Empty(t, fresh.Sources)
+
+	server.Close()
+	device, fresh, err = management.GetAcquisitionRender(t.Context(), "test", "boot-acquisition", 8)
+	require.ErrorIs(t, err, ErrFirmwareRenderUnavailable)
+	require.Nil(t, device)
+	require.Empty(t, fresh.Sources)
 }

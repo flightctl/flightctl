@@ -15,6 +15,15 @@ func (*LinuxPhaseExecutor) PreparePhase(context.Context, PhaseExecSpec) (*PhaseJ
 	return nil, ErrPhaseUnsupported
 }
 
+// CheckAcquisitionWorkspace reports that XFS quota confinement is unavailable.
+func CheckAcquisitionWorkspace(string) error { return ErrPhaseUnsupported }
+
+// CheckAcquisitionHost reports that Linux confinement is unavailable.
+func CheckAcquisitionHost(context.Context, string) error { return ErrPhaseUnsupported }
+
+// RetireAcquisitionWorkspace reports that Linux workspace cleanup is unavailable.
+func RetireAcquisitionWorkspace(string, string) error { return ErrPhaseUnsupported }
+
 // Start reports that phase execution is unsupported.
 func (*PhaseJob) Start(context.Context) error { return ErrPhaseUnsupported }
 

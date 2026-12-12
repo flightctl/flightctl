@@ -52,6 +52,9 @@ var (
 	hostLabelPattern      = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
 
+// ValidRepositoryName reports whether name can identify a Repository in a private binding.
+func ValidRepositoryName(name string) bool { return repositoryNamePattern.MatchString(name) }
+
 // Decode validates a bounded private binding and returns its canonical values.
 func Decode(data []byte) (Binding, error) {
 	var binding Binding
@@ -119,7 +122,7 @@ func normalize(binding Binding) (Binding, error) {
 	slices.SortFunc(canonical.Sources, func(a, b Source) int { return strings.Compare(a.Repository, b.Repository) })
 	for i := range canonical.Sources {
 		source := &canonical.Sources[i]
-		if !repositoryNamePattern.MatchString(source.Repository) || (i > 0 && canonical.Sources[i-1].Repository == source.Repository) {
+		if !ValidRepositoryName(source.Repository) || (i > 0 && canonical.Sources[i-1].Repository == source.Repository) {
 			return Binding{}, errors.New("invalid or duplicate firmware Repository name")
 		}
 		canonicalURL, err := CanonicalURL(source.URL)

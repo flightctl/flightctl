@@ -57,6 +57,54 @@ func phaseSchemaFixture(data string) policy.SchemaDocument {
 	return policy.SchemaDocument{Digest: policy.Hash([]byte(data)), Bytes: data}
 }
 
+func TestAcquisitionContinuationRequiresPinnedSelection(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		edit func(*policy.ReleaseDescriptor, *phaseRequest, *phaseRecord)
+		want bool
+	}{
+		{name: "When the approved release and durable checkpoint match it should accept continuation", want: true},
+		{name: "When the release is selection-only it should deny continuation", edit: func(d *policy.ReleaseDescriptor, _ *phaseRequest, _ *phaseRecord) {
+			d.AcquisitionContinuation = false
+		}},
+		{name: "When the selection input digest changes it should deny continuation", edit: func(_ *policy.ReleaseDescriptor, r *phaseRequest, _ *phaseRecord) {
+			r.Identity.SelectionInputDigest = policy.Hash([]byte("other selection"))
+		}},
+		{name: "When the selection checkpoint was never accepted it should deny continuation", edit: func(_ *policy.ReleaseDescriptor, _ *phaseRequest, record *phaseRecord) {
+			record.Checkpoint = nil
+		}},
+		{name: "When source identity changes after acquisition dispatch it should deny continuation", edit: func(_ *policy.ReleaseDescriptor, _ *phaseRequest, record *phaseRecord) {
+			record.Acquisition.SourceIdentityDigest = policy.Hash([]byte("different base path"))
+		}},
+		{name: "When the previous dispatch is pending it should deny continuation", edit: func(_ *policy.ReleaseDescriptor, r *phaseRequest, record *phaseRecord) {
+			record.Pending = &r.Identity
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m, d, req := phaseProtocolFixture(t)
+			d.AcquisitionContinuation = true
+			req.Identity.Action, req.Observation, req.Identity.ObservationDigest = phasePrepare, nil, ""
+			req.Identity.SourceIdentityDigest = policy.Hash([]byte("source"))
+			req.Identity.SelectionInputDigest = policy.Hash([]byte("selection inputs"))
+			record := phaseRecord{AttemptID: req.Identity.AttemptID, Binding: phaseBinding(req.Identity), Dispatches: 1, Checkpoint: req.Checkpoint,
+				Acquisition: &phaseAcquisitionRecord{SelectionInputDigest: req.Identity.SelectionInputDigest, Repositories: []string{"payload", "sidecar"}}}
+			if test.edit != nil {
+				test.edit(d, &req, &record)
+			}
+			validation, err := newPhaseValidationContext(m, d, req, nil)
+			require.NoError(t, err)
+			err = validation.authorizeAcquisitionContinuation(record)
+			if !test.want {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			_, err = validation.encodeRequest()
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestPhaseProtocolRequest(t *testing.T) {
 	t.Run("When inputs match their approved identities it should preserve exact bytes", func(t *testing.T) {
 		m, d, req := phaseProtocolFixture(t)

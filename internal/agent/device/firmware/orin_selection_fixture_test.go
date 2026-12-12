@@ -11,47 +11,7 @@ import (
 	"github.com/flightctl/flightctl/updaters/nvidia"
 )
 
-type orinFixtureEvidenceProbe interface {
-	ReadFirmwareEvidence(ctx context.Context, maxBytes int64) (nvidia.PlatformEvidence, error)
-}
-
-func attachOrinSelectionInput(ctx context.Context, call phaseInvocation, spec api.FirmwareSpec, probe orinFixtureEvidenceProbe, maxBytes int64) (phaseInvocation, error) {
-	id := &call.request.Identity
-	if id.Action != phasePrepare || call.source != nil || probe == nil || maxBytes <= 0 ||
-		spec.Updater.Name != id.Name || spec.Updater.Version != id.Version || len(spec.Validate(false)) != 0 {
-		return phaseInvocation{}, &nvidia.SelectionError{Reason: "FirmwareNotSupported"}
-	}
-	config, err := json.Marshal(spec.Updater.Config)
-	if err != nil || policy.Hash(config) != id.ConfigDigest {
-		return phaseInvocation{}, &nvidia.SelectionError{Reason: "AttemptStateUnavailable"}
-	}
-	intent, err := json.Marshal(spec.Updater.Config["intent"])
-	if err != nil || len(intent) == 0 || intent[0] != '{' || int64(len(intent)) >= maxBytes {
-		return phaseInvocation{}, &nvidia.SelectionError{Reason: "InvalidVersionConstraints"}
-	}
-	intentDigest := policy.Hash(intent)
-	if id.IntentDigest != "" && id.IntentDigest != intentDigest {
-		return phaseInvocation{}, &nvidia.SelectionError{Reason: "AttemptStateUnavailable"}
-	}
-	evidence, err := probe.ReadFirmwareEvidence(ctx, maxBytes-int64(len(intent)))
-	if err != nil {
-		return phaseInvocation{}, &nvidia.SelectionError{Reason: "EvidenceUnavailable"}
-	}
-	evidenceBytes, err := json.Marshal(evidence)
-	if err != nil || int64(len(evidenceBytes)) > maxBytes-int64(len(intent)) {
-		return phaseInvocation{}, &nvidia.SelectionError{Reason: "EvidenceUnavailable"}
-	}
-	data, err := json.Marshal(phaseSelectionInput{Intent: intent, Evidence: evidenceBytes})
-	if err != nil || int64(len(data)) > maxBytes {
-		return phaseInvocation{}, &nvidia.SelectionError{Reason: "EvidenceUnavailable"}
-	}
-	id.IntentDigest = intentDigest
-	id.SelectionInputDigest = policy.Hash(data)
-	call.request.SelectionInput = data
-	return call, nil
-}
-
-func prepareOrinFixture(ctx context.Context, r *phaseRunner, call phaseInvocation, spec api.FirmwareSpec, probe orinFixtureEvidenceProbe) (phaseResult, error) {
+func prepareOrinFixture(ctx context.Context, r *phaseRunner, call phaseInvocation, spec api.FirmwareSpec, probe orinEvidenceProbe) (phaseResult, error) {
 	if !r.selfContainedCheckpoints {
 		return phaseResult{}, &nvidia.SelectionError{Reason: "FirmwareNotSupported"}
 	}

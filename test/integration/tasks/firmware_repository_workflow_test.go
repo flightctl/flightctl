@@ -10,7 +10,10 @@ import (
 	"time"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/api_server/middleware"
 	"github.com/flightctl/flightctl/internal/config"
+	"github.com/flightctl/flightctl/internal/consts"
+	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/rendered"
 	"github.com/flightctl/flightctl/internal/service/common"
@@ -28,6 +31,7 @@ import (
 	repositorystore "github.com/flightctl/flightctl/internal/store/repository"
 	templateversionstore "github.com/flightctl/flightctl/internal/store/templateversion"
 	"github.com/flightctl/flightctl/internal/tasks"
+	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/internal/worker_client"
 	flightlog "github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/queues"
@@ -73,13 +77,22 @@ func (workflowDescriptors) LookupRelease(_ context.Context, name, version string
 	}
 	return &common.ApprovedDescriptor{
 		Name: name, Version: version, Approved: true,
-		ConfigSchema: json.RawMessage(workflowConfigSchema),
+		DescriptorJSON: json.RawMessage(`{"name":"nvidia-orin","version":"0.1.0"}`),
+		BuildDigest:    firmwarepolicy.Hash([]byte("workflow-build")),
+		SchemaDigest:   firmwarepolicy.Hash([]byte("workflow-schema")),
+		ConfigSchema:   json.RawMessage(workflowConfigSchema),
 		ReferencePaths: []common.FirmwareReferencePath{
 			{Path: "releases[].artifact.source.repository", Kind: common.FirmwareReferenceArtifact},
 			{Path: "overlays[].artifact.authentication.signature.source.repository", Kind: common.FirmwareReferenceSignature},
 		},
 		GUIDPaths:        []string{"resources[].targetGuid"},
 		TemplatablePaths: []string{"resources[].targetGuid", "releases[].artifact.source.repository", "overlays[].artifact.authentication.signature.source.repository"},
+		PrepareAccess: &firmwarepolicy.AccessGrant{
+			NetworkRepositories:    []string{"firmware-artifacts", "firmware-signatures"},
+			CredentialRepositories: []string{"firmware-artifacts", "firmware-signatures"},
+		},
+		Protocol:                1,
+		AcquisitionContinuation: true,
 	}, nil
 }
 
@@ -103,26 +116,28 @@ func workflowFirmware(artifactRepository, signatureRepository string) *api.Firmw
 
 var _ = Describe("Firmware repository references in the reconcile workflow", func() {
 	var (
-		log            *logrus.Logger
-		ctx            context.Context
-		orgId          uuid.UUID
-		otherOrgId     uuid.UUID
-		cfg            *config.Config
-		dbName         string
-		db             *gorm.DB
-		deviceStore    devicestore.Store
-		fleetStore     fleetstore.Store
-		tvStore        templateversionstore.Store
-		kvStore        kvstore.KVStore
-		repositorySvc  repositoryservice.Service
-		eventSvc       eventservice.Service
-		deviceSvc      deviceservice.Service
-		fleetSvc       fleetservice.Service
-		tvSvc          templateversionservice.Service
-		workerClient   worker_client.WorkerClient
-		payloads       [][]byte
-		configServer   *httptest.Server
-		queuesProvider queues.Provider
+		log                  *logrus.Logger
+		ctx                  context.Context
+		orgId                uuid.UUID
+		otherOrgId           uuid.UUID
+		cfg                  *config.Config
+		dbName               string
+		db                   *gorm.DB
+		deviceStore          devicestore.Store
+		fleetStore           fleetstore.Store
+		tvStore              templateversionstore.Store
+		kvStore              kvstore.KVStore
+		repositorySvc        repositoryservice.Service
+		eventSvc             eventservice.Service
+		eventsHandler        events.Service
+		deviceSvc            deviceservice.Service
+		fleetSvc             fleetservice.Service
+		tvSvc                templateversionservice.Service
+		workerClient         worker_client.WorkerClient
+		payloads             [][]byte
+		configServer         *httptest.Server
+		firmwareConfigServer *httptest.Server
+		queuesProvider       queues.Provider
 	)
 
 	BeforeEach(func() {
@@ -147,20 +162,26 @@ var _ = Describe("Firmware repository references in the reconcile workflow", fun
 		workerClient = worker_client.NewWorkerClient(producer, log, worker_client.WithDeltaPublisher(producer))
 		kvStore, err = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
 		Expect(err).ToNot(HaveOccurred())
-		eventsSvc := events.NewServiceHandler(eventStore, workerClient, log)
-		eventSvc = eventservice.NewServiceHandler(eventStore, eventsSvc)
-		repositorySvc = repositoryservice.NewServiceHandler(repositorystore.NewRepositoryStore(db, log.WithField("pkg", "repository-store")), eventsSvc, log)
-		deviceSvc = deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventsSvc, kvStore, "", log,
+		eventsHandler = events.NewServiceHandler(eventStore, workerClient, log)
+		eventSvc = eventservice.NewServiceHandler(eventStore, eventsHandler)
+		repositorySvc = repositoryservice.NewServiceHandler(repositorystore.NewRepositoryStore(db, log.WithField("pkg", "repository-store")), eventsHandler, log)
+		deviceSvc = deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventsHandler, kvStore, "", log,
 			deviceservice.WithApprovedDescriptorProvider(workflowDescriptors{}), deviceservice.WithRepositoryGetter(repositorySvc.GetRepository))
-		fleetSvc = fleetservice.NewServiceHandler(fleetStore, nil, eventsSvc, log,
+		fleetSvc = fleetservice.NewServiceHandler(fleetStore, nil, eventsHandler, log,
 			fleetservice.WithApprovedDescriptorProvider(workflowDescriptors{}), fleetservice.WithRepositoryGetter(repositorySvc.GetRepository))
-		tvSvc = templateversionservice.NewServiceHandler(tvStore, kvStore, eventsSvc, log)
+		tvSvc = templateversionservice.NewServiceHandler(tvStore, kvStore, eventsHandler, log)
 		configServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			if _, err := w.Write([]byte("setting=value\n")); err != nil {
 				log.WithError(err).Error("writing test repository response")
 			}
 		}))
 		DeferCleanup(configServer.Close)
+		firmwareConfigServer = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if _, err := w.Write([]byte("firmware=value\n")); err != nil {
+				log.WithError(err).Error("writing firmware test repository response")
+			}
+		}))
+		DeferCleanup(firmwareConfigServer.Close)
 		if queuesProvider == nil {
 			queuesProvider, err = queues.NewRedisProvider(ctx, log, fmt.Sprintf("firmware-workflow-test-%s", uuid.NewString()), redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
 			Expect(err).ToNot(HaveOccurred())
@@ -175,6 +196,14 @@ var _ = Describe("Firmware repository references in the reconcile workflow", fun
 	createRepository := func(org uuid.UUID, name string) {
 		var spec api.RepositorySpec
 		Expect(spec.FromHttpRepoSpec(api.HttpRepoSpec{Type: api.HttpRepoSpecTypeHttp, Url: configServer.URL})).To(Succeed())
+		_, status := repositorySvc.CreateRepository(ctx, org, api.Repository{
+			ApiVersion: "v1beta1", Kind: api.RepositoryKind, Metadata: api.ObjectMeta{Name: lo.ToPtr(name)}, Spec: spec,
+		})
+		Expect(status.Code).To(BeEquivalentTo(http.StatusCreated), status.Message)
+	}
+	createFirmwareRepository := func(org uuid.UUID, name string) {
+		var spec api.RepositorySpec
+		Expect(spec.FromHttpRepoSpec(api.HttpRepoSpec{Type: api.HttpRepoSpecTypeHttp, Url: firmwareConfigServer.URL})).To(Succeed())
 		_, status := repositorySvc.CreateRepository(ctx, org, api.Repository{
 			ApiVersion: "v1beta1", Kind: api.RepositoryKind, Metadata: api.ObjectMeta{Name: lo.ToPtr(name)}, Spec: spec,
 		})
@@ -354,6 +383,111 @@ var _ = Describe("Firmware repository references in the reconcile workflow", fun
 		By("deleting the device, which removes its references")
 		Expect(deviceSvc.DeleteDevice(ctx, orgId, "device-1").Code).To(BeEquivalentTo(http.StatusOK))
 		Expect(updateRepository(orgId, "shared")).To(BeEmpty())
+	})
+
+	It("When an acquisition-ready installed agent reads its render it should receive the authorized sources and hold after Repository withdrawal", func() {
+		for _, name := range []string{"firmware-artifacts", "firmware-signatures"} {
+			createFirmwareRepository(orgId, name)
+		}
+		descriptor, err := workflowDescriptors{}.LookupRelease(ctx, "nvidia-orin", "0.1.0")
+		Expect(err).NotTo(HaveOccurred())
+		descriptorDigest := firmwarepolicy.Hash(descriptor.DescriptorJSON)
+		status := api.NewDeviceStatus()
+		sequence := int64(1)
+		status.Firmware = &api.FirmwareStatus{
+			BootID: "boot", ObservedAt: time.Now(), ReportSequence: &sequence,
+			Support: &api.FirmwareSupportStatus{
+				ApiVersion: 2, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("qualification"),
+				Updaters: []api.FirmwareSupportedUpdater{{
+					Name: descriptor.Name, Version: descriptor.Version, Protocol: descriptor.Protocol,
+					BuildDigest: descriptor.BuildDigest, SchemaDigest: descriptor.SchemaDigest, DescriptorDigest: &descriptorDigest,
+				}},
+			},
+		}
+		_, err = deviceStore.Create(ctx, orgId, &api.Device{
+			Metadata: api.ObjectMeta{Name: lo.ToPtr("device-acquisition")},
+			Spec:     &api.DeviceSpec{Firmware: workflowFirmware("firmware-artifacts", "firmware-signatures")},
+			Status:   &status,
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(deviceStore.OverwriteRepositoryRefs(ctx, orgId, "device-acquisition", "firmware-artifacts", "firmware-signatures")).To(Succeed())
+
+		acquisitionSvc := deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventsHandler, kvStore, "", log,
+			deviceservice.WithApprovedDescriptorProvider(workflowDescriptors{}),
+			deviceservice.WithRepositoryGetter(repositorySvc.GetRepository),
+			deviceservice.WithFirmwareAcquisition([]firmwarepolicy.AcquisitionAuthorization{{
+				Organization: orgId.String(), Device: "device-acquisition", Profile: "orin", ProfileRevision: "qualification",
+				DescriptorDigest: descriptorDigest,
+			}}))
+		renderWithAcquisition := func(name string) {
+			event := api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: name}}
+			Expect(tasks.NewDeviceRenderLogic(log, acquisitionSvc, repositorySvc, nil, nil, kvStore, nil).RenderDevice(ctx, orgId, event)).To(Succeed())
+		}
+		renderWithAcquisition("device-acquisition")
+		rendered := getDevice("device-acquisition")
+		Expect(renderedVersion(rendered)).NotTo(BeEmpty())
+
+		agentCtx := context.WithValue(util.WithOrganizationID(ctx, orgId), consts.IdentityCtxKey,
+			middleware.NewAgentIdentity("device-acquisition", orgId.String(), "device-acquisition", time.Now().Add(time.Hour)))
+		params := deviceservice.AgentRenderedDeviceParams{
+			FirmwareBootID: lo.ToPtr("boot"), FirmwareReportSequence: lo.ToPtr(sequence),
+		}
+		result, readStatus := acquisitionSvc.GetAgentRenderedDevice(agentCtx, orgId, "device-acquisition", params)
+		Expect(readStatus.Code).To(BeEquivalentTo(http.StatusOK), readStatus.Message)
+		Expect(result.Device.Spec.Firmware).NotTo(BeNil())
+		Expect(string(result.FirmwareTransport)).To(ContainSubstring("firmware-artifacts"))
+		Expect(string(result.FirmwareTransport)).To(ContainSubstring("firmware-signatures"))
+
+		deleteStatus := repositorySvc.DeleteRepository(ctx, orgId, "firmware-signatures")
+		Expect(deleteStatus.Code).To(BeEquivalentTo(http.StatusOK), deleteStatus.Message)
+		result, readStatus = acquisitionSvc.GetAgentRenderedDevice(agentCtx, orgId, "device-acquisition", params)
+		Expect(readStatus.Code).To(BeEquivalentTo(http.StatusConflict), readStatus.Message)
+		Expect(result).To(BeNil())
+	})
+
+	It("When an older installed agent reports legacy firmware readiness it should stay held", func() {
+		for _, name := range []string{"firmware-artifacts", "firmware-signatures"} {
+			createRepository(orgId, name)
+		}
+		descriptor, err := workflowDescriptors{}.LookupRelease(ctx, "nvidia-orin", "0.1.0")
+		Expect(err).NotTo(HaveOccurred())
+		descriptorDigest := firmwarepolicy.Hash(descriptor.DescriptorJSON)
+		status := api.NewDeviceStatus()
+		sequence := int64(1)
+		status.Firmware = &api.FirmwareStatus{
+			BootID: "boot", ObservedAt: time.Now(), ReportSequence: &sequence,
+			Support: &api.FirmwareSupportStatus{ApiVersion: 1, Updaters: []api.FirmwareSupportedUpdater{{
+				Name: descriptor.Name, Version: descriptor.Version, Protocol: descriptor.Protocol,
+				BuildDigest: descriptor.BuildDigest, SchemaDigest: descriptor.SchemaDigest, DescriptorDigest: &descriptorDigest,
+			}}},
+		}
+		_, err = deviceStore.Create(ctx, orgId, &api.Device{
+			Metadata: api.ObjectMeta{Name: lo.ToPtr("device-legacy")},
+			Spec:     &api.DeviceSpec{Firmware: workflowFirmware("firmware-artifacts", "firmware-signatures")},
+			Status:   &status,
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(deviceStore.OverwriteRepositoryRefs(ctx, orgId, "device-legacy", "firmware-artifacts", "firmware-signatures")).To(Succeed())
+
+		acquisitionSvc := deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventsHandler, kvStore, "", log,
+			deviceservice.WithApprovedDescriptorProvider(workflowDescriptors{}),
+			deviceservice.WithRepositoryGetter(repositorySvc.GetRepository),
+			deviceservice.WithFirmwareAcquisition([]firmwarepolicy.AcquisitionAuthorization{{
+				Organization: orgId.String(), Device: "device-legacy", Profile: "orin", ProfileRevision: "qualification",
+				DescriptorDigest: descriptorDigest,
+			}}))
+		event := api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: "device-legacy"}}
+		Expect(tasks.NewDeviceRenderLogic(log, acquisitionSvc, repositorySvc, nil, nil, kvStore, nil).RenderDevice(ctx, orgId, event)).To(Succeed())
+		held := getDevice("device-legacy")
+		Expect(renderedVersion(held)).To(BeEmpty())
+
+		agentCtx := context.WithValue(util.WithOrganizationID(ctx, orgId), consts.IdentityCtxKey,
+			middleware.NewAgentIdentity("device-legacy", orgId.String(), "device-legacy", time.Now().Add(time.Hour)))
+		result, readStatus := acquisitionSvc.GetAgentRenderedDevice(agentCtx, orgId, "device-legacy", deviceservice.AgentRenderedDeviceParams{
+			FirmwareBootID: lo.ToPtr("boot"), FirmwareReportSequence: lo.ToPtr(sequence),
+		})
+		Expect(readStatus.Code).To(BeEquivalentTo(http.StatusConflict), readStatus.Message)
+		Expect(result).To(BeNil())
 	})
 
 	It("When the descriptor provider is unavailable a render of a device with firmware should hold it and leave its references unchanged", func() {

@@ -1,0 +1,187 @@
+package firmware
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	jsonv2 "encoding/json/v2"
+	"fmt"
+	"io"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agent/config"
+	"github.com/flightctl/flightctl/internal/agent/device/fileio"
+	"github.com/flightctl/flightctl/internal/agent/device/firmwarepolicy"
+	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
+	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
+	"github.com/flightctl/flightctl/pkg/executer"
+)
+
+const acquisitionQualificationDir = "/run/flightctl"
+const acquisitionQualificationFile = "firmware-acquisition.json"
+
+// A root-owned qualification record is provisioned by an administrator after
+// manual confinement checks on this boot. Missing or stale records hold
+// acquisition.
+type acquisitionQualification struct {
+	APIVersion       string             `json:"apiVersion"`
+	Profile          string             `json:"profile"`
+	Revision         string             `json:"revision"`
+	BootID           string             `json:"bootID"`
+	BoardCompatible  string             `json:"boardCompatible"`
+	Carrier          string             `json:"carrier"`
+	SKU              string             `json:"sku"`
+	FirmwareBuild    string             `json:"firmwareBuild"`
+	KernelRelease    string             `json:"kernelRelease"`
+	ImageDigest      string             `json:"imageDigest"`
+	AgentDigest      string             `json:"agentDigest"`
+	LauncherDigest   string             `json:"launcherDigest"`
+	SystemdDigest    string             `json:"systemdDigest"`
+	WorkspaceRoot    string             `json:"workspaceRoot"`
+	NetworkQualified bool               `json:"networkQualified"`
+	QuotaQualified   bool               `json:"quotaQualified"`
+	Updater          acquisitionRelease `json:"updater"`
+	Evidence         json.RawMessage    `json:"evidence"`
+}
+
+type acquisitionRelease struct {
+	Name             string `json:"name"`
+	Version          string `json:"version"`
+	DescriptorDigest string `json:"descriptorDigest"`
+}
+
+type acquisitionHostCheck struct {
+	receiver      *firmwarepolicy.Manager
+	imageDigest   func(context.Context) (string, error)
+	localAccess   func() config.UpdaterAccessPolicy
+	agentDigest   string
+	systemdDigest string
+	launcherHash  string
+}
+
+type acquisitionReadiness struct {
+	qualification acquisitionQualification
+	binding       policy.Binding
+	descriptor    *policy.ReleaseDescriptor
+}
+
+// ConfigureAcquisitionQualification enables assessment of the administrator's
+// current-boot qualification record. No profile is built into the agent.
+func (m *ReadinessManager) ConfigureAcquisitionQualification(fetcher *Fetcher, imageDigest func(context.Context) (string, error)) {
+	if m.arch != "arm64" {
+		return
+	}
+	if _, err := m.readAcquisitionQualification(); err != nil {
+		return
+	}
+	fetcher.receiver.RequirePolicy()
+	m.acquisition = &acquisitionHostCheck{
+		receiver: fetcher.receiver, imageDigest: imageDigest, localAccess: func() config.UpdaterAccessPolicy { return fetcher.settings.Load().access },
+		agentDigest: hashAcquisitionBuild("/proc/self/exe"), systemdDigest: hashAcquisitionBuild("/proc/1/exe"),
+		launcherHash: hashAcquisitionBuild(executer.DefaultPhaseLauncherPath),
+	}
+}
+
+func hashAcquisitionBuild(path string) string {
+	file, err := os.Open(path) // #nosec G304 -- the callers use fixed host executable paths.
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	digest := sha256.New()
+	if _, err := io.Copy(digest, file); err != nil {
+		return ""
+	}
+	return fmt.Sprintf("sha256:%x", digest.Sum(nil))
+}
+
+func (m *ReadinessManager) readAcquisitionQualification() (acquisitionQualification, error) {
+	dir, err := m.rw.OpenAnchor(acquisitionQualificationDir, fileio.DirOptions{Trusted: true})
+	if err != nil {
+		return acquisitionQualification{}, err
+	}
+	defer dir.Close()
+	entry, err := dir.Lstat(acquisitionQualificationFile)
+	if err != nil {
+		return acquisitionQualification{}, err
+	}
+	if entry.UID != 0 || entry.Type != 0 || entry.Perm&0o022 != 0 || entry.Nlink != 1 {
+		return acquisitionQualification{}, fmt.Errorf("untrusted acquisition qualification record")
+	}
+	data, err := dir.ReadFile(acquisitionQualificationFile, 64<<10)
+	if err != nil {
+		return acquisitionQualification{}, err
+	}
+	var q acquisitionQualification
+	err = jsonv2.Unmarshal(data, &q, jsonv2.RejectUnknownMembers(true))
+	return q, err
+}
+
+func (q acquisitionQualification) matchesHost(host systeminfo.FirmwareHostInfo) bool {
+	return q.APIVersion == "flightctl.io/firmware-acquisition/v1" && q.NetworkQualified && q.QuotaQualified &&
+		q.Profile != "" && q.Revision != "" && host.BootID != "" && q.BootID == host.BootID &&
+		host.OSID == "rhel" && host.OSVersion == "10.2" && strings.Contains(q.BoardCompatible, "nvidia,") &&
+		slices.Contains(host.BoardCompatible, q.BoardCompatible) &&
+		q.Carrier != "" && q.Carrier == host.Carrier && q.SKU != "" && q.SKU == host.SKU &&
+		q.FirmwareBuild != "" && q.FirmwareBuild == host.FirmwareBuild &&
+		q.KernelRelease != "" && q.KernelRelease == host.KernelRelease
+}
+
+func (m *ReadinessManager) assessAcquisition(ctx context.Context, host systeminfo.FirmwareHostInfo) *acquisitionReadiness {
+	check := m.acquisition
+	if check == nil {
+		return nil
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	q, err := m.readAcquisitionQualification()
+	if err != nil || !q.matchesHost(host) || q.AgentDigest == "" || q.AgentDigest != check.agentDigest ||
+		q.SystemdDigest == "" || q.SystemdDigest != check.systemdDigest ||
+		q.LauncherDigest == "" || q.LauncherDigest != check.launcherHash ||
+		executer.CheckAcquisitionHost(checkCtx, q.WorkspaceRoot) != nil {
+		return nil
+	}
+	image, err := check.imageDigest(checkCtx)
+	if err != nil || q.ImageDigest == "" || q.ImageDigest != image {
+		return nil
+	}
+	view, err := check.receiver.Current()
+	if err != nil || !check.receiver.IsApproved(q.Updater.Name, q.Updater.Version, q.Updater.DescriptorDigest) {
+		return nil
+	}
+	document, err := policy.Decode(*view)
+	if err != nil {
+		return nil
+	}
+	for _, binding := range document.Bindings {
+		if binding.Name != q.Updater.Name || binding.Version != q.Updater.Version || binding.DescriptorDigest != q.Updater.DescriptorDigest {
+			continue
+		}
+		d, err := policy.DecodeDescriptor(binding)
+		if err == nil && d.AcquisitionContinuation && d.Protocol == SupportedProtocol &&
+			CheckAccess(d.Access, check.localAccess()) == nil && CheckDependencies(d.Dependencies) == nil {
+			return &acquisitionReadiness{qualification: q, binding: binding, descriptor: d}
+		}
+	}
+	return nil
+}
+
+func (r *acquisitionReadiness) support() *api.FirmwareSupportStatus {
+	ready := true
+	q, d := r.qualification, r.descriptor
+	return &api.FirmwareSupportStatus{
+		ApiVersion: 2, AcquisitionReady: &ready, Profile: &q.Profile, ProfileRevision: &q.Revision,
+		Updaters: []api.FirmwareSupportedUpdater{{Name: d.Name, Version: d.Version, Protocol: d.Protocol,
+			BuildDigest: d.PackageDigest, DescriptorDigest: &q.Updater.DescriptorDigest, SchemaDigest: d.Schemas.Config.Digest}},
+	}
+}
+
+func (r *acquisitionReadiness) matchesReport(report *api.FirmwareStatus) bool {
+	return report != nil && report.BootID == r.qualification.BootID && report.ReportSequence != nil &&
+		*report.ReportSequence > 0 && reflect.DeepEqual(report.Support, r.support())
+}

@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	agentapi "github.com/flightctl/flightctl/api/agent/v1beta1"
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	client "github.com/flightctl/flightctl/internal/api/client/agent"
+	"github.com/flightctl/flightctl/internal/firmwaretransport"
 )
 
 var _ Management = (*management)(nil)
@@ -21,7 +24,64 @@ var (
 	ErrFirmwareReportSequenceConflict = errors.New("firmware report sequence conflict")
 	ErrEmptyResponse                  = errors.New("empty response")
 	ErrDeviceNotFound                 = errors.New("device not found - certificate should be wiped and agent restarted")
+	ErrFirmwareRenderUnavailable      = errors.New("firmware acquisition render unavailable")
 )
+
+// GetAcquisitionRender obtains a fresh authorization for one acquisition call.
+// With no report pair it accepts only a full render that has no firmware target.
+func (m *management) GetAcquisitionRender(ctx context.Context, name, bootID string, sequence int64) (*v1beta1.Device, firmwaretransport.Binding, error) {
+	withReport := bootID != "" && sequence > 0
+	if name == "" || (!withReport && (bootID != "" || sequence != 0)) {
+		return nil, firmwaretransport.Binding{}, ErrFirmwareRenderUnavailable
+	}
+	var params *client.GetRenderedDeviceParams
+	if withReport {
+		params = &client.GetRenderedDeviceParams{FirmwareBootID: &bootID, FirmwareReportSequence: &sequence}
+	}
+	response, err := m.client.GetRenderedDevice(ctx, name, params, func(_ context.Context, req *http.Request) error {
+		req.Header.Set("Cache-Control", "no-cache, no-store")
+		req.Header.Del("If-None-Match")
+		req.Header.Del("If-Modified-Since")
+		return nil
+	})
+	if err != nil {
+		return nil, firmwaretransport.Binding{}, ErrFirmwareRenderUnavailable
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, firmwaretransport.Binding{}, ErrFirmwareRenderUnavailable
+	}
+	const maxRenderBytes = 16 << 20
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxRenderBytes+1))
+	if err != nil || len(data) > maxRenderBytes {
+		return nil, firmwaretransport.Binding{}, ErrFirmwareRenderUnavailable
+	}
+	var rendered struct {
+		v1beta1.Device
+		Transport json.RawMessage `json:"firmwareTransport"`
+	}
+	if err := json.Unmarshal(data, &rendered); err != nil || rendered.Metadata.Name == nil ||
+		*rendered.Metadata.Name != name || rendered.Spec == nil || rendered.Version() == "" {
+		return nil, firmwaretransport.Binding{}, ErrFirmwareRenderUnavailable
+	}
+	if rendered.Spec.Firmware == nil && len(rendered.Transport) == 0 {
+		return &rendered.Device, firmwaretransport.Binding{}, nil
+	}
+	if !withReport || rendered.Spec.Firmware == nil {
+		return nil, firmwaretransport.Binding{}, ErrFirmwareRenderUnavailable
+	}
+	cacheControl := strings.Join(response.Header.Values("Cache-Control"), ",")
+	if !slices.ContainsFunc(strings.Split(cacheControl, ","), func(directive string) bool {
+		return strings.EqualFold(strings.TrimSpace(directive), "no-store")
+	}) {
+		return nil, firmwaretransport.Binding{}, ErrFirmwareRenderUnavailable
+	}
+	binding, err := firmwaretransport.Decode(rendered.Transport)
+	if err != nil {
+		return nil, firmwaretransport.Binding{}, ErrFirmwareRenderUnavailable
+	}
+	return &rendered.Device, binding, nil
+}
 
 func NewManagement(
 	client *client.ClientWithResponses, cb RPCMetricsCallback,

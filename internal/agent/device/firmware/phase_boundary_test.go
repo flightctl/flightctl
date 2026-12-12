@@ -409,12 +409,12 @@ type nativeFixtureProbe struct {
 	evidence nvidia.PlatformEvidence
 }
 
-func (p nativeFixtureProbe) ReadFirmwareEvidence(_ context.Context, maxBytes int64) (nvidia.PlatformEvidence, error) {
+func (p nativeFixtureProbe) ReadFirmwareEvidence(_ context.Context, maxBytes int64) (json.RawMessage, error) {
 	raw, err := json.Marshal(p.evidence)
 	if err != nil || int64(len(raw)) > maxBytes {
-		return nvidia.PlatformEvidence{}, io.ErrShortBuffer
+		return nil, io.ErrShortBuffer
 	}
-	return p.evidence, nil
+	return raw, nil
 }
 
 func TestOrinSelectionNativePrepare(t *testing.T) {
