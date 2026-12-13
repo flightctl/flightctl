@@ -265,18 +265,27 @@ func convertDeviceStageListParams(params domain.ListDevicesParams, annotationSel
 	}
 	requirement := stages[0]
 	values := requirement.Values()
-	if (requirement.Operator() != selection.Equals && requirement.Operator() != selection.DoubleEquals) || len(values) != 1 {
-		return nil, domain.StatusBadRequest("status.updateStage requires one equality value")
+	operator := requirement.Operator()
+	if ((operator != selection.Equals && operator != selection.DoubleEquals) || len(values) != 1) &&
+		(operator != selection.In || len(values) == 0) {
+		return nil, domain.StatusBadRequest("status.updateStage requires equality or a nonempty in set")
 	}
-	stage := values[0].String()
-	switch stage {
-	case "Downloading", "Staged", "Applying", "Rebooting", "RollingBack":
-		storeParams.FieldSelector = remaining
-		storeParams.UpdateStage = &stage
-		return storeParams, status
-	default:
-		return nil, domain.StatusBadRequest("unsupported status.updateStage value")
+	selected := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		stage := value.String()
+		switch stage {
+		case "Downloading", "Staged", "Applying", "Rebooting", "RollingBack", "Unavailable":
+			if _, exists := selected[stage]; exists {
+				return nil, domain.StatusBadRequest("duplicate status.updateStage value")
+			}
+			selected[stage] = struct{}{}
+			storeParams.UpdateStages = append(storeParams.UpdateStages, stage)
+		default:
+			return nil, domain.StatusBadRequest("unsupported status.updateStage value")
+		}
 	}
+	storeParams.FieldSelector = remaining
+	return storeParams, status
 }
 
 func (h *DeviceServiceHandler) ListDevices(ctx context.Context, orgId uuid.UUID, params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector) (*domain.DeviceList, domain.Status) {
@@ -287,7 +296,7 @@ func (h *DeviceServiceHandler) ListDevices(ctx context.Context, orgId uuid.UUID,
 
 	// Check if SummaryOnly is true
 	if params.SummaryOnly != nil && *params.SummaryOnly {
-		if storeParams.UpdateStage != nil {
+		if len(storeParams.UpdateStages) > 0 {
 			return nil, domain.StatusBadRequest("status.updateStage is not supported with summaryOnly")
 		}
 		// Check for unsupported parameters

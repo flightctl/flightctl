@@ -56,11 +56,12 @@ For Enrollment Approval Policies, use `spec.certificateName` to select policies 
 flightctl get enrollmentapprovalpolicies --field-selector 'spec.certificateName=my-credential'
 ```
 
-For updating devices, use `status.updateStage=<value>` to select one active
+For updating devices, use `status.updateStage=<value>` to select an active
 stage. The allowed values are `Downloading` (preparing the update), `Staged`
-(ready to apply), `Applying`, `Rebooting`, and `RollingBack`. Only `=` and
-`==` are supported. The filter runs before pagination and does not add a
-stage field to device responses.
+(ready to apply), `Applying`, `Rebooting`, `RollingBack`, and `Unavailable`
+(updating, but no supported stage can be confirmed). Use `in` to select any of
+several stages. The filter runs before pagination and does not add a stage
+field to device responses.
 Devices disconnected beyond the timeout are excluded from stage results, even
 if their last reported status and condition match the requested stage.
 
@@ -71,6 +72,7 @@ updating device, including those without an available stage, use
 
 ```bash
 flightctl get devices --field-selector 'status.updateStage=Staged'
+flightctl get devices --field-selector 'status.updateStage in (Staged,Unavailable)'
 ```
 
 For catalog items, use `fleet in (fleet-a,fleet-b)` on `GET /api/v1/catalogitems` to list items referenced by either fleet. The filter includes OS images, application images, and application volume images. You can specify up to 100 fleet names, each at most 253 characters long.
