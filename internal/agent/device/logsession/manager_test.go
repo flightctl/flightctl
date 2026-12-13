@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
@@ -422,6 +423,9 @@ type fakeServeClient struct {
 	// holdClose withholds that ordinary end, leaving the call open after the
 	// result so the fallback teardown can be exercised.
 	holdClose bool
+	// holdQuery withholds the query, so the call is one the service accepted
+	// and then said nothing on. That is what the setup bound exists for.
+	holdQuery bool
 
 	mu       sync.Mutex
 	ctx      context.Context
@@ -486,7 +490,7 @@ func (c *fakeServeClient) Recv() (*pb.DeviceLogsQuery, error) {
 		c.mu.Unlock()
 		return nil, err
 	}
-	if !c.received {
+	if !c.received && !c.holdQuery {
 		c.received = true
 		query := c.query
 		c.mu.Unlock()
@@ -560,14 +564,14 @@ func awaitClosed(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
-// serveInBackground runs one session and returns a channel closed when it
-// ends, so a test can observe the session while it is still open.
-func serveInBackground(t *testing.T, manager *Manager, id string) <-chan struct{} {
+// serveInBackground runs one session under ctx and returns a channel closed
+// when it ends, so a test can observe the session while it is still open.
+func serveInBackground(t *testing.T, ctx context.Context, manager *Manager, id string) <-chan struct{} {
 	t.Helper()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		manager.serve(t.Context(), v1beta1.DeviceLogSession{
+		manager.serve(ctx, v1beta1.DeviceLogSession{
 			SessionID: id,
 			ExpiresAt: time.Now().Add(time.Minute),
 		})
@@ -586,7 +590,7 @@ func TestServeClaimsTheSessionThenAnswersTheQuery(t *testing.T) {
 	logsClient.EXPECT().Serve(gomock.Any()).DoAndReturn(stream.serveReturns(nil))
 	manager.client = logsClient
 
-	awaitClosed(t, serveInBackground(t, manager, "session-a"), "the session to end")
+	awaitClosed(t, serveInBackground(t, t.Context(), manager, "session-a"), "the session to end")
 
 	sent := stream.messages()
 	require.NotEmpty(sent)
@@ -631,7 +635,7 @@ func TestServeResetsTheCallWhenTheCloseIsNotAcknowledged(t *testing.T) {
 	logsClient.EXPECT().Serve(gomock.Any()).DoAndReturn(stream.serveReturns(nil))
 	manager.client = logsClient
 
-	awaitClosed(t, serveInBackground(t, manager, "unacknowledged"), "the session to end")
+	awaitClosed(t, serveInBackground(t, t.Context(), manager, "unacknowledged"), "the session to end")
 
 	ended, endErr := stream.receiveEnded()
 	require.True(ended, "the receive half should be joined, not left in flight")
@@ -666,7 +670,7 @@ func TestServeStopsWhenTheSessionIsNotAccepted(t *testing.T) {
 	logsClient.EXPECT().Serve(gomock.Any()).DoAndReturn(stream.serveReturns(nil))
 	manager.client = logsClient
 
-	awaitClosed(t, serveInBackground(t, manager, "rejected"), "the session to end")
+	awaitClosed(t, serveInBackground(t, t.Context(), manager, "rejected"), "the session to end")
 
 	sent := stream.messages()
 	require.Len(sent, 1, "a refused claim should start no source work")
@@ -700,7 +704,7 @@ func TestServeStopsAnIdleRetrievalWhenTheServiceEndsTheCall(t *testing.T) {
 	logsClient.EXPECT().Serve(gomock.Any()).DoAndReturn(stream.serveReturns(nil))
 	manager.client = logsClient
 
-	served := serveInBackground(t, manager, "idle")
+	served := serveInBackground(t, t.Context(), manager, "idle")
 
 	// The source is under way with nothing to send, which is where a session
 	// whose caller has gone would otherwise stay.
@@ -754,7 +758,7 @@ func TestServeKeepsTheSessionIdentifierOutOfTheLog(t *testing.T) {
 	logsClient.EXPECT().Serve(gomock.Any()).DoAndReturn(stream.serveReturns(nil))
 	manager.client = logsClient
 
-	awaitClosed(t, serveInBackground(t, manager, marker), "the session to end")
+	awaitClosed(t, serveInBackground(t, t.Context(), manager, marker), "the session to end")
 	require.False(manager.claim(v1beta1.DeviceLogSession{SessionID: marker, ExpiresAt: time.Now().Add(-time.Minute)}))
 
 	written := logged.String()
@@ -763,4 +767,231 @@ func TestServeKeepsTheSessionIdentifierOutOfTheLog(t *testing.T) {
 		"neither the identifier nor the peer's text carrying it belongs in the log")
 	require.Contains(written, codes.PermissionDenied.String(),
 		"the bounded status the peer refused with is worth keeping")
+}
+
+// TestServeReleasesASetupThatCannotFinish covers the call the service accepts
+// and then says nothing on. The session must not sit on it: the stream is
+// released, no retrieval slot is spent, and the identifier stays out of the
+// log. Time is controlled, so the budget and the cancellation each land at a
+// known point rather than whenever the machine gets round to them.
+func TestServeReleasesASetupThatCannotFinish(t *testing.T) {
+	const marker = "setup-bound-marker-0001"
+
+	testCases := []struct {
+		name string
+		// cancelParent ends the session from above once setup is under way,
+		// instead of letting the budget run out.
+		cancelParent bool
+		// wantBudgetLog is whether the budget is the reason the call ended.
+		wantBudgetLog bool
+	}{
+		{name: "its setup budget runs out", wantBudgetLog: true},
+		{name: "the agent's own context is cancelled once setup is under way", cancelParent: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run("When "+tc.name+" it should release the stream", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				require := require.New(t)
+				manager, logged := newTestManagerWithLog(t, "")
+				manager.setupBudget = 30 * time.Second
+
+				ctrl := gomock.NewController(t)
+				defer ctrl.Finish()
+				stream := newFakeServeClient(&pb.DeviceLogsQuery{Request: journalLogRequest()})
+				stream.holdQuery = true
+				logsClient := pb.NewMockDeviceLogsServiceClient(ctrl)
+				logsClient.EXPECT().Serve(gomock.Any()).DoAndReturn(stream.serveReturns(nil))
+				manager.client = logsClient
+
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				served := serveInBackground(t, ctx, manager, marker)
+
+				// Setup is under way: the attach is sent and the session is
+				// waiting for a query that is not coming.
+				synctest.Wait()
+				require.Len(stream.messages(), 1, "the attach should already be sent")
+				require.Equal(0, len(manager.retrievals), "no slot is spent before the query")
+
+				if tc.cancelParent {
+					cancel()
+				} else {
+					// Let the budget, and only the budget, run out.
+					time.Sleep(manager.setupBudget)
+				}
+				<-served
+
+				ended, endErr := stream.receiveEnded()
+				require.True(ended, "the receive waiting for the query should have been released")
+				require.Equal(codes.Canceled, status.Code(endErr), "the stream should be reset, not left open")
+				require.True(stream.sendClosed(), "the send half should be closed")
+				require.Len(stream.messages(), 1, "only the attach should have been sent")
+				require.Equal(0, len(manager.retrievals), "a setup that never reached its query spends no slot")
+				require.Equal(MaxConcurrentRetrievals, cap(manager.retrievals), "admission is unchanged")
+
+				written := logged.String()
+				require.NotContains(written, marker, "the identifier is sensitive and stays out of the log")
+				if tc.wantBudgetLog {
+					require.Contains(written, "ran out of setup time", "the budget should say why it ended")
+				} else {
+					require.NotContains(written, "ran out of setup time", "the budget is not the reason here")
+				}
+			})
+		})
+	}
+}
+
+// TestServeDisarmsTheSetupBoundAtTheHandoff runs an ordinary session whose
+// setup budget is far shorter than the session itself. Once the query has
+// arrived the bound must be gone for good, so a follow keeps running past the
+// point the budget would have fired and ends only when the service closes.
+func TestServeDisarmsTheSetupBoundAtTheHandoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		manager, logged := newTestManagerWithLog(t, "")
+		manager.setupBudget = 30 * time.Second
+
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		stream := newFakeServeClient(&pb.DeviceLogsQuery{Request: idleFollowRequest()})
+		logsClient := pb.NewMockDeviceLogsServiceClient(ctrl)
+		logsClient.EXPECT().Serve(gomock.Any()).DoAndReturn(stream.serveReturns(nil))
+		manager.client = logsClient
+
+		served := serveInBackground(t, t.Context(), manager, "long-lived")
+		<-stream.answering
+		synctest.Wait()
+		require.Equal(1, len(manager.retrievals), "the retrieval holds its slot")
+
+		// Outlive the budget by a wide margin. An armed bound would have
+		// cancelled the call inside this; a disarmed one never will.
+		time.Sleep(4 * manager.setupBudget)
+		synctest.Wait()
+		require.Equal(1, len(manager.retrievals), "the follow should still be running")
+		require.NotContains(logged.String(), "ran out of setup time",
+			"the bound must not fire once the query has arrived")
+
+		// Only the service ends it, the ordinary way.
+		close(stream.ended)
+		<-served
+
+		ended, endErr := stream.receiveEnded()
+		require.True(ended)
+		require.ErrorIs(endErr, io.EOF, "an ordinary service closure, not a reset by the setup bound")
+		require.Equal(0, len(manager.retrievals), "the slot is returned")
+		require.NotContains(logged.String(), "ran out of setup time")
+	})
+}
+
+// TestSetupBoundSettlesTimerAgainstDisarm pins both outcomes of the one race
+// the bound has to decide.
+func TestSetupBoundSettlesTimerAgainstDisarm(t *testing.T) {
+	testCases := []struct {
+		name string
+		// expireFirst lets the budget run out before the handoff disarms.
+		expireFirst bool
+		// wantInTime is what the handoff should be told.
+		wantInTime bool
+	}{
+		{name: "the handoff gets there first", wantInTime: true},
+		{name: "the budget gets there first", expireFirst: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run("When "+tc.name+" it should be the only one to act", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				require := require.New(t)
+				const budget = time.Second
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+
+				bound := newSetupBound(budget, cancel)
+				if tc.expireFirst {
+					time.Sleep(budget)
+					synctest.Wait()
+				}
+
+				require.Equal(tc.wantInTime, bound.disarm(), "the handoff should learn who won")
+				require.Equal(tc.wantInTime, bound.disarm(), "disarming is idempotent")
+
+				// Well past the budget either way: a disarmed bound stays
+				// quiet, and an expired one does not fire twice.
+				time.Sleep(4 * budget)
+				synctest.Wait()
+				if tc.wantInTime {
+					require.NoError(ctx.Err(), "a disarmed bound must never cancel the call")
+				} else {
+					require.ErrorIs(ctx.Err(), context.Canceled, "an expired bound cancels the call")
+				}
+			})
+		})
+	}
+}
+
+func TestSetupBudgetFor(t *testing.T) {
+	testCases := []struct {
+		name string
+		// budget is the manager's configured ceiling.
+		budget time.Duration
+		// expiresIn is how far ahead the identifier lapses; zero means the
+		// session names no expiry at all.
+		expiresIn time.Duration
+		want      time.Duration
+	}{
+		{
+			name:   "no expiry is named",
+			budget: defaultSetupBudget,
+			want:   defaultSetupBudget,
+		},
+		{
+			name:      "the identifier outlives the budget",
+			budget:    defaultSetupBudget,
+			expiresIn: time.Hour,
+			want:      defaultSetupBudget,
+		},
+		{
+			name:      "the identifier lapses inside the budget",
+			budget:    defaultSetupBudget,
+			expiresIn: 30 * time.Second,
+			want:      30 * time.Second,
+		},
+		{
+			name:      "the identifier is nearly spent",
+			budget:    defaultSetupBudget,
+			expiresIn: time.Second,
+			want:      minSetupBudget,
+		},
+		{
+			name:      "the identifier has just lapsed",
+			budget:    defaultSetupBudget,
+			expiresIn: -time.Second,
+			want:      minSetupBudget,
+		},
+		{
+			name:      "the configured budget is below the floor",
+			budget:    time.Second,
+			expiresIn: time.Millisecond,
+			want:      time.Second,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run("When "+tc.name+" it should bound setup accordingly", func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				require := require.New(t)
+				manager := newTestManager(t, "")
+				manager.setupBudget = tc.budget
+
+				var session v1beta1.DeviceLogSession
+				if tc.expiresIn != 0 {
+					session.ExpiresAt = time.Now().Add(tc.expiresIn)
+				}
+				got := manager.setupBudgetFor(session)
+				require.Equal(tc.want, got)
+				require.LessOrEqual(got, tc.budget, "the configured budget is the ceiling")
+				require.Positive(got, "the bound must be usable")
+			})
+		})
+	}
 }

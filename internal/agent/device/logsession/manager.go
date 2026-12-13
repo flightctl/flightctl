@@ -26,6 +26,23 @@ const knownSessionTTL = 10 * time.Minute
 // a session may run.
 const defaultCloseGrace = 5 * time.Second
 
+// defaultSetupBudget is how long a session has to open its stream, claim its
+// identifier and receive its query.
+//
+// The transport's keepalive answers a connection that stops responding, not a
+// live one that never replies, so these steps need a bound of their own. This
+// one sits past that keepalive detection, so a connection fault still gets to
+// surface with its own error first, and well inside the window in which the
+// service accepts an identifier at all, so a setup that is never going to
+// finish is released long before the identifier would lapse. It covers setup
+// only and is disarmed when the query arrives.
+const defaultSetupBudget = 60 * time.Second
+
+// minSetupBudget floors a budget narrowed by an identifier that is close to
+// expiring, so the claim still has time to hear the service's own answer
+// rather than being cut short by this device's reading of the clock.
+const minSetupBudget = 10 * time.Second
+
 // Manager answers the log sessions published in the device's rendered spec.
 type Manager struct {
 	client  pb.DeviceLogsServiceClient
@@ -43,6 +60,10 @@ type Manager struct {
 	// defaultCloseGrace.
 	closeGrace time.Duration
 
+	// setupBudget bounds the steps before a session's query arrives; see
+	// defaultSetupBudget.
+	setupBudget time.Duration
+
 	mu     sync.Mutex
 	known  map[string]time.Time
 	active sync.WaitGroup
@@ -57,14 +78,15 @@ func NewManager(
 	logger *log.PrefixLogger,
 ) *Manager {
 	return &Manager{
-		client:     client,
-		watcher:    watcher,
-		journal:    journal,
-		file:       file,
-		log:        logger,
-		retrievals: make(chan struct{}, MaxConcurrentRetrievals),
-		closeGrace: defaultCloseGrace,
-		known:      make(map[string]time.Time),
+		client:      client,
+		watcher:     watcher,
+		journal:     journal,
+		file:        file,
+		log:         logger,
+		retrievals:  make(chan struct{}, MaxConcurrentRetrievals),
+		closeGrace:  defaultCloseGrace,
+		setupBudget: defaultSetupBudget,
+		known:       make(map[string]time.Time),
 	}
 }
 
@@ -144,6 +166,24 @@ func (m *Manager) serve(ctx context.Context, session v1beta1.DeviceLogSession) {
 	callCtx, cancelCall := context.WithCancel(ctx)
 	defer cancelCall()
 
+	// Opening the stream, claiming the identifier and receiving the query have
+	// no bound of their own. The transport's keepalive reports a connection
+	// that stops responding, not a live one that never replies, so a service
+	// that accepts the connection and then says nothing would hold this
+	// session for the agent's life. The bound covers exactly those three steps
+	// and is disarmed the moment the query arrives.
+	setup := newSetupBound(m.setupBudgetFor(session), cancelCall)
+	defer func() {
+		// Releases the bound on every exit, and reports a budget that ran out
+		// exactly once, from here. The timer itself only decides and cancels,
+		// so tearing the call down never waits on the log; and a session the
+		// agent's own context ended disarms cleanly and says nothing, which
+		// is what separates the two causes.
+		if !setup.disarm() {
+			m.log.Error("The log session ran out of setup time before its query arrived")
+		}
+	}()
+
 	stream, err := m.client.Serve(callCtx)
 	if err != nil {
 		m.log.Errorf("Failed to open the log stream: %s", status.Code(err))
@@ -176,6 +216,14 @@ func (m *Manager) serve(ctx context.Context, session v1beta1.DeviceLogSession) {
 		return
 	}
 
+	// Setup is over. Disarming is final, so nothing below can be interrupted
+	// by the budget however long the session runs. If the budget got there
+	// first the call is already cancelled and there is nothing to answer on;
+	// the deferred release reports it.
+	if !setup.disarm() {
+		return
+	}
+
 	// The service ends the call when the caller goes away, and that end is
 	// visible only to a receive: a half-close does not report it, and the
 	// stream's context is done only when the context this call was made with
@@ -202,6 +250,73 @@ func (m *Manager) serve(ctx context.Context, session v1beta1.DeviceLogSession) {
 	// Cancelling the retrieval stops the source without resetting the stream,
 	// so a result already handed to the transport is not torn down.
 	m.answer(retrieval, stream, query.GetRequest())
+}
+
+// setupBudgetFor is how long this session has to reach its query. An
+// identifier the service will stop accepting sooner than the budget bounds it
+// further, because what setup is waiting on is a claim that would be refused;
+// a session that names no expiry gets the whole budget. The floor keeps that
+// narrowing usable, but it only ever raises a narrowed budget back towards
+// the manager's own, never past it: the configured budget is the ceiling.
+// Either way the bound ends at the handoff, so an expiry never limits a
+// session that is already running.
+func (m *Manager) setupBudgetFor(session v1beta1.DeviceLogSession) time.Duration {
+	if session.ExpiresAt.IsZero() {
+		return m.setupBudget
+	}
+	remaining := time.Until(session.ExpiresAt)
+	if remaining >= m.setupBudget {
+		return m.setupBudget
+	}
+	return max(remaining, min(minSetupBudget, m.setupBudget))
+}
+
+// setupBound cancels a session that has not reached its query within its
+// budget, and does nothing at all once disarmed.
+type setupBound struct {
+	timer *time.Timer
+
+	mu       sync.Mutex
+	disarmed bool
+	expired  bool
+}
+
+// newSetupBound arms a bound that cancels the session if the budget passes
+// before the handoff. Only the decision is taken under the lock: the cancel
+// runs outside it, so ending the call never waits on anything the decision
+// does not need.
+func newSetupBound(budget time.Duration, cancel context.CancelFunc) *setupBound {
+	b := &setupBound{}
+	b.timer = time.AfterFunc(budget, func() {
+		if b.expire() {
+			cancel()
+		}
+	})
+	return b
+}
+
+// expire records that the budget ran out and reports whether it got there
+// before the handoff did.
+func (b *setupBound) expire() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.disarmed {
+		return false
+	}
+	b.expired = true
+	return true
+}
+
+// disarm stops the bound and reports whether setup finished inside it. It is
+// idempotent, so it is safe both as the handoff decision and as the release
+// on any other exit. The lock settles a disarm and an expiry that land
+// together: whichever takes it first decides, and the loser does nothing.
+func (b *setupBound) disarm() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.disarmed = true
+	b.timer.Stop()
+	return !b.expired
 }
 
 // finishCall ends the stream once the answer is complete.
