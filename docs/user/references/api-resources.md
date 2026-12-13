@@ -66,6 +66,8 @@ A repository resource defines how flightctl can access an external configuration
 
 A `CertificateSigningRequest` resource requests a signed certificate from a configured signer. Enrollment credentials and device service certificates use this resource type. The `spec.signerName` field identifies the signer that processes the request.
 
+This table describes the raw API status. The default CLI table is a display convenience and can still show `Approved` when certificate signing failed. Use `flightctl get csr/<name> -o yaml` and inspect `status.conditions` and `status.certificate` to distinguish approved, issuing, and failed requests.
+
 The `status.conditions` field reports the request state. Evaluate the conditions in the following order:
 
 | State | Condition rule |
@@ -101,7 +103,7 @@ An `EnrollmentApprovalPolicy` resource approves enrollment requests automaticall
 
 The policy is disabled by default. A request is approved automatically when exactly one enabled policy passes the expression, TPM, issuance-window, and quota checks. If no policy passes, the request stays pending and remains available for manual approval. If more than one policy passes, the request stays pending with reason `AmbiguousPolicyMatch`.
 
-The policy records the approval policy name and resource version on the Enrollment Request. Revoking the enrollment credential disables the bound policies, asynchronously denies pending requests that the revocation worker processes, and flags devices that the credential admitted without evicting them. For policy authoring, examples, and troubleshooting, see [Using enrollment approval policies](../using/enrollment-approval-policies.md). For credential trust and revocation details, see [Enrollment credential trust and revocation](certificate-architecture.md#enrollment-credential-trust-and-revocation).
+The policy records the approval policy name and resource version on the Enrollment Request. Revoking the enrollment credential disables the bound policies, asynchronously denies pending requests that the revocation worker processes, and flags eligible managed devices whose Enrollment Request still records the credential without evicting them. For policy authoring, examples, and troubleshooting, see [Using enrollment approval policies](../using/enrollment-approval-policies.md). For credential trust and revocation details, see [Enrollment credential trust and revocation](certificate-architecture.md#enrollment-credential-trust-and-revocation).
 
 ## Devices
 

@@ -169,14 +169,14 @@ Revoking an enrollment credential is a security action with these consequences:
 - New enrollment with the credential is blocked.
 - Enabled `EnrollmentApprovalPolicy` resources that are bound to the credential in the same organization are disabled. Each policy keeps its credential binding and lifetime enrollment count.
 - The revocation worker denies pending Enrollment Requests that are bound to the credential. Each processed request receives a `Denied` condition with status `True` and reason `EnrollmentCredentialRevoked`, and that denial is final for the request. A manual approval can commit after revocation and before the worker processes the request; approval does not check credential revocation, so the request stays approved and the device that it creates is flagged with `EnrollmentCredentialRevoked`.
-- Devices that the credential admitted receive `status.enrollmentCredential.revoked=true` and an `EnrollmentCredentialRevoked` condition.
-- The credential CSR records `status.revocation.flaggingCompletedAt` after all consequences complete.
+- The revocation worker flags eligible managed devices whose Enrollment Request still records the credential. Each flagged device receives `status.enrollmentCredential.revoked=true` and an `EnrollmentCredentialRevoked` condition. Devices whose Enrollment Request no longer records the credential, or whose flag was already dismissed, are not flagged by this pass.
+- The credential CSR records `status.revocation.flaggingCompletedAt` after the worker finishes processing eligible requests and device records. This timestamp confirms that the pass completed; it does not guarantee that every historical device was found or flagged.
 
 Revocation does not evict devices that are already managed. It does not stop management certificate renewal, and it does not change service client authentication. A managed device can continue to operate and renew its management certificate after its admission credential is revoked.
 
 The `EnrollmentCredentialRevoked` flag on a device is an audit marker. An administrator can dismiss the flag on one device without changing the credential revocation or any denial recorded on the associated Enrollment Request. See [Dismissing a revoked enrollment credential flag](../using/managing-devices.md#dismissing-a-revoked-enrollment-credential-flag).
 
-To stop managing a device, decommission the device instead of revoking its enrollment credential. To enroll a device again after a credential revocation, decommission and delete the device, delete its Enrollment Request, and then enroll the device with a credential that has not been revoked.
+To stop managing a device, decommission the device instead of revoking its enrollment credential. The `DeviceDecommissioning` condition reason `Completed` is written before the agent wipes its credentials and reboots, so wait until the device stops checking in before you delete it. To enroll a device again after a credential revocation, decommission it and confirm the reboot, then delete the Device. Deleting the Device also deletes its Enrollment Request. If no Device was created, delete the Enrollment Request directly. Finally, enroll the device with a credential that has not been revoked.
 
 For policy authoring, TPM gating, quotas, issuance windows, and label sealing, see [Using enrollment approval policies](../using/enrollment-approval-policies.md).
 

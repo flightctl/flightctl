@@ -96,7 +96,7 @@ Devices authenticate using X.509 client certificates:
   by the agent before expiration. Rotation is handled internally by the agent
   and does not require re-enrollment or administrator action.
 
-An `EnrollmentApprovalPolicy` can automate the approval step for requests that were authenticated with one enrollment credential. Revoking that credential disables the bound policies, asynchronously denies the pending requests that the revocation worker processes, and flags admitted devices without evicting them. See [Using enrollment approval policies](../using/enrollment-approval-policies.md) and [Enrollment credential trust and revocation](certificate-architecture.md#enrollment-credential-trust-and-revocation).
+An `EnrollmentApprovalPolicy` can automate the approval step for requests that were authenticated with one enrollment credential. Revoking that credential disables the bound policies, asynchronously denies the pending requests that the revocation worker processes, and flags eligible managed devices whose Enrollment Request still records the credential without evicting them. See [Using enrollment approval policies](../using/enrollment-approval-policies.md) and [Enrollment credential trust and revocation](certificate-architecture.md#enrollment-credential-trust-and-revocation).
 
 ### Authorization
 
@@ -260,7 +260,7 @@ Devices authenticate using X.509 client certificates:
   by the agent before expiration. Rotation is handled internally by the agent
   and does not require re-enrollment or administrator action.
 
-An `EnrollmentApprovalPolicy` can automate the approval step for requests that were authenticated with one enrollment credential. Revoking that credential disables the bound policies, asynchronously denies the pending requests that the revocation worker processes, and flags admitted devices without evicting them. See [Using enrollment approval policies](../using/enrollment-approval-policies.md) and [Enrollment credential trust and revocation](certificate-architecture.md#enrollment-credential-trust-and-revocation).
+An `EnrollmentApprovalPolicy` can automate the approval step for requests that were authenticated with one enrollment credential. Revoking that credential disables the bound policies, asynchronously denies the pending requests that the revocation worker processes, and flags eligible managed devices whose Enrollment Request still records the credential without evicting them. See [Using enrollment approval policies](../using/enrollment-approval-policies.md) and [Enrollment credential trust and revocation](certificate-architecture.md#enrollment-credential-trust-and-revocation).
 
 ### Authorization
 

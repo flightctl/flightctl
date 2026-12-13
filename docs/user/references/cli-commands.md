@@ -221,9 +221,10 @@ success, Flight Control disables the enabled `EnrollmentApprovalPolicy` resource
 bound to that credential in the same organization.
 
 The revocation worker asynchronously denies pending Enrollment Requests bound to
-the credential and flags devices admitted with it. It does not evict devices or
-stop management certificate renewal. Revoking an already revoked credential
-succeeds without changing the original revocation.
+the credential and flags eligible managed devices whose Enrollment Request still
+records the credential. It does not evict devices or stop management certificate
+renewal. Revoking an already revoked credential succeeds without changing the
+original revocation.
 
 ### Examples
 

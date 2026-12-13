@@ -171,6 +171,8 @@ If a device sends `environment: staging` or `site: factory-b` during enrollment,
 
 Devices with the sealed labels are selected by the fleet and receive its rendered configuration. If the fleet selector also matches another fleet, the normal multiple-owner rules apply.
 
+Fleet membership also waits for enrollment hooks. When an `EnrollmentHookPolicy` applies, the device stays excluded from fleet matching and configuration delivery while its `EnrollmentHooks` condition is `False`. See [Using enrollment hooks](enrollment-hooks.md).
+
 The seal applies only at approval. Later label synchronization and authorized label edits follow the normal device rules. Enrollment hook retries and other approval retries preserve the labels that were committed with the approval.
 
 ## Requiring TPM verification
@@ -193,7 +195,7 @@ After approval, the request keeps its `TPMVerified` condition as part of the dec
 
 A device that does not have a TPM can still use a policy that does not require TPM verification. A TPM-less request under a TPM-required policy stays pending with reason `TPMVerificationRequired` and is not reported as verified.
 
-If a TPM proof was recorded for a different enrollment credential, Flight Control resets `TPMVerified` to `False` with reason `TPMChallengeRequired` and requests a new challenge. Automatic evaluation also waits while the agent has not completed a TPM challenge.
+If no policy passes and a matching policy reaches the TPM check with a proof that was recorded for a different enrollment credential, Flight Control resets `TPMVerified` to `False` with reason `TPMChallengeRequired` and requests a new challenge. If another matching policy can approve without a fresh proof, the request can be approved without resetting the condition. Automatic evaluation also waits while the agent has not completed a TPM challenge.
 
 For prerequisites and troubleshooting, see [TPM device authentication](../installing/configuring-device-attestation.md).
 
@@ -266,6 +268,8 @@ List pending and completed enrollment requests:
 flightctl get enrollmentrequests
 ```
 
+The default list can show `Pending` for a request that the revocation worker already denied, because the `APPROVAL` column reads `status.approval`. Before you approve a pending row, inspect the request YAML and check for a `Denied=True` condition with reason `EnrollmentCredentialRevoked`.
+
 An automatically approved request shows `Approved` in the `APPROVAL` column and `service:enrollment-approval-policy` in the `APPROVER` column.
 
 Inspect the request to see the policy that approved it and the conditions that Flight Control recorded:
@@ -328,7 +332,7 @@ The policy boundary is the enrollment credential. The server sets the credential
 
 The label seal prevents the agent from selecting a fleet with unlisted labels. Static labels and the incoming-label allowlist are the complete policy-controlled label set. Keep placement labels static, and allowlist only keys that the agent must supply, such as `hostname`.
 
-Revoking the enrollment credential is not an eviction mechanism. Revocation blocks new enrollment with the credential, disables the enabled policies that are bound to it, asynchronously denies pending requests processed by the revocation worker, and flags devices that it admitted. Manual approval does not check revocation, so an approval that commits before the worker processes the request stays approved and its device is flagged. Devices that are already managed stay managed and can continue to renew their management certificates. To remove a managed device, decommission it instead. See [Revoking enrollment credentials](managing-devices.md#revoking-enrollment-credentials) and [Enrollment credential trust and revocation](../references/certificate-architecture.md#enrollment-credential-trust-and-revocation).
+Revoking the enrollment credential is not an eviction mechanism. Revocation blocks new enrollment with the credential, disables the enabled policies that are bound to it, asynchronously denies pending requests processed by the revocation worker, and flags eligible managed devices whose Enrollment Request still records the credential. Manual approval does not check revocation, so an approval that commits before the worker processes the request stays approved and its device is flagged. Devices that are already managed stay managed and can continue to renew their management certificates. To remove a managed device, decommission it instead. See [Revoking enrollment credentials](managing-devices.md#revoking-enrollment-credentials) and [Enrollment credential trust and revocation](../references/certificate-architecture.md#enrollment-credential-trust-and-revocation).
 
 Set an approval limit or an issuance window when a credential is used for a bounded rollout. A limit controls the total number of automatic approvals. A window controls how long the credential can approve new devices after issuance. Both controls reduce the effect of a leaked or misplaced enrollment credential, but neither control replaces revocation.
 
