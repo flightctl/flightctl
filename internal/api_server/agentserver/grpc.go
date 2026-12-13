@@ -31,7 +31,6 @@ import (
 type AgentGrpcServer struct {
 	pb.UnimplementedRouterServiceServer
 	pb.UnimplementedEnrollmentServer
-	pb.UnimplementedDeviceLogsServiceServer
 	log                      logrus.FieldLogger
 	cfg                      *config.Config
 	ca                       *crypto.CAClient
@@ -39,10 +38,8 @@ type AgentGrpcServer struct {
 	deviceSvc                deviceservice.Service
 	enrollmentAuthMiddleware *middleware.EnrollmentAuthMiddleware
 	pendingStreams           *sync.Map
-	logSessions              *logsession.Registry
-	// logAttachTimeout overrides defaultLogAttachTimeout when non-zero.
-	logAttachTimeout time.Duration
-	server           *grpc.Server
+	deviceLogs               *DeviceLogsHandler
+	server                   *grpc.Server
 }
 
 // New returns a new instance of a flightctl server.
@@ -65,7 +62,7 @@ func NewAgentGrpcServer(
 		deviceSvc:                deviceSvc,
 		enrollmentAuthMiddleware: enrollmentAuthMiddleware,
 		pendingStreams:           &sync.Map{},
-		logSessions:              logsession.NewRegistry(logSessionOptions(cfg)...),
+		deviceLogs:               NewDeviceLogsHandler(log, ca, logsession.NewRegistry(logSessionOptions(cfg)...)),
 	}
 	agentServer.prepareGRPCService()
 	return agentServer, nil
@@ -92,7 +89,7 @@ func (s *AgentGrpcServer) prepareGRPCService() {
 		}))
 	pb.RegisterRouterServiceServer(s.server, s)
 	pb.RegisterEnrollmentServer(s.server, s)
-	pb.RegisterDeviceLogsServiceServer(s.server, s)
+	pb.RegisterDeviceLogsServiceServer(s.server, s.deviceLogs)
 }
 
 // logSessionOptions reads the deployment's log session limits.

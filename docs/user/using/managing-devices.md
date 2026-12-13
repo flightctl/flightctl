@@ -2263,6 +2263,56 @@ The console can be used to download a file from the device to your local machine
 flightctl console device/<some_device_name> -- journalctl -o short-precise --no-pager > journal.log
 ```
 
+## Retrieving Device Logs
+
+For troubleshooting an edge device without opening a console on it, a user with the appropriate authorization (`get` permission on the `devices/logs` resource) can retrieve the device's logs through the agent. This permission is separate from `devices/console`, so a role may be allowed to read logs without being allowed to run commands on the device.
+
+Logs are requested from the Flight Control API and served by the device's agent the next time it calls home:
+
+```console
+curl --cert "$cert" --key "$key" --cacert "$ca" \
+  "https://<flightctl_api>/api/v1/devices/<some_device_name>/logs?source=journal&tailLines=100"
+```
+
+The response body is newline-delimited JSON: one record per line, each carrying a `content` field with log text. A record whose content does not end in a newline continues the same logical line, so record boundaries never change which lines you reconstitute.
+
+### Choosing a Log Source
+
+| Source | What it reads | Parameters it accepts |
+|---|---|---|
+| `journal` | The device's systemd journal | `units`, `priority`, `boot`, `sinceSeconds`, `sinceTime`, `untilTime` |
+| `file` | A regular file under `/var/log` | `path` |
+
+Both sources accept `follow`, `tailLines` and `lineOffset`. A file request is confined to `/var/log`: a path outside it, a path with a `..` segment, and anything that is not a regular file are all refused.
+
+### Selecting Content
+
+- `units` filters journal entries by systemd unit name or by a pattern using the `*` and `?` wildcards. Repeat the parameter once per pattern.
+- `priority` keeps entries of the named syslog severity and every more severe one: one of `emergency`, `alert`, `critical`, `error`, `warning`, `notice`, `info` or `debug`.
+- `boot` is `current` or `previous`. Reading the previous boot only works on a device whose journal persists across reboots.
+- `tailLines` counts rendered lines back from the end of the result, and `lineOffset` shifts the window. For the journal one entry may render as several lines, so these count lines and not entries.
+- `follow` streams new content as it is produced instead of returning a finite page. It cannot be combined with `lineOffset`, because a live stream has no end to count back from.
+
+For example, to follow the agent's own unit at warning or worse:
+
+```console
+curl --cert "$cert" --key "$key" --cacert "$ca" \
+  "https://<flightctl_api>/api/v1/devices/<some_device_name>/logs?source=journal&units=flightctl-agent.service&priority=warning&follow=true"
+```
+
+### Reading the Response
+
+A successful response is a sequence of content records and nothing else. When the request cannot be served at all, the response is an ordinary HTTP error with a `Status` body naming the reason. When the device fails partway through, the response is already committed to 200 and the failure arrives as a final record carrying a `status`.
+
+Two flags are worth distinguishing:
+
+- `truncated` on the last content record means the service line cap was reached. The retrieval succeeded; there was simply more.
+- `rotated` means the content that follows comes from a replacement file after a log rotation. The retrieval continues.
+
+When following, `backlogComplete` marks the point where the stored backlog ends and live output begins.
+
+A device running an agent older than the one that introduced log retrieval answers with `501 Not Implemented` and the reason `CapabilityUnsupported`. A device that never calls back within the service's wait answers with `504 Gateway Timeout` and the reason `DeviceTimeout`; a device that is simply offline is not distinguishable from one that is slow, so both end that way. A device that is decommissioned, awaiting reconnection after a restore, or paused by conflicts answers with `503 Service Unavailable` and the reason `DeviceUnreachable`, naming the state in the message.
+
 ## Decommissioning Devices
 
 Decommissioning a device is the proper way to unenroll it and permanently remove it from Flight Control management. When a user requests the decommissioning of a device, the Flight Control service signals to the Flight Control agent to run a decommissioning process. This process includes erasing the agent's management certificate and key and with it the device's Flight Control identity. This is an action that cannot be undone. Decommissioning should be performed before deleting a device.

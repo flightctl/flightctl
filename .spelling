@@ -139,6 +139,7 @@ post-mortem
 150s
 pre-rollback
 red.d
+syslog
 virt-launcher
 vm-to-quadlet
 vmRender

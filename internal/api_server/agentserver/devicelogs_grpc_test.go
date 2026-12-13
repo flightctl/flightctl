@@ -157,7 +157,7 @@ func deviceCertificate(t *testing.T, commonName string) *x509.Certificate {
 }
 
 // newLogServer returns a server whose peer is an enrolled device.
-func newLogServer(t *testing.T, registry *logsession.Registry) (*AgentGrpcServer, context.Context) {
+func newLogServer(t *testing.T, registry *logsession.Registry) (*DeviceLogsHandler, context.Context) {
 	t.Helper()
 	caConfig := cacfg.NewDefault(t.TempDir())
 	cert := deviceCertificate(t, caConfig.DeviceCommonNamePrefix+testDeviceFingerprint)
@@ -168,10 +168,10 @@ func newLogServer(t *testing.T, registry *logsession.Registry) (*AgentGrpcServer
 			VerifiedChains:   [][]*x509.Certificate{{cert}},
 		}},
 	})
-	return &AgentGrpcServer{
-		log:         logrus.New(),
-		ca:          crypto.NewCAClient(caConfig, nil),
-		logSessions: registry,
+	return &DeviceLogsHandler{
+		log:      logrus.New(),
+		ca:       crypto.NewCAClient(caConfig, nil),
+		sessions: registry,
 	}, ctx
 }
 
@@ -434,7 +434,7 @@ func TestServeStopsWhenTheCallerIsReleasedAndNoRecordFollows(t *testing.T) {
 func TestLogSessionsIsTheRegistryTheServerWasBuiltWith(t *testing.T) {
 	registry := logsession.NewRegistry()
 	server, _ := newLogServer(t, registry)
-	require.Same(t, registry, server.LogSessions())
+	require.Same(t, registry, server.Sessions())
 }
 
 func TestLogSessionsIsAbsentOnAServerBuiltWithoutARegistry(t *testing.T) {
