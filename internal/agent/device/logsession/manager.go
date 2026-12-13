@@ -20,6 +20,12 @@ import (
 // annotation is being removed.
 const knownSessionTTL = 10 * time.Minute
 
+// defaultCloseGrace is how long a finished session lets the service complete
+// the call after the half-close before resetting it. It bounds teardown only:
+// it starts once the answer is already sent, so it is not a limit on how long
+// a session may run.
+const defaultCloseGrace = 5 * time.Second
+
 // Manager answers the log sessions published in the device's rendered spec.
 type Manager struct {
 	client  pb.DeviceLogsServiceClient
@@ -32,6 +38,10 @@ type Manager struct {
 	// once per manager, so the device's allowance is bounded over the agent's
 	// life rather than reset by a reconnect.
 	retrievals chan struct{}
+
+	// closeGrace bounds the teardown of a finished session; see
+	// defaultCloseGrace.
+	closeGrace time.Duration
 
 	mu     sync.Mutex
 	known  map[string]time.Time
@@ -53,6 +63,7 @@ func NewManager(
 		file:       file,
 		log:        logger,
 		retrievals: make(chan struct{}, MaxConcurrentRetrievals),
+		closeGrace: defaultCloseGrace,
 		known:      make(map[string]time.Time),
 	}
 }
@@ -126,14 +137,29 @@ func (m *Manager) claim(session v1beta1.DeviceLogSession) bool {
 // back, so these events carry the stage they failed at and the bounded status
 // code the peer classified them with.
 func (m *Manager) serve(ctx context.Context, session v1beta1.DeviceLogSession) {
-	stream, err := m.client.Serve(ctx)
+	// The stream gets its own cancellation so the session can release it on
+	// every exit. It is cancelled only once the session is over, and on the
+	// ordinary path only after the service has finished the call, so a result
+	// already handed to the transport is flushed rather than reset.
+	callCtx, cancelCall := context.WithCancel(ctx)
+	defer cancelCall()
+
+	stream, err := m.client.Serve(callCtx)
 	if err != nil {
 		m.log.Errorf("Failed to open the log stream: %s", status.Code(err))
 		return
 	}
+
+	// received is closed once the receive half has ended. It stays nil until
+	// the query has arrived, because until then this goroutine is the
+	// receiver.
+	var received chan struct{}
 	defer func() {
 		if err := stream.CloseSend(); err != nil {
 			m.log.Debugf("Closing the log stream: %s", status.Code(err))
+		}
+		if received != nil {
+			m.finishCall(ctx, cancelCall, received)
 		}
 	}()
 
@@ -150,7 +176,55 @@ func (m *Manager) serve(ctx context.Context, session v1beta1.DeviceLogSession) {
 		return
 	}
 
-	m.answer(ctx, stream, query.GetRequest())
+	// The service ends the call when the caller goes away, and that end is
+	// visible only to a receive: a half-close does not report it, and the
+	// stream's context is done only when the context this call was made with
+	// is done, not when the peer finishes the call. A source that is merely
+	// waiting for its next line sends nothing, so with no receive in flight
+	// nothing would fail and it would hold its retrieval slot until the agent
+	// stops.
+	retrieval, endRetrieval := context.WithCancel(callCtx)
+	defer endRetrieval()
+	received = make(chan struct{})
+	go func() {
+		defer close(received)
+		defer endRetrieval()
+		// From here this is the stream's only receiver. Draining until a
+		// receive fails is also the only thing that releases the stream's own
+		// resources; a half-close does not.
+		for {
+			if _, err := stream.Recv(); err != nil {
+				return
+			}
+		}
+	}()
+
+	// Cancelling the retrieval stops the source without resetting the stream,
+	// so a result already handed to the transport is not torn down.
+	m.answer(retrieval, stream, query.GetRequest())
+}
+
+// finishCall ends the stream once the answer is complete.
+//
+// A half-close asks the service to finish the call but does not wait for it,
+// so the ordinary acknowledgement is given a bounded grace first: resetting
+// the call discards whatever the transport has not flushed, which is why it
+// is the fallback rather than the first move. Either way the receive half is
+// joined, because cancelling the call is what ends a receive still waiting on
+// a service that never answers.
+func (m *Manager) finishCall(ctx context.Context, cancelCall context.CancelFunc, received <-chan struct{}) {
+	grace := time.NewTimer(m.closeGrace)
+	defer grace.Stop()
+
+	select {
+	case <-received:
+		return
+	case <-ctx.Done():
+	case <-grace.C:
+		m.log.Debug("The log stream did not finish in time; resetting it")
+	}
+	cancelCall()
+	<-received
 }
 
 // sender is the half of the stream the retrieval writes to.

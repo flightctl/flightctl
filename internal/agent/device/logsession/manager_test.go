@@ -26,6 +26,10 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// callEndTimeout bounds how long a test waits for a session to finish once the
+// service has ended the call. Reaching it is a failure, not a slow machine.
+const callEndTimeout = 30 * time.Second
+
 // scriptedExecuter answers journalctl from a fixed stdout.
 type scriptedExecuter struct {
 	executer.Executer
@@ -396,39 +400,179 @@ func TestContentBytes(t *testing.T) {
 
 func int64Ptr(v int64) *int64 { return &v }
 
-// fakeServeClient is the agent's half of the stream: it records what the agent
-// sent and replays the query the service would answer with.
+// fakeServeClient is the agent's half of the stream. It records what the agent
+// sent, replays the query the service would answer with, and ends the call the
+// way the service does: once it has the agent's terminal result, or when the
+// caller it was serving has gone, or when the context the call was made with
+// is cancelled. The agent sends and receives at the same time, so the record
+// is guarded.
 type fakeServeClient struct {
 	grpc.ClientStream
-	ctx      context.Context
 	query    *pb.DeviceLogsQuery
 	queryErr error
+	// ended stands for the service finishing the call for its own reason,
+	// which is how it reports that the caller has gone.
+	ended chan struct{}
+	// answering is closed on the agent's first message after the attach, by
+	// which point the retrieval holds its slot and has reached its source.
+	answering chan struct{}
+	// terminal is closed when the agent sends its result. The service returns
+	// as soon as it has that record, so this is the ordinary end of the call.
+	terminal chan struct{}
+	// holdClose withholds that ordinary end, leaving the call open after the
+	// result so the fallback teardown can be exercised.
+	holdClose bool
+
+	mu       sync.Mutex
+	ctx      context.Context
 	sent     []*pb.DeviceLogsMessage
 	received bool
+	answered bool
+	resulted bool
+	drained  bool
+	drainErr error
 	closed   bool
 }
 
-func (c *fakeServeClient) Context() context.Context { return c.ctx }
+func newFakeServeClient(query *pb.DeviceLogsQuery) *fakeServeClient {
+	return &fakeServeClient{
+		query:     query,
+		ctx:       context.Background(),
+		ended:     make(chan struct{}),
+		answering: make(chan struct{}),
+		terminal:  make(chan struct{}),
+	}
+}
+
+// serveReturns binds the fake to the context the call is made with, the way a
+// real client stream is bound, so cancelling that context ends its receives.
+func (c *fakeServeClient) serveReturns(err error) func(context.Context, ...grpc.CallOption) (pb.DeviceLogsService_ServeClient, error) {
+	return func(ctx context.Context, _ ...grpc.CallOption) (pb.DeviceLogsService_ServeClient, error) {
+		if err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.ctx = ctx
+		return c, nil
+	}
+}
+
+func (c *fakeServeClient) Context() context.Context {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.ctx
+}
 
 func (c *fakeServeClient) Send(message *pb.DeviceLogsMessage) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.sent = append(c.sent, message)
+	if !c.answered && message.GetAttach() == nil {
+		c.answered = true
+		close(c.answering)
+	}
+	if !c.resulted && message.GetResult() != nil {
+		c.resulted = true
+		close(c.terminal)
+	}
 	return nil
 }
 
 func (c *fakeServeClient) Recv() (*pb.DeviceLogsQuery, error) {
+	c.mu.Lock()
 	if c.queryErr != nil {
-		return nil, c.queryErr
+		err := c.queryErr
+		c.mu.Unlock()
+		return nil, err
 	}
-	if c.received {
-		return nil, io.EOF
+	if !c.received {
+		c.received = true
+		query := c.query
+		c.mu.Unlock()
+		return query, nil
 	}
-	c.received = true
-	return c.query, nil
+	ctx := c.ctx
+	// A fake that holds the call open leaves this nil, and a nil channel
+	// never fires.
+	var acknowledged <-chan struct{}
+	if !c.holdClose {
+		acknowledged = c.terminal
+	}
+	c.mu.Unlock()
+
+	// Every later receive waits for the call to end, as a receive on a live
+	// stream does.
+	select {
+	case <-acknowledged:
+	case <-c.ended:
+	case <-ctx.Done():
+		return nil, c.endOfCall(status.FromContextError(ctx.Err()).Err())
+	}
+	return nil, c.endOfCall(io.EOF)
+}
+
+func (c *fakeServeClient) endOfCall(err error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.drained = true
+	c.drainErr = err
+	return err
 }
 
 func (c *fakeServeClient) CloseSend() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.closed = true
 	return nil
+}
+
+func (c *fakeServeClient) messages() []*pb.DeviceLogsMessage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]*pb.DeviceLogsMessage(nil), c.sent...)
+}
+
+func (c *fakeServeClient) sendClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+// receiveEnded reports that the receive half ran to the end of the call rather
+// than being left in flight, and how the call ended.
+func (c *fakeServeClient) receiveEnded() (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.drained, c.drainErr
+}
+
+// awaitClosed waits for ch within the bound, so a regression fails the test
+// instead of hanging it.
+func awaitClosed(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	timer := time.NewTimer(callEndTimeout)
+	defer timer.Stop()
+	select {
+	case <-ch:
+	case <-timer.C:
+		require.FailNow(t, "timed out waiting for "+what)
+	}
+}
+
+// serveInBackground runs one session and returns a channel closed when it
+// ends, so a test can observe the session while it is still open.
+func serveInBackground(t *testing.T, manager *Manager, id string) <-chan struct{} {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		manager.serve(t.Context(), v1beta1.DeviceLogSession{
+			SessionID: id,
+			ExpiresAt: time.Now().Add(time.Minute),
+		})
+	}()
+	return done
 }
 
 func TestServeClaimsTheSessionThenAnswersTheQuery(t *testing.T) {
@@ -437,22 +581,27 @@ func TestServeClaimsTheSessionThenAnswersTheQuery(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
-	stream := &fakeServeClient{ctx: t.Context(), query: &pb.DeviceLogsQuery{Request: journalLogRequest()}}
+	stream := newFakeServeClient(&pb.DeviceLogsQuery{Request: journalLogRequest()})
 	logsClient := pb.NewMockDeviceLogsServiceClient(ctrl)
-	logsClient.EXPECT().Serve(gomock.Any()).Return(stream, nil)
+	logsClient.EXPECT().Serve(gomock.Any()).DoAndReturn(stream.serveReturns(nil))
 	manager.client = logsClient
 
-	manager.serve(t.Context(), v1beta1.DeviceLogSession{SessionID: "session-a", ExpiresAt: time.Now().Add(time.Minute)})
+	awaitClosed(t, serveInBackground(t, manager, "session-a"), "the session to end")
 
-	require.NotEmpty(stream.sent)
-	attach := stream.sent[0].GetAttach()
+	sent := stream.messages()
+	require.NotEmpty(sent)
+	attach := sent[0].GetAttach()
 	require.NotNil(attach, "the first message should claim the session")
 	require.Equal("session-a", attach.GetSessionId())
-	require.True(stream.closed, "the stream should be closed when the session ends")
+	require.True(stream.sendClosed(), "the stream should be closed when the session ends")
+	ended, endErr := stream.receiveEnded()
+	require.True(ended, "the receive half should end with an ordinary successful snapshot")
+	require.ErrorIs(endErr, io.EOF, "the service acknowledging the result is the ordinary end of the call")
+	require.Equal(0, len(manager.retrievals), "the slot should be released on every exit path")
 
 	var content strings.Builder
 	var result *pb.DeviceLogResult
-	for _, message := range stream.sent[1:] {
+	for _, message := range sent[1:] {
 		if c := message.GetContent(); c != nil {
 			content.WriteString(c.GetContent())
 		}
@@ -465,21 +614,127 @@ func TestServeClaimsTheSessionThenAnswersTheQuery(t *testing.T) {
 	require.Equal(pb.DeviceLogResultCode_DEVICE_LOG_RESULT_CODE_OK, result.GetCode())
 }
 
+// TestServeResetsTheCallWhenTheCloseIsNotAcknowledged covers the fallback: a
+// service that takes the result but never finishes the call must not pin the
+// session's receiver. The result is already recorded before the reset, which
+// is the point of letting the ordinary acknowledgement go first.
+func TestServeResetsTheCallWhenTheCloseIsNotAcknowledged(t *testing.T) {
+	require := require.New(t)
+	manager := newTestManager(t, "one\n")
+	manager.closeGrace = 10 * time.Millisecond
+
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	stream := newFakeServeClient(&pb.DeviceLogsQuery{Request: journalLogRequest()})
+	stream.holdClose = true
+	logsClient := pb.NewMockDeviceLogsServiceClient(ctrl)
+	logsClient.EXPECT().Serve(gomock.Any()).DoAndReturn(stream.serveReturns(nil))
+	manager.client = logsClient
+
+	awaitClosed(t, serveInBackground(t, manager, "unacknowledged"), "the session to end")
+
+	ended, endErr := stream.receiveEnded()
+	require.True(ended, "the receive half should be joined, not left in flight")
+	require.Equal(codes.Canceled, status.Code(endErr), "the fallback should reset the call")
+	require.True(stream.sendClosed(), "the send half should be closed first")
+	require.Equal(0, len(manager.retrievals), "the slot should be released on every exit path")
+
+	var content strings.Builder
+	var result *pb.DeviceLogResult
+	for _, message := range stream.messages()[1:] {
+		if c := message.GetContent(); c != nil {
+			content.WriteString(c.GetContent())
+		}
+		if r := message.GetResult(); r != nil {
+			result = r
+		}
+	}
+	require.Equal("one\n", content.String(), "the answer is sent before the grace begins")
+	require.NotNil(result)
+	require.Equal(pb.DeviceLogResultCode_DEVICE_LOG_RESULT_CODE_OK, result.GetCode())
+}
+
 func TestServeStopsWhenTheSessionIsNotAccepted(t *testing.T) {
 	require := require.New(t)
 	manager := newTestManager(t, "one\n")
 
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
-	stream := &fakeServeClient{ctx: t.Context(), queryErr: context.Canceled}
+	stream := newFakeServeClient(nil)
+	stream.queryErr = context.Canceled
 	logsClient := pb.NewMockDeviceLogsServiceClient(ctrl)
-	logsClient.EXPECT().Serve(gomock.Any()).Return(stream, nil)
+	logsClient.EXPECT().Serve(gomock.Any()).DoAndReturn(stream.serveReturns(nil))
 	manager.client = logsClient
 
-	manager.serve(t.Context(), v1beta1.DeviceLogSession{SessionID: "rejected", ExpiresAt: time.Now().Add(time.Minute)})
+	awaitClosed(t, serveInBackground(t, manager, "rejected"), "the session to end")
 
-	require.Len(stream.sent, 1, "a refused claim should start no source work")
-	require.NotNil(stream.sent[0].GetAttach())
+	sent := stream.messages()
+	require.Len(sent, 1, "a refused claim should start no source work")
+	require.NotNil(sent[0].GetAttach())
+}
+
+// idleFollowRequest asks to follow a window that has not opened. It is the one
+// journal path that starts no child process and emits nothing but its backlog
+// marker, so it stands in for an ordinary source that is simply waiting: there
+// is no content to send, and so no send that could fail when the call ends.
+func idleFollowRequest() *pb.DeviceLogRequest {
+	now := time.Now()
+	until := devicelogs.FormatTimestamp(now.Add(-time.Hour))
+	return &pb.DeviceLogRequest{
+		Follow: true,
+		Source: &pb.DeviceLogRequest_Journal{Journal: &pb.JournalLogParams{
+			Since:     &pb.JournalLogParams_SinceTime{SinceTime: devicelogs.FormatTimestamp(now.Add(time.Hour))},
+			UntilTime: &until,
+		}},
+	}
+}
+
+func TestServeStopsAnIdleRetrievalWhenTheServiceEndsTheCall(t *testing.T) {
+	require := require.New(t)
+	manager := newTestManager(t, "")
+
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	stream := newFakeServeClient(&pb.DeviceLogsQuery{Request: idleFollowRequest()})
+	logsClient := pb.NewMockDeviceLogsServiceClient(ctrl)
+	logsClient.EXPECT().Serve(gomock.Any()).DoAndReturn(stream.serveReturns(nil))
+	manager.client = logsClient
+
+	served := serveInBackground(t, manager, "idle")
+
+	// The source is under way with nothing to send, which is where a session
+	// whose caller has gone would otherwise stay.
+	awaitClosed(t, stream.answering, "the retrieval to reach its source")
+	require.Equal(1, len(manager.retrievals), "a running retrieval holds a slot")
+
+	// The service finishes the call, which is how it reports that the caller
+	// has gone. Nothing else about the session changes.
+	close(stream.ended)
+	awaitClosed(t, served, "the session to end after the service finished the call")
+
+	require.Equal(0, len(manager.retrievals), "the idle retrieval should return its slot")
+	ended, endErr := stream.receiveEnded()
+	require.True(ended, "the receive half should run to the end of the call")
+	require.ErrorIs(endErr, io.EOF, "an ordinary service closure, not a reset")
+	require.True(stream.sendClosed(), "the send half should be closed")
+
+	sent := stream.messages()
+	require.NotEmpty(sent)
+	var content []*pb.DeviceLogContent
+	var result *pb.DeviceLogResult
+	for _, message := range sent[1:] {
+		if c := message.GetContent(); c != nil {
+			content = append(content, c)
+		}
+		if r := message.GetResult(); r != nil {
+			result = r
+		}
+	}
+	require.Len(content, 1)
+	require.True(content[0].GetBacklogComplete(), "the only message should be the marker that the wait began")
+	require.Empty(content[0].GetContent(), "the source had no output, so no send could have failed")
+	require.NotNil(result)
+	require.Equal(pb.DeviceLogResultCode_DEVICE_LOG_RESULT_CODE_CANCELLED, result.GetCode())
 }
 
 // TestServeKeepsTheSessionIdentifierOutOfTheLog stands a synthetic marker in
@@ -493,15 +748,13 @@ func TestServeKeepsTheSessionIdentifierOutOfTheLog(t *testing.T) {
 
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
-	stream := &fakeServeClient{
-		ctx:      t.Context(),
-		queryErr: status.Error(codes.PermissionDenied, "the log session "+marker+" belongs to another device"),
-	}
+	stream := newFakeServeClient(nil)
+	stream.queryErr = status.Error(codes.PermissionDenied, "the log session "+marker+" belongs to another device")
 	logsClient := pb.NewMockDeviceLogsServiceClient(ctrl)
-	logsClient.EXPECT().Serve(gomock.Any()).Return(stream, nil)
+	logsClient.EXPECT().Serve(gomock.Any()).DoAndReturn(stream.serveReturns(nil))
 	manager.client = logsClient
 
-	manager.serve(t.Context(), v1beta1.DeviceLogSession{SessionID: marker, ExpiresAt: time.Now().Add(time.Minute)})
+	awaitClosed(t, serveInBackground(t, manager, marker), "the session to end")
 	require.False(manager.claim(v1beta1.DeviceLogSession{SessionID: marker, ExpiresAt: time.Now().Add(-time.Minute)}))
 
 	written := logged.String()
