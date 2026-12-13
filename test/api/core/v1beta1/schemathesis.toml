@@ -76,6 +76,16 @@ parameters = { "path.fleet" = "default" }
 include-path = "/devices/{name}/rendered"
 request-timeout = 60.0
 
+# A device the control plane knows cannot answer - decommissioned, awaiting
+# reconnection after a restore, or paused by conflicts - is reported as 503
+# with reason DeviceUnreachable. Other operations reach the same devices, so
+# any run may leave one in such a state. Only 503 is expected here; 500, 502
+# and 504 remain server errors for this operation.
+[[operations]]
+include-path = "/devices/{name}/logs"
+[operations.checks.not_a_server_error]
+expected-statuses = ["2xx", "3xx", "4xx", "503"]
+
 [reports]
 directory = "/app/results"
 
