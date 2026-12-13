@@ -405,6 +405,12 @@ api:
   additionalRouteLabels: null
   # -- Additional labels for API PVCs.
   additionalPVCLabels: null
+  # Device log retrieval
+  deviceLogs:
+    # -- Maximum rendered log lines one device log response carries
+    maxLines: 1000
+    # -- Maximum concurrent device log retrievals per device
+    maxSessionsPerDevice: 2
 
 # -- CLI Artifacts Configuration
 cliArtifacts:

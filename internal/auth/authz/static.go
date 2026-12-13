@@ -52,10 +52,12 @@ var resourcePermissions = map[string]map[string][]string{
 		"devices/applications/lifecycle":   {"update"},      // stop/start/restart a device's application
 		"fleets/applications/lifecycle":    {"update"},      // stop/start an application across a fleet
 		"devices/enrollmenthooks/override": {"update"},      // ManualOverride a failed enrollment hook
+		"devices/logs":                     {"get"},         // Structured log retrieval, independent of console access
 		"*":                                {"get", "list"}, // Default read access for other resources
 	},
 	v1beta1.RoleViewer: {
 		"*":                                {"get", "list"}, // Default read access to all resources
+		"devices/logs":                     {"get"},         // Named so the grant survives a future narrowing of the wildcard
 		"devices/console":                  {},              // Explicitly denied - console access requires operator or admin role
 		"devices/applications/console":     {},              // Explicitly denied - console access requires operator or admin role
 		"imageexports/download":            {},              // Explicitly denied - empty list overrides wildcard
