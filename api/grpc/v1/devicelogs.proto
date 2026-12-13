@@ -1,0 +1,97 @@
+syntax = "proto3";
+
+package flightctl.v1;
+
+option go_package = "github.com/flightctl/flightctl/api/grpc/v1/grpc-v1";
+
+// DeviceLogsService carries one device log retrieval.
+//
+// The device agent opens the stream after a log session appears in its
+// rendered spec; the service never dials a device. The first message must be
+// an Attach naming the session. The service binds that session to the
+// authenticated device and organization of the connection before it answers
+// with the query, so a session may only be claimed by the device it was
+// created for.
+service DeviceLogsService {
+  rpc Serve(stream DeviceLogsMessage) returns (stream DeviceLogsQuery);
+}
+
+// DeviceLogsMessage is anything the agent sends.
+message DeviceLogsMessage {
+  oneof message {
+    DeviceLogsAttach attach = 1;
+    DeviceLogContent content = 2;
+    DeviceLogResult result = 3;
+  }
+}
+
+// DeviceLogsAttach claims a pending log session. It carries nothing but the
+// session id; the device identity and the organization come from the
+// authenticated connection and are never read from the message.
+message DeviceLogsAttach {
+  string session_id = 1;
+}
+
+// DeviceLogsQuery is the only thing the service sends.
+message DeviceLogsQuery {
+  DeviceLogRequest request = 1;
+}
+
+// DeviceLogRequest is a validated log query.
+message DeviceLogRequest {
+  oneof source {
+    JournalLogParams journal = 1;
+    FileLogParams file = 2;
+  }
+  bool follow = 3;
+  optional int64 tail_lines = 4;
+  optional int64 line_offset = 5;
+  optional int64 max_lines = 6;
+}
+
+message JournalLogParams {
+  repeated string units = 1;
+  string priority = 2;
+  string boot = 3;
+  oneof since {
+    int64 since_seconds = 4;
+    string since_time = 5;
+  }
+  optional string until_time = 6;
+}
+
+message FileLogParams {
+  string path = 1;
+}
+
+// DeviceLogContent carries log text. Content is optional rather than bare
+// because an empty string is a legitimate value and must be distinguishable
+// from an absent one.
+message DeviceLogContent {
+  optional string content = 1;
+  bool backlog_complete = 2;
+  bool truncated = 3;
+  bool rotated = 4;
+}
+
+// DeviceLogResult ends the stream. Exactly one is sent.
+message DeviceLogResult {
+  DeviceLogResultCode code = 1;
+  string message = 2;
+}
+
+enum DeviceLogResultCode {
+  DEVICE_LOG_RESULT_CODE_UNSPECIFIED = 0;
+  DEVICE_LOG_RESULT_CODE_OK = 1;
+  DEVICE_LOG_RESULT_CODE_CANCELLED = 2;
+  DEVICE_LOG_RESULT_CODE_METHOD_NOT_SUPPORTED = 3;
+  DEVICE_LOG_RESULT_CODE_RETRIEVAL_FAILED = 4;
+  DEVICE_LOG_RESULT_CODE_SOURCE_NOT_FOUND = 5;
+  DEVICE_LOG_RESULT_CODE_BOOT_UNAVAILABLE = 6;
+  DEVICE_LOG_RESULT_CODE_DEVICE_TIMEOUT = 7;
+  DEVICE_LOG_RESULT_CODE_RESPONSE_TOO_LARGE = 8;
+  DEVICE_LOG_RESULT_CODE_SOURCE_NOT_PERMITTED = 9;
+  DEVICE_LOG_RESULT_CODE_SOURCE_NOT_REGULAR_FILE = 10;
+  DEVICE_LOG_RESULT_CODE_SOURCE_NOT_TEXT_ENCODED = 11;
+  DEVICE_LOG_RESULT_CODE_SOURCE_NOT_READABLE = 12;
+}
