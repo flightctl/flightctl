@@ -201,16 +201,16 @@ For prerequisites and troubleshooting, see [TPM device authentication](../instal
 
 Use `spec.approvalLimit` to limit the number of devices that the policy can approve without a separate action. The limit counts committed automatic approvals for the lifetime of the policy. Manual approvals do not count against the limit.
 
-- Omit `spec.approvalLimit` or set it to `null` for unlimited automatic approval.
-- Set it to `0` to block automatic approval and keep every matching request pending.
-- A request that matches the expression but has no remaining quota stays pending with reason `PolicyApprovalLimitReached`.
-- Lowering the limit below the current count blocks new automatic approvals without changing the count.
-- Raising the limit allows automatic approval again until the new limit is reached.
+- Omit `spec.approvalLimit` or set it to `null` for unlimited automatic approval by this policy.
+- Set it to `0` to block automatic approval by this policy. Another matching policy that passes its checks can still approve the request.
+- A request that matches this policy's expression but has no remaining quota cannot be approved by this policy. If no other policy passes, the request stays pending with reason `PolicyApprovalLimitReached`.
+- Lowering the limit below the current count blocks new automatic approvals by this policy without changing the count.
+- Raising the limit allows this policy to approve automatically again until the new limit is reached.
 - Disabling or deleting the policy does not reset the count. The server retains the count and reserves the policy name after deletion, so you cannot create a new policy with the same name.
 
-Use `spec.autoApprovalWindowDays` to limit automatic approval to a period that starts when the enrollment credential was issued. Flight Control uses the authoritative `status.issuedAt` value on the enrollment credential CSR. If the issuance time is unavailable or is later than the current time, the request stays pending with reason `CredentialIssuanceTimeUnavailable`. After the window closes, the request stays pending with reason `PolicyApprovalWindowExpired`.
+Use `spec.autoApprovalWindowDays` to limit automatic approval by this policy to a period that starts when the enrollment credential was issued. Flight Control uses the authoritative `status.issuedAt` value on the enrollment credential CSR. If the issuance time is unavailable or is later than the current time, this policy cannot approve the request. If no other policy passes, the request stays pending with reason `CredentialIssuanceTimeUnavailable`. After the window closes, this policy cannot approve the request and reports `PolicyApprovalWindowExpired`; another matching policy can still approve it.
 
-The window controls when the policy can approve a request. It does not change the lifetime of the device management certificate. Flight Control fails an approval that reaches commit after the window has closed.
+The window controls when this policy can approve a request. It does not change the lifetime of the device management certificate. Flight Control does not commit an automatic approval from this policy after the window has closed.
 
 ## Managing approval policies
 
