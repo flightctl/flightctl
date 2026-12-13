@@ -1021,17 +1021,15 @@ func allowedAgentEnrollmentHooksOutcome(before, after *domain.Condition) bool {
 }
 
 func (h *DeviceServiceHandler) GetRenderedDevice(ctx context.Context, orgId uuid.UUID, name string, params domain.GetRenderedDeviceParams) (*domain.Device, domain.Status) {
-	device, _, status := h.getRenderedDevice(ctx, orgId, name, params, false, h.deviceStore.GetRendered)
+	device, _, status := h.getRenderedDevice(ctx, orgId, name, params, false)
 	return device, status
 }
 
 func (h *DeviceServiceHandler) GetRenderedDeviceWithFirmwarePolicyCheck(ctx context.Context, orgId uuid.UUID, name string, params domain.GetRenderedDeviceParams) (*domain.Device, bool, domain.Status) {
-	return h.getRenderedDevice(ctx, orgId, name, params, true, h.deviceStore.GetRendered)
+	return h.getRenderedDevice(ctx, orgId, name, params, true)
 }
 
-type renderedDeviceReader func(context.Context, uuid.UUID, string, *string, string) (*domain.Device, error)
-
-func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid.UUID, name string, params domain.GetRenderedDeviceParams, checkFirmwarePolicy bool, read renderedDeviceReader) (*domain.Device, bool, domain.Status) {
+func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid.UUID, name string, params domain.GetRenderedDeviceParams, checkFirmwarePolicy bool) (*domain.Device, bool, domain.Status) {
 	var (
 		kvRenderedVersion       string
 		kvSpecUpdated           bool
@@ -1087,9 +1085,7 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 		}
 	}
 
-	// Gate on the existing rendered-device read so idle long-polls keep returning
-	// 204 without an extra store round-trip.
-	result, err := read(ctx, orgId, name, nil, h.agentEndpoint)
+	result, err := h.loadRenderedDevice(ctx, orgId, name)
 	if err != nil {
 		if checkFirmwarePolicy {
 			return h.firmwarePolicyWhenRenderedUnavailable(ctx, orgId, name, err)

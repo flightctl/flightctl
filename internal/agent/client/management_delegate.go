@@ -8,6 +8,7 @@ import (
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	agentclient "github.com/flightctl/flightctl/internal/api/client/agent"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
+	"github.com/flightctl/flightctl/internal/firmwaretransport"
 )
 
 // Reloadable is an optional interface that callers can use to force recreating
@@ -127,12 +128,20 @@ func (d *ManagementDelegate) UpdateDeviceStatus(
 	return m.UpdateDeviceStatus(ctx, name, device, rcb...)
 }
 
+func (d *ManagementDelegate) GetFirmwareTransport(ctx context.Context, name string, params agentclient.GetFirmwareTransportParams) (firmwaretransport.Binding, error) {
+	m, err := d.mgmt()
+	if err != nil {
+		return firmwaretransport.Binding{}, err
+	}
+	return m.GetFirmwareTransport(ctx, name, params)
+}
+
 func (d *ManagementDelegate) GetRenderedDevice(
 	ctx context.Context,
 	name string,
-	params *RenderedDeviceParams,
+	params *api.GetRenderedDeviceParams,
 	rcb ...agentclient.RequestEditorFn,
-) (*RenderedDevice, int, bool, error) {
+) (*api.Device, int, bool, error) {
 	m, err := d.mgmt()
 	if err != nil {
 		return nil, 0, false, err

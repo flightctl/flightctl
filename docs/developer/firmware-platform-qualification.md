@@ -61,3 +61,7 @@ If the local counter is missing or rejected, the agent reserves a higher range w
 Use `status.firmware.support.supported` to select explicit eligibility and `status.firmware.attempt.phase` to select an explicit attempt phase. The admission hold prevents firmware-bearing reconciliation from progressing while qualification or the firmware lifecycle is unavailable. A held target stays pending without entering rollback.
 
 Sequenced firmware envelopes cannot be deleted. If the agent cannot report an outstanding attempt, it retries telemetry without firmware. A fresh unknown eligibility observation can clear stored support using a conditional PATCH that advances the sequence and leaves lifecycle observations intact.
+
+## Repository credentials for acquisition
+
+The rendered Device carries the firmware target. Once the updater selects the sources, the agent requests transport from its authenticated `/devices/{name}/firmwaretransport` endpoint with the rendered version, current readiness report, and selected Repository names. The service checks the current admission and Repository grants on every request. It returns the requested bindings with `Cache-Control: no-store`. The agent repeats the check before a download retry.

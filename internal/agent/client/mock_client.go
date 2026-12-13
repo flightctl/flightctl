@@ -17,6 +17,7 @@ import (
 	client "github.com/flightctl/flightctl/internal/api/client/agent"
 	container "github.com/flightctl/flightctl/internal/container"
 	firmwarepolicy "github.com/flightctl/flightctl/internal/firmwarepolicy"
+	firmwaretransport "github.com/flightctl/flightctl/internal/firmwaretransport"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -126,15 +127,30 @@ func (mr *MockManagementMockRecorder) GetFirmwarePolicy(ctx, name, known any, rc
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetFirmwarePolicy", reflect.TypeOf((*MockManagement)(nil).GetFirmwarePolicy), varargs...)
 }
 
+// GetFirmwareTransport mocks base method.
+func (m *MockManagement) GetFirmwareTransport(ctx context.Context, name string, params client.GetFirmwareTransportParams) (firmwaretransport.Binding, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetFirmwareTransport", ctx, name, params)
+	ret0, _ := ret[0].(firmwaretransport.Binding)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetFirmwareTransport indicates an expected call of GetFirmwareTransport.
+func (mr *MockManagementMockRecorder) GetFirmwareTransport(ctx, name, params any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetFirmwareTransport", reflect.TypeOf((*MockManagement)(nil).GetFirmwareTransport), ctx, name, params)
+}
+
 // GetRenderedDevice mocks base method.
-func (m *MockManagement) GetRenderedDevice(ctx context.Context, name string, params *RenderedDeviceParams, rcb ...client.RequestEditorFn) (*RenderedDevice, int, bool, error) {
+func (m *MockManagement) GetRenderedDevice(ctx context.Context, name string, params *v1beta1.GetRenderedDeviceParams, rcb ...client.RequestEditorFn) (*v1beta1.Device, int, bool, error) {
 	m.ctrl.T.Helper()
 	varargs := []any{ctx, name, params}
 	for _, a := range rcb {
 		varargs = append(varargs, a)
 	}
 	ret := m.ctrl.Call(m, "GetRenderedDevice", varargs...)
-	ret0, _ := ret[0].(*RenderedDevice)
+	ret0, _ := ret[0].(*v1beta1.Device)
 	ret1, _ := ret[1].(int)
 	ret2, _ := ret[2].(bool)
 	ret3, _ := ret[3].(error)

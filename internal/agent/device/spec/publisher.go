@@ -61,12 +61,6 @@ type FirmwarePolicyReceiver interface {
 	RequirePolicy()
 }
 
-// FirmwareReadinessReportProvider returns the last readiness report accepted by
-// the management service, rather than a report that is only pending locally.
-type FirmwareReadinessReportProvider interface {
-	LatestAcceptedFirmwareReport() (bootID string, sequence int64, ok bool)
-}
-
 type Publisher interface {
 	Run(ctx context.Context)
 	Watch() Watcher
@@ -74,8 +68,6 @@ type Publisher interface {
 	SetClient(client.Management)
 	SetOnConflictPausedInvalidator(LastStatusInvalidator)
 	SetFirmwarePolicyReceiver(FirmwarePolicyReceiver)
-	SetFirmwareReportProvider(FirmwareReadinessReportProvider)
-	ConsumeFirmwareTransport(renderedVersion string) ([]byte, bool)
 	ResetVersion(version string)
 }
 
@@ -92,9 +84,6 @@ type publisher struct {
 	deviceNotFoundHandler       func() error
 	onConflictPausedInvalidator LastStatusInvalidator
 	firmwarePolicy              FirmwarePolicyReceiver
-	firmwareReportProvider      FirmwareReadinessReportProvider
-	firmwareTransport           []byte
-	firmwareTransportVersion    string
 	mu                          sync.Mutex
 }
 
@@ -134,18 +123,9 @@ func (n *publisher) getRenderedFromManagementAPIWithRetry(
 	renderedVersion string,
 	rendered *v1beta1.Device,
 ) (bool, error) {
-	params := &client.RenderedDeviceParams{}
+	params := &v1beta1.GetRenderedDeviceParams{}
 	if renderedVersion != "" {
 		params.KnownRenderedVersion = &renderedVersion
-	}
-	n.mu.Lock()
-	firmwareReportProvider := n.firmwareReportProvider
-	n.mu.Unlock()
-	if firmwareReportProvider != nil {
-		if bootID, sequence, ok := firmwareReportProvider.LatestAcceptedFirmwareReport(); ok && bootID != "" && sequence > 0 {
-			params.FirmwareBootID = &bootID
-			params.FirmwareReportSequence = &sequence
-		}
 	}
 	checkPolicy := n.firmwarePolicy != nil && !n.firmwarePolicy.PolicyRequired()
 	var editors []agentclient.RequestEditorFn
@@ -167,70 +147,31 @@ func (n *publisher) getRenderedFromManagementAPIWithRetry(
 
 	switch statusCode {
 	case http.StatusOK:
-		if resp == nil || resp.Device == nil {
+		if resp == nil {
 			// 200 OK but response is nil
 			return false, errors.ErrNilResponse
 		}
-		n.cacheFirmwareTransport(resp)
-		*rendered = *resp.Device
+		*rendered = *resp
 		return true, nil
 
 	case http.StatusAccepted:
-		if resp == nil || resp.Device == nil {
+		if resp == nil {
 			return false, errors.ErrNilResponse
 		}
-		if !isConsoleOnlyResponse(resp.Device) {
+		if !isConsoleOnlyResponse(resp) {
 			return false, fmt.Errorf("%w: accepted response was not a console-only update", errors.ErrGettingDeviceSpec)
 		}
-		*rendered = *resp.Device
+		*rendered = *resp
 		return true, nil
 
 	case http.StatusNoContent, http.StatusConflict:
 		// no new content available, spec unchanged
-		if statusCode == http.StatusConflict {
-			n.clearFirmwareTransport()
-		}
 		return true, errors.ErrNoContent
 
 	default:
 		// unexpected status codes
-		n.clearFirmwareTransport()
 		return false, fmt.Errorf("%w: unexpected status code %d", errors.ErrGettingDeviceSpec, statusCode)
 	}
-}
-
-func (n *publisher) cacheFirmwareTransport(rendered *client.RenderedDevice) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.firmwareTransport = nil
-	n.firmwareTransportVersion = ""
-	if rendered == nil || rendered.Device == nil || rendered.Device.Spec == nil || rendered.Device.Spec.Firmware == nil ||
-		len(rendered.FirmwareTransport) == 0 || rendered.Device.Version() == "" {
-		return
-	}
-	n.firmwareTransport = append([]byte(nil), rendered.FirmwareTransport...)
-	n.firmwareTransportVersion = rendered.Device.Version()
-}
-
-func (n *publisher) clearFirmwareTransport() {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.firmwareTransport = nil
-	n.firmwareTransportVersion = ""
-}
-
-// ConsumeFirmwareTransport returns and clears the private binding for exactly
-// one rendered version. The bytes are kept in memory only, outside Device specs.
-func (n *publisher) ConsumeFirmwareTransport(renderedVersion string) ([]byte, bool) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if renderedVersion == "" || n.firmwareTransportVersion != renderedVersion || len(n.firmwareTransport) == 0 {
-		return nil, false
-	}
-	transport := append([]byte(nil), n.firmwareTransport...)
-	n.firmwareTransport = nil
-	n.firmwareTransportVersion = ""
-	return transport, true
 }
 
 func (n *publisher) Watch() Watcher {
@@ -268,12 +209,6 @@ func (n *publisher) SetClient(client client.Management) {
 
 func (n *publisher) SetFirmwarePolicyReceiver(receiver FirmwarePolicyReceiver) {
 	n.firmwarePolicy = receiver
-}
-
-func (n *publisher) SetFirmwareReportProvider(provider FirmwareReadinessReportProvider) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.firmwareReportProvider = provider
 }
 
 func (n *publisher) SetOnConflictPausedInvalidator(invalidator LastStatusInvalidator) {

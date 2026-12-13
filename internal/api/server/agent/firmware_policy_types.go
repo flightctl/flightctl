@@ -4,4 +4,4 @@ import agentapi "github.com/flightctl/flightctl/api/agent/v1beta1"
 
 type GetFirmwarePolicyParams = agentapi.GetFirmwarePolicyParams
 
-type GetRenderedDeviceParams = agentapi.GetRenderedDeviceParams
+type GetFirmwareTransportParams = agentapi.GetFirmwareTransportParams

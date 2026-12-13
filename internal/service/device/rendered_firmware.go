@@ -6,111 +6,102 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"slices"
 
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/firmwaretransport"
+	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/service/common"
-	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 )
 
-// AgentRenderedDevice contains the full rendered Device and its authorized private transport.
-type AgentRenderedDevice struct {
-	Device            *domain.Device
-	FirmwareTransport json.RawMessage
+type FirmwareTransportParams struct {
+	RenderedVersion        string
+	FirmwareBootID         string
+	FirmwareReportSequence int64
+	Repositories           []string
 }
 
-type AgentRenderedDeviceParams struct {
-	domain.GetRenderedDeviceParams
-	FirmwareBootID         *string
-	FirmwareReportSequence *int64
-}
-
-// GetAgentRenderedDevice reauthorizes private transport for an authenticated Device.
-func (h *DeviceServiceHandler) GetAgentRenderedDevice(ctx context.Context, orgId uuid.UUID, name string, params AgentRenderedDeviceParams) (*AgentRenderedDevice, domain.Status) {
-	result, _, status := h.getAgentRenderedDevice(ctx, orgId, name, params, false)
-	return result, status
-}
-
-func (h *DeviceServiceHandler) GetAgentRenderedDeviceWithFirmwarePolicyCheck(ctx context.Context, orgId uuid.UUID, name string, params AgentRenderedDeviceParams) (*AgentRenderedDevice, bool, domain.Status) {
-	return h.getAgentRenderedDevice(ctx, orgId, name, params, true)
-}
-
-func (h *DeviceServiceHandler) getAgentRenderedDevice(ctx context.Context, orgId uuid.UUID, name string, params AgentRenderedDeviceParams, checkFirmwarePolicy bool) (*AgentRenderedDevice, bool, domain.Status) {
+// GetFirmwareTransport reauthorizes an enrolled Device's selected sources for one download.
+func (h *DeviceServiceHandler) GetFirmwareTransport(ctx context.Context, orgId uuid.UUID, name string, params FirmwareTransportParams) (json.RawMessage, domain.Status) {
 	identity, ok := ctx.Value(consts.IdentityCtxKey).(interface {
 		IsAgent() bool
 		GetUsername() string
 		GetOrgID() string
 	})
 	if !ok || !identity.IsAgent() || identity.GetUsername() != name {
-		return nil, false, domain.StatusUnauthorized("authenticated device identity does not match request")
+		return nil, domain.StatusUnauthorized("authenticated device identity does not match request")
 	}
 	if identity.GetOrgID() != orgId.String() {
-		return nil, false, domain.StatusForbidden("authenticated organization does not match request")
+		return nil, domain.StatusForbidden("authenticated organization does not match request")
 	}
-	var snapshot *devicestore.RenderedSnapshot
-	device, policyRequired, status := h.getRenderedDevice(ctx, orgId, name, params.GetRenderedDeviceParams, checkFirmwarePolicy, func(ctx context.Context, org uuid.UUID, name string, knownVersion *string, _ string) (*domain.Device, error) {
-		var err error
-		snapshot, err = h.deviceStore.GetRenderedSnapshot(ctx, org, name, knownVersion)
-		if err != nil {
-			return nil, err
-		}
-		return snapshot.Device, nil
-	})
-	if status.Code != http.StatusOK || device == nil {
-		return nil, policyRequired, status
+	if params.RenderedVersion == "" || params.FirmwareBootID == "" || params.FirmwareReportSequence <= 0 || len(params.Repositories) == 0 {
+		return nil, domain.StatusBadRequest("invalid firmware acquisition request")
 	}
-	result := &AgentRenderedDevice{Device: device}
-	// Console-only responses are projections of the full Device snapshot.
-	if device.Spec == nil || device.Spec.Firmware == nil {
-		return result, policyRequired, status
+	snapshot, err := h.deviceStore.GetRenderedSnapshot(ctx, orgId, name, nil)
+	if errors.Is(err, flterrors.ErrNoRenderedVersion) {
+		return nil, domain.StatusConflict("firmware acquisition is held for this Device")
 	}
-	if snapshot == nil || device != snapshot.Device || rejectDecommissionedDevice(device) != nil {
-		device := *result.Device
-		spec := *device.Spec
-		spec.Firmware = nil
-		device.Spec = &spec
-		result.Device = &device
-		return result, policyRequired, status
-	}
-	if device.Version() == "" || !matchesAcquisitionReport(storedFirmwareStatus(device), params) {
-		return nil, policyRequired, domain.StatusConflict("firmware acquisition is held for this Device")
-	}
-	ready, err := h.acquisitionReady(ctx, orgId, name, device)
 	if err != nil {
-		return nil, policyRequired, domain.StatusServiceUnavailable(err.Error())
+		return nil, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+	}
+	target := snapshot.Device
+	if target == nil || target.Spec == nil || target.Spec.Firmware == nil ||
+		target.Version() != params.RenderedVersion || rejectDecommissionedDevice(target) != nil ||
+		domain.IsDeviceEnrollmentHooksGated(target) || domain.DeviceHasPendingFleetRenderHold(target) ||
+		domain.DeviceHasPendingOneTimeWindowsRenderHold(target) ||
+		!matchesAcquisitionReport(storedFirmwareStatus(target), params) {
+		return nil, domain.StatusConflict("firmware acquisition is held for this Device")
+	}
+	ready, err := h.acquisitionReady(ctx, orgId, name, target)
+	if err != nil {
+		return nil, domain.StatusServiceUnavailable(err.Error())
 	}
 	if !ready {
-		return nil, policyRequired, domain.StatusConflict("firmware acquisition is held for this Device")
+		return nil, domain.StatusConflict("firmware acquisition is held for this Device")
 	}
-	current, err := common.ResolveFirmwareTransport(ctx, orgId, h.descriptors, h.getRepository, device.Spec.Firmware)
+	current, err := common.ResolveFirmwareTransport(ctx, orgId, h.descriptors, h.getRepository, target.Spec.Firmware)
 	if errors.Is(err, common.ErrFirmwareTransportBackendUnavailable) {
-		return nil, policyRequired, domain.StatusServiceUnavailable(err.Error())
+		return nil, domain.StatusServiceUnavailable(err.Error())
 	}
 	if err != nil {
-		return nil, policyRequired, domain.StatusConflict("firmware Repository transport is unavailable")
+		return nil, domain.StatusConflict("firmware Repository transport is unavailable")
 	}
 	bound, err := snapshot.DecryptFirmware(ctx)
 	if err != nil {
-		return nil, policyRequired, domain.StatusInternalServerError("could not read the admitted firmware transport")
+		return nil, domain.StatusInternalServerError("could not read the admitted firmware transport")
 	}
 	var admitted common.FirmwareTransportSnapshot
 	if json.Unmarshal(bound, &admitted) != nil || !matchesFirmwareTransport(&admitted, current) {
-		return nil, policyRequired, domain.StatusConflict("firmware Repository transport requires a current render")
+		return nil, domain.StatusConflict("firmware Repository transport requires a current render")
 	}
-	result.FirmwareTransport = current.Binding
-	return result, policyRequired, status
+	selected, err := selectFirmwareTransport(current.Binding, params.Repositories)
+	if err != nil {
+		return nil, domain.StatusConflict("selected firmware Repository is unavailable")
+	}
+	return selected, domain.StatusOK()
 }
 
-func matchesAcquisitionReport(report *domain.FirmwareStatus, params AgentRenderedDeviceParams) bool {
+func selectFirmwareTransport(data json.RawMessage, names []string) (json.RawMessage, error) {
+	binding, err := firmwaretransport.Decode(data)
+	if err != nil {
+		return nil, err
+	}
+	binding.Sources = slices.DeleteFunc(binding.Sources, func(source firmwaretransport.Source) bool {
+		return !slices.Contains(names, source.Repository)
+	})
+	if len(binding.Sources) != len(names) {
+		return nil, errors.New("invalid selected firmware Repository set")
+	}
+	return firmwaretransport.Canonicalize(binding)
+}
+
+func matchesAcquisitionReport(report *domain.FirmwareStatus, params FirmwareTransportParams) bool {
 	return report != nil && report.BootID != "" && lo.FromPtr(report.ReportSequence) > 0 &&
-		lo.FromPtr(params.FirmwareBootID) == report.BootID &&
-		lo.FromPtr(params.FirmwareReportSequence) == lo.FromPtr(report.ReportSequence)
+		params.FirmwareBootID == report.BootID && params.FirmwareReportSequence == lo.FromPtr(report.ReportSequence)
 }
 
 func (h *DeviceServiceHandler) acquisitionReady(ctx context.Context, orgId uuid.UUID, name string, device *domain.Device) (bool, error) {

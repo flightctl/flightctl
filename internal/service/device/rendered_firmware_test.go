@@ -43,18 +43,18 @@ func TestAcquisitionAdmissionRequiresCurrentReport(t *testing.T) {
 	digest := firmwarepolicy.Hash(descriptor)
 	for _, test := range []struct {
 		name string
-		edit func(*domain.FirmwareStatus, *AgentRenderedDeviceParams)
+		edit func(*domain.FirmwareStatus, *FirmwareTransportParams)
 		ok   bool
 	}{
-		{"When the qualified boot reports acquisition readiness it should admit preparation", func(*domain.FirmwareStatus, *AgentRenderedDeviceParams) {}, true},
-		{"When the agent reports legacy readiness it should stay held", func(s *domain.FirmwareStatus, _ *AgentRenderedDeviceParams) {
+		{"When the qualified boot reports acquisition readiness it should admit preparation", func(*domain.FirmwareStatus, *FirmwareTransportParams) {}, true},
+		{"When the agent reports legacy readiness it should stay held", func(s *domain.FirmwareStatus, _ *FirmwareTransportParams) {
 			s.Support.ApiVersion, s.Support.AcquisitionReady = 1, nil
 		}, false},
-		{"When the server has a newer report it should stay held", func(s *domain.FirmwareStatus, _ *AgentRenderedDeviceParams) {
+		{"When the server has a newer report it should stay held", func(s *domain.FirmwareStatus, _ *FirmwareTransportParams) {
 			s.ReportSequence = lo.ToPtr(int64(2))
 		}, false},
-		{"When the request omits boot identity it should stay held", func(_ *domain.FirmwareStatus, p *AgentRenderedDeviceParams) {
-			p.FirmwareBootID = nil
+		{"When the request omits boot identity it should stay held", func(_ *domain.FirmwareStatus, p *FirmwareTransportParams) {
+			p.FirmwareBootID = ""
 		}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -62,7 +62,7 @@ func TestAcquisitionAdmissionRequiresCurrentReport(t *testing.T) {
 				BootID: "qualified-boot", ObservedAt: time.Now(), ReportSequence: lo.ToPtr(int64(1)),
 				Support: &domain.FirmwareSupportStatus{ApiVersion: 2, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("lab-1")},
 			}
-			params := AgentRenderedDeviceParams{FirmwareBootID: lo.ToPtr("qualified-boot"), FirmwareReportSequence: lo.ToPtr(int64(1))}
+			params := FirmwareTransportParams{FirmwareBootID: "qualified-boot", FirmwareReportSequence: 1}
 			test.edit(status, &params)
 			device := &domain.Device{Status: &domain.DeviceStatus{Firmware: status}}
 			require.Equal(t, test.ok, matchesAcquisitionReport(storedFirmwareStatus(device), params) && reportsAcquisitionReady(status))

@@ -59,27 +59,23 @@ func NewAgentTransportHandler(
 }
 
 // (GET /api/v1/devices/{name}/rendered)
-func (s *AgentTransportHandler) GetRenderedDevice(w http.ResponseWriter, r *http.Request, name string, params agentapi.GetRenderedDeviceParams) {
+func (s *AgentTransportHandler) GetRenderedDevice(w http.ResponseWriter, r *http.Request, name string, params api.GetRenderedDeviceParams) {
 	if !s.authorizePolicyDevice(w, r, name) {
 		return
 	}
 	ctx := r.Context()
-	agentParams := device.AgentRenderedDeviceParams{
-		GetRenderedDeviceParams: domain.GetRenderedDeviceParams{KnownRenderedVersion: params.KnownRenderedVersion},
-		FirmwareBootID:          params.FirmwareBootID,
-		FirmwareReportSequence:  params.FirmwareReportSequence,
-	}
+	domainParams := s.converter.Device().GetRenderedParamsToDomain(params)
 	org := transport.OrgIDFromContext(ctx)
 	checkPolicy := r.Header.Get(agentapi.CheckFirmwarePolicyHeader) == "true"
 	var (
-		body           *device.AgentRenderedDevice
+		body           *domain.Device
 		status         domain.Status
 		policyRequired bool
 	)
 	if checkPolicy {
 		// Derive the startup signal from the rendered-path load. Timed-out
 		// long polls still perform that one load when the check is requested.
-		body, policyRequired, status = s.device.GetAgentRenderedDeviceWithFirmwarePolicyCheck(ctx, org, name, agentParams)
+		body, policyRequired, status = s.device.GetRenderedDeviceWithFirmwarePolicyCheck(ctx, org, name, domainParams)
 		switch status.Code {
 		case http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusConflict:
 			if policyRequired {
@@ -87,20 +83,13 @@ func (s *AgentTransportHandler) GetRenderedDevice(w http.ResponseWriter, r *http
 			}
 		}
 	} else {
-		body, status = s.device.GetAgentRenderedDevice(ctx, org, name, agentParams)
+		body, status = s.device.GetRenderedDevice(ctx, org, name, domainParams)
 	}
 	if body == nil {
 		s.SetResponse(w, nil, status)
 		return
 	}
-	apiResult := struct {
-		*api.Device
-		FirmwareTransport json.RawMessage `json:"firmwareTransport,omitempty"`
-	}{s.converter.Device().FromDomain(body.Device), body.FirmwareTransport}
-	if len(body.FirmwareTransport) != 0 {
-		w.Header().Set("Cache-Control", "no-store")
-	}
-	s.SetResponse(w, apiResult, status)
+	s.SetResponse(w, s.converter.Device().FromDomain(body), status)
 }
 
 // (PUT /api/v1/devices/{name}/status)

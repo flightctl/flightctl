@@ -6,6 +6,7 @@ package device
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -125,22 +126,6 @@ func (_d *TracedDeviceService) ForceUpdateServerSideDeviceStatus(ctx context.Con
 	return err
 }
 
-func (_d *TracedDeviceService) GetAgentRenderedDevice(ctx context.Context, orgId uuid.UUID, name string, params AgentRenderedDeviceParams) (ap1 *AgentRenderedDevice, s1 domain.Status) {
-	ctx, span := startSpan(ctx, "GetAgentRenderedDevice")
-
-	ap1, s1 = _d.inner.GetAgentRenderedDevice(ctx, orgId, name, params)
-	endSpan(span, s1)
-	return ap1, s1
-}
-
-func (_d *TracedDeviceService) GetAgentRenderedDeviceWithFirmwarePolicyCheck(ctx context.Context, orgId uuid.UUID, name string, params AgentRenderedDeviceParams) (ap1 *AgentRenderedDevice, b1 bool, s1 domain.Status) {
-	ctx, span := startSpan(ctx, "GetAgentRenderedDeviceWithFirmwarePolicyCheck")
-
-	ap1, b1, s1 = _d.inner.GetAgentRenderedDeviceWithFirmwarePolicyCheck(ctx, orgId, name, params)
-	endSpan(span, s1)
-	return ap1, b1, s1
-}
-
 func (_d *TracedDeviceService) GetDevice(ctx context.Context, orgId uuid.UUID, name string) (dp1 *domain.Device, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "GetDevice")
 
@@ -195,6 +180,14 @@ func (_d *TracedDeviceService) GetFirmwarePolicy(ctx context.Context, orgId uuid
 	vp1, s1 = _d.inner.GetFirmwarePolicy(ctx, orgId, name, knownRevision, knownDigest)
 	endSpan(span, s1)
 	return vp1, s1
+}
+
+func (_d *TracedDeviceService) GetFirmwareTransport(ctx context.Context, orgId uuid.UUID, name string, params FirmwareTransportParams) (r1 json.RawMessage, s1 domain.Status) {
+	ctx, span := startSpan(ctx, "GetFirmwareTransport")
+
+	r1, s1 = _d.inner.GetFirmwareTransport(ctx, orgId, name, params)
+	endSpan(span, s1)
+	return r1, s1
 }
 
 func (_d *TracedDeviceService) GetRenderedDevice(ctx context.Context, orgId uuid.UUID, name string, params domain.GetRenderedDeviceParams) (dp1 *domain.Device, s1 domain.Status) {

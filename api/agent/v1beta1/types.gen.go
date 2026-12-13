@@ -70,23 +70,6 @@ type FirmwareTransportSource struct {
 	Url        string                 `json:"url"`
 }
 
-// RenderedDevice An admitted Device and its private, acquisition-only firmware transport when authorized.
-type RenderedDevice struct {
-	// ApiVersion APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources.
-	ApiVersion        externalRef0.ApiVersion `json:"apiVersion"`
-	FirmwareTransport *FirmwareTransport      `json:"firmwareTransport,omitempty"`
-	Kind              string                  `json:"kind"`
-
-	// Metadata ObjectMeta is metadata that all persisted resources must have, which includes all objects users must create.
-	Metadata externalRef0.ObjectMeta `json:"metadata"`
-
-	// Spec DeviceSpec describes a device.
-	Spec *externalRef0.DeviceSpec `json:"spec,omitempty"`
-
-	// Status DeviceStatus represents information about the status of a device. Status may trail the actual state of a device.
-	Status *externalRef0.DeviceStatus `json:"status,omitempty"`
-}
-
 // GetFirmwarePolicyParams defines parameters for GetFirmwarePolicy.
 type GetFirmwarePolicyParams struct {
 	// KnownRevision Last durably accepted policy revision, paired with knownDigest.
@@ -96,16 +79,24 @@ type GetFirmwarePolicyParams struct {
 	KnownDigest *string `form:"knownDigest,omitempty" json:"knownDigest,omitempty"`
 }
 
+// GetFirmwareTransportParams defines parameters for GetFirmwareTransport.
+type GetFirmwareTransportParams struct {
+	RenderedVersion string `form:"renderedVersion" json:"renderedVersion"`
+
+	// FirmwareBootID Boot ID in the latest accepted acquisition readiness report.
+	FirmwareBootID string `form:"firmwareBootID" json:"firmwareBootID"`
+
+	// FirmwareReportSequence Sequence of the latest accepted acquisition readiness report.
+	FirmwareReportSequence int64 `form:"firmwareReportSequence" json:"firmwareReportSequence"`
+
+	// Repository Repository names selected for this acquisition.
+	Repository []string `form:"repository" json:"repository"`
+}
+
 // GetRenderedDeviceParams defines parameters for GetRenderedDevice.
 type GetRenderedDeviceParams struct {
 	// KnownRenderedVersion The last known renderedVersion.
 	KnownRenderedVersion *string `form:"knownRenderedVersion,omitempty" json:"knownRenderedVersion,omitempty"`
-
-	// FirmwareBootID Boot ID in the latest accepted acquisition readiness report.
-	FirmwareBootID *string `form:"firmwareBootID,omitempty" json:"firmwareBootID,omitempty"`
-
-	// FirmwareReportSequence Sequence of the latest accepted acquisition readiness report.
-	FirmwareReportSequence *int64 `form:"firmwareReportSequence,omitempty" json:"firmwareReportSequence,omitempty"`
 }
 
 // CreateCertificateSigningRequestJSONRequestBody defines body for CreateCertificateSigningRequest for application/json ContentType.

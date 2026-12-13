@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 
+	. "github.com/flightctl/flightctl/api/core/v1beta1"
 	externalRef0 "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/oapi-codegen/runtime"
 )
@@ -109,6 +110,9 @@ type ClientInterface interface {
 
 	AcknowledgeFirmwarePolicy(ctx context.Context, name string, body AcknowledgeFirmwarePolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetFirmwareTransport request
+	GetFirmwareTransport(ctx context.Context, name string, params *GetFirmwareTransportParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetRenderedDevice request
 	GetRenderedDevice(ctx context.Context, name string, params *GetRenderedDeviceParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -193,6 +197,18 @@ func (c *Client) AcknowledgeFirmwarePolicyWithBody(ctx context.Context, name str
 
 func (c *Client) AcknowledgeFirmwarePolicy(ctx context.Context, name string, body AcknowledgeFirmwarePolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewAcknowledgeFirmwarePolicyRequest(c.Server, name, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetFirmwareTransport(ctx context.Context, name string, params *GetFirmwareTransportParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetFirmwareTransportRequest(c.Server, name, params)
 	if err != nil {
 		return nil, err
 	}
@@ -493,6 +509,91 @@ func NewAcknowledgeFirmwarePolicyRequestWithBody(server string, name string, con
 	return req, nil
 }
 
+// NewGetFirmwareTransportRequest generates requests for GetFirmwareTransport
+func NewGetFirmwareTransportRequest(server string, name string, params *GetFirmwareTransportParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/devices/%s/firmwaretransport", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "renderedVersion", params.RenderedVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "firmwareBootID", params.FirmwareBootID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if queryFrag, err := runtime.StyleParamWithOptions("form", true, "firmwareReportSequence", params.FirmwareReportSequence, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
+			return nil, err
+		} else {
+			for _, qp := range strings.Split(queryFrag, "&") {
+				rawQueryFragments = append(rawQueryFragments, qp)
+			}
+		}
+
+		if params.Repository != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "repository", params.Repository, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "array", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewGetRenderedDeviceRequest generates requests for GetRenderedDevice
 func NewGetRenderedDeviceRequest(server string, name string, params *GetRenderedDeviceParams) (*http.Request, error) {
 	var err error
@@ -531,30 +632,6 @@ func NewGetRenderedDeviceRequest(server string, name string, params *GetRendered
 		if params.KnownRenderedVersion != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "knownRenderedVersion", *params.KnownRenderedVersion, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else {
-				for _, qp := range strings.Split(queryFrag, "&") {
-					rawQueryFragments = append(rawQueryFragments, qp)
-				}
-			}
-
-		}
-
-		if params.FirmwareBootID != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "firmwareBootID", *params.FirmwareBootID, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
-				return nil, err
-			} else {
-				for _, qp := range strings.Split(queryFrag, "&") {
-					rawQueryFragments = append(rawQueryFragments, qp)
-				}
-			}
-
-		}
-
-		if params.FirmwareReportSequence != nil {
-
-			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "firmwareReportSequence", *params.FirmwareReportSequence, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
 				return nil, err
 			} else {
 				for _, qp := range strings.Split(queryFrag, "&") {
@@ -805,6 +882,9 @@ type ClientWithResponsesInterface interface {
 
 	AcknowledgeFirmwarePolicyWithResponse(ctx context.Context, name string, body AcknowledgeFirmwarePolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*AcknowledgeFirmwarePolicyResponse, error)
 
+	// GetFirmwareTransportWithResponse request
+	GetFirmwareTransportWithResponse(ctx context.Context, name string, params *GetFirmwareTransportParams, reqEditors ...RequestEditorFn) (*GetFirmwareTransportResponse, error)
+
 	// GetRenderedDeviceWithResponse request
 	GetRenderedDeviceWithResponse(ctx context.Context, name string, params *GetRenderedDeviceParams, reqEditors ...RequestEditorFn) (*GetRenderedDeviceResponse, error)
 
@@ -973,10 +1053,48 @@ func (r AcknowledgeFirmwarePolicyResponse) ContentType() string {
 	return ""
 }
 
+type GetFirmwareTransportResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *FirmwareTransport
+	JSON400      *externalRef0.Status
+	JSON401      *externalRef0.Status
+	JSON403      *externalRef0.Status
+	JSON404      *externalRef0.Status
+	JSON409      *externalRef0.Status
+	JSON429      *externalRef0.Status
+	JSON500      *externalRef0.Status
+	JSON503      *externalRef0.Status
+}
+
+// Status returns HTTPResponse.Status
+func (r GetFirmwareTransportResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetFirmwareTransportResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r GetFirmwareTransportResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type GetRenderedDeviceResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	JSON200      *RenderedDevice
+	JSON200      *externalRef0.Device
 	JSON202      *externalRef0.Device
 	JSON401      *externalRef0.Status
 	JSON403      *externalRef0.Status
@@ -1202,6 +1320,15 @@ func (c *ClientWithResponses) AcknowledgeFirmwarePolicyWithResponse(ctx context.
 		return nil, err
 	}
 	return ParseAcknowledgeFirmwarePolicyResponse(rsp)
+}
+
+// GetFirmwareTransportWithResponse request returning *GetFirmwareTransportResponse
+func (c *ClientWithResponses) GetFirmwareTransportWithResponse(ctx context.Context, name string, params *GetFirmwareTransportParams, reqEditors ...RequestEditorFn) (*GetFirmwareTransportResponse, error) {
+	rsp, err := c.GetFirmwareTransport(ctx, name, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetFirmwareTransportResponse(rsp)
 }
 
 // GetRenderedDeviceWithResponse request returning *GetRenderedDeviceResponse
@@ -1559,6 +1686,88 @@ func ParseAcknowledgeFirmwarePolicyResponse(rsp *http.Response) (*AcknowledgeFir
 	return response, nil
 }
 
+// ParseGetFirmwareTransportResponse parses an HTTP response from a GetFirmwareTransportWithResponse call
+func ParseGetFirmwareTransportResponse(rsp *http.Response) (*GetFirmwareTransportResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetFirmwareTransportResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest FirmwareTransport
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest externalRef0.Status
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest externalRef0.Status
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest externalRef0.Status
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest externalRef0.Status
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest externalRef0.Status
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest externalRef0.Status
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest externalRef0.Status
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest externalRef0.Status
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseGetRenderedDeviceResponse parses an HTTP response from a GetRenderedDeviceWithResponse call
 func ParseGetRenderedDeviceResponse(rsp *http.Response) (*GetRenderedDeviceResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -1574,7 +1783,7 @@ func ParseGetRenderedDeviceResponse(rsp *http.Response) (*GetRenderedDeviceRespo
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest RenderedDevice
+		var dest externalRef0.Device
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
