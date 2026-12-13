@@ -24,6 +24,7 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/hook"
 	imagepruning "github.com/flightctl/flightctl/internal/agent/device/image_pruning"
 	"github.com/flightctl/flightctl/internal/agent/device/lifecycle"
+	"github.com/flightctl/flightctl/internal/agent/device/logsession"
 	"github.com/flightctl/flightctl/internal/agent/device/os"
 	"github.com/flightctl/flightctl/internal/agent/device/policy"
 	"github.com/flightctl/flightctl/internal/agent/device/registryconfig"
@@ -471,6 +472,19 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.log,
 	)
 
+	// create the device log session manager
+	deviceLogsClient, err := identityProvider.CreateDeviceLogsClient(&a.config.ManagementService.Config)
+	if err != nil {
+		a.log.Warnf("Failed to create device logs gRPC client: %v", err)
+	}
+	logSessionManager := logsession.NewManager(
+		deviceLogsClient,
+		specManager.WatchLogSessions(),
+		logsession.NewJournalSource(a.log, client.NewJournalctl(exec, v1beta1.RootUsername)),
+		logsession.NewFileSource(a.log),
+		a.log,
+	)
+
 	applicationsManager.WithConsole(deviceName, remoteAccessGrpcClient)
 
 	applicationsController := applications.NewController(
@@ -560,6 +574,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	startAsync(systemInfoManager.Run)
 	appConsoleWatcher := specManager.Watch()
 	startAsync(consoleManager.Run)
+	if deviceLogsClient != nil {
+		startAsync(logSessionManager.Run)
+	}
 	startAsync(func(ctx context.Context) { applicationsManager.RunConsole(ctx, appConsoleWatcher) })
 	// Once firmware is used, policy polling progresses independently of target delivery.
 	startAsync(firmwarePolicy.Run)

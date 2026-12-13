@@ -478,6 +478,14 @@ func (t *tpmProvider) CreateGRPCClient(config *base_client.Config) (grpc_v1.Rout
 	return grpc_v1.NewRouterServiceClient(conn), nil
 }
 
+func (t *tpmProvider) CreateDeviceLogsClient(config *base_client.Config) (grpc_v1.DeviceLogsServiceClient, error) {
+	conn, err := t.dialManagementGRPC(config)
+	if err != nil {
+		return nil, err
+	}
+	return grpc_v1.NewDeviceLogsServiceClient(conn), nil
+}
+
 func (t *tpmProvider) CreateEnrollmentGRPCClient(config *base_client.Config) (grpc_v1.EnrollmentClient, io.Closer, error) {
 	conn, err := t.dialManagementGRPC(config)
 	if err != nil {

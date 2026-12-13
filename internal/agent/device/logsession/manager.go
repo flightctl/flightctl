@@ -1,0 +1,337 @@
+package logsession
+
+import (
+	"context"
+	stderrors "errors"
+	"sync"
+	"time"
+
+	"github.com/flightctl/flightctl/api/core/v1beta1"
+	pb "github.com/flightctl/flightctl/api/grpc/v1"
+	"github.com/flightctl/flightctl/internal/agent/device/logs"
+	"github.com/flightctl/flightctl/internal/agent/device/spec"
+	"github.com/flightctl/flightctl/internal/devicelogs"
+	"github.com/flightctl/flightctl/pkg/log"
+)
+
+// knownSessionTTL is how long a finished session identifier is remembered, so
+// a session still present in the rendered spec is not answered twice while the
+// annotation is being removed.
+const knownSessionTTL = 10 * time.Minute
+
+// Manager answers the log sessions published in the device's rendered spec.
+type Manager struct {
+	client  pb.DeviceLogsServiceClient
+	watcher spec.Watcher
+	journal *logs.Journal
+	file    *logs.File
+	log     *log.PrefixLogger
+
+	// retrievals admits a bounded number of concurrent sources. It is created
+	// once per manager, so the device's allowance is bounded over the agent's
+	// life rather than reset by a reconnect.
+	retrievals chan struct{}
+
+	mu     sync.Mutex
+	known  map[string]time.Time
+	active sync.WaitGroup
+}
+
+// NewManager returns a manager for the device's log sessions.
+func NewManager(
+	client pb.DeviceLogsServiceClient,
+	watcher spec.Watcher,
+	journal *logs.Journal,
+	file *logs.File,
+	logger *log.PrefixLogger,
+) *Manager {
+	return &Manager{
+		client:     client,
+		watcher:    watcher,
+		journal:    journal,
+		file:       file,
+		log:        logger,
+		retrievals: make(chan struct{}, MaxConcurrentRetrievals),
+		known:      make(map[string]time.Time),
+	}
+}
+
+// Run answers sessions until the spec watcher stops.
+func (m *Manager) Run(ctx context.Context) {
+	m.log.Info("Starting device log session manager")
+	defer m.log.Info("Device log session manager stopped")
+
+	for {
+		desired, err := m.watcher.Pop()
+		if err != nil {
+			m.active.Wait()
+			return
+		}
+		m.sync(ctx, desired.Spec)
+	}
+}
+
+func (m *Manager) sync(ctx context.Context, desired *v1beta1.DeviceSpec) {
+	if desired == nil {
+		return
+	}
+	for _, session := range desired.GetLogSessions() {
+		if !m.claim(session) {
+			continue
+		}
+		m.active.Add(1)
+		go func(session v1beta1.DeviceLogSession) {
+			defer m.active.Done()
+			m.serve(ctx, session)
+		}(session)
+	}
+}
+
+// claim records a session as being handled and reports whether this manager
+// should answer it. A session already seen, or one whose identifier has
+// expired, is skipped.
+func (m *Manager) claim(session v1beta1.DeviceLogSession) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	now := time.Now()
+	for id, seen := range m.known {
+		if now.Sub(seen) > knownSessionTTL {
+			delete(m.known, id)
+		}
+	}
+	if session.SessionID == "" {
+		return false
+	}
+	if _, seen := m.known[session.SessionID]; seen {
+		return false
+	}
+	if !session.ExpiresAt.IsZero() && !now.Before(session.ExpiresAt) {
+		// An identifier the service will no longer accept is not worth a
+		// connection.
+		m.log.Debugf("Skipping expired log session %s", session.SessionID)
+		m.known[session.SessionID] = now
+		return false
+	}
+	m.known[session.SessionID] = now
+	return true
+}
+
+// serve answers one session end to end.
+func (m *Manager) serve(ctx context.Context, session v1beta1.DeviceLogSession) {
+	stream, err := m.client.Serve(ctx)
+	if err != nil {
+		m.log.Errorf("Failed to open the log stream for session %s: %v", session.SessionID, err)
+		return
+	}
+	defer func() {
+		if err := stream.CloseSend(); err != nil {
+			m.log.Debugf("Closing the log stream for session %s: %v", session.SessionID, err)
+		}
+	}()
+
+	if err := stream.Send(&pb.DeviceLogsMessage{Message: &pb.DeviceLogsMessage_Attach{
+		Attach: &pb.DeviceLogsAttach{SessionId: session.SessionID},
+	}}); err != nil {
+		m.log.Errorf("Failed to claim log session %s: %v", session.SessionID, err)
+		return
+	}
+
+	query, err := stream.Recv()
+	if err != nil {
+		m.log.Errorf("Log session %s was not accepted: %v", session.SessionID, err)
+		return
+	}
+
+	m.answer(ctx, stream, query.GetRequest())
+}
+
+// sender is the half of the stream the retrieval writes to.
+type sender interface {
+	Send(*pb.DeviceLogsMessage) error
+}
+
+func (m *Manager) answer(ctx context.Context, stream sender, request *pb.DeviceLogRequest) {
+	params, err := devicelogs.DecodeRequest(request)
+	if err != nil {
+		// A request that cannot be read starts no source work.
+		m.sendResult(stream, pb.DeviceLogResultCode_DEVICE_LOG_RESULT_CODE_RETRIEVAL_FAILED, err.Error())
+		return
+	}
+
+	// The file source's own rule performs no syscall and opens nothing, so
+	// running it before the admission gate costs nothing and duplicates no
+	// policy: it is the method the retrieval itself calls.
+	var fileReq logs.FileRequest
+	if params.Source == devicelogs.SourceFile {
+		fileReq = fileRequest(params)
+		if err := fileReq.Validate(); err != nil {
+			code, message := codeFor(ctx, err)
+			m.sendResult(stream, code, message)
+			return
+		}
+	}
+
+	if ctx.Err() != nil {
+		// An already-cancelled request must not spend a slot, or a cancelled
+		// burst crowds out live ones.
+		m.sendResult(stream, pb.DeviceLogResultCode_DEVICE_LOG_RESULT_CODE_CANCELLED, "the retrieval was cancelled")
+		return
+	}
+
+	select {
+	case m.retrievals <- struct{}{}:
+		defer func() { <-m.retrievals }()
+	default:
+		// Deliberately non-queueing: waiting would turn a burst into a backlog
+		// of requests the caller may have abandoned, each holding a worker.
+		m.sendResult(stream, pb.DeviceLogResultCode_DEVICE_LOG_RESULT_CODE_RETRIEVAL_FAILED,
+			"device is already serving the maximum number of concurrent log retrievals")
+		return
+	}
+
+	switch {
+	case params.Source == devicelogs.SourceFile:
+		m.serveStream(ctx, stream, func(sink logs.Sink) error {
+			return m.file.Retrieve(ctx, fileReq, sink)
+		})
+	case params.Follow:
+		req := journalRequest(params)
+		m.serveStream(ctx, stream, func(sink logs.Sink) error {
+			return m.journal.Follow(ctx, req, sink)
+		})
+	default:
+		m.serveSnapshot(ctx, stream, journalRequest(params))
+	}
+}
+
+func (m *Manager) serveSnapshot(ctx context.Context, stream sender, req logs.JournalRequest) {
+	snapshot, err := m.journal.Snapshot(ctx, req)
+	if err != nil {
+		code, message := codeFor(ctx, err)
+		m.sendResult(stream, code, message)
+		return
+	}
+	if size := contentBytes(snapshot.Lines); size > devicelogs.ResponseByteCeiling {
+		m.sendResult(stream, pb.DeviceLogResultCode_DEVICE_LOG_RESULT_CODE_RESPONSE_TOO_LARGE,
+			"the response would carry more log text than the maximum")
+		return
+	}
+	if err := m.emitContent(stream, snapshot.Lines, snapshot.Truncated); err != nil {
+		m.log.Errorf("Failed to send log content: %v", err)
+		m.sendResult(stream, pb.DeviceLogResultCode_DEVICE_LOG_RESULT_CODE_RETRIEVAL_FAILED, errSendFailed.Error())
+		return
+	}
+	// Reaching the line cap is a successful outcome.
+	m.sendResult(stream, pb.DeviceLogResultCode_DEVICE_LOG_RESULT_CODE_OK, "")
+}
+
+func (m *Manager) serveStream(ctx context.Context, stream sender, retrieve func(logs.Sink) error) {
+	sink := func(chunk logs.Chunk) error {
+		message := &pb.DeviceLogsMessage{Message: &pb.DeviceLogsMessage_Content{
+			Content: devicelogs.EncodeResponse(devicelogs.Payload{
+				Content:         chunk.Content,
+				BacklogComplete: chunk.BacklogComplete,
+				Truncated:       chunk.Truncated,
+				Rotated:         chunk.Rotated,
+			}),
+		}}
+		if err := stream.Send(message); err != nil {
+			return sendFailure(err)
+		}
+		return nil
+	}
+
+	switch err := retrieve(sink); {
+	case err == nil:
+		m.sendResult(stream, pb.DeviceLogResultCode_DEVICE_LOG_RESULT_CODE_OK, "")
+	case stderrors.Is(err, errSendFailed):
+		// The source returns its sink's error unchanged, which is what keeps a
+		// dying connection from being attributed to the device's files.
+		m.log.Errorf("Failed to send log content: %v", err)
+		m.sendResult(stream, pb.DeviceLogResultCode_DEVICE_LOG_RESULT_CODE_RETRIEVAL_FAILED, errSendFailed.Error())
+	default:
+		code, message := codeFor(ctx, err)
+		m.sendResult(stream, code, message)
+	}
+}
+
+// emitContent chunks a finished snapshot with one chunk of lookahead, because
+// which chunk turns out to be last cannot be known when it is built.
+func (m *Manager) emitContent(stream sender, lines []string, truncated bool) error {
+	if len(lines) == 0 {
+		// An empty selection sends no content at all; the result alone says
+		// the selection was empty.
+		return nil
+	}
+
+	var (
+		held     string
+		haveHeld bool
+	)
+	send := func(chunk string, final bool) error {
+		message := &pb.DeviceLogsMessage{Message: &pb.DeviceLogsMessage_Content{
+			Content: devicelogs.EncodeResponse(devicelogs.Payload{
+				Content:   chunk,
+				Truncated: final && truncated,
+			}),
+		}}
+		if err := stream.Send(message); err != nil {
+			return sendFailure(err)
+		}
+		return nil
+	}
+
+	flush := func(chunk string) error {
+		if haveHeld {
+			if err := send(held, false); err != nil {
+				return err
+			}
+		}
+		held, haveHeld = chunk, true
+		return nil
+	}
+
+	var buf []byte
+	for _, line := range lines {
+		// Terminators travel with their lines, so every chunk ends on a line
+		// boundary and no reader buffers waiting for one.
+		text := line + "\n"
+		for len(text) > 0 {
+			if len(buf)+len(text) <= ContentChunkBytes {
+				buf = append(buf, text...)
+				break
+			}
+			if len(buf) > 0 {
+				if err := flush(string(buf)); err != nil {
+					return err
+				}
+				buf = buf[:0]
+				continue
+			}
+			cut := runeBoundary(text, ContentChunkBytes)
+			if err := flush(text[:cut]); err != nil {
+				return err
+			}
+			text = text[cut:]
+		}
+	}
+	if len(buf) > 0 {
+		if err := flush(string(buf)); err != nil {
+			return err
+		}
+	}
+	if haveHeld {
+		return send(held, true)
+	}
+	return nil
+}
+
+func (m *Manager) sendResult(stream sender, code pb.DeviceLogResultCode, message string) {
+	err := stream.Send(&pb.DeviceLogsMessage{Message: &pb.DeviceLogsMessage_Result{
+		Result: &pb.DeviceLogResult{Code: code, Message: message},
+	}})
+	if err != nil {
+		m.log.Debugf("Failed to send the log result: %v", err)
+	}
+}

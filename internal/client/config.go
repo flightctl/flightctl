@@ -783,6 +783,15 @@ func NewGRPCClientFromConfig(config *Config, endpoint string) (grpc_v1.RouterSer
 	return grpc_v1.NewRouterServiceClient(conn), nil
 }
 
+// NewDeviceLogsGRPCClientFromConfig returns a new gRPC DeviceLogsService client from the given config.
+func NewDeviceLogsGRPCClientFromConfig(config *Config, endpoint string) (grpc_v1.DeviceLogsServiceClient, error) {
+	conn, err := dialGRPCFromConfig(config, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	return grpc_v1.NewDeviceLogsServiceClient(conn), nil
+}
+
 // NewEnrollmentGRPCClientFromConfig returns a new gRPC Enrollment client from the given config.
 // The caller must Close the returned closer to release the underlying connection.
 func NewEnrollmentGRPCClientFromConfig(config *Config, endpoint string) (grpc_v1.EnrollmentClient, io.Closer, error) {
