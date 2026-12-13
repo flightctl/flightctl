@@ -21,7 +21,7 @@ A request receives automatic approval when one policy passes all of these checks
 
 If exactly one policy passes all checks, Flight Control approves the request. The request records the approving policy in `status.enrollmentPolicyName` and `status.enrollmentPolicyResourceVersion`. The approval actor is `service:enrollment-approval-policy`, and the `Approved` condition has reason `AutomaticallyApproved`.
 
-If no policy passes the matching and gate checks, the request stays pending. It remains available for manual approval with the `flightctl approve` command. If more than one policy passes all checks, the request stays pending with reason `AmbiguousPolicyMatch`, and the condition message lists the matching policy names. If the enrollment credential is revoked, revocation denies pending requests with reason `EnrollmentCredentialRevoked`.
+If no policy passes the matching and gate checks, the request stays pending. It remains available for manual approval with the `flightctl approve` command. If more than one policy passes all checks, the request stays pending with reason `AmbiguousPolicyMatch`, and the condition message lists the matching policy names. If the enrollment credential is revoked, the revocation worker denies pending requests that it processes with reason `EnrollmentCredentialRevoked`. A manual approval can still commit before the worker processes the request.
 
 A policy expression that fails evaluation does not prevent another policy from matching. If no policy matches and at least one expression failed, the request stays pending with reason `PolicyEvaluationFailed`. Flight Control evaluates at most 32 enabled policies for one enrollment credential. If the credential has more than 32 enabled policies, the request stays pending with reason `PolicyCandidateLimitExceeded`.
 
@@ -254,7 +254,7 @@ Delete a policy:
 flightctl delete eap/berlin-production
 ```
 
-Deleting a policy stops future automatic approvals. Flight Control keeps the policy name, credential binding, and lifetime enrollment count, and you cannot reuse the name.
+Deleting a policy stops future automatic approvals by that policy. Other policies can still approve pending requests, including after deletion resolves an ambiguous match. Flight Control keeps the policy name, credential binding, and lifetime enrollment count, and you cannot reuse the name.
 
 For command syntax and flags, see [Managing enrollment approval policies](../references/cli-commands.md#managing-enrollment-approval-policies).
 
@@ -328,7 +328,7 @@ The policy boundary is the enrollment credential. The server sets the credential
 
 The label seal prevents the agent from selecting a fleet with unlisted labels. Static labels and the incoming-label allowlist are the complete policy-controlled label set. Keep placement labels static, and allowlist only keys that the agent must supply, such as `hostname`.
 
-Revoking the enrollment credential is not an eviction mechanism. Revocation blocks new enrollment with the credential, disables the enabled policies that are bound to it, denies pending requests that are bound to it, and flags devices that it admitted. Devices that are already managed stay managed and can continue to renew their management certificates. To remove a managed device, decommission it instead. See [Revoking enrollment credentials](managing-devices.md#revoking-enrollment-credentials) and [Enrollment credential trust and revocation](../references/certificate-architecture.md#enrollment-credential-trust-and-revocation).
+Revoking the enrollment credential is not an eviction mechanism. Revocation blocks new enrollment with the credential, disables the enabled policies that are bound to it, asynchronously denies pending requests processed by the revocation worker, and flags devices that it admitted. Manual approval does not check revocation, so an approval that commits before the worker processes the request stays approved and its device is flagged. Devices that are already managed stay managed and can continue to renew their management certificates. To remove a managed device, decommission it instead. See [Revoking enrollment credentials](managing-devices.md#revoking-enrollment-credentials) and [Enrollment credential trust and revocation](../references/certificate-architecture.md#enrollment-credential-trust-and-revocation).
 
 Set an approval limit or an issuance window when a credential is used for a bounded rollout. A limit controls the total number of automatic approvals. A window controls how long the credential can approve new devices after issuance. Both controls reduce the effect of a leaked or misplaced enrollment credential, but neither control replaces revocation.
 

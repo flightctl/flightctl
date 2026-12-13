@@ -97,7 +97,7 @@ For an automatic approval, the `EnrollmentRequestApproved` event uses the `servi
 
 The Enrollment Request also records the policy name and resource version in `status.enrollmentPolicyName` and `status.enrollmentPolicyResourceVersion`. A request that remains pending for automatic approval does not emit an approval event. Inspect its `AutoApprovalPending` condition for the reason; if a TPM challenge is in progress, automatic evaluation waits without setting that condition. A request that revocation denies records a `Denied` condition with reason `EnrollmentCredentialRevoked`.
 
-The `EnrollmentCredentialRevoked` event starts the asynchronous revocation consequences. It denies pending requests that use the credential and flags devices that the credential admitted. Revocation also disables the enabled policies that are bound to the credential before the revoke command returns success. See [Revoking enrollment credentials](../using/managing-devices.md#revoking-enrollment-credentials).
+The `EnrollmentCredentialRevoked` event starts the asynchronous revocation consequences. It denies pending requests that the revocation worker processes and flags devices that the credential admitted. Revocation also disables the enabled policies that are bound to the credential before the revoke command returns success. See [Revoking enrollment credentials](../using/managing-devices.md#revoking-enrollment-credentials).
 
 ### Dependency sync events
 

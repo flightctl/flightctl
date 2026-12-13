@@ -220,10 +220,10 @@ Revocation blocks new enrollment with the credential. Before the command returns
 success, Flight Control disables the enabled `EnrollmentApprovalPolicy` resources
 bound to that credential in the same organization.
 
-Revocation also denies pending Enrollment Requests bound to the credential and
-flags devices admitted with it. It does not evict devices or stop management
-certificate renewal. Revoking an already revoked credential succeeds without
-changing the original revocation.
+The revocation worker asynchronously denies pending Enrollment Requests bound to
+the credential and flags devices admitted with it. It does not evict devices or
+stop management certificate renewal. Revoking an already revoked credential
+succeeds without changing the original revocation.
 
 ### Examples
 
@@ -372,9 +372,9 @@ flightctl delete enrollmentapprovalpolicy/NAME [flags]
 | Command | Flag | Description |
 |---------|------|-------------|
 | `apply` | `-f, --filename <policy_file>` | File containing the policy to create or replace |
-| `apply` | `--dry-run` | Print the resource without sending it to the service |
+| `apply` | `--dry-run` | Print an apply announcement with the file, kind, and name without sending the resource |
 | `get` | `-o, --output <format>` | Output format: `json`, `yaml`, `wide`, or `name`; the default is a table |
-| `get` | `--label-selector <selector>` | Restrict the list by policy labels |
+| `get` | `-l, --selector <selector>` | Restrict the list by policy labels |
 | `get` | `--field-selector <selector>` | Restrict the list by policy fields |
 | `get` | `--limit <n>` | Maximum number of policies returned in the list response |
 | `get` | `--continue <token>` | Continue a previous list request from the returned token |
@@ -384,13 +384,13 @@ flightctl delete enrollmentapprovalpolicy/NAME [flags]
 
 ### Description
 
-An enrollment approval policy applies to requests that are authenticated with the enrollment credential in `spec.certificateName`. The policy requires exactly one matching expression and passes the request through the configured TPM, issuance-window, and quota checks before automatic approval.
+An enrollment approval policy applies to requests that are authenticated with the enrollment credential in `spec.certificateName`. Flight Control approves a request automatically only when exactly one policy whose expression matches passes all configured TPM, issuance-window, and quota checks. If several policies pass all checks, or none passes, the request stays pending.
 
 The `get` table shows the policy name, whether the policy is enabled, the bound enrollment credential, and the committed enrollment count against the configured limit. An unlimited policy shows `count/∞`.
 
 `metadata.name` and `spec.certificateName` are immutable. The server validates `spec.matchExpression` when you create an enabled policy, enable a disabled policy, or change the expression of an enabled policy. Flight Control re-evaluates pending requests when a policy is created, updated, or deleted.
 
-Deleting a policy stops future automatic approvals. Flight Control retains the policy name, credential binding, and lifetime enrollment count, and you cannot create another policy with the same name.
+Deleting a policy stops future automatic approvals by the deleted policy. Other policies can still approve pending requests, including after deletion resolves an ambiguous match. Flight Control retains the policy name, credential binding, and lifetime enrollment count, and you cannot create another policy with the same name.
 
 For policy fields, examples, and troubleshooting, see [Using enrollment approval policies](../using/enrollment-approval-policies.md).
 

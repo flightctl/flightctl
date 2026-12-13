@@ -138,7 +138,7 @@ Revocation has the following consequences:
 - Disables enabled `EnrollmentApprovalPolicy` resources bound to the revoked CSR
   in the same organization. Flight Control saves `spec.enabled` as `false` before
   the command returns success. Each policy keeps its binding and enrollment count.
-- Denies pending Enrollment Requests bound to the revoked CSR. Each request receives a `Denied=True` condition with reason `EnrollmentCredentialRevoked`.
+- The revocation worker denies pending Enrollment Requests bound to the revoked CSR. Each processed request receives a `Denied=True` condition with reason `EnrollmentCredentialRevoked`. A manual approval can commit after revocation and before the worker processes the request; approval does not check credential revocation, so the request stays approved and the device that it creates is flagged with `EnrollmentCredentialRevoked`.
 - Flags devices admitted with the credential. Each device has `status.enrollmentCredential.revoked` set to `true` and receives an `EnrollmentCredentialRevoked` condition.
 - Sets `status.revocation.flaggingCompletedAt` on the CSR after all consequences complete.
 
@@ -147,7 +147,7 @@ Revocation does not evict admitted devices or stop management certificate renewa
 For the credential trust model and the no-eviction behavior, see [Enrollment credential trust and revocation](../references/certificate-architecture.md#enrollment-credential-trust-and-revocation).
 
 Revocation denial is final for the affected request. Approving the request again returns a conflict, including for requests that were denied before an upgrade.
-To enroll the device after a credential revocation, delete its Enrollment Request and enroll the device again with an enrollment credential that has not been revoked.
+To enroll the device after a credential revocation, decommission and delete the device, delete its Enrollment Request, and then enroll the device again with an enrollment credential that has not been revoked.
 
 To list devices flagged by credential revocation, use the `status.enrollmentCredential.revoked=true` field selector. See [Filter by enrollment credential provenance](field-selectors.md#example-5-filter-by-enrollment-credential-provenance) for the command that lists flagged devices.
 
