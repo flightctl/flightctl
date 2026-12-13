@@ -109,7 +109,7 @@ func deviceCertificate(t *testing.T, commonName string) *x509.Certificate {
 }
 
 // newLogServer returns a server whose peer is an enrolled device.
-func newLogServer(t *testing.T, registry *logsession.Registry) (*DeviceLogsHandler, context.Context) {
+func newLogServer(t *testing.T, registry *logsession.Registry) (*AgentGrpcServer, context.Context) {
 	t.Helper()
 	caConfig := cacfg.NewDefault(t.TempDir())
 	cert := deviceCertificate(t, caConfig.DeviceCommonNamePrefix+testDeviceFingerprint)
@@ -120,7 +120,11 @@ func newLogServer(t *testing.T, registry *logsession.Registry) (*DeviceLogsHandl
 			VerifiedChains:   [][]*x509.Certificate{{cert}},
 		}},
 	})
-	return NewDeviceLogsHandler(logrus.New(), crypto.NewCAClient(caConfig, nil), registry), ctx
+	return &AgentGrpcServer{
+		log:         logrus.New(),
+		ca:          crypto.NewCAClient(caConfig, nil),
+		logSessions: registry,
+	}, ctx
 }
 
 func grpcCode(t *testing.T, err error) codes.Code {
@@ -327,14 +331,14 @@ func TestServeStopsWhenTheCallerIsReleasedMidStream(t *testing.T) {
 	require.NoError(<-done, "a device must not be left writing to a reader that has gone")
 }
 
-func TestLogSessionsIsTheRegistryTheHandlerWasBuiltWith(t *testing.T) {
+func TestLogSessionsIsTheRegistryTheServerWasBuiltWith(t *testing.T) {
 	registry := logsession.NewRegistry()
 	server, _ := newLogServer(t, registry)
-	require.Same(t, registry, server.Sessions())
+	require.Same(t, registry, server.LogSessions())
 }
 
-func TestLogSessionsIsAbsentWithoutAnAgentGrpcServer(t *testing.T) {
-	require.Nil(t, (&AgentServer{}).LogSessions())
+func TestLogSessionsIsAbsentOnAServerBuiltWithoutARegistry(t *testing.T) {
+	require.Nil(t, (&AgentGrpcServer{}).LogSessions())
 }
 
 func TestServeReleasesTheReaderWhenTheQueryCannotBeHandedOver(t *testing.T) {
