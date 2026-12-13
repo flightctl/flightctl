@@ -12,6 +12,7 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/spec"
 	"github.com/flightctl/flightctl/internal/devicelogs"
 	"github.com/flightctl/flightctl/pkg/log"
+	"google.golang.org/grpc/status"
 )
 
 // knownSessionTTL is how long a finished session identifier is remembered, so
@@ -108,8 +109,9 @@ func (m *Manager) claim(session v1beta1.DeviceLogSession) bool {
 	}
 	if !session.ExpiresAt.IsZero() && !now.Before(session.ExpiresAt) {
 		// An identifier the service will no longer accept is not worth a
-		// connection.
-		m.log.Debugf("Skipping expired log session %s", session.SessionID)
+		// connection. The identifier is sensitive, so it stays out of the
+		// log.
+		m.log.Debug("Skipping a log session whose identifier has expired")
 		m.known[session.SessionID] = now
 		return false
 	}
@@ -118,28 +120,33 @@ func (m *Manager) claim(session v1beta1.DeviceLogSession) bool {
 }
 
 // serve answers one session end to end.
+//
+// Neither the session identifier nor the peer's own error text is logged here.
+// The identifier is sensitive, and the text is free-form and may quote it
+// back, so these events carry the stage they failed at and the bounded status
+// code the peer classified them with.
 func (m *Manager) serve(ctx context.Context, session v1beta1.DeviceLogSession) {
 	stream, err := m.client.Serve(ctx)
 	if err != nil {
-		m.log.Errorf("Failed to open the log stream for session %s: %v", session.SessionID, err)
+		m.log.Errorf("Failed to open the log stream: %s", status.Code(err))
 		return
 	}
 	defer func() {
 		if err := stream.CloseSend(); err != nil {
-			m.log.Debugf("Closing the log stream for session %s: %v", session.SessionID, err)
+			m.log.Debugf("Closing the log stream: %s", status.Code(err))
 		}
 	}()
 
 	if err := stream.Send(&pb.DeviceLogsMessage{Message: &pb.DeviceLogsMessage_Attach{
 		Attach: &pb.DeviceLogsAttach{SessionId: session.SessionID},
 	}}); err != nil {
-		m.log.Errorf("Failed to claim log session %s: %v", session.SessionID, err)
+		m.log.Errorf("Failed to claim the log session: %s", status.Code(err))
 		return
 	}
 
 	query, err := stream.Recv()
 	if err != nil {
-		m.log.Errorf("Log session %s was not accepted: %v", session.SessionID, err)
+		m.log.Errorf("The log session was not accepted: %s", status.Code(err))
 		return
 	}
 

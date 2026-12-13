@@ -1,6 +1,7 @@
 package logsession
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"path/filepath"
@@ -17,9 +18,12 @@ import (
 	"github.com/flightctl/flightctl/internal/devicelogs"
 	"github.com/flightctl/flightctl/pkg/executer"
 	"github.com/flightctl/flightctl/pkg/log"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	gomock "go.uber.org/mock/gomock"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // scriptedExecuter answers journalctl from a fixed stdout.
@@ -99,6 +103,17 @@ func newTestManager(t *testing.T, journalOut string) *Manager {
 	logger := log.NewPrefixLogger("test")
 	journal := NewJournalSource(logger, client.NewJournalctl(&scriptedExecuter{stdout: journalOut}, v1beta1.RootUsername))
 	return NewManager(nil, nil, journal, NewFileSource(logger), logger)
+}
+
+// newTestManagerWithLog is newTestManager with everything the manager writes
+// to its log captured, so a test can assert on what an event records.
+func newTestManagerWithLog(t *testing.T, journalOut string) (*Manager, *bytes.Buffer) {
+	t.Helper()
+	manager := newTestManager(t, journalOut)
+	logged := &bytes.Buffer{}
+	manager.log.SetOutput(logged)
+	manager.log.SetLevel(logrus.TraceLevel)
+	return manager, logged
 }
 
 func journalLogRequest() *pb.DeviceLogRequest {
@@ -465,4 +480,34 @@ func TestServeStopsWhenTheSessionIsNotAccepted(t *testing.T) {
 
 	require.Len(stream.sent, 1, "a refused claim should start no source work")
 	require.NotNil(stream.sent[0].GetAttach())
+}
+
+// TestServeKeepsTheSessionIdentifierOutOfTheLog stands a synthetic marker in
+// for the identifier and plants it in the peer's own message too, so what is
+// asserted is that neither route puts the value in the log.
+func TestServeKeepsTheSessionIdentifierOutOfTheLog(t *testing.T) {
+	require := require.New(t)
+	const marker = "log-hygiene-marker-0001"
+
+	manager, logged := newTestManagerWithLog(t, "")
+
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+	stream := &fakeServeClient{
+		ctx:      t.Context(),
+		queryErr: status.Error(codes.PermissionDenied, "the log session "+marker+" belongs to another device"),
+	}
+	logsClient := pb.NewMockDeviceLogsServiceClient(ctrl)
+	logsClient.EXPECT().Serve(gomock.Any()).Return(stream, nil)
+	manager.client = logsClient
+
+	manager.serve(t.Context(), v1beta1.DeviceLogSession{SessionID: marker, ExpiresAt: time.Now().Add(time.Minute)})
+	require.False(manager.claim(v1beta1.DeviceLogSession{SessionID: marker, ExpiresAt: time.Now().Add(-time.Minute)}))
+
+	written := logged.String()
+	require.NotEmpty(written, "the events under test should have been logged")
+	require.NotContains(written, marker,
+		"neither the identifier nor the peer's text carrying it belongs in the log")
+	require.Contains(written, codes.PermissionDenied.String(),
+		"the bounded status the peer refused with is worth keeping")
 }
