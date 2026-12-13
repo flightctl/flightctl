@@ -65,7 +65,11 @@ type Service interface {
 	PatchDevice(ctx context.Context, orgId uuid.UUID, name string, patch domain.PatchRequest, enforceOwnership bool, enforceCapabilities bool) (*domain.Device, domain.Status)
 	DecommissionDevice(ctx context.Context, orgId uuid.UUID, name string, decom domain.DeviceDecommission) (*domain.Device, domain.Status)
 	ResumeDevices(ctx context.Context, orgId uuid.UUID, request domain.DeviceResumeRequest) (domain.DeviceResumeResponse, domain.Status)
-	UpdateDeviceAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string) domain.Status
+	// UpdateDeviceAnnotations merges annotations into the device and removes
+	// deleteKeys. Supply AnnotationUpdateOptions.Merge when what to write
+	// depends on what is already stored, so the decision is made against the
+	// device the write is applied to rather than against a caller's snapshot.
+	UpdateDeviceAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string, options ...AnnotationUpdateOptions) domain.Status
 	StopDeviceApplication(ctx context.Context, orgId uuid.UUID, name string, appName string) (*domain.Device, domain.Status)
 	StartDeviceApplication(ctx context.Context, orgId uuid.UUID, name string, appName string) (*domain.Device, domain.Status)
 	RestartDeviceApplication(ctx context.Context, orgId uuid.UUID, name string, appName string) (*domain.Device, domain.Status)
@@ -118,4 +122,17 @@ type SpecUpdateOptions struct {
 type RenderedDeviceOptions struct {
 	ExpectedGeneration *int64
 	CapabilityRecheck  bool
+}
+
+// AnnotationUpdateOptions makes an annotation update conditional on what is
+// already stored.
+type AnnotationUpdateOptions struct {
+	// Merge returns the annotations to merge and the keys to delete, given the
+	// device as currently stored, and replaces the annotations and deleteKeys
+	// arguments when it is set. It runs again whenever a concurrent write
+	// forces the update to be retried, so an annotation whose new value is a
+	// function of its stored value keeps the entries another writer added in
+	// the meantime. It must not modify current; an error from it abandons the
+	// update without writing anything.
+	Merge func(current *domain.Device) (map[string]string, []string, error)
 }

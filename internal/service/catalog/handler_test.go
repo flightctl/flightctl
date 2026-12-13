@@ -93,7 +93,7 @@ func (f *fakeDeviceStore) ClearDeltaPreparingIfCurrent(context.Context, uuid.UUI
 func (f *fakeDeviceStore) ReplaceServiceOwnedStatus(context.Context, uuid.UUID, *domain.Device) (*domain.Device, *domain.Device, error) {
 	panic("not implemented")
 }
-func (f *fakeDeviceStore) UpdateAnnotations(context.Context, uuid.UUID, string, map[string]string, []string) error {
+func (f *fakeDeviceStore) UpdateAnnotations(context.Context, uuid.UUID, string, map[string]string, []string, ...devicestore.UpdateAnnotationsOption) error {
 	panic("not implemented")
 }
 func (f *fakeDeviceStore) Get(context.Context, uuid.UUID, string) (*domain.Device, error) {

@@ -1,8 +1,10 @@
 package device
 
 import (
+	"errors"
 	"testing"
 
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
@@ -67,4 +69,84 @@ func TestPreserveDeltaEstimatesFromSnapshot(t *testing.T) {
 			require.Equal(t, tt.want, updated.ServiceConditions.Data.DeltaEstimates)
 		})
 	}
+}
+
+func TestAnnotationsToWrite(t *testing.T) {
+	stored := func(annotations map[string]string) *domain.Device {
+		return &domain.Device{Metadata: domain.ObjectMeta{Annotations: &annotations}}
+	}
+
+	tests := []struct {
+		name        string
+		current     *domain.Device
+		annotations map[string]string
+		deleteKeys  []string
+		merge       AnnotationMergeFunc
+		want        map[string]string
+		wantErr     bool
+	}{
+		{
+			name:        "When there is no merge it should apply the given annotations",
+			current:     stored(map[string]string{"keep": "yes", "replace": "old"}),
+			annotations: map[string]string{"replace": "new"},
+			deleteKeys:  []string{"keep"},
+			want:        map[string]string{"replace": "new"},
+		},
+		{
+			name:        "When a merge is given it should replace the given annotations",
+			current:     stored(map[string]string{"sessions": "stored"}),
+			annotations: map[string]string{"sessions": "from the caller"},
+			merge: func(*domain.Device) (map[string]string, []string, error) {
+				return map[string]string{"sessions": "from the merge"}, nil, nil
+			},
+			want: map[string]string{"sessions": "from the merge"},
+		},
+		{
+			name:    "When a merge reads the device it should see what is stored now",
+			current: stored(map[string]string{"sessions": "a", "unrelated": "untouched"}),
+			merge: func(current *domain.Device) (map[string]string, []string, error) {
+				// The whole point of the option: the new value is a function
+				// of the value this attempt is about to overwrite, so an entry
+				// another writer stored in the meantime is carried forward.
+				return map[string]string{"sessions": (*current.Metadata.Annotations)["sessions"] + "b"}, nil, nil
+			},
+			want: map[string]string{"sessions": "ab", "unrelated": "untouched"},
+		},
+		{
+			name:    "When a merge asks for a deletion it should remove only that key",
+			current: stored(map[string]string{"sessions": "a", "unrelated": "untouched"}),
+			merge: func(*domain.Device) (map[string]string, []string, error) {
+				return nil, []string{"sessions"}, nil
+			},
+			want: map[string]string{"unrelated": "untouched"},
+		},
+		{
+			name:    "When a merge fails it should write nothing",
+			current: stored(map[string]string{"sessions": "a"}),
+			merge: func(*domain.Device) (map[string]string, []string, error) {
+				return nil, nil, errors.New("the stored list could not be read")
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := annotationsToWrite(tt.current, tt.annotations, tt.deleteKeys, tt.merge)
+			if tt.wantErr {
+				require.Error(t, err)
+				require.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestAnnotationMergeOfReportsTheConfiguredMerge(t *testing.T) {
+	require.Nil(t, AnnotationMergeOf())
+
+	merge := func(*domain.Device) (map[string]string, []string, error) { return nil, nil, nil }
+	require.NotNil(t, AnnotationMergeOf(WithAnnotationMerge(merge)))
 }

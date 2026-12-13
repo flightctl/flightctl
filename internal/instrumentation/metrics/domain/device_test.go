@@ -65,7 +65,7 @@ func (m *MockDevice) FlagDevicesForRevokedEnrollmentCredential(context.Context, 
 	return 0, nil
 }
 
-func (m *MockDevice) UpdateAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string) error {
+func (m *MockDevice) UpdateAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string, opts ...devicestore.UpdateAnnotationsOption) error {
 	return nil
 }
 func (m *MockDevice) Get(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, error) {

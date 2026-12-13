@@ -72,25 +72,78 @@ func (s *AgentGrpcServer) Serve(stream pb.DeviceLogsService_ServeServer) error {
 	return s.pumpLogRecords(stream, session)
 }
 
+// receivedLogMessage is one outcome of a read from the device's stream.
+type receivedLogMessage struct {
+	message *pb.DeviceLogsMessage
+	err     error
+}
+
+// readLogStream is the stream's only reader. It exists because stream.Recv
+// blocks until the device sends something and a followed log that has gone
+// quiet sends nothing: reading from here is what lets the handler notice a
+// released session straight away instead of waiting out the next record.
+// Returning from the handler is in turn what releases this goroutine, since
+// that is when gRPC tears the stream down. The same arrangement carries the
+// console streams; see forwardChannels.
+//
+// The channel holds one message, so the device may run exactly one read ahead
+// of the handler and no further.
+func readLogStream(stream pb.DeviceLogsService_ServeServer, received chan<- receivedLogMessage, stop <-chan struct{}) {
+	for {
+		message, err := stream.Recv()
+		select {
+		case received <- receivedLogMessage{message: message, err: err}:
+		case <-stop:
+			return
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
 func (s *AgentGrpcServer) pumpLogRecords(stream pb.DeviceLogsService_ServeServer, session *logsession.Session) error {
 	ctx := stream.Context()
 
+	received := make(chan receivedLogMessage, 1)
+	stop := make(chan struct{})
+	defer close(stop)
+	go readLogStream(stream, received, stop)
+
 	for {
-		message, err := stream.Recv()
-		if err != nil {
-			if stderrors.Is(err, io.EOF) {
+		var next receivedLogMessage
+		select {
+		case next = <-received:
+		case <-session.Done():
+			// The caller has gone. Ending the stream is what stops the device
+			// assembling a response nobody will read, and it is reached here
+			// whether or not the device had a further record to send.
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+
+		if next.err != nil {
+			if stderrors.Is(next.err, io.EOF) {
 				return nil
 			}
-			return err
+			return next.err
 		}
+		message := next.message
 
 		var record logsession.Record
 		switch {
 		case message.GetContent() != nil:
 			payload, err := devicelogs.DecodeResponse(message.GetContent())
 			if err != nil {
-				s.log.Warnf("device %s sent undecodable log content for session %s: %v",
-					session.DeviceName, session.ID, err)
+				// The session identifier is left out deliberately. It is not
+				// on its own enough to reach a stream, since a session is
+				// handed over only to the device the connection authenticated
+				// as, but it is single-use and names a caller's request, so it
+				// does not belong in a log either. The decode error is one of
+				// this service's own fixed messages, so it carries neither an
+				// identifier nor any of the device's log content.
+				s.log.Warnf("device %s sent undecodable log content: %v", session.DeviceName, err)
 				return status.Error(codes.InvalidArgument, "the log content could not be decoded")
 			}
 			record.Payload = &payload
@@ -105,11 +158,11 @@ func (s *AgentGrpcServer) pumpLogRecords(stream pb.DeviceLogsService_ServeServer
 			return status.Error(codes.InvalidArgument, "the log stream carried an empty message")
 		}
 
+		// Handing the record over blocks while the caller is behind, which is
+		// the backpressure that keeps a record from being dropped.
 		select {
 		case session.Records <- record:
 		case <-session.Done():
-			// The caller has gone. Ending the stream is what stops the device
-			// assembling a response nobody will read.
 			return nil
 		case <-ctx.Done():
 			return ctx.Err()

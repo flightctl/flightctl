@@ -11,7 +11,6 @@ import (
 	pb "github.com/flightctl/flightctl/api/grpc/v1"
 	"github.com/flightctl/flightctl/internal/devicelogs"
 	"github.com/flightctl/flightctl/internal/domain"
-	"github.com/flightctl/flightctl/internal/flterrors"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
@@ -19,12 +18,14 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// annotationRetries bounds the read-modify-write loop over the device's
-// annotations.
-const annotationRetries = 10
-
 // cleanupBudget bounds a rollback that must outlive the caller's request.
 const cleanupBudget = 30 * time.Second
+
+// errDeviceCannotServeLogs abandons an annotation write whose device turned out
+// to be ineligible once the write had the stored device in hand. The caller
+// reports the refusal it recorded alongside it, so this error stands only for
+// "nothing was written".
+var errDeviceCannotServeLogs = stderrors.New("device cannot serve log sessions")
 
 // Notifier wakes a device that has a pending log session.
 type Notifier interface {
@@ -109,8 +110,14 @@ func (m *Manager) CloseSession(session *Session) {
 	defer cancel()
 
 	if status := m.modifyAnnotations(ctx, session.OrgID, session.DeviceName, removeSession(session.ID)); status.Code != http.StatusOK {
-		m.log.Warnf("CloseSession: failed to remove log session %s from device %s: %s",
-			session.ID, session.DeviceName, status.Message)
+		// Neither the session identifier nor the reported message is logged.
+		// The identifier alone admits no one, because a session is claimed
+		// only by the device it was created for, but it is single-use and
+		// still not log material; and the message is free text from the write
+		// path that can quote the annotation, which holds the identifiers of
+		// every other session on the device.
+		m.log.Warnf("CloseSession: failed to remove a log session from device %s: status %d",
+			session.DeviceName, status.Code)
 	}
 	if err := m.notifier.ClearDeviceLogsNotification(ctx, session.OrgID, session.DeviceName); err != nil {
 		m.log.Warnf("CloseSession: failed to clear the log notification for device %s: %v", session.DeviceName, err)
@@ -148,39 +155,37 @@ func deviceName(device *domain.Device) string {
 	return lo.FromPtr(device.Metadata.Name)
 }
 
-// modifyAnnotations reads, updates and writes the device's log session
-// annotation, retrying on a resource version conflict. Each attempt re-reads
-// the stored list, so a concurrent session added or removed by another request
-// survives the retry.
+// modifyAnnotations rewrites the device's log session annotation.
+//
+// updater runs against the device the write is applied to rather than a
+// snapshot read beforehand, and runs again whenever a concurrent write forces
+// the update to be retried. That is what keeps a session another request added
+// or removed in the meantime, and it is why only this one annotation is sent:
+// every other annotation, and every other field of the device, is left as
+// stored instead of being written back from a snapshot that may have aged.
+//
+// The eligibility guard runs there too, so a device that became ineligible
+// after the caller looked at it is refused rather than annotated.
 func (m *Manager) modifyAnnotations(ctx context.Context, orgId uuid.UUID, deviceName string, updater func(string) (string, error)) domain.Status {
-	var err error
-	for i := 0; i < annotationRetries; i++ {
-		device, status := m.deviceSvc.GetDevice(ctx, orgId, deviceName)
-		if status.Code != http.StatusOK {
-			return status
-		}
-		if status := deviceAcceptsSessions(device); status.Code != http.StatusOK {
-			return status
-		}
-		annotations := util.EnsureMap(lo.FromPtr(device.Metadata.Annotations))
-
-		var updated string
-		updated, err = updater(annotations[domain.DeviceAnnotationLogs])
-		if err != nil {
-			return domain.StatusInternalServerError(err.Error())
-		}
-		annotations[domain.DeviceAnnotationLogs] = updated
-		device.Metadata.Annotations = &annotations
-
-		_, err = m.deviceSvc.UpdateDevice(ctx, orgId, deviceName, *device, nil)
-		if !stderrors.Is(err, flterrors.ErrResourceVersionConflict) {
-			break
-		}
+	var refusal *domain.Status
+	status := m.deviceSvc.UpdateDeviceAnnotations(ctx, orgId, deviceName, nil, nil, deviceservice.AnnotationUpdateOptions{
+		Merge: func(current *domain.Device) (map[string]string, []string, error) {
+			if accepted := deviceAcceptsSessions(current); accepted.Code != http.StatusOK {
+				refusal = &accepted
+				return nil, nil, errDeviceCannotServeLogs
+			}
+			annotations := util.EnsureMap(lo.FromPtr(current.Metadata.Annotations))
+			updated, err := updater(annotations[domain.DeviceAnnotationLogs])
+			if err != nil {
+				return nil, nil, err
+			}
+			return map[string]string{domain.DeviceAnnotationLogs: updated}, nil, nil
+		},
+	})
+	if refusal != nil {
+		return *refusal
 	}
-	if err != nil {
-		return domain.StatusInternalServerError(err.Error())
-	}
-	return domain.StatusOK()
+	return status
 }
 
 func addSession(sessionID string, expiresAt time.Time) func(string) (string, error) {

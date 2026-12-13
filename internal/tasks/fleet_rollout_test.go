@@ -444,7 +444,8 @@ func TestFleetRolloutsLogic_updateDeviceToFleetTemplate_TemplateRenderingFailure
 			gomock.Any(), orgId, deviceName,
 			gomock.AssignableToTypeOf(map[string]string{}),
 			gomock.Nil(),
-		).DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, annotations map[string]string, _ []string) domain.Status {
+		).DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, annotations map[string]string, _ []string,
+			_ ...deviceservice.AnnotationUpdateOptions) domain.Status {
 			assert.Contains(t, annotations[domain.DeviceAnnotationLastRolloutError], "cannot apply parameters")
 			assert.Equal(t, "v1", annotations[domain.DeviceAnnotationLastRolloutErrorTemplateVersion])
 			return domain.Status{Code: http.StatusOK}

@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"io"
 	"math/big"
+	"sync"
 	"testing"
 	"time"
 
@@ -69,6 +70,53 @@ func (s *scriptedLogStream) Recv() (*pb.DeviceLogsMessage, error) {
 	s.incoming = s.incoming[1:]
 	return next, nil
 }
+
+// quietLogStream plays its script and then goes quiet, the way a followed log
+// with nothing new to report does: the read blocks instead of returning, so
+// the handler's exit has to come from somewhere other than the next record.
+type quietLogStream struct {
+	grpc.ServerStream
+	ctx      context.Context
+	incoming []*pb.DeviceLogsMessage
+	// quiet is closed once the script is exhausted, so a test can wait for
+	// the handler to be parked in a read rather than guess at it.
+	quiet       chan struct{}
+	quietOnce   sync.Once
+	release     chan struct{}
+	releaseOnce sync.Once
+	sent        []*pb.DeviceLogsQuery
+}
+
+func newQuietLogStream(ctx context.Context, script ...*pb.DeviceLogsMessage) *quietLogStream {
+	return &quietLogStream{
+		ctx:      ctx,
+		incoming: script,
+		quiet:    make(chan struct{}),
+		release:  make(chan struct{}),
+	}
+}
+
+func (s *quietLogStream) Context() context.Context { return s.ctx }
+
+func (s *quietLogStream) Send(query *pb.DeviceLogsQuery) error {
+	s.sent = append(s.sent, query)
+	return nil
+}
+
+func (s *quietLogStream) Recv() (*pb.DeviceLogsMessage, error) {
+	if len(s.incoming) > 0 {
+		next := s.incoming[0]
+		s.incoming = s.incoming[1:]
+		return next, nil
+	}
+	s.quietOnce.Do(func() { close(s.quiet) })
+	<-s.release
+	return nil, io.EOF
+}
+
+// unblock ends a read the handler left outstanding, which is what the gRPC
+// transport does for the real stream once the handler has returned.
+func (s *quietLogStream) unblock() { s.releaseOnce.Do(func() { close(s.release) }) }
 
 func attach(id string) *pb.DeviceLogsMessage {
 	return &pb.DeviceLogsMessage{Message: &pb.DeviceLogsMessage_Attach{
@@ -329,6 +377,48 @@ func TestServeStopsWhenTheCallerIsReleasedMidStream(t *testing.T) {
 	registry.Close(session)
 
 	require.NoError(<-done, "a device must not be left writing to a reader that has gone")
+}
+
+func TestServeStopsWhenTheCallerIsReleasedAndNoRecordFollows(t *testing.T) {
+	require := require.New(t)
+	registry := logsession.NewRegistry()
+	server, ctx := newLogServer(t, registry)
+
+	session, err := registry.Create(uuid.Nil, testDeviceFingerprint, &pb.DeviceLogRequest{
+		Source: &pb.DeviceLogRequest_Journal{Journal: &pb.JournalLogParams{}},
+	})
+	require.NoError(err)
+
+	stream := newQuietLogStream(ctx, attach(session.ID))
+	t.Cleanup(stream.unblock)
+
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(stream) }()
+
+	// Wait until the device has been asked for a record and has none to give,
+	// which is the state a followed log sits in between lines.
+	select {
+	case <-stream.quiet:
+	case <-time.After(5 * time.Second):
+		require.Fail("the handler never reached the receive loop")
+	}
+
+	// Abandon the session the way a disconnecting caller does. No further
+	// record is ever sent.
+	registry.Close(session)
+
+	select {
+	case err := <-done:
+		require.NoError(err, "a released session should end the stream on its own")
+	case <-time.After(5 * time.Second):
+		require.Fail("the handler was left waiting for a record that was never coming")
+	}
+
+	require.Len(stream.sent, 1, "the query should have been handed over before the loop began")
+
+	_, ok := <-session.Records
+	require.False(ok, "the records channel should be closed once the stream ends")
+	require.Equal(0, registry.Len(), "the session should not outlive the stream")
 }
 
 func TestLogSessionsIsTheRegistryTheServerWasBuiltWith(t *testing.T) {

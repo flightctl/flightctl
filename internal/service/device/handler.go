@@ -1579,8 +1579,14 @@ func applyDeviceDecommission(device *domain.Device, decom domain.DeviceDecommiss
 	}
 }
 
-func (h *DeviceServiceHandler) UpdateDeviceAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string) domain.Status {
-	err := h.deviceStore.UpdateAnnotations(ctx, orgId, name, annotations, deleteKeys)
+func (h *DeviceServiceHandler) UpdateDeviceAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string, options ...AnnotationUpdateOptions) domain.Status {
+	var opts []devicestore.UpdateAnnotationsOption
+	for _, option := range options {
+		if option.Merge != nil {
+			opts = append(opts, devicestore.WithAnnotationMerge(option.Merge))
+		}
+	}
+	err := h.deviceStore.UpdateAnnotations(ctx, orgId, name, annotations, deleteKeys, opts...)
 	return common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 }
 
