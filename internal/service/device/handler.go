@@ -1083,6 +1083,7 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 		err                     error
 		isAgent                 bool
 		consoleNotification     bool
+		logsNotification        bool
 		processedAwaitReconnect bool
 	)
 
@@ -1121,6 +1122,8 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 			kvRenderedVersion = n.RenderedVersion
 		case rendered.NotificationTypeConsole:
 			consoleNotification = isAgent
+		case rendered.NotificationTypeDeviceLogs:
+			logsNotification = isAgent
 		}
 	}
 	// When processedAwaitReconnect we skip WaitForNotification and return the current device (200)
@@ -1162,6 +1165,11 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 			// render.
 			return consoleResponse, policyRequired, domain.StatusOK()
 		}
+		if logsNotification {
+			logsResponse := renderedLogSessionOnlyResponse(result)
+			h.clearDeviceLogsNotification(ctx, orgId, name)
+			return logsResponse, policyRequired, domain.StatusOK()
+		}
 		return nil, policyRequired, domain.StatusNoContent()
 	}
 	newVersion := result.Version()
@@ -1183,6 +1191,14 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 		consoleResponse := renderedConsoleNotificationResponse(result)
 		h.clearConsoleNotification(ctx, orgId, name)
 		return consoleResponse, policyRequired, domain.StatusOK()
+	}
+	if logsNotification {
+		// The marker routes the response to the agent's log session watcher
+		// instead of its spec watcher, so waking the long poll for a log
+		// session never looks like a new rendered version to reconcile.
+		logsResponse := renderedLogsNotificationResponse(result)
+		h.clearDeviceLogsNotification(ctx, orgId, name)
+		return logsResponse, policyRequired, domain.StatusOK()
 	}
 	return result, policyRequired, domain.StatusOK()
 }
@@ -1258,6 +1274,44 @@ func renderedConsoleOnlyResponse(device *domain.Device) *domain.Device {
 			Annotations: &annotations,
 		},
 		Spec: &domain.DeviceSpec{Consoles: consoles, UpdatePolicy: updatePolicy},
+	}
+}
+
+func renderedLogsNotificationResponse(device *domain.Device) *domain.Device {
+	response := *device
+	annotations := util.EnsureMap(maps.Clone(lo.FromPtr(device.Metadata.Annotations)))
+	annotations[domain.DeviceAnnotationRenderedLogsOnly] = "true"
+	response.Metadata.Annotations = &annotations
+	return &response
+}
+
+func (h *DeviceServiceHandler) clearDeviceLogsNotification(ctx context.Context, orgId uuid.UUID, name string) {
+	if err := rendered.Bus.Instance().ClearDeviceLogsNotification(ctx, orgId, name); err != nil {
+		h.log.Warnf("GetRenderedDevice %s/%s: failed to clear device log notification: %v", orgId, name, err)
+	}
+}
+
+// renderedLogSessionOnlyResponse lets the agent answer log sessions while a
+// fleet render is held without exposing any field of the staged fleet spec.
+func renderedLogSessionOnlyResponse(device *domain.Device) *domain.Device {
+	annotations := map[string]string{domain.DeviceAnnotationRenderedLogsOnly: "true"}
+	var sessions *[]domain.DeviceLogSession
+	if device != nil && device.Spec != nil && device.Spec.LogSessions != nil {
+		copied := append([]domain.DeviceLogSession(nil), (*device.Spec.LogSessions)...)
+		sessions = &copied
+	}
+	var name *string
+	if device != nil {
+		name = device.Metadata.Name
+	}
+	return &domain.Device{
+		ApiVersion: domain.DeviceAPIVersion,
+		Kind:       domain.DeviceKind,
+		Metadata: domain.ObjectMeta{
+			Name:        name,
+			Annotations: &annotations,
+		},
+		Spec: &domain.DeviceSpec{LogSessions: sessions},
 	}
 }
 

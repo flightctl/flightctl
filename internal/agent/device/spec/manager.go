@@ -723,6 +723,12 @@ func (s *manager) WatchConsoles() Watcher {
 	return s.publisher.WatchConsoles()
 }
 
+// WatchLogSessions returns a watcher for log-session updates that do not
+// change the admitted device spec.
+func (s *manager) WatchLogSessions() Watcher {
+	return s.publisher.WatchLogSessions()
+}
+
 // Publisher returns the spec publisher that polls the management server
 // for spec updates. This is exposed separately to make the spec fetching goroutine
 // explicit and isolated from other spec manager operations.

@@ -65,6 +65,7 @@ type Publisher interface {
 	Run(ctx context.Context)
 	Watch() Watcher
 	WatchConsoles() Watcher
+	WatchLogSessions() Watcher
 	SetClient(client.Management)
 	SetOnConflictPausedInvalidator(LastStatusInvalidator)
 	SetFirmwarePolicyReceiver(FirmwarePolicyReceiver)
@@ -76,6 +77,7 @@ type publisher struct {
 	deviceName                  string
 	watchers                    []*watcher
 	consoleWatchers             []*watcher
+	logSessionWatchers          []*watcher
 	lastKnownVersion            string
 	stopped                     atomic.Bool
 	log                         *log.PrefixLogger
@@ -196,11 +198,29 @@ func (n *publisher) WatchConsoles() Watcher {
 	return w
 }
 
+func (n *publisher) WatchLogSessions() Watcher {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	w := newWatcher()
+	n.logSessionWatchers = append(n.logSessionWatchers, w)
+	if n.stopped.Load() {
+		w.buffer.Stop()
+	}
+	return w
+}
+
 func isConsoleOnlyResponse(device *v1beta1.Device) bool {
 	if device == nil || device.Metadata.Annotations == nil {
 		return false
 	}
 	return (*device.Metadata.Annotations)[v1beta1.DeviceAnnotationRenderedConsoleOnly] == "true"
+}
+
+func isLogSessionOnlyResponse(device *v1beta1.Device) bool {
+	if device == nil || device.Metadata.Annotations == nil {
+		return false
+	}
+	return (*device.Metadata.Annotations)[v1beta1.DeviceAnnotationRenderedLogsOnly] == "true"
 }
 
 func (n *publisher) SetClient(client client.Management) {
@@ -269,6 +289,17 @@ func (n *publisher) pollAndPublish(ctx context.Context) error {
 		for _, w := range n.consoleWatchers {
 			if err := w.buffer.Push(newDesired); err != nil {
 				n.log.Errorf("Failed to notify console watcher: %v", err)
+			}
+		}
+		return nil
+	}
+
+	if isLogSessionOnlyResponse(newDesired) {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		for _, w := range n.logSessionWatchers {
+			if err := w.buffer.Push(newDesired); err != nil {
+				n.log.Errorf("Failed to notify log session watcher: %v", err)
 			}
 		}
 		return nil
@@ -365,6 +396,9 @@ func (n *publisher) stop() {
 		w.buffer.Stop()
 	}
 	for _, w := range n.consoleWatchers {
+		w.buffer.Stop()
+	}
+	for _, w := range n.logSessionWatchers {
 		w.buffer.Stop()
 	}
 }

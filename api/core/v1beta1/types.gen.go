@@ -1707,6 +1707,15 @@ type DeviceList struct {
 	Summary *DevicesSummary `json:"summary,omitempty"`
 }
 
+// DeviceLogSession DeviceLogSession names one pending log retrieval the Device's agent should answer. It carries nothing but an opaque single-use session ID and the instant after which that ID is no longer accepted: the query itself is handed to the agent over the authenticated agent API once the agent has proved which Device it is.
+type DeviceLogSession struct {
+	// ExpiresAt The instant after which the session ID is no longer accepted.
+	ExpiresAt time.Time `json:"expiresAt"`
+
+	// SessionID The opaque single-use identifier of the log session.
+	SessionID string `json:"sessionID"`
+}
+
 // DeviceMultipleOwnersDetectedDetails defines model for DeviceMultipleOwnersDetectedDetails.
 type DeviceMultipleOwnersDetectedDetails struct {
 	// DetailType The type of detail for discriminator purposes.
@@ -1838,6 +1847,9 @@ type DeviceSpec struct {
 
 	// Firmware Desired firmware is expressed in the approved updater release's configuration object. When firmware is absent, installed device firmware is left unmanaged.
 	Firmware *FirmwareSpec `json:"firmware,omitempty"`
+
+	// LogSessions The list of pending log sessions.
+	LogSessions *[]DeviceLogSession `json:"logSessions,omitempty"`
 
 	// Os Either a specific OCI image reference, or a reference to a catalog item version that can be resolved to an OCI image ref.
 	Os *DeviceOsSpec `json:"os,omitempty"`
@@ -4454,6 +4466,9 @@ type TemplateVersionStatus struct {
 
 	// Firmware Desired firmware is expressed in the approved updater release's configuration object. When firmware is absent, installed device firmware is left unmanaged.
 	Firmware *FirmwareSpec `json:"firmware,omitempty"`
+
+	// LogSessions The list of pending log sessions.
+	LogSessions *[]DeviceLogSession `json:"logSessions,omitempty"`
 
 	// Os Either a specific OCI image reference, or a reference to a catalog item version that can be resolved to an OCI image ref.
 	Os *DeviceOsSpec `json:"os,omitempty"`
