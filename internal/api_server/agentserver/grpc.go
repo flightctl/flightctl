@@ -14,6 +14,7 @@ import (
 	"github.com/flightctl/flightctl/internal/console"
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/crypto"
+	"github.com/flightctl/flightctl/internal/logsession"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	enrollmentrequestservice "github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	grpcAuth "github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/auth"
@@ -30,6 +31,7 @@ import (
 type AgentGrpcServer struct {
 	pb.UnimplementedRouterServiceServer
 	pb.UnimplementedEnrollmentServer
+	pb.UnimplementedDeviceLogsServiceServer
 	log                      logrus.FieldLogger
 	cfg                      *config.Config
 	ca                       *crypto.CAClient
@@ -37,6 +39,7 @@ type AgentGrpcServer struct {
 	deviceSvc                deviceservice.Service
 	enrollmentAuthMiddleware *middleware.EnrollmentAuthMiddleware
 	pendingStreams           *sync.Map
+	logSessions              *logsession.Registry
 	server                   *grpc.Server
 }
 
@@ -60,6 +63,7 @@ func NewAgentGrpcServer(
 		deviceSvc:                deviceSvc,
 		enrollmentAuthMiddleware: enrollmentAuthMiddleware,
 		pendingStreams:           &sync.Map{},
+		logSessions:              logsession.NewRegistry(logSessionOptions(cfg)...),
 	}
 	agentServer.prepareGRPCService()
 	return agentServer, nil
@@ -86,6 +90,17 @@ func (s *AgentGrpcServer) prepareGRPCService() {
 		}))
 	pb.RegisterRouterServiceServer(s.server, s)
 	pb.RegisterEnrollmentServer(s.server, s)
+	pb.RegisterDeviceLogsServiceServer(s.server, s)
+}
+
+// logSessionOptions reads the deployment's log session limits.
+func logSessionOptions(cfg *config.Config) []logsession.RegistryOption {
+	if cfg == nil || cfg.Service == nil || cfg.Service.DeviceLogs == nil {
+		return nil
+	}
+	return []logsession.RegistryOption{
+		logsession.WithMaxSessionsPerDevice(cfg.Service.DeviceLogs.MaxSessionsPerDevice),
+	}
 }
 
 type streamCtx struct {
