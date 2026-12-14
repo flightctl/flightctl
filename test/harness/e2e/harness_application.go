@@ -1110,6 +1110,45 @@ func (h *Harness) RunShellAsUserOnVM(user, command string) (string, error) {
 	return out.String(), nil
 }
 
+// PodmanImageExistsOnVM checks the selected user's image store, returning errors separately from absence.
+func (h *Harness) PodmanImageExistsOnVM(user, ref string) (bool, error) {
+	if h == nil || h.VM == nil {
+		return false, fmt.Errorf("device VM is not configured")
+	}
+	if user == "" || ref == "" {
+		return false, fmt.Errorf("Podman image lookup requires a user and image reference")
+	}
+	// Keep the lookup and status check in the same user environment.
+	const script = `rc=0; podman image exists "$1" || rc=$?; case "$rc" in 0) echo present;; 1) echo absent;; *) exit "$rc";; esac`
+	out, err := h.RunShellAsUserOnVM(user, "sh -c "+shellQuote(script)+" sh "+shellQuote(ref))
+	if err != nil {
+		return false, fmt.Errorf("check Podman image %s as %s: %w", ref, user, err)
+	}
+	switch strings.TrimSpace(out) {
+	case "present":
+		return true, nil
+	case "absent":
+		return false, nil
+	default:
+		return false, fmt.Errorf("check Podman image %s as %s: unexpected output %q", ref, user, out)
+	}
+}
+
+// RunningPodmanContainerIDsOnVM lists running containers for the image in the selected user's store.
+func (h *Harness) RunningPodmanContainerIDsOnVM(user, ref string) ([]string, error) {
+	if h == nil || h.VM == nil {
+		return nil, fmt.Errorf("device VM is not configured")
+	}
+	if user == "" || ref == "" {
+		return nil, fmt.Errorf("Podman container lookup requires a user and image reference")
+	}
+	out, err := h.RunShellAsUserOnVM(user, "podman ps --quiet --filter "+shellQuote("ancestor="+ref))
+	if err != nil {
+		return nil, fmt.Errorf("list running Podman containers for %s as %s: %w", ref, user, err)
+	}
+	return strings.Fields(out), nil
+}
+
 // RunPodmanPsContainerNamesAsUser runs podman ps (or podman ps -a) on the VM as the given user and returns container names.
 func (h *Harness) RunPodmanPsContainerNamesAsUser(user string, allContainers bool) (string, error) {
 	ps := "podman ps --format '{{.Names}}'"

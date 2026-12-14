@@ -59,6 +59,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -81,6 +82,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	"github.com/onsi/gomega"
 	. "github.com/onsi/gomega"
+	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"sigs.k8s.io/yaml"
 )
@@ -1289,8 +1291,14 @@ func (h *Harness) CreateRepository(repositorySpec v1beta1.RepositorySpec, metada
 		Metadata: metadata,
 		Spec:     repositorySpec,
 	}
-	_, err := h.Client.CreateRepositoryWithResponse(h.Context, repository)
-	return err
+	response, err := h.Client.CreateRepositoryWithResponse(h.Context, repository)
+	if err != nil {
+		return err
+	}
+	if response.StatusCode() != http.StatusCreated {
+		return fmt.Errorf("create Repository %s: HTTP %d", lo.FromPtr(metadata.Name), response.StatusCode())
+	}
+	return nil
 }
 
 // ReplaceRepository ensures the specified repository exists and is updated to the appropriate values
