@@ -596,6 +596,35 @@ func TestShouldApplyOSImageUpdate(t *testing.T) {
 
 		require.True(s.ShouldApplyOSImageUpdate())
 	})
+
+	// A fleet template may wrap the whole OS image in a conditional, so a
+	// device the image does not apply to renders an empty one. That means no
+	// OS image is managed for the device, not that it should be updated to an
+	// empty image: entering the OS update path here ends in a reboot with
+	// nothing staged.
+	t.Run("When the desired os image is empty it should not apply an os update", func(t *testing.T) {
+		s.caps.OsMode = v1beta1.OsModeImage
+		s.cache.current.osVersion = "flightctl-device:v2"
+		s.cache.desired.osVersion = ""
+
+		require.False(s.ShouldApplyOSImageUpdate())
+	})
+
+	t.Run("When the desired os image is empty and mode is unset it should not apply an os update", func(t *testing.T) {
+		s.caps.OsMode = ""
+		s.cache.current.osVersion = "flightctl-device:v2"
+		s.cache.desired.osVersion = ""
+
+		require.False(s.ShouldApplyOSImageUpdate())
+	})
+
+	t.Run("When only the current os image is empty it should apply an os update", func(t *testing.T) {
+		s.caps.OsMode = v1beta1.OsModeImage
+		s.cache.current.osVersion = ""
+		s.cache.desired.osVersion = "flightctl-device:v3"
+
+		require.True(s.ShouldApplyOSImageUpdate())
+	})
 }
 
 func TestCheckOsReconciliation(t *testing.T) {

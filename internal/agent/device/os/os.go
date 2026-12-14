@@ -508,7 +508,11 @@ func (m *manager) Rollback(ctx context.Context, desired *v1beta1.DeviceSpec) err
 }
 
 func (m *manager) Reboot(ctx context.Context, desired *v1beta1.DeviceSpec) error {
-	if desired == nil || desired.Os == nil {
+	// An empty desired image is not a target to boot into: it means no OS
+	// image is managed for this device. Treat it like an absent OS spec,
+	// otherwise it compares equal to the empty "nothing is staged" marker and
+	// reboots into a deployment that was never staged.
+	if desired == nil || desired.Os == nil || desired.Os.Image == "" {
 		return m.client.Apply(ctx)
 	}
 	m.mu.Lock()

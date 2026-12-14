@@ -925,6 +925,28 @@ func TestAfterUpdateAndReboot(t *testing.T) {
 			},
 			runReboot: true,
 		},
+		{
+			// A fleet template may render an empty OS image for a device the
+			// image does not apply to. The empty image must not match the
+			// empty "nothing is staged" marker and reboot into a deployment
+			// that was never staged.
+			name:        "When the desired image is empty and nothing is staged Reboot should Apply",
+			desired:     &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: ""}},
+			stagedDelta: "",
+			setup: func(mockClient *MockClient) {
+				mockClient.EXPECT().Apply(gomock.Any()).Return(nil)
+			},
+			runReboot: true,
+		},
+		{
+			name:        "When the desired image is empty and a delta is staged Reboot should Apply",
+			desired:     &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: ""}},
+			stagedDelta: testDesiredImage,
+			setup: func(mockClient *MockClient) {
+				mockClient.EXPECT().Apply(gomock.Any()).Return(nil)
+			},
+			runReboot: true,
+		},
 	}
 
 	for _, tt := range tests {

@@ -654,6 +654,16 @@ func (s *manager) ShouldApplyOSImageUpdate() bool {
 	if s.caps.OsMode == v1beta1.OsModePackage {
 		return false
 	}
+	// A fleet template may wrap the whole OS image in a conditional, so a
+	// device the image does not apply to renders an empty one. An empty
+	// desired image means no OS image is managed for this device, not that it
+	// should be updated to an empty image, so there is no OS update to apply.
+	// Without this the agent would compare the empty image against a nonempty
+	// current one, enter the OS update path and ultimately reboot the device
+	// without having staged anything.
+	if s.cache.getOSVersion(Desired) == "" {
+		return false
+	}
 	return s.cache.getOSVersion(Current) != s.cache.getOSVersion(Desired)
 }
 
