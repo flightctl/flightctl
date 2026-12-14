@@ -2264,11 +2264,11 @@ Decommissioning a device is the proper way to unenroll it and permanently remove
 > [!WARNING]
 > The agent deletes the contents of its data directory, including any enrollment credentials stored there. The TPM identity provider also attempts to clear the TPM, which can affect other TPM-backed keys and data. Plan for recovery of affected services and ensure you have independent access to the device before proceeding.
 
-Record the current boot ID and time on the device so you can identify this attempt in the journal:
+Record the current boot ID and Unix time on the device so you can identify this attempt in the journal:
 
 ```console
 cat /proc/sys/kernel/random/boot_id
-date --iso-8601=seconds
+date +%s
 ```
 
 To decommission a device:
@@ -2315,11 +2315,11 @@ status:
 
 The `Completed` condition is written before the agent wipes its management credentials and reboots. The agent keeps the condition and reboots even if the wipe fails. The control plane does not report a wipe failure, and a device that stops checking in does not prove that the wipe succeeded.
 
-After the device restarts, compare its current boot ID with the one you recorded. A different ID confirms the reboot. To check cleanup separately, use the original boot ID (without hyphens) and the recorded time to read the agent journal on the device:
+After the device restarts, compare its current boot ID with the one you recorded. A different ID confirms the reboot. To check cleanup separately, use the original boot ID (without hyphens) and the recorded Unix time to read the agent journal on the device:
 
 ```console
 cat /proc/sys/kernel/random/boot_id
-sudo journalctl -u flightctl-agent --boot="<original_boot_id>" --since="<recorded_time>" --no-pager
+sudo journalctl -u flightctl-agent --boot="<original_boot_id>" --since="@<recorded_time>" --no-pager
 ```
 
 In the decommissioning entries, look for `Successfully wiped file-based credentials` or `Successfully wiped TPM credentials from disk and memory`, followed by `Successfully deleted all files in data directory`.
