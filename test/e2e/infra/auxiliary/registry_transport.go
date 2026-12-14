@@ -12,6 +12,7 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -27,14 +28,9 @@ type AnonymousEndpoint struct {
 	CA []byte
 }
 
-// Terminate removes the spec's proxy container and leaves the shared registry running.
-func (e AnonymousEndpoint) Terminate() error {
-	return testcontainers.TerminateContainer(e.container)
-}
-
 // StartAnonymousEndpoint publishes a temporary listener on a dynamically assigned port.
 func (r *Registry) StartAnonymousEndpoint(ctx context.Context, useTLS bool) (AnonymousEndpoint, error) {
-	endpoint, ca, err := r.startRegistryListener(ctx, useTLS, false)
+	endpoint, ca, err := r.startRegistryListener(ctx, useTLS, "", nil)
 	return AnonymousEndpoint{RegistryEndpoint: endpoint, CA: ca}, err
 }
 
@@ -44,14 +40,12 @@ type PrivateTLSListener struct {
 	CA []byte
 }
 
-// Terminate removes the temporary listener while retaining the shared backend.
-func (e PrivateTLSListener) Terminate() error {
-	return testcontainers.TerminateContainer(e.container)
-}
-
 // StartPrivateTLSListener starts a second TLS endpoint requiring fixture credentials.
 func (r *Registry) StartPrivateTLSListener(ctx context.Context) (PrivateTLSListener, error) {
-	endpoint, ca, err := r.startRegistryListener(ctx, true, true)
+	endpoint, ca, err := r.startRegistryListener(ctx, true, "", []RegistryCredential{
+		{Username: defaultAuthUsername, Password: defaultAuthPassword},
+		{Username: alternateAuthUsername, Password: alternateAuthPassword},
+	})
 	if err != nil {
 		return PrivateTLSListener{}, err
 	}
@@ -69,11 +63,32 @@ func (r *Registry) StartPrivateTLSListener(ctx context.Context) (PrivateTLSListe
 	}, nil
 }
 
+// RegistryCredential is a synthetic Basic Auth account for a test listener.
+type RegistryCredential struct {
+	Username string
+	Password string
+}
+
+// StartTrustedRegistryListener uses the deployment CA already trusted by test devices.
+func (r *Registry) StartTrustedRegistryListener(ctx context.Context, users []RegistryCredential) (RegistryEndpoint, error) {
+	certDir, err := registryCertDir()
+	if err != nil {
+		return RegistryEndpoint{}, err
+	}
+	endpoint, _, err := r.startRegistryListener(ctx, true, certDir, users)
+	return endpoint, err
+}
+
+// Terminate removes the proxy container while retaining the shared backend.
+func (e RegistryEndpoint) Terminate() error {
+	return testcontainers.TerminateContainer(e.container)
+}
+
 // startRegistryListener proxies the shared backend through a dynamically mapped port.
-func (r *Registry) startRegistryListener(ctx context.Context, useTLS, requireAuth bool) (RegistryEndpoint, []byte, error) {
+func (r *Registry) startRegistryListener(ctx context.Context, useTLS bool, certDir string, users []RegistryCredential) (RegistryEndpoint, []byte, error) {
 	host := GetHostIP()
 	readiness := wait.ForHTTP("/v2/").WithPort(privateRegistryPort)
-	conf := generateNginxConf(net.JoinHostPort(r.Host, r.Port), useTLS, requireAuth)
+	conf := generateNginxConf(net.JoinHostPort(r.Host, r.Port), useTLS, len(users) > 0)
 	req := testcontainers.ContainerRequest{
 		Image:        privateRegistryNginxImage,
 		ExposedPorts: []string{privateRegistryPort},
@@ -82,25 +97,35 @@ func (r *Registry) startRegistryListener(ctx context.Context, useTLS, requireAut
 		},
 		WaitingFor: readiness,
 	}
-	if requireAuth {
-		users := generateHtpasswd(defaultAuthUsername, defaultAuthPassword) + generateHtpasswd(alternateAuthUsername, alternateAuthPassword)
+	if len(users) > 0 {
+		var htpasswd strings.Builder
+		for _, user := range users {
+			htpasswd.WriteString(generateHtpasswd(user.Username, user.Password))
+		}
 		req.Files = append(req.Files, testcontainers.ContainerFile{
-			Reader: strings.NewReader(users), ContainerFilePath: "/auth/htpasswd", FileMode: 0644,
+			Reader: strings.NewReader(htpasswd.String()), ContainerFilePath: "/auth/htpasswd", FileMode: 0644,
 		})
-		readiness.WithBasicAuth(defaultAuthUsername, defaultAuthPassword)
+		readiness.WithBasicAuth(users[0].Username, users[0].Password)
 	}
 	var ca []byte
 	if useTLS {
-		var cert, key []byte
-		var err error
-		ca, cert, key, err = newRegistryListenerTLS(host)
-		if err != nil {
-			return RegistryEndpoint{}, nil, err
+		if certDir != "" {
+			req.Files = append(req.Files,
+				testcontainers.ContainerFile{HostFilePath: filepath.Join(certDir, "registry.crt"), ContainerFilePath: "/certs/registry.crt", FileMode: 0644},
+				testcontainers.ContainerFile{HostFilePath: filepath.Join(certDir, "registry.key"), ContainerFilePath: "/certs/registry.key", FileMode: 0600},
+			)
+		} else {
+			var cert, key []byte
+			var err error
+			ca, cert, key, err = newRegistryListenerTLS(host)
+			if err != nil {
+				return RegistryEndpoint{}, nil, err
+			}
+			req.Files = append(req.Files,
+				testcontainers.ContainerFile{Reader: bytes.NewReader(cert), ContainerFilePath: "/certs/registry.crt", FileMode: 0644},
+				testcontainers.ContainerFile{Reader: bytes.NewReader(key), ContainerFilePath: "/certs/registry.key", FileMode: 0600},
+			)
 		}
-		req.Files = append(req.Files,
-			testcontainers.ContainerFile{Reader: bytes.NewReader(cert), ContainerFilePath: "/certs/registry.crt", FileMode: 0644},
-			testcontainers.ContainerFile{Reader: bytes.NewReader(key), ContainerFilePath: "/certs/registry.key", FileMode: 0600},
-		)
 		readiness.WithTLS(true).WithAllowInsecure(true)
 	}
 

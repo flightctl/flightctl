@@ -1,6 +1,7 @@
 package auxiliary
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -113,21 +114,16 @@ func (s *Services) uploadTestAppChart(chartDir, version, message string) error {
 		return fmt.Errorf("failed to update values.yaml: %w", err)
 	}
 
+	ctx := context.Background()
 	logrus.Infof("Packaging chart: test-app (version: %s, message: %s)", version, message)
-	pkgCmd := exec.Command("helm", "package", workDir, "--destination", tmpDir)
-	if out, err := pkgCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("helm package failed: %w, output: %s", err, string(out))
+	if err := PackageHelmChart(ctx, workDir, tmpDir); err != nil {
+		return err
 	}
 
 	pkgFile := filepath.Join(tmpDir, fmt.Sprintf("test-app-%s.tgz", version))
 	ociRef := fmt.Sprintf("oci://%s/flightctl/charts", s.Registry.URL)
 	logrus.Infof("Pushing test-app:%s to %s", version, ociRef)
-	pushCmd := exec.Command("helm", "push", pkgFile, ociRef, "--insecure-skip-tls-verify")
-	if out, err := pushCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("helm push failed: %w, output: %s", err, string(out))
-	}
-
-	return nil
+	return PushHelmChart(ctx, pkgFile, ociRef, "--insecure-skip-tls-verify")
 }
 
 func (s *Services) uploadChart(chartDir string) error {
@@ -157,19 +153,33 @@ func (s *Services) uploadChart(chartDir string) error {
 	}
 	defer os.RemoveAll(tmpDir)
 
-	pkgCmd := exec.Command("helm", "package", chartDir, "--destination", tmpDir)
-	if out, err := pkgCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("helm package failed: %w, output: %s", err, string(out))
+	ctx := context.Background()
+	if err := PackageHelmChart(ctx, chartDir, tmpDir); err != nil {
+		return err
 	}
 
 	pkgFile := filepath.Join(tmpDir, fmt.Sprintf("%s-%s.tgz", chartName, version))
 	ociRef := fmt.Sprintf("oci://%s/flightctl/charts", s.Registry.URL)
 	logrus.Infof("Pushing %s:%s to %s", chartName, version, ociRef)
-	pushCmd := exec.Command("helm", "push", pkgFile, ociRef, "--insecure-skip-tls-verify")
-	if out, err := pushCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("helm push failed: %w, output: %s", err, string(out))
-	}
+	return PushHelmChart(ctx, pkgFile, ociRef, "--insecure-skip-tls-verify")
+}
 
+// PackageHelmChart builds a chart archive in the destination directory.
+func PackageHelmChart(ctx context.Context, chartDir, destination string) error {
+	pkgCmd := exec.CommandContext(ctx, "helm", "package", chartDir, "--destination", destination)
+	if out, err := pkgCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("helm package %s: %w: %s", chartDir, err, out)
+	}
+	return nil
+}
+
+// PushHelmChart uploads an archive to an OCI registry using the caller's Helm flags.
+func PushHelmChart(ctx context.Context, archive, destination string, flags ...string) error {
+	args := append([]string{"push", archive, destination}, flags...)
+	pushCmd := exec.CommandContext(ctx, "helm", args...)
+	if out, err := pushCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("helm push %s to %s: %w: %s", archive, destination, err, out)
+	}
 	return nil
 }
 
