@@ -114,7 +114,7 @@ var _ = Describe("Worker auto-admission", func() {
 	DescribeTable("When a software CSR reaches the worker it should use the fully passing policy set", func(otherExpression string, otherLimit int32, pendingReason string) {
 		suite := NewServiceTestSuite()
 		suite.Setup()
-		DeferCleanup(suite.Teardown)
+
 		ctx := util.WithOrganizationID(suite.Ctx, suite.OrgID)
 		credential, status := suite.CertificateSigningRequest.CreateCertificateSigningRequest(ctx, suite.OrgID, CreateTestCSR())
 		Expect(status.Code).To(Equal(int32(201)), status.Message)

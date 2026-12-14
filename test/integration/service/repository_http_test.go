@@ -26,7 +26,6 @@ var _ = Describe("Repository device delivery HTTP permissions", func() {
 	It("When authenticated callers read or patch delivery it should enforce roles and mask secrets", func() {
 		suite := NewServiceTestSuite()
 		suite.Setup()
-		DeferCleanup(suite.Teardown)
 
 		provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var role string
@@ -62,9 +61,6 @@ var _ = Describe("Repository device delivery HTTP permissions", func() {
 			UsernameClaim:  lo.ToPtr([]string{"preferred_username"}),
 			RoleAssignment: roles, OrganizationAssignment: organizations,
 		}
-		suite.cfg.KV.Hostname = redisHost
-		suite.cfg.KV.Port = redisPort
-		suite.cfg.KV.Password = redisPassword
 		certStore := filepath.Join(GinkgoT().TempDir(), "certs")
 		Expect(os.MkdirAll(certStore, 0o700)).To(Succeed())
 		suite.cfg.Service.CertStore = certStore

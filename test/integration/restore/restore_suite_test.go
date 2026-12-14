@@ -13,7 +13,6 @@ import (
 	"github.com/flightctl/flightctl/internal/config/ca"
 	"github.com/flightctl/flightctl/internal/consts"
 	icrypto "github.com/flightctl/flightctl/internal/crypto"
-	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/identity"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/restore"
@@ -29,7 +28,6 @@ import (
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/worker_client"
 	fcrypto "github.com/flightctl/flightctl/pkg/crypto"
-	flightlog "github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/flightctl/flightctl/test/integration/integrationstack"
 	testutil "github.com/flightctl/flightctl/test/util"
@@ -42,13 +40,7 @@ import (
 	"gorm.io/gorm"
 )
 
-var (
-	suiteCtx      context.Context
-	redisHost     string
-	redisPort     uint
-	redisPassword domain.SecureString
-	redisCleanup  func()
-)
+var suiteCtx context.Context
 
 func TestRestore(t *testing.T) {
 	RegisterFailHandler(Fail)
@@ -58,17 +50,6 @@ func TestRestore(t *testing.T) {
 var _ = BeforeSuite(func() {
 	suiteCtx = testutil.InitSuiteTracerForGinkgo("Restore Integration Suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
-
-	var err error
-	redisHost, redisPort, redisPassword, redisCleanup, err = testdb.CreateTestRedis(
-		suiteCtx, flightlog.InitLogs())
-	Expect(err).NotTo(HaveOccurred())
-})
-
-var _ = AfterSuite(func() {
-	if redisCleanup != nil {
-		redisCleanup()
-	}
 })
 
 // RestoreTestSuite provides common setup and teardown for restore integration tests.
@@ -130,8 +111,10 @@ func (s *RestoreTestSuite) Setup() {
 	workerClient := worker_client.NewWorkerClient(mockQueueProducer, s.Log)
 	mockQueueProducer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
-	kvStore, err := kvstore.NewKVStore(s.Ctx, s.Log, redisHost, redisPort, redisPassword)
+	s.cfg.KV.Hostname, s.cfg.KV.Port, s.cfg.KV.Password = testutil.StartSpecRedis(s.Ctx, s.Log)
+	kvStore, err := kvstore.NewKVStore(s.Ctx, s.Log, s.cfg.KV.Hostname, s.cfg.KV.Port, s.cfg.KV.Password)
 	Expect(err).ToNot(HaveOccurred())
+	DeferCleanup(kvStore.Close)
 
 	testDirPath := GinkgoT().TempDir()
 	caCfg := ca.NewDefault(testDirPath)

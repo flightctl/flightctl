@@ -22,10 +22,6 @@ var _ = Describe("EnrollmentRequest AwaitingReconnect Integration Tests", func()
 		suite.Setup()
 	})
 
-	AfterEach(func() {
-		suite.Teardown()
-	})
-
 	Context("Device creation from enrollment request with awaitingReconnect annotation", func() {
 		It("should transfer awaitingReconnect annotation and status to device", func() {
 			// Create enrollment request with awaitingReconnect annotation

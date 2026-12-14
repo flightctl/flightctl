@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/pkg/queues"
+	testutil "github.com/flightctl/flightctl/test/util"
 	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -17,13 +18,7 @@ import (
 )
 
 // Redis state polling helpers to replace fixed time.Sleep() calls
-func waitForRedisConsumerGroupReady(ctx context.Context, queueName string, timeout time.Duration) bool {
-	redisClient := redis.NewClient(&redis.Options{
-		Addr:     fmt.Sprintf("%s:%d", redisHost, redisPort),
-		Password: string(redisPassword),
-		DB:       0,
-	})
-	defer redisClient.Close()
+func waitForRedisConsumerGroupReady(ctx context.Context, redisClient *redis.Client, queueName string, timeout time.Duration) bool {
 
 	groupName := queueName + "-group"
 	deadline := time.Now().Add(timeout)
@@ -43,13 +38,7 @@ func waitForRedisConsumerGroupReady(ctx context.Context, queueName string, timeo
 	return false
 }
 
-func waitForRedisFailedMessagesState(ctx context.Context, queueName string, expectedCount int, timeout time.Duration) bool {
-	redisClient := redis.NewClient(&redis.Options{
-		Addr:     fmt.Sprintf("%s:%d", redisHost, redisPort),
-		Password: string(redisPassword),
-		DB:       0,
-	})
-	defer redisClient.Close()
+func waitForRedisFailedMessagesState(ctx context.Context, redisClient *redis.Client, queueName string, expectedCount int, timeout time.Duration) bool {
 
 	failedSetKey := "failed_messages:" + queueName
 	deadline := time.Now().Add(timeout)
@@ -64,13 +53,7 @@ func waitForRedisFailedMessagesState(ctx context.Context, queueName string, expe
 	return false
 }
 
-func waitForRedisInFlightTasksState(ctx context.Context, queueName string, expectedCompleted, expectedIncomplete int, timeout time.Duration) bool {
-	redisClient := redis.NewClient(&redis.Options{
-		Addr:     fmt.Sprintf("%s:%d", redisHost, redisPort),
-		Password: string(redisPassword),
-		DB:       0,
-	})
-	defer redisClient.Close()
+func waitForRedisInFlightTasksState(ctx context.Context, redisClient *redis.Client, queueName string, expectedCompleted, expectedIncomplete int, timeout time.Duration) bool {
 
 	deadline := time.Now().Add(timeout)
 
@@ -102,13 +85,7 @@ func waitForRedisInFlightTasksState(ctx context.Context, queueName string, expec
 	return false
 }
 
-func waitForRedisConsumerStopped(ctx context.Context, queueName string, timeout time.Duration) bool {
-	redisClient := redis.NewClient(&redis.Options{
-		Addr:     fmt.Sprintf("%s:%d", redisHost, redisPort),
-		Password: string(redisPassword),
-		DB:       0,
-	})
-	defer redisClient.Close()
+func waitForRedisConsumerStopped(ctx context.Context, redisClient *redis.Client, queueName string, timeout time.Duration) bool {
 
 	deadline := time.Now().Add(timeout)
 	groupName := queueName + "-group"
@@ -139,11 +116,12 @@ func waitForRedisConsumerStopped(ctx context.Context, queueName string, timeout 
 
 var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 	var (
-		log       *logrus.Logger
-		ctx       context.Context
-		cancel    context.CancelFunc
-		provider  queues.Provider
-		processID string
+		log         *logrus.Logger
+		ctx         context.Context
+		cancel      context.CancelFunc
+		provider    queues.Provider
+		redisClient *redis.Client
+		processID   string
 	)
 
 	BeforeEach(func() {
@@ -154,6 +132,12 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 
 		// Create a Redis provider with a short retry config for testing - this will skip the test if Redis is not available
 		var err error
+		redisHost, redisPort, redisPassword := testutil.StartSpecRedis(ctx, log)
+		redisClient = redis.NewClient(&redis.Options{
+			Addr:     fmt.Sprintf("%s:%d", redisHost, redisPort),
+			Password: redisPassword.Value(),
+		})
+		DeferCleanup(redisClient.Close)
 		provider, err = queues.NewRedisProvider(ctx, log, processID, redisHost, redisPort, redisPassword, queues.RetryConfig{
 			BaseDelay:    100 * time.Millisecond, // Short delays for testing
 			MaxRetries:   3,
@@ -162,39 +146,6 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 		})
 		if err != nil {
 			Skip(fmt.Sprintf("Redis not available, skipping test: %v", err))
-		}
-
-		// Clean up global Redis keys from previous tests
-		redisClient := redis.NewClient(&redis.Options{
-			Addr:     fmt.Sprintf("%s:%d", redisHost, redisPort),
-			Password: string(redisPassword),
-			DB:       0,
-		})
-		defer redisClient.Close()
-
-		// Get all keys that might interfere with tests
-		keys, err := redisClient.Keys(ctx, "*").Result()
-		if err == nil {
-			// Filter for keys we want to clean up
-			var keysToDelete []string
-			for _, key := range keys {
-				// Clean up global keys and any test-related keys
-				if key == "in_flight_tasks" || key == "global_checkpoint" ||
-					strings.HasPrefix(key, "failed_messages:") ||
-					strings.HasPrefix(key, "test-queue-") {
-					keysToDelete = append(keysToDelete, key)
-
-					// Also clean up any consumer groups for test queues
-					if strings.HasPrefix(key, "test-queue-") {
-						groupName := fmt.Sprintf("%s-group", key)
-						// Try to destroy the consumer group (ignore errors if it doesn't exist)
-						redisClient.XGroupDestroy(ctx, key, groupName)
-					}
-				}
-			}
-			if len(keysToDelete) > 0 {
-				redisClient.Del(ctx, keysToDelete...)
-			}
 		}
 	})
 
@@ -314,12 +265,6 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			// Simulate Redis restart: delete the stream (removes stream and consumer group)
-			redisClient := redis.NewClient(&redis.Options{
-				Addr:     fmt.Sprintf("%s:%d", redisHost, redisPort),
-				Password: string(redisPassword),
-				DB:       0,
-			})
-			defer redisClient.Close()
 			delCount, err := redisClient.Del(ctx, queueName).Result()
 			Expect(err).ToNot(HaveOccurred())
 			Expect(delCount).To(BeNumerically(">=", 1), "stream key should have been deleted")
@@ -528,7 +473,7 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 
 			// Poll until both consumers are stopped
 			Eventually(func() bool {
-				return waitForRedisConsumerStopped(ctx, queueName, 1*time.Second)
+				return waitForRedisConsumerStopped(ctx, redisClient, queueName, 1*time.Second)
 			}, 5*time.Second, 100*time.Millisecond).Should(BeTrue())
 
 			// Clean up in proper order
@@ -675,7 +620,7 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 
 			// Poll until failed message is recorded in Redis
 			Eventually(func() bool {
-				return waitForRedisFailedMessagesState(ctx, queueName, 1, 2*time.Second)
+				return waitForRedisFailedMessagesState(ctx, redisClient, queueName, 1, 2*time.Second)
 			}, 5*time.Second, 100*time.Millisecond).Should(BeTrue())
 
 			// Clean up in proper order
@@ -726,7 +671,7 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 			// Poll until Redis failure state is consistent (message should be in failed set)
 			// This is crucial for the retry mechanism to work properly
 			Eventually(func() bool {
-				return waitForRedisFailedMessagesState(ctx, queueName, 1, 2*time.Second)
+				return waitForRedisFailedMessagesState(ctx, redisClient, queueName, 1, 2*time.Second)
 			}, 5*time.Second, 100*time.Millisecond).Should(BeTrue())
 
 			// Create a fresh consumer to receive retried messages BEFORE retry operation
@@ -779,7 +724,7 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 
 			// Poll until consumer group is ready for cleanup
 			Eventually(func() bool {
-				return waitForRedisConsumerGroupReady(ctx, queueName, 1*time.Second)
+				return waitForRedisConsumerGroupReady(ctx, redisClient, queueName, 1*time.Second)
 			}, 3*time.Second, 100*time.Millisecond).Should(BeTrue())
 
 			// Clean up in proper order - producer first, then consumers
@@ -815,7 +760,7 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 
 			// Poll until message appears in the consumer group (indicating it's been read but not completed)
 			Eventually(func() bool {
-				return waitForRedisConsumerGroupReady(ctx, queueName, 500*time.Millisecond)
+				return waitForRedisConsumerGroupReady(ctx, redisClient, queueName, 500*time.Millisecond)
 			}, 2*time.Second, 50*time.Millisecond).Should(BeTrue())
 
 			// Wait a bit longer to ensure the message is actually timed out
@@ -835,7 +780,7 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 			// Stop consumer gracefully
 			consumerCancel()
 			Eventually(func() bool {
-				return waitForRedisConsumerStopped(ctx, queueName, 1*time.Second)
+				return waitForRedisConsumerStopped(ctx, redisClient, queueName, 1*time.Second)
 			}, 3*time.Second, 100*time.Millisecond).Should(BeTrue())
 
 			// Clean up in proper order
@@ -882,13 +827,13 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 
 			// Wait for message processing and failure to be recorded
 			Eventually(func() bool {
-				return waitForRedisFailedMessagesState(ctx, queueName, 1, 2*time.Second)
+				return waitForRedisFailedMessagesState(ctx, redisClient, queueName, 1, 2*time.Second)
 			}, 5*time.Second, 100*time.Millisecond).Should(BeTrue())
 
 			// Stop consumer before retry operations
 			consumerCancel()
 			Eventually(func() bool {
-				return waitForRedisConsumerStopped(ctx, queueName, 1*time.Second)
+				return waitForRedisConsumerStopped(ctx, redisClient, queueName, 1*time.Second)
 			}, 3*time.Second, 100*time.Millisecond).Should(BeTrue())
 
 			// Retry failed messages with custom config (very short delays for testing)
@@ -952,7 +897,7 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 
 			// Wait for failure to be recorded in Redis BEFORE cancelling consumer
 			Eventually(func() bool {
-				return waitForRedisFailedMessagesState(ctx, queueName, 1, 2*time.Second)
+				return waitForRedisFailedMessagesState(ctx, redisClient, queueName, 1, 2*time.Second)
 			}, 5*time.Second, 100*time.Millisecond).Should(BeTrue())
 
 			// Now stop consumer
@@ -988,13 +933,13 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 
 			// Wait for message processing and failure to be recorded
 			Eventually(func() bool {
-				return waitForRedisFailedMessagesState(ctx, queueName, 1, 2*time.Second)
+				return waitForRedisFailedMessagesState(ctx, redisClient, queueName, 1, 2*time.Second)
 			}, 5*time.Second, 100*time.Millisecond).Should(BeTrue())
 
 			// Stop consumer before retry operations
 			consumerCancel()
 			Eventually(func() bool {
-				return waitForRedisConsumerStopped(ctx, queueName, 1*time.Second)
+				return waitForRedisConsumerStopped(ctx, redisClient, queueName, 1*time.Second)
 			}, 3*time.Second, 100*time.Millisecond).Should(BeTrue())
 
 			// Use very short delays and low max retries for quick testing
@@ -1134,7 +1079,7 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 			// Wait for in-flight tasks to be properly tracked using polling helper
 			// We expect 3 tasks: 2 completed (message0, message2) and 1 incomplete (message1)
 			Eventually(func() bool {
-				return waitForRedisInFlightTasksState(ctx, queueName, 2, 1, 2*time.Second)
+				return waitForRedisInFlightTasksState(ctx, redisClient, queueName, 2, 1, 2*time.Second)
 			}, 5*time.Second, 100*time.Millisecond).Should(BeTrue())
 
 			// Set initial checkpoint to zero to enable advancement
@@ -1201,7 +1146,7 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 
 			// Poll until failed message is recorded in Redis
 			Eventually(func() bool {
-				return waitForRedisFailedMessagesState(ctx, queueName, 1, 1*time.Second)
+				return waitForRedisFailedMessagesState(ctx, redisClient, queueName, 1, 1*time.Second)
 			}, 3*time.Second, 50*time.Millisecond).Should(BeTrue())
 
 			// Run retry - this should mark the task as permanently failed and completed
@@ -1214,7 +1159,7 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 			// Stop consumer before checkpoint operations to avoid race conditions
 			consumerCancel()
 			Eventually(func() bool {
-				return waitForRedisConsumerStopped(ctx, queueName, 1*time.Second)
+				return waitForRedisConsumerStopped(ctx, redisClient, queueName, 1*time.Second)
 			}, 3*time.Second, 100*time.Millisecond).Should(BeTrue())
 
 			// Set initial checkpoint to zero to enable advancement
@@ -1293,7 +1238,7 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 
 			// Wait for Redis state to be consistent (all completions and failures recorded)
 			Eventually(func() bool {
-				return waitForRedisInFlightTasksState(ctx, queueName, 3, 1, 2*time.Second)
+				return waitForRedisInFlightTasksState(ctx, redisClient, queueName, 3, 1, 2*time.Second)
 			}, 5*time.Second, 100*time.Millisecond).Should(BeTrue())
 
 			// Stop consumer to avoid race conditions with checkpoint operations
@@ -1301,7 +1246,7 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 
 			// Poll until consumer is fully stopped and Redis state is consistent
 			Eventually(func() bool {
-				return waitForRedisConsumerStopped(ctx, queueName, 1*time.Second)
+				return waitForRedisConsumerStopped(ctx, redisClient, queueName, 1*time.Second)
 			}, 5*time.Second, 100*time.Millisecond).Should(BeTrue())
 
 			// Set initial checkpoint to zero to enable advancement
@@ -1380,7 +1325,7 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 
 			// Poll until Redis state is consistent before checkpoint operations
 			Eventually(func() bool {
-				return waitForRedisConsumerGroupReady(ctx, queueName, 1*time.Second)
+				return waitForRedisConsumerGroupReady(ctx, redisClient, queueName, 1*time.Second)
 			}, 3*time.Second, 100*time.Millisecond).Should(BeTrue())
 
 			// Set initial checkpoint to zero to enable advancement
@@ -1427,7 +1372,7 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 
 			// Poll until Redis state is consistent before checkpoint operations
 			Eventually(func() bool {
-				return waitForRedisConsumerGroupReady(ctx, queueName, 1*time.Second)
+				return waitForRedisConsumerGroupReady(ctx, redisClient, queueName, 1*time.Second)
 			}, 3*time.Second, 100*time.Millisecond).Should(BeTrue())
 
 			// Try to advance checkpoint again

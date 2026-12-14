@@ -2,7 +2,7 @@
 // testcontainers used by integration tests. Host ports are assigned by the runtime (ephemeral);
 // tests resolve them via PublishedTCPPort which queries podman/docker port.
 // Redis is NOT part of the shared stack - each test suite creates its own ephemeral Redis
-// via testdb.CreateTestRedis() to enable parallel test execution.
+// via testutil.StartSpecRedis() to isolate test state.
 package integrationstack
 
 import (
@@ -240,7 +240,7 @@ func integrationStackCredentialMismatch(ctx context.Context, postgresMaster stri
 // If both containers are running and Postgres credentials match FLIGHTCTL_* env, skips container start.
 // Migrations are run with a file lock to prevent parallel test suites from deadlocking on CREATE INDEX.
 // If credentials differ from running containers, removes them so init SQL applies.
-// Note: Redis is NOT started here - each test suite creates its own ephemeral Redis via testdb.CreateTestRedis().
+// Redis is provisioned by the specs that use it.
 func EnsureRunning(ctx context.Context) error {
 	EnsureTestEncryption(logrus.StandardLogger())
 	if err := ensureContainersRunning(ctx); err != nil {

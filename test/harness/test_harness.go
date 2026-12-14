@@ -25,7 +25,6 @@ import (
 	"github.com/flightctl/flightctl/internal/identity"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/org"
-	"github.com/flightctl/flightctl/internal/rendered"
 	certificatesigningrequestservice "github.com/flightctl/flightctl/internal/service/certificatesigningrequest"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	enrollmentrequestservice "github.com/flightctl/flightctl/internal/service/enrollmentrequest"
@@ -78,9 +77,6 @@ type TestHarness struct {
 	oidcProvider         *api.OIDCProviderSpec
 
 	// Redis connection params (must be set via WithRedis for ephemeral Redis isolation)
-	redisHost     string
-	redisPort     uint
-	redisPassword domain.SecureString
 
 	// attributes for the test harness
 	Context     context.Context
@@ -180,23 +176,11 @@ func WithoutAutoStartAgent() TestHarnessOption {
 	}
 }
 
-// WithRedis sets the Redis connection parameters for the test harness.
-// This is required for parallel test execution where each suite has its own ephemeral Redis.
-// Call testdb.CreateTestRedis() in BeforeSuite and pass the connection params here.
-func WithRedis(host string, port uint, password domain.SecureString) TestHarnessOption {
-	return func(h *TestHarness) {
-		h.redisHost = host
-		h.redisPort = port
-		h.redisPassword = password
-	}
-}
-
 // NewTestHarness creates a new test harness and returns a new test harness
 // The test harness can be used from testing code to interact with a
 // set of agent/server/store instances.
 // It provides the necessary elements to perform tests against the agent and server.
-// IMPORTANT: For parallel test execution, you MUST pass WithRedis() with connection params
-// from testdb.CreateTestRedis() called in your suite's BeforeSuite.
+// Each harness owns its Postgres database and Redis instance.
 func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandler func(error), opts ...TestHarnessOption) (*TestHarness, error) {
 	err := makeTestDirs(testDirPath, []string{"/etc/flightctl/certs", "/etc/issue.d/", "/var/lib/flightctl/", "/proc/net"})
 	if err != nil {
@@ -210,17 +194,12 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 		return nil, fmt.Errorf("NewTestHarness: %w", err)
 	}
 
-	// Create a temporary harness to collect options (we need Redis params before creating KV store)
+	// Collect options that configure the servers before starting them.
 	tempHarness := &TestHarness{}
 	for _, o := range opts {
 		if o != nil {
 			o(tempHarness)
 		}
-	}
-
-	// Validate that Redis params were provided (required for parallel test isolation)
-	if tempHarness.redisHost == "" || tempHarness.redisPort == 0 {
-		return nil, fmt.Errorf("NewTestHarness: Redis connection params required - call testdb.CreateTestRedis() in BeforeSuite and pass WithRedis(host, port, password)")
 	}
 
 	serverCfg := *config.NewDefault()
@@ -232,10 +211,11 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 	serverLog.SetOutput(os.Stdout)
 
 	// create store using template cloning (faster than running migrations)
-	_, dbName, db, err := testdb.CreateTestDB(ctx, serverLog, "", store.InitDB)
+	dbCfg, dbName, db, err := testdb.CreateTestDB(ctx, serverLog, "", store.InitDB)
 	if err != nil {
 		return nil, fmt.Errorf("NewTestHarness: CreateTestDB: %w", err)
 	}
+	DeferCleanup(func() error { return testdb.DeleteTestDB(context.Background(), serverLog, dbCfg, db, dbName) })
 	deviceStore := devicestore.NewDeviceStore(db, serverLog.WithField("pkg", "device-store"))
 	fleetStore := fleetstore.NewFleetStore(db, serverLog.WithField("pkg", "fleet-store"))
 	enrollmentRequestStore := enrollmentrequeststore.NewEnrollmentRequestStore(db, serverLog.WithField("pkg", "enrollmentrequest-store"))
@@ -243,10 +223,7 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 	eventStore := eventstore.NewEventStore(db, serverLog.WithField("pkg", "event-store"))
 	serverCfg.Database.Name = dbName
 
-	// Apply Redis params from options to server config
-	serverCfg.KV.Hostname = tempHarness.redisHost
-	serverCfg.KV.Port = tempHarness.redisPort
-	serverCfg.KV.Password = tempHarness.redisPassword
+	serverCfg.KV.Hostname, serverCfg.KV.Port, serverCfg.KV.Password = testutil.StartSpecRedis(ctx, serverLog)
 
 	// create certs
 	serverCfg.Service.CertStore = filepath.Join(testDirPath, "etc", "flightctl", "certs")
@@ -273,21 +250,13 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 
 	provider := testutil.NewTestProvider(serverLog)
 
-	// Create KV store using Redis params from options (ephemeral per-suite Redis)
 	kvStore, err := kvstore.NewKVStore(ctx, serverLog, serverCfg.KV.Hostname, serverCfg.KV.Port, serverCfg.KV.Password)
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("NewTestHarness: failed to create KV store: %w", err)
 	}
-	// Use a short rendered wait timeout so the ConflictPaused test is stable: when the agent is
-	// already in GetRenderedDevice (blocked in WaitForNewVersion) as the test sets the KV key,
-	// that request returns after this timeout; the agent's next poll (minPollDelay 5s later) then
-	// sees the key and gets 200+ConflictPaused. With 2s we get 2+5+2 ≤ 10s within the test timeout.
-	if err := rendered.Bus.Initialize(ctx, kvStore, provider, 2*time.Second, serverLog); err != nil {
-		kvStore.Close()
-		cancel()
-		return nil, fmt.Errorf("NewTestHarness: failed to initialize rendered bus: %w", err)
-	}
+	// Bound the agent's long poll so it can observe a test's KV writes within the spec timeout.
+	serverCfg.Service.RenderedWaitTimeout = util.Duration(2 * time.Second)
 
 	ctrl := gomock.NewController(GinkgoT())
 	mockK8sClient := k8sclient.NewMockK8SClient(ctrl)
@@ -392,9 +361,6 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 		// Copy option values from tempHarness (options were already applied above)
 		vulnerabilityEnabled: tempHarness.vulnerabilityEnabled,
 		skipAutoStart:        tempHarness.skipAutoStart,
-		redisHost:            tempHarness.redisHost,
-		redisPort:            tempHarness.redisPort,
-		redisPassword:        tempHarness.redisPassword,
 	}
 
 	// Re-apply options that modify agentConfig (tempHarness.agentConfig is nil since agentConfig is created later)
@@ -451,6 +417,7 @@ func (h *TestHarness) Cleanup() {
 	}
 	// unset env var for the test dir path
 	os.Unsetenv(agent_config.TestRootDirEnvKey)
+	h.KVStore.Close()
 	h.ctrl.Finish()
 }
 

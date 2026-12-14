@@ -196,6 +196,11 @@ func (s *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	defer kvStore.Close()
+	versions, err := rendered.NewVersionManager(ctx, kvStore, s.queuesProvider, time.Duration(s.cfg.Service.RenderedWaitTimeout), s.log)
+	if err != nil {
+		return fmt.Errorf("initialize rendered version manager: %w", err)
+	}
 	workerClient := worker_client.NewWorkerClient(publisher, s.log, worker_client.WithDeltaPublisher(deltaPublisher), worker_client.WithLabelSyncPublisher(labelSyncPublisher))
 
 	s.log.Println("Initializing API server")
@@ -229,7 +234,7 @@ func (s *Server) Run(ctx context.Context) error {
 		repositoryservice.NewServiceHandler(repositoryStore, eventsSvc, s.log))
 	deviceSvc := deviceservice.WrapWithTracing(
 		deviceservice.NewDeviceServiceHandler(deviceStore, catalogStore, fleetStore, eventsSvc, kvStore, s.cfg.Service.BaseAgentEndpointUrl, s.log,
-			deviceservice.WithRepositoryGetter(repositorySvc.GetRepository), deviceservice.WithApprovedDescriptorProvider(updaterProvider)))
+			deviceservice.WithRepositoryGetter(repositorySvc.GetRepository), deviceservice.WithApprovedDescriptorProvider(updaterProvider), deviceservice.WithRenderedVersions(versions)))
 	fleetSvc := fleetservice.WrapWithTracing(
 		fleetservice.NewServiceHandler(fleetStore, catalogStore, eventsSvc, s.log,
 			fleetservice.WithRepositoryGetter(repositorySvc.GetRepository), fleetservice.WithApprovedDescriptorProvider(updaterProvider)))
@@ -493,7 +498,7 @@ func (s *Server) Run(ctx context.Context) error {
 			RateLimitScopeGeneral,
 		)
 
-		consoleSessionManager := console.NewConsoleSessionManager(deviceSvc, s.log, s.consoleEndpointReg, rendered.Bus.Instance())
+		consoleSessionManager := console.NewConsoleSessionManager(deviceSvc, s.log, s.consoleEndpointReg, versions)
 		ws := transportv1beta1.NewWebsocketHandler(s.ca, s.log, consoleSessionManager)
 		ws.RegisterRoutes(r)
 	})
@@ -501,15 +506,21 @@ func (s *Server) Run(ctx context.Context) error {
 	handler := otelhttp.NewHandler(router, "http-server", otelhttp.WithServerName(s.cfg.Service.Address))
 	srv := fcmiddleware.NewHTTPServer(handler, s.log, s.cfg.Service.Address, s.cfg)
 
+	serveCtx, cancelServe := context.WithCancel(ctx)
+	done := make(chan struct{})
+	defer func() {
+		cancelServe()
+		<-done
+	}()
 	go func() {
-		<-ctx.Done()
-		s.log.Println("Shutdown signal received:", ctx.Err())
+		defer close(done)
+		<-serveCtx.Done()
+		s.log.Println("Shutdown signal received:", serveCtx.Err())
 		ctxTimeout, cancel := context.WithTimeout(context.Background(), GracefulShutdownTimeout)
 		defer cancel()
 
 		srv.SetKeepAlivesEnabled(false)
 		_ = srv.Shutdown(ctxTimeout)
-		kvStore.Close()
 		s.queuesProvider.Stop()
 		s.queuesProvider.Wait()
 	}()

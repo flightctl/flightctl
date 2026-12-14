@@ -38,10 +38,6 @@ var _ = Describe("EnrollmentRequest EnrollmentHooks Integration", func() {
 		ctx = approvalContext(suite)
 	})
 
-	AfterEach(func() {
-		suite.Teardown()
-	})
-
 	Context("Approve with notify policy", func() {
 		It("When approving with controlPlaneActions it should set EnrollmentHooks=False/NotifyPending and write secrets", func() {
 			By("creating a policy with bearer token actions")

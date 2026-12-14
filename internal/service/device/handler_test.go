@@ -1056,10 +1056,6 @@ func TestDecommissionDevice(t *testing.T) {
 	})
 }
 
-// TestUpdateRenderedDevice covers the "no change in rendered version" path only. The
-// changed-version path additionally calls rendered.Bus.Instance().StoreAndNotify, a
-// process-global singleton that requires integration-level initialization (see
-// test/integration/service/device_test.go); exercising it here would not be hermetic.
 func TestUpdateRenderedDevice(t *testing.T) {
 	st, _, svc := newTestHandler()
 	ctx := context.Background()
@@ -1671,8 +1667,7 @@ func TestGetRenderedDevice(t *testing.T) {
 	orgId := uuid.New()
 	_, err := st.device.Create(ctx, orgId, &domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr("foo")}}, nil)
 	require.NoError(t, err)
-	// Non-agent caller with no KnownRenderedVersion: skips the healthchecker/rendered.Bus
-	// global singletons entirely, exercising only the store round-trip.
+	// A non-agent caller without a known version reads the stored render directly.
 	result, status := svc.GetRenderedDevice(ctx, orgId, "foo", domain.GetRenderedDeviceParams{})
 	require.Equal(t, int32(http.StatusOK), status.Code)
 	require.Equal(t, "foo", lo.FromPtr(result.Metadata.Name))
@@ -1873,7 +1868,7 @@ func TestGetRenderedDevice_EnrollmentHooksGate(t *testing.T) {
 			_, err := st.device.Create(ctx, orgId, &device, nil)
 			require.NoError(t, err)
 
-			// Non-agent caller: skips healthchecker/rendered.Bus singletons
+			// Non-agent caller: skips heartbeat collection and the rendered version wait
 			result, status := svc.GetRenderedDevice(ctx, orgId, "gate-test", domain.GetRenderedDeviceParams{})
 			require.Equal(t, tt.wantCode, status.Code)
 			require.Equal(t, 1, st.device.getRenderedCalls)

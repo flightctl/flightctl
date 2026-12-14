@@ -16,10 +16,6 @@ var _ = Describe("EnrollmentHookPolicy service", func() {
 		suite.Setup()
 	})
 
-	AfterEach(func() {
-		suite.Teardown()
-	})
-
 	It("When creating and getting a policy it should succeed", func() {
 		policy := newServiceEnrollmentHookPolicy()
 		result, status := suite.EnrollmentHookPolicy.CreateEnrollmentHookPolicy(suite.Ctx, suite.OrgID, policy)

@@ -46,7 +46,10 @@ jobs:
       - name: Running integration tests
         if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
         run: |
-          make integration-test INTEGRATION_PROCS=4
+          # Start with the failing seed and use a different seed on each rerun.
+          seed=$((1797019095 + GITHUB_RUN_ATTEMPT - 1))
+          make integration-test INTEGRATION_PROCS=4 \
+            INTEGRATION_GINKGO_ARGS="--output-interceptor-mode=none --show-node-events --seed=${seed}"
         env:
           DISABLE_FIPS: true
 

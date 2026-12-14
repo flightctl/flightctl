@@ -55,6 +55,7 @@ var _ = Describe("DeviceConnection", func() {
 		fleetStore := fleetstore.NewFleetStore(db, log.WithField("pkg", "fleet-store"))
 		eventStore := eventstore.NewEventStore(db, log.WithField("pkg", "event-store"))
 		ctrl = gomock.NewController(GinkgoT())
+		redisHost, redisPort, redisPassword := testutil.StartSpecRedis(ctx, log)
 		kvStore, err = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
 		workerClient = worker_client.NewMockWorkerClient(ctrl)
 		Expect(err).ToNot(HaveOccurred())

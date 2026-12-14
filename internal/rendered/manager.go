@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/internal/kvstore"
-	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -29,30 +28,14 @@ type VersionManager struct {
 	log                 logrus.FieldLogger
 }
 
-type BusType struct {
-	util.Singleton[VersionManager]
-}
-
-func (b *BusType) Initialize(ctx context.Context,
-	kvStore kvstore.KVStore,
-	provider queues.Provider,
-	renderedWaitTimeout time.Duration,
-	log logrus.FieldLogger) error {
-	vm, err := newVersionManager(ctx, kvStore, provider, renderedWaitTimeout, log)
-	if err != nil {
-		return err
-	}
-	_ = b.GetOrInit(vm)
-	return nil
-}
-
-var Bus BusType
-
-func newVersionManager(ctx context.Context,
+func NewVersionManager(ctx context.Context,
 	kvStore kvstore.KVStore,
 	provider queues.Provider,
 	renderedWaitTimeout time.Duration,
 	log logrus.FieldLogger) (*VersionManager, error) {
+	if kvStore == nil || provider == nil {
+		return nil, fmt.Errorf("rendered version manager requires a KV store and queue provider")
+	}
 	broadcaster, err := NewBroadcaster(ctx, provider)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create publisher for rendered version: %v", err)
@@ -181,10 +164,6 @@ func (m *VersionManager) ClearConsoleNotification(ctx context.Context, orgId uui
 func (m *VersionManager) NotifyEnrollmentHooks(ctx context.Context, orgId uuid.UUID, name string) error {
 	if name == "" {
 		return fmt.Errorf("device name is required to notify enrollment hooks")
-	}
-	if m.broadcaster == nil {
-		// Bus not initialized (e.g. unit tests); nothing to publish.
-		return nil
 	}
 	return m.broadcaster.Publish(ctx, orgId, name, Notification{Type: NotificationTypeEnrollmentHooks})
 }

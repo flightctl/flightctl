@@ -22,10 +22,6 @@ var _ = Describe("Device status PATCH immutability", func() {
 		suite.Setup()
 	})
 
-	AfterEach(func() {
-		suite.Teardown()
-	})
-
 	// newUnionSpec builds a spec that exercises the generated oneOf types. Those keep
 	// their payload in an unexported json.RawMessage field, so the exact bytes a spec
 	// was decoded from survive in memory. Postgres returns jsonb with a space after

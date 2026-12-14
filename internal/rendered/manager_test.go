@@ -417,11 +417,6 @@ func TestNotifyEnrollmentHooks_PublishesNotification(t *testing.T) {
 	assert.Equal(t, NotificationTypeEnrollmentHooks, last.Type)
 }
 
-func TestNotifyEnrollmentHooks_NilBroadcasterIsNoop(t *testing.T) {
-	vm := &VersionManager{}
-	require.NoError(t, vm.NotifyEnrollmentHooks(context.Background(), uuid.New(), "dev"))
-}
-
 func TestWaitForEnrollmentHooksNotification_UnblocksViaConsumeHandler(t *testing.T) {
 	kv := newFakeKVStore()
 	vm := newTestVersionManager(kv, &recordingPublisher{})

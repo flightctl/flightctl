@@ -48,6 +48,8 @@ type DeviceServiceHandler struct {
 	callEventCallback store.EventCallbackCaller
 	policyCatalog     *catalogservice.Service
 	policyHub         *rendered.FirmwarePolicyHub
+	renderedVersions  *rendered.VersionManager
+	healthchecks      *healthchecker.Healthchecker
 	policyWait        time.Duration
 	descriptors       common.ApprovedDescriptorProvider
 	getRepository     common.RepositoryGetter
@@ -73,6 +75,16 @@ func WithRepositoryGetter(getRepository common.RepositoryGetter) HandlerOption {
 	return func(h *DeviceServiceHandler) {
 		h.getRepository = getRepository
 	}
+}
+
+// WithRenderedVersions enables rendered device and enrollment hook notifications.
+func WithRenderedVersions(versions *rendered.VersionManager) HandlerOption {
+	return func(h *DeviceServiceHandler) { h.renderedVersions = versions }
+}
+
+// WithHealthchecks enables heartbeat collection on agent polls.
+func WithHealthchecks(healthchecks *healthchecker.Healthchecker) HandlerOption {
+	return func(h *DeviceServiceHandler) { h.healthchecks = healthchecks }
 }
 
 // NewDeviceServiceHandler creates a new DeviceServiceHandler instance.
@@ -1026,17 +1038,19 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 	)
 
 	if _, isAgent = ctx.Value(consts.AgentCtxKey).(string); isAgent {
-		if err := healthchecker.HealthChecks.Instance().Add(ctx, orgId, name); err != nil {
-			h.log.WithError(err).Errorf("failed to add healthcheck to device %s", name)
-			return nil, false, domain.StatusInternalServerError(fmt.Sprintf("failed to add healthcheck to device %s: %v", name, err))
+		if h.healthchecks != nil {
+			if err := h.healthchecks.Add(ctx, orgId, name); err != nil {
+				h.log.WithError(err).Errorf("failed to add healthcheck to device %s", name)
+				return nil, false, domain.StatusInternalServerError(fmt.Sprintf("failed to add healthcheck to device %s: %v", name, err))
+			}
 		}
 
 		// Process awaiting reconnect annotation if present and KV store contains the awaiting reconnection key
 		processedAwaitReconnect = h.processAwaitingReconnectIfNeeded(ctx, orgId, name, params.KnownRenderedVersion)
 	}
 
-	if params.KnownRenderedVersion != nil && !processedAwaitReconnect {
-		n, gotNotification, err := rendered.Bus.Instance().WaitForNotification(ctx, orgId, name, *params.KnownRenderedVersion)
+	if params.KnownRenderedVersion != nil && !processedAwaitReconnect && h.renderedVersions != nil {
+		n, gotNotification, err := h.renderedVersions.WaitForNotification(ctx, orgId, name, *params.KnownRenderedVersion)
 		if err != nil {
 			h.log.Errorf("GetRenderedDevice %s/%s: failed to wait for notification: %v", orgId, name, err)
 			return nil, false, domain.StatusInternalServerError(fmt.Sprintf("failed to wait for notification: %v", err))
@@ -1109,7 +1123,7 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 		// we set the new version in the KV store. An empty kvRenderedVersion means the key is
 		// missing (e.g. the KV store was restarted without persistence); it must be restored
 		// too, otherwise every long-poll returns immediately with the full rendered device.
-		if err = rendered.Bus.Instance().StoreAndNotify(ctx, orgId, name, newVersion); err != nil {
+		if err = h.renderedVersions.StoreAndNotify(ctx, orgId, name, newVersion); err != nil {
 			h.log.Errorf("GetRenderedDevice %s/%s: failed to set rendered version in kvstore: %v", orgId, name, err)
 		}
 	}
@@ -1166,7 +1180,7 @@ func renderedConsoleNotificationResponse(device *domain.Device) *domain.Device {
 }
 
 func (h *DeviceServiceHandler) clearConsoleNotification(ctx context.Context, orgId uuid.UUID, name string) {
-	if err := rendered.Bus.Instance().ClearConsoleNotification(ctx, orgId, name); err != nil {
+	if err := h.renderedVersions.ClearConsoleNotification(ctx, orgId, name); err != nil {
 		h.log.Warnf("GetRenderedDevice %s/%s: failed to clear console notification: %v", orgId, name, err)
 	}
 }
@@ -1574,12 +1588,17 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 	if blockedMessage != "" {
 		return domain.NewFailureStatus(http.StatusConflict, unsupportedCapabilitiesReason, blockedMessage)
 	}
-	if renderedVersion != "" {
-		if err := rendered.Bus.Instance().StoreAndNotify(ctx, orgId, name, renderedVersion); err != nil {
-			h.log.Errorf("Failed to publish rendered device %s/%s: %v", orgId, name, err)
-		}
-	}
+	h.publishRenderedVersion(ctx, orgId, name, renderedVersion)
 	return domain.StatusOK()
+}
+
+func (h *DeviceServiceHandler) publishRenderedVersion(ctx context.Context, orgId uuid.UUID, name, version string) {
+	if version == "" || h.renderedVersions == nil {
+		return
+	}
+	if err := h.renderedVersions.StoreAndNotify(ctx, orgId, name, version); err != nil {
+		h.log.Errorf("Failed to publish rendered device %s/%s: %v", orgId, name, err)
+	}
 }
 
 func shouldPublishRenderedDevice(device *domain.Device, recovering, forceUpdate, capabilityRecheck bool) bool {
@@ -1624,13 +1643,9 @@ func (h *DeviceServiceHandler) setServiceConditions(ctx context.Context, orgId u
 	}
 	if result != nil {
 		h.diffAndEmitConditionEvents(ctx, orgId, result, oldConditions, newConditions)
-		if enrollmentHooksConditionChanged(oldConditions, newConditions) {
-			// Use Load() so unit/integration tests that never Initialize the
-			// Bus do not plant an empty singleton that blocks later Initialize.
-			if vm := rendered.Bus.Load(); vm != nil {
-				if err := vm.NotifyEnrollmentHooks(ctx, orgId, name); err != nil {
-					h.log.Errorf("Failed to notify enrollment hooks watchers for device %s/%s: %v", orgId, name, err)
-				}
+		if h.renderedVersions != nil && enrollmentHooksConditionChanged(oldConditions, newConditions) {
+			if err := h.renderedVersions.NotifyEnrollmentHooks(ctx, orgId, name); err != nil {
+				h.log.Errorf("Failed to notify enrollment hooks watchers for device %s/%s: %v", orgId, name, err)
 			}
 		}
 	}

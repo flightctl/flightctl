@@ -113,6 +113,7 @@ var _ = Describe("Device label reconciliation worker", func() {
 		labelSyncProducer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 		workerClient := worker_client.NewWorkerClient(producer, log, worker_client.WithLabelSyncPublisher(labelSyncProducer))
 		eventsSvc = events.NewServiceHandler(eventStore, workerClient, log)
+		redisHost, redisPort, redisPassword := testutil.StartSpecRedis(ctx, log)
 		kvStoreInst, err = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
 		Expect(err).NotTo(HaveOccurred())
 		deviceSvc = deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventsSvc, kvStoreInst, "", log)

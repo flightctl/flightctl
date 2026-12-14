@@ -36,10 +36,6 @@ var _ = Describe("Persisted creation timestamps", func() {
 			events.NewServiceHandler(suite.EventStore, suite.workerClient, suite.Log), suite.Log, "", "")
 	})
 
-	AfterEach(func() {
-		suite.Teardown()
-	})
-
 	It("When signing a fresh CSR it should persist approval and issuance without a false incarnation conflict", func() {
 		request := CreateTestCSR()
 		created, status := service.CreateCertificateSigningRequest(suite.Ctx, suite.OrgID, request)

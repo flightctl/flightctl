@@ -99,21 +99,16 @@ var _ = Describe("Status Updater Integration Tests", func() {
 		_, _, err = repositoryStore.Update(ctx, orgID, outputRepo)
 		Expect(err).ToNot(HaveOccurred())
 
-		// Setup Redis KVStore (skip test if Redis not available)
-		var kvErr error
-		kvStoreInst, kvErr = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
-		if kvErr != nil {
-			Skip(fmt.Sprintf("Redis not available, skipping test: %v", kvErr))
-		}
+		cfg.KV.Hostname, cfg.KV.Port, cfg.KV.Password = testutilpkg.StartSpecRedis(ctx, log)
+		kvStoreInst, err = kvstore.NewKVStore(ctx, log, cfg.KV.Hostname, cfg.KV.Port, cfg.KV.Password)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(kvStoreInst.Close)
 
 		// Create imagebuilder service with kvStore
 		imageBuilderService = service.NewService(ctx, cfg, imageBuilderStore, catalogSvc, repositorySvc, events.NewServiceHandler(eventStore, nil, log), nil, kvStoreInst, log)
 	})
 
 	AfterEach(func() {
-		if kvStoreInst != nil {
-			kvStoreInst.Close()
-		}
 		Expect(testdb.DeleteTestDB(ctx, log, cfg, db, dbName)).To(Succeed())
 	})
 

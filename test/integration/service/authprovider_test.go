@@ -30,10 +30,6 @@ var _ = Describe("AuthProvider Service Integration Tests", func() {
 		orgId = store.NullOrgId // Use the same orgId as the service
 	})
 
-	AfterEach(func() {
-		suite.Teardown()
-	})
-
 	// Helper function to get events for a specific Auth provider
 	getEventsForAuthProvider := func(orgId uuid.UUID, providerName string) []api.Event {
 		// Use field selector to filter events by involved object name and kind

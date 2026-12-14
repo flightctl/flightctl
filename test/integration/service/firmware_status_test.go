@@ -189,10 +189,6 @@ var _ = Describe("Firmware status writes at the write boundary", func() {
 		Expect(status.Code).To(Equal(int32(http.StatusCreated)), status.Message)
 	})
 
-	AfterEach(func() {
-		suite.Teardown()
-	})
-
 	stored := func() *api.Device {
 		device, err := devStore.Get(ctx, orgId, deviceName)
 		Expect(err).ToNot(HaveOccurred())

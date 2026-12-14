@@ -74,7 +74,6 @@ var _ = Describe("VmApplicationRender", func() {
 		mockQueueProducer *queues.MockQueueProducer
 		ctrl              *gomock.Controller
 		kvStoreInst       kvstore.KVStore
-		queuesProvider    queues.Provider
 		deviceName        string
 	)
 
@@ -98,19 +97,20 @@ var _ = Describe("VmApplicationRender", func() {
 		mockQueueProducer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 		workerClient = worker_client.NewWorkerClient(mockQueueProducer, log)
 
+		redisHost, redisPort, redisPassword := testutil.StartSpecRedis(ctx, log)
 		kvStoreInst, err = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
 		Expect(err).ToNot(HaveOccurred())
 		eventsSvc := events.NewServiceHandler(eventStore, workerClient, log)
-		deviceSvc = deviceservice.NewDeviceServiceHandler(newDeviceStore, nil, newFleetStore, eventsSvc, kvStoreInst, "", log)
+		DeferCleanup(kvStoreInst.Close)
+		processID := fmt.Sprintf("vm-render-test-%s", uuid.New().String())
+		queuesProvider, err := queues.NewRedisProvider(ctx, log, processID, redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { queuesProvider.Stop(); queuesProvider.Wait() })
+		versions, err := rendered.NewVersionManager(ctx, kvStoreInst, queuesProvider, 10*time.Second, log)
+		Expect(err).NotTo(HaveOccurred())
+		deviceSvc = deviceservice.NewDeviceServiceHandler(newDeviceStore, nil, newFleetStore, eventsSvc, kvStoreInst, "", log, deviceservice.WithRenderedVersions(versions))
 		repositorySvc = repositoryservice.NewServiceHandler(repositoryStore, eventsSvc, log)
 
-		if queuesProvider == nil {
-			processID := fmt.Sprintf("vm-render-test-%s", uuid.New().String())
-			queuesProvider, err = queues.NewRedisProvider(ctx, log, processID, redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
-			Expect(err).ToNot(HaveOccurred())
-			err = rendered.Bus.Initialize(ctx, kvStoreInst, queuesProvider, 10*time.Second, log)
-			Expect(err).ToNot(HaveOccurred())
-		}
 	})
 
 	AfterEach(func() {

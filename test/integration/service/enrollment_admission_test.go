@@ -140,7 +140,6 @@ var _ = Describe("Enrollment admission", func() {
 		record.Generation = lo.ToPtr(int64(1))
 		Expect(suite.DB.WithContext(suite.Ctx).Create(record).Error).To(Succeed())
 	})
-	AfterEach(func() { suite.Teardown() })
 	create := func() *domain.EnrollmentRequest {
 		request := CreateTestER()
 		request.Status = &domain.EnrollmentRequestStatus{EnrollmentCertificateName: &credentialName, Conditions: []domain.Condition{}}

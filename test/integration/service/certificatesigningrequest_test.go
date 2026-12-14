@@ -33,10 +33,6 @@ var _ = Describe("CertificateSigningRequest Integration Tests", func() {
 		suite.Setup()
 	})
 
-	AfterEach(func() {
-		suite.Teardown()
-	})
-
 	// PATCH /api/v1/certificatesigningrequests/{name}
 	Context("Patch CSR operations", func() {
 		DescribeTable("should handle patch operations correctly", func(patch api.PatchRequest, patchedMatcher types.GomegaMatcher, statusMatcher types.GomegaMatcher) {
@@ -552,10 +548,6 @@ var _ = Describe("Enrollment credential leaf resolution", func() {
 	BeforeEach(func() {
 		suite = NewServiceTestSuite()
 		suite.Setup()
-	})
-
-	AfterEach(func() {
-		suite.Teardown()
 	})
 
 	It("When organizations retain the same certificate it should resolve only within the requested tenant", func() {

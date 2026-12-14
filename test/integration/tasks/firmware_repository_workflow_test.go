@@ -103,26 +103,25 @@ func workflowFirmware(artifactRepository, signatureRepository string) *api.Firmw
 
 var _ = Describe("Firmware repository references in the reconcile workflow", func() {
 	var (
-		log            *logrus.Logger
-		ctx            context.Context
-		orgId          uuid.UUID
-		otherOrgId     uuid.UUID
-		cfg            *config.Config
-		dbName         string
-		db             *gorm.DB
-		deviceStore    devicestore.Store
-		fleetStore     fleetstore.Store
-		tvStore        templateversionstore.Store
-		kvStore        kvstore.KVStore
-		repositorySvc  repositoryservice.Service
-		eventSvc       eventservice.Service
-		deviceSvc      deviceservice.Service
-		fleetSvc       fleetservice.Service
-		tvSvc          templateversionservice.Service
-		workerClient   worker_client.WorkerClient
-		payloads       [][]byte
-		configServer   *httptest.Server
-		queuesProvider queues.Provider
+		log           *logrus.Logger
+		ctx           context.Context
+		orgId         uuid.UUID
+		otherOrgId    uuid.UUID
+		cfg           *config.Config
+		dbName        string
+		db            *gorm.DB
+		deviceStore   devicestore.Store
+		fleetStore    fleetstore.Store
+		tvStore       templateversionstore.Store
+		kvStore       kvstore.KVStore
+		repositorySvc repositoryservice.Service
+		eventSvc      eventservice.Service
+		deviceSvc     deviceservice.Service
+		fleetSvc      fleetservice.Service
+		tvSvc         templateversionservice.Service
+		workerClient  worker_client.WorkerClient
+		payloads      [][]byte
+		configServer  *httptest.Server
 	)
 
 	BeforeEach(func() {
@@ -145,13 +144,20 @@ var _ = Describe("Firmware repository references in the reconcile workflow", fun
 			return nil
 		}).AnyTimes()
 		workerClient = worker_client.NewWorkerClient(producer, log, worker_client.WithDeltaPublisher(producer))
+		redisHost, redisPort, redisPassword := testutil.StartSpecRedis(ctx, log)
 		kvStore, err = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
 		Expect(err).ToNot(HaveOccurred())
 		eventsSvc := events.NewServiceHandler(eventStore, workerClient, log)
 		eventSvc = eventservice.NewServiceHandler(eventStore, eventsSvc)
 		repositorySvc = repositoryservice.NewServiceHandler(repositorystore.NewRepositoryStore(db, log.WithField("pkg", "repository-store")), eventsSvc, log)
+		DeferCleanup(kvStore.Close)
+		queuesProvider, err := queues.NewRedisProvider(ctx, log, fmt.Sprintf("firmware-workflow-test-%s", uuid.NewString()), redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { queuesProvider.Stop(); queuesProvider.Wait() })
+		versions, err := rendered.NewVersionManager(ctx, kvStore, queuesProvider, 10*time.Second, log)
+		Expect(err).NotTo(HaveOccurred())
 		deviceSvc = deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventsSvc, kvStore, "", log,
-			deviceservice.WithApprovedDescriptorProvider(workflowDescriptors{}), deviceservice.WithRepositoryGetter(repositorySvc.GetRepository))
+			deviceservice.WithApprovedDescriptorProvider(workflowDescriptors{}), deviceservice.WithRepositoryGetter(repositorySvc.GetRepository), deviceservice.WithRenderedVersions(versions))
 		fleetSvc = fleetservice.NewServiceHandler(fleetStore, nil, eventsSvc, log,
 			fleetservice.WithApprovedDescriptorProvider(workflowDescriptors{}), fleetservice.WithRepositoryGetter(repositorySvc.GetRepository))
 		tvSvc = templateversionservice.NewServiceHandler(tvStore, kvStore, eventsSvc, log)
@@ -161,11 +167,6 @@ var _ = Describe("Firmware repository references in the reconcile workflow", fun
 			}
 		}))
 		DeferCleanup(configServer.Close)
-		if queuesProvider == nil {
-			queuesProvider, err = queues.NewRedisProvider(ctx, log, fmt.Sprintf("firmware-workflow-test-%s", uuid.NewString()), redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
-			Expect(err).ToNot(HaveOccurred())
-			Expect(rendered.Bus.Initialize(ctx, kvStore, queuesProvider, 10*time.Second, log)).To(Succeed())
-		}
 	})
 
 	AfterEach(func() {

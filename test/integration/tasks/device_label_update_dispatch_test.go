@@ -88,6 +88,7 @@ var _ = Describe("Device label update dispatch", func() {
 		workerClient := worker_client.NewWorkerClient(producer, log)
 		eventSvc = events.NewServiceHandler(eventStore, workerClient, log)
 		taskEventSvc = eventservice.NewServiceHandler(eventStore, eventSvc)
+		redisHost, redisPort, redisPassword := testutil.StartSpecRedis(ctx, log)
 		kvStoreInst, err = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
 		Expect(err).NotTo(HaveOccurred())
 

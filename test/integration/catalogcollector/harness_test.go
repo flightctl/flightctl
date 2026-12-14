@@ -235,11 +235,7 @@ func (h *collectorHarness) startAPIServer() string {
 			context.Background(), h.Log, h.serverCfg, h.db, h.dbName)).To(Succeed())
 	})
 
-	// The API server opens its own key-value store connection from the config,
-	// so point it at the suite's ephemeral Redis.
-	h.serverCfg.KV.Hostname = suiteRedisHost
-	h.serverCfg.KV.Port = suiteRedisPort
-	h.serverCfg.KV.Password = suiteRedisPassword
+	h.serverCfg.KV.Hostname, h.serverCfg.KV.Port, h.serverCfg.KV.Password = testutil.StartSpecRedis(h.Ctx, h.Log)
 
 	// The API server authenticates and authorizes every request, so point it
 	// at the suite's identity provider. The server validates the token via

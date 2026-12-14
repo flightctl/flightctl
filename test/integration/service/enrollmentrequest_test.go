@@ -47,10 +47,6 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 		useEnrollmentCredential(suite)
 	})
 
-	AfterEach(func() {
-		suite.Teardown()
-	})
-
 	// PATCH /api/v1/enrollmentrequests/{name}
 	Context("Patch ER operations", func() {
 		DescribeTable("should handle patch operations correctly", func(patch api.PatchRequest, patchedMatcher types.GomegaMatcher, statusMatcher types.GomegaMatcher) {

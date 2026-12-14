@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/pkg/queues"
+	testutil "github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/redis/go-redis/v9"
@@ -29,6 +30,7 @@ var _ = Describe("PubSub Integration Tests", func() {
 		log = logrus.New()
 
 		var err error
+		redisHost, redisPort, redisPassword := testutil.StartSpecRedis(ctx, log)
 		provider, err = queues.NewRedisProvider(ctx, log, fmt.Sprintf("test-pubsub-%d", GinkgoParallelProcess()), redisHost, redisPort, redisPassword, queues.RetryConfig{
 			BaseDelay:    100 * time.Millisecond,
 			MaxRetries:   3,

@@ -16,7 +16,6 @@ import (
 	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/flightctl/flightctl/test/integration/integrationstack"
 	testutil "github.com/flightctl/flightctl/test/util"
-	"github.com/flightctl/flightctl/test/util/testdb"
 	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -25,12 +24,8 @@ import (
 )
 
 var (
-	suiteCtx      context.Context
-	redisHost     string
-	redisPort     uint
-	redisPassword domain.SecureString
-	redisClient   *redis.Client
-	redisCleanup  func()
+	suiteCtx    context.Context
+	redisClient *redis.Client
 )
 
 func TestDeltaWorker(t *testing.T) {
@@ -41,17 +36,6 @@ func TestDeltaWorker(t *testing.T) {
 var _ = BeforeSuite(func() {
 	suiteCtx = testutil.InitSuiteTracerForGinkgo("Delta Worker Suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
-
-	var err error
-	redisHost, redisPort, redisPassword, redisCleanup, err = testdb.CreateTestRedis(
-		suiteCtx, flightlog.InitLogs())
-	Expect(err).NotTo(HaveOccurred())
-})
-
-var _ = AfterSuite(func() {
-	if redisCleanup != nil {
-		redisCleanup()
-	}
 })
 
 var _ = Describe("Delta worker consumers", func() {
@@ -69,12 +53,12 @@ var _ = Describe("Delta worker consumers", func() {
 		ctx, cancel = context.WithCancel(baseCtx)
 		log = flightlog.InitLogs()
 
+		redisHost, redisPort, redisPassword := testutil.StartSpecRedis(ctx, log)
 		redisClient = redis.NewClient(&redis.Options{
 			Addr:     fmt.Sprintf("%s:%d", redisHost, redisPort),
 			Password: string(redisPassword),
 			DB:       0,
 		})
-		Expect(redisClient.FlushDB(ctx).Err()).To(Succeed())
 
 		processID := fmt.Sprintf("delta-worker-test-%s", uuid.New().String())
 		var err error

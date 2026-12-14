@@ -22,10 +22,6 @@ var _ = Describe("Device capability reporting", func() {
 		suite.Setup()
 	})
 
-	AfterEach(func() {
-		suite.Teardown()
-	})
-
 	// reportStatus enrolls a device and pushes one agent status report, which is
 	// the only path through which capability data reaches the server.
 	reportStatus := func(name string, mutate func(status *api.DeviceStatus)) {

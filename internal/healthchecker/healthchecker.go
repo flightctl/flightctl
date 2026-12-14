@@ -3,11 +3,9 @@ package healthchecker
 import (
 	"context"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
-	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"go.opentelemetry.io/otel/trace"
@@ -19,39 +17,40 @@ const (
 	heartbeatChannelSize = 5000
 )
 
-// DeviceHealthchecker is the narrow device-service surface the healthchecker needs.
-// Defined here so this package does not import internal/service/device (which would
-// create an import cycle: device → healthchecker → device).
+// DeviceHealthchecker persists device heartbeats.
 type DeviceHealthchecker interface {
-	HealthcheckDevices(ctx context.Context, orgId uuid.UUID, names []string) error
+	Healthcheck(ctx context.Context, orgId uuid.UUID, names []string) error
 }
 
 type Healthchecker struct {
 	log     logrus.FieldLogger
 	devices DeviceHealthchecker
 	input   chan heartbeatRequest
-	once    sync.Once
 }
 
-type HealthChecksType struct {
-	util.Singleton[Healthchecker]
-}
-
-func (h *HealthChecksType) Initialize(ctx context.Context, devices DeviceHealthchecker, log logrus.FieldLogger) {
-	h.GetOrInit(&Healthchecker{
+func New(devices DeviceHealthchecker, log logrus.FieldLogger) (*Healthchecker, error) {
+	if devices == nil {
+		return nil, fmt.Errorf("health checker requires a device store")
+	}
+	return &Healthchecker{
 		log:     log,
 		devices: devices,
 		input:   make(chan heartbeatRequest, heartbeatChannelSize),
-	}).Start(ctx)
+	}, nil
 }
 
-var HealthChecks HealthChecksType
-
-func (h *Healthchecker) Start(ctx context.Context) {
-	h.once.Do(func() {
-		go h.work(ctx)
-		h.log.Info("Healthchecker worker started")
-	})
+// Start runs the health checker. The returned function stops it and waits for any writes to finish.
+func (h *Healthchecker) Start(ctx context.Context) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.work(ctx)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }
 
 type heartbeatRequest struct {
@@ -65,7 +64,7 @@ func (h *Healthchecker) save(ctx context.Context, orgId uuid.UUID, names []strin
 	}
 	ctx, span := startSpan(ctx, "HealthcheckDevice")
 	defer span.End()
-	err := h.devices.HealthcheckDevices(ctx, orgId, names)
+	err := h.devices.Healthcheck(ctx, orgId, names)
 	if err != nil {
 		h.log.Errorf("HealthcheckDevice failed for %s: %v", orgId, err)
 	}

@@ -98,14 +98,16 @@ func main() {
 	if err != nil {
 		log.Fatalf("initializing KV store: %v", err)
 	}
-	if err = rendered.Bus.Initialize(ctx, kvStore, provider, 0, log); err != nil {
+	defer kvStore.Close()
+	versions, err := rendered.NewVersionManager(ctx, kvStore, provider, 0, log)
+	if err != nil {
 		log.Fatalf("initializing rendered version bus: %v", err)
 	}
-	if err = rendered.Bus.Instance().Start(ctx); err != nil {
+	if err = versions.Start(ctx); err != nil {
 		log.Fatalf("starting rendered version bus: %v", err)
 	}
 
-	server, err := remoteaccessserver.New(log, cfg, caBundleCerts, serverCerts, db, rendered.Bus.Instance())
+	server, err := remoteaccessserver.New(log, cfg, caBundleCerts, serverCerts, db, versions)
 	if err != nil {
 		log.Fatalf("initializing remote-access server: %v", err)
 	}

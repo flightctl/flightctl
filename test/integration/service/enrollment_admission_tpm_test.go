@@ -68,7 +68,6 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 	DescribeTable("When enrollment TPM proof concludes it should record proof for the challenged CSR and trigger reevaluation", func(change string) {
 		suite := NewServiceTestSuite()
 		suite.Setup()
-		DeferCleanup(suite.Teardown)
 		ctx := util.WithOrganizationID(suite.Ctx, suite.OrgID)
 
 		credential, status := suite.CertificateSigningRequest.CreateCertificateSigningRequest(ctx, suite.OrgID, CreateTestCSR())
@@ -181,7 +180,7 @@ var _ = Describe("TPM enrollment re-evaluation", func() {
 		Expect(err).NotTo(HaveOccurred())
 		auth, err := middleware.NewEnrollmentAuthMiddleware(suite.caClient, suite.CertificateSigningRequest, cache, suite.Log)
 		Expect(err).NotTo(HaveOccurred())
-		server, err := agentserver.NewAgentGrpcServer(suite.Log, suite.cfg, suite.caClient, handler, suite.Device, auth)
+		server, err := agentserver.NewAgentGrpcServer(suite.Log, suite.cfg, suite.caClient, handler, suite.Device, auth, suite.renderedVersions)
 		Expect(err).NotTo(HaveOccurred())
 		proof := &pb.ChallengeResponse{Secret: []byte("invalid proof")}
 		stream := &enrollmentTPMStream{

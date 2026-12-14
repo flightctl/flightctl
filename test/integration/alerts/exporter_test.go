@@ -13,8 +13,6 @@ import (
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/alert_exporter"
 	"github.com/flightctl/flightctl/internal/config"
-	"github.com/flightctl/flightctl/internal/domain"
-	"github.com/flightctl/flightctl/internal/kvstore"
 	checkpointservice "github.com/flightctl/flightctl/internal/service/checkpoint"
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
 	"github.com/flightctl/flightctl/internal/service/events"
@@ -38,13 +36,7 @@ import (
 	"gorm.io/gorm"
 )
 
-var (
-	suiteCtx      context.Context
-	redisHost     string
-	redisPort     uint
-	redisPassword domain.SecureString
-	redisCleanup  func()
-)
+var suiteCtx context.Context
 
 func TestExporterIntegration(t *testing.T) {
 	RegisterFailHandler(Fail)
@@ -54,17 +46,6 @@ func TestExporterIntegration(t *testing.T) {
 var _ = BeforeSuite(func() {
 	suiteCtx = testutil.InitSuiteTracerForGinkgo("Tasks Suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
-
-	var err error
-	redisHost, redisPort, redisPassword, redisCleanup, err = testdb.CreateTestRedis(
-		suiteCtx, flightlog.InitLogs())
-	Expect(err).NotTo(HaveOccurred())
-})
-
-var _ = AfterSuite(func() {
-	if redisCleanup != nil {
-		redisCleanup()
-	}
 })
 
 var _ = Describe("Alert Exporter", func() {
@@ -97,8 +78,6 @@ var _ = Describe("Alert Exporter", func() {
 		mockProducer = queues.NewMockQueueProducer(ctrl)
 		workerClient = worker_client.NewWorkerClient(mockProducer, log)
 		mockProducer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
-		_, err = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
-		Expect(err).ToNot(HaveOccurred())
 		eventsSvc := events.NewServiceHandler(eventStore, workerClient, log)
 		checkpointSvc = checkpointservice.NewServiceHandler(checkpointStore)
 		organizationSvc := organizationservice.NewServiceHandler(organizationStore)

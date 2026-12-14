@@ -65,7 +65,8 @@ type testQueue struct {
 type testProvider struct {
 	queues      map[string]*testQueue
 	queuesMu    sync.Mutex
-	pubsubQueue chan []byte
+	pubsubMu    sync.Mutex
+	subscribers map[string]map[*testSubscription]struct{}
 	// done is closed by Stop to signal shutdown. Senders select on it rather
 	// than relying on the queues being closed, so a send can never race a
 	// close. Only Stop closes it, and the stopped guard makes that happen
@@ -77,11 +78,11 @@ type testProvider struct {
 }
 
 func (t *testProvider) NewPubSubPublisher(_ context.Context, channelName string) (queues.PubSubPublisher, error) {
-	return t, nil
+	return testTopic{provider: t, name: channelName}, nil
 }
 
 func (t *testProvider) NewPubSubSubscriber(_ context.Context, channelName string) (queues.PubSubSubscriber, error) {
-	return t, nil
+	return testTopic{provider: t, name: channelName}, nil
 }
 
 func NewTestProvider(log logrus.FieldLogger) queues.Provider {
@@ -89,7 +90,7 @@ func NewTestProvider(log logrus.FieldLogger) queues.Provider {
 	wg.Add(1)
 	return &testProvider{
 		queues:      make(map[string]*testQueue),
-		pubsubQueue: make(chan []byte, 20),
+		subscribers: make(map[string]map[*testSubscription]struct{}),
 		done:        make(chan struct{}),
 		wg:          &wg,
 		log:         log,
@@ -116,6 +117,8 @@ func (t *testProvider) getQueue(name string) *testQueue {
 }
 
 func (t *testProvider) Stop() {
+	t.pubsubMu.Lock()
+	defer t.pubsubMu.Unlock()
 	if !t.stopped.Swap(true) {
 		t.wg.Done()
 		// Close the shutdown signal rather than the queues themselves. A
@@ -151,9 +154,6 @@ func (t *testQueue) Enqueue(_ context.Context, b []byte, timestamp int64) error 
 	case t.queue <- b:
 		return nil
 	}
-}
-
-func (t *testProvider) Close() {
 }
 
 func (t *testQueue) Close() {
@@ -235,62 +235,6 @@ func (t *testProvider) AdvanceCheckpointAndCleanup(ctx context.Context) error {
 func (t *testProvider) SetCheckpointTimestamp(ctx context.Context, timestamp time.Time) error {
 	// For test provider, this is a no-op since we don't track checkpoints
 	return nil
-}
-
-func (t *testProvider) Subscribe(ctx context.Context, handler queues.PubSubHandler) (queues.Subscription, error) {
-	t.wg.Add(1)
-	go func() {
-		defer t.wg.Done()
-		log := logrus.New()
-		deliver := func(b []byte) {
-			if err := handler(ctx, b, log); err != nil {
-				log.WithError(err).Errorf("handling broadcast message: %s", string(b))
-			}
-		}
-		drain := func() bool {
-			select {
-			case b := <-t.pubsubQueue:
-				deliver(b)
-				return true
-			default:
-				return false
-			}
-		}
-		for {
-			if drain() {
-				continue
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.done:
-				for drain() {
-				}
-				return
-			case b := <-t.pubsubQueue:
-				deliver(b)
-			}
-		}
-	}()
-	return t, nil
-}
-
-// Publish broadcasts to subscribers. As with Enqueue, a message published
-// after Stop is dropped: without this the send would block forever once the
-// buffer filled and the subscribers had exited.
-func (t *testProvider) Publish(ctx context.Context, payload []byte) error {
-	select {
-	case <-t.done:
-		return nil
-	default:
-	}
-
-	select {
-	case <-t.done:
-		return nil
-	case t.pubsubQueue <- payload:
-		return nil
-	}
 }
 
 // RunOcCommand executes an oc CLI command with the given arguments and returns

@@ -64,12 +64,8 @@ var _ = Describe("Updater catalog periodic runtime", func() {
 	It("When ResourceSync changes firmware-bearing fleets it should use current authorization and preserve unmanaged synchronization", func() {
 		suite := NewServiceTestSuite()
 		suite.Setup()
-		DeferCleanup(suite.Teardown)
 		ctx := suite.Ctx
 		cfg := suite.cfg
-		cfg.KV.Hostname = redisHost
-		cfg.KV.Port = redisPort
-		cfg.KV.Password = redisPassword
 		cfg.Metrics.Enabled = false
 		// Task request-ID prefixes are process-global; this fixture tests provider wiring.
 		Expect(json.Unmarshal([]byte(`{"periodic":{"consumers":1,"clusterLevelSecretAccess":false,"tasks":{"resourceSync":{"schedule":{"interval":"500ms"}}}}}`), cfg)).To(Succeed())

@@ -49,7 +49,7 @@ var _ = Describe("Private updater policy delivery", func() {
 		suite = NewServiceTestSuite()
 		suite.Setup()
 		var err error
-		broker, err = queues.NewRedisProvider(suite.Ctx, suite.Log, "policy-read-"+uuid.NewString(), redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
+		broker, err = queues.NewRedisProvider(suite.Ctx, suite.Log, "policy-read-"+uuid.NewString(), suite.cfg.KV.Hostname, suite.cfg.KV.Port, suite.cfg.KV.Password, queues.DefaultRetryConfig())
 		Expect(err).NotTo(HaveOccurred())
 		hub, err = rendered.NewFirmwarePolicyHub(suite.Ctx, broker, rendered.WithFirmwarePolicyWatchLimit(1))
 		Expect(err).NotTo(HaveOccurred())
@@ -64,7 +64,7 @@ var _ = Describe("Private updater policy delivery", func() {
 		input, err = firmwarecatalog.New()
 		Expect(err).NotTo(HaveOccurred())
 	})
-	AfterEach(func() { hub.Close(); broker.Stop(); broker.Wait(); suite.Teardown() })
+	AfterEach(func() { hub.Close(); broker.Stop(); broker.Wait() })
 	read := func(revision int64, digest string) *firmwarepolicy.View {
 		v, status := device.GetFirmwarePolicy(suite.Ctx, suite.OrgID, name, revision, digest)
 		Expect(status.Code).To(Equal(int32(http.StatusOK)))

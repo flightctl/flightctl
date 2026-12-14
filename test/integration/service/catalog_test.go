@@ -20,10 +20,6 @@ var _ = Describe("Catalog Integration Tests", func() {
 		suite.Setup()
 	})
 
-	AfterEach(func() {
-		suite.Teardown()
-	})
-
 	Context("CatalogItem version validation", func() {
 		var catalogName string
 

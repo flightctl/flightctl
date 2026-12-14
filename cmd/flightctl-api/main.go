@@ -7,8 +7,8 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
-	"time"
 
 	apiserver "github.com/flightctl/flightctl/internal/api_server"
 	"github.com/flightctl/flightctl/internal/api_server/agentserver"
@@ -23,8 +23,6 @@ import (
 	instpprof "github.com/flightctl/flightctl/internal/instrumentation/pprof"
 	"github.com/flightctl/flightctl/internal/instrumentation/profiling"
 	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
-	"github.com/flightctl/flightctl/internal/kvstore"
-	"github.com/flightctl/flightctl/internal/rendered"
 	canaryservice "github.com/flightctl/flightctl/internal/service/canary"
 	"github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
@@ -112,17 +110,6 @@ func main() {
 		log.Fatalf("failed connecting to Redis queue: %v", err)
 	}
 
-	kvStore, err := kvstore.NewKVStore(ctx, log, cfg.KV.Hostname, cfg.KV.Port, cfg.KV.Password)
-	if err != nil {
-		log.Fatalf("creating kvstore: %v", err)
-	}
-	if err = rendered.Bus.Initialize(ctx, kvStore, provider, time.Duration(cfg.Service.RenderedWaitTimeout), log); err != nil {
-		log.Fatalf("creating rendered version manager: %v", err)
-	}
-	if err = rendered.Bus.Instance().Start(ctx); err != nil {
-		log.Fatalf("starting rendered version manager: %v", err)
-	}
-
 	// create the agent service listener as tcp (combined HTTP+gRPC)
 	network := "tcp"
 	agentAddress := cfg.Service.AgentEndpointAddress
@@ -145,7 +132,8 @@ func main() {
 		log.Fatalf("initializing agent server: %v", err)
 	}
 
-	go func() {
+	var servers sync.WaitGroup
+	servers.Go(func() {
 		var (
 			listener net.Listener
 			err      error
@@ -164,14 +152,14 @@ func main() {
 			log.Fatalf("Error running server: %s", err)
 		}
 		cancel()
-	}()
+	})
 
-	go func() {
+	servers.Go(func() {
 		if err := agentServer.Run(ctx); err != nil {
 			log.Fatalf("Error running server: %s", err)
 		}
 		cancel()
-	}()
+	})
 
 	if cfg.Metrics != nil && cfg.Metrics.Enabled {
 		var collectors []prometheus.Collector
@@ -221,4 +209,5 @@ func main() {
 	}
 
 	<-ctx.Done()
+	servers.Wait()
 }
