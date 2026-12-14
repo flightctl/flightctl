@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/internal/config"
+	checkpointservice "github.com/flightctl/flightctl/internal/service/checkpoint"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
 	"github.com/flightctl/flightctl/internal/tasks/packagemode"
 	"github.com/stretchr/testify/require"
@@ -328,8 +329,28 @@ func TestPackageModeTemplateMigrationEnablementAndReverseConfiguration(t *testin
 	t.Run("When the reverse target is unusable the task should refuse to run", func(t *testing.T) {
 		resolved := resolve(t, `{"periodic":{"tasks":{"packageModeTemplateMigration":{
 			"reverse":{"enabled":true,"target":"sideways","operationId":"op-1"}}}}}`)
+		ctrl := gomock.NewController(t)
+		// Both services have to be present: the constructor rejects a missing
+		// one before it ever looks at the reverse target, so passing nil here
+		// would let this case pass with reverse-target validation removed.
 		_, err := packagemode.NewPackageModeFleetTemplateMigrationTask(
-			fleetservice.NewMockService(gomock.NewController(t)), nil, resolved, nil)
+			fleetservice.NewMockService(ctrl), checkpointservice.NewMockService(ctrl), resolved, nil)
 		require.Error(t, err, "a bad reverse target must not silently fall back to a forward run")
+		require.ErrorContains(t, err, "reverse target",
+			"the error must name the reverse target, not a missing service")
+	})
+
+	t.Run("When a service is missing the task should refuse to run", func(t *testing.T) {
+		resolved := resolve(t, `{"periodic":{"tasks":{"packageModeTemplateMigration":{
+			"reverse":{"enabled":true,"target":"literal","operationId":"op-1"}}}}}`)
+		ctrl := gomock.NewController(t)
+
+		_, err := packagemode.NewPackageModeFleetTemplateMigrationTask(
+			fleetservice.NewMockService(ctrl), nil, resolved, nil)
+		require.ErrorContains(t, err, "checkpoint service")
+
+		_, err = packagemode.NewPackageModeFleetTemplateMigrationTask(
+			nil, checkpointservice.NewMockService(ctrl), resolved, nil)
+		require.ErrorContains(t, err, "fleet service")
 	})
 }
