@@ -660,7 +660,7 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	// full status write from another identity is allowed, matching the PATCH path.
 	if !refreshLastSeen && reportsAcquisitionReady(suppliedFirmware) &&
 		!common.FirmwareStatusEqual(storedFirmwareStatus(originalDevice), suppliedFirmware) {
-		return nil, domain.StatusForbidden("firmware acquisition readiness must be reported by the Device")
+		return nil, firmwareStatusWriteError(errFirmwareReadinessNotReportedByDevice)
 	}
 
 	if err := checkFirmwareReportSequence(storedFirmwareStatus(originalDevice), suppliedFirmware); err != nil {
@@ -864,7 +864,7 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 	}
 	if !refreshLastSeen && reportsAcquisitionReady(storedFirmwareStatus(patched)) &&
 		!common.FirmwareStatusEqual(storedFirmwareStatus(current), storedFirmwareStatus(patched)) {
-		return nil, errors.New("firmware acquisition readiness must be reported by the Device")
+		return nil, errFirmwareReadinessNotReportedByDevice
 	}
 	common.NilOutManagedObjectMetaProperties(&patched.Metadata)
 	patched.Metadata.ResourceVersion = nil

@@ -781,7 +781,8 @@ func TestReplaceDeviceStatusAcquisitionReadiness(t *testing.T) {
 	ctx := context.Background()
 	readyStatus := func(bootID string, sequence int64, ready bool) *domain.FirmwareStatus {
 		status := outstandingFirmwareStatus(t)
-		status.Support = &domain.FirmwareSupportStatus{ApiVersion: 2, AcquisitionReady: lo.ToPtr(ready)}
+		status.Support.ApiVersion = 2
+		status.Support.AcquisitionReady = lo.ToPtr(ready)
 		status.BootID = bootID
 		status.ReportSequence = lo.ToPtr(sequence)
 		return status
@@ -846,8 +847,11 @@ func TestReplaceDeviceStatusAcquisitionReadiness(t *testing.T) {
 		f := seed(t)
 		before := *f.stored(t).Status.Firmware
 		_, status := f.svc.PatchDeviceStatus(ctx, f.orgId, "foo",
-			domain.PatchRequest{{Op: "replace", Path: "/status/firmware/bootID", Value: "boot-2"}}, false)
-		require.Equal(t, int32(http.StatusBadRequest), status.Code, status.Message)
+			domain.PatchRequest{
+				{Op: "replace", Path: "/status/firmware/bootID", Value: "boot-2"},
+				{Op: "replace", Path: "/status/firmware/reportSequence", Value: int64(2)},
+			}, false)
+		require.Equal(t, int32(http.StatusForbidden), status.Code, status.Message)
 		require.Equal(t, before, *f.stored(t).Status.Firmware)
 	})
 }

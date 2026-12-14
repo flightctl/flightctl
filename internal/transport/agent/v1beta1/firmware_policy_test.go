@@ -60,7 +60,7 @@ func TestFirmwarePolicyAuthentication(t *testing.T) {
 				}
 				require.Equal(t, tc.status, w.Code)
 			}
-			require.Contains(t, logOutput.String(), "Rejected firmware policy request")
+			require.Contains(t, logOutput.String(), "Rejected agent request")
 			require.NotContains(t, logOutput.String(), "credential-canary")
 		})
 	}
