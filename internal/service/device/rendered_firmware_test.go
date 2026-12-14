@@ -123,43 +123,32 @@ func TestFirmwareRenderRetriesUnavailableBackendAndHoldsDecommission(t *testing.
 		Support: &domain.FirmwareSupportStatus{ApiVersion: 2, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("lab"),
 			Updaters: []domain.FirmwareSupportedUpdater{{Name: descriptor.Name, Version: descriptor.Version, Protocol: 1, DescriptorDigest: &digest}}},
 	}}}
-	var missing bool
-	var outage bool
+	repos := &renderedFirmwareRepositories{t: t}
 	provider := newRecordingDescriptors(descriptor)
 	var logs strings.Builder
 	logger := logrus.New()
 	logger.SetOutput(&logs)
 	h := &DeviceServiceHandler{log: logger, descriptors: provider, acquisition: []firmwarepolicy.AcquisitionAuthorization{
 		{Organization: org.String(), Device: "device", Profile: "orin", ProfileRevision: "lab", DescriptorDigest: digest},
-	}, getRepository: repository.RepositoryReaderFunc(func(_ context.Context, _ uuid.UUID, name string) (*domain.Repository, domain.Status) {
-		if missing {
-			return nil, domain.StatusResourceNotFound(domain.RepositoryKind, name)
-		}
-		if outage {
-			return nil, domain.StatusServiceUnavailable("backend is unavailable")
-		}
-		repo := &domain.Repository{Metadata: domain.ObjectMeta{Name: &name}}
-		require.NoError(t, repo.Spec.FromHttpRepoSpec(domain.HttpRepoSpec{Type: domain.HttpRepoSpecTypeHttp, Url: "https://firmware.example/" + name}))
-		return repo, domain.StatusOK()
-	})}
+	}, repositoryService: repos}
 
 	provider.err = errors.New("catalog failed")
 	_, ready, err := h.renderFirmwareTransport(t.Context(), org, "device", target)
 	require.ErrorIs(t, err, firmware.ErrFirmwareTransportBackendUnavailable)
 	require.False(t, ready)
 	provider.err = nil
-	outage = true
+	repos.outage = true
 	_, ready, err = h.renderFirmwareTransport(t.Context(), org, "device", target)
 	require.ErrorIs(t, err, firmware.ErrFirmwareTransportBackendUnavailable)
 	require.False(t, ready)
-	outage = false
-	missing = true
+	repos.outage = false
+	repos.missing = true
 	_, ready, err = h.renderFirmwareTransport(t.Context(), org, "device", target)
 	require.NoError(t, err)
 	require.False(t, ready)
 	require.Contains(t, logs.String(), "firmware Repository transport is unavailable")
 	require.NotContains(t, logs.String(), "old-canary")
-	missing = false
+	repos.missing = false
 	data, ready, err := h.renderFirmwareTransport(t.Context(), org, "device", target)
 	require.NoError(t, err)
 	require.True(t, ready)
@@ -197,4 +186,25 @@ func TestClearRenderedHTTPResourcesKeepsTheAdmittedRender(t *testing.T) {
 	require.Equal(t, stored.Applications, mutation.Rendered.Applications)
 	require.Contains(t, mutation.Rendered.ConfigResources, "registry:registry.example")
 	require.NotContains(t, mutation.Rendered.ConfigResources, "withdrawn-canary")
+}
+
+// renderedFirmwareRepositories is a repository.Service test double for the
+// rendered transport path. Only GetRepository is used.
+type renderedFirmwareRepositories struct {
+	repository.Service
+	t       *testing.T
+	missing bool
+	outage  bool
+}
+
+func (r *renderedFirmwareRepositories) GetRepository(_ context.Context, _ uuid.UUID, name string) (*domain.Repository, domain.Status) {
+	if r.missing {
+		return nil, domain.StatusResourceNotFound(domain.RepositoryKind, name)
+	}
+	if r.outage {
+		return nil, domain.StatusServiceUnavailable("backend is unavailable")
+	}
+	repo := &domain.Repository{Metadata: domain.ObjectMeta{Name: &name}}
+	require.NoError(r.t, repo.Spec.FromHttpRepoSpec(domain.HttpRepoSpec{Type: domain.HttpRepoSpecTypeHttp, Url: "https://firmware.example/" + name}))
+	return repo, domain.StatusOK()
 }

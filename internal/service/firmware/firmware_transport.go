@@ -20,11 +20,11 @@ var ErrFirmwareTransportBackendUnavailable = errors.New("firmware transport auth
 
 // ResolveFirmwareTransport resolves only authorized candidates for a concrete firmware target.
 func ResolveFirmwareTransport(ctx context.Context, orgId uuid.UUID, provider ApprovedDescriptorProvider,
-	getRepository repository.RepositoryReader, firmware *domain.FirmwareSpec) ([]domain.ConfigResource, error) {
+	repositoryService repository.Service, firmware *domain.FirmwareSpec) ([]domain.ConfigResource, error) {
 	if firmware == nil {
 		return nil, nil
 	}
-	if len(firmware.Validate(false)) != 0 || getRepository == nil {
+	if len(firmware.Validate(false)) != 0 || repositoryService == nil {
 		return nil, errors.New("firmware transport requires a valid concrete target and Repository lookup")
 	}
 	approved, err := resolveFirmwareRelease(ctx, provider, firmware.Updater.Name, firmware.Updater.Version)
@@ -36,8 +36,8 @@ func ResolveFirmwareTransport(ctx context.Context, orgId uuid.UUID, provider App
 	}
 	repositories := make(map[string]*domain.Repository)
 	var lookupUnavailable bool
-	admission, status := validateResolvedFirmwareIntent(ctx, orgId, approved, repository.RepositoryReaderFunc(func(ctx context.Context, org uuid.UUID, name string) (*domain.Repository, domain.Status) {
-		repository, status := getRepository.GetRepository(ctx, org, name)
+	admission, status := validateResolvedFirmwareIntent(ctx, orgId, approved, repositoryLookup(func(ctx context.Context, org uuid.UUID, name string) (*domain.Repository, domain.Status) {
+		repository, status := repositoryService.GetRepository(ctx, org, name)
 		lookupUnavailable = lookupUnavailable || status.Code >= http.StatusInternalServerError
 		if repository != nil {
 			repositories[name] = repository

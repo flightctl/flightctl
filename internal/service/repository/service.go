@@ -7,19 +7,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// RepositoryReader is the provider-owned read-only Repository lookup used by
-// consumers that only need tenant-scoped reads.
-type RepositoryReader interface {
-	GetRepository(ctx context.Context, orgId uuid.UUID, name string) (*domain.Repository, domain.Status)
-}
-
-// RepositoryReaderFunc adapts a plain lookup function to RepositoryReader.
-type RepositoryReaderFunc func(ctx context.Context, orgId uuid.UUID, name string) (*domain.Repository, domain.Status)
-
-func (f RepositoryReaderFunc) GetRepository(ctx context.Context, orgId uuid.UUID, name string) (*domain.Repository, domain.Status) {
-	return f(ctx, orgId, name)
-}
-
 type Service interface {
 	CreateRepository(ctx context.Context, orgId uuid.UUID, repo domain.Repository) (*domain.Repository, domain.Status)
 	ListRepositories(ctx context.Context, orgId uuid.UUID, params domain.ListRepositoriesParams) (*domain.RepositoryList, domain.Status)

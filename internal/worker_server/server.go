@@ -200,7 +200,7 @@ func (s *Server) Run(ctx context.Context) error {
 	templateVersionSvc := templateversionservice.WrapWithTracing(templateversionservice.NewServiceHandler(templateVersionStore, kvStore, eventsSvc, s.log))
 	repositorySvc := repositoryservice.WrapWithTracing(repositoryservice.NewServiceHandler(repositoryStore, eventsSvc, s.log))
 	deviceSvc := deviceservice.WrapWithTracing(deviceservice.NewDeviceServiceHandler(deviceStore, catStore, fleetStore, eventsSvc, kvStore, "", s.log,
-		deviceservice.WithApprovedDescriptorProvider(updaterProvider), deviceservice.WithRepositoryReader(repositorySvc),
+		deviceservice.WithApprovedDescriptorProvider(updaterProvider), deviceservice.WithRepositoryService(repositorySvc),
 		deviceservice.WithFirmwareAcquisition(s.cfg.FirmwareAcquisition)))
 	dependencyrefSvc := dependencyrefservice.WrapWithTracing(dependencyrefservice.NewServiceHandler(dependencyRefStore, s.log))
 	catalogSvc := catalogservice.WrapWithTracing(catalogservice.NewServiceHandler(catStore, deviceStore, fleetStore, eventsSvc, s.log))

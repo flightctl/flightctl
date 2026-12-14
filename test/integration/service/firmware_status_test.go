@@ -180,7 +180,7 @@ var _ = Describe("Firmware status writes at the write boundary", func() {
 		producer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 		eventsSvc := events.NewServiceHandler(suite.EventStore, worker_client.NewWorkerClient(producer, suite.Log), suite.Log)
 		deviceSvc = deviceservice.NewDeviceServiceHandler(devStore, nil, fleetStore, eventsSvc, nil, "", suite.Log,
-			deviceservice.WithApprovedDescriptorProvider(evidence), deviceservice.WithRepositoryReader(suite.Repository))
+			deviceservice.WithApprovedDescriptorProvider(evidence), deviceservice.WithRepositoryService(suite.Repository))
 		_, status := deviceSvc.CreateDevice(ctx, orgId, api.Device{
 			ApiVersion: "v1beta1", Kind: api.DeviceKind,
 			Metadata: api.ObjectMeta{Name: lo.ToPtr(deviceName)},

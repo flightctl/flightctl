@@ -9,6 +9,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/service/firmware"
+	repository "github.com/flightctl/flightctl/internal/service/repository"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -92,6 +93,7 @@ func (p *recordingDescriptors) LookupSchemaByDigest(context.Context, string, str
 // tenantRepositories serves Repository resources per organization, like the
 // repository service, and records every lookup.
 type tenantRepositories struct {
+	repository.Service
 	byOrg map[uuid.UUID]map[string]*domain.Repository
 	gets  []string
 }
@@ -178,7 +180,7 @@ func newAdmissionFixture(t *testing.T, opts ...func(*admissionFixture)) *admissi
 		opt(f)
 	}
 	f.svc = NewDeviceServiceHandler(f.store.device, f.store.catalog, f.store.fleet, f.events, nil, "agent.example.com", logrus.New(),
-		WithApprovedDescriptorProvider(f.descriptors), WithRepositoryReader(f.repos))
+		WithApprovedDescriptorProvider(f.descriptors), WithRepositoryService(f.repos))
 	return f
 }
 
@@ -377,7 +379,7 @@ func TestCreateDeviceFirmwareAdmission(t *testing.T) {
 				opts = append(opts, WithApprovedDescriptorProvider(f.descriptors))
 			}
 			if f.repos != nil {
-				opts = append(opts, WithRepositoryReader(f.repos))
+				opts = append(opts, WithRepositoryService(f.repos))
 			}
 			f.svc = NewDeviceServiceHandler(f.store.device, f.store.catalog, f.store.fleet, f.events, nil, "agent.example.com", logrus.New(), opts...)
 

@@ -27,6 +27,10 @@ import (
 // be validated.
 var ErrApprovedDescriptorsUnavailable = errors.New("approved firmware updater releases are unavailable")
 
+// repositoryLookup is the tenant-scoped Repository lookup the firmware checks
+// need. It is an internal helper contract, not a service dependency.
+type repositoryLookup func(ctx context.Context, orgId uuid.UUID, name string) (*domain.Repository, domain.Status)
+
 // ApprovedDescriptorProvider resolves approved firmware updater releases.
 type ApprovedDescriptorProvider interface {
 	// LookupRelease returns the descriptor of the updater release with the
@@ -200,7 +204,7 @@ var (
 // A rejected request returns its errors and neither deferred checks nor
 // repository references. A missing provider or release information fails
 // closed. The function does not modify the spec.
-func ValidateFirmwareIntent(ctx context.Context, orgId uuid.UUID, provider ApprovedDescriptorProvider, getRepository repository.RepositoryReader,
+func ValidateFirmwareIntent(ctx context.Context, orgId uuid.UUID, provider ApprovedDescriptorProvider, repositoryService repository.Service,
 	spec *domain.DeviceSpec, mode FirmwareValidationMode) (FirmwareAdmission, domain.Status) {
 	if spec == nil || spec.Firmware == nil {
 		return FirmwareAdmission{}, domain.StatusOK()
@@ -225,11 +229,15 @@ func ValidateFirmwareIntent(ctx context.Context, orgId uuid.UUID, provider Appro
 	case !descriptor.Approved:
 		return rejectFirmware([]error{fmt.Errorf("%s: updater release %s/%s is not authorized", firmwareUpdaterPath, name, version)})
 	}
-	return validateResolvedFirmwareIntent(ctx, orgId, descriptor, getRepository, firmware, mode)
+	var lookup repositoryLookup
+	if repositoryService != nil {
+		lookup = repositoryService.GetRepository
+	}
+	return validateResolvedFirmwareIntent(ctx, orgId, descriptor, lookup, firmware, mode)
 }
 
 func validateResolvedFirmwareIntent(ctx context.Context, orgId uuid.UUID, descriptor *ApprovedDescriptor,
-	getRepository repository.RepositoryReader, firmware *domain.FirmwareSpec, mode FirmwareValidationMode) (FirmwareAdmission, domain.Status) {
+	lookup repositoryLookup, firmware *domain.FirmwareSpec, mode FirmwareValidationMode) (FirmwareAdmission, domain.Status) {
 	release, err := compileFirmwareDescriptor(descriptor)
 	if err != nil {
 		return FirmwareAdmission{}, domain.StatusInternalServerError(fmt.Sprintf("approved updater release %s/%s has an invalid descriptor: %v", descriptor.Name, descriptor.Version, err))
@@ -251,7 +259,7 @@ func validateResolvedFirmwareIntent(ctx context.Context, orgId uuid.UUID, descri
 		return rejectFirmware(check.errs)
 	}
 
-	refs, status := check.checkRepositoryReferences(ctx, orgId, getRepository)
+	refs, status := check.checkRepositoryReferences(ctx, orgId, lookup)
 	if status.Code != domain.StatusOK().Code {
 		return FirmwareAdmission{}, status
 	}
@@ -639,7 +647,7 @@ func (c *firmwareConfigCheck) checkTargetGUIDs() {
 // release's reference paths in the organization. Templated names are deferred
 // and never looked up. A failed lookup returns an error status; a missing or
 // unusable repository adds a field error.
-func (c *firmwareConfigCheck) checkRepositoryReferences(ctx context.Context, orgId uuid.UUID, getRepository repository.RepositoryReader) ([]string, domain.Status) {
+func (c *firmwareConfigCheck) checkRepositoryReferences(ctx context.Context, orgId uuid.UUID, lookup repositoryLookup) ([]string, domain.Status) {
 	type reference struct {
 		path *field.Path
 		name string
@@ -664,14 +672,14 @@ func (c *firmwareConfigCheck) checkRepositoryReferences(ctx context.Context, org
 	if len(names) == 0 {
 		return nil, domain.StatusOK()
 	}
-	if getRepository == nil {
+	if lookup == nil {
 		return nil, domain.StatusInternalServerError("repository lookup is unavailable, so firmware repository references cannot be validated")
 	}
 
 	problems := map[string]string{}
 	sorted := sortedNames(names)
 	for _, name := range sorted {
-		repository, status := getRepository.GetRepository(ctx, orgId, name)
+		repository, status := lookup(ctx, orgId, name)
 		switch {
 		case status.Code == http.StatusNotFound:
 			problems[name] = "repository not found"

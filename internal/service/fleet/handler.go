@@ -31,7 +31,7 @@ type ServiceHandler struct {
 	log               logrus.FieldLogger
 	callEventCallback store.EventCallbackCaller
 	descriptors       firmware.ApprovedDescriptorProvider
-	getRepository     repository.RepositoryReader
+	repositoryService repository.Service
 }
 
 // HandlerOption configures optional dependencies of a fleet ServiceHandler.
@@ -47,13 +47,13 @@ func WithApprovedDescriptorProvider(provider firmware.ApprovedDescriptorProvider
 	}
 }
 
-// WithRepositoryReader sets the tenant-scoped Repository lookup that firmware
+// WithRepositoryService sets the tenant-scoped Repository service that firmware
 // admission uses to validate the literal artifact and signature repositories
 // a fleet template references. Without it, firmware that references a
 // literal repository is rejected.
-func WithRepositoryReader(getRepository repository.RepositoryReader) HandlerOption {
+func WithRepositoryService(repositoryService repository.Service) HandlerOption {
 	return func(h *ServiceHandler) {
-		h.getRepository = getRepository
+		h.repositoryService = repositoryService
 	}
 }
 
@@ -347,7 +347,7 @@ func (h *ServiceHandler) admitFirmware(ctx context.Context, orgId uuid.UUID, nam
 	if !creating && stored != nil && domain.DeviceSpecsAreEqual(*stored, *candidate) {
 		return firmware.FirmwareAdmission{}, domain.StatusOK()
 	}
-	admission, status := firmware.ValidateFirmwareIntent(ctx, orgId, h.descriptors, h.getRepository, candidate, firmware.FirmwareFleetTemplate)
+	admission, status := firmware.ValidateFirmwareIntent(ctx, orgId, h.descriptors, h.repositoryService, candidate, firmware.FirmwareFleetTemplate)
 	if status.Code == http.StatusOK && len(admission.Deferred) > 0 {
 		h.log.WithField("deferredChecks", admission.Deferred).Debugf("Fleet %s firmware has %d checks that wait for template rendering", name, len(admission.Deferred))
 	}

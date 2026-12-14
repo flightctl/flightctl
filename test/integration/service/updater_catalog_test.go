@@ -177,8 +177,8 @@ var _ = Describe("Durable updater catalog provider", func() {
 		}
 		fs := fleetstore.NewFleetStore(suite.DB, suite.Log)
 		ev := events.NewServiceHandler(suite.EventStore, suite.workerClient, suite.Log)
-		devices := deviceservice.NewDeviceServiceHandler(suite.DeviceStore, nil, fs, ev, nil, "", suite.Log, deviceservice.WithApprovedDescriptorProvider(provider), deviceservice.WithRepositoryReader(suite.Repository))
-		fleets := fleetservice.NewServiceHandler(fs, nil, ev, suite.Log, fleetservice.WithApprovedDescriptorProvider(provider), fleetservice.WithRepositoryReader(suite.Repository))
+		devices := deviceservice.NewDeviceServiceHandler(suite.DeviceStore, nil, fs, ev, nil, "", suite.Log, deviceservice.WithApprovedDescriptorProvider(provider), deviceservice.WithRepositoryService(suite.Repository))
+		fleets := fleetservice.NewServiceHandler(fs, nil, ev, suite.Log, fleetservice.WithApprovedDescriptorProvider(provider), fleetservice.WithRepositoryService(suite.Repository))
 		var fw domain.FirmwareSpec
 		Expect(json.Unmarshal([]byte(firmwareJSON), &fw)).To(Succeed())
 		device := domain.Device{ApiVersion: "v1beta1", Kind: domain.DeviceKind, Metadata: domain.ObjectMeta{Name: lo.ToPtr("approved")}, Spec: &domain.DeviceSpec{Firmware: &fw}}

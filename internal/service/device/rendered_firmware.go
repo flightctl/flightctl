@@ -77,7 +77,7 @@ func (h *DeviceServiceHandler) renderFirmwareTransport(ctx context.Context, orgI
 	if !ready {
 		return nil, false, err
 	}
-	resources, err := firmware.ResolveFirmwareTransport(ctx, orgId, h.descriptors, h.getRepository, device.Spec.Firmware)
+	resources, err := firmware.ResolveFirmwareTransport(ctx, orgId, h.descriptors, h.repositoryService, device.Spec.Firmware)
 	if errors.Is(err, firmware.ErrFirmwareTransportBackendUnavailable) {
 		h.logFirmwareTransportUnavailable(name, "firmware transport authorization backend is unavailable")
 		return nil, false, err

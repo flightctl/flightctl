@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/flightctl/flightctl/internal/domain"
+	repository "github.com/flightctl/flightctl/internal/service/repository"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
@@ -237,6 +238,7 @@ func (p *stubDescriptorProvider) LookupSchemaByDigest(context.Context, string, s
 // firmwareRepositoryStore serves Repository resources per organization, like
 // the repository service, and records every lookup.
 type firmwareRepositoryStore struct {
+	repository.Service
 	repositories map[uuid.UUID]map[string]*domain.Repository
 	failure      *domain.Status
 	gets         []string

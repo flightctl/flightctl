@@ -9,6 +9,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/domain"
 	firmwarepkg "github.com/flightctl/flightctl/internal/service/firmware"
+	repository "github.com/flightctl/flightctl/internal/service/repository"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -109,6 +110,7 @@ func (p *recordingDescriptors) LookupSchemaByDigest(context.Context, string, str
 // tenantRepositories serves Repository resources per organization, like the
 // repository service, and records every lookup.
 type tenantRepositories struct {
+	repository.Service
 	byOrg map[uuid.UUID]map[string]*domain.Repository
 	gets  []string
 }
@@ -189,7 +191,7 @@ func newAdmissionFixture(t *testing.T, opts ...func(t *testing.T, f *admissionFi
 		handlerOpts = append(handlerOpts, WithApprovedDescriptorProvider(f.descriptors))
 	}
 	if f.repos != nil {
-		handlerOpts = append(handlerOpts, WithRepositoryReader(f.repos))
+		handlerOpts = append(handlerOpts, WithRepositoryService(f.repos))
 	}
 	f.svc = NewServiceHandler(f.store, nil, &fakeEventsService{}, logrus.New(), handlerOpts...)
 	return f

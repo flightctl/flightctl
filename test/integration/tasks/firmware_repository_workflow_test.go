@@ -151,9 +151,9 @@ var _ = Describe("Firmware repository references in the reconcile workflow", fun
 		eventSvc = eventservice.NewServiceHandler(eventStore, eventsSvc)
 		repositorySvc = repositoryservice.NewServiceHandler(repositorystore.NewRepositoryStore(db, log.WithField("pkg", "repository-store")), eventsSvc, log)
 		deviceSvc = deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventsSvc, kvStore, "", log,
-			deviceservice.WithApprovedDescriptorProvider(workflowDescriptors{}), deviceservice.WithRepositoryReader(repositorySvc))
+			deviceservice.WithApprovedDescriptorProvider(workflowDescriptors{}), deviceservice.WithRepositoryService(repositorySvc))
 		fleetSvc = fleetservice.NewServiceHandler(fleetStore, nil, eventsSvc, log,
-			fleetservice.WithApprovedDescriptorProvider(workflowDescriptors{}), fleetservice.WithRepositoryReader(repositorySvc))
+			fleetservice.WithApprovedDescriptorProvider(workflowDescriptors{}), fleetservice.WithRepositoryService(repositorySvc))
 		tvSvc = templateversionservice.NewServiceHandler(tvStore, kvStore, eventsSvc, log)
 		configServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			if _, err := w.Write([]byte("setting=value\n")); err != nil {

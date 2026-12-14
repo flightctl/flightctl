@@ -188,9 +188,9 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 		producer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 		eventsSvc := events.NewServiceHandler(suite.EventStore, worker_client.NewWorkerClient(producer, suite.Log), suite.Log)
 		deviceSvc = deviceservice.NewDeviceServiceHandler(devStore, nil, fleetStore, eventsSvc, nil, "", suite.Log,
-			deviceservice.WithApprovedDescriptorProvider(descriptors), deviceservice.WithRepositoryReader(suite.Repository))
+			deviceservice.WithApprovedDescriptorProvider(descriptors), deviceservice.WithRepositoryService(suite.Repository))
 		fleetSvc = fleetservice.NewServiceHandler(fleetStore, nil, eventsSvc, suite.Log,
-			fleetservice.WithApprovedDescriptorProvider(descriptors), fleetservice.WithRepositoryReader(suite.Repository))
+			fleetservice.WithApprovedDescriptorProvider(descriptors), fleetservice.WithRepositoryService(suite.Repository))
 	})
 
 	AfterEach(func() {

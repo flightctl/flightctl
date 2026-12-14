@@ -53,7 +53,7 @@ type DeviceServiceHandler struct {
 	policyHub         *rendered.FirmwarePolicyHub
 	policyWait        time.Duration
 	descriptors       firmware.ApprovedDescriptorProvider
-	getRepository     repository.RepositoryReader
+	repositoryService repository.Service
 	acquisition       []firmwarepolicy.AcquisitionAuthorization
 }
 
@@ -75,12 +75,12 @@ func WithApprovedDescriptorProvider(provider firmware.ApprovedDescriptorProvider
 	}
 }
 
-// WithRepositoryReader sets the tenant-scoped Repository lookup that firmware
+// WithRepositoryService sets the tenant-scoped Repository service that firmware
 // admission uses to validate the artifact and signature repositories a device
 // references. Without it, firmware that references a repository is rejected.
-func WithRepositoryReader(getRepository repository.RepositoryReader) HandlerOption {
+func WithRepositoryService(repositoryService repository.Service) HandlerOption {
 	return func(h *DeviceServiceHandler) {
-		h.getRepository = getRepository
+		h.repositoryService = repositoryService
 	}
 }
 
@@ -230,7 +230,7 @@ func (h *DeviceServiceHandler) admitFirmware(ctx context.Context, orgId uuid.UUI
 	if !creating && stored != nil && domain.DeviceSpecsAreEqual(*stored, *candidate) {
 		return nil, domain.StatusOK()
 	}
-	admission, status := firmware.ValidateFirmwareIntent(ctx, orgId, h.descriptors, h.getRepository, candidate, firmware.FirmwareStandalone)
+	admission, status := firmware.ValidateFirmwareIntent(ctx, orgId, h.descriptors, h.repositoryService, candidate, firmware.FirmwareStandalone)
 	if status.Code != http.StatusOK || !standalone {
 		return nil, status
 	}

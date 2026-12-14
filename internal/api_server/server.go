@@ -229,11 +229,11 @@ func (s *Server) Run(ctx context.Context) error {
 		repositoryservice.NewServiceHandler(repositoryStore, eventsSvc, s.log))
 	deviceSvc := deviceservice.WrapWithTracing(
 		deviceservice.NewDeviceServiceHandler(deviceStore, catalogStore, fleetStore, eventsSvc, kvStore, s.cfg.Service.BaseAgentEndpointUrl, s.log,
-			deviceservice.WithRepositoryReader(repositorySvc), deviceservice.WithApprovedDescriptorProvider(updaterProvider),
+			deviceservice.WithRepositoryService(repositorySvc), deviceservice.WithApprovedDescriptorProvider(updaterProvider),
 			deviceservice.WithFirmwareAcquisition(s.cfg.FirmwareAcquisition)))
 	fleetSvc := fleetservice.WrapWithTracing(
 		fleetservice.NewServiceHandler(fleetStore, catalogStore, eventsSvc, s.log,
-			fleetservice.WithRepositoryReader(repositorySvc), fleetservice.WithApprovedDescriptorProvider(updaterProvider)))
+			fleetservice.WithRepositoryService(repositorySvc), fleetservice.WithApprovedDescriptorProvider(updaterProvider)))
 	enrollmentHookPolicyStore := enrollmenthookpolicystore.NewStore(s.db, s.log.WithField("pkg", "enrollmenthookpolicy-store"))
 	enrollmentHookPolicySvc := enrollmenthookpolicyservice.WrapWithTracing(
 		enrollmenthookpolicyservice.NewServiceHandler(enrollmentHookPolicyStore, eventsSvc, s.log))
