@@ -32,11 +32,15 @@ var capabilityGates = map[domain.AgentCapability]capabilityGate{
 			if strings.TrimSpace(in.Candidate.ConfigResources) == "" {
 				return false, nil
 			}
-			var resources []json.RawMessage
+			var resources []domain.ConfigResource
 			if err := json.Unmarshal([]byte(in.Candidate.ConfigResources), &resources); err != nil {
 				return false, fmt.Errorf("decoding rendered configuration resources: %w", err)
 			}
-			return len(resources) != 0, nil
+			// HTTP firmware resources are gated by acquisition readiness. The
+			// existing capability advertises registry support only.
+			return slices.ContainsFunc(resources, func(resource domain.ConfigResource) bool {
+				return !isHTTPConfigResource(resource)
+			}), nil
 		},
 		withholdRendered: func(candidate *devicestore.DeviceRendered) { candidate.ConfigResources = "[]" },
 	},

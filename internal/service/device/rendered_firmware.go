@@ -2,8 +2,6 @@ package device
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -12,97 +10,12 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/firmwaretransport"
-	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/flightctl/flightctl/internal/store"
+	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 )
-
-type FirmwareTransportParams struct {
-	RenderedVersion        string
-	FirmwareBootID         string
-	FirmwareReportSequence int64
-	Repositories           []string
-}
-
-// GetFirmwareTransport reauthorizes an enrolled Device's selected sources for one download.
-func (h *DeviceServiceHandler) GetFirmwareTransport(ctx context.Context, orgId uuid.UUID, name string, params FirmwareTransportParams) (json.RawMessage, domain.Status) {
-	identity, ok := ctx.Value(consts.IdentityCtxKey).(interface {
-		IsAgent() bool
-		GetUsername() string
-		GetOrgID() string
-	})
-	if !ok || !identity.IsAgent() || identity.GetUsername() != name {
-		return nil, domain.StatusUnauthorized("authenticated device identity does not match request")
-	}
-	if identity.GetOrgID() != orgId.String() {
-		return nil, domain.StatusForbidden("authenticated organization does not match request")
-	}
-	if params.RenderedVersion == "" || params.FirmwareBootID == "" || params.FirmwareReportSequence <= 0 || len(params.Repositories) == 0 {
-		return nil, domain.StatusBadRequest("invalid firmware acquisition request")
-	}
-	snapshot, err := h.deviceStore.GetRenderedSnapshot(ctx, orgId, name, nil)
-	if errors.Is(err, flterrors.ErrNoRenderedVersion) {
-		return nil, domain.StatusConflict("firmware acquisition is held for this Device")
-	}
-	if err != nil {
-		return nil, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
-	}
-	target := snapshot.Device
-	if target == nil || target.Spec == nil || target.Spec.Firmware == nil ||
-		target.Version() != params.RenderedVersion || rejectDecommissionedDevice(target) != nil ||
-		domain.IsDeviceEnrollmentHooksGated(target) || domain.DeviceHasPendingFleetRenderHold(target) ||
-		domain.DeviceHasPendingOneTimeWindowsRenderHold(target) ||
-		!matchesAcquisitionReport(storedFirmwareStatus(target), params) {
-		return nil, domain.StatusConflict("firmware acquisition is held for this Device")
-	}
-	ready, err := h.acquisitionReady(ctx, orgId, name, target)
-	if err != nil {
-		return nil, domain.StatusServiceUnavailable(err.Error())
-	}
-	if !ready {
-		return nil, domain.StatusConflict("firmware acquisition is held for this Device")
-	}
-	current, err := common.ResolveFirmwareTransport(ctx, orgId, h.descriptors, h.getRepository, target.Spec.Firmware)
-	if errors.Is(err, common.ErrFirmwareTransportBackendUnavailable) {
-		return nil, domain.StatusServiceUnavailable(err.Error())
-	}
-	if err != nil {
-		return nil, domain.StatusConflict("firmware Repository transport is unavailable")
-	}
-	bound, err := snapshot.DecryptFirmware(ctx)
-	if err != nil {
-		return nil, domain.StatusInternalServerError("could not read the admitted firmware transport")
-	}
-	var admitted common.FirmwareTransportSnapshot
-	if json.Unmarshal(bound, &admitted) != nil || !matchesFirmwareTransport(&admitted, current) {
-		return nil, domain.StatusConflict("firmware Repository transport requires a current render")
-	}
-	selected, err := selectFirmwareTransport(current.Binding, params.Repositories)
-	if err != nil {
-		return nil, domain.StatusConflict("selected firmware Repository is unavailable")
-	}
-	return selected, domain.StatusOK()
-}
-
-func selectFirmwareTransport(data json.RawMessage, names []string) (json.RawMessage, error) {
-	binding, err := firmwaretransport.Decode(data)
-	if err != nil {
-		return nil, err
-	}
-	binding.Sources = slices.DeleteFunc(binding.Sources, func(source firmwaretransport.Source) bool {
-		return !slices.Contains(names, source.Repository)
-	})
-	if len(binding.Sources) != len(names) {
-		return nil, errors.New("invalid selected firmware Repository set")
-	}
-	return firmwaretransport.Canonicalize(binding)
-}
-
-func matchesAcquisitionReport(report *domain.FirmwareStatus, params FirmwareTransportParams) bool {
-	return report != nil && report.BootID != "" && lo.FromPtr(report.ReportSequence) > 0 &&
-		params.FirmwareBootID == report.BootID && params.FirmwareReportSequence == lo.FromPtr(report.ReportSequence)
-}
 
 func (h *DeviceServiceHandler) acquisitionReady(ctx context.Context, orgId uuid.UUID, name string, device *domain.Device) (bool, error) {
 	if len(h.acquisition) == 0 || h.descriptors == nil || device.Spec == nil || device.Spec.Firmware == nil || rejectDecommissionedDevice(device) != nil {
@@ -143,7 +56,7 @@ func acquisitionTargetProfile(support *domain.FirmwareSupportStatus) string {
 	return profile
 }
 
-func (h *DeviceServiceHandler) renderFirmwareTransport(ctx context.Context, orgId uuid.UUID, name string, device *domain.Device) (json.RawMessage, bool, error) {
+func (h *DeviceServiceHandler) renderFirmwareTransport(ctx context.Context, orgId uuid.UUID, name string, device *domain.Device) ([]domain.ConfigResource, bool, error) {
 	ready, err := h.acquisitionReady(ctx, orgId, name, device)
 	if err != nil {
 		h.logFirmwareTransportUnavailable(name, "firmware acquisition readiness could not be checked")
@@ -152,7 +65,7 @@ func (h *DeviceServiceHandler) renderFirmwareTransport(ctx context.Context, orgI
 	if !ready {
 		return nil, false, err
 	}
-	snapshot, err := common.ResolveFirmwareTransport(ctx, orgId, h.descriptors, h.getRepository, device.Spec.Firmware)
+	resources, err := common.ResolveFirmwareTransport(ctx, orgId, h.descriptors, h.getRepository, device.Spec.Firmware)
 	if errors.Is(err, common.ErrFirmwareTransportBackendUnavailable) {
 		h.logFirmwareTransportUnavailable(name, "firmware transport authorization backend is unavailable")
 		return nil, false, err
@@ -161,8 +74,34 @@ func (h *DeviceServiceHandler) renderFirmwareTransport(ctx context.Context, orgI
 		h.logFirmwareTransportUnavailable(name, "firmware Repository transport is unavailable")
 		return nil, false, nil
 	}
-	data, err := json.Marshal(snapshot)
-	return data, err == nil, err
+	return resources, true, nil
+}
+
+func (h *DeviceServiceHandler) renderDeviceConfigResources(ctx context.Context, orgID uuid.UUID, name string, device *domain.Device, existing string) (resources string, held bool, err error) {
+	firmware, acquire, err := h.renderFirmwareTransport(ctx, orgID, name, device)
+	if err != nil {
+		return "", false, err
+	}
+	if domain.DeviceRequiresFirmwareHold(device) && !acquire {
+		return "", true, nil
+	}
+	resources, err = appendFirmwareConfigResources(existing, firmware)
+	return resources, false, err
+}
+
+func (h *DeviceServiceHandler) holdRenderedFirmware(ctx context.Context, orgID uuid.UUID, mutation *devicestore.DeviceMutation) (string, error) {
+	_, _, holdErr := h.holdForFirmware(ctx, orgID, mutation.Device)
+	if holdErr != nil && !errors.Is(holdErr, store.ErrMutateSkipWrite) {
+		return "", holdErr
+	}
+	version, err := clearRenderedHTTPResources(mutation)
+	if err != nil {
+		return "", err
+	}
+	if version == "" {
+		return "", holdErr
+	}
+	return version, nil
 }
 
 func (h *DeviceServiceHandler) logFirmwareTransportUnavailable(name, message string) {
@@ -171,22 +110,66 @@ func (h *DeviceServiceHandler) logFirmwareTransportUnavailable(name, message str
 	}
 }
 
-func matchesFirmwareTransport(admitted, current *common.FirmwareTransportSnapshot) bool {
-	if admitted.IntentDigest != current.IntentDigest || admitted.DescriptorDigest != current.DescriptorDigest ||
-		!slices.EqualFunc(admitted.Repositories, current.Repositories, func(a, b common.FirmwareRepoRevision) bool {
-			return a.Name == b.Name && a.CreatedAt.Equal(b.CreatedAt) && a.Generation == b.Generation && a.Version == b.Version
-		}) {
-		return false
+// filterRenderedHTTPResources projects HTTP credentials only to the enrolled
+// device. The rest of the rendered config resources follow the normal path.
+func filterRenderedHTTPResources(ctx context.Context, orgID uuid.UUID, name string, device *domain.Device, consoleOnly bool) {
+	if device == nil || device.Spec == nil || device.Spec.ConfigResources == nil ||
+		!slices.ContainsFunc(*device.Spec.ConfigResources, isHTTPConfigResource) {
+		return
 	}
-	binding, err := firmwaretransport.Decode(admitted.Binding)
+	identity, _ := ctx.Value(consts.IdentityCtxKey).(interface {
+		IsAgent() bool
+		GetUsername() string
+		GetOrgID() string
+	})
+	report := storedFirmwareStatus(device)
+	allowed := !consoleOnly && identity != nil && identity.IsAgent() &&
+		identity.GetUsername() == name && identity.GetOrgID() == orgID.String() &&
+		reportsAcquisitionReady(report) && rejectDecommissionedDevice(device) == nil
+	var targetDigest string
+	if allowed {
+		targetDigest, _ = firmwaretransport.TargetDigest(device.Spec.Firmware)
+	}
+	resources := slices.DeleteFunc(slices.Clone(*device.Spec.ConfigResources), func(resource domain.ConfigResource) bool {
+		if !isHTTPConfigResource(resource) {
+			return false
+		}
+		if targetDigest == "" {
+			return true
+		}
+		entry, err := resource.AsHttpConfigResource()
+		if err != nil || entry.Consumer.Type != domain.HttpConfigResourceConsumerTypeFirmware ||
+			entry.Consumer.IntentDigest != targetDigest {
+			return true
+		}
+		return !slices.ContainsFunc(report.Support.Updaters, func(updater domain.FirmwareSupportedUpdater) bool {
+			target := device.Spec.Firmware.Updater
+			return updater.Name == target.Name && updater.Version == target.Version &&
+				lo.FromPtr(updater.DescriptorDigest) == entry.Consumer.DescriptorDigest
+		})
+	})
+	spec := *device.Spec
+	spec.ConfigResources = &resources
+	device.Spec = &spec
+}
+
+func isHTTPConfigResource(resource domain.ConfigResource) bool {
+	kind, _ := resource.Discriminator()
+	return kind == string(domain.HttpConfigResourceTypeHttp)
+}
+
+func appendFirmwareConfigResources(rendered string, firmware []domain.ConfigResource) (string, error) {
+	if len(firmware) == 0 {
+		return rendered, nil
+	}
+	var resources []domain.ConfigResource
+	if rendered != "" && json.Unmarshal([]byte(rendered), &resources) != nil {
+		return "", errors.New("invalid rendered configuration resources")
+	}
+	resources = append(resources, firmware...)
+	data, err := json.Marshal(resources)
 	if err != nil {
-		return false
+		return "", errors.New("could not encode rendered configuration resources")
 	}
-	canonical, err := firmwaretransport.Canonicalize(binding)
-	if err != nil {
-		return false
-	}
-	admittedDigest := sha256.Sum256(canonical)
-	currentDigest := sha256.Sum256(current.Binding)
-	return subtle.ConstantTimeCompare(admittedDigest[:], currentDigest[:]) == 1
+	return string(data), nil
 }

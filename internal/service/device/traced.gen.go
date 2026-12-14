@@ -6,7 +6,6 @@ package device
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -180,14 +179,6 @@ func (_d *TracedDeviceService) GetFirmwarePolicy(ctx context.Context, orgId uuid
 	vp1, s1 = _d.inner.GetFirmwarePolicy(ctx, orgId, name, knownRevision, knownDigest)
 	endSpan(span, s1)
 	return vp1, s1
-}
-
-func (_d *TracedDeviceService) GetFirmwareTransport(ctx context.Context, orgId uuid.UUID, name string, params FirmwareTransportParams) (r1 json.RawMessage, s1 domain.Status) {
-	ctx, span := startSpan(ctx, "GetFirmwareTransport")
-
-	r1, s1 = _d.inner.GetFirmwareTransport(ctx, orgId, name, params)
-	endSpan(span, s1)
-	return r1, s1
 }
 
 func (_d *TracedDeviceService) GetRenderedDevice(ctx context.Context, orgId uuid.UUID, name string, params domain.GetRenderedDeviceParams) (dp1 *domain.Device, s1 domain.Status) {

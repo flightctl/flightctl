@@ -11,7 +11,6 @@ package device
 
 import (
 	context "context"
-	json "encoding/json"
 	reflect "reflect"
 	time "time"
 
@@ -282,21 +281,6 @@ func (m *MockService) GetFirmwarePolicy(ctx context.Context, orgId uuid.UUID, na
 func (mr *MockServiceMockRecorder) GetFirmwarePolicy(ctx, orgId, name, knownRevision, knownDigest any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetFirmwarePolicy", reflect.TypeOf((*MockService)(nil).GetFirmwarePolicy), ctx, orgId, name, knownRevision, knownDigest)
-}
-
-// GetFirmwareTransport mocks base method.
-func (m *MockService) GetFirmwareTransport(ctx context.Context, orgId uuid.UUID, name string, params FirmwareTransportParams) (json.RawMessage, domain.Status) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetFirmwareTransport", ctx, orgId, name, params)
-	ret0, _ := ret[0].(json.RawMessage)
-	ret1, _ := ret[1].(domain.Status)
-	return ret0, ret1
-}
-
-// GetFirmwareTransport indicates an expected call of GetFirmwareTransport.
-func (mr *MockServiceMockRecorder) GetFirmwareTransport(ctx, orgId, name, params any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetFirmwareTransport", reflect.TypeOf((*MockService)(nil).GetFirmwareTransport), ctx, orgId, name, params)
 }
 
 // GetRenderedDevice mocks base method.

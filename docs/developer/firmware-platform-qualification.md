@@ -64,4 +64,9 @@ Sequenced firmware envelopes cannot be deleted. If the agent cannot report an ou
 
 ## Repository credentials for acquisition
 
-The rendered Device carries the firmware target. Once the updater selects the sources, the agent requests transport from its authenticated `/devices/{name}/firmwaretransport` endpoint with the rendered version, current readiness report, and selected Repository names. The service checks the current admission and Repository grants on every request. It returns the requested bindings with `Cache-Control: no-store`. The agent repeats the check before a download retry.
+The rendered Device carries the firmware target and authorized HTTP Repository
+entries in `spec.configResources`. The service stores them in the encrypted
+rendered resources and sends them only to the authenticated device. The agent
+passes only the selected Repositories to each download invocation. A Repository
+withdrawal removes the bindings on the next render and blocks retries using that
+render.

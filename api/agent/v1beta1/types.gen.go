@@ -7,18 +7,6 @@ import (
 	externalRef0 "github.com/flightctl/flightctl/api/core/v1beta1"
 )
 
-// Defines values for FirmwareTransportApiVersion.
-const (
-	FirmwareTransportv1 FirmwareTransportApiVersion = "firmware-transport/v1"
-)
-
-// Defines values for FirmwareTransportAuthModes.
-const (
-	Basic     FirmwareTransportAuthModes = "basic"
-	Bearer    FirmwareTransportAuthModes = "bearer"
-	ClientTLS FirmwareTransportAuthModes = "clientTLS"
-)
-
 // FirmwarePolicy Private updater authorization view. The canonical document is bounded to 8 MiB before base64 encoding and its digest binds all retained evidence.
 type FirmwarePolicy struct {
 	// Digest SHA-256 of the exact canonical document bytes.
@@ -40,36 +28,6 @@ type FirmwarePolicyReceipt struct {
 	Revision int64 `json:"revision"`
 }
 
-// FirmwareTransport defines model for FirmwareTransport.
-type FirmwareTransport struct {
-	ApiVersion FirmwareTransportApiVersion `json:"apiVersion"`
-	Sources    []FirmwareTransportSource   `json:"sources"`
-}
-
-// FirmwareTransportApiVersion defines model for FirmwareTransport.ApiVersion.
-type FirmwareTransportApiVersion string
-
-// FirmwareTransportAuth defines model for FirmwareTransportAuth.
-type FirmwareTransportAuth struct {
-	Modes    []FirmwareTransportAuthModes `json:"modes"`
-	Password *string                      `json:"password,omitempty"`
-	TlsCrt   *string                      `json:"tlsCrt,omitempty"`
-	TlsKey   *string                      `json:"tlsKey,omitempty"`
-	Token    *string                      `json:"token,omitempty"`
-	Username *string                      `json:"username,omitempty"`
-}
-
-// FirmwareTransportAuthModes defines model for FirmwareTransportAuth.Modes.
-type FirmwareTransportAuthModes string
-
-// FirmwareTransportSource defines model for FirmwareTransportSource.
-type FirmwareTransportSource struct {
-	Auth       *FirmwareTransportAuth `json:"auth,omitempty"`
-	CaCrt      *string                `json:"caCrt,omitempty"`
-	Repository string                 `json:"repository"`
-	Url        string                 `json:"url"`
-}
-
 // GetFirmwarePolicyParams defines parameters for GetFirmwarePolicy.
 type GetFirmwarePolicyParams struct {
 	// KnownRevision Last durably accepted policy revision, paired with knownDigest.
@@ -77,20 +35,6 @@ type GetFirmwarePolicyParams struct {
 
 	// KnownDigest Digest of the last durably accepted policy, paired with knownRevision.
 	KnownDigest *string `form:"knownDigest,omitempty" json:"knownDigest,omitempty"`
-}
-
-// GetFirmwareTransportParams defines parameters for GetFirmwareTransport.
-type GetFirmwareTransportParams struct {
-	RenderedVersion string `form:"renderedVersion" json:"renderedVersion"`
-
-	// FirmwareBootID Boot ID in the latest accepted acquisition readiness report.
-	FirmwareBootID string `form:"firmwareBootID" json:"firmwareBootID"`
-
-	// FirmwareReportSequence Sequence of the latest accepted acquisition readiness report.
-	FirmwareReportSequence int64 `form:"firmwareReportSequence" json:"firmwareReportSequence"`
-
-	// Repository Repository names selected for this acquisition.
-	Repository []string `form:"repository" json:"repository"`
 }
 
 // GetRenderedDeviceParams defines parameters for GetRenderedDevice.

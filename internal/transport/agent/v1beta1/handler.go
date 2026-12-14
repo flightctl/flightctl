@@ -89,6 +89,10 @@ func (s *AgentTransportHandler) GetRenderedDevice(w http.ResponseWriter, r *http
 		s.SetResponse(w, nil, status)
 		return
 	}
+	// Rendered resources may carry Repository credentials for this device.
+	if body.Spec != nil && body.Spec.ConfigResources != nil {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	s.SetResponse(w, s.converter.Device().FromDomain(body), status)
 }
 

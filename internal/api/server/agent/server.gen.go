@@ -31,9 +31,6 @@ type ServerInterface interface {
 	// (PUT /devices/{name}/firmwarepolicy)
 	AcknowledgeFirmwarePolicy(w http.ResponseWriter, r *http.Request, name string)
 
-	// (GET /devices/{name}/firmwaretransport)
-	GetFirmwareTransport(w http.ResponseWriter, r *http.Request, name string, params GetFirmwareTransportParams)
-
 	// (GET /devices/{name}/rendered)
 	GetRenderedDevice(w http.ResponseWriter, r *http.Request, name string, params GetRenderedDeviceParams)
 
@@ -71,11 +68,6 @@ func (_ Unimplemented) GetFirmwarePolicy(w http.ResponseWriter, r *http.Request,
 
 // (PUT /devices/{name}/firmwarepolicy)
 func (_ Unimplemented) AcknowledgeFirmwarePolicy(w http.ResponseWriter, r *http.Request, name string) {
-	w.WriteHeader(http.StatusNotImplemented)
-}
-
-// (GET /devices/{name}/firmwaretransport)
-func (_ Unimplemented) GetFirmwareTransport(w http.ResponseWriter, r *http.Request, name string, params GetFirmwareTransportParams) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -225,87 +217,6 @@ func (siw *ServerInterfaceWrapper) AcknowledgeFirmwarePolicy(w http.ResponseWrit
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.AcknowledgeFirmwarePolicy(w, r, name)
-	}))
-
-	for _, middleware := range siw.HandlerMiddlewares {
-		handler = middleware(handler)
-	}
-
-	handler.ServeHTTP(w, r)
-}
-
-// GetFirmwareTransport operation middleware
-func (siw *ServerInterfaceWrapper) GetFirmwareTransport(w http.ResponseWriter, r *http.Request) {
-
-	var err error
-	_ = err
-
-	// ------------- Path parameter "name" -------------
-	var name string
-
-	err = runtime.BindStyledParameterWithOptions("simple", "name", chi.URLParam(r, "name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: ""})
-	if err != nil {
-		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "name", Err: err})
-		return
-	}
-
-	// Parameter object where we will unmarshal all parameters from the context
-	var params GetFirmwareTransportParams
-
-	// ------------- Required query parameter "renderedVersion" -------------
-
-	err = runtime.BindQueryParameterWithOptions("form", true, true, "renderedVersion", r.URL.Query(), &params.RenderedVersion, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
-	if err != nil {
-		var requiredError *runtime.RequiredParameterError
-		if errors.As(err, &requiredError) {
-			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "renderedVersion"})
-		} else {
-			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "renderedVersion", Err: err})
-		}
-		return
-	}
-
-	// ------------- Required query parameter "firmwareBootID" -------------
-
-	err = runtime.BindQueryParameterWithOptions("form", true, true, "firmwareBootID", r.URL.Query(), &params.FirmwareBootID, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
-	if err != nil {
-		var requiredError *runtime.RequiredParameterError
-		if errors.As(err, &requiredError) {
-			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "firmwareBootID"})
-		} else {
-			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "firmwareBootID", Err: err})
-		}
-		return
-	}
-
-	// ------------- Required query parameter "firmwareReportSequence" -------------
-
-	err = runtime.BindQueryParameterWithOptions("form", true, true, "firmwareReportSequence", r.URL.Query(), &params.FirmwareReportSequence, runtime.BindQueryParameterOptions{Type: "integer", Format: "int64"})
-	if err != nil {
-		var requiredError *runtime.RequiredParameterError
-		if errors.As(err, &requiredError) {
-			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "firmwareReportSequence"})
-		} else {
-			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "firmwareReportSequence", Err: err})
-		}
-		return
-	}
-
-	// ------------- Required query parameter "repository" -------------
-
-	err = runtime.BindQueryParameterWithOptions("form", true, true, "repository", r.URL.Query(), &params.Repository, runtime.BindQueryParameterOptions{Type: "array", Format: ""})
-	if err != nil {
-		var requiredError *runtime.RequiredParameterError
-		if errors.As(err, &requiredError) {
-			siw.ErrorHandlerFunc(w, r, &RequiredParamError{ParamName: "repository"})
-		} else {
-			siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "repository", Err: err})
-		}
-		return
-	}
-
-	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		siw.Handler.GetFirmwareTransport(w, r, name, params)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -573,9 +484,6 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 	})
 	r.Group(func(r chi.Router) {
 		r.Put(options.BaseURL+"/devices/{name}/firmwarepolicy", wrapper.AcknowledgeFirmwarePolicy)
-	})
-	r.Group(func(r chi.Router) {
-		r.Get(options.BaseURL+"/devices/{name}/firmwaretransport", wrapper.GetFirmwareTransport)
 	})
 	r.Group(func(r chi.Router) {
 		r.Get(options.BaseURL+"/devices/{name}/rendered", wrapper.GetRenderedDevice)

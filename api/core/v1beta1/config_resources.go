@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -25,34 +26,67 @@ func ValidateConfigResources(resources []ConfigResource) []error {
 		for _, err := range resource.Validate() {
 			errs = append(errs, fmt.Errorf("configResources[%d]: %w", i, err))
 		}
-		registry, err := resource.AsRegistryConfigResource()
-		if err != nil {
+		var name string
+		kind, _ := resource.Discriminator()
+		switch kind {
+		case string(Registry):
+			registry, err := resource.AsRegistryConfigResource()
+			if err != nil {
+				continue
+			}
+			name = registry.Name
+			if endpoints[registry.Registry] {
+				errs = append(errs, fmt.Errorf("configResources[%d].registry must be unique", i))
+			}
+			endpoints[registry.Registry] = true
+		case string(HttpConfigResourceTypeHttp):
+			repository, err := resource.AsHttpConfigResource()
+			if err != nil {
+				continue
+			}
+			name = repository.Name
+		default:
 			continue
 		}
-		if names[registry.Name] {
+		if names[name] {
 			errs = append(errs, fmt.Errorf("configResources[%d].name must be unique", i))
 		}
-		if endpoints[registry.Registry] {
-			errs = append(errs, fmt.Errorf("configResources[%d].registry must be unique", i))
-		}
-		names[registry.Name], endpoints[registry.Registry] = true, true
+		names[name] = true
 	}
 	return errs
 }
 
 func (resource ConfigResource) Validate() []error {
-	kind, err := resource.Discriminator()
-	if err != nil || kind != "registry" {
-		return []error{errors.New("type must be registry")}
+	kind, _ := resource.Discriminator()
+	var errs []error
+	switch kind {
+	case string(Registry):
+		registry, err := resource.AsRegistryConfigResource()
+		if err != nil {
+			return []error{errors.New("registry resource has invalid field types")}
+		}
+		errs = registry.Validate()
+	case string(HttpConfigResourceTypeHttp):
+		repository, err := resource.AsHttpConfigResource()
+		if err != nil {
+			return []error{errors.New("http resource has invalid field types")}
+		}
+		if repository.Name != "http:"+repository.Repository {
+			errs = append(errs, errors.New("name must equal http: followed by the Repository name"))
+		}
+		u, err := url.Parse(repository.Url)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			errs = append(errs, errors.New("url must be an HTTPS Repository base URL"))
+		}
+		if cfg := repository.HttpConfig; cfg != nil && cfg.SkipServerVerification != nil && *cfg.SkipServerVerification {
+			errs = append(errs, errors.New("httpConfig must verify the server certificate"))
+		}
+	default:
+		return []error{errors.New("type must be registry or http")}
 	}
-	registry, err := resource.AsRegistryConfigResource()
-	if err != nil {
-		return []error{errors.New("registry resource has invalid field types")}
-	}
-	errs := registry.Validate()
 	var value any
 	if err := json.Unmarshal(resource.union, &value); err != nil {
-		return append(errs, errors.New("registry resource must be a JSON object"))
+		return append(errs, errors.New("configuration resource must be a JSON object"))
 	}
 	spec, err := GetSpec()
 	if err != nil {

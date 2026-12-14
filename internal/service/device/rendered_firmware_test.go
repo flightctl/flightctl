@@ -8,70 +8,78 @@ import (
 	"testing"
 	"time"
 
+	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/firmwaretransport"
 	"github.com/flightctl/flightctl/internal/service/common"
+	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 )
 
-func TestMatchesFirmwareTransportRejectsCredentialChanges(t *testing.T) {
-	makeSnapshot := func(token string) *common.FirmwareTransportSnapshot {
-		binding, err := firmwaretransport.Canonicalize(firmwaretransport.Binding{
-			APIVersion: firmwaretransport.Version,
-			Sources: []firmwaretransport.Source{{
-				Repository: "payload",
-				URL:        "https://firmware.example/orin",
-				Auth:       &firmwaretransport.Auth{Token: token},
-			}},
-		})
-		require.NoError(t, err)
-		return &common.FirmwareTransportSnapshot{IntentDigest: "intent", DescriptorDigest: "descriptor", Binding: binding}
-	}
-
-	admitted := makeSnapshot("old-canary")
-	require.False(t, matchesFirmwareTransport(admitted, makeSnapshot("new-canary")))
-	require.True(t, matchesFirmwareTransport(admitted, makeSnapshot("old-canary")))
+type renderedHTTPIdentity struct {
+	device string
+	org    string
 }
 
-func TestAcquisitionAdmissionRequiresCurrentReport(t *testing.T) {
+func (i renderedHTTPIdentity) IsAgent() bool       { return true }
+func (i renderedHTTPIdentity) GetUsername() string { return i.device }
+func (i renderedHTTPIdentity) GetOrgID() string    { return i.org }
+
+func TestRenderedHTTPResourcesArePrivate(t *testing.T) {
 	org := uuid.New()
-	descriptor := json.RawMessage(`{"name":"nvidia","version":"1"}`)
-	digest := firmwarepolicy.Hash(descriptor)
-	for _, test := range []struct {
-		name string
-		edit func(*domain.FirmwareStatus, *FirmwareTransportParams)
-		ok   bool
+	const name = "device"
+	descriptor := firmwarepolicy.Hash([]byte("descriptor"))
+	for _, tc := range []struct {
+		name        string
+		identity    any
+		consoleOnly bool
+		stale       bool
+		legacy      bool
+		wantHTTP    bool
 	}{
-		{"When the qualified boot reports acquisition readiness it should admit preparation", func(*domain.FirmwareStatus, *FirmwareTransportParams) {}, true},
-		{"When the agent reports legacy readiness it should stay held", func(s *domain.FirmwareStatus, _ *FirmwareTransportParams) {
-			s.Support.ApiVersion, s.Support.AcquisitionReady = 1, nil
-		}, false},
-		{"When the server has a newer report it should stay held", func(s *domain.FirmwareStatus, _ *FirmwareTransportParams) {
-			s.ReportSequence = lo.ToPtr(int64(2))
-		}, false},
-		{"When the request omits boot identity it should stay held", func(_ *domain.FirmwareStatus, p *FirmwareTransportParams) {
-			p.FirmwareBootID = ""
-		}, false},
+		{name: "When the ready device reads its render it should get HTTP credentials", identity: renderedHTTPIdentity{name, org.String()}, wantHTTP: true},
+		{name: "When an operator reads the render it should omit HTTP credentials"},
+		{name: "When the agent is for another device it should omit HTTP credentials", identity: renderedHTTPIdentity{"other", org.String()}},
+		{name: "When the agent is in another organization it should omit HTTP credentials", identity: renderedHTTPIdentity{name, uuid.NewString()}},
+		{name: "When the response is for a console it should omit HTTP credentials", identity: renderedHTTPIdentity{name, org.String()}, consoleOnly: true},
+		{name: "When the target has changed it should omit stale HTTP credentials", identity: renderedHTTPIdentity{name, org.String()}, stale: true},
+		{name: "When the device reports legacy readiness it should omit HTTP credentials", identity: renderedHTTPIdentity{name, org.String()}, legacy: true},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			status := &domain.FirmwareStatus{
-				BootID: "qualified-boot", ObservedAt: time.Now(), ReportSequence: lo.ToPtr(int64(1)),
-				Support: &domain.FirmwareSupportStatus{ApiVersion: 2, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("lab-1")},
-			}
-			params := FirmwareTransportParams{FirmwareBootID: "qualified-boot", FirmwareReportSequence: 1}
-			test.edit(status, &params)
-			device := &domain.Device{Status: &domain.DeviceStatus{Firmware: status}}
-			require.Equal(t, test.ok, matchesAcquisitionReport(storedFirmwareStatus(device), params) && reportsAcquisitionReady(status))
-			h := &DeviceServiceHandler{acquisition: []firmwarepolicy.AcquisitionAuthorization{
-				{Organization: org.String(), Device: "device", Profile: "orin", ProfileRevision: "lab-1", DescriptorDigest: digest},
-			}}
-			ready, err := h.acquisitionReady(t.Context(), org, "device", device)
+		t.Run(tc.name, func(t *testing.T) {
+			var target domain.FirmwareSpec
+			require.NoError(t, json.Unmarshal([]byte(admissionFirmwareJSON), &target))
+			resources, err := firmwaretransport.ConfigResources(firmwaretransport.Binding{APIVersion: firmwaretransport.Version, Sources: []firmwaretransport.Source{{
+				Repository: "payload", URL: "https://firmware.example/orin", Auth: &firmwaretransport.Auth{Token: "http-credential-canary"},
+			}}}, &target, descriptor)
 			require.NoError(t, err)
-			require.False(t, ready, "a readiness report alone grants no acquisition authority")
+			var registry domain.ConfigResource
+			require.NoError(t, json.Unmarshal([]byte(`{"type":"registry","name":"registry:registry.example"}`), &registry))
+			resources = append([]domain.ConfigResource{registry}, resources...)
+			if tc.stale {
+				target.RetryGeneration = lo.ToPtr(int64(10))
+			}
+			report := &domain.FirmwareStatus{Support: &domain.FirmwareSupportStatus{
+				ApiVersion: 2, AcquisitionReady: lo.ToPtr(true), Updaters: []domain.FirmwareSupportedUpdater{{
+					Name: target.Updater.Name, Version: target.Updater.Version, DescriptorDigest: &descriptor,
+				}},
+			}}
+			if tc.legacy {
+				report.Support.ApiVersion = 1
+			}
+			device := &domain.Device{Spec: &domain.DeviceSpec{Firmware: &target, ConfigResources: &resources}, Status: &domain.DeviceStatus{Firmware: report}}
+			ctx := t.Context()
+			if tc.identity != nil {
+				ctx = context.WithValue(ctx, consts.IdentityCtxKey, tc.identity)
+			}
+			filterRenderedHTTPResources(ctx, org, name, device, tc.consoleOnly)
+			require.Contains(t, *device.Spec.ConfigResources, registry)
+			data, err := json.Marshal(device)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantHTTP, strings.Contains(string(data), "http-credential-canary"))
 		})
 	}
 }
@@ -131,10 +139,38 @@ func TestFirmwareRenderRetriesUnavailableBackendAndHoldsDecommission(t *testing.
 	data, ready, err := h.renderFirmwareTransport(t.Context(), org, "device", target)
 	require.NoError(t, err)
 	require.True(t, ready)
-	require.Contains(t, string(data), "firmware-signatures")
+	encoded, err := json.Marshal(data)
+	require.NoError(t, err)
+	require.Contains(t, string(encoded), "firmware-signatures")
 
 	target.Spec.Decommissioning = &domain.DeviceDecommission{}
 	_, ready, err = h.renderFirmwareTransport(t.Context(), org, "device", target)
 	require.NoError(t, err)
 	require.False(t, ready)
+}
+
+func TestClearRenderedHTTPResourcesKeepsTheAdmittedRender(t *testing.T) {
+	target := &domain.FirmwareSpec{}
+	resources, err := firmwaretransport.ConfigResources(firmwaretransport.Binding{APIVersion: firmwaretransport.Version, Sources: []firmwaretransport.Source{{
+		Repository: "payload", URL: "https://firmware.example/", Auth: &firmwaretransport.Auth{Token: "withdrawn-canary"},
+	}}}, target, firmwarepolicy.Hash([]byte("descriptor")))
+	require.NoError(t, err)
+	var registry domain.ConfigResource
+	require.NoError(t, json.Unmarshal([]byte(`{"type":"registry","name":"registry:registry.example"}`), &registry))
+	data, err := json.Marshal(append([]domain.ConfigResource{registry}, resources...))
+	require.NoError(t, err)
+	stored := &devicestore.DeviceRendered{ConfigResources: string(data), OsImage: "registry.example/os:admitted", Applications: "[]"}
+	mutation := &devicestore.DeviceMutation{
+		Device: &domain.Device{Metadata: domain.ObjectMeta{Annotations: &map[string]string{domain.DeviceAnnotationRenderedVersion: "3"}}, Status: &domain.DeviceStatus{}},
+		StoredRendered: func() (*devicestore.DeviceRendered, error) {
+			return stored, nil
+		},
+	}
+	version, err := clearRenderedHTTPResources(mutation)
+	require.NoError(t, err)
+	require.Equal(t, "4", version)
+	require.Equal(t, stored.OsImage, mutation.Rendered.OsImage)
+	require.Equal(t, stored.Applications, mutation.Rendered.Applications)
+	require.Contains(t, mutation.Rendered.ConfigResources, "registry:registry.example")
+	require.NotContains(t, mutation.Rendered.ConfigResources, "withdrawn-canary")
 }

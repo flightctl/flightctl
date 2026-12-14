@@ -76,10 +76,12 @@ func TestConfigResourcesCapabilityRequirement(t *testing.T) {
 		{name: "an empty array", resources: "[]"},
 		{name: "null", resources: "null"},
 		{name: "a nonempty array", resources: "[{}]", wantMissing: true},
+		{name: "HTTP resources only", resources: `[{"type":"http"}]`},
+		{name: "mixed HTTP and registry resources", resources: `[{"type":"http"},{"type":"registry"}]`, wantMissing: true},
 		{name: "malformed JSON", resources: "[", wantError: true},
 		{name: "a non-array value", resources: "{}", wantError: true},
 	} {
-		t.Run("When an unsupported agent gets "+tc.name+" it should require support only for a nonempty array", func(t *testing.T) {
+		t.Run("When an unsupported agent gets "+tc.name+" it should require support only for registry resources", func(t *testing.T) {
 			in := gateInput{Device: &domain.Device{}, Candidate: &devicestore.DeviceRendered{ConfigResources: tc.resources}}
 			missing, err := missingCapabilities(in, domain.AgentCapabilities(), capabilityGates)
 			if tc.wantError {

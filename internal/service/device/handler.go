@@ -1127,6 +1127,7 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 			h.log.Errorf("GetRenderedDevice %s/%s: failed to set rendered version in kvstore: %v", orgId, name, err)
 		}
 	}
+	filterRenderedHTTPResources(ctx, orgId, name, result, consoleNotification)
 	if consoleNotification {
 		// The current rendered spec is safe to return here because no render is
 		// being held. Mark it so newer agents route the console session to their
@@ -1507,13 +1508,13 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 				return flterrors.ErrResourceVersionConflict
 			}
 		}
-		firmware, acquire, err := h.renderFirmwareTransport(ctx, orgId, name, device)
+		configResources, firmwareHeld, err := h.renderDeviceConfigResources(ctx, orgId, name, device, renderedConfigResources)
 		if err != nil {
 			return err
 		}
-		if domain.DeviceRequiresFirmwareHold(device) && !acquire {
-			held = true
-			_, _, err := h.holdForFirmware(ctx, orgId, device)
+		held = firmwareHeld
+		if held {
+			renderedVersion, err = h.holdRenderedFirmware(ctx, orgId, m)
 			wrote = err == nil
 			return err
 		}
@@ -1525,10 +1526,9 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 		candidate := &devicestore.DeviceRendered{
 			Config:          renderedConfig,
 			Applications:    renderedApplications,
-			ConfigResources: renderedConfigResources,
+			ConfigResources: configResources,
 			OsImage:         osImage,
 			UpdatePolicy:    renderedUpdatePolicy,
-			Firmware:        firmware,
 		}
 		setRenderedOSHints(candidate, osHints)
 		input := gateInput{Device: device, Candidate: candidate, StoredRendered: m.StoredRendered}
@@ -1580,9 +1580,6 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 		}
 		h.diffAndEmitConditionEvents(ctx, orgId, updated, serviceConditionsFromDevice(previous), serviceConditionsFromDevice(updated))
 	}
-	if held {
-		return firmwareHoldStatus(name)
-	}
 	if blockedMessage != "" {
 		return domain.NewFailureStatus(http.StatusConflict, unsupportedCapabilitiesReason, blockedMessage)
 	}
@@ -1590,6 +1587,9 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 		if err := rendered.Bus.Instance().StoreAndNotify(ctx, orgId, name, renderedVersion); err != nil {
 			h.log.Errorf("Failed to publish rendered device %s/%s: %v", orgId, name, err)
 		}
+	}
+	if held {
+		return firmwareHoldStatus(name)
 	}
 	return domain.StatusOK()
 }

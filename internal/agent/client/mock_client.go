@@ -17,7 +17,6 @@ import (
 	client "github.com/flightctl/flightctl/internal/api/client/agent"
 	container "github.com/flightctl/flightctl/internal/container"
 	firmwarepolicy "github.com/flightctl/flightctl/internal/firmwarepolicy"
-	firmwaretransport "github.com/flightctl/flightctl/internal/firmwaretransport"
 	gomock "go.uber.org/mock/gomock"
 )
 
@@ -125,21 +124,6 @@ func (mr *MockManagementMockRecorder) GetFirmwarePolicy(ctx, name, known any, rc
 	mr.mock.ctrl.T.Helper()
 	varargs := append([]any{ctx, name, known}, rcb...)
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetFirmwarePolicy", reflect.TypeOf((*MockManagement)(nil).GetFirmwarePolicy), varargs...)
-}
-
-// GetFirmwareTransport mocks base method.
-func (m *MockManagement) GetFirmwareTransport(ctx context.Context, name string, params client.GetFirmwareTransportParams) (firmwaretransport.Binding, error) {
-	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetFirmwareTransport", ctx, name, params)
-	ret0, _ := ret[0].(firmwaretransport.Binding)
-	ret1, _ := ret[1].(error)
-	return ret0, ret1
-}
-
-// GetFirmwareTransport indicates an expected call of GetFirmwareTransport.
-func (mr *MockManagementMockRecorder) GetFirmwareTransport(ctx, name, params any) *gomock.Call {
-	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetFirmwareTransport", reflect.TypeOf((*MockManagement)(nil).GetFirmwareTransport), ctx, name, params)
 }
 
 // GetRenderedDevice mocks base method.

@@ -156,11 +156,58 @@ func (h *ServiceHandler) ReplaceRepository(ctx context.Context, orgId uuid.UUID,
 }
 
 func (h *ServiceHandler) DeleteRepository(ctx context.Context, orgId uuid.UUID, name string) domain.Status {
+	referers, err := h.firmwareRepositoryReferers(ctx, orgId, name)
+	if err != nil {
+		return common.StoreErrorToApiStatus(err, false, domain.RepositoryKind, &name)
+	}
 	deleted, err := h.store.Delete(ctx, orgId, name)
 	if err == nil && deleted {
 		h.callbackRepositoryDeleted(ctx, domain.RepositoryKind, orgId, name, nil, nil, false, nil)
+		for _, resource := range referers {
+			h.events.CreateEvent(ctx, orgId, common.GetReferencedRepositoryUpdatedEvent(ctx, domain.ResourceKind(resource.Kind), resource.Name, name))
+		}
 	}
 	return common.StoreErrorToApiStatus(err, false, domain.RepositoryKind, &name)
+}
+
+// Capture affected firmware renders before deletion cascades to the reference
+// rows. The normal dependency update event withdraws the rendered bindings.
+func (h *ServiceHandler) firmwareRepositoryReferers(ctx context.Context, orgID uuid.UUID, name string) ([]domain.ObjectReference, error) {
+	repo, err := h.store.Get(ctx, orgID, name)
+	if errors.Is(err, flterrors.ErrResourceNotFound) {
+		return nil, nil
+	}
+	if err != nil || repo == nil {
+		return nil, err
+	}
+	kind, _ := repo.Spec.Discriminator()
+	if kind != string(domain.HttpRepoSpecTypeHttp) {
+		return nil, nil
+	}
+	devices, err := h.store.GetDeviceRefs(ctx, orgID, name)
+	if err != nil {
+		return nil, err
+	}
+	fleets, err := h.store.GetFleetRefs(ctx, orgID, name)
+	if err != nil {
+		return nil, err
+	}
+	var referers []domain.ObjectReference
+	if devices != nil {
+		for _, device := range devices.Items {
+			if device.Spec != nil && device.Spec.Firmware != nil && lo.FromPtr(device.Metadata.Name) != "" {
+				referers = append(referers, domain.ObjectReference{Kind: domain.DeviceKind, Name: *device.Metadata.Name})
+			}
+		}
+	}
+	if fleets != nil {
+		for _, fleet := range fleets.Items {
+			if fleet.Spec.Template.Spec.Firmware != nil && lo.FromPtr(fleet.Metadata.Name) != "" {
+				referers = append(referers, domain.ObjectReference{Kind: domain.FleetKind, Name: *fleet.Metadata.Name})
+			}
+		}
+	}
+	return referers, nil
 }
 
 func (h *ServiceHandler) PatchRepository(ctx context.Context, orgId uuid.UUID, name string, patch domain.PatchRequest) (*domain.Repository, domain.Status) {
