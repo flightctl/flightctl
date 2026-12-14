@@ -13,14 +13,7 @@ When the device is not yet enrolled, the agent performs service discovery to fin
 
 ### Automatic enrollment approval
 
-An enrollment approval policy applies to requests authenticated with its issuing credential.
-An Enrollment Request qualifies for automatic approval when exactly one enabled policy passes the matching, TPM, issuance-window, and quota checks.
-Flight Control also needs a valid enrollment signer to issue the device certificate and complete approval.
-When an enrollment approval policy is created, updated, or deleted, Flight Control re-evaluates pending requests in the organization.
-A request stays pending if no policy passes or if more than one policy passes.
-A candidate that cannot be evaluated does not prevent another candidate from passing.
-Flight Control evaluates up to 32 enabled policies per enrollment certificate.
-If a certificate has more than 32 enabled policies, requests that use it stay pending with reason `PolicyCandidateLimitExceeded`. Disable or delete policies for that certificate to bring the count within the limit.
+An `EnrollmentApprovalPolicy` can approve Enrollment Requests automatically when the request was authenticated with the policy's enrollment credential and exactly one enabled policy passes its expression, TPM, issuance-window, and quota checks. Pending requests remain available for manual approval. The policy seals device labels so that the device joins the intended fleet without agent self-selection.
 
 To list only the CSR resources that request the service's configured enrollment signer, use the `enrollmentCredential` field selector. The server resolves the configured signer, so the filter also works when the signer name is customized:
 
@@ -40,6 +33,8 @@ Set it to `0` to block automatic approvals under that policy.
 
 The policy assigns labels from `spec.deviceLabels` and copies incoming labels listed in `spec.allowedIncomingLabels`.
 Static policy values take precedence when the same label key appears in both.
+
+For policy authoring, examples, label sealing, TPM gating, quotas, issuance windows, and troubleshooting, see [Using enrollment approval policies](enrollment-approval-policies.md).
 
 ### Enrolling using the Web UI
 
@@ -127,50 +122,6 @@ The agent can report hook outcomes by changing `Pending` to `Succeeded`, `Contin
 
 For hook configuration, failure policies, and restart behavior, see [Using enrollment hooks](enrollment-hooks.md).
 
-### Writing an enrollment policy expression
-
-Set `spec.matchExpression` on an `EnrollmentApprovalPolicy` to a CEL expression
-that returns `true` or `false`. Use `systemInfo` to access any field reported in
-`spec.deviceStatus.systemInfo`, including nested objects and lists. Custom
-collector output appears under `systemInfo.customInfo`. Enrollment labels are
-reported separately in `spec.labels`.
-
-Use `==` to compare a field with a value of the same type, `in` to test for a
-value in a list, and `&&` to require several conditions. Use quoted keys in
-brackets when a field name contains punctuation, and use an integer index to
-select an item from a list. The server rejects `null` comparisons, including
-for fields that a device can omit.
-
-The following expression compares a reported field with a string.
-
-```cel
-systemInfo["<field_name>"] == "<expected_text>"
-```
-
-Replace `<field_name>` with the reported field name and `<expected_text>` with
-the expected string value.
-
-The server checks the expression when you create an enabled policy, enable a
-saved draft, or change the expression on an enabled policy. Expressions can
-contain up to 1,000 Unicode code points and 256 expression nodes, such as
-operators, field selections, and literals. For expression errors, the
-`InvalidPolicy` response points to `spec.matchExpression` and explains the issue.
-
-When evaluating one enrollment request, the evaluator checks up to 32
-expressions and reports which ones matched. One match gives a matched result.
-Multiple matches report a conflict. With zero matches, the result reports an
-evaluation failure if any expression failed, or no match if all were false or
-the group was empty.
-
-Each expression has a budget of 10,000 CEL cost units. If the evaluator needs a
-field or list item that the request did not report, reads a string longer than
-4,096 bytes, or exceeds its cost budget, that expression fails. The other
-expressions can still match. See the
-[enrollment expression evaluation reference](../../developer/architecture/cel-runtime.md#enrollment-expressions)
-for the result values and evaluation behavior.
-
-Use `flightctl approve` to approve enrollment requests.
-
 ### Revoking enrollment credentials
 
 Revocation applies to an issued enrollment credential and has consequences for new enrollment, pending Enrollment Requests, and admitted devices.
@@ -187,14 +138,16 @@ Revocation has the following consequences:
 - Disables enabled `EnrollmentApprovalPolicy` resources bound to the revoked CSR
   in the same organization. Flight Control saves `spec.enabled` as `false` before
   the command returns success. Each policy keeps its binding and enrollment count.
-- Denies pending Enrollment Requests bound to the revoked CSR. Each request receives a `Denied=True` condition with reason `EnrollmentCredentialRevoked`.
-- Flags devices admitted with the credential. Each device has `status.enrollmentCredential.revoked` set to `true` and receives an `EnrollmentCredentialRevoked` condition.
-- Sets `status.revocation.flaggingCompletedAt` on the CSR after all consequences complete.
+- The revocation worker denies pending Enrollment Requests bound to the revoked CSR. Each processed request receives a `Denied=True` condition with reason `EnrollmentCredentialRevoked`. A manual approval can commit after revocation and before the worker processes the request; approval does not check credential revocation, so the request stays approved and the device that it creates is flagged with `EnrollmentCredentialRevoked`.
+- Flags eligible managed devices whose Enrollment Request still records the credential. Each flagged device has `status.enrollmentCredential.revoked` set to `true` and receives an `EnrollmentCredentialRevoked` condition.
+- Sets `status.revocation.flaggingCompletedAt` on the CSR after the worker finishes processing eligible requests and device records. This confirms that the pass completed; it does not guarantee that every historical device was found or flagged.
 
 Revocation does not evict admitted devices or stop management certificate renewal. It also does not change service client behavior.
 
+For the credential trust model and the no-eviction behavior, see [Enrollment credential trust and revocation](../references/certificate-architecture.md#enrollment-credential-trust-and-revocation).
+
 Revocation denial is final for the affected request. Approving the request again returns a conflict, including for requests that were denied before an upgrade.
-To enroll the device after a credential revocation, delete its Enrollment Request and enroll the device again with an enrollment credential that has not been revoked.
+To enroll the device after a credential revocation, decommission it and verify cleanup and confirm the reboot. Then delete the Device; deleting the Device also deletes its Enrollment Request. If no Device was created, delete the Enrollment Request directly. Finally, enroll the device again with an enrollment credential that has not been revoked. See [Decommissioning Devices](#decommissioning-devices) for the verification steps.
 
 To list devices flagged by credential revocation, use the `status.enrollmentCredential.revoked=true` field selector. See [Filter by enrollment credential provenance](field-selectors.md#example-5-filter-by-enrollment-credential-provenance) for the command that lists flagged devices.
 
@@ -2308,6 +2261,16 @@ flightctl console device/<some_device_name> -- journalctl -o short-precise --no-
 
 Decommissioning a device is the proper way to unenroll it and permanently remove it from Flight Control management. When a user requests the decommissioning of a device, the Flight Control service signals to the Flight Control agent to run a decommissioning process. This process includes erasing the agent's management certificate and key and with it the device's Flight Control identity. This is an action that cannot be undone. Decommissioning should be performed before deleting a device.
 
+> [!WARNING]
+> The agent deletes the contents of its data directory, including any enrollment credentials stored there. The TPM identity provider also attempts to clear the TPM, which can affect other TPM-backed keys and data. Plan for recovery of affected services and ensure you have independent access to the device before proceeding.
+
+Record the current boot ID and Unix time on the device so you can identify this attempt in the journal:
+
+```console
+cat /proc/sys/kernel/random/boot_id
+date +%s
+```
+
 To decommission a device:
 
 ```console
@@ -2350,7 +2313,26 @@ status:
 
 ```
 
-When the device has completed its decommissioning steps, the `status.lifecycle.status` field will show the value `Decommissioned`. At this point, it is safe to delete the device with:
+The `Completed` condition is written before the agent wipes its management credentials and reboots. The agent keeps the condition and reboots even if the wipe fails. The control plane does not report a wipe failure, and a device that stops checking in does not prove that the wipe succeeded.
+
+After the device restarts, compare its current boot ID with the one you recorded. A different ID confirms the reboot. To check cleanup separately, use the original boot ID (without hyphens) and the recorded Unix time to read the agent journal on the device:
+
+```console
+cat /proc/sys/kernel/random/boot_id
+sudo journalctl -u flightctl-agent --boot="<original_boot_id>" --since="@<recorded_time>" --no-pager
+```
+
+In the decommissioning entries, look for `Successfully wiped file-based credentials` or `Successfully wiped TPM credentials from disk and memory`, followed by `Successfully deleted all files in data directory`.
+
+If the journal is unavailable or reports a failure, keep the Device record and inspect the device locally. Successful enrollment can already have removed `agent.csr`. An error about that missing file alone does not establish whether the other cleanup steps succeeded.
+
+- Check the configured management certificate, CSR, and file-based private key paths for any remaining files.
+- Inspect the agent data directory, including hidden entries, for data from the previous enrollment. The directory itself remains.
+- For TPM identities, use your platform's TPM management tools to verify that the previous device key is gone.
+
+If any credentials or data remain, stop the agent and follow your organization's secure removal procedure, then verify cleanup again. A second decommission request for the same Device returns `409 Conflict`, even if cleanup failed. If you cannot verify cleanup, retain the Device record and contact your administrator.
+
+After you verify cleanup and confirm the reboot, delete the Device:
 
 ```console
 flightctl delete devices/<some_device_name>

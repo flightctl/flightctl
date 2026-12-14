@@ -66,6 +66,7 @@ Welcome to the Flight Control user documentation.
   * [Provisioning on VMware vSphere](using/provisioning-devices.md#provisioning-on-vmware-vsphere)
 * **[Managing Devices](using/managing-devices.md)** - How to manage individual devices.
   * [Enrolling Devices](using/managing-devices.md#enrolling-devices)
+  * [Using enrollment approval policies](using/enrollment-approval-policies.md)
   * [Using enrollment hooks](using/enrollment-hooks.md)
   * [Overriding a failed enrollment hook](using/managing-devices.md#overriding-a-failed-enrollment-hook)
   * [Viewing the Device Inventory and Device Details](using/managing-devices.md#viewing-the-device-inventory-and-device-details)

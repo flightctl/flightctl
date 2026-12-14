@@ -39,6 +39,12 @@ The table below contains the routes, names, resource names, and verbs for Flight
 |`GET /api/v1/enrollmentrequests/{name}/status`|`ReadEnrollmentRequestStatus`|`enrollmentrequests/status`|`get`|
 |`PUT /api/v1/enrollmentrequests/{name}/approval`|`ApproveEnrollmentRequest`|`enrollmentrequests/approval`|`update`|
 |`PUT /api/v1/enrollmentrequests/{name}/status`|`ReplaceEnrollmentRequestStatus`|`enrollmentrequests/status`|`update`|
+|`GET /api/v1/enrollmentapprovalpolicies`|`ListEnrollmentApprovalPolicies`|`enrollmentapprovalpolicies`|`list`|
+|`POST /api/v1/enrollmentapprovalpolicies`|`CreateEnrollmentApprovalPolicy`|`enrollmentapprovalpolicies`|`create`|
+|`GET /api/v1/enrollmentapprovalpolicies/{name}`|`GetEnrollmentApprovalPolicy`|`enrollmentapprovalpolicies`|`get`|
+|`PUT /api/v1/enrollmentapprovalpolicies/{name}`|`ReplaceEnrollmentApprovalPolicy`|`enrollmentapprovalpolicies`|`update`|
+|`PATCH /api/v1/enrollmentapprovalpolicies/{name}`|`PatchEnrollmentApprovalPolicy`|`enrollmentapprovalpolicies`|`patch`|
+|`DELETE /api/v1/enrollmentapprovalpolicies/{name}`|`DeleteEnrollmentApprovalPolicy`|`enrollmentapprovalpolicies`|`delete`|
 |`POST /api/v1/fleets`|`CreateFleet`|`fleets`|`create`|
 |`GET /api/v1/fleets`|`ListFleets`|`fleets`|`list`|
 |`GET /api/v1/fleets/{name}`|`ReadFleet`|`fleets`|`get`|
