@@ -21,6 +21,41 @@ func TestAcquisitionEgressRules(t *testing.T) {
 	require.Contains(t, host, `iifname "fctest" ip saddr 169.254.249.2 ip daddr 192.0.2.20 tcp dport 8443 accept`)
 	require.Contains(t, host, `iifname "fctest" drop`)
 	require.Contains(t, host, `oifname "fctest" drop`)
+	require.Contains(t, inside, "ct state established accept")
+	require.Contains(t, inside, "ct state related icmp type destination-unreachable icmp code frag-needed accept")
+	require.Contains(t, inside, "ct state related icmpv6 type packet-too-big accept")
+	require.Contains(t, host, `oifname "fctest" ct state related icmp type destination-unreachable icmp code frag-needed accept`)
+	require.Contains(t, host, `oifname "fctest" ct state related icmpv6 type packet-too-big accept`)
+}
+
+func TestUsableAcquisitionDestinations(t *testing.T) {
+	destinations := []netip.AddrPort{netip.MustParseAddrPort("192.0.2.10:443"), netip.MustParseAddrPort("[2001:db8::10]:443")}
+	for _, tc := range []struct {
+		name      string
+		ipv4      bool
+		ipv6      bool
+		remaining []netip.AddrPort
+		wantError bool
+	}{
+		{name: "When both families forward it should keep every destination", ipv4: true, ipv6: true, remaining: destinations},
+		{name: "When only IPv4 forwards it should drop IPv6 destinations", ipv4: true, remaining: destinations[:1]},
+		{name: "When only IPv6 forwards it should drop IPv4 destinations", ipv6: true, remaining: destinations[1:]},
+		{name: "When no family forwards it should reject the dispatch", wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			usable, err := usableAcquisitionDestinations(destinations, func(path string) bool {
+				return (path == ipv4Forwarding && tc.ipv4) || (path == ipv6Forwarding && tc.ipv6)
+			})
+			if tc.wantError {
+				require.ErrorIs(t, err, ErrPhaseUnsupported)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.remaining, usable)
+		})
+	}
+	_, err := usableAcquisitionDestinations(destinations[1:], func(path string) bool { return path == ipv4Forwarding })
+	require.ErrorIs(t, err, ErrPhaseUnsupported, "a dispatch with no usable destination family must fail closed")
 }
 
 func TestAcquisitionRejectsUnusableDestinations(t *testing.T) {

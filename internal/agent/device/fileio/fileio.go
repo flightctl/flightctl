@@ -69,6 +69,9 @@ type Reader interface {
 	PathFor(filePath string) string
 	ReadFile(filePath string) ([]byte, error)
 	ReadFileLimited(filePath string, limit int64) ([]byte, error)
+	// HashFile streams the regular file at filePath and returns its size and
+	// SHA-256 digest, failing when the file exceeds limit bytes.
+	HashFile(filePath string, limit int64) (FileDigest, error)
 	// ReadFileInRoot reads relPath beneath root without following a symbolic link
 	// in any component of relPath. It fails for absolute or escaping paths,
 	// non-regular files, and files larger than limit.

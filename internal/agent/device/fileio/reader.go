@@ -1,6 +1,8 @@
 package fileio
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"io/fs"
@@ -168,6 +170,31 @@ func (r *reader) ReadFileLimited(filePath string, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("file exceeds read limit")
 	}
 	return data, nil
+}
+
+func (r *reader) HashFile(filePath string, limit int64) (FileDigest, error) {
+	if limit <= 0 || limit == int64(^uint64(0)>>1) {
+		return FileDigest{}, fmt.Errorf("invalid file read limit")
+	}
+	f, err := os.Open(r.PathFor(filePath))
+	if err != nil {
+		return FileDigest{}, err
+	}
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		_ = f.Close()
+		return FileDigest{}, fmt.Errorf("hash %s: not a regular file", filePath)
+	}
+	digest := sha256.New()
+	size, err := io.Copy(digest, io.LimitReader(f, limit+1))
+	closeErr := f.Close()
+	if err != nil || closeErr != nil {
+		return FileDigest{}, fmt.Errorf("hash %s: %w", filePath, errors.Join(err, closeErr))
+	}
+	if size > limit {
+		return FileDigest{}, fmt.Errorf("hash %s: file exceeds read limit", filePath)
+	}
+	return FileDigest{Size: size, SHA256: hex.EncodeToString(digest.Sum(nil)), Mode: info.Mode().Perm()}, nil
 }
 
 // ReadFileInRoot opens root normally, then resolves each component of relPath

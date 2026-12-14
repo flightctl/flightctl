@@ -27,13 +27,13 @@ type phaseNetworkRoutes struct {
 }
 
 type phaseNetworkLease struct {
-	name      string
-	link      string
-	path      string
-	namespace PhaseNamespaceID
-	hasNS     bool
-	hasLink   bool
-	hasFilter bool
+	name          string
+	link          string
+	path          string
+	namespace     PhaseNamespaceID
+	nsStarted     bool
+	linkStarted   bool
+	filterStarted bool
 }
 
 // CheckAcquisitionHost checks the current prerequisites for a qualified boot.
@@ -69,6 +69,32 @@ func phaseForwardingEnabled(path string) bool {
 	return err == nil && strings.TrimSpace(string(value)) == "1"
 }
 
+// usableAcquisitionDestinations drops admitted addresses whose family cannot be
+// forwarded on this host. Readiness admits a host when either family routes;
+// provisioning fails closed only when no admitted destination remains usable.
+func usableAcquisitionDestinations(destinations []netip.AddrPort, forwarding func(string) bool) ([]netip.AddrPort, error) {
+	ipv4, ipv6 := forwarding(ipv4Forwarding), forwarding(ipv6Forwarding)
+	if !ipv4 && !ipv6 {
+		return nil, fmt.Errorf("%w: acquisition requires host routing", ErrPhaseUnsupported)
+	}
+	usable := make([]netip.AddrPort, 0, len(destinations))
+	for _, target := range destinations {
+		if target.Addr().Is6() {
+			if ipv6 {
+				usable = append(usable, target)
+			}
+			continue
+		}
+		if ipv4 {
+			usable = append(usable, target)
+		}
+	}
+	if len(usable) == 0 {
+		return nil, fmt.Errorf("%w: acquisition requires host routing for the admitted destination family", ErrPhaseUnsupported)
+	}
+	return usable, nil
+}
+
 func validateAcquisitionDestinations(destinations []netip.AddrPort) error {
 	if len(destinations) == 0 || len(destinations) > 256 {
 		return errors.New("invalid acquisition endpoint count")
@@ -86,6 +112,10 @@ func provisionPhaseNetwork(ctx context.Context, token []byte, destinations []net
 	if err := validateAcquisitionDestinations(destinations); err != nil {
 		return nil, err
 	}
+	destinations, err = usableAcquisitionDestinations(destinations, phaseForwardingEnabled)
+	if err != nil {
+		return nil, err
+	}
 	name := fmt.Sprintf("fc_%x", token[:8])
 	lease := &phaseNetworkLease{name: name, link: fmt.Sprintf("fc%x", token[:6]), path: filepath.Join("/run/netns", name)}
 	defer func() {
@@ -93,20 +123,22 @@ func provisionPhaseNetwork(ctx context.Context, token []byte, destinations []net
 			err = errors.Join(err, lease.close(cleanup))
 		}
 	}()
+	// Record each resource before its creating command runs. A cancelled
+	// command can still change the kernel and return an error.
+	lease.nsStarted = true
 	if err := runPhaseNetworkCommand(ctx, phaseIP, "", "netns", "add", name); err != nil {
 		return nil, err
 	}
-	lease.hasNS = true
 	var namespace unix.Stat_t
 	if err := unix.Stat(lease.path, &namespace); err != nil {
 		return nil, fmt.Errorf("inspect acquisition network namespace: %w", err)
 	}
 	lease.namespace = PhaseNamespaceID{Device: uint64(namespace.Dev), Inode: namespace.Ino} //nolint:unconvert // Stat_t widths differ by architecture.
 	peer := "fw-peer"
+	lease.linkStarted = true
 	if err := runPhaseNetworkCommand(ctx, phaseIP, "", "link", "add", lease.link, "type", "veth", "peer", "name", peer, "netns", name); err != nil {
 		return nil, err
 	}
-	lease.hasLink = true
 	var routes phaseNetworkRoutes
 	var defaultRoutes [][]string
 	for _, family := range []struct {
@@ -137,13 +169,13 @@ func provisionPhaseNetwork(ctx context.Context, token []byte, destinations []net
 		defaultRoutes = append(defaultRoutes, []string{"-n", name, family.version, "route", "add", "default", "via", family.host.String(), "dev", peer})
 	}
 	inside, host := acquisitionEgressRules(name, lease.link, routes, destinations)
+	lease.filterStarted = true
 	if err := runPhaseNetworkCommand(ctx, phaseIP, inside, "netns", "exec", name, phaseNFT, "-f", "-"); err != nil {
 		return nil, err
 	}
 	if err := runPhaseNetworkCommand(ctx, phaseNFT, host, "-f", "-"); err != nil {
 		return nil, err
 	}
-	lease.hasFilter = true
 	if err := runPhaseNetworkCommand(ctx, phaseIP, "", "link", "set", lease.link, "up"); err != nil {
 		return nil, err
 	}
@@ -210,43 +242,79 @@ func acquisitionEgressRules(name, link string, routes phaseNetworkRoutes, target
 %s }
  chain input { type filter hook input priority filter; policy drop;
   ct state established accept
+  ct state related icmp type destination-unreachable icmp code frag-needed accept
+  ct state related icmpv6 type packet-too-big accept
  }
 }`, name, output.String())
 	host = fmt.Sprintf(`table inet %s {
  chain input { type filter hook input priority -150; policy accept; iifname %q drop; }
  chain output { type filter hook output priority -150; policy accept; oifname %q drop; }
  chain forward { type filter hook forward priority -150; policy accept;
-%s  iifname %q drop
+%s  oifname %q ct state related icmp type destination-unreachable icmp code frag-needed accept
+  oifname %q ct state related icmpv6 type packet-too-big accept
+  iifname %q drop
   oifname %q drop
  }
  chain postrouting { type nat hook postrouting priority srcnat; policy accept;
 %s }
-}`, name, link, link, forward.String(), link, link, nat.String())
+}`, name, link, link, forward.String(), link, link, link, link, nat.String())
 	return inside, host
 }
 
 func (n *phaseNetworkLease) close(timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	if n.hasLink {
+	var errs []error
+	if n.linkStarted {
 		if err := runPhaseNetworkCommand(ctx, phaseIP, "", "link", "delete", n.link); err != nil {
-			return errors.Join(ErrPhaseCleanup, err)
+			if ctx.Err() == nil && !phaseNetworkLinkPresent(n.link) {
+				n.linkStarted = false
+			} else {
+				errs = append(errs, errors.Join(ErrPhaseCleanup, err))
+			}
+		} else {
+			n.linkStarted = false
 		}
-		n.hasLink = false
 	}
-	if n.hasNS {
+	if n.nsStarted {
 		if err := runPhaseNetworkCommand(ctx, phaseIP, "", "netns", "delete", n.name); err != nil {
-			return errors.Join(ErrPhaseCleanup, err)
+			if ctx.Err() == nil && !phaseNetworkPathPresent(n.path) {
+				n.nsStarted = false
+			} else {
+				errs = append(errs, errors.Join(ErrPhaseCleanup, err))
+			}
+		} else {
+			n.nsStarted = false
 		}
-		n.hasNS = false
 	}
-	if n.hasFilter {
+	// Keep the host table while the veth may still carry traffic; it holds the
+	// containment drops for the live interface.
+	if n.filterStarted && !n.linkStarted {
 		if err := runPhaseNetworkCommand(ctx, phaseNFT, "", "delete", "table", "inet", n.name); err != nil {
-			return errors.Join(ErrPhaseCleanup, err)
+			if ctx.Err() == nil && !phaseNetworkTablePresent(ctx, n.name) {
+				n.filterStarted = false
+			} else {
+				errs = append(errs, errors.Join(ErrPhaseCleanup, err))
+			}
+		} else {
+			n.filterStarted = false
 		}
-		n.hasFilter = false
 	}
-	return nil
+	return errors.Join(errs...)
+}
+
+func phaseNetworkPathPresent(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func phaseNetworkLinkPresent(link string) bool {
+	return phaseNetworkPathPresent(filepath.Join("/sys/class/net", link))
+}
+
+func phaseNetworkTablePresent(ctx context.Context, name string) bool {
+	// #nosec G204 -- executable is a fixed system binary and the table name is executor-generated.
+	return exec.CommandContext(ctx, phaseNFT, "list", "table", "inet", name).Run() == nil
 }
 
 func runPhaseNetworkCommand(ctx context.Context, executable, input string, args ...string) error {

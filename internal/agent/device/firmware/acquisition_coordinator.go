@@ -235,6 +235,7 @@ func (c *AcquisitionCoordinator) prepare(ctx context.Context, target *api.Device
 	d := ready.descriptor
 	invocation := newAcquisitionInvocation(pin, input, ready.binding, d, record)
 	runner := &phaseRunner{retention: c.retention, approval: c.fetcher.receiver, executor: &executer.LinuxPhaseExecutor{},
+		rw: c.retention.rw, qualifiedLauncherDigest: ready.qualification.LauncherDigest,
 		selfContainedCheckpoints: true, acquisitionWorkspace: ready.qualification.WorkspaceRoot, access: c.fetcher.settings.Load().access}
 	if record.Acquisition == nil {
 		result, err := selectAcquisition(ctx, runner, invocation, *target.Spec.Firmware, ready.qualification, d)

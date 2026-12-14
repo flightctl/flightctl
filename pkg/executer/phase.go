@@ -63,6 +63,9 @@ type PhaseAcquisitionSpec struct {
 	AttemptID     string
 	WorkspaceRoot string
 	Destinations  []netip.AddrPort
+	// LauncherDigest pins the qualified launcher bytes staged for this
+	// acquisition dispatch. An empty value keeps the generic staging checks.
+	LauncherDigest string
 }
 
 // PhaseExecOutput contains independently bounded result and diagnostic bytes.

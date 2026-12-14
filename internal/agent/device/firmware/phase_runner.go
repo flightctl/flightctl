@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/internal/agent/config"
+	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/firmwaretransport"
 	"github.com/flightctl/flightctl/pkg/executer"
@@ -212,6 +213,8 @@ type phaseRunner struct {
 	retention                *Retention
 	executor                 *executer.LinuxPhaseExecutor
 	launcherPath             string
+	qualifiedLauncherDigest  string
+	rw                       fileio.ReadWriter
 	selfContainedCheckpoints bool
 	acquisitionWorkspace     string
 	access                   config.UpdaterAccessPolicy
@@ -295,7 +298,7 @@ func (r *phaseRunner) runPhase(ctx context.Context, invocation phaseInvocation) 
 		if err := checkRecordedPhase(record, validation, invocation.dispatchCeiling); err != nil {
 			return phaseResult{}, err
 		}
-		input, acquisition, err := prepareAcquisitionInput(ctx, *invocation.source.binding, grant, req.Identity, record, r.acquisitionWorkspace, descriptor.Limits.MaxScratchBytes)
+		input, acquisition, err := prepareAcquisitionInput(ctx, *invocation.source.binding, grant, req.Identity, record, r.acquisitionWorkspace, descriptor.Limits.MaxScratchBytes, r.qualifiedLauncherDigest, r.rw)
 		if err != nil {
 			return phaseResult{}, err
 		}

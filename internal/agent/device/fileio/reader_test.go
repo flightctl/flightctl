@@ -89,3 +89,19 @@ func TestPathExistsWithSkipContentCheck(t *testing.T) {
 	require.NoError(err)
 	require.True(exists)
 }
+
+func TestHashFile(t *testing.T) {
+	tmpDir := t.TempDir()
+	reader := NewReader(WithReaderRootDir(tmpDir))
+	require.NoError(t, os.WriteFile(filepath.Join(tmpDir, "artifact"), []byte("test data"), 0o600))
+
+	digest, err := reader.HashFile("artifact", 1024)
+	require.NoError(t, err)
+	require.EqualValues(t, len("test data"), digest.Size)
+	require.Equal(t, "916f0027a575074ce72a331777c3478d6513f786a591bd892da1a577bf2335f9", digest.SHA256)
+
+	_, err = reader.HashFile("artifact", 4)
+	require.Error(t, err, "a file larger than the limit must fail")
+	_, err = reader.HashFile("missing", 1024)
+	require.Error(t, err)
+}

@@ -137,8 +137,16 @@ func AcquireSelectedArtifacts(ctx context.Context, input firmwaretransport.Acqui
 func acquireObject(ctx context.Context, root *os.Root, repo *repositoryClient, object acquisitionObject, remaining int64) (int64, error) {
 	member := object.member
 	size, found, err := checkCachedObject(root, member, remaining)
-	if err != nil || found {
-		return size, err
+	if err != nil {
+		return 0, err
+	}
+	if found {
+		// A prior attempt may have failed its directory sync after renaming the
+		// object into place. Retry the sync before accepting the cache hit.
+		if err := syncAttemptRoot(root); err != nil {
+			return 0, acquisitionFailure("AttemptStateUnavailable")
+		}
+		return size, nil
 	}
 	response, err := repo.download(ctx, object.artifact.Source.Suffix)
 	if err != nil {
@@ -212,9 +220,16 @@ func storeObject(root *os.Root, object AcquiredObject, body io.Reader, remaining
 	if err := root.Rename(partialObject, object.Path); err != nil {
 		return 0, acquisitionFailure("AttemptStateUnavailable")
 	}
-	dir, err := root.Open(".")
-	if err != nil || errors.Join(dir.Sync(), dir.Close()) != nil {
+	if err := syncAttemptRoot(root); err != nil {
 		return 0, acquisitionFailure("AttemptStateUnavailable")
 	}
 	return size, nil
+}
+
+func syncAttemptRoot(root *os.Root) error {
+	dir, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
 }

@@ -3,15 +3,14 @@ package firmware
 import (
 	"context"
 	"errors"
-	"io"
 	"net"
 	"net/netip"
-	"os"
 	"slices"
 	"strconv"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/agent/config"
+	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/firmwaretransport"
 	"github.com/flightctl/flightctl/pkg/executer"
@@ -49,7 +48,7 @@ func acquisitionGrant(d *policy.ReleaseDescriptor, action phaseAction, source *p
 	return grant, nil
 }
 
-func prepareAcquisitionInput(ctx context.Context, binding firmwaretransport.Binding, grant *policy.AccessGrant, id phaseIdentity, record phaseRecord, workspace string, workspaceBytes int64) ([]byte, *executer.PhaseAcquisitionSpec, error) {
+func prepareAcquisitionInput(ctx context.Context, binding firmwaretransport.Binding, grant *policy.AccessGrant, id phaseIdentity, record phaseRecord, workspace string, workspaceBytes int64, qualifiedLauncherDigest string, rw fileio.Reader) ([]byte, *executer.PhaseAcquisitionSpec, error) {
 	if record.Acquisition == nil || !slices.Equal(record.Acquisition.Repositories, grant.NetworkRepositories) {
 		return nil, nil, errors.New("private Repository binding differs from the durably selected sources")
 	}
@@ -63,7 +62,7 @@ func prepareAcquisitionInput(ctx context.Context, binding firmwaretransport.Bind
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	input := firmwaretransport.AcquisitionInput{Binding: binding, Dial: make(map[string][]netip.Addr), WorkspaceBytes: workspaceBytes}
-	spec := &executer.PhaseAcquisitionSpec{AttemptID: id.AttemptID, WorkspaceRoot: workspace}
+	spec := &executer.PhaseAcquisitionSpec{AttemptID: id.AttemptID, WorkspaceRoot: workspace, LauncherDigest: qualifiedLauncherDigest}
 	for _, source := range binding.Sources {
 		base, _ := firmwaretransport.CanonicalURL(source.URL)
 		addresses, err := resolveAcquisitionHost(ctx, base.Hostname())
@@ -84,7 +83,7 @@ func prepareAcquisitionInput(ctx context.Context, binding firmwaretransport.Bind
 	}
 	if slices.ContainsFunc(binding.Sources, func(s firmwaretransport.Source) bool { return s.CACrt == "" }) {
 		var err error
-		input.SystemTrust, err = acquisitionSystemTrust()
+		input.SystemTrust, err = acquisitionSystemTrust(rw)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -95,14 +94,13 @@ func prepareAcquisitionInput(ctx context.Context, binding firmwaretransport.Bind
 	return data, spec, err
 }
 
-func acquisitionSystemTrust() ([]byte, error) {
+func acquisitionSystemTrust(rw fileio.Reader) ([]byte, error) {
 	const caBundlePath = "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"
-	file, err := os.Open(caBundlePath)
+	data, err := rw.ReadFileLimited(caBundlePath, firmwaretransport.MaxSystemTrustBytes)
 	if err != nil {
 		return nil, errors.New("acquisition system trust bundle is unavailable")
 	}
-	defer file.Close()
-	return io.ReadAll(io.LimitReader(file, firmwaretransport.MaxSystemTrustBytes+1))
+	return data, nil
 }
 
 func resolveAcquisitionHost(ctx context.Context, host string) ([]netip.Addr, error) {
