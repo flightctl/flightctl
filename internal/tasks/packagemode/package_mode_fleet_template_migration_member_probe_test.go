@@ -300,8 +300,24 @@ func TestReverseDoesNotProbeForPackageModeMembers(t *testing.T) {
 
 	fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
 		Return(fleetList(nil, guardedFleet("f1", "quay.io/org/os:v2")), domain.StatusOK())
+	// This test is about the probe, not about which write the rollback makes,
+	// so both fleet-write paths are permitted and neither is required. That
+	// keeps the test pinned to its subject while the rollback's write path
+	// moves to the locked-row mutation.
 	fleetSvc.EXPECT().ReplaceFleetRequireExisting(gomock.Any(), orgID, "f1", gomock.Any()).
-		Return(&domain.Fleet{}, domain.StatusOK())
+		Return(&domain.Fleet{}, domain.StatusOK()).AnyTimes()
+	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "f1", gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string,
+			mutate func(*domain.Fleet) (string, bool),
+		) (*domain.Fleet, domain.Status) {
+			locked := guardedFleet("f1", "quay.io/org/os:v2")
+			newImage, write := mutate(&locked)
+			if !write {
+				return nil, domain.StatusOK()
+			}
+			result := guardedFleet("f1", newImage)
+			return &result, domain.StatusOK()
+		}).AnyTimes()
 	// No ListDevices expectation: a rollback removes a guard whether or not a
 	// package-mode device is present today.
 
