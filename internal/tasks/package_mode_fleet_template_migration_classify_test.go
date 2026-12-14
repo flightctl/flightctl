@@ -1,11 +1,15 @@
 package tasks
 
 import (
+	"context"
 	"testing"
 
 	"github.com/flightctl/flightctl/internal/domain"
+	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
+	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 func TestOsImageEligibleForGuard(t *testing.T) {
@@ -169,9 +173,26 @@ func TestClassifyFleetForMigration(t *testing.T) {
 			want:  dispositionTransform,
 		},
 		{
-			name:  "When the owner string is malformed it should still be transformed",
+			// Fail closed: an owner that cannot be parsed must not be read as
+			// "unowned" and have its template rewritten.
+			name:  "When the owner string has no separator it should be skipped as an unknown owner",
 			fleet: withOwner(fleetWithImage("a", "quay.io/org/os:v2"), "not-an-owner"),
-			want:  dispositionTransform,
+			want:  dispositionSkipUnknownOwner,
+		},
+		{
+			name:  "When the owner string has too many separators it should be skipped as an unknown owner",
+			fleet: withOwner(fleetWithImage("a", "quay.io/org/os:v2"), "ResourceSync/ns/from-git"),
+			want:  dispositionSkipUnknownOwner,
+		},
+		{
+			name:  "When the owner string is empty it should be skipped as an unknown owner",
+			fleet: withOwner(fleetWithImage("a", "quay.io/org/os:v2"), ""),
+			want:  dispositionSkipUnknownOwner,
+		},
+		{
+			name:  "When a fleet with a malformed owner has nothing to migrate it should be skipped for the image",
+			fleet: withOwner(fleetWithImage("a", ""), "not-an-owner"),
+			want:  dispositionSkipNoImage,
 		},
 		{
 			name:  "When a resource sync owns a fleet with nothing to migrate it should be skipped rather than deferred",
@@ -185,6 +206,102 @@ func TestClassifyFleetForMigration(t *testing.T) {
 			got, owner := classifyFleetForMigration(&tt.fleet)
 			require.Equal(t, tt.want, got)
 			require.Equal(t, tt.wantOwner, owner)
+		})
+	}
+}
+
+// resourceSyncOwner keeps its boolean contract for callers that only attribute
+// a fleet they have already decided to report. A caller whose next step is a
+// write needs the error, which parseResourceSyncOwner supplies.
+func TestResourceSyncOwnerContracts(t *testing.T) {
+	tests := []struct {
+		name      string
+		owner     *string
+		wantOwner string
+		wantOK    bool
+		wantErr   bool
+	}{
+		{name: "When no owner is set it should report no resource sync and no error", owner: nil},
+		{
+			name:      "When a resource sync owns the fleet it should report that owner",
+			owner:     lo.ToPtr("ResourceSync/from-git"),
+			wantOwner: "ResourceSync/from-git",
+			wantOK:    true,
+		},
+		{name: "When another kind owns the fleet it should report no resource sync", owner: lo.ToPtr("Fleet/parent")},
+		{name: "When the owner has no separator it should report an error", owner: lo.ToPtr("not-an-owner"), wantErr: true},
+		{name: "When the owner has too many separators it should report an error", owner: lo.ToPtr("ResourceSync/ns/from-git"), wantErr: true},
+		{name: "When the owner is empty it should report an error", owner: lo.ToPtr(""), wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+			fleet := fleetWithImage("a", "quay.io/org/os:v2")
+			fleet.Metadata.Owner = tt.owner
+
+			owner, err := parseResourceSyncOwner(&fleet)
+			if tt.wantErr {
+				require.Error(err)
+			} else {
+				require.NoError(err)
+				require.Equal(tt.wantOwner, owner)
+			}
+
+			gotOwner, gotOK := resourceSyncOwner(&fleet)
+			require.Equal(tt.wantOK, gotOK, "the boolean wrapper must stay source-compatible")
+			require.Equal(tt.wantOwner, gotOwner)
+		})
+	}
+}
+
+// A fleet whose owner cannot be parsed must reach the skipped counter rather
+// than the eligible one, because eligible is what the later write layer acts
+// on. The disposition is routed by applyToFleet's existing default branch, so
+// this guards against that routing being lost.
+//
+// Only dispositions that perform no write are exercised here, so the
+// assertions stay true once a later layer gives dispositionTransform a write.
+// That eligible is still reachable is covered by TestClassifyFleetForMigration.
+func TestApplyToFleetCountsAnUnknownOwnerAsSkipped(t *testing.T) {
+	tests := []struct {
+		name         string
+		owner        *string
+		wantEligible int
+		wantSkipped  int
+		wantDeferred int
+	}{
+		{
+			name:        "When the owner is unparseable it should be skipped and not eligible",
+			owner:       lo.ToPtr("not-an-owner"),
+			wantSkipped: 1,
+		},
+		{
+			name:         "When a resource sync owns the fleet it should be deferred",
+			owner:        lo.ToPtr("ResourceSync/from-git"),
+			wantDeferred: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+
+			task, err := NewPackageModeFleetTemplateMigrationTask(
+				fleetservice.NewMockService(gomock.NewController(t)),
+				newFakeCheckpoints(), migrationTestConfig(), testLogger())
+			require.NoError(err)
+
+			fleet := fleetWithImage("a", "quay.io/org/os:v2")
+			fleet.Metadata.Owner = tt.owner
+
+			run := &migrationRun{}
+			task.applyToFleet(context.Background(), uuid.New(), run, &fleet)
+
+			require.Equal(1, run.processed)
+			require.Equal(tt.wantEligible, run.eligible, "eligible drives the write layer")
+			require.Equal(tt.wantSkipped, run.skipped)
+			require.Equal(tt.wantDeferred, run.deferred)
 		})
 	}
 }

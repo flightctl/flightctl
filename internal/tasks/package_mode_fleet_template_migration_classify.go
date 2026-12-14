@@ -26,6 +26,13 @@ const (
 	// dispositionDeferResourceSync means a repository is the source of truth for
 	// this fleet, so the change has to be made there instead.
 	dispositionDeferResourceSync
+	// dispositionSkipUnknownOwner means the fleet carries owner metadata that
+	// does not parse, so who owns the fleet cannot be established. Rewriting
+	// the template of a fleet whose owner is unknown risks overwriting a value
+	// another controller is the source of truth for, so the fleet is left
+	// alone. Like the other skip dispositions it is counted as skipped by the
+	// caller's default branch.
+	dispositionSkipUnknownOwner
 )
 
 // classifyFleetForMigration decides what to do with one fleet, returning the
@@ -44,24 +51,52 @@ func classifyFleetForMigration(fleet *domain.Fleet) (fleetMigrationDisposition, 
 	if owner, ok := resourceSyncOwner(fleet); ok {
 		return dispositionDeferResourceSync, owner
 	}
+	if _, err := parseResourceSyncOwner(fleet); err != nil {
+		// Fail closed. An owner that cannot be parsed is not the same as no
+		// owner: rewriting the template of a fleet whose owner cannot be
+		// established risks overwriting a value another controller is the
+		// source of truth for. The owner string is deliberately not returned,
+		// because it is unvalidated input and the fleet name already
+		// identifies the row an operator has to look at.
+		return dispositionSkipUnknownOwner, ""
+	}
 	return dispositionTransform, ""
 }
 
 // resourceSyncOwner reports whether a fleet is owned by a resource sync, and by
 // which one. Ownership is the "kind/name" owner string the sync reconciler
 // writes, which is this repository's ownership model.
+//
+// Owner metadata that does not parse is reported as "not owned by a resource
+// sync", which is the right answer for a caller that only wants to attribute a
+// fleet it has already decided to report. A caller whose next step is a write
+// must also consult parseResourceSyncOwner and refuse to write when it errors.
 func resourceSyncOwner(fleet *domain.Fleet) (string, bool) {
-	if fleet.Metadata.Owner == nil {
+	owner, err := parseResourceSyncOwner(fleet)
+	if err != nil || owner == "" {
 		return "", false
+	}
+	return owner, true
+}
+
+// parseResourceSyncOwner returns the identity of the resource sync that owns a
+// fleet, an empty string when no resource sync owns it, or an error when the
+// owner metadata cannot be parsed at all.
+//
+// The distinction matters for callers that write: "no resource sync owns this"
+// and "who owns this cannot be determined" must not lead to the same decision.
+func parseResourceSyncOwner(fleet *domain.Fleet) (string, error) {
+	if fleet.Metadata.Owner == nil {
+		return "", nil
 	}
 	kind, name, err := util.GetResourceOwner(fleet.Metadata.Owner)
 	if err != nil {
-		return "", false
+		return "", err
 	}
 	if kind != domain.ResourceSyncKind {
-		return "", false
+		return "", nil
 	}
-	return domain.ResourceSyncKind + "/" + name, true
+	return domain.ResourceSyncKind + "/" + name, nil
 }
 
 // osImageEligibleForGuard reports whether a fleet template OS image can be
