@@ -73,6 +73,102 @@ flightctl-initial-label-sync-mappings-migration
 {{- end }}
 
 {{- /*
+Default hostname prefix of every externally exposed component, keyed by the
+component names accepted by global.hostnames.prefixes and
+global.hostnames.overrides.
+*/}}
+{{- define "flightctl.hostnamePrefixDefaults" -}}
+{{- dict
+      "ui" "ui"
+      "api" "api"
+      "agentApi" "agent-api"
+      "cliArtifacts" "cli-artifacts"
+      "telemetry" "telemetry"
+      "alertmanagerProxy" "alertmanager-proxy"
+      "imagebuilderApi" "imagebuilder-api"
+      "remoteAccess" "remote-access"
+      "agentRemoteAccess" "agent-remote-access"
+   | toJson -}}
+{{- end -}}
+
+{{- /*
+Get the external hostname of a component.
+
+The hostname is global.hostnames.overrides.<component> when set, and
+<prefix><separator><baseDomain> otherwise, where the prefix defaults to the
+component's well-known prefix and the separator defaults to a dot. A hyphen
+separator produces single-level hostnames such as ui-rhem.example.com, which
+single-level wildcard certificates such as *.example.com cover.
+
+Usage: {{- include "flightctl.getHostname" (dict "root" . "component" "ui") }}
+*/}}
+{{- define "flightctl.getHostname" }}
+  {{- $root := .root }}
+  {{- $component := .component }}
+  {{- $prefixDefaults := include "flightctl.hostnamePrefixDefaults" $root | fromJson }}
+  {{- if not (hasKey $prefixDefaults $component) }}
+    {{- fail (printf "Unknown hostname component %q. Known components: %s" $component (join ", " (keys $prefixDefaults | sortAlpha))) }}
+  {{- end }}
+  {{- $hostnames := default dict $root.Values.global.hostnames }}
+  {{- $override := get (default dict $hostnames.overrides) $component }}
+  {{- if $override }}
+    {{- $override }}
+  {{- else }}
+    {{- $prefix := default (get $prefixDefaults $component) (get (default dict $hostnames.prefixes) $component) }}
+    {{- printf "%s%s%s" $prefix (default "." $hostnames.separator) (include "flightctl.getBaseDomain" $root) }}
+  {{- end }}
+{{- end }}
+
+{{- /*
+Derive the hostname of a service that clients reach by replacing the prefix of
+another hostname, mirroring the derivation the CLI and the agent perform in
+internal/cli/login.go and internal/agent/config/config.go: the first label is
+the "from" prefix, either on its own or followed by a hyphen and the rest of the
+label. Returns an empty string when the hostname does not have that prefix.
+
+Usage: {{- include "flightctl.deriveHostname" (dict "hostname" $host "from" "api" "to" "remote-access") }}
+*/}}
+{{- define "flightctl.deriveHostname" }}
+  {{- $hostname := .hostname }}
+  {{- $from := .from }}
+  {{- if or (hasPrefix (printf "%s." $from) $hostname) (hasPrefix (printf "%s-" $from) $hostname) }}
+    {{- printf "%s%s" .to (substr (len $from) (len $hostname) $hostname) }}
+  {{- end }}
+{{- end }}
+
+{{- /*
+Fail when the hostnames the CLI and the agent derive from the API hostnames are
+not the hostnames the chart exposes. Clients derive the remote access and image
+builder endpoints from the API endpoints, so a custom prefix that breaks the
+derivation would leave those endpoints unreachable. Only the chart-generated
+routes are checked; with global.exposeServicesMethod set to none the endpoints
+are published by an ingress the chart does not own.
+*/}}
+{{- define "flightctl.validateHostnames" }}
+  {{- $exposeMethod := include "flightctl.getServiceExposeMethod" . }}
+  {{- if or (eq $exposeMethod "route") (eq $exposeMethod "gateway") }}
+    {{- $derived := list }}
+    {{- if .Values.remoteAccess.enabled }}
+      {{- $derived = append $derived (dict "component" "remoteAccess" "source" "api" "from" "api" "to" "remote-access" "disable" "remoteAccess.enabled") }}
+      {{- $derived = append $derived (dict "component" "agentRemoteAccess" "source" "agentApi" "from" "agent-api" "to" "agent-remote-access" "disable" "remoteAccess.enabled") }}
+    {{- end }}
+    {{- if and .Values.imageBuilderApi .Values.imageBuilderApi.enabled }}
+      {{- $derived = append $derived (dict "component" "imagebuilderApi" "source" "api" "from" "api" "to" "imagebuilder-api" "disable" "imageBuilderApi.enabled") }}
+    {{- end }}
+    {{- range $entry := $derived }}
+      {{- $sourceHostname := include "flightctl.getHostname" (dict "root" $ "component" $entry.source) }}
+      {{- $expected := include "flightctl.deriveHostname" (dict "hostname" $sourceHostname "from" $entry.from "to" $entry.to) }}
+      {{- $actual := include "flightctl.getHostname" (dict "root" $ "component" $entry.component) }}
+      {{- if not $expected }}
+        {{- fail (printf "global.hostnames: the %s hostname %q has to start with %q or %q, because the CLI and the agent derive the %s endpoint from it. Customize it through global.hostnames.prefixes.%s and global.hostnames.separator, or set %s to false." $entry.source $sourceHostname (printf "%s." $entry.from) (printf "%s-" $entry.from) $entry.component $entry.source $entry.disable) }}
+      {{- else if ne $expected $actual }}
+        {{- fail (printf "global.hostnames: the %s hostname is %q, but the CLI and the agent derive %q from the %s hostname %q. Set global.hostnames.overrides.%s to %q, or set %s to false." $entry.component $actual $expected $entry.source $sourceHostname $entry.component $expected $entry.disable) }}
+      {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+
+{{- /*
 Application name helper with optional override.
 */}}
 {{- define "flightctl.name" -}}
@@ -183,6 +279,7 @@ Uses a cached value in .Values to ensure consistency across all template evaluat
 {{- define "flightctl.getUIUrl" }}
   {{- $scheme := (include "flightctl.getHttpScheme" .) }}
   {{- $baseDomain := (include "flightctl.getBaseDomain" . )}}
+  {{- $hostname := (include "flightctl.getHostname" (dict "root" . "component" "ui")) }}
   {{- $enableMulticlusterExtensions := (include "flightctl.enableMulticlusterExtensions" . )}}
   {{- if .Values.global.uiUrl }}
     {{- .Values.global.uiUrl }}
@@ -193,14 +290,14 @@ Uses a cached value in .Values to ensure consistency across all template evaluat
     {{- printf "%s://%s:%v" $scheme $baseDomain .Values.dev.nodePorts.ui }}
   {{- else if eq (include "flightctl.getServiceExposeMethod" .) "gateway" }}
     {{- if and (eq $scheme "http") (not (eq (int .Values.global.gateway.ports.http) 80))}}
-      {{- printf "%s://ui.%s:%v" $scheme $baseDomain .Values.global.gateway.ports.http }}
+      {{- printf "%s://%s:%v" $scheme $hostname .Values.global.gateway.ports.http }}
     {{- else if and (eq $scheme "https") (not (eq (int .Values.global.gateway.ports.tls) 443))}}
-      {{- printf "%s://ui.%s:%v" $scheme $baseDomain .Values.global.gateway.ports.tls }}
+      {{- printf "%s://%s:%v" $scheme $hostname .Values.global.gateway.ports.tls }}
     {{- else }}
-      {{- printf "%s://ui.%s" $scheme $baseDomain }}
+      {{- printf "%s://%s" $scheme $hostname }}
     {{- end }}
   {{- else }}
-    {{- printf "%s://ui.%s" $scheme $baseDomain }}
+    {{- printf "%s://%s" $scheme $hostname }}
   {{- end }}
 {{- end }}
 
@@ -223,40 +320,99 @@ Uses a cached value in .Values to ensure consistency across all template evaluat
   {{- $exposeMethod }}
 {{- end }}
 
+{{- /*
+The components the Gateway exposes through TLS passthrough, as a JSON object
+with a "listeners" list of {"name", "component"} entries. The listener name
+doubles as the sectionName the matching TLSRoute attaches to.
+*/}}
+{{- define "flightctl.gatewayPassthroughListeners" }}
+  {{- $listeners := list
+        (dict "name" "api" "component" "api")
+        (dict "name" "agent-api" "component" "agentApi") }}
+  {{- if .Values.remoteAccess.enabled }}
+    {{- $listeners = concat $listeners (list
+          (dict "name" "remote-access" "component" "remoteAccess")
+          (dict "name" "agent-remote-access" "component" "agentRemoteAccess")) }}
+  {{- end }}
+  {{- dict "listeners" $listeners | toJson }}
+{{- end }}
+
+{{- /*
+Hostname of the single TLS passthrough listener of the Gateway, or an empty
+string when one wildcard cannot cover every passthrough hostname and the
+Gateway needs a listener per hostname instead. A wildcard matches exactly one
+label, so it only covers hostnames that are a single label below the base
+domain, which is what the default dot separator produces.
+*/}}
+{{- define "flightctl.getGatewayPassthroughWildcard" }}
+  {{- $root := . }}
+  {{- $suffix := printf ".%s" (include "flightctl.getBaseDomain" $root) }}
+  {{- $wildcard := true }}
+  {{- range $listener := (include "flightctl.gatewayPassthroughListeners" $root | fromJson).listeners }}
+    {{- $hostname := include "flightctl.getHostname" (dict "root" $root "component" $listener.component) }}
+    {{- if or (not (hasSuffix $suffix $hostname)) (contains "." (trimSuffix $suffix $hostname)) }}
+      {{- $wildcard = false }}
+    {{- end }}
+  {{- end }}
+  {{- if $wildcard }}
+    {{- printf "*%s" $suffix }}
+  {{- end }}
+{{- end }}
+
+{{- /*
+Name of the Gateway listener a TLS passthrough route attaches to: the shared
+wildcard listener when one covers every passthrough hostname, and the listener
+dedicated to the route otherwise.
+
+Usage: {{- include "flightctl.getGatewayPassthroughListenerName" (dict "root" . "name" "agent-api") }}
+*/}}
+{{- define "flightctl.getGatewayPassthroughListenerName" }}
+  {{- if (include "flightctl.getGatewayPassthroughWildcard" .root) }}
+    {{- print "api" }}
+  {{- else }}
+    {{- .name }}
+  {{- end }}
+{{- end }}
+
 {{- define "flightctl.getApiUrl" }}
   {{- $baseDomain := (include "flightctl.getBaseDomain" . )}}
+  {{- $hostname := (include "flightctl.getHostname" (dict "root" . "component" "api")) }}
   {{- if .Values.global.apiUrl }}
     {{- .Values.global.apiUrl }}
   {{- else if eq (include "flightctl.getServiceExposeMethod" .) "nodePort" }}
     {{- printf "https://%s:%v" $baseDomain .Values.dev.nodePorts.api }}
   {{- else if and (eq (include "flightctl.getServiceExposeMethod" .) "gateway") (not (eq (int .Values.global.gateway.ports.tls) 443)) }}
-    {{- printf "https://api.%s:%v" $baseDomain .Values.global.gateway.ports.tls }}
+    {{- printf "https://%s:%v" $hostname .Values.global.gateway.ports.tls }}
   {{- else }}
-    {{- printf "https://api.%s" $baseDomain }}
+    {{- printf "https://%s" $hostname }}
   {{- end }}
 {{- end }}
 
 {{- define "flightctl.getAgentApiUrl" }}
-  {{- $baseDomain := (include "flightctl.getBaseDomain" . )}}
+  {{- $hostname := (include "flightctl.getHostname" (dict "root" . "component" "agentApi")) }}
   {{- if .Values.global.agentApiUrl }}
     {{- .Values.global.agentApiUrl }}
   {{- else if eq (include "flightctl.getServiceExposeMethod" .) "nodePort" }}
-    {{- printf "https://agent-api.%s:%v" $baseDomain .Values.dev.nodePorts.agent }}
+    {{- printf "https://%s:%v" $hostname .Values.dev.nodePorts.agent }}
   {{- else if and (eq (include "flightctl.getServiceExposeMethod" .) "gateway") (not (eq (int .Values.global.gateway.ports.tls) 443)) }}
-    {{- printf "https://agent-api.%s:%v" $baseDomain .Values.global.gateway.ports.tls }}
+    {{- printf "https://%s:%v" $hostname .Values.global.gateway.ports.tls }}
   {{- else }}
-    {{- printf "https://agent-api.%s" $baseDomain }}
+    {{- printf "https://%s" $hostname }}
   {{- end }}
 {{- end }}
 
 {{- /*
-Get the hostname the CLI derives for a service from the API URL.
+Get the hostname the CLI derives for a service from the API URL. The CLI
+replaces the api prefix of the first label, which is followed either by a dot
+or, for single-level hostnames such as api-rhem.example.com, by a hyphen. It
+only does so for an API served at the root of its host: a base path means one
+host serves every service, so the service keeps that host.
 Usage: {{- include "flightctl.getApiDerivedHost" (dict "url" .Values.global.apiUrl "service" "remote-access") }}
 */}}
 {{- define "flightctl.getApiDerivedHost" }}
   {{- $url := urlParse .url }}
-  {{- if has (regexFind ":[0-9]+$" $url.host) (list "" ":443" ":80") }}
-    {{- regexReplaceAll "^api\\." $url.hostname (printf "%s." .service) }}
+  {{- if and (has (regexFind ":[0-9]+$" $url.host) (list "" ":443" ":80")) (has $url.path (list "" "/")) }}
+    {{- regexReplaceAll "^api([.-])" $url.hostname (printf "%s${1}" .service) }}
   {{- else }}
     {{- $url.hostname }}
   {{- end }}
@@ -302,6 +458,7 @@ Usage: {{- $authType := include "flightctl.getEffectiveAuthType" . }}
 
 {{- define "flightctl.getCliArtifactsUrl" }}
   {{- $baseDomain := (include "flightctl.getBaseDomain" . )}}
+  {{- $hostname := (include "flightctl.getHostname" (dict "root" . "component" "cliArtifacts")) }}
   {{- $scheme := (include "flightctl.getHttpScheme" . )}}
   {{- $exposeMethod := (include "flightctl.getServiceExposeMethod" . )}}
   {{- if .Values.global.cliArtifactsUrl }}
@@ -310,14 +467,14 @@ Usage: {{- $authType := include "flightctl.getEffectiveAuthType" . }}
     {{- printf "%s://%s:%v" $scheme $baseDomain .Values.dev.nodePorts.cliArtifacts }}
   {{- else if eq $exposeMethod "gateway" }}
     {{- if and (eq $scheme "http") (not (eq (int .Values.global.gateway.ports.http) 80))}}
-      {{- printf "%s://cli-artifacts.%s:%v" $scheme $baseDomain .Values.global.gateway.ports.http }}
+      {{- printf "%s://%s:%v" $scheme $hostname .Values.global.gateway.ports.http }}
     {{- else if and (eq $scheme "https") (not (eq (int .Values.global.gateway.ports.tls) 443))}}
-      {{- printf "%s://cli-artifacts.%s:%v" $scheme $baseDomain .Values.global.gateway.ports.tls }}
+      {{- printf "%s://%s:%v" $scheme $hostname .Values.global.gateway.ports.tls }}
     {{- else }}
-      {{- printf "%s://cli-artifacts.%s" $scheme $baseDomain }}
+      {{- printf "%s://%s" $scheme $hostname }}
     {{- end }}
   {{- else }}
-    {{- printf "%s://cli-artifacts.%s" $scheme $baseDomain }}
+    {{- printf "%s://%s" $scheme $hostname }}
   {{- end }}
 {{- end }}
 
@@ -326,21 +483,21 @@ Usage: {{- $authType := include "flightctl.getEffectiveAuthType" . }}
 {{- end }}
 
 {{- define "flightctl.getAlertManagerProxyUrl" }}
-  {{- $baseDomain := (include "flightctl.getBaseDomain" . )}}
+  {{- $hostname := (include "flightctl.getHostname" (dict "root" . "component" "alertmanagerProxy")) }}
   {{- $scheme := (include "flightctl.getHttpScheme" . )}}
   {{- $exposeMethod := (include "flightctl.getServiceExposeMethod" . )}}
   {{- if eq $exposeMethod "nodePort" }}
     {{- printf "https://flightctl-alertmanager-proxy:8443" }}
   {{- else if eq $exposeMethod "gateway" }}
     {{- if and (eq $scheme "http") (not (eq (int .Values.global.gateway.ports.http) 80))}}
-      {{- printf "%s://alertmanager-proxy.%s:%v" $scheme $baseDomain .Values.global.gateway.ports.http }}
+      {{- printf "%s://%s:%v" $scheme $hostname .Values.global.gateway.ports.http }}
     {{- else if and (eq $scheme "https") (not (eq (int .Values.global.gateway.ports.tls) 443))}}
-      {{- printf "%s://alertmanager-proxy.%s:%v" $scheme $baseDomain .Values.global.gateway.ports.tls }}
+      {{- printf "%s://%s:%v" $scheme $hostname .Values.global.gateway.ports.tls }}
     {{- else }}
-      {{- printf "%s://alertmanager-proxy.%s" $scheme $baseDomain }}
+      {{- printf "%s://%s" $scheme $hostname }}
     {{- end }}
   {{- else }}
-    {{- printf "%s://alertmanager-proxy.%s" $scheme $baseDomain }}
+    {{- printf "%s://%s" $scheme $hostname }}
   {{- end }}
 {{- end }}
 
@@ -808,10 +965,9 @@ Get DNS SANs for flightctl-api server certificate
 Usage: {{- $result := include "flightctl.getApiServerDNSSans" . | fromJson }}{{ $apiServerDNSSans := $result.sans }}
 */}}
 {{- define "flightctl.getApiServerDNSSans" }}
-  {{- $baseDomain := include "flightctl.getBaseDomain" . }}
   {{- $sans := list }}
-  {{- $sans = append $sans (printf "api.%s" $baseDomain) }}
-  {{- $sans = append $sans (printf "agent-api.%s" $baseDomain) }}
+  {{- $sans = append $sans (include "flightctl.getHostname" (dict "root" . "component" "api")) }}
+  {{- $sans = append $sans (include "flightctl.getHostname" (dict "root" . "component" "agentApi")) }}
   {{- with .Values.global.apiUrl }}
     {{- $sans = append $sans (urlParse .).hostname }}
   {{- end }}
@@ -830,8 +986,7 @@ Usage: {{- $result := include "flightctl.getTelemetryGatewayDNSSans" . | fromJso
 */}}
 {{- define "flightctl.getTelemetryGatewayDNSSans" }}
   {{- $sans := list }}
-  {{- $baseDomain := include "flightctl.getBaseDomain" . }}
-  {{- $sans = append $sans (printf "telemetry.%s" $baseDomain) }}
+  {{- $sans = append $sans (include "flightctl.getHostname" (dict "root" . "component" "telemetry")) }}
   {{- $sans = append $sans "flightctl-telemetry-gateway" }}
   {{- $sans = append $sans (printf "flightctl-telemetry-gateway.%s" .Release.Namespace) }}
   {{- $sans = append $sans (printf "flightctl-telemetry-gateway.%s.svc.cluster.local" .Release.Namespace) }}
@@ -844,8 +999,7 @@ Usage: {{- $result := include "flightctl.getAlertmanagerProxyDNSSans" . | fromJs
 */}}
 {{- define "flightctl.getAlertmanagerProxyDNSSans" }}
   {{- $sans := list }}
-  {{- $baseDomain := include "flightctl.getBaseDomain" . }}
-  {{- $sans = append $sans (printf "alertmanager-proxy.%s" $baseDomain) }}
+  {{- $sans = append $sans (include "flightctl.getHostname" (dict "root" . "component" "alertmanagerProxy")) }}
   {{- $sans = append $sans "flightctl-alertmanager-proxy" }}
   {{- $sans = append $sans (printf "flightctl-alertmanager-proxy.%s" .Release.Namespace) }}
   {{- $sans = append $sans (printf "flightctl-alertmanager-proxy.%s.svc.cluster.local" .Release.Namespace) }}
@@ -858,8 +1012,7 @@ Usage: {{- $result := include "flightctl.getUiDNSSans" . | fromJson }}{{ $uiDNSS
 */}}
 {{- define "flightctl.getUiDNSSans" }}
   {{- $sans := list }}
-  {{- $baseDomain := include "flightctl.getBaseDomain" . }}
-  {{- $sans = append $sans (printf "ui.%s" $baseDomain) }}
+  {{- $sans = append $sans (include "flightctl.getHostname" (dict "root" . "component" "ui")) }}
   {{- with .Values.global.uiUrl }}
     {{- $sans = append $sans (urlParse .).hostname }}
   {{- end }}
@@ -875,8 +1028,7 @@ Usage: {{- $result := include "flightctl.getCliArtifactsDNSSans" . | fromJson }}
 */}}
 {{- define "flightctl.getCliArtifactsDNSSans" }}
   {{- $sans := list }}
-  {{- $baseDomain := include "flightctl.getBaseDomain" . }}
-  {{- $sans = append $sans (printf "cli-artifacts.%s" $baseDomain) }}
+  {{- $sans = append $sans (include "flightctl.getHostname" (dict "root" . "component" "cliArtifacts")) }}
   {{- with .Values.global.cliArtifactsUrl }}
     {{- $sans = append $sans (urlParse .).hostname }}
   {{- end }}
@@ -892,8 +1044,7 @@ Usage: {{- $result := include "flightctl.getImagebuilderApiDNSSans" . | fromJson
 */}}
 {{- define "flightctl.getImagebuilderApiDNSSans" }}
   {{- $sans := list }}
-  {{- $baseDomain := include "flightctl.getBaseDomain" . }}
-  {{- $sans = append $sans (printf "imagebuilder-api.%s" $baseDomain) }}
+  {{- $sans = append $sans (include "flightctl.getHostname" (dict "root" . "component" "imagebuilderApi")) }}
   {{- with .Values.global.apiUrl }}
     {{- $sans = append $sans (include "flightctl.getApiDerivedHost" (dict "url" . "service" "imagebuilder-api")) }}
   {{- end }}
@@ -909,14 +1060,13 @@ Usage: {{- $result := include "flightctl.getRemoteAccessDNSSans" . | fromJson }}
 */}}
 {{- define "flightctl.getRemoteAccessDNSSans" }}
   {{- $sans := list }}
-  {{- $baseDomain := include "flightctl.getBaseDomain" . }}
-  {{- $sans = append $sans (printf "remote-access.%s" $baseDomain) }}
-  {{- $sans = append $sans (printf "agent-remote-access.%s" $baseDomain) }}
+  {{- $sans = append $sans (include "flightctl.getHostname" (dict "root" . "component" "remoteAccess")) }}
+  {{- $sans = append $sans (include "flightctl.getHostname" (dict "root" . "component" "agentRemoteAccess")) }}
   {{- with .Values.global.apiUrl }}
     {{- $sans = append $sans (include "flightctl.getApiDerivedHost" (dict "url" . "service" "remote-access")) }}
   {{- end }}
   {{- with .Values.global.agentApiUrl }}
-    {{- $sans = append $sans (regexReplaceAll "^agent-api\\." (urlParse .).hostname "agent-remote-access.") }}
+    {{- $sans = append $sans (regexReplaceAll "^agent-api([.-])" (urlParse .).hostname "agent-remote-access${1}") }}
   {{- end }}
   {{- $sans = append $sans "flightctl-remote-access" }}
   {{- $sans = append $sans "flightctl-remote-access-agent" }}

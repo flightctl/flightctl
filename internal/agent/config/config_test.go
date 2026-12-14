@@ -83,9 +83,24 @@ func TestDeriveRemoteAccessServer(t *testing.T) {
 			want:             "https://agent-remote-access.127.0.0.1.nip.io:7444",
 		},
 		{
+			name:             "When enrollment uses a single-level agent-api hostname with no port it should use the single-level agent-remote-access hostname",
+			enrollmentServer: "https://agent-api-rhem.example.com",
+			want:             "https://agent-remote-access-rhem.example.com",
+		},
+		{
+			name:             "When enrollment uses a single-level agent-api hostname on port 7443 it should use agent-remote-access on port 7444",
+			enrollmentServer: "https://agent-api-rhem.example.com:7443",
+			want:             "https://agent-remote-access-rhem.example.com:7444",
+		},
+		{
 			name:             "When enrollment hostname does not have the agent-api prefix it should keep the hostname unchanged on port 7444",
 			enrollmentServer: "https://enrollment.example.com:7443",
 			want:             "https://enrollment.example.com:7444",
+		},
+		{
+			name:             "When the enrollment hostname only starts with the agent-api characters it should keep the hostname unchanged on port 7444",
+			enrollmentServer: "https://agent-apiserver.example.com:7443",
+			want:             "https://agent-apiserver.example.com:7444",
 		},
 		{
 			name:             "When enrollment URL is invalid it should return an error",

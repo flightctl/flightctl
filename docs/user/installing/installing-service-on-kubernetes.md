@@ -147,6 +147,48 @@ kubectl create secret tls flightctl-ca -n flightctl \
 
 Your CA must be capable of signing other certificates (a CA certificate, not a leaf certificate).
 
+### Customizing the exposed hostnames
+
+Use this section if the hostnames the Helm chart generates do not match your DNS or TLS certificate policy. By default, the chart places each component in its own subdomain of `global.baseDomain`, such as `ui.rhem.example.com` and `api.rhem.example.com`. A wildcard certificate matches exactly one label, so `*.example.com` does not cover those hostnames.
+
+The chart generates the hostname of each component as `<prefix><separator><base_domain>`. Customize the hostnames through the `global.hostnames` values:
+
+| Value | Description |
+|---|---|
+| `global.hostnames.separator` | Separator between the prefix and `global.baseDomain`. Either `.` (default) or `-`. |
+| `global.hostnames.prefixes.<component>` | Prefix of one component. Empty keeps the default prefix. |
+| `global.hostnames.overrides.<component>` | Fully qualified hostname of one component, which replaces the generated one. |
+
+The component keys are `ui`, `api`, `agentApi`, `cliArtifacts`, `telemetry`, `alertmanagerProxy`, `imagebuilderApi`, `remoteAccess`, and `agentRemoteAccess`.
+
+To serve all components from single-level hostnames that a wildcard certificate such as `*.example.com` covers, set the separator to a hyphen:
+
+```yaml
+global:
+  baseDomain: rhem.example.com
+  hostnames:
+    separator: "-"
+```
+
+This generates `ui-rhem.example.com`, `api-rhem.example.com`, `agent-api-rhem.example.com`, and the same form for every other component. To rename a single component, set its prefix or its full hostname:
+
+```yaml
+global:
+  baseDomain: rhem.example.com
+  hostnames:
+    prefixes:
+      ui: console            # console.rhem.example.com
+    overrides:
+      telemetry: metrics.example.com
+```
+
+The customized hostnames apply to the generated `Route` and `Gateway` resources, the service configuration, the generated server certificates and their SANs, the agent configuration that devices receive, and the OIDC redirect URIs.
+
+> [!IMPORTANT]
+> The CLI and the agent derive the remote access and image builder endpoints from the API endpoints, as described in [Overriding the external service URLs](#overriding-the-external-service-urls). Therefore the `api` and `agentApi` hostnames must keep their prefix, either followed by a dot or by a hyphen, and the `remoteAccess`, `agentRemoteAccess`, and `imagebuilderApi` hostnames must be the derived ones. Installation fails with a message naming the offending value otherwise. To use an unrelated API hostname, set `remoteAccess.enabled` and `imageBuilderApi.enabled` to `false`.
+
+With `global.exposeServicesMethod` set to `gateway`, the chart serves every TLS passthrough hostname from one wildcard listener when the hostnames allow it, and from one listener per hostname otherwise.
+
 ### Overriding the external service URLs
 
 Use this section if you expose the Flight Control services through your own ingress instead of the Helm chart (`global.exposeServicesMethod: none`), and the services are not reachable at the URLs derived from `global.baseDomain`, such as `api.${baseDomain}`.
@@ -167,8 +209,8 @@ All values are optional and unset by default, which preserves the URLs derived f
 
 The `flightctl` CLI and the agent derive further endpoints from these URLs:
 
-- For the CLI: The remote access and image builder endpoints are derived from the API URL passed to `flightctl login`. For an `api.<domain>` host without a port, or on port 80 or 443, the CLI uses `remote-access.<domain>` and `imagebuilder-api.<domain>`. For port 3443, it uses ports 3444 and 8445 on the same host. Otherwise, it uses the `/_/remote-access` and `/_/imagebuilder` paths on the same host.
-- For the agent: The remote access endpoint is derived from `global.agentApiUrl`. For an `agent-api.<domain>` host, the agent uses `agent-remote-access.<domain>` on the same port, or on port 7444 if the port is 7443. Otherwise, it uses port 7444 on the same host.
+- For the CLI: The remote access and image builder endpoints are derived from the API URL passed to `flightctl login`. For an `api.<domain>` host serving the API at the root path, without a port or on port 80 or 443, the CLI uses `remote-access.<domain>` and `imagebuilder-api.<domain>`. For the single-level `api-<domain>` form, it uses `remote-access-<domain>` and `imagebuilder-api-<domain>`. For port 3443, it uses ports 3444 and 8445 on the same host. Otherwise, including when the API URL has a base path such as `/_/flightctl`, it uses the `/_/remote-access` and `/_/imagebuilder` paths on the same host.
+- For the agent: The remote access endpoint is derived from `global.agentApiUrl`. For an `agent-api.<domain>` host, or the single-level `agent-api-<domain>` form, the agent uses `agent-remote-access.<domain>` or `agent-remote-access-<domain>` on the same port, or on port 7444 if the port is 7443. Otherwise, it uses port 7444 on the same host.
 
 Configure your ingress to route each endpoint to its service. For the single hostname example, this requires the following routes:
 

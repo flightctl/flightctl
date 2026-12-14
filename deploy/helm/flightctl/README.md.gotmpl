@@ -234,6 +234,12 @@ After installation, {{ .Name }} will be available in your cluster.
 2. **UI Access**: If enabled, the web UI will be accessible through the configured route/ingress
 3. **Agent Connection**: Devices can connect using the agent endpoint
 
+### Customizing the exposed hostnames
+
+Each component is exposed at `<prefix><separator><base domain>`, such as `ui.rhem.example.com`. Set `global.hostnames.separator` to `-` to generate single-level hostnames, such as `ui-rhem.example.com`, that a single-level wildcard certificate such as `*.example.com` covers. Set `global.hostnames.prefixes.<component>` to rename a single component, or `global.hostnames.overrides.<component>` to replace its hostname entirely.
+
+For the component keys and the constraints the CLI and agent endpoint derivation imposes, see the [hostname customization documentation](../../../docs/user/installing/installing-service-on-kubernetes.md#customizing-the-exposed-hostnames).
+
 ### TLS/SSL Certificate Configuration
 
 When using external PostgreSQL databases with TLS/SSL, Flight Control supports multiple certificate management options:
