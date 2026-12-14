@@ -151,8 +151,9 @@ func (s *AgentServer) init(ctx context.Context) error {
 		return fmt.Errorf("initialize firmware policy notifications: %w", err)
 	}
 
-	repositorySvc := repositoryservice.NewServiceHandler(
-		repositorystore.NewRepositoryStore(s.db, s.log.WithField("pkg", "repository-store")), eventsSvc, s.log)
+	repositorySvc := repositoryservice.WrapWithTracing(
+		repositoryservice.NewServiceHandler(
+			repositorystore.NewRepositoryStore(s.db, s.log.WithField("pkg", "repository-store")), eventsSvc, s.log))
 	s.deviceSvc = deviceservice.WrapWithTracing(
 		deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventsSvc, s.kvStore, s.cfg.Service.AgentEndpointAddress, s.log,
 			deviceservice.WithApprovedDescriptorProvider(updaterProvider), deviceservice.WithFirmwarePolicy(updaterProvider, s.policyHub, 0),
