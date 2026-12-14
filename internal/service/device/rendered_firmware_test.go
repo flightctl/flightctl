@@ -34,25 +34,23 @@ func TestRenderedHTTPResourcesArePrivate(t *testing.T) {
 	const name = "device"
 	descriptor := firmwarepolicy.Hash([]byte("descriptor"))
 	for _, tc := range []struct {
-		name              string
-		identity          any
-		consoleOnly       bool
-		stale             bool
-		legacy            bool
-		repositoryMissing bool
-		repositoryError   bool
-		revisionChanged   bool
-		wantHTTP          bool
+		name            string
+		identity        any
+		consoleOnly     bool
+		stale           bool
+		legacy          bool
+		nonFirmwareHTTP bool
+		revisionChanged bool
+		wantHTTP        bool
 	}{
 		{name: "When the ready device reads its render it should get HTTP credentials", identity: renderedHTTPIdentity{name, org.String()}, wantHTTP: true},
+		{name: "When the ready device reads its render it should keep non firmware HTTP resources", identity: renderedHTTPIdentity{name, org.String()}, nonFirmwareHTTP: true, wantHTTP: true},
 		{name: "When an operator reads the render it should omit HTTP credentials"},
 		{name: "When the agent is for another device it should omit HTTP credentials", identity: renderedHTTPIdentity{"other", org.String()}},
 		{name: "When the agent is in another organization it should omit HTTP credentials", identity: renderedHTTPIdentity{name, uuid.NewString()}},
 		{name: "When the response is for a console it should omit HTTP credentials", identity: renderedHTTPIdentity{name, org.String()}, consoleOnly: true},
 		{name: "When the target has changed it should omit stale HTTP credentials", identity: renderedHTTPIdentity{name, org.String()}, stale: true},
 		{name: "When the device reports legacy readiness it should omit HTTP credentials", identity: renderedHTTPIdentity{name, org.String()}, legacy: true},
-		{name: "When the Repository no longer exists it should omit HTTP credentials", identity: renderedHTTPIdentity{name, org.String()}, repositoryMissing: true},
-		{name: "When the Repository lookup fails it should return a retryable error and keep the spec", identity: renderedHTTPIdentity{name, org.String()}, repositoryError: true, wantHTTP: true},
 		{name: "When the profile revision changed it should omit HTTP credentials for the previous grant", identity: renderedHTTPIdentity{name, org.String()}, revisionChanged: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -65,6 +63,11 @@ func TestRenderedHTTPResourcesArePrivate(t *testing.T) {
 			var registry domain.ConfigResource
 			require.NoError(t, json.Unmarshal([]byte(`{"type":"registry","name":"registry:registry.example"}`), &registry))
 			resources = append([]domain.ConfigResource{registry}, resources...)
+			var otherHTTP domain.ConfigResource
+			require.NoError(t, json.Unmarshal([]byte(`{"type":"http","name":"http:other","repository":"other","url":"https://other.example/","consumer":{"type":"application"}}`), &otherHTTP))
+			if tc.nonFirmwareHTTP {
+				resources = append(resources, otherHTTP)
+			}
 			if tc.stale {
 				target.RetryGeneration = lo.ToPtr(int64(10))
 			}
@@ -91,25 +94,12 @@ func TestRenderedHTTPResourcesArePrivate(t *testing.T) {
 				acquisition: []firmwarepolicy.AcquisitionAuthorization{{
 					Organization: org.String(), Device: name, Profile: "orin", ProfileRevision: "lab", DescriptorDigest: descriptor,
 				}},
-				getRepository: func(_ context.Context, _ uuid.UUID, repoName string) (*domain.Repository, domain.Status) {
-					if tc.repositoryError {
-						return nil, domain.StatusServiceUnavailable("backend is unavailable")
-					}
-					if tc.repositoryMissing {
-						return nil, domain.StatusResourceNotFound(domain.RepositoryKind, repoName)
-					}
-					repository := &domain.Repository{Metadata: domain.ObjectMeta{Name: &repoName}}
-					require.NoError(t, repository.Spec.FromHttpRepoSpec(domain.HttpRepoSpec{Type: domain.HttpRepoSpecTypeHttp, Url: "https://firmware.example/" + repoName}))
-					return repository, domain.StatusOK()
-				},
 			}
-			err = h.filterRenderedHTTPResources(ctx, org, name, device, tc.consoleOnly)
-			if tc.repositoryError {
-				require.ErrorIs(t, err, common.ErrFirmwareTransportBackendUnavailable)
-			} else {
-				require.NoError(t, err)
-			}
+			h.filterRenderedHTTPResources(ctx, org, name, device, tc.consoleOnly)
 			require.Contains(t, *device.Spec.ConfigResources, registry)
+			if tc.nonFirmwareHTTP {
+				require.Contains(t, *device.Spec.ConfigResources, otherHTTP)
+			}
 			data, err := json.Marshal(device)
 			require.NoError(t, err)
 			require.Equal(t, tc.wantHTTP, strings.Contains(string(data), "http-credential-canary"))

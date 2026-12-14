@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 
 	"github.com/flightctl/flightctl/internal/consts"
@@ -124,14 +123,13 @@ func (h *DeviceServiceHandler) logFirmwareTransportUnavailable(name, message str
 }
 
 // filterRenderedHTTPResources projects HTTP credentials only to the enrolled
-// device. The rest of the rendered config resources follow the normal path. A
-// Repository lookup that cannot confirm presence returns a retryable error so
-// the device never receives a spec with credentials removed by a transient
-// backend failure.
-func (h *DeviceServiceHandler) filterRenderedHTTPResources(ctx context.Context, orgID uuid.UUID, name string, device *domain.Device, consoleOnly bool) error {
+// device. The rest of the rendered config resources follow the normal path.
+// Repository withdrawal is handled by the ReferencedRepositoryUpdated re-render,
+// not by this read-time projection.
+func (h *DeviceServiceHandler) filterRenderedHTTPResources(ctx context.Context, orgID uuid.UUID, name string, device *domain.Device, consoleOnly bool) {
 	if device == nil || device.Spec == nil || device.Spec.ConfigResources == nil ||
-		!slices.ContainsFunc(*device.Spec.ConfigResources, isHTTPConfigResource) {
-		return nil
+		!slices.ContainsFunc(*device.Spec.ConfigResources, isFirmwareHTTPConfigResource) {
+		return
 	}
 	identity, _ := ctx.Value(consts.IdentityCtxKey).(interface {
 		IsAgent() bool
@@ -148,10 +146,9 @@ func (h *DeviceServiceHandler) filterRenderedHTTPResources(ctx context.Context, 
 		profile = acquisitionTargetProfile(report.Support)
 		revision = lo.FromPtr(report.Support.ProfileRevision)
 	}
-	repositoryExists := map[string]bool{}
 	kept := make([]domain.ConfigResource, 0, len(*device.Spec.ConfigResources))
 	for _, resource := range *device.Spec.ConfigResources {
-		if !isHTTPConfigResource(resource) {
+		if !isFirmwareHTTPConfigResource(resource) {
 			kept = append(kept, resource)
 			continue
 		}
@@ -159,8 +156,7 @@ func (h *DeviceServiceHandler) filterRenderedHTTPResources(ctx context.Context, 
 			continue
 		}
 		entry, err := resource.AsHttpConfigResource()
-		if err != nil || entry.Consumer.Type != domain.HttpConfigResourceConsumerTypeFirmware ||
-			entry.Consumer.IntentDigest != targetDigest {
+		if err != nil || entry.Consumer.IntentDigest != targetDigest {
 			continue
 		}
 		if !h.firmwareAcquisitionGranted(orgID, name, profile, revision, entry.Consumer.DescriptorDigest) {
@@ -173,18 +169,11 @@ func (h *DeviceServiceHandler) filterRenderedHTTPResources(ctx context.Context, 
 		}) {
 			continue
 		}
-		present, err := h.firmwareRepositoryExists(ctx, orgID, entry.Repository, repositoryExists)
-		if err != nil {
-			return err
-		}
-		if present {
-			kept = append(kept, resource)
-		}
+		kept = append(kept, resource)
 	}
 	spec := *device.Spec
 	spec.ConfigResources = &kept
 	device.Spec = &spec
-	return nil
 }
 
 func isHTTPConfigResource(resource domain.ConfigResource) bool {
@@ -198,30 +187,6 @@ func isHTTPConfigResource(resource domain.ConfigResource) bool {
 func isFirmwareHTTPConfigResource(resource domain.ConfigResource) bool {
 	entry, err := resource.AsHttpConfigResource()
 	return err == nil && entry.Consumer.Type == domain.HttpConfigResourceConsumerTypeFirmware
-}
-
-// firmwareRepositoryExists reports whether the referenced Repository still
-// exists for the organization. Results are cached per read so a rendered bundle
-// with several sources only queries each Repository once. Only a confirmed
-// not-found is reported as absent. Any other failure is retryable.
-func (h *DeviceServiceHandler) firmwareRepositoryExists(ctx context.Context, orgID uuid.UUID, name string, cache map[string]bool) (bool, error) {
-	if present, ok := cache[name]; ok {
-		return present, nil
-	}
-	if h.getRepository == nil {
-		return false, common.ErrFirmwareTransportBackendUnavailable
-	}
-	repository, status := h.getRepository(ctx, orgID, name)
-	switch {
-	case status.Code == http.StatusOK && repository != nil:
-		cache[name] = true
-		return true, nil
-	case status.Code == http.StatusNotFound:
-		cache[name] = false
-		return false, nil
-	default:
-		return false, common.ErrFirmwareTransportBackendUnavailable
-	}
 }
 
 func appendFirmwareConfigResources(rendered string, firmware []domain.ConfigResource) (string, error) {
