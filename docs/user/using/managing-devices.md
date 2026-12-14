@@ -147,7 +147,7 @@ Revocation does not evict admitted devices or stop management certificate renewa
 For the credential trust model and the no-eviction behavior, see [Enrollment credential trust and revocation](../references/certificate-architecture.md#enrollment-credential-trust-and-revocation).
 
 Revocation denial is final for the affected request. Approving the request again returns a conflict, including for requests that were denied before an upgrade.
-To enroll the device after a credential revocation, decommission it and confirm that it stopped checking in after the decommissioning reboot. Then delete the Device; deleting the Device also deletes its Enrollment Request. If no Device was created, delete the Enrollment Request directly. Finally, enroll the device again with an enrollment credential that has not been revoked. See [Decommissioning Devices](#decommissioning-devices) for the cleanup check.
+To enroll the device after a credential revocation, decommission it and verify from the agent logs that the credential wipe succeeded. Then delete the Device; deleting the Device also deletes its Enrollment Request. If no Device was created, delete the Enrollment Request directly. Finally, enroll the device again with an enrollment credential that has not been revoked. See [Decommissioning Devices](#decommissioning-devices) for the log check.
 
 To list devices flagged by credential revocation, use the `status.enrollmentCredential.revoked=true` field selector. See [Filter by enrollment credential provenance](field-selectors.md#example-5-filter-by-enrollment-credential-provenance) for the command that lists flagged devices.
 
@@ -2303,9 +2303,17 @@ status:
 
 ```
 
-The `Completed` condition is written before the agent wipes its management credentials and reboots. It does not confirm that the wipe finished. Before you delete the Device, wait for the agent to reboot and stop checking in. You can confirm this from the control plane when `status.lastSeen` stops advancing and the device does not reconnect. If you have device access, also check the agent logs for the credential wipe and reboot.
+The `Completed` condition is written before the agent wipes its management credentials and reboots. The agent keeps the condition and reboots even if the wipe fails. The control plane does not report a wipe failure, and a device that stops checking in does not prove that the wipe succeeded.
 
-The `status.lifecycle.status` field shows `Decommissioned` once the agent reports the condition. After you confirm the cleanup and reboot, delete the device with:
+Before you delete the Device, check the agent logs for the wipe result:
+
+```console
+sudo journalctl -u flightctl-agent --no-pager | grep -E 'Successfully wiped|Successfully deleted all files|Failed to wipe credentials|Failed to delete all data directory files'
+```
+
+The operation succeeded when the logs show `Successfully wiped file-based credentials` or `Successfully wiped TPM credentials from disk and memory`, and `Successfully deleted all files in data directory`. If the logs show `Failed to wipe credentials via identity provider` or `Failed to delete all data directory files`, do not delete the Device. Resolve the failure and retry decommissioning.
+
+The `status.lifecycle.status` field shows `Decommissioned` once the agent reports the condition. After the logs confirm that the wipe succeeded and the device rebooted, delete the device with:
 
 ```console
 flightctl delete devices/<some_device_name>
