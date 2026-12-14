@@ -13,6 +13,12 @@ type Device = v1beta1.Device
 type DeviceList = v1beta1.DeviceList
 type DeviceSpec = v1beta1.DeviceSpec
 type ConfigResource = v1beta1.ConfigResource
+
+const (
+	HttpConfigResourceTypeHttp             = v1beta1.HttpConfigResourceTypeHttp
+	HttpConfigResourceConsumerTypeFirmware = v1beta1.HttpConfigResourceConsumerTypeFirmware
+)
+
 type DeviceStatus = v1beta1.DeviceStatus
 
 // ========== Status Subtypes ==========
@@ -48,6 +54,7 @@ type DeviceUpdatePolicySpec = v1beta1.DeviceUpdatePolicySpec
 // ========== Firmware Types ==========
 
 type FirmwareSpec = v1beta1.FirmwareSpec
+
 type FirmwareUpdaterSpec = v1beta1.FirmwareUpdaterSpec
 type FirmwareStatus = v1beta1.FirmwareStatus
 type FirmwareAttemptStatus = v1beta1.FirmwareAttemptStatus
@@ -56,6 +63,7 @@ type FirmwareError = v1beta1.FirmwareError
 type FirmwareObservationBackend = v1beta1.FirmwareObservationBackend
 type FirmwareComponentStatus = v1beta1.FirmwareComponentStatus
 type FirmwareSupportStatus = v1beta1.FirmwareSupportStatus
+type FirmwareSupportedUpdater = v1beta1.FirmwareSupportedUpdater
 type FirmwareRecoveryAction = v1beta1.FirmwareRecoveryAction
 
 // FirmwareErrorReasonResourceLimitExceeded is the reason of a firmware error

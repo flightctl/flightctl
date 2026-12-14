@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
+	"gorm.io/gorm"
 	"oras.land/oras-go/v2/errdef"
 	"oras.land/oras-go/v2/registry/remote"
 	"oras.land/oras-go/v2/registry/remote/errcode"
@@ -32,6 +33,11 @@ type ServiceHandler struct {
 // NewServiceHandler creates a new repository ServiceHandler instance.
 func NewServiceHandler(store repositorystore.Store, events events.Service, log logrus.FieldLogger) *ServiceHandler {
 	return &ServiceHandler{store: store, events: events, log: log}
+}
+
+// NewGetter constructs a tenant-scoped Repository lookup for read-only consumers.
+func NewGetter(db *gorm.DB, log logrus.FieldLogger) common.RepositoryGetter {
+	return NewServiceHandler(repositorystore.NewRepositoryStore(db, log), nil, log).GetRepository
 }
 
 var _ Service = (*ServiceHandler)(nil)
@@ -150,11 +156,58 @@ func (h *ServiceHandler) ReplaceRepository(ctx context.Context, orgId uuid.UUID,
 }
 
 func (h *ServiceHandler) DeleteRepository(ctx context.Context, orgId uuid.UUID, name string) domain.Status {
+	referers, err := h.firmwareRepositoryReferers(ctx, orgId, name)
+	if err != nil {
+		return common.StoreErrorToApiStatus(err, false, domain.RepositoryKind, &name)
+	}
 	deleted, err := h.store.Delete(ctx, orgId, name)
 	if err == nil && deleted {
 		h.callbackRepositoryDeleted(ctx, domain.RepositoryKind, orgId, name, nil, nil, false, nil)
+		for _, resource := range referers {
+			h.events.CreateEvent(ctx, orgId, common.GetReferencedRepositoryUpdatedEvent(ctx, domain.ResourceKind(resource.Kind), resource.Name, name))
+		}
 	}
 	return common.StoreErrorToApiStatus(err, false, domain.RepositoryKind, &name)
+}
+
+// Capture affected firmware renders before deletion cascades to the reference
+// rows. The normal dependency update event withdraws the rendered bindings.
+func (h *ServiceHandler) firmwareRepositoryReferers(ctx context.Context, orgID uuid.UUID, name string) ([]domain.ObjectReference, error) {
+	repo, err := h.store.Get(ctx, orgID, name)
+	if errors.Is(err, flterrors.ErrResourceNotFound) {
+		return nil, nil
+	}
+	if err != nil || repo == nil {
+		return nil, err
+	}
+	kind, _ := repo.Spec.Discriminator()
+	if kind != string(domain.HttpRepoSpecTypeHttp) {
+		return nil, nil
+	}
+	devices, err := h.store.GetDeviceRefs(ctx, orgID, name)
+	if err != nil {
+		return nil, err
+	}
+	fleets, err := h.store.GetFleetRefs(ctx, orgID, name)
+	if err != nil {
+		return nil, err
+	}
+	var referers []domain.ObjectReference
+	if devices != nil {
+		for _, device := range devices.Items {
+			if device.Spec != nil && device.Spec.Firmware != nil && lo.FromPtr(device.Metadata.Name) != "" {
+				referers = append(referers, domain.ObjectReference{Kind: domain.DeviceKind, Name: *device.Metadata.Name})
+			}
+		}
+	}
+	if fleets != nil {
+		for _, fleet := range fleets.Items {
+			if fleet.Spec.Template.Spec.Firmware != nil && lo.FromPtr(fleet.Metadata.Name) != "" {
+				referers = append(referers, domain.ObjectReference{Kind: domain.FleetKind, Name: *fleet.Metadata.Name})
+			}
+		}
+	}
+	return referers, nil
 }
 
 func (h *ServiceHandler) PatchRepository(ctx context.Context, orgId uuid.UUID, name string, patch domain.PatchRequest) (*domain.Repository, domain.Status) {

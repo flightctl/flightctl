@@ -2,16 +2,33 @@ package device
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/samber/lo"
 )
+
+func cloneRenderedUpdatePolicy(device *domain.Device) (*domain.DeviceUpdatePolicySpec, error) {
+	if device.Spec == nil {
+		return nil, nil
+	}
+	return store.CloneJSON(device.Spec.UpdatePolicy)
+}
+
+func setRenderedOSHints(candidate *devicestore.DeviceRendered, hints *RenderedOSHints) {
+	if hints != nil {
+		candidate.DeltaImage = hints.DeltaImage
+		candidate.DeltaEstimates = &devicestore.DeviceDeltaEstimates{OSDeltaSize: hints.DeltaSize, ApplicationDeltaSizes: hints.AppDeltaSizes}
+	}
+}
 
 func applyRenderedUpdate(m *devicestore.DeviceMutation, candidate *devicestore.DeviceRendered, specHash string, configFingerprints []domain.DependencySyncConfigRefStatus) (string, error) {
 	device := m.Device
@@ -47,7 +64,7 @@ func renderedContentChanged(in gateInput, specHash string, fingerprints []domain
 	if in.Device.Version() == "" || !hashExists || storedHash != specHash {
 		return true, nil
 	}
-	if !capabilityRecheck && len(fingerprints) == 0 {
+	if !capabilityRecheck && len(fingerprints) == 0 && (in.Device.Spec == nil || in.Device.Spec.Firmware == nil) {
 		return false, nil
 	}
 	if len(fingerprints) != 0 && !sameDependencyFingerprints(in.Device.Status, fingerprints) {
@@ -63,6 +80,42 @@ func renderedContentChanged(in gateInput, specHash string, fingerprints []domain
 		!sameRenderedJSON(stored.Config, candidate.Config) || !sameRenderedJSON(stored.ConfigResources, candidate.ConfigResources) ||
 		!sameRenderedJSON(stored.Applications, candidate.Applications) || !reflect.DeepEqual(stored.UpdatePolicy, candidate.UpdatePolicy) ||
 		!sameDeltaEstimates(stored.DeltaEstimates, candidate.DeltaEstimates), nil
+}
+
+// clearRenderedHTTPResources withdraws firmware access while leaving the
+// last admitted OS, app and registry resources available during a hold.
+func clearRenderedHTTPResources(m *devicestore.DeviceMutation) (string, error) {
+	if m.Device.Version() == "" {
+		return "", nil
+	}
+	stored, err := m.StoredRendered()
+	if err != nil || stored == nil || stored.ConfigResources == "" {
+		return "", err
+	}
+	var resources []domain.ConfigResource
+	if json.Unmarshal([]byte(stored.ConfigResources), &resources) != nil {
+		return "", fmt.Errorf("invalid stored configuration resources")
+	}
+	before := len(resources)
+	resources = slices.DeleteFunc(resources, isFirmwareHTTPConfigResource)
+	if len(resources) == before {
+		return "", nil
+	}
+	data, err := json.Marshal(resources)
+	if err != nil {
+		return "", fmt.Errorf("could not encode retained configuration resources")
+	}
+	annotations := util.EnsureMap(lo.FromPtr(m.Device.Metadata.Annotations))
+	version, err := domain.GetNextDeviceRenderedVersion(annotations, m.Device.Status)
+	if err != nil {
+		return "", err
+	}
+	annotations[domain.DeviceAnnotationRenderedVersion] = version
+	m.Device.Metadata.Annotations = &annotations
+	candidate := *stored
+	candidate.ConfigResources = string(data)
+	m.Rendered = &candidate
+	return version, nil
 }
 
 func sameDependencyFingerprints(status *domain.DeviceStatus, candidate []domain.DependencySyncConfigRefStatus) bool {

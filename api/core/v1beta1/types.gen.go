@@ -458,6 +458,16 @@ const (
 	GitRepoSpecTypeGit GitRepoSpecType = "git"
 )
 
+// Defines values for HttpConfigResourceType.
+const (
+	HttpConfigResourceTypeHttp HttpConfigResourceType = "http"
+)
+
+// Defines values for HttpConfigResourceConsumerType.
+const (
+	HttpConfigResourceConsumerTypeFirmware HttpConfigResourceConsumerType = "firmware"
+)
+
 // Defines values for HttpRepoSpecType.
 const (
 	HttpRepoSpecTypeHttp HttpRepoSpecType = "http"
@@ -2837,6 +2847,9 @@ type FirmwareStatus struct {
 
 // FirmwareSupportStatus FirmwareSupportStatus reports whether the agent can manage firmware on the device and which updater releases it can run. Agents report readiness even when no firmware is managed. Omission of support from a firmware status means eligibility is unknown.
 type FirmwareSupportStatus struct {
+	// AcquisitionReady Whether the current boot can run firmware acquisition under an approved acquisition profile. Requires support API version 2. This does not authorize apply.
+	AcquisitionReady *bool `json:"acquisitionReady,omitempty"`
+
 	// ApiVersion Version of the firmware support contract that the agent reports.
 	ApiVersion int `json:"apiVersion"`
 
@@ -2863,6 +2876,9 @@ type FirmwareSupportedUpdater struct {
 
 	// Cached Whether the updater release is already available on the device. An updater release that is not cached can still be fetched when it is needed.
 	Cached *bool `json:"cached,omitempty"`
+
+	// DescriptorDigest Digest of the exact approved release descriptor reported for acquisition.
+	DescriptorDigest *string `json:"descriptorDigest,omitempty"`
 
 	// Name Name of the updater.
 	Name string `json:"name"`
@@ -3219,6 +3235,45 @@ type HttpConfigProviderSpec struct {
 	// Name The name of the config provider.
 	Name string `json:"name"`
 }
+
+// HttpConfigResource HTTPS Repository settings for an authorized device consumer. The service generates this resource when rendering.
+type HttpConfigResource struct {
+	// Consumer The approved use of this Repository on the device.
+	Consumer HttpConfigResourceConsumer `json:"consumer"`
+
+	// HttpConfig Configuration for HTTP transport.
+	HttpConfig *HttpConfig `json:"httpConfig,omitempty"`
+
+	// Name The literal http prefix followed by the Repository name.
+	Name string `json:"name"`
+
+	// Repository Name of the Repository in the device's organization.
+	Repository string `json:"repository"`
+
+	// Type Configuration resource kind.
+	Type HttpConfigResourceType `json:"type"`
+
+	// Url HTTPS base URL of the Repository.
+	Url string `json:"url"`
+}
+
+// HttpConfigResourceType Configuration resource kind.
+type HttpConfigResourceType string
+
+// HttpConfigResourceConsumer The approved use of this Repository on the device.
+type HttpConfigResourceConsumer struct {
+	// DescriptorDigest Digest of the approved updater release descriptor.
+	DescriptorDigest string `json:"descriptorDigest"`
+
+	// IntentDigest Digest of the admitted firmware target.
+	IntentDigest string `json:"intentDigest"`
+
+	// Type Kind of agent consumer authorized to use the Repository.
+	Type HttpConfigResourceConsumerType `json:"type"`
+}
+
+// HttpConfigResourceConsumerType Kind of agent consumer authorized to use the Repository.
+type HttpConfigResourceConsumerType string
 
 // HttpRepoSpec HTTP endpoint specification for fetching configuration.
 type HttpRepoSpec struct {
@@ -6290,6 +6345,34 @@ func (t *ConfigResource) MergeRegistryConfigResource(v RegistryConfigResource) e
 	return err
 }
 
+// AsHttpConfigResource returns the union data inside the ConfigResource as a HttpConfigResource
+func (t ConfigResource) AsHttpConfigResource() (HttpConfigResource, error) {
+	var body HttpConfigResource
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromHttpConfigResource overwrites any union data inside the ConfigResource as the provided HttpConfigResource
+func (t *ConfigResource) FromHttpConfigResource(v HttpConfigResource) error {
+	v.Type = "http"
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeHttpConfigResource performs a merge with any union data inside the ConfigResource, using the provided HttpConfigResource
+func (t *ConfigResource) MergeHttpConfigResource(v HttpConfigResource) error {
+	v.Type = "http"
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 func (t ConfigResource) Discriminator() (string, error) {
 	var discriminator struct {
 		Discriminator string `json:"type"`
@@ -6304,6 +6387,8 @@ func (t ConfigResource) ValueByDiscriminator() (interface{}, error) {
 		return nil, err
 	}
 	switch discriminator {
+	case "http":
+		return t.AsHttpConfigResource()
 	case "registry":
 		return t.AsRegistryConfigResource()
 	default:

@@ -6987,8 +6987,55 @@ components:
         propertyName: type
         mapping:
           registry: '#/components/schemas/RegistryConfigResource'
+          http: '#/components/schemas/HttpConfigResource'
       oneOf:
         - $ref: '#/components/schemas/RegistryConfigResource'
+        - $ref: '#/components/schemas/HttpConfigResource'
+    HttpConfigResource:
+      type: object
+      description: HTTPS Repository settings for an authorized device consumer. The service generates this resource when rendering.
+      additionalProperties: false
+      required: [type, name, repository, url, consumer]
+      properties:
+        type:
+          type: string
+          description: Configuration resource kind.
+          enum: [http]
+          x-enum-varnames: [HttpConfigResourceTypeHttp]
+        name:
+          type: string
+          description: The literal http prefix followed by the Repository name.
+        repository:
+          type: string
+          description: Name of the Repository in the device's organization.
+          pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$'
+        url:
+          type: string
+          format: uri
+          description: HTTPS base URL of the Repository.
+        httpConfig:
+          $ref: '#/components/schemas/HttpConfig'
+        consumer:
+          $ref: '#/components/schemas/HttpConfigResourceConsumer'
+    HttpConfigResourceConsumer:
+      type: object
+      description: The approved use of this Repository on the device.
+      additionalProperties: false
+      required: [type, intentDigest, descriptorDigest]
+      properties:
+        type:
+          type: string
+          description: Kind of agent consumer authorized to use the Repository.
+          enum: [firmware]
+          x-enum-varnames: [HttpConfigResourceConsumerTypeFirmware]
+        intentDigest:
+          type: string
+          pattern: '^sha256:[0-9a-f]{64}$'
+          description: Digest of the admitted firmware target.
+        descriptorDigest:
+          type: string
+          pattern: '^sha256:[0-9a-f]{64}$'
+          description: Digest of the approved updater release descriptor.
     RegistryConfigResource:
       type: object
       description: Registry connection settings with scoped access for device pull contexts.
@@ -9620,6 +9667,9 @@ components:
         supported:
           type: boolean
           description: Whether firmware management is supported on the device.
+        acquisitionReady:
+          type: boolean
+          description: Whether the current boot can run firmware acquisition under an approved acquisition profile. Requires support API version 2. This does not authorize apply.
         profile:
           type: string
           description: Firmware profile detected for the device hardware, when known.
@@ -9657,6 +9707,10 @@ components:
           type: string
           minLength: 1
           description: Digest of the immutable delivery image of the updater release.
+        descriptorDigest:
+          type: string
+          pattern: '^sha256:[a-f0-9]{64}$'
+          description: Digest of the exact approved release descriptor reported for acquisition.
         protocol:
           type: integer
           description: Version of the firmware workflow protocol that the updater release implements.

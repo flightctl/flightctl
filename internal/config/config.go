@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,8 +15,10 @@ import (
 	authprovider "github.com/flightctl/flightctl/internal/auth/provider"
 	"github.com/flightctl/flightctl/internal/config/ca"
 	deltaconfig "github.com/flightctl/flightctl/internal/delta_worker/config"
+	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/org"
 	"github.com/flightctl/flightctl/internal/util"
+	"github.com/google/uuid"
 	"sigs.k8s.io/yaml"
 )
 
@@ -28,29 +31,30 @@ const (
 
 type Config struct {
 	// FirmwareUpdaterCatalogFile is trusted administrator input; empty uses retained accepted state.
-	FirmwareUpdaterCatalogFile string                             `json:"firmwareUpdaterCatalogFile,omitempty"`
-	Database                   *dbConfig                          `json:"database,omitempty"`
-	Service                    *svcConfig                         `json:"service,omitempty"`
-	RemoteAccessService        *RemoteAccessServiceConfig         `json:"remoteAccessService,omitempty"`
-	ImageBuilderService        *ImageBuilderServiceConfig         `json:"imageBuilderService,omitempty"`
-	ImageBuilderWorker         *imageBuilderWorkerConfig          `json:"imageBuilderWorker,omitempty"`
-	Worker                     *workerConfig                      `json:"worker,omitempty"`
-	KV                         *kvConfig                          `json:"kv,omitempty"`
-	Alertmanager               *alertmanagerConfig                `json:"alertmanager,omitempty"`
-	Auth                       *authConfig                        `json:"auth,omitempty"`
-	Metrics                    *metricsConfig                     `json:"metrics,omitempty"`
-	CA                         *ca.Config                         `json:"ca,omitempty"`
-	Tracing                    *TracingConfig                     `json:"tracing,omitempty"`
-	Profiling                  *ProfilingConfig                   `json:"profiling,omitempty"`
-	GitOps                     *gitOpsConfig                      `json:"gitOps,omitempty"`
-	CryptoPolicy               *CryptoPolicyConfig                `json:"cryptoPolicy,omitempty"`
-	Periodic                   *periodicConfig                    `json:"periodic,omitempty"`
-	Organizations              *organizationsConfig               `json:"organizations,omitempty"`
-	TelemetryGateway           *telemetryGatewayConfig            `json:"telemetrygateway,omitempty"`
-	VulnerabilityReporting     *VulnerabilityConfig               `json:"vulnerabilityReporting,omitempty"`
-	DeltaGeneration            *deltaconfig.DeltaGenerationConfig `json:"deltaGeneration,omitempty"`
-	DependenciesSync           *DependenciesSyncConfig            `json:"dependenciesSync,omitempty"`
-	Encryption                 *EncryptionConfig                  `json:"encryption,omitempty"`
+	FirmwareUpdaterCatalogFile string                                    `json:"firmwareUpdaterCatalogFile,omitempty"`
+	FirmwareAcquisition        []firmwarepolicy.AcquisitionAuthorization `json:"firmwareAcquisition,omitempty"`
+	Database                   *dbConfig                                 `json:"database,omitempty"`
+	Service                    *svcConfig                                `json:"service,omitempty"`
+	RemoteAccessService        *RemoteAccessServiceConfig                `json:"remoteAccessService,omitempty"`
+	ImageBuilderService        *ImageBuilderServiceConfig                `json:"imageBuilderService,omitempty"`
+	ImageBuilderWorker         *imageBuilderWorkerConfig                 `json:"imageBuilderWorker,omitempty"`
+	Worker                     *workerConfig                             `json:"worker,omitempty"`
+	KV                         *kvConfig                                 `json:"kv,omitempty"`
+	Alertmanager               *alertmanagerConfig                       `json:"alertmanager,omitempty"`
+	Auth                       *authConfig                               `json:"auth,omitempty"`
+	Metrics                    *metricsConfig                            `json:"metrics,omitempty"`
+	CA                         *ca.Config                                `json:"ca,omitempty"`
+	Tracing                    *TracingConfig                            `json:"tracing,omitempty"`
+	Profiling                  *ProfilingConfig                          `json:"profiling,omitempty"`
+	GitOps                     *gitOpsConfig                             `json:"gitOps,omitempty"`
+	CryptoPolicy               *CryptoPolicyConfig                       `json:"cryptoPolicy,omitempty"`
+	Periodic                   *periodicConfig                           `json:"periodic,omitempty"`
+	Organizations              *organizationsConfig                      `json:"organizations,omitempty"`
+	TelemetryGateway           *telemetryGatewayConfig                   `json:"telemetrygateway,omitempty"`
+	VulnerabilityReporting     *VulnerabilityConfig                      `json:"vulnerabilityReporting,omitempty"`
+	DeltaGeneration            *deltaconfig.DeltaGenerationConfig        `json:"deltaGeneration,omitempty"`
+	DependenciesSync           *DependenciesSyncConfig                   `json:"dependenciesSync,omitempty"`
+	Encryption                 *EncryptionConfig                         `json:"encryption,omitempty"`
 }
 
 // CryptoPolicyConfig contains cryptographic policy configuration for all protocols.
@@ -1827,7 +1831,37 @@ func Validate(cfg *Config) error {
 		return err
 	}
 
+	if err := validateFirmwareAcquisition(cfg.FirmwareAcquisition); err != nil {
+		return err
+	}
+
 	return validateAuthProviders(cfg.Auth)
+}
+
+var firmwareAcquisitionDigestPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+
+// validateFirmwareAcquisition rejects grants that can never match a device.
+func validateFirmwareAcquisition(entries []firmwarepolicy.AcquisitionAuthorization) error {
+	for i, entry := range entries {
+		fields := []struct{ name, value string }{
+			{"organization", entry.Organization},
+			{"device", entry.Device},
+			{"profile", entry.Profile},
+			{"profileRevision", entry.ProfileRevision},
+		}
+		for _, field := range fields {
+			if strings.TrimSpace(field.value) == "" {
+				return fmt.Errorf("firmwareAcquisition[%d].%s must be non-empty", i, field.name)
+			}
+		}
+		if id, err := uuid.Parse(entry.Organization); err != nil || id.String() != entry.Organization {
+			return fmt.Errorf("firmwareAcquisition[%d].organization must be a lowercase UUID", i)
+		}
+		if !firmwareAcquisitionDigestPattern.MatchString(entry.DescriptorDigest) {
+			return fmt.Errorf("firmwareAcquisition[%d].descriptorDigest must be a sha256 digest", i)
+		}
+	}
+	return nil
 }
 
 func validateAuthProviders(auth *authConfig) error {

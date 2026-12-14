@@ -274,6 +274,10 @@ func validateResources(resources *[]v1beta1.ConfigResource) ([]v1beta1.RegistryC
 	}
 	registries := make([]v1beta1.RegistryConfigResource, 0, len(*resources))
 	for _, resource := range *resources {
+		kind, _ := resource.Discriminator()
+		if kind != string(v1beta1.Registry) {
+			continue // Other resource kinds are consumed by their own reconciler.
+		}
 		reg, err := resource.AsRegistryConfigResource()
 		if err != nil {
 			return nil, fmt.Errorf("%w: decode registry resource", deviceerrors.ErrInvalidConfigResource)

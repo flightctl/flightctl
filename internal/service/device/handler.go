@@ -13,6 +13,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/healthchecker"
 	"github.com/flightctl/flightctl/internal/kvstore"
@@ -51,10 +52,16 @@ type DeviceServiceHandler struct {
 	policyWait        time.Duration
 	descriptors       common.ApprovedDescriptorProvider
 	getRepository     common.RepositoryGetter
+	acquisition       []firmwarepolicy.AcquisitionAuthorization
 }
 
 // HandlerOption configures optional dependencies of a DeviceServiceHandler.
 type HandlerOption func(*DeviceServiceHandler)
+
+// WithFirmwareAcquisition permits acquisition on explicitly qualified devices.
+func WithFirmwareAcquisition(allowed []firmwarepolicy.AcquisitionAuthorization) HandlerOption {
+	return func(h *DeviceServiceHandler) { h.acquisition = slices.Clone(allowed) }
+}
 
 // WithApprovedDescriptorProvider sets the source of approved firmware updater
 // releases. Without it, every lookup reports the releases as unavailable.
@@ -649,6 +656,13 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 		return nil, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 	}
 
+	// Only the Device may change firmware acquisition readiness. An unchanged
+	// full status write from another identity is allowed, matching the PATCH path.
+	if !refreshLastSeen && reportsAcquisitionReady(suppliedFirmware) &&
+		!common.FirmwareStatusEqual(storedFirmwareStatus(originalDevice), suppliedFirmware) {
+		return nil, firmwareStatusWriteError(errFirmwareReadinessNotReportedByDevice)
+	}
+
 	if err := checkFirmwareReportSequence(storedFirmwareStatus(originalDevice), suppliedFirmware); err != nil {
 		return nil, firmwareStatusWriteError(err)
 	}
@@ -847,6 +861,10 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 	}
 	if err := applyFirmwareStatusPatchOutcome(firmwareOutcome, storedFirmwareStatus(current), patched, patch); err != nil {
 		return nil, err
+	}
+	if !refreshLastSeen && reportsAcquisitionReady(storedFirmwareStatus(patched)) &&
+		!common.FirmwareStatusEqual(storedFirmwareStatus(current), storedFirmwareStatus(patched)) {
+		return nil, errFirmwareReadinessNotReportedByDevice
 	}
 	common.NilOutManagedObjectMetaProperties(&patched.Metadata)
 	patched.Metadata.ResourceVersion = nil
@@ -1113,6 +1131,7 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 			h.log.Errorf("GetRenderedDevice %s/%s: failed to set rendered version in kvstore: %v", orgId, name, err)
 		}
 	}
+	h.filterRenderedHTTPResources(ctx, orgId, name, result, consoleNotification)
 	if consoleNotification {
 		// The current rendered spec is safe to return here because no render is
 		// being held. Mark it so newer agents route the console session to their
@@ -1493,32 +1512,29 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 				return flterrors.ErrResourceVersionConflict
 			}
 		}
-		if domain.DeviceRequiresFirmwareHold(device) {
-			held = true
-			_, _, err := h.holdForFirmware(ctx, orgId, device)
+		configResources, firmwareHeld, err := h.renderDeviceConfigResources(ctx, orgId, name, device, renderedConfigResources)
+		if err != nil {
+			return err
+		}
+		held = firmwareHeld
+		if held {
+			renderedVersion, err = h.holdRenderedFirmware(ctx, orgId, m)
 			wrote = err == nil
 			return err
 		}
 
-		var renderedUpdatePolicy *domain.DeviceUpdatePolicySpec
-		if device.Spec != nil {
-			var cloneErr error
-			renderedUpdatePolicy, cloneErr = store.CloneJSON(device.Spec.UpdatePolicy)
-			if cloneErr != nil {
-				return cloneErr
-			}
+		renderedUpdatePolicy, err := cloneRenderedUpdatePolicy(device)
+		if err != nil {
+			return err
 		}
 		candidate := &devicestore.DeviceRendered{
 			Config:          renderedConfig,
 			Applications:    renderedApplications,
-			ConfigResources: renderedConfigResources,
+			ConfigResources: configResources,
 			OsImage:         osImage,
 			UpdatePolicy:    renderedUpdatePolicy,
 		}
-		if osHints != nil {
-			candidate.DeltaImage = osHints.DeltaImage
-			candidate.DeltaEstimates = &devicestore.DeviceDeltaEstimates{OSDeltaSize: osHints.DeltaSize, ApplicationDeltaSizes: osHints.AppDeltaSizes}
-		}
+		setRenderedOSHints(candidate, osHints)
 		input := gateInput{Device: device, Candidate: candidate, StoredRendered: m.StoredRendered}
 		missing, err := missingCapabilities(input, definitions, capabilityGates)
 		if err != nil {
@@ -1568,9 +1584,6 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 		}
 		h.diffAndEmitConditionEvents(ctx, orgId, updated, serviceConditionsFromDevice(previous), serviceConditionsFromDevice(updated))
 	}
-	if held {
-		return firmwareHoldStatus(name)
-	}
 	if blockedMessage != "" {
 		return domain.NewFailureStatus(http.StatusConflict, unsupportedCapabilitiesReason, blockedMessage)
 	}
@@ -1578,6 +1591,9 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 		if err := rendered.Bus.Instance().StoreAndNotify(ctx, orgId, name, renderedVersion); err != nil {
 			h.log.Errorf("Failed to publish rendered device %s/%s: %v", orgId, name, err)
 		}
+	}
+	if held {
+		return firmwareHoldStatus(name)
 	}
 	return domain.StatusOK()
 }

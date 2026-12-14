@@ -10,7 +10,9 @@ import (
 
 	deltaconfig "github.com/flightctl/flightctl/internal/delta_worker/config"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/util"
+	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 )
@@ -919,6 +921,33 @@ func TestValidatePeriodicLabelMappingScanTaskConfig(t *testing.T) {
 				return
 			}
 			require.ErrorContains(t, err, tc.wantErrorText)
+		})
+	}
+}
+
+func TestValidateFirmwareAcquisition(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	org := uuid.NewString()
+	valid := firmwarepolicy.AcquisitionAuthorization{
+		Organization: org, Device: "device", Profile: "orin", ProfileRevision: "lab", DescriptorDigest: digest,
+	}
+	require.NoError(t, Validate(&Config{FirmwareAcquisition: []firmwarepolicy.AcquisitionAuthorization{valid}}))
+
+	for _, tc := range []struct {
+		name  string
+		entry firmwarepolicy.AcquisitionAuthorization
+	}{
+		{"missing organization", firmwarepolicy.AcquisitionAuthorization{Device: "device", Profile: "orin", ProfileRevision: "lab", DescriptorDigest: digest}},
+		{"missing device", firmwarepolicy.AcquisitionAuthorization{Organization: org, Profile: "orin", ProfileRevision: "lab", DescriptorDigest: digest}},
+		{"missing profile", firmwarepolicy.AcquisitionAuthorization{Organization: org, Device: "device", ProfileRevision: "lab", DescriptorDigest: digest}},
+		{"missing revision", firmwarepolicy.AcquisitionAuthorization{Organization: org, Device: "device", Profile: "orin", DescriptorDigest: digest}},
+		{"uppercase organization", firmwarepolicy.AcquisitionAuthorization{Organization: strings.ToUpper(org), Device: "device", Profile: "orin", ProfileRevision: "lab", DescriptorDigest: digest}},
+		{"padded organization", firmwarepolicy.AcquisitionAuthorization{Organization: " " + org + " ", Device: "device", Profile: "orin", ProfileRevision: "lab", DescriptorDigest: digest}},
+		{"non UUID organization", firmwarepolicy.AcquisitionAuthorization{Organization: "org", Device: "device", Profile: "orin", ProfileRevision: "lab", DescriptorDigest: digest}},
+		{"invalid descriptor digest", firmwarepolicy.AcquisitionAuthorization{Organization: org, Device: "device", Profile: "orin", ProfileRevision: "lab", DescriptorDigest: "not-a-digest"}},
+	} {
+		t.Run("When "+tc.name+" it should reject the config", func(t *testing.T) {
+			require.Error(t, Validate(&Config{FirmwareAcquisition: []firmwarepolicy.AcquisitionAuthorization{tc.entry}}))
 		})
 	}
 }
