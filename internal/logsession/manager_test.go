@@ -394,6 +394,61 @@ func TestCloseSessionRemovesOnlyItsOwnIdentifier(t *testing.T) {
 	require.Equal([]string{"dev"}, notifier.cleared)
 }
 
+func TestCloseSessionRemovesTheIdentifierAfterTheDeviceBecomesIneligible(t *testing.T) {
+	require := require.New(t)
+	manager, devices, notifier, registry := newTestManager(t)
+	org := uuid.New()
+
+	store := newAnnotationStore(deviceWithAnnotations("dev", map[string]string{}))
+	expectStore(devices, org, "dev", store)
+
+	session, status := manager.StartSession(context.Background(), org, "dev", journalRequest())
+	require.Equal(int32(http.StatusOK), status.Code)
+	require.NotNil(session)
+
+	// Another request publishes its own identifier, and the device then stops
+	// being able to serve logs. Cleanup still has to take this session's own
+	// identifier down: a device that cannot answer is exactly the one that
+	// must not be left advertising a session.
+	store.mu.Lock()
+	annotations := util.EnsureMap(lo.FromPtr(store.device.Metadata.Annotations))
+	annotations[domain.DeviceAnnotationLogs] = storedSessions(t, session.ID, "other")
+	annotations[domain.DeviceAnnotationConflictPaused] = "true"
+	store.device.Metadata.Annotations = &annotations
+	store.mu.Unlock()
+
+	manager.CloseSession(session)
+
+	require.Equal([]string{"other"}, sessionIDs(store.sessions(t)),
+		"the session's own identifier must come down and the other must stay")
+	require.Equal("true", store.annotation(domain.DeviceAnnotationConflictPaused),
+		"cleanup must not disturb an unrelated annotation")
+	require.Equal(0, registry.Len())
+	require.Equal([]string{"dev"}, notifier.cleared)
+}
+
+func TestStartSessionKeepsRefusingADeviceThatBecameIneligible(t *testing.T) {
+	require := require.New(t)
+	manager, devices, notifier, registry := newTestManager(t)
+	org := uuid.New()
+
+	store := newAnnotationStore(deviceWithAnnotations("dev", map[string]string{
+		domain.DeviceAnnotationLogs: storedSessions(t, "other"),
+	}))
+	store.beforeMerge = func(stored *domain.Device) {
+		(*stored.Metadata.Annotations)[domain.DeviceAnnotationAwaitingReconnect] = "true"
+	}
+	expectStore(devices, org, "dev", store)
+
+	session, status := manager.StartSession(context.Background(), org, "dev", journalRequest())
+	require.Nil(session)
+	require.Equal(int32(http.StatusServiceUnavailable), status.Code)
+	require.Equal([]string{"other"}, sessionIDs(store.sessions(t)),
+		"a refused start must publish nothing and leave what is stored alone")
+	require.Equal(0, registry.Len())
+	require.Empty(notifier.notifications())
+}
+
 func TestCloseSessionKeepsASessionRegisteredWhileItWasRunning(t *testing.T) {
 	require := require.New(t)
 	manager, devices, _, registry := newTestManager(t)

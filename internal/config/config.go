@@ -1823,17 +1823,8 @@ func Validate(cfg *Config) error {
 		}
 	}
 
-	if cfg.Service != nil && cfg.Service.DeviceLogs != nil {
-		// Zero is rejected rather than restored to the default: a cap of zero
-		// would answer every log request with nothing, which is not what the
-		// operator who wrote it meant.
-		if cfg.Service.DeviceLogs.MaxLines < 1 {
-			return fmt.Errorf("service.deviceLogs.maxLines must be at least 1, got %d", cfg.Service.DeviceLogs.MaxLines)
-		}
-		if cfg.Service.DeviceLogs.MaxSessionsPerDevice < 1 {
-			return fmt.Errorf("service.deviceLogs.maxSessionsPerDevice must be at least 1, got %d",
-				cfg.Service.DeviceLogs.MaxSessionsPerDevice)
-		}
+	if err := validateDeviceLogs(cfg); err != nil {
+		return err
 	}
 
 	if cfg.Service != nil && cfg.Service.HealthChecks != nil && cfg.Service.HealthChecks.Enabled {
@@ -1899,6 +1890,24 @@ func Validate(cfg *Config) error {
 	}
 
 	return validateAuthProviders(cfg.Auth)
+}
+
+// validateDeviceLogs rejects log limits that would make every request useless.
+func validateDeviceLogs(cfg *Config) error {
+	if cfg.Service == nil || cfg.Service.DeviceLogs == nil {
+		return nil
+	}
+	// Zero is rejected rather than restored to the default: a cap of zero
+	// would answer every log request with nothing, which is not what the
+	// operator who wrote it meant.
+	if cfg.Service.DeviceLogs.MaxLines < 1 {
+		return fmt.Errorf("service.deviceLogs.maxLines must be at least 1, got %d", cfg.Service.DeviceLogs.MaxLines)
+	}
+	if cfg.Service.DeviceLogs.MaxSessionsPerDevice < 1 {
+		return fmt.Errorf("service.deviceLogs.maxSessionsPerDevice must be at least 1, got %d",
+			cfg.Service.DeviceLogs.MaxSessionsPerDevice)
+	}
+	return nil
 }
 
 var firmwareAcquisitionDigestPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)

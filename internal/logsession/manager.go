@@ -79,7 +79,7 @@ func (m *Manager) StartSession(ctx context.Context, orgId uuid.UUID, deviceName 
 		return nil, domain.StatusInternalServerError(err.Error())
 	}
 
-	if status := m.modifyAnnotations(ctx, orgId, deviceName, addSession(session.ID, session.ExpiresAt)); status.Code != http.StatusOK {
+	if status := m.modifyAnnotations(ctx, orgId, deviceName, requireEligible, addSession(session.ID, session.ExpiresAt)); status.Code != http.StatusOK {
 		m.registry.Close(session)
 		// A device that vanished while the annotation was being written is a
 		// 404 rather than whatever the write reported.
@@ -99,7 +99,11 @@ func (m *Manager) StartSession(ctx context.Context, orgId uuid.UUID, deviceName 
 
 // CloseSession removes the session and its annotation. It runs on a budget of
 // its own so a caller who has already gone away cannot leave the identifier
-// published.
+// published, and it removes the identifier whatever state the device has
+// reached in the meantime: a device that stopped being able to serve logs
+// after the session started is exactly the device that must not be left
+// advertising one. Only this session's own identifier is removed; anything
+// else stored under the annotation is left alone.
 func (m *Manager) CloseSession(session *Session) {
 	if session == nil {
 		return
@@ -109,7 +113,7 @@ func (m *Manager) CloseSession(session *Session) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), cleanupBudget)
 	defer cancel()
 
-	if status := m.modifyAnnotations(ctx, session.OrgID, session.DeviceName, removeSession(session.ID)); status.Code != http.StatusOK {
+	if status := m.modifyAnnotations(ctx, session.OrgID, session.DeviceName, alreadyPublished, removeSession(session.ID)); status.Code != http.StatusOK {
 		// Neither the session identifier nor the reported message is logged.
 		// The identifier alone admits no one, because a session is claimed
 		// only by the device it was created for, but it is single-use and
@@ -155,6 +159,17 @@ func deviceName(device *domain.Device) string {
 	return lo.FromPtr(device.Metadata.Name)
 }
 
+// sessionGuard says whether a write has to find the device still able to
+// serve logs. Publishing an identifier does: it asks the device for something
+// new. Removing one that is already published does not, and must not, because
+// the identifier has to come down whatever state the device has reached since.
+type sessionGuard bool
+
+const (
+	requireEligible  sessionGuard = true
+	alreadyPublished sessionGuard = false
+)
+
 // modifyAnnotations rewrites the device's log session annotation.
 //
 // updater runs against the device the write is applied to rather than a
@@ -164,13 +179,13 @@ func deviceName(device *domain.Device) string {
 // every other annotation, and every other field of the device, is left as
 // stored instead of being written back from a snapshot that may have aged.
 //
-// The eligibility guard runs there too, so a device that became ineligible
-// after the caller looked at it is refused rather than annotated.
-func (m *Manager) modifyAnnotations(ctx context.Context, orgId uuid.UUID, deviceName string, updater func(string) (string, error)) domain.Status {
+// A guarded write judges the row it lands on, so a device that became
+// ineligible after the caller looked at it is refused rather than annotated.
+func (m *Manager) modifyAnnotations(ctx context.Context, orgId uuid.UUID, deviceName string, guard sessionGuard, updater func(string) (string, error)) domain.Status {
 	var refusal *domain.Status
 	status := m.deviceSvc.UpdateDeviceAnnotations(ctx, orgId, deviceName, nil, nil, deviceservice.AnnotationUpdateOptions{
 		Merge: func(current *domain.Device) (map[string]string, []string, error) {
-			if accepted := deviceAcceptsSessions(current); accepted.Code != http.StatusOK {
+			if accepted := deviceAcceptsSessions(current); guard == requireEligible && accepted.Code != http.StatusOK {
 				refusal = &accepted
 				return nil, nil, errDeviceCannotServeLogs
 			}
