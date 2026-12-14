@@ -432,6 +432,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 
 	firmwareReadiness := firmware.NewReadinessManager(systemInfoManager.ReadFirmwareHostInfo, rootReadWriter, a.config.DataDir)
+	firmwareReadiness.ConfigureLogging(a.log)
 	firmwareReadiness.ConfigureReportRecovery(deviceName, bootstrap.ManagementClient())
 	statusManager.RegisterStatusExporter(firmwareReadiness)
 

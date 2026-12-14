@@ -47,13 +47,16 @@ const DefaultPhaseLauncherPath = "/usr/libexec/flightctl/phase-launcher"
 // static host executable staged into the root; it proves namespaces and then
 // replaces itself with the updater under the same systemd invocation.
 type PhaseExecSpec struct {
-	RootDir        string
-	Entrypoint     string
-	Args           []string
-	WritableWork   bool
-	SourceFD       *os.File
-	Acquisition    *PhaseAcquisitionSpec
-	LauncherPath   string
+	RootDir      string
+	Entrypoint   string
+	Args         []string
+	WritableWork bool
+	SourceFD     *os.File
+	Acquisition  *PhaseAcquisitionSpec
+	LauncherPath string
+	// LauncherDigest pins the qualified launcher bytes staged for any dispatch,
+	// including selection. An empty value keeps the generic staging checks.
+	LauncherDigest string
 	HostNamespaces PhaseNamespaceIdentity
 	Limits         PhaseExecLimits
 }

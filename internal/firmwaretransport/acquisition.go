@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 )
@@ -69,7 +70,10 @@ func (input AcquisitionInput) validate() error {
 				return errors.New("invalid acquisition Repository addresses")
 			}
 		}
-		base, _ := CanonicalURL(source.URL)
+		base, err := CanonicalURL(source.URL)
+		if err != nil {
+			return fmt.Errorf("invalid acquisition Repository URL: %w", err)
+		}
 		if literal, err := netip.ParseAddr(base.Hostname()); err == nil && !slices.Equal(addresses, []netip.Addr{literal.Unmap()}) {
 			return errors.New("acquisition address differs from its literal Repository host")
 		}

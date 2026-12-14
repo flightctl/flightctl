@@ -127,9 +127,8 @@ func TestLinuxPhaseSetupHonorsDeadline(t *testing.T) {
 		t.Skip("requires an explicit privileged Linux profile test")
 	}
 	require.NoError(t, checkPhaseHost())
-	root, err := os.MkdirTemp("/var/lib", "flightctl-phase-test-")
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, os.RemoveAll(root)) })
+	t.Setenv("TMPDIR", "/var/lib")
+	root := t.TempDir()
 	executable, err := os.Executable()
 	require.NoError(t, err)
 	data, err := os.ReadFile(executable)
@@ -160,9 +159,8 @@ func TestPhaseLauncherRejectsUnqualifiedDigest(t *testing.T) {
 	data, err := os.ReadFile(executable)
 	require.NoError(t, err)
 	launcher := writePhaseLauncherFixture(t, data)
-	root, err := os.MkdirTemp("/var/lib", "flightctl-phase-launcher-test-")
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, os.RemoveAll(root)) })
+	t.Setenv("TMPDIR", "/var/lib")
+	root := t.TempDir()
 	require.NoError(t, os.Chmod(root, 0o755))
 
 	_, err = stagePhaseLauncher(root, launcher, "sha256:"+strings.Repeat("0", 64))

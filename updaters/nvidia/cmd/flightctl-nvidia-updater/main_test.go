@@ -443,6 +443,7 @@ func TestNativePrepareAdvancesAnAcquisitionSelection(t *testing.T) {
 		require.NoError(t, json.Unmarshal(output.Bytes(), &result))
 		return result, output.Bytes()
 	}
+	// The raw output is not needed here; the parsed checkpoint is asserted below.
 	selected, _ := run(nil)
 	require.Equal(t, "Checkpoint", selected.Kind)
 	require.Equal(t, []string{"firmware-artifacts"}, selected.RequestedRepositories)

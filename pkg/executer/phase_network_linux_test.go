@@ -4,10 +4,30 @@ package executer
 
 import (
 	"net/netip"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestPhaseNetworkPathPresence(t *testing.T) {
+	dir := t.TempDir()
+	present, err := phaseNetworkPathPresent(filepath.Join(dir, "missing"))
+	require.NoError(t, err)
+	require.False(t, present)
+
+	path := filepath.Join(dir, "present")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	present, err = phaseNetworkPathPresent(path)
+	require.NoError(t, err)
+	require.True(t, present)
+
+	// A path below a regular file is an inspection failure, not confirmed absence.
+	present, err = phaseNetworkPathPresent(filepath.Join(path, "child"))
+	require.Error(t, err)
+	require.True(t, present)
+}
 
 func TestAcquisitionEgressRules(t *testing.T) {
 	destinations := []netip.AddrPort{netip.MustParseAddrPort("192.0.2.10:443"), netip.MustParseAddrPort("192.0.2.20:8443"), netip.MustParseAddrPort("[2001:db8::10]:443")}

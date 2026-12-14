@@ -182,6 +182,9 @@ func (r *reader) HashFile(filePath string, limit int64) (FileDigest, error) {
 	}
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
+		// The stat failure is the result that matters; the descriptor is
+		// read-only, so closing it cannot lose buffered writes or change the
+		// reported error.
 		_ = f.Close()
 		return FileDigest{}, fmt.Errorf("hash %s: not a regular file", filePath)
 	}
