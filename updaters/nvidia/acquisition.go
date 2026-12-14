@@ -152,7 +152,9 @@ func acquireObject(ctx context.Context, root *os.Root, repo *repositoryClient, o
 	if err != nil {
 		return 0, err
 	}
-	defer response.Body.Close()
+	// The response body is read-only; a close error cannot change the stored
+	// object or the acquisition result.
+	defer func() { _ = response.Body.Close() }()
 	if response.ContentLength > remaining {
 		return 0, acquisitionFailure("ResourceLimitExceeded")
 	}

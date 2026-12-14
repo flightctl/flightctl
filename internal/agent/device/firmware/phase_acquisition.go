@@ -3,6 +3,7 @@ package firmware
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"slices"
@@ -64,7 +65,10 @@ func prepareAcquisitionInput(ctx context.Context, binding firmwaretransport.Bind
 	input := firmwaretransport.AcquisitionInput{Binding: binding, Dial: make(map[string][]netip.Addr), WorkspaceBytes: workspaceBytes}
 	spec := &executer.PhaseAcquisitionSpec{AttemptID: id.AttemptID, WorkspaceRoot: workspace, LauncherDigest: qualifiedLauncherDigest}
 	for _, source := range binding.Sources {
-		base, _ := firmwaretransport.CanonicalURL(source.URL)
+		base, err := firmwaretransport.CanonicalURL(source.URL)
+		if err != nil {
+			return nil, nil, err
+		}
 		addresses, err := resolveAcquisitionHost(ctx, base.Hostname())
 		if err != nil {
 			return nil, nil, err
@@ -72,7 +76,14 @@ func prepareAcquisitionInput(ctx context.Context, binding firmwaretransport.Bind
 		input.Dial[source.Repository] = addresses
 		port := uint64(443)
 		if value := base.Port(); value != "" {
-			port, _ = strconv.ParseUint(value, 10, 16)
+			parsed, err := strconv.ParseUint(value, 10, 16)
+			if err != nil {
+				return nil, nil, fmt.Errorf("parse acquisition Repository port: %w", err)
+			}
+			if parsed == 0 {
+				return nil, nil, errors.New("invalid acquisition Repository port")
+			}
+			port = parsed
 		}
 		for _, addr := range addresses {
 			spec.Destinations = append(spec.Destinations, netip.AddrPortFrom(addr, uint16(port)))

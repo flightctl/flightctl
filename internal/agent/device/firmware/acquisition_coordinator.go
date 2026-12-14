@@ -41,20 +41,32 @@ func NewAcquisitionCoordinator(name string, readiness *ReadinessManager, client 
 		fetcher: fetcher, extractor: extractor, retention: retention, pullConfig: pullConfig}
 }
 
+func (c *AcquisitionCoordinator) warnf(format string, args ...any) {
+	if c.retention != nil && c.retention.log != nil {
+		c.retention.log.Warnf(format, args...)
+	}
+}
+
 // Reconcile advances acquisition while leaving the normal lifecycle gate closed.
 // Only fixed diagnostic messages are returned to the device status publisher.
 func (c *AcquisitionCoordinator) Reconcile(ctx context.Context) (hold bool, message string) {
 	active, err := c.activePin()
 	if err != nil {
+		c.warnf("Firmware acquisition pins are unavailable: %v", err)
 		return true, "AttemptStateUnavailable"
 	}
 	if active != nil {
 		record, err := c.loadRecord(active.AttemptID)
-		if err != nil || record.Pending != nil {
+		if err != nil {
+			c.warnf("Firmware acquisition record %s is unavailable: %v", active.AttemptID, err)
+			return true, "AttemptStateUnavailable"
+		}
+		if record.Pending != nil {
 			return true, "AttemptStateUnavailable"
 		}
 		if record.Retired {
 			if err := c.retention.Release(active.AttemptID); err != nil {
+				c.warnf("Firmware acquisition retirement for %s is pending: %v", active.AttemptID, err)
 				return c.reconcileWithoutAdmission(ctx, active)
 			}
 			active = nil
@@ -66,6 +78,7 @@ func (c *AcquisitionCoordinator) Reconcile(ctx context.Context) (hold bool, mess
 	}
 	target, err := c.freshRender(ctx)
 	if err != nil {
+		c.warnf("Firmware acquisition render is unavailable: %v", err)
 		return active != nil, "FirmwareAcquisitionHeld"
 	}
 	if target.Spec.Firmware == nil {
@@ -73,10 +86,12 @@ func (c *AcquisitionCoordinator) Reconcile(ctx context.Context) (hold bool, mess
 	}
 	input, err := identifyAcquisitionTarget(target, ready)
 	if err != nil {
+		c.warnf("Firmware acquisition target is unqualified: %v", err)
 		return true, "UnqualifiedFirmwareTarget"
 	}
 	if active != nil && !input.matchesAttempt(active.AttemptID) {
 		if err := c.retention.Release(active.AttemptID); err != nil {
+			c.warnf("Firmware acquisition replacement for %s is pending: %v", active.AttemptID, err)
 			return true, "AttemptStateUnavailable"
 		}
 		active = nil
@@ -104,6 +119,7 @@ func (c *AcquisitionCoordinator) reconcileWithoutAdmission(ctx context.Context, 
 	// A full firmware-free render can confirm cancellation on this boot.
 	target, err := c.freshRender(ctx)
 	if err != nil {
+		c.warnf("Firmware acquisition cancellation render is unavailable: %v", err)
 		return true, "FirmwareAcquisitionHeld"
 	}
 	if target == nil || target.Spec == nil || target.Spec.Firmware != nil {
@@ -122,6 +138,9 @@ func (c *AcquisitionCoordinator) retireCanceledTarget(active *Pin) (bool, string
 	if err == nil && record.Retired {
 		return false, ""
 	}
+	if err != nil {
+		c.warnf("Firmware acquisition retirement record %s is unavailable: %v", active.AttemptID, err)
+	}
 	return true, "AttemptStateUnavailable"
 }
 
@@ -131,6 +150,7 @@ func (c *AcquisitionCoordinator) currentAdmission(ctx context.Context) *acquisit
 	}
 	host, err := c.readiness.readHost(ctx)
 	if err != nil {
+		c.warnf("Firmware acquisition host observation failed: %v", err)
 		return nil
 	}
 	ready, report := c.readiness.assessAcquisition(ctx, host), c.report()
@@ -209,7 +229,11 @@ func (c *AcquisitionCoordinator) prepare(ctx context.Context, target *api.Device
 		attemptID = active.AttemptID
 		var err error
 		record, err = c.loadRecord(attemptID)
-		if err != nil || record.Retired {
+		if err != nil {
+			c.warnf("Firmware acquisition record %s is unavailable: %v", attemptID, err)
+			return phaseResult{}, errPhaseDurabilityUncertain
+		}
+		if record.Retired {
 			return phaseResult{}, errPhaseDurabilityUncertain
 		}
 		if record.Pending != nil {
@@ -221,7 +245,8 @@ func (c *AcquisitionCoordinator) prepare(ctx context.Context, target *api.Device
 	}
 	if record.Dispatches > 0 {
 		var accepted phaseResult
-		if json.Unmarshal(record.Accepted, &accepted) != nil {
+		if err := json.Unmarshal(record.Accepted, &accepted); err != nil {
+			c.warnf("Firmware acquisition accepted result for %s cannot be decoded: %v", attemptID, err)
 			return phaseResult{}, errPhaseDurabilityUncertain
 		}
 		if record.Acquisition == nil || (accepted.Kind == phaseFailed && !canRetryAcquisition(record, accepted, time.Now())) {

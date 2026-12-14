@@ -53,12 +53,11 @@ type acquisitionRelease struct {
 }
 
 type acquisitionHostCheck struct {
-	receiver      *firmwarepolicy.Manager
-	imageDigest   func(context.Context) (string, error)
-	localAccess   func() config.UpdaterAccessPolicy
-	agentDigest   string
-	systemdDigest string
-	launcherHash  string
+	receiver     *firmwarepolicy.Manager
+	imageDigest  func(context.Context) (string, error)
+	localAccess  func() config.UpdaterAccessPolicy
+	agentDigest  string
+	launcherHash string
 }
 
 type acquisitionReadiness struct {
@@ -74,12 +73,13 @@ func (m *ReadinessManager) ConfigureAcquisitionQualification(fetcher *Fetcher, i
 		return
 	}
 	if _, err := m.readAcquisitionQualification(); err != nil {
+		m.warnf("Firmware acquisition qualification is unavailable: %v", err)
 		return
 	}
 	fetcher.receiver.RequirePolicy()
 	m.acquisition = &acquisitionHostCheck{
 		receiver: fetcher.receiver, imageDigest: imageDigest, localAccess: func() config.UpdaterAccessPolicy { return fetcher.settings.Load().access },
-		agentDigest: hashAcquisitionBuild(m.rw, "/proc/self/exe"), systemdDigest: hashAcquisitionBuild(m.rw, "/proc/1/exe"),
+		agentDigest:  hashAcquisitionBuild(m.rw, "/proc/self/exe"),
 		launcherHash: hashAcquisitionBuild(m.rw, executer.DefaultPhaseLauncherPath),
 	}
 }
@@ -136,22 +136,44 @@ func (m *ReadinessManager) assessAcquisition(ctx context.Context, host systeminf
 	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	q, err := m.readAcquisitionQualification()
-	if err != nil || !q.matchesHost(host) || q.AgentDigest == "" || q.AgentDigest != check.agentDigest ||
-		q.SystemdDigest == "" || q.SystemdDigest != check.systemdDigest ||
-		q.LauncherDigest == "" || q.LauncherDigest != check.launcherHash ||
-		executer.CheckAcquisitionHost(checkCtx, q.WorkspaceRoot) != nil {
+	if err != nil {
+		m.warnf("Firmware acquisition qualification is unavailable: %v", err)
+		return nil
+	}
+	if !q.matchesHost(host) {
+		return nil
+	}
+	// systemd can re-execute without a reboot, so the PID 1 digest must be
+	// re-read for each assessment instead of using the agent-start snapshot.
+	systemdDigest := hashAcquisitionBuild(m.rw, "/proc/1/exe")
+	if q.AgentDigest == "" || q.AgentDigest != check.agentDigest ||
+		q.SystemdDigest == "" || q.SystemdDigest != systemdDigest ||
+		q.LauncherDigest == "" || q.LauncherDigest != check.launcherHash {
+		return nil
+	}
+	if err := executer.CheckAcquisitionHost(checkCtx, q.WorkspaceRoot); err != nil {
+		m.warnf("Firmware acquisition host check failed: %v", err)
 		return nil
 	}
 	image, err := check.imageDigest(checkCtx)
-	if err != nil || q.ImageDigest == "" || q.ImageDigest != image {
+	if err != nil {
+		m.warnf("Firmware acquisition image digest is unavailable: %v", err)
+		return nil
+	}
+	if q.ImageDigest == "" || q.ImageDigest != image {
 		return nil
 	}
 	view, err := check.receiver.Current()
-	if err != nil || !check.receiver.IsApproved(q.Updater.Name, q.Updater.Version, q.Updater.DescriptorDigest) {
+	if err != nil {
+		m.warnf("Firmware policy is unavailable: %v", err)
+		return nil
+	}
+	if !check.receiver.IsApproved(q.Updater.Name, q.Updater.Version, q.Updater.DescriptorDigest) {
 		return nil
 	}
 	document, err := policy.Decode(*view)
 	if err != nil {
+		m.warnf("Firmware policy cannot be decoded: %v", err)
 		return nil
 	}
 	for _, binding := range document.Bindings {
@@ -159,7 +181,11 @@ func (m *ReadinessManager) assessAcquisition(ctx context.Context, host systeminf
 			continue
 		}
 		d, err := policy.DecodeDescriptor(binding)
-		if err == nil && d.AcquisitionContinuation && d.Protocol == SupportedProtocol &&
+		if err != nil {
+			m.warnf("Firmware release descriptor for %q cannot be decoded: %v", binding.Name, err)
+			continue
+		}
+		if d.AcquisitionContinuation && d.Protocol == SupportedProtocol &&
 			CheckAccess(d.Access, check.localAccess()) == nil && CheckDependencies(d.Dependencies) == nil {
 			return &acquisitionReadiness{qualification: q, binding: binding, descriptor: d}
 		}

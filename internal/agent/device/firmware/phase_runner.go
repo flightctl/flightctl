@@ -290,7 +290,7 @@ func (r *phaseRunner) runPhase(ctx context.Context, invocation phaseInvocation) 
 	if err := payload.activateProjection(); err != nil {
 		return phaseResult{}, err
 	}
-	spec, err := phaseExecutionSpec(payload.root.Path(), payload.manifest.Entrypoint, req.Identity.Action, grant, invocation.source, r.launcherPath, descriptor.Limits)
+	spec, err := phaseExecutionSpec(payload.root.Path(), payload.manifest.Entrypoint, req.Identity.Action, grant, invocation.source, r.launcherPath, r.qualifiedLauncherDigest, descriptor.Limits)
 	if err != nil {
 		return phaseResult{}, err
 	}
@@ -306,12 +306,17 @@ func (r *phaseRunner) runPhase(ctx context.Context, invocation phaseInvocation) 
 		if err != nil {
 			return phaseResult{}, err
 		}
-		defer reader.Close()
-		defer writer.Close()
+		// The pipe ends are read-only and write-only; a close error cannot
+		// change the request already handed to the child.
+		defer func() { _ = reader.Close() }()
+		defer func() { _ = writer.Close() }()
 		spec.SourceFD, spec.Acquisition = reader, acquisition
 		go func() {
-			defer writer.Close()
-			// The updater only accepts a complete, bounded input document.
+			// The updater rejects a short or malformed request; a close error
+			// cannot be returned from this best-effort writer.
+			defer func() { _ = writer.Close() }()
+			// The updater only accepts a complete, bounded input document, so a
+			// write error is reported by the child's protocol result.
 			_, _ = writer.Write(input)
 		}()
 	}
@@ -386,7 +391,7 @@ func checkInvocation(input phaseInvocation, grant *policy.AccessGrant, limits po
 	return nil
 }
 
-func phaseExecutionSpec(root, entrypoint string, action phaseAction, grant *policy.AccessGrant, source *phaseSource, launcher string, limits policy.ExecutionLimits) (executer.PhaseExecSpec, error) {
+func phaseExecutionSpec(root, entrypoint string, action phaseAction, grant *policy.AccessGrant, source *phaseSource, launcher, qualifiedLauncherDigest string, limits policy.ExecutionLimits) (executer.PhaseExecSpec, error) {
 	if launcher == "" {
 		launcher = executer.DefaultPhaseLauncherPath
 	}
@@ -409,7 +414,7 @@ func phaseExecutionSpec(root, entrypoint string, action phaseAction, grant *poli
 		RootDir: root, Entrypoint: "/" + entrypoint,
 		Args:         []string{"--protocol", "1", "--action", string(action), "--request", "/request.json"},
 		WritableWork: grant.WorkspaceWrite,
-		LauncherPath: launcher, HostNamespaces: hostNamespaces,
+		LauncherPath: launcher, LauncherDigest: qualifiedLauncherDigest, HostNamespaces: hostNamespaces,
 		Limits: executer.PhaseExecLimits{
 			ResultBytes: limits.MaxResultBytes, StderrBytes: limits.MaxStderrBytes,
 			ScratchBytes: limits.MaxScratchBytes, MemoryBytes: limits.MaxMemoryBytes, Processes: limits.MaxProcesses,

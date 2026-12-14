@@ -26,6 +26,8 @@ func (m *management) GetAcquisitionRender(ctx context.Context, name string) (*ap
 	if err != nil {
 		return nil, ErrFirmwareRenderUnavailable
 	}
+	// The response body is read-only; a close error cannot change the rendered
+	// target validated below.
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode != http.StatusOK {
 		return nil, ErrFirmwareRenderUnavailable

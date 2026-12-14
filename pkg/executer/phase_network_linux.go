@@ -3,9 +3,11 @@
 package executer
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -108,7 +110,7 @@ func validateAcquisitionDestinations(destinations []netip.AddrPort) error {
 	return nil
 }
 
-func provisionPhaseNetwork(ctx context.Context, token []byte, destinations []netip.AddrPort, cleanup time.Duration) (_ *phaseNetworkLease, err error) {
+func provisionPhaseNetwork(ctx context.Context, token []byte, destinations []netip.AddrPort, cleanup time.Duration) (cleanupLease *phaseNetworkLease, err error) {
 	if err := validateAcquisitionDestinations(destinations); err != nil {
 		return nil, err
 	}
@@ -119,8 +121,15 @@ func provisionPhaseNetwork(ctx context.Context, token []byte, destinations []net
 	name := fmt.Sprintf("fc_%x", token[:8])
 	lease := &phaseNetworkLease{name: name, link: fmt.Sprintf("fc%x", token[:6]), path: filepath.Join("/run/netns", name)}
 	defer func() {
-		if err != nil {
-			err = errors.Join(err, lease.close(cleanup))
+		if err == nil {
+			return
+		}
+		cleanupErr := lease.close(cleanup)
+		err = errors.Join(err, cleanupErr)
+		if cleanupErr != nil {
+			// Keep the lease with the caller so the job close path can retry
+			// cleanup after a failed setup rollback.
+			cleanupLease = lease
 		}
 	}()
 	// Record each resource before its creating command runs. A cancelled
@@ -261,16 +270,36 @@ func acquisitionEgressRules(name, link string, routes phaseNetworkRoutes, target
 	return inside, host
 }
 
+const (
+	phaseNetworkCleanupAttempts = 3
+	phaseNetworkCleanupDelay    = 100 * time.Millisecond
+)
+
 func (n *phaseNetworkLease) close(timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	var errs []error
+	for attempt := 0; attempt < phaseNetworkCleanupAttempts; attempt++ {
+		errs = n.closeOnce(ctx)
+		if len(errs) == 0 || ctx.Err() != nil || !n.pending() || attempt == phaseNetworkCleanupAttempts-1 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(phaseNetworkCleanupDelay):
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (n *phaseNetworkLease) closeOnce(ctx context.Context) []error {
+	var errs []error
 	if n.linkStarted {
 		if err := runPhaseNetworkCommand(ctx, phaseIP, "", "link", "delete", n.link); err != nil {
-			if ctx.Err() == nil && !phaseNetworkLinkPresent(n.link) {
+			if present, presentErr := phaseNetworkLinkPresent(n.link); presentErr == nil && !present {
 				n.linkStarted = false
 			} else {
-				errs = append(errs, errors.Join(ErrPhaseCleanup, err))
+				errs = append(errs, errors.Join(ErrPhaseCleanup, err, presentErr))
 			}
 		} else {
 			n.linkStarted = false
@@ -278,10 +307,10 @@ func (n *phaseNetworkLease) close(timeout time.Duration) error {
 	}
 	if n.nsStarted {
 		if err := runPhaseNetworkCommand(ctx, phaseIP, "", "netns", "delete", n.name); err != nil {
-			if ctx.Err() == nil && !phaseNetworkPathPresent(n.path) {
+			if present, presentErr := phaseNetworkPathPresent(n.path); presentErr == nil && !present {
 				n.nsStarted = false
 			} else {
-				errs = append(errs, errors.Join(ErrPhaseCleanup, err))
+				errs = append(errs, errors.Join(ErrPhaseCleanup, err, presentErr))
 			}
 		} else {
 			n.nsStarted = false
@@ -291,30 +320,57 @@ func (n *phaseNetworkLease) close(timeout time.Duration) error {
 	// containment drops for the live interface.
 	if n.filterStarted && !n.linkStarted {
 		if err := runPhaseNetworkCommand(ctx, phaseNFT, "", "delete", "table", "inet", n.name); err != nil {
-			if ctx.Err() == nil && !phaseNetworkTablePresent(ctx, n.name) {
+			if present, presentErr := phaseNetworkTablePresent(ctx, n.name); presentErr == nil && !present {
 				n.filterStarted = false
 			} else {
-				errs = append(errs, errors.Join(ErrPhaseCleanup, err))
+				errs = append(errs, errors.Join(ErrPhaseCleanup, err, presentErr))
 			}
 		} else {
 			n.filterStarted = false
 		}
 	}
-	return errors.Join(errs...)
+	return errs
 }
 
-func phaseNetworkPathPresent(path string) bool {
+func (n *phaseNetworkLease) pending() bool {
+	return n.linkStarted || n.nsStarted || n.filterStarted
+}
+
+// phaseNetworkPathPresent reports whether path exists. Only fs.ErrNotExist
+// proves absence; other inspection errors leave the state unknown.
+func phaseNetworkPathPresent(path string) (bool, error) {
 	_, err := os.Stat(path)
-	return err == nil
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	default:
+		return true, fmt.Errorf("inspect %s: %w", path, err)
+	}
 }
 
-func phaseNetworkLinkPresent(link string) bool {
+func phaseNetworkLinkPresent(link string) (bool, error) {
 	return phaseNetworkPathPresent(filepath.Join("/sys/class/net", link))
 }
 
-func phaseNetworkTablePresent(ctx context.Context, name string) bool {
+// phaseNetworkTablePresent reports whether the executor-owned table exists.
+// nft reports a missing table with this diagnostic; other failures leave the
+// state unknown.
+func phaseNetworkTablePresent(ctx context.Context, name string) (bool, error) {
 	// #nosec G204 -- executable is a fixed system binary and the table name is executor-generated.
-	return exec.CommandContext(ctx, phaseNFT, "list", "table", "inet", name).Run() == nil
+	command := exec.CommandContext(ctx, phaseNFT, "list", "table", "inet", name)
+	output, err := command.CombinedOutput()
+	if err == nil {
+		return true, nil
+	}
+	if ctx.Err() != nil {
+		return true, err
+	}
+	if bytes.Contains(output, []byte("No such file or directory")) {
+		return false, nil
+	}
+	return true, fmt.Errorf("inspect acquisition nftables table: %w", err)
 }
 
 func runPhaseNetworkCommand(ctx context.Context, executable, input string, args ...string) error {

@@ -160,6 +160,8 @@ func (repo *repositoryClient) download(ctx context.Context, suffix string) (*htt
 	if response.StatusCode == http.StatusOK && (encoding == "" || encoding == "identity") {
 		return response, nil
 	}
+	// The rejected response body is read-only; a close error cannot change the
+	// rejection result.
 	_ = response.Body.Close()
 	if response.StatusCode == http.StatusTooManyRequests || response.StatusCode == http.StatusUnauthorized ||
 		response.StatusCode == http.StatusForbidden || response.StatusCode >= 500 {

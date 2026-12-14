@@ -93,18 +93,15 @@ func openAcquisitionWorkspaceRoot(root string) (int, error) {
 	}
 	var fs unix.Statfs_t
 	if err := unix.Fstatfs(fd, &fs); err != nil {
-		_ = unix.Close(fd)
-		return -1, errors.Join(ErrPhaseUnsupported, err)
+		return -1, errors.Join(ErrPhaseUnsupported, err, unix.Close(fd))
 	}
 	const flags = unix.ST_NODEV | unix.ST_NOEXEC | unix.ST_NOSUID
 	if fs.Type != xfsMagic || fs.Flags&flags != flags || !hasProjectQuotaEnforcement(fd) {
-		_ = unix.Close(fd)
-		return -1, fmt.Errorf("%w: acquisition requires XFS project quotas with nodev, nosuid and noexec", ErrPhaseUnsupported)
+		return -1, errors.Join(fmt.Errorf("%w: acquisition requires XFS project quotas with nodev, nosuid and noexec", ErrPhaseUnsupported), unix.Close(fd))
 	}
 	var attrs xfsAttributes
 	if err := xfsAttributesIO(fd, xfsGetProjectAttrs, &attrs); err != nil || attrs.Project != 0 || attrs.Flags&xfsProjectInherit != 0 {
-		_ = unix.Close(fd)
-		return -1, fmt.Errorf("%w: acquisition root must allow independent attempt quota projects", ErrPhaseUnsupported)
+		return -1, errors.Join(fmt.Errorf("%w: acquisition root must allow independent attempt quota projects", ErrPhaseUnsupported), unix.Close(fd))
 	}
 	return fd, nil
 }
