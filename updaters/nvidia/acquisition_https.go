@@ -80,7 +80,7 @@ func newRepositoryClient(source firmwaretransport.Source, addresses []netip.Addr
 	}
 	repo := &repositoryClient{base: base, auth: auth}
 	repo.client = &http.Client{
-		Timeout: 60 * time.Second, CheckRedirect: repo.redirect,
+		CheckRedirect: repo.redirect,
 		Transport: &http.Transport{
 			DisableCompression: true, TLSClientConfig: tlsConfig, MaxResponseHeaderBytes: 64 << 10,
 			TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 10 * time.Second,

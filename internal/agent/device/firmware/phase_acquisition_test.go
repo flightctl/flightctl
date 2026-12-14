@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -38,6 +40,20 @@ func TestAcquisitionEffectiveGrant(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"payload", "sidecar"}, grant.NetworkRepositories)
 	require.Equal(t, []string{"sidecar"}, grant.CredentialRepositories)
+}
+
+func TestAcquisitionSystemTrustReadsThroughFileio(t *testing.T) {
+	root := t.TempDir()
+	bundle := "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"
+	require.NoError(t, os.MkdirAll(filepath.Join(root, filepath.Dir(bundle)), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, bundle), []byte("trust"), 0o600))
+	reader := fileio.NewReader(fileio.WithReaderRootDir(root))
+
+	trust, err := acquisitionSystemTrust(reader)
+	require.NoError(t, err)
+	require.Equal(t, []byte("trust"), trust)
+	_, err = acquisitionSystemTrust(fileio.NewReader(fileio.WithReaderRootDir(t.TempDir())))
+	require.Error(t, err)
 }
 
 func TestAcquisitionRunnerRetainsCheckpointAcrossRestart(t *testing.T) {

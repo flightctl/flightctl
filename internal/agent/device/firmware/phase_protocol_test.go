@@ -73,8 +73,9 @@ func TestAcquisitionContinuationRequiresPinnedSelection(t *testing.T) {
 		{name: "When the selection checkpoint was never accepted it should deny continuation", edit: func(_ *policy.ReleaseDescriptor, _ *phaseRequest, record *phaseRecord) {
 			record.Checkpoint = nil
 		}},
-		{name: "When source identity changes after acquisition dispatch it should deny continuation", edit: func(_ *policy.ReleaseDescriptor, _ *phaseRequest, record *phaseRecord) {
+		{name: "When source identity changes after acquisition dispatch it should deny continuation", edit: func(_ *policy.ReleaseDescriptor, r *phaseRequest, record *phaseRecord) {
 			record.Acquisition.SourceIdentityDigest = policy.Hash([]byte("different base path"))
+			record.Acquisition.GrantDigest = r.Identity.GrantDigest
 		}},
 		{name: "When the previous dispatch is pending it should deny continuation", edit: func(_ *policy.ReleaseDescriptor, r *phaseRequest, record *phaseRecord) {
 			record.Pending = &r.Identity

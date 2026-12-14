@@ -1,9 +1,12 @@
 package firmware
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/stretchr/testify/require"
@@ -34,6 +37,16 @@ func TestAcquisitionQualificationMatchesOneBoot(t *testing.T) {
 			require.Equal(t, tc.want, q.matchesHost(host))
 		})
 	}
+}
+
+func TestHashAcquisitionBuildReadsThroughFileio(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "proc", "self"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "proc", "self", "exe"), []byte("agent"), 0o600))
+	reader := fileio.NewReader(fileio.WithReaderRootDir(root))
+
+	require.Equal(t, "sha256:d4f0bc5a29de06b510f9aa428f1eedba926012b591fef7a518e776a7c9bd1824", hashAcquisitionBuild(reader, "/proc/self/exe"))
+	require.Empty(t, hashAcquisitionBuild(reader, "/proc/1/exe"), "a missing executable must hold readiness")
 }
 
 func TestAcquisitionAdmissionRequiresAcknowledgedV2Readiness(t *testing.T) {

@@ -2,12 +2,9 @@ package firmware
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"fmt"
-	"io"
-	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -82,22 +79,21 @@ func (m *ReadinessManager) ConfigureAcquisitionQualification(fetcher *Fetcher, i
 	fetcher.receiver.RequirePolicy()
 	m.acquisition = &acquisitionHostCheck{
 		receiver: fetcher.receiver, imageDigest: imageDigest, localAccess: func() config.UpdaterAccessPolicy { return fetcher.settings.Load().access },
-		agentDigest: hashAcquisitionBuild("/proc/self/exe"), systemdDigest: hashAcquisitionBuild("/proc/1/exe"),
-		launcherHash: hashAcquisitionBuild(executer.DefaultPhaseLauncherPath),
+		agentDigest: hashAcquisitionBuild(m.rw, "/proc/self/exe"), systemdDigest: hashAcquisitionBuild(m.rw, "/proc/1/exe"),
+		launcherHash: hashAcquisitionBuild(m.rw, executer.DefaultPhaseLauncherPath),
 	}
 }
 
-func hashAcquisitionBuild(path string) string {
-	file, err := os.Open(path) // #nosec G304 -- the callers use fixed host executable paths.
+// maxAcquisitionExecutableBytes bounds the executable reads used for the
+// qualification digests.
+const maxAcquisitionExecutableBytes = 1 << 30
+
+func hashAcquisitionBuild(rw fileio.Reader, path string) string {
+	digest, err := rw.HashFile(path, maxAcquisitionExecutableBytes)
 	if err != nil {
 		return ""
 	}
-	defer file.Close()
-	digest := sha256.New()
-	if _, err := io.Copy(digest, file); err != nil {
-		return ""
-	}
-	return fmt.Sprintf("sha256:%x", digest.Sum(nil))
+	return "sha256:" + digest.SHA256
 }
 
 func (m *ReadinessManager) readAcquisitionQualification() (acquisitionQualification, error) {

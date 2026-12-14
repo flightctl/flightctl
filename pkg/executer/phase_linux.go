@@ -96,7 +96,11 @@ func (*LinuxPhaseExecutor) PreparePhase(ctx context.Context, spec PhaseExecSpec)
 		source = os.NewFile(uintptr(fd), spec.SourceFD.Name())
 	}
 	spec.Args = slices.Clone(spec.Args)
-	launcher, err := stagePhaseLauncher(spec.RootDir, spec.LauncherPath)
+	qualifiedLauncherDigest := ""
+	if spec.Acquisition != nil {
+		qualifiedLauncherDigest = spec.Acquisition.LauncherDigest
+	}
+	launcher, err := stagePhaseLauncher(spec.RootDir, spec.LauncherPath, qualifiedLauncherDigest)
 	if err != nil {
 		if source != nil {
 			_ = source.Close()

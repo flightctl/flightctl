@@ -162,7 +162,7 @@ func RetireAcquisitionWorkspace(root, attempt string) error {
 	name := acquisitionWorkspaceName(attempt)
 	attemptFD, err := unix.Openat(rootFD, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
-		return nil
+		return unix.Fsync(rootFD)
 	}
 	if err != nil {
 		return err

@@ -5,6 +5,7 @@ package phasebootstrap
 import (
 	"os"
 	"os/exec"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -23,6 +24,8 @@ func TestAcquisitionSocketAndWorkspaceFilter(t *testing.T) {
 		require.NoError(t, err, "%s", output)
 		return
 	}
+	// Keep the prctl and the seccomp install on the same OS thread.
+	runtime.LockOSThread()
 	require.NoError(t, unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
 	require.NoError(t, restrictAcquisitionSockets())
 	tcp, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, unix.IPPROTO_TCP)
