@@ -432,6 +432,11 @@ func (f *File) scan(ctx, scanCtx context.Context, src *fileSource, head string, 
 		return nil, false, err
 	}
 	rd := newReader(f, src)
+	// A head page stops at its own size: once it holds everything it will
+	// return, the splitter reports that something follows rather than
+	// assembling the line that would have proved it.
+	rd.split.full = win.full
+	rd.split.remainder = win.noteRemainder
 	// The classification sample is the first content; it is never read or
 	// transcoded twice.
 	if err := rd.push(head, win.add); err != nil {
@@ -556,10 +561,30 @@ func (r *reader) pump(ctx, scanCtx context.Context, end int64, deadline time.Tim
 type lineSplitter struct {
 	partial  strings.Builder
 	maxBytes int64
+	// full reports that the consumer has everything it will keep, so the only
+	// thing left to settle is whether anything follows. remainder records that
+	// something does. Both are nil unless a caller sets them, which leaves the
+	// followed stream splitting exactly as before.
+	full      func() bool
+	remainder func()
+}
+
+// sated reports a consumer that will keep nothing more and notes that the
+// text still in hand is the remainder it was waiting to hear about. Nothing
+// of that text is assembled into a line or charged against any budget.
+func (s *lineSplitter) sated() bool {
+	if s.full == nil || !s.full() {
+		return false
+	}
+	s.remainder()
+	return true
 }
 
 func (s *lineSplitter) push(text string, emit func(string) error) error {
 	for len(text) > 0 {
+		if s.sated() {
+			return nil
+		}
 		idx := strings.IndexByte(text, '\n')
 		if idx < 0 {
 			s.partial.WriteString(text)
@@ -586,6 +611,10 @@ func (s *lineSplitter) push(text string, emit func(string) error) error {
 // been emitted before, so it can neither be spliced nor duplicated.
 func (s *lineSplitter) flush(emit func(string) error) error {
 	if s.partial.Len() == 0 {
+		return nil
+	}
+	if s.sated() {
+		s.partial.Reset()
 		return nil
 	}
 	line := s.partial.String()
@@ -629,13 +658,10 @@ func newWindow(req FileRequest, maxBytes, maxLines int64) (*window, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: tailLines + lineOffset overflows int64", errors.ErrLogInvalidParameters)
 	}
-	// One extra line distinguishes a window the cap shortened from one that
-	// was all there was.
-	keep, ok := addInt64(need, 1)
-	if !ok {
-		return nil, fmt.Errorf("%w: tailLines + lineOffset overflows int64", errors.ErrLogInvalidParameters)
-	}
-	w.keep = keep
+	// Only the requested window is retained. A line arriving once it is full
+	// displaces one, and that displacement is the evidence a shortened window
+	// used to need a whole extra retained line to prove.
+	w.keep = need
 	return w, nil
 }
 
@@ -645,11 +671,10 @@ func (w *window) add(line string) error {
 			w.skipped++
 			return nil
 		}
-		if w.keep > 0 && int64(len(w.lines)) >= w.keep {
-			// The window is complete and this line proves the cap bit, so the
-			// scan ends rather than reading the rest of the source to discard it.
-			w.more = true
-			w.done = true
+		if w.full() {
+			// Reached only if a line was assembled anyway; the fact that one
+			// exists is all this settles.
+			w.noteRemainder()
 			return nil
 		}
 		return w.retain(line)
@@ -663,6 +688,23 @@ func (w *window) add(line string) error {
 		w.dropped = true
 	}
 	return w.retain(line)
+}
+
+// full reports a head page that has everything it will return. Only the head
+// page can be full: a tail page keeps sliding to the end of the source.
+func (w *window) full() bool {
+	return w.headAnchored && w.keep > 0 && int64(len(w.lines)) >= w.keep
+}
+
+// noteRemainder records that content exists beyond the page. Just the bit is
+// kept, so the scan can stop instead of decoding and assembling lines it has
+// already decided to discard.
+func (w *window) noteRemainder() {
+	if !w.headAnchored {
+		return
+	}
+	w.more = true
+	w.done = true
 }
 
 func (w *window) retain(line string) error {
@@ -683,7 +725,9 @@ func (w *window) window() ([]string, bool) {
 	if w.headAnchored {
 		return w.lines, w.more
 	}
-	return TailWindow(w.lines, w.tail, w.offset), w.capBinds && (w.dropped || int64(len(w.lines)) > w.tail+w.offset)
+	// Nothing beyond the requested window is held, so a displaced line is the
+	// only sign that the cap shortened what the caller asked for.
+	return TailWindow(w.lines, w.tail, w.offset), w.capBinds && w.dropped
 }
 
 // chunkWriter batches content into chunks and carries the flags that ride with

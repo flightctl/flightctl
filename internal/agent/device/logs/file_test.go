@@ -297,6 +297,205 @@ func TestFileRetrieveIsAPointInTimePage(t *testing.T) {
 		"when the file grows during a snapshot the page should hold the region admitted")
 }
 
+func TestFileScanStopsAtTheRegionFixedAtAdmission(t *testing.T) {
+	require := require.New(t)
+	f, root := newTestFile(t)
+	path := filepath.Join(root, "messages")
+	// Enough lines that the classification sample cannot hold the file, so
+	// the scan has to read blocks of its own and the admitted end is what
+	// stops it rather than the source simply running out.
+	var original strings.Builder
+	for i := 0; i < 200; i++ {
+		fmt.Fprintf(&original, "line-%03d\n", i)
+	}
+	writeFile(t, path, original.String())
+
+	// The seam the production path itself uses: admission fixes the region,
+	// and the scan that follows reads within it.
+	src, head, err := f.admit(path, false)
+	require.NoError(err)
+	t.Cleanup(src.close)
+	admitted := src.info.Size()
+	require.Equal(int64(original.Len()), admitted, "admission fixes the region at the size then on disk")
+
+	// Append after admission and before the scan reads, so the new bytes lie
+	// beyond the admitted end and were never part of the sample.
+	fh, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	require.NoError(err)
+	_, writeErr := fh.WriteString("appended-after-admission\n")
+	require.NoError(writeErr)
+	require.NoError(fh.Close())
+	grown, err := os.Stat(path)
+	require.NoError(err)
+	require.Greater(grown.Size(), admitted, "the fixture must have grown before the scan ran")
+
+	lines, truncated, err := f.scan(t.Context(), t.Context(), src, head, FileRequest{Path: path})
+	require.NoError(err)
+
+	require.False(truncated)
+	require.Len(lines, 200, "the page holds the admitted region and nothing appended after it")
+	require.Equal("line-000", lines[0])
+	require.Equal("line-199", lines[len(lines)-1])
+	require.NotContains(strings.Join(lines, "\n"), "appended-after-admission")
+	require.Equal(admitted, src.off,
+		"the read stopped on the admitted end, not on the file's current size")
+}
+
+func TestFileRetrieveHoldsTheAdmittedRegionWhileItIsStillEmitting(t *testing.T) {
+	require := require.New(t)
+	// One line per chunk, so the file grows between emissions rather than
+	// only after the last one: every later chunk still has to come from the
+	// region admitted at the start.
+	f, root := newTestFile(t, WithChunkBytes(minChunkBytes))
+	path := filepath.Join(root, "messages")
+	line := strings.Repeat("x", minChunkBytes) + "\n"
+	writeFile(t, path, line+line+line)
+
+	sink := &collector{}
+	grown := 0
+	grow := func(chunk Chunk) error {
+		grown++
+		require.NoError(os.WriteFile(path, []byte(line+line+line+strings.Repeat("late\n", grown)), 0o600))
+		return sink.sink(chunk)
+	}
+
+	require.NoError(f.Retrieve(t.Context(), FileRequest{Path: path}, grow))
+
+	require.Greater(len(sink.chunks), 1, "the fixture needs more than one chunk to be meaningful")
+	require.Greater(grown, 1, "the file must have grown before the last chunk was emitted")
+	require.Equal(line+line+line, sink.content(),
+		"a page admitted before the growth must not carry anything appended after it")
+	require.False(sink.chunks[len(sink.chunks)-1].Truncated,
+		"a page that held the whole admitted region is not truncated")
+}
+
+func TestFileRetrieveLeavesContentAfterAHeadPageUnassembled(t *testing.T) {
+	require := require.New(t)
+	// The line after the page is longer than the buffer a logical line is
+	// allowed to occupy. The page is already complete when it appears, so
+	// only its existence is needed and it is never assembled or charged.
+	f, root := newTestFile(t, WithFileMaxBufferBytes(64))
+	path := filepath.Join(root, "messages")
+	writeFile(t, path, "a\nb\nc\n"+strings.Repeat("x", 200))
+
+	sink := &collector{}
+	require.NoError(f.Retrieve(t.Context(), FileRequest{Path: path, MaxLines: 3}, sink.sink))
+
+	require.Equal("a\nb\nc\n", sink.content())
+	require.True(sink.chunks[len(sink.chunks)-1].Truncated,
+		"the content beyond the page is reported even though it was never read into a line")
+}
+
+func TestFileRetrievePageBoundaries(t *testing.T) {
+	testCases := []struct {
+		name          string
+		content       string
+		req           FileRequest
+		wantContent   string
+		wantTruncated bool
+	}{
+		{
+			name:        "When a head page exactly fits the file it should not be truncated",
+			content:     "a\nb\nc\n",
+			req:         FileRequest{MaxLines: 3},
+			wantContent: "a\nb\nc\n",
+		},
+		{
+			name:          "When one line is left over a head page should report it without returning it",
+			content:       "a\nb\nc\nd\n",
+			req:           FileRequest{MaxLines: 3},
+			wantContent:   "a\nb\nc\n",
+			wantTruncated: true,
+		},
+		{
+			name:        "When a head page with an offset exactly fits it should not be truncated",
+			content:     "a\nb\nc\nd\n",
+			req:         FileRequest{MaxLines: 2, LineOffset: 2},
+			wantContent: "c\nd\n",
+		},
+		{
+			name:          "When a line follows a head page with an offset it should be reported",
+			content:       "a\nb\nc\nd\ne\n",
+			req:           FileRequest{MaxLines: 2, LineOffset: 2},
+			wantContent:   "c\nd\n",
+			wantTruncated: true,
+		},
+		{
+			name:        "When the last line of a head page is unterminated it should still close the page",
+			content:     "a\nb\nc",
+			req:         FileRequest{MaxLines: 3},
+			wantContent: "a\nb\nc\n",
+		},
+		{
+			name:          "When an unterminated line follows a head page it should be reported",
+			content:       "a\nb\nc\nd",
+			req:           FileRequest{MaxLines: 3},
+			wantContent:   "a\nb\nc\n",
+			wantTruncated: true,
+		},
+		{
+			name:        "When a tail exactly fits the file it should return every line",
+			content:     "a\nb\nc\n",
+			req:         FileRequest{TailLines: 3},
+			wantContent: "a\nb\nc\n",
+		},
+		{
+			name:        "When lines precede a tail they should be left out without truncating",
+			content:     "a\nb\nc\nd\n",
+			req:         FileRequest{TailLines: 3},
+			wantContent: "b\nc\nd\n",
+		},
+		{
+			name:        "When a tail and an offset exactly fit they should return the oldest lines",
+			content:     "a\nb\nc\n",
+			req:         FileRequest{TailLines: 2, LineOffset: 1},
+			wantContent: "a\nb\n",
+		},
+		{
+			name:        "When a tail and an offset fall inside the file the window should be interior",
+			content:     "a\nb\nc\nd\ne\nf\n",
+			req:         FileRequest{TailLines: 2, LineOffset: 2},
+			wantContent: "c\nd\n",
+		},
+		{
+			name:        "When an offset moves a tail to the start it should stop at the first line",
+			content:     "a\nb\nc\nd\n",
+			req:         FileRequest{TailLines: 2, LineOffset: 2},
+			wantContent: "a\nb\n",
+		},
+		{
+			name:        "When the cap binds a tail that exactly fits it should not be truncated",
+			content:     "a\nb\n",
+			req:         FileRequest{TailLines: 5, MaxLines: 2},
+			wantContent: "a\nb\n",
+		},
+		{
+			name:          "When the cap binds a tail and a line is displaced it should be truncated",
+			content:       "a\nb\nc\n",
+			req:           FileRequest{TailLines: 5, MaxLines: 2},
+			wantContent:   "b\nc\n",
+			wantTruncated: true,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			f, root := newTestFile(t)
+			path := filepath.Join(root, "messages")
+			writeFile(t, path, tc.content)
+
+			sink := &collector{}
+			req := tc.req
+			req.Path = path
+			require.NoError(f.Retrieve(t.Context(), req, sink.sink))
+
+			require.Equal(tc.wantContent, sink.content())
+			require.NotEmpty(sink.chunks, "a retrieval always closes with a chunk")
+			require.Equal(tc.wantTruncated, sink.chunks[len(sink.chunks)-1].Truncated)
+		})
+	}
+}
+
 func TestFileRetrieveRefusesAnOversizedResponse(t *testing.T) {
 	require := require.New(t)
 	f, root := newTestFile(t, WithMaxContentBytes(8))
