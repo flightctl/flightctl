@@ -147,7 +147,7 @@ Revocation does not evict admitted devices or stop management certificate renewa
 For the credential trust model and the no-eviction behavior, see [Enrollment credential trust and revocation](../references/certificate-architecture.md#enrollment-credential-trust-and-revocation).
 
 Revocation denial is final for the affected request. Approving the request again returns a conflict, including for requests that were denied before an upgrade.
-To enroll the device after a credential revocation, decommission it and verify from the agent logs that the credential wipe succeeded. Then delete the Device; deleting the Device also deletes its Enrollment Request. If no Device was created, delete the Enrollment Request directly. Finally, enroll the device again with an enrollment credential that has not been revoked. See [Decommissioning Devices](#decommissioning-devices) for the log check.
+To enroll the device after a credential revocation, decommission it and verify cleanup and confirm the reboot. Then delete the Device; deleting the Device also deletes its Enrollment Request. If no Device was created, delete the Enrollment Request directly. Finally, enroll the device again with an enrollment credential that has not been revoked. See [Decommissioning Devices](#decommissioning-devices) for the verification steps.
 
 To list devices flagged by credential revocation, use the `status.enrollmentCredential.revoked=true` field selector. See [Filter by enrollment credential provenance](field-selectors.md#example-5-filter-by-enrollment-credential-provenance) for the command that lists flagged devices.
 
@@ -2261,6 +2261,16 @@ flightctl console device/<some_device_name> -- journalctl -o short-precise --no-
 
 Decommissioning a device is the proper way to unenroll it and permanently remove it from Flight Control management. When a user requests the decommissioning of a device, the Flight Control service signals to the Flight Control agent to run a decommissioning process. This process includes erasing the agent's management certificate and key and with it the device's Flight Control identity. This is an action that cannot be undone. Decommissioning should be performed before deleting a device.
 
+> [!WARNING]
+> The agent deletes the contents of its data directory, including any enrollment credentials stored there. The TPM identity provider also attempts to clear the TPM, which can affect other TPM-backed keys and data. Plan for recovery of affected services and ensure you have independent access to the device before proceeding.
+
+Record the current boot ID and time on the device so you can identify this attempt in the journal:
+
+```console
+cat /proc/sys/kernel/random/boot_id
+date --iso-8601=seconds
+```
+
 To decommission a device:
 
 ```console
@@ -2305,15 +2315,24 @@ status:
 
 The `Completed` condition is written before the agent wipes its management credentials and reboots. The agent keeps the condition and reboots even if the wipe fails. The control plane does not report a wipe failure, and a device that stops checking in does not prove that the wipe succeeded.
 
-Before you delete the Device, check the agent logs for the wipe result:
+After the device restarts, compare its current boot ID with the one you recorded. A different ID confirms the reboot. To check cleanup separately, use the original boot ID (without hyphens) and the recorded time to read the agent journal on the device:
 
 ```console
-sudo journalctl -u flightctl-agent --no-pager | grep -E 'Successfully wiped|Successfully deleted all files|Failed to wipe credentials|Failed to delete all data directory files'
+cat /proc/sys/kernel/random/boot_id
+sudo journalctl -u flightctl-agent --boot="<original_boot_id>" --since="<recorded_time>" --no-pager
 ```
 
-The operation succeeded when the logs show `Successfully wiped file-based credentials` or `Successfully wiped TPM credentials from disk and memory`, and `Successfully deleted all files in data directory`. If the logs show `Failed to wipe credentials via identity provider` or `Failed to delete all data directory files`, do not delete the Device. Resolve the failure and retry decommissioning.
+In the decommissioning entries, look for `Successfully wiped file-based credentials` or `Successfully wiped TPM credentials from disk and memory`, followed by `Successfully deleted all files in data directory`.
 
-The `status.lifecycle.status` field shows `Decommissioned` once the agent reports the condition. After the logs confirm that the wipe succeeded and the device rebooted, delete the device with:
+If the journal is unavailable or reports a failure, keep the Device record and inspect the device locally. Successful enrollment can already have removed `agent.csr`. An error about that missing file alone does not establish whether the other cleanup steps succeeded.
+
+- Check the configured management certificate, CSR, and file-based private key paths for any remaining files.
+- Inspect the agent data directory, including hidden entries, for data from the previous enrollment. The directory itself remains.
+- For TPM identities, use your platform's TPM management tools to verify that the previous device key is gone.
+
+If any credentials or data remain, stop the agent and follow your organization's secure removal procedure, then verify cleanup again. A second decommission request for the same Device returns `409 Conflict`, even if cleanup failed. If you cannot verify cleanup, retain the Device record and contact your administrator.
+
+After you verify cleanup and confirm the reboot, delete the Device:
 
 ```console
 flightctl delete devices/<some_device_name>
