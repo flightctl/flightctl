@@ -18,13 +18,7 @@ import (
 )
 
 func TestWaitForEnrollmentRequestRespectsDeadline(t *testing.T) {
-	// A server that delays longer than the client deadline. Using a finite
-	// sleep instead of blocking on r.Context().Done() lets httptest.Close
-	// drain cleanly without hanging.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(10 * time.Second)
-	}))
-	defer srv.Close()
+	srv := blockingServer(t)
 
 	client, err := apiclient.NewClientWithResponses(srv.URL)
 	require.NoError(t, err)
@@ -47,7 +41,9 @@ func TestWaitForEnrollmentRequestSucceeds(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(er) //nolint:errcheck
+		if err := json.NewEncoder(w).Encode(er); err != nil {
+			t.Errorf("encoding enrollment request response: %v", err)
+		}
 	}))
 	defer srv.Close()
 
@@ -60,10 +56,7 @@ func TestWaitForEnrollmentRequestSucceeds(t *testing.T) {
 }
 
 func TestApproveEnrollmentRespectsDeadline(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(10 * time.Second)
-	}))
-	defer srv.Close()
+	srv := blockingServer(t)
 
 	client, err := apiclient.NewClientWithResponses(srv.URL)
 	require.NoError(t, err)
@@ -83,7 +76,14 @@ func TestApproveEnrollmentPreservesLabels(t *testing.T) {
 	var receivedLabels map[string]string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var approval v1beta1.EnrollmentRequestApproval
-		json.NewDecoder(r.Body).Decode(&approval) //nolint:errcheck
+		if err := json.NewDecoder(r.Body).Decode(&approval); err != nil {
+			// A partial decode can still populate Labels. Rejecting the
+			// request keeps the label assertions below from passing on a body
+			// the handler never fully understood.
+			t.Errorf("decoding approval request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		if approval.Labels != nil {
 			receivedLabels = *approval.Labels
 		}
@@ -102,10 +102,7 @@ func TestApproveEnrollmentPreservesLabels(t *testing.T) {
 }
 
 func TestCheckDeviceOnlineRespectsDeadline(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(10 * time.Second)
-	}))
-	defer srv.Close()
+	srv := blockingServer(t)
 
 	client, err := apiclient.NewClientWithResponses(srv.URL)
 	require.NoError(t, err)
@@ -132,7 +129,9 @@ func TestCheckDeviceOnlineReturnsNilWhenNotReady(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(device) //nolint:errcheck
+		if err := json.NewEncoder(w).Encode(device); err != nil {
+			t.Errorf("encoding device response: %v", err)
+		}
 	}))
 	defer srv.Close()
 
@@ -154,7 +153,9 @@ func TestCheckDeviceOnlineReturnsDeviceWhenOnline(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		json.NewEncoder(w).Encode(device) //nolint:errcheck
+		if err := json.NewEncoder(w).Encode(device); err != nil {
+			t.Errorf("encoding device response: %v", err)
+		}
 	}))
 	defer srv.Close()
 
@@ -186,3 +187,24 @@ func TestPreCanceledContextReturnsImmediately(t *testing.T) {
 }
 
 func strPtr(s string) *string { return &s }
+
+// blockingServer returns a test server whose handler blocks until the test
+// finishes, so a client deadline is what ends the request. The release channel
+// is closed before the server is, so teardown does not wait out a fixed sleep.
+func blockingServer(t *testing.T) *httptest.Server {
+	t.Helper()
+
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	// Cleanups run in reverse order, so the release registered last runs
+	// first and Close never blocks on an in-flight handler.
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+
+	return srv
+}
