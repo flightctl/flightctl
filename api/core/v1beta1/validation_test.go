@@ -4218,6 +4218,127 @@ func TestDeviceSpecValidate_OsImageConditionalTemplate(t *testing.T) {
 			errorStrings:  []string{"Too long"},
 		},
 		{
+			// index with only its first argument returns that argument, so
+			// this renders a numeric tag. It must keep being admitted.
+			name:          "When a guarded body uses one-argument index it should pass as a fleet template",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ index 5 }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a guarded body uses one-argument index of a bool it should pass as a fleet template",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ index true }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			// A literal false guard settles that the body can never render,
+			// so admission accepted it before and must keep doing so.
+			name:          "When a statically false guard hides a determinate misuse it should pass as a fleet template",
+			image:         `{{ if false }}quay.io/org/os:{{ len 5 }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			// slice always needs a sliceable operand, even with no indices.
+			name:          "When a false guard hides one-argument slice of a number it should fail",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ slice 5 }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"invalid call to slice"},
+		},
+		{
+			// Arity alone does not catch this: len takes one argument. An
+			// unguarded image with the same call is already rejected by the
+			// dummy render, so a guard must not make it acceptable.
+			name:          "When a false guard hides len applied to a numeric literal it should fail",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ len 5 }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"invalid call to len"},
+		},
+		{
+			name:          "When a false guard hides indexing a numeric literal it should fail",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ index 5 1 }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"invalid call to index"},
+		},
+		{
+			name:          "When a false guard hides an incomparable ordering it should fail",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ lt "a" 1 }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"invalid call to lt"},
+		},
+		{
+			// eq returns on its first match, so a later operand of another
+			// kind is never compared. The standard library accepts this and
+			// so must validation.
+			name:          "When a guarded body uses variadic eq that matches first it should pass as a fleet template",
+			image:         `{{ if eq "a" "a" 1 }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a guarded body uses variadic eq on numbers that match first it should pass as a fleet template",
+			image:         `{{ if eq 1 1 "x" }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			// In the guard itself the dummy render already executes the call,
+			// so the existing rejection stands unchanged.
+			name:          "When the guard itself compares incompatible literals it should fail as before",
+			image:         `{{ if eq "a" 1 "a" }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"incompatible types for comparison"},
+		},
+		{
+			// In the skipped body only the new check can see it.
+			name:          "When a false guard hides a provably incompatible first eq comparison it should fail",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ eq "a" 1 "a" }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"invalid call to eq"},
+		},
+		{
+			name:          "When a false guard hides a variadic eq that matches first it should pass as a fleet template",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ eq "a" "a" 1 }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a guarded body applies len to a string literal it should pass as a fleet template",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ len "abc" }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a guarded body applies len to a label it should pass as a fleet template",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ len .metadata.labels.tier }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a guard-scoped variable is an operand it should pass as a fleet template",
+			image:         `{{ if $v := .metadata.labels.version }}quay.io/org/os:{{ len $v }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a bad call sits in a short-circuited and operand it should pass as a fleet template",
+			image:         `{{ if and false (len 5) }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a custom helper gets a numeric operand it should pass as a fleet template",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ upper 5 }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When the migration-generated guard wraps a literal it should pass as a fleet template",
+			image:         `{{ if deviceHasImageMode }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a piped call has a non-constant operand it should pass as a fleet template",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ .metadata.labels.tier | upper }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
 			name:          "When a false guard hides a builtin called with too few arguments it should fail",
 			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ len }}{{ end }}`,
 			fleetTemplate: true,
@@ -4373,4 +4494,160 @@ func TestTemplateFunctionArityAcceptsEveryCustomFunction(t *testing.T) {
 			require.NoError(validateTemplateFunctionArity(tmpl.Root.Nodes, funcs))
 		})
 	}
+}
+
+// TestConstantCallRejectionMatchesTextTemplate pins the rule table to the
+// behaviour of the text/template package in use. Validation itself never
+// executes anything; this test does, so a rule claiming a call is impossible
+// is checked against the renderer, and a call the table allows is checked to
+// really render.
+func TestConstantCallRejectionMatchesTextTemplate(t *testing.T) {
+	cases := []struct {
+		name string
+		args string
+		kind []literalKind
+	}{
+		{"len", `"abc"`, []literalKind{literalString}},
+		{"len", `5`, []literalKind{literalNumber}},
+		{"len", `true`, []literalKind{literalBool}},
+
+		{"index", `5`, []literalKind{literalNumber}},
+		{"index", `true`, []literalKind{literalBool}},
+		{"index", `"abc"`, []literalKind{literalString}},
+		{"slice", `5`, []literalKind{literalNumber}},
+		{"slice", `"abc"`, []literalKind{literalString}},
+		{"index", `"abc" 1`, []literalKind{literalString, literalNumber}},
+		{"index", `5 1`, []literalKind{literalNumber, literalNumber}},
+		{"index", `"abc" "x"`, []literalKind{literalString, literalString}},
+		{"index", `true 1`, []literalKind{literalBool, literalNumber}},
+
+		{"slice", `"abcd" 1 2`, []literalKind{literalString, literalNumber, literalNumber}},
+		{"slice", `5 1`, []literalKind{literalNumber, literalNumber}},
+		{"slice", `"abc" "x"`, []literalKind{literalString, literalString}},
+
+		{"lt", `1 2`, []literalKind{literalNumber, literalNumber}},
+		{"lt", `"a" "b"`, []literalKind{literalString, literalString}},
+		{"lt", `"a" 1`, []literalKind{literalString, literalNumber}},
+		{"lt", `true false`, []literalKind{literalBool, literalBool}},
+		{"gt", `2 1`, []literalKind{literalNumber, literalNumber}},
+		{"ge", `"b" 1`, []literalKind{literalString, literalNumber}},
+		{"le", `1 "b"`, []literalKind{literalNumber, literalString}},
+
+		// eq returns on the first match, so only the first comparison is
+		// certain to happen. These pin that exact behaviour.
+		{"eq", `1 1`, []literalKind{literalNumber, literalNumber}},
+		{"eq", `"a" "a"`, []literalKind{literalString, literalString}},
+		{"eq", `"a" 1`, []literalKind{literalString, literalNumber}},
+		{"eq", `"a" "a" 1`, []literalKind{literalString, literalString, literalNumber}},
+		{"eq", `1 1 "x"`, []literalKind{literalNumber, literalNumber, literalString}},
+		{"eq", `"a" 1 "a"`, []literalKind{literalString, literalNumber, literalString}},
+		{"ne", `true false`, []literalKind{literalBool, literalBool}},
+		{"ne", `"a" 1`, []literalKind{literalString, literalNumber}},
+
+		{"call", `5`, []literalKind{literalNumber}},
+
+		// Built-ins deliberately absent from the table: none of these fails
+		// on operand type alone.
+		{"not", `5`, []literalKind{literalNumber}},
+		{"and", `1 2`, []literalKind{literalNumber, literalNumber}},
+		{"or", `false 0`, []literalKind{literalBool, literalNumber}},
+		{"print", `5 "a"`, []literalKind{literalNumber, literalString}},
+		{"printf", `"%d" "x"`, []literalKind{literalString, literalString}},
+		{"html", `5`, []literalKind{literalNumber}},
+		{"urlquery", `5`, []literalKind{literalNumber}},
+	}
+
+	for _, tc := range cases {
+		text := "{{ " + tc.name + " " + tc.args + " }}"
+		t.Run("When "+text+" is checked the table should agree with text/template", func(t *testing.T) {
+			require := require.New(t)
+
+			tmpl, err := template.New("t").Funcs(GetGoTemplateFuncMap()).Parse(text)
+			require.NoError(err)
+			execErr := tmpl.Execute(io.Discard, nil)
+
+			tableRejects := constantCallRejection(tc.name, tc.kind) != ""
+			require.Equal(execErr != nil, tableRejects,
+				"table rejects=%v but text/template returned: %v", tableRejects, execErr)
+		})
+	}
+}
+
+// The new check must never run anything the author wrote. A counting stub in
+// the func map makes that provable: if the walker called it, the counter
+// would move. The stub has no effect beyond incrementing a local integer.
+func TestConstantCallWalkerExecutesNothing(t *testing.T) {
+	require := require.New(t)
+
+	calls := 0
+	funcs := template.FuncMap{
+		"countingHelper": func(args ...any) string {
+			calls++
+			return "called"
+		},
+	}
+
+	text := `{{ if .metadata.labels.tier }}{{ countingHelper "a" }}{{ len 5 }}{{ end }}`
+	tmpl, err := template.New("t").Option("missingkey=zero").Funcs(funcs).Parse(text)
+	require.NoError(err)
+
+	err = walkConstantCalls(tmpl.Root.Nodes, funcs, false)
+	require.ErrorContains(err, "invalid call to len",
+		"the determinate built-in misuse is still reported")
+	require.Zero(calls, "no authored call may be executed during validation")
+}
+
+// Scope guard: only the guarded OS image reaches the new check. Every other
+// consumer of the shared parameter validation keeps its existing admission
+// behaviour, including for a call the new table would reject.
+func TestConstantCallCheckIsScopedToTheOsImage(t *testing.T) {
+	const badCall = `{{ if .metadata.labels.tier }}{{ len 5 }}{{ end }}`
+
+	t.Run("When a non-OS parameter hides the same call it should keep its existing behaviour", func(t *testing.T) {
+		require := require.New(t)
+
+		value := badCall
+		_, errs := validateParametersInString(&value, "spec.config[].inline[0].content", true)
+		require.Empty(errs,
+			"the shared parameter path must be unchanged for non-OS consumers")
+	})
+
+	t.Run("When the same call is in a guarded OS image it should be rejected", func(t *testing.T) {
+		require := require.New(t)
+
+		image := `{{ if .metadata.labels.tier }}quay.io/org/os:{{ len 5 }}{{ end }}`
+		require.NotEmpty(validateOsImageConstantCalls(&image, "spec.os.image"))
+	})
+}
+
+// A guard written as a boolean literal settles which branch can ever render.
+// The unreachable one must not be inspected, because admission already
+// accepts such a template. Only a literal is treated this way: no helper is
+// evaluated and nothing is assumed about a device-dependent guard.
+func TestConstantCallWalkerSkipsUnreachableBranches(t *testing.T) {
+	funcs := GetGoTemplateFuncMap()
+	check := func(text string) error {
+		tmpl, err := template.New("t").Option("missingkey=zero").Funcs(funcs).Parse(text)
+		require.NoError(t, err)
+		return walkConstantCalls(tmpl.Root.Nodes, funcs, false)
+	}
+
+	t.Run("When a literal false guard hides a misuse it should be accepted", func(t *testing.T) {
+		require.NoError(t, check(`{{ if false }}{{ len 5 }}{{ end }}`))
+	})
+	t.Run("When a literal true guard hides a misuse in its else branch it should be accepted", func(t *testing.T) {
+		require.NoError(t, check(`{{ if true }}ok{{ else }}{{ len 5 }}{{ end }}`))
+	})
+	t.Run("When a literal true guard holds a misuse in its taken branch it should be rejected", func(t *testing.T) {
+		require.ErrorContains(t, check(`{{ if true }}{{ len 5 }}{{ end }}`), "invalid call to len")
+	})
+	t.Run("When a literal false guard holds a misuse in its else branch it should be rejected", func(t *testing.T) {
+		require.ErrorContains(t, check(`{{ if false }}ok{{ else }}{{ len 5 }}{{ end }}`), "invalid call to len")
+	})
+	t.Run("When the guard is device dependent the body is still inspected", func(t *testing.T) {
+		require.ErrorContains(t, check(`{{ if .metadata.labels.tier }}{{ len 5 }}{{ end }}`), "invalid call to len")
+	})
+	t.Run("When the guard declares a variable it is not treated as settled", func(t *testing.T) {
+		require.ErrorContains(t, check(`{{ if $v := true }}{{ len 5 }}{{ end }}`), "invalid call to len")
+	})
 }
