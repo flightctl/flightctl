@@ -451,7 +451,7 @@ func (t *PackageModeFleetTemplateMigrationTask) queueRetryOrKeepPending(run *mig
 
 // applyToFleet classifies one fleet and acts on the classification. Rewriting
 // is not in place yet, so an eligible fleet is counted and left alone.
-func (t *PackageModeFleetTemplateMigrationTask) applyToFleet(_ context.Context, _ uuid.UUID, run *migrationRun, fleet *domain.Fleet) {
+func (t *PackageModeFleetTemplateMigrationTask) applyToFleet(_ context.Context, orgID uuid.UUID, run *migrationRun, fleet *domain.Fleet) {
 	if fleet == nil || fleet.Metadata.Name == nil {
 		return
 	}
@@ -464,6 +464,17 @@ func (t *PackageModeFleetTemplateMigrationTask) applyToFleet(_ context.Context, 
 		t.rememberDeferred(run, *fleet.Metadata.Name, owner)
 	case dispositionTransform:
 		run.eligible++
+	case dispositionSkipUnguardableImage:
+		// Reported rather than retried: the guarded value is one the fleet API
+		// would reject, so every attempt would fail the same way, each would
+		// spend a write from the poll's batch, and the organization's pass
+		// could never complete. An operator has to shorten or edit the image.
+		run.skipped++
+		t.log.WithFields(logrus.Fields{
+			"org_id": orgID.String(),
+			"fleet":  *fleet.Metadata.Name,
+			"reason": guardedOsImageRejection(fleet.Spec.Template.Spec.Os.Image),
+		}).Warn("Skipping fleet whose guarded OS image the fleet API would reject")
 	default:
 		run.skipped++
 	}

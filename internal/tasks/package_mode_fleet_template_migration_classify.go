@@ -7,6 +7,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/util"
+	"github.com/flightctl/flightctl/internal/util/validation"
 )
 
 // fleetMigrationDisposition is what the migration will do with one fleet.
@@ -23,6 +24,10 @@ const (
 	// wrapping it again would change nothing an operator wants and would nest a
 	// conditional the API does not accept.
 	dispositionSkipConditionalImage
+	// dispositionSkipUnguardableImage means the image itself could be guarded,
+	// but the guarded value the migration would write is not one the fleet API
+	// accepts, so the write could only ever be rejected.
+	dispositionSkipUnguardableImage
 	// dispositionDeferResourceSync means a repository is the source of truth for
 	// this fleet, so the change has to be made there instead.
 	dispositionDeferResourceSync
@@ -47,6 +52,9 @@ func classifyFleetForMigration(fleet *domain.Fleet) (fleetMigrationDisposition, 
 	}
 	if !osImageEligibleForGuard(os.Image) {
 		return dispositionSkipConditionalImage, ""
+	}
+	if guardedOsImageRejection(os.Image) != "" {
+		return dispositionSkipUnguardableImage, ""
 	}
 	if owner, ok := resourceSyncOwner(fleet); ok {
 		return dispositionDeferResourceSync, owner
@@ -134,4 +142,42 @@ func osImageEligibleForGuard(image string) bool {
 		}
 	}
 	return true
+}
+
+// guardedOsImage wraps a fleet template OS image so that it renders only for a
+// device that can apply an OS image, and renders empty otherwise.
+//
+// The original value is preserved byte for byte inside the guard, so an
+// existing substitution keeps working and nothing but the wrapper is added.
+// guardedOsImageRejection reports a short reason why the fleet API would
+// reject the guarded form of an image, or an empty string when it would accept
+// it.
+//
+// The guard adds a fixed wrapper around the image, so a value the API accepts
+// on its own can exceed the maximum reference length once wrapped. Without
+// this check the migration writes the wrapped value, the API answers 400, the
+// fleet is queued for retry, and the next poll recomputes and submits exactly
+// the same rejected value. The fleet is never guarded, the retry never ends,
+// and because the run is marked failed the organization's pass can never
+// complete. Checking first lets the fleet be skipped and reported, so the rest
+// of the organization still finishes.
+//
+// The guarded value is run through the validator the write path itself
+// applies, so the pre-check and the write cannot disagree, but only a fixed
+// phrase is returned. The validator embeds the rejected value in its message,
+// and that value is operator-supplied template text that does not belong in a
+// log line.
+func guardedOsImageRejection(image string) string {
+	guarded := guardedOsImage(image)
+	if len(guarded) > validation.OciImageReferenceMaxLength {
+		return "the guarded OS image is longer than an OS image reference may be"
+	}
+	if errs := domain.ValidateFleetTemplateOsImage(&guarded, "spec.template.spec.os.image"); len(errs) > 0 {
+		return "the guarded OS image is not a value the fleet API accepts"
+	}
+	return ""
+}
+
+func guardedOsImage(image string) string {
+	return "{{ if " + domain.DeviceHasImageModeFunc + " }}" + image + "{{ end }}"
 }

@@ -2,10 +2,12 @@ package tasks
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
+	"github.com/flightctl/flightctl/internal/util/validation"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
@@ -302,6 +304,109 @@ func TestApplyToFleetCountsAnUnknownOwnerAsSkipped(t *testing.T) {
 			require.Equal(tt.wantEligible, run.eligible, "eligible drives the write layer")
 			require.Equal(tt.wantSkipped, run.skipped)
 			require.Equal(tt.wantDeferred, run.deferred)
+		})
+	}
+}
+
+func TestGuardedOsImageRejection(t *testing.T) {
+	// The guard wraps the image in "{{ if deviceHasImageMode }}…{{ end }}".
+	guardOverhead := len(guardedOsImage(""))
+
+	ofLength := func(total int) string {
+		const prefix = "quay.io/org/"
+		const suffix = ":v2"
+		return prefix + strings.Repeat("a", total-len(prefix)-len(suffix)) + suffix
+	}
+
+	tests := []struct {
+		name       string
+		image      string
+		wantReject bool
+	}{
+		{
+			name:  "When a short image is guarded it should be accepted",
+			image: "quay.io/org/os:v2",
+		},
+		{
+			name:  "When the guarded image is exactly at the limit it should be accepted",
+			image: ofLength(validation.OciImageReferenceMaxLength - guardOverhead),
+		},
+		{
+			// The image alone is within the limit, so the fleet API accepts
+			// it today; only the guarded form is too long.
+			name:       "When the guard pushes the image one byte past the limit it should be rejected",
+			image:      ofLength(validation.OciImageReferenceMaxLength - guardOverhead + 1),
+			wantReject: true,
+		},
+		{
+			name:       "When the image alone already fills the limit it should be rejected once guarded",
+			image:      ofLength(validation.OciImageReferenceMaxLength),
+			wantReject: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+
+			// The unguarded image must be acceptable on its own, otherwise
+			// the case is not exercising the guard's own overhead.
+			require.Empty(domain.ValidateFleetTemplateOsImage(lo.ToPtr(tt.image), "spec.template.spec.os.image"),
+				"the unguarded image must be valid for this case to be meaningful")
+
+			reason := guardedOsImageRejection(tt.image)
+			fleet := fleetWithImage("a", tt.image)
+			disposition, detail := classifyFleetForMigration(&fleet)
+
+			if !tt.wantReject {
+				require.Empty(reason)
+				require.Equal(dispositionTransform, disposition)
+				return
+			}
+
+			require.NotEmpty(reason, "a guarded value the API rejects must be reported")
+			require.NotContains(reason, tt.image,
+				"the reason is logged, so it must not carry the operator-supplied image")
+			require.Equal(dispositionSkipUnguardableImage, disposition,
+				"an unguardable fleet must be skipped, not queued for a write that can only be rejected")
+			require.Empty(detail, "the classification must not echo the image back")
+		})
+	}
+}
+
+// An unguardable fleet must be counted as skipped and never reach the eligible
+// counter, in both normal and dry-run modes.
+func TestApplyToFleetCountsAnUnguardableImageAsSkipped(t *testing.T) {
+	guardOverhead := len(guardedOsImage(""))
+	tooLong := "quay.io/org/" + strings.Repeat("a", validation.OciImageReferenceMaxLength-len("quay.io/org/")-len(":v2")-guardOverhead+1) + ":v2"
+
+	tests := []struct {
+		name   string
+		dryRun bool
+	}{
+		{name: "When the fleet is unguardable it should be skipped"},
+		{name: "When the fleet is unguardable in dry-run it should be skipped", dryRun: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+
+			cfg := migrationTestConfig()
+			cfg.DryRun = tt.dryRun
+			task, err := NewPackageModeFleetTemplateMigrationTask(
+				fleetservice.NewMockService(gomock.NewController(t)),
+				newFakeCheckpoints(), cfg, testLogger())
+			require.NoError(err)
+
+			fleet := fleetWithImage("a", tooLong)
+			run := &migrationRun{}
+			task.applyToFleet(context.Background(), uuid.New(), run, &fleet)
+
+			require.Equal(1, run.processed)
+			require.Equal(0, run.eligible, "an unguardable fleet must not be counted as eligible")
+			require.Equal(1, run.skipped, "an unguardable fleet must be counted as skipped")
+			require.Equal(0, run.writes, "an unguardable fleet must not consume a write")
 		})
 	}
 }
