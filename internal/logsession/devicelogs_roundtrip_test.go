@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"errors"
 	"io"
 	"math/big"
 	"net/http"
@@ -43,8 +44,10 @@ import (
 	"github.com/stretchr/testify/require"
 	gomock "go.uber.org/mock/gomock"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
 )
 
 const roundTripFingerprint = "abcdef0123456789abcdef0123456789"
@@ -175,20 +178,31 @@ func (c *inProcessClient) Serve(ctx context.Context, _ ...grpc.CallOption) (pb.D
 	return &clientSide{d: d}, nil
 }
 
-// staticWatcher yields one rendered spec and then blocks until the test ends.
+// staticWatcher yields one rendered spec and then reports the end of the
+// stream once the context is done. Waiting on the context rather than on the
+// goroutine that runs the manager is what lets Run return: that goroutine
+// cannot finish while this call is still blocked inside it.
 type staticWatcher struct {
-	once sync.Once
-	spec *v1beta1.Device
-	done chan struct{}
+	ctx context.Context
+	// ready is closed once spec has been settled, which is also what
+	// publishes the write to whoever reads it here.
+	ready chan struct{}
+	once  sync.Once
+	spec  *v1beta1.Device
 }
 
 func (w *staticWatcher) Pop() (*v1beta1.Device, error) {
+	select {
+	case <-w.ready:
+	case <-w.ctx.Done():
+		return nil, io.EOF
+	}
 	var device *v1beta1.Device
 	w.once.Do(func() { device = w.spec })
 	if device != nil {
 		return device, nil
 	}
-	<-w.done
+	<-w.ctx.Done()
 	return nil, io.EOF
 }
 
@@ -368,28 +382,146 @@ func (h *harness) startAgent(ctx context.Context, journalOutput string) *inProce
 	logger := log.NewPrefixLogger("agent")
 	logsClient := &inProcessClient{server: h.server, peerCtx: h.peerCtx}
 
-	watcher := &staticWatcher{done: make(chan struct{})}
+	watcher := &staticWatcher{ctx: ctx, ready: make(chan struct{})}
+	// Wait for the identifier to reach the rendered spec, then deliver it.
+	// This runs on its own goroutine so the manager below can be started
+	// straight away and can be joined on its own.
 	go func() {
-		defer close(watcher.done)
-		// Wait for the identifier to reach the rendered spec, then deliver it.
+		defer close(watcher.ready)
 		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) {
 			if sessions := h.logSessions(); len(sessions) > 0 {
 				watcher.spec = &v1beta1.Device{Spec: &v1beta1.DeviceSpec{LogSessions: &sessions}}
-				break
+				return
 			}
-			time.Sleep(2 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(2 * time.Millisecond):
+			}
 		}
-		manager := agentlogsession.NewManager(
-			logsClient,
-			watcher,
-			agentlogsession.NewJournalSource(logger, client.NewJournalctl(&scriptedJournal{stdout: journalOutput}, v1beta1.RootUsername)),
-			agentlogsession.NewFileSource(logger),
-			logger,
-		)
+	}()
+
+	manager := agentlogsession.NewManager(
+		logsClient,
+		watcher,
+		agentlogsession.NewJournalSource(logger, client.NewJournalctl(&scriptedJournal{stdout: journalOutput}, v1beta1.RootUsername)),
+		agentlogsession.NewFileSource(logger),
+		logger,
+	)
+	running := make(chan struct{})
+	go func() {
+		defer close(running)
 		manager.Run(ctx)
 	}()
+
+	// The context is done by the time cleanups run, so the poll, the manager
+	// and every handler it opened have all been told to stop. Teardown joins
+	// them in that order against one budget for the whole wait, so a slow
+	// join cannot hand the next one a fresh budget of its own, and no
+	// goroutine is left running past the test that started it. The budget is
+	// a context rather than a timer channel: a channel from time.After
+	// carries a single value, so the first wait to time out would take it and
+	// leave every later wait with nothing to observe. A cancelled context
+	// stays cancelled, so every wait sees the same expiry, and the first one
+	// that does ends the teardown rather than starting another wait.
+	h.t.Cleanup(func() {
+		budget, cancelBudget := context.WithTimeout(context.Background(), agentTeardownBudget)
+		defer cancelBudget()
+
+		if !joined(budget, watcher.ready) {
+			h.t.Error("the spec poll did not return within the teardown budget after the context ended")
+			return
+		}
+		if !joined(budget, running) {
+			h.t.Error("the agent log session manager did not return within the teardown budget after the context ended")
+			// Run returns only once the sessions it is serving have finished,
+			// so a manager still running may yet open a stream. Its set of
+			// handlers is not a complete snapshot to judge, and waiting on it
+			// would be waiting past a budget that has already expired.
+			return
+		}
+		logsClient.requireStreamsEnded(h.t, budget)
+	})
 	return logsClient
+}
+
+// agentTeardownBudget bounds the whole teardown wait, not each join inside it.
+const agentTeardownBudget = 30 * time.Second
+
+// joined waits for one already-cancelled goroutine to finish, under the single
+// budget the whole teardown shares, and reports whether it finished. The
+// budget is observed through a context, so an expiry one caller sees is an
+// expiry every later caller sees too.
+func joined(budget context.Context, done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	case <-budget.Done():
+		return false
+	}
+}
+
+func TestTeardownWaitsAllObserveTheSameExpiry(t *testing.T) {
+	require := require.New(t)
+
+	// A budget that has already expired is exactly the state every wait after
+	// the first timeout has to observe.
+	expired, cancelExpired := context.WithCancel(context.Background())
+	cancelExpired()
+
+	// A goroutine that never finishes: each wait can only end on the budget.
+	unfinished := make(chan struct{})
+	for i := range 3 {
+		require.False(joined(expired, unfinished),
+			"wait %d must see the expired budget rather than block on it", i)
+	}
+
+	// While the budget is live a goroutine that has finished is still joined.
+	live, cancelLive := context.WithCancel(context.Background())
+	defer cancelLive()
+	finished := make(chan struct{})
+	close(finished)
+	require.True(joined(live, finished))
+
+	// Why a context and not a timer channel: a timer delivers one value, and
+	// the first wait to time out takes it. Anything waiting afterwards would
+	// have nothing left to observe and would block for good.
+	single := time.After(time.Nanosecond)
+	<-single
+	select {
+	case <-single:
+		require.Fail("a timer channel cannot signal a second wait")
+	default:
+	}
+}
+
+// requireStreamsEnded joins every handler this client started and looks at how
+// each one ended. A handler ends cleanly, or with the cancellation the ending
+// test itself caused; anything else is a real result the fixture used to
+// discard. At least one handler is expected, because every test here opens a
+// stream.
+func (c *inProcessClient) requireStreamsEnded(t *testing.T, budget context.Context) {
+	t.Helper()
+	c.mu.Lock()
+	finished := append([]chan error(nil), c.finished...)
+	c.mu.Unlock()
+	require.NotEmpty(t, finished, "the round trip always opens at least one log stream")
+	for _, done := range finished {
+		select {
+		case err := <-done:
+			if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, io.EOF) ||
+				status.Code(err) == codes.Canceled {
+				continue
+			}
+			t.Errorf("a device log handler ended with %v", err)
+		case <-budget.Done():
+			// The budget covers the whole teardown, so there is nothing left
+			// to wait with for the handlers after this one.
+			t.Error("a device log handler did not return within the teardown budget")
+			return
+		}
+	}
 }
 
 // startSession opens a session the way the REST boundary does.
@@ -407,7 +539,9 @@ func (h *harness) get(t *testing.T, query string) *http.Response {
 
 	resp, err := server.Client().Get(server.URL + "/api/v1/devices/" + roundTripFingerprint + "/logs?" + query)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = resp.Body.Close() })
+	// Every body here is read to completion before the test ends, so closing
+	// it is expected to succeed; no close error is tolerated in advance.
+	t.Cleanup(func() { require.NoError(t, resp.Body.Close()) })
 	return resp
 }
 
