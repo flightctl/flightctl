@@ -21,25 +21,20 @@ import (
 	"github.com/opencontainers/go-digest"
 )
 
+const overrideWorkloadHome = registryHomeBase + "/" + registryWorkloadUser
+
 var _ = Describe("Registry configuration with authored auth", Label(registryLabel, "agent", "rootless"), func() {
-	const (
-		user        = "registry-app"
-		home        = "/var/home/registry-app"
-		rootlessApp = "private-rootless"
-	)
-	var harness *e2e.Harness
 	var deviceID, scope string
 
 	BeforeEach(func(ctx SpecContext) {
-		harness = e2e.GetWorkerHarness()
-		Expect(provisionRegistryUser(harness, user, home)).To(Succeed())
+		Expect(provisionRegistryUser(harness, registryWorkloadUser, overrideWorkloadHome)).To(Succeed())
 		var err error
 		deviceID, scope, err = enrollRegistryDevice(ctx, harness)
 		Expect(err).NotTo(HaveOccurred())
 	})
 
 	DescribeTable("uses authored auth without falling back to generated credentials", func(ctx SpecContext, source string) {
-		rootlessAuth := filepath.Join(home, consts.ContainersAuthRelativePath)
+		rootlessAuth := filepath.Join(overrideWorkloadHome, consts.ContainersAuthRelativePath)
 		Expect(harness.PathDoesNotExistOnDevice(rootlessAuth)).To(Succeed())
 		baseline, err := harness.GetCurrentDeviceRenderedVersion(deviceID)
 		Expect(err).NotTo(HaveOccurred())
@@ -51,12 +46,15 @@ var _ = Describe("Registry configuration with authored auth", Label(registryLabe
 			Expect(createRegistryRepository(harness, name+"-"+harness.GetTestIDFromContext(), namespace, endpoint.HostPort,
 				endpoint.Username, endpoint.Password, v1beta1.Read, true)).To(Succeed())
 		}
-		rootImage, err := publishAuthOverrideImage(ctx, harness, rootScope+"/initial", rootUser)
+		rootImage, err := publishRegistryWorkload(ctx, rootScope+"/initial")
 		Expect(err).NotTo(HaveOccurred())
-		rootlessImage, err := publishAuthOverrideImage(ctx, harness, rootlessScope+"/app", user)
+		Expect(harness.PodmanImageExistsOnVM(rootUser, rootImage.reference())).To(BeFalse())
+		rootlessImage, err := publishRegistryWorkload(ctx, rootlessScope+"/app")
 		Expect(err).NotTo(HaveOccurred())
-		staleImage, err := publishAuthOverrideImage(ctx, harness, rootScope+"/new", rootUser)
+		Expect(harness.PodmanImageExistsOnVM(registryWorkloadUser, rootlessImage.reference())).To(BeFalse())
+		staleImage, err := publishRegistryWorkload(ctx, rootScope+"/new")
 		Expect(err).NotTo(HaveOccurred())
+		Expect(harness.PodmanImageExistsOnVM(rootUser, staleImage.reference())).To(BeFalse())
 		Expect(staleImage.checkFixtureCredentials(harness, endpoint)).To(Succeed())
 
 		authScope := endpoint.HostPort + "/" + rootScope
@@ -66,20 +64,19 @@ var _ = Describe("Registry configuration with authored auth", Label(registryLabe
 		Expect(err).NotTo(HaveOccurred())
 		rootApp, err := e2e.NewContainerApplicationSpec(appName, rootImage.reference(), nil, nil, nil, nil)
 		Expect(err).NotTo(HaveOccurred())
-		otherApp, err := e2e.NewContainerApplicationSpecWithRunAs(rootlessApp, rootlessImage.reference(), nil, nil, nil, nil, user)
+		otherApp, err := e2e.NewContainerApplicationSpecWithRunAs(registryRootlessApp, rootlessImage.reference(), nil, nil, nil, nil, registryWorkloadUser)
 		Expect(err).NotTo(HaveOccurred())
 
 		By("Verifying that root uses the authored principal while the independent user uses generated auth")
 		since := time.Now()
-		Expect(harness.UpdateDeviceWithRetries(deviceID, func(device *v1beta1.Device) {
-			setRegistryApps(rootApp, otherApp)(device)
-			e2e.SetDeviceConfig(validConfig)(device)
-		})).To(Succeed())
-		applied := waitForAuthoredRegistryUpdate(ctx, harness, deviceID, baseline, false)
+		validUpdate := registryDeviceUpdate{apps: []v1beta1.ApplicationProviderSpec{rootApp, otherApp}, config: validConfig}
+		Expect(harness.UpdateDeviceWithRetries(deviceID, validUpdate.apply)).To(Succeed())
+		applied, err := waitForAuthoredRegistryUpdate(ctx, harness, deviceID, baseline, false)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(harness.WaitForApplicationStatus(deviceID, appName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)).To(Succeed())
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessApp, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)).To(Succeed())
-		Expect(rootImage.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.AlternateUsername, "https")).To(Succeed())
-		Expect(rootlessImage.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.Username, "https")).To(Succeed())
+		Expect(harness.WaitForApplicationStatus(deviceID, registryRootlessApp, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)).To(Succeed())
+		Expect(rootImage.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.AlternateUsername, registryHTTPS)).To(Succeed())
+		Expect(rootlessImage.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.Username, registryHTTPS)).To(Succeed())
 		authoredDigest, err := guestFileSHA256(ctx, harness, authFile)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(authoredDigest).To(Equal(digest.FromString(validAuth).Encoded()), "authored auth bytes changed")
@@ -92,11 +89,11 @@ var _ = Describe("Registry configuration with authored auth", Label(registryLabe
 		staleApp, err := e2e.NewContainerApplicationSpec(appName, staleImage.reference(), nil, nil, nil, nil)
 		Expect(err).NotTo(HaveOccurred())
 		since = time.Now()
-		Expect(harness.UpdateDeviceWithRetries(deviceID, func(device *v1beta1.Device) {
-			setRegistryApps(staleApp, otherApp)(device)
-			e2e.SetDeviceConfig(staleConfig)(device)
-		})).To(Succeed())
-		waitForAuthoredRegistryUpdate(ctx, harness, deviceID, applied, true)
+		staleUpdate := registryDeviceUpdate{apps: []v1beta1.ApplicationProviderSpec{staleApp, otherApp}, config: staleConfig}
+		Expect(harness.UpdateDeviceWithRetries(deviceID, staleUpdate.apply)).To(Succeed())
+		retained, err := waitForAuthoredRegistryUpdate(ctx, harness, deviceID, applied, true)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(retained).To(Equal(applied))
 
 		By("Checking ordinary pull failure with no working fallback and no disruption to the rootless workload")
 		requests, err := endpoint.Requests(ctx, staleImage.repository, since)
@@ -111,11 +108,9 @@ var _ = Describe("Registry configuration with authored auth", Label(registryLabe
 				Expect(request.Username).NotTo(Equal(endpoint.Username), "unexpected generated credential attempt: %+v", request)
 			}
 		}
-		Expect(staleImage.checkAbsent(harness)).To(Succeed())
-		Expect(harness.WaitForApplicationStatus(deviceID, rootlessApp, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)).To(Succeed())
-		out, err := harness.RunShellAsUserOnVM(user, "podman ps -q --filter 'ancestor="+rootlessImage.reference()+"'")
-		Expect(err).NotTo(HaveOccurred())
-		Expect(strings.TrimSpace(out)).NotTo(BeEmpty(), "the unchanged rootless image should still be running")
+		Expect(harness.PodmanImageExistsOnVM(rootUser, staleImage.reference())).To(BeFalse())
+		Expect(harness.WaitForApplicationStatus(deviceID, registryRootlessApp, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)).To(Succeed())
+		Expect(harness.RunningPodmanContainerIDsOnVM(registryWorkloadUser, rootlessImage.reference())).NotTo(BeEmpty(), "the unchanged rootless image should still be running")
 		currentDigest, err := guestFileSHA256(ctx, harness, rootlessAuth)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(currentDigest).To(Equal(generatedDigest), "generated auth bytes changed after the failed update")
@@ -125,16 +120,6 @@ var _ = Describe("Registry configuration with authored auth", Label(registryLabe
 		Entry("from HTTP config", "http"),
 	)
 })
-
-// publishAuthOverrideImage pushes a private fixture, registers its cleanup, and checks the workload user's image cache.
-func publishAuthOverrideImage(ctx SpecContext, harness *e2e.Harness, repository, user string) (registryImage, error) {
-	image, err := publishRegistryImage(ctx, GinkgoT().TempDir(), registry, repository, registry.URL+"/"+workloadBase, repository, "sleep", "3600")
-	if err != nil {
-		return registryImage{}, err
-	}
-	DeferCleanup(image.remove, registry.URL)
-	return image, image.checkAbsentAsUser(harness, user)
-}
 
 // authoredRegistryAuth builds auth.json content with credentials for a single registry scope.
 func authoredRegistryAuth(scope, user, password string) string {
@@ -224,31 +209,43 @@ func sourceRegistryAuth(ctx SpecContext, harness *e2e.Harness, source, valid, st
 
 // waitForAuthoredRegistryUpdate confirms the expected apply or prefetch failure
 // using status and version checks that keep inline auth contents out of test diffs.
-func waitForAuthoredRegistryUpdate(ctx SpecContext, harness *e2e.Harness, deviceID string, baseline int, failure bool) int {
-	GinkgoHelper()
+func waitForAuthoredRegistryUpdate(ctx SpecContext, harness *e2e.Harness, deviceID string, baseline int, failure bool) (int, error) {
 	var applied int
-	Eventually(ctx, func(g Gomega) {
-		device, err := harness.GetDevice(deviceID)
-		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(device.Status).NotTo(BeNil())
+	err := waitForRegistryDeviceStatus(ctx, harness, deviceID, "authored registry update", func(device *v1beta1.Device) error {
 		desired, err := strconv.Atoi(device.Version())
-		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(desired).To(BeNumerically(">", baseline))
-		valid := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceSpecValid)
-		g.Expect(valid != nil && valid.Status == v1beta1.ConditionStatusTrue).To(BeTrue(), "desired spec should render successfully")
+		if err != nil {
+			return fmt.Errorf("parse desired version: %w", err)
+		}
+		if desired <= baseline {
+			return fmt.Errorf("desired version %d has not advanced past %d", desired, baseline)
+		}
+		if !e2e.ConditionStatusExists(device.Status.Conditions, v1beta1.ConditionTypeDeviceSpecValid, v1beta1.ConditionStatusTrue) {
+			return fmt.Errorf("desired version %d has not rendered successfully", desired)
+		}
 		applied, err = e2e.GetRenderedVersion(device)
-		g.Expect(err).NotTo(HaveOccurred())
+		if err != nil {
+			return fmt.Errorf("read applied version: %w", err)
+		}
+		wantApplied := desired
 		if failure {
 			condition := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceUpdating)
-			g.Expect(condition != nil && condition.Status == v1beta1.ConditionStatusFalse && condition.Reason == string(v1beta1.UpdateStateError)).To(BeTrue(), "expected an update failure")
-			g.Expect(strings.Contains(condition.Message, "prefetch failed") || strings.Contains(condition.Message, "authentication failed")).To(BeTrue(), "expected a registry pull failure")
-			g.Expect(applied).To(Equal(baseline))
-			g.Expect(device.Status.Summary.Status).To(Equal(v1beta1.DeviceSummaryStatusOnline))
-		} else {
-			g.Expect(applied).To(Equal(desired))
+			if condition == nil || condition.Status != v1beta1.ConditionStatusFalse || condition.Reason != string(v1beta1.UpdateStateError) {
+				return fmt.Errorf("desired version %d has not reported an update failure", desired)
+			}
+			if !strings.Contains(condition.Message, registryPrefetchFail) && !strings.Contains(condition.Message, "authentication failed") {
+				return fmt.Errorf("desired version %d has not reported a registry pull failure", desired)
+			}
+			if device.Status.Summary.Status != v1beta1.DeviceSummaryStatusOnline {
+				return fmt.Errorf("device summary is %s, want Online", device.Status.Summary.Status)
+			}
+			wantApplied = baseline
 		}
-	}).WithTimeout(util.DURATION_TIMEOUT).WithPolling(util.POLLING).Should(Succeed())
-	return applied
+		if applied != wantApplied {
+			return fmt.Errorf("applied version %d, want %d", applied, wantApplied)
+		}
+		return nil
+	})
+	return applied, err
 }
 
 // guestFileSHA256 hashes a file on the guest so callers can compare it without reading its contents.

@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -87,8 +88,8 @@ func (e RegistryEndpoint) Requests(ctx context.Context, repository string, since
 		return nil, fmt.Errorf("read registry proxy logs: %w", err)
 	}
 	defer func() {
-		if closeErr := logs.Close(); closeErr != nil && err == nil {
-			err = fmt.Errorf("close registry proxy logs: %w", closeErr)
+		if closeErr := logs.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close registry proxy logs: %w", closeErr))
 		}
 	}()
 

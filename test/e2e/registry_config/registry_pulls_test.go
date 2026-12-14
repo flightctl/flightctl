@@ -3,6 +3,7 @@ package registry_config_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -27,14 +28,18 @@ import (
 )
 
 const (
-	registryLabel = "registry-config"
-	authFile      = consts.RootContainersAuthPath
-	appName       = "private-container"
-	workloadBase  = "flightctl-tests/alpine:v1"
-	fixtureTag    = "fixture"
-	markerName    = "registry-fixture-marker"
-	mountPath     = "/mnt/data"
-	rootUser      = "root"
+	registryLabel        = "registry-config"
+	registryScopePrefix  = registryLabel + "/"
+	registryHTTPS        = string(v1beta1.Https)
+	registryHTTP         = string(v1beta1.Http)
+	registryPrefetchFail = "prefetch failed"
+	authFile             = consts.RootContainersAuthPath
+	appName              = "private-container"
+	workloadBase         = "flightctl-tests/alpine:v1"
+	fixtureTag           = "fixture"
+	markerName           = "registry-fixture-marker"
+	mountPath            = "/mnt/data"
+	rootUser             = "root"
 )
 
 type registryImage struct {
@@ -44,14 +49,17 @@ type registryImage struct {
 	layer      string
 }
 
+type registryDeviceUpdate struct {
+	apps     []v1beta1.ApplicationProviderSpec
+	config   v1beta1.ConfigProviderSpec
+	schedule *v1beta1.UpdateSchedule
+}
+
 var _ = Describe("Delivered registry configuration", Label(registryLabel, "agent"), func() {
 	Context("Private workload pulls", func() {
-		var harness *e2e.Harness
-		var deviceID string
-		var scope string
+		var deviceID, scope string
 
 		BeforeEach(func(ctx SpecContext) {
-			harness = e2e.GetWorkerHarness()
 			var err error
 			deviceID, scope, err = enrollRegistryDevice(ctx, harness)
 			Expect(err).NotTo(HaveOccurred())
@@ -59,16 +67,14 @@ var _ = Describe("Delivered registry configuration", Label(registryLabel, "agent
 
 		It("pulls a private container and image volume, then removes the last consumer's auth", func(ctx SpecContext) {
 			By("Publishing fresh workload and volume images to the existing registry store")
-			image, err := publishRegistryImage(ctx, GinkgoT().TempDir(), registry, scope+"/app", registry.URL+"/"+workloadBase, scope, "sleep", "3600")
+			image, err := publishRegistryWorkload(ctx, scope+"/app")
 			Expect(err).NotTo(HaveOccurred())
-			DeferCleanup(image.remove, registry.URL)
 			volumeRepository := scope + "/volume"
 			volume, err := publishRegistryImage(ctx, GinkgoT().TempDir(), registry, volumeRepository, "scratch", volumeRepository)
 			Expect(err).NotTo(HaveOccurred())
-			DeferCleanup(volume.remove, registry.URL)
 			Expect(volume.layer).NotTo(Equal(image.layer), "each fixture must require its own layer download")
 			for _, fixture := range []registryImage{image, volume} {
-				Expect(fixture.checkAbsent(harness)).To(Succeed())
+				Expect(harness.PodmanImageExistsOnVM(rootUser, fixture.reference())).To(BeFalse())
 				Expect(fixture.checkFixtureCredentials(harness, registry.Authenticated)).To(Succeed())
 			}
 			endpoint := registry.Authenticated
@@ -89,7 +95,7 @@ var _ = Describe("Delivered registry configuration", Label(registryLabel, "agent
 
 			By("Checking fresh authenticated downloads, mounted data and private auth permissions")
 			for _, fixture := range []registryImage{image, volume} {
-				Expect(fixture.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.Username, "https")).To(Succeed())
+				Expect(fixture.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.Username, registryHTTPS)).To(Succeed())
 			}
 			marker, err := runningVolumeMarker(harness, image.reference())
 			Expect(err).NotTo(HaveOccurred())
@@ -108,10 +114,9 @@ var _ = Describe("Delivered registry configuration", Label(registryLabel, "agent
 
 		It("reports an ordinary pull failure without enabled repository credentials", func(ctx SpecContext) {
 			By("Publishing an uncached private image and creating only a disabled Repository")
-			image, err := publishRegistryImage(ctx, GinkgoT().TempDir(), registry, scope+"/app", registry.URL+"/"+workloadBase, scope, "sleep", "3600")
+			image, err := publishRegistryWorkload(ctx, scope+"/app")
 			Expect(err).NotTo(HaveOccurred())
-			DeferCleanup(image.remove, registry.URL)
-			Expect(image.checkAbsent(harness)).To(Succeed())
+			Expect(harness.PodmanImageExistsOnVM(rootUser, image.reference())).To(BeFalse())
 			endpoint := registry.Authenticated
 			Expect(image.checkFixtureCredentials(harness, endpoint)).To(Succeed())
 			Expect(createRegistryRepository(harness, "disabled-"+harness.GetTestIDFromContext(), scope, endpoint.HostPort, endpoint.Username, endpoint.Password, v1beta1.Read, false)).To(Succeed())
@@ -122,7 +127,7 @@ var _ = Describe("Delivered registry configuration", Label(registryLabel, "agent
 
 			By("Rendering the workload and observing the ordinary agent prefetch failure")
 			since := time.Now()
-			Expect(harness.UpdateDeviceAndWaitForFailure(deviceID, setRegistryApps(app), "prefetch failed")).To(Succeed())
+			Expect(harness.UpdateDeviceAndWaitForFailure(deviceID, setRegistryApps(app), registryPrefetchFail)).To(Succeed())
 			device, err := harness.GetDevice(deviceID)
 			Expect(err).NotTo(HaveOccurred())
 			desired, err := strconv.Atoi(device.Version())
@@ -143,7 +148,7 @@ var _ = Describe("Delivered registry configuration", Label(registryLabel, "agent
 			Expect(requests).NotTo(ContainElement(gstruct.MatchFields(gstruct.IgnoreExtras, gstruct.Fields{
 				"Method": Equal(http.MethodGet), "Status": Equal(http.StatusOK),
 			})))
-			Expect(image.checkAbsent(harness)).To(Succeed())
+			Expect(harness.PodmanImageExistsOnVM(rootUser, image.reference())).To(BeFalse())
 			Expect(harness.PathDoesNotExistOnDevice(authFile)).To(Succeed())
 		})
 	})
@@ -161,7 +166,7 @@ func enrollRegistryDevice(ctx context.Context, harness *e2e.Harness) (deviceID, 
 	if err := harness.PathDoesNotExistOnDevice(authFile); err != nil {
 		return "", "", err
 	}
-	return deviceID, "registry-config/" + harness.GetTestIDFromContext(), nil
+	return deviceID, registryScopePrefix + harness.GetTestIDFromContext(), nil
 }
 
 // waitForRegistryConfig waits for the agent to report registry configuration support.
@@ -177,6 +182,44 @@ func waitForRegistryConfig(ctx context.Context, h *e2e.Harness, deviceID string)
 		return fmt.Errorf("guest %s must report configResourcesSupported: %w", deviceID, err)
 	}
 	return nil
+}
+
+// waitForRegistryDeviceStatus checks each observation without dumping the device spec.
+// It retains the last unmet condition for a timeout diagnostic.
+func waitForRegistryDeviceStatus(ctx context.Context, h *e2e.Harness, deviceID, description string, check func(*v1beta1.Device) error) error {
+	var lastErr error
+	err := wait.PollUntilContextTimeout(ctx, util.POLLING, util.DURATION_TIMEOUT, true, func(ctx context.Context) (bool, error) {
+		resp, err := h.Client.GetDeviceWithResponse(ctx, deviceID)
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		switch {
+		case err != nil:
+			lastErr = err
+		case resp == nil:
+			lastErr = fmt.Errorf("empty device response")
+		case resp.JSON200 == nil:
+			lastErr = fmt.Errorf("get device: HTTP %d", resp.StatusCode())
+		case resp.JSON200.Status == nil:
+			lastErr = fmt.Errorf("device status has not been reported")
+		default:
+			lastErr = check(resp.JSON200)
+		}
+		return lastErr == nil, nil
+	})
+	if err != nil {
+		return fmt.Errorf("wait for %s on device %s: %w", description, deviceID, errors.Join(err, lastErr))
+	}
+	return nil
+}
+
+// apply assigns the fixture workload, authored configuration and any application schedule in one update.
+func (u registryDeviceUpdate) apply(device *v1beta1.Device) {
+	setRegistryApps(u.apps...)(device)
+	e2e.SetDeviceConfig(u.config)(device)
+	if u.schedule != nil {
+		device.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{UpdateSchedule: u.schedule}
+	}
 }
 
 // setRegistryApps replaces only the device's workload list.
@@ -216,6 +259,11 @@ func createOCIRegistryRepository(h *e2e.Harness, name string, spec v1beta1.OciRe
 	return h.CreateRepository(repositorySpec, v1beta1.ObjectMeta{Name: &name})
 }
 
+// publishRegistryWorkload publishes a marker image that stays running for guest assertions.
+func publishRegistryWorkload(ctx context.Context, repository string) (registryImage, error) {
+	return publishRegistryImage(ctx, GinkgoT().TempDir(), registry, repository, registry.URL+"/"+workloadBase, repository, "sleep", "3600")
+}
+
 // publishRegistryImage adds one spec-specific layer and pushes via the anonymous
 // endpoint. The authenticated endpoint exposes the same manifest and layers.
 func publishRegistryImage(ctx context.Context, dir string, registry *auxiliary.Registry, repository, source, marker string, command ...string) (registryImage, error) {
@@ -244,28 +292,34 @@ func publishRegistryImage(ctx context.Context, dir string, registry *auxiliary.R
 	if _, err := registryFixtureCommand(ctx, "podman", "push", "--tls-verify=false", tag); err != nil {
 		return registryImage{}, err
 	}
-	return readRegistryFixture(ctx, registry, repository)
+	return trackRegistryFixture(ctx, registry, repository)
 }
 
-// readRegistryFixture resolves the immutable manifest and last layer digests
-// from the shared registry for use in pull assertions.
-func readRegistryFixture(ctx context.Context, registry *auxiliary.Registry, repository string) (registryImage, error) {
-	out, err := registryFixtureCommand(ctx, "skopeo", "inspect", "--tls-verify=false", "--raw", "docker://"+registry.URL+"/"+repository+":"+fixtureTag)
+// trackRegistryFixture schedules deletion by the spec-owned tag before inspecting
+// the published artifact for the exact manifest and layer digests.
+func trackRegistryFixture(ctx context.Context, registry *auxiliary.Registry, repository string) (registryImage, error) {
+	ref := "docker://" + registry.URL + "/" + repository + ":" + fixtureTag
+	DeferCleanup(removeRegistryFixture, ref, NodeTimeout(util.TIMEOUT))
+	out, err := registryFixtureCommand(ctx, "skopeo", "inspect", "--tls-verify=false", "--raw", ref)
 	if err != nil {
 		return registryImage{}, err
 	}
 	var manifest ocispec.Manifest
 	if err := json.Unmarshal(out, &manifest); err != nil {
-		return registryImage{}, err
+		return registryImage{}, fmt.Errorf("decode registry fixture %s: %w", ref, err)
 	}
 	if len(manifest.Layers) == 0 {
-		return registryImage{}, fmt.Errorf("fixture image %s has no layers", repository)
+		return registryImage{}, fmt.Errorf("fixture image %s has no layers", ref)
+	}
+	layer := manifest.Layers[len(manifest.Layers)-1].Digest
+	if err := layer.Validate(); err != nil {
+		return registryImage{}, fmt.Errorf("invalid final layer digest for %s: %w", ref, err)
 	}
 	return registryImage{
 		endpoint:   registry.Authenticated.HostPort,
 		repository: repository,
 		manifest:   digest.FromBytes(out).String(),
-		layer:      manifest.Layers[len(manifest.Layers)-1].Digest.String(),
+		layer:      layer.String(),
 	}, nil
 }
 
@@ -291,17 +345,6 @@ func (i registryImage) manifestPath() string {
 // layerPath identifies the request for the unique fixture layer.
 func (i registryImage) layerPath() string {
 	return "/v2/" + i.repository + "/blobs/" + i.layer
-}
-
-// checkAbsent distinguishes an absent image from failures querying Podman storage.
-func (i registryImage) checkAbsent(h *e2e.Harness) error {
-	return i.checkAbsentAsUser(h, rootUser)
-}
-
-// checkAbsentAsUser requires Podman's explicit image-absent result for the guest account's image store.
-func (i registryImage) checkAbsentAsUser(h *e2e.Harness, user string) error {
-	_, err := h.RunShellAsUserOnVM(user, fmt.Sprintf("rc=0; podman image exists '%s' || rc=$?; test \"$rc\" -eq 1", i.reference()))
-	return err
 }
 
 // checkFixtureCredentials verifies both principals against the exact private manifest before the observation window.
@@ -342,17 +385,23 @@ func (i registryImage) checkPull(ctx context.Context, endpoint auxiliary.Registr
 	return nil
 }
 
-// remove deletes this spec's manifest through the shared backing registry.
-func (i registryImage) remove(ctx SpecContext, backend string) error {
-	_, err := registryFixtureCommand(ctx, "skopeo", "delete", "--tls-verify=false", "docker://"+backend+"/"+i.repository+"@"+i.manifest)
+// removeRegistryFixture deletes the test-owned artifact through the shared backing registry.
+func removeRegistryFixture(ctx SpecContext, ref string) error {
+	_, err := registryFixtureCommand(ctx, "skopeo", "delete", "--tls-verify=false", ref)
 	return err
 }
 
 // runningVolumeMarker reads the mount from the running container's filesystem.
 func runningVolumeMarker(h *e2e.Harness, ref string) (string, error) {
+	ids, err := h.RunningPodmanContainerIDsOnVM(rootUser, ref)
+	if err != nil {
+		return "", err
+	}
+	if len(ids) != 1 {
+		return "", fmt.Errorf("expected one running container for %s, found %d", ref, len(ids))
+	}
 	out, err := h.RunShellAsUserOnVM(rootUser, fmt.Sprintf(`set -eu
-id=$(podman ps --filter 'ancestor=%s' --format '{{.ID}}')
-pid=$(podman inspect --format '{{.State.Pid}}' "$id")
-cat "/proc/$pid/root%s/%s"`, ref, mountPath, markerName))
+pid=$(podman inspect --format '{{.State.Pid}}' %s)
+cat "/proc/$pid/root%s/%s"`, strconv.Quote(ids[0]), mountPath, markerName))
 	return strings.TrimSpace(out), err
 }

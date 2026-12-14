@@ -18,11 +18,9 @@ import (
 )
 
 var _ = Describe("Registry configuration during preparation and rollback", Label(registryLabel, "agent"), func() {
-	var harness *e2e.Harness
 	var deviceID, scope string
 
 	BeforeEach(func(ctx SpecContext) {
-		harness = e2e.GetWorkerHarness()
 		var err error
 		deviceID, scope, err = enrollRegistryDevice(ctx, harness)
 		Expect(err).NotTo(HaveOccurred())
@@ -35,10 +33,9 @@ var _ = Describe("Registry configuration during preparation and rollback", Label
 		Expect(harness.PathDoesNotExistOnDevice(marker)).To(Succeed())
 
 		By("Preparing an uncached private workload and an update window that has already closed")
-		image, err := publishRegistryImage(ctx, GinkgoT().TempDir(), registry, scope+"/gated", registry.URL+"/"+workloadBase, scope, "sleep", "3600")
+		image, err := publishRegistryWorkload(ctx, scope+"/gated")
 		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(image.remove, registry.URL)
-		Expect(image.checkAbsent(harness)).To(Succeed())
+		Expect(harness.PodmanImageExistsOnVM(rootUser, image.reference())).To(BeFalse())
 		endpoint := registry.Authenticated
 		Expect(image.checkFixtureCredentials(harness, endpoint)).To(Succeed())
 		Expect(createRegistryRepository(harness, "gated-"+harness.GetTestIDFromContext(), scope, endpoint.HostPort,
@@ -48,11 +45,8 @@ var _ = Describe("Registry configuration during preparation and rollback", Label
 		config, err := util.BuildInlineConfigSpec("pending-config", marker, "pending update\n", rootUser)
 		Expect(err).NotTo(HaveOccurred())
 
-		out, err := harness.VM.RunSSHContext(ctx, []string{"date", "-u", "+%s"}, nil)
+		guestNow, err := registryGuestTime(ctx, harness)
 		Expect(err).NotTo(HaveOccurred())
-		seconds, err := strconv.ParseInt(strings.TrimSpace(out.String()), 10, 64)
-		Expect(err).NotTo(HaveOccurred())
-		guestNow := time.Unix(seconds, 0).UTC()
 		Expect(time.Now()).To(BeTemporally("~", guestNow, util.TIMEOUT), "guest clock must agree with registry observation time")
 		yesterday := guestNow.AddDate(0, 0, -1)
 		schedule := v1beta1.UpdateSchedule{
@@ -61,27 +55,15 @@ var _ = Describe("Registry configuration during preparation and rollback", Label
 
 		By("Assigning the workload and sentinel with downloads open but application held")
 		since := time.Now()
-		Expect(harness.UpdateDeviceWithRetries(deviceID, func(device *v1beta1.Device) {
-			setRegistryApps(app)(device)
-			e2e.SetDeviceConfig(config)(device)
-			device.Spec.UpdatePolicy = &v1beta1.DeviceUpdatePolicySpec{UpdateSchedule: &schedule}
-		})).To(Succeed())
+		update := registryDeviceUpdate{apps: []v1beta1.ApplicationProviderSpec{app}, config: config, schedule: &schedule}
+		Expect(harness.UpdateDeviceWithRetries(deviceID, update.apply)).To(Succeed())
 
 		By("Verifying the ready rendered version has prefetched the private image without applying the update")
-		harness.WaitForDeviceContents(deviceID, "the fresh version is ReadyToUpdate", func(device *v1beta1.Device) bool {
-			desired, err := strconv.Atoi(device.Version())
-			if err != nil || desired <= baseline || device.Status == nil {
-				return false
-			}
-			condition := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceUpdating)
-			return condition != nil && condition.Status == v1beta1.ConditionStatusTrue && condition.Reason == string(v1beta1.UpdateStateReadyToUpdate) &&
-				strings.HasSuffix(condition.Message, "renderedVersion: "+device.Version())
-		}, util.TIMEOUT_5M)
-		Expect(image.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.Username, "https")).To(Succeed())
-		_, err = harness.RunShellAsUserOnVM(rootUser, "podman image exists '"+image.reference()+"'")
-		Expect(err).NotTo(HaveOccurred(), "the prefetched image must be in the guest cache")
+		Expect(waitForRegistryDeviceStatus(ctx, harness, deviceID, "a fresh version ready to update", registryReadyToUpdate(baseline))).To(Succeed())
+		Expect(image.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.Username, registryHTTPS)).To(Succeed())
+		Expect(harness.PodmanImageExistsOnVM(rootUser, image.reference())).To(BeTrue(), "the prefetched image must be in the guest cache")
 		Expect(harness.PathDoesNotExistOnDevice(marker)).To(Succeed())
-		Expect(runningRegistryContainers(harness, image)).To(BeEmpty(), "the prefetched workload must not be running")
+		Expect(harness.RunningPodmanContainerIDsOnVM(rootUser, image.reference())).To(BeEmpty(), "the prefetched workload must not be running")
 		device, err := harness.GetDevice(deviceID)
 		Expect(err).NotTo(HaveOccurred())
 		applied, err := e2e.GetRenderedVersion(device)
@@ -101,7 +83,7 @@ var _ = Describe("Registry configuration during preparation and rollback", Label
 		since := time.Now()
 		Expect(harness.SetDeviceApplications(deviceID, &[]v1beta1.ApplicationProviderSpec{app})).To(Succeed())
 		Expect(harness.WaitForApplicationStatus(deviceID, name, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)).To(Succeed())
-		Expect(committedImage.checkPull(ctx, committedEndpoint.RegistryEndpoint, since, "", "https")).To(Succeed())
+		Expect(committedImage.checkPull(ctx, committedEndpoint.RegistryEndpoint, since, "", registryHTTPS)).To(Succeed())
 		Expect(checkDeliveredRegistryCA(ctx, harness, committedEndpoint)).To(Succeed())
 		baseline, err := harness.GetCurrentDeviceRenderedVersion(deviceID)
 		Expect(err).NotTo(HaveOccurred())
@@ -120,21 +102,12 @@ var _ = Describe("Registry configuration during preparation and rollback", Label
 
 		By("Requesting the fresh image together with the ordinary configuration write that must fail")
 		since = time.Now()
-		Expect(harness.UpdateDeviceWithRetries(deviceID, func(device *v1beta1.Device) {
-			setRegistryApps(app)(device)
-			e2e.SetDeviceConfig(config)(device)
-		})).To(Succeed())
-		harness.WaitForDeviceContents(deviceID, "terminal rollback after the intended config write failed", func(device *v1beta1.Device) bool {
-			if device.Status == nil || lo.FromPtr(device.Status.UpdateContext) != v1beta1.DeviceUpdateContextRollbackCompleted {
-				return false
-			}
-			condition := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceUpdating)
-			return condition != nil && condition.Status == v1beta1.ConditionStatusFalse && condition.Reason == string(v1beta1.UpdateStateError) &&
-				strings.Contains(condition.Message, "config failed for "+blockedFile)
-		}, util.TIMEOUT_5M)
+		update := registryDeviceUpdate{apps: []v1beta1.ApplicationProviderSpec{app}, config: config}
+		Expect(harness.UpdateDeviceWithRetries(deviceID, update.apply)).To(Succeed())
+		Expect(waitForRegistryDeviceStatus(ctx, harness, deviceID, "rollback after the config write failed", registryRolledBackConfigWrite(blockedFile))).To(Succeed())
 
 		By("Proving fresh HTTPS prefetch preceded failure, and verifying both the rollback and trust cleanup")
-		Expect(provisionalImage.checkPull(ctx, provisionalEndpoint.RegistryEndpoint, since, "", "https")).To(Succeed())
+		Expect(provisionalImage.checkPull(ctx, provisionalEndpoint.RegistryEndpoint, since, "", registryHTTPS)).To(Succeed())
 		device, err := harness.GetDevice(deviceID)
 		Expect(err).NotTo(HaveOccurred())
 		desired, err := strconv.Atoi(device.Version())
@@ -143,14 +116,61 @@ var _ = Describe("Registry configuration during preparation and rollback", Label
 		applied, err := e2e.GetRenderedVersion(device)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(applied).To(Equal(baseline))
-		Eventually(ctx, runningRegistryContainers).WithArguments(harness, committedImage).
+		Eventually(ctx, harness.RunningPodmanContainerIDsOnVM).WithArguments(rootUser, committedImage.reference()).
 			WithTimeout(util.TIMEOUT).WithPolling(util.POLLING).ShouldNot(BeEmpty())
-		Expect(runningRegistryContainers(harness, provisionalImage)).To(BeEmpty())
+		Expect(harness.RunningPodmanContainerIDsOnVM(rootUser, provisionalImage.reference())).To(BeEmpty())
 		Expect(checkDeliveredRegistryCA(ctx, harness, committedEndpoint)).To(Succeed())
 		Expect(harness.PathDoesNotExistOnDevice(registryCAPath(provisionalEndpoint.HostPort))).To(Succeed())
 		Expect(harness.PathDoesNotExistOnDevice(blockedFile)).To(Succeed())
 	})
 })
+
+// registryGuestTime reads the guest clock for the application schedule and registry observation window.
+func registryGuestTime(ctx SpecContext, harness *e2e.Harness) (time.Time, error) {
+	out, err := harness.VM.RunSSHContext(ctx, []string{"date", "-u", "+%s"}, nil)
+	if err != nil {
+		return time.Time{}, err
+	}
+	seconds, err := strconv.ParseInt(strings.TrimSpace(out.String()), 10, 64)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("parse guest time: %w", err)
+	}
+	return time.Unix(seconds, 0).UTC(), nil
+}
+
+// registryReadyToUpdate checks for a fresh rendered version held at ReadyToUpdate.
+func registryReadyToUpdate(baseline int) func(*v1beta1.Device) error {
+	return func(device *v1beta1.Device) error {
+		desired, err := strconv.Atoi(device.Version())
+		if err != nil {
+			return fmt.Errorf("parse desired version: %w", err)
+		}
+		if desired <= baseline {
+			return fmt.Errorf("desired version %d has not advanced past %d", desired, baseline)
+		}
+		condition := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceUpdating)
+		if condition == nil || condition.Status != v1beta1.ConditionStatusTrue || condition.Reason != string(v1beta1.UpdateStateReadyToUpdate) ||
+			!strings.HasSuffix(condition.Message, "renderedVersion: "+device.Version()) {
+			return fmt.Errorf("desired version %d has not reported ReadyToUpdate", desired)
+		}
+		return nil
+	}
+}
+
+// registryRolledBackConfigWrite checks that the intended config fault triggered a complete rollback.
+func registryRolledBackConfigWrite(path string) func(*v1beta1.Device) error {
+	return func(device *v1beta1.Device) error {
+		if updateContext := lo.FromPtr(device.Status.UpdateContext); updateContext != v1beta1.DeviceUpdateContextRollbackCompleted {
+			return fmt.Errorf("update context %q, want %q", updateContext, v1beta1.DeviceUpdateContextRollbackCompleted)
+		}
+		condition := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceUpdating)
+		if condition == nil || condition.Status != v1beta1.ConditionStatusFalse || condition.Reason != string(v1beta1.UpdateStateError) ||
+			!strings.Contains(condition.Message, "config failed for "+path) {
+			return fmt.Errorf("rollback has not reported a config write failure for %s", path)
+		}
+		return nil
+	}
+}
 
 // rollbackRegistryFixture creates an uncached image and an endpoint that requires its own CA.
 func rollbackRegistryFixture(ctx SpecContext, harness *e2e.Harness, repository, name string) (endpoint auxiliary.AnonymousEndpoint, image registryImage, err error) {
@@ -159,23 +179,23 @@ func rollbackRegistryFixture(ctx SpecContext, harness *e2e.Harness, repository, 
 		return endpoint, image, err
 	}
 	DeferCleanup(endpoint.Terminate)
-	if err := probeRegistry(ctx, harness, "https://"+endpoint.HostPort, curlCertificateVerifyError, ""); err != nil {
-		return endpoint, image, err
-	}
-	if err := probeRegistry(ctx, harness, "https://"+endpoint.HostPort, 0, "200", "--insecure"); err != nil {
+	if err := checkInitialRegistryTransport(ctx, harness, endpoint.HostPort, registryHTTPS); err != nil {
 		return endpoint, image, err
 	}
 	if err := harness.PathDoesNotExistOnDevice(registryCAPath(endpoint.HostPort)); err != nil {
 		return endpoint, image, err
 	}
-	image, err = publishRegistryImage(ctx, GinkgoT().TempDir(), registry, repository, registry.URL+"/"+workloadBase, repository, "sleep", "3600")
+	image, err = publishRegistryWorkload(ctx, repository)
 	if err != nil {
 		return endpoint, image, err
 	}
-	DeferCleanup(image.remove, registry.URL)
 	image.endpoint = endpoint.HostPort
-	if err := image.checkAbsent(harness); err != nil {
+	present, err := harness.PodmanImageExistsOnVM(rootUser, image.reference())
+	if err != nil {
 		return endpoint, image, err
+	}
+	if present {
+		return endpoint, image, fmt.Errorf("fixture %s is already in guest storage", image.reference())
 	}
 	err = createOCIRegistryRepository(harness, name+"-"+harness.GetTestIDFromContext(), v1beta1.OciRepoSpec{
 		Registry: endpoint.HostPort, Repository: &repository, AccessMode: lo.ToPtr(v1beta1.Read), Scheme: lo.ToPtr(v1beta1.Https),
@@ -213,10 +233,4 @@ func mountReadOnlyConfigDir(ctx SpecContext, harness *e2e.Harness) (string, erro
 		return "", fmt.Errorf("config fixture mount %s must be read-only, got %s", dir, out.String())
 	}
 	return dir, nil
-}
-
-// runningRegistryContainers lists the guest's running container IDs for the pinned fixture image.
-func runningRegistryContainers(harness *e2e.Harness, image registryImage) (string, error) {
-	out, err := harness.RunShellAsUserOnVM(rootUser, "podman ps -q --filter 'ancestor="+image.reference()+"'")
-	return strings.TrimSpace(out), err
 }

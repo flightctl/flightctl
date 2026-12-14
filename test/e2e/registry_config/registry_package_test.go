@@ -1,6 +1,7 @@
 package registry_config_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -24,12 +25,15 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+const (
+	nestedSSHHost = "127.0.0.1"
+	nestedSSHPort = "2222"
+)
+
 var _ = Describe("Registry configuration for VM and Quadlet applications", Label(registryLabel, "agent"), func() {
-	var harness *e2e.Harness
 	var deviceID, scope string
 
 	BeforeEach(func(ctx SpecContext) {
-		harness = e2e.GetWorkerHarness()
 		var err error
 		deviceID, scope, err = enrollRegistryDevice(ctx, harness)
 		Expect(err).NotTo(HaveOccurred())
@@ -42,9 +46,8 @@ var _ = Describe("Registry configuration for VM and Quadlet applications", Label
 		By("Publishing a private launcher with a spec-specific layer")
 		launcher, err := publishRegistryImage(ctx, GinkgoT().TempDir(), registry, scope+"/launcher", config.DefaultVirtLauncherImage, scope)
 		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(launcher.remove, registry.URL)
 		endpoint := registry.Authenticated
-		Expect(launcher.checkAbsent(harness)).To(Succeed())
+		Expect(harness.PodmanImageExistsOnVM(rootUser, launcher.reference())).To(BeFalse())
 		Expect(launcher.checkFixtureCredentials(harness, endpoint)).To(Succeed())
 		Expect(createRegistryRepository(harness, "launcher-"+harness.GetTestIDFromContext(), scope, endpoint.HostPort, endpoint.Username, endpoint.Password, v1beta1.Read, true)).To(Succeed())
 
@@ -63,18 +66,13 @@ var _ = Describe("Registry configuration for VM and Quadlet applications", Label
 		Expect(harness.SetDeviceApplications(deviceID, &[]v1beta1.ApplicationProviderSpec{app})).To(Succeed())
 
 		By("Confirming the launcher download and the nested VM's SSH response")
-		Expect(launcher.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.Username, "https")).To(Succeed())
+		Expect(launcher.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.Username, registryHTTPS)).To(Succeed())
 		Expect(harness.WaitForApplicationStatus(deviceID, name, v1beta1.ApplicationStatusRunning, util.LONG_TIMEOUT, util.POLLING)).To(Succeed())
 		Expect(harness.WaitForApplicationSummary(deviceID, util.LONG_TIMEOUT, util.POLLING, v1beta1.ApplicationsSummaryStatusHealthy)).To(Succeed())
-		containers, err := harness.VM.RunSSH([]string{"sudo", "podman", "ps", "--filter", "ancestor=" + launcher.reference(), "--quiet"}, nil)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(strings.Fields(containers.String())).NotTo(BeEmpty(), "the guest must be running the selected launcher digest")
-		// The forwarded port returns a host key once the nested guest's sshd is ready.
-		Eventually(ctx, func(g Gomega) {
-			out, err := harness.VM.RunSSH([]string{"ssh-keyscan", "-t", "ed25519", "-p", "2222", "127.0.0.1"}, nil)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(out.String()).To(ContainSubstring("[127.0.0.1]:2222 ssh-ed25519 "))
-		}, util.LONG_TIMEOUT, util.POLLING).Should(Succeed())
+		Expect(harness.RunningPodmanContainerIDsOnVM(rootUser, launcher.reference())).NotTo(BeEmpty(), "the guest must be running the selected launcher digest")
+		Eventually(ctx, scanNestedSSHHostKey).WithArguments(harness).
+			WithTimeout(util.LONG_TIMEOUT).WithPolling(util.POLLING).
+			Should(ContainSubstring("[" + nestedSSHHost + "]:" + nestedSSHPort + " ssh-ed25519 "))
 
 		By("Removing the VM workload before restoring the worker configuration")
 		Expect(harness.SetDeviceApplications(deviceID, &[]v1beta1.ApplicationProviderSpec{})).To(Succeed())
@@ -100,17 +98,15 @@ WantedBy=default.target
 		Expect(os.WriteFile(filepath.Join(dir, "worker.container"), []byte(unit), 0600)).To(Succeed())
 		packageRepository := scope + "/package"
 		Expect(auxiliary.PublishQuadletApp(ctx, registry.URL+"/"+packageRepository+":"+fixtureTag, dir)).To(Succeed())
-		pkg, err := readRegistryFixture(ctx, registry, packageRepository)
+		pkg, err := trackRegistryFixture(ctx, registry, packageRepository)
 		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(pkg.remove, registry.URL)
 
 		volumeDir := GinkgoT().TempDir()
 		Expect(os.WriteFile(filepath.Join(volumeDir, markerName), []byte(scope), 0600)).To(Succeed())
 		volumeRepository := scope + "/artifact-volume"
 		Expect(auxiliary.PublishQuadletVolume(ctx, registry.URL+"/"+volumeRepository+":"+fixtureTag, volumeDir)).To(Succeed())
-		volume, err := readRegistryFixture(ctx, registry, volumeRepository)
+		volume, err := trackRegistryFixture(ctx, registry, volumeRepository)
 		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(volume.remove, registry.URL)
 		endpoint := registry.Authenticated
 		fixtures := []registryImage{pkg, volume}
 		for _, fixture := range fixtures {
@@ -128,14 +124,7 @@ WantedBy=default.target
 		Expect(harness.StopFlightCtlAgent()).To(Succeed())
 		renderStart := time.Now()
 		Expect(harness.UpdateDevice(deviceID, setRegistryApps(app))).To(Succeed())
-		harness.WaitForDeviceContents(deviceID, "Quadlet application rendered with the agent stopped", func(device *v1beta1.Device) bool {
-			if device == nil || device.Status == nil {
-				return false
-			}
-			desired, err := strconv.Atoi(device.Version())
-			valid := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceSpecValid)
-			return err == nil && desired >= nextVersion && valid != nil && valid.Status == v1beta1.ConditionStatusTrue
-		}, e2e.TIMEOUT)
+		Expect(waitForRegistryDeviceStatus(ctx, harness, deviceID, "Quadlet application rendered with the agent stopped", registryRenderAtLeast(nextVersion))).To(Succeed())
 		for _, fixture := range fixtures {
 			requests, err := endpoint.Requests(ctx, fixture.repository, renderStart)
 			Expect(err).NotTo(HaveOccurred())
@@ -158,13 +147,39 @@ WantedBy=default.target
 		Expect(err).NotTo(HaveOccurred())
 		for _, fixture := range fixtures {
 			Expect(artifactIDs).To(ContainElement(digest.Digest(fixture.manifest).Encoded()))
-			Expect(fixture.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.Username, "https")).To(Succeed())
+			Expect(fixture.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.Username, registryHTTPS)).To(Succeed())
 		}
 		marker, err := runningVolumeMarker(harness, workload)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(marker).To(Equal(scope))
 	})
 })
+
+// scanNestedSSHHostKey reads the host key offered on the nested guest's forwarded SSH port.
+func scanNestedSSHHostKey(ctx context.Context, harness *e2e.Harness) (string, error) {
+	out, err := harness.VM.RunSSHContext(ctx, []string{"ssh-keyscan", "-t", "ed25519", "-p", nestedSSHPort, nestedSSHHost}, nil)
+	if err != nil {
+		return "", err
+	}
+	return out.String(), nil
+}
+
+// registryRenderAtLeast checks that the desired spec rendered successfully at or beyond the requested version.
+func registryRenderAtLeast(nextVersion int) func(*v1beta1.Device) error {
+	return func(device *v1beta1.Device) error {
+		desired, err := strconv.Atoi(device.Version())
+		if err != nil {
+			return fmt.Errorf("parse desired version: %w", err)
+		}
+		if desired < nextVersion {
+			return fmt.Errorf("desired version %d, want at least %d", desired, nextVersion)
+		}
+		if !e2e.ConditionStatusExists(device.Status.Conditions, v1beta1.ConditionTypeDeviceSpecValid, v1beta1.ConditionStatusTrue) {
+			return fmt.Errorf("desired version %d has not rendered successfully", desired)
+		}
+		return nil
+	}
+}
 
 // configureVMLauncher overrides launcher selection for the active renderers and restores it after the spec.
 func configureVMLauncher(ref string) error {

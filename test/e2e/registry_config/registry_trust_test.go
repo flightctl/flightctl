@@ -4,10 +4,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
+	"strconv"
 	"time"
 
 	"github.com/containers/image/v5/pkg/sysregistriesv2"
@@ -30,11 +31,9 @@ const (
 )
 
 var _ = Describe("Registry trust and transport", Label(registryLabel, "agent"), func() {
-	var harness *e2e.Harness
 	var deviceID, scope string
 
 	BeforeEach(func(ctx SpecContext) {
-		harness = e2e.GetWorkerHarness()
 		var err error
 		deviceID, scope, err = enrollRegistryDevice(ctx, harness)
 		Expect(err).NotTo(HaveOccurred())
@@ -47,9 +46,9 @@ var _ = Describe("Registry trust and transport", Label(registryLabel, "agent"), 
 			endpoint     auxiliary.AnonymousEndpoint
 			image        registryImage
 		}{
-			{name: "custom-ca", scheme: "https", deliverCA: true},
-			{name: "insecure-tls", scheme: "https"},
-			{name: "insecure-http", scheme: "http"},
+			{name: "custom-ca", scheme: registryHTTPS, deliverCA: true},
+			{name: "insecure-tls", scheme: registryHTTPS},
+			{name: "insecure-http", scheme: registryHTTP},
 		}
 
 		By("Starting scoped listeners and probing each one without changing guest trust")
@@ -58,27 +57,19 @@ var _ = Describe("Registry trust and transport", Label(registryLabel, "agent"), 
 		var insecureEndpoints []string
 		for i := range cases {
 			tc := &cases[i]
-			useTLS := tc.scheme == "https"
-			endpoint, err := registry.StartAnonymousEndpoint(ctx, useTLS)
+			endpoint, err := registry.StartAnonymousEndpoint(ctx, tc.scheme == registryHTTPS)
 			Expect(err).NotTo(HaveOccurred(), "start the %s registry listener", tc.name)
 			DeferCleanup(endpoint.Terminate)
 			tc.endpoint = endpoint
 			Expect(harness.PathDoesNotExistOnDevice(registryCAPath(endpoint.HostPort))).To(Succeed())
-			if useTLS {
-				Expect(probeRegistry(ctx, harness, "https://"+endpoint.HostPort, curlCertificateVerifyError, "")).To(Succeed())
-				Expect(probeRegistry(ctx, harness, "https://"+endpoint.HostPort, 0, "200", "--insecure")).To(Succeed())
-			} else {
-				Expect(probeRegistry(ctx, harness, "https://"+endpoint.HostPort, curlTLSHandshakeFailure, "")).To(Succeed())
-				Expect(probeRegistry(ctx, harness, "http://"+endpoint.HostPort, 0, "200")).To(Succeed())
-			}
+			Expect(checkInitialRegistryTransport(ctx, harness, endpoint.HostPort, tc.scheme)).To(Succeed())
 
 			repository := scope + "/" + tc.name
-			image, err := publishRegistryImage(ctx, GinkgoT().TempDir(), registry, repository, registry.URL+"/"+workloadBase, repository, "sleep", "3600")
+			image, err := publishRegistryWorkload(ctx, repository)
 			Expect(err).NotTo(HaveOccurred())
-			DeferCleanup(image.remove, registry.URL)
 			image.endpoint = endpoint.HostPort
 			tc.image = image
-			Expect(image.checkAbsent(harness)).To(Succeed())
+			Expect(harness.PodmanImageExistsOnVM(rootUser, image.reference())).To(BeFalse())
 			spec := v1beta1.OciRepoSpec{
 				Registry: endpoint.HostPort, Repository: &repository, AccessMode: lo.ToPtr(v1beta1.Read),
 				Scheme: lo.ToPtr(v1beta1.Https), SkipServerVerification: lo.ToPtr(!tc.deliverCA), DevicePullAccess: lo.ToPtr(true),
@@ -105,8 +96,9 @@ var _ = Describe("Registry trust and transport", Label(registryLabel, "agent"), 
 			caPath := registryCAPath(tc.endpoint.HostPort)
 			if tc.deliverCA {
 				Expect(checkDeliveredRegistryCA(ctx, harness, tc.endpoint)).To(Succeed())
-				Expect(probeRegistry(ctx, harness, "https://"+tc.endpoint.HostPort, curlCertificateVerifyError, "")).To(Succeed())
-				Expect(probeRegistry(ctx, harness, "https://"+tc.endpoint.HostPort, 0, "200", "--cacert", caPath)).To(Succeed())
+				url := registryHTTPS + "://" + tc.endpoint.HostPort
+				Expect(probeRegistry(ctx, harness, url, curlCertificateVerifyError, 0)).To(Succeed())
+				Expect(probeRegistry(ctx, harness, url, 0, http.StatusOK, "--cacert", caPath)).To(Succeed())
 			} else {
 				Expect(harness.PathDoesNotExistOnDevice(caPath)).To(Succeed())
 			}
@@ -125,7 +117,7 @@ var _ = Describe("Registry trust and transport", Label(registryLabel, "agent"), 
 		Expect(harness.PathDoesNotExistOnDevice(consts.ContainersPolicyAggregatePath)).To(Succeed())
 
 		By("Establishing generated insecure policy and auth on a TLS endpoint the guest already trusts")
-		Expect(probeRegistry(ctx, harness, "https://"+endpoint.HostPort, 0, "401")).To(Succeed())
+		Expect(probeRegistry(ctx, harness, registryHTTPS+"://"+endpoint.HostPort, 0, http.StatusUnauthorized)).To(Succeed())
 		auth, err := dockerRegistryAuth(endpoint.Username, endpoint.Password)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(createOCIRegistryRepository(harness, "policy-"+harness.GetTestIDFromContext(), v1beta1.OciRepoSpec{
@@ -135,10 +127,9 @@ var _ = Describe("Registry trust and transport", Label(registryLabel, "agent"), 
 
 		for _, phase := range []string{"generated", "authored"} {
 			repository := scope + "/" + phase
-			image, err := publishRegistryImage(ctx, GinkgoT().TempDir(), registry, repository, registry.URL+"/"+workloadBase, repository, "sleep", "3600")
+			image, err := publishRegistryWorkload(ctx, repository)
 			Expect(err).NotTo(HaveOccurred())
-			DeferCleanup(image.remove, registry.URL)
-			Expect(image.checkAbsent(harness)).To(Succeed())
+			Expect(harness.PodmanImageExistsOnVM(rootUser, image.reference())).To(BeFalse())
 			app, err := e2e.NewContainerApplicationSpec(appName, image.reference(), nil, nil, nil, nil)
 			Expect(err).NotTo(HaveOccurred())
 			update := setRegistryApps(app)
@@ -146,18 +137,14 @@ var _ = Describe("Registry trust and transport", Label(registryLabel, "agent"), 
 				By("Adding an unrelated authored drop-in and updating to a fresh digest in the same Repository scope")
 				config, err := util.BuildInlineConfigSpec("registry-policy", authoredPath, authoredPolicy, rootUser)
 				Expect(err).NotTo(HaveOccurred())
-				update = func(device *v1beta1.Device) {
-					setRegistryApps(app)(device)
-					device.Spec.Config = &[]v1beta1.ConfigProviderSpec{config}
-				}
+				authoredUpdate := registryDeviceUpdate{apps: []v1beta1.ApplicationProviderSpec{app}, config: config}
+				update = authoredUpdate.apply
 			}
 			since := time.Now()
 			Expect(harness.UpdateDeviceAndWaitForVersion(deviceID, update)).To(Succeed())
 			Expect(harness.WaitForApplicationStatus(deviceID, appName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)).To(Succeed())
-			Expect(image.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.Username, "https")).To(Succeed())
-			out, err := harness.RunShellAsUserOnVM(rootUser, "podman ps -q --filter 'ancestor="+image.reference()+"'")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(strings.TrimSpace(out)).NotTo(BeEmpty(), "the app should run the new image")
+			Expect(image.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.Username, registryHTTPS)).To(Succeed())
+			Expect(harness.RunningPodmanContainerIDsOnVM(rootUser, image.reference())).NotTo(BeEmpty(), "the app should run the new image")
 			Expect(harness.PathExistsOnDevice(authFile)).To(Succeed(), "generated auth should remain independent of policy")
 			if phase == "generated" {
 				configuredEndpoints, err := insecurePolicyEndpoints(ctx, harness)
@@ -198,8 +185,24 @@ func checkDeliveredRegistryCA(ctx SpecContext, harness *e2e.Harness, endpoint au
 	return nil
 }
 
+// checkInitialRegistryTransport confirms that the anonymous listener is reachable but requires the intended policy.
+func checkInitialRegistryTransport(ctx SpecContext, harness *e2e.Harness, endpoint, scheme string) error {
+	httpsURL := registryHTTPS + "://" + endpoint
+	if scheme == registryHTTPS {
+		if err := probeRegistry(ctx, harness, httpsURL, curlCertificateVerifyError, 0); err != nil {
+			return err
+		}
+		return probeRegistry(ctx, harness, httpsURL, 0, http.StatusOK, "--insecure")
+	}
+	if err := probeRegistry(ctx, harness, httpsURL, curlTLSHandshakeFailure, 0); err != nil {
+		return err
+	}
+	return probeRegistry(ctx, harness, registryHTTP+"://"+endpoint, 0, http.StatusOK)
+}
+
 // probeRegistry checks transport using only /v2/, leaving the image cache untouched.
-func probeRegistry(ctx SpecContext, harness *e2e.Harness, url string, exitCode int, statusCode string, options ...string) error {
+// The expected HTTP status is used only when curl should exit successfully.
+func probeRegistry(ctx SpecContext, harness *e2e.Harness, url string, exitCode, statusCode int, options ...string) error {
 	args := []string{"sudo", "curl", "-q", "--silent", "--show-error", "--noproxy", "'*'", "--max-time", "10", "--output", "/dev/null", "--write-out", "'%{http_code}'"}
 	args = append(args, options...)
 	out, err := harness.VM.RunSSHContext(ctx, append(args, "'"+url+"/v2/'"), nil)
@@ -207,8 +210,8 @@ func probeRegistry(ctx SpecContext, harness *e2e.Harness, url string, exitCode i
 		if err != nil {
 			return err
 		}
-		if out.String() != statusCode {
-			return fmt.Errorf("registry %s returned HTTP %s, want %s", url, out.String(), statusCode)
+		if out.String() != strconv.Itoa(statusCode) {
+			return fmt.Errorf("registry %s returned HTTP %q, want %d", url, out.String(), statusCode)
 		}
 		return nil
 	}
