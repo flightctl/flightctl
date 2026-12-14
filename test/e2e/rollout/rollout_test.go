@@ -1063,44 +1063,68 @@ func (tc *TestContext) getCurrentBatchNumber(ctx context.Context, fleetName stri
 
 func waitForSelectedDeviceRender(harness *e2e.Harness, fleetName string) time.Time {
 	var renderedAt time.Time
+	var lastErr error
 	Eventually(func() bool {
 		selected, err := harness.GetSelectedDevicesForBatch(fleetName)
-		if err != nil || len(selected) == 0 {
+		if err != nil {
+			lastErr = fmt.Errorf("get selected devices: %w", err)
+			return false
+		}
+		if len(selected) == 0 {
+			lastErr = fmt.Errorf("no devices selected for the current batch")
 			return false
 		}
 		fleet, err := harness.GetFleet(fleetName)
-		if err != nil || fleet.Metadata.Annotations == nil {
+		if err != nil {
+			lastErr = fmt.Errorf("get fleet: %w", err)
+			return false
+		}
+		if fleet.Metadata.Annotations == nil {
+			lastErr = fmt.Errorf("fleet annotations are nil")
 			return false
 		}
 		templateVersion, ok := (*fleet.Metadata.Annotations)[api.FleetAnnotationTemplateVersion]
 		if !ok || templateVersion == "" {
+			lastErr = fmt.Errorf("fleet template version annotation is missing")
 			return false
 		}
 
 		orgID, err := harness.GetOrganizationID()
 		if err != nil {
+			lastErr = fmt.Errorf("get organization ID: %w", err)
 			return false
 		}
 		for _, device := range selected {
 			if device == nil || device.Metadata.Name == nil || device.Metadata.Annotations == nil {
+				lastErr = fmt.Errorf("selected device is missing its name or annotations")
 				continue
 			}
 			if (*device.Metadata.Annotations)[api.DeviceAnnotationRenderedTemplateVersion] != templateVersion {
+				lastErr = fmt.Errorf("selected device has not rendered template version %s", templateVersion)
 				continue
 			}
-			query := "SELECT EXTRACT(EPOCH FROM render_timestamp) FROM devices WHERE org_id = $1 AND name = $2"
+			query := "SELECT EXTRACT(EPOCH FROM render_timestamp)::text FROM devices WHERE org_id = $1 AND name = $2"
 			result, queryErr := infra.QueryDBWithParams(setup.GetDefaultProviders(), query, orgID, *device.Metadata.Name)
 			if queryErr != nil {
+				lastErr = fmt.Errorf("query render timestamp for device %s: %w", *device.Metadata.Name, queryErr)
 				return false
 			}
 			seconds, parseErr := strconv.ParseFloat(strings.TrimSpace(result), 64)
-			if parseErr != nil || seconds <= 0 {
+			if parseErr != nil {
+				lastErr = fmt.Errorf("parse render timestamp %q: %w", strings.TrimSpace(result), parseErr)
+				return false
+			}
+			if seconds <= 0 {
+				lastErr = fmt.Errorf("render timestamp %q is not positive", strings.TrimSpace(result))
 				return false
 			}
 			renderedAt = time.Unix(0, int64(seconds*float64(time.Second))).UTC()
 			return true
 		}
+		if lastErr == nil {
+			lastErr = fmt.Errorf("no selected device matched the rendered template version")
+		}
 		return false
-	}, LONGTIMEOUT, POLLING).Should(BeTrue(), "selected device was not rendered for fleet %s", fleetName)
+	}, LONGTIMEOUT, POLLING).Should(BeTrue(), "selected device was not rendered for fleet %s: %v", fleetName, lastErr)
 	return renderedAt
 }

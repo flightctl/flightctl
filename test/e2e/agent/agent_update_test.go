@@ -636,7 +636,7 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 
 			timeZone := v1beta1.TimeZone("UTC")
 			previous := deviceNow.UTC().Add(-24 * time.Hour)
-			recurringAt := v1beta1.CronExpression(fmt.Sprintf("0 0 %d %d *", previous.Day(), int(previous.Month())))
+			recurringAt := fmt.Sprintf("0 0 %d %d *", previous.Day(), int(previous.Month()))
 			firstWindow, err := oneTimeWindowAt(deviceNow.Add(-5*time.Minute), "30m", nil)
 			Expect(err).NotTo(HaveOccurred())
 			overlappingWindow, err := oneTimeWindowAt(deviceNow.Add(5*time.Minute), "30m", nil)
@@ -819,23 +819,18 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			Expect(blockedDevice.Status.Config.RenderedVersion).To(Equal(strconv.Itoa(currentVersion)))
 		})
 
-		It("When download is admitted before update it should continue independently after the download window closes", Label("agent", "slow"), func() {
+		It("When download is admitted before update it should continue independently after the download window closes", Label("agent", "slow", "clock"), func() {
 			harness := e2e.GetWorkerHarness()
-			stdout, err := harness.VM.RunSSH([]string{"date", "-u", "-Iseconds"}, nil)
-			Expect(err).NotTo(HaveOccurred())
-			deviceNow, err := time.Parse(time.RFC3339, strings.TrimSpace(stdout.String()))
+			deviceNow, err := readDeviceClock(harness)
 			Expect(err).NotTo(HaveOccurred())
 
 			timeZone := v1beta1.TimeZone("UTC")
-			window := func(start time.Time, duration v1beta1.Duration) v1beta1.OneTimeWindow {
-				return v1beta1.OneTimeWindow{
-					Date:               start.Format("2006-01-02"),
-					StartTime:          start.Format("15:04"),
-					StartGraceDuration: duration,
-				}
-			}
-			downloadActive := window(deviceNow.Add(-1*time.Minute), "2m")
-			updateFuture := window(deviceNow.Add(3*time.Minute), "30m")
+			windowStart := deviceNow.UTC().Truncate(time.Minute).Add(2 * time.Minute)
+			downloadActive, err := oneTimeWindowAt(windowStart, "1m", nil)
+			Expect(err).NotTo(HaveOccurred())
+			updateStart := windowStart.Add(3 * time.Minute)
+			updateFuture, err := oneTimeWindowAt(updateStart, "30m", nil)
+			Expect(err).NotTo(HaveOccurred())
 
 			oneTimeSchedule := func(oneTimeWindow v1beta1.OneTimeWindow) *v1beta1.UpdateSchedule {
 				return &v1beta1.UpdateSchedule{
@@ -843,6 +838,9 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 					OneTimeWindows: &[]v1beta1.OneTimeWindow{oneTimeWindow},
 				}
 			}
+
+			registerDeviceClockCleanup(harness)
+			Expect(setDeviceClock(harness, windowStart.Add(-time.Minute))).To(Succeed())
 
 			currentVersion, err := harness.GetCurrentDeviceRenderedVersion(deviceId)
 			Expect(err).NotTo(HaveOccurred())
@@ -861,6 +859,8 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			})
 			Expect(err).NotTo(HaveOccurred())
 
+			By("opening the download window")
+			Expect(setDeviceClock(harness, windowStart)).To(Succeed())
 			harness.WaitForDeviceContents(deviceId, "download should complete while update remains blocked", func(device *v1beta1.Device) bool {
 				if device == nil || device.Status == nil || device.Status.Config.RenderedVersion != strconv.Itoa(currentVersion) {
 					return false
@@ -871,7 +871,20 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 					condition.Reason == string(v1beta1.UpdateStateReadyToUpdate)
 			}, TIMEOUT)
 
-			By("waiting for the update window after the download window closes")
+			By("closing the download window while keeping the update window closed")
+			Expect(setDeviceClock(harness, windowStart.Add(2*time.Minute))).To(Succeed())
+			harness.WaitForDeviceContents(deviceId, "download should remain admitted after its window closes", func(device *v1beta1.Device) bool {
+				if device == nil || device.Status == nil || device.Status.Config.RenderedVersion != strconv.Itoa(currentVersion) {
+					return false
+				}
+				condition := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceUpdating)
+				return condition != nil &&
+					condition.Status == v1beta1.ConditionStatusTrue &&
+					condition.Reason == string(v1beta1.UpdateStateReadyToUpdate)
+			}, TIMEOUT)
+
+			By("opening the update window after the download window closes")
+			Expect(setDeviceClock(harness, updateStart)).To(Succeed())
 			Expect(harness.WaitForDeviceNewRenderedVersion(deviceId, nextVersion)).To(Succeed())
 		})
 
@@ -918,6 +931,8 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(harness.WaitForDeviceNewRenderedVersion(deviceId, nextVersion)).To(Succeed())
+			appliedVersion, err := harness.GetCurrentDeviceRenderedVersion(deviceId)
+			Expect(err).NotTo(HaveOccurred())
 
 			By("removing the one-time policy from a second queued update")
 			removedVersion, err := harness.PrepareNextDeviceVersion(deviceId)
@@ -933,7 +948,7 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			})
 			Expect(err).NotTo(HaveOccurred())
 			harness.EnsureDeviceContents(deviceId, "the second update should remain queued while its window is closed", func(device *v1beta1.Device) bool {
-				return device != nil && device.Status != nil && device.Status.Config.RenderedVersion == strconv.Itoa(nextVersion)
+				return device != nil && device.Status != nil && device.Status.Config.RenderedVersion == strconv.Itoa(appliedVersion)
 			}, "30s")
 
 			By("removing the policy from the queued update")
@@ -1309,11 +1324,9 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 
 			By("advancing the device clock to the same date and time in the following year")
 			Expect(setDeviceClock(harness, windowStart.AddDate(1, 0, 0).Add(time.Minute))).To(Succeed())
-			Eventually(func() string {
+			Consistently(func() string {
 				version, readErr := readLocalRenderedVersion(harness)
-				if readErr != nil {
-					return ""
-				}
+				Expect(readErr).NotTo(HaveOccurred())
 				return version
 			}, "45s", POLLING).Should(Equal(strconv.Itoa(firstVersion)), "the one-time window must not recur in the following year")
 			Expect(firstVersion).To(BeNumerically(">", currentVersion))

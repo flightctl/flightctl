@@ -248,7 +248,7 @@ var _ = Describe("cli operation", func() {
 						schedule := fleet.Spec.Template.Spec.UpdatePolicy.UpdateSchedule
 						schedule.StartGraceDuration = ""
 					},
-					expectedOutput: "/startGraceDuration",
+					expectedOutput: "updateSchedule",
 				},
 			}
 

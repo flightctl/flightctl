@@ -417,6 +417,41 @@ func (p *InfraProvider) queryDBViaJobWithParams(sql string, args ...any) (string
 		}
 	}
 
+	const (
+		querySQLVolumeName = "query-sql"
+		querySQLMountPath  = "/query"
+		querySQLFile       = "query.sql"
+	)
+	queryConfigMapName := jobName + "-sql"
+	queryConfigMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      queryConfigMapName,
+			Namespace: ns,
+			Labels:    map[string]string{"app": "flightctl-dbquery", "component": "sql"},
+		},
+		Data: map[string]string{querySQLFile: psqlSQL},
+	}
+	_, err = p.client.CoreV1().ConfigMaps(ns).Create(context.Background(), queryConfigMap, metav1.CreateOptions{})
+	if err != nil {
+		return "", fmt.Errorf("queryDBViaJob: create query ConfigMap: %w", err)
+	}
+	defer func() {
+		if delErr := p.client.CoreV1().ConfigMaps(ns).Delete(context.Background(), queryConfigMapName, metav1.DeleteOptions{}); delErr != nil && !apierrors.IsNotFound(delErr) {
+			logrus.Warnf("queryDBViaJob: cleanup query ConfigMap %s: %v", queryConfigMapName, delErr)
+		}
+	}()
+	volumes = append(volumes, corev1.Volume{
+		Name: querySQLVolumeName,
+		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: queryConfigMapName},
+		}},
+	})
+	volumeMounts = append(volumeMounts, corev1.VolumeMount{
+		Name:      querySQLVolumeName,
+		MountPath: querySQLMountPath,
+		ReadOnly:  true,
+	})
+
 	ttl := int32(300)
 	deadline := int64(dbQueryJobTimeout / time.Second)
 	backoffLimit := int32(0)
@@ -449,7 +484,7 @@ func (p *InfraProvider) queryDBViaJobWithParams(sql string, args ...any) (string
 								"-d", params.DBName,
 								"-t", "-A",
 								"-w", // never prompt for password; fail immediately if password required
-							}, psqlVariableArgs(psqlVariables)...), "-c", psqlSQL),
+							}, psqlVariableArgs(psqlVariables)...), "-f", querySQLMountPath+"/"+querySQLFile),
 							Env:          env,
 							VolumeMounts: volumeMounts,
 							// Do not set RunAsUser — OCP restricted-v2 SCC rejects UIDs outside

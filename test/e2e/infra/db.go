@@ -124,8 +124,8 @@ func QueryDBWithParams(p *Providers, sql string, args ...any) (string, error) {
 		for _, variable := range variables {
 			command = append(command, "-v", variable)
 		}
-		command = append(command, "-c", psqlSQL)
-		output, err := p.Infra.ExecInService(ServiceDB, command)
+		command = append(command, "-f", "-")
+		output, err := p.Infra.ExecInServiceWithStdin(ServiceDB, command, strings.NewReader(psqlSQL))
 		if err != nil {
 			return "", fmt.Errorf("psql query failed: %w; output: %s", err, strings.TrimSpace(output))
 		}
