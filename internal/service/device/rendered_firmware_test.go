@@ -162,6 +162,29 @@ func TestFirmwareRenderRetriesUnavailableBackendAndHoldsDecommission(t *testing.
 	require.False(t, ready)
 }
 
+func TestFirmwareRenderSurfacesMissingRepositoryService(t *testing.T) {
+	org := uuid.New()
+	descriptor := admissionDescriptor()
+	descriptor.DescriptorJSON = json.RawMessage(`{"name":"nvidia-orin","version":"0.1.0"}`)
+	descriptor.AcquisitionContinuation = true
+	descriptor.Protocol = 1
+	descriptor.PrepareAccess = &firmwarepolicy.AccessGrant{NetworkRepositories: []string{"firmware-artifacts", "firmware-signatures"}}
+	digest := firmwarepolicy.Hash(descriptor.DescriptorJSON)
+	var intent domain.FirmwareSpec
+	require.NoError(t, json.Unmarshal([]byte(admissionFirmwareJSON), &intent))
+	target := &domain.Device{Spec: &domain.DeviceSpec{Firmware: &intent}, Status: &domain.DeviceStatus{Firmware: &domain.FirmwareStatus{
+		BootID: "boot", ObservedAt: time.Now(), ReportSequence: lo.ToPtr(int64(1)),
+		Support: &domain.FirmwareSupportStatus{ApiVersion: 2, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("lab"),
+			Updaters: []domain.FirmwareSupportedUpdater{{Name: descriptor.Name, Version: descriptor.Version, Protocol: 1, DescriptorDigest: &digest}}},
+	}}}
+	h := &DeviceServiceHandler{descriptors: newRecordingDescriptors(descriptor), acquisition: []firmwarepolicy.AcquisitionAuthorization{
+		{Organization: org.String(), Device: "device", Profile: "orin", ProfileRevision: "lab", DescriptorDigest: digest},
+	}}
+	_, ready, err := h.renderFirmwareTransport(t.Context(), org, "device", target)
+	require.ErrorIs(t, err, firmware.ErrFirmwareTransportNotConfigured)
+	require.False(t, ready)
+}
+
 func TestClearRenderedHTTPResourcesKeepsTheAdmittedRender(t *testing.T) {
 	target := &domain.FirmwareSpec{}
 	resources, err := firmwaretransport.ConfigResources(firmwaretransport.Binding{APIVersion: firmwaretransport.Version, Sources: []firmwaretransport.Source{{

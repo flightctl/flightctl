@@ -47,3 +47,17 @@ func TestResolveFirmwareTransportRequiresGrantsForEveryCandidate(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveFirmwareTransportRejectsMissingRepositoryService(t *testing.T) {
+	org := uuid.New()
+	snapshot, err := ResolveFirmwareTransport(t.Context(), org, newStubProvider(newTestDescriptor()), nil, newTestFirmware(t))
+	require.ErrorIs(t, err, ErrFirmwareTransportNotConfigured)
+	require.Nil(t, snapshot)
+}
+
+func TestResolveFirmwareTransportSkipsLookupWithoutFirmwareTarget(t *testing.T) {
+	org := uuid.New()
+	snapshot, err := ResolveFirmwareTransport(t.Context(), org, newStubProvider(newTestDescriptor()), nil, nil)
+	require.NoError(t, err)
+	require.Nil(t, snapshot)
+}
