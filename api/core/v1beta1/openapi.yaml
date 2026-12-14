@@ -2639,11 +2639,16 @@ paths:
       responses:
         "200":
           description: >-
-            OK. The body is newline-delimited JSON, one DeviceLogRecord per line.
+            OK. The body is a stream of newline-delimited JSON, written as the
+            records are produced. Each line is one DeviceLogRecord, described by
+            the DeviceLogRecord schema component; the body as a whole is a
+            sequence of them rather than a single record, so it is described
+            here as an opaque stream.
           content:
             application/jsonl:
               schema:
-                $ref: '#/components/schemas/DeviceLogRecord'
+                type: string
+                format: binary
         "400":
           description: Bad Request
           content:

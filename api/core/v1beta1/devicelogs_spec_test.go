@@ -55,6 +55,42 @@ func TestDeviceLogsResponseIsNewlineDelimitedJSON(t *testing.T) {
 	require.Nil(operation.Responses.Status(409), "409 is not part of this endpoint's contract")
 }
 
+func TestDeviceLogsSuccessBodyIsAStreamOfRecords(t *testing.T) {
+	require := require.New(t)
+
+	spec, err := GetSpec()
+	require.NoError(err)
+
+	operation := spec.Paths.Find("/devices/{name}/logs").Get
+	success := operation.Responses.Status(200)
+	require.NotNil(success)
+
+	body := success.Value.Content["application/jsonl"]
+	require.NotNil(body)
+	require.NotNil(body.Schema)
+
+	// The whole body is a sequence of records written as they are produced, so
+	// it is described as a stream. Declaring one record here would say the
+	// entire response is a single object, which it never is.
+	require.Empty(body.Schema.Ref, "the success body is not a single component")
+	require.NotNil(body.Schema.Value)
+	// Compared whole rather than by first element: a schema that declares no
+	// type at all, or more than one, is a result to report, not an index to
+	// panic on.
+	require.Equal([]string{"string"}, body.Schema.Value.Type.Slice(),
+		"the success body should declare exactly the string type")
+	require.Equal("binary", body.Schema.Value.Format)
+
+	// The per-line shape is still part of the contract: the component stays,
+	// and the response says in so many words that it is what each line holds.
+	require.Contains(spec.Components.Schemas, "DeviceLogRecord",
+		"the per-line record must remain published")
+	require.NotNil(success.Value.Description)
+	require.Contains(*success.Value.Description, "DeviceLogRecord",
+		"the success response must name the schema each line follows")
+	require.Contains(*success.Value.Description, "newline-delimited JSON")
+}
+
 func TestDeviceLogRecordCarriesContentOrStatus(t *testing.T) {
 	require := require.New(t)
 
