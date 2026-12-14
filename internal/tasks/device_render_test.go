@@ -25,6 +25,7 @@ import (
 	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
 	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
 	"github.com/flightctl/flightctl/pkg/k8sclient"
 	"github.com/google/uuid"
@@ -946,7 +947,7 @@ func TestRenderDevice_RetryableError(t *testing.T) {
 	mockDeviceSvc := deviceservice.NewMockService(ctrl)
 	mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
 
-	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
+	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
 	mockDeviceSvc.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgId, deviceName, gomock.Any()).Return(statusOK)
 	mockDeviceSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgId, deviceName).Return(nil)
 
@@ -979,7 +980,7 @@ func TestRenderDevice_PermanentError_StandaloneDevice(t *testing.T) {
 
 	mockSvc := deviceservice.NewMockService(ctrl)
 	mockSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
-	mockSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
+	mockSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
 
 	specHash := hashRenderedWithSpec(device.Spec, config.DefaultVirtLauncherImage)
 	mockSvc.EXPECT().UpdateDeviceAnnotations(
@@ -1069,7 +1070,7 @@ func TestRenderDevice_PermanentAppError(t *testing.T) {
 
 	mockSvc := deviceservice.NewMockService(ctrl)
 	mockSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
-	mockSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
+	mockSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
 
 	specHash := hashRenderedWithSpec(device.Spec, config.DefaultVirtLauncherImage)
 	mockSvc.EXPECT().UpdateDeviceAnnotations(
@@ -1246,7 +1247,7 @@ func TestRenderDevice_CatalogItemRef_ResolvesOsImage(t *testing.T) {
 	mockDeviceSvc := deviceservice.NewMockService(ctrl)
 	mockCatalogSvc := catalogservice.NewMockService(ctrl)
 	mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
-	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
+	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
 	mockCatalogSvc.EXPECT().GetCatalogItem(gomock.Any(), orgId, catalogName, itemName).Return(catalogItem, statusOK)
 
 	expectedOsImage := artifactUri + ":" + containerRef
@@ -1283,7 +1284,7 @@ func TestRenderDevice_NoCatalogItemRef_PassesPlainOsImage(t *testing.T) {
 
 	mockDeviceSvc := deviceservice.NewMockService(ctrl)
 	mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
-	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
+	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
 
 	mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), plainImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
 
@@ -1322,7 +1323,7 @@ func TestRenderDevice_CatalogRefAndPlainImage_ResolveIndependently(t *testing.T)
 
 	expectedCatalogOsImage := artifactUri + ":" + containerRef
 	mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(catalogDevice, statusOK)
-	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
+	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
 	mockCatalogSvc.EXPECT().GetCatalogItem(gomock.Any(), orgId, catalogName, itemName).Return(catalogItem, statusOK)
 	mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), expectedCatalogOsImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
 
@@ -1342,7 +1343,7 @@ func TestRenderDevice_CatalogRefAndPlainImage_ResolveIndependently(t *testing.T)
 
 	gomock.InOrder(
 		mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(plainDevice, statusOK),
-		mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK),
+		mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK),
 		mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), plainImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK),
 	)
 
@@ -1370,7 +1371,7 @@ func TestRenderDevice_CatalogItemRef_WrongType(t *testing.T) {
 	mockDeviceSvc := deviceservice.NewMockService(ctrl)
 	mockCatalogSvc := catalogservice.NewMockService(ctrl)
 	mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
-	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
+	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
 	mockCatalogSvc.EXPECT().GetCatalogItem(gomock.Any(), orgId, catalogName, itemName).Return(catalogItem, statusOK)
 	mockDeviceSvc.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgId, deviceName, gomock.Any()).Return(statusOK)
 	mockDeviceSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgId, deviceName).Return(nil)
@@ -1402,7 +1403,7 @@ func TestRenderDevice_CatalogItemRef_UnknownVersion(t *testing.T) {
 	mockDeviceSvc := deviceservice.NewMockService(ctrl)
 	mockCatalogSvc := catalogservice.NewMockService(ctrl)
 	mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
-	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
+	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
 	mockCatalogSvc.EXPECT().GetCatalogItem(gomock.Any(), orgId, catalogName, itemName).Return(catalogItem, statusOK)
 	mockDeviceSvc.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgId, deviceName, gomock.Any()).Return(statusOK)
 	mockDeviceSvc.EXPECT().UpdateServerSideDeviceStatus(gomock.Any(), orgId, deviceName).Return(nil)
@@ -1727,7 +1728,7 @@ func TestRenderDevice_SucceededGenerationSetsDeltaImageAndDeltaSize(t *testing.T
 
 	mockDeviceSvc := deviceservice.NewMockService(ctrl)
 	mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
-	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
+	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
 	mockDeviceSvc.EXPECT().UpdateRenderedDevice(
 		gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), osImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, _, _, _, _, _ string, _ []domain.DependencySyncConfigRefStatus, _ bool, hints *deviceservice.RenderedOSHints, _ ...deviceservice.RenderedDeviceOptions) domain.Status {
 		require.NotNil(t, hints)
@@ -1791,7 +1792,7 @@ func TestDeviceRender_DetachedContextSurvivesParentDeadline(t *testing.T) {
 			assert.NoError(t, ctx.Err())
 			return device, statusOK
 		})
-	mockSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
+	mockSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
 	mockSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
 
 	expiredCtx, cancel := context.WithTimeout(context.Background(), 0)
@@ -1819,7 +1820,7 @@ func TestDeviceRender_ExplicitCancelPropagates(t *testing.T) {
 			<-ctx.Done()
 			return device, statusOK
 		})
-	mockSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK).AnyTimes()
+	mockSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK).AnyTimes()
 	mockSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK).AnyTimes()
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
@@ -1866,7 +1867,7 @@ func TestRenderDevice_DeltaCompletionGeneration(t *testing.T) {
 			devices := deviceservice.NewMockService(ctrl)
 			devices.EXPECT().GetDevice(gomock.Any(), orgID, name).Return(device, statusOK)
 			if tt.wantRender {
-				devices.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, name, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
+				devices.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, name, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
 				devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), image, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
 			}
 			event := createTestEvent(domain.DeviceKind, domain.EventReasonDeltaGenerationCompleted, name)
@@ -1885,13 +1886,13 @@ func TestRenderDevice_DeltaCompletionGeneration(t *testing.T) {
 func TestRenderDeviceRepositoryReferenceOutcomes(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
-		outcome    common.RepositoryRefsOutcome
+		outcome    firmware.RepositoryRefsOutcome
 		status     domain.Status
 		wantRender bool
 	}{
-		{name: "When the references are replaced it should render the device", outcome: common.RepositoryRefsReplaced, status: statusOK, wantRender: true},
-		{name: "When the device changed since it was read it should reject stale rendered output", outcome: common.RepositoryRefsStale, status: statusOK, wantRender: true},
-		{name: "When firmware references are not known yet it should keep the stored references and render", outcome: common.RepositoryRefsIncomplete, status: statusOK, wantRender: true},
+		{name: "When the references are replaced it should render the device", outcome: firmware.RepositoryRefsReplaced, status: statusOK, wantRender: true},
+		{name: "When the device changed since it was read it should reject stale rendered output", outcome: firmware.RepositoryRefsStale, status: statusOK, wantRender: true},
+		{name: "When firmware references are not known yet it should keep the stored references and render", outcome: firmware.RepositoryRefsIncomplete, status: statusOK, wantRender: true},
 		{name: "When writing the references fails it should report the error instead of rendering", status: domain.StatusInternalServerError("database unavailable")},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1910,7 +1911,7 @@ func TestRenderDeviceRepositoryReferenceOutcomes(t *testing.T) {
 			devices.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, name, generation, device.Spec).Return(tt.outcome, tt.status)
 			if tt.wantRender {
 				renderStatus := statusOK
-				if tt.outcome == common.RepositoryRefsStale {
+				if tt.outcome == firmware.RepositoryRefsStale {
 					renderStatus = domain.StatusConflict("device generation changed")
 				}
 				devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), image, gomock.Any(), gomock.Any(), gomock.Any(), deviceservice.RenderedDeviceOptions{ExpectedGeneration: &generation}).Return(renderStatus)
@@ -1929,7 +1930,7 @@ func TestRenderDeviceRepositoryReferenceOutcomes(t *testing.T) {
 			logic := NewDeviceRenderLogic(logrus.New(), devices, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
 
 			err := logic.RenderDevice(context.Background(), orgID, event)
-			if tt.outcome == common.RepositoryRefsStale {
+			if tt.outcome == firmware.RepositoryRefsStale {
 				require.ErrorContains(t, err, "device generation changed")
 			} else if tt.wantRender {
 				require.NoError(t, err)
@@ -1960,7 +1961,7 @@ func TestRenderDevice_WhenTheRenderedWriteIsHeldForFirmwareItShouldNotRecordARen
 	// failure would replace the hold condition and fail the test.
 	mockDeviceSvc := deviceservice.NewMockService(ctrl)
 	mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
-	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsIncomplete, statusOK)
+	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsIncomplete, statusOK)
 	mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).
 		Return(domain.NewFailureStatus(http.StatusConflict, domain.DeviceSpecValidReasonFirmwareUnsupported, "device is held"))
 
@@ -2008,7 +2009,7 @@ func TestRenderDevice_UnchangedSpecFirmwareHoldReconciliation(t *testing.T) {
 			mockDeviceSvc := deviceservice.NewMockService(ctrl)
 			mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
 			if tt.expectRender {
-				mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
+				mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
 				mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(statusOK)
 			}
 
@@ -2058,7 +2059,7 @@ func TestRenderDevice_RedundantRolloutSelectionReconcilesFirmwareHold(t *testing
 
 			mockDeviceSvc := deviceservice.NewMockService(ctrl)
 			mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
-			mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
+			mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
 			mockDeviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), gomock.Any(), gomock.Any(), false, gomock.Any(), gomock.Any()).
 				Return(statusOK)
 

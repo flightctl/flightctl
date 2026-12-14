@@ -1,4 +1,4 @@
-package common
+package firmware
 
 import (
 	"encoding/json"

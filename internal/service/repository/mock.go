@@ -18,6 +18,44 @@ import (
 	gomock "go.uber.org/mock/gomock"
 )
 
+// MockRepositoryReader is a mock of RepositoryReader interface.
+type MockRepositoryReader struct {
+	ctrl     *gomock.Controller
+	recorder *MockRepositoryReaderMockRecorder
+}
+
+// MockRepositoryReaderMockRecorder is the mock recorder for MockRepositoryReader.
+type MockRepositoryReaderMockRecorder struct {
+	mock *MockRepositoryReader
+}
+
+// NewMockRepositoryReader creates a new mock instance.
+func NewMockRepositoryReader(ctrl *gomock.Controller) *MockRepositoryReader {
+	mock := &MockRepositoryReader{ctrl: ctrl}
+	mock.recorder = &MockRepositoryReaderMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockRepositoryReader) EXPECT() *MockRepositoryReaderMockRecorder {
+	return m.recorder
+}
+
+// GetRepository mocks base method.
+func (m *MockRepositoryReader) GetRepository(ctx context.Context, orgId uuid.UUID, name string) (*domain.Repository, domain.Status) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetRepository", ctx, orgId, name)
+	ret0, _ := ret[0].(*domain.Repository)
+	ret1, _ := ret[1].(domain.Status)
+	return ret0, ret1
+}
+
+// GetRepository indicates an expected call of GetRepository.
+func (mr *MockRepositoryReaderMockRecorder) GetRepository(ctx, orgId, name any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetRepository", reflect.TypeOf((*MockRepositoryReader)(nil).GetRepository), ctx, orgId, name)
+}
+
 // MockService is a mock of Service interface.
 type MockService struct {
 	ctrl     *gomock.Controller

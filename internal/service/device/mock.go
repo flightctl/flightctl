@@ -16,7 +16,7 @@ import (
 
 	domain "github.com/flightctl/flightctl/internal/domain"
 	firmwarepolicy "github.com/flightctl/flightctl/internal/firmwarepolicy"
-	common "github.com/flightctl/flightctl/internal/service/common"
+	firmware "github.com/flightctl/flightctl/internal/service/firmware"
 	store "github.com/flightctl/flightctl/internal/store"
 	selector "github.com/flightctl/flightctl/internal/store/selector"
 	uuid "github.com/google/uuid"
@@ -493,10 +493,10 @@ func (mr *MockServiceMockRecorder) ReplaceDevice(ctx, orgId, name, device, field
 }
 
 // ReplaceDeviceRepositoryRefsIfCurrent mocks base method.
-func (m *MockService) ReplaceDeviceRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, spec *domain.DeviceSpec) (common.RepositoryRefsOutcome, domain.Status) {
+func (m *MockService) ReplaceDeviceRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, spec *domain.DeviceSpec) (firmware.RepositoryRefsOutcome, domain.Status) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ReplaceDeviceRepositoryRefsIfCurrent", ctx, orgId, name, generation, spec)
-	ret0, _ := ret[0].(common.RepositoryRefsOutcome)
+	ret0, _ := ret[0].(firmware.RepositoryRefsOutcome)
 	ret1, _ := ret[1].(domain.Status)
 	return ret0, ret1
 }

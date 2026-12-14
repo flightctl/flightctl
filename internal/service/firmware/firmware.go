@@ -1,4 +1,4 @@
-package common
+package firmware
 
 import (
 	"bytes"
@@ -15,6 +15,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
+	"github.com/flightctl/flightctl/internal/service/repository"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/santhosh-tekuri/jsonschema/v5"
@@ -159,11 +160,6 @@ type FirmwareAdmission struct {
 	ConcreteRepositoryRefs []string
 }
 
-// RepositoryGetter returns the Repository with the given name in an
-// organization, reporting a missing one with a not-found status, as the
-// repository service's GetRepository does.
-type RepositoryGetter func(ctx context.Context, orgId uuid.UUID, name string) (*domain.Repository, domain.Status)
-
 const (
 	firmwareUpdaterPath     = "spec.firmware.updater"
 	firmwareConfigPath      = "spec.firmware.updater.config"
@@ -204,7 +200,7 @@ var (
 // A rejected request returns its errors and neither deferred checks nor
 // repository references. A missing provider or release information fails
 // closed. The function does not modify the spec.
-func ValidateFirmwareIntent(ctx context.Context, orgId uuid.UUID, provider ApprovedDescriptorProvider, getRepository RepositoryGetter,
+func ValidateFirmwareIntent(ctx context.Context, orgId uuid.UUID, provider ApprovedDescriptorProvider, getRepository repository.RepositoryReader,
 	spec *domain.DeviceSpec, mode FirmwareValidationMode) (FirmwareAdmission, domain.Status) {
 	if spec == nil || spec.Firmware == nil {
 		return FirmwareAdmission{}, domain.StatusOK()
@@ -233,7 +229,7 @@ func ValidateFirmwareIntent(ctx context.Context, orgId uuid.UUID, provider Appro
 }
 
 func validateResolvedFirmwareIntent(ctx context.Context, orgId uuid.UUID, descriptor *ApprovedDescriptor,
-	getRepository RepositoryGetter, firmware *domain.FirmwareSpec, mode FirmwareValidationMode) (FirmwareAdmission, domain.Status) {
+	getRepository repository.RepositoryReader, firmware *domain.FirmwareSpec, mode FirmwareValidationMode) (FirmwareAdmission, domain.Status) {
 	release, err := compileFirmwareDescriptor(descriptor)
 	if err != nil {
 		return FirmwareAdmission{}, domain.StatusInternalServerError(fmt.Sprintf("approved updater release %s/%s has an invalid descriptor: %v", descriptor.Name, descriptor.Version, err))
@@ -643,7 +639,7 @@ func (c *firmwareConfigCheck) checkTargetGUIDs() {
 // release's reference paths in the organization. Templated names are deferred
 // and never looked up. A failed lookup returns an error status; a missing or
 // unusable repository adds a field error.
-func (c *firmwareConfigCheck) checkRepositoryReferences(ctx context.Context, orgId uuid.UUID, getRepository RepositoryGetter) ([]string, domain.Status) {
+func (c *firmwareConfigCheck) checkRepositoryReferences(ctx context.Context, orgId uuid.UUID, getRepository repository.RepositoryReader) ([]string, domain.Status) {
 	type reference struct {
 		path *field.Path
 		name string
@@ -675,7 +671,7 @@ func (c *firmwareConfigCheck) checkRepositoryReferences(ctx context.Context, org
 	problems := map[string]string{}
 	sorted := sortedNames(names)
 	for _, name := range sorted {
-		repository, status := getRepository(ctx, orgId, name)
+		repository, status := getRepository.GetRepository(ctx, orgId, name)
 		switch {
 		case status.Code == http.StatusNotFound:
 			problems[name] = "repository not found"

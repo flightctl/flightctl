@@ -12,7 +12,8 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/firmwaretransport"
-	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/flightctl/flightctl/internal/service/firmware"
+	repository "github.com/flightctl/flightctl/internal/service/repository"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -130,7 +131,7 @@ func TestFirmwareRenderRetriesUnavailableBackendAndHoldsDecommission(t *testing.
 	logger.SetOutput(&logs)
 	h := &DeviceServiceHandler{log: logger, descriptors: provider, acquisition: []firmwarepolicy.AcquisitionAuthorization{
 		{Organization: org.String(), Device: "device", Profile: "orin", ProfileRevision: "lab", DescriptorDigest: digest},
-	}, getRepository: func(_ context.Context, _ uuid.UUID, name string) (*domain.Repository, domain.Status) {
+	}, getRepository: repository.RepositoryReaderFunc(func(_ context.Context, _ uuid.UUID, name string) (*domain.Repository, domain.Status) {
 		if missing {
 			return nil, domain.StatusResourceNotFound(domain.RepositoryKind, name)
 		}
@@ -140,16 +141,16 @@ func TestFirmwareRenderRetriesUnavailableBackendAndHoldsDecommission(t *testing.
 		repo := &domain.Repository{Metadata: domain.ObjectMeta{Name: &name}}
 		require.NoError(t, repo.Spec.FromHttpRepoSpec(domain.HttpRepoSpec{Type: domain.HttpRepoSpecTypeHttp, Url: "https://firmware.example/" + name}))
 		return repo, domain.StatusOK()
-	}}
+	})}
 
 	provider.err = errors.New("catalog failed")
 	_, ready, err := h.renderFirmwareTransport(t.Context(), org, "device", target)
-	require.ErrorIs(t, err, common.ErrFirmwareTransportBackendUnavailable)
+	require.ErrorIs(t, err, firmware.ErrFirmwareTransportBackendUnavailable)
 	require.False(t, ready)
 	provider.err = nil
 	outage = true
 	_, ready, err = h.renderFirmwareTransport(t.Context(), org, "device", target)
-	require.ErrorIs(t, err, common.ErrFirmwareTransportBackendUnavailable)
+	require.ErrorIs(t, err, firmware.ErrFirmwareTransportBackendUnavailable)
 	require.False(t, ready)
 	outage = false
 	missing = true

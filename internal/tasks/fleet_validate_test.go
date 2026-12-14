@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/flightctl/flightctl/internal/domain"
-	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
 	templateversionservice "github.com/flightctl/flightctl/internal/service/templateversion"
@@ -61,7 +61,7 @@ func TestFleetValidateLogic_CreateNewTemplateVersionIfFleetValid_EmitsPrepareDel
 			mockK8SClient := k8sclient.NewMockK8SClient(ctrl)
 
 			mockFleetSvc.EXPECT().GetFleet(gomock.Any(), gomock.Any(), fleetName, gomock.Any()).Return(fleet, domain.Status{Code: http.StatusOK})
-			mockFleetSvc.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), gomock.Any(), fleetName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, domain.Status{Code: http.StatusOK})
+			mockFleetSvc.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), gomock.Any(), fleetName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, domain.Status{Code: http.StatusOK})
 			mockTemplateVersionSvc.EXPECT().CreateTemplateVersion(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
 				func(ctx context.Context, orgId uuid.UUID, tv domain.TemplateVersion, immediateRollout bool) (*domain.TemplateVersion, domain.Status) {
 					return &domain.TemplateVersion{
@@ -106,7 +106,7 @@ func TestFleetValidateLogic_WhenTemplateVersionAlreadyExistsItRecoversPrepareDel
 	mockK8SClient := k8sclient.NewMockK8SClient(ctrl)
 
 	mockFleetSvc.EXPECT().GetFleet(gomock.Any(), orgID, fleetName, gomock.Any()).Return(fleet, domain.Status{Code: http.StatusOK})
-	mockFleetSvc.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, fleetName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, domain.Status{Code: http.StatusOK})
+	mockFleetSvc.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, fleetName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, domain.Status{Code: http.StatusOK})
 	mockTemplateVersionSvc.EXPECT().CreateTemplateVersion(gomock.Any(), orgID, gomock.Any(), gomock.Any()).Return(nil, domain.Status{Code: http.StatusConflict})
 	mockTemplateVersionSvc.EXPECT().GetTemplateVersion(gomock.Any(), orgID, fleetName, gomock.Any()).Return(&domain.TemplateVersion{Metadata: domain.ObjectMeta{Name: lo.ToPtr("test-tv")}}, domain.Status{Code: http.StatusOK})
 	mockFleetSvc.EXPECT().SetDeltaPrepareIdentity(gomock.Any(), orgID, fleetName, int64(1), int64(1)).Return(true, domain.StatusOK())
@@ -222,7 +222,7 @@ func TestFleetValidateLogic_WhenPrepareDeltasPublicationFailsItReturnsError(t *t
 	mockK8SClient := k8sclient.NewMockK8SClient(ctrl)
 
 	mockFleetSvc.EXPECT().GetFleet(gomock.Any(), orgID, fleetName, gomock.Any()).Return(fleet, domain.StatusOK())
-	mockFleetSvc.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, fleetName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, domain.StatusOK())
+	mockFleetSvc.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, fleetName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, domain.StatusOK())
 	mockTemplateVersionSvc.EXPECT().CreateTemplateVersion(gomock.Any(), orgID, gomock.Any(), gomock.Any()).Return(
 		&domain.TemplateVersion{Metadata: domain.ObjectMeta{Name: lo.ToPtr("test-tv")}}, domain.StatusCreated())
 	mockFleetSvc.EXPECT().SetDeltaPrepareIdentity(gomock.Any(), orgID, fleetName, int64(1), int64(1)).Return(true, domain.StatusOK())
@@ -277,7 +277,7 @@ func TestFleetValidateLogic_InvalidConfigErrorsArePermanentOnlyWhenStatusIsUpdat
 			mockK8SClient := k8sclient.NewMockK8SClient(ctrl)
 
 			mockFleetSvc.EXPECT().GetFleet(gomock.Any(), orgID, fleetName, gomock.Any()).Return(fleet, domain.StatusOK())
-			mockFleetSvc.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, fleetName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, domain.StatusOK())
+			mockFleetSvc.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, fleetName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, domain.StatusOK())
 			mockFleetSvc.EXPECT().UpdateFleetConditions(gomock.Any(), orgID, fleetName, gomock.Any()).DoAndReturn(
 				func(_ context.Context, _ uuid.UUID, _ string, conditions []domain.Condition) domain.Status {
 					require.Len(t, conditions, 1)
@@ -310,7 +310,7 @@ func TestFleetValidateLogic_WhenRepositoryLookupFailsItReturnsRetryableValidatio
 
 	mockFleetSvc.EXPECT().GetFleet(gomock.Any(), orgID, fleetName, gomock.Any()).Return(fleet, domain.StatusOK())
 	mockRepositorySvc.EXPECT().GetRepository(gomock.Any(), orgID, "repo-1").Return(nil, domain.StatusInternalServerError("repository store unavailable"))
-	mockFleetSvc.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, fleetName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, domain.StatusOK())
+	mockFleetSvc.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, fleetName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, domain.StatusOK())
 	mockFleetSvc.EXPECT().UpdateFleetConditions(gomock.Any(), orgID, fleetName, gomock.Any()).Return(domain.StatusOK())
 
 	logic := NewFleetValidateLogic(logrus.New(), mockFleetSvc, mockTemplateVersionSvc, mockDeviceSvc, mockRepositorySvc, mockK8SClient, orgID, event)
@@ -337,7 +337,7 @@ func TestFleetValidateLogic_WhenSecretIsMissingItReturnsPermanentValidationError
 
 	mockFleetSvc.EXPECT().GetFleet(gomock.Any(), orgID, fleetName, gomock.Any()).Return(fleet, domain.StatusOK())
 	mockK8SClient.EXPECT().GetSecret(gomock.Any(), "default", "missing-secret").Return(nil, apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, "missing-secret"))
-	mockFleetSvc.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, fleetName, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, domain.StatusOK())
+	mockFleetSvc.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, fleetName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, domain.StatusOK())
 	mockFleetSvc.EXPECT().UpdateFleetConditions(gomock.Any(), orgID, fleetName, gomock.Any()).Return(domain.StatusOK())
 
 	logic := NewFleetValidateLogic(logrus.New(), mockFleetSvc, mockTemplateVersionSvc, mockDeviceSvc, mockRepositorySvc, mockK8SClient, orgID, event)
@@ -555,7 +555,7 @@ func TestFleetValidateLogic_RepositoryReferenceOutcomes(t *testing.T) {
 
 	t.Run("When the references are replaced it should pass the fleet generation and template and create a template version", func(t *testing.T) {
 		fleet, orgID, m, logic, emit := setup(t)
-		m.fleets.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, "refs-fleet", int64(1), &fleet.Spec.Template.Spec).Return(common.RepositoryRefsReplaced, domain.StatusOK())
+		m.fleets.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, "refs-fleet", int64(1), &fleet.Spec.Template.Spec).Return(firmware.RepositoryRefsReplaced, domain.StatusOK())
 		expectTemplateVersion(m, orgID)
 
 		require.NoError(t, logic.CreateNewTemplateVersionIfFleetValid(context.Background()))
@@ -564,7 +564,7 @@ func TestFleetValidateLogic_RepositoryReferenceOutcomes(t *testing.T) {
 
 	t.Run("When the fleet changed since it was read it should stop before creating a template version", func(t *testing.T) {
 		_, orgID, m, logic, emit := setup(t)
-		m.fleets.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, "refs-fleet", int64(1), gomock.Any()).Return(common.RepositoryRefsStale, domain.StatusOK())
+		m.fleets.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, "refs-fleet", int64(1), gomock.Any()).Return(firmware.RepositoryRefsStale, domain.StatusOK())
 
 		require.NoError(t, logic.CreateNewTemplateVersionIfFleetValid(context.Background()))
 		assert.Empty(t, emit.events)
@@ -572,7 +572,7 @@ func TestFleetValidateLogic_RepositoryReferenceOutcomes(t *testing.T) {
 
 	t.Run("When firmware references are not known yet it should report a retryable validation error without a template version", func(t *testing.T) {
 		_, orgID, m, logic, emit := setup(t)
-		m.fleets.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, "refs-fleet", int64(1), gomock.Any()).Return(common.RepositoryRefsIncomplete, domain.StatusOK())
+		m.fleets.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, "refs-fleet", int64(1), gomock.Any()).Return(firmware.RepositoryRefsIncomplete, domain.StatusOK())
 		m.fleets.EXPECT().UpdateFleetConditions(gomock.Any(), orgID, "refs-fleet", gomock.Any()).DoAndReturn(
 			func(_ context.Context, _ uuid.UUID, _ string, conditions []domain.Condition) domain.Status {
 				require.Len(t, conditions, 1)
@@ -590,7 +590,7 @@ func TestFleetValidateLogic_RepositoryReferenceOutcomes(t *testing.T) {
 
 	t.Run("When writing the references fails it should return the error", func(t *testing.T) {
 		_, orgID, m, logic, emit := setup(t)
-		m.fleets.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, "refs-fleet", int64(1), gomock.Any()).Return(common.RepositoryRefsOutcome(0), domain.StatusInternalServerError("database unavailable"))
+		m.fleets.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, "refs-fleet", int64(1), gomock.Any()).Return(firmware.RepositoryRefsOutcome(0), domain.StatusInternalServerError("database unavailable"))
 
 		err := logic.CreateNewTemplateVersionIfFleetValid(context.Background())
 		require.ErrorContains(t, err, "setting repository references")
@@ -638,7 +638,7 @@ func TestFleetValidateLogic_FirmwareTemplateHold(t *testing.T) {
 
 	t.Run("When the template carries firmware it should hold the fleet without creating a template version", func(t *testing.T) {
 		orgID, fleets, _, logic, emit := setup(t)
-		fleets.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, fleetName, int64(1), gomock.Any()).Return(common.RepositoryRefsReplaced, domain.StatusOK())
+		fleets.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, fleetName, int64(1), gomock.Any()).Return(firmware.RepositoryRefsReplaced, domain.StatusOK())
 		expectHold(t, fleets, orgID, domain.StatusOK())
 
 		require.NoError(t, logic.CreateNewTemplateVersionIfFleetValid(context.Background()))
@@ -647,7 +647,7 @@ func TestFleetValidateLogic_FirmwareTemplateHold(t *testing.T) {
 
 	t.Run("When the firmware references are not known yet it should hold the fleet and report a retryable error", func(t *testing.T) {
 		orgID, fleets, _, logic, emit := setup(t)
-		fleets.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, fleetName, int64(1), gomock.Any()).Return(common.RepositoryRefsIncomplete, domain.StatusOK())
+		fleets.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, fleetName, int64(1), gomock.Any()).Return(firmware.RepositoryRefsIncomplete, domain.StatusOK())
 		expectHold(t, fleets, orgID, domain.StatusOK(), "firmware repository references")
 
 		err := logic.CreateNewTemplateVersionIfFleetValid(context.Background())
@@ -659,7 +659,7 @@ func TestFleetValidateLogic_FirmwareTemplateHold(t *testing.T) {
 	t.Run("When the template configuration is also invalid it should hold the fleet and keep the permanent configuration error", func(t *testing.T) {
 		orgID, fleets, k8s, logic, emit := setup(t, makeSecretConfigItem(t, "secret-config", "default", "missing-secret"))
 		k8s.EXPECT().GetSecret(gomock.Any(), "default", "missing-secret").Return(nil, apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, "missing-secret"))
-		fleets.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, fleetName, int64(1), gomock.Any()).Return(common.RepositoryRefsReplaced, domain.StatusOK())
+		fleets.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, fleetName, int64(1), gomock.Any()).Return(firmware.RepositoryRefsReplaced, domain.StatusOK())
 		expectHold(t, fleets, orgID, domain.StatusOK(), "secret-config")
 
 		err := logic.CreateNewTemplateVersionIfFleetValid(context.Background())
@@ -670,7 +670,7 @@ func TestFleetValidateLogic_FirmwareTemplateHold(t *testing.T) {
 
 	t.Run("When the hold cannot be recorded it should return a retryable error", func(t *testing.T) {
 		orgID, fleets, _, logic, emit := setup(t)
-		fleets.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, fleetName, int64(1), gomock.Any()).Return(common.RepositoryRefsReplaced, domain.StatusOK())
+		fleets.EXPECT().ReplaceFleetRepositoryRefsIfCurrent(gomock.Any(), orgID, fleetName, int64(1), gomock.Any()).Return(firmware.RepositoryRefsReplaced, domain.StatusOK())
 		expectHold(t, fleets, orgID, domain.StatusInternalServerError("database unavailable"))
 
 		err := logic.CreateNewTemplateVersionIfFleetValid(context.Background())

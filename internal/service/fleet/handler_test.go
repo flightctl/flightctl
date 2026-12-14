@@ -10,8 +10,8 @@ import (
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
-	"github.com/flightctl/flightctl/internal/service/common"
 	"github.com/flightctl/flightctl/internal/service/events"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	"github.com/flightctl/flightctl/internal/store"
 	catalogstore "github.com/flightctl/flightctl/internal/store/catalog"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
@@ -957,15 +957,15 @@ func TestSetDeltaPrepareIdentity(t *testing.T) {
 // stubFirmwareDescriptors is a test stub of the approved descriptor
 // provider that serves one release.
 type stubFirmwareDescriptors struct {
-	descriptor *common.ApprovedDescriptor
+	descriptor *firmware.ApprovedDescriptor
 }
 
-func (s stubFirmwareDescriptors) LookupRelease(context.Context, string, string) (*common.ApprovedDescriptor, error) {
+func (s stubFirmwareDescriptors) LookupRelease(context.Context, string, string) (*firmware.ApprovedDescriptor, error) {
 	return s.descriptor, nil
 }
 
-func (s stubFirmwareDescriptors) LookupSchemaByDigest(context.Context, string, string) (*common.RetainedSchemaEvidence, error) {
-	return nil, common.ErrApprovedDescriptorsUnavailable
+func (s stubFirmwareDescriptors) LookupSchemaByDigest(context.Context, string, string) (*firmware.RetainedSchemaEvidence, error) {
+	return nil, firmware.ErrApprovedDescriptorsUnavailable
 }
 
 func testTemplateSpec(t *testing.T, withFirmware bool) *domain.DeviceSpec {
@@ -992,21 +992,21 @@ func TestReplaceFleetRepositoryRefsIfCurrent(t *testing.T) {
 
 		outcome, status := h.ReplaceFleetRepositoryRefsIfCurrent(ctx, uuid.New(), "f1", 7, testTemplateSpec(t, false))
 		require.Equal(t, statusSuccessCode, status.Code, status.Message)
-		assert.Equal(t, common.RepositoryRefsReplaced, outcome)
+		assert.Equal(t, firmware.RepositoryRefsReplaced, outcome)
 		assert.Equal(t, []string{"repo-a", "repo-b"}, fakeStore.replacedRepoNames)
 		assert.Equal(t, int64(7), fakeStore.replacedGeneration)
 	})
 
 	t.Run("When the template's firmware release is known it should add its literal references and skip templated ones", func(t *testing.T) {
 		fakeStore := newFakeFleetStore()
-		descriptor := &common.ApprovedDescriptor{Name: "nvidia-orin", Version: "0.1.0", Approved: true,
+		descriptor := &firmware.ApprovedDescriptor{Name: "nvidia-orin", Version: "0.1.0", Approved: true,
 			ConfigSchema:   json.RawMessage(`{"type": "object"}`),
-			ReferencePaths: []common.FirmwareReferencePath{{Path: "releases[].artifact.source.repository", Kind: common.FirmwareReferenceArtifact}}}
+			ReferencePaths: []firmware.FirmwareReferencePath{{Path: "releases[].artifact.source.repository", Kind: firmware.FirmwareReferenceArtifact}}}
 		h := NewServiceHandler(fakeStore, nil, &fakeEventsService{}, logrus.New(), WithApprovedDescriptorProvider(stubFirmwareDescriptors{descriptor: descriptor}))
 
 		outcome, status := h.ReplaceFleetRepositoryRefsIfCurrent(ctx, uuid.New(), "f1", 7, testTemplateSpec(t, true))
 		require.Equal(t, statusSuccessCode, status.Code, status.Message)
-		assert.Equal(t, common.RepositoryRefsReplaced, outcome)
+		assert.Equal(t, firmware.RepositoryRefsReplaced, outcome)
 		assert.Equal(t, []string{"repo-a", "repo-b", "repo-fw"}, fakeStore.replacedRepoNames)
 	})
 
@@ -1015,15 +1015,15 @@ func TestReplaceFleetRepositoryRefsIfCurrent(t *testing.T) {
 
 		outcome, status := h.ReplaceFleetRepositoryRefsIfCurrent(ctx, uuid.New(), "f1", 7, testTemplateSpec(t, true))
 		require.Equal(t, statusSuccessCode, status.Code, status.Message)
-		assert.Equal(t, common.RepositoryRefsIncomplete, outcome)
+		assert.Equal(t, firmware.RepositoryRefsIncomplete, outcome)
 		assert.Zero(t, fakeStore.replaceRepositoryRefsCalls)
 	})
 
 	t.Run("When the release descriptor has a malformed reference path it should report an internal error and not write", func(t *testing.T) {
 		fakeStore := newFakeFleetStore()
-		descriptor := &common.ApprovedDescriptor{Name: "nvidia-orin", Version: "0.1.0", Approved: true,
+		descriptor := &firmware.ApprovedDescriptor{Name: "nvidia-orin", Version: "0.1.0", Approved: true,
 			ConfigSchema:   json.RawMessage(`{"type": "object"}`),
-			ReferencePaths: []common.FirmwareReferencePath{{Path: "releases[].[]", Kind: common.FirmwareReferenceArtifact}}}
+			ReferencePaths: []firmware.FirmwareReferencePath{{Path: "releases[].[]", Kind: firmware.FirmwareReferenceArtifact}}}
 		h := NewServiceHandler(fakeStore, nil, &fakeEventsService{}, logrus.New(), WithApprovedDescriptorProvider(stubFirmwareDescriptors{descriptor: descriptor}))
 
 		_, status := h.ReplaceFleetRepositoryRefsIfCurrent(ctx, uuid.New(), "f1", 7, testTemplateSpec(t, true))
@@ -1037,7 +1037,7 @@ func TestReplaceFleetRepositoryRefsIfCurrent(t *testing.T) {
 
 		outcome, status := h.ReplaceFleetRepositoryRefsIfCurrent(ctx, uuid.New(), "f1", 7, testTemplateSpec(t, false))
 		require.Equal(t, statusSuccessCode, status.Code, status.Message)
-		assert.Equal(t, common.RepositoryRefsStale, outcome)
+		assert.Equal(t, firmware.RepositoryRefsStale, outcome)
 	})
 
 	t.Run("When the store errors it should return an internal-server-error status", func(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
-	"github.com/flightctl/flightctl/internal/service/common"
+	firmwarepkg "github.com/flightctl/flightctl/internal/service/firmware"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -57,17 +57,17 @@ const outstandingFirmwareStatusJSON = `{
 // that serves the retained schema evidence of one release and records every
 // lookup.
 type retainedStatusEvidence struct {
-	evidence       *common.RetainedSchemaEvidence
+	evidence       *firmwarepkg.RetainedSchemaEvidence
 	schemaLookups  []string
 	releaseLookups []string
 }
 
-func (p *retainedStatusEvidence) LookupRelease(_ context.Context, name, version string) (*common.ApprovedDescriptor, error) {
+func (p *retainedStatusEvidence) LookupRelease(_ context.Context, name, version string) (*firmwarepkg.ApprovedDescriptor, error) {
 	p.releaseLookups = append(p.releaseLookups, name+"/"+version)
 	return nil, errors.New("status writes must not look up current release authorization")
 }
 
-func (p *retainedStatusEvidence) LookupSchemaByDigest(_ context.Context, updater, schemaDigest string) (*common.RetainedSchemaEvidence, error) {
+func (p *retainedStatusEvidence) LookupSchemaByDigest(_ context.Context, updater, schemaDigest string) (*firmwarepkg.RetainedSchemaEvidence, error) {
 	p.schemaLookups = append(p.schemaLookups, updater+"@"+schemaDigest)
 	if updater == "nvidia-orin" && schemaDigest == p.evidence.SchemaDigest {
 		return p.evidence, nil
@@ -95,7 +95,7 @@ func newStatusFixture(t *testing.T, stored *domain.FirmwareStatus, opts ...Handl
 	f := &statusFixture{
 		store:  newFakeStore(),
 		events: &fakeEvents{},
-		evidence: &retainedStatusEvidence{evidence: &common.RetainedSchemaEvidence{
+		evidence: &retainedStatusEvidence{evidence: &firmwarepkg.RetainedSchemaEvidence{
 			SchemaDigest: statusSchemaDigest, ObservationSchema: json.RawMessage(statusObservationSchema), BudgetKeySet: []string{"maxArtifactBytes"},
 		}},
 		orgId: uuid.New(),
@@ -236,7 +236,7 @@ func TestReplaceDeviceStatusFirmware(t *testing.T) {
 	t.Run("When the reported firmware status is unchanged it should keep it without needing retained evidence", func(t *testing.T) {
 		firmware := outstandingFirmwareStatus(t)
 		firmware.ReportSequence = lo.ToPtr(int64(1))
-		f := newStatusFixture(t, firmware, WithApprovedDescriptorProvider(common.UnavailableDescriptorProvider{}))
+		f := newStatusFixture(t, firmware, WithApprovedDescriptorProvider(firmwarepkg.UnavailableDescriptorProvider{}))
 
 		_, status := f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(outstandingFirmwareStatus(t)), true)
 
@@ -245,7 +245,7 @@ func TestReplaceDeviceStatusFirmware(t *testing.T) {
 	})
 
 	t.Run("When a changed observation cannot be validated because evidence is unavailable it should reject the write", func(t *testing.T) {
-		f := newStatusFixture(t, nil, WithApprovedDescriptorProvider(common.UnavailableDescriptorProvider{}))
+		f := newStatusFixture(t, nil, WithApprovedDescriptorProvider(firmwarepkg.UnavailableDescriptorProvider{}))
 		before := f.stored(t)
 
 		_, status := f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(outstandingFirmwareStatus(t)), true)
@@ -631,7 +631,7 @@ func TestFirmwareReadinessCompleteReport(t *testing.T) {
 				ctx := context.Background()
 				stored := outstandingFirmwareStatus(t)
 				stored.ReportSequence = lo.ToPtr(int64(10))
-				f := newStatusFixture(t, stored, WithApprovedDescriptorProvider(common.UnavailableDescriptorProvider{}))
+				f := newStatusFixture(t, stored, WithApprovedDescriptorProvider(firmwarepkg.UnavailableDescriptorProvider{}))
 				write := func(report *domain.FirmwareStatus, wantCode int32) {
 					t.Helper()
 					var status domain.Status

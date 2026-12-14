@@ -35,9 +35,11 @@ func NewServiceHandler(store repositorystore.Store, events events.Service, log l
 	return &ServiceHandler{store: store, events: events, log: log}
 }
 
-// NewGetter constructs a tenant-scoped Repository lookup for read-only consumers.
-func NewGetter(db *gorm.DB, log logrus.FieldLogger) common.RepositoryGetter {
-	return NewServiceHandler(repositorystore.NewRepositoryStore(db, log), nil, log).GetRepository
+// NewRepositoryReader constructs a tenant-scoped read-only Repository lookup for
+// consumers that only need GetRepository. It is the supported way for callers
+// outside this package to obtain a RepositoryReader without importing the store.
+func NewRepositoryReader(db *gorm.DB, log logrus.FieldLogger) RepositoryReader {
+	return NewServiceHandler(repositorystore.NewRepositoryStore(db, log), nil, log)
 }
 
 var _ Service = (*ServiceHandler)(nil)

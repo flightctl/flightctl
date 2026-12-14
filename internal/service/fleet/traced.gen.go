@@ -10,7 +10,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
-	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -125,7 +125,7 @@ func (_d *TracedService) ReplaceFleet(ctx context.Context, orgId uuid.UUID, name
 	return fp1, s1
 }
 
-func (_d *TracedService) ReplaceFleetRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, templateSpec *domain.DeviceSpec) (r1 common.RepositoryRefsOutcome, s1 domain.Status) {
+func (_d *TracedService) ReplaceFleetRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, templateSpec *domain.DeviceSpec) (r1 firmware.RepositoryRefsOutcome, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "ReplaceFleetRepositoryRefsIfCurrent")
 
 	r1, s1 = _d.inner.ReplaceFleetRepositoryRefsIfCurrent(ctx, orgId, name, generation, templateSpec)

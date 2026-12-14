@@ -4,7 +4,7 @@ import (
 	"io/fs"
 
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
-	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	catalog "github.com/flightctl/flightctl/internal/service/updatercatalog"
 )
 
@@ -23,9 +23,9 @@ func NewOrin(schemas fs.FS) (catalog.AdministratorConfig, error) {
 	release.GUIDPaths = []string{"resources[].targetGuid"}
 	release.TemplatablePaths = []string{"resources[].targetGuid"}
 	release.ReferencePaths = []catalog.ReferencePath{
-		{Path: "releases[].artifact.source.repository", Kind: common.FirmwareReferenceArtifact},
-		{Path: "overlays[].artifact.source.repository", Kind: common.FirmwareReferenceArtifact},
-		{Path: "overlays[].signature.source.repository", Kind: common.FirmwareReferenceSignature},
+		{Path: "releases[].artifact.source.repository", Kind: firmware.FirmwareReferenceArtifact},
+		{Path: "overlays[].artifact.source.repository", Kind: firmware.FirmwareReferenceArtifact},
+		{Path: "overlays[].signature.source.repository", Kind: firmware.FirmwareReferenceSignature},
 	}
 	for _, item := range []struct {
 		filename string

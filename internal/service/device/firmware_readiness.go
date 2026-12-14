@@ -5,7 +5,7 @@ import (
 	"net/http"
 
 	"github.com/flightctl/flightctl/internal/domain"
-	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	"github.com/samber/lo"
 )
 
@@ -23,7 +23,7 @@ func checkFirmwareReportSequence(stored, reported *domain.FirmwareStatus) error 
 		return nil
 	}
 	current, next := *stored.ReportSequence, *reported.ReportSequence
-	if next < current || (next == current && !common.FirmwareStatusEqual(stored, reported)) {
+	if next < current || (next == current && !firmware.FirmwareStatusEqual(stored, reported)) {
 		return errFirmwareReportSequenceConflict
 	}
 	return nil

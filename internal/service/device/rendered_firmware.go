@@ -11,7 +11,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/firmwaretransport"
-	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	"github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	"github.com/google/uuid"
@@ -33,7 +33,7 @@ func (h *DeviceServiceHandler) acquisitionReady(ctx context.Context, orgId uuid.
 	}
 	approved, err := h.descriptors.LookupRelease(ctx, target.Updater.Name, target.Updater.Version)
 	if err != nil {
-		return false, common.ErrFirmwareTransportBackendUnavailable
+		return false, firmware.ErrFirmwareTransportBackendUnavailable
 	}
 	if approved == nil || !approved.Approved || !approved.AcquisitionContinuation || approved.Protocol != 1 || len(approved.DescriptorJSON) == 0 {
 		return false, nil
@@ -77,8 +77,8 @@ func (h *DeviceServiceHandler) renderFirmwareTransport(ctx context.Context, orgI
 	if !ready {
 		return nil, false, err
 	}
-	resources, err := common.ResolveFirmwareTransport(ctx, orgId, h.descriptors, h.getRepository, device.Spec.Firmware)
-	if errors.Is(err, common.ErrFirmwareTransportBackendUnavailable) {
+	resources, err := firmware.ResolveFirmwareTransport(ctx, orgId, h.descriptors, h.getRepository, device.Spec.Firmware)
+	if errors.Is(err, firmware.ErrFirmwareTransportBackendUnavailable) {
 		h.logFirmwareTransportUnavailable(name, "firmware transport authorization backend is unavailable")
 		return nil, false, err
 	}

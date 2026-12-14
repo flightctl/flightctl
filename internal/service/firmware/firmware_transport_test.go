@@ -1,4 +1,4 @@
-package common
+package firmware
 
 import (
 	"testing"
@@ -40,7 +40,7 @@ func TestResolveFirmwareTransportRequiresGrantsForEveryCandidate(t *testing.T) {
 			approved := newTestDescriptor()
 			approved.PrepareAccess = &firmwarepolicy.AccessGrant{NetworkRepositories: test.network, CredentialRepositories: test.creds}
 			provider := newStubProvider(approved)
-			snapshot, err := ResolveFirmwareTransport(t.Context(), org, provider, store.GetRepository, newTestFirmware(t))
+			snapshot, err := ResolveFirmwareTransport(t.Context(), org, provider, store, newTestFirmware(t))
 			require.ErrorContains(t, err, test.wantError)
 			require.NotContains(t, err.Error(), testRepositoryCredential)
 			require.Nil(t, snapshot)
