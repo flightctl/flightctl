@@ -123,6 +123,14 @@ func TestEncodeRequestRefusals(t *testing.T) {
 			name: "When the offset is negative it should be refused",
 			in:   &Params{Source: SourceJournal, Journal: &JournalParams{}, LineOffset: int64Ptr(-1)},
 		},
+		{
+			name: "When the journal lower bound is negative it should be refused",
+			in:   &Params{Source: SourceJournal, Journal: &JournalParams{SinceSeconds: -1}},
+		},
+		{
+			name: "When a negative journal lower bound accompanies a timestamp it should be refused",
+			in:   &Params{Source: SourceJournal, Journal: &JournalParams{SinceSeconds: -1, SinceTime: &since}},
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {

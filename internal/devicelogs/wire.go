@@ -49,6 +49,9 @@ func EncodeRequest(params *Params) (*pb.DeviceLogRequest, error) {
 		if len(journal.Units) > MaxUnits {
 			return nil, fmt.Errorf("member %q carries more than %d patterns", "units", MaxUnits)
 		}
+		if journal.SinceSeconds < 0 {
+			return nil, fmt.Errorf("member %q may not be negative", "since_seconds")
+		}
 		if journal.SinceSeconds > 0 && journal.SinceTime != nil {
 			return nil, errors.New("a journal read states at most one lower bound")
 		}
