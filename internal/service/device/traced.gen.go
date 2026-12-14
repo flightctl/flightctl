@@ -12,7 +12,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
-	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/selector"
 	"github.com/google/uuid"
@@ -297,7 +297,7 @@ func (_d *TracedDeviceService) ReplaceDevice(ctx context.Context, orgId uuid.UUI
 	return dp1, s1
 }
 
-func (_d *TracedDeviceService) ReplaceDeviceRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, spec *domain.DeviceSpec) (r1 common.RepositoryRefsOutcome, s1 domain.Status) {
+func (_d *TracedDeviceService) ReplaceDeviceRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, spec *domain.DeviceSpec) (r1 firmware.RepositoryRefsOutcome, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "ReplaceDeviceRepositoryRefsIfCurrent")
 
 	r1, s1 = _d.inner.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, name, generation, spec)

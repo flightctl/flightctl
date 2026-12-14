@@ -12,6 +12,8 @@ import (
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/service/common"
 	"github.com/flightctl/flightctl/internal/service/events"
+	"github.com/flightctl/flightctl/internal/service/firmware"
+	"github.com/flightctl/flightctl/internal/service/repository"
 	"github.com/flightctl/flightctl/internal/store"
 	catalogstore "github.com/flightctl/flightctl/internal/store/catalog"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
@@ -28,8 +30,8 @@ type ServiceHandler struct {
 	events            events.Service
 	log               logrus.FieldLogger
 	callEventCallback store.EventCallbackCaller
-	descriptors       common.ApprovedDescriptorProvider
-	getRepository     common.RepositoryGetter
+	descriptors       firmware.ApprovedDescriptorProvider
+	repositoryService repository.Service
 }
 
 // HandlerOption configures optional dependencies of a fleet ServiceHandler.
@@ -37,7 +39,7 @@ type HandlerOption func(*ServiceHandler)
 
 // WithApprovedDescriptorProvider sets the source of approved firmware updater
 // releases. Without it, every lookup reports the releases as unavailable.
-func WithApprovedDescriptorProvider(provider common.ApprovedDescriptorProvider) HandlerOption {
+func WithApprovedDescriptorProvider(provider firmware.ApprovedDescriptorProvider) HandlerOption {
 	return func(h *ServiceHandler) {
 		if provider != nil {
 			h.descriptors = provider
@@ -45,13 +47,13 @@ func WithApprovedDescriptorProvider(provider common.ApprovedDescriptorProvider) 
 	}
 }
 
-// WithRepositoryGetter sets the tenant-scoped Repository lookup that firmware
+// WithRepositoryService sets the tenant-scoped Repository service that firmware
 // admission uses to validate the literal artifact and signature repositories
 // a fleet template references. Without it, firmware that references a
 // literal repository is rejected.
-func WithRepositoryGetter(getRepository common.RepositoryGetter) HandlerOption {
+func WithRepositoryService(repositoryService repository.Service) HandlerOption {
 	return func(h *ServiceHandler) {
-		h.getRepository = getRepository
+		h.repositoryService = repositoryService
 	}
 }
 
@@ -64,7 +66,7 @@ func NewServiceHandler(fleetStore fleetstore.Store, catalogStore catalogstore.St
 		events:            events,
 		log:               log,
 		callEventCallback: store.CallEventCallback(domain.FleetKind, log),
-		descriptors:       common.UnavailableDescriptorProvider{},
+		descriptors:       firmware.UnavailableDescriptorProvider{},
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -178,7 +180,7 @@ func (h *ServiceHandler) ReplaceFleet(ctx context.Context, orgId uuid.UUID, name
 		if err := common.CheckResourceVersionConflict(&current.Metadata, &fleet.Metadata); err != nil {
 			return err
 		}
-		if err := common.ValidateFirmwareReplacement(&fleet.Spec.Template.Spec, &current.Spec.Template.Spec, common.FleetFirmwarePatchPath); err != nil {
+		if err := firmware.ValidateFirmwareReplacement(&fleet.Spec.Template.Spec, &current.Spec.Template.Spec, firmware.FleetFirmwarePatchPath); err != nil {
 			callbackStatus = domain.StatusBadRequest(err.Error())
 			return common.ApiStatusToErr(callbackStatus)
 		}
@@ -307,7 +309,7 @@ func (h *ServiceHandler) validateFleetPatch(ctx context.Context, orgId uuid.UUID
 }
 
 func applyFleetPatch(ctx context.Context, current *domain.Fleet, patch domain.PatchRequest, name string) (*domain.Fleet, error) {
-	if err := common.ValidatePatchedFirmware(current, patch, common.FleetFirmwarePatchPath); err != nil {
+	if err := firmware.ValidatePatchedFirmware(current, patch, firmware.FleetFirmwarePatchPath); err != nil {
 		return nil, err
 	}
 	patched := &domain.Fleet{}
@@ -316,8 +318,8 @@ func applyFleetPatch(ctx context.Context, current *domain.Fleet, patch domain.Pa
 	}
 	// Only an explicit removal withdraws the template firmware; any other patch
 	// that leaves it absent keeps the stored firmware.
-	if !common.FirmwareRemovedByPatch(patch, common.FleetFirmwarePatchPath) {
-		patched.Spec.Template.Spec = *common.PreserveOmittedFirmware(&patched.Spec.Template.Spec, &current.Spec.Template.Spec)
+	if !firmware.FirmwareRemovedByPatch(patch, firmware.FleetFirmwarePatchPath) {
+		patched.Spec.Template.Spec = *firmware.PreserveOmittedFirmware(&patched.Spec.Template.Spec, &current.Spec.Template.Spec)
 	}
 	if errs := patched.Validate(); len(errs) > 0 {
 		return nil, errors.Join(errs...)
@@ -338,14 +340,14 @@ func applyFleetPatch(ctx context.Context, current *domain.Fleet, patch domain.Pa
 // accepting them is not a claim that the rendered firmware is valid. A write
 // that keeps the stored template spec stores nothing new, and admission never
 // writes repository references.
-func (h *ServiceHandler) admitFirmware(ctx context.Context, orgId uuid.UUID, name string, stored, candidate *domain.DeviceSpec, creating bool) (common.FirmwareAdmission, domain.Status) {
+func (h *ServiceHandler) admitFirmware(ctx context.Context, orgId uuid.UUID, name string, stored, candidate *domain.DeviceSpec, creating bool) (firmware.FirmwareAdmission, domain.Status) {
 	if candidate == nil || candidate.Firmware == nil {
-		return common.FirmwareAdmission{}, domain.StatusOK()
+		return firmware.FirmwareAdmission{}, domain.StatusOK()
 	}
 	if !creating && stored != nil && domain.DeviceSpecsAreEqual(*stored, *candidate) {
-		return common.FirmwareAdmission{}, domain.StatusOK()
+		return firmware.FirmwareAdmission{}, domain.StatusOK()
 	}
-	admission, status := common.ValidateFirmwareIntent(ctx, orgId, h.descriptors, h.getRepository, candidate, common.FirmwareFleetTemplate)
+	admission, status := firmware.ValidateFirmwareIntent(ctx, orgId, h.descriptors, h.repositoryService, candidate, firmware.FirmwareFleetTemplate)
 	if status.Code == http.StatusOK && len(admission.Deferred) > 0 {
 		h.log.WithField("deferredChecks", admission.Deferred).Debugf("Fleet %s firmware has %d checks that wait for template rendering", name, len(admission.Deferred))
 	}
@@ -444,22 +446,22 @@ func (h *ServiceHandler) SetDeltaPrepareIdentity(ctx context.Context, orgId uuid
 // transaction opens; it is written only while the fleet still has the given
 // generation. When the firmware references cannot be known, nothing is
 // written.
-func (h *ServiceHandler) ReplaceFleetRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, templateSpec *domain.DeviceSpec) (common.RepositoryRefsOutcome, domain.Status) {
-	names, complete, err := common.CollectRepositoryDependencies(ctx, h.descriptors, templateSpec, common.FirmwareFleetTemplate)
+func (h *ServiceHandler) ReplaceFleetRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, templateSpec *domain.DeviceSpec) (firmware.RepositoryRefsOutcome, domain.Status) {
+	names, complete, err := firmware.CollectRepositoryDependencies(ctx, h.descriptors, templateSpec, firmware.FirmwareFleetTemplate)
 	if err != nil {
 		return 0, domain.StatusInternalServerError(fmt.Sprintf("computing repository references of fleet %q: %v", name, err))
 	}
 	if !complete {
-		return common.RepositoryRefsIncomplete, domain.StatusOK()
+		return firmware.RepositoryRefsIncomplete, domain.StatusOK()
 	}
 	applied, err := h.store.ReplaceRepositoryRefsIfCurrent(ctx, orgId, name, generation, names...)
 	if err != nil {
 		return 0, common.StoreErrorToApiStatus(err, false, domain.FleetKind, &name)
 	}
 	if !applied {
-		return common.RepositoryRefsStale, domain.StatusOK()
+		return firmware.RepositoryRefsStale, domain.StatusOK()
 	}
-	return common.RepositoryRefsReplaced, domain.StatusOK()
+	return firmware.RepositoryRefsReplaced, domain.StatusOK()
 }
 
 func (h *ServiceHandler) GetFleetRepositoryRefs(ctx context.Context, orgId uuid.UUID, name string) (*domain.RepositoryList, domain.Status) {

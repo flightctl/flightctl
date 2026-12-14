@@ -14,7 +14,7 @@ import (
 	reflect "reflect"
 
 	domain "github.com/flightctl/flightctl/internal/domain"
-	common "github.com/flightctl/flightctl/internal/service/common"
+	firmware "github.com/flightctl/flightctl/internal/service/firmware"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -192,10 +192,10 @@ func (mr *MockServiceMockRecorder) ReplaceFleet(ctx, orgId, name, fleet, enforce
 }
 
 // ReplaceFleetRepositoryRefsIfCurrent mocks base method.
-func (m *MockService) ReplaceFleetRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, templateSpec *domain.DeviceSpec) (common.RepositoryRefsOutcome, domain.Status) {
+func (m *MockService) ReplaceFleetRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, templateSpec *domain.DeviceSpec) (firmware.RepositoryRefsOutcome, domain.Status) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ReplaceFleetRepositoryRefsIfCurrent", ctx, orgId, name, generation, templateSpec)
-	ret0, _ := ret[0].(common.RepositoryRefsOutcome)
+	ret0, _ := ret[0].(firmware.RepositoryRefsOutcome)
 	ret1, _ := ret[1].(domain.Status)
 	return ret0, ret1
 }

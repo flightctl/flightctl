@@ -392,6 +392,7 @@ linters:
             - "!**/internal/migration/**"
             - "!**/internal/instrumentation/metrics/**"
             - "!**/internal/api_server/server.go"
+            - "!**/internal/api_server/agentserver/server.go"
             - "!**/internal/imagebuilder_api/server.go"
             - "!**/internal/periodic_checker/server.go"
             - "!**/internal/worker_server/server.go"

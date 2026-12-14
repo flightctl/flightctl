@@ -15,7 +15,7 @@ import (
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
-	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	"github.com/flightctl/flightctl/internal/service/updatercatalog"
 	"github.com/flightctl/flightctl/test/e2e/infra/setup"
 	"github.com/flightctl/flightctl/test/harness/e2e"
@@ -164,7 +164,7 @@ func verifyCatalogPolicyRefresh(ctx context.Context, catalog *catalogFixture) {
 	const configSchema = `{"type":"object","properties":{"channel":{"type":"string"},"sourceRepository":{"type":"string"}},"required":["channel","sourceRepository"],"additionalProperties":false}`
 	release := newCatalogRelease("catalog-" + testID)
 	release.Schemas.Config = updatercatalog.SchemaDocument{Bytes: configSchema, Digest: policy.Hash([]byte(configSchema))}
-	release.ReferencePaths = []updatercatalog.ReferencePath{{Path: "sourceRepository", Kind: common.FirmwareReferenceArtifact}}
+	release.ReferencePaths = []updatercatalog.ReferencePath{{Path: "sourceRepository", Kind: firmware.FirmwareReferenceArtifact}}
 	catalog.approve(release)
 	revision := catalog.activate(ctx)
 

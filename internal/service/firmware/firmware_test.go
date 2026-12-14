@@ -1,4 +1,4 @@
-package common
+package firmware
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/flightctl/flightctl/internal/domain"
+	repository "github.com/flightctl/flightctl/internal/service/repository"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/assert"
@@ -237,6 +238,7 @@ func (p *stubDescriptorProvider) LookupSchemaByDigest(context.Context, string, s
 // firmwareRepositoryStore serves Repository resources per organization, like
 // the repository service, and records every lookup.
 type firmwareRepositoryStore struct {
+	repository.Service
 	repositories map[uuid.UUID]map[string]*domain.Repository
 	failure      *domain.Status
 	gets         []string
@@ -353,7 +355,7 @@ func runFirmwareIntentCase(t *testing.T, tt firmwareIntentCase) {
 	store := newFirmwareRepositoryStore(t, orgId, repositories...)
 	store.failure = tt.repositoryErr
 
-	admission, status := ValidateFirmwareIntent(context.Background(), orgId, provider, store.GetRepository, &domain.DeviceSpec{Firmware: firmware}, tt.mode)
+	admission, status := ValidateFirmwareIntent(context.Background(), orgId, provider, store, &domain.DeviceSpec{Firmware: firmware}, tt.mode)
 
 	wantCode := tt.wantCode
 	if wantCode == 0 {
@@ -544,7 +546,7 @@ func TestValidateFirmwareIntentDetectsAWrongIdentityDescriptor(t *testing.T) {
 	provider := &stubDescriptorProvider{descriptors: map[string]*ApprovedDescriptor{testUpdaterName + "/" + testUpdaterVersion: wrong}}
 	store := newFirmwareRepositoryStore(t, orgId, "firmware-artifacts", "firmware-signatures")
 
-	admission, status := ValidateFirmwareIntent(context.Background(), orgId, provider, store.GetRepository, &domain.DeviceSpec{Firmware: newTestFirmware(t)}, FirmwareStandalone)
+	admission, status := ValidateFirmwareIntent(context.Background(), orgId, provider, store, &domain.DeviceSpec{Firmware: newTestFirmware(t)}, FirmwareStandalone)
 
 	assert.Equal(t, int32(http.StatusInternalServerError), status.Code, status.Message)
 	assert.Contains(t, status.Message, "different release")
@@ -726,7 +728,7 @@ func TestValidateFirmwareIntentRepositoryEdgeCases(t *testing.T) {
 		store := newFirmwareRepositoryStore(t, orgId, "firmware-signatures")
 		store.repositories[uuid.New()] = map[string]*domain.Repository{"firmware-artifacts": httpRepository(t, "firmware-artifacts")}
 
-		admission, status := ValidateFirmwareIntent(context.Background(), orgId, provider, store.GetRepository, &domain.DeviceSpec{Firmware: newTestFirmware(t)}, FirmwareStandalone)
+		admission, status := ValidateFirmwareIntent(context.Background(), orgId, provider, store, &domain.DeviceSpec{Firmware: newTestFirmware(t)}, FirmwareStandalone)
 
 		assert.Equal(t, int32(http.StatusBadRequest), status.Code)
 		assert.Contains(t, status.Message, `"firmware-artifacts": repository not found`)
@@ -745,7 +747,7 @@ func TestValidateFirmwareIntentRepositoryEdgeCases(t *testing.T) {
 		require.NoError(t, json.Unmarshal(raw, &spec))
 		store.repositories[orgId]["firmware-artifacts"] = &domain.Repository{Metadata: domain.ObjectMeta{Name: lo.ToPtr("firmware-artifacts")}, Spec: spec}
 
-		admission, status := ValidateFirmwareIntent(context.Background(), orgId, provider, store.GetRepository, &domain.DeviceSpec{Firmware: newTestFirmware(t)}, FirmwareStandalone)
+		admission, status := ValidateFirmwareIntent(context.Background(), orgId, provider, store, &domain.DeviceSpec{Firmware: newTestFirmware(t)}, FirmwareStandalone)
 
 		assert.Equal(t, int32(http.StatusBadRequest), status.Code)
 		assert.Contains(t, status.Message, `"firmware-artifacts": repository has no usable URL`)
@@ -758,7 +760,7 @@ func TestValidateFirmwareIntentRepositoryEdgeCases(t *testing.T) {
 		store := newFirmwareRepositoryStore(t, orgId, "firmware-signatures")
 		store.repositories[orgId]["firmware-artifacts"] = &domain.Repository{Metadata: domain.ObjectMeta{Name: lo.ToPtr("firmware-artifacts")}}
 
-		_, status := ValidateFirmwareIntent(context.Background(), orgId, provider, store.GetRepository, &domain.DeviceSpec{Firmware: newTestFirmware(t)}, FirmwareStandalone)
+		_, status := ValidateFirmwareIntent(context.Background(), orgId, provider, store, &domain.DeviceSpec{Firmware: newTestFirmware(t)}, FirmwareStandalone)
 
 		assert.Equal(t, int32(http.StatusBadRequest), status.Code)
 		assert.Contains(t, status.Message, `"firmware-artifacts": repository has no usable URL`)
@@ -768,7 +770,7 @@ func TestValidateFirmwareIntentRepositoryEdgeCases(t *testing.T) {
 		store := newFirmwareRepositoryStore(t, orgId, "firmware-signatures")
 		store.repositories[orgId]["firmware-artifacts"] = nil
 
-		admission, status := ValidateFirmwareIntent(context.Background(), orgId, provider, store.GetRepository, &domain.DeviceSpec{Firmware: newTestFirmware(t)}, FirmwareStandalone)
+		admission, status := ValidateFirmwareIntent(context.Background(), orgId, provider, store, &domain.DeviceSpec{Firmware: newTestFirmware(t)}, FirmwareStandalone)
 
 		assert.Equal(t, int32(http.StatusInternalServerError), status.Code)
 		assert.Empty(t, admission.ConcreteRepositoryRefs)
@@ -785,7 +787,7 @@ func TestValidateFirmwareIntentRepositoryEdgeCases(t *testing.T) {
 		store := newFirmwareRepositoryStore(t, orgId)
 		stub := newStubProvider()
 
-		admission, status := ValidateFirmwareIntent(context.Background(), orgId, stub, store.GetRepository, &domain.DeviceSpec{}, FirmwareStandalone)
+		admission, status := ValidateFirmwareIntent(context.Background(), orgId, stub, store, &domain.DeviceSpec{}, FirmwareStandalone)
 
 		assert.Equal(t, int32(http.StatusOK), status.Code)
 		assert.Equal(t, FirmwareAdmission{}, admission)
@@ -1300,7 +1302,7 @@ func TestFirmwareDeferredChecksAreSorted(t *testing.T) {
 	configObject(firmware, "overlays", 0, "artifact", "source")["suffix"] = "{{ .metadata.labels.a }}"
 	store := newFirmwareRepositoryStore(t, orgId, "firmware-artifacts", "firmware-signatures")
 
-	admission, status := ValidateFirmwareIntent(context.Background(), orgId, newStubProvider(newTestDescriptor()), store.GetRepository, &domain.DeviceSpec{Firmware: firmware}, FirmwareFleetTemplate)
+	admission, status := ValidateFirmwareIntent(context.Background(), orgId, newStubProvider(newTestDescriptor()), store, &domain.DeviceSpec{Firmware: firmware}, FirmwareFleetTemplate)
 
 	require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
 	paths := lo.Map(admission.Deferred, func(d DeferredFirmwareCheck, _ int) string { return d.Path })

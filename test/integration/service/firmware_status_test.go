@@ -20,9 +20,9 @@ import (
 	"github.com/flightctl/flightctl/internal/api_server/middleware"
 	"github.com/flightctl/flightctl/internal/api_server/versioning"
 	"github.com/flightctl/flightctl/internal/consts"
-	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/service/events"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
 	agenttransportv1beta1 "github.com/flightctl/flightctl/internal/transport/agent/v1beta1"
@@ -67,12 +67,12 @@ type retainedFirmwareEvidence struct {
 	releaseLookups atomic.Int32
 }
 
-func (p *retainedFirmwareEvidence) LookupRelease(context.Context, string, string) (*common.ApprovedDescriptor, error) {
+func (p *retainedFirmwareEvidence) LookupRelease(context.Context, string, string) (*firmware.ApprovedDescriptor, error) {
 	p.releaseLookups.Add(1)
 	return nil, errors.New("status writes must not look up current release authorization")
 }
 
-func (p *retainedFirmwareEvidence) LookupSchemaByDigest(_ context.Context, updater, schemaDigest string) (*common.RetainedSchemaEvidence, error) {
+func (p *retainedFirmwareEvidence) LookupSchemaByDigest(_ context.Context, updater, schemaDigest string) (*firmware.RetainedSchemaEvidence, error) {
 	p.schemaLookups.Add(1)
 	if updater != "nvidia-orin" || (schemaDigest != observationSchemaDigest && schemaDigest != historicalSchemaDigest) {
 		return nil, nil
@@ -83,7 +83,7 @@ func (p *retainedFirmwareEvidence) LookupSchemaByDigest(_ context.Context, updat
 	if schemaDigest == historicalSchemaDigest {
 		budgetKeys = []string{"maxFmpItems"}
 	}
-	return &common.RetainedSchemaEvidence{
+	return &firmware.RetainedSchemaEvidence{
 		SchemaDigest:      schemaDigest,
 		ObservationSchema: json.RawMessage(retainedObservationSchema),
 		BudgetKeySet:      budgetKeys,
@@ -180,7 +180,7 @@ var _ = Describe("Firmware status writes at the write boundary", func() {
 		producer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 		eventsSvc := events.NewServiceHandler(suite.EventStore, worker_client.NewWorkerClient(producer, suite.Log), suite.Log)
 		deviceSvc = deviceservice.NewDeviceServiceHandler(devStore, nil, fleetStore, eventsSvc, nil, "", suite.Log,
-			deviceservice.WithApprovedDescriptorProvider(evidence), deviceservice.WithRepositoryGetter(suite.Repository.GetRepository))
+			deviceservice.WithApprovedDescriptorProvider(evidence), deviceservice.WithRepositoryService(suite.Repository))
 		_, status := deviceSvc.CreateDevice(ctx, orgId, api.Device{
 			ApiVersion: "v1beta1", Kind: api.DeviceKind,
 			Metadata: api.ObjectMeta{Name: lo.ToPtr(deviceName)},

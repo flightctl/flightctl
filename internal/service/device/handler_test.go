@@ -13,7 +13,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/identity"
-	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
@@ -546,16 +546,16 @@ func TestPatchDeviceStatus(t *testing.T) {
 // stubFirmwareDescriptors is a test stub of the approved descriptor
 // provider that serves one release.
 type stubFirmwareDescriptors struct {
-	descriptor *common.ApprovedDescriptor
+	descriptor *firmware.ApprovedDescriptor
 	err        error
 }
 
-func (s stubFirmwareDescriptors) LookupRelease(context.Context, string, string) (*common.ApprovedDescriptor, error) {
+func (s stubFirmwareDescriptors) LookupRelease(context.Context, string, string) (*firmware.ApprovedDescriptor, error) {
 	return s.descriptor, s.err
 }
 
-func (s stubFirmwareDescriptors) LookupSchemaByDigest(context.Context, string, string) (*common.RetainedSchemaEvidence, error) {
-	return nil, common.ErrApprovedDescriptorsUnavailable
+func (s stubFirmwareDescriptors) LookupSchemaByDigest(context.Context, string, string) (*firmware.RetainedSchemaEvidence, error) {
+	return nil, firmware.ErrApprovedDescriptorsUnavailable
 }
 
 const testRefsFirmwareJSON = `{
@@ -582,13 +582,13 @@ func testRefsSpec(t *testing.T, withFirmware bool) *domain.DeviceSpec {
 	return spec
 }
 
-func testRefsDescriptor() *common.ApprovedDescriptor {
-	return &common.ApprovedDescriptor{
+func testRefsDescriptor() *firmware.ApprovedDescriptor {
+	return &firmware.ApprovedDescriptor{
 		Name: "nvidia-orin", Version: "0.1.0", Approved: true,
 		ConfigSchema: json.RawMessage(`{"type": "object"}`),
-		ReferencePaths: []common.FirmwareReferencePath{
-			{Path: "releases[].artifact.source.repository", Kind: common.FirmwareReferenceArtifact},
-			{Path: "overlays[].artifact.authentication.signature.source.repository", Kind: common.FirmwareReferenceSignature},
+		ReferencePaths: []firmware.FirmwareReferencePath{
+			{Path: "releases[].artifact.source.repository", Kind: firmware.FirmwareReferenceArtifact},
+			{Path: "overlays[].artifact.authentication.signature.source.repository", Kind: firmware.FirmwareReferenceSignature},
 		},
 	}
 }
@@ -613,7 +613,7 @@ func TestReplaceDeviceRepositoryRefsIfCurrent(t *testing.T) {
 
 		outcome, status := svc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, "foo", generation, testRefsSpec(t, false))
 		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
-		assert.Equal(t, common.RepositoryRefsReplaced, outcome)
+		assert.Equal(t, firmware.RepositoryRefsReplaced, outcome)
 		assert.Equal(t, []string{"config-http", "firmware-artifacts"}, refNames(t, svc, orgId))
 	})
 
@@ -626,7 +626,7 @@ func TestReplaceDeviceRepositoryRefsIfCurrent(t *testing.T) {
 
 		outcome, status := svc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, "foo", generation, testRefsSpec(t, true))
 		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
-		assert.Equal(t, common.RepositoryRefsReplaced, outcome)
+		assert.Equal(t, firmware.RepositoryRefsReplaced, outcome)
 		assert.Equal(t, []string{"config-http", "firmware-artifacts", "firmware-signatures"}, refNames(t, svc, orgId))
 	})
 
@@ -639,7 +639,7 @@ func TestReplaceDeviceRepositoryRefsIfCurrent(t *testing.T) {
 
 		outcome, status := svc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, "foo", generation, testRefsSpec(t, true))
 		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
-		assert.Equal(t, common.RepositoryRefsIncomplete, outcome)
+		assert.Equal(t, firmware.RepositoryRefsIncomplete, outcome)
 		assert.Equal(t, []string{"config-http", "firmware-artifacts"}, refNames(t, svc, orgId))
 	})
 
@@ -650,7 +650,7 @@ func TestReplaceDeviceRepositoryRefsIfCurrent(t *testing.T) {
 
 		outcome, status := svc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, "foo", generation+1, testRefsSpec(t, false))
 		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
-		assert.Equal(t, common.RepositoryRefsStale, outcome)
+		assert.Equal(t, firmware.RepositoryRefsStale, outcome)
 		assert.Empty(t, refNames(t, svc, orgId))
 	})
 
@@ -661,7 +661,7 @@ func TestReplaceDeviceRepositoryRefsIfCurrent(t *testing.T) {
 
 		outcome, status := svc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, "foo", generation, testRefsSpec(t, false))
 		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
-		assert.Equal(t, common.RepositoryRefsStale, outcome)
+		assert.Equal(t, firmware.RepositoryRefsStale, outcome)
 		assert.Empty(t, refNames(t, svc, orgId))
 	})
 

@@ -13,10 +13,10 @@ import (
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/rendered"
-	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
 	"github.com/flightctl/flightctl/internal/service/events"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
 	templateversionservice "github.com/flightctl/flightctl/internal/service/templateversion"
@@ -67,23 +67,23 @@ const workflowConfigSchema = `{
 // an artifact repository and a signature repository.
 type workflowDescriptors struct{}
 
-func (workflowDescriptors) LookupRelease(_ context.Context, name, version string) (*common.ApprovedDescriptor, error) {
+func (workflowDescriptors) LookupRelease(_ context.Context, name, version string) (*firmware.ApprovedDescriptor, error) {
 	if name != "nvidia-orin" || version != "0.1.0" {
 		return nil, nil
 	}
-	return &common.ApprovedDescriptor{
+	return &firmware.ApprovedDescriptor{
 		Name: name, Version: version, Approved: true,
 		ConfigSchema: json.RawMessage(workflowConfigSchema),
-		ReferencePaths: []common.FirmwareReferencePath{
-			{Path: "releases[].artifact.source.repository", Kind: common.FirmwareReferenceArtifact},
-			{Path: "overlays[].artifact.authentication.signature.source.repository", Kind: common.FirmwareReferenceSignature},
+		ReferencePaths: []firmware.FirmwareReferencePath{
+			{Path: "releases[].artifact.source.repository", Kind: firmware.FirmwareReferenceArtifact},
+			{Path: "overlays[].artifact.authentication.signature.source.repository", Kind: firmware.FirmwareReferenceSignature},
 		},
 		GUIDPaths:        []string{"resources[].targetGuid"},
 		TemplatablePaths: []string{"resources[].targetGuid", "releases[].artifact.source.repository", "overlays[].artifact.authentication.signature.source.repository"},
 	}, nil
 }
 
-func (workflowDescriptors) LookupSchemaByDigest(context.Context, string, string) (*common.RetainedSchemaEvidence, error) {
+func (workflowDescriptors) LookupSchemaByDigest(context.Context, string, string) (*firmware.RetainedSchemaEvidence, error) {
 	return nil, nil
 }
 
@@ -151,9 +151,9 @@ var _ = Describe("Firmware repository references in the reconcile workflow", fun
 		eventSvc = eventservice.NewServiceHandler(eventStore, eventsSvc)
 		repositorySvc = repositoryservice.NewServiceHandler(repositorystore.NewRepositoryStore(db, log.WithField("pkg", "repository-store")), eventsSvc, log)
 		deviceSvc = deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventsSvc, kvStore, "", log,
-			deviceservice.WithApprovedDescriptorProvider(workflowDescriptors{}), deviceservice.WithRepositoryGetter(repositorySvc.GetRepository))
+			deviceservice.WithApprovedDescriptorProvider(workflowDescriptors{}), deviceservice.WithRepositoryService(repositorySvc))
 		fleetSvc = fleetservice.NewServiceHandler(fleetStore, nil, eventsSvc, log,
-			fleetservice.WithApprovedDescriptorProvider(workflowDescriptors{}), fleetservice.WithRepositoryGetter(repositorySvc.GetRepository))
+			fleetservice.WithApprovedDescriptorProvider(workflowDescriptors{}), fleetservice.WithRepositoryService(repositorySvc))
 		tvSvc = templateversionservice.NewServiceHandler(tvStore, kvStore, eventsSvc, log)
 		configServer = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			if _, err := w.Write([]byte("setting=value\n")); err != nil {

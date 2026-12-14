@@ -20,9 +20,9 @@ import (
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/flterrors"
-	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/service/events"
+	firmwarepkg "github.com/flightctl/flightctl/internal/service/firmware"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
 	catalogservice "github.com/flightctl/flightctl/internal/service/updatercatalog"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
@@ -117,10 +117,10 @@ const fullFirmwareJSON = `{
 // serves one release and counts its lookups.
 type firmwareDescriptors struct {
 	lookups atomic.Int32
-	fixture common.ApprovedDescriptorProvider
+	fixture firmwarepkg.ApprovedDescriptorProvider
 }
 
-func (p *firmwareDescriptors) LookupRelease(ctx context.Context, name, version string) (*common.ApprovedDescriptor, error) {
+func (p *firmwareDescriptors) LookupRelease(ctx context.Context, name, version string) (*firmwarepkg.ApprovedDescriptor, error) {
 	p.lookups.Add(1)
 	if p.fixture != nil {
 		return p.fixture.LookupRelease(ctx, name, version)
@@ -128,19 +128,19 @@ func (p *firmwareDescriptors) LookupRelease(ctx context.Context, name, version s
 	if name != "nvidia-orin" || version != "0.1.0" {
 		return nil, nil
 	}
-	return &common.ApprovedDescriptor{
+	return &firmwarepkg.ApprovedDescriptor{
 		Name: name, Version: version, Approved: true,
 		ConfigSchema: json.RawMessage(firmwareConfigSchema),
-		ReferencePaths: []common.FirmwareReferencePath{
-			{Path: "releases[].artifact.source.repository", Kind: common.FirmwareReferenceArtifact},
-			{Path: "overlays[].artifact.authentication.signature.source.repository", Kind: common.FirmwareReferenceSignature},
+		ReferencePaths: []firmwarepkg.FirmwareReferencePath{
+			{Path: "releases[].artifact.source.repository", Kind: firmwarepkg.FirmwareReferenceArtifact},
+			{Path: "overlays[].artifact.authentication.signature.source.repository", Kind: firmwarepkg.FirmwareReferenceSignature},
 		},
 		GUIDPaths:        []string{"resources[].targetGuid"},
 		TemplatablePaths: []string{"resources[].targetGuid", "releases[].artifact.source.repository", "overlays[].artifact.authentication.signature.source.repository"},
 	}, nil
 }
 
-func (p *firmwareDescriptors) LookupSchemaByDigest(context.Context, string, string) (*common.RetainedSchemaEvidence, error) {
+func (p *firmwareDescriptors) LookupSchemaByDigest(context.Context, string, string) (*firmwarepkg.RetainedSchemaEvidence, error) {
 	return nil, errors.New("retained schema evidence is not used by admission")
 }
 
@@ -188,9 +188,9 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 		producer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 		eventsSvc := events.NewServiceHandler(suite.EventStore, worker_client.NewWorkerClient(producer, suite.Log), suite.Log)
 		deviceSvc = deviceservice.NewDeviceServiceHandler(devStore, nil, fleetStore, eventsSvc, nil, "", suite.Log,
-			deviceservice.WithApprovedDescriptorProvider(descriptors), deviceservice.WithRepositoryGetter(suite.Repository.GetRepository))
+			deviceservice.WithApprovedDescriptorProvider(descriptors), deviceservice.WithRepositoryService(suite.Repository))
 		fleetSvc = fleetservice.NewServiceHandler(fleetStore, nil, eventsSvc, suite.Log,
-			fleetservice.WithApprovedDescriptorProvider(descriptors), fleetservice.WithRepositoryGetter(suite.Repository.GetRepository))
+			fleetservice.WithApprovedDescriptorProvider(descriptors), fleetservice.WithRepositoryService(suite.Repository))
 	})
 
 	AfterEach(func() {
@@ -853,7 +853,7 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 			release.Schemas.Config.Bytes = `{"type":"object","additionalProperties":false,"required":["deviceId","repository"],
 				"properties":{"deviceId":{"type":"string","minLength":1},"repository":{"type":"string","minLength":1}}}`
 			release.Schemas.Config.Digest = firmwarepolicy.Hash([]byte(release.Schemas.Config.Bytes))
-			release.ReferencePaths = []catalogservice.ReferencePath{{Path: "repository", Kind: common.FirmwareReferenceArtifact}}
+			release.ReferencePaths = []catalogservice.ReferencePath{{Path: "repository", Kind: firmwarepkg.FirmwareReferenceArtifact}}
 			config.Releases = append(config.Releases, release)
 			st, err := catalogstore.NewStore(suite.DB)
 			Expect(err).NotTo(HaveOccurred())
@@ -1028,7 +1028,7 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 			Expect(err).ToNot(HaveOccurred())
 			outcome, status := fleetSvc.ReplaceFleetRepositoryRefsIfCurrent(ctx, orgId, "fleet-1", lo.FromPtr(stored.Metadata.Generation), &stored.Spec.Template.Spec)
 			Expect(status.Code).To(Equal(int32(http.StatusOK)), status.Message)
-			Expect(outcome).To(Equal(common.RepositoryRefsReplaced))
+			Expect(outcome).To(Equal(firmwarepkg.RepositoryRefsReplaced))
 			Expect(fleetRefsOf("fleet-1")).To(Equal([]string{"firmware-artifacts", "firmware-signatures"}))
 			expectUnchanged := func() {
 				after, err := fleetStore.Get(ctx, orgId, "fleet-1")

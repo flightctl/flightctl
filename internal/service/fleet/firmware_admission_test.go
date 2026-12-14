@@ -8,7 +8,8 @@ import (
 	"testing"
 
 	"github.com/flightctl/flightctl/internal/domain"
-	"github.com/flightctl/flightctl/internal/service/common"
+	firmwarepkg "github.com/flightctl/flightctl/internal/service/firmware"
+	repository "github.com/flightctl/flightctl/internal/service/repository"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -53,13 +54,13 @@ const admissionFirmwareJSON = `{
   }}
 }`
 
-func admissionDescriptor() *common.ApprovedDescriptor {
-	return &common.ApprovedDescriptor{
+func admissionDescriptor() *firmwarepkg.ApprovedDescriptor {
+	return &firmwarepkg.ApprovedDescriptor{
 		Name: "nvidia-orin", Version: "0.1.0", Approved: true,
 		ConfigSchema: json.RawMessage(admissionConfigSchema),
-		ReferencePaths: []common.FirmwareReferencePath{
-			{Path: "releases[].artifact.source.repository", Kind: common.FirmwareReferenceArtifact},
-			{Path: "overlays[].artifact.authentication.signature.source.repository", Kind: common.FirmwareReferenceSignature},
+		ReferencePaths: []firmwarepkg.FirmwareReferencePath{
+			{Path: "releases[].artifact.source.repository", Kind: firmwarepkg.FirmwareReferenceArtifact},
+			{Path: "overlays[].artifact.authentication.signature.source.repository", Kind: firmwarepkg.FirmwareReferenceSignature},
 		},
 		GUIDPaths: []string{"resources[].targetGuid"},
 		TemplatablePaths: []string{
@@ -74,21 +75,21 @@ func admissionDescriptor() *common.ApprovedDescriptor {
 // that records every release lookup. After revokeAfter lookups, it reports
 // the release as no longer authorized.
 type recordingDescriptors struct {
-	releases    map[string]*common.ApprovedDescriptor
+	releases    map[string]*firmwarepkg.ApprovedDescriptor
 	err         error
 	revokeAfter int
 	lookups     []string
 }
 
-func newRecordingDescriptors(descriptors ...*common.ApprovedDescriptor) *recordingDescriptors {
-	p := &recordingDescriptors{releases: map[string]*common.ApprovedDescriptor{}}
+func newRecordingDescriptors(descriptors ...*firmwarepkg.ApprovedDescriptor) *recordingDescriptors {
+	p := &recordingDescriptors{releases: map[string]*firmwarepkg.ApprovedDescriptor{}}
 	for _, d := range descriptors {
 		p.releases[d.Name+"/"+d.Version] = d
 	}
 	return p
 }
 
-func (p *recordingDescriptors) LookupRelease(_ context.Context, name, version string) (*common.ApprovedDescriptor, error) {
+func (p *recordingDescriptors) LookupRelease(_ context.Context, name, version string) (*firmwarepkg.ApprovedDescriptor, error) {
 	p.lookups = append(p.lookups, name+"/"+version)
 	if p.err != nil {
 		return nil, p.err
@@ -102,13 +103,14 @@ func (p *recordingDescriptors) LookupRelease(_ context.Context, name, version st
 	return descriptor, nil
 }
 
-func (p *recordingDescriptors) LookupSchemaByDigest(context.Context, string, string) (*common.RetainedSchemaEvidence, error) {
+func (p *recordingDescriptors) LookupSchemaByDigest(context.Context, string, string) (*firmwarepkg.RetainedSchemaEvidence, error) {
 	return nil, errors.New("retained schema evidence is not used by admission")
 }
 
 // tenantRepositories serves Repository resources per organization, like the
 // repository service, and records every lookup.
 type tenantRepositories struct {
+	repository.Service
 	byOrg map[uuid.UUID]map[string]*domain.Repository
 	gets  []string
 }
@@ -189,7 +191,7 @@ func newAdmissionFixture(t *testing.T, opts ...func(t *testing.T, f *admissionFi
 		handlerOpts = append(handlerOpts, WithApprovedDescriptorProvider(f.descriptors))
 	}
 	if f.repos != nil {
-		handlerOpts = append(handlerOpts, WithRepositoryGetter(f.repos.GetRepository))
+		handlerOpts = append(handlerOpts, WithRepositoryService(f.repos))
 	}
 	f.svc = NewServiceHandler(f.store, nil, &fakeEventsService{}, logrus.New(), handlerOpts...)
 	return f
@@ -423,9 +425,9 @@ func TestFleetFirmwareAdmissionDeferredChecks(t *testing.T) {
 
 		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
 		guidPath := "spec.firmware.updater.config.resources[0].targetGuid"
-		assert.Equal(t, []common.DeferredFirmwareCheck{
-			{Path: guidPath, Check: "duplicate-target", DependsOn: common.FirmwareDependsOnTemplateValue},
-			{Path: guidPath, Check: "format:uuid", DependsOn: common.FirmwareDependsOnTemplateValue},
+		assert.Equal(t, []firmwarepkg.DeferredFirmwareCheck{
+			{Path: guidPath, Check: "duplicate-target", DependsOn: firmwarepkg.FirmwareDependsOnTemplateValue},
+			{Path: guidPath, Check: "format:uuid", DependsOn: firmwarepkg.FirmwareDependsOnTemplateValue},
 		}, admission.Deferred)
 		assert.Equal(t, []string{"firmware-artifacts", "firmware-signatures"}, admission.ConcreteRepositoryRefs)
 	})
@@ -439,12 +441,12 @@ func TestFleetFirmwareAdmissionDeferredChecks(t *testing.T) {
 
 		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
 		configPath := "spec.firmware.updater.config"
-		assert.Equal(t, []common.DeferredFirmwareCheck{
-			{Path: "spec.firmware.updater", Check: "release-authorization", DependsOn: common.FirmwareDependsOnUpdaterIdentity},
-			{Path: configPath, Check: "config-schema", DependsOn: common.FirmwareDependsOnUpdaterIdentity},
-			{Path: configPath, Check: "repository-reference", DependsOn: common.FirmwareDependsOnUpdaterIdentity},
-			{Path: configPath, Check: "target-guid", DependsOn: common.FirmwareDependsOnUpdaterIdentity},
-			{Path: configPath, Check: "template-placement", DependsOn: common.FirmwareDependsOnUpdaterIdentity},
+		assert.Equal(t, []firmwarepkg.DeferredFirmwareCheck{
+			{Path: "spec.firmware.updater", Check: "release-authorization", DependsOn: firmwarepkg.FirmwareDependsOnUpdaterIdentity},
+			{Path: configPath, Check: "config-schema", DependsOn: firmwarepkg.FirmwareDependsOnUpdaterIdentity},
+			{Path: configPath, Check: "repository-reference", DependsOn: firmwarepkg.FirmwareDependsOnUpdaterIdentity},
+			{Path: configPath, Check: "target-guid", DependsOn: firmwarepkg.FirmwareDependsOnUpdaterIdentity},
+			{Path: configPath, Check: "template-placement", DependsOn: firmwarepkg.FirmwareDependsOnUpdaterIdentity},
 		}, admission.Deferred)
 		assert.Empty(t, admission.ConcreteRepositoryRefs)
 		assert.Empty(t, f.descriptors.lookups)

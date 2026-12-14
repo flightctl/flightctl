@@ -18,7 +18,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
-	"gorm.io/gorm"
 	"oras.land/oras-go/v2/errdef"
 	"oras.land/oras-go/v2/registry/remote"
 	"oras.land/oras-go/v2/registry/remote/errcode"
@@ -33,11 +32,6 @@ type ServiceHandler struct {
 // NewServiceHandler creates a new repository ServiceHandler instance.
 func NewServiceHandler(store repositorystore.Store, events events.Service, log logrus.FieldLogger) *ServiceHandler {
 	return &ServiceHandler{store: store, events: events, log: log}
-}
-
-// NewGetter constructs a tenant-scoped Repository lookup for read-only consumers.
-func NewGetter(db *gorm.DB, log logrus.FieldLogger) common.RepositoryGetter {
-	return NewServiceHandler(repositorystore.NewRepositoryStore(db, log), nil, log).GetRepository
 }
 
 var _ Service = (*ServiceHandler)(nil)

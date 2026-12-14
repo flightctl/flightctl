@@ -12,7 +12,8 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/firmwaretransport"
-	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/flightctl/flightctl/internal/service/firmware"
+	repository "github.com/flightctl/flightctl/internal/service/repository"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -122,43 +123,32 @@ func TestFirmwareRenderRetriesUnavailableBackendAndHoldsDecommission(t *testing.
 		Support: &domain.FirmwareSupportStatus{ApiVersion: 2, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("lab"),
 			Updaters: []domain.FirmwareSupportedUpdater{{Name: descriptor.Name, Version: descriptor.Version, Protocol: 1, DescriptorDigest: &digest}}},
 	}}}
-	var missing bool
-	var outage bool
+	repos := &renderedFirmwareRepositories{t: t}
 	provider := newRecordingDescriptors(descriptor)
 	var logs strings.Builder
 	logger := logrus.New()
 	logger.SetOutput(&logs)
 	h := &DeviceServiceHandler{log: logger, descriptors: provider, acquisition: []firmwarepolicy.AcquisitionAuthorization{
 		{Organization: org.String(), Device: "device", Profile: "orin", ProfileRevision: "lab", DescriptorDigest: digest},
-	}, getRepository: func(_ context.Context, _ uuid.UUID, name string) (*domain.Repository, domain.Status) {
-		if missing {
-			return nil, domain.StatusResourceNotFound(domain.RepositoryKind, name)
-		}
-		if outage {
-			return nil, domain.StatusServiceUnavailable("backend is unavailable")
-		}
-		repo := &domain.Repository{Metadata: domain.ObjectMeta{Name: &name}}
-		require.NoError(t, repo.Spec.FromHttpRepoSpec(domain.HttpRepoSpec{Type: domain.HttpRepoSpecTypeHttp, Url: "https://firmware.example/" + name}))
-		return repo, domain.StatusOK()
-	}}
+	}, repositoryService: repos}
 
 	provider.err = errors.New("catalog failed")
 	_, ready, err := h.renderFirmwareTransport(t.Context(), org, "device", target)
-	require.ErrorIs(t, err, common.ErrFirmwareTransportBackendUnavailable)
+	require.ErrorIs(t, err, firmware.ErrFirmwareTransportBackendUnavailable)
 	require.False(t, ready)
 	provider.err = nil
-	outage = true
+	repos.outage = true
 	_, ready, err = h.renderFirmwareTransport(t.Context(), org, "device", target)
-	require.ErrorIs(t, err, common.ErrFirmwareTransportBackendUnavailable)
+	require.ErrorIs(t, err, firmware.ErrFirmwareTransportBackendUnavailable)
 	require.False(t, ready)
-	outage = false
-	missing = true
+	repos.outage = false
+	repos.missing = true
 	_, ready, err = h.renderFirmwareTransport(t.Context(), org, "device", target)
 	require.NoError(t, err)
 	require.False(t, ready)
 	require.Contains(t, logs.String(), "firmware Repository transport is unavailable")
 	require.NotContains(t, logs.String(), "old-canary")
-	missing = false
+	repos.missing = false
 	data, ready, err := h.renderFirmwareTransport(t.Context(), org, "device", target)
 	require.NoError(t, err)
 	require.True(t, ready)
@@ -169,6 +159,29 @@ func TestFirmwareRenderRetriesUnavailableBackendAndHoldsDecommission(t *testing.
 	target.Spec.Decommissioning = &domain.DeviceDecommission{}
 	_, ready, err = h.renderFirmwareTransport(t.Context(), org, "device", target)
 	require.NoError(t, err)
+	require.False(t, ready)
+}
+
+func TestFirmwareRenderSurfacesMissingRepositoryService(t *testing.T) {
+	org := uuid.New()
+	descriptor := admissionDescriptor()
+	descriptor.DescriptorJSON = json.RawMessage(`{"name":"nvidia-orin","version":"0.1.0"}`)
+	descriptor.AcquisitionContinuation = true
+	descriptor.Protocol = 1
+	descriptor.PrepareAccess = &firmwarepolicy.AccessGrant{NetworkRepositories: []string{"firmware-artifacts", "firmware-signatures"}}
+	digest := firmwarepolicy.Hash(descriptor.DescriptorJSON)
+	var intent domain.FirmwareSpec
+	require.NoError(t, json.Unmarshal([]byte(admissionFirmwareJSON), &intent))
+	target := &domain.Device{Spec: &domain.DeviceSpec{Firmware: &intent}, Status: &domain.DeviceStatus{Firmware: &domain.FirmwareStatus{
+		BootID: "boot", ObservedAt: time.Now(), ReportSequence: lo.ToPtr(int64(1)),
+		Support: &domain.FirmwareSupportStatus{ApiVersion: 2, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("lab"),
+			Updaters: []domain.FirmwareSupportedUpdater{{Name: descriptor.Name, Version: descriptor.Version, Protocol: 1, DescriptorDigest: &digest}}},
+	}}}
+	h := &DeviceServiceHandler{descriptors: newRecordingDescriptors(descriptor), acquisition: []firmwarepolicy.AcquisitionAuthorization{
+		{Organization: org.String(), Device: "device", Profile: "orin", ProfileRevision: "lab", DescriptorDigest: digest},
+	}}
+	_, ready, err := h.renderFirmwareTransport(t.Context(), org, "device", target)
+	require.ErrorIs(t, err, firmware.ErrFirmwareTransportNotConfigured)
 	require.False(t, ready)
 }
 
@@ -196,4 +209,25 @@ func TestClearRenderedHTTPResourcesKeepsTheAdmittedRender(t *testing.T) {
 	require.Equal(t, stored.Applications, mutation.Rendered.Applications)
 	require.Contains(t, mutation.Rendered.ConfigResources, "registry:registry.example")
 	require.NotContains(t, mutation.Rendered.ConfigResources, "withdrawn-canary")
+}
+
+// renderedFirmwareRepositories is a repository.Service test double for the
+// rendered transport path. Only GetRepository is used.
+type renderedFirmwareRepositories struct {
+	repository.Service
+	t       *testing.T
+	missing bool
+	outage  bool
+}
+
+func (r *renderedFirmwareRepositories) GetRepository(_ context.Context, _ uuid.UUID, name string) (*domain.Repository, domain.Status) {
+	if r.missing {
+		return nil, domain.StatusResourceNotFound(domain.RepositoryKind, name)
+	}
+	if r.outage {
+		return nil, domain.StatusServiceUnavailable("backend is unavailable")
+	}
+	repo := &domain.Repository{Metadata: domain.ObjectMeta{Name: &name}}
+	require.NoError(r.t, repo.Spec.FromHttpRepoSpec(domain.HttpRepoSpec{Type: domain.HttpRepoSpecTypeHttp, Url: "https://firmware.example/" + name}))
+	return repo, domain.StatusOK()
 }

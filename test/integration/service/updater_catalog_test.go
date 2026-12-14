@@ -15,9 +15,9 @@ import (
 	"path/filepath"
 
 	"github.com/flightctl/flightctl/internal/domain"
-	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/service/events"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
 	catalogservice "github.com/flightctl/flightctl/internal/service/updatercatalog"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
@@ -42,7 +42,7 @@ func approvedCatalog() catalogservice.AdministratorConfig {
 		return catalogservice.SchemaDocument{Digest: catalogHash([]byte(raw)), Bytes: raw}
 	}
 	closed := schema(`{"type":"object","additionalProperties":false,"properties":{}}`)
-	release := catalogservice.ReleaseBinding{Name: "nvidia-orin", Version: "0.1.0", PackageDigest: catalogHash([]byte("image")), Protocol: 1, Publisher: catalogservice.PublisherBinding{Identity: "example", PolicyDigest: catalogHash(raw), Policy: policy}, Schemas: catalogservice.SchemaBundle{Config: schema(firmwareConfigSchema), Observation: schema(`{"type":"object","additionalProperties":false,"properties":{"version":{"type":"string"}}}`), Request: closed, Result: closed, Checkpoint: closed}, Access: &catalogservice.PhaseAccess{Prepare: &catalogservice.AccessGrant{}, Apply: &catalogservice.AccessGrant{}, Verify: &catalogservice.AccessGrant{}}, Limits: catalogservice.ExecutionLimits{MaxRequestBytes: 1024, MaxResultBytes: 1024, MaxStderrBytes: 1024, MaxCheckpointBytes: 1024, MaxScratchBytes: 1024, MaxMemoryBytes: 1024, MaxProcesses: 1, MaxInvocationSeconds: 60, MaxCycles: 3, MaxReboots: 3, MaxAttempts: 3}, BudgetKeySet: []string{"maxCycles"}, GUIDPaths: []string{"resources[].targetGuid"}, ReferencePaths: []catalogservice.ReferencePath{{Path: "releases[].artifact.source.repository", Kind: common.FirmwareReferenceArtifact}, {Path: "overlays[].artifact.authentication.signature.source.repository", Kind: common.FirmwareReferenceSignature}}}
+	release := catalogservice.ReleaseBinding{Name: "nvidia-orin", Version: "0.1.0", PackageDigest: catalogHash([]byte("image")), Protocol: 1, Publisher: catalogservice.PublisherBinding{Identity: "example", PolicyDigest: catalogHash(raw), Policy: policy}, Schemas: catalogservice.SchemaBundle{Config: schema(firmwareConfigSchema), Observation: schema(`{"type":"object","additionalProperties":false,"properties":{"version":{"type":"string"}}}`), Request: closed, Result: closed, Checkpoint: closed}, Access: &catalogservice.PhaseAccess{Prepare: &catalogservice.AccessGrant{}, Apply: &catalogservice.AccessGrant{}, Verify: &catalogservice.AccessGrant{}}, Limits: catalogservice.ExecutionLimits{MaxRequestBytes: 1024, MaxResultBytes: 1024, MaxStderrBytes: 1024, MaxCheckpointBytes: 1024, MaxScratchBytes: 1024, MaxMemoryBytes: 1024, MaxProcesses: 1, MaxInvocationSeconds: 60, MaxCycles: 3, MaxReboots: 3, MaxAttempts: 3}, BudgetKeySet: []string{"maxCycles"}, GUIDPaths: []string{"resources[].targetGuid"}, ReferencePaths: []catalogservice.ReferencePath{{Path: "releases[].artifact.source.repository", Kind: firmware.FirmwareReferenceArtifact}, {Path: "overlays[].artifact.authentication.signature.source.repository", Kind: firmware.FirmwareReferenceSignature}}}
 	return catalogservice.AdministratorConfig{APIVersion: "firmware-catalog/v1", Revision: 1, Releases: []catalogservice.ReleaseBinding{release}}
 }
 
@@ -62,8 +62,8 @@ var _ = Describe("Durable updater catalog provider", func() {
 	AfterEach(func() { suite.Teardown() })
 	It("When no catalog is accepted it should fail closed while unmanaged intent remains valid", func() {
 		_, err := provider.LookupRelease(suite.Ctx, "nvidia-orin", "0.1.0")
-		Expect(errors.Is(err, common.ErrApprovedDescriptorsUnavailable)).To(BeTrue())
-		_, status := common.ValidateFirmwareIntent(suite.Ctx, suite.OrgID, provider, nil, &domain.DeviceSpec{}, common.FirmwareStandalone)
+		Expect(errors.Is(err, firmware.ErrApprovedDescriptorsUnavailable)).To(BeTrue())
+		_, status := firmware.ValidateFirmwareIntent(suite.Ctx, suite.OrgID, provider, nil, &domain.DeviceSpec{}, firmware.FirmwareStandalone)
 		Expect(status.Code).To(Equal(int32(http.StatusOK)))
 	})
 	It("When another replica revokes a release it should preserve both evidence identities and avoid cached approvals", func() {
@@ -133,13 +133,13 @@ var _ = Describe("Durable updater catalog provider", func() {
 		raw := fmt.Sprintf(`{"support":{"apiVersion":1,"supported":true,"updaters":[]},"bootID":"boot-1","observedAt":"2026-11-09T10:05:00Z","attempt":{"id":"attempt-1","renderedVersion":"7","specHash":"%s","retryGeneration":0,"updater":{"name":"nvidia-orin","version":"0.1.0","buildDigest":"%s","protocol":1,"schemaDigest":"%s","configDigest":"%s"},"phase":"Failed","startedAt":"2026-11-09T10:00:00Z","updatedAt":"2026-11-09T10:05:00Z","changed":false,"error":{"reason":"ResourceLimitExceeded","message":"limit","retryable":false,"exceededBudget":"maxCycles"},"recovery":[]},"components":[{"name":"system","type":"firmware","managed":true,"state":"Failed","bootID":"boot-1","observedAt":"2026-11-09T10:05:00Z","observation":{"producerIdentity":"nvidia-orin/0.1.0","backend":{"updater":"nvidia-orin","schemaDigest":"%s","data":{"version":"1"}}},"error":{"reason":"ResourceLimitExceeded","message":"limit","retryable":false,"exceededBudget":"maxCycles"}}]}`, r.PackageDigest, r.PackageDigest, r.Schemas.Config.Digest, r.PackageDigest, r.Schemas.Observation.Digest)
 		var reported domain.FirmwareStatus
 		Expect(json.Unmarshal([]byte(raw), &reported)).To(Succeed())
-		status := common.ValidateFirmwareStatus(suite.Ctx, provider, &reported)
+		status := firmware.ValidateFirmwareStatus(suite.Ctx, provider, &reported)
 		Expect(status.Code).To(Equal(int32(http.StatusOK)), status.Message)
 		reported.Attempt = nil
-		status = common.ValidateFirmwareStatus(suite.Ctx, provider, &reported)
+		status = firmware.ValidateFirmwareStatus(suite.Ctx, provider, &reported)
 		Expect(status.Code).To(Equal(int32(http.StatusOK)), status.Message)
 		reported.Components[0].Error.ExceededBudget = lo.ToPtr("unknownBudget")
-		status = common.ValidateFirmwareStatus(suite.Ctx, provider, &reported)
+		status = firmware.ValidateFirmwareStatus(suite.Ctx, provider, &reported)
 		Expect(status.Code).To(Equal(int32(http.StatusBadRequest)), status.Message)
 	})
 
@@ -160,9 +160,9 @@ var _ = Describe("Durable updater catalog provider", func() {
 		canceled, cancel := context.WithCancel(suite.Ctx)
 		cancel()
 		_, err = provider.LookupRelease(canceled, "nvidia-orin", "0.1.0")
-		Expect(errors.Is(err, common.ErrApprovedDescriptorsUnavailable)).To(BeTrue())
+		Expect(errors.Is(err, firmware.ErrApprovedDescriptorsUnavailable)).To(BeTrue())
 		_, err = provider.LookupSchemaByDigest(canceled, "nvidia-orin", config.Releases[0].Schemas.Config.Digest)
-		Expect(errors.Is(err, common.ErrApprovedDescriptorsUnavailable)).To(BeTrue())
+		Expect(errors.Is(err, firmware.ErrApprovedDescriptorsUnavailable)).To(BeTrue())
 	})
 
 	It("When Device and Fleet writes use the real provider it should admit approved intent and reject revoked intent", func() {
@@ -177,8 +177,8 @@ var _ = Describe("Durable updater catalog provider", func() {
 		}
 		fs := fleetstore.NewFleetStore(suite.DB, suite.Log)
 		ev := events.NewServiceHandler(suite.EventStore, suite.workerClient, suite.Log)
-		devices := deviceservice.NewDeviceServiceHandler(suite.DeviceStore, nil, fs, ev, nil, "", suite.Log, deviceservice.WithApprovedDescriptorProvider(provider), deviceservice.WithRepositoryGetter(suite.Repository.GetRepository))
-		fleets := fleetservice.NewServiceHandler(fs, nil, ev, suite.Log, fleetservice.WithApprovedDescriptorProvider(provider), fleetservice.WithRepositoryGetter(suite.Repository.GetRepository))
+		devices := deviceservice.NewDeviceServiceHandler(suite.DeviceStore, nil, fs, ev, nil, "", suite.Log, deviceservice.WithApprovedDescriptorProvider(provider), deviceservice.WithRepositoryService(suite.Repository))
+		fleets := fleetservice.NewServiceHandler(fs, nil, ev, suite.Log, fleetservice.WithApprovedDescriptorProvider(provider), fleetservice.WithRepositoryService(suite.Repository))
 		var fw domain.FirmwareSpec
 		Expect(json.Unmarshal([]byte(firmwareJSON), &fw)).To(Succeed())
 		device := domain.Device{ApiVersion: "v1beta1", Kind: domain.DeviceKind, Metadata: domain.ObjectMeta{Name: lo.ToPtr("approved")}, Spec: &domain.DeviceSpec{Firmware: &fw}}

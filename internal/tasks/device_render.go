@@ -25,6 +25,7 @@ import (
 	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
 	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/internal/util/validation"
@@ -430,12 +431,12 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		return t.setErrorStatus(ctx, renderErr)
 	}
 	if device.Metadata.Owner == nil || *device.Metadata.Owner == "" {
-		var outcome common.RepositoryRefsOutcome
+		var outcome firmware.RepositoryRefsOutcome
 		outcome, status = t.deviceSvc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, t.orgId, *device.Metadata.Name, lo.FromPtr(device.Metadata.Generation), device.Spec)
 		if status.Code != http.StatusOK {
 			return t.setErrorStatus(ctx, fmt.Errorf("setting repository references: %s", status.Message))
 		}
-		if outcome != common.RepositoryRefsReplaced {
+		if outcome != firmware.RepositoryRefsReplaced {
 			t.log.Infof("Repository references of device %s/%s left unchanged (%s): the device changed since it was read or its firmware references are not known yet", t.orgId, *device.Metadata.Name, outcome)
 		}
 	}

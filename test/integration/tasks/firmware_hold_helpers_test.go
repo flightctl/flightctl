@@ -6,7 +6,7 @@ import (
 	"time"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
-	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	"github.com/flightctl/flightctl/internal/worker_client"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -59,22 +59,22 @@ func holdFirmwareStatus(phase api.FirmwareAttemptPhase) *api.FirmwareStatus {
 // artifact repository at source.repository.
 type holdDescriptors struct{}
 
-func (holdDescriptors) LookupRelease(_ context.Context, name, version string) (*common.ApprovedDescriptor, error) {
+func (holdDescriptors) LookupRelease(_ context.Context, name, version string) (*firmware.ApprovedDescriptor, error) {
 	if name != holdUpdaterName || version != holdUpdaterVersion {
 		return nil, nil
 	}
-	return &common.ApprovedDescriptor{
+	return &firmware.ApprovedDescriptor{
 		Name:           name,
 		Version:        version,
 		Approved:       true,
 		BuildDigest:    "sha256:" + lo.RandomString(64, []rune("0123456789abcdef")),
 		SchemaDigest:   "sha256:" + lo.RandomString(64, []rune("0123456789abcdef")),
 		ConfigSchema:   json.RawMessage(`{"type":"object"}`),
-		ReferencePaths: []common.FirmwareReferencePath{{Path: "source.repository", Kind: common.FirmwareReferenceArtifact}},
+		ReferencePaths: []firmware.FirmwareReferencePath{{Path: "source.repository", Kind: firmware.FirmwareReferenceArtifact}},
 	}, nil
 }
 
-func (holdDescriptors) LookupSchemaByDigest(context.Context, string, string) (*common.RetainedSchemaEvidence, error) {
+func (holdDescriptors) LookupSchemaByDigest(context.Context, string, string) (*firmware.RetainedSchemaEvidence, error) {
 	return nil, nil
 }
 
