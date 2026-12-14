@@ -2,6 +2,7 @@ package registry_config_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -117,8 +118,7 @@ func (c registryChart) packageChart(ctx context.Context, dir, dependency string)
 	}
 	pkg := filepath.Join(dir, c.name+"-"+c.version+".tgz")
 	if dependency == "" {
-		_, err := registryFixtureCommand(ctx, "helm", "package", chartDir, "--destination", dir)
-		return pkg, err
+		return pkg, auxiliary.PackageHelmChart(ctx, chartDir, dir)
 	}
 	// Helm package requires vendoring; a plain archive leaves the device to fetch the subchart.
 	_, err := registryFixtureCommand(ctx, "tar", "-czf", pkg, "-C", dir, c.name)
@@ -137,7 +137,7 @@ func (c *registryChart) publish(ctx SpecContext, h *e2e.Harness, dir, caPath, de
 	}
 	c.layer = digest.FromBytes(data).String()
 	prefix := strings.TrimSuffix(c.repository, "/"+c.name)
-	if _, err := registryFixtureCommand(ctx, "helm", "push", pkg, "oci://"+registry.URL+"/"+prefix,
+	if err := auxiliary.PushHelmChart(ctx, pkg, "oci://"+registry.URL+"/"+prefix,
 		"--ca-file", caPath, "--registry-config", filepath.Join(dir, "registry.json")); err != nil {
 		return err
 	}
@@ -159,16 +159,22 @@ func (c registryChart) removeChart(ctx SpecContext, backend string) error {
 // checkPrincipal confirms the fixture accepts the principal for the expected manifest.
 func (c registryChart) checkPrincipal(h *e2e.Harness, principal auxiliary.RegistryCredential) error {
 	manifest, err := h.ResolveImageWithCredentials(c.endpoint, c.repository, c.version, principal.Username, principal.Password)
-	if err != nil || manifest.Digest.String() != c.manifest {
-		return fmt.Errorf("could not verify fixture principal %s for %s", principal.Username, c.reference())
+	if err != nil {
+		return fmt.Errorf("verify fixture principal %s for %s: %w", principal.Username, c.reference(), err)
+	}
+	if observed := manifest.Digest.String(); observed != c.manifest {
+		return fmt.Errorf("manifest for %s as %s: got %s, want %s", c.reference(), principal.Username, observed, c.manifest)
 	}
 	return nil
 }
 
 // startHelmRegistryUpdate waits for the exact chart to render before opening the guest request window.
 func startHelmRegistryUpdate(ctx SpecContext, h *e2e.Harness, deviceID, namespace string, baseline int, endpoint auxiliary.RegistryEndpoint, charts []registryChart, config *v1beta1.ConfigProviderSpec) (version int, since time.Time, err error) {
-	chart := charts[0]
-	app, err := e2e.NewHelmApplicationSpec(helmRegistryRelease, chart.reference(), namespace, nil)
+	if len(charts) == 0 {
+		return 0, time.Time{}, errors.New("Helm registry update requires a parent chart")
+	}
+	ref := charts[0].reference()
+	app, err := e2e.NewHelmApplicationSpec(helmRegistryRelease, ref, namespace, nil)
 	if err != nil {
 		return 0, time.Time{}, err
 	}
@@ -184,13 +190,20 @@ func startHelmRegistryUpdate(ctx SpecContext, h *e2e.Harness, deviceID, namespac
 	}); err != nil {
 		return 0, time.Time{}, err
 	}
+	var observedVersion, observedRef string
+	var lastVersionErr error
 	err = wait.PollUntilContextTimeout(ctx, util.POLLING, util.TIMEOUT, true, func(ctx context.Context) (bool, error) {
 		resp, err := h.Client.GetRenderedDeviceWithResponse(ctx, deviceID, nil)
-		if err != nil || resp.JSON200 == nil || resp.JSON200.Spec == nil || resp.JSON200.Spec.Applications == nil {
-			return false, err
+		if err != nil {
+			return false, fmt.Errorf("get rendered Helm update: %w", err)
 		}
-		candidate, err := strconv.Atoi(resp.JSON200.Version())
-		if err != nil || candidate <= baseline {
+		if resp.JSON200 == nil {
+			return false, fmt.Errorf("get rendered Helm update: HTTP %d", resp.StatusCode())
+		}
+		observedVersion, observedRef = resp.JSON200.Version(), ""
+		var candidate int
+		candidate, lastVersionErr = strconv.Atoi(observedVersion)
+		if lastVersionErr != nil || candidate <= baseline || resp.JSON200.Spec == nil || resp.JSON200.Spec.Applications == nil {
 			return false, nil
 		}
 		for _, app := range *resp.JSON200.Spec.Applications {
@@ -199,7 +212,11 @@ func startHelmRegistryUpdate(ctx SpecContext, h *e2e.Harness, deviceID, namespac
 				continue
 			}
 			image, err := helm.AsImageApplicationProviderSpec()
-			if err == nil && image.Image == chart.reference() {
+			if err != nil {
+				continue
+			}
+			observedRef = image.Image
+			if observedRef == ref {
 				version = candidate
 				return true, nil
 			}
@@ -207,14 +224,20 @@ func startHelmRegistryUpdate(ctx SpecContext, h *e2e.Harness, deviceID, namespac
 		return false, nil
 	})
 	if err != nil {
-		return 0, time.Time{}, fmt.Errorf("wait for %s to render after version %d: %w", chart.reference(), baseline, err)
+		return 0, time.Time{}, fmt.Errorf("wait for %s to render after version %d (observed chart %q at version %q): %w",
+			ref, baseline, observedRef, observedVersion, errors.Join(err, lastVersionErr))
 	}
 	for _, chart := range charts {
 		requests, err := endpoint.Requests(ctx, chart.repository, renderStart)
 		if err != nil {
 			return 0, time.Time{}, err
 		}
-		GinkgoWriter.Printf("Chart %s requests with the guest agent stopped: %d\n", chart.reference(), len(requests))
+		for _, request := range requests {
+			if request.Method == http.MethodGet && request.Path == chart.layerPath() && successfulRegistryRequest(request) {
+				return 0, time.Time{}, fmt.Errorf("chart %s layer was downloaded before agent startup: %+v", chart.reference(), request)
+			}
+		}
+		GinkgoWriter.Printf("Chart %s requests with the guest agent stopped: %d (no layer downloads)\n", chart.reference(), len(requests))
 	}
 	since = time.Now()
 	return version, since, h.StartAgentWithRetry()
@@ -223,17 +246,32 @@ func startHelmRegistryUpdate(ctx SpecContext, h *e2e.Harness, deviceID, namespac
 // waitForHelmRegistryUpdate reads only status fields when polling a version that may carry authored auth.
 func waitForHelmRegistryUpdate(ctx SpecContext, h *e2e.Harness, deviceID string, version, previous int, failed bool) error {
 	desired := strconv.Itoa(version)
+	expectedApplied := version
+	if failed {
+		expectedApplied = previous
+	}
+	var observedDesired, observedApplied string
+	var lastVersionErr error
 	err := wait.PollUntilContextTimeout(ctx, util.POLLING, util.DURATION_TIMEOUT, true, func(context.Context) (bool, error) {
 		device, err := h.GetDevice(deviceID)
-		if err != nil || device.Status == nil || device.Version() != desired {
+		if err != nil {
 			return false, err
+		}
+		observedDesired, observedApplied = device.Version(), ""
+		if device.Status == nil {
+			return false, nil
+		}
+		observedApplied = device.Status.Config.RenderedVersion
+		if observedDesired != desired {
+			return false, nil
 		}
 		valid := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceSpecValid)
 		if valid == nil || valid.Status != v1beta1.ConditionStatusTrue {
 			return false, nil
 		}
-		applied, err := e2e.GetRenderedVersion(device)
-		if err != nil {
+		var applied int
+		applied, lastVersionErr = e2e.GetRenderedVersion(device)
+		if lastVersionErr != nil {
 			return false, nil
 		}
 		if !failed {
@@ -247,7 +285,8 @@ func waitForHelmRegistryUpdate(ctx SpecContext, h *e2e.Harness, deviceID string,
 			strings.Contains(updating.Message, "prefetch failed"), nil
 	})
 	if err != nil {
-		return fmt.Errorf("wait for Helm update %d (expect prefetch failure: %t): %w", version, failed, err)
+		return fmt.Errorf("wait for Helm update (want desired %d and applied %d, observed desired %q and applied %q, expect prefetch failure: %t): %w",
+			version, expectedApplied, observedDesired, observedApplied, failed, errors.Join(err, lastVersionErr))
 	}
 	return nil
 }

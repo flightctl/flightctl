@@ -1,6 +1,8 @@
 package registry_config_test
 
 import (
+	"net/http"
+
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/test/e2e/infra/auxiliary"
@@ -46,7 +48,7 @@ var _ = Describe("Helm registry configuration", Label(registryLabel, "helm", "ag
 			endpoint, err := registry.StartTrustedRegistryListener(ctx, []auxiliary.RegistryCredential{wide, parent, child})
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(endpoint.Terminate)
-			Expect(probeRegistry(ctx, harness, "https://"+endpoint.HostPort, 0, "401")).To(Succeed())
+			Expect(probeRegistry(ctx, harness, "https://"+endpoint.HostPort, 0, http.StatusUnauthorized)).To(Succeed())
 			initial, err := publishRegistryCharts(ctx, harness, endpoint, scope, helmInitialVersion, true)
 			Expect(err).NotTo(HaveOccurred())
 			fresh, err := publishRegistryCharts(ctx, harness, endpoint, scope, helmFreshVersion, true)
@@ -103,7 +105,7 @@ var _ = Describe("Helm registry configuration", Label(registryLabel, "helm", "ag
 			endpoint, err := registry.StartTrustedRegistryListener(ctx, []auxiliary.RegistryCredential{generated, authored})
 			Expect(err).NotTo(HaveOccurred())
 			DeferCleanup(endpoint.Terminate)
-			Expect(probeRegistry(ctx, harness, "https://"+endpoint.HostPort, 0, "401")).To(Succeed())
+			Expect(probeRegistry(ctx, harness, "https://"+endpoint.HostPort, 0, http.StatusUnauthorized)).To(Succeed())
 			initial, err := publishRegistryCharts(ctx, harness, endpoint, scope, helmInitialVersion, false)
 			Expect(err).NotTo(HaveOccurred())
 			fresh, err := publishRegistryCharts(ctx, harness, endpoint, scope, helmFreshVersion, false)
