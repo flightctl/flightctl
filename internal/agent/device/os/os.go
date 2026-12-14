@@ -508,12 +508,21 @@ func (m *manager) Rollback(ctx context.Context, desired *v1beta1.DeviceSpec) err
 }
 
 func (m *manager) Reboot(ctx context.Context, desired *v1beta1.DeviceSpec) error {
-	// An empty desired image is not a target to boot into: it means no OS
-	// image is managed for this device. Treat it like an absent OS spec,
-	// otherwise it compares equal to the empty "nothing is staged" marker and
-	// reboots into a deployment that was never staged.
-	if desired == nil || desired.Os == nil || desired.Os.Image == "" {
+	if desired == nil || desired.Os == nil {
 		return m.client.Apply(ctx)
+	}
+	// A fleet template may wrap the whole OS image in a conditional, so a
+	// device the image does not apply to renders an empty one. That means no
+	// OS image is managed for this device, so there is no target to boot
+	// into, but the caller still asked for a reboot because something else in
+	// the spec requires one. Apply is the wrong route for that: on bootc it
+	// applies the available target and does not necessarily reboot when there
+	// is none. Take the explicit reboot instead, which is what RebootStaged
+	// performs on bootc; on the other clients it is the same call Apply would
+	// have made. The empty image must also not be compared against
+	// stagedDeltaImage below, whose zero value means nothing is staged.
+	if desired.Os.Image == "" {
+		return m.client.RebootStaged(ctx)
 	}
 	m.mu.Lock()
 	deltaStaged := m.stagedDeltaImage == desired.Os.Image
