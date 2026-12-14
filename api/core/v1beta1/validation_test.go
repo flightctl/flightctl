@@ -3,8 +3,12 @@ package v1beta1
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
+	"io"
+	"slices"
 	"strings"
 	"testing"
+	"text/template"
 
 	"github.com/flightctl/flightctl/internal/api/common"
 	"github.com/flightctl/flightctl/internal/consts"
@@ -4213,6 +4217,51 @@ func TestDeviceSpecValidate_OsImageConditionalTemplate(t *testing.T) {
 			wantErr:       true,
 			errorStrings:  []string{"Too long"},
 		},
+		{
+			name:          "When a false guard hides a builtin called with too few arguments it should fail",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ len }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"wrong number of args for len: want 1 got 0"},
+		},
+		{
+			name:          "When a false guard hides a custom function called with too few arguments it should fail",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ upper }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"wrong number of args for upper: want 1 got 0"},
+		},
+		{
+			name:          "When a false guard hides a custom function called with too many arguments it should fail",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ replace "a" "b" "c" "d" }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"wrong number of args for replace: want 3 got 4"},
+		},
+		{
+			name:          "When a false else branch hides a bad call it should fail",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:v2{{ end }}{{ if .metadata.name }}{{ else }}{{ len }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"wrong number of args for len: want 1 got 0"},
+		},
+		{
+			name:          "When a false guard hides a bad call in the guard expression it should fail",
+			image:         `{{ if and (not) .metadata.labels.tier }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"wrong number of args for not: want 1 got 0"},
+		},
+		{
+			name:          "When a guarded body pipes a value into a function it should pass as a fleet template",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ .metadata.labels.tier | upper }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a guarded body nests supported function calls it should pass as a fleet template",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ upper (getOrDefault .metadata.labels "tier" "base") }}{{ end }}`,
+			fleetTemplate: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -4251,4 +4300,77 @@ func TestDeviceSpecValidate_ConditionalImageOnlyAppliesToOsImage(t *testing.T) {
 
 	errs := spec.Validate(true)
 	require.NotEmpty(errs, "a wholly conditional reference must stay invalid for application images")
+}
+
+// TestTemplateBuiltinArityMatchesTextTemplate pins builtinTemplateFuncArities to
+// the behaviour of the text/template package in use, so a Go upgrade that
+// changes a builtin's signature cannot silently turn the arity check into a
+// source of spurious rejections.
+func TestTemplateBuiltinArityMatchesTextTemplate(t *testing.T) {
+	// text/template reports a miscounted call either from its own arity check
+	// or, for the comparison builtins, from inside the function itself.
+	isArityError := func(err error) bool {
+		if err == nil {
+			return false
+		}
+		msg := err.Error()
+		return strings.Contains(msg, "wrong number of args") ||
+			strings.Contains(msg, "missing argument for comparison")
+	}
+
+	funcs := GetGoTemplateFuncMap()
+	names := make([]string, 0, len(builtinTemplateFuncArities))
+	for name := range builtinTemplateFuncArities {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
+	for _, name := range names {
+		arity := builtinTemplateFuncArities[name]
+		require.NotContains(t, funcs, name,
+			"%s is a custom function, so its arity must come from reflection, not the builtin table", name)
+
+		for argc := 0; argc <= 4; argc++ {
+			t.Run(fmt.Sprintf("When %s is called with %d args the table should agree with text/template", name, argc), func(t *testing.T) {
+				require := require.New(t)
+
+				text := "{{ " + name + strings.Repeat(` "a"`, argc) + " }}"
+				tmpl, err := template.New("t").Funcs(funcs).Parse(text)
+				require.NoError(err, "the builtin call must parse")
+
+				execErr := tmpl.Execute(io.Discard, nil)
+
+				tableRejects := argc < arity.min || (arity.max >= 0 && argc > arity.max)
+				require.Equal(tableRejects, isArityError(execErr),
+					"table says rejects=%v for %s/%d args, text/template returned: %v", tableRejects, name, argc, execErr)
+			})
+		}
+	}
+}
+
+// TestTemplateFunctionArityAcceptsEveryCustomFunction guards against the arity
+// check rejecting a correct call to one of the functions fleet templates are
+// documented to use.
+func TestTemplateFunctionArityAcceptsEveryCustomFunction(t *testing.T) {
+	validCalls := map[string]string{
+		"upper":              `{{ upper .metadata.name }}`,
+		"lower":              `{{ lower .metadata.name }}`,
+		"replace":            `{{ replace "a" "b" .metadata.name }}`,
+		"getOrDefault":       `{{ getOrDefault .metadata.labels "tier" "base" }}`,
+		"deviceHasImageMode": `{{ if deviceHasImageMode }}x{{ end }}`,
+	}
+
+	funcs := GetGoTemplateFuncMap()
+	require.Len(t, validCalls, len(funcs), "every custom template function needs a valid-call case")
+
+	for name, text := range validCalls {
+		t.Run("When "+name+" is called correctly it should be accepted", func(t *testing.T) {
+			require := require.New(t)
+			require.Contains(funcs, name)
+
+			tmpl, err := template.New("t").Funcs(funcs).Parse(text)
+			require.NoError(err)
+			require.NoError(validateTemplateFunctionArity(tmpl.Root.Nodes, funcs))
+		})
+	}
 }

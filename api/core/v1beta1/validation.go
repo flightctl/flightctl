@@ -2062,7 +2062,8 @@ func validateParametersInString(s *string, path string, fleetTemplate bool) (boo
 
 	allErrs := []error{}
 
-	t, err := template.New("t").Option("missingkey=zero").Funcs(GetGoTemplateFuncMap()).Parse(*s)
+	funcs := GetGoTemplateFuncMap()
+	t, err := template.New("t").Option("missingkey=zero").Funcs(funcs).Parse(*s)
 	if err != nil {
 		return false, validation.FormatInvalidError(*s, path, fmt.Sprintf("invalid parameter syntax: %v", err))
 	}
@@ -2077,6 +2078,13 @@ func validateParametersInString(s *string, path string, fleetTemplate bool) (boo
 	// invalid references (e.g. .metadata.annotations) are caught even in
 	// conditional branches that a dummy render would not execute.
 	if err := validateTemplateFieldAccess(t.Root.Nodes, true); err != nil {
+		return false, validation.FormatInvalidError(*s, path, err.Error())
+	}
+
+	// Validate function-call arity across all branches, so that a call with the
+	// wrong number of arguments is caught even inside a conditional body that
+	// the dummy render below does not execute.
+	if err := validateTemplateFunctionArity(t.Root.Nodes, funcs); err != nil {
 		return false, validation.FormatInvalidError(*s, path, err.Error())
 	}
 
@@ -2180,6 +2188,145 @@ func validateTemplateFieldAccess(nodes []parse.Node, rootContext bool) error {
 		}
 	}
 	return nil
+}
+
+// templateFuncArity describes the argument counts a template function accepts.
+// max is -1 when the function is variadic.
+type templateFuncArity struct {
+	min int
+	max int
+}
+
+// builtinTemplateFuncArities records the argument counts accepted by the
+// text/template builtins. Custom functions are measured by reflection instead,
+// but the builtins are not reachable as values, so their arity is recorded
+// here. TestTemplateBuiltinArityMatchesTextTemplate pins this table to the
+// behaviour of the text/template package actually in use.
+var builtinTemplateFuncArities = map[string]templateFuncArity{
+	"and":      {min: 1, max: -1},
+	"call":     {min: 1, max: -1},
+	"eq":       {min: 2, max: -1},
+	"ge":       {min: 2, max: 2},
+	"gt":       {min: 2, max: 2},
+	"html":     {min: 0, max: -1},
+	"index":    {min: 1, max: -1},
+	"js":       {min: 0, max: -1},
+	"le":       {min: 2, max: 2},
+	"len":      {min: 1, max: 1},
+	"lt":       {min: 2, max: 2},
+	"ne":       {min: 2, max: 2},
+	"not":      {min: 1, max: 1},
+	"or":       {min: 1, max: -1},
+	"print":    {min: 0, max: -1},
+	"printf":   {min: 1, max: -1},
+	"println":  {min: 0, max: -1},
+	"slice":    {min: 1, max: -1},
+	"urlquery": {min: 0, max: -1},
+}
+
+// validateTemplateFunctionArity walks every node of a parsed template,
+// including the bodies of conditionals, and reports a function called with the
+// wrong number of arguments. text/template reports such a call only when it
+// executes it, so a call inside a guard that is false for the dummy device
+// would otherwise be accepted here and then fail to render on a real device the
+// guard admits, which stops that fleet's desired-spec update.
+func validateTemplateFunctionArity(nodes []parse.Node, funcs template.FuncMap) error {
+	for _, node := range nodes {
+		switch n := node.(type) {
+		case *parse.ActionNode:
+			if err := validatePipeFunctionArity(n.Pipe, funcs); err != nil {
+				return err
+			}
+		case *parse.IfNode:
+			if err := validateBranchFunctionArity(&n.BranchNode, funcs); err != nil {
+				return err
+			}
+		case *parse.WithNode:
+			if err := validateBranchFunctionArity(&n.BranchNode, funcs); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateBranchFunctionArity(b *parse.BranchNode, funcs template.FuncMap) error {
+	if err := validatePipeFunctionArity(b.Pipe, funcs); err != nil {
+		return err
+	}
+	if b.List != nil {
+		if err := validateTemplateFunctionArity(b.List.Nodes, funcs); err != nil {
+			return err
+		}
+	}
+	if b.ElseList != nil {
+		if err := validateTemplateFunctionArity(b.ElseList.Nodes, funcs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validatePipeFunctionArity(pipe *parse.PipeNode, funcs template.FuncMap) error {
+	if pipe == nil {
+		return nil
+	}
+	for i, cmd := range pipe.Cmds {
+		if cmd == nil || len(cmd.Args) == 0 {
+			continue
+		}
+		for _, arg := range cmd.Args {
+			if nested, ok := arg.(*parse.PipeNode); ok {
+				if err := validatePipeFunctionArity(nested, funcs); err != nil {
+					return err
+				}
+			}
+		}
+		ident, ok := cmd.Args[0].(*parse.IdentifierNode)
+		if !ok {
+			continue
+		}
+		arity, known := templateFuncArity0(ident.Ident, funcs)
+		if !known {
+			continue
+		}
+		// Args[0] names the function. Any command after the first one in a
+		// pipeline also receives the value piped into it.
+		got := len(cmd.Args) - 1
+		if i > 0 {
+			got++
+		}
+		if got < arity.min {
+			if arity.max < 0 {
+				return fmt.Errorf("wrong number of args for %s: want at least %d got %d", ident.Ident, arity.min, got)
+			}
+			return fmt.Errorf("wrong number of args for %s: want %d got %d", ident.Ident, arity.min, got)
+		}
+		if arity.max >= 0 && got > arity.max {
+			return fmt.Errorf("wrong number of args for %s: want %d got %d", ident.Ident, arity.max, got)
+		}
+	}
+	return nil
+}
+
+// templateFuncArity0 reports the arity of a template function. Custom functions
+// are measured by reflection so the table cannot drift from the func map;
+// builtins fall back to builtinTemplateFuncArities. An unknown name is reported
+// as unknown rather than rejected, because the parser already refuses a call to
+// a function that is neither a builtin nor in the func map.
+func templateFuncArity0(name string, funcs template.FuncMap) (templateFuncArity, bool) {
+	if fn, ok := funcs[name]; ok {
+		t := reflect.TypeOf(fn)
+		if t == nil || t.Kind() != reflect.Func {
+			return templateFuncArity{}, false
+		}
+		if t.IsVariadic() {
+			return templateFuncArity{min: t.NumIn() - 1, max: -1}, true
+		}
+		return templateFuncArity{min: t.NumIn(), max: t.NumIn()}, true
+	}
+	arity, ok := builtinTemplateFuncArities[name]
+	return arity, ok
 }
 
 func validatePipeFieldPaths(pipe *parse.PipeNode, rootContext bool) error {
