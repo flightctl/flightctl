@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -36,6 +37,7 @@ import (
 	oapimiddleware "github.com/oapi-codegen/nethttp-middleware"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/redis/go-redis/v9"
 	"github.com/samber/lo"
 )
 
@@ -371,7 +373,20 @@ var _ = Describe("Device enrollment credential override API", func() {
 
 		ctx, cancel := context.WithCancel(suite.Ctx)
 		DeferCleanup(cancel)
-		broker, err := queues.NewRedisProvider(ctx, suite.Log, uuid.NewString(), redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
+		// LaunchConsumers subscribes to the process-global queue names
+		// (consts.TaskQueue, consts.DeviceLabelSyncTaskQueue), and the Redis consumer
+		// group is created at offset "0", so a consumer also receives whatever the
+		// stream already holds. The suite-wide Redis is shared by every spec in this
+		// Ginkgo worker process, and other specs publish real events onto those same
+		// queues. The consumer below is deliberately wired only for the enrollment
+		// credential tasks under test, so a foreign Fleet event reaching it would
+		// dispatch fleetSelectorMatching against an unset FleetSvc and take the whole
+		// worker process down with a nil dereference. Give these queues their own
+		// Redis so this consumer only ever sees the events this spec enqueues.
+		taskHost, taskPort, taskPassword, taskRedisCleanup, err := testdb.CreateTestRedis(ctx, suite.Log)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(taskRedisCleanup)
+		broker, err := queues.NewRedisProvider(ctx, suite.Log, uuid.NewString(), taskHost, taskPort, taskPassword, queues.DefaultRetryConfig())
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() {
 			cancel()
@@ -380,6 +395,55 @@ var _ = Describe("Device enrollment credential override API", func() {
 		})
 		producer, err := worker_client.QueuePublisher(ctx, broker)
 		Expect(err).NotTo(HaveOccurred())
+
+		// Regression guard for that isolation: publish a Fleet creation event onto the
+		// shared suite queue before the consumer starts. While the consumer read the
+		// shared Redis this event was dispatched to fleetSelectorMatching with a nil
+		// FleetSvc and panicked the worker process; it must now stay unseen.
+		sharedBroker, err := queues.NewRedisProvider(ctx, suite.Log, uuid.NewString(), redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() {
+			sharedBroker.Stop()
+			sharedBroker.Wait()
+		})
+		sharedProducer, err := worker_client.QueuePublisher(ctx, sharedBroker)
+		Expect(err).NotTo(HaveOccurred())
+		foreignFleetName := "foreign-fleet-" + uuid.NewString()
+		foreignFleetEvent, err := json.Marshal(worker_client.EventWithOrgId{OrgId: suite.OrgID, Event: domain.Event{
+			Reason:         domain.EventReasonResourceCreated,
+			InvolvedObject: domain.ObjectReference{Kind: domain.FleetKind, Name: foreignFleetName},
+		}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(sharedProducer.Enqueue(ctx, foreignFleetEvent, time.Now().UnixMicro())).To(Succeed())
+		// The guard event must not outlive this spec. The suite Redis serves every
+		// later spec in this Ginkgo worker process, so a Fleet event left queued here
+		// would hand the next fixture that consumes these queues exactly the crash
+		// this spec guards against. Drop precisely this entry, matched on its unique
+		// fleet name, whether the assertions below pass or fail.
+		DeferCleanup(func() {
+			client := redis.NewClient(&redis.Options{
+				Addr:     fmt.Sprintf("%s:%d", redisHost, redisPort),
+				Password: string(redisPassword),
+				DB:       0,
+			})
+			defer client.Close()
+			entries, err := client.XRange(suite.Ctx, consts.TaskQueue, "-", "+").Result()
+			Expect(err).NotTo(HaveOccurred())
+			var guardIDs []string
+			for _, entry := range entries {
+				if body, ok := entry.Values["body"].(string); ok && strings.Contains(body, foreignFleetName) {
+					guardIDs = append(guardIDs, entry.ID)
+				}
+			}
+			Expect(guardIDs).To(HaveLen(1), "the guard event should still be queued and removable")
+			Expect(client.XDel(suite.Ctx, consts.TaskQueue, guardIDs...).Err()).NotTo(HaveOccurred())
+			remaining, err := client.XRange(suite.Ctx, consts.TaskQueue, "-", "+").Result()
+			Expect(err).NotTo(HaveOccurred())
+			for _, entry := range remaining {
+				body, _ := entry.Values["body"].(string)
+				Expect(body).NotTo(ContainSubstring(foreignFleetName), "the guard event must leave no residue on the shared queue")
+			}
+		})
 		eventSvc := event.NewServiceHandler(suite.EventStore, events.NewServiceHandler(suite.EventStore, suite.workerClient, suite.Log))
 		Expect(tasks.LaunchConsumers(ctx, broker, tasks.TaskConsumer{
 			DeviceSvc: suite.Device, EnrollmentRequestSvc: suite.EnrollmentRequest, CSRService: suite.CertificateSigningRequest, EventSvc: eventSvc,
