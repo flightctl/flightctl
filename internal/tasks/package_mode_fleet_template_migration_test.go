@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	checkpointservice "github.com/flightctl/flightctl/internal/service/checkpoint"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
+	"github.com/flightctl/flightctl/internal/util/validation"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -2979,4 +2981,99 @@ func TestMigrationPersistent409FairnessWithBatchSizeOne(t *testing.T) {
 	require.True(t, bWritten, "healthy 'b' must have been written exactly once")
 	require.GreaterOrEqual(t, capture.total(), 1)
 	require.NotEqual(t, packageModeMigrationComplete, stored.Phase)
+}
+
+func TestGuardedOsImageRejection(t *testing.T) {
+	// The guard wraps the image in "{{ if deviceHasImageMode }}…{{ end }}".
+	guardOverhead := len(guardedOsImage(""))
+
+	ofLength := func(total int) string {
+		const prefix = "quay.io/org/"
+		const suffix = ":v2"
+		return prefix + strings.Repeat("a", total-len(prefix)-len(suffix)) + suffix
+	}
+
+	tests := []struct {
+		name       string
+		image      string
+		wantReject bool
+	}{
+		{
+			name:  "When a short image is guarded it should be accepted",
+			image: "quay.io/org/os:v2",
+		},
+		{
+			name:  "When the guarded image is exactly at the limit it should be accepted",
+			image: ofLength(validation.OciImageReferenceMaxLength - guardOverhead),
+		},
+		{
+			// The image alone is within the limit, so the fleet API accepts
+			// it today; only the guarded form is too long.
+			name:       "When the guard pushes the image one byte past the limit it should be rejected",
+			image:      ofLength(validation.OciImageReferenceMaxLength - guardOverhead + 1),
+			wantReject: true,
+		},
+		{
+			name:       "When the image alone already fills the limit it should be rejected once guarded",
+			image:      ofLength(validation.OciImageReferenceMaxLength),
+			wantReject: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+
+			// The unguarded image must be acceptable on its own, otherwise
+			// the case is not exercising the guard's own overhead.
+			require.Empty(domain.ValidateFleetTemplateOsImage(lo.ToPtr(tt.image), "spec.template.spec.os.image"),
+				"the unguarded image must be valid for this case to be meaningful")
+
+			reason := guardedOsImageRejection(tt.image)
+			fleet := fleetWithImage("a", tt.image)
+			disposition, detail := classifyFleetForMigration(&fleet)
+
+			if !tt.wantReject {
+				require.Empty(reason)
+				require.Equal(dispositionTransform, disposition)
+				return
+			}
+
+			require.NotEmpty(reason, "a guarded value the API rejects must be reported")
+			require.NotContains(reason, tt.image,
+				"the reason is logged, so it must not carry the operator-supplied image")
+			require.Equal(dispositionSkipUnguardableImage, disposition,
+				"an unguardable fleet must be skipped, not queued for a write that can only be rejected")
+			require.Empty(detail, "the classification must not echo the image back")
+		})
+	}
+}
+
+// The under-lock callback re-derives eligibility from the freshly read row, so
+// a row that cannot be guarded must stop the write there too, not only in the
+// listing pass.
+func TestGuardFleetOsImageDoesNotWriteAnUnguardableRow(t *testing.T) {
+	require := require.New(t)
+
+	tooLong := "quay.io/org/" + strings.Repeat("a", validation.OciImageReferenceMaxLength-len("quay.io/org/")-len(":v2")) + ":v2"
+	fleet := fleetWithImage("a", tooLong)
+
+	disposition, _ := classifyFleetForMigration(&fleet)
+	require.Equal(dispositionSkipUnguardableImage, disposition)
+
+	task, err := NewPackageModeFleetTemplateMigrationTask(
+		fleetservice.NewMockService(gomock.NewController(t)),
+		newFakeCheckpoints(), migrationTestConfig(), testLogger())
+	require.NoError(err)
+
+	// No MutateFleetOsImage expectation is registered: reaching the write at
+	// all would fail the mock controller.
+	run := &migrationRun{}
+	task.applyToFleet(context.Background(), uuid.New(), run, &fleet)
+
+	require.Equal(1, run.skipped)
+	require.Equal(0, run.eligible, "eligible drives the write")
+	require.Equal(0, run.writes, "no write budget may be spent on a value that can only be rejected")
+	require.False(run.failed, "an unguardable fleet must not mark the run failed and block completion")
+	require.Empty(run.checkpoint.Retry, "it must not be queued for a retry that can never succeed")
 }
