@@ -776,3 +776,24 @@ func TestFirmwareSequenceConflictRejectsMixedWrites(t *testing.T) {
 		})
 	}
 }
+
+func TestReplaceDeviceStatusAcquisitionReadiness(t *testing.T) {
+	ctx := context.Background()
+	readyStatus := func(bootID string, sequence int64) *domain.FirmwareStatus {
+		status := outstandingFirmwareStatus(t)
+		status.Support = &domain.FirmwareSupportStatus{ApiVersion: 2, AcquisitionReady: lo.ToPtr(true)}
+		status.BootID = bootID
+		status.ReportSequence = lo.ToPtr(sequence)
+		return status
+	}
+
+	f := newStatusFixture(t, nil)
+	_, status := f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(readyStatus("boot-1", 1)), true)
+	require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+
+	_, status = f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(readyStatus("boot-1", 1)), false)
+	require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+
+	_, status = f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(readyStatus("boot-2", 2)), false)
+	require.Equal(t, int32(http.StatusForbidden), status.Code, status.Message)
+}

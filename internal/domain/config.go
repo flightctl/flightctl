@@ -2,6 +2,11 @@ package domain
 
 import v1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
 
+// ValidateConfigResources validates rendered configuration intent and collection-wide identities.
+func ValidateConfigResources(resources []ConfigResource) []error {
+	return v1beta1.ValidateConfigResources(resources)
+}
+
 // ========== Config Provider Types ==========
 
 type ConfigProviderSpec = v1beta1.ConfigProviderSpec

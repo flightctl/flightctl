@@ -97,7 +97,7 @@ func clearRenderedHTTPResources(m *devicestore.DeviceMutation) (string, error) {
 		return "", fmt.Errorf("invalid stored configuration resources")
 	}
 	before := len(resources)
-	resources = slices.DeleteFunc(resources, isHTTPConfigResource)
+	resources = slices.DeleteFunc(resources, isFirmwareHTTPConfigResource)
 	if len(resources) == before {
 		return "", nil
 	}

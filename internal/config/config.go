@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1829,7 +1830,34 @@ func Validate(cfg *Config) error {
 		return err
 	}
 
+	if err := validateFirmwareAcquisition(cfg.FirmwareAcquisition); err != nil {
+		return err
+	}
+
 	return validateAuthProviders(cfg.Auth)
+}
+
+var firmwareAcquisitionDigestPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+
+// validateFirmwareAcquisition rejects grants that can never match a device.
+func validateFirmwareAcquisition(entries []firmwarepolicy.AcquisitionAuthorization) error {
+	for i, entry := range entries {
+		fields := []struct{ name, value string }{
+			{"organization", entry.Organization},
+			{"device", entry.Device},
+			{"profile", entry.Profile},
+			{"profileRevision", entry.ProfileRevision},
+		}
+		for _, field := range fields {
+			if strings.TrimSpace(field.value) == "" {
+				return fmt.Errorf("firmwareAcquisition[%d].%s must be non-empty", i, field.name)
+			}
+		}
+		if !firmwareAcquisitionDigestPattern.MatchString(entry.DescriptorDigest) {
+			return fmt.Errorf("firmwareAcquisition[%d].descriptorDigest must be a sha256 digest", i)
+		}
+	}
+	return nil
 }
 
 func validateAuthProviders(auth *authConfig) error {

@@ -34,12 +34,14 @@ func TestRenderedHTTPResourcesArePrivate(t *testing.T) {
 	const name = "device"
 	descriptor := firmwarepolicy.Hash([]byte("descriptor"))
 	for _, tc := range []struct {
-		name        string
-		identity    any
-		consoleOnly bool
-		stale       bool
-		legacy      bool
-		wantHTTP    bool
+		name              string
+		identity          any
+		consoleOnly       bool
+		stale             bool
+		legacy            bool
+		repositoryMissing bool
+		revisionChanged   bool
+		wantHTTP          bool
 	}{
 		{name: "When the ready device reads its render it should get HTTP credentials", identity: renderedHTTPIdentity{name, org.String()}, wantHTTP: true},
 		{name: "When an operator reads the render it should omit HTTP credentials"},
@@ -48,6 +50,8 @@ func TestRenderedHTTPResourcesArePrivate(t *testing.T) {
 		{name: "When the response is for a console it should omit HTTP credentials", identity: renderedHTTPIdentity{name, org.String()}, consoleOnly: true},
 		{name: "When the target has changed it should omit stale HTTP credentials", identity: renderedHTTPIdentity{name, org.String()}, stale: true},
 		{name: "When the device reports legacy readiness it should omit HTTP credentials", identity: renderedHTTPIdentity{name, org.String()}, legacy: true},
+		{name: "When the Repository no longer exists it should omit HTTP credentials", identity: renderedHTTPIdentity{name, org.String()}, repositoryMissing: true},
+		{name: "When the profile revision changed it should omit HTTP credentials for the previous grant", identity: renderedHTTPIdentity{name, org.String()}, revisionChanged: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var target domain.FirmwareSpec
@@ -62,20 +66,39 @@ func TestRenderedHTTPResourcesArePrivate(t *testing.T) {
 			if tc.stale {
 				target.RetryGeneration = lo.ToPtr(int64(10))
 			}
+			revision := "lab"
 			report := &domain.FirmwareStatus{Support: &domain.FirmwareSupportStatus{
-				ApiVersion: 2, AcquisitionReady: lo.ToPtr(true), Updaters: []domain.FirmwareSupportedUpdater{{
+				ApiVersion: 2, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: &revision,
+				Updaters: []domain.FirmwareSupportedUpdater{{
 					Name: target.Updater.Name, Version: target.Updater.Version, DescriptorDigest: &descriptor,
 				}},
 			}}
 			if tc.legacy {
 				report.Support.ApiVersion = 1
 			}
+			if tc.revisionChanged {
+				changed := "lab-2"
+				report.Support.ProfileRevision = &changed
+			}
 			device := &domain.Device{Spec: &domain.DeviceSpec{Firmware: &target, ConfigResources: &resources}, Status: &domain.DeviceStatus{Firmware: report}}
 			ctx := t.Context()
 			if tc.identity != nil {
 				ctx = context.WithValue(ctx, consts.IdentityCtxKey, tc.identity)
 			}
-			filterRenderedHTTPResources(ctx, org, name, device, tc.consoleOnly)
+			h := &DeviceServiceHandler{
+				acquisition: []firmwarepolicy.AcquisitionAuthorization{{
+					Organization: org.String(), Device: name, Profile: "orin", ProfileRevision: "lab", DescriptorDigest: descriptor,
+				}},
+				getRepository: func(_ context.Context, _ uuid.UUID, repoName string) (*domain.Repository, domain.Status) {
+					if tc.repositoryMissing {
+						return nil, domain.StatusResourceNotFound(domain.RepositoryKind, repoName)
+					}
+					repository := &domain.Repository{Metadata: domain.ObjectMeta{Name: &repoName}}
+					require.NoError(t, repository.Spec.FromHttpRepoSpec(domain.HttpRepoSpec{Type: domain.HttpRepoSpecTypeHttp, Url: "https://firmware.example/" + repoName}))
+					return repository, domain.StatusOK()
+				},
+			}
+			h.filterRenderedHTTPResources(ctx, org, name, device, tc.consoleOnly)
 			require.Contains(t, *device.Spec.ConfigResources, registry)
 			data, err := json.Marshal(device)
 			require.NoError(t, err)

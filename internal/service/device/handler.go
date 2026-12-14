@@ -645,9 +645,6 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 		return nil, domain.StatusBadRequest("device status is required")
 	}
 	suppliedFirmware := incomingDevice.Status.Firmware
-	if !refreshLastSeen && reportsAcquisitionReady(suppliedFirmware) {
-		return nil, domain.StatusForbidden("firmware acquisition readiness must be reported by the Device")
-	}
 	if suppliedFirmware != nil && suppliedFirmware.ReportSequence == nil {
 		return nil, domain.StatusBadRequest("status.firmware.reportSequence is required for a full firmware report")
 	}
@@ -657,6 +654,13 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	originalDevice, err := h.deviceStore.GetWithTimestamp(ctx, orgId, name)
 	if err != nil {
 		return nil, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+	}
+
+	// Only the Device may change firmware acquisition readiness. An unchanged
+	// full status write from another identity is allowed, matching the PATCH path.
+	if !refreshLastSeen && reportsAcquisitionReady(suppliedFirmware) &&
+		!common.FirmwareStatusEqual(storedFirmwareStatus(originalDevice), suppliedFirmware) {
+		return nil, domain.StatusForbidden("firmware acquisition readiness must be reported by the Device")
 	}
 
 	if err := checkFirmwareReportSequence(storedFirmwareStatus(originalDevice), suppliedFirmware); err != nil {
@@ -1127,7 +1131,7 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 			h.log.Errorf("GetRenderedDevice %s/%s: failed to set rendered version in kvstore: %v", orgId, name, err)
 		}
 	}
-	filterRenderedHTTPResources(ctx, orgId, name, result, consoleNotification)
+	h.filterRenderedHTTPResources(ctx, orgId, name, result, consoleNotification)
 	if consoleNotification {
 		// The current rendered spec is safe to return here because no render is
 		// being held. Mark it so newer agents route the console session to their

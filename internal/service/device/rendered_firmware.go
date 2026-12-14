@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 
 	"github.com/flightctl/flightctl/internal/consts"
@@ -38,14 +40,25 @@ func (h *DeviceServiceHandler) acquisitionReady(ctx context.Context, orgId uuid.
 		return false, nil
 	}
 	digest := firmwarepolicy.Hash(approved.DescriptorJSON)
-	allowed := slices.ContainsFunc(h.acquisition, func(a firmwarepolicy.AcquisitionAuthorization) bool {
-		return a.Organization == orgId.String() && a.Device == name && a.Profile == profile &&
-			a.ProfileRevision == lo.FromPtr(report.Support.ProfileRevision) && a.DescriptorDigest == digest
-	})
-	return allowed && slices.ContainsFunc(report.Support.Updaters, func(u domain.FirmwareSupportedUpdater) bool {
+	if !h.firmwareAcquisitionGranted(orgId, name, profile, lo.FromPtr(report.Support.ProfileRevision), digest) {
+		return false, nil
+	}
+	return slices.ContainsFunc(report.Support.Updaters, func(u domain.FirmwareSupportedUpdater) bool {
 		return u.Name == target.Updater.Name && u.Version == target.Updater.Version && u.Protocol == approved.Protocol &&
 			u.BuildDigest == approved.BuildDigest && u.SchemaDigest == approved.SchemaDigest && lo.FromPtr(u.DescriptorDigest) == digest
 	}), nil
+}
+
+// firmwareAcquisitionGranted reports whether the configured authorization
+// admits this organization, device, profile, profile revision and descriptor.
+func (h *DeviceServiceHandler) firmwareAcquisitionGranted(orgID uuid.UUID, name, profile, revision, digest string) bool {
+	if profile == "" || revision == "" || digest == "" {
+		return false
+	}
+	return slices.ContainsFunc(h.acquisition, func(a firmwarepolicy.AcquisitionAuthorization) bool {
+		return a.Organization == orgID.String() && a.Device == name && a.Profile == profile &&
+			a.ProfileRevision == revision && a.DescriptorDigest == digest
+	})
 }
 
 func acquisitionTargetProfile(support *domain.FirmwareSupportStatus) string {
@@ -112,7 +125,7 @@ func (h *DeviceServiceHandler) logFirmwareTransportUnavailable(name, message str
 
 // filterRenderedHTTPResources projects HTTP credentials only to the enrolled
 // device. The rest of the rendered config resources follow the normal path.
-func filterRenderedHTTPResources(ctx context.Context, orgID uuid.UUID, name string, device *domain.Device, consoleOnly bool) {
+func (h *DeviceServiceHandler) filterRenderedHTTPResources(ctx context.Context, orgID uuid.UUID, name string, device *domain.Device, consoleOnly bool) {
 	if device == nil || device.Spec == nil || device.Spec.ConfigResources == nil ||
 		!slices.ContainsFunc(*device.Spec.ConfigResources, isHTTPConfigResource) {
 		return
@@ -126,10 +139,13 @@ func filterRenderedHTTPResources(ctx context.Context, orgID uuid.UUID, name stri
 	allowed := !consoleOnly && identity != nil && identity.IsAgent() &&
 		identity.GetUsername() == name && identity.GetOrgID() == orgID.String() &&
 		reportsAcquisitionReady(report) && rejectDecommissionedDevice(device) == nil
-	var targetDigest string
+	var targetDigest, profile, revision string
 	if allowed {
 		targetDigest, _ = firmwaretransport.TargetDigest(device.Spec.Firmware)
+		profile = acquisitionTargetProfile(report.Support)
+		revision = lo.FromPtr(report.Support.ProfileRevision)
 	}
+	repositoryExists := map[string]bool{}
 	resources := slices.DeleteFunc(slices.Clone(*device.Spec.ConfigResources), func(resource domain.ConfigResource) bool {
 		if !isHTTPConfigResource(resource) {
 			return false
@@ -142,11 +158,17 @@ func filterRenderedHTTPResources(ctx context.Context, orgID uuid.UUID, name stri
 			entry.Consumer.IntentDigest != targetDigest {
 			return true
 		}
-		return !slices.ContainsFunc(report.Support.Updaters, func(updater domain.FirmwareSupportedUpdater) bool {
+		if !h.firmwareAcquisitionGranted(orgID, name, profile, revision, entry.Consumer.DescriptorDigest) {
+			return true
+		}
+		if !slices.ContainsFunc(report.Support.Updaters, func(updater domain.FirmwareSupportedUpdater) bool {
 			target := device.Spec.Firmware.Updater
 			return updater.Name == target.Name && updater.Version == target.Version &&
 				lo.FromPtr(updater.DescriptorDigest) == entry.Consumer.DescriptorDigest
-		})
+		}) {
+			return true
+		}
+		return !h.firmwareRepositoryExists(ctx, orgID, entry.Repository, repositoryExists)
 	})
 	spec := *device.Spec
 	spec.ConfigResources = &resources
@@ -158,6 +180,30 @@ func isHTTPConfigResource(resource domain.ConfigResource) bool {
 	return kind == string(domain.HttpConfigResourceTypeHttp)
 }
 
+// isFirmwareHTTPConfigResource reports whether the resource is an HTTP entry
+// admitted for the firmware consumer. Non-firmware HTTP consumers keep their
+// bindings during a firmware hold or withdrawal.
+func isFirmwareHTTPConfigResource(resource domain.ConfigResource) bool {
+	entry, err := resource.AsHttpConfigResource()
+	return err == nil && entry.Consumer.Type == domain.HttpConfigResourceConsumerTypeFirmware
+}
+
+// firmwareRepositoryExists reports whether the referenced Repository still
+// exists for the organization. Results are cached per read so a rendered bundle
+// with several sources only queries each Repository once.
+func (h *DeviceServiceHandler) firmwareRepositoryExists(ctx context.Context, orgID uuid.UUID, name string, cache map[string]bool) bool {
+	if present, ok := cache[name]; ok {
+		return present
+	}
+	present := false
+	if h.getRepository != nil {
+		repository, status := h.getRepository(ctx, orgID, name)
+		present = status.Code == http.StatusOK && repository != nil
+	}
+	cache[name] = present
+	return present
+}
+
 func appendFirmwareConfigResources(rendered string, firmware []domain.ConfigResource) (string, error) {
 	if len(firmware) == 0 {
 		return rendered, nil
@@ -167,6 +213,9 @@ func appendFirmwareConfigResources(rendered string, firmware []domain.ConfigReso
 		return "", errors.New("invalid rendered configuration resources")
 	}
 	resources = append(resources, firmware...)
+	if errs := domain.ValidateConfigResources(resources); len(errs) != 0 {
+		return "", fmt.Errorf("invalid rendered configuration resources: %w", errs[0])
+	}
 	data, err := json.Marshal(resources)
 	if err != nil {
 		return "", errors.New("could not encode rendered configuration resources")
