@@ -267,11 +267,16 @@ func publishRegistryWorkload(ctx context.Context, repository string) (registryIm
 // publishRegistryImage adds one spec-specific layer and pushes via the anonymous
 // endpoint. The authenticated endpoint exposes the same manifest and layers.
 func publishRegistryImage(ctx context.Context, dir string, registry *auxiliary.Registry, repository, source, marker string, command ...string) (registryImage, error) {
+	return publishRegistryImageWithMarker(ctx, dir, registry, repository, source, marker, "/"+markerName, command...)
+}
+
+// publishRegistryImageWithMarker puts the marker at a path retained by the target runtime.
+func publishRegistryImageWithMarker(ctx context.Context, dir string, registry *auxiliary.Registry, repository, source, marker, markerPath string, command ...string) (registryImage, error) {
 	tag := registry.URL + "/" + repository + ":" + fixtureTag
 	if err := os.WriteFile(filepath.Join(dir, markerName), []byte(marker), 0600); err != nil {
 		return registryImage{}, err
 	}
-	containerfile := fmt.Sprintf("FROM %s\nCOPY %s /%s\n", source, markerName, markerName)
+	containerfile := fmt.Sprintf("FROM %s\nCOPY %s %s\n", source, markerName, markerPath)
 	if len(command) > 0 {
 		cmd, err := json.Marshal(command)
 		if err != nil {
@@ -295,10 +300,15 @@ func publishRegistryImage(ctx context.Context, dir string, registry *auxiliary.R
 	return trackRegistryFixture(ctx, registry, repository)
 }
 
-// trackRegistryFixture schedules deletion by the spec-owned tag before inspecting
-// the published artifact for the exact manifest and layer digests.
+// trackRegistryFixture tracks an artifact published under the default fixture tag.
 func trackRegistryFixture(ctx context.Context, registry *auxiliary.Registry, repository string) (registryImage, error) {
-	ref := "docker://" + registry.URL + "/" + repository + ":" + fixtureTag
+	return trackTaggedRegistryFixture(ctx, registry, repository, fixtureTag)
+}
+
+// trackTaggedRegistryFixture schedules deletion by the spec-owned tag before inspecting
+// the published artifact for the exact manifest and layer digests.
+func trackTaggedRegistryFixture(ctx context.Context, registry *auxiliary.Registry, repository, tag string) (registryImage, error) {
+	ref := "docker://" + registry.URL + "/" + repository + ":" + tag
 	DeferCleanup(removeRegistryFixture, ref, NodeTimeout(util.TIMEOUT))
 	out, err := registryFixtureCommand(ctx, "skopeo", "inspect", "--tls-verify=false", "--raw", ref)
 	if err != nil {
