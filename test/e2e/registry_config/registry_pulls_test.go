@@ -300,10 +300,15 @@ func publishRegistryImageWithMarker(ctx context.Context, dir string, registry *a
 	return trackRegistryFixture(ctx, registry, repository)
 }
 
-// trackRegistryFixture schedules deletion by the spec-owned tag before inspecting
-// the published artifact for the exact manifest and layer digests.
+// trackRegistryFixture tracks an artifact published under the default fixture tag.
 func trackRegistryFixture(ctx context.Context, registry *auxiliary.Registry, repository string) (registryImage, error) {
-	ref := "docker://" + registry.URL + "/" + repository + ":" + fixtureTag
+	return trackTaggedRegistryFixture(ctx, registry, repository, fixtureTag)
+}
+
+// trackTaggedRegistryFixture schedules deletion by the spec-owned tag before inspecting
+// the published artifact for the exact manifest and layer digests.
+func trackTaggedRegistryFixture(ctx context.Context, registry *auxiliary.Registry, repository, tag string) (registryImage, error) {
+	ref := "docker://" + registry.URL + "/" + repository + ":" + tag
 	DeferCleanup(removeRegistryFixture, ref, NodeTimeout(util.TIMEOUT))
 	out, err := registryFixtureCommand(ctx, "skopeo", "inspect", "--tls-verify=false", "--raw", ref)
 	if err != nil {

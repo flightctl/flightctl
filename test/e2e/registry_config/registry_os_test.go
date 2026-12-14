@@ -67,7 +67,7 @@ var _ = Describe(osRegistryDescribe, Label(registryLabel, "agent", "os", "vm", "
 		image, err := publishOSRegistryImage(ctx, harness, scope+"/os-full", endpoint.HostPort)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(image.checkFixtureCredentials(harness, endpoint)).To(Succeed())
-		Expect(probeRegistry(ctx, harness, verifiedHTTPS+"://"+endpoint.HostPort, 0, "401")).To(Succeed())
+		Expect(probeRegistry(ctx, harness, verifiedHTTPS+"://"+endpoint.HostPort, 0, http.StatusUnauthorized)).To(Succeed())
 		Expect(createPrivateOSRepository(harness, "os-full", scope, endpoint)).To(Succeed())
 		probe, stagePath, err := osRegistryStageProbe(harness)
 		Expect(err).NotTo(HaveOccurred())
@@ -91,8 +91,8 @@ var _ = Describe(osRegistryDescribe, Label(registryLabel, "agent", "os", "vm", "
 		DeferCleanup(endpoint.Terminate)
 		Expect(harness.PathDoesNotExistOnDevice(registryCAPath(endpoint.HostPort))).To(Succeed())
 		url := verifiedHTTPS + "://" + endpoint.HostPort
-		Expect(probeRegistry(ctx, harness, url, curlCertificateVerifyError, "")).To(Succeed())
-		Expect(probeRegistry(ctx, harness, url, 0, "200", "--insecure")).To(Succeed())
+		Expect(probeRegistry(ctx, harness, url, curlCertificateVerifyError, 0)).To(Succeed())
+		Expect(probeRegistry(ctx, harness, url, 0, http.StatusOK, "--insecure")).To(Succeed())
 		control, err := publishOSRegistryImage(ctx, harness, scope+"/os-untrusted", endpoint.HostPort)
 		Expect(err).NotTo(HaveOccurred())
 		journalSince, err := harness.JournalSinceFromPrimaryVM()
@@ -126,6 +126,7 @@ var _ = Describe(osRegistryDescribe, Label(registryLabel, "agent", "os", "vm", "
 		_, err = waitForOSRegistryBoot(ctx, harness, deviceID, image.reference(), image.manifest, render.version, before.bootID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(image.checkPull(ctx, endpoint.RegistryEndpoint, since, "", verifiedHTTPS)).To(Succeed())
+		Expect(checkDeliveredRegistryCA(ctx, harness, endpoint)).To(Succeed())
 		Expect(harness.PathDoesNotExistOnDevice(consts.OSTreeAuthPath)).To(Succeed())
 		Expect(harness.PathDoesNotExistOnDevice(consts.ContainersPolicyAggregatePath)).To(Succeed())
 	})
@@ -246,10 +247,13 @@ func publishOSRegistryImage(ctx SpecContext, harness *e2e.Harness, repository, e
 	if err != nil {
 		return registryImage{}, err
 	}
-	DeferCleanup(image.remove, registry.URL)
 	image.endpoint = endpoint
-	if err := image.checkAbsent(harness); err != nil {
+	present, err := harness.PodmanImageExistsOnVM(rootUser, image.reference())
+	if err != nil {
 		return registryImage{}, err
+	}
+	if present {
+		return registryImage{}, fmt.Errorf("OS fixture %s is already in the guest image store", image.reference())
 	}
 	status, err := readOSRegistryBootc(ctx, harness)
 	if err != nil {

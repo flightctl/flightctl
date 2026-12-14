@@ -59,10 +59,8 @@ var _ = Describe(osRegistryDescribe+" and hosted deltas", Label(registryLabel, "
 		after, err := waitForOSRegistryBoot(ctx, harness, deviceID, fixture.target.reference(), fixture.target.manifest, fixture.render.version, fixture.before.bootID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(fixture.delta.checkPull(ctx, fixture.endpoint.RegistryEndpoint, since, fixture.endpoint.AlternateUsername, verifiedHTTPS)).To(Succeed())
-		harness.WaitForDeviceContents(deviceID, "reported delta was applied to the booted OS target", func(device *v1beta1.Device) bool {
-			return device.Status != nil && device.Status.Os.ImageDigest == fixture.target.manifest && device.Status.Os.LastDelta != nil &&
-				device.Status.Os.LastDelta.Outcome == v1beta1.DeviceDeltaApplyOutcomeApplied
-		}, util.TIMEOUT_5M)
+		harness.WaitForDeviceContents(deviceID, "reported delta was applied to the booted OS target",
+			osDeltaOutcomeForTarget(fixture.target.manifest, v1beta1.DeviceDeltaApplyOutcomeApplied), util.TIMEOUT_5M)
 		err = checkOSRegistryStage(ctx, harness, fixture.stagePath, fixture.before, after)
 		Expect(err).NotTo(HaveOccurred())
 	})
@@ -82,8 +80,18 @@ var _ = Describe(osRegistryDescribe+" and hosted deltas", Label(registryLabel, "
 		_, err = waitForOSRegistryBoot(ctx, harness, deviceID, fixture.target.reference(), fixture.target.manifest, render.version, fixture.before.bootID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(checkOSDeltaFallback(ctx, fixture, registry.Authenticated, since)).To(Succeed())
+		harness.WaitForDeviceContents(deviceID, "reported fallback for the booted OS target",
+			osDeltaOutcomeForTarget(fixture.target.manifest, v1beta1.DeviceDeltaApplyOutcomeFallback), util.TIMEOUT_5M)
 	})
 })
+
+// osDeltaOutcomeForTarget matches a reported delta outcome for the booted target digest.
+func osDeltaOutcomeForTarget(targetDigest string, outcome v1beta1.DeviceDeltaApplyOutcomeType) func(*v1beta1.Device) bool {
+	return func(device *v1beta1.Device) bool {
+		return device.Status != nil && device.Status.Os.ImageDigest == targetDigest && device.Status.Os.LastDelta != nil &&
+			device.Status.Os.LastDelta.Outcome == outcome
+	}
+}
 
 // prepareOSDeltaFixture leaves the agent stopped with a real delta hint ready to consume.
 func prepareOSDeltaFixture(ctx SpecContext, harness *e2e.Harness, deviceID string, initial osRegistryState, observeStage bool) (osDeltaFixture, error) {
@@ -94,7 +102,7 @@ func prepareOSDeltaFixture(ctx SpecContext, harness *e2e.Harness, deviceID strin
 	if err := createPrivateOSRepository(harness, "os-delta-target", repository, full); err != nil {
 		return fixture, err
 	}
-	source, err := copyOSDeltaSource(ctx, repository, full.HostPort)
+	source, err := copyOSDeltaSource(ctx, repository)
 	if err != nil {
 		return fixture, err
 	}
@@ -121,7 +129,7 @@ func prepareOSDeltaFixture(ctx SpecContext, harness *e2e.Harness, deviceID strin
 	if fixture.endpoint.HostPort == full.HostPort {
 		return fixture, fmt.Errorf("OS delta requires a different registry authority")
 	}
-	if err := probeRegistry(ctx, harness, verifiedHTTPS+"://"+fixture.endpoint.HostPort, 0, "401", "--insecure"); err != nil {
+	if err := probeRegistry(ctx, harness, verifiedHTTPS+"://"+fixture.endpoint.HostPort, 0, http.StatusUnauthorized, "--insecure"); err != nil {
 		return fixture, err
 	}
 	artifactPath := repository + "/artifact"
@@ -170,20 +178,14 @@ func prepareOSDeltaFixture(ctx SpecContext, harness *e2e.Harness, deviceID strin
 }
 
 // copyOSDeltaSource preserves the platform manifest so the booted source digest is available to the worker.
-func copyOSDeltaSource(ctx SpecContext, repository, endpoint string) (registryImage, error) {
+func copyOSDeltaSource(ctx SpecContext, repository string) (registryImage, error) {
+	const sourceTag = "source"
 	base := registry.URL + "/" + util.DeviceImageRegistryPath + ":" + util.DeviceTags.Base
-	name := registry.URL + "/" + repository + ":source"
+	name := registry.URL + "/" + repository + ":" + sourceTag
 	if _, err := registryFixtureCommand(ctx, "skopeo", "copy", "--preserve-digests", "--src-tls-verify=false", "--dest-tls-verify=false", "docker://"+base, "docker://"+name); err != nil {
 		return registryImage{}, err
 	}
-	out, err := registryFixtureCommand(ctx, "skopeo", "inspect", "--tls-verify=false", "--raw", "docker://"+name)
-	if err != nil {
-		return registryImage{}, err
-	}
-	manifest := content.NewDescriptorFromBytes(ocispec.MediaTypeImageManifest, out)
-	source := registryImage{endpoint: endpoint, repository: repository, manifest: manifest.Digest.String()}
-	DeferCleanup(source.remove, registry.URL)
-	return source, nil
+	return trackTaggedRegistryFixture(ctx, registry, repository, sourceTag)
 }
 
 // createOSDeltaRepositories separates the server's writer from the guest's reader.
