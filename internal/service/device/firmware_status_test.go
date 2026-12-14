@@ -779,21 +779,75 @@ func TestFirmwareSequenceConflictRejectsMixedWrites(t *testing.T) {
 
 func TestReplaceDeviceStatusAcquisitionReadiness(t *testing.T) {
 	ctx := context.Background()
-	readyStatus := func(bootID string, sequence int64) *domain.FirmwareStatus {
+	readyStatus := func(bootID string, sequence int64, ready bool) *domain.FirmwareStatus {
 		status := outstandingFirmwareStatus(t)
-		status.Support = &domain.FirmwareSupportStatus{ApiVersion: 2, AcquisitionReady: lo.ToPtr(true)}
+		status.Support = &domain.FirmwareSupportStatus{ApiVersion: 2, AcquisitionReady: lo.ToPtr(ready)}
 		status.BootID = bootID
 		status.ReportSequence = lo.ToPtr(sequence)
 		return status
 	}
+	seed := func(t *testing.T) *statusFixture {
+		f := newStatusFixture(t, nil)
+		_, status := f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(readyStatus("boot-1", 1, true)), true)
+		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+		return f
+	}
 
-	f := newStatusFixture(t, nil)
-	_, status := f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(readyStatus("boot-1", 1)), true)
-	require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+	for _, tc := range []struct {
+		name     string
+		write    func(f *statusFixture) domain.Status
+		wantCode int32
+	}{
+		{
+			name: "When a non-Device repeats the acquisition-ready status it should accept it",
+			write: func(f *statusFixture) domain.Status {
+				_, status := f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(readyStatus("boot-1", 1, true)), false)
+				return status
+			},
+			wantCode: http.StatusOK,
+		},
+		{
+			name: "When a non-Device changes an acquisition-ready report it should reject and keep the stored status",
+			write: func(f *statusFixture) domain.Status {
+				_, status := f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(readyStatus("boot-2", 2, true)), false)
+				return status
+			},
+			wantCode: http.StatusForbidden,
+		},
+		{
+			name: "When the Device changes an acquisition-ready report it should accept it",
+			write: func(f *statusFixture) domain.Status {
+				_, status := f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(readyStatus("boot-2", 2, true)), true)
+				return status
+			},
+			wantCode: http.StatusOK,
+		},
+		{
+			name: "When a non-Device changes a non-ready report it should accept it",
+			write: func(f *statusFixture) domain.Status {
+				_, status := f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(readyStatus("boot-2", 2, false)), false)
+				return status
+			},
+			wantCode: http.StatusOK,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := seed(t)
+			before := *f.stored(t).Status.Firmware
+			status := tc.write(f)
+			require.Equal(t, tc.wantCode, status.Code, status.Message)
+			if tc.wantCode != http.StatusOK {
+				require.Equal(t, before, *f.stored(t).Status.Firmware)
+			}
+		})
+	}
 
-	_, status = f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(readyStatus("boot-1", 1)), false)
-	require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
-
-	_, status = f.svc.ReplaceDeviceStatus(ctx, f.orgId, "foo", statusWrite(readyStatus("boot-2", 2)), false)
-	require.Equal(t, int32(http.StatusForbidden), status.Code, status.Message)
+	t.Run("When the PATCH path changes an acquisition-ready report it should reject and keep the stored status", func(t *testing.T) {
+		f := seed(t)
+		before := *f.stored(t).Status.Firmware
+		_, status := f.svc.PatchDeviceStatus(ctx, f.orgId, "foo",
+			domain.PatchRequest{{Op: "replace", Path: "/status/firmware/bootID", Value: "boot-2"}}, false)
+		require.Equal(t, int32(http.StatusBadRequest), status.Code, status.Message)
+		require.Equal(t, before, *f.stored(t).Status.Firmware)
+	})
 }

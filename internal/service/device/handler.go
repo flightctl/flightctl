@@ -1131,7 +1131,12 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 			h.log.Errorf("GetRenderedDevice %s/%s: failed to set rendered version in kvstore: %v", orgId, name, err)
 		}
 	}
-	h.filterRenderedHTTPResources(ctx, orgId, name, result, consoleNotification)
+	if err := h.filterRenderedHTTPResources(ctx, orgId, name, result, consoleNotification); err != nil {
+		if errors.Is(err, common.ErrFirmwareTransportBackendUnavailable) {
+			return nil, policyRequired, domain.StatusServiceUnavailable("firmware Repository transport is unavailable")
+		}
+		return nil, policyRequired, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+	}
 	if consoleNotification {
 		// The current rendered spec is safe to return here because no render is
 		// being held. Mark it so newer agents route the console session to their

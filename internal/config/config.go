@@ -18,6 +18,7 @@ import (
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/org"
 	"github.com/flightctl/flightctl/internal/util"
+	"github.com/google/uuid"
 	"sigs.k8s.io/yaml"
 )
 
@@ -1852,6 +1853,9 @@ func validateFirmwareAcquisition(entries []firmwarepolicy.AcquisitionAuthorizati
 			if strings.TrimSpace(field.value) == "" {
 				return fmt.Errorf("firmwareAcquisition[%d].%s must be non-empty", i, field.name)
 			}
+		}
+		if id, err := uuid.Parse(entry.Organization); err != nil || id.String() != entry.Organization {
+			return fmt.Errorf("firmwareAcquisition[%d].organization must be a lowercase UUID", i)
 		}
 		if !firmwareAcquisitionDigestPattern.MatchString(entry.DescriptorDigest) {
 			return fmt.Errorf("firmwareAcquisition[%d].descriptorDigest must be a sha256 digest", i)

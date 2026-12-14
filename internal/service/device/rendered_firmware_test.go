@@ -40,6 +40,7 @@ func TestRenderedHTTPResourcesArePrivate(t *testing.T) {
 		stale             bool
 		legacy            bool
 		repositoryMissing bool
+		repositoryError   bool
 		revisionChanged   bool
 		wantHTTP          bool
 	}{
@@ -51,6 +52,7 @@ func TestRenderedHTTPResourcesArePrivate(t *testing.T) {
 		{name: "When the target has changed it should omit stale HTTP credentials", identity: renderedHTTPIdentity{name, org.String()}, stale: true},
 		{name: "When the device reports legacy readiness it should omit HTTP credentials", identity: renderedHTTPIdentity{name, org.String()}, legacy: true},
 		{name: "When the Repository no longer exists it should omit HTTP credentials", identity: renderedHTTPIdentity{name, org.String()}, repositoryMissing: true},
+		{name: "When the Repository lookup fails it should return a retryable error and keep the spec", identity: renderedHTTPIdentity{name, org.String()}, repositoryError: true, wantHTTP: true},
 		{name: "When the profile revision changed it should omit HTTP credentials for the previous grant", identity: renderedHTTPIdentity{name, org.String()}, revisionChanged: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -90,6 +92,9 @@ func TestRenderedHTTPResourcesArePrivate(t *testing.T) {
 					Organization: org.String(), Device: name, Profile: "orin", ProfileRevision: "lab", DescriptorDigest: descriptor,
 				}},
 				getRepository: func(_ context.Context, _ uuid.UUID, repoName string) (*domain.Repository, domain.Status) {
+					if tc.repositoryError {
+						return nil, domain.StatusServiceUnavailable("backend is unavailable")
+					}
 					if tc.repositoryMissing {
 						return nil, domain.StatusResourceNotFound(domain.RepositoryKind, repoName)
 					}
@@ -98,7 +103,12 @@ func TestRenderedHTTPResourcesArePrivate(t *testing.T) {
 					return repository, domain.StatusOK()
 				},
 			}
-			h.filterRenderedHTTPResources(ctx, org, name, device, tc.consoleOnly)
+			err = h.filterRenderedHTTPResources(ctx, org, name, device, tc.consoleOnly)
+			if tc.repositoryError {
+				require.ErrorIs(t, err, common.ErrFirmwareTransportBackendUnavailable)
+			} else {
+				require.NoError(t, err)
+			}
 			require.Contains(t, *device.Spec.ConfigResources, registry)
 			data, err := json.Marshal(device)
 			require.NoError(t, err)
