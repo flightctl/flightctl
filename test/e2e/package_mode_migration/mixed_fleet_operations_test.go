@@ -4,9 +4,13 @@ package packagemodemigration_test
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -279,6 +283,14 @@ var _ = Describe("Mixed-fleet steady-state operations", Ordered, Label("package-
 			User: "user",
 		}
 		repoName := uniqueOpsName(opsGitRepoName)
+		// Registered before setup: SetupGitRepoWithContent creates the Git
+		// remote and the Repository resource before it waits for the
+		// repository to become accessible, and that wait aborts the spec on
+		// failure. Both deletes tolerate a resource that was never created.
+		DeferCleanup(func() {
+			Expect(harness.DeleteGitRepositoryOnServer(gitConfig, sshKeyPath, repoName)).To(Succeed())
+			Expect(deleteRepositoryIgnoreNotFound(harness, repoName)).To(Succeed())
+		})
 		Expect(harness.SetupGitRepoWithContent(e2e.GitRepoSetupOpts{
 			GitServer:     gitConfig,
 			SSHKeyPath:    sshKeyPath,
@@ -290,9 +302,6 @@ var _ = Describe("Mixed-fleet steady-state operations", Ordered, Label("package-
 			Content:       opsGitContent,
 			CommitMsg:     "initial config",
 		})).To(Succeed())
-		DeferCleanup(func() {
-			_ = harness.DeleteGitRepositoryOnServer(gitConfig, sshKeyPath, repoName)
-		})
 
 		By("pushing a fleet template with a git config referencing an unreachable revision")
 		// The Repository resource is valid and the git server is reachable, but
@@ -534,6 +543,13 @@ var _ = Describe("Mixed-fleet steady-state operations", Ordered, Label("package-
 	It("holds rollout while the package-mode agent is paused and completes after it resumes", func() {
 		pkgBefore, err := harness.GetCurrentDeviceRenderedVersion(packageDevice)
 		Expect(err).ToNot(HaveOccurred())
+		// Each device has its own rendered-version counter, and the
+		// package-mode device accrued extra renders by enrolling standalone
+		// before it joined the fleet. The image member has to be compared
+		// against its own baseline, or the wait below can time out even
+		// though it applied the change.
+		imgBefore, err := harness.GetCurrentDeviceRenderedVersion(imageDevice)
+		Expect(err).ToNot(HaveOccurred())
 
 		By("pausing the package-mode agent (systemctl stop inside the container)")
 		pauseCtx, pauseCancel := context.WithTimeout(harness.GetTestContext(), 30*time.Second)
@@ -543,11 +559,15 @@ var _ = Describe("Mixed-fleet steady-state operations", Ordered, Label("package-
 		Expect(execErr).ToNot(HaveOccurred())
 		Expect(exitCode).To(Equal(0), "systemctl stop flightctl-agent must succeed")
 		DeferCleanup(func() {
-			// Always restart the agent so later specs and cleanup work.
+			// Always restart the agent so later specs and cleanup work. The
+			// result is reported rather than discarded: an agent that stays
+			// down would make every later spec fail for an unrelated reason.
 			resumeCtx, resumeCancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer resumeCancel()
-			_, _, _ = packageAgent.Container.Exec(resumeCtx,
+			exitCode, _, err := packageAgent.Container.Exec(resumeCtx,
 				[]string{"systemctl", "start", "flightctl-agent"})
+			Expect(err).ToNot(HaveOccurred(), "restarting the package-mode agent must succeed")
+			Expect(exitCode).To(Equal(0), "systemctl start flightctl-agent must succeed")
 		})
 
 		By("pushing an applicable configuration change")
@@ -570,7 +590,7 @@ var _ = Describe("Mixed-fleet steady-state operations", Ordered, Label("package-
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(d.Status).ToNot(BeNil())
 			g.Expect(d.Status.Updated.Status).To(Equal(v1beta1.DeviceUpdatedStatusUpToDate))
-			g.Expect(renderedVersionOf(d)).To(BeNumerically(">", pkgBefore))
+			g.Expect(renderedVersionOf(d)).To(BeNumerically(">", imgBefore))
 		}, testutil.LONG_TIMEOUT, opsPollInterval).Should(Succeed())
 
 		By("confirming the rollout has not completed while the package-mode agent is down")
@@ -985,6 +1005,10 @@ var _ = Describe("ResourceSync-owned fleet migration deferral", Ordered, Label("
 		}
 
 		By("setting up a git repo with fleet YAML")
+		DeferCleanup(func() {
+			Expect(harness.DeleteGitRepositoryOnServer(gitConfig, sshKeyPath, rsRepoName)).To(Succeed())
+			Expect(deleteRepositoryIgnoreNotFound(harness, rsRepoName)).To(Succeed())
+		})
 		Expect(harness.SetupGitRepoWithContent(e2e.GitRepoSetupOpts{
 			GitServer:     gitConfig,
 			SSHKeyPath:    sshKeyPath,
@@ -996,9 +1020,6 @@ var _ = Describe("ResourceSync-owned fleet migration deferral", Ordered, Label("
 			Content:       fleetYAML,
 			CommitMsg:     "add fleet with literal OS target",
 		})).To(Succeed())
-		DeferCleanup(func() {
-			_ = harness.DeleteGitRepositoryOnServer(gitConfig, sshKeyPath, rsRepoName)
-		})
 
 		By("creating the ResourceSync")
 		rsSpec := v1beta1.ResourceSyncSpec{
@@ -1006,10 +1027,16 @@ var _ = Describe("ResourceSync-owned fleet migration deferral", Ordered, Label("
 			Path:           "/",
 			TargetRevision: "main",
 		}
-		Expect(harness.CreateResourceSync(rsResourceSync, rsRepoName, rsSpec)).To(Succeed())
+		// One cleanup for both resources, in the only order that works: the
+		// fleet DELETE answers 409 while the ResourceSync still owns it, and
+		// the Git-authored fleet carries no test-id label, so the label sweep
+		// would not remove it either. Registered before the ResourceSync is
+		// created, so a failure part way through still cleans up.
 		DeferCleanup(func() {
-			_ = harness.DeleteResourceSync(rsResourceSync)
+			Expect(harness.DeleteResourceSync(rsResourceSync)).To(Succeed())
+			Expect(harness.DeleteFleetIgnoreNotFound(rsFleetName)).To(Succeed())
 		})
+		Expect(harness.CreateResourceSync(rsResourceSync, rsRepoName, rsSpec)).To(Succeed())
 
 		By("waiting for the ResourceSync to create the fleet")
 		Eventually(func(g Gomega) {
@@ -1022,9 +1049,6 @@ var _ = Describe("ResourceSync-owned fleet migration deferral", Ordered, Label("
 			g.Expect(f.Spec.Template.Spec.Os.Image).To(Equal(osImage),
 				"the fleet must have the literal OS image from Git")
 		}, testutil.LONG_TIMEOUT, opsPollInterval).Should(Succeed())
-		DeferCleanup(func() {
-			_ = harness.DeleteFleetIgnoreNotFound(rsFleetName)
-		})
 
 		By("enrolling a package-mode device into the ResourceSync-owned fleet")
 		startCtx, startCancel := context.WithTimeout(ctx, opsEnrollTimeout)
@@ -1100,19 +1124,21 @@ var _ = Describe("ResourceSync-owned fleet migration deferral", Ordered, Label("
 		Expect(err).ToNot(HaveOccurred())
 		consumer := string(periodic.PeriodicTaskTypePackageModeTemplateMigration)
 		Eventually(func(g Gomega) {
-			raw, err := infra.QueryDB(providers, fmt.Sprintf(
-				"SELECT value FROM checkpoints WHERE consumer = '%s' AND key LIKE '%s/%%'",
-				consumer, orgID))
+			checkpoint, err := readMigrationCheckpoint(providers, consumer, orgID)
 			g.Expect(err).ToNot(HaveOccurred())
-			g.Expect(strings.TrimSpace(raw)).ToNot(BeEmpty(),
+			g.Expect(checkpoint).ToNot(BeEmpty(),
 				"the migration checkpoint must exist after the periodic worker runs")
-			g.Expect(raw).To(ContainSubstring(`"complete":true`),
-				"the migration must report completion")
+			phase, _ := checkpoint["phase"].(string)
+			g.Expect(phase).To(Equal("complete"),
+				"the migration must report completion; a running checkpoint keeps this poll open")
 		}, testutil.LONG_TIMEOUT, opsPollInterval).Should(Succeed())
 
 		By("stopping the periodic worker after migration completes")
-		Expect(providers.Lifecycle.Stop(infra.ServicePeriodic)).To(Succeed())
+		// Set before the stop is asked for: a stop that fails after the
+		// server applied it would otherwise leave the flag false and the
+		// cleanup would never restart the worker.
 		periodicStopped = true
+		Expect(providers.Lifecycle.Stop(infra.ServicePeriodic)).To(Succeed())
 
 		By("verifying the control fleet WAS transformed (positive migration proof)")
 		controlAfter, err := harness.GetFleet(controlFleetName)
@@ -1135,13 +1161,8 @@ var _ = Describe("ResourceSync-owned fleet migration deferral", Ordered, Label("
 			"the fleet generation must not change — no mutation occurred")
 
 		By("confirming the migration checkpoint names the deferred fleet")
-		raw, err := infra.QueryDB(providers, fmt.Sprintf(
-			"SELECT value FROM checkpoints WHERE consumer = '%s' AND key LIKE '%s/%%'",
-			consumer, orgID))
+		checkpoint, err := readMigrationCheckpoint(providers, consumer, orgID)
 		Expect(err).ToNot(HaveOccurred())
-
-		var checkpoint map[string]interface{}
-		Expect(json.Unmarshal([]byte(strings.TrimSpace(raw)), &checkpoint)).To(Succeed())
 		deferredRaw, hasDef := checkpoint["deferred"]
 		Expect(hasDef).To(BeTrue(), "the checkpoint must contain a 'deferred' field")
 		deferredList, ok := deferredRaw.([]interface{})
@@ -1217,6 +1238,77 @@ func opsFleetSpec(sel v1beta1.LabelSelector, devSpec v1beta1.DeviceSpec) v1beta1
 	}
 }
 
+// deleteRepositoryIgnoreNotFound removes a Repository resource and reports any
+// status other than success or "already gone".
+//
+// SetupGitRepoWithContent creates both a Git remote and this Repository, so a
+// cleanup that removes only the remote leaves the API resource behind in the
+// shared exclusive deployment.
+func deleteRepositoryIgnoreNotFound(harness *e2e.Harness, name string) error {
+	resp, err := harness.Client.DeleteRepositoryWithResponse(harness.Context, name)
+	if err != nil {
+		return fmt.Errorf("deleting repository %s: %w", name, err)
+	}
+	if resp.StatusCode() != http.StatusOK && resp.StatusCode() != http.StatusNotFound {
+		return fmt.Errorf("unexpected status deleting repository %s: %d", name, resp.StatusCode())
+	}
+	return nil
+}
+
+// readMigrationCheckpoint reads one organization's package-mode migration
+// checkpoint straight from the datastore and returns its decoded contents.
+//
+// The checkpoints table keeps the payload as gzip-compressed bytea, so the
+// value is read as hex and decompressed here; selecting it as text yields the
+// raw deflate bytes rather than JSON. Completion is recorded as
+// "phase":"complete", not as a boolean field.
+func readMigrationCheckpoint(providers *infra.Providers, consumer, orgID string) (map[string]interface{}, error) {
+	parsed, err := uuid.Parse(strings.TrimSpace(orgID))
+	if err != nil {
+		return nil, fmt.Errorf("organization %q is not a UUID: %w", orgID, err)
+	}
+
+	encoded, err := infra.QueryDB(providers, fmt.Sprintf(
+		"SELECT encode(value, 'hex') FROM checkpoints WHERE consumer = '%s' AND key LIKE '%s/%%'",
+		consumer, parsed.String()))
+	if err != nil {
+		return nil, err
+	}
+	return decodeCheckpointHex(encoded)
+}
+
+// decodeCheckpointHex turns the hex rendering of a stored checkpoint value
+// into its decoded contents. An empty input means the checkpoint does not
+// exist yet.
+func decodeCheckpointHex(encoded string) (map[string]interface{}, error) {
+	encoded = strings.TrimSpace(encoded)
+	encoded = strings.TrimPrefix(encoded, "\\x")
+	if encoded == "" {
+		return nil, nil
+	}
+
+	compressed, err := hex.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("decoding checkpoint hex: %w", err)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(compressed))
+	if err != nil {
+		return nil, fmt.Errorf("opening checkpoint payload: %w", err)
+	}
+	defer func() { _ = zr.Close() }()
+
+	payload, err := io.ReadAll(zr)
+	if err != nil {
+		return nil, fmt.Errorf("reading checkpoint payload: %w", err)
+	}
+
+	var checkpoint map[string]interface{}
+	if err := json.Unmarshal(payload, &checkpoint); err != nil {
+		return nil, fmt.Errorf("decoding checkpoint JSON: %w", err)
+	}
+	return checkpoint, nil
+}
+
 // resetRollbackCheckpoints deletes both the forward and reverse migration
 // checkpoints for the given organization, so the next periodic run starts fresh.
 func resetRollbackCheckpoints(providers *infra.Providers, orgID string) error {
@@ -1241,7 +1333,13 @@ func resetRollbackCheckpoints(providers *infra.Providers, orgID string) error {
 //
 // Prerequisites: the API pod must accept exec and have a writable /tmp.
 func runMigrateCLI(harness *e2e.Harness, providers *infra.Providers, orgID string, args ...string) (string, error) {
+	// Both the Helm deployment and the Quadlet unit mount the API service
+	// config at /root/.flightctl/config.yaml inside the API workload, which is
+	// also the CLI's own default. The /etc/flightctl paths are kept only as a
+	// fallback for a layout that places it there; probing them first found no
+	// config on the documented deployments.
 	serviceConfigPaths := []string{
+		"/root/.flightctl/config.yaml",
 		"/etc/flightctl/config.yaml",
 		"/etc/flightctl/service-config.yaml",
 	}
