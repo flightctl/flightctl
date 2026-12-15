@@ -187,30 +187,39 @@ func TestCmdRevokeConfirmationFlag(t *testing.T) {
 
 func TestRevokeConfirmPrompt(t *testing.T) {
 	tests := []struct {
-		name     string
-		devices  int64
-		expected string
+		name       string
+		devices    int64
+		countKnown bool
+		expected   string
 	}{
 		{
-			name:     "When no devices use the credential it should say so",
-			devices:  0,
-			expected: `Enrollment credential "credential-a" is not currently associated with any devices. Are you sure you want to continue?`,
+			name:       "When no devices use the credential it should say so",
+			countKnown: true,
+			devices:    0,
+			expected:   `Enrollment credential "credential-a" is not currently associated with any devices. Are you sure you want to continue?`,
 		},
 		{
-			name:     "When one device uses the credential it should use the singular",
-			devices:  1,
-			expected: `Enrollment credential "credential-a" is currently associated with 1 device. Are you sure you want to continue?`,
+			name:       "When one device uses the credential it should use the singular",
+			countKnown: true,
+			devices:    1,
+			expected:   `Enrollment credential "credential-a" is currently associated with 1 device. Are you sure you want to continue?`,
 		},
 		{
-			name:     "When multiple devices use the credential it should report the count",
-			devices:  178,
-			expected: `Enrollment credential "credential-a" is currently associated with 178 devices. Are you sure you want to continue?`,
+			name:       "When multiple devices use the credential it should report the count",
+			countKnown: true,
+			devices:    178,
+			expected:   `Enrollment credential "credential-a" is currently associated with 178 devices. Are you sure you want to continue?`,
+		},
+		{
+			name:       "When the count is unknown it should say so",
+			countKnown: false,
+			expected:   `Enrollment credential "credential-a" is currently associated with an unknown number of devices. Are you sure you want to continue?`,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.expected, revokeConfirmPrompt("credential-a", tt.devices))
+			require.Equal(t, tt.expected, revokeConfirmPrompt("credential-a", tt.devices, tt.countKnown))
 		})
 	}
 }
@@ -274,7 +283,7 @@ func TestCountDevicesUsingEnrollmentCredential(t *testing.T) {
 	}
 }
 
-func TestCountDevicesUsingEnrollmentCredentialRejectsIncompletePagination(t *testing.T) {
+func TestCountDevicesUsingEnrollmentCredentialReportsIncompletePagination(t *testing.T) {
 	tests := []struct {
 		name      string
 		remaining *int64
@@ -385,12 +394,20 @@ func TestRevokeWithConfirmation(t *testing.T) {
 			wantNoPrompt: true,
 		},
 		{
-			name:         "When counting devices fails it should not prompt or revoke",
-			answer:       "y\n",
-			listStatus:   http.StatusInternalServerError,
-			wantErr:      []string{"counting devices that use enrollment credential credential-a: failed"},
-			wantMethods:  []string{http.MethodGet, http.MethodGet},
-			wantNoPrompt: true,
+			name:        "When counting devices fails it should prompt with an unknown count and revoke",
+			answer:      "y\n",
+			listStatus:  http.StatusInternalServerError,
+			wantMethods: []string{http.MethodGet, http.MethodGet, http.MethodPost},
+			wantPrompt:  []string{"unknown number of devices"},
+			wantRevoked: true,
+		},
+		{
+			name:        "When counting devices fails and the user declines it should not revoke",
+			answer:      "n\n",
+			listStatus:  http.StatusInternalServerError,
+			wantErr:     []string{"cancelled"},
+			wantMethods: []string{http.MethodGet, http.MethodGet},
+			wantPrompt:  []string{"unknown number of devices"},
 		},
 		{
 			name:        "When the answer is empty it should not revoke",
@@ -532,20 +549,32 @@ func TestRevokeWithConfirmation(t *testing.T) {
 
 func TestCmdRevokeConfirmation(t *testing.T) {
 	tests := []struct {
-		name        string
-		answer      string
-		wantErr     string
-		wantRevoked bool
+		name          string
+		answer        string
+		devicesStatus int
+		wantErr       string
+		wantPrompt    string
+		wantRevoked   bool
 	}{
 		{
 			name:        "When the user confirms through the command it should revoke",
 			answer:      "y\n",
+			wantPrompt:  "is currently associated with 178 devices",
 			wantRevoked: true,
 		},
 		{
-			name:    "When the user declines through the command it should not revoke",
-			answer:  "n\n",
-			wantErr: "cancelled",
+			name:        "When the user declines through the command it should not revoke",
+			answer:      "n\n",
+			wantErr:     "cancelled",
+			wantPrompt:  "is currently associated with 178 devices",
+			wantRevoked: false,
+		},
+		{
+			name:          "When the device count is unknown it should prompt and revoke",
+			answer:        "y\n",
+			devicesStatus: http.StatusInternalServerError,
+			wantPrompt:    "unknown number of devices",
+			wantRevoked:   true,
 		},
 	}
 
@@ -582,6 +611,14 @@ func TestCmdRevokeConfirmation(t *testing.T) {
 						Status:     &api.CertificateSigningRequestStatus{Certificate: &cert},
 					})
 				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/devices":
+					if tt.devicesStatus != 0 && tt.devicesStatus != http.StatusOK {
+						w.WriteHeader(tt.devicesStatus)
+						writeJSON(t, w, api.Status{
+							Code:    int32(tt.devicesStatus),
+							Message: "listing devices failed",
+						})
+						return
+					}
 					writeJSON(t, w, api.DeviceList{
 						Items: []api.Device{
 							{Metadata: api.ObjectMeta{Name: lo.ToPtr("device-a")}},
@@ -621,11 +658,10 @@ func TestCmdRevokeConfirmation(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			require.Contains(t, errOutput.String(), "is currently associated with 178 devices")
+			require.Contains(t, errOutput.String(), tt.wantPrompt)
 			require.Contains(t, errOutput.String(), "(y/N): ")
 			if tt.wantRevoked {
 				require.Contains(t, output.String(), `Revoked certificate signing request "credential-a"`)
-				require.Contains(t, errOutput.String(), "178 devices")
 			} else {
 				require.Empty(t, output.String())
 			}

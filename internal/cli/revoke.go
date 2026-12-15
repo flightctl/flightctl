@@ -146,11 +146,7 @@ func (o *RevokeOptions) Run(ctx context.Context, streams revokeStreams, args []s
 // how many devices use the credential, unless --yes skips the prompt.
 func (o *RevokeOptions) revokeWithConfirmation(ctx context.Context, c *apiclient.ClientWithResponses, name string, streams revokeStreams) error {
 	if !o.Yes {
-		affectedDevices, err := o.countDevicesForConfirmation(ctx, c, name)
-		if err != nil {
-			return err
-		}
-		if err := confirmWithIO(revokeConfirmPrompt(name, affectedDevices), streams.confirm); err != nil {
+		if err := o.confirmRevocation(ctx, c, name, streams.confirm); err != nil {
 			return err
 		}
 	}
@@ -160,17 +156,25 @@ func (o *RevokeOptions) revokeWithConfirmation(ctx context.Context, c *apiclient
 	return o.revoke(revokeCtx, c, name, streams.result)
 }
 
-// countDevicesForConfirmation verifies that the target CSR exists and is issued,
-// then counts the devices that use it. The request timeout covers only these
-// calls, not the time the user spends at the prompt.
-func (o *RevokeOptions) countDevicesForConfirmation(ctx context.Context, c *apiclient.ClientWithResponses, name string) (int64, error) {
+// confirmRevocation verifies the target CSR and prompts with the device count.
+// A failed count does not block revocation: the prompt reports an unknown count
+// instead. The request timeout covers the checks, not the time at the prompt.
+func (o *RevokeOptions) confirmRevocation(ctx context.Context, c *apiclient.ClientWithResponses, name string, streams confirmStreams) error {
 	requestCtx, cancel := o.WithTimeout(ctx)
 	defer cancel()
 
 	if err := verifyRevocationTarget(requestCtx, c, name); err != nil {
-		return 0, err
+		return err
 	}
-	return countDevicesUsingEnrollmentCredential(requestCtx, c, name)
+
+	devices, countErr := countDevicesUsingEnrollmentCredential(requestCtx, c, name)
+	if countErr != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		devices = 0
+	}
+	return confirmWithIO(revokeConfirmPrompt(name, devices, countErr == nil), streams)
 }
 
 // verifyRevocationTarget distinguishes a nonexistent or unissued CSR from a
@@ -199,8 +203,7 @@ func verifyRevocationTarget(ctx context.Context, c *apiclient.ClientWithResponse
 // enrollment request references the given credential. The server reports how
 // many items follow the returned page, so asking for one item and adding
 // remainingItemCount gives the exact total without downloading every device.
-// A continue token with missing or zero remainingItemCount means the server
-// cannot provide a bounded total; fail before prompting rather than scanning.
+// An error means the count is unknown; callers may continue with that caveat.
 func countDevicesUsingEnrollmentCredential(ctx context.Context, c *apiclient.ClientWithResponses, name string) (int64, error) {
 	selector := fmt.Sprintf("enrollmentCertificateName=%s", name)
 	limit := int32(1)
@@ -243,7 +246,10 @@ func listDevicesForRevocationCount(ctx context.Context, c *apiclient.ClientWithR
 
 // revokeConfirmPrompt describes the credential's current device association so
 // the user can catch a mistyped credential name before continuing.
-func revokeConfirmPrompt(name string, devices int64) string {
+func revokeConfirmPrompt(name string, devices int64, countKnown bool) string {
+	if !countKnown {
+		return fmt.Sprintf("Enrollment credential %q is currently associated with an unknown number of devices. Are you sure you want to continue?", name)
+	}
 	switch devices {
 	case 0:
 		return fmt.Sprintf("Enrollment credential %q is not currently associated with any devices. Are you sure you want to continue?", name)
