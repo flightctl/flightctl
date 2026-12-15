@@ -466,7 +466,6 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 	}
 	status = t.deviceSvc.UpdateRenderedDevice(ctx, t.orgId, t.event.InvolvedObject.Name, string(rendered.Config), string(rendered.Applications), string(rendered.ConfigResources), specHash, rendered.OsImage, syncRefs, bypassHashCheck && !capabilityRecheck, osHints, deviceservice.RenderedDeviceOptions{
 		ExpectedGeneration:      lo.ToPtr(lo.FromPtr(device.Metadata.Generation)),
-		ExpectedOwner:           lo.ToPtr(lo.FromPtr(device.Metadata.Owner)),
 		CapabilityRecheck:       capabilityRecheck,
 		OCIEndpointDependencies: &rendered.ociEndpointDependencies,
 	})

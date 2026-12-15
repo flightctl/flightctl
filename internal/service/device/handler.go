@@ -1550,9 +1550,14 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 		if capabilityRecheck && domain.DeviceHasStagedFleetTemplate(device) {
 			return store.ErrMutateSkipWrite
 		}
-		endpoints, err := checkRenderOptions(device, options)
-		if err != nil {
-			return err
+		var endpoints *[]model.OCIEndpointDependency
+		for _, option := range options {
+			if option.ExpectedGeneration != nil && lo.FromPtr(device.Metadata.Generation) != *option.ExpectedGeneration {
+				return flterrors.ErrResourceVersionConflict
+			}
+			if option.OCIEndpointDependencies != nil {
+				endpoints = option.OCIEndpointDependencies
+			}
 		}
 		configResources, firmwareHeld, err := h.renderDeviceConfigResources(ctx, orgId, name, device, renderedConfigResources)
 		if err != nil {
@@ -1604,10 +1609,7 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 				if err != nil {
 					return err
 				}
-			}
-			m.OCIEndpointDependencies, err = admittedEndpointDependencies(input, endpoints, publish)
-			if err != nil {
-				return err
+				m.OCIEndpointDependencies = endpoints
 			}
 			if recovering {
 				setRenderedCondition(device, domain.Condition{Type: domain.ConditionTypeDeviceAgentCompatible, Status: domain.ConditionStatusTrue, Reason: "Compatible"})
@@ -1616,10 +1618,7 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 			wrote = common.UpdateServiceSideStatus(ctx, orgId, device, h.fleetStore, h.log) || changed || publish
 		}
 		if !wrote {
-			if m.OCIEndpointDependencies == nil {
-				return store.ErrMutateSkipWrite
-			}
-			m.OCIEndpointDependenciesOnly = true
+			return store.ErrMutateSkipWrite
 		}
 		return nil
 	}, devicestore.WithStoredRendered())

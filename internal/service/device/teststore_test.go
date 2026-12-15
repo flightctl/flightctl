@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
@@ -171,10 +170,8 @@ func (s *fakeDeviceStore) WithTransaction(ctx context.Context, fn func(ctx conte
 			lastSeen[name] = &copy
 		}
 	}
-	ociEndpointRefs := maps.Clone(s.ociEndpointRefs)
 	if err := fn(ctx); err != nil {
 		s.devices, s.repoRefs, s.rendered, s.lastSeen, s.fleetRefs = devices, repoRefs, rendered, lastSeen, *fleetRefs
-		s.ociEndpointRefs = ociEndpointRefs
 		return err
 	}
 	return nil
@@ -288,9 +285,6 @@ func (s *fakeDeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name stri
 			s.ociEndpointRefs = map[string][]model.OCIEndpointDependency{}
 		}
 		s.ociEndpointRefs[name] = append([]model.OCIEndpointDependency{}, (*mutation.OCIEndpointDependencies)...)
-		if mutation.OCIEndpointDependenciesOnly {
-			return deepCopyDevice(old), before, false, nil
-		}
 	}
 	if mutation.FleetDependencyRefs != nil {
 		if s.fleetRefs == nil {

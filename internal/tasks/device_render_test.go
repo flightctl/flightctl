@@ -1908,7 +1908,7 @@ func TestRenderDeviceRepositoryReferenceOutcomes(t *testing.T) {
 				}
 				deps := []model.OCIEndpointDependency{{Endpoint: "quay.io", Fingerprint: registryconfig.EndpointFingerprintSet{}.ForEndpoint("quay.io")}}
 				devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), image, gomock.Any(), gomock.Any(), gomock.Any(), deviceservice.RenderedDeviceOptions{
-					ExpectedGeneration: &generation, ExpectedOwner: lo.ToPtr(""), OCIEndpointDependencies: &deps,
+					ExpectedGeneration: &generation, OCIEndpointDependencies: &deps,
 				}).Return(renderStatus)
 			} else {
 				devices.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgID, name, gomock.Any()).DoAndReturn(
