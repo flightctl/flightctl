@@ -367,10 +367,18 @@ func phaseNetworkTablePresent(ctx context.Context, name string) (bool, error) {
 	if ctx.Err() != nil {
 		return true, err
 	}
-	if bytes.Contains(output, []byte("No such file or directory")) {
+	if phaseNetworkTableMissing(output, name) {
 		return false, nil
 	}
 	return true, fmt.Errorf("inspect acquisition nftables table: %w", err)
+}
+
+// phaseNetworkTableMissing reports whether nft's output proves the table is
+// absent. Only a diagnostic that echoes this exact list command counts: loader
+// and library failures also print "No such file or directory".
+func phaseNetworkTableMissing(output []byte, name string) bool {
+	return bytes.Contains(output, []byte("No such file or directory")) &&
+		bytes.Contains(output, []byte("list table inet "+name))
 }
 
 func runPhaseNetworkCommand(ctx context.Context, executable, input string, args ...string) error {

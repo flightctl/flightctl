@@ -459,7 +459,7 @@ func (j *PhaseJob) waitForService(ctx context.Context) (int, error) {
 			}
 			code, ok := props["ExecMainStatus"].(int32)
 			if !ok || props["Result"] != "success" {
-				return 0, fmt.Errorf("bounded firmware phase failed: %v (main status %d)", props["Result"], code)
+				return 0, fmt.Errorf("%w: bounded firmware phase failed: %v (main status %d)", ErrPhaseTerminal, props["Result"], code)
 			}
 			return int(code), nil
 		}

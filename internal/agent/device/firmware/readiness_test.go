@@ -131,7 +131,7 @@ func TestReadinessAssessment(t *testing.T) {
 		})
 	}
 	t.Run("When the production set is empty it should decline qualification", func(t *testing.T) {
-		m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) { return host, nil }, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
+		m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) { return host, nil }, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir(), log.NewPrefixLogger("test"))
 		m.arch = "arm64"
 		require.Equal(t, ReadinessUnsupported, m.Assess(context.Background()).State)
 	})
@@ -149,7 +149,7 @@ func TestReadinessStatusWithoutDesiredFirmware(t *testing.T) {
 			support: &api.FirmwareSupportStatus{ApiVersion: 1, Reason: lo.ToPtr("QualificationIncomplete"), Updaters: []api.FirmwareSupportedUpdater{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) { return tc.host, nil }, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
+			m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) { return tc.host, nil }, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir(), log.NewPrefixLogger("test"))
 			m.recoverSequence = newDeviceSequence
 			m.arch = "arm64"
 			var status api.DeviceStatus
@@ -169,7 +169,7 @@ func TestReadinessStatusPreservesFirmwareHistory(t *testing.T) {
 	bootID := "boot-2"
 	m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) {
 		return systeminfo.FirmwareHostInfo{BootID: bootID}, nil
-	}, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
+	}, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir(), log.NewPrefixLogger("test"))
 	m.recoverSequence = newDeviceSequence
 	prior := &api.FirmwareStatus{
 		BootID: "boot-1", Support: &api.FirmwareSupportStatus{Supported: true},
@@ -200,7 +200,7 @@ func TestReadinessStatusPreservesFirmwareHistory(t *testing.T) {
 func TestReadinessKnownNonOrinArchitecture(t *testing.T) {
 	m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) {
 		return systeminfo.FirmwareHostInfo{BootID: "boot"}, nil
-	}, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
+	}, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir(), log.NewPrefixLogger("test"))
 	m.recoverSequence = newDeviceSequence
 	m.arch = "amd64"
 	var status api.DeviceStatus
@@ -219,7 +219,7 @@ func TestReadinessReportSequenceSurvivesRestart(t *testing.T) {
 	host := systeminfo.FirmwareHostInfo{BootID: "first-boot"}
 	readHost := func(context.Context) (systeminfo.FirmwareHostInfo, error) { return host, nil }
 
-	manager := NewReadinessManager(readHost, rw, dataDir)
+	manager := NewReadinessManager(readHost, rw, dataDir, log.NewPrefixLogger("test"))
 	manager.recoverSequence = newDeviceSequence
 	var initial api.DeviceStatus
 	require.NoError(t, manager.Status(ctx, &initial))
@@ -228,7 +228,7 @@ func TestReadinessReportSequenceSurvivesRestart(t *testing.T) {
 	require.Equal(t, lo.ToPtr(int64(1)), initial.Firmware.ReportSequence)
 
 	host.BootID = "second-boot"
-	manager = NewReadinessManager(readHost, rw, dataDir)
+	manager = NewReadinessManager(readHost, rw, dataDir, log.NewPrefixLogger("test"))
 	var rebooted api.DeviceStatus
 	require.NoError(t, manager.Status(ctx, &rebooted))
 	require.Equal(t, lo.ToPtr(int64(2)), rebooted.Firmware.ReportSequence)
@@ -248,7 +248,7 @@ func TestFirmwareSequenceFailureDoesNotBlockDeviceStatus(t *testing.T) {
 	rw := fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter())
 	readiness := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) {
 		return systeminfo.FirmwareHostInfo{BootID: "new-boot"}, nil
-	}, rw, t.TempDir())
+	}, rw, t.TempDir(), log.NewPrefixLogger("test"))
 	require.NoError(t, rw.WriteFileDurable(readiness.sequencePath, []byte("invalid"), 0o700, 0o600))
 
 	const name = "device"

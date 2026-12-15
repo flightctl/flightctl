@@ -117,6 +117,8 @@ func provisionAcquisitionWorkspace(root, attempt string, scratch int64) (string,
 	if err != nil {
 		return "", err
 	}
+	// Directory handles used only for path and quota operations; the workspace is
+	// made durable by explicit syncs, so close errors carry no extra signal.
 	defer unix.Close(rootFD)
 	if err := unix.Flock(rootFD, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		return "", fmt.Errorf("lock acquisition workspace: %w", err)
@@ -164,6 +166,8 @@ func RetireAcquisitionWorkspace(root, attempt string) error {
 	if err != nil {
 		return err
 	}
+	// Read-only directory descriptor; removal durability is proven by the
+	// explicit fsync below.
 	defer unix.Close(attemptFD)
 	if err := checkWorkspaceOwner(attemptFD, 0); err != nil {
 		return err

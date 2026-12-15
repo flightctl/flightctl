@@ -22,6 +22,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// writeHandlerBody writes canned handler output. These tests assert the client
+// side, so a handler write error is not meaningful.
+func writeHandlerBody(w http.ResponseWriter, value string) {
+	_, _ = fmt.Fprint(w, value)
+}
+
 func TestAcquireSelectedArtifactsResumesAfterSidecarFailure(t *testing.T) {
 	const payload, sidecar = "capsule", "signature"
 	var payloadCalls, sidecarCalls atomic.Int32
@@ -38,14 +44,14 @@ func TestAcquireSelectedArtifactsResumesAfterSidecarFailure(t *testing.T) {
 		switch req.URL.Path {
 		case "/repo/capsule":
 			payloadCalls.Add(1)
-			_, _ = fmt.Fprint(w, payload)
+			writeHandlerBody(w, payload)
 		case "/repo/sidecar":
 			if sidecarCalls.Add(1) == 1 {
 				w.Header().Set("Content-Length", "9")
-				_, _ = fmt.Fprint(w, "sig")
+				writeHandlerBody(w, "sig")
 				return
 			}
-			_, _ = fmt.Fprint(w, sidecar)
+			writeHandlerBody(w, sidecar)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -122,7 +128,7 @@ func testAcquisitionRedirect(t *testing.T, location func(string) string, allowed
 			return
 		}
 		redirected.Add(1)
-		_, _ = fmt.Fprint(w, "data")
+		writeHandlerBody(w, "data")
 	}))
 	server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequestClientCert}
 	server.StartTLS()

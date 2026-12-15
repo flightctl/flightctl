@@ -110,6 +110,8 @@ func AcquireSelectedArtifacts(ctx context.Context, input firmwaretransport.Acqui
 	if err != nil {
 		return AcquisitionCheckpoint{}, acquisitionFailure("AttemptStateUnavailable")
 	}
+	// The attempt root is made durable by the explicit syncs on every mutation,
+	// so a close error adds no durability signal.
 	defer root.Close()
 	if err := root.Remove(partialObject); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return AcquisitionCheckpoint{}, acquisitionFailure("AttemptStateUnavailable")

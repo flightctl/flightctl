@@ -261,6 +261,9 @@ func (a *Agent) syncDeviceSpec(ctx context.Context) {
 		a.log.Tracef("Completed sync of device spec in %v", duration)
 	}()
 	if a.firmwareAcquisition != nil {
+		// Decide the hold before GetDesired consumes a queued version: GetDesired
+		// pops the spec and advances requeue/retry state, and the coordinator must
+		// also observe cancellation and attempt state while the queue is empty.
 		if hold, message := a.firmwareAcquisition.Reconcile(ctx); hold {
 			a.reportFirmwareHold(ctx, message)
 			return

@@ -53,14 +53,9 @@ type ReadinessManager struct {
 }
 
 // NewReadinessManager starts with no production-qualified platform profiles.
-func NewReadinessManager(readHost func(context.Context) (systeminfo.FirmwareHostInfo, error), rw fileio.ReadWriter, dataDir string) *ReadinessManager {
+func NewReadinessManager(readHost func(context.Context) (systeminfo.FirmwareHostInfo, error), rw fileio.ReadWriter, dataDir string, logger *log.PrefixLogger) *ReadinessManager {
 	return &ReadinessManager{readHost: readHost, arch: runtime.GOARCH, rw: rw,
-		sequencePath: filepath.Join(dataDir, "firmware", "report-sequence")}
-}
-
-// ConfigureLogging connects readiness fail-closed diagnostics to the agent log.
-func (m *ReadinessManager) ConfigureLogging(logger *log.PrefixLogger) {
-	m.log = logger
+		sequencePath: filepath.Join(dataDir, "firmware", "report-sequence"), log: logger}
 }
 
 func (m *ReadinessManager) warnf(format string, args ...any) {

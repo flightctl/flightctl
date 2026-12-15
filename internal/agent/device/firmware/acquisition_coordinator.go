@@ -312,6 +312,8 @@ func (c *AcquisitionCoordinator) loadRecord(attemptID string) (phaseRecord, erro
 	if err != nil {
 		return phaseRecord{}, err
 	}
+	// Read-only cache anchor; the record bytes are already read, so a close
+	// error cannot change the outcome.
 	defer cache.Close()
 	if cache.firmware == nil {
 		return phaseRecord{}, nil
