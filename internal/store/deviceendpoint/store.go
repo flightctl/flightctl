@@ -2,6 +2,7 @@ package deviceendpoint
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/store"
@@ -47,6 +48,21 @@ type deviceEndpoint struct {
 	DeviceName string
 	Type       string
 	Endpoint   string
+}
+
+// ListDeviceNames pages the distinct device names matching any of the endpoints.
+func (s *Store) ListDeviceNames(ctx context.Context, orgID uuid.UUID, kind string, endpoints []string, after string, limit int) ([]string, error) {
+	if limit <= 0 {
+		return nil, fmt.Errorf("device endpoint page limit must be positive")
+	}
+	if len(endpoints) == 0 {
+		return nil, nil
+	}
+	var names []string
+	result := store.DB(ctx, s.db).Model(&deviceEndpoint{}).
+		Where("org_id = ? AND type = ? AND endpoint IN ? AND device_name > ?", orgID, kind, endpoints, after).
+		Distinct("device_name").Order("device_name ASC").Limit(limit).Pluck("device_name", &names)
+	return names, store.ErrorFromGormError(result.Error)
 }
 
 // Begin seeds known endpoints and supersedes any older attempt for this device and type.

@@ -85,6 +85,32 @@ var _ = Describe("Device endpoint index", func() {
 		Expect(readEndpoints(otherOrg, deviceendpoint.OCI)).To(ConsistOf("other.example"))
 	})
 
+	It("When paging the union it should find each matching device once in its organization", func() {
+		otherOrg := uuid.New()
+		Expect(testutil.CreateTestOrganization(ctx, organizationstore.NewOrganizationStore(db), otherOrg)).To(Succeed())
+		begin(org, createDevice(org, "alpha"), deviceendpoint.OCI, "old.example:5000", "new.example")
+		begin(org, createDevice(org, "bravo"), deviceendpoint.OCI, "new.example")
+		begin(org, createDevice(org, "wrong-port"), deviceendpoint.OCI, "old.example:5001")
+		begin(org, createDevice(org, "wrong-type"), "test-type", "new.example")
+		begin(otherOrg, createDevice(otherOrg, "other-tenant"), deviceendpoint.OCI, "old.example:5000")
+
+		keys := []string{"old.example:5000", "new.example"}
+		first, err := endpoints.ListDeviceNames(ctx, org, deviceendpoint.OCI, keys, "", 1)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(first).To(Equal([]string{"alpha"}))
+		second, err := endpoints.ListDeviceNames(ctx, org, deviceendpoint.OCI, keys, "alpha", 1)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(second).To(Equal([]string{"bravo"}))
+		rest, err := endpoints.ListDeviceNames(ctx, org, deviceendpoint.OCI, keys, "bravo", 1)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rest).To(BeEmpty())
+		empty, err := endpoints.ListDeviceNames(ctx, org, deviceendpoint.OCI, nil, "", 1)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(empty).To(BeEmpty())
+		_, err = endpoints.ListDeviceNames(ctx, org, deviceendpoint.OCI, keys, "", 0)
+		Expect(err).To(HaveOccurred())
+	})
+
 	It("When replacing endpoints fails it should keep the previous set", func() {
 		device := createDevice(org, name)
 		attempt := begin(org, device, deviceendpoint.OCI, "old.example")
