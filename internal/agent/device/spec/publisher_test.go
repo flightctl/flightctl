@@ -164,12 +164,14 @@ func Test_getRenderedFromManagementAPIWithRetry(t *testing.T) {
 	})
 }
 
-func TestRenderedConflictWithLookupErrorKeepsSpecUnchanged(t *testing.T) {
+func TestRenderedConflictWithLookupErrorTriggersBackoff(t *testing.T) {
 	v := setup(t)
 	defer v.finish()
 	v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, gomock.Any()).Return(nil, http.StatusConflict, false, fmt.Errorf("no rendered version"))
-	_, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1", &v1beta1.Device{})
-	v.assertions.ErrorIs(err, errors.ErrNoContent)
+	success, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1", &v1beta1.Device{})
+	v.assertions.False(success)
+	v.assertions.ErrorIs(err, errors.ErrGettingDeviceSpec)
+	v.assertions.ErrorContains(err, "no rendered version")
 }
 
 func TestSetClient(t *testing.T) {
