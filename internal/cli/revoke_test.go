@@ -242,6 +242,14 @@ func TestCountDevicesUsingEnrollmentCredential(t *testing.T) {
 			wantRemaining: true,
 		},
 		{
+			name:          "When exactly two devices use the credential it should count both",
+			items:         1,
+			remaining:     lo.ToPtr(int64(1)),
+			wantCount:     2,
+			wantRequests:  1,
+			wantRemaining: true,
+		},
+		{
 			name:         "When only one device uses the credential it should return one",
 			items:        1,
 			wantCount:    1,
@@ -543,6 +551,68 @@ func TestRevokeWithConfirmation(t *testing.T) {
 			} else {
 				require.Empty(t, resultOut.String())
 			}
+		})
+	}
+}
+
+func TestRevokeWithConfirmationSmallDeviceCounts(t *testing.T) {
+	device := api.Device{Metadata: api.ObjectMeta{Name: lo.ToPtr("device-a")}}
+	tests := []struct {
+		name       string
+		items      []api.Device
+		metadata   api.ListMeta
+		wantPrompt string
+	}{
+		{
+			name:       "When no devices use the credential it should report zero",
+			wantPrompt: "is not currently associated with any devices",
+		},
+		{
+			name:       "When one device uses the credential it should report one",
+			items:      []api.Device{device},
+			wantPrompt: "is currently associated with 1 device",
+		},
+		{
+			name:       "When two devices use the credential it should report two",
+			items:      []api.Device{device},
+			metadata:   api.ListMeta{Continue: lo.ToPtr("next-page"), RemainingItemCount: lo.ToPtr(int64(1))},
+			wantPrompt: "is currently associated with 2 devices",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, rec := newRecordingClientFunc(t, func(req *http.Request) *http.Response {
+				switch {
+				case req.Method == http.MethodGet && req.URL.Path == "/certificatesigningrequests/credential-a":
+					cert := []byte("cert")
+					return jsonResponse(t, http.StatusOK, api.CertificateSigningRequest{
+						ApiVersion: api.CertificateSigningRequestAPIVersion,
+						Kind:       api.CertificateSigningRequestKind,
+						Status:     &api.CertificateSigningRequestStatus{Certificate: &cert},
+					})
+				case req.Method == http.MethodGet && req.URL.Path == "/devices":
+					return jsonResponse(t, http.StatusOK, api.DeviceList{Items: tt.items, Metadata: tt.metadata})
+				default:
+					t.Fatalf("unexpected request %s %s", req.Method, req.URL)
+					return nil
+				}
+			})
+
+			o := DefaultRevokeOptions()
+			o.Reason = "credential compromised"
+			var promptOut, resultOut strings.Builder
+			streams := revokeStreams{
+				confirm: confirmStreams{in: strings.NewReader("n\n"), out: &promptOut},
+				result:  &resultOut,
+			}
+			err := o.revokeWithConfirmation(context.Background(), c.ClientWithResponses, "credential-a", streams)
+
+			require.ErrorContains(t, err, "cancelled")
+			require.Contains(t, promptOut.String(), tt.wantPrompt)
+			require.NotContains(t, promptOut.String(), "unknown")
+			require.Empty(t, resultOut.String())
+			require.Len(t, rec.requests, 2)
 		})
 	}
 }
