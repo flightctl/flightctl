@@ -124,6 +124,11 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 		Expect(err).NotTo(HaveOccurred(), out)
 		Expect(out).To(ContainSubstring(fmt.Sprintf("Revoked certificate signing request %q", csrName)))
 
+		By("showing the revoked credential in the CSR table")
+		out, err = harness.CLI("get", fmt.Sprintf("csr/%s", csrName))
+		Expect(err).NotTo(HaveOccurred(), out)
+		Expect(out).To(ContainSubstring("Approved,Issued,Revoked"))
+
 		By("recording the immutable revocation on the CSR")
 		var firstRevocation *v1beta1.EnrollmentCertificateRevocation
 		Eventually(func() error {

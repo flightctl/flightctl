@@ -158,6 +158,37 @@ func runeIndex(haystack, needle []rune) int {
 	return -1
 }
 
+func TestPrintCSRTableShowsRevocation(t *testing.T) {
+	cert := []byte("cert")
+	approved := []api.Condition{{
+		Type:   api.ConditionTypeCertificateSigningRequestApproved,
+		Status: api.ConditionStatusTrue,
+	}}
+	csr := func(name string) api.CertificateSigningRequest {
+		return api.CertificateSigningRequest{
+			Metadata: api.ObjectMeta{Name: lo.ToPtr(name)},
+			Spec:     api.CertificateSigningRequestSpec{SignerName: "flightctl.io/enrollment"},
+			Status: &api.CertificateSigningRequestStatus{
+				Certificate: &cert,
+				Conditions:  approved,
+			},
+		}
+	}
+	revoked := csr("revoked-credential")
+	revoked.Status.Revocation = &api.EnrollmentCertificateRevocation{Reason: "credential compromised"}
+	list := api.CertificateSigningRequestList{Items: []api.CertificateSigningRequest{csr("active-credential"), revoked}}
+
+	var output bytes.Buffer
+	w := newTestWriter(&output)
+	require.NoError(t, (&TableFormatter{}).printCSRTable(w, list.Items...))
+	require.NoError(t, w.Flush())
+
+	activeLine := lineContaining(output.String(), "active-credential")
+	require.True(t, strings.HasSuffix(strings.TrimSpace(activeLine), "Approved,Issued"), activeLine)
+	revokedLine := lineContaining(output.String(), "revoked-credential")
+	require.True(t, strings.HasSuffix(strings.TrimSpace(revokedLine), "Approved,Issued,Revoked"), revokedLine)
+}
+
 func TestPrintDevicesTableUpdateStage(t *testing.T) {
 	tests := []struct {
 		name, updated, reason, agentVersion, want string

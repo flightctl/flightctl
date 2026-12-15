@@ -558,6 +558,9 @@ func (f *TableFormatter) printCSRTable(w *tabwriter.Writer, csrs ...api.Certific
 		if csr.Status != nil && csr.Status.Certificate != nil {
 			condition += ",Issued"
 		}
+		if csr.Status != nil && csr.Status.Revocation != nil {
+			condition += ",Revoked"
+		}
 
 		f.printTableRowLn(w,
 			*csr.Metadata.Name,
