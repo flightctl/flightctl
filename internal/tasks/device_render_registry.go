@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/flightctl/flightctl/internal/registryconfig"
 	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
+	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/samber/lo"
 )
 
@@ -241,6 +243,7 @@ func (t *deviceRenderState) renderRegistryConfigResources(ctx context.Context, r
 		return err
 	}
 	if len(needs) == 0 {
+		rendered.ociEndpointDependencies = []model.OCIEndpointDependency{}
 		return nil
 	}
 	for i := range needs {
@@ -269,15 +272,35 @@ func (t *deviceRenderState) renderRegistryConfigResources(ctx context.Context, r
 	if err != nil {
 		return err
 	}
+	fingerprints, err := registryconfig.EndpointFingerprints(t.orgId, candidates)
+	if err != nil {
+		return err
+	}
 	resources, err := registryConfigResources(ctx, composition, authored)
 	if err != nil {
 		return err
 	}
-	if len(resources) == 0 {
-		return nil
+	if len(resources) != 0 {
+		rendered.ConfigResources, err = json.Marshal(resources)
+		if err != nil {
+			return err
+		}
 	}
-	rendered.ConfigResources, err = json.Marshal(resources)
-	return err
+	rendered.ociEndpointDependencies = registryEndpointDependencies(composition.Selections, fingerprints)
+	return nil
+}
+
+func registryEndpointDependencies(selections []registryconfig.Selection, fingerprints registryconfig.EndpointFingerprintSet) []model.OCIEndpointDependency {
+	// Selections include needs that produce no configuration resource.
+	endpoints := make(map[string]struct{})
+	for _, selection := range selections {
+		endpoints[selection.Registry] = struct{}{}
+	}
+	dependencies := make([]model.OCIEndpointDependency, 0, len(endpoints))
+	for _, endpoint := range slices.Sorted(maps.Keys(endpoints)) {
+		dependencies = append(dependencies, model.OCIEndpointDependency{Endpoint: endpoint, Fingerprint: fingerprints.ForEndpoint(endpoint)})
+	}
+	return dependencies
 }
 
 func registryConfigResources(ctx context.Context, composition *registryconfig.Composition, files registryAuthoredFiles) ([]domain.ConfigResource, error) {

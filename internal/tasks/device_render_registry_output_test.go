@@ -162,8 +162,9 @@ func TestRegistryRenderRepositoryPageFailure(t *testing.T) {
 		t.Fatal("partial snapshot must not be composed")
 		return nil, nil
 	})
-	_, err := logic.RenderSpec(context.Background(), org, registrySpec(t, `{"os":{"image":"quay.io/team/os:v1"}}`))
+	rendered, err := logic.RenderSpec(context.Background(), org, registrySpec(t, `{"os":{"image":"quay.io/team/os:v1"}}`))
 	require.ErrorContains(t, err, "unavailable")
+	require.Nil(t, rendered.ociEndpointDependencies)
 }
 
 func TestRegistryRenderWriterExclusion(t *testing.T) {

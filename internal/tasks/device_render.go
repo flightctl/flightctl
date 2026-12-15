@@ -27,6 +27,7 @@ import (
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/service/firmware"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
+	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/internal/util/validation"
 	"github.com/flightctl/flightctl/pkg/ignition"
@@ -464,7 +465,10 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		osHints.AppDeltaSizes = rendered.appDeltaSizes
 	}
 	status = t.deviceSvc.UpdateRenderedDevice(ctx, t.orgId, t.event.InvolvedObject.Name, string(rendered.Config), string(rendered.Applications), string(rendered.ConfigResources), specHash, rendered.OsImage, syncRefs, bypassHashCheck && !capabilityRecheck, osHints, deviceservice.RenderedDeviceOptions{
-		ExpectedGeneration: lo.ToPtr(lo.FromPtr(device.Metadata.Generation)), CapabilityRecheck: capabilityRecheck,
+		ExpectedGeneration:      lo.ToPtr(lo.FromPtr(device.Metadata.Generation)),
+		ExpectedOwner:           lo.ToPtr(lo.FromPtr(device.Metadata.Owner)),
+		CapabilityRecheck:       capabilityRecheck,
+		OCIEndpointDependencies: &rendered.ociEndpointDependencies,
 	})
 	if deviceservice.IsFirmwareHold(status) || deviceservice.IsCapabilityBlocked(status) {
 		t.log.Infof("Rendered output of device %s/%s is held: %s", t.orgId, t.event.InvolvedObject.Name, status.Message)
@@ -537,8 +541,9 @@ type RenderedSpec struct {
 	Applications    []byte
 	ConfigResources []byte
 
-	configFingerprints []ConfigRefFingerprint
-	osHints            *deviceservice.RenderedOSHints
+	configFingerprints      []ConfigRefFingerprint
+	ociEndpointDependencies []model.OCIEndpointDependency
+	osHints                 *deviceservice.RenderedOSHints
 	// appDeltaSizes maps application name to its IEC-formatted control-plane
 	// delta payload size.
 	appDeltaSizes map[string]*string

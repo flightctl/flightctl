@@ -57,7 +57,13 @@ owner on every attempt. An ownership conflict leaves the new owner's references 
 A reference-write failure rolls back the spec and template marker, so the device remains
 eligible for a later rollout. Replacing references also removes entries left by a former fleet.
 
-Device rendering checks the generation used to compute output inside the rendered-write
-mutation. If the generation changed, the write returns a conflict and preserves the
-current rendered output and validity conditions. Firmware-status-only events can reconcile
-a hold immediately; events that also change the spec still honor render preparation delays.
+Device rendering checks the sampled generation and owner in the rendered-write mutation.
+A mismatch returns a conflict and preserves the current rendered output and validity conditions.
+Firmware-status-only events can reconcile a hold immediately; events that also change the spec
+still honor render preparation delays.
+
+Accepted renders replace the per-device OCI endpoint dependencies in the same transaction as
+publication. Each row fingerprints the Repository revisions used for one normalized endpoint,
+including endpoints that produce no registry configuration resource. An admitted render with
+identical output can refresh the fingerprints without publishing a new version. Config reference
+replacement and fleet deletion leave the surviving devices' OCI endpoint rows intact.

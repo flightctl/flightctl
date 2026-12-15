@@ -8,6 +8,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/service/firmware"
+	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -26,7 +27,7 @@ func TestRenderDeviceCapabilityEventRechecksWithoutForcing(t *testing.T) {
 	devices.EXPECT().GetDevice(gomock.Any(), orgID, name).Return(device, statusOK)
 	devices.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, name, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
 	devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), "", gomock.Any(), false,
-		gomock.Any(), deviceservice.RenderedDeviceOptions{CapabilityRecheck: true, ExpectedGeneration: lo.ToPtr(int64(0))}).
+		gomock.Any(), deviceservice.RenderedDeviceOptions{CapabilityRecheck: true, ExpectedGeneration: lo.ToPtr(int64(0)), ExpectedOwner: lo.ToPtr(""), OCIEndpointDependencies: lo.ToPtr([]model.OCIEndpointDependency{})}).
 		Return(domain.NewFailureStatus(409, "UnsupportedCapabilities", "agent support required"))
 	logic := NewDeviceRenderLogic(logrus.New(), devices, nil, nil, nil, newTestKVStore(), &config.Config{})
 	require.NoError(t, logic.RenderDevice(ctx, orgID, newDepChangeEvent(name, "device:agentCapabilities", "configResources")))

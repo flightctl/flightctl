@@ -113,13 +113,17 @@ func (m *mockK8sClient) ListRoleBindingsForUser(ctx context.Context, namespace, 
 }
 
 type registryCompositionFixture struct {
-	result *registryconfig.Composition
-	err    error
-	needs  []registryconfig.PullNeed
+	result   *registryconfig.Composition
+	err      error
+	needs    []registryconfig.PullNeed
+	snapshot *registryconfig.Snapshot
 }
 
 func (f *registryCompositionFixture) Compose(needs []registryconfig.PullNeed) (*registryconfig.Composition, error) {
 	f.needs = needs
+	if f.snapshot != nil {
+		return f.snapshot.Compose(needs)
+	}
 	return f.result, f.err
 }
 
@@ -476,6 +480,88 @@ var _ = Describe("DeviceRender", func() {
 	})
 
 	Context("registry configuration", func() {
+		endpointRefs := func() []model.DependencyRef {
+			GinkgoHelper()
+			refs := dependencyrefstore.NewDependencyRefStore(db, log)
+			rows, err := refs.ListByRefType(ctx, orgId, model.DependencyRefTypeOCIEndpoint)
+			Expect(err).NotTo(HaveOccurred())
+			return rows
+		}
+
+		DescribeTable("When an admitted render is unchanged it should refresh only the endpoint fingerprint", func(owned bool) {
+			const registry = "registry.example.test"
+			oci := api.OciRepoSpec{Registry: registry, DevicePullAccess: lo.ToPtr(false)}
+			var repoSpec api.RepositorySpec
+			Expect(repoSpec.FromOciRepoSpec(oci)).To(Succeed())
+			repo, err := repoStore.Create(ctx, orgId, &api.Repository{Metadata: api.ObjectMeta{Name: &repoName}, Spec: repoSpec})
+			Expect(err).NotTo(HaveOccurred())
+
+			device := &api.Device{Metadata: api.ObjectMeta{Name: &deviceName}, Spec: &api.DeviceSpec{Os: &api.DeviceOsSpec{Image: registry + "/team/os:v1"}}}
+			if owned {
+				_, err = fleetStore.Create(ctx, orgId, &api.Fleet{Metadata: api.ObjectMeta{Name: &fleetName}})
+				Expect(err).NotTo(HaveOccurred())
+				device.Metadata.Owner = lo.ToPtr("Fleet/" + fleetName)
+				device.Metadata.Annotations = lo.ToPtr(map[string]string{api.DeviceAnnotationTemplateVersion: "v1"})
+			}
+			_, err = deviceStore.Create(ctx, orgId, device, nil)
+			Expect(err).NotTo(HaveOccurred())
+			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, catalogSvc, nil, kvStoreInst, cfg)
+			event := api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: deviceName}}
+			Expect(logic.RenderDevice(ctx, orgId, event)).To(Succeed())
+			initial, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(initial.Version()).To(Equal("1"))
+			Expect(lo.FromPtr(initial.Spec.ConfigResources)).To(BeEmpty())
+			baseline := endpointRefs()
+			Expect(baseline).To(HaveLen(1))
+			Expect(baseline[0].ResourceKey).To(Equal("oci-endpoint:" + registry))
+			Expect(baseline[0].DeviceName).To(Equal(&deviceName))
+			Expect(lo.FromPtr(baseline[0].FleetName)).To(BeEmpty())
+
+			// A capability recheck admits an equal-spec render without forcing a version bump.
+			var details api.EventDetails
+			Expect(details.FromDependencyChangeDetectedDetails(api.DependencyChangeDetectedDetails{
+				ResourceKey: domain.AgentCapabilitiesResourceKey, Fingerprint: string(domain.AgentCapabilityConfigResources),
+			})).To(Succeed())
+			recheck := api.Event{Reason: api.EventReasonDependencyChangeDetected, InvolvedObject: event.InvolvedObject, Details: &details}
+			repo.Metadata.Labels = lo.ToPtr(map[string]string{"test": "metadata-only"})
+			repo, _, err = repoStore.Update(ctx, orgId, repo)
+			Expect(err).NotTo(HaveOccurred())
+			repo.Status = &api.RepositoryStatus{Conditions: []api.Condition{{Type: "Test", Status: api.ConditionStatusTrue, Reason: "Updated"}}}
+			repo, _, err = repoStore.UpdateStatus(ctx, orgId, repo)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(logic.RenderDevice(ctx, orgId, recheck)).To(Succeed())
+			Expect(endpointRefs()).To(Equal(baseline))
+
+			oci.Namespace = lo.ToPtr("other")
+			Expect(repo.Spec.FromOciRepoSpec(oci)).To(Succeed())
+			repo, _, err = repoStore.Update(ctx, orgId, repo)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(logic.RenderDevice(ctx, orgId, recheck)).To(Succeed())
+			refreshed := endpointRefs()
+			Expect(refreshed).To(HaveLen(1))
+			Expect(refreshed[0].Fingerprint).NotTo(Equal(baseline[0].Fingerprint))
+			fingerprints, err := registryconfig.EndpointFingerprints(orgId, []registryconfig.Candidate{{OrganizationID: orgId, Repository: *repo}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(refreshed[0].Fingerprint).To(Equal(lo.ToPtr(fingerprints.ForEndpoint(registry))))
+			published, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(published.Version()).To(Equal(initial.Version()))
+			Expect(published.Spec).To(Equal(initial.Spec))
+
+			_, _, _, err = deviceStore.Mutate(ctx, orgId, deviceName, nil, func(m *devicestore.DeviceMutation) error {
+				m.Device.Spec.Os = nil
+				return nil
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(logic.RenderDevice(ctx, orgId, event)).To(Succeed())
+			Expect(endpointRefs()).To(BeEmpty())
+			published, st = deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(published.Version()).To(Equal("2"))
+			Expect(published.Spec.Os).To(BeNil())
+		}, Entry("standalone", false), Entry("fleet-owned", true))
+
 		It("When the selected Repository password is encrypted it should deliver usable registry credentials", func() {
 			password := rand.Text()
 			var auth api.OciAuth
@@ -527,6 +613,10 @@ var _ = Describe("DeviceRender", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(credential.Username).To(Equal("registry-user"))
 			Expect(credential.Password == password).To(BeTrue(), "the device should receive the original registry password")
+			refs := endpointRefs()
+			Expect(refs).To(HaveLen(1))
+			Expect(refs[0].ResourceKey).To(Equal("oci-endpoint:quay.io"))
+			Expect(refs[0].Fingerprint).NotTo(BeNil())
 		})
 
 		It("When required image decoding fails it should retain the last complete payload", func() {
@@ -586,6 +676,15 @@ var _ = Describe("DeviceRender", func() {
 			Expect(repoSpec.FromOciRepoSpec(api.OciRepoSpec{Type: api.OciRepoSpecTypeOci, Registry: "quay.io"})).To(Succeed())
 			repo, err := repoStore.Create(ctx, orgId, &api.Repository{Metadata: api.ObjectMeta{Name: &repoName}, Spec: repoSpec})
 			Expect(err).NotTo(HaveOccurred())
+			if previous {
+				_, _, _, err = deviceStore.Mutate(ctx, orgId, deviceName, nil, func(m *devicestore.DeviceMutation) error {
+					m.OCIEndpointDependencies = lo.ToPtr([]model.OCIEndpointDependency{{Endpoint: "delta.example.com", Fingerprint: "previous"}})
+					m.OCIEndpointDependenciesOnly = true
+					return nil
+				})
+				Expect(err).NotTo(HaveOccurred())
+			}
+			baseline := endpointRefs()
 			fixture := &registryCompositionFixture{err: errors.New(message)}
 			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStoreInst, nil).WithRegistryConfigSnapshotFactory(func(id uuid.UUID, candidates []registryconfig.Candidate) (registryconfig.Composer, error) {
 				Expect(id).To(Equal(orgId))
@@ -595,6 +694,7 @@ var _ = Describe("DeviceRender", func() {
 			})
 			event := api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: deviceName}}
 			Expect(logic.RenderDevice(ctx, orgId, event)).To(MatchError(message))
+			Expect(endpointRefs()).To(Equal(baseline))
 			got, st := deviceSvc.GetDevice(ctx, orgId, deviceName)
 			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
 			condition := api.FindStatusCondition(got.Status.Conditions, api.ConditionTypeDeviceSpecValid)
@@ -630,6 +730,9 @@ var _ = Describe("DeviceRender", func() {
 			Expect(published.Spec.Os.Image).To(Equal("quay.io/team/new:v2"))
 			Expect(lo.FromPtr(published.Spec.ConfigResources)).To(HaveLen(1))
 			Expect(fixture.needs).To(ContainElement(registryconfig.PullNeed{Reference: "quay.io/team/new:v2", Consumer: registryconfig.ConsumerOS, User: "root", Destination: "os:root"}))
+			refs := endpointRefs()
+			Expect(refs).To(HaveLen(1))
+			Expect(refs[0].ResourceKey).To(Equal("oci-endpoint:quay.io"))
 		}, Entry("credential ambiguity with previous output", "credential ambiguity at quay.io: repositories a, b", true), Entry("transport conflict with previous output", "transport conflict at quay.io: repositories a, b", true), Entry("first-render ambiguity", "credential ambiguity at quay.io: repositories a, b", false))
 
 		DescribeTable("When a named account has device-local authored auth it should still reject ambiguous credentials", func(previous bool) {
@@ -706,6 +809,7 @@ var _ = Describe("DeviceRender", func() {
 			Expect(logic.RenderDevice(ctx, orgId, api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: deviceName}})).To(Succeed())
 			Expect(fixture.needs).To(HaveLen(1))
 			Expect(fixture.needs[0].SuppressAuthentication).To(BeTrue())
+			Expect(endpointRefs()).To(HaveLen(1))
 			published, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
 			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
 			Expect(lo.FromPtr(published.Spec.ConfigResources)).To(BeEmpty())
@@ -769,6 +873,7 @@ var _ = Describe("DeviceRender", func() {
 			held, st := deviceSvc.GetDevice(ctx, orgId, deviceName)
 			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
 			Expect(held.Version()).To(Equal("1"))
+			Expect(endpointRefs()).To(BeEmpty())
 			condition := api.FindStatusCondition(held.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)
 			Expect(condition).NotTo(BeNil())
 			Expect(condition.Status).To(Equal(api.ConditionStatusFalse))
@@ -801,6 +906,7 @@ var _ = Describe("DeviceRender", func() {
 			Expect(recovered.Version()).To(Equal("2"))
 			Expect(recovered.Spec).To(Equal(held.Spec))
 			Expect(recovered.Metadata.Generation).To(Equal(held.Metadata.Generation))
+			Expect(endpointRefs()).To(HaveLen(1))
 			Expect(api.IsStatusConditionTrue(recovered.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)).To(BeTrue())
 			published, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
 			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
@@ -828,10 +934,21 @@ var _ = Describe("DeviceRender", func() {
 			fixture := &registryCompositionFixture{result: &registryconfig.Composition{}}
 			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStoreInst, nil).WithVmConverter(func(context.Context, []byte) (map[string]string, string, error) {
 				return map[string]string{"launcher.container": "[Container]\nImage=registry.redhat.io/virt/launcher:v1\n"}, "", nil
-			}).WithRegistryConfigSnapshotFactory(func(uuid.UUID, []registryconfig.Candidate) (registryconfig.Composer, error) { return fixture, nil })
-			_, err := logic.RenderSpec(ctx, orgId, &spec)
+			}).WithRegistryConfigSnapshotFactory(func(id uuid.UUID, candidates []registryconfig.Candidate) (registryconfig.Composer, error) {
+				snapshot, err := registryconfig.NewSnapshot(id, candidates)
+				if err != nil {
+					return nil, err
+				}
+				fixture.snapshot = snapshot
+				return fixture, nil
+			})
+			_, err := deviceStore.Create(ctx, orgId, &api.Device{Metadata: api.ObjectMeta{Name: &deviceName}, Spec: &spec}, nil)
 			Expect(err).NotTo(HaveOccurred())
+			Expect(logic.RenderDevice(ctx, orgId, api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: deviceName}})).To(Succeed())
 			Expect(fixture.needs).To(ContainElement(registryconfig.PullNeed{Reference: "registry.redhat.io/virt/launcher:v1", Consumer: registryconfig.ConsumerContainer, User: "vmuser", Destination: "containers:vmuser"}))
+			refs := endpointRefs()
+			Expect(refs).To(HaveLen(1))
+			Expect(refs[0].ResourceKey).To(Equal("oci-endpoint:registry.redhat.io"))
 		})
 	})
 
