@@ -51,7 +51,7 @@ func TestUpdateConditionClearsPreviousRollbackOutcome(t *testing.T) {
 	management := client.NewMockManagement(ctrl)
 	manager := NewManager("test-device", log.NewPrefixLogger("test"))
 	manager.SetClient(management)
-	expectStatusResourceVersion(management)
+	expectStatusResourceVersion(management, "test-device")
 	outcome := v1beta1.DeviceUpdateContextRollbackFailed
 	manager.device.Status.UpdateContext = &outcome
 	condition := v1beta1.Condition{
@@ -72,7 +72,7 @@ func TestRejectedTerminalRollbackReportRetriesOnSync(t *testing.T) {
 	management := client.NewMockManagement(ctrl)
 	manager := NewManager("test-device", log.NewPrefixLogger("test"))
 	manager.SetClient(management)
-	expectStatusResourceVersion(management)
+	expectStatusResourceVersion(management, "test-device")
 	outcome := v1beta1.DeviceUpdateContextRollbackFailed
 	manager.device.Status.UpdateContext = &outcome
 	condition := v1beta1.Condition{
@@ -505,6 +505,7 @@ func TestFirmwareConflictRetriesTelemetryAndRequestsSequenceRecovery(t *testing.
 			exporter := NewMockExporter(ctrl)
 			manager := NewManager("device", log.NewPrefixLogger("test"))
 			manager.SetClient(management)
+			expectStatusResourceVersion(management, "device")
 			manager.RegisterStatusExporter(exporter)
 			firmware := &v1beta1.FirmwareStatus{ReportSequence: lo.ToPtr(int64(1))}
 			exporter.EXPECT().Status(gomock.Any(), gomock.Any()).DoAndReturn(
@@ -563,6 +564,7 @@ func TestMissingFirmwareAttemptRetainsTelemetryAndClearsUnknownSupport(t *testin
 	management := client.NewMockManagement(ctrl)
 	manager := NewManager("device", log.NewPrefixLogger("test"))
 	manager.SetClient(management)
+	expectStatusResourceVersion(management, "device")
 	report := &v1beta1.FirmwareStatus{BootID: "boot", ReportSequence: lo.ToPtr(int64(2))}
 	manager.device.Status.Firmware = report
 	stored := &v1beta1.FirmwareStatus{
@@ -592,8 +594,8 @@ func TestMissingFirmwareAttemptRetainsTelemetryAndClearsUnknownSupport(t *testin
 	require.Nil(t, manager.lastStatus.Firmware)
 }
 
-func expectStatusResourceVersion(management *client.MockManagement) {
-	management.EXPECT().GetRenderedDevice(gomock.Any(), "test-device", nil).Return(&v1beta1.Device{
+func expectStatusResourceVersion(management *client.MockManagement, deviceName string) {
+	management.EXPECT().GetRenderedDevice(gomock.Any(), deviceName, nil).Return(&v1beta1.Device{
 		Metadata: v1beta1.ObjectMeta{ResourceVersion: lo.ToPtr("1")},
 	}, http.StatusOK, false, nil).AnyTimes()
 }
