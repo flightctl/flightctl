@@ -199,8 +199,8 @@ func verifyRevocationTarget(ctx context.Context, c *apiclient.ClientWithResponse
 // enrollment request references the given credential. The server reports how
 // many items follow the returned page, so asking for one item and adding
 // remainingItemCount gives the exact total without downloading every device.
-// Older or filtered responses may omit that count; in that case, follow the
-// continuation token within the same request timeout.
+// A continue token with missing or zero remainingItemCount means the server
+// cannot provide a bounded total; fail before prompting rather than scanning.
 func countDevicesUsingEnrollmentCredential(ctx context.Context, c *apiclient.ClientWithResponses, name string) (int64, error) {
 	selector := fmt.Sprintf("enrollmentCertificateName=%s", name)
 	limit := int32(1)
@@ -217,24 +217,11 @@ func countDevicesUsingEnrollmentCredential(ctx context.Context, c *apiclient.Cli
 	if continueToken == nil || *continueToken == "" {
 		return count, nil
 	}
-	if remaining := page.Metadata.RemainingItemCount; remaining != nil && *remaining > 0 {
-		return count + *remaining, nil
+	remaining := page.Metadata.RemainingItemCount
+	if remaining == nil || *remaining <= 0 {
+		return 0, fmt.Errorf("counting devices that use enrollment credential %s: incomplete pagination metadata", name)
 	}
-
-	limit = int32(maxRequestLimit)
-	for continueToken != nil && *continueToken != "" {
-		page, err := listDevicesForRevocationCount(ctx, c, name, &api.ListDevicesParams{
-			FieldSelector: &selector,
-			Limit:         &limit,
-			Continue:      continueToken,
-		})
-		if err != nil {
-			return 0, err
-		}
-		count += int64(len(page.Items))
-		continueToken = page.Metadata.Continue
-	}
-	return count, nil
+	return count + *remaining, nil
 }
 
 func listDevicesForRevocationCount(ctx context.Context, c *apiclient.ClientWithResponses, name string, params *api.ListDevicesParams) (*api.DeviceList, error) {

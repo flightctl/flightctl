@@ -274,55 +274,39 @@ func TestCountDevicesUsingEnrollmentCredential(t *testing.T) {
 	}
 }
 
-func TestCountDevicesUsingEnrollmentCredentialFallsBackToPagination(t *testing.T) {
+func TestCountDevicesUsingEnrollmentCredentialRejectsIncompletePagination(t *testing.T) {
 	tests := []struct {
-		name            string
-		remaining       *int64
-		secondPageItems int
-		wantCount       int64
+		name      string
+		remaining *int64
 	}{
 		{
-			name:            "When the continue token has no remaining count it should follow the token",
-			secondPageItems: 2,
-			wantCount:       3,
+			name: "When the continue token has no remaining count it should fail",
 		},
 		{
-			name:            "When the continue token has a zero remaining count it should follow the token",
-			remaining:       lo.ToPtr(int64(0)),
-			secondPageItems: 1,
-			wantCount:       2,
+			name:      "When the continue token has a zero remaining count it should fail",
+			remaining: lo.ToPtr(int64(0)),
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c, rec := newRecordingClientFunc(t, func(req *http.Request) *http.Response {
-				if req.URL.Query().Get("continue") == "" {
-					require.Equal(t, "1", req.URL.Query().Get("limit"))
-					return jsonResponse(t, http.StatusOK, api.DeviceList{
-						Items: []api.Device{
-							{Metadata: api.ObjectMeta{Name: lo.ToPtr("device-a")}},
-						},
-						Metadata: api.ListMeta{
-							Continue:           lo.ToPtr("next-page"),
-							RemainingItemCount: tt.remaining,
-						},
-					})
-				}
-
-				require.Equal(t, "next-page", req.URL.Query().Get("continue"))
-				require.Equal(t, "1000", req.URL.Query().Get("limit"))
-				items := make([]api.Device, tt.secondPageItems)
-				for i := range items {
-					items[i] = api.Device{Metadata: api.ObjectMeta{Name: lo.ToPtr("device-b")}}
-				}
-				return jsonResponse(t, http.StatusOK, api.DeviceList{Items: items})
+				require.Equal(t, "1", req.URL.Query().Get("limit"))
+				require.Empty(t, req.URL.Query().Get("continue"))
+				return jsonResponse(t, http.StatusOK, api.DeviceList{
+					Items: []api.Device{
+						{Metadata: api.ObjectMeta{Name: lo.ToPtr("device-a")}},
+					},
+					Metadata: api.ListMeta{
+						Continue:           lo.ToPtr("next-page"),
+						RemainingItemCount: tt.remaining,
+					},
+				})
 			})
 
-			count, err := countDevicesUsingEnrollmentCredential(context.Background(), c.ClientWithResponses, "credential-a")
-			require.NoError(t, err)
-			require.Equal(t, tt.wantCount, count)
-			require.Len(t, rec.requests, 2)
+			_, err := countDevicesUsingEnrollmentCredential(context.Background(), c.ClientWithResponses, "credential-a")
+			require.ErrorContains(t, err, "counting devices that use enrollment credential credential-a: incomplete pagination metadata")
+			require.Len(t, rec.requests, 1, "the count must not scan additional pages")
 		})
 	}
 }
