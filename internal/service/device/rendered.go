@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
+	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/samber/lo"
 )
@@ -59,6 +61,35 @@ func setRenderedCondition(device *domain.Device, condition domain.Condition) boo
 	return domain.SetStatusCondition(&device.Status.Conditions, condition)
 }
 
+func checkRenderOptions(device *domain.Device, options []RenderedDeviceOptions) (*[]model.OCIEndpointDependency, error) {
+	var endpoints *[]model.OCIEndpointDependency
+	for _, option := range options {
+		if option.ExpectedGeneration != nil && lo.FromPtr(device.Metadata.Generation) != *option.ExpectedGeneration ||
+			option.ExpectedOwner != nil && lo.FromPtr(device.Metadata.Owner) != *option.ExpectedOwner {
+			return nil, flterrors.ErrResourceVersionConflict
+		}
+		if option.OCIEndpointDependencies != nil {
+			endpoints = option.OCIEndpointDependencies
+		}
+	}
+	return endpoints, nil
+}
+
+// admittedEndpointDependencies keeps the endpoint set tied to the payload being published or already stored.
+func admittedEndpointDependencies(in gateInput, endpoints *[]model.OCIEndpointDependency, publish bool) (*[]model.OCIEndpointDependency, error) {
+	if endpoints == nil || publish {
+		return endpoints, nil
+	}
+	if in.Device.Version() == "" {
+		return nil, nil
+	}
+	changed, err := renderedPayloadChanged(in)
+	if err != nil || changed {
+		return nil, err
+	}
+	return endpoints, nil
+}
+
 func renderedContentChanged(in gateInput, specHash string, fingerprints []domain.DependencySyncConfigRefStatus, capabilityRecheck bool) (bool, error) {
 	storedHash, hashExists := lo.FromPtr(in.Device.Metadata.Annotations)[domain.DeviceAnnotationRenderedSpecHash]
 	if in.Device.Version() == "" || !hashExists || storedHash != specHash {
@@ -70,6 +101,10 @@ func renderedContentChanged(in gateInput, specHash string, fingerprints []domain
 	if len(fingerprints) != 0 && !sameDependencyFingerprints(in.Device.Status, fingerprints) {
 		return true, nil
 	}
+	return renderedPayloadChanged(in)
+}
+
+func renderedPayloadChanged(in gateInput) (bool, error) {
 	// Failure markers also record the candidate hash, so compare against the actual published payload.
 	stored, err := in.StoredRendered()
 	if err != nil {

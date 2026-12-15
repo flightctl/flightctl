@@ -117,5 +117,9 @@ type SpecUpdateOptions struct {
 // RenderedDeviceOptions constrains which render can be published.
 type RenderedDeviceOptions struct {
 	ExpectedGeneration *int64
-	CapabilityRecheck  bool
+	// ExpectedOwner uses an empty string for a standalone device.
+	ExpectedOwner     *string
+	CapabilityRecheck bool
+	// OCIEndpointDependencies replaces the endpoint set on acceptance. Nil leaves it unchanged.
+	OCIEndpointDependencies *[]model.OCIEndpointDependency
 }

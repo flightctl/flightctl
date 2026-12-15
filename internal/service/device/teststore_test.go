@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
@@ -90,6 +91,7 @@ type fakeDeviceStore struct {
 	repoRefsWriteErr  error
 	fleetRefs         map[string][]model.DependencyRef
 	fleetRefsWriteErr error
+	ociEndpointRefs   map[string][]model.OCIEndpointDependency
 	// mutateCalls counts Mutate calls. beforeMutate, when set, runs at the
 	// start of each call, before the device is loaded, so a test can change
 	// the stored device between two mutations.
@@ -169,8 +171,10 @@ func (s *fakeDeviceStore) WithTransaction(ctx context.Context, fn func(ctx conte
 			lastSeen[name] = &copy
 		}
 	}
+	ociEndpointRefs := maps.Clone(s.ociEndpointRefs)
 	if err := fn(ctx); err != nil {
 		s.devices, s.repoRefs, s.rendered, s.lastSeen, s.fleetRefs = devices, repoRefs, rendered, lastSeen, *fleetRefs
+		s.ociEndpointRefs = ociEndpointRefs
 		return err
 	}
 	return nil
@@ -278,6 +282,15 @@ func (s *fakeDeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name stri
 	}
 	if mutation.RepositoryRefs != nil && s.repoRefsWriteErr != nil {
 		return nil, nil, false, s.repoRefsWriteErr
+	}
+	if mutation.OCIEndpointDependencies != nil {
+		if s.ociEndpointRefs == nil {
+			s.ociEndpointRefs = map[string][]model.OCIEndpointDependency{}
+		}
+		s.ociEndpointRefs[name] = append([]model.OCIEndpointDependency{}, (*mutation.OCIEndpointDependencies)...)
+		if mutation.OCIEndpointDependenciesOnly {
+			return deepCopyDevice(old), before, false, nil
+		}
 	}
 	if mutation.FleetDependencyRefs != nil {
 		if s.fleetRefs == nil {

@@ -211,6 +211,10 @@ type DeviceMutation struct {
 	RepositoryRefs *[]string
 	// FleetDependencyRefs is committed atomically with the owner-checked device update.
 	FleetDependencyRefs *[]model.DependencyRef
+	// OCIEndpointDependencies replaces the set for an existing device; nil preserves it.
+	OCIEndpointDependencies *[]model.OCIEndpointDependency
+	// OCIEndpointDependenciesOnly leaves the device row untouched while replacing the set.
+	OCIEndpointDependenciesOnly bool
 }
 
 func (m *DeviceMutation) Resource() *domain.Device { return m.Device }
@@ -218,7 +222,14 @@ func (m *DeviceMutation) Resource() *domain.Device { return m.Device }
 func (m *DeviceMutation) SetResource(device *domain.Device) { m.Device = device }
 
 func (m *DeviceMutation) Clone() (store.ResourceMutation[domain.Device], error) {
-	out := &DeviceMutation{PreserveGeneration: m.PreserveGeneration, StoredRendered: m.StoredRendered}
+	out := &DeviceMutation{
+		PreserveGeneration: m.PreserveGeneration, StoredRendered: m.StoredRendered,
+		OCIEndpointDependenciesOnly: m.OCIEndpointDependenciesOnly,
+	}
+	if m.OCIEndpointDependencies != nil {
+		refs := append([]model.OCIEndpointDependency{}, (*m.OCIEndpointDependencies)...)
+		out.OCIEndpointDependencies = &refs
+	}
 	if m.RepositoryRefs != nil {
 		refs := append([]string{}, (*m.RepositoryRefs)...)
 		out.RepositoryRefs = &refs
@@ -867,10 +878,39 @@ func (s *DeviceStore) replaceMutationReferences(ctx context.Context, orgID uuid.
 			return err
 		}
 	}
+	refs := dependencyrefstore.NewDependencyRefStore(s.getDB(ctx), s.log)
 	if mutation.FleetDependencyRefs != nil {
-		return dependencyrefstore.NewDependencyRefStore(s.getDB(ctx), s.log).ReplaceFleetScopedDeviceRefs(ctx, orgID, name, *mutation.FleetDependencyRefs)
+		if err := refs.ReplaceFleetScopedDeviceRefs(ctx, orgID, name, *mutation.FleetDependencyRefs); err != nil {
+			return err
+		}
+	}
+	if mutation.OCIEndpointDependencies != nil {
+		return refs.ReplaceOCIEndpointRefs(ctx, orgID, name, *mutation.OCIEndpointDependencies)
 	}
 	return nil
+}
+
+func (s *DeviceStore) lockOCIEndpointDevice(ctx context.Context, orgID uuid.UUID, name string, before *domain.Device, inserting bool) (bool, error) {
+	db := s.getDB(ctx)
+	// Lock the organization before the device to serialize inserts with hard deletes.
+	if inserting {
+		var org model.Organization
+		if err := db.Select("id").Clauses(clause.Locking{Strength: "KEY SHARE"}).Take(&org, "id = ?", orgID).Error; err != nil {
+			return false, store.ErrorFromGormError(err)
+		}
+	}
+	var device model.Device
+	if err := db.Select("resource_version", "created_at").Clauses(clause.Locking{Strength: "NO KEY UPDATE"}).
+		Take(&device, "org_id = ? AND name = ?", orgID, name).Error; err != nil {
+		return false, store.ErrorFromGormError(err)
+	}
+	if !device.CreatedAt.Equal(lo.FromPtr(before.Metadata.CreationTimestamp)) {
+		return false, flterrors.ErrResourceVersionConflict
+	}
+	if strconv.FormatInt(lo.FromPtr(device.ResourceVersion), 10) != lo.FromPtr(before.Metadata.ResourceVersion) {
+		return true, flterrors.ErrResourceVersionConflict
+	}
+	return false, nil
 }
 
 // Mutate loads the named device (or uses previous on the first attempt), runs apply,
@@ -901,6 +941,9 @@ func (s *DeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, 
 		},
 		PersistCreate: func(ctx context.Context, orgId uuid.UUID, m store.ResourceMutation[domain.Device]) (*domain.Device, error) {
 			dm := m.(*DeviceMutation)
+			if dm.OCIEndpointDependencies != nil {
+				return nil, flterrors.ErrResourceNotFound
+			}
 			if dm.RepositoryRefs == nil && dm.FleetDependencyRefs == nil {
 				return s.Create(ctx, orgId, dm.Device, dm.Rendered)
 			}
@@ -919,14 +962,23 @@ func (s *DeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, 
 		},
 		PersistUpdate: func(ctx context.Context, orgId uuid.UUID, _ string, before *domain.Device, m store.ResourceMutation[domain.Device]) (bool, error) {
 			dm := m.(*DeviceMutation)
-			if dm.RepositoryRefs == nil && dm.FleetDependencyRefs == nil {
+			if dm.RepositoryRefs == nil && dm.FleetDependencyRefs == nil && dm.OCIEndpointDependencies == nil {
 				return s.update(ctx, orgId, before, dm.Device, dm.Rendered, dm.PreserveGeneration, cfg)
 			}
 			retry := false
 			err := s.inMutationTransaction(ctx, func(txCtx context.Context) error {
-				var updateErr error
-				if retry, updateErr = s.update(txCtx, orgId, before, dm.Device, dm.Rendered, dm.PreserveGeneration, cfg); updateErr != nil {
-					return updateErr
+				if dm.OCIEndpointDependencies != nil {
+					var lockErr error
+					retry, lockErr = s.lockOCIEndpointDevice(txCtx, orgId, name, before, len(*dm.OCIEndpointDependencies) != 0)
+					if lockErr != nil {
+						return lockErr
+					}
+				}
+				if !dm.OCIEndpointDependenciesOnly {
+					var updateErr error
+					if retry, updateErr = s.update(txCtx, orgId, before, dm.Device, dm.Rendered, dm.PreserveGeneration, cfg); updateErr != nil {
+						return updateErr
+					}
 				}
 				if refsErr := s.replaceMutationReferences(txCtx, orgId, name, dm); refsErr != nil {
 					retry = strings.Contains(refsErr.Error(), "deadlock")
