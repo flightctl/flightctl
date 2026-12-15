@@ -16,7 +16,7 @@ func TestUpdateStagePredicate(t *testing.T) {
 		wantErr  bool
 	}{
 		{name: "When Staged is selected it should match the ready reason", stage: "Staged", wantArgs: 1, wantSQL: "devices.status @> ?::jsonb"},
-		{name: "When Rebooting is selected it should require a released agent", stage: "Rebooting", wantArgs: 1, wantSQL: "agentVersion"},
+		{name: "When Rebooting is selected it should require a compatible agent", stage: "Rebooting", wantArgs: 1, wantSQL: "agentVersion"},
 		{name: "When Unavailable is selected it should exclude every supported stage", stage: "Unavailable", wantArgs: 5, wantSQL: "NOT ("},
 		{name: "When an invalid stage is selected it should reject it", stage: "invalid", wantErr: true},
 	}

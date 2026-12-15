@@ -1464,7 +1464,7 @@ func (s *DeviceStore) applyCveFilter(query *gorm.DB, cveID string) *gorm.DB {
 }
 
 // Avoid '?' in the raw SQL regexp: GORM treats it as a bind placeholder, even inside quoted strings.
-const releasedRebootAgentSQL = `CASE WHEN devices.status->'systemInfo'->>'agentVersion' ~ '^v{0,1}[0-9]{1,18}[.][0-9]{1,18}[.][0-9]{1,18}([+][0-9A-Za-z-]+([.][0-9A-Za-z-]+)*){0,1}$'
+const confirmedRebootAgentSQL = `CASE WHEN devices.status->'systemInfo'->>'agentVersion' ~ '^v{0,1}[0-9]{1,18}[.][0-9]{1,18}[.][0-9]{1,18}(-rc[1-9][0-9]*){0,1}([+][0-9A-Za-z-]+([.][0-9A-Za-z-]+)*){0,1}$'
 	THEN split_part(ltrim(devices.status->'systemInfo'->>'agentVersion', 'v'), '.', 1)::numeric > 1
 		OR (split_part(ltrim(devices.status->'systemInfo'->>'agentVersion', 'v'), '.', 1)::numeric = 1
 			AND split_part(ltrim(devices.status->'systemInfo'->>'agentVersion', 'v'), '.', 2)::numeric >= 5)
@@ -1515,7 +1515,7 @@ func updateStageReasonPredicate(stage string) (string, []any, error) {
 	condition := fmt.Sprintf(`{"conditions":[{"type":"Updating","status":"True","reason":"%s"}]}`, reason)
 	predicate := "devices.status @> ?::jsonb"
 	if stage == "Rebooting" {
-		predicate += " AND (" + releasedRebootAgentSQL + ")"
+		predicate += " AND (" + confirmedRebootAgentSQL + ")"
 	}
 	return "(" + predicate + ")", []any{condition}, nil
 }

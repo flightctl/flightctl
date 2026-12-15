@@ -51,7 +51,7 @@ var (
 		{"stage-05-rollback-reboot", "RollingBack", "v1.5.0", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
 		{"stage-06-staged", "ReadyToUpdate", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusOnline},
 		{"stage-07-old-reboot", "Rebooting", "v1.4.9", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
-		{"stage-08-prerelease-reboot", "Rebooting", "v1.5.0-rc1", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
+		{"stage-08-rc-reboot", "Rebooting", "v1.5.0-rc1", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
 		{"stage-08-unknown-reboot", "Rebooting", "unknown-dirty", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
 		{"stage-09-disconnected", "Preparing", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusUnknown},
 		{"stage-10-terminal", "Error", "", api.DeviceUpdatedStatusOutOfDate, api.ConditionStatusFalse, api.DeviceSummaryStatusOnline},
@@ -60,6 +60,7 @@ var (
 		{"stage-13-invalid-build-reboot", "Rebooting", "v1.5.0+bad..meta", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
 		{"stage-14-unavailable-reason", "Retrying", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusOnline},
 		{"stage-15-conflicting-conditions", "Preparing", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusOnline},
+		{"stage-16-beta-reboot", "Rebooting", "v1.5.0-beta1", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
 	}
 	updateStageChecks = []struct {
 		stage string
@@ -68,7 +69,7 @@ var (
 		{"Downloading", []string{"stage-01-downloading"}},
 		{"Staged", []string{"stage-02-staged", "stage-06-staged"}},
 		{"Applying", []string{"stage-03-applying"}},
-		{"Rebooting", []string{"stage-04-rebooting", "stage-12-valid-build-reboot"}},
+		{"Rebooting", []string{"stage-04-rebooting", "stage-08-rc-reboot", "stage-12-valid-build-reboot"}},
 		{"RollingBack", []string{"stage-05-rollback-reboot"}},
 	}
 )
@@ -706,7 +707,7 @@ var _ = Describe("DeviceStore create", func() {
 				unavailableNames = append(unavailableNames, lo.FromPtr(device.Metadata.Name))
 			}
 			Expect(unavailableNames).To(ConsistOf(
-				"stage-07-old-reboot", "stage-08-prerelease-reboot", "stage-08-unknown-reboot",
+				"stage-07-old-reboot", "stage-08-unknown-reboot", "stage-16-beta-reboot",
 				"stage-11-false-condition", "stage-13-invalid-build-reboot", "stage-14-unavailable-reason",
 				"stage-15-conflicting-conditions",
 			))
@@ -718,7 +719,7 @@ var _ = Describe("DeviceStore create", func() {
 				unionNames = append(unionNames, lo.FromPtr(device.Metadata.Name))
 			}
 			Expect(unionNames).To(ConsistOf(
-				"stage-02-staged", "stage-06-staged", "stage-07-old-reboot", "stage-08-prerelease-reboot",
+				"stage-02-staged", "stage-06-staged", "stage-07-old-reboot", "stage-16-beta-reboot",
 				"stage-08-unknown-reboot", "stage-11-false-condition", "stage-13-invalid-build-reboot", "stage-14-unavailable-reason",
 				"stage-15-conflicting-conditions",
 			))
