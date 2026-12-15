@@ -77,10 +77,14 @@ var _ = Describe("DependencyRefStore", func() {
 			const key = "git:repo/main"
 			Expect(legacyStore.Upsert(ctx, orgId, &model.DependencyRef{RefType: "git", ResourceKey: key})).To(Succeed())
 			Expect(legacyDB.Migrator().DropColumn(&model.DependencyRef{}, "Fingerprint")).To(Succeed())
+			Expect(legacyDB.Exec("DROP INDEX IF EXISTS idx_dependency_refs_endpoint").Error).To(Succeed())
 			for range 2 {
 				Expect(legacyStore.InitialMigration(ctx)).To(Succeed())
 			}
 			Expect(legacyDB.Migrator().HasIndex(&model.DependencyRef{}, "idx_dependency_refs_endpoint")).To(BeTrue())
+			var triggers int64
+			Expect(legacyDB.Raw(`SELECT count(*) FROM pg_trigger WHERE tgname = 'delete_oci_endpoint_refs'`).Scan(&triggers).Error).To(Succeed())
+			Expect(triggers).To(BeZero())
 			refs, err := legacyStore.ListByRefType(ctx, orgId, "git")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(refs).To(ConsistOf(And(HaveField("ResourceKey", key), HaveField("Fingerprint", BeNil()))))
@@ -141,30 +145,6 @@ var _ = Describe("DependencyRefStore", func() {
 			Expect(list(orgId, endpointType)).To(Equal(before))
 		})
 
-		It("should remove only the endpoint refs of a physically deleted device or organization", func() {
-			otherOrg := uuid.New()
-			Expect(testutil.CreateTestOrganization(ctx, organizationStore, otherOrg)).To(Succeed())
-			_, err := deviceStore.Create(ctx, orgId, &domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr(deviceName)}, Spec: &domain.DeviceSpec{}}, nil)
-			Expect(err).NotTo(HaveOccurred())
-			endpoint := model.OCIEndpointDependency{Endpoint: "registry.example", Fingerprint: "current"}
-			replaceEndpoints(orgId, deviceName, endpoint)
-			replaceEndpoints(otherOrg, deviceName, endpoint)
-			ref := &model.DependencyRef{RefType: "git", ResourceKey: "git:repo/main", DeviceName: lo.ToPtr(deviceName)}
-			Expect(dependencyRefStore.Upsert(ctx, orgId, ref)).To(Succeed())
-			deleted, err := deviceStore.Delete(ctx, orgId, deviceName, nil)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(deleted).To(BeTrue())
-			Expect(list(orgId, endpointType)).To(BeEmpty())
-			Expect(list(orgId, "git")).To(HaveLen(1))
-			Expect(list(otherOrg, endpointType)).To(HaveLen(1))
-
-			// A dangling row exercises organization cleanup independently of device deletion.
-			replaceEndpoints(orgId, deviceName, endpoint)
-			Expect(db.Delete(&model.Organization{ID: orgId}).Error).To(Succeed())
-			Expect(list(orgId, endpointType)).To(BeEmpty())
-			Expect(list(orgId, "git")).To(HaveLen(1))
-			Expect(list(otherOrg, endpointType)).To(HaveLen(1))
-		})
 	})
 
 	Context("When upserting and listing by ref type", func() {

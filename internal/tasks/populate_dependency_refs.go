@@ -95,6 +95,8 @@ func (p PopulateDependencyRefsLogic) HandleDeletion(ctx context.Context, event d
 			return fmt.Errorf("deleting dependency refs for fleet %s: %s", name, st.Message)
 		}
 	case domain.DeviceKind:
+		// DeleteByDevice cleans up standalone config refs (fleet_name='')
+		// and fleet-rollout config refs (fleet_name='some-fleet').
 		if st := p.dependencyrefSvc.DeleteDependencyRefsByDevice(ctx, p.orgId, name); st.Code != http.StatusOK {
 			return fmt.Errorf("deleting dependency refs for device %s: %s", name, st.Message)
 		}

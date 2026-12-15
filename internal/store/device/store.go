@@ -1670,6 +1670,12 @@ func (s *DeviceStore) Delete(ctx context.Context, orgId uuid.UUID, name string, 
 			return store.ErrorFromGormError(result.Error)
 		}
 		rowsAffected = result.RowsAffected
+		if rowsAffected != 0 {
+			if err := innerTx.Where("org_id = ? AND device_name = ? AND ref_type = ?", orgId, name, model.DependencyRefTypeOCIEndpoint).
+				Delete(&model.DependencyRef{}).Error; err != nil {
+				return store.ErrorFromGormError(err)
+			}
+		}
 
 		// Delete associated enrollment requests
 		if err := innerTx.Unscoped().

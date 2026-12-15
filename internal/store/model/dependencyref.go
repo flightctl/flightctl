@@ -168,12 +168,12 @@ type OCIEndpointDependency struct {
 
 // DependencyRef maps a fleet or device to a configuration or registry dependency.
 type DependencyRef struct {
-	OrgID       uuid.UUID `gorm:"type:uuid;primaryKey"`
-	ResourceKey string    `gorm:"primaryKey"` // e.g. "git:repo/ref", "http:repo/path", "secret:ns/name"
+	OrgID       uuid.UUID `gorm:"type:uuid;primaryKey;index:idx_dependency_refs_endpoint,priority:1"`
+	ResourceKey string    `gorm:"primaryKey;index:idx_dependency_refs_endpoint,priority:3"` // e.g. "git:repo/ref", "http:repo/path", "secret:ns/name"
 	FleetName   *string   `gorm:"primaryKey;default:''"`
 	DeviceName  *string   `gorm:"primaryKey;default:''"`
 
-	RefType             string // "git", "http", "secret", "oci-endpoint"
+	RefType             string `gorm:"index:idx_dependency_refs_endpoint,priority:2"` // "git", "http", "secret", "oci-endpoint"
 	Fingerprint         *string
 	RepositoryName      *string
 	Revision            *string

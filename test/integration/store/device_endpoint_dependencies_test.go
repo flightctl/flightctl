@@ -6,6 +6,7 @@ import (
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
+	"github.com/flightctl/flightctl/internal/migration"
 	"github.com/flightctl/flightctl/internal/store"
 	dependencyrefstore "github.com/flightctl/flightctl/internal/store/dependencyref"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
@@ -74,8 +75,9 @@ var _ = Describe("DeviceStore OCI endpoint dependencies", func() {
 		ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
+		cfg, dbName, db, err = testdb.CreateEmptyTestDB(ctx, log, "endpoint_dependencies_", store.InitDB)
 		Expect(err).ToNot(HaveOccurred())
+		Expect(migration.Run(ctx, db, log, false, "test.example/issuer")).To(Succeed())
 		orgID = uuid.New()
 		Expect(testutil.CreateTestOrganization(ctx, organizationstore.NewOrganizationStore(db), orgID)).To(Succeed())
 		device = devicestore.NewDeviceStore(db, log)
@@ -150,18 +152,43 @@ var _ = Describe("DeviceStore OCI endpoint dependencies", func() {
 		assertRefs("newer")
 	})
 
-	DescribeTable("When a hard delete wins before a refresh it should prevent orphan endpoints",
-		func(deleteOrg bool) {
-			device.SetIntegrationTestCreateOrUpdateCallback(func() {
-				Expect(db.WithContext(ctx).Unscoped().Delete(&model.Device{}, "org_id = ? AND name = ?", orgID, name).Error).To(Succeed())
-				if deleteOrg {
-					Expect(db.WithContext(ctx).Delete(&model.Organization{}, "id = ?", orgID).Error).To(Succeed())
-				}
+	It("When the device is deleted it should remove only its OCI rows", func() {
+		otherOrg := uuid.New()
+		Expect(testutil.CreateTestOrganization(ctx, organizationstore.NewOrganizationStore(db), otherOrg)).To(Succeed())
+		for _, control := range []struct {
+			orgID uuid.UUID
+			name  string
+		}{{orgID, "surviving-device"}, {otherOrg, name}} {
+			_, err := device.Create(ctx, control.orgID, &domain.Device{Metadata: domain.ObjectMeta{Name: &control.name}, Spec: &domain.DeviceSpec{}}, nil)
+			Expect(err).ToNot(HaveOccurred())
+			_, _, _, err = device.Mutate(ctx, control.orgID, control.name, nil, func(m *devicestore.DeviceMutation) error {
+				m.Rendered = &devicestore.DeviceRendered{OsImage: "control-image"}
+				m.OCIEndpointDependencies = lo.ToPtr([]model.OCIEndpointDependency{endpoint("control")})
+				return nil
 			})
-			Expect(replace([]model.OCIEndpointDependency{endpoint("stale")}, true, "", "")).To(MatchError(flterrors.ErrResourceNotFound))
-			assertRefs("")
-		},
-		Entry("deleting the device", false),
-		Entry("deleting the organization", true),
-	)
+			Expect(err).ToNot(HaveOccurred())
+		}
+		deleted, err := device.Delete(ctx, orgID, name, nil)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(deleted).To(BeTrue())
+		rows, err := refs.ListByRefType(ctx, orgID, model.DependencyRefTypeOCIEndpoint)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(ConsistOf(HaveField("DeviceName", lo.ToPtr("surviving-device"))))
+		rows, err = refs.ListByRefType(ctx, otherOrg, model.DependencyRefTypeOCIEndpoint)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(rows).To(ConsistOf(HaveField("DeviceName", lo.ToPtr(name))))
+		configRows, err := refs.ListByRefType(ctx, orgID, "git")
+		Expect(err).ToNot(HaveOccurred())
+		Expect(configRows).To(ConsistOf(HaveField("DeviceName", lo.ToPtr(name))))
+	})
+
+	It("When a hard delete wins before a refresh it should prevent orphan endpoints", func() {
+		device.SetIntegrationTestCreateOrUpdateCallback(func() {
+			deleted, err := device.Delete(ctx, orgID, name, nil)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(deleted).To(BeTrue())
+		})
+		Expect(replace([]model.OCIEndpointDependency{endpoint("stale")}, true, "", "")).To(MatchError(flterrors.ErrResourceNotFound))
+		assertRefs("")
+	})
 })
