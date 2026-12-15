@@ -139,6 +139,7 @@ func (s *fakeDeviceStore) FlagDevicesForRevokedEnrollmentCredential(ctx context.
 // WithTransaction runs fn and, when it fails, restores the devices and
 // references it changed, as a rolled back store transaction would.
 func (s *fakeDeviceStore) WithTransaction(ctx context.Context, fn func(ctx context.Context) error) error {
+	writesBefore := s.deviceWrites
 	devices := map[string]*domain.Device{}
 	for name, device := range s.devices {
 		devices[name] = deepCopyDevice(device)
@@ -169,7 +170,9 @@ func (s *fakeDeviceStore) WithTransaction(ctx context.Context, fn func(ctx conte
 		}
 	}
 	if err := fn(ctx); err != nil {
-		s.devices, s.repoRefs, s.rendered, s.lastSeen, s.fleetRefs = devices, repoRefs, rendered, lastSeen, *fleetRefs
+		if s.deviceWrites != writesBefore || len(s.devices) != len(devices) {
+			s.devices, s.repoRefs, s.rendered, s.lastSeen, s.fleetRefs = devices, repoRefs, rendered, lastSeen, *fleetRefs
+		}
 		return err
 	}
 	return nil
@@ -521,16 +524,24 @@ func (s *fakeFleetStore) Get(ctx context.Context, orgId uuid.UUID, name string, 
 	return f, nil
 }
 
-// fakeEvents is a minimal stand-in for events.Service, recording the CreateEvent calls this
-// package's tests need to assert on. All other methods are satisfied by the embedded nil
-// interface and are not expected to be called by any test in this package.
+// fakeEvents records both post-commit and transaction-bound event writes.
 type fakeEvents struct {
 	events.Service
-	created []*domain.Event
+	created    []*domain.Event
+	persisted  []*domain.Event
+	persistErr error
 }
 
 func (f *fakeEvents) CreateEvent(ctx context.Context, orgId uuid.UUID, event *domain.Event) {
 	f.created = append(f.created, event)
+}
+
+func (f *fakeEvents) PersistEvent(_ context.Context, _ uuid.UUID, event *domain.Event) error {
+	if f.persistErr != nil {
+		return f.persistErr
+	}
+	f.persisted = append(f.persisted, event)
+	return nil
 }
 
 func (f *fakeEvents) HandleGenericResourceDeletedEvents(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
