@@ -643,6 +643,50 @@ func TestCmdRevokeConfirmation(t *testing.T) {
 	}
 }
 
+func TestCmdRevokeMissingCSRDoesNotPrompt(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		requests []recordedRevokeRequest
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, recordedRevokeRequest{method: r.Method, path: r.URL.Path})
+		mu.Unlock()
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		writeJSON(t, w, api.Status{
+			Code:    http.StatusNotFound,
+			Message: `CertificateSigningRequest of name "not-a-csr" not found`,
+		})
+	}))
+	defer server.Close()
+
+	configDir := t.TempDir()
+	config := []byte("service:\n  server: " + server.URL + "\n")
+	require.NoError(t, os.WriteFile(filepath.Join(configDir, "client.yaml"), config, 0o600))
+
+	cmd := NewCmdRevoke()
+	cmd.SilenceErrors = true
+	var output, errOutput bytes.Buffer
+	cmd.SetIn(strings.NewReader("y\n"))
+	cmd.SetOut(&output)
+	cmd.SetErr(&errOutput)
+	cmd.SetArgs([]string{"--config-dir", configDir, "csr/not-a-csr", "--reason", "device compromised 2"})
+
+	err := cmd.ExecuteContext(t.Context())
+	require.ErrorContains(t, err, "reading certificate signing request not-a-csr: failed")
+	require.ErrorContains(t, err, "not found")
+	require.Empty(t, output.String())
+	require.Empty(t, errOutput.String(), "the command must not prompt for a missing CSR")
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, requests, 1)
+	require.Equal(t, http.MethodGet, requests[0].method)
+	require.Equal(t, "/api/v1/certificatesigningrequests/not-a-csr", requests[0].path)
+}
+
 func TestCmdRevokeWithYesSkipsConfirmation(t *testing.T) {
 	var (
 		mu       sync.Mutex
