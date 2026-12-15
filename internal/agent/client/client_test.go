@@ -267,7 +267,7 @@ func TestGetRenderedDeviceDistinguishesEnrollmentGate(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			server := renderedConflictServer(tt.message)
+			server := renderedConflictServer(t, tt.message)
 			defer server.Close()
 			config := &baseclient.Config{Service: baseclient.Service{Server: server.URL}}
 			httpClient, err := NewFromConfig(config, log.NewPrefixLogger("test"))
@@ -284,10 +284,12 @@ func TestGetRenderedDeviceDistinguishesEnrollmentGate(t *testing.T) {
 	}
 }
 
-func renderedConflictServer(message string) *httptest.Server {
+func renderedConflictServer(t *testing.T, message string) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
-		_, _ = fmt.Fprintf(w, `{"code":409,"message":%q}`, message)
+		if _, err := fmt.Fprintf(w, `{"code":409,"message":%q}`, message); err != nil {
+			t.Errorf("write rendered conflict response: %v", err)
+		}
 	}))
 }

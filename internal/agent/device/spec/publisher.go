@@ -142,6 +142,8 @@ func (n *publisher) getRenderedFromManagementAPIWithRetry(
 	}
 	if err != nil {
 		if statusCode == http.StatusConflict {
+			// A conflict can temporarily gate rendered reads; keep polling without blocking status reporting.
+			n.log.Debugf("Rendered device spec returned conflict: %v", err)
 			return true, errors.ErrNoContent
 		}
 		n.log.Debugf("Failed to get rendered device spec: %v", err)
