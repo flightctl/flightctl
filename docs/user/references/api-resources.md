@@ -66,7 +66,7 @@ A repository resource defines how flightctl can access an external configuration
 
 A `CertificateSigningRequest` resource requests a signed certificate from a configured signer. Enrollment credentials and device service certificates use this resource type. The `spec.signerName` field identifies the signer that processes the request.
 
-This table describes the raw API status. The default CLI table is a display convenience and can still show `Approved` when certificate signing failed. Use `flightctl get csr/<name> -o yaml` and inspect `status.conditions` and `status.certificate` to distinguish approved, issuing, and failed requests.
+This table describes the raw API status. The default CLI table is a display convenience and can still show `Approved` when certificate signing failed. When an enrollment credential has been revoked, the table appends `Revoked` to the displayed state. Use `flightctl get csr/<name> -o yaml` and inspect `status.conditions`, `status.certificate`, and `status.revocation` to distinguish approved, issuing, failed, and revoked requests.
 
 The `status.conditions` field reports the request state. Evaluate the conditions in the following order:
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -173,6 +174,22 @@ func TestConfirm(t *testing.T) {
 	if err := confirm("prompt", true); err != nil {
 		t.Errorf("expected no error when skip is true, got %v", err)
 	}
+}
+
+func TestConfirmWithIOWriteFailure(t *testing.T) {
+	err := confirmWithIO("prompt", confirmStreams{in: bytes.NewBufferString("y\n"), out: errorWriter{}})
+	if err == nil {
+		t.Fatal("expected a prompt write error")
+	}
+	if !strings.Contains(err.Error(), "writing confirmation prompt") {
+		t.Errorf("expected prompt write error, got %v", err)
+	}
+}
+
+type errorWriter struct{}
+
+func (errorWriter) Write([]byte) (int, error) {
+	return 0, errors.New("write failed")
 }
 
 func TestRunStop(t *testing.T) {

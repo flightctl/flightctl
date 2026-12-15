@@ -201,8 +201,8 @@ Revoke an issued enrollment credential.
 ### Synopsis
 
 ```shell
-flightctl revoke TYPE/NAME --reason <reason>
-flightctl revoke TYPE NAME --reason <reason>
+flightctl revoke TYPE/NAME --reason <reason> [--yes]
+flightctl revoke TYPE NAME --reason <reason> [--yes]
 ```
 
 ### Arguments
@@ -213,8 +213,23 @@ flightctl revoke TYPE NAME --reason <reason>
 ### Flags
 
 * `-r, --reason <reason>` - Required security reason for the revocation. The reason must be 1 to 1024 characters.
+* `-y, --yes` - Skip the confirmation prompt.
 
 ### Description
+
+Before revoking, the command verifies that the CSR exists and is an issued
+enrollment credential, reports how many devices use it, and asks for confirmation.
+If the device count cannot be read, the prompt reports an unknown number instead
+of blocking the revocation. This gives you a chance to catch a mistyped credential
+name: if the reported number does not match the expected scope, answer `N` to cancel.
+
+Without `--yes`, the command requires `get` on `certificatesigningrequests` for
+the preflight. It uses `list` on `devices` for the count; if that request fails,
+the prompt reports an unknown count and revocation can continue. Revoking always
+requires `create` on `certificatesigningrequests/revocation`. With `--yes`, the
+command skips the preflight and device count, so it only needs the revocation
+permission. For the route-to-resource mapping, see
+[Authentication resources](auth-resources.md).
 
 Revocation blocks new enrollment with the credential. Before the command returns
 success, Flight Control disables the enabled `EnrollmentApprovalPolicy` resources
@@ -234,12 +249,15 @@ flightctl revoke csr/my-enrollment-credential --reason "device compromised"
 
 # Use the type and name as separate arguments
 flightctl revoke certificatesigningrequest my-enrollment-credential --reason "device compromised"
+
+# Skip the confirmation prompt, for example in automation
+flightctl revoke csr/my-enrollment-credential --reason "device compromised" --yes
 ```
 
 ### Exit Status
 
 * `0` - Success
-* Non-zero - Error
+* Non-zero - Error, or cancellation after answering `N` to the confirmation prompt.
 
 ---
 
