@@ -25,6 +25,8 @@ Defined in **test/test.mk** (included from root Makefile). Coverage reports go t
 
 ## E2E layout and harness
 
+Before writing or reviewing E2E tests, read [e2e/AGENTS.md](e2e/AGENTS.md) and [e2e/GUIDELINES.md](e2e/GUIDELINES.md).
+
 - **test/e2e/** – Ginkgo test packages (e.g. `agent/`, `applications/`, `resourcesync/`, `quadlets/`, `rbac/`). Each has `*_suite_test.go` and `*_test.go`.
 - **test/harness/e2e/** – Shared helpers (harness_*.go) for e2e: devices, fleets, applications, agent, console, OC, git, VM, etc.
 - **test/harness/containers/** – Shared testcontainers runtime (Podman socket, Ryuk) for integration preflight and e2e aux.
