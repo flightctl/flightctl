@@ -132,6 +132,8 @@ type ReferencedRepositoryUpdatedDetailsDetailType = v1beta1.ReferencedRepository
 type ResourceUpdatedDetails = v1beta1.ResourceUpdatedDetails
 type ResourceUpdatedDetailsDetailType = v1beta1.ResourceUpdatedDetailsDetailType
 type ResourceUpdatedDetailsUpdatedFields = v1beta1.ResourceUpdatedDetailsUpdatedFields
+type RepositoryUpdatedDetails = v1beta1.RepositoryUpdatedDetails
+type RepositoryLifecycleDetails = v1beta1.RepositoryLifecycleDetails
 type DeviceVulnerabilityCveDetails = v1beta1.DeviceVulnerabilityCveDetails
 type DeviceVulnerabilityCveDetailsDetailType = v1beta1.DeviceVulnerabilityCveDetailsDetailType
 type DependencySyncProbeFailedDetails = v1beta1.DependencySyncProbeFailedDetails
@@ -152,6 +154,8 @@ const (
 	DependencySyncProbeFailedDT       = v1beta1.DependencySyncProbeFailed
 	ReferencedRepositoryUpdated       = v1beta1.ReferencedRepositoryUpdated
 	ResourceUpdated                   = v1beta1.ResourceUpdated
+	RepositoryUpdated                 = v1beta1.RepositoryUpdated
+	RepositoryLifecycle               = v1beta1.RepositoryLifecycle
 	ApplicationLifecycleChangedDT     = v1beta1.ApplicationLifecycleChangedDetailType
 	DeltaGenerationProgress           = v1beta1.DeltaGenerationProgress
 	DeltaGenerationProgressInProgress = v1beta1.DeltaGenerationProgressInProgress

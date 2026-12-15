@@ -151,9 +151,26 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		GinkgoHelper()
 		event, found := lo.First(listEvents(api.RepositoryKind, name, reason))
 		Expect(found).To(BeTrue())
-		ann := lo.FromPtr(event.Metadata.Annotations)
-		Expect(ann[domain.EventAnnotationPreviousOCIRepositoryScope]).To(Equal(previous))
-		Expect(ann[domain.EventAnnotationNewOCIRepositoryScope]).To(Equal(next))
+		Expect(event.Details).NotTo(BeNil())
+		if reason == api.EventReasonResourceUpdated && previous == "" && next == "" {
+			details, err := event.Details.AsResourceUpdatedDetails()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(details.DetailType).To(Equal(api.ResourceUpdated))
+			Expect(details.UpdatedFields).To(Equal([]api.ResourceUpdatedDetailsUpdatedFields{api.Labels}))
+		} else if reason == api.EventReasonResourceUpdated {
+			details, err := event.Details.AsRepositoryUpdatedDetails()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(details.DetailType).To(Equal(api.RepositoryUpdated))
+			Expect(details.UpdatedFields).To(ContainElement(api.Spec))
+			Expect(lo.FromPtr(details.PreviousOCIScope)).To(Equal(previous))
+			Expect(lo.FromPtr(details.NewOCIScope)).To(Equal(next))
+		} else {
+			details, err := event.Details.AsRepositoryLifecycleDetails()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(details.DetailType).To(Equal(api.RepositoryLifecycle))
+			Expect(lo.FromPtr(details.PreviousOCIScope)).To(Equal(previous))
+			Expect(lo.FromPtr(details.NewOCIScope)).To(Equal(next))
+		}
 		data, err := json.Marshal(event)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(string(data)).NotTo(ContainSubstring("password-canary"))
@@ -494,8 +511,12 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		replaceRepo(registered(repo, third, "team", "password-canary-unrelated", true))
 		createRepo(registered(backing, newHost, "team", "password-canary-current", true))
 		moved, found := lo.Find(listEvents(api.RepositoryKind, repo, api.EventReasonResourceUpdated), func(e api.Event) bool {
-			ann := lo.FromPtr(e.Metadata.Annotations)
-			return ann[domain.EventAnnotationPreviousOCIRepositoryScope] == registry+"/team" && ann[domain.EventAnnotationNewOCIRepositoryScope] == newHost+"/team"
+			if e.Details == nil {
+				return false
+			}
+			details, err := e.Details.AsRepositoryUpdatedDetails()
+			return err == nil && details.DetailType == api.RepositoryUpdated &&
+				lo.FromPtr(details.PreviousOCIScope) == registry+"/team" && lo.FromPtr(details.NewOCIScope) == newHost+"/team"
 		})
 		Expect(found).To(BeTrue())
 		Expect(moved.Metadata.Name).NotTo(BeNil())

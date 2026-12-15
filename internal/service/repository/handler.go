@@ -289,7 +289,7 @@ func (h *ServiceHandler) callbackRepositoryUpdated(ctx context.Context, resource
 		// Emit success event for create/update
 		if created {
 			event := common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.RepositoryKind, name, nil, h.log, nil)
-			setOCIScopeAnnotations(event, nil, newRepository)
+			h.setOCIScopeDetails(event, nil, nil, newRepository)
 			h.events.CreateEvent(ctx, orgId, event)
 		} else if oldRepository != nil && newRepository != nil {
 			// Check if the Accessible condition changed
@@ -321,7 +321,7 @@ func (h *ServiceHandler) callbackRepositoryUpdated(ctx context.Context, resource
 			// Also emit the standard update event
 			event := common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.RepositoryKind, name, updateDetails, h.log, nil)
 			if updateDetails != nil && slices.Contains(updateDetails.UpdatedFields, domain.Spec) {
-				setOCIScopeAnnotations(event, oldRepository, newRepository)
+				h.setOCIScopeDetails(event, updateDetails, oldRepository, newRepository)
 			}
 			h.events.CreateEvent(ctx, orgId, event)
 		}
@@ -332,7 +332,7 @@ func (h *ServiceHandler) callbackRepositoryUpdated(ctx context.Context, resource
 func (h *ServiceHandler) callbackRepositoryDeleted(ctx context.Context, orgId uuid.UUID, name string, deleted *domain.Repository) {
 	common.SafeEventCallback(h.log, func() {
 		event := common.GetResourceDeletedSuccessEvent(ctx, domain.RepositoryKind, name)
-		if setOCIScopeAnnotations(event, deleted, nil) {
+		if h.setOCIScopeDetails(event, nil, deleted, nil) {
 			h.events.CreateEvent(ctx, orgId, event)
 			return
 		}
@@ -340,23 +340,36 @@ func (h *ServiceHandler) callbackRepositoryDeleted(ctx context.Context, orgId uu
 	})
 }
 
-func setOCIScopeAnnotations(event *domain.Event, before, after *domain.Repository) bool {
+func (h *ServiceHandler) setOCIScopeDetails(event *domain.Event, update *domain.ResourceUpdatedDetails, before, after *domain.Repository) bool {
 	if event == nil {
 		return false
 	}
-	previous, next := ociScopeLocation(before), ociScopeLocation(after)
-	if previous == "" && next == "" {
+	previous, next := lo.EmptyableToPtr(ociScopeLocation(before)), lo.EmptyableToPtr(ociScopeLocation(after))
+	if previous == nil && next == nil {
 		return false
 	}
-	if event.Metadata.Annotations == nil || *event.Metadata.Annotations == nil {
-		event.Metadata.Annotations = lo.ToPtr(make(map[string]string))
+
+	var details domain.EventDetails
+	var err error
+	if update != nil {
+		err = details.FromRepositoryUpdatedDetails(domain.RepositoryUpdatedDetails{
+			UpdatedFields:    update.UpdatedFields,
+			PreviousOwner:    update.PreviousOwner,
+			NewOwner:         update.NewOwner,
+			PreviousOCIScope: previous,
+			NewOCIScope:      next,
+		})
+	} else {
+		err = details.FromRepositoryLifecycleDetails(domain.RepositoryLifecycleDetails{
+			PreviousOCIScope: previous,
+			NewOCIScope:      next,
+		})
 	}
-	if previous != "" {
-		(*event.Metadata.Annotations)[domain.EventAnnotationPreviousOCIRepositoryScope] = previous
+	if err != nil {
+		h.log.WithError(err).Error("Failed to serialize OCI Repository event details")
+		return false
 	}
-	if next != "" {
-		(*event.Metadata.Annotations)[domain.EventAnnotationNewOCIRepositoryScope] = next
-	}
+	event.Details = &details
 	return true
 }
 

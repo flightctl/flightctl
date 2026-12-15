@@ -30,9 +30,33 @@ func TestRepositoryEventsPreserveOCIScopes(t *testing.T) {
 		require.Len(t, ev.created, 1)
 		event := ev.created[0]
 		require.Equal(t, reason, event.Reason)
-		annotations := lo.FromPtr(event.Metadata.Annotations)
-		require.Equal(t, previous, annotations["flightctl.io/previous-oci-repository-scope"])
-		require.Equal(t, next, annotations["flightctl.io/new-oci-repository-scope"])
+		require.NotNil(t, event.Details)
+		if reason == domain.EventReasonResourceUpdated {
+			legacy, err := event.Details.AsResourceUpdatedDetails()
+			require.NoError(t, err)
+			if previous == "" && next == "" {
+				require.Equal(t, domain.ResourceUpdated, legacy.DetailType)
+				require.Equal(t, []domain.ResourceUpdatedDetailsUpdatedFields{domain.Labels}, legacy.UpdatedFields)
+			} else {
+				details, err := event.Details.AsRepositoryUpdatedDetails()
+				require.NoError(t, err)
+				require.Equal(t, domain.RepositoryUpdated, details.DetailType)
+				require.Contains(t, legacy.UpdatedFields, domain.Spec)
+				require.Equal(t, previous, lo.FromPtr(details.PreviousOCIScope))
+				require.Equal(t, next, lo.FromPtr(details.NewOCIScope))
+			}
+		} else {
+			details, err := event.Details.AsRepositoryLifecycleDetails()
+			require.NoError(t, err)
+			require.Equal(t, domain.RepositoryLifecycle, details.DetailType)
+			require.Equal(t, previous, lo.FromPtr(details.PreviousOCIScope))
+			require.Equal(t, next, lo.FromPtr(details.NewOCIScope))
+			if reason == domain.EventReasonResourceCreated {
+				require.Nil(t, details.PreviousOCIScope)
+			} else {
+				require.Nil(t, details.NewOCIScope)
+			}
+		}
 		data, err := json.Marshal(event)
 		require.NoError(t, err)
 		require.NotContains(t, string(data), "account-sentinel")

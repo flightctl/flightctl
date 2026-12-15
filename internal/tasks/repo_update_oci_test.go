@@ -10,6 +10,7 @@ import (
 	deviceendpointservice "github.com/flightctl/flightctl/internal/service/deviceendpoint"
 	"github.com/flightctl/flightctl/internal/service/events"
 	"github.com/google/uuid"
+	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -30,15 +31,27 @@ func TestRepositoryOCIChangeEndpoints(t *testing.T) {
 		{"when deleted use the former location", domain.RepositoryKind, domain.EventReasonResourceDeleted, nil, "quay.io:5000/one", "", []string{"quay.io:5000"}},
 		{"when one location is malformed use the other", domain.RepositoryKind, domain.EventReasonResourceUpdated, []domain.ResourceUpdatedDetailsUpdatedFields{domain.Spec}, "/one", "quay.io:5001/two", []string{"quay.io:5001"}},
 		{"when only labels change skip", domain.RepositoryKind, domain.EventReasonResourceUpdated, []domain.ResourceUpdatedDetailsUpdatedFields{domain.Labels}, "a.example", "b.example", nil},
-		{"when an older event has no locations skip", domain.RepositoryKind, domain.EventReasonResourceDeleted, nil, "", "", nil},
+		{"when a delete event has no details skip", domain.RepositoryKind, domain.EventReasonResourceDeleted, nil, "", "", nil},
+		{"when a generic spec update has no OCI scopes skip", domain.RepositoryKind, domain.EventReasonResourceUpdated, []domain.ResourceUpdatedDetailsUpdatedFields{domain.Spec}, "", "", nil},
 		{"when deletion failed skip", domain.RepositoryKind, domain.EventReasonResourceDeletionFailed, nil, "a.example", "", nil},
 		{"when another kind changes skip", domain.DeviceKind, domain.EventReasonResourceCreated, nil, "", "b.example", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			event := createTestEventWithDetailsAndAnnotations(tc.kind, tc.reason, "repo", createResourceUpdatedDetails(t, tc.fields...), map[string]string{
-				domain.EventAnnotationPreviousOCIRepositoryScope: tc.old,
-				domain.EventAnnotationNewOCIRepositoryScope:      tc.next,
-			})
+			event := createTestEvent(tc.kind, tc.reason, "repo")
+			if tc.old != "" || tc.next != "" {
+				event.Details = &domain.EventDetails{}
+				if tc.reason == domain.EventReasonResourceUpdated {
+					require.NoError(t, event.Details.FromRepositoryUpdatedDetails(domain.RepositoryUpdatedDetails{
+						UpdatedFields: tc.fields, PreviousOCIScope: lo.EmptyableToPtr(tc.old), NewOCIScope: lo.EmptyableToPtr(tc.next),
+					}))
+				} else {
+					require.NoError(t, event.Details.FromRepositoryLifecycleDetails(domain.RepositoryLifecycleDetails{
+						PreviousOCIScope: lo.EmptyableToPtr(tc.old), NewOCIScope: lo.EmptyableToPtr(tc.next),
+					}))
+				}
+			} else if tc.reason == domain.EventReasonResourceUpdated {
+				event.Details = createResourceUpdatedDetails(t, tc.fields...)
+			}
 			require.Equal(t, tc.want, repositoryOCIChangeEndpoints(event, logrus.New()))
 		})
 	}

@@ -18,23 +18,27 @@ import (
 const ociRepositoryTargetPageSize = 100
 
 func repositoryOCIChangeEndpoints(event domain.Event, log logrus.FieldLogger) []string {
-	if event.InvolvedObject.Kind != domain.RepositoryKind {
+	if event.InvolvedObject.Kind != domain.RepositoryKind || event.Details == nil {
 		return nil
 	}
-	annotations := lo.FromPtr(event.Metadata.Annotations)
-	previous := annotations[domain.EventAnnotationPreviousOCIRepositoryScope]
-	next := annotations[domain.EventAnnotationNewOCIRepositoryScope]
 	var locations []string
 	switch event.Reason {
-	case domain.EventReasonResourceCreated:
-		locations = []string{next}
-	case domain.EventReasonResourceUpdated:
-		if !hasUpdatedFields(event.Details, log, domain.Spec) {
+	case domain.EventReasonResourceCreated, domain.EventReasonResourceDeleted:
+		details, err := event.Details.AsRepositoryLifecycleDetails()
+		if err != nil || details.DetailType != domain.RepositoryLifecycle {
 			return nil
 		}
-		locations = []string{previous, next}
-	case domain.EventReasonResourceDeleted:
-		locations = []string{previous}
+		if event.Reason == domain.EventReasonResourceCreated {
+			locations = []string{lo.FromPtr(details.NewOCIScope)}
+		} else {
+			locations = []string{lo.FromPtr(details.PreviousOCIScope)}
+		}
+	case domain.EventReasonResourceUpdated:
+		details, err := event.Details.AsRepositoryUpdatedDetails()
+		if err != nil || details.DetailType != domain.RepositoryUpdated || !slices.Contains(details.UpdatedFields, domain.Spec) {
+			return nil
+		}
+		locations = []string{lo.FromPtr(details.PreviousOCIScope), lo.FromPtr(details.NewOCIScope)}
 	default:
 		return nil
 	}
