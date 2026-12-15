@@ -116,6 +116,7 @@ type SpecUpdateOptions struct {
 
 // RenderedDeviceOptions constrains which render can be published.
 type RenderedDeviceOptions struct {
-	ExpectedGeneration *int64
-	CapabilityRecheck  bool
+	ExpectedGeneration     *int64
+	CapabilityRecheck      bool
+	CompareRenderedPayload bool
 }

@@ -70,7 +70,11 @@ func renderedContentChanged(in gateInput, specHash string, fingerprints []domain
 	if len(fingerprints) != 0 && !sameDependencyFingerprints(in.Device.Status, fingerprints) {
 		return true, nil
 	}
-	// Failure markers also record the candidate hash, so compare against the actual published payload.
+	return renderedPayloadChanged(in)
+}
+
+func renderedPayloadChanged(in gateInput) (bool, error) {
+	// The spec hash can also identify a failed render, so compare the published payload.
 	stored, err := in.StoredRendered()
 	if err != nil {
 		return false, err

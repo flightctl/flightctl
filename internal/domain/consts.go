@@ -101,6 +101,7 @@ const (
 
 	EventAnnotationPreviousOCIRepositoryScope = "flightctl.io/previous-oci-repository-scope"
 	EventAnnotationNewOCIRepositoryScope      = "flightctl.io/new-oci-repository-scope"
+	OCIRepositoryChangeResourceKey            = "oci:repository"
 
 	EventAnnotationEnrollmentCertificateName       = "flightctl.io/enrollment-certificate-name"
 	EventAnnotationEnrollmentPolicyName            = "flightctl.io/enrollment-policy-name"

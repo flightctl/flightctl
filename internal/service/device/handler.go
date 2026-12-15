@@ -1537,6 +1537,7 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 		Reason: "Valid",
 	}
 	capabilityRecheck := slices.ContainsFunc(options, func(option RenderedDeviceOptions) bool { return option.CapabilityRecheck })
+	comparePayload := slices.ContainsFunc(options, func(option RenderedDeviceOptions) bool { return option.CompareRenderedPayload })
 	definitions := domain.AgentCapabilities()
 	var renderedVersion string
 	var wrote, held bool
@@ -1595,7 +1596,15 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 			// spec events remain responsible for publishing changed content.
 			publish := shouldPublishRenderedDevice(device, recovering, forceUpdate, capabilityRecheck)
 			if !publish && !capabilityRecheck {
-				publish, err = renderedContentChanged(input, specHash, configFingerprints, capabilityRecheck)
+				if comparePayload {
+					if device.Version() == "" {
+						publish = true
+					} else {
+						publish, err = renderedPayloadChanged(input)
+					}
+				} else {
+					publish, err = renderedContentChanged(input, specHash, configFingerprints, capabilityRecheck)
+				}
 				if err != nil {
 					return err
 				}
