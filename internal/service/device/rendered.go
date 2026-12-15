@@ -59,12 +59,22 @@ func setRenderedCondition(device *domain.Device, condition domain.Condition) boo
 	return domain.SetStatusCondition(&device.Status.Conditions, condition)
 }
 
-func renderedContentChanged(in gateInput, specHash string, fingerprints []domain.DependencySyncConfigRefStatus, capabilityRecheck bool) (bool, error) {
-	storedHash, hashExists := lo.FromPtr(in.Device.Metadata.Annotations)[domain.DeviceAnnotationRenderedSpecHash]
-	if in.Device.Version() == "" || !hashExists || storedHash != specHash {
+func shouldPublishRenderedDevice(in gateInput, specHash string, fingerprints []domain.DependencySyncConfigRefStatus, forceUpdate, capabilityRecheck, comparePayload bool) (bool, error) {
+	if forceUpdate || in.Device.Version() == "" {
 		return true, nil
 	}
-	if !capabilityRecheck && len(fingerprints) == 0 && (in.Device.Spec == nil || in.Device.Spec.Firmware == nil) {
+	// Capability events re-evaluate gates; first publication and recovery are handled above.
+	if capabilityRecheck {
+		return false, nil
+	}
+	if comparePayload {
+		return renderedPayloadChanged(in)
+	}
+	storedHash, hashExists := lo.FromPtr(in.Device.Metadata.Annotations)[domain.DeviceAnnotationRenderedSpecHash]
+	if !hashExists || storedHash != specHash {
+		return true, nil
+	}
+	if len(fingerprints) == 0 && (in.Device.Spec == nil || in.Device.Spec.Firmware == nil) {
 		return false, nil
 	}
 	if len(fingerprints) != 0 && !sameDependencyFingerprints(in.Device.Status, fingerprints) {

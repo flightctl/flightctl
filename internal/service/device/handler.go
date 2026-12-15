@@ -1548,7 +1548,8 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 			return err
 		}
 		device := m.Device
-		if capabilityRecheck && domain.DeviceHasStagedFleetTemplate(device) {
+		if (capabilityRecheck && domain.DeviceHasStagedFleetTemplate(device)) ||
+			(comparePayload && domain.DeviceHasPendingFleetRenderHold(device)) {
 			return store.ErrMutateSkipWrite
 		}
 		for _, option := range options {
@@ -1590,24 +1591,9 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 			wrote = common.UpdateServiceSideStatus(ctx, orgId, device, h.fleetStore, h.log) || changed
 		} else {
 			recovering := device.IsAgentCapabilityBlocked()
-			// A capability event may be the first render trigger for a newly
-			// enrolled device. Once a render exists, capability events only
-			// re-evaluate gates or recover a previously blocked device; normal
-			// spec events remain responsible for publishing changed content.
-			publish := shouldPublishRenderedDevice(device, recovering, forceUpdate, capabilityRecheck)
-			if !publish && !capabilityRecheck {
-				if comparePayload {
-					if device.Version() == "" {
-						publish = true
-					} else {
-						publish, err = renderedPayloadChanged(input)
-					}
-				} else {
-					publish, err = renderedContentChanged(input, specHash, configFingerprints, capabilityRecheck)
-				}
-				if err != nil {
-					return err
-				}
+			publish, err := shouldPublishRenderedDevice(input, specHash, configFingerprints, recovering || forceUpdate, capabilityRecheck, comparePayload)
+			if err != nil {
+				return err
 			}
 			if publish {
 				renderedVersion, err = applyRenderedUpdate(m, candidate, specHash, configFingerprints)
@@ -1648,13 +1634,6 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 		return firmwareHoldStatus(name)
 	}
 	return domain.StatusOK()
-}
-
-func shouldPublishRenderedDevice(device *domain.Device, recovering, forceUpdate, capabilityRecheck bool) bool {
-	if recovering || forceUpdate {
-		return true
-	}
-	return capabilityRecheck && device.Version() == ""
 }
 
 func (h *DeviceServiceHandler) SetDeviceServiceConditions(ctx context.Context, orgId uuid.UUID, name string, conditions []domain.Condition) domain.Status {

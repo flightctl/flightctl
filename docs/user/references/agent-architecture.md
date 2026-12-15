@@ -103,6 +103,8 @@ History protects the previous complete observed set and the current update. Repl
 
 ## Generated container registry authentication
 
+When you create, change the specification of, or delete an OCI Repository, Flight Control reevaluates registry settings for devices that use the affected registry endpoints. You do not need to edit workload definitions to distribute changes to credentials, trust, or transport settings. Flight Control publishes a new rendered version only when the rendered configuration changes. Existing rollout and firmware holds still apply.
+
 When the rendered configuration includes registry credentials for a container workload, the agent selects the credentials scoped to its execution account. The agent resolves the local home directory and manages `.config/containers/auth.json` there. Workloads without a named account use the agent’s execution account. The auth file belongs to that account and has mode `0600`. Preparation fails if an existing `.config` or `containers` directory belongs to another user. The agent leaves the directory ownership unchanged.
 
 The agent follows a symbolic link on the way to a home directory only when the directory that contains the link belongs to root or the agent and other accounts cannot write to it. Image-mode aliases such as `/root` → `/var/roothome` and `/home` → `/var/home` therefore work, including for Helm chart credentials under `/root`. Preparation fails for a link in any other directory, for a symbolic link inside the home directory, and for a home that resolves into the agent data directory.
