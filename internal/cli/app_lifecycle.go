@@ -99,7 +99,9 @@ func confirm(prompt string, skip bool) error {
 // confirmWithIO prompts on the configured output and reads the answer from the
 // configured input, returning an error if the user declines.
 func confirmWithIO(prompt string, streams confirmStreams) error {
-	fmt.Fprintf(streams.out, "%s (y/N): ", prompt)
+	if _, err := fmt.Fprintf(streams.out, "%s (y/N): ", prompt); err != nil {
+		return fmt.Errorf("writing confirmation prompt: %w", err)
+	}
 	reader := bufio.NewReader(streams.in)
 	response, err := reader.ReadString('\n')
 	if err != nil {

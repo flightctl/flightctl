@@ -274,6 +274,40 @@ func TestCountDevicesUsingEnrollmentCredential(t *testing.T) {
 	}
 }
 
+func TestCountDevicesUsingEnrollmentCredentialRejectsIncompletePagination(t *testing.T) {
+	tests := []struct {
+		name      string
+		remaining *int64
+	}{
+		{
+			name: "When the continue token has no remaining count it should fail",
+		},
+		{
+			name:      "When the continue token has a zero remaining count it should fail",
+			remaining: lo.ToPtr(int64(0)),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := newRecordingClientFunc(t, func(*http.Request) *http.Response {
+				return jsonResponse(t, http.StatusOK, api.DeviceList{
+					Items: []api.Device{
+						{Metadata: api.ObjectMeta{Name: lo.ToPtr("device-a")}},
+					},
+					Metadata: api.ListMeta{
+						Continue:           lo.ToPtr("next-page"),
+						RemainingItemCount: tt.remaining,
+					},
+				})
+			})
+
+			_, err := countDevicesUsingEnrollmentCredential(context.Background(), c.ClientWithResponses, "credential-a")
+			require.ErrorContains(t, err, "counting devices that use enrollment credential credential-a: incomplete pagination metadata")
+		})
+	}
+}
+
 func TestCountDevicesUsingEnrollmentCredentialReportsAPIError(t *testing.T) {
 	c, _ := newRecordingClient(t, http.StatusInternalServerError, api.Status{
 		Code:    http.StatusInternalServerError,
@@ -666,6 +700,7 @@ func (failingHTTPClient) Do(*http.Request) (*http.Response, error) {
 }
 
 func writeJSON(t *testing.T, w http.ResponseWriter, payload interface{}) {
+	t.Helper()
 	if err := json.NewEncoder(w).Encode(payload); err != nil {
 		t.Errorf("writing JSON response: %v", err)
 	}

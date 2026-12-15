@@ -219,9 +219,16 @@ func countDevicesUsingEnrollmentCredential(ctx context.Context, c *apiclient.Cli
 		return 0, fmt.Errorf("counting devices that use enrollment credential %s: empty response", name)
 	}
 
+	remaining := response.JSON200.Metadata.RemainingItemCount
+	if continueToken := response.JSON200.Metadata.Continue; continueToken != nil && *continueToken != "" {
+		if remaining == nil || *remaining <= 0 {
+			return 0, fmt.Errorf("counting devices that use enrollment credential %s: incomplete pagination metadata", name)
+		}
+	}
+
 	count := int64(len(response.JSON200.Items))
-	if response.JSON200.Metadata.RemainingItemCount != nil {
-		count += *response.JSON200.Metadata.RemainingItemCount
+	if remaining != nil {
+		count += *remaining
 	}
 	return count, nil
 }
