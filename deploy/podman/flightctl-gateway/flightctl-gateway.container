@@ -7,7 +7,7 @@ PartOf=flightctl.target
 [Container]
 ContainerName=flightctl-gateway
 Image={{ .Gateway.Image }}:{{ .Gateway.Tag }}
-Pull=missing
+Pull=newer
 Network=flightctl.network
 AddHost=%H:host-gateway
 Volume=/etc/flightctl/pki:/etc/flightctl/pki:ro,z

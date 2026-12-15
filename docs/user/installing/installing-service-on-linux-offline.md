@@ -140,9 +140,14 @@ tar -xzf ~/flightctl-bundle.tar.gz -C ~/flightctl-bundle
 
 ## Step 4: Start a local container registry on the target machine
 
-The Flight Control quadlet services pull their images at startup. On an air-gapped
-machine those pulls must come from a local registry. The bundle includes
+The Flight Control quadlet services check their images at startup using
+Podman's `newer` pull policy. On an air-gapped machine those checks and pulls
+must use a local registry. The bundle includes
 `docker.io/library/registry:2` so you do not need internet access.
+
+When the local registry is temporarily unavailable, Podman continues with an
+image that is already present in local storage. It does not require internet
+access to restart a service when the staged image is available.
 
 Load the `registry:2` image from the bundle into podman's local image storage:
 

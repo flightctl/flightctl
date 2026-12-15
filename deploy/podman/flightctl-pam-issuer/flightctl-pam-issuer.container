@@ -7,7 +7,7 @@ Wants=flightctl-certs-init.service
 [Container]
 ContainerName=flightctl-pam-issuer
 Image={{ .PamIssuer.Image }}:{{ .PamIssuer.Tag }}
-Pull=missing
+Pull=newer
 Network=flightctl.network
 AddHost=%H:host-gateway
 Environment=HOME=/root

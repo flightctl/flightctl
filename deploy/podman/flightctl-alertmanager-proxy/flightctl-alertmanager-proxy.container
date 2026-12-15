@@ -7,7 +7,7 @@ Wants=flightctl-alertmanager.service flightctl-db-wait.service flightctl-db-migr
 [Container]
 ContainerName=flightctl-alertmanager-proxy
 Image={{ .AlertmanagerProxy.Image }}:{{ .AlertmanagerProxy.Tag }}
-Pull=missing
+Pull=newer
 Network=flightctl.network
 AddHost=%H:host-gateway
 EnvironmentFile=/etc/flightctl/flightctl-alertmanager-proxy/env

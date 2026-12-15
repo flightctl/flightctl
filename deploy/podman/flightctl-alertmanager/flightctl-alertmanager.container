@@ -7,7 +7,7 @@ Wants=flightctl-db-wait.service
 [Container]
 ContainerName=flightctl-alertmanager
 Image={{ .Alertmanager.Image }}:{{ .Alertmanager.Tag }}
-Pull=missing
+Pull=newer
 Network=flightctl.network
 AddHost=%H:host-gateway
 # Run Alertmanager with the config file
