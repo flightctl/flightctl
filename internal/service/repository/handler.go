@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/oci"
+	"github.com/flightctl/flightctl/internal/registryconfig"
 	"github.com/flightctl/flightctl/internal/service/common"
 	"github.com/flightctl/flightctl/internal/service/events"
 	repositorystore "github.com/flightctl/flightctl/internal/store/repository"
@@ -155,8 +157,8 @@ func (h *ServiceHandler) DeleteRepository(ctx context.Context, orgId uuid.UUID, 
 		return common.StoreErrorToApiStatus(err, false, domain.RepositoryKind, &name)
 	}
 	deleted, err := h.store.Delete(ctx, orgId, name)
-	if err == nil && deleted {
-		h.callbackRepositoryDeleted(ctx, domain.RepositoryKind, orgId, name, nil, nil, false, nil)
+	if err == nil && deleted != nil {
+		h.callbackRepositoryDeleted(ctx, orgId, name, deleted)
 		for _, resource := range referers {
 			h.events.CreateEvent(ctx, orgId, common.GetReferencedRepositoryUpdatedEvent(ctx, domain.ResourceKind(resource.Kind), resource.Name, name))
 		}
@@ -286,7 +288,9 @@ func (h *ServiceHandler) callbackRepositoryUpdated(ctx context.Context, resource
 
 		// Emit success event for create/update
 		if created {
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.RepositoryKind, name, nil, h.log, nil))
+			event := common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.RepositoryKind, name, nil, h.log, nil)
+			setOCIScopeAnnotations(event, nil, newRepository)
+			h.events.CreateEvent(ctx, orgId, event)
 		} else if oldRepository != nil && newRepository != nil {
 			// Check if the Accessible condition changed
 			var oldConditions, newConditions []domain.Condition
@@ -315,16 +319,60 @@ func (h *ServiceHandler) callbackRepositoryUpdated(ctx context.Context, resource
 			updateDetails := common.ComputeResourceUpdatedDetails(oldRepository.Metadata, newRepository.Metadata)
 
 			// Also emit the standard update event
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.RepositoryKind, name, updateDetails, h.log, nil))
+			event := common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.RepositoryKind, name, updateDetails, h.log, nil)
+			if updateDetails != nil && slices.Contains(updateDetails.UpdatedFields, domain.Spec) {
+				setOCIScopeAnnotations(event, oldRepository, newRepository)
+			}
+			h.events.CreateEvent(ctx, orgId, event)
 		}
 	})
 }
 
 // callbackRepositoryDeleted is the repository-specific callback that handles repository deletion events
-func (h *ServiceHandler) callbackRepositoryDeleted(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
+func (h *ServiceHandler) callbackRepositoryDeleted(ctx context.Context, orgId uuid.UUID, name string, deleted *domain.Repository) {
 	common.SafeEventCallback(h.log, func() {
-		h.events.HandleGenericResourceDeletedEvents(ctx, resourceKind, orgId, name, oldResource, newResource, created, err)
+		event := common.GetResourceDeletedSuccessEvent(ctx, domain.RepositoryKind, name)
+		if setOCIScopeAnnotations(event, deleted, nil) {
+			h.events.CreateEvent(ctx, orgId, event)
+			return
+		}
+		h.events.HandleGenericResourceDeletedEvents(ctx, domain.RepositoryKind, orgId, name, deleted, nil, false, nil)
 	})
+}
+
+func setOCIScopeAnnotations(event *domain.Event, before, after *domain.Repository) bool {
+	if event == nil {
+		return false
+	}
+	previous, next := ociScopeLocation(before), ociScopeLocation(after)
+	if previous == "" && next == "" {
+		return false
+	}
+	if event.Metadata.Annotations == nil || *event.Metadata.Annotations == nil {
+		event.Metadata.Annotations = lo.ToPtr(make(map[string]string))
+	}
+	if previous != "" {
+		(*event.Metadata.Annotations)[domain.EventAnnotationPreviousOCIRepositoryScope] = previous
+	}
+	if next != "" {
+		(*event.Metadata.Annotations)[domain.EventAnnotationNewOCIRepositoryScope] = next
+	}
+	return true
+}
+
+func ociScopeLocation(repo *domain.Repository) string {
+	if repo == nil {
+		return ""
+	}
+	spec, err := repo.Spec.AsOciRepoSpec()
+	if err != nil || spec.Type != domain.OciRepoSpecTypeOci {
+		return ""
+	}
+	location, err := registryconfig.RepositoryScopeLocation(spec)
+	if err != nil {
+		return ""
+	}
+	return location
 }
 
 func (h *ServiceHandler) CheckRepositoryOciTag(ctx context.Context, orgId uuid.UUID, repositoryName, imageName, tag string) (*domain.OciRegistryCheckResult, domain.Status) {

@@ -12,6 +12,7 @@ import (
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Store interface {
@@ -22,7 +23,7 @@ type Store interface {
 	CreateOrUpdate(ctx context.Context, orgId uuid.UUID, repository *domain.Repository) (*domain.Repository, *domain.Repository, bool, error)
 	Get(ctx context.Context, orgId uuid.UUID, name string) (*domain.Repository, error)
 	List(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (*domain.RepositoryList, error)
-	Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error)
+	Delete(ctx context.Context, orgId uuid.UUID, name string) (*domain.Repository, error)
 	UpdateStatus(ctx context.Context, orgId uuid.UUID, resource *domain.Repository) (*domain.Repository, *domain.Repository, error)
 
 	GetFleetRefs(ctx context.Context, orgId uuid.UUID, name string) (*domain.FleetList, error)
@@ -155,8 +156,17 @@ func (s *RepositoryStore) GetDeltaStorageTarget(ctx context.Context, orgId uuid.
 	return repo.ToApiResource()
 }
 
-func (s *RepositoryStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
-	return s.genericStore.Delete(ctx, model.Repository{Resource: model.Resource{OrgID: orgId, Name: name}})
+func (s *RepositoryStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (*domain.Repository, error) {
+	var deleted model.Repository
+	result := s.getDB(ctx).Unscoped().Where("org_id = ? AND name = ? AND spec IS NOT NULL", orgId, name).
+		Clauses(clause.Returning{}).Delete(&deleted)
+	if result.Error != nil {
+		return nil, store.ErrorFromGormError(result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return nil, nil
+	}
+	return deleted.ToApiResource()
 }
 
 func (s *RepositoryStore) GetInternal(ctx context.Context, orgId uuid.UUID, name string) (*model.Repository, error) {
