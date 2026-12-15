@@ -1,13 +1,21 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	apiclient "github.com/flightctl/flightctl/internal/api/client"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 )
@@ -50,6 +58,13 @@ func TestRevokeValidate(t *testing.T) {
 			reason:      "credential compromised",
 			wantErr:     true,
 			errContains: "exactly one resource name must be specified",
+		},
+		{
+			name:        "When the CSR name contains selector syntax it should be rejected",
+			args:        []string{"csr/credential,a"},
+			reason:      "credential compromised",
+			wantErr:     true,
+			errContains: "invalid certificate signing request name",
 		},
 		{
 			name:        "When no reason is supplied it should be rejected",
@@ -124,11 +139,9 @@ func TestRevokeDispatchesRevocationRequest(t *testing.T) {
 	o := DefaultRevokeOptions()
 	o.Reason = "credential compromised"
 
-	output := captureStdout(t, func() {
-		require.NoError(t, o.revoke(context.Background(), c.ClientWithResponses, "credential-a"))
-	})
-
-	require.Contains(t, output, "credential-a")
+	var output bytes.Buffer
+	require.NoError(t, o.revoke(context.Background(), c.ClientWithResponses, "credential-a", &output))
+	require.Contains(t, output.String(), "credential-a")
 
 	require.Len(t, rec.requests, 1)
 	require.Equal(t, http.MethodPost, rec.requests[0].Method)
@@ -148,7 +161,7 @@ func TestRevokeReportsAPIError(t *testing.T) {
 	o := DefaultRevokeOptions()
 	o.Reason = "credential compromised"
 
-	err := o.revoke(context.Background(), c.ClientWithResponses, "credential-a")
+	err := o.revoke(context.Background(), c.ClientWithResponses, "credential-a", io.Discard)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "revoking certificate signing request credential-a: failed")
 	require.Contains(t, err.Error(), "only issued enrollment credentials may be revoked")
@@ -175,7 +188,7 @@ func TestCmdRevokeConfirmationFlag(t *testing.T) {
 func TestRevokeConfirmPrompt(t *testing.T) {
 	tests := []struct {
 		name     string
-		devices  int
+		devices  int64
 		expected string
 	}{
 		{
@@ -203,37 +216,62 @@ func TestRevokeConfirmPrompt(t *testing.T) {
 }
 
 func TestCountDevicesUsingEnrollmentCredential(t *testing.T) {
-	c, rec := newRecordingClientFunc(t, func(req *http.Request) *http.Response {
-		require.Equal(t, http.MethodGet, req.Method)
-		require.Equal(t, "/devices", req.URL.Path)
-		require.Equal(t, "enrollmentCertificateName=credential-a", req.URL.Query().Get("fieldSelector"))
-		require.Equal(t, "1000", req.URL.Query().Get("limit"))
+	tests := []struct {
+		name          string
+		items         int
+		remaining     *int64
+		wantCount     int64
+		wantRequests  int
+		wantRemaining bool
+	}{
+		{
+			name:          "When the server reports remaining devices it should add them to the returned item",
+			items:         1,
+			remaining:     lo.ToPtr(int64(177)),
+			wantCount:     178,
+			wantRequests:  1,
+			wantRemaining: true,
+		},
+		{
+			name:         "When only one device uses the credential it should return one",
+			items:        1,
+			wantCount:    1,
+			wantRequests: 1,
+		},
+		{
+			name:         "When no devices use the credential it should return zero",
+			items:        0,
+			wantCount:    0,
+			wantRequests: 1,
+		},
+	}
 
-		switch req.URL.Query().Get("continue") {
-		case "":
-			return jsonResponse(t, http.StatusOK, api.DeviceList{
-				Items: []api.Device{
-					{Metadata: api.ObjectMeta{Name: lo.ToPtr("device-a")}},
-					{Metadata: api.ObjectMeta{Name: lo.ToPtr("device-b")}},
-				},
-				Metadata: api.ListMeta{Continue: lo.ToPtr("next-page")},
-			})
-		case "next-page":
-			return jsonResponse(t, http.StatusOK, api.DeviceList{
-				Items: []api.Device{
-					{Metadata: api.ObjectMeta{Name: lo.ToPtr("device-c")}},
-				},
-			})
-		default:
-			t.Fatalf("unexpected continue token %q", req.URL.Query().Get("continue"))
-			return nil
-		}
-	})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, rec := newRecordingClientFunc(t, func(req *http.Request) *http.Response {
+				require.Equal(t, http.MethodGet, req.Method)
+				require.Equal(t, "/devices", req.URL.Path)
+				require.Equal(t, "enrollmentCertificateName=credential-a", req.URL.Query().Get("fieldSelector"))
+				require.Equal(t, "1", req.URL.Query().Get("limit"))
+				require.Empty(t, req.URL.Query().Get("continue"))
 
-	count, err := countDevicesUsingEnrollmentCredential(context.Background(), c.ClientWithResponses, "credential-a")
-	require.NoError(t, err)
-	require.Equal(t, 3, count)
-	require.Len(t, rec.requests, 2)
+				items := make([]api.Device, tt.items)
+				for i := range items {
+					items[i] = api.Device{Metadata: api.ObjectMeta{Name: lo.ToPtr("device-a")}}
+				}
+				metadata := api.ListMeta{RemainingItemCount: tt.remaining}
+				if tt.wantRemaining {
+					metadata.Continue = lo.ToPtr("next-page")
+				}
+				return jsonResponse(t, http.StatusOK, api.DeviceList{Items: items, Metadata: metadata})
+			})
+
+			count, err := countDevicesUsingEnrollmentCredential(context.Background(), c.ClientWithResponses, "credential-a")
+			require.NoError(t, err)
+			require.Equal(t, tt.wantCount, count)
+			require.Len(t, rec.requests, tt.wantRequests)
+		})
+	}
 }
 
 func TestCountDevicesUsingEnrollmentCredentialReportsAPIError(t *testing.T) {
@@ -248,59 +286,106 @@ func TestCountDevicesUsingEnrollmentCredentialReportsAPIError(t *testing.T) {
 	require.Contains(t, err.Error(), "listing devices failed")
 }
 
+func TestCountDevicesUsingEnrollmentCredentialReportsEmptyResponse(t *testing.T) {
+	c, _ := newRecordingClientFunc(t, func(*http.Request) *http.Response {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader("")),
+		}
+	})
+
+	_, err := countDevicesUsingEnrollmentCredential(context.Background(), c.ClientWithResponses, "credential-a")
+	require.ErrorContains(t, err, "counting devices that use enrollment credential credential-a: empty response")
+}
+
+func TestCountDevicesUsingEnrollmentCredentialReportsTransportError(t *testing.T) {
+	apiClient, err := apiclient.NewClientWithResponses("http://example.com", apiclient.WithHTTPClient(failingHTTPClient{}))
+	require.NoError(t, err)
+
+	_, err = countDevicesUsingEnrollmentCredential(context.Background(), apiClient, "credential-a")
+	require.ErrorContains(t, err, "counting devices that use enrollment credential credential-a")
+	require.ErrorContains(t, err, "transport failed")
+}
+
 func TestRevokeWithConfirmation(t *testing.T) {
 	tests := []struct {
-		name          string
-		yes           bool
-		answer        string
-		listStatus    int
-		wantErr       string
-		wantRequests  []string
-		wantPrompt    []string
-		wantRevoked   bool
-		wantPromptOut bool
+		name             string
+		yes              bool
+		answer           string
+		listStatus       int
+		csrStatus        int
+		csrUnissued      bool
+		csrEmptyResponse bool
+		wantErr          []string
+		wantMethods      []string
+		wantPrompt       []string
+		wantRevoked      bool
+		wantNoPrompt     bool
 	}{
 		{
-			name:          "When the user confirms it should revoke",
-			answer:        "y\n",
-			listStatus:    http.StatusOK,
-			wantRequests:  []string{http.MethodGet, http.MethodPost},
-			wantPrompt:    []string{`would flag 2 devices that use it`, "Are you sure you want to continue?"},
-			wantRevoked:   true,
-			wantPromptOut: true,
+			name:        "When the user confirms it should revoke",
+			answer:      "y\n",
+			listStatus:  http.StatusOK,
+			wantMethods: []string{http.MethodGet, http.MethodGet, http.MethodPost},
+			wantPrompt:  []string{`would flag 2 devices that use it`, "Are you sure you want to continue?"},
+			wantRevoked: true,
 		},
 		{
-			name:          "When the user declines it should not revoke",
-			answer:        "n\n",
-			listStatus:    http.StatusOK,
-			wantErr:       "cancelled",
-			wantRequests:  []string{http.MethodGet},
-			wantPrompt:    []string{`would flag 2 devices that use it`},
-			wantPromptOut: true,
+			name:        "When the user declines it should not revoke",
+			answer:      "n\n",
+			listStatus:  http.StatusOK,
+			wantErr:     []string{"cancelled"},
+			wantMethods: []string{http.MethodGet, http.MethodGet},
+			wantPrompt:  []string{`would flag 2 devices that use it`},
 		},
 		{
-			name:          "When --yes is set it should skip the prompt and revoke",
-			yes:           true,
-			listStatus:    http.StatusOK,
-			wantRequests:  []string{http.MethodPost},
-			wantRevoked:   true,
-			wantPromptOut: false,
+			name:         "When --yes is set it should skip the prompt and revoke",
+			yes:          true,
+			listStatus:   http.StatusOK,
+			wantMethods:  []string{http.MethodPost},
+			wantRevoked:  true,
+			wantNoPrompt: true,
 		},
 		{
-			name:          "When counting devices fails it should not prompt or revoke",
-			answer:        "y\n",
-			listStatus:    http.StatusInternalServerError,
-			wantErr:       "counting devices that use enrollment credential credential-a: failed",
-			wantRequests:  []string{http.MethodGet},
-			wantPromptOut: false,
+			name:         "When counting devices fails it should not prompt or revoke",
+			answer:       "y\n",
+			listStatus:   http.StatusInternalServerError,
+			wantErr:      []string{"counting devices that use enrollment credential credential-a: failed"},
+			wantMethods:  []string{http.MethodGet, http.MethodGet},
+			wantNoPrompt: true,
 		},
 		{
-			name:          "When the answer is empty it should not revoke",
-			answer:        "",
-			listStatus:    http.StatusOK,
-			wantErr:       "failed to read confirmation from stdin",
-			wantRequests:  []string{http.MethodGet},
-			wantPromptOut: true,
+			name:        "When the answer is empty it should not revoke",
+			answer:      "",
+			listStatus:  http.StatusOK,
+			wantErr:     []string{"failed to read confirmation from stdin"},
+			wantMethods: []string{http.MethodGet, http.MethodGet},
+			wantPrompt:  []string{`would flag 2 devices that use it`},
+		},
+		{
+			name:         "When the CSR does not exist it should report the missing CSR before prompting",
+			answer:       "n\n",
+			csrStatus:    http.StatusNotFound,
+			wantErr:      []string{"reading certificate signing request credential-a: failed", "not found"},
+			wantMethods:  []string{http.MethodGet},
+			wantNoPrompt: true,
+		},
+		{
+			name:         "When the CSR is not issued it should report that before prompting",
+			answer:       "n\n",
+			csrUnissued:  true,
+			wantErr:      []string{"certificate signing request credential-a is not an issued enrollment credential"},
+			wantMethods:  []string{http.MethodGet},
+			wantNoPrompt: true,
+		},
+		{
+			name:             "When the CSR response is empty it should report that before prompting",
+			answer:           "n\n",
+			csrEmptyResponse: true,
+			wantErr:          []string{"reading certificate signing request credential-a: empty response"},
+			wantMethods:      []string{http.MethodGet},
+			wantNoPrompt:     true,
 		},
 	}
 
@@ -308,18 +393,48 @@ func TestRevokeWithConfirmation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c, rec := newRecordingClientFunc(t, func(req *http.Request) *http.Response {
 				switch {
+				case req.Method == http.MethodGet && req.URL.Path == "/certificatesigningrequests/credential-a":
+					switch {
+					case tt.csrStatus != 0:
+						return jsonResponse(t, tt.csrStatus, api.Status{
+							Code:    int32(tt.csrStatus),
+							Message: "certificate signing request not found",
+						})
+					case tt.csrUnissued:
+						return jsonResponse(t, http.StatusOK, api.CertificateSigningRequest{
+							ApiVersion: api.CertificateSigningRequestAPIVersion,
+							Kind:       api.CertificateSigningRequestKind,
+						})
+					case tt.csrEmptyResponse:
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Header:     http.Header{},
+							Body:       io.NopCloser(strings.NewReader("")),
+						}
+					default:
+						cert := []byte("cert")
+						return jsonResponse(t, http.StatusOK, api.CertificateSigningRequest{
+							ApiVersion: api.CertificateSigningRequestAPIVersion,
+							Kind:       api.CertificateSigningRequestKind,
+							Status:     &api.CertificateSigningRequestStatus{Certificate: &cert},
+						})
+					}
 				case req.Method == http.MethodGet && req.URL.Path == "/devices":
-					if tt.listStatus != http.StatusOK {
-						return jsonResponse(t, tt.listStatus, api.Status{
-							Code:    int32(tt.listStatus),
+					status := tt.listStatus
+					if status == 0 {
+						status = http.StatusOK
+					}
+					if status != http.StatusOK {
+						return jsonResponse(t, status, api.Status{
+							Code:    int32(status),
 							Message: "listing devices failed",
 						})
 					}
 					return jsonResponse(t, http.StatusOK, api.DeviceList{
 						Items: []api.Device{
 							{Metadata: api.ObjectMeta{Name: lo.ToPtr("device-a")}},
-							{Metadata: api.ObjectMeta{Name: lo.ToPtr("device-b")}},
 						},
+						Metadata: api.ListMeta{RemainingItemCount: lo.ToPtr(int64(1))},
 					})
 				case req.Method == http.MethodPost && req.URL.Path == "/certificatesigningrequests/credential-a/revocation":
 					return jsonResponse(t, http.StatusOK, api.CertificateSigningRequest{
@@ -337,39 +452,221 @@ func TestRevokeWithConfirmation(t *testing.T) {
 			o.Yes = tt.yes
 
 			var promptOut strings.Builder
-			var revokeOut string
-			var err error
-			if tt.wantRevoked {
-				revokeOut = captureStdout(t, func() {
-					err = o.revokeWithConfirmation(context.Background(), c.ClientWithResponses, "credential-a", strings.NewReader(tt.answer), &promptOut)
-				})
-			} else {
-				err = o.revokeWithConfirmation(context.Background(), c.ClientWithResponses, "credential-a", strings.NewReader(tt.answer), &promptOut)
+			var resultOut strings.Builder
+			streams := revokeStreams{
+				confirm: confirmStreams{in: strings.NewReader(tt.answer), out: &promptOut},
+				result:  &resultOut,
 			}
+			err := o.revokeWithConfirmation(context.Background(), c.ClientWithResponses, "credential-a", streams)
 
-			if tt.wantErr != "" {
+			if len(tt.wantErr) > 0 {
 				require.Error(t, err)
-				require.Contains(t, err.Error(), tt.wantErr)
+				for _, want := range tt.wantErr {
+					require.Contains(t, err.Error(), want)
+				}
 			} else {
 				require.NoError(t, err)
 			}
 
-			require.Len(t, rec.requests, len(tt.wantRequests))
-			for i, method := range tt.wantRequests {
+			require.Len(t, rec.requests, len(tt.wantMethods))
+			for i, method := range tt.wantMethods {
 				require.Equal(t, method, rec.requests[i].Method)
 			}
 
 			for _, want := range tt.wantPrompt {
 				require.Contains(t, promptOut.String(), want)
 			}
-			if tt.wantPromptOut {
-				require.Contains(t, promptOut.String(), "(y/N): ")
-			} else {
+			if tt.wantNoPrompt {
 				require.Empty(t, promptOut.String())
+			} else {
+				require.Contains(t, promptOut.String(), "(y/N): ")
 			}
 			if tt.wantRevoked {
-				require.Contains(t, revokeOut, `Revoked certificate signing request "credential-a"`)
+				require.Contains(t, resultOut.String(), `Revoked certificate signing request "credential-a"`)
+			} else {
+				require.Empty(t, resultOut.String())
 			}
 		})
+	}
+}
+
+func TestCmdRevokeConfirmation(t *testing.T) {
+	tests := []struct {
+		name        string
+		answer      string
+		wantErr     string
+		wantRevoked bool
+	}{
+		{
+			name:        "When the user confirms through the command it should revoke",
+			answer:      "y\n",
+			wantRevoked: true,
+		},
+		{
+			name:    "When the user declines through the command it should not revoke",
+			answer:  "n\n",
+			wantErr: "cancelled",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				mu       sync.Mutex
+				requests []recordedRevokeRequest
+			)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				record := recordedRevokeRequest{
+					method:        r.Method,
+					path:          r.URL.Path,
+					fieldSelector: r.URL.Query().Get("fieldSelector"),
+					limit:         r.URL.Query().Get("limit"),
+				}
+				if r.Body != nil {
+					var body api.EnrollmentCertificateRevocationRequest
+					if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
+						record.reason = body.Reason
+					}
+				}
+				mu.Lock()
+				requests = append(requests, record)
+				mu.Unlock()
+
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/certificatesigningrequests/credential-a":
+					cert := []byte("cert")
+					writeJSON(t, w, api.CertificateSigningRequest{
+						ApiVersion: api.CertificateSigningRequestAPIVersion,
+						Kind:       api.CertificateSigningRequestKind,
+						Status:     &api.CertificateSigningRequestStatus{Certificate: &cert},
+					})
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/devices":
+					writeJSON(t, w, api.DeviceList{
+						Items: []api.Device{
+							{Metadata: api.ObjectMeta{Name: lo.ToPtr("device-a")}},
+						},
+						Metadata: api.ListMeta{RemainingItemCount: lo.ToPtr(int64(177))},
+					})
+				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/certificatesigningrequests/credential-a/revocation":
+					writeJSON(t, w, api.CertificateSigningRequest{
+						ApiVersion: api.CertificateSigningRequestAPIVersion,
+						Kind:       api.CertificateSigningRequestKind,
+					})
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			configDir := t.TempDir()
+			config := []byte("service:\n  server: " + server.URL + "\n")
+			require.NoError(t, os.WriteFile(filepath.Join(configDir, "client.yaml"), config, 0o600))
+
+			cmd := NewCmdRevoke()
+			cmd.SilenceErrors = true
+			var output, errOutput bytes.Buffer
+			cmd.SetIn(strings.NewReader(tt.answer))
+			cmd.SetOut(&output)
+			cmd.SetErr(&errOutput)
+			cmd.SetArgs([]string{"--config-dir", configDir, "csr/credential-a", "--reason", "credential compromised"})
+
+			err := cmd.ExecuteContext(t.Context())
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+
+			require.Contains(t, errOutput.String(), "would flag 178 devices that use it")
+			require.Contains(t, errOutput.String(), "(y/N): ")
+			if tt.wantRevoked {
+				require.Contains(t, output.String(), `Revoked certificate signing request "credential-a"`)
+				require.Contains(t, errOutput.String(), "178 devices")
+			} else {
+				require.Empty(t, output.String())
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+			wantRequests := 2
+			if tt.wantRevoked {
+				wantRequests = 3
+			}
+			require.Len(t, requests, wantRequests)
+			require.Equal(t, http.MethodGet, requests[0].method)
+			require.Equal(t, "/api/v1/certificatesigningrequests/credential-a", requests[0].path)
+			require.Equal(t, http.MethodGet, requests[1].method)
+			require.Equal(t, "/api/v1/devices", requests[1].path)
+			require.Equal(t, "enrollmentCertificateName=credential-a", requests[1].fieldSelector)
+			require.Equal(t, "1", requests[1].limit)
+			if tt.wantRevoked {
+				require.Equal(t, http.MethodPost, requests[2].method)
+				require.Equal(t, "/api/v1/certificatesigningrequests/credential-a/revocation", requests[2].path)
+				require.Equal(t, "credential compromised", requests[2].reason)
+			}
+		})
+	}
+}
+
+func TestCmdRevokeWithYesSkipsConfirmation(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		requests []recordedRevokeRequest
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, recordedRevokeRequest{method: r.Method, path: r.URL.Path})
+		mu.Unlock()
+
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/certificatesigningrequests/credential-a/revocation" {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		writeJSON(t, w, api.CertificateSigningRequest{
+			ApiVersion: api.CertificateSigningRequestAPIVersion,
+			Kind:       api.CertificateSigningRequestKind,
+		})
+	}))
+	defer server.Close()
+
+	configDir := t.TempDir()
+	config := []byte("service:\n  server: " + server.URL + "\n")
+	require.NoError(t, os.WriteFile(filepath.Join(configDir, "client.yaml"), config, 0o600))
+
+	cmd := NewCmdRevoke()
+	cmd.SilenceErrors = true
+	var output, errOutput bytes.Buffer
+	cmd.SetOut(&output)
+	cmd.SetErr(&errOutput)
+	cmd.SetArgs([]string{"--config-dir", configDir, "csr/credential-a", "--reason", "credential compromised", "--yes"})
+
+	require.NoError(t, cmd.ExecuteContext(t.Context()))
+	require.Contains(t, output.String(), `Revoked certificate signing request "credential-a"`)
+	require.Empty(t, errOutput.String())
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, requests, 1)
+}
+
+type recordedRevokeRequest struct {
+	method        string
+	path          string
+	fieldSelector string
+	limit         string
+	reason        string
+}
+
+type failingHTTPClient struct{}
+
+func (failingHTTPClient) Do(*http.Request) (*http.Response, error) {
+	return nil, errors.New("transport failed")
+}
+
+func writeJSON(t *testing.T, w http.ResponseWriter, payload interface{}) {
+	if err := json.NewEncoder(w).Encode(payload); err != nil {
+		t.Errorf("writing JSON response: %v", err)
 	}
 }

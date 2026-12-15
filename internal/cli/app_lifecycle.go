@@ -81,20 +81,26 @@ func (o *AppLifecycleOptions) resolveTarget(args []string) (ResourceKind, string
 	return kind, name, nil
 }
 
+// confirmStreams bundles the input and output used by a confirmation prompt.
+type confirmStreams struct {
+	in  io.Reader
+	out io.Writer
+}
+
 // confirm prompts the user for confirmation on stderr, returning an error if they decline.
 // Skipped entirely when skip is true (--yes).
 func confirm(prompt string, skip bool) error {
-	return confirmWithIO(prompt, skip, os.Stdin, os.Stderr)
-}
-
-// confirmWithIO prompts on out and reads the answer from in, returning an error
-// if the user declines.
-func confirmWithIO(prompt string, skip bool, in io.Reader, out io.Writer) error {
 	if skip {
 		return nil
 	}
-	fmt.Fprintf(out, "%s (y/N): ", prompt)
-	reader := bufio.NewReader(in)
+	return confirmWithIO(prompt, confirmStreams{in: os.Stdin, out: os.Stderr})
+}
+
+// confirmWithIO prompts on the configured output and reads the answer from the
+// configured input, returning an error if the user declines.
+func confirmWithIO(prompt string, streams confirmStreams) error {
+	fmt.Fprintf(streams.out, "%s (y/N): ", prompt)
+	reader := bufio.NewReader(streams.in)
 	response, err := reader.ReadString('\n')
 	if err != nil {
 		if response == "" {

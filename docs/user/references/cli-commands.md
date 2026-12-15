@@ -213,13 +213,20 @@ flightctl revoke TYPE NAME --reason <reason> [--yes]
 ### Flags
 
 * `-r, --reason <reason>` - Required security reason for the revocation. The reason must be 1 to 1024 characters.
-* `-y, --yes` - Skip the confirmation prompt. Use this in scripts and automation.
+* `-y, --yes` - Skip the confirmation prompt.
 
 ### Description
 
-Before revoking, the command reports how many devices use the credential and asks
-for confirmation. This gives you a chance to catch a mistyped credential name: if
-the reported number does not match the expected scope, answer `N` to cancel.
+Before revoking, the command verifies that the CSR exists and is an issued
+enrollment credential, reports how many devices use it, and asks for confirmation.
+This gives you a chance to catch a mistyped credential name: if the reported number
+does not match the expected scope, answer `N` to cancel.
+
+Without `--yes`, the command requires `get` on `certificatesigningrequests` and
+`list` on `devices` for the preflight and device count. Revoking always requires
+`create` on `certificatesigningrequests/revocation`. With `--yes`, the command
+skips the preflight and device count, so it only needs the revocation permission.
+For the route-to-resource mapping, see [Authentication resources](auth-resources.md).
 
 Revocation blocks new enrollment with the credential. Before the command returns
 success, Flight Control disables the enabled `EnrollmentApprovalPolicy` resources
@@ -247,7 +254,7 @@ flightctl revoke csr/my-enrollment-credential --reason "device compromised" --ye
 ### Exit Status
 
 * `0` - Success
-* Non-zero - Error
+* Non-zero - Error, or cancellation after answering `N` to the confirmation prompt.
 
 ---
 

@@ -2,28 +2,33 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"unicode/utf8"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	apiclient "github.com/flightctl/flightctl/internal/api/client"
+	"github.com/flightctl/flightctl/internal/util/validation"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
 
-const (
-	maxRevocationReasonCharacters       = 1024
-	revokeDeviceCountPageSize     int32 = 1000
-)
+const maxRevocationReasonCharacters = 1024
 
 type RevokeOptions struct {
 	GlobalOptions
 	Reason string
 	Yes    bool
+}
+
+// revokeStreams bundles the streams used by the revoke command. The prompt is
+// written separately so it does not mix with command output.
+type revokeStreams struct {
+	confirm confirmStreams
+	result  io.Writer
 }
 
 func DefaultRevokeOptions() *RevokeOptions {
@@ -64,9 +69,10 @@ does not evict devices or stop management certificate renewal.`,
 			if err := o.Validate(args); err != nil {
 				return err
 			}
-			ctx, cancel := o.WithTimeout(cmd.Context())
-			defer cancel()
-			return o.Run(ctx, args)
+			return o.Run(cmd.Context(), revokeStreams{
+				confirm: confirmStreams{in: cmd.InOrStdin(), out: cmd.ErrOrStderr()},
+				result:  cmd.OutOrStdout(),
+			}, args)
 		},
 		SilenceUsage: true,
 	}
@@ -103,6 +109,9 @@ func (o *RevokeOptions) Validate(args []string) error {
 	if len(name) == 0 {
 		return fmt.Errorf("specify a specific certificate signing request to revoke")
 	}
+	if errs := validation.ValidateResourceName(&name); len(errs) > 0 {
+		return fmt.Errorf("invalid certificate signing request name %q: %w", name, errors.Join(errs...))
+	}
 
 	reason := strings.TrimSpace(o.Reason)
 	if len(reason) == 0 {
@@ -115,7 +124,7 @@ func (o *RevokeOptions) Validate(args []string) error {
 	return nil
 }
 
-func (o *RevokeOptions) Run(ctx context.Context, args []string) error {
+func (o *RevokeOptions) Run(ctx context.Context, streams revokeStreams, args []string) error {
 	c, err := o.BuildClient()
 	if err != nil {
 		return fmt.Errorf("creating client: %w", err)
@@ -130,64 +139,96 @@ func (o *RevokeOptions) Run(ctx context.Context, args []string) error {
 		return err
 	}
 
-	return o.revokeWithConfirmation(ctx, c.ClientWithResponses, name, os.Stdin, os.Stderr)
+	return o.revokeWithConfirmation(ctx, c.ClientWithResponses, name, streams)
 }
 
 // revokeWithConfirmation asks the user to confirm the revocation after reporting
 // how many devices use the credential, unless --yes skips the prompt.
-func (o *RevokeOptions) revokeWithConfirmation(ctx context.Context, c *apiclient.ClientWithResponses, name string, in io.Reader, out io.Writer) error {
+func (o *RevokeOptions) revokeWithConfirmation(ctx context.Context, c *apiclient.ClientWithResponses, name string, streams revokeStreams) error {
 	if !o.Yes {
-		affectedDevices, err := countDevicesUsingEnrollmentCredential(ctx, c, name)
+		affectedDevices, err := o.countDevicesForConfirmation(ctx, c, name)
 		if err != nil {
 			return err
 		}
-		if err := confirmWithIO(revokeConfirmPrompt(name, affectedDevices), false, in, out); err != nil {
+		if err := confirmWithIO(revokeConfirmPrompt(name, affectedDevices), streams.confirm); err != nil {
 			return err
 		}
 	}
-	return o.revoke(ctx, c, name)
+
+	revokeCtx, cancel := o.WithTimeout(ctx)
+	defer cancel()
+	return o.revoke(revokeCtx, c, name, streams.result)
+}
+
+// countDevicesForConfirmation verifies that the target CSR exists and is issued,
+// then counts the devices that use it. The request timeout covers only these
+// calls, not the time the user spends at the prompt.
+func (o *RevokeOptions) countDevicesForConfirmation(ctx context.Context, c *apiclient.ClientWithResponses, name string) (int64, error) {
+	requestCtx, cancel := o.WithTimeout(ctx)
+	defer cancel()
+
+	if err := verifyRevocationTarget(requestCtx, c, name); err != nil {
+		return 0, err
+	}
+	return countDevicesUsingEnrollmentCredential(requestCtx, c, name)
+}
+
+// verifyRevocationTarget distinguishes a nonexistent or unissued CSR from a
+// valid credential that is used by zero devices.
+func verifyRevocationTarget(ctx context.Context, c *apiclient.ClientWithResponses, name string) error {
+	response, err := c.GetCertificateSigningRequestWithResponse(ctx, name)
+	if err != nil {
+		return fmt.Errorf("reading certificate signing request %s: %w", name, err)
+	}
+	if response.StatusCode() != http.StatusOK {
+		return &CLIError{
+			Context: fmt.Sprintf("reading certificate signing request %s: failed", name),
+			Err:     &APIError{Status: ParseStatusFromBody(response.Body)},
+		}
+	}
+	if response.JSON200 == nil {
+		return fmt.Errorf("reading certificate signing request %s: empty response", name)
+	}
+	if response.JSON200.Status == nil || response.JSON200.Status.Certificate == nil || len(*response.JSON200.Status.Certificate) == 0 {
+		return fmt.Errorf("certificate signing request %s is not an issued enrollment credential", name)
+	}
+	return nil
 }
 
 // countDevicesUsingEnrollmentCredential returns the number of devices whose
-// enrollment request references the given credential, following server-side
-// pagination.
-func countDevicesUsingEnrollmentCredential(ctx context.Context, c *apiclient.ClientWithResponses, name string) (int, error) {
+// enrollment request references the given credential. The server reports how
+// many items follow the returned page, so asking for one item and adding
+// remainingItemCount gives the exact total without downloading every device.
+func countDevicesUsingEnrollmentCredential(ctx context.Context, c *apiclient.ClientWithResponses, name string) (int64, error) {
 	selector := fmt.Sprintf("enrollmentCertificateName=%s", name)
-	limit := revokeDeviceCountPageSize
-	var count int
-	var continueToken *string
-
-	for {
-		params := api.ListDevicesParams{
-			FieldSelector: &selector,
-			Limit:         &limit,
-			Continue:      continueToken,
-		}
-		response, err := c.ListDevicesWithResponse(ctx, &params)
-		if err != nil {
-			return 0, fmt.Errorf("counting devices that use enrollment credential %s: %w", name, err)
-		}
-		if response.StatusCode() != http.StatusOK {
-			return 0, &CLIError{
-				Context: fmt.Sprintf("counting devices that use enrollment credential %s: failed", name),
-				Err:     &APIError{Status: ParseStatusFromBody(response.Body)},
-			}
-		}
-		if response.JSON200 == nil {
-			return 0, fmt.Errorf("counting devices that use enrollment credential %s: empty response", name)
-		}
-
-		count += len(response.JSON200.Items)
-		if response.JSON200.Metadata.Continue == nil || *response.JSON200.Metadata.Continue == "" {
-			return count, nil
-		}
-		continueToken = response.JSON200.Metadata.Continue
+	limit := int32(1)
+	response, err := c.ListDevicesWithResponse(ctx, &api.ListDevicesParams{
+		FieldSelector: &selector,
+		Limit:         &limit,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("counting devices that use enrollment credential %s: %w", name, err)
 	}
+	if response.StatusCode() != http.StatusOK {
+		return 0, &CLIError{
+			Context: fmt.Sprintf("counting devices that use enrollment credential %s: failed", name),
+			Err:     &APIError{Status: ParseStatusFromBody(response.Body)},
+		}
+	}
+	if response.JSON200 == nil {
+		return 0, fmt.Errorf("counting devices that use enrollment credential %s: empty response", name)
+	}
+
+	count := int64(len(response.JSON200.Items))
+	if response.JSON200.Metadata.RemainingItemCount != nil {
+		count += *response.JSON200.Metadata.RemainingItemCount
+	}
+	return count, nil
 }
 
 // revokeConfirmPrompt describes the blast radius of the revocation so the user
 // can catch a mistyped credential name before continuing.
-func revokeConfirmPrompt(name string, devices int) string {
+func revokeConfirmPrompt(name string, devices int64) string {
 	switch devices {
 	case 0:
 		return fmt.Sprintf("Revoking enrollment credential %q would not flag any devices. Are you sure you want to continue?", name)
@@ -198,7 +239,7 @@ func revokeConfirmPrompt(name string, devices int) string {
 	}
 }
 
-func (o *RevokeOptions) revoke(ctx context.Context, c *apiclient.ClientWithResponses, name string) error {
+func (o *RevokeOptions) revoke(ctx context.Context, c *apiclient.ClientWithResponses, name string, out io.Writer) error {
 	response, err := c.RevokeCertificateSigningRequestWithResponse(ctx, name, api.EnrollmentCertificateRevocationRequest{
 		Reason: o.Reason,
 	})
@@ -213,6 +254,6 @@ func (o *RevokeOptions) revoke(ctx context.Context, c *apiclient.ClientWithRespo
 		}
 	}
 
-	fmt.Printf("Revoked certificate signing request %q\n", name)
-	return nil
+	_, err = fmt.Fprintf(out, "Revoked certificate signing request %q\n", name)
+	return err
 }
