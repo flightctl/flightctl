@@ -86,7 +86,7 @@ func (p PopulateDependencyRefsLogic) PopulateForDevice(ctx context.Context, devi
 	return nil
 }
 
-// HandleDeletion cleans up all dependency_refs for a deleted fleet or device.
+// HandleDeletion cleans up config dependencies for a deleted fleet or device.
 func (p PopulateDependencyRefsLogic) HandleDeletion(ctx context.Context, event domain.Event) error {
 	name := event.InvolvedObject.Name
 	switch event.InvolvedObject.Kind {
@@ -95,8 +95,6 @@ func (p PopulateDependencyRefsLogic) HandleDeletion(ctx context.Context, event d
 			return fmt.Errorf("deleting dependency refs for fleet %s: %s", name, st.Message)
 		}
 	case domain.DeviceKind:
-		// DeleteByDevice removes ALL refs for this device — both standalone
-		// (fleet_name='') and fleet-rollout refs (fleet_name='some-fleet').
 		if st := p.dependencyrefSvc.DeleteDependencyRefsByDevice(ctx, p.orgId, name); st.Code != http.StatusOK {
 			return fmt.Errorf("deleting dependency refs for device %s: %s", name, st.Message)
 		}

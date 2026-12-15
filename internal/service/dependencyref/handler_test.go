@@ -94,6 +94,10 @@ func (f *fakeDependencyRefStore) ReplaceByStandaloneDevice(_ context.Context, _ 
 	return f.err
 }
 
+func (f *fakeDependencyRefStore) ReplaceOCIEndpointRefs(_ context.Context, _ uuid.UUID, _ string, _ []model.OCIEndpointDependency) error {
+	return f.err
+}
+
 func (f *fakeDependencyRefStore) BulkUpsertDeviceRefs(_ context.Context, _ uuid.UUID, refs []model.DependencyRef) error {
 	f.bulkUpsertedRefs = refs
 	return f.err
