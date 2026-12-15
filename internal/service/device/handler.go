@@ -1550,13 +1550,9 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 		if capabilityRecheck && domain.DeviceHasStagedFleetTemplate(device) {
 			return store.ErrMutateSkipWrite
 		}
-		var endpoints *[]model.OCIEndpointDependency
 		for _, option := range options {
 			if option.ExpectedGeneration != nil && lo.FromPtr(device.Metadata.Generation) != *option.ExpectedGeneration {
 				return flterrors.ErrResourceVersionConflict
-			}
-			if option.OCIEndpointDependencies != nil {
-				endpoints = option.OCIEndpointDependencies
 			}
 		}
 		configResources, firmwareHeld, err := h.renderDeviceConfigResources(ctx, orgId, name, device, renderedConfigResources)
@@ -1609,7 +1605,6 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 				if err != nil {
 					return err
 				}
-				m.OCIEndpointDependencies = endpoints
 			}
 			if recovering {
 				setRenderedCondition(device, domain.Condition{Type: domain.ConditionTypeDeviceAgentCompatible, Status: domain.ConditionStatusTrue, Reason: "Compatible"})

@@ -10,7 +10,6 @@ import (
 	"github.com/flightctl/flightctl/internal/store"
 	dependencyrefstore "github.com/flightctl/flightctl/internal/store/dependencyref"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
-	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
 	"github.com/flightctl/flightctl/internal/store/model"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
 	repositorystore "github.com/flightctl/flightctl/internal/store/repository"
@@ -66,85 +65,6 @@ var _ = Describe("DependencyRefStore", func() {
 		It("should create the dependency_refs table without error", func() {
 			Expect(dependencyRefStore).ToNot(BeNil())
 		})
-
-		It("should add OCI endpoint storage to an existing dependency table", func() {
-			legacyCfg, legacyName, legacyDB, err := testdb.CreateEmptyTestDB(ctx, log, "legacy_dependency_refs_", store.InitDB)
-			Expect(err).NotTo(HaveOccurred())
-			DeferCleanup(func() { Expect(testdb.DeleteTestDB(ctx, log, legacyCfg, legacyDB, legacyName)).To(Succeed()) })
-			Expect(legacyDB.AutoMigrate(&model.DependencyRef{}, &model.Organization{})).To(Succeed())
-			Expect(legacyDB.Exec("CREATE TABLE devices (org_id uuid, name text)").Error).To(Succeed())
-			legacyStore := dependencyrefstore.NewDependencyRefStore(legacyDB, log)
-			const key = "git:repo/main"
-			Expect(legacyStore.Upsert(ctx, orgId, &model.DependencyRef{RefType: "git", ResourceKey: key})).To(Succeed())
-			Expect(legacyDB.Migrator().DropColumn(&model.DependencyRef{}, "Fingerprint")).To(Succeed())
-			Expect(legacyDB.Exec("DROP INDEX IF EXISTS idx_dependency_refs_endpoint").Error).To(Succeed())
-			for range 2 {
-				Expect(legacyStore.InitialMigration(ctx)).To(Succeed())
-			}
-			Expect(legacyDB.Migrator().HasIndex(&model.DependencyRef{}, "idx_dependency_refs_endpoint")).To(BeTrue())
-			var triggers int64
-			Expect(legacyDB.Raw(`SELECT count(*) FROM pg_trigger WHERE tgname = 'delete_oci_endpoint_refs'`).Scan(&triggers).Error).To(Succeed())
-			Expect(triggers).To(BeZero())
-			refs, err := legacyStore.ListByRefType(ctx, orgId, "git")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(refs).To(ConsistOf(And(HaveField("ResourceKey", key), HaveField("Fingerprint", BeNil()))))
-		})
-	})
-
-	Context("When managing OCI endpoint dependencies", func() {
-		const fleetName, deviceName = "fleet", "device"
-		const endpointType = model.DependencyRefTypeOCIEndpoint
-		list := func(orgID uuid.UUID, refType string) []model.DependencyRef {
-			refs, err := dependencyRefStore.ListByRefType(ctx, orgID, refType)
-			Expect(err).NotTo(HaveOccurred())
-			return refs
-		}
-		replaceEndpoints := func(orgID uuid.UUID, name string, endpoints ...model.OCIEndpointDependency) {
-			Expect(db.Transaction(func(tx *gorm.DB) error {
-				return dependencyrefstore.NewDependencyRefStore(tx, log).ReplaceOCIEndpointRefs(ctx, orgID, name, endpoints)
-			})).To(Succeed())
-		}
-
-		It("should replace only the requested dependency family, even with an empty set", func() {
-			ref := model.DependencyRef{RefType: "git", ResourceKey: "git:repo/main", DeviceName: lo.ToPtr(deviceName)}
-			Expect(dependencyRefStore.ReplaceByStandaloneDevice(ctx, orgId, deviceName, []model.DependencyRef{ref})).To(Succeed())
-			replaceEndpoints(orgId, deviceName, model.OCIEndpointDependency{Endpoint: "registry.example:5000", Fingerprint: "first"})
-			expectEndpoint := func(endpoint, fingerprint string) {
-				Expect(list(orgId, endpointType)).To(ConsistOf(And(
-					HaveField("ResourceKey", "oci-endpoint:"+endpoint), HaveField("DeviceName", lo.ToPtr(deviceName)),
-					HaveField("FleetName", lo.ToPtr("")), HaveField("Fingerprint", lo.ToPtr(fingerprint)),
-					HaveField("RepositoryName", BeNil()),
-				)))
-			}
-			expectEndpoint("registry.example:5000", "first")
-			Expect(dependencyRefStore.ReplaceByStandaloneDevice(ctx, orgId, deviceName, nil)).To(Succeed())
-			expectEndpoint("registry.example:5000", "first")
-			Expect(dependencyRefStore.ReplaceByStandaloneDevice(ctx, orgId, deviceName, []model.DependencyRef{ref})).To(Succeed())
-			replaceEndpoints(orgId, deviceName, model.OCIEndpointDependency{Endpoint: "new.example", Fingerprint: "second"})
-			expectEndpoint("new.example", "second")
-			Expect(list(orgId, "git")).To(HaveLen(1))
-			replaceEndpoints(orgId, deviceName)
-			Expect(list(orgId, endpointType)).To(BeEmpty())
-			Expect(list(orgId, "git")).To(HaveLen(1))
-		})
-
-		It("should preserve surviving devices' rows after fleet deletion and config cleanup", func() {
-			fleet := fleetstore.NewFleetStore(db, log)
-			_, err := fleet.Create(ctx, orgId, &domain.Fleet{Metadata: domain.ObjectMeta{Name: lo.ToPtr(fleetName)}})
-			Expect(err).NotTo(HaveOccurred())
-			_, err = deviceStore.Create(ctx, orgId, &domain.Device{Metadata: domain.ObjectMeta{
-				Name: lo.ToPtr(deviceName), Owner: lo.ToPtr("Fleet/" + fleetName),
-			}, Spec: &domain.DeviceSpec{}}, nil)
-			Expect(err).NotTo(HaveOccurred())
-			replaceEndpoints(orgId, deviceName, model.OCIEndpointDependency{Endpoint: "registry.example", Fingerprint: "current"})
-			before := list(orgId, endpointType)
-			Expect(before).To(HaveLen(1))
-			Expect(fleet.Delete(ctx, orgId, fleetName, nil)).To(Succeed())
-			Expect(dependencyRefStore.DeleteByFleet(ctx, orgId, fleetName)).To(Succeed())
-			Expect(dependencyRefStore.DeleteByDevice(ctx, orgId, deviceName)).To(Succeed())
-			Expect(list(orgId, endpointType)).To(Equal(before))
-		})
-
 	})
 
 	Context("When upserting and listing by ref type", func() {

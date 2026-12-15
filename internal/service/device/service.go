@@ -118,6 +118,4 @@ type SpecUpdateOptions struct {
 type RenderedDeviceOptions struct {
 	ExpectedGeneration *int64
 	CapabilityRecheck  bool
-	// OCIEndpointDependencies replaces the endpoint set on publication. Nil leaves it unchanged.
-	OCIEndpointDependencies *[]model.OCIEndpointDependency
 }

@@ -61,9 +61,3 @@ Device rendering checks the generation used to compute output inside the rendere
 mutation. If the generation changed, the write returns a conflict and preserves the
 current rendered output and validity conditions. Firmware-status-only events can reconcile
 a hold immediately; events that also change the spec still honor render preparation delays.
-
-A successful publication replaces the device's OCI endpoint dependencies in the same
-transaction. Each row fingerprints the Repository revisions for one normalized pull endpoint,
-including endpoints that produce no registry configuration resource. Device deletion removes
-its endpoint rows in the same transaction. Config reference replacement and fleet deletion
-leave the surviving devices' endpoint rows intact.

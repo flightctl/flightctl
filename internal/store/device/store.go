@@ -211,8 +211,6 @@ type DeviceMutation struct {
 	RepositoryRefs *[]string
 	// FleetDependencyRefs is committed atomically with the owner-checked device update.
 	FleetDependencyRefs *[]model.DependencyRef
-	// OCIEndpointDependencies is committed atomically with the rendered update.
-	OCIEndpointDependencies *[]model.OCIEndpointDependency
 }
 
 func (m *DeviceMutation) Resource() *domain.Device { return m.Device }
@@ -869,14 +867,8 @@ func (s *DeviceStore) replaceMutationReferences(ctx context.Context, orgID uuid.
 			return err
 		}
 	}
-	refs := dependencyrefstore.NewDependencyRefStore(s.getDB(ctx), s.log)
 	if mutation.FleetDependencyRefs != nil {
-		if err := refs.ReplaceFleetScopedDeviceRefs(ctx, orgID, name, *mutation.FleetDependencyRefs); err != nil {
-			return err
-		}
-	}
-	if mutation.OCIEndpointDependencies != nil {
-		return refs.ReplaceOCIEndpointRefs(ctx, orgID, name, *mutation.OCIEndpointDependencies)
+		return dependencyrefstore.NewDependencyRefStore(s.getDB(ctx), s.log).ReplaceFleetScopedDeviceRefs(ctx, orgID, name, *mutation.FleetDependencyRefs)
 	}
 	return nil
 }
@@ -927,7 +919,7 @@ func (s *DeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, 
 		},
 		PersistUpdate: func(ctx context.Context, orgId uuid.UUID, _ string, before *domain.Device, m store.ResourceMutation[domain.Device]) (bool, error) {
 			dm := m.(*DeviceMutation)
-			if dm.RepositoryRefs == nil && dm.FleetDependencyRefs == nil && dm.OCIEndpointDependencies == nil {
+			if dm.RepositoryRefs == nil && dm.FleetDependencyRefs == nil {
 				return s.update(ctx, orgId, before, dm.Device, dm.Rendered, dm.PreserveGeneration, cfg)
 			}
 			retry := false
@@ -1626,12 +1618,6 @@ func (s *DeviceStore) Delete(ctx context.Context, orgId uuid.UUID, name string, 
 			return store.ErrorFromGormError(result.Error)
 		}
 		rowsAffected = result.RowsAffected
-		if rowsAffected != 0 {
-			if err := innerTx.Where("org_id = ? AND device_name = ? AND ref_type = ?", orgId, name, model.DependencyRefTypeOCIEndpoint).
-				Delete(&model.DependencyRef{}).Error; err != nil {
-				return store.ErrorFromGormError(err)
-			}
-		}
 
 		// Delete associated enrollment requests
 		if err := innerTx.Unscoped().

@@ -22,6 +22,7 @@ import (
 	checkpointstore "github.com/flightctl/flightctl/internal/store/checkpoint"
 	dependencyrefstore "github.com/flightctl/flightctl/internal/store/dependencyref"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
+	"github.com/flightctl/flightctl/internal/store/deviceendpoint"
 	enrollmentapprovalpolicystore "github.com/flightctl/flightctl/internal/store/enrollmentapprovalpolicy"
 	enrollmenthooknotifysecretsstore "github.com/flightctl/flightctl/internal/store/enrollmenthooknotifysecrets"
 	enrollmenthookpolicystore "github.com/flightctl/flightctl/internal/store/enrollmenthookpolicy"
@@ -108,6 +109,9 @@ func runMainStoreMigrations(ctx context.Context, tx *gorm.DB, log logrus.FieldLo
 	}
 
 	if err := devicestore.NewDeviceStore(tx, log).InitialMigration(ctx); err != nil {
+		return err
+	}
+	if err := deviceendpoint.NewStore(tx).InitialMigration(ctx); err != nil {
 		return err
 	}
 	catalogStore, err := updatercatalogstore.NewStore(tx)

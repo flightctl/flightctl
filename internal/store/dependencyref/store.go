@@ -8,7 +8,6 @@ import (
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/store/storeutil"
 	"github.com/google/uuid"
-	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -25,8 +24,6 @@ type Store interface {
 	ReplaceByFleetDevice(ctx context.Context, orgID uuid.UUID, fleetName, deviceName string, refs []model.DependencyRef) error
 	ReplaceFleetScopedDeviceRefs(ctx context.Context, orgID uuid.UUID, deviceName string, refs []model.DependencyRef) error
 	ReplaceByStandaloneDevice(ctx context.Context, orgID uuid.UUID, deviceName string, refs []model.DependencyRef) error
-	// ReplaceOCIEndpointRefs replaces a device's endpoints in the caller's publication transaction.
-	ReplaceOCIEndpointRefs(ctx context.Context, orgID uuid.UUID, deviceName string, endpoints []model.OCIEndpointDependency) error
 	BulkUpsertDeviceRefs(ctx context.Context, orgID uuid.UUID, refs []model.DependencyRef) error
 	ListDueGitDependencies(ctx context.Context, orgID uuid.UUID, pollInterval time.Duration) ([]model.GitDependencyProbe, error)
 	ListDueHttpDependencies(ctx context.Context, orgID uuid.UUID, pollInterval time.Duration) ([]model.HttpDependencyProbe, error)
@@ -39,8 +36,6 @@ type DependencyRefStore struct {
 }
 
 var _ Store = (*DependencyRefStore)(nil)
-
-const ociEndpointKeyPrefix = model.DependencyRefTypeOCIEndpoint + ":"
 
 func NewDependencyRefStore(db *gorm.DB, log logrus.FieldLogger) Store {
 	return &DependencyRefStore{dbHandler: db, log: log}
@@ -83,11 +78,11 @@ func (s *DependencyRefStore) DeleteByFleet(ctx context.Context, orgID uuid.UUID,
 	return nil
 }
 
-// DeleteByDevice removes config dependency refs where device_name matches,
+// DeleteByDevice removes all dependency refs where device_name matches,
 // regardless of fleet_name. This handles both standalone refs and
 // fleet-rollout refs created for parameterized revisions.
 func (s *DependencyRefStore) DeleteByDevice(ctx context.Context, orgID uuid.UUID, deviceName string) error {
-	result := s.getDB(ctx).Where("org_id = ? AND device_name = ? AND ref_type <> ?", orgID, deviceName, model.DependencyRefTypeOCIEndpoint).Delete(&model.DependencyRef{})
+	result := s.getDB(ctx).Where("org_id = ? AND device_name = ?", orgID, deviceName).Delete(&model.DependencyRef{})
 	if result.Error != nil {
 		return storeutil.ErrorFromGormError(result.Error)
 	}
@@ -121,23 +116,10 @@ func (s *DependencyRefStore) ReplaceFleetScopedDeviceRefs(ctx context.Context, o
 	return s.transactionalReplace(ctx, orgID, "org_id = ? AND device_name = ? AND fleet_name <> ''", []interface{}{orgID, deviceName}, refs)
 }
 
-// ReplaceByStandaloneDevice atomically replaces config dependency refs for a
+// ReplaceByStandaloneDevice atomically replaces all dependency refs for a
 // standalone device (fleet_name = ”, device_name = deviceName).
 func (s *DependencyRefStore) ReplaceByStandaloneDevice(ctx context.Context, orgID uuid.UUID, deviceName string, refs []model.DependencyRef) error {
-	return s.transactionalReplace(ctx, orgID, "org_id = ? AND fleet_name = '' AND device_name = ? AND ref_type <> ?", []interface{}{orgID, deviceName, model.DependencyRefTypeOCIEndpoint}, refs)
-}
-
-func (s *DependencyRefStore) ReplaceOCIEndpointRefs(ctx context.Context, orgID uuid.UUID, deviceName string, endpoints []model.OCIEndpointDependency) error {
-	refs := make([]model.DependencyRef, 0, len(endpoints))
-	for _, endpoint := range endpoints {
-		refs = append(refs, model.DependencyRef{
-			ResourceKey: ociEndpointKeyPrefix + endpoint.Endpoint,
-			DeviceName:  &deviceName,
-			RefType:     model.DependencyRefTypeOCIEndpoint,
-			Fingerprint: lo.ToPtr(endpoint.Fingerprint),
-		})
-	}
-	return replaceRefs(s.getDB(ctx), orgID, "org_id = ? AND device_name = ? AND ref_type = ?", []interface{}{orgID, deviceName, model.DependencyRefTypeOCIEndpoint}, refs)
+	return s.transactionalReplace(ctx, orgID, "org_id = ? AND fleet_name = '' AND device_name = ?", []interface{}{orgID, deviceName}, refs)
 }
 
 // transactionalReplace atomically deletes rows matching the WHERE clause and
@@ -145,21 +127,20 @@ func (s *DependencyRefStore) ReplaceOCIEndpointRefs(ctx context.Context, orgID u
 // never see a partially empty set.
 func (s *DependencyRefStore) transactionalReplace(ctx context.Context, orgID uuid.UUID, where string, whereArgs []interface{}, refs []model.DependencyRef) error {
 	return s.getDB(ctx).Transaction(func(tx *gorm.DB) error {
-		return replaceRefs(tx, orgID, where, whereArgs, refs)
-	})
-}
-
-func replaceRefs(tx *gorm.DB, orgID uuid.UUID, where string, whereArgs []interface{}, refs []model.DependencyRef) error {
-	if err := tx.Where(where, whereArgs...).Delete(&model.DependencyRef{}).Error; err != nil {
-		return storeutil.ErrorFromGormError(err)
-	}
-	if len(refs) == 0 {
+		if err := tx.Where(where, whereArgs...).Delete(&model.DependencyRef{}).Error; err != nil {
+			return storeutil.ErrorFromGormError(err)
+		}
+		if len(refs) == 0 {
+			return nil
+		}
+		for i := range refs {
+			refs[i].OrgID = orgID
+		}
+		if err := tx.Create(&refs).Error; err != nil {
+			return storeutil.ErrorFromGormError(err)
+		}
 		return nil
-	}
-	for i := range refs {
-		refs[i].OrgID = orgID
-	}
-	return storeutil.ErrorFromGormError(tx.Create(&refs).Error)
+	})
 }
 
 // BulkUpsertDeviceRefs inserts device-level dependency refs, updating the

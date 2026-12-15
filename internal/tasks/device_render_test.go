@@ -27,7 +27,6 @@ import (
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/service/firmware"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
-	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/pkg/k8sclient"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -1664,8 +1663,6 @@ func TestRenderSpec_WhenCatalogItemRefItShouldResolveOsImageWithoutPersisting(t 
 	rendered, err := logic.RenderSpec(context.Background(), orgId, spec)
 	require.NoError(t, err)
 	assert.Equal(t, artifactUri+":"+containerRef, rendered.OsImage)
-	require.Len(t, rendered.ociEndpointDependencies, 1)
-	require.Equal(t, "quay.io", rendered.ociEndpointDependencies[0].Endpoint)
 }
 
 func TestRenderSpec_WhenHTTPConfigItShouldIncludeFetchedBodyWithoutPersisting(t *testing.T) {
@@ -1712,7 +1709,7 @@ func TestRenderDevice_SucceededGenerationSetsDeltaImageAndDeltaSize(t *testing.T
 	src := "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	tgt := "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	osImage := "quay.io/acme/os@" + tgt
-	deltaRef := "delta.example.com/acme/os@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	deltaRef := "quay.io/acme/os@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
 	size := int64(47185920)
 
 	orgId := uuid.New()
@@ -1733,13 +1730,10 @@ func TestRenderDevice_SucceededGenerationSetsDeltaImageAndDeltaSize(t *testing.T
 	mockDeviceSvc.EXPECT().GetDevice(gomock.Any(), orgId, deviceName).Return(device, statusOK)
 	mockDeviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
 	mockDeviceSvc.EXPECT().UpdateRenderedDevice(
-		gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), osImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, _, _, _, _, _ string, _ []domain.DependencySyncConfigRefStatus, _ bool, hints *deviceservice.RenderedOSHints, options ...deviceservice.RenderedDeviceOptions) domain.Status {
+		gomock.Any(), orgId, deviceName, gomock.Any(), gomock.Any(), "", gomock.Any(), osImage, gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, _, _, _, _, _ string, _ []domain.DependencySyncConfigRefStatus, _ bool, hints *deviceservice.RenderedOSHints, _ ...deviceservice.RenderedDeviceOptions) domain.Status {
 		require.NotNil(t, hints)
 		require.Equal(t, deltaRef, lo.FromPtr(hints.DeltaImage))
 		require.Equal(t, "45 MiB", lo.FromPtr(hints.DeltaSize))
-		require.Len(t, options, 1)
-		empty := registryconfig.EndpointFingerprintSet{}.ForEndpoint("quay.io")
-		require.Equal(t, []model.OCIEndpointDependency{{Endpoint: "delta.example.com", Fingerprint: empty}, {Endpoint: "quay.io", Fingerprint: empty}}, lo.FromPtr(options[0].OCIEndpointDependencies))
 		return statusOK
 	})
 
@@ -1757,7 +1751,21 @@ func TestRenderDevice_SucceededGenerationSetsDeltaImageAndDeltaSize(t *testing.T
 		},
 	}, &config.Config{})
 	require.NoError(t, err)
+	compositionCalls := 0
+	logic.WithRegistryConfigSnapshotFactory(func(id uuid.UUID, candidates []registryconfig.Candidate) (registryconfig.Composer, error) {
+		require.Equal(t, orgId, id)
+		return registryFixtureComposer(func(needs []registryconfig.PullNeed) (*registryconfig.Composition, error) {
+			compositionCalls++
+			require.ElementsMatch(t, []registryconfig.PullNeed{
+				{Reference: osImage, Consumer: registryconfig.ConsumerOS, User: "root", Destination: "os:root"},
+				{Reference: deltaRef, Consumer: registryconfig.ConsumerOS, User: "root", Destination: "os:root"},
+			}, needs)
+			return &registryconfig.Composition{}, nil
+		}), nil
+	})
+
 	require.NoError(t, logic.RenderDevice(context.Background(), orgId, event))
+	require.Equal(t, 1, compositionCalls)
 }
 
 func TestDeviceRender_NonDeviceKind(t *testing.T) {
@@ -1906,10 +1914,7 @@ func TestRenderDeviceRepositoryReferenceOutcomes(t *testing.T) {
 				if tt.outcome == firmware.RepositoryRefsStale {
 					renderStatus = domain.StatusConflict("device generation changed")
 				}
-				deps := []model.OCIEndpointDependency{{Endpoint: "quay.io", Fingerprint: registryconfig.EndpointFingerprintSet{}.ForEndpoint("quay.io")}}
-				devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), image, gomock.Any(), gomock.Any(), gomock.Any(), deviceservice.RenderedDeviceOptions{
-					ExpectedGeneration: &generation, OCIEndpointDependencies: &deps,
-				}).Return(renderStatus)
+				devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), image, gomock.Any(), gomock.Any(), gomock.Any(), deviceservice.RenderedDeviceOptions{ExpectedGeneration: &generation}).Return(renderStatus)
 			} else {
 				devices.EXPECT().SetDeviceServiceConditions(gomock.Any(), orgID, name, gomock.Any()).DoAndReturn(
 					func(_ context.Context, _ uuid.UUID, _ string, conditions []domain.Condition) domain.Status {

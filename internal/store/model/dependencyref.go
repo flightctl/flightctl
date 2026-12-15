@@ -158,23 +158,16 @@ func (StringArray) GormDataType() string {
 	return "text[]"
 }
 
-const DependencyRefTypeOCIEndpoint = "oci-endpoint"
-
-// OCIEndpointDependency records the Repository snapshot fingerprint for a normalized endpoint.
-type OCIEndpointDependency struct {
-	Endpoint    string
-	Fingerprint string
-}
-
-// DependencyRef maps a fleet or device to a configuration or registry dependency.
+// DependencyRef maps a fleet or device to an external dependency (git repo,
+// HTTP resource, or K8s secret). The sync controller reads these rows as a
+// polling work list (git/HTTP) and fan-out lookup (all types).
 type DependencyRef struct {
-	OrgID       uuid.UUID `gorm:"type:uuid;primaryKey;index:idx_dependency_refs_endpoint,priority:1"`
-	ResourceKey string    `gorm:"primaryKey;index:idx_dependency_refs_endpoint,priority:3"` // e.g. "git:repo/ref", "http:repo/path", "secret:ns/name"
+	OrgID       uuid.UUID `gorm:"type:uuid;primaryKey"`
+	ResourceKey string    `gorm:"primaryKey"` // e.g. "git:repo/ref", "http:repo/path", "secret:ns/name"
 	FleetName   *string   `gorm:"primaryKey;default:''"`
 	DeviceName  *string   `gorm:"primaryKey;default:''"`
 
-	RefType             string `gorm:"index:idx_dependency_refs_endpoint,priority:2"` // "git", "http", "secret", "oci-endpoint"
-	Fingerprint         *string
+	RefType             string // "git", "http", "secret"
 	RepositoryName      *string
 	Revision            *string
 	HTTPSuffix          *string

@@ -17,7 +17,6 @@ import (
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/registryconfig"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
-	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -212,8 +211,6 @@ func TestRegistryRenderAuthoredPrecedence(t *testing.T) {
 			rendered, err := logic.RenderSpec(context.Background(), org, spec)
 			require.NoError(t, err)
 			requireRenderedAuthFile(t, rendered.Config, tc.path, body)
-			require.Len(t, rendered.ociEndpointDependencies, 1)
-			require.Equal(t, "quay.io", rendered.ociEndpointDependencies[0].Endpoint)
 			if tc.suppressed {
 				require.Empty(t, rendered.ConfigResources)
 			} else {
@@ -307,9 +304,8 @@ func TestRegistryRenderComposerError(t *testing.T) {
 	org := uuid.New()
 	want := errors.New("credential ambiguity at quay.io: repositories a, b")
 	logic := registryRenderLogic(t, org, func([]registryconfig.PullNeed) (*registryconfig.Composition, error) { return nil, want })
-	rendered, err := logic.RenderSpec(context.Background(), org, &domain.DeviceSpec{Os: &domain.DeviceOsSpec{Image: "quay.io/os:v1"}})
+	_, err := logic.RenderSpec(context.Background(), org, &domain.DeviceSpec{Os: &domain.DeviceOsSpec{Image: "quay.io/os:v1"}})
 	require.ErrorIs(t, err, want)
-	require.Nil(t, rendered.ociEndpointDependencies)
 }
 
 func TestRegistryRenderNoNeeds(t *testing.T) {
@@ -317,34 +313,29 @@ func TestRegistryRenderNoNeeds(t *testing.T) {
 	result, err := logic.RenderSpec(context.Background(), uuid.New(), &domain.DeviceSpec{})
 	require.NoError(t, err)
 	require.Empty(t, result.ConfigResources)
-	require.NotNil(t, result.ociEndpointDependencies)
-	require.Empty(t, result.ociEndpointDependencies)
 }
 
 func TestRegistryRenderPaging(t *testing.T) {
 	org := uuid.New()
 	repo := repositoryservice.NewMockService(gomock.NewController(t))
-	disabled := func(name, registry string) domain.Repository {
-		r := domain.Repository{Metadata: domain.ObjectMeta{Name: &name, Generation: lo.ToPtr(int64(1))}}
-		require.NoError(t, r.Spec.FromOciRepoSpec(domain.OciRepoSpec{Registry: registry, DevicePullAccess: lo.ToPtr(false)}))
-		return r
-	}
-	a, b := disabled("a", "registry-1.docker.io"), disabled("b", "index.docker.io")
 	next := "next"
 	gomock.InOrder(
-		repo.EXPECT().ListRepositories(gomock.Any(), org, domain.ListRepositoriesParams{}).Return(&domain.RepositoryList{Items: []domain.Repository{a}, Metadata: domain.ListMeta{Continue: &next}}, domain.StatusOK()),
-		repo.EXPECT().ListRepositories(gomock.Any(), org, domain.ListRepositoriesParams{Continue: &next}).Return(&domain.RepositoryList{Items: []domain.Repository{b}}, domain.StatusOK()),
+		repo.EXPECT().ListRepositories(gomock.Any(), org, domain.ListRepositoriesParams{}).Return(&domain.RepositoryList{Items: []domain.Repository{{Metadata: domain.ObjectMeta{Name: lo.ToPtr("a")}}}, Metadata: domain.ListMeta{Continue: &next}}, domain.StatusOK()),
+		repo.EXPECT().ListRepositories(gomock.Any(), org, domain.ListRepositoriesParams{Continue: &next}).Return(&domain.RepositoryList{Items: []domain.Repository{{Metadata: domain.ObjectMeta{Name: lo.ToPtr("b")}}}}, domain.StatusOK()),
 	)
-	logic := NewDeviceRenderLogic(logrus.New(), nil, repo, nil, nil, newTestKVStore(), &config.Config{})
-	spec := registrySpec(t, `{"os":{"image":"docker.io/team/os:v1"},"applications":[{"name":"app","appType":"container","image":"registry-1.docker.io/team/app:v1","volumes":[{"name":"data","image":{"reference":"quay.io/team/data:v1"}}]},{"name":"compose","appType":"compose","inline":[{"path":"docker-compose.yaml","content":"services:\n  app:\n    image: registry.example:5000/team/app:v1\n"}]}]}`)
-	rendered, err := logic.RenderSpec(t.Context(), org, spec)
+	called := 0
+	logic := NewDeviceRenderLogic(logrus.New(), nil, repo, nil, nil, newTestKVStore(), &config.Config{}).WithRegistryConfigSnapshotFactory(func(id uuid.UUID, candidates []registryconfig.Candidate) (registryconfig.Composer, error) {
+		called++
+		require.Equal(t, org, id)
+		require.Len(t, candidates, 2)
+		for _, c := range candidates {
+			require.Equal(t, org, c.OrganizationID)
+		}
+		return registryFixtureComposer(func([]registryconfig.PullNeed) (*registryconfig.Composition, error) {
+			return &registryconfig.Composition{}, nil
+		}), nil
+	})
+	_, err := logic.RenderSpec(context.Background(), org, &domain.DeviceSpec{Os: &domain.DeviceOsSpec{Image: "quay.io/os:v1"}})
 	require.NoError(t, err)
-	require.Empty(t, rendered.ConfigResources)
-	fingerprints, err := registryconfig.EndpointFingerprints(org, []registryconfig.Candidate{{OrganizationID: org, Repository: a}, {OrganizationID: org, Repository: b}})
-	require.NoError(t, err)
-	require.Equal(t, []model.OCIEndpointDependency{
-		{Endpoint: "docker.io", Fingerprint: fingerprints.ForEndpoint("docker.io")},
-		{Endpoint: "quay.io", Fingerprint: fingerprints.ForEndpoint("quay.io")},
-		{Endpoint: "registry.example:5000", Fingerprint: fingerprints.ForEndpoint("registry.example:5000")},
-	}, rendered.ociEndpointDependencies)
+	require.Equal(t, 1, called)
 }

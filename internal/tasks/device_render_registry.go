@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -20,7 +19,6 @@ import (
 	"github.com/flightctl/flightctl/internal/registryconfig"
 	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
-	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/samber/lo"
 )
 
@@ -91,18 +89,20 @@ func (needs *registryPullNeeds) volumes(entries *[]api.ApplicationVolume, consum
 	return nil
 }
 
-func (t *deviceRenderState) collectRegistryPullNeeds(apps []domain.ApplicationProviderSpec, osImage, osDeltaImage string) ([]registryconfig.PullNeed, error) {
+func (t *deviceRenderState) collectRegistryPullNeeds(apps []domain.ApplicationProviderSpec, osImage, osDeltaImage string, directOnly bool) ([]registryconfig.PullNeed, error) {
 	var needs registryPullNeeds
+	needs.add(osImage, registryconfig.ConsumerOS, api.RootUsername.String())
+	needs.add(osDeltaImage, registryconfig.ConsumerOS, api.RootUsername.String())
 	for _, app := range apps {
 		kind, err := app.GetAppType()
 		if err != nil {
-			return nil, errors.New("decoding registry application type")
+			return needs, errors.New("decoding registry application type")
 		}
 		switch kind {
 		case api.AppTypeContainer:
 			spec, err := app.AsContainerApplication()
 			if err != nil {
-				return nil, errors.New("decoding container registry needs")
+				return needs, errors.New("decoding container registry needs")
 			}
 			user := spec.RunAsWithDefault().String()
 			if err := needs.image(&spec, registryconfig.ConsumerContainer, user); err != nil {
@@ -114,7 +114,7 @@ func (t *deviceRenderState) collectRegistryPullNeeds(apps []domain.ApplicationPr
 		case api.AppTypeCompose:
 			spec, err := app.AsComposeApplication()
 			if err != nil {
-				return nil, errors.New("decoding Compose registry needs")
+				return needs, errors.New("decoding Compose registry needs")
 			}
 			user := spec.RunAsWithDefault().String()
 			if err := needs.image(&spec, registryconfig.ConsumerContainer, user); err != nil {
@@ -123,14 +123,15 @@ func (t *deviceRenderState) collectRegistryPullNeeds(apps []domain.ApplicationPr
 			if err := needs.volumes(spec.Volumes, registryconfig.ConsumerContainer, user); err != nil {
 				return nil, err
 			}
-			if spec.Type() == api.InlineApplicationProviderType {
+			if !directOnly && spec.Type() == api.InlineApplicationProviderType {
 				inline, err := spec.AsInlineApplicationProviderSpec()
 				if err != nil {
-					return nil, errors.New("decoding inline Compose registry needs")
+					return needs, errors.New("decoding inline Compose registry needs")
 				}
 				needs.hints(inline.DeltaImages, registryconfig.ConsumerContainer, user)
 				parsed, err := appspec.ParseComposeFromSpec(inline.Inline)
 				if err != nil {
+					t.endpointDiscoveryIncomplete = true
 					t.log.WithField("application", lo.FromPtr(spec.Name)).Warn("Inline Compose registry discovery is incomplete; retaining known references")
 				} else {
 					for _, service := range parsed.Services {
@@ -141,7 +142,7 @@ func (t *deviceRenderState) collectRegistryPullNeeds(apps []domain.ApplicationPr
 		case api.AppTypeQuadlet:
 			spec, err := app.AsQuadletApplication()
 			if err != nil {
-				return nil, errors.New("decoding Quadlet registry needs")
+				return needs, errors.New("decoding Quadlet registry needs")
 			}
 			user := spec.RunAsWithDefault().String()
 			if err := needs.image(&spec, registryconfig.ConsumerContainer, user); err != nil {
@@ -150,14 +151,15 @@ func (t *deviceRenderState) collectRegistryPullNeeds(apps []domain.ApplicationPr
 			if err := needs.volumes(spec.Volumes, registryconfig.ConsumerContainer, user); err != nil {
 				return nil, err
 			}
-			if spec.Type() == api.InlineApplicationProviderType {
+			if !directOnly && spec.Type() == api.InlineApplicationProviderType {
 				inline, err := spec.AsInlineApplicationProviderSpec()
 				if err != nil {
-					return nil, errors.New("decoding inline Quadlet registry needs")
+					return needs, errors.New("decoding inline Quadlet registry needs")
 				}
 				needs.hints(inline.DeltaImages, registryconfig.ConsumerContainer, user)
 				refs, err := appspec.ParseQuadletImageReferencesFromSpec(inline.Inline)
 				if err != nil {
+					t.endpointDiscoveryIncomplete = true
 					t.log.WithField("application", lo.FromPtr(spec.Name)).Warn("Inline Quadlet registry discovery is incomplete; retaining known references")
 				} else {
 					for _, ref := range refs {
@@ -168,17 +170,17 @@ func (t *deviceRenderState) collectRegistryPullNeeds(apps []domain.ApplicationPr
 		case api.AppTypeHelm:
 			spec, err := app.AsHelmApplication()
 			if err != nil {
-				return nil, errors.New("decoding Helm registry needs")
+				return needs, errors.New("decoding Helm registry needs")
 			}
 			if err := needs.image(&spec, registryconfig.ConsumerHelmChart, api.RootUsername.String()); err != nil {
 				return nil, err
 			}
 		default:
-			return nil, fmt.Errorf("unsupported rendered registry consumer %q", kind)
+			if !directOnly {
+				return needs, fmt.Errorf("unsupported rendered registry consumer %q", kind)
+			}
 		}
 	}
-	needs.add(osImage, registryconfig.ConsumerOS, api.RootUsername.String())
-	needs.add(osDeltaImage, registryconfig.ConsumerOS, api.RootUsername.String())
 	slices.SortFunc(needs, func(a, b registryconfig.PullNeed) int {
 		return cmp.Or(cmp.Compare(a.Reference, b.Reference), cmp.Compare(a.Consumer, b.Consumer), cmp.Compare(a.User, b.User), cmp.Compare(a.Destination, b.Destination))
 	})
@@ -218,6 +220,17 @@ func (t *deviceRenderState) renderRegistryConfigResources(ctx context.Context, r
 			return errors.New("decoding registry applications")
 		}
 	}
+	deltaImage := ""
+	if osHints != nil {
+		deltaImage = lo.FromPtr(osHints.DeltaImage)
+	}
+	needs, discoveryErr := t.collectRegistryPullNeeds(apps, rendered.OsImage, deltaImage, false)
+	if err := t.recordRegistryEndpoints(ctx, needs, discoveryErr == nil); err != nil {
+		return errors.Join(discoveryErr, err)
+	}
+	if discoveryErr != nil {
+		return discoveryErr
+	}
 	var providers []domain.ConfigProviderSpec
 	if len(rendered.Config) > 0 {
 		if err := json.Unmarshal(rendered.Config, &providers); err != nil {
@@ -234,16 +247,7 @@ func (t *deviceRenderState) renderRegistryConfigResources(ctx context.Context, r
 			authored[filepath.Clean(file.Path)] = true
 		}
 	}
-	deltaImage := ""
-	if osHints != nil {
-		deltaImage = lo.FromPtr(osHints.DeltaImage)
-	}
-	needs, err := t.collectRegistryPullNeeds(apps, rendered.OsImage, deltaImage)
-	if err != nil {
-		return err
-	}
 	if len(needs) == 0 {
-		rendered.ociEndpointDependencies = []model.OCIEndpointDependency{}
 		return nil
 	}
 	for i := range needs {
@@ -272,35 +276,15 @@ func (t *deviceRenderState) renderRegistryConfigResources(ctx context.Context, r
 	if err != nil {
 		return err
 	}
-	fingerprints, err := registryconfig.EndpointFingerprints(t.orgId, candidates)
-	if err != nil {
-		return err
-	}
 	resources, err := registryConfigResources(ctx, composition, authored)
 	if err != nil {
 		return err
 	}
-	if len(resources) != 0 {
-		rendered.ConfigResources, err = json.Marshal(resources)
-		if err != nil {
-			return err
-		}
+	if len(resources) == 0 {
+		return nil
 	}
-	rendered.ociEndpointDependencies = registryEndpointDependencies(composition.Selections, fingerprints)
-	return nil
-}
-
-func registryEndpointDependencies(selections []registryconfig.Selection, fingerprints registryconfig.EndpointFingerprintSet) []model.OCIEndpointDependency {
-	// Selections include needs that produce no configuration resource.
-	endpoints := make(map[string]struct{})
-	for _, selection := range selections {
-		endpoints[selection.Registry] = struct{}{}
-	}
-	dependencies := make([]model.OCIEndpointDependency, 0, len(endpoints))
-	for _, endpoint := range slices.Sorted(maps.Keys(endpoints)) {
-		dependencies = append(dependencies, model.OCIEndpointDependency{Endpoint: endpoint, Fingerprint: fingerprints.ForEndpoint(endpoint)})
-	}
-	return dependencies
+	rendered.ConfigResources, err = json.Marshal(resources)
+	return err
 }
 
 func registryConfigResources(ctx context.Context, composition *registryconfig.Composition, files registryAuthoredFiles) ([]domain.ConfigResource, error) {

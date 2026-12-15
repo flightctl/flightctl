@@ -8,6 +8,12 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 )
 
+// PullEndpoint returns the registry key used by both discovery and composition.
+func PullEndpoint(need PullNeed) (string, error) {
+	registry, _, err := parseNeed(need)
+	return registry, err
+}
+
 func parseNeed(need PullNeed) (registry, path string, err error) {
 	raw := need.Reference
 	switch need.Consumer {
