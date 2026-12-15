@@ -132,6 +132,10 @@ To revoke an issued enrollment credential, run:
 flightctl revoke csr/<name> --reason "<reason>"
 ```
 
+The command reports how many devices use the credential and asks for confirmation
+before revoking it. If the number does not match what you expect, answer `N` to
+cancel. Use `--yes` to skip the prompt in scripts and automation.
+
 Revocation has the following consequences:
 
 - Blocks new enrollment with the credential.

@@ -201,8 +201,8 @@ Revoke an issued enrollment credential.
 ### Synopsis
 
 ```shell
-flightctl revoke TYPE/NAME --reason <reason>
-flightctl revoke TYPE NAME --reason <reason>
+flightctl revoke TYPE/NAME --reason <reason> [--yes]
+flightctl revoke TYPE NAME --reason <reason> [--yes]
 ```
 
 ### Arguments
@@ -213,8 +213,13 @@ flightctl revoke TYPE NAME --reason <reason>
 ### Flags
 
 * `-r, --reason <reason>` - Required security reason for the revocation. The reason must be 1 to 1024 characters.
+* `-y, --yes` - Skip the confirmation prompt. Use this in scripts and automation.
 
 ### Description
+
+Before revoking, the command reports how many devices use the credential and asks
+for confirmation. This gives you a chance to catch a mistyped credential name: if
+the reported number does not match the expected scope, answer `N` to cancel.
 
 Revocation blocks new enrollment with the credential. Before the command returns
 success, Flight Control disables the enabled `EnrollmentApprovalPolicy` resources
@@ -234,6 +239,9 @@ flightctl revoke csr/my-enrollment-credential --reason "device compromised"
 
 # Use the type and name as separate arguments
 flightctl revoke certificatesigningrequest my-enrollment-credential --reason "device compromised"
+
+# Skip the confirmation prompt, for example in automation
+flightctl revoke csr/my-enrollment-credential --reason "device compromised" --yes
 ```
 
 ### Exit Status

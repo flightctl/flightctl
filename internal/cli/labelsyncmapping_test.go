@@ -26,6 +26,8 @@ type recordingHTTPClient struct {
 	bodies   []string
 	// response supplies the reply for every call.
 	response func() *http.Response
+	// responseFor, when set, supplies a reply based on the request.
+	responseFor func(*http.Request) *http.Response
 }
 
 func (r *recordingHTTPClient) Do(req *http.Request) (*http.Response, error) {
@@ -40,6 +42,9 @@ func (r *recordingHTTPClient) Do(req *http.Request) (*http.Response, error) {
 	r.requests = append(r.requests, req)
 	r.bodies = append(r.bodies, body)
 
+	if r.responseFor != nil {
+		return r.responseFor(req), nil
+	}
 	return r.response(), nil
 }
 
@@ -62,6 +67,18 @@ func newRecordingClient(t *testing.T, statusCode int, payload interface{}) (*cli
 	rec := &recordingHTTPClient{
 		response: func() *http.Response { return jsonResponse(t, statusCode, payload) },
 	}
+	apiClient, err := apiclient.NewClientWithResponses("http://example.com", apiclient.WithHTTPClient(rec))
+	require.NoError(t, err)
+
+	return client.NewTestClient(apiClient), rec
+}
+
+// newRecordingClientFunc builds a client whose response depends on the request,
+// for commands that issue more than one API call.
+func newRecordingClientFunc(t *testing.T, responseFor func(*http.Request) *http.Response) (*client.Client, *recordingHTTPClient) {
+	t.Helper()
+
+	rec := &recordingHTTPClient{responseFor: responseFor}
 	apiClient, err := apiclient.NewClientWithResponses("http://example.com", apiclient.WithHTTPClient(rec))
 	require.NoError(t, err)
 

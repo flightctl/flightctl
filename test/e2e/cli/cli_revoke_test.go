@@ -102,12 +102,19 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 		Expect(out).To(ContainSubstring("kind must be certificatesigningrequest"))
 
 		By("reporting a missing CSR")
-		out, err = harness.CLI("revoke", "csr/does-not-exist", "--reason", revokeReason)
+		out, err = harness.CLI("revoke", "csr/does-not-exist", "--reason", revokeReason, "--yes")
 		Expect(err).To(HaveOccurred())
 		Expect(out).To(ContainSubstring("404"))
 
+		By("cancelling the revocation when the confirmation is declined")
+		out, err = harness.CLIWithStdin("n\n", "revoke", fmt.Sprintf("csr/%s", csrName), "--reason", revokeReason)
+		Expect(err).To(HaveOccurred())
+		Expect(out).To(ContainSubstring("would not flag any devices"))
+		Expect(out).To(ContainSubstring("(y/N): "))
+		Expect(out).To(ContainSubstring("cancelled"))
+
 		By("revoking the credential")
-		out, err = harness.CLI("revoke", fmt.Sprintf("csr/%s", csrName), "--reason", revokeReason)
+		out, err = harness.CLI("revoke", fmt.Sprintf("csr/%s", csrName), "--reason", revokeReason, "--yes")
 		Expect(err).NotTo(HaveOccurred(), out)
 		Expect(out).To(ContainSubstring(fmt.Sprintf("Revoked certificate signing request %q", csrName)))
 
@@ -150,7 +157,7 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 		}, TIMEOUT, POLLING).Should(BeTrue())
 
 		By("accepting a repeated revocation without changing the original state")
-		out, err = harness.CLI("revoke", fmt.Sprintf("csr/%s", csrName), "--reason", "different reason")
+		out, err = harness.CLI("revoke", fmt.Sprintf("csr/%s", csrName), "--reason", "different reason", "--yes")
 		Expect(err).NotTo(HaveOccurred(), out)
 		resp, err := harness.Client.GetCertificateSigningRequestWithResponse(harness.Context, csrName)
 		Expect(err).NotTo(HaveOccurred())
@@ -184,9 +191,11 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 		simulators = append(simulators, startRevocationSimulator(harness, testID, configPath, 1))
 		pendingER := waitForSimulatorEnrollmentRequest(harness, testID, 1)
 
-		By("revoking the enrollment credential")
-		out, err := harness.CLI("revoke", fmt.Sprintf("csr/%s", csrName), "--reason", revokeReason)
+		By("revoking the enrollment credential after confirming the reported device count")
+		out, err := harness.CLIWithStdin("y\n", "revoke", fmt.Sprintf("csr/%s", csrName), "--reason", revokeReason)
 		Expect(err).NotTo(HaveOccurred(), out)
+		Expect(out).To(ContainSubstring("would flag 1 device that uses it"))
+		Expect(out).To(ContainSubstring(fmt.Sprintf("Revoked certificate signing request %q", csrName)))
 
 		By("denying the pending enrollment request")
 		Eventually(func() error {

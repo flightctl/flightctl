@@ -3,7 +3,9 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"strings"
 	"unicode/utf8"
 
@@ -13,11 +15,15 @@ import (
 	"github.com/spf13/pflag"
 )
 
-const maxRevocationReasonCharacters = 1024
+const (
+	maxRevocationReasonCharacters       = 1024
+	revokeDeviceCountPageSize     int32 = 1000
+)
 
 type RevokeOptions struct {
 	GlobalOptions
 	Reason string
+	Yes    bool
 }
 
 func DefaultRevokeOptions() *RevokeOptions {
@@ -33,14 +39,18 @@ func NewCmdRevoke() *cobra.Command {
 		Short: "Revoke an issued enrollment credential.",
 		Long: `Revoke an issued enrollment credential.
 
-Revocation blocks new enrollment with the credential, denies pending Enrollment Requests
-bound to it, and flags devices admitted with it. It does not evict devices or stop
-management certificate renewal.`,
+Before revoking, the command reports how many devices use the credential and asks
+for confirmation. Revocation blocks new enrollment with the credential, denies
+pending Enrollment Requests bound to it, and flags devices admitted with it. It
+does not evict devices or stop management certificate renewal.`,
 		Example: `  # Revoke an enrollment credential CSR
   flightctl revoke csr/my-enrollment-credential --reason "device compromised"
 
   # Use the type and name as separate arguments
-  flightctl revoke certificatesigningrequest my-enrollment-credential --reason "device compromised"`,
+  flightctl revoke certificatesigningrequest my-enrollment-credential --reason "device compromised"
+
+  # Skip the confirmation prompt, for example in automation
+  flightctl revoke csr/my-enrollment-credential --reason "device compromised" --yes`,
 		Args: cobra.RangeArgs(1, 2),
 		ValidArgsFunction: KindNameAutocomplete{
 			Options:            o,
@@ -69,6 +79,7 @@ management certificate renewal.`,
 func (o *RevokeOptions) Bind(fs *pflag.FlagSet) {
 	o.GlobalOptions.Bind(fs)
 	fs.StringVarP(&o.Reason, "reason", "r", o.Reason, "Security reason for revoking the enrollment credential.")
+	fs.BoolVarP(&o.Yes, "yes", "y", o.Yes, "Skip the confirmation prompt")
 }
 
 func (o *RevokeOptions) Complete(cmd *cobra.Command, args []string) error {
@@ -119,7 +130,72 @@ func (o *RevokeOptions) Run(ctx context.Context, args []string) error {
 		return err
 	}
 
-	return o.revoke(ctx, c.ClientWithResponses, name)
+	return o.revokeWithConfirmation(ctx, c.ClientWithResponses, name, os.Stdin, os.Stderr)
+}
+
+// revokeWithConfirmation asks the user to confirm the revocation after reporting
+// how many devices use the credential, unless --yes skips the prompt.
+func (o *RevokeOptions) revokeWithConfirmation(ctx context.Context, c *apiclient.ClientWithResponses, name string, in io.Reader, out io.Writer) error {
+	if !o.Yes {
+		affectedDevices, err := countDevicesUsingEnrollmentCredential(ctx, c, name)
+		if err != nil {
+			return err
+		}
+		if err := confirmWithIO(revokeConfirmPrompt(name, affectedDevices), false, in, out); err != nil {
+			return err
+		}
+	}
+	return o.revoke(ctx, c, name)
+}
+
+// countDevicesUsingEnrollmentCredential returns the number of devices whose
+// enrollment request references the given credential, following server-side
+// pagination.
+func countDevicesUsingEnrollmentCredential(ctx context.Context, c *apiclient.ClientWithResponses, name string) (int, error) {
+	selector := fmt.Sprintf("enrollmentCertificateName=%s", name)
+	limit := revokeDeviceCountPageSize
+	var count int
+	var continueToken *string
+
+	for {
+		params := api.ListDevicesParams{
+			FieldSelector: &selector,
+			Limit:         &limit,
+			Continue:      continueToken,
+		}
+		response, err := c.ListDevicesWithResponse(ctx, &params)
+		if err != nil {
+			return 0, fmt.Errorf("counting devices that use enrollment credential %s: %w", name, err)
+		}
+		if response.StatusCode() != http.StatusOK {
+			return 0, &CLIError{
+				Context: fmt.Sprintf("counting devices that use enrollment credential %s: failed", name),
+				Err:     &APIError{Status: ParseStatusFromBody(response.Body)},
+			}
+		}
+		if response.JSON200 == nil {
+			return 0, fmt.Errorf("counting devices that use enrollment credential %s: empty response", name)
+		}
+
+		count += len(response.JSON200.Items)
+		if response.JSON200.Metadata.Continue == nil || *response.JSON200.Metadata.Continue == "" {
+			return count, nil
+		}
+		continueToken = response.JSON200.Metadata.Continue
+	}
+}
+
+// revokeConfirmPrompt describes the blast radius of the revocation so the user
+// can catch a mistyped credential name before continuing.
+func revokeConfirmPrompt(name string, devices int) string {
+	switch devices {
+	case 0:
+		return fmt.Sprintf("Revoking enrollment credential %q would not flag any devices. Are you sure you want to continue?", name)
+	case 1:
+		return fmt.Sprintf("Revoking enrollment credential %q would flag 1 device that uses it. Are you sure you want to continue?", name)
+	default:
+		return fmt.Sprintf("Revoking enrollment credential %q would flag %d devices that use it. Are you sure you want to continue?", name, devices)
+	}
 }
 
 func (o *RevokeOptions) revoke(ctx context.Context, c *apiclient.ClientWithResponses, name string) error {
