@@ -23,6 +23,7 @@ import (
 	certificatesigningrequestservice "github.com/flightctl/flightctl/internal/service/certificatesigningrequest"
 	dependencyrefservice "github.com/flightctl/flightctl/internal/service/dependencyref"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
+	deviceendpointservice "github.com/flightctl/flightctl/internal/service/deviceendpoint"
 	enrollmenthookpolicyservice "github.com/flightctl/flightctl/internal/service/enrollmenthookpolicy"
 	enrollmentrequestservice "github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
@@ -238,16 +239,23 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 
-	deviceRenderer.WithDeviceEndpointRecorder(deviceendpoint.NewStore(s.db))
+	endpointStore := deviceendpoint.NewStore(s.db)
+	deviceRenderer.WithDeviceEndpointRecorder(endpointStore)
+	endpointSvc, err := deviceendpointservice.NewServiceHandler(endpointStore)
+	if err != nil {
+		return err
+	}
 
 	if err = tasks.LaunchConsumers(ctx, s.queuesProvider, tasks.TaskConsumer{
 		FleetSvc:             fleetSvc,
 		TemplateversionSvc:   templateVersionSvc,
 		DeviceSvc:            deviceSvc,
+		DeviceEndpointSvc:    deviceendpointservice.WrapWithTracing(endpointSvc),
 		DependencyrefSvc:     dependencyrefSvc,
 		RepositorySvc:        repositorySvc,
 		CatalogSvc:           catalogSvc,
 		EventSvc:             eventSvc,
+		EventDelivery:        eventsSvc,
 		EnrollmentRequestSvc: enrollmentRequestSvc,
 		CSRService:           csrSvc,
 		NotifySecretsStore:   notifySecretsStore,
