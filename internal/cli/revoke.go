@@ -199,50 +199,71 @@ func verifyRevocationTarget(ctx context.Context, c *apiclient.ClientWithResponse
 // enrollment request references the given credential. The server reports how
 // many items follow the returned page, so asking for one item and adding
 // remainingItemCount gives the exact total without downloading every device.
+// Older or filtered responses may omit that count; in that case, follow the
+// continuation token within the same request timeout.
 func countDevicesUsingEnrollmentCredential(ctx context.Context, c *apiclient.ClientWithResponses, name string) (int64, error) {
 	selector := fmt.Sprintf("enrollmentCertificateName=%s", name)
 	limit := int32(1)
-	response, err := c.ListDevicesWithResponse(ctx, &api.ListDevicesParams{
+	page, err := listDevicesForRevocationCount(ctx, c, name, &api.ListDevicesParams{
 		FieldSelector: &selector,
 		Limit:         &limit,
 	})
 	if err != nil {
-		return 0, fmt.Errorf("counting devices that use enrollment credential %s: %w", name, err)
+		return 0, err
+	}
+
+	count := int64(len(page.Items))
+	continueToken := page.Metadata.Continue
+	if continueToken == nil || *continueToken == "" {
+		return count, nil
+	}
+	if remaining := page.Metadata.RemainingItemCount; remaining != nil && *remaining > 0 {
+		return count + *remaining, nil
+	}
+
+	limit = int32(maxRequestLimit)
+	for continueToken != nil && *continueToken != "" {
+		page, err := listDevicesForRevocationCount(ctx, c, name, &api.ListDevicesParams{
+			FieldSelector: &selector,
+			Limit:         &limit,
+			Continue:      continueToken,
+		})
+		if err != nil {
+			return 0, err
+		}
+		count += int64(len(page.Items))
+		continueToken = page.Metadata.Continue
+	}
+	return count, nil
+}
+
+func listDevicesForRevocationCount(ctx context.Context, c *apiclient.ClientWithResponses, name string, params *api.ListDevicesParams) (*api.DeviceList, error) {
+	response, err := c.ListDevicesWithResponse(ctx, params)
+	if err != nil {
+		return nil, fmt.Errorf("counting devices that use enrollment credential %s: %w", name, err)
 	}
 	if response.StatusCode() != http.StatusOK {
-		return 0, &CLIError{
+		return nil, &CLIError{
 			Context: fmt.Sprintf("counting devices that use enrollment credential %s: failed", name),
 			Err:     &APIError{Status: ParseStatusFromBody(response.Body)},
 		}
 	}
 	if response.JSON200 == nil {
-		return 0, fmt.Errorf("counting devices that use enrollment credential %s: empty response", name)
+		return nil, fmt.Errorf("counting devices that use enrollment credential %s: empty response", name)
 	}
-
-	remaining := response.JSON200.Metadata.RemainingItemCount
-	if continueToken := response.JSON200.Metadata.Continue; continueToken != nil && *continueToken != "" {
-		if remaining == nil || *remaining <= 0 {
-			return 0, fmt.Errorf("counting devices that use enrollment credential %s: incomplete pagination metadata", name)
-		}
-	}
-
-	count := int64(len(response.JSON200.Items))
-	if remaining != nil {
-		count += *remaining
-	}
-	return count, nil
+	return response.JSON200, nil
 }
 
-// revokeConfirmPrompt describes the blast radius of the revocation so the user
-// can catch a mistyped credential name before continuing.
+// revokeConfirmPrompt describes the credential's current device association so
+// the user can catch a mistyped credential name before continuing.
 func revokeConfirmPrompt(name string, devices int64) string {
 	switch devices {
 	case 0:
-		return fmt.Sprintf("Revoking enrollment credential %q would not flag any devices. Are you sure you want to continue?", name)
+		return fmt.Sprintf("Enrollment credential %q is not currently associated with any devices. Are you sure you want to continue?", name)
 	case 1:
-		return fmt.Sprintf("Revoking enrollment credential %q would flag 1 device that uses it. Are you sure you want to continue?", name)
+		return fmt.Sprintf("Enrollment credential %q is currently associated with 1 device. Are you sure you want to continue?", name)
 	default:
-		return fmt.Sprintf("Revoking enrollment credential %q would flag %d devices that use it. Are you sure you want to continue?", name, devices)
+		return fmt.Sprintf("Enrollment credential %q is currently associated with %d devices. Are you sure you want to continue?", name, devices)
 	}
 }
 

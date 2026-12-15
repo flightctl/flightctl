@@ -110,7 +110,7 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 		By("cancelling the revocation when the confirmation is declined")
 		out, err = harness.CLIWithStdin("n\n", "revoke", fmt.Sprintf("csr/%s", csrName), "--reason", revokeReason)
 		Expect(err).To(HaveOccurred())
-		Expect(out).To(ContainSubstring("would not flag any devices"))
+		Expect(out).To(ContainSubstring("is not currently associated with any devices"))
 		Expect(out).To(ContainSubstring("(y/N): "))
 		Expect(out).To(ContainSubstring("cancelled"))
 		cancelledResp, err := harness.Client.GetCertificateSigningRequestWithResponse(harness.Context, csrName)
@@ -205,7 +205,7 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 		By("revoking the enrollment credential after confirming the reported device count")
 		out, err := harness.CLIWithStdin("y\n", "revoke", fmt.Sprintf("csr/%s", csrName), "--reason", revokeReason)
 		Expect(err).NotTo(HaveOccurred(), out)
-		Expect(out).To(ContainSubstring("would flag 1 device that uses it"))
+		Expect(out).To(ContainSubstring("is currently associated with 1 device"))
 		Expect(out).To(ContainSubstring(fmt.Sprintf("Revoked certificate signing request %q", csrName)))
 
 		By("denying the pending enrollment request")

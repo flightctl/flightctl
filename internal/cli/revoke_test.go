@@ -194,17 +194,17 @@ func TestRevokeConfirmPrompt(t *testing.T) {
 		{
 			name:     "When no devices use the credential it should say so",
 			devices:  0,
-			expected: `Revoking enrollment credential "credential-a" would not flag any devices. Are you sure you want to continue?`,
+			expected: `Enrollment credential "credential-a" is not currently associated with any devices. Are you sure you want to continue?`,
 		},
 		{
 			name:     "When one device uses the credential it should use the singular",
 			devices:  1,
-			expected: `Revoking enrollment credential "credential-a" would flag 1 device that uses it. Are you sure you want to continue?`,
+			expected: `Enrollment credential "credential-a" is currently associated with 1 device. Are you sure you want to continue?`,
 		},
 		{
 			name:     "When multiple devices use the credential it should report the count",
 			devices:  178,
-			expected: `Revoking enrollment credential "credential-a" would flag 178 devices that use it. Are you sure you want to continue?`,
+			expected: `Enrollment credential "credential-a" is currently associated with 178 devices. Are you sure you want to continue?`,
 		},
 	}
 
@@ -274,36 +274,55 @@ func TestCountDevicesUsingEnrollmentCredential(t *testing.T) {
 	}
 }
 
-func TestCountDevicesUsingEnrollmentCredentialRejectsIncompletePagination(t *testing.T) {
+func TestCountDevicesUsingEnrollmentCredentialFallsBackToPagination(t *testing.T) {
 	tests := []struct {
-		name      string
-		remaining *int64
+		name            string
+		remaining       *int64
+		secondPageItems int
+		wantCount       int64
 	}{
 		{
-			name: "When the continue token has no remaining count it should fail",
+			name:            "When the continue token has no remaining count it should follow the token",
+			secondPageItems: 2,
+			wantCount:       3,
 		},
 		{
-			name:      "When the continue token has a zero remaining count it should fail",
-			remaining: lo.ToPtr(int64(0)),
+			name:            "When the continue token has a zero remaining count it should follow the token",
+			remaining:       lo.ToPtr(int64(0)),
+			secondPageItems: 1,
+			wantCount:       2,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, _ := newRecordingClientFunc(t, func(*http.Request) *http.Response {
-				return jsonResponse(t, http.StatusOK, api.DeviceList{
-					Items: []api.Device{
-						{Metadata: api.ObjectMeta{Name: lo.ToPtr("device-a")}},
-					},
-					Metadata: api.ListMeta{
-						Continue:           lo.ToPtr("next-page"),
-						RemainingItemCount: tt.remaining,
-					},
-				})
+			c, rec := newRecordingClientFunc(t, func(req *http.Request) *http.Response {
+				if req.URL.Query().Get("continue") == "" {
+					require.Equal(t, "1", req.URL.Query().Get("limit"))
+					return jsonResponse(t, http.StatusOK, api.DeviceList{
+						Items: []api.Device{
+							{Metadata: api.ObjectMeta{Name: lo.ToPtr("device-a")}},
+						},
+						Metadata: api.ListMeta{
+							Continue:           lo.ToPtr("next-page"),
+							RemainingItemCount: tt.remaining,
+						},
+					})
+				}
+
+				require.Equal(t, "next-page", req.URL.Query().Get("continue"))
+				require.Equal(t, "1000", req.URL.Query().Get("limit"))
+				items := make([]api.Device, tt.secondPageItems)
+				for i := range items {
+					items[i] = api.Device{Metadata: api.ObjectMeta{Name: lo.ToPtr("device-b")}}
+				}
+				return jsonResponse(t, http.StatusOK, api.DeviceList{Items: items})
 			})
 
-			_, err := countDevicesUsingEnrollmentCredential(context.Background(), c.ClientWithResponses, "credential-a")
-			require.ErrorContains(t, err, "counting devices that use enrollment credential credential-a: incomplete pagination metadata")
+			count, err := countDevicesUsingEnrollmentCredential(context.Background(), c.ClientWithResponses, "credential-a")
+			require.NoError(t, err)
+			require.Equal(t, tt.wantCount, count)
+			require.Len(t, rec.requests, 2)
 		})
 	}
 }
@@ -362,7 +381,7 @@ func TestRevokeWithConfirmation(t *testing.T) {
 			answer:      "y\n",
 			listStatus:  http.StatusOK,
 			wantMethods: []string{http.MethodGet, http.MethodGet, http.MethodPost},
-			wantPrompt:  []string{`would flag 2 devices that use it`, "Are you sure you want to continue?"},
+			wantPrompt:  []string{`is currently associated with 2 devices`, "Are you sure you want to continue?"},
 			wantRevoked: true,
 		},
 		{
@@ -371,7 +390,7 @@ func TestRevokeWithConfirmation(t *testing.T) {
 			listStatus:  http.StatusOK,
 			wantErr:     []string{"cancelled"},
 			wantMethods: []string{http.MethodGet, http.MethodGet},
-			wantPrompt:  []string{`would flag 2 devices that use it`},
+			wantPrompt:  []string{`is currently associated with 2 devices`},
 		},
 		{
 			name:         "When --yes is set it should skip the prompt and revoke",
@@ -395,7 +414,7 @@ func TestRevokeWithConfirmation(t *testing.T) {
 			listStatus:  http.StatusOK,
 			wantErr:     []string{"failed to read confirmation from stdin"},
 			wantMethods: []string{http.MethodGet, http.MethodGet},
-			wantPrompt:  []string{`would flag 2 devices that use it`},
+			wantPrompt:  []string{`is currently associated with 2 devices`},
 		},
 		{
 			name:         "When the CSR does not exist it should report the missing CSR before prompting",
@@ -468,7 +487,10 @@ func TestRevokeWithConfirmation(t *testing.T) {
 						Items: []api.Device{
 							{Metadata: api.ObjectMeta{Name: lo.ToPtr("device-a")}},
 						},
-						Metadata: api.ListMeta{RemainingItemCount: lo.ToPtr(int64(1))},
+						Metadata: api.ListMeta{
+							Continue:           lo.ToPtr("next-page"),
+							RemainingItemCount: lo.ToPtr(int64(1)),
+						},
 					})
 				case req.Method == http.MethodPost && req.URL.Path == "/certificatesigningrequests/credential-a/revocation":
 					return jsonResponse(t, http.StatusOK, api.CertificateSigningRequest{
@@ -580,7 +602,10 @@ func TestCmdRevokeConfirmation(t *testing.T) {
 						Items: []api.Device{
 							{Metadata: api.ObjectMeta{Name: lo.ToPtr("device-a")}},
 						},
-						Metadata: api.ListMeta{RemainingItemCount: lo.ToPtr(int64(177))},
+						Metadata: api.ListMeta{
+							Continue:           lo.ToPtr("next-page"),
+							RemainingItemCount: lo.ToPtr(int64(177)),
+						},
 					})
 				case r.Method == http.MethodPost && r.URL.Path == "/api/v1/certificatesigningrequests/credential-a/revocation":
 					writeJSON(t, w, api.CertificateSigningRequest{
@@ -612,7 +637,7 @@ func TestCmdRevokeConfirmation(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			require.Contains(t, errOutput.String(), "would flag 178 devices that use it")
+			require.Contains(t, errOutput.String(), "is currently associated with 178 devices")
 			require.Contains(t, errOutput.String(), "(y/N): ")
 			if tt.wantRevoked {
 				require.Contains(t, output.String(), `Revoked certificate signing request "credential-a"`)
