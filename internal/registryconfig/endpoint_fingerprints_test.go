@@ -1,6 +1,7 @@
 package registryconfig_test
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -82,4 +83,33 @@ func TestEndpointFingerprints(t *testing.T) {
 		require.Error(t, err)
 		require.NotContains(t, err.Error(), "sensitive")
 	})
+}
+
+func TestEndpointFingerprintsRejectInvalidCandidates(t *testing.T) {
+	const endpoint = "quay.io"
+	valid := candidate(t, "valid", domain.OciRepoSpec{Registry: endpoint})
+	empty := rc.EndpointFingerprintSet{}.ForEndpoint(endpoint)
+	for _, tc := range []struct {
+		name     string
+		repoName string
+		spec     string
+		wantErr  string
+	}{
+		{"When the Repository type is malformed it should reject the snapshot", "bad", `{"type":42}`, "invalid Repository type"},
+		{"When the Repository type is unknown it should reject the snapshot", "bad", `{"type":"unsupported"}`, "invalid Repository type"},
+		{"When an OCI Repository is unnamed it should reject the snapshot", "", `{"type":"oci","registry":"quay.io"}`, "missing Repository name"},
+		{"When an OCI Repository spec is malformed it should reject the snapshot", "bad", `{"type":"oci","registry":42}`, `invalid OCI Repository "bad"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var spec domain.RepositorySpec
+			require.NoError(t, json.Unmarshal([]byte(tc.spec), &spec))
+			bad := rc.Candidate{OrganizationID: orgID, Repository: domain.Repository{
+				Metadata: domain.ObjectMeta{Name: lo.ToPtr(tc.repoName)},
+				Spec:     spec,
+			}}
+			fingerprints, err := rc.EndpointFingerprints(orgID, []rc.Candidate{valid, bad})
+			require.ErrorContains(t, err, tc.wantErr)
+			require.Equal(t, empty, fingerprints.ForEndpoint(endpoint))
+		})
+	}
 }
