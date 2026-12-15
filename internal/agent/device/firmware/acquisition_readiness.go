@@ -77,10 +77,18 @@ func (m *ReadinessManager) ConfigureAcquisitionQualification(fetcher *Fetcher, i
 		return
 	}
 	fetcher.receiver.RequirePolicy()
+	agentDigest, err := hashAcquisitionBuild(m.rw, "/proc/self/exe")
+	if err != nil {
+		m.warnf("Firmware acquisition agent digest is unavailable: %v", err)
+	}
+	launcherDigest, err := hashAcquisitionBuild(m.rw, executer.DefaultPhaseLauncherPath)
+	if err != nil {
+		m.warnf("Firmware acquisition launcher digest is unavailable: %v", err)
+	}
 	m.acquisition = &acquisitionHostCheck{
 		receiver: fetcher.receiver, imageDigest: imageDigest, localAccess: func() config.UpdaterAccessPolicy { return fetcher.settings.Load().access },
-		agentDigest:  hashAcquisitionBuild(m.rw, "/proc/self/exe"),
-		launcherHash: hashAcquisitionBuild(m.rw, executer.DefaultPhaseLauncherPath),
+		agentDigest:  agentDigest,
+		launcherHash: launcherDigest,
 	}
 }
 
@@ -88,12 +96,12 @@ func (m *ReadinessManager) ConfigureAcquisitionQualification(fetcher *Fetcher, i
 // qualification digests.
 const maxAcquisitionExecutableBytes = 1 << 30
 
-func hashAcquisitionBuild(rw fileio.Reader, path string) string {
+func hashAcquisitionBuild(rw fileio.Reader, path string) (string, error) {
 	digest, err := rw.HashFile(path, maxAcquisitionExecutableBytes)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("hash %s: %w", path, err)
 	}
-	return "sha256:" + digest.SHA256
+	return "sha256:" + digest.SHA256, nil
 }
 
 func (m *ReadinessManager) readAcquisitionQualification() (acquisitionQualification, error) {
@@ -101,6 +109,8 @@ func (m *ReadinessManager) readAcquisitionQualification() (acquisitionQualificat
 	if err != nil {
 		return acquisitionQualification{}, err
 	}
+	// Read-only anchor; a close error cannot change the qualification bytes
+	// already read through it.
 	defer dir.Close()
 	entry, err := dir.Lstat(acquisitionQualificationFile)
 	if err != nil {
@@ -145,7 +155,11 @@ func (m *ReadinessManager) assessAcquisition(ctx context.Context, host systeminf
 	}
 	// systemd can re-execute without a reboot, so the PID 1 digest must be
 	// re-read for each assessment instead of using the agent-start snapshot.
-	systemdDigest := hashAcquisitionBuild(m.rw, "/proc/1/exe")
+	systemdDigest, err := hashAcquisitionBuild(m.rw, "/proc/1/exe")
+	if err != nil {
+		m.warnf("Firmware acquisition systemd digest is unavailable: %v", err)
+		return nil
+	}
 	if q.AgentDigest == "" || q.AgentDigest != check.agentDigest ||
 		q.SystemdDigest == "" || q.SystemdDigest != systemdDigest ||
 		q.LauncherDigest == "" || q.LauncherDigest != check.launcherHash {

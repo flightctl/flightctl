@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -54,12 +55,15 @@ func TestPhaseRunnerDurableAcceptance(t *testing.T) {
 		revoke     bool
 		lost       bool
 		cleanup    bool
+		terminal   bool
 		largeLimit bool
 	}{
 		{name: "When a verified result is approved it should accept it after recording dispatch"},
 		{name: "When policy revokes the release during execution it should hold the call", revoke: true},
 		{name: "When a dispatch loses its result restart should keep the spent budget", lost: true},
 		{name: "When cleanup cannot be proven a valid result should remain pending", cleanup: true},
+		{name: "When a terminal failure follows confirmed cleanup it should record a failed result", terminal: true},
+		{name: "When a terminal failure cannot confirm cleanup it should remain pending", terminal: true, cleanup: true},
 		{name: "When the approved result might exceed durable storage it should refuse dispatch", largeLimit: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -93,6 +97,9 @@ func TestPhaseRunnerDurableAcceptance(t *testing.T) {
 				},
 				onWait: func() (executer.PhaseExecOutput, error) {
 					p.revoked = tc.revoke
+					if tc.terminal {
+						return executer.PhaseExecOutput{}, fmt.Errorf("%w: bounded firmware phase failed: exit-code (main status 1)", executer.ErrPhaseTerminal)
+					}
 					if tc.lost {
 						return executer.PhaseExecOutput{}, errors.New("lost phase worker")
 					}
@@ -121,6 +128,15 @@ func TestPhaseRunnerDurableAcceptance(t *testing.T) {
 			}
 			require.EqualValues(t, 1, current.Dispatches)
 			require.Equal(t, previous.Checkpoint, current.Checkpoint)
+			if tc.terminal && !tc.cleanup {
+				require.NoError(t, err)
+				require.Equal(t, phaseFailed, result.Kind)
+				require.Nil(t, current.Pending)
+				require.Nil(t, current.PendingReceipt)
+				require.NotNil(t, current.AcceptedReceipt)
+				require.Equal(t, phaseFailed, storedPhaseResult(t, current).Kind)
+				return
+			}
 			if tc.revoke || tc.lost || tc.cleanup {
 				require.Error(t, err)
 				require.Empty(t, result.Kind)

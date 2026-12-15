@@ -29,6 +29,28 @@ func TestPhaseNetworkPathPresence(t *testing.T) {
 	require.True(t, present)
 }
 
+func TestPhaseNetworkTableMissing(t *testing.T) {
+	const name = "flightctl-acq-0123456789abcdef"
+	for _, tc := range []struct {
+		name   string
+		output string
+		want   bool
+	}{
+		{name: "When nft reports the missing table it should prove absence",
+			output: "Error: No such file or directory\nlist table inet " + name + "\n                    ^^^^^^^^^^^^^\n", want: true},
+		{name: "When the loader cannot find a library it should leave the state unknown",
+			output: "/usr/sbin/nft: error while loading shared libraries: libnftables.so.1: cannot open shared object file: No such file or directory\n"},
+		{name: "When nft reports another failure it should leave the state unknown",
+			output: "Error: Could not process rule: Operation not permitted\nlist table inet " + name + "\n"},
+		{name: "When nft echoes another table it should leave the state unknown",
+			output: "Error: No such file or directory\nlist table inet other-table\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, phaseNetworkTableMissing([]byte(tc.output), name))
+		})
+	}
+}
+
 func TestAcquisitionEgressRules(t *testing.T) {
 	destinations := []netip.AddrPort{netip.MustParseAddrPort("192.0.2.10:443"), netip.MustParseAddrPort("192.0.2.20:8443"), netip.MustParseAddrPort("[2001:db8::10]:443")}
 	routes := phaseNetworkRoutes{ipv4: netip.MustParseAddr("169.254.249.2"), ipv6: netip.MustParseAddr("fd00::2")}

@@ -430,8 +430,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		return fmt.Errorf("bootstrap failed: %w", err)
 	}
 
-	firmwareReadiness := firmware.NewReadinessManager(systemInfoManager.ReadFirmwareHostInfo, rootReadWriter, a.config.DataDir)
-	firmwareReadiness.ConfigureLogging(a.log)
+	firmwareReadiness := firmware.NewReadinessManager(systemInfoManager.ReadFirmwareHostInfo, rootReadWriter, a.config.DataDir, a.log)
 	firmwareReadiness.ConfigureReportRecovery(deviceName, bootstrap.ManagementClient())
 	statusManager.RegisterStatusExporter(firmwareReadiness)
 

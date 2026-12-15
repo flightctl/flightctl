@@ -17,6 +17,9 @@ var (
 	ErrPhaseOutputLimit = errors.New("firmware phase output exceeds its limit")
 	// ErrPhaseCleanup means the runner cannot prove that the execution scope is empty.
 	ErrPhaseCleanup = errors.New("firmware phase cleanup could not be proven")
+	// ErrPhaseTerminal means the phase unit finished with a non-success result,
+	// so the exit outcome is known but no result payload was produced.
+	ErrPhaseTerminal = errors.New("firmware phase terminated unsuccessfully")
 )
 
 // PhaseExecLimits bounds a helper invocation and its teardown.

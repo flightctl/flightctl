@@ -94,6 +94,9 @@ func executeRecordedPhase(ctx context.Context, store phaseRecordStore, approval 
 	out, runErr := job.Wait(ctx)
 	closeErr := job.Close()
 	closed = true
+	if errors.Is(runErr, executer.ErrPhaseTerminal) && closeErr == nil {
+		return recordTerminalPhaseFailure(ctx, store, approval, record, id)
+	}
 	if err := errors.Join(runErr, closeErr); err != nil {
 		return phaseResult{}, err
 	}
@@ -111,6 +114,23 @@ func executeRecordedPhase(ctx context.Context, store phaseRecordStore, approval 
 		return phaseResult{}, err
 	}
 	return accepted, nil
+}
+
+// recordTerminalPhaseFailure persists a failed result for a phase whose unit
+// finished without a result payload. The caller must have confirmed cleanup;
+// otherwise the record stays pending so the next pass treats it as uncertain.
+func recordTerminalPhaseFailure(ctx context.Context, store phaseRecordStore, approval phaseApproval, record phaseRecord, id phaseIdentity) (phaseResult, error) {
+	failed := phaseResult{Identity: id, Kind: phaseFailed, Evidence: json.RawMessage(`{"reason":"FirmwareNotSupported"}`)}
+	wire, err := json.Marshal(failed)
+	if err != nil {
+		return phaseResult{}, fmt.Errorf("encode terminal firmware phase result: %w", err)
+	}
+	if err := approval.WithApprovedRelease(ctx, id.Name, id.Version, id.DescriptorDigest, func(receipt policy.Receipt) error {
+		return commitPhaseResult(store, record, failed, wire, receipt)
+	}); err != nil {
+		return phaseResult{}, err
+	}
+	return failed, nil
 }
 
 func commitPhaseResult(store phaseRecordStore, record phaseRecord, accepted phaseResult, wire []byte, receipt policy.Receipt) error {

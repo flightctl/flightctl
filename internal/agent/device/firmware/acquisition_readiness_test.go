@@ -45,15 +45,22 @@ func TestHashAcquisitionBuildReadsThroughFileio(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, "proc", "self", "exe"), []byte("agent"), 0o600))
 	reader := fileio.NewReader(fileio.WithReaderRootDir(root))
 
-	require.Equal(t, "sha256:d4f0bc5a29de06b510f9aa428f1eedba926012b591fef7a518e776a7c9bd1824", hashAcquisitionBuild(reader, "/proc/self/exe"))
-	require.Empty(t, hashAcquisitionBuild(reader, "/proc/1/exe"), "a missing executable must hold readiness")
+	digest, err := hashAcquisitionBuild(reader, "/proc/self/exe")
+	require.NoError(t, err)
+	require.Equal(t, "sha256:d4f0bc5a29de06b510f9aa428f1eedba926012b591fef7a518e776a7c9bd1824", digest)
+	missing, err := hashAcquisitionBuild(reader, "/proc/1/exe")
+	require.Error(t, err, "a missing executable must hold readiness")
+	require.Empty(t, missing)
 
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "proc", "1"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "proc", "1", "exe"), []byte("systemd"), 0o600))
-	systemdDigest := hashAcquisitionBuild(reader, "/proc/1/exe")
+	systemdDigest, err := hashAcquisitionBuild(reader, "/proc/1/exe")
+	require.NoError(t, err)
 	require.NotEmpty(t, systemdDigest)
 	require.NoError(t, os.WriteFile(filepath.Join(root, "proc", "1", "exe"), []byte("reexec-systemd"), 0o600))
-	require.NotEqual(t, systemdDigest, hashAcquisitionBuild(reader, "/proc/1/exe"), "PID 1 changes must be observed per assessment")
+	reexecDigest, err := hashAcquisitionBuild(reader, "/proc/1/exe")
+	require.NoError(t, err)
+	require.NotEqual(t, systemdDigest, reexecDigest, "PID 1 changes must be observed per assessment")
 }
 
 func TestAcquisitionAdmissionRequiresAcknowledgedV2Readiness(t *testing.T) {
