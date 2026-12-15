@@ -3,8 +3,12 @@ package v1beta1
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
+	"io"
+	"slices"
 	"strings"
 	"testing"
+	"text/template"
 
 	"github.com/flightctl/flightctl/internal/api/common"
 	"github.com/flightctl/flightctl/internal/consts"
@@ -3994,4 +3998,656 @@ func TestDeviceSpecValidate_OsSpec(t *testing.T) {
 func TestApplicationStatusTypeConstants(t *testing.T) {
 	require.Equal(t, ApplicationStatusType("Stopped"), ApplicationStatusStopped)
 	require.Equal(t, ApplicationStatusType("Stopping"), ApplicationStatusStopping)
+}
+
+func TestDeviceSpecValidate_OsImageConditionalTemplate(t *testing.T) {
+	deepBody := strings.Repeat(`{{ if .metadata.name }}`, 11) + "quay.io/org/os:v2" + strings.Repeat(`{{ end }}`, 11)
+
+	tests := []struct {
+		name          string
+		image         string
+		fleetTemplate bool
+		wantErr       bool
+		errorStrings  []string
+	}{
+		{
+			name:          "When a wholly conditional image uses the helper guard it should pass as a fleet template",
+			image:         `{{ if deviceHasImageMode }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a wholly conditional image uses a hand-written label guard it should pass as a fleet template",
+			image:         `{{ if eq (getOrDefault .metadata.labels "feature.flightctl.io/os.mode" "image") "image" }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a wholly conditional image uses an arbitrary supported guard it should pass as a fleet template",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When the guarded body is a parameterized tag it should pass as a fleet template",
+			image:         `{{ if deviceHasImageMode }}quay.io/org/os:{{ .metadata.labels.version }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When the wrapper uses trim markers it should pass as a fleet template",
+			image:         `{{- if deviceHasImageMode -}}quay.io/org/os:v2{{- end -}}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When the wrapper has no inner spaces it should pass as a fleet template",
+			image:         `{{if deviceHasImageMode}}quay.io/org/os:v2{{end}}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When the guarded body is not a valid OCI reference it should fail",
+			image:         `{{ if deviceHasImageMode }}not a ref{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"spec.os.image"},
+		},
+		{
+			name:          "When the guarded body is empty it should fail",
+			image:         `{{ if deviceHasImageMode }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"spec.os.image"},
+		},
+		{
+			name:          "When the wrapper is unterminated it should fail",
+			image:         `{{ if deviceHasImageMode }}quay.io/org/os:v2`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"invalid parameter syntax"},
+		},
+		{
+			name:          "When there are two sibling conditionals it should fail",
+			image:         `{{ if deviceHasImageMode }}quay.io/org/a:v1{{ end }}{{ if deviceHasImageMode }}quay.io/org/b:v2{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"spec.os.image"},
+		},
+		{
+			name:          "When the conditionals are nested it should fail",
+			image:         `{{ if deviceHasImageMode }}{{ if deviceHasImageMode }}quay.io/org/os:v2{{ end }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"spec.os.image"},
+		},
+		{
+			name:          "When the wrapper has an else branch it should fail",
+			image:         `{{ if deviceHasImageMode }}quay.io/org/a:v1{{ else }}quay.io/org/b:v2{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"spec.os.image"},
+		},
+		{
+			name:          "When the wrapper has an else if branch it should fail",
+			image:         `{{ if deviceHasImageMode }}quay.io/org/a:v1{{ else if deviceHasImageMode }}quay.io/org/b:v2{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"spec.os.image"},
+		},
+		{
+			name:          "When a literal precedes the wrapper it should fail",
+			image:         `quay.io/org/os:{{ if deviceHasImageMode }}v2{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"spec.os.image"},
+		},
+		{
+			name:          "When a literal follows the wrapper it should fail",
+			image:         `{{ if deviceHasImageMode }}quay.io/org/os:v2{{ end }}-suffix`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"spec.os.image"},
+		},
+		{
+			name:          "When the guard calls an undefined function it should fail",
+			image:         `{{ if bogusFunc }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"invalid parameter syntax"},
+		},
+		{
+			name:          "When the guard references an unsupported field it should fail",
+			image:         `{{ if .metadata.annotations.foo }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"unsupported field"},
+		},
+		{
+			name:          "When the body references an unsupported field it should fail",
+			image:         `{{ if deviceHasImageMode }}quay.io/org/os:{{ .metadata.annotations.foo }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"unsupported field"},
+		},
+		{
+			name:          "When the wrapper is a range it should fail as an unsupported element",
+			image:         `{{ range .metadata.labels }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"unsupported elements"},
+		},
+		{
+			name:          "When the template exceeds the nesting depth limit it should fail",
+			image:         deepBody,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"nesting depth"},
+		},
+		{
+			name:          "When a wholly conditional image is used outside a fleet template it should fail",
+			image:         `{{ if deviceHasImageMode }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: false,
+			wantErr:       true,
+			errorStrings:  []string{"spec.os.image"},
+		},
+		{
+			name:          "When an unguarded literal image is validated as a fleet template it should pass",
+			image:         "quay.io/org/os:v2",
+			fleetTemplate: true,
+		},
+		{
+			name:          "When an unguarded parameterized tag is validated as a fleet template it should pass",
+			image:         `quay.io/org/os:{{ .metadata.labels.version }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When an unguarded literal image is validated outside a fleet template it should pass",
+			image:         "quay.io/org/os:v2",
+			fleetTemplate: false,
+		},
+		{
+			name:          "When an unguarded parameterized tag is validated outside a fleet template it should fail",
+			image:         `quay.io/org/os:{{ .metadata.labels.version }}`,
+			fleetTemplate: false,
+			wantErr:       true,
+			errorStrings:  []string{"spec.os.image"},
+		},
+		{
+			name:          "When an invalid literal image is validated as a fleet template it should fail",
+			image:         "invalid image!!!",
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"spec.os.image"},
+		},
+		{
+			name:          "When the guard is empty it should fail",
+			image:         `{{if }}quay.io/org/os:v2{{end}}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"invalid parameter syntax"},
+		},
+		{
+			name:          "When the guard combines supported functions it should pass as a fleet template",
+			image:         `{{ if and deviceHasImageMode .metadata.labels.tier }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When the guarded body is a digest reference it should pass as a fleet template",
+			image:         `{{ if deviceHasImageMode }}quay.io/org/os@sha256:` + strings.Repeat("a", 64) + `{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When the guard declares a variable used in the body tag it should pass as a fleet template",
+			image:         `{{ if $version := .metadata.labels.version }}quay.io/org/os:{{ $version }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a guard-scoped variable is the entire body it should fail",
+			image:         `{{ if $v := .metadata.labels.version }}{{ $v }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"spec.os.image"},
+		},
+		{
+			name:          "When the guarded body exceeds the maximum reference length it should fail",
+			image:         `{{ if deviceHasImageMode }}quay.io/org/` + strings.Repeat("a", 3000) + `:v2{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"Too long"},
+		},
+		{
+			name:          "When the guard makes the value exceed the maximum reference length it should fail",
+			image:         `{{ if or ` + strings.Repeat("deviceHasImageMode ", 200) + `}}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"Too long"},
+		},
+		{
+			// index with only its first argument returns that argument, so
+			// this renders a numeric tag. It must keep being admitted.
+			name:          "When a guarded body uses one-argument index it should pass as a fleet template",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ index 5 }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a guarded body uses one-argument index of a bool it should pass as a fleet template",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ index true }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			// A literal false guard settles that the body can never render,
+			// so admission accepted it before and must keep doing so.
+			name:          "When a statically false guard hides a determinate misuse it should pass as a fleet template",
+			image:         `{{ if false }}quay.io/org/os:{{ len 5 }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			// slice always needs a sliceable operand, even with no indices.
+			name:          "When a false guard hides one-argument slice of a number it should fail",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ slice 5 }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"invalid call to slice"},
+		},
+		{
+			// Arity alone does not catch this: len takes one argument. An
+			// unguarded image with the same call is already rejected by the
+			// dummy render, so a guard must not make it acceptable.
+			name:          "When a false guard hides len applied to a numeric literal it should fail",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ len 5 }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"invalid call to len"},
+		},
+		{
+			name:          "When a false guard hides indexing a numeric literal it should fail",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ index 5 1 }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"invalid call to index"},
+		},
+		{
+			name:          "When a false guard hides an incomparable ordering it should fail",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ lt "a" 1 }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"invalid call to lt"},
+		},
+		{
+			// eq returns on its first match, so a later operand of another
+			// kind is never compared. The standard library accepts this and
+			// so must validation.
+			name:          "When a guarded body uses variadic eq that matches first it should pass as a fleet template",
+			image:         `{{ if eq "a" "a" 1 }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a guarded body uses variadic eq on numbers that match first it should pass as a fleet template",
+			image:         `{{ if eq 1 1 "x" }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			// In the guard itself the dummy render already executes the call,
+			// so the existing rejection stands unchanged.
+			name:          "When the guard itself compares incompatible literals it should fail as before",
+			image:         `{{ if eq "a" 1 "a" }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"incompatible types for comparison"},
+		},
+		{
+			// In the skipped body only the new check can see it.
+			name:          "When a false guard hides a provably incompatible first eq comparison it should fail",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ eq "a" 1 "a" }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"invalid call to eq"},
+		},
+		{
+			name:          "When a false guard hides a variadic eq that matches first it should pass as a fleet template",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ eq "a" "a" 1 }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a guarded body applies len to a string literal it should pass as a fleet template",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ len "abc" }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a guarded body applies len to a label it should pass as a fleet template",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ len .metadata.labels.tier }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a guard-scoped variable is an operand it should pass as a fleet template",
+			image:         `{{ if $v := .metadata.labels.version }}quay.io/org/os:{{ len $v }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a bad call sits in a short-circuited and operand it should pass as a fleet template",
+			image:         `{{ if and false (len 5) }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a custom helper gets a numeric operand it should pass as a fleet template",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ upper 5 }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When the migration-generated guard wraps a literal it should pass as a fleet template",
+			image:         `{{ if deviceHasImageMode }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a piped call has a non-constant operand it should pass as a fleet template",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ .metadata.labels.tier | upper }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a false guard hides a builtin called with too few arguments it should fail",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ len }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"wrong number of args for len: want 1 got 0"},
+		},
+		{
+			name:          "When a false guard hides a custom function called with too few arguments it should fail",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ upper }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"wrong number of args for upper: want 1 got 0"},
+		},
+		{
+			name:          "When a false guard hides a custom function called with too many arguments it should fail",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ replace "a" "b" "c" "d" }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"wrong number of args for replace: want 3 got 4"},
+		},
+		{
+			name:          "When a false else branch hides a bad call it should fail",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:v2{{ end }}{{ if .metadata.name }}{{ else }}{{ len }}{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"wrong number of args for len: want 1 got 0"},
+		},
+		{
+			name:          "When a false guard hides a bad call in the guard expression it should fail",
+			image:         `{{ if and (not) .metadata.labels.tier }}quay.io/org/os:v2{{ end }}`,
+			fleetTemplate: true,
+			wantErr:       true,
+			errorStrings:  []string{"wrong number of args for not: want 1 got 0"},
+		},
+		{
+			name:          "When a guarded body pipes a value into a function it should pass as a fleet template",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ .metadata.labels.tier | upper }}{{ end }}`,
+			fleetTemplate: true,
+		},
+		{
+			name:          "When a guarded body nests supported function calls it should pass as a fleet template",
+			image:         `{{ if .metadata.labels.tier }}quay.io/org/os:{{ upper (getOrDefault .metadata.labels "tier" "base") }}{{ end }}`,
+			fleetTemplate: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+			spec := DeviceSpec{Os: &DeviceOsSpec{Image: tt.image}}
+			errs := spec.Validate(tt.fleetTemplate)
+			if tt.wantErr {
+				require.NotEmpty(errs, "expected errors but got none")
+				for _, errStr := range tt.errorStrings {
+					found := false
+					for _, err := range errs {
+						if strings.Contains(err.Error(), errStr) {
+							found = true
+							break
+						}
+					}
+					require.True(found, "expected error containing %q, got: %v", errStr, errs)
+				}
+			} else {
+				require.Empty(errs, "expected no errors but got: %v", errs)
+			}
+		})
+	}
+}
+
+func TestDeviceSpecValidate_ConditionalImageOnlyAppliesToOsImage(t *testing.T) {
+	const conditional = `{{ if deviceHasImageMode }}quay.io/org/app:v2{{ end }}`
+
+	require := require.New(t)
+	spec := DeviceSpec{
+		Applications: &[]ApplicationProviderSpec{
+			newTestApplication(require, "app", conditional, ""),
+		},
+	}
+
+	errs := spec.Validate(true)
+	require.NotEmpty(errs, "a wholly conditional reference must stay invalid for application images")
+}
+
+// TestTemplateBuiltinArityMatchesTextTemplate pins builtinTemplateFuncArities to
+// the behaviour of the text/template package in use, so a Go upgrade that
+// changes a builtin's signature cannot silently turn the arity check into a
+// source of spurious rejections.
+func TestTemplateBuiltinArityMatchesTextTemplate(t *testing.T) {
+	// text/template reports a miscounted call either from its own arity check
+	// or, for the comparison builtins, from inside the function itself.
+	isArityError := func(err error) bool {
+		if err == nil {
+			return false
+		}
+		msg := err.Error()
+		return strings.Contains(msg, "wrong number of args") ||
+			strings.Contains(msg, "missing argument for comparison")
+	}
+
+	funcs := GetGoTemplateFuncMap()
+	names := make([]string, 0, len(builtinTemplateFuncArities))
+	for name := range builtinTemplateFuncArities {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
+	for _, name := range names {
+		arity := builtinTemplateFuncArities[name]
+		require.NotContains(t, funcs, name,
+			"%s is a custom function, so its arity must come from reflection, not the builtin table", name)
+
+		for argc := 0; argc <= 4; argc++ {
+			t.Run(fmt.Sprintf("When %s is called with %d args the table should agree with text/template", name, argc), func(t *testing.T) {
+				require := require.New(t)
+
+				text := "{{ " + name + strings.Repeat(` "a"`, argc) + " }}"
+				tmpl, err := template.New("t").Funcs(funcs).Parse(text)
+				require.NoError(err, "the builtin call must parse")
+
+				execErr := tmpl.Execute(io.Discard, nil)
+
+				tableRejects := argc < arity.min || (arity.max >= 0 && argc > arity.max)
+				require.Equal(tableRejects, isArityError(execErr),
+					"table says rejects=%v for %s/%d args, text/template returned: %v", tableRejects, name, argc, execErr)
+			})
+		}
+	}
+}
+
+// TestTemplateFunctionArityAcceptsEveryCustomFunction guards against the arity
+// check rejecting a correct call to one of the functions fleet templates are
+// documented to use.
+func TestTemplateFunctionArityAcceptsEveryCustomFunction(t *testing.T) {
+	validCalls := map[string]string{
+		"upper":              `{{ upper .metadata.name }}`,
+		"lower":              `{{ lower .metadata.name }}`,
+		"replace":            `{{ replace "a" "b" .metadata.name }}`,
+		"getOrDefault":       `{{ getOrDefault .metadata.labels "tier" "base" }}`,
+		"deviceHasImageMode": `{{ if deviceHasImageMode }}x{{ end }}`,
+	}
+
+	funcs := GetGoTemplateFuncMap()
+	require.Len(t, validCalls, len(funcs), "every custom template function needs a valid-call case")
+
+	for name, text := range validCalls {
+		t.Run("When "+name+" is called correctly it should be accepted", func(t *testing.T) {
+			require := require.New(t)
+			require.Contains(funcs, name)
+
+			tmpl, err := template.New("t").Funcs(funcs).Parse(text)
+			require.NoError(err)
+			require.NoError(validateTemplateFunctionArity(tmpl.Root.Nodes, funcs))
+		})
+	}
+}
+
+// TestConstantCallRejectionMatchesTextTemplate pins the rule table to the
+// behaviour of the text/template package in use. Validation itself never
+// executes anything; this test does, so a rule claiming a call is impossible
+// is checked against the renderer, and a call the table allows is checked to
+// really render.
+func TestConstantCallRejectionMatchesTextTemplate(t *testing.T) {
+	cases := []struct {
+		name string
+		args string
+		kind []literalKind
+	}{
+		{"len", `"abc"`, []literalKind{literalString}},
+		{"len", `5`, []literalKind{literalNumber}},
+		{"len", `true`, []literalKind{literalBool}},
+
+		{"index", `5`, []literalKind{literalNumber}},
+		{"index", `true`, []literalKind{literalBool}},
+		{"index", `"abc"`, []literalKind{literalString}},
+		{"slice", `5`, []literalKind{literalNumber}},
+		{"slice", `"abc"`, []literalKind{literalString}},
+		{"index", `"abc" 1`, []literalKind{literalString, literalNumber}},
+		{"index", `5 1`, []literalKind{literalNumber, literalNumber}},
+		{"index", `"abc" "x"`, []literalKind{literalString, literalString}},
+		{"index", `true 1`, []literalKind{literalBool, literalNumber}},
+
+		{"slice", `"abcd" 1 2`, []literalKind{literalString, literalNumber, literalNumber}},
+		{"slice", `5 1`, []literalKind{literalNumber, literalNumber}},
+		{"slice", `"abc" "x"`, []literalKind{literalString, literalString}},
+
+		{"lt", `1 2`, []literalKind{literalNumber, literalNumber}},
+		{"lt", `"a" "b"`, []literalKind{literalString, literalString}},
+		{"lt", `"a" 1`, []literalKind{literalString, literalNumber}},
+		{"lt", `true false`, []literalKind{literalBool, literalBool}},
+		{"gt", `2 1`, []literalKind{literalNumber, literalNumber}},
+		{"ge", `"b" 1`, []literalKind{literalString, literalNumber}},
+		{"le", `1 "b"`, []literalKind{literalNumber, literalString}},
+
+		// eq returns on the first match, so only the first comparison is
+		// certain to happen. These pin that exact behaviour.
+		{"eq", `1 1`, []literalKind{literalNumber, literalNumber}},
+		{"eq", `"a" "a"`, []literalKind{literalString, literalString}},
+		{"eq", `"a" 1`, []literalKind{literalString, literalNumber}},
+		{"eq", `"a" "a" 1`, []literalKind{literalString, literalString, literalNumber}},
+		{"eq", `1 1 "x"`, []literalKind{literalNumber, literalNumber, literalString}},
+		{"eq", `"a" 1 "a"`, []literalKind{literalString, literalNumber, literalString}},
+		{"ne", `true false`, []literalKind{literalBool, literalBool}},
+		{"ne", `"a" 1`, []literalKind{literalString, literalNumber}},
+
+		{"call", `5`, []literalKind{literalNumber}},
+
+		// Built-ins deliberately absent from the table: none of these fails
+		// on operand type alone.
+		{"not", `5`, []literalKind{literalNumber}},
+		{"and", `1 2`, []literalKind{literalNumber, literalNumber}},
+		{"or", `false 0`, []literalKind{literalBool, literalNumber}},
+		{"print", `5 "a"`, []literalKind{literalNumber, literalString}},
+		{"printf", `"%d" "x"`, []literalKind{literalString, literalString}},
+		{"html", `5`, []literalKind{literalNumber}},
+		{"urlquery", `5`, []literalKind{literalNumber}},
+	}
+
+	for _, tc := range cases {
+		text := "{{ " + tc.name + " " + tc.args + " }}"
+		t.Run("When "+text+" is checked the table should agree with text/template", func(t *testing.T) {
+			require := require.New(t)
+
+			tmpl, err := template.New("t").Funcs(GetGoTemplateFuncMap()).Parse(text)
+			require.NoError(err)
+			execErr := tmpl.Execute(io.Discard, nil)
+
+			tableRejects := constantCallRejection(tc.name, tc.kind) != ""
+			require.Equal(execErr != nil, tableRejects,
+				"table rejects=%v but text/template returned: %v", tableRejects, execErr)
+		})
+	}
+}
+
+// The new check must never run anything the author wrote. A counting stub in
+// the func map makes that provable: if the walker called it, the counter
+// would move. The stub has no effect beyond incrementing a local integer.
+func TestConstantCallWalkerExecutesNothing(t *testing.T) {
+	require := require.New(t)
+
+	calls := 0
+	funcs := template.FuncMap{
+		"countingHelper": func(args ...any) string {
+			calls++
+			return "called"
+		},
+	}
+
+	text := `{{ if .metadata.labels.tier }}{{ countingHelper "a" }}{{ len 5 }}{{ end }}`
+	tmpl, err := template.New("t").Option("missingkey=zero").Funcs(funcs).Parse(text)
+	require.NoError(err)
+
+	err = walkConstantCalls(tmpl.Root.Nodes, funcs, false)
+	require.ErrorContains(err, "invalid call to len",
+		"the determinate built-in misuse is still reported")
+	require.Zero(calls, "no authored call may be executed during validation")
+}
+
+// Scope guard: only the guarded OS image reaches the new check. Every other
+// consumer of the shared parameter validation keeps its existing admission
+// behaviour, including for a call the new table would reject.
+func TestConstantCallCheckIsScopedToTheOsImage(t *testing.T) {
+	const badCall = `{{ if .metadata.labels.tier }}{{ len 5 }}{{ end }}`
+
+	t.Run("When a non-OS parameter hides the same call it should keep its existing behaviour", func(t *testing.T) {
+		require := require.New(t)
+
+		value := badCall
+		_, errs := validateParametersInString(&value, "spec.config[].inline[0].content", true)
+		require.Empty(errs,
+			"the shared parameter path must be unchanged for non-OS consumers")
+	})
+
+	t.Run("When the same call is in a guarded OS image it should be rejected", func(t *testing.T) {
+		require := require.New(t)
+
+		image := `{{ if .metadata.labels.tier }}quay.io/org/os:{{ len 5 }}{{ end }}`
+		require.NotEmpty(validateOsImageConstantCalls(&image, "spec.os.image"))
+	})
+}
+
+// A guard written as a boolean literal settles which branch can ever render.
+// The unreachable one must not be inspected, because admission already
+// accepts such a template. Only a literal is treated this way: no helper is
+// evaluated and nothing is assumed about a device-dependent guard.
+func TestConstantCallWalkerSkipsUnreachableBranches(t *testing.T) {
+	funcs := GetGoTemplateFuncMap()
+	check := func(text string) error {
+		tmpl, err := template.New("t").Option("missingkey=zero").Funcs(funcs).Parse(text)
+		require.NoError(t, err)
+		return walkConstantCalls(tmpl.Root.Nodes, funcs, false)
+	}
+
+	t.Run("When a literal false guard hides a misuse it should be accepted", func(t *testing.T) {
+		require.NoError(t, check(`{{ if false }}{{ len 5 }}{{ end }}`))
+	})
+	t.Run("When a literal true guard hides a misuse in its else branch it should be accepted", func(t *testing.T) {
+		require.NoError(t, check(`{{ if true }}ok{{ else }}{{ len 5 }}{{ end }}`))
+	})
+	t.Run("When a literal true guard holds a misuse in its taken branch it should be rejected", func(t *testing.T) {
+		require.ErrorContains(t, check(`{{ if true }}{{ len 5 }}{{ end }}`), "invalid call to len")
+	})
+	t.Run("When a literal false guard holds a misuse in its else branch it should be rejected", func(t *testing.T) {
+		require.ErrorContains(t, check(`{{ if false }}ok{{ else }}{{ len 5 }}{{ end }}`), "invalid call to len")
+	})
+	t.Run("When the guard is device dependent the body is still inspected", func(t *testing.T) {
+		require.ErrorContains(t, check(`{{ if .metadata.labels.tier }}{{ len 5 }}{{ end }}`), "invalid call to len")
+	})
+	t.Run("When the guard declares a variable it is not treated as settled", func(t *testing.T) {
+		require.ErrorContains(t, check(`{{ if $v := true }}{{ len 5 }}{{ end }}`), "invalid call to len")
+	})
 }

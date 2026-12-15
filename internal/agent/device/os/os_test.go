@@ -925,6 +925,48 @@ func TestAfterUpdateAndReboot(t *testing.T) {
 			},
 			runReboot: true,
 		},
+		{
+			// A fleet template may render an empty OS image for a device the
+			// image does not apply to, so no OS image is managed for it and
+			// there is no target to apply. The caller still asked for a
+			// reboot because the rest of the spec needs one, and on bootc
+			// Apply does not necessarily reboot when there is no available
+			// target, so the explicit reboot route is required.
+			name:        "When the desired image is empty and nothing is staged Reboot should reboot explicitly",
+			desired:     &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: ""}},
+			stagedDelta: "",
+			setup: func(mockClient *MockClient) {
+				mockClient.EXPECT().RebootStaged(gomock.Any()).Return(nil)
+			},
+			runReboot: true,
+		},
+		{
+			// The empty image must also not be compared against
+			// stagedDeltaImage, whose zero value means nothing is staged.
+			name:        "When the desired image is empty and a delta is staged Reboot should reboot explicitly",
+			desired:     &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: ""}},
+			stagedDelta: testDesiredImage,
+			setup: func(mockClient *MockClient) {
+				mockClient.EXPECT().RebootStaged(gomock.Any()).Return(nil)
+			},
+			runReboot: true,
+		},
+		{
+			name:    "When the desired spec is nil Reboot should Apply",
+			desired: nil,
+			setup: func(mockClient *MockClient) {
+				mockClient.EXPECT().Apply(gomock.Any()).Return(nil)
+			},
+			runReboot: true,
+		},
+		{
+			name:    "When the desired OS spec is absent Reboot should Apply",
+			desired: &v1beta1.DeviceSpec{},
+			setup: func(mockClient *MockClient) {
+				mockClient.EXPECT().Apply(gomock.Any()).Return(nil)
+			},
+			runReboot: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -1047,4 +1089,32 @@ func expectFullOSStage(mockClient *MockClient, image, digest string) {
 	staged.Status.Staged.Image.Image.Image = image
 	staged.Status.Staged.Image.ImageDigest = digest
 	mockClient.EXPECT().Status(gomock.Any()).Return(staged, nil)
+}
+
+// The route taken for an empty desired image has to be a real reboot, not
+// bootc's apply. Apply defers to bootc, which applies the available target
+// and does not necessarily reboot when there is none, so a config-required
+// reboot would be silently skipped. This pins the contract through mocks: no
+// device is rebooted and no command is really run.
+func TestBootcRebootStagedIssuesASystemReboot(t *testing.T) {
+	require := require.New(t)
+	ctrl := gomock.NewController(t)
+	defer ctrl.Finish()
+
+	mockExec := executer.NewMockExecuter(ctrl)
+	var rebooted bool
+	mockExec.EXPECT().
+		ExecuteWithContext(gomock.Any(), gomock.Any(), gomock.Any()).
+		DoAndReturn(func(_ context.Context, _ string, args ...string) (string, string, int) {
+			for _, a := range args {
+				if a == "reboot" {
+					rebooted = true
+				}
+			}
+			return "", "", 0
+		}).AnyTimes()
+
+	b := &bootc{systemd: client.NewSystemd(mockExec, v1beta1.RootUsername)}
+	require.NoError(b.RebootStaged(context.Background()))
+	require.True(rebooted, "the empty-image route must ask the system to reboot")
 }
