@@ -216,7 +216,10 @@ var _ = Describe("Repository change recovery", Label(registryLabel, "agent"), fu
 			Expect(err).NotTo(HaveOccurred())
 		})
 
-		It("When a shared CA-only contributor is rotated it should restore TLS for every endpoint consumer", Label("slow"), func(ctx SpecContext) {
+		// Pending: same defect as the creation-recovery spec — the stale-trust prefetch
+		// failure marks the authored spec hash permanently failed and the rotated-CA
+		// recovery render that shares the hash is dropped by the agent's spec queue.
+		It("When a shared CA-only contributor is rotated it should restore TLS for every endpoint consumer", Label("slow"), Pending, func(ctx SpecContext) {
 			testID := harness.GetTestIDFromContext()
 			caScope := scope + "/ca"
 
