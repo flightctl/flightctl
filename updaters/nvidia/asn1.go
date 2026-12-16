@@ -474,31 +474,8 @@ func validateOneSignerInfo(content []byte) error {
 		return authError(fmt.Sprintf("cannot parse SignerInfo sid: %v", err))
 	}
 
-	switch siVersion {
-	case 1:
-		if sid.Tag != asn1.TagSequence || sid.Class != asn1.ClassUniversal || !sid.IsCompound {
-			return authError("SignerInfo v1 sid must be IssuerAndSerialNumber SEQUENCE")
-		}
-		var issuer asn1.RawValue
-		sidRest, err := asn1.Unmarshal(sid.Bytes, &issuer)
-		if err != nil || !validIssuerName(issuer) {
-			return authError("SignerInfo v1 sid: invalid issuer Name")
-		}
-		var serial asn1.RawValue
-		sidRest, err = asn1.Unmarshal(sidRest, &serial)
-		if err != nil || !validSerial(serial) {
-			return authError("SignerInfo v1 sid: invalid serialNumber")
-		}
-		if len(sidRest) > 0 {
-			return authError("SignerInfo v1 sid: trailing data")
-		}
-	case 3:
-		if sid.Tag != 0 || sid.Class != asn1.ClassContextSpecific || sid.IsCompound {
-			return authError("SignerInfo v3 sid must be [0] SubjectKeyIdentifier")
-		}
-		if len(sid.Bytes) == 0 {
-			return authError("SignerInfo v3 sid: empty SubjectKeyIdentifier")
-		}
+	if err := validateSignerIdentifier(siVersion, sid); err != nil {
+		return err
 	}
 
 	// digestAlgorithm AlgorithmIdentifier
@@ -508,15 +485,9 @@ func validateOneSignerInfo(content []byte) error {
 	}
 
 	// Optional signedAttrs [0] IMPLICIT
-	if len(remaining) > 0 && remaining[0] == 0xA0 {
-		var attrs asn1.RawValue
-		remaining, err = asn1.Unmarshal(remaining, &attrs)
-		if err != nil {
-			return authError(fmt.Sprintf("cannot parse signedAttrs: %v", err))
-		}
-		if err := validateAttributeSet(attrs.Bytes); err != nil {
-			return err
-		}
+	remaining, err = consumeOptionalSignerAttributes(remaining, 0xA0, "signedAttrs")
+	if err != nil {
+		return err
 	}
 
 	// signatureAlgorithm AlgorithmIdentifier
@@ -526,34 +497,95 @@ func validateOneSignerInfo(content []byte) error {
 	}
 
 	// signature OCTET STRING (must be non-empty)
-	var sig asn1.RawValue
-	remaining, err = asn1.Unmarshal(remaining, &sig)
+	remaining, err = consumeSignerSignature(remaining)
 	if err != nil {
-		return authError(fmt.Sprintf("cannot parse signature: %v", err))
-	}
-	if !isUniversal(sig, asn1.TagOctetString, false) {
-		return authError("signature is not an OCTET STRING")
-	}
-	if len(sig.Bytes) == 0 {
-		return authError("SignerInfo signature is empty")
+		return err
 	}
 
 	// Optional unsignedAttrs [1] IMPLICIT
-	if len(remaining) > 0 && remaining[0] == 0xA1 {
-		var attrs asn1.RawValue
-		remaining, err = asn1.Unmarshal(remaining, &attrs)
-		if err != nil {
-			return authError(fmt.Sprintf("cannot parse unsignedAttrs: %v", err))
-		}
-		if err := validateAttributeSet(attrs.Bytes); err != nil {
-			return err
-		}
+	remaining, err = consumeOptionalSignerAttributes(remaining, 0xA1, "unsignedAttrs")
+	if err != nil {
+		return err
 	}
 
 	if len(remaining) > 0 {
 		return authError("trailing data in SignerInfo")
 	}
 	return nil
+}
+
+// validateSignerIdentifier checks the version-dependent sid structure.
+func validateSignerIdentifier(version int, sid asn1.RawValue) error {
+	switch version {
+	case 1:
+		return validateV1SignerIdentifier(sid)
+	case 3:
+		return validateV3SignerIdentifier(sid)
+	}
+	return nil
+}
+
+func validateV1SignerIdentifier(sid asn1.RawValue) error {
+	if sid.Tag != asn1.TagSequence || sid.Class != asn1.ClassUniversal || !sid.IsCompound {
+		return authError("SignerInfo v1 sid must be IssuerAndSerialNumber SEQUENCE")
+	}
+	var issuer asn1.RawValue
+	sidRest, err := asn1.Unmarshal(sid.Bytes, &issuer)
+	if err != nil || !validIssuerName(issuer) {
+		return authError("SignerInfo v1 sid: invalid issuer Name")
+	}
+	var serial asn1.RawValue
+	sidRest, err = asn1.Unmarshal(sidRest, &serial)
+	if err != nil || !validSerial(serial) {
+		return authError("SignerInfo v1 sid: invalid serialNumber")
+	}
+	if len(sidRest) > 0 {
+		return authError("SignerInfo v1 sid: trailing data")
+	}
+	return nil
+}
+
+func validateV3SignerIdentifier(sid asn1.RawValue) error {
+	if sid.Tag != 0 || sid.Class != asn1.ClassContextSpecific || sid.IsCompound {
+		return authError("SignerInfo v3 sid must be [0] SubjectKeyIdentifier")
+	}
+	if len(sid.Bytes) == 0 {
+		return authError("SignerInfo v3 sid: empty SubjectKeyIdentifier")
+	}
+	return nil
+}
+
+// consumeOptionalSignerAttributes consumes an optional IMPLICIT attribute set
+// carried at the given context-specific tag byte.
+func consumeOptionalSignerAttributes(data []byte, tag byte, name string) ([]byte, error) {
+	if len(data) == 0 || data[0] != tag {
+		return data, nil
+	}
+	var attrs asn1.RawValue
+	rest, err := asn1.Unmarshal(data, &attrs)
+	if err != nil {
+		return nil, authError(fmt.Sprintf("cannot parse %s: %v", name, err))
+	}
+	if err := validateAttributeSet(attrs.Bytes); err != nil {
+		return nil, err
+	}
+	return rest, nil
+}
+
+// consumeSignerSignature consumes the mandatory non-empty signature OCTET STRING.
+func consumeSignerSignature(data []byte) ([]byte, error) {
+	var sig asn1.RawValue
+	rest, err := asn1.Unmarshal(data, &sig)
+	if err != nil {
+		return nil, authError(fmt.Sprintf("cannot parse signature: %v", err))
+	}
+	if !isUniversal(sig, asn1.TagOctetString, false) {
+		return nil, authError("signature is not an OCTET STRING")
+	}
+	if len(sig.Bytes) == 0 {
+		return nil, authError("SignerInfo signature is empty")
+	}
+	return rest, nil
 }
 
 // validIssuerName checks the RDN sequence and complete attribute entries without

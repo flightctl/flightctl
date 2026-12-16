@@ -237,10 +237,11 @@ func validateRevalidationPrereqs(
 	if authCtx == nil || authCtx.AttemptID() == "" || artifactAnchor == nil {
 		return nil, &SelectionError{Reason: "TrustPrerequisiteMissing"}
 	}
-	if len(overlays) > 0 {
-		if len(authCtx.ExpectedOverlays()) == 0 {
-			return nil, &SelectionError{Reason: "TrustPrerequisiteMissing"}
-		}
+	// The caller-supplied overlay map must cover every independently approved
+	// overlay exactly. A selected overlay without a binding would otherwise be
+	// silently skipped; an extra binding has no approval to verify against.
+	if !overlayBindingsComplete(authCtx.ExpectedOverlays(), overlays) {
+		return nil, &SelectionError{Reason: "TrustPrerequisiteMissing"}
 	}
 	if qualInput.Observed.Build != authCtx.InstalledBuild() {
 		return nil, &SelectionError{Reason: "TrustPrerequisiteMissing"}
@@ -321,7 +322,6 @@ func executeRevalidation(
 	allAnchors := make(map[string]bool)
 	allSigners := make(map[string]bool)
 	var totalBytes int64
-	verifierCalls := 0
 
 	cleanup := func() {
 		for i := range snapshots {
@@ -362,8 +362,6 @@ func executeRevalidation(
 			cleanup()
 			return nil, err
 		}
-		verifierCalls += len(capsule.Items)
-
 		// Match payload identities against expectation including BSP version.
 		expectedSet, ok := authCtx.ExpectedPayloads(digest)
 		if !ok {
@@ -585,6 +583,37 @@ func verifyCapsuleOverlays(digest string, capsule *FmpCapsule, overlays map[stri
 		})
 	}
 	return sealed, nil
+}
+
+// overlayBindingsEqual reports whether a caller-supplied overlay binding
+// carries exactly the independently approved expected identity. Fields that
+// verification consumes are all compared; the map key supplies the name.
+func overlayBindingsEqual(got OverlayBinding, want firmware.ExpectedOverlayBinding) bool {
+	if got.Component != want.Component || got.CapsuleDigest != want.CapsuleDigest ||
+		got.TargetGUID != want.TargetGUID || got.UpdateImageIndex != want.UpdateImageIndex ||
+		got.PayloadRevision != want.PayloadRevision || got.MemberPath != want.MemberPath ||
+		got.Format != want.Format || got.ExpectedDigest != want.ExpectedDigest {
+		return false
+	}
+	if (got.UpdateHardwareInstance == nil) != (want.UpdateHardwareInstance == nil) {
+		return false
+	}
+	return got.UpdateHardwareInstance == nil || *got.UpdateHardwareInstance == *want.UpdateHardwareInstance
+}
+
+// overlayBindingsComplete reports whether the caller-supplied map carries an
+// exact binding for every expected overlay and nothing else.
+func overlayBindingsComplete(expected []firmware.ExpectedOverlayBinding, got map[string]OverlayBinding) bool {
+	if len(got) != len(expected) {
+		return false
+	}
+	for _, want := range expected {
+		binding, ok := got[want.Name]
+		if !ok || !overlayBindingsEqual(binding, want) {
+			return false
+		}
+	}
+	return true
 }
 
 // verifyOverlayEvidence checks that the required overlay has matching receipt

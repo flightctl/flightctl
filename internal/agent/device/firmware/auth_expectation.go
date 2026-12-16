@@ -125,6 +125,14 @@ func ValidateAuthExpectation(exp *AuthExpectation) error {
 		if len(ps.Payloads) == 0 {
 			return fmt.Errorf("auth expectation digest %s has no payloads", digest)
 		}
+		type payloadIdentity struct {
+			component string
+			guid      string
+			index     uint8
+			hasInst   bool
+			inst      uint64
+		}
+		seen := make(map[payloadIdentity]bool, len(ps.Payloads))
 		for i, p := range ps.Payloads {
 			if p.Component == "" {
 				return fmt.Errorf("auth expectation digest %s payload %d has no component", digest, i)
@@ -135,6 +143,29 @@ func ValidateAuthExpectation(exp *AuthExpectation) error {
 			if p.BSPVersion == "" {
 				return fmt.Errorf("auth expectation digest %s payload %d has no BSP version", digest, i)
 			}
+			key := payloadIdentity{component: p.Component, guid: p.TargetGUID, index: p.UpdateImageIndex}
+			if p.UpdateHardwareInstance != nil {
+				key.hasInst = true
+				key.inst = *p.UpdateHardwareInstance
+			}
+			if seen[key] {
+				return fmt.Errorf("auth expectation digest %s has duplicate payload identity %d", digest, i)
+			}
+			seen[key] = true
+		}
+	}
+	seenOverlays := make(map[string]bool, len(exp.ExpectedOverlays))
+	for i, o := range exp.ExpectedOverlays {
+		if o.Name == "" || o.Component == "" || o.CapsuleDigest == "" ||
+			o.TargetGUID == "" || o.MemberPath == "" || o.Format == "" || o.ExpectedDigest == "" {
+			return fmt.Errorf("auth expectation overlay %d has an incomplete binding", i)
+		}
+		if seenOverlays[o.Name] {
+			return fmt.Errorf("auth expectation has duplicate overlay %q", o.Name)
+		}
+		seenOverlays[o.Name] = true
+		if _, ok := exp.ExpectedDigests[o.CapsuleDigest]; !ok {
+			return fmt.Errorf("auth expectation overlay %q references unselected capsule %s", o.Name, o.CapsuleDigest)
 		}
 	}
 	return nil
@@ -457,23 +488,24 @@ func matchPayloadSets(expected, actual []ReceiptPayload) error {
 		}
 		return k
 	}
-	expectedKeys := make(map[payloadKey]bool, len(expected))
+	expectedCounts := make(map[payloadKey]int, len(expected))
 	for _, e := range expected {
 		k := makeKey(ReceiptPayload{
 			Component: e.Component, TargetGUID: e.TargetGUID,
 			UpdateImageIndex: e.UpdateImageIndex, UpdateHardwareInstance: e.UpdateHardwareInstance,
 			BSPVersion: e.BSPVersion,
 		})
-		expectedKeys[k] = true
+		expectedCounts[k]++
 	}
 	for _, a := range actual {
 		if a.Component == "" || a.TargetGUID == "" || a.BSPVersion == "" {
 			return errors.New("receipt payload has missing required fields")
 		}
 		k := makeKey(a)
-		if !expectedKeys[k] {
-			return fmt.Errorf("receipt payload %s/%s not in expected set", a.Component, a.TargetGUID)
+		if expectedCounts[k] == 0 {
+			return fmt.Errorf("receipt payload %s/%s is not an unmatched expected payload", a.Component, a.TargetGUID)
 		}
+		expectedCounts[k]--
 	}
 	return nil
 }

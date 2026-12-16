@@ -1669,6 +1669,9 @@ func TestRunPhaseAuthDigestGuard(t *testing.T) {
 	})
 
 	t.Run("When staged manifest digest matches request pin it should reach PreparePhase", func(t *testing.T) {
+		if os.Getenv("FLIGHTCTL_TEST_PHASE_BOUNDARY") != "1" {
+			t.Skip("requires explicit privileged Linux boundary test (FLIGHTCTL_TEST_PHASE_BOUNDARY=1)")
+		}
 		spy.prepares = 0
 		inv := invocation
 		inv.request.Identity.AuthInputDigest = manifestDigestA

@@ -158,3 +158,49 @@ func TestOverlayMemberVerification(t *testing.T) {
 		require.Equal(t, original, sealed)
 	})
 }
+
+func TestOverlayBindingsComplete(t *testing.T) {
+	hw := uint64(0)
+	expected := []firmware.ExpectedOverlayBinding{{
+		Name: "bpmp-dtb", Component: "sys", CapsuleDigest: "sha256:capsule",
+		TargetGUID: "guid", UpdateImageIndex: 0, UpdateHardwareInstance: &hw,
+		PayloadRevision: 7, MemberPath: "overlay/bpmp.dtbo", Format: "test-overlay-v1",
+		ExpectedDigest: "sha256:member",
+	}}
+	matching := OverlayBinding(expected[0])
+
+	t.Run("When every expected overlay has an exact binding it should pass", func(t *testing.T) {
+		require.True(t, overlayBindingsComplete(expected, map[string]OverlayBinding{"bpmp-dtb": matching}))
+	})
+	t.Run("When the expected overlay has no binding it should fail", func(t *testing.T) {
+		require.False(t, overlayBindingsComplete(expected, nil))
+		require.False(t, overlayBindingsComplete(expected, map[string]OverlayBinding{}))
+	})
+	t.Run("When a binding has no matching expectation it should fail", func(t *testing.T) {
+		require.False(t, overlayBindingsComplete(expected, map[string]OverlayBinding{
+			"bpmp-dtb": matching,
+			"extra":    matching,
+		}))
+	})
+	t.Run("When the binding identity differs it should fail", func(t *testing.T) {
+		mutations := map[string]func(*OverlayBinding){
+			"component":   func(b *OverlayBinding) { b.Component = "other" },
+			"capsule":     func(b *OverlayBinding) { b.CapsuleDigest = "sha256:other" },
+			"target guid": func(b *OverlayBinding) { b.TargetGUID = "other" },
+			"image index": func(b *OverlayBinding) { b.UpdateImageIndex = 1 },
+			"revision":    func(b *OverlayBinding) { b.PayloadRevision = 8 },
+			"member path": func(b *OverlayBinding) { b.MemberPath = "overlay/other.dtbo" },
+			"format":      func(b *OverlayBinding) { b.Format = "other-format" },
+			"digest":      func(b *OverlayBinding) { b.ExpectedDigest = "sha256:other" },
+			"hw nil":      func(b *OverlayBinding) { b.UpdateHardwareInstance = nil },
+			"hw value":    func(b *OverlayBinding) { other := uint64(1); b.UpdateHardwareInstance = &other },
+		}
+		for name, mutate := range mutations {
+			t.Run(name, func(t *testing.T) {
+				binding := matching
+				mutate(&binding)
+				require.False(t, overlayBindingsComplete(expected, map[string]OverlayBinding{"bpmp-dtb": binding}))
+			})
+		}
+	})
+}

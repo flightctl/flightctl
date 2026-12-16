@@ -146,6 +146,62 @@ func TestAcquisitionCoordinatorAuthCeiling(t *testing.T) {
 	})
 }
 
+func TestSaveAuthExpectationRetrySemantics(t *testing.T) {
+	dataDir := t.TempDir()
+	rw := fileio.NewReadWriter(fileio.NewReader(fileio.WithReaderRootDir(dataDir)), fileio.NewWriter(fileio.WithWriterRootDir(dataDir)))
+	retention := NewRetention("/", rw, log.NewPrefixLogger("test"))
+	cache, err := retention.openCache(true)
+	require.NoError(t, err)
+	defer cache.Close()
+
+	attemptID := acquisitionAttemptPrefix + "auth-retry"
+	cpBytes := []byte(`{"format":"nvidia-orin-selection/v1","revision":2,"bytes":null,"digest":"` + policy.Hash([]byte("rev2")) + `"}`)
+	store := phaseRecordStore{dir: cache.firmware, attemptID: attemptID}
+	require.NoError(t, store.save(phaseRecord{
+		AttemptID:  attemptID,
+		Dispatches: 2,
+		Binding:    phaseBinding(phaseIdentity{AttemptID: attemptID, DescriptorDigest: policy.Hash([]byte("d"))}),
+		Acquisition: &phaseAcquisitionRecord{
+			Complete:             true,
+			SelectionInputDigest: policy.Hash([]byte("selection")),
+			Repositories:         []string{"firmware-artifacts"},
+			SourceIdentityDigest: policy.Hash([]byte("source")),
+			GrantDigest:          policy.Hash([]byte("grant")),
+		},
+		CheckpointRaw: cpBytes,
+	}))
+
+	coordinator := &AcquisitionCoordinator{retention: retention}
+	mk := func(callID, inputDigest string) *AuthExpectation {
+		return &AuthExpectation{
+			Version: authExpectationVersion, Format: "nvidia-orin-selection/v1",
+			Rev2Digest: policy.Hash(cpBytes), SelectionDigest: policy.Hash([]byte("selection")),
+			AttemptBinding: attemptID, CallID: callID, AuthInputDigest: inputDigest,
+			ExpectedDigests: map[string]ExpectedPayloadSet{
+				policy.Hash([]byte("cap")): {Payloads: []ExpectedPayload{{Component: "sys", TargetGUID: "guid", BSPVersion: "1.0"}}},
+			},
+		}
+	}
+
+	require.NoError(t, coordinator.saveAuthExpectation(attemptID, mk("3", policy.Hash([]byte("input-1")))))
+
+	// A retry after an undispatched failure replaces the stale expectation.
+	second := mk("3", policy.Hash([]byte("input-2")))
+	require.NoError(t, coordinator.saveAuthExpectation(attemptID, second))
+	loaded, err := store.load()
+	require.NoError(t, err)
+	require.Equal(t, second.AuthInputDigest, loaded.AuthExpect.AuthInputDigest)
+
+	// A different call identity must not replace the retained expectation.
+	require.Error(t, coordinator.saveAuthExpectation(attemptID, mk("4", policy.Hash([]byte("input-3")))))
+
+	// Once an auth dispatch is pending the expectation is immutable.
+	pending := phaseIdentity{AttemptID: attemptID, Action: phasePrepare, AuthenticatedOperation: true, CallID: "3"}
+	loaded.Pending = &pending
+	require.NoError(t, store.save(loaded))
+	require.Error(t, coordinator.saveAuthExpectation(attemptID, mk("3", policy.Hash([]byte("input-4")))))
+}
+
 func TestAcquisitionCoordinatorAuthHold(t *testing.T) {
 	// Verify the auth state classification across different record shapes.
 	// This tests the in-memory classification which the coordinator's prepare

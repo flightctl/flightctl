@@ -127,7 +127,8 @@ func TestAdaptSignedData(t *testing.T) {
 		var oid asn1.ObjectIdentifier
 		rest, _ := asn1.Unmarshal(outer.Bytes, &oid)
 		var explicit asn1.RawValue
-		asn1.Unmarshal(rest, &explicit)
+		_, err = asn1.Unmarshal(rest, &explicit)
+		require.NoError(t, err)
 		require.Equal(t, sd, explicit.Bytes, "inner SignedData bytes must be preserved exactly")
 	})
 
