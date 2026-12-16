@@ -5,7 +5,7 @@ PartOf=flightctl.target
 [Container]
 ContainerName=flightctl-kv
 Image={{ .Kv.Image }}:{{ .Kv.Tag }}
-Pull=missing
+Pull=newer
 Network=flightctl.network
 AddHost=%H:host-gateway
 {{- if contains "valkey" .Kv.Image }}

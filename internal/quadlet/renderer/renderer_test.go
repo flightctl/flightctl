@@ -45,6 +45,31 @@ func TestCatalogCollectorTagOverride(t *testing.T) {
 	require.Equal(t, "1.2.3", config.CatalogCollector.Tag)
 }
 
+func TestDeploymentContainerUnitsUseNewerPullPolicy(t *testing.T) {
+	root := filepath.Join(repositoryRoot(t), "deploy", "podman")
+	checked := 0
+
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		require.NoError(t, err)
+		if info.IsDir() || filepath.Ext(path) != ".container" {
+			return nil
+		}
+
+		contents, readErr := os.ReadFile(path)
+		require.NoError(t, readErr)
+		if !strings.Contains(string(contents), "Image=") {
+			return nil
+		}
+
+		checked++
+		require.Regexp(t, `(?m)^Pull=newer$`, string(contents), path)
+		return nil
+	})
+
+	require.NoError(t, err)
+	require.NotZero(t, checked, "expected to check at least one deployment container unit")
+}
+
 // Helper function to create a test config with temporary directories
 func createTestConfig(t *testing.T) *RendererConfig {
 	t.Helper()

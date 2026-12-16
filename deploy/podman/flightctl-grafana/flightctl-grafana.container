@@ -7,7 +7,7 @@ PartOf=flightctl-observability.target
 [Container]
 ContainerName=flightctl-grafana
 Image={{ .Grafana.Image }}:{{ .Grafana.Tag }}
-Pull=missing
+Pull=newer
 PublishPort=3000:3000
 
 Network=flightctl.network

@@ -360,7 +360,10 @@ The package updates the vendor Quadlet and uses RPM systemd scriptlets to restar
 
 Administrator-supplied configuration and drop-ins are preserved.
 
-The unit uses `Pull=missing`. Podman pulls the referenced image when it is absent from the rootful image store; it does not refresh an image already available under that reference.
+The unit uses `Pull=newer`. Podman pulls the referenced image when it is absent
+from the rootful image store and refreshes it when the registry digest is newer.
+If the registry is unavailable, Podman continues with an image already
+available under that reference.
 
 Verify the service and image after upgrading:
 

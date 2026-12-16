@@ -5,7 +5,7 @@ PartOf=flightctl.target
 [Container]
 ContainerName=flightctl-cli-artifacts
 Image={{ .CliArtifacts.Image }}:{{ .CliArtifacts.Tag }}
-Pull=missing
+Pull=newer
 Network=flightctl.network
 AddHost=%H:host-gateway
 EnvironmentFile=/etc/flightctl/flightctl-cli-artifacts/env
