@@ -63,7 +63,7 @@ func TestHashAcquisitionBuildReadsThroughFileio(t *testing.T) {
 	require.NotEqual(t, systemdDigest, reexecDigest, "PID 1 changes must be observed per assessment")
 }
 
-func TestAcquisitionAdmissionRequiresAcknowledgedV2Readiness(t *testing.T) {
+func TestAcquisitionAdmissionRequiresAcknowledgedReadiness(t *testing.T) {
 	readiness := acquisitionReadiness{
 		qualification: acquisitionQualification{BootID: "boot", Profile: "orin", Revision: "test-1",
 			Updater: acquisitionRelease{DescriptorDigest: policy.Hash([]byte("descriptor"))}},

@@ -211,7 +211,7 @@ func (r *acquisitionReadiness) support() *api.FirmwareSupportStatus {
 	ready := true
 	q, d := r.qualification, r.descriptor
 	return &api.FirmwareSupportStatus{
-		ApiVersion: 2, AcquisitionReady: &ready, Profile: &q.Profile, ProfileRevision: &q.Revision,
+		ApiVersion: 1, AcquisitionReady: &ready, Profile: &q.Profile, ProfileRevision: &q.Revision,
 		Updaters: []api.FirmwareSupportedUpdater{{Name: d.Name, Version: d.Version, Protocol: d.Protocol,
 			BuildDigest: d.PackageDigest, DescriptorDigest: &q.Updater.DescriptorDigest, SchemaDigest: d.Schemas.Config.Digest}},
 	}

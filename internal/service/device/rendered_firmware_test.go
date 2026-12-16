@@ -74,13 +74,13 @@ func TestRenderedHTTPResourcesArePrivate(t *testing.T) {
 			}
 			revision := "lab"
 			report := &domain.FirmwareStatus{Support: &domain.FirmwareSupportStatus{
-				ApiVersion: 2, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: &revision,
+				ApiVersion: 1, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: &revision,
 				Updaters: []domain.FirmwareSupportedUpdater{{
 					Name: target.Updater.Name, Version: target.Updater.Version, DescriptorDigest: &descriptor,
 				}},
 			}}
 			if tc.legacy {
-				report.Support.ApiVersion = 1
+				report.Support.AcquisitionReady = nil
 			}
 			if tc.revisionChanged {
 				changed := "lab-2"
@@ -120,7 +120,7 @@ func TestFirmwareRenderRetriesUnavailableBackendAndHoldsDecommission(t *testing.
 	require.NoError(t, json.Unmarshal([]byte(admissionFirmwareJSON), &intent))
 	target := &domain.Device{Spec: &domain.DeviceSpec{Firmware: &intent}, Status: &domain.DeviceStatus{Firmware: &domain.FirmwareStatus{
 		BootID: "boot", ObservedAt: time.Now(), ReportSequence: lo.ToPtr(int64(1)),
-		Support: &domain.FirmwareSupportStatus{ApiVersion: 2, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("lab"),
+		Support: &domain.FirmwareSupportStatus{ApiVersion: 1, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("lab"),
 			Updaters: []domain.FirmwareSupportedUpdater{{Name: descriptor.Name, Version: descriptor.Version, Protocol: 1, DescriptorDigest: &digest}}},
 	}}}
 	repos := &renderedFirmwareRepositories{t: t}
@@ -174,7 +174,7 @@ func TestFirmwareRenderSurfacesMissingRepositoryService(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(admissionFirmwareJSON), &intent))
 	target := &domain.Device{Spec: &domain.DeviceSpec{Firmware: &intent}, Status: &domain.DeviceStatus{Firmware: &domain.FirmwareStatus{
 		BootID: "boot", ObservedAt: time.Now(), ReportSequence: lo.ToPtr(int64(1)),
-		Support: &domain.FirmwareSupportStatus{ApiVersion: 2, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("lab"),
+		Support: &domain.FirmwareSupportStatus{ApiVersion: 1, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("lab"),
 			Updaters: []domain.FirmwareSupportedUpdater{{Name: descriptor.Name, Version: descriptor.Version, Protocol: 1, DescriptorDigest: &digest}}},
 	}}}
 	h := &DeviceServiceHandler{descriptors: newRecordingDescriptors(descriptor), acquisition: []firmwarepolicy.AcquisitionAuthorization{
