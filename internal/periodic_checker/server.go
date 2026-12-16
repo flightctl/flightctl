@@ -199,7 +199,7 @@ func (s *Server) Run(ctx context.Context) error {
 	findingSvc := vulnerabilityfindingservice.WrapWithTracing(
 		vulnerabilityfindingservice.NewServiceHandler(vulnerabilityFindingStore, deviceSvc, fleetSvc, eventsSvc, s.cfg.VulnerabilityReporting != nil && s.cfg.VulnerabilityReporting.Enabled, s.log))
 
-	endpointBackfill, err := tasks.NewDeviceEndpointBackfill(deviceSvc, checkpointSvc, eventsSvc, deviceendpoint.NewStore(s.db).CheckReady)
+	endpointBackfill, err := tasks.NewDeviceEndpointBackfill(deviceSvc, checkpointSvc, eventsSvc, deviceendpoint.NewStore(s.db).CheckReady, s.cfg.GetDeviceEndpointBackfillConfig())
 	if err != nil {
 		return err
 	}

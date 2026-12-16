@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/domain"
 	checkpointservice "github.com/flightctl/flightctl/internal/service/checkpoint"
 	"github.com/flightctl/flightctl/internal/service/common"
@@ -24,10 +25,7 @@ const (
 	deviceEndpointBackfillWorkerKey   = "worker-compatible"
 	deviceEndpointBackfillCutoffKey   = "cutoff"
 
-	deviceEndpointBackfillPageSize        = 100
-	deviceEndpointBackfillTickTimeout     = 10 * time.Second
 	deviceEndpointBackfillDeliveryTimeout = 2 * time.Second
-	deviceEndpointBackfillSaveReserve     = 3 * time.Second
 )
 
 type deviceEndpointBackfillCheckpoint struct {
@@ -41,13 +39,17 @@ type DeviceEndpointBackfill struct {
 	checkpoints     checkpointservice.Service
 	events          events.Service
 	checkIndexReady func(context.Context) error
+	config          config.DeviceEndpointBackfillConfig
 }
 
-func NewDeviceEndpointBackfill(devices deviceservice.Service, checkpoints checkpointservice.Service, eventService events.Service, checkIndexReady func(context.Context) error) (*DeviceEndpointBackfill, error) {
+func NewDeviceEndpointBackfill(devices deviceservice.Service, checkpoints checkpointservice.Service, eventService events.Service, checkIndexReady func(context.Context) error, cfg config.DeviceEndpointBackfillConfig) (*DeviceEndpointBackfill, error) {
 	if devices == nil || checkpoints == nil || eventService == nil || checkIndexReady == nil {
 		return nil, errors.New("endpoint backfill requires device and checkpoint services, event delivery and an index readiness check")
 	}
-	return &DeviceEndpointBackfill{devices: devices, checkpoints: checkpoints, events: eventService, checkIndexReady: checkIndexReady}, nil
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return &DeviceEndpointBackfill{devices: devices, checkpoints: checkpoints, events: eventService, checkIndexReady: checkIndexReady, config: cfg}, nil
 }
 
 // RegisterDeviceEndpointBackfillWorker records that a compatible renderer has started.
@@ -63,10 +65,10 @@ func RegisterDeviceEndpointBackfillWorker(ctx context.Context, checkpoints check
 
 // RunBatch advances one organization through the contiguous prefix of accepted events.
 func (b *DeviceEndpointBackfill) RunBatch(ctx context.Context, orgID uuid.UUID) error {
-	ctx, cancel := context.WithTimeout(ctx, deviceEndpointBackfillTickTimeout)
+	ctx, cancel := context.WithTimeout(ctx, b.config.TimeBudget)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
-	workCtx, cancelWork := context.WithDeadline(ctx, deadline.Add(-deviceEndpointBackfillSaveReserve))
+	workCtx, cancelWork := context.WithDeadline(ctx, deadline.Add(-config.DeviceEndpointBackfillSaveReserve))
 	defer cancelWork()
 
 	key := "org/" + orgID.String()
@@ -89,7 +91,7 @@ func (b *DeviceEndpointBackfill) RunBatch(ctx context.Context, orgID uuid.UUID) 
 	}
 	page, status := b.devices.ListDevices(workCtx, orgID, domain.ListDevicesParams{
 		Continue:      cp.Continue,
-		Limit:         lo.ToPtr(int32(deviceEndpointBackfillPageSize)),
+		Limit:         lo.ToPtr(b.config.PageSize),
 		FieldSelector: lo.ToPtr("metadata.creationTimestamp<=" + cutoff.UTC().Format(time.RFC3339Nano)),
 	}, nil)
 	if err := common.ApiStatusToErr(status); err != nil {

@@ -116,6 +116,21 @@ periodic:
 {{- end}}
 {{- end}}
 {{- end}}
+{{- with .deviceEndpointBackfill }}
+    deviceEndpointBackfill:
+{{- with .schedule }}
+{{- with .interval }}
+      schedule:
+        interval: {{.}}
+{{- end}}
+{{- end}}
+{{- if ne .pageSize nil }}
+      pageSize: {{.pageSize}}
+{{- end}}
+{{- with .timeBudget }}
+      timeBudget: {{.}}
+{{- end}}
+{{- end}}
 {{- end}}
 {{- end}}
 {{- if eq .vulnerabilityReporting.enabled true}}

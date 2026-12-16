@@ -925,6 +925,32 @@ func TestValidatePeriodicLabelMappingScanTaskConfig(t *testing.T) {
 	}
 }
 
+func TestValidatePeriodicDeviceEndpointBackfill(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		settings  string
+		wantError string
+	}{
+		{name: "When settings are omitted it should accept defaults", settings: `{}`},
+		{name: "When valid overrides are set it should accept them", settings: `{"schedule":{"interval":"30s"},"pageSize":1000,"timeBudget":"15s"}`},
+		{name: "When page size is zero it should fail", settings: `{"pageSize":0}`, wantError: "pageSize must be between 1 and 1000"},
+		{name: "When page size exceeds the device list maximum it should fail", settings: `{"pageSize":1001}`, wantError: "pageSize must be between 1 and 1000"},
+		{name: "When the budget leaves no time for work it should fail", settings: `{"timeBudget":"3s"}`, wantError: "timeBudget must be greater than 3s"},
+		{name: "When the schedule is negative it should fail", settings: `{"schedule":{"interval":"-1s"}}`, wantError: "schedule.interval must not be negative"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg Config
+			require.NoError(t, json.Unmarshal([]byte(`{"periodic":{"tasks":{"deviceEndpointBackfill":`+tc.settings+`}}}`), &cfg))
+			err := Validate(&cfg)
+			if tc.wantError == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "periodic.tasks.deviceEndpointBackfill."+tc.wantError)
+			}
+		})
+	}
+}
+
 func TestValidateFirmwareAcquisition(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
 	org := uuid.NewString()

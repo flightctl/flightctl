@@ -45,17 +45,18 @@ var _ = Describe("Device endpoint backfill", func() {
 			_, err := devices.Create(ctx, orgID, &domain.Device{Metadata: domain.ObjectMeta{Name: &name}, Spec: &domain.DeviceSpec{}}, nil)
 			Expect(err).NotTo(HaveOccurred())
 		}
+		const pageSize = 3
 		var wanted []string
-		for i := range 103 {
+		for i := range pageSize + 3 {
 			name := fmt.Sprintf("device-%03d", i)
 			create(uuid.Nil, name)
 			wanted = append(wanted, name)
 		}
 		create(otherOrg, "device-000")
-		create(uuid.Nil, "device-005-no-spec")
-		Expect(db.WithContext(ctx).Model(&model.Device{}).Where("org_id = ? AND name = ?", uuid.Nil, "device-005-no-spec").Update("spec", nil).Error).To(Succeed())
-		create(uuid.Nil, "device-005-deleted")
-		Expect(db.WithContext(ctx).Where("org_id = ? AND name = ?", uuid.Nil, "device-005-deleted").Delete(&model.Device{}).Error).To(Succeed())
+		create(uuid.Nil, "device-001-no-spec")
+		Expect(db.WithContext(ctx).Model(&model.Device{}).Where("org_id = ? AND name = ?", uuid.Nil, "device-001-no-spec").Update("spec", nil).Error).To(Succeed())
+		create(uuid.Nil, "device-001-deleted")
+		Expect(db.WithContext(ctx).Where("org_id = ? AND name = ?", uuid.Nil, "device-001-deleted").Delete(&model.Device{}).Error).To(Succeed())
 
 		ctrl := gomock.NewController(GinkgoT())
 		producer := queues.NewMockQueueProducer(ctrl)
@@ -75,10 +76,12 @@ var _ = Describe("Device endpoint backfill", func() {
 		eventStore := eventstore.NewEventStore(db, log)
 		delivery := events.NewServiceHandler(eventStore, worker_client.NewWorkerClient(producer, log), log)
 		deviceSvc := deviceservice.NewDeviceServiceHandler(devices, nil, nil, delivery, nil, "", log)
+		settings := cfg.GetDeviceEndpointBackfillConfig()
+		settings.PageSize = pageSize
 		newTask := func() *tasks.DeviceEndpointBackfill {
 			GinkgoHelper()
 			progress := checkpointservice.NewServiceHandler(checkpointstore.NewCheckpointStore(db, log))
-			backfill, err := tasks.NewDeviceEndpointBackfill(deviceSvc, progress, delivery, index.CheckReady)
+			backfill, err := tasks.NewDeviceEndpointBackfill(deviceSvc, progress, delivery, index.CheckReady, settings)
 			Expect(err).NotTo(HaveOccurred())
 			return backfill
 		}
@@ -105,23 +108,23 @@ var _ = Describe("Device endpoint backfill", func() {
 
 		By("paging the eligible default-org devices and sharing its cutoff with other orgs")
 		Expect(backfill.RunBatch(ctx, uuid.Nil)).To(Succeed())
-		Expect(accepted[uuid.Nil]).To(Equal(wanted[:100]))
-		create(uuid.Nil, "device-100-new")
+		Expect(accepted[uuid.Nil]).To(Equal(wanted[:pageSize]))
+		create(uuid.Nil, "device-003-new")
 		create(otherOrg, "device-001-new")
-		blocked = "device-101"
+		blocked = "device-004"
 		Expect(backfill.RunBatch(ctx, uuid.Nil)).To(MatchError(ContainSubstring("publish interrupted")))
-		Expect(accepted[uuid.Nil]).To(Equal(wanted[:101]))
+		Expect(accepted[uuid.Nil]).To(Equal(wanted[:pageSize+1]))
 		Expect(backfill.RunBatch(ctx, otherOrg)).To(Succeed())
 		Expect(accepted[otherOrg]).To(Equal([]string{"device-000"}))
 
 		By("resuming subsequent ticks without a wake or a restart")
 		for range queues.DefaultRetryConfig().MaxRetries + 1 {
 			Expect(backfill.RunBatch(ctx, uuid.Nil)).To(MatchError(ContainSubstring("publish interrupted")))
-			Expect(accepted[uuid.Nil]).To(Equal(wanted[:101]))
+			Expect(accepted[uuid.Nil]).To(Equal(wanted[:pageSize+1]))
 		}
-		blocked = "device-102"
+		blocked = "device-005"
 		Expect(backfill.RunBatch(ctx, uuid.Nil)).To(MatchError(ContainSubstring("publish interrupted")))
-		Expect(accepted[uuid.Nil]).To(Equal(wanted[:102]))
+		Expect(accepted[uuid.Nil]).To(Equal(wanted[:pageSize+2]))
 
 		By("restarting with a partially accepted page")
 		backfill = newTask()
@@ -134,7 +137,7 @@ var _ = Describe("Device endpoint backfill", func() {
 		var blockedAttempts int
 		for _, event := range persisted.Items {
 			Expect(event.Reason).To(Equal(domain.EventReasonDependencyChangeDetected))
-			if event.InvolvedObject.Name == "device-101" {
+			if event.InvolvedObject.Name == "device-004" {
 				blockedAttempts++
 			}
 		}

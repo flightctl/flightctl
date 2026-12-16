@@ -82,7 +82,7 @@ var periodicTasks = map[PeriodicTaskType]PeriodicTaskMetadata{
 	PeriodicTaskTypeDeltaPrepareDeadline:         {Interval: tasks.DeltaPrepareDeadlinePollingInterval, SystemWide: true},
 	PeriodicTaskTypeLabelMappingScan:             {Interval: config.DefaultLabelMappingScanTaskInterval, SystemWide: false},
 	PeriodicTaskTypePackageModeTemplateMigration: {Interval: config.DefaultPackageModeTemplateMigrationInterval, SystemWide: false},
-	PeriodicTaskTypeDeviceEndpointBackfill:       {Interval: time.Minute, SystemWide: false},
+	PeriodicTaskTypeDeviceEndpointBackfill:       {Interval: config.DefaultDeviceEndpointBackfillInterval, SystemWide: false},
 }
 
 // MergeTasksWithConfig merges configured task intervals with defaults.
@@ -136,6 +136,11 @@ func MergeTasksWithConfig(cfg *config.Config) map[PeriodicTaskType]PeriodicTaskM
 			meta := merged[PeriodicTaskTypePackageModeTemplateMigration]
 			meta.Interval = time.Duration(periodicTasks.PackageModeTemplateMigration.Schedule.Interval)
 			merged[PeriodicTaskTypePackageModeTemplateMigration] = meta
+		}
+		if periodicTasks.DeviceEndpointBackfill.Schedule.Interval > 0 {
+			meta := merged[PeriodicTaskTypeDeviceEndpointBackfill]
+			meta.Interval = time.Duration(periodicTasks.DeviceEndpointBackfill.Schedule.Interval)
+			merged[PeriodicTaskTypeDeviceEndpointBackfill] = meta
 		}
 	}
 

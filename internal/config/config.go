@@ -857,6 +857,13 @@ type periodicTasksConfig struct {
 	// PackageModeTemplateMigration bounds the one-shot migration that guards
 	// fleet template OS images.
 	PackageModeTemplateMigration periodicPackageModeTemplateMigrationTaskConfig `json:"packageModeTemplateMigration,omitempty"`
+	DeviceEndpointBackfill       periodicDeviceEndpointBackfillTaskConfig       `json:"deviceEndpointBackfill,omitempty"`
+}
+
+type periodicDeviceEndpointBackfillTaskConfig struct {
+	Schedule   periodicTaskScheduleConfig `json:"schedule,omitempty"`
+	PageSize   *int32                     `json:"pageSize,omitempty"`
+	TimeBudget *util.Duration             `json:"timeBudget,omitempty"`
 }
 
 type periodicPackageModeTemplateMigrationTaskConfig struct {
@@ -944,6 +951,41 @@ const (
 	// MaxLabelMappingScanPageSize matches the device-list API maximum.
 	MaxLabelMappingScanPageSize = 1000
 )
+
+const (
+	DefaultDeviceEndpointBackfillInterval = time.Minute
+	DeviceEndpointBackfillSaveReserve     = 3 * time.Second
+	maxDeviceEndpointBackfillPageSize     = 1000
+)
+
+type DeviceEndpointBackfillConfig struct {
+	PageSize   int32
+	TimeBudget time.Duration
+}
+
+func (c *Config) GetDeviceEndpointBackfillConfig() DeviceEndpointBackfillConfig {
+	result := DeviceEndpointBackfillConfig{PageSize: 100, TimeBudget: 10 * time.Second}
+	if c != nil && c.Periodic != nil {
+		settings := c.Periodic.Tasks.DeviceEndpointBackfill
+		if settings.PageSize != nil {
+			result.PageSize = *settings.PageSize
+		}
+		if settings.TimeBudget != nil {
+			result.TimeBudget = time.Duration(*settings.TimeBudget)
+		}
+	}
+	return result
+}
+
+func (c DeviceEndpointBackfillConfig) Validate() error {
+	if c.PageSize < 1 || c.PageSize > maxDeviceEndpointBackfillPageSize {
+		return fmt.Errorf("periodic.tasks.deviceEndpointBackfill.pageSize must be between 1 and %d", maxDeviceEndpointBackfillPageSize)
+	}
+	if c.TimeBudget <= DeviceEndpointBackfillSaveReserve {
+		return fmt.Errorf("periodic.tasks.deviceEndpointBackfill.timeBudget must be greater than %s", DeviceEndpointBackfillSaveReserve)
+	}
+	return nil
+}
 
 // GetDependenciesSyncPollInterval returns the configured poll interval, or the default if unset.
 func (c *Config) GetDependenciesSyncPollInterval() time.Duration {
@@ -1900,6 +1942,12 @@ func Validate(cfg *Config) error {
 		return err
 	}
 	if err := validatePeriodicPackageModeTemplateMigration(cfg); err != nil {
+		return err
+	}
+	if cfg.Periodic != nil && cfg.Periodic.Tasks.DeviceEndpointBackfill.Schedule.Interval < 0 {
+		return fmt.Errorf("periodic.tasks.deviceEndpointBackfill.schedule.interval must not be negative")
+	}
+	if err := cfg.GetDeviceEndpointBackfillConfig().Validate(); err != nil {
 		return err
 	}
 

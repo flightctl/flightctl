@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/domain"
 	checkpointservice "github.com/flightctl/flightctl/internal/service/checkpoint"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
@@ -18,7 +19,10 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
-var backfillTestCutoff = time.Date(2026, 1, 2, 3, 4, 5, 123456000, time.UTC)
+var (
+	backfillTestCutoff = time.Date(2026, 1, 2, 3, 4, 5, 123456000, time.UTC)
+	backfillTestConfig = config.DeviceEndpointBackfillConfig{PageSize: 25, TimeBudget: 10 * time.Second}
+)
 
 func TestRegisterDeviceEndpointBackfillWorker(t *testing.T) {
 	for _, tt := range []struct {
@@ -95,7 +99,7 @@ func TestDeviceEndpointBackfillCutoff(t *testing.T) {
 			backfill, err := NewDeviceEndpointBackfill(devices, cp, events.NewMockService(ctrl), func(context.Context) error {
 				checked = true
 				return tt.schemaErr
-			})
+			}, backfillTestConfig)
 			require.NoError(t, err)
 			err = backfill.RunBatch(t.Context(), orgID)
 			require.ErrorIs(t, err, tt.schemaErr)
@@ -164,7 +168,7 @@ func TestDeviceEndpointBackfillProgress(t *testing.T) {
 			backfill, err := NewDeviceEndpointBackfill(devices, cp, delivery, func(context.Context) error {
 				t.Fatal("a stored cutoff or completed org should bypass readiness checks")
 				return nil
-			})
+			}, backfillTestConfig)
 			require.NoError(t, err)
 			err = backfill.RunBatch(t.Context(), orgID)
 			switch {
@@ -207,15 +211,15 @@ func TestDeviceEndpointBackfillSavesProgressAfterDeliveryDeadline(t *testing.T) 
 			return true, domain.StatusOK()
 		}),
 	)
-	backfill, err := NewDeviceEndpointBackfill(devices, cp, delivery, func(context.Context) error { return nil })
+	cfg := backfillTestConfig
+	cfg.TimeBudget = config.DeviceEndpointBackfillSaveReserve + 500*time.Millisecond
+	backfill, err := NewDeviceEndpointBackfill(devices, cp, delivery, func(context.Context) error { return nil }, cfg)
 	require.NoError(t, err)
-	ctx, cancel := context.WithTimeout(t.Context(), deviceEndpointBackfillSaveReserve+500*time.Millisecond)
-	defer cancel()
-	require.ErrorIs(t, backfill.RunBatch(ctx, orgID), context.DeadlineExceeded)
+	require.ErrorIs(t, backfill.RunBatch(t.Context(), orgID), context.DeadlineExceeded)
 }
 
 func backfillTestListParams(cutoff time.Time, cursor *string) domain.ListDevicesParams {
-	return domain.ListDevicesParams{Continue: cursor, Limit: lo.ToPtr(int32(100)), FieldSelector: lo.ToPtr("metadata.creationTimestamp<=" + cutoff.Format(time.RFC3339Nano))}
+	return domain.ListDevicesParams{Continue: cursor, Limit: lo.ToPtr(backfillTestConfig.PageSize), FieldSelector: lo.ToPtr("metadata.creationTimestamp<=" + cutoff.Format(time.RFC3339Nano))}
 }
 
 func marshalBackfillTest(t *testing.T, value any) []byte {

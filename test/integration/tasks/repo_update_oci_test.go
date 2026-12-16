@@ -258,7 +258,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		GinkgoHelper()
 		checkpoints := checkpointservice.NewServiceHandler(checkpointstore.NewCheckpointStore(db, log))
 		Expect(tasks.RegisterDeviceEndpointBackfillWorker(ctx, checkpoints)).To(Succeed())
-		backfill, err := tasks.NewDeviceEndpointBackfill(deviceSvc, checkpoints, eventDelivery, index.CheckReady)
+		backfill, err := tasks.NewDeviceEndpointBackfill(deviceSvc, checkpoints, eventDelivery, index.CheckReady, cfg.GetDeviceEndpointBackfillConfig())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(backfill.RunBatch(ctx, targetOrg)).To(Succeed())
 	}

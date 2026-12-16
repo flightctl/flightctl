@@ -810,6 +810,22 @@
                   }
                 }
               }
+            },
+            "deviceEndpointBackfill": {
+              "type": "object",
+              "description": "One-time device endpoint backfill configuration",
+              "additionalProperties": false,
+              "properties": {
+                "schedule": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "interval": { "type": "string", "default": "1m", "description": "Interval between batches for each organization" }
+                  }
+                },
+                "pageSize": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 100, "description": "Maximum devices per batch" },
+                "timeBudget": { "type": "string", "default": "10s", "description": "Total time per batch, including 3s reserved to save progress (must exceed 3s)" }
+              }
             }
           }
         }

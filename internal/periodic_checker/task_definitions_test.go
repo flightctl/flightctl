@@ -245,11 +245,31 @@ func TestLabelMappingScanTaskMetadataAndConfiguration(t *testing.T) {
 	require.Equal(t, 15*time.Second, taskConfig.TimeBudget)
 }
 
-func TestDeviceEndpointBackfillIsScheduledPerOrganization(t *testing.T) {
-	meta, ok := MergeTasksWithConfig(nil)[PeriodicTaskTypeDeviceEndpointBackfill]
-	require.True(t, ok)
-	require.False(t, meta.SystemWide)
-	require.Equal(t, time.Minute, meta.Interval)
+func TestDeviceEndpointBackfillTaskMetadataAndConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configJSON string
+		interval   time.Duration
+		pageSize   int32
+		timeBudget time.Duration
+	}{
+		{"When periodic settings are absent it should use defaults", "", time.Minute, 100, 10 * time.Second},
+		{"When the task is omitted it should use defaults", `{"periodic":{}}`, time.Minute, 100, 10 * time.Second},
+		{"When all settings are configured it should use them", `{"periodic":{"tasks":{"deviceEndpointBackfill":{"schedule":{"interval":"30s"},"pageSize":250,"timeBudget":"15s"}}}}`, 30 * time.Second, 250, 15 * time.Second},
+		{"When only the page size is set it should keep the other defaults", `{"periodic":{"tasks":{"deviceEndpointBackfill":{"pageSize":20}}}}`, time.Minute, 20, 10 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg *config.Config
+			if tc.configJSON != "" {
+				require.NoError(t, json.Unmarshal([]byte(tc.configJSON), &cfg))
+			}
+			meta, ok := MergeTasksWithConfig(cfg)[PeriodicTaskTypeDeviceEndpointBackfill]
+			require.True(t, ok)
+			require.False(t, meta.SystemWide)
+			require.Equal(t, tc.interval, meta.Interval)
+			require.Equal(t, config.DeviceEndpointBackfillConfig{PageSize: tc.pageSize, TimeBudget: tc.timeBudget}, cfg.GetDeviceEndpointBackfillConfig())
+		})
+	}
 }
 
 func TestPackageModeTemplateMigrationTaskMetadataAndConfiguration(t *testing.T) {
