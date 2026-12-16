@@ -51,12 +51,13 @@ func (j *phaseTestJob) Close() error { return j.cleanupError }
 
 func TestPhaseRunnerDurableAcceptance(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		revoke     bool
-		lost       bool
-		cleanup    bool
-		terminal   bool
-		largeLimit bool
+		name        string
+		revoke      bool
+		lost        bool
+		cleanup     bool
+		terminal    bool
+		waitCleanup bool
+		largeLimit  bool
 	}{
 		{name: "When a verified result is approved it should accept it after recording dispatch"},
 		{name: "When policy revokes the release during execution it should hold the call", revoke: true},
@@ -64,6 +65,7 @@ func TestPhaseRunnerDurableAcceptance(t *testing.T) {
 		{name: "When cleanup cannot be proven a valid result should remain pending", cleanup: true},
 		{name: "When a terminal failure follows confirmed cleanup it should record a failed result", terminal: true},
 		{name: "When a terminal failure cannot confirm cleanup it should remain pending", terminal: true, cleanup: true},
+		{name: "When a terminal failure reports unproven cleanup in Wait it should remain pending", terminal: true, waitCleanup: true},
 		{name: "When the approved result might exceed durable storage it should refuse dispatch", largeLimit: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -98,7 +100,11 @@ func TestPhaseRunnerDurableAcceptance(t *testing.T) {
 				onWait: func() (executer.PhaseExecOutput, error) {
 					p.revoked = tc.revoke
 					if tc.terminal {
-						return executer.PhaseExecOutput{}, fmt.Errorf("%w: bounded firmware phase failed: exit-code (main status 1)", executer.ErrPhaseTerminal)
+						err := fmt.Errorf("%w: bounded firmware phase failed: exit-code (main status 1)", executer.ErrPhaseTerminal)
+						if tc.waitCleanup {
+							err = errors.Join(err, fmt.Errorf("%w: service cgroup is not confirmed empty", executer.ErrPhaseCleanup))
+						}
+						return executer.PhaseExecOutput{}, err
 					}
 					if tc.lost {
 						return executer.PhaseExecOutput{}, errors.New("lost phase worker")
@@ -128,7 +134,7 @@ func TestPhaseRunnerDurableAcceptance(t *testing.T) {
 			}
 			require.EqualValues(t, 1, current.Dispatches)
 			require.Equal(t, previous.Checkpoint, current.Checkpoint)
-			if tc.terminal && !tc.cleanup {
+			if tc.terminal && !tc.cleanup && !tc.waitCleanup {
 				require.NoError(t, err)
 				require.Equal(t, phaseFailed, result.Kind)
 				require.Nil(t, current.Pending)
@@ -137,7 +143,7 @@ func TestPhaseRunnerDurableAcceptance(t *testing.T) {
 				require.Equal(t, phaseFailed, storedPhaseResult(t, current).Kind)
 				return
 			}
-			if tc.revoke || tc.lost || tc.cleanup {
+			if tc.revoke || tc.lost || tc.cleanup || tc.waitCleanup {
 				require.Error(t, err)
 				require.Empty(t, result.Kind)
 				require.Equal(t, &req.Identity, current.Pending)

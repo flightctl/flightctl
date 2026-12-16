@@ -9669,7 +9669,7 @@ components:
           description: Whether firmware management is supported on the device.
         acquisitionReady:
           type: boolean
-          description: Whether the current boot can run firmware acquisition under an approved acquisition profile. Requires support API version 2. This does not authorize apply.
+          description: Whether the current boot can run firmware acquisition under an approved acquisition profile. This does not authorize apply.
         profile:
           type: string
           description: Firmware profile detected for the device hardware, when known.

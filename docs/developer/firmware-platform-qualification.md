@@ -89,7 +89,7 @@ boot and test evidence.
 
 Authorize the exact enrolled device, profile revision, and updater release
 in the service's `firmwareAcquisition` allowlist. A qualified agent reports
-`support.apiVersion: 2` and `acquisitionReady: true`, with `supported: false`.
+`support.apiVersion: 1` and `acquisitionReady: true`, with `supported: false`.
 The service checks the accepted readiness report when rendering. The agent
 checks its current boot and report before dispatching acquisition. Older agents
 remain held. A missing or stale local qualification record also holds acquisition.

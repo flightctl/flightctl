@@ -399,7 +399,7 @@ var _ = Describe("Firmware repository references in the reconcile workflow", fun
 		status.Firmware = &api.FirmwareStatus{
 			BootID: "boot", ObservedAt: time.Now(), ReportSequence: &sequence,
 			Support: &api.FirmwareSupportStatus{
-				ApiVersion: 2, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("qualification"),
+				ApiVersion: 1, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("qualification"),
 				Updaters: []api.FirmwareSupportedUpdater{{
 					Name: descriptor.Name, Version: descriptor.Version, Protocol: descriptor.Protocol,
 					BuildDigest: descriptor.BuildDigest, SchemaDigest: descriptor.SchemaDigest, DescriptorDigest: &descriptorDigest,

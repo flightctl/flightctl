@@ -2847,7 +2847,7 @@ type FirmwareStatus struct {
 
 // FirmwareSupportStatus FirmwareSupportStatus reports whether the agent can manage firmware on the device and which updater releases it can run. Agents report readiness even when no firmware is managed. Omission of support from a firmware status means eligibility is unknown.
 type FirmwareSupportStatus struct {
-	// AcquisitionReady Whether the current boot can run firmware acquisition under an approved acquisition profile. Requires support API version 2. This does not authorize apply.
+	// AcquisitionReady Whether the current boot can run firmware acquisition under an approved acquisition profile. This does not authorize apply.
 	AcquisitionReady *bool `json:"acquisitionReady,omitempty"`
 
 	// ApiVersion Version of the firmware support contract that the agent reports.

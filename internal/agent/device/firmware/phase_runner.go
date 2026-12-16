@@ -94,7 +94,7 @@ func executeRecordedPhase(ctx context.Context, store phaseRecordStore, approval 
 	out, runErr := job.Wait(ctx)
 	closeErr := job.Close()
 	closed = true
-	if errors.Is(runErr, executer.ErrPhaseTerminal) && closeErr == nil {
+	if errors.Is(runErr, executer.ErrPhaseTerminal) && !errors.Is(runErr, executer.ErrPhaseCleanup) && closeErr == nil {
 		return recordTerminalPhaseFailure(ctx, store, approval, record, id)
 	}
 	if err := errors.Join(runErr, closeErr); err != nil {
