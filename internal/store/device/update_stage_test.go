@@ -16,7 +16,7 @@ func TestUpdateStagePredicate(t *testing.T) {
 		wantErr  bool
 	}{
 		{name: "When Staged is selected it should match the ready reason", stage: "Staged", wantArgs: 1, wantSQL: "devices.status @> ?::jsonb"},
-		{name: "When Rebooting is selected it should require reported capability", stage: "Rebooting", wantArgs: 1, wantSQL: "rebootDirectionSupported"},
+		{name: "When Rebooting is selected it should match the reported reason", stage: "Rebooting", wantArgs: 1, wantSQL: "devices.status @> ?::jsonb"},
 		{name: "When Unavailable is selected it should exclude every supported stage", stage: "Unavailable", wantArgs: 5, wantSQL: "NOT ("},
 		{name: "When an invalid stage is selected it should reject it", stage: "invalid", wantErr: true},
 	}
@@ -31,6 +31,10 @@ func TestUpdateStagePredicate(t *testing.T) {
 			require.Contains(t, predicate, tc.wantSQL)
 			require.Len(t, args, tc.wantArgs)
 			require.Equal(t, tc.wantArgs, strings.Count(predicate, "?"), "raw SQL must not contain extra GORM bind placeholders")
+			if tc.stage == "Rebooting" {
+				require.Contains(t, args[0], `"reason":"Rebooting"`)
+				require.NotContains(t, predicate, "rebootDirectionSupported")
+			}
 		})
 	}
 }

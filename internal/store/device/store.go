@@ -1463,8 +1463,6 @@ func (s *DeviceStore) applyCveFilter(query *gorm.DB, cveID string) *gorm.DB {
 	).Where("vulnerability_findings.cve_id = ?", strings.ToUpper(cveID))
 }
 
-const confirmedRebootAgentSQL = `devices.status @> '{"systemInfo":{"rebootDirectionSupported":true}}'::jsonb`
-
 const activeUpdatingConditionCountSQL = `(SELECT COUNT(*) FROM jsonb_array_elements(
 	CASE WHEN jsonb_typeof(devices.status->'conditions') = 'array' THEN devices.status->'conditions' ELSE '[]'::jsonb END
 	) AS active(condition) WHERE active.condition->>'type' = 'Updating' AND active.condition->>'status' = 'True')`
@@ -1509,9 +1507,6 @@ func updateStageReasonPredicate(stage string) (string, []any, error) {
 	}
 	condition := fmt.Sprintf(`{"conditions":[{"type":"Updating","status":"True","reason":"%s"}]}`, reason)
 	predicate := "devices.status @> ?::jsonb"
-	if stage == "Rebooting" {
-		predicate += " AND (" + confirmedRebootAgentSQL + ")"
-	}
 	return "(" + predicate + ")", []any{condition}, nil
 }
 

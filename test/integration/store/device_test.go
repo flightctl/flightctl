@@ -39,30 +39,29 @@ import (
 var (
 	suiteCtx         context.Context
 	updateStageCases = []struct {
-		name, reason, version    string
-		updated                  api.DeviceUpdatedStatusType
-		conditionStatus          api.ConditionStatus
-		summary                  api.DeviceSummaryStatusType
-		rebootDirectionSupported *bool
+		name, reason, version string
+		updated               api.DeviceUpdatedStatusType
+		conditionStatus       api.ConditionStatus
+		summary               api.DeviceSummaryStatusType
 	}{
-		{"stage-01-downloading", "Preparing", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusOnline, nil},
-		{"stage-02-staged", "ReadyToUpdate", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusOnline, nil},
-		{"stage-03-applying", "ApplyingUpdate", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusOnline, nil},
-		{"stage-04-rebooting", "Rebooting", "v1.5.0", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting, new(true)},
-		{"stage-05-rollback-reboot", "RollingBack", "v1.5.0", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting, new(true)},
-		{"stage-06-staged", "ReadyToUpdate", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusOnline, nil},
-		{"stage-07-old-reboot", "Rebooting", "v1.4.9", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting, nil},
-		{"stage-08-rc-reboot", "Rebooting", "v1.5.0-rc1", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting, new(true)},
-		{"stage-08-unknown-reboot", "Rebooting", "unknown-dirty", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting, nil},
-		{"stage-09-disconnected", "Preparing", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusUnknown, nil},
-		{"stage-10-terminal", "Error", "", api.DeviceUpdatedStatusOutOfDate, api.ConditionStatusFalse, api.DeviceSummaryStatusOnline, nil},
-		{"stage-11-false-condition", "Preparing", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusFalse, api.DeviceSummaryStatusOnline, nil},
-		{"stage-12-valid-build-reboot", "Rebooting", "v1.5.0+build.1", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting, new(true)},
-		{"stage-13-invalid-build-reboot", "Rebooting", "v1.5.0+bad..meta", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting, new(false)},
-		{"stage-14-unavailable-reason", "Retrying", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusOnline, nil},
-		{"stage-15-conflicting-conditions", "Preparing", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusOnline, nil},
-		{"stage-16-beta-reboot", "Rebooting", "v1.5.0-beta1", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting, nil},
-		{"stage-17-leading-zero-reboot", "Rebooting", "v01.5.0", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting, new(true)},
+		{"stage-01-downloading", "Preparing", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusOnline},
+		{"stage-02-staged", "ReadyToUpdate", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusOnline},
+		{"stage-03-applying", "ApplyingUpdate", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusOnline},
+		{"stage-04-rebooting", "Rebooting", "v1.5.0", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
+		{"stage-05-rollback-reboot", "RollingBack", "v1.5.0", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
+		{"stage-06-staged", "ReadyToUpdate", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusOnline},
+		{"stage-07-old-reboot", "Rebooting", "v1.4.9", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
+		{"stage-08-rc-reboot", "Rebooting", "v1.5.0-rc1", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
+		{"stage-08-unknown-reboot", "Rebooting", "unknown-dirty", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
+		{"stage-09-disconnected", "Preparing", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusUnknown},
+		{"stage-10-terminal", "Error", "", api.DeviceUpdatedStatusOutOfDate, api.ConditionStatusFalse, api.DeviceSummaryStatusOnline},
+		{"stage-11-false-condition", "Preparing", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusFalse, api.DeviceSummaryStatusOnline},
+		{"stage-12-valid-build-reboot", "Rebooting", "v1.5.0+build.1", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
+		{"stage-13-invalid-build-reboot", "Rebooting", "v1.5.0+bad..meta", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
+		{"stage-14-unavailable-reason", "Retrying", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusOnline},
+		{"stage-15-conflicting-conditions", "Preparing", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusOnline},
+		{"stage-16-beta-reboot", "Rebooting", "v1.5.0-beta1", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
+		{"stage-17-leading-zero-reboot", "Rebooting", "v01.5.0", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
 	}
 	updateStageChecks = []struct {
 		stage string
@@ -71,7 +70,7 @@ var (
 		{"Downloading", []string{"stage-01-downloading"}},
 		{"Staged", []string{"stage-02-staged", "stage-06-staged"}},
 		{"Applying", []string{"stage-03-applying"}},
-		{"Rebooting", []string{"stage-04-rebooting", "stage-08-rc-reboot", "stage-12-valid-build-reboot", "stage-17-leading-zero-reboot"}},
+		{"Rebooting", []string{"stage-04-rebooting", "stage-07-old-reboot", "stage-08-rc-reboot", "stage-08-unknown-reboot", "stage-12-valid-build-reboot", "stage-13-invalid-build-reboot", "stage-16-beta-reboot", "stage-17-leading-zero-reboot"}},
 		{"RollingBack", []string{"stage-05-rollback-reboot"}},
 	}
 )
@@ -676,7 +675,6 @@ var _ = Describe("DeviceStore create", func() {
 				device.Status.Updated.Status = tc.updated
 				device.Status.Summary.Status = tc.summary
 				device.Status.SystemInfo.AgentVersion = tc.version
-				device.Status.SystemInfo.RebootDirectionSupported = tc.rebootDirectionSupported
 				device.Status.Conditions = []api.Condition{{
 					Type: api.ConditionTypeDeviceUpdating, Status: tc.conditionStatus, Reason: tc.reason,
 				}}
@@ -710,9 +708,7 @@ var _ = Describe("DeviceStore create", func() {
 				unavailableNames = append(unavailableNames, lo.FromPtr(device.Metadata.Name))
 			}
 			Expect(unavailableNames).To(ConsistOf(
-				"stage-07-old-reboot", "stage-08-unknown-reboot", "stage-16-beta-reboot",
-				"stage-11-false-condition", "stage-13-invalid-build-reboot", "stage-14-unavailable-reason",
-				"stage-15-conflicting-conditions",
+				"stage-11-false-condition", "stage-14-unavailable-reason", "stage-15-conflicting-conditions",
 			))
 
 			union, err := devStore.List(ctx, orgId, devicestore.DeviceListParams{UpdateStages: []string{"Staged", "Unavailable"}})
@@ -722,9 +718,8 @@ var _ = Describe("DeviceStore create", func() {
 				unionNames = append(unionNames, lo.FromPtr(device.Metadata.Name))
 			}
 			Expect(unionNames).To(ConsistOf(
-				"stage-02-staged", "stage-06-staged", "stage-07-old-reboot", "stage-16-beta-reboot",
-				"stage-08-unknown-reboot", "stage-11-false-condition", "stage-13-invalid-build-reboot", "stage-14-unavailable-reason",
-				"stage-15-conflicting-conditions",
+				"stage-02-staged", "stage-06-staged", "stage-11-false-condition",
+				"stage-14-unavailable-reason", "stage-15-conflicting-conditions",
 			))
 
 			params := devicestore.DeviceListParams{ListParams: store.ListParams{Limit: 1}, UpdateStages: []string{"Staged"}}
