@@ -77,8 +77,14 @@ func conciseCompileError(err error) error {
 		return err
 	}
 	problems := make([]string, 0, len(diagnostics))
+	lineBreaks := strings.NewReplacer("\r", `\r`, "\n", `\n`)
 	for _, diagnostic := range diagnostics {
-		problems = append(problems, fmt.Sprintf("line %d, column %d: %s", diagnostic.Line, diagnostic.Column, diagnostic.Message))
+		message := lineBreaks.Replace(diagnostic.Message)
+		if diagnostic.Line == 0 {
+			problems = append(problems, message)
+			continue
+		}
+		problems = append(problems, fmt.Sprintf("line %d, column %d: %s", diagnostic.Line, diagnostic.Column, message))
 	}
 	return compileError{message: strings.Join(problems, "; "), cause: err}
 }

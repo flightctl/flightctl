@@ -153,6 +153,18 @@ func TestCompileErrorDiagnostics(t *testing.T) {
 			require.NotEmpty(t, diagnostic.Message)
 		}
 	})
+
+	t.Run("When an issue has no source location it should leave the diagnostic location zero", func(t *testing.T) {
+		engine, err := celruntime.New()
+		require.NoError(t, err)
+		expression := strings.Repeat("(", 250) + "true" + strings.Repeat(")", 250)
+		_, compileErr := engine.Compile(expression)
+		var failure *celruntime.CompileError
+		require.ErrorAs(t, compileErr, &failure)
+		require.Equal(t, []celruntime.Diagnostic{
+			{Message: "expression recursion limit exceeded: 250"},
+		}, failure.Diagnostics())
+	})
 }
 
 func TestActivation(t *testing.T) {

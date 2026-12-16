@@ -139,6 +139,11 @@ func TestCompileErrorMessages(t *testing.T) {
 			expression: `systemInfo.productSerial`,
 			want:       "spec.matchExpression: line 1, column 11: expression must return a boolean",
 		},
+		{
+			name:       "When a diagnostic has no source location it should omit the location prefix",
+			expression: strings.Repeat("(", 250) + "true" + strings.Repeat(")", 250),
+			want:       "spec.matchExpression: expression recursion limit exceeded: 250",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			policy, err := matcher.Compile(tc.expression)
@@ -159,6 +164,28 @@ func TestCompileSyntaxError(t *testing.T) {
 	require.ErrorContains(t, err, "spec.matchExpression: line 1, column 28: Syntax error:")
 	require.NotContains(t, err.Error(), "<input>")
 	require.NotContains(t, err.Error(), "\n")
+}
+
+func TestCompileErrorEscapesLineBreaks(t *testing.T) {
+	matcher, err := enrollmentpolicy.NewMatcher()
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name       string
+		expression string
+		escaped    string
+	}{
+		{name: "When a diagnostic contains a line feed it should escape it", expression: "\"a\n", escaped: `\n`},
+		{name: "When a diagnostic contains a carriage return it should escape it", expression: "\"a\r", escaped: `\r`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy, err := matcher.Compile(tc.expression)
+			require.Nil(t, policy)
+			require.ErrorContains(t, err, "spec.matchExpression: line 1, column 1:")
+			require.Contains(t, err.Error(), tc.escaped)
+			require.NotContains(t, err.Error(), "\n")
+			require.NotContains(t, err.Error(), "\r")
+		})
+	}
 }
 
 func TestMatchSystemInfo(t *testing.T) {

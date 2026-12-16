@@ -63,7 +63,8 @@ type cachedProgram struct {
 }
 
 // Diagnostic is one problem found while parsing or checking an expression.
-// Line and Column are one-based.
+// Line and Column are one-based. A zero Line means the issue has no source
+// location.
 type Diagnostic struct {
 	Line    int
 	Column  int
@@ -87,11 +88,12 @@ func (e *CompileError) Error() string { return e.display }
 func newCompileError(issues *cel.Issues) *CompileError {
 	failure := &CompileError{display: issues.String()}
 	for _, issue := range issues.Errors() {
-		failure.diagnostics = append(failure.diagnostics, Diagnostic{
-			Line:    issue.Location.Line(),
-			Column:  issue.Location.Column() + 1,
-			Message: issue.Message,
-		})
+		diagnostic := Diagnostic{Message: issue.Message}
+		if location := issue.Location; location != nil && location.Line() > 0 {
+			diagnostic.Line = location.Line()
+			diagnostic.Column = location.Column() + 1
+		}
+		failure.diagnostics = append(failure.diagnostics, diagnostic)
 	}
 	return failure
 }
