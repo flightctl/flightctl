@@ -54,7 +54,10 @@ var _ = Describe("Repository change recovery", Label(registryLabel, "agent"), fu
 			})).To(Succeed())
 			baselineB, err := second.GetCurrentDeviceRenderedVersion(deviceB)
 			Expect(err).NotTo(HaveOccurred())
-			second.LabelDeviceIntoFleet(deviceB, recoveryFleetLabelKey, fleetName)
+			// Label without waiting for the rollout: the fleet workload's private pull is
+			// expected to fail until the Repository exists, which LabelDeviceIntoFleet
+			// would treat as a terminal update failure.
+			Expect(second.SetLabelsForDevice(deviceB, map[string]string{recoveryFleetLabelKey: fleetName})).To(Succeed())
 
 			By("Observing both private pulls fail without a matching Repository")
 			standaloneApp, err := e2e.NewContainerApplicationSpec(creationAppName, standaloneImage.reference(), nil, nil, nil, nil)
