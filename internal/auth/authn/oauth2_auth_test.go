@@ -451,6 +451,22 @@ func TestOAuth2Auth_IntrospectJWT(t *testing.T) {
 	wrongAudienceTokenBytes, err := jwt.Sign(wrongAudienceToken, jwt.WithKey(jwa.HS256, testKey))
 	require.NoError(t, err)
 
+	// Create a forged flattened-JSON JWS: a genuinely-signed compact token
+	// embedded alongside unsigned attacker-controlled top-level claims that
+	// match the expected issuer and audience.
+	validTokenParts := strings.Split(string(validTokenBytes), ".")
+	require.Len(t, validTokenParts, 3)
+	forgedTokenBytes, err := json.Marshal(map[string]any{
+		"protected":          validTokenParts[0],
+		"payload":            validTokenParts[1],
+		"signature":          validTokenParts[2],
+		"iss":                *spec.Issuer,
+		"aud":                []string{spec.ClientId},
+		"sub":                "attacker-id",
+		"preferred_username": "attacker",
+	})
+	require.NoError(t, err)
+
 	tests := []struct {
 		name        string
 		token       string
@@ -485,6 +501,12 @@ func TestOAuth2Auth_IntrospectJWT(t *testing.T) {
 			token:       "not-a-jwt-token",
 			expectError: true,
 			errorMsg:    "failed to parse JWT token",
+		},
+		{
+			name:        "When a flattened JSON JWS embeds a signed token it should be rejected",
+			token:       string(forgedTokenBytes),
+			expectError: true,
+			errorMsg:    "failed to validate JWT token",
 		},
 	}
 
