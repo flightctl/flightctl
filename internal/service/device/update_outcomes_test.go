@@ -62,6 +62,31 @@ func TestAcceptedTerminalUpdateOutcome(t *testing.T) {
 	}
 }
 
+func TestWhenTerminalOutcomeIsReportedItShouldDeduplicateByAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		beforeStatus domain.DeviceUpdatedStatusType
+		newAttempt   bool
+	}{
+		{name: "When the same terminal attempt reconnects it should not repeat the event", beforeStatus: domain.DeviceUpdatedStatusUnknown},
+		{name: "When a new attempt has the same outcome it should record another event", beforeStatus: domain.DeviceUpdatedStatusOutOfDate, newAttempt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := testTerminalDevice(lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), "rollback finished")
+			before.Status.Updated.Status = tc.beforeStatus
+			before.Status.Conditions[0].LastTransitionTime = time.Now().UTC()
+			after := testTerminalDevice(lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), "rollback finished")
+			after.Status.Conditions[0].LastTransitionTime = before.Status.Conditions[0].LastTransitionTime
+			if tc.newAttempt {
+				after.Status.Conditions[0].LastTransitionTime = after.Status.Conditions[0].LastTransitionTime.Add(time.Second)
+				require.NotNil(t, acceptedUpdateEvent(before, after))
+			} else {
+				require.Nil(t, acceptedUpdateEvent(before, after))
+			}
+		})
+	}
+}
+
 func TestWhenOutcomeEventInsertFailsItShouldRejectTheTerminalStatus(t *testing.T) {
 	orgID := uuid.New()
 	st := newFakeStore()

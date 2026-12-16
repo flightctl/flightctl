@@ -3,6 +3,7 @@ package device
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/service/common"
@@ -61,12 +62,19 @@ func acceptedUpdateEvent(before, after *domain.Device) *common.ResourceUpdate {
 }
 
 func acceptedUpdateOutcome(before, after *domain.Device) *common.ResourceUpdate {
-	newOutcome, explanation := reportedTerminalOutcome(after)
+	if after == nil || after.Status == nil || after.Status.Updated.Status != domain.DeviceUpdatedStatusOutOfDate {
+		return nil
+	}
+	newOutcome, explanation, transitionTime := reportedTerminalOutcome(after)
 	if newOutcome == "" {
 		return nil
 	}
-	previousOutcome, _ := reportedTerminalOutcome(before)
-	if newOutcome == previousOutcome {
+	previousOutcome, _, previousTransitionTime := reportedTerminalOutcome(before)
+	// The condition survives a derived Unknown status on disconnect. Its transition
+	// time also distinguishes another failed attempt when no active stage was stored.
+	// A still-Updating summary has not recorded the terminal transition yet.
+	if newOutcome == previousOutcome && before.Status.Updated.Status != domain.DeviceUpdatedStatusUpdating &&
+		(transitionTime.IsZero() || transitionTime.Equal(previousTransitionTime)) {
 		return nil
 	}
 	message := newOutcome
@@ -76,25 +84,25 @@ func acceptedUpdateOutcome(before, after *domain.Device) *common.ResourceUpdate 
 	return &common.ResourceUpdate{Reason: domain.EventReasonDeviceUpdateFailed, Details: message}
 }
 
-func reportedTerminalOutcome(device *domain.Device) (string, string) {
-	if device == nil || device.Status == nil || device.Status.Updated.Status != domain.DeviceUpdatedStatusOutOfDate {
-		return "", ""
+func reportedTerminalOutcome(device *domain.Device) (string, string, time.Time) {
+	if device == nil || device.Status == nil {
+		return "", "", time.Time{}
 	}
 	condition := domain.FindStatusCondition(device.Status.Conditions, domain.ConditionTypeDeviceUpdating)
 	if condition == nil || condition.Status != domain.ConditionStatusFalse || condition.Reason != string(domain.UpdateStateError) {
-		return "", ""
+		return "", "", time.Time{}
 	}
 	if device.Status.UpdateContext != nil {
 		switch *device.Status.UpdateContext {
 		case domain.DeviceUpdateContextRollbackCompleted:
-			return "Requested update failed; rollback completed", condition.Message
+			return "Requested update failed; rollback completed", condition.Message, condition.LastTransitionTime
 		case domain.DeviceUpdateContextRollbackFailed:
-			return "Requested update failed; rollback failed", condition.Message
+			return "Requested update failed; rollback failed", condition.Message, condition.LastTransitionTime
 		case domain.DeviceUpdateContextRollbackTimedOut:
-			return "Requested update failed; rollback timed out", condition.Message
+			return "Requested update failed; rollback timed out", condition.Message, condition.LastTransitionTime
 		}
 	}
-	return "Device update failed", condition.Message
+	return "Device update failed", condition.Message, condition.LastTransitionTime
 }
 
 func activeUpdateStage(device *domain.Device) string {
