@@ -10936,8 +10936,7 @@ components:
         propertyName: detailType
         mapping:
           ResourceUpdated: "#/components/schemas/ResourceUpdatedDetails"
-          RepositoryUpdated: "#/components/schemas/RepositoryUpdatedDetails"
-          RepositoryLifecycle: "#/components/schemas/RepositoryLifecycleDetails"
+          RepositoryChange: "#/components/schemas/RepositoryChangeDetails"
           DeviceOwnershipChanged: "#/components/schemas/DeviceOwnershipChangedDetails"
           DeviceMultipleOwnersDetected: "#/components/schemas/DeviceMultipleOwnersDetectedDetails"
           DeviceMultipleOwnersResolved: "#/components/schemas/DeviceMultipleOwnersResolvedDetails"
@@ -10959,8 +10958,7 @@ components:
           DeltaGenerationProgress: "#/components/schemas/DeltaGenerationProgressDetails"
       oneOf:
         - $ref: "#/components/schemas/ResourceUpdatedDetails"
-        - $ref: "#/components/schemas/RepositoryUpdatedDetails"
-        - $ref: "#/components/schemas/RepositoryLifecycleDetails"
+        - $ref: "#/components/schemas/RepositoryChangeDetails"
         - $ref: "#/components/schemas/DeviceOwnershipChangedDetails"
         - $ref: "#/components/schemas/DeviceMultipleOwnersDetectedDetails"
         - $ref: "#/components/schemas/DeviceMultipleOwnersResolvedDetails"
@@ -11004,19 +11002,13 @@ components:
           description: Image digest when the CVE was first detected on this device (historical/audit field, e.g. sha256:...).
 
     ResourceUpdatedDetails:
-      allOf:
-        - $ref: '#/components/schemas/ResourceUpdateFields'
-        - type: object
-          required: [detailType]
-          properties:
-            detailType:
-              type: string
-              enum: [ResourceUpdated]
-              description: The type of detail for discriminator purposes.
-    ResourceUpdateFields:
       type: object
-      required: [updatedFields]
+      required: [detailType, updatedFields]
       properties:
+        detailType:
+          type: string
+          enum: [ResourceUpdated]
+          description: The type of detail for discriminator purposes.
         updatedFields:
           type: array
           items:
@@ -11036,34 +11028,28 @@ components:
       type: string
       enum: [owner, labels, spec, spec.selector, spec.template, status.conditions.EnrollmentHooks, status.firmware]
       x-enum-varnames: [Owner, Labels, Spec, SpecSelector, SpecTemplate, StatusConditionsEnrollmentHooks, StatusFirmware]
-    RepositoryUpdatedDetails:
-      description: A Repository specification update affecting an OCI scope.
-      allOf:
-        - $ref: '#/components/schemas/ResourceUpdateFields'
-        - $ref: '#/components/schemas/OciRepositoryScopeChange'
-        - type: object
-          required: [detailType]
-          properties:
-            detailType:
-              type: string
-              enum: [RepositoryUpdated]
-              x-enum-varnames: [RepositoryUpdated]
-              description: The type of detail for discriminator purposes.
-    RepositoryLifecycleDetails:
-      description: OCI scope details for a Repository creation or deletion. The event reason identifies the operation.
-      allOf:
-        - $ref: '#/components/schemas/OciRepositoryScopeChange'
-        - type: object
-          required: [detailType]
-          properties:
-            detailType:
-              type: string
-              enum: [RepositoryLifecycle]
-              x-enum-varnames: [RepositoryLifecycle]
-              description: The type of detail for discriminator purposes.
-    OciRepositoryScopeChange:
+    RepositoryChangeDetails:
+      description: OCI scope details for a Repository creation, specification update, or deletion. The event reason identifies the operation.
       type: object
+      required: [detailType]
       properties:
+        detailType:
+          type: string
+          enum: [RepositoryChange]
+          x-enum-varnames: [RepositoryChange]
+          description: The type of detail for discriminator purposes.
+        updatedFields:
+          type: array
+          x-go-type-skip-optional-pointer: true
+          items:
+            $ref: '#/components/schemas/ResourceUpdatedDetailsUpdatedFields'
+          description: List of fields that were updated in the resource, included on specification updates.
+        previousOwner:
+          type: string
+          description: The previous owner (if applicable).
+        newOwner:
+          type: string
+          description: The new owner (if applicable).
         previousOCIScope:
           type: string
           description: The former OCI registry location, including any explicit port and namespace or repository path, without credentials.

@@ -349,23 +349,14 @@ func (h *ServiceHandler) setOCIScopeDetails(event *domain.Event, update *domain.
 		return false
 	}
 
-	var details domain.EventDetails
-	var err error
+	change := domain.RepositoryChangeDetails{PreviousOCIScope: previous, NewOCIScope: next}
 	if update != nil {
-		err = details.FromRepositoryUpdatedDetails(domain.RepositoryUpdatedDetails{
-			UpdatedFields:    update.UpdatedFields,
-			PreviousOwner:    update.PreviousOwner,
-			NewOwner:         update.NewOwner,
-			PreviousOCIScope: previous,
-			NewOCIScope:      next,
-		})
-	} else {
-		err = details.FromRepositoryLifecycleDetails(domain.RepositoryLifecycleDetails{
-			PreviousOCIScope: previous,
-			NewOCIScope:      next,
-		})
+		change.UpdatedFields = update.UpdatedFields
+		change.PreviousOwner = update.PreviousOwner
+		change.NewOwner = update.NewOwner
 	}
-	if err != nil {
+	var details domain.EventDetails
+	if err := details.FromRepositoryChangeDetails(change); err != nil {
 		h.log.WithError(err).Error("Failed to serialize OCI Repository event details")
 		return false
 	}

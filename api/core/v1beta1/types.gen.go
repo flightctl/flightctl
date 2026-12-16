@@ -605,14 +605,9 @@ const (
 	RepoSpecTypeOci  RepoSpecType = "oci"
 )
 
-// Defines values for RepositoryLifecycleDetailsDetailType.
+// Defines values for RepositoryChangeDetailsDetailType.
 const (
-	RepositoryLifecycle RepositoryLifecycleDetailsDetailType = "RepositoryLifecycle"
-)
-
-// Defines values for RepositoryUpdatedDetailsDetailType.
-const (
-	RepositoryUpdated RepositoryUpdatedDetailsDetailType = "RepositoryUpdated"
+	RepositoryChange RepositoryChangeDetailsDetailType = "RepositoryChange"
 )
 
 // Defines values for ResourceAlertSeverityType.
@@ -3814,15 +3809,6 @@ type OciRepoSpecScheme string
 // OciRepoSpecType The repository type discriminator.
 type OciRepoSpecType string
 
-// OciRepositoryScopeChange defines model for OciRepositoryScopeChange.
-type OciRepositoryScopeChange struct {
-	// NewOCIScope The resulting OCI registry location, including any explicit port and namespace or repository path, without credentials.
-	NewOCIScope *string `json:"newOCIScope,omitempty"`
-
-	// PreviousOCIScope The former OCI registry location, including any explicit port and namespace or repository path, without credentials.
-	PreviousOCIScope *string `json:"previousOCIScope,omitempty"`
-}
-
 // OneTimeWindow A date-specific maintenance window.
 type OneTimeWindow struct {
 	// Date Exact calendar date on which the one-time window opens, for example 2026-11-15.
@@ -4118,20 +4104,29 @@ type Repository struct {
 	Status *RepositoryStatus `json:"status,omitempty"`
 }
 
-// RepositoryLifecycleDetails defines model for RepositoryLifecycleDetails.
-type RepositoryLifecycleDetails struct {
+// RepositoryChangeDetails OCI scope details for a Repository creation, specification update, or deletion. The event reason identifies the operation.
+type RepositoryChangeDetails struct {
 	// DetailType The type of detail for discriminator purposes.
-	DetailType RepositoryLifecycleDetailsDetailType `json:"detailType"`
+	DetailType RepositoryChangeDetailsDetailType `json:"detailType"`
 
 	// NewOCIScope The resulting OCI registry location, including any explicit port and namespace or repository path, without credentials.
 	NewOCIScope *string `json:"newOCIScope,omitempty"`
 
+	// NewOwner The new owner (if applicable).
+	NewOwner *string `json:"newOwner,omitempty"`
+
 	// PreviousOCIScope The former OCI registry location, including any explicit port and namespace or repository path, without credentials.
 	PreviousOCIScope *string `json:"previousOCIScope,omitempty"`
+
+	// PreviousOwner The previous owner (if applicable).
+	PreviousOwner *string `json:"previousOwner,omitempty"`
+
+	// UpdatedFields List of fields that were updated in the resource, included on specification updates.
+	UpdatedFields []ResourceUpdatedDetailsUpdatedFields `json:"updatedFields,omitempty"`
 }
 
-// RepositoryLifecycleDetailsDetailType The type of detail for discriminator purposes.
-type RepositoryLifecycleDetailsDetailType string
+// RepositoryChangeDetailsDetailType The type of detail for discriminator purposes.
+type RepositoryChangeDetailsDetailType string
 
 // RepositoryList RepositoryList is a list of Repositories.
 type RepositoryList struct {
@@ -4158,30 +4153,6 @@ type RepositoryStatus struct {
 	// Conditions Current state of the repository.
 	Conditions []Condition `json:"conditions"`
 }
-
-// RepositoryUpdatedDetails defines model for RepositoryUpdatedDetails.
-type RepositoryUpdatedDetails struct {
-	// DetailType The type of detail for discriminator purposes.
-	DetailType RepositoryUpdatedDetailsDetailType `json:"detailType"`
-
-	// NewOCIScope The resulting OCI registry location, including any explicit port and namespace or repository path, without credentials.
-	NewOCIScope *string `json:"newOCIScope,omitempty"`
-
-	// NewOwner The new owner (if applicable).
-	NewOwner *string `json:"newOwner"`
-
-	// PreviousOCIScope The former OCI registry location, including any explicit port and namespace or repository path, without credentials.
-	PreviousOCIScope *string `json:"previousOCIScope,omitempty"`
-
-	// PreviousOwner The previous owner (if applicable).
-	PreviousOwner *string `json:"previousOwner"`
-
-	// UpdatedFields List of fields that were updated in the resource.
-	UpdatedFields []ResourceUpdatedDetailsUpdatedFields `json:"updatedFields"`
-}
-
-// RepositoryUpdatedDetailsDetailType The type of detail for discriminator purposes.
-type RepositoryUpdatedDetailsDetailType string
 
 // ResourceAlertRule defines model for ResourceAlertRule.
 type ResourceAlertRule struct {
@@ -4298,18 +4269,6 @@ type ResourceSyncStatus struct {
 
 // ResourceSyncType The type of resources this ResourceSync manages. Defaults to fleet if not specified.
 type ResourceSyncType string
-
-// ResourceUpdateFields defines model for ResourceUpdateFields.
-type ResourceUpdateFields struct {
-	// NewOwner The new owner (if applicable).
-	NewOwner *string `json:"newOwner"`
-
-	// PreviousOwner The previous owner (if applicable).
-	PreviousOwner *string `json:"previousOwner"`
-
-	// UpdatedFields List of fields that were updated in the resource.
-	UpdatedFields []ResourceUpdatedDetailsUpdatedFields `json:"updatedFields"`
-}
 
 // ResourceUpdatedDetails defines model for ResourceUpdatedDetails.
 type ResourceUpdatedDetails struct {
@@ -6832,52 +6791,24 @@ func (t *EventDetails) MergeResourceUpdatedDetails(v ResourceUpdatedDetails) err
 	return err
 }
 
-// AsRepositoryUpdatedDetails returns the union data inside the EventDetails as a RepositoryUpdatedDetails
-func (t EventDetails) AsRepositoryUpdatedDetails() (RepositoryUpdatedDetails, error) {
-	var body RepositoryUpdatedDetails
+// AsRepositoryChangeDetails returns the union data inside the EventDetails as a RepositoryChangeDetails
+func (t EventDetails) AsRepositoryChangeDetails() (RepositoryChangeDetails, error) {
+	var body RepositoryChangeDetails
 	err := json.Unmarshal(t.union, &body)
 	return body, err
 }
 
-// FromRepositoryUpdatedDetails overwrites any union data inside the EventDetails as the provided RepositoryUpdatedDetails
-func (t *EventDetails) FromRepositoryUpdatedDetails(v RepositoryUpdatedDetails) error {
-	v.DetailType = "RepositoryUpdated"
+// FromRepositoryChangeDetails overwrites any union data inside the EventDetails as the provided RepositoryChangeDetails
+func (t *EventDetails) FromRepositoryChangeDetails(v RepositoryChangeDetails) error {
+	v.DetailType = "RepositoryChange"
 	b, err := json.Marshal(v)
 	t.union = b
 	return err
 }
 
-// MergeRepositoryUpdatedDetails performs a merge with any union data inside the EventDetails, using the provided RepositoryUpdatedDetails
-func (t *EventDetails) MergeRepositoryUpdatedDetails(v RepositoryUpdatedDetails) error {
-	v.DetailType = "RepositoryUpdated"
-	b, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-
-	merged, err := runtime.JSONMerge(t.union, b)
-	t.union = merged
-	return err
-}
-
-// AsRepositoryLifecycleDetails returns the union data inside the EventDetails as a RepositoryLifecycleDetails
-func (t EventDetails) AsRepositoryLifecycleDetails() (RepositoryLifecycleDetails, error) {
-	var body RepositoryLifecycleDetails
-	err := json.Unmarshal(t.union, &body)
-	return body, err
-}
-
-// FromRepositoryLifecycleDetails overwrites any union data inside the EventDetails as the provided RepositoryLifecycleDetails
-func (t *EventDetails) FromRepositoryLifecycleDetails(v RepositoryLifecycleDetails) error {
-	v.DetailType = "RepositoryLifecycle"
-	b, err := json.Marshal(v)
-	t.union = b
-	return err
-}
-
-// MergeRepositoryLifecycleDetails performs a merge with any union data inside the EventDetails, using the provided RepositoryLifecycleDetails
-func (t *EventDetails) MergeRepositoryLifecycleDetails(v RepositoryLifecycleDetails) error {
-	v.DetailType = "RepositoryLifecycle"
+// MergeRepositoryChangeDetails performs a merge with any union data inside the EventDetails, using the provided RepositoryChangeDetails
+func (t *EventDetails) MergeRepositoryChangeDetails(v RepositoryChangeDetails) error {
+	v.DetailType = "RepositoryChange"
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -7470,10 +7401,8 @@ func (t EventDetails) ValueByDiscriminator() (interface{}, error) {
 		return t.AsPrepareDeltasDetails()
 	case "ReferencedRepositoryUpdated":
 		return t.AsReferencedRepositoryUpdatedDetails()
-	case "RepositoryLifecycle":
-		return t.AsRepositoryLifecycleDetails()
-	case "RepositoryUpdated":
-		return t.AsRepositoryUpdatedDetails()
+	case "RepositoryChange":
+		return t.AsRepositoryChangeDetails()
 	case "ResourceSyncCompleted":
 		return t.AsResourceSyncCompletedDetails()
 	case "ResourceUpdated":

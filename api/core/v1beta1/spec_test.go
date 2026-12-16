@@ -87,10 +87,10 @@ func TestRepositoryEventDetailsSchema(t *testing.T) {
 		valid bool
 	}{
 		{"When an update is generic it should keep its JSON contract", `{"detailType":"ResourceUpdated","updatedFields":["labels"],"previousOwner":null,"newOwner":null}`, true},
-		{"When a Repository moves it should include scopes and update fields", `{"detailType":"RepositoryUpdated","updatedFields":["spec"],"previousOCIScope":"quay.io:5000/team","newOCIScope":"quay.io:5001/other/app"}`, true},
-		{"When a Repository is updated it should require updatedFields", `{"detailType":"RepositoryUpdated","newOCIScope":"quay.io/team"}`, false},
-		{"When a Repository is created it should accept an incoming scope alone", `{"detailType":"RepositoryLifecycle","newOCIScope":"quay.io/team"}`, true},
-		{"When a Repository is deleted it should accept a former scope alone", `{"detailType":"RepositoryLifecycle","previousOCIScope":"quay.io/team"}`, true},
+		{"When a generic update has no updatedFields it should be rejected", `{"detailType":"ResourceUpdated"}`, false},
+		{"When a Repository moves it should include scopes and update fields", `{"detailType":"RepositoryChange","updatedFields":["spec"],"previousOCIScope":"quay.io:5000/team","newOCIScope":"quay.io:5001/other/app"}`, true},
+		{"When a Repository is created it should accept an incoming scope alone", `{"detailType":"RepositoryChange","newOCIScope":"quay.io/team"}`, true},
+		{"When a Repository is deleted it should accept a former scope alone", `{"detailType":"RepositoryChange","previousOCIScope":"quay.io/team"}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var body map[string]any

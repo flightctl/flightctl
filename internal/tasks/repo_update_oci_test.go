@@ -31,6 +31,7 @@ func TestRepositoryOCIChangeEndpoints(t *testing.T) {
 		{"when deleted use the former location", domain.RepositoryKind, domain.EventReasonResourceDeleted, nil, "quay.io:5000/one", "", []string{"quay.io:5000"}},
 		{"when one location is malformed use the other", domain.RepositoryKind, domain.EventReasonResourceUpdated, []domain.ResourceUpdatedDetailsUpdatedFields{domain.Spec}, "/one", "quay.io:5001/two", []string{"quay.io:5001"}},
 		{"when only labels change skip", domain.RepositoryKind, domain.EventReasonResourceUpdated, []domain.ResourceUpdatedDetailsUpdatedFields{domain.Labels}, "a.example", "b.example", nil},
+		{"when an update omits updatedFields skip", domain.RepositoryKind, domain.EventReasonResourceUpdated, nil, "a.example", "b.example", nil},
 		{"when a delete event has no details skip", domain.RepositoryKind, domain.EventReasonResourceDeleted, nil, "", "", nil},
 		{"when a generic spec update has no OCI scopes skip", domain.RepositoryKind, domain.EventReasonResourceUpdated, []domain.ResourceUpdatedDetailsUpdatedFields{domain.Spec}, "", "", nil},
 		{"when deletion failed skip", domain.RepositoryKind, domain.EventReasonResourceDeletionFailed, nil, "a.example", "", nil},
@@ -40,15 +41,9 @@ func TestRepositoryOCIChangeEndpoints(t *testing.T) {
 			event := createTestEvent(tc.kind, tc.reason, "repo")
 			if tc.old != "" || tc.next != "" {
 				event.Details = &domain.EventDetails{}
-				if tc.reason == domain.EventReasonResourceUpdated {
-					require.NoError(t, event.Details.FromRepositoryUpdatedDetails(domain.RepositoryUpdatedDetails{
-						UpdatedFields: tc.fields, PreviousOCIScope: lo.EmptyableToPtr(tc.old), NewOCIScope: lo.EmptyableToPtr(tc.next),
-					}))
-				} else {
-					require.NoError(t, event.Details.FromRepositoryLifecycleDetails(domain.RepositoryLifecycleDetails{
-						PreviousOCIScope: lo.EmptyableToPtr(tc.old), NewOCIScope: lo.EmptyableToPtr(tc.next),
-					}))
-				}
+				require.NoError(t, event.Details.FromRepositoryChangeDetails(domain.RepositoryChangeDetails{
+					UpdatedFields: tc.fields, PreviousOCIScope: lo.EmptyableToPtr(tc.old), NewOCIScope: lo.EmptyableToPtr(tc.next),
+				}))
 			} else if tc.reason == domain.EventReasonResourceUpdated {
 				event.Details = createResourceUpdatedDetails(t, tc.fields...)
 			}

@@ -158,19 +158,17 @@ var _ = Describe("OCI Repository reconciliation", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(details.DetailType).To(Equal(api.ResourceUpdated))
 			Expect(details.UpdatedFields).To(Equal([]api.ResourceUpdatedDetailsUpdatedFields{api.Labels}))
-		} else if reason == api.EventReasonResourceUpdated {
-			details, err := event.Details.AsRepositoryUpdatedDetails()
-			Expect(err).NotTo(HaveOccurred())
-			Expect(details.DetailType).To(Equal(api.RepositoryUpdated))
-			Expect(details.UpdatedFields).To(ContainElement(api.Spec))
-			Expect(lo.FromPtr(details.PreviousOCIScope)).To(Equal(previous))
-			Expect(lo.FromPtr(details.NewOCIScope)).To(Equal(next))
 		} else {
-			details, err := event.Details.AsRepositoryLifecycleDetails()
+			details, err := event.Details.AsRepositoryChangeDetails()
 			Expect(err).NotTo(HaveOccurred())
-			Expect(details.DetailType).To(Equal(api.RepositoryLifecycle))
+			Expect(details.DetailType).To(Equal(api.RepositoryChange))
 			Expect(lo.FromPtr(details.PreviousOCIScope)).To(Equal(previous))
 			Expect(lo.FromPtr(details.NewOCIScope)).To(Equal(next))
+			if reason == api.EventReasonResourceUpdated {
+				Expect(details.UpdatedFields).To(ContainElement(api.Spec))
+			} else {
+				Expect(details.UpdatedFields).To(BeNil())
+			}
 		}
 		data, err := json.Marshal(event)
 		Expect(err).NotTo(HaveOccurred())
@@ -515,8 +513,8 @@ var _ = Describe("OCI Repository reconciliation", func() {
 			if e.Details == nil {
 				return false
 			}
-			details, err := e.Details.AsRepositoryUpdatedDetails()
-			return err == nil && details.DetailType == api.RepositoryUpdated &&
+			details, err := e.Details.AsRepositoryChangeDetails()
+			return err == nil && details.DetailType == api.RepositoryChange &&
 				lo.FromPtr(details.PreviousOCIScope) == registry+"/team" && lo.FromPtr(details.NewOCIScope) == newHost+"/team"
 		})
 		Expect(found).To(BeTrue())

@@ -20,29 +20,22 @@ func repositoryOCIChangeEndpoints(event domain.Event, log logrus.FieldLogger) []
 	if event.InvolvedObject.Kind != domain.RepositoryKind || event.Details == nil {
 		return nil
 	}
+	details, err := event.Details.AsRepositoryChangeDetails()
+	if err != nil {
+		log.Warn("Ignoring malformed OCI Repository change event details")
+		return nil
+	}
+	if details.DetailType != domain.RepositoryChange {
+		return nil
+	}
 	var locations []string
 	switch event.Reason {
-	case domain.EventReasonResourceCreated, domain.EventReasonResourceDeleted:
-		details, err := event.Details.AsRepositoryLifecycleDetails()
-		if err != nil {
-			log.Warn("Ignoring malformed OCI Repository lifecycle event details")
-			return nil
-		}
-		if details.DetailType != domain.RepositoryLifecycle {
-			return nil
-		}
-		if event.Reason == domain.EventReasonResourceCreated {
-			locations = []string{lo.FromPtr(details.NewOCIScope)}
-		} else {
-			locations = []string{lo.FromPtr(details.PreviousOCIScope)}
-		}
+	case domain.EventReasonResourceCreated:
+		locations = []string{lo.FromPtr(details.NewOCIScope)}
+	case domain.EventReasonResourceDeleted:
+		locations = []string{lo.FromPtr(details.PreviousOCIScope)}
 	case domain.EventReasonResourceUpdated:
-		details, err := event.Details.AsRepositoryUpdatedDetails()
-		if err != nil {
-			log.Warn("Ignoring malformed OCI Repository update event details")
-			return nil
-		}
-		if details.DetailType != domain.RepositoryUpdated || !slices.Contains(details.UpdatedFields, domain.Spec) {
+		if !slices.Contains(details.UpdatedFields, domain.Spec) {
 			return nil
 		}
 		locations = []string{lo.FromPtr(details.PreviousOCIScope), lo.FromPtr(details.NewOCIScope)}

@@ -31,30 +31,21 @@ func TestRepositoryEventsPreserveOCIScopes(t *testing.T) {
 		event := ev.created[0]
 		require.Equal(t, reason, event.Reason)
 		require.NotNil(t, event.Details)
-		if reason == domain.EventReasonResourceUpdated {
-			legacy, err := event.Details.AsResourceUpdatedDetails()
+		if previous == "" && next == "" {
+			details, err := event.Details.AsResourceUpdatedDetails()
 			require.NoError(t, err)
-			if previous == "" && next == "" {
-				require.Equal(t, domain.ResourceUpdated, legacy.DetailType)
-				require.Equal(t, []domain.ResourceUpdatedDetailsUpdatedFields{domain.Labels}, legacy.UpdatedFields)
-			} else {
-				details, err := event.Details.AsRepositoryUpdatedDetails()
-				require.NoError(t, err)
-				require.Equal(t, domain.RepositoryUpdated, details.DetailType)
-				require.Contains(t, legacy.UpdatedFields, domain.Spec)
-				require.Equal(t, previous, lo.FromPtr(details.PreviousOCIScope))
-				require.Equal(t, next, lo.FromPtr(details.NewOCIScope))
-			}
+			require.Equal(t, domain.ResourceUpdated, details.DetailType)
+			require.Equal(t, []domain.ResourceUpdatedDetailsUpdatedFields{domain.Labels}, details.UpdatedFields)
 		} else {
-			details, err := event.Details.AsRepositoryLifecycleDetails()
+			details, err := event.Details.AsRepositoryChangeDetails()
 			require.NoError(t, err)
-			require.Equal(t, domain.RepositoryLifecycle, details.DetailType)
-			require.Equal(t, previous, lo.FromPtr(details.PreviousOCIScope))
-			require.Equal(t, next, lo.FromPtr(details.NewOCIScope))
-			if reason == domain.EventReasonResourceCreated {
-				require.Nil(t, details.PreviousOCIScope)
+			require.Equal(t, domain.RepositoryChange, details.DetailType)
+			require.Equal(t, lo.EmptyableToPtr(previous), details.PreviousOCIScope)
+			require.Equal(t, lo.EmptyableToPtr(next), details.NewOCIScope)
+			if reason == domain.EventReasonResourceUpdated {
+				require.Contains(t, details.UpdatedFields, domain.Spec)
 			} else {
-				require.Nil(t, details.NewOCIScope)
+				require.Nil(t, details.UpdatedFields)
 			}
 		}
 		data, err := json.Marshal(event)
