@@ -276,9 +276,12 @@ alertmanager:
 
 registryCredentials:
   seed:
-    # -- Resolve the installation credential for registry.redhat.io at API startup.
+    # -- Configure installation registry credential seeding for the worker.
     enabled: false
-    # -- Configure one source: secretRef (namespace, name, key) or authFile (a path already mounted in the API container). When enabled on OpenShift, an empty source uses openshift-config/pull-secret, key .dockerconfigjson.
+    # -- Registry hosts, with optional ports, whose credentials to resolve from the source. An explicit list replaces the default.
+    registries:
+      - registry.redhat.io
+    # -- Configure one source: secretRef (namespace, name, key) or authFile (a path in the worker container). When enabled on OpenShift, an empty source uses openshift-config/pull-secret, key .dockerconfigjson.
     source: {}
 
 # -- Initial LabelSyncMapping provisioning configuration

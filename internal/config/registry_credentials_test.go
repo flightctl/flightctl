@@ -56,3 +56,37 @@ func TestRegistrySeedConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestRegistrySeedRegistries(t *testing.T) {
+	const configYAML = "registryCredentials:\n  seed:\n    enabled: true\n    source: {authFile: /run/auth.json}\n"
+	for _, tt := range []struct {
+		name, value string
+		want        []string
+	}{
+		{name: "When omitted it should select the Red Hat registry", want: []string{"registry.redhat.io"}},
+		{name: "When configured it should replace the default", value: "[quay.io, mirror.example:5000]", want: []string{"quay.io", "mirror.example:5000"}},
+		{name: "When empty it should reject the list", value: "[]"},
+		{name: "When a host is repeated it should reject the list", value: "[quay.io, quay.io]"},
+		{name: "When an entry has a path it should reject the list", value: "[quay.io/team]"},
+		{name: "When an entry has a scheme it should reject the list", value: "[https://quay.io]"},
+		{name: "When an entry has uppercase characters it should reject the list", value: "[QUAY.IO]"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			yml := configYAML
+			if tt.value != "" {
+				yml += "    registries: " + tt.value + "\n"
+			}
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			require.NoError(t, os.WriteFile(path, []byte(yml), 0600))
+			cfg, err := NewFromFile(path)
+			if tt.want == nil {
+				require.ErrorContains(t, err, "registryCredentials.seed.registries")
+				return
+			}
+			require.NoError(t, err)
+			registries, err := cfg.RegistryCredentials.Seed.RegistriesToSeed()
+			require.NoError(t, err)
+			require.Equal(t, tt.want, registries)
+		})
+	}
+}
