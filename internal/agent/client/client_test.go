@@ -260,14 +260,18 @@ func TestGetRenderedDeviceDistinguishesEnrollmentGate(t *testing.T) {
 	tests := []struct {
 		name    string
 		message string
+		reason  string
 		wantErr bool
 	}{
-		{name: "When enrollment hooks gate the render it should preserve the conflict", message: api.StatusMessageEnrollmentHooksGated + " (reason: Pending)"},
-		{name: "When no rendered version exists it should reject the conflict", message: "no rendered version", wantErr: true},
+		{name: "When the enrollment gate reason is reported it should preserve the conflict", message: "render blocked", reason: api.StatusReasonEnrollmentHooksGated},
+		{name: "When an older server reports the gate message it should preserve the conflict", message: api.StatusMessageEnrollmentHooksGated + " (reason: Pending)", reason: http.StatusText(http.StatusConflict)},
+		{name: "When an older server omits the reason it should preserve the conflict", message: api.StatusMessageEnrollmentHooksGated + " (reason: Pending)"},
+		{name: "When another reason uses the gate message it should reject the conflict", message: api.StatusMessageEnrollmentHooksGated + " (reason: Pending)", reason: "OtherConflict", wantErr: true},
+		{name: "When no rendered version exists it should reject the conflict", message: "no rendered version", reason: http.StatusText(http.StatusConflict), wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			server := renderedConflictServer(t, tt.message)
+			server := renderedConflictServer(t, tt.message, tt.reason)
 			defer server.Close()
 			config := &baseclient.Config{Service: baseclient.Service{Server: server.URL}}
 			httpClient, err := NewFromConfig(config, log.NewPrefixLogger("test"))
@@ -284,11 +288,11 @@ func TestGetRenderedDeviceDistinguishesEnrollmentGate(t *testing.T) {
 	}
 }
 
-func renderedConflictServer(t *testing.T, message string) *httptest.Server {
+func renderedConflictServer(t *testing.T, message, reason string) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
-		if _, err := fmt.Fprintf(w, `{"code":409,"message":%q}`, message); err != nil {
+		if _, err := fmt.Fprintf(w, `{"code":409,"reason":%q,"message":%q}`, reason, message); err != nil {
 			t.Errorf("write rendered conflict response: %v", err)
 		}
 	}))

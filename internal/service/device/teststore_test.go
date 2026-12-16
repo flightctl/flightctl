@@ -79,6 +79,7 @@ type fakeDeviceStore struct {
 	healthcheckCalls  []healthcheckCall
 	healthcheckErr    error
 	getCalls          int
+	getErr            error
 	getRenderedCalls  int
 	getRenderedErr    error
 	mutateErr         error
@@ -215,6 +216,9 @@ func (s *fakeDeviceStore) Create(ctx context.Context, orgId uuid.UUID, device *d
 
 func (s *fakeDeviceStore) Get(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, error) {
 	s.getCalls++
+	if s.getErr != nil {
+		return nil, s.getErr
+	}
 	return s.get(name)
 }
 

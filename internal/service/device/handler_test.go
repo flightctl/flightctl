@@ -1800,9 +1800,22 @@ func TestGetRenderedDevice_EnrollmentHooksGateWhenRenderedSpecIsUnavailable(t *t
 	result, status := svc.GetRenderedDevice(ctx, orgId, "gate-test", domain.GetRenderedDeviceParams{})
 	require.Nil(t, result)
 	require.Equal(t, int32(http.StatusConflict), status.Code)
+	require.Equal(t, domain.StatusReasonEnrollmentHooksGated, status.Reason)
 	require.Equal(t, domain.StatusMessageEnrollmentHooksGated+" (reason: "+domain.EnrollmentHooksReasonPending+")", status.Message)
 	require.Equal(t, 1, st.device.getRenderedCalls)
 	require.Equal(t, 1, st.device.getCalls, "the enrollment gate needs a desired-device lookup when no render exists")
+}
+
+func TestGetRenderedDevice_EnrollmentGateLookupFailure(t *testing.T) {
+	st, _, svc := newTestHandler()
+	st.device.getRenderedErr = flterrors.ErrNoRenderedVersion
+	st.device.getErr = errors.New("device lookup unavailable")
+
+	result, status := svc.GetRenderedDevice(context.Background(), uuid.New(), "gate-test", domain.GetRenderedDeviceParams{})
+	require.Nil(t, result)
+	require.Equal(t, int32(http.StatusInternalServerError), status.Code)
+	require.Contains(t, status.Message, "device lookup unavailable")
+	require.Equal(t, 1, st.device.getCalls)
 }
 
 func TestGetRenderedDevice_EnrollmentHooksGate(t *testing.T) {

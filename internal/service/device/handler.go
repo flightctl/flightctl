@@ -1131,7 +1131,10 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 		}
 		if errors.Is(err, flterrors.ErrNoRenderedVersion) {
 			current, getErr := h.deviceStore.Get(ctx, orgId, name)
-			if getErr == nil && domain.IsDeviceEnrollmentHooksGated(current) {
+			if getErr != nil {
+				return nil, false, common.StoreErrorToApiStatus(getErr, false, domain.DeviceKind, &name)
+			}
+			if domain.IsDeviceEnrollmentHooksGated(current) {
 				return nil, false, enrollmentHooksGateStatus(current)
 			}
 		}
@@ -1186,7 +1189,9 @@ func enrollmentHooksGateStatus(device *domain.Device) domain.Status {
 	if condition := domain.FindStatusCondition(device.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks); condition != nil {
 		reason = condition.Reason
 	}
-	return domain.StatusConflict(fmt.Sprintf("%s (reason: %s)", domain.StatusMessageEnrollmentHooksGated, reason))
+	status := domain.StatusConflict(fmt.Sprintf("%s (reason: %s)", domain.StatusMessageEnrollmentHooksGated, reason))
+	status.Reason = domain.StatusReasonEnrollmentHooksGated
+	return status
 }
 
 func (h *DeviceServiceHandler) loadRenderedDevice(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, error) {
