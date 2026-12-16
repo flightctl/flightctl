@@ -76,17 +76,17 @@ func (b *DeviceEndpointBackfill) EnqueueIfNeeded(ctx context.Context) error {
 		return err
 	}
 	if !applied {
-		return resumeDeviceEndpointBackfill(ctx, b.checkpoints, b.publisher)
+		pending, err := deviceEndpointBackfillPending(ctx, b.checkpoints)
+		if err != nil || !pending {
+			return err
+		}
 	}
 	return enqueueDeviceEndpointBackfill(ctx, b.publisher)
 }
 
-func resumeDeviceEndpointBackfill(ctx context.Context, checkpoints checkpointservice.Service, publisher queues.QueueProducer) error {
+func deviceEndpointBackfillPending(ctx context.Context, checkpoints checkpointservice.Service) (bool, error) {
 	cp, previous, err := loadDeviceEndpointBackfillCheckpoint(ctx, checkpoints)
-	if err != nil || previous == nil || cp.Complete {
-		return err
-	}
-	return enqueueDeviceEndpointBackfill(ctx, publisher)
+	return previous != nil && !cp.Complete, err
 }
 
 func loadDeviceEndpointBackfillCheckpoint(ctx context.Context, checkpoints checkpointservice.Service) (deviceEndpointBackfillCheckpoint, []byte, error) {

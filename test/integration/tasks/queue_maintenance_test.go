@@ -183,6 +183,9 @@ var _ = Describe("Queue Maintenance Integration Tests", func() {
 		}
 		workerClient := worker_client.NewWorkerClient(queuePublisher, log)
 
+		mockCheckpointSvc.EXPECT().GetCheckpoint(gomock.Any(), "device-endpoint-backfill", "oci-v1").Return(
+			nil, api.Status{Code: 404, Message: "checkpoint not found"}).AnyTimes()
+
 		// Create queue maintenance task
 		queueMaintenanceTask = tasks.NewQueueMaintenanceTask(log, mockCheckpointSvc, mockEventSvc, mockOrganizationSvc, 30*time.Minute, 10*time.Minute, provider, workerClient, nil)
 	})

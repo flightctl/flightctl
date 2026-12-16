@@ -3,11 +3,13 @@ package tasks_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
+	checkpointservice "github.com/flightctl/flightctl/internal/service/checkpoint"
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
 	"github.com/flightctl/flightctl/internal/tasks"
 	"github.com/flightctl/flightctl/internal/worker_client"
@@ -70,6 +72,62 @@ func (p *queueMaintenanceRecordingProvider) AdvanceCheckpointAndCleanup(context.
 }
 func (p *queueMaintenanceRecordingProvider) SetCheckpointTimestamp(context.Context, time.Time) error {
 	return nil
+}
+
+func TestQueueRecoveryResumesEndpointBackfill(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		checkpoint string
+		wake       bool
+		fail       bool
+	}{
+		{name: "When no backfill started it should leave admission to worker startup"},
+		{name: "When backfill is complete it should skip the wake-up", checkpoint: `{"cutoff":"2026-01-02T03:04:05Z","complete":true}`},
+		{name: "When backfill is incomplete it should wake the scan before ending recovery", checkpoint: `{"cutoff":"2026-01-02T03:04:05Z","complete":false}`, wake: true},
+		{name: "When the wake-up fails it should leave recovery pending", checkpoint: `{"cutoff":"2026-01-02T03:04:05Z","complete":false}`, wake: true, fail: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			provider := queues.NewMockProvider(ctrl)
+			for _, name := range []string{consts.TaskQueue, consts.DeviceLabelSyncTaskQueue, consts.DeltaGenerationTaskQueue, consts.DeltaGenerationCompletionQueue} {
+				provider.EXPECT().ProcessTimedOutMessages(gomock.Any(), name, gomock.Any(), gomock.Any()).Return(0, nil)
+				provider.EXPECT().RetryFailedMessages(gomock.Any(), name, gomock.Any(), gomock.Any()).Return(0, nil)
+			}
+			cp := checkpointservice.NewMockService(ctrl)
+			notFound := domain.StatusResourceNotFound("Checkpoint", "global_checkpoint")
+			steps := []any{
+				provider.EXPECT().AdvanceCheckpointAndCleanup(gomock.Any()).Return(queues.ErrCheckpointMissing),
+				cp.EXPECT().GetCheckpoint(gomock.Any(), consts.CheckpointConsumerTaskQueue, consts.CheckpointKeyGlobal).Return(nil, notFound),
+			}
+			status := domain.StatusOK()
+			if tt.checkpoint == "" {
+				status = notFound
+			}
+			steps = append(steps, cp.EXPECT().GetCheckpoint(gomock.Any(), "device-endpoint-backfill", "oci-v1").Return([]byte(tt.checkpoint), status))
+			if tt.wake {
+				publisher := queues.NewMockQueueProducer(ctrl)
+				var publishErr error
+				if tt.fail {
+					publishErr = errors.New("queue unavailable")
+				}
+				steps = append(steps, provider.EXPECT().NewQueueProducer(gomock.Any(), consts.TaskQueue).Return(publisher, nil),
+					publisher.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, body []byte, _ int64) error {
+						var message worker_client.EventWithOrgId
+						require.NoError(t, json.Unmarshal(body, &message))
+						require.Equal(t, tasks.EventReasonDeviceEndpointBackfillBatch, message.Event.Reason)
+						return publishErr
+					}))
+			}
+			if !tt.fail {
+				steps = append(steps, provider.EXPECT().SetCheckpointTimestamp(gomock.Any(), time.Time{}).Return(nil),
+					provider.EXPECT().AdvanceCheckpointAndCleanup(gomock.Any()).Return(nil))
+			}
+			gomock.InOrder(steps...)
+			provider.EXPECT().GetLatestProcessedTimestamp(gomock.Any()).Return(time.Time{}, nil)
+			task := tasks.NewQueueMaintenanceTask(logrus.New(), cp, nil, nil, time.Minute, time.Minute, provider, nil, nil)
+			require.NoError(t, task.Execute(t.Context()))
+		})
+	}
 }
 
 func TestQueueMaintenanceTaskWhenMaintainingQueuesItShouldUseEachQueueLease(t *testing.T) {
