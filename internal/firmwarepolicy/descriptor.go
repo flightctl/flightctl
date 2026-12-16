@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -365,4 +366,35 @@ func decodeDescriptorJSON(data []byte, d *ReleaseDescriptor) error {
 	dec = json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	return dec.Decode(d)
+}
+
+// TransportSource is the dependency-neutral representation of an HTTP artifact
+// source used by both the catalog selection validator and the core overlay
+// classifier. Field names match the existing catalog wire format.
+type TransportSource struct {
+	Type       string `json:"type"`
+	Repository string `json:"repository"`
+	Suffix     string `json:"suffix"`
+}
+
+// TransportDescriptor is a dependency-neutral artifact descriptor carrying
+// the transport source and content digest. Used for external overlay transport
+// pair validation without importing vendor-specific updater packages.
+type TransportDescriptor struct {
+	Source TransportSource `json:"source"`
+	Digest string          `json:"digest"`
+}
+
+// resourceNamePattern matches a DNS-like repository name used in catalog
+// artifact descriptors.
+var resourceNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
+
+// ValidTransportDescriptor validates that a transport descriptor has a valid
+// SHA-256 digest, HTTP source type, DNS-like repository name, non-empty suffix
+// without path traversal or unsafe characters.
+func ValidTransportDescriptor(a TransportDescriptor) bool {
+	return digestPattern.MatchString(a.Digest) && a.Source.Type == "http" &&
+		resourceNamePattern.MatchString(a.Source.Repository) && a.Source.Suffix != "" &&
+		!strings.ContainsAny(a.Source.Suffix, "?#@:\\%\r\n") &&
+		!slices.Contains(strings.Split(a.Source.Suffix, "/"), "..")
 }

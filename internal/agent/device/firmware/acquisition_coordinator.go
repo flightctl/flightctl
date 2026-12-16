@@ -543,7 +543,22 @@ func (c *AcquisitionCoordinator) dispatchAuthentication(
 	callID := phaseCallID(record.Dispatches + 1)
 
 	// Build auth input manifest for the native verifier.
-	manifest := buildAuthInputManifest(qualResult, qualInput, selected, record, pin.AttemptID, selectionDigest)
+	manifest, err := buildAuthInputManifest(qualResult, qualInput, selected, record, pin.AttemptID, selectionDigest)
+	if err != nil {
+		return phaseResult{}, err
+	}
+
+	// Fail closed if any capsule-contained overlay lacks a complete qualified
+	// binding. Format, MemberPath and ExpectedDigest must all be non-empty
+	// from the independently provisioned qualification record. No production
+	// qualified NVIDIA overlay parser exists yet, so any requirement with
+	// incomplete binding holds with TrustPrerequisiteMissing.
+	for _, ov := range manifest.OverlayRequirements {
+		if ov.Format == "" || ov.MemberPath == "" || ov.ExpectedDigest == "" {
+			return phaseResult{}, trustError("capsule-contained overlay " + ov.Name + " has incomplete qualified locator binding")
+		}
+	}
+
 	manifestBytes, err := json.Marshal(manifest)
 	if err != nil {
 		return phaseResult{}, fmt.Errorf("marshal auth input manifest: %w", err)

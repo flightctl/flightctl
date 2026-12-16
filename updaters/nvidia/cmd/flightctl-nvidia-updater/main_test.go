@@ -75,7 +75,7 @@ func TestPrepareEntrypoint(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(requestPath, raw, 0o600))
 			var output bytes.Buffer
-			require.NoError(t, execute(requestPath, profilePath, nil, &output, ""))
+			require.NoError(t, execute(requestPath, profilePath, nil, &output, "", defaultAuthExecution()))
 			var result prepareResult
 			require.NoError(t, json.Unmarshal(output.Bytes(), &result))
 			require.JSONEq(t, string(id), string(result.Identity))
@@ -102,7 +102,7 @@ func TestPrepareEntrypoint(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(requestPath, raw, 0o600))
 			output.Reset()
-			require.NoError(t, execute(requestPath, profilePath, nil, &output, ""))
+			require.NoError(t, execute(requestPath, profilePath, nil, &output, "", defaultAuthExecution()))
 			var resumed prepareResult
 			require.NoError(t, json.Unmarshal(output.Bytes(), &resumed))
 			require.Equal(t, "Failed", resumed.Kind)
@@ -165,7 +165,7 @@ func TestExecuteRejectsMalformedRequest(t *testing.T) {
 				}
 				require.NoError(t, os.WriteFile(tc.path, raw, 0o600))
 			}
-			err := execute(tc.path, profileFile, nil, &bytes.Buffer{}, "")
+			err := execute(tc.path, profileFile, nil, &bytes.Buffer{}, "", defaultAuthExecution())
 			require.Error(t, err)
 		})
 	}
@@ -337,7 +337,7 @@ func TestExecuteReportsSanitizedFailures(t *testing.T) {
 			requestFile := filepath.Join(t.TempDir(), "request.json")
 			require.NoError(t, os.WriteFile(requestFile, raw, 0o600))
 			var output bytes.Buffer
-			require.NoError(t, execute(requestFile, currentProfile, nil, &output, ""))
+			require.NoError(t, execute(requestFile, currentProfile, nil, &output, "", defaultAuthExecution()))
 			var result prepareResult
 			require.NoError(t, json.Unmarshal(output.Bytes(), &result))
 			require.Equal(t, "Failed", result.Kind)
@@ -371,7 +371,7 @@ func TestExecuteReturnsOutputWriteFailure(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(profileFile, profile, 0o600))
 
-	require.ErrorIs(t, execute(requestFile, profileFile, nil, failingWriter{}, ""), errOutputClosed)
+	require.ErrorIs(t, execute(requestFile, profileFile, nil, failingWriter{}, "", defaultAuthExecution()), errOutputClosed)
 }
 
 var errOutputClosed = errors.New("output closed")
@@ -505,7 +505,7 @@ func TestAuthenticateCheckpointRejectsInvalidInputs(t *testing.T) {
 			// The execute function reads from fixed paths, so we need to override.
 			// Since the CLI uses fixed /input/trust/auth-input.json, we test
 			// authenticateCheckpoint directly.
-			checkpoint, authErr := authenticateCheckpoint(request, tc.identity)
+			checkpoint, authErr := authenticateCheckpoint(request, tc.identity, defaultAuthExecution())
 			require.Nil(t, checkpoint)
 			var selErr *nvidia.SelectionError
 			require.ErrorAs(t, authErr, &selErr)
@@ -548,7 +548,7 @@ func TestNativePrepareAdvancesAnAcquisitionSelection(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(requestPath, data, 0o600))
 		var output bytes.Buffer
-		require.NoError(t, execute(requestPath, profile, source, &output, workspace))
+		require.NoError(t, execute(requestPath, profile, source, &output, workspace, defaultAuthExecution()))
 		var result prepareResult
 		require.NoError(t, json.Unmarshal(output.Bytes(), &result))
 		return result, output.Bytes()
@@ -607,21 +607,9 @@ func TestFindMatchingAnchor(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(anchorsDir, anchor2FP+".der"), anchor2DER, 0o600))
 	require.NoError(t, os.Chmod(filepath.Join(anchorsDir, anchor2FP+".der"), 0o444))
 
-	// Save the original constant and override for testing.
-	origAnchorDir := authAnchorDir
-	// We can't override a const, so we test findMatchingAnchor indirectly
-	// through the constant path. Instead, write a helper that tests the
-	// function logic with temporary files at the expected paths.
-	// Since findMatchingAnchor reads from authAnchorDir (a const), we
-	// cannot override it in tests. Test the production entry point
-	// (authenticateCheckpoint) which exercises the full path.
-	_ = origAnchorDir
-
 	t.Run("When cert chain matches approved anchor it should return DER bytes", func(t *testing.T) {
-		// Test the core matching logic directly by writing anchor files
-		// to the expected path and calling findMatchingAnchor.
-		// Since authAnchorDir is a const, we test via authenticateCheckpoint.
-		// Here we test the matching and deny logic directly.
+		// findMatchingAnchor reads from activePaths().anchorDir which
+		// defaults to /input/trust. The test proves matching and deny logic.
 		certFPs := []string{unrelatedFP, anchor1FP, anchor2FP}
 		anchorFPs := []string{anchor1FP, anchor2FP}
 
@@ -629,7 +617,7 @@ func TestFindMatchingAnchor(t *testing.T) {
 		// findMatchingAnchor with the expected fingerprints and checking that
 		// it fails because the files aren't at the const path (expected in
 		// sandbox). This proves the function reads from the correct path.
-		_, _, err := findMatchingAnchor(certFPs, anchorFPs, nil)
+		_, _, err := findMatchingAnchor(certFPs, anchorFPs, nil, defaultAuthPaths.anchorDir)
 		// In test environment, the const path /input/trust/anchors doesn't exist.
 		var selErr *nvidia.SelectionError
 		require.ErrorAs(t, err, &selErr)
@@ -642,7 +630,7 @@ func TestFindMatchingAnchor(t *testing.T) {
 	t.Run("When no cert chain fingerprint matches any anchor it should reject", func(t *testing.T) {
 		certFPs := []string{unrelatedFP}
 		anchorFPs := []string{anchor1FP}
-		_, _, err := findMatchingAnchor(certFPs, anchorFPs, nil)
+		_, _, err := findMatchingAnchor(certFPs, anchorFPs, nil, defaultAuthPaths.anchorDir)
 		var selErr *nvidia.SelectionError
 		require.ErrorAs(t, err, &selErr)
 		require.Equal(t, "ArtifactUnauthenticated", selErr.Reason)
@@ -654,7 +642,7 @@ func TestFindMatchingAnchor(t *testing.T) {
 		deniedFPs := []string{anchor1FP}
 		// anchor1FP is denied, so it should try anchor2FP which also fails
 		// to load from the const path.
-		_, _, err := findMatchingAnchor(certFPs, anchorFPs, deniedFPs)
+		_, _, err := findMatchingAnchor(certFPs, anchorFPs, deniedFPs, defaultAuthPaths.anchorDir)
 		var selErr *nvidia.SelectionError
 		require.ErrorAs(t, err, &selErr)
 		// Should attempt to load anchor2FP (not denied), fail on file I/O.
@@ -665,14 +653,14 @@ func TestFindMatchingAnchor(t *testing.T) {
 		certFPs := []string{anchor1FP}
 		anchorFPs := []string{anchor1FP}
 		deniedFPs := []string{anchor1FP}
-		_, _, err := findMatchingAnchor(certFPs, anchorFPs, deniedFPs)
+		_, _, err := findMatchingAnchor(certFPs, anchorFPs, deniedFPs, defaultAuthPaths.anchorDir)
 		var selErr *nvidia.SelectionError
 		require.ErrorAs(t, err, &selErr)
 		require.Equal(t, "ArtifactUnauthenticated", selErr.Reason)
 	})
 
 	t.Run("When empty anchor list is provided it should reject", func(t *testing.T) {
-		_, _, err := findMatchingAnchor([]string{anchor1FP}, nil, nil)
+		_, _, err := findMatchingAnchor([]string{anchor1FP}, nil, nil, defaultAuthPaths.anchorDir)
 		var selErr *nvidia.SelectionError
 		require.ErrorAs(t, err, &selErr)
 		require.Equal(t, "ArtifactUnauthenticated", selErr.Reason)
@@ -719,24 +707,24 @@ func TestNativeQualificationConsumption(t *testing.T) {
 	}
 
 	t.Run("When qualification matches manifest context it should return verified digest", func(t *testing.T) {
-		got, err := readAndVerifyQualification(writeQual(t, qualBytes), goodManifest)
+		_, got, err := readAndVerifyQualification(writeQual(t, qualBytes), goodManifest)
 		require.NoError(t, err)
 		require.Equal(t, qualDigest, got)
 	})
 
 	t.Run("When qualification file is missing it should return error", func(t *testing.T) {
-		_, err := readAndVerifyQualification(filepath.Join(t.TempDir(), "missing.json"), goodManifest)
+		_, _, err := readAndVerifyQualification(filepath.Join(t.TempDir(), "missing.json"), goodManifest)
 		require.Error(t, err)
 	})
 
 	t.Run("When qualification file has wrong content it should return digest mismatch", func(t *testing.T) {
-		_, err := readAndVerifyQualification(writeQual(t, []byte(`{"wrong":"content"}`)), goodManifest)
+		_, _, err := readAndVerifyQualification(writeQual(t, []byte(`{"wrong":"content"}`)), goodManifest)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "qualification digest mismatch")
 	})
 
 	t.Run("When qualification file is empty it should return error", func(t *testing.T) {
-		_, err := readAndVerifyQualification(writeQual(t, []byte{}), goodManifest)
+		_, _, err := readAndVerifyQualification(writeQual(t, []byte{}), goodManifest)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "empty qualification")
 	})
@@ -744,14 +732,14 @@ func TestNativeQualificationConsumption(t *testing.T) {
 	t.Run("When qualification file exceeds budget it should return error", func(t *testing.T) {
 		smallBudget := goodManifest
 		smallBudget.Budgets.MaxScratchBytes = 10
-		_, err := readAndVerifyQualification(writeQual(t, qualBytes), smallBudget)
+		_, _, err := readAndVerifyQualification(writeQual(t, qualBytes), smallBudget)
 		require.Error(t, err)
 	})
 
 	t.Run("When qualification budget is non-positive it should reject before I/O", func(t *testing.T) {
 		zeroBudget := goodManifest
 		zeroBudget.Budgets.MaxScratchBytes = 0
-		_, err := readAndVerifyQualification("/any/path", zeroBudget)
+		_, _, err := readAndVerifyQualification("/any/path", zeroBudget)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "non-positive")
 	})
@@ -759,7 +747,7 @@ func TestNativeQualificationConsumption(t *testing.T) {
 	t.Run("When qualification fmpRole mismatches manifest mode it should reject", func(t *testing.T) {
 		wrongMode := goodManifest
 		wrongMode.Mode = "other-mode-v2"
-		_, err := readAndVerifyQualification(writeQual(t, qualBytes), wrongMode)
+		_, _, err := readAndVerifyQualification(writeQual(t, qualBytes), wrongMode)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "no candidate matches")
 	})
@@ -767,7 +755,7 @@ func TestNativeQualificationConsumption(t *testing.T) {
 	t.Run("When qualification bootID mismatches manifest it should reject", func(t *testing.T) {
 		wrongBoot := goodManifest
 		wrongBoot.BootID = "different-boot-id"
-		_, err := readAndVerifyQualification(writeQual(t, qualBytes), wrongBoot)
+		_, _, err := readAndVerifyQualification(writeQual(t, qualBytes), wrongBoot)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "bootID")
 	})
@@ -775,7 +763,7 @@ func TestNativeQualificationConsumption(t *testing.T) {
 	t.Run("When qualification verifierIdentity mismatches manifest it should reject", func(t *testing.T) {
 		wrongVerifier := goodManifest
 		wrongVerifier.VerifierIdentity = "different-verifier"
-		_, err := readAndVerifyQualification(writeQual(t, qualBytes), wrongVerifier)
+		_, _, err := readAndVerifyQualification(writeQual(t, qualBytes), wrongVerifier)
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "no candidate matches")
 	})
