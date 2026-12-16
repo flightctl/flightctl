@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -39,10 +41,80 @@ type TargetMappingRaw struct {
 	BSPVersion             string  `json:"bspVersion"`
 }
 
-// QualifiedOverlayLocator identifies a capsule-contained overlay.
+// QualifiedOverlayLocator identifies a capsule-contained overlay and binds it
+// to the exact signed FMP item that contains the overlay bytes. MemberPath is
+// a logical member identity inside the signed payload (not a filesystem path).
+// PayloadRevision matches the FMP item's raw version. ExpectedDigest is the
+// independently approved SHA-256 of the overlay bytes.
 type QualifiedOverlayLocator struct {
-	Component string `json:"component"`
-	Format    string `json:"format"`
+	Name                   string  `json:"name,omitempty"`
+	Component              string  `json:"component"`
+	Format                 string  `json:"format"`
+	CapsuleDigest          string  `json:"capsuleDigest,omitempty"`
+	TargetGUID             string  `json:"targetGUID,omitempty"`
+	UpdateImageIndex       *uint8  `json:"updateImageIndex,omitempty"`
+	UpdateHardwareInstance *uint64 `json:"updateHardwareInstance,omitempty"`
+	MemberPath             string  `json:"memberPath,omitempty"`
+	PayloadRevision        *uint32 `json:"payloadRevision,omitempty"`
+	ExpectedDigest         string  `json:"expectedDigest,omitempty"`
+}
+
+// AuthorizedOverlayBinding is the complete approved overlay tuple derived from
+// an extended QualifiedOverlayLocator and independently mapped target.
+// Used by both parent builder and native approval comparison.
+type AuthorizedOverlayBinding struct {
+	Name                   string  `json:"name"`
+	Component              string  `json:"component"`
+	CapsuleDigest          string  `json:"capsuleDigest"`
+	TargetGUID             string  `json:"targetGuid"`
+	UpdateImageIndex       uint8   `json:"updateImageIndex"`
+	UpdateHardwareInstance *uint64 `json:"updateHardwareInstance,omitempty"`
+	PayloadRevision        uint32  `json:"payloadRevision"`
+	MemberPath             string  `json:"memberPath"`
+	Format                 string  `json:"format"`
+	ExpectedDigest         string  `json:"expectedDigest"`
+}
+
+var overlaySHA256 = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// MatchTarget compares the full FMP tuple, including hardware instance presence.
+func (b AuthorizedOverlayBinding) MatchTarget(guid string, index uint8, hardware *uint64) bool {
+	return b.TargetGUID == guid && b.UpdateImageIndex == index && sameOptionalHardware(b.UpdateHardwareInstance, hardware)
+}
+
+func sameOptionalHardware(a, b *uint64) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+// Matches compares all fields without comparing optional hardware pointer addresses.
+func (b AuthorizedOverlayBinding) Matches(other AuthorizedOverlayBinding) bool {
+	return b.MatchTarget(other.TargetGUID, other.UpdateImageIndex, other.UpdateHardwareInstance) &&
+		b.Name == other.Name && b.Component == other.Component && b.CapsuleDigest == other.CapsuleDigest &&
+		b.PayloadRevision == other.PayloadRevision && b.MemberPath == other.MemberPath &&
+		b.Format == other.Format && b.ExpectedDigest == other.ExpectedDigest
+}
+
+func (l QualifiedOverlayLocator) legacy() bool {
+	return l.Name == "" && l.CapsuleDigest == "" && l.TargetGUID == "" && l.UpdateImageIndex == nil &&
+		l.UpdateHardwareInstance == nil && l.MemberPath == "" && l.PayloadRevision == nil && l.ExpectedDigest == ""
+}
+
+// Binding converts only complete, approved evidence. Legacy locators are not authorization.
+func (l QualifiedOverlayLocator) Binding() (AuthorizedOverlayBinding, bool) {
+	if strings.TrimSpace(l.Name) == "" || strings.TrimSpace(l.Component) == "" || strings.TrimSpace(l.Format) == "" ||
+		strings.TrimSpace(l.TargetGUID) == "" || l.UpdateImageIndex == nil || l.PayloadRevision == nil ||
+		!overlaySHA256.MatchString(l.CapsuleDigest) || !overlaySHA256.MatchString(l.ExpectedDigest) ||
+		l.MemberPath == "." || len(l.MemberPath) > 4096 || !fs.ValidPath(l.MemberPath) || strings.ContainsAny(l.MemberPath, "\\\x00\r\n") {
+		return AuthorizedOverlayBinding{}, false
+	}
+	return AuthorizedOverlayBinding{
+		Name: l.Name, Component: l.Component, CapsuleDigest: l.CapsuleDigest, TargetGUID: l.TargetGUID,
+		UpdateImageIndex: *l.UpdateImageIndex, UpdateHardwareInstance: l.UpdateHardwareInstance,
+		PayloadRevision: *l.PayloadRevision, MemberPath: l.MemberPath, Format: l.Format, ExpectedDigest: l.ExpectedDigest,
+	}, true
 }
 
 // QualifiedTargetMapping is the validated form with dereferenced required fields.
@@ -93,7 +165,7 @@ var (
 		"targetMappings", "overlayLocators"}
 	TargetMappingAllowedKeys = []string{"targetGUID", "updateImageIndex",
 		"updateHardwareInstance", "rawVersion", "bspVersion"}
-	OverlayLocatorAllowedKeys = []string{"component", "format"}
+	OverlayLocatorAllowedKeys = []string{"name", "component", "format", "capsuleDigest", "targetGUID", "updateImageIndex", "updateHardwareInstance", "memberPath", "payloadRevision", "expectedDigest"}
 )
 
 // RequiredNonNull lists fields that must not be JSON null in a record.
@@ -204,8 +276,21 @@ func StrictValidateOverlayLocators(raw json.RawMessage) error {
 		return fmt.Errorf("overlayLocators is not an array: %w", err)
 	}
 	for i, item := range items {
-		if _, err := StrictParseObject(item, OverlayLocatorAllowedKeys, nil); err != nil {
+		fields, err := StrictParseObject(item, OverlayLocatorAllowedKeys, map[string]bool{"component": true, "format": true})
+		if err != nil {
 			return fmt.Errorf("overlayLocators[%d]: %w", i, err)
+		}
+		if len(fields) == 2 {
+			continue
+		}
+		for _, key := range OverlayLocatorAllowedKeys {
+			value, present := fields[key]
+			if key == "updateHardwareInstance" && !present {
+				continue
+			}
+			if !present || string(value) == "null" {
+				return fmt.Errorf("overlayLocators[%d]: field %q missing or null", i, key)
+			}
 		}
 	}
 	return nil
@@ -394,20 +479,21 @@ func ValidateRecordEvidence(rec *ApprovalRecordRaw) error {
 		}
 		seenTargets[k] = true
 	}
-	if len(rec.OverlayLocators) > 0 {
-		seenOverlays := make(map[string]bool, len(rec.OverlayLocators))
-		for i, ol := range rec.OverlayLocators {
-			if strings.TrimSpace(ol.Component) == "" {
-				return fmt.Errorf("overlay %d: blank component", i)
+	seenLegacy := make(map[string]bool)
+	seenNames := make(map[string]bool)
+	for _, locator := range rec.OverlayLocators {
+		if locator.legacy() {
+			if strings.TrimSpace(locator.Component) == "" || strings.TrimSpace(locator.Format) == "" || seenLegacy[locator.Component] {
+				return errors.New("invalid legacy overlay locator")
 			}
-			if strings.TrimSpace(ol.Format) == "" {
-				return fmt.Errorf("overlay %d: blank format", i)
-			}
-			if seenOverlays[ol.Component] {
-				return fmt.Errorf("overlay %d: duplicate component %q", i, ol.Component)
-			}
-			seenOverlays[ol.Component] = true
+			seenLegacy[locator.Component] = true
+			continue
 		}
+		binding, valid := locator.Binding()
+		if !valid || seenNames[binding.Name] {
+			return errors.New("invalid or duplicate approved overlay binding")
+		}
+		seenNames[binding.Name] = true
 	}
 	return nil
 }

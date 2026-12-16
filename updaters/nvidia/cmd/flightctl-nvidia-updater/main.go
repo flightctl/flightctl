@@ -70,12 +70,12 @@ type prepareResult struct {
 
 func main() {
 	if !slices.Equal(os.Args[1:], []string{"--protocol", "1", "--action", "prepare", "--request", requestPath}) ||
-		execute(requestPath, profilePath, os.Stdin, os.Stdout, "/work") != nil {
+		execute(requestPath, profilePath, os.Stdin, os.Stdout, "/work", defaultAuthExecution()) != nil {
 		os.Exit(1)
 	}
 }
 
-func execute(requestFile, profileFile string, source io.Reader, output io.Writer, workspace string) error {
+func execute(requestFile, profileFile string, source io.Reader, output io.Writer, workspace string, auth authExecution) error {
 	var request prepareRequest
 	if err := readInput(requestFile, &request); err != nil {
 		return err
@@ -88,7 +88,7 @@ func execute(requestFile, profileFile string, source io.Reader, output io.Writer
 	var checkpoint *wireCheckpoint
 	var err error
 	if identity.AuthenticatedOperation {
-		checkpoint, err = authenticateCheckpoint(request, identity)
+		checkpoint, err = authenticateCheckpoint(request, identity, auth)
 	} else if identity.SourceIdentityDigest != "" {
 		checkpoint, err = acquireCheckpoint(request, identity, source, workspace)
 	} else {
@@ -102,6 +102,9 @@ func execute(requestFile, profileFile string, source io.Reader, output io.Writer
 		}
 	}
 	if err != nil {
+		if auth.observeAuthErr != nil {
+			auth.observeAuthErr(err)
+		}
 		result.Kind = "Failed"
 		if !errors.As(err, &result.Evidence) {
 			result.Evidence = &nvidia.SelectionError{Reason: "FirmwareNotSupported"}
@@ -218,16 +221,64 @@ func readInput(path string, target any) error {
 	return jsonv2.Unmarshal(data, target, jsonv2.RejectUnknownMembers(true))
 }
 
-// Fixed paths within the sandboxed execution root for auth inputs.
-// These match the agent's stageAuthInput layout and the launcher's
-// read-only bind mounts.
-const (
-	authInputPath         = "/input/trust/auth-input.json"
-	authQualificationPath = "/input/trust/qualification.json"
-	authArtifactDir       = "/input/artifacts"
-	authAnchorDir         = "/input/trust"
-	authVerifierOpenSSL   = "/input/verifier/usr/bin/openssl"
-)
+// authPaths holds the sandbox-local paths for auth inputs. Production uses
+// defaultAuthPaths with fixed const values. Tests in the same package may
+// set testAuthPaths to redirect to a temporary directory.
+type authPaths struct {
+	manifest      string
+	qualification string
+	anchorDir     string
+	artifactDir   string
+	verifierSSL   string
+	scratchDir    string
+}
+
+var defaultAuthPaths = authPaths{
+	manifest:      "/input/trust/auth-input.json",
+	qualification: "/input/trust/qualification.json",
+	anchorDir:     "/input/trust",
+	artifactDir:   "/input/artifacts",
+	verifierSSL:   "/input/verifier/usr/bin/openssl",
+	scratchDir:    "/work",
+}
+
+// authExecution carries per-invocation execution context for the auth path.
+// main() passes defaultAuthExecution(); tests pass custom values per call.
+// No package-level globals or mutable state.
+type authExecution struct {
+	paths          authPaths
+	readers        map[string]overlayReader // format → reader; nil map = no qualified readers
+	hashOverlay    func([]byte) [sha256.Size]byte
+	observeAuthErr func(error)
+}
+
+func defaultAuthExecution() authExecution {
+	return authExecution{paths: defaultAuthPaths}
+}
+
+func (a authExecution) hash(data []byte) [sha256.Size]byte {
+	if a.hashOverlay != nil {
+		return a.hashOverlay(data)
+	}
+	return sha256.Sum256(data)
+}
+
+// overlayReader extracts signed container revision and member location from
+// an authenticated FMP item payload. The reader returns a bounded description;
+// the verifier slices and hashes the actual bytes.
+type overlayReader interface {
+	ReadItem(authenticatedPayload []byte) (desc overlayMemberDesc, err error)
+}
+
+// overlayMemberDesc is the bounded member description returned by an overlay reader.
+type overlayMemberDesc struct {
+	Name                    string
+	SignedContainerRevision uint32
+	MemberRevision          uint32
+	MemberPath              string
+	Offset                  int
+	Length                  int
+}
 
 // authInputManifest is the CLI-side representation of the agent-prepared
 // auth input manifest at the fixed /input/trust/auth-input.json path.
@@ -251,8 +302,41 @@ type authInputManifest struct {
 	AnchorFingerprints  []string          `json:"anchorFingerprints"`
 	DeniedFingerprints  []string          `json:"deniedFingerprints"`
 	Artifacts           []authArtifact    `json:"artifacts"`
+	OverlayRequirements []authOverlayWire `json:"overlayRequirements,omitempty"`
 	Budgets             authBudgets       `json:"budgets"`
 	TrustInventory      []json.RawMessage `json:"trustInventory,omitempty"`
+}
+
+// authOverlayWire is the presence-aware wire decoder for overlay requirements.
+// UpdateImageIndex and PayloadRevision are pointers so that absent/null JSON
+// values are distinguishable from approved zero; scalar decode would silently
+// normalize both to 0 which is a real valid approved value.
+type authOverlayWire struct {
+	Name                   string  `json:"name"`
+	Component              string  `json:"component"`
+	CapsuleDigest          string  `json:"capsuleDigest"`
+	TargetGUID             string  `json:"targetGuid"`
+	UpdateImageIndex       *uint8  `json:"updateImageIndex"`
+	UpdateHardwareInstance *uint64 `json:"updateHardwareInstance,omitempty"`
+	PayloadRevision        *uint32 `json:"payloadRevision"`
+	MemberPath             string  `json:"memberPath"`
+	Format                 string  `json:"format"`
+	ExpectedDigest         string  `json:"expectedDigest"`
+}
+
+// toBinding converts the wire overlay to the shared binding type after
+// validating that required scalar fields are explicitly present.
+func (w authOverlayWire) toBinding() (policy.AuthorizedOverlayBinding, bool) {
+	if w.UpdateImageIndex == nil || w.PayloadRevision == nil {
+		return policy.AuthorizedOverlayBinding{}, false
+	}
+	return policy.AuthorizedOverlayBinding{
+		Name: w.Name, Component: w.Component, CapsuleDigest: w.CapsuleDigest,
+		TargetGUID: w.TargetGUID, UpdateImageIndex: *w.UpdateImageIndex,
+		UpdateHardwareInstance: w.UpdateHardwareInstance,
+		PayloadRevision:        *w.PayloadRevision, MemberPath: w.MemberPath,
+		Format: w.Format, ExpectedDigest: w.ExpectedDigest,
+	}, true
 }
 
 type authArtifact struct {
@@ -325,7 +409,7 @@ type authReceiptPayload struct {
 // produces a rev3 authentication receipt. This is the native offline
 // verification pipeline invoked by the launcher in the sandboxed
 // transient unit.
-func authenticateCheckpoint(request prepareRequest, identity requestIdentity) (*wireCheckpoint, error) {
+func authenticateCheckpoint(request prepareRequest, identity requestIdentity, auth authExecution) (*wireCheckpoint, error) {
 	// Reject conflicting inputs.
 	if !identity.AuthenticatedOperation || identity.AuthInputDigest == "" {
 		return nil, &nvidia.SelectionError{Reason: "AttemptStateUnavailable"}
@@ -337,9 +421,10 @@ func authenticateCheckpoint(request prepareRequest, identity requestIdentity) (*
 		return nil, &nvidia.SelectionError{Reason: "AttemptStateUnavailable"}
 	}
 
+	paths := auth.paths
 	// Single read of auth input manifest: read once, verify digest against
 	// the request identity, then decode from the same buffer. No re-read.
-	manifestBytes, err := readBoundedFile(authInputPath, maxInputBytes)
+	manifestBytes, err := readBoundedFile(paths.manifest, maxInputBytes)
 	if err != nil {
 		return nil, &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
 	}
@@ -360,14 +445,31 @@ func authenticateCheckpoint(request prepareRequest, identity requestIdentity) (*
 	// Read and verify qualification record from the fixed staged path.
 	// The digest is computed from the actual staged bytes, not echoed
 	// from the manifest. This ensures the receipt carries verified evidence.
-	qualDigest, err := readAndVerifyQualification(authQualificationPath, manifest)
+	// The matched record is retained for overlay approval comparison.
+	qualRecord, qualDigest, err := readAndVerifyQualification(paths.qualification, manifest)
 	if err != nil {
 		return nil, &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
 	}
 
-	// Verify each capsule artifact.
-	receipt, err := verifyCapsuleArtifacts(manifest, identity, qualDigest)
+	// Compare manifest overlay requirements against independently approved
+	// overlay bindings from the matched qualification record. Each manifest
+	// requirement must have an exact matching approved binding.
+	requiredOverlays, err := approvedOverlayRequirements(manifest.OverlayRequirements, qualRecord)
 	if err != nil {
+		return nil, &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
+	}
+
+	// Verify each capsule artifact. Production passes no readers
+	// (nil map = fail closed for any overlay requirement). Tests inject
+	// per-call readers for supported formats via auth.readers.
+	receipt, err := verifyCapsuleArtifacts(manifest, identity, qualDigest, auth, requiredOverlays)
+	if err != nil {
+		// Wrap the internal digest mismatch sentinel into a public reason
+		// before serialization. All overlay failures surface as typed
+		// TrustPrerequisiteMissing per the user's directive.
+		if errors.Is(err, ErrOverlayDigestMismatch) {
+			return nil, fmt.Errorf("%w: %w", &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}, err)
+		}
 		return nil, err
 	}
 
@@ -384,13 +486,35 @@ func authenticateCheckpoint(request prepareRequest, identity requestIdentity) (*
 	}, nil
 }
 
+// ErrOverlayDigestMismatch is a causal sentinel indicating that an overlay's
+// extracted member bytes do not match the independently approved expected digest.
+// authenticateCheckpoint wraps it into a public TrustPrerequisiteMissing reason.
+var ErrOverlayDigestMismatch = errors.New("overlay digest mismatch")
+
+// verifiedFmpItem records one authenticated FMP item for overlay extraction.
+// The payload field holds the authenticated bytes from the same CMS-verified
+// item used for target matching.
+type verifiedFmpItem struct {
+	component              string
+	capsuleDigest          string
+	targetGUID             string
+	updateImageIndex       uint8
+	updateHardwareInstance *uint64
+	payload                []byte
+}
+
 // verifyCapsuleArtifacts runs the FMP → ASN.1 → CMS pipeline for each
-// capsule artifact declared in the auth input manifest.
-func verifyCapsuleArtifacts(manifest authInputManifest, identity requestIdentity, qualDigest string) (*authReceipt, error) {
+// capsule artifact declared in the auth input manifest, then verifies any
+// capsule-contained overlay requirements using the provided reader.
+func verifyCapsuleArtifacts(manifest authInputManifest, identity requestIdentity, qualDigest string, auth authExecution, requiredOverlays map[string]policy.AuthorizedOverlayBinding) (*authReceipt, error) {
 	cmdExec := executer.NewCommonExecuter()
 	capsulesByDigest := make(map[string]authReceiptPayloadSet, len(manifest.Artifacts))
 	allAnchors := make(map[string]bool)
 	allSigners := make(map[string]bool)
+	// Track authenticated FMP items for overlay extraction, keyed by
+	// component + capsule digest. Each entry binds the item's target tuple,
+	// raw version and authenticated payload bytes.
+	var verifiedItems []verifiedFmpItem
 
 	budgets := nvidia.BudgetLimits{
 		MaxCertificates: manifest.Budgets.MaxCertificates,
@@ -411,7 +535,7 @@ func verifyCapsuleArtifacts(manifest authInputManifest, identity requestIdentity
 		}
 
 		// Read the capsule file from the artifacts mount.
-		capsulePath := authArtifactDir + "/" + art.Path
+		capsulePath := auth.paths.artifactDir + "/" + art.Path
 		f, err := os.Open(capsulePath) // #nosec G304 -- sandbox-local
 		if err != nil {
 			return nil, &nvidia.SelectionError{Reason: "ArtifactUnavailable"}
@@ -439,7 +563,7 @@ func verifyCapsuleArtifacts(manifest authInputManifest, identity requestIdentity
 		}
 
 		// Verify each FMP payload item's signature.
-		payloads, err := verifyFmpPayloads(capsule, art, manifest, budgets, cmdExec)
+		payloads, err := verifyFmpPayloads(capsule, art, manifest, budgets, cmdExec, auth.paths)
 		if err != nil {
 			return nil, err
 		}
@@ -454,7 +578,25 @@ func verifyCapsuleArtifacts(manifest authInputManifest, identity requestIdentity
 			}
 		}
 
+		// Retain authenticated FMP item details for overlay extraction.
+		// Bind each item by component, capsule digest and target tuple.
+		for _, item := range capsule.Items {
+			verifiedItems = append(verifiedItems, verifiedFmpItem{
+				component:              art.Component,
+				capsuleDigest:          art.Digest,
+				targetGUID:             nvidia.FormatGUID(item.TargetGUID),
+				updateImageIndex:       item.UpdateImageIndex,
+				updateHardwareInstance: item.UpdateHardwareInstance,
+				payload:                item.AuthenticatedPayload,
+			})
+		}
+
 		capsulesByDigest[art.Digest] = authReceiptPayloadSet{Payloads: payloads}
+	}
+
+	// Verify each required overlay against the exact authenticated FMP item.
+	if err := verifyRequiredOverlays(requiredOverlays, capsulesByDigest, verifiedItems, auth); err != nil {
+		return nil, err
 	}
 
 	// Build aggregate fingerprint lists.
@@ -481,9 +623,69 @@ func verifyCapsuleArtifacts(manifest authInputManifest, identity requestIdentity
 	return receipt, nil
 }
 
+// verifyRequiredOverlays verifies each required overlay against the exact
+// authenticated FMP item from the verified capsule set. Each overlay's
+// signed member identity, path and revision must match the approved binding
+// before the bounded member digest is compared.
+func verifyRequiredOverlays(requiredOverlays map[string]policy.AuthorizedOverlayBinding, capsulesByDigest map[string]authReceiptPayloadSet, verifiedItems []verifiedFmpItem, auth authExecution) error {
+	verified := make(map[string]bool, len(requiredOverlays))
+	for name, expected := range requiredOverlays {
+		if _, ok := capsulesByDigest[expected.CapsuleDigest]; !ok {
+			return &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
+		}
+		reader, ok := auth.readers[expected.Format]
+		if !ok || reader == nil {
+			return &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
+		}
+		var matchedItem *verifiedFmpItem
+		matchCount := 0
+		for i := range verifiedItems {
+			item := &verifiedItems[i]
+			if item.capsuleDigest == expected.CapsuleDigest && item.component == expected.Component &&
+				expected.MatchTarget(item.targetGUID, item.updateImageIndex, item.updateHardwareInstance) {
+				matchedItem = &verifiedItems[i]
+				matchCount++
+			}
+		}
+		if matchCount != 1 || matchedItem == nil {
+			return &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
+		}
+		desc, readErr := reader.ReadItem(matchedItem.payload)
+		if readErr != nil {
+			return &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
+		}
+		if desc.Offset < 0 || desc.Length <= 0 || desc.Offset > len(matchedItem.payload) ||
+			desc.Length > len(matchedItem.payload)-desc.Offset {
+			return &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
+		}
+		if desc.Name != name || desc.MemberPath != expected.MemberPath || desc.SignedContainerRevision != expected.PayloadRevision {
+			return &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
+		}
+		if desc.MemberRevision != desc.SignedContainerRevision {
+			return &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
+		}
+		memberBytes := matchedItem.payload[desc.Offset : desc.Offset+desc.Length]
+		memberHash := auth.hash(memberBytes)
+		derivedDigest := "sha256:" + hex.EncodeToString(memberHash[:])
+		if derivedDigest != expected.ExpectedDigest {
+			return ErrOverlayDigestMismatch
+		}
+		verified[name] = true
+	}
+	if len(verified) != len(requiredOverlays) {
+		return &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
+	}
+	for name := range requiredOverlays {
+		if !verified[name] {
+			return &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
+		}
+	}
+	return nil
+}
+
 // verifyFmpPayloads runs ASN.1 adaptation and CMS verification for each
 // FMP payload item, matching against the declared qualified targets.
-func verifyFmpPayloads(capsule *nvidia.FmpCapsule, art authArtifact, manifest authInputManifest, budgets nvidia.BudgetLimits, cmdExec executer.Executer) ([]authReceiptPayload, error) {
+func verifyFmpPayloads(capsule *nvidia.FmpCapsule, art authArtifact, manifest authInputManifest, budgets nvidia.BudgetLimits, cmdExec executer.Executer, paths authPaths) ([]authReceiptPayload, error) {
 	if len(capsule.Items) == 0 {
 		return nil, &nvidia.SelectionError{Reason: "ArtifactUnauthenticated"}
 	}
@@ -499,7 +701,7 @@ func verifyFmpPayloads(capsule *nvidia.FmpCapsule, art authArtifact, manifest au
 		// Find the matching anchor for this item from the manifest.
 		// The CMS verification uses the first declared anchor that
 		// matches one of the adapted certificate fingerprints.
-		anchorDER, anchorFP, err := findMatchingAnchor(adapted.CertFingerprints, manifest.AnchorFingerprints, manifest.DeniedFingerprints)
+		anchorDER, anchorFP, err := findMatchingAnchor(adapted.CertFingerprints, manifest.AnchorFingerprints, manifest.DeniedFingerprints, paths.anchorDir)
 		if err != nil {
 			return nil, err
 		}
@@ -519,10 +721,10 @@ func verifyFmpPayloads(capsule *nvidia.FmpCapsule, art authArtifact, manifest au
 			Payload:        item.AuthenticatedPayload,
 			MonotonicCount: item.MonotonicCount,
 			AnchorDER:      anchorDER,
-			ScratchDir:     "/work",
+			ScratchDir:     paths.scratchDir,
 			TimeoutSec:     timeout,
 			Budgets:        budgets,
-			OpenSSLPath:    authVerifierOpenSSL,
+			OpenSSLPath:    paths.verifierSSL,
 		}
 		cmsResult, err := nvidia.VerifyCMS(context.Background(), cmsInput, cmdExec)
 		if err != nil {
@@ -562,7 +764,7 @@ func verifyFmpPayloads(capsule *nvidia.FmpCapsule, art authArtifact, manifest au
 // in both the manifest's declared anchors and the adapted certificate
 // chain. Denied fingerprints are rejected before any anchor is returned.
 // The anchor DER bytes are verified against their fingerprint after load.
-func findMatchingAnchor(certFPs, anchorFPs, deniedFPs []string) ([]byte, string, error) {
+func findMatchingAnchor(certFPs, anchorFPs, deniedFPs []string, anchorDir string) ([]byte, string, error) {
 	// Build denied set for O(1) lookup.
 	denied := make(map[string]bool, len(deniedFPs))
 	for _, fp := range deniedFPs {
@@ -585,7 +787,7 @@ func findMatchingAnchor(certFPs, anchorFPs, deniedFPs []string) ([]byte, string,
 			continue
 		}
 		// Load the anchor DER from the fixed trust directory.
-		anchorPath := authAnchorDir + "/" + anchorFP + ".der"
+		anchorPath := anchorDir + "/" + anchorFP + ".der"
 		der, err := readBoundedFile(anchorPath, maxAnchorDERBytes)
 		if err != nil {
 			return nil, "", &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
@@ -622,25 +824,25 @@ func readBoundedFile(path string, maxBytes int64) ([]byte, error) {
 // staged path, verifies its digest against the manifest, and strictly
 // decodes and matches it against the manifest's context using the shared
 // matcher from firmwarepolicy. Returns the verified digest on success.
-func readAndVerifyQualification(qualPath string, manifest authInputManifest) (string, error) {
+func readAndVerifyQualification(qualPath string, manifest authInputManifest) (*policy.ApprovalRecordRaw, string, error) {
 	maxBytes := manifest.Budgets.MaxScratchBytes
 	if maxBytes <= 0 {
-		return "", fmt.Errorf("qualification budget %d is non-positive", maxBytes)
+		return nil, "", fmt.Errorf("qualification budget %d is non-positive", maxBytes)
 	}
 	expectedDigest := manifest.QualificationDigest
 	if expectedDigest == "" {
-		return "", errors.New("empty expected qualification digest")
+		return nil, "", errors.New("empty expected qualification digest")
 	}
 	data, err := readBoundedFile(qualPath, maxBytes)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	if len(data) == 0 {
-		return "", errors.New("empty qualification record")
+		return nil, "", errors.New("empty qualification record")
 	}
 	computed := policy.Hash(data)
 	if computed != expectedDigest {
-		return "", fmt.Errorf("qualification digest mismatch: expected %s, computed %s", expectedDigest, computed)
+		return nil, "", fmt.Errorf("qualification digest mismatch: expected %s, computed %s", expectedDigest, computed)
 	}
 
 	// Build selected targets from manifest artifacts for the shared matcher.
@@ -673,11 +875,48 @@ func readAndVerifyQualification(qualPath string, manifest authInputManifest) (st
 		PolicyGUIDs:      collectPolicyGUIDs(manifest),
 	}
 
-	_, err = policy.DecodeAndMatchQualification(data, ctx, manifest.BootID)
+	record, err := policy.DecodeAndMatchQualification(data, ctx, manifest.BootID)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
-	return computed, nil
+	return record, computed, nil
+}
+
+// approvedOverlayRequirements verifies that each manifest overlay requirement has
+// an exact matching approved binding in the independently loaded qualification
+// record. The manifest is NOT an approval source; the qualification is.
+func approvedOverlayRequirements(requirements []authOverlayWire, record *policy.ApprovalRecordRaw) (map[string]policy.AuthorizedOverlayBinding, error) {
+	if len(requirements) == 0 {
+		return nil, nil
+	}
+	if record == nil {
+		return nil, errors.New("missing overlay approval record")
+	}
+	approved := make(map[string]policy.AuthorizedOverlayBinding, len(record.OverlayLocators))
+	for _, locator := range record.OverlayLocators {
+		if binding, valid := locator.Binding(); valid {
+			if _, duplicate := approved[binding.Name]; duplicate {
+				return nil, errors.New("ambiguous overlay approval")
+			}
+			approved[binding.Name] = binding
+		}
+	}
+	selected := make(map[string]policy.AuthorizedOverlayBinding, len(requirements))
+	for _, wire := range requirements {
+		requirement, present := wire.toBinding()
+		if !present {
+			return nil, errors.New("overlay requirement missing required image index or revision")
+		}
+		binding, ok := approved[requirement.Name]
+		if !ok || !binding.Matches(requirement) {
+			return nil, errors.New("selected overlay does not match approval")
+		}
+		if _, duplicate := selected[requirement.Name]; duplicate {
+			return nil, errors.New("duplicate selected overlay")
+		}
+		selected[requirement.Name] = binding
+	}
+	return selected, nil
 }
 
 // collectPolicyGUIDs extracts the unique target GUIDs from the manifest's

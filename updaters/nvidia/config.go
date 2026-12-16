@@ -3,8 +3,8 @@ package nvidia
 import (
 	"encoding/json"
 	"regexp"
-	"slices"
-	"strings"
+
+	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
 )
 
 type Config struct {
@@ -85,15 +85,14 @@ type OverlayCompatibility struct {
 
 var (
 	digestPattern        = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	resourceNamePattern  = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
 	componentNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
 
 func validArtifact(a Artifact) bool {
-	return digestPattern.MatchString(a.Digest) && a.Source.Type == "http" &&
-		resourceNamePattern.MatchString(a.Source.Repository) && a.Source.Suffix != "" &&
-		!strings.ContainsAny(a.Source.Suffix, "?#@:\\%\r\n") &&
-		!slices.Contains(strings.Split(a.Source.Suffix, "/"), "..")
+	return policy.ValidTransportDescriptor(policy.TransportDescriptor{
+		Source: policy.TransportSource{Type: a.Source.Type, Repository: a.Source.Repository, Suffix: a.Source.Suffix},
+		Digest: a.Digest,
+	})
 }
 
 func (c Config) resourceMappings() (map[string]string, error) {

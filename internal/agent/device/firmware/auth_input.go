@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"os"
 	"strings"
+
+	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
 )
 
 // AuthInputManifest is the agent-to-native-verifier contract written at
@@ -33,9 +35,18 @@ type AuthInputManifest struct {
 	AnchorFingerprints  []string              `json:"anchorFingerprints"`
 	DeniedFingerprints  []string              `json:"deniedFingerprints,omitempty"`
 	Artifacts           []AuthInputArtifact   `json:"artifacts"`
+	OverlayRequirements []AuthInputOverlay    `json:"overlayRequirements,omitempty"`
 	Budgets             AuthInputBudgets      `json:"budgets"`
 	TrustInventory      []TrustInventoryEntry `json:"trustInventory"`
 }
+
+// AuthInputOverlay describes one selected capsule-contained overlay
+// requirement for the native verifier. The overlay is bound to a specific
+// FMP item (TargetGUID + UpdateImageIndex) within the containing capsule,
+// and must be verified using the qualified locator's MemberPath against
+// the exact authenticated payload of that item after CMS verification.
+// IncludedOverlays from selection is intent metadata, not evidence.
+type AuthInputOverlay = policy.AuthorizedOverlayBinding
 
 // TrustInventoryEntry describes one expected entry in the staged trust root.
 // Serialized as an ordered array in the manifest for duplicate detection.
@@ -96,6 +107,19 @@ type AuthInputBudgets struct {
 	OpensslTimeoutSeconds int64 `json:"opensslTimeoutSeconds"`
 }
 
+// selectedOverlayRow is the dependency-neutral wire projection of one selected
+// artifact row from the rev2 checkpoint. Only the fields needed for overlay
+// classification are decoded. Artifact and Signature use the shared transport
+// descriptor type rather than vendor-specific types.
+type selectedOverlayRow struct {
+	Kind         string                      `json:"kind"`
+	Name         string                      `json:"name"`
+	Digest       string                      `json:"digest"`
+	ResourceGUID string                      `json:"resourceGUID,omitempty"`
+	Artifact     *policy.TransportDescriptor `json:"artifact,omitempty"`
+	Signature    *policy.TransportDescriptor `json:"signature,omitempty"`
+}
+
 const authInputManifestVersion = 1
 
 // buildAuthInputManifest constructs the auth input manifest from the
@@ -107,7 +131,7 @@ func buildAuthInputManifest(
 	record phaseRecord,
 	attemptID string,
 	selectionDigest string,
-) AuthInputManifest {
+) (AuthInputManifest, error) {
 	pol := qualResult.Policy
 	approval := qualResult.Approval
 
@@ -183,6 +207,14 @@ func buildAuthInputManifest(
 		})
 	}
 
+	// Build overlay requirements from the rev2 checkpoint selection rows and
+	// the qualification's overlay locators. Capsule-contained overlays have
+	// Kind == "overlay" with a ResourceGUID matching a selected component.
+	overlayReqs, overlayErr := deriveOverlayRequirements(record, artifacts, approval.Binding.OverlayLocators, approval.Binding.TargetMappings)
+	if overlayErr != nil {
+		return AuthInputManifest{}, overlayErr
+	}
+
 	manifest := AuthInputManifest{
 		Version:             authInputManifestVersion,
 		Mode:                qualInput.ExpectedRole,
@@ -203,9 +235,10 @@ func buildAuthInputManifest(
 		AnchorFingerprints:  approval.Binding.AnchorFingerprints,
 		DeniedFingerprints:  denied,
 		Artifacts:           artifacts,
+		OverlayRequirements: overlayReqs,
 		TrustInventory:      inventory,
 	}
-	return manifest
+	return manifest, nil
 }
 
 // boardEvidence derives a stable board identity string from the
@@ -245,4 +278,90 @@ func deriveArtifactLocation(record phaseRecord, digest string) (path string, siz
 		}
 	}
 	return "", 0
+}
+
+// deriveOverlayRequirements classifies every selected overlay row from the
+// accepted rev2 checkpoint and builds complete capsule-contained requirements
+// from independently approved overlay locators in the qualification record.
+//
+// Classification:
+//   - External: both Artifact AND Signature non-nil, no ResourceGUID → pass through (not added to requirements)
+//   - Embedded: both Artifact and Signature nil, non-blank ResourceGUID → requires approved locator
+//   - Invalid: partial transport pair, blank name, duplicate name, or any other case → typed error
+//
+// For embedded overlays, the unique approved locator (by overlay name) supplies
+// the complete binding including component, target, revision, member path and digest.
+func deriveOverlayRequirements(record phaseRecord, artifacts []AuthInputArtifact, locators []policy.QualifiedOverlayLocator, targets []policy.QualifiedTargetMapping) ([]AuthInputOverlay, error) {
+	if record.Checkpoint == nil || record.Checkpoint.Format != "nvidia-orin-selection/v1" || record.Checkpoint.Revision != 2 {
+		return nil, trustError("overlay selection requires the accepted revision 2 checkpoint")
+	}
+	var checkpoint struct {
+		Artifacts []selectedOverlayRow `json:"artifacts"`
+	}
+	if err := unmarshalJSONPartial(record.Checkpoint.Bytes, &checkpoint); err != nil || checkpoint.Artifacts == nil {
+		return nil, trustError("cannot parse selected artifacts from revision 2 checkpoint")
+	}
+	approved := make(map[string]policy.AuthorizedOverlayBinding, len(locators))
+	for _, locator := range locators {
+		if binding, ok := locator.Binding(); ok {
+			if _, duplicate := approved[binding.Name]; duplicate {
+				return nil, trustError("ambiguous overlay approval")
+			}
+			approved[binding.Name] = binding
+		}
+	}
+	seen := make(map[string]bool)
+	var required []AuthInputOverlay
+	for _, row := range checkpoint.Artifacts {
+		if row.Kind != "overlay" {
+			continue
+		}
+		if strings.TrimSpace(row.Name) == "" || seen[row.Name] {
+			return nil, trustError("blank or duplicate selected overlay")
+		}
+		seen[row.Name] = true
+		if row.Artifact != nil || row.Signature != nil {
+			if row.Artifact == nil || row.Signature == nil || row.ResourceGUID != "" ||
+				!policy.ValidTransportDescriptor(*row.Artifact) || !policy.ValidTransportDescriptor(*row.Signature) ||
+				(row.Digest != "" && row.Digest != row.Artifact.Digest) {
+				return nil, trustError("invalid external overlay transport pair")
+			}
+			continue
+		}
+		binding, ok := approved[row.Name]
+		if !ok || row.ResourceGUID == "" || row.ResourceGUID != binding.TargetGUID {
+			return nil, trustError("unmapped or unapproved selected overlay")
+		}
+		if !selectedOverlayTarget(binding, artifacts, targets) {
+			return nil, trustError("selected overlay lacks a unique approved capsule target")
+		}
+		required = append(required, binding)
+	}
+	return required, nil
+}
+
+func selectedOverlayTarget(binding AuthInputOverlay, artifacts []AuthInputArtifact, targets []policy.QualifiedTargetMapping) bool {
+	var selectedBSP string
+	selectedMatches := 0
+	for _, artifact := range artifacts {
+		if artifact.Component == binding.Component && artifact.Digest == binding.CapsuleDigest {
+			for _, t := range artifact.Targets {
+				if binding.MatchTarget(t.TargetGUID, t.UpdateImageIndex, t.UpdateHardwareInstance) {
+					selectedBSP = t.BSPVersion
+					selectedMatches++
+				}
+			}
+		}
+	}
+	if selectedMatches != 1 || strings.TrimSpace(selectedBSP) == "" {
+		return false
+	}
+	approvedMatches := 0
+	for _, t := range targets {
+		if binding.MatchTarget(t.TargetGUID, t.UpdateImageIndex, t.UpdateHardwareInstance) &&
+			t.RawVersion == binding.PayloadRevision && t.BSPVersion == selectedBSP {
+			approvedMatches++
+		}
+	}
+	return approvedMatches == 1
 }
