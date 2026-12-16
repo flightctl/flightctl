@@ -271,7 +271,9 @@ var _ = Describe("Repository change recovery", Label(registryLabel, "agent"), fu
 			appB, err := e2e.NewContainerApplicationSpec(trustAppName, imageB.reference(), nil, nil, nil, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(harness.UpdateDeviceAndWaitForFailure(deviceID, setRegistryApps(appA), registryPrefetchFail)).To(Succeed())
-			Expect(second.SetDeviceApplications(deviceB, &[]v1beta1.ApplicationProviderSpec{appB})).To(Succeed())
+			// Assign without waiting for the update: the stale-trust prefetch failure is
+			// expected, and SetDeviceApplications would treat it as a terminal failure.
+			Expect(second.UpdateDeviceWithRetries(deviceB, setRegistryApps(appB))).To(Succeed())
 			Expect(waitForRegistryDeviceStatus(ctx, second, deviceB, "the stale trust to fail the private pull", registryPrefetchFailure(baselineB))).To(Succeed())
 			Expect(noSuccessfulPulls(ctx, private.RegistryEndpoint, repoA, failed)).To(Succeed())
 			Expect(noSuccessfulPulls(ctx, private.RegistryEndpoint, repoB, failed)).To(Succeed())
