@@ -310,7 +310,8 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 
 	_, resourceKey := t.getDepChangeDetails()
 	capabilityRecheck := resourceKey == domain.AgentCapabilitiesResourceKey
-	ociRepositoryChange := t.event.Reason == domain.EventReasonDependencyChangeDetected && resourceKey == domain.OCIRepositoryChangeResourceKey
+	compareRenderedPayload := t.event.Reason == domain.EventReasonDependencyChangeDetected &&
+		(resourceKey == domain.OCIRepositoryChangeResourceKey || resourceKey == deviceEndpointBackfillResourceKey)
 	if capabilityRecheck && domain.DeviceHasStagedFleetTemplate(device) {
 		return nil
 	}
@@ -470,10 +471,10 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		}
 		osHints.AppDeltaSizes = rendered.appDeltaSizes
 	}
-	status = t.deviceSvc.UpdateRenderedDevice(ctx, t.orgId, t.event.InvolvedObject.Name, string(rendered.Config), string(rendered.Applications), string(rendered.ConfigResources), specHash, rendered.OsImage, syncRefs, bypassHashCheck && !capabilityRecheck && !ociRepositoryChange, osHints, deviceservice.RenderedDeviceOptions{
+	status = t.deviceSvc.UpdateRenderedDevice(ctx, t.orgId, t.event.InvolvedObject.Name, string(rendered.Config), string(rendered.Applications), string(rendered.ConfigResources), specHash, rendered.OsImage, syncRefs, bypassHashCheck && !capabilityRecheck && !compareRenderedPayload, osHints, deviceservice.RenderedDeviceOptions{
 		ExpectedGeneration:     lo.ToPtr(lo.FromPtr(device.Metadata.Generation)),
 		CapabilityRecheck:      capabilityRecheck,
-		CompareRenderedPayload: ociRepositoryChange,
+		CompareRenderedPayload: compareRenderedPayload,
 	})
 	if deviceservice.IsFirmwareHold(status) || deviceservice.IsCapabilityBlocked(status) {
 		t.log.Infof("Rendered output of device %s/%s is held: %s", t.orgId, t.event.InvolvedObject.Name, status.Message)
