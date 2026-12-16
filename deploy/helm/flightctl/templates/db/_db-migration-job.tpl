@@ -98,6 +98,9 @@ spec:
             secretKeyRef:
               name: {{ include "flightctl.dbAppUserSecret" $ctx }}
               key: userPassword
+        volumeMounts:
+        - mountPath: /tmp
+          name: tmp
         command:
         - /bin/bash
         - -c
@@ -228,11 +231,15 @@ spec:
         - mountPath: /root/.flightctl/
           name: flightctl-db-migration-config
           readOnly: true
+        - mountPath: /tmp
+          name: tmp
         - mountPath: {{ include "flightctl.initialLabelSyncMappingsDirectory" $ctx }}
           name: {{ include "flightctl.initialLabelSyncMappingsConfigMapName" $ctx }}
           readOnly: true
         {{- include "flightctl.dbSslVolumeMounts" $ctx | nindent 8 }}
       volumes:
+      - name: tmp
+        emptyDir: {}
       - name: flightctl-db-migration-config
         configMap:
           name: flightctl-db-migration-config
