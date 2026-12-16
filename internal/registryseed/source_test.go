@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
-	"github.com/flightctl/flightctl/internal/api_server/registryseed"
 	"github.com/flightctl/flightctl/internal/config"
+	"github.com/flightctl/flightctl/internal/registryseed"
 	"github.com/flightctl/flightctl/pkg/k8sclient"
 	"github.com/sirupsen/logrus"
 	logtest "github.com/sirupsen/logrus/hooks/test"
@@ -66,10 +66,11 @@ func TestResolveStartupAuthFile(t *testing.T) {
 			log, hook := logtest.NewNullLogger()
 			seed := config.RegistrySeedConfig{Enabled: true, Source: config.RegistrySeedSource{AuthFile: &path}}
 			got := registryseed.ResolveStartup(t.Context(), seed, unexpectedClient(t), log)
-			require.Equal(t, tt.want, got)
 			if tt.want == nil {
+				require.Empty(t, got)
 				requireSanitizedWarning(t, hook)
 			} else {
+				require.Equal(t, map[string]v1beta1.DockerAuth{"registry.redhat.io": *tt.want}, got)
 				require.Empty(t, hook.AllEntries())
 			}
 		})
@@ -133,8 +134,60 @@ func TestResolveStartupSecret(t *testing.T) {
 			got := registryseed.ResolveStartup(ctx, seed, func() (k8sclient.K8SClient, error) {
 				return client, tt.clientErr
 			}, log)
-			require.Equal(t, tt.want, got)
 			if tt.want == nil {
+				require.Empty(t, got)
+				requireSanitizedWarning(t, hook)
+			} else {
+				require.Equal(t, map[string]v1beta1.DockerAuth{"registry.redhat.io": *tt.want}, got)
+				require.Empty(t, hook.AllEntries())
+			}
+		})
+	}
+}
+
+func TestResolveStartupRegistryAllowlist(t *testing.T) {
+	const redHatEntry = `"registry.redhat.io":{"username":"redhat","password":"` + sentinel + `"}`
+	const quayEntry = `"quay.io":{"username":"quay","password":"` + sentinel + `"}`
+	for _, tt := range []struct {
+		name, entries string
+		registries    []string
+		wantUsers     map[string]string
+		wantWarning   bool
+	}{
+		{
+			name:       "When both allowed registries are available it should return both from one Secret read",
+			entries:    redHatEntry + `,` + quayEntry + `,"docker.io":{"username":"ignored","password":"ignored"}`,
+			registries: []string{"registry.redhat.io", "quay.io"},
+			wantUsers:  map[string]string{"registry.redhat.io": "redhat", "quay.io": "quay"},
+		},
+		{
+			name:       "When Quay has only a scoped credential it should retain the valid Red Hat credential",
+			entries:    redHatEntry + `,"quay.io/team":{"username":"ignored","password":"` + sentinel + `"}`,
+			registries: []string{"registry.redhat.io", "quay.io"},
+			wantUsers:  map[string]string{"registry.redhat.io": "redhat"}, wantWarning: true,
+		},
+		{
+			name:    "When the configured list contains only Quay it should ignore the default registry",
+			entries: redHatEntry + `,` + quayEntry, registries: []string{"quay.io"},
+			wantUsers: map[string]string{"quay.io": "quay"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			log, hook := logtest.NewNullLogger()
+			client := k8sclient.NewMockK8SClient(gomock.NewController(t))
+			client.EXPECT().GetSecret(gomock.Any(), "install", "pull-secret").Return(&corev1.Secret{
+				Data: map[string][]byte{"auth": []byte(`{"auths":{` + tt.entries + `}}`)},
+			}, nil)
+			seed := config.RegistrySeedConfig{Enabled: true, Registries: tt.registries, Source: config.RegistrySeedSource{
+				SecretRef: &config.RegistrySeedSecretRef{Namespace: "install", Name: "pull-secret", Key: "auth"},
+			}}
+			got := registryseed.ResolveStartup(t.Context(), seed, func() (k8sclient.K8SClient, error) { return client, nil }, log)
+			want := make(map[string]v1beta1.DockerAuth, len(tt.wantUsers))
+			for registry, user := range tt.wantUsers {
+				want[registry] = v1beta1.DockerAuth{AuthType: v1beta1.Docker, Username: user, Password: sentinel}
+			}
+			require.Equal(t, want, got)
+			if tt.wantWarning {
 				requireSanitizedWarning(t, hook)
 			} else {
 				require.Empty(t, hook.AllEntries())

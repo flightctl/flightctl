@@ -15,15 +15,17 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-const (
-	registry      = "registry.redhat.io"
-	secretTimeout = 5 * time.Second
-)
+const secretTimeout = 5 * time.Second
 
-// ResolveStartup reads a validated startup source. It returns nil on disabled
-// acquisition or after warning about an unavailable credential.
-func ResolveStartup(ctx context.Context, seed config.RegistrySeedConfig, newK8SClient func() (k8sclient.K8SClient, error), log logrus.FieldLogger) *v1beta1.DockerAuth {
+// ResolveStartup reads one validated source and returns usable credentials keyed
+// by their exact registry. An unavailable credential does not block the others.
+func ResolveStartup(ctx context.Context, seed config.RegistrySeedConfig, newK8SClient func() (k8sclient.K8SClient, error), log logrus.FieldLogger) map[string]v1beta1.DockerAuth {
 	if !seed.Enabled {
+		return nil
+	}
+	registries, err := seed.RegistriesToSeed()
+	if err != nil {
+		log.Warnf("Installation registry credential unavailable: %s", err)
 		return nil
 	}
 	data, err := readSource(ctx, seed.Source, newK8SClient)
@@ -31,11 +33,26 @@ func ResolveStartup(ctx context.Context, seed config.RegistrySeedConfig, newK8SC
 		log.Warnf("Installation registry credential unavailable: %s", err)
 		return nil
 	}
-	credential := extractCredential(data)
-	if credential == nil {
-		log.Warn("Installation registry credential unavailable: no usable registry.redhat.io credential in source")
+	var document struct {
+		Auths map[string]json.RawMessage `json:"auths"`
 	}
-	return credential
+	if err := json.Unmarshal(data, &document); err != nil {
+		log.Warn("Installation registry credential unavailable: invalid Docker auth document")
+		return nil
+	}
+	var credentials map[string]v1beta1.DockerAuth
+	for _, registry := range registries {
+		credential, ok := extractCredential(document.Auths[registry])
+		if !ok {
+			log.Warnf("Installation registry credential unavailable: no usable credential for %s", registry)
+			continue
+		}
+		if credentials == nil {
+			credentials = make(map[string]v1beta1.DockerAuth, len(registries))
+		}
+		credentials[registry] = credential
+	}
+	return credentials
 }
 
 // Source errors describe the failure without propagating filesystem or API error text.
@@ -69,34 +86,28 @@ func readSource(ctx context.Context, source config.RegistrySeedSource, newK8SCli
 	return data, nil
 }
 
-func extractCredential(data []byte) *v1beta1.DockerAuth {
-	var document struct {
-		Auths map[string]json.RawMessage `json:"auths"`
-	}
-	if err := json.Unmarshal(data, &document); err != nil {
-		return nil
-	}
+func extractCredential(data json.RawMessage) (v1beta1.DockerAuth, bool) {
 	var entry struct {
 		Auth     string `json:"auth"`
 		Username string `json:"username"`
 		Password string `json:"password"`
 	}
-	if err := json.Unmarshal(document.Auths[registry], &entry); err != nil {
-		return nil
+	if err := json.Unmarshal(data, &entry); err != nil {
+		return v1beta1.DockerAuth{}, false
 	}
 	if entry.Auth != "" {
 		decoded, err := base64.StdEncoding.DecodeString(entry.Auth)
 		if err != nil {
-			return nil
+			return v1beta1.DockerAuth{}, false
 		}
 		var ok bool
 		entry.Username, entry.Password, ok = strings.Cut(string(decoded), ":")
 		if !ok {
-			return nil
+			return v1beta1.DockerAuth{}, false
 		}
 	}
 	if entry.Username == "" || entry.Password == "" {
-		return nil
+		return v1beta1.DockerAuth{}, false
 	}
-	return &v1beta1.DockerAuth{AuthType: v1beta1.Docker, Username: entry.Username, Password: entry.Password}
+	return v1beta1.DockerAuth{AuthType: v1beta1.Docker, Username: entry.Username, Password: entry.Password}, true
 }
