@@ -28,8 +28,8 @@ Restart=always
 RestartSec=30
 
 ExecStartPre=/usr/bin/flightctl-standalone render template --input-file /usr/share/flightctl/flightctl-worker/config.yaml.template --output-file /etc/flightctl/flightctl-worker/config.yaml
-ExecStartPre=/usr/libexec/flightctl/resolve-installation-pull-auth
-ExecStopPost=/usr/libexec/flightctl/resolve-installation-pull-auth --rm
+ExecStartPre=/usr/share/flightctl/flightctl-worker/resolve-installation-pull-auth
+ExecStopPost=/usr/share/flightctl/flightctl-worker/resolve-installation-pull-auth --rm
 
 [Install]
 WantedBy=flightctl.target

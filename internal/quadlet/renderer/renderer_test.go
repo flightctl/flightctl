@@ -236,15 +236,19 @@ func TestProcessInstallManifest(t *testing.T) {
 				var actions []InstallAction
 				for _, action := range servicesManifest(config) {
 					switch filepath.Base(action.Source) {
-					case "flightctl-api.container", "flightctl-worker.container":
+					case "flightctl-api.container", "flightctl-worker.container", "resolve-installation-pull-auth":
 						action.Source = filepath.Join(repositoryRoot(t), action.Source)
 						actions = append(actions, action)
 					}
 				}
-				require.Len(t, actions, 2)
+				require.Len(t, actions, 3)
 				return actions
 			},
 			verify: func(t *testing.T, config *RendererConfig) {
+				helper, err := os.Stat(filepath.Join(config.ReadOnlyConfigOutputDir, "flightctl-worker", "resolve-installation-pull-auth"))
+				require.NoError(t, err)
+				require.Equal(t, ExecutableFileMode, helper.Mode().Perm())
+
 				api, err := os.ReadFile(filepath.Join(config.QuadletFilesOutputDir, "flightctl-api.container"))
 				require.NoError(t, err)
 				require.NotContains(t, string(api), "installation-pull-auth")
@@ -253,12 +257,12 @@ func TestProcessInstallManifest(t *testing.T) {
 				require.NoError(t, err)
 				unit := string(worker)
 				render := "--output-file /etc/flightctl/flightctl-worker/config.yaml"
-				resolve := "ExecStartPre=/usr/libexec/flightctl/resolve-installation-pull-auth"
+				resolve := "ExecStartPre=/usr/share/flightctl/flightctl-worker/resolve-installation-pull-auth"
 				require.Contains(t, unit, render)
 				require.Contains(t, unit, resolve)
 				require.Less(t, strings.Index(unit, render), strings.Index(unit, resolve))
 				require.Contains(t, unit, "Secret=flightctl-installation-pull-auth,type=mount,mode=0600\n")
-				require.Contains(t, unit, "ExecStopPost=/usr/libexec/flightctl/resolve-installation-pull-auth --rm\n")
+				require.Contains(t, unit, "ExecStopPost=/usr/share/flightctl/flightctl-worker/resolve-installation-pull-auth --rm\n")
 				require.NotContains(t, unit, "Volume=/run/flightctl")
 			},
 		},
