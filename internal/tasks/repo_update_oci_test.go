@@ -2,13 +2,20 @@ package tasks
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	deviceendpointservice "github.com/flightctl/flightctl/internal/service/deviceendpoint"
+	eventservice "github.com/flightctl/flightctl/internal/service/event"
+	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
+	"github.com/flightctl/flightctl/internal/worker_client"
+	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -52,57 +59,108 @@ func TestRepositoryOCIChangeEndpoints(t *testing.T) {
 	}
 }
 
-func TestRepositoryOCIUpdatePagesEventsAndSignalsDeliveryFailure(t *testing.T) {
-	for _, fail := range []bool{false, true} {
-		t.Run(fmt.Sprintf("delivery-error=%t", fail), func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			targets, devices := deviceendpointservice.NewMockService(ctrl), deviceservice.NewMockService(ctrl)
-			orgID := uuid.New()
-			keys := []string{"quay.io:5000", "quay.io:5001"}
-			names := make([]string, ociRepositoryTargetPageSize)
-			for i := range names {
-				names[i] = fmt.Sprintf("device-%03d", i)
-			}
-			var previousCtx context.Context
-			checkContext := func(ctx context.Context) {
-				_, bounded := ctx.Deadline()
-				require.True(t, bounded)
-				require.NoError(t, ctx.Err())
-				if previousCtx != nil {
-					require.ErrorIs(t, previousCtx.Err(), context.Canceled)
+func TestDispatchOCIRepositoryFanOut(t *testing.T) {
+	queueErr := errors.New("queue unavailable")
+	for _, tc := range []struct {
+		name       string
+		after      string
+		pageSize   int
+		deliveries int
+		delay      time.Duration
+		continueAt string
+		deliverErr error
+		enqueueErr error
+	}{
+		{name: "When a page is full it should enqueue the next cursor", pageSize: 100, deliveries: 100, continueAt: "device-099"},
+		{name: "When time runs low it should yield within the page", pageSize: 4, deliveries: 3, delay: 1600 * time.Millisecond, continueAt: "device-002"},
+		{name: "When a continuation finishes it should skip named referers and stop", after: "device-098", pageSize: 1, deliveries: 1},
+		{name: "When a device cannot be queued it should retry the input cursor", after: "device-098", pageSize: 2, deliveries: 1, deliverErr: queueErr},
+		{name: "When a continuation cannot be queued it should retry the input cursor", after: "device-098", pageSize: 4, deliveries: 3, delay: 1600 * time.Millisecond, continueAt: "device-101", enqueueErr: queueErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctrl := gomock.NewController(t)
+				targets, devices := deviceendpointservice.NewMockService(ctrl), deviceservice.NewMockService(ctrl)
+				repos, events := repositoryservice.NewMockService(ctrl), eventservice.NewMockService(ctrl)
+				publisher, consumer := queues.NewMockQueueProducer(ctrl), queues.NewMockQueueConsumer(ctrl)
+				orgID, created := uuid.New(), time.Now().UTC()
+				event := createTestEvent(domain.RepositoryKind, domain.EventReasonResourceUpdated, "repo")
+				event.Metadata.CreationTimestamp = &created
+				event.Details = &domain.EventDetails{}
+				require.NoError(t, event.Details.FromRepositoryChangeDetails(domain.RepositoryChangeDetails{
+					UpdatedFields:    []domain.ResourceUpdatedDetailsUpdatedFields{domain.Spec},
+					PreviousOCIScope: lo.ToPtr("quay.io:5000/team"), NewOCIScope: lo.ToPtr("quay.io:5001/app"),
+				}))
+				message := worker_client.EventWithOrgId{OrgId: orgID, Event: event, OCIRepositoryAfter: tc.after}
+				payload, err := json.Marshal(message)
+				require.NoError(t, err)
+
+				start := 0
+				if tc.after != "" {
+					start = 99
+				} else {
+					repos.EXPECT().GetRepositoryFleetReferences(gomock.Any(), orgID, "repo").Return(&domain.FleetList{}, domain.StatusOK())
+					repos.EXPECT().GetRepositoryDeviceReferences(gomock.Any(), orgID, "repo").Return(&domain.DeviceList{}, domain.StatusOK())
 				}
-				previousCtx = ctx
-			}
-			gomock.InOrder(
-				targets.EXPECT().ListOCIDeviceNames(gomock.Any(), orgID, keys, "", ociRepositoryTargetPageSize).
+				names := make([]string, tc.pageSize)
+				for i := range names {
+					names[i] = fmt.Sprintf("device-%03d", start+i)
+				}
+				var previousCtx context.Context
+				checkContext := func(ctx context.Context) {
+					deadline, bounded := ctx.Deadline()
+					require.True(t, bounded)
+					require.True(t, deadline.Before(created.Add(EventProcessingTimeout)))
+					require.NoError(t, ctx.Err())
+					if previousCtx != nil {
+						require.ErrorIs(t, previousCtx.Err(), context.Canceled)
+					}
+					previousCtx = ctx
+				}
+				targets.EXPECT().ListOCIDeviceNames(gomock.Any(), orgID, []string{"quay.io:5000", "quay.io:5001"}, tc.after, 100).
 					DoAndReturn(func(ctx context.Context, _ uuid.UUID, _ []string, _ string, _ int) ([]string, error) {
 						checkContext(ctx)
 						return names, nil
-					}),
-				targets.EXPECT().ListOCIDeviceNames(gomock.Any(), orgID, keys, names[len(names)-1], ociRepositoryTargetPageSize).
-					DoAndReturn(func(ctx context.Context, _ uuid.UUID, _ []string, _ string, _ int) ([]string, error) {
-						checkContext(ctx)
-						return []string{"last"}, nil
-					}),
-			)
-			var queued []string
-			publishErr := errors.New("queue unavailable")
-			devices.EXPECT().RequestOCIRepositoryReconcile(gomock.Any(), orgID, gomock.Any()).Times(len(names) + 1).
-				DoAndReturn(func(ctx context.Context, _ uuid.UUID, name string) error {
-					checkContext(ctx)
-					queued = append(queued, name)
-					if fail && name == "last" {
-						return publishErr
-					}
-					return nil
-				})
-			err := repositoryOCIUpdate(context.Background(), orgID, keys, targets, devices)
-			if fail {
-				require.ErrorIs(t, err, publishErr)
-			} else {
-				require.NoError(t, err)
-			}
-			require.Equal(t, append(names, "last"), queued)
+					})
+				for _, name := range names[:tc.deliveries] {
+					devices.EXPECT().RequestOCIRepositoryReconcile(gomock.Any(), orgID, name).
+						DoAndReturn(func(ctx context.Context, _ uuid.UUID, _ string) error {
+							checkContext(ctx)
+							time.Sleep(tc.delay)
+							return tc.deliverErr
+						})
+				}
+				var calls []any
+				if tc.continueAt != "" {
+					next := message
+					next.OCIRepositoryAfter = tc.continueAt
+					nextPayload, err := json.Marshal(next)
+					require.NoError(t, err)
+					calls = append(calls, publisher.EXPECT().Enqueue(gomock.Any(), nextPayload, created.UnixMicro()).
+						DoAndReturn(func(ctx context.Context, _ []byte, _ int64) error {
+							checkContext(ctx)
+							return tc.enqueueErr
+						}))
+				}
+				var completionErr any
+				failed := tc.deliverErr != nil || tc.enqueueErr != nil
+				if failed {
+					completionErr = gomock.Cond(func(value any) bool {
+						err, ok := value.(error)
+						return ok && err != nil
+					})
+					events.EXPECT().CreateEvent(gomock.Any(), orgID, gomock.Any())
+				}
+				calls = append(calls, consumer.EXPECT().Complete(gomock.Any(), "entry", payload, completionErr).Return(nil))
+				gomock.InOrder(calls...)
+				d := TaskConsumer{DeviceEndpointSvc: targets, DeviceSvc: devices, RepositorySvc: repos, EventSvc: events, QueuePublisher: publisher}
+				err = d.dispatch()(context.Background(), payload, "entry", consumer, logrus.New())
+				if failed {
+					require.ErrorContains(t, err, queueErr.Error())
+				} else {
+					require.NoError(t, err)
+				}
+			})
 		})
 	}
 }

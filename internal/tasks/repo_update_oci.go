@@ -2,19 +2,27 @@ package tasks
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/registryconfig"
-	deviceservice "github.com/flightctl/flightctl/internal/service/device"
-	deviceendpointservice "github.com/flightctl/flightctl/internal/service/deviceendpoint"
-	"github.com/google/uuid"
+	"github.com/flightctl/flightctl/internal/worker_client"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 )
 
-const ociRepositoryTargetPageSize = 100
+const (
+	ociRepositoryTargetPageSize = 100
+	// Leave time for acknowledgment before queue maintenance reclaims the delivery.
+	ociRepositoryWorkTimeout     = EventProcessingTimeout - 3*time.Second
+	ociRepositoryLookupTimeout   = 2 * time.Second
+	ociRepositoryDeliveryTimeout = 2 * time.Second
+	ociRepositoryEnqueueTimeout  = time.Second
+)
 
 func repositoryOCIChangeEndpoints(event domain.Event, log logrus.FieldLogger) []string {
 	if event.InvolvedObject.Kind != domain.RepositoryKind || event.Details == nil {
@@ -60,25 +68,56 @@ func repositoryOCIChangeEndpoints(event domain.Event, log logrus.FieldLogger) []
 	return endpoints
 }
 
-func repositoryOCIUpdate(ctx context.Context, orgID uuid.UUID, endpoints []string, targets deviceendpointservice.Service, devices deviceservice.Service) error {
-	for after := ""; ; {
-		lookupCtx, cancelLookup := context.WithTimeout(ctx, EventProcessingTimeout)
-		page, err := targets.ListOCIDeviceNames(lookupCtx, orgID, endpoints, after, ociRepositoryTargetPageSize)
-		cancelLookup()
-		if err != nil {
-			return fmt.Errorf("list devices for OCI Repository change: %w", err)
-		}
-		for _, name := range page {
-			deliveryCtx, cancelDelivery := context.WithTimeout(ctx, EventProcessingTimeout)
-			err := devices.RequestOCIRepositoryReconcile(deliveryCtx, orgID, name)
-			cancelDelivery()
-			if err != nil {
-				return fmt.Errorf("request OCI reconciliation for device %q: %w", name, err)
-			}
-		}
-		if len(page) < ociRepositoryTargetPageSize {
-			return nil
-		}
-		after = page[len(page)-1]
+func (d TaskConsumer) reconcileOCIRepositoryChange(ctx context.Context, message worker_client.EventWithOrgId, endpoints []string) error {
+	ctx, cancel := context.WithTimeout(ctx, ociRepositoryWorkTimeout)
+	defer cancel()
+	deadline, _ := ctx.Deadline()
+	after := message.OCIRepositoryAfter
+	lookupCtx, cancelLookup := context.WithTimeout(ctx, ociRepositoryLookupTimeout)
+	page, err := d.DeviceEndpointSvc.ListOCIDeviceNames(lookupCtx, message.OrgId, endpoints, after, ociRepositoryTargetPageSize)
+	cancelLookup()
+	if err != nil {
+		return fmt.Errorf("list devices for OCI Repository change: %w", err)
 	}
+	for _, name := range page {
+		// Reserve time to enqueue a continuation after the last successful delivery.
+		if time.Until(deadline) < ociRepositoryDeliveryTimeout+ociRepositoryEnqueueTimeout {
+			if after == message.OCIRepositoryAfter {
+				return fmt.Errorf("insufficient time for OCI Repository fan-out to advance: %w", context.DeadlineExceeded)
+			}
+			return d.enqueueOCIRepositoryContinuation(ctx, message, after)
+		}
+		deliveryCtx, cancelDelivery := context.WithTimeout(ctx, ociRepositoryDeliveryTimeout)
+		err := d.DeviceSvc.RequestOCIRepositoryReconcile(deliveryCtx, message.OrgId, name)
+		cancelDelivery()
+		if err != nil {
+			return fmt.Errorf("request OCI reconciliation for device %q: %w", name, err)
+		}
+		after = name
+	}
+	if len(page) == ociRepositoryTargetPageSize {
+		return d.enqueueOCIRepositoryContinuation(ctx, message, after)
+	}
+	return nil
+}
+
+func (d TaskConsumer) enqueueOCIRepositoryContinuation(ctx context.Context, message worker_client.EventWithOrgId, after string) error {
+	if d.QueuePublisher == nil {
+		return errors.New("OCI Repository fan-out queue publisher is not configured")
+	}
+	message.OCIRepositoryAfter = after
+	payload, err := json.Marshal(message)
+	if err != nil {
+		return fmt.Errorf("marshal OCI Repository fan-out continuation: %w", err)
+	}
+	timestamp := time.Now()
+	if created := message.Event.Metadata.CreationTimestamp; created != nil {
+		timestamp = *created
+	}
+	enqueueCtx, cancel := context.WithTimeout(ctx, ociRepositoryEnqueueTimeout)
+	defer cancel()
+	if err := d.QueuePublisher.Enqueue(enqueueCtx, payload, timestamp.UnixMicro()); err != nil {
+		return fmt.Errorf("enqueue OCI Repository fan-out continuation: %w", err)
+	}
+	return nil
 }

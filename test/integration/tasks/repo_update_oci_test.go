@@ -473,12 +473,15 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		Expect(get(device).Metadata.Generation).To(Equal(original.Metadata.Generation))
 	})
 
-	It("retries the original move against current Repository selection", func() {
+	DescribeTable("retries the original move against current Repository selection", func(after string) {
 		const repo, backing = "moving", "backing"
 		createRepo(registered(repo, registry, "team", "password-canary-old", true))
 		createDevice("old", registry, "team/app", nil)
 		createDevice("new", newHost, "team/app", nil)
 		createDevice("outside", third, "team/app", nil)
+		if after != "" {
+			createDevice(after, registry, "team/app", nil)
+		}
 
 		retry := queues.RetryConfig{BaseDelay: 10 * time.Millisecond, MaxDelay: 100 * time.Millisecond, MaxRetries: 3}
 		host, port, password, cleanup, err := testdb.CreateTestRedis(ctx, log)
@@ -495,20 +498,18 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		producer, err := provider.NewQueueProducer(ctx, consts.TaskQueue)
 		Expect(err).NotTo(HaveOccurred())
 		delivery := events.NewServiceHandler(eventStore, worker_client.NewWorkerClient(producer, log), log)
-		retryRepoSvc := repositoryservice.NewServiceHandler(repoStore, delivery, log)
 		failOnce := &failFirstOCIEndpointLookup{Service: dispatcher.DeviceEndpointSvc}
 		dispatcher.DeviceEndpointSvc = failOnce
 		dispatcher.DeviceSvc = deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetstore.NewFleetStore(db, log), delivery, kv, "", log)
+		dispatcher.QueuePublisher = producer
 		Expect(tasks.LaunchConsumers(workerCtx, provider, dispatcher, 1, 1)).To(Succeed())
 
-		_, status := retryRepoSvc.ReplaceRepository(ctx, orgID, repo, registered(repo, newHost, "team", "password-canary-move", true))
+		moveSvc := repoSvc
+		if after == "" {
+			moveSvc = repositoryservice.NewServiceHandler(repoStore, delivery, log)
+		}
+		_, status := moveSvc.ReplaceRepository(ctx, orgID, repo, registered(repo, newHost, "team", "password-canary-move", true))
 		Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
-		Eventually(failOnce.failed.Load, 5*time.Second).Should(BeTrue())
-		Expect(listEvents(api.DeviceKind, "", api.EventReasonDependencyChangeDetected)).To(BeEmpty())
-
-		By("changing live state without delivering another Repository event")
-		replaceRepo(registered(repo, third, "team", "password-canary-unrelated", true))
-		createRepo(registered(backing, newHost, "team", "password-canary-current", true))
 		moved, found := lo.Find(listEvents(api.RepositoryKind, repo, api.EventReasonResourceUpdated), func(e api.Event) bool {
 			if e.Details == nil {
 				return false
@@ -518,8 +519,17 @@ var _ = Describe("OCI Repository reconciliation", func() {
 				lo.FromPtr(details.PreviousOCIScope) == registry+"/team" && lo.FromPtr(details.NewOCIScope) == newHost+"/team"
 		})
 		Expect(found).To(BeTrue())
-		Expect(moved.Metadata.Name).NotTo(BeNil())
+		if after != "" {
+			payload, err := json.Marshal(worker_client.EventWithOrgId{OrgId: orgID, Event: moved, OCIRepositoryAfter: after})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(producer.Enqueue(ctx, payload, moved.Metadata.CreationTimestamp.UnixMicro())).To(Succeed())
+		}
+		Eventually(failOnce.failed.Load, 5*time.Second).Should(BeTrue())
+		Expect(listEvents(api.DeviceKind, "", api.EventReasonDependencyChangeDetected)).To(BeEmpty())
 
+		By("changing live state without delivering another Repository event")
+		replaceRepo(registered(repo, third, "team", "password-canary-unrelated", true))
+		createRepo(registered(backing, newHost, "team", "password-canary-current", true))
 		Eventually(func(g Gomega) {
 			n, err := provider.RetryFailedMessages(ctx, consts.TaskQueue, retry, nil)
 			g.Expect(err).NotTo(HaveOccurred())
@@ -537,12 +547,18 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		verify("old", "2", "")
 		verify("new", "2", "password-canary-current")
 		verify("outside", "1", "")
+		if after != "" {
+			verify(after, "1", "password-canary-old")
+		}
 		for _, child := range children {
 			dispatch(child)
 		}
 		verify("old", "2", "")
 		verify("new", "2", "password-canary-current")
-	})
+	},
+		Entry("from the initial event", ""),
+		Entry("from a continuation cursor", "already-queued"),
+	)
 })
 
 func testOCICABundle(serial int64) string {

@@ -101,130 +101,132 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 
 		log.Infof("reconciling: %s, %s, %s/%s", eventWithOrgId.Event.InvolvedObject.Kind, eventWithOrgId.Event.Reason, eventWithOrgId.OrgId, eventWithOrgId.Event.InvolvedObject.Name)
 
-		var err error
-		var taskName string
 		errorMessages := []string{}
-
-		var ownershipErr error
-		if shouldReconcileDeviceOwnership(ctx, eventWithOrgId.Event, log) {
-			taskName = "fleetSelectorMatching"
-			ownershipErr = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
-				return fleetSelectorMatching(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.DeviceSvc, d.FleetSvc, log)
+		if endpoints := repositoryOCIChangeEndpoints(eventWithOrgId.Event, log); len(endpoints) > 0 {
+			const taskName = "repositoryOCIUpdate"
+			err := runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
+				return d.reconcileOCIRepositoryChange(ctx, eventWithOrgId, endpoints)
 			})
-			errorMessages = appendErrorMessage(errorMessages, taskName, ownershipErr)
+			errorMessages = appendErrorMessage(errorMessages, taskName, err)
 		}
-		if shouldRolloutFleet(ctx, eventWithOrgId.Event, log) {
-			if ownershipErr != nil {
-				log.WithError(ownershipErr).Warn("skipping fleet rollout because device ownership reconciliation failed")
-			} else {
-				taskName = "fleetRollout"
+
+		if eventWithOrgId.OCIRepositoryAfter == "" {
+			var err error
+			var taskName string
+			var ownershipErr error
+			if shouldReconcileDeviceOwnership(ctx, eventWithOrgId.Event, log) {
+				taskName = "fleetSelectorMatching"
+				ownershipErr = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
+					return fleetSelectorMatching(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.DeviceSvc, d.FleetSvc, log)
+				})
+				errorMessages = appendErrorMessage(errorMessages, taskName, ownershipErr)
+			}
+			if shouldRolloutFleet(ctx, eventWithOrgId.Event, log) {
+				if ownershipErr != nil {
+					log.WithError(ownershipErr).Warn("skipping fleet rollout because device ownership reconciliation failed")
+				} else {
+					taskName = "fleetRollout"
+					err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
+						return fleetRollout(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.FleetSvc, d.TemplateversionSvc, d.DeviceSvc, d.DependencyrefSvc, log)
+					})
+					errorMessages = appendErrorMessage(errorMessages, taskName, err)
+				}
+			}
+			if shouldReconcileDeviceLabels(ctx, eventWithOrgId.Event) {
+				taskName = "deviceLabelReconciliation"
 				err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
-					return fleetRollout(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.FleetSvc, d.TemplateversionSvc, d.DeviceSvc, d.DependencyrefSvc, log)
+					logic, logicErr := NewDeviceLabelReconciliationLogic(log, d.LabelSyncMappingSvc, eventWithOrgId.OrgId, eventWithOrgId.Event)
+					if logicErr != nil {
+						return logicErr
+					}
+					return logic.Reconcile(ctx)
 				})
 				errorMessages = appendErrorMessage(errorMessages, taskName, err)
 			}
-		}
-		if shouldReconcileDeviceLabels(ctx, eventWithOrgId.Event) {
-			taskName = "deviceLabelReconciliation"
-			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
-				logic, logicErr := NewDeviceLabelReconciliationLogic(log, d.LabelSyncMappingSvc, eventWithOrgId.OrgId, eventWithOrgId.Event)
-				if logicErr != nil {
-					return logicErr
-				}
-				return logic.Reconcile(ctx)
-			})
-			errorMessages = appendErrorMessage(errorMessages, taskName, err)
-		}
-		if shouldValidateFleet(ctx, eventWithOrgId.Event, log) {
-			taskName = "fleetValidation"
-			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
-				if eventWithOrgId.Event.InvolvedObject.Kind != domain.FleetKind {
-					log.Errorf("FleetValidate called with unexpected kind %s and reason %s", eventWithOrgId.Event.InvolvedObject.Kind, eventWithOrgId.Event.Reason)
-					return nil
-				}
-				logic := NewFleetValidateLogic(log, d.FleetSvc, d.TemplateversionSvc, d.DeviceSvc, d.RepositorySvc, d.K8sClient, eventWithOrgId.OrgId, eventWithOrgId.Event)
-				logic.WorkerClient = d.WorkerClient
-				if err := logic.CreateNewTemplateVersionIfFleetValid(ctx); err != nil {
-					if isInvalidFleetConfigError(err) {
-						log.WithError(err).Warn("fleet configuration is invalid; waiting for a fleet or dependency update")
+			if shouldValidateFleet(ctx, eventWithOrgId.Event, log) {
+				taskName = "fleetValidation"
+				err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
+					if eventWithOrgId.Event.InvolvedObject.Kind != domain.FleetKind {
+						log.Errorf("FleetValidate called with unexpected kind %s and reason %s", eventWithOrgId.Event.InvolvedObject.Kind, eventWithOrgId.Event.Reason)
 						return nil
 					}
-					return fmt.Errorf("validate fleet %s/%s: %w",
-						eventWithOrgId.OrgId,
-						eventWithOrgId.Event.InvolvedObject.Name,
-						err,
-					)
-				}
-				return nil
-			})
-			errorMessages = appendErrorMessage(errorMessages, taskName, err)
-		}
-		if shouldPopulateDependencyRefs(ctx, eventWithOrgId.Event, log) {
-			taskName = "populateDependencyRefs"
-			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
-				return populateDependencyRefs(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.FleetSvc, d.DeviceSvc, d.DependencyrefSvc, log)
-			})
-			errorMessages = appendErrorMessage(errorMessages, taskName, err)
-		}
-		if shouldRenderDevice(ctx, eventWithOrgId.Event, log) {
-			taskName = "deviceRender"
-			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
-				return deviceRender(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.DeviceRenderer, log)
-			})
-			errorMessages = appendErrorMessage(errorMessages, taskName, err)
-		}
-		if shouldUpdateRepositoryReferers(ctx, eventWithOrgId.Event, log) {
-			taskName = "repositoryUpdate"
-			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
-				return repositoryUpdate(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.RepositorySvc, d.EventSvc, log)
-			})
-			errorMessages = appendErrorMessage(errorMessages, taskName, err)
-		}
-		if endpoints := repositoryOCIChangeEndpoints(eventWithOrgId.Event, log); len(endpoints) > 0 {
-			taskName = "repositoryOCIUpdate"
-			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
-				return repositoryOCIUpdate(workerCtx, eventWithOrgId.OrgId, endpoints, d.DeviceEndpointSvc, d.DeviceSvc)
-			})
-			errorMessages = appendErrorMessage(errorMessages, taskName, err)
-		}
-		if shouldReconcileFleetApplicationLifecycle(ctx, eventWithOrgId.Event, log) {
-			taskName = "fleetApplicationLifecycle"
-			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
-				return fleetApplicationLifecycle(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.FleetSvc, d.DeviceSvc, d.EventSvc, log)
-			})
-			errorMessages = appendErrorMessage(errorMessages, taskName, err)
-		}
-		if shouldEnrollmentHookNotify(eventWithOrgId.Event) {
-			taskName = "enrollmentHookNotify"
-			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
-				// Use workerCtx (not the 10s event ctx) so notify can honor its
-				// own deadline while still stopping on worker shutdown.
-				return enrollmentHookNotify(workerCtx, eventWithOrgId.OrgId, eventWithOrgId.Event,
-					d.DeviceSvc, d.EnrollmentRequestSvc, d.NotifySecretsStore, d.EventSvc, log)
-			})
-			errorMessages = appendErrorMessage(errorMessages, taskName, err)
-		}
-		if shouldReevaluateEnrollment(eventWithOrgId.Event) {
-			taskName = "enrollmentAdmission"
-			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
-				return d.reconcileEnrollmentAdmission(ctx, eventWithOrgId)
-			})
-			errorMessages = appendErrorMessage(errorMessages, taskName, err)
-		}
-		if shouldProcessEnrollmentCredentialRevocation(eventWithOrgId.Event) {
-			taskName = "enrollmentCredentialRevocation"
-			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
-				return processEnrollmentCredentialRevocation(workerCtx, eventWithOrgId.OrgId, eventWithOrgId.Event,
-					d.DeviceSvc, d.EnrollmentRequestSvc, d.CSRService, log)
-			})
-			errorMessages = appendErrorMessage(errorMessages, taskName, err)
-		}
-		if shouldRunEncryptionMigration(eventWithOrgId.Event) {
-			taskName = "encryptionMigration"
-			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
-				return runEncryptionMigrationBatch(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.EncryptionMigrator, d.QueuePublisher, log)
-			})
-			errorMessages = appendErrorMessage(errorMessages, taskName, err)
+					logic := NewFleetValidateLogic(log, d.FleetSvc, d.TemplateversionSvc, d.DeviceSvc, d.RepositorySvc, d.K8sClient, eventWithOrgId.OrgId, eventWithOrgId.Event)
+					logic.WorkerClient = d.WorkerClient
+					if err := logic.CreateNewTemplateVersionIfFleetValid(ctx); err != nil {
+						if isInvalidFleetConfigError(err) {
+							log.WithError(err).Warn("fleet configuration is invalid; waiting for a fleet or dependency update")
+							return nil
+						}
+						return fmt.Errorf("validate fleet %s/%s: %w",
+							eventWithOrgId.OrgId,
+							eventWithOrgId.Event.InvolvedObject.Name,
+							err,
+						)
+					}
+					return nil
+				})
+				errorMessages = appendErrorMessage(errorMessages, taskName, err)
+			}
+			if shouldPopulateDependencyRefs(ctx, eventWithOrgId.Event, log) {
+				taskName = "populateDependencyRefs"
+				err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
+					return populateDependencyRefs(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.FleetSvc, d.DeviceSvc, d.DependencyrefSvc, log)
+				})
+				errorMessages = appendErrorMessage(errorMessages, taskName, err)
+			}
+			if shouldRenderDevice(ctx, eventWithOrgId.Event, log) {
+				taskName = "deviceRender"
+				err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
+					return deviceRender(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.DeviceRenderer, log)
+				})
+				errorMessages = appendErrorMessage(errorMessages, taskName, err)
+			}
+			if shouldUpdateRepositoryReferers(ctx, eventWithOrgId.Event, log) {
+				taskName = "repositoryUpdate"
+				err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
+					return repositoryUpdate(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.RepositorySvc, d.EventSvc, log)
+				})
+				errorMessages = appendErrorMessage(errorMessages, taskName, err)
+			}
+			if shouldReconcileFleetApplicationLifecycle(ctx, eventWithOrgId.Event, log) {
+				taskName = "fleetApplicationLifecycle"
+				err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
+					return fleetApplicationLifecycle(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.FleetSvc, d.DeviceSvc, d.EventSvc, log)
+				})
+				errorMessages = appendErrorMessage(errorMessages, taskName, err)
+			}
+			if shouldEnrollmentHookNotify(eventWithOrgId.Event) {
+				taskName = "enrollmentHookNotify"
+				err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
+					// Use workerCtx (not the 10s event ctx) so notify can honor its
+					// own deadline while still stopping on worker shutdown.
+					return enrollmentHookNotify(workerCtx, eventWithOrgId.OrgId, eventWithOrgId.Event,
+						d.DeviceSvc, d.EnrollmentRequestSvc, d.NotifySecretsStore, d.EventSvc, log)
+				})
+				errorMessages = appendErrorMessage(errorMessages, taskName, err)
+			}
+			if shouldReevaluateEnrollment(eventWithOrgId.Event) {
+				taskName = "enrollmentAdmission"
+				err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
+					return d.reconcileEnrollmentAdmission(ctx, eventWithOrgId)
+				})
+				errorMessages = appendErrorMessage(errorMessages, taskName, err)
+			}
+			if shouldProcessEnrollmentCredentialRevocation(eventWithOrgId.Event) {
+				taskName = "enrollmentCredentialRevocation"
+				err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
+					return processEnrollmentCredentialRevocation(workerCtx, eventWithOrgId.OrgId, eventWithOrgId.Event,
+						d.DeviceSvc, d.EnrollmentRequestSvc, d.CSRService, log)
+				})
+				errorMessages = appendErrorMessage(errorMessages, taskName, err)
+			}
+			if shouldRunEncryptionMigration(eventWithOrgId.Event) {
+				taskName = "encryptionMigration"
+				err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
+					return runEncryptionMigrationBatch(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.EncryptionMigrator, d.QueuePublisher, log)
+				})
+				errorMessages = appendErrorMessage(errorMessages, taskName, err)
+			}
 		}
 
 		// Emit InternalTaskFailedEvent for any unhandled task failures
