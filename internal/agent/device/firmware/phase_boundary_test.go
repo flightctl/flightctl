@@ -26,7 +26,6 @@ import (
 	"github.com/flightctl/flightctl/pkg/executer"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/test/util/firmwarecatalog"
-	"github.com/flightctl/flightctl/updaters/nvidia"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -406,7 +405,7 @@ func publishPhasePayloadFiles(t *testing.T, rw fileio.ReadWriter, dir string, ma
 }
 
 type nativeFixtureProbe struct {
-	evidence nvidia.PlatformEvidence
+	evidence orinTestPlatformEvidence
 }
 
 func (p nativeFixtureProbe) ReadFirmwareEvidence(_ context.Context, maxBytes int64) (json.RawMessage, error) {
@@ -439,7 +438,7 @@ func TestOrinSelectionNativePrepare(t *testing.T) {
 	var fixture struct {
 		Config   map[string]any
 		Profile  json.RawMessage
-		Evidence nvidia.PlatformEvidence
+		Evidence orinTestPlatformEvidence
 	}
 	require.NoError(t, json.Unmarshal(fixtureBytes, &fixture))
 	release := cfg.Releases[0]
@@ -479,7 +478,7 @@ func TestOrinSelectionNativePrepare(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, phaseCheckpointResult, got.Kind)
 	require.Nil(t, got.Prepared)
-	pinned, err := nvidia.RestoreSelection(got.Checkpoint.Bytes, got.Identity.SelectionInputDigest, got.Identity.IntentDigest, got.Identity.ConfigDigest)
+	pinned, err := orinRestoreSelection(got.Checkpoint.Bytes, got.Identity.SelectionInputDigest, got.Identity.IntentDigest, got.Identity.ConfigDigest)
 	require.NoError(t, err)
 	require.Equal(t, "36.4.10", pinned.Artifacts[0].Version)
 	require.Equal(t, "sha256:"+strings.Repeat("a", 64), pinned.Artifacts[0].Digest)
@@ -491,8 +490,8 @@ func TestOrinSelectionNativePrepare(t *testing.T) {
 		require.NoError(t, retention.Pin(exactCall.pin))
 
 		exactVersion := "36.4.9"
-		exactSpec := withOrinFixtureIntent(t, spec, &exactCall, func(intent *nvidia.SelectionIntent) {
-			intent.Components[0].Version = nvidia.VersionConstraints{Exact: &exactVersion}
+		exactSpec := withOrinFixtureIntent(t, spec, &exactCall, func(intent *orinTestSelectionIntent) {
+			intent.Components[0].Version = orinTestVersionConstraints{Exact: &exactVersion}
 		})
 		result, err := prepareOrinFixture(t.Context(), &runner, exactCall, exactSpec, probe)
 		require.NoError(t, err)
@@ -500,7 +499,7 @@ func TestOrinSelectionNativePrepare(t *testing.T) {
 		require.Nil(t, result.Prepared)
 		require.NotEqual(t, got.Identity.ConfigDigest, result.Identity.ConfigDigest)
 		require.NotEqual(t, got.Identity.IntentDigest, result.Identity.IntentDigest)
-		selected, err := nvidia.RestoreSelection(result.Checkpoint.Bytes, result.Identity.SelectionInputDigest, result.Identity.IntentDigest, result.Identity.ConfigDigest)
+		selected, err := orinRestoreSelection(result.Checkpoint.Bytes, result.Identity.SelectionInputDigest, result.Identity.IntentDigest, result.Identity.ConfigDigest)
 		require.NoError(t, err)
 		require.Len(t, selected.Artifacts, 1)
 		require.Equal(t, exactVersion, selected.Artifacts[0].Version)
@@ -582,7 +581,7 @@ func assertOrinSelectionAlternatives(t *testing.T, runner *phaseRunner, retentio
 			testCall.pin.AttemptID += "-" + strconv.Itoa(i+1)
 			testCall.request.Identity.AttemptID = testCall.pin.AttemptID
 			require.NoError(t, retention.Pin(testCall.pin))
-			desired := withOrinFixtureIntent(t, spec, &testCall, func(intent *nvidia.SelectionIntent) {
+			desired := withOrinFixtureIntent(t, spec, &testCall, func(intent *orinTestSelectionIntent) {
 				intent.Components[0].ArtifactDigest = tc.digest
 			})
 			evidence := probe
@@ -594,7 +593,7 @@ func assertOrinSelectionAlternatives(t *testing.T, runner *phaseRunner, retentio
 				require.ErrorContains(t, err, tc.reason)
 				require.Equal(t, phaseFailed, result.Kind)
 				require.Nil(t, result.Checkpoint)
-				var publicFailure nvidia.SelectionError
+				var publicFailure orinSelectionError
 				require.NoError(t, json.Unmarshal(result.Evidence, &publicFailure))
 				require.Equal(t, tc.reason, publicFailure.Reason)
 				if tc.reason == "AmbiguousArtifact" {
@@ -606,18 +605,18 @@ func assertOrinSelectionAlternatives(t *testing.T, runner *phaseRunner, retentio
 			require.NoError(t, err)
 			require.Equal(t, phaseCheckpointResult, result.Kind)
 			require.Nil(t, result.Prepared)
-			pinned, err := nvidia.RestoreSelection(result.Checkpoint.Bytes, result.Identity.SelectionInputDigest, result.Identity.IntentDigest, result.Identity.ConfigDigest)
+			pinned, err := orinRestoreSelection(result.Checkpoint.Bytes, result.Identity.SelectionInputDigest, result.Identity.IntentDigest, result.Identity.ConfigDigest)
 			require.NoError(t, err)
 			require.Equal(t, digest, pinned.Artifacts[0].Digest)
 		})
 	}
 }
 
-func withOrinFixtureIntent(t *testing.T, spec api.FirmwareSpec, call *phaseInvocation, edit func(*nvidia.SelectionIntent)) api.FirmwareSpec {
+func withOrinFixtureIntent(t *testing.T, spec api.FirmwareSpec, call *phaseInvocation, edit func(*orinTestSelectionIntent)) api.FirmwareSpec {
 	t.Helper()
 	encoded, err := json.Marshal(spec.Updater.Config["intent"])
 	require.NoError(t, err)
-	var intent nvidia.SelectionIntent
+	var intent orinTestSelectionIntent
 	require.NoError(t, json.Unmarshal(encoded, &intent))
 	edit(&intent)
 	spec.Updater.Config = maps.Clone(spec.Updater.Config)

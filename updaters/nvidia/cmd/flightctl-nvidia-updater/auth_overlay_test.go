@@ -392,6 +392,16 @@ func TestExecuteOverlayAdmission(t *testing.T) {
 		require.NotEqual(t, reader.lastPayload, capturedMember, "member must differ from whole payload")
 		require.Equal(t, 1, reader.calls, "reader called once")
 		require.Nil(t, capturedErr)
+
+		// Verify overlay evidence is recorded in the rev3 receipt.
+		var receipt authReceipt
+		require.NoError(t, json.Unmarshal(result.Checkpoint.Bytes, &receipt))
+		require.Len(t, receipt.OverlayEvidence, 1, "positive overlay must record evidence")
+		ov := receipt.OverlayEvidence[0]
+		require.Equal(t, "carrier-dtbo", ov.Name)
+		require.Equal(t, "overlay.dtbo", ov.MemberPath)
+		require.Equal(t, memberDigest, ov.MemberDigest, "receipt must carry actual derived digest")
+		require.Equal(t, containerRev, ov.SignedRevision)
 	})
 
 	t.Run("When overlay digest mismatches it should return Failed with ErrOverlayDigestMismatch and one hash", func(t *testing.T) {

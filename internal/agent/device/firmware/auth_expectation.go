@@ -27,6 +27,47 @@ type AuthExpectation struct {
 	CallID          string                        `json:"callId"`
 	AuthInputDigest string                        `json:"authInputDigest"`
 	ExpectedDigests map[string]ExpectedPayloadSet `json:"expectedDigests"`
+	// AdmittedPlatform is set at dispatch from the independently observed
+	// and qualified manifest inputs, NOT from rev3 output. Nil on legacy
+	// records; nil cannot authorize revalidation.
+	AdmittedPlatform *admittedPlatform `json:"admittedPlatform,omitempty"`
+	// ExpectedOverlays carries the independently approved overlay bindings
+	// from the qualified manifest. Nil when no overlays are selected.
+	// Each entry is keyed by overlay name and carries the full approved
+	// identity: component, containing capsule, target, path, revision, digest.
+	ExpectedOverlays []ExpectedOverlayBinding `json:"expectedOverlays,omitempty"`
+}
+
+// ExpectedOverlayBinding is the durable expected overlay identity from the
+// independently qualified manifest. Uses the same semantics as
+// policy.AuthorizedOverlayBinding but is serialized as part of the expectation.
+type ExpectedOverlayBinding struct {
+	Name                   string  `json:"name"`
+	Component              string  `json:"component"`
+	CapsuleDigest          string  `json:"capsuleDigest"`
+	TargetGUID             string  `json:"targetGuid"`
+	UpdateImageIndex       uint8   `json:"updateImageIndex"`
+	UpdateHardwareInstance *uint64 `json:"updateHardwareInstance,omitempty"`
+	PayloadRevision        uint32  `json:"payloadRevision"`
+	MemberPath             string  `json:"memberPath"`
+	Format                 string  `json:"format"`
+	ExpectedDigest         string  `json:"expectedDigest"`
+}
+
+// admittedPlatform carries the independently observed platform evidence
+// retained at dispatch time. All fields come from the auth input manifest
+// which is derived from qualification and observation, not from the rev3
+// receipt output.
+type admittedPlatform struct {
+	InstalledBuild      string   `json:"installedBuild"`
+	BoardEvidence       string   `json:"boardEvidence"`
+	BoardCompatible     []string `json:"boardCompatible"`
+	Carrier             string   `json:"carrier"`
+	SKU                 string   `json:"sku"`
+	VerifierIdentity    string   `json:"verifierIdentity"`
+	Mode                string   `json:"mode"`
+	QualificationDigest string   `json:"qualificationDigest"`
+	TrustFingerprint    string   `json:"trustFingerprint"`
 }
 
 // ExpectedPayloadSet contains the complete qualified expected per-digest
@@ -139,6 +180,22 @@ type AuthReceipt struct {
 	AnchorFingerprints      []string                     `json:"anchorFingerprints,omitempty"`
 	SignerFingerprints      []string                     `json:"signerFingerprints,omitempty"`
 	DeniedFingerprints      []string                     `json:"deniedFingerprints,omitempty"`
+	OverlayEvidence         []ReceiptOverlayEvidence     `json:"overlayEvidence,omitempty"`
+}
+
+// ReceiptOverlayEvidence carries the observed verification result for one
+// overlay member as recorded in the accepted rev3 receipt. All values come
+// from the actual signed extraction, not from the approval or expectation.
+type ReceiptOverlayEvidence struct {
+	Name                   string  `json:"name"`
+	Component              string  `json:"component"`
+	CapsuleDigest          string  `json:"capsuleDigest"`
+	MemberPath             string  `json:"memberPath"`
+	SignedRevision         uint32  `json:"signedRevision"`
+	MemberDigest           string  `json:"memberDigest"`
+	TargetGUID             string  `json:"targetGuid"`
+	ImageIndex             uint8   `json:"imageIndex"`
+	UpdateHardwareInstance *uint64 `json:"updateHardwareInstance,omitempty"`
 }
 
 // ReceiptPayloadSet carries the per-capsule payload results.
@@ -236,6 +293,100 @@ func validateAuthProof(
 		return errors.New("record has no attempt binding for auth proof")
 	}
 
+	// 7. When an admitted platform pin is present, compare historical receipt
+	// evidence against the independently retained historical admission pin.
+	// This does NOT compare to current trust/qualification — those differ
+	// legitimately after renewal. Missing pin is not an error for legacy
+	// records (non-revalidation flows).
+	if pin := expect.AdmittedPlatform; pin != nil {
+		if receipt.InstalledBuild != pin.InstalledBuild {
+			return errors.New("receipt installed build does not match admitted pin")
+		}
+		if receipt.BoardEvidence != pin.BoardEvidence {
+			return errors.New("receipt board evidence does not match admitted pin")
+		}
+		if receipt.VerifierIdentity != pin.VerifierIdentity {
+			return errors.New("receipt verifier identity does not match admitted pin")
+		}
+		if receipt.Mode != pin.Mode {
+			return errors.New("receipt verifier mode does not match admitted pin")
+		}
+		if receipt.QualificationDigest != pin.QualificationDigest {
+			return errors.New("receipt qualification digest does not match admitted pin")
+		}
+		if receipt.TrustContentFingerprint != pin.TrustFingerprint {
+			return errors.New("receipt trust fingerprint does not match admitted pin")
+		}
+	}
+
+	// 8. Validate overlay evidence against expected overlay bindings.
+	if err := validateOverlayEvidence(receipt.OverlayEvidence, expect.ExpectedOverlays); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// validateOverlayEvidence checks that receipt overlay evidence matches expected
+// overlay bindings exactly: same count, same names, correct identity.
+// No-overlay (both nil/empty) passes. Legacy records with no expected overlays
+// reject unexpected evidence.
+func validateOverlayEvidence(evidence []ReceiptOverlayEvidence, expected []ExpectedOverlayBinding) error {
+	if len(expected) == 0 && len(evidence) == 0 {
+		return nil
+	}
+	if len(expected) == 0 && len(evidence) > 0 {
+		return errors.New("unexpected overlay evidence in receipt without expected overlays")
+	}
+	if len(evidence) != len(expected) {
+		return fmt.Errorf("overlay evidence count %d does not match expected %d", len(evidence), len(expected))
+	}
+	// Build lookup by name.
+	expectedByName := make(map[string]ExpectedOverlayBinding, len(expected))
+	for _, e := range expected {
+		if _, dup := expectedByName[e.Name]; dup {
+			return fmt.Errorf("duplicate expected overlay %q", e.Name)
+		}
+		expectedByName[e.Name] = e
+	}
+	seen := make(map[string]bool, len(evidence))
+	for _, ev := range evidence {
+		if seen[ev.Name] {
+			return fmt.Errorf("duplicate overlay evidence %q", ev.Name)
+		}
+		seen[ev.Name] = true
+		exp, ok := expectedByName[ev.Name]
+		if !ok {
+			return fmt.Errorf("unexpected overlay evidence %q", ev.Name)
+		}
+		if ev.CapsuleDigest != exp.CapsuleDigest {
+			return fmt.Errorf("overlay %q capsule digest mismatch", ev.Name)
+		}
+		if ev.MemberPath != exp.MemberPath {
+			return fmt.Errorf("overlay %q member path mismatch", ev.Name)
+		}
+		if ev.SignedRevision != exp.PayloadRevision {
+			return fmt.Errorf("overlay %q signed revision mismatch", ev.Name)
+		}
+		if ev.TargetGUID != exp.TargetGUID || ev.ImageIndex != exp.UpdateImageIndex {
+			return fmt.Errorf("overlay %q target mismatch", ev.Name)
+		}
+		// Compare nil-vs-explicit-zero hardware instance.
+		if (ev.UpdateHardwareInstance == nil) != (exp.UpdateHardwareInstance == nil) {
+			return fmt.Errorf("overlay %q hardware instance nil-vs-zero mismatch", ev.Name)
+		}
+		if ev.UpdateHardwareInstance != nil && exp.UpdateHardwareInstance != nil &&
+			*ev.UpdateHardwareInstance != *exp.UpdateHardwareInstance {
+			return fmt.Errorf("overlay %q hardware instance value mismatch", ev.Name)
+		}
+		if ev.Component != exp.Component {
+			return fmt.Errorf("overlay %q component mismatch", ev.Name)
+		}
+		// Evidence digest must match independently approved digest.
+		if ev.MemberDigest != exp.ExpectedDigest {
+			return fmt.Errorf("overlay %q member digest does not match approved", ev.Name)
+		}
+	}
 	return nil
 }
 
@@ -323,6 +474,171 @@ func matchPayloadSets(expected, actual []ReceiptPayload) error {
 		if !expectedKeys[k] {
 			return fmt.Errorf("receipt payload %s/%s not in expected set", a.Component, a.TargetGUID)
 		}
+	}
+	return nil
+}
+
+// ExpectedAuthContext is the owner-created read-only retained pin for
+// revalidation. All fields are private; only the phase record owner can
+// construct it via buildExpectedAuthContext. Callers read snapshots through
+// accessor methods. A zero value fails closed.
+type ExpectedAuthContext struct {
+	attemptID        string
+	selectionDigest  string
+	rev2Digest       string
+	callID           string
+	authInputDigest  string
+	checkpointDigest string
+	installedBuild   string
+	boardEvidence    string
+	boardCompatible  []string
+	carrier          string
+	sku              string
+	verifierIdentity string
+	expectation      *AuthExpectation
+	receipt          *AuthReceipt
+}
+
+// AttemptID returns the original accepted attempt identifier.
+func (c *ExpectedAuthContext) AttemptID() string { return c.attemptID }
+
+// SelectionDigest returns the SHA-256 of the original accepted selection.
+func (c *ExpectedAuthContext) SelectionDigest() string { return c.selectionDigest }
+
+// Rev2Digest returns the SHA-256 of the accepted rev2 checkpoint.
+func (c *ExpectedAuthContext) Rev2Digest() string { return c.rev2Digest }
+
+// CallID identifies the original accepted call.
+func (c *ExpectedAuthContext) CallID() string { return c.callID }
+
+// AuthInputDigest returns the SHA-256 of the original auth input manifest.
+func (c *ExpectedAuthContext) AuthInputDigest() string { return c.authInputDigest }
+
+// CheckpointDigest returns the SHA-256 of the accepted rev3 checkpoint bytes.
+func (c *ExpectedAuthContext) CheckpointDigest() string { return c.checkpointDigest }
+
+// InstalledBuild returns the installed UEFI build at acceptance time.
+func (c *ExpectedAuthContext) InstalledBuild() string { return c.installedBuild }
+
+// BoardEvidence returns the full board identity at acceptance time.
+func (c *ExpectedAuthContext) BoardEvidence() string { return c.boardEvidence }
+
+// BoardCompatible returns a copy of the full board compatible list at acceptance.
+func (c *ExpectedAuthContext) BoardCompatible() []string {
+	return append([]string{}, c.boardCompatible...)
+}
+
+// Carrier returns the carrier at acceptance time.
+func (c *ExpectedAuthContext) Carrier() string { return c.carrier }
+
+// SKU returns the SKU at acceptance time.
+func (c *ExpectedAuthContext) SKU() string { return c.sku }
+
+// VerifierIdentity returns the qualified verifier identity at acceptance time.
+func (c *ExpectedAuthContext) VerifierIdentity() string { return c.verifierIdentity }
+
+// CapsuleDigests returns a copy of the expected capsule digest keys.
+func (c *ExpectedAuthContext) CapsuleDigests() []string {
+	if c.expectation == nil {
+		return nil
+	}
+	keys := make([]string, 0, len(c.expectation.ExpectedDigests))
+	for k := range c.expectation.ExpectedDigests {
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+// ExpectedPayloads returns a deep copy of the expected payload set for a digest.
+func (c *ExpectedAuthContext) ExpectedPayloads(digest string) (ExpectedPayloadSet, bool) {
+	if c.expectation == nil {
+		return ExpectedPayloadSet{}, false
+	}
+	set, ok := c.expectation.ExpectedDigests[digest]
+	if !ok {
+		return ExpectedPayloadSet{}, false
+	}
+	payloads := make([]ExpectedPayload, len(set.Payloads))
+	copy(payloads, set.Payloads)
+	return ExpectedPayloadSet{Payloads: payloads}, true
+}
+
+// ReceiptPayloads returns a deep copy of the receipt payload set for a digest.
+func (c *ExpectedAuthContext) ReceiptPayloads(digest string) (ReceiptPayloadSet, bool) {
+	if c.receipt == nil {
+		return ReceiptPayloadSet{}, false
+	}
+	set, ok := c.receipt.CapsulesByDigest[digest]
+	if !ok {
+		return ReceiptPayloadSet{}, false
+	}
+	payloads := make([]ReceiptPayload, len(set.Payloads))
+	copy(payloads, set.Payloads)
+	return ReceiptPayloadSet{Payloads: payloads}, true
+}
+
+// OverlayEvidence returns the recorded overlay evidence for the given name.
+func (c *ExpectedAuthContext) OverlayEvidence(name string) (ReceiptOverlayEvidence, bool) {
+	if c.receipt == nil {
+		return ReceiptOverlayEvidence{}, false
+	}
+	for _, ev := range c.receipt.OverlayEvidence {
+		if ev.Name == name {
+			return ev, true
+		}
+	}
+	return ReceiptOverlayEvidence{}, false
+}
+
+// ExpectedOverlays returns a copy of the expected overlay bindings.
+func (c *ExpectedAuthContext) ExpectedOverlays() []ExpectedOverlayBinding {
+	if c.expectation == nil {
+		return nil
+	}
+	result := make([]ExpectedOverlayBinding, len(c.expectation.ExpectedOverlays))
+	for i, o := range c.expectation.ExpectedOverlays {
+		result[i] = o
+		result[i].UpdateHardwareInstance = copyHwU64(o.UpdateHardwareInstance)
+	}
+	return result
+}
+
+func copyHwU64(hw *uint64) *uint64 {
+	if hw == nil {
+		return nil
+	}
+	v := *hw
+	return &v
+}
+
+// validate checks that the context is structurally valid and self-consistent.
+func (c *ExpectedAuthContext) validate() error {
+	if c == nil {
+		return errors.New("nil expected auth context")
+	}
+	if c.attemptID == "" || c.selectionDigest == "" || c.rev2Digest == "" {
+		return errors.New("incomplete expected auth context binding")
+	}
+	if c.callID == "" || c.authInputDigest == "" || c.checkpointDigest == "" {
+		return errors.New("incomplete expected auth context identity")
+	}
+	if c.installedBuild == "" || c.boardEvidence == "" || c.verifierIdentity == "" {
+		return errors.New("incomplete expected auth context platform")
+	}
+	if c.expectation == nil || c.receipt == nil {
+		return errors.New("missing expectation or receipt in auth context")
+	}
+	if err := ValidateAuthExpectation(c.expectation); err != nil {
+		return fmt.Errorf("expected auth context expectation: %w", err)
+	}
+	if c.receipt.AttemptID != c.attemptID {
+		return errors.New("receipt attempt does not match context")
+	}
+	if c.receipt.SelectionDigest != c.selectionDigest {
+		return errors.New("receipt selection does not match context")
+	}
+	if err := ValidateAuthReceipt(c.receipt, c.expectation); err != nil {
+		return fmt.Errorf("expected auth context receipt/expectation: %w", err)
 	}
 	return nil
 }

@@ -56,6 +56,11 @@ type CmsVerifyInput struct {
 	// stages the qualified verifier at /input/verifier/usr/bin/openssl
 	// and must set this to use the admitted bytes, not a host fallback.
 	OpenSSLPath string
+	// OpenSSLFile, when set, is a descriptor-backed sealed copy of the
+	// admitted verifier binary. The child process inherits this descriptor
+	// via ExtraFiles and execs via /proc/self/fd/N, eliminating any TOCTOU
+	// between observation and execution. Takes precedence over OpenSSLPath.
+	OpenSSLFile *os.File
 }
 
 // CmsResult is the outcome of one OpenSSL CMS verification invocation.
@@ -249,7 +254,13 @@ func cmsRunCommand(opCtx context.Context, input CmsVerifyInput, cmdExec executer
 	callDir, sigPath, contentPath, anchorPath, signerPath, verifiedPath string) error {
 
 	binaryPath := opensslBinaryPath
-	if input.OpenSSLPath != "" {
+	var extraFiles []*os.File
+	if input.OpenSSLFile != nil {
+		// Descriptor-backed exec: the sealed verified binary is inherited
+		// by the child via ExtraFiles and exec'd via /proc/self/fd/3.
+		binaryPath = "/proc/self/fd/3"
+		extraFiles = []*os.File{input.OpenSSLFile}
+	} else if input.OpenSSLPath != "" {
 		binaryPath = input.OpenSSLPath
 	}
 
@@ -273,6 +284,9 @@ func cmsRunCommand(opCtx context.Context, input CmsVerifyInput, cmdExec executer
 	cmd.Env = []string{}
 	cmd.Stdout = nil
 	cmd.Stderr = nil
+	if len(extraFiles) > 0 {
+		cmd.ExtraFiles = extraFiles
+	}
 
 	run := opts.runCmd
 	if run == nil {

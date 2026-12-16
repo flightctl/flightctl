@@ -385,6 +385,7 @@ type authReceipt struct {
 	AnchorFingerprints      []string                         `json:"anchorFingerprints,omitempty"`
 	SignerFingerprints      []string                         `json:"signerFingerprints,omitempty"`
 	DeniedFingerprints      []string                         `json:"deniedFingerprints,omitempty"`
+	OverlayEvidence         []overlayEvidence                `json:"overlayEvidence,omitempty"`
 }
 
 type authReceiptPayloadSet struct {
@@ -595,8 +596,9 @@ func verifyCapsuleArtifacts(manifest authInputManifest, identity requestIdentity
 	}
 
 	// Verify each required overlay against the exact authenticated FMP item.
-	if err := verifyRequiredOverlays(requiredOverlays, capsulesByDigest, verifiedItems, auth); err != nil {
-		return nil, err
+	overlayProof, overlayErr := verifyRequiredOverlays(requiredOverlays, capsulesByDigest, verifiedItems, auth)
+	if overlayErr != nil {
+		return nil, overlayErr
 	}
 
 	// Build aggregate fingerprint lists.
@@ -619,6 +621,7 @@ func verifyCapsuleArtifacts(manifest authInputManifest, identity requestIdentity
 		AnchorFingerprints:      anchorList,
 		SignerFingerprints:      signerList,
 		DeniedFingerprints:      manifest.DeniedFingerprints,
+		OverlayEvidence:         overlayProof,
 	}
 	return receipt, nil
 }
@@ -627,15 +630,29 @@ func verifyCapsuleArtifacts(manifest authInputManifest, identity requestIdentity
 // authenticated FMP item from the verified capsule set. Each overlay's
 // signed member identity, path and revision must match the approved binding
 // before the bounded member digest is compared.
-func verifyRequiredOverlays(requiredOverlays map[string]policy.AuthorizedOverlayBinding, capsulesByDigest map[string]authReceiptPayloadSet, verifiedItems []verifiedFmpItem, auth authExecution) error {
+// overlayEvidence carries the observed verification result for one overlay member.
+type overlayEvidence struct {
+	Name                   string  `json:"name"`
+	Component              string  `json:"component"`
+	CapsuleDigest          string  `json:"capsuleDigest"`
+	MemberPath             string  `json:"memberPath"`
+	SignedRevision         uint32  `json:"signedRevision"`
+	MemberDigest           string  `json:"memberDigest"`
+	TargetGUID             string  `json:"targetGuid"`
+	ImageIndex             uint8   `json:"imageIndex"`
+	UpdateHardwareInstance *uint64 `json:"updateHardwareInstance,omitempty"`
+}
+
+func verifyRequiredOverlays(requiredOverlays map[string]policy.AuthorizedOverlayBinding, capsulesByDigest map[string]authReceiptPayloadSet, verifiedItems []verifiedFmpItem, auth authExecution) ([]overlayEvidence, error) {
+	var evidence []overlayEvidence
 	verified := make(map[string]bool, len(requiredOverlays))
 	for name, expected := range requiredOverlays {
 		if _, ok := capsulesByDigest[expected.CapsuleDigest]; !ok {
-			return &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
+			return nil, &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
 		}
 		reader, ok := auth.readers[expected.Format]
 		if !ok || reader == nil {
-			return &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
+			return nil, &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
 		}
 		var matchedItem *verifiedFmpItem
 		matchCount := 0
@@ -648,39 +665,47 @@ func verifyRequiredOverlays(requiredOverlays map[string]policy.AuthorizedOverlay
 			}
 		}
 		if matchCount != 1 || matchedItem == nil {
-			return &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
+			return nil, &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
 		}
 		desc, readErr := reader.ReadItem(matchedItem.payload)
 		if readErr != nil {
-			return &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
+			return nil, &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
 		}
 		if desc.Offset < 0 || desc.Length <= 0 || desc.Offset > len(matchedItem.payload) ||
 			desc.Length > len(matchedItem.payload)-desc.Offset {
-			return &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
+			return nil, &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
 		}
 		if desc.Name != name || desc.MemberPath != expected.MemberPath || desc.SignedContainerRevision != expected.PayloadRevision {
-			return &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
+			return nil, &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
 		}
 		if desc.MemberRevision != desc.SignedContainerRevision {
-			return &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
+			return nil, &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
 		}
 		memberBytes := matchedItem.payload[desc.Offset : desc.Offset+desc.Length]
 		memberHash := auth.hash(memberBytes)
 		derivedDigest := "sha256:" + hex.EncodeToString(memberHash[:])
 		if derivedDigest != expected.ExpectedDigest {
-			return ErrOverlayDigestMismatch
+			return nil, ErrOverlayDigestMismatch
 		}
+		evidence = append(evidence, overlayEvidence{
+			Name: name, Component: matchedItem.component,
+			CapsuleDigest: expected.CapsuleDigest,
+			MemberPath:    desc.MemberPath, SignedRevision: desc.SignedContainerRevision,
+			MemberDigest: derivedDigest, TargetGUID: matchedItem.targetGUID,
+			ImageIndex:             matchedItem.updateImageIndex,
+			UpdateHardwareInstance: matchedItem.updateHardwareInstance,
+		})
 		verified[name] = true
 	}
 	if len(verified) != len(requiredOverlays) {
-		return &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
+		return nil, &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
 	}
 	for name := range requiredOverlays {
 		if !verified[name] {
-			return &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
+			return nil, &nvidia.SelectionError{Reason: "TrustPrerequisiteMissing"}
 		}
 	}
-	return nil
+	return evidence, nil
 }
 
 // verifyFmpPayloads runs ASN.1 adaptation and CMS verification for each

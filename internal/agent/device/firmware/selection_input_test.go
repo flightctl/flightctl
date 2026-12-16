@@ -11,7 +11,6 @@ import (
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/test/util/firmwarecatalog"
-	"github.com/flightctl/flightctl/updaters/nvidia"
 	"github.com/stretchr/testify/require"
 	"k8s.io/utils/ptr"
 )
@@ -19,7 +18,7 @@ import (
 type testEvidenceProbe struct {
 	calls    int
 	err      error
-	evidence nvidia.PlatformEvidence
+	evidence orinTestPlatformEvidence
 }
 
 func (p *testEvidenceProbe) ReadFirmwareEvidence(context.Context, int64) (json.RawMessage, error) {
@@ -39,7 +38,7 @@ func TestAttachSelectionInput(t *testing.T) {
 	spec := api.FirmwareSpec{
 		Updater: api.FirmwareUpdaterSpec{Name: d.Name, Version: d.Version, Config: map[string]any{"value": 1.25, "intent": map[string]any{"profile": "fixture"}}},
 	}
-	probe := &testEvidenceProbe{evidence: nvidia.PlatformEvidence{DMI: "fixture"}}
+	probe := &testEvidenceProbe{evidence: orinTestPlatformEvidence{DMI: "fixture"}}
 	intent, err := json.Marshal(spec.Updater.Config["intent"])
 	require.NoError(t, err)
 	invocation.request.Identity.IntentDigest = policy.Hash(intent)
@@ -116,7 +115,7 @@ func TestAttachSelectionInputRejectsInvalidLocalInputs(t *testing.T) {
 			spec := api.FirmwareSpec{
 				Updater: api.FirmwareUpdaterSpec{Name: descriptor.Name, Version: descriptor.Version, Config: map[string]any{"value": 1.25, "intent": map[string]any{"profile": "fixture"}}},
 			}
-			probe := &testEvidenceProbe{evidence: nvidia.PlatformEvidence{DMI: "fixture"}}
+			probe := &testEvidenceProbe{evidence: orinTestPlatformEvidence{DMI: "fixture"}}
 			maxBytes := descriptor.Limits.MaxRequestBytes
 			if tc.edit != nil {
 				tc.edit(&invocation, &spec, &probe, &maxBytes)
@@ -145,7 +144,7 @@ func TestSelectionFailureEvidence(t *testing.T) {
 		{`{"reason":"canary-private-probe-data"}`, "FirmwareNotSupported", ""},
 	} {
 		err := orinSelectionFailure(phaseResult{Kind: phaseFailed, Evidence: json.RawMessage(tc.raw)})
-		var failure *nvidia.SelectionError
+		var failure *orinSelectionError
 		require.ErrorAs(t, err, &failure)
 		require.Equal(t, tc.reason, failure.Reason)
 		require.Equal(t, tc.component, failure.Component)
