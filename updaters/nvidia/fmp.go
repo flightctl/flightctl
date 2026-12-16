@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"sort"
 )
 
 // UEFI Firmware Management Protocol (FMP) capsule parser.
@@ -88,16 +87,18 @@ type FmpCapsule struct {
 
 // FmpPayloadItem is one FMP payload within a capsule, including its
 // authentication header and the extracted content for detached verification.
+// Each PKCS7Bytes and AuthenticatedPayload slice is an independently allocated
+// copy read from the ReaderAt; the caller owns these buffers.
 type FmpPayloadItem struct {
 	FileOrdinal            int     // zero-based item position in the capsule; diagnostics/layout only
+	ImageHeaderVersion     uint32  // EFI_FIRMWARE_MANAGEMENT_CAPSULE_IMAGE_HEADER version (1 or 2)
 	UpdateImageIndex       uint8   // UEFI image header field, not the file ordinal
 	UpdateHardwareInstance *uint64 // nil if absent in the supported header; explicit zero stays distinct
 	TargetGUID             [16]byte
 	AuthHeaderVersion      uint16
 	MonotonicCount         uint64 // original 8-byte LE count
 	PKCS7Bytes             []byte // raw PKCS#7 from EFI_FIRMWARE_IMAGE_AUTHENTICATION
-	AuthenticatedPayload   []byte // payload bytes following the auth header
-	VersionHeader          uint32 // version from authenticated payload header
+	AuthenticatedPayload   []byte // opaque payload bytes following the auth header; no vendor interpretation
 }
 
 // FmpParseLimits are local parser limits with documented defaults and hard
@@ -183,10 +184,31 @@ func readAt(r io.ReaderAt, buf []byte, off int64) error {
 	return io.ErrUnexpectedEOF
 }
 
+// validatedItemMeta holds pre-validated structural metadata for one FMP
+// payload item. Computed during the validation pass before any variable-length
+// buffer allocation.
+type validatedItemMeta struct {
+	ordinal        int
+	imgVersion     uint32
+	targetGUID     [16]byte
+	imageIndex     uint8
+	hwInstance     *uint64
+	monotonicCount uint64
+	wRevision      uint16
+	pkcs7Off       int64 // absolute file offset of PKCS#7 CertData
+	pkcs7Size      int64
+	payloadOff     int64 // absolute file offset of authenticated payload
+	payloadSize    int64
+}
+
 // ParseFmpCapsule parses a UEFI FMP capsule from r (of the given size),
 // enforcing local structural limits. Returns a local parser error kind
 // (structural/unsupported format/driver/limit with local limit ID) on
 // violations; no API reasons, budget names or external trust.
+//
+// Item offsets are validated in ascending order per UEFI 2.11 §23 and each
+// item's declared extent is bounded by the next offset (or capsule end)
+// before any variable-length allocation.
 func ParseFmpCapsule(r io.ReaderAt, size int64, limits FmpParseLimits) (*FmpCapsule, error) {
 	limits = sanitizeLimits(limits)
 
@@ -288,15 +310,9 @@ func ParseFmpCapsule(r io.ReaderAt, size int64, limits FmpParseLimits) (*FmpCaps
 		}
 	}
 
-	// --- Parse each payload item ---
-	type itemExtent struct {
-		start, end int64
-	}
-	extents := make([]itemExtent, 0, payloadCount)
-	items := make([]FmpPayloadItem, 0, payloadCount)
-
+	// --- Validate item offsets: ascending order per UEFI 2.11 §23 ---
 	for i, off := range offsets {
-		relOff := int64(off) // offset relative to capsule body start
+		relOff := int64(off)
 		if relOff < 0 {
 			return nil, &FmpParseError{Kind: FmpErrStructural, Message: fmt.Sprintf("item %d: offset overflow", i)}
 		}
@@ -312,27 +328,44 @@ func ParseFmpCapsule(r io.ReaderAt, size int64, limits FmpParseLimits) (*FmpCaps
 				Message: fmt.Sprintf("item %d: offset %d exceeds capsule body size %d", i, off, capsuleBodySize),
 			}
 		}
+		if i > 0 && off <= offsets[i-1] {
+			return nil, &FmpParseError{
+				Kind:    FmpErrStructural,
+				Message: fmt.Sprintf("item %d: offset %d is not ascending from previous offset %d", i, off, offsets[i-1]),
+			}
+		}
+	}
 
-		absOff := capsuleBodyOff + relOff // absolute file offset
+	// Compute available extent for each item, bounded by the next item's
+	// offset or the capsule body end.
+	itemBounds := make([]int64, payloadCount)
+	for i := range offsets {
+		if i+1 < len(offsets) {
+			itemBounds[i] = int64(offsets[i+1]) - int64(offsets[i])
+		} else {
+			itemBounds[i] = capsuleBodySize - int64(offsets[i])
+		}
+	}
 
-		item, extent, err := parseFmpItem(r, i, absOff, capsuleBodyOff+capsuleBodySize, limits)
+	// --- Phase 1: Validate all item metadata (small fixed-size reads only) ---
+	metas := make([]validatedItemMeta, payloadCount)
+	for i, off := range offsets {
+		absOff := capsuleBodyOff + int64(off)
+		meta, err := validateItemMeta(r, i, absOff, itemBounds[i], limits)
 		if err != nil {
 			return nil, err
 		}
-		extents = append(extents, itemExtent{start: relOff, end: relOff + extent})
-		items = append(items, *item)
+		metas[i] = *meta
 	}
 
-	// Check for overlapping items.
-	if len(extents) > 1 {
-		sorted := make([]itemExtent, len(extents))
-		copy(sorted, extents)
-		sort.Slice(sorted, func(a, b int) bool { return sorted[a].start < sorted[b].start })
-		for i := 1; i < len(sorted); i++ {
-			if sorted[i].start < sorted[i-1].end {
-				return nil, &FmpParseError{Kind: FmpErrStructural, Message: "overlapping FMP payload items"}
-			}
+	// --- Phase 2: Materialize variable-length data from validated metadata ---
+	items := make([]FmpPayloadItem, payloadCount)
+	for i := range metas {
+		item, err := materializeItem(r, &metas[i])
+		if err != nil {
+			return nil, err
 		}
+		items[i] = *item
 	}
 
 	return &FmpCapsule{
@@ -342,22 +375,22 @@ func ParseFmpCapsule(r io.ReaderAt, size int64, limits FmpParseLimits) (*FmpCaps
 	}, nil
 }
 
-// parseFmpItem parses one FMP payload item at the given absolute file offset.
-// It returns the parsed item, its total byte extent (for overlap checks), and
-// any error. fileEnd is the absolute offset of the capsule end.
-func parseFmpItem(r io.ReaderAt, ordinal int, absOff, fileEnd int64, limits FmpParseLimits) (*FmpPayloadItem, int64, error) {
-	remaining := fileEnd - absOff
-
+// validateItemMeta reads one FMP payload item's fixed-size headers, validates
+// all structural metadata, ranges and limits, and returns the validated
+// metadata without allocating any variable-length buffers. available is the
+// maximum byte extent for this item (bounded by the next item offset or
+// capsule body end).
+func validateItemMeta(r io.ReaderAt, ordinal int, absOff, available int64, limits FmpParseLimits) (*validatedItemMeta, error) {
 	// Read image header version to determine header size.
-	if remaining < 4 {
-		return nil, 0, &FmpParseError{
+	if available < 4 {
+		return nil, &FmpParseError{
 			Kind:    FmpErrStructural,
 			Message: fmt.Sprintf("item %d: not enough space for image header version", ordinal),
 		}
 	}
 	var vBuf [4]byte
 	if err := readAt(r, vBuf[:], absOff); err != nil {
-		return nil, 0, &FmpParseError{
+		return nil, &FmpParseError{
 			Kind:    FmpErrStructural,
 			Message: fmt.Sprintf("item %d: read image header version: %v", ordinal, err),
 		}
@@ -371,22 +404,22 @@ func parseFmpItem(r io.ReaderAt, ordinal int, absOff, fileEnd int64, limits FmpP
 	case 2:
 		imgHdrSize = imageHeaderV2Size
 	default:
-		return nil, 0, &FmpParseError{
+		return nil, &FmpParseError{
 			Kind:    FmpErrUnsupportedFormat,
 			Message: fmt.Sprintf("item %d: image header version %d is not supported (expected 1 or 2)", ordinal, imgVersion),
 		}
 	}
 
-	if remaining < imgHdrSize {
-		return nil, 0, &FmpParseError{
+	if available < imgHdrSize {
+		return nil, &FmpParseError{
 			Kind:    FmpErrStructural,
-			Message: fmt.Sprintf("item %d: not enough space for image header (need %d, have %d)", ordinal, imgHdrSize, remaining),
+			Message: fmt.Sprintf("item %d: not enough space for image header (need %d, have %d)", ordinal, imgHdrSize, available),
 		}
 	}
 
 	imgHdr := make([]byte, imgHdrSize)
 	if err := readAt(r, imgHdr, absOff); err != nil {
-		return nil, 0, &FmpParseError{
+		return nil, &FmpParseError{
 			Kind:    FmpErrStructural,
 			Message: fmt.Sprintf("item %d: read image header: %v", ordinal, err),
 		}
@@ -408,31 +441,31 @@ func parseFmpItem(r io.ReaderAt, ordinal int, absOff, fileEnd int64, limits FmpP
 	totalDataSize := int64(updateImageSize) + int64(updateVendorCodeSize)
 	itemTotalSize := imgHdrSize + totalDataSize
 	if totalDataSize < 0 || itemTotalSize < 0 {
-		return nil, 0, &FmpParseError{
+		return nil, &FmpParseError{
 			Kind:    FmpErrStructural,
 			Message: fmt.Sprintf("item %d: arithmetic overflow in item sizes", ordinal),
 		}
 	}
 	if itemTotalSize > limits.MaxItemSize {
-		return nil, 0, &FmpParseError{
+		return nil, &FmpParseError{
 			Kind: FmpErrLimit, LimitID: FmpLimitItemSize,
 			Message: fmt.Sprintf("item %d: total size %d exceeds limit %d", ordinal, itemTotalSize, limits.MaxItemSize),
 		}
 	}
-	if itemTotalSize > remaining {
-		return nil, 0, &FmpParseError{
+	if itemTotalSize > available {
+		return nil, &FmpParseError{
 			Kind:    FmpErrStructural,
-			Message: fmt.Sprintf("item %d: extends beyond capsule end (need %d, have %d)", ordinal, itemTotalSize, remaining),
+			Message: fmt.Sprintf("item %d: declared extent %d exceeds available %d", ordinal, itemTotalSize, available),
 		}
 	}
 
 	// --- EFI_FIRMWARE_IMAGE_AUTHENTICATION ---
 	imgDataOff := absOff + imgHdrSize
 
-	// Need at least MonotonicCount (8) + WIN_CERTIFICATE header (8) + CertType (16) = 32.
+	// Need at least MonotonicCount (8) + WIN_CERTIFICATE fixed header (8) + CertType (16) = 32.
 	minImgData := int64(8) + int64(minWinCertUEFIGUIDSize)
 	if int64(updateImageSize) < minImgData {
-		return nil, 0, &FmpParseError{
+		return nil, &FmpParseError{
 			Kind:    FmpErrStructural,
 			Message: fmt.Sprintf("item %d: UpdateImageSize %d too small for authentication header (minimum %d)", ordinal, updateImageSize, minImgData),
 		}
@@ -441,7 +474,7 @@ func parseFmpItem(r io.ReaderAt, ordinal int, absOff, fileEnd int64, limits FmpP
 	// Read the fixed portion: MonotonicCount + WIN_CERTIFICATE header + CertType.
 	var authFixed [32]byte
 	if err := readAt(r, authFixed[:], imgDataOff); err != nil {
-		return nil, 0, &FmpParseError{
+		return nil, &FmpParseError{
 			Kind:    FmpErrStructural,
 			Message: fmt.Sprintf("item %d: read auth header: %v", ordinal, err),
 		}
@@ -455,19 +488,19 @@ func parseFmpItem(r io.ReaderAt, ordinal int, absOff, fileEnd int64, limits FmpP
 	copy(certGUID[:], authFixed[16:32])
 
 	if wCertType != winCertTypeEFIGUID {
-		return nil, 0, &FmpParseError{
+		return nil, &FmpParseError{
 			Kind:    FmpErrStructural,
 			Message: fmt.Sprintf("item %d: wCertificateType 0x%04X is not WIN_CERT_TYPE_EFI_GUID (0x0EF1)", ordinal, wCertType),
 		}
 	}
 	if certGUID != efiCertTypePKCS7GUID {
-		return nil, 0, &FmpParseError{
+		return nil, &FmpParseError{
 			Kind:    FmpErrStructural,
 			Message: fmt.Sprintf("item %d: CertType is not EFI_CERT_TYPE_PKCS7_GUID", ordinal),
 		}
 	}
 	if dwLength < minWinCertUEFIGUIDSize {
-		return nil, 0, &FmpParseError{
+		return nil, &FmpParseError{
 			Kind:    FmpErrStructural,
 			Message: fmt.Sprintf("item %d: dwLength %d is less than minimum %d", ordinal, dwLength, minWinCertUEFIGUIDSize),
 		}
@@ -476,7 +509,7 @@ func parseFmpItem(r io.ReaderAt, ordinal int, absOff, fileEnd int64, limits FmpP
 	// PKCS#7 data: CertData within WIN_CERTIFICATE_UEFI_GUID.
 	pkcs7Size := int64(dwLength) - int64(minWinCertUEFIGUIDSize)
 	if pkcs7Size > limits.MaxSignatureSize {
-		return nil, 0, &FmpParseError{
+		return nil, &FmpParseError{
 			Kind: FmpErrLimit, LimitID: FmpLimitSignatureSize,
 			Message: fmt.Sprintf("item %d: signature size %d exceeds limit %d", ordinal, pkcs7Size, limits.MaxSignatureSize),
 		}
@@ -485,50 +518,62 @@ func parseFmpItem(r io.ReaderAt, ordinal int, absOff, fileEnd int64, limits FmpP
 	// Check auth header fits within UpdateImageSize.
 	authTotalSize := int64(8) + int64(dwLength) // MonotonicCount + WIN_CERTIFICATE_UEFI_GUID
 	if authTotalSize > int64(updateImageSize) {
-		return nil, 0, &FmpParseError{
+		return nil, &FmpParseError{
 			Kind:    FmpErrStructural,
 			Message: fmt.Sprintf("item %d: auth header size %d exceeds UpdateImageSize %d", ordinal, authTotalSize, updateImageSize),
 		}
 	}
 
-	// Read PKCS#7 bytes (CertData starts at fixed offset 32 from image data).
-	pkcs7Bytes := make([]byte, pkcs7Size)
-	if pkcs7Size > 0 {
-		if err := readAt(r, pkcs7Bytes, imgDataOff+32); err != nil {
-			return nil, 0, &FmpParseError{
+	// Authenticated payload is opaque; size may be zero.
+	payloadSize := int64(updateImageSize) - authTotalSize
+
+	return &validatedItemMeta{
+		ordinal:        ordinal,
+		imgVersion:     imgVersion,
+		targetGUID:     targetGUID,
+		imageIndex:     imageIndex,
+		hwInstance:     hwInstance,
+		monotonicCount: monotonicCount,
+		wRevision:      wRevision,
+		pkcs7Off:       imgDataOff + 32, // CertData starts after fixed 32-byte auth prefix
+		pkcs7Size:      pkcs7Size,
+		payloadOff:     imgDataOff + authTotalSize,
+		payloadSize:    payloadSize,
+	}, nil
+}
+
+// materializeItem allocates and reads the variable-length PKCS#7 and
+// authenticated payload data for a previously validated item.
+func materializeItem(r io.ReaderAt, meta *validatedItemMeta) (*FmpPayloadItem, error) {
+	pkcs7Bytes := make([]byte, meta.pkcs7Size)
+	if meta.pkcs7Size > 0 {
+		if err := readAt(r, pkcs7Bytes, meta.pkcs7Off); err != nil {
+			return nil, &FmpParseError{
 				Kind:    FmpErrStructural,
-				Message: fmt.Sprintf("item %d: read PKCS#7 data: %v", ordinal, err),
+				Message: fmt.Sprintf("item %d: read PKCS#7 data: %v", meta.ordinal, err),
 			}
 		}
 	}
 
-	// Read authenticated payload.
-	payloadSize := int64(updateImageSize) - authTotalSize
-	if payloadSize < 4 {
-		return nil, 0, &FmpParseError{
-			Kind:    FmpErrStructural,
-			Message: fmt.Sprintf("item %d: authenticated payload size %d too small for version header (minimum 4)", ordinal, payloadSize),
+	payload := make([]byte, meta.payloadSize)
+	if meta.payloadSize > 0 {
+		if err := readAt(r, payload, meta.payloadOff); err != nil {
+			return nil, &FmpParseError{
+				Kind:    FmpErrStructural,
+				Message: fmt.Sprintf("item %d: read authenticated payload: %v", meta.ordinal, err),
+			}
 		}
 	}
-	payload := make([]byte, payloadSize)
-	if err := readAt(r, payload, imgDataOff+authTotalSize); err != nil {
-		return nil, 0, &FmpParseError{
-			Kind:    FmpErrStructural,
-			Message: fmt.Sprintf("item %d: read authenticated payload: %v", ordinal, err),
-		}
-	}
-
-	versionHeader := binary.LittleEndian.Uint32(payload[:4])
 
 	return &FmpPayloadItem{
-		FileOrdinal:            ordinal,
-		UpdateImageIndex:       imageIndex,
-		UpdateHardwareInstance: hwInstance,
-		TargetGUID:             targetGUID,
-		AuthHeaderVersion:      wRevision,
-		MonotonicCount:         monotonicCount,
+		FileOrdinal:            meta.ordinal,
+		ImageHeaderVersion:     meta.imgVersion,
+		UpdateImageIndex:       meta.imageIndex,
+		UpdateHardwareInstance: meta.hwInstance,
+		TargetGUID:             meta.targetGUID,
+		AuthHeaderVersion:      meta.wRevision,
+		MonotonicCount:         meta.monotonicCount,
 		PKCS7Bytes:             pkcs7Bytes,
 		AuthenticatedPayload:   payload,
-		VersionHeader:          versionHeader,
-	}, itemTotalSize, nil
+	}, nil
 }

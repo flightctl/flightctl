@@ -110,13 +110,6 @@ func buildAuthHeader(monotonicCount uint64, revision uint16, pkcs7 []byte) []byt
 	return b
 }
 
-// buildPayload builds an authenticated payload with a 4-byte version header
-// followed by extra bytes.
-func buildPayload(version uint32, extra []byte) []byte {
-	b := appendLE32(nil, version)
-	return append(b, extra...)
-}
-
 // fmpItemParams describes one payload item for fixture construction.
 type fmpItemParams struct {
 	imgVersion     uint32
@@ -127,8 +120,7 @@ type fmpItemParams struct {
 	monotonicCount uint64
 	authRevision   uint16
 	pkcs7          []byte
-	payloadVersion uint32
-	payloadExtra   []byte
+	payload        []byte // opaque authenticated payload bytes
 }
 
 func defaultItemParams() fmpItemParams {
@@ -140,16 +132,14 @@ func defaultItemParams() fmpItemParams {
 		monotonicCount: 1,
 		authRevision:   0x0200,
 		pkcs7:          []byte{0xDE, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE, 0xBA, 0xBE, 0x00, 0x01},
-		payloadVersion: 42,
-		payloadExtra:   []byte{0x01, 0x02, 0x03, 0x04},
+		payload:        []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08},
 	}
 }
 
 // buildItemBytes constructs the raw bytes for one payload item.
 func buildItemBytes(p fmpItemParams) []byte {
 	auth := buildAuthHeader(p.monotonicCount, p.authRevision, p.pkcs7)
-	payload := buildPayload(p.payloadVersion, p.payloadExtra)
-	imageData := append(auth, payload...)
+	imageData := append(auth, p.payload...)
 	updateImageSize := uint32(len(imageData))
 
 	var imgHdr []byte
@@ -171,7 +161,7 @@ func buildItemBytes(p fmpItemParams) []byte {
 }
 
 // buildValidCapsule builds a structurally valid UEFI FMP capsule with the
-// given payload items.
+// given payload items. Offsets are computed in ascending order.
 func buildValidCapsule(items ...fmpItemParams) []byte {
 	const capsuleHeaderSize uint32 = 28
 
@@ -227,14 +217,15 @@ func TestParseFmpCapsule(t *testing.T) {
 				require.Len(t, c.Items, 1)
 				item := c.Items[0]
 				require.Equal(t, 0, item.FileOrdinal)
+				require.Equal(t, uint32(1), item.ImageHeaderVersion)
 				require.Equal(t, uint8(0), item.UpdateImageIndex)
 				require.Nil(t, item.UpdateHardwareInstance)
 				require.Equal(t, fixtureTargetGUID, item.TargetGUID)
 				require.Equal(t, uint16(0x0200), item.AuthHeaderVersion)
 				require.Equal(t, uint64(1), item.MonotonicCount)
 				require.Equal(t, []byte{0xDE, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE, 0xBA, 0xBE, 0x00, 0x01}, item.PKCS7Bytes)
-				require.Equal(t, uint32(42), item.VersionHeader)
-				require.True(t, len(item.AuthenticatedPayload) >= 4)
+				// Authenticated payload is opaque; verify exact bytes.
+				require.Equal(t, defaultItemParams().payload, item.AuthenticatedPayload)
 			},
 		},
 		{
@@ -249,6 +240,7 @@ func TestParseFmpCapsule(t *testing.T) {
 			check: func(t *testing.T, c *nvidia.FmpCapsule) {
 				require.Len(t, c.Items, 1)
 				item := c.Items[0]
+				require.Equal(t, uint32(2), item.ImageHeaderVersion)
 				require.NotNil(t, item.UpdateHardwareInstance)
 				require.Equal(t, uint64(7), *item.UpdateHardwareInstance)
 			},
@@ -279,7 +271,6 @@ func TestParseFmpCapsule(t *testing.T) {
 				p2.targetGUID = altTargetGUID
 				p2.imageIndex = 5
 				p2.monotonicCount = 200
-				p2.payloadVersion = 99
 
 				return buildValidCapsule(p1, p2)
 			},
@@ -294,7 +285,6 @@ func TestParseFmpCapsule(t *testing.T) {
 				require.Equal(t, uint8(5), c.Items[1].UpdateImageIndex)
 				require.Equal(t, uint64(200), c.Items[1].MonotonicCount)
 				require.Equal(t, altTargetGUID, c.Items[1].TargetGUID)
-				require.Equal(t, uint32(99), c.Items[1].VersionHeader)
 			},
 		},
 		{
@@ -330,6 +320,18 @@ func TestParseFmpCapsule(t *testing.T) {
 				require.Empty(t, c.Items)
 			},
 		},
+		{
+			name: "When authenticated payload is empty it should accept with zero-length opaque bytes",
+			data: func() []byte {
+				p := defaultItemParams()
+				p.payload = nil // empty payload
+				return buildValidCapsule(p)
+			},
+			check: func(t *testing.T, c *nvidia.FmpCapsule) {
+				require.Len(t, c.Items, 1)
+				require.Empty(t, c.Items[0].AuthenticatedPayload)
+			},
+		},
 
 		// --- Structural errors ---
 		{
@@ -355,7 +357,6 @@ func TestParseFmpCapsule(t *testing.T) {
 			name: "When HeaderSize is less than 28 it should reject with structural error",
 			data: func() []byte {
 				data := buildValidCapsule(defaultItemParams())
-				// Set HeaderSize to 20.
 				binary.LittleEndian.PutUint32(data[16:20], 20)
 				return data
 			},
@@ -366,7 +367,6 @@ func TestParseFmpCapsule(t *testing.T) {
 			name: "When CapsuleImageSize does not match file size it should reject",
 			data: func() []byte {
 				data := buildValidCapsule(defaultItemParams())
-				// Set CapsuleImageSize to wrong value.
 				binary.LittleEndian.PutUint32(data[24:28], uint32(len(data)+100))
 				return data
 			},
@@ -377,7 +377,6 @@ func TestParseFmpCapsule(t *testing.T) {
 			name: "When HeaderSize equals CapsuleImageSize leaving no body it should reject",
 			data: func() []byte {
 				data := buildValidCapsule(defaultItemParams())
-				// Set HeaderSize = CapsuleImageSize (no body).
 				binary.LittleEndian.PutUint32(data[16:20], uint32(len(data)))
 				return data
 			},
@@ -388,7 +387,6 @@ func TestParseFmpCapsule(t *testing.T) {
 			name: "When FMP header version is not 1 it should reject with unsupported format",
 			data: func() []byte {
 				data := buildValidCapsule(defaultItemParams())
-				// Set FMP version to 2 (at offset 28).
 				binary.LittleEndian.PutUint32(data[28:32], 2)
 				return data
 			},
@@ -399,7 +397,6 @@ func TestParseFmpCapsule(t *testing.T) {
 			name: "When embedded drivers are present it should reject with driver error",
 			data: func() []byte {
 				data := buildValidCapsule(defaultItemParams())
-				// Set EmbeddedDriverCount to 1 (at offset 32).
 				binary.LittleEndian.PutUint16(data[32:34], 1)
 				return data
 			},
@@ -410,8 +407,7 @@ func TestParseFmpCapsule(t *testing.T) {
 			name: "When image header version is 0 it should reject with unsupported format",
 			data: func() []byte {
 				data := buildValidCapsule(defaultItemParams())
-				// Image header version is at offset after FMP header.
-				// capsule header (28) + FMP header (16) = 44.
+				// Image header version at: capsule(28) + FMP(16) = 44.
 				binary.LittleEndian.PutUint32(data[44:48], 0)
 				return data
 			},
@@ -432,7 +428,7 @@ func TestParseFmpCapsule(t *testing.T) {
 			name: "When wCertificateType is wrong it should reject with structural error",
 			data: func() []byte {
 				data := buildValidCapsule(defaultItemParams())
-				// wCertificateType is at: capsule(28) + FMP(16) + imgHdr(32) + MonotonicCount(8) + dwLength(4) + wRevision(2) = 90.
+				// wCertificateType at: capsule(28)+FMP(16)+imgHdr(32)+MonotonicCount(8)+dwLength(4)+wRevision(2)=90.
 				binary.LittleEndian.PutUint16(data[90:92], 0x0000)
 				return data
 			},
@@ -443,7 +439,6 @@ func TestParseFmpCapsule(t *testing.T) {
 			name: "When CertType GUID is wrong it should reject with structural error",
 			data: func() []byte {
 				data := buildValidCapsule(defaultItemParams())
-				// CertType starts at offset 92 (90 + 2 for wCertificateType).
 				copy(data[92:108], altTargetGUID[:])
 				return data
 			},
@@ -454,7 +449,7 @@ func TestParseFmpCapsule(t *testing.T) {
 			name: "When dwLength is too small it should reject with structural error",
 			data: func() []byte {
 				data := buildValidCapsule(defaultItemParams())
-				// dwLength at offset: capsule(28) + FMP(16) + imgHdr(32) + MonotonicCount(8) = 84.
+				// dwLength at: capsule(28)+FMP(16)+imgHdr(32)+MonotonicCount(8) = 84.
 				binary.LittleEndian.PutUint32(data[84:88], 10) // less than 24
 				return data
 			},
@@ -465,8 +460,7 @@ func TestParseFmpCapsule(t *testing.T) {
 			name: "When auth header exceeds UpdateImageSize it should reject",
 			data: func() []byte {
 				data := buildValidCapsule(defaultItemParams())
-				// dwLength at offset 84. Original UpdateImageSize = 50 (auth 42 + payload 8).
-				// Set dwLength to 50 so authTotalSize = 8+50 = 58 > 50 = UpdateImageSize,
+				// Set dwLength to 50 so authTotalSize = 8+50 = 58 > UpdateImageSize,
 				// but pkcs7Size = 50 - 24 = 26, within MaxSignatureSize.
 				binary.LittleEndian.PutUint32(data[84:88], 50)
 				return data
@@ -478,7 +472,7 @@ func TestParseFmpCapsule(t *testing.T) {
 			name: "When UpdateImageSize is too small for auth header it should reject",
 			data: func() []byte {
 				data := buildValidCapsule(defaultItemParams())
-				// UpdateImageSize at: capsule(28) + FMP(16) + imgHdr offset 24 = 68.
+				// UpdateImageSize at: capsule(28)+FMP(16)+imgHdr offset 24 = 68.
 				binary.LittleEndian.PutUint32(data[68:72], 10) // too small
 				return data
 			},
@@ -489,8 +483,7 @@ func TestParseFmpCapsule(t *testing.T) {
 			name: "When an item offset overlaps the FMP header it should reject",
 			data: func() []byte {
 				data := buildValidCapsule(defaultItemParams())
-				// Set the item offset to 0 (within FMP header).
-				// Item offset list starts at capsule(28) + FMP fixed(8) = 36.
+				// Item offset list starts at capsule(28)+FMP fixed(8) = 36.
 				binary.LittleEndian.PutUint64(data[36:44], 0)
 				return data
 			},
@@ -501,7 +494,6 @@ func TestParseFmpCapsule(t *testing.T) {
 			name: "When an item offset exceeds the capsule body it should reject",
 			data: func() []byte {
 				data := buildValidCapsule(defaultItemParams())
-				// Set the item offset beyond capsule body.
 				binary.LittleEndian.PutUint64(data[36:44], uint64(len(data)))
 				return data
 			},
@@ -511,15 +503,31 @@ func TestParseFmpCapsule(t *testing.T) {
 		{
 			name: "When items overlap each other it should reject",
 			data: func() []byte {
-				// Build a 2-item capsule, then make them overlap.
 				p1 := defaultItemParams()
 				p2 := defaultItemParams()
 				p2.targetGUID = altTargetGUID
 				data := buildValidCapsule(p1, p2)
-				// Set second item offset to same as first.
-				// Offset list starts at 36. Second offset at 44.
+				// Set second item offset to same as first (non-ascending).
 				firstOff := binary.LittleEndian.Uint64(data[36:44])
 				binary.LittleEndian.PutUint64(data[44:52], firstOff)
+				return data
+			},
+			wantErr: true,
+			errKind: nvidia.FmpErrStructural,
+		},
+		{
+			name: "When item offsets are descending it should reject with structural error",
+			data: func() []byte {
+				// Build two items then swap their offsets to be descending.
+				p1 := defaultItemParams()
+				p2 := defaultItemParams()
+				p2.targetGUID = altTargetGUID
+				data := buildValidCapsule(p1, p2)
+				// Swap offsets: put second offset first and first offset second.
+				off1 := binary.LittleEndian.Uint64(data[36:44])
+				off2 := binary.LittleEndian.Uint64(data[44:52])
+				binary.LittleEndian.PutUint64(data[36:44], off2)
+				binary.LittleEndian.PutUint64(data[44:52], off1)
 				return data
 			},
 			wantErr: true,
@@ -529,7 +537,6 @@ func TestParseFmpCapsule(t *testing.T) {
 			name: "When item extends beyond capsule end it should reject",
 			data: func() []byte {
 				data := buildValidCapsule(defaultItemParams())
-				// Increase UpdateImageSize to extend beyond the file.
 				binary.LittleEndian.PutUint32(data[68:72], uint32(len(data)*2))
 				return data
 			},
@@ -537,35 +544,18 @@ func TestParseFmpCapsule(t *testing.T) {
 			errKind: nvidia.FmpErrStructural,
 		},
 		{
-			name: "When authenticated payload is too small for version header it should reject",
+			name: "When item declared extent exceeds its bounded region it should reject",
 			data: func() []byte {
-				// Build a capsule where payload is only 2 bytes.
-				p := fmpItemParams{
-					imgVersion:     1,
-					targetGUID:     fixtureTargetGUID,
-					imageIndex:     0,
-					monotonicCount: 1,
-					authRevision:   0x0200,
-					pkcs7:          []byte{0xAA, 0xBB},
-					payloadVersion: 0, // won't be used
-					payloadExtra:   nil,
-				}
-				auth := buildAuthHeader(p.monotonicCount, p.authRevision, p.pkcs7)
-				// payload = only 2 bytes, less than 4
-				payload := []byte{0x01, 0x02}
-				imageData := append(auth, payload...)
-				imgHdr := buildImageHeaderV1(p.targetGUID, p.imageIndex, uint32(len(imageData)), 0)
-				itemBytes := append(imgHdr, imageData...)
-
-				// Build capsule manually.
-				const capsHdrSize uint32 = 28
-				fmpFixed := 8 + 1*8
-				offsets := []uint64{uint64(fmpFixed)}
-				fmpHdr := buildFmpHeader(1, 0, 1, offsets)
-				body := append(fmpHdr, itemBytes...)
-				totalSize := capsHdrSize + uint32(len(body))
-				capsHdr := buildCapsuleHeader(fmpCapsuleGUID, capsHdrSize, 0x00050000, totalSize)
-				return append(capsHdr, body...)
+				// Build two items, then inflate the first item's UpdateImageSize
+				// so it exceeds its bound (the second item's offset).
+				p1 := defaultItemParams()
+				p2 := defaultItemParams()
+				p2.targetGUID = altTargetGUID
+				data := buildValidCapsule(p1, p2)
+				// For a 2-item capsule: capsule header 28, FMP header 8+2*8=24,
+				// item 1 at absolute offset 52, UpdateImageSize at 52+24=76.
+				binary.LittleEndian.PutUint32(data[76:80], uint32(len(data)))
+				return data
 			},
 			wantErr: true,
 			errKind: nvidia.FmpErrStructural,
@@ -595,7 +585,7 @@ func TestParseFmpCapsule(t *testing.T) {
 			limits: func() nvidia.FmpParseLimits {
 				data := buildValidCapsule(defaultItemParams())
 				return nvidia.FmpParseLimits{
-					MaxArtifactSize:  int64(len(data)), // exactly at limit
+					MaxArtifactSize:  int64(len(data)),
 					MaxItems:         nvidia.DefaultMaxItems,
 					MaxItemSize:      nvidia.DefaultMaxItemSize,
 					MaxSignatureSize: nvidia.DefaultMaxSignatureSize,
@@ -633,7 +623,7 @@ func TestParseFmpCapsule(t *testing.T) {
 			},
 			limits: nvidia.FmpParseLimits{
 				MaxArtifactSize:  nvidia.DefaultMaxArtifactSize,
-				MaxItems:         1, // allow only 1
+				MaxItems:         1,
 				MaxItemSize:      nvidia.DefaultMaxItemSize,
 				MaxSignatureSize: nvidia.DefaultMaxSignatureSize,
 			},
@@ -664,7 +654,7 @@ func TestParseFmpCapsule(t *testing.T) {
 			limits: nvidia.FmpParseLimits{
 				MaxArtifactSize:  nvidia.DefaultMaxArtifactSize,
 				MaxItems:         nvidia.DefaultMaxItems,
-				MaxItemSize:      10, // very small
+				MaxItemSize:      10,
 				MaxSignatureSize: nvidia.DefaultMaxSignatureSize,
 			},
 			wantErr: true,
@@ -699,7 +689,7 @@ func TestParseFmpCapsule(t *testing.T) {
 				MaxArtifactSize:  nvidia.DefaultMaxArtifactSize,
 				MaxItems:         nvidia.DefaultMaxItems,
 				MaxItemSize:      nvidia.DefaultMaxItemSize,
-				MaxSignatureSize: 5, // less than the 10-byte fixture PKCS#7
+				MaxSignatureSize: 5,
 			},
 			wantErr: true,
 			errKind: nvidia.FmpErrLimit,
@@ -714,7 +704,7 @@ func TestParseFmpCapsule(t *testing.T) {
 				MaxArtifactSize:  nvidia.DefaultMaxArtifactSize,
 				MaxItems:         nvidia.DefaultMaxItems,
 				MaxItemSize:      nvidia.DefaultMaxItemSize,
-				MaxSignatureSize: 10, // exactly the fixture PKCS#7 size
+				MaxSignatureSize: 10,
 			},
 			check: func(t *testing.T, c *nvidia.FmpCapsule) {
 				require.Len(t, c.Items, 1)
@@ -727,7 +717,7 @@ func TestParseFmpCapsule(t *testing.T) {
 			data: func() []byte {
 				return buildValidCapsule(defaultItemParams())
 			},
-			limits: nvidia.FmpParseLimits{}, // all zero
+			limits: nvidia.FmpParseLimits{},
 			check: func(t *testing.T, c *nvidia.FmpCapsule) {
 				require.Len(t, c.Items, 1)
 			},
@@ -738,7 +728,7 @@ func TestParseFmpCapsule(t *testing.T) {
 				return buildValidCapsule(defaultItemParams())
 			},
 			limits: nvidia.FmpParseLimits{
-				MaxArtifactSize:  1 << 40, // exceeds hard bound
+				MaxArtifactSize:  1 << 40,
 				MaxItems:         10000,
 				MaxItemSize:      1 << 40,
 				MaxSignatureSize: 1 << 40,
@@ -752,7 +742,7 @@ func TestParseFmpCapsule(t *testing.T) {
 		{
 			name: "When a capsule has both v1 and v2 items it should handle both correctly",
 			data: func() []byte {
-				p1 := defaultItemParams() // v1, no hardware instance
+				p1 := defaultItemParams()
 				p1.imageIndex = 1
 
 				p2 := defaultItemParams()
@@ -767,11 +757,11 @@ func TestParseFmpCapsule(t *testing.T) {
 			check: func(t *testing.T, c *nvidia.FmpCapsule) {
 				require.Len(t, c.Items, 2)
 
-				// v1 item: no hardware instance
+				require.Equal(t, uint32(1), c.Items[0].ImageHeaderVersion)
 				require.Nil(t, c.Items[0].UpdateHardwareInstance)
 				require.Equal(t, uint8(1), c.Items[0].UpdateImageIndex)
 
-				// v2 item: has hardware instance
+				require.Equal(t, uint32(2), c.Items[1].ImageHeaderVersion)
 				require.NotNil(t, c.Items[1].UpdateHardwareInstance)
 				require.Equal(t, uint64(42), *c.Items[1].UpdateHardwareInstance)
 				require.Equal(t, uint8(2), c.Items[1].UpdateImageIndex)
@@ -799,19 +789,18 @@ func TestParseFmpCapsule(t *testing.T) {
 			},
 		},
 		{
-			name: "When a capsule has payload with extra bytes it should return the full authenticated payload",
+			name: "When a capsule has payload bytes it should return the full opaque authenticated payload",
 			data: func() []byte {
 				p := defaultItemParams()
-				p.payloadExtra = make([]byte, 500)
-				for i := range p.payloadExtra {
-					p.payloadExtra[i] = byte(i % 256)
+				p.payload = make([]byte, 500)
+				for i := range p.payload {
+					p.payload[i] = byte(i % 256)
 				}
 				return buildValidCapsule(p)
 			},
 			check: func(t *testing.T, c *nvidia.FmpCapsule) {
 				require.Len(t, c.Items, 1)
-				// Payload = 4 (version header) + 500 (extra) = 504 bytes.
-				require.Len(t, c.Items[0].AuthenticatedPayload, 504)
+				require.Len(t, c.Items[0].AuthenticatedPayload, 500)
 			},
 		},
 
@@ -878,16 +867,13 @@ func TestParseFmpCapsule(t *testing.T) {
 func TestParseFmpCapsuleArithmeticOverflow(t *testing.T) {
 	t.Run("When UpdateImageSize plus UpdateVendorCodeSize overflows it should reject", func(t *testing.T) {
 		p := defaultItemParams()
-		p.vendorCodeSize = 0xFFFFFFFF // will overflow with any UpdateImageSize
-		// Build manually since buildValidCapsule computes sizes.
+		// Build manually with inflated vendorCodeSize.
 		auth := buildAuthHeader(p.monotonicCount, p.authRevision, p.pkcs7)
-		payload := buildPayload(p.payloadVersion, p.payloadExtra)
-		imageData := append(auth, payload...)
+		imageData := append(auth, p.payload...)
 		updateImageSize := uint32(len(imageData))
 
 		imgHdr := buildImageHeaderV1(p.targetGUID, p.imageIndex, updateImageSize, 0xFFFFFFFF)
 		itemBytes := append(imgHdr, imageData...)
-		// Extend data for the declared vendor code (but limit will catch first).
 		itemBytes = appendZeros(itemBytes, 100) // partial, but limit should trigger first
 
 		fmpFixed := 8 + 1*8
@@ -901,13 +887,12 @@ func TestParseFmpCapsuleArithmeticOverflow(t *testing.T) {
 		_, err := nvidia.ParseFmpCapsule(bytes.NewReader(data), int64(len(data)), nvidia.FmpParseLimits{
 			MaxArtifactSize:  int64(len(data)) + 1000,
 			MaxItems:         256,
-			MaxItemSize:      1 << 40, // very large to not trigger item limit
+			MaxItemSize:      1 << 40,
 			MaxSignatureSize: nvidia.DefaultMaxSignatureSize,
 		})
 		require.Error(t, err)
 		var parseErr *nvidia.FmpParseError
 		require.ErrorAs(t, err, &parseErr)
-		// Either structural (overflow/extends beyond) or limit error.
 		require.True(t, parseErr.Kind == nvidia.FmpErrStructural || parseErr.Kind == nvidia.FmpErrLimit,
 			"expected structural or limit error, got: %v", parseErr)
 	})
