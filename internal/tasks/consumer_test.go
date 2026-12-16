@@ -8,10 +8,8 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
-	checkpointservice "github.com/flightctl/flightctl/internal/service/checkpoint"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
-	"github.com/flightctl/flightctl/internal/service/events"
 	"github.com/flightctl/flightctl/internal/service/firmware"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
 	labelsyncmappingservice "github.com/flightctl/flightctl/internal/service/labelsyncmapping"
@@ -917,52 +915,6 @@ func TestDispatchTasks_DeviceLabelOwnershipFailureSkipsRollout(t *testing.T) {
 	require.ErrorContains(t, err, "selector store unavailable")
 	require.ErrorContains(t, completedErr, "selector store unavailable")
 	mockConsumer.AssertExpectations(t)
-}
-
-func TestDispatchDeviceEndpointBackfill(t *testing.T) {
-	for _, tt := range []struct {
-		name   string
-		reason domain.EventReason
-		fail   bool
-	}{
-		{"When a backfill wake arrives it should read the checkpoint", EventReasonDeviceEndpointBackfillBatch, false},
-		{"When the backfill checkpoint read fails it should retry the delivery", EventReasonDeviceEndpointBackfillBatch, true},
-		{"When a different event arrives it should leave backfill alone", domain.EventReasonResourceUpdated, false},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			cp := checkpointservice.NewMockService(ctrl)
-			publisher := queues.NewMockQueueProducer(ctrl)
-			backfill, err := NewDeviceEndpointBackfill(deviceservice.NewMockService(ctrl), cp, events.NewMockService(ctrl), publisher)
-			require.NoError(t, err)
-			eventSvc := eventservice.NewMockService(ctrl)
-			orgID := uuid.Nil
-			if tt.reason == EventReasonDeviceEndpointBackfillBatch {
-				status := domain.StatusResourceNotFound("Checkpoint", deviceEndpointBackfillKey)
-				if tt.fail {
-					status = domain.StatusInternalServerError("db unavailable")
-					eventSvc.EXPECT().CreateEvent(gomock.Any(), orgID, gomock.Any())
-				}
-				cp.EXPECT().GetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, deviceEndpointBackfillKey).Return(nil, status)
-			}
-			payload, err := json.Marshal(worker_client.EventWithOrgId{OrgId: orgID, Event: createTestEvent(domain.OrganizationKind, tt.reason, "backfill")})
-			require.NoError(t, err)
-			consumer := &MockConsumer{}
-			var completedErr error
-			consumer.On("Complete", mock.Anything, "entry", payload, mock.Anything).
-				Run(func(args mock.Arguments) { completedErr, _ = args.Get(3).(error) }).Return(nil).Once()
-			handler := TaskConsumer{EndpointBackfill: backfill, EventSvc: eventSvc}.dispatch()
-			err = handler(t.Context(), payload, "entry", consumer, logrus.New())
-			if tt.fail {
-				require.ErrorContains(t, err, "db unavailable")
-				require.ErrorContains(t, completedErr, "db unavailable")
-			} else {
-				require.NoError(t, err)
-				require.NoError(t, completedErr)
-			}
-			consumer.AssertExpectations(t)
-		})
-	}
 }
 
 func TestDispatchTasks_WithNilMetrics_InvalidPayload(t *testing.T) {

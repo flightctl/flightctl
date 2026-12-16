@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"testing"
 	"time"
 
@@ -12,173 +11,233 @@ import (
 	checkpointservice "github.com/flightctl/flightctl/internal/service/checkpoint"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/service/events"
-	"github.com/flightctl/flightctl/internal/worker_client"
-	"github.com/flightctl/flightctl/pkg/queues"
+	"github.com/flightctl/flightctl/internal/store"
 	"github.com/google/uuid"
+	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
 
-func TestDeviceEndpointBackfillAdmission(t *testing.T) {
+var backfillTestCutoff = time.Date(2026, 1, 2, 3, 4, 5, 123456000, time.UTC)
+
+func TestRegisterDeviceEndpointBackfillWorker(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
-		missing bool
-		lostCAS bool
-		done    bool
-		wake    bool
+		applied bool
+		status  domain.Status
 	}{
-		{name: "When the scan is new it should persist the cutoff before enqueueing", missing: true, wake: true},
-		{name: "When another worker initialized the scan it should keep its cutoff", missing: true, lostCAS: true, wake: true},
-		{name: "When the scan is incomplete it should enqueue a wake-up", wake: true},
-		{name: "When the scan is complete it should leave the queue alone", done: true},
+		{"When the worker first starts it should record compatibility", true, domain.StatusOK()},
+		{"When the marker already exists startup should succeed", false, domain.StatusOK()},
+		{"When the marker cannot be saved startup should report the error", false, domain.StatusInternalServerError("db unavailable")},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			cp := checkpointservice.NewMockService(ctrl)
-			publisher := queues.NewMockQueueProducer(ctrl)
-			backfill, err := NewDeviceEndpointBackfill(deviceservice.NewMockService(ctrl), cp, events.NewMockService(ctrl), publisher)
-			require.NoError(t, err)
-			cutoff := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-			value := backfillCheckpointJSON(t, deviceEndpointBackfillCheckpoint{Cutoff: cutoff, Complete: tt.done})
-			var calls []any
-			if tt.missing {
-				calls = []any{
-					cp.EXPECT().GetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, deviceEndpointBackfillKey).Return(nil, domain.Status{Code: http.StatusNotFound}),
-					cp.EXPECT().GetDatabaseTime(gomock.Any()).Return(cutoff, domain.StatusOK()),
-					cp.EXPECT().CompareAndSetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, deviceEndpointBackfillKey, []byte(nil), value).Return(!tt.lostCAS, domain.StatusOK()),
-				}
-				if tt.lostCAS {
-					winner := backfillCheckpointJSON(t, deviceEndpointBackfillCheckpoint{Cutoff: cutoff.Add(-time.Second)})
-					calls = append(calls, cp.EXPECT().GetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, deviceEndpointBackfillKey).Return(winner, domain.StatusOK()))
-				}
+			cp := checkpointservice.NewMockService(gomock.NewController(t))
+			cp.EXPECT().CompareAndSetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, deviceEndpointBackfillWorkerKey, nil, []byte("true")).DoAndReturn(
+				func(ctx context.Context, _, _ string, _, _ []byte) (bool, domain.Status) {
+					_, bounded := ctx.Deadline()
+					require.True(t, bounded)
+					return tt.applied, tt.status
+				})
+			err := RegisterDeviceEndpointBackfillWorker(t.Context(), cp)
+			if tt.status == domain.StatusOK() {
+				require.NoError(t, err)
 			} else {
-				calls = append(calls, cp.EXPECT().GetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, deviceEndpointBackfillKey).Return(value, domain.StatusOK()))
+				require.ErrorContains(t, err, "db unavailable")
 			}
-			if tt.wake {
-				calls = append(calls, expectBackfillWake(t, publisher, nil))
-			}
-			gomock.InOrder(calls...)
-			require.NoError(t, backfill.EnqueueIfNeeded(t.Context()))
 		})
 	}
 }
 
-func TestDeviceEndpointBackfillBatch(t *testing.T) {
+func TestDeviceEndpointBackfillCutoff(t *testing.T) {
 	for _, tt := range []struct {
-		name         string
-		count        int
-		accepted     int
-		deliveryErr  bool
-		writeErr     bool
-		lostCAS      bool
-		wakeErr      bool
-		done         bool
-		missing      bool
-		wake         bool
-		budgetTooLow bool
+		name          string
+		compatible    bool
+		schemaErr     error
+		competingInit bool
 	}{
-		{name: "When a full page is delivered it should advance the cursor and enqueue the next page", count: deviceEndpointBackfillPageSize, accepted: deviceEndpointBackfillPageSize, wake: true},
-		{name: "When the last page is delivered it should mark the scan complete", count: 1, accepted: 1},
-		{name: "When the last full page has no successor it should mark the scan complete"},
-		{name: "When delivery fails it should save only the accepted prefix", count: 3, accepted: 1, deliveryErr: true},
-		{name: "When the first delivery fails it should keep the previous cursor", count: 3, deliveryErr: true},
-		{name: "When a stale batch loses the conditional update it should leave continuation to the winner", count: deviceEndpointBackfillPageSize, accepted: deviceEndpointBackfillPageSize, lostCAS: true},
-		{name: "When checkpoint persistence fails it should report the error", count: 1, accepted: 1, writeErr: true},
-		{name: "When continuation enqueue fails it should report the error after recording the cursor", count: deviceEndpointBackfillPageSize, accepted: deviceEndpointBackfillPageSize, wake: true, wakeErr: true},
-		{name: "When the batch has insufficient time to deliver it should preserve the cursor and retry", count: 1, budgetTooLow: true},
-		{name: "When the checkpoint is complete it should ignore a duplicate batch", done: true},
-		{name: "When a wake arrives before admission it should leave the checkpoint alone", missing: true},
+		{name: "When an older worker is still running it should skip admission"},
+		{name: "When the endpoint schema is missing it should skip admission", compatible: true, schemaErr: errors.New("missing endpoint table")},
+		{name: "When the schema and worker are ready it should record the cutoff", compatible: true},
+		{name: "When another org initializes first it should use the winning cutoff", compatible: true, competingInit: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			cp := checkpointservice.NewMockService(ctrl)
 			devices := deviceservice.NewMockService(ctrl)
-			eventSvc := events.NewMockService(ctrl)
-			publisher := queues.NewMockQueueProducer(ctrl)
-			backfill, err := NewDeviceEndpointBackfill(devices, cp, eventSvc, publisher)
-			require.NoError(t, err)
-			cursor := &domain.DeviceKey{OrgID: uuid.Nil, Name: "previous-device"}
-			state := deviceEndpointBackfillCheckpoint{Cutoff: time.Now().UTC(), After: cursor, Complete: tt.done}
-			previous := backfillCheckpointJSON(t, state)
-			status := domain.StatusOK()
-			if tt.missing {
-				status = domain.Status{Code: http.StatusNotFound}
+			orgID := uuid.Nil
+			key := "org/" + orgID.String()
+			missing := domain.StatusResourceNotFound("Checkpoint", "missing")
+			winner := backfillTestCutoff.Add(-time.Second)
+			cutoff := backfillTestCutoff
+			workerStatus := missing
+			if tt.compatible {
+				workerStatus = domain.StatusOK()
 			}
-			cp.EXPECT().GetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, deviceEndpointBackfillKey).Return(previous, status)
-			if !tt.done && !tt.missing {
-				page := make([]domain.DeviceKey, tt.count)
-				for i := range page {
-					page[i] = domain.DeviceKey{OrgID: uuid.New(), Name: "device"}
+			calls := []any{
+				cp.EXPECT().GetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, key).Return(nil, missing),
+				cp.EXPECT().GetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, deviceEndpointBackfillCutoffKey).Return(nil, missing),
+				cp.EXPECT().GetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, deviceEndpointBackfillWorkerKey).Return([]byte("true"), workerStatus),
+			}
+			if tt.compatible && tt.schemaErr == nil {
+				calls = append(calls,
+					cp.EXPECT().GetDatabaseTime(gomock.Any()).Return(cutoff, domain.StatusOK()),
+					cp.EXPECT().CompareAndSetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, deviceEndpointBackfillCutoffKey, nil, marshalBackfillTest(t, cutoff)).Return(!tt.competingInit, domain.StatusOK()))
+				if tt.competingInit {
+					cutoff = winner
+					calls = append(calls, cp.EXPECT().GetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, deviceEndpointBackfillCutoffKey).Return(marshalBackfillTest(t, winner), domain.StatusOK()))
 				}
-				devices.EXPECT().ListDeviceKeysForEndpointBackfill(gomock.Any(), state.Cutoff, state.After, deviceEndpointBackfillPageSize).Return(page, nil)
-				if tt.accepted > 0 {
-					for _, device := range page[:tt.accepted] {
-						expectBackfillRender(t, eventSvc, device, nil)
+				calls = append(calls,
+					devices.EXPECT().ListDevices(gomock.Any(), orgID, backfillTestListParams(cutoff, nil), nil).Return(&domain.DeviceList{}, domain.StatusOK()),
+					cp.EXPECT().CompareAndSetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, key, nil, []byte(`{"complete":true}`)).Return(true, domain.StatusOK()))
+			}
+			gomock.InOrder(calls...)
+			checked := false
+			backfill, err := NewDeviceEndpointBackfill(devices, cp, events.NewMockService(ctrl), func(context.Context) error {
+				checked = true
+				return tt.schemaErr
+			})
+			require.NoError(t, err)
+			err = backfill.RunBatch(t.Context(), orgID)
+			require.ErrorIs(t, err, tt.schemaErr)
+			require.Equal(t, tt.compatible, checked)
+		})
+	}
+}
+
+func TestDeviceEndpointBackfillProgress(t *testing.T) {
+	nextPage := store.BuildContinueString([]string{"delta"}, 12)
+	for _, tt := range []struct {
+		name      string
+		devices   []string
+		next      *string
+		failAt    string
+		wantToken *string
+		writeErr  bool
+		stale     bool
+		completed bool
+	}{
+		{name: "When a page is accepted it should save the list continuation", devices: []string{"alpha", "beta", "gamma"}, next: nextPage, wantToken: nextPage},
+		{name: "When the final page is accepted it should mark the org complete", devices: []string{"alpha"}},
+		{name: "When the remaining devices are gone it should mark the org complete"},
+		{name: "When the second delivery fails it should resume at that device", devices: []string{"alpha", "beta", "gamma"}, next: nextPage, failAt: "beta", wantToken: store.BuildContinueString([]string{"beta"}, 14)},
+		{name: "When the first delivery fails it should keep the prior checkpoint", devices: []string{"alpha"}, failAt: "alpha"},
+		{name: "When persistence fails it should report an error", devices: []string{"alpha"}, writeErr: true},
+		{name: "When a stale tick loses the conditional write it should leave the winner's state alone", devices: []string{"alpha"}, stale: true},
+		{name: "When the org is already complete it should skip the device list", completed: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			cp := checkpointservice.NewMockService(ctrl)
+			devices := deviceservice.NewMockService(ctrl)
+			delivery := events.NewMockService(ctrl)
+			orgID := uuid.New()
+			key := "org/" + orgID.String()
+			prior := store.BuildContinueString([]string{"alpha"}, 15)
+			previous := marshalBackfillTest(t, deviceEndpointBackfillCheckpoint{Continue: prior, Complete: tt.completed})
+			calls := []any{cp.EXPECT().GetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, key).Return(previous, domain.StatusOK())}
+			if !tt.completed {
+				calls = append(calls, cp.EXPECT().GetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, deviceEndpointBackfillCutoffKey).Return(marshalBackfillTest(t, backfillTestCutoff), domain.StatusOK()))
+				page := &domain.DeviceList{Items: lo.Map(tt.devices, func(name string, _ int) domain.Device {
+					return domain.Device{Metadata: domain.ObjectMeta{Name: &name}}
+				})}
+				page.Metadata.Continue = tt.next
+				if tt.next != nil {
+					page.Metadata.RemainingItemCount = lo.ToPtr(int64(12))
+				}
+				calls = append(calls, devices.EXPECT().ListDevices(gomock.Any(), orgID, backfillTestListParams(backfillTestCutoff, prior), nil).Return(page, domain.StatusOK()))
+				for _, name := range tt.devices {
+					calls = append(calls, expectBackfillRender(t, delivery, orgID, name, name == tt.failAt))
+					if name == tt.failAt {
+						break
 					}
-					state.After = &page[tt.accepted-1]
 				}
-				if tt.deliveryErr {
-					expectBackfillRender(t, eventSvc, page[tt.accepted], errors.New("queue unavailable"))
-				}
-				if tt.accepted > 0 || tt.count == 0 {
-					state.Complete = tt.count < deviceEndpointBackfillPageSize && tt.accepted == tt.count
+				if tt.failAt == "" || tt.failAt != tt.devices[0] {
+					next := deviceEndpointBackfillCheckpoint{Continue: tt.wantToken, Complete: tt.wantToken == nil}
 					status := domain.StatusOK()
 					if tt.writeErr {
-						status = domain.StatusInternalServerError("database unavailable")
+						status = domain.StatusInternalServerError("db unavailable")
 					}
-					cp.EXPECT().CompareAndSetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, deviceEndpointBackfillKey, previous, backfillCheckpointJSON(t, state)).Return(!tt.lostCAS && !tt.writeErr, status)
-				}
-				if tt.wake {
-					var err error
-					if tt.wakeErr {
-						err = errors.New("queue unavailable")
-					}
-					expectBackfillWake(t, publisher, err)
+					calls = append(calls, cp.EXPECT().CompareAndSetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, key, previous, marshalBackfillTest(t, next)).Return(!tt.stale && !tt.writeErr, status))
 				}
 			}
-			ctx := t.Context()
-			if tt.budgetTooLow {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, time.Second)
-				defer cancel()
-			}
-			err = backfill.RunBatch(ctx)
-			if tt.deliveryErr || tt.writeErr || tt.wakeErr || tt.budgetTooLow {
-				require.Error(t, err)
-			} else {
+			gomock.InOrder(calls...)
+			backfill, err := NewDeviceEndpointBackfill(devices, cp, delivery, func(context.Context) error {
+				t.Fatal("a stored cutoff or completed org should bypass readiness checks")
+				return nil
+			})
+			require.NoError(t, err)
+			err = backfill.RunBatch(t.Context(), orgID)
+			switch {
+			case tt.failAt != "":
+				require.ErrorContains(t, err, "queue unavailable")
+			case tt.writeErr:
+				require.ErrorContains(t, err, "db unavailable")
+			default:
 				require.NoError(t, err)
 			}
 		})
 	}
 }
 
-func backfillCheckpointJSON(t *testing.T, cp deviceEndpointBackfillCheckpoint) []byte {
+func TestDeviceEndpointBackfillSavesProgressAfterDeliveryDeadline(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	cp := checkpointservice.NewMockService(ctrl)
+	devices := deviceservice.NewMockService(ctrl)
+	delivery := events.NewMockService(ctrl)
+	orgID := uuid.New()
+	key := "org/" + orgID.String()
+	page := &domain.DeviceList{Items: []domain.Device{
+		{Metadata: domain.ObjectMeta{Name: lo.ToPtr("alpha")}},
+		{Metadata: domain.ObjectMeta{Name: lo.ToPtr("beta")}},
+	}}
+	gomock.InOrder(
+		cp.EXPECT().GetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, key).Return(nil, domain.StatusResourceNotFound("Checkpoint", key)),
+		cp.EXPECT().GetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, deviceEndpointBackfillCutoffKey).Return(marshalBackfillTest(t, backfillTestCutoff), domain.StatusOK()),
+		devices.EXPECT().ListDevices(gomock.Any(), orgID, backfillTestListParams(backfillTestCutoff, nil), nil).Return(page, domain.StatusOK()),
+		expectBackfillRender(t, delivery, orgID, "alpha", false),
+		delivery.EXPECT().CreateEventWithRetry(gomock.Any(), orgID, gomock.Any()).DoAndReturn(func(ctx context.Context, _ uuid.UUID, event *domain.Event) error {
+			require.Equal(t, "beta", event.InvolvedObject.Name)
+			<-ctx.Done()
+			return ctx.Err()
+		}),
+		cp.EXPECT().CompareAndSetCheckpoint(gomock.Any(), deviceEndpointBackfillConsumer, key, nil, marshalBackfillTest(t, deviceEndpointBackfillCheckpoint{
+			Continue: store.BuildContinueString([]string{"beta"}, 1),
+		})).DoAndReturn(func(ctx context.Context, _, _ string, _, _ []byte) (bool, domain.Status) {
+			require.NoError(t, ctx.Err(), "checkpoint write retains its own time budget")
+			return true, domain.StatusOK()
+		}),
+	)
+	backfill, err := NewDeviceEndpointBackfill(devices, cp, delivery, func(context.Context) error { return nil })
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), deviceEndpointBackfillSaveReserve+500*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, backfill.RunBatch(ctx, orgID), context.DeadlineExceeded)
+}
+
+func backfillTestListParams(cutoff time.Time, cursor *string) domain.ListDevicesParams {
+	return domain.ListDevicesParams{Continue: cursor, Limit: lo.ToPtr(int32(100)), FieldSelector: lo.ToPtr("metadata.creationTimestamp<=" + cutoff.Format(time.RFC3339Nano))}
+}
+
+func marshalBackfillTest(t *testing.T, value any) []byte {
 	t.Helper()
-	data, err := json.Marshal(cp)
+	data, err := json.Marshal(value)
 	require.NoError(t, err)
 	return data
 }
 
-func expectBackfillWake(t *testing.T, publisher *queues.MockQueueProducer, publishErr error) *gomock.Call {
+func expectBackfillRender(t *testing.T, svc *events.MockService, orgID uuid.UUID, name string, fail bool) *gomock.Call {
 	t.Helper()
-	return publisher.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, body []byte, _ int64) error {
-		var work worker_client.EventWithOrgId
-		require.NoError(t, json.Unmarshal(body, &work))
-		require.Equal(t, EventReasonDeviceEndpointBackfillBatch, work.Event.Reason)
-		return publishErr
-	})
-}
-
-func expectBackfillRender(t *testing.T, eventSvc *events.MockService, device domain.DeviceKey, publishErr error) {
-	t.Helper()
-	eventSvc.EXPECT().CreateEventWithRetry(gomock.Any(), device.OrgID, gomock.Any()).DoAndReturn(func(_ context.Context, _ uuid.UUID, event *domain.Event) error {
+	return svc.EXPECT().CreateEventWithRetry(gomock.Any(), orgID, gomock.Any()).DoAndReturn(func(_ context.Context, _ uuid.UUID, event *domain.Event) error {
 		require.Equal(t, domain.EventReasonDependencyChangeDetected, event.Reason)
 		require.Equal(t, domain.DeviceKind, event.InvolvedObject.Kind)
-		require.Equal(t, device.Name, event.InvolvedObject.Name)
+		require.Equal(t, name, event.InvolvedObject.Name)
 		details, err := event.Details.AsDependencyChangeDetectedDetails()
 		require.NoError(t, err)
 		require.Equal(t, deviceEndpointBackfillResourceKey, details.ResourceKey)
 		require.Empty(t, details.Fingerprint)
-		return publishErr
+		if fail {
+			return errors.New("queue unavailable")
+		}
+		return nil
 	})
 }

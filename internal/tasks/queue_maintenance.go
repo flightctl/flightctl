@@ -344,11 +344,6 @@ func (t *QueueMaintenanceTask) recoverFromMissingCheckpoint(ctx context.Context,
 		}
 	}
 
-	// Scan wake-ups live only in Redis, so resume from the durable scan checkpoint after queue loss.
-	if err := t.resumeEndpointBackfill(ctx); err != nil {
-		return fmt.Errorf("resume device endpoint backfill: %w", err)
-	}
-
 	// Set Redis checkpoint to zero to initialize the system
 	if err := t.queuesProvider.SetCheckpointTimestamp(ctx, time.Time{}); err != nil {
 		return fmt.Errorf("failed to initialize Redis checkpoint: %w", err)
@@ -356,19 +351,6 @@ func (t *QueueMaintenanceTask) recoverFromMissingCheckpoint(ctx context.Context,
 
 	log.Info("Checkpoint recovery completed successfully")
 	return nil
-}
-
-func (t *QueueMaintenanceTask) resumeEndpointBackfill(ctx context.Context) error {
-	pending, err := deviceEndpointBackfillPending(ctx, t.checkpointSvc)
-	if err != nil || !pending {
-		return err
-	}
-	// The provider owns the shared task-queue publisher.
-	publisher, err := worker_client.QueuePublisher(ctx, t.queuesProvider)
-	if err != nil {
-		return err
-	}
-	return enqueueDeviceEndpointBackfill(ctx, publisher)
 }
 
 // republishEventsSince republishes all events from the database since the given timestamp

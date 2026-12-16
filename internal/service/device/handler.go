@@ -340,10 +340,6 @@ func (h *DeviceServiceHandler) ListDevices(ctx context.Context, orgId uuid.UUID,
 	}
 }
 
-func (h *DeviceServiceHandler) ListDeviceKeysForEndpointBackfill(ctx context.Context, cutoff time.Time, after *domain.DeviceKey, limit int) ([]domain.DeviceKey, error) {
-	return h.deviceStore.ListDeviceKeysForEndpointBackfill(ctx, cutoff, after, limit)
-}
-
 func (h *DeviceServiceHandler) ListConnectivityChangedDevices(ctx context.Context, orgId uuid.UUID, params domain.ListDevicesParams, cutoffTime time.Time) (*domain.DeviceList, domain.Status) {
 	storeParams, status := convertDeviceListParams(params, nil)
 	if status.Code != http.StatusOK {

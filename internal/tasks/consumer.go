@@ -40,7 +40,6 @@ type TaskConsumer struct {
 	TemplateversionSvc   templateversionservice.Service
 	DeviceSvc            deviceservice.Service
 	DeviceEndpointSvc    deviceendpointservice.Service
-	EndpointBackfill     *DeviceEndpointBackfill
 	DependencyrefSvc     dependencyrefservice.Service
 	RepositorySvc        repositoryservice.Service
 	CatalogSvc           catalogservice.Service
@@ -225,17 +224,6 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 			taskName = "encryptionMigration"
 			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
 				return runEncryptionMigrationBatch(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.EncryptionMigrator, d.QueuePublisher, log)
-			})
-			errorMessages = appendErrorMessage(errorMessages, taskName, err)
-		}
-
-		if eventWithOrgId.Event.Reason == EventReasonDeviceEndpointBackfillBatch {
-			taskName = "deviceEndpointBackfill"
-			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
-				if d.EndpointBackfill == nil {
-					return errors.New("device endpoint backfill is not configured")
-				}
-				return d.EndpointBackfill.RunBatch(ctx)
 			})
 			errorMessages = appendErrorMessage(errorMessages, taskName, err)
 		}

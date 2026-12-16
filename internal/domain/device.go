@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	v1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
-	"github.com/google/uuid"
 )
 
 // ========== Resource Types ==========
@@ -14,12 +13,6 @@ type Device = v1beta1.Device
 type DeviceList = v1beta1.DeviceList
 type DeviceSpec = v1beta1.DeviceSpec
 type ConfigResource = v1beta1.ConfigResource
-
-// DeviceKey identifies a device across organizations.
-type DeviceKey struct {
-	OrgID uuid.UUID `json:"orgId"`
-	Name  string    `json:"name"`
-}
 
 const (
 	HttpConfigResourceTypeHttp             = v1beta1.HttpConfigResourceTypeHttp

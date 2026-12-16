@@ -127,6 +127,9 @@ func (s *Server) newEnrollmentService(deviceStore devicestore.Store, csrSvc cert
 }
 
 func (s *Server) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	s.log.Println("Initializing async jobs")
 	publisher, err := worker_client.QueuePublisher(ctx, s.queuesProvider)
 	if err != nil {
@@ -247,18 +250,11 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 
-	checkpoints := checkpointservice.WrapWithTracing(checkpointservice.NewServiceHandler(checkpointStore))
-	endpointBackfill, err := tasks.NewDeviceEndpointBackfill(deviceSvc, checkpoints, eventsSvc, publisher)
-	if err != nil {
-		return err
-	}
-
 	if err = tasks.LaunchConsumers(ctx, s.queuesProvider, tasks.TaskConsumer{
 		FleetSvc:             fleetSvc,
 		TemplateversionSvc:   templateVersionSvc,
 		DeviceSvc:            deviceSvc,
 		DeviceEndpointSvc:    deviceendpointservice.WrapWithTracing(endpointSvc),
-		EndpointBackfill:     endpointBackfill,
 		DependencyrefSvc:     dependencyrefSvc,
 		RepositorySvc:        repositorySvc,
 		CatalogSvc:           catalogSvc,
@@ -287,14 +283,15 @@ func (s *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	checkpoints := checkpointservice.WrapWithTracing(checkpointservice.NewServiceHandler(checkpointStore))
+	if err := tasks.RegisterDeviceEndpointBackfillWorker(ctx, checkpoints); err != nil {
+		return err
+	}
+
 	enqueueCtx, cancelEnqueue := context.WithCancel(ctx)
 	var enqueueWG sync.WaitGroup
-	enqueueWG.Add(3)
+	enqueueWG.Add(2)
 	go func() { defer enqueueWG.Done(); policyRefresh.Run(enqueueCtx) }()
-	go func() {
-		defer enqueueWG.Done()
-		enqueueEndpointBackfillOnStartup(enqueueCtx, endpointStore, endpointBackfill, s.log)
-	}()
 
 	go func() {
 		defer enqueueWG.Done()
@@ -325,27 +322,4 @@ func (s *Server) Run(ctx context.Context) error {
 	enqueueWG.Wait()
 
 	return nil
-}
-
-func enqueueEndpointBackfillOnStartup(ctx context.Context, endpoints *deviceendpoint.Store, backfill *tasks.DeviceEndpointBackfill, log logrus.FieldLogger) {
-	const retryDelay = 5 * time.Second
-	for ctx.Err() == nil {
-		attempt, cancel := context.WithTimeout(ctx, retryDelay)
-		err := endpoints.CheckReady(attempt)
-		if err == nil {
-			err = backfill.EnqueueIfNeeded(attempt)
-		}
-		cancel()
-		if err == nil || ctx.Err() != nil {
-			return
-		}
-		log.WithError(err).Warn("Device endpoint backfill admission failed; retrying")
-		timer := time.NewTimer(retryDelay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-	}
 }

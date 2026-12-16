@@ -254,23 +254,17 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		Expect(passwordOf(d) == password).To(BeTrue(), "published credential should match the current admitted selection")
 	}
 
+	runBackfillTick := func(targetOrg uuid.UUID) {
+		GinkgoHelper()
+		checkpoints := checkpointservice.NewServiceHandler(checkpointstore.NewCheckpointStore(db, log))
+		Expect(tasks.RegisterDeviceEndpointBackfillWorker(ctx, checkpoints)).To(Succeed())
+		backfill, err := tasks.NewDeviceEndpointBackfill(deviceSvc, checkpoints, eventDelivery, index.CheckReady)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(backfill.RunBatch(ctx, targetOrg)).To(Succeed())
+	}
 	backfillEvents := func() []api.Event {
 		GinkgoHelper()
-		var wake api.Event
-		producer := queues.NewMockQueueProducer(ctrl)
-		producer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, body []byte, _ int64) error {
-			var msg worker_client.EventWithOrgId
-			Expect(json.Unmarshal(body, &msg)).To(Succeed())
-			Expect(msg.Event.Reason).To(Equal(tasks.EventReasonDeviceEndpointBackfillBatch))
-			wake = msg.Event
-			return nil
-		})
-		checkpoints := checkpointservice.NewServiceHandler(checkpointstore.NewCheckpointStore(db, log))
-		var err error
-		dispatcher.EndpointBackfill, err = tasks.NewDeviceEndpointBackfill(deviceSvc, checkpoints, eventDelivery, producer)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(dispatcher.EndpointBackfill.EnqueueIfNeeded(ctx)).To(Succeed())
-		dispatch(wake)
+		runBackfillTick(orgID)
 		return listEvents(api.DeviceKind, "", api.EventReasonDependencyChangeDetected)
 	}
 	indexed := func(org uuid.UUID, endpoint string) []string {
@@ -325,6 +319,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 			dispatch(child)
 			verify(child.InvolvedObject.Name, "1", "")
 		}
+		runBackfillTick(otherOrg)
 		otherEvents, err := eventStore.List(ctx, otherOrg, store.ListParams{Limit: 10})
 		Expect(err).NotTo(HaveOccurred())
 		otherBackfill := lo.Filter(otherEvents.Items, func(event api.Event, _ int) bool { return event.Reason == api.EventReasonDependencyChangeDetected })

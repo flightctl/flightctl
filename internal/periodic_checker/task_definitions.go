@@ -60,6 +60,7 @@ const (
 	PeriodicTaskTypeDeltaPrepareDeadline         PeriodicTaskType = "delta-prepare-deadline"
 	PeriodicTaskTypeLabelMappingScan             PeriodicTaskType = "label-sync-mapping-scan"
 	PeriodicTaskTypePackageModeTemplateMigration PeriodicTaskType = "package-mode-fleet-template-migration"
+	PeriodicTaskTypeDeviceEndpointBackfill       PeriodicTaskType = "device-endpoint-backfill"
 )
 
 type PeriodicTaskMetadata struct {
@@ -81,6 +82,7 @@ var periodicTasks = map[PeriodicTaskType]PeriodicTaskMetadata{
 	PeriodicTaskTypeDeltaPrepareDeadline:         {Interval: tasks.DeltaPrepareDeadlinePollingInterval, SystemWide: true},
 	PeriodicTaskTypeLabelMappingScan:             {Interval: config.DefaultLabelMappingScanTaskInterval, SystemWide: false},
 	PeriodicTaskTypePackageModeTemplateMigration: {Interval: config.DefaultPackageModeTemplateMigrationInterval, SystemWide: false},
+	PeriodicTaskTypeDeviceEndpointBackfill:       {Interval: time.Minute, SystemWide: false},
 }
 
 // MergeTasksWithConfig merges configured task intervals with defaults.
@@ -233,6 +235,16 @@ func (e *LabelMappingScanExecutor) Execute(ctx context.Context, _ logrus.FieldLo
 		return
 	}
 	task.Poll(taskCtx, orgID)
+}
+
+type DeviceEndpointBackfillExecutor struct {
+	backfill *tasks.DeviceEndpointBackfill
+}
+
+func (e *DeviceEndpointBackfillExecutor) Execute(ctx context.Context, log logrus.FieldLogger, orgID uuid.UUID) {
+	if err := e.backfill.RunBatch(createTaskContext(ctx, PeriodicTaskTypeDeviceEndpointBackfill), orgID); err != nil {
+		log.WithError(err).WithField("org_id", orgID).Warn("Device endpoint backfill batch could not finish")
+	}
 }
 
 type PackageModeTemplateMigrationExecutor struct {
@@ -472,6 +484,7 @@ func InitializeTaskExecutors(
 	},
 	prepareSvc deltaprepare.Service,
 	tvSvc templateversionservice.Service,
+	endpointBackfill *tasks.DeviceEndpointBackfill,
 ) map[PeriodicTaskType]PeriodicTaskExecutor {
 	executors := map[PeriodicTaskType]PeriodicTaskExecutor{
 		PeriodicTaskTypeRepositoryTester: &RepositoryTesterExecutor{
@@ -497,6 +510,7 @@ func InitializeTaskExecutors(
 			checkpoint: checkpointSvc,
 			config:     cfg,
 		},
+		PeriodicTaskTypeDeviceEndpointBackfill: &DeviceEndpointBackfillExecutor{backfill: endpointBackfill},
 		PeriodicTaskTypePackageModeTemplateMigration: &PackageModeTemplateMigrationExecutor{
 			log:        log.WithField("pkg", "package-mode-fleet-template-migration"),
 			fleetSvc:   fleetSvc,

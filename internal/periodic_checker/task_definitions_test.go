@@ -245,6 +245,13 @@ func TestLabelMappingScanTaskMetadataAndConfiguration(t *testing.T) {
 	require.Equal(t, 15*time.Second, taskConfig.TimeBudget)
 }
 
+func TestDeviceEndpointBackfillIsScheduledPerOrganization(t *testing.T) {
+	meta, ok := MergeTasksWithConfig(nil)[PeriodicTaskTypeDeviceEndpointBackfill]
+	require.True(t, ok)
+	require.False(t, meta.SystemWide)
+	require.Equal(t, time.Minute, meta.Interval)
+}
+
 func TestPackageModeTemplateMigrationTaskMetadataAndConfiguration(t *testing.T) {
 	merged := MergeTasksWithConfig(nil)
 	meta, ok := merged[PeriodicTaskTypePackageModeTemplateMigration]
