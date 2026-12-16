@@ -1893,15 +1893,23 @@ func TestSyncDeviceSpecHoldsFirmwareBeforeUpdate(t *testing.T) {
 
 type acquisitionHoldCoordinator struct {
 	message string
+	target  *v1beta1.Device
 }
 
-func (c acquisitionHoldCoordinator) Reconcile(context.Context) (bool, string) {
+func (c *acquisitionHoldCoordinator) Reconcile(_ context.Context, target *v1beta1.Device) (bool, string) {
+	c.target = target
 	return true, c.message
 }
 
 func TestSyncDeviceSpecStopsAtTheAcquisitionCheckpoint(t *testing.T) {
 	ctrl := gomock.NewController(t)
+	specManager := spec.NewMockManager(ctrl)
 	statusManager := status.NewMockManager(ctrl)
+	current, desired := newVersionedDevice("1"), newVersionedDevice("2")
+	desired.Spec.Firmware = &v1beta1.FirmwareSpec{}
+	specManager.EXPECT().GetDesired(gomock.Any()).Return(desired, false, nil)
+	specManager.EXPECT().Read(spec.Current).Return(current, nil)
+	specManager.EXPECT().SetHeld(desired.Version(), true).Return(nil)
 	statusManager.EXPECT().UpdateCondition(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, condition v1beta1.Condition) error {
 			require.Equal(t, v1beta1.ConditionTypeDeviceUpdating, condition.Type)
@@ -1911,7 +1919,32 @@ func TestSyncDeviceSpecStopsAtTheAcquisitionCheckpoint(t *testing.T) {
 			return nil
 		})
 
-	agent := &Agent{statusManager: statusManager, log: log.NewPrefixLogger("test")}
-	WithFirmwareAcquisition(acquisitionHoldCoordinator{message: "FirmwareLifecycleUnavailable"})(agent)
+	coordinator := &acquisitionHoldCoordinator{message: "FirmwareLifecycleUnavailable"}
+	agent := &Agent{specManager: specManager, statusManager: statusManager, log: log.NewPrefixLogger("test")}
+	WithFirmwareAcquisition(coordinator)(agent)
 	agent.syncDeviceSpec(t.Context())
+	require.Same(t, desired, coordinator.target)
+}
+
+func TestSyncDeviceSpecReconcilesFirmwareWhileTheQueueIsBackingOff(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	specManager := spec.NewMockManager(ctrl)
+	statusManager := status.NewMockManager(ctrl)
+	desired := newVersionedDevice("2")
+	desired.Spec.Firmware = &v1beta1.FirmwareSpec{}
+	specManager.EXPECT().GetDesired(gomock.Any()).Return(nil, true, nil)
+	specManager.EXPECT().Read(spec.Desired).Return(desired, nil)
+	specManager.EXPECT().SetHeld(desired.Version(), true).Return(nil)
+	statusManager.EXPECT().UpdateCondition(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, condition v1beta1.Condition) error {
+			require.Equal(t, "FirmwareAdmissionHeld", condition.Reason)
+			require.Equal(t, "FirmwareLifecycleUnavailable", condition.Message)
+			return nil
+		})
+
+	coordinator := &acquisitionHoldCoordinator{message: "FirmwareLifecycleUnavailable"}
+	agent := &Agent{specManager: specManager, statusManager: statusManager, log: log.NewPrefixLogger("test")}
+	WithFirmwareAcquisition(coordinator)(agent)
+	agent.syncDeviceSpec(t.Context())
+	require.Same(t, desired, coordinator.target)
 }

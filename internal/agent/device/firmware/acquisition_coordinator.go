@@ -18,16 +18,10 @@ import (
 
 const acquisitionAttemptPrefix = "acquisition-"
 
-type acquisitionRenderClient interface {
-	GetAcquisitionRender(context.Context, string) (*api.Device, error)
-}
-
 // AcquisitionCoordinator reconciles the firmware-only prepare path. It returns
 // a hold whenever there is an active acquisition target or retained attempt.
 type AcquisitionCoordinator struct {
-	name       string
 	readiness  *ReadinessManager
-	client     acquisitionRenderClient
 	report     func() *api.FirmwareStatus
 	fetcher    *Fetcher
 	extractor  *Extractor
@@ -35,9 +29,9 @@ type AcquisitionCoordinator struct {
 	pullConfig dependency.PullConfigResolver
 }
 
-func NewAcquisitionCoordinator(name string, readiness *ReadinessManager, client acquisitionRenderClient, report func() *api.FirmwareStatus,
+func NewAcquisitionCoordinator(readiness *ReadinessManager, report func() *api.FirmwareStatus,
 	fetcher *Fetcher, extractor *Extractor, retention *Retention, pullConfig dependency.PullConfigResolver) *AcquisitionCoordinator {
-	return &AcquisitionCoordinator{name: name, readiness: readiness, client: client, report: report,
+	return &AcquisitionCoordinator{readiness: readiness, report: report,
 		fetcher: fetcher, extractor: extractor, retention: retention, pullConfig: pullConfig}
 }
 
@@ -47,9 +41,10 @@ func (c *AcquisitionCoordinator) warnf(format string, args ...any) {
 	}
 }
 
-// Reconcile advances acquisition while leaving the normal lifecycle gate closed.
-// Only fixed diagnostic messages are returned to the device status publisher.
-func (c *AcquisitionCoordinator) Reconcile(ctx context.Context) (hold bool, message string) {
+// Reconcile advances acquisition from the consumed desired spec while leaving
+// the normal lifecycle gate closed. Only fixed diagnostic messages are returned
+// to the device status publisher.
+func (c *AcquisitionCoordinator) Reconcile(ctx context.Context, target *api.Device) (hold bool, message string) {
 	active, err := c.activePin()
 	if err != nil {
 		c.warnf("Firmware acquisition pins are unavailable: %v", err)
@@ -67,19 +62,21 @@ func (c *AcquisitionCoordinator) Reconcile(ctx context.Context) (hold bool, mess
 		if record.Retired {
 			if err := c.retention.Release(active.AttemptID); err != nil {
 				c.warnf("Firmware acquisition retirement for %s is pending: %v", active.AttemptID, err)
-				return c.reconcileWithoutAdmission(ctx, active)
+				return c.reconcileWithoutAdmission(target, active)
 			}
 			active = nil
 		}
 	}
 	ready := c.currentAdmission(ctx)
 	if ready == nil {
-		return c.reconcileWithoutAdmission(ctx, active)
+		return c.reconcileWithoutAdmission(target, active)
 	}
-	target, err := c.freshRender(ctx)
-	if err != nil {
-		c.warnf("Firmware acquisition render is unavailable: %v", err)
-		return active != nil, "FirmwareAcquisitionHeld"
+	if target == nil || target.Spec == nil {
+		if active == nil {
+			return false, ""
+		}
+		c.warnf("Firmware acquisition target is unavailable")
+		return true, "FirmwareAcquisitionHeld"
 	}
 	if target.Spec.Firmware == nil {
 		return c.retireCanceledTarget(active)
@@ -117,17 +114,16 @@ func (c *AcquisitionCoordinator) Reconcile(ctx context.Context) (hold bool, mess
 	}
 }
 
-func (c *AcquisitionCoordinator) reconcileWithoutAdmission(ctx context.Context, active *Pin) (bool, string) {
+func (c *AcquisitionCoordinator) reconcileWithoutAdmission(target *api.Device, active *Pin) (bool, string) {
 	if active == nil {
 		return false, ""
 	}
-	// A full firmware-free render can confirm cancellation on this boot.
-	target, err := c.freshRender(ctx)
-	if err != nil {
-		c.warnf("Firmware acquisition cancellation render is unavailable: %v", err)
+	// The consumed desired spec can confirm cancellation on this boot.
+	if target == nil || target.Spec == nil {
+		c.warnf("Firmware acquisition cancellation target is unavailable")
 		return true, "FirmwareAcquisitionHeld"
 	}
-	if target == nil || target.Spec == nil || target.Spec.Firmware != nil {
+	if target.Spec.Firmware != nil {
 		return true, "FirmwareAcquisitionHeld"
 	}
 	return c.retireCanceledTarget(active)
@@ -168,12 +164,6 @@ func (c *AcquisitionCoordinator) currentAdmission(ctx context.Context) *acquisit
 		return nil
 	}
 	return ready
-}
-
-func (c *AcquisitionCoordinator) freshRender(ctx context.Context) (*api.Device, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	return c.client.GetAcquisitionRender(ctx, c.name)
 }
 
 func (c *AcquisitionCoordinator) activePin() (*Pin, error) {
