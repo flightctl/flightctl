@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/registryseed"
@@ -17,6 +21,12 @@ import (
 )
 
 const testPullAuthRegistry = "registry.redhat.io"
+
+func TestMain(m *testing.M) {
+	if !runInstallationAuthLookupProcess() {
+		os.Exit(m.Run())
+	}
+}
 
 func TestResolveInstallationPullAuth(t *testing.T) {
 	for _, tc := range []struct {
@@ -132,6 +142,48 @@ func TestResolveInstallationPullAuthPodmanFailure(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResolveInstallationPullAuthContinuesAfterHelperTimeout(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux process-group cancellation")
+	}
+	configPath, secretPath, authFile, podmanPath := pullAuthFixture(t)
+	config := `registryCredentials:
+  seed:
+    enabled: true
+    registries: [registry.redhat.io, blocked.example.com, quay.io]
+    source:
+      authFile: /run/secrets/flightctl-installation-pull-auth
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
+	input := fmt.Sprintf(`{"auths":{"registry.redhat.io":{"auth":%q},"quay.io":{"auth":%q}},"credHelpers":{"blocked.example.com":"flightctl-test"}}`,
+		testEncodedAuth("registry:before"), testEncodedAuth("quay:after"))
+	require.NoError(t, os.WriteFile(authFile, []byte(input), 0o600))
+
+	helperDir := t.TempDir()
+	pidFile := filepath.Join(helperDir, "helper.pid")
+	t.Setenv("TEST_HELPER_PID", pidFile)
+	t.Setenv("PATH", helperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	helper := "#!/bin/sh\nset -eu\nread -r registry || [ -n \"$registry\" ]\n[ \"$1\" = get ] && [ \"$registry\" = blocked.example.com ]\nprintf '%s\\n' \"$$\" > \"$TEST_HELPER_PID\"\nexec sleep 30\n"
+	require.NoError(t, os.WriteFile(filepath.Join(helperDir, "docker-credential-flightctl-test"), []byte(helper), 0o700)) //nolint:gosec // The credential helper fixture must be executable.
+
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	cmd := NewResolveInstallationPullAuthCommand(configPath, podmanPath)
+	cmd.SetArgs([]string{})
+	require.NoError(t, cmd.ExecuteContext(ctx))
+	payload, err := os.ReadFile(secretPath)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"auths":{"registry.redhat.io":{"username":"registry","password":"before"},"quay.io":{"username":"quay","password":"after"}}}`, string(payload))
+
+	pid, err := os.ReadFile(pidFile)
+	require.NoError(t, err)
+	statPath := filepath.Join("/proc", strings.TrimSpace(string(pid)), "stat")
+	require.Eventually(t, func() bool {
+		stat, err := os.ReadFile(statPath)
+		return os.IsNotExist(err) || (err == nil && strings.Contains(string(stat), ") Z "))
+	}, 2*time.Second, 20*time.Millisecond, "the timed-out helper must stop")
 }
 
 func TestResolveInstallationPullAuthRejectsEmptyRegistryList(t *testing.T) {
