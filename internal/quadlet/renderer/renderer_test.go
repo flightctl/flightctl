@@ -231,22 +231,28 @@ func TestProcessInstallManifest(t *testing.T) {
 			},
 		},
 		{
-			name: "When rendering the API it should prepare the credential secret before startup",
+			name: "When rendering the services only the worker should prepare and mount the credential secret",
 			setup: func(t *testing.T, _ string, config *RendererConfig) []InstallAction {
+				var actions []InstallAction
 				for _, action := range servicesManifest(config) {
-					if filepath.Base(action.Source) == "flightctl-api.container" {
+					switch filepath.Base(action.Source) {
+					case "flightctl-api.container", "flightctl-worker.container":
 						action.Source = filepath.Join(repositoryRoot(t), action.Source)
-						return []InstallAction{action}
+						actions = append(actions, action)
 					}
 				}
-				t.Fatal("API unit is missing from the install manifest")
-				return nil
+				require.Len(t, actions, 2)
+				return actions
 			},
 			verify: func(t *testing.T, config *RendererConfig) {
-				contents, err := os.ReadFile(filepath.Join(config.QuadletFilesOutputDir, "flightctl-api.container"))
+				api, err := os.ReadFile(filepath.Join(config.QuadletFilesOutputDir, "flightctl-api.container"))
 				require.NoError(t, err)
-				unit := string(contents)
-				render := "--output-file /etc/flightctl/flightctl-api/config.yaml"
+				require.NotContains(t, string(api), "installation-pull-auth")
+
+				worker, err := os.ReadFile(filepath.Join(config.QuadletFilesOutputDir, "flightctl-worker.container"))
+				require.NoError(t, err)
+				unit := string(worker)
+				render := "--output-file /etc/flightctl/flightctl-worker/config.yaml"
 				resolve := "ExecStartPre=/usr/libexec/flightctl/resolve-installation-pull-auth"
 				require.Contains(t, unit, render)
 				require.Contains(t, unit, resolve)

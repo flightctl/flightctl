@@ -17,8 +17,7 @@ import (
 )
 
 const (
-	installationRegistry   = "registry.redhat.io"
-	apiConfigPath          = "/etc/flightctl/flightctl-api/config.yaml"
+	workerConfigPath       = "/etc/flightctl/flightctl-worker/config.yaml"
 	installationAuthSecret = "flightctl-installation-pull-auth"
 	installationAuthPath   = "/run/secrets/" + installationAuthSecret
 )
@@ -27,7 +26,7 @@ func NewResolveInstallationPullAuthCommand(configPath, podmanPath string) *cobra
 	var remove bool
 	cmd := &cobra.Command{
 		Use:          "resolve-installation-pull-auth",
-		Short:        "Prepare the installation registry credential for the API service",
+		Short:        "Prepare installation registry credentials for the worker",
 		Args:         cobra.NoArgs,
 		Hidden:       true,
 		SilenceUsage: true,
@@ -47,9 +46,9 @@ func resolveInstallationPullAuth(ctx context.Context, configPath, podmanPath str
 		return err
 	}
 
-	data, err := os.ReadFile(configPath) //nolint:gosec // The API configuration path is set by the service.
+	data, err := os.ReadFile(configPath) //nolint:gosec // The worker configuration path is set by the service.
 	if err != nil {
-		return fmt.Errorf("read API configuration: %w", err)
+		return fmt.Errorf("read worker configuration: %w", err)
 	}
 	var cfg struct {
 		RegistryCredentials config.RegistryCredentialsConfig `json:"registryCredentials"`
@@ -69,9 +68,17 @@ func resolveInstallationPullAuth(ctx context.Context, configPath, podmanPath str
 		if seed.Source.SecretRef != nil || seed.Source.AuthFile == nil || *seed.Source.AuthFile != installationAuthPath {
 			return errors.New("the configured installation auth file must match the Podman secret mount")
 		}
-		creds, err := authconfig.GetCredentials(&types.SystemContext{AuthFilePath: os.Getenv("REGISTRY_AUTH_FILE")}, installationRegistry)
-		if err == nil && creds.Username != "" && creds.Password != "" {
-			document.Auths[installationRegistry] = authEntry{Username: creds.Username, Password: creds.Password}
+		registries, err := seed.RegistriesToSeed()
+		if err != nil {
+			return err
+		}
+		authContext := &types.SystemContext{AuthFilePath: os.Getenv("REGISTRY_AUTH_FILE")}
+		for _, registry := range registries {
+			creds, err := authconfig.GetCredentials(authContext, registry)
+			// The worker's reader reports unavailable entries when it resolves the secret.
+			if err == nil && creds.Username != "" && creds.Password != "" {
+				document.Auths[registry] = authEntry{Username: creds.Username, Password: creds.Password}
+			}
 		}
 	}
 
