@@ -62,6 +62,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		cfg         *config.Config
 		deviceStore devicestore.Store
 		deviceSvc   deviceservice.Service
+		kv          kvstore.KVStore
 		repoStore   repositorystore.Store
 		repoSvc     repositoryservice.Service
 		eventStore  eventstore.Store
@@ -79,7 +80,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		cfg, name, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() { Expect(testdb.DeleteTestDB(ctx, log, cfg, db, name)).To(Succeed()) })
-		kv, err := kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
+		kv, err = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
 		Expect(err).NotTo(HaveOccurred())
 		if !busReady {
 			provider, err := queues.NewRedisProvider(ctx, log, "oci-reconciliation-bus", redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
@@ -103,7 +104,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		Expect(err).NotTo(HaveOccurred())
 		dispatcher = tasks.TaskConsumer{
 			DeviceSvc: deviceSvc, RepositorySvc: repoSvc, DeviceEndpointSvc: indexSvc,
-			EventSvc: eventservice.NewServiceHandler(eventStore, eventDelivery), EventDelivery: eventDelivery,
+			EventSvc:             eventservice.NewServiceHandler(eventStore, eventDelivery),
 			EnrollmentRequestSvc: enrollmentrequestservice.NewMockService(ctrl),
 			DeviceRenderer:       tasks.NewDeviceRenderLogic(log, deviceSvc, repoSvc, nil, nil, kv, cfg).WithDeviceEndpointRecorder(index),
 		}
@@ -499,7 +500,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		retryRepoSvc := repositoryservice.NewServiceHandler(repoStore, delivery, log)
 		failOnce := &failFirstOCIEndpointLookup{Service: dispatcher.DeviceEndpointSvc}
 		dispatcher.DeviceEndpointSvc = failOnce
-		dispatcher.EventDelivery = delivery
+		dispatcher.DeviceSvc = deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetstore.NewFleetStore(db, log), delivery, kv, "", log)
 		Expect(tasks.LaunchConsumers(workerCtx, provider, dispatcher, 1, 1)).To(Succeed())
 
 		_, status := retryRepoSvc.ReplaceRepository(ctx, orgID, repo, registered(repo, newHost, "team", "password-canary-move", true))

@@ -7,11 +7,30 @@ import (
 	"testing"
 
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/service/events"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
+
+func TestRequestOCIRepositoryReconcile(t *testing.T) {
+	delivery := events.NewMockService(gomock.NewController(t))
+	h := &DeviceServiceHandler{events: delivery}
+	ctx, orgID := context.Background(), uuid.New()
+	publishErr := errors.New("queue unavailable")
+	delivery.EXPECT().CreateEventWithRetry(ctx, orgID, gomock.Any()).DoAndReturn(func(_ context.Context, _ uuid.UUID, event *domain.Event) error {
+		require.Equal(t, domain.EventReasonDependencyChangeDetected, event.Reason)
+		require.Equal(t, domain.ObjectReference{Kind: domain.DeviceKind, Name: "device"}, event.InvolvedObject)
+		details, err := event.Details.AsDependencyChangeDetectedDetails()
+		require.NoError(t, err)
+		require.Equal(t, domain.OCIRepositoryChangeResourceKey, details.ResourceKey)
+		require.Empty(t, details.Fingerprint)
+		return publishErr
+	})
+	require.ErrorIs(t, h.RequestOCIRepositoryReconcile(ctx, orgID, "device"), publishErr)
+}
 
 func prepareTestDeviceForEvents(name string) *domain.Device {
 	status := domain.NewDeviceStatus()

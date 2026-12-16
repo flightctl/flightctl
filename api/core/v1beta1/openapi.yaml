@@ -11035,6 +11035,7 @@ components:
     ResourceUpdatedDetailsUpdatedFields:
       type: string
       enum: [owner, labels, spec, spec.selector, spec.template, status.conditions.EnrollmentHooks, status.firmware]
+      x-enum-varnames: [Owner, Labels, Spec, SpecSelector, SpecTemplate, StatusConditionsEnrollmentHooks, StatusFirmware]
     RepositoryUpdatedDetails:
       description: A Repository specification update affecting an OCI scope.
       allOf:
@@ -11046,6 +11047,7 @@ components:
             detailType:
               type: string
               enum: [RepositoryUpdated]
+              x-enum-varnames: [RepositoryUpdated]
               description: The type of detail for discriminator purposes.
     RepositoryLifecycleDetails:
       description: OCI scope details for a Repository creation or deletion. The event reason identifies the operation.
@@ -11057,6 +11059,7 @@ components:
             detailType:
               type: string
               enum: [RepositoryLifecycle]
+              x-enum-varnames: [RepositoryLifecycle]
               description: The type of detail for discriminator purposes.
     OciRepositoryScopeChange:
       type: object

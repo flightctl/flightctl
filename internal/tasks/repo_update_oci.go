@@ -7,9 +7,8 @@ import (
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/registryconfig"
-	"github.com/flightctl/flightctl/internal/service/common"
+	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	deviceendpointservice "github.com/flightctl/flightctl/internal/service/deviceendpoint"
-	"github.com/flightctl/flightctl/internal/service/events"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -25,7 +24,11 @@ func repositoryOCIChangeEndpoints(event domain.Event, log logrus.FieldLogger) []
 	switch event.Reason {
 	case domain.EventReasonResourceCreated, domain.EventReasonResourceDeleted:
 		details, err := event.Details.AsRepositoryLifecycleDetails()
-		if err != nil || details.DetailType != domain.RepositoryLifecycle {
+		if err != nil {
+			log.Warn("Ignoring malformed OCI Repository lifecycle event details")
+			return nil
+		}
+		if details.DetailType != domain.RepositoryLifecycle {
 			return nil
 		}
 		if event.Reason == domain.EventReasonResourceCreated {
@@ -35,7 +38,11 @@ func repositoryOCIChangeEndpoints(event domain.Event, log logrus.FieldLogger) []
 		}
 	case domain.EventReasonResourceUpdated:
 		details, err := event.Details.AsRepositoryUpdatedDetails()
-		if err != nil || details.DetailType != domain.RepositoryUpdated || !slices.Contains(details.UpdatedFields, domain.Spec) {
+		if err != nil {
+			log.Warn("Ignoring malformed OCI Repository update event details")
+			return nil
+		}
+		if details.DetailType != domain.RepositoryUpdated || !slices.Contains(details.UpdatedFields, domain.Spec) {
 			return nil
 		}
 		locations = []string{lo.FromPtr(details.PreviousOCIScope), lo.FromPtr(details.NewOCIScope)}
@@ -60,31 +67,25 @@ func repositoryOCIChangeEndpoints(event domain.Event, log logrus.FieldLogger) []
 	return endpoints
 }
 
-func repositoryOCIUpdate(ctx context.Context, orgID uuid.UUID, endpoints []string, targets deviceendpointservice.Service, delivery events.Service) error {
+func repositoryOCIUpdate(ctx context.Context, orgID uuid.UUID, endpoints []string, targets deviceendpointservice.Service, devices deviceservice.Service) error {
 	for after := ""; ; {
-		page, err := queueOCIRepositoryTargetPage(ctx, orgID, endpoints, after, targets, delivery)
-		if err != nil || len(page) < ociRepositoryTargetPageSize {
-			return err
+		lookupCtx, cancelLookup := context.WithTimeout(ctx, EventProcessingTimeout)
+		page, err := targets.ListOCIDeviceNames(lookupCtx, orgID, endpoints, after, ociRepositoryTargetPageSize)
+		cancelLookup()
+		if err != nil {
+			return fmt.Errorf("list devices for OCI Repository change: %w", err)
+		}
+		for _, name := range page {
+			deliveryCtx, cancelDelivery := context.WithTimeout(ctx, EventProcessingTimeout)
+			err := devices.RequestOCIRepositoryReconcile(deliveryCtx, orgID, name)
+			cancelDelivery()
+			if err != nil {
+				return fmt.Errorf("request OCI reconciliation for device %q: %w", name, err)
+			}
+		}
+		if len(page) < ociRepositoryTargetPageSize {
+			return nil
 		}
 		after = page[len(page)-1]
 	}
-}
-
-func queueOCIRepositoryTargetPage(ctx context.Context, orgID uuid.UUID, endpoints []string, after string, targets deviceendpointservice.Service, delivery events.Service) ([]string, error) {
-	ctx, cancel := context.WithTimeout(ctx, EventProcessingTimeout)
-	defer cancel()
-	page, err := targets.ListOCIDeviceNames(ctx, orgID, endpoints, after, ociRepositoryTargetPageSize)
-	if err != nil {
-		return nil, fmt.Errorf("list devices for OCI Repository change: %w", err)
-	}
-	for _, name := range page {
-		event := common.GetDependencyChangeDetectedEvent(ctx, domain.DeviceKind, name, domain.OCIRepositoryChangeResourceKey, "")
-		if err := delivery.PersistEvent(ctx, orgID, event); err != nil {
-			return nil, fmt.Errorf("persist OCI render event for device %q: %w", name, err)
-		}
-		if err := delivery.PublishEvent(ctx, orgID, event); err != nil {
-			return nil, fmt.Errorf("publish OCI render event for device %q: %w", name, err)
-		}
-	}
-	return page, nil
 }

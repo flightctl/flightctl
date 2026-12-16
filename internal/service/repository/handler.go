@@ -344,7 +344,7 @@ func (h *ServiceHandler) setOCIScopeDetails(event *domain.Event, update *domain.
 	if event == nil {
 		return false
 	}
-	previous, next := lo.EmptyableToPtr(ociScopeLocation(before)), lo.EmptyableToPtr(ociScopeLocation(after))
+	previous, next := lo.EmptyableToPtr(h.ociScopeLocation(before)), lo.EmptyableToPtr(h.ociScopeLocation(after))
 	if previous == nil && next == nil {
 		return false
 	}
@@ -373,16 +373,26 @@ func (h *ServiceHandler) setOCIScopeDetails(event *domain.Event, update *domain.
 	return true
 }
 
-func ociScopeLocation(repo *domain.Repository) string {
+func (h *ServiceHandler) ociScopeLocation(repo *domain.Repository) string {
 	if repo == nil {
 		return ""
 	}
+	kind, err := repo.Spec.Discriminator()
+	if err != nil {
+		h.log.WithField("repository", lo.FromPtr(repo.Metadata.Name)).Warn("Unable to read Repository type for OCI change event")
+		return ""
+	}
+	if kind != string(domain.OciRepoSpecTypeOci) {
+		return ""
+	}
 	spec, err := repo.Spec.AsOciRepoSpec()
-	if err != nil || spec.Type != domain.OciRepoSpecTypeOci {
+	if err != nil {
+		h.log.WithField("repository", lo.FromPtr(repo.Metadata.Name)).Warn("Unable to decode OCI Repository spec for change event")
 		return ""
 	}
 	location, err := registryconfig.RepositoryScopeLocation(spec)
 	if err != nil {
+		h.log.WithField("repository", lo.FromPtr(repo.Metadata.Name)).Warn("Invalid OCI Repository scope for change event")
 		return ""
 	}
 	return location

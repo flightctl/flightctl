@@ -255,7 +255,6 @@ func (s *Server) Run(ctx context.Context) error {
 		RepositorySvc:        repositorySvc,
 		CatalogSvc:           catalogSvc,
 		EventSvc:             eventSvc,
-		EventDelivery:        eventsSvc,
 		EnrollmentRequestSvc: enrollmentRequestSvc,
 		CSRService:           csrSvc,
 		NotifySecretsStore:   notifySecretsStore,

@@ -21,7 +21,6 @@ import (
 	deviceendpointservice "github.com/flightctl/flightctl/internal/service/deviceendpoint"
 	enrollmentrequestservice "github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
-	"github.com/flightctl/flightctl/internal/service/events"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
 	labelsyncmappingservice "github.com/flightctl/flightctl/internal/service/labelsyncmapping"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
@@ -45,7 +44,6 @@ type TaskConsumer struct {
 	RepositorySvc        repositoryservice.Service
 	CatalogSvc           catalogservice.Service
 	EventSvc             eventservice.Service
-	EventDelivery        events.Service
 	EnrollmentRequestSvc enrollmentrequestservice.Service
 	CSRService           certificatesigningrequestservice.Service
 	NotifySecretsStore   enrollmenthooknotifysecrets.Store
@@ -185,7 +183,7 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 		if endpoints := repositoryOCIChangeEndpoints(eventWithOrgId.Event, log); len(endpoints) > 0 {
 			taskName = "repositoryOCIUpdate"
 			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
-				return repositoryOCIUpdate(workerCtx, eventWithOrgId.OrgId, endpoints, d.DeviceEndpointSvc, d.EventDelivery)
+				return repositoryOCIUpdate(workerCtx, eventWithOrgId.OrgId, endpoints, d.DeviceEndpointSvc, d.DeviceSvc)
 			})
 			errorMessages = appendErrorMessage(errorMessages, taskName, err)
 		}
