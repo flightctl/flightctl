@@ -83,6 +83,9 @@ func (m *MockDevice) ApplyLabels(ctx context.Context, orgId uuid.UUID, name stri
 func (m *MockDevice) List(ctx context.Context, orgId uuid.UUID, listParams devicestore.DeviceListParams) (*domain.DeviceList, error) {
 	return nil, nil
 }
+func (m *MockDevice) ListDeviceKeysForEndpointBackfill(context.Context, time.Time, *domain.DeviceKey, int) ([]domain.DeviceKey, error) {
+	return nil, nil
+}
 func (m *MockDevice) Count(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, error) {
 	return 0, nil
 }

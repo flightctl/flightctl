@@ -44,6 +44,14 @@ func endSpan(span trace.Span, st domain.Status) {
 	span.End()
 }
 
+func (_d *TracedService) CompareAndSetCheckpoint(ctx context.Context, consumer string, key string, previous []byte, next []byte) (b1 bool, s1 domain.Status) {
+	ctx, span := startSpan(ctx, "CompareAndSetCheckpoint")
+
+	b1, s1 = _d.inner.CompareAndSetCheckpoint(ctx, consumer, key, previous, next)
+	endSpan(span, s1)
+	return b1, s1
+}
+
 func (_d *TracedService) GetCheckpoint(ctx context.Context, consumer string, key string) (ba1 []byte, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "GetCheckpoint")
 

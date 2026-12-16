@@ -225,6 +225,18 @@ func (_d *TracedDeviceService) ListConnectivityChangedDevices(ctx context.Contex
 	return dp1, s1
 }
 
+func (_d *TracedDeviceService) ListDeviceKeysForEndpointBackfill(ctx context.Context, cutoff time.Time, after *domain.DeviceKey, limit int) (da1 []domain.DeviceKey, err error) {
+	ctx, span := startSpan(ctx, "ListDeviceKeysForEndpointBackfill")
+
+	da1, err = _d.inner.ListDeviceKeysForEndpointBackfill(ctx, cutoff, after, limit)
+	st := domain.StatusOK()
+	if err != nil {
+		st = domain.StatusInternalServerError(err.Error())
+	}
+	endSpan(span, st)
+	return da1, err
+}
+
 func (_d *TracedDeviceService) ListDevices(ctx context.Context, orgId uuid.UUID, params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector) (dp1 *domain.DeviceList, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "ListDevices")
 

@@ -49,6 +49,7 @@ func testLogger() logrus.FieldLogger {
 // fakeCheckpoints is an in-memory checkpoint service that records every write,
 // so a test can assert the durable state the next poll would read.
 type fakeCheckpoints struct {
+	checkpointservice.Service
 	values       map[string][]byte
 	writes       int
 	getErr       *domain.Status
