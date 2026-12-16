@@ -49,13 +49,27 @@ func TestActiveUpdateStage(t *testing.T) {
 		{"When ready it should report Staged", "ReadyToUpdate", "1.5.0", "Staged"},
 		{"When applying it should report Applying", "ApplyingUpdate", "1.5.0", "Applying"},
 		{"When a current agent reboots it should report Rebooting", "Rebooting", "1.5.0", "Rebooting"},
-		{"When a legacy agent reboots it should leave the stage unknown", "Rebooting", "1.4.0", ""},
+		{"When an RC agent reboots it should report Rebooting", "Rebooting", "v1.5.0-rc1", "Rebooting"},
+		{"When a legacy agent reboots it should report Rebooting", "Rebooting", "1.4.0", "Rebooting"},
 		{"When rolling back it should report Rolling back", "RollingBack", "1.5.0", "Rolling back"},
 		{"When a reason is unsupported it should leave the stage unknown", "Retrying", "1.5.0", ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, activeUpdateStage(testStageDevice(tc.reason, tc.version)))
+		})
+	}
+}
+
+func TestWhenAgentReportsRebootingItShouldRecordRebootingStageForAnyVersion(t *testing.T) {
+	for _, version := range []string{"v1.5.0-rc1", "1.4.0"} {
+		t.Run(version, func(t *testing.T) {
+			before := testStageDevice("ApplyingUpdate", version)
+			after := testStageDevice("Rebooting", version)
+			update := acceptedUpdateEvent(before, after)
+			require.NotNil(t, update)
+			require.Equal(t, domain.EventReasonDeviceContentUpdating, update.Reason)
+			require.Equal(t, "Update stage: Applying -> Rebooting", update.Details)
 		})
 	}
 }
