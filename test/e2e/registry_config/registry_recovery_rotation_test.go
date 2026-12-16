@@ -124,8 +124,8 @@ var _ = Describe("Repository change recovery", Label(registryLabel, "agent"), fu
 			rotatedA, err := e2e.GetRenderedVersion(device)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(removeGuestImage(harness, imageA.reference())).To(Succeed())
+			Expect(waitForPull(ctx, endpoint.RegistryEndpoint, imageA, since, endpoint.AlternateUsername)).To(Succeed())
 			Expect(harness.WaitForApplicationStatus(deviceID, rotationAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)).To(Succeed())
-			Expect(imageA.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.AlternateUsername, registryHTTPS)).To(Succeed())
 
 			By("Verifying unaffected consumers keep their rendered versions and credentials")
 			Expect(assertRenderedVersionStays(ctx, second, deviceB, baselineB, fanoutQuietWindow)).To(Succeed())
@@ -381,6 +381,22 @@ func caOnlyRepoSpec(endpoint string, ca []byte) v1beta1.OciRepoSpec {
 		CaCrt:                  lo.ToPtr(base64.StdEncoding.EncodeToString(ca)),
 		DevicePullAccess:       lo.ToPtr(true),
 	}
+}
+
+// waitForPull polls the registry log until the fixture's manifest and layer are
+// downloaded by the given principal in the observation window. Agent-reported
+// application status can still show the pre-eviction state, so the registry log
+// is the authoritative signal that a fresh pull happened.
+func waitForPull(ctx context.Context, endpoint auxiliary.RegistryEndpoint, image registryImage, since time.Time, username string) error {
+	var lastErr error
+	err := wait.PollUntilContextTimeout(ctx, util.POLLING, util.DURATION_TIMEOUT, true, func(context.Context) (bool, error) {
+		lastErr = image.checkPull(ctx, endpoint, since, username, registryHTTPS)
+		return lastErr == nil, nil
+	})
+	if err != nil {
+		return fmt.Errorf("wait for pull of %s as %s: %w: %w", image.reference(), username, err, lastErr)
+	}
+	return nil
 }
 
 // removeGuestImage force-removes a cached image so the agent's next reconciliation must pull it again.

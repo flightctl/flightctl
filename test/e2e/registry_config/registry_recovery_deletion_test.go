@@ -97,8 +97,8 @@ var _ = Describe("Repository change recovery", Label(registryLabel, "agent"), fu
 			reselected, err := e2e.GetRenderedVersion(device)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(removeGuestImage(harness, imageA.reference())).To(Succeed())
+			Expect(waitForPull(ctx, endpoint.RegistryEndpoint, imageA, firstDeletion, endpoint.AlternateUsername)).To(Succeed())
 			Expect(harness.WaitForApplicationStatus(deviceID, deletionAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)).To(Succeed())
-			Expect(imageA.checkPull(ctx, endpoint.RegistryEndpoint, firstDeletion, endpoint.AlternateUsername, registryHTTPS)).To(Succeed())
 			Expect(noSuccessfulPullsAs(ctx, endpoint.RegistryEndpoint, exactRepo, firstDeletion, endpoint.Username)).To(Succeed())
 			Expect(assertRenderedVersionStays(ctx, second, deviceB, baselineB, fanoutQuietWindow)).To(Succeed())
 
