@@ -601,6 +601,32 @@ func (c *AcquisitionCoordinator) dispatchAuthentication(
 		CallID:          callID,
 		AuthInputDigest: authInputDigest,
 		ExpectedDigests: expectedDigests,
+		AdmittedPlatform: &admittedPlatform{
+			InstalledBuild:      manifest.InstalledBuild,
+			BoardEvidence:       manifest.BoardEvidence,
+			BoardCompatible:     append([]string{}, manifest.BoardCompatible...),
+			Carrier:             manifest.Carrier,
+			SKU:                 manifest.SKU,
+			VerifierIdentity:    manifest.VerifierIdentity,
+			Mode:                manifest.Mode,
+			QualificationDigest: manifest.QualificationDigest,
+			TrustFingerprint:    manifest.TrustFingerprint,
+		},
+	}
+	// Persist independently approved overlay bindings from the qualified manifest.
+	if len(manifest.OverlayRequirements) > 0 {
+		overlays := make([]ExpectedOverlayBinding, len(manifest.OverlayRequirements))
+		for i, ov := range manifest.OverlayRequirements {
+			overlays[i] = ExpectedOverlayBinding{
+				Name: ov.Name, Component: ov.Component,
+				CapsuleDigest: ov.CapsuleDigest, TargetGUID: ov.TargetGUID,
+				UpdateImageIndex:       ov.UpdateImageIndex,
+				UpdateHardwareInstance: copyHardwareInstance(ov.UpdateHardwareInstance),
+				PayloadRevision:        ov.PayloadRevision, MemberPath: ov.MemberPath,
+				Format: ov.Format, ExpectedDigest: ov.ExpectedDigest,
+			}
+		}
+		exp.ExpectedOverlays = overlays
 	}
 	if err := ValidateAuthExpectation(exp); err != nil {
 		return phaseResult{}, err
@@ -683,6 +709,31 @@ func (c *AcquisitionCoordinator) saveAuthExpectation(attemptID string, exp *Auth
 	}
 	record.AuthExpect = exp
 	return store.save(record)
+}
+
+// LoadAcceptedAuthorization reads the durable phase record for the given
+// attempt and returns the owner-created authorization context. Returns nil
+// if the record has no accepted rev3 auth, no admitted platform pin, or the
+// data is inconsistent. The returned context has private fields only.
+func (c *AcquisitionCoordinator) LoadAcceptedAuthorization(attemptID string) *ExpectedAuthContext {
+	cache, err := c.retention.openCache(false)
+	if err != nil {
+		return nil
+	}
+	defer cache.Close()
+	if cache.firmware == nil {
+		return nil
+	}
+	store := phaseRecordStore{dir: cache.firmware, attemptID: attemptID}
+	return store.LoadAcceptedAuthContext(attemptID)
+}
+
+func copyHardwareInstance(hw *uint64) *uint64 {
+	if hw == nil {
+		return nil
+	}
+	v := *hw
+	return &v
 }
 
 // buildExpectedDigests maps selected capsule file digests to their qualified

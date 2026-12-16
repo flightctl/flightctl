@@ -216,6 +216,98 @@ func validateLoadedAuthState(record *phaseRecord) error {
 	return nil
 }
 
+// buildExpectedAuthContext constructs the owner-created read-only retained pin
+// for revalidation from the validated durable phase record. All values come from
+// the existing trusted validated record, never from the receipt under test or
+// caller-supplied inputs. Returns nil if no auth expectation is retained or the
+// accepted rev3 is not present. The returned context is a defensive copy.
+func (record phaseRecord) buildExpectedAuthContext() *ExpectedAuthContext {
+	if record.AuthExpect == nil || !record.acceptedIdentity.AuthenticatedOperation ||
+		record.Checkpoint == nil || record.Checkpoint.Revision != 3 {
+		return nil
+	}
+	// Require the independent platform pin; legacy records without it cannot
+	// authorize revalidation.
+	pin := record.AuthExpect.AdmittedPlatform
+	if pin == nil || pin.InstalledBuild == "" || pin.VerifierIdentity == "" {
+		return nil
+	}
+
+	// Verify output checkpoint: hash of retained bytes must match output digest.
+	if record.Checkpoint.Digest == "" || policy.Hash(record.Checkpoint.Bytes) != record.Checkpoint.Digest {
+		return nil
+	}
+
+	// Decode and validate receipt from the retained output bytes.
+	receipt, err := decodeAuthReceipt(record.Checkpoint.Bytes)
+	if err != nil {
+		return nil
+	}
+
+	// Cross-check receipt against admitted platform pin (independent evidence).
+	if receipt.InstalledBuild != pin.InstalledBuild ||
+		receipt.VerifierIdentity != pin.VerifierIdentity ||
+		receipt.Mode != pin.Mode {
+		return nil
+	}
+
+	// Defensive copy of the expectation.
+	expCopy := *record.AuthExpect
+	digests := make(map[string]ExpectedPayloadSet, len(record.AuthExpect.ExpectedDigests))
+	for k, v := range record.AuthExpect.ExpectedDigests {
+		payloads := make([]ExpectedPayload, len(v.Payloads))
+		for i, p := range v.Payloads {
+			payloads[i] = p
+			if p.UpdateHardwareInstance != nil {
+				hw := *p.UpdateHardwareInstance
+				payloads[i].UpdateHardwareInstance = &hw
+			}
+		}
+		digests[k] = ExpectedPayloadSet{Payloads: payloads}
+	}
+	expCopy.ExpectedDigests = digests
+	expCopy.AdmittedPlatform = nil // don't leak the mutable original
+
+	// Defensive copy of board compatible.
+	boardCompat := append([]string{}, pin.BoardCompatible...)
+
+	ctx := &ExpectedAuthContext{
+		attemptID:        record.AttemptID,
+		selectionDigest:  record.AuthExpect.SelectionDigest,
+		rev2Digest:       record.AuthExpect.Rev2Digest,
+		callID:           record.acceptedIdentity.CallID,
+		authInputDigest:  record.acceptedIdentity.AuthInputDigest,
+		checkpointDigest: record.Checkpoint.Digest, // OUTPUT rev3 digest
+		installedBuild:   pin.InstalledBuild,       // from independent pin
+		boardEvidence:    pin.BoardEvidence,        // from independent pin
+		boardCompatible:  boardCompat,
+		carrier:          pin.Carrier,
+		sku:              pin.SKU,
+		verifierIdentity: pin.VerifierIdentity, // from independent pin
+		expectation:      &expCopy,
+		receipt:          receipt,
+	}
+	if err := ctx.validate(); err != nil {
+		return nil
+	}
+	return ctx
+}
+
+// LoadAcceptedAuthContext loads the durable phase record for the given attempt
+// and constructs the owner-created authorization context. Returns nil if the
+// record has no accepted rev3 auth or the data is inconsistent. The returned
+// context has private fields; callers use accessor methods only.
+func (s phaseRecordStore) LoadAcceptedAuthContext(attemptID string) *ExpectedAuthContext {
+	if s.attemptID != attemptID {
+		return nil
+	}
+	record, err := s.load()
+	if err != nil {
+		return nil
+	}
+	return record.buildExpectedAuthContext()
+}
+
 func (record phaseRecord) validateAcquisition() error {
 	if state := record.Acquisition; state != nil && (record.Checkpoint == nil || record.Dispatches == 0 ||
 		!validRequestedRepositories(state.Repositories) || !schemaDigestPattern.MatchString(state.SelectionInputDigest) ||
