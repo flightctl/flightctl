@@ -26,6 +26,16 @@ const (
 	// ReasonInsufficientSpace means the cache lacked the free space the
 	// release requires for extraction.
 	ReasonInsufficientSpace Reason = "InsufficientSpace"
+	// ReasonArtifactUnauthenticated means signature verification failed:
+	// malformed structure, untrusted/revoked signer, or denied certificate.
+	// Budget violations use ReasonResourceLimitExceeded instead.
+	ReasonArtifactUnauthenticated Reason = Reason(v1beta1.FirmwareErrorReasonArtifactUnauthenticated)
+	// ReasonArtifactDigestMismatch means the artifact's full-file hash does
+	// not match the authorized desired-state digest.
+	ReasonArtifactDigestMismatch Reason = Reason(v1beta1.FirmwareErrorReasonArtifactDigestMismatch)
+	// ReasonTrustPrerequisiteMissing means the profile's required trust
+	// material, installed-UEFI binding or boot enforcement is absent.
+	ReasonTrustPrerequisiteMissing Reason = Reason(v1beta1.FirmwareErrorReasonTrustPrerequisiteMissing)
 )
 
 var (

@@ -452,6 +452,60 @@ func TestFirmwareStatusValidate(t *testing.T) {
 	}
 }
 
+func TestFirmwareAuthenticationReasonConstants(t *testing.T) {
+	// Verify that the new authentication error reason constants pass firmware
+	// status validation when used correctly (matching the existing validation
+	// rule: exceededBudget must be absent for non-ResourceLimitExceeded reasons).
+	tests := []struct {
+		name   string
+		reason string
+	}{
+		{
+			name:   "When a component error uses ArtifactUnauthenticated it should pass",
+			reason: FirmwareErrorReasonArtifactUnauthenticated,
+		},
+		{
+			name:   "When a component error uses ArtifactDigestMismatch it should pass",
+			reason: FirmwareErrorReasonArtifactDigestMismatch,
+		},
+		{
+			name:   "When a component error uses TrustPrerequisiteMissing it should pass",
+			reason: FirmwareErrorReasonTrustPrerequisiteMissing,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			status := newTestFirmwareStatus(t)
+			status.Components[0].Error = &FirmwareError{
+				Reason:  tt.reason,
+				Message: "test authentication failure",
+			}
+			requireFirmwareErrors(t, status.Validate(), nil)
+		})
+	}
+}
+
+func TestFirmwareAuthenticationReasonBudgetExclusion(t *testing.T) {
+	// Verify that authentication error reasons reject the exceededBudget field.
+	// This is a negative contract test: the validation logic requires
+	// exceededBudget to be absent for non-ResourceLimitExceeded reasons.
+	for _, reason := range []string{
+		FirmwareErrorReasonArtifactUnauthenticated,
+		FirmwareErrorReasonArtifactDigestMismatch,
+		FirmwareErrorReasonTrustPrerequisiteMissing,
+	} {
+		t.Run("When "+reason+" carries an exceeded budget it should be rejected", func(t *testing.T) {
+			status := newTestFirmwareStatus(t)
+			status.Components[0].Error = &FirmwareError{
+				Reason:         reason,
+				Message:        "test failure",
+				ExceededBudget: lo.ToPtr("maxArtifactBytes"),
+			}
+			requireFirmwareErrors(t, status.Validate(), []string{"exceededBudget: Forbidden"})
+		})
+	}
+}
+
 func TestFirmwareStatusValidateExceededBudgetPresence(t *testing.T) {
 	type location struct {
 		name  string
