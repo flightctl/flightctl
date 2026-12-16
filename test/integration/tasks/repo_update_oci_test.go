@@ -17,11 +17,15 @@ import (
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/consts"
+	deltamodel "github.com/flightctl/flightctl/internal/delta_worker/model"
+	deltastore "github.com/flightctl/flightctl/internal/delta_worker/store/deltageneration"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/firmwaretransport"
 	"github.com/flightctl/flightctl/internal/kvstore"
+	"github.com/flightctl/flightctl/internal/oci"
 	"github.com/flightctl/flightctl/internal/rendered"
+	checkpointservice "github.com/flightctl/flightctl/internal/service/checkpoint"
 	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	deviceendpointservice "github.com/flightctl/flightctl/internal/service/deviceendpoint"
@@ -30,10 +34,13 @@ import (
 	"github.com/flightctl/flightctl/internal/service/events"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
 	"github.com/flightctl/flightctl/internal/store"
+	checkpointstore "github.com/flightctl/flightctl/internal/store/checkpoint"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	"github.com/flightctl/flightctl/internal/store/deviceendpoint"
 	eventstore "github.com/flightctl/flightctl/internal/store/event"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
+	"github.com/flightctl/flightctl/internal/store/model"
+	orgstore "github.com/flightctl/flightctl/internal/store/organization"
 	repositorystore "github.com/flightctl/flightctl/internal/store/repository"
 	"github.com/flightctl/flightctl/internal/tasks"
 	"github.com/flightctl/flightctl/internal/worker_client"
@@ -55,20 +62,22 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		third    = "registry.example.test:5002"
 	)
 	var (
-		ctx         context.Context
-		log         *logrus.Logger
-		orgID       uuid.UUID
-		db          *gorm.DB
-		cfg         *config.Config
-		deviceStore devicestore.Store
-		deviceSvc   deviceservice.Service
-		kv          kvstore.KVStore
-		repoStore   repositorystore.Store
-		repoSvc     repositoryservice.Service
-		eventStore  eventstore.Store
-		dispatcher  tasks.TaskConsumer
-		ctrl        *gomock.Controller
-		busReady    bool
+		ctx           context.Context
+		log           *logrus.Logger
+		orgID         uuid.UUID
+		db            *gorm.DB
+		cfg           *config.Config
+		deviceStore   *devicestore.DeviceStore
+		deviceSvc     deviceservice.Service
+		kv            kvstore.KVStore
+		repoStore     repositorystore.Store
+		repoSvc       repositoryservice.Service
+		eventStore    eventstore.Store
+		eventDelivery events.Service
+		index         *deviceendpoint.Store
+		dispatcher    tasks.TaskConsumer
+		ctrl          *gomock.Controller
+		busReady      bool
 	)
 
 	BeforeEach(func() {
@@ -96,10 +105,10 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		ctrl = gomock.NewController(GinkgoT())
 		producer := queues.NewMockQueueProducer(ctrl)
 		producer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().Return(nil)
-		eventDelivery := events.NewServiceHandler(eventStore, worker_client.NewWorkerClient(producer, log), log)
+		eventDelivery = events.NewServiceHandler(eventStore, worker_client.NewWorkerClient(producer, log), log)
 		repoSvc = repositoryservice.NewServiceHandler(repoStore, eventDelivery, log)
 		deviceSvc = deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetstore.NewFleetStore(db, log), eventDelivery, kv, "", log)
-		index := deviceendpoint.NewStore(db)
+		index = deviceendpoint.NewStore(db)
 		indexSvc, err := deviceendpointservice.NewServiceHandler(index)
 		Expect(err).NotTo(HaveOccurred())
 		dispatcher = tasks.TaskConsumer{
@@ -245,6 +254,222 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		Expect(passwordOf(d) == password).To(BeTrue(), "published credential should match the current admitted selection")
 	}
 
+	backfillEvents := func() []api.Event {
+		GinkgoHelper()
+		var wake api.Event
+		producer := queues.NewMockQueueProducer(ctrl)
+		producer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, body []byte, _ int64) error {
+			var msg worker_client.EventWithOrgId
+			Expect(json.Unmarshal(body, &msg)).To(Succeed())
+			Expect(msg.Event.Reason).To(Equal(tasks.EventReasonDeviceEndpointBackfillBatch))
+			wake = msg.Event
+			return nil
+		})
+		checkpoints := checkpointservice.NewServiceHandler(checkpointstore.NewCheckpointStore(db, log))
+		var err error
+		dispatcher.EndpointBackfill, err = tasks.NewDeviceEndpointBackfill(deviceSvc, checkpoints, eventDelivery, producer)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(dispatcher.EndpointBackfill.EnqueueIfNeeded(ctx)).To(Succeed())
+		dispatch(wake)
+		return listEvents(api.DeviceKind, "", api.EventReasonDependencyChangeDetected)
+	}
+	indexed := func(org uuid.UUID, endpoint string) []string {
+		GinkgoHelper()
+		names, err := index.ListDeviceNames(ctx, org, deviceendpoint.OCI, []string{endpoint}, "", 100)
+		Expect(err).NotTo(HaveOccurred())
+		return names
+	}
+
+	It("backfills legacy standalone and fleet devices without publishing and targets them on Repository creation, rotation, and scope movement", func() {
+		const repo, fleet = "registry-access", "fleet"
+		upgraded := dispatcher.DeviceRenderer
+		dispatcher.DeviceRenderer = tasks.NewDeviceRenderLogic(log, deviceSvc, repoSvc, nil, nil, kv, cfg)
+		_, err := fleetstore.NewFleetStore(db, log).Create(ctx, orgID, &api.Fleet{Metadata: api.ObjectMeta{Name: lo.ToPtr(fleet)}})
+		Expect(err).NotTo(HaveOccurred())
+		createDevice("standalone", registry, "team/app", nil)
+		createDevice("fleet-device", registry, "team/app", lo.ToPtr("Fleet/"+fleet))
+		createDevice("new-only", newHost, "team/app", nil)
+		createDevice("other-port", third, "team/app", nil)
+
+		var spec api.DeviceSpec
+		Expect(json.Unmarshal([]byte(`{"applications":[{"name":"app","appType":"container","image":"`+newHost+`/team/app:v1"}]}`), &spec)).To(Succeed())
+		spec.Os = &api.DeviceOsSpec{Image: registry + "/team/os:v1"}
+		status := api.NewDeviceStatus()
+		status.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
+		_, err = deviceStore.Create(ctx, orgID, &api.Device{Metadata: api.ObjectMeta{Name: lo.ToPtr("both")}, Spec: &spec, Status: &status}, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(dispatcher.DeviceRenderer.RenderDevice(ctx, orgID, api.Event{
+			Reason: api.EventReasonResourceCreated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: "both"},
+		})).To(Succeed())
+
+		otherOrg := uuid.New()
+		_, err = orgstore.NewOrganizationStore(db).Create(ctx, &model.Organization{ID: otherOrg, ExternalID: otherOrg.String(), DisplayName: "Other org"})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = deviceStore.Create(ctx, otherOrg, &api.Device{Metadata: api.ObjectMeta{Name: lo.ToPtr("other-org")}, Spec: &spec, Status: &status}, nil)
+		Expect(err).NotTo(HaveOccurred())
+		created := api.Event{Reason: api.EventReasonResourceCreated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: "other-org"}}
+		Expect(dispatcher.DeviceRenderer.RenderDevice(ctx, otherOrg, created)).To(Succeed())
+		generations := map[string]*int64{}
+		for _, name := range []string{"standalone", "fleet-device", "new-only", "other-port", "both"} {
+			verify(name, "1", "")
+			generations[name] = get(name).Metadata.Generation
+		}
+		Expect(indexed(orgID, registry)).To(BeEmpty())
+		Expect(indexed(orgID, newHost)).To(BeEmpty())
+		Expect(indexed(otherOrg, registry)).To(BeEmpty())
+
+		dispatcher.DeviceRenderer = upgraded
+		children := backfillEvents()
+		Expect(lo.Map(children, func(e api.Event, _ int) string { return e.InvolvedObject.Name })).To(ConsistOf("standalone", "fleet-device", "new-only", "other-port", "both"))
+		for _, child := range children {
+			dispatch(child)
+			verify(child.InvolvedObject.Name, "1", "")
+		}
+		otherEvents, err := eventStore.List(ctx, otherOrg, store.ListParams{Limit: 10})
+		Expect(err).NotTo(HaveOccurred())
+		otherBackfill := lo.Filter(otherEvents.Items, func(event api.Event, _ int) bool { return event.Reason == api.EventReasonDependencyChangeDetected })
+		Expect(otherBackfill).To(HaveLen(1))
+		runDeviceTaskEvent(ctx, otherOrg, otherBackfill[0], dispatcher, ctrl)
+		Expect(indexed(orgID, registry)).To(ConsistOf("both", "fleet-device", "standalone"))
+		Expect(indexed(orgID, newHost)).To(ConsistOf("both", "new-only"))
+		Expect(indexed(otherOrg, registry)).To(Equal([]string{"other-org"}))
+
+		createRepo(registered(repo, registry, "team", "password-canary-first", true))
+		for _, child := range fanOut(repo, api.EventReasonResourceCreated, "", registry+"/team", "both", "fleet-device", "standalone") {
+			dispatch(child)
+			verify(child.InvolvedObject.Name, "2", "password-canary-first")
+		}
+		replaceRepo(registered(repo, registry, "team", "password-canary-rotated", true))
+		for _, child := range fanOut(repo, api.EventReasonResourceUpdated, registry+"/team", registry+"/team", "both", "fleet-device", "standalone") {
+			dispatch(child)
+			verify(child.InvolvedObject.Name, "3", "password-canary-rotated")
+		}
+		replaceRepo(registered(repo, newHost, "team", "password-canary-moved", true))
+		for _, child := range fanOut(repo, api.EventReasonResourceUpdated, registry+"/team", newHost+"/team", "both", "fleet-device", "new-only", "standalone") {
+			dispatch(child)
+		}
+		verify("standalone", "4", "")
+		verify("fleet-device", "4", "")
+		verify("new-only", "2", "password-canary-moved")
+		verify("both", "4", "password-canary-moved")
+		verify("other-port", "1", "")
+		other, err := deviceStore.Get(ctx, otherOrg, "other-org")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(other.Version()).To(Equal("1"))
+		Expect(other.Metadata.Generation).To(HaveValue(BeEquivalentTo(1)))
+		for name, generation := range generations {
+			Expect(get(name).Metadata.Generation).To(Equal(generation))
+		}
+	})
+
+	It("discovers the previously published OS delta endpoint without changing the rendered version", func() {
+		const (
+			name      = "delta-consumer"
+			source    = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+			target    = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+			deltaHost = "delta.example.test:5000"
+			image     = registry + "/team/os@" + target
+			deltaRef  = deltaHost + "/team/os@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+		)
+		status := api.NewDeviceStatus()
+		status.Os.ImageDigest = source
+		status.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
+		_, err := deviceStore.Create(ctx, orgID, &api.Device{
+			Metadata: api.ObjectMeta{Name: lo.ToPtr(name)}, Spec: &api.DeviceSpec{Os: &api.DeviceOsSpec{Image: image}}, Status: &status,
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+		deltas := deltastore.NewStore(db, log)
+		_, err = deltas.InsertDeltaGenerations(ctx, []*deltamodel.DeltaGeneration{{
+			OrgID: orgID, ImageRepository: registry + "/team/os", SourceDigest: source, TargetDigest: target,
+			Status: deltamodel.DeltaGenerationSucceeded, DeltaRef: lo.ToPtr(deltaRef), SizeBytes: lo.ToPtr(int64(1024)),
+		}})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = oci.CachedImageDigestPair(ctx, log, kv, orgID, image, source, nil, cfg.EffectiveImageDigestCacheTTL(), nil,
+			func(context.Context, string) (oci.ImageDigestPair, error) {
+				return oci.ImageDigestPair{SourceDigest: source, TargetDigest: target}, nil
+			})
+		Expect(err).NotTo(HaveOccurred())
+		renderer, err := tasks.NewDeviceRenderLogicWithDeltaStore(log, deviceSvc, repoSvc, nil, nil, kv, deltas, cfg)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(renderer.RenderDevice(ctx, orgID, api.Event{
+			Reason: api.EventReasonResourceCreated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: name},
+		})).To(Succeed())
+		original := get(name)
+		Expect(original.Version()).To(Equal("1"))
+		Expect(published(name).Spec.Os.DeltaImage).To(HaveValue(Equal(deltaRef)))
+		Expect(indexed(orgID, deltaHost)).To(BeEmpty())
+		_, err = index.Begin(ctx, orgID, original, deviceendpoint.OCI, []string{third})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(indexed(orgID, third)).To(Equal([]string{name}))
+
+		dispatcher.DeviceRenderer = renderer.WithDeviceEndpointRecorder(index)
+		children := backfillEvents()
+		Expect(children).To(HaveLen(1))
+		dispatch(children[0])
+		Expect(indexed(orgID, registry)).To(Equal([]string{name}))
+		Expect(indexed(orgID, deltaHost)).To(Equal([]string{name}))
+		Expect(indexed(orgID, third)).To(BeEmpty(), "complete discovery prunes stale endpoints without publishing")
+		Expect(published(name).Spec.Os.DeltaImage).To(HaveValue(Equal(deltaRef)))
+		Expect(get(name).Version()).To(Equal(original.Version()))
+		Expect(get(name).Metadata.Generation).To(Equal(original.Metadata.Generation))
+	})
+
+	It("retains known endpoints and last-success output when backfill rendering fails and discovers a corrected device normally", func() {
+		const known, unknown = "known", "unknown"
+		upgraded := dispatcher.DeviceRenderer
+		dispatcher.DeviceRenderer = tasks.NewDeviceRenderLogic(log, deviceSvc, repoSvc, nil, nil, kv, cfg)
+		createDevice(known, registry, "team/app", nil)
+		original := published(known)
+		before := get(known)
+		_, err := index.Begin(ctx, orgID, before, deviceendpoint.OCI, []string{registry})
+		Expect(err).NotTo(HaveOccurred())
+
+		var invalid api.ApplicationProviderSpec
+		Expect(json.Unmarshal([]byte(`{"name":"app","appType":"container","image":{}}`), &invalid)).To(Succeed())
+		broken := *before
+		broken.Spec = &api.DeviceSpec{Os: &api.DeviceOsSpec{Image: newHost + "/team/app:v2"}, Applications: &[]api.ApplicationProviderSpec{invalid}}
+		retry, err := deviceStore.Update(ctx, orgID, before, &broken, nil, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(retry).To(BeFalse())
+		status := api.NewDeviceStatus()
+		status.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
+		_, err = deviceStore.Create(ctx, orgID, &api.Device{
+			Metadata: api.ObjectMeta{Name: lo.ToPtr(unknown)}, Spec: &api.DeviceSpec{Applications: &[]api.ApplicationProviderSpec{invalid}}, Status: &status,
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+		updatedEvent := func(name string) api.Event {
+			return api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: name}}
+		}
+		Expect(dispatcher.DeviceRenderer.RenderDevice(ctx, orgID, updatedEvent(unknown))).To(MatchError("decoding registry image provider"))
+		Expect(get(unknown).Version()).To(BeEmpty())
+		generations := map[string]*int64{known: get(known).Metadata.Generation, unknown: get(unknown).Metadata.Generation}
+
+		dispatcher.DeviceRenderer = upgraded
+		children := backfillEvents()
+		Expect(lo.Map(children, func(e api.Event, _ int) string { return e.InvolvedObject.Name })).To(ConsistOf(known, unknown))
+		for _, child := range children {
+			Expect(upgraded.RenderDevice(ctx, orgID, child)).To(MatchError("decoding registry image provider"))
+			Expect(get(child.InvolvedObject.Name).Metadata.Generation).To(Equal(generations[child.InvolvedObject.Name]))
+		}
+		Expect(indexed(orgID, registry)).To(Equal([]string{known}))
+		Expect(published(known).Spec).To(Equal(original.Spec))
+		Expect(get(known).Version()).To(Equal(original.Version()))
+		Expect(get(unknown).Version()).To(BeEmpty())
+		Expect(indexed(orgID, third)).To(BeEmpty())
+
+		before = get(unknown)
+		corrected := *before
+		corrected.Spec = &api.DeviceSpec{Os: &api.DeviceOsSpec{Image: third + "/team/app:v1"}}
+		retry, err = deviceStore.Update(ctx, orgID, before, &corrected, nil, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(retry).To(BeFalse())
+		generation := get(unknown).Metadata.Generation
+		Expect(upgraded.RenderDevice(ctx, orgID, updatedEvent(unknown))).To(Succeed())
+		Expect(indexed(orgID, third)).To(Equal([]string{unknown}))
+		Expect(get(unknown).Version()).To(Equal("1"))
+		Expect(get(unknown).Metadata.Generation).To(Equal(generation))
+	})
+
 	It("rotates credentials, enables and withdraws scoped access, and reselects a fallback without editing devices", func() {
 		const primary, fallback = "primary", "fallback"
 		createDevice("consumer", registry, "team/app", nil)
@@ -358,7 +583,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		Expect(delivered(device).SpecHash()).NotTo(Equal(firstHash), "a CA-only change must change the delivered hash")
 	})
 
-	It("reconciles a failed first Helm render from its indexed chart path and follows a scope move", func() {
+	It("reconciles a failed first Helm render from its backfilled chart path and follows a scope move", func() {
 		const repo, helm, scoped = "charts", "helm", "team/chart"
 		createRepo(registered("credentials", registry, "", "password-canary-chart", true))
 		bundle := testOCICABundle(1)
@@ -381,10 +606,18 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		status.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
 		_, err := deviceStore.Create(ctx, orgID, &api.Device{Metadata: api.ObjectMeta{Name: lo.ToPtr(helm)}, Spec: &spec, Status: &status}, nil)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(dispatcher.DeviceRenderer.RenderDevice(ctx, orgID, api.Event{
+		legacy := tasks.NewDeviceRenderLogic(log, deviceSvc, repoSvc, nil, nil, kv, cfg)
+		Expect(legacy.RenderDevice(ctx, orgID, api.Event{
 			Reason: api.EventReasonResourceCreated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: helm},
 		})).To(MatchError(ContainSubstring("transport")))
 		Expect(get(helm).Version()).To(BeEmpty())
+		generation := get(helm).Metadata.Generation
+		Expect(indexed(orgID, registry)).To(BeEmpty())
+		children := backfillEvents()
+		Expect(children).To(HaveLen(1))
+		Expect(dispatcher.DeviceRenderer.RenderDevice(ctx, orgID, children[0])).To(MatchError(ContainSubstring("transport")))
+		Expect(get(helm).Version()).To(BeEmpty())
+		Expect(indexed(orgID, registry)).To(Equal([]string{helm}))
 
 		replaceRepo(chartRepo(scoped, false))
 		child := fanOut(repo, api.EventReasonResourceUpdated, registry+"/"+scoped, registry+"/"+scoped, helm)[0]
@@ -403,6 +636,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		resource, err = lo.FromPtr(published(helm).Spec.ConfigResources)[0].AsRegistryConfigResource()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(resource.CaCrt).To(BeNil())
+		Expect(get(helm).Metadata.Generation).To(Equal(generation))
 	})
 
 	It("queues a fleet-held consumer and delivers the rotation on rollout selection", func() {

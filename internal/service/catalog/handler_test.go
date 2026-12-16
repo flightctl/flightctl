@@ -111,6 +111,9 @@ func (f *fakeDeviceStore) ApplyLabels(context.Context, uuid.UUID, string, domain
 func (f *fakeDeviceStore) List(context.Context, uuid.UUID, devicestore.DeviceListParams) (*domain.DeviceList, error) {
 	panic("not implemented")
 }
+func (f *fakeDeviceStore) ListDeviceKeysForEndpointBackfill(context.Context, time.Time, *domain.DeviceKey, int) ([]domain.DeviceKey, error) {
+	panic("not implemented")
+}
 func (f *fakeDeviceStore) Labels(context.Context, uuid.UUID, store.ListParams) (domain.LabelList, error) {
 	panic("not implemented")
 }
