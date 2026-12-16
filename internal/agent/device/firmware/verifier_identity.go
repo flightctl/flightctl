@@ -192,8 +192,11 @@ func ReadVerifierForExec(rw fileio.ReadWriter, mode string) (identity string, me
 
 func readVerifierForExecWith(rw fileio.ReadWriter, mode string, opts verifierOpts) (string, []byte, AuthStagedMember, error) {
 	members, ok := verifierRuntimeMembers[mode]
-	if !ok || len(members) == 0 {
-		return "", nil, AuthStagedMember{}, trustError("unsupported or empty verifier mode")
+	if !ok || len(members) != 1 {
+		// The exec handoff seals and executes exactly one member. A mode with
+		// several members would silently execute only the first, so it fails
+		// closed until the handoff carries an explicit exec target.
+		return "", nil, AuthStagedMember{}, trustError("verifier mode does not have exactly one executable member")
 	}
 	root, err := rw.OpenAnchor("/", fileio.DirOptions{Trusted: true})
 	if err != nil {

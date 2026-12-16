@@ -25,6 +25,15 @@ func validExpectation() *AuthExpectation {
 	}
 }
 
+func validOverlayBinding() ExpectedOverlayBinding {
+	return ExpectedOverlayBinding{
+		Name: "bpmp-dtb", Component: "system", CapsuleDigest: "sha256:capsule1",
+		TargetGUID: "00000000-0000-4000-8000-000000000001", UpdateImageIndex: 1,
+		PayloadRevision: 7, MemberPath: "overlay/bpmp.dtbo", Format: "nvidia-overlay-v1",
+		ExpectedDigest: "sha256:1234",
+	}
+}
+
 func TestValidateAuthExpectation(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -66,6 +75,33 @@ func TestValidateAuthExpectation(t *testing.T) {
 			mutate: func(e *AuthExpectation) {
 				e.ExpectedDigests["sha256:capsule1"] = ExpectedPayloadSet{Payloads: []ExpectedPayload{{Component: "c", TargetGUID: "g"}}}
 			}, wantErr: "BSP version"},
+		{name: "When a payload identity is duplicated it should fail",
+			mutate: func(e *AuthExpectation) {
+				e.ExpectedDigests["sha256:capsule1"] = ExpectedPayloadSet{Payloads: []ExpectedPayload{
+					{Component: "c", TargetGUID: "g", BSPVersion: "v"},
+					{Component: "c", TargetGUID: "g", BSPVersion: "v"},
+				}}
+			}, wantErr: "duplicate payload identity"},
+		{name: "When overlay binding is complete it should pass",
+			mutate: func(e *AuthExpectation) {
+				e.ExpectedOverlays = []ExpectedOverlayBinding{validOverlayBinding()}
+			}},
+		{name: "When overlay binding is incomplete it should fail",
+			mutate: func(e *AuthExpectation) {
+				ov := validOverlayBinding()
+				ov.MemberPath = ""
+				e.ExpectedOverlays = []ExpectedOverlayBinding{ov}
+			}, wantErr: "incomplete binding"},
+		{name: "When overlay name is duplicated it should fail",
+			mutate: func(e *AuthExpectation) {
+				e.ExpectedOverlays = []ExpectedOverlayBinding{validOverlayBinding(), validOverlayBinding()}
+			}, wantErr: "duplicate overlay"},
+		{name: "When overlay references an unselected capsule it should fail",
+			mutate: func(e *AuthExpectation) {
+				ov := validOverlayBinding()
+				ov.CapsuleDigest = "sha256:unselected"
+				e.ExpectedOverlays = []ExpectedOverlayBinding{ov}
+			}, wantErr: "unselected capsule"},
 	}
 
 	for _, tt := range tests {
@@ -143,5 +179,19 @@ func TestValidateAuthReceipt(t *testing.T) {
 			}},
 		}}
 		require.Error(t, ValidateAuthReceipt(wrong, exp))
+	})
+	t.Run("When receipt duplicates one payload and omits another it should fail", func(t *testing.T) {
+		exp := validExpectation()
+		exp.ExpectedDigests["sha256:capsule1"] = ExpectedPayloadSet{Payloads: []ExpectedPayload{
+			{Component: "system", TargetGUID: "guid-a", UpdateImageIndex: 1, UpdateHardwareInstance: &hw, BSPVersion: "36.4.4"},
+			{Component: "system", TargetGUID: "guid-b", UpdateImageIndex: 1, UpdateHardwareInstance: &hw, BSPVersion: "36.4.4"},
+		}}
+		dup := &AuthReceipt{CapsulesByDigest: map[string]ReceiptPayloadSet{
+			"sha256:capsule1": {Payloads: []ReceiptPayload{
+				{Component: "system", TargetGUID: "guid-a", UpdateImageIndex: 1, UpdateHardwareInstance: &hw, BSPVersion: "36.4.4"},
+				{Component: "system", TargetGUID: "guid-a", UpdateImageIndex: 1, UpdateHardwareInstance: &hw, BSPVersion: "36.4.4"},
+			}},
+		}}
+		require.Error(t, ValidateAuthReceipt(dup, exp))
 	})
 }

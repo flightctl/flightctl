@@ -55,73 +55,17 @@ func executeRecordedPhase(ctx context.Context, store phaseRecordStore, approval 
 		}
 	}()
 	id := validation.request.Identity
-	if id.Action != phasePrepare && id.Action != phaseVerify {
-		return phaseResult{}, errors.New("firmware phase is disabled")
+	if err := validatePhaseDispatch(store, id); err != nil {
+		return phaseResult{}, err
 	}
-	if store.attemptID != id.AttemptID {
-		return phaseResult{}, errors.New("firmware runner record is scoped to a different attempt")
-	}
-	record, err := store.load()
+	record, err := prepareRecordedPhase(store, validation, ceiling)
 	if err != nil {
 		return phaseResult{}, err
-	}
-	if record.Retired {
-		return phaseResult{}, errPhaseRetired
-	}
-	if record.Pending != nil {
-		return phaseResult{}, errPhasePending
-	}
-	if record.AttemptID == "" {
-		record.AttemptID = id.AttemptID
-	}
-	if len(record.Accepted) == 0 && len(record.CheckpointRaw) == 0 && validation.request.Checkpoint != nil {
-		record.Checkpoint = validation.request.Checkpoint
-		record.CheckpointRaw, err = json.Marshal(validation.request.Checkpoint)
-		if err != nil {
-			return phaseResult{}, fmt.Errorf("encode initial firmware checkpoint: %w", err)
-		}
-	}
-	if err := checkRecordedPhase(record, validation, ceiling); err != nil {
-		return phaseResult{}, err
-	}
-	if id.AuthenticatedOperation {
-		if err := validateAuthDispatch(record, id); err != nil {
-			return phaseResult{}, err
-		}
-	} else {
-		if err := validation.authorizeAcquisitionContinuation(record); err != nil {
-			return phaseResult{}, err
-		}
 	}
 	if record.Selected != nil {
 		validation.targets = record.Selected.Artifacts
 	}
-	err = approval.WithApprovedRelease(ctx, id.Name, id.Version, id.DescriptorDigest, func(receipt policy.Receipt) error {
-		record.Pending = &id
-		record.Binding = phaseBinding(id)
-		record.Dispatches++
-		record.PendingReceipt = &receipt
-		if id.AuthenticatedOperation {
-			// Persist auth expectation before launch if not already set.
-			// The coordinator must set AuthExpect with the derived expected
-			// set before dispatching via executeRecordedPhase. If absent,
-			// fail closed rather than creating an empty expectation.
-			if record.AuthExpect == nil {
-				return errors.New("authenticated operation requires a pre-set auth expectation")
-			}
-		} else if id.SourceIdentityDigest != "" {
-			record.Acquisition.SourceIdentityDigest = id.SourceIdentityDigest
-			record.Acquisition.GrantDigest = id.GrantDigest
-		}
-		if err := record.checkResultCapacity(validation.limits.MaxResultBytes); err != nil {
-			return err
-		}
-		if err := store.save(record); err != nil {
-			return err
-		}
-		return job.Start(ctx)
-	})
-	if err != nil {
+	if err := dispatchRecordedPhase(ctx, store, approval, job, &record, id, validation); err != nil {
 		return phaseResult{}, err
 	}
 	out, runErr := job.Wait(ctx)
@@ -145,13 +89,97 @@ func executeRecordedPhase(ctx context.Context, store phaseRecordStore, approval 
 			return phaseResult{}, err
 		}
 	}
-	err = approval.WithApprovedRelease(ctx, id.Name, id.Version, id.DescriptorDigest, func(receipt policy.Receipt) error {
-		return commitPhaseResult(store, record, accepted, out.Result, receipt)
-	})
-	if err != nil {
+	if err := commitRecordedPhase(ctx, store, approval, record, accepted, out.Result); err != nil {
 		return phaseResult{}, err
 	}
 	return accepted, nil
+}
+
+// validatePhaseDispatch checks the cheap preconditions that do not require
+// reading the durable runner record.
+func validatePhaseDispatch(store phaseRecordStore, id phaseIdentity) error {
+	if id.Action != phasePrepare && id.Action != phaseVerify {
+		return errors.New("firmware phase is disabled")
+	}
+	if store.attemptID != id.AttemptID {
+		return errors.New("firmware runner record is scoped to a different attempt")
+	}
+	return nil
+}
+
+// prepareRecordedPhase loads and validates the durable runner record, seeding
+// the initial checkpoint and enforcing the auth or acquisition continuation
+// rules for the current identity.
+func prepareRecordedPhase(store phaseRecordStore, validation phaseValidationContext, ceiling int64) (phaseRecord, error) {
+	id := validation.request.Identity
+	record, err := store.load()
+	if err != nil {
+		return phaseRecord{}, err
+	}
+	if record.Retired {
+		return phaseRecord{}, errPhaseRetired
+	}
+	if record.Pending != nil {
+		return phaseRecord{}, errPhasePending
+	}
+	if record.AttemptID == "" {
+		record.AttemptID = id.AttemptID
+	}
+	if len(record.Accepted) == 0 && len(record.CheckpointRaw) == 0 && validation.request.Checkpoint != nil {
+		record.Checkpoint = validation.request.Checkpoint
+		record.CheckpointRaw, err = json.Marshal(validation.request.Checkpoint)
+		if err != nil {
+			return phaseRecord{}, fmt.Errorf("encode initial firmware checkpoint: %w", err)
+		}
+	}
+	if err := checkRecordedPhase(record, validation, ceiling); err != nil {
+		return phaseRecord{}, err
+	}
+	if id.AuthenticatedOperation {
+		if err := validateAuthDispatch(record, id); err != nil {
+			return phaseRecord{}, err
+		}
+	} else if err := validation.authorizeAcquisitionContinuation(record); err != nil {
+		return phaseRecord{}, err
+	}
+	return record, nil
+}
+
+// dispatchRecordedPhase persists the pending dispatch and starts the phase job.
+func dispatchRecordedPhase(ctx context.Context, store phaseRecordStore, approval phaseApproval, job phaseJob, record *phaseRecord, id phaseIdentity, validation phaseValidationContext) error {
+	return approval.WithApprovedRelease(ctx, id.Name, id.Version, id.DescriptorDigest, func(receipt policy.Receipt) error {
+		record.Pending = &id
+		record.Binding = phaseBinding(id)
+		record.Dispatches++
+		record.PendingReceipt = &receipt
+		if id.AuthenticatedOperation {
+			// Persist auth expectation before launch if not already set.
+			// The coordinator must set AuthExpect with the derived expected
+			// set before dispatching via executeRecordedPhase. If absent,
+			// fail closed rather than creating an empty expectation.
+			if record.AuthExpect == nil {
+				return errors.New("authenticated operation requires a pre-set auth expectation")
+			}
+		} else if id.SourceIdentityDigest != "" {
+			record.Acquisition.SourceIdentityDigest = id.SourceIdentityDigest
+			record.Acquisition.GrantDigest = id.GrantDigest
+		}
+		if err := record.checkResultCapacity(validation.limits.MaxResultBytes); err != nil {
+			return err
+		}
+		if err := store.save(*record); err != nil {
+			return err
+		}
+		return job.Start(ctx)
+	})
+}
+
+// commitRecordedPhase persists an accepted phase result under a fresh receipt.
+func commitRecordedPhase(ctx context.Context, store phaseRecordStore, approval phaseApproval, record phaseRecord, accepted phaseResult, wire []byte) error {
+	id := accepted.Identity
+	return approval.WithApprovedRelease(ctx, id.Name, id.Version, id.DescriptorDigest, func(receipt policy.Receipt) error {
+		return commitPhaseResult(store, record, accepted, wire, receipt)
+	})
 }
 
 // recordTerminalPhaseFailure persists a failed result for a phase whose unit

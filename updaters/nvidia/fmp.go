@@ -39,6 +39,10 @@ var efiCertTypePKCS7GUID = [16]byte{
 // winCertTypeEFIGUID is WIN_CERT_TYPE_EFI_GUID (0x0EF1).
 const winCertTypeEFIGUID uint16 = 0x0EF1
 
+// winCertRevision20 is WIN_CERT_REVISION_2_0, the only revision defined for
+// WIN_CERTIFICATE_UEFI_GUID.
+const winCertRevision20 uint16 = 0x0200
+
 // EFI_CAPSULE_HEADER size: 16 (GUID) + 4 (HeaderSize) + 4 (Flags) + 4 (ImageSize).
 const efiCapsuleHeaderSize = 28
 
@@ -502,6 +506,12 @@ func validateItemMeta(r io.ReaderAt, ordinal int, absOff, available int64, limit
 		return nil, &FmpParseError{
 			Kind:    FmpErrStructural,
 			Message: fmt.Sprintf("item %d: wCertificateType 0x%04X is not WIN_CERT_TYPE_EFI_GUID (0x0EF1)", ordinal, wCertType),
+		}
+	}
+	if wRevision != winCertRevision20 {
+		return nil, &FmpParseError{
+			Kind:    FmpErrStructural,
+			Message: fmt.Sprintf("item %d: wRevision 0x%04X is not WIN_CERT_REVISION_2_0 (0x0200)", ordinal, wRevision),
 		}
 	}
 	if certGUID != efiCertTypePKCS7GUID {

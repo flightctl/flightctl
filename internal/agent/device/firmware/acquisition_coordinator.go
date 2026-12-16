@@ -705,7 +705,17 @@ func (c *AcquisitionCoordinator) saveAuthExpectation(attemptID string, exp *Auth
 		return err
 	}
 	if record.AuthExpect != nil {
-		return errors.New("auth expectation already set")
+		// A dispatched authentication must keep its original expectation.
+		if record.Pending != nil || record.acceptedIdentity.AuthenticatedOperation {
+			return errors.New("auth expectation already set for a dispatched authentication")
+		}
+		// An earlier attempt failed before dispatch (for example during trust
+		// staging). The expectation is re-derived deterministically from the
+		// same durable rev2 record, so replacing the undispatched copy is safe
+		// as long as the call identity still matches.
+		if record.AuthExpect.CallID != exp.CallID {
+			return errors.New("auth expectation call identity conflicts with retained expectation")
+		}
 	}
 	record.AuthExpect = exp
 	return store.save(record)

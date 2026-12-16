@@ -188,7 +188,7 @@ func buildValidCapsule(items ...fmpItemParams) []byte {
 		body = append(body, data...)
 	}
 
-	totalSize := uint32(capsuleHeaderSize) + uint32(len(body))
+	totalSize := capsuleHeaderSize + uint32(len(body))
 	capsHdr := buildCapsuleHeader(fmpCapsuleGUID, capsuleHeaderSize, 0x00050000, totalSize)
 
 	return append(capsHdr, body...)
@@ -430,6 +430,17 @@ func TestParseFmpCapsule(t *testing.T) {
 				data := buildValidCapsule(defaultItemParams())
 				// wCertificateType at: capsule(28)+FMP(16)+imgHdr(32)+MonotonicCount(8)+dwLength(4)+wRevision(2)=90.
 				binary.LittleEndian.PutUint16(data[90:92], 0x0000)
+				return data
+			},
+			wantErr: true,
+			errKind: nvidia.FmpErrStructural,
+		},
+		{
+			name: "When wRevision is not WIN_CERT_REVISION_2_0 it should reject with structural error",
+			data: func() []byte {
+				data := buildValidCapsule(defaultItemParams())
+				// wRevision at: capsule(28)+FMP(16)+imgHdr(32)+MonotonicCount(8)+dwLength(4)=88.
+				binary.LittleEndian.PutUint16(data[88:90], 0x0100)
 				return data
 			},
 			wantErr: true,
