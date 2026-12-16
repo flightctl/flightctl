@@ -8,6 +8,9 @@ import (
 )
 
 func main() {
+	if runInstallationAuthLookupProcess() {
+		return
+	}
 	command := NewStandaloneCommand()
 	if err := command.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
