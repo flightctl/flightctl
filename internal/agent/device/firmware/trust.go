@@ -15,6 +15,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
+	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
 )
 
 // ApprovalSource provides bounded read-only access to independently
@@ -81,6 +82,9 @@ type TrustAnchor struct {
 	derBytes    []byte // unexported; for content fingerprint computation
 }
 
+// DERBytes returns the raw DER-encoded certificate bytes for the anchor.
+func (a TrustAnchor) DERBytes() []byte { return a.derBytes }
+
 // CertFingerprint is a SHA-256 fingerprint identifying a denied certificate.
 type CertFingerprint struct {
 	Fingerprint string
@@ -128,15 +132,8 @@ type QualificationBinding struct {
 	OverlayLocators    []QualifiedOverlayLocator `json:"overlayLocators,omitempty"`
 }
 
-// QualifiedTargetMapping is a per-target approved mapping from raw NVIDIA
-// version to BSP version, qualified per target/platform.
-type QualifiedTargetMapping struct {
-	TargetGUID             string  `json:"targetGUID"`
-	UpdateImageIndex       uint8   `json:"updateImageIndex"`
-	UpdateHardwareInstance *uint64 `json:"updateHardwareInstance,omitempty"`
-	RawVersion             uint32  `json:"rawVersion"`
-	BSPVersion             string  `json:"bspVersion"`
-}
+// QualifiedTargetMapping is a type alias for the shared definition.
+type QualifiedTargetMapping = policy.QualifiedTargetMapping
 
 // trustPolicyJSON is the JSON schema for a trust policy file.
 type trustPolicyJSON struct {
@@ -169,17 +166,29 @@ type certFingerprintJSON struct {
 // disabled, replaced or satisfied by policy configuration.
 // Returns TrustPrerequisiteMissing-typed FetchError for missing/invalid policy.
 func LoadTrustPolicy(profile string, rw fileio.ReadWriter) (*TrustPolicy, error) {
-	if profile == "" {
-		return nil, trustError("trust policy profile name is empty")
+	if err := validateTrustProfile(profile); err != nil {
+		return nil, err
 	}
-	if strings.ContainsAny(profile, "/\\") || profile == "." || profile == ".." {
-		return nil, trustError("trust policy profile name contains invalid characters")
-	}
-
 	profileDir := trustBaseDir + "/" + profile
-	policyPath := profileDir + "/" + trustPolicyFile
+	return loadTrustPolicy(profile, func(name string, limit int64) ([]byte, error) {
+		return rw.ReadFileLimited(profileDir+"/"+name, limit)
+	}, func(name string, limit int64) ([]byte, error) {
+		return rw.ReadFileInRoot(profileDir, name, limit)
+	})
+}
 
-	policyData, err := rw.ReadFileLimited(policyPath, trustMaxFileSize)
+func validateTrustProfile(profile string) error {
+	if profile == "" {
+		return trustError("trust policy profile name is empty")
+	}
+	if strings.ContainsAny(profile, "/\\\x00") || profile == "." || profile == ".." {
+		return trustError("trust policy profile name contains invalid characters")
+	}
+	return nil
+}
+
+func loadTrustPolicy(profile string, readPolicy, readAnchor func(string, int64) ([]byte, error)) (*TrustPolicy, error) {
+	policyData, err := readPolicy(trustPolicyFile, trustMaxFileSize)
 	if err != nil {
 		return nil, trustError(fmt.Sprintf("cannot read trust policy for profile %q: %v", profile, err))
 	}
@@ -210,7 +219,7 @@ func LoadTrustPolicy(profile string, rw fileio.ReadWriter) (*TrustPolicy, error)
 	}
 
 	// Load anchor certificates: strict X.509 decode, single cert per file.
-	anchors, err := loadAnchors(raw.FmpAnchors, profileDir, rw)
+	anchors, err := loadAnchors(raw.FmpAnchors, readAnchor)
 	if err != nil {
 		return nil, err
 	}
@@ -270,47 +279,16 @@ const QualificationRecordBudget = "maxQualificationRecordBytes"
 // record read.
 const DefaultMaxQualificationRecordBytes int64 = 64 * 1024
 
-// approvalRecordVersion is the only accepted version of the record format.
+// approvalRecordVersion and approvalEnvelopeJSON are aliases for test compatibility.
 const approvalRecordVersion = 1
 
-// QualifiedOverlayLocator identifies a capsule-contained overlay and its
-// qualified parser/locator for deriving overlay membership and digest from
-// authenticated protected bytes. Task 7 uses this metadata.
-type QualifiedOverlayLocator struct {
-	Component string `json:"component"`
-	Format    string `json:"format"`
-}
-
-// approvalRecordRaw uses pointer fields for presence-aware decode.
-type approvalRecordRaw struct {
-	Version            *int                      `json:"version"`
-	Profile            string                    `json:"profile"`
-	FmpRole            string                    `json:"fmpRole"`
-	InstalledBuild     string                    `json:"installedBuild"`
-	BoardCompatible    []string                  `json:"boardCompatible"`
-	Carrier            string                    `json:"carrier"`
-	SKU                string                    `json:"sku"`
-	AnchorFingerprints []string                  `json:"anchorFingerprints"`
-	VerifierIdentity   string                    `json:"verifierIdentity"`
-	TargetMappings     []targetMappingRaw        `json:"targetMappings"`
-	OverlayLocators    []QualifiedOverlayLocator `json:"overlayLocators,omitempty"`
-}
-
-// targetMappingRaw uses pointer fields so omitted/null is distinguishable
-// from zero for numeric fields.
-type targetMappingRaw struct {
-	TargetGUID             string  `json:"targetGUID"`
-	UpdateImageIndex       *uint8  `json:"updateImageIndex"`
-	UpdateHardwareInstance *uint64 `json:"updateHardwareInstance,omitempty"`
-	RawVersion             *uint32 `json:"rawVersion"`
-	BSPVersion             string  `json:"bspVersion"`
-}
-
-// approvalEnvelopeJSON wraps one or more candidate records.
 type approvalEnvelopeJSON struct {
 	Version    int               `json:"version"`
 	Candidates []json.RawMessage `json:"candidates"`
 }
+
+// QualifiedOverlayLocator aliases the shared type for existing consumers.
+type QualifiedOverlayLocator = policy.QualifiedOverlayLocator
 
 // ValidatedApproval is the result of ValidateApprovalRecord. Contains the
 // decoded binding and the SHA-256 digest of the exact verified input bytes.
@@ -320,13 +298,8 @@ type ValidatedApproval struct {
 	Digest  string // SHA-256 of the exact verified input bytes
 }
 
-// SelectedTarget is a single expected FMP payload identity from the
-// independently qualified selection.
-type SelectedTarget struct {
-	TargetGUID             string
-	UpdateImageIndex       uint8
-	UpdateHardwareInstance *uint64 // nil if not applicable; distinct from zero
-}
+// SelectedTarget is a type alias for the shared definition.
+type SelectedTarget = policy.SelectedTarget
 
 // ApprovalInput carries the independently provisioned approval record source
 // and the trusted pin for validation.
@@ -389,25 +362,42 @@ func (p *TrustPolicy) ValidateApprovalRecord(
 	verifierIdentity string,
 	selectedTargets []SelectedTarget,
 ) (*ValidatedApproval, error) {
-	limit := input.Limit
-	if limit < 0 {
-		return nil, trustError(fmt.Sprintf("negative qualification record limit %d", limit))
-	}
-	if limit == 0 {
-		limit = DefaultMaxQualificationRecordBytes
-	}
 	if input.ExpectedDigest == "" {
 		return nil, trustError("no independent expected digest for approval record")
 	}
 	if input.ExpectedRole == "" {
 		return nil, trustError("no independent expected FMP role for approval record")
 	}
-	if input.Source == nil {
+	rawBytes, err := readTrustSnapshot(input.Source, input.Limit)
+	if err != nil {
+		return nil, err
+	}
+
+	// Pin the ENTIRE input bytes with the independent expected digest.
+	inputDigest := derSHA256(rawBytes)
+	if inputDigest != input.ExpectedDigest {
+		return nil, trustError("approval record digest does not match independent expected digest")
+	}
+
+	return validateApprovalBytes(rawBytes, inputDigest, approvalContext{
+		policy: p, observed: observed, verifierIdentity: verifierIdentity,
+		expectedRole: input.ExpectedRole, selectedTargets: selectedTargets,
+	})
+}
+
+func readTrustSnapshot(source ApprovalSource, limit int64) ([]byte, error) {
+	if limit < 0 {
+		return nil, trustError(fmt.Sprintf("negative qualification record limit %d", limit))
+	}
+	if limit == 0 {
+		limit = DefaultMaxQualificationRecordBytes
+	}
+	if source == nil {
 		return nil, trustError("no independently provisioned qualification record")
 	}
 
 	// Trusted extent from the same open snapshot.
-	extent := input.Source.Size()
+	extent := source.Size()
 	if extent < 0 || extent > limit {
 		return nil, &FetchError{
 			Reason:         ReasonResourceLimitExceeded,
@@ -426,7 +416,7 @@ func (p *TrustPolicy) ValidateApprovalRecord(
 	}
 
 	// Read in bounded chunks through a shared guard.
-	bounded := newBoundedReaderAt(input.Source, extent, limit)
+	bounded := newBoundedReaderAt(source, extent, limit)
 	rawBytes := make([]byte, int(extent))
 	const chunkSize = 32768
 	var total int64
@@ -452,42 +442,48 @@ func (p *TrustPolicy) ValidateApprovalRecord(
 	}
 
 	// Recheck source size after reading — reject if snapshot changed.
-	if input.Source.Size() != extent {
+	if source.Size() != extent {
 		return nil, trustError("approval record source size changed during read")
 	}
 
-	// Pin the ENTIRE input bytes with the independent expected digest.
-	inputDigest := derSHA256(rawBytes)
-	if inputDigest != input.ExpectedDigest {
-		return nil, trustError("approval record digest does not match independent expected digest")
-	}
+	return rawBytes, nil
+}
 
-	// Determine candidates: envelope or single record. No fallback.
-	// strictParseObject inside extractCandidates enforces exact keys,
-	// no duplicates, and null checks at all levels.
-	candidates, err := extractCandidates(rawBytes)
+// validateApprovalBytes only checks an already admitted snapshot's contents.
+// Its caller is responsible for establishing byte provenance and identity.
+// Uses the shared strict pipeline from internal/firmwarepolicy.
+func validateApprovalBytes(rawBytes []byte, inputDigest string, ctx approvalContext) (*ValidatedApproval, error) {
+	// Use the shared ExtractCandidates → DecodeAllCandidates → SelectByContext pipeline.
+	candidates, err := policy.ExtractCandidates(rawBytes)
 	if err != nil {
-		return nil, err
+		return nil, trustError(fmt.Sprintf("approval document: %v", err))
 	}
 
-	// Validate ALL candidates structurally first. Any malformed entry
-	// rejects the entire document — no skipping bad candidates.
-	decodedCandidates, err := decodeAllCandidates(candidates)
+	decodedCandidates, err := policy.DecodeAllCandidates(candidates)
 	if err != nil {
 		return nil, trustError(fmt.Sprintf("malformed candidate in approval document: %v", err))
 	}
 
-	// Context-based candidate selection: count contextual matches.
-	ctx := approvalContext{
-		policy: p, observed: observed, verifierIdentity: verifierIdentity,
-		expectedRole: input.ExpectedRole, selectedTargets: selectedTargets,
-	}
-	matched, err := selectByContext(decodedCandidates, ctx)
-	if err != nil {
-		return nil, err
+	// Build the shared ApprovalContext from the agent-specific approvalContext.
+	pCtx := policy.ApprovalContext{
+		Profile:          ctx.policy.Profile,
+		ExpectedRole:     ctx.expectedRole,
+		InstalledBuild:   ctx.observed.Build,
+		BoardCompatible:  ctx.observed.BoardCompatible,
+		Carrier:          ctx.observed.Carrier,
+		SKU:              ctx.observed.SKU,
+		VerifierIdentity: ctx.verifierIdentity,
+		AnchorFPs:        sortedAnchorFingerprints(ctx.policy.FmpAnchors),
+		SelectedTargets:  ctx.selectedTargets,
+		PolicyGUIDs:      ctx.policy.ResourceGUIDs,
 	}
 
-	targetMappings, err := convertTargetMappings(matched.TargetMappings)
+	matched, err := policy.SelectByContext(decodedCandidates, pCtx)
+	if err != nil {
+		return nil, trustError(fmt.Sprintf("context matching: %v", err))
+	}
+
+	targetMappings, err := policy.ConvertTargetMappings(matched.TargetMappings)
 	if err != nil {
 		return nil, trustError(fmt.Sprintf("target mapping validation: %v", err))
 	}
@@ -508,195 +504,6 @@ func (p *TrustPolicy) ValidateApprovalRecord(
 	return &ValidatedApproval{Binding: binding, Digest: inputDigest}, nil
 }
 
-// unionAllowedKeys is the union of envelope and record top-level keys,
-// used for initial classification without fallback.
-var unionAllowedKeys = func() []string {
-	seen := make(map[string]bool)
-	var keys []string
-	for _, k := range envelopeAllowedKeys {
-		if !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
-		}
-	}
-	for _, k := range recordAllowedKeys {
-		if !seen[k] {
-			seen[k] = true
-			keys = append(keys, k)
-		}
-	}
-	return keys
-}()
-
-// extractCandidates returns the candidate record bytes from rawBytes.
-// Classifies by exact "candidates" key presence after a single root parse.
-// No fallback between paths: malformed envelope is an error, not single-record.
-func extractCandidates(rawBytes []byte) ([][]byte, error) {
-	// Parse root object once with the union key set to determine shape.
-	rootFields, err := strictParseObject(rawBytes, unionAllowedKeys, nil)
-	if err != nil {
-		return nil, trustError(fmt.Sprintf("approval document: %v", err))
-	}
-
-	if rootFields["candidates"] != nil {
-		// Envelope path: re-validate with ONLY envelope keys.
-		if _, err := strictParseObject(rawBytes, envelopeAllowedKeys, nil); err != nil {
-			return nil, trustError(fmt.Sprintf("envelope has record fields: %v", err))
-		}
-
-		// Version as plain int (not json.Number — rejects quoted strings).
-		var version int
-		if v, ok := rootFields["version"]; !ok || string(v) == "null" {
-			return nil, trustError("envelope has no version")
-		} else if err := json.Unmarshal(v, &version); err != nil {
-			return nil, trustError(fmt.Sprintf("envelope version: %v", err))
-		}
-		if version != 1 {
-			return nil, trustError("unsupported envelope version")
-		}
-
-		var candidates []json.RawMessage
-		if err := json.Unmarshal(rootFields["candidates"], &candidates); err != nil {
-			return nil, trustError(fmt.Sprintf("cannot decode candidates array: %v", err))
-		}
-		if len(candidates) == 0 {
-			return nil, trustError("approval envelope has no candidates")
-		}
-		result := make([][]byte, len(candidates))
-		for i, c := range candidates {
-			if err := strictValidateRecordNested([]byte(c)); err != nil {
-				return nil, trustError(fmt.Sprintf("candidate %d: %v", i, err))
-			}
-			result[i] = []byte(c)
-		}
-		return result, nil
-	}
-
-	// Single-record path: re-validate with ONLY record keys.
-	if _, err := strictParseObject(rawBytes, recordAllowedKeys, requiredNonNull); err != nil {
-		return nil, trustError(fmt.Sprintf("approval record: %v", err))
-	}
-	if err := strictValidateRecordNested(rawBytes); err != nil {
-		return nil, trustError(fmt.Sprintf("approval record: %v", err))
-	}
-	return [][]byte{rawBytes}, nil
-}
-
-// decodeAllCandidates strictly decodes every candidate, validates evidence
-// completeness on each, and rejects the entire document if any entry is
-// malformed, unsupported, or has incomplete evidence. This runs BEFORE
-// context matching so an invalid sibling cannot be skipped.
-func decodeAllCandidates(candidates [][]byte) ([]approvalRecordRaw, error) {
-	decoded := make([]approvalRecordRaw, len(candidates))
-	for i, cdata := range candidates {
-		rec, err := strictDecodeRecord(cdata)
-		if err != nil {
-			return nil, fmt.Errorf("candidate %d: %w", i, err)
-		}
-		if err := validateRecordEvidence(rec); err != nil {
-			return nil, fmt.Errorf("candidate %d: %w", i, err)
-		}
-		decoded[i] = *rec
-	}
-	return decoded, nil
-}
-
-// validateRecordEvidence checks that a decoded record has complete, valid
-// evidence. Called on EVERY candidate before context matching.
-func validateRecordEvidence(rec *approvalRecordRaw) error {
-	if strings.TrimSpace(rec.Profile) == "" {
-		return fmt.Errorf("blank profile")
-	}
-	if strings.TrimSpace(rec.FmpRole) == "" {
-		return fmt.Errorf("blank FMP role")
-	}
-	if strings.TrimSpace(rec.InstalledBuild) == "" {
-		return fmt.Errorf("blank installed build")
-	}
-	if strings.TrimSpace(rec.VerifierIdentity) == "" {
-		return fmt.Errorf("blank verifier identity")
-	}
-	if strings.TrimSpace(rec.Carrier) == "" {
-		return fmt.Errorf("blank carrier")
-	}
-	if strings.TrimSpace(rec.SKU) == "" {
-		return fmt.Errorf("blank SKU")
-	}
-	if len(rec.BoardCompatible) == 0 {
-		return fmt.Errorf("no board compatible entries")
-	}
-	for i, bc := range rec.BoardCompatible {
-		if strings.TrimSpace(bc) == "" {
-			return fmt.Errorf("blank board compatible entry %d", i)
-		}
-	}
-	// Anchor fingerprints: nonempty, valid SHA-256, no duplicates.
-	if len(rec.AnchorFingerprints) == 0 {
-		return fmt.Errorf("no anchor fingerprints")
-	}
-	seenAnchors := make(map[string]bool, len(rec.AnchorFingerprints))
-	for _, fp := range rec.AnchorFingerprints {
-		if !isHexSHA256(fp) {
-			return fmt.Errorf("invalid anchor fingerprint %q", fp)
-		}
-		if seenAnchors[fp] {
-			return fmt.Errorf("duplicate anchor fingerprint %q", fp)
-		}
-		seenAnchors[fp] = true
-	}
-	// Target mappings: nonempty, valid, no duplicate identities.
-	if len(rec.TargetMappings) == 0 {
-		return fmt.Errorf("no target mappings")
-	}
-	type tkey struct {
-		guid    string
-		index   uint8
-		hasInst bool
-		inst    uint64
-	}
-	seenTargets := make(map[tkey]bool, len(rec.TargetMappings))
-	for i, tm := range rec.TargetMappings {
-		if strings.TrimSpace(tm.TargetGUID) == "" {
-			return fmt.Errorf("target %d: blank GUID", i)
-		}
-		if tm.UpdateImageIndex == nil {
-			return fmt.Errorf("target %d: missing image index", i)
-		}
-		if tm.RawVersion == nil {
-			return fmt.Errorf("target %d: missing raw version", i)
-		}
-		if strings.TrimSpace(tm.BSPVersion) == "" {
-			return fmt.Errorf("target %d: blank BSP version", i)
-		}
-		k := tkey{guid: tm.TargetGUID, index: *tm.UpdateImageIndex}
-		if tm.UpdateHardwareInstance != nil {
-			k.hasInst = true
-			k.inst = *tm.UpdateHardwareInstance
-		}
-		if seenTargets[k] {
-			return fmt.Errorf("target %d: duplicate identity GUID %q index %d", i, tm.TargetGUID, *tm.UpdateImageIndex)
-		}
-		seenTargets[k] = true
-	}
-	// Overlay locators: optional but if present, nonblank and no duplicates.
-	if len(rec.OverlayLocators) > 0 {
-		seenOverlays := make(map[string]bool, len(rec.OverlayLocators))
-		for i, ol := range rec.OverlayLocators {
-			if strings.TrimSpace(ol.Component) == "" {
-				return fmt.Errorf("overlay %d: blank component", i)
-			}
-			if strings.TrimSpace(ol.Format) == "" {
-				return fmt.Errorf("overlay %d: blank format", i)
-			}
-			if seenOverlays[ol.Component] {
-				return fmt.Errorf("overlay %d: duplicate component %q", i, ol.Component)
-			}
-			seenOverlays[ol.Component] = true
-		}
-	}
-	return nil
-}
-
 type approvalContext struct {
 	policy           *TrustPolicy
 	observed         InstalledIdentityObservation
@@ -705,325 +512,17 @@ type approvalContext struct {
 	selectedTargets  []SelectedTarget
 }
 
-// selectByContext counts contextual matches among structurally valid decoded
-// candidates. Requires exactly one match. Two different-bytes candidates
-// with same context are ambiguous. Two identical candidates are also denied.
-func selectByContext(decoded []approvalRecordRaw, ctx approvalContext) (*approvalRecordRaw, error) {
-	var matches []int
-	for i := range decoded {
-		if matchesContext(&decoded[i], ctx) {
-			matches = append(matches, i)
-		}
-	}
-
-	switch len(matches) {
-	case 0:
-		return nil, trustError("no candidate matches the expected context")
-	case 1:
-		return &decoded[matches[0]], nil
-	default:
-		return nil, trustError(fmt.Sprintf(
-			"%d candidates match the expected context; exactly one required", len(matches)))
-	}
-}
-
-// matchesContext checks if a decoded record matches all context fields.
-// All required fields must be nonblank.
-func matchesContext(rec *approvalRecordRaw, ctx approvalContext) bool {
-	if rec.Profile != ctx.policy.Profile || rec.Profile == "" {
-		return false
-	}
-	if rec.FmpRole != ctx.expectedRole || rec.FmpRole == "" {
-		return false
-	}
-	if rec.InstalledBuild != ctx.observed.Build || rec.InstalledBuild == "" {
-		return false
-	}
-	if len(rec.BoardCompatible) == 0 || !slices.Equal(rec.BoardCompatible, ctx.observed.BoardCompatible) {
-		return false
-	}
-	if rec.Carrier == "" || rec.Carrier != ctx.observed.Carrier {
-		return false
-	}
-	if rec.SKU == "" || rec.SKU != ctx.observed.SKU {
-		return false
-	}
-	if ctx.observed.Carrier == "" || ctx.observed.SKU == "" {
-		return false
-	}
-	if rec.VerifierIdentity == "" || rec.VerifierIdentity != ctx.verifierIdentity {
-		return false
-	}
-	// Anchor fingerprint match.
-	policyFPs := sortedAnchorFingerprints(ctx.policy.FmpAnchors)
-	bindingFPs := make([]string, len(rec.AnchorFingerprints))
-	copy(bindingFPs, rec.AnchorFingerprints)
-	sort.Strings(bindingFPs)
-	if !slices.Equal(policyFPs, bindingFPs) {
-		return false
-	}
-	// Target set equality.
-	tm, err := convertTargetMappings(rec.TargetMappings)
-	if err != nil {
-		return false
-	}
-	if validateTargetSetEquality(tm, ctx.selectedTargets, ctx.policy.ResourceGUIDs) != nil {
-		return false
-	}
-	return true
-}
-
-// strictDecodeRecord decodes a candidate record that has already passed
-// strictValidateRecordNested (exact keys, no duplicates, null checks). Uses
-// presence-aware pointer fields and checks version.
-func strictDecodeRecord(data []byte) (*approvalRecordRaw, error) {
-	var rec approvalRecordRaw
-	if err := json.Unmarshal(data, &rec); err != nil {
-		return nil, fmt.Errorf("cannot decode: %w", err)
-	}
-	if rec.Version == nil || *rec.Version != approvalRecordVersion {
-		return nil, fmt.Errorf("unsupported version")
-	}
-	return &rec, nil
-}
-
-// convertTargetMappings validates presence-aware raw mappings and converts
-// to the typed form. Rejects omitted required numeric fields.
-func convertTargetMappings(raw []targetMappingRaw) ([]QualifiedTargetMapping, error) {
-	if len(raw) == 0 {
-		return nil, fmt.Errorf("no target mappings")
-	}
-	result := make([]QualifiedTargetMapping, len(raw))
-	for i, r := range raw {
-		if r.TargetGUID == "" {
-			return nil, fmt.Errorf("target %d has empty GUID", i)
-		}
-		if r.UpdateImageIndex == nil {
-			return nil, fmt.Errorf("target %d GUID %q has no image index", i, r.TargetGUID)
-		}
-		if r.RawVersion == nil {
-			return nil, fmt.Errorf("target %d GUID %q has no raw version", i, r.TargetGUID)
-		}
-		if r.BSPVersion == "" {
-			return nil, fmt.Errorf("target %d GUID %q has empty BSP version", i, r.TargetGUID)
-		}
-		result[i] = QualifiedTargetMapping{
-			TargetGUID:             r.TargetGUID,
-			UpdateImageIndex:       *r.UpdateImageIndex,
-			UpdateHardwareInstance: r.UpdateHardwareInstance,
-			RawVersion:             *r.RawVersion,
-			BSPVersion:             r.BSPVersion,
-		}
-	}
-	return result, nil
-}
-
-// Allowed key sets derived from struct tags for strict field validation.
+// Local aliases for the key sets used by policy-specific code that stays
+// in this package (validatePolicyNestedKeys).
 var (
-	envelopeAllowedKeys = []string{"version", "candidates"}
-	recordAllowedKeys   = []string{"version", "profile", "fmpRole", "installedBuild",
-		"boardCompatible", "carrier", "sku", "anchorFingerprints", "verifierIdentity",
-		"targetMappings", "overlayLocators"}
-	targetMappingAllowedKeys = []string{"targetGUID", "updateImageIndex",
-		"updateHardwareInstance", "rawVersion", "bspVersion"}
-	overlayLocatorAllowedKeys = []string{"component", "format"}
-	policyAllowedKeys         = []string{"id", "revision", "profile", "installedBuilds",
+	policyAllowedKeys = []string{"id", "revision", "profile", "installedBuilds",
 		"resourceGUIDs", "fmpAnchors", "deniedCerts", "verifierMode"}
 )
 
 // requiredNonNull lists fields that must not be JSON null in a record.
-var requiredNonNull = map[string]bool{
-	"version": true, "profile": true, "fmpRole": true, "installedBuild": true,
-	"boardCompatible": true, "carrier": true, "sku": true,
-	"anchorFingerprints": true, "verifierIdentity": true, "targetMappings": true,
-}
-
-// targetRequiredNonNull lists fields that must not be null in a target mapping.
-var targetRequiredNonNull = map[string]bool{
-	"targetGUID": true, "updateImageIndex": true, "rawVersion": true, "bspVersion": true,
-}
-
-// strictParseObject parses a JSON object from data, enforcing exactly the
-// allowed keys (no unknown, no duplicates) and rejecting null for required
-// fields. Returns the field values as raw JSON.
-func strictParseObject(data []byte, allowedKeys []string, reqNonNull map[string]bool) (map[string]json.RawMessage, error) {
-	allowed := make(map[string]bool, len(allowedKeys))
-	for _, k := range allowedKeys {
-		allowed[k] = true
-	}
-
-	dec := json.NewDecoder(strings.NewReader(string(data)))
-	dec.UseNumber()
-
-	// Expect opening '{'
-	t, err := dec.Token()
-	if err != nil {
-		return nil, fmt.Errorf("expected object start: %w", err)
-	}
-	if delim, ok := t.(json.Delim); !ok || delim != '{' {
-		return nil, fmt.Errorf("expected '{', got %v", t)
-	}
-
-	seen := make(map[string]bool, len(allowedKeys))
-	fields := make(map[string]json.RawMessage, len(allowedKeys))
-
-	for dec.More() {
-		keyTok, err := dec.Token()
-		if err != nil {
-			return nil, fmt.Errorf("reading key: %w", err)
-		}
-		key, ok := keyTok.(string)
-		if !ok {
-			return nil, fmt.Errorf("non-string key")
-		}
-		if !allowed[key] {
-			return nil, fmt.Errorf("unknown field %q", key)
-		}
-		if seen[key] {
-			return nil, fmt.Errorf("duplicate field %q", key)
-		}
-		seen[key] = true
-
-		// Read the value as raw JSON.
-		var raw json.RawMessage
-		if err := dec.Decode(&raw); err != nil {
-			return nil, fmt.Errorf("reading value for %q: %w", key, err)
-		}
-
-		// Check null for required fields.
-		if reqNonNull[key] && string(raw) == "null" {
-			return nil, fmt.Errorf("field %q must not be null", key)
-		}
-
-		fields[key] = raw
-	}
-
-	// Expect closing '}'
-	t, err = dec.Token()
-	if err != nil {
-		return nil, fmt.Errorf("expected object end: %w", err)
-	}
-	if delim, ok := t.(json.Delim); !ok || delim != '}' {
-		return nil, fmt.Errorf("expected '}', got %v", t)
-	}
-
-	// Require EOF after closing brace — reject trailing data.
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, fmt.Errorf("trailing data after object")
-	}
-
-	// Verify all required keys are present and non-null.
-	if reqNonNull != nil {
-		for key := range reqNonNull {
-			if _, ok := fields[key]; !ok {
-				return nil, fmt.Errorf("required field %q is missing", key)
-			}
-		}
-	}
-
-	return fields, nil
-}
-
-// strictValidateTargetMappings validates each target mapping object in the
-// raw JSON array for exact keys and required non-null fields.
-func strictValidateTargetMappings(raw json.RawMessage) error {
-	var items []json.RawMessage
-	if err := json.Unmarshal(raw, &items); err != nil {
-		return fmt.Errorf("targetMappings is not an array: %w", err)
-	}
-	for i, item := range items {
-		if _, err := strictParseObject(item, targetMappingAllowedKeys, targetRequiredNonNull); err != nil {
-			return fmt.Errorf("targetMappings[%d]: %w", i, err)
-		}
-	}
-	return nil
-}
-
-// strictValidateOverlayLocators validates each overlay locator object.
-func strictValidateOverlayLocators(raw json.RawMessage) error {
-	var items []json.RawMessage
-	if err := json.Unmarshal(raw, &items); err != nil {
-		return fmt.Errorf("overlayLocators is not an array: %w", err)
-	}
-	for i, item := range items {
-		if _, err := strictParseObject(item, overlayLocatorAllowedKeys, nil); err != nil {
-			return fmt.Errorf("overlayLocators[%d]: %w", i, err)
-		}
-	}
-	return nil
-}
-
-// strictValidateRecordNested runs strict field validation on a single candidate
-// record's raw bytes: exact keys, no duplicates, null checks for required
-// fields, and recursive validation of nested target/overlay arrays.
-func strictValidateRecordNested(data []byte) error {
-	fields, err := strictParseObject(data, recordAllowedKeys, requiredNonNull)
-	if err != nil {
-		return err
-	}
-	if tm, ok := fields["targetMappings"]; ok {
-		if err := strictValidateTargetMappings(tm); err != nil {
-			return err
-		}
-	}
-	if ol, ok := fields["overlayLocators"]; ok {
-		if err := strictValidateOverlayLocators(ol); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// validateTargetSetEquality requires exact bijection between approved target
-// mappings and selected targets by GUID + image index + hardware instance.
-func validateTargetSetEquality(mappings []QualifiedTargetMapping, selected []SelectedTarget, policyGUIDs []string) error {
-	type targetKey struct {
-		guid     string
-		index    uint8
-		hasInst  bool
-		instance uint64
-	}
-	makeKey := func(guid string, index uint8, inst *uint64) targetKey {
-		k := targetKey{guid: guid, index: index}
-		if inst != nil {
-			k.hasInst = true
-			k.instance = *inst
-		}
-		return k
-	}
-
-	approved := make(map[targetKey]bool, len(mappings))
-	for _, tm := range mappings {
-		if !slices.Contains(policyGUIDs, tm.TargetGUID) {
-			return trustError(fmt.Sprintf("approval target GUID %q not in policy expected GUIDs", tm.TargetGUID))
-		}
-		if tm.BSPVersion == "" {
-			return trustError(fmt.Sprintf("approval target GUID %q has empty BSP version", tm.TargetGUID))
-		}
-		k := makeKey(tm.TargetGUID, tm.UpdateImageIndex, tm.UpdateHardwareInstance)
-		if approved[k] {
-			return trustError(fmt.Sprintf("duplicate target in approval: GUID %q index %d", tm.TargetGUID, tm.UpdateImageIndex))
-		}
-		approved[k] = true
-	}
-
-	selectedSet := make(map[targetKey]bool, len(selected))
-	for _, sel := range selected {
-		k := makeKey(sel.TargetGUID, sel.UpdateImageIndex, sel.UpdateHardwareInstance)
-		selectedSet[k] = true
-	}
-
-	if len(approved) != len(selectedSet) {
-		return trustError(fmt.Sprintf("approval has %d targets but %d selected", len(approved), len(selectedSet)))
-	}
-	for k := range selectedSet {
-		if !approved[k] {
-			return trustError(fmt.Sprintf("selected target GUID %q index %d not approved",
-				k.guid, k.index))
-		}
-	}
-	return nil
-}
+// strictParseObject delegates to the shared implementation in firmwarepolicy.
+// Kept as a package-level function for use by policy-specific validation code.
+var strictParseObject = policy.StrictParseObject
 
 // validatePolicyNestedKeys strictly validates nested anchor and denial JSON
 // objects within the policy. Each anchor must have only {"path"} (required).
@@ -1100,14 +599,14 @@ func validatePolicyFields(raw trustPolicyJSON, profile string) error {
 // loadAnchors loads each anchor certificate file, strictly decoding exactly
 // one X.509 certificate per file. Built-in rejection of the EDK II TestRoot
 // development anchor is enforced before any policy-level deny check.
-func loadAnchors(anchors []trustAnchorJSON, profileDir string, rw fileio.ReadWriter) ([]TrustAnchor, error) {
+func loadAnchors(anchors []trustAnchorJSON, readAnchor func(string, int64) ([]byte, error)) ([]TrustAnchor, error) {
 	result := make([]TrustAnchor, 0, len(anchors))
 	for _, a := range anchors {
 		if a.Path == "" {
 			return nil, trustError("trust policy contains an anchor with empty path")
 		}
 
-		fileData, err := rw.ReadFileInRoot(profileDir, a.Path, trustMaxFileSize)
+		fileData, err := readAnchor(a.Path, trustMaxFileSize)
 		if err != nil {
 			return nil, trustError(fmt.Sprintf("cannot read anchor %q: %v", a.Path, err))
 		}
@@ -1234,17 +733,8 @@ func derSHA256(der []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func isHexSHA256(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for _, c := range s {
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
-}
+// isHexSHA256 delegates to the shared implementation.
+var isHexSHA256 = policy.IsHexSHA256
 
 func trimWhitespace(b []byte) []byte {
 	for len(b) > 0 && (b[0] == ' ' || b[0] == '\t' || b[0] == '\n' || b[0] == '\r') {

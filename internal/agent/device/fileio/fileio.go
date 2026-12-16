@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/pkg/userutil"
@@ -112,6 +113,9 @@ type EntryInfo struct {
 	GID   uint32
 	Dev   uint64
 	Ino   uint64
+	// Mtime is the last modification time with nanosecond precision from the
+	// underlying stat call. Zero when the source doesn't provide mtime.
+	Mtime time.Time
 }
 
 // IsDir reports whether the entry is a directory.
@@ -253,8 +257,11 @@ type File interface {
 	io.ReaderAt
 	io.Closer
 	Size() int64
-	// Info describes the opened file.
+	// Info describes the opened file from the open-time stat (cached).
 	Info() EntryInfo
+	// Stat performs a fresh fstat on the open file descriptor and returns
+	// the current metadata. Unlike Info(), each call issues a real syscall.
+	Stat() (EntryInfo, error)
 }
 
 // Anchor is an open directory handle. Every operation is relative to it and

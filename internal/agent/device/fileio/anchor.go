@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -346,6 +347,7 @@ func entryInfo(name string, st *unix.Stat_t) EntryInfo {
 		GID:   st.Gid,
 		Dev:   uint64(st.Dev), //nolint:unconvert // Stat_t widths differ by architecture
 		Ino:   uint64(st.Ino), //nolint:unconvert // Stat_t widths differ by architecture
+		Mtime: time.Unix(st.Mtim.Sec, st.Mtim.Nsec),
 	}
 }
 
@@ -496,6 +498,15 @@ func (f *file) ReadAt(p []byte, off int64) (int, error) { return f.f.ReadAt(p, o
 func (f *file) Close() error                            { return f.f.Close() }
 func (f *file) Size() int64                             { return f.info.Size }
 func (f *file) Info() EntryInfo                         { return f.info }
+
+// Stat performs a fresh fstat on the open file descriptor.
+func (f *file) Stat() (EntryInfo, error) {
+	var st unix.Stat_t
+	if err := unix.Fstat(int(f.f.Fd()), &st); err != nil {
+		return EntryInfo{}, err
+	}
+	return entryInfo(f.info.Name, &st), nil
+}
 
 func (a *anchor) OpenFile(rel string) (File, error) {
 	if rel == "." {

@@ -51,6 +51,11 @@ type CmsVerifyInput struct {
 	ScratchDir     string
 	TimeoutSec     int64
 	Budgets        BudgetLimits
+	// OpenSSLPath overrides the default /usr/bin/openssl binary path.
+	// When empty, the default opensslBinaryPath is used. The launcher
+	// stages the qualified verifier at /input/verifier/usr/bin/openssl
+	// and must set this to use the admitted bytes, not a host fallback.
+	OpenSSLPath string
 }
 
 // CmsResult is the outcome of one OpenSSL CMS verification invocation.
@@ -228,7 +233,7 @@ func cmsExecuteAndVerify(opCtx context.Context, input CmsVerifyInput,
 		return nil, classifyContextError(err)
 	}
 
-	if err := cmsRunCommand(opCtx, cmdExec, opts, callDir, sigPath, contentPath, anchorPath, signerPath, verifiedPath); err != nil {
+	if err := cmsRunCommand(opCtx, input, cmdExec, opts, callDir, sigPath, contentPath, anchorPath, signerPath, verifiedPath); err != nil {
 		return nil, err
 	}
 
@@ -236,8 +241,17 @@ func cmsExecuteAndVerify(opCtx context.Context, input CmsVerifyInput,
 }
 
 // cmsRunCommand constructs and runs the fixed OpenSSL invocation.
-func cmsRunCommand(opCtx context.Context, cmdExec executer.Executer, opts cmsOpts,
+// The binary path is taken from input.OpenSSLPath when set, otherwise
+// falls back to the default /usr/bin/openssl. Authenticated operations
+// must set OpenSSLPath to the staged verifier binary so the child uses
+// the admitted bytes, not a host fallback.
+func cmsRunCommand(opCtx context.Context, input CmsVerifyInput, cmdExec executer.Executer, opts cmsOpts,
 	callDir, sigPath, contentPath, anchorPath, signerPath, verifiedPath string) error {
+
+	binaryPath := opensslBinaryPath
+	if input.OpenSSLPath != "" {
+		binaryPath = input.OpenSSLPath
+	}
 
 	args := []string{
 		"cms", "-verify", "-binary",
@@ -245,7 +259,7 @@ func cmsRunCommand(opCtx context.Context, cmdExec executer.Executer, opts cmsOpt
 		"-in", sigPath,
 		"-content", contentPath,
 		"-CAfile", anchorPath,
-		"-no_CApath", "-no_CAstore",
+		"-no-CApath", "-no-CAstore",
 		"-purpose", "any",
 		"-partial_chain",
 		"-no_check_time",
@@ -254,7 +268,7 @@ func cmsRunCommand(opCtx context.Context, cmdExec executer.Executer, opts cmsOpt
 		"-out", verifiedPath,
 	}
 
-	cmd := cmdExec.CommandContext(opCtx, opensslBinaryPath, args...)
+	cmd := cmdExec.CommandContext(opCtx, binaryPath, args...)
 	cmd.Dir = callDir
 	cmd.Env = []string{}
 	cmd.Stdout = nil

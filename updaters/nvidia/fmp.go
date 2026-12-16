@@ -101,6 +101,17 @@ type FmpPayloadItem struct {
 	AuthenticatedPayload   []byte // opaque payload bytes following the auth header; no vendor interpretation
 }
 
+// FormatGUID converts a UEFI mixed-endian GUID to the standard
+// xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx string representation.
+func FormatGUID(g [16]byte) string {
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		binary.LittleEndian.Uint32(g[0:4]),
+		binary.LittleEndian.Uint16(g[4:6]),
+		binary.LittleEndian.Uint16(g[6:8]),
+		g[8:10],
+		g[10:16])
+}
+
 // FmpParseLimits are local parser limits with documented defaults and hard
 // bounds. Zero or negative values are replaced with defaults; values exceeding
 // hard bounds are clamped. No dependency on shared BudgetLimits or release
