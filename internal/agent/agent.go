@@ -518,7 +518,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 		return booted.GetBootedImageDigest(), nil
 	})
-	firmwareAcquisition := firmware.NewAcquisitionCoordinator(deviceName, firmwareReadiness, bootstrap.ManagementClient(),
+	firmwareAcquisition := firmware.NewAcquisitionCoordinator(firmwareReadiness,
 		statusManager.AcknowledgedFirmwareReport, firmwareFetcher, firmwareExtractor, firmwareRetention, acquisitionPullConfig)
 
 	// create agent

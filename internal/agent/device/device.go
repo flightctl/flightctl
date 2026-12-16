@@ -94,7 +94,7 @@ type firmwareAdmission interface {
 }
 
 type firmwareAcquisitionCoordinator interface {
-	Reconcile(context.Context) (bool, string)
+	Reconcile(context.Context, *v1beta1.Device) (bool, string)
 }
 
 // WithFirmwareReadiness supplies the firmware admission check.
@@ -260,15 +260,6 @@ func (a *Agent) syncDeviceSpec(ctx context.Context) {
 		duration := time.Since(startTime)
 		a.log.Tracef("Completed sync of device spec in %v", duration)
 	}()
-	if a.firmwareAcquisition != nil {
-		// Decide the hold before GetDesired consumes a queued version: GetDesired
-		// pops the spec and advances requeue/retry state, and the coordinator must
-		// also observe cancellation and attempt state while the queue is empty.
-		if hold, message := a.firmwareAcquisition.Reconcile(ctx); hold {
-			a.reportFirmwareHold(ctx, message)
-			return
-		}
-	}
 	a.reconcileDeviceSpec(ctx)
 }
 
@@ -282,8 +273,7 @@ func (a *Agent) reconcileDeviceSpec(ctx context.Context) {
 		return
 	}
 	if requeue {
-		a.reportQueuedPreparing(ctx, desired)
-		a.log.Trace("Requeueing spec")
+		a.handleQueuedSpec(ctx, desired)
 		return
 	}
 	a.policyBlockedVersion = ""
@@ -299,7 +289,7 @@ func (a *Agent) reconcileDeviceSpec(ctx context.Context) {
 		return
 	}
 
-	if a.holdFirmwareUpdate(ctx, current, desired) {
+	if a.holdFirmware(ctx, current, desired) {
 		return
 	}
 
@@ -407,6 +397,52 @@ func (a *Agent) reconcileDeviceSpec(ctx context.Context) {
 			// Don't return error - pruning failures must not block reconciliation
 		}
 	}
+}
+
+func (a *Agent) handleQueuedSpec(ctx context.Context, desired *v1beta1.Device) {
+	if desired == nil {
+		a.reconcileHeldFirmwareAcquisition(ctx)
+	}
+	a.reportQueuedPreparing(ctx, desired)
+	a.log.Trace("Requeueing spec")
+}
+
+// reconcileHeldFirmwareAcquisition keeps an in-flight firmware phase moving
+// when the queue cannot provide a spec, using the last persisted desired spec
+// instead of asking the service for another render.
+func (a *Agent) reconcileHeldFirmwareAcquisition(ctx context.Context) {
+	if a.firmwareAcquisition == nil {
+		return
+	}
+	desired, err := a.specManager.Read(spec.Desired)
+	if err != nil {
+		return
+	}
+	a.holdFirmwareAcquisition(ctx, desired)
+}
+
+func (a *Agent) holdFirmwareAcquisition(ctx context.Context, desired *v1beta1.Device) bool {
+	if a.firmwareAcquisition == nil {
+		return false
+	}
+	hold, message := a.firmwareAcquisition.Reconcile(ctx, desired)
+	if err := a.specManager.SetHeld(desired.Version(), hold); err != nil {
+		a.log.Warnf("Failed to update firmware hold for spec version %s: %v", desired.Version(), err)
+	}
+	if hold {
+		a.reportFirmwareHold(ctx, message)
+	}
+	return hold
+}
+
+// holdFirmware blocks the normal lifecycle while acquisition or admission still
+// owns the desired firmware target. The consumed desired spec is the only
+// target the coordinator evaluates, so it observes new versions, cancellation,
+// and retries without asking the service for another render. A held version
+// keeps the same desired spec available to the next sync instead of consuming
+// queue retries.
+func (a *Agent) holdFirmware(ctx context.Context, current, desired *v1beta1.Device) bool {
+	return a.holdFirmwareAcquisition(ctx, desired) || a.holdFirmwareUpdate(ctx, current, desired)
 }
 
 func (a *Agent) holdFirmwareUpdate(ctx context.Context, current, desired *v1beta1.Device) bool {

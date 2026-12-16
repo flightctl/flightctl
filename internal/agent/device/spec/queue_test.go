@@ -756,3 +756,68 @@ func TestRejectOldVersions(t *testing.T) {
 	require.True(exists, "newer version should be in queue")
 	require.Equal("7", device.Version())
 }
+
+func newHeldQueueManager(t *testing.T) *queueManager {
+	t.Helper()
+	ctrl := gomock.NewController(t)
+	mockPolicyManager := policy.NewMockManager(ctrl)
+	mockPolicyManager.EXPECT().IsReady(gomock.Any(), gomock.Any()).Return(true).AnyTimes()
+	logger := log.NewPrefixLogger("test")
+	return &queueManager{
+		queue:            newQueue(logger, 0),
+		policyManager:    mockPolicyManager,
+		specCache:        newCache(logger),
+		failedVersions:   make(map[int64]struct{}),
+		failedSpecHashes: make(map[string]struct{}),
+		requeueLookup:    make(map[int64]*requeueState),
+		pollConfig:       poll.Config{BaseDelay: time.Hour, Factor: 2, MaxDelay: time.Hour},
+		log:              logger,
+	}
+}
+
+func TestHeldVersionSkipsBackoffAndDoesNotConsumeRetries(t *testing.T) {
+	require := require.New(t)
+	ctx := context.Background()
+	q := newHeldQueueManager(t)
+
+	held := newVersionedDevice("1")
+	heldVersion, err := stringToInt64(held.Version())
+	require.NoError(err)
+	q.Add(ctx, held)
+	_, ok := q.Next(ctx)
+	require.True(ok)
+
+	q.SetHeld(heldVersion, true)
+	q.Add(ctx, held)
+	item, ok := q.Next(ctx)
+	require.True(ok, "a held version should not wait for retry backoff")
+	require.Equal("1", item.Version())
+	require.Equal(1, q.requeueLookup[heldVersion].tries, "a held version should not consume retries")
+
+	q.SetHeld(heldVersion, false)
+	q.Add(ctx, held)
+	_, ok = q.Next(ctx)
+	require.False(ok, "releasing the hold should restore normal retry backoff")
+}
+
+func TestNewerVersionSupersedesHeldVersion(t *testing.T) {
+	require := require.New(t)
+	ctx := context.Background()
+	q := newHeldQueueManager(t)
+
+	held := newVersionedDevice("1")
+	heldVersion, err := stringToInt64(held.Version())
+	require.NoError(err)
+	q.Add(ctx, held)
+	_, ok := q.Next(ctx)
+	require.True(ok)
+	q.SetHeld(heldVersion, true)
+
+	newer := newVersionedDevice("2")
+	q.Add(ctx, newer)
+	item, ok := q.Next(ctx)
+	require.True(ok)
+	require.Equal("2", item.Version())
+	_, exists := q.requeueLookup[heldVersion]
+	require.False(exists, "a newer version should supersede the held version")
+}

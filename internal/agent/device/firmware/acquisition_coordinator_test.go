@@ -1,8 +1,6 @@
 package firmware
 
 import (
-	"context"
-	"errors"
 	"strings"
 	"testing"
 
@@ -13,22 +11,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type acquisitionRenderFunc func(context.Context, string) (*api.Device, error)
-
-func (f acquisitionRenderFunc) GetAcquisitionRender(ctx context.Context, name string) (*api.Device, error) {
-	return f(ctx, name)
-}
-
 func TestAcquisitionCancellationWithoutQualification(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		pending     bool
-		unavailable bool
-		wantHold    bool
-		wantCalls   int
+		name     string
+		pending  bool
+		target   *api.Device
+		wantHold bool
 	}{
-		{name: "When the fresh render removes the target it should retire the attempt", wantCalls: 1},
-		{name: "When the service withholds the target it should keep the attempt", unavailable: true, wantHold: true, wantCalls: 1},
+		{name: "When the desired spec removes the target it should retire the attempt", target: &api.Device{Spec: &api.DeviceSpec{}}},
+		{name: "When the desired spec still has the target it should keep the attempt", wantHold: true,
+			target: &api.Device{Spec: &api.DeviceSpec{Firmware: &api.FirmwareSpec{}}}},
+		{name: "When the desired spec is unavailable it should keep the attempt", wantHold: true},
 		{name: "When the attempt is interrupted it should hold before fetching", pending: true, wantHold: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -48,19 +41,9 @@ func TestAcquisitionCancellationWithoutQualification(t *testing.T) {
 				binding := phaseIdentity{AttemptID: pin.AttemptID, DescriptorDigest: pin.DescriptorDigest}
 				require.NoError(t, store.save(phaseRecord{AttemptID: pin.AttemptID, Binding: phaseBinding(binding), Pending: &binding, Dispatches: 1}))
 			}
-			calls := 0
-			coordinator := &AcquisitionCoordinator{name: "device", readiness: &ReadinessManager{}, retention: retention,
-				client: acquisitionRenderFunc(func(_ context.Context, name string) (*api.Device, error) {
-					calls++
-					require.Equal(t, "device", name)
-					if tc.unavailable {
-						return nil, errors.New("render unavailable")
-					}
-					return &api.Device{Spec: &api.DeviceSpec{}}, nil
-				})}
-			hold, message := coordinator.Reconcile(t.Context())
+			coordinator := &AcquisitionCoordinator{readiness: &ReadinessManager{}, retention: retention}
+			hold, message := coordinator.Reconcile(t.Context(), tc.target)
 			require.Equal(t, tc.wantHold, hold)
-			require.Equal(t, tc.wantCalls, calls)
 			if tc.pending {
 				require.Equal(t, "AttemptStateUnavailable", message)
 			}

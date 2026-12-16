@@ -127,14 +127,6 @@ func (d *ManagementDelegate) UpdateDeviceStatus(
 	return m.UpdateDeviceStatus(ctx, name, device, rcb...)
 }
 
-func (d *ManagementDelegate) GetAcquisitionRender(ctx context.Context, name string) (*api.Device, error) {
-	m, err := d.mgmt()
-	if err != nil {
-		return nil, err
-	}
-	return m.GetAcquisitionRender(ctx, name)
-}
-
 func (d *ManagementDelegate) GetRenderedDevice(
 	ctx context.Context,
 	name string,
