@@ -3,6 +3,7 @@ package registry_config_test
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -106,7 +107,8 @@ var _ = Describe("Repository change recovery", Label(registryLabel, "agent"), fu
 			Expect(err).NotTo(HaveOccurred())
 			device, err := harness.GetDevice(deviceID)
 			Expect(err).NotTo(HaveOccurred())
-			authoredA := device.Version()
+			authoredA, err := authoredDeviceSpecJSON(device)
+			Expect(err).NotTo(HaveOccurred())
 
 			By("Rotating only the shared-endpoint credential")
 			since := time.Now()
@@ -116,7 +118,9 @@ var _ = Describe("Repository change recovery", Label(registryLabel, "agent"), fu
 			Expect(waitForRegistryDeviceStatus(ctx, harness, deviceID, "the rotated credential to render", registryRenderAdvanced(baselineA))).To(Succeed())
 			device, err = harness.GetDevice(deviceID)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(device.Version()).To(Equal(authoredA), "the workload generation must not change")
+			specJSON, err := authoredDeviceSpecJSON(device)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(specJSON).To(Equal(authoredA), "the authored workload must not change")
 			rotatedA, err := e2e.GetRenderedVersion(device)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(removeGuestImage(harness, imageA.reference())).To(Succeed())
@@ -172,7 +176,8 @@ var _ = Describe("Repository change recovery", Label(registryLabel, "agent"), fu
 			Expect(harness.UpdateDeviceAndWaitForFailure(deviceID, setRegistryApps(app), registryPrefetchFail)).To(Succeed())
 			device, err := harness.GetDevice(deviceID)
 			Expect(err).NotTo(HaveOccurred())
-			authored := device.Version()
+			authored, err := authoredDeviceSpecJSON(device)
+			Expect(err).NotTo(HaveOccurred())
 			applied, err := e2e.GetRenderedVersion(device)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(applied).To(Equal(baseline), "the failed update must retain the applied version")
@@ -194,7 +199,9 @@ var _ = Describe("Repository change recovery", Label(registryLabel, "agent"), fu
 			Expect(waitForRegistryDeviceStatus(ctx, harness, deviceID, "the offline rotation to recover", registryRenderAdvanced(baseline))).To(Succeed())
 			device, err = harness.GetDevice(deviceID)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(device.Version()).To(Equal(authored), "the workload generation must not change")
+			specJSON, err := authoredDeviceSpecJSON(device)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(specJSON).To(Equal(authored), "the authored workload must not change")
 			Expect(harness.WaitForApplicationStatus(deviceID, offlineAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)).To(Succeed())
 			Expect(image.checkPull(ctx, endpoint.RegistryEndpoint, rotated, endpoint.AlternateUsername, registryHTTPS)).To(Succeed())
 		})
@@ -290,6 +297,20 @@ var _ = Describe("Repository change recovery", Label(registryLabel, "agent"), fu
 // secondaryWorkerID derives a VM pool worker ID that cannot collide with the suite's per-process worker.
 func secondaryWorkerID(index int) int {
 	return GinkgoParallelProcess()*100 + index
+}
+
+// authoredDeviceSpecJSON renders the device's authored spec so Repository changes
+// can be checked for leaving the workload untouched. Rendered version annotations
+// advance on delivery changes; the authored spec must not.
+func authoredDeviceSpecJSON(device *v1beta1.Device) (string, error) {
+	if device == nil || device.Spec == nil {
+		return "", fmt.Errorf("device has no authored spec")
+	}
+	data, err := json.Marshal(device.Spec)
+	if err != nil {
+		return "", fmt.Errorf("marshal authored device spec: %w", err)
+	}
+	return string(data), nil
 }
 
 // enrollSecondaryRegistryDevice enrolls an additional pool-VM device that reports registry configuration support.
