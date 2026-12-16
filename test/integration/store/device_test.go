@@ -61,6 +61,7 @@ var (
 		{"stage-14-unavailable-reason", "Retrying", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusOnline},
 		{"stage-15-conflicting-conditions", "Preparing", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusOnline},
 		{"stage-16-beta-reboot", "Rebooting", "v1.5.0-beta1", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
+		{"stage-17-leading-zero-reboot", "Rebooting", "v01.5.0", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
 	}
 	updateStageChecks = []struct {
 		stage string
@@ -709,7 +710,7 @@ var _ = Describe("DeviceStore create", func() {
 			Expect(unavailableNames).To(ConsistOf(
 				"stage-07-old-reboot", "stage-08-unknown-reboot", "stage-16-beta-reboot",
 				"stage-11-false-condition", "stage-13-invalid-build-reboot", "stage-14-unavailable-reason",
-				"stage-15-conflicting-conditions",
+				"stage-15-conflicting-conditions", "stage-17-leading-zero-reboot",
 			))
 
 			union, err := devStore.List(ctx, orgId, devicestore.DeviceListParams{UpdateStages: []string{"Staged", "Unavailable"}})
