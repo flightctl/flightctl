@@ -1463,13 +1463,7 @@ func (s *DeviceStore) applyCveFilter(query *gorm.DB, cveID string) *gorm.DB {
 	).Where("vulnerability_findings.cve_id = ?", strings.ToUpper(cveID))
 }
 
-// Match canonical numeric components so the selector agrees with CLI and UI version parsing.
-// Avoid '?' in the raw SQL regexp: GORM treats it as a bind placeholder, even inside quoted strings.
-const confirmedRebootAgentSQL = `CASE WHEN devices.status->'systemInfo'->>'agentVersion' ~ '^v{0,1}(0|[1-9][0-9]{0,17})[.](0|[1-9][0-9]{0,17})[.](0|[1-9][0-9]{0,17})(-rc[1-9][0-9]*){0,1}([+][0-9A-Za-z-]+([.][0-9A-Za-z-]+)*){0,1}$'
-	THEN split_part(ltrim(devices.status->'systemInfo'->>'agentVersion', 'v'), '.', 1)::numeric > 1
-		OR (split_part(ltrim(devices.status->'systemInfo'->>'agentVersion', 'v'), '.', 1)::numeric = 1
-			AND split_part(ltrim(devices.status->'systemInfo'->>'agentVersion', 'v'), '.', 2)::numeric >= 5)
-	ELSE FALSE END`
+const confirmedRebootAgentSQL = `devices.status @> '{"systemInfo":{"rebootDirectionSupported":true}}'::jsonb`
 
 const activeUpdatingConditionCountSQL = `(SELECT COUNT(*) FROM jsonb_array_elements(
 	CASE WHEN jsonb_typeof(devices.status->'conditions') = 'array' THEN devices.status->'conditions' ELSE '[]'::jsonb END
