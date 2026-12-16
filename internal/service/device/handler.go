@@ -726,7 +726,7 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	}
 
 	result, before, err := h.deviceStore.UpdateStatus(ctx, orgId, deviceToStore, originalDevice, devicestore.WithStatusMerge(mergeFirmware))
-	if !errors.Is(err, flterrors.ErrResourceVersionConflict) {
+	if !isStatusWriteConflict(err) {
 		h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
 	}
 	if errors.Is(err, errFirmwareReportSequenceConflict) {
@@ -812,7 +812,7 @@ func (h *DeviceServiceHandler) PatchDeviceStatus(ctx context.Context, orgId uuid
 		_ = common.UpdateServiceSideStatus(ctx, orgId, m.Device, h.fleetStore, h.log)
 		return nil
 	}, devicestore.WithTimestamp())
-	if !errors.Is(err, flterrors.ErrResourceVersionConflict) {
+	if !isStatusWriteConflict(err) {
 		h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
 	}
 	if err != nil && callbackStatus.Code != 0 {
@@ -831,6 +831,10 @@ func checkDeviceStatusPatchVersion(current *domain.Device, patch domain.PatchReq
 		}
 	}
 	return nil
+}
+
+func isStatusWriteConflict(err error) bool {
+	return errors.Is(err, flterrors.ErrResourceVersionConflict) || errors.Is(err, flterrors.ErrNoRowsUpdated)
 }
 
 func (h *DeviceServiceHandler) validateDeviceStatusPatch(ctx context.Context, current *domain.Device, patch domain.PatchRequest, name string, refreshLastSeen bool) domain.Status {

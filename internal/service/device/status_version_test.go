@@ -8,6 +8,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
@@ -96,6 +97,33 @@ func TestPatchStatusVersionPrecondition(t *testing.T) {
 			} else {
 				require.Equal(t, string(domain.UpdateStatePreparing), condition.Reason)
 			}
+		})
+	}
+}
+
+func TestWhenStatusCASRetriesExhaustItShouldNotEmitAnEvent(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		usePatch bool
+	}{
+		{name: "When a status PUT exhausts CAS retries it should emit no event"},
+		{name: "When a status PATCH exhausts CAS retries it should emit no event", usePatch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.WithValue(context.Background(), consts.AgentCtxKey, "true")
+			orgID := uuid.New()
+			st, ev, svc := newTestHandler()
+			createStatusVersionDevice(t, st, orgID)
+			st.device.mutateErr = flterrors.ErrNoRowsUpdated
+
+			var result domain.Status
+			if tc.usePatch {
+				_, result = svc.PatchDeviceStatus(ctx, orgID, statusVersionTestDevice, statusVersionPatch(lo.ToPtr("3"), domain.UpdateStatePreparing), false)
+			} else {
+				_, result = svc.ReplaceDeviceStatus(ctx, orgID, statusVersionTestDevice, statusVersionReport(lo.ToPtr("3"), domain.UpdateStatePreparing), false)
+			}
+			require.Equal(t, int32(http.StatusConflict), result.Code)
+			require.Empty(t, ev.created)
 		})
 	}
 }
