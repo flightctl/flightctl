@@ -104,6 +104,11 @@ func (c *AcquisitionCoordinator) Reconcile(ctx context.Context) (hold bool, mess
 	case errors.Is(err, errPhasePending), phaseOutcomeUncertain(err):
 		return true, "AttemptStateUnavailable"
 	case err != nil:
+		attemptID := input.key
+		if active != nil {
+			attemptID = active.AttemptID
+		}
+		c.warnf("Firmware acquisition prepare for %s failed: %v", attemptID, err)
 		return true, "FirmwareAcquisitionHeld"
 	case result.Kind == phaseFailed:
 		return true, acquisitionFailureReason(result)
@@ -129,9 +134,14 @@ func (c *AcquisitionCoordinator) reconcileWithoutAdmission(ctx context.Context, 
 }
 
 func (c *AcquisitionCoordinator) retireCanceledTarget(active *Pin) (bool, string) {
-	if active == nil || c.retention.Release(active.AttemptID) == nil {
+	if active == nil {
 		return false, ""
 	}
+	releaseErr := c.retention.Release(active.AttemptID)
+	if releaseErr == nil {
+		return false, ""
+	}
+	c.warnf("Firmware acquisition retirement for %s is pending: %v", active.AttemptID, releaseErr)
 	// A durable retirement marker makes the old pin non-executable even if
 	// the workspace cleanup must wait for the quota volume to return.
 	record, err := c.loadRecord(active.AttemptID)
