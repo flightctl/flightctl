@@ -111,6 +111,56 @@ func TestCompile(t *testing.T) {
 	}
 }
 
+func TestCompileErrorMessages(t *testing.T) {
+	matcher, err := enrollmentpolicy.NewMatcher()
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name       string
+		expression string
+		want       string
+	}{
+		{
+			name:       "When an identifier is undeclared it should report a single-line location",
+			expression: `fasdf`,
+			want:       "spec.matchExpression: line 1, column 1: undeclared reference to 'fasdf' (in container '')",
+		},
+		{
+			name:       "When the prototype expression is used it should report each diagnostic location",
+			expression: `has(spec.deviceStatus.systemInfo.productSerial) && (spec.deviceStatus.systemInfo.productSerial.startsWith("WEST-") || spec.deviceStatus.systemInfo.productSerial.startsWith("EAST-"))`,
+			want:       "spec.matchExpression: line 1, column 4: undeclared reference to 'has' (in container ''); line 1, column 5: undeclared reference to 'spec' (in container ''); line 1, column 53: undeclared reference to 'spec' (in container ''); line 1, column 119: undeclared reference to 'spec' (in container '')",
+		},
+		{
+			name:       "When the expression is unsupported it should report the validator message",
+			expression: `systemInfo.productSerial.matches("^west")`,
+			want:       "spec.matchExpression: line 1, column 33: expected boolean literals or field comparisons using ==, in, and && with matching value types",
+		},
+		{
+			name:       "When the expression returns a string it should report the output location",
+			expression: `systemInfo.productSerial`,
+			want:       "spec.matchExpression: line 1, column 11: expression must return a boolean",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy, err := matcher.Compile(tc.expression)
+			require.Nil(t, policy)
+			require.EqualError(t, err, tc.want)
+			require.NotContains(t, err.Error(), "<input>")
+			require.NotContains(t, err.Error(), "ERROR:")
+			require.NotContains(t, err.Error(), "\n")
+		})
+	}
+}
+
+func TestCompileSyntaxError(t *testing.T) {
+	matcher, err := enrollmentpolicy.NewMatcher()
+	require.NoError(t, err)
+	policy, err := matcher.Compile(`systemInfo.productSerial ==`)
+	require.Nil(t, policy)
+	require.ErrorContains(t, err, "spec.matchExpression: line 1, column 28: Syntax error:")
+	require.NotContains(t, err.Error(), "<input>")
+	require.NotContains(t, err.Error(), "\n")
+}
+
 func TestMatchSystemInfo(t *testing.T) {
 	matcher, err := enrollmentpolicy.NewMatcher()
 	require.NoError(t, err)

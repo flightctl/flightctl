@@ -127,6 +127,34 @@ func TestCompilationFailures(t *testing.T) {
 	}
 }
 
+func TestCompileErrorDiagnostics(t *testing.T) {
+	t.Run("When checking fails it should expose one-based diagnostics and keep the CEL display error", func(t *testing.T) {
+		engine, err := celruntime.New()
+		require.NoError(t, err)
+		_, compileErr := engine.Compile(`undeclared`)
+		require.ErrorContains(t, compileErr, "checking CEL expression: ERROR: <input>:1:1: undeclared reference to 'undeclared' (in container '')")
+		var failure *celruntime.CompileError
+		require.ErrorAs(t, compileErr, &failure)
+		require.Equal(t, []celruntime.Diagnostic{
+			{Line: 1, Column: 1, Message: "undeclared reference to 'undeclared' (in container '')"},
+		}, failure.Diagnostics())
+	})
+
+	t.Run("When parsing fails it should expose diagnostics for each syntax problem", func(t *testing.T) {
+		engine, err := celruntime.New()
+		require.NoError(t, err)
+		_, compileErr := engine.Compile(`(`)
+		var failure *celruntime.CompileError
+		require.ErrorAs(t, compileErr, &failure)
+		require.NotEmpty(t, failure.Diagnostics())
+		for _, diagnostic := range failure.Diagnostics() {
+			require.Positive(t, diagnostic.Line)
+			require.Positive(t, diagnostic.Column)
+			require.NotEmpty(t, diagnostic.Message)
+		}
+	})
+}
+
 func TestActivation(t *testing.T) {
 	t.Run("When reported structs become activation roots it should use their JSON field names", func(t *testing.T) {
 		type reportedStatus struct {

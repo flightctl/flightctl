@@ -62,6 +62,40 @@ type cachedProgram struct {
 	err     error
 }
 
+// Diagnostic is one problem found while parsing or checking an expression.
+// Line and Column are one-based.
+type Diagnostic struct {
+	Line    int
+	Column  int
+	Message string
+}
+
+// CompileError carries the individual CEL diagnostics alongside the display
+// text. Error returns the same text CEL produces for the full issue set.
+type CompileError struct {
+	diagnostics []Diagnostic
+	display     string
+}
+
+// Diagnostics returns a copy of the individual problems in source order.
+func (e *CompileError) Diagnostics() []Diagnostic {
+	return append([]Diagnostic(nil), e.diagnostics...)
+}
+
+func (e *CompileError) Error() string { return e.display }
+
+func newCompileError(issues *cel.Issues) *CompileError {
+	failure := &CompileError{display: issues.String()}
+	for _, issue := range issues.Errors() {
+		failure.diagnostics = append(failure.diagnostics, Diagnostic{
+			Line:    issue.Location.Line(),
+			Column:  issue.Location.Column() + 1,
+			Message: issue.Message,
+		})
+	}
+	return failure
+}
+
 // Program is a checked expression with its declared output type.
 type Program struct {
 	program    cel.Program
@@ -106,7 +140,9 @@ func New(options ...Option) (*Engine, error) {
 // Compile parses, type-checks, and builds an expression for this environment.
 // Successful compilations return the same Program while cached. Eviction does
 // not invalidate a Program already held by a caller. Compilation errors within
-// the expression size limit are cached too. Compile is safe to call concurrently.
+// the expression size limit are cached too. Parse and check failures wrap a
+// *CompileError with the individual diagnostics. Compile is safe to call
+// concurrently.
 func (e *Engine) Compile(expression string) (*Program, error) {
 	if len(expression) > e.maxExpressionSize {
 		size := 0
@@ -133,7 +169,7 @@ func (e *Engine) Compile(expression string) (*Program, error) {
 func (e *Engine) compile(expression string) (*Program, error) {
 	parsed, issues := e.env.ParseSource(common.NewTextSource(expression))
 	if issues != nil && issues.Err() != nil {
-		return nil, fmt.Errorf("parsing CEL expression: %w", issues.Err())
+		return nil, fmt.Errorf("parsing CEL expression: %w", newCompileError(issues))
 	}
 	if e.maxExpressionNodes > 0 {
 		nodes := 0
@@ -146,7 +182,7 @@ func (e *Engine) compile(expression string) (*Program, error) {
 	}
 	checked, issues := e.env.Check(parsed)
 	if issues != nil && issues.Err() != nil {
-		return nil, fmt.Errorf("checking CEL expression: %w", issues.Err())
+		return nil, fmt.Errorf("checking CEL expression: %w", newCompileError(issues))
 	}
 	program, err := e.env.Program(checked, cel.CostLimit(e.maxExpressionCost))
 	if err != nil {
