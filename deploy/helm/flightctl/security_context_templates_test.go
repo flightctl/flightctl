@@ -127,6 +127,54 @@ func TestSecurityContextValues(t *testing.T) {
 	}
 }
 
+func TestSecurityContextTmpVolume(t *testing.T) {
+	containers := map[string][]string{
+		"Job/flightctl-db-migration-1":        {"setup-database-users", "run-migrations"},
+		"Job/flightctl-db-migration-1-dryrun": {"run-migrations"},
+		"Job/flightctl-ca-bundle-creator-1":   {"create-ca-bundle"},
+	}
+	for _, tc := range []struct {
+		name   string
+		values string
+	}{
+		{name: "When values are default it should not mount a writable /tmp"},
+		{name: "When global.securityContext is set it should mount a writable /tmp", values: securityContextValues},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pods := map[string]map[string]any{}
+			for _, render := range securityContextRenders {
+				for key, pod := range podSpecs(securityContextChart(t, tc.values, render.args...)) {
+					pods[key] = pod
+				}
+			}
+			for job, names := range containers {
+				require.Contains(t, pods, job)
+				volume := namedEntry(pods[job]["volumes"], "tmp")
+				var found []string
+				for _, container := range podContainers(pods[job]) {
+					if !slices.Contains(names, container["name"].(string)) {
+						continue
+					}
+					found = append(found, container["name"].(string))
+					mount := namedEntry(container["volumeMounts"], "tmp")
+					if tc.values == "" {
+						require.Nil(t, mount, job+" "+container["name"].(string))
+						continue
+					}
+					require.NotNil(t, mount, job+" "+container["name"].(string))
+					require.Equal(t, "/tmp", mount["mountPath"])
+				}
+				require.ElementsMatch(t, names, found, job)
+				if tc.values == "" {
+					require.Nil(t, volume, job)
+				} else {
+					require.Equal(t, map[string]any{"name": "tmp", "emptyDir": map[string]any{}}, volume, job)
+				}
+			}
+		})
+	}
+}
+
 func TestSecurityContextComponentFsGroup(t *testing.T) {
 	tests := []struct {
 		name     string
