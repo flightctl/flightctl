@@ -55,23 +55,26 @@ For more information on configuring organizations, see [Organizations](configuri
 
 ### Seeding registry credentials on Podman
 
-Credential seeding is off by default. To reuse the host's rootful Podman credential for `registry.redhat.io`, set the following in `/etc/flightctl/service-config.yaml`:
+Credential seeding is off by default. To reuse the host's rootful Podman credentials, enable seeding in `/etc/flightctl/service-config.yaml`. Set `registries` to the registry hosts you want to seed. If you omit the list, the default is `registry.redhat.io`.
 
 ```yaml
 registryCredentials:
   seed:
     enabled: true
+    registries:
+      - registry.redhat.io
+      - registry.example.com
 ```
 
-Apply the setting by restarting the API service:
+Apply the setting by restarting the worker:
 
 ```console
-sudo systemctl restart flightctl-api.service
+sudo systemctl restart flightctl-worker.service
 ```
 
-When seeding is enabled, the API service resolves the current `registry.redhat.io` credential at each start, including credentials stored by a Podman credential helper. It passes only that credential to the API container as a Podman secret and removes the secret on stop.
+Before the worker starts, the host resolves available credentials for the configured registry hosts, including credentials stored by a Podman credential helper. The worker is the only service that receives the resulting Podman secret. The service removes the secret on stop.
 
-If the credential is unavailable, the service mounts an empty credential document, logs a warning, and starts without seeding. Existing Repository resources remain unchanged by seeding in this case. When seeding is disabled, the service mounts an empty document without looking up credentials. Podman must be able to create the secret for the API service to start.
+An unavailable credential does not prevent the worker from starting or resolving credentials for other configured registries. When seeding is disabled, the service mounts an empty document without looking up credentials. Podman must be able to create the secret for the worker to start.
 
 ### Delta generation configuration
 

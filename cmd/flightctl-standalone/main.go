@@ -28,7 +28,7 @@ func NewStandaloneCommand() *cobra.Command {
 
 	cmd.AddCommand(NewRenderCommand())
 	cmd.AddCommand(NewAAPCommand())
-	cmd.AddCommand(NewResolveInstallationPullAuthCommand(apiConfigPath, "/usr/bin/podman"))
+	cmd.AddCommand(NewResolveInstallationPullAuthCommand(workerConfigPath, "podman"))
 
 	return cmd
 }

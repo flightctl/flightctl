@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/flightctl/flightctl/internal/api_server/registryseed"
 	"github.com/flightctl/flightctl/internal/config"
+	"github.com/flightctl/flightctl/internal/registryseed"
 	"github.com/flightctl/flightctl/pkg/k8sclient"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
@@ -134,6 +134,23 @@ func TestResolveInstallationPullAuthPodmanFailure(t *testing.T) {
 	}
 }
 
+func TestResolveInstallationPullAuthRejectsEmptyRegistryList(t *testing.T) {
+	configPath, secretPath, _, podmanPath := pullAuthFixture(t)
+	config := `registryCredentials:
+  seed:
+    enabled: true
+    registries: []
+    source:
+      authFile: /run/secrets/flightctl-installation-pull-auth
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
+	require.NoError(t, os.WriteFile(secretPath, []byte(testRegistryAuth("stale:stale-token")), 0o600))
+	cmd := NewResolveInstallationPullAuthCommand(configPath, podmanPath)
+	cmd.SetArgs([]string{})
+	require.ErrorContains(t, cmd.Execute(), "registryCredentials.seed.registries must include at least one registry")
+	require.NoFileExists(t, secretPath)
+}
+
 func TestResolveInstallationPullAuthRemove(t *testing.T) {
 	configPath, secretPath, _, podmanPath := pullAuthFixture(t)
 	require.NoError(t, os.Remove(configPath))
@@ -162,12 +179,13 @@ db:
 registryCredentials:
   seed:
     enabled: true
+    registries: [missing.example.com, registry.example.com:5000, quay.io]
 `
 	require.NoError(t, os.WriteFile(serviceConfigPath, []byte(serviceConfig), 0o600))
 	render := NewRenderTemplateCommand()
 	render.SetArgs([]string{
 		"--config", serviceConfigPath,
-		"--input-file", "../../deploy/podman/flightctl-api/flightctl-api-config/config.yaml.template",
+		"--input-file", "../../deploy/podman/flightctl-worker/flightctl-worker-config/config.yaml.template",
 		"--output-file", configPath,
 	})
 	require.NoError(t, render.Execute())
@@ -195,18 +213,34 @@ registryCredentials:
 		require.NoError(t, cmd.Execute())
 	}
 	for _, password := range []string{"first-token", "rotated-token"} {
-		require.NoError(t, os.WriteFile(authFile, []byte(testRegistryAuth("service:"+password)), 0o600))
+		input := fmt.Sprintf(`{"auths":{
+			"registry.redhat.io":{"auth":%q},
+			"registry.example.com:5000":{"auth":%q},
+			"quay.io":{"auth":%q}
+		}}`, testEncodedAuth("other:unlisted"), testEncodedAuth("service:"+password), testEncodedAuth("quay:quay-token"))
+		require.NoError(t, os.WriteFile(authFile, []byte(input), 0o600))
 		startup()
+		payload, err := os.ReadFile(secretPath)
+		require.NoError(t, err)
+		require.JSONEq(t, fmt.Sprintf(`{"auths":{
+			"registry.example.com:5000":{"username":"service","password":%q},
+			"quay.io":{"username":"quay","password":"quay-token"}
+		}}`, password), string(payload))
+
+		diagnostics.Reset()
 		got := registryseed.ResolveStartup(t.Context(), seed, newK8SClient, logger)
-		require.NotNil(t, got)
-		require.Equal(t, "service", got.Username)
-		require.Equal(t, password, got.Password)
+		require.Len(t, got, 2)
+		require.Equal(t, "service", got["registry.example.com:5000"].Username)
+		require.Equal(t, password, got["registry.example.com:5000"].Password)
+		require.Equal(t, "quay-token", got["quay.io"].Password)
+		require.Contains(t, diagnostics.String(), "no usable credential for missing.example.com")
 	}
 	require.NoError(t, os.Remove(authFile))
 	startup()
-	require.Empty(t, diagnostics.String())
-	require.Nil(t, registryseed.ResolveStartup(t.Context(), seed, newK8SClient, logger))
-	require.Contains(t, diagnostics.String(), "Installation registry credential unavailable")
+	diagnostics.Reset()
+	require.Empty(t, registryseed.ResolveStartup(t.Context(), seed, newK8SClient, logger))
+	require.Contains(t, diagnostics.String(), "no usable credential for registry.example.com:5000")
+	require.Contains(t, diagnostics.String(), "no usable credential for quay.io")
 }
 
 func pullAuthFixture(t *testing.T) (configPath, secretPath, authFile, podmanPath string) {
