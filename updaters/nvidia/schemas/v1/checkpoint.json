@@ -4,194 +4,443 @@
   "additionalProperties": false,
   "properties": {
     "artifacts": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "enum": [
-              "component",
-              "overlay"
-            ]
-          },
-          "name": {
-            "type": "string",
-            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
-          },
-          "version": {
-            "type": "string"
-          },
-          "digest": {
-            "type": "string",
-            "pattern": "^sha256:[a-f0-9]{64}$"
-          },
-          "resourceGUID": {
-            "type": "string",
-            "pattern": "^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$"
-          },
-          "artifact": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "source": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "type": {
-                    "const": "http"
-                  },
-                  "repository": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "suffix": {
-                    "type": "string",
-                    "minLength": 1
-                  }
-                },
-                "required": [
-                  "type",
-                  "repository",
-                  "suffix"
-                ]
-              },
-              "digest": {
-                "type": "string",
-                "pattern": "^sha256:[a-f0-9]{64}$"
-              }
-            },
-            "required": [
-              "source",
-              "digest"
-            ]
-          },
-          "signature": {
-            "type": "object",
-            "additionalProperties": false,
-            "properties": {
-              "source": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "type": {
-                    "const": "http"
-                  },
-                  "repository": {
-                    "type": "string",
-                    "minLength": 1
-                  },
-                  "suffix": {
-                    "type": "string",
-                    "minLength": 1
-                  }
-                },
-                "required": [
-                  "type",
-                  "repository",
-                  "suffix"
-                ]
-              },
-              "digest": {
-                "type": "string",
-                "pattern": "^sha256:[a-f0-9]{64}$"
-              }
-            },
-            "required": [
-              "source",
-              "digest"
-            ]
-          }
-        },
-        "required": [
-          "kind",
-          "name",
-          "version",
-          "digest"
-        ]
-      },
-      "minItems": 1
+      "$ref": "#/$defs/legacyCheckpoint/properties/artifacts"
     },
     "changed": {
-      "type": "boolean"
+      "$ref": "#/$defs/legacyCheckpoint/properties/changed"
     },
     "selectionInputDigest": {
-      "type": "string",
-      "pattern": "^sha256:[a-f0-9]{64}$"
+      "$ref": "#/$defs/legacyCheckpoint/properties/selectionInputDigest"
     },
     "intentDigest": {
-      "type": "string",
-      "pattern": "^sha256:[a-f0-9]{64}$"
+      "$ref": "#/$defs/legacyCheckpoint/properties/intentDigest"
     },
     "configDigest": {
-      "type": "string",
-      "pattern": "^sha256:[a-f0-9]{64}$"
+      "$ref": "#/$defs/legacyCheckpoint/properties/configDigest"
     },
     "sourceIdentityDigest": {
-      "type": "string",
-      "pattern": "^sha256:[a-f0-9]{64}$"
+      "$ref": "#/$defs/legacyCheckpoint/properties/sourceIdentityDigest"
     },
     "objects": {
-      "type": "array",
-      "minItems": 1,
-      "maxItems": 256,
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "properties": {
-          "kind": {
-            "enum": [
-              "component",
-              "overlay"
-            ]
-          },
-          "component": {
-            "type": "string",
-            "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
-          },
-          "role": {
-            "enum": [
-              "payload",
-              "signature"
-            ]
-          },
-          "digest": {
-            "type": "string",
-            "pattern": "^sha256:[a-f0-9]{64}$"
-          },
-          "path": {
-            "type": "string",
-            "pattern": "^[a-f0-9]{64}$"
-          },
-          "bytes": {
-            "type": "integer",
-            "minimum": 1
-          }
-        },
-        "required": [
-          "kind",
-          "component",
-          "role",
-          "digest",
-          "path",
-          "bytes"
-        ]
-      }
+      "$ref": "#/$defs/legacyCheckpoint/properties/objects"
+    },
+    "attemptId": {
+      "$ref": "#/$defs/authenticationReceipt/properties/attemptId"
+    },
+    "selectionDigest": {
+      "$ref": "#/$defs/authenticationReceipt/properties/selectionDigest"
+    },
+    "trustContentFingerprint": {
+      "$ref": "#/$defs/authenticationReceipt/properties/trustContentFingerprint"
+    },
+    "policyRevision": {
+      "$ref": "#/$defs/authenticationReceipt/properties/policyRevision"
+    },
+    "policyId": {
+      "$ref": "#/$defs/authenticationReceipt/properties/policyId"
+    },
+    "mode": {
+      "$ref": "#/$defs/authenticationReceipt/properties/mode"
+    },
+    "installedBuild": {
+      "$ref": "#/$defs/authenticationReceipt/properties/installedBuild"
+    },
+    "boardEvidence": {
+      "$ref": "#/$defs/authenticationReceipt/properties/boardEvidence"
+    },
+    "qualificationDigest": {
+      "$ref": "#/$defs/authenticationReceipt/properties/qualificationDigest"
+    },
+    "updaterBuildDigest": {
+      "$ref": "#/$defs/authenticationReceipt/properties/updaterBuildDigest"
+    },
+    "verifierIdentity": {
+      "$ref": "#/$defs/authenticationReceipt/properties/verifierIdentity"
+    },
+    "capsulesByDigest": {
+      "$ref": "#/$defs/authenticationReceipt/properties/capsulesByDigest"
+    },
+    "anchorFingerprints": {
+      "$ref": "#/$defs/authenticationReceipt/properties/anchorFingerprints"
+    },
+    "signerFingerprints": {
+      "$ref": "#/$defs/authenticationReceipt/properties/signerFingerprints"
+    },
+    "deniedFingerprints": {
+      "$ref": "#/$defs/authenticationReceipt/properties/deniedFingerprints"
     }
   },
-  "required": [
-    "artifacts",
-    "changed",
-    "selectionInputDigest",
-    "intentDigest",
-    "configDigest"
+  "oneOf": [
+    {
+      "$ref": "#/$defs/legacyCheckpoint"
+    },
+    {
+      "$ref": "#/$defs/authenticationReceipt"
+    }
   ],
-  "dependentRequired": {
-    "sourceIdentityDigest": [
-      "objects"
-    ],
-    "objects": [
-      "sourceIdentityDigest"
-    ]
+  "$defs": {
+    "legacyCheckpoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "component",
+                  "overlay"
+                ]
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+              },
+              "version": {
+                "type": "string"
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^sha256:[a-f0-9]{64}$"
+              },
+              "resourceGUID": {
+                "type": "string",
+                "pattern": "^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$"
+              },
+              "artifact": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "source": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "type": {
+                        "const": "http"
+                      },
+                      "repository": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "suffix": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "repository",
+                      "suffix"
+                    ]
+                  },
+                  "digest": {
+                    "type": "string",
+                    "pattern": "^sha256:[a-f0-9]{64}$"
+                  }
+                },
+                "required": [
+                  "source",
+                  "digest"
+                ]
+              },
+              "signature": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "source": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "type": {
+                        "const": "http"
+                      },
+                      "repository": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "suffix": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "type",
+                      "repository",
+                      "suffix"
+                    ]
+                  },
+                  "digest": {
+                    "type": "string",
+                    "pattern": "^sha256:[a-f0-9]{64}$"
+                  }
+                },
+                "required": [
+                  "source",
+                  "digest"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "name",
+              "version",
+              "digest"
+            ]
+          },
+          "minItems": 1
+        },
+        "changed": {
+          "type": "boolean"
+        },
+        "selectionInputDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "intentDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "configDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "sourceIdentityDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "objects": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "enum": [
+                  "component",
+                  "overlay"
+                ]
+              },
+              "component": {
+                "type": "string",
+                "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+              },
+              "role": {
+                "enum": [
+                  "payload",
+                  "signature"
+                ]
+              },
+              "digest": {
+                "type": "string",
+                "pattern": "^sha256:[a-f0-9]{64}$"
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "bytes": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "kind",
+              "component",
+              "role",
+              "digest",
+              "path",
+              "bytes"
+            ]
+          }
+        }
+      },
+      "required": [
+        "artifacts",
+        "changed",
+        "selectionInputDigest",
+        "intentDigest",
+        "configDigest"
+      ],
+      "dependentRequired": {
+        "sourceIdentityDigest": [
+          "objects"
+        ],
+        "objects": [
+          "sourceIdentityDigest"
+        ]
+      }
+    },
+    "authenticationReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "attemptId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "selectionDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "trustContentFingerprint": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "policyRevision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "policyId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "type": "string",
+          "minLength": 1
+        },
+        "installedBuild": {
+          "type": "string",
+          "minLength": 1
+        },
+        "boardEvidence": {
+          "type": "string",
+          "minLength": 1
+        },
+        "qualificationDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "updaterBuildDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "verifierIdentity": {
+          "type": "string",
+          "minLength": 1
+        },
+        "capsulesByDigest": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 256,
+          "patternProperties": {
+            "^sha256:[a-f0-9]{64}$": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "payloadResults": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 256,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "fileOrdinal": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "updateImageIndex": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 255
+                      },
+                      "updateHardwareInstance": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "component": {
+                        "type": "string",
+                        "pattern": "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+                      },
+                      "targetGuid": {
+                        "type": "string",
+                        "pattern": "^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$"
+                      },
+                      "monotonicCount": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "anchorFingerprint": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "signerFingerprints": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[a-f0-9]{64}$"
+                        },
+                        "minItems": 1
+                      },
+                      "contentDigest": {
+                        "type": "string",
+                        "pattern": "^sha256:[a-f0-9]{64}$"
+                      },
+                      "bspVersion": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    },
+                    "required": [
+                      "component",
+                      "targetGuid",
+                      "updateImageIndex",
+                      "bspVersion",
+                      "contentDigest",
+                      "anchorFingerprint",
+                      "signerFingerprints"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "payloadResults"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "anchorFingerprints": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "signerFingerprints": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "deniedFingerprints": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      },
+      "required": [
+        "capsulesByDigest",
+        "attemptId",
+        "selectionDigest",
+        "trustContentFingerprint",
+        "policyRevision",
+        "policyId",
+        "mode",
+        "installedBuild",
+        "boardEvidence",
+        "qualificationDigest",
+        "updaterBuildDigest",
+        "verifierIdentity"
+      ]
+    }
   }
 }

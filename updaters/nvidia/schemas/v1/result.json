@@ -116,6 +116,13 @@
         "sourceIdentityDigest": {
           "type": "string",
           "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "authenticatedOperation": {
+          "type": "boolean"
+        },
+        "authInputDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
         }
       },
       "required": [
@@ -184,7 +191,9 @@
             "ArtifactUnavailable",
             "SourceRejected",
             "ResourceLimitExceeded",
-            "ArtifactDigestMismatch"
+            "ArtifactDigestMismatch",
+            "ArtifactUnauthenticated",
+            "TrustPrerequisiteMissing"
           ]
         },
         "component": {
@@ -196,7 +205,18 @@
           "pattern": "^in-band downgrade is unsupported: installed [0-9]+\\.[0-9]+\\.[0-9]+, maximum allowed [0-9]+\\.[0-9]+\\.[0-9]+$"
         },
         "limit": {
-          "const": "maxScratchBytes"
+          "enum": [
+            "maxScratchBytes",
+            "maxArtifactBytes",
+            "maxFmpItems",
+            "maxItemBytes",
+            "maxSignatureBytes",
+            "maxCertificates",
+            "maxAsn1Depth",
+            "maxAsn1Nodes",
+            "opensslTimeoutSeconds",
+            "maxQualificationRecordBytes"
+          ]
         }
       },
       "required": [

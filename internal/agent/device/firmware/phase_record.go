@@ -55,6 +55,7 @@ type phaseRecord struct {
 	AcceptedReceipt *policy.Receipt         `json:"acceptedReceipt,omitempty"`
 	Retired         bool                    `json:"-"`
 	Acquisition     *phaseAcquisitionRecord `json:"acquisition,omitempty"`
+	AuthExpect      *AuthExpectation        `json:"authExpectation,omitempty"`
 
 	acceptedIdentity phaseIdentity
 }
@@ -88,6 +89,7 @@ func (record phaseRecord) checkResultCapacity(maxResultBytes int64) error {
 	baseline.PendingReceipt = nil
 	baseline.Accepted = nil
 	baseline.AcceptedReceipt = nil
+	// AuthExpect is retained; include it in the baseline.
 	data, err := marshalPhaseRecord(baseline)
 	if err != nil {
 		return err
@@ -184,7 +186,34 @@ func (s phaseRecordStore) load() (phaseRecord, error) {
 	if err := record.validateAcquisition(); err != nil {
 		return phaseRecord{}, err
 	}
+	if err := validateLoadedAuthState(&record); err != nil {
+		return phaseRecord{}, err
+	}
 	return record, nil
+}
+
+// validateLoadedAuthState checks Task6 auth expectation and rev3 receipt
+// consistency on a loaded record. Called from load after all base fields
+// are populated.
+func validateLoadedAuthState(record *phaseRecord) error {
+	if record.AuthExpect != nil {
+		if err := ValidateAuthExpectation(record.AuthExpect); err != nil {
+			return errors.New("inconsistent firmware auth expectation")
+		}
+	}
+	// Auth rev3 requires full proof; auth without a rev3 checkpoint
+	// (e.g. Failed) is handled normally.
+	if record.acceptedIdentity.AuthenticatedOperation &&
+		record.Checkpoint != nil && record.Checkpoint.Revision == 3 {
+		receipt, err := decodeAuthReceipt(record.Checkpoint.Bytes)
+		if err != nil {
+			return errors.New("inconsistent firmware auth receipt on load")
+		}
+		if err := validateAuthProof(receipt, record.AuthExpect, record.acceptedIdentity, record.Binding); err != nil {
+			return fmt.Errorf("inconsistent firmware auth proof on load: %w", err)
+		}
+	}
+	return nil
 }
 
 func (record phaseRecord) validateAcquisition() error {

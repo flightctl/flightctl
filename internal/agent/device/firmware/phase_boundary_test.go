@@ -175,7 +175,7 @@ func testPhaseRunnerHelperInputs(t *testing.T, omitMember, releaseCompleted bool
 
 	gate := newPhaseBoundaryApproval(t, dataDir, rw, binding)
 	runner := phaseRunner{
-		approval: gate, retention: retention, executor: &executer.LinuxPhaseExecutor{},
+		approval: gate, retention: retention, executor: &linuxPhaseExecutorAdapter{inner: &executer.LinuxPhaseExecutor{}},
 		launcherPath:             stagePhaseLauncher(t),
 		selfContainedCheckpoints: true,
 	}
@@ -286,7 +286,7 @@ func testPhaseRunnerHelperInputs(t *testing.T, omitMember, releaseCompleted bool
 	restarted := NewRetention(dataDir, rw, log.NewPrefixLogger("phase-restart"))
 	require.ErrorIs(t, restarted.Release(pin.AttemptID), ErrPinConflict)
 	next := phaseRunner{
-		approval: gate, retention: restarted, executor: &executer.LinuxPhaseExecutor{},
+		approval: gate, retention: restarted, executor: &linuxPhaseExecutorAdapter{inner: &executer.LinuxPhaseExecutor{}},
 		launcherPath: runner.launcherPath, selfContainedCheckpoints: true,
 	}
 	invocation.request.Identity.CallID = phaseCallID(4)
@@ -461,7 +461,7 @@ func TestOrinSelectionNativePrepare(t *testing.T) {
 	pin := publishPhasePayloadFiles(t, rw, dir, manifest, descriptor, binding, cache.updaters, "orin-selection", data, fixture.Profile)
 	require.NoError(t, retention.Pin(pin))
 	gate := newPhaseBoundaryApproval(t, dir, rw, binding)
-	runner := phaseRunner{approval: gate, retention: retention, executor: &executer.LinuxPhaseExecutor{},
+	runner := phaseRunner{approval: gate, retention: retention, executor: &linuxPhaseExecutorAdapter{inner: &executer.LinuxPhaseExecutor{}},
 		launcherPath: stagePhaseLauncher(t), selfContainedCheckpoints: true}
 	spec := api.FirmwareSpec{Updater: api.FirmwareUpdaterSpec{Name: release.Name, Version: release.Version, Config: fixture.Config}}
 	config, err := json.Marshal(fixture.Config)

@@ -798,7 +798,7 @@ func TestTCNFR8_10_CertRotationInvalidatesApproval(t *testing.T) {
 
 	// Replace cert at same path, same revision.
 	dir := filepath.Join(root, trustBaseDir, "q")
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "anchor.pem"), cert2PEM, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "anchor.pem"), cert2PEM, 0o600))
 	p2, err := LoadTrustPolicy("q", rw)
 	require.NoError(t, err)
 

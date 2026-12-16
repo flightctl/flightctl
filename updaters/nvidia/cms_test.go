@@ -109,7 +109,7 @@ func TestVerifyCMS(t *testing.T) {
 				sig, content, anchor := filepath.Join(cmd.Dir, cmsSigFile), filepath.Join(cmd.Dir, cmsContentFile), filepath.Join(cmd.Dir, cmsAnchorFile)
 				require.Equal(t, "/usr/bin/openssl", cmd.Path)
 				require.Equal(t, []string{"/usr/bin/openssl", "cms", "-verify", "-binary", "-inform", "DER",
-					"-in", sig, "-content", content, "-CAfile", anchor, "-no_CApath", "-no_CAstore", "-purpose", "any",
+					"-in", sig, "-content", content, "-CAfile", anchor, "-no-CApath", "-no-CAstore", "-purpose", "any",
 					"-partial_chain", "-no_check_time", "-verify_retcode", "-signer", filepath.Join(cmd.Dir, cmsSignerFile),
 					"-out", filepath.Join(cmd.Dir, cmsVerifiedFile)}, cmd.Args)
 				require.Equal(t, []string{}, cmd.Env)
@@ -136,6 +136,21 @@ func TestVerifyCMS(t *testing.T) {
 		entries, err := os.ReadDir(input.ScratchDir)
 		require.NoError(t, err)
 		require.Empty(t, entries)
+	})
+
+	t.Run("When OpenSSLPath is set it should use the custom binary path", func(t *testing.T) {
+		input := defaultCmsInput(t, t.TempDir(), anchorDER)
+		input.OpenSSLPath = "/input/verifier/usr/bin/openssl"
+		result, err := verifyCMSInternal(context.Background(), input, &stubExecuter{}, cmsOpts{
+			runCmd: func(cmd *exec.Cmd) error {
+				require.Equal(t, "/input/verifier/usr/bin/openssl", cmd.Path)
+				require.Equal(t, "/input/verifier/usr/bin/openssl", cmd.Args[0])
+				return simulateSuccess(cmd.Dir, input.Payload, input.MonotonicCount, signerDER)
+			},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		require.True(t, result.Verified)
 	})
 
 	t.Run("When openssl succeeds it should return correct fingerprints", func(t *testing.T) {
