@@ -176,7 +176,7 @@ var _ = Describe("cli operation", func() {
 			Expect(removedPolicy.UpdateSchedule.At).To(Equal(v1beta1.CronExpression("0 4 * * 1")))
 		})
 
-		It("When a schedule payload is invalid it should reject it without changing the fleet", Label("client"), func() {
+		It("When a schedule payload is invalid it should reject it without changing the fleet", Label("sanity", "client"), func() {
 			harness := e2e.GetWorkerHarness()
 			fleetName := "schedule-validation-" + harness.GetTestIDFromContext()
 			baselineFleet := fleetWithScheduleRoundTrip(fleetName, harness)
@@ -274,7 +274,7 @@ var _ = Describe("cli operation", func() {
 			}
 		})
 
-		It("When a recurring-only fleet is reapplied it should preserve recurring schedules without migration", Label("client"), func() {
+		It("When a recurring-only fleet is reapplied it should preserve recurring schedules without migration", Label("sanity", "client"), func() {
 			harness := e2e.GetWorkerHarness()
 			fleetName := "recurring-only-schedule-" + harness.GetTestIDFromContext()
 			fleet := fleetWithScheduleRoundTrip(fleetName, harness)

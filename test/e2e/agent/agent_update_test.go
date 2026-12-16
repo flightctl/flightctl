@@ -544,7 +544,7 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			}, TIMEOUT)
 		})
 
-		It("When a one-time window is active it should apply the update and when expired it should retain it without updating", Label("agent", "slow"), func() {
+		It("When a one-time window is active it should apply the update and when expired it should retain it without updating", Label("sanity", "agent", "slow"), func() {
 			harness := e2e.GetWorkerHarness()
 
 			stdout, err := harness.VM.RunSSH([]string{"date", "-u", "-Iseconds"}, nil)
@@ -751,7 +751,7 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			}, "30s")
 		})
 
-		It("When an agent omits one-time-window capability it should block the rendered schedule", Label("agent", "slow"), func() {
+		It("When an agent omits one-time-window capability it should block the rendered schedule", Label("sanity", "agent", "slow"), func() {
 			harness := e2e.GetWorkerHarness()
 			device, err := harness.GetDevice(deviceId)
 			Expect(err).NotTo(HaveOccurred())
