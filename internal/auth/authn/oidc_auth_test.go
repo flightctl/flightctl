@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -100,6 +101,21 @@ func TestOIDCAuth_parseAndCreateIdentity(t *testing.T) {
 	wrongTypeTokenBytes, err := jwt.Sign(wrongTypeToken, jwt.WithKey(jwa.HS256, testKey))
 	require.NoError(t, err)
 
+	// Create a forged flattened-JSON JWS: a genuinely-signed compact token
+	// embedded alongside unsigned attacker-controlled top-level claims.
+	validTokenParts := strings.Split(string(validTokenBytes), ".")
+	require.Len(t, validTokenParts, 3)
+	forgedTokenBytes, err := json.Marshal(map[string]any{
+		"protected":          validTokenParts[0],
+		"payload":            validTokenParts[1],
+		"signature":          validTokenParts[2],
+		"aud":                []string{"test-audience"},
+		"sub":                "attacker-id",
+		"preferred_username": "attacker",
+		"roles":              []string{"fleet-admin"},
+	})
+	require.NoError(t, err)
+
 	// Create existing identity for context test
 	existingIdentity := &JWTIdentity{
 		BaseIdentity: common.BaseIdentity{},
@@ -153,6 +169,14 @@ func TestOIDCAuth_parseAndCreateIdentity(t *testing.T) {
 			expectError:      false,
 			expectedUID:      "test-user-id",
 			expectedUsername: "",
+		},
+		{
+			name:          "When a flattened JSON JWS embeds a signed token it should be rejected",
+			ctx:           context.Background(),
+			uri:           jwksServer.URL,
+			token:         string(forgedTokenBytes),
+			expectError:   true,
+			errorContains: "failed to validate JWT token",
 		},
 	}
 
