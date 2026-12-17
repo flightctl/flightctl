@@ -180,6 +180,11 @@ func WithMaxEntryBudget(budget int64) JournalOption {
 	}
 }
 
+// WithMaxBufferBytes caps the raw journalctl output of one query. The cap
+// applies to what journalctl returns, before the requested lines are selected
+// from it, so a query can be refused even when the window it would be reduced
+// to would fit. Narrow the query with time bounds or filters rather than
+// relying on the line window to shrink the capture.
 func WithMaxBufferBytes(bytes int) JournalOption {
 	return func(j *Journal) {
 		if bytes > 0 {

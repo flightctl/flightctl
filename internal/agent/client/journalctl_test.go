@@ -255,6 +255,60 @@ func TestJournalctlBoundedOutput(t *testing.T) {
 		"when the bounded read overruns it should be detectable rather than silently truncated")
 }
 
+func TestJournalctlUnmatchedUnitFilter(t *testing.T) {
+	testCases := []struct {
+		name    string
+		stdout  string
+		stderr  string
+		exit    int
+		wantErr bool
+	}{
+		{
+			name:   "When a wildcard unit matches no units it should return an empty result",
+			stderr: "Failed to add filter for units: No data available",
+			exit:   1,
+		},
+		{
+			name:    "When the unit diagnostic is accompanied by output it should still fail",
+			stdout:  "partial",
+			stderr:  "Failed to add filter for units: No data available",
+			exit:    1,
+			wantErr: true,
+		},
+		{
+			name:    "When the unit diagnostic carries another exit code it should still fail",
+			stderr:  "Failed to add filter for units: No data available",
+			exit:    2,
+			wantErr: true,
+		},
+		{
+			name:    "When the failure is unrelated to a unit filter it should still fail",
+			stderr:  "Failed to look up something else",
+			exit:    1,
+			wantErr: true,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+
+			mockExec := executer.NewMockExecuter(ctrl)
+			mockExec.EXPECT().ExecuteWithContext(gomock.Any(), gomock.Any(), gomock.Any()).
+				Return(tc.stdout, tc.stderr, tc.exit)
+
+			out, err := NewJournalctl(mockExec, v1beta1.RootUsername).Output(t.Context(), WithLogUnit("flightctl-*.service"))
+			if tc.wantErr {
+				require.Error(err)
+				return
+			}
+			require.NoError(err)
+			require.Empty(out)
+		})
+	}
+}
+
 func TestJournalctlClassifiesANonZeroExit(t *testing.T) {
 	require := require.New(t)
 	ctrl := gomock.NewController(t)

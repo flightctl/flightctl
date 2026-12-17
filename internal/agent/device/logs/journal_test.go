@@ -410,6 +410,40 @@ func TestJournalSnapshotRefusesAnOversizedBuffer(t *testing.T) {
 	require.ErrorIs(err, errors.ErrLogBufferExceeded)
 }
 
+func TestJournalSnapshotAppliesTheBufferCapBeforeWindowing(t *testing.T) {
+	testCases := []struct {
+		name      string
+		maxBuffer int
+		wantErr   bool
+	}{
+		{
+			name:      "When the raw capture exceeds the cap it should fail even though the window would fit",
+			maxBuffer: len(renderLines(10)) - 1,
+			wantErr:   true,
+		},
+		{
+			name:      "When the raw capture fits the cap it should return the requested window",
+			maxBuffer: len(renderLines(10)),
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			exec := &recordingExecuter{replies: []reply{{stdout: renderLines(10)}}}
+			journal := NewJournal(log.NewPrefixLogger("test"), client.NewJournalctl(exec, v1beta1.RootUsername),
+				WithMaxBufferBytes(tc.maxBuffer))
+
+			snapshot, err := journal.Snapshot(t.Context(), JournalRequest{SinceSeconds: 60, TailLines: 2})
+			if tc.wantErr {
+				require.ErrorIs(err, errors.ErrLogBufferExceeded)
+				return
+			}
+			require.NoError(err)
+			require.Len(snapshot.Lines, 2)
+		})
+	}
+}
+
 func TestJournalOptionGuards(t *testing.T) {
 	require := require.New(t)
 	journal := NewJournal(log.NewPrefixLogger("test"), nil,

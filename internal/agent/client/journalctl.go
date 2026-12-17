@@ -380,6 +380,18 @@ func (j *Journalctl) Output(ctx context.Context, options ...LogOptions) (string,
 	return j.run(ctx, options...)
 }
 
+// isUnmatchedUnitFilter reports whether journalctl failed only because a unit
+// pattern matched no units. A literal unit that does not exist yields an empty
+// result with exit 0, but a wildcard that matches nothing exits 1 with this
+// diagnostic and no output. Both mean "no entries", so the wildcard is treated
+// the same way. A translated diagnostic will not match and keeps the error path.
+func isUnmatchedUnitFilter(stdout, stderr string, exitCode int) bool {
+	if exitCode != 1 || stdout != "" {
+		return false
+	}
+	return strings.Contains(stderr, "Failed to add filter for units: No data available")
+}
+
 func (j *Journalctl) run(ctx context.Context, options ...LogOptions) (string, error) {
 	opts, err := resolveLogOptions(options)
 	if err != nil {
@@ -399,6 +411,9 @@ func (j *Journalctl) run(ctx context.Context, options ...LogOptions) (string, er
 		stdout, stderr, exitCode = j.exec.ExecuteWithContext(ctx, journalctlCommand, args...)
 	}
 	if exitCode != 0 {
+		if isUnmatchedUnitFilter(stdout, stderr, exitCode) {
+			return "", nil
+		}
 		return "", fmt.Errorf("journalctl logs: %w", ClassifyJournalFailure(stderr, exitCode))
 	}
 	if opts.maxBytes > 0 && len(stdout) > opts.maxBytes {
