@@ -68,12 +68,13 @@ func TestSeedInstallationRegistryCreation(t *testing.T) {
 
 func TestSeedInstallationRegistryRefresh(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		delivery *bool
+		name            string
+		delivery        *bool
+		rotatedPassword string
 	}{
-		{name: "When delivery is enabled it should stay enabled", delivery: lo.ToPtr(true)},
-		{name: "When delivery is disabled it should stay disabled", delivery: lo.ToPtr(false)},
-		{name: "When delivery is omitted it should stay omitted"},
+		{name: "When the password changes at the same length it should refresh and keep delivery enabled", delivery: lo.ToPtr(true), rotatedPassword: "seed-secreX"},
+		{name: "When the password length changes it should refresh and keep delivery disabled", delivery: lo.ToPtr(false), rotatedPassword: "new-seed-secret"},
+		{name: "When delivery is omitted it should stay omitted on refresh", rotatedPassword: "new-seed-secret"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, orgID := context.Background(), uuid.New()
@@ -99,7 +100,7 @@ func TestSeedInstallationRegistryRefresh(t *testing.T) {
 			require.Equal(t, repo, *unchanged)
 
 			rotated := seedAuth
-			rotated.Password = "new-seed-secret"
+			rotated.Password = tc.rotatedPassword
 			require.NoError(t, h.SeedInstallationRegistry(ctx, orgID, seedRegistry, rotated))
 			updated, status := h.GetRepository(ctx, orgID, seedName)
 			require.Equal(t, statusSuccessCode, status.Code)
@@ -112,37 +113,63 @@ func TestSeedInstallationRegistryRefresh(t *testing.T) {
 			require.Equal(t, repo, *updated)
 			require.Len(t, ev.created, 2)
 			require.Equal(t, domain.EventReasonResourceUpdated, ev.created[1].Reason)
-			assertSeedEventHasNoAuth(t, ev.created[1])
+			assertSeedEventHasNoAuth(t, ev.created[1], rotated.Password)
 		})
 	}
 }
 
-func TestSeedInstallationRegistryRestoresRemovedAuth(t *testing.T) {
-	ctx, orgID := t.Context(), uuid.New()
-	ev := &fakeEventsService{}
-	h := NewServiceHandler(seedVersionedStore{newFakeRepositoryStore()}, ev, logrus.New())
-	repo := existingInstallationSeed(t, seedRegistry)
-	repo.Metadata.ResourceVersion = lo.ToPtr("12")
-	repo.Metadata.Generation = lo.ToPtr(int64(1))
-	spec, err := repo.Spec.AsOciRepoSpec()
-	require.NoError(t, err)
-	spec.OciAuth = nil
-	require.NoError(t, repo.Spec.FromOciRepoSpec(spec))
-	_, status := h.CreateRepository(ctx, orgID, repo)
-	require.Equal(t, statusCreatedCode, status.Code)
+func TestSeedInstallationRegistryRepairsAuth(t *testing.T) {
+	var malformed domain.OciAuth
+	require.NoError(t, json.Unmarshal([]byte(`{"authType":"docker","username":"unreadable-user","password":{"invalid":"unreadable-secret"}}`), &malformed))
+	for _, tc := range []struct {
+		name string
+		auth *domain.OciAuth
+	}{
+		{name: "When auth is missing it should restore it"},
+		{name: "When auth cannot be decoded it should warn and repair it", auth: &malformed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, orgID := t.Context(), uuid.New()
+			ev := &fakeEventsService{}
+			stored := seedVersionedStore{newFakeRepositoryStore()}
+			logger, hook := test.NewNullLogger()
+			h := NewServiceHandler(stored, ev, logger)
+			repo := existingInstallationSeed(t, seedRegistry)
+			repo.Metadata.ResourceVersion = lo.ToPtr("12")
+			repo.Metadata.Generation = lo.ToPtr(int64(1))
+			spec, err := repo.Spec.AsOciRepoSpec()
+			require.NoError(t, err)
+			spec.OciAuth = tc.auth
+			require.NoError(t, repo.Spec.FromOciRepoSpec(spec))
+			_, err = stored.Create(ctx, orgID, &repo)
+			require.NoError(t, err)
 
-	require.NoError(t, h.SeedInstallationRegistry(ctx, orgID, seedRegistry, seedAuth))
-	updated, status := h.GetRepository(ctx, orgID, seedName)
-	require.Equal(t, statusSuccessCode, status.Code)
-	updatedSpec, err := updated.Spec.AsOciRepoSpec()
-	require.NoError(t, err)
-	require.NotNil(t, updatedSpec.OciAuth)
-	auth, err := updatedSpec.OciAuth.AsDockerAuth()
-	require.NoError(t, err)
-	require.Equal(t, seedAuth, auth)
-	require.Len(t, ev.created, 2)
-	require.Equal(t, domain.EventReasonResourceUpdated, ev.created[1].Reason)
-	assertSeedEventHasNoAuth(t, ev.created[1])
+			require.NoError(t, h.SeedInstallationRegistry(ctx, orgID, seedRegistry, seedAuth))
+			updated, status := h.GetRepository(ctx, orgID, seedName)
+			require.Equal(t, statusSuccessCode, status.Code)
+			updatedSpec, err := updated.Spec.AsOciRepoSpec()
+			require.NoError(t, err)
+			require.NotNil(t, updatedSpec.OciAuth)
+			auth, err := updatedSpec.OciAuth.AsDockerAuth()
+			require.NoError(t, err)
+			require.Equal(t, seedAuth, auth)
+			require.Len(t, ev.created, 1)
+			require.Equal(t, domain.EventReasonResourceUpdated, ev.created[0].Reason)
+			assertSeedEventHasNoAuth(t, ev.created[0], "unreadable-user", "unreadable-secret")
+			if tc.auth == nil {
+				require.Empty(t, hook.AllEntries())
+				return
+			}
+			require.Len(t, hook.AllEntries(), 1)
+			entry := hook.LastEntry()
+			require.Equal(t, logrus.WarnLevel, entry.Level)
+			require.Contains(t, entry.Message, "Cannot decode stored installation registry credential")
+			require.Equal(t, logrus.Fields{"orgId": orgID, "repository": seedName, "registry": seedRegistry}, entry.Data)
+			require.NotContains(t, entry.Message, "unreadable-user")
+			require.NotContains(t, entry.Message, "unreadable-secret")
+			require.NotContains(t, entry.Message, seedAuth.Password)
+		})
+	}
 }
 
 func TestSeedInstallationRegistrySkipsConflicts(t *testing.T) {
@@ -306,11 +333,13 @@ func existingInstallationSeed(t *testing.T, registry string) domain.Repository {
 	return repo
 }
 
-func assertSeedEventHasNoAuth(t *testing.T, event *domain.Event) {
+func assertSeedEventHasNoAuth(t *testing.T, event *domain.Event, extraValues ...string) {
 	t.Helper()
 	data, err := json.Marshal(event)
 	require.NoError(t, err)
 	require.NotContains(t, string(data), seedAuth.Username)
 	require.NotContains(t, string(data), seedAuth.Password)
-	require.NotContains(t, string(data), "new-seed-secret")
+	for _, value := range extraValues {
+		require.NotContains(t, string(data), value)
+	}
 }

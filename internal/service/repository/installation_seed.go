@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 
@@ -53,7 +54,7 @@ func (h *ServiceHandler) SeedInstallationRegistry(ctx context.Context, orgID uui
 			log.Warn("Installation credential skipped: Repository origin or scope does not match")
 			return nil
 		}
-		unchanged, err := matchesSeedCredential(ctx, storedSpec.OciAuth, auth)
+		unchanged, err := matchesSeedCredential(ctx, storedSpec.OciAuth, auth, log)
 		if err != nil {
 			return err
 		}
@@ -96,20 +97,22 @@ func (h *ServiceHandler) SeedInstallationRegistry(ctx context.Context, orgID uui
 	}
 }
 
-func matchesSeedCredential(ctx context.Context, stored *domain.OciAuth, source domain.DockerAuth) (bool, error) {
+func matchesSeedCredential(ctx context.Context, stored *domain.OciAuth, source domain.DockerAuth, log logrus.FieldLogger) (bool, error) {
 	if stored == nil {
 		return false, nil
 	}
 	auth, err := stored.AsDockerAuth()
 	if err != nil {
+		log.Warn("Cannot decode stored installation registry credential; refreshing from startup source")
 		return false, nil
 	}
-	if encryption.IsEncrypted([]byte(auth.Password)) {
-		password, _, err := encryption.Decrypt(ctx, encryption.Ciphertext(auth.Password))
+	password := []byte(auth.Password)
+	if encryption.IsEncrypted(password) {
+		password, _, err = encryption.Decrypt(ctx, password)
 		if err != nil {
 			return false, errors.New("cannot decrypt stored installation registry credential")
 		}
-		auth.Password = string(password)
 	}
-	return auth == source, nil
+	return auth.AuthType == source.AuthType && auth.Username == source.Username &&
+		subtle.ConstantTimeCompare(password, []byte(source.Password)) == 1, nil
 }
