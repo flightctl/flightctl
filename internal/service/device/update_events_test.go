@@ -16,20 +16,6 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
-func testStageDevice(reason string, version string, directionSupported ...bool) *domain.Device {
-	status := domain.NewDeviceStatus()
-	status.Updated.Status = domain.DeviceUpdatedStatusUpdating
-	status.SystemInfo.AgentVersion = version
-	if len(directionSupported) > 0 {
-		status.SystemInfo.RebootDirectionSupported = &directionSupported[0]
-	}
-	status.Conditions = []domain.Condition{{Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusTrue, Reason: reason}}
-	return &domain.Device{
-		Metadata: domain.ObjectMeta{Name: lo.ToPtr("device")},
-		Status:   &status,
-	}
-}
-
 func TestWhenStageEventWasPersistedItShouldNotEmitASecondCoarseUpdatingEvent(t *testing.T) {
 	before := testStageDevice("", "1.5.0")
 	before.Status.Updated.Status = domain.DeviceUpdatedStatusOutOfDate
@@ -172,4 +158,18 @@ func TestWhenAStageEventInsertFailsStatusPutAndPatchShouldKeepTheLastAcceptedSta
 	require.Equal(t, int32(http.StatusOK), status.Code)
 	require.Equal(t, "ApplyingUpdate", st.device.devices["device"].Status.Conditions[0].Reason)
 	require.Len(t, eventService.persisted, 2)
+}
+
+func testStageDevice(reason string, version string, directionSupported ...bool) *domain.Device {
+	status := domain.NewDeviceStatus()
+	status.Updated.Status = domain.DeviceUpdatedStatusUpdating
+	status.SystemInfo.AgentVersion = version
+	if len(directionSupported) > 0 {
+		status.SystemInfo.RebootDirectionSupported = &directionSupported[0]
+	}
+	status.Conditions = []domain.Condition{{Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusTrue, Reason: reason}}
+	return &domain.Device{
+		Metadata: domain.ObjectMeta{Name: lo.ToPtr("device")},
+		Status:   &status,
+	}
 }
