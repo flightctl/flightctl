@@ -16,10 +16,13 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
-func testStageDevice(reason string, version string) *domain.Device {
+func testStageDevice(reason string, version string, directionSupported ...bool) *domain.Device {
 	status := domain.NewDeviceStatus()
 	status.Updated.Status = domain.DeviceUpdatedStatusUpdating
 	status.SystemInfo.AgentVersion = version
+	if len(directionSupported) > 0 {
+		status.SystemInfo.RebootDirectionSupported = &directionSupported[0]
+	}
 	status.Conditions = []domain.Condition{{Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusTrue, Reason: reason}}
 	return &domain.Device{
 		Metadata: domain.ObjectMeta{Name: lo.ToPtr("device")},
@@ -44,34 +47,48 @@ func TestWhenStageEventWasPersistedItShouldNotEmitASecondCoarseUpdatingEvent(t *
 func TestActiveUpdateStage(t *testing.T) {
 	tests := []struct {
 		name, reason, version, want string
+		directionSupported          *bool
 	}{
-		{"When preparing it should report Downloading", "Preparing", "1.4.0", "Downloading"},
-		{"When ready it should report Staged", "ReadyToUpdate", "1.5.0", "Staged"},
-		{"When applying it should report Applying", "ApplyingUpdate", "1.5.0", "Applying"},
-		{"When a current agent reboots it should report Rebooting", "Rebooting", "1.5.0", "Rebooting"},
-		{"When an RC agent reboots it should report Rebooting", "Rebooting", "v1.5.0-rc1", "Rebooting"},
-		{"When a legacy agent reboots it should report Rebooting", "Rebooting", "1.4.0", "Rebooting"},
-		{"When rolling back it should report Rolling back", "RollingBack", "1.5.0", "Rolling back"},
-		{"When a reason is unsupported it should leave the stage unknown", "Retrying", "1.5.0", ""},
+		{"When preparing it should report Downloading", "Preparing", "1.4.0", "Downloading", nil},
+		{"When ready it should report Staged", "ReadyToUpdate", "1.5.0", "Staged", nil},
+		{"When applying it should report Applying", "ApplyingUpdate", "1.5.0", "Applying", nil},
+		{"When a current agent reports direction it should report Rebooting", "Rebooting", "1.5.0", "Rebooting", new(true)},
+		{"When an RC agent reports direction it should report Rebooting", "Rebooting", "v1.5.0-rc1", "Rebooting", new(true)},
+		{"When a legacy agent omits direction it should not claim Rebooting", "Rebooting", "1.4.0", "", nil},
+		{"When a current agent omits direction it should not claim Rebooting", "Rebooting", "1.5.0", "", nil},
+		{"When direction is false it should not claim Rebooting", "Rebooting", "1.5.0", "", new(false)},
+		{"When rolling back it should report Rolling back", "RollingBack", "1.5.0", "Rolling back", nil},
+		{"When a reason is unsupported it should leave the stage unknown", "Retrying", "1.5.0", "", nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, activeUpdateStage(testStageDevice(tc.reason, tc.version)))
+			device := testStageDevice(tc.reason, tc.version)
+			device.Status.SystemInfo.RebootDirectionSupported = tc.directionSupported
+			require.Equal(t, tc.want, activeUpdateStage(device))
 		})
 	}
 }
 
-func TestWhenAgentReportsRebootingItShouldRecordRebootingStageForAnyVersion(t *testing.T) {
+func TestWhenAgentReportsDirectionSupportItShouldRecordForwardRebooting(t *testing.T) {
 	for _, version := range []string{"v1.5.0-rc1", "1.4.0"} {
 		t.Run(version, func(t *testing.T) {
 			before := testStageDevice("ApplyingUpdate", version)
-			after := testStageDevice("Rebooting", version)
+			after := testStageDevice("Rebooting", version, true)
 			update := acceptedUpdateEvent(before, after)
 			require.NotNil(t, update)
 			require.Equal(t, domain.EventReasonDeviceContentUpdating, update.Reason)
 			require.Equal(t, "Update stage: Applying -> Rebooting", update.Details)
 		})
 	}
+}
+
+func TestWhenAgentOmitsDirectionSupportItShouldRecordUnavailableStage(t *testing.T) {
+	before := testStageDevice("ApplyingUpdate", "1.4.0")
+	after := testStageDevice("Rebooting", "1.4.0")
+	update := acceptedUpdateEvent(before, after)
+	require.NotNil(t, update)
+	require.Equal(t, domain.EventReasonDeviceContentUpdating, update.Reason)
+	require.Equal(t, "Update stage: Stage unavailable", update.Details)
 }
 
 func TestWhenAStageEventWriteFailsItShouldRollBackTheStatusAndRetryWithoutDuplicates(t *testing.T) {

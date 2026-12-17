@@ -121,7 +121,9 @@ func activeUpdateStage(device *domain.Device) string {
 	case string(domain.UpdateStateApplyingUpdate):
 		return "Applying"
 	case string(domain.UpdateStateRebooting):
-		return "Rebooting"
+		if device.Status.SystemInfo.RebootDirectionSupported != nil && *device.Status.SystemInfo.RebootDirectionSupported {
+			return "Rebooting"
+		}
 	case string(domain.UpdateStateRollingBack):
 		return "Rolling back"
 	}
