@@ -1,0 +1,265 @@
+package repository
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/flterrors"
+	"github.com/google/uuid"
+	"github.com/samber/lo"
+	"github.com/sirupsen/logrus"
+	"github.com/sirupsen/logrus/hooks/test"
+	"github.com/stretchr/testify/require"
+)
+
+const seedRegistry = "registry.redhat.io"
+const seedName = "installation-registry-redhat-io"
+
+var seedAuth = api.DockerAuth{AuthType: api.Docker, Username: "seed-user", Password: "seed-secret"}
+
+func TestSeedInstallationRegistryCreation(t *testing.T) {
+	ctx, orgID := context.Background(), uuid.New()
+	h, _, ev := newTestHandler()
+	registries := []string{seedRegistry, "registry.example.com", "registry.example.com:5000", "registry-example.com:5000"}
+	names := map[string]string{}
+	for _, registry := range registries {
+		require.NoError(t, h.SeedInstallationRegistry(ctx, orgID, registry, seedAuth))
+	}
+	repos, status := h.ListRepositories(ctx, orgID, domain.ListRepositoriesParams{})
+	require.Equal(t, statusSuccessCode, status.Code)
+	require.Len(t, repos.Items, len(registries))
+	for _, repo := range repos.Items {
+		spec, err := repo.Spec.AsOciRepoSpec()
+		require.NoError(t, err)
+		name := lo.FromPtr(repo.Metadata.Name)
+		require.Regexp(t, `^[a-z][a-z0-9-]{0,61}[a-z0-9]$`, name)
+		require.Contains(t, registries, spec.Registry)
+		require.Equal(t, spec.Registry, lo.FromPtr(repo.Metadata.Annotations)[api.RepositoryAnnotationInstallationSeed])
+		require.Equal(t, api.OciRepoSpecTypeOci, spec.Type)
+		require.Equal(t, lo.ToPtr(api.Read), spec.AccessMode)
+		require.Equal(t, lo.ToPtr(true), spec.DevicePullAccess)
+		require.Nil(t, spec.Namespace)
+		require.Nil(t, spec.Repository)
+		require.NotNil(t, spec.OciAuth)
+		credential, err := spec.OciAuth.AsDockerAuth()
+		require.NoError(t, err)
+		require.Equal(t, seedAuth, credential)
+		names[spec.Registry] = name
+	}
+	require.Len(t, names, len(registries))
+	require.Equal(t, seedName, names[seedRegistry])
+	require.Len(t, ev.created, len(registries))
+	for _, event := range ev.created {
+		require.Equal(t, domain.EventReasonResourceCreated, event.Reason)
+		assertSeedEventHasNoAuth(t, event)
+	}
+
+	for _, registry := range registries {
+		name := names[registry]
+		require.Equal(t, statusSuccessCode, h.DeleteRepository(ctx, orgID, name).Code)
+		require.NoError(t, h.SeedInstallationRegistry(ctx, orgID, registry, seedAuth))
+		_, status := h.GetRepository(ctx, orgID, name)
+		require.Equal(t, statusSuccessCode, status.Code)
+	}
+}
+
+func TestSeedInstallationRegistryRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		delivery *bool
+	}{
+		{name: "When delivery is enabled it should stay enabled", delivery: lo.ToPtr(true)},
+		{name: "When delivery is disabled it should stay disabled", delivery: lo.ToPtr(false)},
+		{name: "When delivery is omitted it should stay omitted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, orgID := context.Background(), uuid.New()
+			ev := &fakeEventsService{}
+			h := NewServiceHandler(seedVersionedStore{newFakeRepositoryStore()}, ev, logrus.New())
+			repo := existingInstallationSeed(t, seedRegistry)
+			repo.Metadata.ResourceVersion = lo.ToPtr("12")
+			repo.Metadata.Generation = lo.ToPtr(int64(1))
+			repo.Metadata.Labels = &map[string]string{"keep": "labels"}
+			repo.Status = &domain.RepositoryStatus{Conditions: []domain.Condition{{Type: domain.ConditionTypeRepositoryAccessible, Status: domain.ConditionStatusTrue}}}
+			spec, err := repo.Spec.AsOciRepoSpec()
+			require.NoError(t, err)
+			spec.DevicePullAccess = tc.delivery
+			spec.AccessMode = lo.ToPtr(api.ReadWrite)
+			require.NoError(t, repo.Spec.FromOciRepoSpec(spec))
+			_, status := h.CreateRepository(ctx, orgID, repo)
+			require.Equal(t, statusCreatedCode, status.Code)
+
+			require.NoError(t, h.SeedInstallationRegistry(ctx, orgID, seedRegistry, seedAuth))
+			require.Len(t, ev.created, 1)
+			unchanged, status := h.GetRepository(ctx, orgID, seedName)
+			require.Equal(t, statusSuccessCode, status.Code)
+			require.Equal(t, repo, *unchanged)
+
+			rotated := seedAuth
+			rotated.Password = "new-seed-secret"
+			require.NoError(t, h.SeedInstallationRegistry(ctx, orgID, seedRegistry, rotated))
+			updated, status := h.GetRepository(ctx, orgID, seedName)
+			require.Equal(t, statusSuccessCode, status.Code)
+			var auth api.OciAuth
+			require.NoError(t, auth.FromDockerAuth(rotated))
+			spec.OciAuth = &auth
+			require.NoError(t, repo.Spec.FromOciRepoSpec(spec))
+			repo.Metadata.ResourceVersion = lo.ToPtr("13")
+			repo.Metadata.Generation = lo.ToPtr(int64(2))
+			require.Equal(t, repo, *updated)
+			require.Len(t, ev.created, 2)
+			require.Equal(t, domain.EventReasonResourceUpdated, ev.created[1].Reason)
+			assertSeedEventHasNoAuth(t, ev.created[1])
+		})
+	}
+}
+
+func TestSeedInstallationRegistrySkipsConflicts(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, repo *domain.Repository)
+	}{
+		{name: "When the marker is missing it should leave the ordinary repository intact", change: func(_ *testing.T, repo *domain.Repository) { repo.Metadata.Annotations = nil }},
+		{name: "When the marker differs it should leave the repository intact", change: func(_ *testing.T, repo *domain.Repository) {
+			repo.Metadata.Annotations = &map[string]string{api.RepositoryAnnotationInstallationSeed: "other.example.com"}
+		}},
+		{name: "When the type differs it should leave the repository intact", change: func(t *testing.T, repo *domain.Repository) {
+			require.NoError(t, repo.Spec.FromGitRepoSpec(api.GitRepoSpec{Url: "https://example.com/git", Type: api.GitRepoSpecTypeGit}))
+		}},
+		{name: "When the registry differs it should leave the repository intact", change: func(t *testing.T, repo *domain.Repository) {
+			require.NoError(t, repo.Spec.FromOciRepoSpec(api.OciRepoSpec{Registry: "other.example.com", Type: api.OciRepoSpecTypeOci}))
+		}},
+		{name: "When a namespace is set it should leave the repository intact", change: func(t *testing.T, repo *domain.Repository) {
+			require.NoError(t, repo.Spec.FromOciRepoSpec(api.OciRepoSpec{Registry: seedRegistry, Type: api.OciRepoSpecTypeOci, Namespace: lo.ToPtr("team")}))
+		}},
+		{name: "When a repository path is set it should leave the repository intact", change: func(t *testing.T, repo *domain.Repository) {
+			require.NoError(t, repo.Spec.FromOciRepoSpec(api.OciRepoSpec{Registry: seedRegistry, Type: api.OciRepoSpecTypeOci, Repository: lo.ToPtr("team/app")}))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, orgID := context.Background(), uuid.New()
+			h, _, ev := newTestHandler()
+			logger, hook := test.NewNullLogger()
+			h.log = logger
+			repo := existingInstallationSeed(t, seedRegistry)
+			tc.change(t, &repo)
+			_, status := h.CreateRepository(ctx, orgID, repo)
+			require.Equal(t, statusCreatedCode, status.Code)
+			rotated := seedAuth
+			rotated.Password = "new-seed-secret"
+			require.NoError(t, h.SeedInstallationRegistry(ctx, orgID, seedRegistry, rotated))
+			stored, status := h.GetRepository(ctx, orgID, seedName)
+			require.Equal(t, statusSuccessCode, status.Code)
+			require.Equal(t, repo, *stored)
+			require.Len(t, ev.created, 1)
+			require.Len(t, hook.AllEntries(), 1)
+			entry := hook.LastEntry()
+			require.Equal(t, seedName, entry.Data["repository"])
+			require.NotContains(t, entry.Message, seedAuth.Password)
+			require.NotContains(t, entry.Message, rotated.Password)
+		})
+	}
+}
+
+type seedVersionedStore struct{ *fakeRepositoryStore }
+
+func (s seedVersionedStore) Update(ctx context.Context, orgID uuid.UUID, repo *domain.Repository) (*domain.Repository, *domain.Repository, error) {
+	repo.Metadata.Generation = lo.ToPtr(int64(2))
+	repo.Metadata.ResourceVersion = lo.ToPtr("13")
+	return s.fakeRepositoryStore.Update(ctx, orgID, repo)
+}
+
+type seedWriteErrorStore struct {
+	*fakeRepositoryStore
+	t           *testing.T
+	orgID       uuid.UUID
+	createError error
+	updateError error
+}
+
+func (s seedWriteErrorStore) Create(_ context.Context, orgID uuid.UUID, _ *domain.Repository) (*domain.Repository, error) {
+	require.Equal(s.t, s.orgID, orgID)
+	require.Error(s.t, s.createError, "unexpected fallback create")
+	return nil, s.createError
+}
+
+func (s seedWriteErrorStore) Update(_ context.Context, orgID uuid.UUID, repo *domain.Repository) (*domain.Repository, *domain.Repository, error) {
+	require.Equal(s.t, s.orgID, orgID)
+	require.Equal(s.t, lo.ToPtr("12"), repo.Metadata.ResourceVersion)
+	require.Error(s.t, s.updateError, "unexpected fallback update")
+	return nil, nil, s.updateError
+}
+
+func TestSeedInstallationRegistryWriteErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		createErr error
+		updateErr error
+		wantError bool
+	}{
+		{name: "When another writer creates first it should warn and skip", createErr: flterrors.ErrDuplicateName},
+		{name: "When the version changes before update it should warn and skip", updateErr: flterrors.ErrResourceVersionConflict},
+		{name: "When the repository disappears before update it should warn and skip", updateErr: flterrors.ErrResourceNotFound},
+		{name: "When an update fails it should return a sanitized failure", updateErr: errors.New(seedAuth.Password), wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, orgID := context.Background(), uuid.New()
+			stored := newFakeRepositoryStore()
+			events := &fakeEventsService{}
+			logger, hook := test.NewNullLogger()
+			if tc.updateErr != nil {
+				repo := existingInstallationSeed(t, seedRegistry)
+				repo.Metadata.ResourceVersion = lo.ToPtr("12")
+				_, err := stored.Create(ctx, orgID, &repo)
+				require.NoError(t, err)
+			}
+			h := NewServiceHandler(seedWriteErrorStore{stored, t, orgID, tc.createErr, tc.updateErr}, events, logger)
+			rotated := seedAuth
+			rotated.Password = "new-seed-secret"
+			err := h.SeedInstallationRegistry(ctx, orgID, seedRegistry, rotated)
+			if tc.wantError {
+				require.Error(t, err)
+				require.NotContains(t, err.Error(), seedAuth.Password)
+			} else {
+				require.NoError(t, err)
+				require.Len(t, hook.AllEntries(), 1)
+			}
+			require.Empty(t, events.created)
+			if tc.updateErr != nil {
+				repo, status := h.GetRepository(ctx, orgID, seedName)
+				require.Equal(t, statusSuccessCode, status.Code)
+				spec, err := repo.Spec.AsOciRepoSpec()
+				require.NoError(t, err)
+				auth, err := spec.OciAuth.AsDockerAuth()
+				require.NoError(t, err)
+				require.Equal(t, seedAuth, auth)
+			} else {
+				_, status := h.GetRepository(ctx, orgID, seedName)
+				require.Equal(t, statusNotFoundCode, status.Code)
+			}
+		})
+	}
+}
+
+func existingInstallationSeed(t *testing.T, registry string) domain.Repository {
+	t.Helper()
+	repo := newOciRepository(t, seedName, registry)
+	repo.Metadata.Annotations = &map[string]string{api.RepositoryAnnotationInstallationSeed: registry}
+	var auth api.OciAuth
+	require.NoError(t, auth.FromDockerAuth(seedAuth))
+	require.NoError(t, repo.Spec.FromOciRepoSpec(api.OciRepoSpec{Type: api.OciRepoSpecTypeOci, Registry: registry, OciAuth: &auth}))
+	return repo
+}
+
+func assertSeedEventHasNoAuth(t *testing.T, event *domain.Event) {
+	t.Helper()
+	data, err := json.Marshal(event)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), seedAuth.Username)
+	require.NotContains(t, string(data), seedAuth.Password)
+	require.NotContains(t, string(data), "new-seed-secret")
+}
