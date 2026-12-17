@@ -800,6 +800,34 @@ func TestHeldVersionSkipsBackoffAndDoesNotConsumeRetries(t *testing.T) {
 	require.False(ok, "releasing the hold should restore normal retry backoff")
 }
 
+func TestReleasingAnUnheldVersionPreservesRetrySchedule(t *testing.T) {
+	require := require.New(t)
+	ctx := context.Background()
+	q := newHeldQueueManager(t)
+
+	device := newVersionedDevice("1")
+	version, err := stringToInt64(device.Version())
+	require.NoError(err)
+	q.Add(ctx, device)
+	item, ok := q.Next(ctx)
+	require.True(ok)
+	require.Equal("1", item.Version())
+
+	q.Add(ctx, device)
+	_, ok = q.Next(ctx)
+	require.False(ok, "the version should be in retry backoff")
+	deadline := q.requeueLookup[version].nextAvailable
+	require.False(deadline.IsZero())
+
+	q.SetHeld(version, false)
+	require.Equal(deadline, q.requeueLookup[version].nextAvailable,
+		"releasing a version that was never held must not move the retry deadline")
+	q.Add(ctx, device)
+	require.Equal(deadline, q.requeueLookup[version].nextAvailable)
+	_, ok = q.Next(ctx)
+	require.False(ok, "the version should keep its existing backoff")
+}
+
 func TestNewerVersionSupersedesHeldVersion(t *testing.T) {
 	require := require.New(t)
 	ctx := context.Background()

@@ -532,12 +532,12 @@ func TestPhaseProjectionReclaimsInterruptedStaging(t *testing.T) {
 }
 
 func TestPhaseExecutionSpecCarriesQualifiedLauncherDigest(t *testing.T) {
-	if os.Getenv("FLIGHTCTL_TEST_PHASE_BOUNDARY") != "1" {
-		t.Skip("requires an explicit privileged Linux profile test")
-	}
 	launcher := filepath.Join(t.TempDir(), "phase-launcher")
 	require.NoError(t, os.WriteFile(launcher, []byte("launcher"), 0o600))
 	spec, err := phaseExecutionSpec(t.TempDir(), "updater", phasePrepare, &policy.AccessGrant{}, nil, launcher, "sha256:qualified", policy.ExecutionLimits{})
+	if errors.Is(err, executer.ErrPhaseUnsupported) {
+		t.Skipf("phase namespace inspection is unavailable: %v", err)
+	}
 	require.NoError(t, err)
 	require.Equal(t, "sha256:qualified", spec.LauncherDigest, "selection and acquisition dispatches must pin the qualified launcher")
 }

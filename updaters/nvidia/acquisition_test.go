@@ -7,9 +7,11 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +28,22 @@ import (
 // side, so a handler write error is not meaningful.
 func writeHandlerBody(w http.ResponseWriter, value string) {
 	_, _ = fmt.Fprint(w, value)
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestAcquisitionDownloadTreatsMissingObjectAsRetryable(t *testing.T) {
+	base, err := url.Parse("https://repository.test/repo")
+	require.NoError(t, err)
+	client := &repositoryClient{base: base, client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusNotFound, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("")), Request: req}, nil
+	})}}
+	_, err = client.download(t.Context(), "artifact")
+	require.ErrorContains(t, err, "ArtifactUnavailable")
 }
 
 func TestAcquireSelectedArtifactsResumesAfterSidecarFailure(t *testing.T) {
