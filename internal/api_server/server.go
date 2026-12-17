@@ -23,13 +23,16 @@ import (
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/console"
 	"github.com/flightctl/flightctl/internal/crypto"
+	"github.com/flightctl/flightctl/internal/devicelogs"
 	"github.com/flightctl/flightctl/internal/kvstore"
+	"github.com/flightctl/flightctl/internal/logsession"
 	"github.com/flightctl/flightctl/internal/rendered"
 	"github.com/flightctl/flightctl/internal/service"
 	authproviderservice "github.com/flightctl/flightctl/internal/service/authprovider"
 	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
 	certificatesigningrequestservice "github.com/flightctl/flightctl/internal/service/certificatesigningrequest"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
+	devicelogsservice "github.com/flightctl/flightctl/internal/service/devicelogs"
 	enrollmentapprovalpolicyservice "github.com/flightctl/flightctl/internal/service/enrollmentapprovalpolicy"
 	enrollmentconfigservice "github.com/flightctl/flightctl/internal/service/enrollmentconfig"
 	enrollmenthookpolicyservice "github.com/flightctl/flightctl/internal/service/enrollmenthookpolicy"
@@ -95,8 +98,11 @@ type Server struct {
 	listener           net.Listener
 	queuesProvider     queues.Provider
 	consoleEndpointReg console.InternalSessionRegistration
-	authN              *authn.MultiAuth
-	authZ              auth.AuthZMiddleware
+	// logSessions is nil when this process does not host the agent API, a
+	// composition the server reports rather than refuses.
+	logSessions *logsession.Registry
+	authN       *authn.MultiAuth
+	authZ       auth.AuthZMiddleware
 }
 
 // New returns a new instance of a flightctl server.
@@ -108,6 +114,7 @@ func New(
 	listener net.Listener,
 	queuesProvider queues.Provider,
 	consoleEndpointReg console.InternalSessionRegistration,
+	logSessions *logsession.Registry,
 ) *Server {
 	return &Server{
 		log:                log,
@@ -117,7 +124,34 @@ func New(
 		listener:           listener,
 		queuesProvider:     queuesProvider,
 		consoleEndpointReg: consoleEndpointReg,
+		logSessions:        logSessions,
 	}
+}
+
+// deviceLogMaxLines reads the deployment's cap on a log response.
+func (s *Server) deviceLogMaxLines() int64 {
+	if s.cfg == nil || s.cfg.Service == nil || s.cfg.Service.DeviceLogs == nil {
+		return devicelogs.DefaultMaxLines
+	}
+	return s.cfg.Service.DeviceLogs.MaxLines
+}
+
+// deviceLogsService builds the log service, or the one that reports every
+// device as unreachable when this process cannot reach devices at all.
+func (s *Server) deviceLogsService(deviceSvc deviceservice.Service) (devicelogsservice.Service, error) {
+	if s.logSessions == nil {
+		s.log.Warning("No device log session registry: device log retrieval will report every device as unreachable")
+		return devicelogsservice.WrapWithTracing(devicelogsservice.NewUnavailableServiceHandler()), nil
+	}
+	sessions, err := logsession.NewManager(deviceSvc, s.logSessions, rendered.Bus.Instance(), s.log)
+	if err != nil {
+		return nil, fmt.Errorf("failed initializing device log sessions: %w", err)
+	}
+	handler, err := devicelogsservice.NewServiceHandler(deviceSvc, sessions, s.deviceLogMaxLines(), s.log)
+	if err != nil {
+		return nil, fmt.Errorf("failed initializing device logs service: %w", err)
+	}
+	return devicelogsservice.WrapWithTracing(handler), nil
 }
 
 // If we got back multiple errors of the format:
@@ -359,8 +393,13 @@ func (s *Server) Run(ctx context.Context) error {
 	// Create version negotiator with v1beta1 as default
 	negotiator := versioning.NewNegotiator(versioning.V1Beta1, server.MetadataResolver)
 
+	deviceLogsSvc, err := s.deviceLogsService(deviceSvc)
+	if err != nil {
+		return err
+	}
+
 	handlerV1Beta1 := transportv1beta1.NewTransportHandler(
-		authProviderSvc, csrSvc, deviceSvc, enrollmentApprovalPolicySvc, enrollmentHookPolicySvc, labelSyncMappingSvc, enrollmentRequestSvc, enrollmentConfigSvc, eventSvc,
+		authProviderSvc, csrSvc, deviceSvc, deviceLogsSvc, enrollmentApprovalPolicySvc, enrollmentHookPolicySvc, labelSyncMappingSvc, enrollmentRequestSvc, enrollmentConfigSvc, eventSvc,
 		fleetSvc, organizationSvc, repositorySvc, resourceSyncSvc, templateVersionSvc,
 		convertv1beta1.NewConverter(),
 		s.authN, authTokenProxy, authUserInfoProxy, s.authZ,
@@ -371,11 +410,7 @@ func (s *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed loading v1beta1 swagger spec: %w", err)
 	}
-	v1beta1OapiMiddleware := oapimiddleware.OapiRequestValidatorWithOptions(v1beta1Swagger, &oapimiddleware.Options{
-		ErrorHandler:          OapiErrorHandlerForVersion(versioning.V1Beta1),
-		MultiErrorHandler:     OapiMultiErrorHandler,
-		SilenceServersWarning: true, // Suppress Host header mismatch warnings
-	})
+	v1beta1OapiMiddleware := newV1Beta1OapiMiddleware(v1beta1Swagger)
 
 	routerV1Beta1 := versioning.NewRouter(versioning.RouterConfig{
 		Middlewares: []versioning.Middleware{v1beta1OapiMiddleware},

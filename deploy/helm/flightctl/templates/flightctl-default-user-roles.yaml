@@ -30,6 +30,12 @@ metadata:
 rules:
   - verbs:
       - get
+    apiGroups:
+      - flightctl.io
+    resources:
+      - devices/logs
+  - verbs:
+      - get
       - list
     apiGroups:
       - flightctl.io
@@ -122,6 +128,7 @@ rules:
     apiGroups:
       - flightctl.io
     resources:
+      - devices/logs
       - imageexports/download
   - verbs:
       - get

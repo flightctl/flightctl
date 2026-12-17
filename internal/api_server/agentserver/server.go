@@ -21,6 +21,7 @@ import (
 	"github.com/flightctl/flightctl/internal/crypto"
 	"github.com/flightctl/flightctl/internal/healthchecker"
 	"github.com/flightctl/flightctl/internal/kvstore"
+	"github.com/flightctl/flightctl/internal/logsession"
 	"github.com/flightctl/flightctl/internal/rendered"
 	"github.com/flightctl/flightctl/internal/service"
 	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
@@ -238,6 +239,15 @@ func (s *AgentServer) Stop() {
 
 func (s *AgentServer) GetGRPCServer() *AgentGrpcServer {
 	return s.agentGrpcServer
+}
+
+// LogSessions returns the registry of pending device log sessions this
+// process is waiting on, or nil when the agent gRPC server was not built.
+func (s *AgentServer) LogSessions() *logsession.Registry {
+	if s.agentGrpcServer == nil {
+		return nil
+	}
+	return s.agentGrpcServer.LogSessions()
 }
 
 func (s *AgentServer) Run(ctx context.Context) error {

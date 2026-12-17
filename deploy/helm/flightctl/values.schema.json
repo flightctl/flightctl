@@ -554,6 +554,23 @@
         "renderedSpecPollTimeout": {
           "type": "string",
           "description": "Timeout for the rendered device spec long-poll (e.g., 2m, 30s)"
+        },
+        "deviceLogs": {
+          "type": "object",
+          "description": "Device log retrieval configuration",
+          "additionalProperties": false,
+          "properties": {
+            "maxLines": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Maximum rendered log lines one device log response carries"
+            },
+            "maxSessionsPerDevice": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Maximum concurrent device log retrievals per device"
+            }
+          }
         }
       }
     },

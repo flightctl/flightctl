@@ -31,7 +31,14 @@ var (
 // Use this when the API version is known but no *http.Request is available
 // (e.g. in OAPI error handler closures).
 func WriteJSONErrorForVersion(w http.ResponseWriter, version versioning.Version, message string, statusCode int) {
-	domainStatus := domain.NewFailureStatus(int32(statusCode), http.StatusText(statusCode), message) // #nosec G115 -- safe: HTTP status codes fit in int32
+	WriteJSONFailureForVersion(w, version, domain.NewFailureStatus(int32(statusCode), http.StatusText(statusCode), message)) // #nosec G115 -- safe: HTTP status codes fit in int32
+}
+
+// WriteJSONFailureForVersion writes a version-correct JSON response for a
+// failure status that carries its own reason.
+func WriteJSONFailureForVersion(w http.ResponseWriter, version versioning.Version, domainStatus domain.Status) {
+	message := domainStatus.Message
+	statusCode := int(domainStatus.Code)
 	var apiStatus any
 	switch version {
 	case versioning.V1Alpha1:
