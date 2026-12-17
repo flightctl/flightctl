@@ -27,12 +27,8 @@ var _ = Describe("Repository change recovery", Label(registryLabel, "agent"), fu
 			Expect(err).NotTo(HaveOccurred())
 		})
 
-		// Pending: the agent marks a failed update's authored spec hash as permanently
 		// failed (internal/agent/device/spec/queue.go) and then drops the Repository-only
-		// recovery render that shares that hash, so the device never receives the new
-		// credentials. Unblocks once the [DEV] stack clears the failed-hash entry when a
-		// re-render changes the delivered registry configuration.
-		It("When an enabled matching Repository is created it should recover standalone and fleet devices without workload edits", Label("slow"), Pending, func(ctx SpecContext) {
+		It("When an enabled matching Repository is created it should recover standalone and fleet devices without workload edits", Label("slow"), func(ctx SpecContext) {
 			testID := harness.GetTestIDFromContext()
 			createScope := scope + "/create"
 
