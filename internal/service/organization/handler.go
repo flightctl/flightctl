@@ -14,18 +14,35 @@ import (
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
+	"github.com/flightctl/flightctl/internal/worker_client"
 	"github.com/google/uuid"
+	"github.com/sirupsen/logrus"
 )
 
 var organizationApiVersion = fmt.Sprintf("%s/%s", domain.APIGroup, domain.OrganizationAPIVersion)
 
 type ServiceHandler struct {
-	store organizationstore.Store
+	store     organizationstore.Store
+	publisher worker_client.OrganizationCreatedPublisher
+	log       logrus.FieldLogger
+}
+
+type Option func(*ServiceHandler)
+
+func WithOrganizationCreatedPublisher(publisher worker_client.OrganizationCreatedPublisher, log logrus.FieldLogger) Option {
+	return func(h *ServiceHandler) {
+		h.publisher = publisher
+		h.log = log
+	}
 }
 
 // NewServiceHandler creates a new organization ServiceHandler instance.
-func NewServiceHandler(store organizationstore.Store) *ServiceHandler {
-	return &ServiceHandler{store: store}
+func NewServiceHandler(store organizationstore.Store, opts ...Option) *ServiceHandler {
+	h := &ServiceHandler{store: store}
+	for _, option := range opts {
+		option(h)
+	}
+	return h
 }
 
 var _ Service = (*ServiceHandler)(nil)
@@ -128,7 +145,18 @@ func (h *ServiceHandler) listUserOrganizations(ctx context.Context) ([]*model.Or
 }
 
 func (h *ServiceHandler) UpsertMany(ctx context.Context, orgs []*model.Organization) ([]*model.Organization, error) {
-	return h.store.UpsertMany(ctx, orgs)
+	result, err := h.store.UpsertMany(ctx, orgs)
+	if err != nil {
+		return nil, err
+	}
+	if h.publisher != nil {
+		for _, id := range result.InsertedIDs {
+			if err := h.publisher.PublishOrganizationCreated(ctx, id); err != nil {
+				h.log.WithField("orgId", id).Warn("Could not publish organization creation to the worker queue")
+			}
+		}
+	}
+	return result.Organizations, nil
 }
 
 func (h *ServiceHandler) ListByIDs(ctx context.Context, ids []string) ([]*model.Organization, error) {

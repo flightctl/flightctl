@@ -3,6 +3,7 @@ package worker_client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -47,6 +48,38 @@ func QueuePublisher(ctx context.Context, queuesProvider queues.Provider) (queues
 		return nil, fmt.Errorf("failed to create publisher: %w", err)
 	}
 	return publisher, nil
+}
+
+const OrganizationCreated = "organization-created"
+
+type OrganizationCreatedPublisher interface {
+	PublishOrganizationCreated(ctx context.Context, orgID uuid.UUID) error
+}
+
+type organizationCreatedPublisher struct {
+	provider queues.Provider
+}
+
+func NewOrganizationCreatedPublisher(provider queues.Provider) OrganizationCreatedPublisher {
+	return &organizationCreatedPublisher{provider: provider}
+}
+
+func (p *organizationCreatedPublisher) PublishOrganizationCreated(ctx context.Context, orgID uuid.UUID) error {
+	if orgID == uuid.Nil {
+		return errors.New("organization identity is required")
+	}
+	producer, err := QueuePublisher(ctx, p.provider)
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(struct {
+		Task  string    `json:"task"`
+		OrgID uuid.UUID `json:"orgId"`
+	}{Task: OrganizationCreated, OrgID: orgID})
+	if err != nil {
+		return err
+	}
+	return producer.Enqueue(ctx, payload, time.Now().UnixMicro())
 }
 
 // LabelSyncQueuePublisher returns a producer for device label reconciliation requests.

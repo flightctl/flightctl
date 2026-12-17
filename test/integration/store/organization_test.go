@@ -2,10 +2,12 @@ package store_test
 
 import (
 	"context"
+	"time"
 
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/org"
+	organizationservice "github.com/flightctl/flightctl/internal/service/organization"
 	"github.com/flightctl/flightctl/internal/store"
 	catalogstore "github.com/flightctl/flightctl/internal/store/catalog"
 	"github.com/flightctl/flightctl/internal/store/model"
@@ -20,6 +22,12 @@ import (
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
 )
+
+type organizationCreatedPublisherFunc func(context.Context, uuid.UUID) error
+
+func (f organizationCreatedPublisherFunc) PublishOrganizationCreated(ctx context.Context, id uuid.UUID) error {
+	return f(ctx, id)
+}
 
 var _ = Describe("OrganizationStore Integration Tests", func() {
 	var (
@@ -213,9 +221,9 @@ var _ = Describe("OrganizationStore Integration Tests", func() {
 			}
 			result, err := organizationStore.UpsertMany(ctx, orgsToUpsert)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(result).To(HaveLen(2))
+			Expect(result.Organizations).To(HaveLen(2))
 			byExternalID := make(map[string]*model.Organization)
-			for _, o := range result {
+			for _, o := range result.Organizations {
 				byExternalID[o.ExternalID] = o
 			}
 			Expect(byExternalID).To(HaveKey("upsert-ext-1"))
@@ -223,6 +231,7 @@ var _ = Describe("OrganizationStore Integration Tests", func() {
 			Expect(byExternalID["upsert-ext-1"].ID).ToNot(Equal(uuid.Nil))
 			Expect(byExternalID["upsert-ext-1"].DisplayName).To(Equal("Upsert Org 1"))
 			Expect(byExternalID["upsert-ext-2"].DisplayName).To(Equal("Upsert Org 2"))
+			Expect(result.InsertedIDs).To(ConsistOf(byExternalID["upsert-ext-1"].ID, byExternalID["upsert-ext-2"].ID))
 
 			// Second call: same external IDs (conflict). ON CONFLICT DO NOTHING must succeed without SQL error.
 			// Returns existing rows from DB, not the new payload.
@@ -232,9 +241,10 @@ var _ = Describe("OrganizationStore Integration Tests", func() {
 			}
 			resultAgain, err := organizationStore.UpsertMany(ctx, orgsAgain)
 			Expect(err).ToNot(HaveOccurred(), "UpsertMany on conflict must not error (EDM-3438)")
-			Expect(resultAgain).To(HaveLen(2))
+			Expect(resultAgain.Organizations).To(HaveLen(2))
+			Expect(resultAgain.InsertedIDs).To(BeEmpty())
 			byExternalIDAgain := make(map[string]*model.Organization)
-			for _, o := range resultAgain {
+			for _, o := range resultAgain.Organizations {
 				byExternalIDAgain[o.ExternalID] = o
 			}
 			// Still the original display names (DO NOTHING = no update)
@@ -245,6 +255,103 @@ var _ = Describe("OrganizationStore Integration Tests", func() {
 			// Same IDs as first result
 			Expect(byExternalIDAgain["upsert-ext-1"].ID).To(Equal(byExternalID["upsert-ext-1"].ID))
 			Expect(byExternalIDAgain["upsert-ext-2"].ID).To(Equal(byExternalID["upsert-ext-2"].ID))
+		})
+
+		It("When an upsert mixes new and existing external IDs it should identify only the inserted row", func() {
+			existing, err := organizationStore.Create(ctx, &model.Organization{ExternalID: "existing", DisplayName: "Existing"})
+			Expect(err).NotTo(HaveOccurred())
+			newID := uuid.New()
+			createdAt := time.Now().Add(-time.Hour).Truncate(time.Second)
+			result, err := organizationStore.UpsertMany(ctx, []*model.Organization{
+				{ExternalID: existing.ExternalID, DisplayName: "Different"},
+				{ID: newID, ExternalID: "new", DisplayName: "New", CreatedAt: createdAt},
+				{ExternalID: "new", DisplayName: "Duplicate"},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.InsertedIDs).To(Equal([]uuid.UUID{newID}))
+			Expect(result.Organizations).To(HaveLen(2))
+			for _, row := range result.Organizations {
+				switch row.ID {
+				case existing.ID:
+					Expect(row.DisplayName).To(Equal(existing.DisplayName))
+					Expect(row.UpdatedAt).To(BeTemporally("~", existing.UpdatedAt, time.Millisecond))
+				case newID:
+					Expect(row.DisplayName).To(Equal("New"))
+					Expect(row.CreatedAt).To(BeTemporally("==", createdAt))
+					Expect(row.UpdatedAt).To(BeTemporally(">", createdAt))
+				default:
+					Fail("batch resolved an unexpected organization")
+				}
+			}
+		})
+
+		It("When concurrent upserts share an external ID it should identify one committed insert", func() {
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			type outcome struct {
+				result organizationstore.UpsertManyResult
+				err    error
+			}
+			results := make(chan outcome, 2)
+			start := make(chan struct{})
+			for range 2 {
+				go func() {
+					<-start
+					result, err := organizationStore.UpsertMany(ctx, []*model.Organization{{ExternalID: "race", DisplayName: "Race"}})
+					results <- outcome{result: result, err: err}
+				}()
+			}
+			close(start)
+			var first, second outcome
+			Eventually(results).Should(Receive(&first))
+			Eventually(results).Should(Receive(&second))
+			Expect(first.err).NotTo(HaveOccurred())
+			Expect(second.err).NotTo(HaveOccurred())
+			Expect(first.result.Organizations).To(HaveLen(1))
+			Expect(second.result.Organizations).To(HaveLen(1))
+			winner := first.result.Organizations[0].ID
+			Expect(second.result.Organizations[0].ID).To(Equal(winner))
+			Expect(append(first.result.InsertedIDs, second.result.InsertedIDs...)).To(Equal([]uuid.UUID{winner}))
+			row, err := organizationStore.GetByID(ctx, winner)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(row.ExternalID).To(Equal("race"))
+		})
+
+		It("When the service publishes an insert it should already be visible on another connection", func() {
+			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			Expect(db.WithContext(ctx).Connection(func(observer *gorm.DB) error {
+				observed := organizationstore.NewOrganizationStore(observer)
+				var notifications []uuid.UUID
+				publisher := organizationCreatedPublisherFunc(func(ctx context.Context, id uuid.UUID) error {
+					row, err := observed.GetByID(ctx, id)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(row.ExternalID).To(Equal("visible-on-publish"))
+					notifications = append(notifications, id)
+					return nil
+				})
+				svc := organizationservice.NewServiceHandler(organizationStore, organizationservice.WithOrganizationCreatedPublisher(publisher, log))
+				input := &model.Organization{ExternalID: "visible-on-publish", DisplayName: "Visible"}
+				rows, err := svc.UpsertMany(ctx, []*model.Organization{input})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(rows).To(HaveLen(1))
+				Expect(notifications).To(Equal([]uuid.UUID{rows[0].ID}))
+				return nil
+			})).To(Succeed())
+		})
+
+		It("When an upsert batch fails it should leave no inserted identities or rows", func() {
+			id := uuid.New()
+			result, err := organizationStore.UpsertMany(ctx, []*model.Organization{
+				{ID: id, ExternalID: "batch-first", DisplayName: "First"},
+				{ID: id, ExternalID: "batch-second", DisplayName: "Second"},
+			})
+			Expect(err).To(HaveOccurred())
+			Expect(result.Organizations).To(BeEmpty())
+			Expect(result.InsertedIDs).To(BeEmpty())
+			rows, err := organizationStore.ListByExternalIDs(ctx, []string{"batch-first", "batch-second"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(rows).To(BeEmpty())
 		})
 
 		It("Should prevent race condition when creating default organization on empty table (EDM-2751)", func() {
