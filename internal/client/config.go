@@ -731,6 +731,28 @@ func withConfiguredServerName(tlsConfig *tls.Config, config *Config) {
 	}
 }
 
+// withReloadedClientCert makes every handshake present the client certificate
+// as the source config currently describes it. The source must be unflattened
+// so that file paths are read again rather than frozen as contents.
+func withReloadedClientCert(source *Config) grpcDialOption {
+	return func(tlsConfig *tls.Config, _ *Config) {
+		if source.AuthInfo.ClientCertificate == "" && len(source.AuthInfo.ClientCertificateData) == 0 {
+			return
+		}
+		tlsConfig.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			current := source.DeepCopy()
+			if err := current.Flatten(); err != nil {
+				return nil, fmt.Errorf("reloading client certificate: %w", err)
+			}
+			clientCert, err := tls.X509KeyPair(current.AuthInfo.ClientCertificateData, current.AuthInfo.ClientKeyData)
+			if err != nil {
+				return nil, fmt.Errorf("parsing client cert and key: %w", err)
+			}
+			return &clientCert, nil
+		}
+	}
+}
+
 // dialGRPCFromConfig dials a gRPC connection using the given client config.
 func dialGRPCFromConfig(config *Config, endpoint string, opts ...grpcDialOption) (*grpc.ClientConn, error) {
 	grpcEndpoint := config.Service.Server
@@ -802,8 +824,12 @@ func NewGRPCClientFromConfig(config *Config, endpoint string) (grpc_v1.RouterSer
 // NewDeviceLogsGRPCClientFromConfig returns a new gRPC DeviceLogsService client from the given config.
 // It honours an explicit Service.TLSServerName; with the field empty the name
 // is derived from the endpoint, as everywhere else.
+//
+// The client certificate is re-read from the config's source on every TLS
+// handshake, so a certificate renewed on disk is used by the next connection
+// without rebuilding the client.
 func NewDeviceLogsGRPCClientFromConfig(config *Config, endpoint string) (grpc_v1.DeviceLogsServiceClient, error) {
-	conn, err := dialGRPCFromConfig(config, endpoint, withConfiguredServerName)
+	conn, err := dialGRPCFromConfig(config, endpoint, withConfiguredServerName, withReloadedClientCert(config.DeepCopy()))
 	if err != nil {
 		return nil, err
 	}

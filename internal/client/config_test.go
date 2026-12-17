@@ -514,3 +514,54 @@ func TestDeviceLogsClientFallsBackToTheEndpointHost(t *testing.T) {
 	require.NoError(callLogStream(t, logs),
 		"an empty setting should keep checking the endpoint's own host")
 }
+
+func writeTestClientKeyPair(t *testing.T, dir, cn string) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		Subject:      pkix.Name{CommonName: cn},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "client.crt"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "client.key"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600))
+	return der
+}
+
+func TestWithReloadedClientCert(t *testing.T) {
+	t.Run("When the certificate files are replaced it should present the new certificate on the next handshake", func(t *testing.T) {
+		dir := t.TempDir()
+		first := writeTestClientKeyPair(t, dir, "first")
+
+		config := NewDefault()
+		config.AuthInfo.ClientCertificate = filepath.Join(dir, "client.crt")
+		config.AuthInfo.ClientKey = filepath.Join(dir, "client.key")
+
+		tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13}
+		withReloadedClientCert(config.DeepCopy())(tlsConfig, nil)
+		require.NotNil(t, tlsConfig.GetClientCertificate)
+
+		got, err := tlsConfig.GetClientCertificate(nil)
+		require.NoError(t, err)
+		assert.Equal(t, first, got.Certificate[0])
+
+		second := writeTestClientKeyPair(t, dir, "second")
+		got, err = tlsConfig.GetClientCertificate(nil)
+		require.NoError(t, err)
+		assert.Equal(t, second, got.Certificate[0])
+		assert.NotEqual(t, first, second)
+	})
+
+	t.Run("When there is no client certificate it should not install a callback", func(t *testing.T) {
+		tlsConfig := &tls.Config{MinVersion: tls.VersionTLS13}
+		withReloadedClientCert(NewDefault())(tlsConfig, nil)
+		assert.Nil(t, tlsConfig.GetClientCertificate)
+	})
+}
