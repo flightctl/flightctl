@@ -9,6 +9,7 @@ import (
 	"io"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/pkg/jsonpatch"
@@ -316,6 +317,10 @@ const (
 
 const deviceFirmwareStatusPatchPath = "/status/firmware"
 
+const firmwareReportSequencePatchPath = deviceFirmwareStatusPatchPath + "/reportSequence"
+
+var errFirmwareReportSequencePatch = errors.New("status.firmware.reportSequence is not accepted; firmware reports are ordered by status.agentStatusVersion")
+
 // CheckFirmwareAttemptRetained rejects a firmware status that would erase an
 // outstanding attempt of the stored status: no firmware status, one without an
 // attempt, or one with a different attempt. Progress of the same attempt,
@@ -368,6 +373,9 @@ func sameFirmwareAttemptIdentity(a, b *domain.FirmwareAttemptStatus) bool {
 // in case is rejected instead of dropped; observation data stays open for the
 // retained observation schema.
 func ClassifyFirmwareStatusPatch[T any](current T, patch domain.PatchRequest) (FirmwareStatusPatchOutcome, error) {
+	if patchWritesReportSequence(patch) {
+		return 0, errFirmwareReportSequencePatch
+	}
 	if !patchWritesPath(patch, deviceFirmwareStatusPatchPath) {
 		return FirmwareStatusKept, nil
 	}
@@ -399,6 +407,21 @@ func ClassifyFirmwareStatusPatch[T any](current T, patch domain.PatchRequest) (F
 		}
 	}
 	return outcome, nil
+}
+
+// patchWritesReportSequence reports whether the patch explicitly writes the
+// removed status.firmware.reportSequence field, ignoring read-only test
+// operations.
+func patchWritesReportSequence(patch domain.PatchRequest) bool {
+	for _, operation := range patch {
+		if operation.Op == "test" {
+			continue
+		}
+		if operation.Path == firmwareReportSequencePatchPath || strings.HasPrefix(operation.Path, firmwareReportSequencePatchPath+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // FirmwareStatusEqual reports whether two firmware statuses have the same

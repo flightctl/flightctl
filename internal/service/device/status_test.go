@@ -2,6 +2,7 @@ package device
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -596,4 +597,122 @@ func TestReplaceDeviceStatusRevalidatesHookOutcomeAgainstFreshState(t *testing.T
 	require.NotNil(t, found)
 	assert.Equal(t, domain.EnrollmentHooksReasonManualOverride, found.Reason, "the manual override should remain authoritative")
 	assert.Equal(t, lo.ToPtr(int64(200)), stored.Status.AgentStatusVersion)
+}
+
+func enrollmentHooksConditionPath(t *testing.T, st *fakeStore, orgId uuid.UUID) string {
+	t.Helper()
+	device, err := st.device.Get(context.Background(), orgId, "foo")
+	require.NoError(t, err)
+	for index, condition := range device.Status.Conditions {
+		if condition.Type == domain.ConditionTypeDeviceEnrollmentHooks {
+			return fmt.Sprintf("/status/conditions/%d", index)
+		}
+	}
+	t.Fatal("device has no EnrollmentHooks condition")
+	return ""
+}
+
+// patchEnrollmentHookStatus builds the condition update a 1.4 agent sends.
+func patchEnrollmentHookStatus(conditionPath string, status domain.ConditionStatus, reason, message string) domain.PatchRequest {
+	var conditionType any = domain.ConditionTypeDeviceEnrollmentHooks
+	var conditionStatus any = status
+	var conditionReason any = reason
+	var conditionMessage any = message
+	return domain.PatchRequest{
+		{Op: "test", Path: conditionPath + "/type", Value: &conditionType},
+		{Op: "replace", Path: conditionPath + "/status", Value: &conditionStatus},
+		{Op: "replace", Path: conditionPath + "/reason", Value: &conditionReason},
+		{Op: "replace", Path: conditionPath + "/message", Value: &conditionMessage},
+	}
+}
+
+func TestPatchDeviceStatusEnrollmentHookOutcome(t *testing.T) {
+	transition := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name       string
+		outcome    domain.EnrollmentHookOutcomeStatus
+		wantStatus domain.ConditionStatus
+		wantReason string
+	}{
+		{name: "When a 1.4 patch reports Succeeded it should record the outcome and advance the transition time", outcome: domain.EnrollmentHookOutcomeStatusSucceeded, wantStatus: domain.ConditionStatusTrue, wantReason: domain.EnrollmentHooksReasonSucceeded},
+		{name: "When a 1.4 patch reports Continued it should record the outcome and advance the transition time", outcome: domain.EnrollmentHookOutcomeStatusContinued, wantStatus: domain.ConditionStatusTrue, wantReason: domain.EnrollmentHooksReasonContinued},
+		{name: "When a 1.4 patch reports Failed it should record the outcome and keep the transition time", outcome: domain.EnrollmentHookOutcomeStatusFailed, wantStatus: domain.ConditionStatusFalse, wantReason: domain.EnrollmentHooksReasonFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, _, svc := newTestHandler()
+			ctx := context.Background()
+			orgId := uuid.New()
+			condition := pendingEnrollmentHookCondition(transition)
+			seedEnrollmentHookDevice(t, st, orgId, &condition, nil, 200)
+
+			started := time.Now()
+			patch := patchEnrollmentHookStatus(enrollmentHooksConditionPath(t, st, orgId), tt.wantStatus, tt.wantReason, "hooks reported")
+			_, status := svc.PatchDeviceStatus(ctx, orgId, "foo", patch, true)
+			require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+
+			got, err := st.device.Get(ctx, orgId, "foo")
+			require.NoError(t, err)
+			found := domain.FindStatusCondition(got.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
+			require.NotNil(t, found)
+			assert.Equal(t, tt.wantStatus, found.Status)
+			assert.Equal(t, tt.wantReason, found.Reason)
+			assert.Equal(t, "hooks reported", found.Message)
+			if tt.wantStatus == domain.ConditionStatusTrue {
+				assert.True(t, found.LastTransitionTime.After(transition), "a status change should advance the transition time")
+			} else {
+				assert.True(t, found.LastTransitionTime.Equal(transition), "a reason change should keep the transition time")
+			}
+
+			require.NotNil(t, got.Status.EnrollmentHooks)
+			require.NotNil(t, got.Status.EnrollmentHooks.Outcome)
+			assert.Equal(t, tt.outcome, got.Status.EnrollmentHooks.Outcome.Status)
+			assert.False(t, got.Status.EnrollmentHooks.Outcome.ObservedAt.IsZero(), "the adapter should record when the server received the outcome")
+			assert.False(t, got.Status.EnrollmentHooks.Outcome.ObservedAt.Before(started), "the adapter should record the server receive time")
+			require.NotNil(t, got.Status.EnrollmentHooks.Snapshot, "the service-owned snapshot should be preserved")
+		})
+	}
+}
+
+func TestPatchDeviceStatusEnrollmentHookOutcomeRejectsArbitraryModification(t *testing.T) {
+	st, _, svc := newTestHandler()
+	ctx := context.Background()
+	orgId := uuid.New()
+	condition := pendingEnrollmentHookCondition(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC))
+	seedEnrollmentHookDevice(t, st, orgId, &condition, nil, 200)
+
+	patch := patchEnrollmentHookStatus(enrollmentHooksConditionPath(t, st, orgId), domain.ConditionStatusTrue, domain.EnrollmentHooksReasonManualOverride, "forged")
+	_, status := svc.PatchDeviceStatus(ctx, orgId, "foo", patch, true)
+	require.Equal(t, int32(http.StatusBadRequest), status.Code)
+	require.Contains(t, status.Message, "EnrollmentHooks condition cannot be modified via status patch")
+
+	got, err := st.device.Get(ctx, orgId, "foo")
+	require.NoError(t, err)
+	found := domain.FindStatusCondition(got.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
+	require.NotNil(t, found)
+	assert.Equal(t, domain.ConditionStatusFalse, found.Status)
+	assert.Equal(t, domain.EnrollmentHooksReasonPending, found.Reason)
+	require.NotNil(t, got.Status.EnrollmentHooks)
+	assert.Nil(t, got.Status.EnrollmentHooks.Outcome, "a rejected patch should not record an outcome")
+}
+
+func TestPatchDeviceStatusRejectsReportSequence(t *testing.T) {
+	tests := []struct {
+		name string
+		op   domain.PatchRequestOp
+	}{
+		{name: "When a patch adds reportSequence it should reject it", op: domain.PatchOpAdd},
+		{name: "When a patch replaces reportSequence it should reject it", op: domain.PatchOpReplace},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newStatusFixture(t, outstandingFirmwareStatus(t))
+			var sequence int64 = 2
+			patch := domain.PatchRequest{{Op: tt.op, Path: "/status/firmware/reportSequence", Value: &sequence}}
+
+			_, status := f.svc.PatchDeviceStatus(context.Background(), f.orgId, "foo", patch, true)
+			require.Equal(t, int32(http.StatusBadRequest), status.Code, status.Message)
+			require.Contains(t, status.Message, "status.firmware.reportSequence")
+		})
+	}
 }

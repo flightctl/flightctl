@@ -2,7 +2,9 @@ package service_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"time"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
@@ -266,6 +268,134 @@ var _ = Describe("Device status PATCH immutability", func() {
 			_, status := suite.Device.PatchDeviceStatus(suite.Ctx, suite.OrgID, deviceName, patch, false)
 			Expect(status.Code).To(Equal(int32(400)))
 			Expect(status.Message).To(ContainSubstring("metadata is immutable"))
+		})
+	})
+
+	Context("When a 1.4 agent patches the enrollment hook condition", func() {
+		transition := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+
+		createPendingHookDevice := func(name string) {
+			GinkgoHelper()
+			deviceStatus := domain.NewDeviceStatus()
+			deviceStatus.Conditions = append(deviceStatus.Conditions, api.Condition{
+				Type:               api.ConditionTypeDeviceEnrollmentHooks,
+				Status:             api.ConditionStatusFalse,
+				Reason:             api.EnrollmentHooksReasonPending,
+				Message:            "waiting for hooks",
+				LastTransitionTime: transition,
+			})
+			deviceStatus.EnrollmentHooks = &api.DeviceEnrollmentHooksStatus{
+				Snapshot: &api.EnrollmentHookSnapshot{FailurePolicy: api.FailurePolicyBlock},
+			}
+			_, status := suite.Device.CreateDevice(suite.Ctx, suite.OrgID, api.Device{
+				ApiVersion: api.DeviceAPIVersion,
+				Kind:       api.DeviceKind,
+				Metadata:   api.ObjectMeta{Name: lo.ToPtr(name)},
+				Spec:       &api.DeviceSpec{Os: &api.DeviceOsSpec{Image: "quay.io/test/os:v1.0.0"}},
+				Status:     &deviceStatus,
+			})
+			Expect(status.Code).To(Equal(int32(201)), status.Message)
+		}
+
+		hookConditionPath := func(name string) string {
+			GinkgoHelper()
+			device, status := suite.Device.GetDevice(suite.Ctx, suite.OrgID, name)
+			Expect(status.Code).To(Equal(int32(200)), status.Message)
+			for index, condition := range device.Status.Conditions {
+				if condition.Type == api.ConditionTypeDeviceEnrollmentHooks {
+					return fmt.Sprintf("/status/conditions/%d", index)
+				}
+			}
+			Fail("device has no EnrollmentHooks condition")
+			return ""
+		}
+
+		hookPatch := func(conditionPath string, status api.ConditionStatus, reason, message string) api.PatchRequest {
+			var conditionType any = api.ConditionTypeDeviceEnrollmentHooks
+			var conditionStatus any = status
+			var conditionReason any = reason
+			var conditionMessage any = message
+			return api.PatchRequest{
+				{Op: "test", Path: conditionPath + "/type", Value: &conditionType},
+				{Op: "replace", Path: conditionPath + "/status", Value: &conditionStatus},
+				{Op: "replace", Path: conditionPath + "/reason", Value: &conditionReason},
+				{Op: "replace", Path: conditionPath + "/message", Value: &conditionMessage},
+			}
+		}
+
+		It("it should record a Succeeded outcome and advance the transition time", func() {
+			deviceName := "status-patch-hook-succeeded"
+			createPendingHookDevice(deviceName)
+
+			before := time.Now()
+			patch := hookPatch(hookConditionPath(deviceName), api.ConditionStatusTrue, api.EnrollmentHooksReasonSucceeded, "hooks completed successfully")
+			_, status := suite.Device.PatchDeviceStatus(suite.Ctx, suite.OrgID, deviceName, patch, true)
+			Expect(status.Code).To(Equal(int32(200)), status.Message)
+
+			persisted, err := suite.DeviceStore.Get(suite.Ctx, suite.OrgID, deviceName)
+			Expect(err).ToNot(HaveOccurred())
+			condition := domain.FindStatusCondition(persisted.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
+			Expect(condition).ToNot(BeNil())
+			Expect(condition.Status).To(Equal(api.ConditionStatusTrue))
+			Expect(condition.Reason).To(Equal(api.EnrollmentHooksReasonSucceeded))
+			Expect(condition.LastTransitionTime).To(BeTemporally(">", transition))
+			Expect(persisted.Status.EnrollmentHooks).ToNot(BeNil())
+			Expect(persisted.Status.EnrollmentHooks.Snapshot).ToNot(BeNil(), "the service-owned snapshot should be preserved")
+			Expect(persisted.Status.EnrollmentHooks.Outcome).ToNot(BeNil())
+			Expect(persisted.Status.EnrollmentHooks.Outcome.Status).To(Equal(api.EnrollmentHookOutcomeStatusSucceeded))
+			Expect(persisted.Status.EnrollmentHooks.Outcome.ObservedAt).To(BeTemporally(">=", before))
+		})
+
+		It("it should record a Failed outcome without moving the transition time", func() {
+			deviceName := "status-patch-hook-failed"
+			createPendingHookDevice(deviceName)
+
+			before := time.Now()
+			patch := hookPatch(hookConditionPath(deviceName), api.ConditionStatusFalse, api.EnrollmentHooksReasonFailed, "hooks failed")
+			_, status := suite.Device.PatchDeviceStatus(suite.Ctx, suite.OrgID, deviceName, patch, true)
+			Expect(status.Code).To(Equal(int32(200)), status.Message)
+
+			persisted, err := suite.DeviceStore.Get(suite.Ctx, suite.OrgID, deviceName)
+			Expect(err).ToNot(HaveOccurred())
+			condition := domain.FindStatusCondition(persisted.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
+			Expect(condition).ToNot(BeNil())
+			Expect(condition.Status).To(Equal(api.ConditionStatusFalse))
+			Expect(condition.Reason).To(Equal(api.EnrollmentHooksReasonFailed))
+			Expect(condition.LastTransitionTime.Equal(transition)).To(BeTrue(), "a reason change should keep the transition time")
+			Expect(persisted.Status.EnrollmentHooks).ToNot(BeNil())
+			Expect(persisted.Status.EnrollmentHooks.Outcome).ToNot(BeNil())
+			Expect(persisted.Status.EnrollmentHooks.Outcome.Status).To(Equal(api.EnrollmentHookOutcomeStatusFailed))
+			Expect(persisted.Status.EnrollmentHooks.Outcome.ObservedAt).To(BeTemporally(">=", before))
+		})
+
+		It("it should reject a patch that writes reportSequence", func() {
+			deviceName := "status-patch-report-sequence"
+			deviceStatus := domain.NewDeviceStatus()
+			deviceStatus.Firmware = &api.FirmwareStatus{
+				BootID:         "boot-1",
+				ObservedAt:     transition,
+				Components:     []api.FirmwareComponentStatus{},
+				ReportSequence: lo.ToPtr(int64(1)),
+			}
+			_, createStatus := suite.Device.CreateDevice(suite.Ctx, suite.OrgID, api.Device{
+				ApiVersion: api.DeviceAPIVersion,
+				Kind:       api.DeviceKind,
+				Metadata:   api.ObjectMeta{Name: lo.ToPtr(deviceName)},
+				Spec:       &api.DeviceSpec{Os: &api.DeviceOsSpec{Image: "quay.io/test/os:v1.0.0"}},
+				Status:     &deviceStatus,
+			})
+			Expect(createStatus.Code).To(Equal(int32(201)), createStatus.Message)
+
+			var sequence int64 = 2
+			patch := api.PatchRequest{{Op: "replace", Path: "/status/firmware/reportSequence", Value: &sequence}}
+			_, status := suite.Device.PatchDeviceStatus(suite.Ctx, suite.OrgID, deviceName, patch, true)
+			Expect(status.Code).To(Equal(int32(400)), status.Message)
+			Expect(status.Message).To(ContainSubstring("status.firmware.reportSequence"))
+
+			persisted, err := suite.DeviceStore.Get(suite.Ctx, suite.OrgID, deviceName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(persisted.Status.Firmware).ToNot(BeNil())
+			Expect(persisted.Status.Firmware.ReportSequence).To(Equal(lo.ToPtr(int64(1))))
 		})
 	})
 })

@@ -20,6 +20,7 @@ const (
 	agentStatusWriteReasonStaleStatusVersion               = "stale_status_version"
 	agentStatusWriteReasonEnrollmentHookTransitionConflict = "enrollment_hook_transition_conflict"
 	agentStatusWriteReasonLegacyNoStatusVersion            = "legacy_no_status_version"
+	agentStatusWriteReasonLegacyStatusPatch                = "legacy_status_patch"
 )
 
 // observeAgentStatusWrite records the outcome of an agent device status write.
