@@ -410,11 +410,7 @@ func (s *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed loading v1beta1 swagger spec: %w", err)
 	}
-	v1beta1OapiMiddleware := oapimiddleware.OapiRequestValidatorWithOptions(v1beta1Swagger, &oapimiddleware.Options{
-		ErrorHandler:          OapiErrorHandlerForVersion(versioning.V1Beta1),
-		MultiErrorHandler:     OapiMultiErrorHandler,
-		SilenceServersWarning: true, // Suppress Host header mismatch warnings
-	})
+	v1beta1OapiMiddleware := newV1Beta1OapiMiddleware(v1beta1Swagger)
 
 	routerV1Beta1 := versioning.NewRouter(versioning.RouterConfig{
 		Middlewares: []versioning.Middleware{v1beta1OapiMiddleware},

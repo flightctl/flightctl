@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	apiv1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
 	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
@@ -261,4 +263,65 @@ func TestTrimParam(t *testing.T) {
 	long := trimParam(strings.Repeat("x", 200))
 	require.True(strings.HasSuffix(long, "..."))
 	require.Less(len(long), 200)
+}
+
+// delayedLogService yields each record after a pause, as a follow stream does.
+type delayedLogService struct {
+	records []devicelogsservice.Record
+	delay   time.Duration
+}
+
+func (s *delayedLogService) GetDeviceLogs(context.Context, uuid.UUID, string, devicelogsservice.Request) (devicelogsservice.RecordStream, domain.Status) {
+	return &delayedLogStream{records: s.records, delay: s.delay}, domain.StatusOK()
+}
+
+type delayedLogStream struct {
+	records []devicelogsservice.Record
+	delay   time.Duration
+}
+
+func (s *delayedLogStream) Next(ctx context.Context) (devicelogsservice.Record, bool) {
+	if len(s.records) == 0 {
+		return devicelogsservice.Record{}, false
+	}
+	select {
+	case <-time.After(s.delay):
+	case <-ctx.Done():
+		return devicelogsservice.Record{}, false
+	}
+	next := s.records[0]
+	s.records = s.records[1:]
+	return next, true
+}
+
+func (s *delayedLogStream) Close() {}
+
+func TestGetDeviceLogsOutlivesTheServerWriteTimeout(t *testing.T) {
+	require := require.New(t)
+	service := &delayedLogService{
+		delay: 300 * time.Millisecond,
+		records: []devicelogsservice.Record{
+			{Content: "first\n"},
+			{Content: "second\n"},
+			{Content: "third\n"},
+		},
+	}
+	handler := newLogTransport(service)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.GetDeviceLogs(w, r, "dev", apiv1beta1.GetDeviceLogsParams{Source: apiv1beta1.DeviceLogSourceJournal})
+	}))
+	// Shorter than the whole stream, longer than any one gap between records.
+	server.Config.WriteTimeout = 500 * time.Millisecond
+	server.Start()
+	defer server.Close()
+
+	response, err := http.Get(server.URL + "/api/v1/devices/dev/logs?source=journal&follow=true")
+	require.NoError(err)
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	require.NoError(err)
+
+	records := bodyLines(t, string(body))
+	require.Len(records, 3, "records produced after the server write timeout should still arrive")
+	require.Equal("third\n", lo.FromPtr(records[2].Content))
 }

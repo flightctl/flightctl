@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	apiv1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/devicelogs"
@@ -15,6 +16,12 @@ import (
 
 // ContentTypeJSONL is the media type of the log response body.
 const ContentTypeJSONL = "application/jsonl"
+
+// logWriteTimeout bounds each write to the client. The server's own write
+// deadline is absolute for the response, so a follow stream that waits for new
+// records would outlive it; each write instead gets its own window, which
+// still frees the handler from a client that stops reading.
+const logWriteTimeout = 30 * time.Second
 
 // knownLogParams lists every query parameter this endpoint reads. The
 // organization selector is admitted because it is a transport-wide security
@@ -57,10 +64,18 @@ func (h *TransportHandler) GetDeviceLogs(w http.ResponseWriter, r *http.Request,
 	}
 	defer stream.Close()
 
+	// Not every writer supports deadlines (a test recorder does not), and
+	// without support the server's own policy applies.
+	controller := http.NewResponseController(w)
+	extendWriteDeadline := func() {
+		_ = controller.SetWriteDeadline(time.Now().Add(logWriteTimeout))
+	}
+
 	w.Header().Set("Content-Type", ContentTypeJSONL)
 	w.Header().Set("Cache-Control", "no-store")
 	// Past this point the response is committed to 200 and every failure is
 	// reported in band.
+	extendWriteDeadline()
 	w.WriteHeader(http.StatusOK)
 
 	encoder := json.NewEncoder(w)
@@ -73,6 +88,7 @@ func (h *TransportHandler) GetDeviceLogs(w http.ResponseWriter, r *http.Request,
 		if !ok {
 			return
 		}
+		extendWriteDeadline()
 		if err := encoder.Encode(logRecord(record)); err != nil {
 			// Releasing the stream cancels the retrieval on the device.
 			return
