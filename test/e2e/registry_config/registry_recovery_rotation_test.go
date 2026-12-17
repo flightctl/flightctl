@@ -418,7 +418,7 @@ func removeGuestImage(ctx context.Context, h *e2e.Harness, ref string) error {
 // soon as the applied rendered version leaves the baseline. Reads and sleeps are
 // capped by the remaining window so the observation cannot overrun it, and a
 // read that expires with the window ends the observation cleanly while a
-// stalled read fails fast with its own error.
+// stalled read or parent cancellation fails with its own error.
 func assertRenderedVersionStays(ctx context.Context, h *e2e.Harness, deviceID string, baseline int, window time.Duration) error {
 	deadline := time.Now().Add(window)
 	for {
@@ -431,7 +431,7 @@ func assertRenderedVersionStays(ctx context.Context, h *e2e.Harness, deviceID st
 		device, err := h.GetDeviceWithContext(readCtx, deviceID)
 		cancel()
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) && readTimeout < windowReadTimeout {
+			if errors.Is(err, context.DeadlineExceeded) && readTimeout < windowReadTimeout && ctx.Err() == nil {
 				return nil // the observation window expired mid-read
 			}
 			return fmt.Errorf("read device %s: %w", deviceID, err)

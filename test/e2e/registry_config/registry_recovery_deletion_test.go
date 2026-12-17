@@ -348,7 +348,7 @@ func countRepositoryChangeEvents(ctx context.Context, h *e2e.Harness, deviceID s
 		}
 		details, err := event.Details.AsDependencyChangeDetectedDetails()
 		if err != nil {
-			continue
+			return 0, fmt.Errorf("decode dependency-change details of event %s: %w", lo.FromPtr(event.Metadata.Name), err)
 		}
 		if details.ResourceKey == domain.OCIRepositoryChangeResourceKey {
 			count++
