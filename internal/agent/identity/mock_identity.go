@@ -82,6 +82,21 @@ func (m *MockProvider) EXPECT() *MockProviderMockRecorder {
 	return m.recorder
 }
 
+// CreateDeviceLogsClient mocks base method.
+func (m *MockProvider) CreateDeviceLogsClient(config *client0.Config) (grpc_v1.DeviceLogsServiceClient, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CreateDeviceLogsClient", config)
+	ret0, _ := ret[0].(grpc_v1.DeviceLogsServiceClient)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CreateDeviceLogsClient indicates an expected call of CreateDeviceLogsClient.
+func (mr *MockProviderMockRecorder) CreateDeviceLogsClient(config any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateDeviceLogsClient", reflect.TypeOf((*MockProvider)(nil).CreateDeviceLogsClient), config)
+}
+
 // CreateEnrollmentGRPCClient mocks base method.
 func (m *MockProvider) CreateEnrollmentGRPCClient(config *client0.Config) (grpc_v1.EnrollmentClient, io.Closer, error) {
 	m.ctrl.T.Helper()

@@ -89,6 +89,8 @@ type Provider interface {
 	CreateManagementClient(config *base_client.Config, metricsCallback client.RPCMetricsCallback) (client.Management, error)
 	// CreateGRPCClient creates a fully configured gRPC RouterService client with this identity
 	CreateGRPCClient(config *base_client.Config) (grpc_v1.RouterServiceClient, error)
+	// CreateDeviceLogsClient creates a fully configured gRPC DeviceLogsService client with this identity
+	CreateDeviceLogsClient(config *base_client.Config) (grpc_v1.DeviceLogsServiceClient, error)
 	// CreateEnrollmentGRPCClient creates a fully configured gRPC Enrollment client with this identity.
 	// The caller must Close the returned closer to release the underlying connection.
 	CreateEnrollmentGRPCClient(config *base_client.Config) (grpc_v1.EnrollmentClient, io.Closer, error)

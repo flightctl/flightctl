@@ -718,8 +718,43 @@ func addClientCertToTLSConfig(tlsConfig *tls.Config, config *Config) error {
 	return nil
 }
 
+// grpcDialOption adjusts how dialGRPCFromConfig prepares a connection.
+type grpcDialOption func(*tls.Config, *Config)
+
+// withConfiguredServerName applies the service's explicit TLSServerName, which
+// the field is documented to mean: the name sent for SNI and checked against
+// the server's certificate, with the endpoint's own hostname used only when it
+// is empty. Callers that do not pass this keep the endpoint-derived name.
+func withConfiguredServerName(tlsConfig *tls.Config, config *Config) {
+	if config.Service.TLSServerName != "" {
+		tlsConfig.ServerName = config.Service.TLSServerName
+	}
+}
+
+// withReloadedClientCert makes every handshake present the client certificate
+// as the source config currently describes it. The source must be unflattened
+// so that file paths are read again rather than frozen as contents.
+func withReloadedClientCert(source *Config) grpcDialOption {
+	return func(tlsConfig *tls.Config, _ *Config) {
+		if source.AuthInfo.ClientCertificate == "" && len(source.AuthInfo.ClientCertificateData) == 0 {
+			return
+		}
+		tlsConfig.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			current := source.DeepCopy()
+			if err := current.Flatten(); err != nil {
+				return nil, fmt.Errorf("reloading client certificate: %w", err)
+			}
+			clientCert, err := tls.X509KeyPair(current.AuthInfo.ClientCertificateData, current.AuthInfo.ClientKeyData)
+			if err != nil {
+				return nil, fmt.Errorf("parsing client cert and key: %w", err)
+			}
+			return &clientCert, nil
+		}
+	}
+}
+
 // dialGRPCFromConfig dials a gRPC connection using the given client config.
-func dialGRPCFromConfig(config *Config, endpoint string) (*grpc.ClientConn, error) {
+func dialGRPCFromConfig(config *Config, endpoint string, opts ...grpcDialOption) (*grpc.ClientConn, error) {
 	grpcEndpoint := config.Service.Server
 	if endpoint != "" {
 		grpcEndpoint = endpoint
@@ -748,6 +783,9 @@ func dialGRPCFromConfig(config *Config, endpoint string) (*grpc.ClientConn, erro
 		return nil, fmt.Errorf("dialGRPCFromConfig: parsing endpoint: %w", err)
 	}
 	tlsConfig.ServerName = u.Hostname()
+	for _, opt := range opts {
+		opt(&tlsConfig, config)
+	}
 
 	if len(config.AuthInfo.ClientCertificateData) > 0 {
 		clientCert, err := tls.X509KeyPair(config.AuthInfo.ClientCertificateData, config.AuthInfo.ClientKeyData)
@@ -781,6 +819,21 @@ func NewGRPCClientFromConfig(config *Config, endpoint string) (grpc_v1.RouterSer
 		return nil, err
 	}
 	return grpc_v1.NewRouterServiceClient(conn), nil
+}
+
+// NewDeviceLogsGRPCClientFromConfig returns a new gRPC DeviceLogsService client from the given config.
+// It honours an explicit Service.TLSServerName; with the field empty the name
+// is derived from the endpoint, as everywhere else.
+//
+// The client certificate is re-read from the config's source on every TLS
+// handshake, so a certificate renewed on disk is used by the next connection
+// without rebuilding the client.
+func NewDeviceLogsGRPCClientFromConfig(config *Config, endpoint string) (grpc_v1.DeviceLogsServiceClient, error) {
+	conn, err := dialGRPCFromConfig(config, endpoint, withConfiguredServerName, withReloadedClientCert(config.DeepCopy()))
+	if err != nil {
+		return nil, err
+	}
+	return grpc_v1.NewDeviceLogsServiceClient(conn), nil
 }
 
 // NewEnrollmentGRPCClientFromConfig returns a new gRPC Enrollment client from the given config.
