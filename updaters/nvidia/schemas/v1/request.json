@@ -116,6 +116,13 @@
         "sourceIdentityDigest": {
           "type": "string",
           "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "authenticatedOperation": {
+          "type": "boolean"
+        },
+        "authInputDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
         }
       },
       "required": [

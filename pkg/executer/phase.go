@@ -56,12 +56,30 @@ type PhaseExecSpec struct {
 	WritableWork bool
 	SourceFD     *os.File
 	Acquisition  *PhaseAcquisitionSpec
+	Auth         *PhaseAuthSpec
 	LauncherPath string
 	// LauncherDigest pins the qualified launcher bytes staged for any dispatch,
 	// including selection. An empty value keeps the generic staging checks.
 	LauncherDigest string
 	HostNamespaces PhaseNamespaceIdentity
 	Limits         PhaseExecLimits
+}
+
+// PhaseAuthSpec supplies the read-only isolated inputs for an authenticated
+// offline operation. When set, Acquisition and SourceFD must be nil, and
+// network access is forbidden. The agent stages qualified runtime, trust and
+// artifact files into AuthInputRoot at fixed relative paths before launch;
+// the Linux consumer derives three fixed read-only bind mounts from that root.
+type PhaseAuthSpec struct {
+	// AuthInputRoot is the parent-owned verified execution root containing
+	// staged auth input files at fixed relative paths:
+	//   input/artifacts/                   — read-only capsule files (<hexDigest>.cap)
+	//   input/trust/                       — read-only flat trust directory:
+	//     auth-input.json                  — manifest with trust context and budgets
+	//     qualification.json               — raw qualification record
+	//     <fingerprint>.der               — approved DER-encoded trust anchors (flat)
+	//   verifier/                          — qualified verifier runtime members
+	AuthInputRoot string
 }
 
 // PhaseAcquisitionSpec supplies the confined workspace and network for one call.

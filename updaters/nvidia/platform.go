@@ -65,13 +65,25 @@ type SelectionError struct {
 
 func (e *SelectionError) Sanitized() SelectionError {
 	out := *e
-	if out.Reason != "ResourceLimitExceeded" || out.Limit != "maxScratchBytes" {
+	if out.Reason != "ResourceLimitExceeded" || !isAllowedBudgetLimit(out.Limit) {
 		out.Limit = ""
 	}
 	if !componentNamePattern.MatchString(out.Component) {
 		out.Component = ""
 	}
 	return out
+}
+
+// isAllowedBudgetLimit checks whether a limit name is in the closed set
+// declared by the result schema's exceededBudget enum.
+func isAllowedBudgetLimit(limit string) bool {
+	switch limit {
+	case "maxScratchBytes", "maxArtifactBytes", "maxFmpItems", "maxItemBytes",
+		"maxSignatureBytes", "maxCertificates", "maxAsn1Depth", "maxAsn1Nodes",
+		"opensslTimeoutSeconds", "maxQualificationRecordBytes":
+		return true
+	}
+	return false
 }
 
 func (e *SelectionError) Error() string {
