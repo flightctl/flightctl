@@ -1,6 +1,7 @@
 package registry_config_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
+	"k8s.io/apimachinery/pkg/util/wait"
 )
 
 const (
@@ -96,7 +98,7 @@ var _ = Describe("Repository change recovery", Label(registryLabel, "agent"), fu
 			Expect(specJSON).To(Equal(authoredA), "the authored workload must not change")
 			reselected, err := e2e.GetRenderedVersion(device)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(removeGuestImage(harness, imageA.reference())).To(Succeed())
+			Expect(removeGuestImage(ctx, harness, imageA.reference())).To(Succeed())
 			Expect(waitForPull(ctx, endpoint.RegistryEndpoint, imageA, firstDeletion, endpoint.AlternateUsername)).To(Succeed())
 			Expect(harness.WaitForApplicationStatus(deviceID, deletionAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)).To(Succeed())
 			Expect(noSuccessfulPullsAs(ctx, endpoint.RegistryEndpoint, exactRepo, firstDeletion, endpoint.Username)).To(Succeed())
@@ -113,7 +115,7 @@ var _ = Describe("Repository change recovery", Label(registryLabel, "agent"), fu
 			Expect(second.RunningPodmanContainerIDsOnVM(rootUser, imageB.reference())).NotTo(BeEmpty(), "the cached workload must keep running")
 
 			By("Requiring a forced fresh pull to be rejected without credentials")
-			Expect(removeGuestImage(harness, imageA.reference())).To(Succeed())
+			Expect(removeGuestImage(ctx, harness, imageA.reference())).To(Succeed())
 			Expect(waitForRejectedPull(ctx, endpoint.RegistryEndpoint, imageA, secondDeletion, "")).To(Succeed())
 			Expect(harness.PodmanImageExistsOnVM(rootUser, imageA.reference())).To(BeFalse())
 		})
@@ -156,7 +158,13 @@ var _ = Describe("Repository change recovery", Label(registryLabel, "agent"), fu
 			Expect(waitForRegistryDeviceStatus(ctx, harness, deviceID, "the invalid config to block rendering", renderBlockedByInvalidConfig(baseline))).To(Succeed())
 
 			By("Deleting the selected supplier while rendering is blocked")
+			// Observe the deletion-triggered reconciliation before asserting retention:
+			// the error, applied version and auth file are already in their expected
+			// state, so only the dependency-change event ties the checks to the deletion.
+			renders, err := harness.GetDeviceEvents(deviceID, lo.ToPtr(v1beta1.EventReasonDependencyChangeDetected))
+			Expect(err).NotTo(HaveOccurred())
 			Expect(harness.DeleteRepository("retain-" + testID)).To(Succeed())
+			Expect(waitForDependencyChangeRender(ctx, harness, deviceID, len(renders))).To(Succeed())
 			Expect(assertRenderedVersionStays(ctx, harness, deviceID, baseline, fanoutQuietWindow)).To(Succeed())
 			Expect(harness.PathExistsOnDevice(authFile)).To(Succeed(), "the last successful credentials must be retained")
 			Expect(harness.RunningPodmanContainerIDsOnVM(rootUser, image.reference())).NotTo(BeEmpty(), "the retained workload must keep running")
@@ -322,4 +330,17 @@ func deviceApplicationNames(device *v1beta1.Device) []string {
 		names = append(names, app.Name)
 	}
 	return names
+}
+
+// waitForDependencyChangeRender polls until the device records another
+// dependency-change render event, tying retention checks to the
+// deletion-triggered reconciliation.
+func waitForDependencyChangeRender(ctx context.Context, h *e2e.Harness, deviceID string, before int) error {
+	return wait.PollUntilContextTimeout(ctx, util.POLLING, util.TIMEOUT, true, func(context.Context) (bool, error) {
+		events, err := h.GetDeviceEvents(deviceID, lo.ToPtr(v1beta1.EventReasonDependencyChangeDetected))
+		if err != nil {
+			return false, err
+		}
+		return len(events) > before, nil
+	})
 }

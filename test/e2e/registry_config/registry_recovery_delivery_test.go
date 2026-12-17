@@ -152,7 +152,7 @@ var _ = Describe("Repository change recovery", Label(registryLabel, "agent"), fu
 			Expect(err).NotTo(HaveOccurred())
 
 			By("Forcing a fresh pull to prove the credential is withdrawn")
-			Expect(removeGuestImage(harness, image.reference())).To(Succeed())
+			Expect(removeGuestImage(ctx, harness, image.reference())).To(Succeed())
 			withdrawnAt := time.Now()
 			Expect(waitForRejectedPull(ctx, endpoint.RegistryEndpoint, image, withdrawnAt, "")).To(Succeed())
 			Expect(harness.PodmanImageExistsOnVM(rootUser, image.reference())).To(BeFalse())

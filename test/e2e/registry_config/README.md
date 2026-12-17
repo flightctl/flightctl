@@ -29,6 +29,14 @@ the pool, so the test host needs capacity for three concurrent guests; the
 remaining recovery specs use at most two. Run them with the same fresh registry
 requirement so proxy access records are available as pull evidence.
 
+The creation-recovery and trust-rotation specs additionally require the
+deployment's service images to include the EDM-6675 delivered-spec-hash fix
+("Include config resources in the delivered spec hash") so a device with a
+permanently failed update accepts the Repository-only recovery render. Rebuild
+and redeploy the service images from the intended combined tree before running
+them: the qcow2 os-id sidecar and the agent-injection sentinel do not detect a
+stale binary, so an older image can otherwise reach the run silently.
+
 The private launcher spec requires nested KVM in the agent VM and access to the
 public launcher and guest disk images. It temporarily changes the launcher
 selection for the worker and any running delta worker, then restores their

@@ -27,6 +27,8 @@ const (
 
 	// fanoutQuietWindow bounds how long unaffected devices are observed after a Repository change.
 	fanoutQuietWindow = 30 * time.Second
+	// windowReadTimeout bounds each device read inside an observation window.
+	windowReadTimeout = 5 * time.Second
 	// recoveryTestIDLabel matches the harness cleanup label so replaced Repositories are still reaped.
 	recoveryTestIDLabel = "test-id"
 )
@@ -123,7 +125,7 @@ var _ = Describe("Repository change recovery", Label(registryLabel, "agent"), fu
 			Expect(specJSON).To(Equal(authoredA), "the authored workload must not change")
 			rotatedA, err := e2e.GetRenderedVersion(device)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(removeGuestImage(harness, imageA.reference())).To(Succeed())
+			Expect(removeGuestImage(ctx, harness, imageA.reference())).To(Succeed())
 			Expect(waitForPull(ctx, endpoint.RegistryEndpoint, imageA, since, endpoint.AlternateUsername)).To(Succeed())
 			Expect(harness.WaitForApplicationStatus(deviceID, rotationAppName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)).To(Succeed())
 
@@ -324,12 +326,14 @@ func enrollSecondaryRegistryDevice(ctx context.Context, workerID int) (*e2e.Harn
 		return nil, "", fmt.Errorf("create the secondary harness for worker %d: %w", workerID, err)
 	}
 	DeferCleanup(func() error {
+		// Release the VM on both the success and error paths; the resource
+		// cleanup error still propagates to Ginkgo.
+		defer e2e.Cleanup(secondary)
 		secondary.PrintAgentLogsIfFailed()
 		secondary.CaptureDeploymentLogsIfFailed()
 		if err := secondary.CleanUpAllTestResources(); err != nil {
 			return fmt.Errorf("clean up the secondary device resources: %w", err)
 		}
-		e2e.Cleanup(secondary)
 		return nil
 	})
 	secondary.SetTestContext(testCtx)
@@ -391,8 +395,8 @@ func caOnlyRepoSpec(endpoint string, ca []byte) v1beta1.OciRepoSpec {
 // is the authoritative signal that a fresh pull happened.
 func waitForPull(ctx context.Context, endpoint auxiliary.RegistryEndpoint, image registryImage, since time.Time, username string) error {
 	var lastErr error
-	err := wait.PollUntilContextTimeout(ctx, util.POLLING, util.DURATION_TIMEOUT, true, func(context.Context) (bool, error) {
-		lastErr = image.checkPull(ctx, endpoint, since, username, registryHTTPS)
+	err := wait.PollUntilContextTimeout(ctx, util.POLLING, util.DURATION_TIMEOUT, true, func(pollCtx context.Context) (bool, error) {
+		lastErr = image.checkPull(pollCtx, endpoint, since, username, registryHTTPS)
 		return lastErr == nil, nil
 	})
 	if err != nil {
@@ -402,19 +406,22 @@ func waitForPull(ctx context.Context, endpoint auxiliary.RegistryEndpoint, image
 }
 
 // removeGuestImage force-removes a cached image so the agent's next reconciliation must pull it again.
-func removeGuestImage(h *e2e.Harness, ref string) error {
-	if _, err := h.VM.RunSSH([]string{"sudo", "podman", "image", "rm", "--force", ref}, nil); err != nil {
+func removeGuestImage(ctx context.Context, h *e2e.Harness, ref string) error {
+	if _, err := h.VM.RunSSHContext(ctx, []string{"sudo", "podman", "image", "rm", "--force", ref}, nil); err != nil {
 		return fmt.Errorf("remove guest image %s: %w", ref, err)
 	}
 	return nil
 }
 
 // assertRenderedVersionStays polls the device for the whole window and fails as
-// soon as the applied rendered version leaves the baseline.
+// soon as the applied rendered version leaves the baseline. Each device read is
+// bounded so a stalled request fails fast instead of outliving the window.
 func assertRenderedVersionStays(ctx context.Context, h *e2e.Harness, deviceID string, baseline int, window time.Duration) error {
 	deadline := time.Now().Add(window)
 	for {
-		device, err := h.GetDevice(deviceID)
+		readCtx, cancel := context.WithTimeout(ctx, windowReadTimeout)
+		device, err := h.GetDeviceWithContext(readCtx, deviceID)
+		cancel()
 		if err != nil {
 			return fmt.Errorf("read device %s: %w", deviceID, err)
 		}
@@ -510,8 +517,8 @@ func noSuccessfulPullsAs(ctx context.Context, endpoint auxiliary.RegistryEndpoin
 
 // waitForRejectedPull polls the registry log until the fixture manifest is rejected for the given principal.
 func waitForRejectedPull(ctx context.Context, endpoint auxiliary.RegistryEndpoint, image registryImage, since time.Time, username string) error {
-	return wait.PollUntilContextTimeout(ctx, util.POLLING, util.DURATION_TIMEOUT, true, func(context.Context) (bool, error) {
-		requests, err := endpoint.Requests(ctx, image.repository, since)
+	return wait.PollUntilContextTimeout(ctx, util.POLLING, util.DURATION_TIMEOUT, true, func(pollCtx context.Context) (bool, error) {
+		requests, err := endpoint.Requests(pollCtx, image.repository, since)
 		if err != nil {
 			return false, err
 		}
