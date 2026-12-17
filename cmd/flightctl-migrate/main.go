@@ -38,6 +38,7 @@ func NewFlightCtlMigrateCommand(osGuards OsGuardServicesFactory) *cobra.Command 
 	}
 
 	cmd.AddCommand(NewCmdMigrateOsGuards(osGuards))
+	cmd.AddCommand(NewCmdResetOsGuardScan(osGuards))
 	cmd.AddCommand(NewCmdVersion())
 
 	return cmd

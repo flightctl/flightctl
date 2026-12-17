@@ -6,7 +6,11 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/internal/config"
+	checkpointservice "github.com/flightctl/flightctl/internal/service/checkpoint"
+	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
+	"github.com/flightctl/flightctl/internal/tasks/packagemode"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 func TestMergeTasksWithConfig(t *testing.T) {
@@ -282,5 +286,71 @@ func TestPackageModeTemplateMigrationTaskMetadataAndConfiguration(t *testing.T) 
 		require.Equal(t, 5, resolved.BatchSize)
 		require.Equal(t, 12*time.Second, resolved.TimeBudget)
 		require.True(t, resolved.DryRun)
+	})
+}
+
+func TestPackageModeTemplateMigrationEnablementAndReverseConfiguration(t *testing.T) {
+	resolve := func(t *testing.T, raw string) packagemode.PackageModeTemplateMigrationConfig {
+		t.Helper()
+		cfg := &config.Config{}
+		require.NoError(t, json.Unmarshal([]byte(raw), cfg))
+		return packageModeTemplateMigrationConfigFromConfig(cfg)
+	}
+
+	t.Run("When nothing disables the task it should run", func(t *testing.T) {
+		require.False(t, packageModeTemplateMigrationConfigFromConfig(&config.Config{}).Disabled)
+		require.False(t, resolve(t, `{"periodic":{"tasks":{"packageModeTemplateMigration":{"pageSize":25}}}}`).Disabled)
+	})
+
+	t.Run("When the task is explicitly enabled it should run", func(t *testing.T) {
+		require.False(t, resolve(t, `{"periodic":{"tasks":{"packageModeTemplateMigration":{"enabled":true}}}}`).Disabled)
+	})
+
+	t.Run("When the task is disabled it should be switched off", func(t *testing.T) {
+		require.True(t, resolve(t, `{"periodic":{"tasks":{"packageModeTemplateMigration":{"enabled":false}}}}`).Disabled)
+	})
+
+	t.Run("When reverse is off it should stay a forward run", func(t *testing.T) {
+		resolved := resolve(t, `{"periodic":{"tasks":{"packageModeTemplateMigration":{
+			"reverse":{"target":"literal","operationId":"op-1"}}}}}`)
+		require.False(t, resolved.Reverse)
+		require.Empty(t, resolved.ReverseTarget)
+		require.Empty(t, resolved.OperationID)
+	})
+
+	t.Run("When reverse is on it should carry the target and operation", func(t *testing.T) {
+		resolved := resolve(t, `{"periodic":{"tasks":{"packageModeTemplateMigration":{
+			"reverse":{"enabled":true,"target":"literal","operationId":"op-1"}}}}}`)
+		require.True(t, resolved.Reverse)
+		require.Equal(t, packagemode.OsGuardTargetLiteral, resolved.ReverseTarget)
+		require.Equal(t, "op-1", resolved.OperationID)
+	})
+
+	t.Run("When the reverse target is unusable the task should refuse to run", func(t *testing.T) {
+		resolved := resolve(t, `{"periodic":{"tasks":{"packageModeTemplateMigration":{
+			"reverse":{"enabled":true,"target":"sideways","operationId":"op-1"}}}}}`)
+		ctrl := gomock.NewController(t)
+		// Both services have to be present: the constructor rejects a missing
+		// one before it ever looks at the reverse target, so passing nil here
+		// would let this case pass with reverse-target validation removed.
+		_, err := packagemode.NewPackageModeFleetTemplateMigrationTask(
+			fleetservice.NewMockService(ctrl), checkpointservice.NewMockService(ctrl), resolved, nil)
+		require.Error(t, err, "a bad reverse target must not silently fall back to a forward run")
+		require.ErrorContains(t, err, "reverse target",
+			"the error must name the reverse target, not a missing service")
+	})
+
+	t.Run("When a service is missing the task should refuse to run", func(t *testing.T) {
+		resolved := resolve(t, `{"periodic":{"tasks":{"packageModeTemplateMigration":{
+			"reverse":{"enabled":true,"target":"literal","operationId":"op-1"}}}}}`)
+		ctrl := gomock.NewController(t)
+
+		_, err := packagemode.NewPackageModeFleetTemplateMigrationTask(
+			fleetservice.NewMockService(ctrl), nil, resolved, nil)
+		require.ErrorContains(t, err, "checkpoint service")
+
+		_, err = packagemode.NewPackageModeFleetTemplateMigrationTask(
+			nil, checkpointservice.NewMockService(ctrl), resolved, nil)
+		require.ErrorContains(t, err, "fleet service")
 	})
 }

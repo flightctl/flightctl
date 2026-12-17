@@ -112,6 +112,17 @@ service:
 #     deltaPrepareDeadline:
 #       schedule:
 #         interval: 1m
+#     packageModeTemplateMigration:
+#       # Set to false to stop the OS-guard migration from discovering,
+#       # rewriting, or recording progress. Recorded progress is kept, so
+#       # re-enabling resumes where it stopped. Defaults to true.
+#       enabled: true
+#       # Roll the guards back instead of migrating forward. Stop the task
+#       # with enabled: false, not by clearing reverse.enabled.
+#       reverse:
+#         enabled: false
+#         target: predicate # predicate or literal
+#         operationId: ""   # required when enabled; change it to start a new rollback
 
 grafana:
   oauth:
