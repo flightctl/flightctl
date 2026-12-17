@@ -55,7 +55,7 @@ func TestVersionStateReservesRangeAboveStoredVersion(t *testing.T) {
 	requireVersionFile(t, rw, state.path, "4294967298")
 }
 
-func TestVersionStateAdoptsLegacyReportSequence(t *testing.T) {
+func TestVersionStateAdoptsLegacyBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		legacy  string

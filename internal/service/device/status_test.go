@@ -712,7 +712,7 @@ func TestPatchDeviceStatusRejectsReportSequence(t *testing.T) {
 
 			_, status := f.svc.PatchDeviceStatus(context.Background(), f.orgId, "foo", patch, true)
 			require.Equal(t, int32(http.StatusBadRequest), status.Code, status.Message)
-			require.Contains(t, status.Message, "status.firmware.reportSequence")
+			require.Contains(t, status.Message, "reportSequence")
 		})
 	}
 }

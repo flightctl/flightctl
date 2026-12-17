@@ -10,8 +10,6 @@ type Status = v1beta1.Status
 
 const StatusReasonFirmwareAttemptMissing = v1beta1.StatusReasonFirmwareAttemptMissing
 
-const StatusReasonFirmwareReportSequenceConflict = v1beta1.StatusReasonFirmwareReportSequenceConflict
-
 const StatusReasonStaleStatusVersion = v1beta1.StatusReasonStaleStatusVersion
 
 const StatusReasonEnrollmentHookTransitionConflict = v1beta1.StatusReasonEnrollmentHookTransitionConflict

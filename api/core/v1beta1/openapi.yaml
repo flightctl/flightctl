@@ -9967,11 +9967,6 @@ components:
         - observedAt
         - bootID
       properties:
-        reportSequence:
-          type: integer
-          format: int64
-          minimum: 1
-          description: Durable sequence for ordering firmware reports across boots. Required on full firmware status writes. Older stored statuses may omit it.
         observedBootTimeNs:
           type: integer
           format: int64

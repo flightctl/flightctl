@@ -218,6 +218,5 @@ func (r *acquisitionReadiness) support() *api.FirmwareSupportStatus {
 }
 
 func (r *acquisitionReadiness) matchesReport(report *api.FirmwareStatus) bool {
-	return report != nil && report.BootID == r.qualification.BootID && report.ReportSequence != nil &&
-		*report.ReportSequence > 0 && reflect.DeepEqual(report.Support, r.support())
+	return report != nil && report.BootID == r.qualification.BootID && reflect.DeepEqual(report.Support, r.support())
 }

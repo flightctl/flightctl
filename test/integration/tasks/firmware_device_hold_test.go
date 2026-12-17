@@ -379,7 +379,6 @@ var _ = Describe("Device firmware hold", func() {
 			reportStatus(name, nil)
 			expectUpdated(name, api.DeviceUpdatedStatusUpToDate)
 			staging := holdFirmwareStatus(api.FirmwareAttemptPhaseStaging)
-			staging.ReportSequence = lo.ToPtr(int64(1))
 			reportStatus(name, staging)
 			renderedBefore := renderedStateOf(name)
 
@@ -419,14 +418,12 @@ var _ = Describe("Device firmware hold", func() {
 			name := renderedDevice("same-hash-ended")
 			reportStatus(name, nil)
 			verifying := holdFirmwareStatus(api.FirmwareAttemptPhaseVerifying)
-			verifying.ReportSequence = lo.ToPtr(int64(1))
 			reportStatus(name, verifying)
 			Expect(renderFor(name, api.EventReasonDependencyChangeDetected)).To(Succeed())
 			expectHoldCondition(getDevice(name))
 			renderedBefore := renderedStateOf(name)
 
 			succeeded := holdFirmwareStatus(api.FirmwareAttemptPhaseSucceeded)
-			succeeded.ReportSequence = lo.ToPtr(int64(2))
 			reportStatus(name, succeeded)
 			Expect(renderFor(name, api.EventReasonReferencedRepositoryUpdated)).To(Succeed())
 

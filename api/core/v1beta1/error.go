@@ -64,9 +64,6 @@ func StatusResourceNotFound(kind, name string) Status {
 // StatusReasonFirmwareAttemptMissing identifies a report that omits an outstanding attempt.
 const StatusReasonFirmwareAttemptMissing = "FirmwareAttemptMissing"
 
-// StatusReasonFirmwareReportSequenceConflict identifies stale or conflicting firmware reports.
-const StatusReasonFirmwareReportSequenceConflict = "FirmwareReportSequenceConflict"
-
 // StatusReasonStaleStatusVersion identifies a status write whose version is not newer than the stored version.
 const StatusReasonStaleStatusVersion = "StaleStatusVersion"
 
