@@ -1,13 +1,19 @@
 package agentserver
 
 import (
+	"context"
 	stderrors "errors"
 	"io"
 	"time"
 
 	pb "github.com/flightctl/flightctl/api/grpc/v1"
+	"github.com/flightctl/flightctl/internal/crypto"
+	"github.com/flightctl/flightctl/internal/crypto/signer"
 	"github.com/flightctl/flightctl/internal/devicelogs"
 	"github.com/flightctl/flightctl/internal/logsession"
+	"github.com/flightctl/flightctl/internal/org"
+	"github.com/google/uuid"
+	"github.com/sirupsen/logrus"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -17,11 +23,60 @@ import (
 // followed log may stay open as long as it likes, even with nothing to send.
 const defaultLogAttachTimeout = 30 * time.Second
 
-// LogSessions returns the registry of pending log sessions this instance is
+// DeviceLogsHandler serves the device log RPC. It is independent of the
+// console router: a caller authorized for logs is not thereby authorized for
+// a shell, and the two share no session state.
+type DeviceLogsHandler struct {
+	pb.UnimplementedDeviceLogsServiceServer
+	log      logrus.FieldLogger
+	ca       *crypto.CAClient
+	sessions *logsession.Registry
+	// logAttachTimeout overrides defaultLogAttachTimeout when non-zero.
+	logAttachTimeout time.Duration
+}
+
+// NewDeviceLogsHandler returns a handler over the given pending sessions.
+func NewDeviceLogsHandler(log logrus.FieldLogger, ca *crypto.CAClient, sessions *logsession.Registry) *DeviceLogsHandler {
+	return &DeviceLogsHandler{log: log, ca: ca, sessions: sessions}
+}
+
+// Sessions returns the registry of pending log sessions this handler is
 // waiting on. A session is answered by the instance that created it, which is
 // the same rendezvous the console uses.
+func (s *DeviceLogsHandler) Sessions() *logsession.Registry { return s.sessions }
+
+// LogSessions returns the registry of pending log sessions this server is
+// waiting on.
 func (s *AgentGrpcServer) LogSessions() *logsession.Registry {
-	return s.logSessions
+	if s.deviceLogs == nil {
+		return nil
+	}
+	return s.deviceLogs.Sessions()
+}
+
+// identityFromPeer names the device on the other end of the connection. It
+// repeats the console server's derivation rather than sharing it, because the
+// log handler must keep working if the console router is removed.
+func (s *DeviceLogsHandler) identityFromPeer(ctx context.Context) (string, uuid.UUID, error) {
+	cert, err := verifiedPeerCertificate(ctx)
+	if err != nil {
+		return "", uuid.Nil, err
+	}
+	if s.ca == nil || s.ca.Cfg == nil {
+		return "", uuid.Nil, status.Error(codes.Internal, "CA not configured")
+	}
+	fingerprint, err := signer.DeviceFingerprintFromCN(s.ca.Cfg, cert.Subject.CommonName)
+	if err != nil {
+		return "", uuid.Nil, status.Errorf(codes.Unauthenticated, "invalid client certificate: %v", err)
+	}
+	orgID, present, err := signer.GetOrgIDExtensionFromCert(cert)
+	if err != nil {
+		return "", uuid.Nil, status.Errorf(codes.Unauthenticated, "failed to extract organization ID: %v", err)
+	}
+	if !present {
+		orgID = org.DefaultID
+	}
+	return fingerprint, orgID, nil
 }
 
 // Serve answers one log session.
@@ -30,7 +85,7 @@ func (s *AgentGrpcServer) LogSessions() *logsession.Registry {
 // the agent is from the verified client certificate of the connection and
 // refuses any session that belongs to another device or organization. Only
 // after that binding does the query leave the service.
-func (s *AgentGrpcServer) Serve(stream pb.DeviceLogsService_ServeServer) error {
+func (s *DeviceLogsHandler) Serve(stream pb.DeviceLogsService_ServeServer) error {
 	ctx := stream.Context()
 
 	first, err := s.recvAttach(stream)
@@ -50,7 +105,7 @@ func (s *AgentGrpcServer) Serve(stream pb.DeviceLogsService_ServeServer) error {
 		return err
 	}
 
-	session, err := s.logSessions.Claim(attach.GetSessionId(), orgID, deviceName)
+	session, err := s.sessions.Claim(attach.GetSessionId(), orgID, deviceName)
 	if err != nil {
 		switch {
 		case stderrors.Is(err, logsession.ErrSessionNotOwned):
@@ -64,7 +119,7 @@ func (s *AgentGrpcServer) Serve(stream pb.DeviceLogsService_ServeServer) error {
 	// Claiming consumes the session. Closing it here releases the caller's
 	// reader on every exit path, including a device that disconnects without
 	// sending a result.
-	defer s.logSessions.Close(session)
+	defer s.sessions.Close(session)
 	// The claim made this the only writer, so this is the only close. It runs
 	// on every path after the claim, including a failure to hand over the
 	// query: a reader that is waiting for the first message learns at once
@@ -83,7 +138,7 @@ func (s *AgentGrpcServer) Serve(stream pb.DeviceLogsService_ServeServer) error {
 // connection that never speaks would otherwise hold the handler indefinitely.
 // Returning from the handler tears the stream down, which releases the
 // goroutine left in Recv.
-func (s *AgentGrpcServer) recvAttach(stream pb.DeviceLogsService_ServeServer) (*pb.DeviceLogsMessage, error) {
+func (s *DeviceLogsHandler) recvAttach(stream pb.DeviceLogsService_ServeServer) (*pb.DeviceLogsMessage, error) {
 	timeout := s.logAttachTimeout
 	if timeout <= 0 {
 		timeout = defaultLogAttachTimeout
@@ -140,7 +195,7 @@ func readLogStream(stream pb.DeviceLogsService_ServeServer, received chan<- rece
 	}
 }
 
-func (s *AgentGrpcServer) pumpLogRecords(stream pb.DeviceLogsService_ServeServer, session *logsession.Session) error {
+func (s *DeviceLogsHandler) pumpLogRecords(stream pb.DeviceLogsService_ServeServer, session *logsession.Session) error {
 	ctx := stream.Context()
 
 	received := make(chan receivedLogMessage, 1)
