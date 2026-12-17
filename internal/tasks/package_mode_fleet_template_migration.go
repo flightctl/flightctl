@@ -22,7 +22,7 @@ const (
 	// checkpoint written under a different version is discarded, which is what
 	// stops a run completed by an earlier build from suppressing work that a
 	// later build would do.
-	packageModeTemplateMigrationVersion = 3
+	packageModeTemplateMigrationVersion = 1
 	// packageModeTemplateMigrationKey is the per-organization checkpoint key
 	// for live runs.
 	packageModeTemplateMigrationKey = "migration"

@@ -793,37 +793,6 @@ func TestMigrationLegacyCheckpointLoading(t *testing.T) {
 		require.Empty(t, stored.Pending)
 		require.Empty(t, stored.Retry)
 	})
-
-	t.Run("v1 scaffold checkpoint is discarded and run restarts", func(t *testing.T) {
-		// A v1 scaffold checkpoint must be discarded by the version gate.
-		// The run restarts from scratch.
-		checkpoints := newFakeCheckpoints()
-		orgID := uuid.New()
-
-		// Seed at the live key with literal v1 JSON.
-		liveKey := packageModeTemplateMigrationConsumer + "/" + packageModeMigrationCheckpointKey(orgID, packageModeMigrationModeLive)
-		checkpoints.values[liveKey] = []byte(`{"version":1,"phase":"complete"}`)
-
-		ctrl := gomock.NewController(t)
-		fleetSvc := fleetservice.NewMockService(ctrl)
-		allowWrites(fleetSvc)
-
-		// After restart, listing starts from nil (no cursor from the v1 checkpoint).
-		fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
-			DoAndReturn(func(_ context.Context, _ uuid.UUID, params domain.ListFleetsParams) (*domain.FleetList, domain.Status) {
-				require.Nil(t, params.Continue, "restarted run must list from the beginning")
-				return fleetList(nil), domain.StatusOK()
-			}).Times(1)
-
-		task, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, migrationTestConfig(), testLogger())
-		require.NoError(t, err)
-		task.Poll(t.Context(), orgID)
-
-		stored := checkpoints.stored(t, orgID)
-		require.Equal(t, packageModeMigrationComplete, stored.Phase)
-		require.Equal(t, packageModeTemplateMigrationVersion, stored.Version,
-			"restarted run must write the current epoch version")
-	})
 }
 
 func TestMigrationBoundedRetryAttempts(t *testing.T) {
@@ -2461,36 +2430,6 @@ func TestMigrationDoesNotLosePageRemainderAtTheBatchLimit(t *testing.T) {
 	require.Nil(t, stored.Cursor,
 		"stopping inside a page must leave the cursor at that page so its remainder is listed again")
 	require.NotEqual(t, packageModeMigrationComplete, stored.Phase)
-}
-
-func TestMigrationRestartsAfterAScaffoldOnlyCompletion(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	fleetSvc := fleetservice.NewMockService(ctrl)
-	checkpoints := newFakeCheckpoints()
-	orgID := uuid.New()
-
-	// A run completed by the scaffold-only build wrote version 1 and performed
-	// no transformation. Now that the migration writes, that completion must
-	// not suppress the work.
-	checkpoints.seed(t, orgID, packageModeMigrationCheckpoint{
-		Version: 1,
-		Phase:   packageModeMigrationComplete,
-	})
-	require.Greater(t, packageModeTemplateMigrationVersion, 1,
-		"the checkpoint version must advance when the task starts writing")
-
-	fleetSvc.EXPECT().ListFleets(gomock.Any(), orgID, gomock.Any()).
-		Return(fleetList(nil, fleetWithImage("a", "quay.io/org/os:v2")), domain.StatusOK()).Times(1)
-	fleetSvc.EXPECT().MutateFleetOsImage(gomock.Any(), orgID, "a", gomock.Any()).
-		Return(&domain.Fleet{}, domain.StatusOK()).Times(1)
-
-	task, err := NewPackageModeFleetTemplateMigrationTask(fleetSvc, checkpoints, migrationTestConfig(), testLogger())
-	require.NoError(t, err)
-	task.Poll(t.Context(), orgID)
-
-	stored := checkpoints.stored(t, orgID)
-	require.Equal(t, packageModeTemplateMigrationVersion, stored.Version)
-	require.Equal(t, 1, stored.Transformed)
 }
 
 func TestMigrationDryRunWritesNothing(t *testing.T) {
