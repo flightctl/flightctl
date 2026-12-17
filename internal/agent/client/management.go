@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -18,6 +19,8 @@ var _ Management = (*management)(nil)
 var (
 	ErrFirmwareAttemptMissing         = errors.New("outstanding firmware attempt missing from report")
 	ErrFirmwareReportSequenceConflict = errors.New("firmware report sequence conflict")
+	ErrStatusContractUnsupported      = errors.New("status contract unsupported by the server")
+	ErrStaleStatusVersion             = errors.New("stale status version")
 	ErrEmptyResponse                  = errors.New("empty response")
 	ErrDeviceNotFound                 = errors.New("device not found - certificate should be wiped and agent restarted")
 )
@@ -73,6 +76,39 @@ func (m *management) UpdateDeviceStatus(ctx context.Context, name string, device
 	}
 
 	return nil
+}
+
+// GetDeviceStatus reads the stored status of the given device. A server
+// without the status contract answers 404 or 405, and a newer stored version
+// answers 409 with StaleStatusVersion.
+func (m *management) GetDeviceStatus(ctx context.Context, name string, rcb ...client.RequestEditorFn) (*v1beta1.Device, int, error) {
+	start := time.Now()
+	resp, err := m.client.GetDeviceStatusWithResponse(ctx, name, rcb...)
+
+	if m.rpcMetricsCallbackFunc != nil {
+		m.rpcMetricsCallbackFunc("get_device_status_duration", time.Since(start).Seconds(), err)
+	}
+
+	if err != nil {
+		return nil, 0, err
+	}
+	if resp.HTTPResponse != nil {
+		defer func() { _ = resp.HTTPResponse.Body.Close() }()
+	}
+
+	switch {
+	case resp.StatusCode() == http.StatusNotFound || resp.StatusCode() == http.StatusMethodNotAllowed:
+		return nil, resp.StatusCode(), ErrStatusContractUnsupported
+	case resp.StatusCode() == http.StatusConflict:
+		var status v1beta1.Status
+		if err := json.Unmarshal(resp.Body, &status); err == nil && status.Reason == v1beta1.StatusReasonStaleStatusVersion {
+			return nil, resp.StatusCode(), ErrStaleStatusVersion
+		}
+	case resp.JSON200 != nil:
+		return resp.JSON200, resp.StatusCode(), nil
+	}
+
+	return nil, resp.StatusCode(), fmt.Errorf("get device status failed: %s", resp.Status())
 }
 
 func (m *management) PatchDeviceStatus(ctx context.Context, name string, patch v1beta1.PatchRequest, rcb ...client.RequestEditorFn) error {

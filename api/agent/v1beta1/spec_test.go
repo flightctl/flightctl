@@ -109,3 +109,15 @@ func TestAgentDeviceStatusConflictDescriptions(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentDeviceStatusReadContract(t *testing.T) {
+	spec, err := GetSpec()
+	require.NoError(t, err)
+	route := spec.Paths.Find("/devices/{name}/status")
+	require.NotNil(t, route, "missing device status path")
+	require.NotNil(t, route.Get, "missing device status read operation")
+	require.Equal(t, "getDeviceStatus", route.Get.OperationID)
+	for _, code := range []int{200, 401, 404, 500} {
+		require.NotNil(t, route.Get.Responses.Status(code), "the status read must define a %d response", code)
+	}
+}
