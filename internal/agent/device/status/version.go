@@ -19,6 +19,8 @@ const (
 	maxAgentStatusVersion = v1beta1.MaxAgentStatusVersion
 )
 
+var errStatusVersionWiped = errors.New("agent status version state wiped")
+
 // VersionState owns the agent status version and its persisted range boundary.
 // It reserves a range above both the stored version and the local boundary,
 // persists the pending watermark before use, and hands out values from that
@@ -32,6 +34,7 @@ type VersionState struct {
 	loaded     bool
 	boundary   int64
 	reserved   bool
+	wiped      bool
 }
 
 // NewVersionState reads the version boundary from the agent data directory.
@@ -51,6 +54,9 @@ func (s *VersionState) Next(ctx context.Context, storedVersion func(context.Cont
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.wiped {
+		return 0, errStatusVersionWiped
+	}
 	if err := s.load(); err != nil {
 		return 0, err
 	}
@@ -74,10 +80,26 @@ func (s *VersionState) Persist() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.boundary == 0 {
+	if s.wiped || s.boundary == 0 {
 		return nil
 	}
 	return s.write(s.boundary)
+}
+
+// Wipe removes the persisted boundary and stops the state from writing it
+// again, so decommissioning leaves the data directory empty.
+func (s *VersionState) Wipe() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.wiped = true
+	s.loaded = true
+	s.boundary = 0
+	s.reserved = false
+	if err := s.rw.RemoveAll(s.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove agent status version: %w", err)
+	}
+	return nil
 }
 
 // ForceReserve makes the next call to Next reserve a new range. It is used

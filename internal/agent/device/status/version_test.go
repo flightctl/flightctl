@@ -134,6 +134,24 @@ func TestVersionStatePersistWithoutBoundary(t *testing.T) {
 	require.True(t, errors.Is(err, os.ErrNotExist))
 }
 
+func TestVersionStateWipeRemovesStateAndStopsPersisting(t *testing.T) {
+	state, rw, _ := newTestVersionState(t)
+	_, err := state.Next(context.Background(), fixedStoredVersion(5, nil))
+	require.NoError(t, err)
+	require.NoError(t, state.Persist())
+	requireVersionFile(t, rw, state.path, "4294967297")
+
+	require.NoError(t, state.Wipe())
+	_, err = os.Stat(state.path)
+	require.True(t, errors.Is(err, os.ErrNotExist))
+
+	_, err = state.Next(context.Background(), fixedStoredVersion(5, nil))
+	require.ErrorIs(t, err, errStatusVersionWiped)
+	require.NoError(t, state.Persist())
+	_, err = os.Stat(state.path)
+	require.True(t, errors.Is(err, os.ErrNotExist), "a wiped state must not recreate its file")
+}
+
 func TestVersionStateRejectsInvalidBoundaryFiles(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

@@ -290,3 +290,17 @@ func (mr *MockManagerMockRecorder) UpdateCritical(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateCritical", reflect.TypeOf((*MockManager)(nil).UpdateCritical), ctx)
 }
+
+// WipeStatusVersion mocks base method.
+func (m *MockManager) WipeStatusVersion() error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WipeStatusVersion")
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// WipeStatusVersion indicates an expected call of WipeStatusVersion.
+func (mr *MockManagerMockRecorder) WipeStatusVersion() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WipeStatusVersion", reflect.TypeOf((*MockManager)(nil).WipeStatusVersion))
+}
