@@ -72,4 +72,28 @@ spec:
       text: Download flightctl-backup for Windows for x86_64
     - href: '{{ $url }}/arm64/windows/flightctl-backup-windows-arm64.zip'
       text: Download flightctl-backup for Windows for ARM64
+---
+apiVersion: console.openshift.io/v1
+kind: ConsoleCLIDownload
+metadata:
+  name: flightctl-migrate-cli-downloads
+  labels:
+    {{- include "flightctl.standardLabels" . | nindent 4 }}
+    flightctl.service: flightctl-cli-artifacts
+spec:
+  description: flightctl-migrate runs service-side maintenance migrations, such as rolling back OS-mode guards in fleet templates. Run it on a host with the service configuration.
+  displayName: flightctl-migrate - Service Migration CLI
+  links:
+    - href: '{{ $url }}/amd64/linux/flightctl-migrate-linux-amd64.tar.gz'
+      text: Download flightctl-migrate for Linux for x86_64
+    - href: '{{ $url }}/arm64/linux/flightctl-migrate-linux-arm64.tar.gz'
+      text: Download flightctl-migrate for Linux for ARM64
+    - href: '{{ $url }}/amd64/mac/flightctl-migrate-darwin-amd64.zip'
+      text: Download flightctl-migrate for Mac for x86_64
+    - href: '{{ $url }}/arm64/mac/flightctl-migrate-darwin-arm64.zip'
+      text: Download flightctl-migrate for Mac for ARM64
+    - href: '{{ $url }}/amd64/windows/flightctl-migrate-windows-amd64.zip'
+      text: Download flightctl-migrate for Windows for x86_64
+    - href: '{{ $url }}/arm64/windows/flightctl-migrate-windows-arm64.zip'
+      text: Download flightctl-migrate for Windows for ARM64
 {{ end }}
