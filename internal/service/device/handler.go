@@ -1174,6 +1174,10 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 			h.log.Errorf("GetRenderedDevice %s/%s: failed to set rendered version in kvstore: %v", orgId, name, err)
 		}
 	}
+	// Use the published resources so per-request filtering keeps the same spec identity.
+	if err := setDeliveredSpecHash(result); err != nil {
+		return nil, policyRequired, domain.StatusInternalServerError("failed to hash rendered configuration resources")
+	}
 	h.filterRenderedHTTPResources(ctx, orgId, name, result, consoleNotification)
 	if consoleNotification {
 		// The current rendered spec is safe to return here because no render is

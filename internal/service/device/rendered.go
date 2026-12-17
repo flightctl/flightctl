@@ -1,6 +1,8 @@
 package device
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -50,6 +52,28 @@ func applyRenderedUpdate(m *devicestore.DeviceMutation, candidate *devicestore.D
 	applyDependencySyncFingerprints(device, configFingerprints)
 	m.Rendered = candidate
 	return next, nil
+}
+
+// setDeliveredSpecHash includes published configuration resources in the agent's failed-spec identity.
+// The stored hash remains the worker's key for skipping unchanged authored input.
+func setDeliveredSpecHash(device *domain.Device) error {
+	specHash := device.SpecHash()
+	if specHash == "" || device.Spec == nil {
+		return nil
+	}
+	resources := lo.FromPtr(device.Spec.ConfigResources)
+	if len(resources) == 0 {
+		return nil
+	}
+	data, err := json.Marshal(resources)
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(append([]byte(specHash+"\x00"), data...))
+	annotations := maps.Clone(*device.Metadata.Annotations)
+	annotations[domain.DeviceAnnotationRenderedSpecHash] = hex.EncodeToString(digest[:])
+	device.Metadata.Annotations = &annotations
+	return nil
 }
 
 func setRenderedCondition(device *domain.Device, condition domain.Condition) bool {

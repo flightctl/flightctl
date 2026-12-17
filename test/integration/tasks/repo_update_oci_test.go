@@ -215,6 +215,12 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		Expect(err).NotTo(HaveOccurred())
 		return d
 	}
+	delivered := func(name string) *api.Device {
+		GinkgoHelper()
+		d, status := deviceSvc.GetRenderedDevice(ctx, orgID, name, api.GetRenderedDeviceParams{})
+		Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+		return d
+	}
 	passwordOf := func(d *api.Device) string {
 		GinkgoHelper()
 		for _, resource := range lo.FromPtr(d.Spec.ConfigResources) {
@@ -245,12 +251,16 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		createDevice("peer", registry, "other/app", nil)
 		createDevice("other-port", newHost, "team/app", nil)
 		original := get("consumer")
+		originalHash := delivered("consumer").SpecHash()
+		Expect(originalHash).NotTo(BeEmpty())
 		createRepo(registered(fallback, registry, "", "password-canary-fallback", true))
 		for _, child := range fanOut(fallback, api.EventReasonResourceCreated, "", registry, "consumer", "peer") {
 			dispatch(child)
 		}
 		verify("consumer", "2", "password-canary-fallback")
 		verify("peer", "2", "password-canary-fallback")
+		fallbackHash := delivered("consumer").SpecHash()
+		Expect(fallbackHash).NotTo(Equal(originalHash), "the agent must admit the credential-bearing render after the original hash failed")
 
 		createRepo(registered(primary, registry, "team", "password-canary-initial", true))
 		for _, child := range fanOut(primary, api.EventReasonResourceCreated, "", registry+"/team", "consumer", "peer") {
@@ -258,6 +268,9 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		}
 		verify("consumer", "3", "password-canary-initial")
 		verify("peer", "2", "password-canary-fallback")
+		initialHash := delivered("consumer").SpecHash()
+		peerHash := delivered("peer").SpecHash()
+		Expect(initialHash).NotTo(Equal(fallbackHash))
 
 		_, status := repoSvc.PatchRepository(ctx, orgID, primary, api.PatchRequest{{Op: "add", Path: "/metadata/labels", Value: map[string]string{"label": "value"}}})
 		Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
@@ -271,6 +284,8 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		verify("consumer", "4", "password-canary-rotated")
 		verify("peer", "2", "password-canary-fallback")
 		verify("other-port", "1", "")
+		Expect(delivered("consumer").SpecHash()).NotTo(Equal(initialHash), "credential rotation must change the delivered hash")
+		Expect(delivered("peer").SpecHash()).To(Equal(peerHash))
 
 		replaceRepo(registered(primary, registry, "team", "password-canary-rotated", false))
 		for _, child := range fanOut(primary, api.EventReasonResourceUpdated, registry+"/team", registry+"/team", "consumer", "peer") {
@@ -292,7 +307,10 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		}
 		verify("consumer", "7", "")
 		verify("peer", "3", "")
-		Expect(get("consumer").Metadata.Generation).To(Equal(original.Metadata.Generation))
+		current := get("consumer")
+		Expect(current.SpecHash()).To(Equal(original.SpecHash()), "the server's authored-spec skip key stays unchanged")
+		Expect(current.Metadata.Generation).To(Equal(original.Metadata.Generation))
+		Expect(delivered("consumer").SpecHash()).To(Equal(originalHash), "withdrawing all registry resources restores the original identity")
 	})
 
 	It("refreshes endpoint trust independently of credentials and retains published settings on a transport conflict", func() {
@@ -326,6 +344,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		createRepo(withTrust(firstCA, false))
 		dispatch(fanOut(trust, api.EventReasonResourceCreated, "", registry, device)[0])
 		verifyTrust("2", firstCA)
+		firstHash := delivered(device).SpecHash()
 
 		rotatedCA := testOCICABundle(2)
 		replaceRepo(withTrust(rotatedCA, true))
@@ -336,6 +355,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		replaceRepo(withTrust(rotatedCA, false))
 		dispatch(fanOut(trust, api.EventReasonResourceUpdated, registry, registry, device)[0])
 		verifyTrust("3", rotatedCA)
+		Expect(delivered(device).SpecHash()).NotTo(Equal(firstHash), "a CA-only change must change the delivered hash")
 	})
 
 	It("reconciles a failed first Helm render from its indexed chart path and follows a scope move", func() {
