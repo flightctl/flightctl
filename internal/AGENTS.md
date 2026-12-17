@@ -18,7 +18,7 @@ The repository uses two server-side patterns:
 | `flightctl-delta-worker` | Owns component-based `internal/delta_worker/{service,store,tasks}/<resource>`; consumer and wiring stay at `tasks/`. |
 | `flightctl-imagebuilder-api` | Owns aggregate component packages `internal/imagebuilder_api/{service,store}`. |
 | `flightctl-imagebuilder-worker` | Owns flat `internal/imagebuilder_worker/tasks/` and consumes ImageBuilder/shared services and stores. |
-| `flightctl-db-migrate`, `flightctl-restore` | Use shared stores; own no service or task packages. |
+| `flightctl-db-migrate`, `flightctl-restore`, `flightctl-migrate` | Use shared stores; own no service or task packages. |
 | `flightctl-agent` | Uses `internal/agent/`; follow [internal/agent/AGENTS.md](agent/AGENTS.md). |
 
 - Modify legacy/shared code in place; put new component-owned code under its

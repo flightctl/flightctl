@@ -150,6 +150,7 @@ build: bin build-cli build-pam-issuer build-phase-launcher
 		./cmd/flightctl-db-migrate \
 		./cmd/flightctl-backup \
 		./cmd/flightctl-restore \
+		./cmd/flightctl-migrate \
 		./cmd/flightctl-telemetry-gateway \
 		./cmd/flightctl-catalog-collector \
 		./cmd/flightctl-standalone
@@ -190,6 +191,9 @@ build-restore: bin
 
 build-backup: bin
 	$(GOENV) GOOS=$(GOOS) GOARCH=$(GOARCH) go build -buildvcs=false $(GO_BUILD_FLAGS) -o $(GOBIN) ./cmd/flightctl-backup
+
+build-migrate: bin
+	$(GOENV) GOOS=$(GOOS) GOARCH=$(GOARCH) go build -buildvcs=false $(GO_BUILD_FLAGS) -o $(GOBIN) ./cmd/flightctl-migrate
 
 build-worker: bin
 	$(GOENV) GOOS=$(GOOS) GOARCH=$(GOARCH) go build -buildvcs=false $(GO_BUILD_FLAGS) -o $(GOBIN) ./cmd/flightctl-worker

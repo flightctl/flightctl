@@ -327,7 +327,7 @@ fi
         fi;
         echo "${commit:-unknown}" | cut -c1-9;
     )" \
-    %{?disable_fips} %make_build build-cli build-agent build-backup build-restore build-standalone build-mirror-images
+    %{?disable_fips} %make_build build-cli build-agent build-backup build-restore build-migrate build-standalone build-mirror-images
 
     # SELinux modules build
     %make_build --directory packaging/selinux
@@ -344,6 +344,7 @@ fi
     cp bin/flightctl %{buildroot}/usr/bin
     cp bin/flightctl-backup %{buildroot}/usr/bin
     cp bin/flightctl-restore %{buildroot}/usr/bin
+    cp bin/flightctl-migrate %{buildroot}/usr/bin
     cp bin/flightctl-mirror-images %{buildroot}/usr/bin
     mkdir -p %{buildroot}/usr/lib/systemd/system
     mkdir -p %{buildroot}/usr/lib/tmpfiles.d
@@ -489,6 +490,7 @@ fi
     bin/fips-validator binary %{buildroot}%{_bindir}/flightctl-agent
     bin/fips-validator binary %{buildroot}%{_bindir}/flightctl-backup
     bin/fips-validator binary %{buildroot}%{_bindir}/flightctl-restore
+    bin/fips-validator binary %{buildroot}%{_bindir}/flightctl-migrate
     GODEBUG=fips140=on bin/flightctl version -o json | grep -q '"fipsMode": true'
 %endif
 
@@ -518,6 +520,7 @@ fi
     %{_bindir}/flightctl
     %{_bindir}/flightctl-backup
     %{_bindir}/flightctl-restore
+    %{_bindir}/flightctl-migrate
     %{_bindir}/flightctl-mirror-images
     %{_datadir}/bash-completion/completions/flightctl-completion.bash
     %{_datadir}/fish/vendor_completions.d/flightctl-completion.fish

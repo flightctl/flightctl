@@ -833,3 +833,7 @@ deltaSize
 IEC
 MiB
 GiB
+ - docs/user/using/rolling-back-os-mode-guards.md
+runbook
+renderers
+datastores

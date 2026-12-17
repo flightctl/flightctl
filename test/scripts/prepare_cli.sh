@@ -38,12 +38,13 @@ if [[ -n "${BREW_BUILD_URL:-}" ]]; then
     sudo cp /usr/bin/flightctl ../flightctl
     sudo cp /usr/bin/flightctl-restore ../flightctl-restore
     sudo cp /usr/bin/flightctl-backup ../flightctl-backup
+    sudo cp /usr/bin/flightctl-migrate ../flightctl-migrate
 
     cd - > /dev/null
 
 elif [[ -z "${FLIGHTCTL_RPM}" ]]; then
-    echo -e "\e[32mCompiling the flightctl CLI, flightctl-restore, and flightctl-backup\e[0m"
-    make build-cli build-restore build-backup
+    echo -e "\e[32mCompiling the flightctl CLI, flightctl-restore, flightctl-backup, and flightctl-migrate\e[0m"
+    make build-cli build-restore build-backup build-migrate
 else
     COPR_REPO=$(copr_repo)
     PACKAGE_CLI=$(package_cli)
