@@ -308,14 +308,15 @@ func TestGetDeviceStatusContractMapping(t *testing.T) {
 	}
 }
 
-func TestUpdateDeviceStatusRecognizesStaleStatusVersion(t *testing.T) {
+func TestUpdateDeviceStatusRecognizesStatusConflicts(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		reason string
-		stale  bool
+		want   error
 	}{
-		{name: "When the reason is a stale status version it should report a stale version", reason: api.StatusReasonStaleStatusVersion, stale: true},
-		{name: "When the reason is another conflict it should not report a stale version", reason: "Conflict"},
+		{name: "When the reason is a stale status version it should report a stale version", reason: api.StatusReasonStaleStatusVersion, want: ErrStaleStatusVersion},
+		{name: "When the reason is a hook transition conflict it should report the hook conflict", reason: api.StatusReasonEnrollmentHookTransitionConflict, want: ErrEnrollmentHookTransitionConflict},
+		{name: "When the reason is another conflict it should report neither conflict", reason: "Conflict"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -330,11 +331,12 @@ func TestUpdateDeviceStatusRecognizesStaleStatusVersion(t *testing.T) {
 			require.NoError(t, err)
 			err = NewManagement(httpClient, nil).UpdateDeviceStatus(context.Background(), "device", api.Device{})
 			require.Error(t, err)
-			if tc.stale {
-				require.ErrorIs(t, err, ErrStaleStatusVersion)
+			if tc.want != nil {
+				require.ErrorIs(t, err, tc.want)
 				return
 			}
 			require.NotErrorIs(t, err, ErrStaleStatusVersion)
+			require.NotErrorIs(t, err, ErrEnrollmentHookTransitionConflict)
 		})
 	}
 }

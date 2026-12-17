@@ -439,7 +439,8 @@ func (b *Bootstrap) enrollmentBackoff() wait.Backoff {
 
 // ensurePostEnrollmentHooks watches the Device's EnrollmentHooks condition,
 // waits for server-side notification if needed, runs OnAfterEnrolling hooks,
-// and PATCHes the condition outcome back.
+// and reports the outcome through the status write. A server without the
+// status contract receives a condition PATCH instead.
 func (b *Bootstrap) ensurePostEnrollmentHooks(ctx context.Context) error {
 	state, err := b.waitEnrollmentHooksReady(ctx)
 	if err != nil {
@@ -494,33 +495,161 @@ func (b *Bootstrap) ensurePostEnrollmentHooks(ctx context.Context) error {
 	if hookErr != nil {
 		b.log.Warnf("AfterEnrolling hooks failed: %v", hookErr)
 		if failurePolicy == v1beta1.FailurePolicyContinue {
-			if patchErr := b.patchEnrollmentHooksCondition(ctx, state.condIdx,
-				v1beta1.ConditionStatusTrue,
-				v1beta1.EnrollmentHooksReasonContinued,
-				fmt.Sprintf("hooks failed but policy is Continue: %v", hookErr),
-			); patchErr != nil {
-				return fmt.Errorf("reporting Continued after hook failure: %w", patchErr)
+			outcome := newEnrollmentHookOutcome(v1beta1.EnrollmentHookOutcomeStatusContinued,
+				fmt.Sprintf("hooks failed but policy is Continue: %v", hookErr))
+			if reportErr := b.deliverEnrollmentHookOutcome(ctx, state, outcome); reportErr != nil {
+				return fmt.Errorf("reporting Continued after hook failure: %w", reportErr)
 			}
 			return nil
 		}
-		if patchErr := b.patchEnrollmentHooksCondition(ctx, state.condIdx,
-			v1beta1.ConditionStatusFalse,
-			v1beta1.EnrollmentHooksReasonFailed,
-			fmt.Sprintf("hooks failed: %v", hookErr),
-		); patchErr != nil {
-			b.log.Warnf("Failed to PATCH Failed enrollment hooks condition: %v", patchErr)
+		outcome := newEnrollmentHookOutcome(v1beta1.EnrollmentHookOutcomeStatusFailed,
+			fmt.Sprintf("hooks failed: %v", hookErr))
+		if reportErr := b.deliverEnrollmentHookOutcome(ctx, state, outcome); reportErr != nil {
+			b.log.Warnf("Failed to report Failed enrollment hooks outcome: %v", reportErr)
 		}
 		return fmt.Errorf("post-enrollment hooks failed with Block policy: %w", errEnrollmentHooksFailed)
 	}
 
-	if patchErr := b.patchEnrollmentHooksCondition(ctx, state.condIdx,
-		v1beta1.ConditionStatusTrue,
-		v1beta1.EnrollmentHooksReasonSucceeded,
-		"hooks completed successfully",
-	); patchErr != nil {
-		return fmt.Errorf("reporting Succeeded after hooks: %w", patchErr)
+	outcome := newEnrollmentHookOutcome(v1beta1.EnrollmentHookOutcomeStatusSucceeded, "hooks completed successfully")
+	if reportErr := b.deliverEnrollmentHookOutcome(ctx, state, outcome); reportErr != nil {
+		return fmt.Errorf("reporting Succeeded after hooks: %w", reportErr)
 	}
 	return nil
+}
+
+func newEnrollmentHookOutcome(status v1beta1.EnrollmentHookOutcomeStatus, message string) v1beta1.EnrollmentHookOutcome {
+	return v1beta1.EnrollmentHookOutcome{
+		Status:     status,
+		Message:    lo.ToPtr(message),
+		ObservedAt: time.Now().UTC(),
+	}
+}
+
+// deliverEnrollmentHookOutcome reports the outcome through the status write.
+// The status patch is only used when the server does not support the status
+// contract, so older servers keep working.
+func (b *Bootstrap) deliverEnrollmentHookOutcome(ctx context.Context, state *enrollmentHooksState, outcome v1beta1.EnrollmentHookOutcome) error {
+	err := b.reportEnrollmentHookOutcome(ctx, outcome)
+	if !errors.Is(err, client.ErrStatusContractUnsupported) {
+		return err
+	}
+	condStatus, reason := enrollmentHookConditionForOutcome(outcome.Status)
+	return b.patchEnrollmentHooksCondition(ctx, state.condIdx, condStatus, reason, lo.FromPtr(outcome.Message))
+}
+
+func enrollmentHookConditionForOutcome(status v1beta1.EnrollmentHookOutcomeStatus) (v1beta1.ConditionStatus, string) {
+	switch status {
+	case v1beta1.EnrollmentHookOutcomeStatusContinued:
+		return v1beta1.ConditionStatusTrue, v1beta1.EnrollmentHooksReasonContinued
+	case v1beta1.EnrollmentHookOutcomeStatusFailed:
+		return v1beta1.ConditionStatusFalse, v1beta1.EnrollmentHooksReasonFailed
+	default:
+		return v1beta1.ConditionStatusTrue, v1beta1.EnrollmentHooksReasonSucceeded
+	}
+}
+
+// reportEnrollmentHookOutcome retries transient failures with the enrollment
+// backoff. A transition conflict is resolved by reading the stored condition;
+// a terminal condition or a manual override ends the report.
+func (b *Bootstrap) reportEnrollmentHookOutcome(ctx context.Context, outcome v1beta1.EnrollmentHookOutcome) error {
+	var lastErr error
+	unsupported := false
+	backoff := b.enrollmentBackoff()
+	err := wait.ExponentialBackoffWithContext(ctx, backoff, func(context.Context) (bool, error) {
+		reportErr := b.statusManager.ReportEnrollmentHookOutcome(ctx, outcome)
+		switch {
+		case reportErr == nil:
+			lastErr = nil
+			return true, nil
+		case errors.Is(reportErr, client.ErrStatusContractUnsupported):
+			unsupported = true
+			return true, nil
+		case errors.Is(reportErr, client.ErrEnrollmentHookTransitionConflict):
+			done, conflictErr := b.handleEnrollmentHookConflict(ctx)
+			lastErr = conflictErr
+			return done, nil
+		default:
+			lastErr = reportErr
+			b.log.Warnf("Failed to report enrollment hooks outcome (will retry): %v", reportErr)
+			return false, nil
+		}
+	})
+	if unsupported {
+		return client.ErrStatusContractUnsupported
+	}
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("reporting enrollment hooks outcome: %w", err)
+		}
+		if lastErr != nil {
+			return fmt.Errorf("reporting enrollment hooks outcome: %w", lastErr)
+		}
+		return fmt.Errorf("reporting enrollment hooks outcome: %w", err)
+	}
+	return lastErr
+}
+
+// handleEnrollmentHookConflict reads the stored condition after a 409. It
+// waits out a NotifyPending gate and reports whether the outcome report should
+// be retried.
+func (b *Bootstrap) handleEnrollmentHookConflict(ctx context.Context) (bool, error) {
+	state, err := b.readEnrollmentHooksState(ctx)
+	if err != nil {
+		return true, err
+	}
+	if state.reason == v1beta1.EnrollmentHooksReasonNotifyPending && state.status == v1beta1.ConditionStatusFalse {
+		b.log.Infof("Enrollment hooks condition is NotifyPending, waiting before reporting the outcome again")
+		state, err = b.waitEnrollmentHooksReady(ctx)
+		if err != nil {
+			return true, err
+		}
+	}
+	return b.resolveEnrollmentHookState(state)
+}
+
+// readEnrollmentHooksState reads the EnrollmentHooks condition from the stored
+// device status.
+func (b *Bootstrap) readEnrollmentHooksState(ctx context.Context) (*enrollmentHooksState, error) {
+	device, _, err := b.managementClient.GetDeviceStatus(ctx, b.deviceName)
+	if err != nil {
+		return nil, fmt.Errorf("reading enrollment hooks condition after a transition conflict: %w", err)
+	}
+	if device == nil || device.Status == nil {
+		return nil, fmt.Errorf("reading enrollment hooks condition after a transition conflict: missing device status")
+	}
+	condition := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceEnrollmentHooks)
+	if condition == nil {
+		return &enrollmentHooksState{conditionAbsent: true, condIdx: -1}, nil
+	}
+	return &enrollmentHooksState{
+		reason:  condition.Reason,
+		status:  condition.Status,
+		message: condition.Message,
+	}, nil
+}
+
+// resolveEnrollmentHookState maps the stored condition after a conflict to a
+// stop or retry decision. A Pending gate allows the report to retry.
+func (b *Bootstrap) resolveEnrollmentHookState(state *enrollmentHooksState) (bool, error) {
+	switch {
+	case state.conditionAbsent:
+		return true, fmt.Errorf("enrollment hooks condition is absent after a transition conflict")
+	case state.status == v1beta1.ConditionStatusTrue && state.reason == v1beta1.EnrollmentHooksReasonManualOverride:
+		b.log.Infof("Enrollment hooks condition is ManualOverride, proceeding")
+		return true, nil
+	case state.status == v1beta1.ConditionStatusTrue && state.reason == v1beta1.EnrollmentHooksReasonSucceeded:
+		b.log.Infof("Enrollment hooks condition is already Succeeded, proceeding")
+		return true, nil
+	case state.status == v1beta1.ConditionStatusTrue && state.reason == v1beta1.EnrollmentHooksReasonContinued:
+		b.log.Infof("Enrollment hooks condition is already Continued, proceeding")
+		return true, nil
+	case state.status == v1beta1.ConditionStatusFalse && state.reason == v1beta1.EnrollmentHooksReasonFailed:
+		return true, fmt.Errorf("enrollment hooks in Failed state: %w", errEnrollmentHooksFailed)
+	case state.status == v1beta1.ConditionStatusFalse && state.reason == v1beta1.EnrollmentHooksReasonPending:
+		return false, nil
+	default:
+		return true, fmt.Errorf("enrollment hooks condition %s/%s after a transition conflict", state.status, state.reason)
+	}
 }
 
 // waitEnrollmentHooksReady opens a gRPC watch (snapshot + updates) until the

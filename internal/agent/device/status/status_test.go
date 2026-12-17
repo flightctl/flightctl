@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/client"
@@ -169,6 +170,103 @@ func TestSyncStatusReadFailureDoesNotFallBack(t *testing.T) {
 	require.ErrorIs(t, err, deviceerrors.ErrFailedToPushStatus)
 	require.NotErrorIs(t, err, client.ErrStatusContractUnsupported)
 	require.Empty(t, observed)
+}
+
+func TestReportEnrollmentHookOutcomeWritesVersionedStatus(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	management := client.NewMockManagement(ctrl)
+	observed := []int64{}
+	manager := newVersionedManager(t, management, &observed)
+	manager.SetClient(management)
+
+	snapshot := &v1beta1.EnrollmentHookSnapshot{}
+	manager.device.Status.EnrollmentHooks = &v1beta1.DeviceEnrollmentHooksStatus{Snapshot: snapshot}
+	outcome := v1beta1.EnrollmentHookOutcome{
+		Status:     v1beta1.EnrollmentHookOutcomeStatusSucceeded,
+		Message:    lo.ToPtr("hooks completed successfully"),
+		ObservedAt: time.Now().UTC(),
+	}
+
+	management.EXPECT().GetDeviceStatus(gomock.Any(), "device").Return(storedDeviceStatus(100), 200, nil)
+	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
+			require.Equal(t, lo.ToPtr(int64(4294967297)), d.Status.AgentStatusVersion)
+			require.NotNil(t, d.Status.EnrollmentHooks)
+			require.Equal(t, snapshot, d.Status.EnrollmentHooks.Snapshot)
+			require.Equal(t, &outcome, d.Status.EnrollmentHooks.Outcome)
+			return nil
+		})
+
+	require.NoError(t, manager.ReportEnrollmentHookOutcome(context.Background(), outcome))
+	require.Equal(t, []int64{4294967297}, observed)
+	require.Equal(t, &outcome, manager.Get(context.Background()).EnrollmentHooks.Outcome)
+}
+
+func TestReportEnrollmentHookOutcomeDoesNotWriteWithoutTheStatusContract(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	management := client.NewMockManagement(ctrl)
+	observed := []int64{}
+	manager := newVersionedManager(t, management, &observed)
+	manager.SetClient(management)
+
+	management.EXPECT().GetDeviceStatus(gomock.Any(), "device").Return(nil, 404, client.ErrStatusContractUnsupported)
+
+	outcome := v1beta1.EnrollmentHookOutcome{
+		Status:     v1beta1.EnrollmentHookOutcomeStatusSucceeded,
+		ObservedAt: time.Now().UTC(),
+	}
+	err := manager.ReportEnrollmentHookOutcome(context.Background(), outcome)
+	require.ErrorIs(t, err, client.ErrStatusContractUnsupported)
+	require.Empty(t, observed)
+}
+
+func TestReportEnrollmentHookOutcomeDoesNotFallBackOnStatusReadFailure(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	management := client.NewMockManagement(ctrl)
+	observed := []int64{}
+	manager := newVersionedManager(t, management, &observed)
+	manager.SetClient(management)
+
+	serverErr := errors.New("server unavailable")
+	management.EXPECT().GetDeviceStatus(gomock.Any(), "device").Return(nil, 500, serverErr)
+
+	outcome := v1beta1.EnrollmentHookOutcome{
+		Status:     v1beta1.EnrollmentHookOutcomeStatusSucceeded,
+		ObservedAt: time.Now().UTC(),
+	}
+	err := manager.ReportEnrollmentHookOutcome(context.Background(), outcome)
+	require.ErrorIs(t, err, serverErr)
+	require.NotErrorIs(t, err, client.ErrStatusContractUnsupported)
+	require.Empty(t, observed)
+}
+
+func TestReportEnrollmentHookOutcomeRestoresPreviousHooksOnFailure(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	management := client.NewMockManagement(ctrl)
+	observed := []int64{}
+	manager := newVersionedManager(t, management, &observed)
+	manager.SetClient(management)
+
+	snapshot := &v1beta1.EnrollmentHookSnapshot{}
+	previousOutcome := &v1beta1.EnrollmentHookOutcome{Status: v1beta1.EnrollmentHookOutcomeStatusFailed}
+	manager.device.Status.EnrollmentHooks = &v1beta1.DeviceEnrollmentHooksStatus{
+		Snapshot: snapshot,
+		Outcome:  previousOutcome,
+	}
+
+	serverErr := errors.New("server unavailable")
+	management.EXPECT().GetDeviceStatus(gomock.Any(), "device").Return(storedDeviceStatus(100), 200, nil)
+	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).Return(serverErr)
+
+	outcome := v1beta1.EnrollmentHookOutcome{
+		Status:     v1beta1.EnrollmentHookOutcomeStatusSucceeded,
+		ObservedAt: time.Now().UTC(),
+	}
+	err := manager.ReportEnrollmentHookOutcome(context.Background(), outcome)
+	require.ErrorIs(t, err, serverErr)
+	hooks := manager.Get(context.Background()).EnrollmentHooks
+	require.Equal(t, snapshot, hooks.Snapshot)
+	require.Equal(t, previousOutcome, hooks.Outcome)
 }
 
 // TestInvalidateLastStatus_CausesNextSyncToPush verifies that when InvalidateLastStatus is called,

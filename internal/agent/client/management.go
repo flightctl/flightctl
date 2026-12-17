@@ -17,12 +17,13 @@ import (
 var _ Management = (*management)(nil)
 
 var (
-	ErrFirmwareAttemptMissing         = errors.New("outstanding firmware attempt missing from report")
-	ErrFirmwareReportSequenceConflict = errors.New("firmware report sequence conflict")
-	ErrStatusContractUnsupported      = errors.New("status contract unsupported by the server")
-	ErrStaleStatusVersion             = errors.New("stale status version")
-	ErrEmptyResponse                  = errors.New("empty response")
-	ErrDeviceNotFound                 = errors.New("device not found - certificate should be wiped and agent restarted")
+	ErrFirmwareAttemptMissing           = errors.New("outstanding firmware attempt missing from report")
+	ErrFirmwareReportSequenceConflict   = errors.New("firmware report sequence conflict")
+	ErrEnrollmentHookTransitionConflict = errors.New("enrollment hook transition conflict")
+	ErrStatusContractUnsupported        = errors.New("status contract unsupported by the server")
+	ErrStaleStatusVersion               = errors.New("stale status version")
+	ErrEmptyResponse                    = errors.New("empty response")
+	ErrDeviceNotFound                   = errors.New("device not found - certificate should be wiped and agent restarted")
 )
 
 func NewManagement(
@@ -70,6 +71,9 @@ func (m *management) UpdateDeviceStatus(ctx context.Context, name string, device
 	}
 	if resp.JSON409 != nil && resp.JSON409.Reason == v1beta1.StatusReasonStaleStatusVersion {
 		return ErrStaleStatusVersion
+	}
+	if resp.JSON409 != nil && resp.JSON409.Reason == v1beta1.StatusReasonEnrollmentHookTransitionConflict {
+		return ErrEnrollmentHookTransitionConflict
 	}
 	if resp.StatusCode() != http.StatusOK {
 		if resp.JSON400 != nil && resp.JSON400.Message != "" {
