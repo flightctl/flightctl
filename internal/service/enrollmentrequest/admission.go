@@ -37,6 +37,18 @@ const (
 	conditionReasonManuallyRejected = "ManuallyRejected"
 )
 
+var pendingApprovalMessages = map[string]string{
+	"EnrollmentCredentialUnavailable":   "Automatic approval is pending: enrollment credential not available",
+	"EnrollmentCredentialInvalid":       "Automatic approval is pending: enrollment credential not valid",
+	"NoMatchingPolicy":                  "Automatic approval is pending: no matching policy",
+	"PolicyEvaluationFailed":            "Automatic approval is pending: policy could not be evaluated",
+	"TPMVerificationRequired":           "Automatic approval is pending: TPM verification required",
+	"CredentialIssuanceTimeUnavailable": "Automatic approval is pending: enrollment credential issuance time unknown",
+	"PolicyApprovalWindowExpired":       "Automatic approval is pending: approval window closed",
+	"PolicyApprovalLimitReached":        "Automatic approval is pending: approval limit reached",
+	"PolicyAccountingUnavailable":       "Automatic approval is pending: approval count unavailable",
+}
+
 func manuallyRejected(request *domain.EnrollmentRequest) bool {
 	return request != nil && request.Status != nil && request.Status.Rejection != nil &&
 		(request.Status.Approval == nil || !request.Status.Approval.Approved) &&
@@ -379,7 +391,11 @@ func (h *ServiceHandler) emitApprovalFailure(ctx context.Context, orgID uuid.UUI
 
 func (h *ServiceHandler) savePendingAdmission(ctx context.Context, orgID uuid.UUID, request *domain.EnrollmentRequest, pending pendingAdmission) error {
 	if pending.message == "" {
-		pending.message = "Automatic approval is pending: " + pending.reason
+		if message, ok := pendingApprovalMessages[pending.reason]; ok {
+			pending.message = message
+		} else {
+			pending.message = "Automatic approval is pending: " + pending.reason
+		}
 	}
 	changed := domain.SetStatusCondition(&request.Status.Conditions, domain.Condition{
 		Type: domain.ConditionTypeEnrollmentRequestAutoApprovalPending, Status: domain.ConditionStatusTrue,
