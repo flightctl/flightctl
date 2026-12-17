@@ -422,16 +422,13 @@ func (a *Agent) reconcileHeldFirmwareAcquisition(ctx context.Context) {
 }
 
 func (a *Agent) holdFirmwareAcquisition(ctx context.Context, desired *v1beta1.Device) bool {
-	if a.firmwareAcquisition == nil {
+	if a.firmwareAcquisition == nil || desired == nil {
 		return false
 	}
 	// Acquisition is download work. Let the coordinator retire or hold an
 	// existing attempt, but do not dispatch or assess the host outside the
 	// download window.
-	downloadAdmitted := false
-	if desired != nil {
-		downloadAdmitted = a.specManager.CheckPolicy(ctx, policy.Download, desired.Version()) == nil
-	}
+	downloadAdmitted := a.specManager.CheckPolicy(ctx, policy.Download, desired.Version()) == nil
 	hold, message := a.firmwareAcquisition.Reconcile(ctx, desired, downloadAdmitted)
 	if err := a.specManager.SetHeld(desired.Version(), hold); err != nil {
 		a.log.Warnf("Failed to update firmware hold for spec version %s: %v", desired.Version(), err)

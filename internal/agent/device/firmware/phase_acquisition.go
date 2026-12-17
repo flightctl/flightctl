@@ -49,7 +49,8 @@ func acquisitionGrant(d *policy.ReleaseDescriptor, action phaseAction, source *p
 	return grant, nil
 }
 
-func prepareAcquisitionInput(ctx context.Context, binding firmwaretransport.Binding, grant *policy.AccessGrant, id phaseIdentity, record phaseRecord, workspace string, workspaceBytes int64, qualifiedLauncherDigest string, rw fileio.Reader) ([]byte, *executer.PhaseAcquisitionSpec, error) {
+func prepareAcquisitionInput(ctx context.Context, binding firmwaretransport.Binding, grant *policy.AccessGrant, id phaseIdentity, record phaseRecord, workspace string, workspaceBytes int64,
+	qualifiedLauncherDigest string, rw fileio.Reader, checkWorkspace func(string) error) ([]byte, *executer.PhaseAcquisitionSpec, error) {
 	if record.Acquisition == nil || !slices.Equal(record.Acquisition.Repositories, grant.NetworkRepositories) {
 		return nil, nil, errors.New("private Repository binding differs from the durably selected sources")
 	}
@@ -57,7 +58,10 @@ func prepareAcquisitionInput(ctx context.Context, binding firmwaretransport.Bind
 	if err != nil || digest != id.SourceIdentityDigest {
 		return nil, nil, errors.New("private Repository binding differs from the pinned source identity")
 	}
-	if err := executer.CheckAcquisitionWorkspace(workspace); err != nil {
+	if checkWorkspace == nil {
+		checkWorkspace = executer.CheckAcquisitionWorkspace
+	}
+	if err := checkWorkspace(workspace); err != nil {
 		return nil, nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
