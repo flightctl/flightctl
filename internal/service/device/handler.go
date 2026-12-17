@@ -1370,6 +1370,7 @@ func (h *DeviceServiceHandler) UpdateServerSideDeviceStatus(ctx context.Context,
 	}
 	previous := snapshotDeviceForStatusUpdate(device)
 	if changed := common.UpdateServiceSideStatus(ctx, orgId, device, h.fleetStore, h.log); changed {
+		clearAgentStatusVersion(device)
 		result, before, err := h.deviceStore.UpdateStatus(ctx, orgId, device, previous, devicestore.WithStatusMerge(func(current *domain.Device) (*domain.DeviceStatus, error) {
 			fresh := snapshotDeviceForStatusUpdate(current)
 			common.UpdateServiceSideStatus(ctx, orgId, fresh, h.fleetStore, h.log)
@@ -1391,6 +1392,7 @@ func (h *DeviceServiceHandler) ForceUpdateServerSideDeviceStatus(ctx context.Con
 	}
 	previous := snapshotDeviceForStatusUpdate(device)
 	common.UpdateServiceSideStatus(ctx, orgId, device, h.fleetStore, h.log)
+	clearAgentStatusVersion(device)
 	result, before, err := h.deviceStore.UpdateStatus(ctx, orgId, device, previous, devicestore.WithStatusMerge(func(current *domain.Device) (*domain.DeviceStatus, error) {
 		fresh := snapshotDeviceForStatusUpdate(current)
 		common.UpdateServiceSideStatus(ctx, orgId, fresh, h.fleetStore, h.log)
@@ -1402,6 +1404,15 @@ func (h *DeviceServiceHandler) ForceUpdateServerSideDeviceStatus(ctx context.Con
 		return err
 	}
 	return nil
+}
+
+// clearAgentStatusVersion marks a service-side status write as not an agent
+// report: the store preserves the stored agent version instead of comparing it
+// with itself.
+func clearAgentStatusVersion(device *domain.Device) {
+	if device != nil && device.Status != nil {
+		device.Status.AgentStatusVersion = nil
+	}
 }
 
 // snapshotDeviceForStatusUpdate deep-copies metadata maps and status so later

@@ -308,25 +308,96 @@ func (s *fakeDeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name stri
 func (s *fakeDeviceStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, device *domain.Device, previous *domain.Device, opts ...devicestore.UpdateStatusOption) (*domain.Device, *domain.Device, error) {
 	name := lo.FromPtr(device.Metadata.Name)
 	merge := devicestore.StatusMergeOf(opts...)
+	mergeServiceConditions := devicestore.ServiceConditionsOf(opts...)
 	updated, before, _, err := s.Mutate(ctx, orgId, name, previous, func(m *devicestore.DeviceMutation) error {
 		if err := m.RequireExisting(); err != nil {
 			return err
 		}
-		if merge == nil {
-			m.Device.Status = device.Status
-			return nil
+
+		storedVersion := int64(0)
+		if m.Device.Status != nil && m.Device.Status.AgentStatusVersion != nil {
+			storedVersion = *m.Device.Status.AgentStatusVersion
 		}
-		status, err := merge(deepCopyDevice(m.Device))
-		if err != nil {
-			return err
+		if device.Status != nil && device.Status.AgentStatusVersion != nil && *device.Status.AgentStatusVersion <= storedVersion {
+			return flterrors.ErrStaleStatusVersion
 		}
-		m.Device.Status = status
+
+		status := device.Status
+		if merge != nil {
+			mergedStatus, err := merge(deepCopyDevice(m.Device))
+			if err != nil {
+				return err
+			}
+			status = mergedStatus
+		}
+		if status == nil {
+			empty := domain.NewDeviceStatus()
+			status = &empty
+		}
+		statusCopy := *status
+		status = &statusCopy
+		if device.Status != nil && device.Status.AgentStatusVersion != nil {
+			version := *device.Status.AgentStatusVersion
+			status.AgentStatusVersion = &version
+		} else if m.Device.Status != nil && m.Device.Status.AgentStatusVersion != nil {
+			version := *m.Device.Status.AgentStatusVersion
+			status.AgentStatusVersion = &version
+		}
+
+		var serviceConditions []domain.Condition
+		if mergeServiceConditions != nil {
+			mergedConditions, err := mergeServiceConditions(deepCopyDevice(m.Device), status)
+			if err != nil {
+				return err
+			}
+			serviceConditions = mergedConditions
+		}
+		m.Device.Status = mergeFakeDeviceStatus(m.Device.Status, status, serviceConditions, mergeServiceConditions != nil)
 		return nil
 	})
 	if err == nil {
 		s.rememberLastSeen(name, device)
 	}
 	return updated, before, err
+}
+
+// mergeFakeDeviceStatus mirrors the real store's split of agent and service
+// conditions so service tests see the same merged view as the API.
+func mergeFakeDeviceStatus(current, incoming *domain.DeviceStatus, serviceConditions []domain.Condition, replaceServiceConditions bool) *domain.DeviceStatus {
+	if incoming == nil {
+		incoming = &domain.DeviceStatus{}
+	}
+	merged := *incoming
+	merged.Conditions = lo.Filter(incoming.Conditions, func(c domain.Condition, _ int) bool {
+		return !c.Type.IsServiceConditionType()
+	})
+	if replaceServiceConditions {
+		merged.Conditions = append(merged.Conditions, serviceConditions...)
+	} else if current != nil {
+		merged.Conditions = append(merged.Conditions, lo.Filter(current.Conditions, func(c domain.Condition, _ int) bool {
+			return c.Type.IsServiceConditionType()
+		})...)
+	}
+	if current == nil {
+		return &merged
+	}
+	merged.EnrollmentCredential = current.EnrollmentCredential
+	merged.DependencySync = current.DependencySync
+	merged.DeltaGeneration = current.DeltaGeneration
+	merged.Os.DeltaSize = current.Os.DeltaSize
+	if len(incoming.Applications) > 0 {
+		merged.Applications = append([]domain.DeviceApplicationStatus(nil), incoming.Applications...)
+		storedDeltaSizes := make(map[string]*string, len(current.Applications))
+		for _, app := range current.Applications {
+			storedDeltaSizes[app.Name] = app.DeltaSize
+		}
+		for i := range merged.Applications {
+			if merged.Applications[i].DeltaSize == nil {
+				merged.Applications[i].DeltaSize = storedDeltaSizes[merged.Applications[i].Name]
+			}
+		}
+	}
+	return &merged
 }
 
 func (s *fakeDeviceStore) ReplaceServiceOwnedStatus(ctx context.Context, orgId uuid.UUID, device *domain.Device) (*domain.Device, *domain.Device, error) {

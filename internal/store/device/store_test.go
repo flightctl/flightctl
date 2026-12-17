@@ -3,6 +3,7 @@ package device
 import (
 	"testing"
 
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
@@ -67,4 +68,33 @@ func TestPreserveDeltaEstimatesFromSnapshot(t *testing.T) {
 			require.Equal(t, tt.want, updated.ServiceConditions.Data.DeltaEstimates)
 		})
 	}
+}
+
+func TestStaleStatusVersion(t *testing.T) {
+	version := func(v int64) *int64 { return &v }
+	tests := []struct {
+		name     string
+		incoming *int64
+		stored   *int64
+		stale    bool
+	}{
+		{name: "When the incoming version is absent it should not be stale", stored: version(5)},
+		{name: "When the stored version is absent it should accept the first version", incoming: version(1)},
+		{name: "When the incoming version is higher it should accept it", incoming: version(6), stored: version(5)},
+		{name: "When the incoming version equals the stored version it should be stale", incoming: version(5), stored: version(5), stale: true},
+		{name: "When the incoming version is lower it should be stale", incoming: version(4), stored: version(5), stale: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.stale, staleStatusVersion(tt.incoming, tt.stored))
+		})
+	}
+}
+
+func TestStoredStatusVersion(t *testing.T) {
+	version := int64(7)
+	require.Nil(t, storedStatusVersion(nil))
+	require.Nil(t, storedStatusVersion(&domain.Device{}))
+	require.Nil(t, storedStatusVersion(&domain.Device{Status: &domain.DeviceStatus{}}))
+	require.Equal(t, &version, storedStatusVersion(&domain.Device{Status: &domain.DeviceStatus{AgentStatusVersion: &version}}))
 }
