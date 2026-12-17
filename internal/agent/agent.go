@@ -433,7 +433,6 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 
 	firmwareReadiness := firmware.NewReadinessManager(systemInfoManager.ReadFirmwareHostInfo, rootReadWriter, a.config.DataDir, a.log)
-	firmwareReadiness.ConfigureReportRecovery(deviceName, bootstrap.ManagementClient())
 	statusManager.RegisterStatusExporter(firmwareReadiness)
 
 	// Initialize certificate manager

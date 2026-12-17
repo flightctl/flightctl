@@ -73,15 +73,11 @@ func TestAcquisitionAdmissionRequiresAcknowledgedReadiness(t *testing.T) {
 	support := readiness.support()
 	require.False(t, support.Supported)
 	require.True(t, *support.AcquisitionReady)
-	sequence := int64(8)
-	report := &api.FirmwareStatus{BootID: "boot", ReportSequence: &sequence, Support: support}
+	report := &api.FirmwareStatus{BootID: "boot", Support: support}
 	require.True(t, readiness.matchesReport(report))
 	report.Support = &api.FirmwareSupportStatus{ApiVersion: 1}
 	require.False(t, readiness.matchesReport(report))
 	report.Support = support
 	report.BootID = "older-boot"
-	require.False(t, readiness.matchesReport(report))
-	report.BootID = "boot"
-	report.ReportSequence = nil
 	require.False(t, readiness.matchesReport(report))
 }

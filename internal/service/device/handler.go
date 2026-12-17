@@ -751,9 +751,6 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 		return nil, domain.StatusBadRequest("device status is required")
 	}
 	suppliedFirmware := incomingDevice.Status.Firmware
-	if suppliedFirmware != nil && suppliedFirmware.ReportSequence == nil {
-		return nil, domain.StatusBadRequest("status.firmware.reportSequence is required for a full firmware report")
-	}
 
 	// UpdateServiceSideStatus() needs to know the latest .metadata.annotations[device-controller/renderedVersion]
 	// that the agent does not provide or only have an outdated knowledge of
@@ -767,10 +764,6 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	if !refreshLastSeen && reportsAcquisitionReady(suppliedFirmware) &&
 		!firmware.FirmwareStatusEqual(storedFirmwareStatus(originalDevice), suppliedFirmware) {
 		return nil, firmwareStatusWriteError(errFirmwareReadinessNotReportedByDevice)
-	}
-
-	if err := checkFirmwareReportSequence(storedFirmwareStatus(originalDevice), suppliedFirmware); err != nil {
-		return nil, firmwareStatusWriteError(err)
 	}
 
 	if status := h.validateChangedFirmwareStatus(ctx, storedFirmwareStatus(originalDevice), suppliedFirmware); status.Code != http.StatusOK {
@@ -819,9 +812,6 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 			status.Firmware = stored
 			return &status, nil
 		}
-		if err := checkFirmwareReportSequence(stored, suppliedFirmware); err != nil {
-			return nil, err
-		}
 		status.Firmware = suppliedFirmware
 		if err := firmware.CheckFirmwareAttemptRetained(stored, status.Firmware); err != nil {
 			return nil, firmwareStatusRejection{err: err}
@@ -842,9 +832,6 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	if errors.Is(err, errEnrollmentHookTransitionConflict) {
 		observeAgentStatusWrite(agentStatusWriteResultRejected, agentStatusWriteReasonEnrollmentHookTransitionConflict)
 		return nil, enrollmentHookConflictStatus()
-	}
-	if errors.Is(err, errFirmwareReportSequenceConflict) {
-		return nil, firmwareStatusWriteError(err)
 	}
 	var rejection firmwareStatusRejection
 	if errors.As(err, &rejection) {
@@ -1030,9 +1017,6 @@ func applyFirmwareStatusPatchOutcome(outcome firmware.FirmwareStatusPatchOutcome
 		}
 		return nil
 	case firmware.FirmwareStatusRemoved:
-		if stored != nil && stored.ReportSequence != nil {
-			return errFirmwareReportSequenceConflict
-		}
 		if err := firmware.CheckFirmwareAttemptRetained(stored, nil); err != nil {
 			return err
 		}
@@ -1042,51 +1026,8 @@ func applyFirmwareStatusPatchOutcome(outcome firmware.FirmwareStatusPatchOutcome
 		return nil
 	default:
 		reported := storedFirmwareStatus(patched)
-		if firmwareAttemptOnlyPatch(patch) {
-			return firmware.CheckFirmwareAttemptRetained(stored, reported)
-		}
-		if reported != nil && reported.ReportSequence == nil &&
-			(firmwareStatusWrittenByPatch(patch) || !firmware.FirmwareStatusEqual(stored, reported)) {
-			return errors.New("status.firmware.reportSequence is required for a full firmware report")
-		}
-		if err := checkFirmwareReportSequence(stored, reported); err != nil {
-			return err
-		}
 		return firmware.CheckFirmwareAttemptRetained(stored, reported)
 	}
-}
-
-// firmwareStatusWrittenByPatch distinguishes an explicit legacy report from
-// an unrelated patch that carries the stored firmware through unchanged.
-func firmwareStatusWrittenByPatch(patch domain.PatchRequest) bool {
-	const firmwarePath = "/status/firmware"
-	for _, operation := range patch {
-		path := operation.Path
-		if operation.Op != "test" && (path == "" || path == "/status" || path == firmwarePath || strings.HasPrefix(path, firmwarePath+"/")) {
-			return true
-		}
-	}
-	return false
-}
-
-// firmwareAttemptOnlyPatch identifies edits to the attempt already in storage.
-// Other firmware writes pass through report freshness checks.
-func firmwareAttemptOnlyPatch(patch domain.PatchRequest) bool {
-	const firmwarePath = "/status/firmware"
-	const attemptPath = firmwarePath + "/attempt"
-	found := false
-	for _, operation := range patch {
-		path := operation.Path
-		switch {
-		case operation.Op == "test":
-			continue
-		case path == attemptPath || strings.HasPrefix(path, attemptPath+"/"):
-			found = true
-		case path == "" || path == "/status" || path == firmwarePath || strings.HasPrefix(path, firmwarePath+"/"):
-			return false
-		}
-	}
-	return found
 }
 
 var errEnrollmentHooksStatusPatch = errors.New("EnrollmentHooks condition cannot be modified via status patch; use the dedicated enrollment hook override endpoint")

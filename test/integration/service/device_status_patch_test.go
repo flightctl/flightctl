@@ -372,10 +372,9 @@ var _ = Describe("Device status PATCH immutability", func() {
 			deviceName := "status-patch-report-sequence"
 			deviceStatus := domain.NewDeviceStatus()
 			deviceStatus.Firmware = &api.FirmwareStatus{
-				BootID:         "boot-1",
-				ObservedAt:     transition,
-				Components:     []api.FirmwareComponentStatus{},
-				ReportSequence: lo.ToPtr(int64(1)),
+				BootID:     "boot-1",
+				ObservedAt: transition,
+				Components: []api.FirmwareComponentStatus{},
 			}
 			_, createStatus := suite.Device.CreateDevice(suite.Ctx, suite.OrgID, api.Device{
 				ApiVersion: api.DeviceAPIVersion,
@@ -390,12 +389,12 @@ var _ = Describe("Device status PATCH immutability", func() {
 			patch := api.PatchRequest{{Op: "replace", Path: "/status/firmware/reportSequence", Value: &sequence}}
 			_, status := suite.Device.PatchDeviceStatus(suite.Ctx, suite.OrgID, deviceName, patch, true)
 			Expect(status.Code).To(Equal(int32(400)), status.Message)
-			Expect(status.Message).To(ContainSubstring("status.firmware.reportSequence"))
+			Expect(status.Message).To(ContainSubstring("reportSequence"))
 
 			persisted, err := suite.DeviceStore.Get(suite.Ctx, suite.OrgID, deviceName)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(persisted.Status.Firmware).ToNot(BeNil())
-			Expect(persisted.Status.Firmware.ReportSequence).To(Equal(lo.ToPtr(int64(1))))
+			Expect(persisted.Status.Firmware).To(Equal(deviceStatus.Firmware))
 		})
 	})
 })

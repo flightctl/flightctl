@@ -70,19 +70,18 @@ func (m *StatusManager) CriticalChangeNotifier() func() {
 
 // StatusManager aggregates device status from various exporters.
 type StatusManager struct {
-	mu                      sync.Mutex
-	deviceName              string
-	managementClient        client.Management
-	exporters               []Exporter
-	criticalExporters       []Exporter
-	criticalCh              chan struct{}
-	device                  *v1beta1.Device
-	lastStatus              *v1beta1.DeviceStatus
-	acknowledgedFirmware    *v1beta1.FirmwareStatus
-	omitFirmware            bool
-	recoverFirmwareSequence bool
-	versionState            *VersionState
-	observeStatusVersion    func(int64)
+	mu                   sync.Mutex
+	deviceName           string
+	managementClient     client.Management
+	exporters            []Exporter
+	criticalExporters    []Exporter
+	criticalCh           chan struct{}
+	device               *v1beta1.Device
+	lastStatus           *v1beta1.DeviceStatus
+	acknowledgedFirmware *v1beta1.FirmwareStatus
+	omitFirmware         bool
+	versionState         *VersionState
+	observeStatusVersion func(int64)
 
 	log *log.PrefixLogger
 }
@@ -218,19 +217,12 @@ func (m *StatusManager) Collect(ctx context.Context, opts ...CollectorOpt) error
 func (m *StatusManager) collect(ctx context.Context, opts ...CollectorOpt) error {
 	m.reset()
 	m.omitFirmware = false
-	previousFirmware := m.device.Status.Firmware
-	if m.recoverFirmwareSequence {
-		opts = append(opts, func(o *CollectorOpts) { o.RecoverFirmwareSequence = true })
-		m.omitFirmware = true
-	}
-	firmwareUnavailable := false
 
 	errs := []error{}
 	for _, export := range m.exporters {
 		if err := export.Status(ctx, m.device.Status, opts...); err != nil {
 			if errors.Is(err, ErrFirmwareReportUnavailable) {
 				m.omitFirmware = true
-				firmwareUnavailable = true
 				m.log.Warn(err)
 				continue
 			}
@@ -239,12 +231,6 @@ func (m *StatusManager) collect(ctx context.Context, opts ...CollectorOpt) error
 			}
 			errs = append(errs, err)
 		}
-	}
-
-	if m.recoverFirmwareSequence && !firmwareUnavailable &&
-		m.device.Status.Firmware != nil && m.device.Status.Firmware != previousFirmware {
-		m.recoverFirmwareSequence = false
-		m.omitFirmware = false
 	}
 
 	if len(errs) > 0 {
@@ -285,18 +271,15 @@ func (m *StatusManager) update(ctx context.Context, allowLegacy bool) error {
 
 	attempts := 0
 	device, version, err := m.pushStatus(ctx, device, &attempts, allowLegacy)
-	if device.Status.Firmware != nil && (errors.Is(err, client.ErrFirmwareReportSequenceConflict) ||
-		errors.Is(err, client.ErrFirmwareAttemptMissing)) && attempts < maxStatusPushAttempts {
-		missingAttempt := errors.Is(err, client.ErrFirmwareAttemptMissing)
-		m.recoverFirmwareSequence = !missingAttempt
+	if device.Status.Firmware != nil && errors.Is(err, client.ErrFirmwareAttemptMissing) && attempts < maxStatusPushAttempts {
 		m.omitFirmware = true
 		report := device.Status.Firmware
 		status := *device.Status
 		status.Firmware = nil
 		device.Status = &status
 		device, version, err = m.pushStatus(ctx, device, &attempts, allowLegacy)
-		if missingAttempt {
-			m.clearEligibilityWithoutAttempt(ctx, report)
+		if err == nil {
+			m.clearEligibilityWithoutAttempt(ctx, report, device.Status)
 		}
 	}
 	if err != nil {
@@ -336,9 +319,11 @@ func (m *StatusManager) pushStatus(ctx context.Context, device v1beta1.Device, a
 			if !allowLegacy {
 				return device, 0, err
 			}
-			m.log.Debugf("Status read is unsupported by the server; writing status without an agent status version")
+			m.log.Warnf("Status contract is unsupported by the server; writing status without an agent status version or firmware")
+			m.omitFirmware = true
 			status := *device.Status
 			status.AgentStatusVersion = nil
+			status.Firmware = nil
 			device.Status = &status
 			(*attempts)++
 			return device, 0, m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
@@ -651,8 +636,6 @@ func SetOSImage(osStatus v1beta1.DeviceOsStatus) UpdateStatusFn {
 type CollectorOpts struct {
 	// Force forces the collection of status information from all exporters.
 	Force bool
-	// RecoverFirmwareSequence requests a new range before publishing firmware.
-	RecoverFirmwareSequence bool
 }
 
 type CollectorOpt func(*CollectorOpts)

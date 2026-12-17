@@ -18,7 +18,6 @@ var _ Management = (*management)(nil)
 
 var (
 	ErrFirmwareAttemptMissing           = errors.New("outstanding firmware attempt missing from report")
-	ErrFirmwareReportSequenceConflict   = errors.New("firmware report sequence conflict")
 	ErrEnrollmentHookTransitionConflict = errors.New("enrollment hook transition conflict")
 	ErrStatusContractUnsupported        = errors.New("status contract unsupported by the server")
 	ErrStaleStatusVersion               = errors.New("stale status version")
@@ -65,9 +64,6 @@ func (m *management) UpdateDeviceStatus(ctx context.Context, name string, device
 
 	if resp.JSON400 != nil && resp.JSON400.Reason == v1beta1.StatusReasonFirmwareAttemptMissing {
 		return ErrFirmwareAttemptMissing
-	}
-	if resp.JSON409 != nil && resp.JSON409.Reason == v1beta1.StatusReasonFirmwareReportSequenceConflict {
-		return ErrFirmwareReportSequenceConflict
 	}
 	if resp.JSON409 != nil && resp.JSON409.Reason == v1beta1.StatusReasonStaleStatusVersion {
 		return ErrStaleStatusVersion
