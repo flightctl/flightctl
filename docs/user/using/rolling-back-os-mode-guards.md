@@ -154,7 +154,10 @@ again the next time it runs. Re-enable it only when you intend to roll forward,
 and verify the active template version of every fleet first.
 
 The periodic service can also perform the rollback itself, through
-`periodic.tasks.packageModeTemplateMigration.reverse`. If you use it, stop it
+`periodic.tasks.packageModeTemplateMigration.reverse`. Set `reverse.enabled`,
+`reverse.target` (`predicate` or `literal`) and `reverse.operationId` in the
+Helm values (`periodic.tasks.packageModeTemplateMigration.reverse`) or in the
+`periodic` section of the quadlet `service-config.yaml`. If you use it, stop it
 with `periodic.tasks.packageModeTemplateMigration.enabled: false`, not by
 setting `reverse.enabled: false`. Clearing only `reverse.enabled` leaves the
 task running as a forward migration, and because a completed rollback has

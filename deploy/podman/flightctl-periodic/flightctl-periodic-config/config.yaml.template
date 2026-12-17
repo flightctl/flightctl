@@ -103,6 +103,18 @@ periodic:
 {{- with .timeBudget }}
       timeBudget: {{.}}
 {{- end}}
+{{- with .reverse }}
+      reverse:
+{{- if ne .enabled nil }}
+        enabled: {{.enabled}}
+{{- end}}
+{{- with .target }}
+        target: {{.}}
+{{- end}}
+{{- with .operationId }}
+        operationId: {{.}}
+{{- end}}
+{{- end}}
 {{- end}}
 {{- end}}
 {{- end}}

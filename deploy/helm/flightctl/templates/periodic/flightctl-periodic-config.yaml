@@ -91,6 +91,18 @@ data:
             {{- with .timeBudget }}
             timeBudget: {{ . | quote }}
             {{- end }}
+            {{- with .reverse }}
+            reverse:
+              {{- if hasKey . "enabled" }}
+              enabled: {{ .enabled }}
+              {{- end }}
+              {{- with .target }}
+              target: {{ . | quote }}
+              {{- end }}
+              {{- with .operationId }}
+              operationId: {{ . | quote }}
+              {{- end }}
+            {{- end }}
           {{ end }}
         {{ end }}
     {{ if (default dict .Values.dev).tracing }}

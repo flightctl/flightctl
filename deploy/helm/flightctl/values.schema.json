@@ -765,6 +765,34 @@
                 "pageSize": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 1000, "description": "Maximum number of devices in each label mapping scan page" },
                 "timeBudget": { "type": "string", "default": "30s", "description": "Maximum work time per label mapping scan invocation" }
               }
+            },
+            "packageModeTemplateMigration": {
+              "type": "object",
+              "description": "OS-guard fleet template migration configuration",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean", "default": true, "description": "Set to false to stop the OS-guard migration" },
+                "schedule": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "interval": { "type": "string", "description": "Interval for the OS-guard migration task" }
+                  }
+                },
+                "pageSize": { "type": "integer", "minimum": 1, "description": "Maximum number of fleets in each scan page" },
+                "batchSize": { "type": "integer", "minimum": 1, "description": "Maximum number of fleets rewritten per batch" },
+                "timeBudget": { "type": "string", "description": "Maximum work time per invocation" },
+                "reverse": {
+                  "type": "object",
+                  "description": "Roll the guards back instead of migrating forward",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": { "type": "boolean", "default": false, "description": "Turn the periodic run into a rollback" },
+                    "target": { "type": "string", "enum": ["predicate", "literal"], "description": "Form the guards are rewritten into" },
+                    "operationId": { "type": "string", "description": "Names one rollback; changing it starts a fresh rollback" }
+                  }
+                }
+              }
             }
           }
         }
