@@ -302,6 +302,16 @@ func TestServeRefusesAMalformedOpening(t *testing.T) {
 	}
 }
 
+func TestServeBoundsTheWaitForTheAttach(t *testing.T) {
+	require := require.New(t)
+	server, ctx := newLogServer(t, logsession.NewRegistry())
+	server.logAttachTimeout = 20 * time.Millisecond
+
+	stream := newQuietLogStream(ctx)
+	defer stream.unblock()
+	require.Equal(codes.DeadlineExceeded, grpcCode(t, server.Serve(stream)))
+}
+
 func TestServeRefusesASecondAttach(t *testing.T) {
 	require := require.New(t)
 	registry := logsession.NewRegistry()

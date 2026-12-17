@@ -3,6 +3,7 @@ package agentserver
 import (
 	stderrors "errors"
 	"io"
+	"time"
 
 	pb "github.com/flightctl/flightctl/api/grpc/v1"
 	"github.com/flightctl/flightctl/internal/devicelogs"
@@ -10,6 +11,11 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// defaultLogAttachTimeout bounds how long a stream may stay open without
+// naming a session. It applies to the attach only: once a session is claimed a
+// followed log may stay open as long as it likes, even with nothing to send.
+const defaultLogAttachTimeout = 30 * time.Second
 
 // LogSessions returns the registry of pending log sessions this instance is
 // waiting on. A session is answered by the instance that created it, which is
@@ -27,9 +33,9 @@ func (s *AgentGrpcServer) LogSessions() *logsession.Registry {
 func (s *AgentGrpcServer) Serve(stream pb.DeviceLogsService_ServeServer) error {
 	ctx := stream.Context()
 
-	first, err := stream.Recv()
+	first, err := s.recvAttach(stream)
 	if err != nil {
-		return status.Errorf(codes.InvalidArgument, "the log stream carried no attach message: %v", err)
+		return err
 	}
 	attach := first.GetAttach()
 	if attach == nil {
@@ -70,6 +76,38 @@ func (s *AgentGrpcServer) Serve(stream pb.DeviceLogsService_ServeServer) error {
 	}
 
 	return s.pumpLogRecords(stream, session)
+}
+
+// recvAttach reads the opening message under the attach timeout. No session
+// has been claimed yet, so session expiry does not bound this read and a
+// connection that never speaks would otherwise hold the handler indefinitely.
+// Returning from the handler tears the stream down, which releases the
+// goroutine left in Recv.
+func (s *AgentGrpcServer) recvAttach(stream pb.DeviceLogsService_ServeServer) (*pb.DeviceLogsMessage, error) {
+	timeout := s.logAttachTimeout
+	if timeout <= 0 {
+		timeout = defaultLogAttachTimeout
+	}
+	// Buffered so the goroutine can finish after the handler has given up.
+	received := make(chan receivedLogMessage, 1)
+	go func() {
+		message, err := stream.Recv()
+		received <- receivedLogMessage{message: message, err: err}
+	}()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case next := <-received:
+		if next.err != nil {
+			return nil, status.Errorf(codes.InvalidArgument, "the log stream carried no attach message: %v", next.err)
+		}
+		return next.message, nil
+	case <-timer.C:
+		return nil, status.Error(codes.DeadlineExceeded, "the log stream did not attach in time")
+	case <-stream.Context().Done():
+		return nil, stream.Context().Err()
+	}
 }
 
 // receivedLogMessage is one outcome of a read from the device's stream.

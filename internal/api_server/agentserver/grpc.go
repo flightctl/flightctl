@@ -40,7 +40,9 @@ type AgentGrpcServer struct {
 	enrollmentAuthMiddleware *middleware.EnrollmentAuthMiddleware
 	pendingStreams           *sync.Map
 	logSessions              *logsession.Registry
-	server                   *grpc.Server
+	// logAttachTimeout overrides defaultLogAttachTimeout when non-zero.
+	logAttachTimeout time.Duration
+	server           *grpc.Server
 }
 
 // New returns a new instance of a flightctl server.
