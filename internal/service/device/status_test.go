@@ -13,6 +13,7 @@ import (
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
 
@@ -288,4 +289,311 @@ func TestRollbackRebootServerSummaries(t *testing.T) {
 			assert.Equal(t, tt.wantApp, device.Status.ApplicationsSummary.Status)
 		})
 	}
+}
+
+func pendingEnrollmentHookCondition(lastTransition time.Time) domain.Condition {
+	return domain.Condition{
+		Type:               domain.ConditionTypeDeviceEnrollmentHooks,
+		Status:             domain.ConditionStatusFalse,
+		Reason:             domain.EnrollmentHooksReasonPending,
+		Message:            "waiting for hooks",
+		LastTransitionTime: lastTransition,
+	}
+}
+
+func enrollmentHookStatusWrite(outcome *domain.EnrollmentHookOutcome, version *int64) domain.Device {
+	status := domain.NewDeviceStatus()
+	status.AgentStatusVersion = version
+	if outcome != nil {
+		status.EnrollmentHooks = &domain.DeviceEnrollmentHooksStatus{Outcome: outcome}
+	}
+	return domain.Device{
+		ApiVersion: domain.DeviceAPIVersion,
+		Kind:       domain.DeviceKind,
+		Metadata:   domain.ObjectMeta{Name: lo.ToPtr("foo")},
+		Status:     &status,
+	}
+}
+
+func seedEnrollmentHookDevice(t *testing.T, st *fakeStore, orgId uuid.UUID, condition *domain.Condition, outcome *domain.EnrollmentHookOutcome, version int64) {
+	t.Helper()
+	status := domain.NewDeviceStatus()
+	status.AgentStatusVersion = &version
+	status.EnrollmentHooks = &domain.DeviceEnrollmentHooksStatus{
+		Snapshot: &domain.EnrollmentHookSnapshot{FailurePolicy: domain.FailurePolicyBlock},
+		Outcome:  outcome,
+	}
+	status.EnrollmentCredential = &domain.DeviceEnrollmentCredentialStatus{Revoked: true}
+	status.Conditions = []domain.Condition{{
+		Type: domain.ConditionTypeDeviceSpecValid, Status: domain.ConditionStatusTrue, Reason: "Valid", Message: "spec is valid",
+	}, {
+		Type: domain.ConditionTypeDeviceLabelsSynced, Status: domain.ConditionStatusTrue, Reason: "Synced", Message: "labels are synced",
+	}}
+	if condition != nil {
+		status.Conditions = append(status.Conditions, *condition)
+	}
+	_, err := st.device.Create(context.Background(), orgId, &domain.Device{
+		Metadata: domain.ObjectMeta{Name: lo.ToPtr("foo")},
+		Spec:     &domain.DeviceSpec{},
+		Status:   &status,
+	}, nil)
+	require.NoError(t, err)
+}
+
+func TestReplaceDeviceStatusEnrollmentHookOutcome(t *testing.T) {
+	transition := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	observedAt := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name       string
+		outcome    domain.EnrollmentHookOutcomeStatus
+		wantStatus domain.ConditionStatus
+		wantReason string
+	}{
+		{name: "When the outcome is Succeeded it should set the condition True", outcome: domain.EnrollmentHookOutcomeStatusSucceeded, wantStatus: domain.ConditionStatusTrue, wantReason: domain.EnrollmentHooksReasonSucceeded},
+		{name: "When the outcome is Continued it should set the condition True", outcome: domain.EnrollmentHookOutcomeStatusContinued, wantStatus: domain.ConditionStatusTrue, wantReason: domain.EnrollmentHooksReasonContinued},
+		{name: "When the outcome is Failed it should set the condition False", outcome: domain.EnrollmentHookOutcomeStatusFailed, wantStatus: domain.ConditionStatusFalse, wantReason: domain.EnrollmentHooksReasonFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, _, svc := newTestHandler()
+			ctx := context.Background()
+			orgId := uuid.New()
+			condition := pendingEnrollmentHookCondition(transition)
+			seedEnrollmentHookDevice(t, st, orgId, &condition, nil, 200)
+
+			outcome := &domain.EnrollmentHookOutcome{Status: tt.outcome, ObservedAt: observedAt, Message: lo.ToPtr("hooks done")}
+			version := int64(201)
+			_, status := svc.ReplaceDeviceStatus(ctx, orgId, "foo", enrollmentHookStatusWrite(outcome, &version), true)
+			require.Equal(t, int32(http.StatusOK), status.Code)
+
+			got, err := st.device.Get(ctx, orgId, "foo")
+			require.NoError(t, err)
+			found := domain.FindStatusCondition(got.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
+			require.NotNil(t, found)
+			assert.Equal(t, tt.wantStatus, found.Status)
+			assert.Equal(t, tt.wantReason, found.Reason)
+			assert.Equal(t, "hooks done", found.Message)
+			if tt.wantStatus == domain.ConditionStatusTrue {
+				assert.True(t, found.LastTransitionTime.After(transition), "a status change should advance the transition time")
+			} else {
+				assert.True(t, found.LastTransitionTime.Equal(transition), "a reason change should keep the transition time")
+			}
+			require.NotNil(t, got.Status.EnrollmentHooks)
+			require.NotNil(t, got.Status.EnrollmentHooks.Outcome)
+			assert.Equal(t, tt.outcome, got.Status.EnrollmentHooks.Outcome.Status)
+			assert.True(t, got.Status.EnrollmentHooks.Outcome.ObservedAt.Equal(observedAt))
+			require.NotNil(t, got.Status.EnrollmentHooks.Snapshot, "the service-owned snapshot should be preserved")
+			require.NotNil(t, got.Status.EnrollmentCredential, "the service-owned credential projection should be preserved")
+			assert.True(t, got.Status.EnrollmentCredential.Revoked)
+			assert.NotNil(t, domain.FindStatusCondition(got.Status.Conditions, domain.ConditionTypeDeviceSpecValid), "other service conditions should be preserved")
+			assert.NotNil(t, domain.FindStatusCondition(got.Status.Conditions, domain.ConditionTypeDeviceLabelsSynced), "other service conditions should be preserved")
+			assert.Equal(t, &version, got.Status.AgentStatusVersion)
+		})
+	}
+}
+
+func TestReplaceDeviceStatusEnrollmentHookOutcomeIdempotent(t *testing.T) {
+	st, _, svc := newTestHandler()
+	ctx := context.Background()
+	orgId := uuid.New()
+	transition := time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC)
+	condition := domain.Condition{
+		Type: domain.ConditionTypeDeviceEnrollmentHooks, Status: domain.ConditionStatusTrue,
+		Reason: domain.EnrollmentHooksReasonSucceeded, Message: "done", LastTransitionTime: transition,
+	}
+	storedOutcome := &domain.EnrollmentHookOutcome{Status: domain.EnrollmentHookOutcomeStatusSucceeded, ObservedAt: time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)}
+	seedEnrollmentHookDevice(t, st, orgId, &condition, storedOutcome, 201)
+
+	repeated := &domain.EnrollmentHookOutcome{Status: domain.EnrollmentHookOutcomeStatusSucceeded, ObservedAt: time.Date(2026, 12, 17, 13, 0, 0, 0, time.UTC)}
+	version := int64(202)
+	_, status := svc.ReplaceDeviceStatus(ctx, orgId, "foo", enrollmentHookStatusWrite(repeated, &version), true)
+	require.Equal(t, int32(http.StatusOK), status.Code)
+
+	got, err := st.device.Get(ctx, orgId, "foo")
+	require.NoError(t, err)
+	found := domain.FindStatusCondition(got.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
+	require.NotNil(t, found)
+	assert.Equal(t, domain.ConditionStatusTrue, found.Status)
+	assert.Equal(t, domain.EnrollmentHooksReasonSucceeded, found.Reason)
+	assert.True(t, found.LastTransitionTime.Equal(transition), "a repeated outcome should not change the transition time")
+	require.NotNil(t, got.Status.EnrollmentHooks)
+	require.NotNil(t, got.Status.EnrollmentHooks.Outcome)
+	assert.True(t, got.Status.EnrollmentHooks.Outcome.ObservedAt.Equal(repeated.ObservedAt), "the agent-owned outcome should advance")
+	assert.Equal(t, &version, got.Status.AgentStatusVersion)
+}
+
+func TestReplaceDeviceStatusEnrollmentHookOutcomeConflicts(t *testing.T) {
+	observedAt := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	storedSucceeded := &domain.EnrollmentHookOutcome{Status: domain.EnrollmentHookOutcomeStatusSucceeded, ObservedAt: observedAt}
+	notifyPending := domain.Condition{Type: domain.ConditionTypeDeviceEnrollmentHooks, Status: domain.ConditionStatusFalse, Reason: domain.EnrollmentHooksReasonNotifyPending}
+	manualOverride := domain.Condition{Type: domain.ConditionTypeDeviceEnrollmentHooks, Status: domain.ConditionStatusTrue, Reason: domain.EnrollmentHooksReasonManualOverride}
+	terminal := domain.Condition{Type: domain.ConditionTypeDeviceEnrollmentHooks, Status: domain.ConditionStatusTrue, Reason: domain.EnrollmentHooksReasonSucceeded}
+	tests := []struct {
+		name      string
+		condition *domain.Condition
+		stored    *domain.EnrollmentHookOutcome
+		outcome   domain.EnrollmentHookOutcomeStatus
+	}{
+		{name: "When the condition is NotifyPending it should reject the outcome", condition: &notifyPending, outcome: domain.EnrollmentHookOutcomeStatusSucceeded},
+		{name: "When the condition is a manual override it should reject the outcome", condition: &manualOverride, outcome: domain.EnrollmentHookOutcomeStatusSucceeded},
+		{name: "When the condition is absent it should reject the outcome", condition: nil, outcome: domain.EnrollmentHookOutcomeStatusSucceeded},
+		{name: "When a different terminal outcome arrives it should reject it", condition: &terminal, stored: storedSucceeded, outcome: domain.EnrollmentHookOutcomeStatusContinued},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, _, svc := newTestHandler()
+			ctx := context.Background()
+			orgId := uuid.New()
+			seedEnrollmentHookDevice(t, st, orgId, tt.condition, tt.stored, 200)
+
+			before, err := st.device.Get(ctx, orgId, "foo")
+			require.NoError(t, err)
+			outcome := &domain.EnrollmentHookOutcome{Status: tt.outcome, ObservedAt: observedAt}
+			version := int64(201)
+			_, status := svc.ReplaceDeviceStatus(ctx, orgId, "foo", enrollmentHookStatusWrite(outcome, &version), true)
+			assert.Equal(t, int32(http.StatusConflict), status.Code)
+			assert.Equal(t, domain.StatusReasonEnrollmentHookTransitionConflict, status.Reason)
+
+			after, err := st.device.Get(ctx, orgId, "foo")
+			require.NoError(t, err)
+			assert.Equal(t, before.Status.Conditions, after.Status.Conditions)
+			assert.Equal(t, before.Status.EnrollmentHooks, after.Status.EnrollmentHooks, "a rejected outcome should not be stored")
+			assert.Equal(t, lo.ToPtr(int64(200)), after.Status.AgentStatusVersion, "a rejected outcome should write nothing")
+		})
+	}
+}
+
+func TestReplaceDeviceStatusIgnoresAgentServiceConditionChanges(t *testing.T) {
+	st, _, svc := newTestHandler()
+	ctx := context.Background()
+	orgId := uuid.New()
+	condition := pendingEnrollmentHookCondition(time.Now().UTC())
+	seedEnrollmentHookDevice(t, st, orgId, &condition, nil, 300)
+
+	version := int64(301)
+	write := enrollmentHookStatusWrite(nil, &version)
+	write.Status.Conditions = []domain.Condition{{
+		Type: domain.ConditionTypeDeviceSpecValid, Status: domain.ConditionStatusFalse, Reason: "Invalid", Message: "agent says invalid",
+	}}
+	_, status := svc.ReplaceDeviceStatus(ctx, orgId, "foo", write, true)
+	require.Equal(t, int32(http.StatusOK), status.Code)
+
+	got, err := st.device.Get(ctx, orgId, "foo")
+	require.NoError(t, err)
+	specValid := domain.FindStatusCondition(got.Status.Conditions, domain.ConditionTypeDeviceSpecValid)
+	require.NotNil(t, specValid)
+	assert.Equal(t, domain.ConditionStatusTrue, specValid.Status, "the agent cannot overwrite a service-owned condition")
+	assert.Equal(t, "Valid", specValid.Reason)
+}
+
+func TestReplaceDeviceStatusEnrollmentHookOutcomeValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		outcome *domain.EnrollmentHookOutcome
+	}{
+		{name: "When the outcome status is unknown it should reject the write", outcome: &domain.EnrollmentHookOutcome{Status: "Unknown", ObservedAt: time.Now()}},
+		{name: "When the outcome omits observedAt it should reject the write", outcome: &domain.EnrollmentHookOutcome{Status: domain.EnrollmentHookOutcomeStatusSucceeded}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, _, svc := newTestHandler()
+			ctx := context.Background()
+			orgId := uuid.New()
+			condition := pendingEnrollmentHookCondition(time.Now().UTC())
+			seedEnrollmentHookDevice(t, st, orgId, &condition, nil, 200)
+
+			version := int64(201)
+			_, status := svc.ReplaceDeviceStatus(ctx, orgId, "foo", enrollmentHookStatusWrite(tt.outcome, &version), true)
+			assert.Equal(t, int32(http.StatusBadRequest), status.Code)
+		})
+	}
+}
+
+func TestReplaceDeviceStatusAgentStatusVersionValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		version int64
+	}{
+		{name: "When the version is zero it should reject the write", version: 0},
+		{name: "When the version is negative it should reject the write", version: -1},
+		{name: "When the version exceeds the maximum it should reject the write", version: domain.MaxAgentStatusVersion + 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, _, svc := newTestHandler()
+			ctx := context.Background()
+			orgId := uuid.New()
+			condition := pendingEnrollmentHookCondition(time.Now().UTC())
+			seedEnrollmentHookDevice(t, st, orgId, &condition, nil, 200)
+
+			_, status := svc.ReplaceDeviceStatus(ctx, orgId, "foo", enrollmentHookStatusWrite(nil, &tt.version), true)
+			assert.Equal(t, int32(http.StatusBadRequest), status.Code)
+		})
+	}
+}
+
+func TestReplaceDeviceStatusStaleStatusVersion(t *testing.T) {
+	st, _, svc := newTestHandler()
+	ctx := context.Background()
+	orgId := uuid.New()
+	condition := pendingEnrollmentHookCondition(time.Now().UTC())
+	seedEnrollmentHookDevice(t, st, orgId, &condition, nil, 300)
+
+	for _, version := range []int64{299, 300} {
+		write := enrollmentHookStatusWrite(nil, &version)
+		write.Status.Os.Image = "quay.io/example/os:rejected"
+		_, status := svc.ReplaceDeviceStatus(ctx, orgId, "foo", write, true)
+		assert.Equal(t, int32(http.StatusConflict), status.Code, "version %d should be rejected", version)
+		assert.Equal(t, domain.StatusReasonStaleStatusVersion, status.Reason)
+	}
+
+	got, err := st.device.Get(ctx, orgId, "foo")
+	require.NoError(t, err)
+	assert.Equal(t, lo.ToPtr(int64(300)), got.Status.AgentStatusVersion)
+	assert.NotEqual(t, "quay.io/example/os:rejected", got.Status.Os.Image)
+}
+
+func TestReplaceDeviceStatusLegacyWritePreservesVersion(t *testing.T) {
+	st, _, svc := newTestHandler()
+	ctx := context.Background()
+	orgId := uuid.New()
+	condition := pendingEnrollmentHookCondition(time.Now().UTC())
+	seedEnrollmentHookDevice(t, st, orgId, &condition, nil, 101)
+
+	_, status := svc.ReplaceDeviceStatus(ctx, orgId, "foo", enrollmentHookStatusWrite(nil, nil), true)
+	require.Equal(t, int32(http.StatusOK), status.Code)
+
+	got, err := st.device.Get(ctx, orgId, "foo")
+	require.NoError(t, err)
+	assert.Equal(t, lo.ToPtr(int64(101)), got.Status.AgentStatusVersion, "a legacy write should keep the stored version")
+}
+
+func TestReplaceDeviceStatusRevalidatesHookOutcomeAgainstFreshState(t *testing.T) {
+	st, _, svc := newTestHandler()
+	ctx := context.Background()
+	orgId := uuid.New()
+	condition := pendingEnrollmentHookCondition(time.Now().UTC())
+	seedEnrollmentHookDevice(t, st, orgId, &condition, nil, 200)
+
+	// Simulate an operator manual override landing after the pre-read but
+	// before the conditional write applies.
+	st.device.beforeMutate = func(int) {
+		stored := st.device.devices["foo"]
+		cond := domain.FindStatusCondition(stored.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
+		require.NotNil(t, cond)
+		cond.Status = domain.ConditionStatusTrue
+		cond.Reason = domain.EnrollmentHooksReasonManualOverride
+	}
+
+	outcome := &domain.EnrollmentHookOutcome{Status: domain.EnrollmentHookOutcomeStatusSucceeded, ObservedAt: time.Now().UTC()}
+	version := int64(201)
+	_, status := svc.ReplaceDeviceStatus(ctx, orgId, "foo", enrollmentHookStatusWrite(outcome, &version), true)
+	assert.Equal(t, int32(http.StatusConflict), status.Code)
+	assert.Equal(t, domain.StatusReasonEnrollmentHookTransitionConflict, status.Reason)
+
+	stored := st.device.devices["foo"]
+	found := domain.FindStatusCondition(stored.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
+	require.NotNil(t, found)
+	assert.Equal(t, domain.EnrollmentHooksReasonManualOverride, found.Reason, "the manual override should remain authoritative")
+	assert.Equal(t, lo.ToPtr(int64(200)), stored.Status.AgentStatusVersion)
 }

@@ -593,13 +593,113 @@ func (h *DeviceServiceHandler) GetDeviceLastSeen(ctx context.Context, orgId uuid
 	}, domain.StatusOK()
 }
 
+var errEnrollmentHookTransitionConflict = errors.New("enrollment hook outcome cannot follow the stored condition")
+
+func enrollmentHookConflictStatus() domain.Status {
+	return domain.NewFailureStatus(http.StatusConflict, domain.StatusReasonEnrollmentHookTransitionConflict, errEnrollmentHookTransitionConflict.Error())
+}
+
 // validateDeviceStatus validates a status write. A supplied firmware status is
 // validated by validateChangedFirmwareStatus, only when it differs from the
 // stored one, so that unchanged stored evidence is not judged again.
 func validateDeviceStatus(d *domain.Device) []error {
 	allErrs := append([]error{}, validation.ValidateResourceName(d.Metadata.Name)...)
-	// TODO: implement validation of agent's status updates
+	if d.Status != nil {
+		if version := d.Status.AgentStatusVersion; version != nil && (*version < 1 || *version > domain.MaxAgentStatusVersion) {
+			allErrs = append(allErrs, fmt.Errorf("status.agentStatusVersion must be between 1 and %d", domain.MaxAgentStatusVersion))
+		}
+		allErrs = append(allErrs, validateEnrollmentHookOutcome(enrollmentHookOutcome(d))...)
+	}
 	return allErrs
+}
+
+func enrollmentHookOutcome(device *domain.Device) *domain.EnrollmentHookOutcome {
+	if device == nil || device.Status == nil || device.Status.EnrollmentHooks == nil {
+		return nil
+	}
+	return device.Status.EnrollmentHooks.Outcome
+}
+
+func validateEnrollmentHookOutcome(outcome *domain.EnrollmentHookOutcome) []error {
+	if outcome == nil {
+		return nil
+	}
+	var errs []error
+	switch outcome.Status {
+	case domain.EnrollmentHookOutcomeStatusSucceeded, domain.EnrollmentHookOutcomeStatusContinued, domain.EnrollmentHookOutcomeStatusFailed:
+	default:
+		errs = append(errs, fmt.Errorf("status.enrollmentHooks.outcome.status must be one of %s, %s, or %s",
+			domain.EnrollmentHookOutcomeStatusSucceeded, domain.EnrollmentHookOutcomeStatusContinued, domain.EnrollmentHookOutcomeStatusFailed))
+	}
+	if outcome.ObservedAt.IsZero() {
+		errs = append(errs, errors.New("status.enrollmentHooks.outcome.observedAt is required"))
+	}
+	return errs
+}
+
+// applyEnrollmentHookOutcome applies an agent-reported hook outcome to the
+// service-owned EnrollmentHooks condition. current is the device as stored for
+// this write attempt, so a manual override that lands between attempts wins.
+// The returned conditions are the full service-owned set.
+func applyEnrollmentHookOutcome(current *domain.Device, outcome *domain.EnrollmentHookOutcome) ([]domain.Condition, error) {
+	var stored []domain.Condition
+	if current != nil && current.Status != nil {
+		stored = current.Status.Conditions
+	}
+	serviceConditions := lo.Filter(append([]domain.Condition(nil), stored...), func(c domain.Condition, _ int) bool {
+		return c.Type.IsServiceConditionType()
+	})
+	if outcome == nil {
+		return serviceConditions, nil
+	}
+	condition := domain.FindStatusCondition(serviceConditions, domain.ConditionTypeDeviceEnrollmentHooks)
+	if condition == nil || serviceOwnedEnrollmentHookState(condition) {
+		return nil, errEnrollmentHookTransitionConflict
+	}
+	if terminalEnrollmentHookCondition(condition) {
+		reported := enrollmentHookOutcome(current)
+		if reported != nil && reported.Status == outcome.Status {
+			return serviceConditions, nil
+		}
+		return nil, errEnrollmentHookTransitionConflict
+	}
+	if condition.Status != domain.ConditionStatusFalse || condition.Reason != domain.EnrollmentHooksReasonPending {
+		return nil, errEnrollmentHookTransitionConflict
+	}
+	next := domain.Condition{
+		Type:    domain.ConditionTypeDeviceEnrollmentHooks,
+		Message: lo.FromPtr(outcome.Message),
+	}
+	switch outcome.Status {
+	case domain.EnrollmentHookOutcomeStatusSucceeded:
+		next.Status, next.Reason = domain.ConditionStatusTrue, domain.EnrollmentHooksReasonSucceeded
+	case domain.EnrollmentHookOutcomeStatusContinued:
+		next.Status, next.Reason = domain.ConditionStatusTrue, domain.EnrollmentHooksReasonContinued
+	case domain.EnrollmentHookOutcomeStatusFailed:
+		next.Status, next.Reason = domain.ConditionStatusFalse, domain.EnrollmentHooksReasonFailed
+	default:
+		return nil, errEnrollmentHookTransitionConflict
+	}
+	domain.SetStatusCondition(&serviceConditions, next)
+	return serviceConditions, nil
+}
+
+func serviceOwnedEnrollmentHookState(condition *domain.Condition) bool {
+	if condition.Status == domain.ConditionStatusFalse && condition.Reason == domain.EnrollmentHooksReasonNotifyPending {
+		return true
+	}
+	return condition.Status == domain.ConditionStatusTrue && condition.Reason == domain.EnrollmentHooksReasonManualOverride
+}
+
+func terminalEnrollmentHookCondition(condition *domain.Condition) bool {
+	switch condition.Reason {
+	case domain.EnrollmentHooksReasonSucceeded, domain.EnrollmentHooksReasonContinued:
+		return condition.Status == domain.ConditionStatusTrue
+	case domain.EnrollmentHooksReasonFailed:
+		return condition.Status == domain.ConditionStatusFalse
+	default:
+		return false
+	}
 }
 
 // firmwareStatusRejection reports a status write that would erase an
@@ -673,6 +773,17 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 		return nil, status
 	}
 
+	incomingOutcome := enrollmentHookOutcome(&incomingDevice)
+	if _, err := applyEnrollmentHookOutcome(originalDevice, incomingOutcome); err != nil {
+		observeAgentStatusWrite(agentStatusWriteResultRejected, agentStatusWriteReasonEnrollmentHookTransitionConflict)
+		return nil, enrollmentHookConflictStatus()
+	}
+
+	legacyStatusWrite := incomingDevice.Status.AgentStatusVersion == nil
+	if legacyStatusWrite {
+		h.log.Debugf("device %s/%s status write omitted status.agentStatusVersion", orgId, name)
+	}
+
 	if refreshLastSeen {
 		if h.agentGate.Acquire(ctx, 1) == nil {
 			defer h.agentGate.Release(1)
@@ -713,9 +824,21 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 		}
 		return &status, nil
 	}
+	mergeServiceConditions := func(current *domain.Device, _ *domain.DeviceStatus) ([]domain.Condition, error) {
+		return applyEnrollmentHookOutcome(current, incomingOutcome)
+	}
 
-	result, before, err := h.deviceStore.UpdateStatus(ctx, orgId, deviceToStore, originalDevice, devicestore.WithStatusMerge(mergeFirmware))
+	result, before, err := h.deviceStore.UpdateStatus(ctx, orgId, deviceToStore, originalDevice,
+		devicestore.WithStatusMerge(mergeFirmware), devicestore.WithServiceConditions(mergeServiceConditions))
 	h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
+	if errors.Is(err, flterrors.ErrStaleStatusVersion) {
+		observeAgentStatusWrite(agentStatusWriteResultRejected, agentStatusWriteReasonStaleStatusVersion)
+		return nil, domain.NewFailureStatus(http.StatusConflict, domain.StatusReasonStaleStatusVersion, err.Error())
+	}
+	if errors.Is(err, errEnrollmentHookTransitionConflict) {
+		observeAgentStatusWrite(agentStatusWriteResultRejected, agentStatusWriteReasonEnrollmentHookTransitionConflict)
+		return nil, enrollmentHookConflictStatus()
+	}
 	if errors.Is(err, errFirmwareReportSequenceConflict) {
 		return nil, firmwareStatusWriteError(err)
 	}
@@ -726,6 +849,13 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 			response.Reason = domain.StatusReasonFirmwareAttemptMissing
 		}
 		return nil, response
+	}
+	if err == nil {
+		reason := ""
+		if legacyStatusWrite {
+			reason = agentStatusWriteReasonLegacyNoStatusVersion
+		}
+		observeAgentStatusWrite(agentStatusWriteResultAccepted, reason)
 	}
 	return result, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 }
