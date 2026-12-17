@@ -283,11 +283,15 @@ var _ = Describe("Device Agent behavior", func() {
 				devBefore, _ := h.Device.GetDevice(h.AuthenticatedContext(h.Context), orgID, deviceName)
 				Expect(devBefore.Status).ToNot(BeNil())
 				originalOsImage := devBefore.Status.Os.Image
+				Expect(devBefore.Status.AgentStatusVersion).ToNot(BeNil(), "the agent must publish an agent status version")
+				originalVersion := *devBefore.Status.AgentStatusVersion
 				GinkgoWriter.Printf("ConflictPaused test: recorded original Os.Image=%q (renderedVersion=%s)\n", originalOsImage, renderedVersion)
 
 				// Manually overwrite reported status so we can verify the agent pushes and restores the real one.
 				overwrittenDevice := *devBefore
 				overwrittenDevice.Status.Os.Image = "fake-os-overwritten-by-test"
+				bumpedVersion := originalVersion + 2*(1<<32)
+				overwrittenDevice.Status.AgentStatusVersion = &bumpedVersion
 				_, replaceSt := h.Device.ReplaceDeviceStatus(h.AuthenticatedContext(h.Context), orgID, deviceName, overwrittenDevice, true)
 				Expect(replaceSt.Code).To(BeEquivalentTo(200))
 				GinkgoWriter.Printf("ConflictPaused test: overwrote device status Os.Image to fake value\n")
@@ -323,6 +327,13 @@ var _ = Describe("Device Agent behavior", func() {
 					return d.Status.Os.Image
 				}, CONFLICT_PAUSED_STATUS_WAIT_TIMEOUT, CONFLICT_PAUSED_STATUS_POLL_INTERVAL).Should(Equal(originalOsImage),
 					"after ConflictPaused the agent should push status and restore original Os.Image (not fake-os-overwritten-by-test)")
+
+				Eventually(func() bool {
+					d, st := h.Device.GetDevice(h.AuthenticatedContext(h.Context), orgID, deviceName)
+					Expect(st.Code).To(BeEquivalentTo(200))
+					return d.Status != nil && d.Status.AgentStatusVersion != nil && *d.Status.AgentStatusVersion > bumpedVersion
+				}, CONFLICT_PAUSED_STATUS_WAIT_TIMEOUT, CONFLICT_PAUSED_STATUS_POLL_INTERVAL).Should(BeTrue(),
+					"the agent should adopt a status version above the manual write")
 			})
 		})
 
@@ -880,7 +891,8 @@ var _ = Describe("Device Agent behavior", func() {
 				if entry.IsDir() {
 					subEntries, subErr := os.ReadDir(filepath.Join(dataDir, entry.Name()))
 					Expect(subErr).ToNot(HaveOccurred())
-					Expect(subEntries).To(BeEmpty(), "Subdirectory should be empty after decommissioning")
+					names := lo.Map(subEntries, func(subEntry os.DirEntry, _ int) string { return subEntry.Name() })
+					Expect(names).To(BeEmpty(), "subdirectory %q should be empty after decommissioning, found %v", entry.Name(), names)
 				} else {
 					Fail(fmt.Sprintf("Found unexpected file after decommissioning: %s", entry.Name()))
 				}

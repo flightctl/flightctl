@@ -153,6 +153,9 @@ type Manager interface {
 	SetClient(client.Management)
 	// InvalidateLastStatus clears the in-memory last pushed status so the next Sync will push again.
 	InvalidateLastStatus()
+	// WipeStatusVersion removes the persisted agent status version and stops
+	// further writes to it, so decommissioning can empty the data directory.
+	WipeStatusVersion() error
 }
 
 func (m *StatusManager) SetClient(managementClient client.Management) {
@@ -166,6 +169,15 @@ func (m *StatusManager) InvalidateLastStatus() {
 	defer m.mu.Unlock()
 	m.lastStatus = nil
 	m.acknowledgedFirmware = nil
+}
+
+func (m *StatusManager) WipeStatusVersion() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.versionState == nil {
+		return nil
+	}
+	return m.versionState.Wipe()
 }
 
 // AcknowledgedFirmwareReport returns the last successfully published firmware
