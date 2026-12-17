@@ -210,6 +210,7 @@ func (m *manager) Status(ctx context.Context, deviceStatus *v1beta1.DeviceStatus
 // ApplyAgentCapabilities reports support provided by the agent build.
 func ApplyAgentCapabilities(info *v1beta1.DeviceSystemInfo) {
 	info.ConfigResourcesSupported = new(true)
+	// Control plane API support for this boolean must be deployed before this agent reports it.
 	info.RebootDirectionSupported = new(true)
 }
 
