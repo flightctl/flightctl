@@ -109,6 +109,14 @@ func (_d *TracedService) ListFleets(ctx context.Context, orgId uuid.UUID, params
 	return fp1, s1
 }
 
+func (_d *TracedService) MutateFleetOsImage(ctx context.Context, orgId uuid.UUID, name string, mutate func(fleet *domain.Fleet) (newImage string, write bool)) (fp1 *domain.Fleet, s1 domain.Status) {
+	ctx, span := startSpan(ctx, "MutateFleetOsImage")
+
+	fp1, s1 = _d.inner.MutateFleetOsImage(ctx, orgId, name, mutate)
+	endSpan(span, s1)
+	return fp1, s1
+}
+
 func (_d *TracedService) PatchFleet(ctx context.Context, orgId uuid.UUID, name string, patch domain.PatchRequest, enforceOwnership bool) (fp1 *domain.Fleet, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "PatchFleet")
 
@@ -131,6 +139,14 @@ func (_d *TracedService) ReplaceFleetRepositoryRefsIfCurrent(ctx context.Context
 	r1, s1 = _d.inner.ReplaceFleetRepositoryRefsIfCurrent(ctx, orgId, name, generation, templateSpec)
 	endSpan(span, s1)
 	return r1, s1
+}
+
+func (_d *TracedService) ReplaceFleetRequireExisting(ctx context.Context, orgId uuid.UUID, name string, fleet domain.Fleet) (fp1 *domain.Fleet, s1 domain.Status) {
+	ctx, span := startSpan(ctx, "ReplaceFleetRequireExisting")
+
+	fp1, s1 = _d.inner.ReplaceFleetRequireExisting(ctx, orgId, name, fleet)
+	endSpan(span, s1)
+	return fp1, s1
 }
 
 func (_d *TracedService) ReplaceFleetStatus(ctx context.Context, orgId uuid.UUID, name string, fleet domain.Fleet) (fp1 *domain.Fleet, s1 domain.Status) {

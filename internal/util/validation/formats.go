@@ -226,7 +226,7 @@ func ValidateOciImageReferenceWithTemplates(s *string, path string) []error {
 }
 
 var (
-	outerConditionalRegexp = regexp.MustCompile(`^\{\{-?\s*if\s([^{}]*?)\s*-?\}\}(.*)\{\{-?\s*end\s*-?\}\}$`)
+	outerConditionalRegexp = regexp.MustCompile(`^\{\{-?\s*if\s([^{}]*?)\s*-?\}\}((?s:.*))\{\{-?\s*end\s*-?\}\}$`)
 	// A further end or else action means the leading if and the trailing end
 	// are not a matching pair enclosing the whole value: the value holds
 	// sibling or nested conditionals, or an else branch.

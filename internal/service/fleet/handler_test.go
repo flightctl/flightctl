@@ -261,6 +261,20 @@ func (f *fakeFleetStore) ListFleetsByVolumeCatalogItemRef(ctx context.Context, o
 	panic("not implemented")
 }
 
+func (f *fakeFleetStore) GuardOsImage(_ context.Context, _ uuid.UUID, name string, mutate func(*domain.Fleet) (string, bool)) (*domain.Fleet, *domain.Fleet, bool, error) {
+	fleet, exists := f.fleets[name]
+	if !exists {
+		return nil, nil, false, flterrors.ErrResourceNotFound
+	}
+	newImage, write := mutate(deepCopyFleet(fleet))
+	if !write || fleet.Spec.Template.Spec.Os == nil || newImage == fleet.Spec.Template.Spec.Os.Image {
+		return nil, nil, false, nil
+	}
+	before := deepCopyFleet(fleet)
+	fleet.Spec.Template.Spec.Os.Image = newImage
+	return before, deepCopyFleet(fleet), true, nil
+}
+
 // fakeEventsService is a recording fake for events.Service; embedding events.Service means
 // only the 2 generic methods Fleet's own event logic (EmitFleetUpdatedEvent, in events.go)
 // calls into need overriding. Fleet-specific decisions now live in this package, so tests

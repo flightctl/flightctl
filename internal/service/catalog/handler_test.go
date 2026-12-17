@@ -280,6 +280,9 @@ func (f *fakeFleetStore) GetRepositoryRefs(context.Context, uuid.UUID, string) (
 func (f *fakeFleetStore) CountByRolloutStatus(context.Context, *uuid.UUID, *string) ([]fleetstore.CountByRolloutStatusResult, error) {
 	panic("not implemented")
 }
+func (f *fakeFleetStore) GuardOsImage(context.Context, uuid.UUID, string, func(*domain.Fleet) (string, bool)) (*domain.Fleet, *domain.Fleet, bool, error) {
+	panic("not implemented")
+}
 
 var _ fleetstore.Store = (*fakeFleetStore)(nil)
 
