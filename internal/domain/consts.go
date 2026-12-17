@@ -111,9 +111,10 @@ const (
 // ========== Repository ==========
 
 const (
-	RepositoryAPIVersion = v1beta1.RepositoryAPIVersion
-	RepositoryKind       = v1beta1.RepositoryKind
-	RepositoryListKind   = v1beta1.RepositoryListKind
+	RepositoryAPIVersion                 = v1beta1.RepositoryAPIVersion
+	RepositoryKind                       = v1beta1.RepositoryKind
+	RepositoryListKind                   = v1beta1.RepositoryListKind
+	RepositoryAnnotationInstallationSeed = v1beta1.RepositoryAnnotationInstallationSeed
 )
 
 // ========== EnrollmentApprovalPolicy ==========

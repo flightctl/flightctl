@@ -13,7 +13,6 @@ import (
 	context "context"
 	reflect "reflect"
 
-	v1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
 	domain "github.com/flightctl/flightctl/internal/domain"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
@@ -207,7 +206,7 @@ func (mr *MockServiceMockRecorder) ReplaceRepositoryStatusByError(ctx, orgId, na
 }
 
 // SeedInstallationRegistry mocks base method.
-func (m *MockService) SeedInstallationRegistry(ctx context.Context, orgID uuid.UUID, registry string, auth v1beta1.DockerAuth) error {
+func (m *MockService) SeedInstallationRegistry(ctx context.Context, orgID uuid.UUID, registry string, auth domain.DockerAuth) error {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "SeedInstallationRegistry", ctx, orgID, registry, auth)
 	ret0, _ := ret[0].(error)

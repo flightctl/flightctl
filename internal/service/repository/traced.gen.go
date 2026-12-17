@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
 	"github.com/google/uuid"
@@ -133,7 +132,7 @@ func (_d *TracedService) ReplaceRepositoryStatusByError(ctx context.Context, org
 	return rp1, s1
 }
 
-func (_d *TracedService) SeedInstallationRegistry(ctx context.Context, orgID uuid.UUID, registry string, auth api.DockerAuth) (err error) {
+func (_d *TracedService) SeedInstallationRegistry(ctx context.Context, orgID uuid.UUID, registry string, auth domain.DockerAuth) (err error) {
 	ctx, span := startSpan(ctx, "SeedInstallationRegistry")
 
 	err = _d.inner.SeedInstallationRegistry(ctx, orgID, registry, auth)

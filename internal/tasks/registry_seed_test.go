@@ -36,6 +36,7 @@ func TestSeedInstallationRepositoriesAtStartup(t *testing.T) {
 	}}
 	orgList := &domain.OrganizationList{Items: []domain.Organization{
 		{Metadata: domain.ObjectMeta{Name: lo.ToPtr(uuid.Nil.String())}},
+		{Metadata: domain.ObjectMeta{Name: lo.ToPtr("invalid-id")}},
 		{Metadata: domain.ObjectMeta{Name: lo.ToPtr(orgID.String())}},
 	}}
 	secret := &corev1.Secret{Data: map[string][]byte{ref.Key: []byte(`{"auths":{"registry.redhat.io":{"username":"rh","password":"redhat-secret"},"mirror.example.com:5000":{"username":"mirror","password":"mirror-secret"},"missing.example.com":{"auth":"!"}}}`)}}
@@ -49,7 +50,8 @@ func TestSeedInstallationRepositoriesAtStartup(t *testing.T) {
 	)
 	snapshot := SeedInstallationRepositoriesAtStartup(ctx, cfg, k8s, orgs, repos, log)
 	require.Equal(t, map[string]api.DockerAuth{mirror: mirrorAuth}, snapshot)
-	require.Len(t, hook.AllEntries(), 2)
+	require.Len(t, hook.AllEntries(), 3)
+	require.Contains(t, hook.AllEntries()[2].Message, "invalid organization ID")
 	for _, entry := range hook.AllEntries() {
 		require.NotContains(t, entry.Message, "mirror-secret")
 		require.NotContains(t, entry.Message, "redhat-secret")

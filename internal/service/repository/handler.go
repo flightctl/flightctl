@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/oci"
@@ -51,7 +50,7 @@ func SanitizeRepository(repository *domain.Repository) {
 
 // CreateRepositoryFromUntrusted sanitizes an untrusted repository document, then creates it.
 func CreateRepositoryFromUntrusted(ctx context.Context, svc Service, orgId uuid.UUID, repository domain.Repository) (*domain.Repository, domain.Status) {
-	if _, marked := lo.FromPtr(repository.Metadata.Annotations)[api.RepositoryAnnotationInstallationSeed]; marked {
+	if _, marked := lo.FromPtr(repository.Metadata.Annotations)[domain.RepositoryAnnotationInstallationSeed]; marked {
 		return nil, installationSeedAnnotationError()
 	}
 	SanitizeRepository(&repository)
@@ -60,17 +59,17 @@ func CreateRepositoryFromUntrusted(ctx context.Context, svc Service, orgId uuid.
 
 // ReplaceRepositoryFromUntrusted sanitizes an untrusted repository document, then replaces it.
 func ReplaceRepositoryFromUntrusted(ctx context.Context, svc Service, orgId uuid.UUID, name string, repository domain.Repository) (*domain.Repository, domain.Status) {
-	origin, marked := lo.FromPtr(repository.Metadata.Annotations)[api.RepositoryAnnotationInstallationSeed]
+	origin, marked := lo.FromPtr(repository.Metadata.Annotations)[domain.RepositoryAnnotationInstallationSeed]
 	SanitizeRepository(&repository)
 	if marked {
 		// Retain the caller's origin claim for validation against the stored Repository.
-		repository.Metadata.Annotations = &map[string]string{api.RepositoryAnnotationInstallationSeed: origin}
+		repository.Metadata.Annotations = &map[string]string{domain.RepositoryAnnotationInstallationSeed: origin}
 	}
 	return svc.ReplaceRepository(ctx, orgId, name, repository)
 }
 
 func installationSeedAnnotationError() domain.Status {
-	return domain.StatusBadRequest(api.RepositoryAnnotationInstallationSeed + " is a server-managed annotation")
+	return domain.StatusBadRequest(domain.RepositoryAnnotationInstallationSeed + " is a server-managed annotation")
 }
 
 func (h *ServiceHandler) CreateRepository(ctx context.Context, orgId uuid.UUID, repository domain.Repository) (*domain.Repository, domain.Status) {
@@ -152,14 +151,14 @@ func (h *ServiceHandler) ReplaceRepository(ctx context.Context, orgId uuid.UUID,
 	}
 
 	existingRepo, err := h.store.Get(ctx, orgId, name)
-	if origin, marked := lo.FromPtr(repository.Metadata.Annotations)[api.RepositoryAnnotationInstallationSeed]; marked {
+	if origin, marked := lo.FromPtr(repository.Metadata.Annotations)[domain.RepositoryAnnotationInstallationSeed]; marked {
 		if err != nil {
 			if errors.Is(err, flterrors.ErrResourceNotFound) {
 				return nil, installationSeedAnnotationError()
 			}
 			return nil, common.StoreErrorToApiStatus(err, false, domain.RepositoryKind, &name)
 		}
-		storedOrigin, storedMarked := lo.FromPtr(existingRepo.Metadata.Annotations)[api.RepositoryAnnotationInstallationSeed]
+		storedOrigin, storedMarked := lo.FromPtr(existingRepo.Metadata.Annotations)[domain.RepositoryAnnotationInstallationSeed]
 		if !storedMarked || storedOrigin != origin {
 			return nil, installationSeedAnnotationError()
 		}
@@ -245,8 +244,8 @@ func (h *ServiceHandler) PatchRepository(ctx context.Context, orgId uuid.UUID, n
 		return nil, domain.StatusBadRequest(err.Error())
 	}
 
-	currentOrigin, currentMarked := lo.FromPtr(currentObj.Metadata.Annotations)[api.RepositoryAnnotationInstallationSeed]
-	newOrigin, newMarked := lo.FromPtr(newObj.Metadata.Annotations)[api.RepositoryAnnotationInstallationSeed]
+	currentOrigin, currentMarked := lo.FromPtr(currentObj.Metadata.Annotations)[domain.RepositoryAnnotationInstallationSeed]
+	newOrigin, newMarked := lo.FromPtr(newObj.Metadata.Annotations)[domain.RepositoryAnnotationInstallationSeed]
 	if newMarked != currentMarked || newOrigin != currentOrigin {
 		return nil, installationSeedAnnotationError()
 	}
