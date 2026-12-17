@@ -193,19 +193,22 @@ func TestPrintDevicesTableUpdateStage(t *testing.T) {
 	tests := []struct {
 		name, updated, reason, agentVersion, want string
 		conditionStatus                           api.ConditionStatus
+		directionSupported                        *bool
 	}{
-		{"When preparing it should show Downloading", "Updating", "Preparing", "1.4.0", "Updating (Downloading)", api.ConditionStatusTrue},
-		{"When ready it should show Staged", "Updating", "ReadyToUpdate", "1.5.0", "Updating (Staged)", api.ConditionStatusTrue},
-		{"When applying it should show Applying", "Updating", "ApplyingUpdate", "1.5.0", "Updating (Applying)", api.ConditionStatusTrue},
-		{"When a stable agent reboots it should show Rebooting", "Updating", "Rebooting", "v1.5.0", "Updating (Rebooting)", api.ConditionStatusTrue},
-		{"When a release candidate reboots it should show Rebooting", "Updating", "Rebooting", "v1.5.0-rc1", "Updating (Rebooting)", api.ConditionStatusTrue},
-		{"When an older agent reboots it should show Rebooting", "Updating", "Rebooting", "1.4.9", "Updating (Rebooting)", api.ConditionStatusTrue},
-		{"When a development agent reboots it should show Rebooting", "Updating", "Rebooting", "1.5.0-dev", "Updating (Rebooting)", api.ConditionStatusTrue},
-		{"When rollback reboots it should show Rolling back", "Updating", "RollingBack", "1.5.0", "Updating (Rolling back)", api.ConditionStatusTrue},
-		{"When the reason is unknown it should show unavailable detail", "Updating", "Other", "1.5.0", "Updating (Stage unavailable)", api.ConditionStatusTrue},
-		{"When the condition is not active it should show unavailable detail", "Updating", "Preparing", "1.5.0", "Updating (Stage unavailable)", api.ConditionStatusFalse},
-		{"When an update fails it should show no active stage", "OutOfDate", "Error", "1.5.0", "OutOfDate", api.ConditionStatusFalse},
-		{"When disconnected it should show no active stage", "Unknown", "RollingBack", "1.5.0", "Unknown", api.ConditionStatusTrue},
+		{"When preparing it should show Downloading", "Updating", "Preparing", "1.4.0", "Updating (Downloading)", api.ConditionStatusTrue, nil},
+		{"When ready it should show Staged", "Updating", "ReadyToUpdate", "1.5.0", "Updating (Staged)", api.ConditionStatusTrue, nil},
+		{"When applying it should show Applying", "Updating", "ApplyingUpdate", "1.5.0", "Updating (Applying)", api.ConditionStatusTrue, nil},
+		{"When a stable agent reports direction it should show Rebooting", "Updating", "Rebooting", "v1.5.0", "Updating (Rebooting)", api.ConditionStatusTrue, new(true)},
+		{"When a release candidate reports direction it should show Rebooting", "Updating", "Rebooting", "v1.5.0-rc1", "Updating (Rebooting)", api.ConditionStatusTrue, new(true)},
+		{"When an older agent omits direction it should show unavailable detail", "Updating", "Rebooting", "1.4.9", "Updating (Stage unavailable)", api.ConditionStatusTrue, nil},
+		{"When a development agent reports direction it should show Rebooting", "Updating", "Rebooting", "1.5.0-dev", "Updating (Rebooting)", api.ConditionStatusTrue, new(true)},
+		{"When a stable agent omits direction it should show unavailable detail", "Updating", "Rebooting", "v1.5.0", "Updating (Stage unavailable)", api.ConditionStatusTrue, nil},
+		{"When direction is false it should show unavailable detail", "Updating", "Rebooting", "v1.5.0", "Updating (Stage unavailable)", api.ConditionStatusTrue, new(false)},
+		{"When rollback reboots it should show Rolling back", "Updating", "RollingBack", "1.5.0", "Updating (Rolling back)", api.ConditionStatusTrue, nil},
+		{"When the reason is unknown it should show unavailable detail", "Updating", "Other", "1.5.0", "Updating (Stage unavailable)", api.ConditionStatusTrue, nil},
+		{"When the condition is not active it should show unavailable detail", "Updating", "Preparing", "1.5.0", "Updating (Stage unavailable)", api.ConditionStatusFalse, nil},
+		{"When an update fails it should show no active stage", "OutOfDate", "Error", "1.5.0", "OutOfDate", api.ConditionStatusFalse, nil},
+		{"When disconnected it should show no active stage", "Unknown", "RollingBack", "1.5.0", "Unknown", api.ConditionStatusTrue, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -213,7 +216,7 @@ func TestPrintDevicesTableUpdateStage(t *testing.T) {
 			info := "update failed; rollback completed"
 			device := api.Device{Metadata: api.ObjectMeta{Name: &name}, Status: &api.DeviceStatus{
 				Updated:    api.DeviceUpdatedStatus{Status: api.DeviceUpdatedStatusType(tt.updated), Info: &info},
-				SystemInfo: api.DeviceSystemInfo{AgentVersion: tt.agentVersion},
+				SystemInfo: api.DeviceSystemInfo{AgentVersion: tt.agentVersion, RebootDirectionSupported: tt.directionSupported},
 				Conditions: []api.Condition{{Type: api.ConditionTypeDeviceUpdating, Status: tt.conditionStatus, Reason: tt.reason}},
 			}}
 			var buf bytes.Buffer

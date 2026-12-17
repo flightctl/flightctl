@@ -66,11 +66,13 @@ Devices disconnected beyond the timeout are excluded from stage results, even
 if their last reported status and condition match the requested stage.
 
 `Rebooting` selects devices whose active `Updating` condition reports
-`Reason=Rebooting`, including agents running a 1.5 release candidate.
-The selector does not depend on the agent version. Older agents can report this
-reason during a rollback reboot, so `Rebooting` does not identify the reboot
-direction. To include every updating device, including those without an
-available stage, use `status.updated.status=Updating`.
+`Reason=Rebooting` and whose agent reports
+`status.systemInfo.rebootDirectionSupported=true`. This capability confirms
+that `Rebooting` means a forward update; a rollback reboot remains
+`RollingBack`. The selector does not infer capability from the agent version,
+including for release candidates. A device without confirmed capability is
+included by `Unavailable` instead. To include every updating device, use
+`status.updated.status=Updating`.
 
 ```bash
 flightctl get devices --field-selector 'status.updateStage=Staged'

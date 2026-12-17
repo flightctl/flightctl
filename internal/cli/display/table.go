@@ -330,7 +330,9 @@ func deviceUpdateStage(status *api.DeviceStatus) string {
 		case "RollingBack":
 			return "Rolling back"
 		case "Rebooting":
-			return "Rebooting"
+			if status.SystemInfo.RebootDirectionSupported != nil && *status.SystemInfo.RebootDirectionSupported {
+				return "Rebooting"
+			}
 		}
 		break
 	}
