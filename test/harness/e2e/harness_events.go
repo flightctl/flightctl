@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
@@ -15,12 +16,18 @@ func (h *Harness) RunGetEvents(args ...string) (string, error) {
 
 // GetDeviceEvents retrieves events for a device, optionally filtered by reason.
 func (h *Harness) GetDeviceEvents(deviceName string, reason *v1beta1.EventReason) ([]v1beta1.Event, error) {
+	return h.GetDeviceEventsWithContext(h.Context, deviceName, reason)
+}
+
+// GetDeviceEventsWithContext retrieves events for a device, optionally filtered
+// by reason, using the provided context so callers can bound the request lifetime.
+func (h *Harness) GetDeviceEventsWithContext(ctx context.Context, deviceName string, reason *v1beta1.EventReason) ([]v1beta1.Event, error) {
 	fieldSelector := fmt.Sprintf("involvedObject.name=%s", deviceName)
 	if reason != nil {
 		fieldSelector = fmt.Sprintf("%s,reason=%s", fieldSelector, string(*reason))
 	}
 
-	resp, err := h.Client.ListEventsWithResponse(h.Context, &v1beta1.ListEventsParams{
+	resp, err := h.Client.ListEventsWithResponse(ctx, &v1beta1.ListEventsParams{
 		FieldSelector: &fieldSelector,
 	})
 	if err != nil {

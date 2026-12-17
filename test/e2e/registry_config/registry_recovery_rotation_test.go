@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -414,15 +415,25 @@ func removeGuestImage(ctx context.Context, h *e2e.Harness, ref string) error {
 }
 
 // assertRenderedVersionStays polls the device for the whole window and fails as
-// soon as the applied rendered version leaves the baseline. Each device read is
-// bounded so a stalled request fails fast instead of outliving the window.
+// soon as the applied rendered version leaves the baseline. Reads and sleeps are
+// capped by the remaining window so the observation cannot overrun it, and a
+// read that expires with the window ends the observation cleanly while a
+// stalled read fails fast with its own error.
 func assertRenderedVersionStays(ctx context.Context, h *e2e.Harness, deviceID string, baseline int, window time.Duration) error {
 	deadline := time.Now().Add(window)
 	for {
-		readCtx, cancel := context.WithTimeout(ctx, windowReadTimeout)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil
+		}
+		readTimeout := min(windowReadTimeout, remaining)
+		readCtx, cancel := context.WithTimeout(ctx, readTimeout)
 		device, err := h.GetDeviceWithContext(readCtx, deviceID)
 		cancel()
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && readTimeout < windowReadTimeout {
+				return nil // the observation window expired mid-read
+			}
 			return fmt.Errorf("read device %s: %w", deviceID, err)
 		}
 		applied, err := e2e.GetRenderedVersion(device)
@@ -432,13 +443,14 @@ func assertRenderedVersionStays(ctx context.Context, h *e2e.Harness, deviceID st
 		if applied != baseline {
 			return fmt.Errorf("device %s rendered version is %d, want it to remain at %d", deviceID, applied, baseline)
 		}
-		if !time.Now().Before(deadline) {
+		sleep := min(util.POLLING, time.Until(deadline))
+		if sleep <= 0 {
 			return nil
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(util.POLLING):
+		case <-time.After(sleep):
 		}
 	}
 }

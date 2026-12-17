@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/test/harness/e2e"
 	"github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
@@ -158,13 +159,14 @@ var _ = Describe("Repository change recovery", Label(registryLabel, "agent"), fu
 			Expect(waitForRegistryDeviceStatus(ctx, harness, deviceID, "the invalid config to block rendering", renderBlockedByInvalidConfig(baseline))).To(Succeed())
 
 			By("Deleting the selected supplier while rendering is blocked")
-			// Observe the deletion-triggered reconciliation before asserting retention:
-			// the error, applied version and auth file are already in their expected
-			// state, so only the dependency-change event ties the checks to the deletion.
-			renders, err := harness.GetDeviceEvents(deviceID, lo.ToPtr(v1beta1.EventReasonDependencyChangeDetected))
+			// Observe the deletion-triggered fan-out before asserting retention: the
+			// error, applied version and auth file are already in their expected state,
+			// so only a new Repository dependency-change event ties the checks to the
+			// deletion rather than to unrelated dependency changes.
+			before, err := countRepositoryChangeEvents(ctx, harness, deviceID)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(harness.DeleteRepository("retain-" + testID)).To(Succeed())
-			Expect(waitForDependencyChangeRender(ctx, harness, deviceID, len(renders))).To(Succeed())
+			Expect(waitForRepositoryChangeRender(ctx, harness, deviceID, before)).To(Succeed())
 			Expect(assertRenderedVersionStays(ctx, harness, deviceID, baseline, fanoutQuietWindow)).To(Succeed())
 			Expect(harness.PathExistsOnDevice(authFile)).To(Succeed(), "the last successful credentials must be retained")
 			Expect(harness.RunningPodmanContainerIDsOnVM(rootUser, image.reference())).NotTo(BeEmpty(), "the retained workload must keep running")
@@ -332,15 +334,38 @@ func deviceApplicationNames(device *v1beta1.Device) []string {
 	return names
 }
 
-// waitForDependencyChangeRender polls until the device records another
-// dependency-change render event, tying retention checks to the
-// deletion-triggered reconciliation.
-func waitForDependencyChangeRender(ctx context.Context, h *e2e.Harness, deviceID string, before int) error {
-	return wait.PollUntilContextTimeout(ctx, util.POLLING, util.TIMEOUT, true, func(context.Context) (bool, error) {
-		events, err := h.GetDeviceEvents(deviceID, lo.ToPtr(v1beta1.EventReasonDependencyChangeDetected))
+// countRepositoryChangeEvents returns how many dependency-change events the
+// device has recorded for Repository changes.
+func countRepositoryChangeEvents(ctx context.Context, h *e2e.Harness, deviceID string) (int, error) {
+	events, err := h.GetDeviceEventsWithContext(ctx, deviceID, lo.ToPtr(v1beta1.EventReasonDependencyChangeDetected))
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, event := range events {
+		if event.Details == nil {
+			continue
+		}
+		details, err := event.Details.AsDependencyChangeDetectedDetails()
+		if err != nil {
+			continue
+		}
+		if details.ResourceKey == domain.OCIRepositoryChangeResourceKey {
+			count++
+		}
+	}
+	return count, nil
+}
+
+// waitForRepositoryChangeRender polls until the device records another
+// Repository dependency-change event, tying retention checks to the
+// deletion-triggered fan-out.
+func waitForRepositoryChangeRender(ctx context.Context, h *e2e.Harness, deviceID string, before int) error {
+	return wait.PollUntilContextTimeout(ctx, util.POLLING, util.TIMEOUT, true, func(pollCtx context.Context) (bool, error) {
+		count, err := countRepositoryChangeEvents(pollCtx, h, deviceID)
 		if err != nil {
 			return false, err
 		}
-		return len(events) > before, nil
+		return count > before, nil
 	})
 }
