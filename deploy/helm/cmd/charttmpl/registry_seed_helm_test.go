@@ -45,14 +45,16 @@ func TestRegistrySeedHelmRendering(t *testing.T) {
 	downstream := renderSeedProfile(t, "rhem-el9")
 	const seed = "registryCredentials.seed."
 	for _, tt := range []struct {
-		name       string
-		profile    string
-		openShift  bool
-		values     []string
-		ref        *config.RegistrySeedSecretRef
-		file       string
-		registries []string
-		wantError  string
+		name            string
+		profile         string
+		openShift       bool
+		values          []string
+		ref             *config.RegistrySeedSecretRef
+		file            string
+		registries      []string
+		wantError       string
+		workerNamespace string
+		broadAccess     bool
 	}{
 		{name: "When upstream defaults are used on OpenShift it should stay disabled", openShift: true},
 		{name: "When registry seed values are absent it should stay disabled", values: []string{"registryCredentials=null"}},
@@ -62,8 +64,9 @@ func TestRegistrySeedHelmRendering(t *testing.T) {
 		},
 		{
 			name: "When a cross-namespace Secret is supplied it should use that ref on OpenShift", profile: downstream, openShift: true,
-			values: []string{seed + "source.secretRef.namespace=install", seed + "source.secretRef.name=custom", seed + "source.secretRef.key=pull-auth"},
-			ref:    &config.RegistrySeedSecretRef{Namespace: "install", Name: "custom", Key: "pull-auth"},
+			values:          []string{seed + "source.secretRef.namespace=install", seed + "source.secretRef.name=custom", seed + "source.secretRef.key=pull-auth", "global.internalNamespace=worker-system"},
+			ref:             &config.RegistrySeedSecretRef{Namespace: "install", Name: "custom", Key: "pull-auth"},
+			workerNamespace: "worker-system",
 		},
 		{
 			name:   "When enabled with a Secret on Kubernetes it should use the explicit ref",
@@ -79,6 +82,10 @@ func TestRegistrySeedHelmRendering(t *testing.T) {
 		{
 			name: "When explicitly disabled it should omit acquisition config", profile: downstream, openShift: true,
 			values: []string{seed + "enabled=false", seed + "source.secretRef.namespace=install", seed + "source.secretRef.name=custom", seed + "source.secretRef.key=pull-auth"},
+		},
+		{
+			name:   "When unrelated worker Secret access is enabled it should stay independent of seeding",
+			values: []string{"worker.clusterLevelSecretAccess=true"}, broadAccess: true,
 		},
 		{
 			name: "When a file path is configured it should render the file as the worker source", profile: downstream, openShift: true,
@@ -122,7 +129,11 @@ func TestRegistrySeedHelmRendering(t *testing.T) {
 				return
 			}
 			require.NoError(t, err, "%s", output)
-			assertRegistrySeedManifests(t, string(output), tt.ref, tt.file, tt.registries)
+			workerNamespace := tt.workerNamespace
+			if workerNamespace == "" {
+				workerNamespace = "runtime"
+			}
+			assertRegistrySeedManifests(t, string(output), tt.ref, tt.file, tt.registries, workerNamespace, tt.broadAccess)
 		})
 	}
 }
@@ -142,9 +153,12 @@ func renderSeedProfile(t *testing.T, profile string) string {
 	return path
 }
 
-func assertRegistrySeedManifests(t *testing.T, output string, ref *config.RegistrySeedSecretRef, file string, registries []string) {
+func assertRegistrySeedManifests(t *testing.T, output string, ref *config.RegistrySeedSecretRef, file string, registries []string, workerNamespace string, broadAccess bool) {
 	t.Helper()
 	var apiConfig, workerConfig string
+	var roles []rbacv1.Role
+	var bindings []rbacv1.RoleBinding
+	var broadWorkerAccess bool
 	decoder := yaml.NewDecoder(strings.NewReader(output))
 	for {
 		var doc yaml.Node
@@ -160,8 +174,19 @@ func assertRegistrySeedManifests(t *testing.T, output string, ref *config.Regist
 			apiConfig = resource.Data["config.yaml"]
 		case resource.Kind == "ConfigMap" && resource.Metadata.Name == "flightctl-worker-config":
 			workerConfig = resource.Data["config.yaml"]
-		case resource.Kind == "Role" || resource.Kind == "RoleBinding":
-			require.NotContains(t, resource.Metadata.Name, "registry-seed")
+		case resource.Kind == "Role" && strings.Contains(resource.Metadata.Name, "registry-seed"):
+			var role rbacv1.Role
+			decodeKubernetesManifest(t, &doc, &role)
+			roles = append(roles, role)
+		case resource.Kind == "RoleBinding" && strings.Contains(resource.Metadata.Name, "registry-seed"):
+			var binding rbacv1.RoleBinding
+			decodeKubernetesManifest(t, &doc, &binding)
+			bindings = append(bindings, binding)
+		case resource.Kind == "ClusterRole" && resource.Metadata.Name == "flightctl-worker-runtime":
+			var role rbacv1.ClusterRole
+			decodeKubernetesManifest(t, &doc, &role)
+			require.Equal(t, []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get", "list"}}}, role.Rules)
+			broadWorkerAccess = true
 		case resource.Kind == "ClusterRole" && resource.Metadata.Name == "flightctl-api-runtime":
 			var role rbacv1.ClusterRole
 			decodeKubernetesManifest(t, &doc, &role)
@@ -170,6 +195,23 @@ func assertRegistrySeedManifests(t *testing.T, output string, ref *config.Regist
 				require.NotContains(t, rule.Resources, "*")
 			}
 		}
+	}
+
+	require.Equal(t, broadAccess, broadWorkerAccess)
+	if ref == nil {
+		require.Empty(t, roles)
+		require.Empty(t, bindings)
+	} else {
+		require.Len(t, roles, 1)
+		require.Len(t, bindings, 1)
+		role, binding := roles[0], bindings[0]
+		require.Equal(t, ref.Namespace, role.Namespace)
+		require.Equal(t, ref.Namespace, binding.Namespace)
+		require.Equal(t, []rbacv1.PolicyRule{{
+			APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{ref.Name}, Verbs: []string{"get"},
+		}}, role.Rules)
+		require.Equal(t, rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name}, binding.RoleRef)
+		require.Equal(t, []rbacv1.Subject{{Kind: "ServiceAccount", Name: "flightctl-worker", Namespace: workerNamespace}}, binding.Subjects)
 	}
 
 	require.NotEmpty(t, apiConfig)
