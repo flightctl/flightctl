@@ -238,3 +238,72 @@ func TestUpdateDeviceStatusRecognizesFirmwareSequenceConflict(t *testing.T) {
 		})
 	}
 }
+
+func TestGetDeviceStatusContractMapping(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		code    int
+		body    string
+		wantErr error
+	}{
+		{
+			name: "When the status read succeeds it should return the device",
+			code: http.StatusOK,
+			body: `{"apiVersion":"v1beta1","kind":"Device","metadata":{"name":"device"},"status":{"agentStatusVersion":7}}`,
+		},
+		{
+			name:    "When the status read is not routed it should report an unsupported contract",
+			code:    http.StatusNotFound,
+			body:    `{"code":404,"reason":"NotFound"}`,
+			wantErr: ErrStatusContractUnsupported,
+		},
+		{
+			name:    "When the status read is not allowed it should report an unsupported contract",
+			code:    http.StatusMethodNotAllowed,
+			body:    `{}`,
+			wantErr: ErrStatusContractUnsupported,
+		},
+		{
+			name:    "When the stored version is newer it should report a stale status version",
+			code:    http.StatusConflict,
+			body:    `{"code":409,"reason":"StaleStatusVersion"}`,
+			wantErr: ErrStaleStatusVersion,
+		},
+		{
+			name: "When the status read fails it should return a generic error",
+			code: http.StatusInternalServerError,
+			body: `{"code":500,"reason":"InternalServerError"}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.code)
+				_, err := w.Write([]byte(tc.body))
+				require.NoError(t, err)
+			}))
+			defer server.Close()
+			config := &baseclient.Config{Service: baseclient.Service{Server: server.URL}}
+			httpClient, err := NewFromConfig(config, log.NewPrefixLogger("test"))
+			require.NoError(t, err)
+			device, statusCode, err := NewManagement(httpClient, nil).GetDeviceStatus(context.Background(), "device")
+			require.Equal(t, tc.code, statusCode)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				require.Nil(t, device)
+				return
+			}
+			if tc.code == http.StatusOK {
+				require.NoError(t, err)
+				require.NotNil(t, device)
+				require.Equal(t, "device", *device.Metadata.Name)
+				require.NotNil(t, device.Status)
+				require.Equal(t, int64(7), *device.Status.AgentStatusVersion)
+				return
+			}
+			require.Error(t, err)
+			require.NotErrorIs(t, err, ErrStatusContractUnsupported)
+			require.NotErrorIs(t, err, ErrStaleStatusVersion)
+		})
+	}
+}

@@ -105,6 +105,27 @@ func (mr *MockManagementMockRecorder) GetCertificateSigningRequest(ctx, name any
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetCertificateSigningRequest", reflect.TypeOf((*MockManagement)(nil).GetCertificateSigningRequest), varargs...)
 }
 
+// GetDeviceStatus mocks base method.
+func (m *MockManagement) GetDeviceStatus(ctx context.Context, name string, rcb ...client.RequestEditorFn) (*v1beta1.Device, int, error) {
+	m.ctrl.T.Helper()
+	varargs := []any{ctx, name}
+	for _, a := range rcb {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "GetDeviceStatus", varargs...)
+	ret0, _ := ret[0].(*v1beta1.Device)
+	ret1, _ := ret[1].(int)
+	ret2, _ := ret[2].(error)
+	return ret0, ret1, ret2
+}
+
+// GetDeviceStatus indicates an expected call of GetDeviceStatus.
+func (mr *MockManagementMockRecorder) GetDeviceStatus(ctx, name any, rcb ...any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	varargs := append([]any{ctx, name}, rcb...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetDeviceStatus", reflect.TypeOf((*MockManagement)(nil).GetDeviceStatus), varargs...)
+}
+
 // GetFirmwarePolicy mocks base method.
 func (m *MockManagement) GetFirmwarePolicy(ctx context.Context, name string, known firmwarepolicy.Receipt, rcb ...client.RequestEditorFn) (*firmwarepolicy.View, int, error) {
 	m.ctrl.T.Helper()

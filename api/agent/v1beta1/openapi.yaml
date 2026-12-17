@@ -174,6 +174,43 @@ paths:
               schema:
                 $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Status'
   /devices/{name}/status:
+    get:
+      tags:
+        - device
+      description: Get the status of the authenticated agent's own Device, including the stored status.agentStatusVersion. The response does not include the spec, labels, or annotations.
+      operationId: getDeviceStatus
+      parameters:
+        - name: name
+          in: path
+          description: The name of the Device resource to get. Must match the authenticated agent identity.
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Device'
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Status'
+        "404":
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Status'
+        "500":
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Status'
     put:
       tags:
         - device
