@@ -242,3 +242,7 @@ const (
 	DeviceOutOfDateText          = "Device has not been updated to the latest device spec"
 	DeviceOutOfSyncWithFleetText = "Device has not yet been scheduled for update to the fleet's latest spec."
 )
+
+// MaxAgentStatusVersion is the largest status version the agent can represent
+// exactly in JSON (2^53-1).
+const MaxAgentStatusVersion int64 = (1 << 53) - 1

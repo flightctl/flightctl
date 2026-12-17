@@ -67,6 +67,12 @@ const StatusReasonFirmwareAttemptMissing = "FirmwareAttemptMissing"
 // StatusReasonFirmwareReportSequenceConflict identifies stale or conflicting firmware reports.
 const StatusReasonFirmwareReportSequenceConflict = "FirmwareReportSequenceConflict"
 
+// StatusReasonStaleStatusVersion identifies a status write whose version is not newer than the stored version.
+const StatusReasonStaleStatusVersion = "StaleStatusVersion"
+
+// StatusReasonEnrollmentHookTransitionConflict identifies an enrollment hook outcome that cannot follow the stored condition.
+const StatusReasonEnrollmentHookTransitionConflict = "EnrollmentHookTransitionConflict"
+
 func StatusConflict(message string) Status {
 	return NewFailureStatus(http.StatusConflict, http.StatusText(http.StatusConflict), message)
 }
