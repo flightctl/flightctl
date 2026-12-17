@@ -94,7 +94,7 @@ func TestFlattenedConfig(t *testing.T) {
 	require := require.New(t)
 
 	testRootDir := t.TempDir()
-	os.Setenv(TestRootDirEnvKey, testRootDir)
+	t.Setenv(TestRootDirEnvKey, testRootDir)
 	require.NoError(os.MkdirAll(filepath.Join(testRootDir, configDir, certsDir), 0700))
 	require.NoError(os.WriteFile(filepath.Join(testRootDir, configDir, certsDir, certFile), []byte(certData), 0600))
 
