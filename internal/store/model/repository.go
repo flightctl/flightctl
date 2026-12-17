@@ -145,7 +145,7 @@ func (r *Repository) HasSameSpecAs(otherResource any) bool {
 	if (r.Spec == nil && other.Spec != nil) || (r.Spec != nil && other.Spec == nil) {
 		return false
 	}
-	return reflect.DeepEqual(r.Spec.Data, other.Spec.Data)
+	return util.DeepEqualWithUnionHandling(reflect.ValueOf(&r.Spec.Data).Elem(), reflect.ValueOf(&other.Spec.Data).Elem())
 }
 
 func (r *Repository) GetStatusAsJson() ([]byte, error) {

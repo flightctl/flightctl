@@ -11266,6 +11266,7 @@ components:
         propertyName: detailType
         mapping:
           ResourceUpdated: "#/components/schemas/ResourceUpdatedDetails"
+          RepositoryChange: "#/components/schemas/RepositoryChangeDetails"
           DeviceOwnershipChanged: "#/components/schemas/DeviceOwnershipChangedDetails"
           DeviceMultipleOwnersDetected: "#/components/schemas/DeviceMultipleOwnersDetectedDetails"
           DeviceMultipleOwnersResolved: "#/components/schemas/DeviceMultipleOwnersResolvedDetails"
@@ -11287,6 +11288,7 @@ components:
           DeltaGenerationProgress: "#/components/schemas/DeltaGenerationProgressDetails"
       oneOf:
         - $ref: "#/components/schemas/ResourceUpdatedDetails"
+        - $ref: "#/components/schemas/RepositoryChangeDetails"
         - $ref: "#/components/schemas/DeviceOwnershipChangedDetails"
         - $ref: "#/components/schemas/DeviceMultipleOwnersDetectedDetails"
         - $ref: "#/components/schemas/DeviceMultipleOwnersResolvedDetails"
@@ -11331,9 +11333,7 @@ components:
 
     ResourceUpdatedDetails:
       type: object
-      required:
-        - detailType
-        - updatedFields
+      required: [detailType, updatedFields]
       properties:
         detailType:
           type: string
@@ -11342,8 +11342,7 @@ components:
         updatedFields:
           type: array
           items:
-            type: string
-            enum: [owner, labels, spec, spec.selector, spec.template, status.conditions.EnrollmentHooks, status.firmware]
+            $ref: '#/components/schemas/ResourceUpdatedDetailsUpdatedFields'
           description: List of fields that were updated in the resource.
         previousOwner:
           type: string
@@ -11355,6 +11354,38 @@ components:
           nullable: true
           x-omitempty: false
           description: The new owner (if applicable).
+    ResourceUpdatedDetailsUpdatedFields:
+      type: string
+      enum: [owner, labels, spec, spec.selector, spec.template, status.conditions.EnrollmentHooks, status.firmware]
+      x-enum-varnames: [Owner, Labels, Spec, SpecSelector, SpecTemplate, StatusConditionsEnrollmentHooks, StatusFirmware]
+    RepositoryChangeDetails:
+      description: OCI scope details for a Repository creation, specification update, or deletion. The event reason identifies the operation.
+      type: object
+      required: [detailType]
+      properties:
+        detailType:
+          type: string
+          enum: [RepositoryChange]
+          x-enum-varnames: [RepositoryChange]
+          description: The type of detail for discriminator purposes.
+        updatedFields:
+          type: array
+          x-go-type-skip-optional-pointer: true
+          items:
+            $ref: '#/components/schemas/ResourceUpdatedDetailsUpdatedFields'
+          description: List of fields that were updated in the resource, included on specification updates.
+        previousOwner:
+          type: string
+          description: The previous owner (if applicable).
+        newOwner:
+          type: string
+          description: The new owner (if applicable).
+        previousOCIScope:
+          type: string
+          description: The former OCI registry location, including any explicit port and namespace or repository path, without credentials.
+        newOCIScope:
+          type: string
+          description: The resulting OCI registry location, including any explicit port and namespace or repository path, without credentials.
     DeviceOwnershipChangedDetails:
       type: object
       required:

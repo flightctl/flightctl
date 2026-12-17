@@ -1,6 +1,8 @@
 package device
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -52,6 +54,28 @@ func applyRenderedUpdate(m *devicestore.DeviceMutation, candidate *devicestore.D
 	return next, nil
 }
 
+// setDeliveredSpecHash includes published configuration resources in the agent's failed-spec identity.
+// The stored hash remains the worker's key for skipping unchanged authored input.
+func setDeliveredSpecHash(device *domain.Device) error {
+	specHash := device.SpecHash()
+	if specHash == "" || device.Spec == nil {
+		return nil
+	}
+	resources := lo.FromPtr(device.Spec.ConfigResources)
+	if len(resources) == 0 {
+		return nil
+	}
+	data, err := json.Marshal(resources)
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(append([]byte(specHash+"\x00"), data...))
+	annotations := maps.Clone(*device.Metadata.Annotations)
+	annotations[domain.DeviceAnnotationRenderedSpecHash] = hex.EncodeToString(digest[:])
+	device.Metadata.Annotations = &annotations
+	return nil
+}
+
 func setRenderedCondition(device *domain.Device, condition domain.Condition) bool {
 	if device.Status == nil {
 		device.Status = lo.ToPtr(domain.NewDeviceStatus())
@@ -59,18 +83,32 @@ func setRenderedCondition(device *domain.Device, condition domain.Condition) boo
 	return domain.SetStatusCondition(&device.Status.Conditions, condition)
 }
 
-func renderedContentChanged(in gateInput, specHash string, fingerprints []domain.DependencySyncConfigRefStatus, capabilityRecheck bool) (bool, error) {
-	storedHash, hashExists := lo.FromPtr(in.Device.Metadata.Annotations)[domain.DeviceAnnotationRenderedSpecHash]
-	if in.Device.Version() == "" || !hashExists || storedHash != specHash {
+func shouldPublishRenderedDevice(in gateInput, specHash string, fingerprints []domain.DependencySyncConfigRefStatus, forceUpdate, capabilityRecheck, comparePayload bool) (bool, error) {
+	if forceUpdate || in.Device.Version() == "" {
 		return true, nil
 	}
-	if !capabilityRecheck && len(fingerprints) == 0 && (in.Device.Spec == nil || in.Device.Spec.Firmware == nil) {
+	// Capability events re-evaluate gates; first publication and recovery are handled above.
+	if capabilityRecheck {
+		return false, nil
+	}
+	if comparePayload {
+		return renderedPayloadChanged(in)
+	}
+	storedHash, hashExists := lo.FromPtr(in.Device.Metadata.Annotations)[domain.DeviceAnnotationRenderedSpecHash]
+	if !hashExists || storedHash != specHash {
+		return true, nil
+	}
+	if len(fingerprints) == 0 && (in.Device.Spec == nil || in.Device.Spec.Firmware == nil) {
 		return false, nil
 	}
 	if len(fingerprints) != 0 && !sameDependencyFingerprints(in.Device.Status, fingerprints) {
 		return true, nil
 	}
-	// Failure markers also record the candidate hash, so compare against the actual published payload.
+	return renderedPayloadChanged(in)
+}
+
+func renderedPayloadChanged(in gateInput) (bool, error) {
+	// The spec hash can also identify a failed render, so compare the published payload.
 	stored, err := in.StoredRendered()
 	if err != nil {
 		return false, err

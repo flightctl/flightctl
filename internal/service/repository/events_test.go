@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -10,6 +11,73 @@ import (
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRepositoryEventsPreserveOCIScopes(t *testing.T) {
+	ctx, orgID := context.Background(), uuid.New()
+	h, _, ev := newTestHandler()
+	repo := newOciRepository(t, "repo", "quay.io:5000")
+	repo.Metadata.Generation = lo.ToPtr(int64(1))
+	spec, err := repo.Spec.AsOciRepoSpec()
+	require.NoError(t, err)
+	spec.Namespace = lo.ToPtr("team")
+	auth := domain.OciAuth{}
+	require.NoError(t, auth.FromDockerAuth(domain.DockerAuth{AuthType: domain.Docker, Username: "account-sentinel", Password: "secret-sentinel"}))
+	spec.OciAuth = &auth
+	require.NoError(t, repo.Spec.FromOciRepoSpec(spec))
+
+	check := func(reason domain.EventReason, previous, next string) {
+		t.Helper()
+		require.Len(t, ev.created, 1)
+		event := ev.created[0]
+		require.Equal(t, reason, event.Reason)
+		require.NotNil(t, event.Details)
+		if previous == "" && next == "" {
+			details, err := event.Details.AsResourceUpdatedDetails()
+			require.NoError(t, err)
+			require.Equal(t, domain.ResourceUpdated, details.DetailType)
+			require.Equal(t, []domain.ResourceUpdatedDetailsUpdatedFields{domain.Labels}, details.UpdatedFields)
+		} else {
+			details, err := event.Details.AsRepositoryChangeDetails()
+			require.NoError(t, err)
+			require.Equal(t, domain.RepositoryChange, details.DetailType)
+			require.Equal(t, lo.EmptyableToPtr(previous), details.PreviousOCIScope)
+			require.Equal(t, lo.EmptyableToPtr(next), details.NewOCIScope)
+			if reason == domain.EventReasonResourceUpdated {
+				require.Contains(t, details.UpdatedFields, domain.Spec)
+			} else {
+				require.Nil(t, details.UpdatedFields)
+			}
+		}
+		data, err := json.Marshal(event)
+		require.NoError(t, err)
+		require.NotContains(t, string(data), "account-sentinel")
+		require.NotContains(t, string(data), "secret-sentinel")
+		ev.created = nil
+	}
+
+	_, status := h.CreateRepository(ctx, orgID, repo)
+	require.Equal(t, statusCreatedCode, status.Code)
+	check(domain.EventReasonResourceCreated, "", "quay.io:5000/team")
+
+	repo.Metadata.Generation = lo.ToPtr(int64(2))
+	spec.Registry, spec.Namespace, spec.Repository = "quay.io:5001", nil, lo.ToPtr("other/app")
+	require.NoError(t, repo.Spec.FromOciRepoSpec(spec))
+	_, status = h.ReplaceRepository(ctx, orgID, "repo", repo)
+	require.Equal(t, statusSuccessCode, status.Code)
+	check(domain.EventReasonResourceUpdated, "quay.io:5000/team", "quay.io:5001/other/app")
+
+	repo.Metadata.Labels = &map[string]string{"env": "test"}
+	_, status = h.ReplaceRepository(ctx, orgID, "repo", repo)
+	require.Equal(t, statusSuccessCode, status.Code)
+	check(domain.EventReasonResourceUpdated, "", "")
+
+	status = h.DeleteRepository(ctx, orgID, "repo")
+	require.Equal(t, statusSuccessCode, status.Code)
+	check(domain.EventReasonResourceDeleted, "quay.io:5001/other/app", "")
+	status = h.DeleteRepository(ctx, orgID, "repo")
+	require.Equal(t, statusSuccessCode, status.Code)
+	require.Empty(t, ev.created)
+}
 
 func TestCallbackRepositoryUpdated(t *testing.T) {
 	t.Run("When err is non-nil it should emit a failure event", func(t *testing.T) {

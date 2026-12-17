@@ -16,6 +16,7 @@ import (
 // becoming a hub every resource package must depend on for domain-specific logic.
 type Service interface {
 	CreateEvent(ctx context.Context, orgId uuid.UUID, event *domain.Event)
+	CreateEventWithRetry(ctx context.Context, orgId uuid.UUID, event *domain.Event) error
 	PersistEvent(ctx context.Context, orgId uuid.UUID, event *domain.Event) error
 	PublishEvent(ctx context.Context, orgId uuid.UUID, event *domain.Event) error
 	HandleGenericResourceDeletedEvents(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error)

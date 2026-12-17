@@ -76,6 +76,40 @@ func TestRepositoryDevicePullAccessSchema(t *testing.T) {
 	}
 }
 
+func TestRepositoryEventDetailsSchema(t *testing.T) {
+	spec, err := GetSpec()
+	require.NoError(t, err)
+	schema := spec.Components.Schemas["EventDetails"].Value
+
+	for _, tc := range []struct {
+		name  string
+		json  string
+		valid bool
+	}{
+		{"When an update is generic it should keep its JSON contract", `{"detailType":"ResourceUpdated","updatedFields":["labels"],"previousOwner":null,"newOwner":null}`, true},
+		{"When a generic update has no updatedFields it should be rejected", `{"detailType":"ResourceUpdated"}`, false},
+		{"When a Repository moves it should include scopes and update fields", `{"detailType":"RepositoryChange","updatedFields":["spec"],"previousOCIScope":"quay.io:5000/team","newOCIScope":"quay.io:5001/other/app"}`, true},
+		{"When a Repository is created it should accept an incoming scope alone", `{"detailType":"RepositoryChange","newOCIScope":"quay.io/team"}`, true},
+		{"When a Repository is deleted it should accept a former scope alone", `{"detailType":"RepositoryChange","previousOCIScope":"quay.io/team"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body map[string]any
+			require.NoError(t, json.Unmarshal([]byte(tc.json), &body))
+			err := schema.VisitJSON(body)
+			if !tc.valid {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+
+			var details EventDetails
+			require.NoError(t, json.Unmarshal([]byte(tc.json), &details))
+			_, err = details.ValueByDiscriminator()
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestSpecYAMLMatchesEmbeddedDocument(t *testing.T) {
 	require.NotEmpty(t, SpecYAML())
 	require.Equal(t, specYAML, SpecYAML())

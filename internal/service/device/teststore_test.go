@@ -534,9 +534,7 @@ func (s *fakeFleetStore) Get(ctx context.Context, orgId uuid.UUID, name string, 
 	return f, nil
 }
 
-// fakeEvents is a minimal stand-in for events.Service, recording the CreateEvent calls this
-// package's tests need to assert on. All other methods are satisfied by the embedded nil
-// interface and are not expected to be called by any test in this package.
+// fakeEvents records the events emitted by the device service.
 type fakeEvents struct {
 	events.Service
 	created []*domain.Event
@@ -544,6 +542,11 @@ type fakeEvents struct {
 
 func (f *fakeEvents) CreateEvent(ctx context.Context, orgId uuid.UUID, event *domain.Event) {
 	f.created = append(f.created, event)
+}
+
+func (f *fakeEvents) CreateEventWithRetry(ctx context.Context, orgId uuid.UUID, event *domain.Event) error {
+	f.CreateEvent(ctx, orgId, event)
+	return nil
 }
 
 func (f *fakeEvents) HandleGenericResourceDeletedEvents(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {

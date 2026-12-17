@@ -101,6 +101,8 @@ const (
 	// EventAnnotationDeltaGeneration ties a device render notification to its prepared spec.
 	EventAnnotationDeltaGeneration = "flightctl.io/delta-generation"
 
+	OCIRepositoryChangeResourceKey = "oci:repository"
+
 	EventAnnotationEnrollmentCertificateName       = "flightctl.io/enrollment-certificate-name"
 	EventAnnotationEnrollmentPolicyName            = "flightctl.io/enrollment-policy-name"
 	EventAnnotationEnrollmentPolicyResourceVersion = "flightctl.io/enrollment-policy-resource-version"

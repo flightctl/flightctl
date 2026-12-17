@@ -81,6 +81,29 @@ func normalizeRegistry(raw string) (string, error) {
 	return reference.Domain(named), nil
 }
 
+// RepositoryScopeLocation returns the authored registry and optional path for an OCI scope.
+func RepositoryScopeLocation(spec domain.OciRepoSpec) (string, error) {
+	if _, _, err := repositoryScope(spec); err != nil {
+		return "", err
+	}
+	for _, path := range []*string{spec.Namespace, spec.Repository} {
+		if path != nil && *path != "" {
+			return spec.Registry + "/" + *path, nil
+		}
+	}
+	return spec.Registry, nil
+}
+
+// RepositoryScopeEndpoint returns the normalized registry key for an authored scope.
+func RepositoryScopeEndpoint(location string) (string, error) {
+	host, path, hasPath := strings.Cut(location, "/")
+	if hasPath && path == "" {
+		return "", fmt.Errorf("invalid scope")
+	}
+	registry, _, err := repositoryScope(domain.OciRepoSpec{Registry: host, Namespace: &path})
+	return registry, err
+}
+
 func repositoryScope(spec domain.OciRepoSpec) (registry, scope string, err error) {
 	registry, err = normalizeRegistry(spec.Registry)
 	if err != nil {

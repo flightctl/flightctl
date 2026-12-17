@@ -605,6 +605,11 @@ const (
 	RepoSpecTypeOci  RepoSpecType = "oci"
 )
 
+// Defines values for RepositoryChangeDetailsDetailType.
+const (
+	RepositoryChange RepositoryChangeDetailsDetailType = "RepositoryChange"
+)
+
 // Defines values for ResourceAlertSeverityType.
 const (
 	ResourceAlertSeverityTypeCritical ResourceAlertSeverityType = "Critical"
@@ -4143,6 +4148,30 @@ type Repository struct {
 	Status *RepositoryStatus `json:"status,omitempty"`
 }
 
+// RepositoryChangeDetails OCI scope details for a Repository creation, specification update, or deletion. The event reason identifies the operation.
+type RepositoryChangeDetails struct {
+	// DetailType The type of detail for discriminator purposes.
+	DetailType RepositoryChangeDetailsDetailType `json:"detailType"`
+
+	// NewOCIScope The resulting OCI registry location, including any explicit port and namespace or repository path, without credentials.
+	NewOCIScope *string `json:"newOCIScope,omitempty"`
+
+	// NewOwner The new owner (if applicable).
+	NewOwner *string `json:"newOwner,omitempty"`
+
+	// PreviousOCIScope The former OCI registry location, including any explicit port and namespace or repository path, without credentials.
+	PreviousOCIScope *string `json:"previousOCIScope,omitempty"`
+
+	// PreviousOwner The previous owner (if applicable).
+	PreviousOwner *string `json:"previousOwner,omitempty"`
+
+	// UpdatedFields List of fields that were updated in the resource, included on specification updates.
+	UpdatedFields []ResourceUpdatedDetailsUpdatedFields `json:"updatedFields,omitempty"`
+}
+
+// RepositoryChangeDetailsDetailType The type of detail for discriminator purposes.
+type RepositoryChangeDetailsDetailType string
+
 // RepositoryList RepositoryList is a list of Repositories.
 type RepositoryList struct {
 	// ApiVersion APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources.
@@ -4303,7 +4332,7 @@ type ResourceUpdatedDetails struct {
 // ResourceUpdatedDetailsDetailType The type of detail for discriminator purposes.
 type ResourceUpdatedDetailsDetailType string
 
-// ResourceUpdatedDetailsUpdatedFields defines model for ResourceUpdatedDetails.UpdatedFields.
+// ResourceUpdatedDetailsUpdatedFields defines model for ResourceUpdatedDetailsUpdatedFields.
 type ResourceUpdatedDetailsUpdatedFields string
 
 // Rfc7662IntrospectionSpec Rfc7662IntrospectionSpec defines token introspection using RFC 7662 standard. Uses the OAuth2ProviderSpec clientId and clientSecret for authentication.
@@ -6851,6 +6880,34 @@ func (t *EventDetails) MergeResourceUpdatedDetails(v ResourceUpdatedDetails) err
 	return err
 }
 
+// AsRepositoryChangeDetails returns the union data inside the EventDetails as a RepositoryChangeDetails
+func (t EventDetails) AsRepositoryChangeDetails() (RepositoryChangeDetails, error) {
+	var body RepositoryChangeDetails
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromRepositoryChangeDetails overwrites any union data inside the EventDetails as the provided RepositoryChangeDetails
+func (t *EventDetails) FromRepositoryChangeDetails(v RepositoryChangeDetails) error {
+	v.DetailType = "RepositoryChange"
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeRepositoryChangeDetails performs a merge with any union data inside the EventDetails, using the provided RepositoryChangeDetails
+func (t *EventDetails) MergeRepositoryChangeDetails(v RepositoryChangeDetails) error {
+	v.DetailType = "RepositoryChange"
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 // AsDeviceOwnershipChangedDetails returns the union data inside the EventDetails as a DeviceOwnershipChangedDetails
 func (t EventDetails) AsDeviceOwnershipChangedDetails() (DeviceOwnershipChangedDetails, error) {
 	var body DeviceOwnershipChangedDetails
@@ -7433,6 +7490,8 @@ func (t EventDetails) ValueByDiscriminator() (interface{}, error) {
 		return t.AsPrepareDeltasDetails()
 	case "ReferencedRepositoryUpdated":
 		return t.AsReferencedRepositoryUpdatedDetails()
+	case "RepositoryChange":
+		return t.AsRepositoryChangeDetails()
 	case "ResourceSyncCompleted":
 		return t.AsResourceSyncCompletedDetails()
 	case "ResourceUpdated":

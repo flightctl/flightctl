@@ -75,6 +75,7 @@ type Service interface {
 	RestartDeviceApplication(ctx context.Context, orgId uuid.UUID, name string, appName string) (*domain.Device, domain.Status)
 	OverrideDeviceEnrollmentHook(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, domain.Status)
 	OverrideDeviceEnrollmentCredential(ctx context.Context, orgId uuid.UUID, name string, request domain.DeviceEnrollmentCredentialOverrideRequest) (*domain.Device, domain.Status)
+	RequestOCIRepositoryReconcile(ctx context.Context, orgId uuid.UUID, name string) error
 	// UpdateRenderedDevice stores a new rendered output of the device. A device with
 	// desired firmware or an outstanding firmware attempt is held instead: its rendered
 	// output is left unchanged and the returned status satisfies IsFirmwareHold.
@@ -120,8 +121,9 @@ type SpecUpdateOptions struct {
 
 // RenderedDeviceOptions constrains which render can be published.
 type RenderedDeviceOptions struct {
-	ExpectedGeneration *int64
-	CapabilityRecheck  bool
+	ExpectedGeneration     *int64
+	CapabilityRecheck      bool
+	CompareRenderedPayload bool
 }
 
 // AnnotationUpdateOptions makes an annotation update conditional on what is
