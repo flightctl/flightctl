@@ -12,6 +12,10 @@ const StatusReasonFirmwareAttemptMissing = v1beta1.StatusReasonFirmwareAttemptMi
 
 const StatusReasonFirmwareReportSequenceConflict = v1beta1.StatusReasonFirmwareReportSequenceConflict
 
+const StatusReasonStaleStatusVersion = v1beta1.StatusReasonStaleStatusVersion
+
+const StatusReasonEnrollmentHookTransitionConflict = v1beta1.StatusReasonEnrollmentHookTransitionConflict
+
 // Status constructors
 var (
 	StatusOK                      = v1beta1.StatusOK

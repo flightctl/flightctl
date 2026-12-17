@@ -218,7 +218,7 @@ paths:
               schema:
                 $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Status'
         "409":
-          description: Stale or conflicting firmware report sequence
+          description: Stale status version (StaleStatusVersion) or enrollment hook transition conflict (EnrollmentHookTransitionConflict)
           content:
             application/json:
               schema:
@@ -279,7 +279,7 @@ paths:
               schema:
                 $ref: '../../core/v1beta1/openapi.yaml#/components/schemas/Status'
         "409":
-          description: Stale or conflicting firmware report sequence
+          description: Stale status version (StaleStatusVersion) or enrollment hook transition conflict (EnrollmentHookTransitionConflict)
           content:
             application/json:
               schema:

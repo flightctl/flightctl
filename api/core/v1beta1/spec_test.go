@@ -286,3 +286,124 @@ func TestUpdateScheduleSchemaRequiresCompleteRecurringFields(t *testing.T) {
 		})
 	}
 }
+
+func TestDeviceStatusAgentStatusVersionSchema(t *testing.T) {
+	spec, err := GetSpec()
+	require.NoError(t, err)
+	deviceStatus, ok := spec.Components.Schemas["DeviceStatus"]
+	require.True(t, ok, "missing DeviceStatus schema")
+	version, ok := deviceStatus.Value.Properties["agentStatusVersion"]
+	require.True(t, ok, "DeviceStatus must define agentStatusVersion")
+	require.Equal(t, "int64", version.Value.Format)
+	require.NotNil(t, version.Value.Min)
+	require.Equal(t, float64(1), *version.Value.Min)
+	require.NotNil(t, version.Value.Max)
+	require.Equal(t, float64(MaxAgentStatusVersion), *version.Value.Max)
+	require.NotContains(t, deviceStatus.Value.Required, "agentStatusVersion")
+
+	tests := []struct {
+		name  string
+		value any
+		valid bool
+	}{
+		{name: "When the version is one it should accept it", value: 1, valid: true},
+		{name: "When the version is the maximum it should accept it", value: MaxAgentStatusVersion, valid: true},
+		{name: "When the version is zero it should reject it", value: 0},
+		{name: "When the version is negative it should reject it", value: -1},
+		{name: "When the version exceeds the maximum it should reject it", value: MaxAgentStatusVersion + 1},
+		{name: "When the version is a string it should reject it", value: "1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := version.Value.VisitJSON(tt.value)
+			if tt.valid {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
+}
+
+func TestDeviceEnrollmentHooksOutcomeSchema(t *testing.T) {
+	spec, err := GetSpec()
+	require.NoError(t, err)
+	hooks, ok := spec.Components.Schemas["DeviceEnrollmentHooksStatus"]
+	require.True(t, ok, "missing DeviceEnrollmentHooksStatus schema")
+	outcomeRef, ok := hooks.Value.Properties["outcome"]
+	require.True(t, ok, "DeviceEnrollmentHooksStatus must define outcome")
+	require.Contains(t, outcomeRef.Ref, "EnrollmentHookOutcome")
+
+	require.NotContains(t, hooks.Value.Required, "outcome", "outcome must stay optional for snapshot-only statuses")
+
+	outcome, ok := spec.Components.Schemas["EnrollmentHookOutcome"]
+	require.True(t, ok, "missing EnrollmentHookOutcome schema")
+	require.ElementsMatch(t, []string{"status", "observedAt"}, outcome.Value.Required)
+	require.ElementsMatch(t, []any{"Succeeded", "Continued", "Failed"}, outcome.Value.Properties["status"].Value.Enum)
+	require.Equal(t, "date-time", outcome.Value.Properties["observedAt"].Value.Format)
+
+	require.Equal(t, EnrollmentHookOutcomeStatus("Succeeded"), EnrollmentHookOutcomeStatusSucceeded)
+	require.Equal(t, EnrollmentHookOutcomeStatus("Continued"), EnrollmentHookOutcomeStatusContinued)
+	require.Equal(t, EnrollmentHookOutcomeStatus("Failed"), EnrollmentHookOutcomeStatusFailed)
+
+	tests := []struct {
+		name    string
+		payload map[string]any
+		valid   bool
+	}{
+		{
+			name:    "When the status is Succeeded it should accept the outcome",
+			payload: map[string]any{"status": "Succeeded", "observedAt": "2026-12-17T12:00:00Z"},
+			valid:   true,
+		},
+		{
+			name:    "When the status is Continued it should accept the outcome",
+			payload: map[string]any{"status": "Continued", "observedAt": "2026-12-17T12:00:00Z"},
+			valid:   true,
+		},
+		{
+			name:    "When the status is Failed with a message it should accept the outcome",
+			payload: map[string]any{"status": "Failed", "message": "hook returned 500", "observedAt": "2026-12-17T12:00:00Z"},
+			valid:   true,
+		},
+		{
+			name:    "When the status is unknown it should reject the outcome",
+			payload: map[string]any{"status": "Pending", "observedAt": "2026-12-17T12:00:00Z"},
+		},
+		{
+			name:    "When the status is missing it should reject the outcome",
+			payload: map[string]any{"observedAt": "2026-12-17T12:00:00Z"},
+		},
+		{
+			name:    "When the observed time is missing it should reject the outcome",
+			payload: map[string]any{"status": "Succeeded"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := outcome.Value.VisitJSON(tt.payload)
+			if tt.valid {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
+}
+
+func TestDeviceStatusConflictDescriptions(t *testing.T) {
+	spec, err := GetSpec()
+	require.NoError(t, err)
+	route := spec.Paths.Find("/devices/{name}/status")
+	require.NotNil(t, route, "missing device status path")
+	putConflict := route.Put.Responses.Status(409)
+	require.NotNil(t, putConflict, "PUT must define a 409 response")
+	require.NotNil(t, putConflict.Value.Description, "PUT must describe the 409 response")
+	require.Contains(t, *putConflict.Value.Description, "StaleStatusVersion")
+	require.Contains(t, *putConflict.Value.Description, "EnrollmentHookTransitionConflict")
+	patchConflict := route.Patch.Responses.Status(409)
+	require.NotNil(t, patchConflict, "PATCH must define a 409 response")
+	require.NotNil(t, patchConflict.Value.Description, "PATCH must describe the 409 response")
+	require.Contains(t, *patchConflict.Value.Description, "StaleStatusVersion")
+	require.Contains(t, *patchConflict.Value.Description, "EnrollmentHookTransitionConflict")
+}
