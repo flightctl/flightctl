@@ -96,6 +96,7 @@ type DeviceRenderLogic struct {
 	helmRenderer            helmImageRenderer
 	deltaLookup             generationLookup
 	registrySnapshotFactory registryconfig.SnapshotFactory
+	deviceEndpoints         deviceEndpointRecorder
 }
 
 type helmImageRenderer interface {
@@ -234,6 +235,8 @@ func (t *DeviceRenderLogic) WithVmConverter(fn VmConverterFn) *DeviceRenderLogic
 // DeviceRenderLogic itself contains only startup-owned dependencies and can
 // safely be shared by concurrent event handlers.
 type deviceRenderState struct {
+	endpointAttempt             uuid.UUID
+	endpointDiscoveryIncomplete bool
 	*DeviceRenderLogic
 	log             logrus.FieldLogger
 	orgId           uuid.UUID
@@ -426,6 +429,9 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		spec = &specCopy
 	}
 
+	if err := t.seedRegistryEndpoints(ctx, spec); err != nil {
+		return err
+	}
 	rendered, renderErr := t.renderSpec(ctx, spec)
 	if errors.Is(renderErr, errIgnitionConversion) {
 		return t.setErrorStatus(ctx, renderErr)
