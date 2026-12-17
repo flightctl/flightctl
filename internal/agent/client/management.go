@@ -68,6 +68,9 @@ func (m *management) UpdateDeviceStatus(ctx context.Context, name string, device
 	if resp.JSON409 != nil && resp.JSON409.Reason == v1beta1.StatusReasonFirmwareReportSequenceConflict {
 		return ErrFirmwareReportSequenceConflict
 	}
+	if resp.JSON409 != nil && resp.JSON409.Reason == v1beta1.StatusReasonStaleStatusVersion {
+		return ErrStaleStatusVersion
+	}
 	if resp.StatusCode() != http.StatusOK {
 		if resp.JSON400 != nil && resp.JSON400.Message != "" {
 			return fmt.Errorf("update device status failed: %s: %s", resp.Status(), resp.JSON400.Message)

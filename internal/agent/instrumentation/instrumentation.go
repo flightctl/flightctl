@@ -40,7 +40,11 @@ func NewMetricsServer(l *log.PrefixLogger, cfg *agent_config.Config) *metricsSer
 	mgmtCertCollector := agentmetrics.NewMgmtCertCollector(l)
 	cfg.SetManagementCertMetricsCallback(mgmtCertCollector.Observe)
 
-	ms.srv = instmetrics.NewMetricsServer(l, rpcCollector, mgmtCertCollector)
+	// Built-in status version collector + config callback (observer for the status manager).
+	statusVersionCollector := agentmetrics.NewStatusVersionCollector()
+	cfg.SetStatusVersionMetricsCallback(statusVersionCollector.Observe)
+
+	ms.srv = instmetrics.NewMetricsServer(l, rpcCollector, mgmtCertCollector, statusVersionCollector)
 	return ms
 }
 

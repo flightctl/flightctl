@@ -307,3 +307,34 @@ func TestGetDeviceStatusContractMapping(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateDeviceStatusRecognizesStaleStatusVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reason string
+		stale  bool
+	}{
+		{name: "When the reason is a stale status version it should report a stale version", reason: api.StatusReasonStaleStatusVersion, stale: true},
+		{name: "When the reason is another conflict it should not report a stale version", reason: "Conflict"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				_, err := fmt.Fprintf(w, `{"code":409,"reason":%q}`, tc.reason)
+				require.NoError(t, err)
+			}))
+			defer server.Close()
+			config := &baseclient.Config{Service: baseclient.Service{Server: server.URL}}
+			httpClient, err := NewFromConfig(config, log.NewPrefixLogger("test"))
+			require.NoError(t, err)
+			err = NewManagement(httpClient, nil).UpdateDeviceStatus(context.Background(), "device", api.Device{})
+			require.Error(t, err)
+			if tc.stale {
+				require.ErrorIs(t, err, ErrStaleStatusVersion)
+				return
+			}
+			require.NotErrorIs(t, err, ErrStaleStatusVersion)
+		})
+	}
+}

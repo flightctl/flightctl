@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	MaxMessageLength    = 250
-	statusUpdateTimeout = 60 * time.Second
+	MaxMessageLength      = 250
+	statusUpdateTimeout   = 60 * time.Second
+	maxStatusPushAttempts = 3
 )
 
 // ErrFirmwareReportUnavailable omits firmware from status writes while collection retries.
@@ -80,6 +81,8 @@ type StatusManager struct {
 	acknowledgedFirmware    *v1beta1.FirmwareStatus
 	omitFirmware            bool
 	recoverFirmwareSequence bool
+	versionState            *VersionState
+	observeStatusVersion    func(int64)
 
 	log *log.PrefixLogger
 }
@@ -92,6 +95,20 @@ type ManagerOption func(*StatusManager)
 func WithCriticalCh(ch chan struct{}) ManagerOption {
 	return func(m *StatusManager) {
 		m.criticalCh = ch
+	}
+}
+
+// WithStatusVersionState injects the persisted status version range state.
+func WithStatusVersionState(state *VersionState) ManagerOption {
+	return func(m *StatusManager) {
+		m.versionState = state
+	}
+}
+
+// WithStatusVersionObserver records the status version accepted by the server.
+func WithStatusVersionObserver(observe func(int64)) ManagerOption {
+	return func(m *StatusManager) {
+		m.observeStatusVersion = observe
 	}
 }
 
@@ -261,9 +278,11 @@ func (m *StatusManager) update(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, statusUpdateTimeout)
 	defer cancel()
-	err := m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
+
+	attempts := 0
+	device, version, err := m.pushStatus(ctx, device, &attempts)
 	if device.Status.Firmware != nil && (errors.Is(err, client.ErrFirmwareReportSequenceConflict) ||
-		errors.Is(err, client.ErrFirmwareAttemptMissing)) {
+		errors.Is(err, client.ErrFirmwareAttemptMissing)) && attempts < maxStatusPushAttempts {
 		missingAttempt := errors.Is(err, client.ErrFirmwareAttemptMissing)
 		m.recoverFirmwareSequence = !missingAttempt
 		m.omitFirmware = true
@@ -271,7 +290,7 @@ func (m *StatusManager) update(ctx context.Context) error {
 		status := *device.Status
 		status.Firmware = nil
 		device.Status = &status
-		err = m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
+		device, version, err = m.pushStatus(ctx, device, &attempts)
 		if missingAttempt {
 			m.clearEligibilityWithoutAttempt(ctx, report)
 		}
@@ -287,7 +306,69 @@ func (m *StatusManager) update(ctx context.Context) error {
 	}
 	m.lastStatus = st
 	m.acknowledgedFirmware = st.Firmware
+	m.device.Status.AgentStatusVersion = nil
+	if version > 0 {
+		m.device.Status.AgentStatusVersion = &version
+	}
 	return nil
+}
+
+// pushStatus sends one full status write with the next agent status version.
+// A stale-version conflict re-reads the stored version and retries, bounded by
+// maxStatusPushAttempts for the whole sync. A server without the status
+// contract receives a legacy write without a version.
+func (m *StatusManager) pushStatus(ctx context.Context, device v1beta1.Device, attempts *int) (v1beta1.Device, int64, error) {
+	if m.versionState == nil {
+		(*attempts)++
+		return device, 0, m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
+	}
+	for {
+		version, err := m.versionState.Next(ctx, m.readStoredStatusVersion)
+		if errors.Is(err, client.ErrStatusContractUnsupported) {
+			m.log.Debugf("Status read is unsupported by the server; writing status without an agent status version")
+			status := *device.Status
+			status.AgentStatusVersion = nil
+			device.Status = &status
+			(*attempts)++
+			return device, 0, m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
+		}
+		if err != nil {
+			return device, 0, fmt.Errorf("reserve agent status version: %w", err)
+		}
+
+		status := *device.Status
+		status.AgentStatusVersion = &version
+		device.Status = &status
+
+		(*attempts)++
+		err = m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
+		if err == nil {
+			if persistErr := m.versionState.Persist(); persistErr != nil {
+				m.log.Warnf("Failed to persist agent status version: %v", persistErr)
+			}
+			if m.observeStatusVersion != nil {
+				m.observeStatusVersion(version)
+			}
+			return device, version, nil
+		}
+		if !errors.Is(err, client.ErrStaleStatusVersion) || *attempts >= maxStatusPushAttempts {
+			return device, 0, err
+		}
+		m.versionState.ForceReserve()
+	}
+}
+
+// readStoredStatusVersion reads the last accepted status version. The status
+// endpoint, not the rendered endpoint, is the source of truth for the version.
+func (m *StatusManager) readStoredStatusVersion(ctx context.Context) (int64, error) {
+	device, _, err := m.managementClient.GetDeviceStatus(ctx, m.deviceName)
+	if err != nil {
+		return 0, err
+	}
+	if device == nil || device.Status == nil || device.Status.AgentStatusVersion == nil {
+		return 0, nil
+	}
+	return *device.Status.AgentStatusVersion, nil
 }
 
 func (m *StatusManager) Sync(ctx context.Context) error {
