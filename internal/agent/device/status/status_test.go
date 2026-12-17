@@ -7,12 +7,169 @@ import (
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/client"
+	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
+	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	agentclient "github.com/flightctl/flightctl/internal/api/client/agent"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
+
+func newVersionedManager(t *testing.T, management client.Management, observed *[]int64) *StatusManager {
+	t.Helper()
+	state := NewVersionState(fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
+	return NewManager("device", log.NewPrefixLogger("test"),
+		WithStatusVersionState(state),
+		WithStatusVersionObserver(func(version int64) {
+			*observed = append(*observed, version)
+		}),
+	)
+}
+
+func storedDeviceStatus(version int64) *v1beta1.Device {
+	return &v1beta1.Device{Status: &v1beta1.DeviceStatus{AgentStatusVersion: lo.ToPtr(version)}}
+}
+
+func TestSyncWritesAgentStatusVersion(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	management := client.NewMockManagement(ctrl)
+	exporter := NewMockExporter(ctrl)
+	observed := []int64{}
+	manager := newVersionedManager(t, management, &observed)
+	manager.SetClient(management)
+	manager.RegisterStatusExporter(exporter)
+
+	exporter.EXPECT().Status(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, s *v1beta1.DeviceStatus, _ ...CollectorOpt) error {
+			s.Os.Image = "image"
+			return nil
+		}).Times(2)
+	management.EXPECT().GetDeviceStatus(gomock.Any(), "device").Return(storedDeviceStatus(100), 200, nil)
+	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
+			require.Equal(t, lo.ToPtr(int64(4294967297)), d.Status.AgentStatusVersion)
+			return nil
+		})
+
+	require.NoError(t, manager.Sync(context.Background()))
+	require.Equal(t, []int64{4294967297}, observed)
+	require.Equal(t, lo.ToPtr(int64(4294967297)), manager.Get(context.Background()).AgentStatusVersion)
+
+	// An unchanged status keeps the accepted version and does not write again.
+	require.NoError(t, manager.Sync(context.Background()))
+	require.Equal(t, []int64{4294967297}, observed)
+}
+
+func TestSyncRetriesStaleStatusVersion(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	management := client.NewMockManagement(ctrl)
+	exporter := NewMockExporter(ctrl)
+	observed := []int64{}
+	manager := newVersionedManager(t, management, &observed)
+	manager.SetClient(management)
+	manager.RegisterStatusExporter(exporter)
+
+	exporter.EXPECT().Status(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, s *v1beta1.DeviceStatus, _ ...CollectorOpt) error {
+			s.Os.Image = "image"
+			return nil
+		})
+	gomock.InOrder(
+		management.EXPECT().GetDeviceStatus(gomock.Any(), "device").Return(storedDeviceStatus(100), 200, nil),
+		management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
+			func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
+				require.Equal(t, lo.ToPtr(int64(4294967297)), d.Status.AgentStatusVersion)
+				return client.ErrStaleStatusVersion
+			}),
+		management.EXPECT().GetDeviceStatus(gomock.Any(), "device").Return(storedDeviceStatus(4294967300), 200, nil),
+		management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
+			func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
+				require.Equal(t, lo.ToPtr(int64(8589934593)), d.Status.AgentStatusVersion)
+				return nil
+			}),
+	)
+
+	require.NoError(t, manager.Sync(context.Background()))
+	require.Equal(t, []int64{8589934593}, observed, "a rejected version must not be observed")
+}
+
+func TestSyncBoundsStaleStatusVersionRetries(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	management := client.NewMockManagement(ctrl)
+	exporter := NewMockExporter(ctrl)
+	observed := []int64{}
+	manager := newVersionedManager(t, management, &observed)
+	manager.SetClient(management)
+	manager.RegisterStatusExporter(exporter)
+
+	exporter.EXPECT().Status(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, s *v1beta1.DeviceStatus, _ ...CollectorOpt) error {
+			s.Os.Image = "image"
+			return nil
+		})
+	versions := []int64{}
+	management.EXPECT().GetDeviceStatus(gomock.Any(), "device").Return(storedDeviceStatus(100), 200, nil).Times(3)
+	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
+			versions = append(versions, *d.Status.AgentStatusVersion)
+			return client.ErrStaleStatusVersion
+		}).Times(3)
+
+	err := manager.Sync(context.Background())
+	require.ErrorIs(t, err, deviceerrors.ErrFailedToPushStatus)
+	require.ErrorIs(t, err, client.ErrStaleStatusVersion)
+	require.Equal(t, []int64{4294967297, 8589934593, 12884901889}, versions)
+	require.Empty(t, observed)
+}
+
+func TestSyncFallsBackToLegacyStatusWrite(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	management := client.NewMockManagement(ctrl)
+	exporter := NewMockExporter(ctrl)
+	observed := []int64{}
+	manager := newVersionedManager(t, management, &observed)
+	manager.SetClient(management)
+	manager.RegisterStatusExporter(exporter)
+
+	exporter.EXPECT().Status(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, s *v1beta1.DeviceStatus, _ ...CollectorOpt) error {
+			s.Os.Image = "image"
+			return nil
+		})
+	management.EXPECT().GetDeviceStatus(gomock.Any(), "device").Return(nil, 404, client.ErrStatusContractUnsupported)
+	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
+			require.Nil(t, d.Status.AgentStatusVersion)
+			return nil
+		})
+
+	require.NoError(t, manager.Sync(context.Background()))
+	require.Empty(t, observed)
+	require.Nil(t, manager.Get(context.Background()).AgentStatusVersion)
+}
+
+func TestSyncStatusReadFailureDoesNotFallBack(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	management := client.NewMockManagement(ctrl)
+	exporter := NewMockExporter(ctrl)
+	observed := []int64{}
+	manager := newVersionedManager(t, management, &observed)
+	manager.SetClient(management)
+	manager.RegisterStatusExporter(exporter)
+
+	exporter.EXPECT().Status(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, s *v1beta1.DeviceStatus, _ ...CollectorOpt) error {
+			s.Os.Image = "image"
+			return nil
+		})
+	management.EXPECT().GetDeviceStatus(gomock.Any(), "device").Return(nil, 500, errors.New("server unavailable"))
+
+	err := manager.Sync(context.Background())
+	require.ErrorIs(t, err, deviceerrors.ErrFailedToPushStatus)
+	require.NotErrorIs(t, err, client.ErrStatusContractUnsupported)
+	require.Empty(t, observed)
+}
 
 // TestInvalidateLastStatus_CausesNextSyncToPush verifies that when InvalidateLastStatus is called,
 // the next Sync pushes status again (UpdateDeviceStatus called twice total). We call InvalidateLastStatus

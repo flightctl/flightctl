@@ -286,6 +286,8 @@ func (a *Agent) Run(ctx context.Context) error {
 		deviceName,
 		a.log,
 		status.WithCriticalCh(criticalCh),
+		status.WithStatusVersionState(status.NewVersionState(rootReadWriter, a.config.DataDir)),
+		status.WithStatusVersionObserver(a.config.GetStatusVersionMetricsCallback()),
 	)
 
 	// create resource manager with injected notifier
