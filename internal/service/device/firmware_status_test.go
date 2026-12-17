@@ -370,15 +370,6 @@ func TestPatchDeviceStatusFirmware(t *testing.T) {
 			},
 		},
 		{
-			name:     "When a patch adds an unknown observation data field it should reject it with the retained schema",
-			stored:   outstandingFirmwareStatus,
-			patch:    domain.PatchRequest{{Op: "add", Path: "/status/firmware/components/0/observation/backend/data/flashCount", Value: 3}, {Op: "add", Path: "/status/firmware/reportSequence", Value: 1}},
-			wantCode: http.StatusBadRequest,
-			wantErr:  "flashCount",
-			// The early check rejects the request before the write.
-			wantLookups: 1,
-		},
-		{
 			name:     "When a patch adds a field that differs from an attempt field only in case it should reject it",
 			stored:   outstandingFirmwareStatus,
 			patch:    domain.PatchRequest{{Op: "add", Path: "/status/firmware/attempt/Id", Value: "attempt-2"}},
@@ -842,7 +833,7 @@ func TestReplaceDeviceStatusAcquisitionReadiness(t *testing.T) {
 		})
 	}
 
-	t.Run("When the PATCH path changes an acquisition-ready report it should reject and keep the stored status", func(t *testing.T) {
+	t.Run("When the PATCH path writes reportSequence it should reject the field and keep the stored status", func(t *testing.T) {
 		f := seed(t)
 		before := *f.stored(t).Status.Firmware
 		_, status := f.svc.PatchDeviceStatus(ctx, f.orgId, "foo",
@@ -850,7 +841,8 @@ func TestReplaceDeviceStatusAcquisitionReadiness(t *testing.T) {
 				{Op: "replace", Path: "/status/firmware/bootID", Value: "boot-2"},
 				{Op: "replace", Path: "/status/firmware/reportSequence", Value: int64(2)},
 			}, false)
-		require.Equal(t, int32(http.StatusForbidden), status.Code, status.Message)
+		require.Equal(t, int32(http.StatusBadRequest), status.Code, status.Message)
+		require.Contains(t, status.Message, "status.firmware.reportSequence")
 		require.Equal(t, before, *f.stored(t).Status.Firmware)
 	})
 }

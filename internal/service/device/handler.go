@@ -704,7 +704,7 @@ func applyEnrollmentHookOutcome(current *domain.Device, outcome *domain.Enrollme
 		}
 		return nil, errEnrollmentHookTransitionConflict
 	}
-	if condition.Status != domain.ConditionStatusFalse || condition.Reason != domain.EnrollmentHooksReasonPending {
+	if !pendingEnrollmentHookGate(condition) {
 		return nil, errEnrollmentHookTransitionConflict
 	}
 	next := domain.Condition{
@@ -723,6 +723,10 @@ func applyEnrollmentHookOutcome(current *domain.Device, outcome *domain.Enrollme
 	}
 	domain.SetStatusCondition(&serviceConditions, next)
 	return serviceConditions, nil
+}
+
+func pendingEnrollmentHookGate(condition *domain.Condition) bool {
+	return condition != nil && condition.Status == domain.ConditionStatusFalse && condition.Reason == domain.EnrollmentHooksReasonPending
 }
 
 func serviceOwnedEnrollmentHookState(condition *domain.Condition) bool {
@@ -944,6 +948,7 @@ func (h *DeviceServiceHandler) PatchDeviceStatus(ctx context.Context, orgId uuid
 	}
 
 	var callbackStatus domain.Status
+	hookAdapterApplied := false
 	result, before, _, err := h.deviceStore.Mutate(ctx, orgId, name, currentObj, func(m *devicestore.DeviceMutation) error {
 		if err := m.RequireExisting(); err != nil {
 			return err
@@ -951,7 +956,7 @@ func (h *DeviceServiceHandler) PatchDeviceStatus(ctx context.Context, orgId uuid
 		if err := rejectDecommissionedDevice(m.Device); err != nil {
 			return err
 		}
-		patched, err := applyDeviceStatusPatch(ctx, m.Device, patch, name, refreshLastSeen)
+		patched, adapterApplied, err := applyDeviceStatusPatch(ctx, m.Device, patch, name, refreshLastSeen)
 		if err != nil {
 			callbackStatus = firmwareStatusWriteError(err)
 			return err
@@ -960,6 +965,7 @@ func (h *DeviceServiceHandler) PatchDeviceStatus(ctx context.Context, orgId uuid
 			callbackStatus = status
 			return common.ApiStatusToErr(status)
 		}
+		hookAdapterApplied = adapterApplied
 		m.Device.Status = patched.Status
 		_ = common.UpdateServiceSideStatus(ctx, orgId, m.Device, h.fleetStore, h.log)
 		return nil
@@ -968,25 +974,30 @@ func (h *DeviceServiceHandler) PatchDeviceStatus(ctx context.Context, orgId uuid
 	if err != nil && callbackStatus.Code != 0 {
 		return result, callbackStatus
 	}
+	if err == nil && hookAdapterApplied {
+		h.log.Debugf("device %s/%s status patch applied the enrollment hook outcome adapter", orgId, name)
+		observeAgentStatusWrite(agentStatusWriteResultAccepted, agentStatusWriteReasonLegacyStatusPatch)
+	}
 	return result, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 }
 
 func (h *DeviceServiceHandler) validateDeviceStatusPatch(ctx context.Context, current *domain.Device, patch domain.PatchRequest, name string, refreshLastSeen bool) domain.Status {
-	patched, err := applyDeviceStatusPatch(ctx, current, patch, name, refreshLastSeen)
+	patched, _, err := applyDeviceStatusPatch(ctx, current, patch, name, refreshLastSeen)
 	if err != nil {
 		return firmwareStatusWriteError(err)
 	}
 	return h.validateChangedFirmwareStatus(ctx, storedFirmwareStatus(current), storedFirmwareStatus(patched))
 }
 
-func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch domain.PatchRequest, name string, refreshLastSeen bool) (*domain.Device, error) {
+func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch domain.PatchRequest, name string, refreshLastSeen bool) (*domain.Device, bool, error) {
 	firmwareOutcome, err := firmware.ClassifyFirmwareStatusPatch(current, patch)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	now := time.Now()
 	patched := &domain.Device{}
 	if err := common.ApplyJSONPatch(ctx, current, patched, patch, "/devices/"+name); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if current.Status != nil && patched.Status != nil {
 		// Status.LastSeen is tagged json:"-" and does not survive the JSON
@@ -996,25 +1007,25 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 		// patches stamp the current time like a full status update does;
 		// everything else keeps the stored value.
 		if refreshLastSeen {
-			patched.Status.LastSeen = lo.ToPtr(time.Now())
+			patched.Status.LastSeen = lo.ToPtr(now)
 		} else {
 			patched.Status.LastSeen = current.Status.LastSeen
 		}
 	}
 	if errs := validateDeviceStatus(patched); len(errs) > 0 {
-		return nil, errors.Join(errs...)
+		return nil, false, errors.Join(errs...)
 	}
 	if errs := patched.Validate(); len(errs) > 0 {
-		return nil, errors.Join(errs...)
+		return nil, false, errors.Join(errs...)
 	}
 	if !reflect.DeepEqual(patched.Metadata, current.Metadata) {
-		return nil, errors.New("metadata is immutable")
+		return nil, false, errors.New("metadata is immutable")
 	}
 	if current.ApiVersion != patched.ApiVersion {
-		return nil, errors.New("apiVersion is immutable")
+		return nil, false, errors.New("apiVersion is immutable")
 	}
 	if current.Kind != patched.Kind {
-		return nil, errors.New("kind is immutable")
+		return nil, false, errors.New("kind is immutable")
 	}
 	// Compare specs semantically rather than byte-wise: ApplyJSONPatch round-trips the
 	// whole device through JSON, and generated union types keep their payload as
@@ -1022,26 +1033,28 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 	// HTML escaping) would make reflect.DeepEqual report a spurious mutation.
 	if (current.Spec == nil) != (patched.Spec == nil) ||
 		!domain.DeviceSpecsAreEqual(lo.FromPtr(current.Spec), lo.FromPtr(patched.Spec)) {
-		return nil, errors.New("spec is immutable")
+		return nil, false, errors.New("spec is immutable")
 	}
-	// EnrollmentHooks is service-owned and must not be changed through generic status patches.
-	if err := rejectEnrollmentHooksChangeViaStatusPatch(current, patched); err != nil {
-		return nil, err
+	// EnrollmentHooks is service-owned; an agent's allowed transition is applied
+	// through the same outcome method as the full status write.
+	adapterApplied, err := applyEnrollmentHookStatusPatch(current, patched, now)
+	if err != nil {
+		return nil, false, err
 	}
 	// The enrollment credential projection and its revocation condition are service-owned.
 	if err := preserveEnrollmentCredentialStatusOnPatch(current, patched, patch, refreshLastSeen); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := applyFirmwareStatusPatchOutcome(firmwareOutcome, storedFirmwareStatus(current), patched, patch); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !refreshLastSeen && reportsAcquisitionReady(storedFirmwareStatus(patched)) &&
 		!firmware.FirmwareStatusEqual(storedFirmwareStatus(current), storedFirmwareStatus(patched)) {
-		return nil, errFirmwareReadinessNotReportedByDevice
+		return nil, false, errFirmwareReadinessNotReportedByDevice
 	}
 	common.NilOutManagedObjectMetaProperties(&patched.Metadata)
 	patched.Metadata.ResourceVersion = nil
-	return patched, nil
+	return patched, adapterApplied, nil
 }
 
 // applyFirmwareStatusPatchOutcome keeps the stored firmware status when a
@@ -1117,21 +1130,79 @@ func firmwareAttemptOnlyPatch(patch domain.PatchRequest) bool {
 	return found
 }
 
-func rejectEnrollmentHooksChangeViaStatusPatch(current, patched *domain.Device) error {
-	var before, after *domain.Condition
-	if current != nil && current.Status != nil {
-		before = domain.FindStatusCondition(current.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
-	}
-	if patched != nil && patched.Status != nil {
-		after = domain.FindStatusCondition(patched.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
-	}
+var errEnrollmentHooksStatusPatch = errors.New("EnrollmentHooks condition cannot be modified via status patch; use the dedicated enrollment hook override endpoint")
+
+// applyEnrollmentHookStatusPatch converts the condition transition a 1.4 agent
+// reports into the typed outcome the full status write uses. It reports whether
+// the adapter applied an outcome.
+func applyEnrollmentHookStatusPatch(current, patched *domain.Device, observedAt time.Time) (bool, error) {
+	before := enrollmentHooksConditionOf(current)
+	after := enrollmentHooksConditionOf(patched)
 	if reflect.DeepEqual(before, after) {
+		return false, nil
+	}
+	outcome := enrollmentHookPatchOutcome(after, observedAt)
+	if outcome == nil || !pendingEnrollmentHookGate(before) {
+		return false, errEnrollmentHooksStatusPatch
+	}
+	serviceConditions, err := applyEnrollmentHookOutcome(current, outcome)
+	if err != nil {
+		return false, errEnrollmentHooksStatusPatch
+	}
+	condition := domain.FindStatusCondition(serviceConditions, domain.ConditionTypeDeviceEnrollmentHooks)
+	if condition == nil {
+		return false, errEnrollmentHooksStatusPatch
+	}
+	replaceStatusCondition(&patched.Status.Conditions, *condition)
+	if patched.Status.EnrollmentHooks == nil {
+		patched.Status.EnrollmentHooks = &domain.DeviceEnrollmentHooksStatus{}
+	}
+	if patched.Status.EnrollmentHooks.Snapshot == nil && current.Status != nil && current.Status.EnrollmentHooks != nil {
+		patched.Status.EnrollmentHooks.Snapshot = current.Status.EnrollmentHooks.Snapshot
+	}
+	patched.Status.EnrollmentHooks.Outcome = outcome
+	return true, nil
+}
+
+func enrollmentHooksConditionOf(device *domain.Device) *domain.Condition {
+	if device == nil || device.Status == nil {
 		return nil
 	}
-	if allowedAgentEnrollmentHooksOutcome(before, after) {
+	return domain.FindStatusCondition(device.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
+}
+
+// enrollmentHookPatchOutcome maps the terminal condition a 1.4 patch reports to
+// the typed outcome. A non-terminal or unknown condition has no mapping.
+func enrollmentHookPatchOutcome(condition *domain.Condition, observedAt time.Time) *domain.EnrollmentHookOutcome {
+	if condition == nil {
 		return nil
 	}
-	return errors.New("EnrollmentHooks condition cannot be modified via status patch; use the dedicated enrollment hook override endpoint")
+	var status domain.EnrollmentHookOutcomeStatus
+	switch {
+	case condition.Status == domain.ConditionStatusTrue && condition.Reason == domain.EnrollmentHooksReasonSucceeded:
+		status = domain.EnrollmentHookOutcomeStatusSucceeded
+	case condition.Status == domain.ConditionStatusTrue && condition.Reason == domain.EnrollmentHooksReasonContinued:
+		status = domain.EnrollmentHookOutcomeStatusContinued
+	case condition.Status == domain.ConditionStatusFalse && condition.Reason == domain.EnrollmentHooksReasonFailed:
+		status = domain.EnrollmentHookOutcomeStatusFailed
+	default:
+		return nil
+	}
+	outcome := &domain.EnrollmentHookOutcome{Status: status, ObservedAt: observedAt}
+	if condition.Message != "" {
+		outcome.Message = lo.ToPtr(condition.Message)
+	}
+	return outcome
+}
+
+func replaceStatusCondition(conditions *[]domain.Condition, replacement domain.Condition) {
+	for index := range *conditions {
+		if (*conditions)[index].Type == replacement.Type {
+			(*conditions)[index] = replacement
+			return
+		}
+	}
+	*conditions = append(*conditions, replacement)
 }
 
 func preserveEnrollmentCredentialStatusOnPatch(current, patched *domain.Device, patch domain.PatchRequest, agent bool) error {
@@ -1172,29 +1243,6 @@ func preserveEnrollmentCredentialStatusOnPatch(current, patched *domain.Device, 
 		}
 	}
 	return errors.New("EnrollmentCredentialRevoked condition cannot be modified via status patch")
-}
-
-// allowedAgentEnrollmentHooksOutcome permits the agent to report hook completion
-// from Pending to Succeeded / Failed / Continued over the generic status PATCH.
-// ManualOverride and all other mutations remain rejected.
-func allowedAgentEnrollmentHooksOutcome(before, after *domain.Condition) bool {
-	if before == nil || after == nil {
-		return false
-	}
-	if before.Type != domain.ConditionTypeDeviceEnrollmentHooks || after.Type != domain.ConditionTypeDeviceEnrollmentHooks {
-		return false
-	}
-	if before.Reason != domain.EnrollmentHooksReasonPending {
-		return false
-	}
-	switch after.Reason {
-	case domain.EnrollmentHooksReasonSucceeded, domain.EnrollmentHooksReasonContinued:
-		return after.Status == domain.ConditionStatusTrue
-	case domain.EnrollmentHooksReasonFailed:
-		return after.Status == domain.ConditionStatusFalse
-	default:
-		return false
-	}
 }
 
 func (h *DeviceServiceHandler) GetRenderedDevice(ctx context.Context, orgId uuid.UUID, name string, params domain.GetRenderedDeviceParams) (*domain.Device, domain.Status) {

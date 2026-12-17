@@ -27,6 +27,7 @@ func TestObserveAgentStatusWriteRecordsResultAndReason(t *testing.T) {
 
 	observeAgentStatusWrite(agentStatusWriteResultAccepted, "")
 	observeAgentStatusWrite(agentStatusWriteResultAccepted, agentStatusWriteReasonLegacyNoStatusVersion)
+	observeAgentStatusWrite(agentStatusWriteResultAccepted, agentStatusWriteReasonLegacyStatusPatch)
 	observeAgentStatusWrite(agentStatusWriteResultRejected, agentStatusWriteReasonStaleStatusVersion)
 	observeAgentStatusWrite(agentStatusWriteResultRejected, agentStatusWriteReasonEnrollmentHookTransitionConflict)
 
@@ -51,9 +52,50 @@ func TestObserveAgentStatusWriteRecordsResultAndReason(t *testing.T) {
 	require.Equal(t, map[string]int64{
 		"accepted/":                                    1,
 		"accepted/legacy_no_status_version":            1,
+		"accepted/legacy_status_patch":                 1,
 		"rejected/stale_status_version":                1,
 		"rejected/enrollment_hook_transition_conflict": 1,
 	}, counts)
+}
+
+func TestPatchDeviceStatusRecordsAdapterMetric(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	previous := otel.GetMeterProvider()
+	otel.SetMeterProvider(provider)
+	t.Cleanup(func() {
+		otel.SetMeterProvider(previous)
+		_ = provider.Shutdown(context.Background())
+	})
+
+	st, _, svc := newTestHandler()
+	ctx := context.Background()
+	orgId := uuid.New()
+	condition := pendingEnrollmentHookCondition(time.Now().UTC())
+	seedEnrollmentHookDevice(t, st, orgId, &condition, nil, 200)
+
+	patch := patchEnrollmentHookStatus(enrollmentHooksConditionPath(t, st, orgId), domain.ConditionStatusTrue, domain.EnrollmentHooksReasonSucceeded, "hooks completed")
+	_, status := svc.PatchDeviceStatus(ctx, orgId, "foo", patch, true)
+	require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+
+	var collected metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &collected))
+	counts := map[string]int64{}
+	for _, scope := range collected.ScopeMetrics {
+		for _, instrument := range scope.Metrics {
+			if instrument.Name != agentStatusWriteMetricName {
+				continue
+			}
+			sum, ok := instrument.Data.(metricdata.Sum[int64])
+			require.True(t, ok)
+			for _, point := range sum.DataPoints {
+				result, _ := point.Attributes.Value(attribute.Key("result"))
+				reason, _ := point.Attributes.Value(attribute.Key("reason"))
+				counts[result.AsString()+"/"+reason.AsString()] += point.Value
+			}
+		}
+	}
+	require.Equal(t, int64(1), counts["accepted/legacy_status_patch"])
 }
 
 func TestReplaceDeviceStatusRecordsWriteMetrics(t *testing.T) {
