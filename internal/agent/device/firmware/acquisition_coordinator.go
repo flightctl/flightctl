@@ -12,7 +12,6 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/dependency"
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/firmwaretransport"
-	"github.com/flightctl/flightctl/pkg/executer"
 	"github.com/google/uuid"
 )
 
@@ -27,6 +26,8 @@ type AcquisitionCoordinator struct {
 	extractor  *Extractor
 	retention  *Retention
 	pullConfig dependency.PullConfigResolver
+	admission  func(context.Context) *acquisitionReadiness
+	newRunner  func(*acquisitionReadiness) *phaseRunner
 }
 
 func NewAcquisitionCoordinator(readiness *ReadinessManager, report func() *api.FirmwareStatus,
@@ -166,6 +167,9 @@ func (c *AcquisitionCoordinator) retireCanceledTarget(active *Pin) (bool, string
 }
 
 func (c *AcquisitionCoordinator) currentAdmission(ctx context.Context) *acquisitionReadiness {
+	if c.admission != nil {
+		return c.admission(ctx)
+	}
 	if c.readiness.acquisition == nil {
 		return nil
 	}
@@ -274,9 +278,7 @@ func (c *AcquisitionCoordinator) prepare(ctx context.Context, target *api.Device
 	}
 	d := ready.descriptor
 	invocation := newAcquisitionInvocation(pin, input, ready.binding, d, record)
-	runner := &phaseRunner{retention: c.retention, approval: c.fetcher.receiver, executor: &executer.LinuxPhaseExecutor{},
-		rw: c.retention.rw, qualifiedLauncherDigest: ready.qualification.LauncherDigest,
-		selfContainedCheckpoints: true, acquisitionWorkspace: ready.qualification.WorkspaceRoot, access: c.fetcher.settings.Load().access}
+	runner := c.phaseRunner(ready)
 	if record.Acquisition == nil {
 		result, err := selectAcquisition(ctx, runner, invocation, *target.Spec.Firmware, ready.qualification, d)
 		if err != nil || result.Kind != phaseCheckpointResult || len(result.RequestedRepositories) == 0 {
@@ -289,6 +291,15 @@ func (c *AcquisitionCoordinator) prepare(ctx context.Context, target *api.Device
 		invocation = newAcquisitionInvocation(pin, input, ready.binding, d, record)
 	}
 	return c.acquire(ctx, runner, invocation, record, target)
+}
+
+func (c *AcquisitionCoordinator) phaseRunner(ready *acquisitionReadiness) *phaseRunner {
+	if c.newRunner != nil {
+		return c.newRunner(ready)
+	}
+	return &phaseRunner{retention: c.retention, approval: c.fetcher.receiver, executor: linuxPhaseExecutor{},
+		rw: c.retention.rw, qualifiedLauncherDigest: ready.qualification.LauncherDigest,
+		selfContainedCheckpoints: true, acquisitionWorkspace: ready.qualification.WorkspaceRoot, access: c.fetcher.settings.Load().access}
 }
 
 func canRetryAcquisition(record phaseRecord, accepted phaseResult, now time.Time) bool {

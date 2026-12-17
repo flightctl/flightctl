@@ -112,10 +112,11 @@ whole Device spec remains held and the attempt requires operator recovery.
 Successful acquisition preserves the applied Device version and stops at the
 acquisition checkpoint with the firmware lifecycle held.
 
-Acquisition dispatch is download work. The agent starts and retries
-acquisition only while the download policy admits the rendered version,
-including retries that resume from the persisted desired spec while the queue
-is backing off.
+Acquisition dispatch is download work. Admission is evaluated once for each
+rendered version and is sticky: once the download policy has admitted a
+version, acquisition retries continue from the persisted desired spec even
+after the queue backs off and the window closes. A new rendered version is
+evaluated again.
 
 ## Repository credentials for acquisition
 

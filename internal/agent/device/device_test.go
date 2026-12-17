@@ -1895,9 +1895,11 @@ type acquisitionHoldCoordinator struct {
 	message          string
 	target           *v1beta1.Device
 	downloadAdmitted bool
+	calls            int
 }
 
 func (c *acquisitionHoldCoordinator) Reconcile(_ context.Context, target *v1beta1.Device, downloadAdmitted bool) (bool, string) {
+	c.calls++
 	c.target = target
 	c.downloadAdmitted = downloadAdmitted
 	return true, c.message
@@ -1971,4 +1973,17 @@ func TestHoldFirmwareAcquisitionRequiresDownloadAdmission(t *testing.T) {
 	require.True(t, agent.holdFirmwareAcquisition(t.Context(), desired))
 	require.Same(t, desired, coordinator.target)
 	require.False(t, coordinator.downloadAdmitted, "a closed download window must reach the coordinator as not admitted")
+}
+
+func TestHoldFirmwareAcquisitionWithoutDesiredSpecDoesNothing(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	specManager := spec.NewMockManager(ctrl)
+	statusManager := status.NewMockManager(ctrl)
+
+	coordinator := &acquisitionHoldCoordinator{message: "FirmwareAcquisitionHeld"}
+	agent := &Agent{specManager: specManager, statusManager: statusManager, log: log.NewPrefixLogger("test")}
+	WithFirmwareAcquisition(coordinator)(agent)
+
+	require.False(t, agent.holdFirmwareAcquisition(t.Context(), nil), "a missing desired spec cannot hold a version")
+	require.Zero(t, coordinator.calls, "the coordinator should not run without a desired spec")
 }

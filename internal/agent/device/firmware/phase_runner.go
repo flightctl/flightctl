@@ -28,6 +28,20 @@ type phaseJob interface {
 	Close() error
 }
 
+type phaseExecutor interface {
+	PreparePhase(context.Context, executer.PhaseExecSpec) (phaseJob, error)
+}
+
+type linuxPhaseExecutor struct{}
+
+func (linuxPhaseExecutor) PreparePhase(ctx context.Context, spec executer.PhaseExecSpec) (phaseJob, error) {
+	job, err := (&executer.LinuxPhaseExecutor{}).PreparePhase(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	return job, nil
+}
+
 func executeRecordedPhase(ctx context.Context, store phaseRecordStore, approval phaseApproval, job phaseJob, validation phaseValidationContext, ceiling int64) (result phaseResult, err error) {
 	closed := false
 	defer func() {
@@ -231,13 +245,27 @@ type phaseSource struct {
 type phaseRunner struct {
 	approval                 phaseApproval
 	retention                *Retention
-	executor                 *executer.LinuxPhaseExecutor
+	executor                 phaseExecutor
 	launcherPath             string
 	qualifiedLauncherDigest  string
 	rw                       fileio.ReadWriter
 	selfContainedCheckpoints bool
 	acquisitionWorkspace     string
 	access                   config.UpdaterAccessPolicy
+	workspaceCheck           func(string) error
+	namespaces               func() (executer.PhaseNamespaceIdentity, executer.PhaseNamespaceIdentity, error)
+}
+
+func livePhaseNamespaces() (executer.PhaseNamespaceIdentity, executer.PhaseNamespaceIdentity, error) {
+	self, err := executer.CurrentPhaseNamespaceIdentity()
+	if err != nil {
+		return executer.PhaseNamespaceIdentity{}, executer.PhaseNamespaceIdentity{}, err
+	}
+	host, err := executer.CurrentHostPhaseNamespaceIdentity()
+	if err != nil {
+		return executer.PhaseNamespaceIdentity{}, executer.PhaseNamespaceIdentity{}, err
+	}
+	return self, host, nil
 }
 
 func (r *phaseRunner) runPhase(ctx context.Context, invocation phaseInvocation) (result phaseResult, err error) {
@@ -310,7 +338,11 @@ func (r *phaseRunner) runPhase(ctx context.Context, invocation phaseInvocation) 
 	if err := payload.activateProjection(); err != nil {
 		return phaseResult{}, err
 	}
-	spec, err := phaseExecutionSpec(payload.root.Path(), payload.manifest.Entrypoint, req.Identity.Action, grant, invocation.source, r.launcherPath, r.qualifiedLauncherDigest, descriptor.Limits)
+	namespaces := r.namespaces
+	if namespaces == nil {
+		namespaces = livePhaseNamespaces
+	}
+	spec, err := phaseExecutionSpec(payload.root.Path(), payload.manifest.Entrypoint, req.Identity.Action, grant, invocation.source, r.launcherPath, r.qualifiedLauncherDigest, descriptor.Limits, namespaces)
 	if err != nil {
 		return phaseResult{}, err
 	}
@@ -318,7 +350,7 @@ func (r *phaseRunner) runPhase(ctx context.Context, invocation phaseInvocation) 
 		if err := checkRecordedPhase(record, validation, invocation.dispatchCeiling); err != nil {
 			return phaseResult{}, err
 		}
-		input, acquisition, err := prepareAcquisitionInput(ctx, *invocation.source.binding, grant, req.Identity, record, r.acquisitionWorkspace, descriptor.Limits.MaxScratchBytes, r.qualifiedLauncherDigest, r.rw)
+		input, acquisition, err := prepareAcquisitionInput(ctx, *invocation.source.binding, grant, req.Identity, record, r.acquisitionWorkspace, descriptor.Limits.MaxScratchBytes, r.qualifiedLauncherDigest, r.rw, r.workspaceCheck)
 		if err != nil {
 			return phaseResult{}, err
 		}
@@ -411,7 +443,8 @@ func checkInvocation(input phaseInvocation, grant *policy.AccessGrant, limits po
 	return nil
 }
 
-func phaseExecutionSpec(root, entrypoint string, action phaseAction, grant *policy.AccessGrant, source *phaseSource, launcher, qualifiedLauncherDigest string, limits policy.ExecutionLimits) (executer.PhaseExecSpec, error) {
+func phaseExecutionSpec(root, entrypoint string, action phaseAction, grant *policy.AccessGrant, source *phaseSource, launcher, qualifiedLauncherDigest string, limits policy.ExecutionLimits,
+	namespaces func() (executer.PhaseNamespaceIdentity, executer.PhaseNamespaceIdentity, error)) (executer.PhaseExecSpec, error) {
 	if launcher == "" {
 		launcher = executer.DefaultPhaseLauncherPath
 	}
@@ -419,15 +452,11 @@ func phaseExecutionSpec(root, entrypoint string, action phaseAction, grant *poli
 	if err != nil {
 		return executer.PhaseExecSpec{}, fmt.Errorf("resolve phase launcher path: %w", err)
 	}
-	namespaces, err := executer.CurrentPhaseNamespaceIdentity()
+	self, hostNamespaces, err := namespaces()
 	if err != nil {
 		return executer.PhaseExecSpec{}, err
 	}
-	hostNamespaces, err := executer.CurrentHostPhaseNamespaceIdentity()
-	if err != nil {
-		return executer.PhaseExecSpec{}, err
-	}
-	if namespaces != hostNamespaces {
+	if self != hostNamespaces {
 		return executer.PhaseExecSpec{}, fmt.Errorf("%w: agent is not in the PID 1 system-manager namespace baseline", executer.ErrPhaseUnsupported)
 	}
 	spec := executer.PhaseExecSpec{

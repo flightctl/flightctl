@@ -534,7 +534,7 @@ func TestPhaseProjectionReclaimsInterruptedStaging(t *testing.T) {
 func TestPhaseExecutionSpecCarriesQualifiedLauncherDigest(t *testing.T) {
 	launcher := filepath.Join(t.TempDir(), "phase-launcher")
 	require.NoError(t, os.WriteFile(launcher, []byte("launcher"), 0o600))
-	spec, err := phaseExecutionSpec(t.TempDir(), "updater", phasePrepare, &policy.AccessGrant{}, nil, launcher, "sha256:qualified", policy.ExecutionLimits{})
+	spec, err := phaseExecutionSpec(t.TempDir(), "updater", phasePrepare, &policy.AccessGrant{}, nil, launcher, "sha256:qualified", policy.ExecutionLimits{}, livePhaseNamespaces)
 	if errors.Is(err, executer.ErrPhaseUnsupported) {
 		t.Skipf("phase namespace inspection is unavailable: %v", err)
 	}
