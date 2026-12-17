@@ -44,7 +44,7 @@ func (c *AcquisitionCoordinator) warnf(format string, args ...any) {
 // Reconcile advances acquisition from the consumed desired spec while leaving
 // the normal lifecycle gate closed. Only fixed diagnostic messages are returned
 // to the device status publisher.
-func (c *AcquisitionCoordinator) Reconcile(ctx context.Context, target *api.Device) (hold bool, message string) {
+func (c *AcquisitionCoordinator) Reconcile(ctx context.Context, target *api.Device, downloadAdmitted bool) (hold bool, message string) {
 	active, err := c.activePin()
 	if err != nil {
 		c.warnf("Firmware acquisition pins are unavailable: %v", err)
@@ -72,6 +72,19 @@ func (c *AcquisitionCoordinator) Reconcile(ctx context.Context, target *api.Devi
 	if active == nil && (target == nil || target.Spec == nil || target.Spec.Firmware == nil) {
 		return false, ""
 	}
+	if target != nil && target.Spec != nil && target.Spec.Firmware == nil {
+		return c.retireCanceledTarget(active)
+	}
+	// Acquisition is download work. Do not assess the host or dispatch while
+	// the download policy is closed. Cancellation and retirement above still
+	// run, and an active attempt stays held so the queue does not consume its
+	// retry budget.
+	if !downloadAdmitted {
+		if active == nil {
+			return false, ""
+		}
+		return true, "FirmwareAcquisitionHeld"
+	}
 	ready := c.currentAdmission(ctx)
 	if ready == nil {
 		return c.reconcileWithoutAdmission(target, active)
@@ -82,9 +95,6 @@ func (c *AcquisitionCoordinator) Reconcile(ctx context.Context, target *api.Devi
 		}
 		c.warnf("Firmware acquisition target is unavailable")
 		return true, "FirmwareAcquisitionHeld"
-	}
-	if target.Spec.Firmware == nil {
-		return c.retireCanceledTarget(active)
 	}
 	input, err := identifyAcquisitionTarget(target, ready)
 	if err != nil {

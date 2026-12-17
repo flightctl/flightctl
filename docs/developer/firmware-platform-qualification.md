@@ -102,12 +102,20 @@ failure and render that change before the retry. The agent holds the retry
 when the current render omits the withdrawn binding, leaving the checkpoint
 and remaining dispatch budget intact.
 A crash or timeout that leaves a pending dispatch holds the attempt for
-recovery. A durable pending dispatch is only resolved when the phase launcher
-completes that dispatch or by an explicit recovery path. Changing
+recovery. The dispatch is resolved only in the process that started it, when
+the phase launcher completes and the result is committed, or by an explicit
+recovery path. An agent restart does not clear the hold because the new
+process cannot observe the previous launcher's result. Changing
 `retryGeneration`, withdrawing the binding, or waiting for the attempt budget
-to expire does not clear it. Successful acquisition preserves the applied
-Device version and stops at the acquisition checkpoint with the firmware
-lifecycle held.
+to expire also does not clear it. Until the recovery path is available, the
+whole Device spec remains held and the attempt requires operator recovery.
+Successful acquisition preserves the applied Device version and stops at the
+acquisition checkpoint with the firmware lifecycle held.
+
+Acquisition dispatch is download work. The agent starts and retries
+acquisition only while the download policy admits the rendered version,
+including retries that resume from the persisted desired spec while the queue
+is backing off.
 
 ## Repository credentials for acquisition
 
@@ -117,3 +125,7 @@ rendered resources and sends them only to the authenticated device. The agent
 passes only the selected Repositories to each download invocation. A Repository
 withdrawal removes the bindings on the next render and blocks retries using that
 render.
+
+A Repository URL, path, CA, or auth-mode change after the first acquisition
+dispatch requires bumping `retryGeneration`. Rotating only credential values
+does not change the source identity digest.

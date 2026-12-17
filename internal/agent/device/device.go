@@ -94,7 +94,7 @@ type firmwareAdmission interface {
 }
 
 type firmwareAcquisitionCoordinator interface {
-	Reconcile(context.Context, *v1beta1.Device) (bool, string)
+	Reconcile(context.Context, *v1beta1.Device, bool) (bool, string)
 }
 
 // WithFirmwareReadiness supplies the firmware admission check.
@@ -425,7 +425,14 @@ func (a *Agent) holdFirmwareAcquisition(ctx context.Context, desired *v1beta1.De
 	if a.firmwareAcquisition == nil {
 		return false
 	}
-	hold, message := a.firmwareAcquisition.Reconcile(ctx, desired)
+	// Acquisition is download work. Let the coordinator retire or hold an
+	// existing attempt, but do not dispatch or assess the host outside the
+	// download window.
+	downloadAdmitted := false
+	if desired != nil {
+		downloadAdmitted = a.specManager.CheckPolicy(ctx, policy.Download, desired.Version()) == nil
+	}
+	hold, message := a.firmwareAcquisition.Reconcile(ctx, desired, downloadAdmitted)
 	if err := a.specManager.SetHeld(desired.Version(), hold); err != nil {
 		a.log.Warnf("Failed to update firmware hold for spec version %s: %v", desired.Version(), err)
 	}
