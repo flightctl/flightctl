@@ -3,11 +3,15 @@ package repository
 import (
 	"context"
 
+	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/google/uuid"
 )
 
 type Service interface {
+	// SeedInstallationRegistry creates or refreshes an installation Repository for a registry.
+	// Unchanged or conflicting resources are skipped; returned errors are safe to log.
+	SeedInstallationRegistry(ctx context.Context, orgID uuid.UUID, registry string, auth api.DockerAuth) error
 	CreateRepository(ctx context.Context, orgId uuid.UUID, repo domain.Repository) (*domain.Repository, domain.Status)
 	ListRepositories(ctx context.Context, orgId uuid.UUID, params domain.ListRepositoriesParams) (*domain.RepositoryList, domain.Status)
 	GetRepository(ctx context.Context, orgId uuid.UUID, name string) (*domain.Repository, domain.Status)

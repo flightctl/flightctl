@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 
+	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
 	"github.com/google/uuid"
@@ -130,4 +131,16 @@ func (_d *TracedService) ReplaceRepositoryStatusByError(ctx context.Context, org
 	rp1, s1 = _d.inner.ReplaceRepositoryStatusByError(ctx, orgId, name, repository, e1)
 	endSpan(span, s1)
 	return rp1, s1
+}
+
+func (_d *TracedService) SeedInstallationRegistry(ctx context.Context, orgID uuid.UUID, registry string, auth api.DockerAuth) (err error) {
+	ctx, span := startSpan(ctx, "SeedInstallationRegistry")
+
+	err = _d.inner.SeedInstallationRegistry(ctx, orgID, registry, auth)
+	st := domain.StatusOK()
+	if err != nil {
+		st = domain.StatusInternalServerError(err.Error())
+	}
+	endSpan(span, st)
+	return err
 }
