@@ -106,6 +106,9 @@ const (
 	RepositoryKind       = "Repository"
 	RepositoryListKind   = "RepositoryList"
 
+	// RepositoryAnnotationInstallationSeed records the registry that supplied a seed's initial credentials.
+	RepositoryAnnotationInstallationSeed = "flightctl.io/installation-seed"
+
 	EnrollmentHookPolicyAPIVersion = "v1beta1"
 	EnrollmentHookPolicyKind       = "EnrollmentHookPolicy"
 	EnrollmentHookPolicyListKind   = "EnrollmentHookPolicyList"
