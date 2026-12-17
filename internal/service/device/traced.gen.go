@@ -409,10 +409,10 @@ func (_d *TracedDeviceService) UpdateDevice(ctx context.Context, orgId uuid.UUID
 	return dp1, err
 }
 
-func (_d *TracedDeviceService) UpdateDeviceAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string) (s1 domain.Status) {
+func (_d *TracedDeviceService) UpdateDeviceAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string, options ...AnnotationUpdateOptions) (s1 domain.Status) {
 	ctx, span := startSpan(ctx, "UpdateDeviceAnnotations")
 
-	s1 = _d.inner.UpdateDeviceAnnotations(ctx, orgId, name, annotations, deleteKeys)
+	s1 = _d.inner.UpdateDeviceAnnotations(ctx, orgId, name, annotations, deleteKeys, options...)
 	endSpan(span, s1)
 	return s1
 }

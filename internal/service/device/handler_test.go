@@ -987,6 +987,72 @@ func TestUpdateDeviceAnnotations(t *testing.T) {
 	require.Equal(t, int32(http.StatusOK), status.Code)
 }
 
+func TestUpdateDeviceAnnotationsWithMerge(t *testing.T) {
+	newDeviceWithAnnotations := func(t *testing.T, annotations map[string]string) (*fakeStore, Service, uuid.UUID) {
+		t.Helper()
+		st, _, svc := newTestHandler()
+		orgId := uuid.New()
+		_, err := st.device.Create(context.Background(), orgId, &domain.Device{
+			Metadata: domain.ObjectMeta{Name: lo.ToPtr("foo"), Annotations: &annotations},
+		}, nil)
+		require.NoError(t, err)
+		return st, svc, orgId
+	}
+	storedAnnotations := func(st *fakeStore) map[string]string {
+		return lo.FromPtr(st.device.devices["foo"].Metadata.Annotations)
+	}
+
+	t.Run("When a merge is given it should resolve against the stored device", func(t *testing.T) {
+		st, svc, orgId := newDeviceWithAnnotations(t, map[string]string{"sessions": "a", "unrelated": "keep"})
+		// A concurrent writer commits between the caller's decision and the
+		// attempt that writes, which is the ordering this option exists for.
+		st.device.beforeMutate = func(int) {
+			(*st.device.devices["foo"].Metadata.Annotations)["sessions"] = "a,b"
+		}
+
+		var sawStored string
+		status := svc.UpdateDeviceAnnotations(context.Background(), orgId, "foo",
+			map[string]string{"sessions": "a,caller"}, nil, AnnotationUpdateOptions{
+				Merge: func(current *domain.Device) (map[string]string, []string, error) {
+					sawStored = lo.FromPtr(current.Metadata.Annotations)["sessions"]
+					return map[string]string{"sessions": sawStored + ",c"}, nil, nil
+				},
+			})
+
+		require.Equal(t, int32(http.StatusOK), status.Code)
+		require.Equal(t, "a,b", sawStored, "the merge must see what the write is applied to")
+		require.Equal(t, "a,b,c", storedAnnotations(st)["sessions"],
+			"the entry the concurrent writer added must survive")
+		require.Equal(t, "keep", storedAnnotations(st)["unrelated"],
+			"an annotation nobody named must be left alone")
+	})
+
+	t.Run("When a merge fails it should write nothing", func(t *testing.T) {
+		st, svc, orgId := newDeviceWithAnnotations(t, map[string]string{"sessions": "a"})
+
+		status := svc.UpdateDeviceAnnotations(context.Background(), orgId, "foo", nil, nil,
+			AnnotationUpdateOptions{
+				Merge: func(*domain.Device) (map[string]string, []string, error) {
+					return nil, nil, errors.New("the stored list could not be read")
+				},
+			})
+
+		require.NotEqual(t, int32(http.StatusOK), status.Code)
+		require.Equal(t, "a", storedAnnotations(st)["sessions"])
+	})
+
+	t.Run("When no merge is given it should apply the given annotations", func(t *testing.T) {
+		st, svc, orgId := newDeviceWithAnnotations(t, map[string]string{"sessions": "a", "unrelated": "keep"})
+
+		status := svc.UpdateDeviceAnnotations(context.Background(), orgId, "foo",
+			map[string]string{"sessions": "b"}, nil, AnnotationUpdateOptions{})
+
+		require.Equal(t, int32(http.StatusOK), status.Code)
+		require.Equal(t, "b", storedAnnotations(st)["sessions"])
+		require.Equal(t, "keep", storedAnnotations(st)["unrelated"])
+	})
+}
+
 func TestUpdateDevice(t *testing.T) {
 	t.Run("When updating a decommissioned device spec it should return an error", func(t *testing.T) {
 		_, _, svc := newTestHandler()

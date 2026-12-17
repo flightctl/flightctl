@@ -349,12 +349,23 @@ func (s *fakeDeviceStore) ReplaceServiceOwnedStatus(ctx context.Context, orgId u
 	return updated, before, err
 }
 
-func (s *fakeDeviceStore) UpdateAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string) error {
+// UpdateAnnotations mirrors devicestore.DeviceStore.UpdateAnnotations, including
+// the merge option: the annotations to write are resolved against the device
+// this attempt loaded, not against anything the caller read earlier.
+func (s *fakeDeviceStore) UpdateAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string, opts ...devicestore.UpdateAnnotationsOption) error {
+	merge := devicestore.AnnotationMergeOf(opts...)
 	_, _, _, err := s.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
 		if err := m.RequireExisting(); err != nil {
 			return err
 		}
-		merged := store.MergeAnnotations(m.Device.Metadata.Annotations, annotations, deleteKeys)
+		set, remove := annotations, deleteKeys
+		if merge != nil {
+			var err error
+			if set, remove, err = merge(m.Device); err != nil {
+				return err
+			}
+		}
+		merged := store.MergeAnnotations(m.Device.Metadata.Annotations, set, remove)
 		m.Device.Metadata.Annotations = &merged
 		return nil
 	})

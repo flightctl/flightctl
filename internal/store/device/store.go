@@ -79,7 +79,9 @@ type Store interface {
 	// replacing the device's desired state or agent-owned status.
 	ReplaceServiceOwnedStatus(ctx context.Context, orgId uuid.UUID, device *domain.Device) (updated *domain.Device, before *domain.Device, err error)
 	// UpdateAnnotations merges annotations (and applies deleteKeys) via Mutate.
-	UpdateAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string) error
+	// Pass WithAnnotationMerge when the annotations to write depend on what is
+	// already stored.
+	UpdateAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string, opts ...UpdateAnnotationsOption) error
 	GetLabelSnapshot(ctx context.Context, orgId uuid.UUID, name string) (domain.DeviceLabelSnapshot, error)
 	GetLabelSyncMappingIDsByKeys(ctx context.Context, orgId uuid.UUID, labelKeys []string) (map[string][]uuid.UUID, error)
 	ApplyLabels(ctx context.Context, orgId uuid.UUID, name string, snapshot domain.DeviceLabelSnapshot, desired map[string]domain.DesiredDeviceLabel, condition *domain.Condition) (domain.DeviceLabelApplyResult, error)
@@ -338,6 +340,16 @@ func WithManagedLabelMapReplacement(explicitRemovalPaths []string) MutateOption 
 // nil (for tests/fakes).
 func StatusMergeOf(opts ...UpdateStatusOption) StatusMergeFunc {
 	cfg := &updateStatusConfig{}
+	for _, opt := range opts {
+		opt(cfg)
+	}
+	return cfg.merge
+}
+
+// AnnotationMergeOf returns the merge that opts configure for
+// UpdateAnnotations, or nil (for tests/fakes).
+func AnnotationMergeOf(opts ...UpdateAnnotationsOption) AnnotationMergeFunc {
+	cfg := &updateAnnotationsConfig{}
 	for _, opt := range opts {
 		opt(cfg)
 	}
@@ -1108,13 +1120,53 @@ func (s *DeviceStore) ReplaceServiceOwnedStatus(ctx context.Context, orgId uuid.
 	return updated, before, err
 }
 
+// UpdateAnnotationsOption configures UpdateAnnotations.
+type UpdateAnnotationsOption func(*updateAnnotationsConfig)
+
+type updateAnnotationsConfig struct {
+	merge AnnotationMergeFunc
+}
+
+// AnnotationMergeFunc returns the annotations to merge and the keys to delete,
+// given the device as currently stored. It must not modify current.
+type AnnotationMergeFunc func(current *domain.Device) (map[string]string, []string, error)
+
+// WithAnnotationMerge makes UpdateAnnotations merge what merge derives from the
+// device loaded for each attempt, instead of the given maps. merge runs again
+// after a concurrent write forces a retry, so an annotation whose new value is
+// a function of its stored value is always computed from the value the write
+// is actually applied to. An error from merge ends UpdateAnnotations without
+// writing anything.
+func WithAnnotationMerge(merge AnnotationMergeFunc) UpdateAnnotationsOption {
+	return func(cfg *updateAnnotationsConfig) { cfg.merge = merge }
+}
+
+// annotationsToWrite resolves one attempt's merge inputs against the device
+// that attempt loaded, and returns the annotations to store.
+func annotationsToWrite(current *domain.Device, annotations map[string]string, deleteKeys []string, merge AnnotationMergeFunc) (map[string]string, error) {
+	if merge != nil {
+		var err error
+		if annotations, deleteKeys, err = merge(current); err != nil {
+			return nil, err
+		}
+	}
+	return store.MergeAnnotations(current.Metadata.Annotations, annotations, deleteKeys), nil
+}
+
 // UpdateAnnotations merges annotations via Mutate.
-func (s *DeviceStore) UpdateAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string) error {
+func (s *DeviceStore) UpdateAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string, opts ...UpdateAnnotationsOption) error {
+	cfg := updateAnnotationsConfig{}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 	_, _, _, err := s.Mutate(ctx, orgId, name, nil, func(m *DeviceMutation) error {
 		if err := m.RequireExisting(); err != nil {
 			return err
 		}
-		merged := store.MergeAnnotations(m.Device.Metadata.Annotations, annotations, deleteKeys)
+		merged, err := annotationsToWrite(m.Device, annotations, deleteKeys, cfg.merge)
+		if err != nil {
+			return err
+		}
 		m.Device.Metadata.Annotations = &merged
 		return nil
 	})

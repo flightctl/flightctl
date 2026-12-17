@@ -15,6 +15,7 @@ import (
 	authprovider "github.com/flightctl/flightctl/internal/auth/provider"
 	"github.com/flightctl/flightctl/internal/config/ca"
 	deltaconfig "github.com/flightctl/flightctl/internal/delta_worker/config"
+	"github.com/flightctl/flightctl/internal/devicelogs"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/org"
 	"github.com/flightctl/flightctl/internal/util"
@@ -155,6 +156,21 @@ type svcConfig struct {
 	RateLimit              *RateLimitConfig `json:"rateLimit,omitempty"`
 	TPMCAPaths             []string         `json:"tpmCAPaths,omitempty"`
 	HealthChecks           *HealthChecks    `json:"healthChecks,omitempty"`
+	DeviceLogs             *DeviceLogs      `json:"deviceLogs,omitempty"`
+}
+
+// defaultDeviceLogSessionsPerDevice bounds concurrent log retrievals per device.
+const defaultDeviceLogSessionsPerDevice = 2
+
+// DeviceLogs holds the settings for device log retrieval.
+type DeviceLogs struct {
+	// MaxLines caps how many rendered log lines one response carries. It is
+	// the only caller-visible limit on a log response; the response byte
+	// ceiling and the session budgets are fixed.
+	MaxLines int64 `json:"maxLines,omitempty"`
+	// MaxSessionsPerDevice caps how many log retrievals one device serves at
+	// once.
+	MaxSessionsPerDevice int `json:"maxSessionsPerDevice,omitempty"`
 }
 
 // HealthChecks holds health check endpoint configuration.
@@ -1240,6 +1256,10 @@ func NewDefault(opts ...ConfigOption) *Config {
 				LivenessPath:     "/healthz",
 				ReadinessTimeout: util.Duration(2 * time.Second),
 			},
+			DeviceLogs: &DeviceLogs{
+				MaxLines:             devicelogs.DefaultMaxLines,
+				MaxSessionsPerDevice: defaultDeviceLogSessionsPerDevice,
+			},
 			// Rate limiting is disabled by default - set RateLimit to enable
 		},
 		RemoteAccessService: NewDefaultRemoteAccessServiceConfig(),
@@ -1803,6 +1823,10 @@ func Validate(cfg *Config) error {
 		}
 	}
 
+	if err := validateDeviceLogs(cfg); err != nil {
+		return err
+	}
+
 	if cfg.Service != nil && cfg.Service.HealthChecks != nil && cfg.Service.HealthChecks.Enabled {
 		hc := cfg.Service.HealthChecks
 		if strings.TrimSpace(hc.ReadinessPath) == "" {
@@ -1866,6 +1890,24 @@ func Validate(cfg *Config) error {
 	}
 
 	return validateAuthProviders(cfg.Auth)
+}
+
+// validateDeviceLogs rejects log limits that would make every request useless.
+func validateDeviceLogs(cfg *Config) error {
+	if cfg.Service == nil || cfg.Service.DeviceLogs == nil {
+		return nil
+	}
+	// Zero is rejected rather than restored to the default: a cap of zero
+	// would answer every log request with nothing, which is not what the
+	// operator who wrote it meant.
+	if cfg.Service.DeviceLogs.MaxLines < 1 {
+		return fmt.Errorf("service.deviceLogs.maxLines must be at least 1, got %d", cfg.Service.DeviceLogs.MaxLines)
+	}
+	if cfg.Service.DeviceLogs.MaxSessionsPerDevice < 1 {
+		return fmt.Errorf("service.deviceLogs.maxSessionsPerDevice must be at least 1, got %d",
+			cfg.Service.DeviceLogs.MaxSessionsPerDevice)
+	}
+	return nil
 }
 
 var firmwareAcquisitionDigestPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
