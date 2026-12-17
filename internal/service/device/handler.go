@@ -32,6 +32,7 @@ import (
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/internal/util/validation"
 	"github.com/flightctl/flightctl/pkg/jsonpatch"
+	"github.com/flightctl/flightctl/pkg/k8s/selector/selection"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -250,14 +251,54 @@ func convertDeviceListParams(params domain.ListDevicesParams, annotationSelector
 	}, domain.StatusOK()
 }
 
-func (h *DeviceServiceHandler) ListDevices(ctx context.Context, orgId uuid.UUID, params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector) (*domain.DeviceList, domain.Status) {
+func convertDeviceStageListParams(params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector) (*devicestore.DeviceListParams, domain.Status) {
 	storeParams, status := convertDeviceListParams(params, annotationSelector)
+	if status.Code != http.StatusOK {
+		return nil, status
+	}
+	remaining, stages, _ := storeParams.FieldSelector.Partition("status.updateStage")
+	if len(stages) == 0 {
+		return storeParams, status
+	}
+	if len(stages) != 1 {
+		return nil, domain.StatusBadRequest("status.updateStage requires one equality value")
+	}
+	requirement := stages[0]
+	values := requirement.Values()
+	operator := requirement.Operator()
+	if ((operator != selection.Equals && operator != selection.DoubleEquals) || len(values) != 1) &&
+		(operator != selection.In || len(values) == 0) {
+		return nil, domain.StatusBadRequest("status.updateStage requires equality or a nonempty in set")
+	}
+	selected := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		stage := value.String()
+		switch stage {
+		case "Downloading", "Staged", "Applying", "Rebooting", "RollingBack", "Unavailable":
+			if _, exists := selected[stage]; exists {
+				return nil, domain.StatusBadRequest("duplicate status.updateStage value")
+			}
+			selected[stage] = struct{}{}
+			storeParams.UpdateStages = append(storeParams.UpdateStages, stage)
+		default:
+			return nil, domain.StatusBadRequest("unsupported status.updateStage value")
+		}
+	}
+	storeParams.FieldSelector = remaining
+	return storeParams, status
+}
+
+func (h *DeviceServiceHandler) ListDevices(ctx context.Context, orgId uuid.UUID, params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector) (*domain.DeviceList, domain.Status) {
+	storeParams, status := convertDeviceStageListParams(params, annotationSelector)
 	if status.Code != http.StatusOK {
 		return nil, status
 	}
 
 	// Check if SummaryOnly is true
 	if params.SummaryOnly != nil && *params.SummaryOnly {
+		if len(storeParams.UpdateStages) > 0 {
+			return nil, domain.StatusBadRequest("status.updateStage is not supported with summaryOnly")
+		}
 		// Check for unsupported parameters
 		if params.Limit != nil || params.Continue != nil {
 			return nil, domain.StatusBadRequest("parameters such as 'limit', and 'continue' are not supported when 'summaryOnly' is true")

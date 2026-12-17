@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -15,6 +16,8 @@ import (
 	"github.com/flightctl/flightctl/internal/identity"
 	"github.com/flightctl/flightctl/internal/service/firmware"
 	"github.com/flightctl/flightctl/internal/store"
+	"github.com/flightctl/flightctl/internal/store/model"
+	"github.com/flightctl/flightctl/internal/store/selector"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -800,6 +803,75 @@ func TestListDevices(t *testing.T) {
 	result, status := svc.ListDevices(ctx, orgId, domain.ListDevicesParams{}, nil)
 	require.Equal(t, int32(http.StatusOK), status.Code)
 	require.Len(t, result.Items, 1)
+}
+
+func TestListDevicesUpdateStageSelector(t *testing.T) {
+	tests := []struct {
+		name       string
+		selector   string
+		wantCode   int32
+		wantStages []string
+	}{
+		{name: "When Downloading is selected it should accept the stage", selector: "status.updateStage=Downloading", wantCode: http.StatusOK, wantStages: []string{"Downloading"}},
+		{name: "When Staged is selected it should accept the stage", selector: "status.updateStage==Staged", wantCode: http.StatusOK, wantStages: []string{"Staged"}},
+		{name: "When Applying is selected it should accept the stage", selector: "status.updateStage=Applying", wantCode: http.StatusOK, wantStages: []string{"Applying"}},
+		{name: "When Rebooting is selected it should accept the stage", selector: "status.updateStage=Rebooting", wantCode: http.StatusOK, wantStages: []string{"Rebooting"}},
+		{name: "When Rolling back is selected it should accept the stage", selector: "status.updateStage=RollingBack", wantCode: http.StatusOK, wantStages: []string{"RollingBack"}},
+		{name: "When unavailable is selected it should accept the stage", selector: "status.updateStage=Unavailable", wantCode: http.StatusOK, wantStages: []string{"Unavailable"}},
+		{name: "When stages are combined it should accept their union", selector: "status.updateStage in (Applying,Staged,Unavailable)", wantCode: http.StatusOK, wantStages: []string{"Applying", "Staged", "Unavailable"}},
+		{name: "When another field is combined it should retain it", selector: "metadata.owner=Fleet/f1,status.updateStage=Applying", wantCode: http.StatusOK, wantStages: []string{"Applying"}},
+		{name: "When a stage has a trailing comma it should reject the selector", selector: "status.updateStage=Staged,", wantCode: http.StatusBadRequest},
+		{name: "When two ordinary fields are combined it should retain both", selector: "metadata.name=edge-01,metadata.owner=Fleet/f1", wantCode: http.StatusOK},
+		{name: "When stage is unknown it should reject the selector", selector: "status.updateStage=Unknown", wantCode: http.StatusBadRequest},
+		{name: "When stage has an unsupported operator it should reject the selector", selector: "status.updateStage!=Applying", wantCode: http.StatusBadRequest},
+		{name: "When a stage set repeats a value it should deduplicate it", selector: "status.updateStage in (Staged,Staged)", wantCode: http.StatusOK, wantStages: []string{"Staged"}},
+		{name: "When stage is repeated it should reject the selector", selector: "status.updateStage=Applying,status.updateStage=Staged", wantCode: http.StatusBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, _, svc := newTestHandler()
+			_, status := svc.ListDevices(context.Background(), uuid.New(), domain.ListDevicesParams{FieldSelector: &tt.selector}, nil)
+			require.Equal(t, tt.wantCode, status.Code)
+			if tt.wantCode != http.StatusOK {
+				return
+			}
+			require.Equal(t, tt.wantStages, st.device.lastListParams.UpdateStages)
+			if len(tt.wantStages) > 0 && tt.selector == "metadata.owner=Fleet/f1,status.updateStage=Applying" {
+				require.NotNil(t, st.device.lastListParams.FieldSelector)
+			}
+			if tt.selector == "metadata.name=edge-01,metadata.owner=Fleet/f1" {
+				resolver, err := selector.NewCompositeSelectorResolver(&model.Device{})
+				require.NoError(t, err)
+				_, args, err := st.device.lastListParams.FieldSelector.Parse(context.Background(), resolver)
+				require.NoError(t, err)
+				require.Contains(t, args, "edge-01")
+				require.Contains(t, args, "Fleet/f1")
+			}
+		})
+	}
+
+	t.Run("When summaryOnly is requested with a stage it should reject the filter", func(t *testing.T) {
+		_, _, svc := newTestHandler()
+		selector := "status.updateStage=Applying"
+		_, status := svc.ListDevices(context.Background(), uuid.New(), domain.ListDevicesParams{
+			FieldSelector: &selector,
+			SummaryOnly:   lo.ToPtr(true),
+		}, nil)
+		require.Equal(t, int32(http.StatusBadRequest), status.Code)
+	})
+}
+
+func TestListDevicesUpdateStagePreservesEscapedSelector(t *testing.T) {
+	st, _, svc := newTestHandler()
+	fieldSelector := `status.updateStage=Staged,metadata.name notin (edge-01\,edge-02)`
+	_, status := svc.ListDevices(context.Background(), uuid.New(), domain.ListDevicesParams{FieldSelector: &fieldSelector}, nil)
+	require.Equal(t, int32(http.StatusOK), status.Code)
+	require.Equal(t, []string{"Staged"}, st.device.lastListParams.UpdateStages)
+	resolver, err := selector.NewCompositeSelectorResolver(&model.Device{})
+	require.NoError(t, err)
+	_, args, err := st.device.lastListParams.FieldSelector.Parse(context.Background(), resolver)
+	require.NoError(t, err)
+	require.Contains(t, fmt.Sprint(args), "edge-01,edge-02")
 }
 
 func TestListConnectivityChangedDevices(t *testing.T) {

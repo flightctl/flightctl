@@ -51,7 +51,8 @@ func (d DeviceStatusType) Validate() error {
 // DeviceListParams extends store.ListParams with device-specific filter options.
 type DeviceListParams struct {
 	store.ListParams
-	CveID *string // Filter devices by CVE ID (join vulnerability_findings; selectors use devices.*)
+	CveID        *string // Filter devices by CVE ID (join vulnerability_findings; selectors use devices.*)
+	UpdateStages []string
 }
 
 type Store interface {
@@ -1384,6 +1385,23 @@ func (s *DeviceStore) List(ctx context.Context, orgId uuid.UUID, listParams Devi
 	// Device model has a spec column
 	baseQuery = baseQuery.Where("spec IS NOT NULL")
 
+	if len(listParams.UpdateStages) > 0 {
+		predicates := make([]string, 0, len(listParams.UpdateStages))
+		args := []any{"Updating"}
+		for _, stage := range listParams.UpdateStages {
+			predicate, predicateArgs, err := updateStagePredicate(stage)
+			if err != nil {
+				return nil, err
+			}
+			predicates = append(predicates, predicate)
+			args = append(args, predicateArgs...)
+		}
+		baseQuery = baseQuery.Where("devices.status->'updated'->>'status' = ? AND ("+strings.Join(predicates, " OR ")+")", args...)
+		baseQuery = baseQuery.Where(`EXISTS (SELECT 1 FROM device_timestamps dt
+			WHERE dt.org_id = devices.org_id AND dt.name = devices.name AND dt.last_seen >= ?)`,
+			time.Now().UTC().Add(-domain.DeviceDisconnectedTimeout))
+	}
+
 	// Create query for fetching with pagination
 	query := baseQuery.Session(&gorm.Session{})
 	if listParams.Limit > 0 {
@@ -1443,6 +1461,53 @@ func (s *DeviceStore) applyCveFilter(query *gorm.DB, cveID string) *gorm.DB {
 	return query.Joins(
 		"JOIN vulnerability_findings ON devices.status->'os'->>'imageDigest' = vulnerability_findings.image_digest",
 	).Where("vulnerability_findings.cve_id = ?", strings.ToUpper(cveID))
+}
+
+const activeUpdatingConditionCountSQL = `(SELECT COUNT(*) FROM jsonb_array_elements(
+	CASE WHEN jsonb_typeof(devices.status->'conditions') = 'array' THEN devices.status->'conditions' ELSE '[]'::jsonb END
+	) AS active(condition) WHERE active.condition->>'type' = 'Updating' AND active.condition->>'status' = 'True')`
+
+func updateStagePredicate(stage string) (string, []any, error) {
+	if stage == "Unavailable" {
+		known := []string{"Downloading", "Staged", "Applying", "Rebooting", "RollingBack"}
+		predicates := make([]string, 0, len(known))
+		var args []any
+		for _, value := range known {
+			predicate, stageArgs, err := updateStageReasonPredicate(value)
+			if err != nil {
+				return "", nil, err
+			}
+			predicates = append(predicates, predicate)
+			args = append(args, stageArgs...)
+		}
+		return "(" + activeUpdatingConditionCountSQL + " <> 1 OR NOT (" + strings.Join(predicates, " OR ") + "))", args, nil
+	}
+	predicate, args, err := updateStageReasonPredicate(stage)
+	if err != nil {
+		return "", nil, err
+	}
+	return "(" + activeUpdatingConditionCountSQL + " = 1 AND " + predicate + ")", args, nil
+}
+
+func updateStageReasonPredicate(stage string) (string, []any, error) {
+	var reason string
+	switch stage {
+	case "Downloading":
+		reason = "Preparing"
+	case "Staged":
+		reason = "ReadyToUpdate"
+	case "Applying":
+		reason = "ApplyingUpdate"
+	case "Rebooting":
+		reason = "Rebooting"
+	case "RollingBack":
+		reason = "RollingBack"
+	default:
+		return "", nil, fmt.Errorf("unsupported update stage %q", stage)
+	}
+	condition := fmt.Sprintf(`{"conditions":[{"type":"Updating","status":"True","reason":"%s"}]}`, reason)
+	predicate := "devices.status @> ?::jsonb"
+	return "(" + predicate + ")", []any{condition}, nil
 }
 
 func (s *DeviceStore) ListConnectivityChanged(ctx context.Context, orgId uuid.UUID, listParams store.ListParams, cutoffTime time.Time) (*domain.DeviceList, error) {
