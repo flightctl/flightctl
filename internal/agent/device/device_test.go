@@ -1892,12 +1892,14 @@ func TestSyncDeviceSpecHoldsFirmwareBeforeUpdate(t *testing.T) {
 }
 
 type acquisitionHoldCoordinator struct {
-	message string
-	target  *v1beta1.Device
+	message          string
+	target           *v1beta1.Device
+	downloadAdmitted bool
 }
 
-func (c *acquisitionHoldCoordinator) Reconcile(_ context.Context, target *v1beta1.Device) (bool, string) {
+func (c *acquisitionHoldCoordinator) Reconcile(_ context.Context, target *v1beta1.Device, downloadAdmitted bool) (bool, string) {
 	c.target = target
+	c.downloadAdmitted = downloadAdmitted
 	return true, c.message
 }
 
@@ -1909,6 +1911,7 @@ func TestSyncDeviceSpecStopsAtTheAcquisitionCheckpoint(t *testing.T) {
 	desired.Spec.Firmware = &v1beta1.FirmwareSpec{}
 	specManager.EXPECT().GetDesired(gomock.Any()).Return(desired, false, nil)
 	specManager.EXPECT().Read(spec.Current).Return(current, nil)
+	specManager.EXPECT().CheckPolicy(gomock.Any(), policy.Download, desired.Version()).Return(nil)
 	specManager.EXPECT().SetHeld(desired.Version(), true).Return(nil)
 	statusManager.EXPECT().UpdateCondition(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, condition v1beta1.Condition) error {
@@ -1924,6 +1927,7 @@ func TestSyncDeviceSpecStopsAtTheAcquisitionCheckpoint(t *testing.T) {
 	WithFirmwareAcquisition(coordinator)(agent)
 	agent.syncDeviceSpec(t.Context())
 	require.Same(t, desired, coordinator.target)
+	require.True(t, coordinator.downloadAdmitted)
 }
 
 func TestSyncDeviceSpecReconcilesFirmwareWhileTheQueueIsBackingOff(t *testing.T) {
@@ -1934,6 +1938,7 @@ func TestSyncDeviceSpecReconcilesFirmwareWhileTheQueueIsBackingOff(t *testing.T)
 	desired.Spec.Firmware = &v1beta1.FirmwareSpec{}
 	specManager.EXPECT().GetDesired(gomock.Any()).Return(nil, true, nil)
 	specManager.EXPECT().Read(spec.Desired).Return(desired, nil)
+	specManager.EXPECT().CheckPolicy(gomock.Any(), policy.Download, desired.Version()).Return(nil)
 	specManager.EXPECT().SetHeld(desired.Version(), true).Return(nil)
 	statusManager.EXPECT().UpdateCondition(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, condition v1beta1.Condition) error {
@@ -1947,4 +1952,23 @@ func TestSyncDeviceSpecReconcilesFirmwareWhileTheQueueIsBackingOff(t *testing.T)
 	WithFirmwareAcquisition(coordinator)(agent)
 	agent.syncDeviceSpec(t.Context())
 	require.Same(t, desired, coordinator.target)
+	require.True(t, coordinator.downloadAdmitted)
+}
+
+func TestHoldFirmwareAcquisitionRequiresDownloadAdmission(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	specManager := spec.NewMockManager(ctrl)
+	statusManager := status.NewMockManager(ctrl)
+	desired := newVersionedDevice("2")
+	desired.Spec.Firmware = &v1beta1.FirmwareSpec{}
+	specManager.EXPECT().CheckPolicy(gomock.Any(), policy.Download, desired.Version()).Return(errors.ErrDownloadPolicyNotReady)
+	specManager.EXPECT().SetHeld(desired.Version(), true).Return(nil)
+	statusManager.EXPECT().UpdateCondition(gomock.Any(), gomock.Any()).Return(nil)
+
+	coordinator := &acquisitionHoldCoordinator{message: "FirmwareAcquisitionHeld"}
+	agent := &Agent{specManager: specManager, statusManager: statusManager, log: log.NewPrefixLogger("test")}
+	WithFirmwareAcquisition(coordinator)(agent)
+	require.True(t, agent.holdFirmwareAcquisition(t.Context(), desired))
+	require.Same(t, desired, coordinator.target)
+	require.False(t, coordinator.downloadAdmitted, "a closed download window must reach the coordinator as not admitted")
 }
