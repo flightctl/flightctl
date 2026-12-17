@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/instrumentation/encryption"
@@ -23,7 +22,7 @@ func installationSeedName(registry string) string {
 	return "installation-registry-" + hex.EncodeToString(sum[:20])
 }
 
-func (h *ServiceHandler) SeedInstallationRegistry(ctx context.Context, orgID uuid.UUID, registry string, auth api.DockerAuth) error {
+func (h *ServiceHandler) SeedInstallationRegistry(ctx context.Context, orgID uuid.UUID, registry string, auth domain.DockerAuth) error {
 	name := installationSeedName(registry)
 	log := h.log.WithFields(logrus.Fields{"orgId": orgID, "repository": name, "registry": registry})
 	current, err := h.store.Get(ctx, orgID, name)
@@ -33,23 +32,23 @@ func (h *ServiceHandler) SeedInstallationRegistry(ctx context.Context, orgID uui
 	}
 
 	repo := domain.Repository{
-		ApiVersion: api.RepositoryAPIVersion,
-		Kind:       api.RepositoryKind,
+		ApiVersion: domain.RepositoryAPIVersion,
+		Kind:       domain.RepositoryKind,
 		Metadata: domain.ObjectMeta{
 			Name:        &name,
-			Annotations: &map[string]string{api.RepositoryAnnotationInstallationSeed: registry},
+			Annotations: &map[string]string{domain.RepositoryAnnotationInstallationSeed: registry},
 		},
 	}
-	spec := api.OciRepoSpec{
-		Type:             api.OciRepoSpecTypeOci,
+	spec := domain.OciRepoSpec{
+		Type:             domain.OciRepoSpecTypeOci,
 		Registry:         registry,
-		AccessMode:       lo.ToPtr(api.Read),
+		AccessMode:       lo.ToPtr(domain.OciRepoAccessModeRead),
 		DevicePullAccess: lo.ToPtr(true),
 	}
 	if !create {
 		storedSpec, specErr := current.Spec.AsOciRepoSpec()
-		origin := lo.FromPtr(current.Metadata.Annotations)[api.RepositoryAnnotationInstallationSeed]
-		if specErr != nil || origin != registry || storedSpec.Type != api.OciRepoSpecTypeOci ||
+		origin := lo.FromPtr(current.Metadata.Annotations)[domain.RepositoryAnnotationInstallationSeed]
+		if specErr != nil || origin != registry || storedSpec.Type != domain.OciRepoSpecTypeOci ||
 			storedSpec.Registry != registry || storedSpec.Namespace != nil || storedSpec.Repository != nil {
 			log.Warn("Installation credential skipped: Repository origin or scope does not match")
 			return nil
@@ -66,7 +65,7 @@ func (h *ServiceHandler) SeedInstallationRegistry(ctx context.Context, orgID uui
 		repo.Metadata.Annotations = nil
 	}
 
-	var encoded api.OciAuth
+	var encoded domain.OciAuth
 	if err := encoded.FromDockerAuth(auth); err != nil {
 		return errors.New("cannot encode installation registry credential")
 	}
@@ -97,7 +96,7 @@ func (h *ServiceHandler) SeedInstallationRegistry(ctx context.Context, orgID uui
 	}
 }
 
-func matchesSeedCredential(ctx context.Context, stored *api.OciAuth, source api.DockerAuth) (bool, error) {
+func matchesSeedCredential(ctx context.Context, stored *domain.OciAuth, source domain.DockerAuth) (bool, error) {
 	if stored == nil {
 		return false, nil
 	}
