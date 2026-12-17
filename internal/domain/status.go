@@ -16,6 +16,10 @@ const StatusReasonStaleStatusVersion = v1beta1.StatusReasonStaleStatusVersion
 
 const StatusReasonEnrollmentHookTransitionConflict = v1beta1.StatusReasonEnrollmentHookTransitionConflict
 
+// MaxAgentStatusVersion is the largest status version an agent can represent
+// exactly in JSON.
+const MaxAgentStatusVersion = v1beta1.MaxAgentStatusVersion
+
 // Status constructors
 var (
 	StatusOK                      = v1beta1.StatusOK
