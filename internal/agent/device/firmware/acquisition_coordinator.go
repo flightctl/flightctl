@@ -67,6 +67,11 @@ func (c *AcquisitionCoordinator) Reconcile(ctx context.Context, target *api.Devi
 			active = nil
 		}
 	}
+	// Nothing to acquire or retire means nothing to assess. Avoid the host
+	// qualification checks on every spec-sync tick for non-firmware devices.
+	if active == nil && (target == nil || target.Spec == nil || target.Spec.Firmware == nil) {
+		return false, ""
+	}
 	ready := c.currentAdmission(ctx)
 	if ready == nil {
 		return c.reconcileWithoutAdmission(target, active)

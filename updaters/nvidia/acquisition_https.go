@@ -163,7 +163,11 @@ func (repo *repositoryClient) download(ctx context.Context, suffix string) (*htt
 	// The rejected response body is read-only; a close error cannot change the
 	// rejection result.
 	_ = response.Body.Close()
-	if response.StatusCode == http.StatusTooManyRequests || response.StatusCode == http.StatusUnauthorized ||
+	// A missing object can be transient while the Repository syncs, so retry it
+	// like the other recoverable HTTP failures. The attempt budget still bounds
+	// repeated failures.
+	if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusTooManyRequests ||
+		response.StatusCode == http.StatusUnauthorized ||
 		response.StatusCode == http.StatusForbidden || response.StatusCode >= 500 {
 		return nil, acquisitionFailure("ArtifactUnavailable")
 	}

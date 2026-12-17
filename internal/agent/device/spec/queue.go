@@ -254,15 +254,14 @@ func (m *queueManager) IsFailed(version int64, specHash string) bool {
 
 // SetHeld marks a version that an in-progress phase still owns. A held version
 // is retried on the next sync without backoff until the phase releases it.
+// The retry schedule is left untouched: releasing a hold resumes whatever was
+// already scheduled, and a version that was never held keeps its deadline.
 func (m *queueManager) SetHeld(version int64, held bool) {
 	state, exists := m.requeueLookup[version]
-	if !exists {
+	if !exists || state.held == held {
 		return
 	}
 	state.held = held
-	if !held {
-		state.nextAvailable = time.Time{}
-	}
 }
 
 // dropSupersededHeld removes held versions that a newer version replaces so a

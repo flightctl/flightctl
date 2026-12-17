@@ -102,8 +102,12 @@ failure and render that change before the retry. The agent holds the retry
 when the current render omits the withdrawn binding, leaving the checkpoint
 and remaining dispatch budget intact.
 A crash or timeout that leaves a pending dispatch holds the attempt for
-recovery. Successful acquisition preserves the applied Device version and
-stops at the acquisition checkpoint with the firmware lifecycle held.
+recovery. A durable pending dispatch is only resolved when the phase launcher
+completes that dispatch or by an explicit recovery path. Changing
+`retryGeneration`, withdrawing the binding, or waiting for the attempt budget
+to expire does not clear it. Successful acquisition preserves the applied
+Device version and stops at the acquisition checkpoint with the firmware
+lifecycle held.
 
 ## Repository credentials for acquisition
 
