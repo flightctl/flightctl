@@ -139,6 +139,10 @@ type Manager interface {
 	Update(ctx context.Context, updateFuncs ...UpdateStatusFn) (*v1beta1.DeviceStatus, error)
 	// UpdateCondition updates the device status with the given condition.
 	UpdateCondition(context.Context, v1beta1.Condition) error
+	// ReportEnrollmentHookOutcome reports an agent-owned enrollment hook
+	// outcome through the versioned status write. The server applies the
+	// outcome to the service-owned EnrollmentHooks condition.
+	ReportEnrollmentHookOutcome(context.Context, v1beta1.EnrollmentHookOutcome) error
 	// UpdateCritical runs registered patchers on a snapshot of the current
 	// status, diffs the result to produce JSON Patch ops (RFC 6902), and
 	// sends them via PatchDeviceStatus. Returns nil if no fields changed.
@@ -266,7 +270,7 @@ func (m *StatusManager) ReloadCollect(ctx context.Context, _ *config.Config) err
 
 // update pushes the current device status to the management server.
 // On failure, lastStatus is left unchanged to allow retry.
-func (m *StatusManager) update(ctx context.Context) error {
+func (m *StatusManager) update(ctx context.Context, allowLegacy bool) error {
 	device := *m.device
 	if m.omitFirmware {
 		status := *device.Status
@@ -280,7 +284,7 @@ func (m *StatusManager) update(ctx context.Context) error {
 	defer cancel()
 
 	attempts := 0
-	device, version, err := m.pushStatus(ctx, device, &attempts)
+	device, version, err := m.pushStatus(ctx, device, &attempts, allowLegacy)
 	if device.Status.Firmware != nil && (errors.Is(err, client.ErrFirmwareReportSequenceConflict) ||
 		errors.Is(err, client.ErrFirmwareAttemptMissing)) && attempts < maxStatusPushAttempts {
 		missingAttempt := errors.Is(err, client.ErrFirmwareAttemptMissing)
@@ -290,7 +294,7 @@ func (m *StatusManager) update(ctx context.Context) error {
 		status := *device.Status
 		status.Firmware = nil
 		device.Status = &status
-		device, version, err = m.pushStatus(ctx, device, &attempts)
+		device, version, err = m.pushStatus(ctx, device, &attempts, allowLegacy)
 		if missingAttempt {
 			m.clearEligibilityWithoutAttempt(ctx, report)
 		}
@@ -316,15 +320,22 @@ func (m *StatusManager) update(ctx context.Context) error {
 // pushStatus sends one full status write with the next agent status version.
 // A stale-version conflict re-reads the stored version and retries, bounded by
 // maxStatusPushAttempts for the whole sync. A server without the status
-// contract receives a legacy write without a version.
-func (m *StatusManager) pushStatus(ctx context.Context, device v1beta1.Device, attempts *int) (v1beta1.Device, int64, error) {
+// contract receives a legacy write without a version when allowLegacy is set;
+// otherwise the call reports ErrStatusContractUnsupported.
+func (m *StatusManager) pushStatus(ctx context.Context, device v1beta1.Device, attempts *int, allowLegacy bool) (v1beta1.Device, int64, error) {
 	if m.versionState == nil {
+		if !allowLegacy {
+			return device, 0, client.ErrStatusContractUnsupported
+		}
 		(*attempts)++
 		return device, 0, m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
 	}
 	for {
 		version, err := m.versionState.Next(ctx, m.readStoredStatusVersion)
 		if errors.Is(err, client.ErrStatusContractUnsupported) {
+			if !allowLegacy {
+				return device, 0, err
+			}
 			m.log.Debugf("Status read is unsupported by the server; writing status without an agent status version")
 			status := *device.Status
 			status.AgentStatusVersion = nil
@@ -371,6 +382,49 @@ func (m *StatusManager) readStoredStatusVersion(ctx context.Context) (int64, err
 	return *device.Status.AgentStatusVersion, nil
 }
 
+// ReportEnrollmentHookOutcome reports an enrollment hook outcome through the
+// versioned status write. The server applies the outcome to the service-owned
+// EnrollmentHooks condition. A server without the status read contract reports
+// ErrStatusContractUnsupported and no status is written, so the caller can use
+// the status patch adapter instead.
+func (m *StatusManager) ReportEnrollmentHookOutcome(ctx context.Context, outcome v1beta1.EnrollmentHookOutcome) error {
+	if m.managementClient == nil {
+		return fmt.Errorf("management client not set")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.collect(ctx); err != nil {
+		return err
+	}
+
+	var previous *v1beta1.DeviceEnrollmentHooksStatus
+	if existing := m.device.Status.EnrollmentHooks; existing != nil {
+		copied, ok := deepcopy.Copy(existing).(*v1beta1.DeviceEnrollmentHooksStatus)
+		if !ok {
+			return fmt.Errorf("failed to deep copy enrollment hooks status")
+		}
+		previous = copied
+	}
+	hooks := &v1beta1.DeviceEnrollmentHooksStatus{}
+	if previous != nil {
+		copied, ok := deepcopy.Copy(previous).(*v1beta1.DeviceEnrollmentHooksStatus)
+		if !ok {
+			return fmt.Errorf("failed to deep copy enrollment hooks status")
+		}
+		hooks = copied
+	}
+	hooks.Outcome = &outcome
+	m.device.Status.EnrollmentHooks = hooks
+
+	if err := m.update(ctx, false); err != nil {
+		m.device.Status.EnrollmentHooks = previous
+		return err
+	}
+	return nil
+}
+
 func (m *StatusManager) Sync(ctx context.Context) error {
 	if m.managementClient == nil {
 		m.log.Warn("management client not set")
@@ -384,7 +438,7 @@ func (m *StatusManager) Sync(ctx context.Context) error {
 		return err
 	}
 
-	return m.update(ctx)
+	return m.update(ctx, true)
 }
 
 func (m *StatusManager) UpdateCondition(ctx context.Context, condition v1beta1.Condition) error {
@@ -405,7 +459,7 @@ func (m *StatusManager) UpdateCondition(ctx context.Context, condition v1beta1.C
 		return nil
 	}
 
-	return m.update(ctx)
+	return m.update(ctx, true)
 }
 
 // UpdateCritical runs registered patchers on a deep copy of the current status,
@@ -545,7 +599,7 @@ func (m *StatusManager) Update(ctx context.Context, updateFuncs ...UpdateStatusF
 
 	// TODO: handle retries
 
-	if err := m.update(ctx); err != nil {
+	if err := m.update(ctx, true); err != nil {
 		return nil, err
 	}
 
