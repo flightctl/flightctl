@@ -3,12 +3,16 @@ package worker_client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
+	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 type recordingProducer struct {
@@ -30,6 +34,50 @@ func (h *logrusHook) Levels() []logrus.Level { return logrus.AllLevels }
 func (h *logrusHook) Fire(e *logrus.Entry) error {
 	h.fn(e)
 	return nil
+}
+
+func TestPublishOrganizationCreated(t *testing.T) {
+	ctx := t.Context()
+	orgID := uuid.New()
+	queueErr := errors.New("queue unavailable")
+
+	t.Run("When the queue is available it should send only the task and organization UUID", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		provider := queues.NewMockProvider(ctrl)
+		producer := &recordingProducer{}
+		provider.EXPECT().NewQueueProducer(ctx, consts.TaskQueue).Return(producer, nil)
+		require.NoError(t, NewOrganizationCreatedPublisher(provider).PublishOrganizationCreated(ctx, orgID))
+		require.Len(t, producer.payloads, 1)
+		require.JSONEq(t, `{"task":"organization-created","orgId":"`+orgID.String()+`"}`, string(producer.payloads[0]))
+	})
+
+	t.Run("When queue acquisition fails it should report the error and allow a later publication", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		provider := queues.NewMockProvider(ctrl)
+		producer := &recordingProducer{}
+		gomock.InOrder(
+			provider.EXPECT().NewQueueProducer(ctx, consts.TaskQueue).Return(nil, queueErr),
+			provider.EXPECT().NewQueueProducer(ctx, consts.TaskQueue).Return(producer, nil),
+		)
+		publisher := NewOrganizationCreatedPublisher(provider)
+		require.ErrorIs(t, publisher.PublishOrganizationCreated(ctx, orgID), queueErr)
+		require.NoError(t, publisher.PublishOrganizationCreated(ctx, orgID))
+		require.Len(t, producer.payloads, 1)
+	})
+
+	t.Run("When enqueue fails it should report the error", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		provider := queues.NewMockProvider(ctrl)
+		producer := queues.NewMockQueueProducer(ctrl)
+		provider.EXPECT().NewQueueProducer(ctx, consts.TaskQueue).Return(producer, nil)
+		producer.EXPECT().Enqueue(ctx, gomock.Any(), gomock.Any()).Return(queueErr)
+		require.ErrorIs(t, NewOrganizationCreatedPublisher(provider).PublishOrganizationCreated(ctx, orgID), queueErr)
+	})
+
+	t.Run("When the organization UUID is nil it should reject the publication", func(t *testing.T) {
+		provider := queues.NewMockProvider(gomock.NewController(t))
+		require.Error(t, NewOrganizationCreatedPublisher(provider).PublishOrganizationCreated(ctx, uuid.Nil))
+	})
 }
 
 func TestEmitEvent_QueueRouting(t *testing.T) {
