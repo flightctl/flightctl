@@ -7319,6 +7319,26 @@ components:
         - sessionMetadata
         - sessionID
       readOnly: true
+    DeviceLogSession:
+      type: object
+      description: >-
+        DeviceLogSession names one pending log retrieval the Device's agent
+        should answer. It carries nothing but an opaque single-use session ID
+        and the instant after which that ID is no longer accepted: the query
+        itself is handed to the agent over the authenticated agent API once the
+        agent has proved which Device it is.
+      properties:
+        sessionID:
+          type: string
+          description: The opaque single-use identifier of the log session.
+        expiresAt:
+          type: string
+          format: date-time
+          description: The instant after which the session ID is no longer accepted.
+      required:
+        - sessionID
+        - expiresAt
+      readOnly: true
     ConfigProviderSpec:
       oneOf:
         - $ref: "#/components/schemas/GitConfigProviderSpec"
@@ -9562,6 +9582,11 @@ components:
           description: The list of active console sessions.
           items:
             $ref: '#/components/schemas/DeviceConsole'
+        logSessions:
+          type: array
+          description: The list of pending log sessions.
+          items:
+            $ref: '#/components/schemas/DeviceLogSession'
         decommissioning:
           $ref: '#/components/schemas/DeviceDecommission'
         firmware:

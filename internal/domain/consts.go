@@ -40,6 +40,8 @@ const (
 	DeviceAnnotationConsole                         = v1beta1.DeviceAnnotationConsole
 	DeviceAnnotationRenderedConsoleOnly             = v1beta1.DeviceAnnotationRenderedConsoleOnly
 	DeviceAnnotationRemoteSession                   = v1beta1.DeviceAnnotationRemoteSession
+	DeviceAnnotationLogs                            = v1beta1.DeviceAnnotationLogs
+	DeviceAnnotationRenderedLogsOnly                = v1beta1.DeviceAnnotationRenderedLogsOnly
 	DeviceAnnotationRenderedVersion                 = v1beta1.DeviceAnnotationRenderedVersion
 	DeviceAnnotationManagedLabels                   = v1beta1.DeviceAnnotationManagedLabels
 	DeviceAnnotationAwaitingReconnect               = v1beta1.DeviceAnnotationAwaitingReconnect

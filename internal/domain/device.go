@@ -85,6 +85,7 @@ const (
 
 type DeviceRemoteSession = v1beta1.DeviceRemoteSession
 type DeviceConsole = v1beta1.DeviceConsole
+type DeviceLogSession = v1beta1.DeviceLogSession
 type DeviceDecommission = v1beta1.DeviceDecommission
 type DeviceResumeRequest = v1beta1.DeviceResumeRequest
 type DeviceResumeResponse = v1beta1.DeviceResumeResponse

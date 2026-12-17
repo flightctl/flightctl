@@ -91,6 +91,9 @@ func (r DeviceSpec) Validate(fleetTemplate bool) []error {
 	if r.ConfigResources != nil {
 		allErrs = append(allErrs, errors.New("spec.configResources is rendered-only and cannot be authored"))
 	}
+	if r.LogSessions != nil {
+		allErrs = append(allErrs, errors.New("spec.logSessions is rendered-only and cannot be authored; the control plane publishes pending sessions in the rendered device spec"))
+	}
 	if r.UpdatePolicy != nil {
 		allErrs = append(allErrs, r.UpdatePolicy.Validate()...)
 	}

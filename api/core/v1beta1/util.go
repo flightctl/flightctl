@@ -469,6 +469,14 @@ func (rd DeviceSpec) GetConsoles() []DeviceConsole {
 	}
 }
 
+// GetLogSessions returns the list of DeviceLogSession objects, or an empty list if the field is nil.
+func (rd DeviceSpec) GetLogSessions() []DeviceLogSession {
+	if rd.LogSessions == nil {
+		return []DeviceLogSession{}
+	}
+	return *rd.LogSessions
+}
+
 type SensitiveDataHider interface {
 	HideSensitiveData() error
 }

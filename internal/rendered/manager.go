@@ -78,6 +78,10 @@ func (m *VersionManager) consolePendingKey(orgId uuid.UUID, name string) string 
 	return fmt.Sprintf("v1/%s/device/%s/console-pending", orgId.String(), name)
 }
 
+func (m *VersionManager) logsPendingKey(orgId uuid.UUID, name string) string {
+	return fmt.Sprintf("v1/%s/device/%s/logs-pending", orgId.String(), name)
+}
+
 func (m *VersionManager) subscribe(orgId uuid.UUID, name string, notifier chan Notification) {
 	m.subscribers.Store(m.key(orgId, name), notifier)
 }
@@ -122,6 +126,13 @@ func (m *VersionManager) WaitForNotification(ctx context.Context, orgId uuid.UUI
 		m.log.Warnf("WaitForNotification: failed to check console notification for %s/%s: %v", orgId, name, err)
 	} else if pending != nil {
 		return Notification{Type: NotificationTypeConsole}, true, nil
+	}
+
+	logsPending, err := m.kvStore.Get(ctx, m.logsPendingKey(orgId, name))
+	if err != nil {
+		m.log.Warnf("WaitForNotification: failed to check device log notification for %s/%s: %v", orgId, name, err)
+	} else if logsPending != nil {
+		return Notification{Type: NotificationTypeDeviceLogs}, true, nil
 	}
 
 	timeout := time.NewTimer(m.renderedWaitTimeout)
@@ -174,6 +185,23 @@ func (m *VersionManager) NotifyConsole(ctx context.Context, orgId uuid.UUID, nam
 // ClearConsoleNotification removes the console-pending KV flag after the agent has been woken.
 func (m *VersionManager) ClearConsoleNotification(ctx context.Context, orgId uuid.UUID, name string) error {
 	return m.kvStore.Delete(ctx, m.consolePendingKey(orgId, name))
+}
+
+// NotifyDeviceLogs sets the logs-pending KV flag and publishes a device-log
+// notification so that a waiting GetRenderedDevice long-poll is unblocked
+// immediately. The flag is what keeps a notification published while nobody
+// was waiting from being lost.
+func (m *VersionManager) NotifyDeviceLogs(ctx context.Context, orgId uuid.UUID, name string) error {
+	if _, err := m.kvStore.SetNX(ctx, m.logsPendingKey(orgId, name), []byte("1")); err != nil {
+		return fmt.Errorf("failed to set device log notification: %w", err)
+	}
+	return m.broadcaster.Publish(ctx, orgId, name, Notification{Type: NotificationTypeDeviceLogs})
+}
+
+// ClearDeviceLogsNotification removes the logs-pending KV flag after the agent
+// has been woken.
+func (m *VersionManager) ClearDeviceLogsNotification(ctx context.Context, orgId uuid.UUID, name string) error {
+	return m.kvStore.Delete(ctx, m.logsPendingKey(orgId, name))
 }
 
 // NotifyEnrollmentHooks publishes an EnrollmentHooks notification so a waiting
