@@ -10,20 +10,20 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/instrumentation/encryption"
 	"github.com/flightctl/flightctl/internal/store/model"
 	testutil "github.com/flightctl/flightctl/test/util"
+	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
 )
 
 var _ = Describe("Repository device delivery HTTP permissions", func() {
-	It("When authenticated callers read or patch delivery it should enforce roles and mask secrets", func() {
+	It("When authenticated callers manage ordinary and seeded repositories it should enforce the same roles and mask secrets", func() {
 		suite := NewServiceTestSuite()
 		suite.Setup()
 		DeferCleanup(suite.Teardown)
@@ -35,6 +35,8 @@ var _ = Describe("Repository device delivery HTTP permissions", func() {
 				role = api.ExternalRoleViewer
 			case "Bearer repository-operator":
 				role = api.ExternalRoleOperator
+			case "Bearer repository-admin":
+				role = api.ExternalRoleOrgAdmin
 			default:
 				w.WriteHeader(http.StatusUnauthorized)
 				return
@@ -120,7 +122,21 @@ var _ = Describe("Repository device delivery HTTP permissions", func() {
 			g.Expect(status).To(Equal(http.StatusOK), string(body))
 		}, 60*time.Second, 100*time.Millisecond).Should(Succeed())
 
-		checkResponse := func(body []byte, expected bool) {
+		const marker = "flightctl.io/installation-seed"
+		const registry = "quay.io"
+		const password = "http-delivery-secret"
+		checkStoredPassword := func(repo model.Repository) {
+			GinkgoHelper()
+			spec, err := repo.Spec.Data.AsOciRepoSpec()
+			Expect(err).ToNot(HaveOccurred())
+			auth, err := spec.OciAuth.AsDockerAuth()
+			Expect(err).ToNot(HaveOccurred())
+			plaintext, encrypted, err := encryption.Decrypt(suite.Ctx, encryption.Ciphertext(auth.Password))
+			Expect(err).ToNot(HaveOccurred())
+			Expect(encrypted).To(BeTrue())
+			Expect(string(plaintext)).To(Equal(password))
+		}
+		checkResponse := func(body []byte, expected, seeded bool) api.Repository {
 			GinkgoHelper()
 			var repo api.Repository
 			Expect(json.Unmarshal(body, &repo)).To(Succeed())
@@ -130,29 +146,77 @@ var _ = Describe("Repository device delivery HTTP permissions", func() {
 			auth, err := spec.OciAuth.AsDockerAuth()
 			Expect(err).ToNot(HaveOccurred())
 			Expect(auth.Password).To(Equal(api.MaskedValuePlaceholder))
+			origin, marked := lo.FromPtr(repo.Metadata.Annotations)[marker]
+			Expect(marked).To(Equal(seeded))
+			if seeded {
+				Expect(origin).To(Equal(registry))
+			}
+			return repo
 		}
-		for _, mode := range []api.OciRepoSpecAccessMode{api.Read, api.ReadWrite} {
-			name := "http-delivery-" + strings.ToLower(string(mode))
+		otherOrg, err := suite.OrganizationStore.Create(ctx, &model.Organization{ExternalID: "repository-private", DisplayName: "Private"})
+		Expect(err).ToNot(HaveOccurred())
+		var orgID uuid.UUID
+		for _, fixture := range []struct {
+			name   string
+			mode   api.OciRepoSpecAccessMode
+			seeded bool
+		}{
+			{name: "http-delivery-read", mode: api.Read},
+			{name: "http-delivery-readwrite", mode: api.ReadWrite},
+			{name: "http-delivery-seed", mode: api.Read, seeded: true},
+		} {
+			name, mode := fixture.name, fixture.mode
 			var spec api.RepositorySpec
 			var auth api.OciAuth
-			Expect(auth.FromDockerAuth(api.DockerAuth{Username: "user", Password: "http-delivery-secret"})).To(Succeed())
+			Expect(auth.FromDockerAuth(api.DockerAuth{Username: "user", Password: password})).To(Succeed())
 			Expect(spec.FromOciRepoSpec(api.OciRepoSpec{
-				Type: api.OciRepoSpecTypeOci, Registry: "quay.io", AccessMode: &mode,
+				Type: api.OciRepoSpecTypeOci, Registry: registry, AccessMode: &mode,
 				DevicePullAccess: lo.ToPtr(true), OciAuth: &auth,
 			})).To(Succeed())
-			status, body, err := request(http.MethodPost, "", "repository-operator", api.Repository{
-				ApiVersion: "v1beta1", Kind: api.RepositoryKind, Metadata: api.ObjectMeta{Name: &name}, Spec: spec,
-			})
+			repo := api.Repository{ApiVersion: "v1beta1", Kind: api.RepositoryKind, Metadata: api.ObjectMeta{Name: &name}, Spec: spec}
+			forged := repo
+			forged.Metadata.Annotations = &map[string]string{marker: registry}
+			status, body, err := request(http.MethodPost, "", "repository-operator", forged)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(status).To(Equal(http.StatusCreated), string(body))
-			checkResponse(body, true)
+			Expect(status).To(Equal(http.StatusBadRequest), string(body))
+			if fixture.seeded {
+				repo = forged
+				_, created := suite.Repository.CreateRepository(suite.Ctx, orgID, repo)
+				Expect(created.Code).To(BeNumerically("==", http.StatusCreated))
+			} else {
+				status, body, err = request(http.MethodPost, "", "repository-operator", repo)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(status).To(Equal(http.StatusCreated), string(body))
+				checkResponse(body, true, false)
+				var stored model.Repository
+				Expect(suite.DB.WithContext(suite.Ctx).Where("name = ?", name).First(&stored).Error).To(Succeed())
+				orgID = stored.OrgID
+			}
+			private := repo
+			privateName := name + "-private"
+			private.Metadata.Name = &privateName
+			_, created := suite.Repository.CreateRepository(suite.Ctx, otherOrg.ID, private)
+			Expect(created.Code).To(BeNumerically("==", http.StatusCreated))
+			status, body, err = request(http.MethodGet, "/"+privateName, "repository-operator", nil)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(status).To(Equal(http.StatusNotFound), string(body))
+			status, body, err = request(http.MethodGet, "", "repository-viewer", nil)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(status).To(Equal(http.StatusOK), string(body))
+			var listed api.RepositoryList
+			Expect(json.Unmarshal(body, &listed)).To(Succeed())
+			Expect(listed.Items).To(HaveLen(1))
+			Expect(listed.Items[0].Metadata.Name).To(HaveValue(Equal(name)))
+			listedBody, err := json.Marshal(listed.Items[0])
+			Expect(err).ToNot(HaveOccurred())
+			checkResponse(listedBody, true, fixture.seeded)
 
 			for _, enabled := range []bool{true, false} {
-				By(fmt.Sprintf("checking %s viewer access with delivery=%t", mode, enabled))
+				By(fmt.Sprintf("checking %s viewer access with delivery=%t", name, enabled))
 				status, body, err = request(http.MethodGet, "/"+name, "repository-viewer", nil)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(status).To(Equal(http.StatusOK), string(body))
-				checkResponse(body, enabled)
+				checkResponse(body, enabled, fixture.seeded)
 
 				var before model.Repository
 				Expect(suite.DB.WithContext(suite.Ctx).Where("name = ?", name).First(&before).Error).ToNot(HaveOccurred())
@@ -172,18 +236,41 @@ var _ = Describe("Repository device delivery HTTP permissions", func() {
 				status, body, err = request(http.MethodPatch, "/"+name, "repository-operator", patch)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(status).To(Equal(http.StatusOK), string(body))
-				checkResponse(body, !enabled)
+				checkResponse(body, !enabled, fixture.seeded)
 				Expect(suite.DB.WithContext(suite.Ctx).Where("name = ?", name).First(&after).Error).ToNot(HaveOccurred())
 				storedSpec, err := after.Spec.Data.AsOciRepoSpec()
 				Expect(err).ToNot(HaveOccurred())
 				Expect(storedSpec.DevicePullAccess).To(Equal(lo.ToPtr(!enabled)))
-				storedAuth, err := storedSpec.OciAuth.AsDockerAuth()
-				Expect(err).ToNot(HaveOccurred())
-				plaintext, encrypted, err := encryption.Decrypt(suite.Ctx, encryption.Ciphertext(storedAuth.Password))
-				Expect(err).ToNot(HaveOccurred())
-				Expect(encrypted).To(BeTrue())
-				Expect(string(plaintext)).To(Equal("http-delivery-secret"))
+				checkStoredPassword(after)
 			}
+
+			current := checkResponse(body, true, fixture.seeded)
+			if fixture.seeded {
+				remove := []map[string]any{{"op": "remove", "path": "/metadata/annotations"}}
+				status, body, err = request(http.MethodPatch, "/"+name, "repository-operator", remove)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(status).To(Equal(http.StatusBadRequest), string(body))
+			}
+			current.Metadata.Annotations = &map[string]string{marker: "forged.example.com"}
+			status, body, err = request(http.MethodPut, "/"+name, "repository-operator", current)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(status).To(Equal(http.StatusBadRequest), string(body))
+			current.Metadata.Annotations = nil
+			current.Metadata.Labels = &map[string]string{"edited": "true"}
+			status, body, err = request(http.MethodPut, "/"+name, "repository-operator", current)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(status).To(Equal(http.StatusOK), string(body))
+			updated := checkResponse(body, true, fixture.seeded)
+			Expect(updated.Metadata.Labels).To(Equal(current.Metadata.Labels))
+			var stored model.Repository
+			Expect(suite.DB.WithContext(suite.Ctx).Where("name = ?", name).First(&stored).Error).To(Succeed())
+			checkStoredPassword(stored)
+			status, body, err = request(http.MethodDelete, "/"+name, "repository-viewer", nil)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(status).To(Equal(http.StatusForbidden), string(body))
+			status, body, err = request(http.MethodDelete, "/"+name, "repository-admin", nil)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(status).To(Equal(http.StatusOK), string(body))
 		}
 	})
 })
