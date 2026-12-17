@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/config/ca"
 	"github.com/flightctl/flightctl/internal/crypto"
@@ -30,6 +31,7 @@ import (
 	"github.com/flightctl/flightctl/internal/service/events"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
 	labelsyncmappingservice "github.com/flightctl/flightctl/internal/service/labelsyncmapping"
+	organizationservice "github.com/flightctl/flightctl/internal/service/organization"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
 	templateversionservice "github.com/flightctl/flightctl/internal/service/templateversion"
 	updatercatalogservice "github.com/flightctl/flightctl/internal/service/updatercatalog"
@@ -46,6 +48,7 @@ import (
 	eventstore "github.com/flightctl/flightctl/internal/store/event"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
 	labelsyncmappingstore "github.com/flightctl/flightctl/internal/store/labelsyncmapping"
+	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
 	repositorystore "github.com/flightctl/flightctl/internal/store/repository"
 	templateversionstore "github.com/flightctl/flightctl/internal/store/templateversion"
 	"github.com/flightctl/flightctl/internal/tasks"
@@ -57,13 +60,14 @@ import (
 )
 
 type Server struct {
-	cfg            *config.Config
-	ca             *crypto.CAClient
-	log            logrus.FieldLogger
-	db             *gorm.DB
-	queuesProvider queues.Provider
-	k8sClient      k8sclient.K8SClient
-	workerMetrics  *worker.WorkerCollector
+	cfg                  *config.Config
+	ca                   *crypto.CAClient
+	log                  logrus.FieldLogger
+	db                   *gorm.DB
+	queuesProvider       queues.Provider
+	k8sClient            k8sclient.K8SClient
+	workerMetrics        *worker.WorkerCollector
+	registrySeedSnapshot map[string]api.DockerAuth
 }
 
 // New returns a new instance of a flightctl server.
@@ -308,6 +312,10 @@ func (s *Server) Run(ctx context.Context) error {
 		enqueueWG.Wait()
 		s.queuesProvider.Stop()
 	}()
+
+	orgSvc := organizationservice.WrapWithTracing(organizationservice.NewServiceHandler(organizationstore.NewOrganizationStore(s.db)))
+	s.registrySeedSnapshot = tasks.SeedInstallationRepositoriesAtStartup(enqueueCtx, s.cfg.RegistryCredentials, s.k8sClient, orgSvc, repositorySvc, s.log)
+
 	s.queuesProvider.Wait()
 	cancelEnqueue()
 	enqueueWG.Wait()
