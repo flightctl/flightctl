@@ -153,14 +153,15 @@ with `DeviceSelection`) so the `RolloutInProgress` condition is tracked:
 
 ### Reverse migration rollback
 
-Runs the forward migration, then calls the real `flightctl migrate os-guards
+Runs the forward migration, then calls the real `flightctl-migrate os-guards
 --to-literal` CLI to remove the guard. Asserts that the template returns to
 a literal OS image, the image-mode device keeps its OS target, the
 package-mode device becomes OutOfDate (since the guard no longer clears the
 OS image for it), and the periodic worker stays stopped (re-guarding
 quiesced).
 
-Prerequisite: the CLI binary must be built (`make build`) and the API pod must
+Prerequisite: the `flightctl-migrate` binary must be built (`make build` or
+`make build-migrate`) and the API pod must
 accept exec with write access to `/tmp`.
 
 ### ResourceSync-owned fleet migration deferral

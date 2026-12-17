@@ -1327,8 +1327,8 @@ func resetRollbackCheckpoints(providers *infra.Providers, orgID string) error {
 	return err
 }
 
-// runMigrateCLI runs the flightctl migrate os-guards command against the
-// deployment. It installs the CLI binary in the API service pod and execs
+// runMigrateCLI runs the flightctl-migrate os-guards command against the
+// deployment. It installs the flightctl-migrate binary in the API service pod and execs
 // the command there, where the service config and database are accessible.
 //
 // Prerequisites: the API pod must accept exec and have a writable /tmp.
@@ -1344,16 +1344,16 @@ func runMigrateCLI(harness *e2e.Harness, providers *infra.Providers, orgID strin
 		"/etc/flightctl/service-config.yaml",
 	}
 
-	cliPath := testutil.GetTopLevelDir() + "/bin/flightctl"
+	cliPath := testutil.GetTopLevelDir() + "/bin/flightctl-migrate"
 	cliData, err := readBinaryFile(cliPath)
 	if err != nil {
-		return "", fmt.Errorf("read CLI binary at %s: %w", cliPath, err)
+		return "", fmt.Errorf("read flightctl-migrate binary at %s: %w", cliPath, err)
 	}
 	_, err = providers.Infra.ExecInServiceWithStdin(infra.ServiceAPI,
-		[]string{"sh", "-c", "cat > /tmp/flightctl-e2e && chmod +x /tmp/flightctl-e2e"},
+		[]string{"sh", "-c", "cat > /tmp/flightctl-migrate-e2e && chmod +x /tmp/flightctl-migrate-e2e"},
 		bytes.NewReader(cliData))
 	if err != nil {
-		return "", fmt.Errorf("install CLI in API pod: %w", err)
+		return "", fmt.Errorf("install flightctl-migrate in API pod: %w", err)
 	}
 
 	var configPath string
@@ -1369,7 +1369,7 @@ func runMigrateCLI(harness *e2e.Harness, providers *infra.Providers, orgID strin
 		return "", fmt.Errorf("no service config found at %v", serviceConfigPaths)
 	}
 
-	fullArgs := []string{"/tmp/flightctl-e2e", "migrate", "os-guards",
+	fullArgs := []string{"/tmp/flightctl-migrate-e2e", "os-guards",
 		"--org-id", orgID, "--service-config", configPath}
 	fullArgs = append(fullArgs, args...)
 
