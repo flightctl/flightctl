@@ -27,7 +27,6 @@ var _ = Describe("Repository change recovery", Label(registryLabel, "agent"), fu
 			Expect(err).NotTo(HaveOccurred())
 		})
 
-		// failed (internal/agent/device/spec/queue.go) and then drops the Repository-only
 		It("When an enabled matching Repository is created it should recover standalone and fleet devices without workload edits", Label("slow"), func(ctx SpecContext) {
 			testID := harness.GetTestIDFromContext()
 			createScope := scope + "/create"
