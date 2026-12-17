@@ -579,6 +579,15 @@ func (s *manager) GetDesired(ctx context.Context) (*v1beta1.Device, bool, error)
 	return s.getDeviceFromQueue(ctx)
 }
 
+func (s *manager) SetHeld(version string, held bool) error {
+	v, err := stringToInt64(version)
+	if err != nil {
+		return fmt.Errorf("invalid held version: %w", err)
+	}
+	s.queue.SetHeld(v, held)
+	return nil
+}
+
 // getDeviceFromQueue retrieves the next desired device to reconcile.  Returns true
 // to signal requeue if no spec is available. If the spec is newer than the
 // current desired version it will be written to disk.

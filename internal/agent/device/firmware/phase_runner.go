@@ -11,7 +11,10 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/flightctl/flightctl/internal/agent/config"
+	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
+	"github.com/flightctl/flightctl/internal/firmwaretransport"
 	"github.com/flightctl/flightctl/pkg/executer"
 )
 
@@ -62,6 +65,9 @@ func executeRecordedPhase(ctx context.Context, store phaseRecordStore, approval 
 	if err := checkRecordedPhase(record, validation, ceiling); err != nil {
 		return phaseResult{}, err
 	}
+	if err := validation.authorizeAcquisitionContinuation(record); err != nil {
+		return phaseResult{}, err
+	}
 	if record.Selected != nil {
 		validation.targets = record.Selected.Artifacts
 	}
@@ -70,6 +76,10 @@ func executeRecordedPhase(ctx context.Context, store phaseRecordStore, approval 
 		record.Binding = phaseBinding(id)
 		record.Dispatches++
 		record.PendingReceipt = &receipt
+		if id.SourceIdentityDigest != "" {
+			record.Acquisition.SourceIdentityDigest = id.SourceIdentityDigest
+			record.Acquisition.GrantDigest = id.GrantDigest
+		}
 		if err := record.checkResultCapacity(validation.limits.MaxResultBytes); err != nil {
 			return err
 		}
@@ -84,6 +94,9 @@ func executeRecordedPhase(ctx context.Context, store phaseRecordStore, approval 
 	out, runErr := job.Wait(ctx)
 	closeErr := job.Close()
 	closed = true
+	if errors.Is(runErr, executer.ErrPhaseTerminal) && !errors.Is(runErr, executer.ErrPhaseCleanup) && closeErr == nil {
+		return recordTerminalPhaseFailure(ctx, store, approval, record, id)
+	}
 	if err := errors.Join(runErr, closeErr); err != nil {
 		return phaseResult{}, err
 	}
@@ -94,38 +107,68 @@ func executeRecordedPhase(ctx context.Context, store phaseRecordStore, approval 
 	if err != nil {
 		return phaseResult{}, err
 	}
-	var checkpointRaw, selectedRaw json.RawMessage
-	if accepted.Checkpoint != nil {
-		checkpointRaw, err = phaseResultRawField(out.Result, "checkpoint")
-		if err != nil || len(checkpointRaw) == 0 {
-			return phaseResult{}, errors.New("accepted phase checkpoint is missing its wire value")
-		}
-	}
-	if accepted.Prepared != nil {
-		selectedRaw, err = phaseResultRawField(out.Result, "prepared")
-		if err != nil || len(selectedRaw) == 0 {
-			return phaseResult{}, errors.New("accepted phase selection is missing its wire value")
-		}
-	}
 	err = approval.WithApprovedRelease(ctx, id.Name, id.Version, id.DescriptorDigest, func(receipt policy.Receipt) error {
-		record.Pending = nil
-		record.PendingReceipt = nil
-		record.Accepted = bytes.Clone(out.Result)
-		record.AcceptedReceipt = &receipt
-		if accepted.Checkpoint != nil {
-			record.Checkpoint = accepted.Checkpoint
-			record.CheckpointRaw = checkpointRaw
-		}
-		if accepted.Prepared != nil {
-			record.Selected = accepted.Prepared
-			record.SelectedRaw = selectedRaw
-		}
-		return store.save(record)
+		return commitPhaseResult(store, record, accepted, out.Result, receipt)
 	})
 	if err != nil {
 		return phaseResult{}, err
 	}
 	return accepted, nil
+}
+
+// recordTerminalPhaseFailure persists a failed result for a phase whose unit
+// finished without a result payload. The caller must have confirmed cleanup;
+// otherwise the record stays pending so the next pass treats it as uncertain.
+func recordTerminalPhaseFailure(ctx context.Context, store phaseRecordStore, approval phaseApproval, record phaseRecord, id phaseIdentity) (phaseResult, error) {
+	failed := phaseResult{Identity: id, Kind: phaseFailed, Evidence: json.RawMessage(`{"reason":"FirmwareNotSupported"}`)}
+	wire, err := json.Marshal(failed)
+	if err != nil {
+		return phaseResult{}, fmt.Errorf("encode terminal firmware phase result: %w", err)
+	}
+	if err := approval.WithApprovedRelease(ctx, id.Name, id.Version, id.DescriptorDigest, func(receipt policy.Receipt) error {
+		return commitPhaseResult(store, record, failed, wire, receipt)
+	}); err != nil {
+		return phaseResult{}, err
+	}
+	return failed, nil
+}
+
+func commitPhaseResult(store phaseRecordStore, record phaseRecord, accepted phaseResult, wire []byte, receipt policy.Receipt) error {
+	id := accepted.Identity
+	var checkpointRaw, selectedRaw json.RawMessage
+	var err error
+	if accepted.Checkpoint != nil {
+		checkpointRaw, err = phaseResultRawField(wire, "checkpoint")
+		if err != nil || len(checkpointRaw) == 0 {
+			return errors.New("accepted phase checkpoint is missing its wire value")
+		}
+	}
+	if accepted.Prepared != nil {
+		selectedRaw, err = phaseResultRawField(wire, "prepared")
+		if err != nil || len(selectedRaw) == 0 {
+			return errors.New("accepted phase selection is missing its wire value")
+		}
+	}
+	record.Pending, record.PendingReceipt = nil, nil
+	record.Accepted, record.AcceptedReceipt = bytes.Clone(wire), &receipt
+	if id.SourceIdentityDigest != "" {
+		record.Acquisition.LastResultAt = time.Now().UTC()
+	}
+	if accepted.Checkpoint != nil {
+		record.Checkpoint, record.CheckpointRaw = accepted.Checkpoint, checkpointRaw
+		if accepted.RequestedRepositories != nil {
+			record.Acquisition = &phaseAcquisitionRecord{
+				SelectionInputDigest: id.SelectionInputDigest, Repositories: accepted.RequestedRepositories,
+				Complete: len(accepted.RequestedRepositories) == 0,
+			}
+		} else if id.SourceIdentityDigest != "" {
+			record.Acquisition.Complete = true
+		}
+	}
+	if accepted.Prepared != nil {
+		record.Selected, record.SelectedRaw = accepted.Prepared, selectedRaw
+	}
+	return store.save(record)
 }
 
 func checkRecordedPhase(record phaseRecord, validation phaseValidationContext, ceiling int64) error {
@@ -182,6 +225,7 @@ type phaseInvocation struct {
 type phaseSource struct {
 	repository string
 	file       *os.File
+	binding    *firmwaretransport.Binding
 }
 
 type phaseRunner struct {
@@ -189,7 +233,11 @@ type phaseRunner struct {
 	retention                *Retention
 	executor                 *executer.LinuxPhaseExecutor
 	launcherPath             string
+	qualifiedLauncherDigest  string
+	rw                       fileio.ReadWriter
 	selfContainedCheckpoints bool
+	acquisitionWorkspace     string
+	access                   config.UpdaterAccessPolicy
 }
 
 func (r *phaseRunner) runPhase(ctx context.Context, invocation phaseInvocation) (result phaseResult, err error) {
@@ -210,7 +258,7 @@ func (r *phaseRunner) runPhase(ctx context.Context, invocation phaseInvocation) 
 		return phaseResult{}, ErrPinConflict
 	}
 	req := invocation.request
-	grant, err := minimalPhaseGrant(descriptor, req.Identity.Action, invocation.source)
+	grant, err := r.invocationGrant(descriptor, invocation)
 	if err != nil {
 		return phaseResult{}, err
 	}
@@ -238,10 +286,6 @@ func (r *phaseRunner) runPhase(ctx context.Context, invocation phaseInvocation) 
 	if err != nil {
 		return phaseResult{}, err
 	}
-	requestBytes, err := validation.encodeRequest()
-	if err != nil {
-		return phaseResult{}, err
-	}
 	store := phaseRecordStore{dir: payload.state, attemptID: req.Identity.AttemptID}
 	record, err := store.load()
 	if err != nil {
@@ -253,21 +297,69 @@ func (r *phaseRunner) runPhase(ctx context.Context, invocation phaseInvocation) 
 	if record.Pending != nil {
 		return phaseResult{}, errPhasePending
 	}
+	if err := validation.authorizeAcquisitionContinuation(record); err != nil {
+		return phaseResult{}, err
+	}
+	requestBytes, err := validation.encodeRequest()
+	if err != nil {
+		return phaseResult{}, err
+	}
 	if err := payload.project(ctx, req.Identity.AttemptID, requestBytes, record.Dispatches); err != nil {
 		return phaseResult{}, err
 	}
 	if err := payload.activateProjection(); err != nil {
 		return phaseResult{}, err
 	}
-	spec, err := phaseExecutionSpec(payload.root.Path(), payload.manifest.Entrypoint, req.Identity.Action, grant, invocation.source, r.launcherPath, descriptor.Limits)
+	spec, err := phaseExecutionSpec(payload.root.Path(), payload.manifest.Entrypoint, req.Identity.Action, grant, invocation.source, r.launcherPath, r.qualifiedLauncherDigest, descriptor.Limits)
 	if err != nil {
 		return phaseResult{}, err
+	}
+	if req.Identity.SourceIdentityDigest != "" {
+		if err := checkRecordedPhase(record, validation, invocation.dispatchCeiling); err != nil {
+			return phaseResult{}, err
+		}
+		input, acquisition, err := prepareAcquisitionInput(ctx, *invocation.source.binding, grant, req.Identity, record, r.acquisitionWorkspace, descriptor.Limits.MaxScratchBytes, r.qualifiedLauncherDigest, r.rw)
+		if err != nil {
+			return phaseResult{}, err
+		}
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			return phaseResult{}, err
+		}
+		// The pipe ends are read-only and write-only; a close error cannot
+		// change the request already handed to the child.
+		defer func() { _ = reader.Close() }()
+		defer func() { _ = writer.Close() }()
+		spec.SourceFD, spec.Acquisition = reader, acquisition
+		go func() {
+			// The updater rejects a short or malformed request; a close error
+			// cannot be returned from this best-effort writer.
+			defer func() { _ = writer.Close() }()
+			// The updater only accepts a complete, bounded input document, so a
+			// write error is reported by the child's protocol result.
+			_, _ = writer.Write(input)
+		}()
 	}
 	job, err := r.executor.PreparePhase(ctx, spec)
 	if err != nil {
 		return phaseResult{}, err
 	}
 	return executeRecordedPhase(ctx, store, r.approval, job, validation, invocation.dispatchCeiling)
+}
+
+func (r *phaseRunner) invocationGrant(descriptor *policy.ReleaseDescriptor, invocation phaseInvocation) (*policy.AccessGrant, error) {
+	id, source := invocation.request.Identity, invocation.source
+	privateSource := source != nil && source.binding != nil
+	if privateSource != (id.SourceIdentityDigest != "") {
+		return nil, errors.New("acquisition continuation and private Repository binding must be supplied together")
+	}
+	if descriptor.AcquisitionContinuation && id.Action == phasePrepare {
+		return acquisitionGrant(descriptor, id.Action, source, r.access)
+	}
+	if privateSource {
+		return nil, errors.New("release does not authorize an acquisition source")
+	}
+	return minimalPhaseGrant(descriptor, id.Action, source)
 }
 
 func minimalPhaseGrant(d *policy.ReleaseDescriptor, action phaseAction, source *phaseSource) (*policy.AccessGrant, error) {
@@ -319,7 +411,7 @@ func checkInvocation(input phaseInvocation, grant *policy.AccessGrant, limits po
 	return nil
 }
 
-func phaseExecutionSpec(root, entrypoint string, action phaseAction, grant *policy.AccessGrant, source *phaseSource, launcher string, limits policy.ExecutionLimits) (executer.PhaseExecSpec, error) {
+func phaseExecutionSpec(root, entrypoint string, action phaseAction, grant *policy.AccessGrant, source *phaseSource, launcher, qualifiedLauncherDigest string, limits policy.ExecutionLimits) (executer.PhaseExecSpec, error) {
 	if launcher == "" {
 		launcher = executer.DefaultPhaseLauncherPath
 	}
@@ -342,7 +434,7 @@ func phaseExecutionSpec(root, entrypoint string, action phaseAction, grant *poli
 		RootDir: root, Entrypoint: "/" + entrypoint,
 		Args:         []string{"--protocol", "1", "--action", string(action), "--request", "/request.json"},
 		WritableWork: grant.WorkspaceWrite,
-		LauncherPath: launcher, HostNamespaces: hostNamespaces,
+		LauncherPath: launcher, LauncherDigest: qualifiedLauncherDigest, HostNamespaces: hostNamespaces,
 		Limits: executer.PhaseExecLimits{
 			ResultBytes: limits.MaxResultBytes, StderrBytes: limits.MaxStderrBytes,
 			ScratchBytes: limits.MaxScratchBytes, MemoryBytes: limits.MaxMemoryBytes, Processes: limits.MaxProcesses,

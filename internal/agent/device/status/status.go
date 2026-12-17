@@ -77,6 +77,7 @@ type StatusManager struct {
 	criticalCh              chan struct{}
 	device                  *v1beta1.Device
 	lastStatus              *v1beta1.DeviceStatus
+	acknowledgedFirmware    *v1beta1.FirmwareStatus
 	omitFirmware            bool
 	recoverFirmwareSequence bool
 
@@ -144,6 +145,19 @@ func (m *StatusManager) InvalidateLastStatus() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.lastStatus = nil
+	m.acknowledgedFirmware = nil
+}
+
+// AcknowledgedFirmwareReport returns the last successfully published firmware
+// report. Callers must still verify that its boot and qualification are current.
+func (m *StatusManager) AcknowledgedFirmwareReport() *v1beta1.FirmwareStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.acknowledgedFirmware == nil {
+		return nil
+	}
+	report, _ := deepcopy.Copy(m.acknowledgedFirmware).(*v1beta1.FirmwareStatus)
+	return report
 }
 
 func (m *StatusManager) Get(ctx context.Context) *v1beta1.DeviceStatus {
@@ -242,7 +256,7 @@ func (m *StatusManager) update(ctx context.Context) error {
 		status.Firmware = nil
 		device.Status = &status
 	}
-	if reflect.DeepEqual(m.lastStatus, device.Status) {
+	if reflect.DeepEqual(m.lastStatus, device.Status) && reflect.DeepEqual(m.acknowledgedFirmware, device.Status.Firmware) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, statusUpdateTimeout)
@@ -272,6 +286,7 @@ func (m *StatusManager) update(ctx context.Context) error {
 		return deviceerrors.ErrFailedToPushStatus
 	}
 	m.lastStatus = st
+	m.acknowledgedFirmware = st.Firmware
 	return nil
 }
 

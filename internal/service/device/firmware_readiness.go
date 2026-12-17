@@ -15,7 +15,7 @@ var (
 )
 
 func reportsAcquisitionReady(report *domain.FirmwareStatus) bool {
-	return report != nil && report.Support != nil && report.Support.ApiVersion == 2 && lo.FromPtr(report.Support.AcquisitionReady)
+	return report != nil && report.Support != nil && lo.FromPtr(report.Support.AcquisitionReady)
 }
 
 func checkFirmwareReportSequence(stored, reported *domain.FirmwareStatus) error {

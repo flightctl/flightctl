@@ -345,6 +345,20 @@ func (mr *MockManagerMockRecorder) SetClient(client any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetClient", reflect.TypeOf((*MockManager)(nil).SetClient), client)
 }
 
+// SetHeld mocks base method.
+func (m *MockManager) SetHeld(version string, held bool) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SetHeld", version, held)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SetHeld indicates an expected call of SetHeld.
+func (mr *MockManagerMockRecorder) SetHeld(version, held any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetHeld", reflect.TypeOf((*MockManager)(nil).SetHeld), version, held)
+}
+
 // SetUpgradeFailed mocks base method.
 func (m *MockManager) SetUpgradeFailed(version, specHash string) error {
 	m.ctrl.T.Helper()
@@ -521,4 +535,16 @@ func (m *MockPriorityQueue) SetFailed(version int64, specHash string) {
 func (mr *MockPriorityQueueMockRecorder) SetFailed(version, specHash any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetFailed", reflect.TypeOf((*MockPriorityQueue)(nil).SetFailed), version, specHash)
+}
+
+// SetHeld mocks base method.
+func (m *MockPriorityQueue) SetHeld(version int64, held bool) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "SetHeld", version, held)
+}
+
+// SetHeld indicates an expected call of SetHeld.
+func (mr *MockPriorityQueueMockRecorder) SetHeld(version, held any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetHeld", reflect.TypeOf((*MockPriorityQueue)(nil).SetHeld), version, held)
 }

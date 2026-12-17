@@ -106,7 +106,7 @@ func openTrustedPhaseLauncher(path string) (*os.File, os.FileInfo, error) {
 	return file, info, nil
 }
 
-func stagePhaseLauncher(root, source string) (string, error) {
+func stagePhaseLauncher(root, source, qualifiedDigest string) (string, error) {
 	if err := validatePhaseRoot(root); err != nil {
 		return "", err
 	}
@@ -151,6 +151,9 @@ func stagePhaseLauncher(root, source string) (string, error) {
 	written, err := io.CopyN(io.MultiWriter(staged, hash), input, before.Size())
 	if err != nil || written != before.Size() {
 		return cleanup(fmt.Errorf("copy phase launcher: %w", errors.Join(err, io.ErrUnexpectedEOF)))
+	}
+	if qualifiedDigest != "" && qualifiedDigest != fmt.Sprintf("sha256:%x", hash.Sum(nil)) {
+		return cleanup(errors.New("phase launcher differs from the qualified executable"))
 	}
 	after, err := input.Stat()
 	if err != nil || !samePhaseLauncherFile(before, after) {
