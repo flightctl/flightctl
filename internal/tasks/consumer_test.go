@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -915,6 +917,69 @@ func TestDispatchTasks_DeviceLabelOwnershipFailureSkipsRollout(t *testing.T) {
 	require.ErrorContains(t, err, "selector store unavailable")
 	require.ErrorContains(t, completedErr, "selector store unavailable")
 	mockConsumer.AssertExpectations(t)
+}
+
+func TestDispatchOrganizationCreated(t *testing.T) {
+	orgID := uuid.New()
+	valid := fmt.Sprintf(`{"task":"organization-created","orgId":"%s"}`, orgID)
+	writeErr := errors.New("sensitive storage detail")
+	ackErr := errors.New("ack unavailable")
+	snapshot := map[string]domain.DockerAuth{"quay.io": seedTestAuth("other"), "registry.redhat.io": seedTestAuth("redhat")}
+	for _, tc := range []struct {
+		name     string
+		body     string
+		writes   int
+		disabled bool
+		writeErr error
+		ackErr   error
+	}{
+		{name: "When inserted it should seed each registry from the snapshot", body: valid, writes: 1},
+		{name: "When replayed it should use the create-only operation again", body: valid, writes: 2},
+		{name: "When one write fails it should still seed the other registry and acknowledge without retry", body: valid, writes: 1, writeErr: writeErr},
+		{name: "When acknowledgement fails it should return the acknowledgement error", body: valid, writes: 1, ackErr: ackErr},
+		{name: "When disabled it should acknowledge without writing", body: valid, disabled: true},
+		{name: "When the UUID is missing it should acknowledge without writing", body: `{"task":"organization-created"}`},
+		{name: "When the UUID is invalid it should acknowledge without writing", body: `{"task":"organization-created","orgId":"sensitive storage detail"}`},
+		{name: "When the UUID is nil it should acknowledge without writing", body: fmt.Sprintf(`{"task":"organization-created","orgId":"%s"}`, uuid.Nil)},
+		{name: "When the event is unrelated it should not seed", body: fmt.Sprintf(`{"orgId":"%s","event":{"reason":"organization-created"}}`, orgID)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			repos := repositoryservice.NewMockService(ctrl)
+			consumer := queues.NewMockQueueConsumer(ctrl)
+			log, hook := logtest.NewNullLogger()
+			handler := TaskConsumer{RepositorySvc: repos, RegistrySeedSnapshot: snapshot}
+			if tc.disabled {
+				handler.RegistrySeedSnapshot = nil
+			}
+			payload := []byte(tc.body)
+			for range max(tc.writes, 1) {
+				ack := consumer.EXPECT().Complete(gomock.Any(), "entry-org", payload, nil).Return(tc.ackErr)
+				if tc.writes > 0 {
+					gomock.InOrder(
+						repos.EXPECT().CreateInstallationRegistrySeed(gomock.Any(), orgID, "quay.io", snapshot["quay.io"]).Return(tc.writeErr),
+						repos.EXPECT().CreateInstallationRegistrySeed(gomock.Any(), orgID, "registry.redhat.io", snapshot["registry.redhat.io"]).Return(nil),
+						ack,
+					)
+				}
+				require.ErrorIs(t, handler.dispatch()(t.Context(), payload, "entry-org", consumer, log), tc.ackErr)
+			}
+			if tc.writeErr != nil {
+				require.NotNil(t, hook.LastEntry())
+				require.Equal(t, logrus.Fields{"orgId": orgID, "registry": "quay.io"}, hook.LastEntry().Data)
+			}
+			for _, entry := range hook.AllEntries() {
+				line, err := entry.String()
+				require.NoError(t, err)
+				require.NotContains(t, line, writeErr.Error())
+				require.NotContains(t, line, snapshot["quay.io"].Password)
+			}
+		})
+	}
+}
+
+func seedTestAuth(password string) domain.DockerAuth {
+	return domain.DockerAuth{AuthType: domain.OciAuthTypeDocker, Username: "seed-user", Password: password + "-seed-secret"}
 }
 
 func TestDispatchTasks_WithNilMetrics_InvalidPayload(t *testing.T) {

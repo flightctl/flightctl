@@ -9,7 +9,6 @@ import (
 	"syscall"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/config/ca"
 	"github.com/flightctl/flightctl/internal/crypto"
@@ -60,14 +59,13 @@ import (
 )
 
 type Server struct {
-	cfg                  *config.Config
-	ca                   *crypto.CAClient
-	log                  logrus.FieldLogger
-	db                   *gorm.DB
-	queuesProvider       queues.Provider
-	k8sClient            k8sclient.K8SClient
-	workerMetrics        *worker.WorkerCollector
-	registrySeedSnapshot map[string]api.DockerAuth
+	cfg            *config.Config
+	ca             *crypto.CAClient
+	log            logrus.FieldLogger
+	db             *gorm.DB
+	queuesProvider queues.Provider
+	k8sClient      k8sclient.K8SClient
+	workerMetrics  *worker.WorkerCollector
 }
 
 // New returns a new instance of a flightctl server.
@@ -250,6 +248,7 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 
+	registrySeedSnapshot := tasks.ResolveInstallationRegistrySnapshot(ctx, s.cfg.RegistryCredentials, s.k8sClient, s.log)
 	if err = tasks.LaunchConsumers(ctx, s.queuesProvider, tasks.TaskConsumer{
 		FleetSvc:             fleetSvc,
 		TemplateversionSvc:   templateVersionSvc,
@@ -271,6 +270,7 @@ func (s *Server) Run(ctx context.Context) error {
 		WorkerClient:         workerClient,
 		DeviceRenderer:       deviceRenderer,
 		LabelSyncMappingSvc:  labelSyncMappingSvc,
+		RegistrySeedSnapshot: registrySeedSnapshot,
 	}, 1, 1); err != nil {
 		s.log.WithError(err).Error("failed to launch consumers")
 		return err
@@ -314,7 +314,7 @@ func (s *Server) Run(ctx context.Context) error {
 	}()
 
 	orgSvc := organizationservice.WrapWithTracing(organizationservice.NewServiceHandler(organizationstore.NewOrganizationStore(s.db)))
-	s.registrySeedSnapshot = tasks.SeedInstallationRepositoriesAtStartup(enqueueCtx, s.cfg.RegistryCredentials, s.k8sClient, orgSvc, repositorySvc, s.log)
+	tasks.ReconcileInstallationRepositoriesAtStartup(enqueueCtx, registrySeedSnapshot, orgSvc, repositorySvc, s.log)
 
 	s.queuesProvider.Wait()
 	cancelEnqueue()

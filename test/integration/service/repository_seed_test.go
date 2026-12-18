@@ -65,8 +65,21 @@ var _ = Describe("Installation Repository seeding", func() {
 			Expect(string(password)).To(Equal(wantPassword))
 		}
 
+		reconcile := func(client k8sclient.K8SClient, count int) map[string]api.DockerAuth {
+			GinkgoHelper()
+			snapshot := tasks.ResolveInstallationRegistrySnapshot(ctx, cfg, client, suite.Log)
+			Expect(snapshot).To(HaveLen(count))
+			tasks.ReconcileInstallationRepositoriesAtStartup(ctx, snapshot, orgs, suite.Repository, suite.Log)
+			return snapshot
+		}
+		createOrg := func(externalID string) uuid.UUID {
+			GinkgoHelper()
+			org, err := suite.OrganizationStore.Create(ctx, &model.Organization{ExternalID: externalID, DisplayName: externalID})
+			Expect(err).NotTo(HaveOccurred())
+			return org.ID
+		}
 		k8s.EXPECT().GetSecret(gomock.Any(), ref.Namespace, ref.Name).Return(secret, nil)
-		Expect(tasks.SeedInstallationRepositoriesAtStartup(ctx, cfg, k8s, orgs, suite.Repository, suite.Log)).To(HaveLen(1))
+		reconcile(k8s, 1)
 		for _, orgID := range orgIDs {
 			checkSeed(orgID, redHat, "first-rh", true, 1)
 		}
@@ -77,7 +90,7 @@ var _ = Describe("Installation Repository seeding", func() {
 
 		cfg.Seed.Registries = []string{redHat, mirror, "broken.example.com"}
 		k8s.EXPECT().GetSecret(gomock.Any(), ref.Namespace, ref.Name).Return(secret, nil)
-		Expect(tasks.SeedInstallationRepositoriesAtStartup(ctx, cfg, k8s, orgs, suite.Repository, suite.Log)).To(HaveLen(2))
+		reconcile(k8s, 2)
 		for _, orgID := range orgIDs {
 			checkSeed(orgID, mirror, "first-mirror", true, 2)
 		}
@@ -85,20 +98,28 @@ var _ = Describe("Installation Repository seeding", func() {
 
 		Expect(suite.Repository.DeleteRepository(ctx, suite.OrgID, name).Code).To(BeNumerically("==", http.StatusOK))
 		cfg.Seed.Enabled = false
-		Expect(tasks.SeedInstallationRepositoriesAtStartup(ctx, cfg, k8s, orgs, suite.Repository, suite.Log)).To(BeEmpty())
+		newOrg := createOrg("disabled-seed")
+		dispatchSeedEvents(ctx, reconcile(k8s, 0), suite.Repository, suite.Log)(newOrg)
+		list, status := suite.Repository.ListRepositories(ctx, newOrg, api.ListRepositoriesParams{})
+		Expect(status.Code).To(BeNumerically("==", http.StatusOK))
+		Expect(list.Items).To(BeEmpty())
+		checkSeed(otherOrg.ID, redHat, "first-rh", false, 2)
 		_, status = suite.Repository.GetRepository(ctx, suite.OrgID, name)
 		Expect(status.Code).To(BeNumerically("==", http.StatusNotFound))
 
 		file := filepath.Join(GinkgoT().TempDir(), "installation-pull-auth")
 		Expect(os.WriteFile(file, []byte(`{"auths":{"registry.redhat.io":{"username":"user","password":"rotated-rh"},"mirror.example.com:5000":{"username":"user","password":"rotated-mirror"}}}`), 0600)).To(Succeed())
 		cfg.Seed = config.RegistrySeedConfig{Enabled: true, Source: config.RegistrySeedSource{AuthFile: &file}, Registries: []string{mirror}}
-		Expect(tasks.SeedInstallationRepositoriesAtStartup(ctx, cfg, nil, orgs, suite.Repository, suite.Log)).To(HaveLen(1))
+		snapshot := reconcile(nil, 1)
+		newOrg = createOrg("excluded-seed")
+		dispatchSeedEvents(ctx, snapshot, suite.Repository, suite.Log)(newOrg)
+		checkSeed(newOrg, mirror, "rotated-mirror", true, 1)
 		checkSeed(suite.OrgID, mirror, "rotated-mirror", true, 1)
 		checkSeed(otherOrg.ID, mirror, "rotated-mirror", true, 2)
 		checkSeed(otherOrg.ID, redHat, "first-rh", false, 2)
 
 		cfg.Seed.Registries = []string{redHat, mirror}
-		Expect(tasks.SeedInstallationRepositoriesAtStartup(ctx, cfg, nil, orgs, suite.Repository, suite.Log)).To(HaveLen(2))
+		reconcile(nil, 2)
 		checkSeed(suite.OrgID, redHat, "rotated-rh", true, 2)
 		checkSeed(otherOrg.ID, redHat, "rotated-rh", false, 2)
 	})

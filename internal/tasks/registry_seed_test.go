@@ -48,8 +48,9 @@ func TestSeedInstallationRepositoriesAtStartup(t *testing.T) {
 		repos.EXPECT().SeedInstallationRegistry(ctx, uuid.Nil, mirror, mirrorAuth).Return(errors.New("persist failed")),
 		repos.EXPECT().SeedInstallationRegistry(ctx, orgID, mirror, mirrorAuth).Return(nil),
 	)
-	snapshot := SeedInstallationRepositoriesAtStartup(ctx, cfg, k8s, orgs, repos, log)
+	snapshot := ResolveInstallationRegistrySnapshot(ctx, cfg, k8s, log)
 	require.Equal(t, map[string]api.DockerAuth{mirror: mirrorAuth}, snapshot)
+	ReconcileInstallationRepositoriesAtStartup(ctx, snapshot, orgs, repos, log)
 	require.Len(t, hook.AllEntries(), 3)
 	require.Contains(t, hook.AllEntries()[2].Message, "invalid organization ID")
 	for _, entry := range hook.AllEntries() {
@@ -64,7 +65,9 @@ func TestSeedInstallationRepositoriesAtStartup(t *testing.T) {
 		repos.EXPECT().SeedInstallationRegistry(ctx, uuid.Nil, redHat, redHatAuth).Return(nil),
 		repos.EXPECT().SeedInstallationRegistry(ctx, orgID, redHat, redHatAuth).Return(nil),
 	)
-	require.Equal(t, map[string]api.DockerAuth{redHat: redHatAuth}, SeedInstallationRepositoriesAtStartup(ctx, cfg, k8s, orgs, repos, log))
+	snapshot = ResolveInstallationRegistrySnapshot(ctx, cfg, k8s, log)
+	require.Equal(t, map[string]api.DockerAuth{redHat: redHatAuth}, snapshot)
+	ReconcileInstallationRepositoriesAtStartup(ctx, snapshot, orgs, repos, log)
 }
 
 func TestSeedInstallationRepositoriesAtStartupNoSweep(t *testing.T) {
@@ -103,7 +106,9 @@ func TestSeedInstallationRepositoriesAtStartupNoSweep(t *testing.T) {
 				}
 				client = k8s
 			}
-			require.Empty(t, SeedInstallationRepositoriesAtStartup(t.Context(), cfg, client, orgs, repos, log))
+			snapshot := ResolveInstallationRegistrySnapshot(t.Context(), cfg, client, log)
+			require.Empty(t, snapshot)
+			ReconcileInstallationRepositoriesAtStartup(t.Context(), snapshot, orgs, repos, log)
 			if tc.warning == "" {
 				require.Empty(t, hook.AllEntries())
 			} else {
@@ -125,8 +130,9 @@ func TestSeedInstallationRepositoriesAtStartupRetainsSnapshotOnListFailure(t *te
 	for _, password := range []string{"first", "rotated"} {
 		require.NoError(t, os.WriteFile(file, []byte(`{"auths":{"registry.redhat.io":{"username":"user","password":"`+password+`"}}}`), 0600))
 		orgs.EXPECT().ListAllOrganizations(t.Context(), domain.ListOrganizationsParams{}).Return(nil, domain.StatusInternalServerError("sensitive storage error"))
-		require.Equal(t, map[string]api.DockerAuth{"registry.redhat.io": {AuthType: api.Docker, Username: "user", Password: password}},
-			SeedInstallationRepositoriesAtStartup(t.Context(), cfg, nil, orgs, repos, log))
+		snapshot := ResolveInstallationRegistrySnapshot(t.Context(), cfg, nil, log)
+		ReconcileInstallationRepositoriesAtStartup(t.Context(), snapshot, orgs, repos, log)
+		require.Equal(t, map[string]api.DockerAuth{"registry.redhat.io": {AuthType: api.Docker, Username: "user", Password: password}}, snapshot)
 		require.NotContains(t, hook.LastEntry().Message, "sensitive storage error")
 	}
 }
