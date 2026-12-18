@@ -13,6 +13,7 @@ import (
 	"github.com/flightctl/flightctl/internal/flterrors"
 	periodicmetrics "github.com/flightctl/flightctl/internal/instrumentation/metrics/periodic"
 	"github.com/flightctl/flightctl/internal/instrumentation/metrics/worker"
+	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
 	"github.com/flightctl/flightctl/internal/rollout/device_selection"
 	"github.com/flightctl/flightctl/internal/rollout/disruption_budget"
 	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
@@ -247,7 +248,10 @@ type DeviceEndpointBackfillExecutor struct {
 }
 
 func (e *DeviceEndpointBackfillExecutor) Execute(ctx context.Context, log logrus.FieldLogger, orgID uuid.UUID) {
-	if err := e.backfill.RunBatch(createTaskContext(ctx, PeriodicTaskTypeDeviceEndpointBackfill), orgID); err != nil {
+	taskCtx := createTaskContext(ctx, PeriodicTaskTypeDeviceEndpointBackfill)
+	taskCtx, span := tracing.StartSpan(taskCtx, "flightctl/periodic", string(PeriodicTaskTypeDeviceEndpointBackfill))
+	defer span.End()
+	if err := e.backfill.RunBatch(taskCtx, orgID); err != nil {
 		log.WithError(err).WithField("org_id", orgID).Warn("Device endpoint backfill batch could not finish")
 	}
 }
