@@ -164,6 +164,60 @@ var _ = Describe("Repository selection outcomes", Label(registryLabel, "agent"),
 		Expect(err).NotTo(HaveOccurred())
 		Expect(trust).To(Equal(trustConditions), "Repository conditions must be unchanged by the transport conflict")
 	})
+
+	It("When an enabled Repository has disabled peers at the same scope it should supply configuration without a tie or conflict", func(ctx SpecContext) {
+		deviceID, scope, err := enrollRegistryDevice(ctx, harness)
+		Expect(err).NotTo(HaveOccurred())
+		baseline, err := harness.GetCurrentDeviceRenderedVersion(deviceID)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("Publishing a private workload matched by one enabled and two disabled Repositories at one scope")
+		image, err := publishRegistryWorkload(ctx, scope+"/no-veto")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(harness.PodmanImageExistsOnVM(rootUser, image.reference())).To(BeFalse())
+		endpoint := registry.Authenticated
+		Expect(image.checkFixtureCredentials(harness, endpoint)).To(Succeed())
+		caPEM, err := os.ReadFile(filepath.Join(util.GetTopLevelDir(), "bin", "e2e-certs", "pki", "CA", "ca.crt"))
+		Expect(err).NotTo(HaveOccurred())
+		alternateAuth, err := dockerRegistryAuth(endpoint.AlternateUsername, endpoint.AlternatePassword)
+		Expect(err).NotTo(HaveOccurred())
+		noVetoScope := scope + "/no-veto"
+		testID := harness.GetTestIDFromContext()
+		Expect(createRegistryRepository(harness, "no-veto-enabled-"+testID, noVetoScope, endpoint.HostPort, endpoint.Username, endpoint.Password, v1beta1.Read, true)).To(Succeed())
+		// The disabled peers carry distinguishable credentials, CA and incompatible
+		// transport, so honoring their delivery flag is the only way the render can
+		// avoid both a credential tie and a transport conflict with the enabled supplier.
+		Expect(createOCIRegistryRepository(harness, "no-veto-disabled-"+testID, v1beta1.OciRepoSpec{
+			Registry: endpoint.HostPort, Namespace: lo.ToPtr(noVetoScope), AccessMode: lo.ToPtr(v1beta1.ReadWrite),
+			Scheme: lo.ToPtr(v1beta1.Http), SkipServerVerification: lo.ToPtr(false),
+			CaCrt:   lo.ToPtr(base64.StdEncoding.EncodeToString(caPEM)),
+			OciAuth: alternateAuth, DevicePullAccess: lo.ToPtr(false),
+		})).To(Succeed())
+		Expect(createOCIRegistryRepository(harness, "no-veto-omitted-"+testID, v1beta1.OciRepoSpec{
+			Registry: endpoint.HostPort, Namespace: lo.ToPtr(noVetoScope), AccessMode: lo.ToPtr(v1beta1.Read),
+			Scheme: lo.ToPtr(v1beta1.Http), SkipServerVerification: lo.ToPtr(false),
+			CaCrt:   lo.ToPtr(base64.StdEncoding.EncodeToString(caPEM)),
+			OciAuth: alternateAuth,
+		})).To(Succeed())
+
+		By("Deploying the workload and waiting for it to run on the enabled supplier's credentials")
+		app, err := e2e.NewContainerApplicationSpec(appName, image.reference(), nil, nil, nil, nil)
+		Expect(err).NotTo(HaveOccurred())
+		since := time.Now()
+		Expect(harness.SetDeviceApplications(deviceID, &[]v1beta1.ApplicationProviderSpec{app})).To(Succeed())
+		Expect(harness.WaitForApplicationStatus(deviceID, appName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)).To(Succeed())
+
+		By("Verifying the enabled supplier delivered over verified HTTPS without a tie or conflict condition")
+		Expect(image.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.Username, registryHTTPS)).To(Succeed())
+		device, err := harness.GetDevice(deviceID)
+		Expect(err).NotTo(HaveOccurred())
+		specValid := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceSpecValid)
+		Expect(specValid).NotTo(BeNil())
+		Expect(specValid.Status).To(Equal(v1beta1.ConditionStatusTrue), "disabled peers must not veto the enabled supplier")
+		applied, err := e2e.GetRenderedVersion(device)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(applied).To(BeNumerically(">", baseline))
+	})
 })
 
 // registryAmbiguityCondition checks that the device reports the selection ambiguity naming
