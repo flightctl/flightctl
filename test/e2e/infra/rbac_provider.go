@@ -3,6 +3,7 @@ package infra
 
 import (
 	"context"
+	"fmt"
 )
 
 // Permission defines access to resources.
@@ -37,6 +38,29 @@ type RoleBindingSpec struct {
 	SubjectKind string
 	// SubjectNamespace: required when SubjectKind is ServiceAccount (namespace of the SA)
 	SubjectNamespace string
+}
+
+// RoleBindingSubject describes one subject of a role binding.
+type RoleBindingSubject struct {
+	Kind      string // User, Group, or ServiceAccount
+	Name      string
+	Namespace string // set for ServiceAccount subjects
+}
+
+// RoleBindingInfo describes an existing role binding for inspection.
+type RoleBindingInfo struct {
+	Name      string
+	Namespace string
+	RoleName  string
+	Subjects  []RoleBindingSubject
+}
+
+// RolePolicyRule describes one rule of a role's policy.
+type RolePolicyRule struct {
+	APIGroups     []string
+	Resources     []string
+	ResourceNames []string
+	Verbs         []string
 }
 
 // RBACProvider abstracts RBAC operations for different environments.
@@ -100,4 +124,15 @@ type RBACProvider interface {
 
 	// DeleteOrganization deletes an organization (K8s: namespace; PAM: org-<name> group).
 	DeleteOrganization(ctx context.Context, name string) error
+
+	// GetRolePolicyRules reads a role's policy rules.
+	// K8s: reads rbacv1.Role. PAM: returns ErrRBACRulesNotSupported (groups carry no permissions).
+	GetRolePolicyRules(ctx context.Context, namespace, name string) ([]RolePolicyRule, error)
+
+	// ListRoleBindings lists the role bindings in a namespace.
+	// K8s: lists rbacv1.RoleBinding. PAM: returns ErrRBACRulesNotSupported.
+	ListRoleBindings(ctx context.Context, namespace string) ([]RoleBindingInfo, error)
 }
+
+// ErrRBACRulesNotSupported is returned when the environment cannot represent role rules (e.g. quadlet PAM).
+var ErrRBACRulesNotSupported = fmt.Errorf("role rules not supported in this environment")
