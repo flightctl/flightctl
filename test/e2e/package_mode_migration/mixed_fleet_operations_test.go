@@ -1278,7 +1278,7 @@ func opsFleetSpecWithTimeout(sel v1beta1.LabelSelector, devSpec v1beta1.DeviceSp
 	return v1beta1.FleetSpec{
 		Selector: &sel,
 		RolloutPolicy: &v1beta1.RolloutPolicy{
-			DefaultUpdateTimeout: lo.ToPtr(v1beta1.Duration(updateTimeout)),
+			DefaultUpdateTimeout: lo.ToPtr(updateTimeout),
 			DeviceSelection:      deviceSel,
 			SuccessThreshold:     lo.ToPtr(opsSuccessThreshold),
 		},
