@@ -33,6 +33,9 @@ type RoleBindingSpec struct {
 	Name      string
 	Namespace string // empty for cluster-scoped
 	RoleName  string
+	// RoleKind: "Role" (default) or "ClusterRole" for cluster-scoped roles
+	// referenced from a namespaced binding.
+	RoleKind string
 	Subject   string // user name or service account name
 	// SubjectKind: "User" (default) or "ServiceAccount"
 	SubjectKind string

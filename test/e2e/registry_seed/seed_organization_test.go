@@ -60,7 +60,7 @@ var _ = Describe("New-organization seeding", Label(seedLabel, "helm"), Serial, f
 
 		By("Editing the first organization's seed and disabling its delivery")
 		Expect(rotateSeedCredential(harness, endpoint.HostPort, "edited-user", "edited-password")).To(Succeed())
-		Expect(updateSeedDelivery(harness, firstSeed, lo.ToPtr(false))).To(Succeed())
+		Expect(updateSeedDelivery(harness, lo.FromPtr(firstSeed.Metadata.Name), lo.ToPtr(false))).To(Succeed())
 
 		By("Creating a second organization through the project path")
 		secondOrg := firstOrg + "-second"

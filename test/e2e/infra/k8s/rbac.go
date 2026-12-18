@@ -410,9 +410,15 @@ func (p *RBACProvider) buildClusterRole(spec *infra.RoleSpec) *rbacv1.ClusterRol
 	}
 }
 
-// buildRoleBinding converts RoleBindingSpec to rbacv1.RoleBinding (namespaced Role only; use AddUserToOrg for view/ClusterRole).
+// buildRoleBinding converts RoleBindingSpec to rbacv1.RoleBinding (Role by default;
+// set RoleKind to "ClusterRole" to reference a cluster-scoped role from a
+// namespaced binding, as AddUserToOrg does for project visibility).
 func (p *RBACProvider) buildRoleBinding(spec *infra.RoleBindingSpec) *rbacv1.RoleBinding {
 	subject := p.buildSubject(spec)
+	roleKind := spec.RoleKind
+	if roleKind == "" {
+		roleKind = "Role"
+	}
 	return &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      spec.Name,
@@ -420,7 +426,7 @@ func (p *RBACProvider) buildRoleBinding(spec *infra.RoleBindingSpec) *rbacv1.Rol
 		},
 		RoleRef: rbacv1.RoleRef{
 			APIGroup: rbacAPIGroup,
-			Kind:     "Role",
+			Kind:     roleKind,
 			Name:     spec.RoleName,
 		},
 		Subjects: []rbacv1.Subject{subject},

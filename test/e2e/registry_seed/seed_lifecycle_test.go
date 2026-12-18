@@ -119,7 +119,7 @@ var _ = Describe("Seed credential lifecycle", Label(seedLabel, "helm", "agent"),
 		Expect(err).NotTo(HaveOccurred())
 
 		By("Disabling delivery on the seed")
-		Expect(updateSeedDelivery(harness, seed, lo.ToPtr(false))).To(Succeed())
+		Expect(updateSeedDelivery(harness, lo.FromPtr(seed.Metadata.Name), lo.ToPtr(false))).To(Succeed())
 
 		By("Omitting the delivery flag on a second seed")
 		second, err := registry.StartTrustedRegistryListener(ctx, []auxiliary.RegistryCredential{
@@ -135,7 +135,7 @@ var _ = Describe("Seed credential lifecycle", Label(seedLabel, "helm", "agent"),
 		Expect(configureSeeding(true, []string{endpoint.HostPort, second.HostPort})).To(Succeed())
 		secondSeed, err := waitForSeed(ctx, harness, second.HostPort)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(updateSeedDelivery(harness, secondSeed, nil)).To(Succeed())
+		Expect(updateSeedDelivery(harness, lo.FromPtr(secondSeed.Metadata.Name), nil)).To(Succeed())
 
 		By("Restarting the enabled worker")
 		Expect(restartSeedWorker()).To(Succeed())
@@ -202,9 +202,14 @@ func deploySeedWorkloads(ctx SpecContext, h *e2e.Harness, deviceID, scope, phase
 	return nil
 }
 
-// updateSeedDelivery replaces the seed's delivery setting, preserving its stored credential.
-func updateSeedDelivery(h *e2e.Harness, seed v1beta1.Repository, enabled *bool) error {
-	spec, err := seed.Spec.AsOciRepoSpec()
+// updateSeedDelivery replaces the named seed's delivery setting with a fresh
+// read, preserving its stored credential.
+func updateSeedDelivery(h *e2e.Harness, seedName string, enabled *bool) error {
+	repo, err := h.GetRepository(seedName)
+	if err != nil {
+		return err
+	}
+	spec, err := repo.Spec.AsOciRepoSpec()
 	if err != nil {
 		return fmt.Errorf("decode installation seed spec: %w", err)
 	}
@@ -213,8 +218,8 @@ func updateSeedDelivery(h *e2e.Harness, seed v1beta1.Repository, enabled *bool) 
 	if err := newSpec.FromOciRepoSpec(spec); err != nil {
 		return fmt.Errorf("encode installation seed spec: %w", err)
 	}
-	seed.Spec = newSpec
-	return replaceSeedRepository(h, seed)
+	repo.Spec = newSpec
+	return replaceSeedRepository(h, *repo)
 }
 
 // replaceSeedRepository replaces the seed through the API and checks the response.
