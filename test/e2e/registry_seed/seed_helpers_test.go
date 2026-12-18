@@ -18,6 +18,7 @@ import (
 	"github.com/flightctl/flightctl/test/e2e/infra/auxiliary"
 	"github.com/flightctl/flightctl/test/e2e/infra/setup"
 	"github.com/flightctl/flightctl/test/harness/e2e"
+	"github.com/flightctl/flightctl/test/login"
 	"github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
 	"github.com/opencontainers/go-digest"
@@ -569,4 +570,34 @@ func restartSeedWorkerFor(service infra.ServiceName) error {
 		return err
 	}
 	return providers.Lifecycle.WaitForReady(service, util.DURATION_TIMEOUT)
+}
+
+// waitForOrganizationID returns the API organization backing the given namespace.
+func waitForOrganizationID(ctx context.Context, h *e2e.Harness, namespace string) (string, error) {
+	var orgID string
+	err := wait.PollUntilContextTimeout(ctx, util.POLLING, util.DURATION_TIMEOUT, true, func(context.Context) (bool, error) {
+		id, err := h.GetOrganizationIDForNamespace(namespace)
+		if err != nil {
+			return false, nil
+		}
+		orgID = id
+		return true, nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("wait for the organization for namespace %s: %w", namespace, err)
+	}
+	return orgID, nil
+}
+
+// switchOrganization points the harness at the given organization and restores
+// the admin context on cleanup.
+func switchOrganization(h *e2e.Harness, orgID string) error {
+	if err := h.SetCurrentOrganization(orgID); err != nil {
+		return err
+	}
+	DeferCleanup(func() error {
+		_, err := login.LoginToAPIWithToken(h)
+		return err
+	})
+	return nil
 }
