@@ -1,7 +1,6 @@
 package registry_config_test
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -9,26 +8,11 @@ import (
 	"strings"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
-	agentclientwrapper "github.com/flightctl/flightctl/internal/agent/client"
-	agentcfg "github.com/flightctl/flightctl/internal/agent/config"
-	agentclient "github.com/flightctl/flightctl/internal/api/client/agent"
-	baseclient "github.com/flightctl/flightctl/internal/client"
-	pkglog "github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/test/harness/e2e"
 	"github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
-	"sigs.k8s.io/yaml"
-)
-
-const (
-	// vmAgentConfigPath is the agent configuration installed on the e2e guest.
-	vmAgentConfigPath = "/etc/flightctl/config.yaml"
-	// vmDeviceCertPath and vmDeviceKeyPath hold the enrolled device certificate
-	// the agent uses for its management connection.
-	vmDeviceCertPath = "/var/lib/flightctl/certs/agent.crt"
-	vmDeviceKeyPath  = "/var/lib/flightctl/certs/agent.key"
 )
 
 var _ = Describe("Registry configuration capability gating", Label(registryLabel, "agent"), func() {
@@ -36,20 +20,18 @@ var _ = Describe("Registry configuration capability gating", Label(registryLabel
 		deviceID, scope, err := enrollRegistryDevice(ctx, harness)
 		Expect(err).NotTo(HaveOccurred())
 
-		By("Stopping the agent and taking over status reporting with the device certificate")
+		By("Stopping the agent so its periodic reports cannot restore the capability")
 		Expect(harness.StopFlightCtlAgent()).To(Succeed())
-		deviceClient, err := newDeviceStatusClient(harness)
-		Expect(err).NotTo(HaveOccurred())
 
-		By("Clearing the reported configResources capability from the stored device status")
+		By("Clearing the reported configResources capability through the service-side status patch")
 		patch := v1beta1.PatchRequest{{
 			Op:    "replace",
 			Path:  "/status/systemInfo/configResourcesSupported",
 			Value: false,
 		}}
-		response, err := deviceClient.PatchDeviceStatusWithApplicationJSONPatchPlusJSONBodyWithResponse(ctx, deviceID, patch)
+		response, err := harness.Client.PatchDeviceStatusWithApplicationJSONPatchPlusJSONBodyWithResponse(ctx, deviceID, patch)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(response.StatusCode()).To(Equal(http.StatusOK), "patch device status as the device: %s", response.Body)
+		Expect(response.StatusCode()).To(Equal(http.StatusOK), "patch device status: %s", response.Body)
 		device, err := harness.GetDevice(deviceID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(device.Status.SystemInfo.ConfigResourcesSupported).To(Equal(lo.ToPtr(false)),
@@ -85,67 +67,6 @@ var _ = Describe("Registry configuration capability gating", Label(registryLabel
 		Expect(published).To(BeNumerically(">", baseline), "an ordinary file-only render must publish without reported support")
 	})
 })
-
-// newDeviceStatusClient builds an agent API client authenticating with the enrolled
-// device certificate, so the spec can keep reporting status after the agent is stopped.
-func newDeviceStatusClient(h *e2e.Harness) (*agentclient.ClientWithResponses, error) {
-	config, err := vmAgentConfig(h)
-	if err != nil {
-		return nil, err
-	}
-	server := config.ManagementService.Service.Server
-	caData := config.ManagementService.Service.CertificateAuthorityData
-	if server == "" {
-		// An empty management section falls back to the enrollment service, the
-		// same defaulting the agent applies to its own config.
-		server = config.EnrollmentService.Service.Server
-		caData = config.EnrollmentService.Service.CertificateAuthorityData
-	}
-	if server == "" {
-		return nil, fmt.Errorf("agent config on the VM names no management server")
-	}
-	certPEM, err := readVMFile(h, vmDeviceCertPath)
-	if err != nil {
-		return nil, err
-	}
-	keyPEM, err := readVMFile(h, vmDeviceKeyPath)
-	if err != nil {
-		return nil, err
-	}
-	clientConfig := &baseclient.Config{
-		Service: baseclient.Service{
-			Server:                   server,
-			CertificateAuthorityData: caData,
-		},
-		AuthInfo: baseclient.AuthInfo{
-			ClientCertificateData: certPEM,
-			ClientKeyData:         keyPEM,
-		},
-	}
-	return agentclientwrapper.NewFromConfig(clientConfig, pkglog.NewPrefixLogger("registry-capability-e2e"))
-}
-
-// vmAgentConfig reads and parses the agent configuration installed on the VM.
-func vmAgentConfig(h *e2e.Harness) (*agentcfg.Config, error) {
-	raw, err := readVMFile(h, vmAgentConfigPath)
-	if err != nil {
-		return nil, err
-	}
-	config := &agentcfg.Config{}
-	if err := yaml.Unmarshal(raw, config); err != nil {
-		return nil, fmt.Errorf("parse agent config %s: %w", vmAgentConfigPath, err)
-	}
-	return config, nil
-}
-
-// readVMFile returns the contents of a root-owned file on the guest.
-func readVMFile(h *e2e.Harness, path string) ([]byte, error) {
-	out, err := h.VM.RunSSH([]string{"sudo", "cat", path}, nil)
-	if err != nil {
-		return nil, fmt.Errorf("read %s from the VM: %w", path, err)
-	}
-	return bytes.TrimSpace(out.Bytes()), nil
-}
 
 // publishedRenderedVersion reads the server-published rendered version through the
 // admin API, so observation does not depend on the stopped agent acknowledging it.
