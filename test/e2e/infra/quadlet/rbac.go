@@ -438,3 +438,13 @@ func (p *PAMRBACProvider) UnbindUserFromRole(username, namespace, roleName strin
 	groupName := buildGroupName(namespace, roleName)
 	return p.removeUserFromGroup(username, groupName)
 }
+
+// GetRolePolicyRules is not supported on quadlet: PAM groups carry no permissions.
+func (p *PAMRBACProvider) GetRolePolicyRules(_ context.Context, _, _ string) ([]infra.RolePolicyRule, error) {
+	return nil, infra.ErrRBACRulesNotSupported
+}
+
+// ListRoleBindings is not supported on quadlet: PAM groups carry no permissions.
+func (p *PAMRBACProvider) ListRoleBindings(_ context.Context, _ string) ([]infra.RoleBindingInfo, error) {
+	return nil, infra.ErrRBACRulesNotSupported
+}
