@@ -164,6 +164,34 @@ func (h *Harness) IsRepositoryAccessible(name string) (bool, error) {
 	return false, nil
 }
 
+// RepositoryConditions reads a repository's current conditions. It returns nil when the
+// repository has not reported status yet, so callers can compare condition snapshots
+// before and after an operation.
+func (h *Harness) RepositoryConditions(name string) ([]v1beta1.Condition, error) {
+	repo, err := h.GetRepository(name)
+	if err != nil {
+		return nil, err
+	}
+	if repo.Status == nil {
+		GinkgoWriter.Printf("Repository %s has no status yet\n", name)
+		return nil, nil
+	}
+	return repo.Status.Conditions, nil
+}
+
+// GetOCIRepositorySpec reads a repository and decodes its OCI spec.
+func (h *Harness) GetOCIRepositorySpec(name string) (*v1beta1.OciRepoSpec, error) {
+	repo, err := h.GetRepository(name)
+	if err != nil {
+		return nil, err
+	}
+	spec, err := repo.Spec.AsOciRepoSpec()
+	if err != nil {
+		return nil, fmt.Errorf("decode OCI spec of repository %s: %w", name, err)
+	}
+	return &spec, nil
+}
+
 // WaitForRepositoryNotAccessible waits for a repository to have its Accessible condition set to False.
 func (h *Harness) WaitForRepositoryNotAccessible(name string, timeout, polling time.Duration) error {
 	GinkgoWriter.Printf("Waiting for Repository %s to become not accessible (timeout: %v, polling: %v)\n", name, timeout, polling)

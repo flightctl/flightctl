@@ -1,10 +1,8 @@
 package registry_config_test
 
 import (
-	"context"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
@@ -43,7 +41,7 @@ var _ = Describe("Registry configuration capability gating", Label(registryLabel
 		Expect(image.checkFixtureCredentials(harness, registry.Authenticated)).To(Succeed())
 		Expect(createRegistryRepository(harness, "capability-"+harness.GetTestIDFromContext(), scope+"/capability",
 			registry.Authenticated.HostPort, registry.Authenticated.Username, registry.Authenticated.Password, v1beta1.Read, true)).To(Succeed())
-		baseline, err := publishedRenderedVersion(ctx, harness, deviceID)
+		baseline, err := harness.GetPublishedRenderedVersion(ctx, deviceID)
 		Expect(err).NotTo(HaveOccurred())
 
 		By("Requesting the registry-needing workload and observing the capability hold")
@@ -51,7 +49,7 @@ var _ = Describe("Registry configuration capability gating", Label(registryLabel
 		Expect(err).NotTo(HaveOccurred())
 		Expect(harness.UpdateDeviceWithRetries(deviceID, setRegistryApps(app))).To(Succeed())
 		Expect(waitForRegistryDeviceStatus(ctx, harness, deviceID, "the capability hold", capabilityHoldCondition())).To(Succeed())
-		published, err := publishedRenderedVersion(ctx, harness, deviceID)
+		published, err := harness.GetPublishedRenderedVersion(ctx, deviceID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(published).To(Equal(baseline), "a capability-held render must retain the last successful rendered version")
 
@@ -62,28 +60,11 @@ var _ = Describe("Registry configuration capability gating", Label(registryLabel
 		fileOnlyUpdate := registryDeviceUpdate{apps: []v1beta1.ApplicationProviderSpec{}, config: inlineConfig}
 		Expect(harness.UpdateDeviceWithRetries(deviceID, fileOnlyUpdate.apply)).To(Succeed())
 		Expect(waitForRegistryDeviceStatus(ctx, harness, deviceID, "the recovered file-only render", capabilityCompatibleCondition())).To(Succeed())
-		published, err = publishedRenderedVersion(ctx, harness, deviceID)
+		published, err = harness.GetPublishedRenderedVersion(ctx, deviceID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(published).To(BeNumerically(">", baseline), "an ordinary file-only render must publish without reported support")
 	})
 })
-
-// publishedRenderedVersion reads the server-published rendered version through the
-// admin API, so observation does not depend on the stopped agent acknowledging it.
-func publishedRenderedVersion(ctx context.Context, h *e2e.Harness, deviceID string) (int, error) {
-	response, err := h.Client.GetRenderedDeviceWithResponse(ctx, deviceID, nil)
-	if err != nil {
-		return -1, err
-	}
-	if response.JSON200 == nil {
-		return -1, fmt.Errorf("get rendered device %s: HTTP %d", deviceID, response.StatusCode())
-	}
-	version, err := strconv.Atoi(response.JSON200.Version())
-	if err != nil {
-		return -1, fmt.Errorf("rendered device %s has no version annotation: %w", deviceID, err)
-	}
-	return version, nil
-}
 
 // capabilityHoldCondition checks that the render is held for missing configResources
 // support: the agent-compatibility condition is false while the spec itself stays valid.

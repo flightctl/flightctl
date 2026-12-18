@@ -27,18 +27,14 @@ var _ = Describe("Repository delivery controls", Label(registryLabel, "agent"), 
 
 		It("When device delivery is omitted or false it should deliver no credentials for either access mode", func(ctx SpecContext) {
 			By("Publishing uncached workloads for scopes governed by omitted and false delivery controls")
-			omittedReadWrite, err := publishRegistryWorkload(ctx, scope+"/omitted-readwrite")
+			omittedReadWrite, err := publishUncachedRegistryWorkload(ctx, harness, scope+"/omitted-readwrite")
 			Expect(err).NotTo(HaveOccurred())
-			falseReadWrite, err := publishRegistryWorkload(ctx, scope+"/false-readwrite")
+			falseReadWrite, err := publishUncachedRegistryWorkload(ctx, harness, scope+"/false-readwrite")
 			Expect(err).NotTo(HaveOccurred())
-			omittedRead, err := publishRegistryWorkload(ctx, scope+"/omitted-read")
+			omittedRead, err := publishUncachedRegistryWorkload(ctx, harness, scope+"/omitted-read")
 			Expect(err).NotTo(HaveOccurred())
 			images := []registryImage{omittedReadWrite, falseReadWrite, omittedRead}
 			endpoint := registry.Authenticated
-			for _, image := range images {
-				Expect(harness.PodmanImageExistsOnVM(rootUser, image.reference())).To(BeFalse())
-				Expect(image.checkFixtureCredentials(harness, endpoint)).To(Succeed())
-			}
 
 			By("Creating Repositories whose credentials are valid but whose delivery is not enabled")
 			// A nil flag omits devicePullAccess, matching Repositories that predate the field.
@@ -56,29 +52,22 @@ var _ = Describe("Repository delivery controls", Label(registryLabel, "agent"), 
 				{name: "read-omitted-" + testID, subScope: scope + "/omitted-read", username: endpoint.AlternateUsername, password: endpoint.AlternatePassword, mode: v1beta1.Read, devicePullAccess: nil},
 				{name: "read-true-" + testID, subScope: scope + "/enabled-read", username: endpoint.Username, password: endpoint.Password, mode: v1beta1.Read, devicePullAccess: lo.ToPtr(true)},
 			}
-			repositories := make([]struct {
-				name string
-				spec v1beta1.OciRepoSpec
-			}, 0, len(definitions))
 			conditionsBefore := make(map[string][]v1beta1.Condition, len(definitions))
 			for _, definition := range definitions {
 				spec, err := ociDeliveryControlSpec(definition.subScope, endpoint.HostPort, definition.username, definition.password, definition.mode, definition.devicePullAccess)
 				Expect(err).NotTo(HaveOccurred())
 				Expect(createOCIRegistryRepository(harness, definition.name, spec)).To(Succeed())
-				conditions, err := repositoryConditions(harness, definition.name)
+				conditions, err := harness.RepositoryConditions(definition.name)
 				Expect(err).NotTo(HaveOccurred())
 				conditionsBefore[definition.name] = conditions
-				repositories = append(repositories, struct {
-					name string
-					spec v1beta1.OciRepoSpec
-				}{name: definition.name, spec: spec})
 			}
 
 			By("Reading the delivery controls back as stored through the API")
-			for _, repository := range repositories {
-				stored, err := readDevicePullAccess(harness, repository.name)
+			for _, definition := range definitions {
+				stored, err := harness.GetOCIRepositorySpec(definition.name)
 				Expect(err).NotTo(HaveOccurred())
-				Expect(stored).To(Equal(repository.spec.DevicePullAccess), "repository %s must read back its stored devicePullAccess", repository.name)
+				Expect(stored.DevicePullAccess).To(Equal(definition.devicePullAccess),
+					"repository %s must read back its stored devicePullAccess", definition.name)
 			}
 
 			By("Deploying all blocked workloads in one update")
@@ -112,18 +101,43 @@ var _ = Describe("Repository delivery controls", Label(registryLabel, "agent"), 
 			specValid := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceSpecValid)
 			Expect(specValid).NotTo(BeNil())
 			Expect(specValid.Status).To(Equal(v1beta1.ConditionStatusTrue), "missing delivery must not invalidate the device spec")
-			for _, repository := range repositories {
-				conditions, err := repositoryConditions(harness, repository.name)
+			for _, definition := range definitions {
+				conditions, err := harness.RepositoryConditions(definition.name)
 				Expect(err).NotTo(HaveOccurred())
-				Expect(conditions).To(Equal(conditionsBefore[repository.name]), "repository %s conditions must be unchanged", repository.name)
+				Expect(conditions).To(Equal(conditionsBefore[definition.name]),
+					"repository %s conditions must be unchanged", definition.name)
 			}
 		})
 	})
 })
 
+// publishUncachedRegistryWorkload publishes a private workload fixture and confirms it
+// is absent from the guest and resolvable with both registry principals, so a later
+// pull failure can only come from missing delivery.
+func publishUncachedRegistryWorkload(ctx context.Context, h *e2e.Harness, repository string) (registryImage, error) {
+	if repository == "" {
+		return registryImage{}, fmt.Errorf("repository path must not be empty")
+	}
+	image, err := publishRegistryWorkload(ctx, repository)
+	if err != nil {
+		return image, err
+	}
+	present, err := h.PodmanImageExistsOnVM(rootUser, image.reference())
+	if err != nil {
+		return image, err
+	}
+	if present {
+		return image, fmt.Errorf("fixture %s is already in guest storage", image.reference())
+	}
+	return image, image.checkFixtureCredentials(h, registry.Authenticated)
+}
+
 // ociDeliveryControlSpec builds an OCI Repository spec whose device delivery flag is set
 // exactly as requested: a nil flag omits the field, matching Repositories that predate it.
 func ociDeliveryControlSpec(scope, endpoint, username, password string, mode v1beta1.OciRepoSpecAccessMode, devicePullAccess *bool) (v1beta1.OciRepoSpec, error) {
+	if scope == "" || endpoint == "" {
+		return v1beta1.OciRepoSpec{}, fmt.Errorf("scope and endpoint must not be empty")
+	}
 	auth, err := dockerRegistryAuth(username, password)
 	if err != nil {
 		return v1beta1.OciRepoSpec{}, err
@@ -138,34 +152,12 @@ func ociDeliveryControlSpec(scope, endpoint, username, password string, mode v1b
 	}, nil
 }
 
-// readDevicePullAccess reads a Repository's stored device delivery flag.
-func readDevicePullAccess(h *e2e.Harness, name string) (*bool, error) {
-	repository, err := h.GetRepository(name)
-	if err != nil {
-		return nil, err
-	}
-	spec, err := repository.Spec.AsOciRepoSpec()
-	if err != nil {
-		return nil, fmt.Errorf("decode OCI spec of repository %s: %w", name, err)
-	}
-	return spec.DevicePullAccess, nil
-}
-
-// repositoryConditions reads a Repository's current conditions for change detection.
-func repositoryConditions(h *e2e.Harness, name string) ([]v1beta1.Condition, error) {
-	repository, err := h.GetRepository(name)
-	if err != nil {
-		return nil, err
-	}
-	if repository.Status == nil {
-		return nil, nil
-	}
-	return repository.Status.Conditions, nil
-}
-
 // checkUndeliveredFixture verifies that no request for the fixture succeeded and that
 // nothing was requested with credentials: the blocked scope received no delivery.
 func checkUndeliveredFixture(ctx context.Context, endpoint auxiliary.RegistryEndpoint, image registryImage, since time.Time) error {
+	if image.reference() == "" {
+		return fmt.Errorf("fixture must have a reference")
+	}
 	requests, err := endpoint.Requests(ctx, image.repository, since)
 	if err != nil {
 		return err
@@ -184,6 +176,9 @@ func checkUndeliveredFixture(ctx context.Context, endpoint auxiliary.RegistryEnd
 // checkUnauthorizedFixtureAttempt confirms at least one blocked fixture was actually
 // fetched without credentials and rejected, proving the agent attempted an ordinary pull.
 func checkUnauthorizedFixtureAttempt(ctx context.Context, endpoint auxiliary.RegistryEndpoint, images []registryImage, since time.Time) error {
+	if len(images) == 0 {
+		return fmt.Errorf("no fixtures to check")
+	}
 	for _, image := range images {
 		requests, err := endpoint.Requests(ctx, image.repository, since)
 		if err != nil {
