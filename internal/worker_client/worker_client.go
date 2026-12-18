@@ -50,8 +50,6 @@ func QueuePublisher(ctx context.Context, queuesProvider queues.Provider) (queues
 	return publisher, nil
 }
 
-const OrganizationCreated = "organization-created"
-
 type OrganizationCreatedPublisher interface {
 	PublishOrganizationCreated(ctx context.Context, orgID uuid.UUID) error
 }
@@ -72,14 +70,10 @@ func (p *organizationCreatedPublisher) PublishOrganizationCreated(ctx context.Co
 	if err != nil {
 		return err
 	}
-	payload, err := json.Marshal(struct {
-		Task  string    `json:"task"`
-		OrgID uuid.UUID `json:"orgId"`
-	}{Task: OrganizationCreated, OrgID: orgID})
-	if err != nil {
-		return err
-	}
-	return producer.Enqueue(ctx, payload, time.Now().UnixMicro())
+	return enqueueEvent(ctx, orgID, &domain.Event{
+		InvolvedObject: domain.ObjectReference{Kind: domain.OrganizationKind, Name: orgID.String()},
+		Reason:         domain.EventReasonResourceCreated,
+	}, producer)
 }
 
 // LabelSyncQueuePublisher returns a producer for device label reconciliation requests.
@@ -162,24 +156,24 @@ func (t *workerClient) EmitEventWithError(ctx context.Context, orgId uuid.UUID, 
 		return nil
 	}
 	if IsDeviceLabelSyncQueueEvent(*event) && t.labelSyncPublisher != nil {
-		return t.enqueueWithError(ctx, orgId, event, t.labelSyncPublisher)
+		return enqueueEvent(ctx, orgId, event, t.labelSyncPublisher)
 	}
 	if event.Reason == domain.EventReasonDeltaGenerationComplete && t.deltaCompletionPublisher != nil {
-		return t.enqueueWithError(ctx, orgId, event, t.deltaCompletionPublisher)
+		return enqueueEvent(ctx, orgId, event, t.deltaCompletionPublisher)
 	}
 	if _, isDelta := deltaEventReasons[event.Reason]; isDelta {
 		if t.deltaPublisher == nil {
 			return fmt.Errorf("delta-generation publisher is not configured for %s/%s", orgId, event.Reason)
 		}
-		return t.enqueueWithError(ctx, orgId, event, t.deltaPublisher)
+		return enqueueEvent(ctx, orgId, event, t.deltaPublisher)
 	}
 	if !shouldEmitEvent(event.Reason) {
 		return nil
 	}
-	return t.enqueueWithError(ctx, orgId, event, t.publisher)
+	return enqueueEvent(ctx, orgId, event, t.publisher)
 }
 
-func (t *workerClient) enqueueWithError(ctx context.Context, orgId uuid.UUID, event *domain.Event, producer queues.QueueProducer) error {
+func enqueueEvent(ctx context.Context, orgId uuid.UUID, event *domain.Event, producer queues.QueueProducer) error {
 	if producer == nil {
 		return fmt.Errorf("worker queue publisher is not configured")
 	}

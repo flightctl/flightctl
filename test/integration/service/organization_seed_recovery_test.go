@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -29,13 +30,12 @@ import (
 )
 
 var _ = Describe("New organization registry seeding recovery", func() {
-	It("When publication or one seed write fails it should preserve organizations and repair the misses at startup", func() {
+	It("When publication, source reads or seed writes fail it should preserve organizations and repair the misses at startup", func() {
 		suite := NewServiceTestSuite()
 		suite.Setup()
 		DeferCleanup(suite.Teardown)
 		ctx := suite.Ctx
 		file := filepath.Join(GinkgoT().TempDir(), "installation-pull-auth")
-		writeSeedSource(file, "repair")
 		cfg := &config.RegistryCredentialsConfig{Seed: config.RegistrySeedConfig{
 			Enabled: true, Source: config.RegistrySeedSource{AuthFile: &file}, Registries: []string{seedRedHat, seedMirror},
 		}}
@@ -60,20 +60,24 @@ var _ = Describe("New organization registry seeding recovery", func() {
 			Expect(stored.ExternalID).To(Equal(externalID))
 			return stored.ID
 		}
-		snapshot := tasks.ResolveInstallationRegistrySnapshot(ctx, cfg, nil, log)
-		Expect(snapshot).To(HaveLen(2))
 		missed := createOrg("missed-publication")
 		Expect(pending).To(BeEmpty())
 		publishFailure = false
-		partial := createOrg("partial-seed")
-		Expect(pending).To(Equal([]uuid.UUID{partial}))
+		withoutSource := createOrg("missing-source")
+		Expect(pending).To(Equal([]uuid.UUID{withoutSource}))
 		failing := &seedWriteFault{Service: suite.Repository, fail: true}
-		dispatchSeedEvents(ctx, snapshot, failing, log)(pending[0])
+		dispatch := dispatchSeedEvents(ctx, cfg, failing, log)
+		dispatch(pending[0])
+		writeSeedSource(file, "repair")
+		partial := createOrg("partial-seed")
+		Expect(pending).To(Equal([]uuid.UUID{withoutSource, partial}))
+		dispatch(pending[1])
 		failing.fail = false
 		Expect(createOrg("missed-publication")).To(Equal(missed))
+		Expect(createOrg("missing-source")).To(Equal(withoutSource))
 		Expect(createOrg("partial-seed")).To(Equal(partial))
-		Expect(pending).To(Equal([]uuid.UUID{partial}))
-		for id, count := range map[uuid.UUID]int{missed: 0, partial: 1} {
+		Expect(pending).To(Equal([]uuid.UUID{withoutSource, partial}))
+		for id, count := range map[uuid.UUID]int{missed: 0, withoutSource: 0, partial: 1} {
 			list, status := suite.Repository.ListRepositories(ctx, id, api.ListRepositoriesParams{})
 			Expect(status.Code).To(BeNumerically("==", http.StatusOK))
 			Expect(list.Items).To(HaveLen(count))
@@ -91,11 +95,12 @@ var _ = Describe("New organization registry seeding recovery", func() {
 				warnings = append(warnings, entry.Message)
 			}
 		}
-		Expect(warnings).To(ConsistOf(ContainSubstring("organization creation"), "Cannot create installation seed Repository for new organization"))
+		Expect(warnings).To(ConsistOf(ContainSubstring("organization creation"), ContainSubstring("configured auth file is unavailable"),
+			"Cannot create installation seed Repository for new organization"))
 
-		restarted := tasks.ResolveInstallationRegistrySnapshot(ctx, cfg, nil, log)
-		tasks.ReconcileInstallationRepositoriesAtStartup(ctx, restarted, orgs, failing, log)
+		tasks.ReconcileInstallationRepositoriesAtStartup(ctx, cfg, nil, orgs, failing, log)
 		expectSeededFrom(ctx, suite, missed, "repair")
+		expectSeededFrom(ctx, suite, withoutSource, "repair")
 		expectSeededFrom(ctx, suite, partial, "repair")
 	})
 
@@ -131,12 +136,14 @@ var _ = Describe("New organization registry seeding recovery", func() {
 		before, status := suite.Repository.GetRepository(ctx, id, name)
 		Expect(status.Code).To(BeNumerically("==", http.StatusOK))
 		Expect(notices).To(Equal([]uuid.UUID{id}))
-		snapshot := map[string]api.DockerAuth{
-			seedRedHat: {AuthType: api.Docker, Username: "source-user", Password: "source-password"},
-			seedMirror: {AuthType: api.Docker, Username: "source-mirror", Password: "mirror-password"},
-		}
-		dispatch := dispatchSeedEvents(ctx, snapshot, suite.Repository, suite.Log)
+		file := filepath.Join(GinkgoT().TempDir(), "installation-pull-auth")
+		writeSeedSource(file, "first")
+		cfg := &config.RegistryCredentialsConfig{Seed: config.RegistrySeedConfig{
+			Enabled: true, Source: config.RegistrySeedSource{AuthFile: &file}, Registries: []string{seedRedHat, seedMirror},
+		}}
+		dispatch := dispatchSeedEvents(ctx, cfg, suite.Repository, suite.Log)
 		dispatch(id)
+		writeSeedSource(file, "rotated")
 		dispatch(id)
 		rows, err = orgs.UpsertMany(ctx, []*model.Organization{org})
 		Expect(err).NotTo(HaveOccurred())
@@ -190,7 +197,14 @@ func (f *seedWriteFault) CreateInstallationRegistrySeed(ctx context.Context, org
 	return f.Service.CreateInstallationRegistrySeed(ctx, orgID, registry, auth)
 }
 
-func dispatchSeedEvents(ctx context.Context, snapshot map[string]api.DockerAuth, repo repositoryservice.Service, log logrus.FieldLogger) func(uuid.UUID) {
+func newOrganizationCreatedEvent(orgID uuid.UUID) worker_client.EventWithOrgId {
+	return worker_client.EventWithOrgId{OrgId: orgID, Event: api.Event{
+		InvolvedObject: api.ObjectReference{Kind: api.OrganizationKind, Name: orgID.String()},
+		Reason:         api.EventReasonResourceCreated,
+	}}
+}
+
+func dispatchSeedEvents(ctx context.Context, cfg *config.RegistryCredentialsConfig, repo repositoryservice.Service, log logrus.FieldLogger) func(uuid.UUID) {
 	GinkgoHelper()
 	ctrl := gomock.NewController(GinkgoT())
 	provider := queues.NewMockProvider(ctrl)
@@ -205,11 +219,12 @@ func dispatchSeedEvents(ctx context.Context, snapshot map[string]api.DockerAuth,
 	provider.EXPECT().NewQueueConsumer(ctx, consts.DeviceLabelSyncTaskQueue).Return(labelSync, nil)
 	labelSync.EXPECT().Consume(ctx, gomock.Any()).Return(nil)
 	Expect(tasks.LaunchConsumers(ctx, provider, tasks.TaskConsumer{
-		RepositorySvc: repo, RegistrySeedSnapshot: snapshot, EnrollmentRequestSvc: enrollmentrequestservice.NewMockService(ctrl),
+		RepositorySvc: repo, Cfg: &config.Config{RegistryCredentials: cfg}, EnrollmentRequestSvc: enrollmentrequestservice.NewMockService(ctrl),
 	}, 1, 1)).To(Succeed())
 	return func(orgID uuid.UUID) {
 		GinkgoHelper()
-		body := fmt.Appendf(nil, `{"task":%q,"orgId":%q}`, worker_client.OrganizationCreated, orgID.String())
+		body, err := json.Marshal(newOrganizationCreatedEvent(orgID))
+		Expect(err).NotTo(HaveOccurred())
 		main.EXPECT().Complete(gomock.Any(), "test-entry", body, nil).Return(nil)
 		Expect(dispatch(ctx, body, "test-entry", main, log)).To(Succeed())
 	}

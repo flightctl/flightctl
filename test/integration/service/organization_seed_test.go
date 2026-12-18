@@ -41,7 +41,7 @@ const (
 )
 
 var _ = Describe("New organization registry seeding", func() {
-	It("When authenticated APIs insert organizations it should seed from the initialized worker snapshot", func(ctx SpecContext) {
+	It("When authenticated APIs insert organizations it should seed from the current source", func(ctx SpecContext) {
 		suite := NewServiceTestSuite()
 		suite.Setup()
 		DeferCleanup(suite.Teardown)
@@ -112,12 +112,15 @@ var _ = Describe("New organization registry seeding", func() {
 		var notifications []string
 		for _, entry := range entries {
 			body, _ := entry.Values["body"].(string)
-			if strings.Contains(body, firstID.String()) && strings.Contains(body, worker_client.OrganizationCreated) {
+			var message worker_client.EventWithOrgId
+			if json.Unmarshal([]byte(body), &message) == nil && message.OrgId == firstID && message.Event.InvolvedObject.Kind == api.OrganizationKind {
 				notifications = append(notifications, body)
 			}
 		}
 		Expect(notifications).To(HaveLen(1))
-		Expect(notifications[0]).To(MatchJSON(fmt.Sprintf(`{"task":"organization-created","orgId":"%s"}`, firstID)))
+		message, err := json.Marshal(newOrganizationCreatedEvent(firstID))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(notifications[0]).To(MatchJSON(message))
 
 		// Pause worker startup reconciliation while the main consumer handles its first pending message.
 		unblock := make(chan struct{})
@@ -128,9 +131,9 @@ var _ = Describe("New organization registry seeding", func() {
 		stopWorker := startSeedTestServer(ctx, worker.Run)
 		DeferCleanup(resume)
 		expectSeededFrom(ctx, suite, firstID, "initial")
-		writeSeedSource(file, "rotated")
 		resume()
 		expectSeededFrom(ctx, suite, suite.OrgID, "initial")
+		writeSeedSource(file, "rotated")
 
 		startSeedTestServer(ctx, server.Run)
 		apiHTTP, err := testutil.NewBareHTTPsClient(ca.GetCABundleX509(), nil)
@@ -142,7 +145,8 @@ var _ = Describe("New organization registry seeding", func() {
 			expectSeedTestGET(ctx, g, apiHTTP, apiURL+cfg.Service.HealthChecks.ReadinessPath, "")
 		}).WithTimeout(20 * time.Second).Should(Succeed())
 		apiID := lookupOrg(apiHTTP, apiURL+"/api/v1/repositories", "seed-api-"+uuid.NewString())
-		expectSeededFrom(ctx, suite, apiID, "initial")
+		expectSeededFrom(ctx, suite, apiID, "rotated")
+		expectSeededFrom(ctx, suite, firstID, "initial")
 
 		stopWorker()
 		worker, err = workerserver.New(cfg, suite.Log, suite.DB, newProvider(), nil, nil)
@@ -157,7 +161,7 @@ var _ = Describe("New organization registry seeding", func() {
 			g.Expect(err).NotTo(HaveOccurred())
 			created := 0
 			for _, event := range list.Items {
-				g.Expect(string(event.Reason)).NotTo(Equal(worker_client.OrganizationCreated))
+				g.Expect(event.InvolvedObject.Kind).NotTo(Equal(api.OrganizationKind))
 				if event.Reason == api.EventReasonResourceCreated && event.InvolvedObject.Kind == api.RepositoryKind {
 					created++
 				}

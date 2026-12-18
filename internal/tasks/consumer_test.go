@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/domain"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
@@ -16,6 +17,7 @@ import (
 	labelsyncmappingservice "github.com/flightctl/flightctl/internal/service/labelsyncmapping"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
 	"github.com/flightctl/flightctl/internal/worker_client"
+	"github.com/flightctl/flightctl/pkg/k8sclient"
 	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -25,6 +27,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+	corev1 "k8s.io/api/core/v1"
 )
 
 func createTestEventWithDetails(kind domain.ResourceKind, reason domain.EventReason, name string, details *domain.EventDetails) domain.Event {
@@ -921,48 +924,66 @@ func TestDispatchTasks_DeviceLabelOwnershipFailureSkipsRollout(t *testing.T) {
 
 func TestDispatchOrganizationCreated(t *testing.T) {
 	orgID := uuid.New()
-	valid := fmt.Sprintf(`{"task":"organization-created","orgId":"%s"}`, orgID)
+	event := func(id, kind, name string, reason domain.EventReason) string {
+		return fmt.Sprintf(`{"orgId":%q,"event":{"involvedObject":{"kind":%q,"name":%q},"reason":%q}}`, id, kind, name, reason)
+	}
+	valid := event(orgID.String(), domain.OrganizationKind, orgID.String(), domain.EventReasonResourceCreated)
 	writeErr := errors.New("sensitive storage detail")
+	readErr := errors.New("sensitive source detail")
 	ackErr := errors.New("ack unavailable")
-	snapshot := map[string]domain.DockerAuth{"quay.io": seedTestAuth("other"), "registry.redhat.io": seedTestAuth("redhat")}
+	quayAuth := seedTestAuth("other")
+	redHatAuth := seedTestAuth("redhat")
+	secret := &corev1.Secret{Data: map[string][]byte{"auth": fmt.Appendf(nil,
+		`{"auths":{"quay.io":{"username":%q,"password":%q},"registry.redhat.io":{"username":%q,"password":%q}}}`,
+		quayAuth.Username, quayAuth.Password, redHatAuth.Username, redHatAuth.Password,
+	)}}
 	for _, tc := range []struct {
 		name     string
 		body     string
-		writes   int
+		reads    int
 		disabled bool
+		readErr  error
 		writeErr error
 		ackErr   error
 	}{
-		{name: "When inserted it should seed each registry from the snapshot", body: valid, writes: 1},
-		{name: "When replayed it should use the create-only operation again", body: valid, writes: 2},
-		{name: "When one write fails it should still seed the other registry and acknowledge without retry", body: valid, writes: 1, writeErr: writeErr},
-		{name: "When acknowledgement fails it should return the acknowledgement error", body: valid, writes: 1, ackErr: ackErr},
-		{name: "When disabled it should acknowledge without writing", body: valid, disabled: true},
-		{name: "When the UUID is missing it should acknowledge without writing", body: `{"task":"organization-created"}`},
-		{name: "When the UUID is invalid it should acknowledge without writing", body: `{"task":"organization-created","orgId":"sensitive storage detail"}`},
-		{name: "When the UUID is nil it should acknowledge without writing", body: fmt.Sprintf(`{"task":"organization-created","orgId":"%s"}`, uuid.Nil)},
-		{name: "When the event is unrelated it should not seed", body: fmt.Sprintf(`{"orgId":"%s","event":{"reason":"organization-created"}}`, orgID)},
+		{name: "When inserted it should read once and seed each registry", body: valid, reads: 1},
+		{name: "When replayed it should reread the source and use the create-only operation again", body: valid, reads: 2},
+		{name: "When the source fails it should acknowledge without retry", body: valid, reads: 1, readErr: readErr},
+		{name: "When one write fails it should still seed the other registry and acknowledge without retry", body: valid, reads: 1, writeErr: writeErr},
+		{name: "When acknowledgement fails it should return the acknowledgement error", body: valid, reads: 1, ackErr: ackErr},
+		{name: "When disabled it should acknowledge without reading or writing", body: valid, disabled: true},
+		{name: "When the UUID is missing it should acknowledge without seeding", body: `{"event":{"involvedObject":{"kind":"Organization"},"reason":"ResourceCreated"}}`},
+		{name: "When the UUID is invalid it should acknowledge without seeding", body: event("sensitive storage detail", domain.OrganizationKind, orgID.String(), domain.EventReasonResourceCreated)},
+		{name: "When the UUID is nil it should acknowledge without seeding", body: event(uuid.Nil.String(), domain.OrganizationKind, uuid.Nil.String(), domain.EventReasonResourceCreated)},
+		{name: "When the organization and resource identities differ it should acknowledge without seeding", body: event(orgID.String(), domain.OrganizationKind, uuid.NewString(), domain.EventReasonResourceCreated)},
+		{name: "When another kind is created it should not seed even when the IDs match", body: event(orgID.String(), "UnknownKind", orgID.String(), domain.EventReasonResourceCreated)},
+		{name: "When an organization is updated it should not seed", body: event(orgID.String(), domain.OrganizationKind, orgID.String(), domain.EventReasonResourceUpdated)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			repos := repositoryservice.NewMockService(ctrl)
 			consumer := queues.NewMockQueueConsumer(ctrl)
 			log, hook := logtest.NewNullLogger()
-			handler := TaskConsumer{RepositorySvc: repos, RegistrySeedSnapshot: snapshot}
-			if tc.disabled {
-				handler.RegistrySeedSnapshot = nil
-			}
+			k8s := k8sclient.NewMockK8SClient(ctrl)
+			cfg := &config.Config{RegistryCredentials: &config.RegistryCredentialsConfig{Seed: config.RegistrySeedConfig{
+				Enabled: !tc.disabled, Registries: []string{"quay.io", "registry.redhat.io"},
+				Source: config.RegistrySeedSource{SecretRef: &config.RegistrySeedSecretRef{Namespace: "install", Name: "pull-secret", Key: "auth"}},
+			}}}
+			handler := TaskConsumer{RepositorySvc: repos, Cfg: cfg, K8sClient: k8s}.dispatch()
 			payload := []byte(tc.body)
-			for range max(tc.writes, 1) {
-				ack := consumer.EXPECT().Complete(gomock.Any(), "entry-org", payload, nil).Return(tc.ackErr)
-				if tc.writes > 0 {
-					gomock.InOrder(
-						repos.EXPECT().CreateInstallationRegistrySeed(gomock.Any(), orgID, "quay.io", snapshot["quay.io"]).Return(tc.writeErr),
-						repos.EXPECT().CreateInstallationRegistrySeed(gomock.Any(), orgID, "registry.redhat.io", snapshot["registry.redhat.io"]).Return(nil),
-						ack,
-					)
+			for range max(tc.reads, 1) {
+				var calls []any
+				if tc.reads > 0 {
+					calls = append(calls, k8s.EXPECT().GetSecret(gomock.Any(), "install", "pull-secret").Return(secret, tc.readErr))
+					if tc.readErr == nil {
+						calls = append(calls,
+							repos.EXPECT().CreateInstallationRegistrySeed(gomock.Any(), orgID, "quay.io", quayAuth).Return(tc.writeErr),
+							repos.EXPECT().CreateInstallationRegistrySeed(gomock.Any(), orgID, "registry.redhat.io", redHatAuth).Return(nil),
+						)
+					}
 				}
-				require.ErrorIs(t, handler.dispatch()(t.Context(), payload, "entry-org", consumer, log), tc.ackErr)
+				gomock.InOrder(append(calls, consumer.EXPECT().Complete(gomock.Any(), "entry-org", payload, nil).Return(tc.ackErr))...)
+				require.ErrorIs(t, handler(t.Context(), payload, "entry-org", consumer, log), tc.ackErr)
 			}
 			if tc.writeErr != nil {
 				require.NotNil(t, hook.LastEntry())
@@ -972,7 +993,8 @@ func TestDispatchOrganizationCreated(t *testing.T) {
 				line, err := entry.String()
 				require.NoError(t, err)
 				require.NotContains(t, line, writeErr.Error())
-				require.NotContains(t, line, snapshot["quay.io"].Password)
+				require.NotContains(t, line, readErr.Error())
+				require.NotContains(t, line, quayAuth.Password)
 			}
 		})
 	}

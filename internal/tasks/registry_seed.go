@@ -19,14 +19,13 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// ResolveInstallationRegistrySnapshot reads the configured source once for the life of the worker.
-func ResolveInstallationRegistrySnapshot(ctx context.Context, cfg *config.RegistryCredentialsConfig,
+func resolveInstallationRegistryCredentials(ctx context.Context, cfg *config.RegistryCredentialsConfig,
 	k8sClient k8sclient.K8SClient, log logrus.FieldLogger,
 ) map[string]api.DockerAuth {
 	if cfg == nil || !cfg.Seed.Enabled || ctx.Err() != nil {
 		return nil
 	}
-	return registryseed.ResolveStartup(ctx, cfg.Seed, func() (k8sclient.K8SClient, error) {
+	return registryseed.Resolve(ctx, cfg.Seed, func() (k8sclient.K8SClient, error) {
 		if k8sClient == nil {
 			return nil, errors.New("Kubernetes client is unavailable")
 		}
@@ -34,11 +33,12 @@ func ResolveInstallationRegistrySnapshot(ctx context.Context, cfg *config.Regist
 	}, log)
 }
 
-// ReconcileInstallationRepositoriesAtStartup applies the snapshot to existing organizations.
-func ReconcileInstallationRepositoriesAtStartup(ctx context.Context, snapshot map[string]api.DockerAuth,
-	orgs organization.Service, repos repository.Service, log logrus.FieldLogger,
+// ReconcileInstallationRepositoriesAtStartup uses one source read for the startup sweep.
+func ReconcileInstallationRepositoriesAtStartup(ctx context.Context, cfg *config.RegistryCredentialsConfig,
+	k8sClient k8sclient.K8SClient, orgs organization.Service, repos repository.Service, log logrus.FieldLogger,
 ) {
-	if len(snapshot) == 0 || ctx.Err() != nil {
+	credentials := resolveInstallationRegistryCredentials(ctx, cfg, k8sClient, log)
+	if len(credentials) == 0 || ctx.Err() != nil {
 		return
 	}
 
@@ -47,7 +47,7 @@ func ReconcileInstallationRepositoriesAtStartup(ctx context.Context, snapshot ma
 		log.WithField("code", status.Code).Warn("Cannot list organizations for installation registry seeding")
 		return
 	}
-	registries := slices.Sorted(maps.Keys(snapshot))
+	registries := slices.Sorted(maps.Keys(credentials))
 	for _, org := range orgList.Items {
 		orgID, err := uuid.Parse(lo.FromPtr(org.Metadata.Name))
 		if err != nil {
@@ -58,16 +58,17 @@ func ReconcileInstallationRepositoriesAtStartup(ctx context.Context, snapshot ma
 			if ctx.Err() != nil {
 				return
 			}
-			if err := repos.SeedInstallationRegistry(ctx, orgID, registry, snapshot[registry]); err != nil {
+			if err := repos.SeedInstallationRegistry(ctx, orgID, registry, credentials[registry]); err != nil {
 				log.WithFields(logrus.Fields{"orgId": orgID, "registry": registry}).WithError(err).Warn("Installation credential seeding failed")
 			}
 		}
 	}
 }
 
-func seedNewOrganization(ctx context.Context, orgID uuid.UUID, snapshot map[string]api.DockerAuth, repos repository.Service, log logrus.FieldLogger) {
-	for _, registry := range slices.Sorted(maps.Keys(snapshot)) {
-		if err := repos.CreateInstallationRegistrySeed(ctx, orgID, registry, snapshot[registry]); err != nil {
+func (d TaskConsumer) seedNewOrganization(ctx context.Context, orgID uuid.UUID, log logrus.FieldLogger) {
+	credentials := resolveInstallationRegistryCredentials(ctx, d.Cfg.RegistryCredentials, d.K8sClient, log)
+	for _, registry := range slices.Sorted(maps.Keys(credentials)) {
+		if err := d.RepositorySvc.CreateInstallationRegistrySeed(ctx, orgID, registry, credentials[registry]); err != nil {
 			log.WithFields(logrus.Fields{"orgId": orgID, "registry": registry}).Warn("Cannot create installation seed Repository for new organization")
 		}
 	}

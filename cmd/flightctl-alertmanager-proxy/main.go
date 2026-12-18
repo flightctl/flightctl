@@ -235,7 +235,7 @@ func main() {
 	defer cancel()
 
 	processID := fmt.Sprintf("alertmanager-proxy-%s-%s", util.GetHostname(), uuid.New().String())
-	provider, err := queues.NewRedisProviderWithoutHealthCheck(logger, processID, cfg.KV.Hostname, cfg.KV.Port, cfg.KV.Password, queues.DefaultRetryConfig())
+	provider, err := queues.NewRedisProvider(ctx, logger, processID, cfg.KV.Hostname, cfg.KV.Port, cfg.KV.Password, queues.DefaultRetryConfig())
 	if err != nil {
 		logger.Fatalf("initializing Redis queue provider: %v", err)
 	}

@@ -248,7 +248,6 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 
-	registrySeedSnapshot := tasks.ResolveInstallationRegistrySnapshot(ctx, s.cfg.RegistryCredentials, s.k8sClient, s.log)
 	if err = tasks.LaunchConsumers(ctx, s.queuesProvider, tasks.TaskConsumer{
 		FleetSvc:             fleetSvc,
 		TemplateversionSvc:   templateVersionSvc,
@@ -270,7 +269,6 @@ func (s *Server) Run(ctx context.Context) error {
 		WorkerClient:         workerClient,
 		DeviceRenderer:       deviceRenderer,
 		LabelSyncMappingSvc:  labelSyncMappingSvc,
-		RegistrySeedSnapshot: registrySeedSnapshot,
 	}, 1, 1); err != nil {
 		s.log.WithError(err).Error("failed to launch consumers")
 		return err
@@ -314,7 +312,7 @@ func (s *Server) Run(ctx context.Context) error {
 	}()
 
 	orgSvc := organizationservice.WrapWithTracing(organizationservice.NewServiceHandler(organizationstore.NewOrganizationStore(s.db)))
-	tasks.ReconcileInstallationRepositoriesAtStartup(enqueueCtx, registrySeedSnapshot, orgSvc, repositorySvc, s.log)
+	tasks.ReconcileInstallationRepositoriesAtStartup(enqueueCtx, s.cfg.RegistryCredentials, s.k8sClient, orgSvc, repositorySvc, s.log)
 
 	s.queuesProvider.Wait()
 	cancelEnqueue()

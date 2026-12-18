@@ -280,7 +280,7 @@ registryCredentials:
 		}}`, password), string(payload))
 
 		diagnostics.Reset()
-		got := registryseed.ResolveStartup(t.Context(), seed, newK8SClient, logger)
+		got := registryseed.Resolve(t.Context(), seed, newK8SClient, logger)
 		require.Len(t, got, 2)
 		require.Equal(t, "service", got["registry.example.com:5000"].Username)
 		require.Equal(t, password, got["registry.example.com:5000"].Password)
@@ -290,7 +290,7 @@ registryCredentials:
 	require.NoError(t, os.Remove(authFile))
 	startup()
 	diagnostics.Reset()
-	require.Empty(t, registryseed.ResolveStartup(t.Context(), seed, newK8SClient, logger))
+	require.Empty(t, registryseed.Resolve(t.Context(), seed, newK8SClient, logger))
 	require.Contains(t, diagnostics.String(), "no usable credential for registry.example.com:5000")
 	require.Contains(t, diagnostics.String(), "no usable credential for quay.io")
 }

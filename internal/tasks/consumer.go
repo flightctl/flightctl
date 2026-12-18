@@ -56,7 +56,6 @@ type TaskConsumer struct {
 	WorkerClient         worker_client.WorkerClient
 	DeviceRenderer       *DeviceRenderLogic
 	LabelSyncMappingSvc  labelsyncmappingservice.Service
-	RegistrySeedSnapshot map[string]domain.DockerAuth
 }
 
 func (d TaskConsumer) dispatch() queues.ConsumeHandler {
@@ -74,11 +73,11 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 		ctx, cancel := context.WithTimeout(ctx, EventProcessingTimeout)
 		defer cancel()
 
-		var message struct {
-			worker_client.EventWithOrgId
-			Task string `json:"task"`
-		}
-		if err := json.Unmarshal(payload, &message); err != nil || (message.Task == worker_client.OrganizationCreated && message.OrgId == uuid.Nil) {
+		var eventWithOrgId worker_client.EventWithOrgId
+		decodeErr := json.Unmarshal(payload, &eventWithOrgId)
+		event := eventWithOrgId.Event
+		organizationCreated := event.InvolvedObject.Kind == domain.OrganizationKind && event.Reason == domain.EventReasonResourceCreated
+		if decodeErr != nil || (organizationCreated && (eventWithOrgId.OrgId == uuid.Nil || event.InvolvedObject.Name != eventWithOrgId.OrgId.String())) {
 			log.WithField("entryId", entryID).Error("invalid task queue payload")
 			if d.WorkerMetrics != nil {
 				d.WorkerMetrics.IncPermanentFailures()
@@ -93,14 +92,13 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 			return nil
 		}
 
-		if message.Task == worker_client.OrganizationCreated {
-			ctx, span := tracing.StartSpan(ctx, "flightctl/worker", worker_client.OrganizationCreated)
+		if organizationCreated {
+			ctx, span := tracing.StartSpan(ctx, "flightctl/worker", "organization-created")
 			defer span.End()
-			seedNewOrganization(ctx, message.OrgId, d.RegistrySeedSnapshot, d.RepositorySvc, log)
+			d.seedNewOrganization(ctx, eventWithOrgId.OrgId, log)
 			return d.completeMessage(consumer, entryID, payload, nil, startTime, log)
 		}
 
-		eventWithOrgId := message.EventWithOrgId
 		ctx, span := tracing.StartSpan(ctx, "flightctl/worker", fmt.Sprintf("%s-%s", eventWithOrgId.Event.InvolvedObject.Kind, eventWithOrgId.Event.Reason))
 		defer span.End()
 

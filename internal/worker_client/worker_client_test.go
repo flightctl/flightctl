@@ -41,14 +41,19 @@ func TestPublishOrganizationCreated(t *testing.T) {
 	orgID := uuid.New()
 	queueErr := errors.New("queue unavailable")
 
-	t.Run("When the queue is available it should send only the task and organization UUID", func(t *testing.T) {
+	t.Run("When the queue is available it should publish an organization creation event", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		provider := queues.NewMockProvider(ctrl)
 		producer := &recordingProducer{}
 		provider.EXPECT().NewQueueProducer(ctx, consts.TaskQueue).Return(producer, nil)
 		require.NoError(t, NewOrganizationCreatedPublisher(provider).PublishOrganizationCreated(ctx, orgID))
 		require.Len(t, producer.payloads, 1)
-		require.JSONEq(t, `{"task":"organization-created","orgId":"`+orgID.String()+`"}`, string(producer.payloads[0]))
+		expected, err := json.Marshal(EventWithOrgId{OrgId: orgID, Event: domain.Event{
+			InvolvedObject: domain.ObjectReference{Kind: domain.OrganizationKind, Name: orgID.String()},
+			Reason:         domain.EventReasonResourceCreated,
+		}})
+		require.NoError(t, err)
+		require.JSONEq(t, string(expected), string(producer.payloads[0]))
 	})
 
 	t.Run("When queue acquisition fails it should report the error and allow a later publication", func(t *testing.T) {
