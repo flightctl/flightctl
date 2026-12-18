@@ -132,21 +132,13 @@ func (s *schedule) Parse(log *log.PrefixLogger, updateSchedule *v1beta1.UpdateSc
 		return fmt.Errorf("at and start grace duration or one-time windows are required")
 	}
 
-	// parse time zone
-	if updateSchedule.TimeZone != nil {
-		timeZone := lo.FromPtr(updateSchedule.TimeZone)
-		if strings.EqualFold(timeZone, "local") {
-			s.location = time.Local
-		} else {
-			loc, err := time.LoadLocation(timeZone)
-			if err != nil {
-				return fmt.Errorf("invalid time zone: %w", err)
-			}
-			s.location = loc
-		}
-	} else {
-		s.location = time.Local
+	// Parse the schedule time zone for recurring evaluation and as the
+	// inherited time zone for one-time windows without an override.
+	location, err := locationForTimeZone(updateSchedule.TimeZone)
+	if err != nil {
+		return fmt.Errorf("invalid time zone: %w", err)
 	}
+	s.location = location
 
 	if hasAt {
 		// parse cron expression
@@ -186,10 +178,33 @@ func (s *schedule) Parse(log *log.PrefixLogger, updateSchedule *v1beta1.UpdateSc
 	return nil
 }
 
-func parseOneTimeWindow(window v1beta1.OneTimeWindow, location *time.Location) (oneTimeWindow, error) {
-	start, err := time.ParseInLocation("2006-01-02 15:04", window.Date+" "+window.StartTime, location)
+func locationForTimeZone(timeZone *v1beta1.TimeZone) (*time.Location, error) {
+	if timeZone == nil || strings.EqualFold(lo.FromPtr(timeZone), "local") {
+		return time.Local, nil
+	}
+	return time.LoadLocation(lo.FromPtr(timeZone))
+}
+
+func resolveOneTimeWindowLocation(window v1beta1.OneTimeWindow, scheduleLocation *time.Location) (*time.Location, error) {
+	if window.TimeZone == nil {
+		return scheduleLocation, nil
+	}
+	return locationForTimeZone(window.TimeZone)
+}
+
+func parseOneTimeWindow(window v1beta1.OneTimeWindow, scheduleLocation *time.Location) (oneTimeWindow, error) {
+	location, err := resolveOneTimeWindowLocation(window, scheduleLocation)
+	if err != nil {
+		return oneTimeWindow{}, fmt.Errorf("invalid time zone: %w", err)
+	}
+
+	localDateTime := window.Date + " " + window.StartTime
+	start, err := time.ParseInLocation("2006-01-02 15:04", localDateTime, location)
 	if err != nil {
 		return oneTimeWindow{}, fmt.Errorf("invalid date/time: %w", err)
+	}
+	if start.Format("2006-01-02 15:04") != localDateTime {
+		return oneTimeWindow{}, fmt.Errorf("date/time %q does not exist in time zone %s", localDateTime, location)
 	}
 
 	graceDuration, err := time.ParseDuration(window.StartGraceDuration)
@@ -209,16 +224,16 @@ func (s *schedule) IsReady(log *log.PrefixLogger) bool {
 		log.Debugf("Policy %s schedule is invalid", s.policyType)
 		return false
 	}
-	now := s.nowFn().In(s.location)
-
+	now := s.nowFn()
 	if s.cron != nil {
-		windowStart := now.Add(-s.startGraceDuration)
+		cronNow := now.In(s.location)
+		windowStart := cronNow.Add(-s.startGraceDuration)
 		// Next is strictly after its input; include an activation exactly at windowStart.
 		activation := s.cron.Next(windowStart.Add(-time.Nanosecond))
-		log.Debugf("Policy %s current time: %s, window start: %s, candidate activation: %s", s.policyType, now, windowStart, activation)
+		log.Debugf("Policy %s current time: %s, window start: %s, candidate activation: %s", s.policyType, cronNow, windowStart, activation)
 
-		if !activation.IsZero() && !activation.After(now) {
-			log.Infof("Policy %s recurring schedule is ready", s.policyType)
+		if !activation.IsZero() && !activation.After(cronNow) {
+			log.Infof("Policy %s schedule is ready", s.policyType)
 			return true
 		}
 	}

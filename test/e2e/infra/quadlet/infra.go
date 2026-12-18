@@ -1062,6 +1062,14 @@ func (p *InfraProvider) GetDBConnectionParams() (infra.DBConnectionParams, error
 // QueryDBExternal connects to the external PostgreSQL database via pgx and executes the
 // given SQL, returning the trimmed text output. Uses a 30-second context timeout.
 func (p *InfraProvider) QueryDBExternal(sql string) (string, error) {
+	return p.queryDBExternal(sql)
+}
+
+func (p *InfraProvider) QueryDBExternalWithParams(sql string, args ...any) (string, error) {
+	return p.queryDBExternal(sql, args...)
+}
+
+func (p *InfraProvider) queryDBExternal(sql string, args ...any) (string, error) {
 	params, err := p.GetDBConnectionParams()
 	if err != nil {
 		return "", fmt.Errorf("QueryDBExternal: get DB connection params: %w", err)
@@ -1135,7 +1143,7 @@ func (p *InfraProvider) QueryDBExternal(sql string) (string, error) {
 		}
 	}()
 
-	rows, err := conn.Query(ctx, sql)
+	rows, err := conn.Query(ctx, sql, args...)
 	if err != nil {
 		return "", fmt.Errorf("QueryDBExternal: execute query: %w", err)
 	}
