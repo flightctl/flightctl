@@ -1971,28 +1971,54 @@ func TestRenderDevice_WhenTheRenderedWriteIsHeldForFirmwareItShouldNotRecordARen
 	require.NoError(t, logic.RenderDevice(context.Background(), orgId, event))
 }
 
-func TestRenderDeviceRepositoryInvalidationWithUnchangedSpec(t *testing.T) {
-	const deviceName = "unchanged-device"
-	orgID := uuid.New()
-	ctrl := gomock.NewController(t)
-	device := &domain.Device{
-		Metadata: domain.ObjectMeta{Name: lo.ToPtr(deviceName)},
-		Spec:     &domain.DeviceSpec{},
+func TestRenderDeviceDependencyEventWithUnchangedSpec(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		key            string
+		comparePayload bool
+		writeStatus    domain.Status
+	}{
+		{"When an OCI Repository changes it should compare the candidate payload", domain.OCIRepositoryChangeResourceKey, true, statusOK},
+		{"When backfill schedules a render it should compare the candidate payload", deviceEndpointBackfillResourceKey, true, statusOK},
+		{"When a backfill render conflicts it should keep known endpoints", deviceEndpointBackfillResourceKey, true, domain.StatusConflict("device generation changed")},
+		{"When a config dependency changes it should force the render update", "git:example", false, statusOK},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const deviceName = "unchanged-device"
+			orgID := uuid.New()
+			ctrl := gomock.NewController(t)
+			device := &domain.Device{
+				Metadata: domain.ObjectMeta{Name: lo.ToPtr(deviceName)},
+				Spec:     &domain.DeviceSpec{},
+			}
+			hash := hashRenderedWithSpec(device.Spec, config.DefaultVirtLauncherImage)
+			device.Metadata.Annotations = &map[string]string{
+				domain.DeviceAnnotationRenderedSpecHash: hash,
+				domain.DeviceAnnotationRenderedVersion:  "1",
+			}
+			deviceSvc := deviceservice.NewMockService(ctrl)
+			deviceSvc.EXPECT().GetDevice(gomock.Any(), orgID, deviceName).Return(device, statusOK)
+			deviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, deviceName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
+			recording := &endpointRecording{}
+			deviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), hash, gomock.Any(), gomock.Any(), !tt.comparePayload, nil,
+				deviceservice.RenderedDeviceOptions{ExpectedGeneration: lo.ToPtr(int64(0)), CompareRenderedPayload: tt.comparePayload}).DoAndReturn(func(context.Context, uuid.UUID, string, string, string, string, string, string, []domain.DependencySyncConfigRefStatus, bool, *deviceservice.RenderedOSHints, ...deviceservice.RenderedDeviceOptions) domain.Status {
+				require.False(t, recording.complete)
+				return tt.writeStatus
+			})
+			ctx := t.Context()
+			event := common.GetDependencyChangeDetectedEvent(ctx, domain.DeviceKind, deviceName, tt.key, "")
+			logic := NewDeviceRenderLogic(logrus.New(), deviceSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{}).WithDeviceEndpointRecorder(recording)
+			err := logic.RenderDevice(ctx, orgID, *event)
+			if tt.writeStatus.Code == http.StatusConflict {
+				require.ErrorContains(t, err, "device generation changed")
+				require.False(t, recording.complete)
+			} else {
+				require.NoError(t, err)
+				require.True(t, recording.complete)
+				require.Empty(t, recording.found)
+			}
+		})
 	}
-	hash := hashRenderedWithSpec(device.Spec, config.DefaultVirtLauncherImage)
-	device.Metadata.Annotations = &map[string]string{
-		domain.DeviceAnnotationRenderedSpecHash: hash,
-		domain.DeviceAnnotationRenderedVersion:  "1",
-	}
-	deviceSvc := deviceservice.NewMockService(ctrl)
-	deviceSvc.EXPECT().GetDevice(gomock.Any(), orgID, deviceName).Return(device, statusOK)
-	deviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, deviceName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
-	deviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), hash, gomock.Any(), gomock.Any(), false, nil,
-		deviceservice.RenderedDeviceOptions{ExpectedGeneration: lo.ToPtr(int64(0)), CompareRenderedPayload: true}).Return(statusOK)
-	ctx := context.Background()
-	event := common.GetDependencyChangeDetectedEvent(ctx, domain.DeviceKind, deviceName, domain.OCIRepositoryChangeResourceKey, "")
-	logic := NewDeviceRenderLogic(logrus.New(), deviceSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
-	require.NoError(t, logic.RenderDevice(ctx, orgID, *event))
 }
 
 func TestRenderDevice_UnchangedSpecFirmwareHoldReconciliation(t *testing.T) {

@@ -104,6 +104,13 @@ data:
               {{- end }}
             {{- end }}
           {{ end }}
+          {{ with .Values.periodic.tasks.deviceEndpointBackfill }}
+          deviceEndpointBackfill:
+            schedule:
+              interval: {{ (.schedule | default dict).interval | default "1m" | quote }}
+            pageSize: {{ .pageSize | default 100 }}
+            timeBudget: {{ .timeBudget | default "10s" | quote }}
+          {{ end }}
         {{ end }}
     {{ if (default dict .Values.dev).tracing }}
     tracing:

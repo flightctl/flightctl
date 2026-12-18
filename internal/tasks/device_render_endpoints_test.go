@@ -110,17 +110,31 @@ func TestRegistryDiscoveryRecordsEffectiveEndpointsBeforeSelection(t *testing.T)
 			recording := &endpointRecording{attempt: uuid.New()}
 			logic := registryRenderLogic(t, orgID, func([]registryconfig.PullNeed) (*registryconfig.Composition, error) {
 				require.Equal(t, 1, recording.records)
+				require.ElementsMatch(t, tc.want, recording.found)
+				require.False(t, recording.complete, "composition must leave existing endpoints in place")
 				return &registryconfig.Composition{}, nil
 			}).WithDeviceEndpointRecorder(recording)
 			state := logic.newRenderState(orgID, domain.Event{})
 			state.device = &domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr("device")}}
 			state.endpointAttempt = recording.attempt
 			rendered := RenderedSpec{Applications: []byte(tc.applications), OsImage: tc.osImage}
-			require.NoError(t, state.renderRegistryConfigResources(context.Background(), &rendered, tc.osHints))
-			require.Equal(t, 1, recording.records)
+			require.NoError(t, state.renderRegistryConfigResources(t.Context(), &rendered, tc.osHints))
+			writes := 0
+			if len(tc.want) != 0 {
+				writes++
+			}
+			require.Equal(t, writes, recording.records)
+			require.ElementsMatch(t, tc.want, recording.found)
+			require.False(t, recording.complete)
+			require.Empty(t, rendered.ConfigResources)
+
+			require.NoError(t, state.pruneRegistryEndpoints(t.Context()))
+			if tc.complete {
+				writes++
+			}
+			require.Equal(t, writes, recording.records)
 			require.ElementsMatch(t, tc.want, recording.found)
 			require.Equal(t, tc.complete, recording.complete)
-			require.Empty(t, rendered.ConfigResources)
 		})
 	}
 }

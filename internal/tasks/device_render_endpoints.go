@@ -44,14 +44,30 @@ func (t *deviceRenderState) seedRegistryEndpoints(ctx context.Context, spec *dom
 	return nil
 }
 
-func (t *deviceRenderState) recordRegistryEndpoints(ctx context.Context, needs []registryconfig.PullNeed, complete bool) error {
+func (t *deviceRenderState) stageRegistryEndpoints(ctx context.Context, needs []registryconfig.PullNeed, complete bool) error {
 	if t.endpointAttempt == uuid.Nil {
 		return nil
 	}
 	endpoints, parsed := endpointsFromPullNeeds(needs)
-	if err := t.deviceEndpoints.Record(ctx, t.orgId, t.device, deviceendpoint.OCI, t.endpointAttempt, endpoints,
-		complete && parsed && !t.endpointDiscoveryIncomplete); err != nil {
+	if complete && parsed && !t.endpointDiscoveryIncomplete {
+		// Keep the full set, including an empty set, for pruning after render acceptance.
+		t.registryEndpointsToKeep = &endpoints
+	}
+	if len(endpoints) == 0 {
+		return nil
+	}
+	if err := t.deviceEndpoints.Record(ctx, t.orgId, t.device, deviceendpoint.OCI, t.endpointAttempt, endpoints, false); err != nil {
 		return fmt.Errorf("recording desired OCI endpoints: %w", err)
+	}
+	return nil
+}
+
+func (t *deviceRenderState) pruneRegistryEndpoints(ctx context.Context) error {
+	if t.registryEndpointsToKeep == nil {
+		return nil
+	}
+	if err := t.deviceEndpoints.Record(ctx, t.orgId, t.device, deviceendpoint.OCI, t.endpointAttempt, *t.registryEndpointsToKeep, true); err != nil {
+		return fmt.Errorf("pruning stale OCI endpoints: %w", err)
 	}
 	return nil
 }

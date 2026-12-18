@@ -43,6 +43,11 @@ func (s *Store) InitialMigration(ctx context.Context) error {
 		)`).Error
 }
 
+// CheckReady verifies that both relations needed to record endpoint discovery exist.
+func (s *Store) CheckReady(ctx context.Context) error {
+	return store.DB(ctx, s.db).Exec(`SELECT 1 FROM device_endpoints, device_endpoint_discoveries LIMIT 0`).Error
+}
+
 type deviceEndpoint struct {
 	OrgID      uuid.UUID
 	DeviceName string

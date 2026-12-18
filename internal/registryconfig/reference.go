@@ -97,11 +97,20 @@ func RepositoryScopeLocation(spec domain.OciRepoSpec) (string, error) {
 // RepositoryScopeEndpoint returns the normalized registry key for an authored scope.
 func RepositoryScopeEndpoint(location string) (string, error) {
 	host, path, hasPath := strings.Cut(location, "/")
-	if hasPath && path == "" {
-		return "", fmt.Errorf("invalid scope")
+	registry, err := normalizeRegistry(host)
+	if err != nil {
+		return "", fmt.Errorf("normalize registry: %w", err)
 	}
-	registry, _, err := repositoryScope(domain.OciRepoSpec{Registry: host, Namespace: &path})
-	return registry, err
+	if hasPath {
+		if path == "" {
+			return "", fmt.Errorf("invalid scope")
+		}
+		// Events carry only the location. Validate the path without adding a namespace suffix.
+		if _, err := parseScopePath(registry, path, false); err != nil {
+			return "", err
+		}
+	}
+	return registry, nil
 }
 
 func repositoryScope(spec domain.OciRepoSpec) (registry, scope string, err error) {
@@ -126,32 +135,41 @@ func repositoryScope(spec domain.OciRepoSpec) (registry, scope string, err error
 	if path == "" {
 		return registry, "", nil
 	}
-	if strings.Trim(path, "/") != path || strings.ContainsAny(path, ":@") {
-		return "", "", fmt.Errorf("invalid scope")
-	}
-	// The suffix validates a namespace as a prefix, without adding Docker Hub's library/.
-	raw := registry + "/" + path
-	if namespace != "" {
-		raw += "/flightctl-scope"
-	}
-	parsed, err := reference.Parse(raw)
+	scope, err = parseScopePath(registry, path, namespace != "")
 	if err != nil {
-		return "", "", &inputError{message: "invalid scope", cause: err}
-	}
-	named, ok := parsed.(reference.Named)
-	if !ok {
-		return "", "", fmt.Errorf("invalid scope")
-	}
-	scope = reference.Path(named)
-	if namespace != "" {
-		scope = strings.TrimSuffix(scope, "/flightctl-scope")
+		return "", "", err
 	}
 	if registry == "docker.io" && namespace == "" {
-		normalized, err := reference.ParseNormalizedNamed(raw)
+		normalized, err := reference.ParseNormalizedNamed(registry + "/" + path)
 		if err != nil {
 			return "", "", &inputError{message: "invalid scope", cause: err}
 		}
 		scope = reference.Path(normalized)
 	}
 	return registry, scope, nil
+}
+
+func parseScopePath(registry, path string, namespace bool) (string, error) {
+	if strings.Trim(path, "/") != path || strings.ContainsAny(path, ":@") {
+		return "", fmt.Errorf("invalid scope")
+	}
+	// The suffix validates a namespace as a prefix, without adding Docker Hub's library/.
+	const suffix = "/flightctl-scope"
+	raw := registry + "/" + path
+	if namespace {
+		raw += suffix
+	}
+	parsed, err := reference.Parse(raw)
+	if err != nil {
+		return "", &inputError{message: "invalid scope", cause: err}
+	}
+	named, ok := parsed.(reference.Named)
+	if !ok {
+		return "", fmt.Errorf("invalid scope")
+	}
+	scope := reference.Path(named)
+	if namespace {
+		scope = strings.TrimSuffix(scope, suffix)
+	}
+	return scope, nil
 }

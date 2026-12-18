@@ -109,6 +109,11 @@ service:
 #         interval: 2m
 #       pageSize: 1000
 #       timeBudget: 30s
+#     deviceEndpointBackfill:
+#       schedule:
+#         interval: 1m
+#       pageSize: 100
+#       timeBudget: 10s # Includes 3s reserved to save progress; must exceed 3s.
 #     deltaPrepareDeadline:
 #       schedule:
 #         interval: 1m

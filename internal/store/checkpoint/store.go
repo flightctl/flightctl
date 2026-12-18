@@ -12,11 +12,13 @@ import (
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Store interface {
 	InitialMigration(ctx context.Context) error
 	Set(ctx context.Context, consumer string, key string, value []byte) error
+	CompareAndSet(ctx context.Context, consumer, key string, previous, next []byte) (bool, error)
 	Get(ctx context.Context, consumer string, key string) ([]byte, error)
 	GetDatabaseTime(ctx context.Context) (time.Time, error)
 }
@@ -43,22 +45,42 @@ func (s *CheckpointStore) InitialMigration(ctx context.Context) error {
 }
 
 func (s *CheckpointStore) Set(ctx context.Context, consumer string, key string, value []byte) error {
-	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	_, err := zw.Write(value)
+	encoded, err := encodeValue(value)
 	if err != nil {
 		return err
 	}
-	if err := zw.Close(); err != nil {
-		return err
+	checkpoint := model.Checkpoint{Consumer: consumer, Key: key, Value: encoded}
+	return s.getDB(ctx).Save(&checkpoint).Error
+}
+
+// CompareAndSet updates a matching logical value or inserts when previous is nil.
+func (s *CheckpointStore) CompareAndSet(ctx context.Context, consumer, key string, previous, next []byte) (bool, error) {
+	encoded, err := encodeValue(next)
+	if err != nil {
+		return false, err
+	}
+	if previous == nil {
+		checkpoint := model.Checkpoint{Consumer: consumer, Key: key, Value: encoded}
+		result := s.getDB(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&checkpoint)
+		return result.RowsAffected == 1, result.Error
 	}
 
-	checkpoint := model.Checkpoint{
-		Consumer: consumer,
-		Key:      key,
-		Value:    buf.Bytes(),
+	var current model.Checkpoint
+	if err := s.getDB(ctx).Take(&current, "consumer = ? AND key = ?", consumer, key).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		return false, err
 	}
-	return s.getDB(ctx).Save(&checkpoint).Error
+	value, err := decodeValue(current.Value)
+	if err != nil || !bytes.Equal(value, previous) {
+		return false, err
+	}
+	// Use the stored bytes as the write condition so concurrent writes and compression differences are accounted for.
+	result := s.getDB(ctx).Model(&model.Checkpoint{}).
+		Where("consumer = ? AND key = ? AND value = ?", consumer, key, current.Value).
+		Update("value", encoded)
+	return result.RowsAffected == 1, result.Error
 }
 
 func (s *CheckpointStore) Get(ctx context.Context, consumer string, key string) ([]byte, error) {
@@ -70,8 +92,23 @@ func (s *CheckpointStore) Get(ctx context.Context, consumer string, key string) 
 		}
 		return nil, result.Error
 	}
+	return decodeValue(checkpoint.Value)
+}
 
-	zr, err := gzip.NewReader(bytes.NewReader(checkpoint.Value))
+func encodeValue(value []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(value); err != nil {
+		return nil, err
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func decodeValue(value []byte) ([]byte, error) {
+	zr, err := gzip.NewReader(bytes.NewReader(value))
 	if err != nil {
 		return nil, err
 	}

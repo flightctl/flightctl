@@ -1,16 +1,29 @@
 package periodic
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/config"
+	"github.com/flightctl/flightctl/internal/domain"
 	checkpointservice "github.com/flightctl/flightctl/internal/service/checkpoint"
+	deviceservice "github.com/flightctl/flightctl/internal/service/device"
+	"github.com/flightctl/flightctl/internal/service/events"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
+	"github.com/flightctl/flightctl/internal/store"
+	"github.com/flightctl/flightctl/internal/store/deviceendpoint"
+	"github.com/flightctl/flightctl/internal/tasks"
 	"github.com/flightctl/flightctl/internal/tasks/packagemode"
+	"github.com/google/uuid"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.uber.org/mock/gomock"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
 func TestMergeTasksWithConfig(t *testing.T) {
@@ -243,6 +256,71 @@ func TestLabelMappingScanTaskMetadataAndConfiguration(t *testing.T) {
 	taskConfig := labelMappingScanConfigFromConfig(cfg)
 	require.Equal(t, 250, taskConfig.PageSize)
 	require.Equal(t, 15*time.Second, taskConfig.TimeBudget)
+}
+
+func TestDeviceEndpointBackfillTaskMetadataAndConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		configJSON string
+		interval   time.Duration
+		pageSize   int32
+		timeBudget time.Duration
+	}{
+		{"When periodic settings are absent it should use defaults", "", time.Minute, 100, 10 * time.Second},
+		{"When the task is omitted it should use defaults", `{"periodic":{}}`, time.Minute, 100, 10 * time.Second},
+		{"When all settings are configured it should use them", `{"periodic":{"tasks":{"deviceEndpointBackfill":{"schedule":{"interval":"30s"},"pageSize":250,"timeBudget":"15s"}}}}`, 30 * time.Second, 250, 15 * time.Second},
+		{"When only the page size is set it should keep the other defaults", `{"periodic":{"tasks":{"deviceEndpointBackfill":{"pageSize":20}}}}`, time.Minute, 20, 10 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg *config.Config
+			if tc.configJSON != "" {
+				require.NoError(t, json.Unmarshal([]byte(tc.configJSON), &cfg))
+			}
+			meta, ok := MergeTasksWithConfig(cfg)[PeriodicTaskTypeDeviceEndpointBackfill]
+			require.True(t, ok)
+			require.False(t, meta.SystemWide)
+			require.Equal(t, tc.interval, meta.Interval)
+			require.Equal(t, config.DeviceEndpointBackfillConfig{PageSize: tc.pageSize, TimeBudget: tc.timeBudget}, cfg.GetDeviceEndpointBackfillConfig())
+		})
+	}
+}
+
+func TestDeviceEndpointBackfillExecutorWithTraceEnforcement(t *testing.T) {
+	// Surface trace enforcement as a query error so a regression cannot exit the test process.
+	t.Setenv("GORM_TRACE_ENFORCE_FATAL", "")
+	previousProvider := otel.GetTracerProvider()
+	provider := sdktrace.NewTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		otel.SetTracerProvider(previousProvider)
+		require.NoError(t, provider.Shutdown(context.Background()))
+	})
+
+	db, err := gorm.Open(postgres.Open("host=localhost"), &gorm.Config{DryRun: true, DisableAutomaticPing: true})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.Use(store.NewTraceContextEnforcer()))
+
+	ctrl := gomock.NewController(t)
+	checkpoints := checkpointservice.NewMockService(ctrl)
+	devices := deviceservice.NewMockService(ctrl)
+	orgID := uuid.Nil
+	key := "org/" + orgID.String()
+	missing := domain.StatusResourceNotFound("Checkpoint", "missing")
+	gomock.InOrder(
+		checkpoints.EXPECT().GetCheckpoint(gomock.Any(), gomock.Any(), key).Return(nil, missing),
+		checkpoints.EXPECT().GetCheckpoint(gomock.Any(), gomock.Any(), "cutoff").Return(nil, missing),
+		checkpoints.EXPECT().GetCheckpoint(gomock.Any(), gomock.Any(), "worker-compatible").Return([]byte("true"), domain.StatusOK()),
+		checkpoints.EXPECT().GetDatabaseTime(gomock.Any()).Return(time.Now().UTC(), domain.StatusOK()),
+		checkpoints.EXPECT().CompareAndSetCheckpoint(gomock.Any(), gomock.Any(), "cutoff", nil, gomock.Any()).Return(true, domain.StatusOK()),
+		devices.EXPECT().ListDevices(gomock.Any(), orgID, gomock.Any(), nil).Return(&domain.DeviceList{}, domain.StatusOK()),
+		checkpoints.EXPECT().CompareAndSetCheckpoint(gomock.Any(), gomock.Any(), key, nil, []byte(`{"complete":true}`)).Return(true, domain.StatusOK()),
+	)
+	backfill, err := tasks.NewDeviceEndpointBackfill(devices, checkpoints, events.NewMockService(ctrl), deviceendpoint.NewStore(db).CheckReady, config.NewDefault().GetDeviceEndpointBackfillConfig())
+	require.NoError(t, err)
+	(&DeviceEndpointBackfillExecutor{backfill: backfill}).Execute(t.Context(), logrus.New(), orgID)
 }
 
 func TestPackageModeTemplateMigrationTaskMetadataAndConfiguration(t *testing.T) {

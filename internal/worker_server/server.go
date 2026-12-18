@@ -21,6 +21,7 @@ import (
 	canaryservice "github.com/flightctl/flightctl/internal/service/canary"
 	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
 	certificatesigningrequestservice "github.com/flightctl/flightctl/internal/service/certificatesigningrequest"
+	checkpointservice "github.com/flightctl/flightctl/internal/service/checkpoint"
 	dependencyrefservice "github.com/flightctl/flightctl/internal/service/dependencyref"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	deviceendpointservice "github.com/flightctl/flightctl/internal/service/deviceendpoint"
@@ -126,6 +127,9 @@ func (s *Server) newEnrollmentService(deviceStore devicestore.Store, csrSvc cert
 }
 
 func (s *Server) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	s.log.Println("Initializing async jobs")
 	publisher, err := worker_client.QueuePublisher(ctx, s.queuesProvider)
 	if err != nil {
@@ -279,6 +283,11 @@ func (s *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	checkpoints := checkpointservice.WrapWithTracing(checkpointservice.NewServiceHandler(checkpointStore))
+	if err := tasks.RegisterDeviceEndpointBackfillWorker(ctx, checkpoints); err != nil {
+		return err
+	}
+
 	enqueueCtx, cancelEnqueue := context.WithCancel(ctx)
 	var enqueueWG sync.WaitGroup
 	enqueueWG.Add(2)
