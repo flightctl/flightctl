@@ -69,6 +69,12 @@ var _ = Describe("Installation Repository seeding", func() {
 			GinkgoHelper()
 			tasks.ReconcileInstallationRepositoriesAtStartup(ctx, cfg, client, orgs, suite.Repository, suite.Log)
 		}
+		createOrg := func(externalID string) uuid.UUID {
+			GinkgoHelper()
+			org, err := suite.OrganizationStore.Create(ctx, &model.Organization{ExternalID: externalID, DisplayName: externalID})
+			Expect(err).NotTo(HaveOccurred())
+			return org.ID
+		}
 		k8s.EXPECT().GetSecret(gomock.Any(), ref.Namespace, ref.Name).Return(secret, nil)
 		reconcile(k8s)
 		for _, orgID := range orgIDs {
@@ -89,7 +95,13 @@ var _ = Describe("Installation Repository seeding", func() {
 
 		Expect(suite.Repository.DeleteRepository(ctx, suite.OrgID, name).Code).To(BeNumerically("==", http.StatusOK))
 		cfg.Seed.Enabled = false
+		newOrg := createOrg("disabled-seed")
 		reconcile(k8s)
+		dispatchSeedEvents(ctx, cfg, suite.Repository, suite.Log)(newOrg)
+		list, status := suite.Repository.ListRepositories(ctx, newOrg, api.ListRepositoriesParams{})
+		Expect(status.Code).To(BeNumerically("==", http.StatusOK))
+		Expect(list.Items).To(BeEmpty())
+		checkSeed(otherOrg.ID, redHat, "first-rh", false, 2)
 		_, status = suite.Repository.GetRepository(ctx, suite.OrgID, name)
 		Expect(status.Code).To(BeNumerically("==", http.StatusNotFound))
 
@@ -97,6 +109,9 @@ var _ = Describe("Installation Repository seeding", func() {
 		Expect(os.WriteFile(file, []byte(`{"auths":{"registry.redhat.io":{"username":"user","password":"rotated-rh"},"mirror.example.com:5000":{"username":"user","password":"rotated-mirror"}}}`), 0600)).To(Succeed())
 		cfg.Seed = config.RegistrySeedConfig{Enabled: true, Source: config.RegistrySeedSource{AuthFile: &file}, Registries: []string{mirror}}
 		reconcile(nil)
+		newOrg = createOrg("excluded-seed")
+		dispatchSeedEvents(ctx, cfg, suite.Repository, suite.Log)(newOrg)
+		checkSeed(newOrg, mirror, "rotated-mirror", true, 1)
 		checkSeed(suite.OrgID, mirror, "rotated-mirror", true, 1)
 		checkSeed(otherOrg.ID, mirror, "rotated-mirror", true, 2)
 		checkSeed(otherOrg.ID, redHat, "first-rh", false, 2)

@@ -13,7 +13,7 @@ type RegistryCredentialsConfig struct {
 	Seed RegistrySeedConfig `json:"seed"`
 }
 
-// RegistrySeedConfig configures installation credential acquisition at startup.
+// RegistrySeedConfig configures installation credential acquisition for Repository seeding.
 type RegistrySeedConfig struct {
 	Enabled    bool               `json:"enabled"`
 	Source     RegistrySeedSource `json:"source,omitempty"`

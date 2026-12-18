@@ -74,20 +74,29 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 		defer cancel()
 
 		var eventWithOrgId worker_client.EventWithOrgId
-		if err := json.Unmarshal(payload, &eventWithOrgId); err != nil {
-			log.WithError(err).Error("failed to unmarshal consume payload")
-			// Record unmarshal error as a permanent failure (parsing errors are not retryable)
+		decodeErr := json.Unmarshal(payload, &eventWithOrgId)
+		event := eventWithOrgId.Event
+		organizationCreated := event.InvolvedObject.Kind == domain.OrganizationKind && event.Reason == domain.EventReasonResourceCreated
+		if decodeErr != nil || (organizationCreated && (eventWithOrgId.OrgId == uuid.Nil || event.InvolvedObject.Name != eventWithOrgId.OrgId.String())) {
+			log.WithField("entryId", entryID).Error("invalid task queue payload")
 			if d.WorkerMetrics != nil {
 				d.WorkerMetrics.IncPermanentFailures()
 				d.WorkerMetrics.IncMessagesProcessed("permanent_failure")
 			}
-			// Complete the message successfully to remove it from queue (parsing errors are not retryable)
+			// Acknowledge invalid messages to discard them without retrying.
 			ackCtx, cancelAck := context.WithTimeout(context.Background(), AckTimeout)
 			defer cancelAck()
 			if ackErr := consumer.Complete(ackCtx, entryID, payload, nil); ackErr != nil {
-				log.WithError(ackErr).Errorf("failed to complete message %s after unmarshal error", entryID)
+				log.WithError(ackErr).Errorf("failed to complete invalid message %s", entryID)
 			}
-			return nil // Don't return error to avoid retries
+			return nil
+		}
+
+		if organizationCreated {
+			ctx, span := tracing.StartSpan(ctx, "flightctl/worker", "organization-created")
+			defer span.End()
+			d.seedNewOrganization(ctx, eventWithOrgId.OrgId, log)
+			return d.completeMessage(consumer, entryID, payload, nil, startTime, log)
 		}
 
 		ctx, span := tracing.StartSpan(ctx, "flightctl/worker", fmt.Sprintf("%s-%s", eventWithOrgId.Event.InvolvedObject.Kind, eventWithOrgId.Event.Reason))
@@ -241,28 +250,28 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 			returnErr = errors.New(errorMessage)
 		}
 
-		// Complete the message processing (either successfully or after emitting failure event)
-		ackCtx, cancelAck := context.WithTimeout(context.Background(), AckTimeout)
-		defer cancelAck()
-		if err := consumer.Complete(ackCtx, entryID, payload, returnErr); err != nil {
-			log.WithError(err).Errorf("failed to complete message %s", entryID)
-			return err
-		}
-
-		// Record metrics only after successful completion
-		if d.WorkerMetrics != nil {
-			d.WorkerMetrics.ObserveProcessingDuration(time.Since(startTime))
-
-			if len(errorMessages) > 0 {
-				d.WorkerMetrics.IncMessagesProcessed("queued_for_retry")
-			} else {
-				d.WorkerMetrics.IncMessagesProcessed("success")
-				d.WorkerMetrics.UpdateLastSuccessfulTask()
-			}
-		}
-
-		return returnErr
+		return d.completeMessage(consumer, entryID, payload, returnErr, startTime, log)
 	}
+}
+
+func (d TaskConsumer) completeMessage(consumer queues.QueueConsumer, entryID string, payload []byte, processingErr error, startTime time.Time, log logrus.FieldLogger) error {
+	ackCtx, cancelAck := context.WithTimeout(context.Background(), AckTimeout)
+	defer cancelAck()
+	if err := consumer.Complete(ackCtx, entryID, payload, processingErr); err != nil {
+		log.WithError(err).Errorf("failed to complete message %s", entryID)
+		return err
+	}
+
+	if d.WorkerMetrics != nil {
+		d.WorkerMetrics.ObserveProcessingDuration(time.Since(startTime))
+		if processingErr != nil {
+			d.WorkerMetrics.IncMessagesProcessed("queued_for_retry")
+		} else {
+			d.WorkerMetrics.IncMessagesProcessed("success")
+			d.WorkerMetrics.UpdateLastSuccessfulTask()
+		}
+	}
+	return processingErr
 }
 
 func appendErrorMessage(errorMessages []string, taskName string, err error) []string {

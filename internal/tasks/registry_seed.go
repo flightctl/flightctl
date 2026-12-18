@@ -25,7 +25,7 @@ func resolveInstallationRegistryCredentials(ctx context.Context, cfg *config.Reg
 	if cfg == nil || !cfg.Seed.Enabled || ctx.Err() != nil {
 		return nil
 	}
-	return registryseed.ResolveStartup(ctx, cfg.Seed, func() (k8sclient.K8SClient, error) {
+	return registryseed.Resolve(ctx, cfg.Seed, func() (k8sclient.K8SClient, error) {
 		if k8sClient == nil {
 			return nil, errors.New("Kubernetes client is unavailable")
 		}
@@ -61,6 +61,15 @@ func ReconcileInstallationRepositoriesAtStartup(ctx context.Context, cfg *config
 			if err := repos.SeedInstallationRegistry(ctx, orgID, registry, credentials[registry]); err != nil {
 				log.WithFields(logrus.Fields{"orgId": orgID, "registry": registry}).WithError(err).Warn("Installation credential seeding failed")
 			}
+		}
+	}
+}
+
+func (d TaskConsumer) seedNewOrganization(ctx context.Context, orgID uuid.UUID, log logrus.FieldLogger) {
+	credentials := resolveInstallationRegistryCredentials(ctx, d.Cfg.RegistryCredentials, d.K8sClient, log)
+	for _, registry := range slices.Sorted(maps.Keys(credentials)) {
+		if err := d.RepositorySvc.CreateInstallationRegistrySeed(ctx, orgID, registry, credentials[registry]); err != nil {
+			log.WithFields(logrus.Fields{"orgId": orgID, "registry": registry}).Warn("Cannot create installation seed Repository for new organization")
 		}
 	}
 }
