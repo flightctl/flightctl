@@ -47,7 +47,10 @@ import (
 	eventstore "github.com/flightctl/flightctl/internal/store/event"
 	labelsyncmappingstore "github.com/flightctl/flightctl/internal/store/labelsyncmapping"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
+	"github.com/flightctl/flightctl/internal/util"
+	"github.com/flightctl/flightctl/internal/worker_client"
 	fclog "github.com/flightctl/flightctl/pkg/log"
+	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/go-chi/chi/v5"
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
 	"github.com/google/uuid"
@@ -231,6 +234,16 @@ func main() {
 	ctx, cancel := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM, syscall.SIGQUIT)
 	defer cancel()
 
+	processID := fmt.Sprintf("alertmanager-proxy-%s-%s", util.GetHostname(), uuid.New().String())
+	provider, err := queues.NewRedisProviderWithoutHealthCheck(logger, processID, cfg.KV.Hostname, cfg.KV.Port, cfg.KV.Password, queues.DefaultRetryConfig())
+	if err != nil {
+		logger.Fatalf("initializing Redis queue provider: %v", err)
+	}
+	defer func() {
+		provider.Stop()
+		provider.Wait()
+	}()
+
 	orgCache := cache.NewOrganizationTTL(cache.DefaultTTL)
 	orgCache.Start()
 	defer orgCache.Stop()
@@ -246,7 +259,8 @@ func main() {
 		logger.Fatalf("Failed to initialize label-sync mapping service: %v", err)
 	}
 	catalogSvc := catalogservice.WrapWithTracing(catalogservice.NewServiceHandler(catalogStore, nil, nil, eventsSvc, logger))
-	organizationSvc := organizationservice.WrapWithTracing(organizationservice.NewServiceHandler(organizationStore))
+	organizationSvc := organizationservice.WrapWithTracing(organizationservice.NewServiceHandler(organizationStore,
+		organizationservice.WithOrganizationCreatedPublisher(worker_client.NewOrganizationCreatedPublisher(provider), logger)))
 
 	// Create service handler for auth provider access
 	authProviderSvc := authproviderservice.WrapWithTracing(authproviderservice.NewServiceHandler(authProviderStore, eventsSvc, logger))
