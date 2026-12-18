@@ -65,6 +65,10 @@ func ReconcileInstallationRepositoriesAtStartup(ctx context.Context, cfg *config
 	}
 }
 
+func shouldSeedNewOrganization(event domain.Event) bool {
+	return event.InvolvedObject.Kind == domain.OrganizationKind && event.Reason == domain.EventReasonResourceCreated
+}
+
 func (d TaskConsumer) seedNewOrganization(ctx context.Context, orgID uuid.UUID, log logrus.FieldLogger) {
 	credentials := resolveInstallationRegistryCredentials(ctx, d.Cfg.RegistryCredentials, d.K8sClient, log)
 	for _, registry := range slices.Sorted(maps.Keys(credentials)) {
