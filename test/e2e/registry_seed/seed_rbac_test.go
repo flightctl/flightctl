@@ -6,8 +6,10 @@ import (
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/test/e2e/infra"
+	"github.com/flightctl/flightctl/test/e2e/infra/setup"
 	"github.com/flightctl/flightctl/test/harness/e2e"
 	"github.com/flightctl/flightctl/test/login"
+	"github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -67,9 +69,45 @@ var _ = Describe("Seed RBAC parity", Label(seedLabel, "helm"), Serial, func() {
 			Skip("role identities require OpenShift or Quadlet user provisioning; the kind identity provider only has the admin service account")
 		}
 		source := requireSeedSource()
+		providers := setup.GetDefaultProviders()
 		endpoint := registry.Authenticated
 
-		By("Seeding the default organization")
+		// On OpenShift an identity only reaches organizations backed by projects it
+		// can see, so the parity checks run in a dedicated organization with role
+		// bindings for each user; the login then auto-selects it as their only org.
+		parityOrgID := ""
+		if !infra.IsQuadletEnvironment() {
+			By("Creating a dedicated organization with role bindings for each user")
+			orgName := "seed-parity-" + harness.GetTestIDFromContext()
+			Expect(providers.RBAC.CreateOrganization(ctx, orgName)).To(Succeed())
+			DeferCleanup(func(cleanupCtx SpecContext) error {
+				return providers.RBAC.DeleteOrganization(cleanupCtx, orgName)
+			}, NodeTimeout(util.TIMEOUT))
+			for _, role := range seedRoleUsers() {
+				Expect(providers.RBAC.CreateRoleBinding(ctx, &infra.RoleBindingSpec{
+					Name:      "seed-parity-view-" + role.username,
+					Namespace: orgName,
+					RoleKind:  "ClusterRole",
+					RoleName:  "view",
+					Subject:   role.username,
+				})).To(Succeed())
+				Expect(providers.RBAC.CreateRoleBinding(ctx, &infra.RoleBindingSpec{
+					Name:      "seed-parity-" + role.name,
+					Namespace: orgName,
+					RoleKind:  "ClusterRole",
+					RoleName:  "flightctl-" + role.name + "-flightctl-external",
+					Subject:   role.username,
+				})).To(Succeed())
+			}
+			_, err := login.LoginToAPIWithTokenWithRetry(harness, util.TIMEOUT)
+			Expect(err).NotTo(HaveOccurred())
+			orgID, err := waitForOrganizationID(ctx, harness, orgName)
+			Expect(err).NotTo(HaveOccurred())
+			parityOrgID = orgID
+			Expect(switchOrganization(harness, orgID)).To(Succeed())
+		}
+
+		By("Seeding the organization")
 		Expect(deleteInstallationSeeds(harness)).To(Succeed())
 		document, err := dockerAuthDocument(map[string]seedCredential{
 			endpoint.HostPort: {Username: endpoint.Username, Password: endpoint.Password},
@@ -116,6 +154,9 @@ var _ = Describe("Seed RBAC parity", Label(seedLabel, "helm"), Serial, func() {
 
 			_, err = login.LoginToAPIWithToken(harness)
 			Expect(err).NotTo(HaveOccurred())
+			if parityOrgID != "" {
+				Expect(harness.SetCurrentOrganization(parityOrgID)).To(Succeed())
+			}
 		}
 	})
 })

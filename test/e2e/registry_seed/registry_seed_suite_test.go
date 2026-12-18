@@ -7,6 +7,7 @@ import (
 	"github.com/flightctl/flightctl/test/e2e/infra/auxiliary"
 	"github.com/flightctl/flightctl/test/e2e/infra/setup"
 	"github.com/flightctl/flightctl/test/harness/e2e"
+	"github.com/flightctl/flightctl/test/login"
 	"github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -32,6 +33,11 @@ var _ = BeforeSuite(func() {
 
 var _ = BeforeEach(func() {
 	harness = e2e.GetWorkerHarness()
+	// A fresh login keeps the harness pointed at the API of the environment under
+	// test; without it a client config from a previous run against another
+	// deployment silently serves stale organizations.
+	_, err := login.LoginToAPIWithTokenWithRetry(harness, util.DURATION_TIMEOUT)
+	Expect(err).NotTo(HaveOccurred())
 	harness.SetTestContext(util.StartSpecTracerForGinkgo(e2e.GetWorkerContext()))
 })
 
