@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
+	seedconfig "github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/test/e2e/infra"
 	"github.com/flightctl/flightctl/test/e2e/infra/auxiliary"
 	"github.com/flightctl/flightctl/test/e2e/infra/setup"
@@ -322,13 +323,30 @@ type seedImage struct {
 
 // publishSeedWorkload publishes a marker image under the spec-owned scope that stays running.
 func publishSeedWorkload(ctx context.Context, scope string) (seedImage, error) {
+	return publishSeedImage(ctx, scope, registry.URL+"/"+seedWorkloadBase, "sleep", "3600")
+}
+
+// publishSeedLauncher publishes a private launcher image for VM applications.
+func publishSeedLauncher(ctx context.Context, scope string) (seedImage, error) {
+	return publishSeedImage(ctx, scope, seedconfig.DefaultVirtLauncherImage)
+}
+
+// publishSeedImage builds one spec-specific layer from the given source and pushes it.
+func publishSeedImage(ctx context.Context, scope, source string, command ...string) (seedImage, error) {
 	tag := registry.URL + "/" + scope + ":" + "fixture"
 	dir := GinkgoT().TempDir()
 	marker := path.Base(scope)
 	if err := os.WriteFile(path.Join(dir, "marker"), []byte(scope), 0600); err != nil {
 		return seedImage{}, err
 	}
-	containerfile := fmt.Sprintf("FROM %s\nCOPY marker /%s\nCMD [\"sleep\", \"3600\"]\n", registry.URL+"/"+seedWorkloadBase, marker)
+	containerfile := fmt.Sprintf("FROM %s\nCOPY marker /%s\n", source, marker)
+	if len(command) > 0 {
+		encoded, err := json.Marshal(command)
+		if err != nil {
+			return seedImage{}, err
+		}
+		containerfile += fmt.Sprintf("CMD %s\n", encoded)
+	}
 	if err := os.WriteFile(path.Join(dir, "Containerfile"), []byte(containerfile), 0600); err != nil {
 		return seedImage{}, err
 	}
@@ -479,4 +497,76 @@ func rotateSeedCredential(h *e2e.Harness, seededRegistry, username, password str
 	}
 	seed.Spec = newSpec
 	return replaceSeedRepository(h, seed)
+}
+
+// configureSeedLauncher overrides launcher selection for the active renderers and
+// restores the original configuration on cleanup.
+func configureSeedLauncher(ref string) error {
+	providers := setup.GetDefaultProviders()
+	services := []infra.ServiceName{infra.ServiceWorker}
+	deltaRunning, err := providers.Lifecycle.IsRunning(infra.ServiceDeltaWorker)
+	if err != nil {
+		return err
+	}
+	if deltaRunning {
+		services = append(services, infra.ServiceDeltaWorker)
+	}
+	originals := make(map[infra.ServiceName]string, len(services))
+	for _, service := range services {
+		original, err := providers.Infra.GetServiceConfig(service)
+		if err != nil {
+			return err
+		}
+		originals[service] = original
+	}
+	DeferCleanup(func() error {
+		var restoreErr error
+		for _, service := range services {
+			restoreErr = errors.Join(restoreErr, providers.Infra.SetServiceConfig(service, "config.yaml", originals[service]))
+		}
+		for _, service := range services {
+			restoreErr = errors.Join(restoreErr, restartSeedWorkerFor(service))
+		}
+		return restoreErr
+	})
+	for _, service := range services {
+		var cfg map[string]any
+		if err := yaml.Unmarshal([]byte(originals[service]), &cfg); err != nil {
+			return fmt.Errorf("decode %s config: %w", service, err)
+		}
+		worker, ok := cfg["worker"].(map[string]any)
+		if !ok {
+			return fmt.Errorf("%s must have a worker configuration section", service)
+		}
+		vmRender, _ := worker["vmRender"].(map[string]any)
+		if vmRender == nil {
+			vmRender = map[string]any{}
+			worker["vmRender"] = vmRender
+		}
+		vmRender["launcherImage"] = ref
+		// The fixture registry must serve the launcher for every OS during the spec.
+		delete(vmRender, "launcherImages")
+		updated, err := yaml.Marshal(cfg)
+		if err != nil {
+			return err
+		}
+		if err := providers.Infra.SetServiceConfig(service, "config.yaml", string(updated)); err != nil {
+			return err
+		}
+	}
+	for _, service := range services {
+		if err := restartSeedWorkerFor(service); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// restartSeedWorkerFor restarts the given service and waits for it to become ready.
+func restartSeedWorkerFor(service infra.ServiceName) error {
+	providers := setup.GetDefaultProviders()
+	if err := providers.Lifecycle.Restart(service); err != nil {
+		return err
+	}
+	return providers.Lifecycle.WaitForReady(service, util.DURATION_TIMEOUT)
 }
