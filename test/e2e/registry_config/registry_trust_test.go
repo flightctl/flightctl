@@ -69,7 +69,7 @@ var _ = Describe("Registry trust and transport", Label(registryLabel, "agent"), 
 			Expect(err).NotTo(HaveOccurred())
 			image.endpoint = endpoint.HostPort
 			tc.image = image
-			Expect(harness.PodmanImageExistsOnVM(rootUser, image.reference())).To(BeFalse())
+			Expect(checkPodmanImageOnVM(harness, rootUser, image.reference(), false)).To(Succeed())
 			spec := v1beta1.OciRepoSpec{
 				Registry: endpoint.HostPort, Repository: &repository, AccessMode: lo.ToPtr(v1beta1.Read),
 				Scheme: lo.ToPtr(v1beta1.Https), SkipServerVerification: lo.ToPtr(!tc.deliverCA), DevicePullAccess: lo.ToPtr(true),
@@ -129,7 +129,7 @@ var _ = Describe("Registry trust and transport", Label(registryLabel, "agent"), 
 			repository := scope + "/" + phase
 			image, err := publishRegistryWorkload(ctx, repository)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(harness.PodmanImageExistsOnVM(rootUser, image.reference())).To(BeFalse())
+			Expect(checkPodmanImageOnVM(harness, rootUser, image.reference(), false)).To(Succeed())
 			app, err := e2e.NewContainerApplicationSpec(appName, image.reference(), nil, nil, nil, nil)
 			Expect(err).NotTo(HaveOccurred())
 			update := setRegistryApps(app)
@@ -144,7 +144,7 @@ var _ = Describe("Registry trust and transport", Label(registryLabel, "agent"), 
 			Expect(harness.UpdateDeviceAndWaitForVersion(deviceID, update)).To(Succeed())
 			Expect(harness.WaitForApplicationStatus(deviceID, appName, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)).To(Succeed())
 			Expect(image.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.Username, registryHTTPS)).To(Succeed())
-			Expect(harness.RunningPodmanContainerIDsOnVM(rootUser, image.reference())).NotTo(BeEmpty(), "the app should run the new image")
+			Expect(checkPodmanContainersRunning(harness, rootUser, image.reference(), true)).To(Succeed(), "the app should run the new image")
 			Expect(harness.PathExistsOnDevice(authFile)).To(Succeed(), "generated auth should remain independent of policy")
 			if phase == "generated" {
 				configuredEndpoints, err := insecurePolicyEndpoints(ctx, harness)

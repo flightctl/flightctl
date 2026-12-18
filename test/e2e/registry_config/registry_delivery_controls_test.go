@@ -122,12 +122,8 @@ func publishUncachedRegistryWorkload(ctx context.Context, h *e2e.Harness, reposi
 	if err != nil {
 		return image, err
 	}
-	present, err := h.PodmanImageExistsOnVM(rootUser, image.reference())
-	if err != nil {
+	if err := checkPodmanImageOnVM(h, rootUser, image.reference(), false); err != nil {
 		return image, err
-	}
-	if present {
-		return image, fmt.Errorf("fixture %s is already in guest storage", image.reference())
 	}
 	return image, image.checkFixtureCredentials(h, registry.Authenticated)
 }

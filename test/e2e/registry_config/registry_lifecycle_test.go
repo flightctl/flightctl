@@ -35,7 +35,7 @@ var _ = Describe("Registry configuration during preparation and rollback", Label
 		By("Preparing an uncached private workload and an update window that has already closed")
 		image, err := publishRegistryWorkload(ctx, scope+"/gated")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(harness.PodmanImageExistsOnVM(rootUser, image.reference())).To(BeFalse())
+		Expect(checkPodmanImageOnVM(harness, rootUser, image.reference(), false)).To(Succeed())
 		endpoint := registry.Authenticated
 		Expect(image.checkFixtureCredentials(harness, endpoint)).To(Succeed())
 		Expect(createRegistryRepository(harness, "gated-"+harness.GetTestIDFromContext(), scope, endpoint.HostPort,
@@ -61,9 +61,9 @@ var _ = Describe("Registry configuration during preparation and rollback", Label
 		By("Verifying the ready rendered version has prefetched the private image without applying the update")
 		Expect(waitForRegistryDeviceStatus(ctx, harness, deviceID, "a fresh version ready to update", registryReadyToUpdate(baseline))).To(Succeed())
 		Expect(image.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.Username, registryHTTPS)).To(Succeed())
-		Expect(harness.PodmanImageExistsOnVM(rootUser, image.reference())).To(BeTrue(), "the prefetched image must be in the guest cache")
+		Expect(checkPodmanImageOnVM(harness, rootUser, image.reference(), true)).To(Succeed(), "the prefetched image must be in the guest cache")
 		Expect(harness.PathDoesNotExistOnDevice(marker)).To(Succeed())
-		Expect(harness.RunningPodmanContainerIDsOnVM(rootUser, image.reference())).To(BeEmpty(), "the prefetched workload must not be running")
+		Expect(checkPodmanContainersRunning(harness, rootUser, image.reference(), false)).To(Succeed(), "the prefetched workload must not be running")
 		device, err := harness.GetDevice(deviceID)
 		Expect(err).NotTo(HaveOccurred())
 		applied, err := e2e.GetRenderedVersion(device)
@@ -118,7 +118,7 @@ var _ = Describe("Registry configuration during preparation and rollback", Label
 		Expect(applied).To(Equal(baseline))
 		Eventually(ctx, harness.RunningPodmanContainerIDsOnVM).WithArguments(rootUser, committedImage.reference()).
 			WithTimeout(util.TIMEOUT).WithPolling(util.POLLING).ShouldNot(BeEmpty())
-		Expect(harness.RunningPodmanContainerIDsOnVM(rootUser, provisionalImage.reference())).To(BeEmpty())
+		Expect(checkPodmanContainersRunning(harness, rootUser, provisionalImage.reference(), false)).To(Succeed())
 		Expect(checkDeliveredRegistryCA(ctx, harness, committedEndpoint)).To(Succeed())
 		Expect(harness.PathDoesNotExistOnDevice(registryCAPath(provisionalEndpoint.HostPort))).To(Succeed())
 		Expect(harness.PathDoesNotExistOnDevice(blockedFile)).To(Succeed())
