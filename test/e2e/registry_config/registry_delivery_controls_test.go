@@ -106,12 +106,21 @@ var _ = Describe("Repository delivery controls", Label(registryLabel, "agent"), 
 			for _, definition := range definitions {
 				conditions, err := harness.RepositoryConditions(definition.name)
 				Expect(err).NotTo(HaveOccurred())
-				Expect(conditions).To(Equal(conditionsBefore[definition.name]),
+				Expect(conditionsExceptAccessibility(conditions)).To(Equal(conditionsBefore[definition.name]),
 					"repository %s conditions must be unchanged", definition.name)
 			}
 		})
 	})
 })
+
+// conditionsExceptAccessibility filters out the service-owned Accessible condition.
+// The periodic connectivity probe records it against CA-less fixtures independently of
+// device-side outcomes, so delivery-control comparisons must ignore it.
+func conditionsExceptAccessibility(conditions []v1beta1.Condition) []v1beta1.Condition {
+	return lo.Filter(conditions, func(condition v1beta1.Condition, _ int) bool {
+		return condition.Type != v1beta1.ConditionTypeRepositoryAccessible
+	})
+}
 
 // publishUncachedRegistryWorkload publishes a private workload fixture and confirms it
 // is absent from the guest and resolvable with both registry principals, so a later

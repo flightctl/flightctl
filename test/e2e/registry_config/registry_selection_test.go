@@ -46,8 +46,10 @@ var _ = Describe("Repository selection outcomes", Label(registryLabel, "agent"),
 		Expect(createRegistryRepository(harness, secondName, ambiguousScope, endpoint.HostPort, endpoint.AlternateUsername, endpoint.AlternatePassword, v1beta1.Read, true)).To(Succeed())
 		firstConditions, err := harness.RepositoryConditions(firstName)
 		Expect(err).NotTo(HaveOccurred())
+		firstConditions = conditionsExceptAccessibility(firstConditions)
 		secondConditions, err := harness.RepositoryConditions(secondName)
 		Expect(err).NotTo(HaveOccurred())
+		secondConditions = conditionsExceptAccessibility(secondConditions)
 
 		By("Requesting the ambiguous workload and observing the device-side selection error")
 		app, err := e2e.NewContainerApplicationSpec(appName, image.reference(), nil, nil, nil, nil)
@@ -70,10 +72,10 @@ var _ = Describe("Repository selection outcomes", Label(registryLabel, "agent"),
 		By("Confirming the ambiguity was not reported on the Repositories")
 		first, err := harness.RepositoryConditions(firstName)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(first).To(Equal(firstConditions), "Repository conditions must be unchanged by device ambiguity")
+		Expect(conditionsExceptAccessibility(first)).To(Equal(firstConditions), "Repository conditions must be unchanged by device ambiguity")
 		second, err := harness.RepositoryConditions(secondName)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(second).To(Equal(secondConditions), "Repository conditions must be unchanged by device ambiguity")
+		Expect(conditionsExceptAccessibility(second)).To(Equal(secondConditions), "Repository conditions must be unchanged by device ambiguity")
 	})
 
 	It("When one Read and two enabled ReadWrite Repositories match it should render using the Read credential without an ambiguity condition", func(ctx SpecContext) {
@@ -131,8 +133,10 @@ var _ = Describe("Repository selection outcomes", Label(registryLabel, "agent"),
 		})).To(Succeed())
 		credentialConditions, err := harness.RepositoryConditions(credentialName)
 		Expect(err).NotTo(HaveOccurred())
+		credentialConditions = conditionsExceptAccessibility(credentialConditions)
 		trustConditions, err := harness.RepositoryConditions(trustName)
 		Expect(err).NotTo(HaveOccurred())
+		trustConditions = conditionsExceptAccessibility(trustConditions)
 
 		By("Requesting the workload and observing the transport conflict on the device")
 		app, err := e2e.NewContainerApplicationSpec(appName, image.reference(), nil, nil, nil, nil)
@@ -155,10 +159,10 @@ var _ = Describe("Repository selection outcomes", Label(registryLabel, "agent"),
 		By("Confirming the conflict was not reported on the Repositories")
 		credentials, err := harness.RepositoryConditions(credentialName)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(credentials).To(Equal(credentialConditions), "Repository conditions must be unchanged by the transport conflict")
+		Expect(conditionsExceptAccessibility(credentials)).To(Equal(credentialConditions), "Repository conditions must be unchanged by the transport conflict")
 		trust, err := harness.RepositoryConditions(trustName)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(trust).To(Equal(trustConditions), "Repository conditions must be unchanged by the transport conflict")
+		Expect(conditionsExceptAccessibility(trust)).To(Equal(trustConditions), "Repository conditions must be unchanged by the transport conflict")
 	})
 
 	It("When an enabled Repository has disabled peers at the same scope it should supply configuration without a tie or conflict", func(ctx SpecContext) {
