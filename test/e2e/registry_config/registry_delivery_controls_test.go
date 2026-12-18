@@ -63,10 +63,12 @@ var _ = Describe("Repository delivery controls", Label(registryLabel, "agent"), 
 			}
 
 			By("Reading the delivery controls back as stored through the API")
+			// An omitted flag reads back as disabled: the server may persist the
+			// default explicitly instead of echoing the absent field.
 			for _, definition := range definitions {
 				stored, err := harness.GetOCIRepositorySpec(definition.name)
 				Expect(err).NotTo(HaveOccurred())
-				Expect(stored.DevicePullAccess).To(Equal(definition.devicePullAccess),
+				Expect(lo.FromPtr(stored.DevicePullAccess)).To(Equal(lo.FromPtr(definition.devicePullAccess)),
 					"repository %s must read back its stored devicePullAccess", definition.name)
 			}
 
