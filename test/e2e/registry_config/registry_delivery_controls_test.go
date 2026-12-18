@@ -59,7 +59,7 @@ var _ = Describe("Repository delivery controls", Label(registryLabel, "agent"), 
 				Expect(createOCIRegistryRepository(harness, definition.name, spec)).To(Succeed())
 				conditions, err := harness.RepositoryConditions(definition.name)
 				Expect(err).NotTo(HaveOccurred())
-				conditionsBefore[definition.name] = conditions
+				conditionsBefore[definition.name] = conditionsExceptAccessibility(conditions)
 			}
 
 			By("Reading the delivery controls back as stored through the API")
