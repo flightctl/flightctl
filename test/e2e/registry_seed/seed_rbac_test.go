@@ -1,0 +1,215 @@
+package registry_seed_test
+
+import (
+	"fmt"
+	"net/http"
+
+	"github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/test/e2e/infra"
+	"github.com/flightctl/flightctl/test/harness/e2e"
+	"github.com/flightctl/flightctl/test/login"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"github.com/samber/lo"
+)
+
+var _ = Describe("Seed RBAC parity", Label(seedLabel, "helm"), Serial, func() {
+	BeforeEach(func() {
+		infra.SkipIfNotK8s("the installation Secret source is a Helm deployment capability")
+	})
+
+	It("keeps the seed origin server-managed", func(ctx SpecContext) {
+		source := requireSeedSource()
+		endpoint := registry.Authenticated
+
+		By("Seeding the default organization")
+		Expect(deleteInstallationSeeds(harness)).To(Succeed())
+		document, err := dockerAuthDocument(map[string]seedCredential{
+			endpoint.HostPort: {Username: endpoint.Username, Password: endpoint.Password},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updateSeedSource(ctx, source, document)).To(Succeed())
+		Expect(configureSeeding(true, []string{endpoint.HostPort})).To(Succeed())
+		seed, err := waitForSeed(ctx, harness, endpoint.HostPort)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("Rejecting a new Repository that forges the origin annotation")
+		forged := seed
+		forgedName := "forged-" + harness.GetTestIDFromContext()
+		forged.Metadata.Name = &forgedName
+		forged.Metadata.ResourceVersion = nil
+		resp, err := harness.Client.CreateRepositoryWithResponse(harness.Context, forged)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resp.StatusCode()).To(Equal(http.StatusBadRequest), "forging the origin annotation must be rejected: %s", resp.Body)
+
+		By("Rejecting a seed update that changes the origin annotation")
+		annotated := seed
+		annotated.Metadata.Annotations = &map[string]string{v1beta1.RepositoryAnnotationInstallationSeed: "forged.example.com"}
+		Expect(replaceSeedRepositoryError(harness, annotated)).To(MatchError(ContainSubstring("400")))
+
+		By("Preserving the origin through an update that omits it")
+		unmarked := seed
+		unmarked.Metadata.Annotations = nil
+		Expect(replaceSeedRepository(harness, unmarked)).To(Succeed())
+		preserved, err := waitForSeed(ctx, harness, endpoint.HostPort)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(seedCheck(preserved, endpoint.HostPort)).To(Succeed(), "the origin annotation must survive updates")
+
+		By("Allowing credential rotation under the origin guard")
+		Expect(rotateSeedCredential(harness, endpoint.HostPort, endpoint.AlternateUsername, endpoint.AlternatePassword)).To(Succeed())
+		rotated, err := waitForSeed(ctx, harness, endpoint.HostPort)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(seedCheck(rotated, endpoint.HostPort)).To(Succeed())
+	})
+
+	It("applies the same role rules to seeded and ordinary Repositories", func(ctx SpecContext) {
+		if infra.DetectEnvironment() == infra.EnvironmentKind {
+			Skip("role identities require OpenShift or Quadlet user provisioning; the kind identity provider only has the admin service account")
+		}
+		source := requireSeedSource()
+		endpoint := registry.Authenticated
+
+		By("Seeding the default organization")
+		Expect(deleteInstallationSeeds(harness)).To(Succeed())
+		document, err := dockerAuthDocument(map[string]seedCredential{
+			endpoint.HostPort: {Username: endpoint.Username, Password: endpoint.Password},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updateSeedSource(ctx, source, document)).To(Succeed())
+		Expect(configureSeeding(true, []string{endpoint.HostPort})).To(Succeed())
+		_, err = waitForSeed(ctx, harness, endpoint.HostPort)
+		Expect(err).NotTo(HaveOccurred())
+
+		for _, role := range seedRoleUsers() {
+			By("Verifying role parity for " + role.name)
+			ordinaryName := "parity-" + role.name + "-" + harness.GetTestIDFromContext()
+			Expect(createSeedOCIRepository(harness, ordinaryName, endpoint.HostPort)).To(Succeed())
+			Expect(login.Login(harness, role.username, role.password)).To(Succeed())
+			DeferCleanup(func() error {
+				_, err := login.LoginToAPIWithToken(harness)
+				return err
+			})
+
+			for _, target := range []string{endpoint.HostPort, ordinaryName} {
+				name, err := seedRepositoryName(harness, target)
+				Expect(err).NotTo(HaveOccurred())
+
+				repo, err := harness.GetRepository(name)
+				if role.viewer {
+					Expect(err).NotTo(HaveOccurred(), "read-only must read the seeded and ordinary Repository alike")
+					spec, err := repo.Spec.AsOciRepoSpec()
+					if err == nil && spec.OciAuth != nil {
+						dockerAuth, err := spec.OciAuth.AsDockerAuth()
+						if err == nil {
+							Expect(dockerAuth.Password).To(Equal(v1beta1.MaskedValuePlaceholder))
+						}
+					}
+				}
+
+				rotateErr := rotateSeedNamedCredential(harness, name, "rotated-user", "rotated-password")
+				if role.viewer {
+					Expect(rotateErr).To(MatchError(ContainSubstring("403")), "read-only mutation must be denied for %s", name)
+				} else {
+					Expect(rotateErr).NotTo(HaveOccurred(), "management roles must rotate the seeded and ordinary Repository alike")
+				}
+			}
+
+			_, err = login.LoginToAPIWithToken(harness)
+			Expect(err).NotTo(HaveOccurred())
+		}
+	})
+})
+
+// seedRole describes one role identity used for the parity matrix.
+type seedRole struct {
+	name     string
+	username string
+	password string
+	viewer   bool
+}
+
+// seedRoleUsers returns the built-in role identities of the prepared environment,
+// matching the users the multi-organization suite provisions.
+func seedRoleUsers() []seedRole {
+	if infra.IsQuadletEnvironment() {
+		return []seedRole{
+			{name: "operator", username: "multiorg-operator", password: "multiorg-operator"},
+			{name: "viewer", username: "multiorg-viewer", password: "multiorg-viewer", viewer: true},
+		}
+	}
+	return []seedRole{
+		{name: "operator", username: "operator", password: "operator"},
+		{name: "viewer", username: "viewer", password: "viewer", viewer: true},
+	}
+}
+
+// seedRepositoryName resolves the seed Repository name for a seeded registry,
+// or passes through an ordinary Repository name.
+func seedRepositoryName(h *e2e.Harness, seededRegistryOrName string) (string, error) {
+	if seededRegistryOrName == seedRedHatRegistry {
+		return "installation-registry-redhat-io", nil
+	}
+	seeds, err := installationSeeds(h)
+	if err != nil {
+		return "", err
+	}
+	if seed, ok := seeds[seededRegistryOrName]; ok {
+		return lo.FromPtr(seed.Metadata.Name), nil
+	}
+	return seededRegistryOrName, nil
+}
+
+// createSeedOCIRepository creates an ordinary delivery-enabled OCI Repository.
+func createSeedOCIRepository(h *e2e.Harness, name, host string) error {
+	auth := &v1beta1.OciAuth{}
+	if err := auth.FromDockerAuth(v1beta1.DockerAuth{AuthType: v1beta1.Docker, Username: "parity-user", Password: "parity-password"}); err != nil {
+		return fmt.Errorf("encode parity credential: %w", err)
+	}
+	spec := v1beta1.OciRepoSpec{
+		Type:             v1beta1.OciRepoSpecTypeOci,
+		Registry:         host,
+		AccessMode:       lo.ToPtr(v1beta1.Read),
+		DevicePullAccess: lo.ToPtr(true),
+		OciAuth:          auth,
+	}
+	newSpec := v1beta1.RepositorySpec{}
+	if err := newSpec.FromOciRepoSpec(spec); err != nil {
+		return fmt.Errorf("encode Repository spec: %w", err)
+	}
+	return h.CreateRepository(newSpec, v1beta1.ObjectMeta{Name: &name})
+}
+
+// rotateSeedNamedCredential replaces the credential of the named Repository.
+func rotateSeedNamedCredential(h *e2e.Harness, name, username, password string) error {
+	repo, err := h.GetRepository(name)
+	if err != nil {
+		return err
+	}
+	spec, err := repo.Spec.AsOciRepoSpec()
+	if err != nil {
+		return fmt.Errorf("decode Repository spec: %w", err)
+	}
+	auth := &v1beta1.OciAuth{}
+	if err := auth.FromDockerAuth(v1beta1.DockerAuth{AuthType: v1beta1.Docker, Username: username, Password: password}); err != nil {
+		return fmt.Errorf("encode rotated credential: %w", err)
+	}
+	spec.OciAuth = auth
+	newSpec := v1beta1.RepositorySpec{}
+	if err := newSpec.FromOciRepoSpec(spec); err != nil {
+		return fmt.Errorf("encode Repository spec: %w", err)
+	}
+	repo.Spec = newSpec
+	return replaceSeedRepository(h, *repo)
+}
+
+// replaceSeedRepositoryError replaces the Repository and returns the API error.
+func replaceSeedRepositoryError(h *e2e.Harness, repository v1beta1.Repository) error {
+	resp, err := h.Client.ReplaceRepositoryWithResponse(h.Context, lo.FromPtr(repository.Metadata.Name), repository)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode() != http.StatusOK {
+		return fmt.Errorf("replace Repository: HTTP %d: %s", resp.StatusCode(), resp.Body)
+	}
+	return nil
+}

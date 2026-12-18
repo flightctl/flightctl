@@ -44,6 +44,25 @@ deployment.
 The VM launcher specs (delete/recreate and need-based delivery) require an
 agent VM with nested KVM, like the registry configuration launcher specs.
 
+## Environment-gated specs
+
+Two behaviors cannot run on plain Kubernetes deployments and skip with a
+stated reason there:
+
+- **New-organization seeding** (`seed_organization_test.go`) requires the
+  OpenShift project identity path — with `auth.type=k8s` the identity
+  provider only reports the default organization, so organizations are
+  never created through the org-created event.
+- **Role parity** (`seed_rbac_test.go`) requires the operator/viewer user
+  identities that the multi-organization suite provisions (OpenShift:
+  `operator`/`viewer`; Quadlet: `multiorg-operator`/`multiorg-viewer`).
+
+Run these on an OpenShift or Quadlet deployment prepared accordingly (see
+the [multiorg suite](../multiorg/) for the user requirements).
+
+Run the specs one at a time on constrained hosts; the suite is `Serial` and
+a full pass starts two agent VMs with nested KVM in the launcher spec.
+
 ## Quadlet
 
 Deploy via Quadlets from this source tree so the worker's
