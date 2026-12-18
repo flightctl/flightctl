@@ -27,6 +27,9 @@ data:
       sslcert: /etc/ssl/postgres/client-cert.pem
       {{- end }}
       {{- end }}
+    kv:
+      hostname: flightctl-kv.{{ default .Release.Namespace .Values.global.internalNamespace }}.svc.cluster.local
+      port: 6379
     service:
       certStore: "/app/certs"
       {{ if and .Values.api.rateLimit (not (empty .Values.api.rateLimit)) }}

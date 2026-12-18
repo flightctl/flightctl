@@ -1,12 +1,61 @@
 package queues
 
 import (
+	"context"
+	"net"
 	"testing"
 	"time"
 
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRedisProviderStartup(t *testing.T) {
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	port := uint(listener.Addr().(*net.TCPAddr).Port)
+	require.NoError(t, listener.Close())
+
+	tests := []struct {
+		name    string
+		new     func(context.Context) (Provider, error)
+		wantErr bool
+	}{
+		{
+			name: "When Redis is down the standard provider should fail startup",
+			new: func(ctx context.Context) (Provider, error) {
+				return NewRedisProvider(ctx, logrus.New(), "test", "127.0.0.1", port, "", RetryConfig{MaxRetries: -1})
+			},
+			wantErr: true,
+		},
+		{
+			name: "When Redis is down the provider without a health check should defer failures to queue operations",
+			new: func(_ context.Context) (Provider, error) {
+				return NewRedisProviderWithoutHealthCheck(logrus.New(), "test", "127.0.0.1", port, "", RetryConfig{MaxRetries: -1})
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			provider, err := tt.new(ctx)
+			if tt.wantErr {
+				require.ErrorContains(t, err, "failed to connect to Redis queue")
+				require.Nil(t, provider)
+				return
+			}
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				provider.Stop()
+				provider.Wait()
+			})
+			_, err = provider.NewQueueProducer(ctx, "test-queue")
+			require.Error(t, err)
+		})
+	}
+}
 
 func TestCalculateBackoff(t *testing.T) {
 	tests := []struct {

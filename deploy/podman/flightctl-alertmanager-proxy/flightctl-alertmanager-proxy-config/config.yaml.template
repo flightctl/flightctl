@@ -20,6 +20,9 @@ database:
   port: 5432
   name: flightctl
 {{- end}}
+kv:
+  hostname: flightctl-kv
+  port: 6379
 organizations:
   initialLabelSyncMappingsFile: /etc/flightctl/label-sync/mappings.yaml
 service:

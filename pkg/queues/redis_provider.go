@@ -119,6 +119,34 @@ type redisProvider struct {
 }
 
 func NewRedisProvider(ctx context.Context, log logrus.FieldLogger, processID string, hostname string, port uint, password api.SecureString, retryConfig RetryConfig) (Provider, error) {
+	ctx, span := tracing.StartSpan(ctx, "flightctl/queues", "RedisProvider")
+	defer span.End()
+
+	provider, err := newRedisProvider(log, processID, hostname, port, password, retryConfig)
+	if err != nil {
+		return nil, err
+	}
+
+	timeoutCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := provider.client.Ping(timeoutCtx).Err(); err != nil {
+		provider.Stop()
+		return nil, fmt.Errorf("failed to connect to Redis queue: %w", err)
+	}
+	log.Info("successfully connected to the Redis queue")
+	return provider, nil
+}
+
+// NewRedisProviderWithoutHealthCheck defers connecting to Redis until the first queue operation.
+func NewRedisProviderWithoutHealthCheck(log logrus.FieldLogger, processID string, hostname string, port uint, password api.SecureString, retryConfig RetryConfig) (Provider, error) {
+	provider, err := newRedisProvider(log, processID, hostname, port, password, retryConfig)
+	if err != nil {
+		return nil, err
+	}
+	return provider, nil
+}
+
+func newRedisProvider(log logrus.FieldLogger, processID string, hostname string, port uint, password api.SecureString, retryConfig RetryConfig) (*redisProvider, error) {
 	if processID == "" {
 		return nil, errors.New("processID cannot be empty")
 	}
@@ -126,11 +154,6 @@ func NewRedisProvider(ctx context.Context, log logrus.FieldLogger, processID str
 		return nil, errors.New("processID cannot contain pipe character")
 	}
 
-	ctx, span := tracing.StartSpan(ctx, "flightctl/queues", "RedisProvider")
-	defer span.End()
-
-	var wg sync.WaitGroup
-	wg.Add(1)
 	client := redis.NewClient(&redis.Options{
 		Addr:            fmt.Sprintf("%s:%d", hostname, port),
 		Password:        password.Value(),
@@ -147,17 +170,12 @@ func NewRedisProvider(ctx context.Context, log logrus.FieldLogger, processID str
 
 	// Enable tracing instrumentation.
 	if err := redisotel.InstrumentTracing(client); err != nil {
+		_ = client.Close()
 		return nil, fmt.Errorf("failed to enable Redis tracing instrumentation: %w", err)
 	}
 
-	// Test the connection
-	timeoutCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	if err := client.Ping(timeoutCtx).Err(); err != nil {
-		return nil, fmt.Errorf("failed to connect to Redis queue: %w", err)
-	}
-	log.Info("successfully connected to the Redis queue")
-
+	var wg sync.WaitGroup
+	wg.Add(1)
 	return &redisProvider{
 		client:      client,
 		log:         log,
