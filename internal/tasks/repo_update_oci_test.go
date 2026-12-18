@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -34,6 +35,7 @@ func TestRepositoryOCIChangeEndpoints(t *testing.T) {
 	}{
 		{"when created use the new location", domain.RepositoryKind, domain.EventReasonResourceCreated, nil, "", "Quay.io:5000/one", []string{"quay.io:5000"}},
 		{"when moved use both endpoints", domain.RepositoryKind, domain.EventReasonResourceUpdated, []domain.ResourceUpdatedDetailsUpdatedFields{domain.Spec}, "quay.io:5000/one", "quay.io:5001/two", []string{"quay.io:5000", "quay.io:5001"}},
+		{"When a long Repository path moves it should use both endpoints", domain.RepositoryKind, domain.EventReasonResourceUpdated, []domain.ResourceUpdatedDetailsUpdatedFields{domain.Spec}, "quay.io:5000/team/" + strings.Repeat("a", 250), "quay.io:5001/team/" + strings.Repeat("b", 250), []string{"quay.io:5000", "quay.io:5001"}},
 		{"when namespaced use the one normalized endpoint", domain.RepositoryKind, domain.EventReasonResourceUpdated, []domain.ResourceUpdatedDetailsUpdatedFields{domain.Spec}, "index.docker.io/one", "docker.io/two", []string{"docker.io"}},
 		{"when deleted use the former location", domain.RepositoryKind, domain.EventReasonResourceDeleted, nil, "quay.io:5000/one", "", []string{"quay.io:5000"}},
 		{"when one location is malformed use the other", domain.RepositoryKind, domain.EventReasonResourceUpdated, []domain.ResourceUpdatedDetailsUpdatedFields{domain.Spec}, "/one", "quay.io:5001/two", []string{"quay.io:5001"}},

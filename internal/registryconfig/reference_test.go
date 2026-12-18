@@ -17,6 +17,9 @@ func TestRepositoryScopeLocationAndEndpoint(t *testing.T) {
 		{"index.docker.io:443", "", "", "index.docker.io:443", "index.docker.io:443"},
 		{"registry", "", "", "registry", "registry"},
 		{"[::1]:5000", "", "app", "[::1]:5000/app", "[::1]:5000"},
+		{"quay.io", strings.Repeat("a", 239), "", "quay.io/" + strings.Repeat("a", 239), "quay.io"},
+		{"quay.io:5000", "", "team/" + strings.Repeat("a", 235), "quay.io:5000/team/" + strings.Repeat("a", 235), "quay.io:5000"},
+		{"quay.io:5000", "", "team/" + strings.Repeat("a", 250), "quay.io:5000/team/" + strings.Repeat("a", 250), "quay.io:5000"},
 	} {
 		t.Run(tc.location, func(t *testing.T) {
 			location, err := rc.RepositoryScopeLocation(domain.OciRepoSpec{
@@ -29,7 +32,10 @@ func TestRepositoryScopeLocationAndEndpoint(t *testing.T) {
 			require.Equal(t, tc.endpoint, endpoint)
 		})
 	}
-	for _, bad := range []string{"", "/team", "user:secret@quay.io/team", "https://quay.io/team", "quay.io/"} {
+	for _, bad := range []string{
+		"", "/team", "user:secret@quay.io/team", "https://quay.io/team", "quay.io/", "quay.io/team/", "quay.io/team/app:tag",
+		"quay.io/" + strings.Repeat("a", 256),
+	} {
 		_, err := rc.RepositoryScopeEndpoint(bad)
 		require.Error(t, err)
 	}
