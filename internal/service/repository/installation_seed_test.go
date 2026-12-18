@@ -66,6 +66,73 @@ func TestSeedInstallationRegistryCreation(t *testing.T) {
 	}
 }
 
+func TestCreateInstallationRegistrySeed(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		occupied   bool
+		markedSeed bool
+	}{
+		{name: "When the name is free it should create a device-deliverable seed"},
+		{name: "When a modified seed occupies the name it should preserve the resource", occupied: true, markedSeed: true},
+		{name: "When an ordinary Repository occupies the name it should preserve the resource", occupied: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, orgID := t.Context(), uuid.New()
+			store := newFakeRepositoryStore()
+			ev := &fakeEventsService{}
+			h := NewServiceHandler(seedReadErrorStore{store, errors.New("unexpected read")}, ev, logrus.New())
+			var expected *domain.Repository
+			if tc.occupied {
+				repo := existingInstallationSeed(t, seedRegistry)
+				repo.Metadata.ResourceVersion = lo.ToPtr("12")
+				if !tc.markedSeed {
+					repo.Metadata.Annotations = nil
+				}
+				spec, err := repo.Spec.AsOciRepoSpec()
+				require.NoError(t, err)
+				spec.DevicePullAccess = lo.ToPtr(false)
+				var editedAuth domain.OciAuth
+				require.NoError(t, editedAuth.FromDockerAuth(domain.DockerAuth{AuthType: domain.OciAuthTypeDocker, Username: "edited", Password: "edited-secret"}))
+				spec.OciAuth = &editedAuth
+				require.NoError(t, repo.Spec.FromOciRepoSpec(spec))
+				expected = &repo
+				_, err = store.Create(ctx, orgID, &repo)
+				require.NoError(t, err)
+			}
+
+			require.NoError(t, h.CreateInstallationRegistrySeed(ctx, orgID, seedRegistry, seedAuth))
+			stored, err := store.Get(ctx, orgID, seedName)
+			require.NoError(t, err)
+			if tc.occupied {
+				require.Equal(t, expected, stored)
+				require.Empty(t, ev.created)
+				return
+			}
+			expectedSeed := existingInstallationSeed(t, seedRegistry)
+			spec, err := expectedSeed.Spec.AsOciRepoSpec()
+			require.NoError(t, err)
+			spec.DevicePullAccess = lo.ToPtr(true)
+			spec.AccessMode = lo.ToPtr(domain.OciRepoAccessModeRead)
+			require.NoError(t, expectedSeed.Spec.FromOciRepoSpec(spec))
+			require.Equal(t, expectedSeed, *stored)
+			require.Len(t, ev.created, 1)
+			require.Equal(t, domain.EventReasonResourceCreated, ev.created[0].Reason)
+			assertSeedEventHasNoAuth(t, ev.created[0])
+		})
+	}
+}
+
+func TestCreateInstallationRegistrySeedWriteFailure(t *testing.T) {
+	ctx, orgID := t.Context(), uuid.New()
+	stored := newFakeRepositoryStore()
+	ev := &fakeEventsService{}
+	h := NewServiceHandler(seedWriteErrorStore{fakeRepositoryStore: stored, t: t, orgID: orgID, createError: errors.New(seedAuth.Password)}, ev, logrus.New())
+
+	require.EqualError(t, h.CreateInstallationRegistrySeed(ctx, orgID, seedRegistry, seedAuth), "cannot persist installation seed Repository")
+	require.Empty(t, stored.items)
+	require.Empty(t, ev.created)
+}
+
 func TestSeedInstallationRegistryRefresh(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
