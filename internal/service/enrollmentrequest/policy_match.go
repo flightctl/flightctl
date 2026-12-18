@@ -60,8 +60,6 @@ func (h *ServiceHandler) selectEnrollmentPolicy(ctx context.Context, snapshot *e
 	case 0:
 		if pending.retryTPMChallenge {
 			pending.reason = "TPMVerificationRequired"
-		} else if pending.reason == "PolicyApprovalLimitReached" {
-			pending.message = "auto-approve passed but was not approved due to limit"
 		}
 		return nil, time.Time{}, pending
 	case 1:
