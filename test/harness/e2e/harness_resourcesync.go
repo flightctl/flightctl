@@ -2,6 +2,8 @@ package e2e
 
 import (
 	"fmt"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
@@ -76,9 +78,12 @@ func (h *Harness) CreateResourceSync(name, repoName string, spec v1beta1.Resourc
 		Spec: spec,
 	}
 
-	_, err := h.Client.CreateResourceSyncWithResponse(h.Context, resourceSync)
+	resp, err := h.Client.CreateResourceSyncWithResponse(h.Context, resourceSync)
 	if err != nil {
 		return fmt.Errorf("failed to create ResourceSync: %w", err)
+	}
+	if resp.StatusCode() != http.StatusCreated && resp.StatusCode() != http.StatusOK {
+		return fmt.Errorf("failed to create ResourceSync %s: status %d: %s", name, resp.StatusCode(), strings.TrimSpace(string(resp.Body)))
 	}
 
 	logrus.Infof("Created ResourceSync %s pointing to repository %s", name, repoName)
