@@ -42,6 +42,12 @@ var serviceConfigSectionMappings = map[infra.ServiceName][]SectionMapping{
 			Transform:        nil,
 		},
 		{
+			RenderedKey:      "registryCredentials",
+			ServiceConfigKey: "registryCredentials",
+			Transform:        nil,
+			DeleteOnAbsent:   true,
+		},
+		{
 			RenderedKey:      "encryption",
 			ServiceConfigKey: "encryption",
 			Transform:        nil,

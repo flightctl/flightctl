@@ -1,0 +1,47 @@
+// Package quadlet provides Quadlet/systemd-specific implementations of the infra providers.
+package quadlet
+
+import (
+	"context"
+	"fmt"
+)
+
+// installationAuthHostPath is the rootful auth file the installation pull-auth
+// helper reads through the containers/image default lookup.
+const installationAuthHostPath = "/run/containers/auth.json"
+
+// installationAuthSecret is the filtered Podman secret the helper mounts into the worker.
+const installationAuthSecret = "flightctl-installation-pull-auth"
+
+// SetInstallationPullAuth writes the rootful auth document consumed by the
+// Quadlet installation pull-auth helper.
+func (p *InfraProvider) SetInstallationPullAuth(ctx context.Context, document []byte) error {
+	if len(document) == 0 {
+		return fmt.Errorf("SetInstallationPullAuth: document is empty")
+	}
+	if err := p.writeHostFileContext(ctx, installationAuthHostPath, document); err != nil {
+		return fmt.Errorf("SetInstallationPullAuth: write %s: %w", installationAuthHostPath, err)
+	}
+	return nil
+}
+
+// ClearInstallationPullAuth removes the rootful auth document so worker startup
+// warns and continues without seeding from it.
+func (p *InfraProvider) ClearInstallationPullAuth(ctx context.Context) error {
+	_ = ctx
+	if _, err := p.runCommand("rm", "-f", installationAuthHostPath); err != nil {
+		return fmt.Errorf("ClearInstallationPullAuth: remove %s: %w", installationAuthHostPath, err)
+	}
+	return nil
+}
+
+// ReadInstallationPullAuthSecret returns the current content of the filtered
+// Podman secret the helper creates for the worker's read-only mount.
+func (p *InfraProvider) ReadInstallationPullAuthSecret(ctx context.Context) ([]byte, error) {
+	_ = ctx
+	out, err := p.runCommand("podman", "secret", "inspect", "--showsecret", installationAuthSecret)
+	if err != nil {
+		return nil, fmt.Errorf("ReadInstallationPullAuthSecret: inspect %s: %w", installationAuthSecret, err)
+	}
+	return []byte(out), nil
+}

@@ -151,6 +151,16 @@ func configureSeeding(enabled bool, registries []string) error {
 		credentials["seed"] = seed
 	}
 	seed["enabled"] = enabled
+	if enabled {
+		if _, hasSource := seed["source"]; !hasSource {
+			if !infra.IsQuadletEnvironment() {
+				return errors.New("the worker config has no installation seed source")
+			}
+			// The Quadlet render omits registryCredentials while disabled; the
+			// worker reads the filtered helper output from its read-only secret mount.
+			seed["source"] = map[string]any{"authFile": "/run/secrets/flightctl-installation-pull-auth"}
+		}
+	}
 	if registries == nil {
 		delete(seed, "registries")
 	} else {
