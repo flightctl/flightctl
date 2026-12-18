@@ -141,7 +141,7 @@ var _ = Describe("Installation Repository seeding", func() {
 			return reasons
 		}
 
-		Expect(suite.Repository.SeedInstallationRegistry(suite.Ctx, suite.OrgID, registry, original)).To(Succeed())
+		Expect(suite.Repository.CreateInstallationRegistrySeed(suite.Ctx, suite.OrgID, registry, original)).To(Succeed())
 		created := getRepository()
 		Expect(created.Metadata.Annotations).To(HaveValue(HaveKeyWithValue(api.RepositoryAnnotationInstallationSeed, registry)))
 		Expect(getEvents()).To(ConsistOf(api.EventReasonResourceCreated))
@@ -154,6 +154,10 @@ var _ = Describe("Installation Repository seeding", func() {
 		edited := getRepository()
 		expectedEvents := getEvents()
 		Expect(expectedEvents).To(ConsistOf(api.EventReasonResourceCreated, api.EventReasonResourceUpdated))
+
+		Expect(suite.Repository.CreateInstallationRegistrySeed(suite.Ctx, suite.OrgID, registry, rotated)).To(Succeed())
+		Expect(getRepository()).To(Equal(edited))
+		Expect(getEvents()).To(Equal(expectedEvents))
 
 		Expect(suite.Repository.SeedInstallationRegistry(suite.Ctx, suite.OrgID, registry, original)).To(Succeed())
 		Expect(getRepository()).To(Equal(edited))
