@@ -237,6 +237,7 @@ func (t *DeviceRenderLogic) WithVmConverter(fn VmConverterFn) *DeviceRenderLogic
 type deviceRenderState struct {
 	endpointAttempt             uuid.UUID
 	endpointDiscoveryIncomplete bool
+	registryEndpointsToKeep     *[]string
 	*DeviceRenderLogic
 	log             logrus.FieldLogger
 	orgId           uuid.UUID
@@ -486,7 +487,7 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		}
 		return t.setErrorStatus(ctx, err)
 	}
-	return nil
+	return t.pruneRegistryEndpoints(ctx)
 }
 
 // canRenderPendingFleetDevice keeps every render trigger behind the same rollout

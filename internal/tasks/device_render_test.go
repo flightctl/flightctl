@@ -1976,10 +1976,12 @@ func TestRenderDeviceDependencyEventWithUnchangedSpec(t *testing.T) {
 		name           string
 		key            string
 		comparePayload bool
+		writeStatus    domain.Status
 	}{
-		{"When an OCI Repository changes it should compare the candidate payload", domain.OCIRepositoryChangeResourceKey, true},
-		{"When backfill schedules a render it should compare the candidate payload", "oci:endpoint-backfill", true},
-		{"When a config dependency changes it should force the render update", "git:example", false},
+		{"When an OCI Repository changes it should compare the candidate payload", domain.OCIRepositoryChangeResourceKey, true, statusOK},
+		{"When backfill schedules a render it should compare the candidate payload", deviceEndpointBackfillResourceKey, true, statusOK},
+		{"When a backfill render conflicts it should keep known endpoints", deviceEndpointBackfillResourceKey, true, domain.StatusConflict("device generation changed")},
+		{"When a config dependency changes it should force the render update", "git:example", false, statusOK},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			const deviceName = "unchanged-device"
@@ -1997,12 +1999,24 @@ func TestRenderDeviceDependencyEventWithUnchangedSpec(t *testing.T) {
 			deviceSvc := deviceservice.NewMockService(ctrl)
 			deviceSvc.EXPECT().GetDevice(gomock.Any(), orgID, deviceName).Return(device, statusOK)
 			deviceSvc.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, deviceName, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
+			recording := &endpointRecording{}
 			deviceSvc.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, deviceName, gomock.Any(), gomock.Any(), gomock.Any(), hash, gomock.Any(), gomock.Any(), !tt.comparePayload, nil,
-				deviceservice.RenderedDeviceOptions{ExpectedGeneration: lo.ToPtr(int64(0)), CompareRenderedPayload: tt.comparePayload}).Return(statusOK)
-			ctx := context.Background()
+				deviceservice.RenderedDeviceOptions{ExpectedGeneration: lo.ToPtr(int64(0)), CompareRenderedPayload: tt.comparePayload}).DoAndReturn(func(context.Context, uuid.UUID, string, string, string, string, string, string, []domain.DependencySyncConfigRefStatus, bool, *deviceservice.RenderedOSHints, ...deviceservice.RenderedDeviceOptions) domain.Status {
+				require.False(t, recording.complete)
+				return tt.writeStatus
+			})
+			ctx := t.Context()
 			event := common.GetDependencyChangeDetectedEvent(ctx, domain.DeviceKind, deviceName, tt.key, "")
-			logic := NewDeviceRenderLogic(logrus.New(), deviceSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
-			require.NoError(t, logic.RenderDevice(ctx, orgID, *event))
+			logic := NewDeviceRenderLogic(logrus.New(), deviceSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{}).WithDeviceEndpointRecorder(recording)
+			err := logic.RenderDevice(ctx, orgID, *event)
+			if tt.writeStatus.Code == http.StatusConflict {
+				require.ErrorContains(t, err, "device generation changed")
+				require.False(t, recording.complete)
+			} else {
+				require.NoError(t, err)
+				require.True(t, recording.complete)
+				require.Empty(t, recording.found)
+			}
 		})
 	}
 }

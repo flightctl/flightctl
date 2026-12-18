@@ -225,7 +225,7 @@ func (t *deviceRenderState) renderRegistryConfigResources(ctx context.Context, r
 		deltaImage = lo.FromPtr(osHints.DeltaImage)
 	}
 	needs, discoveryErr := t.collectRegistryPullNeeds(apps, rendered.OsImage, deltaImage, false)
-	if err := t.recordRegistryEndpoints(ctx, needs, discoveryErr == nil); err != nil {
+	if err := t.stageRegistryEndpoints(ctx, needs, discoveryErr == nil); err != nil {
 		return errors.Join(discoveryErr, err)
 	}
 	if discoveryErr != nil {

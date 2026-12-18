@@ -465,6 +465,45 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		Expect(get(unknown).Metadata.Generation).To(Equal(generation))
 	})
 
+	It("retains indexed endpoints on a late backfill render failure and prunes them after recovery", func() {
+		const device, supplier, trust = "consumer", "new-credentials", "conflicting-ca"
+		createDevice(device, registry, "team/app", nil)
+		original := published(device)
+		Expect(indexed(orgID, registry)).To(Equal([]string{device}))
+
+		createRepo(registered(supplier, newHost, "team", "password-canary-new", true))
+		ca := registered(trust, newHost, "", "", true)
+		spec, err := ca.Spec.AsOciRepoSpec()
+		Expect(err).NotTo(HaveOccurred())
+		spec.CaCrt = lo.ToPtr(testOCICABundle(1))
+		spec.SkipServerVerification = lo.ToPtr(true)
+		Expect(ca.Spec.FromOciRepoSpec(spec)).To(Succeed())
+		createRepo(ca)
+
+		before := get(device)
+		desired := *before
+		desired.Spec = &api.DeviceSpec{Os: &api.DeviceOsSpec{Image: newHost + "/team/app:v1"}}
+		retry, err := deviceStore.Update(ctx, orgID, before, &desired, nil, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(retry).To(BeFalse())
+		generation := get(device).Metadata.Generation
+
+		children := backfillEvents()
+		Expect(children).To(HaveLen(1))
+		Expect(dispatcher.DeviceRenderer.RenderDevice(ctx, orgID, children[0])).To(MatchError(ContainSubstring("transport")))
+		Expect(published(device).Spec).To(Equal(original.Spec))
+		Expect(get(device).Version()).To(Equal(original.Version()))
+		Expect(indexed(orgID, registry)).To(Equal([]string{device}))
+		Expect(indexed(orgID, newHost)).To(Equal([]string{device}))
+
+		Expect(repoSvc.DeleteRepository(ctx, orgID, trust).Code).To(BeEquivalentTo(http.StatusOK))
+		dispatch(fanOut(trust, api.EventReasonResourceDeleted, newHost, "", device)[0])
+		verify(device, "2", "password-canary-new")
+		Expect(get(device).Metadata.Generation).To(Equal(generation))
+		Expect(indexed(orgID, registry)).To(BeEmpty())
+		Expect(indexed(orgID, newHost)).To(Equal([]string{device}))
+	})
+
 	It("rotates credentials, enables and withdraws scoped access, and reselects a fallback without editing devices", func() {
 		const primary, fallback = "primary", "fallback"
 		createDevice("consumer", registry, "team/app", nil)
