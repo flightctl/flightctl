@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/flightctl/flightctl/internal/celruntime"
 	policyservice "github.com/flightctl/flightctl/internal/service/enrollmentapprovalpolicy"
 	"github.com/stretchr/testify/require"
 )
@@ -19,7 +20,8 @@ func TestCELExpressionValidator(t *testing.T) {
 		wantError  string
 	}{
 		{"When an expression uses reported identifiers it should validate", `systemInfo.customInfo["site"] in ["east", "west"]`, ""},
-		{"When an expression is malformed it should report its parse error", `systemInfo.productSerial ==`, "parsing CEL expression"},
+		{"When an expression is malformed it should report its parse location", `systemInfo.productSerial ==`, "line 1, column 28: Syntax error"},
+		{"When an identifier is undeclared it should report its location", `fasdf`, "line 1, column 1: undeclared reference to 'fasdf'"},
 		{"When an expression returns a string it should report its output error", `systemInfo.productSerial`, "expression must return a boolean"},
 		{"When an expression uses regex it should report its unsupported operator", `systemInfo.productSerial.matches("^west")`, "expected boolean literals or field comparisons"},
 		{"When a numeric literal has the wrong type it should report the type requirement", `systemInfo.gpus[0].index == 0.0`, "matching value types"},
@@ -34,9 +36,23 @@ func TestCELExpressionValidator(t *testing.T) {
 			require.ErrorAs(t, err, &invalid)
 			require.ErrorContains(t, err, "spec.matchExpression")
 			require.ErrorContains(t, err, tc.wantError)
+			require.NotContains(t, err.Error(), "<input>")
+			require.NotContains(t, err.Error(), "ERROR:")
+			require.NotContains(t, err.Error(), "\n")
 			require.NotNil(t, invalid.Unwrap())
 		})
 	}
+}
+
+func TestCELExpressionValidatorMessage(t *testing.T) {
+	validator, err := policyservice.NewCELExpressionValidator()
+	require.NoError(t, err)
+	err = validator.ValidateExpression(t.Context(), `fasdf`)
+	var invalid policyservice.InvalidPolicyError
+	require.ErrorAs(t, err, &invalid)
+	require.Equal(t, "spec.matchExpression: line 1, column 1: undeclared reference to 'fasdf' (in container '')", invalid.Message)
+	var compileErr *celruntime.CompileError
+	require.ErrorAs(t, err, &compileErr)
 }
 
 func TestUnavailableValidator(t *testing.T) {
