@@ -33,19 +33,17 @@ const (
 	opsConfigName  = "mixed-fleet-ops-inline"
 	opsConfigPath  = "/etc/flightctl/mixed-fleet-ops.conf"
 
-	opsGitRepoName   = "mixed-fleet-ops-config"
-	opsGitConfigName = "mixed-fleet-ops-git"
-	opsGitConfigPath = "/etc/flightctl/mixed-fleet-ops-git.conf"
-	opsGitFilePath   = "ops-config.yaml"
-	opsGitContent    = "mixed-fleet-ops-git=ok"
-	opsGitBrokenRev  = "nonexistent-branch-" // agent-only failure: valid repo, missing revision
+	opsMissingUserPrefix = "no-such-user-" // agent-only failure: valid owner format, absent on the device
 
 	opsAppName = "mixed-fleet-ops-app"
 
-	opsConfigBefore     = "mixed-fleet-ops=before"
-	opsConfigAfter      = "mixed-fleet-ops=after"
-	opsUpdateTimeout    = "120s"
-	opsSuccessThreshold = v1beta1.Percentage("100%")
+	opsConfigBefore  = "mixed-fleet-ops=before"
+	opsConfigAfter   = "mixed-fleet-ops=after"
+	opsUpdateTimeout = "120s"
+	// opsHeldUpdateTimeout outlasts the whole agent pause in the held-rollout
+	// spec, so the paused member is never counted as timed out.
+	opsHeldUpdateTimeout = "30m"
+	opsSuccessThreshold  = v1beta1.Percentage("100%")
 
 	opsPollInterval    = 5 * time.Second
 	opsEnrollTimeout   = 5 * time.Minute
@@ -86,6 +84,10 @@ var _ = Describe("Mixed-fleet steady-state operations", Ordered, Label("package-
 		harness = e2e.GetWorkerHarness()
 		providers = setup.GetDefaultProviders()
 		Expect(providers).ToNot(BeNil())
+
+		// Refuse to mutate unless the whole deployment is empty and exclusively
+		// ours, even when a filtered run selects only this block.
+		requireExclusiveDeployment(harness, providers)
 
 		ctx := harness.GetTestContext()
 
@@ -262,87 +264,34 @@ var _ = Describe("Mixed-fleet steady-state operations", Ordered, Label("package-
 	})
 
 	// ----- Spec 1a: Configuration failure and recovery -----------------------
-	// Uses a git config provider with a valid Repository resource but an
-	// unreachable targetRevision so the agent (not the server) discovers the
-	// failure when it tries to fetch the config at reconciliation time.
+	// Uses an inline config whose file owner does not exist on the device. The
+	// server validates only the owner's format, so it renders and dispatches the
+	// spec; the agent discovers the failure when it resolves the owner while
+	// writing the file. A Git config with a bad revision cannot serve here: the
+	// server clones the revision during render and never dispatches the spec.
 
-	It("dispatches but does not apply a failing git configuration and recovers on correction", func() {
+	It("dispatches but does not apply a failing configuration and recovers on correction", func() {
 		By("recording the package-mode device version before the failure")
 		beforeVersion, err := harness.GetCurrentDeviceRenderedVersion(packageDevice)
 		Expect(err).ToNot(HaveOccurred())
 
-		// Set up a Git repository so we can reference it as a config provider.
-		sshKeyPath, err := migrationAuxSvcs.GetGitSSHPrivateKeyPath()
-		Expect(err).ToNot(HaveOccurred())
-		sshKeyContent, err := migrationAuxSvcs.GetGitSSHPrivateKey()
-		Expect(err).ToNot(HaveOccurred())
-
-		gitConfig := e2e.GitServerConfig{
-			Host: migrationAuxSvcs.GitServer.Host,
-			Port: migrationAuxSvcs.GitServer.Port,
-			User: "user",
-		}
-		repoName := uniqueOpsName(opsGitRepoName)
-		// Registered before setup: SetupGitRepoWithContent creates the Git
-		// remote and the Repository resource before it waits for the
-		// repository to become accessible, and that wait aborts the spec on
-		// failure. Both deletes tolerate a resource that was never created.
-		DeferCleanup(func() {
-			Expect(harness.DeleteGitRepositoryOnServer(gitConfig, sshKeyPath, repoName)).To(Succeed())
-			Expect(deleteRepositoryIgnoreNotFound(harness, repoName)).To(Succeed())
-		})
-		Expect(harness.SetupGitRepoWithContent(e2e.GitRepoSetupOpts{
-			GitServer:     gitConfig,
-			SSHKeyPath:    sshKeyPath,
-			SSHKeyContent: sshKeyContent,
-			InternalHost:  migrationAuxSvcs.GitServer.InternalHost,
-			InternalPort:  migrationAuxSvcs.GitServer.InternalPort,
-			RepoName:      repoName,
-			FilePath:      opsGitFilePath,
-			Content:       opsGitContent,
-			CommitMsg:     "initial config",
-		})).To(Succeed())
-
-		By("pushing a fleet template with a git config referencing an unreachable revision")
-		// The Repository resource is valid and the git server is reachable, but
-		// the targetRevision does not exist. The server renders the spec
-		// successfully (the ref is embedded, not resolved), and the agent
-		// discovers the failure when it tries to clone/checkout.
-		brokenRev := opsGitBrokenRev + uuid.New().String()[:8]
-		brokenGitSpec := v1beta1.GitConfigProviderSpec{
-			GitRef: struct {
-				Path           string `json:"path"`
-				Repository     string `json:"repository"`
-				TargetRevision string `json:"targetRevision"`
-			}{
-				Path:           "/" + opsGitFilePath,
-				Repository:     repoName,
-				TargetRevision: brokenRev,
-			},
-			Name: opsGitConfigName,
-		}
-		var brokenConfigProvider v1beta1.ConfigProviderSpec
-		Expect(brokenConfigProvider.FromGitConfigProviderSpec(brokenGitSpec)).To(Succeed())
-
-		inlineConfig, err := e2e.NewInlineConfigSpec(opsConfigName, []v1beta1.FileSpec{{
+		By("pushing a fleet template with a file owned by a user that does not exist")
+		missingUser := opsMissingUserPrefix + uuid.New().String()[:8]
+		brokenConfig, err := e2e.NewInlineConfigSpec(opsConfigName, []v1beta1.FileSpec{{
 			Path:    opsConfigPath,
 			Content: opsConfigBefore,
+			User:    v1beta1.Username(missingUser),
 		}})
 		Expect(err).ToNot(HaveOccurred())
 
 		brokenSpec := v1beta1.DeviceSpec{
 			Os:     &v1beta1.DeviceOsSpec{Image: guardedImage},
-			Config: &[]v1beta1.ConfigProviderSpec{inlineConfig, brokenConfigProvider},
+			Config: &[]v1beta1.ConfigProviderSpec{brokenConfig},
 		}
 		Expect(harness.CreateOrUpdateTestFleet(fleetName, opsFleetSpec(selector, brokenSpec))).To(Succeed())
 
-		By("waiting for the package-mode device to report OutOfDate from the failing git config")
-		Eventually(func(g Gomega) {
-			d, err := harness.GetDevice(packageDevice)
-			g.Expect(err).ToNot(HaveOccurred())
-			g.Expect(d.Status).ToNot(BeNil())
-			g.Expect(d.Status.Updated.Status).To(Equal(v1beta1.DeviceUpdatedStatusOutOfDate))
-		}, testutil.LONG_TIMEOUT, opsPollInterval).Should(Succeed())
+		By("waiting for the agent to report the failing update")
+		waitForAgentUpdateError(harness, packageDevice, missingUser)
 
 		By("verifying the failing desired version was dispatched but not applied")
 		failingDevice, err := harness.GetDevice(packageDevice)
@@ -360,7 +309,12 @@ var _ = Describe("Mixed-fleet steady-state operations", Ordered, Label("package-
 				"the guard must still render an empty OS target for package-mode")
 		}
 
-		By("correcting the fixture by removing the broken git config")
+		By("correcting the fixture by removing the broken owner")
+		inlineConfig, err := e2e.NewInlineConfigSpec(opsConfigName, []v1beta1.FileSpec{{
+			Path:    opsConfigPath,
+			Content: opsConfigBefore,
+		}})
+		Expect(err).ToNot(HaveOccurred())
 		fixedSpec := v1beta1.DeviceSpec{
 			Os:     &v1beta1.DeviceOsSpec{Image: guardedImage},
 			Config: &[]v1beta1.ConfigProviderSpec{inlineConfig},
@@ -409,13 +363,8 @@ var _ = Describe("Mixed-fleet steady-state operations", Ordered, Label("package-
 		}
 		Expect(harness.CreateOrUpdateTestFleet(fleetName, opsFleetSpec(selector, brokenSpec))).To(Succeed())
 
-		By("waiting for the package-mode device to report OutOfDate from the failing app")
-		Eventually(func(g Gomega) {
-			d, err := harness.GetDevice(packageDevice)
-			g.Expect(err).ToNot(HaveOccurred())
-			g.Expect(d.Status).ToNot(BeNil())
-			g.Expect(d.Status.Updated.Status).To(Equal(v1beta1.DeviceUpdatedStatusOutOfDate))
-		}, testutil.LONG_TIMEOUT, opsPollInterval).Should(Succeed())
+		By("waiting for the agent to report the failing application update")
+		waitForAgentUpdateError(harness, packageDevice, opsAppName)
 
 		By("verifying the failing desired version was dispatched but not applied")
 		failingDevice, err := harness.GetDevice(packageDevice)
@@ -552,12 +501,8 @@ var _ = Describe("Mixed-fleet steady-state operations", Ordered, Label("package-
 		Expect(err).ToNot(HaveOccurred())
 
 		By("pausing the package-mode agent (systemctl stop inside the container)")
-		pauseCtx, pauseCancel := context.WithTimeout(harness.GetTestContext(), 30*time.Second)
-		defer pauseCancel()
-		exitCode, _, execErr := packageAgent.Container.Exec(pauseCtx,
-			[]string{"systemctl", "stop", "flightctl-agent"})
-		Expect(execErr).ToNot(HaveOccurred())
-		Expect(exitCode).To(Equal(0), "systemctl stop flightctl-agent must succeed")
+		// Registered before the stop: if the stop takes effect but its response
+		// is lost, the restart must still run. Starting a running unit is a no-op.
 		DeferCleanup(func() {
 			// Always restart the agent so later specs and cleanup work. The
 			// result is reported rather than discarded: an agent that stays
@@ -569,6 +514,12 @@ var _ = Describe("Mixed-fleet steady-state operations", Ordered, Label("package-
 			Expect(err).ToNot(HaveOccurred(), "restarting the package-mode agent must succeed")
 			Expect(exitCode).To(Equal(0), "systemctl start flightctl-agent must succeed")
 		})
+		pauseCtx, pauseCancel := context.WithTimeout(harness.GetTestContext(), 30*time.Second)
+		defer pauseCancel()
+		exitCode, _, execErr := packageAgent.Container.Exec(pauseCtx,
+			[]string{"systemctl", "stop", "flightctl-agent"})
+		Expect(execErr).ToNot(HaveOccurred())
+		Expect(exitCode).To(Equal(0), "systemctl stop flightctl-agent must succeed")
 
 		By("pushing an applicable configuration change")
 		newConfig, err := e2e.NewInlineConfigSpec(opsConfigName, []v1beta1.FileSpec{{
@@ -581,7 +532,11 @@ var _ = Describe("Mixed-fleet steady-state operations", Ordered, Label("package-
 			Os:     &v1beta1.DeviceOsSpec{Image: guardedImage},
 			Config: &[]v1beta1.ConfigProviderSpec{newConfig},
 		}
-		heldFleet := opsFleetSpec(selector, heldSpec)
+		// The update timeout outlasts the whole pause. With the default timeout
+		// the paused member would be counted as timed out, the batch would store
+		// a failed report, and the rollout would stay Suspended after the agent
+		// resumes because nothing recomputes a completed batch's report.
+		heldFleet := opsFleetSpecWithTimeout(selector, heldSpec, opsHeldUpdateTimeout)
 		Expect(harness.CreateOrUpdateTestFleet(fleetName, heldFleet)).To(Succeed())
 
 		By("waiting for the image-mode device to apply the change (it is online)")
@@ -840,7 +795,10 @@ var _ = Describe("Reverse migration rollback", Ordered, Label("package-mode", "m
 		}
 
 		By("running the forward migration by starting the periodic worker")
+		// periodicStopped stays true until the start succeeds, so a start that
+		// fails after taking effect is still covered by the cleanup above.
 		Expect(providers.Lifecycle.Start(infra.ServicePeriodic)).To(Succeed())
+		periodicStopped = false
 		Expect(providers.Lifecycle.WaitForReady(infra.ServicePeriodic, opsPeriodicTimeout)).To(Succeed())
 
 		By("waiting for the migration to guard the fleet template")
@@ -860,8 +818,19 @@ var _ = Describe("Reverse migration rollback", Ordered, Label("package-mode", "m
 			g.Expect(d.Status.Updated.Status).To(Equal(v1beta1.DeviceUpdatedStatusUpToDate))
 		}, testutil.LONG_TIMEOUT, opsPollInterval).Should(Succeed())
 
-		By("stopping the periodic worker before rollback")
-		Expect(providers.Lifecycle.Stop(infra.ServicePeriodic)).To(Succeed())
+		// The periodic worker stays up: it also runs the rollout device
+		// selection and disruption-budget reconcilers that dispatch the
+		// rolled-back target to devices. The forward pass is one-shot, so once
+		// its checkpoint reads "complete" it does not guard again.
+		By("waiting for the forward migration checkpoint to reach completion")
+		consumer := string(periodic.PeriodicTaskTypePackageModeTemplateMigration)
+		Eventually(func(g Gomega) {
+			checkpoint, err := readMigrationCheckpoint(providers, consumer, orgID)
+			g.Expect(err).ToNot(HaveOccurred())
+			phase, _ := checkpoint["phase"].(string)
+			g.Expect(phase).To(Equal("complete"),
+				"the forward pass must be complete before the rollback so it cannot re-guard")
+		}, testutil.LONG_TIMEOUT, opsPollInterval).Should(Succeed())
 	})
 
 	AfterEach(func() {
@@ -878,6 +847,11 @@ var _ = Describe("Reverse migration rollback", Ordered, Label("package-mode", "m
 		Expect(fleet.Spec.Template.Spec.Os.Image).To(
 			Equal(fmt.Sprintf(osImageGuardFormat, legacyOsImage)),
 			"the template must have the guard before rollback")
+
+		By("recording the image-mode device's template revision before the rollback")
+		imgBefore, err := harness.GetDevice(imageDevice)
+		Expect(err).ToNot(HaveOccurred())
+		renderedTemplateBefore := lo.FromPtr(imgBefore.Metadata.Annotations)[v1beta1.DeviceAnnotationRenderedTemplateVersion]
 
 		By("running the reverse migration via --to-literal")
 		orgID, err := harness.GetOrganizationID()
@@ -900,11 +874,25 @@ var _ = Describe("Reverse migration rollback", Ordered, Label("package-mode", "m
 				"rollback must restore the literal OS image")
 		}, testutil.LONG_TIMEOUT, opsPollInterval).Should(Succeed())
 
-		By("verifying the image-mode device still has the OS target after rollback")
+		By("verifying the image-mode device consumed the rolled-back template and keeps its OS target")
+		// The guard already rendered legacyOsImage for this device, so its OS
+		// target alone cannot show that the rollback reached it. Require the
+		// device to render the fleet's new template revision first.
 		Eventually(func(g Gomega) {
+			f, err := harness.GetFleet(fleetName)
+			g.Expect(err).ToNot(HaveOccurred())
+			fleetTemplate := lo.FromPtr(f.Metadata.Annotations)[v1beta1.FleetAnnotationTemplateVersion]
+			g.Expect(fleetTemplate).ToNot(BeEmpty())
+
 			d, err := harness.GetDevice(imageDevice)
 			g.Expect(err).ToNot(HaveOccurred())
 			g.Expect(d.Status).ToNot(BeNil())
+			g.Expect(d.Metadata.Annotations).ToNot(BeNil())
+			renderedTemplate := (*d.Metadata.Annotations)[v1beta1.DeviceAnnotationRenderedTemplateVersion]
+			g.Expect(renderedTemplate).To(Equal(fleetTemplate),
+				"the device must render the fleet's current template revision")
+			g.Expect(renderedTemplate).ToNot(Equal(renderedTemplateBefore),
+				"the device must have moved past its pre-rollback template revision")
 			g.Expect(d.Spec).ToNot(BeNil())
 			g.Expect(d.Spec.Os).ToNot(BeNil())
 			g.Expect(d.Spec.Os.Image).To(Equal(legacyOsImage))
@@ -919,11 +907,12 @@ var _ = Describe("Reverse migration rollback", Ordered, Label("package-mode", "m
 				"the package-mode device must be OutOfDate after the guard is removed")
 		}, testutil.LONG_TIMEOUT, opsPollInterval).Should(Succeed())
 
-		By("confirming the periodic worker remains stopped (re-guarding is quiesced)")
-		running, err := providers.Lifecycle.IsRunning(infra.ServicePeriodic)
+		By("confirming the rollback was not re-guarded by the running periodic worker")
+		finalFleet, err := harness.GetFleet(fleetName)
 		Expect(err).ToNot(HaveOccurred())
-		Expect(running).To(BeFalse(),
-			"the periodic worker must stay stopped; the rollback CLI does not restart it")
+		Expect(finalFleet.Spec.Template.Spec.Os).ToNot(BeNil())
+		Expect(finalFleet.Spec.Template.Spec.Os.Image).To(Equal(legacyOsImage),
+			"the template must stay literal after the rollback")
 	})
 })
 
@@ -948,6 +937,8 @@ var _ = Describe("ResourceSync-owned fleet migration deferral", Ordered, Label("
 		controlSelector  v1beta1.LabelSelector
 
 		packageDevice   string
+		controlAgent    *e2e.PackageModeAgent
+		controlDevice   string
 		periodicStopped bool
 	)
 
@@ -1082,7 +1073,10 @@ var _ = Describe("ResourceSync-owned fleet migration deferral", Ordered, Label("
 		}, opsEnrollTimeout, opsPollInterval).Should(Succeed())
 
 		// Create a directly-managed control fleet with the same literal OS
-		// image. The migration must transform it, proving it ran.
+		// image. The migration must transform it, proving it ran. The migration
+		// guards only fleets that own a package-mode device, so the control
+		// fleet gets its own package-mode member; the ResourceSync member stays
+		// in its original fleet.
 		controlFleetName = uniqueOpsName(controlFleetPrefix)
 		controlSelector = v1beta1.LabelSelector{
 			MatchLabels: &map[string]string{controlLabelKey: controlFleetName},
@@ -1093,6 +1087,39 @@ var _ = Describe("ResourceSync-owned fleet migration deferral", Ordered, Label("
 		DeferCleanup(func() {
 			Expect(harness.DeleteFleetIgnoreNotFound(controlFleetName)).To(Succeed())
 		})
+
+		By("enrolling a package-mode device into the control fleet")
+		controlCtx, controlCancel := context.WithTimeout(ctx, opsEnrollTimeout)
+		defer controlCancel()
+		controlAgent, err = e2e.StartPackageModeAgent(
+			controlCtx,
+			e2e.GetAgentConfigDir(),
+			migrationAuxSvcs.Registry.Host,
+			migrationAuxSvcs.Registry.Port,
+		)
+		Expect(err).ToNot(HaveOccurred())
+		DeferCleanup(func() {
+			stopCtx, stopCancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer stopCancel()
+			if err := controlAgent.Stop(stopCtx); err != nil {
+				GinkgoWriter.Printf("Stop(control package-mode agent): %v\n", err)
+			}
+		})
+		controlDevice, err = e2e.EnrollPackageModeAgent(
+			ctx, harness, controlAgent,
+			map[string]string{controlLabelKey: controlFleetName},
+			opsEnrollTimeout, opsPollInterval)
+		DeferCleanup(func() { deleteDeviceIfNamed(harness, controlDevice) })
+		Expect(err).ToNot(HaveOccurred())
+
+		By("waiting for the control device to join its fleet and carry the OS-mode label")
+		Eventually(func(g Gomega) {
+			d, err := harness.GetDevice(controlDevice)
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(lo.FromPtr(d.Metadata.Owner)).To(Equal("Fleet/" + controlFleetName))
+			g.Expect(lo.FromPtr(d.Metadata.Labels)).To(HaveKey(v1beta1.DeviceLabelOsMode),
+				"the server-managed OS-mode label must be present before the migration scans")
+		}, opsEnrollTimeout, opsPollInterval).Should(Succeed())
 	})
 
 	AfterEach(func() {
@@ -1198,6 +1225,26 @@ var _ = Describe("ResourceSync-owned fleet migration deferral", Ordered, Label("
 // Helpers
 // ---------------------------------------------------------------------------
 
+// waitForAgentUpdateError waits until the device reports the agent's own update
+// failure (Updating condition with reason UpdateStateError) and the message names
+// the expected culprit, so an unrelated OutOfDate cause cannot satisfy it.
+func waitForAgentUpdateError(harness *e2e.Harness, deviceName, culprit string) {
+	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		d, err := harness.GetDevice(deviceName)
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(d.Status).ToNot(BeNil())
+		g.Expect(d.Status.Updated.Status).To(Equal(v1beta1.DeviceUpdatedStatusOutOfDate))
+		cond := v1beta1.FindStatusCondition(d.Status.Conditions, v1beta1.ConditionTypeDeviceUpdating)
+		g.Expect(cond).ToNot(BeNil(), "the device must carry an Updating condition")
+		g.Expect(cond.Reason).To(Equal(string(v1beta1.UpdateStateError)),
+			"the agent must report an update error; condition=%+v", cond)
+		g.Expect(cond.Message).To(ContainSubstring(culprit),
+			"the update error must name %q", culprit)
+		g.Expect(lo.FromPtr(d.Status.Updated.Info)).To(ContainSubstring(culprit))
+	}, testutil.LONG_TIMEOUT, opsPollInterval).Should(Succeed())
+}
+
 func uniqueOpsName(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
 }
@@ -1208,6 +1255,12 @@ func uniqueOpsName(prefix string) string {
 // completes only when every device converges and suspends when any device
 // cannot reconcile within the timeout.
 func opsFleetSpec(sel v1beta1.LabelSelector, devSpec v1beta1.DeviceSpec) v1beta1.FleetSpec {
+	return opsFleetSpecWithTimeout(sel, devSpec, opsUpdateTimeout)
+}
+
+// opsFleetSpecWithTimeout is opsFleetSpec with an explicit default update
+// timeout.
+func opsFleetSpecWithTimeout(sel v1beta1.LabelSelector, devSpec v1beta1.DeviceSpec, updateTimeout string) v1beta1.FleetSpec {
 	batchLimit := &v1beta1.Batch_Limit{}
 	ExpectWithOffset(1, batchLimit.FromPercentage(v1beta1.Percentage("100%"))).To(Succeed())
 
@@ -1225,7 +1278,7 @@ func opsFleetSpec(sel v1beta1.LabelSelector, devSpec v1beta1.DeviceSpec) v1beta1
 	return v1beta1.FleetSpec{
 		Selector: &sel,
 		RolloutPolicy: &v1beta1.RolloutPolicy{
-			DefaultUpdateTimeout: lo.ToPtr(v1beta1.Duration(opsUpdateTimeout)),
+			DefaultUpdateTimeout: lo.ToPtr(v1beta1.Duration(updateTimeout)),
 			DeviceSelection:      deviceSel,
 			SuccessThreshold:     lo.ToPtr(opsSuccessThreshold),
 		},
