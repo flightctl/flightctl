@@ -1944,10 +1944,7 @@ func Validate(cfg *Config) error {
 	if err := validatePeriodicPackageModeTemplateMigration(cfg); err != nil {
 		return err
 	}
-	if cfg.Periodic != nil && cfg.Periodic.Tasks.DeviceEndpointBackfill.Schedule.Interval < 0 {
-		return fmt.Errorf("periodic.tasks.deviceEndpointBackfill.schedule.interval must not be negative")
-	}
-	if err := cfg.GetDeviceEndpointBackfillConfig().Validate(); err != nil {
+	if err := validatePeriodicDeviceEndpointBackfill(cfg); err != nil {
 		return err
 	}
 
@@ -2068,6 +2065,13 @@ func validatePeriodicLabelMappingScanTask(cfg *Config) error {
 		return fmt.Errorf("periodic.tasks.labelMappingScan.timeBudget must be greater than 0")
 	}
 	return nil
+}
+
+func validatePeriodicDeviceEndpointBackfill(cfg *Config) error {
+	if cfg.Periodic != nil && cfg.Periodic.Tasks.DeviceEndpointBackfill.Schedule.Interval < 0 {
+		return fmt.Errorf("periodic.tasks.deviceEndpointBackfill.schedule.interval must not be negative")
+	}
+	return cfg.GetDeviceEndpointBackfillConfig().Validate()
 }
 
 func validateImageBuilderWorker(cfg *imageBuilderWorkerConfig) error {
