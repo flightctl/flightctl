@@ -6,13 +6,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path"
+	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/test/e2e/infra"
+	"github.com/flightctl/flightctl/test/e2e/infra/auxiliary"
 	"github.com/flightctl/flightctl/test/e2e/infra/setup"
 	"github.com/flightctl/flightctl/test/harness/e2e"
 	"github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
+	"github.com/opencontainers/go-digest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/yaml"
@@ -296,4 +304,179 @@ func secretsRuleCovers(rules []infra.RolePolicyRule, secretName string) bool {
 		}
 	}
 	return false
+}
+
+// seedWorkloadBase is the aux-registry base image used for seed fixtures.
+const seedWorkloadBase = "flightctl-tests/alpine:v1"
+
+// seedAppName is the container application consuming the seeded credential.
+const seedAppName = "seed-private-container"
+
+// seedImage is a private workload published to a registry endpoint.
+type seedImage struct {
+	endpoint   string
+	repository string
+	manifest   string
+	layer      string
+}
+
+// publishSeedWorkload publishes a marker image under the spec-owned scope that stays running.
+func publishSeedWorkload(ctx context.Context, scope string) (seedImage, error) {
+	tag := registry.URL + "/" + scope + ":" + "fixture"
+	dir := GinkgoT().TempDir()
+	marker := path.Base(scope)
+	if err := os.WriteFile(path.Join(dir, "marker"), []byte(scope), 0600); err != nil {
+		return seedImage{}, err
+	}
+	containerfile := fmt.Sprintf("FROM %s\nCOPY marker /%s\nCMD [\"sleep\", \"3600\"]\n", registry.URL+"/"+seedWorkloadBase, marker)
+	if err := os.WriteFile(path.Join(dir, "Containerfile"), []byte(containerfile), 0600); err != nil {
+		return seedImage{}, err
+	}
+	if out, err := seedFixtureCommand(ctx, "podman", "build", "--tls-verify=false", "--tag", tag, dir); err != nil {
+		return seedImage{}, fmt.Errorf("build seed fixture: %w: %s", err, out)
+	}
+	DeferCleanup(func(cleanupCtx SpecContext) error {
+		_, err := seedFixtureCommand(cleanupCtx, "podman", "image", "rm", "--ignore", tag)
+		return err
+	}, NodeTimeout(util.TIMEOUT))
+	if out, err := seedFixtureCommand(ctx, "podman", "push", "--tls-verify=false", tag); err != nil {
+		return seedImage{}, fmt.Errorf("push seed fixture: %w: %s", err, out)
+	}
+	DeferCleanup(func(cleanupCtx SpecContext) error {
+		_, err := seedFixtureCommand(cleanupCtx, "skopeo", "delete", "--tls-verify=false", "docker://"+tag)
+		return err
+	}, NodeTimeout(util.TIMEOUT))
+	return trackSeedFixture(ctx, scope)
+}
+
+// seedFixtureCommand runs host-side tooling for the disposable seed fixture.
+func seedFixtureCommand(ctx context.Context, command string, args ...string) ([]byte, error) {
+	out, err := exec.CommandContext(ctx, command, args...).CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %w: %s", command, args[0], err, out)
+	}
+	return out, nil
+}
+
+// trackSeedFixture inspects the published fixture for its exact manifest and layer digests.
+func trackSeedFixture(ctx context.Context, scope string) (seedImage, error) {
+	ref := "docker://" + registry.URL + "/" + scope + ":fixture"
+	out, err := seedFixtureCommand(ctx, "skopeo", "inspect", "--tls-verify=false", "--raw", ref)
+	if err != nil {
+		return seedImage{}, err
+	}
+	var manifest ocispec.Manifest
+	if err := json.Unmarshal(out, &manifest); err != nil {
+		return seedImage{}, fmt.Errorf("decode seed fixture %s: %w", ref, err)
+	}
+	if len(manifest.Layers) == 0 {
+		return seedImage{}, fmt.Errorf("seed fixture %s has no layers", ref)
+	}
+	layer := manifest.Layers[len(manifest.Layers)-1].Digest
+	if err := layer.Validate(); err != nil {
+		return seedImage{}, fmt.Errorf("invalid final layer digest for %s: %w", ref, err)
+	}
+	return seedImage{
+		endpoint:   registry.Authenticated.HostPort,
+		repository: scope,
+		manifest:   digest.FromBytes(out).String(),
+		layer:      layer.String(),
+	}, nil
+}
+
+// reference addresses the immutable image through the selected endpoint.
+func (i seedImage) reference() string {
+	return i.endpoint + "/" + i.repository + "@" + i.manifest
+}
+
+// seedPullCheck requires a fresh manifest and layer GET as the given principal.
+func seedPullCheck(ctx context.Context, endpoint auxiliary.RegistryEndpoint, image seedImage, since time.Time, username string) error {
+	requests, err := endpoint.Requests(ctx, image.repository, since)
+	if err != nil {
+		return err
+	}
+	manifestPath := "/v2/" + image.repository + "/manifests/" + image.manifest
+	layerPath := "/v2/" + image.repository + "/blobs/" + image.layer
+	var manifest, layer bool
+	for _, request := range requests {
+		if request.Method != http.MethodGet || request.Status != http.StatusOK {
+			continue
+		}
+		if request.Path != manifestPath && request.Path != layerPath {
+			continue
+		}
+		if request.Username != username || request.Scheme != string(v1beta1.Https) {
+			return fmt.Errorf("unexpected principal or scheme for %s: %+v", image.reference(), request)
+		}
+		manifest = manifest || request.Path == manifestPath
+		layer = layer || request.Path == layerPath
+	}
+	if !manifest || !layer {
+		return fmt.Errorf("expected manifest and layer GET as %s for %s; observed %+v", username, image.reference(), requests)
+	}
+	return nil
+}
+
+// enrollSeedDevice starts the prepared guest, enrolls it, and waits for registry configuration support.
+func enrollSeedDevice(ctx context.Context, h *e2e.Harness) (string, error) {
+	if err := h.SetupVMFromPool(GinkgoParallelProcess()); err != nil {
+		return "", err
+	}
+	if err := h.StartAgentWithRetry(); err != nil {
+		return "", err
+	}
+	deviceID, _ := h.EnrollAndWaitForOnlineStatus()
+	err := wait.PollUntilContextTimeout(ctx, util.POLLING, util.TIMEOUT, true, func(context.Context) (bool, error) {
+		device, err := h.GetDevice(deviceID)
+		if err != nil {
+			return false, err
+		}
+		return device.Status != nil && lo.FromPtr(device.Status.SystemInfo.ConfigResourcesSupported), nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("guest %s must report configResourcesSupported: %w", deviceID, err)
+	}
+	return deviceID, nil
+}
+
+// deleteInstallationSeeds removes every installation seed visible in the current
+// organization so the next enabled startup must recreate them.
+func deleteInstallationSeeds(h *e2e.Harness) error {
+	seeds, err := installationSeeds(h)
+	if err != nil {
+		return err
+	}
+	for _, seed := range seeds {
+		if err := h.DeleteRepository(lo.FromPtr(seed.Metadata.Name)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// rotateSeedCredential replaces the seed's stored credential, preserving its delivery setting.
+func rotateSeedCredential(h *e2e.Harness, seededRegistry, username, password string) error {
+	seeds, err := installationSeeds(h)
+	if err != nil {
+		return err
+	}
+	seed, ok := seeds[seededRegistry]
+	if !ok {
+		return fmt.Errorf("installation seed for %s is absent", seededRegistry)
+	}
+	spec, err := seed.Spec.AsOciRepoSpec()
+	if err != nil {
+		return fmt.Errorf("decode installation seed spec: %w", err)
+	}
+	auth := &v1beta1.OciAuth{}
+	if err := auth.FromDockerAuth(v1beta1.DockerAuth{AuthType: v1beta1.Docker, Username: username, Password: password}); err != nil {
+		return fmt.Errorf("encode rotated credential: %w", err)
+	}
+	spec.OciAuth = auth
+	newSpec := v1beta1.RepositorySpec{}
+	if err := newSpec.FromOciRepoSpec(spec); err != nil {
+		return fmt.Errorf("encode installation seed spec: %w", err)
+	}
+	seed.Spec = newSpec
+	return replaceSeedRepository(h, seed)
 }

@@ -17,6 +17,9 @@ var _ = Describe("Installation seed at enabled startup", Label(seedLabel, "helm"
 	It("seeds only the Red Hat registry from a mixed-registry source Secret", func(ctx SpecContext) {
 		source := requireSeedSource()
 
+		By("Removing pre-existing seeds so startup must create fresh ones")
+		Expect(deleteInstallationSeeds(harness)).To(Succeed())
+
 		By("Writing a mixed-registry installation source Secret")
 		endpoint := registry.Authenticated
 		document, err := dockerAuthDocument(map[string]seedCredential{
@@ -65,6 +68,9 @@ var _ = Describe("Installation seed at enabled startup", Label(seedLabel, "helm"
 
 	It("seeds separate delivery-enabled Repositories for an explicit two-registry allowlist", func(ctx SpecContext) {
 		source := requireSeedSource()
+
+		By("Removing pre-existing seeds so startup must create fresh ones")
+		Expect(deleteInstallationSeeds(harness)).To(Succeed())
 
 		By("Starting a second authenticated registry endpoint")
 		second, err := registry.StartPrivateTLSListener(ctx)
