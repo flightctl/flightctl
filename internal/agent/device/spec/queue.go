@@ -33,6 +33,10 @@ type requeueState struct {
 	// rendered version can be regenerated for changed content.
 	renderedVersion string
 	specHash        string
+	// held marks a version that an in-progress phase still owns. Held versions
+	// are not retryable failures: they bypass backoff, do not consume tries,
+	// and are superseded by any newer version.
+	held bool
 }
 
 type queueManager struct {
@@ -130,6 +134,7 @@ func (m *queueManager) Add(ctx context.Context, device *v1beta1.Device) {
 	}
 
 	m.pruneRequeueStatus()
+	m.dropSupersededHeld(proposedVersion)
 
 	state := m.getOrCreateRequeueState(ctx, proposedVersion, device.Version(), specHash)
 	if m.shouldEnforceDelay(state) {
@@ -161,7 +166,7 @@ func (m *queueManager) Next(ctx context.Context) (*v1beta1.Device, bool) {
 	m.log.Tracef("Evaluating template version: %d", version)
 	now := time.Now()
 	requeue := m.getOrCreateRequeueState(ctx, version, item.Spec.Version(), item.Spec.SpecHash())
-	if now.Before(requeue.nextAvailable) {
+	if !requeue.held && now.Before(requeue.nextAvailable) {
 		m.queue.Add(item)
 		m.log.Tracef("Template version %d requeue is currently in backoff. Available after: %s", version, requeue.nextAvailable.Format(time.RFC3339Nano))
 		return nil, false
@@ -177,8 +182,10 @@ func (m *queueManager) Next(ctx context.Context) (*v1beta1.Device, bool) {
 
 	if item.Spec != nil {
 		m.log.Debugf("Retrieved template version from the queue: %d", version)
-		requeue.nextAvailable = time.Time{}
-		requeue.tries++
+		if !requeue.held {
+			requeue.nextAvailable = time.Time{}
+			requeue.tries++
+		}
 		return item.Spec, true
 	}
 
@@ -245,6 +252,31 @@ func (m *queueManager) IsFailed(version int64, specHash string) bool {
 	return false
 }
 
+// SetHeld marks a version that an in-progress phase still owns. A held version
+// is retried on the next sync without backoff until the phase releases it.
+// The retry schedule is left untouched: releasing a hold resumes whatever was
+// already scheduled, and a version that was never held keeps its deadline.
+func (m *queueManager) SetHeld(version int64, held bool) {
+	state, exists := m.requeueLookup[version]
+	if !exists || state.held == held {
+		return
+	}
+	state.held = held
+}
+
+// dropSupersededHeld removes held versions that a newer version replaces so a
+// held spec cannot starve the queue while the phase observes the new spec.
+func (m *queueManager) dropSupersededHeld(version int64) {
+	for heldVersion, state := range m.requeueLookup {
+		if !state.held || heldVersion >= version {
+			continue
+		}
+		m.log.Debugf("Superseding held template version: %d", heldVersion)
+		delete(m.requeueLookup, heldVersion)
+		m.queue.Remove(heldVersion)
+	}
+}
+
 func (m *queueManager) getOrCreateRequeueState(ctx context.Context, version int64, renderedVersion, specHash string) *requeueState {
 	state, exists := m.requeueLookup[version]
 	if !exists || state.renderedVersion != renderedVersion || state.specHash != specHash {
@@ -271,7 +303,7 @@ func (m *queueManager) getOrCreateRequeueState(ctx context.Context, version int6
 }
 
 func (m *queueManager) shouldEnforceDelay(state *requeueState) bool {
-	if state.tries == 0 {
+	if state.held || state.tries == 0 {
 		return false
 	}
 

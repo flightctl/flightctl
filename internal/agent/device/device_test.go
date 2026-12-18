@@ -1882,11 +1882,108 @@ func TestSyncDeviceSpecHoldsFirmwareBeforeUpdate(t *testing.T) {
 			a := &Agent{specManager: specManager, statusManager: statusManager, log: log.NewPrefixLogger("test")}
 			manager := firmware.NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) {
 				return systeminfo.FirmwareHostInfo{BootID: "boot"}, nil
-			}, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
+			}, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir(), log.NewPrefixLogger("test"))
 			if !tc.readinessMissing {
 				WithFirmwareReadiness(manager)(a)
 			}
 			a.syncDeviceSpec(context.Background())
 		})
 	}
+}
+
+type acquisitionHoldCoordinator struct {
+	message          string
+	target           *v1beta1.Device
+	downloadAdmitted bool
+	calls            int
+}
+
+func (c *acquisitionHoldCoordinator) Reconcile(_ context.Context, target *v1beta1.Device, downloadAdmitted bool) (bool, string) {
+	c.calls++
+	c.target = target
+	c.downloadAdmitted = downloadAdmitted
+	return true, c.message
+}
+
+func TestSyncDeviceSpecStopsAtTheAcquisitionCheckpoint(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	specManager := spec.NewMockManager(ctrl)
+	statusManager := status.NewMockManager(ctrl)
+	current, desired := newVersionedDevice("1"), newVersionedDevice("2")
+	desired.Spec.Firmware = &v1beta1.FirmwareSpec{}
+	specManager.EXPECT().GetDesired(gomock.Any()).Return(desired, false, nil)
+	specManager.EXPECT().Read(spec.Current).Return(current, nil)
+	specManager.EXPECT().CheckPolicy(gomock.Any(), policy.Download, desired.Version()).Return(nil)
+	specManager.EXPECT().SetHeld(desired.Version(), true).Return(nil)
+	statusManager.EXPECT().UpdateCondition(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, condition v1beta1.Condition) error {
+			require.Equal(t, v1beta1.ConditionTypeDeviceUpdating, condition.Type)
+			require.Equal(t, v1beta1.ConditionStatusTrue, condition.Status)
+			require.Equal(t, "FirmwareAdmissionHeld", condition.Reason)
+			require.Equal(t, "FirmwareLifecycleUnavailable", condition.Message)
+			return nil
+		})
+
+	coordinator := &acquisitionHoldCoordinator{message: "FirmwareLifecycleUnavailable"}
+	agent := &Agent{specManager: specManager, statusManager: statusManager, log: log.NewPrefixLogger("test")}
+	WithFirmwareAcquisition(coordinator)(agent)
+	agent.syncDeviceSpec(t.Context())
+	require.Same(t, desired, coordinator.target)
+	require.True(t, coordinator.downloadAdmitted)
+}
+
+func TestSyncDeviceSpecReconcilesFirmwareWhileTheQueueIsBackingOff(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	specManager := spec.NewMockManager(ctrl)
+	statusManager := status.NewMockManager(ctrl)
+	desired := newVersionedDevice("2")
+	desired.Spec.Firmware = &v1beta1.FirmwareSpec{}
+	specManager.EXPECT().GetDesired(gomock.Any()).Return(nil, true, nil)
+	specManager.EXPECT().Read(spec.Desired).Return(desired, nil)
+	specManager.EXPECT().CheckPolicy(gomock.Any(), policy.Download, desired.Version()).Return(nil)
+	specManager.EXPECT().SetHeld(desired.Version(), true).Return(nil)
+	statusManager.EXPECT().UpdateCondition(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, condition v1beta1.Condition) error {
+			require.Equal(t, "FirmwareAdmissionHeld", condition.Reason)
+			require.Equal(t, "FirmwareLifecycleUnavailable", condition.Message)
+			return nil
+		})
+
+	coordinator := &acquisitionHoldCoordinator{message: "FirmwareLifecycleUnavailable"}
+	agent := &Agent{specManager: specManager, statusManager: statusManager, log: log.NewPrefixLogger("test")}
+	WithFirmwareAcquisition(coordinator)(agent)
+	agent.syncDeviceSpec(t.Context())
+	require.Same(t, desired, coordinator.target)
+	require.True(t, coordinator.downloadAdmitted)
+}
+
+func TestHoldFirmwareAcquisitionRequiresDownloadAdmission(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	specManager := spec.NewMockManager(ctrl)
+	statusManager := status.NewMockManager(ctrl)
+	desired := newVersionedDevice("2")
+	desired.Spec.Firmware = &v1beta1.FirmwareSpec{}
+	specManager.EXPECT().CheckPolicy(gomock.Any(), policy.Download, desired.Version()).Return(errors.ErrDownloadPolicyNotReady)
+	specManager.EXPECT().SetHeld(desired.Version(), true).Return(nil)
+	statusManager.EXPECT().UpdateCondition(gomock.Any(), gomock.Any()).Return(nil)
+
+	coordinator := &acquisitionHoldCoordinator{message: "FirmwareAcquisitionHeld"}
+	agent := &Agent{specManager: specManager, statusManager: statusManager, log: log.NewPrefixLogger("test")}
+	WithFirmwareAcquisition(coordinator)(agent)
+	require.True(t, agent.holdFirmwareAcquisition(t.Context(), desired))
+	require.Same(t, desired, coordinator.target)
+	require.False(t, coordinator.downloadAdmitted, "a closed download window must reach the coordinator as not admitted")
+}
+
+func TestHoldFirmwareAcquisitionWithoutDesiredSpecDoesNothing(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	specManager := spec.NewMockManager(ctrl)
+	statusManager := status.NewMockManager(ctrl)
+
+	coordinator := &acquisitionHoldCoordinator{message: "FirmwareAcquisitionHeld"}
+	agent := &Agent{specManager: specManager, statusManager: statusManager, log: log.NewPrefixLogger("test")}
+	WithFirmwareAcquisition(coordinator)(agent)
+
+	require.False(t, agent.holdFirmwareAcquisition(t.Context(), nil), "a missing desired spec cannot hold a version")
+	require.Zero(t, coordinator.calls, "the coordinator should not run without a desired spec")
 }
