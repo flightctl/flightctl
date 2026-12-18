@@ -62,4 +62,42 @@ var _ = Describe("Installation seed at enabled startup", Label(seedLabel, "helm"
 		Expect(err).NotTo(HaveOccurred())
 		Expect(out).To(ContainSubstring("Installation seed"))
 	})
+
+	It("seeds separate delivery-enabled Repositories for an explicit two-registry allowlist", func(ctx SpecContext) {
+		source := requireSeedSource()
+
+		By("Starting a second authenticated registry endpoint")
+		second, err := registry.StartPrivateTLSListener(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(second.Terminate)
+		endpoints := []string{registry.Authenticated.HostPort, second.HostPort}
+
+		By("Writing a source Secret with usable, unusable and unlisted entries")
+		document, err := dockerAuthDocument(map[string]seedCredential{
+			endpoints[0]:          {Username: registry.Authenticated.Username, Password: registry.Authenticated.Password},
+			endpoints[1]:          {Username: second.Username, Password: second.Password},
+			"invalid.example.com": {Username: "incomplete-user"},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updateSeedSource(ctx, source, document)).To(Succeed())
+
+		By("Restarting the worker with the explicit allowlist")
+		Expect(configureSeeding(true, append([]string{"invalid.example.com"}, endpoints...))).To(Succeed())
+
+		By("Verifying each allowlisted registry with a usable credential has its own seed")
+		var names []string
+		for _, seededRegistry := range endpoints {
+			seed, err := waitForSeed(ctx, harness, seededRegistry)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(seedCheck(seed, seededRegistry)).To(Succeed())
+			names = append(names, lo.FromPtr(seed.Metadata.Name))
+			Expect(names[len(names)-1]).To(HavePrefix("installation-registry-"), "seed names must follow the installation scheme")
+		}
+		Expect(names[0]).NotTo(Equal(names[1]), "each allowlisted registry must have its own Repository")
+
+		By("Verifying the unusable and unlisted entries are not seeded")
+		seeds, err := installationSeeds(harness)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(seeds).NotTo(HaveKey("invalid.example.com"), "an allowlisted registry without a usable credential must not be seeded")
+	})
 })
