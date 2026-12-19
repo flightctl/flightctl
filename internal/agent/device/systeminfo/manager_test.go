@@ -343,6 +343,7 @@ func TestStatusDoesNotCollect(t *testing.T) {
 	require.NoError(manager.Status(context.Background(), deviceStatus))
 	require.Equal(v1beta1.SystemInfoSummaryStatusUnknown, deviceStatus.SystemInfoStatus.Summary.Status)
 	require.Equal(new(true), deviceStatus.SystemInfo.ConfigResourcesSupported)
+	require.Equal(new(true), deviceStatus.SystemInfo.RebootDirectionSupported)
 }
 
 func TestStatusWithForceRequestsCollection(t *testing.T) {

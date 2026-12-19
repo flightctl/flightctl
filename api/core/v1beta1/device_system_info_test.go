@@ -63,3 +63,29 @@ func TestDeviceSystemInfoOneTimeWindowsEligibleJSON(t *testing.T) {
 		})
 	}
 }
+
+func TestDeviceSystemInfoRebootDirectionSupportedJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value *bool
+	}{
+		{"When direction support is absent it should omit the field", nil},
+		{"When direction support is false it should preserve false", lo.ToPtr(false)},
+		{"When direction support is true it should preserve true", lo.ToPtr(true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(DeviceSystemInfo{RebootDirectionSupported: tc.value})
+			require.NoError(t, err)
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(data, &fields))
+			if tc.value == nil {
+				assert.NotContains(t, fields, "rebootDirectionSupported")
+			} else {
+				assert.JSONEq(t, strconv.FormatBool(*tc.value), string(fields["rebootDirectionSupported"]))
+			}
+			var decoded DeviceSystemInfo
+			require.NoError(t, json.Unmarshal(data, &decoded))
+			assert.Equal(t, tc.value, decoded.RebootDirectionSupported)
+		})
+	}
+}
