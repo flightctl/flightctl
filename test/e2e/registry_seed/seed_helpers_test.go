@@ -163,7 +163,7 @@ func configureSeeding(enabled bool, registries []string) error {
 			}
 			// The Quadlet render omits registryCredentials while disabled; the
 			// worker reads the filtered helper output from its read-only secret mount.
-			seed["source"] = map[string]any{"authFile": "/run/secrets/flightctl-installation-pull-auth"}
+			seed["source"] = map[string]any{"authFile": infra.InstallationPullAuthMountPath}
 		}
 	}
 	if registries == nil {

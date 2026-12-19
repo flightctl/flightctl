@@ -86,6 +86,7 @@ var _ = Describe("Seed RBAC parity", Label(seedLabel), Serial, func() {
 				return providers.RBAC.DeleteOrganization(cleanupCtx, orgName)
 			}, NodeTimeout(util.TIMEOUT))
 			for _, role := range seedRoleUsers() {
+				flightctlRole := "flightctl-" + role.name + "-" + providers.Infra.GetExternalNamespace()
 				Expect(providers.RBAC.CreateRoleBinding(ctx, &infra.RoleBindingSpec{
 					Name:      "seed-parity-view-" + role.username,
 					Namespace: orgName,
@@ -97,7 +98,7 @@ var _ = Describe("Seed RBAC parity", Label(seedLabel), Serial, func() {
 					Name:      "seed-parity-" + role.name,
 					Namespace: orgName,
 					RoleKind:  "ClusterRole",
-					RoleName:  "flightctl-" + role.name + "-flightctl-external",
+					RoleName:  flightctlRole,
 					Subject:   role.username,
 				})).To(Succeed())
 			}
