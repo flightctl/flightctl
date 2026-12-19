@@ -20,6 +20,8 @@ spec:
       imagePullSecrets:
         - name: {{ .Values.global.imagePullSecretName }}
       {{- end }}
+      {{- include "flightctl.podScheduling" (dict "context" . "indent" 6) }}
+      {{- include "flightctl.podSecurityContext" (dict "context" . "indent" 6) }}
       containers:
       - env:
         - name: HOME
@@ -44,6 +46,7 @@ spec:
         {{- end }}
         image: "{{ include "flightctl.ensureOsQualifiedImage" (dict "root" . "imageName" .Values.telemetryGateway.image.image) }}:{{ default .Chart.AppVersion .Values.telemetryGateway.image.tag }}"
         imagePullPolicy: {{ default .Values.global.imagePullPolicy .Values.telemetryGateway.image.pullPolicy }}
+        {{- include "flightctl.containerSecurityContext" (dict "context" . "indent" 8) }}
         name: telemetry-gateway
         ports:
         - containerPort: 4317

@@ -101,10 +101,13 @@ spec:
       imagePullSecrets:
         - name: {{ .Values.global.imagePullSecretName }}
       {{- end }}
+      {{- include "flightctl.podScheduling" (dict "context" . "indent" 6) }}
+      {{- include "flightctl.podSecurityContext" (dict "context" . "indent" 6) }}
       containers:
         - name: scaler
           image: {{ .Values.clusterCli.image.image }}:{{ .Values.clusterCli.image.tag }}
           imagePullPolicy: {{ default .Values.global.imagePullPolicy .Values.clusterCli.image.pullPolicy }}
+          {{- include "flightctl.containerSecurityContext" (dict "context" . "indent" 10) }}
           command: ["/bin/sh","-c"]
           args:
             - |
