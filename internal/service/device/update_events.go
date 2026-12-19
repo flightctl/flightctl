@@ -54,6 +54,11 @@ func acceptedUpdateEvent(before, after *domain.Device) *common.ResourceUpdate {
 	if stage == previousStage && before != nil && before.Status != nil && before.Status.Updated.Status == domain.DeviceUpdatedStatusUpdating {
 		return nil
 	}
+	// A disconnected device keeps its Updating condition even though its derived
+	// status is Unknown. Reconnecting with the same public stage is not a transition.
+	if sameStageOnReconnect(before, after) {
+		return nil
+	}
 	message := fmt.Sprintf("Update stage: %s", stage)
 	if stage == "" {
 		message = "Update stage: Stage unavailable"
@@ -61,6 +66,18 @@ func acceptedUpdateEvent(before, after *domain.Device) *common.ResourceUpdate {
 		message = fmt.Sprintf("Update stage: %s -> %s", previousStage, stage)
 	}
 	return &common.ResourceUpdate{Reason: domain.EventReasonDeviceContentUpdating, Details: message}
+}
+
+func sameStageOnReconnect(before, after *domain.Device) bool {
+	if before == nil || before.Status == nil || before.Status.Updated.Status != domain.DeviceUpdatedStatusUnknown {
+		return false
+	}
+	previous := domain.FindStatusCondition(before.Status.Conditions, domain.ConditionTypeDeviceUpdating)
+	current := domain.FindStatusCondition(after.Status.Conditions, domain.ConditionTypeDeviceUpdating)
+	return previous != nil && current != nil &&
+		previous.Status == domain.ConditionStatusTrue && current.Status == domain.ConditionStatusTrue &&
+		previous.LastTransitionTime.Equal(current.LastTransitionTime) &&
+		domain.DeviceStage(before.Status) == domain.DeviceStage(after.Status)
 }
 
 func acceptedUpdateOutcome(before, after *domain.Device) *common.ResourceUpdate {

@@ -102,6 +102,39 @@ func TestWhenUpdateStartsWithoutSupportedStageItShouldRecordUnavailableOnce(t *t
 	require.Nil(t, acceptedUpdateEvent(after, after))
 }
 
+func TestWhenDeviceReconnectsItShouldNotRepeatTheSameStageEvent(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason, version string
+	}{
+		{name: "When a known stage reconnects it should not repeat the event", reason: "Preparing", version: "1.5.0"},
+		{name: "When an unavailable stage reconnects it should not repeat the event", reason: "Rebooting", version: "1.4.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := testStageDevice(tc.reason, tc.version)
+			before.Status.Updated.Status = domain.DeviceUpdatedStatusUnknown
+			before.Status.Conditions[0].LastTransitionTime = time.Now().UTC()
+			after := testStageDevice(tc.reason, tc.version)
+			after.Status.Conditions[0].LastTransitionTime = before.Status.Conditions[0].LastTransitionTime
+			require.Nil(t, acceptedUpdateEvent(before, after))
+
+			after.Status.Conditions[0].LastTransitionTime = after.Status.Conditions[0].LastTransitionTime.Add(time.Second)
+			require.NotNil(t, acceptedUpdateEvent(before, after))
+		})
+	}
+}
+
+func TestWhenStageChangesDuringDisconnectItShouldRecordTheNewStage(t *testing.T) {
+	before := testStageDevice("ReadyToUpdate", "1.5.0")
+	before.Status.Updated.Status = domain.DeviceUpdatedStatusUnknown
+	before.Status.Conditions[0].LastTransitionTime = time.Now().UTC()
+	after := testStageDevice("ApplyingUpdate", "1.5.0")
+	after.Status.Conditions[0].LastTransitionTime = before.Status.Conditions[0].LastTransitionTime
+
+	update := acceptedUpdateEvent(before, after)
+	require.NotNil(t, update)
+	require.Equal(t, "Update stage: Applying", update.Details)
+}
+
 func TestWhenAStageEventWriteFailsItShouldRollBackTheStatusAndRetryWithoutDuplicates(t *testing.T) {
 	ctx := context.Background()
 	orgID := uuid.New()
