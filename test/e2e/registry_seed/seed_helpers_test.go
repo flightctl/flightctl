@@ -81,6 +81,11 @@ func readSeedSource() (seedSource, error) {
 
 // requireSeedSource skips the spec when the deployment has no installation seed source.
 func requireSeedSource() seedSource {
+	if infra.IsQuadletEnvironment() {
+		// The Quadlet source is the rootful host auth file, not a Secret;
+		// updateInstallationSource resolves it through the pull-auth provider.
+		return seedSource{}
+	}
 	source, err := readSeedSource()
 	if err != nil {
 		Skip(fmt.Sprintf("%v (deploy with registryCredentials.seed enabled; see the suite README)", err))
@@ -466,6 +471,20 @@ func enrollSeedDevice(ctx context.Context, h *e2e.Harness) (string, error) {
 		return "", fmt.Errorf("guest %s must report configResourcesSupported: %w", deviceID, err)
 	}
 	return deviceID, nil
+}
+
+// updateInstallationSource writes the installation source credential document —
+// the source Secret on Helm deployments or the rootful host auth file on
+// Quadlet deployments.
+func updateInstallationSource(ctx context.Context, source seedSource, document []byte) error {
+	if infra.IsQuadletEnvironment() {
+		pullAuth, ok := setup.GetDefaultProviders().Infra.(infra.InstallationPullAuthProvider)
+		if !ok {
+			return errors.New("the deployment does not expose the installation pull-auth fixture")
+		}
+		return pullAuth.SetInstallationPullAuth(ctx, document)
+	}
+	return updateSeedSource(ctx, source, document)
 }
 
 // deleteInstallationSeeds removes every installation seed visible in the current

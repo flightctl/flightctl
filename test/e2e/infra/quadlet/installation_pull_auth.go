@@ -7,8 +7,10 @@ import (
 )
 
 // installationAuthHostPath is the rootful auth file the installation pull-auth
-// helper reads through the containers/image default lookup.
-const installationAuthHostPath = "/run/containers/auth.json"
+// helper reads. The helper runs from a system unit where XDG_RUNTIME_DIR is
+// unset, so containers/image resolves its default to the per-UID path —
+// the same file rootful podman login writes on RHEL 9 / podman 5.x.
+const installationAuthHostPath = "/run/containers/0/auth.json"
 
 // installationAuthSecret is the filtered Podman secret the helper mounts into the worker.
 const installationAuthSecret = "flightctl-installation-pull-auth"
