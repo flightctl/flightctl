@@ -48,13 +48,13 @@ var _ = Describe("Registry configuration with authored auth", Label(registryLabe
 		}
 		rootImage, err := publishRegistryWorkload(ctx, rootScope+"/initial")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(harness.PodmanImageExistsOnVM(rootUser, rootImage.reference())).To(BeFalse())
+		Expect(checkPodmanImageOnVM(harness, rootUser, rootImage.reference(), false)).To(Succeed())
 		rootlessImage, err := publishRegistryWorkload(ctx, rootlessScope+"/app")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(harness.PodmanImageExistsOnVM(registryWorkloadUser, rootlessImage.reference())).To(BeFalse())
+		Expect(checkPodmanImageOnVM(harness, registryWorkloadUser, rootlessImage.reference(), false)).To(Succeed())
 		staleImage, err := publishRegistryWorkload(ctx, rootScope+"/new")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(harness.PodmanImageExistsOnVM(rootUser, staleImage.reference())).To(BeFalse())
+		Expect(checkPodmanImageOnVM(harness, rootUser, staleImage.reference(), false)).To(Succeed())
 		Expect(staleImage.checkFixtureCredentials(harness, endpoint)).To(Succeed())
 
 		authScope := endpoint.HostPort + "/" + rootScope
@@ -108,9 +108,9 @@ var _ = Describe("Registry configuration with authored auth", Label(registryLabe
 				Expect(request.Username).NotTo(Equal(endpoint.Username), "unexpected generated credential attempt: %+v", request)
 			}
 		}
-		Expect(harness.PodmanImageExistsOnVM(rootUser, staleImage.reference())).To(BeFalse())
+		Expect(checkPodmanImageOnVM(harness, rootUser, staleImage.reference(), false)).To(Succeed())
 		Expect(harness.WaitForApplicationStatus(deviceID, registryRootlessApp, v1beta1.ApplicationStatusRunning, util.TIMEOUT, util.POLLING)).To(Succeed())
-		Expect(harness.RunningPodmanContainerIDsOnVM(registryWorkloadUser, rootlessImage.reference())).NotTo(BeEmpty(), "the unchanged rootless image should still be running")
+		Expect(checkPodmanContainersRunning(harness, registryWorkloadUser, rootlessImage.reference(), true)).To(Succeed(), "the unchanged rootless image should still be running")
 		currentDigest, err := guestFileSHA256(ctx, harness, rootlessAuth)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(currentDigest).To(Equal(generatedDigest), "generated auth bytes changed after the failed update")

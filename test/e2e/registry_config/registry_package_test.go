@@ -47,7 +47,7 @@ var _ = Describe("Registry configuration for VM and Quadlet applications", Label
 		launcher, err := publishRegistryImage(ctx, GinkgoT().TempDir(), registry, scope+"/launcher", config.DefaultVirtLauncherImage, scope)
 		Expect(err).NotTo(HaveOccurred())
 		endpoint := registry.Authenticated
-		Expect(harness.PodmanImageExistsOnVM(rootUser, launcher.reference())).To(BeFalse())
+		Expect(checkPodmanImageOnVM(harness, rootUser, launcher.reference(), false)).To(Succeed())
 		Expect(launcher.checkFixtureCredentials(harness, endpoint)).To(Succeed())
 		Expect(createRegistryRepository(harness, "launcher-"+harness.GetTestIDFromContext(), scope, endpoint.HostPort, endpoint.Username, endpoint.Password, v1beta1.Read, true)).To(Succeed())
 
@@ -69,7 +69,7 @@ var _ = Describe("Registry configuration for VM and Quadlet applications", Label
 		Expect(launcher.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.Username, registryHTTPS)).To(Succeed())
 		Expect(harness.WaitForApplicationStatus(deviceID, name, v1beta1.ApplicationStatusRunning, util.LONG_TIMEOUT, util.POLLING)).To(Succeed())
 		Expect(harness.WaitForApplicationSummary(deviceID, util.LONG_TIMEOUT, util.POLLING, v1beta1.ApplicationsSummaryStatusHealthy)).To(Succeed())
-		Expect(harness.RunningPodmanContainerIDsOnVM(rootUser, launcher.reference())).NotTo(BeEmpty(), "the guest must be running the selected launcher digest")
+		Expect(checkPodmanContainersRunning(harness, rootUser, launcher.reference(), true)).To(Succeed(), "the guest must be running the selected launcher digest")
 		Eventually(ctx, scanNestedSSHHostKey).WithArguments(harness).
 			WithTimeout(util.LONG_TIMEOUT).WithPolling(util.POLLING).
 			Should(ContainSubstring("[" + nestedSSHHost + "]:" + nestedSSHPort + " ssh-ed25519 "))
