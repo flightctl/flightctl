@@ -2021,8 +2021,11 @@ type DeviceSystemInfo struct {
 	OperatingSystem string `json:"operatingSystem"`
 
 	// OsMode OS management mode. "image" indicates the OS is managed via bootc or rpm-ostree image updates. "package" indicates no image-based OS management is available.
-	OsMode               *OsModeType       `json:"osMode,omitempty"`
-	AdditionalProperties map[string]string `json:"-"`
+	OsMode *OsModeType `json:"osMode,omitempty"`
+
+	// RebootDirectionSupported Whether the agent distinguishes a forward update reboot from a rollback reboot in the Updating condition reason. Only true confirms that Reason=Rebooting is a forward update; older agents omit the field. Deploy servers that recognize this field before deploying agents that report it.
+	RebootDirectionSupported *bool             `json:"rebootDirectionSupported,omitempty"`
+	AdditionalProperties     map[string]string `json:"-"`
 }
 
 // DeviceSystemInfoStatus Status of the system information collection sources for a device.
@@ -4727,7 +4730,7 @@ type ListDevicesParams struct {
 	// LabelSelector A selector to restrict the list of returned objects by their labels. Defaults to everything.
 	LabelSelector *string `form:"labelSelector,omitempty" json:"labelSelector,omitempty"`
 
-	// FieldSelector A selector to restrict the list of returned devices by their fields. The query-only status.updateStage field accepts equality or an in set with Downloading, Staged, Applying, Rebooting, RollingBack, or Unavailable. It selects the active stage before pagination; devices disconnected beyond the timeout are excluded even if their last reported status and condition match. Rebooting requires a released agent version 1.5 or newer. status.updated.status=Updating continues to select all updating devices.
+	// FieldSelector A selector to restrict the list of returned devices by their fields. The query-only status.updateStage field accepts equality or an in set with Downloading, Staged, Applying, Rebooting, RollingBack, or Unavailable. It selects the active stage before pagination; devices disconnected beyond the timeout are excluded even if their last reported status and condition match. Rebooting requires the agent's rebootDirectionSupported capability. status.updated.status=Updating continues to select all updating devices.
 	FieldSelector *string `form:"fieldSelector,omitempty" json:"fieldSelector,omitempty"`
 
 	// Limit The maximum number of results returned in the list response. The server will set the 'continue' field in the list response if more results exist. The continue value may then be specified as parameter in a subsequent query.
@@ -5244,6 +5247,14 @@ func (a *DeviceSystemInfo) UnmarshalJSON(b []byte) error {
 		delete(object, "osMode")
 	}
 
+	if raw, found := object["rebootDirectionSupported"]; found {
+		err = json.Unmarshal(raw, &a.RebootDirectionSupported)
+		if err != nil {
+			return fmt.Errorf("error reading 'rebootDirectionSupported': %w", err)
+		}
+		delete(object, "rebootDirectionSupported")
+	}
+
 	if len(object) != 0 {
 		a.AdditionalProperties = make(map[string]string)
 		for fieldName, fieldBuf := range object {
@@ -5343,6 +5354,13 @@ func (a DeviceSystemInfo) MarshalJSON() ([]byte, error) {
 		object["osMode"], err = json.Marshal(a.OsMode)
 		if err != nil {
 			return nil, fmt.Errorf("error marshaling 'osMode': %w", err)
+		}
+	}
+
+	if a.RebootDirectionSupported != nil {
+		object["rebootDirectionSupported"], err = json.Marshal(a.RebootDirectionSupported)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'rebootDirectionSupported': %w", err)
 		}
 	}
 

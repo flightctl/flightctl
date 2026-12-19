@@ -240,9 +240,16 @@ func (h *DeviceServiceHandler) admitFirmware(ctx context.Context, orgId uuid.UUI
 }
 
 func convertDeviceListParams(params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector) (*devicestore.DeviceListParams, domain.Status) {
+	return prepareDeviceListParams(params, annotationSelector, false)
+}
+
+func prepareDeviceListParams(params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector, allowUpdateStage bool) (*devicestore.DeviceListParams, domain.Status) {
 	listParams, status := common.PrepareListParams(params.Continue, params.LabelSelector, params.FieldSelector, params.Limit)
 	if status != domain.StatusOK() {
 		return nil, status
+	}
+	if !allowUpdateStage && hasUpdateStageSelector(*listParams) {
+		return nil, domain.StatusBadRequest("status.updateStage is supported only by the device list query")
 	}
 	listParams.AnnotationSelector = annotationSelector
 	return &devicestore.DeviceListParams{
@@ -251,8 +258,16 @@ func convertDeviceListParams(params domain.ListDevicesParams, annotationSelector
 	}, domain.StatusOK()
 }
 
+func hasUpdateStageSelector(params store.ListParams) bool {
+	if params.FieldSelector == nil {
+		return false
+	}
+	_, stages, _ := params.FieldSelector.Partition("status.updateStage")
+	return len(stages) > 0
+}
+
 func convertDeviceStageListParams(params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector) (*devicestore.DeviceListParams, domain.Status) {
-	storeParams, status := convertDeviceListParams(params, annotationSelector)
+	storeParams, status := prepareDeviceListParams(params, annotationSelector, true)
 	if status.Code != http.StatusOK {
 		return nil, status
 	}
@@ -273,16 +288,14 @@ func convertDeviceStageListParams(params domain.ListDevicesParams, annotationSel
 	selected := make(map[string]struct{}, len(values))
 	for _, value := range values {
 		stage := value.String()
-		switch stage {
-		case "Downloading", "Staged", "Applying", "Rebooting", "RollingBack", "Unavailable":
-			if _, exists := selected[stage]; exists {
-				return nil, domain.StatusBadRequest("duplicate status.updateStage value")
-			}
-			selected[stage] = struct{}{}
-			storeParams.UpdateStages = append(storeParams.UpdateStages, stage)
-		default:
+		if _, ok := domain.ParseUpdateStage(stage); !ok {
 			return nil, domain.StatusBadRequest("unsupported status.updateStage value")
 		}
+		if _, exists := selected[stage]; exists {
+			return nil, domain.StatusBadRequest("duplicate status.updateStage value")
+		}
+		selected[stage] = struct{}{}
+		storeParams.UpdateStages = append(storeParams.UpdateStages, stage)
 	}
 	storeParams.FieldSelector = remaining
 	return storeParams, status
@@ -1942,6 +1955,9 @@ func (h *DeviceServiceHandler) ResumeDevices(ctx context.Context, orgId uuid.UUI
 	if status.Code != http.StatusOK {
 		return domain.DeviceResumeResponse{}, status
 	}
+	if hasUpdateStageSelector(*listParams) {
+		return domain.DeviceResumeResponse{}, domain.StatusBadRequest("status.updateStage is supported only by the device list query")
+	}
 
 	// Remove conflictPaused annotation from all matching devices in a single SQL query
 	resumedCount, deviceIDs, err := h.deviceStore.RemoveConflictPausedAnnotation(ctx, orgId, lo.FromPtr(listParams))
@@ -1981,6 +1997,9 @@ func (h *DeviceServiceHandler) ListLabels(ctx context.Context, orgId uuid.UUID, 
 	listParams, status := common.PrepareListParams(nil, params.LabelSelector, params.FieldSelector, params.Limit)
 	if status != domain.StatusOK() {
 		return nil, status
+	}
+	if hasUpdateStageSelector(*listParams) {
+		return nil, domain.StatusBadRequest("status.updateStage is supported only by the device list query")
 	}
 
 	var result domain.LabelList

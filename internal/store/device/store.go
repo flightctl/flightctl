@@ -1520,12 +1520,12 @@ const activeUpdatingConditionCountSQL = `(SELECT COUNT(*) FROM jsonb_array_eleme
 	) AS active(condition) WHERE active.condition->>'type' = 'Updating' AND active.condition->>'status' = 'True')`
 
 func updateStagePredicate(stage string) (string, []any, error) {
-	if stage == "Unavailable" {
-		known := []string{"Downloading", "Staged", "Applying", "Rebooting", "RollingBack"}
+	if stage == string(domain.UpdateStageUnavailable) {
+		known := domain.ActiveUpdateStages()
 		predicates := make([]string, 0, len(known))
 		var args []any
 		for _, value := range known {
-			predicate, stageArgs, err := updateStageReasonPredicate(value)
+			predicate, stageArgs, err := updateStageReasonPredicate(string(value))
 			if err != nil {
 				return "", nil, err
 			}
@@ -1542,23 +1542,16 @@ func updateStagePredicate(stage string) (string, []any, error) {
 }
 
 func updateStageReasonPredicate(stage string) (string, []any, error) {
-	var reason string
-	switch stage {
-	case "Downloading":
-		reason = "Preparing"
-	case "Staged":
-		reason = "ReadyToUpdate"
-	case "Applying":
-		reason = "ApplyingUpdate"
-	case "Rebooting":
-		reason = "Rebooting"
-	case "RollingBack":
-		reason = "RollingBack"
-	default:
+	reason, ok := domain.UpdateStage(stage).Reason()
+	if !ok {
 		return "", nil, fmt.Errorf("unsupported update stage %q", stage)
 	}
 	condition := fmt.Sprintf(`{"conditions":[{"type":"Updating","status":"True","reason":"%s"}]}`, reason)
 	predicate := "devices.status @> ?::jsonb"
+	if stage == string(domain.UpdateStageRebooting) {
+		// Older agents also use this reason during rollback; require explicit direction support.
+		return "(" + predicate + " AND devices.status @> ?::jsonb)", []any{condition, `{"systemInfo":{"rebootDirectionSupported":true}}`}, nil
+	}
 	return "(" + predicate + ")", []any{condition}, nil
 }
 

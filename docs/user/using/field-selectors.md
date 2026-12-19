@@ -64,13 +64,24 @@ several stages. The filter runs before pagination and does not add a stage
 field to device responses.
 Devices disconnected beyond the timeout are excluded from stage results, even
 if their last reported status and condition match the requested stage.
+The timeout is five minutes. A device that takes longer than that to reboot
+disappears from stage-filtered results until it reports status again; this does
+not mean its update failed. If a device reports more than one active `Updating`
+condition, its stage is `Unavailable` because the active stage is ambiguous.
+The CLI shows the same result.
+
+`status.updateStage` is supported only for device list queries. It cannot be
+used for device counts, summaries, rollout selection, label lists, or resume
+operations. Those requests return a bad request error when given this selector.
 
 `Rebooting` selects devices whose active `Updating` condition reports
-`Reason=Rebooting`, including agents running a 1.5 release candidate.
-The selector does not depend on the agent version. Older agents can report this
-reason during a rollback reboot, so `Rebooting` does not identify the reboot
-direction. To include every updating device, including those without an
-available stage, use `status.updated.status=Updating`.
+`Reason=Rebooting` and whose agent reports
+`status.systemInfo.rebootDirectionSupported=true`. This capability confirms
+that `Rebooting` means a forward update; a rollback reboot remains
+`RollingBack`. The selector does not infer capability from the agent version,
+including for release candidates. A device without confirmed capability is
+included by `Unavailable` instead. To include every updating device, use
+`status.updated.status=Updating`.
 
 ```bash
 flightctl get devices --field-selector 'status.updateStage=Staged'
@@ -157,10 +168,12 @@ For example:
 ```bash
 flightctl get devices --field-selector='text'
 
-Error: listing devices: 400, message: unknown or unsupported selector: unable to resolve selector name "text". Supported selectors are: [metadata.alias metadata.creationTimestamp metadata.name metadata.nameOrAlias metadata.owner status.applicationsSummary.status lastSeen status.capabilities.osMode status.lifecycle.status status.summary.status status.updated.status]
+Error: listing devices: 400, message: unknown or unsupported selector: unable to resolve selector name "text". Supported selectors are: [... status.updateStage ...]
 ```
 
-In this example, the field `text` is not a valid field for filtering. The error message provides a list of supported fields that can be used with `--field-selector` for the `device` resource.
+In this example, the field `text` is not valid. The supported-selector list is
+shortened here; the actual error lists all supported fields, including
+`status.updateStage` for device list queries.
 
 You can then use one of the supported fields, as shown below:
 
