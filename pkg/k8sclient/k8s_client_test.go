@@ -1,10 +1,55 @@
 package k8sclient
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/rest"
 )
+
+func TestGetSecret(t *testing.T) {
+	requests := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case requests <- r.Method + " " + r.URL.RequestURI():
+		default:
+			t.Error("unexpected subsequent Kubernetes request")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := io.WriteString(w, `{"apiVersion":"v1","kind":"Secret","data":{"key":"c2FtcGxl"}}`); err != nil {
+			t.Errorf("writing fake Secret response: %v", err)
+		}
+	}))
+	defer server.Close()
+	client, err := newClient(&rest.Config{Host: server.URL})
+	require.NoError(t, err)
+	secret, err := client.GetSecret(t.Context(), "install", "pull-secret")
+	require.NoError(t, err)
+	require.Equal(t, "GET /api/v1/namespaces/install/secrets/pull-secret", <-requests)
+	require.Equal(t, []byte("sample"), secret.Data["key"])
+}
+
+func TestGetSecretForbidden(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		if _, err := io.WriteString(w, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"Forbidden","code":403}`); err != nil {
+			t.Errorf("writing fake Forbidden response: %v", err)
+		}
+	}))
+	defer server.Close()
+
+	client, err := newClient(&rest.Config{Host: server.URL})
+	require.NoError(t, err)
+	secret, err := client.GetSecret(t.Context(), "install", "pull-secret")
+	require.True(t, apierrors.IsForbidden(err), "expected Forbidden error, got %v", err)
+	require.Nil(t, secret)
+}
 
 func TestWithLabelSelector(t *testing.T) {
 	tests := []struct {
