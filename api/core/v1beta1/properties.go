@@ -46,6 +46,27 @@ func (d *Device) IsRebooting() bool {
 			(updatingCondition.Reason == string(UpdateStateRollingBack) && d.Status.Summary.Status == DeviceSummaryStatusRebooting))
 }
 
+// IsConfirmedUpdateReboot reports a forward update reboot only when the agent
+// explicitly supports distinguishing it from a rollback reboot.
+// Deprecated: inspect the Updating condition and reported capability directly.
+func (d *Device) IsConfirmedUpdateReboot() bool {
+	if d == nil || d.Status == nil ||
+		d.Status.SystemInfo.RebootDirectionSupported == nil ||
+		!*d.Status.SystemInfo.RebootDirectionSupported {
+		return false
+	}
+	active := 0
+	for _, condition := range d.Status.Conditions {
+		if condition.Type == ConditionTypeDeviceUpdating && condition.Status == ConditionStatusTrue {
+			active++
+			if condition.Reason != string(UpdateStateRebooting) {
+				return false
+			}
+		}
+	}
+	return active == 1
+}
+
 func (d *Device) isRenderedVersionUpdated() bool {
 	if d == nil || d.Metadata.Annotations == nil {
 		// devices without a rendered version cannot be out-of-date
