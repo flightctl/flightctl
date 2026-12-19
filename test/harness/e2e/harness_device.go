@@ -879,9 +879,15 @@ func (h *Harness) CheckDeviceStatus(deviceId string, status v1beta1.DeviceSummar
 
 // Get device with response
 func (h *Harness) GetDevice(deviceId string) (*v1beta1.Device, error) {
-	response, err := h.Client.GetDeviceWithResponse(h.Context, deviceId)
+	return h.GetDeviceWithContext(h.Context, deviceId)
+}
+
+// GetDeviceWithContext retrieves a device using the provided context, so callers
+// can bound the request lifetime independently of the harness context.
+func (h *Harness) GetDeviceWithContext(ctx context.Context, deviceId string) (*v1beta1.Device, error) {
+	response, err := h.Client.GetDeviceWithResponse(ctx, deviceId)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get device with response: %s", err)
+		return nil, fmt.Errorf("failed to get device with response: %w", err)
 	}
 	if response == nil {
 		return nil, fmt.Errorf("device response is nil")
