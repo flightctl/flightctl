@@ -60,6 +60,18 @@ func (_d *TracedService) CheckRepositoryOciTag(ctx context.Context, orgId uuid.U
 	return op1, s1
 }
 
+func (_d *TracedService) CreateInstallationRegistrySeed(ctx context.Context, orgID uuid.UUID, registry string, auth domain.DockerAuth) (err error) {
+	ctx, span := startSpan(ctx, "CreateInstallationRegistrySeed")
+
+	err = _d.inner.CreateInstallationRegistrySeed(ctx, orgID, registry, auth)
+	st := domain.StatusOK()
+	if err != nil {
+		st = domain.StatusInternalServerError(err.Error())
+	}
+	endSpan(span, st)
+	return err
+}
+
 func (_d *TracedService) CreateRepository(ctx context.Context, orgId uuid.UUID, repo domain.Repository) (rp1 *domain.Repository, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "CreateRepository")
 

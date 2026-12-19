@@ -11,13 +11,17 @@ import (
 	"github.com/flightctl/flightctl/internal/identity"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
+	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
 	"github.com/google/uuid"
+	"github.com/sirupsen/logrus"
+	logtest "github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
 )
 
 // fakeOrganizationStore is a small in-memory implementation of internal/store/organization.Store.
 type fakeOrganizationStore struct {
 	organizations []*model.Organization
+	upsertResult  *organizationstore.UpsertManyResult
 	err           error
 }
 
@@ -31,12 +35,15 @@ func (f *fakeOrganizationStore) Create(ctx context.Context, org *model.Organizat
 	return org, nil
 }
 
-func (f *fakeOrganizationStore) UpsertMany(ctx context.Context, orgs []*model.Organization) ([]*model.Organization, error) {
+func (f *fakeOrganizationStore) UpsertMany(ctx context.Context, orgs []*model.Organization) (organizationstore.UpsertManyResult, error) {
 	if f.err != nil {
-		return nil, f.err
+		return organizationstore.UpsertManyResult{}, f.err
+	}
+	if f.upsertResult != nil {
+		return *f.upsertResult, nil
 	}
 	f.organizations = append(f.organizations, orgs...)
-	return orgs, nil
+	return organizationstore.UpsertManyResult{Organizations: orgs}, nil
 }
 
 func (f *fakeOrganizationStore) List(ctx context.Context, listParams store.ListParams) ([]*model.Organization, error) {
@@ -267,6 +274,69 @@ func TestUpsertMany(t *testing.T) {
 		_, err := h.UpsertMany(context.Background(), []*model.Organization{})
 		require.EqualError(t, err, "upsert failed")
 	})
+}
+
+type recordingOrganizationPublisher struct {
+	ids    []uuid.UUID
+	failID uuid.UUID
+}
+
+func (p *recordingOrganizationPublisher) PublishOrganizationCreated(_ context.Context, id uuid.UUID) error {
+	p.ids = append(p.ids, id)
+	if id == p.failID {
+		return errors.New("private queue diagnostic")
+	}
+	return nil
+}
+
+func TestUpsertManyPublishesCommittedInserts(t *testing.T) {
+	existing := createTestOrganizationModel(uuid.New(), "existing", "Existing")
+	first := createTestOrganizationModel(uuid.New(), "first", "First")
+	second := createTestOrganizationModel(uuid.New(), "second", "Second")
+	storeErr := errors.New("commit failed")
+	tests := []struct {
+		name     string
+		rows     []*model.Organization
+		inserted []uuid.UUID
+		storeErr error
+		failID   uuid.UUID
+	}{
+		{name: "When new and existing rows are returned it should publish only new IDs", rows: []*model.Organization{existing, first}, inserted: []uuid.UUID{first.ID}},
+		{name: "When only an existing row is returned it should publish nothing", rows: []*model.Organization{existing}},
+		{name: "When the batch is empty it should publish nothing"},
+		{name: "When the commit fails it should publish nothing", storeErr: storeErr},
+		{name: "When enqueue fails it should still publish later IDs and return all rows", rows: []*model.Organization{first, second}, inserted: []uuid.UUID{first.ID, second.ID}, failID: first.ID},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			log, hook := logtest.NewNullLogger()
+			publisher := &recordingOrganizationPublisher{failID: tt.failID}
+			fake := &fakeOrganizationStore{
+				upsertResult: &organizationstore.UpsertManyResult{Organizations: tt.rows, InsertedIDs: tt.inserted},
+				err:          tt.storeErr,
+			}
+			h := NewServiceHandler(fake, WithOrganizationCreatedPublisher(publisher, log))
+			got, err := h.UpsertMany(t.Context(), tt.rows)
+			if tt.storeErr == nil {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, tt.storeErr)
+			}
+			require.Equal(t, tt.rows, got)
+			require.Equal(t, tt.inserted, publisher.ids)
+			if tt.failID == uuid.Nil {
+				require.Empty(t, hook.AllEntries())
+				return
+			}
+			require.Len(t, hook.AllEntries(), 1)
+			entry := hook.LastEntry()
+			require.Equal(t, logrus.WarnLevel, entry.Level)
+			require.Equal(t, tt.failID, entry.Data["orgId"])
+			line, err := entry.String()
+			require.NoError(t, err)
+			require.NotContains(t, line, "private queue diagnostic")
+		})
+	}
 }
 
 func TestListByIDs(t *testing.T) {

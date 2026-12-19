@@ -101,3 +101,40 @@ func (mr *MockReliableWorkerClientMockRecorder) EmitEventWithError(ctx, orgId, e
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "EmitEventWithError", reflect.TypeOf((*MockReliableWorkerClient)(nil).EmitEventWithError), ctx, orgId, event)
 }
+
+// MockOrganizationCreatedPublisher is a mock of OrganizationCreatedPublisher interface.
+type MockOrganizationCreatedPublisher struct {
+	ctrl     *gomock.Controller
+	recorder *MockOrganizationCreatedPublisherMockRecorder
+}
+
+// MockOrganizationCreatedPublisherMockRecorder is the mock recorder for MockOrganizationCreatedPublisher.
+type MockOrganizationCreatedPublisherMockRecorder struct {
+	mock *MockOrganizationCreatedPublisher
+}
+
+// NewMockOrganizationCreatedPublisher creates a new mock instance.
+func NewMockOrganizationCreatedPublisher(ctrl *gomock.Controller) *MockOrganizationCreatedPublisher {
+	mock := &MockOrganizationCreatedPublisher{ctrl: ctrl}
+	mock.recorder = &MockOrganizationCreatedPublisherMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockOrganizationCreatedPublisher) EXPECT() *MockOrganizationCreatedPublisherMockRecorder {
+	return m.recorder
+}
+
+// PublishOrganizationCreated mocks base method.
+func (m *MockOrganizationCreatedPublisher) PublishOrganizationCreated(ctx context.Context, orgID uuid.UUID) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PublishOrganizationCreated", ctx, orgID)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// PublishOrganizationCreated indicates an expected call of PublishOrganizationCreated.
+func (mr *MockOrganizationCreatedPublisherMockRecorder) PublishOrganizationCreated(ctx, orgID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PublishOrganizationCreated", reflect.TypeOf((*MockOrganizationCreatedPublisher)(nil).PublishOrganizationCreated), ctx, orgID)
+}

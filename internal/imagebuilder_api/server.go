@@ -37,6 +37,7 @@ import (
 	labelsyncmappingstore "github.com/flightctl/flightctl/internal/store/labelsyncmapping"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
 	repositorystore "github.com/flightctl/flightctl/internal/store/repository"
+	"github.com/flightctl/flightctl/internal/worker_client"
 	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -81,12 +82,15 @@ func New(
 
 	// Create queue producer for imagebuild queue
 	var queueProducer queues.QueueProducer
+	var organizationOptions []organizationservice.Option
 	if queuesProvider != nil {
 		var err error
 		queueProducer, err = queuesProvider.NewQueueProducer(ctx, consts.ImageBuildTaskQueue)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create imagebuild queue producer: %w", err)
 		}
+		organizationOptions = append(organizationOptions,
+			organizationservice.WithOrganizationCreatedPublisher(worker_client.NewOrganizationCreatedPublisher(queuesProvider), log))
 	}
 
 	catalogStore := catalogstore.NewCatalogStore(db, log.WithField("pkg", "catalog-store"))
@@ -104,7 +108,7 @@ func New(
 	authProviderStore := authproviderstore.NewAuthProviderStore(db, log.WithField("pkg", "authprovider-store"))
 	catalogSvc := catalogservice.WrapWithTracing(catalogservice.NewServiceHandler(catalogStore, nil, nil, eventsSvc, log))
 	repositorySvc := repositoryservice.WrapWithTracing(repositoryservice.NewServiceHandler(repositoryStore, eventsSvc, log))
-	organizationSvc := organizationservice.WrapWithTracing(organizationservice.NewServiceHandler(organizationStore))
+	organizationSvc := organizationservice.WrapWithTracing(organizationservice.NewServiceHandler(organizationStore, organizationOptions...))
 	orgProvisioner, err := internalservice.NewOrgProvisionerWithInitialMappings(
 		catalogSvc,
 		labelSyncMappingSvc,

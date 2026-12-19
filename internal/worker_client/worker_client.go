@@ -3,6 +3,7 @@ package worker_client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -47,6 +48,32 @@ func QueuePublisher(ctx context.Context, queuesProvider queues.Provider) (queues
 		return nil, fmt.Errorf("failed to create publisher: %w", err)
 	}
 	return publisher, nil
+}
+
+type OrganizationCreatedPublisher interface {
+	PublishOrganizationCreated(ctx context.Context, orgID uuid.UUID) error
+}
+
+type organizationCreatedPublisher struct {
+	provider queues.Provider
+}
+
+func NewOrganizationCreatedPublisher(provider queues.Provider) OrganizationCreatedPublisher {
+	return &organizationCreatedPublisher{provider: provider}
+}
+
+func (p *organizationCreatedPublisher) PublishOrganizationCreated(ctx context.Context, orgID uuid.UUID) error {
+	if orgID == uuid.Nil {
+		return errors.New("organization identity is required")
+	}
+	producer, err := QueuePublisher(ctx, p.provider)
+	if err != nil {
+		return err
+	}
+	return enqueueEvent(ctx, orgID, &domain.Event{
+		InvolvedObject: domain.ObjectReference{Kind: domain.OrganizationKind, Name: orgID.String()},
+		Reason:         domain.EventReasonResourceCreated,
+	}, producer)
 }
 
 // LabelSyncQueuePublisher returns a producer for device label reconciliation requests.
@@ -129,24 +156,24 @@ func (t *workerClient) EmitEventWithError(ctx context.Context, orgId uuid.UUID, 
 		return nil
 	}
 	if IsDeviceLabelSyncQueueEvent(*event) && t.labelSyncPublisher != nil {
-		return t.enqueueWithError(ctx, orgId, event, t.labelSyncPublisher)
+		return enqueueEvent(ctx, orgId, event, t.labelSyncPublisher)
 	}
 	if event.Reason == domain.EventReasonDeltaGenerationComplete && t.deltaCompletionPublisher != nil {
-		return t.enqueueWithError(ctx, orgId, event, t.deltaCompletionPublisher)
+		return enqueueEvent(ctx, orgId, event, t.deltaCompletionPublisher)
 	}
 	if _, isDelta := deltaEventReasons[event.Reason]; isDelta {
 		if t.deltaPublisher == nil {
 			return fmt.Errorf("delta-generation publisher is not configured for %s/%s", orgId, event.Reason)
 		}
-		return t.enqueueWithError(ctx, orgId, event, t.deltaPublisher)
+		return enqueueEvent(ctx, orgId, event, t.deltaPublisher)
 	}
 	if !shouldEmitEvent(event.Reason) {
 		return nil
 	}
-	return t.enqueueWithError(ctx, orgId, event, t.publisher)
+	return enqueueEvent(ctx, orgId, event, t.publisher)
 }
 
-func (t *workerClient) enqueueWithError(ctx context.Context, orgId uuid.UUID, event *domain.Event, producer queues.QueueProducer) error {
+func enqueueEvent(ctx context.Context, orgId uuid.UUID, event *domain.Event, producer queues.QueueProducer) error {
 	if producer == nil {
 		return fmt.Errorf("worker queue publisher is not configured")
 	}

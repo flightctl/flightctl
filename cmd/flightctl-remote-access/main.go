@@ -105,7 +105,7 @@ func main() {
 		log.Fatalf("starting rendered version bus: %v", err)
 	}
 
-	server, err := remoteaccessserver.New(log, cfg, caBundleCerts, serverCerts, db, rendered.Bus.Instance())
+	server, err := remoteaccessserver.New(log, cfg, caBundleCerts, serverCerts, db, provider, rendered.Bus.Instance())
 	if err != nil {
 		log.Fatalf("initializing remote-access server: %v", err)
 	}

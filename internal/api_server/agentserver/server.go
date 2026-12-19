@@ -177,7 +177,8 @@ func (s *AgentServer) init(ctx context.Context) error {
 	s.catalogSvc = catalogservice.WrapWithTracing(
 		catalogservice.NewServiceHandler(catalogStore, deviceStore, fleetStore, eventsSvc, s.log))
 	s.organizationSvc = organizationservice.WrapWithTracing(
-		organizationservice.NewServiceHandler(organizationStore))
+		organizationservice.NewServiceHandler(organizationStore,
+			organizationservice.WithOrganizationCreatedPublisher(worker_client.NewOrganizationCreatedPublisher(s.queuesProvider), s.log)))
 	s.orgProvisioner, err = service.NewOrgProvisionerWithInitialMappings(
 		s.catalogSvc,
 		labelSyncMappingSvc,
