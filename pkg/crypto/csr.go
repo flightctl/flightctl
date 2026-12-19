@@ -101,8 +101,20 @@ func MakeCSR(privateKey crypto.Signer, subjectName string, opts ...CSROption) ([
 	return pem.EncodeToMemory(csrPemBlock), nil
 }
 
+// ValidateCSRKeySize enforces the minimum RSA key size for certificate requests.
+func ValidateCSRKeySize(key crypto.PublicKey) error {
+	if pub, ok := key.(*rsa.PublicKey); ok && (pub == nil || pub.N == nil || pub.N.BitLen() < 2048) {
+		return errors.New("rsa keys smaller than 2048 bits are not allowed")
+	}
+	return nil
+}
+
 func selectSignatureAlgorithm(signer crypto.Signer) (x509.SignatureAlgorithm, error) {
-	switch pub := signer.Public().(type) {
+	key := signer.Public()
+	if err := ValidateCSRKeySize(key); err != nil {
+		return x509.UnknownSignatureAlgorithm, err
+	}
+	switch pub := key.(type) {
 	case *ecdsa.PublicKey:
 		switch pub.Curve {
 		case elliptic.P256():
@@ -116,10 +128,6 @@ func selectSignatureAlgorithm(signer crypto.Signer) (x509.SignatureAlgorithm, er
 		}
 	case *rsa.PublicKey:
 		bitLen := pub.N.BitLen()
-		// Reject RSA keys smaller than 2048 bits as insecure
-		if bitLen < 2048 {
-			return x509.UnknownSignatureAlgorithm, fmt.Errorf("rsa keys smaller than 2048 bits are not allowed")
-		}
 		switch {
 		case bitLen >= 4096:
 			return x509.SHA512WithRSA, nil
