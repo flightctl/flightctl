@@ -165,8 +165,10 @@ func (h *Harness) IsRepositoryAccessible(name string) (bool, error) {
 }
 
 // RepositoryConditions reads a repository's current conditions. It returns nil when the
-// repository has not reported status yet, so callers can compare condition snapshots
-// before and after an operation.
+// repository has no status yet: the server clears status on creation
+// (SanitizeRepository), so a freshly created repository reports nothing until the
+// periodic accessibility checker records its first condition. The nil return is logged
+// so callers can compare condition snapshots taken immediately after creation.
 func (h *Harness) RepositoryConditions(name string) ([]v1beta1.Condition, error) {
 	repo, err := h.GetRepository(name)
 	if err != nil {

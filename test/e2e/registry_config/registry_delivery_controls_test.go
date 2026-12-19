@@ -38,6 +38,8 @@ var _ = Describe("Repository delivery controls", Label(registryLabel, "agent"), 
 
 			By("Creating Repositories whose credentials are valid but whose delivery is not enabled")
 			// A nil flag omits devicePullAccess, matching Repositories that predate the field.
+			// The enabled fixture is read-back-only: its scope carries no workload, and
+			// behavioral enabled-delivery coverage lives in the pulls, lifecycle and trust specs.
 			testID := harness.GetTestIDFromContext()
 			definitions := []struct {
 				name             string

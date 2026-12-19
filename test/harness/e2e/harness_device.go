@@ -521,6 +521,9 @@ func (h *Harness) GetPublishedRenderedVersion(ctx context.Context, deviceId stri
 	if err != nil {
 		return -1, fmt.Errorf("rendered device %s has no version annotation: %w", deviceId, err)
 	}
+	if version <= 0 {
+		return -1, fmt.Errorf("rendered device %s has non-positive version %q", deviceId, response.JSON200.Version())
+	}
 	return version, nil
 }
 
