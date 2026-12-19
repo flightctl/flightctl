@@ -54,13 +54,15 @@ stated reason there:
   provider only reports the default organization, so organizations are
   never created through the org-created event.
 - **Role parity** (`seed_rbac_test.go`) requires operator/viewer user identities
-  (OpenShift: `operator`/`viewer` via an htpasswd IdP; Quadlet:
+  (OpenShift: `operator`/`viewer`, provisioned automatically at e2e startup via
+  a dedicated `flightctl-e2e` htpasswd identity provider — clusters that
+  already provide these identities are untouched; Quadlet:
   `multiorg-operator`/`multiorg-viewer`, provisioned automatically by the
   e2e startup script into the PAM issuer with the matching role groups).
 
-Run these on an OpenShift deployment with the test users in its identity
-provider (see the [multiorg suite](../multiorg/) for the conventions); on
-Quadlet the startup script provisions the users automatically.
+Run these on the deployment; the e2e startup script provisions the role
+  identities on both OpenShift and Quadlet deployments (see the
+  [multiorg suite](../multiorg/) for the shared conventions).
 
 Run the specs one at a time on constrained hosts; the suite is `Serial` and
 a full pass starts two agent VMs with nested KVM in the launcher spec.
