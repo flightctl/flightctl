@@ -204,14 +204,14 @@ func (caBackend *internalCA) IssueRequestedCertificateAsX509(ctx context.Context
 	if err := validateSigningCAValidity(issuer, now); err != nil {
 		return nil, err
 	}
+	if err := fccrypto.ValidateCSRKeySize(csr.PublicKey); err != nil {
+		return nil, err
+	}
 	expire := time.Duration(expirySeconds) * time.Second
-	// Note Subject (and other fields where applicable) validation is performed by the callers.
-	// This routine will sign what it is given, length checks and other validation should happen
-	// further up the call chain.
+	// Callers validate the requested subject and other identity fields.
 	template := &x509.Certificate{
 		Subject:               csr.Subject,
 		Signature:             csr.Signature,
-		SignatureAlgorithm:    csr.SignatureAlgorithm,
 		PublicKey:             csr.PublicKey,
 		PublicKeyAlgorithm:    csr.PublicKeyAlgorithm,
 		IPAddresses:           csr.IPAddresses,
@@ -224,6 +224,10 @@ func (caBackend *internalCA) IssueRequestedCertificateAsX509(ctx context.Context
 		ExtKeyUsage:           usage,
 		BasicConstraintsValid: true,
 		AuthorityKeyId:        issuer.SubjectKeyId,
+	}
+	// Preserve the CSR's signature algorithm when the issuer uses the same key type.
+	if csr.PublicKeyAlgorithm == issuer.PublicKeyAlgorithm {
+		template.SignatureAlgorithm = csr.SignatureAlgorithm
 	}
 
 	for _, opt := range opts {
