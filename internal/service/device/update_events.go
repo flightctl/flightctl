@@ -29,6 +29,8 @@ func (h *DeviceServiceHandler) writeStatusWithUpdateEvent(ctx context.Context, o
 			return nil
 		}
 		event := common.GetDeviceEventFromUpdateDetails(txCtx, name, *update)
+		// Stage and outcome reasons are history only; worker_client does not
+		// enqueue them. Persisting the row completes their delivery.
 		if err := h.events.PersistEvent(txCtx, orgID, event); err != nil {
 			return fmt.Errorf("persist update stage event: %w", err)
 		}
@@ -49,7 +51,7 @@ func acceptedUpdateEvent(before, after *domain.Device) *common.ResourceUpdate {
 		return acceptedUpdateOutcome(before, after)
 	}
 	stage, previousStage := activeUpdateStage(after), activeUpdateStage(before)
-	if stage == previousStage {
+	if stage == previousStage && before != nil && before.Status != nil && before.Status.Updated.Status == domain.DeviceUpdatedStatusUpdating {
 		return nil
 	}
 	message := fmt.Sprintf("Update stage: %s", stage)

@@ -89,6 +89,19 @@ func TestWhenAgentOmitsDirectionSupportItShouldRecordUnavailableStage(t *testing
 	require.Equal(t, "Update stage: Stage unavailable", update.Details)
 }
 
+func TestWhenUpdateStartsWithoutSupportedStageItShouldRecordUnavailableOnce(t *testing.T) {
+	before := testStageDevice("", "1.4.0")
+	before.Status.Updated.Status = domain.DeviceUpdatedStatusOutOfDate
+	before.Status.Conditions = nil
+	after := testStageDevice("Rebooting", "1.4.0")
+
+	update := acceptedUpdateEvent(before, after)
+	require.NotNil(t, update)
+	require.Equal(t, domain.EventReasonDeviceContentUpdating, update.Reason)
+	require.Equal(t, "Update stage: Stage unavailable", update.Details)
+	require.Nil(t, acceptedUpdateEvent(after, after))
+}
+
 func TestWhenAStageEventWriteFailsItShouldRollBackTheStatusAndRetryWithoutDuplicates(t *testing.T) {
 	ctx := context.Background()
 	orgID := uuid.New()
