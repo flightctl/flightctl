@@ -47,7 +47,7 @@ var _ = Describe("Seed RBAC parity", Label(seedLabel, "helm"), Serial, func() {
 		By("Rejecting a seed update that changes the origin annotation")
 		annotated := seed
 		annotated.Metadata.Annotations = &map[string]string{v1beta1.RepositoryAnnotationInstallationSeed: "forged.example.com"}
-		Expect(replaceSeedRepositoryError(harness, annotated)).To(MatchError(ContainSubstring("400")))
+		Expect(replaceSeedRepository(harness, annotated)).To(MatchError(ContainSubstring("400")))
 
 		By("Preserving the origin through an update that omits it")
 		unmarked := seed
@@ -132,16 +132,14 @@ var _ = Describe("Seed RBAC parity", Label(seedLabel, "helm"), Serial, func() {
 				name, err := seedRepositoryName(harness, target)
 				Expect(err).NotTo(HaveOccurred())
 
-				repo, err := harness.GetRepository(name)
 				if role.viewer {
+					repo, err := harness.GetRepository(name)
 					Expect(err).NotTo(HaveOccurred(), "read-only must read the seeded and ordinary Repository alike")
 					spec, err := repo.Spec.AsOciRepoSpec()
-					if err == nil && spec.OciAuth != nil {
-						dockerAuth, err := spec.OciAuth.AsDockerAuth()
-						if err == nil {
-							Expect(dockerAuth.Password).To(Equal(v1beta1.MaskedValuePlaceholder))
-						}
-					}
+					Expect(err).NotTo(HaveOccurred())
+					dockerAuth, err := spec.OciAuth.AsDockerAuth()
+					Expect(err).NotTo(HaveOccurred())
+					Expect(dockerAuth.Password).To(Equal(v1beta1.MaskedValuePlaceholder))
 				}
 
 				rotateErr := rotateSeedNamedCredential(harness, name, "rotated-user", "rotated-password")
@@ -187,9 +185,6 @@ func seedRoleUsers() []seedRole {
 // seedRepositoryName resolves the seed Repository name for a seeded registry,
 // or passes through an ordinary Repository name.
 func seedRepositoryName(h *e2e.Harness, seededRegistryOrName string) (string, error) {
-	if seededRegistryOrName == seedRedHatRegistry {
-		return "installation-registry-redhat-io", nil
-	}
 	seeds, err := installationSeeds(h)
 	if err != nil {
 		return "", err
@@ -241,16 +236,4 @@ func rotateSeedNamedCredential(h *e2e.Harness, name, username, password string) 
 	}
 	repo.Spec = newSpec
 	return replaceSeedRepository(h, *repo)
-}
-
-// replaceSeedRepositoryError replaces the Repository and returns the API error.
-func replaceSeedRepositoryError(h *e2e.Harness, repository v1beta1.Repository) error {
-	resp, err := h.Client.ReplaceRepositoryWithResponse(h.Context, lo.FromPtr(repository.Metadata.Name), repository)
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode() != http.StatusOK {
-		return fmt.Errorf("replace Repository: HTTP %d: %s", resp.StatusCode(), resp.Body)
-	}
-	return nil
 }
