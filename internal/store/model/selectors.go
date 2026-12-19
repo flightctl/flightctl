@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/store/selector"
 )
 
@@ -81,7 +82,8 @@ func (m *Device) MapSelectorName(name selector.SelectorName) []selector.Selector
 
 func (m *Device) ResolveSelector(name selector.SelectorName) (*selector.SelectorField, error) {
 	if name.String() == "status.updateStage" {
-		return nil, fmt.Errorf("status.updateStage is supported only by the device list query")
+		return nil, selector.NewSelectorError(flterrors.ErrFieldSelectorParseFailed,
+			fmt.Errorf("status.updateStage is supported only by the device list query"))
 	}
 	if name.String() == "enrollmentCertificateName" {
 		return &selector.SelectorField{

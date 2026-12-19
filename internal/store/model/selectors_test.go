@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"strings"
@@ -151,6 +152,24 @@ func TestDeviceEnrollmentCertificateNameSelector(t *testing.T) {
 	if !device.ListSelectors().Contains(name) {
 		t.Errorf("ListSelectors() missing %q", name)
 	}
+}
+
+func TestDeviceUpdateStageSelectorOutsideList(t *testing.T) {
+	var device Device
+	field, err := device.ResolveSelector(selector.NewSelectorName("status.updateStage"))
+	require.Nil(t, field)
+	var selectorErr *selector.SelectorError
+	require.ErrorAs(t, err, &selectorErr)
+	require.Contains(t, err.Error(), "status.updateStage is supported only by the device list query")
+
+	resolver, err := selector.NewCompositeSelectorResolver(&device)
+	require.NoError(t, err)
+	fieldSelector, err := selector.NewFieldSelector("status.updateStage=Applying")
+	require.NoError(t, err)
+	_, _, err = fieldSelector.Parse(context.Background(), resolver)
+	require.ErrorAs(t, err, &selectorErr)
+	require.Contains(t, err.Error(), "status.updateStage is supported only by the device list query")
+	require.NotContains(t, err.Error(), "Supported selectors are")
 }
 
 func verifySchema(schemaName string, apischema any, selectors selectorToTypeMap) error {

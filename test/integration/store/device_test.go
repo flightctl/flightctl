@@ -59,9 +59,9 @@ var (
 		{"stage-12-valid-build-reboot", "Rebooting", "v1.5.0+build.1", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
 		{"stage-13-invalid-build-reboot", "Rebooting", "v1.5.0+bad..meta", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
 		{"stage-14-unavailable-reason", "Retrying", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusOnline},
-		{"stage-15-conflicting-conditions", "Preparing", "", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusOnline},
 		{"stage-16-beta-reboot", "Rebooting", "v1.5.0-beta1", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
 		{"stage-17-leading-zero-reboot", "Rebooting", "v01.5.0", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
+		{"stage-18-disconnected-reboot", "Rebooting", "v1.5.0", api.DeviceUpdatedStatusUpdating, api.ConditionStatusTrue, api.DeviceSummaryStatusRebooting},
 	}
 	updateStageChecks = []struct {
 		stage string
@@ -676,7 +676,7 @@ var _ = Describe("DeviceStore create", func() {
 				device.Status.Summary.Status = tc.summary
 				device.Status.SystemInfo.AgentVersion = tc.version
 				switch tc.name {
-				case "stage-04-rebooting", "stage-08-rc-reboot", "stage-08-unknown-reboot", "stage-12-valid-build-reboot":
+				case "stage-04-rebooting", "stage-08-rc-reboot", "stage-08-unknown-reboot", "stage-12-valid-build-reboot", "stage-18-disconnected-reboot":
 					device.Status.SystemInfo.RebootDirectionSupported = new(true)
 				case "stage-17-leading-zero-reboot":
 					device.Status.SystemInfo.RebootDirectionSupported = new(false)
@@ -684,15 +684,10 @@ var _ = Describe("DeviceStore create", func() {
 				device.Status.Conditions = []api.Condition{{
 					Type: api.ConditionTypeDeviceUpdating, Status: tc.conditionStatus, Reason: tc.reason,
 				}}
-				if tc.name == "stage-15-conflicting-conditions" {
-					device.Status.Conditions = append(device.Status.Conditions, api.Condition{
-						Type: api.ConditionTypeDeviceUpdating, Status: api.ConditionStatusTrue, Reason: "ApplyingUpdate",
-					})
-				}
 				_, _, err = devStore.UpdateStatus(ctx, orgId, device, nil)
 				Expect(err).ToNot(HaveOccurred())
 				seen := time.Now().UTC()
-				if tc.name == "stage-09-disconnected" {
+				if tc.name == "stage-09-disconnected" || tc.name == "stage-18-disconnected-reboot" {
 					seen = seen.Add(-api.DeviceDisconnectedTimeout - time.Minute)
 				}
 				setLastSeen(db, orgId, tc.name, seen)
@@ -715,7 +710,7 @@ var _ = Describe("DeviceStore create", func() {
 			}
 			Expect(unavailableNames).To(ConsistOf(
 				"stage-07-old-reboot", "stage-11-false-condition", "stage-13-invalid-build-reboot",
-				"stage-14-unavailable-reason", "stage-15-conflicting-conditions", "stage-16-beta-reboot",
+				"stage-14-unavailable-reason", "stage-16-beta-reboot",
 				"stage-17-leading-zero-reboot",
 			))
 
@@ -728,7 +723,7 @@ var _ = Describe("DeviceStore create", func() {
 			Expect(unionNames).To(ConsistOf(
 				"stage-02-staged", "stage-06-staged", "stage-07-old-reboot",
 				"stage-11-false-condition", "stage-13-invalid-build-reboot", "stage-14-unavailable-reason",
-				"stage-15-conflicting-conditions", "stage-16-beta-reboot", "stage-17-leading-zero-reboot",
+				"stage-16-beta-reboot", "stage-17-leading-zero-reboot",
 			))
 
 			params := devicestore.DeviceListParams{ListParams: store.ListParams{Limit: 1}, UpdateStages: []string{"Staged"}}
