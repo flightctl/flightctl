@@ -161,6 +161,33 @@ func TestGetRepositoryDevicePullAccess(t *testing.T) {
 	}
 }
 
+func TestGetRepositorySeedOriginYAML(t *testing.T) {
+	const marker = "flightctl.io/installation-seed"
+	for _, tc := range []struct {
+		name   string
+		origin *string
+	}{
+		{name: "When getting a seed it should include the registry origin", origin: lo.ToPtr("quay.io")},
+		{name: "When getting an ordinary repository at the same scope it should omit seed origin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := repositoryWithDelivery(t, lo.ToPtr(true))
+			if tc.origin != nil {
+				repo.Metadata.Annotations = &map[string]string{marker: *tc.origin}
+			}
+			output := getRepositoryYAML(t, repo)
+			var result api.Repository
+			require.NoError(t, yaml.Unmarshal([]byte(output), &result))
+			require.Equal(t, repo.Metadata.Annotations, result.Metadata.Annotations)
+			spec, err := result.Spec.AsOciRepoSpec()
+			require.NoError(t, err)
+			auth, err := spec.OciAuth.AsDockerAuth()
+			require.NoError(t, err)
+			require.Equal(t, api.MaskedValuePlaceholder, auth.Password)
+		})
+	}
+}
+
 func TestHandleListBatching(t *testing.T) {
 	tests := []struct {
 		name           string

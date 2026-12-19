@@ -204,3 +204,17 @@ func (mr *MockServiceMockRecorder) ReplaceRepositoryStatusByError(ctx, orgId, na
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReplaceRepositoryStatusByError", reflect.TypeOf((*MockService)(nil).ReplaceRepositoryStatusByError), ctx, orgId, name, repository, err)
 }
+
+// SeedInstallationRegistry mocks base method.
+func (m *MockService) SeedInstallationRegistry(ctx context.Context, orgID uuid.UUID, registry string, auth domain.DockerAuth) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "SeedInstallationRegistry", ctx, orgID, registry, auth)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// SeedInstallationRegistry indicates an expected call of SeedInstallationRegistry.
+func (mr *MockServiceMockRecorder) SeedInstallationRegistry(ctx, orgID, registry, auth any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SeedInstallationRegistry", reflect.TypeOf((*MockService)(nil).SeedInstallationRegistry), ctx, orgID, registry, auth)
+}

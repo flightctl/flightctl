@@ -374,6 +374,7 @@ linters:
             - "!**/internal/remote_access_server/server.go"
             - "!**/internal/periodic_checker/server.go"
             - "!**/internal/imagebuilder_worker/worker.go"
+            - "!**/internal/worker_server/server.go"
             - "!**/test/**"
           deny:
             - pkg: "github.com/flightctl/flightctl/internal/store/organization$"
