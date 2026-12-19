@@ -15,9 +15,11 @@ import (
 	"github.com/samber/lo"
 )
 
-var _ = Describe("Seed RBAC parity", Label(seedLabel, "helm"), Serial, func() {
+var _ = Describe("Seed RBAC parity", Label(seedLabel), Serial, func() {
 	BeforeEach(func() {
-		infra.SkipIfNotK8s("the installation Secret source is a Helm deployment capability")
+		if !infra.IsQuadletEnvironment() {
+			infra.SkipIfNotK8s("the installation Secret source is a Helm deployment capability")
+		}
 	})
 
 	It("keeps the seed origin server-managed", func(ctx SpecContext) {
@@ -30,7 +32,7 @@ var _ = Describe("Seed RBAC parity", Label(seedLabel, "helm"), Serial, func() {
 			endpoint.HostPort: {Username: endpoint.Username, Password: endpoint.Password},
 		})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(updateSeedSource(ctx, source, document)).To(Succeed())
+		Expect(updateInstallationSource(ctx, source, document)).To(Succeed())
 		Expect(configureSeeding(true, []string{endpoint.HostPort})).To(Succeed())
 		seed, err := waitForSeed(ctx, harness, endpoint.HostPort)
 		Expect(err).NotTo(HaveOccurred())
@@ -113,7 +115,7 @@ var _ = Describe("Seed RBAC parity", Label(seedLabel, "helm"), Serial, func() {
 			endpoint.HostPort: {Username: endpoint.Username, Password: endpoint.Password},
 		})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(updateSeedSource(ctx, source, document)).To(Succeed())
+		Expect(updateInstallationSource(ctx, source, document)).To(Succeed())
 		Expect(configureSeeding(true, []string{endpoint.HostPort})).To(Succeed())
 		_, err = waitForSeed(ctx, harness, endpoint.HostPort)
 		Expect(err).NotTo(HaveOccurred())
