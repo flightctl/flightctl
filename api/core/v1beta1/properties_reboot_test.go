@@ -37,3 +37,28 @@ func TestDeviceIsRebooting(t *testing.T) {
 	require.False(t, nilDevice.IsRebooting())
 	require.False(t, (&Device{}).IsRebooting())
 }
+
+func TestDeviceIsConfirmedUpdateReboot(t *testing.T) {
+	tests := []struct {
+		name       string
+		reason     UpdateState
+		capability *bool
+		want       bool
+	}{
+		{"When the agent confirms direction it should recognize forward reboot", UpdateStateRebooting, new(true), true},
+		{"When the agent omits direction it should not guess", UpdateStateRebooting, nil, false},
+		{"When the agent reports no support it should not guess", UpdateStateRebooting, new(false), false},
+		{"When rolling back it should not report forward reboot", UpdateStateRollingBack, new(true), false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			device := &Device{Status: &DeviceStatus{
+				SystemInfo: DeviceSystemInfo{RebootDirectionSupported: tc.capability},
+				Conditions: []Condition{{Type: ConditionTypeDeviceUpdating, Status: ConditionStatusTrue, Reason: string(tc.reason)}},
+			}}
+			require.Equal(t, tc.want, device.IsConfirmedUpdateReboot())
+		})
+	}
+	var device *Device
+	require.False(t, device.IsConfirmedUpdateReboot())
+}
