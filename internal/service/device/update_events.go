@@ -109,23 +109,9 @@ func activeUpdateStage(device *domain.Device) string {
 	if device == nil || device.Status == nil || device.Status.Updated.Status != domain.DeviceUpdatedStatusUpdating {
 		return ""
 	}
-	condition := domain.FindStatusCondition(device.Status.Conditions, domain.ConditionTypeDeviceUpdating)
-	if condition == nil || condition.Status != domain.ConditionStatusTrue {
+	stage := domain.DeviceStage(device.Status)
+	if stage == domain.UpdateStageUnavailable {
 		return ""
 	}
-	switch condition.Reason {
-	case string(domain.UpdateStatePreparing):
-		return "Downloading"
-	case string(domain.UpdateStateReadyToUpdate):
-		return "Staged"
-	case string(domain.UpdateStateApplyingUpdate):
-		return "Applying"
-	case string(domain.UpdateStateRebooting):
-		if device.Status.SystemInfo.RebootDirectionSupported != nil && *device.Status.SystemInfo.RebootDirectionSupported {
-			return "Rebooting"
-		}
-	case string(domain.UpdateStateRollingBack):
-		return "Rolling back"
-	}
-	return ""
+	return stage.Label()
 }
