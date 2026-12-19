@@ -451,7 +451,7 @@ fi
     cp packaging/sosreport/sos/report/plugins/flightctl.py %{buildroot}/usr/share/sosreport
 
     # install observability
-     # Install pre-upgrade helper script to libexec
+     # Install host service helpers to libexec
      mkdir -p %{buildroot}%{_libexecdir}/flightctl
      install -Dpm 0755 deploy/scripts/pre-upgrade-dry-run.sh %{buildroot}%{_libexecdir}/flightctl/pre-upgrade-dry-run.sh
 
@@ -738,8 +738,9 @@ fi
     %attr(0755,root,root) %{_datadir}/flightctl/yaml_helpers.py
     %attr(0755,root,root) %{_datadir}/flightctl/generate-certificates.sh
     %attr(0755,root,root) %{_datadir}/flightctl/generate-encryption-key.sh
+    %attr(0755,root,root) %{_datadir}/flightctl/flightctl-worker/resolve-installation-pull-auth
 
-    # flightctl-services pre upgrade checks
+    # Host service helpers
     %dir %{_libexecdir}/flightctl
     %attr(0755,root,root) %{_libexecdir}/flightctl/pre-upgrade-dry-run.sh
 

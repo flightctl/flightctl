@@ -231,6 +231,42 @@ func TestProcessInstallManifest(t *testing.T) {
 			},
 		},
 		{
+			name: "When rendering the services only the worker should prepare and mount the credential secret",
+			setup: func(t *testing.T, _ string, config *RendererConfig) []InstallAction {
+				var actions []InstallAction
+				for _, action := range servicesManifest(config) {
+					switch filepath.Base(action.Source) {
+					case "flightctl-api.container", "flightctl-worker.container", "resolve-installation-pull-auth":
+						action.Source = filepath.Join(repositoryRoot(t), action.Source)
+						actions = append(actions, action)
+					}
+				}
+				require.Len(t, actions, 3)
+				return actions
+			},
+			verify: func(t *testing.T, config *RendererConfig) {
+				helper, err := os.Stat(filepath.Join(config.ReadOnlyConfigOutputDir, "flightctl-worker", "resolve-installation-pull-auth"))
+				require.NoError(t, err)
+				require.Equal(t, ExecutableFileMode, helper.Mode().Perm())
+
+				api, err := os.ReadFile(filepath.Join(config.QuadletFilesOutputDir, "flightctl-api.container"))
+				require.NoError(t, err)
+				require.NotContains(t, string(api), "installation-pull-auth")
+
+				worker, err := os.ReadFile(filepath.Join(config.QuadletFilesOutputDir, "flightctl-worker.container"))
+				require.NoError(t, err)
+				unit := string(worker)
+				render := "--output-file /etc/flightctl/flightctl-worker/config.yaml"
+				resolve := "ExecStartPre=/usr/share/flightctl/flightctl-worker/resolve-installation-pull-auth"
+				require.Contains(t, unit, render)
+				require.Contains(t, unit, resolve)
+				require.Less(t, strings.Index(unit, render), strings.Index(unit, resolve))
+				require.Contains(t, unit, "Secret=flightctl-installation-pull-auth,type=mount,mode=0600\n")
+				require.Contains(t, unit, "ExecStopPost=/usr/share/flightctl/flightctl-worker/resolve-installation-pull-auth --rm\n")
+				require.NotContains(t, unit, "Volume=/run/flightctl")
+			},
+		},
+		{
 			name: "copy file with executable permissions",
 			setup: func(t *testing.T, sourceDir string, config *RendererConfig) []InstallAction {
 				srcFile := createTempFile(t, sourceDir, "script.sh", "#!/bin/bash\necho hello")

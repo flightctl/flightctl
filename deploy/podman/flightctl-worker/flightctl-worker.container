@@ -13,6 +13,7 @@ AddHost=%H:host-gateway
 Environment=HOME=/root
 Secret=flightctl-postgresql-user-password,type=env,target=DB_PASSWORD
 Secret=flightctl-kv-password,type=env,target=KV_PASSWORD
+Secret=flightctl-installation-pull-auth,type=mount,mode=0600
 Environment=DB_USER=flightctl_app
 Volume=/etc/flightctl/flightctl-worker/config.yaml:/root/.flightctl/config.yaml:ro,z
 Volume=/etc/flightctl/flightctl-worker/registries.conf.d:/etc/containers/registries.conf.d:ro,z
@@ -27,6 +28,8 @@ Restart=always
 RestartSec=30
 
 ExecStartPre=/usr/bin/flightctl-standalone render template --input-file /usr/share/flightctl/flightctl-worker/config.yaml.template --output-file /etc/flightctl/flightctl-worker/config.yaml
+ExecStartPre=/usr/share/flightctl/flightctl-worker/resolve-installation-pull-auth
+ExecStopPost=/usr/share/flightctl/flightctl-worker/resolve-installation-pull-auth --rm
 
 [Install]
 WantedBy=flightctl.target
