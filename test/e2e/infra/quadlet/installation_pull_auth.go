@@ -4,6 +4,8 @@ package quadlet
 import (
 	"context"
 	"fmt"
+
+	"github.com/flightctl/flightctl/test/e2e/infra"
 )
 
 // installationAuthHostPath is the rootful auth file the installation pull-auth
@@ -13,7 +15,8 @@ import (
 const installationAuthHostPath = "/run/containers/0/auth.json"
 
 // installationAuthSecret is the filtered Podman secret the helper mounts into the worker.
-const installationAuthSecret = "flightctl-installation-pull-auth"
+// The secret name is shared with the infra package constant.
+const installationAuthSecret = infra.InstallationPullAuthSecret
 
 // SetInstallationPullAuth writes the rootful auth document consumed by the
 // Quadlet installation pull-auth helper.

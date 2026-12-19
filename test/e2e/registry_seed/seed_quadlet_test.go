@@ -13,7 +13,7 @@ import (
 
 const (
 	// seedMountPath is the worker-container mount of the filtered pull-auth secret.
-	seedMountPath = "/run/secrets/flightctl-installation-pull-auth"
+	seedMountPath = infra.InstallationPullAuthMountPath
 	// seedUnavailableRegistry is allowlisted without a host credential.
 	seedUnavailableRegistry = "unavailable.example.com"
 )

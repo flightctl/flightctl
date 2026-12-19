@@ -3,6 +3,15 @@ package infra
 
 import "context"
 
+// InstallationPullAuthSecret is the name of the Podman secret the Quadlet
+// installation pull-auth helper creates and the worker mounts read-only.
+// Keep in sync with cmd/flightctl-standalone/resolve_installation_pull_auth.go.
+const InstallationPullAuthSecret = "flightctl-installation-pull-auth"
+
+// InstallationPullAuthMountPath is the container-internal mount of the
+// installation pull-auth secret.
+const InstallationPullAuthMountPath = "/run/secrets/" + InstallationPullAuthSecret
+
 // InstallationPullAuthProvider writes the rootful host credentials consumed by
 // the Quadlet installation pull-auth helper. Only the Quadlet provider
 // implements it; tests type-assert InfraProvider and skip when unavailable.
