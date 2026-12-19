@@ -15,7 +15,6 @@ import (
 	"reflect"
 	"regexp"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -586,11 +585,12 @@ func (cfg *Config) Complete() error {
 // remote-access share one hostname on distinct hardcoded ports), the port always becomes the
 // remote-access gRPC port (7444).
 //
-// When the hostname has the agent-api prefix (Kubernetes Route/Gateway deployments), it's
-// swapped for agent-remote-access and the port is left as-is, since both hostnames are routed
-// purely by hostname/SNI through the very same external listener/port — except in nodePort
-// mode, where the enrollment port is the well-known agent NodePort (7443) and
-// flightctl-remote-access-agent is a distinct NodePort service on 7444.
+// When the hostname has the agent-api prefix, either as its first label or followed by a hyphen
+// in a single-level hostname (Kubernetes Route/Gateway deployments), it's swapped for
+// agent-remote-access and the port is left as-is, since both hostnames are routed purely by
+// hostname/SNI through the very same external listener/port — except in nodePort mode, where
+// the enrollment port is the well-known agent NodePort (7443) and flightctl-remote-access-agent
+// is a distinct NodePort service on 7444.
 func deriveRemoteAccessServer(enrollmentServer string) (string, error) {
 	const nodePortAgentPort = "7443"
 	const remoteAccessAgentPort = "7444"
@@ -601,13 +601,12 @@ func deriveRemoteAccessServer(enrollmentServer string) (string, error) {
 	}
 	u.Path = ""
 
-	hostname := u.Hostname()
-	if !strings.HasPrefix(hostname, "agent-api.") {
+	hostname, derived := util.ReplaceHostnamePrefix(u.Hostname(), "agent-api", "agent-remote-access")
+	if !derived {
 		u.Host = net.JoinHostPort(hostname, remoteAccessAgentPort)
 		return u.String(), nil
 	}
 
-	hostname = "agent-remote-access." + strings.TrimPrefix(hostname, "agent-api.")
 	port := u.Port()
 	if port == nodePortAgentPort {
 		port = remoteAccessAgentPort

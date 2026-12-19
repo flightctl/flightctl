@@ -1,3 +1,5 @@
+{{- /* This ConfigMap always renders, so it is where the hostname values are validated. */}}
+{{- include "flightctl.validateHostnames" . }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -41,7 +43,7 @@ data:
             maxLines: {{ .Values.api.deviceLogs.maxLines | default 1000 }}
             maxSessionsPerDevice: {{ .Values.api.deviceLogs.maxSessionsPerDevice | default 2 }}
         {{- if and (eq (include "flightctl.getServiceExposeMethod" .) "nodePort") (not .Values.global.apiUrl) }}
-        baseUrl: https://api.{{ include "flightctl.getBaseDomain" . }}:{{ .Values.dev.nodePorts.api }}/
+        baseUrl: https://{{ include "flightctl.getHostname" (dict "root" . "component" "api") }}:{{ .Values.dev.nodePorts.api }}/
         {{- else }}
         baseUrl: {{ include "flightctl.getApiUrl" . }}/
         {{- end }}

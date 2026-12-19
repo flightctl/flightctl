@@ -14,7 +14,7 @@ metadata:
   name: flightctl-api
   namespace: {{ .Release.Namespace }}
 spec:
-  host: api.{{ include "flightctl.getBaseDomain" . }}
+  host: {{ include "flightctl.getHostname" (dict "root" . "component" "api") }}
   port:
     targetPort: 3443
   tls:

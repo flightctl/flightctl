@@ -836,9 +836,34 @@ func TestDeriveRemoteAccessService(t *testing.T) {
 			wantServer:  "https://remote-access.example.com",
 		},
 		{
+			name:        "When main service uses a single-level api hostname it should replace the api prefix",
+			mainService: client.Service{Server: "https://api-rhem.example.com"},
+			wantServer:  "https://remote-access-rhem.example.com",
+		},
+		{
 			name:        "When main service is in nodePort mode port 3443 it should use port 3444",
 			mainService: client.Service{Server: "https://myhost:3443"},
 			wantServer:  "https://myhost:3444",
+		},
+		{
+			name:        "When the main service hostname only starts with the api characters it should use the gateway path",
+			mainService: client.Service{Server: "https://apiserver.example.com"},
+			wantServer:  "https://apiserver.example.com/_/remote-access",
+		},
+		{
+			name:        "When the api host serves a base path it should keep the host and use the service path",
+			mainService: client.Service{Server: "https://api.example.com/_/flightctl"},
+			wantServer:  "https://api.example.com/_/remote-access",
+		},
+		{
+			name:        "When a single-level api host serves a base path it should keep the host and use the service path",
+			mainService: client.Service{Server: "https://api-rhem.example.com/_/flightctl"},
+			wantServer:  "https://api-rhem.example.com/_/remote-access",
+		},
+		{
+			name:        "When the api host has a trailing slash it should still replace the api prefix",
+			mainService: client.Service{Server: "https://api.example.com/"},
+			wantServer:  "https://remote-access.example.com",
 		},
 		{
 			name:        "When main service uses an unknown port it should use the gateway path",
@@ -880,6 +905,83 @@ func TestDeriveRemoteAccessService(t *testing.T) {
 			assert.Equal(t, tt.mainService.CertificateAuthority, got.CertificateAuthority)
 			assert.Equal(t, tt.mainService.CertificateAuthorityData, got.CertificateAuthorityData)
 			assert.Equal(t, tt.mainService.InsecureSkipVerify, got.InsecureSkipVerify)
+		})
+	}
+}
+
+func TestDeriveImageBuilderService(t *testing.T) {
+	tests := []struct {
+		name        string
+		mainService client.Service
+		wantServer  string
+		wantErr     bool
+	}{
+		{
+			name:        "When main service is in route mode it should replace the api prefix with imagebuilder-api",
+			mainService: client.Service{Server: "https://api.example.com"},
+			wantServer:  "https://imagebuilder-api.example.com",
+		},
+		{
+			name:        "When main service is in route mode with standard port 443 it should replace the api prefix",
+			mainService: client.Service{Server: "https://api.example.com:443"},
+			wantServer:  "https://imagebuilder-api.example.com",
+		},
+		{
+			name:        "When main service uses a single-level api hostname it should replace the api prefix",
+			mainService: client.Service{Server: "https://api-rhem.example.com"},
+			wantServer:  "https://imagebuilder-api-rhem.example.com",
+		},
+		{
+			name:        "When main service is in nodePort mode port 3443 it should use port 8445",
+			mainService: client.Service{Server: "https://myhost:3443"},
+			wantServer:  "https://myhost:8445",
+		},
+		{
+			name:        "When main service uses an unknown port it should use the gateway path",
+			mainService: client.Service{Server: "https://myhost:8443"},
+			wantServer:  "https://myhost:8443/_/imagebuilder",
+		},
+		{
+			name:        "When main service has no api prefix it should use the gateway path",
+			mainService: client.Service{Server: "https://flightctl.example.com"},
+			wantServer:  "https://flightctl.example.com/_/imagebuilder",
+		},
+		{
+			name:        "When the main service hostname only starts with the api characters it should use the gateway path",
+			mainService: client.Service{Server: "https://apiserver.example.com"},
+			wantServer:  "https://apiserver.example.com/_/imagebuilder",
+		},
+		{
+			name:        "When the api host serves a base path it should keep the host and use the service path",
+			mainService: client.Service{Server: "https://api.example.com/_/flightctl"},
+			wantServer:  "https://api.example.com/_/imagebuilder",
+		},
+		{
+			name:        "When a single-level api host serves a base path it should keep the host and use the service path",
+			mainService: client.Service{Server: "https://api-rhem.example.com/_/flightctl"},
+			wantServer:  "https://api-rhem.example.com/_/imagebuilder",
+		},
+		{
+			name:        "When the api host has a trailing slash it should still replace the api prefix",
+			mainService: client.Service{Server: "https://api.example.com/"},
+			wantServer:  "https://imagebuilder-api.example.com",
+		},
+		{
+			name:        "When main service URL is invalid it should return an error",
+			mainService: client.Service{Server: "://bad-url"},
+			wantErr:     true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := deriveImageBuilderService(tt.mainService)
+			if tt.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			assert.Equal(t, tt.wantServer, got.Server)
 		})
 	}
 }
