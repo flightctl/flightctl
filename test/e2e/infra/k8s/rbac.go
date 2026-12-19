@@ -330,6 +330,65 @@ func (p *RBACProvider) GetClient() kubernetes.Interface {
 	return p.client
 }
 
+// GetRolePolicyRules reads a role's policy rules.
+func (p *RBACProvider) GetRolePolicyRules(ctx context.Context, namespace, name string) ([]infra.RolePolicyRule, error) {
+	if ctx == nil {
+		return nil, errors.New("context cannot be nil")
+	}
+	if namespace == "" {
+		return nil, errors.New("namespace cannot be empty")
+	}
+	if name == "" {
+		return nil, errors.New("role name cannot be empty")
+	}
+	role, err := p.client.RbacV1().Roles(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get role %s/%s: %w", namespace, name, err)
+	}
+	rules := make([]infra.RolePolicyRule, 0, len(role.Rules))
+	for _, rule := range role.Rules {
+		rules = append(rules, infra.RolePolicyRule{
+			APIGroups:     rule.APIGroups,
+			Resources:     rule.Resources,
+			Verbs:         rule.Verbs,
+			ResourceNames: rule.ResourceNames,
+		})
+	}
+	return rules, nil
+}
+
+// ListRoleBindings lists the role bindings in a namespace.
+func (p *RBACProvider) ListRoleBindings(ctx context.Context, namespace string) ([]infra.RoleBindingInfo, error) {
+	if ctx == nil {
+		return nil, errors.New("context cannot be nil")
+	}
+	if namespace == "" {
+		return nil, errors.New("namespace cannot be empty")
+	}
+	list, err := p.client.RbacV1().RoleBindings(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list role bindings in namespace %s: %w", namespace, err)
+	}
+	bindings := make([]infra.RoleBindingInfo, 0, len(list.Items))
+	for _, rb := range list.Items {
+		info := infra.RoleBindingInfo{
+			Name:      rb.Name,
+			Namespace: rb.Namespace,
+			RoleName:  rb.RoleRef.Name,
+			Subjects:  make([]infra.RoleBindingSubject, 0, len(rb.Subjects)),
+		}
+		for _, subject := range rb.Subjects {
+			info.Subjects = append(info.Subjects, infra.RoleBindingSubject{
+				Kind:      subject.Kind,
+				Name:      subject.Name,
+				Namespace: subject.Namespace,
+			})
+		}
+		bindings = append(bindings, info)
+	}
+	return bindings, nil
+}
+
 // buildRole converts RoleSpec to rbacv1.Role.
 func (p *RBACProvider) buildRole(spec *infra.RoleSpec) *rbacv1.Role {
 	return &rbacv1.Role{
@@ -351,9 +410,15 @@ func (p *RBACProvider) buildClusterRole(spec *infra.RoleSpec) *rbacv1.ClusterRol
 	}
 }
 
-// buildRoleBinding converts RoleBindingSpec to rbacv1.RoleBinding (namespaced Role only; use AddUserToOrg for view/ClusterRole).
+// buildRoleBinding converts RoleBindingSpec to rbacv1.RoleBinding (Role by default;
+// set RoleKind to "ClusterRole" to reference a cluster-scoped role from a
+// namespaced binding, as AddUserToOrg does for project visibility).
 func (p *RBACProvider) buildRoleBinding(spec *infra.RoleBindingSpec) *rbacv1.RoleBinding {
 	subject := p.buildSubject(spec)
+	roleKind := spec.RoleKind
+	if roleKind == "" {
+		roleKind = "Role"
+	}
 	return &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      spec.Name,
@@ -361,7 +426,7 @@ func (p *RBACProvider) buildRoleBinding(spec *infra.RoleBindingSpec) *rbacv1.Rol
 		},
 		RoleRef: rbacv1.RoleRef{
 			APIGroup: rbacAPIGroup,
-			Kind:     "Role",
+			Kind:     roleKind,
 			Name:     spec.RoleName,
 		},
 		Subjects: []rbacv1.Subject{subject},
