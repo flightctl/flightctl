@@ -53,12 +53,14 @@ stated reason there:
   OpenShift project identity path — with `auth.type=k8s` the identity
   provider only reports the default organization, so organizations are
   never created through the org-created event.
-- **Role parity** (`seed_rbac_test.go`) requires the operator/viewer user
-  identities that the multi-organization suite provisions (OpenShift:
-  `operator`/`viewer`; Quadlet: `multiorg-operator`/`multiorg-viewer`).
+- **Role parity** (`seed_rbac_test.go`) requires operator/viewer user identities
+  (OpenShift: `operator`/`viewer` via an htpasswd IdP; Quadlet:
+  `multiorg-operator`/`multiorg-viewer`, provisioned automatically by the
+  e2e startup script into the PAM issuer with the matching role groups).
 
-Run these on an OpenShift or Quadlet deployment prepared accordingly (see
-the [multiorg suite](../multiorg/) for the user requirements).
+Run these on an OpenShift deployment with the test users in its identity
+provider (see the [multiorg suite](../multiorg/) for the conventions); on
+Quadlet the startup script provisions the users automatically.
 
 Run the specs one at a time on constrained hosts; the suite is `Serial` and
 a full pass starts two agent VMs with nested KVM in the launcher spec.

@@ -317,9 +317,43 @@ function setup_pam_admin_user() {
   groups=$(run_on_quadlet sudo podman exec flightctl-pam-issuer groups "${pam_user}" 2>/dev/null || echo "")
   if echo "$groups" | grep -q "flightctl-admin"; then
     echo "PAM admin user '${pam_user}' is ready (groups: ${groups})"
+  else
+    echo "Warning: User '${pam_user}' may not have flightctl-admin role" >&2
+  fi
+
+  # Provision the built-in role identities the multi-organization and RBAC
+  # parity suites use on Quadlet deployments. PAM groups map directly to
+  # flightctl roles, so group membership grants the role.
+  setup_pam_role_user multiorg-operator flightctl-operator
+  setup_pam_role_user multiorg-viewer flightctl-viewer
+
+  return 0
+}
+
+function setup_pam_role_user() {
+  local pam_user="$1"
+  local pam_group="$2"
+  # The multi-organization suite convention is password == username.
+  local pam_pass="$pam_user"
+
+  echo "Setting up PAM role user '${pam_user}' (group: ${pam_group})..."
+  run_on_quadlet sudo podman exec -i flightctl-pam-issuer groupadd "${pam_group}" 2>/dev/null || true
+  if ! run_on_quadlet sudo podman exec flightctl-pam-issuer id "${pam_user}" &>/dev/null; then
+    run_on_quadlet sudo podman exec flightctl-pam-issuer adduser "${pam_user}" 2>/dev/null || true
+  fi
+  if ! run_on_quadlet sudo podman exec -i flightctl-pam-issuer sh -c "echo '${pam_user}:${pam_pass}' | chpasswd"; then
+    echo "Warning: failed to set password for '${pam_user}' in PAM issuer" >&2
+    return 1
+  fi
+  run_on_quadlet sudo podman exec -i flightctl-pam-issuer usermod -aG "${pam_group}" "${pam_user}" 2>/dev/null || true
+
+  local groups
+  groups=$(run_on_quadlet sudo podman exec flightctl-pam-issuer groups "${pam_user}" 2>/dev/null || echo "")
+  if echo "${groups}" | grep -q "${pam_group}"; then
+    echo "PAM role user '${pam_user}' is ready (groups: ${groups})"
     return 0
   fi
-  echo "Warning: User '${pam_user}' may not have flightctl-admin role" >&2
+  echo "Warning: User '${pam_user}' may not have '${pam_group}' role" >&2
   return 1
 }
 
