@@ -33,6 +33,9 @@ func (h *Harness) GetDeviceEventsWithContext(ctx context.Context, deviceName str
 	if err != nil {
 		return nil, err
 	}
+	if resp == nil {
+		return nil, fmt.Errorf("device events response is nil")
+	}
 	if resp.JSON200 == nil {
 		return nil, fmt.Errorf("unexpected response: %d", resp.StatusCode())
 	}

@@ -431,7 +431,7 @@ func assertRenderedVersionStays(ctx context.Context, h *e2e.Harness, deviceID st
 		device, err := h.GetDeviceWithContext(readCtx, deviceID)
 		cancel()
 		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) && readTimeout < windowReadTimeout && ctx.Err() == nil {
+			if errors.Is(err, context.DeadlineExceeded) && time.Until(deadline) <= 0 && ctx.Err() == nil {
 				return nil // the observation window expired mid-read
 			}
 			return fmt.Errorf("read device %s: %w", deviceID, err)

@@ -344,7 +344,7 @@ func countRepositoryChangeEvents(ctx context.Context, h *e2e.Harness, deviceID s
 	count := 0
 	for _, event := range events {
 		if event.Details == nil {
-			continue
+			return 0, fmt.Errorf("dependency-change event %s has no details", lo.FromPtr(event.Metadata.Name))
 		}
 		details, err := event.Details.AsDependencyChangeDetectedDetails()
 		if err != nil {
