@@ -554,6 +554,31 @@ func TestReplaceDeviceStatusStaleStatusVersion(t *testing.T) {
 	assert.NotEqual(t, "quay.io/example/os:rejected", got.Status.Os.Image)
 }
 
+func TestReplaceDeviceStatusKeepsConcurrentEnrollmentOutcome(t *testing.T) {
+	st, _, svc := newTestHandler()
+	ctx := context.Background()
+	orgID := uuid.New()
+	condition := pendingEnrollmentHookCondition(time.Now().UTC())
+	seedEnrollmentHookDevice(t, st, orgID, &condition, nil, 200)
+	outcome := &domain.EnrollmentHookOutcome{Status: domain.EnrollmentHookOutcomeStatusSucceeded, ObservedAt: time.Now().UTC()}
+
+	st.device.beforeMutate = func(int) {
+		stored := st.device.devices["foo"]
+		stored.Status.EnrollmentHooks.Outcome = outcome
+		stored.Status.AgentStatusVersion = lo.ToPtr(int64(201))
+		cond := domain.FindStatusCondition(stored.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
+		cond.Status = domain.ConditionStatusTrue
+		cond.Reason = domain.EnrollmentHooksReasonSucceeded
+	}
+
+	_, status := svc.ReplaceDeviceStatus(ctx, orgID, "foo", enrollmentHookStatusWrite(nil, lo.ToPtr(int64(202))), true)
+	require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+	stored, err := st.device.Get(ctx, orgID, "foo")
+	require.NoError(t, err)
+	assert.Equal(t, outcome, stored.Status.EnrollmentHooks.Outcome)
+	assert.Equal(t, lo.ToPtr(int64(202)), stored.Status.AgentStatusVersion)
+}
+
 func TestReplaceDeviceStatusLegacyWritePreservesVersion(t *testing.T) {
 	st, _, svc := newTestHandler()
 	ctx := context.Background()
@@ -694,6 +719,21 @@ func TestPatchDeviceStatusEnrollmentHookOutcomeRejectsArbitraryModification(t *t
 	assert.Equal(t, domain.EnrollmentHooksReasonPending, found.Reason)
 	require.NotNil(t, got.Status.EnrollmentHooks)
 	assert.Nil(t, got.Status.EnrollmentHooks.Outcome, "a rejected patch should not record an outcome")
+}
+
+func TestPatchDeviceStatusKeepsStatusVersion(t *testing.T) {
+	st, _, svc := newTestHandler()
+	ctx := context.Background()
+	orgID := uuid.New()
+	condition := pendingEnrollmentHookCondition(time.Now().UTC())
+	seedEnrollmentHookDevice(t, st, orgID, &condition, nil, 200)
+
+	patch := domain.PatchRequest{{Op: domain.PatchOpRemove, Path: "/status/agentStatusVersion"}}
+	_, status := svc.PatchDeviceStatus(ctx, orgID, "foo", patch, true)
+	require.Equal(t, int32(http.StatusBadRequest), status.Code)
+	stored, err := st.device.Get(ctx, orgID, "foo")
+	require.NoError(t, err)
+	assert.Equal(t, lo.ToPtr(int64(200)), stored.Status.AgentStatusVersion)
 }
 
 func TestPatchDeviceStatusRejectsReportSequence(t *testing.T) {

@@ -385,13 +385,19 @@ func KeepDBDeviceStatus(device, dbDevice *domain.Device) {
 		device.Status.Summary.Info = dbDevice.Status.Summary.Info
 	}
 
+	KeepDBEnrollmentStatus(device.Status, dbDevice.Status)
+}
+
+// KeepDBEnrollmentStatus merges enrollment status with the latest stored projections.
+func KeepDBEnrollmentStatus(status, stored *domain.DeviceStatus) {
+
 	// Keep the server-owned enrollment hook snapshot and merge the agent-owned
 	// outcome, so a write that omits the hooks status retains the stored one.
-	device.Status.EnrollmentHooks = mergeEnrollmentHooksStatus(device.Status.EnrollmentHooks, dbDevice.Status.EnrollmentHooks)
+	status.EnrollmentHooks = mergeEnrollmentHooksStatus(status.EnrollmentHooks, stored.EnrollmentHooks)
 
 	// Preserve the server-owned enrollment credential projection, including its
 	// absence for devices that predate the projection; the agent never reports it.
-	device.Status.EnrollmentCredential = dbDevice.Status.EnrollmentCredential
+	status.EnrollmentCredential = stored.EnrollmentCredential
 }
 
 func mergeEnrollmentHooksStatus(incoming, stored *domain.DeviceEnrollmentHooksStatus) *domain.DeviceEnrollmentHooksStatus {

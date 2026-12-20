@@ -308,6 +308,8 @@ func (m *StatusManager) update(ctx context.Context, allowLegacy bool) error {
 	m.device.Status.AgentStatusVersion = nil
 	if version > 0 {
 		m.device.Status.AgentStatusVersion = &version
+	} else if st.EnrollmentHooks != nil && m.device.Status.EnrollmentHooks != nil {
+		m.device.Status.EnrollmentHooks.Outcome = st.EnrollmentHooks.Outcome
 	}
 	return nil
 }
@@ -328,17 +330,7 @@ func (m *StatusManager) pushStatus(ctx context.Context, device v1beta1.Device, a
 	for {
 		version, err := m.versionState.Next(ctx, m.readStoredStatusVersion)
 		if errors.Is(err, client.ErrStatusContractUnsupported) {
-			if !allowLegacy {
-				return device, 0, err
-			}
-			m.log.Warnf("Status contract is unsupported by the server; writing status without an agent status version or firmware")
-			m.omitFirmware = true
-			status := *device.Status
-			status.AgentStatusVersion = nil
-			status.Firmware = nil
-			device.Status = &status
-			(*attempts)++
-			return device, 0, m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
+			break
 		}
 		if err != nil {
 			return device, 0, fmt.Errorf("reserve agent status version: %w", err)
@@ -359,11 +351,39 @@ func (m *StatusManager) pushStatus(ctx context.Context, device v1beta1.Device, a
 			}
 			return device, version, nil
 		}
-		if !errors.Is(err, client.ErrStaleStatusVersion) || *attempts >= maxStatusPushAttempts {
+		if *attempts >= maxStatusPushAttempts {
+			return device, 0, err
+		}
+		if errors.Is(err, client.ErrStatusWriteBadRequest) {
+			// An older server can reject fields it does not recognize after a rollback.
+			// Only fall back if the status read confirms the contract is unavailable.
+			if _, readErr := m.readStoredStatusVersion(ctx); errors.Is(readErr, client.ErrStatusContractUnsupported) {
+				m.versionState.ForceReserve()
+				break
+			}
+		}
+		if !errors.Is(err, client.ErrStaleStatusVersion) {
 			return device, 0, err
 		}
 		m.versionState.ForceReserve()
 	}
+
+	if !allowLegacy {
+		return device, 0, client.ErrStatusContractUnsupported
+	}
+	m.log.Warn("Status contract is unsupported by the server; writing legacy status")
+	m.omitFirmware = true
+	status := *device.Status
+	status.AgentStatusVersion = nil
+	status.Firmware = nil
+	if status.EnrollmentHooks != nil {
+		hooks := *status.EnrollmentHooks
+		hooks.Outcome = nil
+		status.EnrollmentHooks = &hooks
+	}
+	device.Status = &status
+	(*attempts)++
+	return device, 0, m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
 }
 
 // readStoredStatusVersion reads the last accepted status version. The status
