@@ -106,6 +106,10 @@ type Manager interface {
 	// GetDesired returns the desired rendered device from the management API.
 	// A non-nil device with requeue=true is blocked by both update policies.
 	GetDesired(ctx context.Context) (*v1beta1.Device, bool, error)
+	// SetHeld marks a desired rendered version as held by an in-progress phase.
+	// Held versions bypass requeue backoff and do not consume retry attempts;
+	// a newer version supersedes a held version.
+	SetHeld(version string, held bool) error
 	// CheckPolicy validates the update policy is ready to process.
 	CheckPolicy(ctx context.Context, policyType policy.Type, version string) error
 	// SetClient sets the management client for fetching specs.
@@ -125,6 +129,8 @@ type PriorityQueue interface {
 	SetFailed(version int64, specHash string)
 	// IsFailed returns true if the version or spec hash is marked as failed.
 	IsFailed(version int64, specHash string) bool
+	// SetHeld marks a version as held by an in-progress phase.
+	SetHeld(version int64, held bool)
 	// CheckPolicy validates the update policy is ready to process.
 	CheckPolicy(ctx context.Context, policyType policy.Type, version string) error
 }

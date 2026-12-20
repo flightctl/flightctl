@@ -10,7 +10,11 @@
         "AmbiguousArtifact",
         "FirmwareNotSupported",
         "EvidenceUnavailable",
-        "AttemptStateUnavailable"
+        "AttemptStateUnavailable",
+        "ArtifactUnavailable",
+        "SourceRejected",
+        "ResourceLimitExceeded",
+        "ArtifactDigestMismatch"
       ]
     },
     "component": {
@@ -20,6 +24,9 @@
     "message": {
       "type": "string",
       "pattern": "^in-band downgrade is unsupported: installed [0-9]+\\.[0-9]+\\.[0-9]+, maximum allowed [0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "limit": {
+      "const": "maxScratchBytes"
     }
   },
   "required": [

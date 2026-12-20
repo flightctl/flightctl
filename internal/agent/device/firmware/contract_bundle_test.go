@@ -13,7 +13,6 @@ import (
 
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
-	"github.com/flightctl/flightctl/pkg/executer"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/test/util/firmwarecatalog"
 	"github.com/stretchr/testify/require"
@@ -209,7 +208,7 @@ func TestContractBundleRunsThroughTheBoundedRunner(t *testing.T) {
 	store := phaseRecordStore{dir: cache.firmware, attemptID: attempt}
 	require.NoError(t, store.save(phaseRecord{AttemptID: attempt, Checkpoint: prepare.Checkpoint}))
 	runner := phaseRunner{
-		approval: newPhaseBoundaryApproval(t, dataDir, rw, b.binding), retention: retention, executor: &executer.LinuxPhaseExecutor{},
+		approval: newPhaseBoundaryApproval(t, dataDir, rw, b.binding), retention: retention, executor: linuxPhaseExecutor{},
 		launcherPath: stagePhaseLauncher(t), selfContainedCheckpoints: true,
 	}
 	invocation := phaseInvocation{binding: b.binding, pin: pin, request: prepare, targets: contractTargets, attempts: 1, dispatchCeiling: 4}

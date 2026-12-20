@@ -3,6 +3,7 @@ package executer
 import (
 	"bytes"
 	"errors"
+	"net/netip"
 	"os"
 	"time"
 
@@ -16,6 +17,9 @@ var (
 	ErrPhaseOutputLimit = errors.New("firmware phase output exceeds its limit")
 	// ErrPhaseCleanup means the runner cannot prove that the execution scope is empty.
 	ErrPhaseCleanup = errors.New("firmware phase cleanup could not be proven")
+	// ErrPhaseTerminal means the phase unit finished with a non-success result,
+	// so the exit outcome is known but no result payload was produced.
+	ErrPhaseTerminal = errors.New("firmware phase terminated unsuccessfully")
 )
 
 // PhaseExecLimits bounds a helper invocation and its teardown.
@@ -46,14 +50,28 @@ const DefaultPhaseLauncherPath = "/usr/libexec/flightctl/phase-launcher"
 // static host executable staged into the root; it proves namespaces and then
 // replaces itself with the updater under the same systemd invocation.
 type PhaseExecSpec struct {
-	RootDir        string
-	Entrypoint     string
-	Args           []string
-	WritableWork   bool
-	SourceFD       *os.File
-	LauncherPath   string
+	RootDir      string
+	Entrypoint   string
+	Args         []string
+	WritableWork bool
+	SourceFD     *os.File
+	Acquisition  *PhaseAcquisitionSpec
+	LauncherPath string
+	// LauncherDigest pins the qualified launcher bytes staged for any dispatch,
+	// including selection. An empty value keeps the generic staging checks.
+	LauncherDigest string
 	HostNamespaces PhaseNamespaceIdentity
 	Limits         PhaseExecLimits
+}
+
+// PhaseAcquisitionSpec supplies the confined workspace and network for one call.
+type PhaseAcquisitionSpec struct {
+	AttemptID     string
+	WorkspaceRoot string
+	Destinations  []netip.AddrPort
+	// LauncherDigest pins the qualified launcher bytes staged for this
+	// acquisition dispatch. An empty value keeps the generic staging checks.
+	LauncherDigest string
 }
 
 // PhaseExecOutput contains independently bounded result and diagnostic bytes.

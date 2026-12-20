@@ -109,6 +109,13 @@
         "selectionInputDigest": {
           "type": "string",
           "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "acquisitionSelection": {
+          "const": true
+        },
+        "sourceIdentityDigest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
         }
       },
       "required": [
@@ -126,7 +133,18 @@
         "intentDigest",
         "schemas",
         "grantDigest"
-      ]
+      ],
+      "dependentRequired": {
+        "acquisitionSelection": [
+          "selectionInputDigest"
+        ],
+        "sourceIdentityDigest": [
+          "selectionInputDigest",
+          "checkpointDigest",
+          "checkpointFormat",
+          "checkpointRevision"
+        ]
+      }
     },
     "config": {
       "type": "string",

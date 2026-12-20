@@ -18,6 +18,7 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	"github.com/flightctl/flightctl/internal/agent/device/status"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
+	"github.com/flightctl/flightctl/pkg/log"
 )
 
 type ReadinessState uint8
@@ -47,12 +48,20 @@ type ReadinessManager struct {
 	sequencePath    string
 	recoverSequence func(context.Context, Readiness) (int64, error)
 	statusMu        sync.Mutex
+	acquisition     *acquisitionHostCheck
+	log             *log.PrefixLogger
 }
 
 // NewReadinessManager starts with no production-qualified platform profiles.
-func NewReadinessManager(readHost func(context.Context) (systeminfo.FirmwareHostInfo, error), rw fileio.ReadWriter, dataDir string) *ReadinessManager {
+func NewReadinessManager(readHost func(context.Context) (systeminfo.FirmwareHostInfo, error), rw fileio.ReadWriter, dataDir string, logger *log.PrefixLogger) *ReadinessManager {
 	return &ReadinessManager{readHost: readHost, arch: runtime.GOARCH, rw: rw,
-		sequencePath: filepath.Join(dataDir, "firmware", "report-sequence")}
+		sequencePath: filepath.Join(dataDir, "firmware", "report-sequence"), log: logger}
+}
+
+func (m *ReadinessManager) warnf(format string, args ...any) {
+	if m.log != nil {
+		m.log.Warnf(format, args...)
+	}
 }
 
 // ConfigureReportRecovery connects the exporter to the enrolled device's status endpoint.
@@ -73,6 +82,11 @@ func (m *ReadinessManager) Assess(ctx context.Context) Readiness {
 	}
 	if err != nil || host.BootID == "" || host.Carrier == "" || host.SKU == "" ||
 		host.OSID == "" || host.OSVersion == "" || host.KernelRelease == "" || host.FirmwareBuild == "" {
+		return result
+	}
+	if acquisition := m.assessAcquisition(ctx, host); acquisition != nil {
+		result.State, result.Reason = ReadinessUnsupported, "FirmwareLifecycleUnavailable"
+		result.Support = acquisition.support()
 		return result
 	}
 	var evidence qualificationEvidence
