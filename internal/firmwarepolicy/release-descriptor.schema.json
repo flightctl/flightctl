@@ -9,6 +9,7 @@
     },
     "protocol": true,
     "acquisitionContinuation": { "type": "boolean" },
+    "authenticationContinuation": { "type": "boolean" },
 
     "schemas": {
       "$ref": "#/definitions/SchemaBundle"

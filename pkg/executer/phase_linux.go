@@ -173,6 +173,9 @@ func validatePhaseSpec(spec PhaseExecSpec) error {
 			return err
 		}
 	}
+	if err := validateAuthConflicts(spec); err != nil {
+		return err
+	}
 	return validatePhaseSource(spec.SourceFD)
 }
 
@@ -302,6 +305,9 @@ func (j *PhaseJob) properties() []systemd.Property {
 	} else {
 		props = append(props, j.acquisitionProperties()...)
 	}
+	if spec.Auth != nil {
+		props = append(props, j.authProperties()...)
+	}
 	if j.source != nil {
 		props = append(props, phaseProperty("StandardInputFileDescriptor", dbus.UnixFD(j.source.Fd())))
 	} else {
@@ -336,6 +342,44 @@ func (j *PhaseJob) acquisitionProperties() []systemd.Property {
 		phaseProperty("BindPaths", []bindMount{{Source: j.workspace, Destination: "/work"}}),
 		phaseProperty("ReadWritePaths", []string{"/work"}),
 	}
+}
+
+func (j *PhaseJob) authProperties() []systemd.Property {
+	root := j.spec.Auth.AuthInputRoot
+	type bindMount struct {
+		Source, Destination string
+		IgnoreMissing       bool
+		Flags               uint64
+	}
+	binds := []bindMount{
+		{Source: filepath.Join(root, "input", "artifacts"), Destination: "/input/artifacts"},
+		{Source: filepath.Join(root, "input", "trust"), Destination: "/input/trust"},
+		{Source: filepath.Join(root, "verifier"), Destination: "/input/verifier"},
+	}
+	return []systemd.Property{
+		phaseProperty("BindReadOnlyPaths", binds),
+	}
+}
+
+// validateAuthConflicts checks constraints specific to authenticated operations.
+// Extracted for direct testing without filesystem dependencies.
+func validateAuthConflicts(spec PhaseExecSpec) error {
+	if spec.Auth == nil {
+		return nil
+	}
+	if spec.Acquisition != nil {
+		return errors.New("authenticated operation cannot carry acquisition")
+	}
+	if spec.SourceFD != nil {
+		return errors.New("authenticated operation cannot carry a source pipe")
+	}
+	if spec.Auth.AuthInputRoot == "" {
+		return errors.New("authenticated operation requires a staged input root")
+	}
+	if !filepath.IsAbs(spec.Auth.AuthInputRoot) || spec.Auth.AuthInputRoot != filepath.Clean(spec.Auth.AuthInputRoot) {
+		return errors.New("authenticated operation input root must be an absolute clean path")
+	}
+	return nil
 }
 
 func phaseManagerTimeouts(invocation time.Duration) (queue, startup, runtime time.Duration) {

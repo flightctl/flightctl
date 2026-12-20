@@ -71,9 +71,14 @@ func TestSyncRetriesStaleStatusVersion(t *testing.T) {
 	manager.SetClient(management)
 	manager.RegisterStatusExporter(exporter)
 
+	report := &v1beta1.FirmwareStatus{
+		BootID:  "boot",
+		Support: &v1beta1.FirmwareSupportStatus{ApiVersion: 1, AcquisitionReady: lo.ToPtr(true)},
+	}
 	exporter.EXPECT().Status(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, s *v1beta1.DeviceStatus, _ ...CollectorOpt) error {
 			s.Os.Image = "image"
+			s.Firmware = report
 			return nil
 		})
 	gomock.InOrder(
@@ -87,12 +92,14 @@ func TestSyncRetriesStaleStatusVersion(t *testing.T) {
 		management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
 			func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
 				require.Equal(t, lo.ToPtr(int64(8589934593)), d.Status.AgentStatusVersion)
+				require.Equal(t, report, d.Status.Firmware)
 				return nil
 			}),
 	)
 
 	require.NoError(t, manager.Sync(context.Background()))
 	require.Equal(t, []int64{8589934593}, observed, "a rejected version must not be observed")
+	require.Equal(t, report, manager.AcknowledgedFirmwareReport())
 }
 
 func TestSyncBoundsStaleStatusVersionRetries(t *testing.T) {
@@ -107,6 +114,7 @@ func TestSyncBoundsStaleStatusVersionRetries(t *testing.T) {
 	exporter.EXPECT().Status(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, s *v1beta1.DeviceStatus, _ ...CollectorOpt) error {
 			s.Os.Image = "image"
+			s.Firmware = &v1beta1.FirmwareStatus{BootID: "boot"}
 			return nil
 		})
 	versions := []int64{}
@@ -122,6 +130,7 @@ func TestSyncBoundsStaleStatusVersionRetries(t *testing.T) {
 	require.ErrorIs(t, err, client.ErrStaleStatusVersion)
 	require.Equal(t, []int64{4294967297, 8589934593, 12884901889}, versions)
 	require.Empty(t, observed)
+	require.Nil(t, manager.AcknowledgedFirmwareReport())
 }
 
 func TestSyncFallsBackToLegacyStatusWrite(t *testing.T) {
@@ -188,10 +197,12 @@ func TestSyncAfterServerRollback(t *testing.T) {
 	outcome := v1beta1.EnrollmentHookOutcome{Status: v1beta1.EnrollmentHookOutcomeStatusSucceeded, ObservedAt: time.Now()}
 	require.NoError(t, manager.ReportEnrollmentHookOutcome(ctx, outcome))
 	require.NotNil(t, manager.Get(ctx).AgentStatusVersion)
+	require.NotNil(t, manager.AcknowledgedFirmwareReport())
 
 	image = "after-rollback"
 	require.NoError(t, manager.Sync(ctx))
 	require.Nil(t, manager.Get(ctx).AgentStatusVersion)
+	require.Nil(t, manager.AcknowledgedFirmwareReport())
 	require.Len(t, observed, 1)
 }
 

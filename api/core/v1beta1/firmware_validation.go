@@ -15,6 +15,19 @@ import (
 const FirmwareErrorReasonResourceLimitExceeded = "ResourceLimitExceeded"
 
 const (
+	// FirmwareErrorReasonArtifactUnauthenticated means signature verification
+	// failed: malformed structure, untrusted/revoked signer, or denied
+	// certificate. Budget violations use ResourceLimitExceeded instead.
+	FirmwareErrorReasonArtifactUnauthenticated = "ArtifactUnauthenticated"
+	// FirmwareErrorReasonArtifactDigestMismatch means the artifact's full-file
+	// hash does not match the authorized desired-state digest.
+	FirmwareErrorReasonArtifactDigestMismatch = "ArtifactDigestMismatch"
+	// FirmwareErrorReasonTrustPrerequisiteMissing means the profile's required
+	// trust material, installed-UEFI binding or boot enforcement is absent.
+	FirmwareErrorReasonTrustPrerequisiteMissing = "TrustPrerequisiteMissing"
+)
+
+const (
 	firmwareStandaloneTemplateDetail = "template parameters are only supported in fleet templates"
 	firmwareConfigKeyTemplateDetail  = "template parameters are not supported in configuration keys"
 	firmwareNameDetail               = "must be a lowercase RFC 1123 label of at most 63 characters: lowercase alphanumeric characters or '-', starting and ending with an alphanumeric character"

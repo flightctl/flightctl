@@ -45,28 +45,30 @@ const (
 )
 
 type phaseIdentity struct {
-	Protocol             int             `json:"protocol"`
-	Action               phaseAction     `json:"action"`
-	AttemptID            string          `json:"attemptID"`
-	CallID               string          `json:"callID"`
-	Cycle                int64           `json:"cycle"`
-	Name                 string          `json:"name"`
-	Version              string          `json:"version"`
-	DescriptorDigest     string          `json:"descriptorDigest"`
-	PackageDigest        string          `json:"packageDigest"`
-	ManifestDigest       string          `json:"manifestDigest"`
-	ConfigDigest         string          `json:"configDigest"`
-	IntentDigest         string          `json:"intentDigest"`
-	SelectionInputDigest string          `json:"selectionInputDigest,omitempty"`
-	AcquisitionSelection bool            `json:"acquisitionSelection,omitempty"`
-	SourceIdentityDigest string          `json:"sourceIdentityDigest,omitempty"`
-	PlanDigest           string          `json:"planDigest,omitempty"`
-	ObservationDigest    string          `json:"observationDigest,omitempty"`
-	Schemas              ManifestSchemas `json:"schemas"`
-	GrantDigest          string          `json:"grantDigest"`
-	CheckpointDigest     string          `json:"checkpointDigest,omitempty"`
-	CheckpointFormat     string          `json:"checkpointFormat,omitempty"`
-	CheckpointRevision   int64           `json:"checkpointRevision,omitempty"`
+	Protocol               int             `json:"protocol"`
+	Action                 phaseAction     `json:"action"`
+	AttemptID              string          `json:"attemptID"`
+	CallID                 string          `json:"callID"`
+	Cycle                  int64           `json:"cycle"`
+	Name                   string          `json:"name"`
+	Version                string          `json:"version"`
+	DescriptorDigest       string          `json:"descriptorDigest"`
+	PackageDigest          string          `json:"packageDigest"`
+	ManifestDigest         string          `json:"manifestDigest"`
+	ConfigDigest           string          `json:"configDigest"`
+	IntentDigest           string          `json:"intentDigest"`
+	SelectionInputDigest   string          `json:"selectionInputDigest,omitempty"`
+	AcquisitionSelection   bool            `json:"acquisitionSelection,omitempty"`
+	SourceIdentityDigest   string          `json:"sourceIdentityDigest,omitempty"`
+	PlanDigest             string          `json:"planDigest,omitempty"`
+	ObservationDigest      string          `json:"observationDigest,omitempty"`
+	Schemas                ManifestSchemas `json:"schemas"`
+	GrantDigest            string          `json:"grantDigest"`
+	CheckpointDigest       string          `json:"checkpointDigest,omitempty"`
+	CheckpointFormat       string          `json:"checkpointFormat,omitempty"`
+	CheckpointRevision     int64           `json:"checkpointRevision,omitempty"`
+	AuthenticatedOperation bool            `json:"authenticatedOperation,omitempty"`
+	AuthInputDigest        string          `json:"authInputDigest,omitempty"`
 }
 
 type phaseCheckpoint struct {
@@ -147,6 +149,7 @@ type phaseValidationContext struct {
 	checkpointSchema      *jsonschema.Schema
 	acquisitionCapable    bool
 	acquisitionAuthorized bool
+	authCapable           bool
 }
 
 func newPhaseValidationContext(manifest *Manifest, descriptor *policy.ReleaseDescriptor, req phaseRequest, targets []phaseTarget) (phaseValidationContext, error) {
@@ -163,7 +166,7 @@ func newPhaseValidationContext(manifest *Manifest, descriptor *policy.ReleaseDes
 	if err := validatePhaseLimits(limits); err != nil {
 		return phaseValidationContext{}, err
 	}
-	ctx := phaseValidationContext{request: req, limits: limits, targets: slices.Clone(targets), acquisitionCapable: descriptor.AcquisitionContinuation}
+	ctx := phaseValidationContext{request: req, limits: limits, targets: slices.Clone(targets), acquisitionCapable: descriptor.AcquisitionContinuation, authCapable: descriptor.AuthenticationContinuation}
 	for _, schema := range []struct {
 		name   string
 		doc    policy.SchemaDocument
@@ -234,6 +237,26 @@ func validatePhaseIdentity(id phaseIdentity, manifest *Manifest, descriptor *pol
 	}
 	if id.SourceIdentityDigest != "" && (!schemaDigestPattern.MatchString(id.SourceIdentityDigest) || id.Action != phasePrepare) {
 		return errors.New("invalid phase source identity digest")
+	}
+	if id.AuthenticatedOperation {
+		if id.Action != phasePrepare {
+			return errors.New("authenticated operation is only allowed for prepare")
+		}
+		if id.AuthInputDigest == "" || !schemaDigestPattern.MatchString(id.AuthInputDigest) {
+			return errors.New("authenticated operation requires a valid auth input digest")
+		}
+		if id.SelectionInputDigest == "" {
+			return errors.New("authenticated operation requires a selection input digest")
+		}
+		if !descriptor.AuthenticationContinuation {
+			return errors.New("release does not declare authenticationContinuation")
+		}
+		// Auth requests must not carry acquisition fields.
+		if id.SourceIdentityDigest != "" || id.AcquisitionSelection {
+			return errors.New("authenticated operation must not carry acquisition fields")
+		}
+	} else if id.AuthInputDigest != "" {
+		return errors.New("auth input digest is only allowed for authenticated operations")
 	}
 	return nil
 }
