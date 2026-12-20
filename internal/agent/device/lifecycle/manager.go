@@ -256,6 +256,12 @@ func (m *LifecycleManager) wipeAndReboot(ctx context.Context) error {
 	m.enrollmentClient = nil
 	m.enrollmentCSR = nil
 
+	// Stop the status version state from recreating its file after the wipe.
+	if err := m.statusManager.WipeStatusVersion(); err != nil {
+		m.log.Errorf("Failed to wipe agent status version: %v", err)
+		errs = append(errs, fmt.Errorf("failed to wipe agent status version: %w", err))
+	}
+
 	// Delete all files in the data directory
 	m.log.Warn("Deleting all files in data directory during decommissioning")
 	if err := m.deleteAllDataDirFiles(); err != nil {

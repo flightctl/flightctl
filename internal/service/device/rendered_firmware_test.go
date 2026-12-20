@@ -119,7 +119,7 @@ func TestFirmwareRenderRetriesUnavailableBackendAndHoldsDecommission(t *testing.
 	var intent domain.FirmwareSpec
 	require.NoError(t, json.Unmarshal([]byte(admissionFirmwareJSON), &intent))
 	target := &domain.Device{Spec: &domain.DeviceSpec{Firmware: &intent}, Status: &domain.DeviceStatus{Firmware: &domain.FirmwareStatus{
-		BootID: "boot", ObservedAt: time.Now(), ReportSequence: lo.ToPtr(int64(1)),
+		BootID: "boot", ObservedAt: time.Now(),
 		Support: &domain.FirmwareSupportStatus{ApiVersion: 1, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("lab"),
 			Updaters: []domain.FirmwareSupportedUpdater{{Name: descriptor.Name, Version: descriptor.Version, Protocol: 1, DescriptorDigest: &digest}}},
 	}}}
@@ -173,7 +173,7 @@ func TestFirmwareRenderSurfacesMissingRepositoryService(t *testing.T) {
 	var intent domain.FirmwareSpec
 	require.NoError(t, json.Unmarshal([]byte(admissionFirmwareJSON), &intent))
 	target := &domain.Device{Spec: &domain.DeviceSpec{Firmware: &intent}, Status: &domain.DeviceStatus{Firmware: &domain.FirmwareStatus{
-		BootID: "boot", ObservedAt: time.Now(), ReportSequence: lo.ToPtr(int64(1)),
+		BootID: "boot", ObservedAt: time.Now(),
 		Support: &domain.FirmwareSupportStatus{ApiVersion: 1, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("lab"),
 			Updaters: []domain.FirmwareSupportedUpdater{{Name: descriptor.Name, Version: descriptor.Version, Protocol: 1, DescriptorDigest: &digest}}},
 	}}}

@@ -395,9 +395,8 @@ var _ = Describe("Firmware repository references in the reconcile workflow", fun
 		Expect(err).NotTo(HaveOccurred())
 		descriptorDigest := firmwarepolicy.Hash(descriptor.DescriptorJSON)
 		status := api.NewDeviceStatus()
-		sequence := int64(1)
 		status.Firmware = &api.FirmwareStatus{
-			BootID: "boot", ObservedAt: time.Now(), ReportSequence: &sequence,
+			BootID: "boot", ObservedAt: time.Now(),
 			Support: &api.FirmwareSupportStatus{
 				ApiVersion: 1, AcquisitionReady: lo.ToPtr(true), Profile: lo.ToPtr("orin"), ProfileRevision: lo.ToPtr("qualification"),
 				Updaters: []api.FirmwareSupportedUpdater{{
@@ -488,9 +487,8 @@ var _ = Describe("Firmware repository references in the reconcile workflow", fun
 		Expect(err).NotTo(HaveOccurred())
 		descriptorDigest := firmwarepolicy.Hash(descriptor.DescriptorJSON)
 		status := api.NewDeviceStatus()
-		sequence := int64(1)
 		status.Firmware = &api.FirmwareStatus{
-			BootID: "boot", ObservedAt: time.Now(), ReportSequence: &sequence,
+			BootID: "boot", ObservedAt: time.Now(),
 			Support: &api.FirmwareSupportStatus{ApiVersion: 1, Updaters: []api.FirmwareSupportedUpdater{{
 				Name: descriptor.Name, Version: descriptor.Version, Protocol: descriptor.Protocol,
 				BuildDigest: descriptor.BuildDigest, SchemaDigest: descriptor.SchemaDigest, DescriptorDigest: &descriptorDigest,

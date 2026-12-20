@@ -726,7 +726,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 			previous.ConfigResources = string(data)
 			m.Rendered = previous
 			m.Device.Status.Firmware = holdFirmwareStatus(api.FirmwareAttemptPhaseStaging)
-			m.Device.Status.Firmware.ReportSequence = lo.ToPtr(int64(1))
+			m.Device.Status.AgentStatusVersion = lo.ToPtr(int64(1))
 			return nil
 		}, devicestore.WithStoredRendered())
 		Expect(err).NotTo(HaveOccurred())
@@ -744,7 +744,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		report := *get(device).Status
 		report.Conditions = lo.Filter(report.Conditions, func(c api.Condition, _ int) bool { return !c.Type.IsServiceConditionType() })
 		report.Firmware = holdFirmwareStatus(api.FirmwareAttemptPhaseSucceeded)
-		report.Firmware.ReportSequence = lo.ToPtr(int64(2))
+		report.AgentStatusVersion = lo.ToPtr(int64(2))
 		_, status := deviceSvc.ReplaceDeviceStatus(ctx, orgID, device, api.Device{Metadata: api.ObjectMeta{Name: lo.ToPtr(device)}, Status: &report}, false)
 		Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
 		updates := listEvents(api.DeviceKind, device, api.EventReasonResourceUpdated)

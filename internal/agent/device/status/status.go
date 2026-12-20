@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	MaxMessageLength    = 250
-	statusUpdateTimeout = 60 * time.Second
+	MaxMessageLength      = 250
+	statusUpdateTimeout   = 60 * time.Second
+	maxStatusPushAttempts = 3
 )
 
 // ErrFirmwareReportUnavailable omits firmware from status writes while collection retries.
@@ -69,17 +70,18 @@ func (m *StatusManager) CriticalChangeNotifier() func() {
 
 // StatusManager aggregates device status from various exporters.
 type StatusManager struct {
-	mu                      sync.Mutex
-	deviceName              string
-	managementClient        client.Management
-	exporters               []Exporter
-	criticalExporters       []Exporter
-	criticalCh              chan struct{}
-	device                  *v1beta1.Device
-	lastStatus              *v1beta1.DeviceStatus
-	acknowledgedFirmware    *v1beta1.FirmwareStatus
-	omitFirmware            bool
-	recoverFirmwareSequence bool
+	mu                   sync.Mutex
+	deviceName           string
+	managementClient     client.Management
+	exporters            []Exporter
+	criticalExporters    []Exporter
+	criticalCh           chan struct{}
+	device               *v1beta1.Device
+	lastStatus           *v1beta1.DeviceStatus
+	acknowledgedFirmware *v1beta1.FirmwareStatus
+	omitFirmware         bool
+	versionState         *VersionState
+	observeStatusVersion func(int64)
 
 	log *log.PrefixLogger
 }
@@ -92,6 +94,20 @@ type ManagerOption func(*StatusManager)
 func WithCriticalCh(ch chan struct{}) ManagerOption {
 	return func(m *StatusManager) {
 		m.criticalCh = ch
+	}
+}
+
+// WithStatusVersionState injects the persisted status version range state.
+func WithStatusVersionState(state *VersionState) ManagerOption {
+	return func(m *StatusManager) {
+		m.versionState = state
+	}
+}
+
+// WithStatusVersionObserver records the status version accepted by the server.
+func WithStatusVersionObserver(observe func(int64)) ManagerOption {
+	return func(m *StatusManager) {
+		m.observeStatusVersion = observe
 	}
 }
 
@@ -122,6 +138,10 @@ type Manager interface {
 	Update(ctx context.Context, updateFuncs ...UpdateStatusFn) (*v1beta1.DeviceStatus, error)
 	// UpdateCondition updates the device status with the given condition.
 	UpdateCondition(context.Context, v1beta1.Condition) error
+	// ReportEnrollmentHookOutcome reports an agent-owned enrollment hook
+	// outcome through the versioned status write. The server applies the
+	// outcome to the service-owned EnrollmentHooks condition.
+	ReportEnrollmentHookOutcome(context.Context, v1beta1.EnrollmentHookOutcome) error
 	// UpdateCritical runs registered patchers on a snapshot of the current
 	// status, diffs the result to produce JSON Patch ops (RFC 6902), and
 	// sends them via PatchDeviceStatus. Returns nil if no fields changed.
@@ -133,6 +153,9 @@ type Manager interface {
 	SetClient(client.Management)
 	// InvalidateLastStatus clears the in-memory last pushed status so the next Sync will push again.
 	InvalidateLastStatus()
+	// WipeStatusVersion removes the persisted agent status version and stops
+	// further writes to it, so decommissioning can empty the data directory.
+	WipeStatusVersion() error
 }
 
 func (m *StatusManager) SetClient(managementClient client.Management) {
@@ -146,6 +169,15 @@ func (m *StatusManager) InvalidateLastStatus() {
 	defer m.mu.Unlock()
 	m.lastStatus = nil
 	m.acknowledgedFirmware = nil
+}
+
+func (m *StatusManager) WipeStatusVersion() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.versionState == nil {
+		return nil
+	}
+	return m.versionState.Wipe()
 }
 
 // AcknowledgedFirmwareReport returns the last successfully published firmware
@@ -197,19 +229,12 @@ func (m *StatusManager) Collect(ctx context.Context, opts ...CollectorOpt) error
 func (m *StatusManager) collect(ctx context.Context, opts ...CollectorOpt) error {
 	m.reset()
 	m.omitFirmware = false
-	previousFirmware := m.device.Status.Firmware
-	if m.recoverFirmwareSequence {
-		opts = append(opts, func(o *CollectorOpts) { o.RecoverFirmwareSequence = true })
-		m.omitFirmware = true
-	}
-	firmwareUnavailable := false
 
 	errs := []error{}
 	for _, export := range m.exporters {
 		if err := export.Status(ctx, m.device.Status, opts...); err != nil {
 			if errors.Is(err, ErrFirmwareReportUnavailable) {
 				m.omitFirmware = true
-				firmwareUnavailable = true
 				m.log.Warn(err)
 				continue
 			}
@@ -218,12 +243,6 @@ func (m *StatusManager) collect(ctx context.Context, opts ...CollectorOpt) error
 			}
 			errs = append(errs, err)
 		}
-	}
-
-	if m.recoverFirmwareSequence && !firmwareUnavailable &&
-		m.device.Status.Firmware != nil && m.device.Status.Firmware != previousFirmware {
-		m.recoverFirmwareSequence = false
-		m.omitFirmware = false
 	}
 
 	if len(errs) > 0 {
@@ -249,7 +268,7 @@ func (m *StatusManager) ReloadCollect(ctx context.Context, _ *config.Config) err
 
 // update pushes the current device status to the management server.
 // On failure, lastStatus is left unchanged to allow retry.
-func (m *StatusManager) update(ctx context.Context) error {
+func (m *StatusManager) update(ctx context.Context, allowLegacy bool) error {
 	device := *m.device
 	if m.omitFirmware {
 		status := *device.Status
@@ -261,18 +280,17 @@ func (m *StatusManager) update(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, statusUpdateTimeout)
 	defer cancel()
-	err := m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
-	if device.Status.Firmware != nil && (errors.Is(err, client.ErrFirmwareReportSequenceConflict) ||
-		errors.Is(err, client.ErrFirmwareAttemptMissing)) {
-		missingAttempt := errors.Is(err, client.ErrFirmwareAttemptMissing)
-		m.recoverFirmwareSequence = !missingAttempt
+
+	attempts := 0
+	device, version, err := m.pushStatus(ctx, device, &attempts, allowLegacy)
+	if device.Status.Firmware != nil && errors.Is(err, client.ErrFirmwareAttemptMissing) && attempts < maxStatusPushAttempts {
 		m.omitFirmware = true
 		report := device.Status.Firmware
 		status := *device.Status
 		status.Firmware = nil
 		device.Status = &status
-		err = m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
-		if missingAttempt {
+		device, version, err = m.pushStatus(ctx, device, &attempts, allowLegacy)
+		if err == nil {
 			m.clearEligibilityWithoutAttempt(ctx, report)
 		}
 	}
@@ -287,6 +305,144 @@ func (m *StatusManager) update(ctx context.Context) error {
 	}
 	m.lastStatus = st
 	m.acknowledgedFirmware = st.Firmware
+	clearEnrollmentHookOutcome(st)
+	clearEnrollmentHookOutcome(m.device.Status)
+	m.device.Status.AgentStatusVersion = nil
+	if version > 0 {
+		m.device.Status.AgentStatusVersion = &version
+	}
+	return nil
+}
+
+// clearEnrollmentHookOutcome drops a one-shot hook outcome after the server
+// accepted it so later status writes do not replay it.
+func clearEnrollmentHookOutcome(status *v1beta1.DeviceStatus) {
+	if status == nil || status.EnrollmentHooks == nil || status.EnrollmentHooks.Outcome == nil {
+		return
+	}
+	hooks := *status.EnrollmentHooks
+	hooks.Outcome = nil
+	status.EnrollmentHooks = &hooks
+}
+
+// pushStatus sends one full status write with the next agent status version.
+// A stale-version conflict re-reads the stored version and retries, bounded by
+// maxStatusPushAttempts for the whole sync. A server without the status
+// contract receives a legacy write without a version when allowLegacy is set;
+// otherwise the call reports ErrStatusContractUnsupported.
+func (m *StatusManager) pushStatus(ctx context.Context, device v1beta1.Device, attempts *int, allowLegacy bool) (v1beta1.Device, int64, error) {
+	if m.versionState == nil {
+		if !allowLegacy {
+			return device, 0, client.ErrStatusContractUnsupported
+		}
+		(*attempts)++
+		return device, 0, m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
+	}
+	for {
+		version, err := m.versionState.Next(ctx, m.readStoredStatusVersion)
+		if errors.Is(err, client.ErrStatusContractUnsupported) {
+			break
+		}
+		if err != nil {
+			return device, 0, fmt.Errorf("reserve agent status version: %w", err)
+		}
+
+		status := *device.Status
+		status.AgentStatusVersion = &version
+		device.Status = &status
+
+		(*attempts)++
+		err = m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
+		if err == nil {
+			if m.observeStatusVersion != nil {
+				m.observeStatusVersion(version)
+			}
+			return device, version, nil
+		}
+		if *attempts >= maxStatusPushAttempts {
+			return device, 0, err
+		}
+		if errors.Is(err, client.ErrStatusWriteBadRequest) {
+			// An older server can reject fields it does not recognize after a rollback.
+			// Only fall back if the status read confirms the contract is unavailable.
+			if _, readErr := m.readStoredStatusVersion(ctx); errors.Is(readErr, client.ErrStatusContractUnsupported) {
+				m.versionState.ForceReserve()
+				break
+			}
+		}
+		if !errors.Is(err, client.ErrStaleStatusVersion) {
+			return device, 0, err
+		}
+		m.versionState.ForceReserve()
+	}
+
+	if !allowLegacy {
+		return device, 0, client.ErrStatusContractUnsupported
+	}
+	m.log.Warn("Status contract is unsupported by the server; writing legacy status")
+	m.omitFirmware = true
+	status := *device.Status
+	status.AgentStatusVersion = nil
+	status.Firmware = nil
+	if status.EnrollmentHooks != nil {
+		hooks := *status.EnrollmentHooks
+		hooks.Outcome = nil
+		status.EnrollmentHooks = &hooks
+	}
+	device.Status = &status
+	(*attempts)++
+	return device, 0, m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
+}
+
+// readStoredStatusVersion reads the last accepted status version. The status
+// endpoint, not the rendered endpoint, is the source of truth for the version.
+func (m *StatusManager) readStoredStatusVersion(ctx context.Context) (int64, error) {
+	device, _, err := m.managementClient.GetDeviceStatus(ctx, m.deviceName)
+	if err != nil {
+		return 0, err
+	}
+	if device == nil || device.Status == nil || device.Status.AgentStatusVersion == nil {
+		return 0, nil
+	}
+	return *device.Status.AgentStatusVersion, nil
+}
+
+// ReportEnrollmentHookOutcome reports an enrollment hook outcome through the
+// versioned status write. The server applies the outcome to the service-owned
+// EnrollmentHooks condition. A server without the status read contract reports
+// ErrStatusContractUnsupported and no status is written, so the caller can use
+// the status patch adapter instead.
+func (m *StatusManager) ReportEnrollmentHookOutcome(ctx context.Context, outcome v1beta1.EnrollmentHookOutcome) error {
+	if m.managementClient == nil {
+		return fmt.Errorf("management client not set")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var previous *v1beta1.DeviceEnrollmentHooksStatus
+	if existing := m.device.Status.EnrollmentHooks; existing != nil {
+		copied, ok := deepcopy.Copy(existing).(*v1beta1.DeviceEnrollmentHooksStatus)
+		if !ok {
+			return fmt.Errorf("failed to deep copy enrollment hooks status")
+		}
+		previous = copied
+	}
+	hooks := &v1beta1.DeviceEnrollmentHooksStatus{}
+	if previous != nil {
+		copied, ok := deepcopy.Copy(previous).(*v1beta1.DeviceEnrollmentHooksStatus)
+		if !ok {
+			return fmt.Errorf("failed to deep copy enrollment hooks status")
+		}
+		hooks = copied
+	}
+	hooks.Outcome = &outcome
+	m.device.Status.EnrollmentHooks = hooks
+
+	if err := m.update(ctx, false); err != nil {
+		m.device.Status.EnrollmentHooks = previous
+		return err
+	}
 	return nil
 }
 
@@ -303,7 +459,7 @@ func (m *StatusManager) Sync(ctx context.Context) error {
 		return err
 	}
 
-	return m.update(ctx)
+	return m.update(ctx, true)
 }
 
 func (m *StatusManager) UpdateCondition(ctx context.Context, condition v1beta1.Condition) error {
@@ -324,7 +480,7 @@ func (m *StatusManager) UpdateCondition(ctx context.Context, condition v1beta1.C
 		return nil
 	}
 
-	return m.update(ctx)
+	return m.update(ctx, true)
 }
 
 // UpdateCritical runs registered patchers on a deep copy of the current status,
@@ -464,7 +620,7 @@ func (m *StatusManager) Update(ctx context.Context, updateFuncs ...UpdateStatusF
 
 	// TODO: handle retries
 
-	if err := m.update(ctx); err != nil {
+	if err := m.update(ctx, true); err != nil {
 		return nil, err
 	}
 
@@ -516,8 +672,6 @@ func SetOSImage(osStatus v1beta1.DeviceOsStatus) UpdateStatusFn {
 type CollectorOpts struct {
 	// Force forces the collection of status information from all exporters.
 	Force bool
-	// RecoverFirmwareSequence requests a new range before publishing firmware.
-	RecoverFirmwareSequence bool
 }
 
 type CollectorOpt func(*CollectorOpts)

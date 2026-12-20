@@ -36,6 +36,7 @@ var (
 	ErrDeviceAwaitingReconnect           = errors.New("device is awaiting reconnection after restore")
 	ErrDeviceConflictPaused              = errors.New("device is paused due to conflicts")
 	ErrOsTargetNotSupportedOnPackageMode = errors.New("OS target is not supported on package-mode devices")
+	ErrStaleStatusVersion                = errors.New("device status version is stale")
 
 	// csr
 	ErrInvalidPEMBlock               = errors.New("not a valid PEM block")

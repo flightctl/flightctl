@@ -1022,3 +1022,48 @@ func TestOrdinaryRollbackAfterStoredReboot(t *testing.T) {
 	assert.Equal(t, domain.DeviceSummaryStatusOnline, incoming.Status.Summary.Status)
 	assert.Equal(t, domain.DeviceUpdatedStatusUpdating, incoming.Status.Updated.Status)
 }
+
+func TestKeepDBDeviceStatusMergesEnrollmentHooks(t *testing.T) {
+	storedOutcome := &domain.EnrollmentHookOutcome{Status: domain.EnrollmentHookOutcomeStatusSucceeded, ObservedAt: time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)}
+	incomingOutcome := &domain.EnrollmentHookOutcome{Status: domain.EnrollmentHookOutcomeStatusFailed, ObservedAt: time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)}
+	snapshot := &domain.EnrollmentHookSnapshot{FailurePolicy: domain.FailurePolicyBlock}
+	tests := []struct {
+		name     string
+		incoming *domain.DeviceEnrollmentHooksStatus
+		stored   *domain.DeviceEnrollmentHooksStatus
+		expected *domain.DeviceEnrollmentHooksStatus
+	}{
+		{
+			name:     "When the agent reports an outcome it should keep the stored snapshot and the reported outcome",
+			incoming: &domain.DeviceEnrollmentHooksStatus{Outcome: incomingOutcome},
+			stored:   &domain.DeviceEnrollmentHooksStatus{Snapshot: snapshot, Outcome: storedOutcome},
+			expected: &domain.DeviceEnrollmentHooksStatus{Snapshot: snapshot, Outcome: incomingOutcome},
+		},
+		{
+			name:     "When the write omits the hooks status it should retain the stored snapshot and outcome",
+			stored:   &domain.DeviceEnrollmentHooksStatus{Snapshot: snapshot, Outcome: storedOutcome},
+			expected: &domain.DeviceEnrollmentHooksStatus{Snapshot: snapshot, Outcome: storedOutcome},
+		},
+		{
+			name:     "When only the agent outcome exists it should keep it without a snapshot",
+			incoming: &domain.DeviceEnrollmentHooksStatus{Outcome: incomingOutcome},
+			expected: &domain.DeviceEnrollmentHooksStatus{Outcome: incomingOutcome},
+		},
+		{
+			name:     "When the agent echoes a snapshot without an outcome it should keep the stored snapshot and drop the echoed one",
+			incoming: &domain.DeviceEnrollmentHooksStatus{Snapshot: &domain.EnrollmentHookSnapshot{FailurePolicy: domain.FailurePolicyContinue}},
+			stored:   &domain.DeviceEnrollmentHooksStatus{Snapshot: snapshot},
+			expected: &domain.DeviceEnrollmentHooksStatus{Snapshot: snapshot},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			incoming := &domain.Device{Status: &domain.DeviceStatus{EnrollmentHooks: tt.incoming}}
+			stored := &domain.Device{Status: &domain.DeviceStatus{EnrollmentHooks: tt.stored}}
+
+			KeepDBDeviceStatus(incoming, stored)
+
+			assert.Equal(t, tt.expected, incoming.Status.EnrollmentHooks)
+		})
+	}
+}

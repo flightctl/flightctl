@@ -166,6 +166,9 @@ type Config struct {
 	// managementCertMetricsCallback observes management certificate events for metrics.
 	managementCertMetricsCallback mgmtcertcommon.ManagementCertMetricsCallback
 
+	// statusVersionMetricsCallback observes the agent status version accepted by the server.
+	statusVersionMetricsCallback StatusVersionMetricsCallback
+
 	// DefaultLabels are automatically applied to this device when the agent is enrolled in a service
 	DefaultLabels map[string]string `json:"default-labels,omitempty"`
 
@@ -513,6 +516,17 @@ func (cfg *Config) SetManagementCertMetricsCallback(cb mgmtcertcommon.Management
 
 func (cfg *Config) GetManagementCertMetricsCallback() mgmtcertcommon.ManagementCertMetricsCallback {
 	return cfg.managementCertMetricsCallback
+}
+
+// StatusVersionMetricsCallback observes the agent status version accepted by the server.
+type StatusVersionMetricsCallback func(version int64)
+
+func (cfg *Config) SetStatusVersionMetricsCallback(cb StatusVersionMetricsCallback) {
+	cfg.statusVersionMetricsCallback = cb
+}
+
+func (cfg *Config) GetStatusVersionMetricsCallback() StatusVersionMetricsCallback {
+	return cfg.statusVersionMetricsCallback
 }
 
 // SystemInfoCollectionInterval returns the effective collection interval

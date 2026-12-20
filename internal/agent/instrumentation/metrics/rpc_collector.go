@@ -18,6 +18,7 @@ const (
 var defaultOps = []string{
 	"create_enrollmentrequest",
 	"get_enrollmentrequest",
+	"get_device_status",
 	"get_rendered_device_spec",
 	"update_device_status",
 	"patch_device_status",
