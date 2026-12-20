@@ -537,11 +537,7 @@ func (r *phaseRunner) runPhase(ctx context.Context, invocation phaseInvocation) 
 	if err := payload.activateProjection(); err != nil {
 		return phaseResult{}, err
 	}
-	namespaces := r.namespaces
-	if namespaces == nil {
-		namespaces = livePhaseNamespaces
-	}
-	spec, err := phaseExecutionSpec(payload.root.Path(), payload.manifest.Entrypoint, req.Identity.Action, grant, invocation.source, r.launcherPath, r.qualifiedLauncherDigest, descriptor.Limits, namespaces)
+	spec, err := phaseExecutionSpec(payload.root.Path(), payload.manifest.Entrypoint, req.Identity.Action, grant, invocation.source, r.launcherPath, r.qualifiedLauncherDigest, descriptor.Limits, r.namespaces)
 	if err != nil {
 		return phaseResult{}, err
 	}
@@ -658,6 +654,9 @@ func phaseExecutionSpec(root, entrypoint string, action phaseAction, grant *poli
 	launcher, err := filepath.EvalSymlinks(launcher)
 	if err != nil {
 		return executer.PhaseExecSpec{}, fmt.Errorf("resolve phase launcher path: %w", err)
+	}
+	if namespaces == nil {
+		namespaces = livePhaseNamespaces
 	}
 	self, hostNamespaces, err := namespaces()
 	if err != nil {
