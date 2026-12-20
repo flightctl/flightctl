@@ -709,17 +709,32 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 				return device != nil && device.Status != nil && device.Status.Config.RenderedVersion == strconv.Itoa(currentVersion)
 			}, "30s")
 
-			var desiredRaw string
+			// Policy-blocked specs remain in the in-memory queue and are not written to
+			// desired.json until their policy is admitted. Fetch the rendered spec from
+			// the API and seed desired.json explicitly so this test can exercise
+			// recovery from malformed persisted schedule data.
+			var rendered *v1beta1.Device
 			Eventually(func() bool {
-				stdout, readErr := harness.VM.RunSSH([]string{"sudo", "cat", "/var/lib/flightctl/desired.json"}, nil)
-				if readErr != nil {
+				response, readErr := harness.Client.GetRenderedDeviceWithResponse(harness.Context, deviceId, nil)
+				if readErr != nil || response == nil || response.JSON200 == nil {
 					return false
 				}
-				desiredRaw = stdout.String()
-				return strings.Contains(desiredRaw, window.Date) && strings.Contains(desiredRaw, strconv.Itoa(nextVersion))
-			}, TIMEOUT, POLLING).Should(BeTrue(), "the valid rendered schedule should be present in desired.json")
+				renderedBytes, marshalErr := json.Marshal(response.JSON200)
+				if marshalErr != nil {
+					return false
+				}
+				rendered = response.JSON200
+				return rendered.Spec != nil && rendered.Spec.UpdatePolicy != nil &&
+					rendered.Spec.UpdatePolicy.UpdateSchedule != nil &&
+					rendered.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows != nil &&
+					strings.Contains(string(renderedBytes), window.Date) &&
+					strings.Contains(string(renderedBytes), strconv.Itoa(nextVersion))
+			}, TIMEOUT, POLLING).Should(BeTrue(), "the valid rendered schedule should be available from the API")
 
-			originalDesired := desiredRaw
+			desiredBytes, err := json.Marshal(rendered)
+			Expect(err).NotTo(HaveOccurred())
+			originalDesired := string(desiredBytes)
+			Expect(harness.WriteAgentFile("/var/lib/flightctl/desired.json", originalDesired)).To(Succeed())
 			DeferCleanup(func() {
 				Expect(harness.WriteAgentFile("/var/lib/flightctl/desired.json", originalDesired)).To(Succeed())
 				Expect(harness.RestartFlightCtlAgent()).To(Succeed())

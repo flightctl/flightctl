@@ -20,7 +20,7 @@ const (
 var _ = Describe("One-time maintenance window capability compatibility", Label("agent-one-time-window-capabilities"), func() {
 	It("When a fleet contains every reported capability state it should render one-time schedules only for eligible devices", Label("agent", "slow"), func() {
 		harness := e2e.GetWorkerHarness()
-		fleetName := "one-time-capability-matrix-" + harness.GetTestIDFromContext()
+		fleetName := "ot-cap-matrix-" + harness.GetTestIDFromContext()
 
 		By("enrolling the supported device on the worker VM")
 		supportedDeviceID, _ := harness.EnrollAndWaitForOnlineStatus(map[string]string{
@@ -29,6 +29,7 @@ var _ = Describe("One-time maintenance window capability compatibility", Label("
 
 		extraHarnesses := make([]*e2e.Harness, 0, 2)
 		fixtureDeviceIDs := make(map[string]string, 2)
+		unsupportedRenderedVersions := make(map[string]int, 2)
 		DeferCleanup(func() {
 			for _, extraHarness := range extraHarnesses {
 				Expect(extraHarness.CleanUpAllTestResources()).To(Succeed())
@@ -44,6 +45,14 @@ var _ = Describe("One-time maintenance window capability compatibility", Label("
 			deviceID, _ := extraHarness.EnrollAndWaitForOnlineStatus(map[string]string{
 				capabilityMatrixFleetLabel: fleetName,
 			})
+
+			// Capture the baseline rendered version while the agent is still running.
+			// The fixture agents are stopped below so their explicitly injected
+			// capability states are not overwritten by a later status report.
+			renderedVersion, err := extraHarness.GetCurrentDeviceRenderedVersion(deviceID)
+			Expect(err).NotTo(HaveOccurred())
+			unsupportedRenderedVersions[fixtureName] = renderedVersion
+
 			Expect(extraHarness.StopFlightCtlAgent()).To(Succeed())
 			extraHarnesses = append(extraHarnesses, extraHarness)
 			fixtureDeviceIDs[fixtureName] = deviceID
@@ -53,13 +62,6 @@ var _ = Describe("One-time maintenance window capability compatibility", Label("
 		setDeviceCapability(harness, supportedDeviceID, boolPtr(true))
 		setDeviceCapability(harness, fixtureDeviceIDs["false"], boolPtr(false))
 		setDeviceCapability(harness, fixtureDeviceIDs["missing"], nil)
-
-		unsupportedRenderedVersions := make(map[string]int, 2)
-		for _, fixtureName := range []string{"false", "missing"} {
-			renderedVersion, err := harness.GetCurrentDeviceRenderedVersion(fixtureDeviceIDs[fixtureName])
-			Expect(err).NotTo(HaveOccurred())
-			unsupportedRenderedVersions[fixtureName] = renderedVersion
-		}
 
 		timeZone := v1beta1.TimeZone("UTC")
 		window, err := oneTimeWindowAt(time.Now().UTC().AddDate(0, 0, 1), "1h", nil)
@@ -107,11 +109,6 @@ var _ = Describe("One-time maintenance window capability compatibility", Label("
 		}
 
 		By("combining recurring and one-time windows in the same fleet policy")
-		for _, fixtureName := range []string{"false", "missing"} {
-			renderedVersion, err := harness.GetCurrentDeviceRenderedVersion(fixtureDeviceIDs[fixtureName])
-			Expect(err).NotTo(HaveOccurred())
-			unsupportedRenderedVersions[fixtureName] = renderedVersion
-		}
 		Expect(harness.CreateOrUpdateTestFleet(fleetName, fleetSelector, v1beta1.DeviceSpec{
 			UpdatePolicy: combinedPolicy,
 		})).To(Succeed())
@@ -205,7 +202,13 @@ func assertOneTimeWindowCompatibility(harness *e2e.Harness, deviceID string, sup
 	Expect(desired.Spec.UpdatePolicy.UpdateSchedule).NotTo(BeNil())
 	Expect(desired.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows).NotTo(BeNil())
 	Expect(*desired.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows).To(ConsistOf(expectedWindow))
-	Expect(harness.GetCurrentDeviceRenderedVersion(deviceID)).To(Equal(expectedRenderedVersion))
+	harness.WaitForDeviceContents(deviceID, "unsupported device should retain its current rendered version", func(device *v1beta1.Device) bool {
+		if device == nil || device.Status == nil {
+			return false
+		}
+		renderedVersion, err := e2e.GetRenderedVersion(device)
+		return err == nil && renderedVersion == expectedRenderedVersion
+	}, TIMEOUT)
 
 	var lastErr error
 	Eventually(func() bool {

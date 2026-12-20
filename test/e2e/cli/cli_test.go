@@ -108,7 +108,7 @@ var _ = Describe("cli operation", func() {
 			Expect(actualPolicyJSON).To(MatchJSON(expectedPolicyJSON))
 
 			By("editing one-time window start times and removing one-time windows declaratively")
-			Expect(harness.UpdateFleet(fleetName, func(currentFleet *v1beta1.Fleet) {
+			harness.UpdateFleetWithRetries(fleetName, func(currentFleet *v1beta1.Fleet) {
 				policy := currentFleet.Spec.Template.Spec.UpdatePolicy
 				Expect(policy).NotTo(BeNil())
 				Expect(policy.DownloadSchedule).NotTo(BeNil())
@@ -123,7 +123,7 @@ var _ = Describe("cli operation", func() {
 				updateWindows := *policy.UpdateSchedule.OneTimeWindows
 				updateWindows[0].StartTime = "05:00"
 				*policy.UpdateSchedule.OneTimeWindows = updateWindows[:1]
-			})).To(Succeed())
+			})
 
 			updatedFleet, err := harness.GetFleet(fleetName)
 			Expect(err).NotTo(HaveOccurred())
@@ -155,14 +155,14 @@ var _ = Describe("cli operation", func() {
 			Expect(*updateWindow.TimeZone).To(Equal(v1beta1.TimeZone("Europe/Paris")))
 
 			By("removing all one-time windows while preserving recurring schedules")
-			Expect(harness.UpdateFleet(fleetName, func(currentFleet *v1beta1.Fleet) {
+			harness.UpdateFleetWithRetries(fleetName, func(currentFleet *v1beta1.Fleet) {
 				policy := currentFleet.Spec.Template.Spec.UpdatePolicy
 				Expect(policy).NotTo(BeNil())
 				Expect(policy.DownloadSchedule).NotTo(BeNil())
 				Expect(policy.UpdateSchedule).NotTo(BeNil())
 				policy.DownloadSchedule.OneTimeWindows = nil
 				policy.UpdateSchedule.OneTimeWindows = nil
-			})).To(Succeed())
+			})
 
 			removedFleet, err := harness.GetFleet(fleetName)
 			Expect(err).NotTo(HaveOccurred())
