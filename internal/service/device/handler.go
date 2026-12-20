@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
@@ -661,6 +662,13 @@ func enrollmentHookOutcome(device *domain.Device) *domain.EnrollmentHookOutcome 
 	return device.Status.EnrollmentHooks.Outcome
 }
 
+func enrollmentHookSnapshot(device *domain.Device) *domain.EnrollmentHookSnapshot {
+	if device == nil || device.Status == nil || device.Status.EnrollmentHooks == nil {
+		return nil
+	}
+	return device.Status.EnrollmentHooks.Snapshot
+}
+
 func validateEnrollmentHookOutcome(outcome *domain.EnrollmentHookOutcome) []error {
 	if outcome == nil {
 		return nil
@@ -674,6 +682,9 @@ func validateEnrollmentHookOutcome(outcome *domain.EnrollmentHookOutcome) []erro
 	}
 	if outcome.ObservedAt.IsZero() {
 		errs = append(errs, errors.New("status.enrollmentHooks.outcome.observedAt is required"))
+	}
+	if outcome.Message != nil && utf8.RuneCountInString(*outcome.Message) > domain.MaxEnrollmentHookOutcomeMessageLength {
+		errs = append(errs, fmt.Errorf("status.enrollmentHooks.outcome.message must be at most %d characters", domain.MaxEnrollmentHookOutcomeMessageLength))
 	}
 	return errs
 }
@@ -791,6 +802,15 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	if incomingDevice.Status == nil {
 		return nil, domain.StatusBadRequest("device status is required")
 	}
+	if !refreshLastSeen {
+		// The status version and hook outcome are agent-owned. A caller using
+		// the user-facing status API must not advance the agent's sequence or
+		// move the enrollment gate.
+		incomingDevice.Status.AgentStatusVersion = nil
+		if incomingDevice.Status.EnrollmentHooks != nil {
+			incomingDevice.Status.EnrollmentHooks.Outcome = nil
+		}
+	}
 	suppliedFirmware := incomingDevice.Status.Firmware
 
 	// UpdateServiceSideStatus() needs to know the latest .metadata.annotations[device-controller/renderedVersion]
@@ -875,8 +895,11 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 		return applyEnrollmentHookOutcome(current, incomingOutcome)
 	}
 
-	result, before, err := h.deviceStore.UpdateStatus(ctx, orgId, deviceToStore, originalDevice,
-		devicestore.WithStatusMerge(mergeStatus), devicestore.WithServiceConditions(mergeServiceConditions))
+	updateOpts := []devicestore.UpdateStatusOption{devicestore.WithStatusMerge(mergeStatus)}
+	if incomingOutcome != nil {
+		updateOpts = append(updateOpts, devicestore.WithServiceConditions(mergeServiceConditions))
+	}
+	result, before, err := h.deviceStore.UpdateStatus(ctx, orgId, deviceToStore, originalDevice, updateOpts...)
 	h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
 	if errors.Is(err, flterrors.ErrStaleStatusVersion) {
 		observeAgentStatusWrite(agentStatusWriteResultRejected, agentStatusWriteReasonStaleStatusVersion)
@@ -1039,6 +1062,9 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 	}
 	if !reflect.DeepEqual(enrollmentHookOutcome(current), enrollmentHookOutcome(patched)) {
 		return nil, false, errors.New("status.enrollmentHooks.outcome is immutable through status patch")
+	}
+	if !reflect.DeepEqual(enrollmentHookSnapshot(current), enrollmentHookSnapshot(patched)) {
+		return nil, false, errors.New("status.enrollmentHooks.snapshot is immutable through status patch")
 	}
 	// EnrollmentHooks is service-owned; an agent's allowed transition is applied
 	// through the same outcome method as the full status write.

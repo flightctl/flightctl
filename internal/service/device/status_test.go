@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -342,8 +343,8 @@ func seedEnrollmentHookDevice(t *testing.T, st *fakeStore, orgId uuid.UUID, cond
 }
 
 func TestReplaceDeviceStatusEnrollmentHookOutcome(t *testing.T) {
-	transition := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
-	observedAt := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	transition := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	observedAt := time.Date(2000, 1, 1, 2, 0, 0, 0, time.UTC)
 	tests := []struct {
 		name       string
 		outcome    domain.EnrollmentHookOutcomeStatus
@@ -494,6 +495,11 @@ func TestReplaceDeviceStatusEnrollmentHookOutcomeValidation(t *testing.T) {
 	}{
 		{name: "When the outcome status is unknown it should reject the write", outcome: &domain.EnrollmentHookOutcome{Status: "Unknown", ObservedAt: time.Now()}},
 		{name: "When the outcome omits observedAt it should reject the write", outcome: &domain.EnrollmentHookOutcome{Status: domain.EnrollmentHookOutcomeStatusSucceeded}},
+		{name: "When the outcome message is too long it should reject the write", outcome: &domain.EnrollmentHookOutcome{
+			Status:     domain.EnrollmentHookOutcomeStatusSucceeded,
+			ObservedAt: time.Now(),
+			Message:    lo.ToPtr(strings.Repeat("a", domain.MaxEnrollmentHookOutcomeMessageLength+1)),
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -594,6 +600,30 @@ func TestReplaceDeviceStatusLegacyWritePreservesVersion(t *testing.T) {
 	assert.Equal(t, lo.ToPtr(int64(101)), got.Status.AgentStatusVersion, "a legacy write should keep the stored version")
 }
 
+func TestReplaceDeviceStatusFromUserAPIStripsAgentOwnedFields(t *testing.T) {
+	st, _, svc := newTestHandler()
+	ctx := context.Background()
+	orgId := uuid.New()
+	condition := pendingEnrollmentHookCondition(time.Now().UTC())
+	seedEnrollmentHookDevice(t, st, orgId, &condition, nil, 200)
+
+	outcome := &domain.EnrollmentHookOutcome{Status: domain.EnrollmentHookOutcomeStatusSucceeded, ObservedAt: time.Now().UTC()}
+	write := enrollmentHookStatusWrite(outcome, lo.ToPtr(int64(1)))
+	write.Status.Os.Image = "user-image"
+	_, status := svc.ReplaceDeviceStatus(ctx, orgId, "foo", write, false)
+	require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+
+	got, err := st.device.Get(ctx, orgId, "foo")
+	require.NoError(t, err)
+	assert.Equal(t, lo.ToPtr(int64(200)), got.Status.AgentStatusVersion, "a user status write must not move the agent version")
+	require.NotNil(t, got.Status.EnrollmentHooks)
+	assert.Nil(t, got.Status.EnrollmentHooks.Outcome, "a user status write must not report a hook outcome")
+	found := domain.FindStatusCondition(got.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
+	require.NotNil(t, found)
+	assert.Equal(t, domain.ConditionStatusFalse, found.Status)
+	assert.Equal(t, domain.EnrollmentHooksReasonPending, found.Reason)
+}
+
 func TestReplaceDeviceStatusRevalidatesHookOutcomeAgainstFreshState(t *testing.T) {
 	st, _, svc := newTestHandler()
 	ctx := context.Background()
@@ -652,7 +682,7 @@ func patchEnrollmentHookStatus(conditionPath string, status domain.ConditionStat
 }
 
 func TestPatchDeviceStatusEnrollmentHookOutcome(t *testing.T) {
-	transition := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	transition := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	tests := []struct {
 		name       string
 		outcome    domain.EnrollmentHookOutcomeStatus
@@ -697,6 +727,22 @@ func TestPatchDeviceStatusEnrollmentHookOutcome(t *testing.T) {
 			require.NotNil(t, got.Status.EnrollmentHooks.Snapshot, "the service-owned snapshot should be preserved")
 		})
 	}
+}
+
+func TestPatchDeviceStatusEnrollmentHookSnapshotIsImmutable(t *testing.T) {
+	st, _, svc := newTestHandler()
+	ctx := context.Background()
+	orgId := uuid.New()
+	condition := pendingEnrollmentHookCondition(time.Now().UTC())
+	seedEnrollmentHookDevice(t, st, orgId, &condition, nil, 200)
+
+	var failurePolicy any = domain.FailurePolicyContinue
+	patch := domain.PatchRequest{
+		{Op: "replace", Path: "/status/enrollmentHooks/snapshot/failurePolicy", Value: &failurePolicy},
+	}
+	_, status := svc.PatchDeviceStatus(ctx, orgId, "foo", patch, true)
+	assert.Equal(t, int32(http.StatusBadRequest), status.Code)
+	assert.Contains(t, status.Message, "status.enrollmentHooks.snapshot is immutable")
 }
 
 func TestPatchDeviceStatusEnrollmentHookOutcomeRejectsArbitraryModification(t *testing.T) {

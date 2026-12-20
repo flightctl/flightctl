@@ -1377,3 +1377,15 @@ func setupSavedRollbackFailure(
 		mockStatusManager.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil),
 	)
 }
+
+func TestNewEnrollmentHookOutcomeTruncatesMessage(t *testing.T) {
+	long := strings.Repeat("a", v1beta1.MaxEnrollmentHookOutcomeMessageLength+50)
+	outcome := newEnrollmentHookOutcome(v1beta1.EnrollmentHookOutcomeStatusFailed, long)
+	require.NotNil(t, outcome.Message)
+	require.LessOrEqual(t, len(*outcome.Message), v1beta1.MaxEnrollmentHookOutcomeMessageLength)
+	require.True(t, strings.HasSuffix(*outcome.Message, "..."))
+
+	short := "hooks completed successfully"
+	outcome = newEnrollmentHookOutcome(v1beta1.EnrollmentHookOutcomeStatusSucceeded, short)
+	require.Equal(t, short, *outcome.Message)
+}

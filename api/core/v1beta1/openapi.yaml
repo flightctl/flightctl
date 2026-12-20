@@ -12535,6 +12535,7 @@ components:
         message:
           type: string
           description: Human-readable detail about the outcome.
+          maxLength: 250
         observedAt:
           type: string
           format: date-time

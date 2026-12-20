@@ -251,3 +251,7 @@ const (
 // MaxAgentStatusVersion is the largest status version the agent can represent
 // exactly in JSON (2^53-1).
 const MaxAgentStatusVersion int64 = (1 << 53) - 1
+
+// MaxEnrollmentHookOutcomeMessageLength is the maximum length of an
+// enrollment hook outcome message.
+const MaxEnrollmentHookOutcomeMessageLength = 250

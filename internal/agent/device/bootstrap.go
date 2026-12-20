@@ -520,7 +520,7 @@ func (b *Bootstrap) ensurePostEnrollmentHooks(ctx context.Context) error {
 func newEnrollmentHookOutcome(status v1beta1.EnrollmentHookOutcomeStatus, message string) v1beta1.EnrollmentHookOutcome {
 	return v1beta1.EnrollmentHookOutcome{
 		Status:     status,
-		Message:    lo.ToPtr(message),
+		Message:    lo.ToPtr(log.Truncate(message, v1beta1.MaxEnrollmentHookOutcomeMessageLength-len("..."))),
 		ObservedAt: time.Now().UTC(),
 	}
 }

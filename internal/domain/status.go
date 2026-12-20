@@ -18,6 +18,10 @@ const StatusReasonEnrollmentHookTransitionConflict = v1beta1.StatusReasonEnrollm
 // exactly in JSON.
 const MaxAgentStatusVersion = v1beta1.MaxAgentStatusVersion
 
+// MaxEnrollmentHookOutcomeMessageLength is the maximum length of an
+// enrollment hook outcome message.
+const MaxEnrollmentHookOutcomeMessageLength = v1beta1.MaxEnrollmentHookOutcomeMessageLength
+
 // Status constructors
 var (
 	StatusOK                      = v1beta1.StatusOK

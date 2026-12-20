@@ -272,7 +272,7 @@ var _ = Describe("Device status PATCH immutability", func() {
 	})
 
 	Context("When a 1.4 agent patches the enrollment hook condition", func() {
-		transition := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+		transition := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 
 		createPendingHookDevice := func(name string) {
 			GinkgoHelper()

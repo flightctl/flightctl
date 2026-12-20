@@ -291,7 +291,7 @@ func (m *StatusManager) update(ctx context.Context, allowLegacy bool) error {
 		device.Status = &status
 		device, version, err = m.pushStatus(ctx, device, &attempts, allowLegacy)
 		if err == nil {
-			m.clearEligibilityWithoutAttempt(ctx, report, device.Status)
+			m.clearEligibilityWithoutAttempt(ctx, report)
 		}
 	}
 	if err != nil {
@@ -305,13 +305,24 @@ func (m *StatusManager) update(ctx context.Context, allowLegacy bool) error {
 	}
 	m.lastStatus = st
 	m.acknowledgedFirmware = st.Firmware
+	clearEnrollmentHookOutcome(st)
+	clearEnrollmentHookOutcome(m.device.Status)
 	m.device.Status.AgentStatusVersion = nil
 	if version > 0 {
 		m.device.Status.AgentStatusVersion = &version
-	} else if st.EnrollmentHooks != nil && m.device.Status.EnrollmentHooks != nil {
-		m.device.Status.EnrollmentHooks.Outcome = st.EnrollmentHooks.Outcome
 	}
 	return nil
+}
+
+// clearEnrollmentHookOutcome drops a one-shot hook outcome after the server
+// accepted it so later status writes do not replay it.
+func clearEnrollmentHookOutcome(status *v1beta1.DeviceStatus) {
+	if status == nil || status.EnrollmentHooks == nil || status.EnrollmentHooks.Outcome == nil {
+		return
+	}
+	hooks := *status.EnrollmentHooks
+	hooks.Outcome = nil
+	status.EnrollmentHooks = &hooks
 }
 
 // pushStatus sends one full status write with the next agent status version.
@@ -343,9 +354,6 @@ func (m *StatusManager) pushStatus(ctx context.Context, device v1beta1.Device, a
 		(*attempts)++
 		err = m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
 		if err == nil {
-			if persistErr := m.versionState.Persist(); persistErr != nil {
-				m.log.Warnf("Failed to persist agent status version: %v", persistErr)
-			}
 			if m.observeStatusVersion != nil {
 				m.observeStatusVersion(version)
 			}
@@ -411,10 +419,6 @@ func (m *StatusManager) ReportEnrollmentHookOutcome(ctx context.Context, outcome
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	if err := m.collect(ctx); err != nil {
-		return err
-	}
 
 	var previous *v1beta1.DeviceEnrollmentHooksStatus
 	if existing := m.device.Status.EnrollmentHooks; existing != nil {

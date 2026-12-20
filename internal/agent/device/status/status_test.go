@@ -170,7 +170,7 @@ func TestSyncAfterServerRollback(t *testing.T) {
 			status.Os.Image = image
 			status.Firmware = &v1beta1.FirmwareStatus{BootID: "boot"}
 			return nil
-		}).Times(2)
+		})
 	gomock.InOrder(
 		management.EXPECT().GetDeviceStatus(gomock.Any(), "device").Return(storedDeviceStatus(100), 200, nil),
 		management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).Return(nil),
@@ -265,7 +265,45 @@ func TestReportEnrollmentHookOutcomeWritesVersionedStatus(t *testing.T) {
 
 	require.NoError(t, manager.ReportEnrollmentHookOutcome(context.Background(), outcome))
 	require.Equal(t, []int64{4294967297}, observed)
-	require.Equal(t, &outcome, manager.Get(context.Background()).EnrollmentHooks.Outcome)
+	require.Nil(t, manager.Get(context.Background()).EnrollmentHooks.Outcome, "an accepted outcome is one-shot and must not stay in the local status")
+}
+
+func TestReportedEnrollmentHookOutcomeIsNotReplayed(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	management := client.NewMockManagement(ctrl)
+	observed := []int64{}
+	manager := newVersionedManager(t, management, &observed)
+	manager.SetClient(management)
+
+	snapshot := &v1beta1.EnrollmentHookSnapshot{}
+	manager.device.Status.EnrollmentHooks = &v1beta1.DeviceEnrollmentHooksStatus{Snapshot: snapshot}
+	outcome := v1beta1.EnrollmentHookOutcome{
+		Status:     v1beta1.EnrollmentHookOutcomeStatusSucceeded,
+		Message:    lo.ToPtr("hooks completed successfully"),
+		ObservedAt: time.Now().UTC(),
+	}
+
+	gomock.InOrder(
+		management.EXPECT().GetDeviceStatus(gomock.Any(), "device").Return(storedDeviceStatus(100), 200, nil),
+		management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
+			func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
+				require.Equal(t, &outcome, d.Status.EnrollmentHooks.Outcome)
+				return nil
+			}),
+	)
+	require.NoError(t, manager.ReportEnrollmentHookOutcome(context.Background(), outcome))
+
+	// A later status write must carry the service-owned snapshot but not replay
+	// the outcome the server already accepted.
+	manager.device.Status.Os.Image = "changed-image"
+	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
+			require.NotNil(t, d.Status.EnrollmentHooks)
+			require.Nil(t, d.Status.EnrollmentHooks.Outcome)
+			require.Equal(t, snapshot, d.Status.EnrollmentHooks.Snapshot)
+			return nil
+		})
+	require.NoError(t, manager.Sync(context.Background()))
 }
 
 func TestReportEnrollmentHookOutcomeDoesNotWriteWithoutTheStatusContract(t *testing.T) {
@@ -860,20 +898,32 @@ func TestMissingFirmwareAttemptRetainsStoredAttemptWithoutEligibility(t *testing
 			}),
 		management.EXPECT().GetDeviceStatus(gomock.Any(), "device").Return(
 			&v1beta1.Device{Status: &v1beta1.DeviceStatus{Firmware: stored}}, 200, nil),
-		management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
-			func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
-				require.Equal(t, lo.ToPtr(int64(4294967299)), d.Status.AgentStatusVersion)
-				require.Equal(t, "current-image", d.Status.Os.Image)
-				require.Nil(t, d.Status.Firmware.Support)
-				require.Equal(t, stored.Attempt, d.Status.Firmware.Attempt)
-				require.Equal(t, stored.Components, d.Status.Firmware.Components)
-				require.Equal(t, report.BootID, d.Status.Firmware.BootID)
-				require.Equal(t, report.ObservedAt, d.Status.Firmware.ObservedAt)
-				return nil
-			}),
 	)
 	require.NoError(t, manager.Sync(context.Background()))
 	require.Nil(t, manager.lastStatus.Firmware)
+
+	// The eligibility observation is recorded locally instead of being pushed
+	// as a separate cleanup write, so the next regular sync reports it.
+	local := manager.Get(context.Background()).Firmware
+	require.NotNil(t, local)
+	require.Nil(t, local.Support)
+	require.Equal(t, stored.Attempt, local.Attempt)
+	require.Equal(t, stored.Components, local.Components)
+	require.Equal(t, report.BootID, local.BootID)
+	require.Equal(t, report.ObservedAt, local.ObservedAt)
+
+	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
+		func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
+			require.Equal(t, lo.ToPtr(int64(4294967299)), d.Status.AgentStatusVersion)
+			require.Equal(t, "current-image", d.Status.Os.Image)
+			require.Nil(t, d.Status.Firmware.Support)
+			require.Equal(t, stored.Attempt, d.Status.Firmware.Attempt)
+			require.Equal(t, stored.Components, d.Status.Firmware.Components)
+			require.Equal(t, report.BootID, d.Status.Firmware.BootID)
+			require.Equal(t, report.ObservedAt, d.Status.Firmware.ObservedAt)
+			return nil
+		})
+	require.NoError(t, manager.Sync(context.Background()))
 }
 
 func TestMissingFirmwareAttemptKeepsStoredEligibilityWhenReportCarriesSupport(t *testing.T) {
