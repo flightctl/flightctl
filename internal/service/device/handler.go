@@ -800,6 +800,14 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 		return nil, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 	}
 
+	// Reject a known stale version before validating firmware. UpdateStatus
+	// repeats the comparison against the current row inside the mutation.
+	if version := incomingDevice.Status.AgentStatusVersion; version != nil &&
+		*version <= lo.FromPtr(lo.FromPtr(originalDevice.Status).AgentStatusVersion) {
+		observeAgentStatusWrite(agentStatusWriteResultRejected, agentStatusWriteReasonStaleStatusVersion)
+		return nil, domain.NewFailureStatus(http.StatusConflict, domain.StatusReasonStaleStatusVersion, flterrors.ErrStaleStatusVersion.Error())
+	}
+
 	// Only the Device may change firmware acquisition readiness. An unchanged
 	// full status write from another identity is allowed, matching the PATCH path.
 	if !refreshLastSeen && reportsAcquisitionReady(suppliedFirmware) &&
@@ -838,6 +846,7 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	deviceToStore := &domain.Device{}
 	*deviceToStore = *originalDevice
 
+	incomingHooks := incomingDevice.Status.EnrollmentHooks
 	common.KeepDBDeviceStatus(&incomingDevice, deviceToStore)
 	deviceToStore.Status = incomingDevice.Status
 	_ = common.UpdateServiceSideStatus(ctx, orgId, deviceToStore, h.fleetStore, h.log)
@@ -846,8 +855,11 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	// attempt runs: an omitted firmware status keeps the stored one, and a
 	// supplied one may not erase an outstanding attempt.
 	reported := deviceToStore.Status
-	mergeFirmware := func(current *domain.Device) (*domain.DeviceStatus, error) {
+	mergeStatus := func(current *domain.Device) (*domain.DeviceStatus, error) {
 		status := *reported
+		status.EnrollmentHooks = incomingHooks
+		storedStatus := lo.FromPtr(current.Status)
+		common.KeepDBEnrollmentStatus(&status, &storedStatus)
 		stored := storedFirmwareStatus(current)
 		if suppliedFirmware == nil {
 			status.Firmware = stored
@@ -864,7 +876,7 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	}
 
 	result, before, err := h.deviceStore.UpdateStatus(ctx, orgId, deviceToStore, originalDevice,
-		devicestore.WithStatusMerge(mergeFirmware), devicestore.WithServiceConditions(mergeServiceConditions))
+		devicestore.WithStatusMerge(mergeStatus), devicestore.WithServiceConditions(mergeServiceConditions))
 	h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
 	if errors.Is(err, flterrors.ErrStaleStatusVersion) {
 		observeAgentStatusWrite(agentStatusWriteResultRejected, agentStatusWriteReasonStaleStatusVersion)
@@ -1021,6 +1033,12 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 	if (current.Spec == nil) != (patched.Spec == nil) ||
 		!domain.DeviceSpecsAreEqual(lo.FromPtr(current.Spec), lo.FromPtr(patched.Spec)) {
 		return nil, false, errors.New("spec is immutable")
+	}
+	if !reflect.DeepEqual(lo.FromPtr(current.Status).AgentStatusVersion, lo.FromPtr(patched.Status).AgentStatusVersion) {
+		return nil, false, errors.New("status.agentStatusVersion is immutable through status patch")
+	}
+	if !reflect.DeepEqual(enrollmentHookOutcome(current), enrollmentHookOutcome(patched)) {
+		return nil, false, errors.New("status.enrollmentHooks.outcome is immutable through status patch")
 	}
 	// EnrollmentHooks is service-owned; an agent's allowed transition is applied
 	// through the same outcome method as the full status write.

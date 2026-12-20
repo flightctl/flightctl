@@ -509,6 +509,21 @@ func TestFirmwareStatusExceededBudgetOnStatusWrites(t *testing.T) {
 	})
 }
 
+func TestStaleStatusVersionSkipsFirmwareValidation(t *testing.T) {
+	f := newStatusFixture(t, nil)
+	f.store.device.devices["foo"].Status.AgentStatusVersion = lo.ToPtr(int64(5))
+	firmware := outstandingFirmwareStatus(t)
+	firmware.Attempt = nil
+	firmware.Components[0].Error = &domain.FirmwareError{Reason: domain.FirmwareErrorReasonResourceLimitExceeded, Message: "a resource budget was exceeded", ExceededBudget: lo.ToPtr("maxFmpItems")}
+	write := statusWrite(firmware)
+	write.Status.AgentStatusVersion = lo.ToPtr(int64(4))
+
+	_, status := f.svc.ReplaceDeviceStatus(context.Background(), f.orgId, "foo", write, true)
+	require.Equal(t, int32(http.StatusConflict), status.Code, status.Message)
+	require.Equal(t, domain.StatusReasonStaleStatusVersion, status.Reason)
+	require.Empty(t, f.evidence.schemaLookups)
+}
+
 func TestFirmwareStatusComponentBudgetWithoutAttempt(t *testing.T) {
 	ctx := context.Background()
 

@@ -284,21 +284,23 @@ func TestGetDeviceStatusContractMapping(t *testing.T) {
 	}
 }
 
-func TestUpdateDeviceStatusRecognizesStatusConflicts(t *testing.T) {
+func TestUpdateDeviceStatusRecognizesStatusRejections(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		reason string
+		code   int
 		want   error
 	}{
-		{name: "When the reason is a stale status version it should report a stale version", reason: api.StatusReasonStaleStatusVersion, want: ErrStaleStatusVersion},
-		{name: "When the reason is a hook transition conflict it should report the hook conflict", reason: api.StatusReasonEnrollmentHookTransitionConflict, want: ErrEnrollmentHookTransitionConflict},
-		{name: "When the reason is another conflict it should report neither conflict", reason: "Conflict"},
+		{name: "When the reason is a stale status version it should report a stale version", code: http.StatusConflict, reason: api.StatusReasonStaleStatusVersion, want: ErrStaleStatusVersion},
+		{name: "When the reason is a hook transition conflict it should report the hook conflict", code: http.StatusConflict, reason: api.StatusReasonEnrollmentHookTransitionConflict, want: ErrEnrollmentHookTransitionConflict},
+		{name: "When the reason is another conflict it should report neither conflict", code: http.StatusConflict, reason: "Conflict"},
+		{name: "When the server rejects the status fields it should identify the bad request", code: http.StatusBadRequest, reason: "BadRequest", want: ErrStatusWriteBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusConflict)
-				_, err := fmt.Fprintf(w, `{"code":409,"reason":%q}`, tc.reason)
+				w.WriteHeader(tc.code)
+				_, err := fmt.Fprintf(w, `{"code":%d,"reason":%q}`, tc.code, tc.reason)
 				require.NoError(t, err)
 			}))
 			defer server.Close()
