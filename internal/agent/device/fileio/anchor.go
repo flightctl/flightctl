@@ -347,7 +347,7 @@ func entryInfo(name string, st *unix.Stat_t) EntryInfo {
 		GID:   st.Gid,
 		Dev:   uint64(st.Dev), //nolint:unconvert // Stat_t widths differ by architecture
 		Ino:   uint64(st.Ino), //nolint:unconvert // Stat_t widths differ by architecture
-		Mtime: time.Unix(st.Mtim.Sec, st.Mtim.Nsec),
+		Mtime: time.Unix(st.Mtim.Unix()),
 	}
 }
 
