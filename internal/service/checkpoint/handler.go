@@ -35,6 +35,11 @@ func (h *ServiceHandler) SetCheckpoint(ctx context.Context, consumer string, key
 	return common.StoreErrorToApiStatus(err, false, CheckpointKind, lo.ToPtr(fmt.Sprintf("%s/%s", consumer, key)))
 }
 
+func (h *ServiceHandler) CompareAndSetCheckpoint(ctx context.Context, consumer, key string, previous, next []byte) (bool, domain.Status) {
+	applied, err := h.store.CompareAndSet(ctx, consumer, key, previous, next)
+	return applied, common.StoreErrorToApiStatus(err, false, CheckpointKind, lo.ToPtr(fmt.Sprintf("%s/%s", consumer, key)))
+}
+
 func (h *ServiceHandler) GetDatabaseTime(ctx context.Context) (time.Time, domain.Status) {
 	dbTime, err := h.store.GetDatabaseTime(ctx)
 	status := common.StoreErrorToApiStatus(err, false, CheckpointKind, nil)

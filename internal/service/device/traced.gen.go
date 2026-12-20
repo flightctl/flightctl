@@ -12,7 +12,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
-	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/selector"
 	"github.com/google/uuid"
@@ -297,7 +297,7 @@ func (_d *TracedDeviceService) ReplaceDevice(ctx context.Context, orgId uuid.UUI
 	return dp1, s1
 }
 
-func (_d *TracedDeviceService) ReplaceDeviceRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, spec *domain.DeviceSpec) (r1 common.RepositoryRefsOutcome, s1 domain.Status) {
+func (_d *TracedDeviceService) ReplaceDeviceRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, spec *domain.DeviceSpec) (r1 firmware.RepositoryRefsOutcome, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "ReplaceDeviceRepositoryRefsIfCurrent")
 
 	r1, s1 = _d.inner.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, name, generation, spec)
@@ -327,6 +327,18 @@ func (_d *TracedDeviceService) ReplaceServiceOwnedStatus(ctx context.Context, or
 	dp1, s1 = _d.inner.ReplaceServiceOwnedStatus(ctx, orgId, name, device)
 	endSpan(span, s1)
 	return dp1, s1
+}
+
+func (_d *TracedDeviceService) RequestOCIRepositoryReconcile(ctx context.Context, orgId uuid.UUID, name string) (err error) {
+	ctx, span := startSpan(ctx, "RequestOCIRepositoryReconcile")
+
+	err = _d.inner.RequestOCIRepositoryReconcile(ctx, orgId, name)
+	st := domain.StatusOK()
+	if err != nil {
+		st = domain.StatusInternalServerError(err.Error())
+	}
+	endSpan(span, st)
+	return err
 }
 
 func (_d *TracedDeviceService) RestartDeviceApplication(ctx context.Context, orgId uuid.UUID, name string, appName string) (dp1 *domain.Device, s1 domain.Status) {
@@ -409,10 +421,10 @@ func (_d *TracedDeviceService) UpdateDevice(ctx context.Context, orgId uuid.UUID
 	return dp1, err
 }
 
-func (_d *TracedDeviceService) UpdateDeviceAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string) (s1 domain.Status) {
+func (_d *TracedDeviceService) UpdateDeviceAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string, options ...AnnotationUpdateOptions) (s1 domain.Status) {
 	ctx, span := startSpan(ctx, "UpdateDeviceAnnotations")
 
-	s1 = _d.inner.UpdateDeviceAnnotations(ctx, orgId, name, annotations, deleteKeys)
+	s1 = _d.inner.UpdateDeviceAnnotations(ctx, orgId, name, annotations, deleteKeys, options...)
 	endSpan(span, s1)
 	return s1
 }

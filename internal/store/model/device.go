@@ -338,6 +338,21 @@ func (d *Device) withholdUnsupportedLiveSpecFields(spec *domain.DeviceSpec, capa
 	}
 }
 
+// callerHasRenderedVersion reports whether the caller already holds this
+// rendered version. Versions are numeric in practice; a non-numeric one falls
+// back to a lexicographic comparison rather than looking new on every read.
+func callerHasRenderedVersion(renderedVersion string, known *string) bool {
+	if known == nil {
+		return false
+	}
+	renderedVersionInt, renderedErr := strconv.ParseInt(renderedVersion, 10, 64)
+	knownInt, knownErr := strconv.ParseInt(*known, 10, 64)
+	if renderedErr == nil && knownErr == nil {
+		return renderedVersionInt <= knownInt
+	}
+	return renderedVersion <= *known
+}
+
 func (d *Device) ToApiResource(opts ...APIResourceOption) (*domain.Device, error) {
 	if d == nil {
 		return &domain.Device{}, nil
@@ -375,27 +390,22 @@ func (d *Device) ToApiResource(opts ...APIResourceOption) (*domain.Device, error
 			}
 		}
 
-		// if we have a console request we ignore the rendered version
-		// TODO: bump the rendered version instead?
-		if len(consoles) == 0 && apiOpts.knownRenderedVersion != nil {
-			// Try numeric comparison first, fall back to lexicographic if parsing fails
-			renderedVersionInt, err1 := strconv.ParseInt(renderedVersion, 10, 64)
-			knownRenderedVersionInt, err2 := strconv.ParseInt(*apiOpts.knownRenderedVersion, 10, 64)
-
-			if err1 == nil && err2 == nil {
-				// Both versions are numeric, use numeric comparison
-				if renderedVersionInt <= knownRenderedVersionInt {
-					return nil, nil
-				}
-			} else {
-				// Fall back to lexicographic comparison for non-numeric versions
-				if renderedVersion <= *apiOpts.knownRenderedVersion {
-					return nil, nil
-				}
+		logSessions := []domain.DeviceLogSession{}
+		if val, ok := d.Annotations[domain.DeviceAnnotationLogs]; ok && val != "" {
+			if err := json.Unmarshal([]byte(val), &logSessions); err != nil {
+				return nil, fmt.Errorf("failed to unmarshal log sessions: %w", err)
 			}
+		}
+
+		// if we have a console or log request we ignore the rendered version
+		// TODO: bump the rendered version instead?
+		if len(consoles) == 0 && len(logSessions) == 0 &&
+			callerHasRenderedVersion(renderedVersion, apiOpts.knownRenderedVersion) {
+			return nil, nil
 		}
 		// TODO: handle multiple consoles, for now we just encapsulate our one console in a list
 		spec.Consoles = &consoles
+		spec.LogSessions = &logSessions
 
 		config, applications, resources, err := d.DecryptRenderedFields(ctx)
 		if err != nil {

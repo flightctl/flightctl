@@ -6,7 +6,7 @@ PartOf=flightctl-observability.target
 
 [Container]
 Image={{ .UserinfoProxy.Image }}:{{ .UserinfoProxy.Tag }}
-Pull=missing
+Pull=newer
 
 ContainerName=flightctl-userinfo-proxy
 

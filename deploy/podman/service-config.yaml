@@ -109,9 +109,25 @@ service:
 #         interval: 2m
 #       pageSize: 1000
 #       timeBudget: 30s
+#     deviceEndpointBackfill:
+#       schedule:
+#         interval: 1m
+#       pageSize: 100
+#       timeBudget: 10s # Includes 3s reserved to save progress; must exceed 3s.
 #     deltaPrepareDeadline:
 #       schedule:
 #         interval: 1m
+#     packageModeTemplateMigration:
+#       # Set to false to stop the OS-guard migration from discovering,
+#       # rewriting, or recording progress. Recorded progress is kept, so
+#       # re-enabling resumes where it stopped. Defaults to true.
+#       enabled: true
+#       # Roll the guards back instead of migrating forward. Stop the task
+#       # with enabled: false, not by clearing reverse.enabled.
+#       reverse:
+#         enabled: false
+#         target: predicate # predicate or literal
+#         operationId: ""   # required when enabled; change it to start a new rollback
 
 grafana:
   oauth:

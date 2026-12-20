@@ -368,7 +368,7 @@ func TestFirmwareAttemptOutstanding(t *testing.T) {
 }
 
 func TestDeviceRequiresFirmwareHold(t *testing.T) {
-	desired := &FirmwareSpec{Profile: "orin-example-profile"}
+	desired := &FirmwareSpec{}
 	outstanding := &FirmwareAttemptStatus{Id: "attempt-1", Phase: FirmwareAttemptPhaseStaging}
 	terminal := &FirmwareAttemptStatus{Id: "attempt-1", Phase: FirmwareAttemptPhaseSucceeded}
 	withFirmware := func(firmware *FirmwareSpec, status *FirmwareStatus) *Device {

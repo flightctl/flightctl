@@ -2,6 +2,7 @@ package device
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -73,7 +74,8 @@ func EmitDeviceUpdatedEvent(ctx context.Context, eventsService events.Service, l
 	// Spec changes must trigger ResourceUpdated even when Generation is missing/unchanged
 	// on the before/after snapshots (render tasks key off UpdatedFields=Spec).
 	updateDetails = ensureSpecUpdatedField(updateDetails, oldDevice, newDevice)
-	if domain.DeviceRequiresFirmwareHold(oldDevice) != domain.DeviceRequiresFirmwareHold(newDevice) {
+	if domain.DeviceRequiresFirmwareHold(oldDevice) != domain.DeviceRequiresFirmwareHold(newDevice) ||
+		acquisitionReadinessChanged(storedFirmwareStatus(oldDevice), storedFirmwareStatus(newDevice)) {
 		updateDetails = ensureUpdatedField(updateDetails, domain.UpdatedFieldStatusFirmware)
 	}
 	// Fleet matching needs an explicit gate-change field when the agent reports
@@ -100,6 +102,13 @@ func EmitDeviceUpdatedEvent(ctx context.Context, eventsService events.Service, l
 	}
 }
 
+func acquisitionReadinessChanged(before, after *domain.FirmwareStatus) bool {
+	if !reportsAcquisitionReady(before) && !reportsAcquisitionReady(after) {
+		return false
+	}
+	return before == nil || after == nil || before.BootID != after.BootID || !reflect.DeepEqual(before.Support, after.Support)
+}
+
 func hasFleetOwner(device *domain.Device) bool {
 	if device == nil {
 		return false
@@ -121,17 +130,14 @@ func emitStandalonePrepareDeltas(ctx context.Context, eventsService events.Servi
 		return
 	}
 	event := domain.GetBaseEvent(ctx, domain.DeviceKind, name, domain.EventReasonPrepareDeltas, "Preparing OS image deltas", &eventDetails)
-	if reliable, ok := eventsService.(interface {
-		CreateEventWithRetry(context.Context, uuid.UUID, *domain.Event) error
-	}); ok {
-		if err := reliable.CreateEventWithRetry(ctx, orgId, event); err != nil {
-			log.WithError(err).Error("failed to publish standalone PrepareDeltas event")
-		}
-		return
+	if err := eventsService.CreateEventWithRetry(ctx, orgId, event); err != nil {
+		log.WithError(err).Error("failed to publish standalone PrepareDeltas event")
 	}
-	// Test doubles and older event implementations do not expose the retrying
-	// extension; retain the generic event-service behavior for those callers.
-	eventsService.CreateEvent(ctx, orgId, event)
+}
+
+func (h *DeviceServiceHandler) RequestOCIRepositoryReconcile(ctx context.Context, orgId uuid.UUID, name string) error {
+	event := common.GetDependencyChangeDetectedEvent(ctx, domain.DeviceKind, name, domain.OCIRepositoryChangeResourceKey, "")
+	return h.events.CreateEventWithRetry(ctx, orgId, event)
 }
 
 func ensureSpecUpdatedField(details *domain.ResourceUpdatedDetails, oldDevice, newDevice *domain.Device) *domain.ResourceUpdatedDetails {

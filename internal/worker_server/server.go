@@ -21,8 +21,10 @@ import (
 	canaryservice "github.com/flightctl/flightctl/internal/service/canary"
 	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
 	certificatesigningrequestservice "github.com/flightctl/flightctl/internal/service/certificatesigningrequest"
+	checkpointservice "github.com/flightctl/flightctl/internal/service/checkpoint"
 	dependencyrefservice "github.com/flightctl/flightctl/internal/service/dependencyref"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
+	deviceendpointservice "github.com/flightctl/flightctl/internal/service/deviceendpoint"
 	enrollmenthookpolicyservice "github.com/flightctl/flightctl/internal/service/enrollmenthookpolicy"
 	enrollmentrequestservice "github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
@@ -38,6 +40,7 @@ import (
 	checkpointstore "github.com/flightctl/flightctl/internal/store/checkpoint"
 	dependencyrefstore "github.com/flightctl/flightctl/internal/store/dependencyref"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
+	"github.com/flightctl/flightctl/internal/store/deviceendpoint"
 	enrollmenthooknotifysecrets "github.com/flightctl/flightctl/internal/store/enrollmenthooknotifysecrets"
 	enrollmenthookpolicystore "github.com/flightctl/flightctl/internal/store/enrollmenthookpolicy"
 	enrollmentrequeststore "github.com/flightctl/flightctl/internal/store/enrollmentrequest"
@@ -124,6 +127,9 @@ func (s *Server) newEnrollmentService(deviceStore devicestore.Store, csrSvc cert
 }
 
 func (s *Server) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	s.log.Println("Initializing async jobs")
 	publisher, err := worker_client.QueuePublisher(ctx, s.queuesProvider)
 	if err != nil {
@@ -198,9 +204,11 @@ func (s *Server) Run(ctx context.Context) error {
 
 	fleetSvc := fleetservice.WrapWithTracing(fleetservice.NewServiceHandler(fleetStore, catStore, eventsSvc, s.log, fleetservice.WithApprovedDescriptorProvider(updaterProvider)))
 	templateVersionSvc := templateversionservice.WrapWithTracing(templateversionservice.NewServiceHandler(templateVersionStore, kvStore, eventsSvc, s.log))
-	deviceSvc := deviceservice.WrapWithTracing(deviceservice.NewDeviceServiceHandler(deviceStore, catStore, fleetStore, eventsSvc, kvStore, "", s.log, deviceservice.WithApprovedDescriptorProvider(updaterProvider)))
-	dependencyrefSvc := dependencyrefservice.WrapWithTracing(dependencyrefservice.NewServiceHandler(dependencyRefStore, s.log))
 	repositorySvc := repositoryservice.WrapWithTracing(repositoryservice.NewServiceHandler(repositoryStore, eventsSvc, s.log))
+	deviceSvc := deviceservice.WrapWithTracing(deviceservice.NewDeviceServiceHandler(deviceStore, catStore, fleetStore, eventsSvc, kvStore, "", s.log,
+		deviceservice.WithApprovedDescriptorProvider(updaterProvider), deviceservice.WithRepositoryService(repositorySvc),
+		deviceservice.WithFirmwareAcquisition(s.cfg.FirmwareAcquisition)))
+	dependencyrefSvc := dependencyrefservice.WrapWithTracing(dependencyrefservice.NewServiceHandler(dependencyRefStore, s.log))
 	catalogSvc := catalogservice.WrapWithTracing(catalogservice.NewServiceHandler(catStore, deviceStore, fleetStore, eventsSvc, s.log))
 	eventSvc := eventservice.WrapWithTracing(eventservice.NewServiceHandler(eventStore, eventsSvc))
 	enrollmentRequestHandler, err := s.newEnrollmentService(deviceStore, csrSvc, kvStore, eventsSvc, notifySecretsStore)
@@ -235,10 +243,18 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 
+	endpointStore := deviceendpoint.NewStore(s.db)
+	deviceRenderer.WithDeviceEndpointRecorder(endpointStore)
+	endpointSvc, err := deviceendpointservice.NewServiceHandler(endpointStore)
+	if err != nil {
+		return err
+	}
+
 	if err = tasks.LaunchConsumers(ctx, s.queuesProvider, tasks.TaskConsumer{
 		FleetSvc:             fleetSvc,
 		TemplateversionSvc:   templateVersionSvc,
 		DeviceSvc:            deviceSvc,
+		DeviceEndpointSvc:    deviceendpointservice.WrapWithTracing(endpointSvc),
 		DependencyrefSvc:     dependencyrefSvc,
 		RepositorySvc:        repositorySvc,
 		CatalogSvc:           catalogSvc,
@@ -267,6 +283,11 @@ func (s *Server) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	checkpoints := checkpointservice.WrapWithTracing(checkpointservice.NewServiceHandler(checkpointStore))
+	if err := tasks.RegisterDeviceEndpointBackfillWorker(ctx, checkpoints); err != nil {
+		return err
+	}
+
 	enqueueCtx, cancelEnqueue := context.WithCancel(ctx)
 	var enqueueWG sync.WaitGroup
 	enqueueWG.Add(2)

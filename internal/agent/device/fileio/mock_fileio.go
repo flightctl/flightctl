@@ -778,6 +778,21 @@ func (mr *MockReadWriterMockRecorder) Rename(oldpath, newpath any) *gomock.Call 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Rename", reflect.TypeOf((*MockReadWriter)(nil).Rename), oldpath, newpath)
 }
 
+// ResolveTrustedPath mocks base method.
+func (m *MockReadWriter) ResolveTrustedPath(p string) (string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ResolveTrustedPath", p)
+	ret0, _ := ret[0].(string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ResolveTrustedPath indicates an expected call of ResolveTrustedPath.
+func (mr *MockReadWriterMockRecorder) ResolveTrustedPath(p any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ResolveTrustedPath", reflect.TypeOf((*MockReadWriter)(nil).ResolveTrustedPath), p)
+}
+
 // WriteFile mocks base method.
 func (m *MockReadWriter) WriteFile(name string, data []byte, perm fs.FileMode, opts ...FileOption) error {
 	m.ctrl.T.Helper()

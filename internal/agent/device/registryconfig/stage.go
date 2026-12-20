@@ -44,7 +44,7 @@ type stagingEntry struct {
 }
 
 func (m *manager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.DeviceSpec) error {
-	plan, err := m.plan(ctx, desired)
+	plan, err := m.plan(ctx, desired, desired)
 	if err != nil {
 		return err
 	}
@@ -54,6 +54,13 @@ func (m *manager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.De
 		var registries []v1beta1.RegistryConfigResource
 		registries, committed, err = planTrust(current)
 		if err != nil {
+			return err
+		}
+		// Recovery restores committed trust only for destinations in the output record.
+		if err := planCertificates(registries, committed.authored, committed.files, v1beta1.HelmImage); err != nil {
+			return err
+		}
+		if err := planContainerdTrust(registries, &committed); err != nil {
 			return err
 		}
 		// A complete committed auth plan is required to identify obsolete paths.
@@ -81,23 +88,34 @@ func (m *manager) BeforeUpdate(ctx context.Context, current, desired *v1beta1.De
 			continue
 		}
 		file := plan.files[path]
-		if file.kind != kindAuth {
-			// Pulls receive policy as explicit client options and find
-			// certificates installed at their native paths.
+		if !file.kind.isAuth() {
+			// Native trust and policy use live destinations during preparation.
 			continue
 		}
-		staged := m.staged[path]
-		if staged == nil || staged.account != file.account || !bytes.Equal(staged.data, file.data) {
-			staged, err = m.stage(file)
-			if err != nil {
-				return err
-			}
+		staged, err := m.stageIfChanged(file)
+		if err != nil {
+			return err
 		}
 		next[path] = staged
+	}
+	for _, endpoint := range slices.Sorted(maps.Keys(plan.helmCAs)) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		file := plan.helmCAs[endpoint]
+		staged, err := m.stageIfChanged(file)
+		if err != nil {
+			return err
+		}
+		next[file.path] = staged
+		profile := plan.helmCharts[endpoint]
+		profile.AdditionalCADir = filepath.Dir(staged.path)
+		plan.helmCharts[endpoint] = profile
 	}
 	m.preparedFor = desired
 	m.staged = next
 	m.insecure = plan.insecure
+	m.helmCharts = plan.helmCharts
 	return m.prepareLive(ctx, plan, committed, reconcileAuth)
 }
 
@@ -159,6 +177,13 @@ func (m *manager) StageAuthoredAuth(user v1beta1.Username, data []byte) (string,
 	return staged.path, nil
 }
 
+func (m *manager) stageIfChanged(file output) (*stagedOutput, error) {
+	if staged := m.staged[file.path]; staged != nil && staged.account == file.account && bytes.Equal(staged.data, file.data) {
+		return staged, nil
+	}
+	return m.stage(file)
+}
+
 func (m *manager) stage(file output) (*stagedOutput, error) {
 	if err := m.recoverStagingLocked(); err != nil {
 		return nil, err
@@ -191,11 +216,18 @@ func (m *manager) stage(file output) (*stagedOutput, error) {
 	if err := dir.Revalidate(); err != nil {
 		return nil, err
 	}
-	owner := fileio.Ownership{UID: file.account.UID, GID: file.account.GID}
-	if err := dir.ReplaceFileDurable(authName, file.data, authMode, fileio.WithOwner(owner)); err != nil {
+	var opts []fileio.ReplaceOption
+	if owner := file.owner(); owner != nil {
+		opts = append(opts, fileio.WithOwner(*owner))
+	}
+	name := authName
+	if file.kind == kindCA {
+		name = caName
+	}
+	if err := dir.ReplaceFileDurable(name, file.data, authMode, opts...); err != nil {
 		return nil, err
 	}
-	return &stagedOutput{output: file, path: rw.PathFor(filepath.Join(dir.Path(), authName))}, nil
+	return &stagedOutput{output: file, path: rw.PathFor(filepath.Join(dir.Path(), name))}, nil
 }
 
 func openStageParent(rw fileio.ReadWriter, base string) (fileio.Anchor, error) {
@@ -237,32 +269,27 @@ func (m *manager) StagedPath(livePath string) (string, bool) {
 func (m *manager) StagedTransport() client.RegistryTransport {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var transport client.RegistryTransport
-	if len(m.insecure) > 0 {
-		transport.Insecure = maps.Clone(m.insecure)
-	}
-	return transport
+	return client.RegistryTransport{Insecure: maps.Clone(m.insecure), HelmCharts: maps.Clone(m.helmCharts)}
 }
 
 func (m *manager) AfterUpdate(_ context.Context, desired *v1beta1.DeviceSpec) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.preparedFor != desired {
 		return nil
 	}
-	return m.cleanupLocked(true)
+	return m.cleanup(true)
 }
 
 func (m *manager) Cleanup() error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.cleanupLocked(false)
+	return m.cleanup(false)
 }
 
-func (m *manager) cleanupLocked(deferUntrustedParent bool) error {
+func (m *manager) cleanup(deferUntrustedParent bool) error {
 	m.preparedFor = nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.staged = nil
 	m.insecure = nil
+	m.helmCharts = nil
 	m.authored = nil
 	rw, err := m.factory(v1beta1.CurrentProcessUsername)
 	if err != nil {
@@ -389,7 +416,7 @@ func removeStaging(rw fileio.ReadWriter, entry stagingEntry) error {
 		// A replacement is left alone; sync the loss of the original directory before retiring the entry.
 		return parent.Sync()
 	}
-	// Allow the auth file and a temporary file from an interrupted replacement.
+	// Allow one staged file and a temporary file from an interrupted replacement.
 	if _, err := parent.RemoveTree(context.Background(), entry.Dir, fileio.RemoveBounds{MaxDepth: 1, MaxNodes: 3, MaxWork: 24}); err != nil {
 		return err
 	}

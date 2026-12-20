@@ -49,7 +49,7 @@ var _ = Describe("Device enrollment credential override API", func() {
 		DeferCleanup(suite.Teardown)
 		authorizer := authz.NewStaticAuthZ(suite.Log)
 		eventSvc := event.NewServiceHandler(suite.EventStore, events.NewServiceHandler(suite.EventStore, nil, suite.Log))
-		transportHandler := transport.NewTransportHandler(nil, suite.CertificateSigningRequest, suite.Device, nil, nil, nil, suite.EnrollmentRequest, nil, eventSvc, nil, nil, nil, nil, nil, convert.NewConverter(), nil, nil, nil, authorizer)
+		transportHandler := transport.NewTransportHandler(nil, suite.CertificateSigningRequest, suite.Device, nil, nil, nil, nil, suite.EnrollmentRequest, nil, eventSvc, nil, nil, nil, nil, nil, convert.NewConverter(), nil, nil, nil, authorizer)
 		router := chi.NewRouter()
 		router.Use(auth.CreateAuthZMiddleware(authorizer, suite.Log))
 		spec, err := api.GetSpec()

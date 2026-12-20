@@ -94,13 +94,14 @@ set -euo pipefail
 #             └── flightctl-backup-windows-arm64.zip (+ .sha256)
 #
 # When adding a new CLI, each index.json row includes "tool" set to that binary name.
-CLI_TOOLS=(flightctl flightctl-restore flightctl-backup)
+CLI_TOOLS=(flightctl flightctl-restore flightctl-backup flightctl-migrate)
 
 get_cli_make_target() {
   case "$1" in
     flightctl) echo build-cli ;;
     flightctl-restore) echo build-restore ;;
     flightctl-backup) echo build-backup ;;
+    flightctl-migrate) echo build-migrate ;;
     *)
       echo "Unknown downloadable CLI '$1': add a Makefile target mapping in get_cli_make_target()." >&2
       exit 1

@@ -7,7 +7,7 @@ PartOf=flightctl-observability.target
 [Container]
 ContainerName=flightctl-prometheus
 Image={{ .Prometheus.Image }}:{{ .Prometheus.Tag }}
-Pull=missing
+Pull=newer
 
 Network=flightctl.network
 AddHost=%H:host-gateway

@@ -16,6 +16,7 @@ import (
 	deltastore "github.com/flightctl/flightctl/internal/delta_worker/store/deltageneration"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
+	"github.com/flightctl/flightctl/internal/instrumentation/encryption"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/oci"
 	"github.com/flightctl/flightctl/internal/registryconfig"
@@ -132,6 +133,7 @@ var _ = Describe("DeviceRender", func() {
 		fleetStore         fleetstore.Store
 		tvStore            templateversionstore.Store
 		repoStore          repositorystore.Store
+		eventStore         eventstore.Store
 		deviceSvc          deviceservice.Service
 		repositorySvc      repositoryservice.Service
 		catalogSvc         catalogservice.Service
@@ -171,7 +173,7 @@ var _ = Describe("DeviceRender", func() {
 		newRepoStore := repositorystore.NewRepositoryStore(db, log.WithField("pkg", "repository-store"))
 		newCatalogStore := catalogstore.NewCatalogStore(db, log.WithField("pkg", "catalog-store"))
 		dependencyrefStore := dependencyrefstore.NewDependencyRefStore(db, log.WithField("pkg", "dependencyref-store"))
-		eventStore := eventstore.NewEventStore(db, log.WithField("pkg", "event-store"))
+		eventStore = eventstore.NewEventStore(db, log.WithField("pkg", "event-store"))
 		ctrl = gomock.NewController(GinkgoT())
 		mockQueueProducer = queues.NewMockQueueProducer(ctrl)
 		mockQueueProducer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
@@ -364,18 +366,23 @@ var _ = Describe("DeviceRender", func() {
 			Expect(get().Version()).To(Equal("2"))
 		})
 
-		It("When an unsupported agent is decommissioning it should get the revision without gated output", func() {
-			create(false, nil, true)
-			status := render("desired", nil, false)
-			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
-			result, status := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
-			Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
-			Expect(result.Spec.Decommissioning).NotTo(BeNil())
-			Expect(lo.FromPtr(result.Spec.ConfigResources)).To(BeEmpty())
-		})
+		DescribeTable("When an unsupported agent is decommissioning it should get the revision without gated output",
+			func(candidate string, previous *devicestore.DeviceRendered, version string) {
+				create(false, previous, true)
+				status := deviceSvc.UpdateRenderedDevice(ctx, orgId, deviceName, "[]", "[]", candidate, "decommissioning", "", nil, false, nil)
+				Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+				result, status := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+				Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
+				Expect(result.Version()).To(Equal(version))
+				Expect(result.Spec.Decommissioning).NotTo(BeNil())
+				Expect(lo.FromPtr(result.Spec.ConfigResources)).To(BeEmpty())
+			},
+			Entry("discard new output", resources, (*devicestore.DeviceRendered)(nil), "1"),
+			Entry("allow cleanup of published output", "[]", &devicestore.DeviceRendered{Config: "[]", Applications: "[]", ConfigResources: resources}, "2"),
+		)
 
-		DescribeTable("When a render has no candidate configResources it should publish regardless of support or previous resources",
-			func(support *bool, previousResources string, published bool) {
+		DescribeTable("When a render has no candidate configResources it should require support only for cleanup",
+			func(support *bool, previousResources string, published, blocked bool) {
 				status := api.NewDeviceStatus()
 				status.SystemInfo.ConfigResourcesSupported = support
 				status.SystemInfo.AgentVersion = "unknown"
@@ -403,14 +410,42 @@ var _ = Describe("DeviceRender", func() {
 				Expect(deviceStore.OverwriteRepositoryRefs(ctx, orgId, deviceName, repoName)).To(Succeed())
 
 				logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStoreInst, nil)
-				err = logic.RenderDevice(ctx, orgId, api.Event{
+				Expect(logic.RenderDevice(ctx, orgId, api.Event{
 					Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: deviceName},
-				})
-				got, getStatus := deviceSvc.GetDevice(ctx, orgId, deviceName)
-				Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK), getStatus.Message)
+				})).To(Succeed())
+				params := api.GetRenderedDeviceParams{}
+				got := get()
+				if blocked {
+					Expect(got.Version()).To(Equal("1"))
+					Expect(got.IsAgentCapabilityBlocked()).To(BeTrue())
+					Expect(got.Status.Updated.Status).To(Equal(api.DeviceUpdatedStatusOutOfDate))
+					previous, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, params)
+					Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+					Expect(previous.Spec.Os.Image).To(Equal("quay.io/example/os:old"))
+					encoded, err := json.Marshal(previous.Spec.ConfigResources)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(encoded).To(MatchJSON(previousResources))
+
+					report := api.NewDeviceStatus()
+					report.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
+					_, st = deviceSvc.ReplaceDeviceStatus(ctx, orgId, deviceName, api.Device{
+						Metadata: api.ObjectMeta{Name: &deviceName}, Status: &report,
+					}, false)
+					Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+					result, err := eventstore.NewEventStore(db, log).List(ctx, orgId, store.ListParams{Limit: 100})
+					Expect(err).NotTo(HaveOccurred())
+					changes := lo.Filter(result.Items, func(event api.Event, _ int) bool {
+						return event.Reason == api.EventReasonDependencyChangeDetected && event.InvolvedObject.Name == deviceName
+					})
+					Expect(changes).To(HaveLen(1))
+					Expect(logic.RenderDevice(ctx, orgId, changes[0])).To(Succeed())
+					Expect(logic.RenderDevice(ctx, orgId, changes[0])).To(Succeed())
+					got = get()
+					Expect(api.IsStatusConditionTrue(got.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)).To(BeTrue())
+					params.KnownRenderedVersion = lo.ToPtr("1")
+				}
 				condition := api.FindStatusCondition(got.Status.Conditions, api.ConditionTypeDeviceSpecValid)
 				Expect(condition).ToNot(BeNil())
-				Expect(err).ToNot(HaveOccurred())
 				Expect(condition.Status).To(Equal(api.ConditionStatusTrue))
 				Expect(condition.Reason).To(Equal("Valid"))
 				if published {
@@ -418,7 +453,7 @@ var _ = Describe("DeviceRender", func() {
 				} else {
 					Expect(got.Version()).To(Equal("1"))
 				}
-				renderedDevice, getStatus := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+				renderedDevice, getStatus := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, params)
 				Expect(getStatus.Code).To(BeEquivalentTo(http.StatusOK), getStatus.Message)
 				Expect(renderedDevice.Spec.Os.Image).To(Equal("quay.io/example/os:new"))
 				Expect(renderedDevice.Spec.Config).ToNot(BeNil())
@@ -428,19 +463,72 @@ var _ = Describe("DeviceRender", func() {
 				Expect(err).ToNot(HaveOccurred())
 				Expect(refs.Items).To(BeEmpty())
 			},
-			Entry("unsupported with previous resources", lo.ToPtr(false), resources, true),
-			Entry("unreported with previous resources", (*bool)(nil), resources, true),
-			Entry("supported with previous resources", lo.ToPtr(true), resources, true),
-			Entry("unsupported first file-only render", lo.ToPtr(false), "", false),
-			Entry("unreported first file-only render", (*bool)(nil), "", false),
-			Entry("supported first file-only render", lo.ToPtr(true), "", false),
-			Entry("unsupported file-only update", lo.ToPtr(false), `[]`, true),
-			Entry("unreported file-only update", (*bool)(nil), `[]`, true),
-			Entry("supported file-only update", lo.ToPtr(true), `[]`, true),
+			Entry("unsupported with previous resources", lo.ToPtr(false), resources, true, true),
+			Entry("unreported with previous resources", (*bool)(nil), resources, true, true),
+			Entry("supported with previous resources", lo.ToPtr(true), resources, true, false),
+			Entry("unsupported first file-only render", lo.ToPtr(false), "", false, false),
+			Entry("unreported first file-only render", (*bool)(nil), "", false, false),
+			Entry("supported first file-only render", lo.ToPtr(true), "", false, false),
+			Entry("unsupported file-only update", lo.ToPtr(false), `[]`, true, false),
+			Entry("unreported file-only update", (*bool)(nil), `[]`, true, false),
+			Entry("supported file-only update", lo.ToPtr(true), `[]`, true, false),
 		)
 	})
 
 	Context("registry configuration", func() {
+		It("When the selected Repository password is encrypted it should deliver usable registry credentials", func() {
+			password := rand.Text()
+			var auth api.OciAuth
+			Expect(auth.FromDockerAuth(api.DockerAuth{AuthType: api.Docker, Username: "registry-user", Password: password})).To(Succeed())
+			var repoSpec api.RepositorySpec
+			Expect(repoSpec.FromOciRepoSpec(api.OciRepoSpec{
+				Type: api.OciRepoSpecTypeOci, Registry: "quay.io", Namespace: lo.ToPtr("team"), DevicePullAccess: lo.ToPtr(true), OciAuth: &auth,
+			})).To(Succeed())
+			_, err := repoStore.Create(ctx, orgId, &api.Repository{Metadata: api.ObjectMeta{Name: &repoName}, Spec: repoSpec})
+			Expect(err).NotTo(HaveOccurred())
+			readStoredPassword := func() string {
+				repo, err := repoStore.Get(ctx, orgId, repoName)
+				Expect(err).NotTo(HaveOccurred())
+				spec, err := repo.Spec.AsOciRepoSpec()
+				Expect(err).NotTo(HaveOccurred())
+				stored, err := spec.OciAuth.AsDockerAuth()
+				Expect(err).NotTo(HaveOccurred())
+				return stored.Password
+			}
+			ciphertext := readStoredPassword()
+			Expect(encryption.IsEncrypted([]byte(ciphertext))).To(BeTrue(), "the Repository password should be encrypted at rest")
+
+			status := api.NewDeviceStatus()
+			status.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
+			var spec api.DeviceSpec
+			Expect(json.Unmarshal([]byte(`{"applications":[{"name":"app","appType":"container","image":"quay.io/team/app:v1"}]}`), &spec)).To(Succeed())
+			_, err = deviceStore.Create(ctx, orgId, &api.Device{Metadata: api.ObjectMeta{Name: &deviceName}, Spec: &spec, Status: &status}, nil)
+			Expect(err).NotTo(HaveOccurred())
+			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStoreInst, cfg)
+			event := api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: deviceName}}
+			Expect(logic.RenderDevice(ctx, orgId, event)).To(Succeed())
+
+			var stored model.Device
+			Expect(db.WithContext(ctx).Take(&stored, "org_id = ? AND name = ?", orgId, deviceName).Error).To(Succeed())
+			Expect(stored.RenderedConfigResources).NotTo(BeNil())
+			var encryptedResources string
+			Expect(json.Unmarshal(stored.RenderedConfigResources.Data, &encryptedResources)).To(Succeed())
+			Expect(encryption.IsEncrypted([]byte(encryptedResources))).To(BeTrue(), "rendered resources should be encrypted at rest")
+			Expect(readStoredPassword() == ciphertext).To(BeTrue(), "rendering should leave the Repository password unchanged")
+
+			published, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			resources := lo.FromPtr(published.Spec.ConfigResources)
+			Expect(resources).To(HaveLen(1))
+			resource, err := resources[0].AsRegistryConfigResource()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(resource.Access).To(HaveLen(1))
+			credential, err := resource.Access[0].Authentication.AsDockerAuth()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(credential.Username).To(Equal("registry-user"))
+			Expect(credential.Password == password).To(BeTrue(), "the device should receive the original registry password")
+		})
+
 		It("When required image decoding fails it should retain the last complete payload", func() {
 			status := api.NewDeviceStatus()
 			status.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
@@ -648,6 +736,91 @@ var _ = Describe("DeviceRender", func() {
 				Expect(got.Version()).To(BeEmpty())
 			}
 		}, Entry("unreported", (*bool)(nil), false), Entry("false", lo.ToPtr(false), false), Entry("true", lo.ToPtr(true), true))
+
+		It("When the agent reports configResources support it should render the held registry workload without a spec change", func() {
+			const registry = "registry.example.test"
+			const scope = "team/workload"
+			status := api.NewDeviceStatus()
+			_, err := deviceStore.Create(ctx, orgId, &api.Device{
+				Metadata: api.ObjectMeta{Name: &deviceName}, Spec: &api.DeviceSpec{}, Status: &status,
+			}, nil)
+			Expect(err).NotTo(HaveOccurred())
+			var auth api.OciAuth
+			Expect(auth.FromDockerAuth(api.DockerAuth{AuthType: api.Docker, Username: "device", Password: rand.Text()})).To(Succeed())
+			var repoSpec api.RepositorySpec
+			Expect(repoSpec.FromOciRepoSpec(api.OciRepoSpec{
+				Type: api.OciRepoSpecTypeOci, Registry: registry, Repository: lo.ToPtr(scope), DevicePullAccess: lo.ToPtr(true), OciAuth: &auth,
+			})).To(Succeed())
+			_, err = repoStore.Create(ctx, orgId, &api.Repository{Metadata: api.ObjectMeta{Name: &repoName}, Spec: repoSpec})
+			Expect(err).NotTo(HaveOccurred())
+			logic := tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStoreInst, cfg)
+			trigger := api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: deviceName}}
+			Expect(logic.RenderDevice(ctx, orgId, trigger)).To(Succeed())
+
+			ref := registry + "/" + scope + ":v1"
+			var app api.ApplicationProviderSpec
+			Expect(json.Unmarshal(fmt.Appendf(nil, `{"name":"workload","appType":"container","image":%q}`, ref), &app)).To(Succeed())
+			_, _, _, err = deviceStore.Mutate(ctx, orgId, deviceName, nil, func(m *devicestore.DeviceMutation) error {
+				m.Device.Spec.Applications = &[]api.ApplicationProviderSpec{app}
+				return nil
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(logic.RenderDevice(ctx, orgId, trigger)).To(Succeed())
+			held, st := deviceSvc.GetDevice(ctx, orgId, deviceName)
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(held.Version()).To(Equal("1"))
+			condition := api.FindStatusCondition(held.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)
+			Expect(condition).NotTo(BeNil())
+			Expect(condition.Status).To(Equal(api.ConditionStatusFalse))
+			Expect(condition.Reason).To(Equal("UnsupportedCapabilities"))
+			baseline, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(lo.FromPtr(baseline.Spec.Applications)).To(BeEmpty())
+			Expect(lo.FromPtr(baseline.Spec.ConfigResources)).To(BeEmpty())
+
+			report := api.NewDeviceStatus()
+			report.SystemInfo.ConfigResourcesSupported = lo.ToPtr(true)
+			_, st = deviceSvc.ReplaceDeviceStatus(ctx, orgId, deviceName, api.Device{
+				Metadata: api.ObjectMeta{Name: &deviceName}, Status: &report,
+			}, false)
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK), st.Message)
+			list, err := eventStore.List(ctx, orgId, store.ListParams{Limit: 100})
+			Expect(err).NotTo(HaveOccurred())
+			changes := lo.Filter(list.Items, func(event api.Event, _ int) bool {
+				return event.Reason == api.EventReasonDependencyChangeDetected && event.InvolvedObject.Kind == string(api.DeviceKind) && event.InvolvedObject.Name == deviceName
+			})
+			Expect(changes).To(HaveLen(1))
+			details, err := changes[0].Details.AsDependencyChangeDetectedDetails()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(details.ResourceKey).To(Equal(domain.AgentCapabilitiesResourceKey))
+			Expect(details.Fingerprint).To(Equal(string(domain.AgentCapabilityConfigResources)))
+			Expect(logic.RenderDevice(ctx, orgId, changes[0])).To(Succeed())
+
+			recovered, st := deviceSvc.GetDevice(ctx, orgId, deviceName)
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			Expect(recovered.Version()).To(Equal("2"))
+			Expect(recovered.Spec).To(Equal(held.Spec))
+			Expect(recovered.Metadata.Generation).To(Equal(held.Metadata.Generation))
+			Expect(api.IsStatusConditionTrue(recovered.Status.Conditions, api.ConditionTypeDeviceAgentCompatible)).To(BeTrue())
+			published, st := deviceSvc.GetRenderedDevice(ctx, orgId, deviceName, api.GetRenderedDeviceParams{})
+			Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+			apps := lo.FromPtr(published.Spec.Applications)
+			Expect(apps).To(HaveLen(1))
+			container, err := apps[0].AsContainerApplication()
+			Expect(err).NotTo(HaveOccurred())
+			image, err := container.AsImageApplicationProviderSpec()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(image.Image).To(Equal(ref))
+			resources := lo.FromPtr(published.Spec.ConfigResources)
+			Expect(resources).To(HaveLen(1))
+			resource, err := resources[0].AsRegistryConfigResource()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(resource.Registry).To(Equal(registry))
+			Expect(resource.Access).To(HaveLen(1))
+			Expect(resource.Access[0].Scope).To(Equal(lo.ToPtr(scope)))
+			Expect(resource.Access[0].Authentication).NotTo(BeNil())
+			Expect(resource.Access[0].Consumers).To(ConsistOf(api.RegistryConfigConsumer{Type: api.Container}))
+		})
 
 		It("When a VM is converted it should collect the actual launcher with its execution identity", func() {
 			var spec api.DeviceSpec

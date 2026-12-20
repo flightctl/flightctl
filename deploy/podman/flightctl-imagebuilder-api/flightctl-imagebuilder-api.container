@@ -7,7 +7,7 @@ Wants=flightctl-db-wait.service flightctl-db-migrate.service flightctl-kv.servic
 [Container]
 ContainerName=flightctl-imagebuilder-api
 Image={{ .ImagebuilderApi.Image }}:{{ .ImagebuilderApi.Tag }}
-Pull=missing
+Pull=newer
 Network=flightctl.network
 AddHost=%H:host-gateway
 Environment=HOME=/root

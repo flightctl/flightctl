@@ -1,6 +1,7 @@
 package checkpoint
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -34,6 +35,17 @@ func (f *fakeCheckpointStore) Set(ctx context.Context, consumer string, k string
 	}
 	f.values[key(consumer, k)] = value
 	return nil
+}
+
+func (f *fakeCheckpointStore) CompareAndSet(ctx context.Context, consumer string, k string, previous, next []byte) (bool, error) {
+	current, ok := f.values[key(consumer, k)]
+	if ok != (previous != nil) || !bytes.Equal(previous, current) {
+		return false, nil
+	}
+	if err := f.Set(ctx, consumer, k, next); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (f *fakeCheckpointStore) Get(ctx context.Context, consumer string, k string) ([]byte, error) {
@@ -101,6 +113,30 @@ func TestSetCheckpoint(t *testing.T) {
 		status := h.SetCheckpoint(context.Background(), "consumer1", "key1", []byte("value1"))
 		require.Equal(t, int32(500), status.Code)
 	})
+}
+
+func TestCompareAndSetCheckpoint(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		previous []byte
+		writeErr error
+		applied  bool
+		code     int32
+	}{
+		{name: "When the value matches it should apply the update", previous: []byte("current"), applied: true, code: 200},
+		{name: "When the value is stale it should report that the update was skipped", previous: []byte("stale"), code: 200},
+		{name: "When the write fails it should report an internal error", previous: []byte("current"), writeErr: errors.New("db down"), code: 500},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := newFakeCheckpointStore()
+			require.NoError(t, store.Set(t.Context(), "consumer", "key", []byte("current")))
+			store.setErr = tt.writeErr
+			svc := NewServiceHandler(store)
+			applied, status := svc.CompareAndSetCheckpoint(t.Context(), "consumer", "key", tt.previous, []byte("next"))
+			require.Equal(t, tt.code, status.Code)
+			require.Equal(t, tt.applied, applied)
+		})
+	}
 }
 
 func TestGetDatabaseTime(t *testing.T) {

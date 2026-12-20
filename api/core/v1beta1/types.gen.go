@@ -458,6 +458,16 @@ const (
 	GitRepoSpecTypeGit GitRepoSpecType = "git"
 )
 
+// Defines values for HttpConfigResourceType.
+const (
+	HttpConfigResourceTypeHttp HttpConfigResourceType = "http"
+)
+
+// Defines values for HttpConfigResourceConsumerType.
+const (
+	HttpConfigResourceConsumerTypeFirmware HttpConfigResourceConsumerType = "firmware"
+)
+
 // Defines values for HttpRepoSpecType.
 const (
 	HttpRepoSpecTypeHttp HttpRepoSpecType = "http"
@@ -595,6 +605,11 @@ const (
 	RepoSpecTypeOci  RepoSpecType = "oci"
 )
 
+// Defines values for RepositoryChangeDetailsDetailType.
+const (
+	RepositoryChange RepositoryChangeDetailsDetailType = "RepositoryChange"
+)
+
 // Defines values for ResourceAlertSeverityType.
 const (
 	ResourceAlertSeverityTypeCritical ResourceAlertSeverityType = "Critical"
@@ -720,6 +735,18 @@ const (
 // Defines values for TokenResponseTokenType.
 const (
 	Bearer TokenResponseTokenType = "Bearer"
+)
+
+// Defines values for GetDeviceLogsParamsSource.
+const (
+	DeviceLogSourceFile    GetDeviceLogsParamsSource = "file"
+	DeviceLogSourceJournal GetDeviceLogsParamsSource = "journal"
+)
+
+// Defines values for GetDeviceLogsParamsBoot.
+const (
+	DeviceLogBootCurrent  GetDeviceLogsParamsBoot = "current"
+	DeviceLogBootPrevious GetDeviceLogsParamsBoot = "previous"
 )
 
 // Defines values for ListEventsParamsOrder.
@@ -1170,7 +1197,7 @@ type CertificateSigningRequestStatus struct {
 	// Certificate The issued signed certificate, immutable once populated.
 	Certificate *[]byte `json:"certificate,omitempty"`
 
-	// Conditions Conditions applied to the request. Known conditions are Approved, Denied, and Failed.
+	// Conditions Conditions applied to the request. Known conditions are Approved, Denied, and Failed. A request is Pending when none of Approved, Denied, or Failed is True. TPMVerified is an independent condition and may be present while the request is pending. Failed can coexist with Approved when signing failed after approval.
 	Conditions []Condition `json:"conditions"`
 
 	// IssuedAt Server-owned enrollment certificate publication time, immutable once published and unknown for historical issuance.
@@ -1697,6 +1724,35 @@ type DeviceList struct {
 	Summary *DevicesSummary `json:"summary,omitempty"`
 }
 
+// DeviceLogRecord One record of a Device log response. The response body is newline-delimited JSON, carrying one of these objects per line.
+//
+// A record is either a content record, which carries content and the three flags, or a terminal record, which carries only status and ends the stream. A successful response consists of content records alone and carries no terminal record; a terminal record is always a failure, and its status.code is the HTTP status that would have been used had the failure been detected before the response header was sent.
+type DeviceLogRecord struct {
+	// BacklogComplete Marks the transition from the backlog to live output when following.
+	BacklogComplete *bool `json:"backlogComplete,omitempty"`
+
+	// Content Log text. A record whose content does not end with a newline is a continuation of the same logical line, so record boundaries never change which lines a reader reconstitutes. May be the empty string: a valid source with no matching content returns exactly one record whose content is empty.
+	Content *string `json:"content,omitempty"`
+
+	// Rotated Reports the first content read from a replacement file after rotation. It is informational and the retrieval continues.
+	Rotated *bool `json:"rotated,omitempty"`
+
+	// Status Status is a return value for calls that don't return other objects.
+	Status *Status `json:"status,omitempty"`
+
+	// Truncated Reports that the service line cap was reached, making this the final content record. Truncation is a success, and is never set on a terminal record.
+	Truncated *bool `json:"truncated,omitempty"`
+}
+
+// DeviceLogSession DeviceLogSession names one pending log retrieval the Device's agent should answer. It carries nothing but an opaque single-use session ID and the instant after which that ID is no longer accepted: the query itself is handed to the agent over the authenticated agent API once the agent has proved which Device it is.
+type DeviceLogSession struct {
+	// ExpiresAt The instant after which the session ID is no longer accepted.
+	ExpiresAt time.Time `json:"expiresAt"`
+
+	// SessionID The opaque single-use identifier of the log session.
+	SessionID string `json:"sessionID"`
+}
+
 // DeviceMultipleOwnersDetectedDetails defines model for DeviceMultipleOwnersDetectedDetails.
 type DeviceMultipleOwnersDetectedDetails struct {
 	// DetailType The type of detail for discriminator purposes.
@@ -1826,8 +1882,11 @@ type DeviceSpec struct {
 	// Decommissioning Metadata about a device decommissioning request.
 	Decommissioning *DeviceDecommission `json:"decommissioning,omitempty"`
 
-	// Firmware FirmwareSpec declares the desired firmware of a device: the approved updater release that applies it, the qualified firmware profile, the version intent of each managed firmware component and the device tree overlays that must be active. When firmware is absent, the device firmware is unmanaged and its installed firmware is left unchanged.
+	// Firmware Desired firmware is expressed in the approved updater release's configuration object. When firmware is absent, installed device firmware is left unmanaged.
 	Firmware *FirmwareSpec `json:"firmware,omitempty"`
+
+	// LogSessions The list of pending log sessions.
+	LogSessions *[]DeviceLogSession `json:"logSessions,omitempty"`
 
 	// Os Either a specific OCI image reference, or a reference to a catalog item version that can be resolved to an OCI image ref.
 	Os *DeviceOsSpec `json:"os,omitempty"`
@@ -2685,18 +2744,6 @@ type FirmwareBudgetKey = string
 // FirmwareCancellationReason Reason a firmware attempt was canceled. It is required when the attempt phase is Canceled.
 type FirmwareCancellationReason string
 
-// FirmwareComponentSpec FirmwareComponentSpec declares the version intent for one firmware component.
-type FirmwareComponentSpec struct {
-	// ArtifactDigest SHA-256 digest of the artifact to select when several artifacts provide the requested version.
-	ArtifactDigest *string `json:"artifactDigest,omitempty"`
-
-	// Name Name of the firmware component, a lowercase RFC 1123 label. It must be unique across the components and overlays of the firmware specification.
-	Name string `json:"name"`
-
-	// Version FirmwareVersionConstraints expresses version intent using the firmware's own version semantics rather than semantic versioning. Set at least one of exact, minimum or maximum, or set latest to true. All set constraints apply together. Versions are compared by the updater on the device, not by the service.
-	Version FirmwareVersionConstraints `json:"version"`
-}
-
 // FirmwareComponentState Observed state of a firmware component or overlay.
 type FirmwareComponentState string
 
@@ -2778,30 +2825,6 @@ type FirmwareObservationBackend struct {
 	Updater string `json:"updater"`
 }
 
-// FirmwareOverlayCompatibility FirmwareOverlayCompatibility names a firmware component and, optionally, the range of its versions that an overlay is compatible with.
-type FirmwareOverlayCompatibility struct {
-	// Component Name of the firmware component.
-	Component string `json:"component"`
-
-	// Exact Exact compatible firmware version.
-	Exact *string `json:"exact,omitempty"`
-
-	// Maximum Highest compatible firmware version.
-	Maximum *string `json:"maximum,omitempty"`
-
-	// Minimum Lowest compatible firmware version.
-	Minimum *string `json:"minimum,omitempty"`
-}
-
-// FirmwareOverlaySpec FirmwareOverlaySpec declares a required device tree overlay and the firmware it is compatible with. The updater configuration defines the overlay's artifact source, format and signature.
-type FirmwareOverlaySpec struct {
-	// CompatibleFirmware Firmware components, and optionally their version ranges, that the overlay is compatible with.
-	CompatibleFirmware []FirmwareOverlayCompatibility `json:"compatibleFirmware"`
-
-	// Name Name of the overlay. It must be unique across the components and overlays of the firmware specification.
-	Name string `json:"name"`
-}
-
 // FirmwareRecoveryAction FirmwareRecoveryAction describes an operator action that recovers from a firmware failure.
 type FirmwareRecoveryAction struct {
 	// Code Identifier of the recovery action.
@@ -2838,17 +2861,8 @@ type FirmwareSelectedSource struct {
 	Kind string `json:"kind"`
 }
 
-// FirmwareSpec FirmwareSpec declares the desired firmware of a device: the approved updater release that applies it, the qualified firmware profile, the version intent of each managed firmware component and the device tree overlays that must be active. When firmware is absent, the device firmware is unmanaged and its installed firmware is left unchanged.
+// FirmwareSpec Desired firmware is expressed in the approved updater release's configuration object. When firmware is absent, installed device firmware is left unmanaged.
 type FirmwareSpec struct {
-	// Components Firmware components to manage, each with its version intent. Component and overlay names must be unique across the firmware specification. Removing a component stops managing it without restoring earlier firmware.
-	Components []FirmwareComponentSpec `json:"components"`
-
-	// Overlays Device tree overlays that must be active. Every listed overlay is required. An empty list requests the removal of previously managed overlays.
-	Overlays []FirmwareOverlaySpec `json:"overlays"`
-
-	// Profile Name of the qualified firmware profile for the device hardware. In a fleet template the value may use template parameters.
-	Profile string `json:"profile"`
-
 	// RetryGeneration Counter that requests a new firmware attempt with unchanged versions and artifacts. Increase it only after the cause of a failed attempt has been resolved. It is not a command to force flashing.
 	RetryGeneration *int64 `json:"retryGeneration,omitempty"`
 
@@ -2882,6 +2896,9 @@ type FirmwareStatus struct {
 
 // FirmwareSupportStatus FirmwareSupportStatus reports whether the agent can manage firmware on the device and which updater releases it can run. Agents report readiness even when no firmware is managed. Omission of support from a firmware status means eligibility is unknown.
 type FirmwareSupportStatus struct {
+	// AcquisitionReady Whether the current boot can run firmware acquisition under an approved acquisition profile. Requires support API version 2. This does not authorize apply.
+	AcquisitionReady *bool `json:"acquisitionReady,omitempty"`
+
 	// ApiVersion Version of the firmware support contract that the agent reports.
 	ApiVersion int `json:"apiVersion"`
 
@@ -2909,6 +2926,9 @@ type FirmwareSupportedUpdater struct {
 	// Cached Whether the updater release is already available on the device. An updater release that is not cached can still be fetched when it is needed.
 	Cached *bool `json:"cached,omitempty"`
 
+	// DescriptorDigest Digest of the exact approved release descriptor reported for acquisition.
+	DescriptorDigest *string `json:"descriptorDigest,omitempty"`
+
 	// Name Name of the updater.
 	Name string `json:"name"`
 
@@ -2924,7 +2944,7 @@ type FirmwareSupportedUpdater struct {
 
 // FirmwareUpdaterSpec FirmwareUpdaterSpec selects the approved updater release that applies the firmware, by exact name and version, together with its updater-specific configuration. Executable paths, runtime flags, privileges and trust anchors are not configurable; the approved updater release defines them.
 type FirmwareUpdaterSpec struct {
-	// Config Updater-specific configuration, such as resource mappings, candidate firmware releases and their artifact sources. The closed configuration schema of the selected updater release defines every allowed field. In a fleet template, only string fields that the updater release designates as templatable may use template parameters.
+	// Config Updater-specific desired state and configuration. The updater defines its target model, version intent, and artifact sources. The closed configuration schema of the selected updater release defines every allowed field. In a fleet template, only string fields that the updater release designates as templatable may use template parameters.
 	Config map[string]interface{} `json:"config"`
 
 	// Name Name of the approved updater. In a fleet template the value may use template parameters.
@@ -2932,21 +2952,6 @@ type FirmwareUpdaterSpec struct {
 
 	// Version Exact version of the approved updater release. In a fleet template the value may use template parameters.
 	Version string `json:"version"`
-}
-
-// FirmwareVersionConstraints FirmwareVersionConstraints expresses version intent using the firmware's own version semantics rather than semantic versioning. Set at least one of exact, minimum or maximum, or set latest to true. All set constraints apply together. Versions are compared by the updater on the device, not by the service.
-type FirmwareVersionConstraints struct {
-	// Exact Exact firmware version to select.
-	Exact *string `json:"exact,omitempty"`
-
-	// Latest Whether to select the newest compatible version that satisfies the other constraints.
-	Latest *bool `json:"latest,omitempty"`
-
-	// Maximum Highest acceptable firmware version.
-	Maximum *string `json:"maximum,omitempty"`
-
-	// Minimum Lowest acceptable firmware version.
-	Minimum *string `json:"minimum,omitempty"`
 }
 
 // Fleet Fleet represents a set of devices.
@@ -3279,6 +3284,45 @@ type HttpConfigProviderSpec struct {
 	// Name The name of the config provider.
 	Name string `json:"name"`
 }
+
+// HttpConfigResource HTTPS Repository settings for an authorized device consumer. The service generates this resource when rendering.
+type HttpConfigResource struct {
+	// Consumer The approved use of this Repository on the device.
+	Consumer HttpConfigResourceConsumer `json:"consumer"`
+
+	// HttpConfig Configuration for HTTP transport.
+	HttpConfig *HttpConfig `json:"httpConfig,omitempty"`
+
+	// Name The literal http prefix followed by the Repository name.
+	Name string `json:"name"`
+
+	// Repository Name of the Repository in the device's organization.
+	Repository string `json:"repository"`
+
+	// Type Configuration resource kind.
+	Type HttpConfigResourceType `json:"type"`
+
+	// Url HTTPS base URL of the Repository.
+	Url string `json:"url"`
+}
+
+// HttpConfigResourceType Configuration resource kind.
+type HttpConfigResourceType string
+
+// HttpConfigResourceConsumer The approved use of this Repository on the device.
+type HttpConfigResourceConsumer struct {
+	// DescriptorDigest Digest of the approved updater release descriptor.
+	DescriptorDigest string `json:"descriptorDigest"`
+
+	// IntentDigest Digest of the admitted firmware target.
+	IntentDigest string `json:"intentDigest"`
+
+	// Type Kind of agent consumer authorized to use the Repository.
+	Type HttpConfigResourceConsumerType `json:"type"`
+}
+
+// HttpConfigResourceConsumerType Kind of agent consumer authorized to use the Repository.
+type HttpConfigResourceConsumerType string
 
 // HttpRepoSpec HTTP endpoint specification for fetching configuration.
 type HttpRepoSpec struct {
@@ -4107,6 +4151,30 @@ type Repository struct {
 	Status *RepositoryStatus `json:"status,omitempty"`
 }
 
+// RepositoryChangeDetails OCI scope details for a Repository creation, specification update, or deletion. The event reason identifies the operation.
+type RepositoryChangeDetails struct {
+	// DetailType The type of detail for discriminator purposes.
+	DetailType RepositoryChangeDetailsDetailType `json:"detailType"`
+
+	// NewOCIScope The resulting OCI registry location, including any explicit port and namespace or repository path, without credentials.
+	NewOCIScope *string `json:"newOCIScope,omitempty"`
+
+	// NewOwner The new owner (if applicable).
+	NewOwner *string `json:"newOwner,omitempty"`
+
+	// PreviousOCIScope The former OCI registry location, including any explicit port and namespace or repository path, without credentials.
+	PreviousOCIScope *string `json:"previousOCIScope,omitempty"`
+
+	// PreviousOwner The previous owner (if applicable).
+	PreviousOwner *string `json:"previousOwner,omitempty"`
+
+	// UpdatedFields List of fields that were updated in the resource, included on specification updates.
+	UpdatedFields []ResourceUpdatedDetailsUpdatedFields `json:"updatedFields,omitempty"`
+}
+
+// RepositoryChangeDetailsDetailType The type of detail for discriminator purposes.
+type RepositoryChangeDetailsDetailType string
+
 // RepositoryList RepositoryList is a list of Repositories.
 type RepositoryList struct {
 	// ApiVersion APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources.
@@ -4267,7 +4335,7 @@ type ResourceUpdatedDetails struct {
 // ResourceUpdatedDetailsDetailType The type of detail for discriminator purposes.
 type ResourceUpdatedDetailsDetailType string
 
-// ResourceUpdatedDetailsUpdatedFields defines model for ResourceUpdatedDetails.UpdatedFields.
+// ResourceUpdatedDetailsUpdatedFields defines model for ResourceUpdatedDetailsUpdatedFields.
 type ResourceUpdatedDetailsUpdatedFields string
 
 // Rfc7662IntrospectionSpec Rfc7662IntrospectionSpec defines token introspection using RFC 7662 standard. Uses the OAuth2ProviderSpec clientId and clientSecret for authentication.
@@ -4460,8 +4528,11 @@ type TemplateVersionStatus struct {
 	// Decommissioning Metadata about a device decommissioning request.
 	Decommissioning *DeviceDecommission `json:"decommissioning,omitempty"`
 
-	// Firmware FirmwareSpec declares the desired firmware of a device: the approved updater release that applies it, the qualified firmware profile, the version intent of each managed firmware component and the device tree overlays that must be active. When firmware is absent, the device firmware is unmanaged and its installed firmware is left unchanged.
+	// Firmware Desired firmware is expressed in the approved updater release's configuration object. When firmware is absent, installed device firmware is left unmanaged.
 	Firmware *FirmwareSpec `json:"firmware,omitempty"`
+
+	// LogSessions The list of pending log sessions.
+	LogSessions *[]DeviceLogSession `json:"logSessions,omitempty"`
 
 	// Os Either a specific OCI image reference, or a reference to a catalog item version that can be resolved to an OCI image ref.
 	Os *DeviceOsSpec `json:"os,omitempty"`
@@ -4659,7 +4730,7 @@ type ListDevicesParams struct {
 	// LabelSelector A selector to restrict the list of returned objects by their labels. Defaults to everything.
 	LabelSelector *string `form:"labelSelector,omitempty" json:"labelSelector,omitempty"`
 
-	// FieldSelector A selector to restrict the list of returned objects by their fields, supporting operators like '=', '==', and '!=' (e.g., "key1=value1,key2!=value2").
+	// FieldSelector A selector to restrict the list of returned devices by their fields. The query-only status.updateStage field accepts equality or an in set with Downloading, Staged, Applying, Rebooting, RollingBack, or Unavailable. It selects the active stage before pagination; devices disconnected beyond the timeout are excluded even if their last reported status and condition match. Rebooting requires a released agent version 1.5 or newer. status.updated.status=Updating continues to select all updating devices.
 	FieldSelector *string `form:"fieldSelector,omitempty" json:"fieldSelector,omitempty"`
 
 	// Limit The maximum number of results returned in the list response. The server will set the 'continue' field in the list response if more results exist. The continue value may then be specified as parameter in a subsequent query.
@@ -4671,6 +4742,48 @@ type ListDevicesParams struct {
 	// CveId Filter devices by CVE ID. Only returns devices whose OS image digest has the specified vulnerability. Must be a MITRE-style identifier (CVE-YYYY-sequence, e.g. CVE-2024-12345).
 	CveId *string `form:"cveId,omitempty" json:"cveId,omitempty"`
 }
+
+// GetDeviceLogsParams defines parameters for GetDeviceLogs.
+type GetDeviceLogsParams struct {
+	// Source Which log source to read. The journal source accepts the units, priority, boot, sinceSeconds, sinceTime and untilTime parameters and rejects path; the file source accepts path and rejects the others.
+	Source GetDeviceLogsParamsSource `form:"source" json:"source"`
+
+	// Units Systemd unit names, or patterns using the '*' and '?' wildcards, to filter journal entries by. Supply one repeated units parameter per pattern. Character classes are not supported: '[' and ']' are outside the accepted charset and are rejected. Permitted only when source is journal.
+	Units *[]string `form:"units,omitempty" json:"units,omitempty"`
+
+	// Priority Lowest syslog severity to return. Entries of this severity and every more severe one are included. One of emergency, alert, critical, error, warning, notice, info or debug. Permitted only when source is journal.
+	Priority *string `form:"priority,omitempty" json:"priority,omitempty"`
+
+	// Boot Which boot to read the journal from. 'previous' returns data only on a Device whose journal persists across reboots; where it does not, the request fails with reason BootUnavailable. Permitted only when source is journal.
+	Boot *GetDeviceLogsParamsBoot `form:"boot,omitempty" json:"boot,omitempty"`
+
+	// Path Absolute path of the file to read. Must resolve within /var/log after lexical cleaning, with no '..' segment, no trailing '/' and no NUL byte, and must be at most 4096 bytes. Required when source is file, and rejected when source is journal. The length bound is stated here rather than as a schema facet so that every way a supplied path can be refused carries the same reason, SourceNotPermitted, decided together with the traversal and root checks; a schema facet would be reported ahead of them as a generic bad request instead. An omitted or empty path is an incomplete request and is reported as InvalidParameters.
+	Path *string `form:"path,omitempty" json:"path,omitempty"`
+
+	// Follow Stream new log content as it is produced instead of returning a finite snapshot. Cannot be combined with lineOffset, because a live stream has no end to count back from.
+	Follow *bool `form:"follow,omitempty" json:"follow,omitempty"`
+
+	// TailLines Maximum number of rendered logical content lines to return, counted from the end of the filtered result. For the journal source one entry may render as several lines, so this counts lines and not entries. When omitted the whole result is returned, subject to the service line cap.
+	TailLines *int64 `form:"tailLines,omitempty" json:"tailLines,omitempty"`
+
+	// LineOffset Offset in rendered logical content lines. With tailLines it is measured from the end of the result, so the window is the tailLines lines ending at that offset; without tailLines it is measured from the head, skipping that many lines. An offset at or beyond the end of the result is an empty success. Pages are evaluated independently, with no cursor or snapshot anchor.
+	LineOffset *int64 `form:"lineOffset,omitempty" json:"lineOffset,omitempty"`
+
+	// SinceSeconds Return only entries from the last N seconds. Mutually exclusive with sinceTime. Permitted only when source is journal.
+	SinceSeconds *int64 `form:"sinceSeconds,omitempty" json:"sinceSeconds,omitempty"`
+
+	// SinceTime Inclusive lower bound on entry timestamps, as an RFC 3339 instant. Mutually exclusive with sinceSeconds. Permitted only when source is journal.
+	SinceTime *string `form:"sinceTime,omitempty" json:"sinceTime,omitempty"`
+
+	// UntilTime Inclusive upper bound on entry timestamps, as an RFC 3339 instant. Permitted only when source is journal.
+	UntilTime *string `form:"untilTime,omitempty" json:"untilTime,omitempty"`
+}
+
+// GetDeviceLogsParamsSource defines parameters for GetDeviceLogs.
+type GetDeviceLogsParamsSource string
+
+// GetDeviceLogsParamsBoot defines parameters for GetDeviceLogs.
+type GetDeviceLogsParamsBoot string
 
 // GetRenderedDeviceParams defines parameters for GetRenderedDevice.
 type GetRenderedDeviceParams struct {
@@ -6353,6 +6466,34 @@ func (t *ConfigResource) MergeRegistryConfigResource(v RegistryConfigResource) e
 	return err
 }
 
+// AsHttpConfigResource returns the union data inside the ConfigResource as a HttpConfigResource
+func (t ConfigResource) AsHttpConfigResource() (HttpConfigResource, error) {
+	var body HttpConfigResource
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromHttpConfigResource overwrites any union data inside the ConfigResource as the provided HttpConfigResource
+func (t *ConfigResource) FromHttpConfigResource(v HttpConfigResource) error {
+	v.Type = "http"
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeHttpConfigResource performs a merge with any union data inside the ConfigResource, using the provided HttpConfigResource
+func (t *ConfigResource) MergeHttpConfigResource(v HttpConfigResource) error {
+	v.Type = "http"
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
 func (t ConfigResource) Discriminator() (string, error) {
 	var discriminator struct {
 		Discriminator string `json:"type"`
@@ -6367,6 +6508,8 @@ func (t ConfigResource) ValueByDiscriminator() (interface{}, error) {
 		return nil, err
 	}
 	switch discriminator {
+	case "http":
+		return t.AsHttpConfigResource()
 	case "registry":
 		return t.AsRegistryConfigResource()
 	default:
@@ -6730,6 +6873,34 @@ func (t *EventDetails) FromResourceUpdatedDetails(v ResourceUpdatedDetails) erro
 // MergeResourceUpdatedDetails performs a merge with any union data inside the EventDetails, using the provided ResourceUpdatedDetails
 func (t *EventDetails) MergeResourceUpdatedDetails(v ResourceUpdatedDetails) error {
 	v.DetailType = "ResourceUpdated"
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsRepositoryChangeDetails returns the union data inside the EventDetails as a RepositoryChangeDetails
+func (t EventDetails) AsRepositoryChangeDetails() (RepositoryChangeDetails, error) {
+	var body RepositoryChangeDetails
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromRepositoryChangeDetails overwrites any union data inside the EventDetails as the provided RepositoryChangeDetails
+func (t *EventDetails) FromRepositoryChangeDetails(v RepositoryChangeDetails) error {
+	v.DetailType = "RepositoryChange"
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeRepositoryChangeDetails performs a merge with any union data inside the EventDetails, using the provided RepositoryChangeDetails
+func (t *EventDetails) MergeRepositoryChangeDetails(v RepositoryChangeDetails) error {
+	v.DetailType = "RepositoryChange"
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -7322,6 +7493,8 @@ func (t EventDetails) ValueByDiscriminator() (interface{}, error) {
 		return t.AsPrepareDeltasDetails()
 	case "ReferencedRepositoryUpdated":
 		return t.AsReferencedRepositoryUpdatedDetails()
+	case "RepositoryChange":
+		return t.AsRepositoryChangeDetails()
 	case "ResourceSyncCompleted":
 		return t.AsResourceSyncCompletedDetails()
 	case "ResourceUpdated":

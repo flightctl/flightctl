@@ -18,6 +18,7 @@ import (
 	certificatesigningrequestservice "github.com/flightctl/flightctl/internal/service/certificatesigningrequest"
 	dependencyrefservice "github.com/flightctl/flightctl/internal/service/dependencyref"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
+	deviceendpointservice "github.com/flightctl/flightctl/internal/service/deviceendpoint"
 	enrollmentrequestservice "github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
@@ -38,6 +39,7 @@ type TaskConsumer struct {
 	FleetSvc             fleetservice.Service
 	TemplateversionSvc   templateversionservice.Service
 	DeviceSvc            deviceservice.Service
+	DeviceEndpointSvc    deviceendpointservice.Service
 	DependencyrefSvc     dependencyrefservice.Service
 	RepositorySvc        repositoryservice.Service
 	CatalogSvc           catalogservice.Service
@@ -66,10 +68,7 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 			defer d.WorkerMetrics.DecMessagesInProgress()
 		}
 
-		// Preserve the worker root context before applying the per-event
-		// processing timeout. Long-running tasks (enrollment hook notify) use
-		// workerCtx so they keep shutdown cancellation without inheriting the
-		// short EventProcessingTimeout deadline.
+		// Tasks with their own deadlines use the worker context for shutdown cancellation.
 		workerCtx := ctx
 		ctx, cancel := context.WithTimeout(ctx, EventProcessingTimeout)
 		defer cancel()
@@ -174,7 +173,15 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 			})
 			errorMessages = appendErrorMessage(errorMessages, taskName, err)
 		}
-		if shouldUpdateRepositoryReferers(ctx, eventWithOrgId.Event, log) {
+		if endpoints := repositoryOCIChangeEndpoints(eventWithOrgId.Event, log); len(endpoints) > 0 {
+			taskName = "repositoryOCIUpdate"
+			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
+				return d.reconcileOCIRepositoryChange(ctx, eventWithOrgId, endpoints)
+			})
+			errorMessages = appendErrorMessage(errorMessages, taskName, err)
+		}
+		// Continuations carry the original event for OCI targeting. Notify named referers on the original delivery.
+		if eventWithOrgId.OCIRepositoryAfter == "" && shouldUpdateRepositoryReferers(ctx, eventWithOrgId.Event, log) {
 			taskName = "repositoryUpdate"
 			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
 				return repositoryUpdate(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.RepositorySvc, d.EventSvc, log)

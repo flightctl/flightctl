@@ -158,6 +158,37 @@ func runeIndex(haystack, needle []rune) int {
 	return -1
 }
 
+func TestPrintCSRTableShowsRevocation(t *testing.T) {
+	cert := []byte("cert")
+	approved := []api.Condition{{
+		Type:   api.ConditionTypeCertificateSigningRequestApproved,
+		Status: api.ConditionStatusTrue,
+	}}
+	csr := func(name string) api.CertificateSigningRequest {
+		return api.CertificateSigningRequest{
+			Metadata: api.ObjectMeta{Name: lo.ToPtr(name)},
+			Spec:     api.CertificateSigningRequestSpec{SignerName: "flightctl.io/enrollment"},
+			Status: &api.CertificateSigningRequestStatus{
+				Certificate: &cert,
+				Conditions:  approved,
+			},
+		}
+	}
+	revoked := csr("revoked-credential")
+	revoked.Status.Revocation = &api.EnrollmentCertificateRevocation{Reason: "credential compromised"}
+	list := api.CertificateSigningRequestList{Items: []api.CertificateSigningRequest{csr("active-credential"), revoked}}
+
+	var output bytes.Buffer
+	w := newTestWriter(&output)
+	require.NoError(t, (&TableFormatter{}).printCSRTable(w, list.Items...))
+	require.NoError(t, w.Flush())
+
+	activeLine := lineContaining(output.String(), "active-credential")
+	require.True(t, strings.HasSuffix(strings.TrimSpace(activeLine), "Approved,Issued"), activeLine)
+	revokedLine := lineContaining(output.String(), "revoked-credential")
+	require.True(t, strings.HasSuffix(strings.TrimSpace(revokedLine), "Approved,Issued,Revoked"), revokedLine)
+}
+
 func TestPrintDevicesTableUpdateStage(t *testing.T) {
 	tests := []struct {
 		name, updated, reason, agentVersion, want string
@@ -166,11 +197,11 @@ func TestPrintDevicesTableUpdateStage(t *testing.T) {
 		{"When preparing it should show Downloading", "Updating", "Preparing", "1.4.0", "Updating (Downloading)", api.ConditionStatusTrue},
 		{"When ready it should show Staged", "Updating", "ReadyToUpdate", "1.5.0", "Updating (Staged)", api.ConditionStatusTrue},
 		{"When applying it should show Applying", "Updating", "ApplyingUpdate", "1.5.0", "Updating (Applying)", api.ConditionStatusTrue},
-		{"When a stable new agent reboots it should show Rebooting", "Updating", "Rebooting", "v1.5.0", "Updating (Rebooting)", api.ConditionStatusTrue},
+		{"When a stable agent reboots it should show Rebooting", "Updating", "Rebooting", "v1.5.0", "Updating (Rebooting)", api.ConditionStatusTrue},
+		{"When a release candidate reboots it should show Rebooting", "Updating", "Rebooting", "v1.5.0-rc1", "Updating (Rebooting)", api.ConditionStatusTrue},
+		{"When an older agent reboots it should show Rebooting", "Updating", "Rebooting", "1.4.9", "Updating (Rebooting)", api.ConditionStatusTrue},
+		{"When a development agent reboots it should show Rebooting", "Updating", "Rebooting", "1.5.0-dev", "Updating (Rebooting)", api.ConditionStatusTrue},
 		{"When rollback reboots it should show Rolling back", "Updating", "RollingBack", "1.5.0", "Updating (Rolling back)", api.ConditionStatusTrue},
-		{"When an older agent reboots it should show unavailable detail", "Updating", "Rebooting", "1.4.9", "Updating (Stage unavailable)", api.ConditionStatusTrue},
-		{"When a development agent reboots it should show unavailable detail", "Updating", "Rebooting", "1.5.0-dev", "Updating (Stage unavailable)", api.ConditionStatusTrue},
-		{"When agent version is unknown it should show unavailable detail", "Updating", "Rebooting", "development", "Updating (Stage unavailable)", api.ConditionStatusTrue},
 		{"When the reason is unknown it should show unavailable detail", "Updating", "Other", "1.5.0", "Updating (Stage unavailable)", api.ConditionStatusTrue},
 		{"When the condition is not active it should show unavailable detail", "Updating", "Preparing", "1.5.0", "Updating (Stage unavailable)", api.ConditionStatusFalse},
 		{"When an update fails it should show no active stage", "OutOfDate", "Error", "1.5.0", "OutOfDate", api.ConditionStatusFalse},

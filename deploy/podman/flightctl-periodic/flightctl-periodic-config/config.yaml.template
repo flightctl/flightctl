@@ -83,6 +83,54 @@ periodic:
       timeBudget: {{.}}
 {{- end}}
 {{- end}}
+{{- with .packageModeTemplateMigration }}
+    packageModeTemplateMigration:
+{{- if ne .enabled nil }}
+      enabled: {{.enabled}}
+{{- end}}
+{{- with .schedule }}
+{{- with .interval }}
+      schedule:
+        interval: {{.}}
+{{- end}}
+{{- end}}
+{{- with .pageSize }}
+      pageSize: {{.}}
+{{- end}}
+{{- with .batchSize }}
+      batchSize: {{.}}
+{{- end}}
+{{- with .timeBudget }}
+      timeBudget: {{.}}
+{{- end}}
+{{- with .reverse }}
+      reverse:
+{{- if ne .enabled nil }}
+        enabled: {{.enabled}}
+{{- end}}
+{{- with .target }}
+        target: {{.}}
+{{- end}}
+{{- with .operationId }}
+        operationId: {{.}}
+{{- end}}
+{{- end}}
+{{- end}}
+{{- with .deviceEndpointBackfill }}
+    deviceEndpointBackfill:
+{{- with .schedule }}
+{{- with .interval }}
+      schedule:
+        interval: {{.}}
+{{- end}}
+{{- end}}
+{{- if ne .pageSize nil }}
+      pageSize: {{.pageSize}}
+{{- end}}
+{{- with .timeBudget }}
+      timeBudget: {{.}}
+{{- end}}
+{{- end}}
 {{- end}}
 {{- end}}
 {{- if eq .vulnerabilityReporting.enabled true}}

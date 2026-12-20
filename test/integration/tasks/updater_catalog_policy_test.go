@@ -94,7 +94,7 @@ var _ = Describe("Durable updater policy fanout", func() {
 				name := prefix + "-" + kind
 				device := &domain.Device{ApiVersion: "v1beta1", Kind: domain.DeviceKind, Metadata: domain.ObjectMeta{Name: lo.ToPtr(name)}, Spec: &domain.DeviceSpec{}}
 				if kind == "invalid" {
-					device.Spec.Firmware = &domain.FirmwareSpec{Profile: "unsupported", Updater: domain.FirmwareUpdaterSpec{Name: "unknown", Version: "1", Config: map[string]any{}}}
+					device.Spec.Firmware = &domain.FirmwareSpec{Updater: domain.FirmwareUpdaterSpec{Name: "unknown", Version: "1", Config: map[string]any{}}}
 				}
 				if kind == "pinned" {
 					status := domain.NewDeviceStatus()

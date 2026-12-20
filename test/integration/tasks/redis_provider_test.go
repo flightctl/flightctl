@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/pkg/queues"
+	"github.com/flightctl/flightctl/test/util/testdb"
 	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -211,6 +212,26 @@ var _ = Describe("Redis Provider Integration Tests", FlakeAttempts(5), func() {
 	})
 
 	Describe("Basic Queue Operations", func() {
+		It("returns a publish error by the caller's deadline when Redis writes stall", func() {
+			host, port, password, cleanup, err := testdb.CreateTestRedis(ctx, log)
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(cleanup)
+			client := redis.NewClient(&redis.Options{Addr: fmt.Sprintf("%s:%d", host, port), Password: password.Value()})
+			DeferCleanup(client.Close)
+			p, err := queues.NewRedisProvider(ctx, log, "publish-deadline", host, port, password, queues.DefaultRetryConfig())
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(func() { p.Stop(); p.Wait() })
+			producer, err := p.NewQueueProducer(ctx, "publish-deadline")
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(client.Do(ctx, "CLIENT", "PAUSE", 3000, "WRITE").Err()).NotTo(HaveOccurred())
+			started := time.Now()
+			publishCtx, cancelPublish := context.WithTimeout(ctx, 100*time.Millisecond)
+			defer cancelPublish()
+			Expect(producer.Enqueue(publishCtx, []byte("message"), started.UnixMicro())).NotTo(Succeed())
+			Expect(time.Since(started)).To(BeNumerically("<", 2*time.Second))
+		})
+
 		It("should Enqueue and consume messages", func() {
 			queueName := fmt.Sprintf("test-queue-%s", uuid.New().String())
 

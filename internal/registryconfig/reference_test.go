@@ -4,10 +4,44 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/flightctl/flightctl/internal/domain"
 	rc "github.com/flightctl/flightctl/internal/registryconfig"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRepositoryScopeLocationAndEndpoint(t *testing.T) {
+	for _, tc := range []struct{ registry, namespace, repository, location, endpoint string }{
+		{"QUAY.IO:5000", "team", "", "QUAY.IO:5000/team", "quay.io:5000"},
+		{"registry-1.docker.io", "", "team/app", "registry-1.docker.io/team/app", "docker.io"},
+		{"index.docker.io:443", "", "", "index.docker.io:443", "index.docker.io:443"},
+		{"registry", "", "", "registry", "registry"},
+		{"[::1]:5000", "", "app", "[::1]:5000/app", "[::1]:5000"},
+		{"quay.io", strings.Repeat("a", 239), "", "quay.io/" + strings.Repeat("a", 239), "quay.io"},
+		{"quay.io:5000", "", "team/" + strings.Repeat("a", 235), "quay.io:5000/team/" + strings.Repeat("a", 235), "quay.io:5000"},
+		{"quay.io:5000", "", "team/" + strings.Repeat("a", 250), "quay.io:5000/team/" + strings.Repeat("a", 250), "quay.io:5000"},
+	} {
+		t.Run(tc.location, func(t *testing.T) {
+			location, err := rc.RepositoryScopeLocation(domain.OciRepoSpec{
+				Registry: tc.registry, Namespace: lo.ToPtr(tc.namespace), Repository: lo.ToPtr(tc.repository),
+			})
+			require.NoError(t, err)
+			require.Equal(t, tc.location, location)
+			endpoint, err := rc.RepositoryScopeEndpoint(location)
+			require.NoError(t, err)
+			require.Equal(t, tc.endpoint, endpoint)
+		})
+	}
+	for _, bad := range []string{
+		"", "/team", "user:secret@quay.io/team", "https://quay.io/team", "quay.io/", "quay.io/team/", "quay.io/team/app:tag",
+		"quay.io/" + strings.Repeat("a", 256),
+	} {
+		_, err := rc.RepositoryScopeEndpoint(bad)
+		require.Error(t, err)
+	}
+	_, err := rc.RepositoryScopeLocation(domain.OciRepoSpec{Registry: "quay.io", Namespace: lo.ToPtr("team"), Repository: lo.ToPtr("app")})
+	require.Error(t, err)
+}
 
 func TestReferenceMatching(t *testing.T) {
 	for _, tt := range []struct {

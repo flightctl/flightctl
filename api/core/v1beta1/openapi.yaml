@@ -1202,7 +1202,14 @@ paths:
             type: string
         - name: fieldSelector
           in: query
-          description: A selector to restrict the list of returned objects by their fields, supporting operators like '=', '==', and '!=' (e.g., "key1=value1,key2!=value2").
+          description: >-
+            A selector to restrict the list of returned devices by their fields. The query-only
+            status.updateStage field accepts equality or an in set with Downloading, Staged,
+            Applying, Rebooting, RollingBack, or Unavailable. It selects the active stage before pagination;
+            devices disconnected beyond the timeout are excluded even if their last
+            reported status and condition match. Rebooting requires a released agent
+            version 1.5 or newer. status.updated.status=Updating
+            continues to select all updating devices.
           schema:
             type: string
         - name: limit
@@ -2447,6 +2454,269 @@ paths:
                 $ref: '#/components/schemas/Status'
         "503":
           description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+  /devices/{name}/logs:
+    x-resource: devices/logs
+    get:
+      tags:
+        - device
+      description: >-
+        Retrieve logs from the Device. The request is served by the Device's
+        agent over the agent API and requires the devices/logs permission,
+        which is independent of devices/console.
+
+
+        The response body is newline-delimited JSON: one DeviceLogRecord object
+        per line, with log content JSON-escaped so that embedded newlines do not
+        break the framing. The response header is withheld until the agent's
+        first message arrives, so a failure detected before any content has been
+        sent is reported as an HTTP error status with a Status body. Once content
+        has been sent the status is committed to 200, and a later failure is
+        reported in band as a final DeviceLogRecord carrying a status.
+
+
+        A valid source with no matching content is a success, not an error: the
+        response is 200 with a single record whose content is the empty string.
+      operationId: getDeviceLogs
+      x-rbac:
+        resource: devices/logs
+        action: get
+      parameters:
+        - name: name
+          in: path
+          description: The name of the Device resource to get logs for.
+          required: true
+          schema:
+            type: string
+        - name: source
+          in: query
+          description: >-
+            Which log source to read. The journal source accepts the units,
+            priority, boot, sinceSeconds, sinceTime and untilTime parameters and
+            rejects path; the file source accepts path and rejects the others.
+          required: true
+          schema:
+            type: string
+            enum:
+              - journal
+              - file
+            x-enum-varnames:
+              - DeviceLogSourceJournal
+              - DeviceLogSourceFile
+        - name: units
+          in: query
+          description: >-
+            Systemd unit names, or patterns using the '*' and '?' wildcards, to
+            filter journal entries by. Supply one repeated units parameter per
+            pattern. Character classes are not supported: '[' and ']' are outside
+            the accepted charset and are rejected. Permitted only when source is
+            journal.
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            maxItems: 128
+            items:
+              type: string
+              minLength: 1
+              maxLength: 256
+        - name: priority
+          in: query
+          # Deliberately not an enum. Two of the syslog severities are spelled
+          # 'warning' and 'error', and an enum member of either name collides
+          # with an existing generated constant, which renames unrelated public
+          # API identifiers. The accepted values are listed below and enforced
+          # by the service, which rejects anything else with reason
+          # InvalidParameters naming this parameter.
+          description: >-
+            Lowest syslog severity to return. Entries of this severity and every
+            more severe one are included. One of emergency, alert, critical,
+            error, warning, notice, info or debug. Permitted only when source is
+            journal.
+          required: false
+          schema:
+            type: string
+        - name: boot
+          in: query
+          description: >-
+            Which boot to read the journal from. 'previous' returns data only on
+            a Device whose journal persists across reboots; where it does not,
+            the request fails with reason BootUnavailable. Permitted only when
+            source is journal.
+          required: false
+          schema:
+            type: string
+            enum:
+              - current
+              - previous
+            x-enum-varnames:
+              - DeviceLogBootCurrent
+              - DeviceLogBootPrevious
+        - name: path
+          in: query
+          description: >-
+            Absolute path of the file to read. Must resolve within /var/log after
+            lexical cleaning, with no '..' segment, no trailing '/' and no NUL
+            byte, and must be at most 4096 bytes. Required when source is file,
+            and rejected when source is journal. The length bound is stated here
+            rather than as a schema facet so that every way a supplied path can
+            be refused carries the same reason, SourceNotPermitted, decided
+            together with the traversal and root checks; a schema facet would be
+            reported ahead of them as a generic bad request instead. An omitted
+            or empty path is an incomplete request and is reported as
+            InvalidParameters.
+          required: false
+          schema:
+            type: string
+        - name: follow
+          in: query
+          description: >-
+            Stream new log content as it is produced instead of returning a
+            finite snapshot. Cannot be combined with lineOffset, because a live
+            stream has no end to count back from.
+          required: false
+          schema:
+            type: boolean
+            default: false
+        - name: tailLines
+          in: query
+          description: >-
+            Maximum number of rendered logical content lines to return, counted
+            from the end of the filtered result. For the journal source one entry
+            may render as several lines, so this counts lines and not entries.
+            When omitted the whole result is returned, subject to the service
+            line cap.
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: lineOffset
+          in: query
+          description: >-
+            Offset in rendered logical content lines. With tailLines it is
+            measured from the end of the result, so the window is the tailLines
+            lines ending at that offset; without tailLines it is measured from
+            the head, skipping that many lines. An offset at or beyond the end of
+            the result is an empty success. Pages are evaluated independently,
+            with no cursor or snapshot anchor.
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+        - name: sinceSeconds
+          in: query
+          description: >-
+            Return only entries from the last N seconds. Mutually exclusive with
+            sinceTime. Permitted only when source is journal.
+          required: false
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: sinceTime
+          in: query
+          description: >-
+            Inclusive lower bound on entry timestamps, as an RFC 3339 instant.
+            Mutually exclusive with sinceSeconds. Permitted only when source is
+            journal.
+          required: false
+          schema:
+            type: string
+        - name: untilTime
+          in: query
+          description: >-
+            Inclusive upper bound on entry timestamps, as an RFC 3339 instant.
+            Permitted only when source is journal.
+          required: false
+          schema:
+            type: string
+      responses:
+        "200":
+          description: >-
+            OK. The body is a stream of newline-delimited JSON, written as the
+            records are produced. Each line is one DeviceLogRecord, described by
+            the DeviceLogRecord schema component; the body as a whole is a
+            sequence of them rather than a single record, so it is described
+            here as an opaque stream.
+          content:
+            application/jsonl:
+              schema:
+                type: string
+                format: binary
+        "400":
+          description: Bad Request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "404":
+          description: Not Found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "413":
+          description: Content Too Large
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "422":
+          description: Unprocessable Content
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "429":
+          description: Too Many Requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "500":
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "501":
+          description: Not Implemented
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "502":
+          description: Bad Gateway
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "503":
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+        "504":
+          description: Gateway Timeout
           content:
             application/json:
               schema:
@@ -6987,8 +7257,55 @@ components:
         propertyName: type
         mapping:
           registry: '#/components/schemas/RegistryConfigResource'
+          http: '#/components/schemas/HttpConfigResource'
       oneOf:
         - $ref: '#/components/schemas/RegistryConfigResource'
+        - $ref: '#/components/schemas/HttpConfigResource'
+    HttpConfigResource:
+      type: object
+      description: HTTPS Repository settings for an authorized device consumer. The service generates this resource when rendering.
+      additionalProperties: false
+      required: [type, name, repository, url, consumer]
+      properties:
+        type:
+          type: string
+          description: Configuration resource kind.
+          enum: [http]
+          x-enum-varnames: [HttpConfigResourceTypeHttp]
+        name:
+          type: string
+          description: The literal http prefix followed by the Repository name.
+        repository:
+          type: string
+          description: Name of the Repository in the device's organization.
+          pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$'
+        url:
+          type: string
+          format: uri
+          description: HTTPS base URL of the Repository.
+        httpConfig:
+          $ref: '#/components/schemas/HttpConfig'
+        consumer:
+          $ref: '#/components/schemas/HttpConfigResourceConsumer'
+    HttpConfigResourceConsumer:
+      type: object
+      description: The approved use of this Repository on the device.
+      additionalProperties: false
+      required: [type, intentDigest, descriptorDigest]
+      properties:
+        type:
+          type: string
+          description: Kind of agent consumer authorized to use the Repository.
+          enum: [firmware]
+          x-enum-varnames: [HttpConfigResourceConsumerTypeFirmware]
+        intentDigest:
+          type: string
+          pattern: '^sha256:[0-9a-f]{64}$'
+          description: Digest of the admitted firmware target.
+        descriptorDigest:
+          type: string
+          pattern: '^sha256:[0-9a-f]{64}$'
+          description: Digest of the approved updater release descriptor.
     RegistryConfigResource:
       type: object
       description: Registry connection settings with scoped access for device pull contexts.
@@ -7264,6 +7581,68 @@ components:
       required:
         - sessionMetadata
         - sessionID
+      readOnly: true
+    DeviceLogRecord:
+      type: object
+      description: >-
+        One record of a Device log response. The response body is
+        newline-delimited JSON, carrying one of these objects per line.
+
+
+        A record is either a content record, which carries content and the three
+        flags, or a terminal record, which carries only status and ends the
+        stream. A successful response consists of content records alone and
+        carries no terminal record; a terminal record is always a failure, and
+        its status.code is the HTTP status that would have been used had the
+        failure been detected before the response header was sent.
+      properties:
+        content:
+          type: string
+          description: >-
+            Log text. A record whose content does not end with a newline is a
+            continuation of the same logical line, so record boundaries never
+            change which lines a reader reconstitutes. May be the empty string:
+            a valid source with no matching content returns exactly one record
+            whose content is empty.
+        backlogComplete:
+          type: boolean
+          description: >-
+            Marks the transition from the backlog to live output when following.
+          default: false
+        truncated:
+          type: boolean
+          description: >-
+            Reports that the service line cap was reached, making this the final
+            content record. Truncation is a success, and is never set on a
+            terminal record.
+          default: false
+        rotated:
+          type: boolean
+          description: >-
+            Reports the first content read from a replacement file after
+            rotation. It is informational and the retrieval continues.
+          default: false
+        status:
+          $ref: '#/components/schemas/Status'
+    DeviceLogSession:
+      type: object
+      description: >-
+        DeviceLogSession names one pending log retrieval the Device's agent
+        should answer. It carries nothing but an opaque single-use session ID
+        and the instant after which that ID is no longer accepted: the query
+        itself is handed to the agent over the authenticated agent API once the
+        agent has proved which Device it is.
+      properties:
+        sessionID:
+          type: string
+          description: The opaque single-use identifier of the log session.
+        expiresAt:
+          type: string
+          format: date-time
+          description: The instant after which the session ID is no longer accepted.
+      required:
+        - sessionID
+        - expiresAt
       readOnly: true
     ConfigProviderSpec:
       oneOf:
@@ -9512,6 +9891,11 @@ components:
           description: The list of active console sessions.
           items:
             $ref: '#/components/schemas/DeviceConsole'
+        logSessions:
+          type: array
+          description: The list of pending log sessions.
+          items:
+            $ref: '#/components/schemas/DeviceLogSession'
         decommissioning:
           $ref: '#/components/schemas/DeviceDecommission'
         firmware:
@@ -9522,15 +9906,10 @@ components:
     FirmwareSpec:
       type: object
       description: >-
-        FirmwareSpec declares the desired firmware of a device: the approved updater release
-        that applies it, the qualified firmware profile, the version intent of each managed
-        firmware component and the device tree overlays that must be active. When firmware is
-        absent, the device firmware is unmanaged and its installed firmware is left unchanged.
+        Desired firmware is expressed in the approved updater release's configuration
+        object. When firmware is absent, installed device firmware is left unmanaged.
       required:
-        - profile
         - updater
-        - components
-        - overlays
       properties:
         retryGeneration:
           type: integer
@@ -9541,30 +9920,8 @@ components:
             Counter that requests a new firmware attempt with unchanged versions and artifacts.
             Increase it only after the cause of a failed attempt has been resolved. It is not a
             command to force flashing.
-        profile:
-          type: string
-          minLength: 1
-          description: >-
-            Name of the qualified firmware profile for the device hardware. In a fleet template
-            the value may use template parameters.
         updater:
           $ref: '#/components/schemas/FirmwareUpdaterSpec'
-        components:
-          type: array
-          minItems: 1
-          description: >-
-            Firmware components to manage, each with its version intent. Component and overlay
-            names must be unique across the firmware specification. Removing a component stops
-            managing it without restoring earlier firmware.
-          items:
-            $ref: '#/components/schemas/FirmwareComponentSpec'
-        overlays:
-          type: array
-          description: >-
-            Device tree overlays that must be active. Every listed overlay is required. An empty
-            list requests the removal of previously managed overlays.
-          items:
-            $ref: '#/components/schemas/FirmwareOverlaySpec'
       additionalProperties: false
     FirmwareUpdaterSpec:
       type: object
@@ -9590,100 +9947,10 @@ components:
           type: object
           additionalProperties: true
           description: >-
-            Updater-specific configuration, such as resource mappings, candidate firmware releases
-            and their artifact sources. The closed configuration schema of the selected updater
+            Updater-specific desired state and configuration. The updater defines its target model,
+            version intent, and artifact sources. The closed configuration schema of the selected updater
             release defines every allowed field. In a fleet template, only string fields that the
             updater release designates as templatable may use template parameters.
-      additionalProperties: false
-    FirmwareComponentSpec:
-      type: object
-      description: FirmwareComponentSpec declares the version intent for one firmware component.
-      required:
-        - name
-        - version
-      properties:
-        name:
-          type: string
-          pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
-          description: >-
-            Name of the firmware component, a lowercase RFC 1123 label. It must be unique across
-            the components and overlays of the firmware specification.
-        version:
-          $ref: '#/components/schemas/FirmwareVersionConstraints'
-        artifactDigest:
-          type: string
-          pattern: '^sha256:[a-f0-9]{64}$'
-          description: SHA-256 digest of the artifact to select when several artifacts provide the requested version.
-      additionalProperties: false
-    FirmwareVersionConstraints:
-      type: object
-      description: >-
-        FirmwareVersionConstraints expresses version intent using the firmware's own version
-        semantics rather than semantic versioning. Set at least one of exact, minimum or maximum,
-        or set latest to true. All set constraints apply together. Versions are compared by the
-        updater on the device, not by the service.
-      properties:
-        exact:
-          type: string
-          minLength: 1
-          description: Exact firmware version to select.
-        minimum:
-          type: string
-          minLength: 1
-          description: Lowest acceptable firmware version.
-        maximum:
-          type: string
-          minLength: 1
-          description: Highest acceptable firmware version.
-        latest:
-          type: boolean
-          default: false
-          description: Whether to select the newest compatible version that satisfies the other constraints.
-      additionalProperties: false
-    FirmwareOverlaySpec:
-      type: object
-      description: >-
-        FirmwareOverlaySpec declares a required device tree overlay and the firmware it is
-        compatible with. The updater configuration defines the overlay's artifact source, format
-        and signature.
-      required:
-        - name
-        - compatibleFirmware
-      properties:
-        name:
-          type: string
-          minLength: 1
-          pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
-          description: Name of the overlay. It must be unique across the components and overlays of the firmware specification.
-        compatibleFirmware:
-          type: array
-          minItems: 1
-          description: Firmware components, and optionally their version ranges, that the overlay is compatible with.
-          items:
-            $ref: '#/components/schemas/FirmwareOverlayCompatibility'
-      additionalProperties: false
-    FirmwareOverlayCompatibility:
-      type: object
-      description: FirmwareOverlayCompatibility names a firmware component and, optionally, the range of its versions that an overlay is compatible with.
-      required:
-        - component
-      properties:
-        component:
-          type: string
-          minLength: 1
-          description: Name of the firmware component.
-        exact:
-          type: string
-          minLength: 1
-          description: Exact compatible firmware version.
-        minimum:
-          type: string
-          minLength: 1
-          description: Lowest compatible firmware version.
-        maximum:
-          type: string
-          minLength: 1
-          description: Highest compatible firmware version.
       additionalProperties: false
     FirmwareStatus:
       type: object
@@ -9741,6 +10008,9 @@ components:
         supported:
           type: boolean
           description: Whether firmware management is supported on the device.
+        acquisitionReady:
+          type: boolean
+          description: Whether the current boot can run firmware acquisition under an approved acquisition profile. Requires support API version 2. This does not authorize apply.
         profile:
           type: string
           description: Firmware profile detected for the device hardware, when known.
@@ -9778,6 +10048,10 @@ components:
           type: string
           minLength: 1
           description: Digest of the immutable delivery image of the updater release.
+        descriptorDigest:
+          type: string
+          pattern: '^sha256:[a-f0-9]{64}$'
+          description: Digest of the exact approved release descriptor reported for acquisition.
         protocol:
           type: integer
           description: Version of the firmware workflow protocol that the updater release implements.
@@ -10767,7 +11041,12 @@ components:
           type: string
         conditions:
           type: array
-          description: Conditions applied to the request. Known conditions are Approved, Denied, and Failed.
+          description: >-
+            Conditions applied to the request. Known conditions are Approved,
+            Denied, and Failed. A request is Pending when none of Approved,
+            Denied, or Failed is True. TPMVerified is an independent condition
+            and may be present while the request is pending. Failed can coexist
+            with Approved when signing failed after approval.
           items:
             $ref: '#/components/schemas/Condition'
       required:
@@ -10991,6 +11270,7 @@ components:
         propertyName: detailType
         mapping:
           ResourceUpdated: "#/components/schemas/ResourceUpdatedDetails"
+          RepositoryChange: "#/components/schemas/RepositoryChangeDetails"
           DeviceOwnershipChanged: "#/components/schemas/DeviceOwnershipChangedDetails"
           DeviceMultipleOwnersDetected: "#/components/schemas/DeviceMultipleOwnersDetectedDetails"
           DeviceMultipleOwnersResolved: "#/components/schemas/DeviceMultipleOwnersResolvedDetails"
@@ -11012,6 +11292,7 @@ components:
           DeltaGenerationProgress: "#/components/schemas/DeltaGenerationProgressDetails"
       oneOf:
         - $ref: "#/components/schemas/ResourceUpdatedDetails"
+        - $ref: "#/components/schemas/RepositoryChangeDetails"
         - $ref: "#/components/schemas/DeviceOwnershipChangedDetails"
         - $ref: "#/components/schemas/DeviceMultipleOwnersDetectedDetails"
         - $ref: "#/components/schemas/DeviceMultipleOwnersResolvedDetails"
@@ -11056,9 +11337,7 @@ components:
 
     ResourceUpdatedDetails:
       type: object
-      required:
-        - detailType
-        - updatedFields
+      required: [detailType, updatedFields]
       properties:
         detailType:
           type: string
@@ -11067,8 +11346,7 @@ components:
         updatedFields:
           type: array
           items:
-            type: string
-            enum: [owner, labels, spec, spec.selector, spec.template, status.conditions.EnrollmentHooks, status.firmware]
+            $ref: '#/components/schemas/ResourceUpdatedDetailsUpdatedFields'
           description: List of fields that were updated in the resource.
         previousOwner:
           type: string
@@ -11080,6 +11358,38 @@ components:
           nullable: true
           x-omitempty: false
           description: The new owner (if applicable).
+    ResourceUpdatedDetailsUpdatedFields:
+      type: string
+      enum: [owner, labels, spec, spec.selector, spec.template, status.conditions.EnrollmentHooks, status.firmware]
+      x-enum-varnames: [Owner, Labels, Spec, SpecSelector, SpecTemplate, StatusConditionsEnrollmentHooks, StatusFirmware]
+    RepositoryChangeDetails:
+      description: OCI scope details for a Repository creation, specification update, or deletion. The event reason identifies the operation.
+      type: object
+      required: [detailType]
+      properties:
+        detailType:
+          type: string
+          enum: [RepositoryChange]
+          x-enum-varnames: [RepositoryChange]
+          description: The type of detail for discriminator purposes.
+        updatedFields:
+          type: array
+          x-go-type-skip-optional-pointer: true
+          items:
+            $ref: '#/components/schemas/ResourceUpdatedDetailsUpdatedFields'
+          description: List of fields that were updated in the resource, included on specification updates.
+        previousOwner:
+          type: string
+          description: The previous owner (if applicable).
+        newOwner:
+          type: string
+          description: The new owner (if applicable).
+        previousOCIScope:
+          type: string
+          description: The former OCI registry location, including any explicit port and namespace or repository path, without credentials.
+        newOCIScope:
+          type: string
+          description: The resulting OCI registry location, including any explicit port and namespace or repository path, without credentials.
     DeviceOwnershipChangedDetails:
       type: object
       required:

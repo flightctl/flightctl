@@ -13,12 +13,15 @@ import (
 
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/healthchecker"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/rendered"
 	"github.com/flightctl/flightctl/internal/service/common"
 	"github.com/flightctl/flightctl/internal/service/events"
+	"github.com/flightctl/flightctl/internal/service/firmware"
+	"github.com/flightctl/flightctl/internal/service/repository"
 	catalogservice "github.com/flightctl/flightctl/internal/service/updatercatalog"
 	"github.com/flightctl/flightctl/internal/store"
 	catalogstore "github.com/flightctl/flightctl/internal/store/catalog"
@@ -29,6 +32,7 @@ import (
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/internal/util/validation"
 	"github.com/flightctl/flightctl/pkg/jsonpatch"
+	"github.com/flightctl/flightctl/pkg/k8s/selector/selection"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -49,16 +53,22 @@ type DeviceServiceHandler struct {
 	policyCatalog     *catalogservice.Service
 	policyHub         *rendered.FirmwarePolicyHub
 	policyWait        time.Duration
-	descriptors       common.ApprovedDescriptorProvider
-	getRepository     common.RepositoryGetter
+	descriptors       firmware.ApprovedDescriptorProvider
+	repositoryService repository.Service
+	acquisition       []firmwarepolicy.AcquisitionAuthorization
 }
 
 // HandlerOption configures optional dependencies of a DeviceServiceHandler.
 type HandlerOption func(*DeviceServiceHandler)
 
+// WithFirmwareAcquisition permits acquisition on explicitly qualified devices.
+func WithFirmwareAcquisition(allowed []firmwarepolicy.AcquisitionAuthorization) HandlerOption {
+	return func(h *DeviceServiceHandler) { h.acquisition = slices.Clone(allowed) }
+}
+
 // WithApprovedDescriptorProvider sets the source of approved firmware updater
 // releases. Without it, every lookup reports the releases as unavailable.
-func WithApprovedDescriptorProvider(provider common.ApprovedDescriptorProvider) HandlerOption {
+func WithApprovedDescriptorProvider(provider firmware.ApprovedDescriptorProvider) HandlerOption {
 	return func(h *DeviceServiceHandler) {
 		if provider != nil {
 			h.descriptors = provider
@@ -66,12 +76,12 @@ func WithApprovedDescriptorProvider(provider common.ApprovedDescriptorProvider) 
 	}
 }
 
-// WithRepositoryGetter sets the tenant-scoped Repository lookup that firmware
+// WithRepositoryService sets the tenant-scoped Repository service that firmware
 // admission uses to validate the artifact and signature repositories a device
 // references. Without it, firmware that references a repository is rejected.
-func WithRepositoryGetter(getRepository common.RepositoryGetter) HandlerOption {
+func WithRepositoryService(repositoryService repository.Service) HandlerOption {
 	return func(h *DeviceServiceHandler) {
-		h.getRepository = getRepository
+		h.repositoryService = repositoryService
 	}
 }
 
@@ -97,7 +107,7 @@ func NewDeviceServiceHandler(
 		agentEndpoint:     agentEndpoint,
 		log:               log,
 		callEventCallback: store.CallEventCallback(domain.DeviceKind, log),
-		descriptors:       common.UnavailableDescriptorProvider{},
+		descriptors:       firmware.UnavailableDescriptorProvider{},
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -215,17 +225,17 @@ func (h *DeviceServiceHandler) admitFirmware(ctx context.Context, orgId uuid.UUI
 		if candidate != nil {
 			config = candidate.Config
 		}
-		refs := common.RepositoryDependencySet(common.CollectConfigRepositoryRefs(config), nil)
+		refs := firmware.RepositoryDependencySet(firmware.CollectConfigRepositoryRefs(config), nil)
 		return &refs, domain.StatusOK()
 	}
 	if !creating && stored != nil && domain.DeviceSpecsAreEqual(*stored, *candidate) {
 		return nil, domain.StatusOK()
 	}
-	admission, status := common.ValidateFirmwareIntent(ctx, orgId, h.descriptors, h.getRepository, candidate, common.FirmwareStandalone)
+	admission, status := firmware.ValidateFirmwareIntent(ctx, orgId, h.descriptors, h.repositoryService, candidate, firmware.FirmwareStandalone)
 	if status.Code != http.StatusOK || !standalone {
 		return nil, status
 	}
-	refs := common.RepositoryDependencySet(common.CollectConfigRepositoryRefs(candidate.Config), admission.ConcreteRepositoryRefs)
+	refs := firmware.RepositoryDependencySet(firmware.CollectConfigRepositoryRefs(candidate.Config), admission.ConcreteRepositoryRefs)
 	return &refs, domain.StatusOK()
 }
 
@@ -241,14 +251,54 @@ func convertDeviceListParams(params domain.ListDevicesParams, annotationSelector
 	}, domain.StatusOK()
 }
 
-func (h *DeviceServiceHandler) ListDevices(ctx context.Context, orgId uuid.UUID, params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector) (*domain.DeviceList, domain.Status) {
+func convertDeviceStageListParams(params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector) (*devicestore.DeviceListParams, domain.Status) {
 	storeParams, status := convertDeviceListParams(params, annotationSelector)
+	if status.Code != http.StatusOK {
+		return nil, status
+	}
+	remaining, stages, _ := storeParams.FieldSelector.Partition("status.updateStage")
+	if len(stages) == 0 {
+		return storeParams, status
+	}
+	if len(stages) != 1 {
+		return nil, domain.StatusBadRequest("status.updateStage requires one equality value")
+	}
+	requirement := stages[0]
+	values := requirement.Values()
+	operator := requirement.Operator()
+	if ((operator != selection.Equals && operator != selection.DoubleEquals) || len(values) != 1) &&
+		(operator != selection.In || len(values) == 0) {
+		return nil, domain.StatusBadRequest("status.updateStage requires equality or a nonempty in set")
+	}
+	selected := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		stage := value.String()
+		switch stage {
+		case "Downloading", "Staged", "Applying", "Rebooting", "RollingBack", "Unavailable":
+			if _, exists := selected[stage]; exists {
+				return nil, domain.StatusBadRequest("duplicate status.updateStage value")
+			}
+			selected[stage] = struct{}{}
+			storeParams.UpdateStages = append(storeParams.UpdateStages, stage)
+		default:
+			return nil, domain.StatusBadRequest("unsupported status.updateStage value")
+		}
+	}
+	storeParams.FieldSelector = remaining
+	return storeParams, status
+}
+
+func (h *DeviceServiceHandler) ListDevices(ctx context.Context, orgId uuid.UUID, params domain.ListDevicesParams, annotationSelector *selector.AnnotationSelector) (*domain.DeviceList, domain.Status) {
+	storeParams, status := convertDeviceStageListParams(params, annotationSelector)
 	if status.Code != http.StatusOK {
 		return nil, status
 	}
 
 	// Check if SummaryOnly is true
 	if params.SummaryOnly != nil && *params.SummaryOnly {
+		if len(storeParams.UpdateStages) > 0 {
+			return nil, domain.StatusBadRequest("status.updateStage is not supported with summaryOnly")
+		}
 		// Check for unsupported parameters
 		if params.Limit != nil || params.Continue != nil {
 			return nil, domain.StatusBadRequest("parameters such as 'limit', and 'continue' are not supported when 'summaryOnly' is true")
@@ -392,7 +442,7 @@ func (h *DeviceServiceHandler) ReplaceDevice(ctx context.Context, orgId uuid.UUI
 		if err := common.CheckResourceVersionConflict(&current.Metadata, &device.Metadata); err != nil {
 			return err
 		}
-		if err := common.ValidateFirmwareReplacement(device.Spec, current.Spec, common.DeviceFirmwarePatchPath); err != nil {
+		if err := firmware.ValidateFirmwareReplacement(device.Spec, current.Spec, firmware.DeviceFirmwarePatchPath); err != nil {
 			callbackStatus = domain.StatusBadRequest(err.Error())
 			return common.ApiStatusToErr(callbackStatus)
 		}
@@ -530,7 +580,7 @@ func (h *DeviceServiceHandler) UpdateDevice(ctx context.Context, orgId uuid.UUID
 			return err
 		}
 		if device.Spec != nil {
-			spec := common.PreserveOmittedFirmware(device.Spec, current.Spec)
+			spec := firmware.PreserveOmittedFirmware(device.Spec, current.Spec)
 			owner := current.Metadata.Owner
 			if device.Metadata.Owner != nil || lo.Contains(fieldsToUnset, "owner") {
 				owner = device.Metadata.Owner
@@ -606,7 +656,7 @@ func (r firmwareStatusRejection) Error() string { return r.err.Error() }
 // releases that produced it, unless it is unchanged from the stored one, which
 // was validated when it was stored.
 func (h *DeviceServiceHandler) validateChangedFirmwareStatus(ctx context.Context, stored, supplied *domain.FirmwareStatus) domain.Status {
-	if supplied == nil || common.FirmwareStatusEqual(stored, supplied) {
+	if supplied == nil || firmware.FirmwareStatusEqual(stored, supplied) {
 		return domain.StatusOK()
 	}
 	if stored != nil && reflect.DeepEqual(supplied.Attempt, stored.Attempt) && reflect.DeepEqual(supplied.Components, stored.Components) {
@@ -614,7 +664,7 @@ func (h *DeviceServiceHandler) validateChangedFirmwareStatus(ctx context.Context
 		readiness.Attempt, readiness.Components = nil, nil
 		supplied = &readiness
 	}
-	return common.ValidateFirmwareStatus(ctx, h.descriptors, supplied)
+	return firmware.ValidateFirmwareStatus(ctx, h.descriptors, supplied)
 }
 
 func storedFirmwareStatus(device *domain.Device) *domain.FirmwareStatus {
@@ -647,6 +697,13 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	originalDevice, err := h.deviceStore.GetWithTimestamp(ctx, orgId, name)
 	if err != nil {
 		return nil, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
+	}
+
+	// Only the Device may change firmware acquisition readiness. An unchanged
+	// full status write from another identity is allowed, matching the PATCH path.
+	if !refreshLastSeen && reportsAcquisitionReady(suppliedFirmware) &&
+		!firmware.FirmwareStatusEqual(storedFirmwareStatus(originalDevice), suppliedFirmware) {
+		return nil, firmwareStatusWriteError(errFirmwareReadinessNotReportedByDevice)
 	}
 
 	if err := checkFirmwareReportSequence(storedFirmwareStatus(originalDevice), suppliedFirmware); err != nil {
@@ -692,7 +749,7 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 			return nil, err
 		}
 		status.Firmware = suppliedFirmware
-		if err := common.CheckFirmwareAttemptRetained(stored, status.Firmware); err != nil {
+		if err := firmware.CheckFirmwareAttemptRetained(stored, status.Firmware); err != nil {
 			return nil, firmwareStatusRejection{err: err}
 		}
 		return &status, nil
@@ -793,7 +850,7 @@ func (h *DeviceServiceHandler) validateDeviceStatusPatch(ctx context.Context, cu
 }
 
 func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch domain.PatchRequest, name string, refreshLastSeen bool) (*domain.Device, error) {
-	firmwareOutcome, err := common.ClassifyFirmwareStatusPatch(current, patch)
+	firmwareOutcome, err := firmware.ClassifyFirmwareStatusPatch(current, patch)
 	if err != nil {
 		return nil, err
 	}
@@ -848,6 +905,10 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 	if err := applyFirmwareStatusPatchOutcome(firmwareOutcome, storedFirmwareStatus(current), patched, patch); err != nil {
 		return nil, err
 	}
+	if !refreshLastSeen && reportsAcquisitionReady(storedFirmwareStatus(patched)) &&
+		!firmware.FirmwareStatusEqual(storedFirmwareStatus(current), storedFirmwareStatus(patched)) {
+		return nil, errFirmwareReadinessNotReportedByDevice
+	}
 	common.NilOutManagedObjectMetaProperties(&patched.Metadata)
 	patched.Metadata.ResourceVersion = nil
 	return patched, nil
@@ -856,21 +917,21 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 // applyFirmwareStatusPatchOutcome keeps the stored firmware status when a
 // status patch omits it, and rejects a patch whose firmware status, removed or
 // rewritten, would erase an outstanding attempt.
-func applyFirmwareStatusPatchOutcome(outcome common.FirmwareStatusPatchOutcome, stored *domain.FirmwareStatus, patched *domain.Device, patch domain.PatchRequest) error {
-	if (outcome == common.FirmwareStatusOmitted || outcome == common.FirmwareStatusRemoved) && patched.Status == nil && stored != nil {
+func applyFirmwareStatusPatchOutcome(outcome firmware.FirmwareStatusPatchOutcome, stored *domain.FirmwareStatus, patched *domain.Device, patch domain.PatchRequest) error {
+	if (outcome == firmware.FirmwareStatusOmitted || outcome == firmware.FirmwareStatusRemoved) && patched.Status == nil && stored != nil {
 		return errors.New("status cannot be removed while firmware status exists")
 	}
 	switch outcome {
-	case common.FirmwareStatusOmitted:
+	case firmware.FirmwareStatusOmitted:
 		if patched.Status != nil {
 			patched.Status.Firmware = stored
 		}
 		return nil
-	case common.FirmwareStatusRemoved:
+	case firmware.FirmwareStatusRemoved:
 		if stored != nil && stored.ReportSequence != nil {
 			return errFirmwareReportSequenceConflict
 		}
-		if err := common.CheckFirmwareAttemptRetained(stored, nil); err != nil {
+		if err := firmware.CheckFirmwareAttemptRetained(stored, nil); err != nil {
 			return err
 		}
 		if patched.Status != nil {
@@ -880,16 +941,16 @@ func applyFirmwareStatusPatchOutcome(outcome common.FirmwareStatusPatchOutcome, 
 	default:
 		reported := storedFirmwareStatus(patched)
 		if firmwareAttemptOnlyPatch(patch) {
-			return common.CheckFirmwareAttemptRetained(stored, reported)
+			return firmware.CheckFirmwareAttemptRetained(stored, reported)
 		}
 		if reported != nil && reported.ReportSequence == nil &&
-			(firmwareStatusWrittenByPatch(patch) || !common.FirmwareStatusEqual(stored, reported)) {
+			(firmwareStatusWrittenByPatch(patch) || !firmware.FirmwareStatusEqual(stored, reported)) {
 			return errors.New("status.firmware.reportSequence is required for a full firmware report")
 		}
 		if err := checkFirmwareReportSequence(stored, reported); err != nil {
 			return err
 		}
-		return common.CheckFirmwareAttemptRetained(stored, reported)
+		return firmware.CheckFirmwareAttemptRetained(stored, reported)
 	}
 }
 
@@ -1022,6 +1083,7 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 		err                     error
 		isAgent                 bool
 		consoleNotification     bool
+		logsNotification        bool
 		processedAwaitReconnect bool
 	)
 
@@ -1060,6 +1122,8 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 			kvRenderedVersion = n.RenderedVersion
 		case rendered.NotificationTypeConsole:
 			consoleNotification = isAgent
+		case rendered.NotificationTypeDeviceLogs:
+			logsNotification = isAgent
 		}
 	}
 	// When processedAwaitReconnect we skip WaitForNotification and return the current device (200)
@@ -1101,6 +1165,11 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 			// render.
 			return consoleResponse, policyRequired, domain.StatusOK()
 		}
+		if logsNotification {
+			logsResponse := renderedLogSessionOnlyResponse(result)
+			h.clearDeviceLogsNotification(ctx, orgId, name)
+			return logsResponse, policyRequired, domain.StatusOK()
+		}
 		return nil, policyRequired, domain.StatusNoContent()
 	}
 	newVersion := result.Version()
@@ -1113,6 +1182,11 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 			h.log.Errorf("GetRenderedDevice %s/%s: failed to set rendered version in kvstore: %v", orgId, name, err)
 		}
 	}
+	// Use the published resources so per-request filtering keeps the same spec identity.
+	if err := setDeliveredSpecHash(result); err != nil {
+		return nil, policyRequired, domain.StatusInternalServerError("failed to hash rendered configuration resources")
+	}
+	h.filterRenderedHTTPResources(ctx, orgId, name, result, consoleNotification)
 	if consoleNotification {
 		// The current rendered spec is safe to return here because no render is
 		// being held. Mark it so newer agents route the console session to their
@@ -1121,6 +1195,14 @@ func (h *DeviceServiceHandler) getRenderedDevice(ctx context.Context, orgId uuid
 		consoleResponse := renderedConsoleNotificationResponse(result)
 		h.clearConsoleNotification(ctx, orgId, name)
 		return consoleResponse, policyRequired, domain.StatusOK()
+	}
+	if logsNotification {
+		// The marker routes the response to the agent's log session watcher
+		// instead of its spec watcher, so waking the long poll for a log
+		// session never looks like a new rendered version to reconcile.
+		logsResponse := renderedLogsNotificationResponse(result)
+		h.clearDeviceLogsNotification(ctx, orgId, name)
+		return logsResponse, policyRequired, domain.StatusOK()
 	}
 	return result, policyRequired, domain.StatusOK()
 }
@@ -1196,6 +1278,44 @@ func renderedConsoleOnlyResponse(device *domain.Device) *domain.Device {
 			Annotations: &annotations,
 		},
 		Spec: &domain.DeviceSpec{Consoles: consoles, UpdatePolicy: updatePolicy},
+	}
+}
+
+func renderedLogsNotificationResponse(device *domain.Device) *domain.Device {
+	response := *device
+	annotations := util.EnsureMap(maps.Clone(lo.FromPtr(device.Metadata.Annotations)))
+	annotations[domain.DeviceAnnotationRenderedLogsOnly] = "true"
+	response.Metadata.Annotations = &annotations
+	return &response
+}
+
+func (h *DeviceServiceHandler) clearDeviceLogsNotification(ctx context.Context, orgId uuid.UUID, name string) {
+	if err := rendered.Bus.Instance().ClearDeviceLogsNotification(ctx, orgId, name); err != nil {
+		h.log.Warnf("GetRenderedDevice %s/%s: failed to clear device log notification: %v", orgId, name, err)
+	}
+}
+
+// renderedLogSessionOnlyResponse lets the agent answer log sessions while a
+// fleet render is held without exposing any field of the staged fleet spec.
+func renderedLogSessionOnlyResponse(device *domain.Device) *domain.Device {
+	annotations := map[string]string{domain.DeviceAnnotationRenderedLogsOnly: "true"}
+	var sessions *[]domain.DeviceLogSession
+	if device != nil && device.Spec != nil && device.Spec.LogSessions != nil {
+		copied := append([]domain.DeviceLogSession(nil), (*device.Spec.LogSessions)...)
+		sessions = &copied
+	}
+	var name *string
+	if device != nil {
+		name = device.Metadata.Name
+	}
+	return &domain.Device{
+		ApiVersion: domain.DeviceAPIVersion,
+		Kind:       domain.DeviceKind,
+		Metadata: domain.ObjectMeta{
+			Name:        name,
+			Annotations: &annotations,
+		},
+		Spec: &domain.DeviceSpec{LogSessions: sessions},
 	}
 }
 
@@ -1290,7 +1410,7 @@ func applyDevicePatch(ctx context.Context, current *domain.Device, patch domain.
 	if err != nil {
 		return nil, err
 	}
-	if err := common.ValidatePatchedFirmwareJSON(raw, common.DeviceFirmwarePatchPath); err != nil {
+	if err := firmware.ValidatePatchedFirmwareJSON(raw, firmware.DeviceFirmwarePatchPath); err != nil {
 		return nil, err
 	}
 	patched := &domain.Device{}
@@ -1299,8 +1419,8 @@ func applyDevicePatch(ctx context.Context, current *domain.Device, patch domain.
 	}
 	// Only an explicit removal withdraws the firmware; any other patch that
 	// leaves it absent keeps the stored firmware.
-	if !common.FirmwareRemovedByPatch(patch, common.DeviceFirmwarePatchPath) {
-		patched.Spec = common.PreserveOmittedFirmware(patched.Spec, current.Spec)
+	if !firmware.FirmwareRemovedByPatch(patch, firmware.DeviceFirmwarePatchPath) {
+		patched.Spec = firmware.PreserveOmittedFirmware(patched.Spec, current.Spec)
 	}
 	if current.Status != nil && patched.Status != nil {
 		patched.Status.LastSeen = current.Status.LastSeen
@@ -1463,8 +1583,14 @@ func applyDeviceDecommission(device *domain.Device, decom domain.DeviceDecommiss
 	}
 }
 
-func (h *DeviceServiceHandler) UpdateDeviceAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string) domain.Status {
-	err := h.deviceStore.UpdateAnnotations(ctx, orgId, name, annotations, deleteKeys)
+func (h *DeviceServiceHandler) UpdateDeviceAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string, options ...AnnotationUpdateOptions) domain.Status {
+	var opts []devicestore.UpdateAnnotationsOption
+	for _, option := range options {
+		if option.Merge != nil {
+			opts = append(opts, devicestore.WithAnnotationMerge(option.Merge))
+		}
+	}
+	err := h.deviceStore.UpdateAnnotations(ctx, orgId, name, annotations, deleteKeys, opts...)
 	return common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 }
 
@@ -1475,6 +1601,7 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 		Reason: "Valid",
 	}
 	capabilityRecheck := slices.ContainsFunc(options, func(option RenderedDeviceOptions) bool { return option.CapabilityRecheck })
+	comparePayload := slices.ContainsFunc(options, func(option RenderedDeviceOptions) bool { return option.CompareRenderedPayload })
 	definitions := domain.AgentCapabilities()
 	var renderedVersion string
 	var wrote, held bool
@@ -1485,7 +1612,8 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 			return err
 		}
 		device := m.Device
-		if capabilityRecheck && domain.DeviceHasStagedFleetTemplate(device) {
+		if (capabilityRecheck && domain.DeviceHasStagedFleetTemplate(device)) ||
+			(comparePayload && domain.DeviceHasPendingFleetRenderHold(device)) {
 			return store.ErrMutateSkipWrite
 		}
 		for _, option := range options {
@@ -1493,32 +1621,29 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 				return flterrors.ErrResourceVersionConflict
 			}
 		}
-		if domain.DeviceRequiresFirmwareHold(device) {
-			held = true
-			_, _, err := h.holdForFirmware(ctx, orgId, device)
+		configResources, firmwareHeld, err := h.renderDeviceConfigResources(ctx, orgId, name, device, renderedConfigResources)
+		if err != nil {
+			return err
+		}
+		held = firmwareHeld
+		if held {
+			renderedVersion, err = h.holdRenderedFirmware(ctx, orgId, m)
 			wrote = err == nil
 			return err
 		}
 
-		var renderedUpdatePolicy *domain.DeviceUpdatePolicySpec
-		if device.Spec != nil {
-			var cloneErr error
-			renderedUpdatePolicy, cloneErr = store.CloneJSON(device.Spec.UpdatePolicy)
-			if cloneErr != nil {
-				return cloneErr
-			}
+		renderedUpdatePolicy, err := cloneRenderedUpdatePolicy(device)
+		if err != nil {
+			return err
 		}
 		candidate := &devicestore.DeviceRendered{
 			Config:          renderedConfig,
 			Applications:    renderedApplications,
-			ConfigResources: renderedConfigResources,
+			ConfigResources: configResources,
 			OsImage:         osImage,
 			UpdatePolicy:    renderedUpdatePolicy,
 		}
-		if osHints != nil {
-			candidate.DeltaImage = osHints.DeltaImage
-			candidate.DeltaEstimates = &devicestore.DeviceDeltaEstimates{OSDeltaSize: osHints.DeltaSize, ApplicationDeltaSizes: osHints.AppDeltaSizes}
-		}
+		setRenderedOSHints(candidate, osHints)
 		input := gateInput{Device: device, Candidate: candidate, StoredRendered: m.StoredRendered}
 		missing, err := missingCapabilities(input, definitions, capabilityGates)
 		if err != nil {
@@ -1530,16 +1655,9 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 			wrote = common.UpdateServiceSideStatus(ctx, orgId, device, h.fleetStore, h.log) || changed
 		} else {
 			recovering := device.IsAgentCapabilityBlocked()
-			// A capability event may be the first render trigger for a newly
-			// enrolled device. Once a render exists, capability events only
-			// re-evaluate gates or recover a previously blocked device; normal
-			// spec events remain responsible for publishing changed content.
-			publish := shouldPublishRenderedDevice(device, recovering, forceUpdate, capabilityRecheck)
-			if !publish && !capabilityRecheck {
-				publish, err = renderedContentChanged(input, specHash, configFingerprints, capabilityRecheck)
-				if err != nil {
-					return err
-				}
+			publish, err := shouldPublishRenderedDevice(input, specHash, configFingerprints, recovering || forceUpdate, capabilityRecheck, comparePayload)
+			if err != nil {
+				return err
 			}
 			if publish {
 				renderedVersion, err = applyRenderedUpdate(m, candidate, specHash, configFingerprints)
@@ -1568,9 +1686,6 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 		}
 		h.diffAndEmitConditionEvents(ctx, orgId, updated, serviceConditionsFromDevice(previous), serviceConditionsFromDevice(updated))
 	}
-	if held {
-		return firmwareHoldStatus(name)
-	}
 	if blockedMessage != "" {
 		return domain.NewFailureStatus(http.StatusConflict, unsupportedCapabilitiesReason, blockedMessage)
 	}
@@ -1579,14 +1694,10 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 			h.log.Errorf("Failed to publish rendered device %s/%s: %v", orgId, name, err)
 		}
 	}
-	return domain.StatusOK()
-}
-
-func shouldPublishRenderedDevice(device *domain.Device, recovering, forceUpdate, capabilityRecheck bool) bool {
-	if recovering || forceUpdate {
-		return true
+	if held {
+		return firmwareHoldStatus(name)
 	}
-	return capabilityRecheck && device.Version() == ""
+	return domain.StatusOK()
 }
 
 func (h *DeviceServiceHandler) SetDeviceServiceConditions(ctx context.Context, orgId uuid.UUID, name string, conditions []domain.Condition) domain.Status {
@@ -1748,22 +1859,22 @@ func (h *DeviceServiceHandler) diffAndEmitConditionEvents(ctx context.Context, o
 // its firmware. The set is computed before the store transaction opens; it is
 // written only while the device still has the given generation and no owner.
 // When the firmware references cannot be known, nothing is written.
-func (h *DeviceServiceHandler) ReplaceDeviceRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, spec *domain.DeviceSpec) (common.RepositoryRefsOutcome, domain.Status) {
-	names, complete, err := common.CollectRepositoryDependencies(ctx, h.descriptors, spec, common.FirmwareStandalone)
+func (h *DeviceServiceHandler) ReplaceDeviceRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, spec *domain.DeviceSpec) (firmware.RepositoryRefsOutcome, domain.Status) {
+	names, complete, err := firmware.CollectRepositoryDependencies(ctx, h.descriptors, spec, firmware.FirmwareStandalone)
 	if err != nil {
 		return 0, domain.StatusInternalServerError(fmt.Sprintf("computing repository references of device %q: %v", name, err))
 	}
 	if !complete {
-		return common.RepositoryRefsIncomplete, domain.StatusOK()
+		return firmware.RepositoryRefsIncomplete, domain.StatusOK()
 	}
 	applied, err := h.deviceStore.ReplaceRepositoryRefsIfCurrent(ctx, orgId, name, generation, names...)
 	if err != nil {
 		return 0, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 	}
 	if !applied {
-		return common.RepositoryRefsStale, domain.StatusOK()
+		return firmware.RepositoryRefsStale, domain.StatusOK()
 	}
-	return common.RepositoryRefsReplaced, domain.StatusOK()
+	return firmware.RepositoryRefsReplaced, domain.StatusOK()
 }
 
 func (h *DeviceServiceHandler) GetDeviceRepositoryRefs(ctx context.Context, orgId uuid.UUID, name string) (*domain.RepositoryList, domain.Status) {

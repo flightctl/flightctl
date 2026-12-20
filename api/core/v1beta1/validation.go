@@ -91,6 +91,9 @@ func (r DeviceSpec) Validate(fleetTemplate bool) []error {
 	if r.ConfigResources != nil {
 		allErrs = append(allErrs, errors.New("spec.configResources is rendered-only and cannot be authored"))
 	}
+	if r.LogSessions != nil {
+		allErrs = append(allErrs, errors.New("spec.logSessions is rendered-only and cannot be authored; the control plane publishes pending sessions in the rendered device spec"))
+	}
 	if r.UpdatePolicy != nil {
 		allErrs = append(allErrs, r.UpdatePolicy.Validate()...)
 	}
@@ -99,7 +102,7 @@ func (r DeviceSpec) Validate(fleetTemplate bool) []error {
 	}
 	if r.Os != nil {
 		if len(r.Os.Image) > 0 {
-			allErrs = append(allErrs, validateOciImageReference(&r.Os.Image, "spec.os.image", fleetTemplate)...)
+			allErrs = append(allErrs, validateOsImageReference(&r.Os.Image, "spec.os.image", fleetTemplate)...)
 		} else if r.Os.CatalogItemRef != nil {
 			allErrs = append(allErrs, r.Os.CatalogItemRef.Validate()...)
 		}
@@ -2014,6 +2017,56 @@ func validateGraceDuration(schedule cron.Schedule, duration string) error {
 	return nil
 }
 
+// ValidateFleetTemplateOsImage validates an OS image reference as a fleet
+// template: it accepts conditional guards, template parameters, and plain
+// OCI references, enforcing the same length and grammar constraints as the
+// full fleet replacement API.
+func ValidateFleetTemplateOsImage(imageRef *string, path string) []error {
+	return validateOsImageReference(imageRef, path, true)
+}
+
+// validateOsImageReference validates a device OS image reference, with template
+// support if fleetTemplate is true. A fleet template may wrap the whole
+// reference in a conditional so that devices the image does not apply to render
+// an empty OS image. Such a device renders the conditional body, so that is
+// what has to satisfy the OCI reference grammar.
+func validateOsImageReference(imageRef *string, path string, fleetTemplate bool) []error {
+	if fleetTemplate && imageRef != nil {
+		if _, body, ok := validation.SplitOuterConditional(*imageRef); ok {
+			// The guard is part of the template and is held to the same length
+			// limit and parameter rules as the body, so check the value as
+			// written before narrowing the OCI grammar to what a device
+			// renders. Without the explicit length check only the body would
+			// be measured, leaving the guard unbounded.
+			if errs := validation.ValidateString(imageRef, path, 1, validation.OciImageReferenceMaxLength, nil, ""); len(errs) > 0 {
+				return errs
+			}
+			if _, errs := validateParametersInString(imageRef, path, fleetTemplate); len(errs) > 0 {
+				return errs
+			}
+			// A conditional hides part of the value from the dummy render
+			// above, which executes only the branch an unlabelled device
+			// takes. Inspect the parsed nodes for calls that cannot succeed
+			// whatever the device is. This is scoped to the guarded OS image
+			// on purpose: every other consumer of validateParametersInString
+			// keeps its existing admission behaviour.
+			if errs := validateOsImageConstantCalls(imageRef, path); len(errs) > 0 {
+				return errs
+			}
+			// Validate the body against OCI grammar only: the full value
+			// was already template-parsed above, so guard-scoped variables
+			// (e.g. $version from {{ if $version := expr }}) are valid
+			// there but would be reported as undefined when parsed again
+			// in isolation.
+			if strings.Contains(body, "{{") {
+				return validation.ValidateOciImageReferenceWithTemplates(&body, path)
+			}
+			return validation.ValidateOciImageReference(&body, path)
+		}
+	}
+	return validateOciImageReference(imageRef, path, fleetTemplate)
+}
+
 // validateOciImageReference validates an OCI image reference, with template support if fleetTemplate is true
 func validateOciImageReference(imageRef *string, path string, fleetTemplate bool) []error {
 	containsParams, paramErrs := validateParametersInString(imageRef, path, fleetTemplate)
@@ -2054,7 +2107,8 @@ func validateParametersInString(s *string, path string, fleetTemplate bool) (boo
 
 	allErrs := []error{}
 
-	t, err := template.New("t").Option("missingkey=zero").Funcs(GetGoTemplateFuncMap()).Parse(*s)
+	funcs := GetGoTemplateFuncMap()
+	t, err := template.New("t").Option("missingkey=zero").Funcs(funcs).Parse(*s)
 	if err != nil {
 		return false, validation.FormatInvalidError(*s, path, fmt.Sprintf("invalid parameter syntax: %v", err))
 	}
@@ -2069,6 +2123,13 @@ func validateParametersInString(s *string, path string, fleetTemplate bool) (boo
 	// invalid references (e.g. .metadata.annotations) are caught even in
 	// conditional branches that a dummy render would not execute.
 	if err := validateTemplateFieldAccess(t.Root.Nodes, true); err != nil {
+		return false, validation.FormatInvalidError(*s, path, err.Error())
+	}
+
+	// Validate function-call arity across all branches, so that a call with the
+	// wrong number of arguments is caught even inside a conditional body that
+	// the dummy render below does not execute.
+	if err := validateTemplateFunctionArity(t.Root.Nodes, funcs); err != nil {
 		return false, validation.FormatInvalidError(*s, path, err.Error())
 	}
 
@@ -2172,6 +2233,145 @@ func validateTemplateFieldAccess(nodes []parse.Node, rootContext bool) error {
 		}
 	}
 	return nil
+}
+
+// templateFuncArity describes the argument counts a template function accepts.
+// max is -1 when the function is variadic.
+type templateFuncArity struct {
+	min int
+	max int
+}
+
+// builtinTemplateFuncArities records the argument counts accepted by the
+// text/template builtins. Custom functions are measured by reflection instead,
+// but the builtins are not reachable as values, so their arity is recorded
+// here. TestTemplateBuiltinArityMatchesTextTemplate pins this table to the
+// behaviour of the text/template package actually in use.
+var builtinTemplateFuncArities = map[string]templateFuncArity{
+	"and":      {min: 1, max: -1},
+	"call":     {min: 1, max: -1},
+	"eq":       {min: 2, max: -1},
+	"ge":       {min: 2, max: 2},
+	"gt":       {min: 2, max: 2},
+	"html":     {min: 0, max: -1},
+	"index":    {min: 1, max: -1},
+	"js":       {min: 0, max: -1},
+	"le":       {min: 2, max: 2},
+	"len":      {min: 1, max: 1},
+	"lt":       {min: 2, max: 2},
+	"ne":       {min: 2, max: 2},
+	"not":      {min: 1, max: 1},
+	"or":       {min: 1, max: -1},
+	"print":    {min: 0, max: -1},
+	"printf":   {min: 1, max: -1},
+	"println":  {min: 0, max: -1},
+	"slice":    {min: 1, max: -1},
+	"urlquery": {min: 0, max: -1},
+}
+
+// validateTemplateFunctionArity walks every node of a parsed template,
+// including the bodies of conditionals, and reports a function called with the
+// wrong number of arguments. text/template reports such a call only when it
+// executes it, so a call inside a guard that is false for the dummy device
+// would otherwise be accepted here and then fail to render on a real device the
+// guard admits, which stops that fleet's desired-spec update.
+func validateTemplateFunctionArity(nodes []parse.Node, funcs template.FuncMap) error {
+	for _, node := range nodes {
+		switch n := node.(type) {
+		case *parse.ActionNode:
+			if err := validatePipeFunctionArity(n.Pipe, funcs); err != nil {
+				return err
+			}
+		case *parse.IfNode:
+			if err := validateBranchFunctionArity(&n.BranchNode, funcs); err != nil {
+				return err
+			}
+		case *parse.WithNode:
+			if err := validateBranchFunctionArity(&n.BranchNode, funcs); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateBranchFunctionArity(b *parse.BranchNode, funcs template.FuncMap) error {
+	if err := validatePipeFunctionArity(b.Pipe, funcs); err != nil {
+		return err
+	}
+	if b.List != nil {
+		if err := validateTemplateFunctionArity(b.List.Nodes, funcs); err != nil {
+			return err
+		}
+	}
+	if b.ElseList != nil {
+		if err := validateTemplateFunctionArity(b.ElseList.Nodes, funcs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validatePipeFunctionArity(pipe *parse.PipeNode, funcs template.FuncMap) error {
+	if pipe == nil {
+		return nil
+	}
+	for i, cmd := range pipe.Cmds {
+		if cmd == nil || len(cmd.Args) == 0 {
+			continue
+		}
+		for _, arg := range cmd.Args {
+			if nested, ok := arg.(*parse.PipeNode); ok {
+				if err := validatePipeFunctionArity(nested, funcs); err != nil {
+					return err
+				}
+			}
+		}
+		ident, ok := cmd.Args[0].(*parse.IdentifierNode)
+		if !ok {
+			continue
+		}
+		arity, known := templateFuncArity0(ident.Ident, funcs)
+		if !known {
+			continue
+		}
+		// Args[0] names the function. Any command after the first one in a
+		// pipeline also receives the value piped into it.
+		got := len(cmd.Args) - 1
+		if i > 0 {
+			got++
+		}
+		if got < arity.min {
+			if arity.max < 0 {
+				return fmt.Errorf("wrong number of args for %s: want at least %d got %d", ident.Ident, arity.min, got)
+			}
+			return fmt.Errorf("wrong number of args for %s: want %d got %d", ident.Ident, arity.min, got)
+		}
+		if arity.max >= 0 && got > arity.max {
+			return fmt.Errorf("wrong number of args for %s: want %d got %d", ident.Ident, arity.max, got)
+		}
+	}
+	return nil
+}
+
+// templateFuncArity0 reports the arity of a template function. Custom functions
+// are measured by reflection so the table cannot drift from the func map;
+// builtins fall back to builtinTemplateFuncArities. An unknown name is reported
+// as unknown rather than rejected, because the parser already refuses a call to
+// a function that is neither a builtin nor in the func map.
+func templateFuncArity0(name string, funcs template.FuncMap) (templateFuncArity, bool) {
+	if fn, ok := funcs[name]; ok {
+		t := reflect.TypeOf(fn)
+		if t == nil || t.Kind() != reflect.Func {
+			return templateFuncArity{}, false
+		}
+		if t.IsVariadic() {
+			return templateFuncArity{min: t.NumIn() - 1, max: -1}, true
+		}
+		return templateFuncArity{min: t.NumIn(), max: t.NumIn()}, true
+	}
+	arity, ok := builtinTemplateFuncArities[name]
+	return arity, ok
 }
 
 func validatePipeFieldPaths(pipe *parse.PipeNode, rootContext bool) error {
@@ -2983,4 +3183,280 @@ func validateAndDefaultRetry(retry *EnrollmentHookRetryPolicy, prefix string) []
 	}
 
 	return allErrs
+}
+
+// literalKind classifies a constant operand written directly in the template.
+// literalOther means the operand's value comes from the device, the dot or a
+// surrounding scope, so nothing can be concluded about it here.
+type literalKind int
+
+const (
+	literalOther literalKind = iota
+	literalString
+	literalNumber
+	literalBool
+	literalNil
+)
+
+func (k literalKind) String() string {
+	switch k {
+	case literalString:
+		return "string"
+	case literalNumber:
+		return "number"
+	case literalBool:
+		return "bool"
+	case literalNil:
+		return "nil"
+	default:
+		return "value"
+	}
+}
+
+func literalKindOf(node parse.Node) literalKind {
+	switch node.(type) {
+	case *parse.StringNode:
+		return literalString
+	case *parse.NumberNode:
+		return literalNumber
+	case *parse.BoolNode:
+		return literalBool
+	case *parse.NilNode:
+		return literalNil
+	default:
+		return literalOther
+	}
+}
+
+// validateOsImageConstantCalls reports calls in a guarded fleet template OS
+// image that cannot succeed for any device.
+//
+// A fleet template OS image may wrap the whole value in a conditional. The
+// dummy render in validateParametersInString executes only the branch an
+// unlabelled device takes, so a call in the other branch is never exercised
+// and misuse there was accepted. The same misuse without a guard is already
+// rejected by that render.
+//
+// This check is separate from, and additional to, the dummy render. It parses
+// the image once more to obtain the node tree, but it never executes anything
+// the author wrote and never re-parses a fragment of it. It reads those nodes
+// and consults a table of combinations that Go's own semantics make
+// impossible. It is also deliberately narrow — only the guarded OS image
+// reaches it, so firmware, config, secret, HTTP and inline parameter
+// validation are completely unaffected, as are the shared arity and field
+// rules, which still run for every consumer exactly as before.
+//
+// This proves nothing about whether a template renders for a given device.
+// It reports only misuse that is already determinate when the template is
+// written.
+func validateOsImageConstantCalls(imageRef *string, path string) []error {
+	if imageRef == nil {
+		return nil
+	}
+	funcs := GetGoTemplateFuncMap()
+	t, err := template.New("t").Option("missingkey=zero").Funcs(funcs).Parse(*imageRef)
+	if err != nil {
+		// Already reported by the shared parameter validation.
+		return nil //nolint:nilerr // parse errors are not this check's concern
+	}
+	if err := walkConstantCalls(t.Root.Nodes, funcs, false); err != nil {
+		return validation.FormatInvalidError(*imageRef, path, err.Error())
+	}
+	return nil
+}
+
+func walkConstantCalls(nodes []parse.Node, funcs template.FuncMap, lazy bool) error {
+	for _, node := range nodes {
+		switch n := node.(type) {
+		case *parse.ActionNode:
+			if err := walkConstantCallsInPipe(n.Pipe, funcs, lazy); err != nil {
+				return err
+			}
+		case *parse.IfNode:
+			if err := walkConstantCallsInBranch(&n.BranchNode, funcs, lazy); err != nil {
+				return err
+			}
+		case *parse.WithNode:
+			if err := walkConstantCallsInBranch(&n.BranchNode, funcs, lazy); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func walkConstantCallsInBranch(b *parse.BranchNode, funcs template.FuncMap, lazy bool) error {
+	if err := walkConstantCallsInPipe(b.Pipe, funcs, lazy); err != nil {
+		return err
+	}
+	// A guard written as the literal true or false settles which branch can
+	// ever run. The renderer never reaches the other one, so neither does
+	// this check: admission already accepts such a template and must keep
+	// doing so. Only a literal is treated this way; no helper is evaluated
+	// and nothing is assumed about a guard whose value comes from the device.
+	taken, settled := literalBranchOutcome(b.Pipe)
+	if b.List != nil && !(settled && !taken) {
+		if err := walkConstantCalls(b.List.Nodes, funcs, lazy); err != nil {
+			return err
+		}
+	}
+	if b.ElseList != nil && !(settled && taken) {
+		if err := walkConstantCalls(b.ElseList.Nodes, funcs, lazy); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// literalBranchOutcome reports which way a guard goes when it is written as a
+// single boolean literal, and whether it is settled at all.
+func literalBranchOutcome(pipe *parse.PipeNode) (taken, settled bool) {
+	if pipe == nil || len(pipe.Decl) > 0 || len(pipe.Cmds) != 1 {
+		return false, false
+	}
+	cmd := pipe.Cmds[0]
+	if cmd == nil || len(cmd.Args) != 1 {
+		return false, false
+	}
+	b, ok := cmd.Args[0].(*parse.BoolNode)
+	if !ok {
+		return false, false
+	}
+	return b.True, true
+}
+
+// walkConstantCallsInPipe examines one pipeline. lazy marks a subtree
+// text/template may never evaluate: and and or short-circuit, so
+// {{ and false (len 5) }} renders without error and must stay acceptable.
+func walkConstantCallsInPipe(pipe *parse.PipeNode, funcs template.FuncMap, lazy bool) error {
+	if pipe == nil {
+		return nil
+	}
+	for i, cmd := range pipe.Cmds {
+		if cmd == nil || len(cmd.Args) == 0 {
+			continue
+		}
+		ident, isCall := cmd.Args[0].(*parse.IdentifierNode)
+
+		nestedLazy := lazy
+		if isCall && (ident.Ident == "and" || ident.Ident == "or") {
+			nestedLazy = true
+		}
+		for _, arg := range cmd.Args {
+			if nested, ok := arg.(*parse.PipeNode); ok {
+				if err := walkConstantCallsInPipe(nested, funcs, nestedLazy); err != nil {
+					return err
+				}
+			}
+		}
+		if !isCall || lazy || i != 0 {
+			// Not a call, inside a short-circuit, or receiving a piped value
+			// whose kind is unknown here.
+			continue
+		}
+		if _, isCustom := funcs[ident.Ident]; isCustom {
+			// Custom helpers keep their current behaviour, whatever they do
+			// with an unexpected operand type.
+			continue
+		}
+
+		kinds := make([]literalKind, 0, len(cmd.Args)-1)
+		allLiteral := true
+		for _, arg := range cmd.Args[1:] {
+			kind := literalKindOf(arg)
+			if kind == literalOther {
+				allLiteral = false
+				break
+			}
+			kinds = append(kinds, kind)
+		}
+		if !allLiteral || len(kinds) == 0 {
+			continue
+		}
+		if reason := constantCallRejection(ident.Ident, kinds); reason != "" {
+			return fmt.Errorf("invalid call to %s: %s", ident.Ident, reason)
+		}
+	}
+	return nil
+}
+
+// constantCallRejection reports why a standard built-in called with these
+// literal operand kinds can never succeed, or an empty string when it can.
+//
+// Every rule is one Go's text/template enforces, and each is pinned by
+// TestConstantCallRejectionMatchesTextTemplate, which executes the same calls
+// and requires the table and the template package to agree in both
+// directions. A built-in that is not listed, such as and, or, not, print or
+// printf, never fails on operand type alone and is deliberately absent.
+func constantCallRejection(name string, kinds []literalKind) string {
+	switch name {
+	case "len":
+		if len(kinds) == 1 && kinds[0] != literalString {
+			return "len of type " + kinds[0].String()
+		}
+	case "index":
+		// index with only its first argument returns that argument: the
+		// index iteration is empty, so {{ index 5 }} renders 5. Only a real
+		// index operation can fail on operand type.
+		if len(kinds) < 2 {
+			return ""
+		}
+		if kinds[0] != literalString {
+			return "cannot index an operand of type " + kinds[0].String()
+		}
+		for _, k := range kinds[1:] {
+			if k != literalNumber {
+				return "cannot index a string with an operand of type " + k.String()
+			}
+		}
+	case "slice":
+		// slice always requires a sliceable operand, even with no indices.
+		if kinds[0] != literalString {
+			return "cannot slice an operand of type " + kinds[0].String()
+		}
+		for _, k := range kinds[1:] {
+			if k != literalNumber {
+				return "cannot slice a string with an operand of type " + k.String()
+			}
+		}
+	case "lt", "le", "gt", "ge":
+		if len(kinds) != 2 {
+			return ""
+		}
+		for _, k := range kinds {
+			if k == literalBool || k == literalNil {
+				return "operand of type " + k.String() + " cannot be ordered"
+			}
+		}
+		if kinds[0] != kinds[1] {
+			return "incompatible types for comparison"
+		}
+	case "eq":
+		// eq compares its first operand against each later one in turn and
+		// returns on the first match, so only the first comparison is
+		// certain to be attempted. eq "a" "a" 1 is valid and must stay
+		// acceptable; a later operand is left to the renderer.
+		if len(kinds) >= 2 && !comparableKinds(kinds[0], kinds[1]) {
+			return "incompatible types for comparison"
+		}
+	case "ne":
+		// ne takes exactly two operands, so its single comparison always
+		// happens.
+		if len(kinds) == 2 && !comparableKinds(kinds[0], kinds[1]) {
+			return "incompatible types for comparison"
+		}
+	case "call":
+		return "non-function of type " + kinds[0].String()
+	}
+	return ""
+}
+
+// comparableKinds reports whether two literal kinds can be compared for
+// equality. A nil operand is treated as unknown rather than invalid, so it is
+// never the reason a template is rejected.
+func comparableKinds(a, b literalKind) bool {
+	if a == literalNil || b == literalNil {
+		return true
+	}
+	return a == b
 }

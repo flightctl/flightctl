@@ -69,10 +69,8 @@ func (h *ServiceHandler) PersistEvent(ctx context.Context, orgId uuid.UUID, even
 	return nil
 }
 
-// CreateEventWithRetry persists an event and retries queue publication when a
-// concrete worker client exposes publication errors. It is used by the
-// standalone-device PrepareDeltas path, whose delayed render must not depend
-// on a single transient queue write.
+// CreateEventWithRetry persists the event and returns any persistence or queue
+// publication error after retrying transient publication failures.
 func (h *ServiceHandler) CreateEventWithRetry(ctx context.Context, orgId uuid.UUID, event *domain.Event) error {
 	if err := h.PersistEvent(ctx, orgId, event); err != nil {
 		return err

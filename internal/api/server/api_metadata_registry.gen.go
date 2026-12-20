@@ -24,6 +24,7 @@ const (
 	API_RESOURCE_DEVICES_ENROLLMENTCREDENTIAL_OVERRIDE = "devices/enrollmentcredential/override"
 	API_RESOURCE_DEVICES_ENROLLMENTHOOKS_OVERRIDE = "devices/enrollmenthooks/override"
 	API_RESOURCE_DEVICES_LASTSEEN = "devices/lastseen"
+	API_RESOURCE_DEVICES_LOGS = "devices/logs"
 	API_RESOURCE_DEVICES_RENDERED = "devices/rendered"
 	API_RESOURCE_DEVICES_RESUME = "devices/resume"
 	API_RESOURCE_DEVICES_STATUS = "devices/status"
@@ -473,6 +474,14 @@ var APIMetadataMap = map[string]*apimetadata.EndpointMetadata{
 	"GET:/devices/{name}/lastseen": {
 		OperationID: "getDeviceLastSeen",
 		Resource:    "devices/lastseen",
+		Action:      "get",
+		Versions: []apimetadata.EndpointMetadataVersion{
+			{Version: "v1beta1", DeprecatedAt: nil},
+		},
+	},
+	"GET:/devices/{name}/logs": {
+		OperationID: "getDeviceLogs",
+		Resource:    "devices/logs",
 		Action:      "get",
 		Versions: []apimetadata.EndpointMetadataVersion{
 			{Version: "v1beta1", DeprecatedAt: nil},

@@ -10,7 +10,9 @@ import (
 
 	deltaconfig "github.com/flightctl/flightctl/internal/delta_worker/config"
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/util"
+	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 )
@@ -912,6 +914,162 @@ func TestValidatePeriodicLabelMappingScanTaskConfig(t *testing.T) {
 				PageSize:   tc.pageSize,
 				TimeBudget: tc.timeBudget,
 			}}}}
+
+			err := Validate(cfg)
+			if tc.wantErrorText == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErrorText)
+		})
+	}
+}
+
+func TestValidatePeriodicDeviceEndpointBackfill(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		settings  string
+		wantError string
+	}{
+		{name: "When settings are omitted it should accept defaults", settings: `{}`},
+		{name: "When valid overrides are set it should accept them", settings: `{"schedule":{"interval":"30s"},"pageSize":1000,"timeBudget":"15s"}`},
+		{name: "When page size is zero it should fail", settings: `{"pageSize":0}`, wantError: "pageSize must be between 1 and 1000"},
+		{name: "When page size exceeds the device list maximum it should fail", settings: `{"pageSize":1001}`, wantError: "pageSize must be between 1 and 1000"},
+		{name: "When the budget leaves no time for work it should fail", settings: `{"timeBudget":"3s"}`, wantError: "timeBudget must be greater than 3s"},
+		{name: "When the schedule is negative it should fail", settings: `{"schedule":{"interval":"-1s"}}`, wantError: "schedule.interval must not be negative"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg Config
+			require.NoError(t, json.Unmarshal([]byte(`{"periodic":{"tasks":{"deviceEndpointBackfill":`+tc.settings+`}}}`), &cfg))
+			err := Validate(&cfg)
+			if tc.wantError == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "periodic.tasks.deviceEndpointBackfill."+tc.wantError)
+			}
+		})
+	}
+}
+
+func TestValidateFirmwareAcquisition(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	org := uuid.NewString()
+	valid := firmwarepolicy.AcquisitionAuthorization{
+		Organization: org, Device: "device", Profile: "orin", ProfileRevision: "lab", DescriptorDigest: digest,
+	}
+	require.NoError(t, Validate(&Config{FirmwareAcquisition: []firmwarepolicy.AcquisitionAuthorization{valid}}))
+
+	for _, tc := range []struct {
+		name  string
+		entry firmwarepolicy.AcquisitionAuthorization
+	}{
+		{"missing organization", firmwarepolicy.AcquisitionAuthorization{Device: "device", Profile: "orin", ProfileRevision: "lab", DescriptorDigest: digest}},
+		{"missing device", firmwarepolicy.AcquisitionAuthorization{Organization: org, Profile: "orin", ProfileRevision: "lab", DescriptorDigest: digest}},
+		{"missing profile", firmwarepolicy.AcquisitionAuthorization{Organization: org, Device: "device", ProfileRevision: "lab", DescriptorDigest: digest}},
+		{"missing revision", firmwarepolicy.AcquisitionAuthorization{Organization: org, Device: "device", Profile: "orin", DescriptorDigest: digest}},
+		{"uppercase organization", firmwarepolicy.AcquisitionAuthorization{Organization: strings.ToUpper(org), Device: "device", Profile: "orin", ProfileRevision: "lab", DescriptorDigest: digest}},
+		{"padded organization", firmwarepolicy.AcquisitionAuthorization{Organization: " " + org + " ", Device: "device", Profile: "orin", ProfileRevision: "lab", DescriptorDigest: digest}},
+		{"non UUID organization", firmwarepolicy.AcquisitionAuthorization{Organization: "org", Device: "device", Profile: "orin", ProfileRevision: "lab", DescriptorDigest: digest}},
+		{"invalid descriptor digest", firmwarepolicy.AcquisitionAuthorization{Organization: org, Device: "device", Profile: "orin", ProfileRevision: "lab", DescriptorDigest: "not-a-digest"}},
+	} {
+		t.Run("When "+tc.name+" it should reject the config", func(t *testing.T) {
+			require.Error(t, Validate(&Config{FirmwareAcquisition: []firmwarepolicy.AcquisitionAuthorization{tc.entry}}))
+		})
+	}
+}
+
+func TestValidatePeriodicPackageModeTemplateMigrationConfig(t *testing.T) {
+	tests := []struct {
+		name          string
+		pageSize      *int32
+		batchSize     *int
+		timeBudget    *util.Duration
+		wantErrorText string
+	}{
+		{name: "When migration settings are omitted it should pass"},
+		{name: "When page size is one it should pass", pageSize: lo.ToPtr(int32(1))},
+		{name: "When page size is the maximum it should pass", pageSize: lo.ToPtr(int32(1000))},
+		{name: "When batch size is one it should pass", batchSize: lo.ToPtr(1)},
+		{name: "When time budget is positive it should pass", timeBudget: lo.ToPtr(util.Duration(time.Second))},
+		{name: "When page size is zero it should fail", pageSize: lo.ToPtr(int32(0)), wantErrorText: "periodic.tasks.packageModeTemplateMigration.pageSize must be between 1 and 1000"},
+		{name: "When page size is negative it should fail", pageSize: lo.ToPtr(int32(-1)), wantErrorText: "periodic.tasks.packageModeTemplateMigration.pageSize must be between 1 and 1000"},
+		{name: "When page size exceeds the fleet list maximum it should fail", pageSize: lo.ToPtr(int32(1001)), wantErrorText: "periodic.tasks.packageModeTemplateMigration.pageSize must be between 1 and 1000"},
+		{name: "When batch size is zero it should fail", batchSize: lo.ToPtr(0), wantErrorText: "periodic.tasks.packageModeTemplateMigration.batchSize must be at least 1"},
+		{name: "When batch size is negative it should fail", batchSize: lo.ToPtr(-1), wantErrorText: "periodic.tasks.packageModeTemplateMigration.batchSize must be at least 1"},
+		{name: "When explicit time budget is zero it should fail", timeBudget: lo.ToPtr(util.Duration(0)), wantErrorText: "periodic.tasks.packageModeTemplateMigration.timeBudget must be greater than 0"},
+		{name: "When explicit time budget is negative it should fail", timeBudget: lo.ToPtr(util.Duration(-time.Second)), wantErrorText: "periodic.tasks.packageModeTemplateMigration.timeBudget must be greater than 0"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{Periodic: &periodicConfig{Tasks: periodicTasksConfig{
+				PackageModeTemplateMigration: periodicPackageModeTemplateMigrationTaskConfig{
+					PageSize:   tc.pageSize,
+					BatchSize:  tc.batchSize,
+					TimeBudget: tc.timeBudget,
+				},
+			}}}
+
+			err := Validate(cfg)
+			if tc.wantErrorText == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErrorText)
+		})
+	}
+}
+
+func TestValidatePeriodicPackageModeTemplateMigrationReverseConfig(t *testing.T) {
+	tests := []struct {
+		name          string
+		enabled       *bool
+		reverse       periodicPackageModeTemplateMigrationReverseConfig
+		wantErrorText string
+	}{
+		{name: "When reverse is omitted it should pass"},
+		{name: "When the task is explicitly enabled it should pass", enabled: lo.ToPtr(true)},
+		{name: "When the task is disabled it should pass", enabled: lo.ToPtr(false)},
+		{
+			name:    "When reverse is off its other settings are not checked",
+			reverse: periodicPackageModeTemplateMigrationReverseConfig{Target: "sideways"},
+		},
+		{
+			name:    "When reverse names a known target and an operation it should pass",
+			reverse: periodicPackageModeTemplateMigrationReverseConfig{Enabled: true, Target: "literal", OperationID: "op-1"},
+		},
+		{
+			name:    "When reverse names the predicate target it should pass",
+			reverse: periodicPackageModeTemplateMigrationReverseConfig{Enabled: true, Target: "predicate", OperationID: "op-1"},
+		},
+		{
+			name:          "When reverse names no target it should fail",
+			reverse:       periodicPackageModeTemplateMigrationReverseConfig{Enabled: true, OperationID: "op-1"},
+			wantErrorText: "periodic.tasks.packageModeTemplateMigration.reverse.target must be one of",
+		},
+		{
+			name:          "When reverse names an unknown target it should fail",
+			reverse:       periodicPackageModeTemplateMigrationReverseConfig{Enabled: true, Target: "sideways", OperationID: "op-1"},
+			wantErrorText: "periodic.tasks.packageModeTemplateMigration.reverse.target must be one of",
+		},
+		{
+			name:          "When reverse names no operation it should fail",
+			reverse:       periodicPackageModeTemplateMigrationReverseConfig{Enabled: true, Target: "literal"},
+			wantErrorText: "periodic.tasks.packageModeTemplateMigration.reverse.operationId is required",
+		},
+		{
+			name:          "When the reverse operation is blank it should fail",
+			reverse:       periodicPackageModeTemplateMigrationReverseConfig{Enabled: true, Target: "literal", OperationID: "   "},
+			wantErrorText: "periodic.tasks.packageModeTemplateMigration.reverse.operationId is required",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{Periodic: &periodicConfig{Tasks: periodicTasksConfig{
+				PackageModeTemplateMigration: periodicPackageModeTemplateMigrationTaskConfig{
+					Enabled: tc.enabled,
+					Reverse: tc.reverse,
+				},
+			}}}
 
 			err := Validate(cfg)
 			if tc.wantErrorText == "" {

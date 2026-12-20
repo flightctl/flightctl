@@ -96,7 +96,7 @@ func StartServices(ctx context.Context, services []Service) (*Services, error) {
 				return nil, fmt.Errorf("failed to upload charts: %w", err)
 			}
 			if !s.Registry.Reused {
-				if err := s.UploadQuadlets(); err != nil {
+				if err := s.UploadQuadlets(ctx); err != nil {
 					return nil, fmt.Errorf("failed to upload quadlets: %w", err)
 				}
 				if err := s.MirrorExternalTestImages(ctx); err != nil {

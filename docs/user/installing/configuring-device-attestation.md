@@ -292,6 +292,8 @@ Upon successful validation and approval:
 - Certificate is bound to TPM-protected key
 - Device uses certificate for all subsequent operations
 
+An enrollment approval policy can require this verification before automatic approval. Set `spec.requireTPMVerification` to `true` in the policy. Flight Control waits for the credential challenge and approves only requests whose `TPMVerified` condition is `True` with reason `TPMChallengeSucceeded`. A policy that does not require TPM verification can still approve a device without TPM verification. See [Using enrollment approval policies](../using/enrollment-approval-policies.md#requiring-tpm-verification).
+
 ## Troubleshooting
 
 For agent-specific TPM troubleshooting and debugging, see [Installing and configuring the Flight Control Agent - TPM Troubleshooting](installing-agent.md#tpm-troubleshooting).

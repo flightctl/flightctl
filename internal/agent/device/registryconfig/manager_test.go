@@ -59,7 +59,7 @@ func fixture(t *testing.T) (registryconfig.Manager, string) {
 
 func fixtureAccount(name v1beta1.Username) (userutil.Account, error) {
 	uid, gid := uint32(os.Geteuid()), uint32(os.Getegid()) //nolint:gosec // effective IDs are nonnegative
-	homes := map[v1beta1.Username]string{"": processHome, "workload": namedHome, "protected": dataDir, "relative": "relative/home", "missinghome": "/nonexistent", "linked": "/home-alias/workload"}
+	homes := map[v1beta1.Username]string{"": processHome, "workload": namedHome, "protected": dataDir, "relative": "relative/home", "missinghome": "/nonexistent", "linked": "/shared/alias/workload", "protectedalias": "/protected-alias"}
 	home, ok := homes[name]
 	if !ok {
 		return userutil.Account{}, fs.ErrNotExist
@@ -76,15 +76,22 @@ func TestRegistryAuthRejectsInvalidResourcesAndTargets(t *testing.T) {
 		{"invalid scope", `"scope":""`, `"scope":"../invalid"`, nil},
 		{"missing transport field", `"skipServerVerification":false,`, "", nil},
 		{"invalid Docker auth", `"username":"test"`, `"username":""`, nil},
-		{"unhandled OS consumer", `"type":"container"`, `"type":"os"`, nil},
-		{"unhandled Helm chart consumer", `"type":"container"`, `"type":"helm-chart"`, nil},
-		{"unhandled Helm image consumer", `"type":"container"`, `"type":"helm-image"`, nil},
+		{"OS consumer with a workload account", `"type":"container","user":"workload"`, `"type":"os","user":"workload"`, nil},
+		{"Helm chart consumer with a path scope", `"type":"container","user":"workload"`, `"type":"helm-chart","user":"root"`, nil},
+		{"Helm chart consumer with a workload account", `"type":"container","user":""`, `"type":"helm-chart","user":"workload"`, nil},
+		{"Helm image consumer with a workload account", `"type":"container","user":"workload"`, `"type":"helm-image","user":"workload"`, nil},
 		{"missing account", `"user":"workload"`, `"user":"unknown"`, nil},
 		{"protected home", `"user":"workload"`, `"user":"protected"`, nil},
 		{"relative home", `"user":"workload"`, `"user":"relative"`, nil},
 		{"missing home", `"user":"workload"`, `"user":"missinghome"`, nil},
-		{"linked home ancestor", `"user":"workload"`, `"user":"linked"`, func(t *testing.T, root string) {
-			require.NoError(t, os.Symlink(filepath.Join(root, "/srv/custom"), filepath.Join(root, "home-alias")))
+		{"home ancestor linked from a directory others can write", `"user":"workload"`, `"user":"linked"`, func(t *testing.T, root string) {
+			shared := filepath.Join(root, "shared")
+			require.NoError(t, os.Mkdir(shared, 0o700))
+			require.NoError(t, os.Chmod(shared, 0o777))
+			require.NoError(t, os.Symlink("../srv/custom", filepath.Join(shared, "alias")))
+		}},
+		{"home linked into the protected directory", `"user":"workload"`, `"user":"protectedalias"`, func(t *testing.T, root string) {
+			require.NoError(t, os.Symlink(strings.TrimPrefix(dataDir, "/"), filepath.Join(root, "protected-alias")))
 		}},
 		{"linked config directory", "", "", func(t *testing.T, root string) {
 			require.NoError(t, os.Symlink(filepath.Join(root, dataDir), filepath.Join(root, namedHome, ".config")))
@@ -417,6 +424,35 @@ func stagedDirectories(t *testing.T, root string) []fs.DirEntry {
 	return entries
 }
 
+func TestRegistryAuthIdentifiesLivePublications(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		published bool
+		replace   bool
+		managed   bool
+	}{
+		{name: "When an auth file has no publication record it should be unmanaged"},
+		{name: "When an auth file matches a live publication it should be managed", published: true, managed: true},
+		{name: "When a manual file replaces a publication it should be unmanaged", published: true, replace: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, root := fixture(t)
+			path := live(processHome)
+			if tc.published {
+				require.NoError(t, syncError(mgr.Sync(t.Context(), spec(t, valid))))
+			}
+			if !tc.published || tc.replace {
+				abs := filepath.Join(root, path)
+				require.NoError(t, os.MkdirAll(filepath.Dir(abs), 0o700))
+				replaceAuthFile(t, abs, []byte(`{"auths":{}}`))
+			}
+			managed, err := mgr.IsManagedAuth(path)
+			require.NoError(t, err)
+			require.Equal(t, tc.managed, managed)
+		})
+	}
+}
+
 func TestRegistryAuthRejectsInvalidOutputRecord(t *testing.T) {
 	for _, tc := range []struct{ name, record, message string }{
 		{"When the record version is unknown it should preserve existing auth", `{"version":99,"outputs":[]}`, "invalid registry configuration output record"},
@@ -428,6 +464,9 @@ func TestRegistryAuthRejectsInvalidOutputRecord(t *testing.T) {
 			mgr, root := fixture(t)
 			require.NoError(t, syncError(mgr.Sync(t.Context(), spec(t, valid))))
 			require.NoError(t, os.WriteFile(filepath.Join(root, dataDir, "registry-config/outputs.json"), []byte(tc.record), 0o600))
+			managed, err := mgr.IsManagedAuth(live(processHome))
+			require.ErrorContains(t, err, tc.message)
+			require.False(t, managed)
 			require.ErrorContains(t, syncError(mgr.Sync(t.Context(), spec(t, strings.ReplaceAll(valid, secret, "rotated")))), tc.message)
 			assertAuth(t, filepath.Join(root, live(processHome)), map[string]string{"quay.io:5000": "test:" + secret})
 		})

@@ -29,6 +29,8 @@ type Manager interface {
 	RemoveExclusions(serviceNames ...string)
 	// DaemonReload reloads systemd daemon configuration.
 	DaemonReload(ctx context.Context) error
+	// RequestReload queues a service reload without waiting for completion.
+	RequestReload(ctx context.Context, unit string) error
 	// Start starts one or more systemd units.
 	Start(ctx context.Context, units ...string) error
 	// Stop stops one or more systemd units.
@@ -102,6 +104,10 @@ func (m *manager) RemoveExclusions(serviceNames ...string) {
 
 func (m *manager) DaemonReload(ctx context.Context) error {
 	return m.client.DaemonReload(ctx)
+}
+
+func (m *manager) RequestReload(ctx context.Context, unit string) error {
+	return m.client.RequestReload(ctx, unit)
 }
 
 func (m *manager) Start(ctx context.Context, units ...string) error {

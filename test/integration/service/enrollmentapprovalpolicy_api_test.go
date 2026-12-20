@@ -169,7 +169,7 @@ var _ = Describe("EnrollmentApprovalPolicyAPI", func() {
 	makeHandlerWithAuth := func(validator policyservice.ExpressionValidator, authorizer policyAPIAuthorizer) http.Handler {
 		policies := newService(newStore(), validator)
 		authorizer.static = authz.NewStaticAuthZ(suite.Log)
-		handler := transport.NewTransportHandler(nil, suite.CertificateSigningRequest, nil, policies, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, convert.NewConverter(), nil, nil, nil, authorizer)
+		handler := transport.NewTransportHandler(nil, suite.CertificateSigningRequest, nil, nil, policies, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, convert.NewConverter(), nil, nil, nil, authorizer)
 		router := chi.NewRouter()
 		router.Use(auth.CreateAuthZMiddleware(authorizer, suite.Log))
 		specification, err := api.GetSpec()
@@ -396,7 +396,7 @@ var _ = Describe("EnrollmentApprovalPolicyAPI", func() {
 		broker, err := queues.NewRedisProvider(ctx, suite.Log, uuid.NewString(), redisHost, redisPort, redisPassword, queues.DefaultRetryConfig())
 		Expect(err).NotTo(HaveOccurred())
 		defer func() { broker.Stop(); broker.Wait() }()
-		apiServer := apiserver.New(suite.Log, &cfg, suite.DB, suite.caClient, nil, broker, nil)
+		apiServer := apiserver.New(suite.Log, &cfg, suite.DB, suite.caClient, nil, broker, nil, nil)
 		err = apiServer.Run(ctx)
 		Expect(err).To(MatchError("initialize enrollment approval policy service: device enrollment signer name is required"))
 		Expect(errors.Unwrap(err)).To(MatchError("device enrollment signer name is required"))

@@ -6,8 +6,8 @@ import (
 
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/domain"
-	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -24,7 +24,7 @@ func TestRenderDeviceCapabilityEventRechecksWithoutForcing(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	devices := deviceservice.NewMockService(ctrl)
 	devices.EXPECT().GetDevice(gomock.Any(), orgID, name).Return(device, statusOK)
-	devices.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, name, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
+	devices.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, name, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
 	devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), "", gomock.Any(), false,
 		gomock.Any(), deviceservice.RenderedDeviceOptions{CapabilityRecheck: true, ExpectedGeneration: lo.ToPtr(int64(0))}).
 		Return(domain.NewFailureStatus(409, "UnsupportedCapabilities", "agent support required"))
@@ -54,7 +54,7 @@ func TestRenderDevice_EmptyConfigResourcesCapabilityReport(t *testing.T) {
 						Status: &domain.DeviceStatus{SystemInfo: domain.DeviceSystemInfo{ConfigResourcesSupported: support.value, AgentVersion: version}},
 					}
 					devices.EXPECT().GetDevice(gomock.Any(), orgID, name).Return(device, statusOK)
-					devices.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, name, gomock.Any(), gomock.Any()).Return(common.RepositoryRefsReplaced, statusOK)
+					devices.EXPECT().ReplaceDeviceRepositoryRefsIfCurrent(gomock.Any(), orgID, name, gomock.Any(), gomock.Any()).Return(firmware.RepositoryRefsReplaced, statusOK)
 					devices.EXPECT().UpdateRenderedDevice(gomock.Any(), orgID, name, gomock.Any(), gomock.Any(), "", gomock.Any(), "", gomock.Any(), false, gomock.Any(), gomock.Any()).Return(statusOK)
 					logic := NewDeviceRenderLogic(logrus.New(), devices, nil, nil, nil, newTestKVStore(), &config.Config{})
 					err := logic.RenderDevice(context.Background(), orgID, createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, name))

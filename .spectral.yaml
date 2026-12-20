@@ -736,6 +736,13 @@ overrides:
       operation-success-response: off
       response-media-type-4xx-5xx: off
       response-schema-4xx-5xx: off
+  # Device log retrieval streams newline-delimited JSON, which is deliberately
+  # not application/json. Its error responses stay ordinary JSON Status bodies
+  # and keep every 4xx/5xx rule.
+  - files:
+      - "**/api/core/v1beta1/openapi.yaml#/paths/~1devices~1%7Bname%7D~1logs"
+    rules:
+      response-media-type-2xx: off
   # Schema examples reference conditions whose ConditionType enum has intentional
   # duplicates (same string for different resource kinds, see duplicated-entry-in-enum: off).
   # oas3-valid-schema-example fails because JSON Schema rejects duplicate enum items.

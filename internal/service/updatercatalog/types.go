@@ -3,7 +3,7 @@ package updatercatalog
 import (
 	"encoding/json"
 
-	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 )
 
 type AdministratorConfig struct {
@@ -14,11 +14,13 @@ type AdministratorConfig struct {
 }
 
 type ReleaseBinding struct {
-	Name             string              `json:"name" yaml:"name"`
-	Version          string              `json:"version" yaml:"version"`
-	PackageDigest    string              `json:"packageDigest" yaml:"packageDigest"`
-	Publisher        PublisherBinding    `json:"publisher" yaml:"publisher"`
-	Protocol         int                 `json:"protocol" yaml:"protocol"`
+	Name                    string           `json:"name" yaml:"name"`
+	Version                 string           `json:"version" yaml:"version"`
+	PackageDigest           string           `json:"packageDigest" yaml:"packageDigest"`
+	Publisher               PublisherBinding `json:"publisher" yaml:"publisher"`
+	Protocol                int              `json:"protocol" yaml:"protocol"`
+	AcquisitionContinuation bool             `json:"acquisitionContinuation,omitempty" yaml:"acquisitionContinuation,omitempty"`
+
 	Schemas          SchemaBundle        `json:"schemas" yaml:"schemas"`
 	Dependencies     []RuntimeDependency `json:"dependencies" yaml:"dependencies"`
 	Access           *PhaseAccess        `json:"access" yaml:"access"`
@@ -31,8 +33,8 @@ type ReleaseBinding struct {
 }
 
 type ReferencePath struct {
-	Path string                       `json:"path" yaml:"path"`
-	Kind common.FirmwareReferenceKind `json:"kind" yaml:"kind"`
+	Path string                         `json:"path" yaml:"path"`
+	Kind firmware.FirmwareReferenceKind `json:"kind" yaml:"kind"`
 }
 
 type PublisherBinding struct {
@@ -130,10 +132,10 @@ func (r ReleaseBinding) Digest() (string, error)      { return canonicalDigest(r
 
 // RetainedEvidence returns both legacy pinned-config and observation identities.
 // Neither retained alias confers current execution authorization.
-func (r ReleaseBinding) RetainedEvidence() (map[string]common.RetainedSchemaEvidence, error) {
-	evidence := make(map[string]common.RetainedSchemaEvidence)
+func (r ReleaseBinding) RetainedEvidence() (map[string]firmware.RetainedSchemaEvidence, error) {
+	evidence := make(map[string]firmware.RetainedSchemaEvidence)
 	for _, d := range []string{r.Schemas.Config.Digest, r.Schemas.Observation.Digest} {
-		evidence[d] = common.RetainedSchemaEvidence{SchemaDigest: d, ObservationSchema: json.RawMessage([]byte(r.Schemas.Observation.Bytes)), BudgetKeySet: append([]string(nil), r.BudgetKeySet...)}
+		evidence[d] = firmware.RetainedSchemaEvidence{SchemaDigest: d, ObservationSchema: json.RawMessage([]byte(r.Schemas.Observation.Bytes)), BudgetKeySet: append([]string(nil), r.BudgetKeySet...)}
 	}
 	return evidence, nil
 }

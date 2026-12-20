@@ -8,7 +8,8 @@ import (
 	"testing"
 
 	"github.com/flightctl/flightctl/internal/domain"
-	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/flightctl/flightctl/internal/service/firmware"
+	repository "github.com/flightctl/flightctl/internal/service/repository"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -38,27 +39,24 @@ const admissionConfigSchema = `{
 }`
 
 const admissionFirmwareJSON = `{
-  "profile": "orin-example-profile",
   "updater": {"name": "nvidia-orin", "version": "0.1.0", "config": {
     "resources": [{"component": "system", "targetGuid": "00000000-0000-4000-8000-000000000001"}],
     "releases": [{"artifact": {"source": {"repository": "firmware-artifacts"}}}],
     "overlays": [{"artifact": {"authentication": {"signature": {"source": {"repository": "firmware-signatures"}}}}}]
-  }},
-  "components": [{"name": "system", "version": {"latest": true}}],
-  "overlays": []
+  }}
 }`
 
 // admissionCredential is generated at run time so that tests can check that
 // errors never expose repository credentials.
 var admissionCredential = "credential-" + uuid.NewString()
 
-func admissionDescriptor() *common.ApprovedDescriptor {
-	return &common.ApprovedDescriptor{
+func admissionDescriptor() *firmware.ApprovedDescriptor {
+	return &firmware.ApprovedDescriptor{
 		Name: "nvidia-orin", Version: "0.1.0", Approved: true,
 		ConfigSchema: json.RawMessage(admissionConfigSchema),
-		ReferencePaths: []common.FirmwareReferencePath{
-			{Path: "releases[].artifact.source.repository", Kind: common.FirmwareReferenceArtifact},
-			{Path: "overlays[].artifact.authentication.signature.source.repository", Kind: common.FirmwareReferenceSignature},
+		ReferencePaths: []firmware.FirmwareReferencePath{
+			{Path: "releases[].artifact.source.repository", Kind: firmware.FirmwareReferenceArtifact},
+			{Path: "overlays[].artifact.authentication.signature.source.repository", Kind: firmware.FirmwareReferenceSignature},
 		},
 		GUIDPaths: []string{"resources[].targetGuid"},
 	}
@@ -67,20 +65,20 @@ func admissionDescriptor() *common.ApprovedDescriptor {
 // recordingDescriptors is a test stub of the approved descriptor provider
 // that records every release lookup.
 type recordingDescriptors struct {
-	releases map[string]*common.ApprovedDescriptor
+	releases map[string]*firmware.ApprovedDescriptor
 	err      error
 	lookups  []string
 }
 
-func newRecordingDescriptors(descriptors ...*common.ApprovedDescriptor) *recordingDescriptors {
-	p := &recordingDescriptors{releases: map[string]*common.ApprovedDescriptor{}}
+func newRecordingDescriptors(descriptors ...*firmware.ApprovedDescriptor) *recordingDescriptors {
+	p := &recordingDescriptors{releases: map[string]*firmware.ApprovedDescriptor{}}
 	for _, d := range descriptors {
 		p.releases[d.Name+"/"+d.Version] = d
 	}
 	return p
 }
 
-func (p *recordingDescriptors) LookupRelease(_ context.Context, name, version string) (*common.ApprovedDescriptor, error) {
+func (p *recordingDescriptors) LookupRelease(_ context.Context, name, version string) (*firmware.ApprovedDescriptor, error) {
 	p.lookups = append(p.lookups, name+"/"+version)
 	if p.err != nil {
 		return nil, p.err
@@ -88,13 +86,14 @@ func (p *recordingDescriptors) LookupRelease(_ context.Context, name, version st
 	return p.releases[name+"/"+version], nil
 }
 
-func (p *recordingDescriptors) LookupSchemaByDigest(context.Context, string, string) (*common.RetainedSchemaEvidence, error) {
+func (p *recordingDescriptors) LookupSchemaByDigest(context.Context, string, string) (*firmware.RetainedSchemaEvidence, error) {
 	return nil, errors.New("retained schema evidence is not used by admission")
 }
 
 // tenantRepositories serves Repository resources per organization, like the
 // repository service, and records every lookup.
 type tenantRepositories struct {
+	repository.Service
 	byOrg map[uuid.UUID]map[string]*domain.Repository
 	gets  []string
 }
@@ -181,7 +180,7 @@ func newAdmissionFixture(t *testing.T, opts ...func(*admissionFixture)) *admissi
 		opt(f)
 	}
 	f.svc = NewDeviceServiceHandler(f.store.device, f.store.catalog, f.store.fleet, f.events, nil, "agent.example.com", logrus.New(),
-		WithApprovedDescriptorProvider(f.descriptors), WithRepositoryGetter(f.repos.GetRepository))
+		WithApprovedDescriptorProvider(f.descriptors), WithRepositoryService(f.repos))
 	return f
 }
 
@@ -380,7 +379,7 @@ func TestCreateDeviceFirmwareAdmission(t *testing.T) {
 				opts = append(opts, WithApprovedDescriptorProvider(f.descriptors))
 			}
 			if f.repos != nil {
-				opts = append(opts, WithRepositoryGetter(f.repos.GetRepository))
+				opts = append(opts, WithRepositoryService(f.repos))
 			}
 			f.svc = NewDeviceServiceHandler(f.store.device, f.store.catalog, f.store.fleet, f.events, nil, "agent.example.com", logrus.New(), opts...)
 
@@ -541,7 +540,7 @@ func TestReplaceDeviceFirmwareAdmission(t *testing.T) {
 		f.storeDevice(t, "foo", admissionSpec(t, admissionFirmware(t)), lo.ToPtr("Fleet/fleet-1"))
 		f.resetRecords()
 		firmware := admissionFirmware(t)
-		firmware.Profile = "orin-other-profile"
+		firmware.Updater.Version = "0.2.0"
 
 		_, status := f.svc.ReplaceDevice(ctx, f.orgId, "foo", newAdmissionDevice("foo", admissionSpec(t, firmware)), nil, true, true)
 

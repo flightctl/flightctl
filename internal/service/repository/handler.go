@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/oci"
+	"github.com/flightctl/flightctl/internal/registryconfig"
 	"github.com/flightctl/flightctl/internal/service/common"
 	"github.com/flightctl/flightctl/internal/service/events"
 	repositorystore "github.com/flightctl/flightctl/internal/store/repository"
@@ -150,11 +152,58 @@ func (h *ServiceHandler) ReplaceRepository(ctx context.Context, orgId uuid.UUID,
 }
 
 func (h *ServiceHandler) DeleteRepository(ctx context.Context, orgId uuid.UUID, name string) domain.Status {
+	referers, err := h.firmwareRepositoryReferers(ctx, orgId, name)
+	if err != nil {
+		return common.StoreErrorToApiStatus(err, false, domain.RepositoryKind, &name)
+	}
 	deleted, err := h.store.Delete(ctx, orgId, name)
-	if err == nil && deleted {
-		h.callbackRepositoryDeleted(ctx, domain.RepositoryKind, orgId, name, nil, nil, false, nil)
+	if err == nil && deleted != nil {
+		h.callbackRepositoryDeleted(ctx, orgId, name, deleted)
+		for _, resource := range referers {
+			h.events.CreateEvent(ctx, orgId, common.GetReferencedRepositoryUpdatedEvent(ctx, domain.ResourceKind(resource.Kind), resource.Name, name))
+		}
 	}
 	return common.StoreErrorToApiStatus(err, false, domain.RepositoryKind, &name)
+}
+
+// Capture affected firmware renders before deletion cascades to the reference
+// rows. The normal dependency update event withdraws the rendered bindings.
+func (h *ServiceHandler) firmwareRepositoryReferers(ctx context.Context, orgID uuid.UUID, name string) ([]domain.ObjectReference, error) {
+	repo, err := h.store.Get(ctx, orgID, name)
+	if errors.Is(err, flterrors.ErrResourceNotFound) {
+		return nil, nil
+	}
+	if err != nil || repo == nil {
+		return nil, err
+	}
+	kind, _ := repo.Spec.Discriminator()
+	if kind != string(domain.HttpRepoSpecTypeHttp) {
+		return nil, nil
+	}
+	devices, err := h.store.GetDeviceRefs(ctx, orgID, name)
+	if err != nil {
+		return nil, err
+	}
+	fleets, err := h.store.GetFleetRefs(ctx, orgID, name)
+	if err != nil {
+		return nil, err
+	}
+	var referers []domain.ObjectReference
+	if devices != nil {
+		for _, device := range devices.Items {
+			if device.Spec != nil && device.Spec.Firmware != nil && lo.FromPtr(device.Metadata.Name) != "" {
+				referers = append(referers, domain.ObjectReference{Kind: domain.DeviceKind, Name: *device.Metadata.Name})
+			}
+		}
+	}
+	if fleets != nil {
+		for _, fleet := range fleets.Items {
+			if fleet.Spec.Template.Spec.Firmware != nil && lo.FromPtr(fleet.Metadata.Name) != "" {
+				referers = append(referers, domain.ObjectReference{Kind: domain.FleetKind, Name: *fleet.Metadata.Name})
+			}
+		}
+	}
+	return referers, nil
 }
 
 func (h *ServiceHandler) PatchRepository(ctx context.Context, orgId uuid.UUID, name string, patch domain.PatchRequest) (*domain.Repository, domain.Status) {
@@ -239,7 +288,9 @@ func (h *ServiceHandler) callbackRepositoryUpdated(ctx context.Context, resource
 
 		// Emit success event for create/update
 		if created {
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.RepositoryKind, name, nil, h.log, nil))
+			event := common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.RepositoryKind, name, nil, h.log, nil)
+			h.setOCIScopeDetails(event, nil, nil, newRepository)
+			h.events.CreateEvent(ctx, orgId, event)
 		} else if oldRepository != nil && newRepository != nil {
 			// Check if the Accessible condition changed
 			var oldConditions, newConditions []domain.Condition
@@ -268,16 +319,74 @@ func (h *ServiceHandler) callbackRepositoryUpdated(ctx context.Context, resource
 			updateDetails := common.ComputeResourceUpdatedDetails(oldRepository.Metadata, newRepository.Metadata)
 
 			// Also emit the standard update event
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.RepositoryKind, name, updateDetails, h.log, nil))
+			event := common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.RepositoryKind, name, updateDetails, h.log, nil)
+			if updateDetails != nil && slices.Contains(updateDetails.UpdatedFields, domain.Spec) {
+				h.setOCIScopeDetails(event, updateDetails, oldRepository, newRepository)
+			}
+			h.events.CreateEvent(ctx, orgId, event)
 		}
 	})
 }
 
 // callbackRepositoryDeleted is the repository-specific callback that handles repository deletion events
-func (h *ServiceHandler) callbackRepositoryDeleted(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
+func (h *ServiceHandler) callbackRepositoryDeleted(ctx context.Context, orgId uuid.UUID, name string, deleted *domain.Repository) {
 	common.SafeEventCallback(h.log, func() {
-		h.events.HandleGenericResourceDeletedEvents(ctx, resourceKind, orgId, name, oldResource, newResource, created, err)
+		event := common.GetResourceDeletedSuccessEvent(ctx, domain.RepositoryKind, name)
+		if h.setOCIScopeDetails(event, nil, deleted, nil) {
+			h.events.CreateEvent(ctx, orgId, event)
+			return
+		}
+		h.events.HandleGenericResourceDeletedEvents(ctx, domain.RepositoryKind, orgId, name, deleted, nil, false, nil)
 	})
+}
+
+func (h *ServiceHandler) setOCIScopeDetails(event *domain.Event, update *domain.ResourceUpdatedDetails, before, after *domain.Repository) bool {
+	if event == nil {
+		return false
+	}
+	previous, next := lo.EmptyableToPtr(h.ociScopeLocation(before)), lo.EmptyableToPtr(h.ociScopeLocation(after))
+	if previous == nil && next == nil {
+		return false
+	}
+
+	change := domain.RepositoryChangeDetails{PreviousOCIScope: previous, NewOCIScope: next}
+	if update != nil {
+		change.UpdatedFields = update.UpdatedFields
+		change.PreviousOwner = update.PreviousOwner
+		change.NewOwner = update.NewOwner
+	}
+	var details domain.EventDetails
+	if err := details.FromRepositoryChangeDetails(change); err != nil {
+		h.log.WithError(err).Error("Failed to serialize OCI Repository event details")
+		return false
+	}
+	event.Details = &details
+	return true
+}
+
+func (h *ServiceHandler) ociScopeLocation(repo *domain.Repository) string {
+	if repo == nil {
+		return ""
+	}
+	kind, err := repo.Spec.Discriminator()
+	if err != nil {
+		h.log.WithField("repository", lo.FromPtr(repo.Metadata.Name)).Warn("Unable to read Repository type for OCI change event")
+		return ""
+	}
+	if kind != string(domain.OciRepoSpecTypeOci) {
+		return ""
+	}
+	spec, err := repo.Spec.AsOciRepoSpec()
+	if err != nil {
+		h.log.WithField("repository", lo.FromPtr(repo.Metadata.Name)).Warn("Unable to decode OCI Repository spec for change event")
+		return ""
+	}
+	location, err := registryconfig.RepositoryScopeLocation(spec)
+	if err != nil {
+		h.log.WithField("repository", lo.FromPtr(repo.Metadata.Name)).Warn("Invalid OCI Repository scope for change event")
+		return ""
+	}
+	return location
 }
 
 func (h *ServiceHandler) CheckRepositoryOciTag(ctx context.Context, orgId uuid.UUID, repositoryName, imageName, tag string) (*domain.OciRegistryCheckResult, domain.Status) {

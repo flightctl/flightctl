@@ -28,6 +28,7 @@ type EventWithOrgId struct {
 	OrgId                    uuid.UUID    `json:"orgId"`
 	Event                    domain.Event `json:"event"`
 	EnrollmentAdmissionAfter string       `json:"enrollmentAdmissionAfter,omitempty"`
+	OCIRepositoryAfter       string       `json:"ociRepositoryAfter,omitempty"`
 }
 
 type ClientOption func(*workerClient)

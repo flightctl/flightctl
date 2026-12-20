@@ -174,6 +174,13 @@ func (f *fileProvider) CreateGRPCClient(config *baseclient.Config) (grpc_v1.Rout
 	return baseclient.NewGRPCClientFromConfig(config, "")
 }
 
+func (f *fileProvider) CreateDeviceLogsClient(config *baseclient.Config) (grpc_v1.DeviceLogsServiceClient, error) {
+	if err := f.ensureManagementCert(config); err != nil {
+		return nil, err
+	}
+	return baseclient.NewDeviceLogsGRPCClientFromConfig(config, "")
+}
+
 func (f *fileProvider) CreateEnrollmentGRPCClient(config *baseclient.Config) (grpc_v1.EnrollmentClient, io.Closer, error) {
 	if err := f.ensureManagementCert(config); err != nil {
 		return nil, nil, err

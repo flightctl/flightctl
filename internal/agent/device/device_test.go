@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os/user"
 	"path/filepath"
 	"testing"
 	"time"
@@ -634,44 +635,89 @@ func TestSync(t *testing.T) {
 
 func TestRollbackRestoresRegistryOutputsBeforeConfigCleanup(t *testing.T) {
 	const live = "/etc/containers/certs.d/registry.example.com/ca.crt"
-	ctx := t.Context()
-	ctrl := gomock.NewController(t)
-	defer ctrl.Finish()
-	committed, failed := newVersionedDevice("10"), newVersionedDevice("11")
-	var err error
-	failed.Spec.Config, err = config.FilesToProviderSpec([]v1beta1.FileSpec{{Path: live}})
-	require.NoError(t, err)
-	factory := fileio.NewReadWriterFactory(t.TempDir())
-	rw, err := factory(v1beta1.CurrentProcessUsername)
-	require.NoError(t, err)
-	specs := spec.NewMockManager(ctrl)
-	statuses := status.NewMockManager(ctrl)
-	registry := registryconfig.NewMockManager(ctrl)
-	systemdMgr := systemd.NewMockManager(ctrl)
-	hooks := hook.NewMockManager(ctrl)
-	apps := applications.NewMockManager(ctrl)
-	lifecycleMgr := lifecycle.NewMockManager(ctrl)
-	gomock.InOrder(
-		statuses.EXPECT().Update(ctx, gomock.Any(), gomock.Any()).Return(nil, nil),
-		specs.EXPECT().ShouldApplyOSImageUpdate().Return(false), specs.EXPECT().Rollback(ctx), specs.EXPECT().IsUpgrading().Return(false),
-		registry.EXPECT().Sync(ctx, committed.Spec).DoAndReturn(func(context.Context, *v1beta1.DeviceSpec) ([]string, error) {
-			return []string{live}, rw.WriteFile(live, []byte("committed registry output"), 0o644)
-		}),
-		hooks.EXPECT().Sync(failed.Spec, committed.Spec), systemdMgr.EXPECT().EnsurePatterns(gomock.Any()), lifecycleMgr.EXPECT().Sync(ctx, failed.Spec, committed.Spec),
-		registry.EXPECT().AfterUpdate(ctx, committed.Spec), lifecycleMgr.EXPECT().AfterUpdate(ctx, failed.Spec, committed.Spec),
-		specs.EXPECT().CheckOsReconciliation(ctx).Return("", true, nil), hooks.EXPECT().OnAfterUpdating(ctx, failed.Spec, committed.Spec, false), apps.EXPECT().AfterUpdate(ctx),
-	)
-	logger := log.NewPrefixLogger("test")
-	a := &Agent{log: logger, specManager: specs, statusManager: statuses, registryConfig: registry, systemdManager: systemdMgr,
-		hookManager: hooks, appManager: apps, lifecycleManager: lifecycleMgr,
-		applicationsController: applications.NewController(client.NewPodmanFactory(logger, testutil.NewPollConfig(), factory), nil, apps, factory, logger, ""),
-		configController:       config.NewController(rw, "/var/lib/flightctl", logger)}
-	rebooting, err := a.rollbackDevice(ctx, committed, failed, errors.ErrInvalidConfigResource, a.sync)
-	require.NoError(t, err)
-	require.False(t, rebooting)
-	contents, err := rw.ReadFile(live)
-	require.NoError(t, err)
-	require.Equal(t, "committed registry output", string(contents))
+	const committedCRI = "runtime-endpoint: unix:///run/committed.sock\n"
+	const failedCRI = "runtime-endpoint: unix:///run/failed.sock\n"
+	for _, tc := range []struct {
+		name        string
+		endpoint    string
+		registryErr error
+	}{
+		{name: "When the update changed the endpoint it should restore it before registry sync", endpoint: committedCRI},
+		{name: "When the update introduced an endpoint it should remove it before registry sync"},
+		{name: "When the restored endpoint is still unreachable it should report the registry error", endpoint: committedCRI, registryErr: errors.ErrInvalidConfigResource},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			ctrl := gomock.NewController(t)
+			defer ctrl.Finish()
+			committed, failed := newVersionedDevice("10"), newVersionedDevice("11")
+			var err error
+			failed.Spec.Config, err = config.FilesToProviderSpec([]v1beta1.FileSpec{{Path: live}, {Path: client.DefaultCRIConfigPath, Content: failedCRI}})
+			require.NoError(t, err)
+			if tc.endpoint != "" {
+				account, err := user.Current()
+				require.NoError(t, err)
+				committed.Spec.Config, err = config.FilesToProviderSpec([]v1beta1.FileSpec{{Path: client.DefaultCRIConfigPath, Content: tc.endpoint, User: v1beta1.Username(account.Uid), Group: account.Gid}})
+				require.NoError(t, err)
+			}
+			factory := fileio.NewReadWriterFactory(t.TempDir())
+			rw, err := factory(v1beta1.CurrentProcessUsername)
+			require.NoError(t, err)
+			require.NoError(t, rw.WriteFile(client.DefaultCRIConfigPath, []byte(failedCRI), 0o644))
+			require.NoError(t, rw.WriteFile(live, []byte("failed registry output"), 0o644))
+			specs := spec.NewMockManager(ctrl)
+			statuses := status.NewMockManager(ctrl)
+			registry := registryconfig.NewMockManager(ctrl)
+			systemdMgr := systemd.NewMockManager(ctrl)
+			hooks := hook.NewMockManager(ctrl)
+			apps := applications.NewMockManager(ctrl)
+			lifecycleMgr := lifecycle.NewMockManager(ctrl)
+			registrySync := registry.EXPECT().Sync(ctx, committed.Spec).DoAndReturn(func(context.Context, *v1beta1.DeviceSpec) ([]string, error) {
+				if tc.endpoint == "" {
+					exists, err := rw.PathExists(client.DefaultCRIConfigPath)
+					require.NoError(t, err)
+					require.False(t, exists)
+				} else {
+					contents, err := rw.ReadFile(client.DefaultCRIConfigPath)
+					require.NoError(t, err)
+					require.Equal(t, tc.endpoint, string(contents))
+				}
+				contents, err := rw.ReadFile(live)
+				require.NoError(t, err)
+				require.Equal(t, "failed registry output", string(contents))
+				if tc.registryErr != nil {
+					return nil, tc.registryErr
+				}
+				return []string{live}, rw.WriteFile(live, []byte("committed registry output"), 0o644)
+			})
+			gomock.InOrder(
+				statuses.EXPECT().Update(ctx, gomock.Any(), gomock.Any()).Return(nil, nil),
+				specs.EXPECT().ShouldApplyOSImageUpdate().Return(false), specs.EXPECT().Rollback(ctx), specs.EXPECT().IsUpgrading().Return(false), registrySync,
+			)
+			if tc.registryErr == nil {
+				gomock.InOrder(
+					registrySync, hooks.EXPECT().Sync(failed.Spec, committed.Spec), systemdMgr.EXPECT().EnsurePatterns(gomock.Any()), lifecycleMgr.EXPECT().Sync(ctx, failed.Spec, committed.Spec),
+					registry.EXPECT().AfterUpdate(ctx, committed.Spec), lifecycleMgr.EXPECT().AfterUpdate(ctx, failed.Spec, committed.Spec),
+					specs.EXPECT().CheckOsReconciliation(ctx).Return("", true, nil), hooks.EXPECT().OnAfterUpdating(ctx, failed.Spec, committed.Spec, false), apps.EXPECT().AfterUpdate(ctx),
+				)
+			}
+			logger := log.NewPrefixLogger("test")
+			a := &Agent{log: logger, specManager: specs, statusManager: statuses, registryConfig: registry, systemdManager: systemdMgr,
+				hookManager: hooks, appManager: apps, lifecycleManager: lifecycleMgr,
+				applicationsController: applications.NewController(client.NewPodmanFactory(logger, testutil.NewPollConfig(), factory), nil, apps, factory, logger, ""),
+				configController:       config.NewController(rw, "/var/lib/flightctl", logger)}
+			rebooting, err := a.rollbackDevice(ctx, committed, failed, errors.ErrInvalidConfigResource, a.sync)
+			require.ErrorIs(t, err, tc.registryErr)
+			require.False(t, rebooting)
+			contents, err := rw.ReadFile(live)
+			require.NoError(t, err)
+			if tc.registryErr != nil {
+				require.Equal(t, "failed registry output", string(contents))
+			} else {
+				require.Equal(t, "committed registry output", string(contents))
+			}
+		})
+	}
 }
 
 func TestSyncDoesNotRecheckPolicyAfterAdmission(t *testing.T) {

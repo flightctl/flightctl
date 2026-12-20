@@ -4,6 +4,7 @@ import (
 	"context"
 	b64 "encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -85,6 +86,16 @@ type Store interface {
 	OverwriteRepositoryRefs(ctx context.Context, orgId uuid.UUID, name string, repositoryNames ...string) error
 	ReplaceRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, repositoryNames ...string) (bool, error)
 	GetRepositoryRefs(ctx context.Context, orgId uuid.UUID, name string) (*domain.RepositoryList, error)
+
+	// GuardOsImage atomically locks a fleet row, calls mutate under the lock
+	// to decide whether and how to transform the OS image, and persists the
+	// narrow change. mutate receives the current fleet read under the row
+	// lock and returns the new OS image string and whether a write should
+	// occur. When write is false or the image is unchanged, no mutation is
+	// persisted and the returned before/after are nil.
+	GuardOsImage(ctx context.Context, orgId uuid.UUID, name string,
+		mutate func(fleet *domain.Fleet) (newImage string, write bool),
+	) (before *domain.Fleet, after *domain.Fleet, applied bool, err error)
 
 	// Used by catalog
 	ListFleetsByOsCatalogItemRef(ctx context.Context, orgId uuid.UUID, catalog string, item string, listParams store.ListParams) (*domain.FleetList, error)
@@ -703,6 +714,130 @@ func (s *FleetStore) ReplaceRepositoryRefsIfCurrent(ctx context.Context, orgId u
 		return nil
 	})
 	return applied, err
+}
+
+// GuardOsImage atomically locks a fleet row, calls mutate under the row lock
+// to decide whether and how to transform the OS image, and persists the narrow
+// change. The write path only touches spec and generation (resource_version is
+// always incremented), leaving labels, annotations, owner, and status
+// untouched. It follows the same transaction-scoped row-lock pattern as
+// ReplaceRepositoryRefsIfCurrent.
+func (s *FleetStore) GuardOsImage(ctx context.Context, orgId uuid.UUID, name string,
+	mutate func(fleet *domain.Fleet) (newImage string, write bool),
+) (before *domain.Fleet, after *domain.Fleet, applied bool, err error) {
+	err = store.RunInTransaction(ctx, s.dbHandler, func(tx *gorm.DB) error {
+		// Lock the fleet row for the duration of this transaction.
+		var current model.Fleet
+		result := tx.Raw(
+			`SELECT * FROM fleets WHERE org_id = ? AND name = ? AND deleted_at IS NULL FOR UPDATE`,
+			orgId, name,
+		).Scan(&current)
+		if result.Error != nil {
+			return store.ErrorFromGormError(result.Error)
+		}
+		if result.RowsAffected == 0 {
+			return flterrors.ErrResourceNotFound
+		}
+
+		// Convert the locked row to the API resource.
+		fleet, convErr := current.ToApiResource()
+		if convErr != nil {
+			return convErr
+		}
+
+		// Give the callback a deep clone so it cannot modify the fleet
+		// that persistence derives from. The callback's only output is
+		// (newImage, write); everything else comes from the untouched
+		// locked row.
+		callbackView, cloneErr := store.CloneJSON(fleet)
+		if cloneErr != nil {
+			return cloneErr
+		}
+
+		// Let the caller derive the new image from the locked state.
+		newImage, write := mutate(callbackView)
+		if !write {
+			return nil // no-op; before/after stay nil
+		}
+
+		// Verify the fleet has an OS spec to mutate.
+		if fleet.Spec.Template.Spec.Os == nil {
+			return nil
+		}
+		if newImage == fleet.Spec.Template.Spec.Os.Image {
+			return nil // image unchanged — skip write
+		}
+
+		// Validate the derived image against the same fleet-template
+		// OS-image constraints that ReplaceFleet enforces, so an
+		// over-long guarded string cannot bypass the length limit.
+		if errs := validateFleetOsImage(newImage); len(errs) > 0 {
+			return fmt.Errorf("invalid guarded OS image: %w", errors.Join(errs...))
+		}
+
+		// Build the new spec by changing only the OS image in the
+		// untouched locked row's spec — never from the callback's view.
+		newSpec := fleet.Spec
+		osSpec := *fleet.Spec.Template.Spec.Os
+		osSpec.Image = newImage
+		newSpec.Template.Spec.Os = &osSpec
+
+		// Generation always increments because the spec changed.
+		generation := lo.FromPtr(current.Generation) + 1
+
+		// Convert the new spec to its model representation for persistence.
+		specHolder, specErr := model.NewFleetFromApiResource(&domain.Fleet{
+			Metadata: fleet.Metadata,
+			Spec:     newSpec,
+		})
+		if specErr != nil {
+			return specErr
+		}
+
+		// Persist within the locked transaction. Use explicit WHERE
+		// for org_id, name and resource_version instead of relying on
+		// GORM's primary-key extraction from the model struct, which
+		// silently drops zero-valued fields from the clause.
+		updates := map[string]interface{}{
+			"spec":             specHolder.Spec,
+			"generation":       generation,
+			"resource_version": gorm.Expr("resource_version + 1"),
+		}
+		writeResult := tx.Model(&model.Fleet{}).
+			Where("org_id = ? AND name = ? AND resource_version = ?",
+				orgId, name, lo.FromPtr(current.ResourceVersion)).
+			Updates(updates)
+		if writeResult.Error != nil {
+			return store.ErrorFromGormError(writeResult.Error)
+		}
+		if writeResult.RowsAffected == 0 {
+			// Should not happen within a FOR UPDATE transaction.
+			return flterrors.ErrNoRowsUpdated
+		}
+
+		// Build the before snapshot from the untouched locked row.
+		beforeSnap, snapErr := store.CloneJSON(fleet)
+		if snapErr != nil {
+			return snapErr
+		}
+		before = beforeSnap
+		afterFleet := *fleet
+		afterFleet.Spec = newSpec
+		afterFleet.Metadata.Generation = lo.ToPtr(generation)
+		afterFleet.Metadata.ResourceVersion = lo.ToPtr(strconv.FormatInt(lo.FromPtr(current.ResourceVersion)+1, 10))
+		after = &afterFleet
+		applied = true
+		return nil
+	})
+	return before, after, applied, err
+}
+
+// validateFleetOsImage runs the canonical fleet-template OS-image validation
+// (conditional guard, OCI grammar, template parameters, length) on the
+// derived image, preventing persistence of a value that the normal fleet
+// replacement API would reject.
+func validateFleetOsImage(image string) []error {
+	return domain.ValidateFleetTemplateOsImage(&image, "spec.template.spec.os.image")
 }
 
 // replaceFleetRepositoryRefs makes db's fleet_repos rows for the fleet match

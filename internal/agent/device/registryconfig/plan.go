@@ -9,12 +9,14 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/config"
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
@@ -26,6 +28,7 @@ const (
 	authName       = "auth.json"
 	authMode       = 0o600
 	caName         = "ca.crt"
+	rootHome       = "/root"
 	systemFileMode = 0o644
 	systemDirMode  = 0o755
 )
@@ -40,10 +43,18 @@ var (
 type outputKind string
 
 const (
-	kindAuth   outputKind = ""
-	kindCA     outputKind = "ca"
-	kindPolicy outputKind = "policy"
+	kindAuth            outputKind = ""
+	kindOSAuth          outputKind = "os-auth"
+	kindHelmAuth        outputKind = "helm-auth"
+	kindCA              outputKind = "ca"
+	kindPolicy          outputKind = "policy"
+	kindContainerdHosts outputKind = "containerd-hosts"
+	kindContainerdCA    outputKind = "containerd-ca"
 )
+
+func (k outputKind) isAuth() bool        { return k == kindAuth || k == kindOSAuth || k == kindHelmAuth }
+func (k outputKind) isContainerd() bool  { return k == kindContainerdHosts || k == kindContainerdCA }
+func (k outputKind) isNativeTrust() bool { return k == kindCA || k.isContainerd() }
 
 type output struct {
 	kind    outputKind
@@ -55,35 +66,50 @@ type output struct {
 func (o output) name() string { return filepath.Base(o.path) }
 
 func (o output) mode() fs.FileMode {
-	if o.kind == kindAuth {
+	if o.kind.isAuth() {
 		return authMode
 	}
 	return systemFileMode
 }
 
-// owner returns the account that owns the file, or nil for files owned by the
-// agent process.
+// owner returns the required ownership of a credential file.
 func (o output) owner() *fileio.Ownership {
-	if o.kind != kindAuth {
+	switch o.kind {
+	case kindAuth:
+		return &fileio.Ownership{UID: o.account.UID, GID: o.account.GID}
+	case kindOSAuth, kindHelmAuth:
+		return &fileio.Ownership{UID: uint32(os.Geteuid()), GID: uint32(os.Getegid())}
+	default:
 		return nil
 	}
-	return &fileio.Ownership{UID: o.account.UID, GID: o.account.GID}
 }
 
 // openOutputDir opens the directory that holds file. It returns a nil anchor
 // when only intermediate directories are absent and opts does not create them.
 func openOutputDir(rw fileio.ReadWriter, file output, opts destinationOptions) (fileio.Anchor, error) {
-	if file.kind == kindAuth {
-		return openDestination(rw, file.account, opts)
+	switch file.kind {
+	case kindAuth, kindHelmAuth:
+		return openDestination(rw, file, opts)
+	case kindOSAuth, kindContainerdHosts, kindContainerdCA:
+		return openSystemDir(rw, "/etc", filepath.Dir(file.path), file.name(), opts)
+	default:
+		return openSystemDir(rw, containersConfigDir, filepath.Dir(file.path), file.name(), opts)
 	}
-	return openSystemDir(rw, filepath.Dir(file.path), file.name(), opts)
 }
 
 type desiredOutputs struct {
-	files    map[string]output
-	authored config.AuthoredFiles
+	files      map[string]output
+	authored   config.AuthoredFiles
+	helmCharts map[string]client.HelmChartTransport
+	helmCAs    map[string]output
 	// insecure holds the endpoints that use containers/image insecure mode.
 	insecure map[string]bool
+	// helmInsecure is the subset required by the runtime during preparation.
+	helmInsecure map[string]bool
+	// containerdDefaults identifies Helm image endpoints that use default runtime trust.
+	containerdDefaults map[string]bool
+	runtime            string
+	runtimeSpec        *v1beta1.DeviceSpec
 	// policySuppressed is set when authored policy owns all registry policy.
 	policySuppressed bool
 }
@@ -92,12 +118,12 @@ type authEntry struct {
 	Auth string `json:"auth"`
 }
 
-type accountAuth struct {
-	account userutil.Account
+type authGroup struct {
+	file    output
 	entries map[string]authEntry
 }
 
-func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec) (desiredOutputs, error) {
+func (m *manager) plan(ctx context.Context, desired, runtimeSpec *v1beta1.DeviceSpec) (desiredOutputs, error) {
 	if err := ctx.Err(); err != nil {
 		return desiredOutputs{}, err
 	}
@@ -105,10 +131,67 @@ func (m *manager) plan(ctx context.Context, desired *v1beta1.DeviceSpec) (desire
 	if err != nil {
 		return desiredOutputs{}, err
 	}
+	plan.containerdDefaults = containerdDefaultEndpoints(registries)
+	plan.runtimeSpec = runtimeSpec
+	plan.runtime, err = m.helmRuntime(ctx, registries, plan)
+	if err != nil {
+		return desiredOutputs{}, err
+	}
+	switch plan.runtime {
+	case client.CRIRuntimeCRIO:
+		err = planCRITrust(registries, &plan)
+	case client.CRIRuntimeContainerd:
+		err = planContainerdTrust(registries, &plan)
+	}
+	if err != nil {
+		return desiredOutputs{}, err
+	}
 	if err := m.planAuth(ctx, registries, &plan); err != nil {
 		return desiredOutputs{}, err
 	}
 	return plan, nil
+}
+
+func (m *manager) helmRuntime(ctx context.Context, registries []v1beta1.RegistryConfigResource, plan desiredOutputs) (string, error) {
+	var needsNative bool
+	for _, reg := range registries {
+		if !usesRegistryConfig(reg, v1beta1.HelmImage) {
+			continue
+		}
+		_, authoredCA := plan.authored.File(certificatePath(reg.Registry))
+		needsCRIO := (reg.CaCrt != nil && !authoredCA) || (transportInsecure(reg) && !plan.policySuppressed)
+		hosts, ca := containerdPaths(reg, plan.authored)
+		if needsCRIO || hosts != "" || ca != "" {
+			needsNative = true
+			break
+		}
+	}
+	// Credentials travel with the pull request and work across CRI runtimes.
+	if !needsNative {
+		return "", nil
+	}
+	runtime, err := m.detectRuntime(ctx, plan.runtimeSpec)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if err != nil {
+		return "", fmt.Errorf("%w: detect CRI runtime for Helm image configuration: %w", deviceerrors.ErrInvalidConfigResource, err)
+	}
+	if runtime != client.CRIRuntimeCRIO && runtime != client.CRIRuntimeContainerd {
+		return "", fmt.Errorf("%w: unsupported CRI runtime %q for Helm image configuration", deviceerrors.ErrInvalidConfigResource, runtime)
+	}
+	return runtime, nil
+}
+
+func (m *manager) detectRuntime(ctx context.Context, runtimeSpec *v1beta1.DeviceSpec) (string, error) {
+	if m.runtimeInfo == nil {
+		return "", fmt.Errorf("runtime lookup is unavailable")
+	}
+	info, err := m.runtimeInfo(ctx, runtimeSpec)
+	if err != nil {
+		return "", err
+	}
+	return info.Name, nil
 }
 
 func (m *manager) planAuth(ctx context.Context, registries []v1beta1.RegistryConfigResource, plan *desiredOutputs) error {
@@ -125,10 +208,23 @@ func (m *manager) planAuth(ctx context.Context, registries []v1beta1.RegistryCon
 		if len(group.entries) == 0 {
 			continue
 		}
-		if _, ok := plan.authored.First(ContainerAuthPaths(group.account.HomeDir)); ok {
+		file := group.file
+		paths := []string{file.path}
+		switch file.kind {
+		case kindAuth:
+			paths = ContainerAuthPaths(file.account.HomeDir)
+		case kindHelmAuth:
+			paths = append(paths, consts.RootContainersAuthPath)
+		}
+		if _, ok := plan.authored.First(paths); ok {
 			continue
 		}
-		a, err := openDestination(rw, group.account, destinationOptions{readOnly: true, checkParentOwner: true})
+		if file.kind == kindAuth {
+			if err := m.checkResolvedHome(rw, file.account.HomeDir); err != nil {
+				return err
+			}
+		}
+		a, err := openOutputDir(rw, file, destinationOptions{readOnly: true, checkParentOwner: true})
 		if err != nil {
 			return fmt.Errorf("%w: resolve destination: %w", deviceerrors.ErrInvalidConfigResource, err)
 		}
@@ -139,9 +235,10 @@ func (m *manager) planAuth(ctx context.Context, registries []v1beta1.RegistryCon
 			Auths map[string]authEntry `json:"auths"`
 		}{group.entries})
 		if err != nil {
-			return fmt.Errorf("encode container authentication: %w", err)
+			return fmt.Errorf("encode registry authentication: %w", err)
 		}
-		plan.files[path] = output{kind: kindAuth, path: path, account: group.account, data: data}
+		file.data = data
+		plan.files[path] = file
 	}
 	return nil
 }
@@ -156,11 +253,14 @@ func planTrust(spec *v1beta1.DeviceSpec) ([]v1beta1.RegistryConfigResource, desi
 		return nil, desiredOutputs{}, fmt.Errorf("%w: %w", deviceerrors.ErrInvalidConfigResource, err)
 	}
 	plan := desiredOutputs{files: make(map[string]output), authored: authored, policySuppressed: policySuppressed(authored)}
-	if err := planCertificates(registries, authored, plan.files); err != nil {
+	if err := planCertificates(registries, authored, plan.files, v1beta1.Container, v1beta1.Os); err != nil {
 		return nil, desiredOutputs{}, err
 	}
 	if !plan.policySuppressed {
 		planPolicy(registries, &plan)
+	}
+	if err := planHelmTransport(registries, &plan); err != nil {
+		return nil, desiredOutputs{}, err
 	}
 	return registries, plan, nil
 }
@@ -174,13 +274,26 @@ func validateResources(resources *[]v1beta1.ConfigResource) ([]v1beta1.RegistryC
 	}
 	registries := make([]v1beta1.RegistryConfigResource, 0, len(*resources))
 	for _, resource := range *resources {
+		kind, _ := resource.Discriminator()
+		if kind != string(v1beta1.Registry) {
+			continue // Other resource kinds are consumed by their own reconciler.
+		}
 		reg, err := resource.AsRegistryConfigResource()
 		if err != nil {
 			return nil, fmt.Errorf("%w: decode registry resource", deviceerrors.ErrInvalidConfigResource)
 		}
 		for _, access := range reg.Access {
 			for _, consumer := range access.Consumers {
-				if consumer.Type != v1beta1.Container {
+				switch consumer.Type {
+				case v1beta1.Container:
+				case v1beta1.Os, v1beta1.HelmChart, v1beta1.HelmImage:
+					if consumer.User != nil && !consumer.User.IsCurrentProcessUser() && *consumer.User != v1beta1.RootUsername {
+						return nil, fmt.Errorf("%w: %s registry consumer requires the system account", deviceerrors.ErrInvalidConfigResource, consumer.Type)
+					}
+					if consumer.Type == v1beta1.HelmChart && *access.Scope != "" {
+						return nil, fmt.Errorf("%w: Helm chart registry access requires registry-wide scope", deviceerrors.ErrInvalidConfigResource)
+					}
+				default:
 					return nil, fmt.Errorf("%w: unsupported registry consumer %q", deviceerrors.ErrInvalidConfigResource, consumer.Type)
 				}
 			}
@@ -192,9 +305,9 @@ func validateResources(resources *[]v1beta1.ConfigResource) ([]v1beta1.RegistryC
 
 // planCertificates adds the CA bundle of each endpoint unless its destination
 // is authored.
-func planCertificates(registries []v1beta1.RegistryConfigResource, authored config.AuthoredFiles, files map[string]output) error {
+func planCertificates(registries []v1beta1.RegistryConfigResource, authored config.AuthoredFiles, files map[string]output, consumers ...v1beta1.RegistryConfigConsumerType) error {
 	for _, reg := range registries {
-		if reg.CaCrt == nil {
+		if reg.CaCrt == nil || !usesRegistryConfig(reg, consumers...) {
 			continue
 		}
 		if !validEndpointDir(reg.Registry) {
@@ -216,7 +329,7 @@ func planCertificates(registries []v1beta1.RegistryConfigResource, authored conf
 // planPolicy adds the policy aggregate when any endpoint uses insecure mode.
 func planPolicy(registries []v1beta1.RegistryConfigResource, plan *desiredOutputs) {
 	for _, reg := range registries {
-		if transportInsecure(reg) {
+		if usesRegistryConfig(reg, v1beta1.Container, v1beta1.Os) && transportInsecure(reg) {
 			if plan.insecure == nil {
 				plan.insecure = make(map[string]bool)
 			}
@@ -230,6 +343,32 @@ func planPolicy(registries []v1beta1.RegistryConfigResource, plan *desiredOutput
 	plan.files[path] = output{kind: kindPolicy, path: path, data: encodePolicyAggregate(plan.insecure)}
 }
 
+func planCRITrust(registries []v1beta1.RegistryConfigResource, plan *desiredOutputs) error {
+	if err := planCertificates(registries, plan.authored, plan.files, v1beta1.HelmImage); err != nil {
+		return err
+	}
+	if plan.policySuppressed {
+		return nil
+	}
+	for _, reg := range registries {
+		if usesRegistryConfig(reg, v1beta1.HelmImage) && transportInsecure(reg) {
+			if plan.helmInsecure == nil {
+				plan.helmInsecure = make(map[string]bool)
+			}
+			plan.helmInsecure[reg.Registry] = true
+		}
+	}
+	if len(plan.helmInsecure) > 0 {
+		if plan.insecure == nil {
+			plan.insecure = make(map[string]bool)
+		}
+		maps.Copy(plan.insecure, plan.helmInsecure)
+		path := consts.ContainersPolicyAggregatePath
+		plan.files[path] = output{kind: kindPolicy, path: path, data: encodePolicyAggregate(plan.insecure)}
+	}
+	return nil
+}
+
 // policySuppressed reports whether an authored file at the main
 // registries.conf or directly in its drop-in directory with a .conf suffix
 // exists. Its presence alone makes all registry policy operator-owned; its
@@ -238,6 +377,58 @@ func policySuppressed(authored config.AuthoredFiles) bool {
 	for path := range authored {
 		if path == consts.ContainersRegistriesConfPath || (filepath.Dir(path) == consts.ContainersRegistriesConfDir && strings.HasSuffix(path, ".conf")) {
 			return true
+		}
+	}
+	return false
+}
+
+func planHelmTransport(registries []v1beta1.RegistryConfigResource, plan *desiredOutputs) error {
+	for _, reg := range registries {
+		if !usesRegistryConfig(reg, v1beta1.HelmChart) {
+			continue
+		}
+		profile := client.HelmChartTransport{
+			PlainHTTP:     reg.Scheme == v1beta1.RegistrySchemeHTTP,
+			SkipTLSVerify: reg.SkipServerVerification != nil && *reg.SkipServerVerification,
+		}
+		if !profile.PlainHTTP && !profile.SkipTLSVerify {
+			if reg.CaCrt == nil {
+				continue
+			}
+			path := certificatePath(reg.Registry)
+			ca, exists := plan.files[path]
+			if !exists {
+				var data []byte
+				var err error
+				if file, authored := plan.authored.File(path); authored {
+					data, err = file.ContentsDecoded()
+				} else {
+					data, err = base64.StdEncoding.DecodeString(*reg.CaCrt)
+				}
+				if err != nil {
+					return fmt.Errorf("%w: decode Helm CA bundle for %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(reg.Registry))
+				}
+				ca = output{kind: kindCA, path: path, data: data}
+			}
+			if plan.helmCAs == nil {
+				plan.helmCAs = make(map[string]output)
+			}
+			plan.helmCAs[reg.Registry] = ca
+		}
+		if plan.helmCharts == nil {
+			plan.helmCharts = make(map[string]client.HelmChartTransport)
+		}
+		plan.helmCharts[reg.Registry] = profile
+	}
+	return nil
+}
+
+func usesRegistryConfig(reg v1beta1.RegistryConfigResource, consumers ...v1beta1.RegistryConfigConsumerType) bool {
+	for _, access := range reg.Access {
+		for _, consumer := range access.Consumers {
+			if slices.Contains(consumers, consumer.Type) {
+				return true
+			}
 		}
 	}
 	return false
@@ -298,8 +489,8 @@ func ContainerAuthPaths(home string) []string {
 	}
 }
 
-func (m *manager) groupAccess(ctx context.Context, registries []v1beta1.RegistryConfigResource) (map[string]*accountAuth, error) {
-	groups := make(map[string]*accountAuth)
+func (m *manager) groupAccess(ctx context.Context, registries []v1beta1.RegistryConfigResource) (map[string]*authGroup, error) {
+	groups := make(map[string]*authGroup)
 	accounts := make(map[v1beta1.Username]userutil.Account)
 	for _, reg := range registries {
 		for _, access := range reg.Access {
@@ -319,8 +510,20 @@ func (m *manager) groupAccess(ctx context.Context, registries []v1beta1.Registry
 				if err := ctx.Err(); err != nil {
 					return nil, err
 				}
+				if consumer.Type == v1beta1.Os || consumer.Type == v1beta1.HelmChart {
+					file := output{kind: kindOSAuth, path: consts.OSTreeAuthPath}
+					if consumer.Type == v1beta1.HelmChart {
+						file = output{kind: kindHelmAuth, path: consts.HelmRegistryConfigPath, account: userutil.Account{HomeDir: rootHome}}
+					}
+					if err := addAccess(groups, file, key, entry); err != nil {
+						return nil, err
+					}
+					continue
+				}
 				var user v1beta1.Username
-				if consumer.User != nil {
+				if consumer.Type == v1beta1.HelmImage {
+					user = v1beta1.RootUsername
+				} else if consumer.User != nil {
 					user = *consumer.User
 				}
 				account, ok := accounts[user]
@@ -332,7 +535,11 @@ func (m *manager) groupAccess(ctx context.Context, registries []v1beta1.Registry
 					}
 					accounts[user] = account
 				}
-				if err := m.addAccess(groups, account, key, entry); err != nil {
+				if !m.allowedHome(account.HomeDir) {
+					return nil, fmt.Errorf("%w: invalid or protected home %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(account.HomeDir))
+				}
+				file := output{kind: kindAuth, path: filepath.Join(account.HomeDir, consts.ContainersAuthRelativePath), account: account}
+				if err := addAccess(groups, file, key, entry); err != nil {
 					return nil, err
 				}
 			}
@@ -341,17 +548,14 @@ func (m *manager) groupAccess(ctx context.Context, registries []v1beta1.Registry
 	return groups, nil
 }
 
-func (m *manager) addAccess(groups map[string]*accountAuth, account userutil.Account, key string, entry authEntry) error {
-	path := filepath.Join(account.HomeDir, consts.ContainersAuthRelativePath)
-	if !m.allowedHome(account.HomeDir) {
-		return fmt.Errorf("%w: invalid or protected home %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(account.HomeDir))
-	}
+func addAccess(groups map[string]*authGroup, file output, key string, entry authEntry) error {
+	path := file.path
 	group := groups[path]
 	if group == nil {
-		group = &accountAuth{account: account, entries: make(map[string]authEntry)}
+		group = &authGroup{file: file, entries: make(map[string]authEntry)}
 		groups[path] = group
 	}
-	if group.account != account {
+	if group.file.account != file.account {
 		return fmt.Errorf("%w: conflicting owners for %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(path))
 	}
 	if entry.Auth != "" {
@@ -369,6 +573,19 @@ func (m *manager) allowedHome(home string) bool {
 	}
 	protected := filepath.Clean(m.dataDir)
 	return !within(protected, home) && !within(protected, filepath.Join(home, consts.ContainersAuthRelativePath))
+}
+
+// checkResolvedHome applies the protected-home check to the directory that a
+// home reached through trusted links actually names.
+func (m *manager) checkResolvedHome(rw fileio.ReadWriter, home string) error {
+	resolved, err := rw.ResolveTrustedPath(home)
+	if err != nil {
+		return fmt.Errorf("%w: resolve destination: %w", deviceerrors.ErrInvalidConfigResource, err)
+	}
+	if !m.allowedHome(resolved) {
+		return fmt.Errorf("%w: invalid or protected home %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(home))
+	}
+	return nil
 }
 
 func within(root, path string) bool {
@@ -398,6 +615,17 @@ func openDirectory(rw fileio.ReadWriter, path string, readOnly bool) (fileio.Anc
 	return a, nil
 }
 
+// openResolvedDirectory follows only links that root or the agent placed,
+// such as /root -> var/roothome on image-mode systems. openDirectory then
+// opens the result without following links, so a link added later is refused.
+func openResolvedDirectory(rw fileio.ReadWriter, path string, readOnly bool) (fileio.Anchor, error) {
+	resolved, err := rw.ResolveTrustedPath(path)
+	if err != nil {
+		return nil, err
+	}
+	return openDirectory(rw, resolved, readOnly)
+}
+
 type destinationOptions struct {
 	create           bool
 	readOnly         bool
@@ -405,24 +633,29 @@ type destinationOptions struct {
 }
 
 // openDestination returns a nil anchor when only the auth subdirectories are absent.
-func openDestination(rw fileio.ReadWriter, account userutil.Account, opts destinationOptions) (fileio.Anchor, error) {
-	a, err := openDirectory(rw, account.HomeDir, opts.readOnly)
+func openDestination(rw fileio.ReadWriter, file output, opts destinationOptions) (fileio.Anchor, error) {
+	home := file.account.HomeDir
+	rel, err := filepath.Rel(home, filepath.Dir(file.path))
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		return nil, fmt.Errorf("%w: invalid destination %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(file.path))
+	}
+	a, err := openResolvedDirectory(rw, home, opts.readOnly)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkDirectoryOwner(a, account.UID); err != nil {
+	owner := file.owner()
+	if err := checkDirectoryOwner(a, owner.UID); err != nil {
 		_ = a.Close() // Preserve the home validation error.
 		return nil, err
 	}
-	owner := fileio.Ownership{UID: account.UID, GID: account.GID}
-	for _, component := range []string{".config", "containers"} {
+	for component := range strings.SplitSeq(rel, "/") {
 		if opts.create {
 			if err := a.Revalidate(); err != nil {
 				_ = a.Close() // Preserve the path validation error.
 				return nil, err
 			}
 		}
-		next, err := a.OpenDir(component, fileio.DirOptions{Create: opts.create, Owner: &owner})
+		next, err := a.OpenDir(component, fileio.DirOptions{Create: opts.create, Owner: owner})
 		_ = a.Close() // OpenDir handles durability before returning.
 		if !opts.create && errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
@@ -432,25 +665,23 @@ func openDestination(rw fileio.ReadWriter, account userutil.Account, opts destin
 		}
 		a = next
 		if opts.checkParentOwner {
-			if err := checkDirectoryOwner(a, account.UID); err != nil {
+			if err := checkDirectoryOwner(a, owner.UID); err != nil {
 				_ = a.Close() // Preserve the directory validation error.
 				return nil, err
 			}
 		}
 	}
-	return checkDestinationFile(a, authName, filepath.Join(account.HomeDir, consts.ContainersAuthRelativePath))
+	return checkDestinationFile(a, file.name(), file.path)
 }
 
-// openSystemDir opens dir beneath /etc/containers, creating missing
-// directories when requested. /etc/containers itself must exist. It returns a
-// nil anchor when only directories beneath it are absent and opts does not
-// create them.
-func openSystemDir(rw fileio.ReadWriter, dir, name string, opts destinationOptions) (fileio.Anchor, error) {
-	rel, err := filepath.Rel(containersConfigDir, dir)
+// openSystemDir opens dir beneath an existing base. It returns a nil anchor
+// when a directory beneath base is absent and opts does not create it.
+func openSystemDir(rw fileio.ReadWriter, base, dir, name string, opts destinationOptions) (fileio.Anchor, error) {
+	rel, err := filepath.Rel(base, dir)
 	if err != nil || rel == "." || !filepath.IsLocal(rel) {
 		return nil, fmt.Errorf("%w: invalid destination %w", deviceerrors.ErrInvalidConfigResource, deviceerrors.WithElement(dir))
 	}
-	a, err := openDirectory(rw, containersConfigDir, opts.readOnly)
+	a, err := openResolvedDirectory(rw, base, opts.readOnly)
 	if err != nil {
 		return nil, err
 	}

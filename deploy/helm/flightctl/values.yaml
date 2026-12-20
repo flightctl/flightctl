@@ -405,6 +405,12 @@ api:
   additionalRouteLabels: null
   # -- Additional labels for API PVCs.
   additionalPVCLabels: null
+  # Device log retrieval
+  deviceLogs:
+    # -- Maximum rendered log lines one device log response carries
+    maxLines: 1000
+    # -- Maximum concurrent device log retrievals per device
+    maxSessionsPerDevice: 2
 
 # -- CLI Artifacts Configuration
 cliArtifacts:
@@ -491,6 +497,14 @@ periodic:
       pageSize: 1000
       # -- Maximum work time per label mapping scan invocation
       timeBudget: 30s
+    deviceEndpointBackfill:
+      schedule:
+        # -- How often to schedule a batch in each organization during endpoint backfill
+        interval: 1m
+      # -- Maximum devices per endpoint backfill batch (1–1000)
+      pageSize: 100
+      # -- Total time per endpoint backfill batch, including 3s reserved to save progress (must exceed 3s)
+      timeBudget: 10s
   # -- Metrics configuration for flightctl-periodic
   metrics:
     # -- Enable Prometheus metrics endpoint

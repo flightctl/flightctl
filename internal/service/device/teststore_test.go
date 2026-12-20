@@ -71,6 +71,7 @@ func newFakeStore() *fakeStore {
 // methods this package's handler_test.go exercises.
 type fakeDeviceStore struct {
 	devicestore.Store
+	lastListParams    devicestore.DeviceListParams
 	devices           map[string]*domain.Device
 	deviceCredentials map[string]string
 	rendered          map[string]*devicestore.DeviceRendered
@@ -348,12 +349,23 @@ func (s *fakeDeviceStore) ReplaceServiceOwnedStatus(ctx context.Context, orgId u
 	return updated, before, err
 }
 
-func (s *fakeDeviceStore) UpdateAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string) error {
+// UpdateAnnotations mirrors devicestore.DeviceStore.UpdateAnnotations, including
+// the merge option: the annotations to write are resolved against the device
+// this attempt loaded, not against anything the caller read earlier.
+func (s *fakeDeviceStore) UpdateAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string, opts ...devicestore.UpdateAnnotationsOption) error {
+	merge := devicestore.AnnotationMergeOf(opts...)
 	_, _, _, err := s.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
 		if err := m.RequireExisting(); err != nil {
 			return err
 		}
-		merged := store.MergeAnnotations(m.Device.Metadata.Annotations, annotations, deleteKeys)
+		set, remove := annotations, deleteKeys
+		if merge != nil {
+			var err error
+			if set, remove, err = merge(m.Device); err != nil {
+				return err
+			}
+		}
+		merged := store.MergeAnnotations(m.Device.Metadata.Annotations, set, remove)
 		m.Device.Metadata.Annotations = &merged
 		return nil
 	})
@@ -412,6 +424,7 @@ func (s *fakeDeviceStore) ListDevicesByServiceCondition(ctx context.Context, org
 }
 
 func (s *fakeDeviceStore) List(ctx context.Context, orgId uuid.UUID, listParams devicestore.DeviceListParams) (*domain.DeviceList, error) {
+	s.lastListParams = listParams
 	items := make([]domain.Device, 0, len(s.devices))
 	for _, d := range s.devices {
 		items = append(items, *deepCopyDevice(d))
@@ -521,9 +534,7 @@ func (s *fakeFleetStore) Get(ctx context.Context, orgId uuid.UUID, name string, 
 	return f, nil
 }
 
-// fakeEvents is a minimal stand-in for events.Service, recording the CreateEvent calls this
-// package's tests need to assert on. All other methods are satisfied by the embedded nil
-// interface and are not expected to be called by any test in this package.
+// fakeEvents records the events emitted by the device service.
 type fakeEvents struct {
 	events.Service
 	created []*domain.Event
@@ -531,6 +542,11 @@ type fakeEvents struct {
 
 func (f *fakeEvents) CreateEvent(ctx context.Context, orgId uuid.UUID, event *domain.Event) {
 	f.created = append(f.created, event)
+}
+
+func (f *fakeEvents) CreateEventWithRetry(ctx context.Context, orgId uuid.UUID, event *domain.Event) error {
+	f.CreateEvent(ctx, orgId, event)
+	return nil
 }
 
 func (f *fakeEvents) HandleGenericResourceDeletedEvents(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {

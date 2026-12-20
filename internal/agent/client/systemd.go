@@ -58,6 +58,16 @@ func (s *Systemd) Reload(ctx context.Context, name string) error {
 	return nil
 }
 
+// RequestReload queues a service reload without waiting for completion.
+func (s *Systemd) RequestReload(ctx context.Context, name string) error {
+	command, args := s.createArgs("--no-block", "reload", name)
+	_, stderr, exitCode := s.exec.ExecuteWithContext(ctx, command, args...)
+	if exitCode != 0 {
+		return fmt.Errorf("request reload for systemd unit %q: %w", name, errors.FromStderr(stderr, exitCode))
+	}
+	return nil
+}
+
 func (s *Systemd) Start(ctx context.Context, units ...string) error {
 	if len(units) == 0 {
 		return ErrNoSystemDUnits

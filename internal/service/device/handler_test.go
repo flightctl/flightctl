@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,8 +14,10 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/identity"
-	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	"github.com/flightctl/flightctl/internal/store"
+	"github.com/flightctl/flightctl/internal/store/model"
+	"github.com/flightctl/flightctl/internal/store/selector"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -546,16 +549,16 @@ func TestPatchDeviceStatus(t *testing.T) {
 // stubFirmwareDescriptors is a test stub of the approved descriptor
 // provider that serves one release.
 type stubFirmwareDescriptors struct {
-	descriptor *common.ApprovedDescriptor
+	descriptor *firmware.ApprovedDescriptor
 	err        error
 }
 
-func (s stubFirmwareDescriptors) LookupRelease(context.Context, string, string) (*common.ApprovedDescriptor, error) {
+func (s stubFirmwareDescriptors) LookupRelease(context.Context, string, string) (*firmware.ApprovedDescriptor, error) {
 	return s.descriptor, s.err
 }
 
-func (s stubFirmwareDescriptors) LookupSchemaByDigest(context.Context, string, string) (*common.RetainedSchemaEvidence, error) {
-	return nil, common.ErrApprovedDescriptorsUnavailable
+func (s stubFirmwareDescriptors) LookupSchemaByDigest(context.Context, string, string) (*firmware.RetainedSchemaEvidence, error) {
+	return nil, firmware.ErrApprovedDescriptorsUnavailable
 }
 
 const testRefsFirmwareJSON = `{
@@ -582,13 +585,13 @@ func testRefsSpec(t *testing.T, withFirmware bool) *domain.DeviceSpec {
 	return spec
 }
 
-func testRefsDescriptor() *common.ApprovedDescriptor {
-	return &common.ApprovedDescriptor{
+func testRefsDescriptor() *firmware.ApprovedDescriptor {
+	return &firmware.ApprovedDescriptor{
 		Name: "nvidia-orin", Version: "0.1.0", Approved: true,
 		ConfigSchema: json.RawMessage(`{"type": "object"}`),
-		ReferencePaths: []common.FirmwareReferencePath{
-			{Path: "releases[].artifact.source.repository", Kind: common.FirmwareReferenceArtifact},
-			{Path: "overlays[].artifact.authentication.signature.source.repository", Kind: common.FirmwareReferenceSignature},
+		ReferencePaths: []firmware.FirmwareReferencePath{
+			{Path: "releases[].artifact.source.repository", Kind: firmware.FirmwareReferenceArtifact},
+			{Path: "overlays[].artifact.authentication.signature.source.repository", Kind: firmware.FirmwareReferenceSignature},
 		},
 	}
 }
@@ -613,7 +616,7 @@ func TestReplaceDeviceRepositoryRefsIfCurrent(t *testing.T) {
 
 		outcome, status := svc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, "foo", generation, testRefsSpec(t, false))
 		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
-		assert.Equal(t, common.RepositoryRefsReplaced, outcome)
+		assert.Equal(t, firmware.RepositoryRefsReplaced, outcome)
 		assert.Equal(t, []string{"config-http", "firmware-artifacts"}, refNames(t, svc, orgId))
 	})
 
@@ -626,7 +629,7 @@ func TestReplaceDeviceRepositoryRefsIfCurrent(t *testing.T) {
 
 		outcome, status := svc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, "foo", generation, testRefsSpec(t, true))
 		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
-		assert.Equal(t, common.RepositoryRefsReplaced, outcome)
+		assert.Equal(t, firmware.RepositoryRefsReplaced, outcome)
 		assert.Equal(t, []string{"config-http", "firmware-artifacts", "firmware-signatures"}, refNames(t, svc, orgId))
 	})
 
@@ -639,7 +642,7 @@ func TestReplaceDeviceRepositoryRefsIfCurrent(t *testing.T) {
 
 		outcome, status := svc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, "foo", generation, testRefsSpec(t, true))
 		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
-		assert.Equal(t, common.RepositoryRefsIncomplete, outcome)
+		assert.Equal(t, firmware.RepositoryRefsIncomplete, outcome)
 		assert.Equal(t, []string{"config-http", "firmware-artifacts"}, refNames(t, svc, orgId))
 	})
 
@@ -650,7 +653,7 @@ func TestReplaceDeviceRepositoryRefsIfCurrent(t *testing.T) {
 
 		outcome, status := svc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, "foo", generation+1, testRefsSpec(t, false))
 		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
-		assert.Equal(t, common.RepositoryRefsStale, outcome)
+		assert.Equal(t, firmware.RepositoryRefsStale, outcome)
 		assert.Empty(t, refNames(t, svc, orgId))
 	})
 
@@ -661,7 +664,7 @@ func TestReplaceDeviceRepositoryRefsIfCurrent(t *testing.T) {
 
 		outcome, status := svc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, "foo", generation, testRefsSpec(t, false))
 		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
-		assert.Equal(t, common.RepositoryRefsStale, outcome)
+		assert.Equal(t, firmware.RepositoryRefsStale, outcome)
 		assert.Empty(t, refNames(t, svc, orgId))
 	})
 
@@ -802,6 +805,75 @@ func TestListDevices(t *testing.T) {
 	require.Len(t, result.Items, 1)
 }
 
+func TestListDevicesUpdateStageSelector(t *testing.T) {
+	tests := []struct {
+		name       string
+		selector   string
+		wantCode   int32
+		wantStages []string
+	}{
+		{name: "When Downloading is selected it should accept the stage", selector: "status.updateStage=Downloading", wantCode: http.StatusOK, wantStages: []string{"Downloading"}},
+		{name: "When Staged is selected it should accept the stage", selector: "status.updateStage==Staged", wantCode: http.StatusOK, wantStages: []string{"Staged"}},
+		{name: "When Applying is selected it should accept the stage", selector: "status.updateStage=Applying", wantCode: http.StatusOK, wantStages: []string{"Applying"}},
+		{name: "When Rebooting is selected it should accept the stage", selector: "status.updateStage=Rebooting", wantCode: http.StatusOK, wantStages: []string{"Rebooting"}},
+		{name: "When Rolling back is selected it should accept the stage", selector: "status.updateStage=RollingBack", wantCode: http.StatusOK, wantStages: []string{"RollingBack"}},
+		{name: "When unavailable is selected it should accept the stage", selector: "status.updateStage=Unavailable", wantCode: http.StatusOK, wantStages: []string{"Unavailable"}},
+		{name: "When stages are combined it should accept their union", selector: "status.updateStage in (Applying,Staged,Unavailable)", wantCode: http.StatusOK, wantStages: []string{"Applying", "Staged", "Unavailable"}},
+		{name: "When another field is combined it should retain it", selector: "metadata.owner=Fleet/f1,status.updateStage=Applying", wantCode: http.StatusOK, wantStages: []string{"Applying"}},
+		{name: "When a stage has a trailing comma it should reject the selector", selector: "status.updateStage=Staged,", wantCode: http.StatusBadRequest},
+		{name: "When two ordinary fields are combined it should retain both", selector: "metadata.name=edge-01,metadata.owner=Fleet/f1", wantCode: http.StatusOK},
+		{name: "When stage is unknown it should reject the selector", selector: "status.updateStage=Unknown", wantCode: http.StatusBadRequest},
+		{name: "When stage has an unsupported operator it should reject the selector", selector: "status.updateStage!=Applying", wantCode: http.StatusBadRequest},
+		{name: "When a stage set repeats a value it should deduplicate it", selector: "status.updateStage in (Staged,Staged)", wantCode: http.StatusOK, wantStages: []string{"Staged"}},
+		{name: "When stage is repeated it should reject the selector", selector: "status.updateStage=Applying,status.updateStage=Staged", wantCode: http.StatusBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, _, svc := newTestHandler()
+			_, status := svc.ListDevices(context.Background(), uuid.New(), domain.ListDevicesParams{FieldSelector: &tt.selector}, nil)
+			require.Equal(t, tt.wantCode, status.Code)
+			if tt.wantCode != http.StatusOK {
+				return
+			}
+			require.Equal(t, tt.wantStages, st.device.lastListParams.UpdateStages)
+			if len(tt.wantStages) > 0 && tt.selector == "metadata.owner=Fleet/f1,status.updateStage=Applying" {
+				require.NotNil(t, st.device.lastListParams.FieldSelector)
+			}
+			if tt.selector == "metadata.name=edge-01,metadata.owner=Fleet/f1" {
+				resolver, err := selector.NewCompositeSelectorResolver(&model.Device{})
+				require.NoError(t, err)
+				_, args, err := st.device.lastListParams.FieldSelector.Parse(context.Background(), resolver)
+				require.NoError(t, err)
+				require.Contains(t, args, "edge-01")
+				require.Contains(t, args, "Fleet/f1")
+			}
+		})
+	}
+
+	t.Run("When summaryOnly is requested with a stage it should reject the filter", func(t *testing.T) {
+		_, _, svc := newTestHandler()
+		selector := "status.updateStage=Applying"
+		_, status := svc.ListDevices(context.Background(), uuid.New(), domain.ListDevicesParams{
+			FieldSelector: &selector,
+			SummaryOnly:   lo.ToPtr(true),
+		}, nil)
+		require.Equal(t, int32(http.StatusBadRequest), status.Code)
+	})
+}
+
+func TestListDevicesUpdateStagePreservesEscapedSelector(t *testing.T) {
+	st, _, svc := newTestHandler()
+	fieldSelector := `status.updateStage=Staged,metadata.name notin (edge-01\,edge-02)`
+	_, status := svc.ListDevices(context.Background(), uuid.New(), domain.ListDevicesParams{FieldSelector: &fieldSelector}, nil)
+	require.Equal(t, int32(http.StatusOK), status.Code)
+	require.Equal(t, []string{"Staged"}, st.device.lastListParams.UpdateStages)
+	resolver, err := selector.NewCompositeSelectorResolver(&model.Device{})
+	require.NoError(t, err)
+	_, args, err := st.device.lastListParams.FieldSelector.Parse(context.Background(), resolver)
+	require.NoError(t, err)
+	require.Contains(t, fmt.Sprint(args), "edge-01,edge-02")
+}
+
 func TestListConnectivityChangedDevices(t *testing.T) {
 	_, _, svc := newTestHandler()
 	ctx := context.Background()
@@ -913,6 +985,72 @@ func TestUpdateDeviceAnnotations(t *testing.T) {
 	require.NoError(t, err)
 	status := svc.UpdateDeviceAnnotations(ctx, orgId, "foo", map[string]string{"k": "v"}, nil)
 	require.Equal(t, int32(http.StatusOK), status.Code)
+}
+
+func TestUpdateDeviceAnnotationsWithMerge(t *testing.T) {
+	newDeviceWithAnnotations := func(t *testing.T, annotations map[string]string) (*fakeStore, Service, uuid.UUID) {
+		t.Helper()
+		st, _, svc := newTestHandler()
+		orgId := uuid.New()
+		_, err := st.device.Create(context.Background(), orgId, &domain.Device{
+			Metadata: domain.ObjectMeta{Name: lo.ToPtr("foo"), Annotations: &annotations},
+		}, nil)
+		require.NoError(t, err)
+		return st, svc, orgId
+	}
+	storedAnnotations := func(st *fakeStore) map[string]string {
+		return lo.FromPtr(st.device.devices["foo"].Metadata.Annotations)
+	}
+
+	t.Run("When a merge is given it should resolve against the stored device", func(t *testing.T) {
+		st, svc, orgId := newDeviceWithAnnotations(t, map[string]string{"sessions": "a", "unrelated": "keep"})
+		// A concurrent writer commits between the caller's decision and the
+		// attempt that writes, which is the ordering this option exists for.
+		st.device.beforeMutate = func(int) {
+			(*st.device.devices["foo"].Metadata.Annotations)["sessions"] = "a,b"
+		}
+
+		var sawStored string
+		status := svc.UpdateDeviceAnnotations(context.Background(), orgId, "foo",
+			map[string]string{"sessions": "a,caller"}, nil, AnnotationUpdateOptions{
+				Merge: func(current *domain.Device) (map[string]string, []string, error) {
+					sawStored = lo.FromPtr(current.Metadata.Annotations)["sessions"]
+					return map[string]string{"sessions": sawStored + ",c"}, nil, nil
+				},
+			})
+
+		require.Equal(t, int32(http.StatusOK), status.Code)
+		require.Equal(t, "a,b", sawStored, "the merge must see what the write is applied to")
+		require.Equal(t, "a,b,c", storedAnnotations(st)["sessions"],
+			"the entry the concurrent writer added must survive")
+		require.Equal(t, "keep", storedAnnotations(st)["unrelated"],
+			"an annotation nobody named must be left alone")
+	})
+
+	t.Run("When a merge fails it should write nothing", func(t *testing.T) {
+		st, svc, orgId := newDeviceWithAnnotations(t, map[string]string{"sessions": "a"})
+
+		status := svc.UpdateDeviceAnnotations(context.Background(), orgId, "foo", nil, nil,
+			AnnotationUpdateOptions{
+				Merge: func(*domain.Device) (map[string]string, []string, error) {
+					return nil, nil, errors.New("the stored list could not be read")
+				},
+			})
+
+		require.NotEqual(t, int32(http.StatusOK), status.Code)
+		require.Equal(t, "a", storedAnnotations(st)["sessions"])
+	})
+
+	t.Run("When no merge is given it should apply the given annotations", func(t *testing.T) {
+		st, svc, orgId := newDeviceWithAnnotations(t, map[string]string{"sessions": "a", "unrelated": "keep"})
+
+		status := svc.UpdateDeviceAnnotations(context.Background(), orgId, "foo",
+			map[string]string{"sessions": "b"}, nil, AnnotationUpdateOptions{})
+
+		require.Equal(t, int32(http.StatusOK), status.Code)
+		require.Equal(t, "b", storedAnnotations(st)["sessions"])
+		require.Equal(t, "keep", storedAnnotations(st)["unrelated"])
+	})
 }
 
 func TestUpdateDevice(t *testing.T) {
@@ -1690,7 +1828,7 @@ func TestGetRenderedDeviceWithFirmwarePolicyCheck(t *testing.T) {
 			name: "When device has firmware intent it should report policy required",
 			device: domain.Device{
 				Metadata: domain.ObjectMeta{Name: lo.ToPtr("with-firmware")},
-				Spec:     &domain.DeviceSpec{Firmware: &domain.FirmwareSpec{Profile: "orin"}},
+				Spec:     &domain.DeviceSpec{Firmware: &domain.FirmwareSpec{Updater: domain.FirmwareUpdaterSpec{Name: "vendor-updater", Version: "1.0.0", Config: map[string]any{}}}},
 			},
 			required: true,
 		},
@@ -1706,7 +1844,7 @@ func TestGetRenderedDeviceWithFirmwarePolicyCheck(t *testing.T) {
 			device: domain.Device{
 				Metadata: domain.ObjectMeta{Name: lo.ToPtr("decommissioning")},
 				Spec: &domain.DeviceSpec{
-					Firmware:        &domain.FirmwareSpec{Profile: "orin"},
+					Firmware:        &domain.FirmwareSpec{Updater: domain.FirmwareUpdaterSpec{Name: "vendor-updater", Version: "1.0.0", Config: map[string]any{}}},
 					Decommissioning: &domain.DeviceDecommission{},
 				},
 			},
@@ -1741,7 +1879,7 @@ func TestGetRenderedDeviceWithFirmwarePolicyCheck_NoRenderedVersion(t *testing.T
 			name: "When firmware intent exists before the first render it should signal policy required",
 			device: domain.Device{
 				Metadata: domain.ObjectMeta{Name: lo.ToPtr("held-firmware")},
-				Spec:     &domain.DeviceSpec{Firmware: &domain.FirmwareSpec{Profile: "orin"}},
+				Spec:     &domain.DeviceSpec{Firmware: &domain.FirmwareSpec{Updater: domain.FirmwareUpdaterSpec{Name: "vendor-updater", Version: "1.0.0", Config: map[string]any{}}}},
 			},
 			required: true,
 		},

@@ -85,6 +85,14 @@ type ReadWriter interface {
 	// path is opened without following symbolic links and must be a directory
 	// owned by root or the effective user without group or other write access.
 	OpenAnchor(path string, opts DirOptions) (Anchor, error)
+	// ResolveTrustedPath returns the absolute path p (relative to the
+	// configured root directory) with symbolic links resolved. It follows a
+	// link only when the directory containing it is owned by root or the
+	// effective user without group or other write access, and fails with
+	// ErrUnsafeFileType for a link anywhere else. Resolution stops at the first
+	// missing or non-directory component and keeps the remaining components
+	// unchanged, so the caller's own open reports them.
+	ResolveTrustedPath(p string) (string, error)
 }
 
 // EntryInfo describes a directory entry without following symbolic links.

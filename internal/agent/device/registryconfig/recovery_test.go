@@ -218,7 +218,7 @@ func TestRegistryAuthRecoveryAfterInterruptedCommit(t *testing.T) {
 				resolver := dependency.NewPullConfigResolver(log.NewPrefixLogger("recovery"), factory, dependency.WithGeneratedConfigSource(restarted))
 				resolver.BeforeUpdate(selected)
 				options := resolver.Options(dependency.PullConfigSpec{
-					Paths: registryconfig.ContainerAuthPaths(namedHome), OptionFn: client.WithPullSecret, UseGenerated: true, User: user,
+					Paths: registryconfig.ContainerAuthPaths(namedHome), OptionFn: client.WithPullSecret, UseDeliveredRegistryConfig: true, User: user,
 				})
 				require.Empty(t, options(), "an anonymous pull must not inherit superseded live auth")
 				require.NoFileExists(t, liveAuth)

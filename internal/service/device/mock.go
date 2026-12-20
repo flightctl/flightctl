@@ -16,7 +16,7 @@ import (
 
 	domain "github.com/flightctl/flightctl/internal/domain"
 	firmwarepolicy "github.com/flightctl/flightctl/internal/firmwarepolicy"
-	common "github.com/flightctl/flightctl/internal/service/common"
+	firmware "github.com/flightctl/flightctl/internal/service/firmware"
 	store "github.com/flightctl/flightctl/internal/store"
 	selector "github.com/flightctl/flightctl/internal/store/selector"
 	uuid "github.com/google/uuid"
@@ -493,10 +493,10 @@ func (mr *MockServiceMockRecorder) ReplaceDevice(ctx, orgId, name, device, field
 }
 
 // ReplaceDeviceRepositoryRefsIfCurrent mocks base method.
-func (m *MockService) ReplaceDeviceRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, spec *domain.DeviceSpec) (common.RepositoryRefsOutcome, domain.Status) {
+func (m *MockService) ReplaceDeviceRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, spec *domain.DeviceSpec) (firmware.RepositoryRefsOutcome, domain.Status) {
 	m.ctrl.T.Helper()
 	ret := m.ctrl.Call(m, "ReplaceDeviceRepositoryRefsIfCurrent", ctx, orgId, name, generation, spec)
-	ret0, _ := ret[0].(common.RepositoryRefsOutcome)
+	ret0, _ := ret[0].(firmware.RepositoryRefsOutcome)
 	ret1, _ := ret[1].(domain.Status)
 	return ret0, ret1
 }
@@ -555,6 +555,20 @@ func (m *MockService) ReplaceServiceOwnedStatus(ctx context.Context, orgId uuid.
 func (mr *MockServiceMockRecorder) ReplaceServiceOwnedStatus(ctx, orgId, name, device any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ReplaceServiceOwnedStatus", reflect.TypeOf((*MockService)(nil).ReplaceServiceOwnedStatus), ctx, orgId, name, device)
+}
+
+// RequestOCIRepositoryReconcile mocks base method.
+func (m *MockService) RequestOCIRepositoryReconcile(ctx context.Context, orgId uuid.UUID, name string) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RequestOCIRepositoryReconcile", ctx, orgId, name)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RequestOCIRepositoryReconcile indicates an expected call of RequestOCIRepositoryReconcile.
+func (mr *MockServiceMockRecorder) RequestOCIRepositoryReconcile(ctx, orgId, name any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RequestOCIRepositoryReconcile", reflect.TypeOf((*MockService)(nil).RequestOCIRepositoryReconcile), ctx, orgId, name)
 }
 
 // RestartDeviceApplication mocks base method.
@@ -690,17 +704,22 @@ func (mr *MockServiceMockRecorder) UpdateDevice(ctx, orgId, name, device, fields
 }
 
 // UpdateDeviceAnnotations mocks base method.
-func (m *MockService) UpdateDeviceAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string) domain.Status {
+func (m *MockService) UpdateDeviceAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string, options ...AnnotationUpdateOptions) domain.Status {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "UpdateDeviceAnnotations", ctx, orgId, name, annotations, deleteKeys)
+	varargs := []any{ctx, orgId, name, annotations, deleteKeys}
+	for _, a := range options {
+		varargs = append(varargs, a)
+	}
+	ret := m.ctrl.Call(m, "UpdateDeviceAnnotations", varargs...)
 	ret0, _ := ret[0].(domain.Status)
 	return ret0
 }
 
 // UpdateDeviceAnnotations indicates an expected call of UpdateDeviceAnnotations.
-func (mr *MockServiceMockRecorder) UpdateDeviceAnnotations(ctx, orgId, name, annotations, deleteKeys any) *gomock.Call {
+func (mr *MockServiceMockRecorder) UpdateDeviceAnnotations(ctx, orgId, name, annotations, deleteKeys any, options ...any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateDeviceAnnotations", reflect.TypeOf((*MockService)(nil).UpdateDeviceAnnotations), ctx, orgId, name, annotations, deleteKeys)
+	varargs := append([]any{ctx, orgId, name, annotations, deleteKeys}, options...)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateDeviceAnnotations", reflect.TypeOf((*MockService)(nil).UpdateDeviceAnnotations), varargs...)
 }
 
 // UpdateRenderedDevice mocks base method.

@@ -1,17 +1,36 @@
 package device
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/samber/lo"
 )
+
+func cloneRenderedUpdatePolicy(device *domain.Device) (*domain.DeviceUpdatePolicySpec, error) {
+	if device.Spec == nil {
+		return nil, nil
+	}
+	return store.CloneJSON(device.Spec.UpdatePolicy)
+}
+
+func setRenderedOSHints(candidate *devicestore.DeviceRendered, hints *RenderedOSHints) {
+	if hints != nil {
+		candidate.DeltaImage = hints.DeltaImage
+		candidate.DeltaEstimates = &devicestore.DeviceDeltaEstimates{OSDeltaSize: hints.DeltaSize, ApplicationDeltaSizes: hints.AppDeltaSizes}
+	}
+}
 
 func applyRenderedUpdate(m *devicestore.DeviceMutation, candidate *devicestore.DeviceRendered, specHash string, configFingerprints []domain.DependencySyncConfigRefStatus) (string, error) {
 	device := m.Device
@@ -35,6 +54,28 @@ func applyRenderedUpdate(m *devicestore.DeviceMutation, candidate *devicestore.D
 	return next, nil
 }
 
+// setDeliveredSpecHash includes published configuration resources in the agent's failed-spec identity.
+// The stored hash remains the worker's key for skipping unchanged authored input.
+func setDeliveredSpecHash(device *domain.Device) error {
+	specHash := device.SpecHash()
+	if specHash == "" || device.Spec == nil {
+		return nil
+	}
+	resources := lo.FromPtr(device.Spec.ConfigResources)
+	if len(resources) == 0 {
+		return nil
+	}
+	data, err := json.Marshal(resources)
+	if err != nil {
+		return err
+	}
+	digest := sha256.Sum256(append([]byte(specHash+"\x00"), data...))
+	annotations := maps.Clone(*device.Metadata.Annotations)
+	annotations[domain.DeviceAnnotationRenderedSpecHash] = hex.EncodeToString(digest[:])
+	device.Metadata.Annotations = &annotations
+	return nil
+}
+
 func setRenderedCondition(device *domain.Device, condition domain.Condition) bool {
 	if device.Status == nil {
 		device.Status = lo.ToPtr(domain.NewDeviceStatus())
@@ -42,18 +83,32 @@ func setRenderedCondition(device *domain.Device, condition domain.Condition) boo
 	return domain.SetStatusCondition(&device.Status.Conditions, condition)
 }
 
-func renderedContentChanged(in gateInput, specHash string, fingerprints []domain.DependencySyncConfigRefStatus, capabilityRecheck bool) (bool, error) {
-	storedHash, hashExists := lo.FromPtr(in.Device.Metadata.Annotations)[domain.DeviceAnnotationRenderedSpecHash]
-	if in.Device.Version() == "" || !hashExists || storedHash != specHash {
+func shouldPublishRenderedDevice(in gateInput, specHash string, fingerprints []domain.DependencySyncConfigRefStatus, forceUpdate, capabilityRecheck, comparePayload bool) (bool, error) {
+	if forceUpdate || in.Device.Version() == "" {
 		return true, nil
 	}
-	if !capabilityRecheck && len(fingerprints) == 0 {
+	// Capability events re-evaluate gates; first publication and recovery are handled above.
+	if capabilityRecheck {
+		return false, nil
+	}
+	if comparePayload {
+		return renderedPayloadChanged(in)
+	}
+	storedHash, hashExists := lo.FromPtr(in.Device.Metadata.Annotations)[domain.DeviceAnnotationRenderedSpecHash]
+	if !hashExists || storedHash != specHash {
+		return true, nil
+	}
+	if len(fingerprints) == 0 && (in.Device.Spec == nil || in.Device.Spec.Firmware == nil) {
 		return false, nil
 	}
 	if len(fingerprints) != 0 && !sameDependencyFingerprints(in.Device.Status, fingerprints) {
 		return true, nil
 	}
-	// Failure markers also record the candidate hash, so compare against the actual published payload.
+	return renderedPayloadChanged(in)
+}
+
+func renderedPayloadChanged(in gateInput) (bool, error) {
+	// The spec hash can also identify a failed render, so compare the published payload.
 	stored, err := in.StoredRendered()
 	if err != nil {
 		return false, err
@@ -63,6 +118,42 @@ func renderedContentChanged(in gateInput, specHash string, fingerprints []domain
 		!sameRenderedJSON(stored.Config, candidate.Config) || !sameRenderedJSON(stored.ConfigResources, candidate.ConfigResources) ||
 		!sameRenderedJSON(stored.Applications, candidate.Applications) || !reflect.DeepEqual(stored.UpdatePolicy, candidate.UpdatePolicy) ||
 		!sameDeltaEstimates(stored.DeltaEstimates, candidate.DeltaEstimates), nil
+}
+
+// clearRenderedHTTPResources withdraws firmware access while leaving the
+// last admitted OS, app and registry resources available during a hold.
+func clearRenderedHTTPResources(m *devicestore.DeviceMutation) (string, error) {
+	if m.Device.Version() == "" {
+		return "", nil
+	}
+	stored, err := m.StoredRendered()
+	if err != nil || stored == nil || stored.ConfigResources == "" {
+		return "", err
+	}
+	var resources []domain.ConfigResource
+	if json.Unmarshal([]byte(stored.ConfigResources), &resources) != nil {
+		return "", fmt.Errorf("invalid stored configuration resources")
+	}
+	before := len(resources)
+	resources = slices.DeleteFunc(resources, isFirmwareHTTPConfigResource)
+	if len(resources) == before {
+		return "", nil
+	}
+	data, err := json.Marshal(resources)
+	if err != nil {
+		return "", fmt.Errorf("could not encode retained configuration resources")
+	}
+	annotations := util.EnsureMap(lo.FromPtr(m.Device.Metadata.Annotations))
+	version, err := domain.GetNextDeviceRenderedVersion(annotations, m.Device.Status)
+	if err != nil {
+		return "", err
+	}
+	annotations[domain.DeviceAnnotationRenderedVersion] = version
+	m.Device.Metadata.Annotations = &annotations
+	candidate := *stored
+	candidate.ConfigResources = string(data)
+	m.Rendered = &candidate
+	return version, nil
 }
 
 func sameDependencyFingerprints(status *domain.DeviceStatus, candidate []domain.DependencySyncConfigRefStatus) bool {

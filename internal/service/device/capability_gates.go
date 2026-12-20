@@ -28,16 +28,7 @@ type gateInput struct {
 
 var capabilityGates = map[domain.AgentCapability]capabilityGate{
 	domain.AgentCapabilityConfigResources: {
-		requires: func(in gateInput) (bool, error) {
-			if strings.TrimSpace(in.Candidate.ConfigResources) == "" {
-				return false, nil
-			}
-			var resources []json.RawMessage
-			if err := json.Unmarshal([]byte(in.Candidate.ConfigResources), &resources); err != nil {
-				return false, fmt.Errorf("decoding rendered configuration resources: %w", err)
-			}
-			return len(resources) != 0, nil
-		},
+		requires:         configResourcesRequired,
 		withholdRendered: func(candidate *devicestore.DeviceRendered) { candidate.ConfigResources = "[]" },
 	},
 	domain.AgentCapabilityOneTimeWindows: {
@@ -45,6 +36,38 @@ var capabilityGates = map[domain.AgentCapability]capabilityGate{
 			return domain.DeviceSpecHasOneTimeWindows(in.Device.Spec), nil
 		},
 	},
+}
+
+func configResourcesRequired(in gateInput) (bool, error) {
+	required, err := hasRegistryConfigResources(in.Candidate.ConfigResources)
+	if err != nil || required {
+		return required, err
+	}
+	// A decommission revision without registry resources can proceed without the cleanup lookup.
+	if in.Device.Spec != nil && in.Device.Spec.Decommissioning != nil {
+		return false, nil
+	}
+	// Removing previously published registry resources requires agent-side cleanup.
+	stored, err := in.StoredRendered()
+	if err != nil || stored == nil {
+		return false, err
+	}
+	return hasRegistryConfigResources(stored.ConfigResources)
+}
+
+func hasRegistryConfigResources(raw string) (bool, error) {
+	if strings.TrimSpace(raw) == "" {
+		return false, nil
+	}
+	var resources []domain.ConfigResource
+	if err := json.Unmarshal([]byte(raw), &resources); err != nil {
+		return false, fmt.Errorf("decoding rendered configuration resources: %w", err)
+	}
+	// HTTP firmware resources are gated by acquisition readiness. The
+	// existing capability advertises registry support only.
+	return slices.ContainsFunc(resources, func(resource domain.ConfigResource) bool {
+		return !isHTTPConfigResource(resource)
+	}), nil
 }
 
 // IsCapabilityBlocked identifies the intentional hold returned by a rendered write.

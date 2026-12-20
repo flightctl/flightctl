@@ -11,8 +11,8 @@ import (
 	"strings"
 
 	"github.com/flightctl/flightctl/internal/domain"
-	"github.com/flightctl/flightctl/internal/service/common"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
 	templateversionservice "github.com/flightctl/flightctl/internal/service/templateversion"
@@ -103,11 +103,11 @@ func (t *FleetValidateLogic) CreateNewTemplateVersionIfFleetValid(ctx context.Co
 	if status.Code != http.StatusOK {
 		return fmt.Errorf("setting repository references: %s", status.Message)
 	}
-	if outcome == common.RepositoryRefsStale {
+	if outcome == firmware.RepositoryRefsStale {
 		return nil
 	}
 	holdFirmware := fleet.Spec.Template.Spec.Firmware != nil
-	if outcome == common.RepositoryRefsIncomplete {
+	if outcome == firmware.RepositoryRefsIncomplete {
 		refsErr := fmt.Errorf("firmware repository references of fleet %s are not known yet because its updater release is unavailable. Retryable validation error", *fleet.Metadata.Name)
 		if validationErr != nil {
 			refsErr = fmt.Errorf("%v; %w", validationErr, refsErr)

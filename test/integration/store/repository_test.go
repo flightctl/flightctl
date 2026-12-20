@@ -179,19 +179,27 @@ var _ = Describe("RepositoryStore create", func() {
 			Expect(err).Should(MatchError(flterrors.ErrResourceNotFound))
 		})
 
-		It("Delete repository success", func() {
-			_, err := repositoryStore.Delete(ctx, orgId, "myrepository-1")
+		It("When deleting a repository it should return the live row in that organization", func() {
+			before, err := repositoryStore.Get(ctx, orgId, "myrepository-1")
 			Expect(err).ToNot(HaveOccurred())
+			other, err := repositoryStore.Delete(ctx, uuid.New(), "myrepository-1")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(other).To(BeNil())
+			deleted, err := repositoryStore.Delete(ctx, orgId, "myrepository-1")
+			Expect(err).ToNot(HaveOccurred())
+			Expect(deleted).To(Equal(before))
 		})
 
-		It("Delete repository success when not found", func() {
-			_, err := repositoryStore.Delete(ctx, orgId, "nonexistent")
+		It("When deleting a missing repository it should return no row", func() {
+			deleted, err := repositoryStore.Delete(ctx, orgId, "nonexistent")
 			Expect(err).ToNot(HaveOccurred())
+			Expect(deleted).To(BeNil())
 		})
 
-		It("Delete repository success when nil spec", func() {
-			_, err := repositoryStore.Delete(ctx, orgId, "nilspec")
+		It("When deleting a repository with nil spec it should return no row", func() {
+			deleted, err := repositoryStore.Delete(ctx, orgId, "nilspec")
 			Expect(err).ToNot(HaveOccurred())
+			Expect(deleted).To(BeNil())
 		})
 
 		It("List with paging", func() {

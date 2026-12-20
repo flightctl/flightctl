@@ -40,6 +40,8 @@ const (
 	DeviceAnnotationConsole                         = v1beta1.DeviceAnnotationConsole
 	DeviceAnnotationRenderedConsoleOnly             = v1beta1.DeviceAnnotationRenderedConsoleOnly
 	DeviceAnnotationRemoteSession                   = v1beta1.DeviceAnnotationRemoteSession
+	DeviceAnnotationLogs                            = v1beta1.DeviceAnnotationLogs
+	DeviceAnnotationRenderedLogsOnly                = v1beta1.DeviceAnnotationRenderedLogsOnly
 	DeviceAnnotationRenderedVersion                 = v1beta1.DeviceAnnotationRenderedVersion
 	DeviceAnnotationManagedLabels                   = v1beta1.DeviceAnnotationManagedLabels
 	DeviceAnnotationAwaitingReconnect               = v1beta1.DeviceAnnotationAwaitingReconnect
@@ -98,6 +100,8 @@ const (
 	EventAnnotationDelayDeviceRender = v1beta1.EventAnnotationDelayDeviceRender
 	// EventAnnotationDeltaGeneration ties a device render notification to its prepared spec.
 	EventAnnotationDeltaGeneration = "flightctl.io/delta-generation"
+
+	OCIRepositoryChangeResourceKey = "oci:repository"
 
 	EventAnnotationEnrollmentCertificateName       = "flightctl.io/enrollment-certificate-name"
 	EventAnnotationEnrollmentPolicyName            = "flightctl.io/enrollment-policy-name"
@@ -332,3 +336,5 @@ var (
 	GetGoTemplateFuncMap      = v1beta1.GetGoTemplateFuncMap
 	ExecuteGoTemplateOnDevice = v1beta1.ExecuteGoTemplateOnDevice
 )
+
+const DeviceHasImageModeFunc = v1beta1.DeviceHasImageModeFunc

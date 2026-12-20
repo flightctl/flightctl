@@ -66,6 +66,7 @@ Welcome to the Flight Control user documentation.
   * [Provisioning on VMware vSphere](using/provisioning-devices.md#provisioning-on-vmware-vsphere)
 * **[Managing Devices](using/managing-devices.md)** - How to manage individual devices.
   * [Enrolling Devices](using/managing-devices.md#enrolling-devices)
+  * [Using enrollment approval policies](using/enrollment-approval-policies.md)
   * [Using enrollment hooks](using/enrollment-hooks.md)
   * [Overriding a failed enrollment hook](using/managing-devices.md#overriding-a-failed-enrollment-hook)
   * [Viewing the Device Inventory and Device Details](using/managing-devices.md#viewing-the-device-inventory-and-device-details)
@@ -85,6 +86,7 @@ Welcome to the Flight Control user documentation.
   * [Selecting Devices into a Fleet](using/managing-fleets.md#selecting-devices-into-a-fleet)
   * [Defining Device Templates](using/managing-fleets.md#defining-device-templates)
   * [Mixed image-mode and package-mode fleets](using/managing-fleets.md#mixed-image-mode-and-package-mode-fleets)
+  * [Rolling back OS-mode guards](using/rolling-back-os-mode-guards.md)
   * [Defining Rollout Policies](using/managing-fleets.md#defining-rollout-policies)
 * **[Managing dynamic label mappings](using/managing-dynamic-mappings.md)** - How to promote reported device values into labels and configure initial mappings for deployments.
 * **[Auto-syncing External Dependencies](using/auto-syncing-dependencies.md)** - How Flight Control automatically detects and applies upstream changes to device configurations.

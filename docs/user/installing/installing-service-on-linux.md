@@ -99,6 +99,30 @@ Start all services
 sudo systemctl start flightctl.target
 ```
 
+### Updating container images
+
+Flight Control Quadlet units use Podman's `newer` pull policy. When a service
+starts, Podman compares the local image with the registry image and pulls the
+registry image when its digest is newer. If the registry is unavailable but a
+local image exists, Podman continues with the local image.
+
+To check for updated images and restart the services with the newer images:
+
+```bash
+sudo systemctl restart flightctl.target
+```
+
+If the observability stack is enabled, restart it separately:
+
+```bash
+sudo systemctl restart flightctl-observability.target
+```
+
+Use the same procedure after installing a newer `flightctl-services` RPM. The
+RPM updates the image references for release-managed image tags; the pull
+policy also handles registries that publish a newer digest under an existing
+tag.
+
 Enable automatic restarts on reboot
 
 ```bash

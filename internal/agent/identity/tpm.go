@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
@@ -38,6 +39,7 @@ type tpmProvider struct {
 	config          *agent_config.Config
 	log             *log.PrefixLogger
 	deviceName      string
+	certMu          sync.RWMutex
 	certificateData []byte
 	clientCertPath  string
 	clientCSRPath   string
@@ -106,7 +108,7 @@ func (t *tpmProvider) Initialize(ctx context.Context) error {
 		if err != nil {
 			t.log.Errorf("Failed to load certificate from disk: %v", err)
 		} else {
-			t.certificateData = certData
+			t.setCertificateData(certData)
 			t.log.Infof("Loaded existing certificate from %s", t.clientCertPath)
 		}
 	}
@@ -281,6 +283,10 @@ func (t *tpmProvider) createGRPCConnection(config *base_client.Config, clientCer
 	if err != nil {
 		return nil, err
 	}
+	return t.dialGRPC(config, tlsConfig)
+}
+
+func (t *tpmProvider) dialGRPC(config *base_client.Config, tlsConfig *tls.Config) (*grpc.ClientConn, error) {
 
 	// Clean up the endpoint for gRPC
 	grpcEndpoint := config.Service.Server
@@ -332,7 +338,7 @@ func (t *tpmProvider) StoreCertificate(certPEM []byte) error {
 	if err := t.rw.WriteFile(t.clientCertPath, certPEM, 0600); err != nil {
 		return fmt.Errorf("failed to write certificate to disk: %w", err)
 	}
-	t.certificateData = certPEM
+	t.setCertificateData(certPEM)
 	return nil
 }
 
@@ -342,7 +348,7 @@ func (t *tpmProvider) HasCertificate() bool {
 
 func (t *tpmProvider) GetCertificate() ([]byte, error) {
 	// Prefer in-memory cert if present (Initialize/StoreCertificate already loads it).
-	pemBytes := t.certificateData
+	pemBytes := t.getCertificateData()
 
 	// Fallback to disk if not in memory.
 	if len(pemBytes) == 0 {
@@ -373,16 +379,29 @@ func (t *tpmProvider) GetCertificate() ([]byte, error) {
 	return pemBytes, nil
 }
 
+func (t *tpmProvider) getCertificateData() []byte {
+	t.certMu.RLock()
+	defer t.certMu.RUnlock()
+	return t.certificateData
+}
+
+func (t *tpmProvider) setCertificateData(data []byte) {
+	t.certMu.Lock()
+	defer t.certMu.Unlock()
+	t.certificateData = data
+}
+
 func (t *tpmProvider) createCertificate() (*tls.Certificate, error) {
 	if t.client == nil {
 		return nil, fmt.Errorf("TPM client not initialized")
 	}
-	if t.certificateData == nil {
+	certificateData := t.getCertificateData()
+	if certificateData == nil {
 		return nil, fmt.Errorf("no certificate data available for TPM authentication - device needs enrollment")
 	}
 	signer := t.client.GetSigner()
 	// parse the certificate from PEM block
-	certBlock, _ := pem.Decode(t.certificateData)
+	certBlock, _ := pem.Decode(certificateData)
 	if certBlock == nil {
 		return nil, fmt.Errorf("failed to decode certificate PEM")
 	}
@@ -478,6 +497,31 @@ func (t *tpmProvider) CreateGRPCClient(config *base_client.Config) (grpc_v1.Rout
 	return grpc_v1.NewRouterServiceClient(conn), nil
 }
 
+// CreateDeviceLogsClient returns a client that asks for the current management
+// certificate on every handshake, so a renewed certificate is used by the next
+// connection without rebuilding the client.
+func (t *tpmProvider) CreateDeviceLogsClient(config *base_client.Config) (grpc_v1.DeviceLogsServiceClient, error) {
+	if _, err := t.createCertificate(); err != nil {
+		return nil, err
+	}
+	configCopy, err := normalizeManagementConfig(config)
+	if err != nil {
+		return nil, fmt.Errorf("normalizing config: %w", err)
+	}
+	tlsConfig, err := t.createTLSConfig(configCopy)
+	if err != nil {
+		return nil, err
+	}
+	tlsConfig.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		return t.createCertificate()
+	}
+	conn, err := t.dialGRPC(configCopy, tlsConfig)
+	if err != nil {
+		return nil, fmt.Errorf("creating gRPC client: %w", err)
+	}
+	return grpc_v1.NewDeviceLogsServiceClient(conn), nil
+}
+
 func (t *tpmProvider) CreateEnrollmentGRPCClient(config *base_client.Config) (grpc_v1.EnrollmentClient, io.Closer, error) {
 	conn, err := t.dialManagementGRPC(config)
 	if err != nil {
@@ -508,7 +552,7 @@ func (t *tpmProvider) WipeCredentials() error {
 	var errs []error
 
 	// clear certificate data from memory
-	t.certificateData = nil
+	t.setCertificateData(nil)
 
 	if t.clientCertPath != "" {
 		t.log.Infof("Wiping certificate file %s", t.clientCertPath)
@@ -537,7 +581,7 @@ func (t *tpmProvider) WipeCredentials() error {
 }
 
 func (t *tpmProvider) WipeCertificateOnly() error {
-	t.certificateData = nil
+	t.setCertificateData(nil)
 	if t.clientCertPath == "" {
 		return fmt.Errorf("client certificate path is not set")
 	}

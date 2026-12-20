@@ -205,10 +205,9 @@ func (m *ReadinessManager) CheckAdmission(ctx context.Context, target *api.Firmw
 	reason := readiness.Reason
 	if readiness.State == ReadinessSupported {
 		reason = "FirmwareLifecycleUnavailable"
-		if target != nil && (target.Profile != *readiness.Support.Profile ||
-			!slices.ContainsFunc(readiness.Support.Updaters, func(updater api.FirmwareSupportedUpdater) bool {
-				return updater.Name == target.Updater.Name && updater.Version == target.Updater.Version
-			})) {
+		if target != nil && !slices.ContainsFunc(readiness.Support.Updaters, func(updater api.FirmwareSupportedUpdater) bool {
+			return updater.Name == target.Updater.Name && updater.Version == target.Updater.Version
+		}) {
 			reason = "UnqualifiedFirmwareTarget"
 		}
 	}

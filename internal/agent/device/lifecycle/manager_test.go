@@ -325,22 +325,20 @@ func TestLifecycleManager_Initialize_NoBannerOnEnrollmentFailure(t *testing.T) {
 
 func TestLifecycleManager_enrollmentRequest_capabilities(t *testing.T) {
 	tests := []struct {
-		name             string
-		osMode           v1beta1.OsModeType
-		deltaEligible    bool
-		expectedEligible bool
+		name                   string
+		osMode                 v1beta1.OsModeType
+		deltaEligible          bool
+		oneTimeWindowsEligible *bool
 	}{
 		{
-			name:             "When osMode is image and delta eligible it should set spec.osMode and systemInfo",
-			osMode:           v1beta1.OsModeImage,
-			deltaEligible:    true,
-			expectedEligible: true,
+			name:                   "When system info was collected it should preserve eligibility for one-time windows and report capabilities",
+			osMode:                 v1beta1.OsModeImage,
+			deltaEligible:          true,
+			oneTimeWindowsEligible: new(true),
 		},
 		{
-			name:             "When osMode is package it should include osMode and deltaEligible false",
-			osMode:           v1beta1.OsModePackage,
-			deltaEligible:    false,
-			expectedEligible: false,
+			name:   "When system info is empty it should report capabilities",
+			osMode: v1beta1.OsModePackage,
 		},
 	}
 
@@ -379,19 +377,22 @@ func TestLifecycleManager_enrollmentRequest_capabilities(t *testing.T) {
 				}).Return(nil, nil)
 
 			ctx := context.Background()
-			err := manager.enrollmentRequest(ctx, &v1beta1.DeviceStatus{}, nil)
+			deviceStatus := &v1beta1.DeviceStatus{
+				SystemInfo: v1beta1.DeviceSystemInfo{OneTimeWindowsEligible: tt.oneTimeWindowsEligible},
+			}
+			err := manager.enrollmentRequest(ctx, deviceStatus, nil)
 
 			require.NoError(t, err)
 			require.NotNil(t, capturedReq.Spec.OsMode)
 			require.Equal(t, tt.osMode, *capturedReq.Spec.OsMode)
 			require.NotNil(t, capturedReq.Spec.DeviceStatus)
 			require.Nil(t, capturedReq.Spec.DeviceStatus.Capabilities)
-			require.NotNil(t, capturedReq.Spec.DeviceStatus.SystemInfo.DeltaEligible)
-			require.Equal(t, tt.expectedEligible, *capturedReq.Spec.DeviceStatus.SystemInfo.DeltaEligible)
-			require.NotNil(t, capturedReq.Spec.DeviceStatus.SystemInfo.BootcVersion)
-			require.Equal(t, "bootc 1.15.0", *capturedReq.Spec.DeviceStatus.SystemInfo.BootcVersion)
-			require.NotNil(t, capturedReq.Spec.DeviceStatus.SystemInfo.OciDeltaVersion)
-			require.Equal(t, "oci-delta 0.2.1", *capturedReq.Spec.DeviceStatus.SystemInfo.OciDeltaVersion)
+			systemInfo := capturedReq.Spec.DeviceStatus.SystemInfo
+			require.Equal(t, new(tt.deltaEligible), systemInfo.DeltaEligible)
+			require.Equal(t, new("bootc 1.15.0"), systemInfo.BootcVersion)
+			require.Equal(t, new("oci-delta 0.2.1"), systemInfo.OciDeltaVersion)
+			require.Equal(t, tt.oneTimeWindowsEligible, systemInfo.OneTimeWindowsEligible)
+			require.Equal(t, new(true), systemInfo.ConfigResourcesSupported)
 		})
 	}
 }

@@ -56,6 +56,11 @@ func (s *completionEventServiceStub) CreateEvent(_ context.Context, _ uuid.UUID,
 	s.created = append(s.created, event)
 }
 
+func (s *completionEventServiceStub) CreateEventWithRetry(ctx context.Context, orgID uuid.UUID, event *domain.Event) error {
+	s.CreateEvent(ctx, orgID, event)
+	return nil
+}
+
 func (*completionEventServiceStub) HandleGenericResourceDeletedEvents(context.Context, domain.ResourceKind, uuid.UUID, string, interface{}, interface{}, bool, error) {
 }
 

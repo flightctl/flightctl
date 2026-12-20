@@ -480,6 +480,10 @@ func TestStaticAuthZ_GetUserPermissions(t *testing.T) {
 					Operations: []string{"update"},
 				},
 				{
+					Resource:   "devices/logs",
+					Operations: []string{"get"},
+				},
+				{
 					Resource:   "enrollmenthookpolicies",
 					Operations: []string{"create", "delete", "get", "list", "patch", "update"},
 				},
@@ -562,6 +566,10 @@ func TestStaticAuthZ_GetUserPermissions(t *testing.T) {
 					Operations: []string{}, // Explicitly denied - ManualOverride requires operator or admin role
 				},
 				{
+					Resource:   "devices/logs",
+					Operations: []string{"get"}, // Named explicitly so the grant survives a narrowing of the wildcard
+				},
+				{
 					Resource:   "imageexports/download",
 					Operations: []string{}, // Explicitly denied
 				},
@@ -624,6 +632,10 @@ func TestStaticAuthZ_GetUserPermissions(t *testing.T) {
 				{
 					Resource:   "devices/enrollmenthooks/override",
 					Operations: []string{}, // Explicitly denied by viewer, installer does not grant it
+				},
+				{
+					Resource:   "devices/logs",
+					Operations: []string{"get"},
 				},
 				{
 					Resource:   "enrollmentrequests",

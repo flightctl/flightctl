@@ -8,7 +8,6 @@ import (
 	"text/tabwriter"
 	"time"
 
-	semver "github.com/coreos/go-semver/semver"
 	"github.com/dustin/go-humanize"
 	apiv1alpha1 "github.com/flightctl/flightctl/api/core/v1alpha1"
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
@@ -331,10 +330,7 @@ func deviceUpdateStage(status *api.DeviceStatus) string {
 		case "RollingBack":
 			return "Rolling back"
 		case "Rebooting":
-			version, err := semver.NewVersion(strings.TrimPrefix(status.SystemInfo.AgentVersion, "v"))
-			if err == nil && version.PreRelease == "" && (version.Major > 1 || version.Major == 1 && version.Minor >= 5) {
-				return "Rebooting"
-			}
+			return "Rebooting"
 		}
 		break
 	}
@@ -557,6 +553,9 @@ func (f *TableFormatter) printCSRTable(w *tabwriter.Writer, csrs ...api.Certific
 		}
 		if csr.Status != nil && csr.Status.Certificate != nil {
 			condition += ",Issued"
+		}
+		if csr.Status != nil && csr.Status.Revocation != nil {
+			condition += ",Revoked"
 		}
 
 		f.printTableRowLn(w,

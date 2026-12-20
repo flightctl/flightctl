@@ -1,0 +1,37 @@
+package agenttransportv1beta1
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	convert "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
+	"github.com/flightctl/flightctl/internal/api_server/middleware"
+	"github.com/flightctl/flightctl/internal/consts"
+	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/service/device"
+	"github.com/flightctl/flightctl/internal/util"
+	"github.com/google/uuid"
+	"github.com/samber/lo"
+	"github.com/sirupsen/logrus"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
+)
+
+func TestRenderedDeviceOnlyCarriesFirmwareIntent(t *testing.T) {
+	org := uuid.New()
+	svc := device.NewMockService(gomock.NewController(t))
+	handler := NewAgentTransportHandler(svc, nil, nil, convert.NewConverter(), nil, logrus.New())
+	svc.EXPECT().GetRenderedDevice(gomock.Any(), org, "device", domain.GetRenderedDeviceParams{}).
+		Return(&domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr("device")}, Spec: &domain.DeviceSpec{Firmware: &domain.FirmwareSpec{}}}, domain.StatusOK())
+	ctx := context.WithValue(util.WithOrganizationID(t.Context(), org), consts.IdentityCtxKey,
+		middleware.NewAgentIdentity("device", org.String(), "device", time.Now().Add(time.Hour)))
+	res := httptest.NewRecorder()
+	handler.GetRenderedDevice(res, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx), "device", api.GetRenderedDeviceParams{})
+	require.Equal(t, http.StatusOK, res.Code)
+	require.Contains(t, res.Body.String(), `"firmware"`)
+	require.NotContains(t, res.Body.String(), `"firmwareTransport"`)
+}

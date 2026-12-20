@@ -20,6 +20,7 @@ const (
 	NotificationTypeSpecUpdated     NotificationType = "spec-updated"
 	NotificationTypeFirmwarePolicy  NotificationType = "firmware-policy"
 	NotificationTypeConsole         NotificationType = "console"
+	NotificationTypeDeviceLogs      NotificationType = "device-logs"
 	NotificationTypeEnrollmentHooks NotificationType = "enrollment-hooks"
 )
 

@@ -88,12 +88,10 @@ func (f *fakeRepositoryStore) List(_ context.Context, _ uuid.UUID, _ store.ListP
 	return &domain.RepositoryList{Items: items}, nil
 }
 
-func (f *fakeRepositoryStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
-	if _, exists := f.items[name]; !exists {
-		return false, nil
-	}
+func (f *fakeRepositoryStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (*domain.Repository, error) {
+	deleted := f.items[name]
 	delete(f.items, name)
-	return true, nil
+	return deleted, nil
 }
 
 func (f *fakeRepositoryStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, resource *domain.Repository) (*domain.Repository, *domain.Repository, error) {
@@ -170,6 +168,17 @@ func newTestHandler() (*ServiceHandler, *fakeRepositoryStore, *fakeEventsService
 	repoStore := newFakeRepositoryStore()
 	evStore := &fakeEventsService{}
 	return NewServiceHandler(repoStore, evStore, logrus.New()), repoStore, evStore
+}
+
+func newHTTPRepository(name, url string) domain.Repository {
+	spec := domain.RepositorySpec{}
+	_ = spec.FromHttpRepoSpec(domain.HttpRepoSpec{Url: url, Type: domain.HttpRepoSpecTypeHttp})
+	return domain.Repository{
+		ApiVersion: "v1beta1",
+		Kind:       "Repository",
+		Metadata:   domain.ObjectMeta{Name: lo.ToPtr(name)},
+		Spec:       spec,
+	}
 }
 
 func newGitRepository(name, url string) domain.Repository {
@@ -773,4 +782,56 @@ func TestCheckRepositoryOciTagUsesSpecNamespace(t *testing.T) {
 		}
 	}
 	require.True(t, found, "expected a request path containing 'my-org/nginx', got %v", recorded)
+}
+
+func TestDeleteRepositoryWithdrawsFirmwareReferers(t *testing.T) {
+	ctx := context.Background()
+	orgId := uuid.New()
+
+	t.Run("When an HTTP Repository is deleted it should notify firmware devices and fleets", func(t *testing.T) {
+		h, store, ev := newTestHandler()
+		_, status := h.CreateRepository(ctx, orgId, newHTTPRepository("firmware-repo", "https://firmware.example/repo"))
+		require.Equal(t, statusCreatedCode, status.Code)
+
+		firmwareDevice := domain.Device{ApiVersion: "v1beta1", Kind: domain.DeviceKind, Metadata: domain.ObjectMeta{Name: lo.ToPtr("device-1")}}
+		firmwareDevice.Spec = &domain.DeviceSpec{Firmware: &domain.FirmwareSpec{}}
+		otherDevice := domain.Device{ApiVersion: "v1beta1", Kind: domain.DeviceKind, Metadata: domain.ObjectMeta{Name: lo.ToPtr("device-2")}}
+		otherDevice.Spec = &domain.DeviceSpec{}
+		store.deviceRefs["firmware-repo"] = &domain.DeviceList{Items: []domain.Device{firmwareDevice, otherDevice}}
+
+		fleet := domain.Fleet{ApiVersion: "v1beta1", Kind: domain.FleetKind, Metadata: domain.ObjectMeta{Name: lo.ToPtr("fleet-1")}}
+		fleet.Spec.Template.Spec.Firmware = &domain.FirmwareSpec{}
+		store.fleetRefs["firmware-repo"] = &domain.FleetList{Items: []domain.Fleet{fleet}}
+
+		status = h.DeleteRepository(ctx, orgId, "firmware-repo")
+		require.Equal(t, statusSuccessCode, status.Code)
+		require.Len(t, ev.deleted, 1)
+
+		got := map[string]string{}
+		for _, event := range ev.created {
+			if event.Reason != domain.EventReasonReferencedRepositoryUpdated {
+				continue
+			}
+			got[event.InvolvedObject.Name] = event.InvolvedObject.Kind
+		}
+		require.Equal(t, map[string]string{
+			"device-1": string(domain.DeviceKind),
+			"fleet-1":  string(domain.FleetKind),
+		}, got)
+	})
+
+	t.Run("When a non-HTTP Repository is deleted it should not look up firmware referers", func(t *testing.T) {
+		h, store, ev := newTestHandler()
+		_, status := h.CreateRepository(ctx, orgId, newGitRepository("git-repo", "https://example.com/repo.git"))
+		require.Equal(t, statusCreatedCode, status.Code)
+		device := domain.Device{ApiVersion: "v1beta1", Kind: domain.DeviceKind, Metadata: domain.ObjectMeta{Name: lo.ToPtr("device-1")}}
+		device.Spec = &domain.DeviceSpec{Firmware: &domain.FirmwareSpec{}}
+		store.deviceRefs["git-repo"] = &domain.DeviceList{Items: []domain.Device{device}}
+
+		status = h.DeleteRepository(ctx, orgId, "git-repo")
+		require.Equal(t, statusSuccessCode, status.Code)
+		for _, event := range ev.created {
+			require.NotEqual(t, domain.EventReasonReferencedRepositoryUpdated, event.Reason)
+		}
+	})
 }

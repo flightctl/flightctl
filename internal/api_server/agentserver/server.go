@@ -21,6 +21,7 @@ import (
 	"github.com/flightctl/flightctl/internal/crypto"
 	"github.com/flightctl/flightctl/internal/healthchecker"
 	"github.com/flightctl/flightctl/internal/kvstore"
+	"github.com/flightctl/flightctl/internal/logsession"
 	"github.com/flightctl/flightctl/internal/rendered"
 	"github.com/flightctl/flightctl/internal/service"
 	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
@@ -31,6 +32,7 @@ import (
 	"github.com/flightctl/flightctl/internal/service/events"
 	labelsyncmappingservice "github.com/flightctl/flightctl/internal/service/labelsyncmapping"
 	organizationservice "github.com/flightctl/flightctl/internal/service/organization"
+	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
 	"github.com/flightctl/flightctl/internal/service/tpmcsr"
 	updatercatalogservice "github.com/flightctl/flightctl/internal/service/updatercatalog"
 	catalogstore "github.com/flightctl/flightctl/internal/store/catalog"
@@ -43,6 +45,7 @@ import (
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
 	labelsyncmappingstore "github.com/flightctl/flightctl/internal/store/labelsyncmapping"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
+	repositorystore "github.com/flightctl/flightctl/internal/store/repository"
 	agenttransportv1beta1 "github.com/flightctl/flightctl/internal/transport/agent/v1beta1"
 	"github.com/flightctl/flightctl/internal/worker_client"
 	"github.com/flightctl/flightctl/pkg/queues"
@@ -149,8 +152,13 @@ func (s *AgentServer) init(ctx context.Context) error {
 		return fmt.Errorf("initialize firmware policy notifications: %w", err)
 	}
 
+	repositorySvc := repositoryservice.WrapWithTracing(
+		repositoryservice.NewServiceHandler(
+			repositorystore.NewRepositoryStore(s.db, s.log.WithField("pkg", "repository-store")), eventsSvc, s.log))
 	s.deviceSvc = deviceservice.WrapWithTracing(
-		deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventsSvc, s.kvStore, s.cfg.Service.AgentEndpointAddress, s.log, deviceservice.WithApprovedDescriptorProvider(updaterProvider), deviceservice.WithFirmwarePolicy(updaterProvider, s.policyHub, 0)))
+		deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventsSvc, s.kvStore, s.cfg.Service.AgentEndpointAddress, s.log,
+			deviceservice.WithApprovedDescriptorProvider(updaterProvider), deviceservice.WithFirmwarePolicy(updaterProvider, s.policyHub, 0),
+			deviceservice.WithRepositoryService(repositorySvc), deviceservice.WithFirmwareAcquisition(s.cfg.FirmwareAcquisition)))
 	healthchecker.HealthChecks.Initialize(ctx, s.deviceSvc, s.log)
 	ehPolicyStore := enrollmenthookpolicystore.NewStore(s.db, s.log.WithField("pkg", "enrollmenthookpolicy-store"))
 	ehPolicySvc := enrollmenthookpolicyservice.WrapWithTracing(
@@ -231,6 +239,15 @@ func (s *AgentServer) Stop() {
 
 func (s *AgentServer) GetGRPCServer() *AgentGrpcServer {
 	return s.agentGrpcServer
+}
+
+// LogSessions returns the registry of pending device log sessions this
+// process is waiting on, or nil when the agent gRPC server was not built.
+func (s *AgentServer) LogSessions() *logsession.Registry {
+	if s.agentGrpcServer == nil {
+		return nil
+	}
+	return s.agentGrpcServer.LogSessions()
 }
 
 func (s *AgentServer) Run(ctx context.Context) error {

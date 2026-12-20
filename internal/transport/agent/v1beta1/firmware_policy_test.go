@@ -42,7 +42,10 @@ func TestFirmwarePolicyAuthentication(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			svc := device.NewMockService(ctrl)
-			handler := NewAgentTransportHandler(svc, nil, nil, convert.NewConverter(), nil, logrus.New())
+			var logOutput strings.Builder
+			logger := logrus.New()
+			logger.SetOutput(&logOutput)
+			handler := NewAgentTransportHandler(svc, nil, nil, convert.NewConverter(), nil, logger)
 			ctx := util.WithOrganizationID(context.Background(), tc.org)
 			if tc.identity != nil {
 				ctx = context.WithValue(ctx, consts.IdentityCtxKey, tc.identity)
@@ -57,6 +60,8 @@ func TestFirmwarePolicyAuthentication(t *testing.T) {
 				}
 				require.Equal(t, tc.status, w.Code)
 			}
+			require.Contains(t, logOutput.String(), "Rejected agent request")
+			require.NotContains(t, logOutput.String(), "credential-canary")
 		})
 	}
 }

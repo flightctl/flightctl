@@ -51,7 +51,8 @@ func (d DeviceStatusType) Validate() error {
 // DeviceListParams extends store.ListParams with device-specific filter options.
 type DeviceListParams struct {
 	store.ListParams
-	CveID *string // Filter devices by CVE ID (join vulnerability_findings; selectors use devices.*)
+	CveID        *string // Filter devices by CVE ID (join vulnerability_findings; selectors use devices.*)
+	UpdateStages []string
 }
 
 type Store interface {
@@ -78,7 +79,9 @@ type Store interface {
 	// replacing the device's desired state or agent-owned status.
 	ReplaceServiceOwnedStatus(ctx context.Context, orgId uuid.UUID, device *domain.Device) (updated *domain.Device, before *domain.Device, err error)
 	// UpdateAnnotations merges annotations (and applies deleteKeys) via Mutate.
-	UpdateAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string) error
+	// Pass WithAnnotationMerge when the annotations to write depend on what is
+	// already stored.
+	UpdateAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string, opts ...UpdateAnnotationsOption) error
 	GetLabelSnapshot(ctx context.Context, orgId uuid.UUID, name string) (domain.DeviceLabelSnapshot, error)
 	GetLabelSyncMappingIDsByKeys(ctx context.Context, orgId uuid.UUID, labelKeys []string) (map[string][]uuid.UUID, error)
 	ApplyLabels(ctx context.Context, orgId uuid.UUID, name string, snapshot domain.DeviceLabelSnapshot, desired map[string]domain.DesiredDeviceLabel, condition *domain.Condition) (domain.DeviceLabelApplyResult, error)
@@ -337,6 +340,16 @@ func WithManagedLabelMapReplacement(explicitRemovalPaths []string) MutateOption 
 // nil (for tests/fakes).
 func StatusMergeOf(opts ...UpdateStatusOption) StatusMergeFunc {
 	cfg := &updateStatusConfig{}
+	for _, opt := range opts {
+		opt(cfg)
+	}
+	return cfg.merge
+}
+
+// AnnotationMergeOf returns the merge that opts configure for
+// UpdateAnnotations, or nil (for tests/fakes).
+func AnnotationMergeOf(opts ...UpdateAnnotationsOption) AnnotationMergeFunc {
+	cfg := &updateAnnotationsConfig{}
 	for _, opt := range opts {
 		opt(cfg)
 	}
@@ -1107,13 +1120,53 @@ func (s *DeviceStore) ReplaceServiceOwnedStatus(ctx context.Context, orgId uuid.
 	return updated, before, err
 }
 
+// UpdateAnnotationsOption configures UpdateAnnotations.
+type UpdateAnnotationsOption func(*updateAnnotationsConfig)
+
+type updateAnnotationsConfig struct {
+	merge AnnotationMergeFunc
+}
+
+// AnnotationMergeFunc returns the annotations to merge and the keys to delete,
+// given the device as currently stored. It must not modify current.
+type AnnotationMergeFunc func(current *domain.Device) (map[string]string, []string, error)
+
+// WithAnnotationMerge makes UpdateAnnotations merge what merge derives from the
+// device loaded for each attempt, instead of the given maps. merge runs again
+// after a concurrent write forces a retry, so an annotation whose new value is
+// a function of its stored value is always computed from the value the write
+// is actually applied to. An error from merge ends UpdateAnnotations without
+// writing anything.
+func WithAnnotationMerge(merge AnnotationMergeFunc) UpdateAnnotationsOption {
+	return func(cfg *updateAnnotationsConfig) { cfg.merge = merge }
+}
+
+// annotationsToWrite resolves one attempt's merge inputs against the device
+// that attempt loaded, and returns the annotations to store.
+func annotationsToWrite(current *domain.Device, annotations map[string]string, deleteKeys []string, merge AnnotationMergeFunc) (map[string]string, error) {
+	if merge != nil {
+		var err error
+		if annotations, deleteKeys, err = merge(current); err != nil {
+			return nil, err
+		}
+	}
+	return store.MergeAnnotations(current.Metadata.Annotations, annotations, deleteKeys), nil
+}
+
 // UpdateAnnotations merges annotations via Mutate.
-func (s *DeviceStore) UpdateAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string) error {
+func (s *DeviceStore) UpdateAnnotations(ctx context.Context, orgId uuid.UUID, name string, annotations map[string]string, deleteKeys []string, opts ...UpdateAnnotationsOption) error {
+	cfg := updateAnnotationsConfig{}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 	_, _, _, err := s.Mutate(ctx, orgId, name, nil, func(m *DeviceMutation) error {
 		if err := m.RequireExisting(); err != nil {
 			return err
 		}
-		merged := store.MergeAnnotations(m.Device.Metadata.Annotations, annotations, deleteKeys)
+		merged, err := annotationsToWrite(m.Device, annotations, deleteKeys, cfg.merge)
+		if err != nil {
+			return err
+		}
 		m.Device.Metadata.Annotations = &merged
 		return nil
 	})
@@ -1384,6 +1437,23 @@ func (s *DeviceStore) List(ctx context.Context, orgId uuid.UUID, listParams Devi
 	// Device model has a spec column
 	baseQuery = baseQuery.Where("spec IS NOT NULL")
 
+	if len(listParams.UpdateStages) > 0 {
+		predicates := make([]string, 0, len(listParams.UpdateStages))
+		args := []any{"Updating"}
+		for _, stage := range listParams.UpdateStages {
+			predicate, predicateArgs, err := updateStagePredicate(stage)
+			if err != nil {
+				return nil, err
+			}
+			predicates = append(predicates, predicate)
+			args = append(args, predicateArgs...)
+		}
+		baseQuery = baseQuery.Where("devices.status->'updated'->>'status' = ? AND ("+strings.Join(predicates, " OR ")+")", args...)
+		baseQuery = baseQuery.Where(`EXISTS (SELECT 1 FROM device_timestamps dt
+			WHERE dt.org_id = devices.org_id AND dt.name = devices.name AND dt.last_seen >= ?)`,
+			time.Now().UTC().Add(-domain.DeviceDisconnectedTimeout))
+	}
+
 	// Create query for fetching with pagination
 	query := baseQuery.Session(&gorm.Session{})
 	if listParams.Limit > 0 {
@@ -1443,6 +1513,53 @@ func (s *DeviceStore) applyCveFilter(query *gorm.DB, cveID string) *gorm.DB {
 	return query.Joins(
 		"JOIN vulnerability_findings ON devices.status->'os'->>'imageDigest' = vulnerability_findings.image_digest",
 	).Where("vulnerability_findings.cve_id = ?", strings.ToUpper(cveID))
+}
+
+const activeUpdatingConditionCountSQL = `(SELECT COUNT(*) FROM jsonb_array_elements(
+	CASE WHEN jsonb_typeof(devices.status->'conditions') = 'array' THEN devices.status->'conditions' ELSE '[]'::jsonb END
+	) AS active(condition) WHERE active.condition->>'type' = 'Updating' AND active.condition->>'status' = 'True')`
+
+func updateStagePredicate(stage string) (string, []any, error) {
+	if stage == "Unavailable" {
+		known := []string{"Downloading", "Staged", "Applying", "Rebooting", "RollingBack"}
+		predicates := make([]string, 0, len(known))
+		var args []any
+		for _, value := range known {
+			predicate, stageArgs, err := updateStageReasonPredicate(value)
+			if err != nil {
+				return "", nil, err
+			}
+			predicates = append(predicates, predicate)
+			args = append(args, stageArgs...)
+		}
+		return "(" + activeUpdatingConditionCountSQL + " <> 1 OR NOT (" + strings.Join(predicates, " OR ") + "))", args, nil
+	}
+	predicate, args, err := updateStageReasonPredicate(stage)
+	if err != nil {
+		return "", nil, err
+	}
+	return "(" + activeUpdatingConditionCountSQL + " = 1 AND " + predicate + ")", args, nil
+}
+
+func updateStageReasonPredicate(stage string) (string, []any, error) {
+	var reason string
+	switch stage {
+	case "Downloading":
+		reason = "Preparing"
+	case "Staged":
+		reason = "ReadyToUpdate"
+	case "Applying":
+		reason = "ApplyingUpdate"
+	case "Rebooting":
+		reason = "Rebooting"
+	case "RollingBack":
+		reason = "RollingBack"
+	default:
+		return "", nil, fmt.Errorf("unsupported update stage %q", stage)
+	}
+	condition := fmt.Sprintf(`{"conditions":[{"type":"Updating","status":"True","reason":"%s"}]}`, reason)
+	predicate := "devices.status @> ?::jsonb"
+	return "(" + predicate + ")", []any{condition}, nil
 }
 
 func (s *DeviceStore) ListConnectivityChanged(ctx context.Context, orgId uuid.UUID, listParams store.ListParams, cutoffTime time.Time) (*domain.DeviceList, error) {

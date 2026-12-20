@@ -26,7 +26,7 @@ The following table lists the fields supported for filtering for each resource k
 |---------------------------------|-----------------------------------------------------|
 | **Catalog Item**                | `metadata.name`<br/>`metadata.catalog`<br/>`spec.category`<br/>`spec.type`<br/>`fleet` (only `in`) |
 | **Certificate Signing Request** | `enrollmentCredential`<br/>`status.certificate`     |
-| **Device**                      | `status.summary.status`<br/>`status.applicationsSummary.status`<br/>`status.updated.status`<br/>`status.systemInfo.osMode`<br/>`status.capabilities.osMode` (deprecated)<br/>`lastSeen`<br/>`status.lifecycle.status`<br/>`enrollmentCertificateName`<br/>`status.enrollmentCredential.revoked`<br/>`status.enrollmentCredential.override` |
+| **Device**                      | `status.summary.status`<br/>`status.applicationsSummary.status`<br/>`status.updated.status`<br/>`status.updateStage` (query only)<br/>`status.systemInfo.osMode`<br/>`status.capabilities.osMode` (deprecated)<br/>`lastSeen`<br/>`status.lifecycle.status`<br/>`enrollmentCertificateName`<br/>`status.enrollmentCredential.revoked`<br/>`status.enrollmentCredential.override` |
 | **Enrollment Request**          | `status.approval.approved`<br/>`status.certificate`<br/>`status.enrollmentCertificateName` |
 | **Enrollment Approval Policy**  | `spec.certificateName`                              |
 | **Fleet**                       | `spec.template.spec.os.image`                       |
@@ -54,6 +54,27 @@ For Enrollment Approval Policies, use `spec.certificateName` to select policies 
 
 ```bash
 flightctl get enrollmentapprovalpolicies --field-selector 'spec.certificateName=my-credential'
+```
+
+For updating devices, use `status.updateStage=<value>` to select an active
+stage. The allowed values are `Downloading` (preparing the update), `Staged`
+(ready to apply), `Applying`, `Rebooting`, `RollingBack`, and `Unavailable`
+(updating, but no supported stage can be confirmed). Use `in` to select any of
+several stages. The filter runs before pagination and does not add a stage
+field to device responses.
+Devices disconnected beyond the timeout are excluded from stage results, even
+if their last reported status and condition match the requested stage.
+
+`Rebooting` selects devices whose active `Updating` condition reports
+`Reason=Rebooting`, including agents running a 1.5 release candidate.
+The selector does not depend on the agent version. Older agents can report this
+reason during a rollback reboot, so `Rebooting` does not identify the reboot
+direction. To include every updating device, including those without an
+available stage, use `status.updated.status=Updating`.
+
+```bash
+flightctl get devices --field-selector 'status.updateStage=Staged'
+flightctl get devices --field-selector 'status.updateStage in (Staged,Unavailable)'
 ```
 
 For catalog items, use `fleet in (fleet-a,fleet-b)` on `GET /api/v1/catalogitems` to list items referenced by either fleet. The filter includes OS images, application images, and application volume images. You can specify up to 100 fleet names, each at most 253 characters long.

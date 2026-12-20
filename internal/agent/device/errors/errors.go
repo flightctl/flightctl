@@ -135,6 +135,21 @@ var (
 	ErrFirmwareAdmissionHeld  = errors.New("firmware admission held")
 	ErrInvalidPolicyType      = errors.New("invalid policy type")
 
+	// log retrieval. Each value is a distinct device-side outcome the caller
+	// reports verbatim; none may be collapsed into a short page returned as a
+	// success. ErrNotFound is reused for a source that is absent, and is
+	// deliberately distinct from ErrLogSourceNotPermitted so a caller can tell
+	// "may not read" from "happens to be empty".
+	ErrLogInvalidParameters    = errors.New("invalid log retrieval parameters")
+	ErrLogBootUnavailable      = errors.New("requested boot is not present in the journal")
+	ErrLogScanIncomplete       = errors.New("log scan budget exhausted before the requested page was assembled")
+	ErrLogBufferExceeded       = errors.New("log working buffer exceeded")
+	ErrLogSourceNotPermitted   = errors.New("log source is outside the permitted root")
+	ErrLogSourceNotRegularFile = errors.New("log source is not a regular file")
+	ErrLogSourceNotTextEncoded = errors.New("log source is not text-encoded")
+	ErrLogSourceNotReadable    = errors.New("log source could not be read")
+	ErrLogCursorLost           = errors.New("journal resume position is missing or was refused")
+
 	// prefetch
 	ErrPrefetchNotReady     = errors.New("oci prefetch not ready")
 	ErrOCICollectorNotReady = errors.New("oci target collector not ready")

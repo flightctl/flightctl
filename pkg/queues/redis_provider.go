@@ -141,6 +141,8 @@ func NewRedisProvider(ctx context.Context, log logrus.FieldLogger, processID str
 		ReadTimeout:     10 * time.Second,
 		WriteTimeout:    10 * time.Second,
 		DialTimeout:     5 * time.Second,
+		// Apply caller deadlines to Redis socket I/O.
+		ContextTimeoutEnabled: true,
 	})
 
 	// Enable tracing instrumentation.

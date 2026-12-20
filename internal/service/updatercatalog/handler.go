@@ -10,8 +10,9 @@ import (
 	"os"
 	"slices"
 
+	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/instrumentation/tracing"
-	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	"github.com/flightctl/flightctl/internal/store/model"
 	catalogstore "github.com/flightctl/flightctl/internal/store/updatercatalog"
 	"gorm.io/gorm"
@@ -129,7 +130,7 @@ func (s *Service) Snapshot(ctx context.Context) (PolicySnapshot, error) {
 		return PolicySnapshot{}, unavailable(err)
 	}
 	if snapshot.Revision == 0 {
-		return PolicySnapshot{}, common.ErrApprovedDescriptorsUnavailable
+		return PolicySnapshot{}, firmware.ErrApprovedDescriptorsUnavailable
 	}
 	return projectSnapshot(snapshot)
 }
@@ -165,7 +166,7 @@ func decodeBinding(record model.UpdaterRelease) (ReleaseBinding, error) {
 	return binding, nil
 }
 
-func (s *Service) LookupRelease(ctx context.Context, name, version string) (*common.ApprovedDescriptor, error) {
+func (s *Service) LookupRelease(ctx context.Context, name, version string) (*firmware.ApprovedDescriptor, error) {
 	ctx, span := tracing.StartSpan(ctx, "flightctl/service/updatercatalog", "LookupRelease")
 	defer span.End()
 	result, err := s.store.LookupRelease(ctx, name, version)
@@ -187,7 +188,7 @@ func (s *Service) LookupRelease(ctx context.Context, name, version string) (*com
 	return descriptor, nil
 }
 
-func (s *Service) LookupSchemaByDigest(ctx context.Context, updater, schemaDigest string) (*common.RetainedSchemaEvidence, error) {
+func (s *Service) LookupSchemaByDigest(ctx context.Context, updater, schemaDigest string) (*firmware.RetainedSchemaEvidence, error) {
 	ctx, span := tracing.StartSpan(ctx, "flightctl/service/updatercatalog", "LookupSchemaByDigest")
 	defer span.End()
 	record, err := s.store.LookupSchemaByDigest(ctx, updater, schemaDigest)
@@ -197,23 +198,31 @@ func (s *Service) LookupSchemaByDigest(ctx context.Context, updater, schemaDiges
 	if record == nil {
 		return nil, nil
 	}
-	return &common.RetainedSchemaEvidence{SchemaDigest: record.Digest, ObservationSchema: bytes.Clone(record.ObservationSchema), BudgetKeySet: slices.Clone(record.BudgetKeys)}, nil
+	return &firmware.RetainedSchemaEvidence{SchemaDigest: record.Digest, ObservationSchema: bytes.Clone(record.ObservationSchema), BudgetKeySet: slices.Clone(record.BudgetKeys)}, nil
 }
 
-func (r ReleaseBinding) Descriptor() (*common.ApprovedDescriptor, error) {
+func (r ReleaseBinding) Descriptor() (*firmware.ApprovedDescriptor, error) {
 	data, err := canonicalJSON(r)
 	if err != nil {
 		return nil, err
 	}
-	descriptor := &common.ApprovedDescriptor{Name: r.Name, Version: r.Version, BuildDigest: r.PackageDigest, SchemaDigest: r.Schemas.Config.Digest, ConfigSchema: json.RawMessage(r.Schemas.Config.Bytes), ObservationSchemaDigest: r.Schemas.Observation.Digest, ObservationSchema: json.RawMessage(r.Schemas.Observation.Bytes), BudgetKeySet: slices.Clone(r.BudgetKeySet), GUIDPaths: slices.Clone(r.GUIDPaths), TemplatablePaths: slices.Clone(r.TemplatablePaths), DescriptorJSON: data}
+	descriptor := &firmware.ApprovedDescriptor{Name: r.Name, Version: r.Version, BuildDigest: r.PackageDigest, SchemaDigest: r.Schemas.Config.Digest, ConfigSchema: json.RawMessage(r.Schemas.Config.Bytes), ObservationSchemaDigest: r.Schemas.Observation.Digest, ObservationSchema: json.RawMessage(r.Schemas.Observation.Bytes), BudgetKeySet: slices.Clone(r.BudgetKeySet), GUIDPaths: slices.Clone(r.GUIDPaths), TemplatablePaths: slices.Clone(r.TemplatablePaths), DescriptorJSON: data}
+	descriptor.Protocol = r.Protocol
+	descriptor.AcquisitionContinuation = r.AcquisitionContinuation
+	if r.Access != nil && r.Access.Prepare != nil {
+		descriptor.PrepareAccess = &firmwarepolicy.AccessGrant{
+			NetworkRepositories:    slices.Clone(r.Access.Prepare.NetworkRepositories),
+			CredentialRepositories: slices.Clone(r.Access.Prepare.CredentialRepositories),
+		}
+	}
 	for _, ref := range r.ReferencePaths {
-		descriptor.ReferencePaths = append(descriptor.ReferencePaths, common.FirmwareReferencePath{Path: ref.Path, Kind: ref.Kind})
+		descriptor.ReferencePaths = append(descriptor.ReferencePaths, firmware.FirmwareReferencePath{Path: ref.Path, Kind: ref.Kind})
 	}
 	return descriptor, nil
 }
 
 func unavailable(err error) error {
-	return fmt.Errorf("%w: %w", common.ErrApprovedDescriptorsUnavailable, err)
+	return fmt.Errorf("%w: %w", firmware.ErrApprovedDescriptorsUnavailable, err)
 }
 
-var _ common.ApprovedDescriptorProvider = (*Service)(nil)
+var _ firmware.ApprovedDescriptorProvider = (*Service)(nil)

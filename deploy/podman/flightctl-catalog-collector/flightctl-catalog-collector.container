@@ -23,7 +23,7 @@ StartLimitBurst=5
 [Container]
 ContainerName=flightctl-catalog-collector
 Image={{ .CatalogCollector.Image }}:{{ .CatalogCollector.Tag }}
-Pull=missing
+Pull=newer
 AddHost=%H:host-gateway
 # Configuration, credential files, and CA bundles all live under
 # /etc/flightctl/flightctl-catalog-collector on the host, and are mounted

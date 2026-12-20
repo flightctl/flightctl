@@ -41,6 +41,21 @@ func (m *MockService) EXPECT() *MockServiceMockRecorder {
 	return m.recorder
 }
 
+// CompareAndSetCheckpoint mocks base method.
+func (m *MockService) CompareAndSetCheckpoint(ctx context.Context, consumer, key string, previous, next []byte) (bool, domain.Status) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CompareAndSetCheckpoint", ctx, consumer, key, previous, next)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(domain.Status)
+	return ret0, ret1
+}
+
+// CompareAndSetCheckpoint indicates an expected call of CompareAndSetCheckpoint.
+func (mr *MockServiceMockRecorder) CompareAndSetCheckpoint(ctx, consumer, key, previous, next any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CompareAndSetCheckpoint", reflect.TypeOf((*MockService)(nil).CompareAndSetCheckpoint), ctx, consumer, key, previous, next)
+}
+
 // GetCheckpoint mocks base method.
 func (m *MockService) GetCheckpoint(ctx context.Context, consumer, key string) ([]byte, domain.Status) {
 	m.ctrl.T.Helper()
