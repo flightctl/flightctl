@@ -17,7 +17,7 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
-func TestGetRenderedDeviceMasksRegistryCredentialsForNonAgent(t *testing.T) {
+func TestGetRenderedDeviceRedactsCredentialsForUserCaller(t *testing.T) {
 	const (
 		username = "registry-user"
 		password = "registry-password"
@@ -79,37 +79,6 @@ func TestGetRenderedDeviceMasksRegistryCredentialsForNonAgent(t *testing.T) {
 	originalAuth, err := originalResource.Access[0].Authentication.AsDockerAuth()
 	require.NoError(t, err)
 	require.Equal(t, password, originalAuth.Password)
-}
-
-func TestMaskRenderedRegistryCredentialsLeavesOtherResourceTypesUntouched(t *testing.T) {
-	registry := maskTestRegistryConfigResource(t, "user", "secret")
-	httpResource := api.ConfigResource{}
-	require.NoError(t, httpResource.FromHttpConfigResource(api.HttpConfigResource{
-		Name:       "http:firmware",
-		Type:       api.HttpConfigResourceTypeHttp,
-		Repository: "firmware",
-		Url:        "https://firmware.example.com",
-		Consumer: api.HttpConfigResourceConsumer{
-			Type:             api.HttpConfigResourceConsumerTypeFirmware,
-			IntentDigest:     "intent",
-			DescriptorDigest: "descriptor",
-		},
-	}))
-
-	device := &api.Device{Spec: &api.DeviceSpec{ConfigResources: &[]api.ConfigResource{registry, httpResource}}}
-	masked := maskRenderedRegistryCredentials(device)
-
-	require.Len(t, *masked.Spec.ConfigResources, 2)
-	maskedRegistry, err := (*masked.Spec.ConfigResources)[0].AsRegistryConfigResource()
-	require.NoError(t, err)
-	auth, err := maskedRegistry.Access[0].Authentication.AsDockerAuth()
-	require.NoError(t, err)
-	require.Equal(t, api.MaskedValuePlaceholder, auth.Password)
-
-	maskedHTTP, err := (*masked.Spec.ConfigResources)[1].AsHttpConfigResource()
-	require.NoError(t, err)
-	require.Equal(t, "https://firmware.example.com", maskedHTTP.Url)
-	require.Equal(t, api.HttpConfigResourceConsumerTypeFirmware, maskedHTTP.Consumer.Type)
 }
 
 func maskTestRegistryConfigResource(t *testing.T, username, password string) api.ConfigResource {

@@ -96,6 +96,15 @@ var _ = Describe("Rendered registry credentials", func() {
 		Expect(agentAuth.Username).To(Equal(registryUsername))
 		Expect(agentAuth.Password).To(Equal(registryPassword))
 
+		// Direct service callers, such as workers and periodic tasks, keep real credentials.
+		internal, internalStatus := suite.Device.GetRenderedDevice(suite.Ctx, suite.OrgID, deviceName, api.GetRenderedDeviceParams{})
+		Expect(internalStatus.Code).To(Equal(int32(http.StatusOK)), internalStatus.Message)
+		internalBody, err := json.Marshal(internal)
+		Expect(err).NotTo(HaveOccurred())
+		internalAuth := credentialsTestRegistryAuth(internalBody)
+		Expect(internalAuth.Username).To(Equal(registryUsername))
+		Expect(internalAuth.Password).To(Equal(registryPassword))
+
 		userAgentResource := credentialsTestRegistryResource(userBody)
 		agentAuthResource := credentialsTestRegistryResource(agentBody)
 		Expect(userAgentResource.Name).To(Equal(agentAuthResource.Name))
