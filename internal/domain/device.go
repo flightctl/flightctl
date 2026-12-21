@@ -40,11 +40,19 @@ type DeviceSystemInfo = v1beta1.DeviceSystemInfo
 type CustomDeviceInfo = v1beta1.CustomDeviceInfo
 type DeviceCapabilities = v1beta1.DeviceCapabilities
 type DeviceEnrollmentHooksStatus = v1beta1.DeviceEnrollmentHooksStatus
+type EnrollmentHookOutcome = v1beta1.EnrollmentHookOutcome
+type EnrollmentHookOutcomeStatus = v1beta1.EnrollmentHookOutcomeStatus
 type DeviceEnrollmentCredentialStatus = v1beta1.DeviceEnrollmentCredentialStatus
 type DeviceEnrollmentCredentialOverride = v1beta1.DeviceEnrollmentCredentialOverride
 type DeviceEnrollmentCredentialOverrideRequest = v1beta1.DeviceEnrollmentCredentialOverrideRequest
 type EnrollmentHookSnapshot = v1beta1.EnrollmentHookSnapshot
 type EnrollmentHookSnapshotAction = v1beta1.EnrollmentHookSnapshotAction
+
+const (
+	EnrollmentHookOutcomeStatusSucceeded = v1beta1.EnrollmentHookOutcomeStatusSucceeded
+	EnrollmentHookOutcomeStatusContinued = v1beta1.EnrollmentHookOutcomeStatusContinued
+	EnrollmentHookOutcomeStatusFailed    = v1beta1.EnrollmentHookOutcomeStatusFailed
+)
 
 // ========== Spec Subtypes ==========
 

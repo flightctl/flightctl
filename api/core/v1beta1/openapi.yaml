@@ -1718,7 +1718,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Status'
         "409":
-          description: Stale or conflicting firmware report sequence
+          description: Stale status version (StaleStatusVersion) or enrollment hook transition conflict (EnrollmentHookTransitionConflict)
           content:
             application/json:
               schema:
@@ -1785,7 +1785,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Status'
         "409":
-          description: Conflict
+          description: Stale status version (StaleStatusVersion) or enrollment hook transition conflict (EnrollmentHookTransitionConflict)
           content:
             application/json:
               schema:
@@ -8515,6 +8515,15 @@ components:
         - summary
         - lifecycle
       properties:
+        agentStatusVersion:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+          description: >-
+            Monotonic agent-owned version of the device status. The agent increments it
+            for every status write, and the service rejects a write whose version is not
+            greater than the stored one. Agents that predate the field omit it.
         conditions:
           type: array
           description: Conditions represent the observations of a the current state of a device.
@@ -9977,11 +9986,6 @@ components:
         - observedAt
         - bootID
       properties:
-        reportSequence:
-          type: integer
-          format: int64
-          minimum: 1
-          description: Durable sequence for ordering firmware reports across boots. Required on full firmware status writes. Older stored statuses may omit it.
         observedBootTimeNs:
           type: integer
           format: int64
@@ -12527,6 +12531,34 @@ components:
       properties:
         snapshot:
           $ref: '#/components/schemas/EnrollmentHookSnapshot'
+        outcome:
+          $ref: '#/components/schemas/EnrollmentHookOutcome'
+    EnrollmentHookOutcome:
+      type: object
+      description: Agent-reported result of executing the enrollment hooks.
+      required:
+        - status
+        - observedAt
+      properties:
+        status:
+          type: string
+          description: Terminal outcome reported by the agent.
+          enum:
+            - Succeeded
+            - Continued
+            - Failed
+          x-enum-varnames:
+            - EnrollmentHookOutcomeStatusSucceeded
+            - EnrollmentHookOutcomeStatusContinued
+            - EnrollmentHookOutcomeStatusFailed
+        message:
+          type: string
+          description: Human-readable detail about the outcome.
+          maxLength: 250
+        observedAt:
+          type: string
+          format: date-time
+          description: Time at which the agent observed the outcome.
     DeviceEnrollmentCredentialStatus:
       type: object
       description: Server-owned enrollment credential revocation state for a device.

@@ -385,14 +385,37 @@ func KeepDBDeviceStatus(device, dbDevice *domain.Device) {
 		device.Status.Summary.Info = dbDevice.Status.Summary.Info
 	}
 
-	// Preserve server-owned enrollment hook snapshot; the agent never reports this field.
-	if dbDevice.Status.EnrollmentHooks != nil {
-		device.Status.EnrollmentHooks = dbDevice.Status.EnrollmentHooks
-	}
+	KeepDBEnrollmentStatus(device.Status, dbDevice.Status)
+}
+
+// KeepDBEnrollmentStatus merges enrollment status with the latest stored projections.
+func KeepDBEnrollmentStatus(status, stored *domain.DeviceStatus) {
+
+	// Keep the server-owned enrollment hook snapshot and merge the agent-owned
+	// outcome, so a write that omits the hooks status retains the stored one.
+	status.EnrollmentHooks = mergeEnrollmentHooksStatus(status.EnrollmentHooks, stored.EnrollmentHooks)
 
 	// Preserve the server-owned enrollment credential projection, including its
 	// absence for devices that predate the projection; the agent never reports it.
-	device.Status.EnrollmentCredential = dbDevice.Status.EnrollmentCredential
+	status.EnrollmentCredential = stored.EnrollmentCredential
+}
+
+func mergeEnrollmentHooksStatus(incoming, stored *domain.DeviceEnrollmentHooksStatus) *domain.DeviceEnrollmentHooksStatus {
+	if incoming == nil && stored == nil {
+		return nil
+	}
+	merged := &domain.DeviceEnrollmentHooksStatus{}
+	if stored != nil {
+		merged.Snapshot = stored.Snapshot
+		merged.Outcome = stored.Outcome
+	}
+	if incoming != nil && incoming.Outcome != nil {
+		merged.Outcome = incoming.Outcome
+	}
+	if merged.Snapshot == nil && merged.Outcome == nil {
+		return nil
+	}
+	return merged
 }
 
 func ComputeDeviceStatusChanges(ctx context.Context, oldDevice, newDevice *domain.Device, orgId uuid.UUID) ResourceUpdates {

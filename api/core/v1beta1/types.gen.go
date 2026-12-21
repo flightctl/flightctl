@@ -280,6 +280,13 @@ const (
 	EncodingPlain  EncodingType = "plain"
 )
 
+// Defines values for EnrollmentHookOutcomeStatus.
+const (
+	EnrollmentHookOutcomeStatusContinued EnrollmentHookOutcomeStatus = "Continued"
+	EnrollmentHookOutcomeStatusFailed    EnrollmentHookOutcomeStatus = "Failed"
+	EnrollmentHookOutcomeStatusSucceeded EnrollmentHookOutcomeStatus = "Succeeded"
+)
+
 // Defines values for EventReason.
 const (
 	EventReasonApplicationLifecycleChanged        EventReason = "ApplicationLifecycleChanged"
@@ -1609,6 +1616,9 @@ type DeviceEnrollmentCredentialStatus struct {
 
 // DeviceEnrollmentHooksStatus Enrollment hooks state for a device.
 type DeviceEnrollmentHooksStatus struct {
+	// Outcome Agent-reported result of executing the enrollment hooks.
+	Outcome *EnrollmentHookOutcome `json:"outcome,omitempty"`
+
 	// Snapshot Immutable non-secret copy of EnrollmentHookPolicy fields captured at approval time.
 	Snapshot *EnrollmentHookSnapshot `json:"snapshot,omitempty"`
 }
@@ -1906,6 +1916,9 @@ type DeviceSpec struct {
 
 // DeviceStatus DeviceStatus represents information about the status of a device. Status may trail the actual state of a device.
 type DeviceStatus struct {
+	// AgentStatusVersion Monotonic agent-owned version of the device status. The agent increments it for every status write, and the service rejects a write whose version is not greater than the stored one. Agents that predate the field omit it.
+	AgentStatusVersion *int64 `json:"agentStatusVersion,omitempty"`
+
 	// Applications List of device application statuses.
 	Applications []DeviceApplicationStatus `json:"applications"`
 
@@ -2294,6 +2307,21 @@ type EnrollmentHookHttpAction struct {
 	// Url The HTTPS URL to call.
 	Url string `json:"url"`
 }
+
+// EnrollmentHookOutcome Agent-reported result of executing the enrollment hooks.
+type EnrollmentHookOutcome struct {
+	// Message Human-readable detail about the outcome.
+	Message *string `json:"message,omitempty"`
+
+	// ObservedAt Time at which the agent observed the outcome.
+	ObservedAt time.Time `json:"observedAt"`
+
+	// Status Terminal outcome reported by the agent.
+	Status EnrollmentHookOutcomeStatus `json:"status"`
+}
+
+// EnrollmentHookOutcomeStatus Terminal outcome reported by the agent.
+type EnrollmentHookOutcomeStatus string
 
 // EnrollmentHookPolicy EnrollmentHookPolicy defines an org-scoped enrollment hook policy.
 type EnrollmentHookPolicy struct {
@@ -2892,9 +2920,6 @@ type FirmwareStatus struct {
 
 	// ObservedBootTimeNs Diagnostic monotonic nanoseconds since boot when the observation was collected.
 	ObservedBootTimeNs *int64 `json:"observedBootTimeNs,omitempty"`
-
-	// ReportSequence Durable sequence for ordering firmware reports across boots. Required on full firmware status writes. Older stored statuses may omit it.
-	ReportSequence *int64 `json:"reportSequence,omitempty"`
 
 	// Support FirmwareSupportStatus reports whether the agent can manage firmware on the device and which updater releases it can run. Agents report readiness even when no firmware is managed. Omission of support from a firmware status means eligibility is unknown.
 	Support *FirmwareSupportStatus `json:"support,omitempty"`

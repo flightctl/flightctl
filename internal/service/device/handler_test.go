@@ -859,6 +859,47 @@ func TestUpdateServerSideDeviceStatus_UnmanagedDevice(t *testing.T) {
 	require.Equal(t, 0, st.fleet.getCalls, "an unmanaged device should never trigger a Fleet() lookup")
 }
 
+func TestServiceSideDeviceStatusWrite_PreservesAgentStatusVersion(t *testing.T) {
+	version := int64(42)
+	tests := []struct {
+		name string
+		run  func(ctx context.Context, svc Service, orgId uuid.UUID, name string) error
+	}{
+		{
+			name: "When a server-side status write runs it should preserve the agent status version",
+			run: func(ctx context.Context, svc Service, orgId uuid.UUID, name string) error {
+				return svc.UpdateServerSideDeviceStatus(ctx, orgId, name)
+			},
+		},
+		{
+			name: "When a forced server-side status write runs it should preserve the agent status version",
+			run: func(ctx context.Context, svc Service, orgId uuid.UUID, name string) error {
+				return svc.ForceUpdateServerSideDeviceStatus(ctx, orgId, name)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, _, svc := newTestHandler()
+			ctx := context.Background()
+			orgId := uuid.New()
+			device := &domain.Device{
+				Metadata: domain.ObjectMeta{Name: lo.ToPtr("foo")},
+				Spec:     &domain.DeviceSpec{},
+				Status:   &domain.DeviceStatus{AgentStatusVersion: &version},
+			}
+			_, err := st.device.Create(ctx, orgId, device, nil)
+			require.NoError(t, err)
+
+			require.NoError(t, tt.run(ctx, svc, orgId, "foo"))
+
+			got, err := st.device.Get(ctx, orgId, "foo")
+			require.NoError(t, err)
+			require.Equal(t, &version, got.Status.AgentStatusVersion)
+		})
+	}
+}
+
 func TestListDevicesByServiceCondition(t *testing.T) {
 	_, _, svc := newTestHandler()
 	ctx := context.Background()
