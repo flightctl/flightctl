@@ -242,6 +242,17 @@ var _ = Describe("Multiorg RBAC E2E Tests", Label("multiorg", "e2e"), func() {
 			Expect(rejectErr).ToNot(HaveOccurred())
 			Expect(rejectResp.StatusCode()).To(Equal(http.StatusForbidden))
 
+			By("Waiting for the request to reach a stable pending state")
+			_, err = harness.WaitForEnrollmentRequestCondition(
+				erName,
+				v1beta1.ConditionTypeEnrollmentRequestAutoApprovalPending,
+				v1beta1.ConditionStatusTrue,
+				"NoMatchingPolicy",
+				deviceEnrollTimeout,
+				deviceEnrollPolling,
+			)
+			Expect(err).ToNot(HaveOccurred())
+
 			By("Rejecting the request as admin")
 			err = loginAndSetOrg(harness, users.admin.name, users.admin.password)
 			Expect(err).ToNot(HaveOccurred())
