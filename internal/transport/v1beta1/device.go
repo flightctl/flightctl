@@ -92,7 +92,62 @@ func (h *TransportHandler) GetRenderedDevice(w http.ResponseWriter, r *http.Requ
 	domainParams := h.converter.Device().GetRenderedParamsToDomain(params)
 	body, status := h.device.GetRenderedDevice(r.Context(), transport.OrgIDFromContext(r.Context()), name, domainParams)
 	apiResult := h.converter.Device().FromDomain(body)
-	h.SetResponse(w, apiResult, status)
+	h.SetResponse(w, maskRenderedRegistryCredentials(apiResult), status)
+}
+
+// maskRenderedRegistryCredentials returns a copy of the rendered device whose
+// registry passwords are replaced with the API masking placeholder. The
+// authored spec and all non-registry config resources are left untouched.
+func maskRenderedRegistryCredentials(device *apiv1beta1.Device) *apiv1beta1.Device {
+	if device == nil || device.Spec == nil || device.Spec.ConfigResources == nil {
+		return device
+	}
+
+	resources := make([]apiv1beta1.ConfigResource, len(*device.Spec.ConfigResources))
+	copy(resources, *device.Spec.ConfigResources)
+	for i := range resources {
+		maskRegistryCredentials(&resources[i])
+	}
+
+	masked := *device
+	spec := *device.Spec
+	spec.ConfigResources = &resources
+	masked.Spec = &spec
+	return &masked
+}
+
+func maskRegistryCredentials(resource *apiv1beta1.ConfigResource) {
+	kind, err := resource.Discriminator()
+	if err != nil || kind != string(apiv1beta1.Registry) {
+		return
+	}
+	registry, err := resource.AsRegistryConfigResource()
+	if err != nil {
+		return
+	}
+	masked := false
+	for i := range registry.Access {
+		auth := registry.Access[i].Authentication
+		if auth == nil {
+			continue
+		}
+		authKind, err := auth.Discriminator()
+		if err != nil || authKind != string(apiv1beta1.Docker) {
+			continue
+		}
+		dockerAuth, err := auth.AsDockerAuth()
+		if err != nil {
+			continue
+		}
+		dockerAuth.Password = apiv1beta1.MaskedValuePlaceholder
+		if err := auth.FromDockerAuth(dockerAuth); err != nil {
+			continue
+		}
+		masked = true
+	}
+	if masked {
+		_ = resource.FromRegistryConfigResource(registry)
+	}
 }
 
 // (PATCH /api/v1/devices/{name})
