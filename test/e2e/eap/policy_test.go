@@ -185,7 +185,7 @@ var _ = Describe("Enrollment auto-approval policy matching and limits", Label("e
 
 		By("blocking new automatic approvals with a zero limit")
 		policy.Spec.ApprovalLimit = int32Pointer(0)
-		_, err = harness.ReplaceEnrollmentApprovalPolicy(policyName, *policy)
+		policy, err = harness.ReplaceEnrollmentApprovalPolicy(policyName, *policy)
 		Expect(err).NotTo(HaveOccurred())
 		zeroER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, nil, nil, map[string]string{"test-id": testID})
 		Expect(err).NotTo(HaveOccurred())
