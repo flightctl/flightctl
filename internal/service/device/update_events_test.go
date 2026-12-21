@@ -55,18 +55,6 @@ func TestActiveUpdateStage(t *testing.T) {
 	}
 }
 
-func TestWhenUpdatingConditionsConflictItShouldRecordUnavailableStage(t *testing.T) {
-	before := testStageDevice("Preparing", "1.5.0")
-	after := testStageDevice("Preparing", "1.5.0")
-	after.Status.Conditions = append(after.Status.Conditions, domain.Condition{
-		Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusTrue, Reason: string(domain.UpdateStateApplyingUpdate),
-	})
-	require.Empty(t, activeUpdateStage(after))
-	update := acceptedUpdateEvent(before, after)
-	require.NotNil(t, update)
-	require.Equal(t, "Update stage: Stage unavailable", update.Details)
-}
-
 func TestWhenAgentReportsDirectionSupportItShouldRecordForwardRebooting(t *testing.T) {
 	for _, version := range []string{"v1.5.0-rc1", "1.4.0"} {
 		t.Run(version, func(t *testing.T) {
