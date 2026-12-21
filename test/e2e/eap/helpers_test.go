@@ -70,7 +70,11 @@ func submitEnrollmentRequest(harness *e2e.Harness, enrollmentClient *apiclient.C
 		},
 	}
 	if systemInfo != nil {
-		request.Spec.DeviceStatus = &api.DeviceStatus{SystemInfo: *systemInfo}
+		request.Spec.DeviceStatus = &api.DeviceStatus{
+			SystemInfo:   *systemInfo,
+			Applications: []api.DeviceApplicationStatus{},
+			Conditions:   []api.Condition{},
+		}
 	}
 	if labels != nil {
 		request.Spec.Labels = &labels
