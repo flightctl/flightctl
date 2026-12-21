@@ -2311,7 +2311,7 @@ Two flags are worth distinguishing:
 
 When following, `backlogComplete` marks the point where the stored backlog ends and live output begins.
 
-Agents that support log retrieval report `status.systemInfo.deviceLogsSupported: true`. Older agents omit the field. A device running an agent older than the one that introduced log retrieval answers with `501 Not Implemented` and the reason `CapabilityUnsupported`. A device that never calls back within the service's wait answers with `504 Gateway Timeout` and the reason `DeviceTimeout`; a device that is simply offline is not distinguishable from one that is slow, so both end that way. A device that is decommissioned, awaiting reconnection after a restore, or paused by conflicts answers with `503 Service Unavailable` and the reason `DeviceUnreachable`, naming the state in the message.
+Agents that support log retrieval report `status.systemInfo.deviceLogsSupported: true`. Only an explicit `true` permits retrieval: a device that reports `false` or omits the field answers with `501 Not Implemented` and the reason `CapabilityUnsupported`. A device that never calls back within the service's wait answers with `504 Gateway Timeout` and the reason `DeviceTimeout`; a device that is simply offline is not distinguishable from one that is slow, so both end that way. A device that is decommissioned, awaiting reconnection after a restore, or paused by conflicts answers with `503 Service Unavailable` and the reason `DeviceUnreachable`, naming the state in the message.
 
 ## Decommissioning Devices
 

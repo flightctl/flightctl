@@ -125,7 +125,7 @@ final record carrying the status it would otherwise have had.
 | Log source not found | 404, reason `SourceNotFound` |
 | Device known unable to answer (decommissioned, awaiting reconnection, paused) | 503, reason `DeviceUnreachable` |
 | Device already at its session limit | 429, reason `DeviceBusy` |
-| Agent version below the minimum | 501, reason `CapabilityUnsupported` |
+| Device does not report `deviceLogsSupported=true` | 501, reason `CapabilityUnsupported` |
 | Agent answers that it cannot serve logs | 501, reason `CapabilityUnsupported` |
 | No callback within the bounded wait | 504, reason `DeviceTimeout` |
 | Valid source, nothing in it | 200, one record with empty content |
@@ -141,9 +141,11 @@ Two rules are easy to confuse:
 - `truncated` marks the **line cap**, which is a successful outcome.
 - the **byte ceiling** is always a failure and never sets `truncated`.
 
-An agent whose reported version cannot be read is **not** refused. An absence
-of information is never a capability verdict: the request proceeds and whatever
-actually happens is reported.
+Support is an explicit capability report, not a version comparison. A device
+whose status reports `systemInfo.deviceLogsSupported: false`, or omits the
+field, is refused before a session is created. Only `true` permits the
+request. A device that has not reported any status has no capability verdict
+yet: the request proceeds and whatever actually happens is reported.
 
 Three states are recorded facts rather than guesses, so the service refuses
 before triggering anything: a decommissioned device, one awaiting reconnection
@@ -156,8 +158,8 @@ There is no independent presence signal. The service does not know whether a
 device is connected; it knows only whether an agent called back within the
 bounded wait. A device that is simply offline is therefore indistinguishable
 from one that is slow, and both end as `504 DeviceTimeout`. Only the recorded
-states above and a readable agent version below the minimum are known facts,
-and only those two produce a verdict before the wait.
+states above and the agent's capability report produce a verdict before the
+wait.
 
 ## Cleaning up
 
