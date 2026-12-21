@@ -85,6 +85,20 @@ enrollment-service:
   enrollment-ui-endpoint: https://ui.flightctl.127.0.0.1.nip.io:8081
 ```
 
+### Recreating an enrollment configuration
+
+If you lose `config.yaml` but still have the private key, you can retrieve the issued enrollment certificate and recreate the configuration. The Flight Control service does not store the private key.
+
+Before you begin, authenticate with the `flightctl` CLI and locate the CSR name and its matching private key file. The `certificate request` command prints the CSR name when it submits the request and saves the key as `<name>.key` in the output directory.
+
+Run the following command to write a new configuration:
+
+```console
+flightctl enrollmentconfig <csr_name> --private-key <path_to_private_key> > config.yaml
+```
+
+The CLI retrieves the certificate and service settings from Flight Control and embeds the saved private key in `config.yaml`. The certificate must still be approved, unexpired, and not revoked. If the private key is lost, [request a new enrollment certificate](#requesting-an-enrollment-certificate) and use the new credentials instead.
+
 ### Building the OS Image (bootc)
 
 Flight Control supports building OS images based on Enterprise Linux 9 and Enterprise Linux 10. Choose the base image that matches your target deployment requirements:
