@@ -625,8 +625,8 @@ imageBuilderWorker:
       # -- Set to true to skip TLS verification when pulling the Podman builder image.
       skipTlsVerify: false
     bootcImageBuilder:
-      # -- bootc-image-builder image (leave empty to use default).
-      image: ""
+      # -- bootc-image-builder image.
+      image: "{{ .Images.bootcImageBuilder.Image }}:{{ .Images.bootcImageBuilder.Tag }}"
       # -- Set to true to skip TLS verification when pulling the bootc-image-builder image.
       skipTlsVerify: false
     syft:
