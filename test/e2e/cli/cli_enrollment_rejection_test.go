@@ -141,6 +141,14 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 			SystemInfo: api.DeviceSystemInfo{
 				AdditionalProperties: map[string]string{"productSerial": "changed"},
 			},
+			Applications:        []api.DeviceApplicationStatus{},
+			ApplicationsSummary: api.DeviceApplicationsSummaryStatus{Status: api.ApplicationsSummaryStatusNoApplications},
+			Conditions:          []api.Condition{},
+			Resources:           api.DeviceResourceStatus{Cpu: api.DeviceResourceStatusUnknown, Disk: api.DeviceResourceStatusUnknown, Memory: api.DeviceResourceStatusUnknown},
+			Integrity:           api.DeviceIntegrityStatus{Status: api.DeviceIntegrityStatusUnknown},
+			Lifecycle:           api.DeviceLifecycleStatus{Status: api.DeviceLifecycleStatusUnknown},
+			Summary:             api.DeviceSummaryStatus{Status: api.DeviceSummaryStatusUnknown},
+			Updated:             api.DeviceUpdatedStatus{Status: api.DeviceUpdatedStatusUnknown},
 		}
 		replaceResp, err := harness.Client.ReplaceEnrollmentRequestWithResponse(harness.Context, rejectedName, replacement)
 		Expect(err).NotTo(HaveOccurred())
