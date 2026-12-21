@@ -127,6 +127,80 @@ func TestCompilationFailures(t *testing.T) {
 	}
 }
 
+func TestCompileErrorDiagnostics(t *testing.T) {
+	t.Run("When checking fails it should expose one-based diagnostics and keep the CEL display error", func(t *testing.T) {
+		engine, err := celruntime.New()
+		require.NoError(t, err)
+		_, compileErr := engine.Compile(`undeclared`)
+		require.ErrorContains(t, compileErr, "checking CEL expression: ERROR: <input>:1:1: undeclared reference to 'undeclared' (in container '')")
+		var failure *celruntime.CompileError
+		require.ErrorAs(t, compileErr, &failure)
+		require.Equal(t, []celruntime.Diagnostic{
+			{Line: 1, Column: 1, Message: "undeclared reference to 'undeclared' (in container '')"},
+		}, failure.Diagnostics())
+	})
+
+	t.Run("When parsing fails it should expose diagnostics for each syntax problem", func(t *testing.T) {
+		engine, err := celruntime.New()
+		require.NoError(t, err)
+		_, compileErr := engine.Compile(`(`)
+		var failure *celruntime.CompileError
+		require.ErrorAs(t, compileErr, &failure)
+		require.NotEmpty(t, failure.Diagnostics())
+		for _, diagnostic := range failure.Diagnostics() {
+			require.Positive(t, diagnostic.Line)
+			require.Positive(t, diagnostic.Column)
+			require.NotEmpty(t, diagnostic.Message)
+		}
+	})
+
+	t.Run("When an issue has no source location it should leave the diagnostic location zero", func(t *testing.T) {
+		engine, err := celruntime.New()
+		require.NoError(t, err)
+		expression := strings.Repeat("(", 250) + "true" + strings.Repeat(")", 250)
+		_, compileErr := engine.Compile(expression)
+		var failure *celruntime.CompileError
+		require.ErrorAs(t, compileErr, &failure)
+		require.Equal(t, []celruntime.Diagnostic{
+			{Message: "expression recursion limit exceeded: 250"},
+		}, failure.Diagnostics())
+	})
+
+	t.Run("When CEL truncates diagnostics it should report the truncated count", func(t *testing.T) {
+		for _, tc := range []struct {
+			name            string
+			expression      string
+			wantDiagnostics int
+			wantNotice      string
+		}{
+			{
+				name:            "When CEL reports exactly the maximum diagnostics it should not report truncation",
+				expression:      strings.TrimSuffix(strings.Repeat("x+", 100), "+"),
+				wantDiagnostics: 100,
+			},
+			{
+				name:            "When CEL omits diagnostics it should preserve the truncation notice",
+				expression:      strings.TrimSuffix(strings.Repeat("x+", 120), "+"),
+				wantDiagnostics: 100,
+				wantNotice:      "20 more errors were truncated",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				engine, err := celruntime.New()
+				require.NoError(t, err)
+				_, compileErr := engine.Compile(tc.expression)
+				var failure *celruntime.CompileError
+				require.ErrorAs(t, compileErr, &failure)
+				require.Len(t, failure.Diagnostics(), tc.wantDiagnostics)
+				require.Equal(t, tc.wantNotice, failure.TruncationNotice())
+				if tc.wantNotice != "" {
+					require.ErrorContains(t, compileErr, tc.wantNotice)
+				}
+			})
+		}
+	})
+}
+
 func TestActivation(t *testing.T) {
 	t.Run("When reported structs become activation roots it should use their JSON field names", func(t *testing.T) {
 		type reportedStatus struct {

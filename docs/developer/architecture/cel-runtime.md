@@ -2,7 +2,8 @@
 
 `internal/celruntime` owns bounded CEL compilation and evaluation. Consumers
 declare their own variables and libraries and interpret results in their own
-domain. Label-sync mapping is the current production consumer.
+domain. Label-sync mapping and enrollment approval policies are the current
+production consumers.
 
 ## Compilation and evaluation contract
 
@@ -12,9 +13,14 @@ lifetime.
 
 `Engine.Compile` parses, type-checks, and builds a program. Compilation is also
 the validation path: parse failures and undeclared or incompatible types return
-errors before evaluation. `Program.OutputType` exposes the checked CEL type so
-the consumer can enforce its allowed result types. Dynamic expressions still
-need result validation after evaluation.
+errors before evaluation. Parse and check failures wrap a
+`*celruntime.CompileError`. Its `Diagnostics` method returns the one-based line
+and column and the verbatim CEL message for each reported problem, and
+`TruncationNotice` returns CEL's notice about problems omitted after its
+100-error limit.
+`Error` keeps CEL's full display text for existing consumers. `Program.OutputType` exposes the
+checked CEL type so the consumer can enforce its allowed result types. Dynamic
+expressions still need result validation after evaluation.
 
 `Program.CheckedExpression` returns a copy of the checked syntax tree for static
 analysis. Consumers can inspect it without mutating a cached program.
@@ -94,7 +100,9 @@ type-checking. Numeric literals must use the CEL type of the reported field.
 The enrollment policy service uses this compiler when creating an enabled
 policy, enabling a draft, or changing an enabled policy's expression. It
 reports compiler diagnostics for `spec.matchExpression` in `InvalidPolicy`
-responses.
+responses. The approval policy service formats the structured diagnostics as
+`line` and `column` locations and omits CEL's source excerpts. Other consumers
+keep CEL's default display text.
 
 The matcher binds only the requested fields at the root and reads nested values
 on demand. A string read during evaluation can contain up to 4,096 bytes. A

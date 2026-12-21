@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 
 	"cel.dev/cel-go/cel"
 	"cel.dev/cel-go/common/types"
@@ -19,6 +20,14 @@ var ErrEvaluation = errors.New("CEL evaluation failed. Check that the request re
 
 // ErrReportedStringTooLong indicates that a reported string read by CEL exceeds the input limit.
 var ErrReportedStringTooLong = fmt.Errorf("a reported system information string exceeds %d bytes", maxReportedStringBytes)
+
+type compileError struct {
+	message string
+	cause   error
+}
+
+func (failure compileError) Error() string { return failure.message }
+func (failure compileError) Unwrap() error { return failure.cause }
 
 // Matcher compiles enrollment expressions in a dedicated CEL environment.
 type Matcher struct {
@@ -51,9 +60,36 @@ func NewMatcher() (*Matcher, error) {
 func (m *Matcher) Compile(expression string) (*Policy, error) {
 	program, err := m.engine.Compile(expression)
 	if err != nil {
-		return nil, fmt.Errorf("spec.matchExpression: %w", err)
+		return nil, fmt.Errorf("spec.matchExpression: %w", conciseCompileError(err))
 	}
 	return &Policy{program: program, fields: referencedFields(program.CheckedExpression())}, nil
+}
+
+// conciseCompileError renders CEL diagnostics as one line per API response.
+// It uses the structured issue locations instead of CEL's source excerpts.
+func conciseCompileError(err error) error {
+	var failure *celruntime.CompileError
+	if !errors.As(err, &failure) {
+		return err
+	}
+	diagnostics := failure.Diagnostics()
+	if len(diagnostics) == 0 {
+		return err
+	}
+	problems := make([]string, 0, len(diagnostics)+1)
+	lineBreaks := strings.NewReplacer("\r", `\r`, "\n", `\n`)
+	for _, diagnostic := range diagnostics {
+		message := lineBreaks.Replace(diagnostic.Message)
+		if diagnostic.Line == 0 {
+			problems = append(problems, message)
+			continue
+		}
+		problems = append(problems, fmt.Sprintf("line %d, column %d: %s", diagnostic.Line, diagnostic.Column, message))
+	}
+	if notice := failure.TruncationNotice(); notice != "" {
+		problems = append(problems, notice)
+	}
+	return compileError{message: strings.Join(problems, "; "), cause: err}
 }
 
 // Match evaluates the policy against the reported system information.
