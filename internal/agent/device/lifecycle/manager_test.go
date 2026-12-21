@@ -393,6 +393,7 @@ func TestLifecycleManager_enrollmentRequest_capabilities(t *testing.T) {
 			require.Equal(t, new("oci-delta 0.2.1"), systemInfo.OciDeltaVersion)
 			require.Equal(t, tt.oneTimeWindowsEligible, systemInfo.OneTimeWindowsEligible)
 			require.Equal(t, new(true), systemInfo.ConfigResourcesSupported)
+			require.Equal(t, new(true), systemInfo.RebootDirectionSupported)
 		})
 	}
 }
