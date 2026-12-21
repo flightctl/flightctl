@@ -2005,6 +2005,9 @@ type DeviceSystemInfo struct {
 	// DeltaEligible Whether this device can consume OCI deltas. True when the oci-delta binary is present. False when it is not. Omitted when an older agent does not report the field.
 	DeltaEligible *bool `json:"deltaEligible,omitempty"`
 
+	// DeviceLogsSupported Whether the agent supports retrieving device logs through the device logs API. Omitted when the agent does not report support.
+	DeviceLogsSupported *bool `json:"deviceLogsSupported,omitempty"`
+
 	// Gpus List of GPU devices discovered on the device.
 	Gpus *[]DeviceGpu `json:"gpus,omitempty"`
 
@@ -5202,6 +5205,14 @@ func (a *DeviceSystemInfo) UnmarshalJSON(b []byte) error {
 		delete(object, "deltaEligible")
 	}
 
+	if raw, found := object["deviceLogsSupported"]; found {
+		err = json.Unmarshal(raw, &a.DeviceLogsSupported)
+		if err != nil {
+			return fmt.Errorf("error reading 'deviceLogsSupported': %w", err)
+		}
+		delete(object, "deviceLogsSupported")
+	}
+
 	if raw, found := object["gpus"]; found {
 		err = json.Unmarshal(raw, &a.Gpus)
 		if err != nil {
@@ -5317,6 +5328,13 @@ func (a DeviceSystemInfo) MarshalJSON() ([]byte, error) {
 		object["deltaEligible"], err = json.Marshal(a.DeltaEligible)
 		if err != nil {
 			return nil, fmt.Errorf("error marshaling 'deltaEligible': %w", err)
+		}
+	}
+
+	if a.DeviceLogsSupported != nil {
+		object["deviceLogsSupported"], err = json.Marshal(a.DeviceLogsSupported)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'deviceLogsSupported': %w", err)
 		}
 	}
 

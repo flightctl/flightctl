@@ -8618,6 +8618,11 @@ components:
             Whether the agent supports registry configuration resources.
             Only true permits generated registry configuration resources.
             Omitted when the agent does not report support.
+        deviceLogsSupported:
+          type: boolean
+          description: >-
+            Whether the agent supports retrieving device logs through the
+            device logs API. Omitted when the agent does not report support.
         rebootDirectionSupported:
           type: boolean
           description: >-
