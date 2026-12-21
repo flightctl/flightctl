@@ -138,6 +138,16 @@ var _ = Describe("Seed credential lifecycle", Label(seedLabel, "helm", "agent"),
 		Expect(err).NotTo(HaveOccurred())
 		Expect(updateSeedDelivery(harness, lo.FromPtr(secondSeed.Metadata.Name), nil)).To(Succeed())
 
+		// Rotate the source again after configureSeeding so the restart under test
+		// must apply a value the worker has not yet seen.
+		By("Rotating the source again after the seeding restart")
+		thirdDocument, err := dockerAuthDocument(map[string]seedCredential{
+			endpoint.HostPort: {Username: "third-user", Password: "third-password"},
+			second.HostPort:   {Username: "second-user", Password: "second-password"},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updateSeedSource(ctx, source, thirdDocument)).To(Succeed())
+
 		By("Restarting the enabled worker")
 		Expect(restartSeedWorker()).To(Succeed())
 
@@ -150,7 +160,7 @@ var _ = Describe("Seed credential lifecycle", Label(seedLabel, "helm", "agent"),
 		Expect(spec.OciAuth).NotTo(BeNil(), "startup refresh must keep the credential")
 		disabledAuth, err := spec.OciAuth.AsDockerAuth()
 		Expect(err).NotTo(HaveOccurred())
-		Expect(disabledAuth.Username).To(Equal(endpoint.AlternateUsername), "startup refresh must apply the rotated source credential")
+		Expect(disabledAuth.Username).To(Equal("third-user"), "the restart under test must apply the freshly rotated source credential")
 		omitted, err := waitForSeed(ctx, harness, second.HostPort)
 		Expect(err).NotTo(HaveOccurred())
 		omittedSpec, err := omitted.Spec.AsOciRepoSpec()

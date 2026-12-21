@@ -1,6 +1,6 @@
 # Registry credential seeding E2E tests
 
-Installation credential seeding coverage ([QE] EDM-6686). The suite drives the
+Installation credential seeding coverage. The suite drives the
 `registryCredentials.seed` worker configuration through the infra providers and
 verifies seed Repository creation, refresh, recreation, new-organization
 seeding, need-based delivery, and RBAC parity.

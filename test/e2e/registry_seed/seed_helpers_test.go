@@ -16,6 +16,7 @@ import (
 	seedconfig "github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/test/e2e/infra"
 	"github.com/flightctl/flightctl/test/e2e/infra/auxiliary"
+	k8sinfra "github.com/flightctl/flightctl/test/e2e/infra/k8s"
 	"github.com/flightctl/flightctl/test/e2e/infra/setup"
 	"github.com/flightctl/flightctl/test/harness/e2e"
 	"github.com/flightctl/flightctl/test/login"
@@ -290,44 +291,34 @@ func assertSeedSecretGrants(ctx context.Context, source seedSource) error {
 			}
 			if subject.Name == "flightctl-worker" && subject.Namespace == internalNamespace && binding.RoleName == roleName {
 				workerBound = true
-				continue
-			}
-			if subject.Name != "flightctl-api" || subject.Namespace != releaseNamespace {
-				continue
-			}
-			roleRules, err := rbac.GetRolePolicyRules(ctx, source.Namespace, binding.RoleName)
-			if err != nil {
-				return fmt.Errorf("read role %s bound to the API service account: %w", binding.RoleName, err)
-			}
-			if secretsRuleCovers(roleRules, source.Name) {
-				return fmt.Errorf("the API service account must not access the source Secret through role %s", binding.RoleName)
 			}
 		}
 	}
 	if !workerBound {
 		return fmt.Errorf("the worker service account is not bound to the installation seed role %s", roleName)
 	}
-	return nil
-}
 
-// secretsRuleCovers reports whether any rule grants access to the named Secret.
-func secretsRuleCovers(rules []infra.RolePolicyRule, secretName string) bool {
-	for _, rule := range rules {
-		for _, resource := range rule.Resources {
-			if resource != "secrets" {
-				continue
-			}
-			if len(rule.ResourceNames) == 0 {
-				return true
-			}
-			for _, name := range rule.ResourceNames {
-				if name == secretName {
-					return true
-				}
-			}
+	// SubjectAccessReview is authoritative for the API's lack of access:
+	// role-rule inspection alone misses wildcards, ClusterRole bindings, and
+	// cluster-level grants.
+	k8srbac, ok := rbac.(*k8sinfra.RBACProvider)
+	if ok {
+		apiAllowed, err := k8srbac.CanGetSecret(ctx, source.Namespace, releaseNamespace, "flightctl-api", source.Name)
+		if err != nil {
+			return fmt.Errorf("check the API service account's Secret access: %w", err)
+		}
+		if apiAllowed {
+			return fmt.Errorf("the API service account must not access the source Secret")
+		}
+		workerAllowed, err := k8srbac.CanGetSecret(ctx, source.Namespace, internalNamespace, "flightctl-worker", source.Name)
+		if err != nil {
+			return fmt.Errorf("check the worker service account's Secret access: %w", err)
+		}
+		if !workerAllowed {
+			return fmt.Errorf("the worker service account must be able to get the source Secret")
 		}
 	}
-	return false
+	return nil
 }
 
 // seedWorkloadBase is the aux-registry base image used for seed fixtures.

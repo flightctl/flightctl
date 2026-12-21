@@ -26,12 +26,16 @@ func (p *InfraProvider) SetInstallationPullAuth(ctx context.Context, document []
 		return fmt.Errorf("SetInstallationPullAuth: document is empty")
 	}
 	// The per-UID runtime directory may not exist before the first rootful
-	// podman operation; create it so the file write succeeds.
-	if _, err := p.runCommandWithOptionalStdinContext(ctx, nil, "mkdir", "-p", filepath.Dir(installationAuthHostPath)); err != nil {
+	// podman operation; create it privately so other local users cannot read
+	// the credential file written beneath it.
+	if _, err := p.runCommandWithOptionalStdinContext(ctx, nil, "mkdir", "-p", "-m", "0700", filepath.Dir(installationAuthHostPath)); err != nil {
 		return fmt.Errorf("SetInstallationPullAuth: create %s: %w", filepath.Dir(installationAuthHostPath), err)
 	}
 	if err := p.writeHostFileContext(ctx, installationAuthHostPath, document); err != nil {
 		return fmt.Errorf("SetInstallationPullAuth: write %s: %w", installationAuthHostPath, err)
+	}
+	if _, err := p.runCommandWithOptionalStdinContext(ctx, nil, "chmod", "0600", installationAuthHostPath); err != nil {
+		return fmt.Errorf("SetInstallationPullAuth: chmod %s: %w", installationAuthHostPath, err)
 	}
 	return nil
 }

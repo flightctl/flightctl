@@ -10,6 +10,7 @@ import (
 
 	"github.com/flightctl/flightctl/test/e2e/infra"
 	"github.com/sirupsen/logrus"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -487,4 +488,30 @@ func (p *RBACProvider) buildPolicyRules(permissions []infra.Permission) []rbacv1
 		})
 	}
 	return rules
+}
+
+// CanGetSecret reports whether the given service account is authorized to get
+// the named Secret, evaluated through a SubjectAccessReview so wildcards,
+// cluster-level bindings, and ClusterRoles are all accounted for.
+func (p *RBACProvider) CanGetSecret(ctx context.Context, namespace, saNamespace, saName, secretName string) (bool, error) {
+	if ctx == nil {
+		return false, errors.New("context cannot be nil")
+	}
+	review := &authorizationv1.SubjectAccessReview{
+		Spec: authorizationv1.SubjectAccessReviewSpec{
+			User: fmt.Sprintf("system:serviceaccount:%s:%s", saNamespace, saName),
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Namespace: namespace,
+				Verb:      "get",
+				Group:     "",
+				Resource:  "secrets",
+				Name:      secretName,
+			},
+		},
+	}
+	resp, err := p.client.AuthorizationV1().SubjectAccessReviews().Create(ctx, review, metav1.CreateOptions{})
+	if err != nil {
+		return false, fmt.Errorf("create SubjectAccessReview for %s/%s: %w", saNamespace, saName, err)
+	}
+	return resp.Status.Allowed, nil
 }

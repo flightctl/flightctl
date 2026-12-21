@@ -57,6 +57,11 @@ var _ = Describe("New-organization seeding", Label(seedLabel, "helm"), Serial, f
 		firstSeed, err := waitForSeed(ctx, harness, endpoint.HostPort)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(seedCheck(firstSeed, endpoint.HostPort)).To(Succeed())
+		firstSpec, err := firstSeed.Spec.AsOciRepoSpec()
+		Expect(err).NotTo(HaveOccurred())
+		firstAuth, err := firstSpec.OciAuth.AsDockerAuth()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(firstAuth.Username).To(Equal(endpoint.AlternateUsername), "the new organization must receive the rotated source credential")
 
 		By("Editing the first organization's seed and disabling its delivery")
 		Expect(rotateSeedCredential(harness, endpoint.HostPort, "edited-user", "edited-password")).To(Succeed())
