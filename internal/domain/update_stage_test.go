@@ -16,14 +16,8 @@ func TestDeviceStage(t *testing.T) {
 		{"When preparing is active it should show Downloading", []Condition{{Type: ConditionTypeDeviceUpdating, Status: ConditionStatusTrue, Reason: string(UpdateStatePreparing)}}, nil, UpdateStageDownloading},
 		{"When reboot direction is confirmed it should show Rebooting", []Condition{{Type: ConditionTypeDeviceUpdating, Status: ConditionStatusTrue, Reason: string(UpdateStateRebooting)}}, new(true), UpdateStageRebooting},
 		{"When reboot direction is unknown it should show unavailable", []Condition{{Type: ConditionTypeDeviceUpdating, Status: ConditionStatusTrue, Reason: string(UpdateStateRebooting)}}, nil, UpdateStageUnavailable},
-		{"When two active conditions exist it should show unavailable", []Condition{
-			{Type: ConditionTypeDeviceUpdating, Status: ConditionStatusTrue, Reason: string(UpdateStatePreparing)},
-			{Type: ConditionTypeDeviceUpdating, Status: ConditionStatusTrue, Reason: string(UpdateStateApplyingUpdate)},
-		}, nil, UpdateStageUnavailable},
-		{"When two matching active conditions exist it should show unavailable", []Condition{
-			{Type: ConditionTypeDeviceUpdating, Status: ConditionStatusTrue, Reason: string(UpdateStatePreparing)},
-			{Type: ConditionTypeDeviceUpdating, Status: ConditionStatusTrue, Reason: string(UpdateStatePreparing)},
-		}, nil, UpdateStageUnavailable},
+		{"When the Updating condition is missing it should show unavailable", nil, nil, UpdateStageUnavailable},
+		{"When the Updating condition is inactive it should show unavailable", []Condition{{Type: ConditionTypeDeviceUpdating, Status: ConditionStatusFalse, Reason: string(UpdateStatePreparing)}}, nil, UpdateStageUnavailable},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

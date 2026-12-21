@@ -70,26 +70,18 @@ func (stage UpdateStage) Label() string {
 	}
 }
 
-// DeviceStage derives the current stage from exactly one active Updating condition.
-// Multiple active conditions are ambiguous, even if they report the same reason.
+// DeviceStage derives the current stage from the reported Updating condition.
 func DeviceStage(status *DeviceStatus) UpdateStage {
 	if status == nil {
 		return UpdateStageUnavailable
 	}
-	var reason string
-	active := 0
-	for _, condition := range status.Conditions {
-		if condition.Type == ConditionTypeDeviceUpdating && condition.Status == ConditionStatusTrue {
-			active++
-			reason = condition.Reason
-		}
-	}
-	if active != 1 {
+	condition := FindStatusCondition(status.Conditions, ConditionTypeDeviceUpdating)
+	if condition == nil || condition.Status != ConditionStatusTrue {
 		return UpdateStageUnavailable
 	}
 	for _, stage := range activeUpdateStages {
 		knownReason, _ := stage.Reason()
-		if reason == string(knownReason) {
+		if condition.Reason == string(knownReason) {
 			if stage == UpdateStageRebooting &&
 				(status.SystemInfo.RebootDirectionSupported == nil || !*status.SystemInfo.RebootDirectionSupported) {
 				return UpdateStageUnavailable

@@ -229,22 +229,6 @@ func TestPrintDevicesTableUpdateStage(t *testing.T) {
 	}
 }
 
-func TestPrintDevicesTableAmbiguousUpdateStage(t *testing.T) {
-	name := "device"
-	device := api.Device{Metadata: api.ObjectMeta{Name: &name}, Status: &api.DeviceStatus{
-		Updated: api.DeviceUpdatedStatus{Status: api.DeviceUpdatedStatusUpdating},
-		Conditions: []api.Condition{
-			{Type: api.ConditionTypeDeviceUpdating, Status: api.ConditionStatusTrue, Reason: string(api.UpdateStatePreparing)},
-			{Type: api.ConditionTypeDeviceUpdating, Status: api.ConditionStatusTrue, Reason: string(api.UpdateStateApplyingUpdate)},
-		},
-	}}
-	var buf bytes.Buffer
-	writer := newTestWriter(&buf)
-	require.NoError(t, (&TableFormatter{}).printDevicesTable(writer, false, device))
-	require.NoError(t, writer.Flush())
-	require.Contains(t, lineContaining(buf.String(), name), "Updating (Stage unavailable)")
-}
-
 func TestPrintDevicesTableSystemInfoColumn(t *testing.T) {
 	deviceName := "test-device-001"
 
