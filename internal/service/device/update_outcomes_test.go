@@ -32,7 +32,7 @@ func TestWhenOutcomeEventWasPersistedItShouldNotEmitASecondFailureEvent(t *testi
 	before := testStageDevice("RollingBack", "1.5.0")
 	after := testTerminalDevice(lo.ToPtr(domain.DeviceUpdateContextRollbackFailed), "rollback failed")
 	events := &fakeEvents{}
-	ctx := context.WithValue(context.Background(), updateEventPersistedKey{}, true)
+	ctx := context.WithValue(context.Background(), coarseUpdateEventHandledKey{}, true)
 	EmitDeviceUpdatedEvent(ctx, events, logrus.New(), domain.DeviceKind, uuid.New(), "device", before, after, false, nil)
 	for _, event := range events.created {
 		require.NotEqual(t, domain.EventReasonDeviceUpdateFailed, event.Reason)
@@ -106,7 +106,7 @@ func TestWhenOutcomeEventInsertFailsItShouldRejectTheTerminalStatus(t *testing.T
 
 	write := func(ctx context.Context) (bool, error) {
 		incoming := testTerminalDevice(lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), "rollback finished")
-		_, _, persisted, err := h.writeStatusWithUpdateEvent(ctx, orgID, "device", func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
+		_, _, persisted, _, err := h.writeStatusWithUpdateEvent(ctx, orgID, "device", func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
 			return st.device.UpdateStatus(txCtx, orgID, incoming, nil)
 		})
 		return persisted, err

@@ -22,7 +22,7 @@ func TestWhenStageEventWasPersistedItShouldNotEmitASecondCoarseUpdatingEvent(t *
 	before.Status.Conditions = nil
 	after := testStageDevice("Preparing", "1.5.0")
 	events := &fakeEvents{}
-	ctx := context.WithValue(context.Background(), updateEventPersistedKey{}, true)
+	ctx := context.WithValue(context.Background(), coarseUpdateEventHandledKey{}, true)
 	EmitDeviceUpdatedEvent(ctx, events, logrus.New(), domain.DeviceKind, uuid.New(), "device", before, after, false, nil)
 	for _, event := range events.created {
 		require.NotEqual(t, domain.EventReasonDeviceContentUpdating, event.Reason)
@@ -111,6 +111,53 @@ func TestWhenDeviceReconnectsItShouldNotRepeatTheSameStageEvent(t *testing.T) {
 	}
 }
 
+func TestWhenDeviceReconnectsItShouldNotEmitASecondCoarseUpdateEvent(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		device     *domain.Device
+		wantStatus domain.DeviceUpdatedStatusType
+		newAttempt bool
+	}{
+		{name: "When an active stage reconnects it should keep the existing event", device: testStageDevice("Preparing", "1.5.0"), wantStatus: domain.DeviceUpdatedStatusUpdating},
+		{name: "When a terminal outcome reconnects it should keep the existing event", device: testTerminalDevice(lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), "rollback completed"), wantStatus: domain.DeviceUpdatedStatusOutOfDate},
+		{name: "When a new stage attempt follows reconnect it should record a new event", device: testStageDevice("Preparing", "1.5.0"), wantStatus: domain.DeviceUpdatedStatusUpdating, newAttempt: true},
+		{name: "When a new terminal attempt follows reconnect it should record a new event", device: testTerminalDevice(lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), "rollback completed"), wantStatus: domain.DeviceUpdatedStatusOutOfDate, newAttempt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			orgID := uuid.New()
+			st, eventService, svc := newTestHandler()
+			initial := tc.device
+			initial.Spec = &domain.DeviceSpec{}
+			initial.Status.LastSeen = lo.ToPtr(time.Now())
+			initial.Status.Config.RenderedVersion = "old"
+			initial.Metadata.Annotations = &map[string]string{domain.DeviceAnnotationRenderedVersion: "desired"}
+			initial.Status.Conditions[0].LastTransitionTime = time.Now().UTC()
+			initial.Status.Updated.Status = domain.DeviceUpdatedStatusUnknown
+			_, err := st.device.Create(ctx, orgID, initial, nil)
+			require.NoError(t, err)
+
+			incoming := tc.device
+			incoming.Status.Updated.Status = domain.DeviceUpdatedStatusUnknown
+			if tc.newAttempt {
+				incoming.Status.Conditions[0].LastTransitionTime = incoming.Status.Conditions[0].LastTransitionTime.Add(time.Second)
+			}
+			result, status := svc.ReplaceDeviceStatus(ctx, orgID, "device", *incoming, false)
+			require.Equal(t, int32(http.StatusOK), status.Code)
+			require.Equal(t, tc.wantStatus, result.Status.Updated.Status)
+			if tc.newAttempt {
+				require.Len(t, eventService.persisted, 1)
+			} else {
+				require.Empty(t, eventService.persisted)
+			}
+			for _, event := range eventService.created {
+				require.NotEqual(t, domain.EventReasonDeviceContentUpdating, event.Reason)
+				require.NotEqual(t, domain.EventReasonDeviceUpdateFailed, event.Reason)
+			}
+		})
+	}
+}
+
 func TestWhenStageChangesDuringDisconnectItShouldRecordTheNewStage(t *testing.T) {
 	before := testStageDevice("ReadyToUpdate", "1.5.0")
 	before.Status.Updated.Status = domain.DeviceUpdatedStatusUnknown
@@ -144,7 +191,7 @@ func TestWhenAStageEventWriteFailsItShouldRollBackTheStatusAndRetryWithoutDuplic
 
 	write := func(reason string) (bool, error) {
 		incoming := testStageDevice(reason, "1.5.0")
-		_, _, persisted, err := h.writeStatusWithUpdateEvent(ctx, orgID, "device", func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
+		_, _, persisted, _, err := h.writeStatusWithUpdateEvent(ctx, orgID, "device", func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
 			return st.device.UpdateStatus(txCtx, orgID, incoming, nil)
 		})
 		return persisted, err

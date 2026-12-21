@@ -10,14 +10,14 @@ import (
 	"github.com/google/uuid"
 )
 
-type updateEventPersistedKey struct{}
+type coarseUpdateEventHandledKey struct{}
 
 // writeStatusWithUpdateEvent commits a status write and its operator-facing
 // stage event together. The before/after pair comes from the successful store
 // attempt, rather than the snapshot read before a possible CAS retry.
-func (h *DeviceServiceHandler) writeStatusWithUpdateEvent(ctx context.Context, orgID uuid.UUID, name string, write func(context.Context) (*domain.Device, *domain.Device, error)) (*domain.Device, *domain.Device, bool, error) {
+func (h *DeviceServiceHandler) writeStatusWithUpdateEvent(ctx context.Context, orgID uuid.UUID, name string, write func(context.Context) (*domain.Device, *domain.Device, error)) (*domain.Device, *domain.Device, bool, bool, error) {
 	var result, before *domain.Device
-	var eventPersisted bool
+	var eventPersisted, coarseEventHandled bool
 	err := h.deviceStore.WithTransaction(ctx, func(txCtx context.Context) error {
 		var writeErr error
 		result, before, writeErr = write(txCtx)
@@ -26,6 +26,9 @@ func (h *DeviceServiceHandler) writeStatusWithUpdateEvent(ctx context.Context, o
 		}
 		update := acceptedUpdateEvent(before, result)
 		if update == nil {
+			// The derived status changes from Unknown on reconnect, but the
+			// agent condition still describes the same accepted update attempt.
+			coarseEventHandled = sameStageOnReconnect(before, result) || sameOutcomeOnReconnect(before, result)
 			return nil
 		}
 		event := common.GetDeviceEventFromUpdateDetails(txCtx, name, *update)
@@ -35,12 +38,13 @@ func (h *DeviceServiceHandler) writeStatusWithUpdateEvent(ctx context.Context, o
 			return fmt.Errorf("persist update stage event: %w", err)
 		}
 		eventPersisted = true
+		coarseEventHandled = true
 		return nil
 	})
 	if err != nil {
-		return nil, before, false, err
+		return nil, before, false, false, err
 	}
-	return result, before, eventPersisted, nil
+	return result, before, eventPersisted, coarseEventHandled, nil
 }
 
 func acceptedUpdateEvent(before, after *domain.Device) *common.ResourceUpdate {
@@ -101,6 +105,17 @@ func acceptedUpdateOutcome(before, after *domain.Device) *common.ResourceUpdate 
 		message += ": " + explanation
 	}
 	return &common.ResourceUpdate{Reason: domain.EventReasonDeviceUpdateFailed, Details: message}
+}
+
+func sameOutcomeOnReconnect(before, after *domain.Device) bool {
+	if before == nil || before.Status == nil || before.Status.Updated.Status != domain.DeviceUpdatedStatusUnknown ||
+		after == nil || after.Status == nil || after.Status.Updated.Status != domain.DeviceUpdatedStatusOutOfDate {
+		return false
+	}
+	previousOutcome, _, previousTransitionTime := reportedTerminalOutcome(before)
+	newOutcome, _, transitionTime := reportedTerminalOutcome(after)
+	return newOutcome != "" && newOutcome == previousOutcome &&
+		(transitionTime.IsZero() || transitionTime.Equal(previousTransitionTime))
 }
 
 func reportedTerminalOutcome(device *domain.Device) (string, string, time.Time) {
