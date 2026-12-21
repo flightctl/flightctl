@@ -104,6 +104,19 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		waitForPendingDecision(harness, rejectedName)
 		waitForPendingDecision(harness, otherName)
 
+		By("enrolling a separate device before the rejection")
+		enrolledName, err := createDecisionEnrollmentRequest(harness, configPath, testID)
+		Expect(err).NotTo(HaveOccurred())
+		waitForPendingDecision(harness, enrolledName)
+		status, err := harness.ApproveEnrollmentRequestWithLabels(enrolledName, map[string]string{"test-id": testID})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(status).To(Equal(http.StatusOK))
+		Eventually(func() (api.DeviceSummaryStatusType, error) {
+			return harness.GetDeviceWithStatusSummary(enrolledName)
+		}, TIMEOUT, POLLING).Should(Equal(api.DeviceSummaryStatusOnline))
+		enrolledBefore, err := harness.GetDevice(enrolledName)
+		Expect(err).NotTo(HaveOccurred())
+
 		By("rejecting only one request")
 		reason := "e2e isolated rejection"
 		resp, err := harness.Client.ApproveEnrollmentRequestWithResponse(harness.Context, rejectedName, api.EnrollmentRequestApproval{
@@ -120,6 +133,11 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		rejectedDeviceResp, err := harness.Client.GetDeviceWithResponse(harness.Context, rejectedName)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(rejectedDeviceResp.StatusCode()).To(Equal(http.StatusNotFound))
+
+		enrolledAfter, err := harness.GetDevice(enrolledName)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(enrolledAfter.Status.Summary.Status).To(Equal(api.DeviceSummaryStatusOnline))
+		Expect(enrolledAfter.Metadata.Labels).To(Equal(enrolledBefore.Metadata.Labels))
 
 		other := getEnrollmentRequestThroughCLI(harness, otherName)
 		Expect(other.Status).NotTo(BeNil())
