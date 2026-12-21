@@ -60,7 +60,7 @@ var _ = Describe("Registry configuration for rootless workloads", Label(registry
 		endpoint := registry.Authenticated
 		Expect(image.checkFixtureCredentials(harness, endpoint)).To(Succeed())
 		for _, guest := range guests {
-			Expect(guest.harness.PodmanImageExistsOnVM(registryWorkloadUser, image.reference())).To(BeFalse())
+			Expect(checkPodmanImageOnVM(guest.harness, registryWorkloadUser, image.reference(), false)).To(Succeed())
 		}
 		Expect(createRegistryRepository(harness, fleet, scope, endpoint.HostPort, endpoint.Username, endpoint.Password, v1beta1.Read, true)).To(Succeed())
 		app, err := e2e.NewContainerApplicationSpecWithRunAs(registryRootlessApp, image.reference(), nil, nil, nil, nil, registryWorkloadUser)
@@ -75,7 +75,7 @@ var _ = Describe("Registry configuration for rootless workloads", Label(registry
 		for i, guest := range guests {
 			if i == 1 {
 				Expect(harness.StopFlightCtlAgent()).To(Succeed())
-				Expect(guest.harness.PodmanImageExistsOnVM(registryWorkloadUser, image.reference())).To(BeFalse())
+				Expect(checkPodmanImageOnVM(guest.harness, registryWorkloadUser, image.reference(), false)).To(Succeed())
 				since = time.Now()
 				Expect(guest.harness.StartAgentWithRetry()).To(Succeed())
 			}
@@ -85,7 +85,7 @@ var _ = Describe("Registry configuration for rootless workloads", Label(registry
 			Expect(err).NotTo(HaveOccurred())
 			Expect(lo.FromPtr(device.Metadata.Owner)).To(Equal("Fleet/" + fleet))
 			Expect(image.checkPull(ctx, endpoint.RegistryEndpoint, since, endpoint.Username, registryHTTPS)).To(Succeed())
-			Expect(guest.harness.PodmanImageExistsOnVM(registryWorkloadUser, image.reference())).To(BeTrue(), "guest %s should have the exact image in the workload account's storage", guest.deviceID)
+			Expect(checkPodmanImageOnVM(guest.harness, registryWorkloadUser, image.reference(), true)).To(Succeed(), "guest %s should have the exact image in the workload account's storage", guest.deviceID)
 
 			path := filepath.Join(guest.home, rootlessAuthSuffix)
 			mode, err := guest.harness.VM.RunSSH([]string{"sudo", "stat", "-c", "%U:%a", path}, nil)

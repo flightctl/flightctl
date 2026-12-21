@@ -74,7 +74,7 @@ var _ = Describe("Delivered registry configuration", Label(registryLabel, "agent
 			Expect(err).NotTo(HaveOccurred())
 			Expect(volume.layer).NotTo(Equal(image.layer), "each fixture must require its own layer download")
 			for _, fixture := range []registryImage{image, volume} {
-				Expect(harness.PodmanImageExistsOnVM(rootUser, fixture.reference())).To(BeFalse())
+				Expect(checkPodmanImageOnVM(harness, rootUser, fixture.reference(), false)).To(Succeed())
 				Expect(fixture.checkFixtureCredentials(harness, registry.Authenticated)).To(Succeed())
 			}
 			endpoint := registry.Authenticated
@@ -116,7 +116,7 @@ var _ = Describe("Delivered registry configuration", Label(registryLabel, "agent
 			By("Publishing an uncached private image and creating only a disabled Repository")
 			image, err := publishRegistryWorkload(ctx, scope+"/app")
 			Expect(err).NotTo(HaveOccurred())
-			Expect(harness.PodmanImageExistsOnVM(rootUser, image.reference())).To(BeFalse())
+			Expect(checkPodmanImageOnVM(harness, rootUser, image.reference(), false)).To(Succeed())
 			endpoint := registry.Authenticated
 			Expect(image.checkFixtureCredentials(harness, endpoint)).To(Succeed())
 			Expect(createRegistryRepository(harness, "disabled-"+harness.GetTestIDFromContext(), scope, endpoint.HostPort, endpoint.Username, endpoint.Password, v1beta1.Read, false)).To(Succeed())
@@ -148,11 +148,36 @@ var _ = Describe("Delivered registry configuration", Label(registryLabel, "agent
 			Expect(requests).NotTo(ContainElement(gstruct.MatchFields(gstruct.IgnoreExtras, gstruct.Fields{
 				"Method": Equal(http.MethodGet), "Status": Equal(http.StatusOK),
 			})))
-			Expect(harness.PodmanImageExistsOnVM(rootUser, image.reference())).To(BeFalse())
+			Expect(checkPodmanImageOnVM(harness, rootUser, image.reference(), false)).To(Succeed())
 			Expect(harness.PathDoesNotExistOnDevice(authFile)).To(Succeed())
 		})
 	})
 })
+
+// checkPodmanImageOnVM verifies whether an image is cached in the guest's podman storage.
+func checkPodmanImageOnVM(h *e2e.Harness, user, ref string, wantPresent bool) error {
+	present, err := h.PodmanImageExistsOnVM(user, ref)
+	if err != nil {
+		return err
+	}
+	if present != wantPresent {
+		return fmt.Errorf("image %s in %s storage: present=%t, want %t", ref, user, present, wantPresent)
+	}
+	return nil
+}
+
+// checkPodmanContainersRunning verifies whether a container for the reference is running
+// in the guest's podman storage.
+func checkPodmanContainersRunning(h *e2e.Harness, user, ref string, wantRunning bool) error {
+	ids, err := h.RunningPodmanContainerIDsOnVM(user, ref)
+	if err != nil {
+		return err
+	}
+	if running := len(ids) > 0; running != wantRunning {
+		return fmt.Errorf("containers for %s in %s storage: %d running, want running=%t", ref, user, len(ids), wantRunning)
+	}
+	return nil
+}
 
 // enrollRegistryDevice starts the prepared guest and checks that it can apply registry configuration.
 func enrollRegistryDevice(ctx context.Context, harness *e2e.Harness) (deviceID, scope string, err error) {

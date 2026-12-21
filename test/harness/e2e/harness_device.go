@@ -499,6 +499,34 @@ func (h *Harness) GetCurrentDeviceRenderedVersion(deviceId string) (int, error) 
 	return deviceRenderedVersion, nil
 }
 
+// GetPublishedRenderedVersion reads the server-published rendered version through the
+// admin rendered-device endpoint. Unlike GetCurrentDeviceRenderedVersion it does not
+// wait for the device to acknowledge the payload, so it also observes held renders and
+// devices whose agent is stopped.
+func (h *Harness) GetPublishedRenderedVersion(ctx context.Context, deviceId string) (int, error) {
+	if h == nil || h.Client == nil {
+		return -1, fmt.Errorf("harness API client is not configured")
+	}
+	if deviceId == "" {
+		return -1, fmt.Errorf("device id must not be empty")
+	}
+	response, err := h.Client.GetRenderedDeviceWithResponse(ctx, deviceId, nil)
+	if err != nil {
+		return -1, fmt.Errorf("get rendered device %s: %w", deviceId, err)
+	}
+	if response.JSON200 == nil {
+		return -1, fmt.Errorf("get rendered device %s: HTTP %d", deviceId, response.StatusCode())
+	}
+	version, err := strconv.Atoi(response.JSON200.Version())
+	if err != nil {
+		return -1, fmt.Errorf("rendered device %s has no version annotation: %w", deviceId, err)
+	}
+	if version <= 0 {
+		return -1, fmt.Errorf("rendered device %s has non-positive version %q", deviceId, response.JSON200.Version())
+	}
+	return version, nil
+}
+
 func (h *Harness) PrepareNextDeviceVersion(deviceId string) (int, error) {
 	currentVersion, err := h.GetCurrentDeviceRenderedVersion(deviceId)
 	if err != nil {
