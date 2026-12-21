@@ -105,14 +105,9 @@ func (p *TPMProvider) writeCertFileIfChanged(path string, data []byte) (bool, er
 }
 
 func (p *TPMProvider) updateAPIConfigTPMPaths(certPaths []string) (bool, error) {
-	configContent, err := p.infraP.GetServiceConfig(infra.ServiceAPI)
+	configMap, err := p.readServiceConfig()
 	if err != nil {
-		return false, fmt.Errorf("failed to get API config: %w", err)
-	}
-
-	var configMap map[string]any
-	if err := yaml.Unmarshal([]byte(configContent), &configMap); err != nil {
-		return false, fmt.Errorf("failed to parse API config: %w", err)
+		return false, err
 	}
 
 	service, ok := configMap["service"].(map[string]any)
@@ -137,17 +132,41 @@ func (p *TPMProvider) updateAPIConfigTPMPaths(certPaths []string) (bool, error) 
 
 	service["tpmCAPaths"] = certPaths
 
-	updatedYAML, err := yaml.Marshal(configMap)
-	if err != nil {
-		return false, fmt.Errorf("failed to marshal updated API config: %w", err)
-	}
-
-	if err := p.infraP.SetServiceConfig(infra.ServiceAPI, "config.yaml", string(updatedYAML)); err != nil {
-		return false, fmt.Errorf("failed to write API config: %w", err)
+	if err := p.writeServiceConfig(configMap); err != nil {
+		return false, err
 	}
 
 	logrus.Infof("Updated API config with %d TPM CA paths", len(certPaths))
 	return true, nil
+}
+
+// readServiceConfig reads the standalone service-config.yaml, which is the
+// source of truth for Quadlet's rendered per-service configs. Writing only the
+// rendered API config is insufficient because ExecStartPre re-renders it from
+// this file on every service restart.
+func (p *TPMProvider) readServiceConfig() (map[string]any, error) {
+	configContent, err := p.infraP.runCommand("cat", p.infraP.serviceConfigPath())
+	if err != nil {
+		return nil, fmt.Errorf("failed to read standalone service config: %w", err)
+	}
+
+	var configMap map[string]any
+	if err := yaml.Unmarshal([]byte(configContent), &configMap); err != nil {
+		return nil, fmt.Errorf("failed to parse standalone service config: %w", err)
+	}
+	return configMap, nil
+}
+
+func (p *TPMProvider) writeServiceConfig(configMap map[string]any) error {
+	updatedYAML, err := yaml.Marshal(configMap)
+	if err != nil {
+		return fmt.Errorf("failed to marshal standalone service config: %w", err)
+	}
+
+	if err := p.infraP.writeHostFile(p.infraP.serviceConfigPath(), updatedYAML); err != nil {
+		return fmt.Errorf("failed to write standalone service config: %w", err)
+	}
+	return nil
 }
 
 // CleanupCerts removes TPM CA certificates from the API server configuration.
@@ -180,14 +199,9 @@ func (p *TPMProvider) removeCertsDirectory(dir string) error {
 }
 
 func (p *TPMProvider) removeAPIConfigTPMPaths() error {
-	configContent, err := p.infraP.GetServiceConfig(infra.ServiceAPI)
+	configMap, err := p.readServiceConfig()
 	if err != nil {
-		return fmt.Errorf("failed to get API config: %w", err)
-	}
-
-	var configMap map[string]any
-	if err := yaml.Unmarshal([]byte(configContent), &configMap); err != nil {
-		return fmt.Errorf("failed to parse API config: %w", err)
+		return err
 	}
 
 	service, ok := configMap["service"].(map[string]any)
@@ -198,13 +212,8 @@ func (p *TPMProvider) removeAPIConfigTPMPaths() error {
 	delete(service, "tpmCAPaths")
 	configMap["service"] = service
 
-	updatedYAML, err := yaml.Marshal(configMap)
-	if err != nil {
-		return fmt.Errorf("failed to marshal updated API config: %w", err)
-	}
-
-	if err := p.infraP.SetServiceConfig(infra.ServiceAPI, "config.yaml", string(updatedYAML)); err != nil {
-		return fmt.Errorf("failed to write API config: %w", err)
+	if err := p.writeServiceConfig(configMap); err != nil {
+		return err
 	}
 
 	logrus.Info("Removed tpmCAPaths from API config")
