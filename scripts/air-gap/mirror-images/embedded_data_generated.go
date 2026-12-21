@@ -22,10 +22,6 @@ var embeddedBuildManifest = []byte(`
     "community-el10": {
       "images": [
         {
-          "ref": "ghcr.io/osbuild/bootc-image-builder",
-          "tag": "v93.0.0"
-        },
-        {
           "ref": "quay.io/flightctl/flightctl-alert-exporter-el10",
           "tag": ""
         },
@@ -143,10 +139,6 @@ var embeddedBuildManifest = []byte(`
     },
     "community-el9": {
       "images": [
-        {
-          "ref": "ghcr.io/osbuild/bootc-image-builder",
-          "tag": "v93.0.0"
-        },
         {
           "ref": "quay.io/flightctl/flightctl-alert-exporter-el9",
           "tag": ""
@@ -274,10 +266,6 @@ var embeddedBuildManifest = []byte(`
           "tag": "v2.15.0-1"
         },
         {
-          "ref": "registry.redhat.io/rhel10/bootc-image-builder",
-          "tag": "10.3"
-        },
-        {
           "ref": "registry.redhat.io/rhel10/postgresql-16",
           "tag": "10.2-1793579273"
         },
@@ -390,10 +378,6 @@ var embeddedBuildManifest = []byte(`
         {
           "ref": "registry.redhat.io/rhacm2/prometheus-alertmanager-rhel9",
           "tag": "v2.15.0-1"
-        },
-        {
-          "ref": "registry.redhat.io/rhel9/bootc-image-builder",
-          "tag": "9.9"
         },
         {
           "ref": "registry.redhat.io/rhel9/postgresql-16",

@@ -38,9 +38,6 @@ community-el9:
       image: quay.io/flightctl/flightctl-imagebuilder-api-el9
     imageBuilderWorker:
       image: quay.io/flightctl/flightctl-imagebuilder-worker-el9
-    bootcImageBuilder:
-      image: ghcr.io/osbuild/bootc-image-builder
-      tag: v93.0.0
     ui:
       image: quay.io/flightctl/flightctl-ui-el9
     uiPlugin:
@@ -97,9 +94,6 @@ rhem-el9:
       image: registry.redhat.io/rhem/flightctl-imagebuilder-api-rhel9
     imageBuilderWorker:
       image: registry.redhat.io/rhem/flightctl-imagebuilder-worker-rhel9
-    bootcImageBuilder:
-      image: registry.redhat.io/rhel9/bootc-image-builder
-      tag: "9.9"
     ui:
       image: registry.redhat.io/rhem/flightctl-ui-rhel9
     uiPlugin:
@@ -153,9 +147,6 @@ community-el10:
       image: quay.io/flightctl/flightctl-imagebuilder-api-el10
     imageBuilderWorker:
       image: quay.io/flightctl/flightctl-imagebuilder-worker-el10
-    bootcImageBuilder:
-      image: ghcr.io/osbuild/bootc-image-builder
-      tag: v93.0.0
     ui:
       image: quay.io/flightctl/flightctl-ui-el10
     uiPlugin:
@@ -212,9 +203,6 @@ rhem-el10:
       image: registry.redhat.io/rhem/flightctl-imagebuilder-api-rhel10
     imageBuilderWorker:
       image: registry.redhat.io/rhem/flightctl-imagebuilder-worker-rhel10
-    bootcImageBuilder:
-      image: registry.redhat.io/rhel10/bootc-image-builder
-      tag: "10.3"
     ui:
       image: registry.redhat.io/rhem/flightctl-ui-rhel10
     uiPlugin:
