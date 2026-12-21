@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 	"time"
 
@@ -75,6 +76,7 @@ type Diagnostic struct {
 // text. Error returns the same text CEL produces for the full issue set.
 type CompileError struct {
 	diagnostics []Diagnostic
+	truncated   int
 	display     string
 }
 
@@ -82,6 +84,9 @@ type CompileError struct {
 func (e *CompileError) Diagnostics() []Diagnostic {
 	return append([]Diagnostic(nil), e.diagnostics...)
 }
+
+// TruncatedErrors returns the number of CEL errors omitted from Diagnostics.
+func (e *CompileError) TruncatedErrors() int { return e.truncated }
 
 func (e *CompileError) Error() string { return e.display }
 
@@ -95,7 +100,29 @@ func newCompileError(issues *cel.Issues) *CompileError {
 		}
 		failure.diagnostics = append(failure.diagnostics, diagnostic)
 	}
+	if len(failure.diagnostics) == 100 {
+		failure.truncated = truncatedErrors(failure.display)
+	}
 	return failure
+}
+
+// truncatedErrors reads the summary CEL appends after the last source
+// excerpt. CEL does not expose the omitted count through its API.
+func truncatedErrors(display string) int {
+	const suffix = " more errors were truncated"
+	line := display
+	if index := strings.LastIndexByte(line, '\n'); index >= 0 {
+		line = line[index+1:]
+	}
+	count, found := strings.CutSuffix(line, suffix)
+	if !found {
+		return 0
+	}
+	truncated, err := strconv.Atoi(count)
+	if err != nil {
+		return 0
+	}
+	return truncated
 }
 
 // Program is a checked expression with its declared output type.

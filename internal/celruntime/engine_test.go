@@ -165,6 +165,40 @@ func TestCompileErrorDiagnostics(t *testing.T) {
 			{Message: "expression recursion limit exceeded: 250"},
 		}, failure.Diagnostics())
 	})
+
+	t.Run("When CEL truncates diagnostics it should report the truncated count", func(t *testing.T) {
+		for _, tc := range []struct {
+			name            string
+			expression      string
+			wantDiagnostics int
+			wantTruncated   int
+		}{
+			{
+				name:            "When CEL reports exactly the maximum diagnostics it should not report truncation",
+				expression:      strings.TrimSuffix(strings.Repeat("x+", 100), "+"),
+				wantDiagnostics: 100,
+			},
+			{
+				name:            "When CEL omits diagnostics it should report how many were truncated",
+				expression:      strings.TrimSuffix(strings.Repeat("x+", 120), "+"),
+				wantDiagnostics: 100,
+				wantTruncated:   20,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				engine, err := celruntime.New()
+				require.NoError(t, err)
+				_, compileErr := engine.Compile(tc.expression)
+				var failure *celruntime.CompileError
+				require.ErrorAs(t, compileErr, &failure)
+				require.Len(t, failure.Diagnostics(), tc.wantDiagnostics)
+				require.Equal(t, tc.wantTruncated, failure.TruncatedErrors())
+				if tc.wantTruncated > 0 {
+					require.ErrorContains(t, compileErr, fmt.Sprintf("%d more errors were truncated", tc.wantTruncated))
+				}
+			})
+		}
+	})
 }
 
 func TestActivation(t *testing.T) {

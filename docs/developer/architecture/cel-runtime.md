@@ -15,8 +15,9 @@ lifetime.
 the validation path: parse failures and undeclared or incompatible types return
 errors before evaluation. Parse and check failures wrap a
 `*celruntime.CompileError`. Its `Diagnostics` method returns the one-based line
-and column and the verbatim CEL message for each problem, while `Error` keeps
-CEL's full display text for existing consumers. `Program.OutputType` exposes the
+and column and the verbatim CEL message for each reported problem, and
+`TruncatedErrors` reports how many problems CEL omitted after its 100-error limit.
+`Error` keeps CEL's full display text for existing consumers. `Program.OutputType` exposes the
 checked CEL type so the consumer can enforce its allowed result types. Dynamic
 expressions still need result validation after evaluation.
 

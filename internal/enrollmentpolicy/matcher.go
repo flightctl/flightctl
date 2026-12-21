@@ -76,7 +76,7 @@ func conciseCompileError(err error) error {
 	if len(diagnostics) == 0 {
 		return err
 	}
-	problems := make([]string, 0, len(diagnostics))
+	problems := make([]string, 0, len(diagnostics)+1)
 	lineBreaks := strings.NewReplacer("\r", `\r`, "\n", `\n`)
 	for _, diagnostic := range diagnostics {
 		message := lineBreaks.Replace(diagnostic.Message)
@@ -85,6 +85,9 @@ func conciseCompileError(err error) error {
 			continue
 		}
 		problems = append(problems, fmt.Sprintf("line %d, column %d: %s", diagnostic.Line, diagnostic.Column, message))
+	}
+	if truncated := failure.TruncatedErrors(); truncated > 0 {
+		problems = append(problems, fmt.Sprintf("%d more errors were truncated", truncated))
 	}
 	return compileError{message: strings.Join(problems, "; "), cause: err}
 }

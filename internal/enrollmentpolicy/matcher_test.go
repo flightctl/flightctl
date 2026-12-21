@@ -188,6 +188,16 @@ func TestCompileErrorEscapesLineBreaks(t *testing.T) {
 	}
 }
 
+func TestCompileErrorPreservesTruncationNotice(t *testing.T) {
+	matcher, err := enrollmentpolicy.NewMatcher()
+	require.NoError(t, err)
+	expression := strings.TrimSuffix(strings.Repeat("x+", 120), "+")
+	policy, err := matcher.Compile(expression)
+	require.Nil(t, policy)
+	require.ErrorContains(t, err, "20 more errors were truncated")
+	require.NotContains(t, err.Error(), "\n")
+}
+
 func TestMatchSystemInfo(t *testing.T) {
 	matcher, err := enrollmentpolicy.NewMatcher()
 	require.NoError(t, err)
