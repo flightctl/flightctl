@@ -212,6 +212,9 @@ The `flightctl` CLI and the agent derive further endpoints from these URLs:
 - For the CLI: The remote access and image builder endpoints are derived from the API URL passed to `flightctl login`. For an `api.<domain>` host serving the API at the root path, without a port or on port 80 or 443, the CLI uses `remote-access.<domain>` and `imagebuilder-api.<domain>`. For the single-level `api-<domain>` form, it uses `remote-access-<domain>` and `imagebuilder-api-<domain>`. For port 3443, it uses ports 3444 and 8445 on the same host. Otherwise, including when the API URL has a base path such as `/_/flightctl`, it uses the `/_/remote-access` and `/_/imagebuilder` paths on the same host.
 - For the agent: The remote access endpoint is derived from `global.agentApiUrl`. For an `agent-api.<domain>` host, or the single-level `agent-api-<domain>` form, the agent uses `agent-remote-access.<domain>` or `agent-remote-access-<domain>` on the same port, or on port 7444 if the port is 7443. Otherwise, it uses port 7444 on the same host.
 
+> [!IMPORTANT]
+> The derivation relies on the hostname alone, so a deployment that serves every service from a single host must not use a hostname whose first label is `api` or `agent-api`, or begins with `api-` or `agent-api-`. Clients cannot tell such a hostname apart from a generated per-service hostname, and derive sibling hostnames that the single host does not answer on. Choose a different hostname, or set `remote-access-service` in the agent configuration to skip the derivation.
+
 Configure your ingress to route each endpoint to its service. For the single hostname example, this requires the following routes:
 
 | Endpoint | Service | Notes |
