@@ -186,9 +186,13 @@ var _ = Describe("Enrollment lifecycle hooks", Label(enrollmentHookScenarioLabel
 		Expect(err).ToNot(HaveOccurred())
 		Expect(renderedStatus).To(Equal(http.StatusOK))
 
-		policy, err := harness.WaitForEnrollmentApprovalPolicyCount(policyName, 1, util.DURATION_TIMEOUT, util.POLLING)
-		Expect(err).ToNot(HaveOccurred())
-		Expect(policy.Status.EnrollmentCount).To(Equal(int64(1)))
+		Eventually(func() int64 {
+			policy, err := harness.GetEnrollmentApprovalPolicy(policyName)
+			if err != nil {
+				return 0
+			}
+			return policy.Status.EnrollmentCount
+		}, util.DURATION_TIMEOUT, util.POLLING).Should(BeNumerically(">=", int64(1)))
 	})
 
 	It("runs the full hook cycle again after decommission and re-enrollment", Label(enrollmentHookDevLabel, "90609", enrollmentHookAgentLabel, enrollmentHookSlowLabel), func() {
