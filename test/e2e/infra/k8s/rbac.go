@@ -492,7 +492,10 @@ func (p *RBACProvider) buildPolicyRules(permissions []infra.Permission) []rbacv1
 
 // CanGetSecret reports whether the given service account is authorized to get
 // the named Secret, evaluated through a SubjectAccessReview so wildcards,
-// cluster-level bindings, and ClusterRoles are all accounted for.
+// cluster-level bindings, ClusterRoles, and group grants are all accounted
+// for. The groups mirror what the API server adds to a real service-account
+// token; without them the review would miss grants routed through
+// system:serviceaccounts or system:authenticated.
 func (p *RBACProvider) CanGetSecret(ctx context.Context, namespace, saNamespace, saName, secretName string) (bool, error) {
 	if ctx == nil {
 		return false, errors.New("context cannot be nil")
@@ -500,6 +503,11 @@ func (p *RBACProvider) CanGetSecret(ctx context.Context, namespace, saNamespace,
 	review := &authorizationv1.SubjectAccessReview{
 		Spec: authorizationv1.SubjectAccessReviewSpec{
 			User: fmt.Sprintf("system:serviceaccount:%s:%s", saNamespace, saName),
+			Groups: []string{
+				"system:serviceaccounts",
+				fmt.Sprintf("system:serviceaccounts:%s", saNamespace),
+				"system:authenticated",
+			},
 			ResourceAttributes: &authorizationv1.ResourceAttributes{
 				Namespace: namespace,
 				Verb:      "get",
