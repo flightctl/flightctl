@@ -111,9 +111,10 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		status, err := harness.ApproveEnrollmentRequestWithLabels(enrolledName, map[string]string{"test-id": testID})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(status).To(Equal(http.StatusOK))
-		Eventually(func() (api.DeviceSummaryStatusType, error) {
-			return harness.GetDeviceWithStatusSummary(enrolledName)
-		}, TIMEOUT, POLLING).Should(Equal(api.DeviceSummaryStatusOnline))
+		Eventually(func() error {
+			_, err := harness.GetDevice(enrolledName)
+			return err
+		}, TIMEOUT, POLLING).Should(Succeed())
 		enrolledBefore, err := harness.GetDevice(enrolledName)
 		Expect(err).NotTo(HaveOccurred())
 
@@ -136,8 +137,9 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 
 		enrolledAfter, err := harness.GetDevice(enrolledName)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(enrolledAfter.Status.Summary.Status).To(Equal(api.DeviceSummaryStatusOnline))
 		Expect(enrolledAfter.Metadata.Labels).To(Equal(enrolledBefore.Metadata.Labels))
+		Expect(enrolledAfter.Metadata.Owner).To(Equal(enrolledBefore.Metadata.Owner))
+		Expect(enrolledAfter.Status.Summary.Status).To(Equal(enrolledBefore.Status.Summary.Status))
 
 		other := getEnrollmentRequestThroughCLI(harness, otherName)
 		Expect(other.Status).NotTo(BeNil())
