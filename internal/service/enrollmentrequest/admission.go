@@ -43,10 +43,22 @@ var pendingApprovalMessages = map[string]string{
 	"NoMatchingPolicy":                  "Automatic approval is pending: no matching policy",
 	"PolicyEvaluationFailed":            "Automatic approval is pending: policy could not be evaluated",
 	"TPMVerificationRequired":           "Automatic approval is pending: TPM verification required",
-"CredentialIssuanceTimeUnavailable": "Automatic approval is pending: enrollment credential issuance time unavailable",
+	"CredentialIssuanceTimeUnavailable": "Automatic approval is pending: enrollment credential issuance time unavailable",
 	"PolicyApprovalWindowExpired":       "Automatic approval is pending: approval window closed",
 	"PolicyApprovalLimitReached":        "Automatic approval is pending: approval limit reached",
 	"PolicyAccountingUnavailable":       "Automatic approval is pending: approval count unavailable",
+}
+
+// pendingApprovalMessage resolves the user-facing message for a pending automatic approval:
+// an explicitly supplied message wins, then the mapped text for a known reason, then a fallback.
+func pendingApprovalMessage(pending pendingAdmission) string {
+	if pending.message != "" {
+		return pending.message
+	}
+	if message, ok := pendingApprovalMessages[pending.reason]; ok {
+		return message
+	}
+	return "Automatic approval is pending: " + pending.reason
 }
 
 func manuallyRejected(request *domain.EnrollmentRequest) bool {
@@ -390,13 +402,7 @@ func (h *ServiceHandler) emitApprovalFailure(ctx context.Context, orgID uuid.UUI
 }
 
 func (h *ServiceHandler) savePendingAdmission(ctx context.Context, orgID uuid.UUID, request *domain.EnrollmentRequest, pending pendingAdmission) error {
-	if pending.message == "" {
-		if message, ok := pendingApprovalMessages[pending.reason]; ok {
-			pending.message = message
-		} else {
-			pending.message = "Automatic approval is pending: " + pending.reason
-		}
-	}
+	pending.message = pendingApprovalMessage(pending)
 	changed := domain.SetStatusCondition(&request.Status.Conditions, domain.Condition{
 		Type: domain.ConditionTypeEnrollmentRequestAutoApprovalPending, Status: domain.ConditionStatusTrue,
 		Reason: pending.reason, Message: pending.message,
