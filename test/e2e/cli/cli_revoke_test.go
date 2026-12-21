@@ -258,6 +258,8 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 			recordedRevocation = revocation
 			return nil
 		}, LONG_TIMEOUT, LONG_POLLING).Should(Succeed())
+		Expect(recordedRevocation.FlaggingCompletedAt.Sub(recordedRevocation.RevokedAt)).To(BeNumerically("<=", 5*time.Minute),
+			"flagging should complete within five minutes of revocation")
 
 		By("listing flagged devices with the revocation field selector")
 		activeSelector := "status.enrollmentCredential.revoked=true,enrollmentCertificateName=" + csrName
