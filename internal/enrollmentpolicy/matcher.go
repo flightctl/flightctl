@@ -86,8 +86,8 @@ func conciseCompileError(err error) error {
 		}
 		problems = append(problems, fmt.Sprintf("line %d, column %d: %s", diagnostic.Line, diagnostic.Column, message))
 	}
-	if truncated := failure.TruncatedErrors(); truncated > 0 {
-		problems = append(problems, fmt.Sprintf("%d more errors were truncated", truncated))
+	if notice := failure.TruncationNotice(); notice != "" {
+		problems = append(problems, notice)
 	}
 	return compileError{message: strings.Join(problems, "; "), cause: err}
 }

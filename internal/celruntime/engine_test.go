@@ -171,7 +171,7 @@ func TestCompileErrorDiagnostics(t *testing.T) {
 			name            string
 			expression      string
 			wantDiagnostics int
-			wantTruncated   int
+			wantNotice      string
 		}{
 			{
 				name:            "When CEL reports exactly the maximum diagnostics it should not report truncation",
@@ -179,10 +179,10 @@ func TestCompileErrorDiagnostics(t *testing.T) {
 				wantDiagnostics: 100,
 			},
 			{
-				name:            "When CEL omits diagnostics it should report how many were truncated",
+				name:            "When CEL omits diagnostics it should preserve the truncation notice",
 				expression:      strings.TrimSuffix(strings.Repeat("x+", 120), "+"),
 				wantDiagnostics: 100,
-				wantTruncated:   20,
+				wantNotice:      "20 more errors were truncated",
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -192,9 +192,9 @@ func TestCompileErrorDiagnostics(t *testing.T) {
 				var failure *celruntime.CompileError
 				require.ErrorAs(t, compileErr, &failure)
 				require.Len(t, failure.Diagnostics(), tc.wantDiagnostics)
-				require.Equal(t, tc.wantTruncated, failure.TruncatedErrors())
-				if tc.wantTruncated > 0 {
-					require.ErrorContains(t, compileErr, fmt.Sprintf("%d more errors were truncated", tc.wantTruncated))
+				require.Equal(t, tc.wantNotice, failure.TruncationNotice())
+				if tc.wantNotice != "" {
+					require.ErrorContains(t, compileErr, tc.wantNotice)
 				}
 			})
 		}
