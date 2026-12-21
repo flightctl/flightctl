@@ -150,7 +150,7 @@ var _ = Describe("Enrollment auto-approval policy matching and limits", Label("e
 
 		policyName := fmt.Sprintf("quota-%s", testID)
 		By("creating an unlimited policy and approving the first request")
-		policy, err := createPolicy(harness, policyName, credentialName, func(policy *api.EnrollmentApprovalPolicy) {
+		_, err = createPolicy(harness, policyName, credentialName, func(policy *api.EnrollmentApprovalPolicy) {
 			policy.Spec.Enabled = true
 		})
 		Expect(err).NotTo(HaveOccurred())
@@ -158,7 +158,7 @@ var _ = Describe("Enrollment auto-approval policy matching and limits", Label("e
 		Expect(err).NotTo(HaveOccurred())
 		_, err = harness.WaitForEnrollmentRequestCondition(firstER, api.ConditionTypeEnrollmentRequestApproved, api.ConditionStatusTrue, "AutomaticallyApproved", TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
-		policy, err = harness.WaitForEnrollmentApprovalPolicyCount(policyName, 1, TIMEOUT, POLLING)
+		policy, err := harness.WaitForEnrollmentApprovalPolicyCount(policyName, 1, TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(policy.Status.EnrollmentCount).To(Equal(int64(1)))
 
