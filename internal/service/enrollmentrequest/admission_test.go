@@ -40,3 +40,31 @@ func TestPolicyAdmissionGates(t *testing.T) {
 		})
 	}
 }
+
+func TestPendingApprovalMessage(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		pending pendingAdmission
+		want    string
+	}{
+		{
+			name:    "When the reason is mapped it should use the mapped message",
+			pending: pendingAdmission{reason: "NoMatchingPolicy"},
+			want:    "Automatic approval is pending: no matching policy",
+		},
+		{
+			name:    "When the reason is unknown it should fall back to the reason text",
+			pending: pendingAdmission{reason: "SomeFutureReason"},
+			want:    "Automatic approval is pending: SomeFutureReason",
+		},
+		{
+			name:    "When a message is already set it should preserve it",
+			pending: pendingAdmission{reason: "NoMatchingPolicy", message: "Matching policies: policy-a, policy-b"},
+			want:    "Matching policies: policy-a, policy-b",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			require.Equal(t, test.want, pendingApprovalMessage(test.pending))
+		})
+	}
+}
