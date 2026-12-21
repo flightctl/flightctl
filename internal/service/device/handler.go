@@ -637,7 +637,24 @@ func (h *DeviceServiceHandler) GetDeviceLastSeen(ctx context.Context, orgId uuid
 // stored one, so that unchanged stored evidence is not judged again.
 func validateDeviceStatus(d *domain.Device) []error {
 	allErrs := append([]error{}, validation.ValidateResourceName(d.Metadata.Name)...)
-	// TODO: implement validation of agent's status updates
+	if d.Status != nil {
+		allErrs = append(allErrs, domain.ValidateUniqueConditionTypes(d.Status.Conditions)...)
+	}
+	return allErrs
+}
+
+// validateDeviceStatusAfterPatch validates the result of a status patch. It
+// rejects duplicate condition types introduced by the patch while allowing
+// unrelated writes when the stored status already contains duplicates.
+func validateDeviceStatusAfterPatch(current, patched *domain.Device) []error {
+	allErrs := append([]error{}, validation.ValidateResourceName(patched.Metadata.Name)...)
+	if patched.Status != nil {
+		var currentConditions []domain.Condition
+		if current.Status != nil {
+			currentConditions = current.Status.Conditions
+		}
+		allErrs = append(allErrs, domain.ValidateNoNewDuplicateConditionTypes(currentConditions, patched.Status.Conditions)...)
+	}
 	return allErrs
 }
 
@@ -880,7 +897,7 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 			patched.Status.LastSeen = current.Status.LastSeen
 		}
 	}
-	if errs := validateDeviceStatus(patched); len(errs) > 0 {
+	if errs := validateDeviceStatusAfterPatch(current, patched); len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
 	if errs := patched.Validate(); len(errs) > 0 {
