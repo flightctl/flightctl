@@ -236,54 +236,58 @@ func applyDependencySyncFingerprints(device *domain.Device, fingerprints []domai
 // redactRenderedCredentials returns a copy of the rendered device whose
 // registry passwords are replaced with the API masking placeholder. The
 // authored spec and all non-registry config resources are left untouched.
-func redactRenderedCredentials(device *domain.Device) *domain.Device {
+func redactRenderedCredentials(device *domain.Device) (*domain.Device, error) {
 	if device == nil || device.Spec == nil || device.Spec.ConfigResources == nil {
-		return device
+		return device, nil
 	}
 
 	resources := make([]domain.ConfigResource, len(*device.Spec.ConfigResources))
 	copy(resources, *device.Spec.ConfigResources)
 	for i := range resources {
-		redactConfigResourceCredentials(&resources[i])
+		if err := redactConfigResourceCredentials(&resources[i]); err != nil {
+			return nil, err
+		}
 	}
 
 	redacted := *device
 	spec := *device.Spec
 	spec.ConfigResources = &resources
 	redacted.Spec = &spec
-	return &redacted
+	return &redacted, nil
 }
 
-func redactConfigResourceCredentials(resource *domain.ConfigResource) {
+func redactConfigResourceCredentials(resource *domain.ConfigResource) error {
 	kind, err := resource.Discriminator()
-	if err != nil || kind != "registry" {
-		return
+	if err != nil {
+		return err
+	}
+	if kind != "registry" {
+		return nil
 	}
 	registry, err := resource.AsRegistryConfigResource()
 	if err != nil {
-		return
+		return err
 	}
-	redacted := false
 	for i := range registry.Access {
 		auth := registry.Access[i].Authentication
 		if auth == nil {
 			continue
 		}
 		authKind, err := auth.Discriminator()
-		if err != nil || authKind != string(domain.Docker) {
-			continue
+		if err != nil {
+			return err
+		}
+		if authKind != string(domain.Docker) {
+			return fmt.Errorf("unsupported registry authentication type %q", authKind)
 		}
 		dockerAuth, err := auth.AsDockerAuth()
 		if err != nil {
-			continue
+			return err
 		}
 		dockerAuth.Password = domain.MaskedValuePlaceholder
 		if err := auth.FromDockerAuth(dockerAuth); err != nil {
-			continue
+			return err
 		}
-		redacted = true
 	}
-	if redacted {
-		_ = resource.FromRegistryConfigResource(registry)
-	}
+	return resource.FromRegistryConfigResource(registry)
 }

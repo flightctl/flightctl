@@ -151,7 +151,11 @@ func GetRenderedDeviceWithRedactedCredentials(ctx context.Context, svc Service, 
 	if device == nil {
 		return nil, status
 	}
-	return redactRenderedCredentials(device), status
+	redacted, err := redactRenderedCredentials(device)
+	if err != nil {
+		return nil, domain.StatusInternalServerError("failed to redact rendered device credentials")
+	}
+	return redacted, status
 }
 
 func (h *DeviceServiceHandler) CreateDevice(ctx context.Context, orgId uuid.UUID, device domain.Device) (*domain.Device, domain.Status) {

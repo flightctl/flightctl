@@ -70,6 +70,46 @@ func TestGetRenderedDeviceWithRedactedCredentialsPassesThroughMissingDevices(t *
 	require.Equal(t, int32(404), status.Code)
 }
 
+func TestGetRenderedDeviceWithRedactedCredentialsFailsClosed(t *testing.T) {
+	const password = "registry-password"
+	tests := []struct {
+		name     string
+		resource string
+	}{
+		{
+			name:     "When the registry resource cannot be decoded it should return a generic failure",
+			resource: `{"type":"registry","access":"invalid"}`,
+		},
+		{
+			name:     "When the authentication discriminator is invalid it should return a generic failure",
+			resource: `{"type":"registry","name":"registry:registry.example.com","registry":"registry.example.com","scheme":"https","skipServerVerification":false,"access":[{"scope":"","authentication":{},"consumers":[{"type":"os"}]}]}`,
+		},
+		{
+			name:     "When docker authentication cannot be decoded it should return a generic failure",
+			resource: `{"type":"registry","name":"registry:registry.example.com","registry":"registry.example.com","scheme":"https","skipServerVerification":false,"access":[{"scope":"","authentication":{"authType":"docker","username":123,"password":"` + password + `"},"consumers":[{"type":"os"}]}]}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var resource domain.ConfigResource
+			require.NoError(t, resource.UnmarshalJSON([]byte(tt.resource)))
+			original := &domain.Device{
+				Metadata: domain.ObjectMeta{Name: lo.ToPtr("device")},
+				Spec:     &domain.DeviceSpec{ConfigResources: &[]domain.ConfigResource{resource}},
+			}
+			org := uuid.New()
+			st, _, svc := newTestHandler()
+			_, err := st.device.Create(t.Context(), org, original, nil)
+			require.NoError(t, err)
+
+			result, status := GetRenderedDeviceWithRedactedCredentials(t.Context(), svc, org, "device", domain.GetRenderedDeviceParams{})
+			require.Nil(t, result)
+			require.Equal(t, int32(500), status.Code)
+			require.NotContains(t, status.Message, password)
+		})
+	}
+}
+
 func credentialsTestRegistryResource(t *testing.T, username, password string) domain.ConfigResource {
 	t.Helper()
 	var resource domain.ConfigResource
