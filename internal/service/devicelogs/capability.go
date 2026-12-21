@@ -17,14 +17,22 @@ const (
 	capabilityUnsupported
 )
 
-// agentCapability requires the agent to advertise log support explicitly.
-// Omission is not support: agents that predate the capability omit the field.
+// agentCapability requires an agent that has reported to advertise log
+// support explicitly. Omission is not support: agents that predate the
+// capability omit the field. A device that has never reported at all has no
+// verdict yet, so the request proceeds and whatever happens is reported.
 func agentCapability(device *domain.Device) capability {
 	if device == nil || device.Status == nil {
 		return capabilityUnknown
 	}
-	if supported := device.Status.SystemInfo.DeviceLogsSupported; supported != nil && *supported {
-		return capabilitySupported
+	if supported := device.Status.SystemInfo.DeviceLogsSupported; supported != nil {
+		if *supported {
+			return capabilitySupported
+		}
+		return capabilityUnsupported
+	}
+	if device.Status.SystemInfo.AgentVersion == "" {
+		return capabilityUnknown
 	}
 	return capabilityUnsupported
 }

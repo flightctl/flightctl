@@ -369,7 +369,12 @@ func TestAgentCapability(t *testing.T) {
 			want:   capabilityUnknown,
 		},
 		{
-			name: "When the agent omits the capability it should be unsupported",
+			name:   "When the agent has never reported it should be unknown",
+			device: &domain.Device{Status: &domain.DeviceStatus{}},
+			want:   capabilityUnknown,
+		},
+		{
+			name: "When a reporting agent omits the capability it should be unsupported",
 			device: &domain.Device{Status: &domain.DeviceStatus{
 				SystemInfo: domain.DeviceSystemInfo{AgentVersion: "v99.0.0"},
 			}},

@@ -142,10 +142,11 @@ Two rules are easy to confuse:
 - the **byte ceiling** is always a failure and never sets `truncated`.
 
 Support is an explicit capability report, not a version comparison. A device
-whose status reports `systemInfo.deviceLogsSupported: false`, or omits the
-field, is refused before a session is created. Only `true` permits the
-request. A device that has not reported any status has no capability verdict
-yet: the request proceeds and whatever actually happens is reported.
+whose agent has reported status and sets `systemInfo.deviceLogsSupported:
+false`, or omits the field, is refused before a session is created. Only
+`true` permits the request. A device whose agent has never reported has no
+capability verdict yet: the request proceeds and whatever actually happens is
+reported.
 
 Three states are recorded facts rather than guesses, so the service refuses
 before triggering anything: a decommissioned device, one awaiting reconnection
