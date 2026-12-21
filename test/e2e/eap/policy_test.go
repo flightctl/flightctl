@@ -164,7 +164,7 @@ var _ = Describe("Enrollment auto-approval policy matching and limits", Label("e
 
 		By("blocking a request when the finite limit is reached")
 		policy.Spec.ApprovalLimit = int32Pointer(1)
-		policy, err = harness.ReplaceEnrollmentApprovalPolicy(policyName, *policy)
+		_, err = harness.ReplaceEnrollmentApprovalPolicy(policyName, *policy)
 		Expect(err).NotTo(HaveOccurred())
 		limitedER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, nil, nil, map[string]string{"test-id": testID})
 		Expect(err).NotTo(HaveOccurred())
@@ -185,7 +185,7 @@ var _ = Describe("Enrollment auto-approval policy matching and limits", Label("e
 
 		By("blocking new automatic approvals with a zero limit")
 		policy.Spec.ApprovalLimit = int32Pointer(0)
-		policy, err = harness.ReplaceEnrollmentApprovalPolicy(policyName, *policy)
+		_, err = harness.ReplaceEnrollmentApprovalPolicy(policyName, *policy)
 		Expect(err).NotTo(HaveOccurred())
 		zeroER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, nil, nil, map[string]string{"test-id": testID})
 		Expect(err).NotTo(HaveOccurred())
@@ -199,7 +199,7 @@ var _ = Describe("Enrollment auto-approval policy matching and limits", Label("e
 
 		By("removing the limit and preserving the cumulative count")
 		policy.Spec.ApprovalLimit = nil
-		policy, err = harness.ReplaceEnrollmentApprovalPolicy(policyName, *policy)
+		_, err = harness.ReplaceEnrollmentApprovalPolicy(policyName, *policy)
 		Expect(err).NotTo(HaveOccurred())
 		unlimitedER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, nil, nil, map[string]string{"test-id": testID})
 		Expect(err).NotTo(HaveOccurred())
