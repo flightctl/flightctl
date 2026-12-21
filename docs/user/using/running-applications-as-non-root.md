@@ -31,6 +31,12 @@ command -v newuidmap newgidmap
 
 The `flightctl-agent` package creates the `flightctl` user, its home directory, and enables lingering. Verify the configuration after installation. If you use a different user, create the account and configure its home directory, lingering, and subordinate ID ranges before deploying the application.
 
+## Registry authentication for non-root applications
+
+When a matching OCI Repository has device delivery enabled, the agent resolves the `runAs` user's home directory and writes `.config/containers/auth.json` there with mode `0600`. The user must exist on the device and have a writable home directory. No manually placed auth file is required for supported container, Compose, Quadlet, and VM pulls.
+
+If you use an authored auth file instead, place it in the execution user's home directory through a configuration provider. The agent uses the authored file as-is for that user. See [Delivering registry configuration to devices](delivering-registry-configuration.md).
+
 ## Configure systemd cgroup delegation
 
 Rootless applications that use CPU or memory limits, and VM applications, require cgroup delegation to the user systemd instance. Create a systemd drop-in before deploying these applications:

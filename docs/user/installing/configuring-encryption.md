@@ -38,6 +38,7 @@ The following fields are encrypted before being stored in PostgreSQL:
 | AuthProvider | `spec.clientSecret` | Client secret for OIDC, OAuth2, OpenShift, and AAP authentication providers |
 | Device | `renderedConfig` | Rendered device configuration |
 | Device | `renderedApplications` | Rendered device applications |
+| Device | `renderedConfigResources` | Rendered registry configuration resources, including delivered credentials |
 
 ### Unprotected fields
 

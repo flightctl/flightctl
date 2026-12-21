@@ -24,6 +24,7 @@ Welcome to the Flight Control user documentation.
     * [Configuring an External PostgreSQL Database](installing/configuring-external-database.md)
     * [Configuring the ImageBuilder Worker](installing/configuring-imagebuilder.md)
     * [Configuring VM application rendering](installing/configuring-vm-render.md)
+    * [Configuring installation registry credential seeding](installing/configuring-registry-credential-seeding.md)
     * [Configuring Device Attestation](installing/configuring-device-attestation.md)
     * [Configuring Rate Limits on API Requests](installing/configuring-rate-limiting.md)
     * [Configuring Vulnerability Integration](installing/configuring-vulnerability-integration.md)
@@ -110,6 +111,8 @@ Welcome to the Flight Control user documentation.
   * [ImageBuild resource](using/managing-image-builds.md#imagebuild-resource)
   * [ImageExport resource](using/managing-image-builds.md#imageexport-resource)
   * [ImagePromotion resource](using/managing-image-builds.md#imagepromotion-resource)
+* **[Managing Repositories](using/managing-repositories.md)** - How to configure access to Git, HTTP, SSH, and OCI sources.
+  * [Delivering registry configuration to devices](using/delivering-registry-configuration.md)
 * **Solving Specific Use Cases** - How to solve specific use cases in Flight Control.
   * [Auto-Registering Devices with MicroShift into ACM](using/registering-microshift-devices-acm.md)
   * [Diagnosing Agent Issues](using/diagnosing-agent-issues.md)

@@ -42,6 +42,12 @@ Selection runs only when the worker renders a device (fleet rollout, spec change
 
 - Flight Control deployed with the worker service (`flightctl-worker`)
 
+## Registry authentication for virt-launcher
+
+When the configured virt-launcher image is on `registry.redhat.io`, installation credential seeding can create a matching Repository in each organization. Devices receive the credential automatically only when `registry.redhat.io` is in the seed allowlist, the source contains a usable credential, and the seeded Repository has `devicePullAccess` enabled. See [Configuring installation registry credential seeding](configuring-registry-credential-seeding.md).
+
+For custom launcher images or registries that are not seeded, enable device delivery on a matching OCI Repository. See [Delivering registry configuration to devices](../using/delivering-registry-configuration.md). You can also place registry credentials on devices manually, as described in [Using image pull secrets](../using/managing-devices.md#using-image-pull-secrets).
+
 ## Configuration reference
 
 | Parameter | Type | Description |

@@ -109,10 +109,12 @@ directly — see [Packaging artifacts for portable media](offline-portable-media
 
 ### Step 2: Configure registry authentication on devices (if required)
 
-If the local registry requires authentication, configure devices to authenticate
-using image pull secrets. See
-[Using Image Pull Secrets](../using/managing-devices.md#using-image-pull-secrets)
-for the full procedure.
+If the local registry requires authentication, enable device delivery on an OCI Repository that matches the local registry. Flight Control then delivers the authentication, CA trust, and transport settings to the devices. See [Delivering registry configuration to devices](../using/delivering-registry-configuration.md).
+
+Alternatively, configure devices to authenticate using image pull secrets. See [Using image pull secrets](../using/managing-devices.md#using-image-pull-secrets) for the manual procedure.
+
+> [!NOTE]
+> If devices redirect pulls to a local mirror through `registries.conf`, Flight Control cannot see that mapping and cannot deliver settings for the mirror. Configure the mirror's authentication and trust on the device, or use the mirror's registry reference directly in the device specification.
 
 ### Step 3: Target the new OS image in the fleet configuration
 

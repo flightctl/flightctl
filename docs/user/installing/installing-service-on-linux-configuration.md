@@ -53,6 +53,28 @@ For more information on configuring organizations, see [Organizations](configuri
 > [!NOTE]
 > Organization support is currently only available with OIDC authentication providers. Kubernetes and AAP Gateway authentication do not support multi-organization deployments.
 
+### Installation registry credential seeding
+
+On Quadlet deployments, the worker can seed allowlisted registry credentials from the host's rootful Podman authentication into each organization. Seed management is disabled by default.
+
+To enable seeding, set the following in `/etc/flightctl/service-config.yaml`:
+
+```yaml
+registryCredentials:
+  seed:
+    enabled: true
+    registries:
+      - registry.redhat.io
+```
+
+If you omit `registries`, the default is `registry.redhat.io`. An explicit list replaces the default. Restart the worker to apply the change:
+
+```console
+sudo systemctl restart flightctl-worker.service
+```
+
+For source behavior, rotation, and removal procedures, see [Configuring installation registry credential seeding](configuring-registry-credential-seeding.md).
+
 ### Delta generation configuration
 
 You can customize deployment defaults for OS and application delta generation under `deltaGeneration`. For Helm deployments, set these values in the values file used for installation or upgrade. For packaged Podman deployments, set them in `/etc/flightctl/service-config.yaml`. The service renders this input into its component-specific `config.yaml` at startup.

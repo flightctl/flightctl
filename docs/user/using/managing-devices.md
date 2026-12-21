@@ -528,20 +528,24 @@ The agent looks for referrers of the target platform manifest digest in the targ
 
 The agent discovers matching referrers directly in the target image repository using the registry's referrers API or the Referrers Tag Schema compatibility path. Flight Control sets the read-only `spec.os.deltaImage` field for available generated deltas; the agent tries that reference first, then uses referrer discovery when the reference is absent.
 
-The device uses its existing OS image pull credentials to pull the target image and delta. See [Using Image Pull Secrets](#using-image-pull-secrets) for private registries.
+The device uses delivered OS registry settings when a matching OCI Repository has device delivery enabled. Otherwise, it uses its existing OS image pull credentials. See [Delivering registry configuration to devices](delivering-registry-configuration.md) and [Using image pull secrets](#using-image-pull-secrets).
 
 If a hint is unusable, or a selected delta fails during download, reconstruction, or staging, the agent reports `Fallback` with a reason and attempts a full image pull. It reports `Applied` after staging both the reconstruction and the desired registry reference. Reconciliation fails if full-image recovery also fails. See [OS delta status](../references/device-api-statuses.md#os-delta-status) for how to inspect these results.
 
 When the desired OS image is already booted or cached in container storage, the agent reuses it without inspecting the registry digest, discovering deltas, or pulling the image again. A cached tag is reused even if its registry content has changed. If no delta outcome is already recorded for that desired image, the agent reports `NotRequired`; it retains earlier outcomes such as `Applied` or `Fallback`. Delta discovery and validation run only when the desired image needs to be fetched. Full-image prefetch uses `PullIfNotPresent`.
 
-### Using Image Pull Secrets
+### Using image pull secrets
 
-If your device relies on containers from a private repository, [authentication credentials](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html-single/using_image_mode_for_rhel_to_build_deploy_and_manage_operating_systems/index#configuring-container-pull-secrets_managing-users-groups-ssh-key-and-secrets-in-image-mode-for-rhel) (pull secrets) must be placed in the appropriate system paths.
+The recommended way to provide registry authentication, CA trust, and transport settings is to enable device delivery on an OCI Repository. See [Delivering registry configuration to devices](delivering-registry-configuration.md).
 
-* **OS Image:** Uses `/etc/ostree/auth.json`
-* **Container Images:** Uses the system default for Podman, `~/.config/containers/auth.json`. You will need an `auth.json` file for each user that needs to pull from a private repo. When deploying `quadlet` or `container` apps, the `runAs` configuration determines which user needs the credentials.
+For pull types that automatic delivery does not cover, or when you prefer to manage files yourself, place [authentication credentials](https://docs.redhat.com/en/documentation/red_hat_enterprise_linux/9/html-single/using_image_mode_for_rhel_to_build_deploy_and_manage_operating_systems/index#configuring-container-pull-secrets_managing-users-groups-ssh-key-and-secrets-in-image-mode-for-rhel) (pull secrets) in the appropriate system paths:
 
-#### Auth File Format
+* **OS Image:** Uses `/etc/ostree/auth.json`.
+* **Container Images:** Uses the system default for Podman, `~/.config/containers/auth.json`. You need an `auth.json` file for each user that pulls from a private repository. When deploying `quadlet` or `container` applications, the `runAs` configuration determines which user needs the credentials.
+
+An authored auth file at a generated destination takes precedence over delivered authentication for that pull context. The agent uses the authored file as-is, without merging entries or falling back to delivered credentials.
+
+#### Auth file format
 
 The authentication file should follow this format:
 
@@ -556,7 +560,7 @@ The authentication file should follow this format:
 ```
 
 > [!NOTE]
-Authentication must exist on the device before it can be consumed.
+> Manually placed authentication must exist on the device before it can be consumed. Delivered configuration is applied during the device update lifecycle.
 
 ## Managing OS Configuration
 
@@ -1307,18 +1311,22 @@ If you are using MicroShift, the kubeconfig is automatically available after the
 >     KUBECONFIG: "/var/lib/microshift/resources/kubeadmin/kubeconfig"
 > ```
 
-#### Authentication Configuration
+#### Authentication configuration
 
-Helm applications may require authentication for OCI registries (to pull charts) and container registries (to pull images referenced by the chart). Configure authentication files on the device before deploying Helm applications.
+For private OCI Helm charts, Flight Control can deliver registry-wide credentials from a matching OCI Repository with device delivery enabled. The agent uses these credentials to prefetch charts and writes them to `/root/.config/helm/registry/config.json` when the device applies the approved configuration. Chart credentials are separate from workload-image credentials.
 
-| Configuration File | Purpose |
-|--------------------|---------|
-| `/root/.config/containers/auth.json` | Container registry authentication for pulling images. This is also used as a fallback for Helm OCI registry authentication. |
-| `/root/.config/helm/registry/config.json` | Helm OCI registry authentication (Docker config format). If not present, the container auth file is used. |
+For workload images that are included in the rendered configuration, the agent supplies delivered credentials with each CRI pull request and configures runtime trust and transport. See [Helm workload images and CRI runtime setup](delivering-registry-configuration.md#helm-workload-images-and-cri-runtime-setup) for CRI-O and containerd requirements.
+
+You can override delivered chart authentication by supplying one of the following files through a configuration provider:
+
+| Configuration file | Purpose |
+| ------------------ | ------- |
+| `/root/.config/containers/auth.json` | Container registry authentication for pulling images. A manually managed copy can also serve as a legacy Helm fallback. |
+| `/root/.config/helm/registry/config.json` | Helm OCI registry authentication in Docker config format. |
 | `/root/.config/helm/repositories.yaml` | Helm repository configuration for non-OCI chart repositories. |
 | `/etc/crictl.yaml` | CRI runtime configuration for `crictl` to pull images. Required if your cluster uses a non-default CRI socket path. |
 
-**Auth File Format:**
+If you supply both authentication files, the Helm registry file takes precedence. The agent uses authored files as-is, without merging credentials or falling back to delivered chart credentials. Other pull contexts, such as workload images, keep their own delivered or authored settings.
 
 The registry authentication files follow the Docker config format:
 
@@ -1336,7 +1344,9 @@ The registry authentication files follow the Docker config format:
 ```
 
 > [!NOTE]
-> Authentication files must exist on the device before deploying Helm applications. You can provision these files using the [Inline Config Provider](#specifying-configuration-inline-in-the-device-spec) or by including them in your OS image.
+> If you do not use delivered chart credentials, authentication files must exist on the device before deploying Helm applications. You can provision these files using the [Inline Config Provider](#specifying-configuration-inline-in-the-device-spec) or by including them in your OS image.
+>
+> Ordinary OCI chart pulls require Helm 3.8 or later. Explicit HTTPS verification skip requires Helm 3.12 or later, and explicit plain HTTP requires Helm 3.13 or later.
 
 #### CRI Configuration
 
