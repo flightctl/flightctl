@@ -2492,12 +2492,16 @@ func (s *DeviceStore) CountByOrgAndStatus(ctx context.Context, orgId *uuid.UUID,
 func (s *DeviceStore) RemoveConflictPausedAnnotation(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, []string, error) {
 	var affectedRows int64
 	var deviceIDs []string
+	resolver, err := selector.NewCompositeSelectorResolver(&model.Device{})
+	if err != nil {
+		return 0, nil, err
+	}
 
-	err := store.RetryUpdate(func() (bool, error) {
+	err = store.RetryUpdate(func() (bool, error) {
 		// Use RETURNING clause to get the names of actually updated devices
 		var updatedDevices []model.Device
 
-		query, err := store.ListQuery(&updatedDevices).BuildNoOrder(ctx, s.getDB(ctx), orgId, listParams)
+		query, err := store.ListQuery(&updatedDevices, store.WithSelectorResolver(resolver)).BuildNoOrder(ctx, s.getDB(ctx), orgId, listParams)
 		if err != nil {
 			return false, err
 		}
