@@ -50,11 +50,7 @@ var _ = Describe("Enrollment auto-approval policy at scale", Label("eap", "slow"
 			ConfigPath:      configPath,
 		})
 		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(func() {
-			if err := harness.StopDeviceSimulator(simulator, 30*time.Second); err != nil {
-				GinkgoWriter.Printf("stopping scale simulator: %v\n", err)
-			}
-		})
+		simulators = append(simulators, simulator)
 
 		By("waiting for every simulated request to be approved by the policy")
 		for i := 0; i < count; i++ {
@@ -96,11 +92,7 @@ var _ = Describe("Enrollment auto-approval policy at scale", Label("eap", "slow"
 			ConfigPath:      configPath,
 		})
 		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(func() {
-			if err := harness.StopDeviceSimulator(extraSimulator, 30*time.Second); err != nil {
-				GinkgoWriter.Printf("stopping extra scale simulator: %v\n", err)
-			}
-		})
+		simulators = append(simulators, extraSimulator)
 
 		extraName, err := harness.WaitForSimulatorEnrollmentRequest(testID, e2e.DeviceSimulatorAgentAlias(count), scaleTimeout, POLLING)
 		Expect(err).NotTo(HaveOccurred())

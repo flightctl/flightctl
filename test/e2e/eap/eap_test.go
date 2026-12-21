@@ -3,7 +3,6 @@ package eap
 import (
 	"fmt"
 	"net/http"
-	"time"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/test/harness/e2e"
@@ -38,11 +37,7 @@ var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-pol
 			ConfigPath:      configPath,
 		})
 		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(func() {
-			if err := harness.StopDeviceSimulator(simulator, 30*time.Second); err != nil {
-				GinkgoWriter.Printf("stopping simulator: %v\n", err)
-			}
-		})
+		simulators = append(simulators, simulator)
 
 		erName, err := harness.WaitForSimulatorEnrollmentRequest(testID, e2e.DeviceSimulatorAgentAlias(0), TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())

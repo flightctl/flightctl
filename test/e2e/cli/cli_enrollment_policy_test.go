@@ -2,7 +2,6 @@ package cli_test
 
 import (
 	"fmt"
-	"time"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/test/harness/e2e"
@@ -54,11 +53,7 @@ var _ = Describe("CLI - enrollment approval policy", Label("client", "enrollment
 			ConfigPath:      configPath,
 		})
 		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(func() {
-			if err := harness.StopDeviceSimulator(simulator, 30*time.Second); err != nil {
-				GinkgoWriter.Printf("stopping simulator: %v\n", err)
-			}
-		})
+		cliSimulators = append(cliSimulators, simulator)
 
 		erName, err := harness.WaitForSimulatorEnrollmentRequest(testID, e2e.DeviceSimulatorAgentAlias(0), TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())

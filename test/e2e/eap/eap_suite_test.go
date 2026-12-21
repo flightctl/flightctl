@@ -2,6 +2,7 @@ package eap
 
 import (
 	"context"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -17,6 +18,8 @@ const (
 	TIMEOUT = time.Minute
 	POLLING = time.Second
 )
+
+var simulators []*exec.Cmd
 
 func TestEAP(t *testing.T) {
 	RegisterFailHandler(Fail)
@@ -38,6 +41,7 @@ var _ = BeforeEach(func() {
 
 	GinkgoWriter.Printf("🔄 [BeforeEach] Worker %d: Setting up test\n", workerID)
 
+	simulators = nil
 	ctx := testutil.StartSpecTracerForGinkgo(suiteCtx)
 	harness.SetTestContext(ctx)
 
@@ -56,6 +60,13 @@ var _ = AfterEach(func() {
 
 	harness.PrintAgentLogsIfFailed()
 	harness.CaptureDeploymentLogsIfFailed()
+
+	for _, simulator := range simulators {
+		if err := harness.StopDeviceSimulator(simulator, 30*time.Second); err != nil {
+			GinkgoWriter.Printf("stopping simulator: %v\n", err)
+		}
+	}
+	simulators = nil
 
 	err := harness.CleanUpAllTestResources()
 	Expect(err).NotTo(HaveOccurred())
