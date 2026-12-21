@@ -1559,6 +1559,10 @@ func updateStageReasonPredicate(stage string) (string, []any, error) {
 	}
 	condition := fmt.Sprintf(`{"conditions":[{"type":"Updating","status":"True","reason":"%s"}]}`, reason)
 	predicate := "devices.status @> ?::jsonb"
+	if stage == "Rebooting" {
+		// Older agents also use this reason during rollback; require explicit direction support.
+		return "(" + predicate + " AND devices.status @> ?::jsonb)", []any{condition, `{"systemInfo":{"rebootDirectionSupported":true}}`}, nil
+	}
 	return "(" + predicate + ")", []any{condition}, nil
 }
 
