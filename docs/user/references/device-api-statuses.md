@@ -4,6 +4,8 @@ The following sections document the various statuses reported by Flight Control'
 
 ## Device Status
 
+The `device.status.conditions` list is keyed by condition `type`, and each type can appear at most once. The service rejects device status writes that introduce duplicate condition types.
+
 The Device Status represents the availability and health of the device's hardware resources and operating system.
 
 The `device.status.summary` field can have the following values:

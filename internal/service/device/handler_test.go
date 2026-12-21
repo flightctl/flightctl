@@ -486,6 +486,80 @@ func TestPatchDeviceStatus(t *testing.T) {
 		require.Equal(t, "a", result.Status.SystemInfo.AgentVersion)
 	})
 
+	infoMap, err := util.StructToMap(domain.DeviceSystemInfo{AgentVersion: "a"})
+	require.NoError(t, err)
+	tests := []struct {
+		name              string
+		initialConditions []domain.Condition
+		patch             domain.PatchRequest
+		wantCode          int32
+		wantMessage       string
+		wantAgentVersion  string
+	}{
+		{
+			name: "When a status patch repeats a condition type it should return bad request",
+			patch: domain.PatchRequest{{Op: "replace", Path: "/status/conditions", Value: []domain.Condition{
+				{Type: domain.ConditionTypeDeviceSpecValid, Status: domain.ConditionStatusTrue},
+				{Type: domain.ConditionTypeDeviceSpecValid, Status: domain.ConditionStatusFalse},
+			}}},
+			wantCode:    http.StatusBadRequest,
+			wantMessage: `duplicate condition type "SpecValid"`,
+		},
+		{
+			name: "When a status patch leaves stored duplicate condition types unchanged it should succeed",
+			initialConditions: []domain.Condition{
+				{Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusTrue, Reason: "Preparing"},
+				{Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusTrue, Reason: "ApplyingUpdate"},
+			},
+			patch:            domain.PatchRequest{{Op: "replace", Path: "/status/systemInfo", Value: infoMap}},
+			wantCode:         http.StatusOK,
+			wantAgentVersion: "a",
+		},
+		{
+			name: "When a status patch adds another occurrence of a stored duplicate type it should reject the write",
+			initialConditions: []domain.Condition{
+				{Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusTrue, Reason: "Preparing"},
+				{Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusTrue, Reason: "ApplyingUpdate"},
+			},
+			patch: domain.PatchRequest{{Op: "replace", Path: "/status/conditions", Value: []domain.Condition{
+				{Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusTrue, Reason: "Preparing"},
+				{Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusTrue, Reason: "ApplyingUpdate"},
+				{Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusTrue, Reason: "Rebooting"},
+			}}},
+			wantCode:    http.StatusBadRequest,
+			wantMessage: `duplicate condition type "Updating"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, _, svc := newTestHandler()
+			ctx := context.Background()
+			orgId := uuid.New()
+			initialStatus := domain.NewDeviceStatus()
+			if tt.initialConditions != nil {
+				initialStatus.Conditions = tt.initialConditions
+			}
+			_, err := st.device.Create(ctx, orgId, &domain.Device{
+				Metadata: domain.ObjectMeta{Name: lo.ToPtr("foo")},
+				Spec:     &domain.DeviceSpec{},
+				Status:   &initialStatus,
+			}, nil)
+			require.NoError(t, err)
+
+			result, status := svc.PatchDeviceStatus(ctx, orgId, "foo", tt.patch, false)
+
+			require.Equal(t, tt.wantCode, status.Code)
+			if tt.wantMessage != "" {
+				require.Contains(t, status.Message, tt.wantMessage)
+				require.Equal(t, initialStatus.Conditions, st.device.devices["foo"].Status.Conditions)
+				return
+			}
+			require.NotNil(t, result)
+			require.Equal(t, tt.wantAgentVersion, result.Status.SystemInfo.AgentVersion)
+			require.Equal(t, initialStatus.Conditions, result.Status.Conditions)
+		})
+	}
+
 	t.Run("When a status patch commits it should request label reconciliation", func(t *testing.T) {
 		st, ev, svc := newTestHandler()
 		ctx := context.Background()
@@ -1747,6 +1821,55 @@ func TestReplaceDeviceStatus(t *testing.T) {
 		require.Equal(t, int32(http.StatusOK), status.Code)
 		require.NotNil(t, result)
 	})
+
+	tests := []struct {
+		name       string
+		conditions []domain.Condition
+		want       string
+	}{
+		{
+			name: "When the agent repeats the Updating condition it should reject the write",
+			conditions: []domain.Condition{
+				{Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusTrue, Reason: "Preparing"},
+				{Type: domain.ConditionTypeDeviceUpdating, Status: domain.ConditionStatusTrue, Reason: "ApplyingUpdate"},
+			},
+			want: `duplicate condition type "Updating"`,
+		},
+		{
+			name: "When a service condition type repeats it should reject the write",
+			conditions: []domain.Condition{
+				{Type: domain.ConditionTypeDeviceSpecValid, Status: domain.ConditionStatusTrue},
+				{Type: domain.ConditionTypeDeviceSpecValid, Status: domain.ConditionStatusFalse},
+			},
+			want: `duplicate condition type "SpecValid"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, _, svc := newTestHandler()
+			ctx := context.Background()
+			orgId := uuid.New()
+			_, err := st.device.Create(ctx, orgId, &domain.Device{
+				Metadata: domain.ObjectMeta{Name: lo.ToPtr("foo")},
+				Spec:     &domain.DeviceSpec{},
+				Status:   lo.ToPtr(domain.NewDeviceStatus()),
+			}, nil)
+			require.NoError(t, err)
+			originalConditions := st.device.devices["foo"].Status.Conditions
+
+			incomingStatus := domain.NewDeviceStatus()
+			incomingStatus.Conditions = tt.conditions
+			incoming := domain.Device{
+				Metadata: domain.ObjectMeta{Name: lo.ToPtr("foo")},
+				Status:   &incomingStatus,
+			}
+			_, status := svc.ReplaceDeviceStatus(ctx, orgId, "foo", incoming, false)
+
+			require.Equal(t, int32(http.StatusBadRequest), status.Code)
+			require.Contains(t, status.Message, tt.want)
+			require.Equal(t, originalConditions, st.device.devices["foo"].Status.Conditions)
+		})
+	}
 
 	t.Run("When refreshLastSeen is true it should stamp LastSeen with the server's current time", func(t *testing.T) {
 		st, _, svc := newTestHandler()
