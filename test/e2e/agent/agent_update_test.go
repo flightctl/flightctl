@@ -1332,9 +1332,18 @@ var _ = Describe("VM Agent behavior during updates", Label("agent-update"), func
 			harness.EnsureDeviceContents(deviceId, "the second update should remain queued after the window ends", func(device *v1beta1.Device) bool {
 				return device != nil && device.Status != nil && device.Status.Config.RenderedVersion == strconv.Itoa(firstVersion)
 			}, "30s")
-			Eventually(func() (string, error) {
-				return readLocalDesiredRenderedVersion(harness)
-			}, TIMEOUT, POLLING).Should(Equal(strconv.Itoa(secondVersion)), "the agent must receive the second rendered version before the year jump")
+			harness.WaitForDeviceContents(deviceId,
+				fmt.Sprintf("the agent should report preparing the second rendered version: %d", secondVersion),
+				func(device *v1beta1.Device) bool {
+					if device == nil || device.Status == nil {
+						return false
+					}
+					condition := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceUpdating)
+					return condition != nil &&
+						condition.Status == v1beta1.ConditionStatusTrue &&
+						condition.Reason == string(v1beta1.UpdateStatePreparing) &&
+						condition.Message == fmt.Sprintf("Device is preparing an update to renderedVersion: %d", secondVersion)
+				}, TIMEOUT)
 
 			By("advancing the device clock to the same date and time in the following year")
 			Expect(setDeviceClock(harness, windowStart.AddDate(1, 0, 0).Add(time.Minute))).To(Succeed())
@@ -1906,25 +1915,6 @@ func readLocalRenderedVersion(harness *e2e.Harness) (string, error) {
 	version, ok := (*device.Metadata.Annotations)[v1beta1.DeviceAnnotationRenderedVersion]
 	if !ok {
 		return "", fmt.Errorf("current.json has no rendered version annotation")
-	}
-	return version, nil
-}
-
-func readLocalDesiredRenderedVersion(harness *e2e.Harness) (string, error) {
-	stdout, err := harness.VM.RunSSH([]string{"sudo", "cat", "/var/lib/flightctl/desired.json"}, nil)
-	if err != nil {
-		return "", err
-	}
-	var device v1beta1.Device
-	if err := json.Unmarshal(stdout.Bytes(), &device); err != nil {
-		return "", err
-	}
-	if device.Metadata.Annotations == nil {
-		return "", fmt.Errorf("desired.json has no metadata annotations")
-	}
-	version, ok := (*device.Metadata.Annotations)[v1beta1.DeviceAnnotationRenderedVersion]
-	if !ok {
-		return "", fmt.Errorf("desired.json has no rendered version annotation")
 	}
 	return version, nil
 }
