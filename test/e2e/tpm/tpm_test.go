@@ -162,6 +162,13 @@ func runTPMPolicyEnrollmentTest(harness *e2e.Harness) {
 	Expect(err).NotTo(HaveOccurred())
 
 	By("configuring the swtpm agent with the same credential")
+	// The suite setup starts the agent with the default credential, which
+	// creates a request for the TPM-derived device name. Remove it before
+	// re-enrolling with the per-test credential.
+	_, err = harness.WaitForEnrollmentIDFromAgentLogs(TIMEOUT, POLLING)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(harness.StopFlightCtlAgent()).To(Succeed())
+	Expect(harness.DeleteCurrentEnrollmentRequestFromAgentLogs()).To(Succeed())
 	resetAgentEnrollmentStatePreservingTPM(harness)
 	configureVMAgentWithCredential(harness, configPath)
 	Expect(harness.StartFlightCtlAgent()).To(Succeed())
