@@ -1,9 +1,9 @@
 package device
 
 import (
+	"encoding/json"
 	"testing"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -19,8 +19,8 @@ func TestGetRenderedDeviceWithRedactedCredentials(t *testing.T) {
 	original := &domain.Device{
 		Metadata: domain.ObjectMeta{Name: lo.ToPtr("device")},
 		Spec: &domain.DeviceSpec{
-			Config:          &[]api.ConfigProviderSpec{credentialsTestInlineConfig(t)},
-			ConfigResources: &[]api.ConfigResource{credentialsTestRegistryResource(t, username, password)},
+			Config:          &[]domain.ConfigProviderSpec{credentialsTestInlineConfig(t)},
+			ConfigResources: &[]domain.ConfigResource{credentialsTestRegistryResource(t, username, password)},
 		},
 	}
 	org := uuid.New()
@@ -42,13 +42,14 @@ func TestGetRenderedDeviceWithRedactedCredentials(t *testing.T) {
 	auth, err := redacted.Access[0].Authentication.AsDockerAuth()
 	require.NoError(t, err)
 	require.Equal(t, username, auth.Username)
-	require.Equal(t, api.MaskedValuePlaceholder, auth.Password)
+	require.Equal(t, domain.MaskedValuePlaceholder, auth.Password)
 	require.Equal(t, "registry:registry.example.com", redacted.Name)
 	require.Equal(t, "registry.example.com", redacted.Registry)
-	require.Equal(t, api.RegistrySchemeHTTPS, redacted.Scheme)
+	require.Equal(t, "https", string(redacted.Scheme))
 	require.Equal(t, true, *redacted.SkipServerVerification)
 	require.Equal(t, "", *redacted.Access[0].Scope)
-	require.Equal(t, []api.RegistryConfigConsumer{{Type: api.Os}}, redacted.Access[0].Consumers)
+	require.Len(t, redacted.Access[0].Consumers, 1)
+	require.Equal(t, "os", string(redacted.Access[0].Consumers[0].Type))
 	require.Equal(t, "Y2EtY2VydA==", *redacted.CaCrt)
 	require.Equal(t, original.Spec.Config, result.Spec.Config)
 
@@ -69,36 +70,18 @@ func TestGetRenderedDeviceWithRedactedCredentialsPassesThroughMissingDevices(t *
 	require.Equal(t, int32(404), status.Code)
 }
 
-func credentialsTestRegistryResource(t *testing.T, username, password string) api.ConfigResource {
+func credentialsTestRegistryResource(t *testing.T, username, password string) domain.ConfigResource {
 	t.Helper()
-	auth := api.OciAuth{}
-	require.NoError(t, auth.FromDockerAuth(api.DockerAuth{
-		AuthType: api.Docker,
-		Username: username,
-		Password: password,
-	}))
-	resource := api.ConfigResource{}
-	require.NoError(t, resource.FromRegistryConfigResource(api.RegistryConfigResource{
-		Name:                   "registry:registry.example.com",
-		Type:                   api.Registry,
-		Registry:               "registry.example.com",
-		Scheme:                 api.RegistrySchemeHTTPS,
-		SkipServerVerification: lo.ToPtr(true),
-		CaCrt:                  lo.ToPtr("Y2EtY2VydA=="),
-		Access: []api.RegistryConfigAccess{{
-			Scope:          lo.ToPtr(""),
-			Authentication: &auth,
-			Consumers:      []api.RegistryConfigConsumer{{Type: api.Os}},
-		}},
-	}))
+	var resource domain.ConfigResource
+	require.NoError(t, json.Unmarshal([]byte(`{"name":"registry:registry.example.com","type":"registry","registry":"registry.example.com","scheme":"https","skipServerVerification":true,"ca.crt":"Y2EtY2VydA==","access":[{"scope":"","authentication":{"authType":"docker","username":"`+username+`","password":"`+password+`"},"consumers":[{"type":"os"}]}]}`), &resource))
 	return resource
 }
 
-func credentialsTestInlineConfig(t *testing.T) api.ConfigProviderSpec {
+func credentialsTestInlineConfig(t *testing.T) domain.ConfigProviderSpec {
 	t.Helper()
-	provider := api.ConfigProviderSpec{}
-	require.NoError(t, provider.FromInlineConfigProviderSpec(api.InlineConfigProviderSpec{
-		Inline: []api.FileSpec{{Path: "/etc/example.conf", Content: "authored-secret"}},
+	provider := domain.ConfigProviderSpec{}
+	require.NoError(t, provider.FromInlineConfigProviderSpec(domain.InlineConfigProviderSpec{
+		Inline: []domain.FileSpec{{Path: "/etc/example.conf", Content: "authored-secret"}},
 	}))
 	return provider
 }

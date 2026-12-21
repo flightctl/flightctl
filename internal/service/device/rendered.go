@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
@@ -257,7 +256,7 @@ func redactRenderedCredentials(device *domain.Device) *domain.Device {
 
 func redactConfigResourceCredentials(resource *domain.ConfigResource) {
 	kind, err := resource.Discriminator()
-	if err != nil || kind != string(api.Registry) {
+	if err != nil || kind != "registry" {
 		return
 	}
 	registry, err := resource.AsRegistryConfigResource()
@@ -271,14 +270,14 @@ func redactConfigResourceCredentials(resource *domain.ConfigResource) {
 			continue
 		}
 		authKind, err := auth.Discriminator()
-		if err != nil || authKind != string(api.Docker) {
+		if err != nil || authKind != string(domain.Docker) {
 			continue
 		}
 		dockerAuth, err := auth.AsDockerAuth()
 		if err != nil {
 			continue
 		}
-		dockerAuth.Password = api.MaskedValuePlaceholder
+		dockerAuth.Password = domain.MaskedValuePlaceholder
 		if err := auth.FromDockerAuth(dockerAuth); err != nil {
 			continue
 		}
