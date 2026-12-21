@@ -1,13 +1,10 @@
 package cli_test
 
 import (
-	"crypto"
-	"encoding/base32"
 	"os"
-	"strings"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
-	fcrypto "github.com/flightctl/flightctl/pkg/crypto"
+	"github.com/flightctl/flightctl/test/harness/e2e"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
 	"sigs.k8s.io/yaml"
@@ -16,17 +13,8 @@ import (
 // GenerateDeviceNameAndCSR generates a device name (deterministic, like the agent) together
 // with a matching PEM-encoded CSR using the same keypair. This is reused by multiple tests.
 func GenerateDeviceNameAndCSR() (string, []byte) {
-	publicKey, privateKey, err := fcrypto.NewKeyPair()
+	deviceName, csrPEM, err := e2e.GenerateDeviceNameAndCSR()
 	Expect(err).ToNot(HaveOccurred())
-
-	publicKeyHash, err := fcrypto.HashPublicKey(publicKey)
-	Expect(err).ToNot(HaveOccurred())
-
-	deviceName := strings.ToLower(base32.HexEncoding.WithPadding(base32.NoPadding).EncodeToString(publicKeyHash))
-
-	csrPEM, err := fcrypto.MakeCSR(privateKey.(crypto.Signer), deviceName)
-	Expect(err).ToNot(HaveOccurred())
-
 	return deviceName, csrPEM
 }
 
@@ -70,23 +58,9 @@ func CreateTestERAndWriteToTempFile() (string, error) {
 
 // CreateTestCSR returns a minimal, valid CertificateSigningRequest resource for use in tests.
 func CreateTestCSR() api.CertificateSigningRequest {
-	name, csrData := GenerateDeviceNameAndCSR()
-	return api.CertificateSigningRequest{
-		ApiVersion: "v1beta1",
-		Kind:       "CertificateSigningRequest",
-		Metadata: api.ObjectMeta{
-			Name: lo.ToPtr(name),
-			Labels: &map[string]string{
-				"test": "e2e",
-			},
-		},
-		Spec: api.CertificateSigningRequestSpec{
-			Request:           csrData,
-			SignerName:        "flightctl.io/enrollment",
-			Usages:            &[]string{"clientAuth", "CA:false"},
-			ExpirationSeconds: lo.ToPtr(int32(604800)), // 7 days
-		},
-	}
+	csr, err := e2e.NewTestCSR()
+	Expect(err).ToNot(HaveOccurred())
+	return csr
 }
 
 // CreateTestER returns a minimal, valid EnrollmentRequest resource for use in tests.

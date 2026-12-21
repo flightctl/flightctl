@@ -4,20 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"os/exec"
-	"path/filepath"
-	"regexp"
-	"strings"
 	"syscall"
 	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	apiclient "github.com/flightctl/flightctl/internal/api/client"
-	"github.com/flightctl/flightctl/internal/client"
-	svcconfig "github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/test/harness/e2e"
-	"github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -30,8 +23,6 @@ const (
 	revokeSimulatorUser = "revoke-e2e"
 	revokeYesFlag       = "--yes"
 )
-
-var submittedCSRNamePattern = regexp.MustCompile(`Submitting certificate signing request "([^"]+)"`)
 
 var _ = Describe("enrollment credential revocation", Label("client"), func() {
 	var simulators []*exec.Cmd
@@ -353,37 +344,8 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 func createEnrollmentCredential(harness *e2e.Harness, testID string) (string, string) {
 	GinkgoHelper()
 
-	baseDir := GinkgoT().TempDir()
-	certDir := filepath.Join(baseDir, "certs")
-	Expect(os.MkdirAll(certDir, 0o755)).To(Succeed())
-
-	csrPrefix := "revoke-" + testID[:8]
-	out, err := harness.CLI("certificate", "request", "-n", csrPrefix, "-d", certDir, "-o", "reference")
+	csrName, configPath, err := harness.CreateEnrollmentCredential(testID)
 	Expect(err).NotTo(HaveOccurred())
-
-	matches := submittedCSRNamePattern.FindAllStringSubmatch(out, -1)
-	Expect(matches).NotTo(BeEmpty(), "certificate request did not report the CSR name")
-	csrName := matches[len(matches)-1][1]
-	Expect(csrName).NotTo(BeEmpty())
-	DeferCleanup(func() {
-		if _, err := harness.CleanUpResource(util.CertificateSigningRequest, csrName); err != nil {
-			GinkgoWriter.Printf("deleting enrollment credential CSR %s: %v\n", csrName, err)
-		}
-	})
-
-	configStart := strings.Index(out, "enrollment-service:")
-	Expect(configStart).To(BeNumerically(">=", 0), "certificate request did not emit an agent config")
-	configYAML := out[configStart:] + "\nspec-fetch-interval: 0m2s\nstatus-update-interval: 0m2s\n"
-	configPath := filepath.Join(baseDir, "config.yaml")
-	Expect(os.WriteFile(configPath, []byte(configYAML), 0o600)).To(Succeed())
-
-	copyWithMode := func(src, dst string) {
-		data, readErr := os.ReadFile(src)
-		Expect(readErr).NotTo(HaveOccurred())
-		Expect(os.WriteFile(dst, data, 0o600)).To(Succeed())
-	}
-	copyWithMode(filepath.Join(certDir, csrPrefix+".crt"), filepath.Join(certDir, "client-enrollment.crt"))
-	copyWithMode(filepath.Join(certDir, csrPrefix+".key"), filepath.Join(certDir, "client-enrollment.key"))
 	return csrName, configPath
 }
 
@@ -392,35 +354,7 @@ func createEnrollmentCredential(harness *e2e.Harness, testID string) (string, st
 func enrollmentClientForCredential(configPath string) *apiclient.ClientWithResponses {
 	GinkgoHelper()
 
-	raw, err := os.ReadFile(configPath)
-	Expect(err).NotTo(HaveOccurred())
-	var serviceConfig svcconfig.ServiceConfig
-	Expect(yaml.Unmarshal(raw, &serviceConfig)).To(Succeed())
-
-	service := serviceConfig.EnrollmentService.Service
-	auth := serviceConfig.EnrollmentService.AuthInfo
-	Expect(service.Server).NotTo(BeEmpty())
-	configDir := filepath.Dir(configPath)
-
-	clientConfig := &client.Config{
-		Service: client.Service{
-			Server:               service.Server,
-			TLSServerName:        service.TLSServerName,
-			CertificateAuthority: filepath.Join(configDir, service.CertificateAuthority),
-			InsecureSkipVerify:   service.InsecureSkipVerify,
-		},
-		AuthInfo: client.AuthInfo{
-			ClientCertificate: filepath.Join(configDir, auth.ClientCertificate),
-			ClientKey:         filepath.Join(configDir, auth.ClientKey),
-		},
-	}
-	httpClient, err := client.NewHTTPClientForServer(clientConfig, service.Server)
-	Expect(err).NotTo(HaveOccurred())
-
-	apiClient, err := apiclient.NewClientWithResponses(
-		client.JoinServerURL(service.Server, apiclient.ServerUrlApiv1),
-		apiclient.WithHTTPClient(httpClient),
-	)
+	apiClient, err := e2e.EnrollmentClientForCredential(configPath)
 	Expect(err).NotTo(HaveOccurred())
 	return apiClient
 }
