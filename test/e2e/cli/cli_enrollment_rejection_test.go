@@ -208,7 +208,7 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 			Reason:   lo.ToPtr(reason),
 		})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(resp.StatusCode()).To(Equal(http.StatusOK))
+		Expect(resp.StatusCode()).To(Equal(http.StatusOK), string(resp.Body))
 		rejected := getEnrollmentRequestThroughCLI(harness, deviceName)
 		Expect(rejected.Status.Rejection).NotTo(BeNil())
 
