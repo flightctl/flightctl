@@ -102,6 +102,8 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		Expect(err).NotTo(HaveOccurred())
 		otherName, err := createDecisionEnrollmentRequest(harness, configPath, testID)
 		Expect(err).NotTo(HaveOccurred())
+		waitForPendingDecision(harness, rejectedName)
+		waitForPendingDecision(harness, otherName)
 
 		By("rejecting only one request")
 		reason := "e2e isolated rejection"
@@ -202,6 +204,7 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		_, configPath := createEnrollmentCredential(harness, testID)
 		deviceName, err := createDecisionEnrollmentRequest(harness, configPath, testID)
 		Expect(err).NotTo(HaveOccurred())
+		waitForPendingDecision(harness, deviceName)
 		reason := "e2e versioned rejection"
 		resp, err := harness.Client.ApproveEnrollmentRequestWithResponse(harness.Context, deviceName, api.EnrollmentRequestApproval{
 			Approved: false,
@@ -270,6 +273,22 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		}, TIMEOUT, POLLING).Should(Succeed())
 	})
 })
+
+// waitForPendingDecision waits until the admission worker has finished
+// evaluating a request with no matching policy, so manual decisions do not
+// race the worker's status update.
+func waitForPendingDecision(harness *e2e.Harness, name string) {
+	GinkgoHelper()
+	_, err := harness.WaitForEnrollmentRequestCondition(
+		name,
+		api.ConditionTypeEnrollmentRequestAutoApprovalPending,
+		api.ConditionStatusTrue,
+		"NoMatchingPolicy",
+		TIMEOUT,
+		POLLING,
+	)
+	Expect(err).NotTo(HaveOccurred())
+}
 
 // createDecisionEnrollmentRequest submits a fresh ER through the enrollment
 // client and returns its name.
