@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
@@ -14,6 +15,8 @@ import (
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 )
+
+const installationSeedEventTimeout = 5 * time.Second
 
 func installationSeedName(registry string) string {
 	if registry == "registry.redhat.io" {
@@ -86,7 +89,10 @@ func (h *ServiceHandler) SeedInstallationRegistry(ctx context.Context, orgID uui
 	}
 	switch {
 	case err == nil:
-		h.callbackRepositoryUpdated(ctx, domain.RepositoryKind, orgID, name, previous, updated, create, nil)
+		// Give a committed seed a bounded window to emit its event during shutdown.
+		eventCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), installationSeedEventTimeout)
+		defer cancel()
+		h.callbackRepositoryUpdated(eventCtx, domain.RepositoryKind, orgID, name, previous, updated, create, nil)
 		return nil
 	case errors.Is(err, flterrors.ErrDuplicateName), errors.Is(err, flterrors.ErrResourceVersionConflict),
 		errors.Is(err, flterrors.ErrResourceNotFound), errors.Is(err, flterrors.ErrNoRowsUpdated):

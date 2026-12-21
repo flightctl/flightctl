@@ -8,11 +8,13 @@ import (
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
+	"github.com/flightctl/flightctl/internal/service/events"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"github.com/sirupsen/logrus/hooks/test"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 const seedRegistry = "registry.redhat.io"
@@ -225,6 +227,44 @@ func (s seedVersionedStore) Update(ctx context.Context, orgID uuid.UUID, repo *d
 	repo.Metadata.Generation = lo.ToPtr(int64(2))
 	repo.Metadata.ResourceVersion = lo.ToPtr("13")
 	return s.fakeRepositoryStore.Update(ctx, orgID, repo)
+}
+
+type seedCancelAfterUpdateStore struct {
+	seedVersionedStore
+	cancel context.CancelFunc
+}
+
+func (s seedCancelAfterUpdateStore) Update(ctx context.Context, orgID uuid.UUID, repo *domain.Repository) (*domain.Repository, *domain.Repository, error) {
+	updated, previous, err := s.seedVersionedStore.Update(ctx, orgID, repo)
+	if err == nil {
+		s.cancel()
+	}
+	return updated, previous, err
+}
+
+func TestSeedInstallationRegistryEmitsEventAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	orgID := uuid.New()
+	stored := seedCancelAfterUpdateStore{seedVersionedStore{newFakeRepositoryStore()}, cancel}
+	repo := existingInstallationSeed(t, seedRegistry)
+	repo.Metadata.ResourceVersion = lo.ToPtr("12")
+	repo.Metadata.Generation = lo.ToPtr(int64(1))
+	_, err := stored.Create(ctx, orgID, &repo)
+	require.NoError(t, err)
+
+	ev := events.NewMockService(gomock.NewController(t))
+	ev.EXPECT().CreateEvent(gomock.Any(), orgID, gomock.Any()).Do(func(eventCtx context.Context, _ uuid.UUID, event *domain.Event) {
+		require.ErrorIs(t, ctx.Err(), context.Canceled)
+		require.NoError(t, eventCtx.Err())
+		_, bounded := eventCtx.Deadline()
+		require.True(t, bounded)
+		require.Equal(t, domain.EventReasonResourceUpdated, event.Reason)
+	})
+	h := NewServiceHandler(stored, ev, logrus.New())
+	rotated := seedAuth
+	rotated.Password = "new-seed-secret"
+	require.NoError(t, h.SeedInstallationRegistry(ctx, orgID, seedRegistry, rotated))
 }
 
 type seedReadErrorStore struct {

@@ -294,7 +294,7 @@ func (s *Server) Run(ctx context.Context) error {
 
 	enqueueCtx, cancelEnqueue := context.WithCancel(ctx)
 	var enqueueWG sync.WaitGroup
-	enqueueWG.Add(2)
+	enqueueWG.Add(3)
 	go func() { defer enqueueWG.Done(); policyRefresh.Run(enqueueCtx) }()
 
 	go func() {
@@ -324,6 +324,7 @@ func (s *Server) Run(ctx context.Context) error {
 
 	orgSvc := organizationservice.WrapWithTracing(organizationservice.NewServiceHandler(organizationstore.NewOrganizationStore(s.db)))
 	s.registrySeedSnapshot = tasks.SeedInstallationRepositoriesAtStartup(enqueueCtx, s.cfg.RegistryCredentials, s.k8sClient, orgSvc, repositorySvc, s.log)
+	enqueueWG.Done()
 
 	s.queuesProvider.Wait()
 	cancelEnqueue()
