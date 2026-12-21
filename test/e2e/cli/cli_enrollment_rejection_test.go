@@ -3,6 +3,7 @@ package cli_test
 import (
 	"fmt"
 	"net/http"
+	"time"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/test/harness/e2e"
@@ -90,7 +91,200 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 			return err
 		}, TIMEOUT, POLLING).Should(Succeed())
 	})
+
+	It("keeps rejection isolated and preserves it across report and policy changes", func() {
+		harness := e2e.GetWorkerHarness()
+		testID := harness.GetTestIDFromContext()
+
+		By("creating a credential and two enrollment requests")
+		credentialName, configPath := createEnrollmentCredential(harness, testID)
+		rejectedName, err := createDecisionEnrollmentRequest(harness, configPath, testID)
+		Expect(err).NotTo(HaveOccurred())
+		otherName, err := createDecisionEnrollmentRequest(harness, configPath, testID)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("rejecting only one request")
+		reason := "e2e isolated rejection"
+		resp, err := harness.Client.ApproveEnrollmentRequestWithResponse(harness.Context, rejectedName, api.EnrollmentRequestApproval{
+			Approved: false,
+			Reason:   lo.ToPtr(reason),
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resp.StatusCode()).To(Equal(http.StatusOK))
+
+		rejected := getEnrollmentRequestThroughCLI(harness, rejectedName)
+		Expect(rejected.Status.Rejection).NotTo(BeNil())
+		Expect(rejected.Status.Rejection.Reason).To(Equal(reason))
+		Expect(rejected.Status.Certificate).To(BeNil())
+
+		other := getEnrollmentRequestThroughCLI(harness, otherName)
+		Expect(other.Status).NotTo(BeNil())
+		Expect(other.Status.Rejection).To(BeNil())
+		Expect(other.Status.Certificate).To(BeNil())
+		deviceResp, err := harness.Client.GetDeviceWithResponse(harness.Context, otherName)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(deviceResp.StatusCode()).To(Equal(http.StatusNotFound))
+
+		By("verifying the enrollment credential is still usable")
+		csrResp, err := harness.Client.GetCertificateSigningRequestWithResponse(harness.Context, credentialName)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(csrResp.JSON200).NotTo(BeNil())
+		Expect(csrResp.JSON200.Status).NotTo(BeNil())
+		Expect(csrResp.JSON200.Status.Revocation).To(BeNil())
+
+		By("preserving rejection across a report replacement")
+		current, err := harness.Client.GetEnrollmentRequestWithResponse(harness.Context, rejectedName)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(current.JSON200).NotTo(BeNil())
+		replacement := *current.JSON200
+		replacement.Spec.DeviceStatus = &api.DeviceStatus{
+			SystemInfo: api.DeviceSystemInfo{
+				AdditionalProperties: map[string]string{"productSerial": "changed"},
+			},
+		}
+		replaceResp, err := harness.Client.ReplaceEnrollmentRequestWithResponse(harness.Context, rejectedName, replacement)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(replaceResp.StatusCode()).To(Equal(http.StatusOK))
+		afterReport := getEnrollmentRequestThroughCLI(harness, rejectedName)
+		Expect(afterReport.Status.Rejection).NotTo(BeNil())
+		Expect(*afterReport.Status.Rejection).To(Equal(*rejected.Status.Rejection))
+
+		By("preserving rejection when a matching policy is created")
+		policyName := fmt.Sprintf("decision-%s", testID)
+		_, err = harness.CreateEnrollmentApprovalPolicy(api.EnrollmentApprovalPolicy{
+			ApiVersion: api.EnrollmentApprovalPolicyAPIVersion,
+			Kind:       api.EnrollmentApprovalPolicyKind,
+			Metadata:   api.ObjectMeta{Name: lo.ToPtr(policyName)},
+			Spec: api.EnrollmentApprovalPolicySpec{
+				Enabled:         true,
+				CertificateName: credentialName,
+				MatchExpression: "true",
+				DeviceLabels:    map[string]string{"test-id": testID},
+			},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() {
+			_ = harness.DeleteEnrollmentApprovalPolicy(policyName)
+		})
+		Consistently(func() bool {
+			resp, err := harness.Client.GetEnrollmentRequestWithResponse(harness.Context, rejectedName)
+			if err != nil || resp.JSON200 == nil || resp.JSON200.Status == nil {
+				return false
+			}
+			return resp.JSON200.Status.Rejection != nil && resp.JSON200.Status.Certificate == nil
+		}, 5*time.Second, time.Second).Should(BeTrue())
+
+		By("deleting only the rejected request")
+		deleteResp, err := harness.Client.DeleteEnrollmentRequestWithResponse(harness.Context, rejectedName)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(deleteResp.StatusCode()).To(Equal(http.StatusOK))
+		getResp, err := harness.Client.GetEnrollmentRequestWithResponse(harness.Context, rejectedName)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(getResp.StatusCode()).To(Equal(http.StatusNotFound))
+
+		remaining := getEnrollmentRequestThroughCLI(harness, otherName)
+		Expect(remaining.Status.Rejection).To(BeNil())
+	})
+
+	It("enforces version checks and idempotent manual decisions", func() {
+		harness := e2e.GetWorkerHarness()
+		testID := harness.GetTestIDFromContext()
+
+		By("creating and rejecting an enrollment request")
+		_, configPath := createEnrollmentCredential(harness, testID)
+		deviceName, err := createDecisionEnrollmentRequest(harness, configPath, testID)
+		Expect(err).NotTo(HaveOccurred())
+		reason := "e2e versioned rejection"
+		resp, err := harness.Client.ApproveEnrollmentRequestWithResponse(harness.Context, deviceName, api.EnrollmentRequestApproval{
+			Approved: false,
+			Reason:   lo.ToPtr(reason),
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resp.StatusCode()).To(Equal(http.StatusOK))
+		rejected := getEnrollmentRequestThroughCLI(harness, deviceName)
+		Expect(rejected.Status.Rejection).NotTo(BeNil())
+
+		By("retaining the original rejection when the decision is repeated")
+		resp, err = harness.Client.ApproveEnrollmentRequestWithResponse(harness.Context, deviceName, api.EnrollmentRequestApproval{
+			Approved: false,
+			Reason:   lo.ToPtr("different reason"),
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resp.StatusCode()).To(Equal(http.StatusOK))
+		repeated := getEnrollmentRequestThroughCLI(harness, deviceName)
+		Expect(repeated.Status.Rejection).NotTo(BeNil())
+		Expect(*repeated.Status.Rejection).To(Equal(*rejected.Status.Rejection))
+
+		By("requiring the current resource version for an override")
+		resp, err = harness.Client.ApproveEnrollmentRequestWithResponse(harness.Context, deviceName, api.EnrollmentRequestApproval{Approved: true})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resp.StatusCode()).To(Equal(http.StatusBadRequest))
+
+		resp, err = harness.Client.ApproveEnrollmentRequestWithResponse(harness.Context, deviceName, api.EnrollmentRequestApproval{
+			Approved:        true,
+			ResourceVersion: lo.ToPtr("0"),
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resp.StatusCode()).To(Equal(http.StatusConflict))
+
+		By("overriding with the current version and retaining both decisions")
+		resp, err = harness.Client.ApproveEnrollmentRequestWithResponse(harness.Context, deviceName, api.EnrollmentRequestApproval{
+			Approved:        true,
+			ResourceVersion: repeated.Metadata.ResourceVersion,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resp.StatusCode()).To(Equal(http.StatusOK))
+		approved := getEnrollmentRequestThroughCLI(harness, deviceName)
+		Expect(approved.Status.Approval).NotTo(BeNil())
+		Expect(approved.Status.Approval.Approved).To(BeTrue())
+		Expect(approved.Status.Certificate).NotTo(BeNil())
+		Expect(approved.Status.Rejection).NotTo(BeNil())
+		Expect(*approved.Status.Rejection).To(Equal(*rejected.Status.Rejection))
+
+		By("returning the original approval on a repeated decision")
+		resp, err = harness.Client.ApproveEnrollmentRequestWithResponse(harness.Context, deviceName, api.EnrollmentRequestApproval{
+			Approved:        true,
+			ResourceVersion: approved.Metadata.ResourceVersion,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(resp.StatusCode()).To(Equal(http.StatusOK))
+		repeatedApproval := getEnrollmentRequestThroughCLI(harness, deviceName)
+		Expect(repeatedApproval.Status.Approval).NotTo(BeNil())
+		Expect(repeatedApproval.Status.Approval.ApprovedAt).To(Equal(approved.Status.Approval.ApprovedAt))
+		Expect(repeatedApproval.Status.Approval.ApprovedBy).To(Equal(approved.Status.Approval.ApprovedBy))
+
+		By("cleaning up the device and enrollment request")
+		out, err := harness.ManageResource("delete", fmt.Sprintf("%s/%s", util.Device, deviceName))
+		Expect(err).NotTo(HaveOccurred(), out)
+		Eventually(func() error {
+			_, err := harness.ManageResource("delete", fmt.Sprintf("%s/%s", util.EnrollmentRequest, deviceName))
+			return err
+		}, TIMEOUT, POLLING).Should(Succeed())
+	})
 })
+
+// createDecisionEnrollmentRequest submits a fresh ER through the enrollment
+// client and returns its name.
+func createDecisionEnrollmentRequest(harness *e2e.Harness, configPath, testID string) (string, error) {
+	enrollmentClient := enrollmentClientForCredential(configPath)
+	deviceName, csrPEM := GenerateDeviceNameAndCSR()
+	resp, err := enrollmentClient.CreateEnrollmentRequestWithResponse(harness.Context, api.EnrollmentRequest{
+		ApiVersion: api.EnrollmentRequestAPIVersion,
+		Kind:       api.EnrollmentRequestKind,
+		Metadata:   api.ObjectMeta{Name: lo.ToPtr(deviceName)},
+		Spec: api.EnrollmentRequestSpec{
+			Csr:    string(csrPEM),
+			Labels: &map[string]string{"test-id": testID},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode() != http.StatusCreated {
+		return "", fmt.Errorf("creating enrollment request %s returned status %d: %s", deviceName, resp.StatusCode(), string(resp.Body))
+	}
+	return deviceName, nil
+}
 
 func getEnrollmentRequestThroughCLI(harness *e2e.Harness, name string) api.EnrollmentRequest {
 	var er api.EnrollmentRequest
