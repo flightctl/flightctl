@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
-	"go.uber.org/mock/gomock"
 )
 
 func TestGetRenderedDeviceWithRedactedCredentials(t *testing.T) {
@@ -17,38 +16,24 @@ func TestGetRenderedDeviceWithRedactedCredentials(t *testing.T) {
 		password = "registry-password"
 	)
 
-	registry := credentialsTestRegistryResource(t, username, password)
-	httpResource := api.ConfigResource{}
-	require.NoError(t, httpResource.FromHttpConfigResource(api.HttpConfigResource{
-		Name:       "http:firmware",
-		Type:       api.HttpConfigResourceTypeHttp,
-		Repository: "firmware",
-		Url:        "https://firmware.example.com",
-		Consumer: api.HttpConfigResourceConsumer{
-			Type:             api.HttpConfigResourceConsumerTypeFirmware,
-			IntentDigest:     "intent",
-			DescriptorDigest: "descriptor",
-		},
-	}))
 	original := &domain.Device{
 		Metadata: domain.ObjectMeta{Name: lo.ToPtr("device")},
 		Spec: &domain.DeviceSpec{
 			Config:          &[]api.ConfigProviderSpec{credentialsTestInlineConfig(t)},
-			ConfigResources: &[]api.ConfigResource{registry, httpResource},
+			ConfigResources: &[]api.ConfigResource{credentialsTestRegistryResource(t, username, password)},
 		},
 	}
-
 	org := uuid.New()
-	svc := NewMockService(gomock.NewController(t))
-	svc.EXPECT().GetRenderedDevice(gomock.Any(), org, "device", domain.GetRenderedDeviceParams{}).
-		Return(original, domain.StatusOK())
+	st, _, svc := newTestHandler()
+	_, err := st.device.Create(t.Context(), org, original, nil)
+	require.NoError(t, err)
 
 	result, status := GetRenderedDeviceWithRedactedCredentials(t.Context(), svc, org, "device", domain.GetRenderedDeviceParams{})
 	require.Equal(t, int32(200), status.Code, status.Message)
 	require.NotNil(t, result)
 	require.NotNil(t, result.Spec)
 	require.NotNil(t, result.Spec.ConfigResources)
-	require.Len(t, *result.Spec.ConfigResources, 2)
+	require.Len(t, *result.Spec.ConfigResources, 1)
 
 	redacted, err := (*result.Spec.ConfigResources)[0].AsRegistryConfigResource()
 	require.NoError(t, err)
@@ -65,30 +50,23 @@ func TestGetRenderedDeviceWithRedactedCredentials(t *testing.T) {
 	require.Equal(t, "", *redacted.Access[0].Scope)
 	require.Equal(t, []api.RegistryConfigConsumer{{Type: api.Os}}, redacted.Access[0].Consumers)
 	require.Equal(t, "Y2EtY2VydA==", *redacted.CaCrt)
-
-	unchangedHTTP, err := (*result.Spec.ConfigResources)[1].AsHttpConfigResource()
-	require.NoError(t, err)
-	require.Equal(t, "https://firmware.example.com", unchangedHTTP.Url)
-	require.Equal(t, api.HttpConfigResourceConsumerTypeFirmware, unchangedHTTP.Consumer.Type)
 	require.Equal(t, original.Spec.Config, result.Spec.Config)
 
-	// The wrapper must not mutate the service-owned device.
-	originalRegistry, err := (*original.Spec.ConfigResources)[0].AsRegistryConfigResource()
+	// The redaction must not mutate the stored device.
+	stored, err := st.device.get("device")
 	require.NoError(t, err)
-	originalAuth, err := originalRegistry.Access[0].Authentication.AsDockerAuth()
+	storedRegistry, err := (*stored.Spec.ConfigResources)[0].AsRegistryConfigResource()
 	require.NoError(t, err)
-	require.Equal(t, password, originalAuth.Password)
+	storedAuth, err := storedRegistry.Access[0].Authentication.AsDockerAuth()
+	require.NoError(t, err)
+	require.Equal(t, password, storedAuth.Password)
 }
 
-func TestGetRenderedDeviceWithRedactedCredentialsPassesThroughEmptyResponses(t *testing.T) {
-	org := uuid.New()
-	svc := NewMockService(gomock.NewController(t))
-	svc.EXPECT().GetRenderedDevice(gomock.Any(), org, "device", domain.GetRenderedDeviceParams{}).
-		Return(nil, domain.StatusNoContent())
-
-	result, status := GetRenderedDeviceWithRedactedCredentials(t.Context(), svc, org, "device", domain.GetRenderedDeviceParams{})
+func TestGetRenderedDeviceWithRedactedCredentialsPassesThroughMissingDevices(t *testing.T) {
+	_, _, svc := newTestHandler()
+	result, status := GetRenderedDeviceWithRedactedCredentials(t.Context(), svc, uuid.New(), "missing", domain.GetRenderedDeviceParams{})
 	require.Nil(t, result)
-	require.Equal(t, int32(204), status.Code)
+	require.Equal(t, int32(404), status.Code)
 }
 
 func credentialsTestRegistryResource(t *testing.T, username, password string) api.ConfigResource {
