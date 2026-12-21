@@ -21,6 +21,7 @@ import (
 	"github.com/flightctl/flightctl/test/login"
 	"github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/samber/lo"
@@ -74,12 +75,17 @@ func readSeedSource() (seedSource, error) {
 	}
 	ref := lo.FromPtr(lo.FromPtr(lo.FromPtr(parsed.RegistryCredentials).Seed).Source).SecretRef
 	if ref == nil {
-		return seedSource{}, errors.New("the worker config has no installation seed Secret source")
+		return seedSource{}, errNoSeedSource
 	}
 	return seedSource{Namespace: ref.Namespace, Name: ref.Name, Key: ref.Key}, nil
 }
 
+// errNoSeedSource reports that the deployment has no installation seed source;
+// it is the only condition that legitimately skips a spec.
+var errNoSeedSource = errors.New("the worker config has no installation seed Secret source")
+
 // requireSeedSource skips the spec when the deployment has no installation seed source.
+// Configuration retrieval or decoding errors fail the spec instead of skipping.
 func requireSeedSource() seedSource {
 	if infra.IsQuadletEnvironment() {
 		// The Quadlet source is the rootful host auth file, not a Secret;
@@ -87,9 +93,10 @@ func requireSeedSource() seedSource {
 		return seedSource{}
 	}
 	source, err := readSeedSource()
-	if err != nil {
-		Skip(fmt.Sprintf("%v (deploy with registryCredentials.seed enabled; see the suite README)", err))
+	if errors.Is(err, errNoSeedSource) {
+		Skip("the deployment has no installation seed source configured (deploy with registryCredentials.seed enabled; see the suite README)")
 	}
+	Expect(err).NotTo(HaveOccurred(), "read the installation seed source")
 	return source
 }
 

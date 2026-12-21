@@ -128,7 +128,8 @@ var _ = Describe("Seed credential lifecycle", Label(seedLabel, "helm", "agent"),
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(second.Terminate)
 		secondDocument, err := dockerAuthDocument(map[string]seedCredential{
-			second.HostPort: {Username: "second-user", Password: "second-password"},
+			endpoint.HostPort: {Username: endpoint.AlternateUsername, Password: endpoint.AlternatePassword},
+			second.HostPort:   {Username: "second-user", Password: "second-password"},
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(updateSeedSource(ctx, source, secondDocument)).To(Succeed())

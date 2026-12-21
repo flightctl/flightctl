@@ -302,7 +302,7 @@ function setup_pam_admin_user() {
 
   # Set the password (always update to ensure it matches expected value)
   echo "Setting password for '${pam_user}'..."
-  if ! run_on_quadlet sudo podman exec -i flightctl-pam-issuer sh -c "echo '${pam_user}:${pam_pass}' | chpasswd"; then
+  if ! echo "${pam_user}:${pam_pass}" | run_on_quadlet sudo podman exec -i flightctl-pam-issuer chpasswd; then
     echo "Warning: failed to set password for '${pam_user}' in PAM issuer" >&2
     return 1
   fi
@@ -324,10 +324,10 @@ function setup_pam_admin_user() {
   # Provision the built-in role identities the multi-organization and RBAC
   # parity suites use on Quadlet deployments. PAM groups map directly to
   # flightctl roles, so group membership grants the role.
-  setup_pam_role_user multiorg-operator flightctl-operator
-  setup_pam_role_user multiorg-viewer flightctl-viewer
-
-  return 0
+  local role_status=0
+  setup_pam_role_user multiorg-operator flightctl-operator || role_status=1
+  setup_pam_role_user multiorg-viewer flightctl-viewer || role_status=1
+  return "${role_status}"
 }
 
 function setup_pam_role_user() {
@@ -341,10 +341,12 @@ function setup_pam_role_user() {
   if ! run_on_quadlet sudo podman exec flightctl-pam-issuer id "${pam_user}" &>/dev/null; then
     run_on_quadlet sudo podman exec flightctl-pam-issuer adduser "${pam_user}" 2>/dev/null || true
   fi
-  if ! run_on_quadlet sudo podman exec -i flightctl-pam-issuer sh -c "echo '${pam_user}:${pam_pass}' | chpasswd"; then
+  if ! echo "${pam_user}:${pam_pass}" | run_on_quadlet sudo podman exec -i flightctl-pam-issuer chpasswd; then
     echo "Warning: failed to set password for '${pam_user}' in PAM issuer" >&2
     return 1
   fi
+  # Group membership is idempotent; a missing group or user is not fatal here
+  # because the verification step below catches it.
   run_on_quadlet sudo podman exec -i flightctl-pam-issuer usermod -aG "${pam_group}" "${pam_user}" 2>/dev/null || true
 
   local groups
@@ -671,8 +673,14 @@ function setup_openshift_role_users() {
   echo "Provisioning OpenShift role users operator/viewer via htpasswd provider '${E2E_OCP_HTPASSWD_PROVIDER}'..."
   local htpasswd_file
   htpasswd_file=$(mktemp)
-  htpasswd -bB -c "${htpasswd_file}" operator operator >/dev/null
-  htpasswd -bB "${htpasswd_file}" viewer viewer >/dev/null
+  if ! htpasswd -bB -c "${htpasswd_file}" operator operator; then
+    echo "Warning: failed to generate htpasswd entry for operator" >&2
+    return 1
+  fi
+  if ! htpasswd -bB "${htpasswd_file}" viewer viewer; then
+    echo "Warning: failed to generate htpasswd entry for viewer" >&2
+    return 1
+  fi
   rm -f "${probe_kc}"; probe_kc=$(mktemp)
 
   if ! oc create secret generic "${E2E_OCP_HTPASSWD_PROVIDER}" --from-file=htpasswd="${htpasswd_file}" -n openshift-config 2>/dev/null; then
@@ -689,15 +697,25 @@ function setup_openshift_role_users() {
   local provider_json
   provider_json=$(printf '{"name":"%s","mappingMethod":"claim","type":"HTPasswd","htpasswd":{"fileData":{"name":"%s"}}}' \
     "${E2E_OCP_HTPASSWD_PROVIDER}" "${E2E_OCP_HTPASSWD_PROVIDER}")
-  if ! oc get oauth cluster -o jsonpath='{.spec.identityProviders[*].name}' 2>/dev/null | tr ' ' '\n' | grep -qx "${E2E_OCP_HTPASSWD_PROVIDER}"; then
-    if oc get oauth cluster -o jsonpath='{.spec.identityProviders}' 2>/dev/null | grep -q '^\[.*\]$' && \
-       [ -n "$(oc get oauth cluster -o jsonpath='{.spec.identityProviders[*].name}' 2>/dev/null)" ]; then
+
+  # Read the OAuth configuration once. A failed read must not fall through to
+  # the merge-set branch, which would replace all existing providers.
+  local existing_providers
+  if ! existing_providers=$(oc get oauth cluster -o jsonpath='{.spec.identityProviders[*].name}' 2>&1); then
+    echo "Warning: could not read the OAuth identity providers" >&2
+    return 1
+  fi
+
+  if ! echo "${existing_providers}" | tr ' ' '\n' | grep -qx "${E2E_OCP_HTPASSWD_PROVIDER}"; then
+    if [[ -n "$(echo "${existing_providers}" | tr -d ' ')" ]]; then
+      # Existing providers present — append to the list without disturbing them.
       if ! oc patch oauth cluster --type=json \
         -p "[{\"op\":\"add\",\"path\":\"/spec/identityProviders/-\",\"value\":${provider_json}}]" >/dev/null; then
         echo "Warning: could not append the ${E2E_OCP_HTPASSWD_PROVIDER} identity provider" >&2
         return 1
       fi
     else
+      # No providers configured — initialize the list with only ours.
       if ! oc patch oauth cluster --type=merge \
         -p "{\"spec\":{\"identityProviders\":[${provider_json}]}}"; then
         echo "Warning: could not set the ${E2E_OCP_HTPASSWD_PROVIDER} identity provider" >&2

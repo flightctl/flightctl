@@ -126,6 +126,13 @@ var _ = Describe("Seed RBAC parity", Label(seedLabel), Serial, func() {
 			ordinaryName := "parity-" + role.name + "-" + harness.GetTestIDFromContext()
 			Expect(createSeedOCIRepository(harness, ordinaryName, endpoint.HostPort)).To(Succeed())
 			Expect(login.Login(harness, role.username, role.password)).To(Succeed())
+			// The CLI auto-selects the first listed organization on login, which
+			// may differ from the parity organization on clusters where the role
+			// user can see more than one. Restore it so the checks run in the
+			// intended organization.
+			if parityOrgID != "" {
+				Expect(harness.SetCurrentOrganization(parityOrgID)).To(Succeed())
+			}
 			DeferCleanup(func() error {
 				_, err := login.LoginToAPIWithToken(harness)
 				return err

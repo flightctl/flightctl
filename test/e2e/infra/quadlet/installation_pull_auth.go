@@ -4,6 +4,7 @@ package quadlet
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 
 	"github.com/flightctl/flightctl/test/e2e/infra"
 )
@@ -24,6 +25,11 @@ func (p *InfraProvider) SetInstallationPullAuth(ctx context.Context, document []
 	if len(document) == 0 {
 		return fmt.Errorf("SetInstallationPullAuth: document is empty")
 	}
+	// The per-UID runtime directory may not exist before the first rootful
+	// podman operation; create it so the file write succeeds.
+	if _, err := p.runCommandWithOptionalStdinContext(ctx, nil, "mkdir", "-p", filepath.Dir(installationAuthHostPath)); err != nil {
+		return fmt.Errorf("SetInstallationPullAuth: create %s: %w", filepath.Dir(installationAuthHostPath), err)
+	}
 	if err := p.writeHostFileContext(ctx, installationAuthHostPath, document); err != nil {
 		return fmt.Errorf("SetInstallationPullAuth: write %s: %w", installationAuthHostPath, err)
 	}
@@ -33,8 +39,7 @@ func (p *InfraProvider) SetInstallationPullAuth(ctx context.Context, document []
 // ClearInstallationPullAuth removes the rootful auth document so worker startup
 // warns and continues without seeding from it.
 func (p *InfraProvider) ClearInstallationPullAuth(ctx context.Context) error {
-	_ = ctx
-	if _, err := p.runCommand("rm", "-f", installationAuthHostPath); err != nil {
+	if _, err := p.runCommandWithOptionalStdinContext(ctx, nil, "rm", "-f", installationAuthHostPath); err != nil {
 		return fmt.Errorf("ClearInstallationPullAuth: remove %s: %w", installationAuthHostPath, err)
 	}
 	return nil
@@ -43,8 +48,7 @@ func (p *InfraProvider) ClearInstallationPullAuth(ctx context.Context) error {
 // ReadInstallationPullAuthSecret returns the current content of the filtered
 // Podman secret the helper creates for the worker's read-only mount.
 func (p *InfraProvider) ReadInstallationPullAuthSecret(ctx context.Context) ([]byte, error) {
-	_ = ctx
-	out, err := p.runCommand("podman", "secret", "inspect", "--showsecret", installationAuthSecret)
+	out, err := p.runCommandWithOptionalStdinContext(ctx, nil, "podman", "secret", "inspect", "--showsecret", installationAuthSecret)
 	if err != nil {
 		return nil, fmt.Errorf("ReadInstallationPullAuthSecret: inspect %s: %w", installationAuthSecret, err)
 	}
