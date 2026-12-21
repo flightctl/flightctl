@@ -2494,7 +2494,7 @@ func (s *DeviceStore) RemoveConflictPausedAnnotation(ctx context.Context, orgId 
 	var deviceIDs []string
 	resolver, err := selector.NewCompositeSelectorResolver(&model.Device{})
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, fmt.Errorf("create device selector resolver: %w", err)
 	}
 
 	err = store.RetryUpdate(func() (bool, error) {
