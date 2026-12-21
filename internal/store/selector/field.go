@@ -671,7 +671,10 @@ func (fs *FieldSelector) queryField(args ...any) (*sql.FunctionResult, error) {
 
 // resolveSelectorField attempts to resolve a field using both visible and hidden selectors.
 func (fs *FieldSelector) resolveSelectorField(resolver Resolver, key string) ([]*SelectorField, error) {
-	resolvedFields, _ := resolver.ResolveFields(NewSelectorName(key))
+	resolvedFields, err := resolver.ResolveFields(NewSelectorName(key))
+	if err != nil {
+		return nil, err
+	}
 	if len(resolvedFields) == 0 {
 		// Fallback to resolving as a hidden selector
 		return resolver.ResolveFields(NewHiddenSelectorName(key))

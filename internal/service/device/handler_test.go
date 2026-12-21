@@ -874,6 +874,28 @@ func TestListDevicesUpdateStagePreservesEscapedSelector(t *testing.T) {
 	require.Contains(t, fmt.Sprint(args), "edge-01,edge-02")
 }
 
+func TestUpdateStageSelectorRejectedOutsideDeviceList(t *testing.T) {
+	st, _, svc := newTestHandler()
+	_, st.device.selectorErr = (&model.Device{}).ResolveSelector(selector.NewSelectorName("status.updateStage"))
+	require.Error(t, st.device.selectorErr)
+	ctx, orgID := context.Background(), uuid.New()
+	field := "status.updateStage=Applying"
+	params := domain.ListDevicesParams{FieldSelector: &field}
+	_, countStatus := svc.CountDevices(ctx, orgID, params, nil)
+	markStatus := svc.MarkDevicesRolloutSelection(ctx, orgID, params, nil, nil)
+	_, labelsStatus := svc.CountDevicesByLabels(ctx, orgID, params, nil, []string{"region"})
+	_, summaryStatus := svc.GetDevicesSummary(ctx, orgID, params, nil)
+	_, resumeStatus := svc.ResumeDevices(ctx, orgID, domain.DeviceResumeRequest{FieldSelector: &field})
+	_, listLabelsStatus := svc.ListLabels(ctx, orgID, domain.ListLabelsParams{Kind: "Device", FieldSelector: &field})
+	_, connectivityStatus := svc.ListConnectivityChangedDevices(ctx, orgID, params, time.Now())
+	for _, status := range []domain.Status{countStatus, markStatus, labelsStatus, summaryStatus, resumeStatus, listLabelsStatus, connectivityStatus} {
+		require.Equal(t, int32(http.StatusBadRequest), status.Code)
+	}
+	for _, status := range []domain.Status{countStatus, markStatus, labelsStatus, summaryStatus, resumeStatus, listLabelsStatus} {
+		require.Contains(t, status.Message, "status.updateStage")
+	}
+}
+
 func TestListConnectivityChangedDevices(t *testing.T) {
 	_, _, svc := newTestHandler()
 	ctx := context.Background()

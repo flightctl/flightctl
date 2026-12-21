@@ -1908,6 +1908,16 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 				_, status := suite.Device.ResumeDevices(suite.Ctx, suite.OrgID, request)
 				Expect(status.Code).To(Equal(int32(400))) // Bad Request
 			})
+
+			It("When an update stage selector is used to resume devices it should explain the list-only restriction", func() {
+				fieldSelector := "status.updateStage=Applying"
+				request := api.DeviceResumeRequest{FieldSelector: &fieldSelector}
+
+				_, status := suite.Device.ResumeDevices(suite.Ctx, suite.OrgID, request)
+				Expect(status.Code).To(Equal(int32(400)))
+				Expect(status.Message).To(ContainSubstring("status.updateStage is supported only by the device list query"))
+				Expect(status.Message).ToNot(ContainSubstring("unknown or unsupported selector"))
+			})
 		})
 	})
 

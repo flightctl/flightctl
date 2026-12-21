@@ -79,6 +79,7 @@ type fakeDeviceStore struct {
 	lastSeen          map[string]*time.Time
 	healthcheckCalls  []healthcheckCall
 	healthcheckErr    error
+	selectorErr       error
 	getCalls          int
 	getRenderedCalls  int
 	getRenderedErr    error
@@ -437,18 +438,30 @@ func (s *fakeDeviceStore) ListConnectivityChanged(ctx context.Context, orgId uui
 }
 
 func (s *fakeDeviceStore) Count(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, error) {
+	if s.selectorErr != nil {
+		return 0, s.selectorErr
+	}
 	return int64(len(s.devices)), nil
 }
 
 func (s *fakeDeviceStore) CountByLabels(ctx context.Context, orgId uuid.UUID, listParams store.ListParams, groupBy []string) ([]map[string]any, error) {
+	if s.selectorErr != nil {
+		return nil, s.selectorErr
+	}
 	return []map[string]any{}, nil
 }
 
 func (s *fakeDeviceStore) Labels(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (domain.LabelList, error) {
+	if s.selectorErr != nil {
+		return domain.LabelList{}, s.selectorErr
+	}
 	return domain.LabelList{}, nil
 }
 
 func (s *fakeDeviceStore) Summary(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (*domain.DevicesSummary, error) {
+	if s.selectorErr != nil {
+		return nil, s.selectorErr
+	}
 	return &domain.DevicesSummary{}, nil
 }
 
@@ -461,6 +474,9 @@ func (s *fakeDeviceStore) UnmarkRolloutSelection(ctx context.Context, orgId uuid
 }
 
 func (s *fakeDeviceStore) MarkRolloutSelection(ctx context.Context, orgId uuid.UUID, listParams store.ListParams, limit *int) error {
+	if s.selectorErr != nil {
+		return s.selectorErr
+	}
 	return nil
 }
 
@@ -498,6 +514,9 @@ func (s *fakeDeviceStore) SetOutOfDate(ctx context.Context, orgId uuid.UUID, own
 }
 
 func (s *fakeDeviceStore) RemoveConflictPausedAnnotation(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, []string, error) {
+	if s.selectorErr != nil {
+		return 0, nil, s.selectorErr
+	}
 	var ids []string
 	for name, d := range s.devices {
 		if d.Metadata.Annotations == nil {

@@ -209,11 +209,14 @@ func StoreErrorToApiStatus(err error, created bool, kind string, name *string) d
 		return domain.StatusOK()
 	}
 
+	var selectorErr *selector.SelectorError
 	switch {
 	case errors.Is(err, flterrors.ErrEnrollmentCredentialRetained):
 		return domain.StatusConflict(flterrors.ErrEnrollmentCredentialRetained.Error())
 	case errors.Is(err, flterrors.ErrResourceNotFound):
 		return domain.StatusResourceNotFound(kind, util.DefaultIfNil(name, "none"))
+	case selector.AsSelectorError(err, &selectorErr):
+		return domain.StatusBadRequest(selectorErr.Error())
 	case badRequestErrors[err]:
 		return domain.StatusBadRequest(err.Error())
 	case conflictErrors[err]:

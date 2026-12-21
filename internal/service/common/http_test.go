@@ -8,6 +8,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
+	"github.com/flightctl/flightctl/internal/store/selector"
 	"github.com/stretchr/testify/require"
 )
 
@@ -125,6 +126,11 @@ func TestStoreErrorToApiStatus(t *testing.T) {
 		{
 			name:         "When err is a bad-request error it should return 400",
 			err:          flterrors.ErrResourceIsNil,
+			expectedCode: 400,
+		},
+		{
+			name:         "When a store selector rejects a field it should return 400",
+			err:          selector.NewSelectorError(flterrors.ErrFieldSelectorParseFailed, errors.New("unsupported selector")),
 			expectedCode: 400,
 		},
 		{
