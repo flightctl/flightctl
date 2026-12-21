@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"text/template"
@@ -14,6 +16,7 @@ import (
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo/common"
 	"github.com/flightctl/flightctl/test/harness/e2e"
+	"github.com/flightctl/flightctl/test/login"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -151,6 +154,72 @@ var _ = Describe("Certificate Rotation", Label("certificate-rotation"), func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(successCount).ToNot(BeEmpty(), "renewal success metric should be present")
 			Expect(successCount).ToNot(Equal("0"), "at least one successful renewal should have occurred")
+		})
+
+		It("should renew the management certificate after enrollment credential revocation", Label("enrollment-policy"), func() {
+			testID := harness.GetTestIDFromContext()
+
+			By("authenticating the CLI for per-test credential setup")
+			_, err := login.LoginToAPIWithToken(harness)
+			Expect(err).ToNot(HaveOccurred())
+
+			By("creating a per-test enrollment credential")
+			credentialName, configPath, err := harness.CreateEnrollmentCredential(testID)
+			Expect(err).ToNot(HaveOccurred())
+
+			By("re-enrolling the agent with the per-test credential")
+			Expect(harness.ResetAgentEnrollmentState()).To(Succeed())
+			configureVMCredential(harness, configPath)
+			Expect(harness.StartAgentWithRetry()).To(Succeed())
+
+			var enrollmentID string
+			Eventually(func() error {
+				selector := "status.enrollmentCertificateName=" + credentialName
+				resp, err := harness.Client.ListEnrollmentRequestsWithResponse(harness.Context, &v1beta1.ListEnrollmentRequestsParams{
+					FieldSelector: &selector,
+				})
+				if err != nil {
+					return err
+				}
+				if resp.JSON200 == nil || len(resp.JSON200.Items) == 0 {
+					return fmt.Errorf("per-test enrollment request not found yet")
+				}
+				name := resp.JSON200.Items[0].Metadata.Name
+				if name == nil || *name == "" {
+					return fmt.Errorf("per-test enrollment request has no name")
+				}
+				enrollmentID = *name
+				return nil
+			}, e2e.TIMEOUT, e2e.POLLING).Should(Succeed())
+			status, err := harness.ApproveEnrollmentRequestWithLabels(enrollmentID, map[string]string{"test-id": testID})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(status).To(Equal(200))
+			Eventually(func() (v1beta1.DeviceSummaryStatusType, error) {
+				return harness.GetDeviceWithStatusSummary(enrollmentID)
+			}, e2e.TIMEOUT, e2e.POLLING).Should(Equal(v1beta1.DeviceSummaryStatusOnline))
+
+			By("recording the initial management certificate")
+			_, _, err = waitForInitialCertInfo(harness, enrollmentID, e2e.LONGTIMEOUT, e2e.POLLINGLONG)
+			Expect(err).ToNot(HaveOccurred())
+
+			By("revoking the enrollment credential")
+			out, err := harness.CLI("revoke", fmt.Sprintf("csr/%s", credentialName), "--reason", "e2e renewal after revocation", "--yes")
+			Expect(err).NotTo(HaveOccurred(), out)
+			serialAtRevocation, _, err := getDeviceCertInfo(harness, enrollmentID)
+			Expect(err).ToNot(HaveOccurred())
+
+			By("waiting for management certificate renewal after revocation")
+			_, err = waitForCertSerialChange(harness, enrollmentID, serialAtRevocation, e2e.LONGTIMEOUT, e2e.POLLINGLONG)
+			Expect(err).ToNot(HaveOccurred(), "management certificate should renew after enrollment credential revocation")
+
+			By("verifying the device remains online and renewal metrics increase")
+			deviceStatus, err := harness.GetDeviceWithStatusSummary(enrollmentID)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(deviceStatus).To(Equal(v1beta1.DeviceSummaryStatusOnline))
+			successCount, err := harness.GetAgentMetricValue(metricRenewalAttemptsSuccess)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(successCount).ToNot(BeEmpty())
+			Expect(successCount).NotTo(Equal("0"))
 		})
 	})
 
@@ -1053,4 +1122,27 @@ func clearImmutableCertFlag(harness *e2e.Harness) error {
 		return fmt.Errorf("clearing immutable bit on %s: %w", agentCertPath, err)
 	}
 	return nil
+}
+
+// configureVMCredential writes the per-test enrollment config and certificate
+// files into the VM so a spec does not depend on the shared default credential.
+func configureVMCredential(harness *e2e.Harness, configPath string) {
+	GinkgoHelper()
+
+	config, err := os.ReadFile(configPath)
+	Expect(err).NotTo(HaveOccurred())
+	certDir := filepath.Join(filepath.Dir(configPath), "certs")
+	_, err = harness.VM.RunSSH([]string{"sudo", "mkdir", "-p", "/etc/flightctl/certs"}, nil)
+	Expect(err).NotTo(HaveOccurred())
+	entries, err := os.ReadDir(certDir)
+	Expect(err).NotTo(HaveOccurred())
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		contents, err := os.ReadFile(filepath.Join(certDir, entry.Name()))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(harness.WriteAgentFile(filepath.Join("/etc/flightctl/certs", entry.Name()), string(contents))).To(Succeed())
+	}
+	Expect(harness.WriteAgentFile("/etc/flightctl/config.yaml", string(config))).To(Succeed())
 }
