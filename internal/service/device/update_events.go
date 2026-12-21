@@ -10,14 +10,14 @@ import (
 	"github.com/google/uuid"
 )
 
-type coarseUpdateEventHandledKey struct{}
+type updateEventPersistedKey struct{}
 
 // writeStatusWithUpdateEvent commits a status write and its operator-facing
 // stage event together. The before/after pair comes from the successful store
 // attempt, rather than the snapshot read before a possible CAS retry.
-func (h *DeviceServiceHandler) writeStatusWithUpdateEvent(ctx context.Context, orgID uuid.UUID, name string, write func(context.Context) (*domain.Device, *domain.Device, error)) (*domain.Device, *domain.Device, bool, bool, error) {
+func (h *DeviceServiceHandler) writeStatusWithUpdateEvent(ctx context.Context, orgID uuid.UUID, name string, write func(context.Context) (*domain.Device, *domain.Device, error)) (*domain.Device, *domain.Device, bool, error) {
 	var result, before *domain.Device
-	var eventPersisted, coarseEventHandled bool
+	var eventPersisted bool
 	err := h.deviceStore.WithTransaction(ctx, func(txCtx context.Context) error {
 		var writeErr error
 		result, before, writeErr = write(txCtx)
@@ -26,9 +26,6 @@ func (h *DeviceServiceHandler) writeStatusWithUpdateEvent(ctx context.Context, o
 		}
 		update := acceptedUpdateEvent(before, result)
 		if update == nil {
-			// The derived status changes from Unknown on reconnect, but the
-			// agent condition still describes the same accepted update attempt.
-			coarseEventHandled = sameStageOnReconnect(before, result) || sameOutcomeOnReconnect(before, result)
 			return nil
 		}
 		event := common.GetDeviceEventFromUpdateDetails(txCtx, name, *update)
@@ -38,13 +35,12 @@ func (h *DeviceServiceHandler) writeStatusWithUpdateEvent(ctx context.Context, o
 			return fmt.Errorf("persist update stage event: %w", err)
 		}
 		eventPersisted = true
-		coarseEventHandled = true
 		return nil
 	})
 	if err != nil {
-		return nil, before, false, false, err
+		return nil, before, false, err
 	}
-	return result, before, eventPersisted, coarseEventHandled, nil
+	return result, before, eventPersisted, nil
 }
 
 func acceptedUpdateEvent(before, after *domain.Device) *common.ResourceUpdate {
@@ -58,11 +54,6 @@ func acceptedUpdateEvent(before, after *domain.Device) *common.ResourceUpdate {
 	if stage == previousStage && before != nil && before.Status != nil && before.Status.Updated.Status == domain.DeviceUpdatedStatusUpdating {
 		return nil
 	}
-	// A disconnected device keeps its Updating condition even though its derived
-	// status is Unknown. Reconnecting with the same public stage is not a transition.
-	if sameStageOnReconnect(before, after) {
-		return nil
-	}
 	message := fmt.Sprintf("Update stage: %s", stage)
 	if stage == "" {
 		message = "Update stage: Stage unavailable"
@@ -70,18 +61,6 @@ func acceptedUpdateEvent(before, after *domain.Device) *common.ResourceUpdate {
 		message = fmt.Sprintf("Update stage: %s -> %s", previousStage, stage)
 	}
 	return &common.ResourceUpdate{Reason: domain.EventReasonDeviceContentUpdating, Details: message}
-}
-
-func sameStageOnReconnect(before, after *domain.Device) bool {
-	if before == nil || before.Status == nil || before.Status.Updated.Status != domain.DeviceUpdatedStatusUnknown {
-		return false
-	}
-	previous := domain.FindStatusCondition(before.Status.Conditions, domain.ConditionTypeDeviceUpdating)
-	current := domain.FindStatusCondition(after.Status.Conditions, domain.ConditionTypeDeviceUpdating)
-	return previous != nil && current != nil &&
-		previous.Status == domain.ConditionStatusTrue && current.Status == domain.ConditionStatusTrue &&
-		previous.LastTransitionTime.Equal(current.LastTransitionTime) &&
-		domain.DeviceStage(before.Status) == domain.DeviceStage(after.Status)
 }
 
 func acceptedUpdateOutcome(before, after *domain.Device) *common.ResourceUpdate {
@@ -93,10 +72,10 @@ func acceptedUpdateOutcome(before, after *domain.Device) *common.ResourceUpdate 
 		return nil
 	}
 	previousOutcome, _, previousTransitionTime := reportedTerminalOutcome(before)
-	// The condition survives a derived Unknown status on disconnect. Its transition
-	// time also distinguishes another failed attempt when no active stage was stored.
-	// A still-Updating summary has not recorded the terminal transition yet.
-	if newOutcome == previousOutcome && before.Status.Updated.Status != domain.DeviceUpdatedStatusUpdating &&
+	// A reconnect from Unknown is an accepted transition even when the Updating
+	// condition has not changed. Repeated reports while OutOfDate are not.
+	if newOutcome == previousOutcome && before != nil && before.Status != nil &&
+		before.Status.Updated.Status == domain.DeviceUpdatedStatusOutOfDate &&
 		(transitionTime.IsZero() || transitionTime.Equal(previousTransitionTime)) {
 		return nil
 	}
@@ -105,17 +84,6 @@ func acceptedUpdateOutcome(before, after *domain.Device) *common.ResourceUpdate 
 		message += ": " + explanation
 	}
 	return &common.ResourceUpdate{Reason: domain.EventReasonDeviceUpdateFailed, Details: message}
-}
-
-func sameOutcomeOnReconnect(before, after *domain.Device) bool {
-	if before == nil || before.Status == nil || before.Status.Updated.Status != domain.DeviceUpdatedStatusUnknown ||
-		after == nil || after.Status == nil || after.Status.Updated.Status != domain.DeviceUpdatedStatusOutOfDate {
-		return false
-	}
-	previousOutcome, _, previousTransitionTime := reportedTerminalOutcome(before)
-	newOutcome, _, transitionTime := reportedTerminalOutcome(after)
-	return newOutcome != "" && newOutcome == previousOutcome &&
-		(transitionTime.IsZero() || transitionTime.Equal(previousTransitionTime))
 }
 
 func reportedTerminalOutcome(device *domain.Device) (string, string, time.Time) {

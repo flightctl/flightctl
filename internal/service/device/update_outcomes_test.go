@@ -32,7 +32,7 @@ func TestWhenOutcomeEventWasPersistedItShouldNotEmitASecondFailureEvent(t *testi
 	before := testStageDevice("RollingBack", "1.5.0")
 	after := testTerminalDevice(lo.ToPtr(domain.DeviceUpdateContextRollbackFailed), "rollback failed")
 	events := &fakeEvents{}
-	ctx := context.WithValue(context.Background(), coarseUpdateEventHandledKey{}, true)
+	ctx := context.WithValue(context.Background(), updateEventPersistedKey{}, true)
 	EmitDeviceUpdatedEvent(ctx, events, logrus.New(), domain.DeviceKind, uuid.New(), "device", before, after, false, nil)
 	for _, event := range events.created {
 		require.NotEqual(t, domain.EventReasonDeviceUpdateFailed, event.Reason)
@@ -67,9 +67,11 @@ func TestWhenTerminalOutcomeIsReportedItShouldDeduplicateByAttempt(t *testing.T)
 		name         string
 		beforeStatus domain.DeviceUpdatedStatusType
 		newAttempt   bool
+		wantEvent    bool
 	}{
-		{name: "When the same terminal attempt reconnects it should not repeat the event", beforeStatus: domain.DeviceUpdatedStatusUnknown},
-		{name: "When a new attempt has the same outcome it should record another event", beforeStatus: domain.DeviceUpdatedStatusOutOfDate, newAttempt: true},
+		{name: "When a terminal outcome reconnects it should record the accepted transition", beforeStatus: domain.DeviceUpdatedStatusUnknown, wantEvent: true},
+		{name: "When the same terminal outcome is reported again it should not repeat the event", beforeStatus: domain.DeviceUpdatedStatusOutOfDate},
+		{name: "When a new attempt has the same outcome it should record another event", beforeStatus: domain.DeviceUpdatedStatusOutOfDate, newAttempt: true, wantEvent: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := testTerminalDevice(lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), "rollback finished")
@@ -79,6 +81,8 @@ func TestWhenTerminalOutcomeIsReportedItShouldDeduplicateByAttempt(t *testing.T)
 			after.Status.Conditions[0].LastTransitionTime = before.Status.Conditions[0].LastTransitionTime
 			if tc.newAttempt {
 				after.Status.Conditions[0].LastTransitionTime = after.Status.Conditions[0].LastTransitionTime.Add(time.Second)
+			}
+			if tc.wantEvent {
 				require.NotNil(t, acceptedUpdateEvent(before, after))
 			} else {
 				require.Nil(t, acceptedUpdateEvent(before, after))
@@ -106,7 +110,7 @@ func TestWhenOutcomeEventInsertFailsItShouldRejectTheTerminalStatus(t *testing.T
 
 	write := func(ctx context.Context) (bool, error) {
 		incoming := testTerminalDevice(lo.ToPtr(domain.DeviceUpdateContextRollbackCompleted), "rollback finished")
-		_, _, persisted, _, err := h.writeStatusWithUpdateEvent(ctx, orgID, "device", func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
+		_, _, persisted, err := h.writeStatusWithUpdateEvent(ctx, orgID, "device", func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
 			return st.device.UpdateStatus(txCtx, orgID, incoming, nil)
 		})
 		return persisted, err

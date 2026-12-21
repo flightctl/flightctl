@@ -753,11 +753,11 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 		return &status, nil
 	}
 
-	result, before, _, coarseEventHandled, err := h.writeStatusWithUpdateEvent(ctx, orgId, name, func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
+	result, before, eventPersisted, err := h.writeStatusWithUpdateEvent(ctx, orgId, name, func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
 		return h.deviceStore.UpdateStatus(txCtx, orgId, deviceToStore, originalDevice, devicestore.WithStatusMerge(mergeFirmware))
 	})
-	if coarseEventHandled {
-		ctx = context.WithValue(ctx, coarseUpdateEventHandledKey{}, true)
+	if eventPersisted {
+		ctx = context.WithValue(ctx, updateEventPersistedKey{}, true)
 	}
 	h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
 	if errors.Is(err, errFirmwareReportSequenceConflict) {
@@ -817,7 +817,7 @@ func (h *DeviceServiceHandler) PatchDeviceStatus(ctx context.Context, orgId uuid
 	}
 
 	var callbackStatus domain.Status
-	result, before, _, coarseEventHandled, err := h.writeStatusWithUpdateEvent(ctx, orgId, name, func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
+	result, before, eventPersisted, err := h.writeStatusWithUpdateEvent(ctx, orgId, name, func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
 		result, before, _, err := h.deviceStore.Mutate(txCtx, orgId, name, currentObj, func(m *devicestore.DeviceMutation) error {
 			if err := m.RequireExisting(); err != nil {
 				return err
@@ -840,8 +840,8 @@ func (h *DeviceServiceHandler) PatchDeviceStatus(ctx context.Context, orgId uuid
 		}, devicestore.WithTimestamp())
 		return result, before, err
 	})
-	if coarseEventHandled {
-		ctx = context.WithValue(ctx, coarseUpdateEventHandledKey{}, true)
+	if eventPersisted {
+		ctx = context.WithValue(ctx, updateEventPersistedKey{}, true)
 	}
 	h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
 	if err != nil && callbackStatus.Code != 0 {
@@ -1478,15 +1478,15 @@ func (h *DeviceServiceHandler) UpdateServerSideDeviceStatus(ctx context.Context,
 	}
 	previous := snapshotDeviceForStatusUpdate(device)
 	if changed := common.UpdateServiceSideStatus(ctx, orgId, device, h.fleetStore, h.log); changed {
-		result, before, _, coarseEventHandled, err := h.writeStatusWithUpdateEvent(ctx, orgId, name, func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
+		result, before, eventPersisted, err := h.writeStatusWithUpdateEvent(ctx, orgId, name, func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
 			return h.deviceStore.UpdateStatus(txCtx, orgId, device, previous, devicestore.WithStatusMerge(func(current *domain.Device) (*domain.DeviceStatus, error) {
 				fresh := snapshotDeviceForStatusUpdate(current)
 				common.UpdateServiceSideStatus(txCtx, orgId, fresh, h.fleetStore, h.log)
 				return fresh.Status, nil
 			}))
 		})
-		if coarseEventHandled {
-			ctx = context.WithValue(ctx, coarseUpdateEventHandledKey{}, true)
+		if eventPersisted {
+			ctx = context.WithValue(ctx, updateEventPersistedKey{}, true)
 		}
 		h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
 		if err != nil {
@@ -1504,15 +1504,15 @@ func (h *DeviceServiceHandler) ForceUpdateServerSideDeviceStatus(ctx context.Con
 	}
 	previous := snapshotDeviceForStatusUpdate(device)
 	common.UpdateServiceSideStatus(ctx, orgId, device, h.fleetStore, h.log)
-	result, before, _, coarseEventHandled, err := h.writeStatusWithUpdateEvent(ctx, orgId, name, func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
+	result, before, eventPersisted, err := h.writeStatusWithUpdateEvent(ctx, orgId, name, func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
 		return h.deviceStore.UpdateStatus(txCtx, orgId, device, previous, devicestore.WithStatusMerge(func(current *domain.Device) (*domain.DeviceStatus, error) {
 			fresh := snapshotDeviceForStatusUpdate(current)
 			common.UpdateServiceSideStatus(txCtx, orgId, fresh, h.fleetStore, h.log)
 			return fresh.Status, nil
 		}))
 	})
-	if coarseEventHandled {
-		ctx = context.WithValue(ctx, coarseUpdateEventHandledKey{}, true)
+	if eventPersisted {
+		ctx = context.WithValue(ctx, updateEventPersistedKey{}, true)
 	}
 	h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
 	if err != nil {
