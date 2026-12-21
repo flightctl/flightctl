@@ -162,7 +162,7 @@ func runTPMPolicyEnrollmentTest(harness *e2e.Harness) {
 	Expect(err).NotTo(HaveOccurred())
 
 	By("configuring the swtpm agent with the same credential")
-	Expect(harness.ResetAgentEnrollmentState()).To(Succeed())
+	resetAgentEnrollmentStatePreservingTPM(harness)
 	configureVMAgentWithCredential(harness, configPath)
 	Expect(harness.StartFlightCtlAgent()).To(Succeed())
 
@@ -276,6 +276,24 @@ func createTPMPolicy(harness *e2e.Harness, name, credentialName string, labels m
 		_ = harness.DeleteEnrollmentApprovalPolicy(name)
 	})
 	return policy
+}
+
+// resetAgentEnrollmentStatePreservingTPM clears enrollment state while
+// keeping the TPM storage file. The swtpm state persists for the VM lifetime,
+// so deleting tpm-blob.yaml would make the agent recreate its SRK with
+// different authorization and fail with TPM_RC_BAD_AUTH.
+func resetAgentEnrollmentStatePreservingTPM(harness *e2e.Harness) {
+	GinkgoHelper()
+
+	script := `
+set -e
+systemctl stop flightctl-agent || true
+find /var/lib/flightctl -mindepth 1 -maxdepth 1 ! -name 'tpm-blob.yaml' -exec rm -rf {} +
+journalctl --rotate || true
+systemctl reset-failed flightctl-agent || true
+`
+	_, err := harness.RunScriptOnVM(script)
+	Expect(err).NotTo(HaveOccurred())
 }
 
 // configureVMAgentWithCredential writes the per-test enrollment config and
