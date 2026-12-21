@@ -66,9 +66,10 @@ The following procedure describes the early binding method of building the agent
 
 ### Requesting an Enrollment Certificate
 
-Use the `flightctl` CLI to authenticate with the Flight Control service, then run the following command to obtain enrollment credentials with a validity of one year, in the format of an agent configuration file:
+Use the `flightctl` CLI to authenticate with the Flight Control service, then run the following commands to obtain enrollment credentials with a validity of one year, in the format of an agent configuration file. The restrictive file creation mask protects the private key embedded in `config.yaml`. If the file already exists, run `chmod 600 config.yaml` before overwriting it:
 
 ```console
+umask 077
 flightctl certificate request --signer=enrollment --expiration=365d --output=embedded > config.yaml
 ```
 
@@ -84,6 +85,35 @@ enrollment-service:
     server: https://agent-api.flightctl.127.0.0.1.nip.io:7443
   enrollment-ui-endpoint: https://ui.flightctl.127.0.0.1.nip.io:8081
 ```
+
+### Recreating an enrollment configuration
+
+If you lose `config.yaml` but still have the private key, you can retrieve the issued enrollment certificate and recreate the configuration. The Flight Control service does not store the private key.
+
+Before you begin, authenticate with the `flightctl` CLI and locate the CSR name and its matching private key file. The `certificate request` command prints the CSR name with a random suffix when it submits the request. It saves the key as `<name>.key` in the output directory, where `<name>` is the `--name` value (by default, `client-enrollment.key`).
+
+Check the CSR before recreating the configuration:
+
+```console
+flightctl get csr/<csr_name> -o yaml
+```
+
+Confirm that `status.conditions` includes `Approved=True`, `status.certificate` is set, and `status.revocation` is absent. With `jq` and `openssl` installed, check that the issued certificate has not expired:
+
+```console
+flightctl get csr/<csr_name> -o json | jq -r '.status.certificate' | base64 --decode | openssl x509 -noout -enddate -checkend 0
+```
+
+The `enrollmentconfig` command does not verify these conditions.
+
+Run the following commands to write a new configuration. If `config.yaml` already exists, run `chmod 600 config.yaml` before overwriting it:
+
+```console
+umask 077
+flightctl enrollmentconfig <csr_name> --private-key <path_to_private_key> > config.yaml
+```
+
+The CLI retrieves the certificate and service settings from Flight Control and embeds the saved private key in `config.yaml`. If the private key is lost or might be exposed, [revoke the old enrollment credential](../using/managing-devices.md#revoking-enrollment-credentials) before [requesting a new enrollment certificate](#requesting-an-enrollment-certificate). Revocation affects pending enrollment, policies bound to the credential, and devices associated with it.
 
 ### Building the OS Image (bootc)
 
