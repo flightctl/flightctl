@@ -41,6 +41,15 @@ var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-pol
 
 		erName, err := harness.WaitForSimulatorEnrollmentRequest(testID, e2e.DeviceSimulatorAgentAlias(0), TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
+		_, err = harness.WaitForEnrollmentRequestCondition(
+			erName,
+			api.ConditionTypeEnrollmentRequestAutoApprovalPending,
+			api.ConditionStatusTrue,
+			"NoMatchingPolicy",
+			TIMEOUT,
+			POLLING,
+		)
+		Expect(err).NotTo(HaveOccurred())
 
 		By("verifying the request stays pending while the policy is disabled")
 		enrollmentRequest, err := getEnrollmentRequest(harness, erName)

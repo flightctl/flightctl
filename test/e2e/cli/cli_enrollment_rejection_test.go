@@ -3,7 +3,6 @@ package cli_test
 import (
 	"fmt"
 	"net/http"
-	"time"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/test/harness/e2e"
@@ -118,6 +117,9 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		Expect(rejected.Status.Rejection).NotTo(BeNil())
 		Expect(rejected.Status.Rejection.Reason).To(Equal(reason))
 		Expect(rejected.Status.Certificate).To(BeNil())
+		rejectedDeviceResp, err := harness.Client.GetDeviceWithResponse(harness.Context, rejectedName)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rejectedDeviceResp.StatusCode()).To(Equal(http.StatusNotFound))
 
 		other := getEnrollmentRequestThroughCLI(harness, otherName)
 		Expect(other.Status).NotTo(BeNil())
@@ -176,13 +178,20 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		DeferCleanup(func() {
 			_ = harness.DeleteEnrollmentApprovalPolicy(policyName)
 		})
-		Consistently(func() bool {
-			resp, err := harness.Client.GetEnrollmentRequestWithResponse(harness.Context, rejectedName)
-			if err != nil || resp.JSON200 == nil || resp.JSON200.Status == nil {
-				return false
-			}
-			return resp.JSON200.Status.Rejection != nil && resp.JSON200.Status.Certificate == nil
-		}, 5*time.Second, time.Second).Should(BeTrue())
+		By("waiting for the policy to approve the other request as proof of evaluation")
+		_, err = harness.WaitForEnrollmentRequestCondition(
+			otherName,
+			api.ConditionTypeEnrollmentRequestApproved,
+			api.ConditionStatusTrue,
+			"AutomaticallyApproved",
+			TIMEOUT,
+			POLLING,
+		)
+		Expect(err).NotTo(HaveOccurred())
+		afterPolicy := getEnrollmentRequestThroughCLI(harness, rejectedName)
+		Expect(afterPolicy.Status.Rejection).NotTo(BeNil())
+		Expect(*afterPolicy.Status.Rejection).To(Equal(*rejected.Status.Rejection))
+		Expect(afterPolicy.Status.Certificate).To(BeNil())
 
 		By("deleting only the rejected request")
 		deleteResp, err := harness.Client.DeleteEnrollmentRequestWithResponse(harness.Context, rejectedName)

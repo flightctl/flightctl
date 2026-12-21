@@ -116,6 +116,12 @@ var _ = Describe("Enrollment auto-approval policy matching and limits", Label("e
 		_, err = harness.WaitForEnrollmentRequestCondition(missingOperandER, api.ConditionTypeEnrollmentRequestAutoApprovalPending, api.ConditionStatusTrue, "NoMatchingPolicy", TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
 
+		By("surfacing a missing customInfo key as a candidate evaluation failure")
+		missingKeyER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, map[string]string{"productSerial": "AND-001"}, nil, map[string]string{"test-id": testID})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = harness.WaitForEnrollmentRequestCondition(missingKeyER, api.ConditionTypeEnrollmentRequestAutoApprovalPending, api.ConditionStatusTrue, "PolicyEvaluationFailed", TIMEOUT, POLLING)
+		Expect(err).NotTo(HaveOccurred())
+
 		By("matching case-sensitively")
 		caseER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, map[string]string{"productSerial": "west-001"}, nil, map[string]string{"test-id": testID})
 		Expect(err).NotTo(HaveOccurred())
