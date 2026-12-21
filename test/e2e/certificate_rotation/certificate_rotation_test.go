@@ -170,6 +170,9 @@ var _ = Describe("Certificate Rotation", Label("certificate-rotation"), func() {
 			By("re-enrolling the agent with the per-test credential")
 			Expect(harness.ResetAgentEnrollmentState()).To(Succeed())
 			configureVMCredential(harness, configPath)
+			// configureVMCredential replaces the agent config, so restore the
+			// metrics endpoint enabled by the suite setup.
+			Expect(harness.EnableAgentMetrics()).To(Succeed())
 			Expect(harness.StartAgentWithRetry()).To(Succeed())
 
 			var enrollmentID string
