@@ -317,6 +317,15 @@ func (p *InfraProvider) resolveDBSetupImageFromAPI() dbMigrationJobSpec {
 // internal namespace. The Job runs psql inside the cluster where the DB is reachable,
 // collects output from the pod logs, then deletes the Job.
 func (p *InfraProvider) queryDBViaJob(sql string) (string, error) {
+	return p.queryDBViaJobWithParams(sql)
+}
+
+func (p *InfraProvider) queryDBViaJobWithParams(sql string, args ...any) (string, error) {
+	psqlSQL, psqlVariables, err := infra.PSQLQueryArgs(sql, args...)
+	if err != nil {
+		return "", err
+	}
+
 	params, err := p.getDBConnectionParams()
 	if err != nil {
 		return "", fmt.Errorf("queryDBViaJob: get DB connection params: %w", err)
@@ -408,6 +417,41 @@ func (p *InfraProvider) queryDBViaJob(sql string) (string, error) {
 		}
 	}
 
+	const (
+		querySQLVolumeName = "query-sql"
+		querySQLMountPath  = "/query"
+		querySQLFile       = "query.sql"
+	)
+	queryConfigMapName := jobName + "-sql"
+	queryConfigMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      queryConfigMapName,
+			Namespace: ns,
+			Labels:    map[string]string{"app": "flightctl-dbquery", "component": "sql"},
+		},
+		Data: map[string]string{querySQLFile: psqlSQL},
+	}
+	_, err = p.client.CoreV1().ConfigMaps(ns).Create(context.Background(), queryConfigMap, metav1.CreateOptions{})
+	if err != nil {
+		return "", fmt.Errorf("queryDBViaJob: create query ConfigMap: %w", err)
+	}
+	defer func() {
+		if delErr := p.client.CoreV1().ConfigMaps(ns).Delete(context.Background(), queryConfigMapName, metav1.DeleteOptions{}); delErr != nil && !apierrors.IsNotFound(delErr) {
+			logrus.Warnf("queryDBViaJob: cleanup query ConfigMap %s: %v", queryConfigMapName, delErr)
+		}
+	}()
+	volumes = append(volumes, corev1.Volume{
+		Name: querySQLVolumeName,
+		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: queryConfigMapName},
+		}},
+	})
+	volumeMounts = append(volumeMounts, corev1.VolumeMount{
+		Name:      querySQLVolumeName,
+		MountPath: querySQLMountPath,
+		ReadOnly:  true,
+	})
+
 	ttl := int32(300)
 	deadline := int64(dbQueryJobTimeout / time.Second)
 	backoffLimit := int32(0)
@@ -433,15 +477,14 @@ func (p *InfraProvider) queryDBViaJob(sql string) (string, error) {
 							Image:           migSpec.image,
 							ImagePullPolicy: corev1.PullIfNotPresent,
 							Command:         []string{"psql"},
-							Args: []string{
+							Args: append(append([]string{
 								"-h", params.Hostname,
 								"-p", params.Port,
 								"-U", params.User,
 								"-d", params.DBName,
 								"-t", "-A",
 								"-w", // never prompt for password; fail immediately if password required
-								"-c", sql,
-							},
+							}, psqlVariableArgs(psqlVariables)...), "-f", querySQLMountPath+"/"+querySQLFile),
 							Env:          env,
 							VolumeMounts: volumeMounts,
 							// Do not set RunAsUser — OCP restricted-v2 SCC rejects UIDs outside
@@ -456,7 +499,6 @@ func (p *InfraProvider) queryDBViaJob(sql string) (string, error) {
 			},
 		},
 	}
-
 	ctx := context.Background()
 	_, err = p.client.BatchV1().Jobs(ns).Create(ctx, job, metav1.CreateOptions{})
 	if err != nil {
@@ -495,6 +537,14 @@ func (p *InfraProvider) queryDBViaJob(sql string) (string, error) {
 		return "", fmt.Errorf("queryDBViaJob: collect logs: %w", err)
 	}
 	return strings.TrimSpace(output), nil
+}
+
+func psqlVariableArgs(variables []string) []string {
+	args := make([]string, 0, len(variables)*2)
+	for _, variable := range variables {
+		args = append(args, "-v", variable)
+	}
+	return args
 }
 
 // waitForJobCompletion polls the Job status until it succeeds, fails, or times out.

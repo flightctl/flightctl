@@ -797,3 +797,7 @@ func (p *InfraProvider) GetDBConnectionParams() (infra.DBConnectionParams, error
 func (p *InfraProvider) QueryDBExternal(sql string) (string, error) {
 	return p.queryDBViaJob(sql)
 }
+
+func (p *InfraProvider) QueryDBExternalWithParams(sql string, args ...any) (string, error) {
+	return p.queryDBViaJobWithParams(sql, args...)
+}
