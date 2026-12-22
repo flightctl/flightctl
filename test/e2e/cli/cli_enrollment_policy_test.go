@@ -17,18 +17,17 @@ var _ = Describe("CLI - enrollment approval policy", Label("client", "enrollment
 		policyName := fmt.Sprintf("cli-eap-%s", testID)
 
 		By("creating a per-test enrollment credential")
-		credentialName, configPath := createEnrollmentCredential(harness, testID)
+		credentialName, configPath, err := harness.CreateEnrollmentCredential(testID)
+		Expect(err).NotTo(HaveOccurred())
 
 		By("creating the policy with apply")
 		out, err := harness.CLIWithStdin(enrollmentPolicyManifest(policyName, credentialName, "west"), "apply", "-f", "-")
 		Expect(err).NotTo(HaveOccurred(), out)
 		Expect(out).To(ContainSubstring(policyName))
-		DeferCleanup(func() {
-			_, _ = harness.CLI("delete", fmt.Sprintf("enrollmentapprovalpolicy/%s", policyName))
-		})
+		DeferCleanup(deleteEnrollmentPolicyViaCLI, harness, policyName)
 
 		By("reading the policy back through the CLI")
-		out, err = harness.CLI("get", fmt.Sprintf("enrollmentapprovalpolicy/%s", policyName), "-o", "yaml")
+		out, err = harness.CLI("get", fmt.Sprintf(enrollmentPolicyResource, policyName), "-o", "yaml")
 		Expect(err).NotTo(HaveOccurred(), out)
 		var policy api.EnrollmentApprovalPolicy
 		Expect(yaml.Unmarshal([]byte(out), &policy)).To(Succeed(), out)
@@ -42,7 +41,7 @@ var _ = Describe("CLI - enrollment approval policy", Label("client", "enrollment
 		By("updating the policy with apply")
 		out, err = harness.CLIWithStdin(enrollmentPolicyManifest(policyName, credentialName, "east"), "apply", "-f", "-")
 		Expect(err).NotTo(HaveOccurred(), out)
-		out, err = harness.CLI("get", fmt.Sprintf("enrollmentapprovalpolicy/%s", policyName), "-o", "yaml")
+		out, err = harness.CLI("get", fmt.Sprintf(enrollmentPolicyResource, policyName), "-o", "yaml")
 		Expect(err).NotTo(HaveOccurred(), out)
 		Expect(yaml.Unmarshal([]byte(out), &policy)).To(Succeed(), out)
 		Expect(policy.Spec.DeviceLabels).To(Equal(map[string]string{"site": "east", "user": "admin"}))
@@ -59,20 +58,9 @@ var _ = Describe("CLI - enrollment approval policy", Label("client", "enrollment
 		Expect(err).NotTo(HaveOccurred())
 
 		By("displaying the automatic-approval outcome through the CLI")
-		var enrollmentRequest api.EnrollmentRequest
-		Eventually(func() error {
-			out, err := harness.CLI("get", fmt.Sprintf("enrollmentrequest/%s", erName), "-o", "yaml")
-			if err != nil {
-				return err
-			}
-			if err := yaml.Unmarshal([]byte(out), &enrollmentRequest); err != nil {
-				return err
-			}
-			if enrollmentRequest.Status == nil || !api.IsStatusConditionTrue(enrollmentRequest.Status.Conditions, api.ConditionTypeEnrollmentRequestApproved) {
-				return fmt.Errorf("enrollment request is not approved yet")
-			}
-			return nil
-		}, TIMEOUT, POLLING).Should(Succeed())
+		Eventually(waitForCLIEnrollmentApproval, harness, erName, TIMEOUT, POLLING).Should(Succeed())
+		enrollmentRequest, err := getEnrollmentRequestThroughCLI(harness, erName)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(enrollmentRequest.Status.EnrollmentPolicyName).To(HaveValue(Equal(policyName)))
 		Expect(enrollmentRequest.Status.Approval).NotTo(BeNil())
 		Expect(enrollmentRequest.Status.Approval.Labels).NotTo(BeNil())
@@ -80,13 +68,30 @@ var _ = Describe("CLI - enrollment approval policy", Label("client", "enrollment
 		Expect((*enrollmentRequest.Status.Approval.Labels)["user"]).To(Equal("admin"))
 
 		By("deleting the policy without deleting the approved device")
-		out, err = harness.CLI("delete", fmt.Sprintf("enrollmentapprovalpolicy/%s", policyName))
+		out, err = harness.CLI("delete", fmt.Sprintf(enrollmentPolicyResource, policyName))
 		Expect(err).NotTo(HaveOccurred(), out)
 		device, err := harness.GetDevice(erName)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(device).NotTo(BeNil())
 	})
 })
+
+// waitForCLIEnrollmentApproval returns an error until the CLI reports the
+// enrollment request as approved.
+func waitForCLIEnrollmentApproval(harness *e2e.Harness, erName string) error {
+	out, err := harness.CLI("get", fmt.Sprintf("enrollmentrequest/%s", erName), "-o", "yaml")
+	if err != nil {
+		return err
+	}
+	var enrollmentRequest api.EnrollmentRequest
+	if err := yaml.Unmarshal([]byte(out), &enrollmentRequest); err != nil {
+		return err
+	}
+	if enrollmentRequest.Status == nil || !api.IsStatusConditionTrue(enrollmentRequest.Status.Conditions, api.ConditionTypeEnrollmentRequestApproved) {
+		return fmt.Errorf("enrollment request is not approved yet")
+	}
+	return nil
+}
 
 // enrollmentPolicyManifest renders a policy with static labels and an
 // allowlist for the simulator-provided labels.

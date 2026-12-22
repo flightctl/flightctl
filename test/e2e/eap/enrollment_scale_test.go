@@ -25,24 +25,22 @@ var _ = Describe("Enrollment auto-approval policy at scale", Label("eap", "slow"
 		count := scaleCount()
 
 		By("creating a per-test enrollment credential")
-		credentialName, configPath, err := createEnrollmentCredential(harness, testID)
+		credentialName, configPath, err := harness.CreateEnrollmentCredential(testID)
 		Expect(err).NotTo(HaveOccurred())
 
 		By("creating a finite policy for the simulated fleet")
 		policyName := fmt.Sprintf("scale-%s", testID)
-		_, err = createPolicy(harness, policyName, credentialName, func(policy *api.EnrollmentApprovalPolicy) {
-			policy.Spec.Enabled = true
-			policy.Spec.ApprovalLimit = int32Pointer(int32(count))
-			policy.Spec.DeviceLabels = map[string]string{"scale": "eap"}
+		_, err = createPolicy(harness, policyName, credentialName, policyOptions{
+			enabled:       true,
+			approvalLimit: int32Pointer(int32(count)),
+			deviceLabels:  map[string]string{"scale": "eap"},
 		})
 		Expect(err).NotTo(HaveOccurred())
 
 		fleetName := fmt.Sprintf("scale-fleet-%s", testID)
 		By("creating a fleet that selects the policy-controlled labels")
-		Expect(harness.CreateFleetWithSelector(fleetName, map[string]string{"scale": "eap", "test-id": testID})).To(Succeed())
-		DeferCleanup(func() {
-			_ = harness.DeleteFleetIgnoreNotFound(fleetName)
-		})
+		Expect(harness.CreateFleetWithSelector(fleetName, map[string]string{"scale": "eap", testIDLabel: testID})).To(Succeed())
+		DeferCleanup(deleteFleetIgnoreNotFound, harness, fleetName)
 
 		By("starting the simulated fleet without individual approval calls")
 		simulator, err := harness.StartLabeledSimulatorWithOptions(harness.Context, testID, "eap-scale", 0, count, e2e.StartLabeledSimulatorOptions{
@@ -60,26 +58,15 @@ var _ = Describe("Enrollment auto-approval policy at scale", Label("eap", "slow"
 				name,
 				api.ConditionTypeEnrollmentRequestApproved,
 				api.ConditionStatusTrue,
-				"AutomaticallyApproved",
+				reasonAutomaticallyApproved,
 				scaleTimeout,
 				POLLING,
 			)
 			Expect(err).NotTo(HaveOccurred())
-			Eventually(func() (api.DeviceSummaryStatusType, error) {
-				return harness.GetDeviceWithStatusSummary(name)
-			}, scaleTimeout, POLLING).Should(Equal(api.DeviceSummaryStatusOnline))
+			Eventually(harness.GetDeviceWithStatusSummary, name, scaleTimeout, POLLING).Should(Equal(api.DeviceSummaryStatusOnline))
 			_, err = harness.WaitForDeviceLabels(name, map[string]string{"scale": "eap"}, scaleTimeout, POLLING)
 			Expect(err).NotTo(HaveOccurred())
-			Eventually(func() (string, error) {
-				device, err := getDevice(harness, name)
-				if err != nil {
-					return "", err
-				}
-				if device.Metadata.Owner == nil {
-					return "", nil
-				}
-				return *device.Metadata.Owner, nil
-			}, scaleTimeout, POLLING).Should(ContainSubstring(fleetName))
+			Eventually(deviceOwner, harness, name, scaleTimeout, POLLING).Should(ContainSubstring(fleetName))
 		}
 
 		policy, err := harness.WaitForEnrollmentApprovalPolicyCount(policyName, int64(count), scaleTimeout, POLLING)
@@ -100,7 +87,7 @@ var _ = Describe("Enrollment auto-approval policy at scale", Label("eap", "slow"
 			extraName,
 			api.ConditionTypeEnrollmentRequestAutoApprovalPending,
 			api.ConditionStatusTrue,
-			"PolicyApprovalLimitReached",
+			reasonPolicyApprovalLimitReached,
 			scaleTimeout,
 			POLLING,
 		)
@@ -132,4 +119,17 @@ func scaleCount() int {
 		return defaultScaleCount
 	}
 	return count
+}
+
+// deviceOwner returns the Device owner reference, or an empty string when the
+// Device has no owner yet.
+func deviceOwner(harness *e2e.Harness, name string) (string, error) {
+	device, err := getDevice(harness, name)
+	if err != nil {
+		return "", err
+	}
+	if device.Metadata.Owner == nil {
+		return "", nil
+	}
+	return *device.Metadata.Owner, nil
 }

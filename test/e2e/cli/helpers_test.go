@@ -1,45 +1,32 @@
 package cli_test
 
 import (
+	"fmt"
 	"os"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/test/harness/e2e"
-	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
 	"sigs.k8s.io/yaml"
 )
 
-// GenerateDeviceNameAndCSR generates a device name (deterministic, like the agent) together
-// with a matching PEM-encoded CSR using the same keypair. This is reused by multiple tests.
-func GenerateDeviceNameAndCSR() (string, []byte) {
-	deviceName, csrPEM, err := e2e.GenerateDeviceNameAndCSR()
-	Expect(err).ToNot(HaveOccurred())
-	return deviceName, csrPEM
-}
+const (
+	enrollmentPolicyResource = "enrollmentapprovalpolicy/%s"
+	testIDLabel              = "test-id"
+	reasonNoMatchingPolicy   = "NoMatchingPolicy"
+)
 
-// Create TestCSR and write to temp file
-func CreateTestCSRAndWriteToTempFile() (string, error) {
-	csr := CreateTestCSR()
-	csrData, err := yaml.Marshal(&csr)
-	if err != nil {
-		return "", err
-	}
-	tempFile, err := os.CreateTemp("", "csr-*.yaml")
-	if err != nil {
-		return "", err
-	}
-	_, err = tempFile.Write(csrData)
-	if err != nil {
-		return "", err
-	}
-	tempFile.Close()
-	return tempFile.Name(), nil
+// deleteEnrollmentPolicyViaCLI removes a policy through the CLI during cleanup.
+func deleteEnrollmentPolicyViaCLI(harness *e2e.Harness, policyName string) {
+	_, _ = harness.CLI("delete", fmt.Sprintf(enrollmentPolicyResource, policyName))
 }
 
 // CreateTestERAndWriteToTempFile returns a minimal, valid EnrollmentRequest resource for use in tests.
 func CreateTestERAndWriteToTempFile() (string, error) {
-	er := CreateTestER()
+	er, err := CreateTestER()
+	if err != nil {
+		return "", err
+	}
 	erData, err := yaml.Marshal(&er)
 	if err != nil {
 		return "", err
@@ -56,16 +43,12 @@ func CreateTestERAndWriteToTempFile() (string, error) {
 	return tempFile.Name(), nil
 }
 
-// CreateTestCSR returns a minimal, valid CertificateSigningRequest resource for use in tests.
-func CreateTestCSR() api.CertificateSigningRequest {
-	csr, err := e2e.NewTestCSR()
-	Expect(err).ToNot(HaveOccurred())
-	return csr
-}
-
 // CreateTestER returns a minimal, valid EnrollmentRequest resource for use in tests.
-func CreateTestER() api.EnrollmentRequest {
-	name, csrData := GenerateDeviceNameAndCSR()
+func CreateTestER() (api.EnrollmentRequest, error) {
+	name, csrData, err := e2e.GenerateDeviceNameAndCSR()
+	if err != nil {
+		return api.EnrollmentRequest{}, err
+	}
 	return api.EnrollmentRequest{
 		ApiVersion: "v1beta1",
 		Kind:       "EnrollmentRequest",
@@ -78,5 +61,5 @@ func CreateTestER() api.EnrollmentRequest {
 		Spec: api.EnrollmentRequestSpec{
 			Csr: string(csrData),
 		},
-	}
+	}, nil
 }

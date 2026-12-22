@@ -17,7 +17,7 @@ var _ = Describe("Enrollment auto-approval policy matching and limits", Label("e
 		testID := harness.GetTestIDFromContext()
 
 		By("creating a per-test enrollment credential")
-		credentialName, configPath, err := createEnrollmentCredential(harness, testID)
+		credentialName, configPath, err := harness.CreateEnrollmentCredential(testID)
 		Expect(err).NotTo(HaveOccurred())
 		enrollmentClient, err := harness.EnrollmentClientForCredential(configPath)
 		Expect(err).NotTo(HaveOccurred())
@@ -27,59 +27,59 @@ var _ = Describe("Enrollment auto-approval policy matching and limits", Label("e
 		overlapName := fmt.Sprintf("overlap-%s", testID)
 
 		By("creating disjoint exact-match policies")
-		_, err = createPolicy(harness, westName, credentialName, func(policy *api.EnrollmentApprovalPolicy) {
-			policy.Spec.Enabled = true
-			policy.Spec.MatchExpression = `systemInfo.productSerial == "WEST-001"`
-			policy.Spec.DeviceLabels = map[string]string{"site": "west"}
+		_, err = createPolicy(harness, westName, credentialName, policyOptions{
+			enabled:         true,
+			matchExpression: `systemInfo.productSerial == "WEST-001"`,
+			deviceLabels:    map[string]string{"site": "west"},
 		})
 		Expect(err).NotTo(HaveOccurred())
-		_, err = createPolicy(harness, eastName, credentialName, func(policy *api.EnrollmentApprovalPolicy) {
-			policy.Spec.Enabled = true
-			policy.Spec.MatchExpression = `systemInfo.productSerial == "EAST-001"`
-			policy.Spec.DeviceLabels = map[string]string{"site": "east"}
+		_, err = createPolicy(harness, eastName, credentialName, policyOptions{
+			enabled:         true,
+			matchExpression: `systemInfo.productSerial == "EAST-001"`,
+			deviceLabels:    map[string]string{"site": "east"},
 		})
 		Expect(err).NotTo(HaveOccurred())
 
 		By("documenting current validation behavior for overlapping and unsupported expressions")
-		_, err = createPolicy(harness, overlapName, credentialName, func(policy *api.EnrollmentApprovalPolicy) {
-			policy.Spec.Enabled = true
-			policy.Spec.MatchExpression = `systemInfo.productSerial == "WEST-001"`
-			policy.Spec.DeviceLabels = map[string]string{"site": "overlap"}
+		_, err = createPolicy(harness, overlapName, credentialName, policyOptions{
+			enabled:         true,
+			matchExpression: `systemInfo.productSerial == "WEST-001"`,
+			deviceLabels:    map[string]string{"site": "overlap"},
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(harness.DeleteEnrollmentApprovalPolicy(overlapName)).To(Succeed())
 
-		prefixResp, err := createPolicyResponse(harness, fmt.Sprintf("prefix-%s", testID), credentialName, func(policy *api.EnrollmentApprovalPolicy) {
-			policy.Spec.Enabled = true
-			policy.Spec.MatchExpression = `systemInfo.productSerial.startsWith("WEST-")`
+		prefixResp, err := createPolicyResponse(harness, fmt.Sprintf("prefix-%s", testID), credentialName, policyOptions{
+			enabled:         true,
+			matchExpression: `systemInfo.productSerial.startsWith("WEST-")`,
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(prefixResp.StatusCode()).To(Equal(http.StatusBadRequest))
 
-		orResp, err := createPolicyResponse(harness, fmt.Sprintf("or-%s", testID), credentialName, func(policy *api.EnrollmentApprovalPolicy) {
-			policy.Spec.Enabled = true
-			policy.Spec.MatchExpression = `systemInfo.productSerial == "WEST-001" || systemInfo.productSerial == "EAST-001"`
+		orResp, err := createPolicyResponse(harness, fmt.Sprintf("or-%s", testID), credentialName, policyOptions{
+			enabled:         true,
+			matchExpression: `systemInfo.productSerial == "WEST-001" || systemInfo.productSerial == "EAST-001"`,
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(orResp.StatusCode()).To(Equal(http.StatusBadRequest))
 
-		_, err = createPolicy(harness, fmt.Sprintf("uuid-%s", testID), credentialName, func(policy *api.EnrollmentApprovalPolicy) {
-			policy.Spec.Enabled = true
-			policy.Spec.MatchExpression = `systemInfo.productUuid == "uuid-1"`
+		_, err = createPolicy(harness, fmt.Sprintf("uuid-%s", testID), credentialName, policyOptions{
+			enabled:         true,
+			matchExpression: `systemInfo.productUuid == "uuid-1"`,
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(harness.DeleteEnrollmentApprovalPolicy(fmt.Sprintf("uuid-%s", testID))).To(Succeed())
 
-		missingResp, err := createPolicyResponse(harness, fmt.Sprintf("missing-%s", testID), "does-not-exist", func(policy *api.EnrollmentApprovalPolicy) {
-			policy.Spec.Enabled = true
+		missingResp, err := createPolicyResponse(harness, fmt.Sprintf("missing-%s", testID), "does-not-exist", policyOptions{
+			enabled: true,
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(missingResp.StatusCode()).To(BeElementOf(http.StatusBadRequest, http.StatusNotFound))
 
 		By("approving a WEST request with the WEST policy only")
-		westERName, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, map[string]string{"productSerial": "WEST-001"}, nil, map[string]string{"test-id": testID})
+		westERName, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, map[string]string{"productSerial": "WEST-001"}, nil, map[string]string{testIDLabel: testID})
 		Expect(err).NotTo(HaveOccurred())
-		westER, err := harness.WaitForEnrollmentRequestCondition(westERName, api.ConditionTypeEnrollmentRequestApproved, api.ConditionStatusTrue, "AutomaticallyApproved", TIMEOUT, POLLING)
+		westER, err := harness.WaitForEnrollmentRequestCondition(westERName, api.ConditionTypeEnrollmentRequestApproved, api.ConditionStatusTrue, reasonAutomaticallyApproved, TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(westER.Status.EnrollmentPolicyName).To(HaveValue(Equal(westName)))
 		westPolicy, err := harness.WaitForEnrollmentApprovalPolicyCount(westName, 1, TIMEOUT, POLLING)
@@ -87,9 +87,9 @@ var _ = Describe("Enrollment auto-approval policy matching and limits", Label("e
 		Expect(westPolicy.Status.EnrollmentCount).To(Equal(int64(1)))
 
 		By("approving an EAST request with the EAST policy only")
-		eastERName, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, map[string]string{"productSerial": "EAST-001"}, nil, map[string]string{"test-id": testID})
+		eastERName, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, map[string]string{"productSerial": "EAST-001"}, nil, map[string]string{testIDLabel: testID})
 		Expect(err).NotTo(HaveOccurred())
-		eastER, err := harness.WaitForEnrollmentRequestCondition(eastERName, api.ConditionTypeEnrollmentRequestApproved, api.ConditionStatusTrue, "AutomaticallyApproved", TIMEOUT, POLLING)
+		eastER, err := harness.WaitForEnrollmentRequestCondition(eastERName, api.ConditionTypeEnrollmentRequestApproved, api.ConditionStatusTrue, reasonAutomaticallyApproved, TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(eastER.Status.EnrollmentPolicyName).To(HaveValue(Equal(eastName)))
 		eastPolicy, err := harness.WaitForEnrollmentApprovalPolicyCount(eastName, 1, TIMEOUT, POLLING)
@@ -98,48 +98,48 @@ var _ = Describe("Enrollment auto-approval policy matching and limits", Label("e
 
 		By("requiring every operand of an AND expression")
 		andName := fmt.Sprintf("and-%s", testID)
-		_, err = createPolicy(harness, andName, credentialName, func(policy *api.EnrollmentApprovalPolicy) {
-			policy.Spec.Enabled = true
-			policy.Spec.MatchExpression = `systemInfo.productSerial == "AND-001" && systemInfo.customInfo["site"] == "west"`
-			policy.Spec.DeviceLabels = map[string]string{"site": "and"}
+		_, err = createPolicy(harness, andName, credentialName, policyOptions{
+			enabled:         true,
+			matchExpression: `systemInfo.productSerial == "AND-001" && systemInfo.customInfo["site"] == "west"`,
+			deviceLabels:    map[string]string{"site": "and"},
 		})
 		Expect(err).NotTo(HaveOccurred())
-		andERName, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, map[string]string{"productSerial": "AND-001"}, map[string]string{"site": "west"}, map[string]string{"test-id": testID})
+		andERName, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, map[string]string{"productSerial": "AND-001"}, map[string]string{"site": "west"}, map[string]string{testIDLabel: testID})
 		Expect(err).NotTo(HaveOccurred())
-		andER, err := harness.WaitForEnrollmentRequestCondition(andERName, api.ConditionTypeEnrollmentRequestApproved, api.ConditionStatusTrue, "AutomaticallyApproved", TIMEOUT, POLLING)
+		andER, err := harness.WaitForEnrollmentRequestCondition(andERName, api.ConditionTypeEnrollmentRequestApproved, api.ConditionStatusTrue, reasonAutomaticallyApproved, TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(andER.Status.EnrollmentPolicyName).To(HaveValue(Equal(andName)))
 
 		By("leaving requests pending when an AND operand is present but does not match")
-		missingOperandER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, map[string]string{"productSerial": "AND-001"}, map[string]string{"site": "east"}, map[string]string{"test-id": testID})
+		missingOperandER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, map[string]string{"productSerial": "AND-001"}, map[string]string{"site": "east"}, map[string]string{testIDLabel: testID})
 		Expect(err).NotTo(HaveOccurred())
-		_, err = harness.WaitForEnrollmentRequestCondition(missingOperandER, api.ConditionTypeEnrollmentRequestAutoApprovalPending, api.ConditionStatusTrue, "NoMatchingPolicy", TIMEOUT, POLLING)
+		_, err = harness.WaitForEnrollmentRequestCondition(missingOperandER, api.ConditionTypeEnrollmentRequestAutoApprovalPending, api.ConditionStatusTrue, reasonNoMatchingPolicy, TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
 
 		By("surfacing a missing customInfo key as a candidate evaluation failure")
-		missingKeyER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, map[string]string{"productSerial": "AND-001"}, nil, map[string]string{"test-id": testID})
+		missingKeyER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, map[string]string{"productSerial": "AND-001"}, nil, map[string]string{testIDLabel: testID})
 		Expect(err).NotTo(HaveOccurred())
-		_, err = harness.WaitForEnrollmentRequestCondition(missingKeyER, api.ConditionTypeEnrollmentRequestAutoApprovalPending, api.ConditionStatusTrue, "PolicyEvaluationFailed", TIMEOUT, POLLING)
+		_, err = harness.WaitForEnrollmentRequestCondition(missingKeyER, api.ConditionTypeEnrollmentRequestAutoApprovalPending, api.ConditionStatusTrue, reasonPolicyEvaluationFailed, TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
 
 		By("matching case-sensitively")
-		caseER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, map[string]string{"productSerial": "west-001"}, nil, map[string]string{"test-id": testID})
+		caseER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, map[string]string{"productSerial": "west-001"}, nil, map[string]string{testIDLabel: testID})
 		Expect(err).NotTo(HaveOccurred())
-		_, err = harness.WaitForEnrollmentRequestCondition(caseER, api.ConditionTypeEnrollmentRequestAutoApprovalPending, api.ConditionStatusTrue, "NoMatchingPolicy", TIMEOUT, POLLING)
+		_, err = harness.WaitForEnrollmentRequestCondition(caseER, api.ConditionTypeEnrollmentRequestAutoApprovalPending, api.ConditionStatusTrue, reasonNoMatchingPolicy, TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(harness.DeleteEnrollmentApprovalPolicy(andName)).To(Succeed())
 
 		By("matching a productUuid group")
 		uuidGroupName := fmt.Sprintf("uuid-group-%s", testID)
-		_, err = createPolicy(harness, uuidGroupName, credentialName, func(policy *api.EnrollmentApprovalPolicy) {
-			policy.Spec.Enabled = true
-			policy.Spec.MatchExpression = `systemInfo.productUuid in ["uuid-1", "uuid-2"]`
-			policy.Spec.DeviceLabels = map[string]string{"site": "uuid"}
+		_, err = createPolicy(harness, uuidGroupName, credentialName, policyOptions{
+			enabled:         true,
+			matchExpression: `systemInfo.productUuid in ["uuid-1", "uuid-2"]`,
+			deviceLabels:    map[string]string{"site": "uuid"},
 		})
 		Expect(err).NotTo(HaveOccurred())
-		uuidERName, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, map[string]string{"productUuid": "uuid-2"}, nil, map[string]string{"test-id": testID})
+		uuidERName, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, map[string]string{"productUuid": "uuid-2"}, nil, map[string]string{testIDLabel: testID})
 		Expect(err).NotTo(HaveOccurred())
-		uuidER, err := harness.WaitForEnrollmentRequestCondition(uuidERName, api.ConditionTypeEnrollmentRequestApproved, api.ConditionStatusTrue, "AutomaticallyApproved", TIMEOUT, POLLING)
+		uuidER, err := harness.WaitForEnrollmentRequestCondition(uuidERName, api.ConditionTypeEnrollmentRequestApproved, api.ConditionStatusTrue, reasonAutomaticallyApproved, TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(uuidER.Status.EnrollmentPolicyName).To(HaveValue(Equal(uuidGroupName)))
 	})
@@ -149,20 +149,20 @@ var _ = Describe("Enrollment auto-approval policy matching and limits", Label("e
 		testID := harness.GetTestIDFromContext()
 
 		By("creating a per-test enrollment credential")
-		credentialName, configPath, err := createEnrollmentCredential(harness, testID)
+		credentialName, configPath, err := harness.CreateEnrollmentCredential(testID)
 		Expect(err).NotTo(HaveOccurred())
 		enrollmentClient, err := harness.EnrollmentClientForCredential(configPath)
 		Expect(err).NotTo(HaveOccurred())
 
 		policyName := fmt.Sprintf("quota-%s", testID)
 		By("creating an unlimited policy and approving the first request")
-		_, err = createPolicy(harness, policyName, credentialName, func(policy *api.EnrollmentApprovalPolicy) {
-			policy.Spec.Enabled = true
+		_, err = createPolicy(harness, policyName, credentialName, policyOptions{
+			enabled: true,
 		})
 		Expect(err).NotTo(HaveOccurred())
-		firstER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, nil, nil, map[string]string{"test-id": testID})
+		firstER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, nil, nil, map[string]string{testIDLabel: testID})
 		Expect(err).NotTo(HaveOccurred())
-		_, err = harness.WaitForEnrollmentRequestCondition(firstER, api.ConditionTypeEnrollmentRequestApproved, api.ConditionStatusTrue, "AutomaticallyApproved", TIMEOUT, POLLING)
+		_, err = harness.WaitForEnrollmentRequestCondition(firstER, api.ConditionTypeEnrollmentRequestApproved, api.ConditionStatusTrue, reasonAutomaticallyApproved, TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
 		policy, err := harness.WaitForEnrollmentApprovalPolicyCount(policyName, 1, TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
@@ -172,9 +172,9 @@ var _ = Describe("Enrollment auto-approval policy matching and limits", Label("e
 		policy.Spec.ApprovalLimit = int32Pointer(1)
 		_, err = harness.ReplaceEnrollmentApprovalPolicy(policyName, *policy)
 		Expect(err).NotTo(HaveOccurred())
-		limitedER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, nil, nil, map[string]string{"test-id": testID})
+		limitedER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, nil, nil, map[string]string{testIDLabel: testID})
 		Expect(err).NotTo(HaveOccurred())
-		limited, err := harness.WaitForEnrollmentRequestCondition(limitedER, api.ConditionTypeEnrollmentRequestAutoApprovalPending, api.ConditionStatusTrue, "PolicyApprovalLimitReached", TIMEOUT, POLLING)
+		limited, err := harness.WaitForEnrollmentRequestCondition(limitedER, api.ConditionTypeEnrollmentRequestAutoApprovalPending, api.ConditionStatusTrue, reasonPolicyApprovalLimitReached, TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(limited.Status.Certificate).To(BeNil())
 		condition := api.FindStatusCondition(limited.Status.Conditions, api.ConditionTypeEnrollmentRequestAutoApprovalPending)
@@ -193,9 +193,9 @@ var _ = Describe("Enrollment auto-approval policy matching and limits", Label("e
 		policy.Spec.ApprovalLimit = int32Pointer(0)
 		policy, err = harness.ReplaceEnrollmentApprovalPolicy(policyName, *policy)
 		Expect(err).NotTo(HaveOccurred())
-		zeroER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, nil, nil, map[string]string{"test-id": testID})
+		zeroER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, nil, nil, map[string]string{testIDLabel: testID})
 		Expect(err).NotTo(HaveOccurred())
-		_, err = harness.WaitForEnrollmentRequestCondition(zeroER, api.ConditionTypeEnrollmentRequestAutoApprovalPending, api.ConditionStatusTrue, "PolicyApprovalLimitReached", TIMEOUT, POLLING)
+		_, err = harness.WaitForEnrollmentRequestCondition(zeroER, api.ConditionTypeEnrollmentRequestAutoApprovalPending, api.ConditionStatusTrue, reasonPolicyApprovalLimitReached, TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
 
 		By("removing the zero-limit request before lifting the limit")
@@ -207,9 +207,9 @@ var _ = Describe("Enrollment auto-approval policy matching and limits", Label("e
 		policy.Spec.ApprovalLimit = nil
 		_, err = harness.ReplaceEnrollmentApprovalPolicy(policyName, *policy)
 		Expect(err).NotTo(HaveOccurred())
-		unlimitedER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, nil, nil, map[string]string{"test-id": testID})
+		unlimitedER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, nil, nil, map[string]string{testIDLabel: testID})
 		Expect(err).NotTo(HaveOccurred())
-		_, err = harness.WaitForEnrollmentRequestCondition(unlimitedER, api.ConditionTypeEnrollmentRequestApproved, api.ConditionStatusTrue, "AutomaticallyApproved", TIMEOUT, POLLING)
+		_, err = harness.WaitForEnrollmentRequestCondition(unlimitedER, api.ConditionTypeEnrollmentRequestApproved, api.ConditionStatusTrue, reasonAutomaticallyApproved, TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
 		policy, err = harness.WaitForEnrollmentApprovalPolicyCount(policyName, 2, TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
@@ -220,25 +220,25 @@ var _ = Describe("Enrollment auto-approval policy matching and limits", Label("e
 
 		By("validating issuance-window configuration")
 		windowName := fmt.Sprintf("window-%s", testID)
-		_, err = createPolicy(harness, windowName, credentialName, func(policy *api.EnrollmentApprovalPolicy) {
-			policy.Spec.Enabled = true
-			policy.Spec.AutoApprovalWindowDays = int32Pointer(1)
+		_, err = createPolicy(harness, windowName, credentialName, policyOptions{
+			enabled:                true,
+			autoApprovalWindowDays: int32Pointer(1),
 		})
 		Expect(err).NotTo(HaveOccurred())
-		windowER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, nil, nil, map[string]string{"test-id": testID})
+		windowER, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, nil, nil, map[string]string{testIDLabel: testID})
 		Expect(err).NotTo(HaveOccurred())
-		_, err = harness.WaitForEnrollmentRequestCondition(windowER, api.ConditionTypeEnrollmentRequestApproved, api.ConditionStatusTrue, "AutomaticallyApproved", TIMEOUT, POLLING)
+		_, err = harness.WaitForEnrollmentRequestCondition(windowER, api.ConditionTypeEnrollmentRequestApproved, api.ConditionStatusTrue, reasonAutomaticallyApproved, TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
 
-		badWindowResp, err := createPolicyResponse(harness, fmt.Sprintf("bad-window-%s", testID), credentialName, func(policy *api.EnrollmentApprovalPolicy) {
-			policy.Spec.Enabled = true
-			policy.Spec.AutoApprovalWindowDays = int32Pointer(0)
+		badWindowResp, err := createPolicyResponse(harness, fmt.Sprintf("bad-window-%s", testID), credentialName, policyOptions{
+			enabled:                true,
+			autoApprovalWindowDays: int32Pointer(0),
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(badWindowResp.StatusCode()).To(Equal(http.StatusBadRequest))
-		overflowWindowResp, err := createPolicyResponse(harness, fmt.Sprintf("overflow-window-%s", testID), credentialName, func(policy *api.EnrollmentApprovalPolicy) {
-			policy.Spec.Enabled = true
-			policy.Spec.AutoApprovalWindowDays = int32Pointer(106752)
+		overflowWindowResp, err := createPolicyResponse(harness, fmt.Sprintf("overflow-window-%s", testID), credentialName, policyOptions{
+			enabled:                true,
+			autoApprovalWindowDays: int32Pointer(106752),
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(overflowWindowResp.StatusCode()).To(Equal(http.StatusBadRequest))
@@ -248,7 +248,7 @@ var _ = Describe("Enrollment auto-approval policy matching and limits", Label("e
 		harness := e2e.GetWorkerHarness()
 		testID := harness.GetTestIDFromContext()
 
-		credentialName, configPath, err := createEnrollmentCredential(harness, testID)
+		credentialName, configPath, err := harness.CreateEnrollmentCredential(testID)
 		Expect(err).NotTo(HaveOccurred())
 		enrollmentClient, err := harness.EnrollmentClientForCredential(configPath)
 		Expect(err).NotTo(HaveOccurred())
@@ -256,21 +256,21 @@ var _ = Describe("Enrollment auto-approval policy matching and limits", Label("e
 		firstName := fmt.Sprintf("ambiguous-a-%s", testID)
 		secondName := fmt.Sprintf("ambiguous-b-%s", testID)
 		for _, name := range []string{firstName, secondName} {
-			_, err = createPolicy(harness, name, credentialName, func(policy *api.EnrollmentApprovalPolicy) {
-				policy.Spec.Enabled = true
-				policy.Spec.MatchExpression = `systemInfo.productSerial == "AMBIGUOUS-001"`
+			_, err = createPolicy(harness, name, credentialName, policyOptions{
+				enabled:         true,
+				matchExpression: `systemInfo.productSerial == "AMBIGUOUS-001"`,
 			})
 			Expect(err).NotTo(HaveOccurred())
 		}
 
-		erName, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, map[string]string{"productSerial": "AMBIGUOUS-001"}, nil, map[string]string{"test-id": testID})
+		erName, err := submitSystemInfoEnrollment(harness, enrollmentClient, testID, map[string]string{"productSerial": "AMBIGUOUS-001"}, nil, map[string]string{testIDLabel: testID})
 
 		Expect(err).NotTo(HaveOccurred())
 		_, err = harness.WaitForEnrollmentRequestCondition(
 			erName,
 			api.ConditionTypeEnrollmentRequestAutoApprovalPending,
 			api.ConditionStatusTrue,
-			"AmbiguousPolicyMatch",
+			reasonAmbiguousPolicyMatch,
 			TIMEOUT,
 			POLLING,
 		)
@@ -281,7 +281,7 @@ var _ = Describe("Enrollment auto-approval policy matching and limits", Label("e
 			erName,
 			api.ConditionTypeEnrollmentRequestApproved,
 			api.ConditionStatusTrue,
-			"AutomaticallyApproved",
+			reasonAutomaticallyApproved,
 			TIMEOUT,
 			POLLING,
 		)
@@ -314,8 +314,8 @@ func submitSystemInfoEnrollment(harness *e2e.Harness, enrollmentClient *apiclien
 	if labels == nil {
 		labels = map[string]string{}
 	}
-	if _, found := labels["test-id"]; !found {
-		labels["test-id"] = testID
+	if _, found := labels[testIDLabel]; !found {
+		labels[testIDLabel] = testID
 	}
 	resp, err := submitEnrollmentRequest(harness, enrollmentClient, name, csrPEM, info, labels)
 	if err != nil {

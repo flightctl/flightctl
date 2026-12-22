@@ -19,18 +19,21 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		testID := harness.GetTestIDFromContext()
 
 		By("creating a valid enrollment credential")
-		credentialName, configPath := createEnrollmentCredential(harness, testID)
+		credentialName, configPath, err := harness.CreateEnrollmentCredential(testID)
+		Expect(err).NotTo(HaveOccurred())
 
 		By("submitting an enrollment request with the enrollment credential")
-		enrollmentClient := enrollmentClientForCredential(configPath)
-		deviceName, csrPEM := GenerateDeviceNameAndCSR()
+		enrollmentClient, err := e2e.EnrollmentClientForCredential(configPath)
+		Expect(err).NotTo(HaveOccurred())
+		deviceName, csrPEM, err := e2e.GenerateDeviceNameAndCSR()
+		Expect(err).NotTo(HaveOccurred())
 		createResp, err := enrollmentClient.CreateEnrollmentRequestWithResponse(harness.Context, api.EnrollmentRequest{
 			ApiVersion: api.EnrollmentRequestAPIVersion,
 			Kind:       api.EnrollmentRequestKind,
 			Metadata:   api.ObjectMeta{Name: lo.ToPtr(deviceName)},
 			Spec: api.EnrollmentRequestSpec{
 				Csr:    string(csrPEM),
-				Labels: &map[string]string{"test-id": testID},
+				Labels: &map[string]string{testIDLabel: testID},
 			},
 		})
 		Expect(err).NotTo(HaveOccurred())
@@ -46,7 +49,8 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		Expect(err).NotTo(HaveOccurred(), out)
 
 		By("verifying the committed rejection")
-		rejected := getEnrollmentRequestThroughCLI(harness, deviceName)
+		rejected, err := getEnrollmentRequestThroughCLI(harness, deviceName)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(rejected.Status).NotTo(BeNil())
 		Expect(rejected.Status.Rejection).NotTo(BeNil())
 		Expect(rejected.Status.Rejection.Reason).To(Equal(rejectionReason))
@@ -67,7 +71,8 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		Expect(err).NotTo(HaveOccurred(), out)
 
 		By("verifying the override keeps the rejection and issues the certificate")
-		approved := getEnrollmentRequestThroughCLI(harness, deviceName)
+		approved, err := getEnrollmentRequestThroughCLI(harness, deviceName)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(approved.Status).NotTo(BeNil())
 		Expect(approved.Status.Approval).NotTo(BeNil())
 		Expect(approved.Status.Approval.Approved).To(BeTrue())
@@ -85,10 +90,7 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		By("cleaning up the device and enrollment request")
 		out, err = harness.ManageResource("delete", fmt.Sprintf("%s/%s", util.Device, deviceName))
 		Expect(err).NotTo(HaveOccurred(), out)
-		Eventually(func() error {
-			_, err := harness.ManageResource("delete", fmt.Sprintf("%s/%s", util.EnrollmentRequest, deviceName))
-			return err
-		}, TIMEOUT, POLLING).Should(Succeed())
+		Eventually(deleteEnrollmentRequestResource, harness, deviceName, TIMEOUT, POLLING).Should(Succeed())
 	})
 
 	It("keeps rejection isolated and preserves it across report and policy changes", func() {
@@ -96,25 +98,23 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		testID := harness.GetTestIDFromContext()
 
 		By("creating a credential and two enrollment requests")
-		credentialName, configPath := createEnrollmentCredential(harness, testID)
+		credentialName, configPath, err := harness.CreateEnrollmentCredential(testID)
+		Expect(err).NotTo(HaveOccurred())
 		rejectedName, err := createDecisionEnrollmentRequest(harness, configPath, testID)
 		Expect(err).NotTo(HaveOccurred())
 		otherName, err := createDecisionEnrollmentRequest(harness, configPath, testID)
 		Expect(err).NotTo(HaveOccurred())
-		waitForPendingDecision(harness, rejectedName)
-		waitForPendingDecision(harness, otherName)
+		Expect(waitForPendingDecision(harness, rejectedName)).To(Succeed())
+		Expect(waitForPendingDecision(harness, otherName)).To(Succeed())
 
 		By("enrolling a separate device before the rejection")
 		enrolledName, err := createDecisionEnrollmentRequest(harness, configPath, testID)
 		Expect(err).NotTo(HaveOccurred())
-		waitForPendingDecision(harness, enrolledName)
-		status, err := harness.ApproveEnrollmentRequestWithLabels(enrolledName, map[string]string{"test-id": testID})
+		Expect(waitForPendingDecision(harness, enrolledName)).To(Succeed())
+		status, err := harness.ApproveEnrollmentRequestWithLabels(enrolledName, map[string]string{testIDLabel: testID})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(status).To(Equal(http.StatusOK))
-		Eventually(func() error {
-			_, err := harness.GetDevice(enrolledName)
-			return err
-		}, TIMEOUT, POLLING).Should(Succeed())
+		Eventually(harness.GetDevice, enrolledName, TIMEOUT, POLLING).ShouldNot(BeNil())
 		enrolledBefore, err := harness.GetDevice(enrolledName)
 		Expect(err).NotTo(HaveOccurred())
 
@@ -127,7 +127,8 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		Expect(err).NotTo(HaveOccurred())
 		Expect(resp.StatusCode()).To(Equal(http.StatusOK))
 
-		rejected := getEnrollmentRequestThroughCLI(harness, rejectedName)
+		rejected, err := getEnrollmentRequestThroughCLI(harness, rejectedName)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(rejected.Status.Rejection).NotTo(BeNil())
 		Expect(rejected.Status.Rejection.Reason).To(Equal(reason))
 		Expect(rejected.Status.Certificate).To(BeNil())
@@ -141,7 +142,8 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		Expect(enrolledAfter.Metadata.Owner).To(Equal(enrolledBefore.Metadata.Owner))
 		Expect(enrolledAfter.Status.Summary.Status).To(Equal(enrolledBefore.Status.Summary.Status))
 
-		other := getEnrollmentRequestThroughCLI(harness, otherName)
+		other, err := getEnrollmentRequestThroughCLI(harness, otherName)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(other.Status).NotTo(BeNil())
 		Expect(other.Status.Rejection).To(BeNil())
 		Expect(other.Status.Certificate).To(BeNil())
@@ -177,7 +179,8 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		replaceResp, err := harness.Client.ReplaceEnrollmentRequestWithResponse(harness.Context, rejectedName, replacement)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(replaceResp.StatusCode()).To(Equal(http.StatusOK))
-		afterReport := getEnrollmentRequestThroughCLI(harness, rejectedName)
+		afterReport, err := getEnrollmentRequestThroughCLI(harness, rejectedName)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(afterReport.Status.Rejection).NotTo(BeNil())
 		Expect(*afterReport.Status.Rejection).To(Equal(*rejected.Status.Rejection))
 
@@ -191,13 +194,11 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 				Enabled:         true,
 				CertificateName: credentialName,
 				MatchExpression: "true",
-				DeviceLabels:    map[string]string{"test-id": testID},
+				DeviceLabels:    map[string]string{testIDLabel: testID},
 			},
 		})
 		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(func() {
-			_ = harness.DeleteEnrollmentApprovalPolicy(policyName)
-		})
+		DeferCleanup(deleteEnrollmentPolicyViaCLI, harness, policyName)
 		By("waiting for the policy to approve the other request as proof of evaluation")
 		_, err = harness.WaitForEnrollmentRequestCondition(
 			otherName,
@@ -208,7 +209,8 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 			POLLING,
 		)
 		Expect(err).NotTo(HaveOccurred())
-		afterPolicy := getEnrollmentRequestThroughCLI(harness, rejectedName)
+		afterPolicy, err := getEnrollmentRequestThroughCLI(harness, rejectedName)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(afterPolicy.Status.Rejection).NotTo(BeNil())
 		Expect(*afterPolicy.Status.Rejection).To(Equal(*rejected.Status.Rejection))
 		Expect(afterPolicy.Status.Certificate).To(BeNil())
@@ -221,7 +223,8 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		Expect(err).NotTo(HaveOccurred())
 		Expect(getResp.StatusCode()).To(Equal(http.StatusNotFound))
 
-		remaining := getEnrollmentRequestThroughCLI(harness, otherName)
+		remaining, err := getEnrollmentRequestThroughCLI(harness, otherName)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(remaining.Status.Rejection).To(BeNil())
 	})
 
@@ -230,10 +233,11 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		testID := harness.GetTestIDFromContext()
 
 		By("creating and rejecting an enrollment request")
-		_, configPath := createEnrollmentCredential(harness, testID)
+		_, configPath, err := harness.CreateEnrollmentCredential(testID)
+		Expect(err).NotTo(HaveOccurred())
 		deviceName, err := createDecisionEnrollmentRequest(harness, configPath, testID)
 		Expect(err).NotTo(HaveOccurred())
-		waitForPendingDecision(harness, deviceName)
+		Expect(waitForPendingDecision(harness, deviceName)).To(Succeed())
 		reason := "e2e versioned rejection"
 		resp, err := harness.Client.ApproveEnrollmentRequestWithResponse(harness.Context, deviceName, api.EnrollmentRequestApproval{
 			Approved: false,
@@ -241,7 +245,8 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(resp.StatusCode()).To(Equal(http.StatusOK), string(resp.Body))
-		rejected := getEnrollmentRequestThroughCLI(harness, deviceName)
+		rejected, err := getEnrollmentRequestThroughCLI(harness, deviceName)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(rejected.Status.Rejection).NotTo(BeNil())
 
 		By("retaining the original rejection when the decision is repeated")
@@ -251,7 +256,8 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(resp.StatusCode()).To(Equal(http.StatusOK))
-		repeated := getEnrollmentRequestThroughCLI(harness, deviceName)
+		repeated, err := getEnrollmentRequestThroughCLI(harness, deviceName)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(repeated.Status.Rejection).NotTo(BeNil())
 		Expect(*repeated.Status.Rejection).To(Equal(*rejected.Status.Rejection))
 
@@ -274,7 +280,8 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(resp.StatusCode()).To(Equal(http.StatusOK))
-		approved := getEnrollmentRequestThroughCLI(harness, deviceName)
+		approved, err := getEnrollmentRequestThroughCLI(harness, deviceName)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(approved.Status.Approval).NotTo(BeNil())
 		Expect(approved.Status.Approval.Approved).To(BeTrue())
 		Expect(approved.Status.Certificate).NotTo(BeNil())
@@ -288,7 +295,8 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(resp.StatusCode()).To(Equal(http.StatusOK))
-		repeatedApproval := getEnrollmentRequestThroughCLI(harness, deviceName)
+		repeatedApproval, err := getEnrollmentRequestThroughCLI(harness, deviceName)
+		Expect(err).NotTo(HaveOccurred())
 		Expect(repeatedApproval.Status.Approval).NotTo(BeNil())
 		Expect(repeatedApproval.Status.Approval.ApprovedAt).To(Equal(approved.Status.Approval.ApprovedAt))
 		Expect(repeatedApproval.Status.Approval.ApprovedBy).To(Equal(approved.Status.Approval.ApprovedBy))
@@ -296,41 +304,43 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		By("cleaning up the device and enrollment request")
 		out, err := harness.ManageResource("delete", fmt.Sprintf("%s/%s", util.Device, deviceName))
 		Expect(err).NotTo(HaveOccurred(), out)
-		Eventually(func() error {
-			_, err := harness.ManageResource("delete", fmt.Sprintf("%s/%s", util.EnrollmentRequest, deviceName))
-			return err
-		}, TIMEOUT, POLLING).Should(Succeed())
+		Eventually(deleteEnrollmentRequestResource, harness, deviceName, TIMEOUT, POLLING).Should(Succeed())
 	})
 })
 
 // waitForPendingDecision waits until the admission worker has finished
 // evaluating a request with no matching policy, so manual decisions do not
 // race the worker's status update.
-func waitForPendingDecision(harness *e2e.Harness, name string) {
-	GinkgoHelper()
+func waitForPendingDecision(harness *e2e.Harness, name string) error {
 	_, err := harness.WaitForEnrollmentRequestCondition(
 		name,
 		api.ConditionTypeEnrollmentRequestAutoApprovalPending,
 		api.ConditionStatusTrue,
-		"NoMatchingPolicy",
+		reasonNoMatchingPolicy,
 		TIMEOUT,
 		POLLING,
 	)
-	Expect(err).NotTo(HaveOccurred())
+	return err
 }
 
 // createDecisionEnrollmentRequest submits a fresh ER through the enrollment
 // client and returns its name.
 func createDecisionEnrollmentRequest(harness *e2e.Harness, configPath, testID string) (string, error) {
-	enrollmentClient := enrollmentClientForCredential(configPath)
-	deviceName, csrPEM := GenerateDeviceNameAndCSR()
+	enrollmentClient, err := e2e.EnrollmentClientForCredential(configPath)
+	if err != nil {
+		return "", err
+	}
+	deviceName, csrPEM, err := e2e.GenerateDeviceNameAndCSR()
+	if err != nil {
+		return "", err
+	}
 	resp, err := enrollmentClient.CreateEnrollmentRequestWithResponse(harness.Context, api.EnrollmentRequest{
 		ApiVersion: api.EnrollmentRequestAPIVersion,
 		Kind:       api.EnrollmentRequestKind,
 		Metadata:   api.ObjectMeta{Name: lo.ToPtr(deviceName)},
 		Spec: api.EnrollmentRequestSpec{
 			Csr:    string(csrPEM),
-			Labels: &map[string]string{"test-id": testID},
+			Labels: &map[string]string{testIDLabel: testID},
 		},
 	})
 	if err != nil {
@@ -342,10 +352,22 @@ func createDecisionEnrollmentRequest(harness *e2e.Harness, configPath, testID st
 	return deviceName, nil
 }
 
-func getEnrollmentRequestThroughCLI(harness *e2e.Harness, name string) api.EnrollmentRequest {
+// getEnrollmentRequestThroughCLI reads an EnrollmentRequest through the CLI.
+func getEnrollmentRequestThroughCLI(harness *e2e.Harness, name string) (api.EnrollmentRequest, error) {
 	var er api.EnrollmentRequest
 	out, err := harness.CLI("get", fmt.Sprintf("%s/%s", util.EnrollmentRequest, name), "-o", "yaml")
-	ExpectWithOffset(1, err).NotTo(HaveOccurred(), out)
-	ExpectWithOffset(1, yaml.Unmarshal([]byte(out), &er)).To(Succeed(), out)
-	return er
+	if err != nil {
+		return er, err
+	}
+	if err := yaml.Unmarshal([]byte(out), &er); err != nil {
+		return er, err
+	}
+	return er, nil
+}
+
+// deleteEnrollmentRequestResource deletes an enrollment request and returns
+// any CLI error for polling.
+func deleteEnrollmentRequestResource(harness *e2e.Harness, name string) error {
+	_, err := harness.ManageResource("delete", fmt.Sprintf("%s/%s", util.EnrollmentRequest, name))
+	return err
 }

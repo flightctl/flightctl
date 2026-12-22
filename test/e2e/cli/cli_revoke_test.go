@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
-	apiclient "github.com/flightctl/flightctl/internal/api/client"
 	"github.com/flightctl/flightctl/test/harness/e2e"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -54,8 +53,9 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 		testID := harness.GetTestIDFromContext()
 
 		By("creating and issuing an enrollment credential CSR")
-		csr := CreateTestCSR()
-		csr.Metadata.Labels = &map[string]string{"test-id": testID}
+		csr, err := e2e.NewTestCSR()
+		Expect(err).NotTo(HaveOccurred())
+		csr.Metadata.Labels = &map[string]string{testIDLabel: testID}
 		csrYAML, err := yaml.Marshal(&csr)
 		Expect(err).NotTo(HaveOccurred())
 		out, err := harness.CLIWithStdin(string(csrYAML), "apply", "-f", "-")
@@ -174,7 +174,8 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 		testID := harness.GetTestIDFromContext()
 
 		By("creating an enrollment credential for the simulated devices")
-		csrName, configPath := createEnrollmentCredential(harness, testID)
+		csrName, configPath, err := harness.CreateEnrollmentCredential(testID)
+		Expect(err).NotTo(HaveOccurred())
 
 		simulators = make([]*exec.Cmd, 0, 2)
 
@@ -324,8 +325,10 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 		Expect(csrResp.JSON200).NotTo(BeNil())
 		Expect(csrResp.JSON200.Status).NotTo(BeNil())
 		Expect(csrResp.JSON200.Status.Revocation).To(Equal(recordedRevocation))
-		enrollmentClient := enrollmentClientForCredential(configPath)
-		newDeviceName, csrPEM := GenerateDeviceNameAndCSR()
+		enrollmentClient, err := e2e.EnrollmentClientForCredential(configPath)
+		Expect(err).NotTo(HaveOccurred())
+		newDeviceName, csrPEM, err := e2e.GenerateDeviceNameAndCSR()
+		Expect(err).NotTo(HaveOccurred())
 		createResp, err := enrollmentClient.CreateEnrollmentRequestWithResponse(harness.Context, v1beta1.EnrollmentRequest{
 			ApiVersion: v1beta1.EnrollmentRequestAPIVersion,
 			Kind:       v1beta1.EnrollmentRequestKind,
@@ -339,27 +342,6 @@ var _ = Describe("enrollment credential revocation", Label("client"), func() {
 		Expect(createResp.JSON401.Message).To(ContainSubstring("Enrollment certificate is revoked"))
 	})
 })
-
-// createEnrollmentCredential requests a unique enrollment certificate and
-// prepares a config plus the fixed certificate file names used by enrollment API
-// clients and the device simulator.
-func createEnrollmentCredential(harness *e2e.Harness, testID string) (string, string) {
-	GinkgoHelper()
-
-	csrName, configPath, err := harness.CreateEnrollmentCredential(testID)
-	Expect(err).NotTo(HaveOccurred())
-	return csrName, configPath
-}
-
-// enrollmentClientForCredential builds an API client that authenticates with the
-// enrollment certificate referenced by the generated agent config.
-func enrollmentClientForCredential(configPath string) *apiclient.ClientWithResponses {
-	GinkgoHelper()
-
-	apiClient, err := e2e.EnrollmentClientForCredential(configPath)
-	Expect(err).NotTo(HaveOccurred())
-	return apiClient
-}
 
 // isExpectedSimulatorTermination reports whether err is the result of the
 // SIGTERM that StopDeviceSimulator sends intentionally. Non-zero exits and the

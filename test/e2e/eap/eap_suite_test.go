@@ -21,6 +21,7 @@ const (
 
 var simulators []*exec.Cmd
 
+// TestEAP runs the Enrollment Approval Policy e2e suite.
 func TestEAP(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Enrollment Approval Policy E2E Suite")

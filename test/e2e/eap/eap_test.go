@@ -18,14 +18,14 @@ var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-pol
 		policyName := fmt.Sprintf("eap-%s", testID)
 
 		By("creating a per-test enrollment credential")
-		credentialName, configPath, err := createEnrollmentCredential(harness, testID)
+		credentialName, configPath, err := harness.CreateEnrollmentCredential(testID)
 		Expect(err).NotTo(HaveOccurred())
 
 		By("creating a disabled policy")
-		policy, err := createPolicy(harness, policyName, credentialName, func(policy *api.EnrollmentApprovalPolicy) {
-			policy.Spec.Enabled = false
-			policy.Spec.DeviceLabels = map[string]string{"site": "west", "user": "admin"}
-			policy.Spec.AllowedIncomingLabels = &[]string{"test-id", "user", "alias"}
+		policy, err := createPolicy(harness, policyName, credentialName, policyOptions{
+			enabled:               false,
+			deviceLabels:          map[string]string{"site": "west", "user": "admin"},
+			allowedIncomingLabels: &[]string{testIDLabel, "user", "alias"},
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(policy.Status).NotTo(BeNil())
@@ -45,7 +45,7 @@ var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-pol
 			erName,
 			api.ConditionTypeEnrollmentRequestAutoApprovalPending,
 			api.ConditionStatusTrue,
-			"NoMatchingPolicy",
+			reasonNoMatchingPolicy,
 			TIMEOUT,
 			POLLING,
 		)
@@ -71,7 +71,7 @@ var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-pol
 			erName,
 			api.ConditionTypeEnrollmentRequestApproved,
 			api.ConditionStatusTrue,
-			"AutomaticallyApproved",
+			reasonAutomaticallyApproved,
 			TIMEOUT,
 			POLLING,
 		)
@@ -79,15 +79,13 @@ var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-pol
 		Expect(enrollmentRequest.Status.Certificate).NotTo(BeNil())
 
 		By("verifying the device comes online with the sealed labels")
-		Eventually(func() (api.DeviceSummaryStatusType, error) {
-			return harness.GetDeviceWithStatusSummary(erName)
-		}, TIMEOUT, POLLING).Should(Equal(api.DeviceSummaryStatusOnline))
+		Eventually(harness.GetDeviceWithStatusSummary, erName, TIMEOUT, POLLING).Should(Equal(api.DeviceSummaryStatusOnline))
 
 		expectedLabels := map[string]string{
-			"site":    "west",
-			"user":    "admin",
-			"test-id": testID,
-			"alias":   e2e.DeviceSimulatorAgentAlias(0),
+			"site":      "west",
+			"user":      "admin",
+			testIDLabel: testID,
+			"alias":     e2e.DeviceSimulatorAgentAlias(0),
 		}
 		device, err := harness.WaitForDeviceLabels(erName, expectedLabels, TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
@@ -141,7 +139,7 @@ var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-pol
 		Expect(err).NotTo(HaveOccurred())
 		pendingName, csrPEM, err := e2e.GenerateDeviceNameAndCSR()
 		Expect(err).NotTo(HaveOccurred())
-		createResp, err := submitEnrollmentRequest(harness, enrollmentClient, pendingName, csrPEM, nil, map[string]string{"test-id": testID})
+		createResp, err := submitEnrollmentRequest(harness, enrollmentClient, pendingName, csrPEM, nil, map[string]string{testIDLabel: testID})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(createResp.StatusCode()).To(Equal(http.StatusCreated))
 
@@ -149,7 +147,7 @@ var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-pol
 			pendingName,
 			api.ConditionTypeEnrollmentRequestAutoApprovalPending,
 			api.ConditionStatusTrue,
-			"NoMatchingPolicy",
+			reasonNoMatchingPolicy,
 			TIMEOUT,
 			POLLING,
 		)

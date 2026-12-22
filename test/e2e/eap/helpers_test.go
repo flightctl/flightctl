@@ -10,52 +10,80 @@ import (
 	"github.com/samber/lo"
 )
 
-// createEnrollmentCredential requests a per-test enrollment credential and
-// returns its CSR name and generated agent config path.
-func createEnrollmentCredential(harness *e2e.Harness, testID string) (string, string, error) {
-	return harness.CreateEnrollmentCredential(testID)
+const (
+	testIDLabel                      = "test-id"
+	reasonNoMatchingPolicy           = "NoMatchingPolicy"
+	reasonPolicyApprovalLimitReached = "PolicyApprovalLimitReached"
+	reasonAmbiguousPolicyMatch       = "AmbiguousPolicyMatch"
+	reasonPolicyEvaluationFailed     = "PolicyEvaluationFailed"
+	reasonAutomaticallyApproved      = "AutomaticallyApproved"
+)
+
+// policyOptions describes the policy fields used by the e2e scenarios.
+type policyOptions struct {
+	enabled                bool
+	matchExpression        string
+	deviceLabels           map[string]string
+	allowedIncomingLabels  *[]string
+	approvalLimit          *int32
+	autoApprovalWindowDays *int32
+	requireTPMVerification bool
 }
 
-// createPolicy creates an EnrollmentApprovalPolicy with the supplied mutations.
-func createPolicy(harness *e2e.Harness, name, credentialName string, mutate func(*api.EnrollmentApprovalPolicy)) (*api.EnrollmentApprovalPolicy, error) {
-	response, err := createPolicyResponse(harness, name, credentialName, mutate)
+// createPolicy creates an EnrollmentApprovalPolicy with the supplied options.
+func createPolicy(harness *e2e.Harness, name, credentialName string, opts policyOptions) (*api.EnrollmentApprovalPolicy, error) {
+	response, err := createPolicyResponse(harness, name, credentialName, opts)
 	if err != nil {
 		return nil, err
 	}
 	if response.StatusCode() != 201 || response.JSON201 == nil {
 		return nil, fmt.Errorf("creating enrollment approval policy %s returned status %d: %s", name, response.StatusCode(), string(response.Body))
 	}
-	DeferCleanup(func() {
-		_ = harness.DeleteEnrollmentApprovalPolicy(name)
-	})
+	DeferCleanup(deleteEnrollmentApprovalPolicy, harness, name)
 	return response.JSON201, nil
 }
 
 // createPolicyResponse creates an EnrollmentApprovalPolicy and returns the raw
 // response so negative cases can assert the server status code.
-func createPolicyResponse(harness *e2e.Harness, name, credentialName string, mutate func(*api.EnrollmentApprovalPolicy)) (*apiclient.CreateEnrollmentApprovalPolicyResponse, error) {
+func createPolicyResponse(harness *e2e.Harness, name, credentialName string, opts policyOptions) (*apiclient.CreateEnrollmentApprovalPolicyResponse, error) {
 	testID := harness.GetTestIDFromContext()
 	policy := api.EnrollmentApprovalPolicy{
 		ApiVersion: api.EnrollmentApprovalPolicyAPIVersion,
 		Kind:       api.EnrollmentApprovalPolicyKind,
 		Metadata: api.ObjectMeta{
 			Name:   lo.ToPtr(name),
-			Labels: &map[string]string{"test-id": testID},
+			Labels: &map[string]string{testIDLabel: testID},
 		},
 		Spec: api.EnrollmentApprovalPolicySpec{
-			CertificateName: credentialName,
-			MatchExpression: "true",
-			DeviceLabels:    map[string]string{},
+			CertificateName:        credentialName,
+			Enabled:                opts.enabled,
+			MatchExpression:        "true",
+			DeviceLabels:           map[string]string{},
+			RequireTPMVerification: opts.requireTPMVerification,
 		},
 	}
-	if mutate != nil {
-		mutate(&policy)
+	if opts.matchExpression != "" {
+		policy.Spec.MatchExpression = opts.matchExpression
 	}
-	if policy.Spec.DeviceLabels == nil {
-		policy.Spec.DeviceLabels = map[string]string{}
+	if opts.deviceLabels != nil {
+		policy.Spec.DeviceLabels = opts.deviceLabels
 	}
-	policy.Spec.DeviceLabels["test-id"] = testID
+	if opts.allowedIncomingLabels != nil {
+		policy.Spec.AllowedIncomingLabels = opts.allowedIncomingLabels
+	}
+	if opts.approvalLimit != nil {
+		policy.Spec.ApprovalLimit = opts.approvalLimit
+	}
+	if opts.autoApprovalWindowDays != nil {
+		policy.Spec.AutoApprovalWindowDays = opts.autoApprovalWindowDays
+	}
+	policy.Spec.DeviceLabels[testIDLabel] = testID
 	return harness.Client.CreateEnrollmentApprovalPolicyWithResponse(harness.Context, policy)
+}
+
+// deleteEnrollmentApprovalPolicy removes a policy during cleanup.
+func deleteEnrollmentApprovalPolicy(harness *e2e.Harness, name string) {
+	_ = harness.DeleteEnrollmentApprovalPolicy(name)
 }
 
 // submitEnrollmentRequest submits an ER with optional system info and labels
@@ -118,4 +146,9 @@ func getDevice(harness *e2e.Harness, name string) (*api.Device, error) {
 		return nil, fmt.Errorf("getting device %s returned status %d", name, status)
 	}
 	return resp.JSON200, nil
+}
+
+// deleteFleetIgnoreNotFound removes a fleet during cleanup.
+func deleteFleetIgnoreNotFound(harness *e2e.Harness, name string) {
+	_ = harness.DeleteFleetIgnoreNotFound(name)
 }

@@ -175,31 +175,13 @@ var _ = Describe("Certificate Rotation", Label("certificate-rotation"), func() {
 			Expect(harness.EnableAgentMetrics()).To(Succeed())
 			Expect(harness.StartAgentWithRetry()).To(Succeed())
 
-			var enrollmentID string
-			Eventually(func() error {
-				selector := "status.enrollmentCertificateName=" + credentialName
-				resp, err := harness.Client.ListEnrollmentRequestsWithResponse(harness.Context, &v1beta1.ListEnrollmentRequestsParams{
-					FieldSelector: &selector,
-				})
-				if err != nil {
-					return err
-				}
-				if resp.JSON200 == nil || len(resp.JSON200.Items) == 0 {
-					return fmt.Errorf("per-test enrollment request not found yet")
-				}
-				name := resp.JSON200.Items[0].Metadata.Name
-				if name == nil || *name == "" {
-					return fmt.Errorf("per-test enrollment request has no name")
-				}
-				enrollmentID = *name
-				return nil
-			}, e2e.TIMEOUT, e2e.POLLING).Should(Succeed())
+			lookup := &enrollmentRequestLookup{harness: harness, credentialName: credentialName}
+			Eventually(lookup.find, e2e.TIMEOUT, e2e.POLLING).Should(Succeed())
+			enrollmentID := lookup.name
 			status, err := harness.ApproveEnrollmentRequestWithLabels(enrollmentID, map[string]string{"test-id": testID})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(status).To(Equal(200))
-			Eventually(func() (v1beta1.DeviceSummaryStatusType, error) {
-				return harness.GetDeviceWithStatusSummary(enrollmentID)
-			}, e2e.TIMEOUT, e2e.POLLING).Should(Equal(v1beta1.DeviceSummaryStatusOnline))
+			Eventually(harness.GetDeviceWithStatusSummary, enrollmentID, e2e.TIMEOUT, e2e.POLLING).Should(Equal(v1beta1.DeviceSummaryStatusOnline))
 
 			By("recording the initial management certificate")
 			_, _, err = waitForInitialCertInfo(harness, enrollmentID, e2e.LONGTIMEOUT, e2e.POLLINGLONG)
@@ -1148,4 +1130,31 @@ func configureVMCredential(harness *e2e.Harness, configPath string) {
 		Expect(harness.WriteAgentFile(filepath.Join("/etc/flightctl/certs", entry.Name()), string(contents))).To(Succeed())
 	}
 	Expect(harness.WriteAgentFile("/etc/flightctl/config.yaml", string(config))).To(Succeed())
+}
+
+// enrollmentRequestLookup finds the enrollment request bound to a credential.
+type enrollmentRequestLookup struct {
+	harness        *e2e.Harness
+	credentialName string
+	name           string
+}
+
+// find returns an error until the per-test enrollment request is available.
+func (l *enrollmentRequestLookup) find() error {
+	selector := "status.enrollmentCertificateName=" + l.credentialName
+	resp, err := l.harness.Client.ListEnrollmentRequestsWithResponse(l.harness.Context, &v1beta1.ListEnrollmentRequestsParams{
+		FieldSelector: &selector,
+	})
+	if err != nil {
+		return err
+	}
+	if resp.JSON200 == nil || len(resp.JSON200.Items) == 0 {
+		return fmt.Errorf("per-test enrollment request not found yet")
+	}
+	name := resp.JSON200.Items[0].Metadata.Name
+	if name == nil || *name == "" {
+		return fmt.Errorf("per-test enrollment request has no name")
+	}
+	l.name = *name
+	return nil
 }

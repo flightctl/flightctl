@@ -140,9 +140,7 @@ var _ = Describe("Enrollment lifecycle hooks", Label(enrollmentHookScenarioLabel
 			},
 		})
 		Expect(err).ToNot(HaveOccurred())
-		DeferCleanup(func() {
-			_ = harness.DeleteEnrollmentApprovalPolicy(policyName)
-		})
+		DeferCleanup(deleteEnrollmentApprovalPolicy, harness, policyName)
 
 		By("waiting for automatic approval while the hook is still pending")
 		_, err = harness.WaitForEnrollmentRequestCondition(
@@ -186,13 +184,7 @@ var _ = Describe("Enrollment lifecycle hooks", Label(enrollmentHookScenarioLabel
 		Expect(err).ToNot(HaveOccurred())
 		Expect(renderedStatus).To(Equal(http.StatusOK))
 
-		Eventually(func() int64 {
-			policy, err := harness.GetEnrollmentApprovalPolicy(policyName)
-			if err != nil {
-				return 0
-			}
-			return policy.Status.EnrollmentCount
-		}, util.DURATION_TIMEOUT, util.POLLING).Should(BeNumerically(">=", int64(1)))
+		Eventually(policyEnrollmentCount, harness, policyName, util.DURATION_TIMEOUT, util.POLLING).Should(BeNumerically(">=", int64(1)))
 	})
 
 	It("runs the full hook cycle again after decommission and re-enrollment", Label(enrollmentHookDevLabel, "90609", enrollmentHookAgentLabel, enrollmentHookSlowLabel), func() {
@@ -606,4 +598,18 @@ func enrollmentVerifyInterval(harness *e2e.Harness) (time.Duration, error) {
 		return 0, fmt.Errorf("agent enrollment verify interval is not positive")
 	}
 	return interval, nil
+}
+
+// deleteEnrollmentApprovalPolicy removes a policy during cleanup.
+func deleteEnrollmentApprovalPolicy(harness *e2e.Harness, name string) {
+	_ = harness.DeleteEnrollmentApprovalPolicy(name)
+}
+
+// policyEnrollmentCount returns the policy enrollment count for polling.
+func policyEnrollmentCount(harness *e2e.Harness, name string) int64 {
+	policy, err := harness.GetEnrollmentApprovalPolicy(name)
+	if err != nil {
+		return 0
+	}
+	return policy.Status.EnrollmentCount
 }
