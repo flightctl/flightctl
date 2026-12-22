@@ -1954,7 +1954,7 @@ type DeviceStatus struct {
 	// Summary A summary of the health of the device hardware and operating system resources.
 	Summary DeviceSummaryStatus `json:"summary"`
 
-	// SystemInfo System information collected from the device.
+	// SystemInfo System information collected from the device. Capability fields require a server-first rollout: a server that does not recognize a field rejects the status update.
 	SystemInfo DeviceSystemInfo `json:"systemInfo"`
 
 	// SystemInfoStatus Status of the system information collection sources for a device.
@@ -1982,7 +1982,7 @@ type DeviceSummaryStatus struct {
 // DeviceSummaryStatusType Status of the device.
 type DeviceSummaryStatusType string
 
-// DeviceSystemInfo System information collected from the device.
+// DeviceSystemInfo System information collected from the device. Capability fields require a server-first rollout: a server that does not recognize a field rejects the status update.
 type DeviceSystemInfo struct {
 	// AgentVersion The Agent version.
 	AgentVersion string `json:"agentVersion"`
@@ -2026,7 +2026,7 @@ type DeviceSystemInfo struct {
 	// OsMode OS management mode. "image" indicates the OS is managed via bootc or rpm-ostree image updates. "package" indicates no image-based OS management is available.
 	OsMode *OsModeType `json:"osMode,omitempty"`
 
-	// RebootDirectionSupported Whether the agent distinguishes a forward update reboot from a rollback reboot in the Updating condition reason. Only true confirms that Reason=Rebooting is a forward update; older agents omit the field. Deploy servers that recognize this field before deploying agents that report it.
+	// RebootDirectionSupported Whether the agent distinguishes a forward update reboot from a rollback reboot in the Updating condition reason. Only true confirms that Reason=Rebooting is a forward update; older agents omit the field.
 	RebootDirectionSupported *bool             `json:"rebootDirectionSupported,omitempty"`
 	AdditionalProperties     map[string]string `json:"-"`
 }
