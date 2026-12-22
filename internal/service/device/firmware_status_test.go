@@ -781,7 +781,6 @@ func TestReplaceDeviceStatusAcquisitionReadiness(t *testing.T) {
 	ctx := context.Background()
 	readyStatus := func(bootID string, sequence int64, ready bool) *domain.FirmwareStatus {
 		status := outstandingFirmwareStatus(t)
-		status.Support.ApiVersion = 2
 		status.Support.AcquisitionReady = lo.ToPtr(ready)
 		status.BootID = bootID
 		status.ReportSequence = lo.ToPtr(sequence)

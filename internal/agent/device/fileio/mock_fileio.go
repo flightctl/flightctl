@@ -375,6 +375,21 @@ func (m *MockReader) EXPECT() *MockReaderMockRecorder {
 	return m.recorder
 }
 
+// HashFile mocks base method.
+func (m *MockReader) HashFile(filePath string, limit int64) (FileDigest, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "HashFile", filePath, limit)
+	ret0, _ := ret[0].(FileDigest)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// HashFile indicates an expected call of HashFile.
+func (mr *MockReaderMockRecorder) HashFile(filePath, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HashFile", reflect.TypeOf((*MockReader)(nil).HashFile), filePath, limit)
+}
+
 // PathExists mocks base method.
 func (m *MockReader) PathExists(path string, opts ...PathExistsOption) (bool, error) {
 	m.ctrl.T.Helper()
@@ -553,6 +568,21 @@ func (m *MockReadWriter) CreateManagedFile(file v1beta1.FileSpec) (ManagedFile, 
 func (mr *MockReadWriterMockRecorder) CreateManagedFile(file any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateManagedFile", reflect.TypeOf((*MockReadWriter)(nil).CreateManagedFile), file)
+}
+
+// HashFile mocks base method.
+func (m *MockReadWriter) HashFile(filePath string, limit int64) (FileDigest, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "HashFile", filePath, limit)
+	ret0, _ := ret[0].(FileDigest)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// HashFile indicates an expected call of HashFile.
+func (mr *MockReadWriterMockRecorder) HashFile(filePath, limit any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HashFile", reflect.TypeOf((*MockReadWriter)(nil).HashFile), filePath, limit)
 }
 
 // MkdirAll mocks base method.

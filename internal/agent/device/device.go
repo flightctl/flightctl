@@ -39,6 +39,7 @@ type Agent struct {
 	firmwarePolicyUpdates  spec.Watcher
 	firmwarePolicyChecked  bool
 	firmwareReadiness      firmwareAdmission
+	firmwareAcquisition    firmwareAcquisitionCoordinator
 	name                   string
 	systemdClient          *client.Systemd
 	deviceWriter           fileio.Writer
@@ -92,9 +93,18 @@ type firmwareAdmission interface {
 	CheckAdmission(context.Context, *v1beta1.FirmwareSpec) error
 }
 
+type firmwareAcquisitionCoordinator interface {
+	Reconcile(context.Context, *v1beta1.Device, bool) (bool, string)
+}
+
 // WithFirmwareReadiness supplies the firmware admission check.
 func WithFirmwareReadiness(readiness firmwareAdmission) AgentOption {
 	return func(a *Agent) { a.firmwareReadiness = readiness }
+}
+
+// WithFirmwareAcquisition supplies the firmware-only prepare coordinator.
+func WithFirmwareAcquisition(acquisition firmwareAcquisitionCoordinator) AgentOption {
+	return func(a *Agent) { a.firmwareAcquisition = acquisition }
 }
 
 // NewAgent creates a new device agent.
@@ -250,7 +260,10 @@ func (a *Agent) syncDeviceSpec(ctx context.Context) {
 		duration := time.Since(startTime)
 		a.log.Tracef("Completed sync of device spec in %v", duration)
 	}()
+	a.reconcileDeviceSpec(ctx)
+}
 
+func (a *Agent) reconcileDeviceSpec(ctx context.Context) {
 	desired, requeue, err := a.specManager.GetDesired(ctx)
 	if err != nil {
 		if a.handleMissingSpec(ctx, err) {
@@ -260,8 +273,7 @@ func (a *Agent) syncDeviceSpec(ctx context.Context) {
 		return
 	}
 	if requeue {
-		a.reportQueuedPreparing(ctx, desired)
-		a.log.Trace("Requeueing spec")
+		a.handleQueuedSpec(ctx, desired)
 		return
 	}
 	a.policyBlockedVersion = ""
@@ -277,7 +289,7 @@ func (a *Agent) syncDeviceSpec(ctx context.Context) {
 		return
 	}
 
-	if a.holdFirmwareUpdate(ctx, current, desired) {
+	if a.holdFirmware(ctx, current, desired) {
 		return
 	}
 
@@ -387,21 +399,75 @@ func (a *Agent) syncDeviceSpec(ctx context.Context) {
 	}
 }
 
+func (a *Agent) handleQueuedSpec(ctx context.Context, desired *v1beta1.Device) {
+	if desired == nil {
+		a.reconcileHeldFirmwareAcquisition(ctx)
+	}
+	a.reportQueuedPreparing(ctx, desired)
+	a.log.Trace("Requeueing spec")
+}
+
+// reconcileHeldFirmwareAcquisition keeps an in-flight firmware phase moving
+// when the queue cannot provide a spec, using the last persisted desired spec
+// instead of asking the service for another render.
+func (a *Agent) reconcileHeldFirmwareAcquisition(ctx context.Context) {
+	if a.firmwareAcquisition == nil {
+		return
+	}
+	desired, err := a.specManager.Read(spec.Desired)
+	if err != nil {
+		return
+	}
+	a.holdFirmwareAcquisition(ctx, desired)
+}
+
+func (a *Agent) holdFirmwareAcquisition(ctx context.Context, desired *v1beta1.Device) bool {
+	if a.firmwareAcquisition == nil || desired == nil {
+		return false
+	}
+	// Acquisition is download work. Let the coordinator retire or hold an
+	// existing attempt, but do not dispatch or assess the host outside the
+	// download window.
+	downloadAdmitted := a.specManager.CheckPolicy(ctx, policy.Download, desired.Version()) == nil
+	hold, message := a.firmwareAcquisition.Reconcile(ctx, desired, downloadAdmitted)
+	if err := a.specManager.SetHeld(desired.Version(), hold); err != nil {
+		a.log.Warnf("Failed to update firmware hold for spec version %s: %v", desired.Version(), err)
+	}
+	if hold {
+		a.reportFirmwareHold(ctx, message)
+	}
+	return hold
+}
+
+// holdFirmware blocks the normal lifecycle while acquisition or admission still
+// owns the desired firmware target. The consumed desired spec is the only
+// target the coordinator evaluates, so it observes new versions, cancellation,
+// and retries without asking the service for another render. A held version
+// keeps the same desired spec available to the next sync instead of consuming
+// queue retries.
+func (a *Agent) holdFirmware(ctx context.Context, current, desired *v1beta1.Device) bool {
+	return a.holdFirmwareAcquisition(ctx, desired) || a.holdFirmwareUpdate(ctx, current, desired)
+}
+
 func (a *Agent) holdFirmwareUpdate(ctx context.Context, current, desired *v1beta1.Device) bool {
 	err := a.checkFirmwareAdmission(ctx, current, desired)
 	if err == nil {
 		return false
 	}
+	a.reportFirmwareHold(ctx, err.Error())
+	return true
+}
+
+func (a *Agent) reportFirmwareHold(ctx context.Context, message string) {
 	a.readyToUpdateVersion = ""
 	if ctx.Err() == nil {
 		if err := a.statusManager.UpdateCondition(ctx, v1beta1.Condition{
 			Type: v1beta1.ConditionTypeDeviceUpdating, Status: v1beta1.ConditionStatusTrue,
-			Reason: "FirmwareAdmissionHeld", Message: err.Error(),
+			Reason: "FirmwareAdmissionHeld", Message: message,
 		}); err != nil {
 			a.log.Warnf("Failed setting firmware admission status: %v", err)
 		}
 	}
-	return true
 }
 
 func firmwareAttemptOutstanding(status *v1beta1.DeviceStatus) bool {

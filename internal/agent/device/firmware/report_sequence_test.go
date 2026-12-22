@@ -12,6 +12,7 @@ import (
 	statusmanager "github.com/flightctl/flightctl/internal/agent/device/status"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
 	agentclient "github.com/flightctl/flightctl/internal/api/client/agent"
+	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -49,7 +50,7 @@ func testFirmwareReportSequenceRecovery(t *testing.T, stored *api.DeviceStatus, 
 	manager := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) {
 		assessments++
 		return systeminfo.FirmwareHostInfo{BootID: "new-boot"}, nil
-	}, rw, dataDir)
+	}, rw, dataDir, log.NewPrefixLogger("test"))
 	manager.arch = "arm64"
 	client := client.NewMockManagement(gomock.NewController(t))
 	manager.ConfigureReportRecovery("device", client)
