@@ -48,6 +48,7 @@ func TestRegistrySeedHelmRendering(t *testing.T) {
 		name       string
 		profile    string
 		openShift  bool
+		extensions string
 		values     []string
 		ref        *config.RegistrySeedSecretRef
 		file       string
@@ -89,6 +90,20 @@ func TestRegistrySeedHelmRendering(t *testing.T) {
 			wantError: "requires exactly one of secretRef or authFile",
 		},
 		{
+			name: "When OpenShift extensions are forced on without API discovery it should select the installation Secret", profile: downstream,
+			extensions: "true", ref: &config.RegistrySeedSecretRef{Namespace: "openshift-config", Name: "pull-secret", Key: ".dockerconfigjson"},
+		},
+		{
+			name: "When OpenShift extensions are off and no source is supplied it should fail", profile: downstream, openShift: true,
+			extensions: "false", wantError: "requires exactly one of secretRef or authFile",
+		},
+		{
+			name: "When OpenShift extensions are off an explicit installation Secret should still work", profile: downstream, openShift: true,
+			extensions: "false",
+			values:     []string{seed + "source.secretRef.namespace=openshift-config", seed + "source.secretRef.name=pull-secret", seed + "source.secretRef.key=.dockerconfigjson"},
+			ref:        &config.RegistrySeedSecretRef{Namespace: "openshift-config", Name: "pull-secret", Key: ".dockerconfigjson"},
+		},
+		{
 			name: "When an incomplete Secret is configured on OpenShift it should fail rather than default", profile: downstream, openShift: true,
 			values: []string{seed + "source.secretRef.name=custom"}, wantError: "requires nonblank namespace, name, and key",
 		},
@@ -108,7 +123,10 @@ func TestRegistrySeedHelmRendering(t *testing.T) {
 			if tt.profile != "" {
 				args = append(args, "--values", tt.profile)
 			}
-			args = append(args, "--values", filepath.Join(chart, "lint-values.yaml"), "--set-string", "global.enableOpenShiftExtensions=false")
+			args = append(args, "--values", filepath.Join(chart, "lint-values.yaml"), "--set", "global.auth.type=none")
+			if tt.extensions != "" {
+				args = append(args, "--set-string", "global.enableOpenShiftExtensions="+tt.extensions)
+			}
 			if tt.openShift {
 				args = append(args, "--api-versions", "config.openshift.io/v1")
 			}

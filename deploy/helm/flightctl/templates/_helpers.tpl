@@ -15,7 +15,7 @@
   {{- $seed := $credentials.seed | default dict -}}
   {{- if $seed.enabled -}}
     {{- $source := $seed.source | default dict -}}
-    {{- if and (empty $source) (.Capabilities.APIVersions.Has "config.openshift.io/v1") -}}
+    {{- if and (empty $source) (eq (include "flightctl.enableOpenShiftExtensions" .) "true") -}}
       {{- $source = dict "secretRef" (dict "namespace" "openshift-config" "name" "pull-secret" "key" ".dockerconfigjson") -}}
     {{- end -}}
     {{- $hasSecret := hasKey $source "secretRef" -}}

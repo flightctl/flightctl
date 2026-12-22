@@ -467,7 +467,7 @@ For more detailed configuration options, see the [Values](#values) section below
 | periodic.tasks.labelMappingScan.timeBudget | string | `"30s"` | Maximum work time per label mapping scan invocation |
 | registryCredentials.seed.enabled | bool | `false` | Configure installation registry credential seeding for the worker. |
 | registryCredentials.seed.registries | list | `["registry.redhat.io"]` | Registry hosts, with optional ports, whose credentials to resolve from the source. An explicit list replaces the default. |
-| registryCredentials.seed.source | object | `{}` | Configure one source: secretRef (namespace, name, key) or authFile (a path in the worker container). When enabled on OpenShift, an empty source uses openshift-config/pull-secret, key .dockerconfigjson. |
+| registryCredentials.seed.source | object | `{}` | Configure one source: secretRef (namespace, name, key) or authFile (a path in the worker container). When seeding and OpenShift extensions are enabled, an empty source uses openshift-config/pull-secret, key .dockerconfigjson. |
 | remoteAccess | object | `{"enabled":true,"env":{},"image":{"image":"quay.io/flightctl/flightctl-remote-access-el9","pullPolicy":"","tag":""},"logLevel":"info","resources":{"limits":{"cpu":"500m","memory":"256Mi"},"requests":{"cpu":"100m","memory":"128Mi"}}}` | Remote Access Configuration |
 | remoteAccess.enabled | bool | `true` | Enable remote access service |
 | remoteAccess.env | object | `{}` | Additional environment variables for the remote access container |

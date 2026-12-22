@@ -281,7 +281,7 @@ registryCredentials:
     # -- Registry hosts, with optional ports, whose credentials to resolve from the source. An explicit list replaces the default.
     registries:
       - registry.redhat.io
-    # -- Configure one source: secretRef (namespace, name, key) or authFile (a path in the worker container). When enabled on OpenShift, an empty source uses openshift-config/pull-secret, key .dockerconfigjson.
+    # -- Configure one source: secretRef (namespace, name, key) or authFile (a path in the worker container). When seeding and OpenShift extensions are enabled, an empty source uses openshift-config/pull-secret, key .dockerconfigjson.
     source: {}
 
 # -- Initial LabelSyncMapping provisioning configuration
