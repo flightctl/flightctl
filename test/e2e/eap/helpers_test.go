@@ -83,7 +83,9 @@ func createPolicyResponse(harness *e2e.Harness, name, credentialName string, opt
 
 // deleteEnrollmentApprovalPolicy removes a policy during cleanup.
 func deleteEnrollmentApprovalPolicy(harness *e2e.Harness, name string) {
-	_ = harness.DeleteEnrollmentApprovalPolicy(name)
+	if err := harness.DeleteEnrollmentApprovalPolicy(name); err != nil {
+		GinkgoWriter.Printf("deleting enrollment approval policy %s: %v\n", name, err)
+	}
 }
 
 // submitEnrollmentRequest submits an ER with optional system info and labels
@@ -150,5 +152,7 @@ func getDevice(harness *e2e.Harness, name string) (*api.Device, error) {
 
 // deleteFleetIgnoreNotFound removes a fleet during cleanup.
 func deleteFleetIgnoreNotFound(harness *e2e.Harness, name string) {
-	_ = harness.DeleteFleetIgnoreNotFound(name)
+	if err := harness.DeleteFleetIgnoreNotFound(name); err != nil {
+		GinkgoWriter.Printf("deleting fleet %s: %v\n", name, err)
+	}
 }

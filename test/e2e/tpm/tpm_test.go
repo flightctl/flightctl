@@ -50,7 +50,7 @@ var _ = Describe("TPM Device Authentication", func() {
 		ctx = util.StartSpecTracerForGinkgo(suiteCtx)
 		harness.SetTestContext(ctx)
 
-		err := harness.CleanUpTestResources()
+		err := harness.CleanUpAllTestResources()
 		Expect(err).ToNot(HaveOccurred())
 	})
 
@@ -209,11 +209,6 @@ var _ = Describe("TPM Device Authentication", func() {
 	})
 })
 
-const (
-	tpmAgentConfigPath = "/etc/flightctl/config.yaml"
-	tpmAgentCertsPath  = "/etc/flightctl/certs"
-)
-
 // createTPMPolicy creates an enabled policy that requires server-verified TPM.
 func createTPMPolicy(harness *e2e.Harness, name, credentialName string, labels map[string]string) (*v1beta1.EnrollmentApprovalPolicy, error) {
 	if labels == nil {
@@ -241,7 +236,9 @@ func createTPMPolicy(harness *e2e.Harness, name, credentialName string, labels m
 
 // deleteEnrollmentApprovalPolicy removes a policy during cleanup.
 func deleteEnrollmentApprovalPolicy(harness *e2e.Harness, name string) {
-	_ = harness.DeleteEnrollmentApprovalPolicy(name)
+	if err := harness.DeleteEnrollmentApprovalPolicy(name); err != nil {
+		GinkgoWriter.Printf("deleting enrollment approval policy %s: %v\n", name, err)
+	}
 }
 
 // resetAgentEnrollmentStatePreservingTPM clears enrollment state while
@@ -284,26 +281,7 @@ func configureVMAgentWithCredential(harness *e2e.Harness, configPath string) err
 		return err
 	}
 	certDir := filepath.Join(filepath.Dir(configPath), "certs")
-	if _, err := harness.VM.RunSSH([]string{"sudo", "mkdir", "-p", tpmAgentCertsPath}, nil); err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(certDir)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		contents, err := os.ReadFile(filepath.Join(certDir, entry.Name()))
-		if err != nil {
-			return err
-		}
-		if err := harness.WriteAgentFile(filepath.Join(tpmAgentCertsPath, entry.Name()), string(contents)); err != nil {
-			return err
-		}
-	}
-	return harness.WriteAgentFile(tpmAgentConfigPath, string(merged))
+	return harness.InstallAgentCredentialFiles(merged, certDir)
 }
 
 func runTPMDiagnostic(harness *e2e.Harness) error {

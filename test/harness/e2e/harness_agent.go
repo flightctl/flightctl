@@ -477,23 +477,50 @@ func parseTrailingInt(output, what string) (int, error) {
 // regenerating those files for the currently selected organization.
 func (h *Harness) InstallPreparedAgentFilesOnVM() error {
 	configDir := GetAgentConfigDir()
-	srcConfigPath := GetAgentConfigPath(configDir)
-	srcCertsDir := GetAgentCertsDir(configDir)
-
-	configBytes, err := os.ReadFile(srcConfigPath)
+	configBytes, err := os.ReadFile(GetAgentConfigPath(configDir))
 	if err != nil {
-		return fmt.Errorf("reading prepared agent config %s: %w", srcConfigPath, err)
+		return fmt.Errorf("reading prepared agent config: %w", err)
 	}
-	if err := h.WriteAgentFile(agentConfigPath, string(configBytes)); err != nil {
-		return fmt.Errorf("writing prepared agent config to VM: %w", err)
+	return h.installAgentFiles(configBytes, GetAgentCertsDir(configDir))
+}
+
+// InstallAgentCredential installs a per-test enrollment config and the certs
+// from its sibling certs directory onto the VM.
+func (h *Harness) InstallAgentCredential(configPath string) error {
+	if strings.TrimSpace(configPath) == "" {
+		return fmt.Errorf("configPath must be non-empty")
+	}
+	configBytes, err := os.ReadFile(configPath)
+	if err != nil {
+		return fmt.Errorf("reading agent credential config %s: %w", configPath, err)
+	}
+	return h.installAgentFiles(configBytes, filepath.Join(filepath.Dir(configPath), "certs"))
+}
+
+// InstallAgentCredentialFiles installs the supplied agent config and certs from
+// certDir onto the VM.
+func (h *Harness) InstallAgentCredentialFiles(config []byte, certDir string) error {
+	if strings.TrimSpace(certDir) == "" {
+		return fmt.Errorf("certDir must be non-empty")
+	}
+	return h.installAgentFiles(config, certDir)
+}
+
+// installAgentFiles writes the agent config and cert directory to their
+// standard VM locations.
+func (h *Harness) installAgentFiles(config []byte, certDir string) error {
+	if h == nil {
+		return fmt.Errorf("harness is nil")
+	}
+	if err := h.WriteAgentFile(agentConfigPath, string(config)); err != nil {
+		return fmt.Errorf("writing agent config to VM: %w", err)
 	}
 	if _, err := h.VM.RunSSH([]string{"sudo", "chmod", "600", agentConfigPath}, nil); err != nil {
 		return fmt.Errorf("setting permissions on VM agent config %s: %w", agentConfigPath, err)
 	}
-
-	entries, err := os.ReadDir(srcCertsDir)
+	entries, err := os.ReadDir(certDir)
 	if err != nil {
-		return fmt.Errorf("reading prepared agent cert dir %s: %w", srcCertsDir, err)
+		return fmt.Errorf("reading agent cert dir %s: %w", certDir, err)
 	}
 	if _, err := h.VM.RunSSH([]string{"sudo", "mkdir", "-p", vmAgentCertsPath}, nil); err != nil {
 		return fmt.Errorf("creating VM agent cert dir %s: %w", vmAgentCertsPath, err)
@@ -502,14 +529,14 @@ func (h *Harness) InstallPreparedAgentFilesOnVM() error {
 		if entry.IsDir() {
 			continue
 		}
-		certPath := filepath.Join(srcCertsDir, entry.Name())
+		certPath := filepath.Join(certDir, entry.Name())
 		certBytes, err := os.ReadFile(certPath)
 		if err != nil {
-			return fmt.Errorf("reading prepared agent cert %s: %w", certPath, err)
+			return fmt.Errorf("reading agent cert %s: %w", certPath, err)
 		}
 		vmCertPath := filepath.Join(vmAgentCertsPath, entry.Name())
 		if err := h.WriteAgentFile(vmCertPath, string(certBytes)); err != nil {
-			return fmt.Errorf("writing prepared agent cert %s to VM: %w", vmCertPath, err)
+			return fmt.Errorf("writing agent cert %s to VM: %w", vmCertPath, err)
 		}
 		if strings.HasSuffix(entry.Name(), ".key") {
 			if _, err := h.VM.RunSSH([]string{"sudo", "chmod", "600", vmCertPath}, nil); err != nil {
@@ -1224,6 +1251,7 @@ func EnrollmentClientForCredential(configPath string) (*apiclient.ClientWithResp
 	if err != nil {
 		return nil, fmt.Errorf("creating enrollment HTTP client: %w", err)
 	}
+	httpClient.Timeout = 30 * time.Second
 
 	apiClient, err := apiclient.NewClientWithResponses(
 		client.JoinServerURL(service.Server, apiclient.ServerUrlApiv1),

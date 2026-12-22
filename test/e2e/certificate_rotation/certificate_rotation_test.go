@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"text/template"
@@ -169,8 +167,8 @@ var _ = Describe("Certificate Rotation", Label("certificate-rotation"), func() {
 
 			By("re-enrolling the agent with the per-test credential")
 			Expect(harness.ResetAgentEnrollmentState()).To(Succeed())
-			configureVMCredential(harness, configPath)
-			// configureVMCredential replaces the agent config, so restore the
+			Expect(harness.InstallAgentCredential(configPath)).To(Succeed())
+			// InstallAgentCredential replaces the agent config, so restore the
 			// metrics endpoint enabled by the suite setup.
 			Expect(harness.EnableAgentMetrics()).To(Succeed())
 			Expect(harness.StartAgentWithRetry()).To(Succeed())
@@ -1107,29 +1105,6 @@ func clearImmutableCertFlag(harness *e2e.Harness) error {
 		return fmt.Errorf("clearing immutable bit on %s: %w", agentCertPath, err)
 	}
 	return nil
-}
-
-// configureVMCredential writes the per-test enrollment config and certificate
-// files into the VM so a spec does not depend on the shared default credential.
-func configureVMCredential(harness *e2e.Harness, configPath string) {
-	GinkgoHelper()
-
-	config, err := os.ReadFile(configPath)
-	Expect(err).NotTo(HaveOccurred())
-	certDir := filepath.Join(filepath.Dir(configPath), "certs")
-	_, err = harness.VM.RunSSH([]string{"sudo", "mkdir", "-p", "/etc/flightctl/certs"}, nil)
-	Expect(err).NotTo(HaveOccurred())
-	entries, err := os.ReadDir(certDir)
-	Expect(err).NotTo(HaveOccurred())
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		contents, err := os.ReadFile(filepath.Join(certDir, entry.Name()))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(harness.WriteAgentFile(filepath.Join("/etc/flightctl/certs", entry.Name()), string(contents))).To(Succeed())
-	}
-	Expect(harness.WriteAgentFile("/etc/flightctl/config.yaml", string(config))).To(Succeed())
 }
 
 // enrollmentRequestLookup finds the enrollment request bound to a credential.

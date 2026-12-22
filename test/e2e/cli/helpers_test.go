@@ -6,6 +6,7 @@ import (
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/test/harness/e2e"
+	. "github.com/onsi/ginkgo/v2"
 	"github.com/samber/lo"
 	"sigs.k8s.io/yaml"
 )
@@ -18,7 +19,10 @@ const (
 
 // deleteEnrollmentPolicyViaCLI removes a policy through the CLI during cleanup.
 func deleteEnrollmentPolicyViaCLI(harness *e2e.Harness, policyName string) {
-	_, _ = harness.CLI("delete", fmt.Sprintf(enrollmentPolicyResource, policyName))
+	out, err := harness.CLI("delete", fmt.Sprintf(enrollmentPolicyResource, policyName))
+	if err != nil {
+		GinkgoWriter.Printf("deleting enrollment approval policy %s: %v: %s\n", policyName, err, out)
+	}
 }
 
 // CreateTestERAndWriteToTempFile returns a minimal, valid EnrollmentRequest resource for use in tests.
