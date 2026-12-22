@@ -15,7 +15,7 @@ import (
 const (
 	rollbackStageCLI     = "Updating (Rolling back)"
 	rollbackActivePrefix = "Updating ("
-	rollbackCompleted    = "rollback completed"
+	rollbackFailed       = "rollback failed"
 	rollbackUnknownCell  = "Unknown"
 )
 
@@ -84,7 +84,7 @@ var _ = Describe("Real device rollback stages and outcomes", Label("agent-update
 				HaveField("UpdatedStatus", v1beta1.DeviceUpdatedStatusOutOfDate),
 				HaveField("ConditionStatus", v1beta1.ConditionStatusFalse),
 				HaveField("Reason", string(v1beta1.UpdateStateError)),
-				HaveField("Outcome", v1beta1.DeviceUpdateContextRollbackCompleted),
+				HaveField("Outcome", v1beta1.DeviceUpdateContextRollbackFailed),
 				HaveField("DeviceSummary", v1beta1.DeviceSummaryStatusOnline),
 				HaveField("Image", initialImage),
 				WithTransform(rollbackMessageIncludesResult, BeTrue()),
@@ -211,5 +211,5 @@ func rollbackRebootApplicationSummaryMatches(observation rollbackStageObservatio
 
 // rollbackMessageIncludesResult checks that the reported outcome is explained.
 func rollbackMessageIncludesResult(observation rollbackStageObservation) bool {
-	return strings.Contains(observation.Message, rollbackCompleted) && strings.Contains(observation.Info, rollbackCompleted)
+	return strings.Contains(observation.Message, rollbackFailed) && strings.Contains(observation.Info, rollbackFailed)
 }
