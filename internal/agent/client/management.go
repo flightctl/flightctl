@@ -19,7 +19,6 @@ var _ Management = (*management)(nil)
 var (
 	ErrFirmwareAttemptMissing           = errors.New("outstanding firmware attempt missing from report")
 	ErrEnrollmentHookTransitionConflict = errors.New("enrollment hook transition conflict")
-	ErrStatusContractUnsupported        = errors.New("status contract unsupported by the server")
 	ErrStaleStatusVersion               = errors.New("stale status version")
 	ErrStatusWriteBadRequest            = errors.New("update device status failed")
 	ErrEmptyResponse                    = errors.New("empty response")
@@ -81,17 +80,11 @@ func (m *management) UpdateDeviceStatus(ctx context.Context, name string, device
 	if resp.StatusCode() != http.StatusOK {
 		return fmt.Errorf("update device status failed: %s", resp.Status())
 	}
-	if device.Status != nil && device.Status.AgentStatusVersion != nil && device.Status.Firmware != nil &&
-		(resp.JSON200 == nil || resp.JSON200.Status == nil || resp.JSON200.Status.Firmware == nil) {
-		return ErrStatusContractUnsupported
-	}
-
 	return nil
 }
 
-// GetDeviceStatus reads the stored status of the given device. A server
-// without the status contract answers 404 or 405, and a newer stored version
-// answers 409 with StaleStatusVersion.
+// GetDeviceStatus reads the stored status of the given device. A newer stored
+// version answers 409 with StaleStatusVersion.
 func (m *management) GetDeviceStatus(ctx context.Context, name string, rcb ...client.RequestEditorFn) (*v1beta1.Device, int, error) {
 	start := time.Now()
 	resp, err := m.client.GetDeviceStatusWithResponse(ctx, name, rcb...)
@@ -108,8 +101,6 @@ func (m *management) GetDeviceStatus(ctx context.Context, name string, rcb ...cl
 	}
 
 	switch {
-	case resp.StatusCode() == http.StatusNotFound || resp.StatusCode() == http.StatusMethodNotAllowed:
-		return nil, resp.StatusCode(), ErrStatusContractUnsupported
 	case resp.StatusCode() == http.StatusConflict:
 		var status v1beta1.Status
 		if err := json.Unmarshal(resp.Body, &status); err == nil && status.Reason == v1beta1.StatusReasonStaleStatusVersion {

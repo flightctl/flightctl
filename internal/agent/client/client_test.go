@@ -228,16 +228,14 @@ func TestGetDeviceStatusContractMapping(t *testing.T) {
 			body: `{"apiVersion":"v1beta1","kind":"Device","metadata":{"name":"device"},"status":{"agentStatusVersion":7}}`,
 		},
 		{
-			name:    "When the status read is not routed it should report an unsupported contract",
-			code:    http.StatusNotFound,
-			body:    `{"code":404,"reason":"NotFound"}`,
-			wantErr: ErrStatusContractUnsupported,
+			name: "When the status read is not routed it should return a generic error",
+			code: http.StatusNotFound,
+			body: `{"code":404,"reason":"NotFound"}`,
 		},
 		{
-			name:    "When the status read is not allowed it should report an unsupported contract",
-			code:    http.StatusMethodNotAllowed,
-			body:    `{}`,
-			wantErr: ErrStatusContractUnsupported,
+			name: "When the status read is not allowed it should return a generic error",
+			code: http.StatusMethodNotAllowed,
+			body: `{}`,
 		},
 		{
 			name:    "When the stored version is newer it should report a stale status version",
@@ -278,7 +276,6 @@ func TestGetDeviceStatusContractMapping(t *testing.T) {
 				return
 			}
 			require.Error(t, err)
-			require.NotErrorIs(t, err, ErrStatusContractUnsupported)
 			require.NotErrorIs(t, err, ErrStaleStatusVersion)
 		})
 	}
@@ -319,25 +316,23 @@ func TestUpdateDeviceStatusRecognizesStatusRejections(t *testing.T) {
 	}
 }
 
-func TestUpdateDeviceStatusVerifiesFirmwareWasStored(t *testing.T) {
+func TestUpdateDeviceStatusAcceptsSuccessfulResponse(t *testing.T) {
 	version := int64(1)
 	request := api.Device{Status: &api.DeviceStatus{
 		AgentStatusVersion: &version,
 		Firmware:           &api.FirmwareStatus{BootID: "boot"},
 	}}
 	for _, tc := range []struct {
-		name    string
-		body    string
-		wantErr error
+		name string
+		body string
 	}{
 		{
 			name: "When the response contains firmware it should accept the write",
 			body: `{"apiVersion":"v1beta1","kind":"Device","metadata":{"name":"device"},"status":{"agentStatusVersion":1,"firmware":{"bootID":"boot","components":[],"observedAt":"2026-01-01T00:00:00Z"}}}`,
 		},
 		{
-			name:    "When the response omits firmware it should report an unsupported contract",
-			body:    `{"apiVersion":"v1beta1","kind":"Device","metadata":{"name":"device"},"status":{"agentStatusVersion":1}}`,
-			wantErr: ErrStatusContractUnsupported,
+			name: "When the response contains only the status version it should accept the write",
+			body: `{"apiVersion":"v1beta1","kind":"Device","metadata":{"name":"device"},"status":{"agentStatusVersion":1}}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -353,10 +348,6 @@ func TestUpdateDeviceStatusVerifiesFirmwareWasStored(t *testing.T) {
 			require.NoError(t, err)
 
 			err = NewManagement(httpClient, nil).UpdateDeviceStatus(context.Background(), "device", request)
-			if tc.wantErr != nil {
-				require.ErrorIs(t, err, tc.wantErr)
-				return
-			}
 			require.NoError(t, err)
 		})
 	}

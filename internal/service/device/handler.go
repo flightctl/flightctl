@@ -729,12 +729,17 @@ func applyEnrollmentHookOutcome(current *domain.Device, outcome *domain.Enrollme
 		return serviceConditions, nil
 	}
 	condition := domain.FindStatusCondition(serviceConditions, domain.ConditionTypeDeviceEnrollmentHooks)
-	if condition == nil || serviceOwnedEnrollmentHookState(condition) {
+	if condition == nil {
+		return nil, errEnrollmentHookTransitionConflict
+	}
+	if serviceOwnedEnrollmentHookState(condition) {
+		if manualEnrollmentHookOverride(condition) && enrollmentHookOutcomeMatches(current, outcome) {
+			return serviceConditions, nil
+		}
 		return nil, errEnrollmentHookTransitionConflict
 	}
 	if terminalEnrollmentHookCondition(condition) {
-		reported := enrollmentHookOutcome(current)
-		if reported != nil && reported.Status == outcome.Status {
+		if enrollmentHookOutcomeMatches(current, outcome) {
 			return serviceConditions, nil
 		}
 		return nil, errEnrollmentHookTransitionConflict
@@ -768,7 +773,16 @@ func serviceOwnedEnrollmentHookState(condition *domain.Condition) bool {
 	if condition.Status == domain.ConditionStatusFalse && condition.Reason == domain.EnrollmentHooksReasonNotifyPending {
 		return true
 	}
-	return condition.Status == domain.ConditionStatusTrue && condition.Reason == domain.EnrollmentHooksReasonManualOverride
+	return manualEnrollmentHookOverride(condition)
+}
+
+func manualEnrollmentHookOverride(condition *domain.Condition) bool {
+	return condition != nil && condition.Status == domain.ConditionStatusTrue && condition.Reason == domain.EnrollmentHooksReasonManualOverride
+}
+
+func enrollmentHookOutcomeMatches(device *domain.Device, outcome *domain.EnrollmentHookOutcome) bool {
+	reported := enrollmentHookOutcome(device)
+	return reported != nil && reported.Status == outcome.Status
 }
 
 func terminalEnrollmentHookCondition(condition *domain.Condition) bool {

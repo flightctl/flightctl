@@ -582,60 +582,6 @@ func TestEnsureBootedOS(t *testing.T) {
 	}
 }
 
-// patchOpsForCondition builds a gomock.Cond-compatible matcher (func(any) bool)
-// that validates the JSON Patch contains test+replace ops for an enrollment
-// hooks condition at the given index with the expected status and reason.
-func patchOpsForCondition(idx int, expectedStatus v1beta1.ConditionStatus, expectedReason string) func(x any) bool {
-	return func(x any) bool {
-		patch, ok := x.(v1beta1.PatchRequest)
-		if !ok {
-			return false
-		}
-		if len(patch) < 2 {
-			return false
-		}
-		// First op must be a test at the correct index
-		testOp := patch[0]
-		if testOp.Op != "test" {
-			return false
-		}
-		expectedPath := fmt.Sprintf("/status/conditions/%d/type", idx)
-		if testOp.Path != expectedPath {
-			return false
-		}
-		typeVal, ok := testOp.Value.(string)
-		if !ok || typeVal != string(v1beta1.ConditionTypeDeviceEnrollmentHooks) {
-			return false
-		}
-
-		// Remaining ops must be replace ops at the condition index
-		for _, op := range patch[1:] {
-			if op.Op != "replace" {
-				return false
-			}
-		}
-
-		// Verify reason and status are being set
-		foundReason := false
-		foundStatus := false
-		for _, op := range patch[1:] {
-			reasonPath := fmt.Sprintf("/status/conditions/%d/reason", idx)
-			statusPath := fmt.Sprintf("/status/conditions/%d/status", idx)
-			if op.Path == reasonPath {
-				if r, ok := op.Value.(string); ok && r == expectedReason {
-					foundReason = true
-				}
-			}
-			if op.Path == statusPath {
-				if s, ok := op.Value.(string); ok && s == string(expectedStatus) {
-					foundStatus = true
-				}
-			}
-		}
-		return foundReason && foundStatus
-	}
-}
-
 // enrollmentHookOutcomeForStatus builds a gomock.Cond-compatible matcher
 // (func(any) bool) that validates a reported enrollment hook outcome.
 func enrollmentHookOutcomeForStatus(expectedStatus v1beta1.EnrollmentHookOutcomeStatus, messageContains string) func(x any) bool {
@@ -1006,7 +952,6 @@ func TestFlushEnrollmentHookOutcome(t *testing.T) {
 			managementClient:       mockManagement,
 			statusManager:          mockStatusManager,
 			enrollmentHookOutcome:  &outcome,
-			enrollmentHookCondIdx:  1,
 			enrollmentHooksBackoff: &wait.Backoff{Steps: 3, Duration: time.Millisecond, Factor: 1.0, Cap: 5 * time.Millisecond},
 			log:                    log.NewPrefixLogger("test"),
 		}
@@ -1073,21 +1018,6 @@ func TestFlushEnrollmentHookOutcome(t *testing.T) {
 			mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, client.ErrEnrollmentHookTransitionConflict),
 			mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, nil),
 		)
-
-		require.NoError(t, b.flushEnrollmentHookOutcome(context.Background()))
-		require.Nil(t, b.enrollmentHookOutcome)
-	})
-
-	t.Run("When the server has no status contract it should patch the condition", func(t *testing.T) {
-		ctrl := gomock.NewController(t)
-		defer ctrl.Finish()
-		b, mockStatusManager, mockManagement := newBootstrap(ctrl)
-
-		mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, client.ErrStatusContractUnsupported)
-		mockStatusManager.EXPECT().ClearEnrollmentHookOutcome()
-		mockManagement.EXPECT().PatchDeviceStatus(gomock.Any(), "test-device",
-			gomock.Cond(patchOpsForCondition(1, v1beta1.ConditionStatusTrue, v1beta1.EnrollmentHooksReasonSucceeded)),
-		).Return(nil)
 
 		require.NoError(t, b.flushEnrollmentHookOutcome(context.Background()))
 		require.Nil(t, b.enrollmentHookOutcome)

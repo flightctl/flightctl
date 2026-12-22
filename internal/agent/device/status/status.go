@@ -80,7 +80,6 @@ type StatusManager struct {
 	lastStatus           *v1beta1.DeviceStatus
 	acknowledgedFirmware *v1beta1.FirmwareStatus
 	omitFirmware         bool
-	contractUnsupported  bool
 	versionState         *VersionState
 	observeStatusVersion func(int64)
 
@@ -232,7 +231,7 @@ func (m *StatusManager) Collect(ctx context.Context, opts ...CollectorOpt) error
 // collect assumes the lock is held
 func (m *StatusManager) collect(ctx context.Context, opts ...CollectorOpt) error {
 	m.reset()
-	m.omitFirmware = m.contractUnsupported
+	m.omitFirmware = false
 
 	errs := []error{}
 	for _, export := range m.exporters {
@@ -270,18 +269,16 @@ func (m *StatusManager) ReloadCollect(ctx context.Context, _ *config.Config) err
 	return nil
 }
 
-// update pushes the current device status to the management server. A locally
-// recorded enrollment hook outcome makes the write require the status
-// contract. General status stays on the versioned write against an old server
-// because its JSON decoder ignores the version. On failure, lastStatus is left
-// unchanged to allow retry.
+// update pushes the current device status to the management server. On
+// failure, lastStatus is left unchanged to allow retry.
 func (m *StatusManager) update(ctx context.Context) error {
-	outcomePending := m.device.Status.EnrollmentHooks != nil && m.device.Status.EnrollmentHooks.Outcome != nil
+	outcome := enrollmentHookOutcome(m.device.Status)
+	outcomePending := outcome != nil && (m.lastStatus == nil || !reflect.DeepEqual(enrollmentHookOutcome(m.lastStatus), outcome))
 
 	device := *m.device
 	applyWriteConstraints := func() {
 		device = *m.device
-		if m.omitFirmware || m.contractUnsupported {
+		if m.omitFirmware {
 			status := *device.Status
 			status.Firmware = nil
 			device.Status = &status
@@ -291,58 +288,38 @@ func (m *StatusManager) update(ctx context.Context) error {
 	if !outcomePending && reflect.DeepEqual(m.lastStatus, device.Status) && reflect.DeepEqual(m.acknowledgedFirmware, device.Status.Firmware) {
 		return nil
 	}
-	if m.contractUnsupported {
-		// A reserved VersionState skips the stored-version read, so check the
-		// contract explicitly to notice a server upgrade. Keep this probe off
-		// the idle path; a real status change still checks before writing.
-		if _, err := m.readStoredStatusVersion(ctx); err != nil && !errors.Is(err, client.ErrStatusContractUnsupported) {
-			return fmt.Errorf("read agent status version: %w", err)
-		}
-		applyWriteConstraints()
-	}
 	ctx, cancel := context.WithTimeout(ctx, statusUpdateTimeout)
 	defer cancel()
 
 	attempts := 0
-	outcomeWritten := outcomePending
-	device, version, err := m.pushStatus(ctx, device, &attempts, outcomePending)
+	device, version, err := m.pushStatus(ctx, device, &attempts)
 	if device.Status.Firmware != nil && errors.Is(err, client.ErrFirmwareAttemptMissing) && attempts < maxStatusPushAttempts {
 		m.omitFirmware = true
 		report := device.Status.Firmware
 		status := *device.Status
 		status.Firmware = nil
 		device.Status = &status
-		device, version, err = m.pushStatus(ctx, device, &attempts, outcomePending)
+		device, version, err = m.pushStatus(ctx, device, &attempts)
 		if err == nil {
 			m.retainStoredFirmwareAttempt(ctx, report)
 		}
-	}
-	if errors.Is(err, client.ErrStatusContractUnsupported) && outcomePending {
-		// The server cannot accept the typed outcome. Write the general status
-		// without it, then report the contract gap so bootstrap can use the
-		// 1.4 condition patch.
-		status := *device.Status
-		clearEnrollmentHookOutcome(&status)
-		device.Status = &status
-		outcomeWritten = false
-		device, version, err = m.pushStatus(ctx, device, &attempts, false)
 	}
 	if err != nil {
 		m.log.Warnf("Failed to update device status: %v", err)
 		return fmt.Errorf("%w: %w", deviceerrors.ErrFailedToPushStatus, err)
 	}
-	if err := m.recordStatusWrite(device, version, outcomeWritten); err != nil {
-		return err
-	}
-	if outcomePending && !outcomeWritten {
-		return client.ErrStatusContractUnsupported
-	}
-	return nil
+	return m.recordStatusWrite(device, version)
 }
 
-// recordStatusWrite updates the local acknowledgement state after a successful
-// write. The outcome is cleared only when the write actually carried it.
-func (m *StatusManager) recordStatusWrite(device v1beta1.Device, version int64, outcomeWritten bool) error {
+func enrollmentHookOutcome(status *v1beta1.DeviceStatus) *v1beta1.EnrollmentHookOutcome {
+	if status == nil || status.EnrollmentHooks == nil {
+		return nil
+	}
+	return status.EnrollmentHooks.Outcome
+}
+
+// recordStatusWrite updates the local acknowledgement state after a successful write.
+func (m *StatusManager) recordStatusWrite(device v1beta1.Device, version int64) error {
 	st, ok := deepcopy.Copy(device.Status).(*v1beta1.DeviceStatus)
 	if !ok {
 		m.log.Warn("Failed to deep copy device status")
@@ -350,10 +327,6 @@ func (m *StatusManager) recordStatusWrite(device v1beta1.Device, version int64, 
 	}
 	m.lastStatus = st
 	m.acknowledgedFirmware = st.Firmware
-	if outcomeWritten {
-		clearEnrollmentHookOutcome(st)
-		clearEnrollmentHookOutcome(m.device.Status)
-	}
 	m.device.Status.AgentStatusVersion = nil
 	if version > 0 {
 		m.device.Status.AgentStatusVersion = &version
@@ -361,8 +334,7 @@ func (m *StatusManager) recordStatusWrite(device v1beta1.Device, version int64, 
 	return nil
 }
 
-// clearEnrollmentHookOutcome drops a one-shot hook outcome after the server
-// accepted it so later status writes do not replay it.
+// clearEnrollmentHookOutcome removes a locally rejected outcome.
 func clearEnrollmentHookOutcome(status *v1beta1.DeviceStatus) {
 	if status == nil || status.EnrollmentHooks == nil || status.EnrollmentHooks.Outcome == nil {
 		return
@@ -374,56 +346,20 @@ func clearEnrollmentHookOutcome(status *v1beta1.DeviceStatus) {
 
 // pushStatus sends one full status write with the next agent status version.
 // A stale-version conflict re-reads the stored version and retries, bounded by
-// maxStatusPushAttempts for the whole sync. A server without the status
-// contract still receives the versioned write for general status, without
-// firmware, because its JSON decoder ignores the version. A write that requires
-// the contract, such as the typed hook outcome, reports
-// ErrStatusContractUnsupported instead.
-func (m *StatusManager) pushStatus(ctx context.Context, device v1beta1.Device, attempts *int, requireContract bool) (v1beta1.Device, int64, error) {
+// maxStatusPushAttempts for the whole sync.
+func (m *StatusManager) pushStatus(ctx context.Context, device v1beta1.Device, attempts *int) (v1beta1.Device, int64, error) {
 	if m.versionState == nil {
-		if requireContract {
-			return device, 0, client.ErrStatusContractUnsupported
-		}
 		(*attempts)++
 		return device, 0, m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
 	}
 	for {
-		var version int64
-		var err error
-		switch {
-		case requireContract:
-			// A reserved VersionState skips the stored-version read, so read
-			// explicitly to detect a server rollback before the outcome write.
-			var stored int64
-			stored, err = m.readStoredStatusVersion(ctx)
-			if errors.Is(err, client.ErrStatusContractUnsupported) {
-				return device, 0, client.ErrStatusContractUnsupported
-			}
-			if err != nil {
-				return device, 0, fmt.Errorf("reserve agent status version: %w", err)
-			}
-			version, err = m.versionState.Next(ctx, func(context.Context) (int64, error) { return stored, nil })
-		case m.contractUnsupported:
-			// The read already established that the server has no status
-			// contract. Reserve locally and keep the versioned write.
-			version, err = m.versionState.Next(ctx, func(context.Context) (int64, error) { return 0, nil })
-		default:
-			version, err = m.versionState.Next(ctx, m.readStoredStatusVersion)
-			if errors.Is(err, client.ErrStatusContractUnsupported) {
-				m.omitFirmware = true
-				m.log.Warn("Status contract is unsupported by the server; writing status without firmware")
-				continue
-			}
-		}
+		version, err := m.versionState.Next(ctx, m.readStoredStatusVersion)
 		if err != nil {
 			return device, 0, fmt.Errorf("reserve agent status version: %w", err)
 		}
 
 		status := *device.Status
 		status.AgentStatusVersion = &version
-		if m.contractUnsupported {
-			status.Firmware = nil
-		}
 		device.Status = &status
 
 		(*attempts)++
@@ -437,28 +373,6 @@ func (m *StatusManager) pushStatus(ctx context.Context, device v1beta1.Device, a
 		if *attempts >= maxStatusPushAttempts {
 			return device, 0, err
 		}
-		if errors.Is(err, client.ErrStatusWriteBadRequest) {
-			// An older server can reject fields it does not recognize after a rollback.
-			// Only fall back if the status read confirms the contract is unavailable.
-			if _, readErr := m.readStoredStatusVersion(ctx); errors.Is(readErr, client.ErrStatusContractUnsupported) {
-				m.omitFirmware = true
-				m.versionState.ForceReserve()
-				continue
-			}
-		}
-		if errors.Is(err, client.ErrStatusContractUnsupported) && !requireContract {
-			// The server accepted the write but did not return the firmware it
-			// stored, so it cannot support the firmware contract. Retry the
-			// general status without firmware and leave the report unacknowledged.
-			if _, readErr := m.readStoredStatusVersion(ctx); readErr != nil && !errors.Is(readErr, client.ErrStatusContractUnsupported) {
-				m.log.Warnf("Read status contract after firmware was dropped: %v", readErr)
-			}
-			m.omitFirmware = true
-			status := *device.Status
-			status.Firmware = nil
-			device.Status = &status
-			continue
-		}
 		if !errors.Is(err, client.ErrStaleStatusVersion) {
 			return device, 0, err
 		}
@@ -471,12 +385,8 @@ func (m *StatusManager) pushStatus(ctx context.Context, device v1beta1.Device, a
 func (m *StatusManager) readStoredStatusVersion(ctx context.Context) (int64, error) {
 	device, _, err := m.managementClient.GetDeviceStatus(ctx, m.deviceName)
 	if err != nil {
-		if errors.Is(err, client.ErrStatusContractUnsupported) {
-			m.contractUnsupported = true
-		}
 		return 0, err
 	}
-	m.contractUnsupported = false
 	if device == nil || device.Status == nil || device.Status.AgentStatusVersion == nil {
 		return 0, nil
 	}
@@ -593,6 +503,10 @@ func (m *StatusManager) UpdateCritical(ctx context.Context) error {
 	// holds the pre-alert state. Before anything was pushed there is no
 	// server state to diff against, so fall back to the collected status.
 	baseline := m.lastStatus
+	var acknowledgedOutcome *v1beta1.EnrollmentHookOutcome
+	if baseline != nil {
+		acknowledgedOutcome, _ = deepcopy.Copy(enrollmentHookOutcome(baseline)).(*v1beta1.EnrollmentHookOutcome)
+	}
 	if m.omitFirmware {
 		after.Firmware = nil
 	}
@@ -625,6 +539,14 @@ func (m *StatusManager) UpdateCritical(ctx context.Context) error {
 	// Update lastStatus so the next periodic Sync sees the patched state
 	// and skips a redundant PUT for fields that were already pushed.
 	m.mu.Lock()
+	if acknowledgedOutcome != nil {
+		hooks := &v1beta1.DeviceEnrollmentHooksStatus{}
+		if existing := after.EnrollmentHooks; existing != nil {
+			*hooks = *existing
+		}
+		hooks.Outcome = acknowledgedOutcome
+		after.EnrollmentHooks = hooks
+	}
 	m.lastStatus = after
 	m.mu.Unlock()
 	return nil

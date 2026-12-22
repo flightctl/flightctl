@@ -475,6 +475,29 @@ var _ = Describe("Device status version contract", func() {
 			Expect(hookCondition(device.Status).Reason).To(Equal(domain.EnrollmentHooksReasonManualOverride))
 		})
 
+		It("When the same outcome arrives after a manual override it should stay idempotent", func() {
+			h.seed(seededStatus(200, pendingHookCondition(transitionTime)))
+			observedAt := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+			outcome := hookOutcomeBody(api.EnrollmentHookOutcomeStatusFailed, observedAt)
+
+			code, body := h.putStatus(lo.ToPtr(int64(201)), map[string]any{
+				"enrollmentHooks": map[string]any{"outcome": outcome},
+			})
+			Expect(code).To(Equal(http.StatusOK), body)
+			_, status := h.svc.OverrideDeviceEnrollmentHook(h.ctx, h.orgId, statusVersionDevice)
+			Expect(status.Code).To(Equal(int32(http.StatusOK)), status.Message)
+
+			code, body = h.putStatus(lo.ToPtr(int64(202)), map[string]any{
+				"enrollmentHooks": map[string]any{"outcome": outcome},
+			})
+			Expect(code).To(Equal(http.StatusOK), body)
+
+			device := h.getStatus(h.agent)
+			Expect(hookCondition(device.Status).Reason).To(Equal(domain.EnrollmentHooksReasonManualOverride))
+			Expect(device.Status.EnrollmentHooks.Outcome.Status).To(Equal(api.EnrollmentHookOutcomeStatusFailed))
+			Expect(device.Status.AgentStatusVersion).To(Equal(lo.ToPtr(int64(202))))
+		})
+
 		It("When the agent sends a service condition it should not overwrite it", func() {
 			h.seed(seededStatus(500, api.Condition{
 				Type:               domain.ConditionTypeDeviceSpecValid,

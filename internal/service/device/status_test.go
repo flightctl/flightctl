@@ -425,6 +425,36 @@ func TestReplaceDeviceStatusEnrollmentHookOutcomeIdempotent(t *testing.T) {
 	assert.Equal(t, &version, got.Status.AgentStatusVersion)
 }
 
+func TestReplaceDeviceStatusEnrollmentHookOutcomeIdempotentAfterManualOverride(t *testing.T) {
+	st, _, svc := newTestHandler()
+	ctx := context.Background()
+	orgId := uuid.New()
+	transition := time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC)
+	condition := domain.Condition{
+		Type: domain.ConditionTypeDeviceEnrollmentHooks, Status: domain.ConditionStatusTrue,
+		Reason: domain.EnrollmentHooksReasonManualOverride, Message: "approved manually", LastTransitionTime: transition,
+	}
+	storedOutcome := &domain.EnrollmentHookOutcome{Status: domain.EnrollmentHookOutcomeStatusFailed, ObservedAt: time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)}
+	seedEnrollmentHookDevice(t, st, orgId, &condition, storedOutcome, 201)
+
+	repeated := &domain.EnrollmentHookOutcome{Status: domain.EnrollmentHookOutcomeStatusFailed, ObservedAt: time.Date(2026, 12, 17, 13, 0, 0, 0, time.UTC)}
+	version := int64(202)
+	_, status := svc.ReplaceDeviceStatus(ctx, orgId, "foo", enrollmentHookStatusWrite(repeated, &version), true)
+	require.Equal(t, int32(http.StatusOK), status.Code)
+
+	got, err := st.device.Get(ctx, orgId, "foo")
+	require.NoError(t, err)
+	found := domain.FindStatusCondition(got.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
+	require.NotNil(t, found)
+	assert.Equal(t, domain.EnrollmentHooksReasonManualOverride, found.Reason)
+	assert.Equal(t, "approved manually", found.Message)
+	assert.True(t, found.LastTransitionTime.Equal(transition))
+	require.NotNil(t, got.Status.EnrollmentHooks)
+	require.NotNil(t, got.Status.EnrollmentHooks.Outcome)
+	assert.True(t, got.Status.EnrollmentHooks.Outcome.ObservedAt.Equal(repeated.ObservedAt))
+	assert.Equal(t, &version, got.Status.AgentStatusVersion)
+}
+
 func TestReplaceDeviceStatusStaleVersionEvent(t *testing.T) {
 	t.Run("When the status version is stale it should not emit a device update event", func(t *testing.T) {
 		st, ev, svc := newTestHandler()
@@ -456,6 +486,7 @@ func TestReplaceDeviceStatusEnrollmentHookOutcomeConflicts(t *testing.T) {
 	}{
 		{name: "When the condition is NotifyPending it should reject the outcome", condition: &notifyPending, outcome: domain.EnrollmentHookOutcomeStatusSucceeded},
 		{name: "When the condition is a manual override it should reject the outcome", condition: &manualOverride, outcome: domain.EnrollmentHookOutcomeStatusSucceeded},
+		{name: "When a different outcome follows a manual override it should reject it", condition: &manualOverride, stored: storedSucceeded, outcome: domain.EnrollmentHookOutcomeStatusFailed},
 		{name: "When the condition is absent it should reject the outcome", condition: nil, outcome: domain.EnrollmentHookOutcomeStatusSucceeded},
 		{name: "When a different terminal outcome arrives it should reject it", condition: &terminal, stored: storedSucceeded, outcome: domain.EnrollmentHookOutcomeStatusContinued},
 	}
