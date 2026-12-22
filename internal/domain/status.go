@@ -8,6 +8,9 @@ import (
 // Status represents an API response status.
 type Status = v1beta1.Status
 
+// StatusDetails carries machine-readable recovery state for a rejected write.
+type StatusDetails = v1beta1.StatusDetails
+
 const StatusReasonFirmwareAttemptMissing = v1beta1.StatusReasonFirmwareAttemptMissing
 
 const StatusReasonStaleStatusVersion = v1beta1.StatusReasonStaleStatusVersion

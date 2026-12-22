@@ -10856,6 +10856,8 @@ components:
         status:
           type: string
           description: 'Status of the operation. One of: "Success" or "Failure". More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#spec-and-status.'
+        details:
+          $ref: '#/components/schemas/StatusDetails'
       description: Status is a return value for calls that don't return other objects.
       required:
         - apiVersion
@@ -10864,6 +10866,18 @@ components:
         - code
         - reason
         - message
+    StatusDetails:
+      type: object
+      description: Machine-readable state that lets a client recover from a rejected write without reading the resource again.
+      properties:
+        agentStatusVersion:
+          type: integer
+          format: int64
+          description: Last agent status version accepted by the server.
+        enrollmentHooksCondition:
+          $ref: '#/components/schemas/Condition'
+        firmware:
+          $ref: '#/components/schemas/FirmwareStatus'
     ConditionBase:
       type: object
       description: Base condition structure following Kubernetes API conventions. Use with allOf to add a specific type enum.

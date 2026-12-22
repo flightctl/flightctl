@@ -2,7 +2,6 @@ package client
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -24,6 +23,24 @@ var (
 	ErrEmptyResponse                    = errors.New("empty response")
 	ErrDeviceNotFound                   = errors.New("device not found - certificate should be wiped and agent restarted")
 )
+
+// StatusWriteError is a rejected status write that carries the server state
+// needed to recover without reading the device status again.
+type StatusWriteError struct {
+	Err     error
+	Details *v1beta1.StatusDetails
+}
+
+func (e *StatusWriteError) Error() string { return e.Err.Error() }
+
+func (e *StatusWriteError) Unwrap() error { return e.Err }
+
+func statusWriteError(err error, status *v1beta1.Status) error {
+	if status == nil || status.Details == nil {
+		return err
+	}
+	return &StatusWriteError{Err: err, Details: status.Details}
+}
 
 func NewManagement(
 	client *client.ClientWithResponses, cb RPCMetricsCallback,
@@ -63,13 +80,13 @@ func (m *management) UpdateDeviceStatus(ctx context.Context, name string, device
 	}
 
 	if resp.JSON400 != nil && resp.JSON400.Reason == v1beta1.StatusReasonFirmwareAttemptMissing {
-		return ErrFirmwareAttemptMissing
+		return statusWriteError(ErrFirmwareAttemptMissing, resp.JSON400)
 	}
 	if resp.JSON409 != nil && resp.JSON409.Reason == v1beta1.StatusReasonStaleStatusVersion {
-		return ErrStaleStatusVersion
+		return statusWriteError(ErrStaleStatusVersion, resp.JSON409)
 	}
 	if resp.JSON409 != nil && resp.JSON409.Reason == v1beta1.StatusReasonEnrollmentHookTransitionConflict {
-		return ErrEnrollmentHookTransitionConflict
+		return statusWriteError(ErrEnrollmentHookTransitionConflict, resp.JSON409)
 	}
 	if resp.StatusCode() == http.StatusBadRequest {
 		if resp.JSON400 != nil && resp.JSON400.Message != "" {
@@ -81,36 +98,6 @@ func (m *management) UpdateDeviceStatus(ctx context.Context, name string, device
 		return fmt.Errorf("update device status failed: %s", resp.Status())
 	}
 	return nil
-}
-
-// GetDeviceStatus reads the stored status of the given device. A newer stored
-// version answers 409 with StaleStatusVersion.
-func (m *management) GetDeviceStatus(ctx context.Context, name string, rcb ...client.RequestEditorFn) (*v1beta1.Device, int, error) {
-	start := time.Now()
-	resp, err := m.client.GetDeviceStatusWithResponse(ctx, name, rcb...)
-
-	if m.rpcMetricsCallbackFunc != nil {
-		m.rpcMetricsCallbackFunc("get_device_status_duration", time.Since(start).Seconds(), err)
-	}
-
-	if err != nil {
-		return nil, 0, err
-	}
-	if resp.HTTPResponse != nil {
-		defer func() { _ = resp.HTTPResponse.Body.Close() }()
-	}
-
-	switch {
-	case resp.StatusCode() == http.StatusConflict:
-		var status v1beta1.Status
-		if err := json.Unmarshal(resp.Body, &status); err == nil && status.Reason == v1beta1.StatusReasonStaleStatusVersion {
-			return nil, resp.StatusCode(), ErrStaleStatusVersion
-		}
-	case resp.JSON200 != nil:
-		return resp.JSON200, resp.StatusCode(), nil
-	}
-
-	return nil, resp.StatusCode(), fmt.Errorf("get device status failed: %s", resp.Status())
 }
 
 func (m *management) PatchDeviceStatus(ctx context.Context, name string, patch v1beta1.PatchRequest, rcb ...client.RequestEditorFn) error {

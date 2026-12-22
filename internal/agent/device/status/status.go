@@ -294,6 +294,11 @@ func (m *StatusManager) update(ctx context.Context) error {
 	attempts := 0
 	device, version, err := m.pushStatus(ctx, device, &attempts)
 	if device.Status.Firmware != nil && errors.Is(err, client.ErrFirmwareAttemptMissing) && attempts < maxStatusPushAttempts {
+		var stored *v1beta1.FirmwareStatus
+		var writeErr *client.StatusWriteError
+		if errors.As(err, &writeErr) && writeErr.Details != nil {
+			stored = writeErr.Details.Firmware
+		}
 		m.omitFirmware = true
 		report := device.Status.Firmware
 		status := *device.Status
@@ -301,7 +306,7 @@ func (m *StatusManager) update(ctx context.Context) error {
 		device.Status = &status
 		device, version, err = m.pushStatus(ctx, device, &attempts)
 		if err == nil {
-			m.retainStoredFirmwareAttempt(ctx, report)
+			m.retainStoredFirmwareAttempt(report, stored)
 		}
 	}
 	if err != nil {
@@ -345,15 +350,15 @@ func clearEnrollmentHookOutcome(status *v1beta1.DeviceStatus) {
 }
 
 // pushStatus sends one full status write with the next agent status version.
-// A stale-version conflict re-reads the stored version and retries, bounded by
-// maxStatusPushAttempts for the whole sync.
+// A stale-version conflict reserves above the version returned by the server
+// and retries, bounded by maxStatusPushAttempts for the whole sync.
 func (m *StatusManager) pushStatus(ctx context.Context, device v1beta1.Device, attempts *int) (v1beta1.Device, int64, error) {
 	if m.versionState == nil {
 		(*attempts)++
 		return device, 0, m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
 	}
 	for {
-		version, err := m.versionState.Next(ctx, m.readStoredStatusVersion)
+		version, err := m.versionState.Next()
 		if err != nil {
 			return device, 0, fmt.Errorf("reserve agent status version: %w", err)
 		}
@@ -376,21 +381,13 @@ func (m *StatusManager) pushStatus(ctx context.Context, device v1beta1.Device, a
 		if !errors.Is(err, client.ErrStaleStatusVersion) {
 			return device, 0, err
 		}
-		m.versionState.ForceReserve()
+		var writeErr *client.StatusWriteError
+		if errors.As(err, &writeErr) && writeErr.Details != nil && writeErr.Details.AgentStatusVersion != nil {
+			m.versionState.ReserveAbove(*writeErr.Details.AgentStatusVersion)
+		} else {
+			m.versionState.ForceReserve()
+		}
 	}
-}
-
-// readStoredStatusVersion reads the last accepted status version. The status
-// endpoint, not the rendered endpoint, is the source of truth for the version.
-func (m *StatusManager) readStoredStatusVersion(ctx context.Context) (int64, error) {
-	device, _, err := m.managementClient.GetDeviceStatus(ctx, m.deviceName)
-	if err != nil {
-		return 0, err
-	}
-	if device == nil || device.Status == nil || device.Status.AgentStatusVersion == nil {
-		return 0, nil
-	}
-	return *device.Status.AgentStatusVersion, nil
 }
 
 // RecordEnrollmentHookOutcome stores an agent-owned enrollment hook outcome

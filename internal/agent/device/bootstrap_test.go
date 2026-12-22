@@ -958,12 +958,15 @@ func TestFlushEnrollmentHookOutcome(t *testing.T) {
 		return b, mockStatusManager, mockManagement
 	}
 
-	deviceWithCondition := func(condStatus v1beta1.ConditionStatus, reason string) *v1beta1.Device {
-		return &v1beta1.Device{Status: &v1beta1.DeviceStatus{Conditions: []v1beta1.Condition{{
-			Type:   v1beta1.ConditionTypeDeviceEnrollmentHooks,
-			Status: condStatus,
-			Reason: reason,
-		}}}}
+	hookConflict := func(condStatus v1beta1.ConditionStatus, reason string) error {
+		return &client.StatusWriteError{
+			Err: client.ErrEnrollmentHookTransitionConflict,
+			Details: &v1beta1.StatusDetails{EnrollmentHooksCondition: &v1beta1.Condition{
+				Type:   v1beta1.ConditionTypeDeviceEnrollmentHooks,
+				Status: condStatus,
+				Reason: reason,
+			}},
+		}
 	}
 
 	t.Run("When the regular status update accepts the outcome it should clear it", func(t *testing.T) {
@@ -992,12 +995,10 @@ func TestFlushEnrollmentHookOutcome(t *testing.T) {
 	t.Run("When the server already accepted the outcome it should clear the local copy", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
-		b, mockStatusManager, mockManagement := newBootstrap(ctrl)
+		b, mockStatusManager, _ := newBootstrap(ctrl)
 
-		mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, client.ErrEnrollmentHookTransitionConflict)
+		mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, hookConflict(v1beta1.ConditionStatusTrue, v1beta1.EnrollmentHooksReasonSucceeded))
 		mockStatusManager.EXPECT().ClearEnrollmentHookOutcome()
-		mockManagement.EXPECT().GetDeviceStatus(gomock.Any(), "test-device").
-			Return(deviceWithCondition(v1beta1.ConditionStatusTrue, v1beta1.EnrollmentHooksReasonSucceeded), 200, nil)
 
 		require.NoError(t, b.flushEnrollmentHookOutcome(context.Background()))
 		require.Nil(t, b.enrollmentHookOutcome)
@@ -1006,16 +1007,14 @@ func TestFlushEnrollmentHookOutcome(t *testing.T) {
 	t.Run("When the conflict is NotifyPending it should retry with the outer backoff", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
-		b, mockStatusManager, mockManagement := newBootstrap(ctrl)
+		b, mockStatusManager, _ := newBootstrap(ctrl)
 		b.waitEnrollmentHooksReadyFn = func(context.Context) (*enrollmentHooksState, error) {
 			t.Fatal("conflict retry must not start a nested enrollment watch")
 			return nil, nil
 		}
 
-		mockManagement.EXPECT().GetDeviceStatus(gomock.Any(), "test-device").
-			Return(deviceWithCondition(v1beta1.ConditionStatusFalse, v1beta1.EnrollmentHooksReasonNotifyPending), 200, nil)
 		gomock.InOrder(
-			mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, client.ErrEnrollmentHookTransitionConflict),
+			mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, hookConflict(v1beta1.ConditionStatusFalse, v1beta1.EnrollmentHooksReasonNotifyPending)),
 			mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, nil),
 		)
 
@@ -1036,32 +1035,28 @@ func TestFlushEnrollmentHookOutcome(t *testing.T) {
 		require.NotNil(t, b.enrollmentHookOutcome)
 	})
 
-	t.Run("When the conflict read fails it should return the error", func(t *testing.T) {
+	t.Run("When the conflict has no recovery details it should return the error", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
-		b, mockStatusManager, mockManagement := newBootstrap(ctrl)
+		b, mockStatusManager, _ := newBootstrap(ctrl)
 
-		serverErr := errors.New("server unavailable")
 		mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, client.ErrEnrollmentHookTransitionConflict).Times(3)
-		mockManagement.EXPECT().GetDeviceStatus(gomock.Any(), "test-device").Return(nil, 500, serverErr).Times(3)
 
 		err := b.flushEnrollmentHookOutcome(context.Background())
-		require.ErrorIs(t, err, serverErr)
+		require.ErrorContains(t, err, "recovery details missing")
 		require.NotNil(t, b.enrollmentHookOutcome)
 	})
 
 	t.Run("When the conflict remains NotifyPending it should keep the outcome", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
-		b, mockStatusManager, mockManagement := newBootstrap(ctrl)
+		b, mockStatusManager, _ := newBootstrap(ctrl)
 		b.waitEnrollmentHooksReadyFn = func(context.Context) (*enrollmentHooksState, error) {
 			t.Fatal("conflict retry must not start a nested enrollment watch")
 			return nil, nil
 		}
 
-		mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, client.ErrEnrollmentHookTransitionConflict).Times(3)
-		mockManagement.EXPECT().GetDeviceStatus(gomock.Any(), "test-device").
-			Return(deviceWithCondition(v1beta1.ConditionStatusFalse, v1beta1.EnrollmentHooksReasonNotifyPending), 200, nil).Times(3)
+		mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, hookConflict(v1beta1.ConditionStatusFalse, v1beta1.EnrollmentHooksReasonNotifyPending)).Times(3)
 
 		err := b.flushEnrollmentHookOutcome(context.Background())
 		require.Error(t, err)
@@ -1071,11 +1066,12 @@ func TestFlushEnrollmentHookOutcome(t *testing.T) {
 	t.Run("When the conflict state has no enrollment condition it should keep the outcome", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
-		b, mockStatusManager, mockManagement := newBootstrap(ctrl)
+		b, mockStatusManager, _ := newBootstrap(ctrl)
 
-		mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, client.ErrEnrollmentHookTransitionConflict)
-		mockManagement.EXPECT().GetDeviceStatus(gomock.Any(), "test-device").
-			Return(&v1beta1.Device{Status: &v1beta1.DeviceStatus{}}, 200, nil)
+		mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, &client.StatusWriteError{
+			Err:     client.ErrEnrollmentHookTransitionConflict,
+			Details: &v1beta1.StatusDetails{},
+		})
 
 		err := b.flushEnrollmentHookOutcome(context.Background())
 		require.ErrorContains(t, err, "condition is absent")
@@ -1085,11 +1081,9 @@ func TestFlushEnrollmentHookOutcome(t *testing.T) {
 	t.Run("When the conflict state is unrecognized it should keep the outcome", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()
-		b, mockStatusManager, mockManagement := newBootstrap(ctrl)
+		b, mockStatusManager, _ := newBootstrap(ctrl)
 
-		mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, client.ErrEnrollmentHookTransitionConflict)
-		mockManagement.EXPECT().GetDeviceStatus(gomock.Any(), "test-device").
-			Return(deviceWithCondition(v1beta1.ConditionStatusTrue, "FutureState"), 200, nil)
+		mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, hookConflict(v1beta1.ConditionStatusTrue, "FutureState"))
 
 		err := b.flushEnrollmentHookOutcome(context.Background())
 		require.ErrorContains(t, err, "after a transition conflict")

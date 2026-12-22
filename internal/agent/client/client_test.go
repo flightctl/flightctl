@@ -215,72 +215,6 @@ func TestManagementClient_GetRenderedDeviceReturnsConsoleOnly202(t *testing.T) {
 	require.Equal("true", (*device.Metadata.Annotations)[api.DeviceAnnotationRenderedConsoleOnly])
 }
 
-func TestGetDeviceStatusContractMapping(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		code    int
-		body    string
-		wantErr error
-	}{
-		{
-			name: "When the status read succeeds it should return the device",
-			code: http.StatusOK,
-			body: `{"apiVersion":"v1beta1","kind":"Device","metadata":{"name":"device"},"status":{"agentStatusVersion":7}}`,
-		},
-		{
-			name: "When the status read is not routed it should return a generic error",
-			code: http.StatusNotFound,
-			body: `{"code":404,"reason":"NotFound"}`,
-		},
-		{
-			name: "When the status read is not allowed it should return a generic error",
-			code: http.StatusMethodNotAllowed,
-			body: `{}`,
-		},
-		{
-			name:    "When the stored version is newer it should report a stale status version",
-			code:    http.StatusConflict,
-			body:    `{"code":409,"reason":"StaleStatusVersion"}`,
-			wantErr: ErrStaleStatusVersion,
-		},
-		{
-			name: "When the status read fails it should return a generic error",
-			code: http.StatusInternalServerError,
-			body: `{"code":500,"reason":"InternalServerError"}`,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(tc.code)
-				_, err := w.Write([]byte(tc.body))
-				require.NoError(t, err)
-			}))
-			defer server.Close()
-			config := &baseclient.Config{Service: baseclient.Service{Server: server.URL}}
-			httpClient, err := NewFromConfig(config, log.NewPrefixLogger("test"))
-			require.NoError(t, err)
-			device, statusCode, err := NewManagement(httpClient, nil).GetDeviceStatus(context.Background(), "device")
-			require.Equal(t, tc.code, statusCode)
-			if tc.wantErr != nil {
-				require.ErrorIs(t, err, tc.wantErr)
-				require.Nil(t, device)
-				return
-			}
-			if tc.code == http.StatusOK {
-				require.NoError(t, err)
-				require.NotNil(t, device)
-				require.Equal(t, "device", *device.Metadata.Name)
-				require.NotNil(t, device.Status)
-				require.Equal(t, int64(7), *device.Status.AgentStatusVersion)
-				return
-			}
-			require.Error(t, err)
-			require.NotErrorIs(t, err, ErrStaleStatusVersion)
-		})
-	}
-}
-
 func TestUpdateDeviceStatusRecognizesStatusRejections(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -312,6 +246,60 @@ func TestUpdateDeviceStatusRecognizesStatusRejections(t *testing.T) {
 			}
 			require.NotErrorIs(t, err, ErrStaleStatusVersion)
 			require.NotErrorIs(t, err, ErrEnrollmentHookTransitionConflict)
+		})
+	}
+}
+
+func TestUpdateDeviceStatusReturnsRecoveryDetails(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		code   int
+		body   string
+		assert func(*testing.T, *StatusWriteError)
+	}{
+		{
+			name: "When the version is stale it should return the accepted version",
+			code: http.StatusConflict,
+			body: `{"code":409,"reason":"StaleStatusVersion","details":{"agentStatusVersion":42}}`,
+			assert: func(t *testing.T, err *StatusWriteError) {
+				require.Equal(t, int64(42), *err.Details.AgentStatusVersion)
+			},
+		},
+		{
+			name: "When the hook transition conflicts it should return the stored condition",
+			code: http.StatusConflict,
+			body: `{"code":409,"reason":"EnrollmentHookTransitionConflict","details":{"enrollmentHooksCondition":{"type":"EnrollmentHooks","status":"False","reason":"NotifyPending","message":"pending","lastTransitionTime":"2026-01-01T00:00:00Z"}}}`,
+			assert: func(t *testing.T, err *StatusWriteError) {
+				require.Equal(t, api.EnrollmentHooksReasonNotifyPending, err.Details.EnrollmentHooksCondition.Reason)
+			},
+		},
+		{
+			name: "When the firmware attempt is missing it should return the stored firmware",
+			code: http.StatusBadRequest,
+			body: `{"code":400,"reason":"FirmwareAttemptMissing","details":{"firmware":{"bootID":"boot","observedAt":"2026-01-01T00:00:00Z","components":[],"attempt":{"phase":"Staging"}}}}`,
+			assert: func(t *testing.T, err *StatusWriteError) {
+				require.Equal(t, "boot", err.Details.Firmware.BootID)
+				require.Equal(t, api.FirmwareAttemptPhaseStaging, err.Details.Firmware.Attempt.Phase)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.code)
+				_, err := w.Write([]byte(tc.body))
+				require.NoError(t, err)
+			}))
+			defer server.Close()
+			config := &baseclient.Config{Service: baseclient.Service{Server: server.URL}}
+			httpClient, err := NewFromConfig(config, log.NewPrefixLogger("test"))
+			require.NoError(t, err)
+			err = NewManagement(httpClient, nil).UpdateDeviceStatus(context.Background(), "device", api.Device{})
+			require.Error(t, err)
+			var writeErr *StatusWriteError
+			require.ErrorAs(t, err, &writeErr)
+			require.NotNil(t, writeErr.Details)
+			tc.assert(t, writeErr)
 		})
 	}
 }

@@ -32,6 +32,7 @@ func (c *commonConverter) StatusFromDomain(s domain.Status) apiv1beta1.Status {
 		ApiVersion: apiversioning.QualifiedV1Beta1,
 		Kind:       apiv1beta1.StatusKind,
 		Code:       s.Code,
+		Details:    s.Details,
 		Message:    s.Message,
 		Reason:     s.Reason,
 		Status:     s.Status,

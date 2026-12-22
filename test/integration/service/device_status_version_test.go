@@ -184,15 +184,6 @@ func (h *statusVersionHarness) send(target *httptest.Server, method, path string
 	return resp.StatusCode, string(response)
 }
 
-func (h *statusVersionHarness) getStatus(target *httptest.Server) *api.Device {
-	code, body := h.send(target, http.MethodGet, "/devices/"+statusVersionDevice+"/status", nil)
-	Expect(code).To(Equal(http.StatusOK), body)
-	var device api.Device
-	Expect(json.Unmarshal([]byte(body), &device)).To(Succeed())
-	Expect(device.Status).ToNot(BeNil())
-	return &device
-}
-
 func (h *statusVersionHarness) statusDocument(version *int64, extra map[string]any) map[string]any {
 	status := api.NewDeviceStatus()
 	status.Os.Image = "quay.io/example/os:reported"
@@ -283,34 +274,6 @@ var _ = Describe("Device status version contract", func() {
 		h.teardown()
 	})
 
-	Context("agent status read", func() {
-		It("When the agent reads its status it should return the merged status and the version without the spec", func() {
-			h.seed(seededStatus(100, api.Condition{
-				Type:               domain.ConditionTypeDeviceSpecValid,
-				Status:             domain.ConditionStatusTrue,
-				Reason:             "Valid",
-				LastTransitionTime: time.Now().UTC(),
-			}))
-
-			device := h.getStatus(h.agent)
-			Expect(device.Spec).To(BeNil())
-			Expect(device.Metadata.Labels).To(BeNil())
-			Expect(device.Metadata.Annotations).To(BeNil())
-			Expect(device.Status.AgentStatusVersion).To(Equal(lo.ToPtr(int64(100))))
-			Expect(device.Status.Conditions).To(ContainElement(HaveField("Type", domain.ConditionTypeDeviceSpecValid)))
-		})
-
-		It("When another device reads the status it should be unauthorized", func() {
-			h.seed(seededStatus(100))
-			otherServer := h.newAgentServer("staer-site-18")
-			DeferCleanup(otherServer.Close)
-
-			code, body := h.send(otherServer, http.MethodGet, "/devices/"+statusVersionDevice+"/status", nil)
-			Expect(code).To(Equal(http.StatusUnauthorized), body)
-			Expect(body).ToNot(ContainSubstring(`"agentStatusVersion"`))
-		})
-	})
-
 	Context("versioned full status writes", func() {
 		It("When the agent writes a higher version it should store the status", func() {
 			h.seed(seededStatus(100))
@@ -320,7 +283,7 @@ var _ = Describe("Device status version contract", func() {
 			})
 			Expect(code).To(Equal(http.StatusOK), body)
 
-			device := h.getStatus(h.agent)
+			device := h.stored()
 			Expect(device.Status.AgentStatusVersion).To(Equal(lo.ToPtr(int64(101))))
 			Expect(device.Status.Applications).To(HaveLen(1))
 			Expect(device.Status.Applications[0].Name).To(Equal("new-app"))
@@ -334,10 +297,13 @@ var _ = Describe("Device status version contract", func() {
 					"applications": []map[string]any{applicationStatus("rejected-app")},
 				})
 				Expect(code).To(Equal(http.StatusConflict), "version %d: %s", version, body)
-				Expect(decodeStatus(body).Reason).To(Equal(domain.StatusReasonStaleStatusVersion))
+				status := decodeStatus(body)
+				Expect(status.Reason).To(Equal(domain.StatusReasonStaleStatusVersion))
+				Expect(status.Details).ToNot(BeNil())
+				Expect(status.Details.AgentStatusVersion).To(Equal(lo.ToPtr(int64(101))))
 			}
 
-			device := h.getStatus(h.agent)
+			device := h.stored()
 			Expect(device.Status.AgentStatusVersion).To(Equal(lo.ToPtr(int64(101))))
 			Expect(device.Status.Applications).To(BeEmpty())
 		})
@@ -351,7 +317,7 @@ var _ = Describe("Device status version contract", func() {
 			})
 			Expect(code).To(Equal(http.StatusOK), body)
 
-			device := h.getStatus(h.agent)
+			device := h.stored()
 			Expect(device.Status.AgentStatusVersion).To(Equal(lo.ToPtr(int64(101))))
 			Expect(device.Status.Os.Image).To(Equal("quay.io/example/os:after-metadata"))
 		})
@@ -364,7 +330,7 @@ var _ = Describe("Device status version contract", func() {
 			})
 			Expect(code).To(Equal(http.StatusOK), body)
 
-			device := h.getStatus(h.agent)
+			device := h.stored()
 			Expect(device.Status.AgentStatusVersion).To(Equal(lo.ToPtr(int64(400))))
 			Expect(device.Status.Applications).To(HaveLen(1))
 		})
@@ -386,7 +352,7 @@ var _ = Describe("Device status version contract", func() {
 				})
 				Expect(code).To(Equal(http.StatusOK), body)
 
-				device := h.getStatus(h.agent)
+				device := h.stored()
 				condition := hookCondition(device.Status)
 				Expect(condition).ToNot(BeNil())
 				Expect(condition.Status).To(Equal(domain.ConditionStatusTrue))
@@ -410,7 +376,7 @@ var _ = Describe("Device status version contract", func() {
 			})
 			Expect(code).To(Equal(http.StatusOK), body)
 
-			device := h.getStatus(h.agent)
+			device := h.stored()
 			condition := hookCondition(device.Status)
 			Expect(condition.Status).To(Equal(domain.ConditionStatusFalse))
 			Expect(condition.Reason).To(Equal(domain.EnrollmentHooksReasonFailed))
@@ -425,11 +391,11 @@ var _ = Describe("Device status version contract", func() {
 
 			code, body := h.putStatus(lo.ToPtr(int64(201)), map[string]any{"enrollmentHooks": outcome})
 			Expect(code).To(Equal(http.StatusOK), body)
-			applied := hookCondition(h.getStatus(h.agent).Status).LastTransitionTime
+			applied := hookCondition(h.stored().Status).LastTransitionTime
 
 			code, body = h.putStatus(lo.ToPtr(int64(202)), map[string]any{"enrollmentHooks": outcome})
 			Expect(code).To(Equal(http.StatusOK), body)
-			device := h.getStatus(h.agent)
+			device := h.stored()
 			Expect(hookCondition(device.Status).LastTransitionTime).To(BeTemporally("==", applied))
 			Expect(device.Status.AgentStatusVersion).To(Equal(lo.ToPtr(int64(202))))
 		})
@@ -446,9 +412,13 @@ var _ = Describe("Device status version contract", func() {
 				"enrollmentHooks": map[string]any{"outcome": hookOutcomeBody(api.EnrollmentHookOutcomeStatusSucceeded, transitionTime)},
 			})
 			Expect(code).To(Equal(http.StatusConflict), body)
-			Expect(decodeStatus(body).Reason).To(Equal(domain.StatusReasonEnrollmentHookTransitionConflict))
+			status := decodeStatus(body)
+			Expect(status.Reason).To(Equal(domain.StatusReasonEnrollmentHookTransitionConflict))
+			Expect(status.Details).ToNot(BeNil())
+			Expect(status.Details.EnrollmentHooksCondition).ToNot(BeNil())
+			Expect(status.Details.EnrollmentHooksCondition.Reason).To(Equal(domain.EnrollmentHooksReasonNotifyPending))
 
-			device := h.getStatus(h.agent)
+			device := h.stored()
 			Expect(hookCondition(device.Status).Reason).To(Equal(domain.EnrollmentHooksReasonNotifyPending))
 			Expect(device.Status.EnrollmentHooks).To(BeNil())
 		})
@@ -468,9 +438,13 @@ var _ = Describe("Device status version contract", func() {
 				"enrollmentHooks": map[string]any{"outcome": hookOutcomeBody(api.EnrollmentHookOutcomeStatusFailed, time.Now().UTC())},
 			})
 			Expect(code).To(Equal(http.StatusConflict), body)
-			Expect(decodeStatus(body).Reason).To(Equal(domain.StatusReasonEnrollmentHookTransitionConflict))
+			conflictStatus := decodeStatus(body)
+			Expect(conflictStatus.Reason).To(Equal(domain.StatusReasonEnrollmentHookTransitionConflict))
+			Expect(conflictStatus.Details).ToNot(BeNil())
+			Expect(conflictStatus.Details.EnrollmentHooksCondition).ToNot(BeNil())
+			Expect(conflictStatus.Details.EnrollmentHooksCondition.Reason).To(Equal(domain.EnrollmentHooksReasonManualOverride))
 
-			device := h.getStatus(h.agent)
+			device := h.stored()
 			Expect(hookCondition(device.Status).Status).To(Equal(domain.ConditionStatusTrue))
 			Expect(hookCondition(device.Status).Reason).To(Equal(domain.EnrollmentHooksReasonManualOverride))
 		})
@@ -492,7 +466,7 @@ var _ = Describe("Device status version contract", func() {
 			})
 			Expect(code).To(Equal(http.StatusOK), body)
 
-			device := h.getStatus(h.agent)
+			device := h.stored()
 			Expect(hookCondition(device.Status).Reason).To(Equal(domain.EnrollmentHooksReasonManualOverride))
 			Expect(device.Status.EnrollmentHooks.Outcome.Status).To(Equal(api.EnrollmentHookOutcomeStatusFailed))
 			Expect(device.Status.AgentStatusVersion).To(Equal(lo.ToPtr(int64(202))))
@@ -517,7 +491,7 @@ var _ = Describe("Device status version contract", func() {
 			})
 			Expect(code).To(Equal(http.StatusOK), body)
 
-			device := h.getStatus(h.agent)
+			device := h.stored()
 			condition := hookConditionFor(device.Status, domain.ConditionTypeDeviceSpecValid)
 			Expect(condition).ToNot(BeNil())
 			Expect(condition.Status).To(Equal(domain.ConditionStatusTrue))
@@ -548,7 +522,7 @@ var _ = Describe("Device status version contract", func() {
 			})
 			Expect(code).To(Equal(http.StatusOK), body)
 
-			device := h.getStatus(h.agent)
+			device := h.stored()
 			Expect(hookConditionFor(device.Status, domain.ConditionTypeDeviceSpecValid)).ToNot(BeNil())
 			Expect(hookConditionFor(device.Status, domain.ConditionTypeDeviceLabelsSynced)).ToNot(BeNil())
 			Expect(device.Status.Os.Image).To(Equal("quay.io/example/os:agent-owned"))
@@ -574,7 +548,7 @@ var _ = Describe("Device status version contract", func() {
 			})
 			Expect(code).To(Equal(http.StatusOK), body)
 
-			device := h.getStatus(h.agent)
+			device := h.stored()
 			Expect(device.Status.AgentStatusVersion).To(Equal(lo.ToPtr(int64(301))))
 			Expect(device.Status.Firmware).ToNot(BeNil())
 			Expect(device.Status.Firmware.BootID).To(Equal("boot-2"))
@@ -595,7 +569,7 @@ var _ = Describe("Device status version contract", func() {
 			Expect(code).To(Equal(http.StatusConflict), body)
 			Expect(decodeStatus(body).Reason).To(Equal(domain.StatusReasonStaleStatusVersion))
 
-			device := h.getStatus(h.agent)
+			device := h.stored()
 			Expect(device.Status.AgentStatusVersion).To(Equal(lo.ToPtr(int64(300))))
 			Expect(device.Status.Firmware.BootID).To(Equal("boot-1"))
 		})
@@ -615,7 +589,7 @@ var _ = Describe("Device status version contract", func() {
 			Expect(code).To(Equal(http.StatusConflict), body)
 			Expect(decodeStatus(body).Reason).To(Equal(domain.StatusReasonStaleStatusVersion))
 
-			device := h.getStatus(h.agent)
+			device := h.stored()
 			Expect(device.Status.AgentStatusVersion).To(Equal(lo.ToPtr(int64(8589934593))))
 			Expect(device.Status.Firmware.BootID).To(Equal("boot-2"))
 		})
@@ -653,7 +627,7 @@ var _ = Describe("Device status version contract", func() {
 			})
 			Expect(code).To(Equal(http.StatusOK), body)
 
-			device := h.getStatus(h.agent)
+			device := h.stored()
 			condition := hookCondition(device.Status)
 			Expect(condition.Status).To(Equal(domain.ConditionStatusTrue))
 			Expect(condition.Reason).To(Equal(domain.EnrollmentHooksReasonSucceeded))
@@ -673,7 +647,7 @@ var _ = Describe("Device status version contract", func() {
 			})
 			Expect(code).To(Equal(http.StatusOK), body)
 
-			device := h.getStatus(h.agent)
+			device := h.stored()
 			condition := hookCondition(device.Status)
 			Expect(condition.Status).To(Equal(domain.ConditionStatusFalse))
 			Expect(condition.Reason).To(Equal(domain.EnrollmentHooksReasonFailed))
@@ -690,7 +664,7 @@ var _ = Describe("Device status version contract", func() {
 			Expect(code).To(Equal(http.StatusBadRequest), body)
 			Expect(body).To(ContainSubstring("EnrollmentHooks condition cannot be modified via status patch"))
 
-			device := h.getStatus(h.agent)
+			device := h.stored()
 			Expect(hookCondition(device.Status).Reason).To(Equal(domain.EnrollmentHooksReasonPending))
 		})
 	})

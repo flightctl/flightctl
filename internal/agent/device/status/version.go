@@ -1,7 +1,6 @@
 package status
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -33,6 +32,7 @@ type VersionState struct {
 	legacyPath string
 	loaded     bool
 	boundary   int64
+	observed   int64
 	reserved   bool
 	wiped      bool
 }
@@ -48,9 +48,9 @@ func NewVersionState(rw fileio.ReadWriter, dataDir string) *VersionState {
 }
 
 // Next returns the next status version to send. Before the first value, and
-// when the current range is exhausted or pending, it reads the stored version
-// and reserves a new range above both boundaries.
-func (s *VersionState) Next(ctx context.Context, storedVersion func(context.Context) (int64, error)) (int64, error) {
+// when the current range is exhausted or pending, it reserves a new range
+// above the local boundary and the last version the server reported.
+func (s *VersionState) Next() (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -61,7 +61,7 @@ func (s *VersionState) Next(ctx context.Context, storedVersion func(context.Cont
 		return 0, err
 	}
 	if !s.reserved || s.boundary <= 0 || s.boundary%agentStatusVersionRange == agentStatusVersionRange-1 {
-		if err := s.reserve(ctx, storedVersion); err != nil {
+		if err := s.reserve(); err != nil {
 			return 0, err
 		}
 	}
@@ -110,6 +110,17 @@ func (s *VersionState) ForceReserve() {
 	s.reserved = false
 }
 
+// ReserveAbove records the last version the server accepted and forces the
+// next reservation above it. It is used after a stale-version conflict.
+func (s *VersionState) ReserveAbove(stored int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if stored >= 0 && stored <= maxAgentStatusVersion && stored > s.observed {
+		s.observed = stored
+	}
+	s.reserved = false
+}
+
 func (s *VersionState) load() error {
 	if s.loaded {
 		return nil
@@ -144,15 +155,8 @@ func (s *VersionState) load() error {
 	return nil
 }
 
-func (s *VersionState) reserve(ctx context.Context, storedVersion func(context.Context) (int64, error)) error {
-	stored, err := storedVersion(ctx)
-	if err != nil {
-		return err
-	}
-	if stored < 0 || stored > maxAgentStatusVersion {
-		return fmt.Errorf("invalid stored agent status version")
-	}
-	base := stored
+func (s *VersionState) reserve() error {
+	base := s.observed
 	local := s.boundary
 	if local < 0 {
 		local = -local
@@ -169,6 +173,7 @@ func (s *VersionState) reserve(ctx context.Context, storedVersion func(context.C
 	}
 	s.boundary = watermark
 	s.reserved = true
+	s.observed = 0
 	return nil
 }
 

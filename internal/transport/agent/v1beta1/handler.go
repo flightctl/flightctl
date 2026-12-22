@@ -96,39 +96,6 @@ func (s *AgentTransportHandler) GetRenderedDevice(w http.ResponseWriter, r *http
 	s.SetResponse(w, s.converter.Device().FromDomain(body), status)
 }
 
-// (GET /api/v1/devices/{name}/status)
-func (s *AgentTransportHandler) GetDeviceStatus(w http.ResponseWriter, r *http.Request, name string) {
-	ctx := r.Context()
-	fingerprint, auth := s.authenticateStatusDevice(w, r, name)
-	switch auth {
-	case agentIdentityOK:
-	case agentIdentityUnauthorized:
-		observeAgentStatusRead(agentStatusReadResultUnauthorized)
-		return
-	default:
-		observeAgentStatusRead(agentStatusReadResultError)
-		return
-	}
-
-	body, status := s.device.GetDeviceStatus(ctx, transport.OrgIDFromContext(ctx), fingerprint)
-	switch status.Code {
-	case http.StatusOK:
-		observeAgentStatusRead(agentStatusReadResultSuccess)
-	case http.StatusNotFound:
-		observeAgentStatusRead(agentStatusReadResultNotFound)
-	default:
-		observeAgentStatusRead(agentStatusReadResultError)
-	}
-	if body != nil {
-		// The status read must not widen what the agent can see, so the spec
-		// and service-owned metadata stay on the operator API.
-		body.Spec = nil
-		body.Metadata.Labels = nil
-		body.Metadata.Annotations = nil
-	}
-	s.SetResponse(w, s.converter.Device().FromDomain(body), status)
-}
-
 // (PUT /api/v1/devices/{name}/status)
 func (s *AgentTransportHandler) ReplaceDeviceStatus(w http.ResponseWriter, r *http.Request, name string) {
 	ctx := r.Context()

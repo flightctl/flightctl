@@ -127,18 +127,6 @@ func (d *ManagementDelegate) UpdateDeviceStatus(
 	return m.UpdateDeviceStatus(ctx, name, device, rcb...)
 }
 
-func (d *ManagementDelegate) GetDeviceStatus(
-	ctx context.Context,
-	name string,
-	rcb ...agentclient.RequestEditorFn,
-) (*api.Device, int, error) {
-	m, err := d.mgmt()
-	if err != nil {
-		return nil, 0, err
-	}
-	return m.GetDeviceStatus(ctx, name, rcb...)
-}
-
 func (d *ManagementDelegate) GetRenderedDevice(
 	ctx context.Context,
 	name string,

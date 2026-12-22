@@ -4439,6 +4439,9 @@ type Status struct {
 	// Code Suggested HTTP return code for this status, 0 if not set.
 	Code int32 `json:"code"`
 
+	// Details Machine-readable state that lets a client recover from a rejected write without reading the resource again.
+	Details *StatusDetails `json:"details,omitempty"`
+
 	// Kind Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds.
 	Kind string `json:"kind"`
 
@@ -4450,6 +4453,18 @@ type Status struct {
 
 	// Status Status of the operation. One of: "Success" or "Failure". More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#spec-and-status.
 	Status string `json:"status"`
+}
+
+// StatusDetails Machine-readable state that lets a client recover from a rejected write without reading the resource again.
+type StatusDetails struct {
+	// AgentStatusVersion Last agent status version accepted by the server.
+	AgentStatusVersion *int64 `json:"agentStatusVersion,omitempty"`
+
+	// EnrollmentHooksCondition Condition contains details for one aspect of the current state of this API Resource.
+	EnrollmentHooksCondition *Condition `json:"enrollmentHooksCondition,omitempty"`
+
+	// Firmware FirmwareStatus reports firmware support on the device, the current or most recent firmware attempt and the observed state of each firmware component and overlay.
+	Firmware *FirmwareStatus `json:"firmware,omitempty"`
 }
 
 // SystemInfoSourceStatus Collection status for a single system information source.

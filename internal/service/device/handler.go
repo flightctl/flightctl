@@ -636,7 +636,24 @@ func (h *DeviceServiceHandler) GetDeviceLastSeen(ctx context.Context, orgId uuid
 var errEnrollmentHookTransitionConflict = errors.New("enrollment hook outcome cannot follow the stored condition")
 
 func enrollmentHookConflictStatus() domain.Status {
-	return domain.NewFailureStatus(http.StatusConflict, domain.StatusReasonEnrollmentHookTransitionConflict, errEnrollmentHookTransitionConflict.Error())
+	status := domain.NewFailureStatus(http.StatusConflict, domain.StatusReasonEnrollmentHookTransitionConflict, errEnrollmentHookTransitionConflict.Error())
+	status.Details = &domain.StatusDetails{}
+	return status
+}
+
+func enrollmentHookConflictStatusWithCondition(condition *domain.Condition) domain.Status {
+	status := enrollmentHookConflictStatus()
+	status.Details.EnrollmentHooksCondition = condition
+	return status
+}
+
+func staleStatusVersionStatus(stored *domain.Device) domain.Status {
+	status := domain.NewFailureStatus(http.StatusConflict, domain.StatusReasonStaleStatusVersion, flterrors.ErrStaleStatusVersion.Error())
+	status.Details = &domain.StatusDetails{}
+	if stored != nil && stored.Status != nil {
+		status.Details.AgentStatusVersion = stored.Status.AgentStatusVersion
+	}
+	return status
 }
 
 // validateDeviceStatus validates a status write. A supplied firmware status is
@@ -799,7 +816,8 @@ func terminalEnrollmentHookCondition(condition *domain.Condition) bool {
 // firmwareStatusRejection reports a status write that would erase an
 // outstanding firmware attempt.
 type firmwareStatusRejection struct {
-	err error
+	err    error
+	stored *domain.FirmwareStatus
 }
 
 func (r firmwareStatusRejection) Error() string { return r.err.Error() }
@@ -873,7 +891,7 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	// repeats the comparison against the current row inside the mutation.
 	if staleAgentStatusVersion(&incomingDevice, originalDevice) {
 		observeAgentStatusWrite(agentStatusWriteResultRejected, agentStatusWriteReasonStaleStatusVersion)
-		return nil, domain.NewFailureStatus(http.StatusConflict, domain.StatusReasonStaleStatusVersion, flterrors.ErrStaleStatusVersion.Error())
+		return nil, staleStatusVersionStatus(originalDevice)
 	}
 
 	// Only the Device may change firmware acquisition readiness. An unchanged
@@ -890,7 +908,7 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	incomingOutcome := enrollmentHookOutcome(&incomingDevice)
 	if _, err := applyEnrollmentHookOutcome(originalDevice, incomingOutcome); err != nil {
 		observeAgentStatusWrite(agentStatusWriteResultRejected, agentStatusWriteReasonEnrollmentHookTransitionConflict)
-		return nil, enrollmentHookConflictStatus()
+		return nil, enrollmentHookConflictStatusWithCondition(enrollmentHooksConditionOf(originalDevice))
 	}
 
 	legacyStatusWrite := incomingDevice.Status.AgentStatusVersion == nil
@@ -935,7 +953,7 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 		}
 		status.Firmware = suppliedFirmware
 		if err := firmware.CheckFirmwareAttemptRetained(stored, status.Firmware); err != nil {
-			return nil, firmwareStatusRejection{err: err}
+			return nil, firmwareStatusRejection{err: err, stored: stored}
 		}
 		return &status, nil
 	}
@@ -955,18 +973,19 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	}
 	if errors.Is(err, flterrors.ErrStaleStatusVersion) {
 		observeAgentStatusWrite(agentStatusWriteResultRejected, agentStatusWriteReasonStaleStatusVersion)
-		return nil, domain.NewFailureStatus(http.StatusConflict, domain.StatusReasonStaleStatusVersion, err.Error())
+		return nil, staleStatusVersionStatus(before)
 	}
 	h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
 	if errors.Is(err, errEnrollmentHookTransitionConflict) {
 		observeAgentStatusWrite(agentStatusWriteResultRejected, agentStatusWriteReasonEnrollmentHookTransitionConflict)
-		return nil, enrollmentHookConflictStatus()
+		return nil, enrollmentHookConflictStatusWithCondition(enrollmentHooksConditionOf(before))
 	}
 	var rejection firmwareStatusRejection
 	if errors.As(err, &rejection) {
 		response := domain.StatusBadRequest(rejection.Error())
 		if suppliedFirmware != nil && suppliedFirmware.Attempt == nil {
 			response.Reason = domain.StatusReasonFirmwareAttemptMissing
+			response.Details = &domain.StatusDetails{Firmware: rejection.stored}
 		}
 		return nil, response
 	}

@@ -326,7 +326,11 @@ var _ = Describe("Firmware status writes at the write boundary", func() {
 			_, status := deviceSvc.ReplaceDeviceStatus(ctx, orgId, deviceName, statusWrite(firmwareStatusOf(dropped), "quay.io/example/os:2"), true)
 
 			Expect(status.Code).To(Equal(int32(http.StatusBadRequest)))
+			Expect(status.Reason).To(Equal(api.StatusReasonFirmwareAttemptMissing))
 			Expect(status.Message).To(Equal(attemptErasureMessage))
+			Expect(status.Details).ToNot(BeNil())
+			Expect(status.Details.Firmware).ToNot(BeNil())
+			Expect(status.Details.Firmware.Attempt.Id).To(Equal("attempt-1"))
 			after := stored()
 			Expect(after.Status).To(Equal(before.Status))
 			Expect(after.Metadata.ResourceVersion).To(Equal(before.Metadata.ResourceVersion))

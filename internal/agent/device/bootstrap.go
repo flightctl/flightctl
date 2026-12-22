@@ -596,7 +596,7 @@ func (b *Bootstrap) flushEnrollmentHookOutcome(ctx context.Context, updateFuncs 
 			return true, nil
 		case errors.Is(reportErr, client.ErrEnrollmentHookTransitionConflict):
 			var conflictErr error
-			resolution, conflictErr = b.handleEnrollmentHookConflict(ctx)
+			resolution, conflictErr = b.handleEnrollmentHookConflict(reportErr)
 			lastErr = conflictErr
 			if resolution == enrollmentHookStopAndClear {
 				b.statusManager.ClearEnrollmentHookOutcome()
@@ -623,27 +623,24 @@ func (b *Bootstrap) flushEnrollmentHookOutcome(ctx context.Context, updateFuncs 
 	return lastErr
 }
 
-// handleEnrollmentHookConflict reads the stored condition after a 409 and
-// returns the retry, stop-and-clear, or stop-and-preserve decision.
-func (b *Bootstrap) handleEnrollmentHookConflict(ctx context.Context) (enrollmentHookConflictAction, error) {
-	state, err := b.readEnrollmentHooksState(ctx)
+// handleEnrollmentHookConflict reads the stored condition from the conflict
+// response and returns the retry, stop-and-clear, or stop-and-preserve decision.
+func (b *Bootstrap) handleEnrollmentHookConflict(reportErr error) (enrollmentHookConflictAction, error) {
+	state, err := b.enrollmentHooksStateFromConflict(reportErr)
 	if err != nil {
 		return enrollmentHookRetry, err
 	}
 	return b.resolveEnrollmentHookState(state)
 }
 
-// readEnrollmentHooksState reads the EnrollmentHooks condition from the stored
-// device status.
-func (b *Bootstrap) readEnrollmentHooksState(ctx context.Context) (*enrollmentHooksState, error) {
-	device, _, err := b.managementClient.GetDeviceStatus(ctx, b.deviceName)
-	if err != nil {
-		return nil, fmt.Errorf("reading enrollment hooks condition after a transition conflict: %w", err)
+// enrollmentHooksStateFromConflict extracts the EnrollmentHooks condition the
+// server returned with a transition conflict.
+func (b *Bootstrap) enrollmentHooksStateFromConflict(reportErr error) (*enrollmentHooksState, error) {
+	var writeErr *client.StatusWriteError
+	if !errors.As(reportErr, &writeErr) || writeErr.Details == nil {
+		return nil, fmt.Errorf("reading enrollment hooks condition after a transition conflict: recovery details missing")
 	}
-	if device == nil || device.Status == nil {
-		return nil, fmt.Errorf("reading enrollment hooks condition after a transition conflict: missing device status")
-	}
-	condition := v1beta1.FindStatusCondition(device.Status.Conditions, v1beta1.ConditionTypeDeviceEnrollmentHooks)
+	condition := writeErr.Details.EnrollmentHooksCondition
 	if condition == nil {
 		return &enrollmentHooksState{conditionAbsent: true, condIdx: -1}, nil
 	}
