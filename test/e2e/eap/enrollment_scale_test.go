@@ -124,7 +124,7 @@ func scaleCount() int {
 // deviceOwner returns the Device owner reference, or an empty string when the
 // Device has no owner yet.
 func deviceOwner(harness *e2e.Harness, name string) (string, error) {
-	device, err := getDevice(harness, name)
+	device, err := harness.GetDevice(name)
 	if err != nil {
 		return "", err
 	}

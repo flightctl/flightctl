@@ -52,7 +52,7 @@ var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-pol
 		Expect(err).NotTo(HaveOccurred())
 
 		By("verifying the request stays pending while the policy is disabled")
-		enrollmentRequest, err := getEnrollmentRequest(harness, erName)
+		enrollmentRequest, err := harness.WaitForEnrollmentRequestResource(erName, TIMEOUT.String(), POLLING.String())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(enrollmentRequest.Status).NotTo(BeNil())
 		Expect(enrollmentRequest.Status.Certificate).To(BeNil())
@@ -130,9 +130,8 @@ var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-pol
 		_, err = harness.ReplaceEnrollmentApprovalPolicy(policyName, *policy)
 		Expect(err).NotTo(HaveOccurred())
 
-		device, err = getDevice(harness, erName)
+		_, err = harness.WaitForDeviceLabels(erName, expectedLabels, TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(labelsContain(device, expectedLabels)).To(Succeed())
 
 		By("submitting a request that no longer matches")
 		enrollmentClient, err := harness.EnrollmentClientForCredential(configPath)
@@ -161,33 +160,14 @@ var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-pol
 		Expect(err).NotTo(HaveOccurred())
 		Expect(harness.DeleteEnrollmentApprovalPolicy(policyName)).To(Succeed())
 
-		pending, err := getEnrollmentRequest(harness, pendingName)
+		pending, err := harness.WaitForEnrollmentRequestResource(pendingName, TIMEOUT.String(), POLLING.String())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(pending.Status.Certificate).To(BeNil())
 		pendingDeviceResp, err := harness.Client.GetDeviceWithResponse(harness.Context, pendingName)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(pendingDeviceResp.StatusCode()).To(Equal(http.StatusNotFound))
 
-		device, err = getDevice(harness, erName)
+		_, err = harness.WaitForDeviceLabels(erName, expectedLabels, TIMEOUT, POLLING)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(labelsContain(device, expectedLabels)).To(Succeed())
 	})
 })
-
-// labelsContain returns an error unless every expected label is present with
-// the expected value. Server-managed labels are ignored.
-func labelsContain(device *api.Device, expected map[string]string) error {
-	if device == nil || device.Metadata.Labels == nil {
-		return fmt.Errorf("device labels are missing")
-	}
-	for key, value := range expected {
-		actual, found := (*device.Metadata.Labels)[key]
-		if !found {
-			return fmt.Errorf("label %q is missing", key)
-		}
-		if actual != value {
-			return fmt.Errorf("label %q = %q, want %q", key, actual, value)
-		}
-	}
-	return nil
-}

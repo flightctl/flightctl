@@ -1169,11 +1169,7 @@ func (h *Harness) CreateEnrollmentCredential(testID string) (string, string, err
 	if csrName == "" {
 		return "", "", fmt.Errorf("certificate request reported an empty CSR name")
 	}
-	DeferCleanup(func() {
-		if _, err := h.CleanUpResource(testutil.CertificateSigningRequest, csrName); err != nil {
-			GinkgoWriter.Printf("deleting enrollment credential CSR %s: %v\n", csrName, err)
-		}
-	})
+	DeferCleanup(cleanupEnrollmentCSR, h, csrName)
 
 	configStart := strings.Index(out, "enrollment-service:")
 	if configStart < 0 {
@@ -1385,4 +1381,11 @@ func (h *Harness) WaitForDeviceLabels(name string, expected map[string]string, t
 		}
 		return resp.JSON200, true, nil
 	})
+}
+
+// cleanupEnrollmentCSR removes an enrollment credential CSR during cleanup.
+func cleanupEnrollmentCSR(h *Harness, csrName string) {
+	if _, err := h.CleanUpResource(testutil.CertificateSigningRequest, csrName); err != nil {
+		GinkgoWriter.Printf("deleting enrollment credential CSR %s: %v\n", csrName, err)
+	}
 }

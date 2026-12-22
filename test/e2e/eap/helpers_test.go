@@ -118,38 +118,6 @@ func submitEnrollmentRequest(harness *e2e.Harness, enrollmentClient *apiclient.C
 	return enrollmentClient.CreateEnrollmentRequestWithResponse(harness.Context, request)
 }
 
-// getEnrollmentRequest reads an EnrollmentRequest by name.
-func getEnrollmentRequest(harness *e2e.Harness, name string) (*api.EnrollmentRequest, error) {
-	resp, err := harness.Client.GetEnrollmentRequestWithResponse(harness.Context, name)
-	if err != nil {
-		return nil, fmt.Errorf("getting enrollment request %s: %w", name, err)
-	}
-	if resp == nil || resp.JSON200 == nil {
-		status := 0
-		if resp != nil {
-			status = resp.StatusCode()
-		}
-		return nil, fmt.Errorf("getting enrollment request %s returned status %d", name, status)
-	}
-	return resp.JSON200, nil
-}
-
-// getDevice reads a Device by name.
-func getDevice(harness *e2e.Harness, name string) (*api.Device, error) {
-	resp, err := harness.Client.GetDeviceWithResponse(harness.Context, name)
-	if err != nil {
-		return nil, fmt.Errorf("getting device %s: %w", name, err)
-	}
-	if resp == nil || resp.JSON200 == nil {
-		status := 0
-		if resp != nil {
-			status = resp.StatusCode()
-		}
-		return nil, fmt.Errorf("getting device %s returned status %d", name, status)
-	}
-	return resp.JSON200, nil
-}
-
 // deleteFleetIgnoreNotFound removes a fleet during cleanup.
 func deleteFleetIgnoreNotFound(harness *e2e.Harness, name string) {
 	if err := harness.DeleteFleetIgnoreNotFound(name); err != nil {
