@@ -58,6 +58,9 @@ func (f *fakeRepositoryStore) Update(ctx context.Context, orgId uuid.UUID, repos
 	if !exists {
 		return nil, nil, flterrors.ErrResourceNotFound
 	}
+	if repository.Metadata.Annotations == nil {
+		repository.Metadata.Annotations = old.Metadata.Annotations
+	}
 	f.items[name] = repository
 	return repository, old, nil
 }
@@ -238,6 +241,78 @@ func isDeltaStorageTarget(repo *domain.Repository) bool {
 		return false
 	}
 	return *ociSpec.DeltaStorageTarget
+}
+
+func TestInstallationSeedAnnotation(t *testing.T) {
+	const marker = "flightctl.io/installation-seed"
+	const registry = "registry.example.com"
+	const name = "seed"
+	annotations := func(value string) *map[string]string {
+		return &map[string]string{marker: value}
+	}
+	for _, tc := range []struct {
+		name     string
+		verb     string
+		current  *map[string]string
+		incoming *map[string]string
+		patch    domain.PatchRequest
+		want     int32
+	}{
+		{name: "When creating with an origin it should reject the forged marker", verb: "create", incoming: annotations(registry), want: statusBadRequestCode},
+		{name: "When upserting a missing repository it should reject the forged marker", verb: "replace", incoming: annotations(registry), want: statusBadRequestCode},
+		{name: "When replacing an ordinary repository it should reject the forged marker", verb: "replace", current: &map[string]string{}, incoming: annotations(registry), want: statusBadRequestCode},
+		{name: "When replacing with a different origin it should reject the change", verb: "replace", current: annotations(registry), incoming: annotations("other.example.com"), want: statusBadRequestCode},
+		{name: "When replacing with an empty origin it should reject the change", verb: "replace", current: annotations(registry), incoming: annotations(""), want: statusBadRequestCode},
+		{name: "When replacing with the current origin it should accept the edit", verb: "replace", current: annotations(registry), incoming: annotations(registry), want: statusSuccessCode},
+		{name: "When replacing without annotations it should retain the current origin", verb: "replace", current: annotations(registry), want: statusSuccessCode},
+		{name: "When patching origin onto an ordinary repository it should reject the addition", verb: "patch", current: &map[string]string{}, want: statusBadRequestCode,
+			patch: domain.PatchRequest{{Op: "add", Path: "/metadata/annotations", Value: lo.ToPtr[any](*annotations(registry))}}},
+		{name: "When patching the origin value it should reject the change", verb: "patch", current: annotations(registry), want: statusBadRequestCode,
+			patch: domain.PatchRequest{{Op: "replace", Path: "/metadata/annotations/flightctl.io~1installation-seed", Value: lo.ToPtr[any]("other.example.com")}}},
+		{name: "When removing the origin key it should reject the change", verb: "patch", current: annotations(registry), want: statusBadRequestCode,
+			patch: domain.PatchRequest{{Op: "remove", Path: "/metadata/annotations/flightctl.io~1installation-seed"}}},
+		{name: "When removing the annotation map it should reject removal of the origin", verb: "patch", current: annotations(registry), want: statusBadRequestCode,
+			patch: domain.PatchRequest{{Op: "remove", Path: "/metadata/annotations"}}},
+		{name: "When patching labels on a seed it should accept the edit", verb: "patch", current: annotations(registry), want: statusSuccessCode,
+			patch: domain.PatchRequest{{Op: "add", Path: "/metadata/labels", Value: lo.ToPtr[any](map[string]string{"edited": "true"})}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, orgID := context.Background(), uuid.New()
+			h, _, _ := newTestHandler()
+			if tc.current != nil {
+				original := newOciRepository(t, name, registry)
+				original.Metadata.Annotations = tc.current
+				_, status := h.CreateRepository(ctx, orgID, original)
+				require.Equal(t, statusCreatedCode, status.Code)
+			}
+
+			incoming := newOciRepository(t, name, registry)
+			incoming.Metadata.Annotations = tc.incoming
+			incoming.Metadata.Labels = &map[string]string{"edited": "true"}
+			var status domain.Status
+			switch tc.verb {
+			case "create":
+				_, status = CreateRepositoryFromUntrusted(ctx, h, orgID, incoming)
+			case "replace":
+				_, status = ReplaceRepositoryFromUntrusted(ctx, h, orgID, name, incoming)
+			case "patch":
+				_, status = h.PatchRepository(ctx, orgID, name, tc.patch)
+			}
+			require.Equal(t, tc.want, status.Code, "%+v", status)
+			stored, status := h.GetRepository(ctx, orgID, name)
+			if tc.current == nil {
+				require.Equal(t, statusNotFoundCode, status.Code)
+				return
+			}
+			require.Equal(t, statusSuccessCode, status.Code)
+			require.Equal(t, tc.current, stored.Metadata.Annotations)
+			if tc.want == statusSuccessCode {
+				require.Equal(t, incoming.Metadata.Labels, stored.Metadata.Labels)
+			} else {
+				require.Nil(t, stored.Metadata.Labels)
+			}
+		})
+	}
 }
 
 // ── CreateRepository ─────────────────────────────────────────────────────

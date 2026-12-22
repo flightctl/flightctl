@@ -31,6 +31,7 @@ import (
 	"github.com/flightctl/flightctl/internal/service/events"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
 	labelsyncmappingservice "github.com/flightctl/flightctl/internal/service/labelsyncmapping"
+	organizationservice "github.com/flightctl/flightctl/internal/service/organization"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
 	templateversionservice "github.com/flightctl/flightctl/internal/service/templateversion"
 	updatercatalogservice "github.com/flightctl/flightctl/internal/service/updatercatalog"
@@ -47,6 +48,7 @@ import (
 	eventstore "github.com/flightctl/flightctl/internal/store/event"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
 	labelsyncmappingstore "github.com/flightctl/flightctl/internal/store/labelsyncmapping"
+	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
 	repositorystore "github.com/flightctl/flightctl/internal/store/repository"
 	templateversionstore "github.com/flightctl/flightctl/internal/store/templateversion"
 	"github.com/flightctl/flightctl/internal/tasks"
@@ -290,7 +292,7 @@ func (s *Server) Run(ctx context.Context) error {
 
 	enqueueCtx, cancelEnqueue := context.WithCancel(ctx)
 	var enqueueWG sync.WaitGroup
-	enqueueWG.Add(2)
+	enqueueWG.Add(3)
 	go func() { defer enqueueWG.Done(); policyRefresh.Run(enqueueCtx) }()
 
 	go func() {
@@ -317,6 +319,11 @@ func (s *Server) Run(ctx context.Context) error {
 		enqueueWG.Wait()
 		s.queuesProvider.Stop()
 	}()
+
+	orgSvc := organizationservice.WrapWithTracing(organizationservice.NewServiceHandler(organizationstore.NewOrganizationStore(s.db)))
+	tasks.ReconcileInstallationRepositoriesAtStartup(enqueueCtx, s.cfg.RegistryCredentials, s.k8sClient, orgSvc, repositorySvc, s.log)
+	enqueueWG.Done()
+
 	s.queuesProvider.Wait()
 	cancelEnqueue()
 	enqueueWG.Wait()

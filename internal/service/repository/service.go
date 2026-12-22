@@ -8,6 +8,9 @@ import (
 )
 
 type Service interface {
+	// SeedInstallationRegistry creates or refreshes an installation Repository for a registry.
+	// Unchanged or conflicting resources are skipped; returned errors are safe to log.
+	SeedInstallationRegistry(ctx context.Context, orgID uuid.UUID, registry string, auth domain.DockerAuth) error
 	CreateRepository(ctx context.Context, orgId uuid.UUID, repo domain.Repository) (*domain.Repository, domain.Status)
 	ListRepositories(ctx context.Context, orgId uuid.UUID, params domain.ListRepositoriesParams) (*domain.RepositoryList, domain.Status)
 	GetRepository(ctx context.Context, orgId uuid.UUID, name string) (*domain.Repository, domain.Status)

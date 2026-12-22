@@ -17,6 +17,57 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+func TestRepositoryTableSeedOrigin(t *testing.T) {
+	makeRepo := func(name, registry string, seeded bool) api.Repository {
+		repo := api.Repository{Metadata: api.ObjectMeta{Name: &name}}
+		if seeded {
+			repo.Metadata.Annotations = &map[string]string{"flightctl.io/installation-seed": registry}
+		}
+		require.NoError(t, repo.Spec.FromOciRepoSpec(api.OciRepoSpec{Type: api.OciRepoSpecTypeOci, Registry: registry}))
+		return repo
+	}
+	redHat := makeRepo("installation-registry-redhat-io", "registry.redhat.io", true)
+	mirror := makeRepo("installation-registry-mirror", "mirror.example.com:5000", true)
+	ordinary := makeRepo("installation-registry-other", "registry.redhat.io", false)
+	for _, tc := range []struct {
+		name    string
+		options FormatOptions
+		data    any
+		origins []string
+	}{
+		{
+			name:    "When listing repositories it should distinguish only marked rows",
+			data:    &apiclient.ListRepositoriesResponse{JSON200: &api.RepositoryList{Items: []api.Repository{redHat, mirror, ordinary}}},
+			origins: []string{"Installation seed", "Installation seed", NoneString},
+		},
+		{
+			name:    "When getting a marked repository it should show seed origin",
+			options: FormatOptions{Name: *mirror.Metadata.Name},
+			data:    &apiclient.GetRepositoryResponse{JSON200: &mirror},
+			origins: []string{"Installation seed"},
+		},
+		{
+			name:    "When getting an ordinary repository it should leave seed origin unset",
+			options: FormatOptions{Name: *ordinary.Metadata.Name},
+			data:    &apiclient.GetRepositoryResponse{JSON200: &ordinary},
+			origins: []string{NoneString},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var output bytes.Buffer
+			tc.options.Kind = api.RepositoryKind
+			tc.options.Writer = &output
+			require.NoError(t, NewFormatter("").Format(tc.data, tc.options))
+			lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+			require.Len(t, lines, len(tc.origins)+1)
+			require.True(t, strings.HasSuffix(strings.TrimSpace(lines[0]), "ORIGIN"), "header: %s", lines[0])
+			for i, origin := range tc.origins {
+				require.True(t, strings.HasSuffix(strings.TrimSpace(lines[i+1]), "\t"+origin), "row: %s", lines[i+1])
+			}
+		})
+	}
+}
+
 func TestEnrollmentApprovalPolicyTableDispatch(t *testing.T) {
 	policy := api.EnrollmentApprovalPolicy{Metadata: api.ObjectMeta{Name: lo.ToPtr("west")}, Spec: api.EnrollmentApprovalPolicySpec{CertificateName: "credential", ApprovalLimit: lo.ToPtr(int32(10))}, Status: &api.EnrollmentApprovalPolicyStatus{EnrollmentCount: 3}}
 	for _, wide := range []bool{false, true} {

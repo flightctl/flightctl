@@ -422,7 +422,7 @@ func (f *TableFormatter) printEnrollmentHookPoliciesTable(w *tabwriter.Writer, p
 }
 
 func (f *TableFormatter) printRepositoriesTable(w *tabwriter.Writer, repos ...api.Repository) error {
-	f.printHeaderRowLn(w, "NAME", "TYPE", "REPOSITORY URL", "ACCESSIBLE")
+	f.printHeaderRowLn(w, "NAME", "TYPE", "REPOSITORY URL", "ACCESSIBLE", "ORIGIN")
 	for _, r := range repos {
 		accessible := "Unknown"
 		if r.Status != nil {
@@ -437,11 +437,18 @@ func (f *TableFormatter) printRepositoriesTable(w *tabwriter.Writer, repos ...ap
 			repoType = "unknown"
 		}
 
+		origin := NoneString
+		if r.Metadata.Annotations != nil {
+			if _, marked := (*r.Metadata.Annotations)[api.RepositoryAnnotationInstallationSeed]; marked {
+				origin = "Installation seed"
+			}
+		}
 		f.printTableRowLn(w,
 			*r.Metadata.Name,
 			repoType,
 			util.DefaultIfError(r.Spec.GetRepoURL, ""),
 			accessible,
+			origin,
 		)
 	}
 	return nil
