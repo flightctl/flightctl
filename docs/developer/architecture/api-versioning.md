@@ -116,3 +116,20 @@ Request with Flightctl-API-Version header
 1. **Update domain types** - If the new version has breaking changes, update domain types to support both versions
 1. **Register the router** - Wire up the new version router in `internal/api_server/server.go`
 
+
+## Adding a capability field to DeviceSystemInfo
+
+Any new `status.systemInfo` capability field (for example `configResourcesSupported`, `deviceLogsSupported`, `rebootDirectionSupported`) follows a strict server-first rollout, whatever its type:
+
+1. **Deploy the control plane first** - Release a server whose embedded OpenAPI schema recognizes the field, before any agent reports it.
+1. **Then roll out agents** - Updated agents report the field; older agents omit it.
+
+This ordering is not optional. `DeviceSystemInfo` declares `additionalProperties` as string-valued (it carries agent-reported custom collectors as string key/value pairs), and the generated decoder decodes any field it does not know into a Go string. A non-string value for an unknown field (boolean, number, object, or array) fails to decode, so an older control plane rejects the whole status update rather than dropping the field. Unknown string values are accepted silently. The same strict decode applies to the enrollment-request payload, which embeds the device status. The same ordering applies to anything an older embedded schema would reject, such as a new enum member.
+
+When adding a new field:
+
+1. Add the field to `api/core/v1beta1/openapi.yaml` and run `make generate`.
+1. Release/deploy the control plane with the new schema.
+1. Only then report the field from `ApplyAgentCapabilities` in `internal/agent/device/systeminfo/manager.go`.
+
+No per-field caveat is needed in the code or schema; this rule applies to every field and value the server does not yet recognize.

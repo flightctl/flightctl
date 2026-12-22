@@ -37,6 +37,32 @@ func TestDeviceSystemInfoConfigResourcesSupportedJSON(t *testing.T) {
 	}
 }
 
+func TestDeviceSystemInfoDeviceLogsSupportedJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		value *bool
+	}{
+		{"When support is absent it should omit the field", nil},
+		{"When support is false it should preserve false", lo.ToPtr(false)},
+		{"When support is true it should preserve true", lo.ToPtr(true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(DeviceSystemInfo{DeviceLogsSupported: tc.value})
+			require.NoError(t, err)
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal(data, &fields))
+			if tc.value == nil {
+				assert.NotContains(t, fields, "deviceLogsSupported")
+			} else {
+				assert.JSONEq(t, strconv.FormatBool(*tc.value), string(fields["deviceLogsSupported"]))
+			}
+			var decoded DeviceSystemInfo
+			require.NoError(t, json.Unmarshal(data, &decoded))
+			assert.Equal(t, tc.value, decoded.DeviceLogsSupported)
+		})
+	}
+}
+
 func TestDeviceSystemInfoOneTimeWindowsEligibleJSON(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

@@ -8587,7 +8587,10 @@ components:
         - operatingSystem
         - agentVersion
       type: object
-      description: System information collected from the device.
+      description: >-
+        System information collected from the device. Capability fields require a
+        server-first rollout: a server that does not recognize a field rejects the
+        status update.
       properties:
         architecture:
           type: string
@@ -8618,14 +8621,18 @@ components:
             Whether the agent supports registry configuration resources.
             Only true permits generated registry configuration resources.
             Omitted when the agent does not report support.
+        deviceLogsSupported:
+          type: boolean
+          description: >-
+            Whether the agent supports retrieving device logs through the
+            device logs API. Omitted when the agent does not report support.
         rebootDirectionSupported:
           type: boolean
           description: >-
             Whether the agent distinguishes a forward update reboot from a
             rollback reboot in the Updating condition reason. Only true
             confirms that Reason=Rebooting is a forward update; older agents
-            omit the field. Deploy servers that recognize this field before
-            deploying agents that report it.
+            omit the field.
         oneTimeWindowsEligible:
           type: boolean
           description: >-
