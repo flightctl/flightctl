@@ -92,7 +92,9 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		Expect(err).NotTo(HaveOccurred(), out)
 		Eventually(deleteEnrollmentRequestResource, TIMEOUT, POLLING).WithArguments(harness, deviceName).Should(Succeed())
 	})
+})
 
+var _ = Describe("Enrollment request manual decision edge cases", Label("client"), func() {
 	It("keeps rejection isolated and preserves it across report and policy changes", func() {
 		harness := e2e.GetWorkerHarness()
 		testID := harness.GetTestIDFromContext()

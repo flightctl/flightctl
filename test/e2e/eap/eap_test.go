@@ -12,7 +12,7 @@ import (
 )
 
 var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-policy"), func() {
-	It("enrolls a simulator device through an opt-in policy and preserves committed labels and provenance", Label("sanity"), func() {
+	It("enrolls a simulator device through an opt-in policy and preserves committed labels and provenance", func() {
 		harness := e2e.GetWorkerHarness()
 		testID := harness.GetTestIDFromContext()
 		policyName := fmt.Sprintf("eap-%s", testID)
