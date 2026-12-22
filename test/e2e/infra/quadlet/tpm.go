@@ -157,6 +157,8 @@ func (p *TPMProvider) readServiceConfig() (map[string]any, error) {
 	return configMap, nil
 }
 
+// writeServiceConfig persists the standalone service-config.yaml so the
+// change survives the per-service re-render performed on restart.
 func (p *TPMProvider) writeServiceConfig(configMap map[string]any) error {
 	updatedYAML, err := yaml.Marshal(configMap)
 	if err != nil {

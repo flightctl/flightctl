@@ -5,24 +5,25 @@ import (
 	"net/http"
 	"os"
 	"strconv"
-	"time"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/test/harness/e2e"
+	testutil "github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
 const (
 	defaultScaleCount = 10
-	scaleTimeout      = 10 * time.Minute
+	scaleCountEnvVar  = "E2E_EAP_SCALE_COUNT"
 )
 
 var _ = Describe("Enrollment auto-approval policy at scale", Label("eap", "slow", "enrollment-policy"), func() {
 	It("onboards simulated devices without individual approval and blocks beyond the policy limit", func() {
 		harness := e2e.GetWorkerHarness()
 		testID := harness.GetTestIDFromContext()
-		count := scaleCount()
+		count, err := scaleCount()
+		Expect(err).NotTo(HaveOccurred())
 
 		By("creating a per-test enrollment credential")
 		credentialName, configPath, err := harness.CreateEnrollmentCredential(testID)
@@ -52,24 +53,24 @@ var _ = Describe("Enrollment auto-approval policy at scale", Label("eap", "slow"
 
 		By("waiting for every simulated request to be approved by the policy")
 		for i := 0; i < count; i++ {
-			name, err := harness.WaitForSimulatorEnrollmentRequest(testID, e2e.DeviceSimulatorAgentAlias(i), scaleTimeout, POLLING)
+			name, err := harness.WaitForSimulatorEnrollmentRequest(testID, e2e.DeviceSimulatorAgentAlias(i), testutil.LONG_TIMEOUT, testutil.POLLING)
 			Expect(err).NotTo(HaveOccurred())
 			_, err = harness.WaitForEnrollmentRequestCondition(
 				name,
 				api.ConditionTypeEnrollmentRequestApproved,
 				api.ConditionStatusTrue,
 				reasonAutomaticallyApproved,
-				scaleTimeout,
-				POLLING,
+				testutil.LONG_TIMEOUT,
+				testutil.POLLING,
 			)
 			Expect(err).NotTo(HaveOccurred())
-			Eventually(harness.GetDeviceWithStatusSummary, scaleTimeout, POLLING).WithArguments(name).Should(Equal(api.DeviceSummaryStatusOnline))
-			_, err = harness.WaitForDeviceLabels(name, map[string]string{"scale": "eap"}, scaleTimeout, POLLING)
+			Eventually(harness.GetDeviceWithStatusSummary, testutil.LONG_TIMEOUT, testutil.POLLING).WithArguments(name).Should(Equal(api.DeviceSummaryStatusOnline))
+			_, err = harness.WaitForDeviceLabels(name, map[string]string{"scale": "eap"}, testutil.LONG_TIMEOUT, testutil.POLLING)
 			Expect(err).NotTo(HaveOccurred())
-			Eventually(deviceOwner, scaleTimeout, POLLING).WithArguments(harness, name).Should(ContainSubstring(fleetName))
+			Eventually(deviceOwner, testutil.LONG_TIMEOUT, testutil.POLLING).WithArguments(harness, name).Should(ContainSubstring(fleetName))
 		}
 
-		policy, err := harness.WaitForEnrollmentApprovalPolicyCount(policyName, int64(count), scaleTimeout, POLLING)
+		policy, err := harness.WaitForEnrollmentApprovalPolicyCount(policyName, int64(count), testutil.LONG_TIMEOUT, testutil.POLLING)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(policy.Status.EnrollmentCount).To(Equal(int64(count)))
 
@@ -81,15 +82,15 @@ var _ = Describe("Enrollment auto-approval policy at scale", Label("eap", "slow"
 		Expect(err).NotTo(HaveOccurred())
 		simulators = append(simulators, extraSimulator)
 
-		extraName, err := harness.WaitForSimulatorEnrollmentRequest(testID, e2e.DeviceSimulatorAgentAlias(count), scaleTimeout, POLLING)
+		extraName, err := harness.WaitForSimulatorEnrollmentRequest(testID, e2e.DeviceSimulatorAgentAlias(count), testutil.LONG_TIMEOUT, testutil.POLLING)
 		Expect(err).NotTo(HaveOccurred())
 		extra, err := harness.WaitForEnrollmentRequestCondition(
 			extraName,
 			api.ConditionTypeEnrollmentRequestAutoApprovalPending,
 			api.ConditionStatusTrue,
 			reasonPolicyApprovalLimitReached,
-			scaleTimeout,
-			POLLING,
+			testutil.LONG_TIMEOUT,
+			testutil.POLLING,
 		)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(extra.Status.Certificate).To(BeNil())
@@ -108,17 +109,17 @@ var _ = Describe("Enrollment auto-approval policy at scale", Label("eap", "slow"
 })
 
 // scaleCount returns the configured simulator count, defaulting to a small
-// CI-safe value when the environment variable is absent or invalid.
-func scaleCount() int {
-	value := os.Getenv("E2E_EAP_SCALE_COUNT")
+// CI-safe value when the environment variable is absent.
+func scaleCount() (int, error) {
+	value := os.Getenv(scaleCountEnvVar)
 	if value == "" {
-		return defaultScaleCount
+		return defaultScaleCount, nil
 	}
 	count, err := strconv.Atoi(value)
 	if err != nil || count < 1 {
-		return defaultScaleCount
+		return 0, fmt.Errorf("%s must be a positive integer, got %q", scaleCountEnvVar, value)
 	}
-	return count
+	return count, nil
 }
 
 // deviceOwner returns the Device owner reference, or an empty string when the

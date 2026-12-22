@@ -36,7 +36,6 @@ var _ = Describe("TPM Device Authentication", func() {
 
 	AfterEach(func() {
 		harness = e2e.GetWorkerHarness()
-		suiteCtx := e2e.GetWorkerContext()
 
 		harness.PrintAgentLogsIfFailed()
 		harness.CaptureDeploymentLogsIfFailed()
@@ -47,9 +46,8 @@ var _ = Describe("TPM Device Authentication", func() {
 			}
 		}
 
-		ctx = util.StartSpecTracerForGinkgo(suiteCtx)
-		harness.SetTestContext(ctx)
-
+		// Keep the spec's original test context so cleanup deletes the
+		// resources created by this spec.
 		err := harness.CleanUpAllTestResources()
 		Expect(err).ToNot(HaveOccurred())
 	})
@@ -87,7 +85,7 @@ var _ = Describe("TPM Device Authentication", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			By("submitting a TPM-less enrollment request")
-			enrollmentClient, err := harness.EnrollmentClientForCredential(configPath)
+			enrollmentClient, err := e2e.EnrollmentClientForCredential(configPath)
 			Expect(err).NotTo(HaveOccurred())
 			tpmLessName, csrPEM, err := e2e.GenerateDeviceNameAndCSR()
 			Expect(err).NotTo(HaveOccurred())
@@ -230,15 +228,8 @@ func createTPMPolicy(harness *e2e.Harness, name, credentialName string, labels m
 	if err != nil {
 		return nil, err
 	}
-	DeferCleanup(deleteEnrollmentApprovalPolicy, harness, name)
+	DeferCleanup(harness.CleanupEnrollmentApprovalPolicy, name)
 	return policy, nil
-}
-
-// deleteEnrollmentApprovalPolicy removes a policy during cleanup.
-func deleteEnrollmentApprovalPolicy(harness *e2e.Harness, name string) {
-	if err := harness.DeleteEnrollmentApprovalPolicy(name); err != nil {
-		GinkgoWriter.Printf("deleting enrollment approval policy %s: %v\n", name, err)
-	}
 }
 
 // resetAgentEnrollmentStatePreservingTPM clears enrollment state while
@@ -531,17 +522,20 @@ type tpmVerifiedCheck struct {
 }
 
 // check reports whether the request carries a true TPMVerified condition.
-func (c *tpmVerifiedCheck) check() bool {
+func (c *tpmVerifiedCheck) check() (bool, error) {
 	resp, err := c.harness.Client.GetEnrollmentRequestWithResponse(c.harness.Context, c.name)
-	if err != nil || resp.JSON200 == nil || resp.JSON200.Status == nil {
-		return false
+	if err != nil {
+		return false, err
+	}
+	if resp.JSON200 == nil || resp.JSON200.Status == nil {
+		return false, fmt.Errorf("enrollment request %s is not available", c.name)
 	}
 	c.request = resp.JSON200
 	if c.request.Status.EnrollmentCertificateName == nil {
-		return false
+		return false, nil
 	}
 	condition := v1beta1.FindStatusCondition(c.request.Status.Conditions, v1beta1.ConditionTypeEnrollmentRequestTPMVerified)
-	return condition != nil && condition.Status == v1beta1.ConditionStatusTrue
+	return condition != nil && condition.Status == v1beta1.ConditionStatusTrue, nil
 }
 
 // deviceIntegrityCheck polls for verified TPM and device-identity integrity.
@@ -552,16 +546,19 @@ type deviceIntegrityCheck struct {
 }
 
 // verified reports whether both integrity checks and the overall status are verified.
-func (c *deviceIntegrityCheck) verified() bool {
+func (c *deviceIntegrityCheck) verified() (bool, error) {
 	resp, err := c.harness.Client.GetDeviceWithResponse(c.harness.Context, c.name)
-	if err != nil || resp.JSON200 == nil || resp.JSON200.Status == nil {
-		return false
+	if err != nil {
+		return false, err
+	}
+	if resp.JSON200 == nil || resp.JSON200.Status == nil {
+		return false, fmt.Errorf("device %s is not available", c.name)
 	}
 	c.device = resp.JSON200
 	if c.device.Status.Integrity.Tpm == nil || c.device.Status.Integrity.DeviceIdentity == nil {
-		return false
+		return false, nil
 	}
 	return c.device.Status.Integrity.Tpm.Status == v1beta1.DeviceIntegrityCheckStatusVerified &&
 		c.device.Status.Integrity.DeviceIdentity.Status == v1beta1.DeviceIntegrityCheckStatusVerified &&
-		c.device.Status.Integrity.Status == v1beta1.DeviceIntegrityStatusVerified
+		c.device.Status.Integrity.Status == v1beta1.DeviceIntegrityStatusVerified, nil
 }

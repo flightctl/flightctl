@@ -26,6 +26,7 @@ const (
 	enrollmentHookFleetName                 = "enrollment-hooks-fleet"
 	enrollmentHookPolicyName                = "default"
 	enrollmentHookAbsenceObservationWindows = 2
+	testIDLabel                             = "test-id"
 )
 
 type statusCodeGetter func(*e2e.Harness, string) (int, error)
@@ -127,7 +128,7 @@ var _ = Describe("Enrollment lifecycle hooks", Label(enrollmentHookScenarioLabel
 		Expect(enrollmentRequest.Status.EnrollmentCertificateName).ToNot(BeNil())
 
 		policyName := fmt.Sprintf("hook-eap-%s", testID)
-		labels["test-id"] = testID
+		labels[testIDLabel] = testID
 		_, err = harness.CreateEnrollmentApprovalPolicy(v1beta1.EnrollmentApprovalPolicy{
 			ApiVersion: v1beta1.EnrollmentApprovalPolicyAPIVersion,
 			Kind:       v1beta1.EnrollmentApprovalPolicyKind,
@@ -140,7 +141,7 @@ var _ = Describe("Enrollment lifecycle hooks", Label(enrollmentHookScenarioLabel
 			},
 		})
 		Expect(err).ToNot(HaveOccurred())
-		DeferCleanup(deleteEnrollmentApprovalPolicy, harness, policyName)
+		DeferCleanup(harness.CleanupEnrollmentApprovalPolicy, policyName)
 
 		By("waiting for automatic approval while the hook is still pending")
 		_, err = harness.WaitForEnrollmentRequestCondition(
@@ -179,7 +180,7 @@ var _ = Describe("Enrollment lifecycle hooks", Label(enrollmentHookScenarioLabel
 		Expect(*device.Metadata.Owner).To(ContainSubstring(enrollmentHookFleetName))
 		Expect(device.Metadata.Labels).ToNot(BeNil())
 		Expect((*device.Metadata.Labels)[enrollmentHookLabelKey]).To(Equal(testID))
-		Expect((*device.Metadata.Labels)["test-id"]).To(Equal(testID))
+		Expect((*device.Metadata.Labels)[testIDLabel]).To(Equal(testID))
 		renderedStatus, err = waitForStatusCode(harness, enrollmentID, http.StatusOK, getRenderedDeviceStatusCode)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(renderedStatus).To(Equal(http.StatusOK))
@@ -600,18 +601,11 @@ func enrollmentVerifyInterval(harness *e2e.Harness) (time.Duration, error) {
 	return interval, nil
 }
 
-// deleteEnrollmentApprovalPolicy removes a policy during cleanup.
-func deleteEnrollmentApprovalPolicy(harness *e2e.Harness, name string) {
-	if err := harness.DeleteEnrollmentApprovalPolicy(name); err != nil {
-		GinkgoWriter.Printf("deleting enrollment approval policy %s: %v\n", name, err)
-	}
-}
-
 // policyEnrollmentCount returns the policy enrollment count for polling.
-func policyEnrollmentCount(harness *e2e.Harness, name string) int64 {
+func policyEnrollmentCount(harness *e2e.Harness, name string) (int64, error) {
 	policy, err := harness.GetEnrollmentApprovalPolicy(name)
 	if err != nil {
-		return 0
+		return 0, err
 	}
-	return policy.Status.EnrollmentCount
+	return policy.Status.EnrollmentCount, nil
 }

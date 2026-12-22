@@ -2,6 +2,7 @@ package eap
 
 import (
 	"fmt"
+	"maps"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	apiclient "github.com/flightctl/flightctl/internal/api/client"
@@ -39,7 +40,7 @@ func createPolicy(harness *e2e.Harness, name, credentialName string, opts policy
 	if response.StatusCode() != 201 || response.JSON201 == nil {
 		return nil, fmt.Errorf("creating enrollment approval policy %s returned status %d: %s", name, response.StatusCode(), string(response.Body))
 	}
-	DeferCleanup(deleteEnrollmentApprovalPolicy, harness, name)
+	DeferCleanup(harness.CleanupEnrollmentApprovalPolicy, name)
 	return response.JSON201, nil
 }
 
@@ -66,7 +67,7 @@ func createPolicyResponse(harness *e2e.Harness, name, credentialName string, opt
 		policy.Spec.MatchExpression = opts.matchExpression
 	}
 	if opts.deviceLabels != nil {
-		policy.Spec.DeviceLabels = opts.deviceLabels
+		policy.Spec.DeviceLabels = maps.Clone(opts.deviceLabels)
 	}
 	if opts.allowedIncomingLabels != nil {
 		policy.Spec.AllowedIncomingLabels = opts.allowedIncomingLabels
@@ -79,13 +80,6 @@ func createPolicyResponse(harness *e2e.Harness, name, credentialName string, opt
 	}
 	policy.Spec.DeviceLabels[testIDLabel] = testID
 	return harness.Client.CreateEnrollmentApprovalPolicyWithResponse(harness.Context, policy)
-}
-
-// deleteEnrollmentApprovalPolicy removes a policy during cleanup.
-func deleteEnrollmentApprovalPolicy(harness *e2e.Harness, name string) {
-	if err := harness.DeleteEnrollmentApprovalPolicy(name); err != nil {
-		GinkgoWriter.Printf("deleting enrollment approval policy %s: %v\n", name, err)
-	}
 }
 
 // submitEnrollmentRequest submits an ER with optional system info and labels

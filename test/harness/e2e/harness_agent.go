@@ -512,6 +512,9 @@ func (h *Harness) installAgentFiles(config []byte, certDir string) error {
 	if h == nil {
 		return fmt.Errorf("harness is nil")
 	}
+	if len(bytes.TrimSpace(config)) == 0 {
+		return fmt.Errorf("agent config must be non-empty")
+	}
 	if err := h.WriteAgentFile(agentConfigPath, string(config)); err != nil {
 		return fmt.Errorf("writing agent config to VM: %w", err)
 	}
@@ -1203,12 +1206,6 @@ func copyFileWithMode(src, dst string) error {
 	return nil
 }
 
-// EnrollmentClientForCredential builds an API client that authenticates with
-// the enrollment certificate referenced by the generated agent config.
-func (h *Harness) EnrollmentClientForCredential(configPath string) (*apiclient.ClientWithResponses, error) {
-	return EnrollmentClientForCredential(configPath)
-}
-
 // EnrollmentClientForCredential builds an API client from an enrollment config
 // without requiring a Harness receiver.
 func EnrollmentClientForCredential(configPath string) (*apiclient.ClientWithResponses, error) {
@@ -1323,6 +1320,14 @@ func (h *Harness) DeleteEnrollmentApprovalPolicy(name string) error {
 		return fmt.Errorf("deleting enrollment approval policy %s returned status %d", name, status)
 	}
 	return nil
+}
+
+// CleanupEnrollmentApprovalPolicy deletes a policy and reports failures
+// without failing the test, for use in teardown paths.
+func (h *Harness) CleanupEnrollmentApprovalPolicy(name string) {
+	if err := h.DeleteEnrollmentApprovalPolicy(name); err != nil {
+		GinkgoWriter.Printf("deleting enrollment approval policy %s: %v\n", name, err)
+	}
 }
 
 // WaitForEnrollmentRequestCondition polls an EnrollmentRequest until the

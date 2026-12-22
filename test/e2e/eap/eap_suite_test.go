@@ -14,11 +14,6 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-const (
-	TIMEOUT = time.Minute
-	POLLING = time.Second
-)
-
 var simulators []*exec.Cmd
 
 // TestEAP runs the Enrollment Approval Policy e2e suite.

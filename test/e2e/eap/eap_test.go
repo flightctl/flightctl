@@ -6,6 +6,7 @@ import (
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/test/harness/e2e"
+	testutil "github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -39,20 +40,20 @@ var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-pol
 		Expect(err).NotTo(HaveOccurred())
 		simulators = append(simulators, simulator)
 
-		erName, err := harness.WaitForSimulatorEnrollmentRequest(testID, e2e.DeviceSimulatorAgentAlias(0), TIMEOUT, POLLING)
+		erName, err := harness.WaitForSimulatorEnrollmentRequest(testID, e2e.DeviceSimulatorAgentAlias(0), testutil.TIMEOUT, testutil.POLLING)
 		Expect(err).NotTo(HaveOccurred())
 		_, err = harness.WaitForEnrollmentRequestCondition(
 			erName,
 			api.ConditionTypeEnrollmentRequestAutoApprovalPending,
 			api.ConditionStatusTrue,
 			reasonNoMatchingPolicy,
-			TIMEOUT,
-			POLLING,
+			testutil.TIMEOUT,
+			testutil.POLLING,
 		)
 		Expect(err).NotTo(HaveOccurred())
 
 		By("verifying the request stays pending while the policy is disabled")
-		enrollmentRequest, err := harness.WaitForEnrollmentRequestResource(erName, TIMEOUT.String(), POLLING.String())
+		enrollmentRequest, err := harness.WaitForEnrollmentRequestResource(erName, testutil.TIMEOUT.String(), testutil.POLLING.String())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(enrollmentRequest.Status).NotTo(BeNil())
 		Expect(enrollmentRequest.Status.Certificate).To(BeNil())
@@ -72,14 +73,14 @@ var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-pol
 			api.ConditionTypeEnrollmentRequestApproved,
 			api.ConditionStatusTrue,
 			reasonAutomaticallyApproved,
-			TIMEOUT,
-			POLLING,
+			testutil.TIMEOUT,
+			testutil.POLLING,
 		)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(enrollmentRequest.Status.Certificate).NotTo(BeNil())
 
 		By("verifying the device comes online with the sealed labels")
-		Eventually(harness.GetDeviceWithStatusSummary, TIMEOUT, POLLING).WithArguments(erName).Should(Equal(api.DeviceSummaryStatusOnline))
+		Eventually(harness.GetDeviceWithStatusSummary, testutil.TIMEOUT, testutil.POLLING).WithArguments(erName).Should(Equal(api.DeviceSummaryStatusOnline))
 
 		expectedLabels := map[string]string{
 			"site":      "west",
@@ -87,7 +88,7 @@ var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-pol
 			testIDLabel: testID,
 			"alias":     e2e.DeviceSimulatorAgentAlias(0),
 		}
-		device, err := harness.WaitForDeviceLabels(erName, expectedLabels, TIMEOUT, POLLING)
+		device, err := harness.WaitForDeviceLabels(erName, expectedLabels, testutil.TIMEOUT, testutil.POLLING)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(device.Metadata.Labels).NotTo(BeNil())
 		Expect((*device.Metadata.Labels)["user"]).To(Equal("admin"))
@@ -97,7 +98,7 @@ var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-pol
 		Expect(device.Status.EnrollmentCredential.Revoked).To(BeFalse())
 
 		By("verifying policy accounting and enrollment provenance")
-		policy, err = harness.WaitForEnrollmentApprovalPolicyCount(policyName, 1, TIMEOUT, POLLING)
+		policy, err = harness.WaitForEnrollmentApprovalPolicyCount(policyName, 1, testutil.TIMEOUT, testutil.POLLING)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(policy.Status).NotTo(BeNil())
 
@@ -130,11 +131,11 @@ var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-pol
 		_, err = harness.ReplaceEnrollmentApprovalPolicy(policyName, *policy)
 		Expect(err).NotTo(HaveOccurred())
 
-		_, err = harness.WaitForDeviceLabels(erName, expectedLabels, TIMEOUT, POLLING)
+		_, err = harness.WaitForDeviceLabels(erName, expectedLabels, testutil.TIMEOUT, testutil.POLLING)
 		Expect(err).NotTo(HaveOccurred())
 
 		By("submitting a request that no longer matches")
-		enrollmentClient, err := harness.EnrollmentClientForCredential(configPath)
+		enrollmentClient, err := e2e.EnrollmentClientForCredential(configPath)
 		Expect(err).NotTo(HaveOccurred())
 		pendingName, csrPEM, err := e2e.GenerateDeviceNameAndCSR()
 		Expect(err).NotTo(HaveOccurred())
@@ -147,8 +148,8 @@ var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-pol
 			api.ConditionTypeEnrollmentRequestAutoApprovalPending,
 			api.ConditionStatusTrue,
 			reasonNoMatchingPolicy,
-			TIMEOUT,
-			POLLING,
+			testutil.TIMEOUT,
+			testutil.POLLING,
 		)
 		Expect(err).NotTo(HaveOccurred())
 
@@ -160,14 +161,14 @@ var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-pol
 		Expect(err).NotTo(HaveOccurred())
 		Expect(harness.DeleteEnrollmentApprovalPolicy(policyName)).To(Succeed())
 
-		pending, err := harness.WaitForEnrollmentRequestResource(pendingName, TIMEOUT.String(), POLLING.String())
+		pending, err := harness.WaitForEnrollmentRequestResource(pendingName, testutil.TIMEOUT.String(), testutil.POLLING.String())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(pending.Status.Certificate).To(BeNil())
 		pendingDeviceResp, err := harness.Client.GetDeviceWithResponse(harness.Context, pendingName)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(pendingDeviceResp.StatusCode()).To(Equal(http.StatusNotFound))
 
-		_, err = harness.WaitForDeviceLabels(erName, expectedLabels, TIMEOUT, POLLING)
+		_, err = harness.WaitForDeviceLabels(erName, expectedLabels, testutil.TIMEOUT, testutil.POLLING)
 		Expect(err).NotTo(HaveOccurred())
 	})
 })
