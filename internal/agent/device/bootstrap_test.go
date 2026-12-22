@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/client"
@@ -333,7 +335,7 @@ func TestUpdateStatus(t *testing.T) {
 				specManager:   mockSpecManager,
 				log:           log.NewPrefixLogger("test"),
 			}
-			b.updateStatus(ctx)
+			require.NoError(b.updateStatus(ctx))
 
 			require.Equal(tt.wantReason, gotCondition.Reason)
 			require.Equal(v1beta1.DeviceSummaryStatusOnline, gotSummary.Status)
@@ -580,57 +582,18 @@ func TestEnsureBootedOS(t *testing.T) {
 	}
 }
 
-// patchOpsForCondition builds a gomock.Cond-compatible matcher (func(any) bool)
-// that validates the JSON Patch contains test+replace ops for an enrollment
-// hooks condition at the given index with the expected status and reason.
-func patchOpsForCondition(idx int, expectedStatus v1beta1.ConditionStatus, expectedReason string) func(x any) bool {
+// enrollmentHookOutcomeForStatus builds a gomock.Cond-compatible matcher
+// (func(any) bool) that validates a reported enrollment hook outcome.
+func enrollmentHookOutcomeForStatus(expectedStatus v1beta1.EnrollmentHookOutcomeStatus, messageContains string) func(x any) bool {
 	return func(x any) bool {
-		patch, ok := x.(v1beta1.PatchRequest)
-		if !ok {
+		outcome, ok := x.(v1beta1.EnrollmentHookOutcome)
+		if !ok || outcome.Status != expectedStatus || outcome.ObservedAt.IsZero() {
 			return false
 		}
-		if len(patch) < 2 {
-			return false
+		if messageContains == "" {
+			return true
 		}
-		// First op must be a test at the correct index
-		testOp := patch[0]
-		if testOp.Op != "test" {
-			return false
-		}
-		expectedPath := fmt.Sprintf("/status/conditions/%d/type", idx)
-		if testOp.Path != expectedPath {
-			return false
-		}
-		typeVal, ok := testOp.Value.(string)
-		if !ok || typeVal != string(v1beta1.ConditionTypeDeviceEnrollmentHooks) {
-			return false
-		}
-
-		// Remaining ops must be replace ops at the condition index
-		for _, op := range patch[1:] {
-			if op.Op != "replace" {
-				return false
-			}
-		}
-
-		// Verify reason and status are being set
-		foundReason := false
-		foundStatus := false
-		for _, op := range patch[1:] {
-			reasonPath := fmt.Sprintf("/status/conditions/%d/reason", idx)
-			statusPath := fmt.Sprintf("/status/conditions/%d/status", idx)
-			if op.Path == reasonPath {
-				if r, ok := op.Value.(string); ok && r == expectedReason {
-					foundReason = true
-				}
-			}
-			if op.Path == statusPath {
-				if s, ok := op.Value.(string); ok && s == string(expectedStatus) {
-					foundStatus = true
-				}
-			}
-		}
-		return foundReason && foundStatus
+		return outcome.Message != nil && strings.Contains(*outcome.Message, messageContains)
 	}
 }
 
@@ -698,6 +661,7 @@ func TestEnsurePostEnrollmentHooks(t *testing.T) {
 	testDeviceName := "test-device-fp"
 	testLabels := map[string]string{"env": "prod", "role": "edge"}
 	testCertPEM := []byte("") // empty cert = nil CertificateMetadata, acceptable for tests
+	serverErr := errors.New("server unavailable")
 	const condIdx = 1
 
 	stateFor := func(reason string, condStatus v1beta1.ConditionStatus, failurePolicy v1beta1.FailurePolicyType) *enrollmentHooksState {
@@ -714,6 +678,7 @@ func TestEnsurePostEnrollmentHooks(t *testing.T) {
 		name       string
 		readyState *enrollmentHooksState
 		readyErr   error
+		waitFn     func(context.Context) (*enrollmentHooksState, error)
 		setupMocks func(
 			mockManagement *client.MockManagement,
 			mockHookManager *hook.MockManager,
@@ -736,7 +701,7 @@ func TestEnsurePostEnrollmentHooks(t *testing.T) {
 			expectContinue: true,
 		},
 		{
-			name:       "When condition transitions to Pending it should run hooks and PATCH Succeeded",
+			name:       "When condition transitions to Pending it should run hooks and report Succeeded through the status write",
 			readyState: stateFor(v1beta1.EnrollmentHooksReasonPending, v1beta1.ConditionStatusFalse, v1beta1.FailurePolicyBlock),
 			setupMocks: func(
 				mockManagement *client.MockManagement,
@@ -756,8 +721,8 @@ func TestEnsurePostEnrollmentHooks(t *testing.T) {
 						require.NotNil(enrollCtx.SystemInfo)
 						return nil
 					})
-				mockManagement.EXPECT().PatchDeviceStatus(gomock.Any(), testDeviceName,
-					gomock.Cond(patchOpsForCondition(condIdx, v1beta1.ConditionStatusTrue, v1beta1.EnrollmentHooksReasonSucceeded)),
+				mockStatusManager.EXPECT().RecordEnrollmentHookOutcome(
+					gomock.Cond(enrollmentHookOutcomeForStatus(v1beta1.EnrollmentHookOutcomeStatusSucceeded, "hooks completed successfully")),
 				).Return(nil)
 			},
 			expectContinue: true,
@@ -775,7 +740,7 @@ func TestEnsurePostEnrollmentHooks(t *testing.T) {
 			expectedError: errEnrollmentHooksTimeout,
 		},
 		{
-			name:       "When condition is Pending it should run hooks and PATCH Succeeded on success",
+			name:       "When condition is Pending it should run hooks and report Succeeded on success",
 			readyState: stateFor(v1beta1.EnrollmentHooksReasonPending, v1beta1.ConditionStatusFalse, v1beta1.FailurePolicyBlock),
 			setupMocks: func(
 				mockManagement *client.MockManagement,
@@ -795,17 +760,17 @@ func TestEnsurePostEnrollmentHooks(t *testing.T) {
 						require.NotNil(enrollCtx.SystemInfo)
 						return nil
 					})
-				mockManagement.EXPECT().PatchDeviceStatus(gomock.Any(), testDeviceName,
-					gomock.Cond(patchOpsForCondition(condIdx, v1beta1.ConditionStatusTrue, v1beta1.EnrollmentHooksReasonSucceeded)),
+				mockStatusManager.EXPECT().RecordEnrollmentHookOutcome(
+					gomock.Cond(enrollmentHookOutcomeForStatus(v1beta1.EnrollmentHookOutcomeStatusSucceeded, "hooks completed successfully")),
 				).Return(nil)
 			},
 			expectContinue: true,
 		},
 		{
-			name:       "When PATCH fails once then succeeds it should retry and proceed",
+			name:       "When recording the outcome fails it should halt",
 			readyState: stateFor(v1beta1.EnrollmentHooksReasonPending, v1beta1.ConditionStatusFalse, v1beta1.FailurePolicyBlock),
 			setupMocks: func(
-				mockManagement *client.MockManagement,
+				_ *client.MockManagement,
 				mockHookManager *hook.MockManager,
 				mockStatusManager *status.MockManager,
 				mockIdentityProvider *identity.MockProvider,
@@ -815,19 +780,12 @@ func TestEnsurePostEnrollmentHooks(t *testing.T) {
 				})
 				mockIdentityProvider.EXPECT().GetCertificate().Return(testCertPEM, nil)
 				mockHookManager.EXPECT().OnAfterEnrolling(gomock.Any(), gomock.Any()).Return(nil)
-				gomock.InOrder(
-					mockManagement.EXPECT().PatchDeviceStatus(gomock.Any(), testDeviceName,
-						gomock.Cond(patchOpsForCondition(condIdx, v1beta1.ConditionStatusTrue, v1beta1.EnrollmentHooksReasonSucceeded)),
-					).Return(errors.New("temporary patch failure")),
-					mockManagement.EXPECT().PatchDeviceStatus(gomock.Any(), testDeviceName,
-						gomock.Cond(patchOpsForCondition(condIdx, v1beta1.ConditionStatusTrue, v1beta1.EnrollmentHooksReasonSucceeded)),
-					).Return(nil),
-				)
+				mockStatusManager.EXPECT().RecordEnrollmentHookOutcome(gomock.Any()).Return(serverErr)
 			},
-			expectContinue: true,
+			expectedError: serverErr,
 		},
 		{
-			name:       "When condition is Pending and hook fails with Block policy it should PATCH Failed and halt",
+			name:       "When condition is Pending and hook fails with Block policy it should report Failed and halt",
 			readyState: stateFor(v1beta1.EnrollmentHooksReasonPending, v1beta1.ConditionStatusFalse, v1beta1.FailurePolicyBlock),
 			setupMocks: func(
 				mockManagement *client.MockManagement,
@@ -841,14 +799,15 @@ func TestEnsurePostEnrollmentHooks(t *testing.T) {
 				mockIdentityProvider.EXPECT().GetCertificate().Return(testCertPEM, nil)
 				mockHookManager.EXPECT().OnAfterEnrolling(gomock.Any(), gomock.Any()).
 					Return(errors.New("hook script exited with code 1"))
-				mockManagement.EXPECT().PatchDeviceStatus(gomock.Any(), testDeviceName,
-					gomock.Cond(patchOpsForCondition(condIdx, v1beta1.ConditionStatusFalse, v1beta1.EnrollmentHooksReasonFailed)),
+				mockStatusManager.EXPECT().RecordEnrollmentHookOutcome(
+					gomock.Cond(enrollmentHookOutcomeForStatus(v1beta1.EnrollmentHookOutcomeStatusFailed, "hooks failed")),
 				).Return(nil)
+				mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, nil)
 			},
 			expectedError: errEnrollmentHooksFailed,
 		},
 		{
-			name:       "When condition is Pending and hook fails with Continue policy it should PATCH Continued and proceed",
+			name:       "When condition is Pending and hook fails with Continue policy it should report Continued and proceed",
 			readyState: stateFor(v1beta1.EnrollmentHooksReasonPending, v1beta1.ConditionStatusFalse, v1beta1.FailurePolicyContinue),
 			setupMocks: func(
 				mockManagement *client.MockManagement,
@@ -862,8 +821,28 @@ func TestEnsurePostEnrollmentHooks(t *testing.T) {
 				mockIdentityProvider.EXPECT().GetCertificate().Return(testCertPEM, nil)
 				mockHookManager.EXPECT().OnAfterEnrolling(gomock.Any(), gomock.Any()).
 					Return(errors.New("hook script exited with code 1"))
-				mockManagement.EXPECT().PatchDeviceStatus(gomock.Any(), testDeviceName,
-					gomock.Cond(patchOpsForCondition(condIdx, v1beta1.ConditionStatusTrue, v1beta1.EnrollmentHooksReasonContinued)),
+				mockStatusManager.EXPECT().RecordEnrollmentHookOutcome(
+					gomock.Cond(enrollmentHookOutcomeForStatus(v1beta1.EnrollmentHookOutcomeStatusContinued, "hooks failed but policy is Continue")),
+				).Return(nil)
+			},
+			expectContinue: true,
+		},
+		{
+			name:       "When hooks succeed it should record the outcome without writing status",
+			readyState: stateFor(v1beta1.EnrollmentHooksReasonPending, v1beta1.ConditionStatusFalse, v1beta1.FailurePolicyBlock),
+			setupMocks: func(
+				_ *client.MockManagement,
+				mockHookManager *hook.MockManager,
+				mockStatusManager *status.MockManager,
+				mockIdentityProvider *identity.MockProvider,
+			) {
+				mockStatusManager.EXPECT().Get(gomock.Any()).Return(&v1beta1.DeviceStatus{
+					SystemInfo: v1beta1.DeviceSystemInfo{Architecture: "x86_64"},
+				})
+				mockIdentityProvider.EXPECT().GetCertificate().Return(testCertPEM, nil)
+				mockHookManager.EXPECT().OnAfterEnrolling(gomock.Any(), gomock.Any()).Return(nil)
+				mockStatusManager.EXPECT().RecordEnrollmentHookOutcome(
+					gomock.Cond(enrollmentHookOutcomeForStatus(v1beta1.EnrollmentHookOutcomeStatusSucceeded, "")),
 				).Return(nil)
 			},
 			expectContinue: true,
@@ -929,7 +908,10 @@ func TestEnsurePostEnrollmentHooks(t *testing.T) {
 				statusManager:          mockStatusManager,
 				identityProvider:       mockIdentityProvider,
 				enrollmentHooksBackoff: fastBackoff,
-				waitEnrollmentHooksReadyFn: func(context.Context) (*enrollmentHooksState, error) {
+				waitEnrollmentHooksReadyFn: func(ctx context.Context) (*enrollmentHooksState, error) {
+					if tt.waitFn != nil {
+						return tt.waitFn(ctx)
+					}
 					if tt.readyErr != nil {
 						return nil, tt.readyErr
 					}
@@ -953,6 +935,220 @@ func TestEnsurePostEnrollmentHooks(t *testing.T) {
 			require.NoError(err)
 		})
 	}
+}
+
+func TestFlushEnrollmentHookOutcome(t *testing.T) {
+	outcome := v1beta1.EnrollmentHookOutcome{
+		Status:     v1beta1.EnrollmentHookOutcomeStatusSucceeded,
+		Message:    lo.ToPtr("hooks completed successfully"),
+		ObservedAt: time.Now().UTC(),
+	}
+
+	newBootstrap := func(ctrl *gomock.Controller) (*Bootstrap, *status.MockManager, *client.MockManagement) {
+		mockStatusManager := status.NewMockManager(ctrl)
+		mockManagement := client.NewMockManagement(ctrl)
+		b := &Bootstrap{
+			deviceName:             "test-device",
+			managementClient:       mockManagement,
+			statusManager:          mockStatusManager,
+			enrollmentHookOutcome:  &outcome,
+			enrollmentHooksBackoff: &wait.Backoff{Steps: 3, Duration: time.Millisecond, Factor: 1.0, Cap: 5 * time.Millisecond},
+			log:                    log.NewPrefixLogger("test"),
+		}
+		return b, mockStatusManager, mockManagement
+	}
+
+	hookConflict := func(condStatus v1beta1.ConditionStatus, reason string) error {
+		return &client.StatusWriteError{
+			Err: client.ErrEnrollmentHookTransitionConflict,
+			Details: &v1beta1.StatusDetails{EnrollmentHooksCondition: &v1beta1.Condition{
+				Type:   v1beta1.ConditionTypeDeviceEnrollmentHooks,
+				Status: condStatus,
+				Reason: reason,
+			}},
+		}
+	}
+
+	t.Run("When the regular status update accepts the outcome it should clear it", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		b, mockStatusManager, _ := newBootstrap(ctrl)
+
+		mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, nil)
+		require.NoError(t, b.flushEnrollmentHookOutcome(context.Background()))
+		require.Nil(t, b.enrollmentHookOutcome)
+	})
+
+	t.Run("When the regular status update fails transiently it should retry", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		b, mockStatusManager, _ := newBootstrap(ctrl)
+
+		gomock.InOrder(
+			mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, errors.New("temporary failure")),
+			mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, nil),
+		)
+		require.NoError(t, b.flushEnrollmentHookOutcome(context.Background()))
+		require.Nil(t, b.enrollmentHookOutcome)
+	})
+
+	t.Run("When the server already accepted the outcome it should clear the local copy", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		b, mockStatusManager, _ := newBootstrap(ctrl)
+
+		mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, hookConflict(v1beta1.ConditionStatusTrue, v1beta1.EnrollmentHooksReasonSucceeded))
+		mockStatusManager.EXPECT().ClearEnrollmentHookOutcome()
+
+		require.NoError(t, b.flushEnrollmentHookOutcome(context.Background()))
+		require.Nil(t, b.enrollmentHookOutcome)
+	})
+
+	t.Run("When the conflict is NotifyPending it should retry with the outer backoff", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		b, mockStatusManager, _ := newBootstrap(ctrl)
+		b.waitEnrollmentHooksReadyFn = func(context.Context) (*enrollmentHooksState, error) {
+			t.Fatal("conflict retry must not start a nested enrollment watch")
+			return nil, nil
+		}
+
+		gomock.InOrder(
+			mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, hookConflict(v1beta1.ConditionStatusFalse, v1beta1.EnrollmentHooksReasonNotifyPending)),
+			mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, nil),
+		)
+
+		require.NoError(t, b.flushEnrollmentHookOutcome(context.Background()))
+		require.Nil(t, b.enrollmentHookOutcome)
+	})
+
+	t.Run("When the status update keeps failing it should return the error and keep the outcome", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		b, mockStatusManager, _ := newBootstrap(ctrl)
+
+		serverErr := errors.New("server unavailable")
+		mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, serverErr).Times(3)
+
+		err := b.flushEnrollmentHookOutcome(context.Background())
+		require.ErrorIs(t, err, serverErr)
+		require.NotNil(t, b.enrollmentHookOutcome)
+	})
+
+	t.Run("When the conflict has no recovery details it should return the error", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		b, mockStatusManager, _ := newBootstrap(ctrl)
+
+		mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, client.ErrEnrollmentHookTransitionConflict).Times(3)
+
+		err := b.flushEnrollmentHookOutcome(context.Background())
+		require.ErrorContains(t, err, "recovery details missing")
+		require.NotNil(t, b.enrollmentHookOutcome)
+	})
+
+	t.Run("When the conflict remains NotifyPending it should keep the outcome", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		b, mockStatusManager, _ := newBootstrap(ctrl)
+		b.waitEnrollmentHooksReadyFn = func(context.Context) (*enrollmentHooksState, error) {
+			t.Fatal("conflict retry must not start a nested enrollment watch")
+			return nil, nil
+		}
+
+		mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, hookConflict(v1beta1.ConditionStatusFalse, v1beta1.EnrollmentHooksReasonNotifyPending)).Times(3)
+
+		err := b.flushEnrollmentHookOutcome(context.Background())
+		require.Error(t, err)
+		require.NotNil(t, b.enrollmentHookOutcome)
+	})
+
+	t.Run("When the conflict state has no enrollment condition it should keep the outcome", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		b, mockStatusManager, _ := newBootstrap(ctrl)
+
+		mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, &client.StatusWriteError{
+			Err:     client.ErrEnrollmentHookTransitionConflict,
+			Details: &v1beta1.StatusDetails{},
+		})
+
+		err := b.flushEnrollmentHookOutcome(context.Background())
+		require.ErrorContains(t, err, "condition is absent")
+		require.NotNil(t, b.enrollmentHookOutcome)
+	})
+
+	t.Run("When the conflict state is unrecognized it should keep the outcome", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		b, mockStatusManager, _ := newBootstrap(ctrl)
+
+		mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, hookConflict(v1beta1.ConditionStatusTrue, "FutureState"))
+
+		err := b.flushEnrollmentHookOutcome(context.Background())
+		require.ErrorContains(t, err, "after a transition conflict")
+		require.NotNil(t, b.enrollmentHookOutcome)
+	})
+
+	t.Run("When no outcome is pending it should use the regular status update", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		b, mockStatusManager, _ := newBootstrap(ctrl)
+		b.enrollmentHookOutcome = nil
+
+		serverErr := errors.New("server unavailable")
+		mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, serverErr)
+
+		require.ErrorIs(t, b.flushEnrollmentHookOutcome(context.Background()), serverErr)
+	})
+}
+
+func TestUpdateStatusDeliversRecordedOutcome(t *testing.T) {
+	newBootstrap := func(ctrl *gomock.Controller) (*Bootstrap, *status.MockManager, *spec.MockManager) {
+		mockStatusManager := status.NewMockManager(ctrl)
+		mockSpecManager := spec.NewMockManager(ctrl)
+		return &Bootstrap{
+			statusManager:         mockStatusManager,
+			specManager:           mockSpecManager,
+			enrollmentHookOutcome: &v1beta1.EnrollmentHookOutcome{Status: v1beta1.EnrollmentHookOutcomeStatusSucceeded},
+			enrollmentHooksBackoff: &wait.Backoff{
+				Steps:    3,
+				Duration: 1 * time.Millisecond,
+				Factor:   1.0,
+				Cap:      10 * time.Millisecond,
+			},
+			log: log.NewPrefixLogger("test"),
+		}, mockStatusManager, mockSpecManager
+	}
+
+	expectStatusInputs := func(mockSpecManager *spec.MockManager) {
+		mockSpecManager.EXPECT().IsUpgrading().Return(false)
+		mockSpecManager.EXPECT().GetRollbackInfo().Return(spec.RollbackInfo{}, nil)
+		mockSpecManager.EXPECT().RenderedVersion(spec.Current).Return("1")
+	}
+
+	t.Run("When the outcome is accepted it should return nil", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		b, mockStatusManager, mockSpecManager := newBootstrap(ctrl)
+		expectStatusInputs(mockSpecManager)
+		mockStatusManager.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil)
+
+		require.NoError(t, b.updateStatus(context.Background()))
+		require.Nil(t, b.enrollmentHookOutcome)
+	})
+
+	t.Run("When the outcome cannot be delivered it should return the error", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		defer ctrl.Finish()
+		b, mockStatusManager, mockSpecManager := newBootstrap(ctrl)
+		expectStatusInputs(mockSpecManager)
+		serverErr := errors.New("server unavailable")
+		mockStatusManager.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, serverErr).Times(3)
+
+		require.ErrorIs(t, b.updateStatus(context.Background()), serverErr)
+		require.NotNil(t, b.enrollmentHookOutcome)
+	})
 }
 
 func TestEnsurePostEnrollmentHooks_ContextCanceled(t *testing.T) {
@@ -1182,4 +1378,23 @@ func setupSavedRollbackFailure(
 		}, nil),
 		mockStatusManager.EXPECT().Update(gomock.Any(), gomock.Any(), gomock.Any()).Return(nil, nil),
 	)
+}
+
+func TestNewEnrollmentHookOutcomeTruncatesMessage(t *testing.T) {
+	long := strings.Repeat("a", v1beta1.MaxEnrollmentHookOutcomeMessageLength+50)
+	outcome := newEnrollmentHookOutcome(v1beta1.EnrollmentHookOutcomeStatusFailed, long)
+	require.NotNil(t, outcome.Message)
+	require.LessOrEqual(t, len(*outcome.Message), v1beta1.MaxEnrollmentHookOutcomeMessageLength)
+	require.True(t, strings.HasSuffix(*outcome.Message, "..."))
+
+	multibyte := strings.Repeat("é", v1beta1.MaxEnrollmentHookOutcomeMessageLength+50)
+	outcome = newEnrollmentHookOutcome(v1beta1.EnrollmentHookOutcomeStatusFailed, multibyte)
+	require.NotNil(t, outcome.Message)
+	require.True(t, utf8.ValidString(*outcome.Message))
+	require.LessOrEqual(t, utf8.RuneCountInString(*outcome.Message), v1beta1.MaxEnrollmentHookOutcomeMessageLength)
+	require.Equal(t, strings.Repeat("é", v1beta1.MaxEnrollmentHookOutcomeMessageLength-len("..."))+"...", *outcome.Message)
+
+	short := "hooks completed successfully"
+	outcome = newEnrollmentHookOutcome(v1beta1.EnrollmentHookOutcomeStatusSucceeded, short)
+	require.Equal(t, short, *outcome.Message)
 }

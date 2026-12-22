@@ -70,7 +70,7 @@ The `EnrollmentHooks` condition coordinates the control plane and agent:
 | `Continued` | `True` | Local hooks failed and the saved policy allowed continuation |
 | `ManualOverride` | `True` | An authorized operator cleared a recorded failure through the override endpoint |
 
-Fleet matching and rendered specification delivery remain gated while this condition is `False`. The agent may report `Pending` to `Succeeded`, `Continued`, or `Failed` through a device-status patch. Arbitrary condition changes and removal are rejected; recovery uses the dedicated override endpoint.
+Fleet matching and rendered specification delivery remain gated while this condition is `False`. The agent reports the `Pending` to `Succeeded`, `Continued`, or `Failed` transition as `status.enrollmentHooks.outcome` in the versioned device status write, and the server applies it through the same condition guard. Released 1.4 agents use the existing device-status condition PATCH, which the server routes through the same transition rules. Arbitrary condition changes and removal are rejected; recovery uses the dedicated override endpoint.
 
 ## Contracts for image and service integrators
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -354,6 +355,16 @@ func AnnotationMergeOf(opts ...UpdateAnnotationsOption) AnnotationMergeFunc {
 		opt(cfg)
 	}
 	return cfg.merge
+}
+
+// ServiceConditionsOf returns the service-condition merge that opts configure
+// for UpdateStatus, or nil (for tests/fakes).
+func ServiceConditionsOf(opts ...UpdateStatusOption) ServiceConditionsMergeFunc {
+	cfg := &updateStatusConfig{}
+	for _, opt := range opts {
+		opt(cfg)
+	}
+	return cfg.serviceConditions
 }
 
 // HasWithTimestamp reports whether opts include WithTimestamp (for tests/fakes).
@@ -977,7 +988,8 @@ func (s *DeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, 
 type UpdateStatusOption func(*updateStatusConfig)
 
 type updateStatusConfig struct {
-	merge StatusMergeFunc
+	merge             StatusMergeFunc
+	serviceConditions ServiceConditionsMergeFunc
 }
 
 // StatusMergeFunc returns the status to write given the device as currently
@@ -993,9 +1005,52 @@ func WithStatusMerge(merge StatusMergeFunc) UpdateStatusOption {
 	return func(cfg *updateStatusConfig) { cfg.merge = merge }
 }
 
-// UpdateStatus writes only status + resource_version so service_conditions
-// (SpecValid, DependencySync, delta estimates, …) are left intact. previous is
-// optional (first attempt).
+// ServiceConditionsMergeFunc returns the service-owned conditions to write
+// given the device as currently stored and the status being written. It must
+// not modify current or status.
+type ServiceConditionsMergeFunc func(current *domain.Device, status *domain.DeviceStatus) ([]domain.Condition, error)
+
+// WithServiceConditions makes UpdateStatus replace the stored service-owned
+// conditions with the result of merge in the same update as the status write.
+// merge runs against the device loaded for each attempt, so its decision is
+// always based on the freshly stored device. Other service-owned fields in the
+// service_conditions blob are preserved. An error from merge ends UpdateStatus
+// without writing anything.
+func WithServiceConditions(merge ServiceConditionsMergeFunc) UpdateStatusOption {
+	return func(cfg *updateStatusConfig) { cfg.serviceConditions = merge }
+}
+
+func storedStatusVersion(device *domain.Device) *int64 {
+	if device == nil || device.Status == nil {
+		return nil
+	}
+	return device.Status.AgentStatusVersion
+}
+
+func serviceConditionsInStatus(status *domain.DeviceStatus) []domain.Condition {
+	if status == nil {
+		return []domain.Condition{}
+	}
+	conditions := lo.Filter(status.Conditions, func(condition domain.Condition, _ int) bool {
+		return condition.Type.IsServiceConditionType()
+	})
+	if conditions == nil {
+		return []domain.Condition{}
+	}
+	return conditions
+}
+
+func staleStatusVersion(incoming, stored *int64) bool {
+	if incoming == nil {
+		return false
+	}
+	return *incoming <= lo.FromPtr(stored)
+}
+
+// UpdateStatus writes status + resource_version, so other service-owned status
+// fields (DependencySync, delta estimates, …) are left intact unless
+// WithServiceConditions replaces the stored service conditions in the same
+// update. previous is optional (first attempt).
 func (s *DeviceStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, device *domain.Device, previous *domain.Device, opts ...UpdateStatusOption) (*domain.Device, *domain.Device, error) {
 	if device == nil {
 		return nil, nil, flterrors.ErrResourceIsNil
@@ -1005,15 +1060,6 @@ func (s *DeviceStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, device 
 		opt(&cfg)
 	}
 	name := lo.FromPtr(device.Metadata.Name)
-	// Without a merge, device doesn't change across retries, so convert it once instead of on every attempt.
-	var fromAPI *model.Device
-	if cfg.merge == nil {
-		var err error
-		if fromAPI, err = model.NewDeviceFromApiResource(device); err != nil {
-			return nil, nil, err
-		}
-		fromAPI.OrgID = orgId
-	}
 
 	var before, updated *domain.Device
 	attempt := 0
@@ -1034,27 +1080,82 @@ func (s *DeviceStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, device 
 		// silently drop Status.LastSeen, since it's tagged json:"-").
 		before = current
 
+		// Compare the agent-owned version before any status merge runs, so a
+		// stale write is rejected before firmware retention can surface a
+		// different error.
+		if device.Status != nil && staleStatusVersion(device.Status.AgentStatusVersion, storedStatusVersion(current)) {
+			return false, flterrors.ErrStaleStatusVersion
+		}
+
 		rv, rvErr := strconv.ParseInt(lo.FromPtr(current.Metadata.ResourceVersion), 10, 64)
 		if rvErr != nil {
 			return false, flterrors.ErrIllegalResourceVersionFormat
 		}
-		toWrite := fromAPI
+
+		status := device.Status
 		if cfg.merge != nil {
-			status, mergeErr := cfg.merge(current)
+			mergedStatus, mergeErr := cfg.merge(current)
 			if mergeErr != nil {
 				return false, mergeErr
 			}
-			merged := *device
-			merged.Status = status
-			converted, convertErr := model.NewDeviceFromApiResource(&merged)
-			if convertErr != nil {
-				return false, convertErr
+			status = mergedStatus
+		}
+		if status == nil {
+			empty := domain.NewDeviceStatus()
+			status = &empty
+		}
+		statusCopy := *status
+		status = &statusCopy
+		if device.Status != nil && device.Status.AgentStatusVersion != nil {
+			version := *device.Status.AgentStatusVersion
+			status.AgentStatusVersion = &version
+		} else if stored := storedStatusVersion(current); stored != nil {
+			// A legacy write must not reset the sequence a newer agent relies on.
+			version := *stored
+			status.AgentStatusVersion = &version
+		}
+
+		var serviceConditionsJSON string
+		serviceConditionsChanged := false
+		if cfg.serviceConditions != nil {
+			conditions, mergeErr := cfg.serviceConditions(current, status)
+			if mergeErr != nil {
+				return false, mergeErr
 			}
-			converted.OrgID = orgId
-			toWrite = converted
+			if conditions == nil {
+				conditions = []domain.Condition{}
+			}
+			serviceConditionsChanged = !reflect.DeepEqual(serviceConditionsInStatus(current.Status), conditions)
+			if serviceConditionsChanged {
+				data, marshalErr := json.Marshal(conditions)
+				if marshalErr != nil {
+					return false, marshalErr
+				}
+				serviceConditionsJSON = string(data)
+			}
+		}
+
+		mergedDevice := *device
+		mergedDevice.Status = status
+		toWrite, convertErr := model.NewDeviceFromApiResource(&mergedDevice)
+		if convertErr != nil {
+			return false, convertErr
+		}
+		toWrite.OrgID = orgId
+		if cfg.merge != nil || cfg.serviceConditions != nil {
 			// Lets integration tests commit a concurrent write between the merge
 			// decision and the conditional update.
 			s.genericStore.IntegrationTestCreateOrUpdateCallback()
+		}
+		updates := map[string]interface{}{
+			"status":           toWrite.Status,
+			"resource_version": gorm.Expr("resource_version + 1"),
+		}
+		if serviceConditionsChanged {
+			updates["service_conditions"] = gorm.Expr(
+				"jsonb_set(COALESCE(service_conditions, '{}'::jsonb), '{conditions}', ?::jsonb)",
+				serviceConditionsJSON,
+			)
 		}
 		// Return the stored service conditions with the CAS update so the API
 		// response can merge estimates with the new agent status without a read.
@@ -1062,10 +1163,7 @@ func (s *DeviceStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, device 
 		result := s.getDB(ctx).Model(&returned).
 			Where("org_id = ? AND name = ? AND resource_version = ?", orgId, name, rv).
 			Clauses(clause.Returning{Columns: []clause.Column{{Name: "service_conditions"}}}).
-			Updates(map[string]interface{}{
-				"status":           toWrite.Status,
-				"resource_version": gorm.Expr("resource_version + 1"),
-			})
+			Updates(updates)
 		if result.Error != nil {
 			err := store.ErrorFromGormError(result.Error)
 			return strings.Contains(err.Error(), "deadlock"), err

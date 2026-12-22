@@ -120,6 +120,18 @@ func (m *MockManager) EXPECT() *MockManagerMockRecorder {
 	return m.recorder
 }
 
+// ClearEnrollmentHookOutcome mocks base method.
+func (m *MockManager) ClearEnrollmentHookOutcome() {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "ClearEnrollmentHookOutcome")
+}
+
+// ClearEnrollmentHookOutcome indicates an expected call of ClearEnrollmentHookOutcome.
+func (mr *MockManagerMockRecorder) ClearEnrollmentHookOutcome() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClearEnrollmentHookOutcome", reflect.TypeOf((*MockManager)(nil).ClearEnrollmentHookOutcome))
+}
+
 // Collect mocks base method.
 func (m *MockManager) Collect(arg0 context.Context, arg1 ...CollectorOpt) error {
 	m.ctrl.T.Helper()
@@ -177,6 +189,20 @@ func (m *MockManager) InvalidateLastStatus() {
 func (mr *MockManagerMockRecorder) InvalidateLastStatus() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "InvalidateLastStatus", reflect.TypeOf((*MockManager)(nil).InvalidateLastStatus))
+}
+
+// RecordEnrollmentHookOutcome mocks base method.
+func (m *MockManager) RecordEnrollmentHookOutcome(arg0 v1beta1.EnrollmentHookOutcome) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RecordEnrollmentHookOutcome", arg0)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// RecordEnrollmentHookOutcome indicates an expected call of RecordEnrollmentHookOutcome.
+func (mr *MockManagerMockRecorder) RecordEnrollmentHookOutcome(arg0 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordEnrollmentHookOutcome", reflect.TypeOf((*MockManager)(nil).RecordEnrollmentHookOutcome), arg0)
 }
 
 // RegisterCriticalExporter mocks base method.
@@ -275,4 +301,18 @@ func (m *MockManager) UpdateCritical(ctx context.Context) error {
 func (mr *MockManagerMockRecorder) UpdateCritical(ctx any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateCritical", reflect.TypeOf((*MockManager)(nil).UpdateCritical), ctx)
+}
+
+// WipeStatusVersion mocks base method.
+func (m *MockManager) WipeStatusVersion() error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "WipeStatusVersion")
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// WipeStatusVersion indicates an expected call of WipeStatusVersion.
+func (mr *MockManagerMockRecorder) WipeStatusVersion() *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "WipeStatusVersion", reflect.TypeOf((*MockManager)(nil).WipeStatusVersion))
 }

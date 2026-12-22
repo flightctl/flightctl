@@ -73,9 +73,6 @@ func (f FirmwareSpec) UpdaterIdentityTemplated() bool {
 func (s FirmwareStatus) Validate() []error {
 	path := field.NewPath("status", "firmware")
 	var errs []error
-	if s.ReportSequence != nil && *s.ReportSequence < 1 {
-		errs = append(errs, field.Invalid(path.Child("reportSequence"), *s.ReportSequence, "must be positive"))
-	}
 	if s.ObservedBootTimeNs != nil && *s.ObservedBootTimeNs < 0 {
 		errs = append(errs, field.Invalid(path.Child("observedBootTimeNs"), *s.ObservedBootTimeNs, "must not be negative"))
 	}

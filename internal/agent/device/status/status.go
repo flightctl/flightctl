@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	MaxMessageLength    = 250
-	statusUpdateTimeout = 60 * time.Second
+	MaxMessageLength      = 250
+	statusUpdateTimeout   = 60 * time.Second
+	maxStatusPushAttempts = 3
 )
 
 // ErrFirmwareReportUnavailable omits firmware from status writes while collection retries.
@@ -69,16 +70,18 @@ func (m *StatusManager) CriticalChangeNotifier() func() {
 
 // StatusManager aggregates device status from various exporters.
 type StatusManager struct {
-	mu                      sync.Mutex
-	deviceName              string
-	managementClient        client.Management
-	exporters               []Exporter
-	criticalExporters       []Exporter
-	criticalCh              chan struct{}
-	device                  *v1beta1.Device
-	lastStatus              *v1beta1.DeviceStatus
-	omitFirmware            bool
-	recoverFirmwareSequence bool
+	mu                   sync.Mutex
+	deviceName           string
+	managementClient     client.Management
+	exporters            []Exporter
+	criticalExporters    []Exporter
+	criticalCh           chan struct{}
+	device               *v1beta1.Device
+	lastStatus           *v1beta1.DeviceStatus
+	acknowledgedFirmware *v1beta1.FirmwareStatus
+	omitFirmware         bool
+	versionState         *VersionState
+	observeStatusVersion func(int64)
 
 	log *log.PrefixLogger
 }
@@ -91,6 +94,20 @@ type ManagerOption func(*StatusManager)
 func WithCriticalCh(ch chan struct{}) ManagerOption {
 	return func(m *StatusManager) {
 		m.criticalCh = ch
+	}
+}
+
+// WithStatusVersionState injects the persisted status version range state.
+func WithStatusVersionState(state *VersionState) ManagerOption {
+	return func(m *StatusManager) {
+		m.versionState = state
+	}
+}
+
+// WithStatusVersionObserver records the status version accepted by the server.
+func WithStatusVersionObserver(observe func(int64)) ManagerOption {
+	return func(m *StatusManager) {
+		m.observeStatusVersion = observe
 	}
 }
 
@@ -121,6 +138,13 @@ type Manager interface {
 	Update(ctx context.Context, updateFuncs ...UpdateStatusFn) (*v1beta1.DeviceStatus, error)
 	// UpdateCondition updates the device status with the given condition.
 	UpdateCondition(context.Context, v1beta1.Condition) error
+	// RecordEnrollmentHookOutcome stores an agent-owned enrollment hook
+	// outcome locally. The next regular status write reports it, and the
+	// server applies it to the service-owned EnrollmentHooks condition.
+	RecordEnrollmentHookOutcome(v1beta1.EnrollmentHookOutcome) error
+	// ClearEnrollmentHookOutcome drops a locally recorded outcome that has
+	// not been accepted by the server.
+	ClearEnrollmentHookOutcome()
 	// UpdateCritical runs registered patchers on a snapshot of the current
 	// status, diffs the result to produce JSON Patch ops (RFC 6902), and
 	// sends them via PatchDeviceStatus. Returns nil if no fields changed.
@@ -132,6 +156,9 @@ type Manager interface {
 	SetClient(client.Management)
 	// InvalidateLastStatus clears the in-memory last pushed status so the next Sync will push again.
 	InvalidateLastStatus()
+	// WipeStatusVersion removes the persisted agent status version and stops
+	// further writes to it, so decommissioning can empty the data directory.
+	WipeStatusVersion() error
 }
 
 func (m *StatusManager) SetClient(managementClient client.Management) {
@@ -144,6 +171,28 @@ func (m *StatusManager) InvalidateLastStatus() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.lastStatus = nil
+	m.acknowledgedFirmware = nil
+}
+
+func (m *StatusManager) WipeStatusVersion() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.versionState == nil {
+		return nil
+	}
+	return m.versionState.Wipe()
+}
+
+// AcknowledgedFirmwareReport returns the last successfully published firmware
+// report. Callers must still verify that its boot and qualification are current.
+func (m *StatusManager) AcknowledgedFirmwareReport() *v1beta1.FirmwareStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.acknowledgedFirmware == nil {
+		return nil
+	}
+	report, _ := deepcopy.Copy(m.acknowledgedFirmware).(*v1beta1.FirmwareStatus)
+	return report
 }
 
 func (m *StatusManager) Get(ctx context.Context) *v1beta1.DeviceStatus {
@@ -183,19 +232,12 @@ func (m *StatusManager) Collect(ctx context.Context, opts ...CollectorOpt) error
 func (m *StatusManager) collect(ctx context.Context, opts ...CollectorOpt) error {
 	m.reset()
 	m.omitFirmware = false
-	previousFirmware := m.device.Status.Firmware
-	if m.recoverFirmwareSequence {
-		opts = append(opts, func(o *CollectorOpts) { o.RecoverFirmwareSequence = true })
-		m.omitFirmware = true
-	}
-	firmwareUnavailable := false
 
 	errs := []error{}
 	for _, export := range m.exporters {
 		if err := export.Status(ctx, m.device.Status, opts...); err != nil {
 			if errors.Is(err, ErrFirmwareReportUnavailable) {
 				m.omitFirmware = true
-				firmwareUnavailable = true
 				m.log.Warn(err)
 				continue
 			}
@@ -204,12 +246,6 @@ func (m *StatusManager) collect(ctx context.Context, opts ...CollectorOpt) error
 			}
 			errs = append(errs, err)
 		}
-	}
-
-	if m.recoverFirmwareSequence && !firmwareUnavailable &&
-		m.device.Status.Firmware != nil && m.device.Status.Firmware != previousFirmware {
-		m.recoverFirmwareSequence = false
-		m.omitFirmware = false
 	}
 
 	if len(errs) > 0 {
@@ -233,46 +269,153 @@ func (m *StatusManager) ReloadCollect(ctx context.Context, _ *config.Config) err
 	return nil
 }
 
-// update pushes the current device status to the management server.
-// On failure, lastStatus is left unchanged to allow retry.
+// update pushes the current device status to the management server. On
+// failure, lastStatus is left unchanged to allow retry.
 func (m *StatusManager) update(ctx context.Context) error {
+	outcome := enrollmentHookOutcome(m.device.Status)
+	outcomePending := outcome != nil && (m.lastStatus == nil || !reflect.DeepEqual(enrollmentHookOutcome(m.lastStatus), outcome))
+
 	device := *m.device
-	if m.omitFirmware {
-		status := *device.Status
-		status.Firmware = nil
-		device.Status = &status
+	applyWriteConstraints := func() {
+		device = *m.device
+		if m.omitFirmware {
+			status := *device.Status
+			status.Firmware = nil
+			device.Status = &status
+		}
 	}
-	if reflect.DeepEqual(m.lastStatus, device.Status) {
+	applyWriteConstraints()
+	if !outcomePending && reflect.DeepEqual(m.lastStatus, device.Status) && reflect.DeepEqual(m.acknowledgedFirmware, device.Status.Firmware) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, statusUpdateTimeout)
 	defer cancel()
-	err := m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
-	if device.Status.Firmware != nil && (errors.Is(err, client.ErrFirmwareReportSequenceConflict) ||
-		errors.Is(err, client.ErrFirmwareAttemptMissing)) {
-		missingAttempt := errors.Is(err, client.ErrFirmwareAttemptMissing)
-		m.recoverFirmwareSequence = !missingAttempt
+
+	attempts := 0
+	device, version, err := m.pushStatus(ctx, device, &attempts)
+	if device.Status.Firmware != nil && errors.Is(err, client.ErrFirmwareAttemptMissing) && attempts < maxStatusPushAttempts {
+		var stored *v1beta1.FirmwareStatus
+		var writeErr *client.StatusWriteError
+		if errors.As(err, &writeErr) && writeErr.Details != nil {
+			stored = writeErr.Details.Firmware
+		}
 		m.omitFirmware = true
 		report := device.Status.Firmware
 		status := *device.Status
 		status.Firmware = nil
 		device.Status = &status
-		err = m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
-		if missingAttempt {
-			m.clearEligibilityWithoutAttempt(ctx, report)
+		device, version, err = m.pushStatus(ctx, device, &attempts)
+		if err == nil {
+			m.retainStoredFirmwareAttempt(report, stored)
 		}
 	}
 	if err != nil {
 		m.log.Warnf("Failed to update device status: %v", err)
 		return fmt.Errorf("%w: %w", deviceerrors.ErrFailedToPushStatus, err)
 	}
+	return m.recordStatusWrite(device, version)
+}
+
+func enrollmentHookOutcome(status *v1beta1.DeviceStatus) *v1beta1.EnrollmentHookOutcome {
+	if status == nil || status.EnrollmentHooks == nil {
+		return nil
+	}
+	return status.EnrollmentHooks.Outcome
+}
+
+// recordStatusWrite updates the local acknowledgement state after a successful write.
+func (m *StatusManager) recordStatusWrite(device v1beta1.Device, version int64) error {
 	st, ok := deepcopy.Copy(device.Status).(*v1beta1.DeviceStatus)
 	if !ok {
 		m.log.Warn("Failed to deep copy device status")
 		return deviceerrors.ErrFailedToPushStatus
 	}
 	m.lastStatus = st
+	m.acknowledgedFirmware = st.Firmware
+	m.device.Status.AgentStatusVersion = nil
+	if version > 0 {
+		m.device.Status.AgentStatusVersion = &version
+	}
 	return nil
+}
+
+// clearEnrollmentHookOutcome removes a locally rejected outcome.
+func clearEnrollmentHookOutcome(status *v1beta1.DeviceStatus) {
+	if status == nil || status.EnrollmentHooks == nil || status.EnrollmentHooks.Outcome == nil {
+		return
+	}
+	hooks := *status.EnrollmentHooks
+	hooks.Outcome = nil
+	status.EnrollmentHooks = &hooks
+}
+
+// pushStatus sends one full status write with the next agent status version.
+// A stale-version conflict reserves above the version returned by the server
+// and retries, bounded by maxStatusPushAttempts for the whole sync.
+func (m *StatusManager) pushStatus(ctx context.Context, device v1beta1.Device, attempts *int) (v1beta1.Device, int64, error) {
+	if m.versionState == nil {
+		(*attempts)++
+		return device, 0, m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
+	}
+	for {
+		version, err := m.versionState.Next()
+		if err != nil {
+			return device, 0, fmt.Errorf("reserve agent status version: %w", err)
+		}
+
+		status := *device.Status
+		status.AgentStatusVersion = &version
+		device.Status = &status
+
+		(*attempts)++
+		err = m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
+		if err == nil {
+			if m.observeStatusVersion != nil {
+				m.observeStatusVersion(version)
+			}
+			return device, version, nil
+		}
+		if *attempts >= maxStatusPushAttempts {
+			return device, 0, err
+		}
+		if !errors.Is(err, client.ErrStaleStatusVersion) {
+			return device, 0, err
+		}
+		var writeErr *client.StatusWriteError
+		if errors.As(err, &writeErr) && writeErr.Details != nil && writeErr.Details.AgentStatusVersion != nil {
+			m.versionState.ReserveAbove(*writeErr.Details.AgentStatusVersion)
+		} else {
+			m.versionState.ForceReserve()
+		}
+	}
+}
+
+// RecordEnrollmentHookOutcome stores an agent-owned enrollment hook outcome
+// locally. The next regular status write reports it, and the server applies
+// it to the service-owned EnrollmentHooks condition.
+func (m *StatusManager) RecordEnrollmentHookOutcome(outcome v1beta1.EnrollmentHookOutcome) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	hooks := &v1beta1.DeviceEnrollmentHooksStatus{}
+	if existing := m.device.Status.EnrollmentHooks; existing != nil {
+		copied, ok := deepcopy.Copy(existing).(*v1beta1.DeviceEnrollmentHooksStatus)
+		if !ok {
+			return fmt.Errorf("failed to deep copy enrollment hooks status")
+		}
+		hooks = copied
+	}
+	hooks.Outcome = &outcome
+	m.device.Status.EnrollmentHooks = hooks
+	return nil
+}
+
+// ClearEnrollmentHookOutcome drops a locally recorded outcome that has not
+// been accepted by the server.
+func (m *StatusManager) ClearEnrollmentHookOutcome() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	clearEnrollmentHookOutcome(m.device.Status)
 }
 
 func (m *StatusManager) Sync(ctx context.Context) error {
@@ -338,6 +481,10 @@ func (m *StatusManager) UpdateCritical(ctx context.Context) error {
 		m.mu.Unlock()
 		return fmt.Errorf("failed to deep copy device status for patch")
 	}
+	// The outcome belongs to the regular full status write. A critical patch
+	// must neither publish it nor clear an outcome the server already holds.
+	clearEnrollmentHookOutcome(before)
+	clearEnrollmentHookOutcome(after)
 
 	for _, p := range m.criticalExporters {
 		if err := p.Status(ctx, after); err != nil {
@@ -353,12 +500,23 @@ func (m *StatusManager) UpdateCritical(ctx context.Context) error {
 	// holds the pre-alert state. Before anything was pushed there is no
 	// server state to diff against, so fall back to the collected status.
 	baseline := m.lastStatus
+	var acknowledgedOutcome *v1beta1.EnrollmentHookOutcome
+	if baseline != nil {
+		acknowledgedOutcome, _ = deepcopy.Copy(enrollmentHookOutcome(baseline)).(*v1beta1.EnrollmentHookOutcome)
+	}
 	if m.omitFirmware {
 		after.Firmware = nil
 	}
 	m.mu.Unlock()
 	if baseline == nil {
 		baseline = before
+	} else {
+		baselineCopy, ok := deepcopy.Copy(baseline).(*v1beta1.DeviceStatus)
+		if !ok {
+			return fmt.Errorf("failed to deep copy baseline status for patch")
+		}
+		clearEnrollmentHookOutcome(baselineCopy)
+		baseline = baselineCopy
 	}
 
 	ops, err := diffStatusToPatch("/status", baseline, after)
@@ -378,6 +536,14 @@ func (m *StatusManager) UpdateCritical(ctx context.Context) error {
 	// Update lastStatus so the next periodic Sync sees the patched state
 	// and skips a redundant PUT for fields that were already pushed.
 	m.mu.Lock()
+	if acknowledgedOutcome != nil {
+		hooks := &v1beta1.DeviceEnrollmentHooksStatus{}
+		if existing := after.EnrollmentHooks; existing != nil {
+			*hooks = *existing
+		}
+		hooks.Outcome = acknowledgedOutcome
+		after.EnrollmentHooks = hooks
+	}
 	m.lastStatus = after
 	m.mu.Unlock()
 	return nil
@@ -501,8 +667,6 @@ func SetOSImage(osStatus v1beta1.DeviceOsStatus) UpdateStatusFn {
 type CollectorOpts struct {
 	// Force forces the collection of status information from all exporters.
 	Force bool
-	// RecoverFirmwareSequence requests a new range before publishing firmware.
-	RecoverFirmwareSequence bool
 }
 
 type CollectorOpt func(*CollectorOpts)

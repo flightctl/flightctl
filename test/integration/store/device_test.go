@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,6 +85,17 @@ var _ = BeforeSuite(func() {
 	suiteCtx = testutil.InitSuiteTracerForGinkgo("Store Suite")
 	Expect(integrationstack.EnsureRunning(suiteCtx)).To(Succeed())
 })
+
+func seedStatusVersion(ctx context.Context, s devicestore.Store, orgId uuid.UUID, name string, version int64, appName string) {
+	status := api.NewDeviceStatus()
+	status.AgentStatusVersion = &version
+	status.Applications = []api.DeviceApplicationStatus{{
+		Name: appName, Ready: "1/1", Status: api.ApplicationStatusRunning, AppType: api.AppTypeContainer,
+	}}
+	device := api.Device{Metadata: api.ObjectMeta{Name: &name}, Status: &status}
+	_, _, err := s.UpdateStatus(ctx, orgId, &device, nil)
+	Expect(err).ToNot(HaveOccurred())
+}
 
 func mutateCreateOrReplace(ctx context.Context, s devicestore.Store, orgId uuid.UUID, device *api.Device) (*api.Device, *api.Device, bool, error) {
 	name := lo.FromPtr(device.Metadata.Name)
@@ -318,6 +330,187 @@ var _ = Describe("DeviceStore create", func() {
 			Expect(got.Status.SystemInfo.DeltaEligible).To(BeNil())
 			Expect(got.Status.SystemInfo.BootcVersion).To(BeNil())
 			Expect(got.Status.SystemInfo.OciDeltaVersion).To(BeNil())
+		})
+
+		It("When a status write carries a higher agent status version it should store it", func() {
+			name := "status-version-accepted"
+			testutil.CreateTestDevice(ctx, devStore, orgId, name, nil, nil, nil)
+			seedStatusVersion(ctx, devStore, orgId, name, 100, "old-app")
+
+			nextVersion := int64(101)
+			update := api.Device{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(name)},
+				Status:   lo.ToPtr(api.NewDeviceStatus()),
+			}
+			update.Status.AgentStatusVersion = &nextVersion
+			update.Status.Applications = []api.DeviceApplicationStatus{{
+				Name: "new-app", Ready: "1/1", Status: api.ApplicationStatusRunning, AppType: api.AppTypeContainer,
+			}}
+			_, _, err := devStore.UpdateStatus(ctx, orgId, &update, nil)
+			Expect(err).ToNot(HaveOccurred())
+
+			got, err := devStore.Get(ctx, orgId, name)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(got.Status.AgentStatusVersion).To(Equal(&nextVersion))
+			Expect(got.Status.Applications).To(HaveLen(1))
+			Expect(got.Status.Applications[0].Name).To(Equal("new-app"))
+		})
+
+		It("When a status write carries an equal or lower agent status version it should reject it without writing", func() {
+			name := "status-version-stale"
+			testutil.CreateTestDevice(ctx, devStore, orgId, name, nil, nil, nil)
+			seedStatusVersion(ctx, devStore, orgId, name, 101, "old-app")
+
+			for _, version := range []int64{101, 100} {
+				update := api.Device{
+					Metadata: api.ObjectMeta{Name: lo.ToPtr(name)},
+					Status:   lo.ToPtr(api.NewDeviceStatus()),
+				}
+				update.Status.AgentStatusVersion = &version
+				update.Status.Applications = []api.DeviceApplicationStatus{{
+					Name: "new-app", Ready: "1/1", Status: api.ApplicationStatusRunning, AppType: api.AppTypeContainer,
+				}}
+				_, _, err := devStore.UpdateStatus(ctx, orgId, &update, nil)
+				Expect(errors.Is(err, flterrors.ErrStaleStatusVersion)).To(BeTrue(), "version %d should be rejected", version)
+			}
+
+			got, err := devStore.Get(ctx, orgId, name)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(got.Status.AgentStatusVersion).To(Equal(lo.ToPtr(int64(101))))
+			Expect(got.Status.Applications).To(HaveLen(1))
+			Expect(got.Status.Applications[0].Name).To(Equal("old-app"))
+		})
+
+		It("When a legacy status write omits the agent status version it should preserve the stored version", func() {
+			name := "status-version-legacy"
+			testutil.CreateTestDevice(ctx, devStore, orgId, name, nil, nil, nil)
+			seedStatusVersion(ctx, devStore, orgId, name, 101, "old-app")
+
+			update := api.Device{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(name)},
+				Status:   lo.ToPtr(api.NewDeviceStatus()),
+			}
+			update.Status.Applications = []api.DeviceApplicationStatus{{
+				Name: "new-app", Ready: "1/1", Status: api.ApplicationStatusRunning, AppType: api.AppTypeContainer,
+			}}
+			_, _, err := devStore.UpdateStatus(ctx, orgId, &update, nil)
+			Expect(err).ToNot(HaveOccurred())
+
+			got, err := devStore.Get(ctx, orgId, name)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(got.Status.AgentStatusVersion).To(Equal(lo.ToPtr(int64(101))))
+			Expect(got.Status.Applications[0].Name).To(Equal("new-app"))
+		})
+
+		It("When a status version is stale it should reject before the status merge runs", func() {
+			name := "status-version-before-merge"
+			testutil.CreateTestDevice(ctx, devStore, orgId, name, nil, nil, nil)
+			seedStatusVersion(ctx, devStore, orgId, name, 300, "old-app")
+
+			version := int64(299)
+			update := api.Device{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(name)},
+				Status:   lo.ToPtr(api.NewDeviceStatus()),
+			}
+			update.Status.AgentStatusVersion = &version
+			mergeCalls := 0
+			_, _, err := devStore.UpdateStatus(ctx, orgId, &update, nil, devicestore.WithStatusMerge(func(current *api.Device) (*api.DeviceStatus, error) {
+				mergeCalls++
+				return nil, errors.New("status merge must not run for a stale version")
+			}))
+			Expect(errors.Is(err, flterrors.ErrStaleStatusVersion)).To(BeTrue())
+			Expect(mergeCalls).To(Equal(0))
+		})
+
+		It("When service conditions change they should be written with the status and other service fields preserved", func() {
+			name := "status-service-conditions"
+			specValid := api.Condition{
+				Type: api.ConditionTypeDeviceSpecValid, Status: api.ConditionStatusTrue,
+				Reason: "Valid", Message: "spec is valid", LastTransitionTime: time.Now().UTC(),
+			}
+			seed := api.Device{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(name)},
+				Status: &api.DeviceStatus{
+					Conditions:           []api.Condition{specValid},
+					EnrollmentCredential: &api.DeviceEnrollmentCredentialStatus{Revoked: true},
+				},
+			}
+			_, err := devStore.Create(ctx, orgId, &seed, nil)
+			Expect(err).ToNot(HaveOccurred())
+
+			hooksCondition := api.Condition{
+				Type: api.ConditionTypeDeviceEnrollmentHooks, Status: api.ConditionStatusFalse,
+				Reason: "Failed", Message: "hook failed", LastTransitionTime: time.Now().UTC(),
+			}
+			version := int64(1)
+			update := api.Device{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(name)},
+				Status:   lo.ToPtr(api.NewDeviceStatus()),
+			}
+			update.Status.AgentStatusVersion = &version
+			update.Status.Conditions = []api.Condition{{
+				Type: api.ConditionTypeDeviceUpdating, Status: api.ConditionStatusFalse,
+				Reason: "Idle", Message: "not updating", LastTransitionTime: time.Now().UTC(),
+			}}
+			_, _, err = devStore.UpdateStatus(ctx, orgId, &update, nil, devicestore.WithServiceConditions(func(current *api.Device, status *api.DeviceStatus) ([]api.Condition, error) {
+				Expect(status).ToNot(BeNil())
+				return []api.Condition{specValid, hooksCondition}, nil
+			}))
+			Expect(err).ToNot(HaveOccurred())
+
+			got, err := devStore.Get(ctx, orgId, name)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(got.Status.AgentStatusVersion).To(Equal(&version))
+			Expect(got.Status.EnrollmentCredential).ToNot(BeNil())
+			Expect(got.Status.EnrollmentCredential.Revoked).To(BeTrue())
+			Expect(api.FindStatusCondition(got.Status.Conditions, api.ConditionTypeDeviceSpecValid)).ToNot(BeNil())
+			foundHooks := api.FindStatusCondition(got.Status.Conditions, api.ConditionTypeDeviceEnrollmentHooks)
+			Expect(foundHooks).ToNot(BeNil())
+			Expect(foundHooks.Reason).To(Equal("Failed"))
+			Expect(api.FindStatusCondition(got.Status.Conditions, api.ConditionTypeDeviceUpdating)).ToNot(BeNil())
+		})
+
+		It("When service conditions are unchanged it should not rewrite the service conditions column", func() {
+			name := "status-service-conditions-unchanged"
+			specValid := api.Condition{
+				Type: api.ConditionTypeDeviceSpecValid, Status: api.ConditionStatusTrue,
+				Reason: "Valid", Message: "spec is valid", LastTransitionTime: time.Now().UTC(),
+			}
+			seed := api.Device{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(name)},
+				Status: &api.DeviceStatus{
+					Conditions: []api.Condition{specValid},
+				},
+			}
+			_, err := devStore.Create(ctx, orgId, &seed, nil)
+			Expect(err).ToNot(HaveOccurred())
+
+			version := int64(1)
+			update := api.Device{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(name)},
+				Status:   lo.ToPtr(api.NewDeviceStatus()),
+			}
+			update.Status.AgentStatusVersion = &version
+
+			recorder := &labelSyncQueryRecorder{Interface: db.Logger}
+			observedDB := db.Session(&gorm.Session{Context: ctx, Logger: recorder})
+			observedStore := devicestore.NewDeviceStore(observedDB, log.WithField("pkg", "device-store"))
+			_, _, err = observedStore.UpdateStatus(ctx, orgId, &update, nil, devicestore.WithServiceConditions(
+				func(*api.Device, *api.DeviceStatus) ([]api.Condition, error) {
+					return []api.Condition{specValid}, nil
+				},
+			))
+			Expect(err).ToNot(HaveOccurred())
+
+			updates := 0
+			for _, query := range recorder.drain() {
+				if !strings.Contains(query, `UPDATE "devices"`) {
+					continue
+				}
+				updates++
+				Expect(query).NotTo(ContainSubstring(`"service_conditions"=jsonb_set`))
+			}
+			Expect(updates).To(Equal(1))
 		})
 
 		It("When UpdateStatus stores application delta outcomes it should return them on Get", func() {

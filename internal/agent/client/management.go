@@ -16,11 +16,31 @@ import (
 var _ Management = (*management)(nil)
 
 var (
-	ErrFirmwareAttemptMissing         = errors.New("outstanding firmware attempt missing from report")
-	ErrFirmwareReportSequenceConflict = errors.New("firmware report sequence conflict")
-	ErrEmptyResponse                  = errors.New("empty response")
-	ErrDeviceNotFound                 = errors.New("device not found - certificate should be wiped and agent restarted")
+	ErrFirmwareAttemptMissing           = errors.New("outstanding firmware attempt missing from report")
+	ErrEnrollmentHookTransitionConflict = errors.New("enrollment hook transition conflict")
+	ErrStaleStatusVersion               = errors.New("stale status version")
+	ErrStatusWriteBadRequest            = errors.New("update device status failed")
+	ErrEmptyResponse                    = errors.New("empty response")
+	ErrDeviceNotFound                   = errors.New("device not found - certificate should be wiped and agent restarted")
 )
+
+// StatusWriteError is a rejected status write that carries the server state
+// needed to recover without reading the device status again.
+type StatusWriteError struct {
+	Err     error
+	Details *v1beta1.StatusDetails
+}
+
+func (e *StatusWriteError) Error() string { return e.Err.Error() }
+
+func (e *StatusWriteError) Unwrap() error { return e.Err }
+
+func statusWriteError(err error, status *v1beta1.Status) error {
+	if status == nil || status.Details == nil {
+		return err
+	}
+	return &StatusWriteError{Err: err, Details: status.Details}
+}
 
 func NewManagement(
 	client *client.ClientWithResponses, cb RPCMetricsCallback,
@@ -60,18 +80,23 @@ func (m *management) UpdateDeviceStatus(ctx context.Context, name string, device
 	}
 
 	if resp.JSON400 != nil && resp.JSON400.Reason == v1beta1.StatusReasonFirmwareAttemptMissing {
-		return ErrFirmwareAttemptMissing
+		return statusWriteError(ErrFirmwareAttemptMissing, resp.JSON400)
 	}
-	if resp.JSON409 != nil && resp.JSON409.Reason == v1beta1.StatusReasonFirmwareReportSequenceConflict {
-		return ErrFirmwareReportSequenceConflict
+	if resp.JSON409 != nil && resp.JSON409.Reason == v1beta1.StatusReasonStaleStatusVersion {
+		return statusWriteError(ErrStaleStatusVersion, resp.JSON409)
+	}
+	if resp.JSON409 != nil && resp.JSON409.Reason == v1beta1.StatusReasonEnrollmentHookTransitionConflict {
+		return statusWriteError(ErrEnrollmentHookTransitionConflict, resp.JSON409)
+	}
+	if resp.StatusCode() == http.StatusBadRequest {
+		if resp.JSON400 != nil && resp.JSON400.Message != "" {
+			return fmt.Errorf("%w: %s: %s", ErrStatusWriteBadRequest, resp.Status(), resp.JSON400.Message)
+		}
+		return fmt.Errorf("%w: %s", ErrStatusWriteBadRequest, resp.Status())
 	}
 	if resp.StatusCode() != http.StatusOK {
-		if resp.JSON400 != nil && resp.JSON400.Message != "" {
-			return fmt.Errorf("update device status failed: %s: %s", resp.Status(), resp.JSON400.Message)
-		}
 		return fmt.Errorf("update device status failed: %s", resp.Status())
 	}
-
 	return nil
 }
 

@@ -85,3 +85,36 @@ func TestPrivateFirmwarePolicyContract(t *testing.T) {
 	receipt := spec.Components.Schemas["FirmwarePolicyReceipt"].Value
 	require.Error(t, receipt.VisitJSON(map[string]any{"revision": float64(1), "digest": "sha256:" + strings.Repeat("a", 64), "approved": true}))
 }
+
+func TestAgentDeviceStatusConflictDescriptions(t *testing.T) {
+	spec, err := GetSpec()
+	require.NoError(t, err)
+	route := spec.Paths.Find("/devices/{name}/status")
+	require.NotNil(t, route, "missing device status path")
+	operations := []struct {
+		name string
+		op   *openapi3.Operation
+	}{
+		{name: "PUT", op: route.Put},
+		{name: "PATCH", op: route.Patch},
+	}
+	for _, operation := range operations {
+		t.Run(fmt.Sprintf("When the %s conflicts it should name both status conflict reasons", operation.name), func(t *testing.T) {
+			require.NotNil(t, operation.op)
+			conflict := operation.op.Responses.Status(409)
+			require.NotNil(t, conflict, "%s must define a 409 response", operation.name)
+			require.NotNil(t, conflict.Value.Description, "%s must describe the 409 response", operation.name)
+			require.Contains(t, *conflict.Value.Description, "StaleStatusVersion")
+			require.Contains(t, *conflict.Value.Description, "EnrollmentHookTransitionConflict")
+		})
+	}
+}
+
+func TestAgentDeviceStatusHasNoReadContract(t *testing.T) {
+	spec, err := GetSpec()
+	require.NoError(t, err)
+	route := spec.Paths.Find("/devices/{name}/status")
+	require.NotNil(t, route, "missing device status path")
+	require.Nil(t, route.Get, "the agent must recover from status write conflicts instead of reading status")
+	require.NotNil(t, route.Put)
+}

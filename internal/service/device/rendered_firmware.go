@@ -23,7 +23,7 @@ func (h *DeviceServiceHandler) acquisitionReady(ctx context.Context, orgId uuid.
 		return false, nil
 	}
 	report := storedFirmwareStatus(device)
-	if !reportsAcquisitionReady(report) || report.BootID == "" || report.ObservedAt.IsZero() || lo.FromPtr(report.ReportSequence) <= 0 {
+	if !reportsAcquisitionReady(report) || report.BootID == "" || report.ObservedAt.IsZero() {
 		return false, nil
 	}
 	target := device.Spec.Firmware
