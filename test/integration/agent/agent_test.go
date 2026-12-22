@@ -228,72 +228,67 @@ var _ = Describe("Device Agent behavior", func() {
 				deviceName := *dev.Metadata.Name
 				orgID := org.DefaultID
 
-				createMinimalRenderedConfig := func(contents string) (string, error) {
-					provider := v1beta1.ConfigProviderSpec{}
-					// Use an explicit file path under the agent root; empty Path makes path.Join(root, "") = root (a directory) and triggers "provided path is a directory".
-					// Set User/Group to current process so chown succeeds in test (agent runs as same user); otherwise default is root and chown fails with "operation not permitted".
-					uid, gid := os.Getuid(), os.Getgid()
-					files := []v1beta1.FileSpec{{
-						Path: "config-v1.txt", Content: contents,
-						User:  v1beta1.Username(strconv.Itoa(uid)),
-						Group: strconv.Itoa(gid),
-					}}
-					if err := provider.FromInlineConfigProviderSpec(v1beta1.InlineConfigProviderSpec{Inline: files}); err != nil {
-						return "", err
-					}
-					providers := &[]v1beta1.ConfigProviderSpec{provider}
-					b, err := json.Marshal(providers)
-					if err != nil {
-						return "", err
-					}
-					return string(b), nil
+				// Wait for the agent to report the enrollment render before writing rendered
+				// config directly. This avoids racing the queued enrollment render.
+				// The test uses a sentinel in place of the renderer's device-spec hash. A later
+				// render event can still replace the config, so check the sentinel and both
+				// versions in the same device snapshot to identify the test render.
+				waitForRender := func(wantHash string) *v1beta1.Device {
+					GinkgoHelper()
+					var d *v1beta1.Device
+					Eventually(func(g Gomega) {
+						var st domain.Status
+						d, st = h.Device.GetDevice(h.AuthenticatedContext(h.Context), orgID, deviceName)
+						g.Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+						g.Expect(d.Status).ToNot(BeNil())
+						g.Expect(d.SpecHash()).ToNot(BeEmpty())
+						if wantHash != "" {
+							g.Expect(d.SpecHash()).To(Equal(wantHash),
+								"generation %d, store version %s, agent version %s", lo.FromPtr(d.Metadata.Generation), d.Version(), d.Status.Config.RenderedVersion)
+						}
+						g.Expect(d.Version()).ToNot(BeEmpty())
+						g.Expect(d.Status.Config.RenderedVersion).To(Equal(d.Version()),
+							"generation %d, rendered hash %s", lo.FromPtr(d.Metadata.Generation), d.SpecHash())
+					}, TIMEOUT, POLLING).Should(Succeed())
+					return d
 				}
 
-				// Wait for rollout to complete and agent to report a rendered version (avoids racing with worker: we need store to have a version before we bump it).
-				Eventually(func() string {
-					d, st := h.Device.GetDevice(h.AuthenticatedContext(h.Context), orgID, deviceName)
-					Expect(st.Code).To(BeEquivalentTo(200))
-					if d.Status != nil && d.Status.Config.RenderedVersion != "" {
-						return d.Status.Config.RenderedVersion
-					}
-					return ""
-				}, TIMEOUT, POLLING).ShouldNot(BeEmpty())
+				initial := waitForRender("")
+				const markerPath = "/etc/flightctl-conflict-paused-test"
+				marker := "conflict-paused-" + deviceName
+				provider := v1beta1.ConfigProviderSpec{}
+				Expect(provider.FromInlineConfigProviderSpec(v1beta1.InlineConfigProviderSpec{
+					Name: "conflict-paused-test",
+					Inline: []v1beta1.FileSpec{{
+						Path: markerPath, Content: marker,
+						User: v1beta1.Username(strconv.Itoa(os.Getuid())), Group: strconv.Itoa(os.Getgid()),
+					}},
+				})).To(Succeed())
+				config, err := json.Marshal([]v1beta1.ConfigProviderSpec{provider})
+				Expect(err).NotTo(HaveOccurred())
+				const testRenderHash = "conflict-paused-test-render"
+				st := h.Device.UpdateRenderedDevice(h.Context, orgID, deviceName, string(config), "", "", testRenderHash, "", nil, false, nil)
+				Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
 
-				// Update rendered once via the service so the rendered bus is notified (agent will see new version).
-				cfg, err := createMinimalRenderedConfig("config-v1")
-				Expect(err).ToNot(HaveOccurred())
-				st := h.Device.UpdateRenderedDevice(h.Context, orgID, deviceName, cfg, "", "", "hash1", "", nil, false, nil)
-				Expect(st.Code).To(BeEquivalentTo(200))
-				renderedDev, getErr := h.DeviceStore.GetRendered(h.Context, orgID, deviceName, nil, "")
-				Expect(getErr).ToNot(HaveOccurred())
-				renderedVersion := renderedDev.Version()
-				Expect(renderedVersion).ToNot(BeEmpty())
-
-				// Wait for agent to poll and report that version.
-				Eventually(func() string {
-					d, st := h.Device.GetDevice(h.AuthenticatedContext(h.Context), orgID, deviceName)
-					Expect(st.Code).To(BeEquivalentTo(200))
-					if d.Status != nil && d.Status.Config.RenderedVersion != "" {
-						return d.Status.Config.RenderedVersion
-					}
-					return ""
-				}, TIMEOUT, POLLING).Should(Equal(renderedVersion))
-
-				// Record original agent-reported status (e.g. OS) so we can verify the agent restores it after we overwrite.
-				devBefore, _ := h.Device.GetDevice(h.AuthenticatedContext(h.Context), orgID, deviceName)
-				Expect(devBefore.Status).ToNot(BeNil())
+				devBefore := waitForRender(testRenderHash)
+				Expect(devBefore.Metadata.Generation).To(Equal(initial.Metadata.Generation))
+				waitForFile(markerPath, deviceName, h.TestDirPath, &marker, nil)
+				renderedVersion := devBefore.Status.Config.RenderedVersion
 				originalOsImage := devBefore.Status.Os.Image
 				Expect(devBefore.Status.AgentStatusVersion).ToNot(BeNil(), "the agent must publish an agent status version")
 				originalVersion := *devBefore.Status.AgentStatusVersion
 				GinkgoWriter.Printf("ConflictPaused test: recorded original Os.Image=%q (renderedVersion=%s)\n", originalOsImage, renderedVersion)
 
 				// Manually overwrite reported status so we can verify the agent pushes and restores the real one.
+				const overwrittenImage = "fake-os-overwritten-by-test"
+				Expect(originalOsImage).NotTo(Equal(overwrittenImage))
 				overwrittenDevice := *devBefore
-				overwrittenDevice.Status.Os.Image = "fake-os-overwritten-by-test"
+				overwrittenDevice.Status.Os.Image = overwrittenImage
 				bumpedVersion := originalVersion + 2*(1<<32)
 				overwrittenDevice.Status.AgentStatusVersion = &bumpedVersion
-				_, replaceSt := h.Device.ReplaceDeviceStatus(h.AuthenticatedContext(h.Context), orgID, deviceName, overwrittenDevice, true)
+				overwritten, replaceSt := h.Device.ReplaceDeviceStatus(h.AuthenticatedContext(h.Context), orgID, deviceName, overwrittenDevice, true)
 				Expect(replaceSt.Code).To(BeEquivalentTo(200))
+				Expect(overwritten.Status.Os.Image).To(Equal(overwrittenImage))
 				GinkgoWriter.Printf("ConflictPaused test: overwrote device status Os.Image to fake value\n")
 
 				// "Restore" scenario: set annotation to a lower version so device (renderedVersion) > service -> ConflictPaused.
@@ -318,14 +313,13 @@ var _ = Describe("Device Agent behavior", func() {
 
 				// Agent's next GetRenderedDevice(knownVersion=renderedVersion) will get 200 + ConflictPaused, invalidate lastStatus, and push on next sync.
 				// Verify that the agent's status overwrites our fake value and restores the original (e.g. OS image).
-				Eventually(func() string {
+				Eventually(func(g Gomega) {
 					d, st := h.Device.GetDevice(h.AuthenticatedContext(h.Context), orgID, deviceName)
-					Expect(st.Code).To(BeEquivalentTo(200))
-					if d.Status == nil {
-						return ""
-					}
-					return d.Status.Os.Image
-				}, CONFLICT_PAUSED_STATUS_WAIT_TIMEOUT, CONFLICT_PAUSED_STATUS_POLL_INTERVAL).Should(Equal(originalOsImage),
+					g.Expect(st.Code).To(BeEquivalentTo(http.StatusOK))
+					g.Expect(d).NotTo(BeNil())
+					g.Expect(d.Status).NotTo(BeNil())
+					g.Expect(d.Status.Os.Image).To(Equal(originalOsImage))
+				}, CONFLICT_PAUSED_STATUS_WAIT_TIMEOUT, CONFLICT_PAUSED_STATUS_POLL_INTERVAL).Should(Succeed(),
 					"after ConflictPaused the agent should push status and restore original Os.Image (not fake-os-overwritten-by-test)")
 
 				Eventually(func() bool {
