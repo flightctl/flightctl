@@ -5,16 +5,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
+	agentcfg "github.com/flightctl/flightctl/internal/agent/config"
 	"github.com/flightctl/flightctl/test/harness/e2e"
+	"github.com/flightctl/flightctl/test/login"
 	"github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
+	"sigs.k8s.io/yaml"
 )
+
+const testIDLabel = "test-id"
 
 var (
 	logLookbackDuration = "10 minutes ago"
@@ -29,7 +36,6 @@ var _ = Describe("TPM Device Authentication", func() {
 
 	AfterEach(func() {
 		harness = e2e.GetWorkerHarness()
-		suiteCtx := e2e.GetWorkerContext()
 
 		harness.PrintAgentLogsIfFailed()
 		harness.CaptureDeploymentLogsIfFailed()
@@ -40,10 +46,9 @@ var _ = Describe("TPM Device Authentication", func() {
 			}
 		}
 
-		ctx = util.StartSpecTracerForGinkgo(suiteCtx)
-		harness.SetTestContext(ctx)
-
-		err := harness.CleanUpTestResources()
+		// Keep the spec's original test context so cleanup deletes the
+		// resources created by this spec.
+		err := harness.CleanUpAllTestResources()
 		Expect(err).ToNot(HaveOccurred())
 	})
 
@@ -63,6 +68,102 @@ var _ = Describe("TPM Device Authentication", func() {
 
 		It("should enroll device with swtpm and verify attestation", Label("83974", "tpm", "sanity", "tpm-sw"), func() {
 			runTPMEnrollmentTest(harness)
+		})
+
+		It("should auto-approve a TPM-verified enrollment with a TPM-required policy", Label("tpm", "tpm-sw", "enrollment-policy"), func() {
+			testID := harness.GetTestIDFromContext()
+
+			By("authenticating the CLI for per-test credential setup")
+			_, err := login.LoginToAPIWithToken(harness)
+			Expect(err).NotTo(HaveOccurred())
+
+			By("creating a per-test credential and a TPM-required policy")
+			credentialName, configPath, err := harness.CreateEnrollmentCredential(testID)
+			Expect(err).NotTo(HaveOccurred())
+			policyName := fmt.Sprintf("tpm-required-%s", testID)
+			_, err = createTPMPolicy(harness, policyName, credentialName, map[string]string{"tpm": "verified"})
+			Expect(err).NotTo(HaveOccurred())
+
+			By("submitting a TPM-less enrollment request")
+			enrollmentClient, err := e2e.EnrollmentClientForCredential(configPath)
+			Expect(err).NotTo(HaveOccurred())
+			tpmLessName, csrPEM, err := e2e.GenerateDeviceNameAndCSR()
+			Expect(err).NotTo(HaveOccurred())
+			createResp, err := enrollmentClient.CreateEnrollmentRequestWithResponse(harness.Context, v1beta1.EnrollmentRequest{
+				ApiVersion: v1beta1.EnrollmentRequestAPIVersion,
+				Kind:       v1beta1.EnrollmentRequestKind,
+				Metadata:   v1beta1.ObjectMeta{Name: lo.ToPtr(tpmLessName)},
+				Spec: v1beta1.EnrollmentRequestSpec{
+					Csr:    string(csrPEM),
+					Labels: &map[string]string{testIDLabel: testID},
+				},
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(createResp.StatusCode()).To(Equal(201))
+			_, err = harness.WaitForEnrollmentRequestCondition(
+				tpmLessName,
+				v1beta1.ConditionTypeEnrollmentRequestAutoApprovalPending,
+				v1beta1.ConditionStatusTrue,
+				"TPMVerificationRequired",
+				TIMEOUT,
+				POLLING,
+			)
+			Expect(err).NotTo(HaveOccurred())
+
+			By("configuring the swtpm agent with the same credential")
+			// The suite setup starts the agent with the default credential, which
+			// creates a request for the TPM-derived device name. Remove it before
+			// re-enrolling with the per-test credential.
+			_, err = harness.WaitForEnrollmentIDFromAgentLogs(TIMEOUT.String(), POLLING.String())
+			Expect(err).NotTo(HaveOccurred())
+			Expect(harness.StopFlightCtlAgent()).To(Succeed())
+			Expect(harness.DeleteCurrentEnrollmentRequestFromAgentLogs()).To(Succeed())
+			Expect(resetAgentEnrollmentStatePreservingTPM(harness)).To(Succeed())
+			Expect(configureVMAgentWithCredential(harness, configPath)).To(Succeed())
+			Expect(harness.StartFlightCtlAgent()).To(Succeed())
+
+			By("waiting for the TPM-verified enrollment request")
+			lookup := &tpmEnrollmentRequestLookup{harness: harness, credentialName: credentialName, excludeName: tpmLessName}
+			Eventually(lookup.find, util.TIMEOUT, util.POLLING).Should(Succeed())
+			enrollmentID := lookup.name
+
+			verified := &tpmVerifiedCheck{harness: harness, name: enrollmentID}
+			Eventually(verified.check, 5*util.TIMEOUT, 5*util.POLLING).Should(BeTrue(), "TPMVerified condition should become true")
+			By("waiting for the TPM-required policy to auto-approve the verified request")
+			enrollmentRequest, err := harness.WaitForEnrollmentRequestCondition(
+				enrollmentID,
+				v1beta1.ConditionTypeEnrollmentRequestApproved,
+				v1beta1.ConditionStatusTrue,
+				"AutomaticallyApproved",
+				TIMEOUT,
+				POLLING,
+			)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(enrollmentRequest.Status.EnrollmentPolicyName).To(HaveValue(Equal(policyName)))
+			Expect(enrollmentRequest.Status.EnrollmentCertificateName).To(HaveValue(Equal(credentialName)))
+
+			By("verifying the device, labels, accounting, and assurance fields")
+			Eventually(harness.GetDeviceWithStatusSummary, TIMEOUT, POLLING).WithArguments(enrollmentID).Should(Equal(v1beta1.DeviceSummaryStatusOnline))
+
+			device, err := harness.WaitForDeviceLabels(enrollmentID, map[string]string{"tpm": "verified"}, TIMEOUT, POLLING)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(device.Status).NotTo(BeNil())
+			Expect(device.Status.EnrollmentCredential).NotTo(BeNil())
+			Expect(device.Status.EnrollmentCredential.Revoked).To(BeFalse())
+
+			policy, err := harness.WaitForEnrollmentApprovalPolicyCount(policyName, 1, TIMEOUT, POLLING)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(policy.Status.EnrollmentCount).To(Equal(int64(1)))
+
+			By("verifying device integrity and TPM attestation data")
+			integrity := &deviceIntegrityCheck{harness: harness, name: enrollmentID}
+			Eventually(integrity.verified, 2*util.TIMEOUT, 5*util.POLLING).Should(BeTrue(), "TPM integrity verification should reach Verified status")
+			Expect(harness.VerifyDeviceTPMAttestationData(integrity.device)).To(Succeed())
+
+			tpmCondition := v1beta1.FindStatusCondition(enrollmentRequest.Status.Conditions, v1beta1.ConditionTypeEnrollmentRequestTPMVerified)
+			Expect(tpmCondition).NotTo(BeNil())
+			Expect(tpmCondition.Status).To(Equal(v1beta1.ConditionStatusTrue))
+			Expect(enrollmentRequest.Status.EnrollmentPolicyResourceVersion).NotTo(BeNil())
 		})
 	})
 
@@ -105,6 +206,74 @@ var _ = Describe("TPM Device Authentication", func() {
 		})
 	})
 })
+
+// createTPMPolicy creates an enabled policy that requires server-verified TPM.
+func createTPMPolicy(harness *e2e.Harness, name, credentialName string, labels map[string]string) (*v1beta1.EnrollmentApprovalPolicy, error) {
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[testIDLabel] = harness.GetTestIDFromContext()
+	policy, err := harness.CreateEnrollmentApprovalPolicy(v1beta1.EnrollmentApprovalPolicy{
+		ApiVersion: v1beta1.EnrollmentApprovalPolicyAPIVersion,
+		Kind:       v1beta1.EnrollmentApprovalPolicyKind,
+		Metadata:   v1beta1.ObjectMeta{Name: lo.ToPtr(name)},
+		Spec: v1beta1.EnrollmentApprovalPolicySpec{
+			Enabled:                true,
+			CertificateName:        credentialName,
+			MatchExpression:        "true",
+			RequireTPMVerification: true,
+			DeviceLabels:           labels,
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	DeferCleanup(harness.CleanupEnrollmentApprovalPolicy, name)
+	return policy, nil
+}
+
+// resetAgentEnrollmentStatePreservingTPM clears enrollment state while
+// keeping the TPM storage file. The swtpm state persists for the VM lifetime,
+// so deleting tpm-blob.yaml would make the agent recreate its SRK with
+// different authorization and fail with TPM_RC_BAD_AUTH.
+func resetAgentEnrollmentStatePreservingTPM(harness *e2e.Harness) error {
+	script := `
+set -e
+systemctl stop flightctl-agent || true
+find /var/lib/flightctl -mindepth 1 -maxdepth 1 ! -name 'tpm-blob.yaml' -exec rm -rf {} +
+journalctl --rotate || true
+systemctl reset-failed flightctl-agent || true
+`
+	_, err := harness.RunScriptOnVM(script)
+	return err
+}
+
+// configureVMAgentWithCredential writes the per-test enrollment config and
+// certificates while preserving the TPM settings installed by the suite.
+func configureVMAgentWithCredential(harness *e2e.Harness, configPath string) error {
+	config, err := os.ReadFile(configPath)
+	if err != nil {
+		return err
+	}
+	existing, err := harness.GetAgentConfig()
+	if err != nil {
+		return err
+	}
+	if existing == nil {
+		existing = &agentcfg.Config{}
+	}
+	agentConfig := &agentcfg.Config{}
+	if err := yaml.Unmarshal(config, agentConfig); err != nil {
+		return err
+	}
+	agentConfig.TPM = existing.TPM
+	merged, err := yaml.Marshal(agentConfig)
+	if err != nil {
+		return err
+	}
+	certDir := filepath.Join(filepath.Dir(configPath), "certs")
+	return harness.InstallAgentCredentialFiles(merged, certDir)
+}
 
 func runTPMDiagnostic(harness *e2e.Harness) error {
 	By("running TPM diagnostic commands inside VM")
@@ -315,4 +484,81 @@ func runTPMEnrollmentTest(harness *e2e.Harness) {
 	configOutput, err = harness.VM.RunSSH([]string{"cat", testFilePath}, nil)
 	Expect(err).ToNot(HaveOccurred())
 	Expect(configOutput.String()).To(ContainSubstring("TPM test marker"))
+}
+
+// tpmEnrollmentRequestLookup finds the TPM-verified request for a credential.
+type tpmEnrollmentRequestLookup struct {
+	harness        *e2e.Harness
+	credentialName string
+	excludeName    string
+	name           string
+}
+
+// find returns an error until a request other than the TPM-less one exists.
+func (l *tpmEnrollmentRequestLookup) find() error {
+	resp, err := l.harness.Client.ListEnrollmentRequestsWithResponse(l.harness.Context, &v1beta1.ListEnrollmentRequestsParams{
+		FieldSelector: lo.ToPtr("status.enrollmentCertificateName=" + l.credentialName),
+	})
+	if err != nil {
+		return err
+	}
+	if resp.JSON200 == nil {
+		return fmt.Errorf("enrollment request list unavailable")
+	}
+	for _, item := range resp.JSON200.Items {
+		if item.Metadata.Name != nil && *item.Metadata.Name != l.excludeName {
+			l.name = *item.Metadata.Name
+			return nil
+		}
+	}
+	return fmt.Errorf("TPM enrollment request not found yet")
+}
+
+// tpmVerifiedCheck polls for the TPMVerified condition.
+type tpmVerifiedCheck struct {
+	harness *e2e.Harness
+	name    string
+	request *v1beta1.EnrollmentRequest
+}
+
+// check reports whether the request carries a true TPMVerified condition.
+func (c *tpmVerifiedCheck) check() (bool, error) {
+	resp, err := c.harness.Client.GetEnrollmentRequestWithResponse(c.harness.Context, c.name)
+	if err != nil {
+		return false, err
+	}
+	if resp.JSON200 == nil || resp.JSON200.Status == nil {
+		return false, fmt.Errorf("enrollment request %s is not available", c.name)
+	}
+	c.request = resp.JSON200
+	if c.request.Status.EnrollmentCertificateName == nil {
+		return false, nil
+	}
+	condition := v1beta1.FindStatusCondition(c.request.Status.Conditions, v1beta1.ConditionTypeEnrollmentRequestTPMVerified)
+	return condition != nil && condition.Status == v1beta1.ConditionStatusTrue, nil
+}
+
+// deviceIntegrityCheck polls for verified TPM and device-identity integrity.
+type deviceIntegrityCheck struct {
+	harness *e2e.Harness
+	name    string
+	device  *v1beta1.Device
+}
+
+// verified reports whether both integrity checks and the overall status are verified.
+func (c *deviceIntegrityCheck) verified() (bool, error) {
+	resp, err := c.harness.Client.GetDeviceWithResponse(c.harness.Context, c.name)
+	if err != nil {
+		return false, err
+	}
+	if resp.JSON200 == nil || resp.JSON200.Status == nil {
+		return false, fmt.Errorf("device %s is not available", c.name)
+	}
+	c.device = resp.JSON200
+	if c.device.Status.Integrity.Tpm == nil || c.device.Status.Integrity.DeviceIdentity == nil {
+		return false, nil
+	}
+	return c.device.Status.Integrity.Tpm.Status == v1beta1.DeviceIntegrityCheckStatusVerified &&
+		c.device.Status.Integrity.DeviceIdentity.Status == v1beta1.DeviceIntegrityCheckStatusVerified &&
+		c.device.Status.Integrity.Status == v1beta1.DeviceIntegrityStatusVerified, nil
 }

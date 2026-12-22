@@ -26,6 +26,7 @@ const (
 	enrollmentHookFleetName                 = "enrollment-hooks-fleet"
 	enrollmentHookPolicyName                = "default"
 	enrollmentHookAbsenceObservationWindows = 2
+	testIDLabel                             = "test-id"
 )
 
 type statusCodeGetter func(*e2e.Harness, string) (int, error)
@@ -107,6 +108,84 @@ var _ = Describe("Enrollment lifecycle hooks", Label(enrollmentHookScenarioLabel
 		renderedStatus, err = waitForStatusCode(harness, enrollmentID, http.StatusOK, getRenderedDeviceStatusCode)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(renderedStatus).To(Equal(http.StatusOK))
+	})
+
+	It("does not bypass enrollment hook gates when auto-approval is enabled", Label(enrollmentHookDevLabel, enrollmentHookAgentLabel, enrollmentHookSlowLabel, "enrollment-policy"), func() {
+		harness := e2e.GetWorkerHarness()
+		testID := harness.GetTestIDFromContext()
+		labels := enrollmentHookLabels(harness)
+
+		statusCode, err := createEnrollmentHookPolicy(harness, newEnrollmentHookPolicy("", v1beta1.FailurePolicyBlock))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(statusCode).To(Equal(http.StatusCreated))
+		Expect(harness.CreateFleetWithSelector(enrollmentHookFleetName, labels)).To(Succeed())
+
+		enrollmentID, err := waitForEnrollmentRequest(harness)
+		Expect(err).ToNot(HaveOccurred())
+		enrollmentRequest, err := harness.WaitForEnrollmentRequestResource(enrollmentID, TIMEOUT, POLLING)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(enrollmentRequest.Status).ToNot(BeNil())
+		Expect(enrollmentRequest.Status.EnrollmentCertificateName).ToNot(BeNil())
+
+		policyName := fmt.Sprintf("hook-eap-%s", testID)
+		labels[testIDLabel] = testID
+		_, err = harness.CreateEnrollmentApprovalPolicy(v1beta1.EnrollmentApprovalPolicy{
+			ApiVersion: v1beta1.EnrollmentApprovalPolicyAPIVersion,
+			Kind:       v1beta1.EnrollmentApprovalPolicyKind,
+			Metadata:   v1beta1.ObjectMeta{Name: &policyName},
+			Spec: v1beta1.EnrollmentApprovalPolicySpec{
+				Enabled:         true,
+				CertificateName: *enrollmentRequest.Status.EnrollmentCertificateName,
+				MatchExpression: "true",
+				DeviceLabels:    labels,
+			},
+		})
+		Expect(err).ToNot(HaveOccurred())
+		DeferCleanup(harness.CleanupEnrollmentApprovalPolicy, policyName)
+
+		By("waiting for automatic approval while the hook is still pending")
+		_, err = harness.WaitForEnrollmentRequestCondition(
+			enrollmentID,
+			v1beta1.ConditionTypeEnrollmentRequestApproved,
+			v1beta1.ConditionStatusTrue,
+			"AutomaticallyApproved",
+			util.DURATION_TIMEOUT,
+			util.POLLING,
+		)
+		Expect(err).ToNot(HaveOccurred())
+		condition, err := waitForEnrollmentHooksCondition(harness, enrollmentID, v1beta1.ConditionStatusFalse, v1beta1.EnrollmentHooksReasonPending)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(condition.Reason).To(Equal(v1beta1.EnrollmentHooksReasonPending))
+
+		device, err := harness.GetDevice(enrollmentID)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(device.Metadata.Owner).To(BeNil())
+		Expect(device.Metadata.Labels).ToNot(BeNil())
+		Expect((*device.Metadata.Labels)[enrollmentHookLabelKey]).To(Equal(testID))
+		renderedStatus, err := waitForStatusCode(harness, enrollmentID, http.StatusConflict, getRenderedDeviceStatusCode)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(renderedStatus).To(Equal(http.StatusConflict))
+		Expect(harness.PathDoesNotExistOnDevice(enrollmentHookAfterMarker)).To(Succeed())
+
+		By("releasing the hook and verifying fleet ownership and rendering")
+		Expect(harness.WriteAgentFile(enrollmentHookReleaseFile, "")).To(Succeed())
+		condition, err = waitForEnrollmentHooksCondition(harness, enrollmentID, v1beta1.ConditionStatusTrue, v1beta1.EnrollmentHooksReasonSucceeded)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(condition.Status).To(Equal(v1beta1.ConditionStatusTrue))
+		Expect(harness.PathExistsOnDevice(enrollmentHookAfterMarker)).To(Succeed())
+
+		device, err = waitForDeviceOwner(harness, enrollmentID)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(device.Metadata.Owner).ToNot(BeNil())
+		Expect(*device.Metadata.Owner).To(ContainSubstring(enrollmentHookFleetName))
+		Expect(device.Metadata.Labels).ToNot(BeNil())
+		Expect((*device.Metadata.Labels)[enrollmentHookLabelKey]).To(Equal(testID))
+		Expect((*device.Metadata.Labels)[testIDLabel]).To(Equal(testID))
+		renderedStatus, err = waitForStatusCode(harness, enrollmentID, http.StatusOK, getRenderedDeviceStatusCode)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(renderedStatus).To(Equal(http.StatusOK))
+
+		Eventually(policyEnrollmentCount, util.DURATION_TIMEOUT, util.POLLING).WithArguments(harness, policyName).Should(BeNumerically(">=", int64(1)))
 	})
 
 	It("runs the full hook cycle again after decommission and re-enrollment", Label(enrollmentHookDevLabel, "90609", enrollmentHookAgentLabel, enrollmentHookSlowLabel), func() {
@@ -520,4 +599,13 @@ func enrollmentVerifyInterval(harness *e2e.Harness) (time.Duration, error) {
 		return 0, fmt.Errorf("agent enrollment verify interval is not positive")
 	}
 	return interval, nil
+}
+
+// policyEnrollmentCount returns the policy enrollment count for polling.
+func policyEnrollmentCount(harness *e2e.Harness, name string) (int64, error) {
+	policy, err := harness.GetEnrollmentApprovalPolicy(name)
+	if err != nil {
+		return 0, err
+	}
+	return policy.Status.EnrollmentCount, nil
 }

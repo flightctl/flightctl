@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
@@ -48,6 +49,7 @@ func init() {
 }
 
 var (
+	cliSimulators   []*exec.Cmd
 	auxSvcs         *auxiliary.Services
 	suiteAuthMethod login.AuthMethod
 	authMethodKnown bool
@@ -68,6 +70,8 @@ var _ = BeforeEach(func() {
 	suiteCtx := e2e.GetWorkerContext()
 
 	GinkgoWriter.Printf("🔄 [BeforeEach] Worker %d: Setting up test\n", workerID)
+
+	cliSimulators = nil
 
 	// Create test-specific context for proper tracing
 	ctx := util.StartSpecTracerForGinkgo(suiteCtx)
@@ -103,6 +107,13 @@ var _ = AfterEach(func() {
 	// Capture logs if test failed
 	harness.PrintAgentLogsIfFailed()
 	harness.CaptureDeploymentLogsIfFailed()
+
+	for _, simulator := range cliSimulators {
+		if err := harness.StopDeviceSimulator(simulator, 30*time.Second); err != nil {
+			GinkgoWriter.Printf("stopping CLI simulator: %v\n", err)
+		}
+	}
+	cliSimulators = nil
 
 	// Clean up test resources BEFORE switching back to suite context
 	// This ensures we use the correct test ID for resource cleanup
