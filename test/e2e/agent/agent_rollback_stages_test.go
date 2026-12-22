@@ -50,6 +50,7 @@ var _ = Describe("Real device rollback stages and outcomes", Label("agent-update
 				HaveField("Reason", string(v1beta1.UpdateStateRollingBack)),
 				HaveField("DeviceSummary", v1beta1.DeviceSummaryStatusOnline),
 			))
+		Eventually(stageFilterContainsDevice, LONGTIMEOUT, POLLING).WithArguments(harness, deviceID, stageFilterRollingBack).Should(BeTrue())
 
 		By("checking the rollback reboot is still Rolling back, with reboot summaries")
 		Eventually(stageTestObserveUpdate, LONGTIMEOUT, POLLING).WithArguments(harness, deviceID).Should(
@@ -101,6 +102,11 @@ var _ = Describe("Real device rollback stages and outcomes", Label("agent-update
 		Expect(output).To(ContainSubstring(deviceID))
 		Expect(output).To(ContainSubstring(string(v1beta1.DeviceUpdatedStatusOutOfDate)))
 		Expect(output).NotTo(ContainSubstring(rollbackStageCLI))
+		selector, err := stageFilterTestIDSelector(harness)
+		Expect(err).NotTo(HaveOccurred())
+		rolledBackIDs, _, err := stageFilterDeviceIDs(harness, selector, stageFilterRollingBack, 1, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(rolledBackIDs).NotTo(ContainElement(deviceID))
 	})
 
 	It("When preparation fails it should explain the error without an active stage", func() {

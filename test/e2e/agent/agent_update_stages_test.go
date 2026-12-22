@@ -94,6 +94,7 @@ var _ = Describe("Device update stages on a real agent", Label("agent-update", "
 				HaveField("ConditionStatus", v1beta1.ConditionStatusTrue),
 				HaveField("DirectionSupported", true),
 			))
+		Eventually(stageFilterContainsDevice, LONGTIMEOUT, POLLING).WithArguments(harness, deviceID, stageFilterRebooting).Should(BeTrue())
 
 		By("confirming that the completed update has no active stage")
 		Eventually(stageTestObserveUpdate, LONGTIMEOUT, POLLING).WithArguments(harness, deviceID).Should(
