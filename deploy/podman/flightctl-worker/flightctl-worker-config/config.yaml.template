@@ -49,6 +49,21 @@ worker:
     {{- end }}
     passtWorkarounds: {{if and .worker .worker.vmRender}}{{if eq (printf "%v" .worker.vmRender.passtWorkarounds) "true"}}true{{else}}false{{end}}{{else}}false{{end}}
 
+{{- with .registryCredentials }}
+{{- with .seed }}
+{{- if eq .enabled true }}
+registryCredentials:
+  seed:
+    enabled: true
+    {{- if ne .registries nil }}
+    registries: [{{ range $i, $registry := .registries }}{{ if $i }}, {{ end }}{{ printf "%q" $registry }}{{ end }}]
+    {{- end }}
+    source:
+      authFile: /run/secrets/flightctl-installation-pull-auth
+{{- end }}
+{{- end }}
+{{- end }}
+
 {{- with .deltaGeneration }}
 {{- with .defaultRepository }}
 {{- if .registry }}

@@ -101,6 +101,14 @@ service:
     authWindow: 1h
     trustedProxies: []
 
+registryCredentials:
+  seed:
+    # Resolve installation registry credentials on worker startup.
+    enabled: false
+    # Registry hosts to resolve. Defaults to [registry.redhat.io] when omitted.
+    # registries:
+    #   - registry.redhat.io
+
 # Optional periodic task configuration. Uncomment to override task defaults.
 # periodic:
 #   tasks:

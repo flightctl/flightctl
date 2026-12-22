@@ -8,6 +8,9 @@ import (
 )
 
 func main() {
+	if runInstallationAuthLookupProcess() {
+		return
+	}
 	command := NewStandaloneCommand()
 	if err := command.Execute(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -28,6 +31,7 @@ func NewStandaloneCommand() *cobra.Command {
 
 	cmd.AddCommand(NewRenderCommand())
 	cmd.AddCommand(NewAAPCommand())
+	cmd.AddCommand(NewResolveInstallationPullAuthCommand(workerConfigPath, "podman"))
 
 	return cmd
 }

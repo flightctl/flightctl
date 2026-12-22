@@ -19,6 +19,7 @@ func servicesManifest(config *RendererConfig) []InstallAction {
 		// Worker service
 		{Action: ActionCopyFile, Source: "deploy/podman/flightctl-worker/flightctl-worker.container", Destination: filepath.Join(config.QuadletFilesOutputDir, "flightctl-worker.container"), Template: true, Mode: RegularFileMode},
 		{Action: ActionCopyDir, Source: "deploy/podman/flightctl-worker/flightctl-worker-config/", Destination: filepath.Join(config.ReadOnlyConfigOutputDir, "flightctl-worker/"), Template: false, Mode: RegularFileMode},
+		{Action: ActionCopyFile, Source: "deploy/podman/flightctl-worker/resolve-installation-pull-auth", Destination: filepath.Join(config.ReadOnlyConfigOutputDir, "flightctl-worker", "resolve-installation-pull-auth"), Template: false, Mode: ExecutableFileMode},
 
 		// Delta-worker service
 		{Action: ActionCopyFile, Source: "deploy/podman/flightctl-delta-worker/flightctl-delta-worker.container", Destination: filepath.Join(config.QuadletFilesOutputDir, "flightctl-delta-worker.container"), Template: true, Mode: RegularFileMode},
