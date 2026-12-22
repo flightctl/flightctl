@@ -182,7 +182,14 @@ def apply_integer_limits(schema):
 # Label key/value constraints for schema patching
 # ---------------------------------------------------------------------------
 _LABEL_KEY_PATTERN = r"^[a-zA-Z]([a-zA-Z0-9._-]*[a-zA-Z0-9])?$"
-_LABEL_VALUE_PATTERN = r"^[a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?$"
+# Kubernetes label values are ``(qualified-name)?`` — the outer ``?`` is what
+# makes the empty string a valid label value (``IsValidLabelValue`` in
+# ``k8s.io/apimachinery/pkg/util/validation``, which is what the service
+# reaches through ``ValidateLabels``).  The synthesized pattern has to allow
+# it too: these hooks also reach response schemas, and a response carrying
+# ``labels: {"key": ""}`` is one the service is entitled to return.  Length is
+# left to the document's own ``maxLength``.
+_LABEL_VALUE_PATTERN = r"^([a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?)?$"
 
 
 def _find_composition_refs(schemas, prefix):
@@ -375,51 +382,35 @@ def _collect_schema_refs(schema):
     return found
 
 
-def _request_body_schemas(raw_schema):
-    """Return inline request-body schema nodes and reachable component names.
+def _iter_request_body_schema_nodes(raw_schema):
+    """Yield every media-type ``schema`` node an operation's request body uses.
 
     Walks operation ``requestBody`` entries in ``paths`` and follows
     ``$ref: #/components/requestBodies/…`` to reusable bodies that are
     actually used by an operation.  Unused reusable requestBodies are
-    **not** scanned, so their referenced schemas are not marked
-    request-reachable and do not receive ``additionalProperties``
-    tightening.  (Integer limits, label patterns, and name patterns
-    still apply to all component schemas regardless.)
+    **not** visited, so their referenced schemas are not treated as
+    request-reachable.  Each reusable body is visited once, so an alias
+    chain and two operations sharing one body both terminate.
 
-    Returns ``(inline_schemas, component_names)`` where *inline_schemas*
-    is a list of dict schema nodes that are NOT ``$ref``-only (they need
-    direct patching) and *component_names* is the set of
-    ``components/schemas`` keys transitively reachable from any request
-    body.
+    Yielding the nodes themselves — rather than only what they reference —
+    is what lets the same traversal both collect request reachability and
+    repoint the request bodies at their request-scoped copies, so the two
+    can never disagree about which bodies are in scope.
     """
-    schemas = raw_schema.get("components", {}).get("schemas", {})
     reusable_bodies = raw_schema.get("components", {}).get("requestBodies", {})
-    inline = []   # schema dicts that need direct patching
-    pending = set()
+    visited_bodies = set()  # tracks visited components/requestBodies names
 
-    def _process_content(content):
-        """Walk media-type entries inside a requestBody ``content`` map."""
+    def _content_nodes(content):
         if not isinstance(content, dict):
             return
         for media_schema_wrapper in content.values():
             if not isinstance(media_schema_wrapper, dict):
                 continue
-            s = media_schema_wrapper.get("schema")
-            if not isinstance(s, dict):
-                continue
-            if "$ref" in s and len(s) == 1:
-                # Pure ref — handled via component patching.
-                ref = s["$ref"]
-                prefix = "#/components/schemas/"
-                if ref.startswith(prefix):
-                    pending.add(ref[len(prefix):])
-            else:
-                # Inline schema — needs direct constraint application.
-                inline.append(s)
-                pending.update(_collect_schema_refs(s))
+            schema = media_schema_wrapper.get("schema")
+            if isinstance(schema, dict):
+                yield schema
 
-    def _resolve_request_body(rb):
-        """Process a requestBody, following $ref to components/requestBodies."""
+    def _body_nodes(rb):
         if not isinstance(rb, dict):
             return
         ref = rb.get("$ref")
@@ -432,15 +423,12 @@ def _request_body_schemas(raw_schema):
                     target = reusable_bodies.get(name)
                     if isinstance(target, dict):
                         # Recurse: target may be another $ref (alias chain)
-                        # or a concrete body with content (handled below).
-                        _resolve_request_body(target)
+                        # or a concrete body with content.
+                        yield from _body_nodes(target)
             return
-        # Concrete requestBody (inline or resolved reusable) — process content.
-        _process_content(rb.get("content"))
+        # Concrete requestBody (inline or resolved reusable).
+        yield from _content_nodes(rb.get("content"))
 
-    visited_bodies = set()  # tracks visited components/requestBodies names
-
-    # Walk requestBody in each path operation.
     for path_item in raw_schema.get("paths", {}).values():
         if not isinstance(path_item, dict):
             continue
@@ -449,7 +437,34 @@ def _request_body_schemas(raw_schema):
                 continue
             rb = op.get("requestBody")
             if rb is not None:
-                _resolve_request_body(rb)
+                yield from _body_nodes(rb)
+
+
+def _request_body_schemas(raw_schema):
+    """Return inline request-body schema nodes and reachable component names.
+
+    Returns ``(inline_schemas, component_names)`` where *inline_schemas*
+    is a list of dict schema nodes that are NOT ``$ref``-only (they need
+    direct patching) and *component_names* is the set of
+    ``components/schemas`` keys transitively reachable from any request
+    body.  (Integer limits, label patterns, and name patterns still apply
+    to all component schemas regardless of this set.)
+    """
+    schemas = raw_schema.get("components", {}).get("schemas", {})
+    inline = []   # schema dicts that need direct patching
+    pending = set()
+    prefix = "#/components/schemas/"
+
+    for node in _iter_request_body_schema_nodes(raw_schema):
+        if "$ref" in node and len(node) == 1:
+            # Pure ref — handled via component patching.
+            ref = node["$ref"]
+            if isinstance(ref, str) and ref.startswith(prefix):
+                pending.add(ref[len(prefix):])
+        else:
+            # Inline schema — needs direct constraint application.
+            inline.append(node)
+            pending.update(_collect_schema_refs(node))
 
     # Transitively follow $refs inside collected component schemas.
     visited = set()
@@ -471,6 +486,128 @@ def _apply_all_constraints(schema, *, inside_composition=False):
     disallow_extra_properties(schema, _inside_composition=inside_composition)
 
 
+# Prefix the request-scoped component copies that
+# ``_install_request_scoped_copies`` installs are *named* after.
+_REQUEST_SCOPED_PREFIX = "FlightctlRequestScoped_"
+
+# Marker written into each copy, recording the component it was copied from.
+# Ownership is read from this marker and never inferred from the name: a
+# document is free to declare a component called
+# ``FlightctlRequestScoped_Anything``, and that component belongs to the
+# document.  Treating such a name as "already a copy" would both write
+# request-only closure into a definition responses read and skip closing a
+# request body that happens to be named that way.  It is an ``x-`` vendor
+# extension, which OpenAPI allows on a Schema Object and every JSON Schema
+# validator ignores.
+_REQUEST_SCOPED_MARKER = "x-flightctl-request-scoped-copy-of"
+
+
+def _request_scoped_origin(schema):
+    """Return the component *schema* is this hook's copy of, else ``None``."""
+    if not isinstance(schema, dict):
+        return None
+    origin = schema.get(_REQUEST_SCOPED_MARKER)
+    return origin if isinstance(origin, str) else None
+
+
+def _copy_name_for(name, schemas):
+    """Return the ``components/schemas`` key to hold the copy of *name*.
+
+    ``FlightctlRequestScoped_<name>`` is tried first, then ``…_2``, ``…_3``
+    and so on until a key is free or already holds this hook's copy of this
+    same component.  A key holding anything else is never taken, so a copy
+    can never overwrite a definition the document declares, and the choice
+    depends only on the document, so it is the same on every load.
+    """
+    candidate = _REQUEST_SCOPED_PREFIX + name
+    suffix = 1
+    while True:
+        existing = schemas.get(candidate)
+        if existing is None or _request_scoped_origin(existing) == name:
+            return candidate
+        suffix += 1
+        candidate = f"{_REQUEST_SCOPED_PREFIX}{name}_{suffix}"
+
+
+def _retarget_schema_refs(node, copy_names):
+    """Point local component ``$ref``s in *node* at their request-scoped copy.
+
+    Uses :func:`_walk_schema`, so only standard JSON Schema keywords are
+    entered: an ``example`` or ``default`` that happens to contain a
+    ``$ref``-shaped string is data and is left alone.
+    """
+    prefix = "#/components/schemas/"
+
+    def _visitor(schema):
+        ref = schema.get("$ref")
+        if isinstance(ref, str) and ref.startswith(prefix):
+            copy_name = copy_names.get(ref[len(prefix):])
+            if copy_name is not None:
+                schema["$ref"] = prefix + copy_name
+
+    _walk_schema(node, _visitor)
+
+
+def _install_request_scoped_copies(raw_schema, request_names,
+                                   composition_targets):
+    """Give the request path its own copies of the components it reaches.
+
+    ``additionalProperties: false`` is a generation aid: it keeps Hypothesis
+    from inventing properties the service never accepts.  A component is a
+    single object in the document, though, so writing that keyword into
+    ``components/schemas`` also tightens every response that reaches the
+    same component — ``ObjectMeta`` in the real specs is reached by both —
+    and makes ``response_schema_conformance`` reject a field the document
+    permits.  The per-operation body patching this hook replaced never had
+    that effect.
+
+    So each request-reachable component gets a copy, the copy is closed,
+    and only the request bodies (and the copies themselves) are repointed at
+    the copies.  Responses keep the document's own definitions untouched.
+    Which names are closed, and which stay exempt because a composition
+    branch references them, is decided exactly as before — only the object
+    written into is different.
+
+    A copy is recognised by the marker this function writes into it, not by
+    its name, and it is installed under a key nothing else occupies.  So a
+    component the document declares is never written into or handed to a
+    request, however it is named, and loading the same document twice finds
+    the first load's copies instead of copying them again.
+
+    Returns the ``{component name: copy name}`` mapping, which the caller
+    uses to repoint the request bodies.
+    """
+    schemas = raw_schema.get("components", {}).get("schemas", {})
+    copy_names = {}
+    # Sorted so the keys chosen for two components whose derived names would
+    # otherwise compete do not depend on set iteration order.
+    for name in sorted(request_names):
+        original = schemas.get(name)
+        if _request_scoped_origin(original) is not None:
+            # One of this hook's own copies: the document is being loaded a
+            # second time and its request bodies point at copies already.
+            continue
+        if not isinstance(original, dict):
+            continue
+        copy_name = _copy_name_for(name, schemas)
+        copy = schemas.get(copy_name)
+        if _request_scoped_origin(copy) != name:
+            copy = deepcopy(original)
+            copy[_REQUEST_SCOPED_MARKER] = name
+            # Installing it here also reserves the key, so the next
+            # component cannot be given the same one.
+            schemas[copy_name] = copy
+        copy_names[name] = copy_name
+
+    for name, copy_name in copy_names.items():
+        copy = schemas[copy_name]
+        _retarget_schema_refs(copy, copy_names)
+        disallow_extra_properties(
+            copy, _inside_composition=name in composition_targets,
+        )
+    return copy_names
+
+
 @schemathesis.hook
 def before_load_schema(context, raw_schema):
     """Apply schema-wide constraints to the raw OpenAPI document.
@@ -479,14 +616,20 @@ def before_load_schema(context, raw_schema):
     applied to the raw OpenAPI document before the loader resolves it.
 
     Integer limits, label patterns, and name patterns apply to **all**
-    component schemas — these constraints are semantically valid in both
-    request and response contexts.
+    component schemas, so they constrain responses too.  The label *value*
+    pattern follows the Kubernetes value grammar the service validates
+    against, so it is correct in both directions; the label *key* pattern
+    is narrower than the server's key rule and is left as it was — making
+    it match is a separate decision, not part of scoping closure.
 
-    ``disallow_extra_properties`` is scoped to component schemas
-    transitively reachable from request bodies **and** to inline
-    request-body schemas, matching the previous per-operation
-    body-patching scope.  Response-only schemas are not constrained,
-    avoiding unintended response-validation strictness.
+    ``disallow_extra_properties`` does not: it is a generation aid with no
+    counterpart in response validation.  It is applied to inline
+    request-body schemas, which belong to one operation's request, and to
+    request-scoped *copies* of the component schemas transitively reachable
+    from request bodies.  The components the document declares are left
+    open, so a component shared by a request body and a response — which
+    ``ObjectMeta`` is in the real specs — keeps its own definition on the
+    response side.  See :func:`_install_request_scoped_copies`.
 
     Only the root document is addressable here.  A definition the document
     imports from another file is not in ``components/schemas``, so it is
@@ -497,7 +640,6 @@ def before_load_schema(context, raw_schema):
     schemas = raw_schema.get("components", {}).get("schemas", {})
     inline_bodies, request_names = _request_body_schemas(raw_schema)
 
-    # --- Inline request-body schemas (not $ref to components). ---
     # Collect composition targets from both component and inline roots.
     all_schema_roots = dict(schemas)
     for i, s in enumerate(inline_bodies):
@@ -505,20 +647,25 @@ def before_load_schema(context, raw_schema):
     composition_targets = _find_composition_refs(
         all_schema_roots, "#/components/schemas",
     )
+
+    # --- Value-level families: every component schema. ---
+    # Applied before the copies are taken, so a copy inherits them.
+    for schema_def in schemas.values():
+        if isinstance(schema_def, dict):
+            apply_integer_limits(schema_def)
+            apply_label_constraints(schema_def)
+            apply_name_pattern(schema_def)
+
+    # --- Request-only closure, on copies the request path alone reaches. ---
+    copy_names = _install_request_scoped_copies(
+        raw_schema, request_names, composition_targets,
+    )
+    for node in _iter_request_body_schema_nodes(raw_schema):
+        _retarget_schema_refs(node, copy_names)
+
+    # --- Inline request-body schemas (not $ref to components). ---
     for body_schema in inline_bodies:
         _apply_all_constraints(body_schema)
-
-    # --- Component schemas. ---
-    for name, schema_def in schemas.items():
-        if not isinstance(schema_def, dict):
-            continue
-        apply_integer_limits(schema_def)
-        apply_label_constraints(schema_def)
-        apply_name_pattern(schema_def)
-        if name in request_names:
-            disallow_extra_properties(
-                schema_def, _inside_composition=name in composition_targets,
-            )
 
 
 @schemathesis.hook

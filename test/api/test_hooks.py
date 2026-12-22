@@ -11,11 +11,15 @@ import pytest
 import requests
 import schemathesis
 from hypothesis import given, settings, strategies as st
+from schemathesis.core.failures import FailureGroup
 from schemathesis.core.transport import Response
 from schemathesis.generation import GenerationMode
 from schemathesis.generation.stateful.state_machine import StepOutput
 from schemathesis.hooks import GLOBAL_HOOK_DISPATCHER, HookContext, dispatch_before_call
 from schemathesis.specs.openapi import expressions
+from schemathesis.specs.openapi.checks import (
+    response_schema_conformance as _response_schema_conformance,
+)
 from schemathesis.specs.openapi.stateful import collect_transitions, into_step_input
 from urllib3._collections import HTTPHeaderDict
 
@@ -299,6 +303,42 @@ def _make_raw_spec(schemas=None, *, paths=None, extra_components=None):
     return spec
 
 
+def _request_path_nodes(raw, path="/resources", method="post",
+                        media_type="application/json"):
+    """Return the schema nodes an operation's request body reaches in *raw*.
+
+    The walk starts at the operation's own ``requestBody`` — following a
+    ``components/requestBodies`` alias chain first — and then follows the
+    document's ``$ref`` pointers.  Assertions built on it are therefore
+    about the schema a request resolves to, not about whichever
+    ``components/schemas`` entry happens to carry a given name.
+    """
+    body = raw["paths"][path][method]["requestBody"]
+    seen = set()
+    while isinstance(body, dict) and "$ref" in body:
+        ref = body["$ref"]
+        assert ref not in seen, f"cyclic requestBody alias at {ref}"
+        seen.add(ref)
+        prefix = "#/components/requestBodies/"
+        assert ref.startswith(prefix), f"unexpected requestBody $ref {ref}"
+        body = raw["components"]["requestBodies"][ref[len(prefix):]]
+    return _iter_schema_nodes(raw, start=body["content"][media_type]["schema"])
+
+
+def _node_with_property(nodes, prop):
+    """Return the one reachable object schema that declares *prop*.
+
+    Identifying the node by a property it declares keeps these assertions
+    independent of how a request-scoped copy is named or stored.
+    """
+    matches = [n for n in nodes
+               if isinstance(n.get("properties"), dict) and prop in n["properties"]]
+    assert len(matches) == 1, (
+        f"expected exactly one reachable schema declaring {prop!r}, "
+        f"found {len(matches)}")
+    return matches[0]
+
+
 class TestBeforeLoadSchemaIntegerLimits:
     """Integer limits applied via raw before_load_schema hook."""
 
@@ -396,14 +436,22 @@ class TestBeforeLoadSchemaNamePattern:
 
 
 class TestBeforeLoadSchemaDisallowExtraProperties:
-    """additionalProperties: false and composition exemptions via raw hook."""
+    """additionalProperties: false and composition exemptions via raw hook.
+
+    Closure belongs to the request path, so it is asserted on what the
+    request body resolves to; the document's own component is asserted to
+    be unchanged, because every response that reaches it reads that one.
+    """
 
     def test_adds_additional_properties_false(self):
         raw = _make_raw_spec({"Resource": {
             "type": "object", "properties": {"field": {"type": "string"}},
         }})
         hooks.before_load_schema(None, raw)
-        assert raw["components"]["schemas"]["Resource"].get("additionalProperties") is False
+        request_view = _node_with_property(_request_path_nodes(raw), "field")
+        assert request_view.get("additionalProperties") is False
+        assert "additionalProperties" not in raw["components"]["schemas"]["Resource"], \
+            "the document's own component must stay as written"
 
     def test_skips_schema_with_existing_additional_properties(self):
         raw = _make_raw_spec({"Resource": {
@@ -411,6 +459,8 @@ class TestBeforeLoadSchemaDisallowExtraProperties:
             "additionalProperties": True,
         }})
         hooks.before_load_schema(None, raw)
+        request_view = _node_with_property(_request_path_nodes(raw), "field")
+        assert request_view["additionalProperties"] is True
         assert raw["components"]["schemas"]["Resource"]["additionalProperties"] is True
 
     def test_composition_target_exempt(self):
@@ -423,6 +473,8 @@ class TestBeforeLoadSchemaDisallowExtraProperties:
             "Base": {"type": "object", "properties": {"core": {"type": "string"}}},
         })
         hooks.before_load_schema(None, raw)
+        request_view = _node_with_property(_request_path_nodes(raw), "core")
+        assert "additionalProperties" not in request_view
         assert "additionalProperties" not in raw["components"]["schemas"]["Base"]
 
     def test_nested_property_composition_ref_detected(self):
@@ -439,6 +491,8 @@ class TestBeforeLoadSchemaDisallowExtraProperties:
             "ConfigBase": {"type": "object", "properties": {"setting": {"type": "string"}}},
         })
         hooks.before_load_schema(None, raw)
+        request_view = _node_with_property(_request_path_nodes(raw), "setting")
+        assert "additionalProperties" not in request_view
         assert "additionalProperties" not in raw["components"]["schemas"]["ConfigBase"]
 
     def test_non_composition_schema_constrained(self):
@@ -449,7 +503,10 @@ class TestBeforeLoadSchemaDisallowExtraProperties:
             "Meta": {"type": "object", "properties": {"name": {"type": "string"}}},
         })
         hooks.before_load_schema(None, raw)
-        assert raw["components"]["schemas"]["Meta"].get("additionalProperties") is False
+        request_view = _node_with_property(_request_path_nodes(raw), "name")
+        assert request_view.get("additionalProperties") is False
+        assert "additionalProperties" not in raw["components"]["schemas"]["Meta"], \
+            "the document's own component must stay as written"
 
 
 class TestBeforeLoadSchemaNoXBundledDependency:
@@ -674,7 +731,10 @@ class TestResponseScopePreservation:
             }}},
         )
         hooks.before_load_schema(None, raw)
-        assert raw["components"]["schemas"]["CreateReq"].get("additionalProperties") is False
+        request_view = _node_with_property(
+            _request_path_nodes(raw, path="/items"), "name")
+        assert request_view.get("additionalProperties") is False
+        assert "additionalProperties" not in raw["components"]["schemas"]["CreateReq"]
         assert "additionalProperties" not in raw["components"]["schemas"]["ListResp"]
 
     def test_response_only_still_gets_integer_limits(self):
@@ -727,10 +787,19 @@ class TestReusableRequestBodyScoping:
 
     def test_used_reusable_body_constrains_schema(self):
         """Schema referenced by a reusable requestBody that IS used by an
-        operation must get additionalProperties: false."""
+        operation must get additionalProperties: false on the request path.
+
+        In this spec the same component is also the ``GET`` response, so it
+        doubles as the shared-component case: the request view is closed and
+        the response view keeps the document's own definition.
+        """
         raw = self._spec_with_reusable_body(operation_uses_body=True)
         hooks.before_load_schema(None, raw)
-        assert raw["components"]["schemas"]["RespOnly"].get("additionalProperties") is False
+        request_view = _node_with_property(
+            _request_path_nodes(raw, path="/items"), "field")
+        assert request_view.get("additionalProperties") is False
+        assert "additionalProperties" not in raw["components"]["schemas"]["RespOnly"], \
+            "the response view of a shared component must stay open"
 
     def test_chained_reusable_body_alias(self):
         """Operation $ref -> requestBody $ref -> requestBody with content."""
@@ -752,7 +821,9 @@ class TestReusableRequestBodyScoping:
             },
         )
         hooks.before_load_schema(None, raw)
-        assert raw["components"]["schemas"]["Target"].get("additionalProperties") is False
+        request_view = _node_with_property(
+            _request_path_nodes(raw, path="/items"), "x")
+        assert request_view.get("additionalProperties") is False
 
     def test_missing_reusable_body_alias_terminates(self):
         """$ref to a non-existent components/requestBodies entry must not hang."""
@@ -845,14 +916,16 @@ class TestReusableRequestBodyScoping:
         )
         loaded = schemathesis.openapi.from_dict(spec)
         item = spec["components"]["schemas"]["Item"]
-        assert item.get("additionalProperties") is False, \
-            "Used reusable body schema must get additionalProperties"
         assert item["properties"]["count"]["minimum"] == hooks.INT64_MIN, \
             "Integer limits must be applied"
         assert item["properties"]["name"]["pattern"] == hooks._RFC1123_RE.pattern, \
             "Name pattern must be applied"
         op = loaded["/items"]["POST"]
         assert op.body, "POST /items must have a body definition"
+        validator = _request_body_validator(op)
+        assert validator.is_valid({"name": "item"})
+        assert not validator.is_valid({"name": "item", "extra": 1}), \
+            "Used reusable body schema must be closed for requests"
 
 
 class TestEndToEndLoaderBehaviour:
@@ -1254,7 +1327,7 @@ class TestConftestHookRegistration:
 _EXPECTED_RFC1123 = re.compile(
     r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$")
 _EXPECTED_LABEL_KEY = re.compile(r"^[a-zA-Z]([a-zA-Z0-9._-]*[a-zA-Z0-9])?$")
-_EXPECTED_LABEL_VALUE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?$")
+_EXPECTED_LABEL_VALUE = re.compile(r"^([a-zA-Z0-9]([a-zA-Z0-9._-]*[a-zA-Z0-9])?)?$")
 _EXPECTED_INT64_MIN = -9223372036854775808
 _EXPECTED_INT64_MAX = 9223372036854775807
 
@@ -1397,8 +1470,13 @@ def _resolved_body_schema(spec_path, path="/resources", method="POST"):
     raise AssertionError("operation has no request-body schema")
 
 
-def _iter_schema_nodes(root):
-    """Yield every schema node reachable from *root* by JSON Schema keywords.
+def _iter_schema_nodes(root, start=None):
+    """Yield every schema node reachable from *start* by JSON Schema keywords.
+
+    *root* is the document ``#/`` pointers resolve against; *start* is where
+    the walk begins and defaults to *root* itself.  Passing them separately
+    is what lets a caller start at one operation's request body and still
+    follow the document's own references.
 
     Deliberately written independently of the production walker so the two
     cannot drift into agreeing by construction.  It enters only standard
@@ -1447,7 +1525,7 @@ def _iter_schema_nodes(root):
                 for sub in schema[key]:
                     walk(sub)
 
-    walk(root)
+    walk(root if start is None else start)
     return nodes
 
 
@@ -2031,3 +2109,492 @@ class TestRealSpecImportedLabelCoverage:
             f"expected a real spec at {spec_path}; the suite must not pass "
             "by silently finding nothing")
         assert _assert_resolved_labels_constrained(spec_path) > 0
+
+
+# ===========================================================================
+# Response-scope behaviour of the synthesized constraints
+# ===========================================================================
+def _shared_component_spec():
+    """Spec where one open component is reached by a request AND a response.
+
+    ``ObjectMeta`` carries no ``additionalProperties`` of its own and both
+    the ``POST`` request body and its ``201`` response reach it through real
+    ``$ref`` chains (``Resource`` -> ``ObjectMeta``).  That is the shape the
+    real specs have, and the shape in which a request-only constraint must
+    not leak into response validation.
+    """
+    return {
+        "openapi": "3.0.3",
+        "info": {"title": "Shared component", "version": "1"},
+        "paths": {"/resources": {"post": {
+            "requestBody": {"required": True, "content": {"application/json": {
+                "schema": {"$ref": "#/components/schemas/Resource"},
+            }}},
+            "responses": {"201": {
+                "description": "Created",
+                "content": {"application/json": {
+                    "schema": {"$ref": "#/components/schemas/Resource"},
+                }},
+            }},
+        }}},
+        "components": {"schemas": {
+            "Resource": {
+                "type": "object",
+                "required": ["metadata"],
+                "properties": {
+                    "metadata": {"$ref": "#/components/schemas/ObjectMeta"},
+                },
+            },
+            "ObjectMeta": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "maxLength": 253},
+                    "labels": {
+                        "type": "object",
+                        "additionalProperties": {"type": "string", "maxLength": 63},
+                    },
+                },
+            },
+        }},
+    }
+
+
+def _json_response(payload, *, status, method="POST", url="http://localhost/resources"):
+    """Build a response for the public ``Case.validate_response`` API."""
+    return Response(
+        status_code=status,
+        headers={"content-type": ["application/json"]},
+        content=json.dumps(payload).encode(),
+        request=requests.Request(method, url).prepare(),
+        elapsed=0,
+        verify=True,
+    )
+
+
+def _validate_response_schema(operation, payload, *, status=201):
+    """Run ONLY ``response_schema_conformance`` against *payload*.
+
+    Restricting the check list keeps a red/green result attributable to the
+    response schema: a missing header, an undocumented status code or a
+    transport detail would otherwise fail a different check and look like
+    the same thing.  The status code and ``Content-Type`` are the ones the
+    document declares, so those checks would pass anyway.
+    """
+    case = operation.Case()
+    case.validate_response(
+        _json_response(payload, status=status, method=operation.method.upper()),
+        checks=[_response_schema_conformance],
+    )
+
+
+def _assert_response_rejected(operation, payload, *, status=201):
+    """Assert ``response_schema_conformance`` rejects *payload*."""
+    with pytest.raises(FailureGroup):
+        _validate_response_schema(operation, payload, status=status)
+
+
+class TestEmptyLabelValueAcceptedInResponses:
+    """An empty label value is valid for Flightctl and must stay valid.
+
+    The server validates labels with Kubernetes ``ValidateLabels`` ->
+    ``IsValidLabelValue``, whose value grammar is ``(qualified-name)?`` —
+    the empty string is accepted — and the OpenAPI documents constrain
+    ``ObjectMeta.labels`` values with ``maxLength: 63`` only.  A synthesized
+    pattern that rejects ``""`` therefore fails responses the service is
+    entitled to return.
+    """
+
+    @pytest.fixture
+    def operation(self):
+        loaded = schemathesis.openapi.from_dict(_shared_component_spec())
+        return loaded["/resources"]["POST"]
+
+    def test_empty_label_value_passes_response_conformance(self, operation):
+        _validate_response_schema(
+            operation,
+            {"metadata": {"name": "resource", "labels": {"key": ""}}},
+        )
+
+    def test_label_value_pattern_is_actually_applied(self, operation):
+        """Non-vacuous control: the synthesized value pattern still bites.
+
+        Without this, accepting ``""`` could equally mean the pattern was
+        dropped altogether rather than widened to the Kubernetes grammar.
+        """
+        _assert_response_rejected(
+            operation,
+            {"metadata": {"name": "resource", "labels": {"key": "has space"}}},
+        )
+
+    def test_explicit_max_length_still_rejected(self, operation):
+        """The document's own ``maxLength: 63`` must survive untouched."""
+        _assert_response_rejected(
+            operation,
+            {"metadata": {"name": "resource", "labels": {"key": "x" * 64}}},
+        )
+
+    def test_non_string_label_value_still_rejected(self, operation):
+        _assert_response_rejected(
+            operation,
+            {"metadata": {"name": "resource", "labels": {"key": 5}}},
+        )
+
+    @pytest.mark.parametrize("value", ["", "a", "0", "a.b_c-d", "x" * 63])
+    def test_pattern_accepts_valid_kubernetes_label_values(self, value):
+        assert re.compile(hooks._LABEL_VALUE_PATTERN).fullmatch(value), value
+
+    @pytest.mark.parametrize("value", ["-a", "a-", ".a", "a b", "a/b", "a,b"])
+    def test_pattern_rejects_invalid_kubernetes_label_values(self, value):
+        assert not re.compile(hooks._LABEL_VALUE_PATTERN).fullmatch(value), value
+
+
+def _generate_request_bodies(operation, count=5):
+    """Generate request bodies through the public loaded-operation strategy.
+
+    ``Unsatisfiable`` is turned into an outright failure: the directory
+    conftest hook converts it into an xfail otherwise, which would hide
+    exactly the regression these cases exist to catch.
+
+    No health check is suppressed.  A generator that has become slow or
+    heavily filtered is itself a symptom of over-constrained schemas, which
+    is the class of regression these cases exist to catch.
+    """
+    from hypothesis.errors import Unsatisfiable
+
+    bodies = []
+
+    @settings(max_examples=count, derandomize=True, deadline=None)
+    @given(case=operation.as_strategy())
+    def _collect(case):
+        bodies.append(case.body)
+
+    try:
+        _collect()
+    except Unsatisfiable as exc:  # pragma: no cover - regression guard
+        pytest.fail(f"request generation became unsatisfiable: {exc}")
+    assert bodies, "no request bodies were generated"
+    return bodies
+
+
+def _request_body_validator(operation):
+    """Validate instances against the request schema the loader produced.
+
+    ``operation.body`` is the public accessor for what generation is driven
+    from, and the schema it returns is self-contained, so an independent
+    JSON Schema validator can be pointed straight at it.  That keeps the
+    request side of these cases a real check on the loaded schema rather
+    than a re-reading of the document the hook was handed.
+    """
+    import jsonschema_rs
+
+    for body in operation.body:
+        schema = body.definition.get("schema")
+        if isinstance(schema, dict):
+            return jsonschema_rs.Draft4Validator(schema)
+    raise AssertionError("operation has no request-body schema")
+
+
+def _shared_component_and_request_only_spec():
+    """``_shared_component_spec`` plus a component only a request can reach."""
+    spec = _shared_component_spec()
+    spec["paths"]["/drafts"] = {"post": {
+        "requestBody": {"required": True, "content": {"application/json": {
+            "schema": {"$ref": "#/components/schemas/Draft"},
+        }}},
+        "responses": {"204": {"description": "No content"}},
+    }}
+    spec["components"]["schemas"]["Draft"] = {
+        "type": "object",
+        "properties": {"note": {"type": "string"}},
+    }
+    return spec
+
+
+class TestSharedComponentClosureStaysOnTheRequestPath:
+    """``additionalProperties: false`` must not reach a shared component's
+    response view.
+
+    ``ObjectMeta`` is reached by both the request body and the response of
+    the same operation through real ``$ref`` chains, and the document leaves
+    it open.  Request-body closure is a generation aid; applying it to the
+    document's own component also tightens every response that reaches it,
+    which the per-operation body patching this hook replaced never did.
+    """
+
+    @pytest.fixture
+    def operation(self):
+        loaded = schemathesis.openapi.from_dict(_shared_component_spec())
+        return loaded["/resources"]["POST"]
+
+    def test_shared_component_response_accepts_extra_property(self, operation):
+        """After the request schema is used, the response stays permissive."""
+        bodies = _generate_request_bodies(operation, count=3)
+        assert bodies
+        _validate_response_schema(
+            operation,
+            {"metadata": {"name": "resource", "serverOnlyField": "x"},
+             "serverOnlyTopLevel": 1},
+        )
+
+    def test_request_body_still_rejects_extra_properties(self, operation):
+        """Non-vacuous control: request closure is still in force."""
+        validator = _request_body_validator(operation)
+        assert validator.is_valid({"metadata": {"name": "resource"}})
+        assert not validator.is_valid(
+            {"metadata": {"name": "resource", "serverOnlyField": "x"}}), \
+            "nested shared target must stay closed for requests"
+        assert not validator.is_valid(
+            {"metadata": {"name": "resource"}, "serverOnlyTopLevel": 1}), \
+            "request body root must stay closed"
+
+    def test_response_still_rejects_document_violation(self, operation):
+        """Leaving responses open must not disable the response check."""
+        _assert_response_rejected(
+            operation,
+            {"metadata": {"name": "resource", "labels": {"key": 5}}},
+        )
+        _assert_response_rejected(operation, {"metadata": "not-an-object"})
+
+    def test_generated_bodies_satisfy_the_request_schema(self, operation):
+        validator = _request_body_validator(operation)
+        for body in _generate_request_bodies(operation, count=10):
+            assert validator.is_valid(body), body
+
+    def test_request_only_component_is_still_closed(self):
+        loaded = schemathesis.openapi.from_dict(
+            _shared_component_and_request_only_spec())
+        validator = _request_body_validator(loaded["/drafts"]["POST"])
+        assert validator.is_valid({"note": "hello"})
+        assert not validator.is_valid({"note": "hello", "extra": 1}), \
+            "a request-only component must keep its closure"
+
+    def test_repeat_load_keeps_both_views(self):
+        """Loading the same document again must not change either view."""
+        spec = _shared_component_spec()
+        sizes = []
+        for _ in range(3):
+            loaded = schemathesis.openapi.from_dict(spec)
+            operation = loaded["/resources"]["POST"]
+            validator = _request_body_validator(operation)
+            assert not validator.is_valid(
+                {"metadata": {"name": "resource", "serverOnlyField": "x"}})
+            _validate_response_schema(
+                operation,
+                {"metadata": {"name": "resource", "serverOnlyField": "x"}},
+            )
+            sizes.append(len(spec["components"]["schemas"]))
+        assert sizes[1] == sizes[2], \
+            f"repeated loads keep adding definitions: {sizes}"
+
+
+class TestSharedComponentThroughReusableRequestBody:
+    """The same split holds when the body comes from ``components/requestBodies``."""
+
+    @pytest.fixture
+    def spec(self):
+        spec = _shared_component_spec()
+        spec["paths"]["/resources"]["post"]["requestBody"] = {
+            "$ref": "#/components/requestBodies/ResourceBody"}
+        spec["components"]["requestBodies"] = {"ResourceBody": {
+            "required": True,
+            "content": {"application/json": {
+                "schema": {"$ref": "#/components/schemas/Resource"}}},
+        }}
+        return spec
+
+    def test_reusable_body_closes_request_only(self, spec):
+        operation = schemathesis.openapi.from_dict(spec)["/resources"]["POST"]
+        validator = _request_body_validator(operation)
+        assert not validator.is_valid(
+            {"metadata": {"name": "resource", "serverOnlyField": "x"}})
+        _validate_response_schema(
+            operation,
+            {"metadata": {"name": "resource", "serverOnlyField": "x"}},
+        )
+
+
+class TestExplicitObjectPoliciesSurviveRequestScoping:
+    """Explicit ``additionalProperties`` in the document is never overwritten."""
+
+    def _spec(self, policy):
+        spec = _shared_component_spec()
+        spec["components"]["schemas"]["ObjectMeta"]["additionalProperties"] = policy
+        return spec
+
+    def test_open_map_policy_preserved_for_requests(self):
+        operation = schemathesis.openapi.from_dict(
+            self._spec({"type": "string"}))["/resources"]["POST"]
+        validator = _request_body_validator(operation)
+        assert validator.is_valid(
+            {"metadata": {"name": "resource", "freeForm": "text"}}), \
+            "an explicit open map must stay open in requests"
+        assert not validator.is_valid(
+            {"metadata": {"name": "resource", "freeForm": 7}}), \
+            "an explicit open map still constrains its value type"
+
+    def test_explicitly_open_boolean_policy_preserved(self):
+        operation = schemathesis.openapi.from_dict(
+            self._spec(True))["/resources"]["POST"]
+        validator = _request_body_validator(operation)
+        assert validator.is_valid(
+            {"metadata": {"name": "resource", "anything": 7}})
+
+
+class TestCompositionAlternativesStaySatisfiable:
+    """A base plus mutually exclusive alternatives must still be generatable.
+
+    ``allOf`` of a base that requires ``kind`` with a ``oneOf`` whose
+    alternatives require their own sibling fields is the shape that an
+    over-eager closure makes impossible: the base's ``kind`` looks like an
+    extra property to the alternative, and generation goes unsatisfiable.
+    """
+
+    @pytest.fixture
+    def operation(self):
+        spec = {
+            "openapi": "3.0.3",
+            "info": {"title": "Composition", "version": "1"},
+            "paths": {"/things": {"post": {
+                "requestBody": {"required": True, "content": {"application/json": {
+                    "schema": {"$ref": "#/components/schemas/Thing"},
+                }}},
+                "responses": {"201": {"description": "Created"}},
+            }}},
+            "components": {"schemas": {
+                "Thing": {"allOf": [
+                    {"$ref": "#/components/schemas/ThingBase"},
+                    {"oneOf": [
+                        {"$ref": "#/components/schemas/AlphaThing"},
+                        {"$ref": "#/components/schemas/BetaThing"},
+                    ]},
+                ]},
+                "ThingBase": {"type": "object", "required": ["kind"],
+                              "properties": {"kind": {"type": "string"}}},
+                "AlphaThing": {"type": "object", "required": ["alpha"],
+                               "properties": {"alpha": {"type": "string"}}},
+                "BetaThing": {"type": "object", "required": ["beta"],
+                              "properties": {"beta": {"type": "string"}}},
+            }},
+        }
+        return schemathesis.openapi.from_dict(spec)["/things"]["POST"]
+
+    def test_composed_bodies_are_generated(self, operation):
+        bodies = _generate_request_bodies(operation, count=10)
+        for body in bodies:
+            assert isinstance(body, dict), body
+            assert "kind" in body, body
+            assert ("alpha" in body) or ("beta" in body), body
+
+
+def _prefixed_collision_spec():
+    """A document that itself declares components carrying the copy prefix.
+
+    ``FlightctlRequestScoped_`` is this hook's own naming convention, but
+    nothing stops a real document from declaring a component with that name.
+    Here one such component is read by a response only, and a second is the
+    body of a request, so the two ways a name-based rule goes wrong are both
+    exercised: silently writing into a definition a response reads, and
+    silently skipping a component the request path really does reach.
+    """
+    spec = _shared_component_spec()
+    spec["components"]["schemas"]["FlightctlRequestScoped_Resource"] = {
+        "type": "object",
+        "properties": {"auditNote": {"type": "string"}},
+    }
+    spec["paths"]["/audits"] = {"get": {"responses": {"200": {
+        "description": "OK",
+        "content": {"application/json": {"schema": {
+            "$ref": "#/components/schemas/FlightctlRequestScoped_Resource",
+        }}},
+    }}}}
+    spec["components"]["schemas"]["FlightctlRequestScoped_Draft"] = {
+        "type": "object",
+        "properties": {"note": {"type": "string"}},
+    }
+    spec["paths"]["/drafts"] = {"post": {
+        "requestBody": {"required": True, "content": {"application/json": {
+            "schema": {"$ref": "#/components/schemas/FlightctlRequestScoped_Draft"},
+        }}},
+        "responses": {"204": {"description": "No content"}},
+    }}
+    return spec
+
+
+class TestDocumentDeclaredPrefixedNamesAreNotHijacked:
+    """A component is this hook's copy only if this hook made it.
+
+    Deriving the copy name from the component name is fine; deciding
+    *ownership* from that name is not.  A document that declares
+    ``FlightctlRequestScoped_Resource`` would otherwise have that definition
+    closed in place and handed to ``POST /resources`` as its request body —
+    replacing the real request schema and reintroducing exactly the response
+    closure this change removes — while ``FlightctlRequestScoped_Draft``,
+    a genuine request body, would be mistaken for an already-made copy and
+    never closed.
+    """
+
+    @pytest.fixture
+    def loaded(self):
+        return schemathesis.openapi.from_dict(_prefixed_collision_spec())
+
+    def test_request_keeps_its_own_schema(self, loaded):
+        """The body of ``POST /resources`` is still ``Resource``."""
+        validator = _request_body_validator(loaded["/resources"]["POST"])
+        assert validator.is_valid({"metadata": {"name": "resource"}}), \
+            "the request body must still be the document's Resource schema"
+
+    def test_request_closure_still_applies(self, loaded):
+        validator = _request_body_validator(loaded["/resources"]["POST"])
+        assert not validator.is_valid(
+            {"metadata": {"name": "resource"}, "serverOnlyTopLevel": 1}), \
+            "request body root must stay closed"
+        assert not validator.is_valid(
+            {"metadata": {"name": "resource", "serverOnlyField": "x"}}), \
+            "nested shared target must stay closed for requests"
+
+    def test_colliding_component_stays_open_for_responses(self, loaded):
+        """The document's own prefixed component keeps its definition."""
+        _validate_response_schema(
+            loaded["/audits"]["GET"],
+            {"auditNote": "ok", "serverOnlyField": 1},
+            status=200,
+        )
+
+    def test_colliding_component_response_check_still_bites(self, loaded):
+        """Non-vacuous control: that response is validated, not waved through."""
+        _assert_response_rejected(
+            loaded["/audits"]["GET"], {"auditNote": 5}, status=200,
+        )
+
+    def test_prefixed_request_component_is_closed(self, loaded):
+        """A genuine request body is closed whatever it is called."""
+        validator = _request_body_validator(loaded["/drafts"]["POST"])
+        assert validator.is_valid({"note": "hello"})
+        assert not validator.is_valid({"note": "hello", "extra": 1}), \
+            "a request-reachable component must be closed whatever its name"
+
+    def test_document_component_is_not_written_into(self):
+        raw = _prefixed_collision_spec()
+        hooks.before_load_schema(None, raw)
+        declared = raw["components"]["schemas"]["FlightctlRequestScoped_Resource"]
+        assert "additionalProperties" not in declared, \
+            "a component the document declares must stay as written"
+        assert declared["properties"] == {"auditNote": {"type": "string"}}, \
+            "a component the document declares must not be replaced"
+
+    def test_repeat_load_is_stable(self):
+        spec = _prefixed_collision_spec()
+        sizes = []
+        for _ in range(3):
+            loaded = schemathesis.openapi.from_dict(spec)
+            validator = _request_body_validator(loaded["/resources"]["POST"])
+            assert validator.is_valid({"metadata": {"name": "resource"}})
+            assert not validator.is_valid(
+                {"metadata": {"name": "resource", "serverOnlyField": "x"}})
+            _validate_response_schema(
+                loaded["/audits"]["GET"], {"auditNote": "ok", "serverOnlyField": 1},
+                status=200,
+            )
+            sizes.append(len(spec["components"]["schemas"]))
+        assert sizes[1] == sizes[2], \
+            f"repeated loads keep adding definitions: {sizes}"
