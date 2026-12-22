@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -467,6 +468,49 @@ var _ = Describe("DeviceStore create", func() {
 			Expect(foundHooks).ToNot(BeNil())
 			Expect(foundHooks.Reason).To(Equal("Failed"))
 			Expect(api.FindStatusCondition(got.Status.Conditions, api.ConditionTypeDeviceUpdating)).ToNot(BeNil())
+		})
+
+		It("When service conditions are unchanged it should not rewrite the service conditions column", func() {
+			name := "status-service-conditions-unchanged"
+			specValid := api.Condition{
+				Type: api.ConditionTypeDeviceSpecValid, Status: api.ConditionStatusTrue,
+				Reason: "Valid", Message: "spec is valid", LastTransitionTime: time.Now().UTC(),
+			}
+			seed := api.Device{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(name)},
+				Status: &api.DeviceStatus{
+					Conditions: []api.Condition{specValid},
+				},
+			}
+			_, err := devStore.Create(ctx, orgId, &seed, nil)
+			Expect(err).ToNot(HaveOccurred())
+
+			version := int64(1)
+			update := api.Device{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(name)},
+				Status:   lo.ToPtr(api.NewDeviceStatus()),
+			}
+			update.Status.AgentStatusVersion = &version
+
+			recorder := &labelSyncQueryRecorder{Interface: db.Logger}
+			observedDB := db.Session(&gorm.Session{Context: ctx, Logger: recorder})
+			observedStore := devicestore.NewDeviceStore(observedDB, log.WithField("pkg", "device-store"))
+			_, _, err = observedStore.UpdateStatus(ctx, orgId, &update, nil, devicestore.WithServiceConditions(
+				func(*api.Device, *api.DeviceStatus) ([]api.Condition, error) {
+					return []api.Condition{specValid}, nil
+				},
+			))
+			Expect(err).ToNot(HaveOccurred())
+
+			updates := 0
+			for _, query := range recorder.drain() {
+				if !strings.Contains(query, `UPDATE "devices"`) {
+					continue
+				}
+				updates++
+				Expect(query).NotTo(ContainSubstring(`"service_conditions"=jsonb_set`))
+			}
+			Expect(updates).To(Equal(1))
 		})
 
 		It("When UpdateStatus stores application delta outcomes it should return them on Get", func() {

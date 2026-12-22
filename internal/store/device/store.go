@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -1026,6 +1027,19 @@ func storedStatusVersion(device *domain.Device) *int64 {
 	return device.Status.AgentStatusVersion
 }
 
+func serviceConditionsInStatus(status *domain.DeviceStatus) []domain.Condition {
+	if status == nil {
+		return []domain.Condition{}
+	}
+	conditions := lo.Filter(status.Conditions, func(condition domain.Condition, _ int) bool {
+		return condition.Type.IsServiceConditionType()
+	})
+	if conditions == nil {
+		return []domain.Condition{}
+	}
+	return conditions
+}
+
 func staleStatusVersion(incoming, stored *int64) bool {
 	if incoming == nil {
 		return false
@@ -1102,6 +1116,7 @@ func (s *DeviceStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, device 
 		}
 
 		var serviceConditionsJSON string
+		serviceConditionsChanged := false
 		if cfg.serviceConditions != nil {
 			conditions, mergeErr := cfg.serviceConditions(current, status)
 			if mergeErr != nil {
@@ -1110,11 +1125,14 @@ func (s *DeviceStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, device 
 			if conditions == nil {
 				conditions = []domain.Condition{}
 			}
-			data, marshalErr := json.Marshal(conditions)
-			if marshalErr != nil {
-				return false, marshalErr
+			serviceConditionsChanged = !reflect.DeepEqual(serviceConditionsInStatus(current.Status), conditions)
+			if serviceConditionsChanged {
+				data, marshalErr := json.Marshal(conditions)
+				if marshalErr != nil {
+					return false, marshalErr
+				}
+				serviceConditionsJSON = string(data)
 			}
-			serviceConditionsJSON = string(data)
 		}
 
 		mergedDevice := *device
@@ -1133,7 +1151,7 @@ func (s *DeviceStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, device 
 			"status":           toWrite.Status,
 			"resource_version": gorm.Expr("resource_version + 1"),
 		}
-		if cfg.serviceConditions != nil {
+		if serviceConditionsChanged {
 			updates["service_conditions"] = gorm.Expr(
 				"jsonb_set(COALESCE(service_conditions, '{}'::jsonb), '{conditions}', ?::jsonb)",
 				serviceConditionsJSON,

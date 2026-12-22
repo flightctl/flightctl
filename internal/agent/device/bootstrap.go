@@ -474,8 +474,7 @@ func (b *Bootstrap) enrollmentBackoff() wait.Backoff {
 
 // ensurePostEnrollmentHooks watches the Device's EnrollmentHooks condition,
 // waits for server-side notification if needed, runs OnAfterEnrolling hooks,
-// and reports the outcome through the status write. A server without the
-// status contract receives a condition PATCH instead.
+// and reports the outcome through the status write.
 func (b *Bootstrap) ensurePostEnrollmentHooks(ctx context.Context) error {
 	state, err := b.waitEnrollmentHooksReady(ctx)
 	if err != nil {
