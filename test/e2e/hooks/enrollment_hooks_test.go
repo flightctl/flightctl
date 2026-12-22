@@ -184,7 +184,7 @@ var _ = Describe("Enrollment lifecycle hooks", Label(enrollmentHookScenarioLabel
 		Expect(err).ToNot(HaveOccurred())
 		Expect(renderedStatus).To(Equal(http.StatusOK))
 
-		Eventually(policyEnrollmentCount, harness, policyName, util.DURATION_TIMEOUT, util.POLLING).Should(BeNumerically(">=", int64(1)))
+		Eventually(policyEnrollmentCount, util.DURATION_TIMEOUT, util.POLLING).WithArguments(harness, policyName).Should(BeNumerically(">=", int64(1)))
 	})
 
 	It("runs the full hook cycle again after decommission and re-enrollment", Label(enrollmentHookDevLabel, "90609", enrollmentHookAgentLabel, enrollmentHookSlowLabel), func() {

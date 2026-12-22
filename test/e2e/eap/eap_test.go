@@ -79,7 +79,7 @@ var _ = Describe("Enrollment auto-approval policy", Label("eap", "enrollment-pol
 		Expect(enrollmentRequest.Status.Certificate).NotTo(BeNil())
 
 		By("verifying the device comes online with the sealed labels")
-		Eventually(harness.GetDeviceWithStatusSummary, erName, TIMEOUT, POLLING).Should(Equal(api.DeviceSummaryStatusOnline))
+		Eventually(harness.GetDeviceWithStatusSummary, TIMEOUT, POLLING).WithArguments(erName).Should(Equal(api.DeviceSummaryStatusOnline))
 
 		expectedLabels := map[string]string{
 			"site":      "west",

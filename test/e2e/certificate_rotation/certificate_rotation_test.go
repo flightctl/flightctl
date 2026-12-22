@@ -181,7 +181,7 @@ var _ = Describe("Certificate Rotation", Label("certificate-rotation"), func() {
 			status, err := harness.ApproveEnrollmentRequestWithLabels(enrollmentID, map[string]string{"test-id": testID})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(status).To(Equal(200))
-			Eventually(harness.GetDeviceWithStatusSummary, enrollmentID, e2e.TIMEOUT, e2e.POLLING).Should(Equal(v1beta1.DeviceSummaryStatusOnline))
+			Eventually(harness.GetDeviceWithStatusSummary, e2e.TIMEOUT, e2e.POLLING).WithArguments(enrollmentID).Should(Equal(v1beta1.DeviceSummaryStatusOnline))
 
 			By("recording the initial management certificate")
 			_, _, err = waitForInitialCertInfo(harness, enrollmentID, e2e.LONGTIMEOUT, e2e.POLLINGLONG)

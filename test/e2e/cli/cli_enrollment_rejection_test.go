@@ -90,7 +90,7 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		By("cleaning up the device and enrollment request")
 		out, err = harness.ManageResource("delete", fmt.Sprintf("%s/%s", util.Device, deviceName))
 		Expect(err).NotTo(HaveOccurred(), out)
-		Eventually(deleteEnrollmentRequestResource, harness, deviceName, TIMEOUT, POLLING).Should(Succeed())
+		Eventually(deleteEnrollmentRequestResource, TIMEOUT, POLLING).WithArguments(harness, deviceName).Should(Succeed())
 	})
 
 	It("keeps rejection isolated and preserves it across report and policy changes", func() {
@@ -114,7 +114,7 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		status, err := harness.ApproveEnrollmentRequestWithLabels(enrolledName, map[string]string{testIDLabel: testID})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(status).To(Equal(http.StatusOK))
-		Eventually(harness.GetDevice, enrolledName, TIMEOUT, POLLING).ShouldNot(BeNil())
+		Eventually(harness.GetDevice, TIMEOUT, POLLING).WithArguments(enrolledName).ShouldNot(BeNil())
 		enrolledBefore, err := harness.GetDevice(enrolledName)
 		Expect(err).NotTo(HaveOccurred())
 
@@ -304,7 +304,7 @@ var _ = Describe("Enrollment request manual decisions", Label("sanity", "client"
 		By("cleaning up the device and enrollment request")
 		out, err := harness.ManageResource("delete", fmt.Sprintf("%s/%s", util.Device, deviceName))
 		Expect(err).NotTo(HaveOccurred(), out)
-		Eventually(deleteEnrollmentRequestResource, harness, deviceName, TIMEOUT, POLLING).Should(Succeed())
+		Eventually(deleteEnrollmentRequestResource, TIMEOUT, POLLING).WithArguments(harness, deviceName).Should(Succeed())
 	})
 })
 

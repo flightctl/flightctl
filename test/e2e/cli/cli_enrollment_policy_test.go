@@ -58,7 +58,7 @@ var _ = Describe("CLI - enrollment approval policy", Label("client", "enrollment
 		Expect(err).NotTo(HaveOccurred())
 
 		By("displaying the automatic-approval outcome through the CLI")
-		Eventually(waitForCLIEnrollmentApproval, harness, erName, TIMEOUT, POLLING).Should(Succeed())
+		Eventually(waitForCLIEnrollmentApproval, TIMEOUT, POLLING).WithArguments(harness, erName).Should(Succeed())
 		enrollmentRequest, err := getEnrollmentRequestThroughCLI(harness, erName)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(enrollmentRequest.Status.EnrollmentPolicyName).To(HaveValue(Equal(policyName)))

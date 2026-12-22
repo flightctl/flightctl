@@ -63,10 +63,10 @@ var _ = Describe("Enrollment auto-approval policy at scale", Label("eap", "slow"
 				POLLING,
 			)
 			Expect(err).NotTo(HaveOccurred())
-			Eventually(harness.GetDeviceWithStatusSummary, name, scaleTimeout, POLLING).Should(Equal(api.DeviceSummaryStatusOnline))
+			Eventually(harness.GetDeviceWithStatusSummary, scaleTimeout, POLLING).WithArguments(name).Should(Equal(api.DeviceSummaryStatusOnline))
 			_, err = harness.WaitForDeviceLabels(name, map[string]string{"scale": "eap"}, scaleTimeout, POLLING)
 			Expect(err).NotTo(HaveOccurred())
-			Eventually(deviceOwner, harness, name, scaleTimeout, POLLING).Should(ContainSubstring(fleetName))
+			Eventually(deviceOwner, scaleTimeout, POLLING).WithArguments(harness, name).Should(ContainSubstring(fleetName))
 		}
 
 		policy, err := harness.WaitForEnrollmentApprovalPolicyCount(policyName, int64(count), scaleTimeout, POLLING)

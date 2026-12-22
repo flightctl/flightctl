@@ -145,7 +145,7 @@ var _ = Describe("TPM Device Authentication", func() {
 			Expect(enrollmentRequest.Status.EnrollmentCertificateName).To(HaveValue(Equal(credentialName)))
 
 			By("verifying the device, labels, accounting, and assurance fields")
-			Eventually(harness.GetDeviceWithStatusSummary, enrollmentID, TIMEOUT, POLLING).Should(Equal(v1beta1.DeviceSummaryStatusOnline))
+			Eventually(harness.GetDeviceWithStatusSummary, TIMEOUT, POLLING).WithArguments(enrollmentID).Should(Equal(v1beta1.DeviceSummaryStatusOnline))
 
 			device, err := harness.WaitForDeviceLabels(enrollmentID, map[string]string{"tpm": "verified"}, TIMEOUT, POLLING)
 			Expect(err).NotTo(HaveOccurred())
