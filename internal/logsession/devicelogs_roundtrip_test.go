@@ -563,7 +563,10 @@ func supportedDevice() *domain.Device {
 		Metadata: domain.ObjectMeta{Name: lo.ToPtr(roundTripFingerprint)},
 		Spec:     &domain.DeviceSpec{},
 		Status: &domain.DeviceStatus{
-			SystemInfo: domain.DeviceSystemInfo{AgentVersion: "v1.5.0"},
+			SystemInfo: domain.DeviceSystemInfo{
+				AgentVersion:        "v1.5.0",
+				DeviceLogsSupported: lo.ToPtr(true),
+			},
 		},
 	}
 }
@@ -631,18 +634,29 @@ func TestDeviceLogsRefuseAMalformedRequestBeforeAnyDeviceIsInvolved(t *testing.T
 }
 
 func TestDeviceLogsRefuseAnAgentThatCannotServeThem(t *testing.T) {
-	require := require.New(t)
-	device := supportedDevice()
-	device.Status.SystemInfo.AgentVersion = "v1.4.0"
-	h := newHarness(t, roundTripFingerprint, device)
+	for _, tc := range []struct {
+		name      string
+		supported *bool
+	}{
+		{name: "When the agent explicitly denies support", supported: lo.ToPtr(false)},
+		{name: "When the agent omits the capability", supported: nil},
+	} {
+		t.Run(tc.name+" it should be refused before a session exists", func(t *testing.T) {
+			require := require.New(t)
+			device := supportedDevice()
+			device.Status.SystemInfo.AgentVersion = "v99.0.0"
+			device.Status.SystemInfo.DeviceLogsSupported = tc.supported
+			h := newHarness(t, roundTripFingerprint, device)
 
-	resp := h.get(t, "source=journal")
-	require.Equal(http.StatusNotImplemented, resp.StatusCode)
+			resp := h.get(t, "source=journal")
+			require.Equal(http.StatusNotImplemented, resp.StatusCode)
 
-	var status v1beta1.Status
-	require.NoError(json.NewDecoder(resp.Body).Decode(&status))
-	require.Equal(devicelogs.ReasonCapabilityUnsupported, status.Reason)
-	require.Equal(0, h.registry.Len(), "an old agent is refused before a session exists")
+			var status v1beta1.Status
+			require.NoError(json.NewDecoder(resp.Body).Decode(&status))
+			require.Equal(devicelogs.ReasonCapabilityUnsupported, status.Reason)
+			require.Equal(0, h.registry.Len())
+		})
+	}
 }
 
 func TestAPendingSessionIsVisibleToTheDeviceBeforeAnyoneWaits(t *testing.T) {

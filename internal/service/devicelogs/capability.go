@@ -2,76 +2,43 @@ package devicelogs
 
 import (
 	"net/http"
-	"strings"
-	"unicode"
 
-	"github.com/coreos/go-semver/semver"
 	"github.com/flightctl/flightctl/internal/devicelogs"
 	"github.com/flightctl/flightctl/internal/domain"
 )
 
-// MinimumAgentVersion is the first agent release that answers log sessions.
-var MinimumAgentVersion = struct{ Major, Minor int64 }{Major: 1, Minor: 5}
-
 type capability int
 
 const (
-	// capabilityUnknown means the device has not said. An absence of
-	// information is never a capability verdict: the request proceeds and
-	// whatever actually happens is reported.
+	// capabilityUnknown means the device has not reported any status. The
+	// request proceeds and whatever actually happens is reported.
 	capabilityUnknown capability = iota
 	capabilitySupported
-	capabilityTooOld
+	capabilityUnsupported
 )
 
-// agentCapability judges only the version the device reported. Whether the
-// device is currently reachable is deliberately not consulted: a device that
-// is merely offline is unreachable, not incapable.
+// agentCapability requires an agent that has reported to advertise log
+// support explicitly. Omission is not support: agents that predate the
+// capability omit the field. A device that has never reported at all has no
+// verdict yet, so the request proceeds and whatever happens is reported.
 func agentCapability(device *domain.Device) capability {
 	if device == nil || device.Status == nil {
 		return capabilityUnknown
 	}
-	version, ok := parseAgentVersion(device.Status.SystemInfo.AgentVersion)
-	if !ok {
-		return capabilityUnknown
-	}
-	if version.Major != MinimumAgentVersion.Major {
-		if version.Major > MinimumAgentVersion.Major {
+	if supported := device.Status.SystemInfo.DeviceLogsSupported; supported != nil {
+		if *supported {
 			return capabilitySupported
 		}
-		return capabilityTooOld
+		return capabilityUnsupported
 	}
-	if version.Minor < MinimumAgentVersion.Minor {
-		return capabilityTooOld
+	if device.Status.SystemInfo.AgentVersion == "" {
+		return capabilityUnknown
 	}
-	return capabilitySupported
+	return capabilityUnsupported
 }
 
-// parseAgentVersion reads the major and minor of a reported version. Only
-// those two are compared: a full semantic comparison would order a release
-// candidate below its own release and refuse an agent that does implement the
-// feature.
-func parseAgentVersion(reported string) (semver.Version, bool) {
-	trimmed := strings.TrimSpace(reported)
-	if trimmed == "" {
-		return semver.Version{}, false
-	}
-	trimmed = strings.TrimLeftFunc(trimmed, func(r rune) bool { return !unicode.IsDigit(r) })
-	if trimmed == "" {
-		return semver.Version{}, false
-	}
-	if version, err := semver.NewVersion(trimmed); err == nil {
-		return *version, true
-	}
-	// A tag spelled with major and minor alone is still a version.
-	if version, err := semver.NewVersion(trimmed + ".0"); err == nil {
-		return *version, true
-	}
-	return semver.Version{}, false
-}
-
-func statusCapabilityUnsupported(name, reported string) domain.Status {
+func statusCapabilityUnsupported(name string) domain.Status {
 	return domain.NewFailureStatus(http.StatusNotImplemented, devicelogs.ReasonCapabilityUnsupported,
-		"device "+name+" reports agent version "+devicelogs.Trim(reported)+
-			", and device log retrieval requires 1.5 or later")
+		"device "+name+" has not reported support for device log retrieval; "+
+			"upgrade the agent to a version that supports it")
 }

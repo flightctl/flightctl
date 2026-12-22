@@ -64,8 +64,8 @@ func (h *ServiceHandler) GetDeviceLogs(ctx context.Context, orgId uuid.UUID, nam
 		// absent log source, and the reason is what tells them apart.
 		return nil, status
 	}
-	if agentCapability(device) == capabilityTooOld {
-		return nil, statusCapabilityUnsupported(name, device.Status.SystemInfo.AgentVersion)
+	if agentCapability(device) == capabilityUnsupported {
+		return nil, statusCapabilityUnsupported(name)
 	}
 
 	request, err := devicelogs.EncodeRequest(params)

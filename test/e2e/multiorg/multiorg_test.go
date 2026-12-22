@@ -18,6 +18,7 @@ import (
 	"github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/samber/lo"
 )
 
 const (
@@ -235,6 +236,68 @@ var _ = Describe("Multiorg RBAC E2E Tests", Label("multiorg", "e2e"), func() {
 			status, approveErr := harness.ApproveEnrollmentRequestWithLabels(erName, nil)
 			Expect(approveErr).To(HaveOccurred(), "Operator should not be able to approve an enrollment request")
 			Expect(status).To(Equal(http.StatusForbidden), "Expected 403 Forbidden for operator enrollment approval")
+
+			By("Testing that operator cannot reject an enrollment request")
+			rejectResp, rejectErr := harness.Client.ApproveEnrollmentRequestWithResponse(harness.Context, erName, v1beta1.EnrollmentRequestApproval{Approved: false})
+			Expect(rejectErr).ToNot(HaveOccurred())
+			Expect(rejectResp.StatusCode()).To(Equal(http.StatusForbidden))
+
+			By("Waiting for the request to reach a stable pending state")
+			_, err = harness.WaitForEnrollmentRequestCondition(
+				erName,
+				v1beta1.ConditionTypeEnrollmentRequestAutoApprovalPending,
+				v1beta1.ConditionStatusTrue,
+				"NoMatchingPolicy",
+				deviceEnrollTimeout,
+				deviceEnrollPolling,
+			)
+			Expect(err).ToNot(HaveOccurred())
+
+			By("Rejecting the request as admin")
+			err = loginAndSetOrg(harness, users.admin.name, users.admin.password)
+			Expect(err).ToNot(HaveOccurred())
+			rejectResp, rejectErr = harness.Client.ApproveEnrollmentRequestWithResponse(harness.Context, erName, v1beta1.EnrollmentRequestApproval{Approved: false})
+			Expect(rejectErr).ToNot(HaveOccurred())
+			Expect(rejectResp.StatusCode()).To(Equal(http.StatusOK))
+			rejectedResp, getErr := harness.Client.GetEnrollmentRequestWithResponse(harness.Context, erName)
+			Expect(getErr).ToNot(HaveOccurred())
+			Expect(rejectedResp.JSON200).ToNot(BeNil())
+			Expect(rejectedResp.JSON200.Status).ToNot(BeNil())
+			Expect(rejectedResp.JSON200.Status.Rejection).ToNot(BeNil())
+
+			By("Retaining the original rejection when another authorized actor repeats it")
+			err = loginAndSetOrg(harness, users.installer.name, users.installer.password)
+			Expect(err).ToNot(HaveOccurred())
+			repeatResp, repeatErr := harness.Client.ApproveEnrollmentRequestWithResponse(harness.Context, erName, v1beta1.EnrollmentRequestApproval{
+				Approved: false,
+				Reason:   lo.ToPtr("different reason"),
+			})
+			Expect(repeatErr).ToNot(HaveOccurred())
+			Expect(repeatResp.StatusCode()).To(Equal(http.StatusOK))
+			repeatedResp, getErr := harness.Client.GetEnrollmentRequestWithResponse(harness.Context, erName)
+			Expect(getErr).ToNot(HaveOccurred())
+			Expect(repeatedResp.JSON200).ToNot(BeNil())
+			Expect(repeatedResp.JSON200.Status).ToNot(BeNil())
+			Expect(repeatedResp.JSON200.Status.Rejection).ToNot(BeNil())
+			Expect(*repeatedResp.JSON200.Status.Rejection).To(Equal(*rejectedResp.JSON200.Status.Rejection))
+
+			By("Testing that operator cannot override the rejection")
+			err = loginAndSetOrg(harness, users.operator.name, users.operator.password)
+			Expect(err).ToNot(HaveOccurred())
+			overrideResp, overrideErr := harness.Client.ApproveEnrollmentRequestWithResponse(harness.Context, erName, v1beta1.EnrollmentRequestApproval{
+				Approved:        true,
+				ResourceVersion: repeatedResp.JSON200.Metadata.ResourceVersion,
+			})
+			Expect(overrideErr).ToNot(HaveOccurred())
+			Expect(overrideResp.StatusCode()).To(Equal(http.StatusForbidden))
+
+			By("Verifying the rejection is unchanged")
+			currentResp, getErr := harness.Client.GetEnrollmentRequestWithResponse(harness.Context, erName)
+			Expect(getErr).ToNot(HaveOccurred())
+			Expect(currentResp.JSON200).ToNot(BeNil())
+			Expect(currentResp.JSON200.Status).ToNot(BeNil())
+			Expect(currentResp.JSON200.Status.Rejection).ToNot(BeNil())
+			Expect(*currentResp.JSON200.Status.Rejection).To(Equal(*rejectedResp.JSON200.Status.Rejection))
 		})
 
 		It("viewer should only be able to read devices and fleets, not create or delete", Label("88362"), func() {

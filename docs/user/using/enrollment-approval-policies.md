@@ -82,7 +82,7 @@ The following table describes the policy fields.
 | `spec.autoApprovalWindowDays` | No | Number of whole days after the enrollment credential was issued during which the policy can approve requests. Values must be from 1 to 106751. An enabled policy with a window requires authoritative credential issuance time. |
 | `status.enrollmentCount` | Read-only | Number of automatic approvals that the policy has committed. Flight Control initializes the count to zero and keeps it after you disable or delete the policy. |
 
-When you create a disabled policy, the server validates the required fields but does not compile `spec.matchExpression`. The server compiles and validates the expression when you create an enabled policy, enable a saved policy, or change the expression of an enabled policy. An invalid expression returns an `InvalidPolicy` response that identifies `spec.matchExpression`.
+When you create a disabled policy, the server validates the required fields but does not compile `spec.matchExpression`. The server compiles and validates the expression when you create an enabled policy, enable a saved policy, or change the expression of an enabled policy. An invalid expression returns an `InvalidPolicy` response that identifies `spec.matchExpression` and reports the line and column of each problem. If CEL truncates the diagnostic list, the response also reports how many problems were omitted.
 
 ## Writing match expressions
 

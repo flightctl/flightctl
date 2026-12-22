@@ -499,6 +499,34 @@ func (h *Harness) GetCurrentDeviceRenderedVersion(deviceId string) (int, error) 
 	return deviceRenderedVersion, nil
 }
 
+// GetPublishedRenderedVersion reads the server-published rendered version through the
+// admin rendered-device endpoint. Unlike GetCurrentDeviceRenderedVersion it does not
+// wait for the device to acknowledge the payload, so it also observes held renders and
+// devices whose agent is stopped.
+func (h *Harness) GetPublishedRenderedVersion(ctx context.Context, deviceId string) (int, error) {
+	if h == nil || h.Client == nil {
+		return -1, fmt.Errorf("harness API client is not configured")
+	}
+	if deviceId == "" {
+		return -1, fmt.Errorf("device id must not be empty")
+	}
+	response, err := h.Client.GetRenderedDeviceWithResponse(ctx, deviceId, nil)
+	if err != nil {
+		return -1, fmt.Errorf("get rendered device %s: %w", deviceId, err)
+	}
+	if response.JSON200 == nil {
+		return -1, fmt.Errorf("get rendered device %s: HTTP %d", deviceId, response.StatusCode())
+	}
+	version, err := strconv.Atoi(response.JSON200.Version())
+	if err != nil {
+		return -1, fmt.Errorf("rendered device %s has no version annotation: %w", deviceId, err)
+	}
+	if version <= 0 {
+		return -1, fmt.Errorf("rendered device %s has non-positive version %q", deviceId, response.JSON200.Version())
+	}
+	return version, nil
+}
+
 func (h *Harness) PrepareNextDeviceVersion(deviceId string) (int, error) {
 	currentVersion, err := h.GetCurrentDeviceRenderedVersion(deviceId)
 	if err != nil {
@@ -879,9 +907,15 @@ func (h *Harness) CheckDeviceStatus(deviceId string, status v1beta1.DeviceSummar
 
 // Get device with response
 func (h *Harness) GetDevice(deviceId string) (*v1beta1.Device, error) {
-	response, err := h.Client.GetDeviceWithResponse(h.Context, deviceId)
+	return h.GetDeviceWithContext(h.Context, deviceId)
+}
+
+// GetDeviceWithContext retrieves a device using the provided context, so callers
+// can bound the request lifetime independently of the harness context.
+func (h *Harness) GetDeviceWithContext(ctx context.Context, deviceId string) (*v1beta1.Device, error) {
+	response, err := h.Client.GetDeviceWithResponse(ctx, deviceId)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get device with response: %s", err)
+		return nil, fmt.Errorf("failed to get device with response: %w", err)
 	}
 	if response == nil {
 		return nil, fmt.Errorf("device response is nil")

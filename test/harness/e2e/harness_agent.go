@@ -2,6 +2,8 @@ package e2e
 
 import (
 	"bytes"
+	"crypto"
+	"encoding/base32"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -12,16 +14,23 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	agentcfg "github.com/flightctl/flightctl/internal/agent/config"
+	apiclient "github.com/flightctl/flightctl/internal/api/client"
+	"github.com/flightctl/flightctl/internal/client"
+	svcconfig "github.com/flightctl/flightctl/internal/config"
+	ca "github.com/flightctl/flightctl/internal/config/ca"
+	fcrypto "github.com/flightctl/flightctl/pkg/crypto"
 	"github.com/flightctl/flightctl/test/harness/e2e/vm"
 	testutil "github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/samber/lo"
 	"sigs.k8s.io/yaml"
 )
 
@@ -468,23 +477,53 @@ func parseTrailingInt(output, what string) (int, error) {
 // regenerating those files for the currently selected organization.
 func (h *Harness) InstallPreparedAgentFilesOnVM() error {
 	configDir := GetAgentConfigDir()
-	srcConfigPath := GetAgentConfigPath(configDir)
-	srcCertsDir := GetAgentCertsDir(configDir)
-
-	configBytes, err := os.ReadFile(srcConfigPath)
+	configBytes, err := os.ReadFile(GetAgentConfigPath(configDir))
 	if err != nil {
-		return fmt.Errorf("reading prepared agent config %s: %w", srcConfigPath, err)
+		return fmt.Errorf("reading prepared agent config: %w", err)
 	}
-	if err := h.WriteAgentFile(agentConfigPath, string(configBytes)); err != nil {
-		return fmt.Errorf("writing prepared agent config to VM: %w", err)
+	return h.installAgentFiles(configBytes, GetAgentCertsDir(configDir))
+}
+
+// InstallAgentCredential installs a per-test enrollment config and the certs
+// from its sibling certs directory onto the VM.
+func (h *Harness) InstallAgentCredential(configPath string) error {
+	if strings.TrimSpace(configPath) == "" {
+		return fmt.Errorf("configPath must be non-empty")
+	}
+	configBytes, err := os.ReadFile(configPath)
+	if err != nil {
+		return fmt.Errorf("reading agent credential config %s: %w", configPath, err)
+	}
+	return h.installAgentFiles(configBytes, filepath.Join(filepath.Dir(configPath), "certs"))
+}
+
+// InstallAgentCredentialFiles installs the supplied agent config and certs from
+// certDir onto the VM.
+func (h *Harness) InstallAgentCredentialFiles(config []byte, certDir string) error {
+	if strings.TrimSpace(certDir) == "" {
+		return fmt.Errorf("certDir must be non-empty")
+	}
+	return h.installAgentFiles(config, certDir)
+}
+
+// installAgentFiles writes the agent config and cert directory to their
+// standard VM locations.
+func (h *Harness) installAgentFiles(config []byte, certDir string) error {
+	if h == nil {
+		return fmt.Errorf("harness is nil")
+	}
+	if len(bytes.TrimSpace(config)) == 0 {
+		return fmt.Errorf("agent config must be non-empty")
+	}
+	if err := h.WriteAgentFile(agentConfigPath, string(config)); err != nil {
+		return fmt.Errorf("writing agent config to VM: %w", err)
 	}
 	if _, err := h.VM.RunSSH([]string{"sudo", "chmod", "600", agentConfigPath}, nil); err != nil {
 		return fmt.Errorf("setting permissions on VM agent config %s: %w", agentConfigPath, err)
 	}
-
-	entries, err := os.ReadDir(srcCertsDir)
+	entries, err := os.ReadDir(certDir)
 	if err != nil {
-		return fmt.Errorf("reading prepared agent cert dir %s: %w", srcCertsDir, err)
+		return fmt.Errorf("reading agent cert dir %s: %w", certDir, err)
 	}
 	if _, err := h.VM.RunSSH([]string{"sudo", "mkdir", "-p", vmAgentCertsPath}, nil); err != nil {
 		return fmt.Errorf("creating VM agent cert dir %s: %w", vmAgentCertsPath, err)
@@ -493,14 +532,14 @@ func (h *Harness) InstallPreparedAgentFilesOnVM() error {
 		if entry.IsDir() {
 			continue
 		}
-		certPath := filepath.Join(srcCertsDir, entry.Name())
+		certPath := filepath.Join(certDir, entry.Name())
 		certBytes, err := os.ReadFile(certPath)
 		if err != nil {
-			return fmt.Errorf("reading prepared agent cert %s: %w", certPath, err)
+			return fmt.Errorf("reading agent cert %s: %w", certPath, err)
 		}
 		vmCertPath := filepath.Join(vmAgentCertsPath, entry.Name())
 		if err := h.WriteAgentFile(vmCertPath, string(certBytes)); err != nil {
-			return fmt.Errorf("writing prepared agent cert %s to VM: %w", vmCertPath, err)
+			return fmt.Errorf("writing agent cert %s to VM: %w", vmCertPath, err)
 		}
 		if strings.HasSuffix(entry.Name(), ".key") {
 			if _, err := h.VM.RunSSH([]string{"sudo", "chmod", "600", vmCertPath}, nil); err != nil {
@@ -1051,4 +1090,307 @@ func UpdateDeviceApplicationFromInline(device *v1beta1.Device, appName string, i
 
 	*device.Spec.Applications = append(*device.Spec.Applications, appSpec)
 	return nil
+}
+
+var submittedCSRNamePattern = regexp.MustCompile(`Submitting certificate signing request "([^"]+)"`)
+
+// GenerateDeviceNameAndCSR generates a device name and a matching PEM-encoded
+// PKCS#10 CSR using the same key pair.
+func GenerateDeviceNameAndCSR() (string, []byte, error) {
+	publicKey, privateKey, err := fcrypto.NewKeyPair()
+	if err != nil {
+		return "", nil, fmt.Errorf("generating enrollment key pair: %w", err)
+	}
+
+	publicKeyHash, err := fcrypto.HashPublicKey(publicKey)
+	if err != nil {
+		return "", nil, fmt.Errorf("hashing enrollment public key: %w", err)
+	}
+
+	deviceName := strings.ToLower(base32.HexEncoding.WithPadding(base32.NoPadding).EncodeToString(publicKeyHash))
+	csrPEM, err := fcrypto.MakeCSR(privateKey.(crypto.Signer), deviceName)
+	if err != nil {
+		return "", nil, fmt.Errorf("creating enrollment CSR: %w", err)
+	}
+	return deviceName, csrPEM, nil
+}
+
+// NewTestCSR returns a minimal valid enrollment-signer CertificateSigningRequest.
+func NewTestCSR() (v1beta1.CertificateSigningRequest, error) {
+	name, csrData, err := GenerateDeviceNameAndCSR()
+	if err != nil {
+		return v1beta1.CertificateSigningRequest{}, err
+	}
+	return v1beta1.CertificateSigningRequest{
+		ApiVersion: "v1beta1",
+		Kind:       "CertificateSigningRequest",
+		Metadata: v1beta1.ObjectMeta{
+			Name:   lo.ToPtr(name),
+			Labels: &map[string]string{"test": "e2e"},
+		},
+		Spec: v1beta1.CertificateSigningRequestSpec{
+			Request:           csrData,
+			SignerName:        ca.DefaultDeviceEnrollmentSignerName,
+			Usages:            &[]string{"clientAuth", "CA:false"},
+			ExpirationSeconds: lo.ToPtr(int32(604800)),
+		},
+	}, nil
+}
+
+// CreateEnrollmentCredential requests a unique enrollment certificate and
+// prepares an agent config plus the fixed certificate file names used by
+// enrollment API clients and the device simulator.
+func (h *Harness) CreateEnrollmentCredential(testID string) (string, string, error) {
+	if h == nil {
+		return "", "", fmt.Errorf("harness is nil")
+	}
+	if testID == "" {
+		return "", "", fmt.Errorf("testID is empty")
+	}
+
+	baseDir := GinkgoT().TempDir()
+	certDir := filepath.Join(baseDir, "certs")
+	if err := os.MkdirAll(certDir, 0o755); err != nil {
+		return "", "", fmt.Errorf("creating certificate directory: %w", err)
+	}
+
+	shortID := testID
+	if len(shortID) > 8 {
+		shortID = shortID[:8]
+	}
+	csrPrefix := "eap-" + shortID
+	out, err := h.CLI("certificate", "request", "-n", csrPrefix, "-d", certDir, "-o", "reference")
+	if err != nil {
+		return "", "", fmt.Errorf("requesting enrollment credential: %w", err)
+	}
+
+	matches := submittedCSRNamePattern.FindAllStringSubmatch(out, -1)
+	if len(matches) == 0 {
+		return "", "", fmt.Errorf("certificate request did not report the CSR name")
+	}
+	csrName := matches[len(matches)-1][1]
+	if csrName == "" {
+		return "", "", fmt.Errorf("certificate request reported an empty CSR name")
+	}
+	DeferCleanup(cleanupEnrollmentCSR, h, csrName)
+
+	configStart := strings.Index(out, "enrollment-service:")
+	if configStart < 0 {
+		return "", "", fmt.Errorf("certificate request did not emit an agent config")
+	}
+	configYAML := out[configStart:] + "\nspec-fetch-interval: 0m2s\nstatus-update-interval: 0m2s\n"
+	configPath := filepath.Join(baseDir, "config.yaml")
+	if err := os.WriteFile(configPath, []byte(configYAML), 0o600); err != nil {
+		return "", "", fmt.Errorf("writing enrollment config: %w", err)
+	}
+
+	if err := copyFileWithMode(filepath.Join(certDir, csrPrefix+".crt"), filepath.Join(certDir, "client-enrollment.crt")); err != nil {
+		return "", "", err
+	}
+	if err := copyFileWithMode(filepath.Join(certDir, csrPrefix+".key"), filepath.Join(certDir, "client-enrollment.key")); err != nil {
+		return "", "", err
+	}
+	return csrName, configPath, nil
+}
+
+// copyFileWithMode copies a file and restricts the destination permissions to
+// the owner, matching the enrollment private-key handling requirements.
+func copyFileWithMode(src, dst string) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", src, err)
+	}
+	if err := os.WriteFile(dst, data, 0o600); err != nil {
+		return fmt.Errorf("writing %s: %w", dst, err)
+	}
+	return nil
+}
+
+// EnrollmentClientForCredential builds an API client from an enrollment config
+// without requiring a Harness receiver.
+func EnrollmentClientForCredential(configPath string) (*apiclient.ClientWithResponses, error) {
+	if configPath == "" {
+		return nil, fmt.Errorf("configPath is empty")
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		return nil, fmt.Errorf("reading enrollment config: %w", err)
+	}
+	var serviceConfig svcconfig.ServiceConfig
+	if err := yaml.Unmarshal(raw, &serviceConfig); err != nil {
+		return nil, fmt.Errorf("parsing enrollment config: %w", err)
+	}
+
+	service := serviceConfig.EnrollmentService.Service
+	auth := serviceConfig.EnrollmentService.AuthInfo
+	if service.Server == "" {
+		return nil, fmt.Errorf("enrollment config has no server")
+	}
+	configDir := filepath.Dir(configPath)
+
+	clientConfig := &client.Config{
+		Service: client.Service{
+			Server:               service.Server,
+			TLSServerName:        service.TLSServerName,
+			CertificateAuthority: filepath.Join(configDir, service.CertificateAuthority),
+			InsecureSkipVerify:   service.InsecureSkipVerify,
+		},
+		AuthInfo: client.AuthInfo{
+			ClientCertificate: filepath.Join(configDir, auth.ClientCertificate),
+			ClientKey:         filepath.Join(configDir, auth.ClientKey),
+		},
+	}
+	httpClient, err := client.NewHTTPClientForServer(clientConfig, service.Server)
+	if err != nil {
+		return nil, fmt.Errorf("creating enrollment HTTP client: %w", err)
+	}
+	httpClient.Timeout = 30 * time.Second
+
+	apiClient, err := apiclient.NewClientWithResponses(
+		client.JoinServerURL(service.Server, apiclient.ServerUrlApiv1),
+		apiclient.WithHTTPClient(httpClient),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("creating enrollment API client: %w", err)
+	}
+	return apiClient, nil
+}
+
+// CreateEnrollmentApprovalPolicy creates an EnrollmentApprovalPolicy.
+func (h *Harness) CreateEnrollmentApprovalPolicy(policy v1beta1.EnrollmentApprovalPolicy) (*v1beta1.EnrollmentApprovalPolicy, error) {
+	resp, err := h.Client.CreateEnrollmentApprovalPolicyWithResponse(h.Context, policy)
+	if err != nil {
+		return nil, fmt.Errorf("creating enrollment approval policy: %w", err)
+	}
+	if resp == nil || resp.JSON201 == nil {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode()
+		}
+		return nil, fmt.Errorf("creating enrollment approval policy returned status %d", status)
+	}
+	return resp.JSON201, nil
+}
+
+// GetEnrollmentApprovalPolicy reads an EnrollmentApprovalPolicy by name.
+func (h *Harness) GetEnrollmentApprovalPolicy(name string) (*v1beta1.EnrollmentApprovalPolicy, error) {
+	resp, err := h.Client.GetEnrollmentApprovalPolicyWithResponse(h.Context, name)
+	if err != nil {
+		return nil, fmt.Errorf("getting enrollment approval policy %s: %w", name, err)
+	}
+	if resp == nil || resp.JSON200 == nil {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode()
+		}
+		return nil, fmt.Errorf("getting enrollment approval policy %s returned status %d", name, status)
+	}
+	return resp.JSON200, nil
+}
+
+// ReplaceEnrollmentApprovalPolicy replaces an EnrollmentApprovalPolicy. The
+// server owns status, so it is cleared from the request body.
+func (h *Harness) ReplaceEnrollmentApprovalPolicy(name string, policy v1beta1.EnrollmentApprovalPolicy) (*v1beta1.EnrollmentApprovalPolicy, error) {
+	policy.Status = nil
+	resp, err := h.Client.ReplaceEnrollmentApprovalPolicyWithResponse(h.Context, name, policy)
+	if err != nil {
+		return nil, fmt.Errorf("replacing enrollment approval policy %s: %w", name, err)
+	}
+	if resp == nil || resp.JSON200 == nil {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode()
+		}
+		return nil, fmt.Errorf("replacing enrollment approval policy %s returned status %d", name, status)
+	}
+	return resp.JSON200, nil
+}
+
+// DeleteEnrollmentApprovalPolicy deletes an EnrollmentApprovalPolicy.
+func (h *Harness) DeleteEnrollmentApprovalPolicy(name string) error {
+	resp, err := h.Client.DeleteEnrollmentApprovalPolicyWithResponse(h.Context, name)
+	if err != nil {
+		return fmt.Errorf("deleting enrollment approval policy %s: %w", name, err)
+	}
+	if resp == nil || resp.StatusCode() != http.StatusOK {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode()
+		}
+		return fmt.Errorf("deleting enrollment approval policy %s returned status %d", name, status)
+	}
+	return nil
+}
+
+// CleanupEnrollmentApprovalPolicy deletes a policy and reports failures
+// without failing the test, for use in teardown paths.
+func (h *Harness) CleanupEnrollmentApprovalPolicy(name string) {
+	if err := h.DeleteEnrollmentApprovalPolicy(name); err != nil {
+		GinkgoWriter.Printf("deleting enrollment approval policy %s: %v\n", name, err)
+	}
+}
+
+// WaitForEnrollmentRequestCondition polls an EnrollmentRequest until the
+// requested condition has the expected status and, when supplied, reason.
+func (h *Harness) WaitForEnrollmentRequestCondition(name string, conditionType v1beta1.ConditionType, status v1beta1.ConditionStatus, reason string, timeout, polling time.Duration) (*v1beta1.EnrollmentRequest, error) {
+	return pollUntil(timeout.String(), polling.String(), fmt.Sprintf("enrollment request %s condition %s", name, conditionType), func() (*v1beta1.EnrollmentRequest, bool, error) {
+		resp, err := h.Client.GetEnrollmentRequestWithResponse(h.Context, name)
+		if err != nil {
+			return nil, false, err
+		}
+		if resp == nil || resp.JSON200 == nil || resp.JSON200.Status == nil {
+			return nil, false, nil
+		}
+		condition := v1beta1.FindStatusCondition(resp.JSON200.Status.Conditions, conditionType)
+		if condition == nil || condition.Status != status {
+			return nil, false, nil
+		}
+		if reason != "" && condition.Reason != reason {
+			return nil, false, nil
+		}
+		return resp.JSON200, true, nil
+	})
+}
+
+// WaitForEnrollmentApprovalPolicyCount polls a policy until its server-owned
+// enrollment count reaches expected.
+func (h *Harness) WaitForEnrollmentApprovalPolicyCount(name string, expected int64, timeout, polling time.Duration) (*v1beta1.EnrollmentApprovalPolicy, error) {
+	return pollUntil(timeout.String(), polling.String(), fmt.Sprintf("enrollment approval policy %s count %d", name, expected), func() (*v1beta1.EnrollmentApprovalPolicy, bool, error) {
+		policy, err := h.GetEnrollmentApprovalPolicy(name)
+		if err != nil {
+			return nil, false, err
+		}
+		if policy.Status == nil || policy.Status.EnrollmentCount != expected {
+			return nil, false, nil
+		}
+		return policy, true, nil
+	})
+}
+
+// WaitForDeviceLabels polls a Device until its metadata labels contain every
+// expected key/value pair. Server-managed labels are ignored.
+func (h *Harness) WaitForDeviceLabels(name string, expected map[string]string, timeout, polling time.Duration) (*v1beta1.Device, error) {
+	return pollUntil(timeout.String(), polling.String(), fmt.Sprintf("device %s labels", name), func() (*v1beta1.Device, bool, error) {
+		resp, err := h.Client.GetDeviceWithResponse(h.Context, name)
+		if err != nil {
+			return nil, false, err
+		}
+		if resp == nil || resp.JSON200 == nil || resp.JSON200.Metadata.Labels == nil {
+			return nil, false, nil
+		}
+		labels := *resp.JSON200.Metadata.Labels
+		for key, value := range expected {
+			if labels[key] != value {
+				return nil, false, nil
+			}
+		}
+		return resp.JSON200, true, nil
+	})
+}
+
+// cleanupEnrollmentCSR removes an enrollment credential CSR during cleanup.
+func cleanupEnrollmentCSR(h *Harness, csrName string) {
+	if _, err := h.CleanUpResource(testutil.CertificateSigningRequest, csrName); err != nil {
+		GinkgoWriter.Printf("deleting enrollment credential CSR %s: %v\n", csrName, err)
+	}
 }

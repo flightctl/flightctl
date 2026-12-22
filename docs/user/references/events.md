@@ -64,8 +64,14 @@ details:
 | **Resource Monitoring** | `DeviceCPUCritical`, `DeviceCPUWarning`, `DeviceCPUNormal`, `DeviceMemoryCritical`, `DeviceMemoryWarning`, `DeviceMemoryNormal`, `DeviceDiskCritical`, `DeviceDiskWarning`, `DeviceDiskNormal` |
 | **Application Status** | `DeviceApplicationError`, `DeviceApplicationDegraded`, `DeviceApplicationHealthy`              |
 | **Device Lifecycle**  | `DeviceIsRebooting`, `DeviceDecommissioned`, `DeviceDecommissionFailed`, `DeviceMultipleOwnersDetected`, `DeviceMultipleOwnersResolved`, `DeviceSpecInvalid`, `DeviceSpecValid` |
-| **Content Management** | `DeviceContentUpdating`, `DeviceContentUpToDate`, `DeviceContentOutOfDate`                     |
+| **Content Management** | `DeviceContentUpdating`, `DeviceContentUpToDate`, `DeviceContentOutOfDate`, `DeviceUpdateFailed` |
 | **Vulnerability (CVE)** | `DeviceVulnerabilityCVEWarning`, `DeviceVulnerabilityCVECritical`, `DeviceVulnerabilityCVEResolved` *(see below)* |
+
+### Device update history
+
+`DeviceContentUpdating` records a device's accepted update-stage changes. Its message identifies the new stage, and may show the previous stage. For example, `Update stage: Downloading -> Staged` means the device has finished preparation and is waiting to apply the update. If the device is Updating but its stage cannot be confirmed, an event can say `Update stage: Stage unavailable`.
+
+`DeviceUpdateFailed` records an accepted failed update. When the device reports a rollback result, its message identifies whether rollback completed, failed, or timed out, followed by the agent's failure explanation when available. A rollback timeout is recorded only when explicitly reported by the agent. Events provide history; read the device's current status and Updating condition for its current state. Event retention can remove older history without changing that status. The device details Events tab and event API display these records with their timestamps.
 
 `DeviceLabelReconciliationRequested` records a request to reconcile dynamic labels after device status changes. The event is persisted for auditing before publication to the label sync queue. It does not indicate that labels changed or reconciliation succeeded. Changes only to the liveness timestamp (`LastSeen`) do not produce this event. Focused lifecycle events, such as `DeviceConnected`, are emitted independently.
 

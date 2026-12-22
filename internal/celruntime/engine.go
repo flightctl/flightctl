@@ -62,6 +62,64 @@ type cachedProgram struct {
 	err     error
 }
 
+// Diagnostic is one problem found while parsing or checking an expression.
+// Line and Column are one-based. A zero Line means the issue has no source
+// location.
+type Diagnostic struct {
+	Line    int
+	Column  int
+	Message string
+}
+
+// CompileError carries the individual CEL diagnostics alongside the display
+// text. Error returns the same text CEL produces for the full issue set.
+type CompileError struct {
+	diagnostics []Diagnostic
+	truncated   string
+	display     string
+}
+
+// Diagnostics returns a copy of the individual problems in source order.
+func (e *CompileError) Diagnostics() []Diagnostic {
+	return append([]Diagnostic(nil), e.diagnostics...)
+}
+
+// TruncationNotice returns CEL's notice about diagnostics omitted from
+// Diagnostics, or an empty string when CEL reported every problem.
+func (e *CompileError) TruncationNotice() string { return e.truncated }
+
+func (e *CompileError) Error() string { return e.display }
+
+func newCompileError(issues *cel.Issues) *CompileError {
+	failure := &CompileError{display: issues.String()}
+	for _, issue := range issues.Errors() {
+		diagnostic := Diagnostic{Message: issue.Message}
+		if location := issue.Location; location != nil && location.Line() > 0 {
+			diagnostic.Line = location.Line()
+			diagnostic.Column = location.Column() + 1
+		}
+		failure.diagnostics = append(failure.diagnostics, diagnostic)
+	}
+	if len(failure.diagnostics) == 100 {
+		failure.truncated = truncationNotice(failure.display)
+	}
+	return failure
+}
+
+// truncationNotice returns the final line CEL appends when it omits errors.
+// CEL does not expose the omitted count through its API.
+func truncationNotice(display string) string {
+	const suffix = " more errors were truncated"
+	line := display
+	if index := strings.LastIndexByte(line, '\n'); index >= 0 {
+		line = line[index+1:]
+	}
+	if !strings.HasSuffix(line, suffix) {
+		return ""
+	}
+	return line
+}
+
 // Program is a checked expression with its declared output type.
 type Program struct {
 	program    cel.Program
@@ -106,7 +164,9 @@ func New(options ...Option) (*Engine, error) {
 // Compile parses, type-checks, and builds an expression for this environment.
 // Successful compilations return the same Program while cached. Eviction does
 // not invalidate a Program already held by a caller. Compilation errors within
-// the expression size limit are cached too. Compile is safe to call concurrently.
+// the expression size limit are cached too. Parse and check failures wrap a
+// *CompileError with the individual diagnostics. Compile is safe to call
+// concurrently.
 func (e *Engine) Compile(expression string) (*Program, error) {
 	if len(expression) > e.maxExpressionSize {
 		size := 0
@@ -133,7 +193,7 @@ func (e *Engine) Compile(expression string) (*Program, error) {
 func (e *Engine) compile(expression string) (*Program, error) {
 	parsed, issues := e.env.ParseSource(common.NewTextSource(expression))
 	if issues != nil && issues.Err() != nil {
-		return nil, fmt.Errorf("parsing CEL expression: %w", issues.Err())
+		return nil, fmt.Errorf("parsing CEL expression: %w", newCompileError(issues))
 	}
 	if e.maxExpressionNodes > 0 {
 		nodes := 0
@@ -146,7 +206,7 @@ func (e *Engine) compile(expression string) (*Program, error) {
 	}
 	checked, issues := e.env.Check(parsed)
 	if issues != nil && issues.Err() != nil {
-		return nil, fmt.Errorf("checking CEL expression: %w", issues.Err())
+		return nil, fmt.Errorf("checking CEL expression: %w", newCompileError(issues))
 	}
 	program, err := e.env.Program(checked, cel.CostLimit(e.maxExpressionCost))
 	if err != nil {

@@ -8370,7 +8370,10 @@ components:
         - type: object
           properties:
             timeZone:
-              $ref: '#/components/schemas/TimeZone'
+              allOf:
+                - $ref: '#/components/schemas/TimeZone'
+              description: Time zone identifiers follow the IANA format AREA/LOCATION, where AREA represents a continent or ocean, and LOCATION specifies a particular site within that area, for example America/New_York, Europe/Paris. Only unambiguous 3-character time zones are supported ("GMT", "UTC").
+              default: "Local"
             at:
               allOf:
                 - $ref: '#/components/schemas/CronExpression'
@@ -8419,10 +8422,11 @@ components:
           x-go-type-skip-optional-pointer: true
         startGraceDuration:
           $ref: '#/components/schemas/Duration'
+        timeZone:
+          $ref: '#/components/schemas/TimeZone'
     TimeZone:
       type: string
       description: Time zone identifiers follow the IANA format AREA/LOCATION, where AREA represents a continent or ocean, and LOCATION specifies a particular site within that area, for example America/New_York, Europe/Paris. Only unambiguous 3-character time zones are supported ("GMT", "UTC").
-      default: "Local"
     CronExpression:
       type: string
       description: 'Cron expression format for scheduling times.
@@ -8583,7 +8587,10 @@ components:
         - operatingSystem
         - agentVersion
       type: object
-      description: System information collected from the device.
+      description: >-
+        System information collected from the device. Capability fields require a
+        server-first rollout: a server that does not recognize a field rejects the
+        status update.
       properties:
         architecture:
           type: string
@@ -8614,20 +8621,24 @@ components:
             Whether the agent supports registry configuration resources.
             Only true permits generated registry configuration resources.
             Omitted when the agent does not report support.
+        deviceLogsSupported:
+          type: boolean
+          description: >-
+            Whether the agent supports retrieving device logs through the
+            device logs API. Omitted when the agent does not report support.
         rebootDirectionSupported:
           type: boolean
           description: >-
             Whether the agent distinguishes a forward update reboot from a
             rollback reboot in the Updating condition reason. Only true
             confirms that Reason=Rebooting is a forward update; older agents
-            omit the field. Deploy servers that recognize this field before
-            deploying agents that report it.
+            omit the field.
         oneTimeWindowsEligible:
           type: boolean
           description: >-
             Whether this device can consume schedules containing one-time
-            maintenance windows. Omitted when the agent does not report the
-            capability.
+            maintenance windows, including per-window time zone overrides.
+            Omitted when the agent does not report the capability.
         deltaEligible:
           type: boolean
           description: >-

@@ -355,49 +355,65 @@ func TestUnavailableServiceHandler(t *testing.T) {
 
 func TestAgentCapability(t *testing.T) {
 	testCases := []struct {
-		reported string
-		want     capability
+		name   string
+		device *domain.Device
+		want   capability
 	}{
-		{reported: "v1.5.0", want: capabilitySupported},
-		{reported: "1.5.0", want: capabilitySupported},
-		{reported: "v1.5", want: capabilitySupported},
-		{reported: "v1.5.0-rc1", want: capabilitySupported},
-		{reported: "v1.5.0-15-gabcdef123", want: capabilitySupported},
-		{reported: "v1.6.0", want: capabilitySupported},
-		{reported: "v2.0.0", want: capabilitySupported},
-		{reported: "v1.4.9", want: capabilityTooOld},
-		{reported: "v0.9.0", want: capabilityTooOld},
+		{
+			name: "When the device is absent it should be unknown",
+			want: capabilityUnknown,
+		},
+		{
+			name:   "When the device has no status it should be unknown",
+			device: &domain.Device{},
+			want:   capabilityUnknown,
+		},
+		{
+			name:   "When the agent has never reported it should be unknown",
+			device: &domain.Device{Status: &domain.DeviceStatus{}},
+			want:   capabilityUnknown,
+		},
+		{
+			name: "When a reporting agent omits the capability it should be unsupported",
+			device: &domain.Device{Status: &domain.DeviceStatus{
+				SystemInfo: domain.DeviceSystemInfo{AgentVersion: "v99.0.0"},
+			}},
+			want: capabilityUnsupported,
+		},
+		{
+			name: "When the agent explicitly denies support it should be unsupported",
+			device: &domain.Device{Status: &domain.DeviceStatus{
+				SystemInfo: domain.DeviceSystemInfo{
+					AgentVersion:        "v99.0.0",
+					DeviceLogsSupported: lo.ToPtr(false),
+				},
+			}},
+			want: capabilityUnsupported,
+		},
+		{
+			name: "When the agent explicitly reports support it should be supported",
+			device: &domain.Device{Status: &domain.DeviceStatus{
+				SystemInfo: domain.DeviceSystemInfo{
+					AgentVersion:        "v1.4.0",
+					DeviceLogsSupported: lo.ToPtr(true),
+				},
+			}},
+			want: capabilitySupported,
+		},
 	}
 	for _, tc := range testCases {
-		t.Run("When the device reports "+tc.reported+" it should be judged accordingly", func(t *testing.T) {
-			device := &domain.Device{Status: &domain.DeviceStatus{
-				SystemInfo: domain.DeviceSystemInfo{AgentVersion: tc.reported},
-			}}
-			require.Equal(t, tc.want, agentCapability(device))
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, agentCapability(tc.device))
 		})
-	}
-}
-
-func TestAgentCapabilityNeverRefusesAnUnknownVersion(t *testing.T) {
-	require := require.New(t)
-	require.Equal(capabilityUnknown, agentCapability(nil))
-	require.Equal(capabilityUnknown, agentCapability(&domain.Device{}))
-
-	for _, reported := range []string{"", "   ", "unknown", "not-a-version", "v", "vvv", "1.5.0.0.0.0-", "latest", "main"} {
-		device := &domain.Device{Status: &domain.DeviceStatus{
-			SystemInfo: domain.DeviceSystemInfo{AgentVersion: reported},
-		}}
-		require.NotEqual(capabilityTooOld, agentCapability(device),
-			"an absence of information is never a capability verdict: %q", reported)
 	}
 }
 
 func TestStatusCapabilityUnsupportedNamesTheRemedy(t *testing.T) {
 	require := require.New(t)
-	status := statusCapabilityUnsupported("dev", "v1.4.0")
+	status := statusCapabilityUnsupported("dev")
 	require.Equal(int32(http.StatusNotImplemented), status.Code)
 	require.Equal(devicelogs.ReasonCapabilityUnsupported, status.Reason)
-	require.Contains(status.Message, "1.5 or later")
+	require.Contains(status.Message, "upgrade")
 	require.Contains(status.Message, "dev")
 }
 

@@ -256,7 +256,7 @@ type serviceImagesConfig struct {
 
 const (
 	defaultPodmanImage            = "quay.io/podman/stable:v5.7.1"
-	defaultBootcImageBuilderImage = "ghcr.io/osbuild/bootc-image-builder@sha256:e7aadce6b3f5639cd47d83354791931ea219891a0d113c2fe74a0f0d352b165c"
+	defaultBootcImageBuilderImage = "ghcr.io/osbuild/bootc-image-builder@sha256:2807ad061b364daee01c5894243e94de4683e7bfb9229ce8ee32d4cc5ec1a010"
 	defaultSyftImage              = "docker.io/anchore/syft:v1.44.0"
 )
 

@@ -75,6 +75,7 @@ The tests only assume that FlightCtl is already running and reachable (cluster o
 | `GINKGO_FOCUS` | Run only specs whose description matches this string. Example: `GINKGO_FOCUS="should create a new project"`. |
 | `GINKGO_LABEL_FILTER` | Run only specs with the given label(s). In CI, `sanity` is often used. Example: `GINKGO_LABEL_FILTER="sanity"`. |
 | `GINKGO_PROCS` | Number of parallel test processes. |
+| `E2E_EAP_SCALE_COUNT` | Number of simulated devices for the EAP scale scenario. Defaults to `10`; must be a positive integer. |
 | `DEBUG_VM_CONSOLE` | Set to `1` to print VM console output to stdout during test execution. |
 
 ### Builds and versions
