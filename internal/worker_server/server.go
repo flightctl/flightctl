@@ -9,7 +9,6 @@ import (
 	"syscall"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/config/ca"
 	"github.com/flightctl/flightctl/internal/crypto"
@@ -61,14 +60,13 @@ import (
 )
 
 type Server struct {
-	cfg                  *config.Config
-	ca                   *crypto.CAClient
-	log                  logrus.FieldLogger
-	db                   *gorm.DB
-	queuesProvider       queues.Provider
-	k8sClient            k8sclient.K8SClient
-	workerMetrics        *worker.WorkerCollector
-	registrySeedSnapshot map[string]api.DockerAuth
+	cfg            *config.Config
+	ca             *crypto.CAClient
+	log            logrus.FieldLogger
+	db             *gorm.DB
+	queuesProvider queues.Provider
+	k8sClient      k8sclient.K8SClient
+	workerMetrics  *worker.WorkerCollector
 }
 
 // New returns a new instance of a flightctl server.
@@ -323,7 +321,7 @@ func (s *Server) Run(ctx context.Context) error {
 	}()
 
 	orgSvc := organizationservice.WrapWithTracing(organizationservice.NewServiceHandler(organizationstore.NewOrganizationStore(s.db)))
-	s.registrySeedSnapshot = tasks.SeedInstallationRepositoriesAtStartup(enqueueCtx, s.cfg.RegistryCredentials, s.k8sClient, orgSvc, repositorySvc, s.log)
+	tasks.ReconcileInstallationRepositoriesAtStartup(enqueueCtx, s.cfg.RegistryCredentials, s.k8sClient, orgSvc, repositorySvc, s.log)
 	enqueueWG.Done()
 
 	s.queuesProvider.Wait()
