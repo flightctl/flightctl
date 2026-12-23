@@ -334,8 +334,7 @@ func EnrollmentCredentialRevokedEnrollmentRequestMessage(credentialName string) 
 // ========== Template Functions ==========
 
 var (
-	GetGoTemplateFuncMap      = v1beta1.GetGoTemplateFuncMap
-	ExecuteGoTemplateOnDevice = v1beta1.ExecuteGoTemplateOnDevice
+	GetGoTemplateFuncMap = v1beta1.GetGoTemplateFuncMap
 )
 
 const DeviceHasImageModeFunc = v1beta1.DeviceHasImageModeFunc

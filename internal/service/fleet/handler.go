@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/flightctl/flightctl/internal/contextutil"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/service/common"
@@ -159,6 +160,7 @@ func (h *ServiceHandler) ReplaceFleet(ctx context.Context, orgId uuid.UUID, name
 		return nil, status
 	}
 
+	publicAPI := contextutil.IsPublicV1Beta1(ctx)
 	var callbackStatus domain.Status
 	result, before, created, err := h.store.Mutate(ctx, orgId, name, nil, func(m *fleetstore.FleetMutation) error {
 		creating := m.Fleet == nil
@@ -181,11 +183,13 @@ func (h *ServiceHandler) ReplaceFleet(ctx context.Context, orgId uuid.UUID, name
 		if err := common.CheckResourceVersionConflict(&current.Metadata, &fleet.Metadata); err != nil {
 			return err
 		}
-		if err := firmware.ValidateFirmwareReplacement(&fleet.Spec.Template.Spec, &current.Spec.Template.Spec, firmware.FleetFirmwarePatchPath); err != nil {
+		incoming := fleet
+		if publicAPI {
+			incoming.Spec.Template.Spec = *firmware.PreserveOmittedFirmware(&incoming.Spec.Template.Spec, &current.Spec.Template.Spec)
+		} else if err := firmware.ValidateFirmwareReplacement(&incoming.Spec.Template.Spec, &current.Spec.Template.Spec, firmware.FleetFirmwarePatchPath); err != nil {
 			callbackStatus = domain.StatusBadRequest(err.Error())
 			return common.ApiStatusToErr(callbackStatus)
 		}
-		incoming := fleet
 		if enforceOwnership && fleetOwnershipConflict(current, &incoming) {
 			return flterrors.ErrUpdatingResourceWithOwnerNotAllowed
 		}
@@ -382,16 +386,24 @@ func (h *ServiceHandler) validateFleetPatch(ctx context.Context, orgId uuid.UUID
 }
 
 func applyFleetPatch(ctx context.Context, current *domain.Fleet, patch domain.PatchRequest, name string) (*domain.Fleet, error) {
-	if err := firmware.ValidatePatchedFirmware(current, patch, firmware.FleetFirmwarePatchPath); err != nil {
-		return nil, err
+	publicAPI := contextutil.IsPublicV1Beta1(ctx)
+	if !publicAPI {
+		if err := firmware.ValidatePatchedFirmware(current, patch, firmware.FleetFirmwarePatchPath); err != nil {
+			return nil, err
+		}
 	}
 	patched := &domain.Fleet{}
-	if err := common.ApplyJSONPatch(ctx, current, patched, patch, "/fleets/"+name); err != nil {
+	if err := common.ApplyPrivateJSONPatch(ctx, current, patched, patch, "PrivateFleet"); err != nil {
 		return nil, err
 	}
-	// Only an explicit removal withdraws the template firmware; any other patch
-	// that leaves it absent keeps the stored firmware.
-	if !firmware.FirmwareRemovedByPatch(patch, firmware.FleetFirmwarePatchPath) {
+	if publicAPI {
+		// The public contract cannot express firmware. Discard any value an
+		// ancestor patch may have carried and keep the stored intent.
+		patched.Spec.Template.Spec.Firmware = nil
+		patched.Spec.Template.Spec = *firmware.PreserveOmittedFirmware(&patched.Spec.Template.Spec, &current.Spec.Template.Spec)
+	} else if !firmware.FirmwareRemovedByPatch(patch, firmware.FleetFirmwarePatchPath) {
+		// Only an explicit removal withdraws the template firmware; any other
+		// patch that leaves it absent keeps the stored firmware.
 		patched.Spec.Template.Spec = *firmware.PreserveOmittedFirmware(&patched.Spec.Template.Spec, &current.Spec.Template.Spec)
 	}
 	if errs := patched.Validate(); len(errs) > 0 {
@@ -414,6 +426,9 @@ func applyFleetPatch(ctx context.Context, current *domain.Fleet, patch domain.Pa
 // that keeps the stored template spec stores nothing new, and admission never
 // writes repository references.
 func (h *ServiceHandler) admitFirmware(ctx context.Context, orgId uuid.UUID, name string, stored, candidate *domain.DeviceSpec, creating bool) (firmware.FirmwareAdmission, domain.Status) {
+	if contextutil.IsPublicV1Beta1(ctx) {
+		return firmware.FirmwareAdmission{}, domain.StatusOK()
+	}
 	if candidate == nil || candidate.Firmware == nil {
 		return firmware.FirmwareAdmission{}, domain.StatusOK()
 	}

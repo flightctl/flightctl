@@ -159,7 +159,7 @@ func (h *DeviceServiceHandler) filterRenderedHTTPResources(ctx context.Context, 
 		if targetDigest == "" {
 			continue
 		}
-		entry, err := resource.AsHttpConfigResource()
+		entry, err := resource.AsPrivateHttpConfigResource()
 		if err != nil || entry.Consumer.IntentDigest != targetDigest {
 			continue
 		}
@@ -189,7 +189,7 @@ func isHTTPConfigResource(resource domain.ConfigResource) bool {
 // admitted for the firmware consumer. Non-firmware HTTP consumers keep their
 // bindings during a firmware hold or withdrawal.
 func isFirmwareHTTPConfigResource(resource domain.ConfigResource) bool {
-	entry, err := resource.AsHttpConfigResource()
+	entry, err := resource.AsPrivateHttpConfigResource()
 	return err == nil && entry.Consumer.Type == domain.HttpConfigResourceConsumerTypeFirmware
 }
 
@@ -202,7 +202,7 @@ func appendFirmwareConfigResources(rendered string, firmware []domain.ConfigReso
 		return "", errors.New("invalid rendered configuration resources")
 	}
 	resources = append(resources, firmware...)
-	if errs := domain.ValidateConfigResources(resources); len(errs) != 0 {
+	if errs := domain.ValidateConfigResourcesInternal(resources); len(errs) != 0 {
 		return "", fmt.Errorf("invalid rendered configuration resources: %w", errs[0])
 	}
 	data, err := json.Marshal(resources)

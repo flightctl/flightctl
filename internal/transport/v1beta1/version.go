@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/pkg/version"
 )
 
@@ -13,5 +14,5 @@ func (h *TransportHandler) GetVersion(w http.ResponseWriter, r *http.Request) {
 	v := api.Version{
 		Version: versionInfo.String(),
 	}
-	h.SetResponse(w, v, api.StatusOK())
+	h.SetResponse(w, v, domain.StatusOK())
 }

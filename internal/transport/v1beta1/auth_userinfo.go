@@ -3,7 +3,7 @@ package transportv1beta1
 import (
 	"net/http"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/domain"
 )
 
 // AuthUserInfo handles UserInfo requests
@@ -13,7 +13,7 @@ func (h *TransportHandler) AuthUserInfo(w http.ResponseWriter, r *http.Request) 
 
 	// Check if userinfo proxy is configured
 	if h.authUserInfoProxy == nil {
-		h.SetResponse(w, nil, api.StatusAuthNotConfigured("UserInfo proxy not configured"))
+		h.SetResponse(w, nil, domain.StatusAuthNotConfigured("UserInfo proxy not configured"))
 		return
 	}
 

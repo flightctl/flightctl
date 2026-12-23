@@ -268,7 +268,7 @@ func TestRegistryRenderSpecForDevice(t *testing.T) {
 		return registryComposition(needs), nil
 	}).WithVmConverter(stubbedConverter(map[string]string{"launcher.container": "[Container]\nImage=quay.io/virt/launcher:v1\n"}))
 	spec := registrySpec(t, `{"applications":[{"name":"vm","appType":"vm","runAs":"vmuser","inline":[{"path":"vm.yaml","content":"kind: VirtualMachine"}]}]}`)
-	rendered, err := logic.RenderSpecForDevice(context.Background(), org, &domain.Device{Status: lo.ToPtr(api.NewDeviceStatus())}, spec)
+	rendered, err := logic.RenderSpecForDevice(context.Background(), org, &domain.Device{Status: lo.ToPtr(domain.NewDeviceStatus())}, spec)
 	require.NoError(t, err)
 	require.True(t, called)
 	require.NotEmpty(t, rendered.ConfigResources)

@@ -1057,8 +1057,8 @@ paths:
       tags:
         - repository
       description: >
-        Check if a specific image tag exists in an OCI registry configured as a Repository resource.
-        The registry credentials and connection settings are read from the named Repository resource.
+        Check if a specific image tag exists in an OCI registry configured as a Repository resource. The registry credentials and connection settings are read from the named Repository resource.
+
       operationId: checkRepositoryOciTag
       parameters:
         - name: name
@@ -1122,8 +1122,8 @@ paths:
       tags:
         - repository
       description: >
-        Check if a specific OCI image is accessible in a registry configured as a Repository resource.
-        The registry credentials and connection settings are read from the named Repository resource.
+        Check if a specific OCI image is accessible in a registry configured as a Repository resource. The registry credentials and connection settings are read from the named Repository resource.
+
       operationId: checkRepositoryOciImage
       parameters:
         - name: name
@@ -1203,13 +1203,7 @@ paths:
         - name: fieldSelector
           in: query
           description: >-
-            A selector to restrict the list of returned devices by their fields. The query-only
-            status.updateStage field accepts equality or an in set with Downloading, Staged,
-            Applying, Rebooting, RollingBack, or Unavailable. It selects the active stage before pagination;
-            devices disconnected beyond the timeout are excluded even if their last
-            reported status and condition match. Rebooting requires the agent's
-            rebootDirectionSupported capability. status.updated.status=Updating
-            continues to select all updating devices.
+            A selector to restrict the list of returned devices by their fields. The query-only status.updateStage field accepts equality or an in set with Downloading, Staged, Applying, Rebooting, RollingBack, or Unavailable. It selects the active stage before pagination; devices disconnected beyond the timeout are excluded even if their last reported status and condition match. Rebooting requires the agent's rebootDirectionSupported capability. status.updated.status=Updating continues to select all updating devices.
           schema:
             type: string
         - name: limit
@@ -1877,10 +1871,8 @@ paths:
       tags:
         - device
       description: >
-        Manually override a failed enrollment hook condition. Only admin and operator roles
-        may perform this action. Sets the EnrollmentHooks condition to True with reason
-        ManualOverride, clearing the Failed state and unblocking fleet match and rendered GET.
-        Does NOT re-approve, rotate management cert, or re-run notify.
+        Manually override a failed enrollment hook condition. Only admin and operator roles may perform this action. Sets the EnrollmentHooks condition to True with reason ManualOverride, clearing the Failed state and unblocking fleet match and rendered GET. Does NOT re-approve, rotate management cert, or re-run notify.
+
       operationId: overrideDeviceEnrollmentHook
       x-rbac:
         resource: devices/enrollmenthooks/override
@@ -2031,11 +2023,8 @@ paths:
       tags:
         - device
       description: >
-        Stop an application on this device. Sets a device-level lifecycle override
-        (independent of the application's declarative spec, fleet template or standalone
-        device) that is applied on top of the rendered application spec at render time and
-        survives fleet template rollouts, since it is never stored as part of the device's
-        spec.
+        Stop an application on this device. Sets a device-level lifecycle override (independent of the application's declarative spec, fleet template or standalone device) that is applied on top of the rendered application spec at render time and survives fleet template rollouts, since it is never stored as part of the device's spec.
+
       operationId: stopDeviceApplication
       x-rbac:
         resource: devices/applications/lifecycle
@@ -2108,12 +2097,8 @@ paths:
       tags:
         - device
       description: >
-        Start an application on this device. Sets a device-level lifecycle override
-        (independent of the application's declarative spec, fleet template or standalone
-        device) that is applied on top of the rendered application spec at render time and
-        survives fleet template rollouts, since it is never stored as part of the device's
-        spec. If the application is also owned by a fleet with its own stop/start default for
-        this application, whichever of the two actions was issued most recently takes effect.
+        Start an application on this device. Sets a device-level lifecycle override (independent of the application's declarative spec, fleet template or standalone device) that is applied on top of the rendered application spec at render time and survives fleet template rollouts, since it is never stored as part of the device's spec. If the application is also owned by a fleet with its own stop/start default for this application, whichever of the two actions was issued most recently takes effect.
+
       operationId: startDeviceApplication
       x-rbac:
         resource: devices/applications/lifecycle
@@ -2186,13 +2171,8 @@ paths:
       tags:
         - device
       description: >
-        Restart an application on this device. Sets a device-level restartGeneration override
-        (independent of the application's declarative spec, fleet template or standalone
-        device); the control plane computes the next generation, and the agent restarts the
-        application using the type-appropriate restart operation when it observes the change.
-        The override is applied on top of the rendered application spec at render time and
-        survives fleet template rollouts, since it is never stored as part of the device's
-        spec. Only meaningful while the application's desired state is "running".
+        Restart an application on this device. Sets a device-level restartGeneration override (independent of the application's declarative spec, fleet template or standalone device); the control plane computes the next generation, and the agent restarts the application using the type-appropriate restart operation when it observes the change. The override is applied on top of the rendered application spec at render time and survives fleet template rollouts, since it is never stored as part of the device's spec. Only meaningful while the application's desired state is "running".
+
       operationId: restartDeviceApplication
       x-rbac:
         resource: devices/applications/lifecycle
@@ -2343,10 +2323,7 @@ paths:
       tags:
         - device
       description: >-
-        Get current LabelSyncMapping ownership for a Device. Return only keys
-        with current DeviceLabel ownership by active mappings, sorted by key.
-        An existing Device with no currently owned keys returns an empty items
-        array. Label values are not returned.
+        Get current LabelSyncMapping ownership for a Device. Return only keys with current DeviceLabel ownership by active mappings, sorted by key. An existing Device with no currently owned keys returns an empty items array. Label values are not returned.
       operationId: getDeviceLabelSyncProvenance
       parameters:
         - name: name
@@ -2464,22 +2441,13 @@ paths:
       tags:
         - device
       description: >-
-        Retrieve logs from the Device. The request is served by the Device's
-        agent over the agent API and requires the devices/logs permission,
-        which is independent of devices/console.
+        Retrieve logs from the Device. The request is served by the Device's agent over the agent API and requires the devices/logs permission, which is independent of devices/console.
 
 
-        The response body is newline-delimited JSON: one DeviceLogRecord object
-        per line, with log content JSON-escaped so that embedded newlines do not
-        break the framing. The response header is withheld until the agent's
-        first message arrives, so a failure detected before any content has been
-        sent is reported as an HTTP error status with a Status body. Once content
-        has been sent the status is committed to 200, and a later failure is
-        reported in band as a final DeviceLogRecord carrying a status.
+        The response body is newline-delimited JSON: one DeviceLogRecord object per line, with log content JSON-escaped so that embedded newlines do not break the framing. The response header is withheld until the agent's first message arrives, so a failure detected before any content has been sent is reported as an HTTP error status with a Status body. Once content has been sent the status is committed to 200, and a later failure is reported in band as a final DeviceLogRecord carrying a status.
 
 
-        A valid source with no matching content is a success, not an error: the
-        response is 200 with a single record whose content is the empty string.
+        A valid source with no matching content is a success, not an error: the response is 200 with a single record whose content is the empty string.
       operationId: getDeviceLogs
       x-rbac:
         resource: devices/logs
@@ -2494,9 +2462,7 @@ paths:
         - name: source
           in: query
           description: >-
-            Which log source to read. The journal source accepts the units,
-            priority, boot, sinceSeconds, sinceTime and untilTime parameters and
-            rejects path; the file source accepts path and rejects the others.
+            Which log source to read. The journal source accepts the units, priority, boot, sinceSeconds, sinceTime and untilTime parameters and rejects path; the file source accepts path and rejects the others.
           required: true
           schema:
             type: string
@@ -2509,11 +2475,7 @@ paths:
         - name: units
           in: query
           description: >-
-            Systemd unit names, or patterns using the '*' and '?' wildcards, to
-            filter journal entries by. Supply one repeated units parameter per
-            pattern. Character classes are not supported: '[' and ']' are outside
-            the accepted charset and are rejected. Permitted only when source is
-            journal.
+            Systemd unit names, or patterns using the '*' and '?' wildcards, to filter journal entries by. Supply one repeated units parameter per pattern. Character classes are not supported: '[' and ']' are outside the accepted charset and are rejected. Permitted only when source is journal.
           required: false
           style: form
           explode: true
@@ -2533,20 +2495,14 @@ paths:
           # by the service, which rejects anything else with reason
           # InvalidParameters naming this parameter.
           description: >-
-            Lowest syslog severity to return. Entries of this severity and every
-            more severe one are included. One of emergency, alert, critical,
-            error, warning, notice, info or debug. Permitted only when source is
-            journal.
+            Lowest syslog severity to return. Entries of this severity and every more severe one are included. One of emergency, alert, critical, error, warning, notice, info or debug. Permitted only when source is journal.
           required: false
           schema:
             type: string
         - name: boot
           in: query
           description: >-
-            Which boot to read the journal from. 'previous' returns data only on
-            a Device whose journal persists across reboots; where it does not,
-            the request fails with reason BootUnavailable. Permitted only when
-            source is journal.
+            Which boot to read the journal from. 'previous' returns data only on a Device whose journal persists across reboots; where it does not, the request fails with reason BootUnavailable. Permitted only when source is journal.
           required: false
           schema:
             type: string
@@ -2559,25 +2515,14 @@ paths:
         - name: path
           in: query
           description: >-
-            Absolute path of the file to read. Must resolve within /var/log after
-            lexical cleaning, with no '..' segment, no trailing '/' and no NUL
-            byte, and must be at most 4096 bytes. Required when source is file,
-            and rejected when source is journal. The length bound is stated here
-            rather than as a schema facet so that every way a supplied path can
-            be refused carries the same reason, SourceNotPermitted, decided
-            together with the traversal and root checks; a schema facet would be
-            reported ahead of them as a generic bad request instead. An omitted
-            or empty path is an incomplete request and is reported as
-            InvalidParameters.
+            Absolute path of the file to read. Must resolve within /var/log after lexical cleaning, with no '..' segment, no trailing '/' and no NUL byte, and must be at most 4096 bytes. Required when source is file, and rejected when source is journal. The length bound is stated here rather than as a schema facet so that every way a supplied path can be refused carries the same reason, SourceNotPermitted, decided together with the traversal and root checks; a schema facet would be reported ahead of them as a generic bad request instead. An omitted or empty path is an incomplete request and is reported as InvalidParameters.
           required: false
           schema:
             type: string
         - name: follow
           in: query
           description: >-
-            Stream new log content as it is produced instead of returning a
-            finite snapshot. Cannot be combined with lineOffset, because a live
-            stream has no end to count back from.
+            Stream new log content as it is produced instead of returning a finite snapshot. Cannot be combined with lineOffset, because a live stream has no end to count back from.
           required: false
           schema:
             type: boolean
@@ -2585,11 +2530,7 @@ paths:
         - name: tailLines
           in: query
           description: >-
-            Maximum number of rendered logical content lines to return, counted
-            from the end of the filtered result. For the journal source one entry
-            may render as several lines, so this counts lines and not entries.
-            When omitted the whole result is returned, subject to the service
-            line cap.
+            Maximum number of rendered logical content lines to return, counted from the end of the filtered result. For the journal source one entry may render as several lines, so this counts lines and not entries. When omitted the whole result is returned, subject to the service line cap.
           required: false
           schema:
             type: integer
@@ -2598,12 +2539,7 @@ paths:
         - name: lineOffset
           in: query
           description: >-
-            Offset in rendered logical content lines. With tailLines it is
-            measured from the end of the result, so the window is the tailLines
-            lines ending at that offset; without tailLines it is measured from
-            the head, skipping that many lines. An offset at or beyond the end of
-            the result is an empty success. Pages are evaluated independently,
-            with no cursor or snapshot anchor.
+            Offset in rendered logical content lines. With tailLines it is measured from the end of the result, so the window is the tailLines lines ending at that offset; without tailLines it is measured from the head, skipping that many lines. An offset at or beyond the end of the result is an empty success. Pages are evaluated independently, with no cursor or snapshot anchor.
           required: false
           schema:
             type: integer
@@ -2612,8 +2548,7 @@ paths:
         - name: sinceSeconds
           in: query
           description: >-
-            Return only entries from the last N seconds. Mutually exclusive with
-            sinceTime. Permitted only when source is journal.
+            Return only entries from the last N seconds. Mutually exclusive with sinceTime. Permitted only when source is journal.
           required: false
           schema:
             type: integer
@@ -2622,28 +2557,21 @@ paths:
         - name: sinceTime
           in: query
           description: >-
-            Inclusive lower bound on entry timestamps, as an RFC 3339 instant.
-            Mutually exclusive with sinceSeconds. Permitted only when source is
-            journal.
+            Inclusive lower bound on entry timestamps, as an RFC 3339 instant. Mutually exclusive with sinceSeconds. Permitted only when source is journal.
           required: false
           schema:
             type: string
         - name: untilTime
           in: query
           description: >-
-            Inclusive upper bound on entry timestamps, as an RFC 3339 instant.
-            Permitted only when source is journal.
+            Inclusive upper bound on entry timestamps, as an RFC 3339 instant. Permitted only when source is journal.
           required: false
           schema:
             type: string
       responses:
         "200":
           description: >-
-            OK. The body is a stream of newline-delimited JSON, written as the
-            records are produced. Each line is one DeviceLogRecord, described by
-            the DeviceLogRecord schema component; the body as a whole is a
-            sequence of them rather than a single record, so it is described
-            here as an opaque stream.
+            OK. The body is a stream of newline-delimited JSON, written as the records are produced. Each line is one DeviceLogRecord, described by the DeviceLogRecord schema component; the body as a whole is a sequence of them rather than a single record, so it is described here as an opaque stream.
           content:
             application/jsonl:
               schema:
@@ -2926,7 +2854,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Status'
-
   /enrollmentrequests:
     x-resource: enrollmentrequests
     get:
@@ -3668,9 +3595,7 @@ paths:
       tags:
         - enrollmentapprovalpolicy
       description: >-
-        Create an EnrollmentApprovalPolicy resource.
-        Creating an enabled policy requires a valid enrollment credential and
-        expression validation.
+        Create an EnrollmentApprovalPolicy resource. Creating an enabled policy requires a valid enrollment credential and expression validation.
       operationId: createEnrollmentApprovalPolicy
       requestBody:
         content:
@@ -3807,8 +3732,7 @@ paths:
       tags:
         - enrollmentapprovalpolicy
       description: >-
-        Replace an existing EnrollmentApprovalPolicy. Supply the current
-        metadata.resourceVersion in the request body.
+        Replace an existing EnrollmentApprovalPolicy. Supply the current metadata.resourceVersion in the request body.
       operationId: replaceEnrollmentApprovalPolicy
       parameters:
         - name: name
@@ -3882,8 +3806,7 @@ paths:
       tags:
         - enrollmentapprovalpolicy
       description: >-
-        Delete an EnrollmentApprovalPolicy resource. The server retains its name,
-        credential binding, and lifetime enrollment count.
+        Delete an EnrollmentApprovalPolicy resource. The server retains its name, credential binding, and lifetime enrollment count.
       operationId: deleteEnrollmentApprovalPolicy
       parameters:
         - name: name
@@ -3951,8 +3874,7 @@ paths:
       tags:
         - enrollmentapprovalpolicy
       description: >-
-        Patch an existing EnrollmentApprovalPolicy. Include exactly one test
-        operation on /metadata/resourceVersion with the current value as a string.
+        Patch an existing EnrollmentApprovalPolicy. Include exactly one test operation on /metadata/resourceVersion with the current value as a string.
       operationId: patchEnrollmentApprovalPolicy
       parameters:
         - name: name
@@ -5553,13 +5475,8 @@ paths:
       tags:
         - fleet
       description: >
-        Stop an application across every device currently owned by this fleet. Sets a
-        fleet-level lifecycle default (independent of the application's declarative spec)
-        that is applied on top of the rendered application spec of each member device at
-        render time, and is automatically inherited by devices that join the fleet later. If a
-        specific device also has its own override for this application (see
-        /devices/{name}/applications/{appname}/actions/stop or .../start), whichever of the two
-        actions was issued most recently takes effect for that device.
+        Stop an application across every device currently owned by this fleet. Sets a fleet-level lifecycle default (independent of the application's declarative spec) that is applied on top of the rendered application spec of each member device at render time, and is automatically inherited by devices that join the fleet later. If a specific device also has its own override for this application (see /devices/{name}/applications/{appname}/actions/stop or .../start), whichever of the two actions was issued most recently takes effect for that device.
+
       operationId: stopFleetApplication
       x-rbac:
         resource: fleets/applications/lifecycle
@@ -5632,13 +5549,8 @@ paths:
       tags:
         - fleet
       description: >
-        Start an application across every device currently owned by this fleet. Sets a
-        fleet-level lifecycle default (independent of the application's declarative spec)
-        that is applied on top of the rendered application spec of each member device at
-        render time, and is automatically inherited by devices that join the fleet later. If a
-        specific device also has its own override for this application (see
-        /devices/{name}/applications/{appname}/actions/stop or .../start), whichever of the two
-        actions was issued most recently takes effect for that device.
+        Start an application across every device currently owned by this fleet. Sets a fleet-level lifecycle default (independent of the application's declarative spec) that is applied on top of the rendered application spec of each member device at render time, and is automatically inherited by devices that join the fleet later. If a specific device also has its own override for this application (see /devices/{name}/applications/{appname}/actions/stop or .../start), whichever of the two actions was issued most recently takes effect for that device.
+
       operationId: startFleetApplication
       x-rbac:
         resource: fleets/applications/lifecycle
@@ -6116,18 +6028,13 @@ paths:
       tags:
         - labelsyncmapping
       description: >-
-        Resolve exact label keys to their current owning LabelSyncMapping names
-        in the request organization. Return one item per supplied key in request
-        order, including repeated keys. Keys with no current mapping owner have
-        an empty owners array. Label values are not returned.
+        Resolve exact label keys to their current owning LabelSyncMapping names in the request organization. Return one item per supplied key in request order, including repeated keys. Keys with no current mapping owner have an empty owners array. Label values are not returned.
       operationId: getLabelSyncProvenance
       parameters:
         - name: labelKeys
           in: query
           description: >-
-            Exact label keys to resolve. Supply between 1 and 50 repeated
-            labelKeys parameters. Repeated key values are preserved as repeated
-            response items in request order.
+            Exact label keys to resolve. Supply between 1 and 50 repeated labelKeys parameters. Repeated key values are preserved as repeated response items in request order.
           required: true
           style: form
           explode: true
@@ -6998,7 +6905,6 @@ components:
       required:
         - target
       description: Metadata about a device decommissioning request.
-
     DeviceResumeRequest:
       type: object
       additionalProperties: false
@@ -7017,7 +6923,6 @@ components:
       description: Request to resume devices based on label selector and/or field selector. At least one selector must be provided.
       example:
         labelSelector: "environment=production,tier=frontend"
-
     DeviceResumeResponse:
       type: object
       additionalProperties: false
@@ -7030,8 +6935,6 @@ components:
       description: Response from resuming devices.
       example:
         resumedDevices: 3
-
-
     PatchRequest:
       type: array
       items:
@@ -7265,7 +7168,7 @@ components:
       type: object
       description: HTTPS Repository settings for an authorized device consumer. The service generates this resource when rendering.
       additionalProperties: false
-      required: [type, name, repository, url, consumer]
+      required: [type, name, repository, url]
       properties:
         type:
           type: string
@@ -7285,27 +7188,7 @@ components:
           description: HTTPS base URL of the Repository.
         httpConfig:
           $ref: '#/components/schemas/HttpConfig'
-        consumer:
-          $ref: '#/components/schemas/HttpConfigResourceConsumer'
-    HttpConfigResourceConsumer:
-      type: object
-      description: The approved use of this Repository on the device.
-      additionalProperties: false
-      required: [type, intentDigest, descriptorDigest]
-      properties:
-        type:
-          type: string
-          description: Kind of agent consumer authorized to use the Repository.
-          enum: [firmware]
-          x-enum-varnames: [HttpConfigResourceConsumerTypeFirmware]
-        intentDigest:
-          type: string
-          pattern: '^sha256:[0-9a-f]{64}$'
-          description: Digest of the admitted firmware target.
-        descriptorDigest:
-          type: string
-          pattern: '^sha256:[0-9a-f]{64}$'
-          description: Digest of the approved updater release descriptor.
+      x-go-type: HttpConfigResourceInternal
     RegistryConfigResource:
       type: object
       description: Registry connection settings with scoped access for device pull contexts.
@@ -7409,7 +7292,6 @@ components:
         - imageName
         - tags
       additionalProperties: false
-
     OciRepoSpec:
       type: object
       description: OCI container registry specification.
@@ -7443,10 +7325,7 @@ components:
           type: boolean
           default: false
           description: >-
-            Deliver this Repository's existing credentials, CA and transport
-            settings to devices. This does not change the permissions of the
-            configured credentials. False or omitted disables delivery for both
-            Read and ReadWrite access modes. Service-side Repository access is unchanged.
+            Deliver this Repository's existing credentials, CA and transport settings to devices. This does not change the permissions of the configured credentials. False or omitted disables delivery for both Read and ReadWrite access modes. Service-side Repository access is unchanged.
         ociAuth:
           $ref: "#/components/schemas/OciAuth"
         ca.crt:
@@ -7458,25 +7337,15 @@ components:
         repository:
           type: string
           description: >-
-            Optional OCI repository path under spec.registry
-            (e.g. my-org/diffs). When set, this object is that repo
-            (`my-registry.com/my-org/diffs`), not only a registry.
-            Mutually exclusive with namespace. ImageBuild destination
-            imageName must equal this value.
+            Optional OCI repository path under spec.registry (e.g. my-org/diffs). When set, this object is that repo (`my-registry.com/my-org/diffs`), not only a registry. Mutually exclusive with namespace. ImageBuild destination imageName must equal this value.
         namespace:
           type: string
           description: >-
-            Optional org/subpath under spec.registry (e.g. my-org).
-            Concrete names are spec.registry/namespace/<name>.
-            Mutually exclusive with repository. Used by delta push
-            (`{registry}/{namespace}/{imageName}`). Invalid on an
-            ImageBuild or ImageExport destination Repository.
+            Optional org/subpath under spec.registry (e.g. my-org). Concrete names are spec.registry/namespace/<name>. Mutually exclusive with repository. Used by delta push (`{registry}/{namespace}/{imageName}`). Invalid on an ImageBuild or ImageExport destination Repository.
         deltaStorageTarget:
           type: boolean
           description: >-
-            When true, generated deltas are pushed to this object
-            (at most one per org). Auth is the existing ociAuth / accessMode.
-            Placement follows repository / namespace / registry-only as above.
+            When true, generated deltas are pushed to this object (at most one per org). Auth is the existing ociAuth / accessMode. Placement follows repository / namespace / registry-only as above.
         baseImages:
           type: array
           description: Curated list of trusted base images available in this registry. When present, the Image Builder source picker surfaces these entries as selectable options.
@@ -7585,25 +7454,15 @@ components:
     DeviceLogRecord:
       type: object
       description: >-
-        One record of a Device log response. The response body is
-        newline-delimited JSON, carrying one of these objects per line.
+        One record of a Device log response. The response body is newline-delimited JSON, carrying one of these objects per line.
 
 
-        A record is either a content record, which carries content and the three
-        flags, or a terminal record, which carries only status and ends the
-        stream. A successful response consists of content records alone and
-        carries no terminal record; a terminal record is always a failure, and
-        its status.code is the HTTP status that would have been used had the
-        failure been detected before the response header was sent.
+        A record is either a content record, which carries content and the three flags, or a terminal record, which carries only status and ends the stream. A successful response consists of content records alone and carries no terminal record; a terminal record is always a failure, and its status.code is the HTTP status that would have been used had the failure been detected before the response header was sent.
       properties:
         content:
           type: string
           description: >-
-            Log text. A record whose content does not end with a newline is a
-            continuation of the same logical line, so record boundaries never
-            change which lines a reader reconstitutes. May be the empty string:
-            a valid source with no matching content returns exactly one record
-            whose content is empty.
+            Log text. A record whose content does not end with a newline is a continuation of the same logical line, so record boundaries never change which lines a reader reconstitutes. May be the empty string: a valid source with no matching content returns exactly one record whose content is empty.
         backlogComplete:
           type: boolean
           description: >-
@@ -7612,26 +7471,19 @@ components:
         truncated:
           type: boolean
           description: >-
-            Reports that the service line cap was reached, making this the final
-            content record. Truncation is a success, and is never set on a
-            terminal record.
+            Reports that the service line cap was reached, making this the final content record. Truncation is a success, and is never set on a terminal record.
           default: false
         rotated:
           type: boolean
           description: >-
-            Reports the first content read from a replacement file after
-            rotation. It is informational and the retrieval continues.
+            Reports the first content read from a replacement file after rotation. It is informational and the retrieval continues.
           default: false
         status:
           $ref: '#/components/schemas/Status'
     DeviceLogSession:
       type: object
       description: >-
-        DeviceLogSession names one pending log retrieval the Device's agent
-        should answer. It carries nothing but an opaque single-use session ID
-        and the instant after which that ID is no longer accepted: the query
-        itself is handed to the agent over the authenticated agent API once the
-        agent has proved which Device it is.
+        DeviceLogSession names one pending log retrieval the Device's agent should answer. It carries nothing but an opaque single-use session ID and the instant after which that ID is no longer accepted: the query itself is handed to the agent over the authenticated agent API once the agent has proved which Device it is.
       properties:
         sessionID:
           type: string
@@ -7674,8 +7526,8 @@ components:
             - targetRevision
             - path
       required:
-      - name
-      - gitRef
+        - name
+        - gitRef
     KubernetesSecretProviderSpec:
       type: object
       properties:
@@ -7709,8 +7561,8 @@ components:
             - namespace
             - mountPath
       required:
-      - name
-      - secretRef
+        - name
+        - secretRef
     InlineConfigProviderSpec:
       type: object
       properties:
@@ -7723,8 +7575,8 @@ components:
           items:
             $ref: '#/components/schemas/FileSpec'
       required:
-      - name
-      - inline
+        - name
+        - inline
     FileSpec:
       allOf:
         - $ref: "#/components/schemas/FileContent"
@@ -7804,11 +7656,11 @@ components:
               type: string
               description: Path in the device's file system to which the content returned by the HTTP sever should be written.
           required:
-          - repository
-          - filePath
+            - repository
+            - filePath
       required:
-      - name
-      - httpRef
+        - name
+        - httpRef
     ApplicationProviderSpec:
       oneOf:
         - $ref: '#/components/schemas/ComposeApplication'
@@ -7824,7 +7676,6 @@ components:
           container: '#/components/schemas/ContainerApplication'
           helm: '#/components/schemas/HelmApplication'
           vm: '#/components/schemas/VmApplication'
-
     ApplicationDesiredState:
       type: string
       description: Desired lifecycle state for an application.
@@ -7834,7 +7685,6 @@ components:
       x-enum-varnames:
         - "ApplicationDesiredStateRunning"
         - "ApplicationDesiredStateStopped"
-
     ApplicationProviderBase:
       type: object
       description: Common properties for all application types.
@@ -7861,7 +7711,6 @@ components:
           description: "Counter incremented by the restart device API each time the application is restarted. Read-only: cannot be set directly by apply; only present in the rendered application spec delivered to the agent."
       required:
         - appType
-
     CatalogItemRefApplicationProviderSpec:
       type: object
       properties:
@@ -7869,7 +7718,6 @@ components:
           $ref: '#/components/schemas/CatalogItemRefSpec'
       required:
         - catalogItemRef
-
     ComposeApplication:
       type: object
       allOf:
@@ -7880,7 +7728,6 @@ components:
             - $ref: '#/components/schemas/ImageApplicationProviderSpec'
             - $ref: '#/components/schemas/CatalogItemRefApplicationProviderSpec'
             - $ref: '#/components/schemas/InlineApplicationProviderSpec'
-
     QuadletApplication:
       type: object
       allOf:
@@ -7892,7 +7739,6 @@ components:
             - $ref: '#/components/schemas/ImageApplicationProviderSpec'
             - $ref: '#/components/schemas/CatalogItemRefApplicationProviderSpec'
             - $ref: '#/components/schemas/InlineApplicationProviderSpec'
-
     ContainerApplication:
       type: object
       allOf:
@@ -7912,14 +7758,13 @@ components:
                 $ref: '#/components/schemas/ApplicationPort'
             resources:
               $ref: '#/components/schemas/ApplicationResources'
-
     HelmApplication:
       type: object
       allOf:
         - $ref: '#/components/schemas/ApplicationProviderBase'
         - oneOf:
-          - $ref: '#/components/schemas/ImageApplicationProviderSpec'
-          - $ref: '#/components/schemas/CatalogItemRefApplicationProviderSpec'
+            - $ref: '#/components/schemas/ImageApplicationProviderSpec'
+            - $ref: '#/components/schemas/CatalogItemRefApplicationProviderSpec'
         - type: object
           properties:
             namespace:
@@ -7953,14 +7798,10 @@ components:
               example:
                 - "values-production.yaml"
                 - "values-overrides.yml"
-
     VmApplication:
       type: object
       description: >-
-        A VM workload managed by the FlightCtl agent. The VM definition may be
-        delivered either as an OCI image/artifact or as inline application content.
-        For inline providers, the package must contain a KubeVirt VirtualMachine YAML
-        file named vm.yaml.
+        A VM workload managed by the FlightCtl agent. The VM definition may be delivered either as an OCI image/artifact or as inline application content. For inline providers, the package must contain a KubeVirt VirtualMachine YAML file named vm.yaml.
       allOf:
         - $ref: '#/components/schemas/ApplicationProviderBase'
         - $ref: '#/components/schemas/ApplicationUser'
@@ -7969,16 +7810,13 @@ components:
             publishPorts:
               type: array
               description: >-
-                List of host-to-guest port mappings for the VM. Each entry must follow
-                the format "hostPort:guestPort" or "hostPort:guestPort/protocol"
-                (e.g. "8080:80" or "8080:80/tcp").
+                List of host-to-guest port mappings for the VM. Each entry must follow the format "hostPort:guestPort" or "hostPort:guestPort/protocol" (e.g. "8080:80" or "8080:80/tcp").
               items:
                 type: string
                 pattern: '^[0-9]+:[0-9]+(/(tcp|udp|sctp))?$'
         - oneOf:
             - $ref: '#/components/schemas/ImageApplicationProviderSpec'
             - $ref: '#/components/schemas/InlineApplicationProviderSpec'
-
     ApplicationUser:
       type: object
       properties:
@@ -8029,11 +7867,7 @@ components:
               type: array
               readOnly: true
               description: >-
-                Optional hints for nested OCI images referenced by this inline
-                application. Each entry identifies a target image reference and
-                digest and names its delta artifact. Read-only: generated by the
-                control plane and only present in the rendered application spec
-                delivered to the agent.
+                Optional hints for nested OCI images referenced by this inline application. Each entry identifies a target image reference and digest and names its delta artifact. Read-only: generated by the control plane and only present in the rendered application spec delivered to the agent.
               items:
                 $ref: '#/components/schemas/ImageDeltaHint'
           required:
@@ -8121,12 +7955,12 @@ components:
         - image
         - mount
     ApplicationContent:
-        allOf:
-          - $ref: '#/components/schemas/FileContent'
-          - $ref: '#/components/schemas/RelativePath'
-          - type: object
-            required:
-              - path
+      allOf:
+        - $ref: '#/components/schemas/FileContent'
+        - $ref: '#/components/schemas/RelativePath'
+        - type: object
+          required:
+            - path
     ApplicationEnvVars:
       type: object
       properties:
@@ -8206,7 +8040,7 @@ components:
     CpuResourceMonitorSpec:
       allOf:
         - type: object
-          required: [ monitorType ]
+          required: [monitorType]
           properties:
             monitorType:
               type: string
@@ -8215,7 +8049,7 @@ components:
     MemoryResourceMonitorSpec:
       allOf:
         - type: object
-          required: [ monitorType ]
+          required: [monitorType]
           properties:
             monitorType:
               type: string
@@ -8225,7 +8059,7 @@ components:
       allOf:
         - $ref: '#/components/schemas/ResourceMonitorSpec'
         - type: object
-          required: [ monitorType ]
+          required: [monitorType]
           properties:
             monitorType:
               type: string
@@ -8272,12 +8106,12 @@ components:
     DeviceLifecycleHookType:
       type: string
       enum:
-      - 'BeforeUpdating'
-      - 'AfterUpdating'
-      - 'BeforeRebooting'
-      - 'AfterRebooting'
-      - 'BeforeEnrolling'
-      - 'AfterEnrolling'
+        - 'BeforeUpdating'
+        - 'AfterUpdating'
+        - 'BeforeRebooting'
+        - 'AfterRebooting'
+        - 'BeforeEnrolling'
+        - 'AfterEnrolling'
       x-enum-varnames:
         - "DeviceLifecycleHookBeforeUpdating"
         - "DeviceLifecycleHookAfterUpdating"
@@ -8287,26 +8121,26 @@ components:
         - "DeviceLifecycleHookAfterEnrolling"
     HookAction:
       allOf:
-      - type: object
-        properties:
-          if:
-            type: array
-            description: Conditions that must be met for the action to be executed.
-            items:
-              $ref: '#/components/schemas/HookCondition'
-          timeout:
-            type: string
-            pattern: '^(?:[1-9]\d*)?\d[smh]$'
-            description: The maximum duration allowed for the action to complete. The duration should be specified as a positive integer followed by a time unit. Supported time units are 's' for seconds, 'm' for minutes, and 'h' for hours.
-      - oneOf:
-          - $ref: '#/components/schemas/HookActionRun'
-          # extend hook actions
+        - type: object
+          properties:
+            if:
+              type: array
+              description: Conditions that must be met for the action to be executed.
+              items:
+                $ref: '#/components/schemas/HookCondition'
+            timeout:
+              type: string
+              pattern: '^(?:[1-9]\d*)?\d[smh]$'
+              description: The maximum duration allowed for the action to complete. The duration should be specified as a positive integer followed by a time unit. Supported time units are 's' for seconds, 'm' for minutes, and 'h' for hours.
+        - oneOf:
+            - $ref: '#/components/schemas/HookActionRun'
+              # extend hook actions
     HookCondition:
       type: object
       oneOf:
         - $ref: '#/components/schemas/HookConditionPathOp'
         - $ref: '#/components/schemas/HookConditionExpression'
-        # extend hook conditions
+          # extend hook conditions
     HookConditionPathOp:
       type: object
       properties:
@@ -8361,11 +8195,7 @@ components:
     UpdateSchedule:
       type: object
       description: >-
-        Defines a schedule for an activity. A schedule may contain a complete
-        recurring definition (at and startGraceDuration), one or more
-        oneTimeWindows, or both. at and startGraceDuration must be provided
-        together. The schedule-level timeZone applies to the recurring
-        schedule and to all one-time windows in this object.
+        Defines a schedule for an activity. A schedule may contain a complete recurring definition (at and startGraceDuration), one or more oneTimeWindows, or both. at and startGraceDuration must be provided together. The schedule-level timeZone applies to the recurring schedule and to all one-time windows in this object.
       allOf:
         - type: object
           properties:
@@ -8431,19 +8261,9 @@ components:
       type: string
       description: 'Cron expression format for scheduling times.
 
-        The format is `* * * * *`:
-        - Minutes: `*` matches 0-59.
-        - Hours: `*` matches 0-23.
-        - Day of Month: `*` matches 1-31.
-        - Month: `*` matches 1-12.
-        - Day of Week: `*` matches 0-6.
+        The format is `* * * * *`: - Minutes: `*` matches 0-59. - Hours: `*` matches 0-23. - Day of Month: `*` matches 1-31. - Month: `*` matches 1-12. - Day of Week: `*` matches 0-6.
 
-        Supported operators:
-        - `*`: Matches any value (e.g., `*` in hours matches every hour).
-        - `-`: Range (e.g., `0-8` for 12 AM to 8 AM).
-        - `,`: List (e.g., `1,12` for 1st and 12th minute).
-        - `/`: Step (e.g., `*/12` for every 12th minute).
-        - Single value (e.g., `8` matches the 8th minute).
+        Supported operators: - `*`: Matches any value (e.g., `*` in hours matches every hour). - `-`: Range (e.g., `0-8` for 12 AM to 8 AM). - `,`: List (e.g., `1,12` for 1st and 12th minute). - `/`: Step (e.g., `*/12` for every 12th minute). - Single value (e.g., `8` matches the 8th minute).
 
         Example: `* 0-8,16-23 * * *`.'
     ImagePullPolicy:
@@ -8491,14 +8311,7 @@ components:
               type: string
               readOnly: true
               description: >-
-                Optional hint: a reference to a delta artifact the control
-                plane's generation records indicate may be applicable to reach
-                `image` from this device's current image. Absent does not imply
-                no delta exists — the device independently discovers candidate
-                delta artifacts (e.g. deltas published by a customer's own CI)
-                regardless of this field, and falls back to a full pull only if
-                none is usable. Read-only: generated by the control plane and
-                only present in the rendered device spec delivered to the agent.
+                Optional hint: a reference to a delta artifact the control plane's generation records indicate may be applicable to reach `image` from this device's current image. Absent does not imply no delta exists — the device independently discovers candidate delta artifacts (e.g. deltas published by a customer's own CI) regardless of this field, and falls back to a full pull only if none is usable. Read-only: generated by the control plane and only present in the rendered device spec delivered to the agent.
     DeviceStatus:
       type: object
       description: DeviceStatus represents information about the status of a device. Status may trail the actual state of a device.
@@ -8521,9 +8334,7 @@ components:
           minimum: 1
           maximum: 9007199254740991
           description: >-
-            Monotonic agent-owned version of the device status. The agent increments it
-            for every status write, and the service rejects a write whose version is not
-            greater than the stored one. Agents that predate the field omit it.
+            Monotonic agent-owned version of the device status. The agent increments it for every status write, and the service rejects a write whose version is not greater than the stored one. Agents that predate the field omit it.
         conditions:
           type: array
           description: Conditions represent the observations of a the current state of a device.
@@ -8576,9 +8387,8 @@ components:
           $ref: '#/components/schemas/DeviceEnrollmentHooksStatus'
         systemInfoStatus:
           $ref: '#/components/schemas/DeviceSystemInfoStatus'
-        firmware:
-          $ref: '#/components/schemas/FirmwareStatus'
       additionalProperties: false
+      x-go-type: DeviceStatusInternal
     DeviceLastSeen:
       type: object
       description: DeviceLastSeen represents the last seen timestamp of a device.
@@ -8597,9 +8407,7 @@ components:
         - agentVersion
       type: object
       description: >-
-        System information collected from the device. Capability fields require a
-        server-first rollout: a server that does not recognize a field rejects the
-        status update.
+        System information collected from the device. Capability fields require a server-first rollout: a server that does not recognize a field rejects the status update.
       properties:
         architecture:
           type: string
@@ -8616,44 +8424,31 @@ components:
         bootcVersion:
           type: string
           description: >-
-            Version reported by `bootc --version`. Absent when bootc is not
-            installed or the version command fails.
+            Version reported by `bootc --version`. Absent when bootc is not installed or the version command fails.
         ociDeltaVersion:
           type: string
           description: >-
-            Version reported by `oci-delta --version`, or from Go module build
-            information when that flag is unsupported. Absent when oci-delta is
-            not installed or its version cannot be determined.
+            Version reported by `oci-delta --version`, or from Go module build information when that flag is unsupported. Absent when oci-delta is not installed or its version cannot be determined.
         configResourcesSupported:
           type: boolean
           description: >-
-            Whether the agent supports registry configuration resources.
-            Only true permits generated registry configuration resources.
-            Omitted when the agent does not report support.
+            Whether the agent supports registry configuration resources. Only true permits generated registry configuration resources. Omitted when the agent does not report support.
         deviceLogsSupported:
           type: boolean
           description: >-
-            Whether the agent supports retrieving device logs through the
-            device logs API. Omitted when the agent does not report support.
+            Whether the agent supports retrieving device logs through the device logs API. Omitted when the agent does not report support.
         rebootDirectionSupported:
           type: boolean
           description: >-
-            Whether the agent distinguishes a forward update reboot from a
-            rollback reboot in the Updating condition reason. Only true
-            confirms that Reason=Rebooting is a forward update; older agents
-            omit the field.
+            Whether the agent distinguishes a forward update reboot from a rollback reboot in the Updating condition reason. Only true confirms that Reason=Rebooting is a forward update; older agents omit the field.
         oneTimeWindowsEligible:
           type: boolean
           description: >-
-            Whether this device can consume schedules containing one-time
-            maintenance windows, including per-window time zone overrides.
-            Omitted when the agent does not report the capability.
+            Whether this device can consume schedules containing one-time maintenance windows, including per-window time zone overrides. Omitted when the agent does not report the capability.
         deltaEligible:
           type: boolean
           description: >-
-            Whether this device can consume OCI deltas. True when the oci-delta
-            binary is present. False when it is not. Omitted when an older
-            agent does not report the field.
+            Whether this device can consume OCI deltas. True when the oci-delta binary is present. False when it is not. Omitted when an older agent does not report the field.
         customInfo:
           $ref: "#/components/schemas/CustomDeviceInfo"
         gpus:
@@ -8680,8 +8475,7 @@ components:
           type: integer
           format: int32
           description: >-
-            Zero-based enumeration index of the GPU on the system,
-            assigned in PCI bus discovery order.
+            Zero-based enumeration index of the GPU on the system, assigned in PCI bus discovery order.
         vendor:
           type: string
           description: The GPU vendor name (e.g., "NVIDIA", "AMD", "Intel").
@@ -8691,8 +8485,7 @@ components:
         pciDeviceId:
           type: string
           description: >-
-            PCI device ID of the GPU, as read from the PCI configuration
-            register (e.g., "0x2717").
+            PCI device ID of the GPU, as read from the PCI configuration register (e.g., "0x2717").
         pciAddress:
           type: string
           description: >-
@@ -8712,20 +8505,11 @@ components:
         arch:
           type: string
           description: >-
-            GPU microarchitecture generation name as defined in the
-            hardware map or platform lookup table (e.g., "Ada",
-            "Ampere", "Volta", "Maxwell" for NVIDIA; "RDNA3", "CDNA3"
-            for AMD). This is the vendor marketing name for the GPU
-            microarchitecture, not the host CPU ISA or a
-            compute-capability version string.
+            GPU microarchitecture generation name as defined in the hardware map or platform lookup table (e.g., "Ada", "Ampere", "Volta", "Maxwell" for NVIDIA; "RDNA3", "CDNA3" for AMD). This is the vendor marketing name for the GPU microarchitecture, not the host CPU ISA or a compute-capability version string.
         features:
           type: array
           description: >-
-            Vendor-specific GPU capability identifiers sourced from the
-            hardware map. Values are lowercase tokens describing
-            supported compute or display features (e.g., "cuda", "rocm",
-            "opencl", "sriov", "mig"). The vocabulary is extensible and
-            determined by the hardware map; no fixed enum is enforced.
+            Vendor-specific GPU capability identifiers sourced from the hardware map. Values are lowercase tokens describing supported compute or display features (e.g., "cuda", "rocm", "opencl", "sriov", "mig"). The vocabulary is extensible and determined by the hardware map; no fixed enum is enforced.
           items:
             type: string
     DeviceKvm:
@@ -8735,8 +8519,7 @@ components:
         enabled:
           type: boolean
           description: >-
-            Whether KVM virtualization is active and available on the
-            device.
+            Whether KVM virtualization is active and available on the device.
     CustomDeviceInfo:
       type: object
       description: User-defined information about the device.
@@ -8980,12 +8763,7 @@ components:
         deltaSize:
           type: string
           description: >-
-            Expected total size of control-plane generated delta images for
-            this application update in IEC units (e.g. "245.3 MiB", "1 GiB").
-            Computed as the sum of generated delta image sizes across the
-            application. Absent when no delta image was generated or any
-            generated delta image size is unknown. Full image sizes are not
-            included.
+            Expected total size of control-plane generated delta images for this application update in IEC units (e.g. "245.3 MiB", "1 GiB"). Computed as the sum of generated delta image sizes across the application. Absent when no delta image was generated or any generated delta image size is unknown. Full image sizes are not included.
     ApplicationImageDigest:
       type: object
       description: An image reference and its known registry image digest.
@@ -9062,9 +8840,7 @@ components:
     OsModeType:
       type: string
       description: >-
-        OS management mode. "image" indicates the OS is managed via
-        bootc or rpm-ostree image updates. "package" indicates no
-        image-based OS management is available.
+        OS management mode. "image" indicates the OS is managed via bootc or rpm-ostree image updates. "package" indicates no image-based OS management is available.
       enum:
         - image
         - package
@@ -9080,22 +8856,14 @@ components:
             - $ref: '#/components/schemas/OsModeType'
           deprecated: true
           x-deprecated-reason: >-
-            Deprecated since v1.4 and will be removed in a future release. Use
-            status.systemInfo.osMode instead.
+            Deprecated since v1.4 and will be removed in a future release. Use status.systemInfo.osMode instead.
           description: >-
-            Deprecated since v1.4 and will be removed in a future release.
-            Use status.systemInfo.osMode instead. The service reads
-            status.systemInfo.osMode and only falls back to this field for
-            devices reported by older agents that do not populate systemInfo.
+            Deprecated since v1.4 and will be removed in a future release. Use status.systemInfo.osMode instead. The service reads status.systemInfo.osMode and only falls back to this field for devices reported by older agents that do not populate systemInfo.
       additionalProperties: false
     DeviceDeltaApplyStatus:
       type: object
       description: >-
-        Agent-reported result for delta apply attempts for this update target.
-        For an application with multiple image targets, the outcome is
-        aggregated across image targets. The lastDelta field is omitted until
-        the agent reports an outcome; server-side delta preparation is reported
-        separately.
+        Agent-reported result for delta apply attempts for this update target. For an application with multiple image targets, the outcome is aggregated across image targets. The lastDelta field is omitted until the agent reports an outcome; server-side delta preparation is reported separately.
       additionalProperties: false
       required:
         - outcome
@@ -9105,19 +8873,11 @@ components:
         fallbackReason:
           type: string
           description: >-
-            Set when one or more delta attempts failed and the agent attempted
-            a full image pull. For an application with multiple image targets,
-            this reports one representative failure reason.
+            Set when one or more delta attempts failed and the agent attempted a full image pull. For an application with multiple image targets, this reports one representative failure reason.
     DeviceDeltaApplyOutcomeType:
       type: string
       description: >-
-        Result reported by the agent for an update target. NotRequired means the existing target image satisfies the agent's image pull rules, so no delta or pull was needed.
-        NotUsed means the agent skipped delta
-        application without a delta-apply failure; it may still use a full image
-        pull. Applied means all delta work for the target succeeded. Fallback
-        means a delta attempt failed and the agent attempted a full image pull.
-        Partial means an application applied at least one delta while another
-        image target used a full image pull or skipped delta application.
+        Result reported by the agent for an update target. NotRequired means the existing target image satisfies the agent's image pull rules, so no delta or pull was needed. NotUsed means the agent skipped delta application without a delta-apply failure; it may still use a full image pull. Applied means all delta work for the target succeeded. Fallback means a delta attempt failed and the agent attempted a full image pull. Partial means an application applied at least one delta while another image target used a full image pull or skipped delta application.
       enum:
         - NotUsed
         - NotRequired
@@ -9146,9 +8906,7 @@ components:
         deltaSize:
           type: string
           description: >-
-            Size of the control-plane generated OS delta image in IEC units
-            (e.g. "245.3 MiB", "1 GiB"). Absent when no delta image was
-            generated or its size is unknown.
+            Size of the control-plane generated OS delta image in IEC units (e.g. "245.3 MiB", "1 GiB"). Absent when no delta image was generated or its size is unknown.
         lastDelta:
           $ref: "#/components/schemas/DeviceDeltaApplyStatus"
     DeviceConfigStatus:
@@ -9336,7 +9094,6 @@ components:
         - "DeviceResourceStatusCritical"
         - "DeviceResourceStatusError"
         - "DeviceResourceStatusUnknown"
-
     EnrollmentRequestApproval:
       type: object
       description: EnrollmentRequestApproval contains information about the approval of a device enrollment request.
@@ -9366,20 +9123,20 @@ components:
     EnrollmentRequestApprovalStatus:
       description: EnrollmentRequestApprovalStatus represents information about the status of a device enrollment request approval.
       allOf:
-      - $ref: "#/components/schemas/EnrollmentRequestApproval"
-      - type: object
-        description: EnrollmentRequestApprovalStatus contains information about the status of approval of a device enrollment request.
-        properties:
-          approvedBy:
-            type: string
-            description: The name of the approver.
-          approvedAt:
-            type: string
-            format: date-time
-            description: The time at which the request was approved.
-        required:
-        - approvedBy
-        - approvedAt
+        - $ref: "#/components/schemas/EnrollmentRequestApproval"
+        - type: object
+          description: EnrollmentRequestApprovalStatus contains information about the status of approval of a device enrollment request.
+          properties:
+            approvedBy:
+              type: string
+              description: The name of the approver.
+            approvedAt:
+              type: string
+              format: date-time
+              description: The time at which the request was approved.
+          required:
+            - approvedBy
+            - approvedAt
     EnrollmentServiceAuth:
       type: object
       description: EnrollmentServiceAuth contains the client authentication information for a Flight Control enrollment service.
@@ -9539,7 +9296,6 @@ components:
       required:
         - conditions
       description: EnrollmentRequestStatus represents information about the status of a EnrollmentRequest.
-
     EnrollmentRequestRejectionStatus:
       type: object
       description: EnrollmentRequestRejectionStatus is the retained server-owned snapshot of a committed manual rejection.
@@ -9558,7 +9314,6 @@ components:
         - rejectedAt
         - rejectedBy
         - reason
-
     PreEnrollmentActionResult:
       type: object
       description: Result of a single executed pre-enrollment hook action, agent-populated.
@@ -9569,18 +9324,14 @@ components:
         source:
           type: string
           description: >-
-            Path to the hook definition YAML that contained this action (for
-            example /etc/flightctl/hooks.d/beforeenrolling/10-network.yaml).
+            Path to the hook definition YAML that contained this action (for example /etc/flightctl/hooks.d/beforeenrolling/10-network.yaml).
         exitCode:
           type: integer
           description: Process exit code from the hook action.
         output:
           type: string
           description: >-
-            Redacted stdout/stderr from this action. The total size across all
-            actions is capped at 4KiB. Secret patterns (PEM blocks, Bearer
-            prefixes, known token env names) are redacted before persistence.
-
+            Redacted stdout/stderr from this action. The total size across all actions is capped at 4KiB. Secret patterns (PEM blocks, Bearer prefixes, known token env names) are redacted before persistence.
     PreEnrollmentResult:
       type: object
       description: Result of pre-enrollment hook execution, agent-populated.
@@ -9595,7 +9346,6 @@ components:
           description: Per-action results in execution order.
           items:
             $ref: '#/components/schemas/PreEnrollmentActionResult'
-
     ResourceSync:
       type: object
       description: ResourceSync represents a reference to one or more files in a repository to sync to resource definitions.
@@ -9650,9 +9400,9 @@ components:
           example: "/resources"
           description: The path of a file or directory in the repository. If a directory, the directory should contain only resource definitions with no subdirectories. Each file should contain the definition of one or more resources.
       required:
-      - repository
-      - targetRevision
-      - path
+        - repository
+        - targetRevision
+        - path
     ResourceSyncType:
       type: string
       description: 'The type of resources this ResourceSync manages. Defaults to fleet if not specified.'
@@ -9743,7 +9493,6 @@ components:
         - metadata
         - items
       description: FleetList is a list of Fleets.
-
     DisruptionBudget:
       type: object
       properties:
@@ -9762,11 +9511,9 @@ components:
           type: integer
           description: The minimum number of required available devices during rollout.
       description: DisruptionBudget defines the level of allowed disruption when rollout is in progress.
-
     Percentage:
       type: string
       description: Percentage is the string format representing percentage string.
-
     Batch:
       type: object
       properties:
@@ -9785,12 +9532,10 @@ components:
       type: string
       pattern: '^(?:[1-9]\d*)?\d[smh]$'
       description: 'The maximum duration allowed for the action to complete. The duration should be specified as a positive integer followed by a time unit. Supported time units are: `s` for seconds, `m` for minutes, `h` for hours.'
-
     RolloutStrategy:
       type: string
       description: The strategy of choice for device selection in rollout policy.
       enum: ['BatchSequence']
-
     BatchSequence:
       type: object
       description: BatchSequence defines the list of batches to be executed in sequence.
@@ -9805,7 +9550,6 @@ components:
           minItems: 1
           items:
             $ref: '#/components/schemas/Batch'
-
     RolloutDeviceSelection:
       type: object
       description: Describes how to select devices for rollout.
@@ -9815,7 +9559,6 @@ components:
         propertyName: strategy
         mapping:
           BatchSequence: '#/components/schemas/BatchSequence'
-
     RolloutPolicyDeltaGeneration:
       type: object
       description: Controls OS delta generation for this fleet rollout.
@@ -9831,7 +9574,6 @@ components:
           allOf:
             - $ref: '#/components/schemas/Duration'
           description: Context deadline for each generation job. Omitted uses DeltaGeneration.timeout.
-
     RolloutPolicy:
       type: object
       properties:
@@ -9846,7 +9588,6 @@ components:
         deltaGeneration:
           $ref: '#/components/schemas/RolloutPolicyDeltaGeneration'
       description: RolloutPolicy is the rollout policy of the fleet.
-
     FleetSpec:
       type: object
       description: FleetSpec is a description of a fleet's target state.
@@ -9922,498 +9663,7 @@ components:
             $ref: '#/components/schemas/DeviceLogSession'
         decommissioning:
           $ref: '#/components/schemas/DeviceDecommission'
-        firmware:
-          $ref: '#/components/schemas/FirmwareSpec'
-      # Note: No additionalProperties: false here because this schema is used in allOf compositions
-      # (e.g., TemplateVersionStatus) where other schemas add their own properties. Setting
-      # additionalProperties: false would prevent the composition from working properly.
-    FirmwareSpec:
-      type: object
-      description: >-
-        Desired firmware is expressed in the approved updater release's configuration
-        object. When firmware is absent, installed device firmware is left unmanaged.
-      required:
-        - updater
-      properties:
-        retryGeneration:
-          type: integer
-          format: int64
-          minimum: 0
-          default: 0
-          description: >-
-            Counter that requests a new firmware attempt with unchanged versions and artifacts.
-            Increase it only after the cause of a failed attempt has been resolved. It is not a
-            command to force flashing.
-        updater:
-          $ref: '#/components/schemas/FirmwareUpdaterSpec'
-      additionalProperties: false
-    FirmwareUpdaterSpec:
-      type: object
-      description: >-
-        FirmwareUpdaterSpec selects the approved updater release that applies the firmware, by
-        exact name and version, together with its updater-specific configuration. Executable
-        paths, runtime flags, privileges and trust anchors are not configurable; the approved
-        updater release defines them.
-      required:
-        - name
-        - version
-        - config
-      properties:
-        name:
-          type: string
-          minLength: 1
-          description: Name of the approved updater. In a fleet template the value may use template parameters.
-        version:
-          type: string
-          minLength: 1
-          description: Exact version of the approved updater release. In a fleet template the value may use template parameters.
-        config:
-          type: object
-          additionalProperties: true
-          description: >-
-            Updater-specific desired state and configuration. The updater defines its target model,
-            version intent, and artifact sources. The closed configuration schema of the selected updater
-            release defines every allowed field. In a fleet template, only string fields that the
-            updater release designates as templatable may use template parameters.
-      additionalProperties: false
-    FirmwareStatus:
-      type: object
-      description: >-
-        FirmwareStatus reports firmware support on the device, the current or most recent
-        firmware attempt and the observed state of each firmware component and overlay.
-      required:
-        - components
-        - observedAt
-        - bootID
-      properties:
-        observedBootTimeNs:
-          type: integer
-          format: int64
-          minimum: 0
-          description: Diagnostic monotonic nanoseconds since boot when the observation was collected.
-        support:
-          $ref: '#/components/schemas/FirmwareSupportStatus'
-        attempt:
-          $ref: '#/components/schemas/FirmwareAttemptStatus'
-        components:
-          type: array
-          description: Observed state of each firmware component and overlay.
-          items:
-            $ref: '#/components/schemas/FirmwareComponentStatus'
-        observedAt:
-          type: string
-          format: date-time
-          description: Time at which the firmware status was observed.
-        bootID:
-          type: string
-          minLength: 1
-          description: Boot ID of the device when the firmware status was observed.
-      additionalProperties: false
-    FirmwareSupportStatus:
-      type: object
-      description: >-
-        FirmwareSupportStatus reports whether the agent can manage firmware on the device and
-        which updater releases it can run. Agents report readiness even when no firmware is
-        managed. Omission of support from a firmware status means eligibility is unknown.
-      required:
-        - apiVersion
-        - supported
-        - updaters
-      properties:
-        apiVersion:
-          type: integer
-          minimum: 1
-          description: Version of the firmware support contract that the agent reports.
-        supported:
-          type: boolean
-          description: Whether firmware management is supported on the device.
-        acquisitionReady:
-          type: boolean
-          description: Whether the current boot can run firmware acquisition under an approved acquisition profile. Requires support API version 2. This does not authorize apply.
-        profile:
-          type: string
-          description: Firmware profile detected for the device hardware, when known.
-        profileRevision:
-          type: string
-          description: Revision of the detected firmware profile, when known.
-        reason:
-          type: string
-          description: Reason firmware management is or is not supported.
-        updaters:
-          type: array
-          description: Updater releases that the agent can run.
-          items:
-            $ref: '#/components/schemas/FirmwareSupportedUpdater'
-      additionalProperties: false
-    FirmwareSupportedUpdater:
-      type: object
-      description: FirmwareSupportedUpdater identifies an updater release that the agent can run.
-      required:
-        - name
-        - version
-        - buildDigest
-        - protocol
-        - schemaDigest
-      properties:
-        name:
-          type: string
-          minLength: 1
-          description: Name of the updater.
-        version:
-          type: string
-          minLength: 1
-          description: Version of the updater release.
-        buildDigest:
-          type: string
-          minLength: 1
-          description: Digest of the immutable delivery image of the updater release.
-        descriptorDigest:
-          type: string
-          pattern: '^sha256:[a-f0-9]{64}$'
-          description: Digest of the exact approved release descriptor reported for acquisition.
-        protocol:
-          type: integer
-          description: Version of the firmware workflow protocol that the updater release implements.
-        schemaDigest:
-          type: string
-          minLength: 1
-          description: Digest of the configuration schema of the updater release.
-        cached:
-          type: boolean
-          description: Whether the updater release is already available on the device. An updater release that is not cached can still be fetched when it is needed.
-      additionalProperties: false
-    FirmwareAttemptStatus:
-      type: object
-      description: >-
-        FirmwareAttemptStatus reports the current or most recent firmware attempt. An attempt
-        canceled because newer desired firmware superseded it keeps its own identity; a
-        cancellation is neither a successful nor a failed activation.
-      required:
-        - id
-        - renderedVersion
-        - specHash
-        - retryGeneration
-        - phase
-        - startedAt
-        - updatedAt
-        - changed
-        - recovery
-      properties:
-        id:
-          type: string
-          minLength: 1
-          description: Identifier of the attempt.
-        renderedVersion:
-          type: string
-          minLength: 1
-          description: Rendered device version that the attempt applies.
-        specHash:
-          type: string
-          minLength: 1
-          description: Hash of the firmware specification that the attempt applies.
-        retryGeneration:
-          type: integer
-          format: int64
-          minimum: 0
-          description: Retry generation that the attempt consumed.
-        updater:
-          $ref: '#/components/schemas/FirmwareAttemptUpdater'
-        phase:
-          $ref: '#/components/schemas/FirmwareAttemptPhase'
-        startedAt:
-          type: string
-          format: date-time
-          description: Time at which the attempt started.
-        updatedAt:
-          type: string
-          format: date-time
-          description: Time at which the attempt status last changed.
-        changed:
-          type: boolean
-          description: Whether the attempt has changed firmware or boot configuration on the device.
-        error:
-          $ref: '#/components/schemas/FirmwareError'
-        cancellationReason:
-          $ref: '#/components/schemas/FirmwareCancellationReason'
-        recovery:
-          type: array
-          description: Recovery actions available to the operator.
-          items:
-            $ref: '#/components/schemas/FirmwareRecoveryAction'
-      additionalProperties: false
-    FirmwareAttemptUpdater:
-      type: object
-      description: >-
-        FirmwareAttemptUpdater identifies the updater release pinned for an attempt. It is
-        absent when the attempt was rejected before an updater release was selected.
-      required:
-        - name
-        - version
-        - buildDigest
-        - protocol
-        - schemaDigest
-        - configDigest
-      properties:
-        name:
-          type: string
-          minLength: 1
-          description: Name of the updater.
-        version:
-          type: string
-          minLength: 1
-          description: Version of the updater release.
-        buildDigest:
-          type: string
-          minLength: 1
-          description: Digest of the immutable delivery image of the updater release.
-        protocol:
-          type: integer
-          description: Version of the firmware workflow protocol that the updater release implements.
-        schemaDigest:
-          type: string
-          minLength: 1
-          description: Digest of the configuration schema that the attempt was validated against.
-        configDigest:
-          type: string
-          minLength: 1
-          description: Digest of the updater configuration that the attempt applies.
-        manifestDigest:
-          type: string
-          description: Digest of the verified extraction manifest of the updater package. It is required before the updater changes the device.
-      additionalProperties: false
-    FirmwareAttemptPhase:
-      type: string
-      description: Phase of a firmware attempt. Succeeded, Failed and Canceled are terminal phases.
-      enum:
-        - "Preparing"
-        - "WaitingForPolicy"
-        - "Staging"
-        - "AwaitingReboot"
-        - "Verifying"
-        - "Succeeded"
-        - "Failed"
-        - "Canceled"
-      x-enum-varnames:
-        - "FirmwareAttemptPhasePreparing"
-        - "FirmwareAttemptPhaseWaitingForPolicy"
-        - "FirmwareAttemptPhaseStaging"
-        - "FirmwareAttemptPhaseAwaitingReboot"
-        - "FirmwareAttemptPhaseVerifying"
-        - "FirmwareAttemptPhaseSucceeded"
-        - "FirmwareAttemptPhaseFailed"
-        - "FirmwareAttemptPhaseCanceled"
-    FirmwareCancellationReason:
-      type: string
-      description: Reason a firmware attempt was canceled. It is required when the attempt phase is Canceled.
-      enum:
-        - "Superseded"
-      x-enum-varnames:
-        - "FirmwareCancellationReasonSuperseded"
-    FirmwareRecoveryAction:
-      type: object
-      description: FirmwareRecoveryAction describes an operator action that recovers from a firmware failure.
-      required:
-        - code
-        - message
-        - requiresPhysicalAccess
-      properties:
-        code:
-          type: string
-          minLength: 1
-          description: Identifier of the recovery action.
-        message:
-          type: string
-          minLength: 1
-          description: Description of the recovery action.
-        documentationURL:
-          type: string
-          format: uri
-          description: Link to documentation for the recovery action.
-        requiresPhysicalAccess:
-          type: boolean
-          description: Whether the recovery action requires physical access to the device.
-      additionalProperties: false
-    FirmwareComponentStatus:
-      type: object
-      description: >-
-        FirmwareComponentStatus reports the selected and the observed state of one firmware
-        component or overlay. Selected and observed values are reported separately, and an
-        observed value that is not known is absent.
-      required:
-        - name
-        - type
-        - managed
-        - state
-        - observedAt
-        - bootID
-      properties:
-        name:
-          type: string
-          minLength: 1
-          pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
-          description: Name of the firmware component or overlay.
-        type:
-          $ref: '#/components/schemas/FirmwareComponentType'
-        managed:
-          type: boolean
-          description: Whether the firmware specification manages the component.
-        state:
-          $ref: '#/components/schemas/FirmwareComponentState'
-        selected:
-          $ref: '#/components/schemas/FirmwareSelectedArtifact'
-        actual:
-          $ref: '#/components/schemas/FirmwareActualState'
-        observation:
-          $ref: '#/components/schemas/FirmwareObservation'
-        observedAt:
-          type: string
-          format: date-time
-          description: Time at which the component was observed.
-        bootID:
-          type: string
-          minLength: 1
-          description: Boot ID of the device when the component was observed.
-        error:
-          $ref: '#/components/schemas/FirmwareError'
-      additionalProperties: false
-    FirmwareComponentType:
-      type: string
-      description: Type of a firmware status entry, either a firmware component or a device tree overlay.
-      enum:
-        - "firmware"
-        - "overlay"
-      x-enum-varnames:
-        - "FirmwareComponentTypeFirmware"
-        - "FirmwareComponentTypeOverlay"
-    FirmwareComponentState:
-      type: string
-      description: Observed state of a firmware component or overlay.
-      enum:
-        - "Unknown"
-        - "Pending"
-        - "Active"
-        - "Failed"
-      x-enum-varnames:
-        - "FirmwareComponentStateUnknown"
-        - "FirmwareComponentStatePending"
-        - "FirmwareComponentStateActive"
-        - "FirmwareComponentStateFailed"
-    FirmwareSelectedArtifact:
-      type: object
-      description: FirmwareSelectedArtifact identifies the artifact selected for a firmware component or overlay.
-      required:
-        - source
-      properties:
-        source:
-          $ref: '#/components/schemas/FirmwareSelectedSource'
-        version:
-          type: string
-          description: Firmware version of the selected artifact.
-      additionalProperties: false
-    FirmwareSelectedSource:
-      type: object
-      description: >-
-        FirmwareSelectedSource identifies where a selected artifact comes from and its immutable
-        digest, without credentials or signed URL parameters.
-      required:
-        - kind
-        - identity
-        - digest
-      properties:
-        kind:
-          type: string
-          minLength: 1
-          description: Kind of the artifact source, for example http.
-        identity:
-          type: string
-          minLength: 1
-          description: Sanitized identity of the artifact source.
-        digest:
-          type: string
-          minLength: 1
-          description: Digest of the selected artifact.
-      additionalProperties: false
-    FirmwareActualState:
-      type: object
-      description: FirmwareActualState reports the firmware observed on the device. Values that cannot be observed are absent.
-      properties:
-        version:
-          type: string
-          description: Observed firmware version.
-        rawVersion:
-          type: string
-          description: Firmware version text as reported by the device firmware.
-        active:
-          type: boolean
-          description: Whether an overlay has been verified active by its activation check.
-      additionalProperties: false
-    FirmwareObservation:
-      type: object
-      description: FirmwareObservation carries evidence about a firmware component or overlay observed on the device.
-      properties:
-        producerIdentity:
-          type: string
-          description: Identity of the component that produced the observation, when known.
-        backend:
-          $ref: '#/components/schemas/FirmwareObservationBackend'
-      additionalProperties: false
-    FirmwareObservationBackend:
-      type: object
-      description: FirmwareObservationBackend carries updater-specific observation data and identifies the schema that defines it.
-      required:
-        - updater
-        - schemaDigest
-        - data
-      properties:
-        updater:
-          type: string
-          minLength: 1
-          description: Name of the updater that produced the observation.
-        schemaDigest:
-          type: string
-          minLength: 1
-          description: Digest of the observation schema that defines data.
-        data:
-          type: object
-          additionalProperties: true
-          description: Updater-specific observation data. The observation schema identified by updater and schemaDigest defines every allowed field.
-      additionalProperties: false
-    FirmwareError:
-      type: object
-      description: FirmwareError describes a firmware failure.
-      required:
-        - reason
-        - message
-        - retryable
-      properties:
-        reason:
-          type: string
-          minLength: 1
-          description: >-
-            Machine-readable reason for the failure. ResourceLimitExceeded is the reason for every
-            failure caused by exceeding a resource budget of the updater release, and such an error
-            must name the budget in exceededBudget.
-        message:
-          type: string
-          minLength: 1
-          description: Human-readable description of the failure.
-        retryable:
-          type: boolean
-          description: Whether the agent retries preparation automatically. It does not permit retrying activation.
-        component:
-          type: string
-          description: Name of the affected firmware component or overlay, when known.
-        phase:
-          $ref: '#/components/schemas/FirmwareAttemptPhase'
-        exceededBudget:
-          $ref: '#/components/schemas/FirmwareBudgetKey'
-      additionalProperties: false
-    FirmwareBudgetKey:
-      type: string
-      description: >-
-        Name of the resource budget that a ResourceLimitExceeded failure exceeded. It is required
-        when the reason is ResourceLimitExceeded and must be absent for every other reason. The
-        updater release defines the valid budget names.
+      x-go-type: DeviceSpecInternal
     FleetRolloutStatus:
       type: object
       description: FleetRolloutStatus represents information about the status of a fleet rollout.
@@ -10505,10 +9755,10 @@ components:
       type: object
       description: A summary of the devices in the fleet returned when fetching a single Fleet.
       required:
-      - total
-      - applicationStatus
-      - summaryStatus
-      - updateStatus
+        - total
+        - applicationStatus
+        - summaryStatus
+        - updateStatus
       properties:
         total:
           type: integer
@@ -10786,7 +10036,6 @@ components:
           type: string
           description: An opaque string that identifies the server's internal version of an object.
       description: ObjectMeta is metadata that all persisted resources must have, which includes all objects users must create.
-
     MatchExpression:
       type: object
       properties:
@@ -10805,14 +10054,12 @@ components:
       required:
         - key
         - operator
-
     MatchExpressions:
       type: array
       description: A list of match expressions.
       minItems: 1
       items:
         $ref: '#/components/schemas/MatchExpression'
-
     LabelSelector:
       type: object
       description: A label selector is a label query over a set of resources. The result of matchLabels and matchExpressions are ANDed. Empty/null label selectors match nothing.
@@ -10834,7 +10081,6 @@ components:
         - "environment=production"
         - "region=us-east-1"
         - "tier=backend"
-
     Status:
       type: object
       properties:
@@ -10876,8 +10122,7 @@ components:
           description: Last agent status version accepted by the server.
         enrollmentHooksCondition:
           $ref: '#/components/schemas/Condition'
-        firmware:
-          $ref: '#/components/schemas/FirmwareStatus'
+      x-go-type: StatusDetailsInternal
     ConditionBase:
       type: object
       description: Base condition structure following Kubernetes API conventions. Use with allOf to add a specific type enum.
@@ -10917,66 +10162,66 @@ components:
       type: string
       description: Type of condition in CamelCase.
       enum:
-      - 'Approved'              # EnrollmentRequest
-      - 'TPMVerified'           # EnrollmentRequest
-      - 'AutoApprovalPending'   # EnrollmentRequest
-      - 'Approved'              # CertificateSigningRequest
-      - 'Denied'                # EnrollmentRequest, CertificateSigningRequest
-      - 'Failed'                # CertificateSigningRequest
-      - 'TPMVerified'           # CertificateSigningRequest
-      - 'Accessible'            # Repository
-      - 'Accessible'            # ResourceSync
-      - 'ResourceParsed'        # ResourceSync
-      - 'Synced'                # ResourceSync
-      - 'Ready'                 # LabelSyncMapping
-      - 'Valid'                 # Fleet
-      - 'RolloutInProgress'     # Fleet
-      - 'Updating'              # Device
-      - 'SpecValid'             # Device (service condition)
-      - 'AgentCompatible'       # Device (service condition)
-      - 'MultipleOwners'        # Device (service condition)
-      - 'LabelsSynced'          # Device (service condition)
-      - 'DeviceDecommissioning' # Device
-      - 'FleetDeltaPreparing'   # Fleet
-      - 'DeviceDeltaPreparing'  # Device
-      - 'EnrollmentHooks'       # Device
-      - 'EnrollmentCredentialRevoked' # Device (service condition)
+        - 'Approved' # EnrollmentRequest
+        - 'TPMVerified' # EnrollmentRequest
+        - 'AutoApprovalPending' # EnrollmentRequest
+        - 'Approved' # CertificateSigningRequest
+        - 'Denied' # EnrollmentRequest, CertificateSigningRequest
+        - 'Failed' # CertificateSigningRequest
+        - 'TPMVerified' # CertificateSigningRequest
+        - 'Accessible' # Repository
+        - 'Accessible' # ResourceSync
+        - 'ResourceParsed' # ResourceSync
+        - 'Synced' # ResourceSync
+        - 'Ready' # LabelSyncMapping
+        - 'Valid' # Fleet
+        - 'RolloutInProgress' # Fleet
+        - 'Updating' # Device
+        - 'SpecValid' # Device (service condition)
+        - 'AgentCompatible' # Device (service condition)
+        - 'MultipleOwners' # Device (service condition)
+        - 'LabelsSynced' # Device (service condition)
+        - 'DeviceDecommissioning' # Device
+        - 'FleetDeltaPreparing' # Fleet
+        - 'DeviceDeltaPreparing' # Device
+        - 'EnrollmentHooks' # Device
+        - 'EnrollmentCredentialRevoked' # Device (service condition)
       x-enum-varnames:
-      - EnrollmentRequestApproved
-      - EnrollmentRequestTPMVerified
-      - EnrollmentRequestAutoApprovalPending
-      - CertificateSigningRequestApproved
-      - CertificateSigningRequestDenied
-      - CertificateSigningRequestFailed
-      - CertificateSigningRequestTPMVerified
-      - RepositoryAccessible
-      - ResourceSyncAccessible
-      - ResourceSyncResourceParsed
-      - ResourceSyncSynced
-      - LabelSyncMappingReady
-      - FleetValid
-      - FleetRolloutInProgress
-      - DeviceUpdating
-      - DeviceSpecValid
-      - DeviceAgentCompatible
-      - DeviceMultipleOwners
-      - DeviceLabelsSynced
-      - DeviceDecommissioning
-      - FleetDeltaPreparing
-      - DeviceDeltaPreparing
-      - DeviceEnrollmentHooks
-      - DeviceEnrollmentCredentialRevoked
+        - EnrollmentRequestApproved
+        - EnrollmentRequestTPMVerified
+        - EnrollmentRequestAutoApprovalPending
+        - CertificateSigningRequestApproved
+        - CertificateSigningRequestDenied
+        - CertificateSigningRequestFailed
+        - CertificateSigningRequestTPMVerified
+        - RepositoryAccessible
+        - ResourceSyncAccessible
+        - ResourceSyncResourceParsed
+        - ResourceSyncSynced
+        - LabelSyncMappingReady
+        - FleetValid
+        - FleetRolloutInProgress
+        - DeviceUpdating
+        - DeviceSpecValid
+        - DeviceAgentCompatible
+        - DeviceMultipleOwners
+        - DeviceLabelsSynced
+        - DeviceDecommissioning
+        - FleetDeltaPreparing
+        - DeviceDeltaPreparing
+        - DeviceEnrollmentHooks
+        - DeviceEnrollmentCredentialRevoked
     ConditionStatus:
       type: string
       description: Status of the condition, one of True, False, Unknown.
       enum:
-      - 'True'
-      - 'False'
-      - 'Unknown'
+        - 'True'
+        - 'False'
+        - 'Unknown'
       x-enum-varnames:
-      - 'ConditionStatusTrue'
-      - 'ConditionStatusFalse'
-      - 'ConditionStatusUnknown'
+        - 'ConditionStatusTrue'
+        - 'ConditionStatusFalse'
+        - 'ConditionStatusUnknown'
     CertificateSigningRequest:
       type: object
       properties:
@@ -11075,11 +10320,7 @@ components:
         conditions:
           type: array
           description: >-
-            Conditions applied to the request. Known conditions are Approved,
-            Denied, and Failed. A request is Pending when none of Approved,
-            Denied, or Failed is True. TPMVerified is an independent condition
-            and may be present while the request is pending. Failed can coexist
-            with Approved when signing failed after approval.
+            Conditions applied to the request. Known conditions are Approved, Denied, and Failed. A request is Pending when none of Approved, Denied, or Failed is True. TPMVerified is an independent condition and may be present while the request is pending. Failed can coexist with Approved when signing failed after approval.
           items:
             $ref: '#/components/schemas/Condition'
       required:
@@ -11367,7 +10608,6 @@ components:
         firstImageDigest:
           type: string
           description: Image digest when the CVE was first detected on this device (historical/audit field, e.g. sha256:...).
-
     ResourceUpdatedDetails:
       type: object
       required: [detailType, updatedFields]
@@ -11393,8 +10633,8 @@ components:
           description: The new owner (if applicable).
     ResourceUpdatedDetailsUpdatedFields:
       type: string
-      enum: [owner, labels, spec, spec.selector, spec.template, status.conditions.EnrollmentHooks, status.firmware]
-      x-enum-varnames: [Owner, Labels, Spec, SpecSelector, SpecTemplate, StatusConditionsEnrollmentHooks, StatusFirmware]
+      enum: [owner, labels, spec, spec.selector, spec.template, status.conditions.EnrollmentHooks]
+      x-enum-varnames: [Owner, Labels, Spec, SpecSelector, SpecTemplate, StatusConditionsEnrollmentHooks]
     RepositoryChangeDetails:
       description: OCI scope details for a Repository creation, specification update, or deletion. The event reason identifies the operation.
       type: object
@@ -11927,12 +11167,7 @@ components:
           nullable: true
           pattern: '^(| *[!-~]+( +[!-~]+)* *)$'
           description: >-
-            Space-separated, case-sensitive authorization prompt values, such as login, consent,
-            select_account, none, or provider-specific values. Omitted and null values are preserved
-            in AuthProvider resources and exposed as select_account in public authentication
-            configuration. An empty string instructs clients to omit the prompt parameter. Values must
-            be printable ASCII separated by spaces; none cannot accompany a different value.
-            Accepted values are preserved, including extra spaces and duplicates.
+            Space-separated, case-sensitive authorization prompt values, such as login, consent, select_account, none, or provider-specific values. Omitted and null values are preserved in AuthProvider resources and exposed as select_account in public authentication configuration. An empty string instructs clients to omit the prompt parameter. Values must be printable ASCII separated by spaces; none cannot accompany a different value. Accepted values are preserved, including extra spaces and duplicates.
         organizationAssignment:
           $ref: '#/components/schemas/AuthOrganizationAssignment'
         usernameClaim:
@@ -11993,12 +11228,7 @@ components:
           nullable: true
           pattern: '^(| *[!-~]+( +[!-~]+)* *)$'
           description: >-
-            Space-separated, case-sensitive authorization prompt values, such as login, consent,
-            select_account, none, or provider-specific values. Omitted and null values are preserved
-            in AuthProvider resources and exposed as select_account in public authentication
-            configuration. An empty string instructs clients to omit the prompt parameter. Values must
-            be printable ASCII separated by spaces; none cannot accompany a different value.
-            Accepted values are preserved, including extra spaces and duplicates.
+            Space-separated, case-sensitive authorization prompt values, such as login, consent, select_account, none, or provider-specific values. Omitted and null values are preserved in AuthProvider resources and exposed as select_account in public authentication configuration. An empty string instructs clients to omit the prompt parameter. Values must be printable ASCII separated by spaces; none cannot accompany a different value. Accepted values are preserved, including extra spaces and duplicates.
         organizationAssignment:
           $ref: '#/components/schemas/AuthOrganizationAssignment'
         usernameClaim:
@@ -12763,9 +11993,7 @@ components:
         items:
           type: array
           description: >-
-            For organization queries, one item per supplied key in request
-            order, including duplicates. For Device queries, one item per
-            currently owned key, sorted by key.
+            For organization queries, one item per supplied key in request order, including duplicates. For Device queries, one item per currently owned key, sorted by key.
           items:
             $ref: '#/components/schemas/LabelSyncProvenanceItem'
       required:
@@ -12818,9 +12046,7 @@ components:
         imageName:
           type: string
           description: >-
-            The image name/path within the registry (e.g. "centos-bootc/centos-bootc").
-            Combined with the registry host from the Repository resource, this forms the
-            full repository reference (e.g. "quay.io/centos-bootc/centos-bootc").
+            The image name/path within the registry (e.g. "centos-bootc/centos-bootc"). Combined with the registry host from the Repository resource, this forms the full repository reference (e.g. "quay.io/centos-bootc/centos-bootc").
           minLength: 1
           maxLength: 255
         tag:
@@ -12843,8 +12069,7 @@ components:
         errorCode:
           type: integer
           description: >-
-            HTTP status code returned by the OCI registry when accessible is false.
-            Absent when the failure is not an HTTP-level error (e.g. network timeout).
+            HTTP status code returned by the OCI registry when accessible is false. Absent when the failure is not an HTTP-level error (e.g. network timeout).
         errorMessage:
           type: string
           description: Error message describing why the image or tag is not accessible.
@@ -12858,9 +12083,7 @@ components:
         imageName:
           type: string
           description: >-
-            The image name/path within the registry (e.g. "centos-bootc/centos-bootc").
-            Combined with the registry host from the Repository resource, this forms the
-            full image reference (e.g. "quay.io/centos-bootc/centos-bootc").
+            The image name/path within the registry (e.g. "centos-bootc/centos-bootc"). Combined with the registry host from the Repository resource, this forms the full image reference (e.g. "quay.io/centos-bootc/centos-bootc").
           minLength: 1
           maxLength: 255
       required:
@@ -12876,21 +12099,12 @@ components:
         deltaImage:
           readOnly: true
           description: >-
-            Optional hint: a reference to a delta artifact for the main
-            image. Set by the control plane when a successful delta
-            generation record exists for the current-to-target digest
-            transition. Read-only: generated by the control plane and only
-            present in the rendered application spec delivered to the agent.
+            Optional hint: a reference to a delta artifact for the main image. Set by the control plane when a successful delta generation record exists for the current-to-target digest transition. Read-only: generated by the control plane and only present in the rendered application spec delivered to the agent.
           type: string
         deltaImages:
           readOnly: true
           description: >-
-            Optional hints for nested images within this application
-            (e.g. service images in a compose app, OCI volume images).
-            Each entry identifies a target image reference and digest and names
-            its delta artifact reference. Read-only: generated by the control
-            plane and only present in the rendered application spec delivered
-            to the agent.
+            Optional hints for nested images within this application (e.g. service images in a compose app, OCI volume images). Each entry identifies a target image reference and digest and names its delta artifact reference. Read-only: generated by the control plane and only present in the rendered application spec delivered to the agent.
           type: array
           items:
             $ref: '#/components/schemas/ImageDeltaHint'
@@ -12899,9 +12113,7 @@ components:
     ImageDeltaHint:
       type: object
       description: >-
-        A control-plane-generated delta hint for a nested image within an
-        application. Present only in rendered application specs delivered to
-        the agent.
+        A control-plane-generated delta hint for a nested image within an application. Present only in rendered application specs delivered to the agent.
       properties:
         targetImage:
           description: The target image reference this delta applies to.

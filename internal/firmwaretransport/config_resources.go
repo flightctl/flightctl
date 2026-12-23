@@ -5,13 +5,13 @@ import (
 	"errors"
 	"slices"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/samber/lo"
 )
 
 // TargetDigest binds rendered transport to the complete admitted firmware target.
-func TargetDigest(target *api.FirmwareSpec) (string, error) {
+func TargetDigest(target *domain.FirmwareSpec) (string, error) {
 	if target == nil {
 		return "", errors.New("missing firmware target")
 	}
@@ -23,7 +23,7 @@ func TargetDigest(target *api.FirmwareSpec) (string, error) {
 }
 
 // ConfigResources serializes admitted sources through the shared rendered resource contract.
-func ConfigResources(binding Binding, target *api.FirmwareSpec, descriptorDigest string) ([]api.ConfigResource, error) {
+func ConfigResources(binding Binding, target *domain.FirmwareSpec, descriptorDigest string) ([]domain.ConfigResource, error) {
 	binding, err := normalize(binding)
 	if err != nil {
 		return nil, err
@@ -35,17 +35,17 @@ func ConfigResources(binding Binding, target *api.FirmwareSpec, descriptorDigest
 	if err != nil {
 		return nil, err
 	}
-	resources := make([]api.ConfigResource, 0, len(binding.Sources))
+	resources := make([]domain.ConfigResource, 0, len(binding.Sources))
 	for _, source := range binding.Sources {
-		entry := api.HttpConfigResource{
-			Type: api.HttpConfigResourceTypeHttp, Name: "http:" + source.Repository,
+		entry := domain.HttpConfigResource{
+			Type: domain.HttpConfigResourceTypeHttp, Name: "http:" + source.Repository,
 			Repository: source.Repository, Url: source.URL,
-			Consumer: api.HttpConfigResourceConsumer{
-				Type: api.HttpConfigResourceConsumerTypeFirmware, IntentDigest: digest, DescriptorDigest: descriptorDigest,
+			Consumer: domain.HttpConfigResourceConsumer{
+				Type: domain.HttpConfigResourceConsumerTypeFirmware, IntentDigest: digest, DescriptorDigest: descriptorDigest,
 			},
 		}
 		if source.CACrt != "" || source.Auth != nil {
-			entry.HttpConfig = &api.HttpConfig{CaCrt: stringPtr(source.CACrt)}
+			entry.HttpConfig = &domain.HttpConfig{CaCrt: stringPtr(source.CACrt)}
 			if auth := source.Auth; auth != nil {
 				entry.HttpConfig.Username = stringPtr(auth.Username)
 				entry.HttpConfig.Password = stringPtr(auth.Password)
@@ -54,8 +54,8 @@ func ConfigResources(binding Binding, target *api.FirmwareSpec, descriptorDigest
 				entry.HttpConfig.TlsKey = stringPtr(auth.TLSKey)
 			}
 		}
-		var resource api.ConfigResource
-		if err := resource.FromHttpConfigResource(entry); err != nil {
+		var resource domain.ConfigResource
+		if err := resource.FromPrivateHttpConfigResource(entry); err != nil {
 			return nil, errors.New("could not encode HTTP Repository resource")
 		}
 		resources = append(resources, resource)
@@ -64,7 +64,7 @@ func ConfigResources(binding Binding, target *api.FirmwareSpec, descriptorDigest
 }
 
 // SelectedBinding extracts only the selected sources from the current admitted render.
-func SelectedBinding(target *api.Device, repositories []string, descriptorDigest string) (Binding, error) {
+func SelectedBinding(target *domain.Device, repositories []string, descriptorDigest string) (Binding, error) {
 	if target == nil || target.Spec == nil || target.Spec.ConfigResources == nil || len(repositories) == 0 {
 		return Binding{}, errors.New("selected firmware Repository resources are unavailable")
 	}
@@ -75,18 +75,18 @@ func SelectedBinding(target *api.Device, repositories []string, descriptorDigest
 	binding := Binding{APIVersion: Version}
 	for _, resource := range *target.Spec.ConfigResources {
 		kind, _ := resource.Discriminator()
-		if kind != string(api.HttpConfigResourceTypeHttp) {
+		if kind != string(domain.HttpConfigResourceTypeHttp) {
 			continue
 		}
-		entry, err := resource.AsHttpConfigResource()
+		entry, err := resource.AsPrivateHttpConfigResource()
 		if err != nil {
 			return Binding{}, errors.New("invalid HTTP Repository resource")
 		}
 		if !slices.Contains(repositories, entry.Repository) {
 			continue
 		}
-		if entry.Consumer.Type != api.HttpConfigResourceConsumerTypeFirmware || entry.Consumer.IntentDigest != digest ||
-			entry.Consumer.DescriptorDigest != descriptorDigest || len(resource.Validate()) != 0 {
+		if entry.Consumer.Type != domain.HttpConfigResourceConsumerTypeFirmware || entry.Consumer.IntentDigest != digest ||
+			entry.Consumer.DescriptorDigest != descriptorDigest || len(resource.ValidateInternal()) != 0 {
 			return Binding{}, errors.New("selected Repository resource does not match the admitted firmware target")
 		}
 		source := Source{Repository: entry.Repository, URL: entry.Url}

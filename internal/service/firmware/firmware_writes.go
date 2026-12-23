@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/pkg/jsonpatch"
 	"github.com/getkin/kin-openapi/openapi3"
@@ -95,7 +96,7 @@ func ValidatePatchedFirmwareJSON(patched []byte, path string) error {
 // validateRawFirmware checks a decoded raw JSON value at path against the
 // named API schema.
 func validateRawFirmware(value any, path, schemaName string) error {
-	swagger, err := domain.GetSwagger()
+	swagger, err := api.GetFirmwareInternalSpec()
 	if err != nil {
 		return fmt.Errorf("failed to load the API schema: %w", err)
 	}

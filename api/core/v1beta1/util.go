@@ -461,7 +461,7 @@ func (e MatchExpression) String() string {
 }
 
 // GetConsoles returns the list of DeviceConsole objects, or an empty list if the field is nil.
-func (rd DeviceSpec) GetConsoles() []DeviceConsole {
+func (rd DeviceSpecInternal) GetConsoles() []DeviceConsole {
 	if rd.Consoles == nil {
 		return []DeviceConsole{}
 	} else {
@@ -470,7 +470,7 @@ func (rd DeviceSpec) GetConsoles() []DeviceConsole {
 }
 
 // GetLogSessions returns the list of DeviceLogSession objects, or an empty list if the field is nil.
-func (rd DeviceSpec) GetLogSessions() []DeviceLogSession {
+func (rd DeviceSpecInternal) GetLogSessions() []DeviceLogSession {
 	if rd.LogSessions == nil {
 		return []DeviceLogSession{}
 	}

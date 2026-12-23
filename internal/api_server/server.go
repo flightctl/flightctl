@@ -414,7 +414,7 @@ func (s *Server) Run(ctx context.Context) error {
 	v1beta1OapiMiddleware := newV1Beta1OapiMiddleware(v1beta1Swagger)
 
 	routerV1Beta1 := versioning.NewRouter(versioning.RouterConfig{
-		Middlewares: []versioning.Middleware{v1beta1OapiMiddleware},
+		Middlewares: []versioning.Middleware{v1beta1OapiMiddleware, transportv1beta1.RejectFirmware},
 		RegisterRoutes: func(r chi.Router) {
 			server.HandlerWithOptions(&customTransportHandler{handlerV1Beta1}, server.ChiServerOptions{
 				BaseRouter: r,

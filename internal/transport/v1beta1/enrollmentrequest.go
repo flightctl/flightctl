@@ -112,6 +112,6 @@ func (h *TransportHandler) ReplaceEnrollmentRequestStatus(w http.ResponseWriter,
 
 // (PATCH /api/v1/enrollmentrequests/{name}/status)
 func (h *TransportHandler) PatchEnrollmentRequestStatus(w http.ResponseWriter, r *http.Request, name string) {
-	status := apiv1beta1.StatusNotImplemented("not yet implemented")
+	status := domain.StatusNotImplemented("not yet implemented")
 	h.SetResponse(w, nil, status)
 }
