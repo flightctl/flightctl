@@ -130,16 +130,16 @@ func (resource PrivateConfigResource) validate(internal bool) []error {
 	if err := json.Unmarshal(resource.union, &value); err != nil {
 		return append(errs, errors.New("configuration resource must be a JSON object"))
 	}
-	if internal {
-		if object, ok := value.(map[string]any); ok {
-			delete(object, "consumer")
-		}
-	}
 	spec, err := getPrivateSpec()
+	schemaName := "PrivateConfigResource"
+	if !internal {
+		spec, err = v1beta1.GetSpec()
+		schemaName = "ConfigResource"
+	}
 	if err != nil {
 		return append(errs, errors.New("configuration resource schema unavailable"))
 	}
-	if err := spec.Components.Schemas["PrivateConfigResource"].Value.VisitJSON(value); err != nil {
+	if err := spec.Components.Schemas[schemaName].Value.VisitJSON(value); err != nil {
 		var schemaErr *openapi3.SchemaError
 		path := "resource"
 		if errors.As(err, &schemaErr) && len(schemaErr.JSONPointer()) > 0 {
