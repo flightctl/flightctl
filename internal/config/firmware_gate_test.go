@@ -8,21 +8,36 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func loadFirmwareGateConfig(t *testing.T, content string) *Config {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
+	cfg, err := LoadOrGenerate(path)
+	require.NoError(t, err)
+	return cfg
+}
+
 func TestFirmwareGateConfiguration(t *testing.T) {
+	t.Run("When the config file sets firmware.enabled it should be ignored", func(t *testing.T) {
+		t.Setenv("FLIGHTCTL_FIRMWARE_ENABLED", "")
+		cfg := loadFirmwareGateConfig(t, "firmware:\n  enabled: true\n")
+		require.False(t, cfg.Firmware.Enabled)
+	})
+
 	for _, tc := range []struct {
 		name    string
-		content string
+		value   string
 		enabled bool
 	}{
-		{name: "When omitted it should keep firmware disabled", content: "{}", enabled: false},
-		{name: "When enabled it should turn the firmware runtime on", content: "firmware:\n  enabled: true\n", enabled: true},
-		{name: "When disabled it should keep the firmware runtime off", content: "firmware:\n  enabled: false\n", enabled: false},
+		{name: "When the internal env var is true it should enable the gate", value: "true", enabled: true},
+		{name: "When the internal env var is 1 it should enable the gate", value: "1", enabled: true},
+		{name: "When the internal env var is false it should keep the gate off", value: "false", enabled: false},
+		{name: "When the internal env var is 0 it should keep the gate off", value: "0", enabled: false},
+		{name: "When the internal env var is invalid it should keep the gate off", value: "yes", enabled: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "config.yaml")
-			require.NoError(t, os.WriteFile(path, []byte(tc.content), 0600))
-			cfg, err := LoadOrGenerate(path)
-			require.NoError(t, err)
+			t.Setenv("FLIGHTCTL_FIRMWARE_ENABLED", tc.value)
+			cfg := loadFirmwareGateConfig(t, "{}")
 			require.Equal(t, tc.enabled, cfg.Firmware.Enabled)
 		})
 	}

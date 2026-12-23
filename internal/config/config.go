@@ -31,7 +31,9 @@ const (
 )
 
 type Config struct {
-	Firmware FirmwareConfig `json:"firmware,omitzero"`
+	// Firmware is an internal development gate, not user-facing configuration.
+	// It is set only through FLIGHTCTL_FIRMWARE_ENABLED.
+	Firmware FirmwareConfig `json:"-"`
 	// FirmwareUpdaterCatalogFile is trusted administrator input; empty uses retained accepted state.
 	FirmwareUpdaterCatalogFile string                                    `json:"firmwareUpdaterCatalogFile,omitempty"`
 	FirmwareAcquisition        []firmwarepolicy.AcquisitionAuthorization `json:"firmwareAcquisition,omitempty"`
@@ -61,9 +63,10 @@ type Config struct {
 }
 
 // FirmwareConfig gates the firmware update runtime. Firmware is disabled by
-// default until its public API and agent protocol are ready for release.
+// default until its public API and agent protocol are ready for release. It is
+// intentionally not part of the configuration file surface.
 type FirmwareConfig struct {
-	Enabled bool `json:"enabled,omitempty"`
+	Enabled bool `json:"-"`
 }
 
 // CryptoPolicyConfig contains cryptographic policy configuration for all protocols.
@@ -1483,6 +1486,16 @@ func Load(cfgFile string) (*Config, error) {
 }
 
 func applyEnvVarOverrides(c *Config) {
+	if value := os.Getenv("FLIGHTCTL_FIRMWARE_ENABLED"); value != "" {
+		switch value {
+		case "true", "1":
+			c.Firmware.Enabled = true
+		case "false", "0":
+			c.Firmware.Enabled = false
+		default:
+			fmt.Fprintf(os.Stderr, "Warning: Invalid FLIGHTCTL_FIRMWARE_ENABLED value %q (expected: true/1/false/0), ignoring\n", value)
+		}
+	}
 	if kvPass := os.Getenv("KV_PASSWORD"); kvPass != "" {
 		c.KV.Password = api.SecureString(kvPass)
 	}

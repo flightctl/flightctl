@@ -12,16 +12,30 @@ func TestFirmwareRuntimeGate(t *testing.T) {
 		cfg := loadConfigLayers(t, base)
 		require.False(t, cfg.Firmware.Enabled)
 	})
-	t.Run("When firmware is enabled it should turn the gate on", func(t *testing.T) {
+	t.Run("When the config file sets firmware.enabled it should not enable the gate", func(t *testing.T) {
 		cfg := loadConfigLayers(t, base+"firmware:\n  enabled: true\n")
+		require.False(t, cfg.Firmware.Enabled)
+		require.NotEmpty(t, firmwareWarnings(cfg))
+	})
+	t.Run("When the internal env var is true it should turn the gate on", func(t *testing.T) {
+		t.Setenv("FLIGHTCTL_FIRMWARE_ENABLED", "true")
+		cfg := loadConfigLayers(t, base)
 		require.True(t, cfg.Firmware.Enabled)
 	})
-	t.Run("When a drop-in enables firmware it should turn the gate on", func(t *testing.T) {
-		cfg := loadConfigLayers(t, base, "firmware:\n  enabled: true\n")
-		require.True(t, cfg.Firmware.Enabled)
+	t.Run("When the internal env var is false it should keep the gate off", func(t *testing.T) {
+		t.Setenv("FLIGHTCTL_FIRMWARE_ENABLED", "0")
+		cfg := loadConfigLayers(t, base)
+		require.False(t, cfg.Firmware.Enabled)
 	})
-	t.Run("When updater access is invalid it should keep the gate setting", func(t *testing.T) {
-		cfg := loadConfigLayers(t, base+"firmware:\n  enabled: true\n  updater-access:\n    apply:\n      network-repositories: [vendor-firmware]\n")
+	t.Run("When the internal env var is invalid it should keep the gate off and warn", func(t *testing.T) {
+		t.Setenv("FLIGHTCTL_FIRMWARE_ENABLED", "yes")
+		cfg := loadConfigLayers(t, base)
+		require.False(t, cfg.Firmware.Enabled)
+		require.NotEmpty(t, cfg.Warnings)
+	})
+	t.Run("When updater access is invalid it should keep the env gate setting", func(t *testing.T) {
+		t.Setenv("FLIGHTCTL_FIRMWARE_ENABLED", "1")
+		cfg := loadConfigLayers(t, base+"firmware:\n  updater-access:\n    apply:\n      network-repositories: [vendor-firmware]\n")
 		require.True(t, cfg.Firmware.Enabled)
 		require.Empty(t, cfg.Firmware.UpdaterAccess)
 		require.Len(t, firmwareWarnings(cfg), 1)

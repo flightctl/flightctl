@@ -267,9 +267,10 @@ type SystemInfoPeriodicConfig struct {
 
 // FirmwareConfig holds device-local firmware settings owned by the device administrator.
 type FirmwareConfig struct {
-	// Enabled gates the firmware update runtime. Firmware is disabled by
-	// default until its public API and agent protocol are ready for release.
-	Enabled bool `json:"enabled,omitempty"`
+	// Enabled gates the firmware update runtime. It is an internal development
+	// gate set only through FLIGHTCTL_FIRMWARE_ENABLED, not a configuration file
+	// setting.
+	Enabled bool `json:"-"`
 
 	// UpdaterAccess is the maximum access an approved updater release may declare
 	// in each phase. Empty grants permit no access. Invalid settings deny all access.
@@ -328,7 +329,6 @@ type UpdaterAccessGrant struct {
 func (f *FirmwareConfig) UnmarshalJSON(data []byte) error {
 	*f = FirmwareConfig{present: true}
 	var section struct {
-		Enabled       bool                `json:"enabled"`
 		UpdaterAccess UpdaterAccessPolicy `json:"updater-access"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -341,7 +341,6 @@ func (f *FirmwareConfig) UnmarshalJSON(data []byte) error {
 		f.problem = fmt.Sprintf("firmware: %v", err)
 		return nil
 	}
-	f.Enabled = section.Enabled
 	f.UpdaterAccess = section.UpdaterAccess
 	return nil
 }
@@ -415,7 +414,7 @@ func (cfg *Config) checkFirmwareLayer(source string, f *FirmwareConfig) {
 	if problem == "" {
 		return
 	}
-	*f = FirmwareConfig{present: true, Enabled: f.Enabled}
+	*f = FirmwareConfig{present: true}
 	cfg.addWarning(fmt.Sprintf("Denying all firmware.updater-access: invalid settings in %s: %s", source, problem))
 }
 
@@ -896,7 +895,25 @@ func Load(configFile string) (*Config, error) {
 	if err := cfg.LoadWithOverrides(configFile); err != nil {
 		return nil, err
 	}
+	applyFirmwareEnvOverride(cfg)
 	return cfg, nil
+}
+
+// applyFirmwareEnvOverride sets the internal firmware runtime gate. It is
+// deliberately not part of the configuration file surface.
+func applyFirmwareEnvOverride(cfg *Config) {
+	value := os.Getenv("FLIGHTCTL_FIRMWARE_ENABLED")
+	if value == "" {
+		return
+	}
+	switch value {
+	case "true", "1":
+		cfg.Firmware.Enabled = true
+	case "false", "0":
+		cfg.Firmware.Enabled = false
+	default:
+		cfg.addWarning(fmt.Sprintf("Invalid FLIGHTCTL_FIRMWARE_ENABLED value %q (expected: true/1/false/0), ignoring", value))
+	}
 }
 
 // overrideIfNotEmpty replaces dst with src only if src is not empty.

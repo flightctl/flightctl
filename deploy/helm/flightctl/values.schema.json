@@ -4,20 +4,6 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
-    "firmware": {
-      "type": "object",
-      "additionalProperties": false,
-      "description": "Firmware update runtime gate.",
-      "properties": {
-        "enabled": {
-          "type": "boolean",
-          "description": "Enable firmware update processing in API, worker, and periodic runtimes."
-        }
-      },
-      "required": [
-        "enabled"
-      ]
-    },
     "global": {
       "type": "object",
       "description": "Global parameters common to all components and subcharts",

@@ -1148,11 +1148,6 @@ firmwareUpdaterCatalogFile: /etc/flightctl/firmware/updaters.yaml
 {{- end -}}
 {{- end -}}
 
-{{- define "flightctl.firmwareConfig" -}}
-firmware:
-    enabled: {{ .Values.firmware.enabled | default false }}
-{{- end -}}
-
 {{- define "flightctl.firmwareUpdaterCatalogMount" -}}
 {{- if .Values.global.firmwareUpdaterCatalog.configMapName -}}
 - name: firmware-updater-catalog
