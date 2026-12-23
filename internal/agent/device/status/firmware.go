@@ -2,7 +2,6 @@ package status
 
 import (
 	"github.com/flightctl/flightctl/api/core/v1beta1"
-	"github.com/flightctl/flightctl/internal/domain"
 )
 
 // retainStoredFirmwareAttempt carries an outstanding attempt and its component
@@ -13,7 +12,11 @@ func (m *StatusManager) retainStoredFirmwareAttempt(report, stored *v1beta1.Firm
 	if m.versionState == nil || stored == nil {
 		return
 	}
-	if !domain.FirmwareAttemptOutstanding(stored.Attempt) {
+	if stored.Attempt == nil {
+		return
+	}
+	switch stored.Attempt.Phase {
+	case v1beta1.FirmwareAttemptPhaseSucceeded, v1beta1.FirmwareAttemptPhaseFailed, v1beta1.FirmwareAttemptPhaseCanceled:
 		return
 	}
 	components := stored.Components

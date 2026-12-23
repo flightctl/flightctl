@@ -31,15 +31,54 @@ func NewEnrollmentRequestConverter() EnrollmentRequestConverter {
 }
 
 func (c *enrollmentRequestConverter) ToDomain(er apiv1beta1.EnrollmentRequest) domain.EnrollmentRequest {
-	return er
+	out := domain.EnrollmentRequest{
+		ApiVersion: er.ApiVersion,
+		Kind:       er.Kind,
+		Metadata:   er.Metadata,
+		Status:     er.Status,
+	}
+	out.Spec.Csr = er.Spec.Csr
+	out.Spec.DeviceStatus = deviceStatusToDomain(er.Spec.DeviceStatus)
+	out.Spec.KnownRenderedVersion = er.Spec.KnownRenderedVersion
+	out.Spec.Labels = er.Spec.Labels
+	out.Spec.OsMode = er.Spec.OsMode
+	out.Spec.PreEnrollment = er.Spec.PreEnrollment
+	return out
 }
 
 func (c *enrollmentRequestConverter) FromDomain(er *domain.EnrollmentRequest) *apiv1beta1.EnrollmentRequest {
-	return er
+	if er == nil {
+		return nil
+	}
+	out := &apiv1beta1.EnrollmentRequest{
+		ApiVersion: er.ApiVersion,
+		Kind:       er.Kind,
+		Metadata:   er.Metadata,
+		Status:     er.Status,
+	}
+	out.Spec.Csr = er.Spec.Csr
+	out.Spec.DeviceStatus = deviceStatusFromDomain(er.Spec.DeviceStatus)
+	out.Spec.KnownRenderedVersion = er.Spec.KnownRenderedVersion
+	out.Spec.Labels = er.Spec.Labels
+	out.Spec.OsMode = er.Spec.OsMode
+	out.Spec.PreEnrollment = er.Spec.PreEnrollment
+	return out
 }
 
 func (c *enrollmentRequestConverter) ListFromDomain(l *domain.EnrollmentRequestList) *apiv1beta1.EnrollmentRequestList {
-	return l
+	if l == nil {
+		return nil
+	}
+	out := &apiv1beta1.EnrollmentRequestList{
+		ApiVersion: l.ApiVersion,
+		Kind:       l.Kind,
+		Metadata:   l.Metadata,
+		Items:      make([]apiv1beta1.EnrollmentRequest, 0, len(l.Items)),
+	}
+	for i := range l.Items {
+		out.Items = append(out.Items, *c.FromDomain(&l.Items[i]))
+	}
+	return out
 }
 
 func (c *enrollmentRequestConverter) ApprovalToDomain(a apiv1beta1.EnrollmentRequestApproval) domain.EnrollmentRequestApproval {

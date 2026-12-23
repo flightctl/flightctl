@@ -4,9 +4,9 @@ import v1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
 
 // ========== Resource Types ==========
 
-type EnrollmentRequest = v1beta1.EnrollmentRequest
-type EnrollmentRequestList = v1beta1.EnrollmentRequestList
-type EnrollmentRequestSpec = v1beta1.EnrollmentRequestSpec
+type EnrollmentRequest = PrivateEnrollmentRequest
+type EnrollmentRequestList = PrivateEnrollmentRequestList
+type EnrollmentRequestSpec = PrivateEnrollmentRequestSpec
 type EnrollmentRequestStatus = v1beta1.EnrollmentRequestStatus
 
 // ========== Enrollment Approval ==========

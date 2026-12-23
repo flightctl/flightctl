@@ -89,7 +89,7 @@ func (h *TransportHandler) GetDeviceLogs(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		extendWriteDeadline()
-		if err := encoder.Encode(logRecord(record)); err != nil {
+		if err := encoder.Encode(h.logRecord(record)); err != nil {
 			// Releasing the stream cancels the retrieval on the device.
 			return
 		}
@@ -144,11 +144,12 @@ func logRequest(params apiv1beta1.GetDeviceLogsParams) devicelogsservice.Request
 	return req
 }
 
-func logRecord(record devicelogsservice.Record) apiv1beta1.DeviceLogRecord {
+func (h *TransportHandler) logRecord(record devicelogsservice.Record) apiv1beta1.DeviceLogRecord {
 	if record.Terminal() {
 		// A terminal record carries its status alone: no content, and none of
 		// the content flags.
-		return apiv1beta1.DeviceLogRecord{Status: record.Status}
+			status := h.converter.Common().StatusFromDomain(*record.Status)
+			return apiv1beta1.DeviceLogRecord{Status: &status}
 	}
 	return apiv1beta1.DeviceLogRecord{
 		Content:         &record.Content,

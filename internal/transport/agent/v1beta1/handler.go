@@ -151,14 +151,14 @@ func (s *AgentTransportHandler) authenticateStatusDevice(w http.ResponseWriter, 
 	val := r.Context().Value(consts.IdentityCtxKey)
 	if val == nil {
 		s.log.Error("agent identity is missing from context")
-		status := api.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
+		status := domain.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
 		s.SetResponse(w, status, status)
 		return "", agentIdentityUnauthorized
 	}
 	identity, ok := val.(*middleware.AgentIdentity)
 	if !ok || identity == nil {
 		s.log.Error("invalid agent identity type in context")
-		status := api.StatusInternalServerError(http.StatusText(http.StatusInternalServerError))
+		status := domain.StatusInternalServerError(http.StatusText(http.StatusInternalServerError))
 		s.SetResponse(w, status, status)
 		return "", agentIdentityInternal
 	}
@@ -167,7 +167,7 @@ func (s *AgentTransportHandler) authenticateStatusDevice(w http.ResponseWriter, 
 	// Validate that the authenticated device matches the requested device name
 	if fingerprint != name {
 		s.log.Errorf("attempt to access device %q with certificate fingerprint %q has been detected", name, fingerprint)
-		status := api.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
+		status := domain.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
 		s.SetResponse(w, status, status)
 		return "", agentIdentityUnauthorized
 	}
@@ -183,14 +183,14 @@ func (s *AgentTransportHandler) CreateEnrollmentRequest(w http.ResponseWriter, r
 	val := ctx.Value(consts.IdentityCtxKey)
 	if val == nil {
 		s.log.Error("enrollment identity is missing from context")
-		status := api.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
+		status := domain.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
 		s.SetResponse(w, status, status)
 		return
 	}
 	_, ok := val.(*middleware.EnrollmentIdentity)
 	if !ok {
 		s.log.Error("invalid enrollment identity type in context")
-		status := api.StatusInternalServerError(http.StatusText(http.StatusInternalServerError))
+		status := domain.StatusInternalServerError(http.StatusText(http.StatusInternalServerError))
 		s.SetResponse(w, status, status)
 		return
 	}
@@ -216,14 +216,14 @@ func (s *AgentTransportHandler) GetEnrollmentRequest(w http.ResponseWriter, r *h
 	val := ctx.Value(consts.IdentityCtxKey)
 	if val == nil {
 		s.log.Error("enrollment identity is missing from context")
-		status := api.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
+		status := domain.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
 		s.SetResponse(w, status, status)
 		return
 	}
 	_, ok := val.(*middleware.EnrollmentIdentity)
 	if !ok {
 		s.log.Error("invalid enrollment identity type in context")
-		status := api.StatusInternalServerError(http.StatusText(http.StatusInternalServerError))
+		status := domain.StatusInternalServerError(http.StatusText(http.StatusInternalServerError))
 		s.SetResponse(w, status, status)
 		return
 	}
@@ -241,14 +241,14 @@ func (s *AgentTransportHandler) CreateCertificateSigningRequest(w http.ResponseW
 	val := ctx.Value(consts.IdentityCtxKey)
 	if val == nil {
 		s.log.Error("agent identity is missing from context")
-		status := api.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
+		status := domain.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
 		s.SetResponse(w, status, status)
 		return
 	}
 	identity, ok := val.(*middleware.AgentIdentity)
 	if !ok {
 		s.log.Error("invalid agent identity type in context")
-		status := api.StatusInternalServerError(http.StatusText(http.StatusInternalServerError))
+		status := domain.StatusInternalServerError(http.StatusText(http.StatusInternalServerError))
 		s.SetResponse(w, status, status)
 		return
 	}
@@ -256,14 +256,14 @@ func (s *AgentTransportHandler) CreateCertificateSigningRequest(w http.ResponseW
 
 	device, st := s.device.GetDevice(ctx, transport.OrgIDFromContext(ctx), fingerprint)
 	if st.Code != http.StatusOK {
-		status := api.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
+		status := domain.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
 		s.SetResponse(w, status, status)
 		return
 	}
 
 	if device.Status != nil && device.Status.Conditions != nil {
 		if c := api.FindStatusCondition(device.Status.Conditions, api.ConditionTypeDeviceDecommissioning); c != nil {
-			status := api.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
+			status := domain.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
 			s.log.WithField("device", fingerprint).Warn("device is decommissioning; rejecting CSR")
 			s.SetResponse(w, status, status)
 			return
@@ -293,7 +293,7 @@ func (s *AgentTransportHandler) CreateCertificateSigningRequest(w http.ResponseW
 	if (csr.Spec.SignerName == s.ca.Cfg.DeviceManagementRenewalSignerName ||
 		csr.Spec.SignerName == s.ca.Cfg.DeviceSvcClientSignerName) && !failedTPMVerification {
 		if _, status := s.autoApprove(ctx, csr); status.Code != http.StatusOK {
-			status := api.StatusInternalServerError(http.StatusText(http.StatusInternalServerError))
+			status := domain.StatusInternalServerError(http.StatusText(http.StatusInternalServerError))
 			s.SetResponse(w, status, status)
 			return
 		}
@@ -310,14 +310,14 @@ func (s *AgentTransportHandler) GetCertificateSigningRequest(w http.ResponseWrit
 	val := ctx.Value(consts.IdentityCtxKey)
 	if val == nil {
 		s.log.Error("agent identity is missing from context")
-		status := api.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
+		status := domain.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
 		s.SetResponse(w, status, status)
 		return
 	}
 	identity, ok := val.(*middleware.AgentIdentity)
 	if !ok {
 		s.log.Error("invalid agent identity type in context")
-		status := api.StatusInternalServerError(http.StatusText(http.StatusInternalServerError))
+		status := domain.StatusInternalServerError(http.StatusText(http.StatusInternalServerError))
 		s.SetResponse(w, status, status)
 		return
 	}
@@ -333,7 +333,7 @@ func (s *AgentTransportHandler) GetCertificateSigningRequest(w http.ResponseWrit
 	// Check that the CSR belongs to the requesting device
 	expectedOwner := util.SetResourceOwner(api.DeviceKind, fingerprint)
 	if csr.Metadata.Owner == nil || *csr.Metadata.Owner != *expectedOwner {
-		status := api.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
+		status := domain.StatusUnauthorized(http.StatusText(http.StatusUnauthorized))
 		s.SetResponse(w, status, status)
 		return
 	}
@@ -342,9 +342,9 @@ func (s *AgentTransportHandler) GetCertificateSigningRequest(w http.ResponseWrit
 	s.SetResponse(w, apiResult, status)
 }
 
-func (s *AgentTransportHandler) autoApprove(ctx context.Context, csr *api.CertificateSigningRequest) (*api.CertificateSigningRequest, api.Status) {
+func (s *AgentTransportHandler) autoApprove(ctx context.Context, csr *api.CertificateSigningRequest) (*api.CertificateSigningRequest, domain.Status) {
 	if api.IsStatusConditionTrue(csr.Status.Conditions, api.ConditionTypeCertificateSigningRequestApproved) {
-		return csr, api.StatusOK()
+		return csr, domain.StatusOK()
 	}
 
 	api.SetStatusCondition(&csr.Status.Conditions, api.Condition{

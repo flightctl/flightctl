@@ -108,10 +108,17 @@ func TestValidateConfigResources(t *testing.T) {
 
 func TestHTTPConfigResourceValidation(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
+	publicBase := `{"name":"http:repo","type":"http","repository":"repo","url":"https://firmware.example/repo"}`
 	base := `{"name":"http:repo","type":"http","repository":"repo","url":"https://firmware.example/repo","consumer":{"type":"firmware","intentDigest":"` + digest + `","descriptorDigest":"` + digest + `"}}`
+
 	var valid ConfigResource
-	require.NoError(t, json.Unmarshal([]byte(base), &valid))
+	require.NoError(t, json.Unmarshal([]byte(publicBase), &valid))
 	require.Empty(t, ValidateConfigResources([]ConfigResource{valid}))
+
+	var internal ConfigResource
+	require.NoError(t, json.Unmarshal([]byte(base), &internal))
+	require.NotEmpty(t, ValidateConfigResources([]ConfigResource{internal}))
+	require.Empty(t, ValidateConfigResourcesInternal([]ConfigResource{internal}))
 
 	tests := []struct{ name, old, replacement string }{
 		{"http scheme", `"url":"https://firmware.example/repo"`, `"url":"http://firmware.example/repo"`},
@@ -127,7 +134,7 @@ func TestHTTPConfigResourceValidation(t *testing.T) {
 		t.Run("When "+tt.name+" it should reject the HTTP resource", func(t *testing.T) {
 			var resource ConfigResource
 			require.NoError(t, json.Unmarshal([]byte(strings.ReplaceAll(base, tt.old, tt.replacement)), &resource))
-			require.NotEmpty(t, ValidateConfigResources([]ConfigResource{resource}))
+			require.NotEmpty(t, ValidateConfigResourcesInternal([]ConfigResource{resource}))
 		})
 	}
 
@@ -140,7 +147,7 @@ func TestHTTPConfigResourceValidation(t *testing.T) {
 		secret := strings.ReplaceAll(base, `"consumer":`, `"httpConfig":{"token":"secret-sentinel"},"consumer":`)
 		secret = strings.ReplaceAll(secret, `"url":"https://firmware.example/repo"`, `"url":"http://firmware.example/repo"`)
 		require.NoError(t, json.Unmarshal([]byte(secret), &resource))
-		errs := ValidateConfigResources([]ConfigResource{resource})
+		errs := ValidateConfigResourcesInternal([]ConfigResource{resource})
 		require.NotEmpty(t, errs)
 		require.NotContains(t, errors.Join(errs...).Error(), "secret-sentinel")
 	})
