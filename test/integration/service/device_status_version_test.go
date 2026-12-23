@@ -67,7 +67,8 @@ func newStatusVersionHarness() *statusVersionHarness {
 	producer := queues.NewMockQueueProducer(ctrl)
 	producer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 	eventsSvc := events.NewServiceHandler(suite.EventStore, worker_client.NewWorkerClient(producer, suite.Log), suite.Log)
-	h.svc = deviceservice.NewDeviceServiceHandler(h.store, nil, fleetStore, eventsSvc, nil, "", suite.Log)
+	h.svc = deviceservice.NewDeviceServiceHandler(h.store, nil, fleetStore, eventsSvc, nil, "", suite.Log,
+		deviceservice.WithFirmwareAcquisition(nil))
 
 	_, status := h.svc.CreateDevice(h.ctx, h.orgId, api.Device{
 		ApiVersion: "v1beta1",
@@ -134,6 +135,7 @@ func (h *statusVersionHarness) newAgentServer(agentName string) *httptest.Server
 			},
 		})
 	})
+	router.Route("/internal", handler.RegisterPrivateRoutes)
 	return httptest.NewServer(router)
 }
 
@@ -163,7 +165,7 @@ func (h *statusVersionHarness) seed(status *api.DeviceStatus) *api.Device {
 	return h.stored()
 }
 
-func (h *statusVersionHarness) send(target *httptest.Server, method, path string, body any) (int, string) {
+func (h *statusVersionHarness) sendWithPrefix(target *httptest.Server, prefix, method, path string, body any) (int, string) {
 	raw, err := json.Marshal(body)
 	Expect(err).ToNot(HaveOccurred())
 	if text, ok := body.(string); ok {
@@ -173,7 +175,7 @@ func (h *statusVersionHarness) send(target *httptest.Server, method, path string
 	if method == http.MethodPatch {
 		contentType = "application/json-patch+json"
 	}
-	req, err := http.NewRequestWithContext(h.ctx, method, target.URL+server.ServerUrlApiv1+path, strings.NewReader(string(raw)))
+	req, err := http.NewRequestWithContext(h.ctx, method, target.URL+prefix+path, strings.NewReader(string(raw)))
 	Expect(err).ToNot(HaveOccurred())
 	req.Header.Set("Content-Type", contentType)
 	resp, err := http.DefaultClient.Do(req)
@@ -182,6 +184,14 @@ func (h *statusVersionHarness) send(target *httptest.Server, method, path string
 	response, err := io.ReadAll(resp.Body)
 	Expect(err).ToNot(HaveOccurred())
 	return resp.StatusCode, string(response)
+}
+
+func (h *statusVersionHarness) send(target *httptest.Server, method, path string, body any) (int, string) {
+	return h.sendWithPrefix(target, server.ServerUrlApiv1, method, path, body)
+}
+
+func (h *statusVersionHarness) sendPrivate(target *httptest.Server, method, path string, body any) (int, string) {
+	return h.sendWithPrefix(target, "/internal", method, path, body)
 }
 
 func (h *statusVersionHarness) statusDocument(version *int64, extra map[string]any) map[string]any {
@@ -217,6 +227,10 @@ func applicationStatus(name string) map[string]any {
 
 func (h *statusVersionHarness) putStatus(version *int64, extra map[string]any) (int, string) {
 	return h.send(h.agent, http.MethodPut, "/devices/"+statusVersionDevice+"/status", h.statusDocument(version, extra))
+}
+
+func (h *statusVersionHarness) putStatusPrivate(version *int64, extra map[string]any) (int, string) {
+	return h.sendPrivate(h.agent, http.MethodPut, "/devices/"+statusVersionDevice+"/status", h.statusDocument(version, extra))
 }
 
 func (h *statusVersionHarness) patchStatus(patch api.PatchRequest) (int, string) {
@@ -539,7 +553,7 @@ var _ = Describe("Device status version contract", func() {
 			status.Firmware = &api.FirmwareStatus{BootID: "boot-1", ObservedAt: time.Now().UTC(), Components: []api.FirmwareComponentStatus{}}
 			h.seed(status)
 
-			code, body := h.putStatus(lo.ToPtr(int64(301)), map[string]any{
+			code, body := h.putStatusPrivate(lo.ToPtr(int64(301)), map[string]any{
 				"firmware": map[string]any{
 					"bootID":     "boot-2",
 					"observedAt": "2026-12-17T12:00:00Z",
@@ -559,7 +573,7 @@ var _ = Describe("Device status version contract", func() {
 			status.Firmware = &api.FirmwareStatus{BootID: "boot-1", ObservedAt: time.Now().UTC(), Components: []api.FirmwareComponentStatus{}}
 			h.seed(status)
 
-			code, body := h.putStatus(lo.ToPtr(int64(299)), map[string]any{
+			code, body := h.putStatusPrivate(lo.ToPtr(int64(299)), map[string]any{
 				"firmware": map[string]any{
 					"bootID":     "boot-2",
 					"observedAt": "2026-12-17T12:00:00Z",
@@ -579,7 +593,7 @@ var _ = Describe("Device status version contract", func() {
 			status.Firmware = &api.FirmwareStatus{BootID: "boot-2", ObservedAt: time.Now().UTC(), Components: []api.FirmwareComponentStatus{}}
 			h.seed(status)
 
-			code, body := h.putStatus(lo.ToPtr(int64(4294967397)), map[string]any{
+			code, body := h.putStatusPrivate(lo.ToPtr(int64(4294967397)), map[string]any{
 				"firmware": map[string]any{
 					"bootID":     "boot-1",
 					"observedAt": "2026-12-17T12:00:00Z",
@@ -597,7 +611,7 @@ var _ = Describe("Device status version contract", func() {
 		It("When a write carries the removed reportSequence it should reject the field", func() {
 			h.seed(seededStatus(300))
 
-			code, body := h.putStatus(lo.ToPtr(int64(301)), map[string]any{
+			code, body := h.putStatusPrivate(lo.ToPtr(int64(301)), map[string]any{
 				"firmware": map[string]any{
 					"bootID":         "boot-2",
 					"observedAt":     "2026-12-17T12:00:00Z",
