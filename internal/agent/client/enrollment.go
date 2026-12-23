@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -107,21 +109,23 @@ func (e *enrollment) CreateEnrollmentRequestPrivate(ctx context.Context, req dom
 	if err != nil {
 		return nil, err
 	}
-	resp, err := e.client.CreateEnrollmentRequestWithBodyWithResponse(ctx, "application/json", bytes.NewReader(body), cb...)
+	resp, err := privateRequest(ctx, e.client, http.MethodPost, "/internal/enrollmentrequests", bytes.NewReader(body), nil, cb...)
 	if e.rpcMetricsCallbackFunc != nil {
 		e.rpcMetricsCallbackFunc("create_enrollmentrequest_duration", time.Since(start).Seconds(), err)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if resp.HTTPResponse != nil {
-		defer func() { _ = resp.HTTPResponse.Body.Close() }()
+	defer func() { _ = resp.Body.Close() }()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
 	}
 
-	switch resp.StatusCode() {
+	switch resp.StatusCode {
 	case http.StatusCreated:
 		var created domain.EnrollmentRequest
-		if err := json.Unmarshal(resp.Body, &created); err != nil {
+		if err := json.Unmarshal(respBody, &created); err != nil {
 			return nil, err
 		}
 		return &created, nil
@@ -131,26 +135,28 @@ func (e *enrollment) CreateEnrollmentRequestPrivate(ctx context.Context, req dom
 		}
 		return e.GetEnrollmentRequestPrivate(ctx, *req.Metadata.Name)
 	}
-	return nil, fmt.Errorf("create enrollmentrequest failed: %s", responseStatus(resp.Status(), resp.Body))
+	return nil, fmt.Errorf("create enrollmentrequest failed: %s", responseStatus(resp.Status, respBody))
 }
 
 func (e *enrollment) GetEnrollmentRequestPrivate(ctx context.Context, id string, cb ...client.RequestEditorFn) (*domain.EnrollmentRequest, error) {
 	start := time.Now()
-	resp, err := e.client.GetEnrollmentRequestWithResponse(ctx, id, cb...)
+	resp, err := privateRequest(ctx, e.client, http.MethodGet, fmt.Sprintf("/internal/enrollmentrequests/%s", url.PathEscape(id)), nil, nil, cb...)
 	if e.rpcMetricsCallbackFunc != nil {
 		e.rpcMetricsCallbackFunc("get_enrollmentrequest_duration", time.Since(start).Seconds(), err)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if resp.HTTPResponse != nil {
-		defer func() { _ = resp.HTTPResponse.Body.Close() }()
+	defer func() { _ = resp.Body.Close() }()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
 	}
-	if resp.StatusCode() != http.StatusOK {
-		return nil, fmt.Errorf("get enrollmentrequest failed: %s", responseStatus(resp.Status(), resp.Body))
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("get enrollmentrequest failed: %s", responseStatus(resp.Status, respBody))
 	}
 	var request domain.EnrollmentRequest
-	if err := json.Unmarshal(resp.Body, &request); err != nil {
+	if err := json.Unmarshal(respBody, &request); err != nil {
 		return nil, err
 	}
 	return &request, nil

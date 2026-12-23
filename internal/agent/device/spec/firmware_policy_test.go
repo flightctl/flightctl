@@ -32,7 +32,7 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
-func TestPublisherDoesNotStartFirmwarePolicyFromPublicRender(t *testing.T) {
+func TestPublisherStartsFirmwarePolicyWithoutNewRender(t *testing.T) {
 	v := setupWithInitialVersion(t, "7")
 	defer v.finish()
 	org := uuid.New()
@@ -46,6 +46,7 @@ func TestPublisherDoesNotStartFirmwarePolicyFromPublicRender(t *testing.T) {
 		r.Use(oapimiddleware.OapiRequestValidatorWithOptions(swagger, &oapimiddleware.Options{SilenceServersWarning: true}))
 		agentserver.HandlerWithOptions(handler, agentserver.ChiServerOptions{BaseRouter: r})
 	})
+	router.Route("/internal", handler.RegisterPrivateRoutes)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(util.WithOrganizationID(r.Context(), org), consts.IdentityCtxKey, identity)
 		router.ServeHTTP(w, r.WithContext(ctx))
@@ -61,6 +62,7 @@ func TestPublisherDoesNotStartFirmwarePolicyFromPublicRender(t *testing.T) {
 	receiver, err := firmwarepolicy.New(v.deviceName, dataDir, rw, receiverManagement, log.NewPrefixLogger(""))
 	require.NoError(t, err)
 	v.notifier.SetClient(management)
+	v.notifier.SetFirmwareEnabled(true)
 	v.notifier.SetFirmwarePolicyReceiver(receiver)
 
 	ctx, cancel := context.WithTimeout(v.ctx, 5*time.Second)
@@ -75,13 +77,36 @@ func TestPublisherDoesNotStartFirmwarePolicyFromPublicRender(t *testing.T) {
 	}()
 
 	renderParams := domain.GetRenderedDeviceParams{KnownRenderedVersion: lo.ToPtr("7")}
-	svc.EXPECT().GetRenderedDevice(gomock.Any(), org, v.deviceName, renderParams).
-		Return(nil, domain.StatusNoContent()).Times(2)
-	require.NoError(t, v.notifier.pollAndPublish(ctx))
-	require.False(t, receiver.PolicyRequired())
+	gomock.InOrder(
+		svc.EXPECT().GetRenderedDeviceWithFirmwarePolicyCheck(gomock.Any(), org, v.deviceName, renderParams).
+			Return(nil, false, domain.StatusNoContent()),
+		svc.EXPECT().GetRenderedDeviceWithFirmwarePolicyCheck(gomock.Any(), org, v.deviceName, renderParams).
+			Return(nil, true, domain.StatusNoContent()),
+	)
 	require.NoError(t, v.notifier.pollAndPublish(ctx))
 	require.False(t, receiver.PolicyRequired())
 
-	_, err = rw.ReadFileLimited(filepath.Join(dataDir, "firmware", "policy.json"), policy.MaxWireBytes)
-	require.Error(t, err)
+	view, err := policy.New(1, nil, nil)
+	require.NoError(t, err)
+	receiverManagement.EXPECT().GetFirmwarePolicy(gomock.Any(), v.deviceName, policy.Receipt{}).Return(&view, http.StatusOK, nil)
+	receiverManagement.EXPECT().AcknowledgeFirmwarePolicy(gomock.Any(), v.deviceName, gomock.Any()).Return(http.StatusNoContent, nil).AnyTimes()
+	require.NoError(t, v.notifier.pollAndPublish(ctx))
+	require.True(t, receiver.PolicyRequired())
+	// Once activated, the publisher stops checking stored intent on spec polls.
+	svc.EXPECT().GetRenderedDeviceWithFirmwarePolicyCheck(gomock.Any(), org, v.deviceName, renderParams).Return(nil, false, domain.StatusNoContent())
+	require.NoError(t, v.notifier.pollAndPublish(ctx))
+
+	path := filepath.Join(dataDir, "firmware", "policy.json")
+	require.Eventually(t, func() bool {
+		data, err := rw.ReadFileLimited(path, policy.MaxWireBytes)
+		if err != nil {
+			return false
+		}
+		retained, err := policy.ParseView(data)
+		return err == nil && retained.Revision == view.Revision && retained.Digest == view.Digest
+	}, 3*time.Second, 10*time.Millisecond)
+	require.Equal(t, "7", v.notifier.lastKnownVersion)
+	_, published, err := v.watcher.TryPop()
+	require.NoError(t, err)
+	require.False(t, published)
 }

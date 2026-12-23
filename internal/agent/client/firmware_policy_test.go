@@ -34,7 +34,7 @@ func TestManagementFirmwarePolicy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				require.Equal(t, "/devices/device/firmwarepolicy", r.URL.Path)
+				require.Equal(t, "/internal/devices/device/firmwarepolicy", r.URL.Path)
 				require.Equal(t, "1", r.URL.Query().Get("knownRevision"))
 				require.Equal(t, view.Digest, r.URL.Query().Get("knownDigest"))
 				w.Header().Set("Content-Type", "application/json")
