@@ -6,9 +6,8 @@ import (
 	"fmt"
 	"testing"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
-	"github.com/flightctl/flightctl/internal/domain"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	dependencyrefservice "github.com/flightctl/flightctl/internal/service/dependencyref"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
@@ -43,7 +42,7 @@ var (
 	suiteCtx      context.Context
 	redisHost     string
 	redisPort     uint
-	redisPassword domain.SecureString
+	redisPassword api.SecureString
 	redisCleanup  func()
 )
 
@@ -242,7 +241,7 @@ var _ = Describe("FleetRollout", func() {
 				err = httpItem.FromHttpConfigProviderSpec(*httpConfig)
 				Expect(err).ToNot(HaveOccurred())
 				status := api.TemplateVersionStatus{Config: &[]api.ConfigProviderSpec{gitItem, inlineItem, httpItem}}
-				err = testutil.CreateTestTemplateVersion(ctx, tvStore, orgId, fleetName, "1.0", &status)
+				err = testutil.CreateTestTemplateVersionDomain(ctx, tvStore, orgId, fleetName, "1.0", &status)
 				Expect(err).ToNot(HaveOccurred())
 
 				// Add devices to the fleet
@@ -313,7 +312,7 @@ var _ = Describe("FleetRollout", func() {
 				err = httpItem.FromHttpConfigProviderSpec(*httpConfig)
 				Expect(err).ToNot(HaveOccurred())
 				status := api.TemplateVersionStatus{Config: &[]api.ConfigProviderSpec{gitItem, inlineItem}}
-				err = testutil.CreateTestTemplateVersion(ctx, tvStore, orgId, fleetName, "1.0", &status)
+				err = testutil.CreateTestTemplateVersionDomain(ctx, tvStore, orgId, fleetName, "1.0", &status)
 				Expect(err).ToNot(HaveOccurred())
 
 				// Add a device to the fleet

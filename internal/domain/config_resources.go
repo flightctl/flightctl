@@ -76,6 +76,11 @@ func (resource PrivateConfigResource) Validate() []error {
 	return resource.validate(false)
 }
 
+// AsRegistryConfigResource returns the private registry union member.
+func (resource PrivateConfigResource) AsRegistryConfigResource() (RegistryConfigResource, error) {
+	return resource.AsPrivateRegistryConfigResource()
+}
+
 // ValidateInternal validates an internal rendered resource, including the
 // firmware consumer binding that is absent from the public schema.
 func (resource PrivateConfigResource) ValidateInternal() []error {

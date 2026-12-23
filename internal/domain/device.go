@@ -32,6 +32,9 @@ type DeviceLastSeen = v1beta1.DeviceLastSeen
 type DeviceOsStatus = v1beta1.DeviceOsStatus
 type DeviceDeltaApplyStatus = v1beta1.DeviceDeltaApplyStatus
 type DeviceSystemInfo = v1beta1.DeviceSystemInfo
+type DeviceDeltaApplyOutcomeType = v1beta1.DeviceDeltaApplyOutcomeType
+type DeviceGpu = v1beta1.DeviceGpu
+type DeviceKvm = v1beta1.DeviceKvm
 type CustomDeviceInfo = v1beta1.CustomDeviceInfo
 type DeviceCapabilities = v1beta1.DeviceCapabilities
 type DeviceEnrollmentHooksStatus = v1beta1.DeviceEnrollmentHooksStatus
@@ -44,6 +47,12 @@ type EnrollmentHookSnapshot = v1beta1.EnrollmentHookSnapshot
 type EnrollmentHookSnapshotAction = v1beta1.EnrollmentHookSnapshotAction
 
 const (
+	DeviceDeltaApplyOutcomeApplied     = v1beta1.DeviceDeltaApplyOutcomeApplied
+	DeviceDeltaApplyOutcomeFallback    = v1beta1.DeviceDeltaApplyOutcomeFallback
+	DeviceDeltaApplyOutcomeNotRequired = v1beta1.DeviceDeltaApplyOutcomeNotRequired
+	DeviceDeltaApplyOutcomeNotUsed     = v1beta1.DeviceDeltaApplyOutcomeNotUsed
+	DeviceDeltaApplyOutcomePartial     = v1beta1.DeviceDeltaApplyOutcomePartial
+
 	EnrollmentHookOutcomeStatusSucceeded = v1beta1.EnrollmentHookOutcomeStatusSucceeded
 	EnrollmentHookOutcomeStatusContinued = v1beta1.EnrollmentHookOutcomeStatusContinued
 	EnrollmentHookOutcomeStatusFailed    = v1beta1.EnrollmentHookOutcomeStatusFailed
@@ -82,6 +91,9 @@ const (
 	FirmwareAttemptPhaseSucceeded        = PrivateFirmwareAttemptPhaseSucceeded
 	FirmwareAttemptPhaseFailed           = PrivateFirmwareAttemptPhaseFailed
 	FirmwareAttemptPhaseCanceled         = PrivateFirmwareAttemptPhaseCanceled
+
+	FirmwareComponentTypeFirmware = PrivateFirmwareComponentTypeFirmware
+	FirmwareComponentStateActive  = PrivateFirmwareComponentStateActive
 )
 
 // ========== Operations ==========

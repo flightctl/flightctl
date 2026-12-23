@@ -9,10 +9,10 @@ import (
 	"time"
 
 	v1alpha1 "github.com/flightctl/flightctl/api/core/v1alpha1"
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/device/policy"
+	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	"github.com/flightctl/flightctl/internal/consts"
-	"github.com/flightctl/flightctl/internal/domain"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/healthchecker"
 	"github.com/flightctl/flightctl/internal/kvstore"
@@ -102,8 +102,8 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			devices, status := suite.Device.ListConnectivityChangedDevices(
 				suite.Ctx,
 				suite.OrgID,
-				domain.ListDevicesParams{Limit: lo.ToPtr(int32(100))},
-				time.Now().UTC().Add(-domain.DeviceDisconnectedTimeout),
+				api.ListDevicesParams{Limit: lo.ToPtr(int32(100))},
+				time.Now().UTC().Add(-api.DeviceDisconnectedTimeout),
 			)
 			Expect(status.Code).To(Equal(int32(200)))
 			Expect(devices.Items).To(BeEmpty())
@@ -122,12 +122,12 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 		})
 
 		createMapping := func(name string, key *string) uuid.UUID {
-			mapping := domain.LabelSyncMapping{
+			mapping := api.LabelSyncMapping{
 				ApiVersion: "flightctl.io/v1beta1",
 				Kind:       api.LabelSyncMappingKindLabelSyncMapping,
-				Metadata:   domain.ObjectMeta{Name: lo.ToPtr(name)},
-				Spec: domain.LabelSyncMappingSpec{
-					ResourceType: domain.LabelSyncMappingDevice,
+				Metadata:   api.ObjectMeta{Name: lo.ToPtr(name)},
+				Spec: api.LabelSyncMappingSpec{
+					ResourceType: api.LabelSyncMappingDevice,
 					Key:          key,
 					Expression:   "device.status.systemInfo.architecture",
 				},
@@ -156,7 +156,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			Expect(status.Code).To(Equal(int32(201)))
 		}
 
-		applyOwnedLabels := func(deviceName string, desired map[string]domain.DesiredDeviceLabel) {
+		applyOwnedLabels := func(deviceName string, desired map[string]api.DesiredDeviceLabel) {
 			snapshot, err := deviceStore.GetLabelSnapshot(suite.Ctx, suite.OrgID, deviceName)
 			Expect(err).NotTo(HaveOccurred())
 			_, err = deviceStore.ApplyLabels(suite.Ctx, suite.OrgID, deviceName, snapshot, desired, nil)
@@ -186,14 +186,14 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			mappingID := createMapping("owned-scalar", &key)
 			deviceName := "managed-write-protection"
 			createDevice(deviceName, map[string]string{key: "mapped-value", "manual": "preserved"})
-			applyOwnedLabels(deviceName, map[string]domain.DesiredDeviceLabel{
+			applyOwnedLabels(deviceName, map[string]api.DesiredDeviceLabel{
 				key:      {Value: "mapped-value", MappingID: &mappingID},
 				"manual": {Value: "preserved"},
 			})
 
 			current, status := suite.Device.GetDevice(suite.Ctx, suite.OrgID, deviceName)
 			Expect(status.Code).To(Equal(int32(200)))
-			Expect(lo.FromPtr(current.Metadata.Annotations)[domain.DeviceAnnotationManagedLabels]).To(Equal("[\"example.com/managed\"]"))
+			Expect(lo.FromPtr(current.Metadata.Annotations)[api.DeviceAnnotationManagedLabels]).To(Equal("[\"example.com/managed\"]"))
 			changed := lo.FromPtr(current.Metadata.Labels)
 			changed[key] = "forged"
 			current.Metadata.Labels = &changed
@@ -213,7 +213,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			labels := lo.FromPtr(current.Metadata.Labels)
 			labels["example.com/managed-extra"] = "writable"
 			annotations := lo.FromPtr(current.Metadata.Annotations)
-			annotations[domain.DeviceAnnotationManagedLabels] = "[\"forged\"]"
+			annotations[api.DeviceAnnotationManagedLabels] = "[\"forged\"]"
 			current.Metadata.Labels = &labels
 			current.Metadata.Annotations = &annotations
 			_, status = deviceservice.ReplaceDeviceFromUntrusted(suite.Ctx, suite.Device, suite.OrgID, deviceName, *current, nil, true, true)
@@ -221,7 +221,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 
 			current, status = suite.Device.GetDevice(suite.Ctx, suite.OrgID, deviceName)
 			Expect(status.Code).To(Equal(int32(200)))
-			Expect(lo.FromPtr(current.Metadata.Annotations)[domain.DeviceAnnotationManagedLabels]).To(Equal("[\"example.com/managed\"]"))
+			Expect(lo.FromPtr(current.Metadata.Annotations)[api.DeviceAnnotationManagedLabels]).To(Equal("[\"example.com/managed\"]"))
 			spoofedStatusLabels := map[string]string{key: "status-spoof"}
 			statusDevice := api.Device{
 				Metadata: api.ObjectMeta{Name: lo.ToPtr(deviceName), Labels: &spoofedStatusLabels},
@@ -243,7 +243,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			mappingID := createMapping("decommission-managed-label", &key)
 			deviceName := "decommission-managed-label-device"
 			createDevice(deviceName, map[string]string{key: "mapped-value", "manual": "preserved"})
-			applyOwnedLabels(deviceName, map[string]domain.DesiredDeviceLabel{
+			applyOwnedLabels(deviceName, map[string]api.DesiredDeviceLabel{
 				key:      {Value: "mapped-value", MappingID: &mappingID},
 				"manual": {Value: "preserved"},
 			})
@@ -253,7 +253,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			})
 			Expect(status.Code).To(Equal(int32(200)))
 			Expect(lo.FromPtr(result.Metadata.Labels)).To(BeEmpty())
-			Expect(lo.FromPtr(result.Metadata.Annotations)).NotTo(HaveKey(domain.DeviceAnnotationManagedLabels))
+			Expect(lo.FromPtr(result.Metadata.Annotations)).NotTo(HaveKey(api.DeviceAnnotationManagedLabels))
 
 			snapshot, err := deviceStore.GetLabelSnapshot(suite.Ctx, suite.OrgID, deviceName)
 			Expect(err).NotTo(HaveOccurred())
@@ -272,7 +272,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			}
 			for _, testCase := range cases {
 				createDevice(testCase.deviceName, map[string]string{"custominfo.flightctl.io/site": testCase.userValue, "manual": "preserved"})
-				applyOwnedLabels(testCase.deviceName, map[string]domain.DesiredDeviceLabel{
+				applyOwnedLabels(testCase.deviceName, map[string]api.DesiredDeviceLabel{
 					"custominfo.flightctl.io/site": {Value: testCase.mapValue, MappingID: &mappingID},
 					"manual":                       {Value: "preserved"},
 				})
@@ -288,7 +288,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(deleted).To(BeTrue())
 			for _, deviceName := range []string{"different-value-takeover", "same-value-takeover"} {
-				applyOwnedLabels(deviceName, map[string]domain.DesiredDeviceLabel{
+				applyOwnedLabels(deviceName, map[string]api.DesiredDeviceLabel{
 					"manual": {Value: "preserved"},
 				})
 				device, status := suite.Device.GetDevice(suite.Ctx, suite.OrgID, deviceName)
@@ -1471,7 +1471,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 
 			// Call GetRenderedDevice as agent with KnownRenderedVersion="5" (unchanged; would normally get 204)
 			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
-			params := domain.GetRenderedDeviceParams{KnownRenderedVersion: &deviceReportedVer}
+			params := api.GetRenderedDeviceParams{KnownRenderedVersion: &deviceReportedVer}
 			result, status := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, params)
 
 			// Should return 200 with full device (not 204), and device should be ConflictPaused
@@ -1516,7 +1516,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
-			params := domain.GetRenderedDeviceParams{KnownRenderedVersion: &knownVersion}
+			params := api.GetRenderedDeviceParams{KnownRenderedVersion: &knownVersion}
 			result, status := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, params)
 
 			// ProcessAwaitingReconnect runs: device version 1 <= service version 1 -> Online.
@@ -1588,8 +1588,8 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 					},
 				}
 				annotations := util.EnsureMap(lo.FromPtr(m.Device.Metadata.Annotations))
-				annotations[domain.DeviceAnnotationTemplateVersion] = "v2"
-				annotations[domain.DeviceAnnotationFleetRolloutRenderHold] = "v2"
+				annotations[api.DeviceAnnotationTemplateVersion] = "v2"
+				annotations[api.DeviceAnnotationFleetRolloutRenderHold] = "v2"
 				m.Device.Metadata.Annotations = &annotations
 				return nil
 			})
@@ -1602,14 +1602,14 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			Expect(*staged.Spec.Systemd.MatchPatterns).To(Equal([]string{"new.service"}))
 
 			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
-			pending, pendingStatus := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, domain.GetRenderedDeviceParams{})
+			pending, pendingStatus := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, api.GetRenderedDeviceParams{})
 			Expect(pendingStatus.Code).To(Equal(int32(204)))
 			Expect(pending).To(BeNil(), "the endpoint must withhold the staged systemd and schedule fields")
 
 			// A successful render represents the selector granting this device a slot.
 			status := suite.Device.UpdateRenderedDevice(suite.Ctx, suite.OrgID, deviceName, "", "", "", "new-hash", "", nil, true, nil)
 			Expect(status.Code).To(Equal(int32(200)))
-			selected, selectedStatus := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, domain.GetRenderedDeviceParams{})
+			selected, selectedStatus := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, api.GetRenderedDeviceParams{})
 			Expect(selectedStatus.Code).To(Equal(int32(200)))
 			Expect(*selected.Spec.Systemd.MatchPatterns).To(Equal([]string{"new.service"}))
 			Expect(selected.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows).ToNot(BeNil())
@@ -1671,7 +1671,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			Expect(blockedStatus.Code).To(Equal(int32(409)))
 
 			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
-			pending, pendingStatus := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, domain.GetRenderedDeviceParams{})
+			pending, pendingStatus := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, api.GetRenderedDeviceParams{})
 			Expect(pendingStatus.Code).To(Equal(int32(204)))
 			Expect(pending).To(BeNil(), "the endpoint must withhold staged systemd and schedule fields")
 		})
@@ -1729,7 +1729,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			Expect(testKvStore.Delete(suite.Ctx, renderedKey)).To(Succeed())
 
 			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
-			params := domain.GetRenderedDeviceParams{KnownRenderedVersion: lo.ToPtr(knownVersion)}
+			params := api.GetRenderedDeviceParams{KnownRenderedVersion: lo.ToPtr(knownVersion)}
 
 			// The missing key is reported as a new version, so the first poll returns the device.
 			result, status := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, params)
@@ -2341,7 +2341,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 				Metadata: api.ObjectMeta{Name: lo.ToPtr(name)}, Status: &report,
 			}, false)
 			Expect(status.Code).To(Equal(int32(200)), status.Message)
-			publish := func(collection string, force bool) domain.Status {
+			publish := func(collection string, force bool) api.Status {
 				return suite.Device.UpdateRenderedDevice(suite.Ctx, suite.OrgID, name, "[]", "[]", collection, "stable-hash", "os-image", nil, force, nil)
 			}
 			Expect(publish("", false).Code).To(Equal(int32(200)))
@@ -2354,7 +2354,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			Expect(string(data)).To(MatchJSON(payload))
 			healthchecker.HealthChecks.Initialize(suite.Ctx, suite.Device, suite.Log)
 			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, name)
-			delivered, status := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, name, domain.GetRenderedDeviceParams{})
+			delivered, status := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, name, api.GetRenderedDeviceParams{})
 			Expect(status.Code).To(Equal(int32(200)))
 			deliveredJSON, err := json.Marshal(delivered.Spec.ConfigResources)
 			Expect(err).ToNot(HaveOccurred())
@@ -2368,14 +2368,14 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(authored.Spec.ConfigResources).To(BeNil())
 			Expect(lo.FromPtr(authored.Metadata.Generation)).To(Equal(int64(1)))
-			Expect(suite.DeviceStore.UpdateAnnotations(suite.Ctx, suite.OrgID, name, map[string]string{domain.DeviceAnnotationRenderedVersion: "invalid"}, nil)).To(Succeed())
+			Expect(suite.DeviceStore.UpdateAnnotations(suite.Ctx, suite.OrgID, name, map[string]string{api.DeviceAnnotationRenderedVersion: "invalid"}, nil)).To(Succeed())
 			Expect(publish("", true).Code).ToNot(Equal(int32(200)))
 			failed, err := suite.DeviceStore.GetRendered(suite.Ctx, suite.OrgID, name, nil, "")
 			Expect(err).ToNot(HaveOccurred())
 			data, err = json.Marshal(failed.Spec.ConfigResources)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(string(data)).To(MatchJSON(payload))
-			Expect(suite.DeviceStore.UpdateAnnotations(suite.Ctx, suite.OrgID, name, map[string]string{domain.DeviceAnnotationRenderedVersion: "2"}, nil)).To(Succeed())
+			Expect(suite.DeviceStore.UpdateAnnotations(suite.Ctx, suite.OrgID, name, map[string]string{api.DeviceAnnotationRenderedVersion: "2"}, nil)).To(Succeed())
 			Expect(publish("", true).Code).To(Equal(int32(200)))
 			Expect(publish("[]", false).Code).To(Equal(int32(200)))
 			cleared, err := suite.DeviceStore.GetRendered(suite.Ctx, suite.OrgID, name, nil, "")
@@ -2386,7 +2386,7 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			forced, err := suite.DeviceStore.GetRendered(suite.Ctx, suite.OrgID, name, nil, "")
 			Expect(err).ToNot(HaveOccurred())
 			Expect(forced.Version()).To(Equal("4"))
-			fingerprints := []domain.DependencySyncConfigRefStatus{{ConfigProviderName: "registry", Fingerprint: lo.ToPtr("updated")}}
+			fingerprints := []api.DependencySyncConfigRefStatus{{ConfigProviderName: "registry", Fingerprint: lo.ToPtr("updated")}}
 			status = suite.Device.UpdateRenderedDevice(suite.Ctx, suite.OrgID, name, "[]", "[]", payload, "stable-hash", "os-image", fingerprints, false, nil)
 			Expect(status.Code).To(Equal(int32(200)))
 			dependencyUpdated, err := suite.DeviceStore.GetRendered(suite.Ctx, suite.OrgID, name, nil, "")
@@ -2415,9 +2415,9 @@ var _ = Describe("Device Application Status Events Integration Tests", func() {
 			updated, err := suite.DeviceStore.Get(suite.Ctx, suite.OrgID, deviceName)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(updated.Version()).To(Equal("1"))
-			specValid := domain.FindStatusCondition(updated.Status.Conditions, domain.ConditionTypeDeviceSpecValid)
+			specValid := api.FindStatusCondition(updated.Status.Conditions, api.ConditionTypeDeviceSpecValid)
 			Expect(specValid).ToNot(BeNil())
-			Expect(specValid.Status).To(Equal(domain.ConditionStatusTrue))
+			Expect(specValid.Status).To(Equal(api.ConditionStatusTrue))
 
 			// First render of a fresh device: SpecValid goes from absent to True, which
 			// EmitSpecValidEvents reports as a DeviceSpecValidEvent.
@@ -2761,7 +2761,7 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
-			params := domain.GetRenderedDeviceParams{KnownRenderedVersion: lo.ToPtr(knownVersion)}
+			params := api.GetRenderedDeviceParams{KnownRenderedVersion: lo.ToPtr(knownVersion)}
 			result, status := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, params)
 
 			// Even though the spec version hasn't changed, the console-pending flag causes a 200.
@@ -2794,7 +2794,7 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
-			params := domain.GetRenderedDeviceParams{KnownRenderedVersion: lo.ToPtr(knownVersion)}
+			params := api.GetRenderedDeviceParams{KnownRenderedVersion: lo.ToPtr(knownVersion)}
 
 			// First call wakes up and clears the flag.
 			result, status := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, params)
@@ -2839,7 +2839,7 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
-			params := domain.GetRenderedDeviceParams{KnownRenderedVersion: lo.ToPtr(knownVersion)}
+			params := api.GetRenderedDeviceParams{KnownRenderedVersion: lo.ToPtr(knownVersion)}
 			result, status := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, params)
 			Expect(status.Code).To(Equal(int32(200)))
 			Expect(result).ToNot(BeNil())
@@ -2904,7 +2904,7 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 				}
 				annotations := util.EnsureMap(lo.FromPtr(m.Device.Metadata.Annotations))
 				annotations[api.DeviceAnnotationTemplateVersion] = "v2"
-				annotations[domain.DeviceAnnotationFleetRolloutRenderHold] = "v2"
+				annotations[api.DeviceAnnotationFleetRolloutRenderHold] = "v2"
 				m.Device.Metadata.Annotations = &annotations
 				return nil
 			})
@@ -2922,7 +2922,7 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
-			params := domain.GetRenderedDeviceParams{KnownRenderedVersion: lo.ToPtr(knownVersion)}
+			params := api.GetRenderedDeviceParams{KnownRenderedVersion: lo.ToPtr(knownVersion)}
 			result, status := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, params)
 			// Keep this response at 200 so an older agent can consume the console
 			// notification. Newer agents route the marked response to their
@@ -2944,7 +2944,8 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 			// spec watcher. The real policy manager must therefore retain the
 			// admitted maintenance schedule while the console state is consumed.
 			legacyPolicyManager := policy.NewManager(pkglog.NewPrefixLogger("legacy-agent"))
-			Expect(legacyPolicyManager.Sync(suite.Ctx, result.Spec)).To(Succeed())
+			publicResult := convertv1beta1.NewConverter().Device().FromDomain(result)
+			Expect(legacyPolicyManager.Sync(suite.Ctx, publicResult.Spec)).To(Succeed())
 			Expect(legacyPolicyManager.IsReady(suite.Ctx, policy.Update)).To(BeFalse())
 
 			flagVal, err := testKvStore.Get(suite.Ctx, consolePendingKey)
@@ -2953,10 +2954,10 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 			deviceAfter, devStatus := suite.Device.GetDevice(suite.Ctx, suite.OrgID, deviceName)
 			Expect(devStatus.Code).To(Equal(int32(200)))
 			Expect((*deviceAfter.Metadata.Annotations)[api.DeviceAnnotationRenderedVersion]).To(Equal(knownVersion))
-			Expect((*deviceAfter.Metadata.Annotations)[domain.DeviceAnnotationRenderedTemplateVersion]).To(Equal("v1"))
+			Expect((*deviceAfter.Metadata.Annotations)[api.DeviceAnnotationRenderedTemplateVersion]).To(Equal("v1"))
 
 			// The one-shot console response does not become a regular spec response.
-			next, nextStatus := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, domain.GetRenderedDeviceParams{})
+			next, nextStatus := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, api.GetRenderedDeviceParams{})
 			Expect(nextStatus.Code).To(Equal(int32(204)))
 			Expect(next).To(BeNil())
 		})
@@ -2982,7 +2983,7 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 
 			agentCtx := context.WithValue(suite.Ctx, consts.AgentCtxKey, deviceName)
 			// No KnownRenderedVersion → fresh connect path.
-			params := domain.GetRenderedDeviceParams{}
+			params := api.GetRenderedDeviceParams{}
 			result, status := suite.Device.GetRenderedDevice(agentCtx, suite.OrgID, deviceName, params)
 
 			Expect(status.Code).To(Equal(int32(200)))
@@ -3038,31 +3039,31 @@ var _ = Describe("Device LastSeen Integration Tests", func() {
 	})
 })
 
-func setDeviceRendered(ctx context.Context, s devicestore.Store, orgId uuid.UUID, name, renderedConfig, renderedApplications, specHash, osImage string, configFingerprints []domain.DependencySyncConfigRefStatus, forceUpdate bool) (string, error) {
+func setDeviceRendered(ctx context.Context, s devicestore.Store, orgId uuid.UUID, name, renderedConfig, renderedApplications, specHash, osImage string, configFingerprints []api.DependencySyncConfigRefStatus, forceUpdate bool) (string, error) {
 	var version string
 	_, _, _, err := s.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
 		if err := m.RequireExisting(); err != nil {
 			return err
 		}
 		ann := util.EnsureMap(lo.FromPtr(m.Device.Metadata.Annotations))
-		var status *domain.DeviceStatus
+		var status *api.DeviceStatus
 		if m.Device.Status != nil {
 			status = m.Device.Status
 		}
-		next, err := domain.GetNextDeviceRenderedVersion(ann, status)
+		next, err := api.GetNextDeviceRenderedVersion(ann, status)
 		if err != nil {
 			return err
 		}
-		if lo.HasKey(ann, domain.DeviceAnnotationRenderedSpecHash) && ann[domain.DeviceAnnotationRenderedSpecHash] == specHash && len(configFingerprints) == 0 && !forceUpdate {
+		if lo.HasKey(ann, api.DeviceAnnotationRenderedSpecHash) && ann[api.DeviceAnnotationRenderedSpecHash] == specHash && len(configFingerprints) == 0 && !forceUpdate {
 			return store.ErrMutateSkipWrite
 		}
-		ann[domain.DeviceAnnotationRenderedVersion] = next
-		ann[domain.DeviceAnnotationRenderedSpecHash] = specHash
-		if lo.HasKey(ann, domain.DeviceAnnotationTemplateVersion) {
-			ann[domain.DeviceAnnotationRenderedTemplateVersion] = ann[domain.DeviceAnnotationTemplateVersion]
+		ann[api.DeviceAnnotationRenderedVersion] = next
+		ann[api.DeviceAnnotationRenderedSpecHash] = specHash
+		if lo.HasKey(ann, api.DeviceAnnotationTemplateVersion) {
+			ann[api.DeviceAnnotationRenderedTemplateVersion] = ann[api.DeviceAnnotationTemplateVersion]
 		}
 		m.Device.Metadata.Annotations = &ann
-		var renderedUpdatePolicy *domain.DeviceUpdatePolicySpec
+		var renderedUpdatePolicy *api.DeviceUpdatePolicySpec
 		if m.Device.Spec != nil {
 			renderedUpdatePolicy, err = store.CloneJSON(m.Device.Spec.UpdatePolicy)
 			if err != nil {
@@ -3081,7 +3082,7 @@ func setDeviceRendered(ctx context.Context, s devicestore.Store, orgId uuid.UUID
 	return version, err
 }
 
-func setDeviceStatus(ctx context.Context, s devicestore.Store, orgId uuid.UUID, device *domain.Device, previous *domain.Device) (*domain.Device, error) {
+func setDeviceStatus(ctx context.Context, s devicestore.Store, orgId uuid.UUID, device *api.Device, previous *api.Device) (*api.Device, error) {
 	updated, _, err := s.UpdateStatus(ctx, orgId, device, previous)
 	return updated, err
 }

@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
 	cacfg "github.com/flightctl/flightctl/internal/config/ca"
 	"github.com/flightctl/flightctl/internal/consts"
 	icrypto "github.com/flightctl/flightctl/internal/crypto"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/identity"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/rendered"
@@ -174,7 +174,7 @@ var _ = Describe("Enrollment VM launcher image selection", func() {
 		appSpec := api.ApplicationProviderSpec{}
 		Expect(appSpec.FromVmApplication(vmApp)).To(Succeed())
 		tvStatus := api.TemplateVersionStatus{Applications: &[]api.ApplicationProviderSpec{appSpec}}
-		Expect(testutil.CreateTestTemplateVersion(ctx, tvStore, orgId, "vm-launcher-fleet", "1.0.0", &tvStatus)).To(Succeed())
+		Expect(testutil.CreateTestTemplateVersionDomain(ctx, tvStore, orgId, "vm-launcher-fleet", "1.0.0", &tvStatus)).To(Succeed())
 	})
 
 	AfterEach(func() {

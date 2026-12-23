@@ -8,8 +8,8 @@ import (
 	"strings"
 	"sync"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
 	updaterstore "github.com/flightctl/flightctl/internal/store/updatercatalog"
