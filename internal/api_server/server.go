@@ -309,7 +309,8 @@ func (s *Server) Run(ctx context.Context) error {
 	eventSvc := eventservice.WrapWithTracing(
 		eventservice.NewServiceHandler(eventStore, eventsSvc))
 	organizationSvc := organizationservice.WrapWithTracing(
-		organizationservice.NewServiceHandler(organizationStore))
+		organizationservice.NewServiceHandler(organizationStore,
+			organizationservice.WithOrganizationCreatedPublisher(worker_client.NewOrganizationCreatedPublisher(s.queuesProvider), s.log)))
 	authProviderSvc := authproviderservice.WrapWithTracing(
 		authproviderservice.NewServiceHandler(authProviderStore, eventsSvc, s.log))
 	vulnerabilityFindingSvc := vulnerabilityfindingservice.WrapWithTracing(

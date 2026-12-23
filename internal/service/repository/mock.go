@@ -71,6 +71,20 @@ func (mr *MockServiceMockRecorder) CheckRepositoryOciTag(ctx, orgId, repositoryN
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CheckRepositoryOciTag", reflect.TypeOf((*MockService)(nil).CheckRepositoryOciTag), ctx, orgId, repositoryName, imageName, tag)
 }
 
+// CreateInstallationRegistrySeed mocks base method.
+func (m *MockService) CreateInstallationRegistrySeed(ctx context.Context, orgID uuid.UUID, registry string, auth domain.DockerAuth) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CreateInstallationRegistrySeed", ctx, orgID, registry, auth)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// CreateInstallationRegistrySeed indicates an expected call of CreateInstallationRegistrySeed.
+func (mr *MockServiceMockRecorder) CreateInstallationRegistrySeed(ctx, orgID, registry, auth any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CreateInstallationRegistrySeed", reflect.TypeOf((*MockService)(nil).CreateInstallationRegistrySeed), ctx, orgID, registry, auth)
+}
+
 // CreateRepository mocks base method.
 func (m *MockService) CreateRepository(ctx context.Context, orgId uuid.UUID, repo domain.Repository) (*domain.Repository, domain.Status) {
 	m.ctrl.T.Helper()

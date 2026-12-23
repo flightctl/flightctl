@@ -29,7 +29,7 @@ func TestResolveStartupDisabled(t *testing.T) {
 		{SecretRef: &config.RegistrySeedSecretRef{Namespace: "install", Name: "pull-secret", Key: "auth"}},
 		{AuthFile: &missing},
 	} {
-		got := registryseed.ResolveStartup(t.Context(), config.RegistrySeedConfig{Source: source}, unexpectedClient(t), log)
+		got := registryseed.Resolve(t.Context(), config.RegistrySeedConfig{Source: source}, unexpectedClient(t), log)
 		require.Nil(t, got)
 	}
 	require.Empty(t, hook.AllEntries())
@@ -65,7 +65,7 @@ func TestResolveStartupAuthFile(t *testing.T) {
 			require.NoError(t, os.WriteFile(path, []byte(tt.data), 0600))
 			log, hook := logtest.NewNullLogger()
 			seed := config.RegistrySeedConfig{Enabled: true, Source: config.RegistrySeedSource{AuthFile: &path}}
-			got := registryseed.ResolveStartup(t.Context(), seed, unexpectedClient(t), log)
+			got := registryseed.Resolve(t.Context(), seed, unexpectedClient(t), log)
 			if tt.want == nil {
 				require.Empty(t, got)
 				requireSanitizedWarning(t, hook)
@@ -80,7 +80,7 @@ func TestResolveStartupAuthFile(t *testing.T) {
 	for _, path := range []string{dir, filepath.Join(dir, "missing.json")} {
 		log, hook := logtest.NewNullLogger()
 		seed := config.RegistrySeedConfig{Enabled: true, Source: config.RegistrySeedSource{AuthFile: &path}}
-		require.Nil(t, registryseed.ResolveStartup(t.Context(), seed, unexpectedClient(t), log))
+		require.Nil(t, registryseed.Resolve(t.Context(), seed, unexpectedClient(t), log))
 		requireSanitizedWarning(t, hook)
 	}
 }
@@ -131,7 +131,7 @@ func TestResolveStartupSecret(t *testing.T) {
 					return &corev1.Secret{Data: tt.data}, nil
 				})
 			}
-			got := registryseed.ResolveStartup(ctx, seed, func() (k8sclient.K8SClient, error) {
+			got := registryseed.Resolve(ctx, seed, func() (k8sclient.K8SClient, error) {
 				return client, tt.clientErr
 			}, log)
 			if tt.want == nil {
@@ -181,7 +181,7 @@ func TestResolveStartupRegistryAllowlist(t *testing.T) {
 			seed := config.RegistrySeedConfig{Enabled: true, Registries: tt.registries, Source: config.RegistrySeedSource{
 				SecretRef: &config.RegistrySeedSecretRef{Namespace: "install", Name: "pull-secret", Key: "auth"},
 			}}
-			got := registryseed.ResolveStartup(t.Context(), seed, func() (k8sclient.K8SClient, error) { return client, nil }, log)
+			got := registryseed.Resolve(t.Context(), seed, func() (k8sclient.K8SClient, error) { return client, nil }, log)
 			want := make(map[string]v1beta1.DockerAuth, len(tt.wantUsers))
 			for registry, user := range tt.wantUsers {
 				want[registry] = v1beta1.DockerAuth{AuthType: v1beta1.Docker, Username: user, Password: sentinel}
