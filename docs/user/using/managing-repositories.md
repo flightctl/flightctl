@@ -46,7 +46,7 @@ If a repository shows as inaccessible, verify:
 
 ## OCI Repositories
 
-OCI (Open Container Initiative) repositories are used to reference container image registries in Flight Control. They are required for [ImageBuild](managing-image-builds.md#imagebuild-resource) and [ImageExport](managing-image-builds.md#imageexport-resource) resources, which need to pull source images and push built/exported images to registries.
+OCI (Open Container Initiative) repositories are used to reference container image registries in Flight Control. They are required for [ImageBuild](managing-image-builds.md#imagebuild-resource) and [ImageExport](managing-image-builds.md#imageexport-resource) resources, which need to pull source images and push built/exported images to registries. They can also deliver registry authentication, CA trust, and transport settings to devices for application, OS, and delta pulls.
 
 ### OCI Repository Specification
 
@@ -85,6 +85,10 @@ spec:
   * `Read`: Read-only access (pull images only)
   * `ReadWrite`: Read and write access (pull and push images)
   * Default: `Read`
+* `devicePullAccess`: Deliver this Repository's credentials, CA trust, and transport settings to devices that need the registry. This does not change the permissions of the configured credential or the service-side use of the Repository.
+  * `true`: Allow device delivery.
+  * `false` or omitted: Disable device delivery. This is the default for both `Read` and `ReadWrite` Repositories.
+  * See [Delivering registry configuration to devices](delivering-registry-configuration.md).
 * `ociAuth`: Authentication credentials for private registries
   * `authType`: Authentication type (currently only `docker` is supported)
   * `username`: Registry username
@@ -145,6 +149,28 @@ flightctl apply -f repository-oci-private.yaml
 
 > [!WARNING]
 > Store repository credentials securely. Consider using secrets management systems or environment variables when providing credentials via the API.
+
+### Delivering registry configuration to devices
+
+Set `devicePullAccess: true` to let a Repository supply authentication, CA trust, and transport settings to devices. This is an organization-wide setting: every device with a matching pull need can receive the settings.
+
+```yaml
+apiVersion: flightctl.io/v1beta1
+kind: Repository
+metadata:
+  name: private-registry
+spec:
+  type: oci
+  registry: registry.example.com
+  accessMode: Read
+  devicePullAccess: true
+  ociAuth:
+    authType: docker
+    username: <registry_username>
+    password: <registry_token>
+```
+
+For selection rules, generated files, authored overrides, rotation, and troubleshooting, see [Delivering registry configuration to devices](delivering-registry-configuration.md). For installation credential seeding, see [Configuring installation registry credential seeding](../installing/configuring-registry-credential-seeding.md).
 
 ### Configuring a delta storage target
 

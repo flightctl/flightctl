@@ -438,6 +438,8 @@ add-ons
 10-second
 ModelCar
 READMEs
+Preconfigured
+preconfigured
  - docs/user/installing/configuring-imagebuilder.md
  RLIMIT
  NOFILE

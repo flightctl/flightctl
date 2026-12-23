@@ -90,6 +90,8 @@ The `device.status.updated.status` field can have the following values:
 
 A device with `AgentCompatible=False` reports `OutOfDate` regardless of the other rules in this table. The condition identifies which capabilities the agent lacks. Flight Control retains the last successfully rendered version and excludes the blocked device from rollout busy and batch completion counts.
 
+Adding, updating, or removing rendered registry configuration requires an agent that reports `status.systemInfo.configResourcesSupported: true`. If the device needs to generate or remove registry configuration but the agent lacks support, Flight Control sets `AgentCompatible=False` with reason `UnsupportedCapabilities` and retains the last successfully rendered version. Upgrade the agent to apply the configuration. While the device is held, no rendered changes are delivered, including authored-file changes. Devices with no registry configuration to publish or remove are not held. For an unsupported agent, decommissioning revisions are still delivered with registry resources removed. See [Delivering registry configuration to devices](../using/delivering-registry-configuration.md#agent-capability-requirements).
+
 <sup>1</sup> For the detailed definitions derived from the device specs and statuses, see [Helper Definitions](#helper-definitions).
 
 The `device.status.conditions.Updating.Reason` field contains the current state of the update in progress and can take the following values:

@@ -63,6 +63,8 @@ For a production environment, set the base domain (`global.baseDomain`) to your 
 
 For OS and application delta generation, configure a writable OCI target through either the deployment's `deltaGeneration.defaultRepository` or a runtime OCI Repository with `deltaStorageTarget: true`. An organization's Repository takes precedence over the deployment default. See [Delta generation configuration](installing-service-on-linux-configuration.md#delta-generation-configuration) for both options and credentials. Ensure the delta registry is reachable from both the control plane and the device agent; see [Delta storage target access requirements](../using/managing-repositories.md#configuring-a-delta-storage-target).
 
+For VM applications that use `registry.redhat.io`, you can seed the installation registry credential into each organization. See [Configuring installation registry credential seeding](configuring-registry-credential-seeding.md).
+
 You can then start the Flight Control services by running
 
 ```bash

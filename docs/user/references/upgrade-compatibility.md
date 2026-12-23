@@ -31,6 +31,10 @@ Detailed upgrade procedures will be documented here once upgrade paths are avail
 
 ### Release 1.5
 
+#### Registry configuration delivery
+
+Automatic delivery of registry authentication, CA trust, and transport settings requires Flight Control agent 1.5 or later. Agents report support through `status.systemInfo.configResourcesSupported`. Renders that require registry configuration are held with `AgentCompatible=False` until the agent is upgraded. Existing manually configured authentication files continue to work. See [Delivering registry configuration to devices](../using/delivering-registry-configuration.md).
+
 #### Update schedule Go model fields
 
 The generated `v1beta1.UpdateSchedule` Go model keeps the optional recurring

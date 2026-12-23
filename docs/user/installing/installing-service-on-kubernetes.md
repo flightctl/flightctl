@@ -64,6 +64,22 @@ The delta worker runs `oci-delta`, which must run as root with the `SYS_ADMIN` c
 
 You can also configure generation concurrency, job timeouts, and update wait defaults through Helm values. See [Delta generation configuration](installing-service-on-linux-configuration.md#delta-generation-configuration) for the shared `deltaGeneration` keys used by both Helm and Podman deployments.
 
+### Configuring installation registry credential seeding
+
+The worker can seed allowlisted registry credentials from the installation pull credential into each organization. Seed management is disabled by default.
+
+On OpenShift, enabling seeding with an empty source uses the `openshift-config/pull-secret` Secret and the `.dockerconfigjson` key:
+
+```yaml
+registryCredentials:
+  seed:
+    enabled: true
+```
+
+On other Kubernetes distributions, set `registryCredentials.seed.source.secretRef` or `source.authFile`. You can also replace the default registry list with `registryCredentials.seed.registries`.
+
+For source configuration, worker behavior, rotation, and removal procedures, see [Configuring installation registry credential seeding](configuring-registry-credential-seeding.md).
+
 ### Binding to pre-provisioned PersistentVolumes
 
 Use this section if your cluster does not support dynamic volume provisioning, or if the database or Alertmanager storage must use a specific, pre-provisioned `PersistentVolume` instead of one selected automatically by a `StorageClass`. This applies to Flight Control installations on Kubernetes, OpenShift, and MicroShift.
