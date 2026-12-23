@@ -231,26 +231,25 @@ func unmanagedDeviceOutOfDateMessage(device *domain.Device) string {
 }
 
 func updateServerSideApplicationStatus(device *domain.Device) bool {
-	lastApplicationSummaryStatus := device.Status.ApplicationsSummary.Status
-	if device.IsDisconnected(domain.DeviceDisconnectedTimeout) {
-		device.Status.ApplicationsSummary.Status = domain.ApplicationsSummaryStatusUnknown
-		device.Status.ApplicationsSummary.Info = lo.ToPtr(fmt.Sprintf("Device is disconnected (last seen more than %s).", humanize.Time(time.Now().Add(-domain.DeviceDisconnectedTimeout))))
-		return device.Status.ApplicationsSummary.Status != lastApplicationSummaryStatus
-	}
-	if device.IsRebooting() && len(device.Status.Applications) > 0 {
-		device.Status.ApplicationsSummary.Status = domain.ApplicationsSummaryStatusDegraded
-		device.Status.ApplicationsSummary.Info = lo.ToPtr(common.DeviceStatusInfoRebooting)
-		return device.Status.ApplicationsSummary.Status != lastApplicationSummaryStatus
-	}
-	if len(device.Status.Applications) == 0 {
-		device.Status.ApplicationsSummary.Status = domain.ApplicationsSummaryStatusNoApplications
-		device.Status.ApplicationsSummary.Info = lo.ToPtr(common.ApplicationStatusInfoUndefined)
-		return device.Status.ApplicationsSummary.Status != lastApplicationSummaryStatus
-	}
-	if device.Status.ApplicationsSummary.Status == domain.ApplicationsSummaryStatusHealthy &&
-		device.Status.ApplicationsSummary.Info == nil {
-		device.Status.ApplicationsSummary.Info = lo.ToPtr(common.ApplicationStatusInfoHealthy)
-	}
+	return common.UpdateServerSideApplicationStatus(device)
+}
 
-	return device.Status.ApplicationsSummary.Status != lastApplicationSummaryStatus
+// preserveApplicationSummaryStash captures the service-owned application
+// summary stash and returns a function that restores it. When preserve is
+// false it returns a no-op, letting agent writes supersede the stash. If no
+// stash existed before the write, the restore keeps a stash created by the
+// status computation.
+func preserveApplicationSummaryStash(device *domain.Device, preserve bool) func() {
+	if !preserve || device.Status == nil {
+		return func() {}
+	}
+	summary := device.Status.LastReportedApplicationsSummary
+	version := device.Status.LastReportedApplicationsSummaryVersion
+	return func() {
+		if summary == nil {
+			return
+		}
+		device.Status.LastReportedApplicationsSummary = summary
+		device.Status.LastReportedApplicationsSummaryVersion = version
+	}
 }

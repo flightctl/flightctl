@@ -32,7 +32,25 @@ const (
 	DiskIsCritical                    = "Disk utilization has reached a critical level."
 	DiskIsWarning                     = "Disk utilization has reached a warning level."
 	DiskIsNormal                      = "Disk utilization has returned to normal."
+
+	// deviceDisconnectedInfoPrefix is the stable prefix of the service-owned
+	// disconnect message. It lets the reconnect path recognize the synthetic
+	// summary the service wrote while the device was offline.
+	deviceDisconnectedInfoPrefix = "Device is disconnected (last seen more than "
 )
+
+func deviceDisconnectedInfo() *string {
+	return lo.ToPtr(fmt.Sprintf("%s%s).", deviceDisconnectedInfoPrefix, humanize.Time(time.Now().Add(-domain.DeviceDisconnectedTimeout))))
+}
+
+func isDeviceDisconnectedSummary(summary domain.DeviceApplicationsSummaryStatus) bool {
+	return summary.Status == domain.ApplicationsSummaryStatusUnknown &&
+		summary.Info != nil && strings.HasPrefix(*summary.Info, deviceDisconnectedInfoPrefix)
+}
+
+func agentStatusVersionsEqual(a, b *int64) bool {
+	return lo.FromPtr(a) == lo.FromPtr(b)
+}
 
 type DeviceSuccessEvent func(ctx context.Context, created bool, resourceKind domain.ResourceKind, resourceName string, updateDetails *domain.ResourceUpdatedDetailsUpdatedFields, log logrus.FieldLogger) *domain.Event
 type DeviceFailureEvent func(ctx context.Context, created bool, resourceKind domain.ResourceKind, resourceName string, status domain.Status) *domain.Event
@@ -77,7 +95,7 @@ func UpdateServiceSideStatus(ctx context.Context, orgId uuid.UUID, device *domai
 
 	deviceStatusChanged := updateServerSideDeviceStatus(device)
 	updatedStatusChanged := updateServerSideDeviceUpdatedStatus(device, ctx, fleetStore, log, orgId)
-	applicationStatusChanged := updateServerSideApplicationStatus(device)
+	applicationStatusChanged := UpdateServerSideApplicationStatus(device)
 	lifecycleStatusChanged := updateServerSideLifecycleStatus(device)
 
 	return deviceStatusChanged || updatedStatusChanged || applicationStatusChanged || lifecycleStatusChanged
@@ -133,7 +151,7 @@ func updateServerSideDeviceStatus(device *domain.Device) bool {
 	// Standard status checks follow normal priority order
 	if device.IsDisconnected(domain.DeviceDisconnectedTimeout) {
 		device.Status.Summary.Status = domain.DeviceSummaryStatusUnknown
-		device.Status.Summary.Info = lo.ToPtr(fmt.Sprintf("Device is disconnected (last seen more than %s).", humanize.Time(time.Now().Add(-domain.DeviceDisconnectedTimeout))))
+		device.Status.Summary.Info = deviceDisconnectedInfo()
 		return device.Status.Summary.Status != lastDeviceStatus
 	}
 	if device.IsRebooting() {
@@ -208,7 +226,7 @@ func updateServerSideDeviceUpdatedStatus(device *domain.Device, ctx context.Cont
 	}
 	if device.IsDisconnected(domain.DeviceDisconnectedTimeout) && device.Status != nil && device.Status.LastSeen != nil && !device.Status.LastSeen.IsZero() {
 		device.Status.Updated.Status = domain.DeviceUpdatedStatusUnknown
-		device.Status.Updated.Info = lo.ToPtr(fmt.Sprintf("Device is disconnected (last seen more than %s).", humanize.Time(time.Now().Add(-domain.DeviceDisconnectedTimeout))))
+		device.Status.Updated.Info = deviceDisconnectedInfo()
 		return !reflect.DeepEqual(device.Status.Updated, lastUpdated)
 	}
 	if device.IsUpdating() {
@@ -335,29 +353,109 @@ func TerminalRollbackMessage(device *domain.Device) string {
 	return condition.Message
 }
 
-func updateServerSideApplicationStatus(device *domain.Device) bool {
+// UpdateServerSideApplicationStatus updates the service-owned application
+// summary. While the device is disconnected it preserves the last
+// agent-reported summary and replaces the active summary with the disconnect
+// marker; on reconnect it restores the preserved summary. The caller persists
+// both changes in the same status write.
+func UpdateServerSideApplicationStatus(device *domain.Device) bool {
 	lastApplicationSummaryStatus := device.Status.ApplicationsSummary.Status
-	if device.IsDisconnected(domain.DeviceDisconnectedTimeout) {
-		device.Status.ApplicationsSummary.Status = domain.ApplicationsSummaryStatusUnknown
-		device.Status.ApplicationsSummary.Info = lo.ToPtr(fmt.Sprintf("Device is disconnected (last seen more than %s).", humanize.Time(time.Now().Add(-domain.DeviceDisconnectedTimeout))))
-		return device.Status.ApplicationsSummary.Status != lastApplicationSummaryStatus
+	// Backup/restore flows own these summaries and rely on the agent re-push
+	// to refresh them. Keep their application-summary behavior identical to
+	// the pre-stash logic, including dropping any stash left by a restore.
+	preserveStash := device.Status.Summary.Status != domain.DeviceSummaryStatusAwaitingReconnect &&
+		device.Status.Summary.Status != domain.DeviceSummaryStatusConflictPaused
+
+	stashChanged := false
+	if !preserveStash {
+		stashChanged = clearApplicationSummaryStash(device)
 	}
+
+	if device.IsDisconnected(domain.DeviceDisconnectedTimeout) {
+		if preserveStash {
+			stashChanged = stashApplicationsSummary(device) || stashChanged
+		}
+		device.Status.ApplicationsSummary.Status = domain.ApplicationsSummaryStatusUnknown
+		device.Status.ApplicationsSummary.Info = deviceDisconnectedInfo()
+		return stashChanged || device.Status.ApplicationsSummary.Status != lastApplicationSummaryStatus
+	}
+
+	if preserveStash {
+		stashChanged = restoreApplicationsSummary(device) || stashChanged
+	}
+
 	if device.IsRebooting() && len(device.Status.Applications) > 0 {
 		device.Status.ApplicationsSummary.Status = domain.ApplicationsSummaryStatusDegraded
 		device.Status.ApplicationsSummary.Info = lo.ToPtr(DeviceStatusInfoRebooting)
-		return device.Status.ApplicationsSummary.Status != lastApplicationSummaryStatus
+		return stashChanged || device.Status.ApplicationsSummary.Status != lastApplicationSummaryStatus
 	}
 	if len(device.Status.Applications) == 0 {
 		device.Status.ApplicationsSummary.Status = domain.ApplicationsSummaryStatusNoApplications
 		device.Status.ApplicationsSummary.Info = lo.ToPtr(ApplicationStatusInfoUndefined)
-		return device.Status.ApplicationsSummary.Status != lastApplicationSummaryStatus
+		return stashChanged || device.Status.ApplicationsSummary.Status != lastApplicationSummaryStatus
 	}
 	if device.Status.ApplicationsSummary.Status == domain.ApplicationsSummaryStatusHealthy &&
 		device.Status.ApplicationsSummary.Info == nil {
 		device.Status.ApplicationsSummary.Info = lo.ToPtr(ApplicationStatusInfoHealthy)
 	}
 
-	return device.Status.ApplicationsSummary.Status != lastApplicationSummaryStatus
+	return stashChanged || device.Status.ApplicationsSummary.Status != lastApplicationSummaryStatus
+}
+
+// stashApplicationsSummary preserves the agent-reported application summary
+// before the service replaces it with the disconnect marker. It reports
+// whether the stash changed so the caller can persist it in the same write.
+func stashApplicationsSummary(device *domain.Device) bool {
+	if isDeviceDisconnectedSummary(device.Status.ApplicationsSummary) {
+		return false
+	}
+	if device.Status.LastReportedApplicationsSummary != nil &&
+		agentStatusVersionsEqual(device.Status.LastReportedApplicationsSummaryVersion, device.Status.AgentStatusVersion) {
+		return false
+	}
+	device.Status.LastReportedApplicationsSummary = &domain.DeviceApplicationsSummaryStatus{
+		Status: device.Status.ApplicationsSummary.Status,
+		Info:   device.Status.ApplicationsSummary.Info,
+	}
+	if device.Status.AgentStatusVersion != nil {
+		device.Status.LastReportedApplicationsSummaryVersion = lo.ToPtr(*device.Status.AgentStatusVersion)
+	} else {
+		device.Status.LastReportedApplicationsSummaryVersion = nil
+	}
+	return true
+}
+
+// restoreApplicationsSummary restores the stashed agent-reported summary after
+// the device reconnects. It clears the stash on every connected pass so it
+// cannot leak into a later disconnect cycle. It reports whether the stash was
+// cleared or restored so the caller persists the change.
+func restoreApplicationsSummary(device *domain.Device) bool {
+	stashed := device.Status.LastReportedApplicationsSummary
+	if stashed == nil {
+		return false
+	}
+	device.Status.LastReportedApplicationsSummary = nil
+	device.Status.LastReportedApplicationsSummaryVersion = nil
+
+	// The synthetic marker is service-owned, so restoring the stashed
+	// agent-reported summary cannot overwrite a newer agent report.
+	if !isDeviceDisconnectedSummary(device.Status.ApplicationsSummary) {
+		return true
+	}
+	device.Status.ApplicationsSummary = *stashed
+	return true
+}
+
+// clearApplicationSummaryStash drops any preserved summary. It reports
+// whether the stash changed so the caller persists the removal.
+func clearApplicationSummaryStash(device *domain.Device) bool {
+	if device.Status.LastReportedApplicationsSummary == nil &&
+		device.Status.LastReportedApplicationsSummaryVersion == nil {
+		return false
+	}
+	device.Status.LastReportedApplicationsSummary = nil
+	device.Status.LastReportedApplicationsSummaryVersion = nil
+	return true
 }
 
 // do not overwrite valid service-side statuses with placeholder device-side status
@@ -384,6 +482,11 @@ func KeepDBDeviceStatus(device, dbDevice *domain.Device) {
 		device.Status.Summary.Status = dbDevice.Status.Summary.Status
 		device.Status.Summary.Info = dbDevice.Status.Summary.Info
 	}
+
+	// The agent's full status report supersedes the service-side application
+	// summary stash, so it must not be carried over to the stored status.
+	device.Status.LastReportedApplicationsSummary = nil
+	device.Status.LastReportedApplicationsSummaryVersion = nil
 
 	KeepDBEnrollmentStatus(device.Status, dbDevice.Status)
 }

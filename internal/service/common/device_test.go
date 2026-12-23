@@ -424,7 +424,7 @@ func TestUpdateServerSideApplicationStatus_PreservesDeviceStatus(t *testing.T) {
 				},
 			}
 
-			updateServerSideApplicationStatus(device)
+			UpdateServerSideApplicationStatus(device)
 
 			assert.Equal(t, tt.expectedStatus, device.Status.ApplicationsSummary.Status, "Status should be preserved from device")
 			if tt.expectedInfo != "" {
@@ -997,7 +997,7 @@ func TestRollbackRebootServerSummaries(t *testing.T) {
 			}}
 
 			updateServerSideDeviceStatus(device)
-			updateServerSideApplicationStatus(device)
+			UpdateServerSideApplicationStatus(device)
 			assert.Equal(t, tt.wantDevice, device.Status.Summary.Status)
 			assert.Equal(t, tt.wantApp, device.Status.ApplicationsSummary.Status)
 		})
@@ -1064,6 +1064,214 @@ func TestKeepDBDeviceStatusMergesEnrollmentHooks(t *testing.T) {
 			KeepDBDeviceStatus(incoming, stored)
 
 			assert.Equal(t, tt.expected, incoming.Status.EnrollmentHooks)
+		})
+	}
+}
+
+func TestUpdateServerSideApplicationStatus_PreservesSummaryAcrossDisconnect(t *testing.T) {
+	disconnected := func() *time.Time { return lo.ToPtr(time.Now().Add(-2 * domain.DeviceDisconnectedTimeout)) }
+	connected := func() *time.Time { return lo.ToPtr(time.Now()) }
+
+	newDevice := func() *domain.Device {
+		return &domain.Device{
+			Status: &domain.DeviceStatus{
+				LastSeen: disconnected(),
+				ApplicationsSummary: domain.DeviceApplicationsSummaryStatus{
+					Status: domain.ApplicationsSummaryStatusHealthy,
+					Info:   lo.ToPtr(ApplicationStatusInfoHealthy),
+				},
+				Applications:       []domain.DeviceApplicationStatus{{Name: "app1", Status: domain.ApplicationStatusRunning}},
+				AgentStatusVersion: lo.ToPtr(int64(7)),
+			},
+		}
+	}
+
+	t.Run("When the device disconnects it should stash the agent summary and set the disconnect marker", func(t *testing.T) {
+		device := newDevice()
+		changed := UpdateServerSideApplicationStatus(device)
+		assert.True(t, changed)
+		assert.Equal(t, domain.ApplicationsSummaryStatusUnknown, device.Status.ApplicationsSummary.Status)
+		assert.True(t, isDeviceDisconnectedSummary(device.Status.ApplicationsSummary))
+		if assert.NotNil(t, device.Status.LastReportedApplicationsSummary) {
+			assert.Equal(t, domain.ApplicationsSummaryStatusHealthy, device.Status.LastReportedApplicationsSummary.Status)
+			assert.Equal(t, ApplicationStatusInfoHealthy, lo.FromPtr(device.Status.LastReportedApplicationsSummary.Info))
+		}
+		assert.Equal(t, int64(7), lo.FromPtr(device.Status.LastReportedApplicationsSummaryVersion))
+	})
+
+	t.Run("When the device stays disconnected it should not overwrite the stash with the synthetic summary", func(t *testing.T) {
+		device := newDevice()
+		UpdateServerSideApplicationStatus(device)
+		stashed := *device.Status.LastReportedApplicationsSummary
+		changed := UpdateServerSideApplicationStatus(device)
+		assert.False(t, changed)
+		assert.Equal(t, stashed, *device.Status.LastReportedApplicationsSummary)
+		assert.True(t, isDeviceDisconnectedSummary(device.Status.ApplicationsSummary))
+	})
+
+	t.Run("When the device reconnects it should restore the stashed summary and clear the stash", func(t *testing.T) {
+		device := newDevice()
+		UpdateServerSideApplicationStatus(device)
+		device.Status.LastSeen = connected()
+		changed := UpdateServerSideApplicationStatus(device)
+		assert.True(t, changed)
+		assert.Equal(t, domain.ApplicationsSummaryStatusHealthy, device.Status.ApplicationsSummary.Status)
+		assert.Equal(t, ApplicationStatusInfoHealthy, lo.FromPtr(device.Status.ApplicationsSummary.Info))
+		assert.Nil(t, device.Status.LastReportedApplicationsSummary)
+		assert.Nil(t, device.Status.LastReportedApplicationsSummaryVersion)
+	})
+
+	t.Run("When the agent reports a fresh summary before the reconnect pass it should keep it and clear the stash", func(t *testing.T) {
+		device := newDevice()
+		UpdateServerSideApplicationStatus(device)
+		device.Status.LastSeen = connected()
+		device.Status.AgentStatusVersion = lo.ToPtr(int64(8))
+		device.Status.ApplicationsSummary = domain.DeviceApplicationsSummaryStatus{
+			Status: domain.ApplicationsSummaryStatusDegraded,
+			Info:   lo.ToPtr("app1 is in status Degraded"),
+		}
+		changed := UpdateServerSideApplicationStatus(device)
+		assert.True(t, changed)
+		assert.Equal(t, domain.ApplicationsSummaryStatusDegraded, device.Status.ApplicationsSummary.Status)
+		assert.Equal(t, "app1 is in status Degraded", lo.FromPtr(device.Status.ApplicationsSummary.Info))
+		assert.Nil(t, device.Status.LastReportedApplicationsSummary)
+		assert.Nil(t, device.Status.LastReportedApplicationsSummaryVersion)
+	})
+
+	t.Run("When the agent version advanced while the synthetic summary is active it should restore the stash", func(t *testing.T) {
+		device := newDevice()
+		UpdateServerSideApplicationStatus(device)
+		device.Status.LastSeen = connected()
+		device.Status.AgentStatusVersion = lo.ToPtr(int64(8))
+		changed := UpdateServerSideApplicationStatus(device)
+		assert.True(t, changed)
+		assert.Equal(t, domain.ApplicationsSummaryStatusHealthy, device.Status.ApplicationsSummary.Status)
+		assert.Equal(t, ApplicationStatusInfoHealthy, lo.FromPtr(device.Status.ApplicationsSummary.Info))
+		assert.Nil(t, device.Status.LastReportedApplicationsSummary)
+		assert.Nil(t, device.Status.LastReportedApplicationsSummaryVersion)
+	})
+
+	t.Run("When the agent version is nil it should restore the stash", func(t *testing.T) {
+		device := newDevice()
+		device.Status.AgentStatusVersion = nil
+		UpdateServerSideApplicationStatus(device)
+		device.Status.LastSeen = connected()
+		changed := UpdateServerSideApplicationStatus(device)
+		assert.True(t, changed)
+		assert.Equal(t, domain.ApplicationsSummaryStatusHealthy, device.Status.ApplicationsSummary.Status)
+		assert.Nil(t, device.Status.LastReportedApplicationsSummary)
+	})
+
+	t.Run("When the device reconnects with no applications it should clear the stash", func(t *testing.T) {
+		device := newDevice()
+		UpdateServerSideApplicationStatus(device)
+		device.Status.LastSeen = connected()
+		device.Status.Applications = nil
+		changed := UpdateServerSideApplicationStatus(device)
+		assert.True(t, changed)
+		assert.Equal(t, domain.ApplicationsSummaryStatusNoApplications, device.Status.ApplicationsSummary.Status)
+		assert.Nil(t, device.Status.LastReportedApplicationsSummary)
+	})
+
+	t.Run("When the device reconnects while rebooting it should clear the stash", func(t *testing.T) {
+		device := newDevice()
+		UpdateServerSideApplicationStatus(device)
+		device.Status.LastSeen = connected()
+		device.Status.Conditions = []domain.Condition{{
+			Type:   domain.ConditionTypeDeviceUpdating,
+			Status: domain.ConditionStatusTrue,
+			Reason: string(domain.UpdateStateRebooting),
+		}}
+		changed := UpdateServerSideApplicationStatus(device)
+		assert.True(t, changed)
+		assert.Equal(t, domain.ApplicationsSummaryStatusDegraded, device.Status.ApplicationsSummary.Status)
+		assert.Nil(t, device.Status.LastReportedApplicationsSummary)
+	})
+
+	t.Run("When the summary is already Unknown it should still persist the stash", func(t *testing.T) {
+		device := newDevice()
+		device.Status.ApplicationsSummary = domain.DeviceApplicationsSummaryStatus{
+			Status: domain.ApplicationsSummaryStatusUnknown,
+			Info:   lo.ToPtr("agent reported unknown"),
+		}
+		changed := UpdateServerSideApplicationStatus(device)
+		assert.True(t, changed)
+		if assert.NotNil(t, device.Status.LastReportedApplicationsSummary) {
+			assert.Equal(t, domain.ApplicationsSummaryStatusUnknown, device.Status.LastReportedApplicationsSummary.Status)
+			assert.Equal(t, "agent reported unknown", lo.FromPtr(device.Status.LastReportedApplicationsSummary.Info))
+		}
+	})
+
+	t.Run("When the summary is Unknown with no info it should still persist the stash", func(t *testing.T) {
+		device := newDevice()
+		device.Status.ApplicationsSummary = domain.DeviceApplicationsSummaryStatus{
+			Status: domain.ApplicationsSummaryStatusUnknown,
+		}
+		changed := UpdateServerSideApplicationStatus(device)
+		assert.True(t, changed)
+		if assert.NotNil(t, device.Status.LastReportedApplicationsSummary) {
+			assert.Equal(t, domain.ApplicationsSummaryStatusUnknown, device.Status.LastReportedApplicationsSummary.Status)
+			assert.Nil(t, device.Status.LastReportedApplicationsSummary.Info)
+		}
+	})
+}
+
+func TestKeepDBDeviceStatus_ClearsApplicationSummaryStash(t *testing.T) {
+	incoming := &domain.Device{Status: &domain.DeviceStatus{
+		ApplicationsSummary: domain.DeviceApplicationsSummaryStatus{Status: domain.ApplicationsSummaryStatusHealthy},
+	}}
+	stored := &domain.Device{Status: &domain.DeviceStatus{
+		ApplicationsSummary: domain.DeviceApplicationsSummaryStatus{Status: domain.ApplicationsSummaryStatusUnknown},
+		LastReportedApplicationsSummary: &domain.DeviceApplicationsSummaryStatus{
+			Status: domain.ApplicationsSummaryStatusHealthy,
+		},
+		LastReportedApplicationsSummaryVersion: lo.ToPtr(int64(7)),
+	}}
+
+	KeepDBDeviceStatus(incoming, stored)
+
+	assert.Nil(t, incoming.Status.LastReportedApplicationsSummary)
+	assert.Nil(t, incoming.Status.LastReportedApplicationsSummaryVersion)
+}
+
+func TestUpdateServerSideApplicationStatus_BackupRestoreSummariesKeepMainBehavior(t *testing.T) {
+	tests := []struct {
+		name          string
+		summaryStatus domain.DeviceSummaryStatusType
+	}{
+		{name: "When the device is awaiting reconnect it should keep the main application summary behavior", summaryStatus: domain.DeviceSummaryStatusAwaitingReconnect},
+		{name: "When the device is conflict paused it should keep the main application summary behavior", summaryStatus: domain.DeviceSummaryStatusConflictPaused},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			device := &domain.Device{Status: &domain.DeviceStatus{
+				LastSeen: lo.ToPtr(time.Now().Add(-2 * domain.DeviceDisconnectedTimeout)),
+				Summary:  domain.DeviceSummaryStatus{Status: tt.summaryStatus},
+				ApplicationsSummary: domain.DeviceApplicationsSummaryStatus{
+					Status: domain.ApplicationsSummaryStatusHealthy,
+					Info:   lo.ToPtr(ApplicationStatusInfoHealthy),
+				},
+				Applications:       []domain.DeviceApplicationStatus{{Name: "app1", Status: domain.ApplicationStatusRunning}},
+				AgentStatusVersion: lo.ToPtr(int64(7)),
+				LastReportedApplicationsSummary: &domain.DeviceApplicationsSummaryStatus{
+					Status: domain.ApplicationsSummaryStatusHealthy,
+					Info:   lo.ToPtr(ApplicationStatusInfoHealthy),
+				},
+				LastReportedApplicationsSummaryVersion: lo.ToPtr(int64(7)),
+			}}
+
+			changed := UpdateServerSideApplicationStatus(device)
+			assert.True(t, changed)
+			assert.Equal(t, domain.ApplicationsSummaryStatusUnknown, device.Status.ApplicationsSummary.Status)
+			assert.Nil(t, device.Status.LastReportedApplicationsSummary)
+			assert.Nil(t, device.Status.LastReportedApplicationsSummaryVersion)
+
+			device.Status.LastSeen = lo.ToPtr(time.Now())
+			changed = UpdateServerSideApplicationStatus(device)
+			assert.False(t, changed)
+			assert.Equal(t, domain.ApplicationsSummaryStatusUnknown, device.Status.ApplicationsSummary.Status)
+			assert.Nil(t, device.Status.LastReportedApplicationsSummary)
+			assert.Nil(t, device.Status.LastReportedApplicationsSummaryVersion)
 		})
 	}
 }

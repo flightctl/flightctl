@@ -1952,6 +1952,12 @@ type DeviceStatus struct {
 	// Integrity Summary status of the integrity of the device.
 	Integrity DeviceIntegrityStatus `json:"integrity"`
 
+	// LastReportedApplicationsSummary Service-owned snapshot of the last reported application summary, kept while the device is disconnected so it can be restored on reconnect.
+	LastReportedApplicationsSummary *DeviceApplicationsSummaryStatus `json:"lastReportedApplicationsSummary,omitempty"`
+
+	// LastReportedApplicationsSummaryVersion Agent status version at which lastReportedApplicationsSummary was captured. The service uses it to avoid replacing the stash while the same agent report is still current.
+	LastReportedApplicationsSummaryVersion *int64 `json:"lastReportedApplicationsSummaryVersion,omitempty"`
+
 	// LastSeen The last time the device was seen by the service (NOTE: this property is not returned by the API).
 	LastSeen *time.Time `json:"-"`
 

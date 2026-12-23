@@ -692,6 +692,9 @@ func validateAgentStatusFields(d *domain.Device) []error {
 	if version := d.Status.AgentStatusVersion; version != nil && (*version < 1 || *version > domain.MaxAgentStatusVersion) {
 		allErrs = append(allErrs, fmt.Errorf("status.agentStatusVersion must be between 1 and %d", domain.MaxAgentStatusVersion))
 	}
+	if version := d.Status.LastReportedApplicationsSummaryVersion; version != nil && (*version < 1 || *version > domain.MaxAgentStatusVersion) {
+		allErrs = append(allErrs, fmt.Errorf("status.lastReportedApplicationsSummaryVersion must be between 1 and %d", domain.MaxAgentStatusVersion))
+	}
 	allErrs = append(allErrs, validateEnrollmentHookOutcome(enrollmentHookOutcome(d))...)
 	return allErrs
 }
@@ -932,10 +935,15 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 	deviceToStore := &domain.Device{}
 	*deviceToStore = *originalDevice
 
+	// A user-facing status write must not alter the service-owned application
+	// summary stash. Agent writes (refreshLastSeen) supersede it instead.
+	restoreStash := preserveApplicationSummaryStash(deviceToStore, !refreshLastSeen)
+
 	incomingHooks := incomingDevice.Status.EnrollmentHooks
 	common.KeepDBDeviceStatus(&incomingDevice, deviceToStore)
 	deviceToStore.Status = incomingDevice.Status
 	_ = common.UpdateServiceSideStatus(ctx, orgId, deviceToStore, h.fleetStore, h.log)
+	restoreStash()
 
 	// The firmware status is decided against the device stored when each write
 	// attempt runs: an omitted firmware status keeps the stored one, and a
@@ -1062,7 +1070,12 @@ func (h *DeviceServiceHandler) PatchDeviceStatus(ctx context.Context, orgId uuid
 			}
 			hookAdapterApplied = adapterApplied
 			m.Device.Status = patched.Status
+			// A user-facing status patch must not alter the service-owned
+			// application summary stash. Agent patches (refreshLastSeen) may
+			// supersede it through the normal status computation.
+			restoreStash := preserveApplicationSummaryStash(m.Device, !refreshLastSeen)
 			_ = common.UpdateServiceSideStatus(txCtx, orgId, m.Device, h.fleetStore, h.log)
+			restoreStash()
 			return nil
 		}, devicestore.WithTimestamp())
 		return result, before, err
@@ -1111,6 +1124,12 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 		} else {
 			patched.Status.LastSeen = current.Status.LastSeen
 		}
+	}
+	// The application summary stash is service-owned. Preserve it across
+	// status patches; it changes only through UpdateServiceSideStatus.
+	if patched.Status != nil {
+		patched.Status.LastReportedApplicationsSummary = lo.FromPtr(current.Status).LastReportedApplicationsSummary
+		patched.Status.LastReportedApplicationsSummaryVersion = lo.FromPtr(current.Status).LastReportedApplicationsSummaryVersion
 	}
 	if errs := validateDeviceStatusAfterPatch(current, patched); len(errs) > 0 {
 		return nil, false, errors.Join(errs...)
