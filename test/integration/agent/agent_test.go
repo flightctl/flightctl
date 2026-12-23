@@ -234,9 +234,9 @@ var _ = Describe("Device Agent behavior", func() {
 				// The test uses a sentinel in place of the renderer's device-spec hash. A later
 				// render event can still replace the config, so check the sentinel and both
 				// versions in the same device snapshot to identify the test render.
-				waitForRender := func(wantHash string) *v1beta1.Device {
+				waitForRender := func(wantHash string) *domain.Device {
 					GinkgoHelper()
-					var d *v1beta1.Device
+					var d *domain.Device
 					Eventually(func(g Gomega) {
 						var st domain.Status
 						d, st = h.Device.GetDevice(h.AuthenticatedContext(h.Context), orgID, deviceName)
