@@ -208,3 +208,27 @@ func statusDetailsFromDomain(in *domain.StatusDetails) *apiv1beta1.StatusDetails
 		EnrollmentHooksCondition: in.EnrollmentHooksCondition,
 	}
 }
+
+// DeviceSpecToDomain converts a public device spec to the private model. It
+// intentionally drops firmware, which the public contract cannot express.
+func DeviceSpecToDomain(in apiv1beta1.DeviceSpec) domain.DeviceSpec {
+	return deviceSpecToDomain(in)
+}
+
+// DeviceSpecFromDomain converts a private device spec to the public model,
+// omitting firmware and other private fields.
+func DeviceSpecFromDomain(in domain.DeviceSpec) apiv1beta1.DeviceSpec {
+	return deviceSpecFromDomain(in)
+}
+
+// DeviceStatusToDomain converts a public device status to the private model.
+// It intentionally drops firmware, which the public contract cannot express.
+func DeviceStatusToDomain(in *apiv1beta1.DeviceStatus) *domain.DeviceStatus {
+	return deviceStatusToDomain(in)
+}
+
+// DeviceStatusFromDomain converts a private device status to the public model,
+// omitting firmware.
+func DeviceStatusFromDomain(in *domain.DeviceStatus) *apiv1beta1.DeviceStatus {
+	return deviceStatusFromDomain(in)
+}

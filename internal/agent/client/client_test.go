@@ -10,6 +10,7 @@ import (
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	baseclient "github.com/flightctl/flightctl/internal/client"
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/poll"
 	"github.com/stretchr/testify/require"
@@ -252,10 +253,11 @@ func TestUpdateDeviceStatusRecognizesStatusRejections(t *testing.T) {
 
 func TestUpdateDeviceStatusReturnsRecoveryDetails(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		code   int
-		body   string
-		assert func(*testing.T, *StatusWriteError)
+		name    string
+		code    int
+		body    string
+		private bool
+		assert  func(*testing.T, *StatusWriteError)
 	}{
 		{
 			name: "When the version is stale it should return the accepted version",
@@ -274,12 +276,13 @@ func TestUpdateDeviceStatusReturnsRecoveryDetails(t *testing.T) {
 			},
 		},
 		{
-			name: "When the firmware attempt is missing it should return the stored firmware",
-			code: http.StatusBadRequest,
-			body: `{"code":400,"reason":"FirmwareAttemptMissing","details":{"firmware":{"bootID":"boot","observedAt":"2026-01-01T00:00:00Z","components":[],"attempt":{"phase":"Staging"}}}}`,
+			name:    "When the firmware attempt is missing it should return the stored firmware",
+			code:    http.StatusBadRequest,
+			body:    `{"code":400,"reason":"FirmwareAttemptMissing","details":{"firmware":{"bootID":"boot","observedAt":"2026-01-01T00:00:00Z","components":[],"attempt":{"phase":"Staging"}}}}`,
+			private: true,
 			assert: func(t *testing.T, err *StatusWriteError) {
 				require.Equal(t, "boot", err.Details.Firmware.BootID)
-				require.Equal(t, api.FirmwareAttemptPhaseStaging, err.Details.Firmware.Attempt.Phase)
+				require.Equal(t, domain.FirmwareAttemptPhaseStaging, err.Details.Firmware.Attempt.Phase)
 			},
 		},
 	} {
@@ -294,7 +297,12 @@ func TestUpdateDeviceStatusReturnsRecoveryDetails(t *testing.T) {
 			config := &baseclient.Config{Service: baseclient.Service{Server: server.URL}}
 			httpClient, err := NewFromConfig(config, log.NewPrefixLogger("test"))
 			require.NoError(t, err)
-			err = NewManagement(httpClient, nil).UpdateDeviceStatus(context.Background(), "device", api.Device{})
+			management := NewManagement(httpClient, nil)
+			if tc.private {
+				err = management.(FirmwareManagement).UpdateDeviceStatusPrivate(context.Background(), "device", domain.Device{})
+			} else {
+				err = management.UpdateDeviceStatus(context.Background(), "device", api.Device{})
+			}
 			require.Error(t, err)
 			var writeErr *StatusWriteError
 			require.ErrorAs(t, err, &writeErr)
@@ -308,15 +316,16 @@ func TestUpdateDeviceStatusAcceptsSuccessfulResponse(t *testing.T) {
 	version := int64(1)
 	request := api.Device{Status: &api.DeviceStatus{
 		AgentStatusVersion: &version,
-		Firmware:           &api.FirmwareStatus{BootID: "boot"},
 	}}
 	for _, tc := range []struct {
-		name string
-		body string
+		name    string
+		body    string
+		private bool
 	}{
 		{
-			name: "When the response contains firmware it should accept the write",
-			body: `{"apiVersion":"v1beta1","kind":"Device","metadata":{"name":"device"},"status":{"agentStatusVersion":1,"firmware":{"bootID":"boot","components":[],"observedAt":"2026-01-01T00:00:00Z"}}}`,
+			name:    "When the response contains firmware it should accept the private write",
+			body:    `{"apiVersion":"v1beta1","kind":"Device","metadata":{"name":"device"},"status":{"agentStatusVersion":1,"firmware":{"bootID":"boot","components":[],"observedAt":"2026-01-01T00:00:00Z"}}}`,
+			private: true,
 		},
 		{
 			name: "When the response contains only the status version it should accept the write",
@@ -335,7 +344,14 @@ func TestUpdateDeviceStatusAcceptsSuccessfulResponse(t *testing.T) {
 			httpClient, err := NewFromConfig(config, log.NewPrefixLogger("test"))
 			require.NoError(t, err)
 
-			err = NewManagement(httpClient, nil).UpdateDeviceStatus(context.Background(), "device", request)
+			management := NewManagement(httpClient, nil)
+			if tc.private {
+				err = management.(FirmwareManagement).UpdateDeviceStatusPrivate(context.Background(), "device", domain.Device{
+					Status: &domain.DeviceStatus{AgentStatusVersion: &version, Firmware: &domain.FirmwareStatus{BootID: "boot"}},
+				})
+			} else {
+				err = management.UpdateDeviceStatus(context.Background(), "device", request)
+			}
 			require.NoError(t, err)
 		})
 	}

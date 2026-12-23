@@ -11,11 +11,52 @@ import (
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	agentclient "github.com/flightctl/flightctl/internal/api/client/agent"
+	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
+
+type privateExporterFunc func(context.Context, *domain.DeviceStatus, ...CollectorOpt) error
+
+func (f privateExporterFunc) Status(ctx context.Context, status *domain.DeviceStatus, opts ...CollectorOpt) error {
+	return f(ctx, status, opts...)
+}
+
+type firmwareManagement struct {
+	*client.MockManagement
+	updatePrivate func(context.Context, string, domain.Device, ...agentclient.RequestEditorFn) error
+}
+
+func (m *firmwareManagement) UpdateDeviceStatusPrivate(ctx context.Context, name string, device domain.Device, rcb ...agentclient.RequestEditorFn) error {
+	return m.updatePrivate(ctx, name, device, rcb...)
+}
+
+func (m *firmwareManagement) GetRenderedDevicePrivate(context.Context, string, *v1beta1.GetRenderedDeviceParams, ...agentclient.RequestEditorFn) (*domain.Device, int, bool, error) {
+	return nil, 0, false, errors.New("not implemented")
+}
+
+func newFirmwareManagement(management *client.MockManagement, writes ...func(domain.Device) error) *firmwareManagement {
+	return &firmwareManagement{
+		MockManagement: management,
+		updatePrivate: func(_ context.Context, _ string, device domain.Device, _ ...agentclient.RequestEditorFn) error {
+			if len(writes) == 0 {
+				return errors.New("unexpected private status write")
+			}
+			write := writes[0]
+			writes = writes[1:]
+			return write(device)
+		},
+	}
+}
+
+func enablePrivateStatus(manager *StatusManager) {
+	manager.RegisterFirmwareExporter(privateExporterFunc(func(context.Context, *domain.DeviceStatus, ...CollectorOpt) error {
+		return nil
+	}))
+}
 
 func newVersionedManager(t *testing.T, management client.Management, observed *[]int64) *StatusManager {
 	t.Helper()
@@ -77,7 +118,7 @@ func TestSyncRetriesStaleStatusVersion(t *testing.T) {
 				require.Equal(t, lo.ToPtr(int64(4294967297)), d.Status.AgentStatusVersion)
 				return &client.StatusWriteError{
 					Err:     client.ErrStaleStatusVersion,
-					Details: &v1beta1.StatusDetails{AgentStatusVersion: lo.ToPtr(int64(4294967300))},
+					Details: &domain.StatusDetails{AgentStatusVersion: lo.ToPtr(int64(4294967300))},
 				}
 			}),
 		management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
@@ -330,6 +371,12 @@ func populateRealisticStatus(s *v1beta1.DeviceStatus) {
 	}
 }
 
+func populateRealisticPrivateStatus(s *domain.DeviceStatus) {
+	public := convertv1beta1.DeviceStatusFromDomain(s)
+	populateRealisticStatus(public)
+	*s = *convertv1beta1.DeviceStatusToDomain(public)
+}
+
 func TestUpdateCritical_SingleCPUAlertChange(t *testing.T) {
 	require := require.New(t)
 	ctrl := gomock.NewController(t)
@@ -343,7 +390,7 @@ func TestUpdateCritical_SingleCPUAlertChange(t *testing.T) {
 	mgr.SetClient(mockClient)
 
 	// Pre-populate device status with realistic data
-	populateRealisticStatus(mgr.device.Status)
+	populateRealisticPrivateStatus(mgr.device.Status)
 
 	// Register a critical exporter that only changes CPU resource status
 	exporter := NewMockExporter(ctrl)
@@ -396,7 +443,7 @@ func TestUpdateCritical_MultipleAlertChanges(t *testing.T) {
 
 	mgr := NewManager(deviceName, log.NewPrefixLogger(""))
 	mgr.SetClient(mockClient)
-	populateRealisticStatus(mgr.device.Status)
+	populateRealisticPrivateStatus(mgr.device.Status)
 
 	exporter := NewMockExporter(ctrl)
 	mgr.RegisterCriticalExporter(exporter)
@@ -442,7 +489,7 @@ func TestUpdateCritical_NoDiffNoPatch(t *testing.T) {
 
 	mgr := NewManager(deviceName, log.NewPrefixLogger(""))
 	mgr.SetClient(mockClient)
-	populateRealisticStatus(mgr.device.Status)
+	populateRealisticPrivateStatus(mgr.device.Status)
 
 	exporter := NewMockExporter(ctrl)
 	mgr.RegisterCriticalExporter(exporter)
@@ -465,7 +512,7 @@ func TestUpdateCritical_ResolveAfterFirePushes(t *testing.T) {
 
 	mgr := NewManager(deviceName, log.NewPrefixLogger(""))
 	mgr.SetClient(mockClient)
-	populateRealisticStatus(mgr.device.Status)
+	populateRealisticPrivateStatus(mgr.device.Status)
 	// The state the last periodic collect produced: the disk alert is
 	// firing at warning severity.
 	mgr.device.Status.Resources.Disk = v1beta1.DeviceResourceStatusWarning
@@ -527,7 +574,7 @@ func TestUpdateCritical_SummaryChangeOnly(t *testing.T) {
 
 	mgr := NewManager(deviceName, log.NewPrefixLogger(""))
 	mgr.SetClient(mockClient)
-	populateRealisticStatus(mgr.device.Status)
+	populateRealisticPrivateStatus(mgr.device.Status)
 
 	exporter := NewMockExporter(ctrl)
 	mgr.RegisterCriticalExporter(exporter)
@@ -638,7 +685,7 @@ func TestUpdateCritical_UpdatesLastStatusPreventingRedundantSync(t *testing.T) {
 
 	mgr := NewManager(deviceName, log.NewPrefixLogger(""))
 	mgr.SetClient(mockClient)
-	populateRealisticStatus(mgr.device.Status)
+	populateRealisticPrivateStatus(mgr.device.Status)
 
 	// Register a regular exporter that reproduces the same state as the
 	// critical exporter will set (resource alert). This simulates what
@@ -693,20 +740,22 @@ func TestCollectOmitsFirmwareWhenReportUnavailable(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	management := client.NewMockManagement(ctrl)
 	exporter := NewMockExporter(ctrl)
+	private := newFirmwareManagement(management, func(device domain.Device) error {
+		require.Nil(t, device.Status.Firmware)
+		require.Equal(t, "current-image", device.Status.Os.Image)
+		return nil
+	})
 	manager := NewManager("device", log.NewPrefixLogger("test"))
-	manager.SetClient(management)
+	manager.SetClient(private)
 	manager.RegisterStatusExporter(exporter)
+	manager.RegisterFirmwareExporter(privateExporterFunc(func(_ context.Context, status *domain.DeviceStatus, _ ...CollectorOpt) error {
+		status.Firmware = &domain.FirmwareStatus{BootID: "boot"}
+		return ErrFirmwareReportUnavailable
+	}))
 
 	exporter.EXPECT().Status(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, s *v1beta1.DeviceStatus, _ ...CollectorOpt) error {
-			s.Firmware = &v1beta1.FirmwareStatus{BootID: "boot"}
 			s.Os.Image = "current-image"
-			return ErrFirmwareReportUnavailable
-		})
-	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
-		func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
-			require.Nil(t, d.Status.Firmware)
-			require.Equal(t, "current-image", d.Status.Os.Image)
 			return nil
 		})
 
@@ -718,40 +767,49 @@ func TestMissingFirmwareAttemptRetainsStoredAttemptWithoutEligibility(t *testing
 	ctrl := gomock.NewController(t)
 	management := client.NewMockManagement(ctrl)
 	state := NewVersionState(fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
-	manager := NewManager("device", log.NewPrefixLogger("test"), WithStatusVersionState(state))
-	manager.SetClient(management)
-	manager.device.Status.Os.Image = "current-image"
-	manager.lastStatus = &v1beta1.DeviceStatus{Os: v1beta1.DeviceOsStatus{Image: "stale-image"}}
-	report := &v1beta1.FirmwareStatus{BootID: "boot"}
-	manager.device.Status.Firmware = report
-	stored := &v1beta1.FirmwareStatus{
+	report := &domain.FirmwareStatus{BootID: "boot"}
+	stored := &domain.FirmwareStatus{
 		BootID:     "older-boot",
-		Support:    &v1beta1.FirmwareSupportStatus{Supported: true},
-		Attempt:    &v1beta1.FirmwareAttemptStatus{Phase: v1beta1.FirmwareAttemptPhaseStaging},
-		Components: []v1beta1.FirmwareComponentStatus{{Name: "system"}},
+		Support:    &domain.FirmwareSupportStatus{Supported: true},
+		Attempt:    &domain.FirmwareAttemptStatus{Phase: domain.FirmwareAttemptPhaseStaging},
+		Components: []domain.FirmwareComponentStatus{{Name: "system"}},
 	}
-	gomock.InOrder(
-		management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
-			func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
-				require.Equal(t, report, d.Status.Firmware)
-				return &client.StatusWriteError{
-					Err:     client.ErrFirmwareAttemptMissing,
-					Details: &v1beta1.StatusDetails{Firmware: stored},
-				}
-			}),
-		management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
-			func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
-				require.Nil(t, d.Status.Firmware)
-				require.Equal(t, lo.ToPtr(int64(4294967298)), d.Status.AgentStatusVersion)
-				return nil
-			}),
+	private := newFirmwareManagement(management,
+		func(device domain.Device) error {
+			require.Equal(t, report, device.Status.Firmware)
+			return &client.StatusWriteError{
+				Err:     client.ErrFirmwareAttemptMissing,
+				Details: &domain.StatusDetails{Firmware: stored},
+			}
+		},
+		func(device domain.Device) error {
+			require.Nil(t, device.Status.Firmware)
+			require.Equal(t, lo.ToPtr(int64(4294967298)), device.Status.AgentStatusVersion)
+			return nil
+		},
+		func(device domain.Device) error {
+			require.Equal(t, lo.ToPtr(int64(4294967299)), device.Status.AgentStatusVersion)
+			require.Equal(t, "current-image", device.Status.Os.Image)
+			require.Nil(t, device.Status.Firmware.Support)
+			require.Equal(t, stored.Attempt, device.Status.Firmware.Attempt)
+			require.Equal(t, stored.Components, device.Status.Firmware.Components)
+			require.Equal(t, report.BootID, device.Status.Firmware.BootID)
+			require.Equal(t, report.ObservedAt, device.Status.Firmware.ObservedAt)
+			return nil
+		},
 	)
+	manager := NewManager("device", log.NewPrefixLogger("test"), WithStatusVersionState(state))
+	manager.SetClient(private)
+	enablePrivateStatus(manager)
+	manager.device.Status.Os.Image = "current-image"
+	manager.lastStatus = &domain.DeviceStatus{Os: v1beta1.DeviceOsStatus{Image: "stale-image"}}
+	manager.device.Status.Firmware = report
 	require.NoError(t, manager.Sync(context.Background()))
 	require.Nil(t, manager.lastStatus.Firmware)
 
 	// The eligibility observation is recorded locally instead of being pushed
 	// as a separate cleanup write, so the next regular sync reports it.
-	local := manager.Get(context.Background()).Firmware
+	local := manager.GetPrivate(context.Background()).Firmware
 	require.NotNil(t, local)
 	require.Nil(t, local.Support)
 	require.Equal(t, stored.Attempt, local.Attempt)
@@ -759,17 +817,6 @@ func TestMissingFirmwareAttemptRetainsStoredAttemptWithoutEligibility(t *testing
 	require.Equal(t, report.BootID, local.BootID)
 	require.Equal(t, report.ObservedAt, local.ObservedAt)
 
-	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
-		func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
-			require.Equal(t, lo.ToPtr(int64(4294967299)), d.Status.AgentStatusVersion)
-			require.Equal(t, "current-image", d.Status.Os.Image)
-			require.Nil(t, d.Status.Firmware.Support)
-			require.Equal(t, stored.Attempt, d.Status.Firmware.Attempt)
-			require.Equal(t, stored.Components, d.Status.Firmware.Components)
-			require.Equal(t, report.BootID, d.Status.Firmware.BootID)
-			require.Equal(t, report.ObservedAt, d.Status.Firmware.ObservedAt)
-			return nil
-		})
 	require.NoError(t, manager.Sync(context.Background()))
 }
 
@@ -777,82 +824,75 @@ func TestMissingFirmwareAttemptKeepsStoredEligibilityWhenReportCarriesSupport(t 
 	ctrl := gomock.NewController(t)
 	management := client.NewMockManagement(ctrl)
 	state := NewVersionState(fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
-	manager := NewManager("device", log.NewPrefixLogger("test"), WithStatusVersionState(state))
-	manager.SetClient(management)
-	report := &v1beta1.FirmwareStatus{
+	report := &domain.FirmwareStatus{
 		BootID:  "boot",
-		Support: &v1beta1.FirmwareSupportStatus{Supported: true},
+		Support: &domain.FirmwareSupportStatus{Supported: true},
 	}
-	manager.device.Status.Firmware = report
-	stored := &v1beta1.FirmwareStatus{
+	stored := &domain.FirmwareStatus{
 		BootID:     "older-boot",
-		Support:    &v1beta1.FirmwareSupportStatus{Supported: true},
-		Attempt:    &v1beta1.FirmwareAttemptStatus{Phase: v1beta1.FirmwareAttemptPhaseStaging},
-		Components: []v1beta1.FirmwareComponentStatus{{Name: "system"}},
+		Support:    &domain.FirmwareSupportStatus{Supported: true},
+		Attempt:    &domain.FirmwareAttemptStatus{Phase: domain.FirmwareAttemptPhaseStaging},
+		Components: []domain.FirmwareComponentStatus{{Name: "system"}},
 	}
-	gomock.InOrder(
-		management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).Return(&client.StatusWriteError{
-			Err:     client.ErrFirmwareAttemptMissing,
-			Details: &v1beta1.StatusDetails{Firmware: stored},
-		}),
-		management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
-			func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
-				require.Nil(t, d.Status.Firmware)
-				return nil
-			}),
+	private := newFirmwareManagement(management,
+		func(domain.Device) error {
+			return &client.StatusWriteError{
+				Err:     client.ErrFirmwareAttemptMissing,
+				Details: &domain.StatusDetails{Firmware: stored},
+			}
+		},
+		func(device domain.Device) error {
+			require.Nil(t, device.Status.Firmware)
+			return nil
+		},
+		func(device domain.Device) error {
+			require.Equal(t, lo.ToPtr(int64(4294967299)), device.Status.AgentStatusVersion)
+			require.Equal(t, report.Support, device.Status.Firmware.Support)
+			require.Equal(t, stored.Attempt, device.Status.Firmware.Attempt)
+			require.Equal(t, stored.Components, device.Status.Firmware.Components)
+			return nil
+		},
 	)
+	manager := NewManager("device", log.NewPrefixLogger("test"), WithStatusVersionState(state))
+	manager.SetClient(private)
+	enablePrivateStatus(manager)
+	manager.device.Status.Firmware = report
 	require.NoError(t, manager.Sync(context.Background()))
 
-	local := manager.Get(context.Background()).Firmware
+	local := manager.GetPrivate(context.Background()).Firmware
 	require.NotNil(t, local)
 	require.Equal(t, report.Support, local.Support)
 	require.Equal(t, stored.Attempt, local.Attempt)
 	require.Equal(t, stored.Components, local.Components)
 
-	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
-		func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
-			require.Equal(t, lo.ToPtr(int64(4294967299)), d.Status.AgentStatusVersion)
-			require.Equal(t, report.Support, d.Status.Firmware.Support)
-			require.Equal(t, stored.Attempt, d.Status.Firmware.Attempt)
-			require.Equal(t, stored.Components, d.Status.Firmware.Components)
-			return nil
-		})
 	require.NoError(t, manager.Sync(context.Background()))
 }
 
 func TestMissingFirmwareAttemptRetryKeepsObservedOutcome(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	management := client.NewMockManagement(ctrl)
-	exporter := NewMockExporter(ctrl)
 	observed := []int64{}
-	manager := newVersionedManager(t, management, &observed)
-	manager.SetClient(management)
-	manager.RegisterStatusExporter(exporter)
-
 	outcome := v1beta1.EnrollmentHookOutcome{
 		Status:     v1beta1.EnrollmentHookOutcomeStatusSucceeded,
 		ObservedAt: time.Now().UTC(),
 	}
-	require.NoError(t, manager.RecordEnrollmentHookOutcome(outcome))
-	exporter.EXPECT().Status(gomock.Any(), gomock.Any()).DoAndReturn(
-		func(_ context.Context, s *v1beta1.DeviceStatus, _ ...CollectorOpt) error {
-			s.Firmware = &v1beta1.FirmwareStatus{BootID: "boot"}
+	private := newFirmwareManagement(management,
+		func(device domain.Device) error {
+			require.NotNil(t, device.Status.Firmware)
+			require.Equal(t, &outcome, device.Status.EnrollmentHooks.Outcome)
+			return client.ErrFirmwareAttemptMissing
+		},
+		func(device domain.Device) error {
+			require.Nil(t, device.Status.Firmware)
+			require.Equal(t, &outcome, device.Status.EnrollmentHooks.Outcome)
 			return nil
-		})
-	gomock.InOrder(
-		management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
-			func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
-				require.NotNil(t, d.Status.Firmware)
-				require.Equal(t, &outcome, d.Status.EnrollmentHooks.Outcome)
-				return client.ErrFirmwareAttemptMissing
-			}),
-		management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
-			func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
-				require.Nil(t, d.Status.Firmware)
-				require.Equal(t, &outcome, d.Status.EnrollmentHooks.Outcome)
-				return nil
-			}),
+		},
 	)
+	manager := newVersionedManager(t, private, &observed)
+	manager.SetClient(private)
+	enablePrivateStatus(manager)
+	manager.device.Status.Firmware = &domain.FirmwareStatus{BootID: "boot"}
+	require.NoError(t, manager.RecordEnrollmentHookOutcome(outcome))
 
 	_, err := manager.Update(context.Background())
 	require.NoError(t, err)
@@ -864,20 +904,22 @@ func TestUpdateCriticalOmitsFirmwareWhenReportUnavailable(t *testing.T) {
 	management := client.NewMockManagement(ctrl)
 	exporter := NewMockExporter(ctrl)
 	critical := NewMockExporter(ctrl)
+	private := newFirmwareManagement(management, func(device domain.Device) error {
+		require.Nil(t, device.Status.Firmware)
+		return nil
+	})
 	manager := NewManager("device", log.NewPrefixLogger("test"))
-	manager.SetClient(management)
+	manager.SetClient(private)
 	manager.RegisterStatusExporter(exporter)
 	manager.RegisterCriticalExporter(critical)
+	manager.RegisterFirmwareExporter(privateExporterFunc(func(_ context.Context, status *domain.DeviceStatus, _ ...CollectorOpt) error {
+		status.Firmware = &domain.FirmwareStatus{BootID: "boot"}
+		return ErrFirmwareReportUnavailable
+	}))
 
 	exporter.EXPECT().Status(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(_ context.Context, s *v1beta1.DeviceStatus, _ ...CollectorOpt) error {
 			s.Os.Image = "image"
-			s.Firmware = &v1beta1.FirmwareStatus{BootID: "boot"}
-			return ErrFirmwareReportUnavailable
-		})
-	management.EXPECT().UpdateDeviceStatus(gomock.Any(), "device", gomock.Any()).DoAndReturn(
-		func(_ context.Context, _ string, d v1beta1.Device, _ ...agentclient.RequestEditorFn) error {
-			require.Nil(t, d.Status.Firmware)
 			return nil
 		})
 	require.NoError(t, manager.Sync(context.Background()))
@@ -940,7 +982,7 @@ func TestUpdateCriticalDoesNotPatchEnrollmentOutcome(t *testing.T) {
 		Snapshot: snapshot,
 		Outcome:  &outcome,
 	}
-	manager.lastStatus = &v1beta1.DeviceStatus{
+	manager.lastStatus = &domain.DeviceStatus{
 		EnrollmentHooks: &v1beta1.DeviceEnrollmentHooksStatus{
 			Snapshot: snapshot,
 			Outcome:  &outcome,

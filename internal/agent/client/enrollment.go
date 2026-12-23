@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,9 +11,11 @@ import (
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	client "github.com/flightctl/flightctl/internal/api/client/agent"
+	"github.com/flightctl/flightctl/internal/domain"
 )
 
 var _ Enrollment = (*enrollment)(nil)
+var _ FirmwareEnrollment = (*enrollment)(nil)
 
 func NewEnrollment(
 	client *client.ClientWithResponses, cb RPCMetricsCallback,
@@ -93,4 +96,62 @@ func (e *enrollment) GetEnrollmentRequest(ctx context.Context, id string, cb ...
 	}
 
 	return resp.JSON200, nil
+}
+
+// CreateEnrollmentRequestPrivate sends the private enrollment graph so
+// firmware status can be carried without changing the public Enrollment
+// interface.
+func (e *enrollment) CreateEnrollmentRequestPrivate(ctx context.Context, req domain.EnrollmentRequest, cb ...client.RequestEditorFn) (*domain.EnrollmentRequest, error) {
+	start := time.Now()
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := e.client.CreateEnrollmentRequestWithBodyWithResponse(ctx, "application/json", bytes.NewReader(body), cb...)
+	if e.rpcMetricsCallbackFunc != nil {
+		e.rpcMetricsCallbackFunc("create_enrollmentrequest_duration", time.Since(start).Seconds(), err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if resp.HTTPResponse != nil {
+		defer func() { _ = resp.HTTPResponse.Body.Close() }()
+	}
+
+	switch resp.StatusCode() {
+	case http.StatusCreated:
+		var created domain.EnrollmentRequest
+		if err := json.Unmarshal(resp.Body, &created); err != nil {
+			return nil, err
+		}
+		return &created, nil
+	case http.StatusConflict:
+		if req.Metadata.Name == nil {
+			return nil, ErrEmptyResponse
+		}
+		return e.GetEnrollmentRequestPrivate(ctx, *req.Metadata.Name)
+	}
+	return nil, fmt.Errorf("create enrollmentrequest failed: %s", responseStatus(resp.Status(), resp.Body))
+}
+
+func (e *enrollment) GetEnrollmentRequestPrivate(ctx context.Context, id string, cb ...client.RequestEditorFn) (*domain.EnrollmentRequest, error) {
+	start := time.Now()
+	resp, err := e.client.GetEnrollmentRequestWithResponse(ctx, id, cb...)
+	if e.rpcMetricsCallbackFunc != nil {
+		e.rpcMetricsCallbackFunc("get_enrollmentrequest_duration", time.Since(start).Seconds(), err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if resp.HTTPResponse != nil {
+		defer func() { _ = resp.HTTPResponse.Body.Close() }()
+	}
+	if resp.StatusCode() != http.StatusOK {
+		return nil, fmt.Errorf("get enrollmentrequest failed: %s", responseStatus(resp.Status(), resp.Body))
+	}
+	var request domain.EnrollmentRequest
+	if err := json.Unmarshal(resp.Body, &request); err != nil {
+		return nil, err
+	}
+	return &request, nil
 }
