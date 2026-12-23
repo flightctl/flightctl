@@ -138,14 +138,6 @@ func (s *Server) Run(ctx context.Context) error {
 	firmwareEnabled := s.cfg.Firmware.Enabled
 	s.log.Infof("Firmware runtime enabled: %t", firmwareEnabled)
 
-	var updaterProvider *updatercatalogservice.Service
-	if firmwareEnabled {
-		updaterProvider, err = updatercatalogservice.Bootstrap(ctx, s.db, s.cfg.FirmwareUpdaterCatalogFile)
-		if err != nil {
-			return fmt.Errorf("initialize approved updater catalog: %w", err)
-		}
-	}
-
 	eventsSvc := events.NewServiceHandler(eventStore, workerClient, s.log)
 	labelSyncMappingStore := labelsyncmappingstore.NewStore(s.db, s.log.WithField("pkg", "labelsyncmapping-store"))
 	labelSyncMappingEvaluator, err := labelsyncmappingservice.NewEvaluator()
@@ -159,13 +151,9 @@ func (s *Server) Run(ctx context.Context) error {
 	labelSyncMappingSvc := labelsyncmappingservice.WrapWithTracing(labelSyncMappingHandler)
 
 	repositorySvc := repositoryservice.WrapWithTracing(repositoryservice.NewServiceHandler(repositoryStore, eventsSvc, s.log))
-	fleetOptions := []fleetservice.HandlerOption{}
-	deviceOptions := []deviceservice.HandlerOption{}
-	if firmwareEnabled {
-		fleetOptions = append(fleetOptions,
-			fleetservice.WithRepositoryService(repositorySvc),
-			fleetservice.WithApprovedDescriptorProvider(updaterProvider))
-		deviceOptions = append(deviceOptions, deviceservice.WithApprovedDescriptorProvider(updaterProvider))
+	fleetOptions, deviceOptions, err := s.firmwareHandlerOptions(ctx, repositorySvc)
+	if err != nil {
+		return err
 	}
 	fleetSvc := fleetservice.WrapWithTracing(fleetservice.NewServiceHandler(fleetStore, catalogStore, eventsSvc, s.log, fleetOptions...))
 	catalogSvc := catalogservice.WrapWithTracing(catalogservice.NewServiceHandler(catalogStore, deviceStore, fleetStore, eventsSvc, s.log))
@@ -326,4 +314,25 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// firmwareHandlerOptions bootstraps the approved updater catalog and returns
+// the service options that enable firmware behavior. Firmware-disabled
+// deployments get no options and no catalog.
+func (s *Server) firmwareHandlerOptions(ctx context.Context, repositorySvc repositoryservice.Service) ([]fleetservice.HandlerOption, []deviceservice.HandlerOption, error) {
+	if !s.cfg.Firmware.Enabled {
+		return nil, nil, nil
+	}
+	updaterProvider, err := updatercatalogservice.Bootstrap(ctx, s.db, s.cfg.FirmwareUpdaterCatalogFile)
+	if err != nil {
+		return nil, nil, fmt.Errorf("initialize approved updater catalog: %w", err)
+	}
+	fleetOptions := []fleetservice.HandlerOption{
+		fleetservice.WithRepositoryService(repositorySvc),
+		fleetservice.WithApprovedDescriptorProvider(updaterProvider),
+	}
+	deviceOptions := []deviceservice.HandlerOption{
+		deviceservice.WithApprovedDescriptorProvider(updaterProvider),
+	}
+	return fleetOptions, deviceOptions, nil
 }

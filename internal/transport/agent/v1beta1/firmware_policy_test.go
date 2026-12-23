@@ -53,7 +53,7 @@ func TestFirmwarePolicyAuthentication(t *testing.T) {
 				req := httptest.NewRequest(method, "/", nil).WithContext(ctx)
 				w := httptest.NewRecorder()
 				if method == http.MethodGet {
-				handler.GetFirmwarePolicy(w, req, tc.device, firmwarepolicy.PollParams{})
+					handler.GetFirmwarePolicy(w, req, tc.device, firmwarepolicy.PollParams{})
 				} else {
 					handler.AcknowledgeFirmwarePolicy(w, req, tc.device)
 				}

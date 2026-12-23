@@ -90,8 +90,8 @@ func writeTargetsFirmware(body []byte) bool {
 
 func patchTargetsFirmware(body []byte) bool {
 	var patch []struct {
-		Path string `json:"path"`
-		From string `json:"from"`
+		Path  string          `json:"path"`
+		From  string          `json:"from"`
 		Value json.RawMessage `json:"value"`
 	}
 	if err := json.Unmarshal(body, &patch); err != nil {

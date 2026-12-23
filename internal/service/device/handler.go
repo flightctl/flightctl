@@ -858,6 +858,13 @@ func storedFirmwareStatus(device *domain.Device) *domain.FirmwareStatus {
 	return device.Status.Firmware
 }
 
+// rejectsAcquisitionReadyReport reports whether a status write from a
+// non-device identity attempts to change firmware acquisition readiness.
+func (h *DeviceServiceHandler) rejectsAcquisitionReadyReport(stored *domain.Device, supplied *domain.FirmwareStatus, refreshLastSeen bool) bool {
+	return h.firmwareEnabled && !refreshLastSeen && reportsAcquisitionReady(supplied) &&
+		!firmware.FirmwareStatusEqual(storedFirmwareStatus(stored), supplied)
+}
+
 func staleAgentStatusVersion(incoming, stored *domain.Device) bool {
 	if incoming == nil || incoming.Status == nil || incoming.Status.AgentStatusVersion == nil {
 		return false
@@ -909,8 +916,7 @@ func (h *DeviceServiceHandler) ReplaceDeviceStatus(ctx context.Context, orgId uu
 
 	// Only the Device may change firmware acquisition readiness. An unchanged
 	// full status write from another identity is allowed, matching the PATCH path.
-	if h.firmwareEnabled && !refreshLastSeen && reportsAcquisitionReady(suppliedFirmware) &&
-		!firmware.FirmwareStatusEqual(storedFirmwareStatus(originalDevice), suppliedFirmware) {
+	if h.rejectsAcquisitionReadyReport(originalDevice, suppliedFirmware, refreshLastSeen) {
 		return nil, firmwareStatusWriteError(errFirmwareReadinessNotReportedByDevice)
 	}
 

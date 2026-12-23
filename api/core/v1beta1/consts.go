@@ -234,7 +234,6 @@ const (
 	EnrollmentHooksReasonSucceeded      = "Succeeded"
 	EnrollmentHooksReasonContinued      = "Continued"
 	EnrollmentHooksReasonManualOverride = "ManualOverride"
-
 )
 
 const (

@@ -112,7 +112,7 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 			})
 			errorMessages = appendErrorMessage(errorMessages, taskName, ownershipErr)
 		}
-		if shouldRolloutFleet(ctx, eventWithOrgId.Event, log, d.Cfg != nil && d.Cfg.Firmware.Enabled) {
+		if shouldRolloutFleet(ctx, eventWithOrgId.Event, log, d.firmwareEnabled()) {
 			if ownershipErr != nil {
 				log.WithError(ownershipErr).Warn("skipping fleet rollout because device ownership reconciliation failed")
 			} else {
@@ -141,7 +141,7 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 					log.Errorf("FleetValidate called with unexpected kind %s and reason %s", eventWithOrgId.Event.InvolvedObject.Kind, eventWithOrgId.Event.Reason)
 					return nil
 				}
-				logic := NewFleetValidateLogic(log, d.FleetSvc, d.TemplateversionSvc, d.DeviceSvc, d.RepositorySvc, d.K8sClient, eventWithOrgId.OrgId, eventWithOrgId.Event, d.Cfg != nil && d.Cfg.Firmware.Enabled)
+				logic := NewFleetValidateLogic(log, d.FleetSvc, d.TemplateversionSvc, d.DeviceSvc, d.RepositorySvc, d.K8sClient, eventWithOrgId.OrgId, eventWithOrgId.Event, d.firmwareEnabled())
 				logic.WorkerClient = d.WorkerClient
 				if err := logic.CreateNewTemplateVersionIfFleetValid(ctx); err != nil {
 					if isInvalidFleetConfigError(err) {
@@ -165,7 +165,7 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 			})
 			errorMessages = appendErrorMessage(errorMessages, taskName, err)
 		}
-		if shouldRenderDevice(ctx, eventWithOrgId.Event, log, d.Cfg != nil && d.Cfg.Firmware.Enabled) {
+		if shouldRenderDevice(ctx, eventWithOrgId.Event, log, d.firmwareEnabled()) {
 			taskName = "deviceRender"
 			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
 				return deviceRender(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.DeviceRenderer, log)
@@ -277,6 +277,10 @@ func (d TaskConsumer) completeMessage(consumer queues.QueueConsumer, entryID str
 		}
 	}
 	return processingErr
+}
+
+func (d TaskConsumer) firmwareEnabled() bool {
+	return d.Cfg != nil && d.Cfg.Firmware.Enabled
 }
 
 func appendErrorMessage(errorMessages []string, taskName string, err error) []string {

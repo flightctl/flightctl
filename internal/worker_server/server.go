@@ -296,6 +296,7 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 
 	enqueueCtx, cancelEnqueue := context.WithCancel(ctx)
+	defer cancelEnqueue()
 	var enqueueWG sync.WaitGroup
 	enqueueWG.Add(1)
 	if firmwareEnabled {
