@@ -197,7 +197,7 @@ var _ = Describe("DeviceConnection", func() {
 			Expect(setDeviceLastSeen(deviceName, time.Now().Add(-10*time.Minute))).To(Succeed())
 		})
 
-		It("should restore the agent-reported application summary", func() {
+		It("When a disconnected device reconnects it should restore the agent-reported application summary", func() {
 			workerClient.EXPECT().EmitEvent(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 			connectionTask.Poll(ctx, orgId)
@@ -206,7 +206,7 @@ var _ = Describe("DeviceConnection", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(device.Status.Summary.Status).To(Equal(api.DeviceSummaryStatusUnknown))
 			Expect(device.Status.ApplicationsSummary.Status).To(Equal(api.ApplicationsSummaryStatusUnknown))
-			stash, err := deviceStore.GetApplicationSummaryStash(ctx, orgId, deviceName)
+			_, stash, err := deviceStore.GetWithTimestampAndStash(ctx, orgId, deviceName)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(stash).ToNot(BeNil())
 			Expect(stash.Summary.Status).To(Equal(api.ApplicationsSummaryStatusHealthy))
@@ -220,7 +220,7 @@ var _ = Describe("DeviceConnection", func() {
 			Expect(device.Status.Summary.Status).To(Equal(api.DeviceSummaryStatusOnline))
 			Expect(device.Status.ApplicationsSummary.Status).To(Equal(api.ApplicationsSummaryStatusHealthy))
 			Expect(lo.FromPtr(device.Status.ApplicationsSummary.Info)).To(Equal("Device's application workloads are healthy."))
-			stash, err = deviceStore.GetApplicationSummaryStash(ctx, orgId, deviceName)
+			_, stash, err = deviceStore.GetWithTimestampAndStash(ctx, orgId, deviceName)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(stash).To(BeNil())
 		})

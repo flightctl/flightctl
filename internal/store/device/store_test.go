@@ -179,3 +179,21 @@ func TestStoredStatusVersion(t *testing.T) {
 	require.Nil(t, storedStatusVersion(&domain.Device{Status: &domain.DeviceStatus{}}))
 	require.Equal(t, &version, storedStatusVersion(&domain.Device{Status: &domain.DeviceStatus{AgentStatusVersion: &version}}))
 }
+
+func TestMergeInternalServiceConditions(t *testing.T) {
+	summary := &domain.DeviceApplicationsSummaryStatus{Status: domain.ApplicationsSummaryStatusHealthy}
+	version := int64(7)
+	device := &model.Device{}
+	device.ServiceConditions = model.MakeJSONField(model.ServiceConditions{})
+
+	mergeInternalServiceConditions(device, &model.ServiceConditions{
+		ApplicationSummary:        summary,
+		ApplicationSummaryVersion: &version,
+	})
+	require.Equal(t, summary, device.ServiceConditions.Data.ApplicationSummary)
+	require.Equal(t, &version, device.ServiceConditions.Data.ApplicationSummaryVersion)
+
+	mergeInternalServiceConditions(device, nil)
+	require.Equal(t, summary, device.ServiceConditions.Data.ApplicationSummary)
+	require.Equal(t, &version, device.ServiceConditions.Data.ApplicationSummaryVersion)
+}

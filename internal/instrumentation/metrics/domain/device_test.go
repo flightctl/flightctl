@@ -28,10 +28,6 @@ func (m *MockDevice) GetWithTimestampAndStash(ctx context.Context, orgId uuid.UU
 	return nil, nil, nil
 }
 
-func (m *MockDevice) GetApplicationSummaryStash(ctx context.Context, orgId uuid.UUID, name string) (*domain.ApplicationSummaryStash, error) {
-	return nil, nil
-}
-
 func (m *MockDevice) ListConnectivityChanged(ctx context.Context, orgId uuid.UUID, listParams store.ListParams, cutoffTime time.Time) (*domain.DeviceList, error) {
 	return nil, nil
 }

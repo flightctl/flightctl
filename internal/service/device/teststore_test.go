@@ -248,10 +248,6 @@ func (s *fakeDeviceStore) GetWithTimestampAndStash(ctx context.Context, orgId uu
 	return d, nil, nil
 }
 
-func (s *fakeDeviceStore) GetApplicationSummaryStash(context.Context, uuid.UUID, string) (*domain.ApplicationSummaryStash, error) {
-	return nil, nil
-}
-
 func (s *fakeDeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, previous *domain.Device, apply devicestore.DeviceApplyFunc, opts ...devicestore.MutateOption) (*domain.Device, *domain.Device, bool, error) {
 	if s.mutateErr != nil {
 		return nil, nil, false, s.mutateErr

@@ -108,9 +108,6 @@ type Store interface {
 	// GetWithTimestampAndStash loads the device with LastSeen and its
 	// service-owned application summary stash.
 	GetWithTimestampAndStash(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, *domain.ApplicationSummaryStash, error)
-	// GetApplicationSummaryStash returns the service-owned application summary
-	// stash, or nil when none is stored.
-	GetApplicationSummaryStash(ctx context.Context, orgId uuid.UUID, name string) (*domain.ApplicationSummaryStash, error)
 
 	// Used only by rollout
 	Count(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, error)
@@ -230,6 +227,28 @@ type DeviceMutation struct {
 func (m *DeviceMutation) Resource() *domain.Device { return m.Device }
 
 func (m *DeviceMutation) SetResource(device *domain.Device) { m.Device = device }
+
+// ApplicationSummaryStash returns a copy of the service-owned application
+// summary stash carried by this mutation.
+func (m *DeviceMutation) ApplicationSummaryStash() *domain.ApplicationSummaryStash {
+	if m.ServiceConditions == nil {
+		return &domain.ApplicationSummaryStash{}
+	}
+	return &domain.ApplicationSummaryStash{
+		Summary: m.ServiceConditions.ApplicationSummary,
+		Version: m.ServiceConditions.ApplicationSummaryVersion,
+	}
+}
+
+// SetApplicationSummaryStash records the service-owned application summary
+// stash on the mutation so it is persisted with the device write.
+func (m *DeviceMutation) SetApplicationSummaryStash(stash *domain.ApplicationSummaryStash) {
+	if m.ServiceConditions == nil {
+		m.ServiceConditions = &model.ServiceConditions{}
+	}
+	m.ServiceConditions.ApplicationSummary = stash.Summary
+	m.ServiceConditions.ApplicationSummaryVersion = stash.Version
+}
 
 func (m *DeviceMutation) Clone() (store.ResourceMutation[domain.Device], error) {
 	out := &DeviceMutation{PreserveGeneration: m.PreserveGeneration, StoredRendered: m.StoredRendered, ServiceConditions: m.ServiceConditions}
@@ -1457,6 +1476,16 @@ func (s *DeviceStore) Update(ctx context.Context, orgId uuid.UUID, before, devic
 	return s.update(ctx, orgId, before, device, rendered, preserveGeneration, nil, &mutateConfig{})
 }
 
+// mergeInternalServiceConditions copies service-owned fields that are not
+// part of the API resource onto a model built from an API resource.
+func mergeInternalServiceConditions(device *model.Device, serviceConditions *model.ServiceConditions) {
+	if serviceConditions == nil {
+		return
+	}
+	device.ServiceConditions.Data.ApplicationSummary = serviceConditions.ApplicationSummary
+	device.ServiceConditions.Data.ApplicationSummaryVersion = serviceConditions.ApplicationSummaryVersion
+}
+
 // preserveInternalServiceConditions carries service-owned fields that are not
 // part of the API resource across a model conversion.
 func (s *DeviceStore) preserveInternalServiceConditions(ctx context.Context, orgId uuid.UUID, name string, device *model.Device, serviceConditions *model.ServiceConditions) error {
@@ -1469,10 +1498,7 @@ func (s *DeviceStore) preserveInternalServiceConditions(ctx context.Context, org
 			serviceConditions = serviceConditionsData(existingModel.ServiceConditions)
 		}
 	}
-	if serviceConditions != nil {
-		device.ServiceConditions.Data.ApplicationSummary = serviceConditions.ApplicationSummary
-		device.ServiceConditions.Data.ApplicationSummaryVersion = serviceConditions.ApplicationSummaryVersion
-	}
+	mergeInternalServiceConditions(device, serviceConditions)
 	return nil
 }
 
@@ -1706,17 +1732,6 @@ func (s *DeviceStore) GetWithTimestampAndStash(ctx context.Context, orgId uuid.U
 		return nil, nil, err
 	}
 	return device, applicationSummaryStashFromServiceConditions(serviceConditionsData(row.ServiceConditions)), nil
-}
-
-func (s *DeviceStore) GetApplicationSummaryStash(ctx context.Context, orgId uuid.UUID, name string) (*domain.ApplicationSummaryStash, error) {
-	deviceModel, err := s.loadModel(ctx, orgId, name)
-	if err != nil {
-		return nil, err
-	}
-	if deviceModel == nil {
-		return nil, flterrors.ErrResourceNotFound
-	}
-	return applicationSummaryStashFromServiceConditions(serviceConditionsData(deviceModel.ServiceConditions)), nil
 }
 
 func (s *DeviceStore) List(ctx context.Context, orgId uuid.UUID, listParams DeviceListParams) (*domain.DeviceList, error) {

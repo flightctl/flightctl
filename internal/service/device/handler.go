@@ -144,6 +144,16 @@ func ReplaceDeviceFromUntrusted(ctx context.Context, svc Service, orgId uuid.UUI
 	return svc.ReplaceDevice(ctx, orgId, name, device, fieldsToUnset, enforceOwnership, enforceCapabilities)
 }
 
+// updateServiceSideStatusWithStash runs the service-side status computation
+// with the mutation's service-owned application summary stash and records the
+// result on the mutation so it is persisted with the device write.
+func updateServiceSideStatusWithStash(ctx context.Context, orgId uuid.UUID, device *domain.Device, mutation *devicestore.DeviceMutation, fleetStore fleetstore.Store, log logrus.FieldLogger) bool {
+	stash := mutation.ApplicationSummaryStash()
+	changed := common.UpdateServiceSideStatus(ctx, orgId, device, fleetStore, log, stash)
+	mutation.SetApplicationSummaryStash(stash)
+	return changed
+}
+
 func (h *DeviceServiceHandler) CreateDevice(ctx context.Context, orgId uuid.UUID, device domain.Device) (*domain.Device, domain.Status) {
 	if device.Spec != nil && device.Spec.Decommissioning != nil {
 		h.log.WithError(flterrors.ErrDecommission).Error("attempt to create decommissioned device")
@@ -431,7 +441,7 @@ func (h *DeviceServiceHandler) ReplaceDevice(ctx context.Context, orgId uuid.UUI
 			m.Device.Metadata.Name = lo.ToPtr(name)
 			// Intentional: brand-new devices have no LastSeen yet, so USSS leaves
 			// summary/applications as Unknown until the agent first reports in.
-			_ = common.UpdateServiceSideStatus(ctx, orgId, m.Device, h.fleetStore, h.log)
+			_ = updateServiceSideStatusWithStash(ctx, orgId, m.Device, m, h.fleetStore, h.log)
 			return pruneLifecycleOnCurrent(h.log, m.Device)
 		}
 		current := m.Device
@@ -472,7 +482,7 @@ func (h *DeviceServiceHandler) ReplaceDevice(ctx context.Context, orgId uuid.UUI
 			current.Metadata.Annotations = device.Metadata.Annotations
 		}
 		current.Metadata.Owner = owner
-		_ = common.UpdateServiceSideStatus(ctx, orgId, current, h.fleetStore, h.log)
+		_ = updateServiceSideStatusWithStash(ctx, orgId, current, m, h.fleetStore, h.log)
 		return pruneLifecycleOnCurrent(h.log, current)
 	}, devicestore.WithTimestamp())
 	h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, created, err)
@@ -505,7 +515,7 @@ func (h *DeviceServiceHandler) ReplaceDeviceSpec(ctx context.Context, orgId uuid
 		if domain.DeviceRequiresFirmwareHold(current) {
 			held = true
 			var err error
-			oldConditions, newConditions, err = h.holdForFirmware(ctx, orgId, current)
+			oldConditions, newConditions, err = h.holdForFirmware(ctx, orgId, m)
 			return err
 		}
 		for _, option := range options {
@@ -520,7 +530,7 @@ func (h *DeviceServiceHandler) ReplaceDeviceSpec(ctx context.Context, orgId uuid
 			delete(ann, k)
 		}
 		current.Metadata.Annotations = &ann
-		_ = common.UpdateServiceSideStatus(ctx, orgId, current, h.fleetStore, h.log)
+		_ = updateServiceSideStatusWithStash(ctx, orgId, current, m, h.fleetStore, h.log)
 		return pruneLifecycleOnCurrent(h.log, current)
 	}, devicestore.WithTimestamp())
 	if err == nil && held {
@@ -600,7 +610,7 @@ func (h *DeviceServiceHandler) UpdateDevice(ctx context.Context, orgId uuid.UUID
 		if device.Metadata.Owner != nil || lo.Contains(fieldsToUnset, "owner") {
 			current.Metadata.Owner = device.Metadata.Owner
 		}
-		_ = common.UpdateServiceSideStatus(ctx, orgId, current, h.fleetStore, h.log)
+		_ = updateServiceSideStatusWithStash(ctx, orgId, current, m, h.fleetStore, h.log)
 		return pruneLifecycleOnCurrent(h.log, current)
 	}, devicestore.WithTimestamp())
 	h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
@@ -1636,7 +1646,7 @@ func (h *DeviceServiceHandler) PatchDevice(ctx context.Context, orgId uuid.UUID,
 		if patched.Status != nil {
 			current.Status = patched.Status
 		}
-		_ = common.UpdateServiceSideStatus(ctx, orgId, current, h.fleetStore, h.log)
+		_ = updateServiceSideStatusWithStash(ctx, orgId, current, m, h.fleetStore, h.log)
 		return pruneLifecycleOnCurrent(h.log, current)
 	}, mutateOptions...)
 	h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
@@ -1724,39 +1734,14 @@ func (h *DeviceServiceHandler) SetOutOfDate(ctx context.Context, orgId uuid.UUID
 }
 
 func (h *DeviceServiceHandler) UpdateServerSideDeviceStatus(ctx context.Context, orgId uuid.UUID, name string) error {
-	device, stash, err := h.deviceStore.GetWithTimestampAndStash(ctx, orgId, name)
-	if err != nil {
-		return err
-	}
-	if stash == nil {
-		stash = &domain.ApplicationSummaryStash{}
-	}
-	previous := snapshotDeviceForStatusUpdate(device)
-	if changed := common.UpdateServiceSideStatus(ctx, orgId, device, h.fleetStore, h.log, stash); changed {
-		clearAgentStatusVersion(device)
-		result, before, eventPersisted, err := h.writeStatusWithUpdateEvent(ctx, orgId, name, func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
-			return h.deviceStore.UpdateStatus(txCtx, orgId, device, previous, devicestore.WithStatusAndStashMerge(func(current *domain.Device, currentStash *domain.ApplicationSummaryStash) (*domain.DeviceStatus, *domain.ApplicationSummaryStash, error) {
-				fresh := snapshotDeviceForStatusUpdate(current)
-				if currentStash == nil {
-					currentStash = &domain.ApplicationSummaryStash{}
-				}
-				common.UpdateServiceSideStatus(txCtx, orgId, fresh, h.fleetStore, h.log, currentStash)
-				return fresh.Status, currentStash, nil
-			}))
-		})
-		if eventPersisted {
-			ctx = context.WithValue(ctx, updateEventPersistedKey{}, true)
-		}
-		h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
-		if err != nil {
-			h.log.WithError(err).Errorf("failed to update status for device %s/%s", orgId, name)
-			return err
-		}
-	}
-	return nil
+	return h.updateServerSideDeviceStatus(ctx, orgId, name, false)
 }
 
 func (h *DeviceServiceHandler) ForceUpdateServerSideDeviceStatus(ctx context.Context, orgId uuid.UUID, name string) error {
+	return h.updateServerSideDeviceStatus(ctx, orgId, name, true)
+}
+
+func (h *DeviceServiceHandler) updateServerSideDeviceStatus(ctx context.Context, orgId uuid.UUID, name string, force bool) error {
 	device, stash, err := h.deviceStore.GetWithTimestampAndStash(ctx, orgId, name)
 	if err != nil {
 		return err
@@ -1765,7 +1750,10 @@ func (h *DeviceServiceHandler) ForceUpdateServerSideDeviceStatus(ctx context.Con
 		stash = &domain.ApplicationSummaryStash{}
 	}
 	previous := snapshotDeviceForStatusUpdate(device)
-	common.UpdateServiceSideStatus(ctx, orgId, device, h.fleetStore, h.log, stash)
+	changed := common.UpdateServiceSideStatus(ctx, orgId, device, h.fleetStore, h.log, stash)
+	if !force && !changed {
+		return nil
+	}
 	clearAgentStatusVersion(device)
 	result, before, eventPersisted, err := h.writeStatusWithUpdateEvent(ctx, orgId, name, func(txCtx context.Context) (*domain.Device, *domain.Device, error) {
 		return h.deviceStore.UpdateStatus(txCtx, orgId, device, previous, devicestore.WithStatusAndStashMerge(func(current *domain.Device, currentStash *domain.ApplicationSummaryStash) (*domain.DeviceStatus, *domain.ApplicationSummaryStash, error) {
@@ -1946,7 +1934,7 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 		if missing != "" {
 			var changed bool
 			blockedMessage, changed = recordCapabilityBlock(device, missing, specHash)
-			wrote = common.UpdateServiceSideStatus(ctx, orgId, device, h.fleetStore, h.log) || changed
+			wrote = updateServiceSideStatusWithStash(ctx, orgId, device, m, h.fleetStore, h.log) || changed
 		} else {
 			recovering := device.IsAgentCapabilityBlocked()
 			publish, err := shouldPublishRenderedDevice(input, specHash, configFingerprints, recovering || forceUpdate, capabilityRecheck, comparePayload)
@@ -1963,7 +1951,7 @@ func (h *DeviceServiceHandler) UpdateRenderedDevice(ctx context.Context, orgId u
 				setRenderedCondition(device, domain.Condition{Type: domain.ConditionTypeDeviceAgentCompatible, Status: domain.ConditionStatusTrue, Reason: "Compatible"})
 			}
 			changed := setRenderedCondition(device, specValid)
-			wrote = common.UpdateServiceSideStatus(ctx, orgId, device, h.fleetStore, h.log) || changed || publish
+			wrote = updateServiceSideStatusWithStash(ctx, orgId, device, m, h.fleetStore, h.log) || changed || publish
 		}
 		if !wrote {
 			return store.ErrMutateSkipWrite

@@ -153,9 +153,6 @@ func (f *fakeDeviceStore) GetWithTimestamp(context.Context, uuid.UUID, string) (
 func (f *fakeDeviceStore) GetWithTimestampAndStash(context.Context, uuid.UUID, string) (*domain.Device, *domain.ApplicationSummaryStash, error) {
 	panic("not implemented")
 }
-func (f *fakeDeviceStore) GetApplicationSummaryStash(context.Context, uuid.UUID, string) (*domain.ApplicationSummaryStash, error) {
-	panic("not implemented")
-}
 func (f *fakeDeviceStore) Count(context.Context, uuid.UUID, store.ListParams) (int64, error) {
 	panic("not implemented")
 }

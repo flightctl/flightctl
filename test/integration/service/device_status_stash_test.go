@@ -60,7 +60,7 @@ var _ = Describe("Device application summary stash", func() {
 
 	expectStashPreserved := func(name string) {
 		GinkgoHelper()
-		stash, err := suite.DeviceStore.GetApplicationSummaryStash(suite.Ctx, suite.OrgID, name)
+		_, stash, err := suite.DeviceStore.GetWithTimestampAndStash(suite.Ctx, suite.OrgID, name)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(stash).ToNot(BeNil())
 		Expect(stash.Summary).ToNot(BeNil())
@@ -69,7 +69,7 @@ var _ = Describe("Device application summary stash", func() {
 		Expect(lo.FromPtr(stash.Version)).To(Equal(int64(7)))
 	}
 
-	It("preserves the stash across a user status write", func() {
+	It("When a user status write occurs it should preserve the stash", func() {
 		deviceName := "stash-user-write"
 		createDevice(deviceName)
 		seedStash(deviceName)
@@ -98,12 +98,12 @@ var _ = Describe("Device application summary stash", func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(device.Status.ApplicationsSummary.Status).To(Equal(api.ApplicationsSummaryStatusHealthy))
 		Expect(lo.FromPtr(device.Status.ApplicationsSummary.Info)).To(Equal("agent summary"))
-		stash, err := suite.DeviceStore.GetApplicationSummaryStash(suite.Ctx, suite.OrgID, deviceName)
+		_, stash, err := suite.DeviceStore.GetWithTimestampAndStash(suite.Ctx, suite.OrgID, deviceName)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(stash).To(BeNil())
 	})
 
-	It("preserves the stash across a user status patch", func() {
+	It("When a user status patch occurs it should preserve the stash", func() {
 		deviceName := "stash-user-patch"
 		createDevice(deviceName)
 		seedStash(deviceName)
