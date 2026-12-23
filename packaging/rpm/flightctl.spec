@@ -58,6 +58,8 @@ Recommends: flightctl-greenboot
 Recommends: oci-delta
 Requires: jq
 Requires: sudo
+# Streams rootless application image contents out of the Podman user namespace.
+Requires: tar
 
 %description agent
 The flightctl-agent package provides the management agent for the Flight Control fleet management service.

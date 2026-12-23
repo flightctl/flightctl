@@ -1216,10 +1216,10 @@ func TestWhenParentDigestIsUnknownItShouldCollectNestedWorkloads(t *testing.T) {
 			exec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "image", "exists", parent).Return("", "", 0).Times(checks)
 			exec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "image", "inspect", "--format", "{{.Id}}", parent).Return(imageID, "", 0).Times(checks)
 			exec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "image", "inspect", "--format", "{{.Digest}}", imageID).Return(tc.digest, "", tc.inspectionExit).Times(checks)
-			exec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "unshare", "podman", "image", "mount", imageID).Return("/mounted-parent", "", 0)
+			exec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "image", "mount", imageID).Return("/mounted-parent", "", 0)
 			exec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "image", "unmount", imageID).Return("", "", 0)
 			logger := log.NewPrefixLogger("test")
-			podman := client.NewPodman(logger, exec, rw, poll.Config{})
+			podman := client.NewPodman(logger, exec, rw, poll.Config{}, client.WithRootless(false))
 			app := v1beta1.ComposeApplication{Name: lo.ToPtr("app"), AppType: v1beta1.AppTypeCompose}
 			require.NoError(app.FromImageApplicationProviderSpec(v1beta1.ImageApplicationProviderSpec{Image: parent}))
 			var appSpec v1beta1.ApplicationProviderSpec

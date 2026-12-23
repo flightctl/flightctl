@@ -1,6 +1,8 @@
 package client
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -22,6 +24,7 @@ import (
 	"github.com/flightctl/flightctl/pkg/executer"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/poll"
+	"github.com/flightctl/flightctl/pkg/userutil"
 	"github.com/opencontainers/go-digest"
 )
 
@@ -157,6 +160,9 @@ type Podman struct {
 	timeout    time.Duration
 	readWriter fileio.ReadWriter
 	backoff    poll.Config
+	// rootless reports whether commands run as a non-root Podman user. It
+	// describes the identity used by exec, which may differ from the agent's.
+	rootless bool
 }
 
 // PodmanFactory creates a podman client. A blank username means to use the process user.
@@ -174,6 +180,11 @@ func NewPodmanFactory(log *log.PrefixLogger, backoff poll.Config, rwFactory file
 			return nil, err
 		}
 
+		rootless, err := isRootlessPodmanUser(username)
+		if err != nil {
+			return nil, err
+		}
+
 		log.Debugf("Creating podman client for user %s", username)
 
 		return NewPodman(
@@ -181,18 +192,48 @@ func NewPodmanFactory(log *log.PrefixLogger, backoff poll.Config, rwFactory file
 			exec,
 			readWriter,
 			backoff,
+			WithRootless(rootless),
 		), nil
 	}
 }
 
-func NewPodman(log *log.PrefixLogger, exec executer.Executer, readWriter fileio.ReadWriter, backoff poll.Config) *Podman {
-	return &Podman{
+// PodmanOption configures a Podman client.
+type PodmanOption func(*Podman)
+
+// WithRootless declares whether exec runs podman as a non-root user. Without
+// it, the client assumes the identity of the agent process.
+func WithRootless(rootless bool) PodmanOption {
+	return func(p *Podman) {
+		p.rootless = rootless
+	}
+}
+
+func NewPodman(log *log.PrefixLogger, exec executer.Executer, readWriter fileio.ReadWriter, backoff poll.Config, opts ...PodmanOption) *Podman {
+	p := &Podman{
 		log:        log,
 		exec:       exec,
 		timeout:    defaultPodmanTimeout,
 		readWriter: readWriter,
 		backoff:    backoff,
+		rootless:   IsPodmanRootless(),
 	}
+	for _, opt := range opts {
+		opt(p)
+	}
+	return p
+}
+
+// isRootlessPodmanUser reports whether podman commands executed for username
+// use rootless Podman. A blank username means the agent process user.
+func isRootlessPodmanUser(username v1beta1.Username) (bool, error) {
+	if username.IsCurrentProcessUser() {
+		return IsPodmanRootless(), nil
+	}
+	uid, _, _, err := userutil.LookupUser(username)
+	if err != nil {
+		return false, fmt.Errorf("failed to lookup user %s: %w", username, err)
+	}
+	return uid != 0, nil
 }
 
 // Pull pulls an image from the registry with optional retry and authentication via a pull secret.
@@ -1276,29 +1317,20 @@ func (p *Podman) GetImageCopyTmpDir(ctx context.Context) (string, error) {
 	return tmpDir, nil
 }
 
+// IsPodmanRootless reports whether the agent process runs rootless Podman.
+// Clients created for another user record that user's identity instead.
 func IsPodmanRootless() bool {
 	return os.Geteuid() != 0
 }
 
 func copyContainerData(ctx context.Context, log *log.PrefixLogger, writer fileio.Writer, podman *Podman, image, destPath string) (err error) {
-	var mountPoint string
-
-	rootless := IsPodmanRootless()
-	if rootless {
-		log.Warnf("Running in rootless mode this is for testing only")
-		mountPoint, err = podman.Unshare(ctx, "podman", "image", "mount", image)
-		if err != nil {
-			return fmt.Errorf("failed to execute podman share: %w", err)
-		}
-	} else {
-		mountPoint, err = podman.Mount(ctx, image)
-		if err != nil {
-			return fmt.Errorf("failed to mount image: %w", err)
-		}
+	if podman.rootless {
+		return copyRootlessContainerData(ctx, log, writer, podman, image, destPath)
 	}
 
-	if err := writer.MkdirAll(destPath, fileio.DefaultDirectoryPermissions); err != nil {
-		return fmt.Errorf("failed to dest create directory: %w", err)
+	mountPoint, err := podman.Mount(ctx, image)
+	if err != nil {
+		return fmt.Errorf("failed to mount image: %w", err)
 	}
 
 	defer func() {
@@ -1307,12 +1339,279 @@ func copyContainerData(ctx context.Context, log *log.PrefixLogger, writer fileio
 		}
 	}()
 
+	if err := writer.MkdirAll(destPath, fileio.DefaultDirectoryPermissions); err != nil {
+		return fmt.Errorf("failed to dest create directory: %w", err)
+	}
+
 	// recursively copy image files to agent destination
 	if err := copyData(ctx, log, writer, mountPoint, destPath); err != nil {
 		return fmt.Errorf("error during copy: %w", err)
 	}
 
 	return nil
+}
+
+// rootlessImageArchiveScript mounts an image, writes its root filesystem to
+// stdout as a tar archive, and unmounts it. Rootless image mounts exist only
+// inside Podman's user and mount namespaces, so all three steps must run in a
+// single "podman unshare" session. The image is passed as a positional
+// argument and is never interpolated into the script. A failed unmount after a
+// successful archive exits with rootlessUnmountFailedExitCode.
+const rootlessImageArchiveScript = `set -eu
+trap 'exit 143' HUP INT TERM
+mnt=$(podman image mount "$1")
+trap 'rc=$?; if ! podman image unmount "$1" >/dev/null; then [ "$rc" -ne 0 ] || rc=70; fi; exit "$rc"' EXIT
+tar -C "$mnt" -cf - .
+`
+
+const (
+	rootlessUnmountFailedExitCode = 70
+	// rootlessCommandStderrLimit bounds the diagnostic output retained from
+	// each command.
+	rootlessCommandStderrLimit = 64 * 1024
+)
+
+// rootlessArchiveWaitDelay bounds how long to wait for the archive session to
+// unmount and exit once the copy has failed, timed out or been canceled. After
+// it elapses, podman is killed.
+var rootlessArchiveWaitDelay = time.Minute
+
+// copyRootlessContainerData pipes the image archive from a rootless Podman
+// session through filterImageArchive into tar running as the same Podman
+// user. The agent never writes archive content with its own privileges, so
+// extraction is confined by that user's file permissions and produces files
+// owned by that user.
+func copyRootlessContainerData(ctx context.Context, log *log.PrefixLogger, writer fileio.Writer, podman *Podman, image, destPath string) error {
+	if image == "" || strings.HasPrefix(image, "-") {
+		return fmt.Errorf("invalid image reference %q", image)
+	}
+
+	if err := writer.MkdirAll(destPath, fileio.DefaultDirectoryPermissions); err != nil {
+		return fmt.Errorf("failed to dest create directory: %w", err)
+	}
+
+	parentCtx := ctx
+	ctx, cancel := context.WithTimeout(ctx, podman.timeout)
+	defer cancel()
+
+	archive := podman.exec.CommandContext(ctx, podmanCmd, "unshare", "sh", "-c", rootlessImageArchiveScript, "sh", image)
+	extract := podman.exec.CommandContext(ctx, "tar", "--extract", "--file=-", "--no-same-owner", "--preserve-permissions",
+		"--no-overwrite-dir", "--directory="+writer.PathFor(destPath))
+
+	var archiveStderr, extractStderr bytes.Buffer
+	archive.Stderr = &limitWriter{w: &archiveStderr, n: rootlessCommandStderrLimit}
+	extract.Stderr = &limitWriter{w: &extractStderr, n: rootlessCommandStderrLimit}
+	// Do not kill the archive session on cancellation: it unmounts the image in
+	// its EXIT trap. Closing its output makes the session's tar fail on write
+	// and the session exit. WaitDelay bounds the wait.
+	archive.Cancel = func() error { return nil }
+	archive.WaitDelay = rootlessArchiveWaitDelay
+	extract.WaitDelay = rootlessArchiveWaitDelay
+
+	archiveOut, archiveIn, err := os.Pipe()
+	if err != nil {
+		return fmt.Errorf("creating image archive pipe: %w", err)
+	}
+	defer archiveOut.Close()
+	extractOut, extractIn, err := os.Pipe()
+	if err != nil {
+		_ = archiveIn.Close()
+		return fmt.Errorf("creating image extraction pipe: %w", err)
+	}
+	defer extractIn.Close()
+	archive.Stdout = archiveIn
+	extract.Stdin = extractOut
+
+	err = extract.Start()
+	_ = extractOut.Close()
+	if err != nil {
+		_ = archiveIn.Close()
+		return fmt.Errorf("starting image extraction: %w", err)
+	}
+	err = archive.Start()
+	_ = archiveIn.Close()
+	if err != nil {
+		cancel()
+		_ = extractIn.Close()
+		_ = extract.Wait()
+		return fmt.Errorf("starting image archive: %w", err)
+	}
+
+	// Unblock the filter when the copy times out or is canceled.
+	stopFilter := context.AfterFunc(ctx, func() {
+		_ = archiveOut.Close()
+		_ = extractIn.Close()
+	})
+	filterErr := filterImageArchive(log, archiveOut, extractIn)
+	if filterErr == nil {
+		// Consume trailing archive padding so the session's tar exits cleanly.
+		_, filterErr = io.Copy(io.Discard, archiveOut)
+	}
+	// Whether the timeout or cancellation stopped the filter, recorded before
+	// the cancel below.
+	filterInterrupted := ctx.Err() != nil
+	stopFilter()
+	_ = extractIn.Close()
+	_ = archiveOut.Close()
+
+	extractErr := extract.Wait()
+	stoppedArchive := filterErr != nil || extractErr != nil
+	if stoppedArchive {
+		// Start the archive WaitDelay now rather than at the timeout.
+		cancel()
+	}
+	archiveErr := archive.Wait()
+
+	if !stoppedArchive && isExitCode(archiveErr, rootlessUnmountFailedExitCode) {
+		log.Errorf("failed to unmount image: %s %s", image, strings.TrimSpace(archiveStderr.String()))
+		return nil
+	}
+
+	var errs []error
+	if err := parentCtx.Err(); err != nil {
+		errs = append(errs, err)
+	} else if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		errs = append(errs, fmt.Errorf("timed out after %s: %w", podman.timeout, ctx.Err()))
+	}
+	// A cancellation caused by a failed filter or extraction is not an
+	// archive error.
+	if archiveErr != nil && !(stoppedArchive && errors.Is(archiveErr, context.Canceled)) {
+		errs = append(errs, fmt.Errorf("archive: %w", commandError(archiveErr, archiveStderr.String())))
+	}
+	// Write failures follow from the extractor stopping, and read failures
+	// from the copy being stopped; report those causes instead.
+	if filterErr != nil && !filterInterrupted && !(extractErr != nil && errors.Is(filterErr, errArchiveWrite)) {
+		errs = append(errs, fmt.Errorf("filter: %w", filterErr))
+	}
+	if extractErr != nil {
+		errs = append(errs, fmt.Errorf("extract: %w", commandError(extractErr, extractStderr.String())))
+	}
+	if len(errs) == 0 {
+		return nil
+	}
+	err = errs[0]
+	for _, next := range errs[1:] {
+		err = fmt.Errorf("%w; %w", err, next)
+	}
+	return fmt.Errorf("failed to copy rootless image %s: %w", image, err)
+}
+
+var errArchiveWrite = errors.New("writing filtered archive")
+
+// filterImageArchive copies an image archive from r to w, keeping only
+// directories, regular files and hard links to regular files already kept.
+// Symbolic links and special files are omitted rather than followed, entry
+// modes keep only permission bits, and ownership is dropped. A truncated or
+// malformed archive is an error, so partial output is never accepted. Memory
+// use is bounded by one entry header and the names of kept files.
+func filterImageArchive(log *log.PrefixLogger, r io.Reader, w io.Writer) error {
+	tr := tar.NewReader(r)
+	tw := tar.NewWriter(archiveWriter{w})
+	regular := make(map[string]struct{})
+	for {
+		header, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("reading image archive: %w", err)
+		}
+		name := filepath.Clean(header.Name)
+		if name == "." && header.Typeflag == tar.TypeDir {
+			// The destination directory keeps its own mode and owner.
+			continue
+		}
+		if name == "." || !filepath.IsLocal(name) {
+			return fmt.Errorf("invalid path in image archive: %q", header.Name)
+		}
+
+		out := &tar.Header{
+			Name:     name,
+			Mode:     header.Mode & 0o777,
+			ModTime:  header.ModTime,
+			Typeflag: header.Typeflag,
+		}
+		switch header.Typeflag {
+		case tar.TypeDir:
+			out.Name += "/"
+		case tar.TypeReg:
+			out.Size = header.Size
+			regular[name] = struct{}{}
+		case tar.TypeLink:
+			target := filepath.Clean(header.Linkname)
+			if _, ok := regular[target]; !ok {
+				log.Debugf("Skipping image hard link %q to an omitted entry", header.Name)
+				continue
+			}
+			out.Linkname = target
+			regular[name] = struct{}{}
+		default:
+			log.Debugf("Skipping image entry %q of type %q", header.Name, header.Typeflag)
+			continue
+		}
+
+		if err := tw.WriteHeader(out); err != nil {
+			return err
+		}
+		if out.Typeflag == tar.TypeReg {
+			if _, err := io.Copy(tw, tr); err != nil { // #nosec G110 -- uncompressed entry; tar.Writer enforces the header size
+				if errors.Is(err, errArchiveWrite) {
+					return err
+				}
+				return fmt.Errorf("reading image archive: %w", err)
+			}
+		}
+	}
+	return tw.Close()
+}
+
+// archiveWriter marks errors from the filtered archive's destination.
+type archiveWriter struct{ w io.Writer }
+
+func (a archiveWriter) Write(p []byte) (int, error) {
+	n, err := a.w.Write(p)
+	if err != nil {
+		err = fmt.Errorf("%w: %w", errArchiveWrite, err)
+	}
+	return n, err
+}
+
+func isExitCode(err error, code int) bool {
+	var exitErr *exec.ExitError
+	return errors.As(err, &exitErr) && exitErr.ExitCode() == code
+}
+
+// commandError classifies a failed command by its stderr and exit code.
+func commandError(err error, stderr string) error {
+	exitCode := -1
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		exitCode = exitErr.ExitCode()
+	}
+	stderr = strings.TrimSpace(stderr)
+	if stderr == "" {
+		stderr = err.Error()
+	}
+	return deviceerrors.FromStderr(stderr, exitCode)
+}
+
+// limitWriter discards writes beyond n bytes while reporting them as written.
+type limitWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (l *limitWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	if l.n <= 0 {
+		return n, nil
+	}
+	if int64(n) > l.n {
+		p = p[:l.n]
+	}
+	written, err := l.w.Write(p)
+	l.n -= int64(written)
+	return n, err
 }
 
 func copyData(ctx context.Context, log *log.PrefixLogger, writer fileio.Writer, srcRoot, destRoot string) error {
