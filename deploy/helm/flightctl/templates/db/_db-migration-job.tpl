@@ -48,6 +48,8 @@ spec:
     spec:
       restartPolicy: OnFailure
       serviceAccountName: flightctl-db-migration
+      {{- include "flightctl.podScheduling" (dict "context" $ctx "indent" 6) }}
+      {{- include "flightctl.podSecurityContext" (dict "context" $ctx "indent" 6) }}
       initContainers:
       {{- $userType := ternary "admin" "migration" (eq $ctx.Values.db.type "builtin") }}
       {{- include "flightctl.databaseWaitInitContainer" (dict "context" $ctx "userType" $userType "timeout" 120 "sleep" 2) | nindent 6 }}
@@ -56,6 +58,7 @@ spec:
       - name: setup-database-users
         image: "{{ include "flightctl.ensureOsQualifiedImage" (dict "root" $ctx "imageName" $ctx.Values.dbSetup.image.image) }}:{{ default $ctx.Chart.AppVersion $ctx.Values.dbSetup.image.tag }}"
         imagePullPolicy: {{ default $ctx.Values.global.imagePullPolicy $ctx.Values.dbSetup.image.pullPolicy }}
+        {{- include "flightctl.containerSecurityContext" (dict "context" $ctx "indent" 8) }}
         env:
         - name: DB_HOST
           value: "{{ include "flightctl.dbHostname" $ctx }}"
@@ -95,6 +98,11 @@ spec:
             secretKeyRef:
               name: {{ include "flightctl.dbAppUserSecret" $ctx }}
               key: userPassword
+        {{- if $ctx.Values.global.securityContext }}
+        volumeMounts:
+        - mountPath: /tmp
+          name: tmp
+        {{- end }}
         command:
         - /bin/bash
         - -c
@@ -124,6 +132,7 @@ spec:
       - name: run-migrations
         image: "{{ include "flightctl.ensureOsQualifiedImage" (dict "root" $ctx "imageName" $ctx.Values.dbSetup.image.image) }}:{{ default $ctx.Chart.AppVersion $ctx.Values.dbSetup.image.tag }}"
         imagePullPolicy: {{ default $ctx.Values.global.imagePullPolicy $ctx.Values.dbSetup.image.pullPolicy }}
+        {{- include "flightctl.containerSecurityContext" (dict "context" $ctx "indent" 8) }}
         env:
         - name: HOME
           value: "/root"
@@ -224,11 +233,19 @@ spec:
         - mountPath: /root/.flightctl/
           name: flightctl-db-migration-config
           readOnly: true
+        {{- if $ctx.Values.global.securityContext }}
+        - mountPath: /tmp
+          name: tmp
+        {{- end }}
         - mountPath: {{ include "flightctl.initialLabelSyncMappingsDirectory" $ctx }}
           name: {{ include "flightctl.initialLabelSyncMappingsConfigMapName" $ctx }}
           readOnly: true
         {{- include "flightctl.dbSslVolumeMounts" $ctx | nindent 8 }}
       volumes:
+      {{- if $ctx.Values.global.securityContext }}
+      - name: tmp
+        emptyDir: {}
+      {{- end }}
       - name: flightctl-db-migration-config
         configMap:
           name: flightctl-db-migration-config

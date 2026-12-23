@@ -330,10 +330,18 @@ spec:
     spec:
       serviceAccountName: flightctl-ca-bundle-creator
       restartPolicy: Never
+      {{- include "flightctl.podScheduling" (dict "context" . "indent" 6) }}
+      {{- include "flightctl.podSecurityContext" (dict "context" . "indent" 6) }}
       containers:
       - name: create-ca-bundle
         image: "{{ .Values.clusterCli.image.image }}:{{ .Values.clusterCli.image.tag }}"
         imagePullPolicy: {{ default .Values.global.imagePullPolicy .Values.clusterCli.image.pullPolicy }}
+        {{- include "flightctl.containerSecurityContext" (dict "context" . "indent" 8) }}
+        {{- if .Values.global.securityContext }}
+        volumeMounts:
+        - mountPath: /tmp
+          name: tmp
+        {{- end }}
         command:
         - /bin/bash
         - -c
@@ -527,6 +535,11 @@ spec:
           {{- end }}
           {{- end }}
 
+      {{- if .Values.global.securityContext }}
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      {{- end }}
       {{- if .Values.global.imagePullSecretName }}
       imagePullSecrets:
       - name: {{ .Values.global.imagePullSecretName }}

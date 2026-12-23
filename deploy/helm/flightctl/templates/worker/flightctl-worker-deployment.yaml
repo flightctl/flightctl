@@ -24,6 +24,8 @@ spec:
       imagePullSecrets:
         - name: {{ .Values.global.imagePullSecretName }}
       {{- end }}
+      {{- include "flightctl.podScheduling" (dict "context" . "indent" 6) }}
+      {{- include "flightctl.podSecurityContext" (dict "context" . "indent" 6) }}
       initContainers:
       {{- include "flightctl.databaseWaitInitContainer" (dict "context" . "userType" "app") | nindent 6 }}
       {{- include "flightctl.migrationWaitInitContainer" (dict "context" . "timeout" 600) | nindent 6 }}
@@ -31,6 +33,7 @@ spec:
         - name: flightctl-worker
           image: {{ include "flightctl.ensureOsQualifiedImage" (dict "root" . "imageName" .Values.worker.image.image) }}:{{ default .Chart.AppVersion .Values.worker.image.tag }}
           imagePullPolicy: {{ default .Values.global.imagePullPolicy .Values.worker.image.pullPolicy }}
+          {{- include "flightctl.containerSecurityContext" (dict "context" . "indent" 10) }}
           ports:
             - containerPort: 8080
               name: metrics

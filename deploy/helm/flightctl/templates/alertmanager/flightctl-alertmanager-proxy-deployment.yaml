@@ -27,11 +27,14 @@ spec:
       imagePullSecrets:
         - name: {{ .Values.global.imagePullSecretName }}
       {{- end }}
+      {{- include "flightctl.podScheduling" (dict "context" . "indent" 6) }}
+      {{- include "flightctl.podSecurityContext" (dict "context" . "indent" 6) }}
       initContainers:
       {{- include "flightctl.databaseWaitInitContainer" (dict "context" . "userType" "app") | nindent 6 }}
       {{- include "flightctl.migrationWaitInitContainer" (dict "context" . "timeout" 600) | nindent 6 }}
       - name: init-certs
         image: "{{ if .Values.ubiMinimal }}{{ .Values.ubiMinimal.image }}:{{ .Values.ubiMinimal.tag }}{{ else }}registry.access.redhat.com/ubi9/ubi-minimal:9.8-1793578971{{ end }}"
+        {{- include "flightctl.containerSecurityContext" (dict "context" . "indent" 8) }}
         command:
           - /bin/sh
           - -c
@@ -47,6 +50,7 @@ spec:
         - name: alertmanager-proxy
           image: "{{ include "flightctl.ensureOsQualifiedImage" (dict "root" . "imageName" .Values.alertmanagerProxy.image.image) }}:{{ default .Chart.AppVersion .Values.alertmanagerProxy.image.tag }}"
           imagePullPolicy: {{ default .Values.global.imagePullPolicy .Values.alertmanagerProxy.image.pullPolicy }}
+          {{- include "flightctl.containerSecurityContext" (dict "context" . "indent" 10) }}
           ports:
             - containerPort: 8443
               name: proxy

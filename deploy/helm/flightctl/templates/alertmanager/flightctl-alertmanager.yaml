@@ -49,10 +49,13 @@ spec:
       imagePullSecrets:
         - name: {{ .Values.global.imagePullSecretName }}
       {{- end }}
+      {{- include "flightctl.podScheduling" (dict "context" . "indent" 6) }}
+      {{- include "flightctl.podSecurityContext" (dict "context" . "indent" 6) }}
       containers:
         - name: flightctl-alertmanager
           image: "{{ .Values.alertmanager.image.image }}:{{ .Values.alertmanager.image.tag }}"
           imagePullPolicy: {{ default .Values.global.imagePullPolicy .Values.alertmanager.image.pullPolicy }}
+          {{- include "flightctl.containerSecurityContext" (dict "context" . "indent" 10) }}
           args:
             - "--config.file=/etc/alertmanager/alertmanager.yml"
             - "--storage.path=/alertmanager"
