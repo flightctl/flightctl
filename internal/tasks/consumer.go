@@ -112,7 +112,7 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 			})
 			errorMessages = appendErrorMessage(errorMessages, taskName, ownershipErr)
 		}
-		if shouldRolloutFleet(ctx, eventWithOrgId.Event, log) {
+		if shouldRolloutFleet(ctx, eventWithOrgId.Event, log, d.Cfg != nil && d.Cfg.Firmware.Enabled) {
 			if ownershipErr != nil {
 				log.WithError(ownershipErr).Warn("skipping fleet rollout because device ownership reconciliation failed")
 			} else {
@@ -141,7 +141,7 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 					log.Errorf("FleetValidate called with unexpected kind %s and reason %s", eventWithOrgId.Event.InvolvedObject.Kind, eventWithOrgId.Event.Reason)
 					return nil
 				}
-				logic := NewFleetValidateLogic(log, d.FleetSvc, d.TemplateversionSvc, d.DeviceSvc, d.RepositorySvc, d.K8sClient, eventWithOrgId.OrgId, eventWithOrgId.Event)
+				logic := NewFleetValidateLogic(log, d.FleetSvc, d.TemplateversionSvc, d.DeviceSvc, d.RepositorySvc, d.K8sClient, eventWithOrgId.OrgId, eventWithOrgId.Event, d.Cfg != nil && d.Cfg.Firmware.Enabled)
 				logic.WorkerClient = d.WorkerClient
 				if err := logic.CreateNewTemplateVersionIfFleetValid(ctx); err != nil {
 					if isInvalidFleetConfigError(err) {
@@ -165,7 +165,7 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 			})
 			errorMessages = appendErrorMessage(errorMessages, taskName, err)
 		}
-		if shouldRenderDevice(ctx, eventWithOrgId.Event, log) {
+		if shouldRenderDevice(ctx, eventWithOrgId.Event, log, d.Cfg != nil && d.Cfg.Firmware.Enabled) {
 			taskName = "deviceRender"
 			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
 				return deviceRender(ctx, eventWithOrgId.OrgId, eventWithOrgId.Event, d.DeviceRenderer, log)
@@ -297,10 +297,17 @@ func runTaskWithMetrics(name string, workerMetrics *worker.WorkerCollector, fn f
 	return err
 }
 
-func shouldRolloutFleet(ctx context.Context, event domain.Event, log logrus.FieldLogger) bool {
+func shouldRolloutFleet(ctx context.Context, event domain.Event, log logrus.FieldLogger, firmwareGate ...bool) bool {
+	firmwareEnabled := true
+	if len(firmwareGate) > 0 {
+		firmwareEnabled = firmwareGate[0]
+	}
 	// If a devices's owner or labels were updated return true
 	if event.Reason == domain.EventReasonResourceUpdated && event.InvolvedObject.Kind == domain.DeviceKind {
-		return hasUpdatedFields(event.Details, log, domain.Owner, domain.Labels, domain.UpdatedFieldStatusFirmware)
+		if firmwareEnabled {
+			return hasUpdatedFields(event.Details, log, domain.Owner, domain.Labels, domain.UpdatedFieldStatusFirmware)
+		}
+		return hasUpdatedFields(event.Details, log, domain.Owner, domain.Labels)
 	}
 
 	if event.Reason == domain.EventReasonFleetRolloutBatchDispatched && event.InvolvedObject.Kind == domain.FleetKind {
@@ -380,7 +387,11 @@ func shouldValidateFleet(ctx context.Context, event domain.Event, log logrus.Fie
 	return false
 }
 
-func shouldRenderDevice(ctx context.Context, event domain.Event, log logrus.FieldLogger) bool {
+func shouldRenderDevice(ctx context.Context, event domain.Event, log logrus.FieldLogger, firmwareGate ...bool) bool {
+	firmwareEnabled := true
+	if len(firmwareGate) > 0 {
+		firmwareEnabled = firmwareGate[0]
+	}
 	if event.InvolvedObject.Kind != domain.DeviceKind {
 		return false
 	}
@@ -396,7 +407,7 @@ func shouldRenderDevice(ctx context.Context, event domain.Event, log logrus.Fiel
 
 	// If a device spec was updated and it doesn't have the delayDeviceRender annotation equal to "true", return true
 	if event.Reason == domain.EventReasonResourceUpdated {
-		if hasUpdatedFields(event.Details, log, domain.UpdatedFieldStatusFirmware) && !hasUpdatedFields(event.Details, log, domain.Spec) {
+		if firmwareEnabled && hasUpdatedFields(event.Details, log, domain.UpdatedFieldStatusFirmware) && !hasUpdatedFields(event.Details, log, domain.Spec) {
 			return true
 		}
 		if !hasUpdatedFields(event.Details, log, domain.Spec) {

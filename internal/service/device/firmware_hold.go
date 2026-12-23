@@ -61,6 +61,9 @@ func (h *DeviceServiceHandler) holdForFirmware(ctx context.Context, orgId uuid.U
 }
 
 func (h *DeviceServiceHandler) HoldDeviceForFirmware(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *string, sourceHasFirmware bool) (bool, domain.Status) {
+	if !h.firmwareEnabled {
+		return false, domain.StatusOK()
+	}
 	var held bool
 	var oldConditions, newConditions []domain.Condition
 	result, _, _, err := h.deviceStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {

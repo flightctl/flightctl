@@ -135,9 +135,15 @@ func (s *AgentServer) init(ctx context.Context) error {
 	}
 	workerClient := worker_client.NewWorkerClient(publisher, s.log, worker_client.WithLabelSyncPublisher(labelSyncPublisher))
 
-	updaterProvider, err := updatercatalogservice.Bootstrap(ctx, s.db, s.cfg.FirmwareUpdaterCatalogFile)
-	if err != nil {
-		return fmt.Errorf("initialize approved updater catalog: %w", err)
+	firmwareEnabled := s.cfg.Firmware.Enabled
+	s.log.Infof("Firmware runtime enabled: %t", firmwareEnabled)
+
+	var updaterProvider *updatercatalogservice.Service
+	if firmwareEnabled {
+		updaterProvider, err = updatercatalogservice.Bootstrap(ctx, s.db, s.cfg.FirmwareUpdaterCatalogFile)
+		if err != nil {
+			return fmt.Errorf("initialize approved updater catalog: %w", err)
+		}
 	}
 
 	eventsSvc := events.NewServiceHandler(eventStore, workerClient, s.log)
@@ -147,18 +153,27 @@ func (s *AgentServer) init(ctx context.Context) error {
 		return fmt.Errorf("failed initializing LabelSyncMapping service: %w", err)
 	}
 
-	s.policyHub, err = rendered.NewFirmwarePolicyHub(ctx, s.queuesProvider)
-	if err != nil {
-		return fmt.Errorf("initialize firmware policy notifications: %w", err)
+	if firmwareEnabled {
+		s.policyHub, err = rendered.NewFirmwarePolicyHub(ctx, s.queuesProvider)
+		if err != nil {
+			return fmt.Errorf("initialize firmware policy notifications: %w", err)
+		}
 	}
 
 	repositorySvc := repositoryservice.WrapWithTracing(
 		repositoryservice.NewServiceHandler(
 			repositorystore.NewRepositoryStore(s.db, s.log.WithField("pkg", "repository-store")), eventsSvc, s.log))
+	deviceOptions := []deviceservice.HandlerOption{}
+	if firmwareEnabled {
+		deviceOptions = append(deviceOptions,
+			deviceservice.WithApprovedDescriptorProvider(updaterProvider),
+			deviceservice.WithFirmwarePolicy(updaterProvider, s.policyHub, 0),
+			deviceservice.WithRepositoryService(repositorySvc),
+			deviceservice.WithFirmwareAcquisition(s.cfg.FirmwareAcquisition))
+	}
 	s.deviceSvc = deviceservice.WrapWithTracing(
 		deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventsSvc, s.kvStore, s.cfg.Service.AgentEndpointAddress, s.log,
-			deviceservice.WithApprovedDescriptorProvider(updaterProvider), deviceservice.WithFirmwarePolicy(updaterProvider, s.policyHub, 0),
-			deviceservice.WithRepositoryService(repositorySvc), deviceservice.WithFirmwareAcquisition(s.cfg.FirmwareAcquisition)))
+			deviceOptions...))
 	healthchecker.HealthChecks.Initialize(ctx, s.deviceSvc, s.log)
 	ehPolicyStore := enrollmenthookpolicystore.NewStore(s.db, s.log.WithField("pkg", "enrollmenthookpolicy-store"))
 	ehPolicySvc := enrollmenthookpolicyservice.WrapWithTracing(

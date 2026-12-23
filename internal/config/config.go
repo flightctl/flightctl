@@ -31,6 +31,7 @@ const (
 )
 
 type Config struct {
+	Firmware FirmwareConfig `json:"firmware,omitzero"`
 	// FirmwareUpdaterCatalogFile is trusted administrator input; empty uses retained accepted state.
 	FirmwareUpdaterCatalogFile string                                    `json:"firmwareUpdaterCatalogFile,omitempty"`
 	FirmwareAcquisition        []firmwarepolicy.AcquisitionAuthorization `json:"firmwareAcquisition,omitempty"`
@@ -57,6 +58,12 @@ type Config struct {
 	DependenciesSync           *DependenciesSyncConfig                   `json:"dependenciesSync,omitempty"`
 	Encryption                 *EncryptionConfig                         `json:"encryption,omitempty"`
 	RegistryCredentials        *RegistryCredentialsConfig                `json:"registryCredentials,omitempty"`
+}
+
+// FirmwareConfig gates the firmware update runtime. Firmware is disabled by
+// default until its public API and agent protocol are ready for release.
+type FirmwareConfig struct {
+	Enabled bool `json:"enabled,omitempty"`
 }
 
 // CryptoPolicyConfig contains cryptographic policy configuration for all protocols.

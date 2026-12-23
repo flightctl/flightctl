@@ -94,6 +94,9 @@ func (h *DeviceServiceHandler) renderFirmwareTransport(ctx context.Context, orgI
 }
 
 func (h *DeviceServiceHandler) renderDeviceConfigResources(ctx context.Context, orgID uuid.UUID, name string, device *domain.Device, existing string) (resources string, held bool, err error) {
+	if !h.firmwareEnabled {
+		return existing, false, nil
+	}
 	firmware, acquire, err := h.renderFirmwareTransport(ctx, orgID, name, device)
 	if err != nil {
 		return "", false, err
