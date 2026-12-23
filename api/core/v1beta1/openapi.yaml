@@ -7188,7 +7188,6 @@ components:
           description: HTTPS base URL of the Repository.
         httpConfig:
           $ref: '#/components/schemas/HttpConfig'
-      x-go-type: HttpConfigResourceInternal
     RegistryConfigResource:
       type: object
       description: Registry connection settings with scoped access for device pull contexts.
@@ -8388,7 +8387,6 @@ components:
         systemInfoStatus:
           $ref: '#/components/schemas/DeviceSystemInfoStatus'
       additionalProperties: false
-      x-go-type: DeviceStatusInternal
     DeviceLastSeen:
       type: object
       description: DeviceLastSeen represents the last seen timestamp of a device.
@@ -9663,7 +9661,6 @@ components:
             $ref: '#/components/schemas/DeviceLogSession'
         decommissioning:
           $ref: '#/components/schemas/DeviceDecommission'
-      x-go-type: DeviceSpecInternal
     FleetRolloutStatus:
       type: object
       description: FleetRolloutStatus represents information about the status of a fleet rollout.
@@ -10122,7 +10119,6 @@ components:
           description: Last agent status version accepted by the server.
         enrollmentHooksCondition:
           $ref: '#/components/schemas/Condition'
-      x-go-type: StatusDetailsInternal
     ConditionBase:
       type: object
       description: Base condition structure following Kubernetes API conventions. Use with allOf to add a specific type enum.

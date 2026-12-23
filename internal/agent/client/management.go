@@ -108,7 +108,7 @@ func (m *management) UpdateDeviceStatus(ctx context.Context, name string, device
 		defer func() { _ = resp.HTTPResponse.Body.Close() }()
 	}
 
-	if resp.JSON400 != nil && resp.JSON400.Reason == v1beta1.StatusReasonFirmwareAttemptMissing {
+	if resp.JSON400 != nil && resp.JSON400.Reason == domain.StatusReasonFirmwareAttemptMissing {
 		return statusWriteError(ErrFirmwareAttemptMissing, statusFromPublic(resp.JSON400))
 	}
 	if resp.JSON409 != nil && resp.JSON409.Reason == v1beta1.StatusReasonStaleStatusVersion {
