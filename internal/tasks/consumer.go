@@ -74,20 +74,19 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 		defer cancel()
 
 		var eventWithOrgId worker_client.EventWithOrgId
-		if err := json.Unmarshal(payload, &eventWithOrgId); err != nil {
-			log.WithError(err).Error("failed to unmarshal consume payload")
-			// Record unmarshal error as a permanent failure (parsing errors are not retryable)
+		if decodeErr := json.Unmarshal(payload, &eventWithOrgId); decodeErr != nil || isInvalidTaskMessage(eventWithOrgId) {
+			log.WithField("entryId", entryID).Error("invalid task queue payload")
 			if d.WorkerMetrics != nil {
 				d.WorkerMetrics.IncPermanentFailures()
 				d.WorkerMetrics.IncMessagesProcessed("permanent_failure")
 			}
-			// Complete the message successfully to remove it from queue (parsing errors are not retryable)
+			// Acknowledge invalid messages to discard them without retrying.
 			ackCtx, cancelAck := context.WithTimeout(context.Background(), AckTimeout)
 			defer cancelAck()
 			if ackErr := consumer.Complete(ackCtx, entryID, payload, nil); ackErr != nil {
-				log.WithError(ackErr).Errorf("failed to complete message %s after unmarshal error", entryID)
+				log.WithError(ackErr).Errorf("failed to complete invalid message %s", entryID)
 			}
-			return nil // Don't return error to avoid retries
+			return nil
 		}
 
 		ctx, span := tracing.StartSpan(ctx, "flightctl/worker", fmt.Sprintf("%s-%s", eventWithOrgId.Event.InvolvedObject.Kind, eventWithOrgId.Event.Reason))
@@ -220,6 +219,14 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 			})
 			errorMessages = appendErrorMessage(errorMessages, taskName, err)
 		}
+		if shouldSeedNewOrganization(eventWithOrgId.Event) {
+			taskName = "seedNewOrganization"
+			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
+				d.seedNewOrganization(ctx, eventWithOrgId.OrgId, log)
+				return nil
+			})
+			errorMessages = appendErrorMessage(errorMessages, taskName, err)
+		}
 		if shouldRunEncryptionMigration(eventWithOrgId.Event) {
 			taskName = "encryptionMigration"
 			err = runTaskWithMetrics(taskName, d.WorkerMetrics, func() error {
@@ -241,28 +248,35 @@ func (d TaskConsumer) dispatch() queues.ConsumeHandler {
 			returnErr = errors.New(errorMessage)
 		}
 
-		// Complete the message processing (either successfully or after emitting failure event)
-		ackCtx, cancelAck := context.WithTimeout(context.Background(), AckTimeout)
-		defer cancelAck()
-		if err := consumer.Complete(ackCtx, entryID, payload, returnErr); err != nil {
-			log.WithError(err).Errorf("failed to complete message %s", entryID)
-			return err
-		}
-
-		// Record metrics only after successful completion
-		if d.WorkerMetrics != nil {
-			d.WorkerMetrics.ObserveProcessingDuration(time.Since(startTime))
-
-			if len(errorMessages) > 0 {
-				d.WorkerMetrics.IncMessagesProcessed("queued_for_retry")
-			} else {
-				d.WorkerMetrics.IncMessagesProcessed("success")
-				d.WorkerMetrics.UpdateLastSuccessfulTask()
-			}
-		}
-
-		return returnErr
+		return d.completeMessage(consumer, entryID, payload, returnErr, startTime, log)
 	}
+}
+
+func isInvalidTaskMessage(message worker_client.EventWithOrgId) bool {
+	if shouldSeedNewOrganization(message.Event) {
+		return message.OrgId == uuid.Nil || message.Event.InvolvedObject.Name != message.OrgId.String()
+	}
+	return false
+}
+
+func (d TaskConsumer) completeMessage(consumer queues.QueueConsumer, entryID string, payload []byte, processingErr error, startTime time.Time, log logrus.FieldLogger) error {
+	ackCtx, cancelAck := context.WithTimeout(context.Background(), AckTimeout)
+	defer cancelAck()
+	if err := consumer.Complete(ackCtx, entryID, payload, processingErr); err != nil {
+		log.WithError(err).Errorf("failed to complete message %s", entryID)
+		return err
+	}
+
+	if d.WorkerMetrics != nil {
+		d.WorkerMetrics.ObserveProcessingDuration(time.Since(startTime))
+		if processingErr != nil {
+			d.WorkerMetrics.IncMessagesProcessed("queued_for_retry")
+		} else {
+			d.WorkerMetrics.IncMessagesProcessed("success")
+			d.WorkerMetrics.UpdateLastSuccessfulTask()
+		}
+	}
+	return processingErr
 }
 
 func appendErrorMessage(errorMessages []string, taskName string, err error) []string {

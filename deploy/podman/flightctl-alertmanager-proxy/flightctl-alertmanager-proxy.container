@@ -1,8 +1,8 @@
 [Unit]
 Description=Flight Control Alertmanager Proxy service
 PartOf=flightctl.target
-After=flightctl-alertmanager.service flightctl-db-wait.service flightctl-db-migrate.service flightctl-certs-init.service
-Wants=flightctl-alertmanager.service flightctl-db-wait.service flightctl-db-migrate.service flightctl-certs-init.service
+After=flightctl-alertmanager.service flightctl-db-wait.service flightctl-db-migrate.service flightctl-kv.service flightctl-certs-init.service
+Wants=flightctl-alertmanager.service flightctl-db-wait.service flightctl-db-migrate.service flightctl-kv.service flightctl-certs-init.service
 
 [Container]
 ContainerName=flightctl-alertmanager-proxy
@@ -16,6 +16,7 @@ Volume=/etc/flightctl/label-sync:/etc/flightctl/label-sync:ro,z
 Volume=/etc/flightctl/encryption:/root/.flightctl/encryption:ro,z
 Volume=/etc/flightctl/pki/db:/root/.flightctl/certs/db:ro,z
 Secret=flightctl-postgresql-user-password,type=env,target=DB_PASSWORD
+Secret=flightctl-kv-password,type=env,target=KV_PASSWORD
 Environment=DB_USER=flightctl_app
 
 [Service]

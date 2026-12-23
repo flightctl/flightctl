@@ -2,6 +2,7 @@ package organization
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 
 	"github.com/flightctl/flightctl/internal/flterrors"
@@ -18,11 +19,17 @@ type Store interface {
 	InitialMigration(ctx context.Context) error
 
 	Create(ctx context.Context, org *model.Organization) (*model.Organization, error)
-	UpsertMany(ctx context.Context, orgs []*model.Organization) ([]*model.Organization, error)
+	UpsertMany(ctx context.Context, orgs []*model.Organization) (UpsertManyResult, error)
 	List(ctx context.Context, listParams store.ListParams) ([]*model.Organization, error)
 	ListByExternalIDs(ctx context.Context, externalIDs []string) ([]*model.Organization, error)
 	ListByIDs(ctx context.Context, ids []string) ([]*model.Organization, error)
 	GetByID(ctx context.Context, id uuid.UUID) (*model.Organization, error)
+}
+
+// UpsertManyResult distinguishes all resolved organizations from the rows inserted by this transaction.
+type UpsertManyResult struct {
+	Organizations []*model.Organization
+	InsertedIDs   []uuid.UUID
 }
 
 type OrganizationStore struct {
@@ -116,43 +123,52 @@ func (s *OrganizationStore) Create(ctx context.Context, org *model.Organization)
 	return org, nil
 }
 
-func (s *OrganizationStore) UpsertMany(ctx context.Context, orgs []*model.Organization) ([]*model.Organization, error) {
-	db := s.getDB(ctx)
-
+func (s *OrganizationStore) UpsertMany(ctx context.Context, orgs []*model.Organization) (UpsertManyResult, error) {
 	if len(orgs) == 0 {
-		return orgs, nil
+		return UpsertManyResult{Organizations: orgs}, nil
 	}
 
+	db := s.getDB(ctx)
+	now := db.NowFunc()
+	values := clause.Values{
+		Columns: []clause.Column{{Name: "id"}, {Name: "external_id"}, {Name: "display_name"}, {Name: "created_at"}, {Name: "updated_at"}},
+		Values:  make([][]any, 0, len(orgs)),
+	}
+	externalIDs := make([]string, 0, len(orgs))
 	for _, org := range orgs {
 		if org.ID == uuid.Nil {
 			org.ID = uuid.New()
 		}
-
 		if org.ExternalID == "" {
-			return nil, errors.New("external_id is required")
+			return UpsertManyResult{}, errors.New("external_id is required")
 		}
-
 		if org.DisplayName == "" {
-			return nil, errors.New("display_name is required")
+			return UpsertManyResult{}, errors.New("display_name is required")
 		}
-	}
-	if err := db.Clauses(clause.OnConflict{
-		Columns:     []clause.Column{{Name: "external_id"}},
-		TargetWhere: clause.Where{Exprs: []clause.Expression{clause.Expr{SQL: "external_id <> ''"}}},
-		DoNothing:   true,
-	}).Create(orgs).Error; err != nil {
-		return nil, err
-	}
-	externalIDs := make([]string, len(orgs))
-	for i, org := range orgs {
-		externalIDs[i] = org.ExternalID
+		createdAt, updatedAt := org.CreatedAt, org.UpdatedAt
+		if createdAt.IsZero() {
+			createdAt = now
+		}
+		if updatedAt.IsZero() {
+			updatedAt = now
+		}
+		values.Values = append(values.Values, []any{org.ID, org.ExternalID, org.DisplayName, createdAt, updatedAt})
+		externalIDs = append(externalIDs, org.ExternalID)
 	}
 
-	var result []*model.Organization
-	if err := db.Where("external_id IN ?", externalIDs).Find(&result).Error; err != nil {
-		return nil, err
+	var result UpsertManyResult
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Raw(`INSERT INTO organizations ?
+			ON CONFLICT (external_id) WHERE external_id <> '' DO NOTHING RETURNING id`, values).
+			Scan(&result.InsertedIDs).Error; err != nil {
+			return err
+		}
+		// A new statement snapshot sees rows committed by concurrent insert winners.
+		return tx.Where("external_id IN ?", externalIDs).Find(&result.Organizations).Error
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return UpsertManyResult{}, err
 	}
-
 	return result, nil
 }
 

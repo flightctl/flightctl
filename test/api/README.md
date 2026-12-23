@@ -90,6 +90,40 @@ objects with cached responses, including objects merged after `map_body` runs.
 The first `before_call` hook copies the body again so later metadata and spec fixes
 cannot change response data used to resolve subsequent links.
 
+### Schema constraints and their scope
+
+`before_load_schema` adds constraints to the raw OpenAPI document so that generated
+data is valid for the service:
+
+- **Integer ranges, label key/value patterns, and the RFC 1123 name pattern** apply to
+  every component schema, so they also constrain responses. The label *value* pattern
+  follows the Kubernetes value grammar the service validates against — Kubernetes
+  `IsValidLabelValue` accepts the empty string, so the pattern does too. The label
+  *key* pattern is a generation convenience that is narrower than the server's
+  key rule; it is unchanged here, and widening it is a separate decision.
+- **`additionalProperties: false`** applies only to the request path. It is a generation
+  aid with no counterpart in response validation, so the hook installs a
+  `FlightctlRequestScoped_<Name>` copy of each component a request body reaches, closes
+  the eligible ones, and repoints the request bodies at the copies. Components shared by
+  a request body and a response — `ObjectMeta`, for example — keep their own definition
+  for `response_schema_conformance`; that is true of the components the document
+  declares in general, not a claim that every response schema ends up permissive, since
+  the value-level families above still constrain them. A copy is closed only where
+  `disallow_extra_properties` already applied: an object that declares `properties`, has
+  no `additionalProperties` of its own and is not a composition branch. Schemas
+  referenced from an `allOf`/`anyOf`/`oneOf` branch stay open, or the composed body
+  could not be generated at all.
+
+  A copy carries an `x-flightctl-request-scoped-copy-of` marker naming the component it
+  was taken from, and that marker — not the name — is what identifies it on a later
+  load. A document is free to declare a component called `FlightctlRequestScoped_…`
+  itself; the copy then goes to the next free `…_2` key, and the document's own
+  definition is neither written into nor handed to a request.
+
+Definitions imported from another document are not in `components/schemas`, so the
+value-level constraints are applied to them in `before_init_operation`, where the
+loader has resolved the import into the operation's request body.
+
 With the suite's Python dependencies installed, hook tests run without a deployment:
 
 ```bash

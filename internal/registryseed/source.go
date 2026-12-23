@@ -17,9 +17,8 @@ import (
 
 const secretTimeout = 5 * time.Second
 
-// ResolveStartup reads one validated source and returns usable credentials keyed
-// by their exact registry. An unavailable credential does not block the others.
-func ResolveStartup(ctx context.Context, seed config.RegistrySeedConfig, newK8SClient func() (k8sclient.K8SClient, error), log logrus.FieldLogger) map[string]v1beta1.DockerAuth {
+// Resolve reads the configured source and returns usable credentials keyed by their exact registry.
+func Resolve(ctx context.Context, seed config.RegistrySeedConfig, newK8SClient func() (k8sclient.K8SClient, error), log logrus.FieldLogger) map[string]v1beta1.DockerAuth {
 	if !seed.Enabled {
 		return nil
 	}

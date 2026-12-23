@@ -33,6 +33,8 @@ import (
 	eventstore "github.com/flightctl/flightctl/internal/store/event"
 	labelsyncmappingstore "github.com/flightctl/flightctl/internal/store/labelsyncmapping"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
+	"github.com/flightctl/flightctl/internal/worker_client"
+	"github.com/flightctl/flightctl/pkg/queues"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	grpcAuth "github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/auth"
@@ -53,6 +55,7 @@ type Server struct {
 	caBundleCerts  []*x509.Certificate
 	serverCerts    *crypto.TLSCertificateConfig
 	db             *gorm.DB
+	queuesProvider queues.Provider
 	notifier       console.ConsoleEventNotifier
 	pendingStreams *sync.Map
 }
@@ -95,6 +98,7 @@ func New(
 	caBundleCerts []*x509.Certificate,
 	serverCerts *crypto.TLSCertificateConfig,
 	db *gorm.DB,
+	queuesProvider queues.Provider,
 	notifier console.ConsoleEventNotifier,
 ) (*Server, error) {
 	if cfg.RemoteAccessService == nil {
@@ -106,6 +110,7 @@ func New(
 		caBundleCerts:  caBundleCerts,
 		serverCerts:    serverCerts,
 		db:             db,
+		queuesProvider: queuesProvider,
 		notifier:       notifier,
 		pendingStreams: &sync.Map{},
 	}, nil
@@ -146,7 +151,8 @@ func (s *Server) Run(ctx context.Context) error {
 		return fmt.Errorf("failed initializing LabelSyncMapping service: %w", err)
 	}
 	catalogSvc := catalogservice.WrapWithTracing(catalogservice.NewServiceHandler(catalogStore, deviceStore, nil, eventsSvc, s.log))
-	organizationSvc := organizationservice.WrapWithTracing(organizationservice.NewServiceHandler(organizationStore))
+	organizationSvc := organizationservice.WrapWithTracing(organizationservice.NewServiceHandler(organizationStore,
+		organizationservice.WithOrganizationCreatedPublisher(worker_client.NewOrganizationCreatedPublisher(s.queuesProvider), s.log)))
 
 	// Auth — matches imagebuilder-api: tracing-wrapped store-backed service,
 	// InitMultiAuth, then Start(ctx) in a goroutine with an error channel.
