@@ -4,18 +4,36 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
+	"time"
 
+	agentv1beta1 "github.com/flightctl/flightctl/api/agent/v1beta1"
+	apiv1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
+	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
+	"github.com/flightctl/flightctl/internal/api/server"
+	agentserver "github.com/flightctl/flightctl/internal/api/server/agent"
+	apiserver "github.com/flightctl/flightctl/internal/api_server"
+	"github.com/flightctl/flightctl/internal/api_server/middleware"
+	"github.com/flightctl/flightctl/internal/api_server/versioning"
+	"github.com/flightctl/flightctl/internal/consts"
 	api "github.com/flightctl/flightctl/internal/domain"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/service/events"
 	"github.com/flightctl/flightctl/internal/service/firmware"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
+	agenttransportv1beta1 "github.com/flightctl/flightctl/internal/transport/agent/v1beta1"
+	transportv1beta1 "github.com/flightctl/flightctl/internal/transport/v1beta1"
+	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/internal/worker_client"
 	"github.com/flightctl/flightctl/pkg/queues"
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	oapimiddleware "github.com/oapi-codegen/nethttp-middleware"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -97,6 +115,36 @@ func firmwareStatusDocument(attemptID string, phase api.FirmwareAttemptPhase, ob
 	Expect(json.Unmarshal([]byte(document), &value)).To(Succeed())
 	return value
 }
+
+// fullFirmwareStatusJSON sets every reported firmware field, with an
+// attempt pinned to the release whose retained schema defines the budgets
+// that its errors name.
+const fullFirmwareStatusJSON = `{
+  "support": {"apiVersion": 1, "supported": true, "profile": "orin-example-profile", "profileRevision": "rev-7",
+    "updaters": [{"name": "nvidia-orin", "version": "0.1.0", "buildDigest": "` + statusDigest + `", "protocol": 1,
+      "schemaDigest": "` + observationSchemaDigest + `", "cached": true}]},
+  "attempt": {
+    "id": "attempt-1", "renderedVersion": "1", "specHash": "` + statusDigest + `", "retryGeneration": 2,
+    "updater": {"name": "nvidia-orin", "version": "0.1.0", "buildDigest": "` + statusDigest + `", "protocol": 1,
+      "schemaDigest": "` + observationSchemaDigest + `", "configDigest": "` + statusDigest + `", "manifestDigest": "` + statusDigest + `"},
+    "phase": "Staging", "startedAt": "2026-11-09T10:00:00Z", "updatedAt": "2026-11-09T10:05:00Z", "changed": true,
+    "error": {"reason": "ResourceLimitExceeded", "message": "artifact too large", "retryable": false,
+      "exceededBudget": "maxArtifactBytes", "phase": "Staging", "component": "system"},
+    "recovery": [{"code": "ConnectConsole", "message": "Connect a serial console", "requiresPhysicalAccess": true,
+      "documentationURL": "https://docs.example.com/firmware/recovery"}]
+  },
+  "components": [{
+    "name": "system", "type": "firmware", "managed": true, "state": "Pending",
+    "selected": {"source": {"kind": "http", "identity": "firmware-artifacts/system.cap", "digest": "` + statusDigest + `"}, "version": "36.4.4"},
+    "actual": {"version": "36.4.3", "rawVersion": "0x0024000403", "active": true},
+    "observation": {"producerIdentity": "esrt", "backend": {"updater": "nvidia-orin", "schemaDigest": "` + observationSchemaDigest + `",
+      "data": {"dmiVersion": "36.4.4", "esrt": {"resourceGuid": "00000000-0000-4000-8000-000000000001", "lastAttemptStatus": 0}}}},
+    "error": {"reason": "ResourceLimitExceeded", "message": "operation timed out", "retryable": true, "exceededBudget": "operationTimeoutSeconds"},
+    "observedAt": "2026-11-09T10:05:00Z", "bootID": "boot-1"
+  }],
+  "observedAt": "2026-11-09T10:05:00Z",
+  "bootID": "boot-1"
+}`
 
 func firmwareStatusOf(document map[string]any) *api.FirmwareStatus {
 	raw, err := json.Marshal(document)
@@ -352,4 +400,356 @@ var _ = Describe("Firmware status writes at the write boundary", func() {
 		})
 	})
 
+	Context("raw HTTP requests", func() {
+		var userServer, agentServer *httptest.Server
+
+		BeforeEach(func() {
+			identity := ctx.Value(consts.MappedIdentityCtxKey)
+
+			userSwagger, err := apiv1beta1.GetSpec()
+			Expect(err).ToNot(HaveOccurred())
+			userHandler := transportv1beta1.NewTransportHandler(nil, nil, deviceSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+				convertv1beta1.NewConverter(), nil, nil, nil, nil)
+			userRouter := chi.NewRouter()
+			userRouter.Use(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requestCtx := context.WithValue(util.WithOrganizationID(r.Context(), orgId), consts.MappedIdentityCtxKey, identity)
+					next.ServeHTTP(w, r.WithContext(requestCtx))
+				})
+			})
+			userRouter.Route(server.ServerUrlApiv1, func(r chi.Router) {
+				r.Use(oapimiddleware.OapiRequestValidatorWithOptions(userSwagger, &oapimiddleware.Options{
+					ErrorHandler:          apiserver.OapiErrorHandlerForVersion(versioning.V1Beta1),
+					MultiErrorHandler:     apiserver.OapiMultiErrorHandler,
+					SilenceServersWarning: true,
+				}))
+				server.HandlerWithOptions(userHandler, server.ChiServerOptions{
+					BaseRouter: r,
+					ErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+						apiserver.OapiErrorHandlerForVersion(versioning.V1Beta1)(w, err.Error(), http.StatusBadRequest)
+					},
+				})
+			})
+			userServer = httptest.NewServer(userRouter)
+			DeferCleanup(userServer.Close)
+
+			agentSwagger, err := agentv1beta1.GetSpec()
+			Expect(err).ToNot(HaveOccurred())
+			agentHandler := agenttransportv1beta1.NewAgentTransportHandler(deviceSvc, nil, nil, convertv1beta1.NewConverter(), nil, suite.Log)
+			agentIdentity := middleware.NewAgentIdentity(deviceName, orgId.String(), deviceName, time.Now().Add(time.Hour))
+			agentRouter := chi.NewRouter()
+			agentRouter.Use(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					requestCtx := context.WithValue(util.WithOrganizationID(r.Context(), orgId), consts.IdentityCtxKey, agentIdentity)
+					next.ServeHTTP(w, r.WithContext(requestCtx))
+				})
+			})
+			agentRouter.Route(agentserver.ServerUrlApiv1, func(r chi.Router) {
+				r.Use(oapimiddleware.OapiRequestValidatorWithOptions(agentSwagger, &oapimiddleware.Options{
+					ErrorHandler:          apiserver.OapiErrorHandler,
+					SilenceServersWarning: true,
+				}))
+				agentserver.HandlerWithOptions(agentHandler, agentserver.ChiServerOptions{
+					BaseRouter: r,
+					ErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+						apiserver.OapiErrorHandler(w, err.Error(), http.StatusBadRequest)
+					},
+				})
+			})
+			agentRouter.Route("/internal", agentHandler.RegisterPrivateRoutes)
+			agentServer = httptest.NewServer(agentRouter)
+			DeferCleanup(agentServer.Close)
+		})
+
+		sendWithPrefix := func(target *httptest.Server, prefix, method, path string, body any) (int, string) {
+			raw, err := json.Marshal(body)
+			Expect(err).ToNot(HaveOccurred())
+			if text, ok := body.(string); ok {
+				raw = []byte(text)
+			}
+			contentType := "application/json"
+			if method == http.MethodPatch {
+				contentType = "application/json-patch+json"
+			}
+			req, err := http.NewRequestWithContext(ctx, method, target.URL+prefix+path, strings.NewReader(string(raw)))
+			Expect(err).ToNot(HaveOccurred())
+			req.Header.Set("Content-Type", contentType)
+			resp, err := http.DefaultClient.Do(req)
+			Expect(err).ToNot(HaveOccurred())
+			defer resp.Body.Close()
+			response, err := io.ReadAll(resp.Body)
+			Expect(err).ToNot(HaveOccurred())
+			return resp.StatusCode, string(response)
+		}
+		send := func(target *httptest.Server, method, path string, body any) (int, string) {
+			return sendWithPrefix(target, server.ServerUrlApiv1, method, path, body)
+		}
+		sendPrivate := func(target *httptest.Server, method, path string, body any) (int, string) {
+			return sendWithPrefix(target, "/internal", method, path, body)
+		}
+		statusBody := func(firmware any) map[string]any {
+			status := api.NewDeviceStatus()
+			status.Os.Image = "quay.io/example/os:http"
+			raw, err := json.Marshal(status)
+			Expect(err).ToNot(HaveOccurred())
+			var value map[string]any
+			Expect(json.Unmarshal(raw, &value)).To(Succeed())
+			if firmware == nil {
+				delete(value, "firmware")
+			} else {
+				value["firmware"] = firmware
+			}
+			return map[string]any{"apiVersion": "v1beta1", "kind": "Device", "metadata": map[string]any{"name": deviceName}, "status": value}
+		}
+
+		It("When the agent privately reports firmware status it should enforce raw fields, keep observation keys, keep omissions and reject attempt erasure", func() {
+			By("rejecting a case-variant attempt field before decoding")
+			document := firmwareStatusDocument("attempt-1", api.FirmwareAttemptPhaseStaging, observationSchemaDigest)
+			document["attempt"].(map[string]any)["Id"] = "attempt-2"
+			code, body := sendPrivate(agentServer, http.MethodPut, "/devices/"+deviceName+"/status", statusBody(document))
+			Expect(code).To(Equal(http.StatusBadRequest), body)
+			Expect(stored().Status.Firmware).To(BeNil())
+
+			By("rejecting a null firmware status")
+			code, body = sendPrivate(agentServer, http.MethodPut, "/devices/"+deviceName+"/status", strings.Replace(mustJSON(statusBody(nil)), `"os":`, `"firmware": null, "os":`, 1))
+			Expect(code).To(Equal(http.StatusBadRequest), body)
+
+			By("rejecting a limit error that names no budget")
+			noBudget := firmwareStatusDocument("attempt-1", api.FirmwareAttemptPhaseStaging, observationSchemaDigest)
+			noBudget["attempt"].(map[string]any)["error"] = map[string]any{"reason": "ResourceLimitExceeded", "message": "limit", "retryable": false}
+			code, body = sendPrivate(agentServer, http.MethodPut, "/devices/"+deviceName+"/status", statusBody(noBudget))
+			Expect(code).To(Equal(http.StatusBadRequest), body)
+			Expect(body).To(ContainSubstring("status.firmware.attempt.error.exceededBudget: Required value"))
+			Expect(stored().Status.Firmware).To(BeNil())
+
+			By("rejecting a budget named by an error with another reason")
+			otherReason := firmwareStatusDocument("attempt-1", api.FirmwareAttemptPhaseStaging, observationSchemaDigest)
+			otherReason["attempt"].(map[string]any)["error"] = map[string]any{"reason": "ArtifactDigestMismatch", "message": "digest mismatch", "retryable": false, "exceededBudget": "maxArtifactBytes"}
+			code, body = sendPrivate(agentServer, http.MethodPut, "/devices/"+deviceName+"/status", statusBody(otherReason))
+			Expect(code).To(Equal(http.StatusBadRequest), body)
+			Expect(body).To(ContainSubstring("status.firmware.attempt.error.exceededBudget: Forbidden"))
+			Expect(stored().Status.Firmware).To(BeNil())
+
+			By("storing a valid firmware status with every observation key")
+			code, body = sendPrivate(agentServer, http.MethodPut, "/devices/"+deviceName+"/status", statusBody(firmwareStatusDocument("attempt-1", api.FirmwareAttemptPhaseStaging, observationSchemaDigest)))
+			Expect(code).To(Equal(http.StatusOK), body)
+			after := stored()
+			Expect(after.Status.Firmware.Components[0].Observation.Backend.Data).To(HaveKey("dmiVersion"))
+
+			By("rejecting an unknown observation key through the retained schema")
+			unknown := firmwareStatusDocument("attempt-1", api.FirmwareAttemptPhaseVerifying, observationSchemaDigest)
+			unknown["components"].([]any)[0].(map[string]any)["observation"].(map[string]any)["backend"].(map[string]any)["data"].(map[string]any)["flashCount"] = 3
+			code, body = sendPrivate(agentServer, http.MethodPut, "/devices/"+deviceName+"/status", statusBody(unknown))
+			Expect(code).To(Equal(http.StatusBadRequest), body)
+			Expect(body).To(ContainSubstring("flashCount"))
+			Expect(stored().Status).To(Equal(after.Status))
+
+			By("keeping the firmware status when a status write omits it")
+			code, body = sendPrivate(agentServer, http.MethodPut, "/devices/"+deviceName+"/status", statusBody(nil))
+			Expect(code).To(Equal(http.StatusOK), body)
+			Expect(stored().Status.Firmware).To(Equal(after.Status.Firmware))
+
+			By("rejecting a status write that drops the outstanding attempt")
+			dropped := firmwareStatusDocument("attempt-1", api.FirmwareAttemptPhaseStaging, observationSchemaDigest)
+			delete(dropped, "attempt")
+			code, body = sendPrivate(agentServer, http.MethodPut, "/devices/"+deviceName+"/status", statusBody(dropped))
+			Expect(code).To(Equal(http.StatusBadRequest), body)
+			Expect(body).To(ContainSubstring(attemptErasureMessage))
+
+			By("rejecting a patch that removes the outstanding attempt")
+			_, patchStatus := deviceSvc.PatchDeviceStatus(ctx, orgId, deviceName, api.PatchRequest{{Op: "remove", Path: "/status/firmware/attempt"}}, true)
+			Expect(patchStatus.Code).To(Equal(int32(http.StatusBadRequest)), patchStatus.Message)
+			Expect(patchStatus.Message).To(ContainSubstring(attemptErasureMessage))
+
+			By("rejecting a patch with a null value")
+			_, patchStatus = deviceSvc.PatchDeviceStatus(ctx, orgId, deviceName, api.PatchRequest{{Op: "replace", Path: "/status/firmware/attempt", Value: nil}}, true)
+			Expect(patchStatus.Code).To(Equal(int32(http.StatusBadRequest)), patchStatus.Message)
+			Expect(patchStatus.Message).To(ContainSubstring("not nullable"))
+
+			By("rejecting a patch that adds a case-variant attempt field")
+			_, patchStatus = deviceSvc.PatchDeviceStatus(ctx, orgId, deviceName, api.PatchRequest{{Op: "add", Path: "/status/firmware/attempt/Id", Value: "attempt-2"}}, true)
+			Expect(patchStatus.Code).To(Equal(int32(http.StatusBadRequest)), patchStatus.Message)
+			Expect(patchStatus.Message).To(ContainSubstring(`property "Id" is unsupported`))
+			Expect(stored().Status.Firmware.Attempt.Id).To(Equal("attempt-1"))
+
+			By("accepting progress of the same attempt")
+			_, patchStatus = deviceSvc.PatchDeviceStatus(ctx, orgId, deviceName, api.PatchRequest{{Op: "replace", Path: "/status/firmware/attempt/phase", Value: "Verifying"}}, true)
+			Expect(patchStatus.Code).To(Equal(int32(http.StatusOK)), patchStatus.Message)
+			Expect(stored().Status.Firmware.Attempt.Phase).To(Equal(api.FirmwareAttemptPhaseVerifying))
+			Expect(evidence.releaseLookups.Load()).To(BeZero())
+		})
+
+		It("When the agent privately reports budgets of components without an attempt it should judge each by its own observation", func() {
+			type snapshot struct {
+				spec            *api.DeviceSpec
+				status          *api.DeviceStatus
+				generation      *int64
+				resourceVersion *string
+				refs            []string
+			}
+			take := func() snapshot {
+				device := stored()
+				repos, err := devStore.GetRepositoryRefs(ctx, orgId, deviceName)
+				Expect(err).ToNot(HaveOccurred())
+				refs := lo.Map(repos.Items, func(r api.Repository, _ int) string { return lo.FromPtr(r.Metadata.Name) })
+				return snapshot{device.Spec, device.Status, device.Metadata.Generation, device.Metadata.ResourceVersion, refs}
+			}
+			noAttempt := func(observationDigest string, componentError map[string]any) map[string]any {
+				document := firmwareStatusDocument("unused", api.FirmwareAttemptPhaseStaging, observationDigest)
+				delete(document, "attempt")
+				component := document["components"].([]any)[0].(map[string]any)
+				if componentError != nil {
+					component["error"] = componentError
+				}
+				return document
+			}
+			limit := func(key string) map[string]any {
+				return map[string]any{"reason": "ResourceLimitExceeded", "message": "a resource budget was exceeded", "retryable": false, "exceededBudget": key}
+			}
+			rejects := []struct {
+				by       string
+				document map[string]any
+				want     string
+			}{
+				{"a budget that only the current release defines", noAttempt(historicalSchemaDigest, limit("maxArtifactBytes")), `status.firmware.components[0].error.exceededBudget: Unsupported value: \"maxArtifactBytes\"`},
+				{"an unknown own observation schema", noAttempt("sha256:3333333333333333333333333333333333333333333333333333333333333333", limit("maxFmpItems")), "status.firmware.components[0].error.exceededBudget: Forbidden"},
+			}
+			withoutObservation := noAttempt(historicalSchemaDigest, limit("maxFmpItems"))
+			delete(withoutObservation["components"].([]any)[0].(map[string]any), "observation")
+			rejects = append(rejects, struct {
+				by       string
+				document map[string]any
+				want     string
+			}{"no own observation", withoutObservation, "status.firmware.components[0].error.exceededBudget: Forbidden"})
+
+			before := take()
+			for _, reject := range rejects {
+				By("rejecting " + reject.by + " before anything is stored")
+				code, body := sendPrivate(agentServer, http.MethodPut, "/devices/"+deviceName+"/status", statusBody(reject.document))
+				Expect(code).To(Equal(http.StatusBadRequest), body)
+				Expect(body).To(ContainSubstring(reject.want))
+				after := take()
+				Expect(after.spec).To(Equal(before.spec))
+				Expect(after.status).To(Equal(before.status))
+				Expect(after.generation).To(Equal(before.generation))
+				Expect(after.resourceVersion).To(Equal(before.resourceVersion))
+				Expect(after.refs).To(Equal(before.refs))
+			}
+
+			By("accepting a budget of the component's own historical observation")
+			code, body := sendPrivate(agentServer, http.MethodPut, "/devices/"+deviceName+"/status", statusBody(noAttempt(historicalSchemaDigest, limit("maxFmpItems"))))
+			Expect(code).To(Equal(http.StatusOK), body)
+			firmware := stored().Status.Firmware
+			Expect(firmware.Attempt).To(BeNil())
+			Expect(firmware.Components[0].Observation.Backend.SchemaDigest).To(Equal(historicalSchemaDigest))
+			Expect(firmware.Components[0].Observation.Backend.Data).To(HaveKey("esrt"))
+			Expect(lo.FromPtr(firmware.Components[0].Error.ExceededBudget)).To(Equal("maxFmpItems"))
+			Expect(firmware.Components[0].Error.Reason).To(Equal("ResourceLimitExceeded"))
+			Expect(evidence.releaseLookups.Load()).To(BeZero())
+		})
+
+		It("When the agent privately reports a firmware status with every field it should preserve it and hide it from public reads", func() {
+			var document map[string]any
+			Expect(json.Unmarshal([]byte(fullFirmwareStatusJSON), &document)).To(Succeed())
+
+			By("rejecting an unknown key in the observation object before decoding")
+			var unknown map[string]any
+			Expect(json.Unmarshal([]byte(fullFirmwareStatusJSON), &unknown)).To(Succeed())
+			unknown["components"].([]any)[0].(map[string]any)["observation"].(map[string]any)["flash"] = true
+			code, body := sendPrivate(agentServer, http.MethodPut, "/devices/"+deviceName+"/status", statusBody(unknown))
+			Expect(code).To(Equal(http.StatusBadRequest), body)
+			Expect(body).To(ContainSubstring("flash"))
+			Expect(stored().Status.Firmware).To(BeNil())
+
+			By("storing and returning every reported field on the private transport")
+			code, body = sendPrivate(agentServer, http.MethodPut, "/devices/"+deviceName+"/status", statusBody(document))
+			Expect(code).To(Equal(http.StatusOK), body)
+			var privateRead map[string]any
+			Expect(json.Unmarshal([]byte(body), &privateRead)).To(Succeed())
+			Expect(privateRead["status"].(map[string]any)["firmware"]).To(Equal(document))
+
+			By("omitting firmware from the public status response")
+			code, body = send(userServer, http.MethodGet, "/devices/"+deviceName+"/status", "")
+			Expect(code).To(Equal(http.StatusOK), body)
+			var read map[string]any
+			Expect(json.Unmarshal([]byte(body), &read)).To(Succeed())
+			Expect(read["status"].(map[string]any)).ToNot(HaveKey("firmware"))
+			Expect(evidence.releaseLookups.Load()).To(BeZero())
+		})
+
+		It("When the agent reports a complete envelope with unknown readiness it should store the supplied history and omit support", func() {
+			report := firmwareStatusOf(firmwareStatusDocument("attempt-1", api.FirmwareAttemptPhaseStaging, observationSchemaDigest))
+			report.Support = &api.FirmwareSupportStatus{ApiVersion: 1, Supported: true, Updaters: []api.FirmwareSupportedUpdater{}}
+			storeFirmwareStatus(report)
+
+			unknown := api.FirmwareStatus{
+				Attempt:    report.Attempt,
+				Components: report.Components,
+				BootID:     "boot-2", ObservedAt: report.ObservedAt.Add(time.Second),
+			}
+			path := "/devices/" + deviceName + "/status"
+			code, body := sendPrivate(agentServer, http.MethodPut, path, statusBody(unknown))
+			Expect(code).To(Equal(http.StatusOK), body)
+
+			firmware := stored().Status.Firmware
+			Expect(firmware.BootID).To(Equal("boot-2"))
+			Expect(firmware.Support).To(BeNil())
+			Expect(firmware.Attempt).ToNot(BeNil())
+			Expect(firmware.Components).To(HaveLen(1))
+
+			By("restoring support with the same attempt on a later report")
+			code, body = sendPrivate(agentServer, http.MethodPut, path, statusBody(report))
+			Expect(code).To(Equal(http.StatusOK), body)
+			Expect(stored().Status.Firmware.Support).ToNot(BeNil())
+			Expect(stored().Status.Firmware.Attempt.Id).To(Equal("attempt-1"))
+		})
+
+		It("When a firmware report uses the removed sequence field it should reject it and store reports without it", func() {
+			path := "/devices/" + deviceName + "/status"
+			report := api.FirmwareStatus{
+				BootID: "boot-1", ObservedAt: time.Now().UTC(),
+				Components: []api.FirmwareComponentStatus{},
+			}
+			code, body := sendPrivate(agentServer, http.MethodPut, path, statusBody(report))
+			Expect(code).To(Equal(http.StatusOK), body)
+			Expect(stored().Status.Firmware).ToNot(BeNil())
+			Expect(stored().Status.Firmware.BootID).To(Equal("boot-1"))
+
+			By("rejecting a full report that names the removed field")
+			document := map[string]any{
+				"bootID":         "boot-2",
+				"observedAt":     time.Now().UTC().Format(time.RFC3339),
+				"components":     []any{},
+				"reportSequence": 2,
+			}
+			code, body = sendPrivate(agentServer, http.MethodPut, path, statusBody(document))
+			Expect(code).To(Equal(http.StatusBadRequest), body)
+			Expect(body).To(ContainSubstring("reportSequence"))
+
+			By("rejecting a patch that writes the removed field")
+			_, patchStatus := deviceSvc.PatchDeviceStatus(ctx, orgId, deviceName, api.PatchRequest{
+				{Op: api.Add, Path: "/status/firmware/reportSequence", Value: 2},
+			}, true)
+			Expect(patchStatus.Code).To(Equal(int32(http.StatusBadRequest)), patchStatus.Message)
+			Expect(patchStatus.Message).To(ContainSubstring("reportSequence"))
+			Expect(stored().Status.Firmware.BootID).To(Equal("boot-1"))
+		})
+
+		It("When a resource patch tries to change the firmware status it should reject it", func() {
+			storeFirmwareStatus(firmwareStatusOf(firmwareStatusDocument("attempt-1", api.FirmwareAttemptPhaseStaging, observationSchemaDigest)))
+			before := stored()
+
+			code, body := send(userServer, http.MethodPatch, "/devices/"+deviceName, `[{"op": "remove", "path": "/status/firmware/attempt"}]`)
+
+			Expect(code).To(Equal(http.StatusBadRequest), body)
+			Expect(body).To(ContainSubstring("status is immutable"))
+			Expect(stored().Status).To(Equal(before.Status))
+		})
+	})
 })
+
+func mustJSON(value any) string {
+	raw, err := json.Marshal(value)
+	Expect(err).ToNot(HaveOccurred())
+	return string(raw)
+}
