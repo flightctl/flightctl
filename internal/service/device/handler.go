@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/flightctl/flightctl/internal/consts"
+	"github.com/flightctl/flightctl/internal/contextutil"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/flterrors"
@@ -217,6 +218,9 @@ func (h *DeviceServiceHandler) createWithRepositoryRefs(ctx context.Context, org
 // when the write withdraws its firmware. nil leaves the stored references as
 // they are, which is always the case for a device that a fleet owns.
 func (h *DeviceServiceHandler) admitFirmware(ctx context.Context, orgId uuid.UUID, stored, candidate *domain.DeviceSpec, creating bool, owner *string) (*[]string, domain.Status) {
+	if contextutil.IsPublicV1Beta1(ctx) {
+		return nil, domain.StatusOK()
+	}
 	standalone := lo.FromPtr(owner) == ""
 	if candidate == nil || candidate.Firmware == nil {
 		if creating || stored == nil || stored.Firmware == nil || !standalone {
@@ -410,6 +414,7 @@ func (h *DeviceServiceHandler) ReplaceDevice(ctx context.Context, orgId uuid.UUI
 		return nil, status
 	}
 
+	publicAPI := contextutil.IsPublicV1Beta1(ctx)
 	var callbackStatus domain.Status
 	result, before, created, err := h.deviceStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
 		creating := m.Device == nil
@@ -441,11 +446,13 @@ func (h *DeviceServiceHandler) ReplaceDevice(ctx context.Context, orgId uuid.UUI
 		if err := common.CheckResourceVersionConflict(&current.Metadata, &device.Metadata); err != nil {
 			return err
 		}
-		if err := firmware.ValidateFirmwareReplacement(device.Spec, current.Spec, firmware.DeviceFirmwarePatchPath); err != nil {
+		spec := device.Spec
+		if publicAPI {
+			spec = firmware.PreserveOmittedFirmware(spec, current.Spec)
+		} else if err := firmware.ValidateFirmwareReplacement(spec, current.Spec, firmware.DeviceFirmwarePatchPath); err != nil {
 			callbackStatus = domain.StatusBadRequest(err.Error())
 			return common.ApiStatusToErr(callbackStatus)
 		}
-		spec := device.Spec
 		if enforceOwnership && len(lo.FromPtr(current.Metadata.Owner)) != 0 && !domain.DeviceSpecsAreEqual(lo.FromPtr(current.Spec), lo.FromPtr(spec)) {
 			return flterrors.ErrUpdatingResourceWithOwnerNotAllowed
 		}
@@ -1096,7 +1103,7 @@ func applyDeviceStatusPatch(ctx context.Context, current *domain.Device, patch d
 	}
 	now := time.Now()
 	patched := &domain.Device{}
-	if err := common.ApplyJSONPatch(ctx, current, patched, patch, "/devices/"+name); err != nil {
+	if err := common.ApplyPrivateJSONPatch(ctx, current, patched, patch, "PrivateDevice"); err != nil {
 		return nil, false, err
 	}
 	if current.Status != nil && patched.Status != nil {
@@ -1661,16 +1668,26 @@ func applyDevicePatch(ctx context.Context, current *domain.Device, patch domain.
 	if err != nil {
 		return nil, err
 	}
-	if err := firmware.ValidatePatchedFirmwareJSON(raw, firmware.DeviceFirmwarePatchPath); err != nil {
-		return nil, err
+	publicAPI := contextutil.IsPublicV1Beta1(ctx)
+	if !publicAPI {
+		if err := firmware.ValidatePatchedFirmwareJSON(raw, firmware.DeviceFirmwarePatchPath); err != nil {
+			return nil, err
+		}
 	}
 	patched := &domain.Device{}
-	if err := common.DecodePatchedJSON(ctx, raw, patched, "/devices/"+name); err != nil {
+	if err := common.DecodePrivatePatchedJSON(ctx, raw, patched, "PrivateDevice"); err != nil {
 		return nil, err
 	}
-	// Only an explicit removal withdraws the firmware; any other patch that
-	// leaves it absent keeps the stored firmware.
-	if !firmware.FirmwareRemovedByPatch(patch, firmware.DeviceFirmwarePatchPath) {
+	if publicAPI {
+		// The public contract cannot express firmware. Discard any value an
+		// ancestor patch may have carried and keep the stored intent.
+		if patched.Spec != nil {
+			patched.Spec.Firmware = nil
+		}
+		patched.Spec = firmware.PreserveOmittedFirmware(patched.Spec, current.Spec)
+	} else if !firmware.FirmwareRemovedByPatch(patch, firmware.DeviceFirmwarePatchPath) {
+		// Only an explicit removal withdraws the firmware; any other patch that
+		// leaves it absent keeps the stored firmware.
 		patched.Spec = firmware.PreserveOmittedFirmware(patched.Spec, current.Spec)
 	}
 	if current.Status != nil && patched.Status != nil {

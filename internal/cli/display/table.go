@@ -317,7 +317,7 @@ func (f *TableFormatter) printDevicesTable(w *tabwriter.Writer, wide bool, devic
 }
 
 func deviceUpdateStage(status *api.DeviceStatus) string {
-	return domain.DeviceStage(status).Label()
+	return domain.DeviceStageFromPublic(status).Label()
 }
 
 func (f *TableFormatter) printEnrollmentRequestsTable(w *tabwriter.Writer, ers ...api.EnrollmentRequest) error {

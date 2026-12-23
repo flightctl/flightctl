@@ -12,6 +12,7 @@ import (
 	pb "github.com/flightctl/flightctl/api/grpc/v1"
 	"github.com/flightctl/flightctl/internal/crypto"
 	fcsigner "github.com/flightctl/flightctl/internal/crypto/signer"
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/org"
 	"github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	"github.com/flightctl/flightctl/internal/store"
@@ -108,7 +109,7 @@ func (s *AgentGrpcServer) updateEnrollmentRequestStatus(
 	ctx context.Context,
 	stream pb.Enrollment_TPMChallengeServer,
 	enrollmentRequestName string,
-	enrollmentRequest *api.EnrollmentRequest,
+	enrollmentRequest *domain.EnrollmentRequest,
 	streamErrorMessage string,
 ) error {
 	orgId, ok := util.GetOrgIdFromContext(ctx)
@@ -157,7 +158,7 @@ func (s *AgentGrpcServer) receiveAndValidateInitialRequest(stream pb.Enrollment_
 }
 
 // validateEnrollmentRequest validates the enrollment request and parses the TPM CSR
-func (s *AgentGrpcServer) validateEnrollmentRequest(ctx context.Context, stream pb.Enrollment_TPMChallengeServer, enrollmentRequestName string) (*api.EnrollmentRequest, *tpm.ParsedTCGCSR, error) {
+func (s *AgentGrpcServer) validateEnrollmentRequest(ctx context.Context, stream pb.Enrollment_TPMChallengeServer, enrollmentRequestName string) (*domain.EnrollmentRequest, *tpm.ParsedTCGCSR, error) {
 	orgId, ok := util.GetOrgIdFromContext(ctx)
 	if !ok {
 		orgId = store.NullOrgId
@@ -250,14 +251,14 @@ func (s *AgentGrpcServer) receiveAndVerifyResponse(stream pb.Enrollment_TPMChall
 }
 
 // updateStatusToFailed updates the enrollment request status to failed and sends error response
-func (s *AgentGrpcServer) updateStatusToFailed(ctx context.Context, stream pb.Enrollment_TPMChallengeServer, enrollmentRequest *api.EnrollmentRequest, enrollmentRequestName string, errorMessage string) error {
-	condition := api.Condition{
-		Type:    api.ConditionTypeEnrollmentRequestTPMVerified,
-		Status:  api.ConditionStatusFalse,
-		Reason:  api.TPMChallengeFailedReason,
+func (s *AgentGrpcServer) updateStatusToFailed(ctx context.Context, stream pb.Enrollment_TPMChallengeServer, enrollmentRequest *domain.EnrollmentRequest, enrollmentRequestName string, errorMessage string) error {
+	condition := domain.Condition{
+		Type:    domain.ConditionTypeEnrollmentRequestTPMVerified,
+		Status:  domain.ConditionStatusFalse,
+		Reason:  domain.TPMChallengeFailedReason,
 		Message: fmt.Sprintf("TPM challenge failed: %s", errorMessage),
 	}
-	api.SetStatusCondition(&enrollmentRequest.Status.Conditions, condition)
+	domain.SetStatusCondition(&enrollmentRequest.Status.Conditions, condition)
 
 	if err := s.updateEnrollmentRequestStatus(ctx, stream, enrollmentRequestName, enrollmentRequest, errorMessage); err != nil {
 		return err
@@ -273,14 +274,14 @@ func (s *AgentGrpcServer) updateStatusToFailed(ctx context.Context, stream pb.En
 }
 
 // updateStatusAndSendSuccess updates the enrollment request status and sends success response
-func (s *AgentGrpcServer) updateStatusAndSendSuccess(ctx context.Context, stream pb.Enrollment_TPMChallengeServer, enrollmentRequest *api.EnrollmentRequest, enrollmentRequestName string) error {
-	condition := api.Condition{
-		Type:    api.ConditionTypeEnrollmentRequestTPMVerified,
-		Status:  api.ConditionStatusTrue,
-		Reason:  api.TPMChallengeSucceededReason,
+func (s *AgentGrpcServer) updateStatusAndSendSuccess(ctx context.Context, stream pb.Enrollment_TPMChallengeServer, enrollmentRequest *domain.EnrollmentRequest, enrollmentRequestName string) error {
+	condition := domain.Condition{
+		Type:    domain.ConditionTypeEnrollmentRequestTPMVerified,
+		Status:  domain.ConditionStatusTrue,
+		Reason:  domain.TPMChallengeSucceededReason,
 		Message: "TPM activate credential challenge completed successfully",
 	}
-	api.SetStatusCondition(&enrollmentRequest.Status.Conditions, condition)
+	domain.SetStatusCondition(&enrollmentRequest.Status.Conditions, condition)
 
 	if err := s.updateEnrollmentRequestStatus(ctx, stream, enrollmentRequestName, enrollmentRequest, "Failed to update enrollment status"); err != nil {
 		return err

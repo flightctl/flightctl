@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/registryconfig"
@@ -146,7 +145,7 @@ func TestRegistryPreviewDoesNotRecordEndpoints(t *testing.T) {
 		return &registryconfig.Composition{}, nil
 	}).WithDeviceEndpointRecorder(recording)
 	spec := registrySpec(t, `{"os":{"image":"quay.io/team/os:test"}}`)
-	_, err := logic.RenderSpecForDevice(context.Background(), orgID, &domain.Device{Status: lo.ToPtr(api.NewDeviceStatus())}, spec)
+	_, err := logic.RenderSpecForDevice(context.Background(), orgID, &domain.Device{Status: lo.ToPtr(domain.NewDeviceStatus())}, spec)
 	require.NoError(t, err)
 	require.Equal(t, uuid.Nil, recording.attempt)
 	require.Zero(t, recording.records)

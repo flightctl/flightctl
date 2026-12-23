@@ -9,17 +9,12 @@ import (
 
 // ========== Resource Types ==========
 
-type Device = v1beta1.Device
-type DeviceList = v1beta1.DeviceList
-type DeviceSpec = v1beta1.DeviceSpec
-type ConfigResource = v1beta1.ConfigResource
+type Device = PrivateDevice
+type DeviceList = PrivateDeviceList
+type DeviceSpec = PrivateDeviceSpec
+type ConfigResource = PrivateConfigResource
 
-const (
-	HttpConfigResourceTypeHttp             = v1beta1.HttpConfigResourceTypeHttp
-	HttpConfigResourceConsumerTypeFirmware = v1beta1.HttpConfigResourceConsumerTypeFirmware
-)
-
-type DeviceStatus = v1beta1.DeviceStatus
+type DeviceStatus = PrivateDeviceStatus
 
 // ========== Status Subtypes ==========
 
@@ -61,32 +56,32 @@ type DeviceUpdatePolicySpec = v1beta1.DeviceUpdatePolicySpec
 
 // ========== Firmware Types ==========
 
-type FirmwareSpec = v1beta1.FirmwareSpec
+type FirmwareSpec = PrivateFirmwareSpec
 
-type FirmwareUpdaterSpec = v1beta1.FirmwareUpdaterSpec
-type FirmwareStatus = v1beta1.FirmwareStatus
-type FirmwareAttemptStatus = v1beta1.FirmwareAttemptStatus
-type FirmwareAttemptPhase = v1beta1.FirmwareAttemptPhase
-type FirmwareError = v1beta1.FirmwareError
-type FirmwareObservationBackend = v1beta1.FirmwareObservationBackend
-type FirmwareComponentStatus = v1beta1.FirmwareComponentStatus
-type FirmwareSupportStatus = v1beta1.FirmwareSupportStatus
-type FirmwareSupportedUpdater = v1beta1.FirmwareSupportedUpdater
-type FirmwareRecoveryAction = v1beta1.FirmwareRecoveryAction
+type FirmwareUpdaterSpec = PrivateFirmwareUpdaterSpec
+type FirmwareStatus = PrivateFirmwareStatus
+type FirmwareAttemptStatus = PrivateFirmwareAttemptStatus
+type FirmwareAttemptPhase = PrivateFirmwareAttemptPhase
+type FirmwareError = PrivateFirmwareError
+type FirmwareObservationBackend = PrivateFirmwareObservationBackend
+type FirmwareComponentStatus = PrivateFirmwareComponentStatus
+type FirmwareSupportStatus = PrivateFirmwareSupportStatus
+type FirmwareSupportedUpdater = PrivateFirmwareSupportedUpdater
+type FirmwareRecoveryAction = PrivateFirmwareRecoveryAction
 
 // FirmwareErrorReasonResourceLimitExceeded is the reason of a firmware error
 // that reports an exceeded resource budget.
-const FirmwareErrorReasonResourceLimitExceeded = v1beta1.FirmwareErrorReasonResourceLimitExceeded
+const FirmwareErrorReasonResourceLimitExceeded = PrivateFirmwareErrorReasonResourceLimitExceeded
 
 const (
-	FirmwareAttemptPhasePreparing        = v1beta1.FirmwareAttemptPhasePreparing
-	FirmwareAttemptPhaseWaitingForPolicy = v1beta1.FirmwareAttemptPhaseWaitingForPolicy
-	FirmwareAttemptPhaseStaging          = v1beta1.FirmwareAttemptPhaseStaging
-	FirmwareAttemptPhaseAwaitingReboot   = v1beta1.FirmwareAttemptPhaseAwaitingReboot
-	FirmwareAttemptPhaseVerifying        = v1beta1.FirmwareAttemptPhaseVerifying
-	FirmwareAttemptPhaseSucceeded        = v1beta1.FirmwareAttemptPhaseSucceeded
-	FirmwareAttemptPhaseFailed           = v1beta1.FirmwareAttemptPhaseFailed
-	FirmwareAttemptPhaseCanceled         = v1beta1.FirmwareAttemptPhaseCanceled
+	FirmwareAttemptPhasePreparing        = PrivateFirmwareAttemptPhasePreparing
+	FirmwareAttemptPhaseWaitingForPolicy = PrivateFirmwareAttemptPhaseWaitingForPolicy
+	FirmwareAttemptPhaseStaging          = PrivateFirmwareAttemptPhaseStaging
+	FirmwareAttemptPhaseAwaitingReboot   = PrivateFirmwareAttemptPhaseAwaitingReboot
+	FirmwareAttemptPhaseVerifying        = PrivateFirmwareAttemptPhaseVerifying
+	FirmwareAttemptPhaseSucceeded        = PrivateFirmwareAttemptPhaseSucceeded
+	FirmwareAttemptPhaseFailed           = PrivateFirmwareAttemptPhaseFailed
+	FirmwareAttemptPhaseCanceled         = PrivateFirmwareAttemptPhaseCanceled
 )
 
 // ========== Operations ==========

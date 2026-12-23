@@ -51,9 +51,9 @@ func newMockServiceHandler() *mockServiceHandler {
 	return &mockServiceHandler{}
 }
 
-func (m *mockServiceHandler) GenerateEnrollmentCredential(ctx context.Context, orgId uuid.UUID, baseName string, ownerKind string, ownerName string) (*crypto.EnrollmentCredential, v1beta1.Status) {
+func (m *mockServiceHandler) GenerateEnrollmentCredential(ctx context.Context, orgId uuid.UUID, baseName string, ownerKind string, ownerName string) (*crypto.EnrollmentCredential, coredomain.Status) {
 	if m.generateError != nil {
-		return nil, v1beta1.StatusInternalServerError(m.generateError.Error())
+		return nil, coredomain.StatusInternalServerError(m.generateError.Error())
 	}
 	if m.enrollmentCredential == nil {
 		// Return a default mock credential
@@ -64,9 +64,9 @@ func (m *mockServiceHandler) GenerateEnrollmentCredential(ctx context.Context, o
 			EnrollmentEndpoint:   "https://api.example.com",
 			EnrollmentUIEndpoint: "https://ui.example.com",
 			CSRName:              baseName + "-csr",
-		}, v1beta1.StatusOK()
+		}, coredomain.StatusOK()
 	}
-	return m.enrollmentCredential, v1beta1.StatusOK()
+	return m.enrollmentCredential, coredomain.StatusOK()
 }
 
 func newTestImageBuild(name string, bindingType string) *api.ImageBuild {

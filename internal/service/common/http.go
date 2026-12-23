@@ -130,6 +130,40 @@ func validateAgainstSchema(ctx context.Context, obj []byte, objPath string, getS
 	return openapi3filter.ValidateRequest(ctx, requestValidationInput)
 }
 
+func validatePrivateAgainstSchema(ctx context.Context, obj []byte, schemaName string) error {
+	swagger, err := domain.GetPrivateSpec()
+	if err != nil {
+		return err
+	}
+	schema, ok := swagger.Components.Schemas[schemaName]
+	if !ok {
+		return fmt.Errorf("private schema %q not found", schemaName)
+	}
+
+	operation := openapi3.NewOperation()
+	operation.RequestBody = &openapi3.RequestBodyRef{Value: openapi3.NewRequestBody().
+		WithRequired(true).
+		WithJSONSchemaRef(schema)}
+	pathItem := &openapi3.PathItem{Put: operation}
+	request, err := http.NewRequest(http.MethodPut, "/private", bytes.NewReader(obj))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/json")
+
+	return openapi3filter.ValidateRequest(ctx, &openapi3filter.RequestValidationInput{
+		Request: request,
+		Route: &routers.Route{
+			Spec:      swagger,
+			Path:      "/private",
+			PathItem:  pathItem,
+			Method:    http.MethodPut,
+			Operation: operation,
+		},
+		Options: &openapi3filter.Options{ExcludeReadOnlyValidations: true},
+	})
+}
+
 // ApplyJSONPatch applies patchRequest to obj, validates the result against the OpenAPI
 // schema at objPath, and decodes it into newObj.
 func ApplyJSONPatch[T any](ctx context.Context, obj T, newObj T, patchRequest domain.PatchRequest, objPath string, getSwagger ...SwaggerGetter) error {
@@ -142,6 +176,34 @@ func ApplyJSONPatch[T any](ctx context.Context, obj T, newObj T, patchRequest do
 
 // DecodePatchedJSON validates and decodes an already applied JSON Patch result.
 func DecodePatchedJSON[T any](ctx context.Context, patched []byte, newObj T, objPath string, getSwagger ...SwaggerGetter) error {
+	swaggerFn := SwaggerGetter(domain.GetSwagger)
+	if len(getSwagger) > 0 && getSwagger[0] != nil {
+		swaggerFn = getSwagger[0]
+	}
+	return decodePatchedJSON(ctx, patched, newObj, func(ctx context.Context, obj []byte) error {
+		return validateAgainstSchema(ctx, obj, objPath, swaggerFn)
+	})
+}
+
+// ApplyPrivateJSONPatch applies a patch and validates the result against the
+// private firmware-bearing schema. It is for internal transport paths only.
+func ApplyPrivateJSONPatch[T any](ctx context.Context, obj T, newObj T, patchRequest domain.PatchRequest, schemaName string) error {
+	patched, err := jsonpatch.ApplyToJSON(obj, patchRequest)
+	if err != nil {
+		return err
+	}
+	return DecodePrivatePatchedJSON(ctx, patched, newObj, schemaName)
+}
+
+// DecodePrivatePatchedJSON validates and decodes an already applied patch
+// against the private firmware-bearing schema.
+func DecodePrivatePatchedJSON[T any](ctx context.Context, patched []byte, newObj T, schemaName string) error {
+	return decodePatchedJSON(ctx, patched, newObj, func(ctx context.Context, obj []byte) error {
+		return validatePrivateAgainstSchema(ctx, obj, schemaName)
+	})
+}
+
+func decodePatchedJSON[T any](ctx context.Context, patched []byte, newObj T, validate func(context.Context, []byte) error) error {
 	decoder := json.NewDecoder(bytes.NewReader(patched))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&newObj); err != nil {
@@ -152,12 +214,7 @@ func DecodePatchedJSON[T any](ctx context.Context, patched []byte, newObj T, obj
 		return err
 	}
 
-	swaggerFn := SwaggerGetter(domain.GetSwagger)
-	if len(getSwagger) > 0 && getSwagger[0] != nil {
-		swaggerFn = getSwagger[0]
-	}
-	err = validateAgainstSchema(ctx, newJSON, objPath, swaggerFn)
-	if err != nil {
+	if err := validate(ctx, newJSON); err != nil {
 		return err
 	}
 

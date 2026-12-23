@@ -1,5 +1,7 @@
 package domain
 
+import v1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
+
 // UpdateStage is the operator-facing stage derived from the active Updating condition.
 // It is a selector value, not a field persisted in device status.
 type UpdateStage string
@@ -90,4 +92,15 @@ func DeviceStage(status *DeviceStatus) UpdateStage {
 		}
 	}
 	return UpdateStageUnavailable
+}
+
+// DeviceStageFromPublic reports the update stage for a public device status.
+func DeviceStageFromPublic(status *v1beta1.DeviceStatus) UpdateStage {
+	if status == nil {
+		return UpdateStageUnavailable
+	}
+	return DeviceStage(&DeviceStatus{
+		Conditions: status.Conditions,
+		SystemInfo: status.SystemInfo,
+	})
 }

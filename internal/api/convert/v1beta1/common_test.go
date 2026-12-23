@@ -8,9 +8,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestStatusFromDomainPreservesRecoveryDetails(t *testing.T) {
+func TestStatusFromDomainOmitsFirmwareRecoveryDetails(t *testing.T) {
 	version := int64(42)
-	details := &apiv1beta1.StatusDetails{
+	details := &domain.StatusDetails{
 		AgentStatusVersion: &version,
 		EnrollmentHooksCondition: &apiv1beta1.Condition{
 			Type:    apiv1beta1.ConditionTypeDeviceEnrollmentHooks,
@@ -18,10 +18,13 @@ func TestStatusFromDomainPreservesRecoveryDetails(t *testing.T) {
 			Reason:  apiv1beta1.EnrollmentHooksReasonPending,
 			Message: "pending",
 		},
-		Firmware: &apiv1beta1.FirmwareStatus{},
+		Firmware: &domain.FirmwareStatus{},
 	}
 
 	converted := NewCommonConverter().StatusFromDomain(domain.Status{Details: details})
 
-	require.Equal(t, details, converted.Details)
+	require.Equal(t, &apiv1beta1.StatusDetails{
+		AgentStatusVersion:       details.AgentStatusVersion,
+		EnrollmentHooksCondition: details.EnrollmentHooksCondition,
+	}, converted.Details)
 }

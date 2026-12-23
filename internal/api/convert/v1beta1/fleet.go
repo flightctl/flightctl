@@ -24,15 +24,50 @@ func NewFleetConverter() FleetConverter {
 }
 
 func (c *fleetConverter) ToDomain(f apiv1beta1.Fleet) domain.Fleet {
-	return f
+	out := domain.Fleet{
+		ApiVersion: f.ApiVersion,
+		Kind:       f.Kind,
+		Metadata:   f.Metadata,
+		Status:     f.Status,
+	}
+	out.Spec.RolloutPolicy = f.Spec.RolloutPolicy
+	out.Spec.Selector = f.Spec.Selector
+	out.Spec.Template.Metadata = f.Spec.Template.Metadata
+	out.Spec.Template.Spec = deviceSpecToDomain(f.Spec.Template.Spec)
+	return out
 }
 
 func (c *fleetConverter) FromDomain(f *domain.Fleet) *apiv1beta1.Fleet {
-	return f
+	if f == nil {
+		return nil
+	}
+	out := &apiv1beta1.Fleet{
+		ApiVersion: f.ApiVersion,
+		Kind:       f.Kind,
+		Metadata:   f.Metadata,
+		Status:     f.Status,
+	}
+	out.Spec.RolloutPolicy = f.Spec.RolloutPolicy
+	out.Spec.Selector = f.Spec.Selector
+	out.Spec.Template.Metadata = f.Spec.Template.Metadata
+	out.Spec.Template.Spec = deviceSpecFromDomain(f.Spec.Template.Spec)
+	return out
 }
 
 func (c *fleetConverter) ListFromDomain(l *domain.FleetList) *apiv1beta1.FleetList {
-	return l
+	if l == nil {
+		return nil
+	}
+	out := &apiv1beta1.FleetList{
+		ApiVersion: l.ApiVersion,
+		Kind:       l.Kind,
+		Metadata:   l.Metadata,
+		Items:      make([]apiv1beta1.Fleet, 0, len(l.Items)),
+	}
+	for i := range l.Items {
+		out.Items = append(out.Items, *c.FromDomain(&l.Items[i]))
+	}
+	return out
 }
 
 func (c *fleetConverter) ListParamsToDomain(p apiv1beta1.ListFleetsParams) domain.ListFleetsParams {

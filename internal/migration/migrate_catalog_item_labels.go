@@ -8,6 +8,7 @@ import (
 
 	v1alpha1 "github.com/flightctl/flightctl/api/core/v1alpha1"
 	v1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/service/common"
 	catalogstore "github.com/flightctl/flightctl/internal/store/catalog"
 	"github.com/flightctl/flightctl/internal/store/model"
@@ -138,7 +139,7 @@ func migrateDevices(ctx context.Context, tx *gorm.DB, cache map[catalogItemCache
 		changed := migrateDeviceSpec(&spec.Data, labels, ref.OrgID, cache, deviceLog)
 
 		if changed {
-			if status := common.ValidateCatalogItemRefs(ctx, ref.OrgID, catStore, &spec.Data); status != v1beta1.StatusOK() {
+			if status := common.ValidateCatalogItemRefs(ctx, ref.OrgID, catStore, &spec.Data); status != domain.StatusOK() {
 				deviceLog.Warnf("migrated spec failed validation, skipping spec update: %s", status.Message)
 				changed = false
 			}
@@ -188,7 +189,7 @@ func migrateFleets(ctx context.Context, tx *gorm.DB, cache map[catalogItemCacheK
 			changed = migrateDeviceSpec(deviceSpec, labels, fleet.OrgID, cache, fleetLog)
 		}
 		if changed {
-			if status := common.ValidateCatalogItemRefs(ctx, fleet.OrgID, catStore, &fleet.Spec.Data.Template.Spec); status != v1beta1.StatusOK() {
+			if status := common.ValidateCatalogItemRefs(ctx, fleet.OrgID, catStore, &fleet.Spec.Data.Template.Spec); status != domain.StatusOK() {
 				fleetLog.Warnf("migrated spec failed validation, skipping spec update: %s", status.Message)
 				changed = false
 			}
@@ -215,7 +216,7 @@ func migrateFleets(ctx context.Context, tx *gorm.DB, cache map[catalogItemCacheK
 // migrateDeviceSpec migrates catalog item labels to catalogItemRef fields on the
 // device spec. Returns true if the spec was modified.
 func migrateDeviceSpec(
-	spec *v1beta1.DeviceSpec,
+	spec *domain.DeviceSpec,
 	labels map[string]string,
 	orgID uuid.UUID,
 	cache map[catalogItemCacheKey]*v1alpha1.CatalogItemSpec,
@@ -229,7 +230,7 @@ func migrateDeviceSpec(
 }
 
 func migrateOsSpec(
-	spec *v1beta1.DeviceSpec,
+	spec *domain.DeviceSpec,
 	labels map[string]string,
 	orgID uuid.UUID,
 	cache map[catalogItemCacheKey]*v1alpha1.CatalogItemSpec,
@@ -276,7 +277,7 @@ func migrateOsSpec(
 }
 
 func migrateAppSpecs(
-	spec *v1beta1.DeviceSpec,
+	spec *domain.DeviceSpec,
 	labels map[string]string,
 	orgID uuid.UUID,
 	cache map[catalogItemCacheKey]*v1alpha1.CatalogItemSpec,

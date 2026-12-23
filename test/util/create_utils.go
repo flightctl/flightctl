@@ -8,6 +8,7 @@ import (
 	"time"
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	authproviderstore "github.com/flightctl/flightctl/internal/store/authprovider"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
@@ -100,7 +101,8 @@ func ReturnTestDevice(orgId uuid.UUID, name string, owner *string, tv *string, l
 
 func CreateTestDevice(ctx context.Context, deviceStore devicestore.Store, orgId uuid.UUID, name string, owner *string, tv *string, labels *map[string]string) {
 	resource := ReturnTestDevice(orgId, name, owner, tv, labels)
-	if _, err := deviceStore.Create(ctx, orgId, &resource, nil); err != nil {
+	domainResource := convertv1beta1.NewConverter().Device().ToDomain(resource)
+	if _, err := deviceStore.Create(ctx, orgId, &domainResource, nil); err != nil {
 		log.Fatalf("creating device: %v", err)
 	}
 }
@@ -134,7 +136,8 @@ func CreateTestFleet(ctx context.Context, fleetStore fleetstore.Store, orgId uui
 	if selector != nil {
 		resource.Spec.Selector = &api.LabelSelector{MatchLabels: selector}
 	}
-	if _, err := fleetStore.Create(ctx, orgId, &resource); err != nil {
+	domainResource := convertv1beta1.NewConverter().Fleet().ToDomain(resource)
+	if _, err := fleetStore.Create(ctx, orgId, &domainResource); err != nil {
 		log.Fatalf("creating fleet: %v", err)
 	}
 }
@@ -165,7 +168,8 @@ func CreateTestTemplateVersion(ctx context.Context, tvStore templateversionstore
 		resource.Status = status
 	}
 
-	_, err := tvStore.Create(ctx, orgId, &resource)
+	domainResource := convertv1beta1.NewConverter().TemplateVersion().ToDomain(resource)
+	_, err := tvStore.Create(ctx, orgId, &domainResource)
 
 	return err
 }

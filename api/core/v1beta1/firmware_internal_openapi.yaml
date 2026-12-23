@@ -1,0 +1,395 @@
+openapi: 3.0.0
+info:
+  title: Flight Control internal firmware schema
+  version: internal
+paths: {}
+components:
+  schemas:
+    HttpConfigResourceConsumer:
+      type: object
+      additionalProperties: false
+      required: [type, intentDigest, descriptorDigest]
+      properties:
+        type:
+          type: string
+          enum: [firmware]
+          x-enum-varnames: [HttpConfigResourceConsumerTypeFirmware]
+        intentDigest:
+          type: string
+          pattern: '^sha256:[0-9a-f]{64}$'
+        descriptorDigest:
+          type: string
+          pattern: '^sha256:[0-9a-f]{64}$'
+    FirmwareSpec:
+      type: object
+      required:
+        - updater
+      properties:
+        retryGeneration:
+          type: integer
+          format: int64
+          minimum: 0
+          default: 0
+        updater:
+          $ref: '#/components/schemas/FirmwareUpdaterSpec'
+      additionalProperties: false
+    FirmwareUpdaterSpec:
+      type: object
+      required:
+        - name
+        - version
+        - config
+      properties:
+        name:
+          type: string
+          minLength: 1
+        version:
+          type: string
+          minLength: 1
+        config:
+          type: object
+          additionalProperties: true
+      additionalProperties: false
+    FirmwareStatus:
+      type: object
+      required:
+        - components
+        - observedAt
+        - bootID
+      properties:
+        observedBootTimeNs:
+          type: integer
+          format: int64
+          minimum: 0
+        support:
+          $ref: '#/components/schemas/FirmwareSupportStatus'
+        attempt:
+          $ref: '#/components/schemas/FirmwareAttemptStatus'
+        components:
+          type: array
+          items:
+            $ref: '#/components/schemas/FirmwareComponentStatus'
+        observedAt:
+          type: string
+          format: date-time
+        bootID:
+          type: string
+          minLength: 1
+      additionalProperties: false
+    FirmwareSupportStatus:
+      type: object
+      required:
+        - apiVersion
+        - supported
+        - updaters
+      properties:
+        apiVersion:
+          type: integer
+          minimum: 1
+        supported:
+          type: boolean
+        acquisitionReady:
+          type: boolean
+        profile:
+          type: string
+        profileRevision:
+          type: string
+        reason:
+          type: string
+        updaters:
+          type: array
+          items:
+            $ref: '#/components/schemas/FirmwareSupportedUpdater'
+      additionalProperties: false
+    FirmwareSupportedUpdater:
+      type: object
+      required:
+        - name
+        - version
+        - buildDigest
+        - protocol
+        - schemaDigest
+      properties:
+        name:
+          type: string
+          minLength: 1
+        version:
+          type: string
+          minLength: 1
+        buildDigest:
+          type: string
+          minLength: 1
+        descriptorDigest:
+          type: string
+          pattern: '^sha256:[a-f0-9]{64}$'
+        protocol:
+          type: integer
+        schemaDigest:
+          type: string
+          minLength: 1
+        cached:
+          type: boolean
+      additionalProperties: false
+    FirmwareAttemptStatus:
+      type: object
+      required:
+        - id
+        - renderedVersion
+        - specHash
+        - retryGeneration
+        - phase
+        - startedAt
+        - updatedAt
+        - changed
+        - recovery
+      properties:
+        id:
+          type: string
+          minLength: 1
+        renderedVersion:
+          type: string
+          minLength: 1
+        specHash:
+          type: string
+          minLength: 1
+        retryGeneration:
+          type: integer
+          format: int64
+          minimum: 0
+        updater:
+          $ref: '#/components/schemas/FirmwareAttemptUpdater'
+        phase:
+          $ref: '#/components/schemas/FirmwareAttemptPhase'
+        startedAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        changed:
+          type: boolean
+        error:
+          $ref: '#/components/schemas/FirmwareError'
+        cancellationReason:
+          $ref: '#/components/schemas/FirmwareCancellationReason'
+        recovery:
+          type: array
+          items:
+            $ref: '#/components/schemas/FirmwareRecoveryAction'
+      additionalProperties: false
+    FirmwareAttemptUpdater:
+      type: object
+      required:
+        - name
+        - version
+        - buildDigest
+        - protocol
+        - schemaDigest
+        - configDigest
+      properties:
+        name:
+          type: string
+          minLength: 1
+        version:
+          type: string
+          minLength: 1
+        buildDigest:
+          type: string
+          minLength: 1
+        protocol:
+          type: integer
+        schemaDigest:
+          type: string
+          minLength: 1
+        configDigest:
+          type: string
+          minLength: 1
+        manifestDigest:
+          type: string
+      additionalProperties: false
+    FirmwareAttemptPhase:
+      type: string
+      enum:
+        - "Preparing"
+        - "WaitingForPolicy"
+        - "Staging"
+        - "AwaitingReboot"
+        - "Verifying"
+        - "Succeeded"
+        - "Failed"
+        - "Canceled"
+      x-enum-varnames:
+        - "FirmwareAttemptPhasePreparing"
+        - "FirmwareAttemptPhaseWaitingForPolicy"
+        - "FirmwareAttemptPhaseStaging"
+        - "FirmwareAttemptPhaseAwaitingReboot"
+        - "FirmwareAttemptPhaseVerifying"
+        - "FirmwareAttemptPhaseSucceeded"
+        - "FirmwareAttemptPhaseFailed"
+        - "FirmwareAttemptPhaseCanceled"
+    FirmwareCancellationReason:
+      type: string
+      enum:
+        - "Superseded"
+      x-enum-varnames:
+        - "FirmwareCancellationReasonSuperseded"
+    FirmwareRecoveryAction:
+      type: object
+      required:
+        - code
+        - message
+        - requiresPhysicalAccess
+      properties:
+        code:
+          type: string
+          minLength: 1
+        message:
+          type: string
+          minLength: 1
+        documentationURL:
+          type: string
+          format: uri
+        requiresPhysicalAccess:
+          type: boolean
+      additionalProperties: false
+    FirmwareComponentStatus:
+      type: object
+      required:
+        - name
+        - type
+        - managed
+        - state
+        - observedAt
+        - bootID
+      properties:
+        name:
+          type: string
+          minLength: 1
+          pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
+        type:
+          $ref: '#/components/schemas/FirmwareComponentType'
+        managed:
+          type: boolean
+        state:
+          $ref: '#/components/schemas/FirmwareComponentState'
+        selected:
+          $ref: '#/components/schemas/FirmwareSelectedArtifact'
+        actual:
+          $ref: '#/components/schemas/FirmwareActualState'
+        observation:
+          $ref: '#/components/schemas/FirmwareObservation'
+        observedAt:
+          type: string
+          format: date-time
+        bootID:
+          type: string
+          minLength: 1
+        error:
+          $ref: '#/components/schemas/FirmwareError'
+      additionalProperties: false
+    FirmwareComponentType:
+      type: string
+      enum:
+        - "firmware"
+        - "overlay"
+      x-enum-varnames:
+        - "FirmwareComponentTypeFirmware"
+        - "FirmwareComponentTypeOverlay"
+    FirmwareComponentState:
+      type: string
+      enum:
+        - "Unknown"
+        - "Pending"
+        - "Active"
+        - "Failed"
+      x-enum-varnames:
+        - "FirmwareComponentStateUnknown"
+        - "FirmwareComponentStatePending"
+        - "FirmwareComponentStateActive"
+        - "FirmwareComponentStateFailed"
+    FirmwareSelectedArtifact:
+      type: object
+      required:
+        - source
+      properties:
+        source:
+          $ref: '#/components/schemas/FirmwareSelectedSource'
+        version:
+          type: string
+      additionalProperties: false
+    FirmwareSelectedSource:
+      type: object
+      required:
+        - kind
+        - identity
+        - digest
+      properties:
+        kind:
+          type: string
+          minLength: 1
+        identity:
+          type: string
+          minLength: 1
+        digest:
+          type: string
+          minLength: 1
+      additionalProperties: false
+    FirmwareActualState:
+      type: object
+      properties:
+        version:
+          type: string
+        rawVersion:
+          type: string
+        active:
+          type: boolean
+      additionalProperties: false
+    FirmwareObservation:
+      type: object
+      properties:
+        producerIdentity:
+          type: string
+        backend:
+          $ref: '#/components/schemas/FirmwareObservationBackend'
+      additionalProperties: false
+    FirmwareObservationBackend:
+      type: object
+      required:
+        - updater
+        - schemaDigest
+        - data
+      properties:
+        updater:
+          type: string
+          minLength: 1
+        schemaDigest:
+          type: string
+          minLength: 1
+        data:
+          type: object
+          additionalProperties: true
+      additionalProperties: false
+    FirmwareError:
+      type: object
+      required:
+        - reason
+        - message
+        - retryable
+      properties:
+        reason:
+          type: string
+          minLength: 1
+        message:
+          type: string
+          minLength: 1
+        retryable:
+          type: boolean
+        component:
+          type: string
+        phase:
+          $ref: '#/components/schemas/FirmwareAttemptPhase'
+        exceededBudget:
+          $ref: '#/components/schemas/FirmwareBudgetKey'
+      additionalProperties: false
+    FirmwareBudgetKey:
+      type: string

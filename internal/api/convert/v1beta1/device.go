@@ -31,15 +31,51 @@ func NewDeviceConverter() DeviceConverter {
 }
 
 func (c *deviceConverter) ToDomain(d apiv1beta1.Device) domain.Device {
-	return d
+	out := domain.Device{
+		ApiVersion: d.ApiVersion,
+		Kind:       d.Kind,
+		Metadata:   d.Metadata,
+	}
+	if d.Spec != nil {
+		spec := deviceSpecToDomain(*d.Spec)
+		out.Spec = &spec
+	}
+	out.Status = deviceStatusToDomain(d.Status)
+	return out
 }
 
 func (c *deviceConverter) FromDomain(d *domain.Device) *apiv1beta1.Device {
-	return d
+	if d == nil {
+		return nil
+	}
+	out := &apiv1beta1.Device{
+		ApiVersion: d.ApiVersion,
+		Kind:       d.Kind,
+		Metadata:   d.Metadata,
+	}
+	if d.Spec != nil {
+		spec := deviceSpecFromDomain(*d.Spec)
+		out.Spec = &spec
+	}
+	out.Status = deviceStatusFromDomain(d.Status)
+	return out
 }
 
 func (c *deviceConverter) ListFromDomain(l *domain.DeviceList) *apiv1beta1.DeviceList {
-	return l
+	if l == nil {
+		return nil
+	}
+	out := &apiv1beta1.DeviceList{
+		ApiVersion: l.ApiVersion,
+		Kind:       l.Kind,
+		Metadata:   l.Metadata,
+		Summary:    l.Summary,
+		Items:      make([]apiv1beta1.Device, 0, len(l.Items)),
+	}
+	for i := range l.Items {
+		out.Items = append(out.Items, *c.FromDomain(&l.Items[i]))
+	}
+	return out
 }
 
 func (c *deviceConverter) DecommissionToDomain(d apiv1beta1.DeviceDecommission) domain.DeviceDecommission {

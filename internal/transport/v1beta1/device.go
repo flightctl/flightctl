@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	apiv1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/contextutil"
 	"github.com/flightctl/flightctl/internal/domain"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/transport"
@@ -19,7 +20,8 @@ func (h *TransportHandler) CreateDevice(w http.ResponseWriter, r *http.Request) 
 	}
 
 	domainDevice := h.converter.Device().ToDomain(device)
-	body, status := deviceservice.CreateDeviceFromUntrusted(r.Context(), h.device, transport.OrgIDFromContext(r.Context()), domainDevice)
+	ctx := contextutil.WithPublicV1Beta1(r.Context())
+	body, status := deviceservice.CreateDeviceFromUntrusted(ctx, h.device, transport.OrgIDFromContext(ctx), domainDevice)
 	apiResult := h.converter.Device().FromDomain(body)
 	h.SetResponse(w, apiResult, status)
 }
@@ -48,7 +50,8 @@ func (h *TransportHandler) ReplaceDevice(w http.ResponseWriter, r *http.Request,
 	}
 
 	domainDevice := h.converter.Device().ToDomain(device)
-	body, status := deviceservice.ReplaceDeviceFromUntrusted(r.Context(), h.device, transport.OrgIDFromContext(r.Context()), name, domainDevice, nil, true, true)
+	ctx := contextutil.WithPublicV1Beta1(r.Context())
+	body, status := deviceservice.ReplaceDeviceFromUntrusted(ctx, h.device, transport.OrgIDFromContext(ctx), name, domainDevice, nil, true, true)
 	apiResult := h.converter.Device().FromDomain(body)
 	h.SetResponse(w, apiResult, status)
 }
@@ -104,7 +107,8 @@ func (h *TransportHandler) PatchDevice(w http.ResponseWriter, r *http.Request, n
 	}
 
 	domainPatch := h.converter.Common().PatchRequestToDomain(patch)
-	body, status := h.device.PatchDevice(r.Context(), transport.OrgIDFromContext(r.Context()), name, domainPatch, true, true)
+	ctx := contextutil.WithPublicV1Beta1(r.Context())
+	body, status := h.device.PatchDevice(ctx, transport.OrgIDFromContext(ctx), name, domainPatch, true, true)
 	apiResult := h.converter.Device().FromDomain(body)
 	h.SetResponse(w, apiResult, status)
 }
