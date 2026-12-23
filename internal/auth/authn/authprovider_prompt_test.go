@@ -6,6 +6,7 @@ import (
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/auth/common"
+	"github.com/flightctl/flightctl/internal/domain"
 	authproviderservice "github.com/flightctl/flightctl/internal/service/authprovider"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -41,8 +42,8 @@ func TestMultiAuth_PromptUpdates(t *testing.T) {
 			}
 			service := authproviderservice.NewMockService(gomock.NewController(t))
 			service.EXPECT().ListAllAuthProviders(gomock.Any(), gomock.Any()).DoAndReturn(
-				func(context.Context, api.ListAuthProvidersParams) (*api.AuthProviderList, api.Status) {
-					return &api.AuthProviderList{Items: []api.AuthProvider{provider}}, api.StatusOK()
+				func(context.Context, domain.ListAuthProvidersParams) (*domain.AuthProviderList, domain.Status) {
+					return &domain.AuthProviderList{Items: []domain.AuthProvider{provider}}, domain.StatusOK()
 				}).AnyTimes()
 			multiAuth := NewMultiAuth(service, nil, logrus.New())
 			t.Cleanup(func() {
