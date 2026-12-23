@@ -29,11 +29,11 @@ For each revision, supply the full catalog, preserving unrelated approvals and p
 
 ## Run
 
-```shell
-E2E_UPDATER_CATALOG=1 API_ENDPOINT="$E2E_API_ENDPOINT" make run-e2e-test \
-  GOFLAGS='-tags=firmware_e2e' \\
-  GO_E2E_DIRS=./test/e2e/firmware_updater \
-  GINKGO_PROCS=1 GINKGO_LABEL_FILTER=firmware-updater
-```
+This suite is deferred until the firmware API and agent protocol are released.
+The 1.5 public API no longer exposes firmware, so the suite must be migrated to
+the private agent transport and run against a deployment with the firmware
+gates enabled. The `firmware_e2e` build tag keeps it out of default test runs;
+do not use that tag as a supported test entry point yet.
 
-The suite uses the `firmware-updater` label and stays outside the `sanity` selection.
+The suite uses the `firmware-updater` label and stays outside the `sanity`
+selection.
