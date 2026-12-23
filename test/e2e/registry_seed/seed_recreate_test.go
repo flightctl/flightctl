@@ -2,6 +2,7 @@ package registry_seed_test
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"time"
@@ -29,7 +30,12 @@ var _ = Describe("Seed recreation and need-based delivery", Label(seedLabel, "he
 	})
 
 	It("recreates deleted seeds with delivery enabled and supplies the VM launcher while uninvolved devices receive nothing", func(ctx SpecContext) {
-		source := requireSeedSource()
+		seedSrc, seedErr := seedSourceForEnvironment()
+		if errors.Is(seedErr, errNoSeedSource) {
+			Skip(seedSourceSkipReason)
+		}
+		Expect(seedErr).NotTo(HaveOccurred(), "read the installation seed source")
+		source := seedSrc
 
 		By("Starting a second trusted registry endpoint the device does not need")
 		second, err := registry.StartTrustedRegistryListener(ctx, []auxiliary.RegistryCredential{

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/flightctl/flightctl/test/e2e/infra"
 	"github.com/sirupsen/logrus"
@@ -500,6 +501,11 @@ func (p *RBACProvider) CanGetSecret(ctx context.Context, namespace, saNamespace,
 	if ctx == nil {
 		return false, errors.New("context cannot be nil")
 	}
+	for name, value := range map[string]string{"namespace": namespace, "service account namespace": saNamespace, "service account name": saName, "secret name": secretName} {
+		if strings.TrimSpace(value) == "" {
+			return false, fmt.Errorf("CanGetSecret: %s cannot be empty", name)
+		}
+	}
 	review := &authorizationv1.SubjectAccessReview{
 		Spec: authorizationv1.SubjectAccessReviewSpec{
 			User: fmt.Sprintf("system:serviceaccount:%s:%s", saNamespace, saName),
@@ -520,6 +526,9 @@ func (p *RBACProvider) CanGetSecret(ctx context.Context, namespace, saNamespace,
 	resp, err := p.client.AuthorizationV1().SubjectAccessReviews().Create(ctx, review, metav1.CreateOptions{})
 	if err != nil {
 		return false, fmt.Errorf("create SubjectAccessReview for %s/%s: %w", saNamespace, saName, err)
+	}
+	if resp.Status.EvaluationError != "" {
+		return false, fmt.Errorf("evaluate SubjectAccessReview for %s/%s: %s", saNamespace, saName, resp.Status.EvaluationError)
 	}
 	return resp.Status.Allowed, nil
 }

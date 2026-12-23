@@ -1,6 +1,8 @@
 package registry_seed_test
 
 import (
+	"errors"
+
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/test/e2e/infra"
 	"github.com/flightctl/flightctl/test/e2e/infra/auxiliary"
@@ -15,7 +17,12 @@ var _ = Describe("Disabled seed management", Label(seedLabel, "helm"), Serial, f
 	})
 
 	It("keeps deleted seeds absent when management is disabled and excludes only the removed registry", func(ctx SpecContext) {
-		source := requireSeedSource()
+		seedSrc, seedErr := seedSourceForEnvironment()
+		if errors.Is(seedErr, errNoSeedSource) {
+			Skip(seedSourceSkipReason)
+		}
+		Expect(seedErr).NotTo(HaveOccurred(), "read the installation seed source")
+		source := seedSrc
 
 		By("Starting a second trusted registry endpoint")
 		second, err := registry.StartTrustedRegistryListener(ctx, []auxiliary.RegistryCredential{

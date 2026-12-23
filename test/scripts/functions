@@ -657,7 +657,7 @@ function setup_openshift_role_users() {
   # (and the current login the rest of the run depends on) stays intact.
   local probe_kc
   probe_kc=$(mktemp)
-  trap 'rm -f "${probe_kc}"' RETURN
+  trap 'rm -f "${probe_kc}" "${htpasswd_file:-}"' RETURN
 
   local user missing=false
   for user in operator viewer; do

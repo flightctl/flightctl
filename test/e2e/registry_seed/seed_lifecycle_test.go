@@ -1,6 +1,7 @@
 package registry_seed_test
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -24,7 +25,12 @@ var _ = Describe("Seed credential lifecycle", Label(seedLabel, "helm", "agent"),
 	})
 
 	It("propagates seed edits to devices and restores the source credential only on enabled worker restarts", func(ctx SpecContext) {
-		source := requireSeedSource()
+		seedSrc, seedErr := seedSourceForEnvironment()
+		if errors.Is(seedErr, errNoSeedSource) {
+			Skip(seedSourceSkipReason)
+		}
+		Expect(seedErr).NotTo(HaveOccurred(), "read the installation seed source")
+		source := seedSrc
 
 		By("Starting a second trusted registry endpoint")
 		second, err := registry.StartTrustedRegistryListener(ctx, []auxiliary.RegistryCredential{
@@ -105,7 +111,12 @@ var _ = Describe("Seed credential lifecycle", Label(seedLabel, "helm", "agent"),
 	})
 
 	It("preserves disabled and omitted delivery flags across enabled worker restarts", func(ctx SpecContext) {
-		source := requireSeedSource()
+		seedSrc, seedErr := seedSourceForEnvironment()
+		if errors.Is(seedErr, errNoSeedSource) {
+			Skip(seedSourceSkipReason)
+		}
+		Expect(seedErr).NotTo(HaveOccurred(), "read the installation seed source")
+		source := seedSrc
 
 		By("Seeding a registry with delivery enabled")
 		endpoint := registry.Authenticated

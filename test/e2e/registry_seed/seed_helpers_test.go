@@ -10,19 +10,18 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"strings"
 	"time"
 
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	seedconfig "github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/test/e2e/infra"
 	"github.com/flightctl/flightctl/test/e2e/infra/auxiliary"
-	k8sinfra "github.com/flightctl/flightctl/test/e2e/infra/k8s"
 	"github.com/flightctl/flightctl/test/e2e/infra/setup"
 	"github.com/flightctl/flightctl/test/harness/e2e"
 	"github.com/flightctl/flightctl/test/login"
 	"github.com/flightctl/flightctl/test/util"
 	. "github.com/onsi/ginkgo/v2"
-	. "github.com/onsi/gomega"
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/samber/lo"
@@ -85,21 +84,21 @@ func readSeedSource() (seedSource, error) {
 // it is the only condition that legitimately skips a spec.
 var errNoSeedSource = errors.New("the worker config has no installation seed Secret source")
 
-// requireSeedSource skips the spec when the deployment has no installation seed source.
-// Configuration retrieval or decoding errors fail the spec instead of skipping.
-func requireSeedSource() seedSource {
+// seedSourceForEnvironment returns the deployment's installation seed source.
+// Quadlet deployments read the rootful host auth file instead of a Secret and
+// get an empty source. The error is errNoSeedSource when the deployment has
+// no source configured; the spec decides whether that means skip. Retrieval
+// and decoding errors are returned for the spec to fail on.
+func seedSourceForEnvironment() (seedSource, error) {
 	if infra.IsQuadletEnvironment() {
-		// The Quadlet source is the rootful host auth file, not a Secret;
-		// updateInstallationSource resolves it through the pull-auth provider.
-		return seedSource{}
+		return seedSource{}, nil
 	}
-	source, err := readSeedSource()
-	if errors.Is(err, errNoSeedSource) {
-		Skip("the deployment has no installation seed source configured (deploy with registryCredentials.seed enabled; see the suite README)")
-	}
-	Expect(err).NotTo(HaveOccurred(), "read the installation seed source")
-	return source
+	return readSeedSource()
 }
+
+// seedSourceSkipReason explains why a spec skips when the deployment has no
+// installation seed source configured.
+const seedSourceSkipReason = "the deployment has no installation seed source configured (deploy with registryCredentials.seed enabled; see the suite README)"
 
 // dockerAuthDocument builds a Docker config document with one entry per registry.
 func dockerAuthDocument(entries map[string]seedCredential) ([]byte, error) {
@@ -299,18 +298,17 @@ func assertSeedSecretGrants(ctx context.Context, source seedSource) error {
 	}
 
 	// SubjectAccessReview is authoritative for the API's lack of access:
-	// role-rule inspection alone misses wildcards, ClusterRole bindings, and
-	// cluster-level grants.
-	k8srbac, ok := rbac.(*k8sinfra.RBACProvider)
-	if ok {
-		apiAllowed, err := k8srbac.CanGetSecret(ctx, source.Namespace, releaseNamespace, "flightctl-api", source.Name)
+	// role-rule inspection alone misses wildcards, ClusterRole bindings,
+	// cluster-level grants, and grants routed through service-account groups.
+	if reviewer, ok := rbac.(infra.SecretAccessReviewer); ok {
+		apiAllowed, err := reviewer.CanGetSecret(ctx, source.Namespace, releaseNamespace, "flightctl-api", source.Name)
 		if err != nil {
 			return fmt.Errorf("check the API service account's Secret access: %w", err)
 		}
 		if apiAllowed {
 			return fmt.Errorf("the API service account must not access the source Secret")
 		}
-		workerAllowed, err := k8srbac.CanGetSecret(ctx, source.Namespace, internalNamespace, "flightctl-worker", source.Name)
+		workerAllowed, err := reviewer.CanGetSecret(ctx, source.Namespace, internalNamespace, "flightctl-worker", source.Name)
 		if err != nil {
 			return fmt.Errorf("check the worker service account's Secret access: %w", err)
 		}
@@ -600,17 +598,27 @@ func restartSeedWorkerFor(service infra.ServiceName) error {
 }
 
 // waitForOrganizationID returns the API organization backing the given namespace.
+// Not-found responses are expected while the organization is being created;
+// other errors fail the poll so the real API failure is not hidden.
 func waitForOrganizationID(ctx context.Context, h *e2e.Harness, namespace string) (string, error) {
 	var orgID string
+	var lastErr error
 	err := wait.PollUntilContextTimeout(ctx, util.POLLING, util.DURATION_TIMEOUT, true, func(context.Context) (bool, error) {
 		id, err := h.GetOrganizationIDForNamespace(namespace)
 		if err != nil {
+			if isOrganizationNotFound(err) {
+				return false, nil
+			}
+			lastErr = err
 			return false, nil
 		}
 		orgID = id
 		return true, nil
 	})
 	if err != nil {
+		if lastErr != nil {
+			return "", fmt.Errorf("wait for the organization for namespace %s: %w (last error: %v)", namespace, err, lastErr)
+		}
 		return "", fmt.Errorf("wait for the organization for namespace %s: %w", namespace, err)
 	}
 	return orgID, nil
@@ -627,4 +635,10 @@ func switchOrganization(h *e2e.Harness, orgID string) error {
 		return err
 	})
 	return nil
+}
+
+// isOrganizationNotFound reports whether the error is the expected transient
+// not-found response while the organization backing a namespace is created.
+func isOrganizationNotFound(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "no organization found")
 }

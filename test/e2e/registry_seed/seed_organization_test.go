@@ -1,6 +1,8 @@
 package registry_seed_test
 
 import (
+	"errors"
+
 	"github.com/flightctl/flightctl/test/e2e/infra"
 	"github.com/flightctl/flightctl/test/e2e/infra/setup"
 	"github.com/flightctl/flightctl/test/login"
@@ -19,7 +21,12 @@ var _ = Describe("New-organization seeding", Label(seedLabel, "helm"), Serial, f
 	})
 
 	It("seeds organizations created after worker startup through the org-created event", func(ctx SpecContext) {
-		source := requireSeedSource()
+		seedSrc, seedErr := seedSourceForEnvironment()
+		if errors.Is(seedErr, errNoSeedSource) {
+			Skip(seedSourceSkipReason)
+		}
+		Expect(seedErr).NotTo(HaveOccurred(), "read the installation seed source")
+		source := seedSrc
 		endpoint := registry.Authenticated
 		providers := setup.GetDefaultProviders()
 

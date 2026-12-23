@@ -108,11 +108,12 @@ fi
 
 # Ensure the built-in role identities exist on OpenShift deployments. The
 # setup is idempotent and leaves prepared clusters untouched; suites create
-# their own org-level role bindings for these users. Quadlet runs are excluded
-# from auto-detection so they cannot modify an unrelated OpenShift cluster
-# that the ambient oc context happens to point at.
+# their own org-level role bindings for these users. Auto-discovery runs only
+# when the environment is unset — an explicit kind, k8s, or quadlet run must
+# never modify an unrelated OpenShift cluster that the ambient oc context
+# happens to point at.
 if [[ "${E2E_ENVIRONMENT:-}" == "ocp" ]] || \
-   { [[ "${E2E_ENVIRONMENT:-}" != "quadlet" ]] && \
+   { [[ -z "${E2E_ENVIRONMENT:-}" ]] && \
      command -v oc &>/dev/null && \
      oc get --raw /apis/project.openshift.io/v1 &>/dev/null; }; then
     setup_openshift_role_users || echo "⚠️  [Startup] Warning: OpenShift role user setup did not complete (see messages above)"

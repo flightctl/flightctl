@@ -1,6 +1,7 @@
 package registry_seed_test
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -23,7 +24,12 @@ var _ = Describe("Seed RBAC parity", Label(seedLabel), Serial, func() {
 	})
 
 	It("keeps the seed origin server-managed", func(ctx SpecContext) {
-		source := requireSeedSource()
+		seedSrc, seedErr := seedSourceForEnvironment()
+		if errors.Is(seedErr, errNoSeedSource) {
+			Skip(seedSourceSkipReason)
+		}
+		Expect(seedErr).NotTo(HaveOccurred(), "read the installation seed source")
+		source := seedSrc
 		endpoint := registry.Authenticated
 
 		By("Seeding the default organization")
@@ -70,7 +76,12 @@ var _ = Describe("Seed RBAC parity", Label(seedLabel), Serial, func() {
 		if infra.DetectEnvironment() == infra.EnvironmentKind {
 			Skip("role identities require OpenShift or Quadlet user provisioning; the kind identity provider only has the admin service account")
 		}
-		source := requireSeedSource()
+		seedSrc, seedErr := seedSourceForEnvironment()
+		if errors.Is(seedErr, errNoSeedSource) {
+			Skip(seedSourceSkipReason)
+		}
+		Expect(seedErr).NotTo(HaveOccurred(), "read the installation seed source")
+		source := seedSrc
 		providers := setup.GetDefaultProviders()
 		endpoint := registry.Authenticated
 

@@ -1,6 +1,8 @@
 package registry_seed_test
 
 import (
+	"errors"
+
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/test/e2e/infra"
 	"github.com/flightctl/flightctl/test/e2e/infra/setup"
@@ -15,7 +17,12 @@ var _ = Describe("Installation seed at enabled startup", Label(seedLabel, "helm"
 	})
 
 	It("seeds only the Red Hat registry from a mixed-registry source Secret", func(ctx SpecContext) {
-		source := requireSeedSource()
+		seedSrc, seedErr := seedSourceForEnvironment()
+		if errors.Is(seedErr, errNoSeedSource) {
+			Skip(seedSourceSkipReason)
+		}
+		Expect(seedErr).NotTo(HaveOccurred(), "read the installation seed source")
+		source := seedSrc
 
 		By("Removing pre-existing seeds so startup must create fresh ones")
 		Expect(deleteInstallationSeeds(harness)).To(Succeed())
@@ -67,7 +74,12 @@ var _ = Describe("Installation seed at enabled startup", Label(seedLabel, "helm"
 	})
 
 	It("seeds separate delivery-enabled Repositories for an explicit two-registry allowlist", func(ctx SpecContext) {
-		source := requireSeedSource()
+		seedSrc, seedErr := seedSourceForEnvironment()
+		if errors.Is(seedErr, errNoSeedSource) {
+			Skip(seedSourceSkipReason)
+		}
+		Expect(seedErr).NotTo(HaveOccurred(), "read the installation seed source")
+		source := seedSrc
 
 		By("Removing pre-existing seeds so startup must create fresh ones")
 		Expect(deleteInstallationSeeds(harness)).To(Succeed())

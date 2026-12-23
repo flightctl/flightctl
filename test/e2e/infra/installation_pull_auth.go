@@ -30,3 +30,14 @@ type InstallationPullAuthProvider interface {
 	// mount.
 	ReadInstallationPullAuthSecret(ctx context.Context) ([]byte, error)
 }
+
+// SecretAccessReviewer evaluates Secret authorization authoritatively through
+// the cluster's authorization API. Only the Kubernetes provider implements it;
+// tests type-assert RBACProvider and skip when unavailable.
+type SecretAccessReviewer interface {
+	// CanGetSecret reports whether the given service account is authorized to
+	// get the named Secret, including grants routed through groups, wildcards,
+	// and cluster-level bindings. Returns an error when the evaluation itself
+	// fails; a false result is a definitive denial.
+	CanGetSecret(ctx context.Context, namespace, saNamespace, saName, secretName string) (bool, error)
+}
