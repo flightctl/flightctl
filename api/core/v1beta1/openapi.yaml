@@ -8543,22 +8543,6 @@ components:
             $ref: "#/components/schemas/DeviceApplicationStatus"
         applicationsSummary:
           $ref: "#/components/schemas/DeviceApplicationsSummaryStatus"
-        lastReportedApplicationsSummary:
-          description: >-
-            Service-owned snapshot of the last reported application summary,
-            kept while the device is disconnected so it can be restored on
-            reconnect.
-          allOf:
-            - $ref: "#/components/schemas/DeviceApplicationsSummaryStatus"
-        lastReportedApplicationsSummaryVersion:
-          type: integer
-          format: int64
-          minimum: 1
-          maximum: 9007199254740991
-          description: >-
-            Agent status version at which lastReportedApplicationsSummary was
-            captured. The service uses it to avoid replacing the stash while
-            the same agent report is still current.
         resources:
           $ref: "#/components/schemas/DeviceResourceStatus"
         integrity:

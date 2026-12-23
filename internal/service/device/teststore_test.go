@@ -240,6 +240,18 @@ func (s *fakeDeviceStore) GetWithTimestamp(ctx context.Context, orgId uuid.UUID,
 	return d, nil
 }
 
+func (s *fakeDeviceStore) GetWithTimestampAndStash(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, *domain.ApplicationSummaryStash, error) {
+	d, err := s.GetWithTimestamp(ctx, orgId, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	return d, nil, nil
+}
+
+func (s *fakeDeviceStore) GetApplicationSummaryStash(context.Context, uuid.UUID, string) (*domain.ApplicationSummaryStash, error) {
+	return nil, nil
+}
+
 func (s *fakeDeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, previous *domain.Device, apply devicestore.DeviceApplyFunc, opts ...devicestore.MutateOption) (*domain.Device, *domain.Device, bool, error) {
 	if s.mutateErr != nil {
 		return nil, nil, false, s.mutateErr
@@ -313,6 +325,7 @@ func (s *fakeDeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name stri
 func (s *fakeDeviceStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, device *domain.Device, previous *domain.Device, opts ...devicestore.UpdateStatusOption) (*domain.Device, *domain.Device, error) {
 	name := lo.FromPtr(device.Metadata.Name)
 	merge := devicestore.StatusMergeOf(opts...)
+	statusAndStash := devicestore.StatusAndStashMergeOf(opts...)
 	mergeServiceConditions := devicestore.ServiceConditionsOf(opts...)
 	updated, before, _, err := s.Mutate(ctx, orgId, name, previous, func(m *devicestore.DeviceMutation) error {
 		if err := m.RequireExisting(); err != nil {
@@ -328,7 +341,13 @@ func (s *fakeDeviceStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, dev
 		}
 
 		status := device.Status
-		if merge != nil {
+		if statusAndStash != nil {
+			mergedStatus, _, err := statusAndStash(deepCopyDevice(m.Device), nil)
+			if err != nil {
+				return err
+			}
+			status = mergedStatus
+		} else if merge != nil {
 			mergedStatus, err := merge(deepCopyDevice(m.Device))
 			if err != nil {
 				return err

@@ -588,31 +588,6 @@ func TestReplaceDeviceStatusAgentStatusVersionValidation(t *testing.T) {
 	}
 }
 
-func TestReplaceDeviceStatusApplicationSummaryStashVersionValidation(t *testing.T) {
-	tests := []struct {
-		name    string
-		version int64
-	}{
-		{name: "When the stash version is zero it should reject the write", version: 0},
-		{name: "When the stash version is negative it should reject the write", version: -1},
-		{name: "When the stash version exceeds the maximum it should reject the write", version: domain.MaxAgentStatusVersion + 1},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			st, _, svc := newTestHandler()
-			ctx := context.Background()
-			orgId := uuid.New()
-			condition := pendingEnrollmentHookCondition(time.Now().UTC())
-			seedEnrollmentHookDevice(t, st, orgId, &condition, nil, 200)
-
-			write := enrollmentHookStatusWrite(nil, nil)
-			write.Status.LastReportedApplicationsSummaryVersion = &tt.version
-			_, status := svc.ReplaceDeviceStatus(ctx, orgId, "foo", write, true)
-			assert.Equal(t, int32(http.StatusBadRequest), status.Code)
-		})
-	}
-}
-
 func TestReplaceDeviceStatusStaleStatusVersion(t *testing.T) {
 	st, _, svc := newTestHandler()
 	ctx := context.Background()
@@ -900,45 +875,4 @@ func TestPatchDeviceStatusRejectsReportSequence(t *testing.T) {
 			require.Contains(t, status.Message, "reportSequence")
 		})
 	}
-}
-
-func TestPreserveApplicationSummaryStash(t *testing.T) {
-	t.Run("When the device status is nil it should not panic", func(t *testing.T) {
-		device := &domain.Device{}
-		restore := preserveApplicationSummaryStash(device, true)
-		require.NotPanics(t, restore)
-	})
-
-	t.Run("When a stash existed it should restore it", func(t *testing.T) {
-		stashed := &domain.DeviceApplicationsSummaryStatus{Status: domain.ApplicationsSummaryStatusHealthy}
-		device := &domain.Device{Status: &domain.DeviceStatus{
-			LastReportedApplicationsSummary:        stashed,
-			LastReportedApplicationsSummaryVersion: lo.ToPtr(int64(7)),
-		}}
-		restore := preserveApplicationSummaryStash(device, true)
-		device.Status.LastReportedApplicationsSummary = &domain.DeviceApplicationsSummaryStatus{Status: domain.ApplicationsSummaryStatusDegraded}
-		device.Status.LastReportedApplicationsSummaryVersion = lo.ToPtr(int64(9))
-		restore()
-		assert.Equal(t, stashed, device.Status.LastReportedApplicationsSummary)
-		assert.Equal(t, int64(7), lo.FromPtr(device.Status.LastReportedApplicationsSummaryVersion))
-	})
-
-	t.Run("When no stash existed it should keep a stash created during the write", func(t *testing.T) {
-		device := &domain.Device{Status: &domain.DeviceStatus{}}
-		restore := preserveApplicationSummaryStash(device, true)
-		device.Status.LastReportedApplicationsSummary = &domain.DeviceApplicationsSummaryStatus{Status: domain.ApplicationsSummaryStatusDegraded}
-		restore()
-		assert.Equal(t, domain.ApplicationsSummaryStatusDegraded, device.Status.LastReportedApplicationsSummary.Status)
-		assert.Nil(t, device.Status.LastReportedApplicationsSummaryVersion)
-	})
-
-	t.Run("When preserve is false it should leave the stash untouched", func(t *testing.T) {
-		device := &domain.Device{Status: &domain.DeviceStatus{
-			LastReportedApplicationsSummary: &domain.DeviceApplicationsSummaryStatus{Status: domain.ApplicationsSummaryStatusHealthy},
-		}}
-		restore := preserveApplicationSummaryStash(device, false)
-		device.Status.LastReportedApplicationsSummary = nil
-		restore()
-		assert.Nil(t, device.Status.LastReportedApplicationsSummary)
-	})
 }

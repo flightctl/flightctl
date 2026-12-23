@@ -233,23 +233,3 @@ func unmanagedDeviceOutOfDateMessage(device *domain.Device) string {
 func updateServerSideApplicationStatus(device *domain.Device) bool {
 	return common.UpdateServerSideApplicationStatus(device)
 }
-
-// preserveApplicationSummaryStash captures the service-owned application
-// summary stash and returns a function that restores it. When preserve is
-// false it returns a no-op, letting agent writes supersede the stash. If no
-// stash existed before the write, the restore keeps a stash created by the
-// status computation.
-func preserveApplicationSummaryStash(device *domain.Device, preserve bool) func() {
-	if !preserve || device.Status == nil {
-		return func() {}
-	}
-	summary := device.Status.LastReportedApplicationsSummary
-	version := device.Status.LastReportedApplicationsSummaryVersion
-	return func() {
-		if summary == nil {
-			return
-		}
-		device.Status.LastReportedApplicationsSummary = summary
-		device.Status.LastReportedApplicationsSummaryVersion = version
-	}
-}

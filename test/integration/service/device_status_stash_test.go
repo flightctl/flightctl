@@ -2,6 +2,8 @@ package service_test
 
 import (
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/domain"
+	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -44,23 +46,27 @@ var _ = Describe("Device application summary stash", func() {
 			Info:   lo.ToPtr("agent summary"),
 		}
 		device.Status.AgentStatusVersion = lo.ToPtr(int64(7))
-		device.Status.LastReportedApplicationsSummary = &api.DeviceApplicationsSummaryStatus{
-			Status: api.ApplicationsSummaryStatusHealthy,
-			Info:   lo.ToPtr("agent summary"),
+		stash := &domain.ApplicationSummaryStash{
+			Summary: &api.DeviceApplicationsSummaryStatus{
+				Status: api.ApplicationsSummaryStatusHealthy,
+				Info:   lo.ToPtr("agent summary"),
+			},
+			Version: lo.ToPtr(int64(7)),
 		}
-		device.Status.LastReportedApplicationsSummaryVersion = lo.ToPtr(int64(7))
-		_, _, err = suite.DeviceStore.UpdateStatus(suite.Ctx, suite.OrgID, device, nil)
+		_, _, err = suite.DeviceStore.UpdateStatus(suite.Ctx, suite.OrgID, device, nil,
+			devicestore.WithApplicationSummaryStashValue(stash))
 		Expect(err).ToNot(HaveOccurred())
 	}
 
 	expectStashPreserved := func(name string) {
 		GinkgoHelper()
-		device, err := suite.DeviceStore.Get(suite.Ctx, suite.OrgID, name)
+		stash, err := suite.DeviceStore.GetApplicationSummaryStash(suite.Ctx, suite.OrgID, name)
 		Expect(err).ToNot(HaveOccurred())
-		Expect(device.Status.LastReportedApplicationsSummary).ToNot(BeNil())
-		Expect(device.Status.LastReportedApplicationsSummary.Status).To(Equal(api.ApplicationsSummaryStatusHealthy))
-		Expect(lo.FromPtr(device.Status.LastReportedApplicationsSummary.Info)).To(Equal("agent summary"))
-		Expect(lo.FromPtr(device.Status.LastReportedApplicationsSummaryVersion)).To(Equal(int64(7)))
+		Expect(stash).ToNot(BeNil())
+		Expect(stash.Summary).ToNot(BeNil())
+		Expect(stash.Summary.Status).To(Equal(api.ApplicationsSummaryStatusHealthy))
+		Expect(lo.FromPtr(stash.Summary.Info)).To(Equal("agent summary"))
+		Expect(lo.FromPtr(stash.Version)).To(Equal(int64(7)))
 	}
 
 	It("preserves the stash across a user status write", func() {
@@ -70,6 +76,10 @@ var _ = Describe("Device application summary stash", func() {
 
 		userStatus := api.NewDeviceStatus()
 		userStatus.Summary.Status = api.DeviceSummaryStatusOnline
+		userStatus.Applications = []api.DeviceApplicationStatus{{
+			Name: "app1", Status: api.ApplicationStatusRunning, AppType: api.AppTypeContainer,
+			Ready: "1/1", Restarts: 0, Embedded: false,
+		}}
 		userStatus.ApplicationsSummary = api.DeviceApplicationsSummaryStatus{
 			Status: api.ApplicationsSummaryStatusDegraded,
 			Info:   lo.ToPtr("user summary"),
@@ -88,8 +98,9 @@ var _ = Describe("Device application summary stash", func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(device.Status.ApplicationsSummary.Status).To(Equal(api.ApplicationsSummaryStatusHealthy))
 		Expect(lo.FromPtr(device.Status.ApplicationsSummary.Info)).To(Equal("agent summary"))
-		Expect(device.Status.LastReportedApplicationsSummary).To(BeNil())
-		Expect(device.Status.LastReportedApplicationsSummaryVersion).To(BeNil())
+		stash, err := suite.DeviceStore.GetApplicationSummaryStash(suite.Ctx, suite.OrgID, deviceName)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(stash).To(BeNil())
 	})
 
 	It("preserves the stash across a user status patch", func() {

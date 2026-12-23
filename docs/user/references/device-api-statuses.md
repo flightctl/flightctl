@@ -223,8 +223,6 @@ The `device.status.applicationSummary` field can have the following values:
 
 <sup>1</sup> For the detailed definitions derived from the device specs and statuses, see [Helper Definitions](#helper-definitions).
 
-While a device is disconnected, the service keeps the last reported summary in `status.lastReportedApplicationsSummary` and the agent status version at which it was captured in `status.lastReportedApplicationsSummaryVersion`. When the device reconnects, the service restores that summary and clears both fields. These fields are service-owned; agents do not set them.
-
 The following state diagram shows the possible transitions between application summary statuses.
 
 ```mermaid

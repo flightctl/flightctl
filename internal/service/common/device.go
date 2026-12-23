@@ -85,7 +85,7 @@ var (
 	}
 )
 
-func UpdateServiceSideStatus(ctx context.Context, orgId uuid.UUID, device *domain.Device, fleetStore fleetstore.Store, log logrus.FieldLogger) bool {
+func UpdateServiceSideStatus(ctx context.Context, orgId uuid.UUID, device *domain.Device, fleetStore fleetstore.Store, log logrus.FieldLogger, stash ...*domain.ApplicationSummaryStash) bool {
 	if device == nil {
 		return false
 	}
@@ -95,7 +95,7 @@ func UpdateServiceSideStatus(ctx context.Context, orgId uuid.UUID, device *domai
 
 	deviceStatusChanged := updateServerSideDeviceStatus(device)
 	updatedStatusChanged := updateServerSideDeviceUpdatedStatus(device, ctx, fleetStore, log, orgId)
-	applicationStatusChanged := UpdateServerSideApplicationStatus(device)
+	applicationStatusChanged := UpdateServerSideApplicationStatus(device, stash...)
 	lifecycleStatusChanged := updateServerSideLifecycleStatus(device)
 
 	return deviceStatusChanged || updatedStatusChanged || applicationStatusChanged || lifecycleStatusChanged
@@ -358,22 +358,27 @@ func TerminalRollbackMessage(device *domain.Device) string {
 // agent-reported summary and replaces the active summary with the disconnect
 // marker; on reconnect it restores the preserved summary. The caller persists
 // both changes in the same status write.
-func UpdateServerSideApplicationStatus(device *domain.Device) bool {
+func UpdateServerSideApplicationStatus(device *domain.Device, stash ...*domain.ApplicationSummaryStash) bool {
 	lastApplicationSummaryStatus := device.Status.ApplicationsSummary.Status
+	var applicationStash *domain.ApplicationSummaryStash
+	if len(stash) > 0 {
+		applicationStash = stash[0]
+	}
 	// Backup/restore flows own these summaries and rely on the agent re-push
 	// to refresh them. Keep their application-summary behavior identical to
 	// the pre-stash logic, including dropping any stash left by a restore.
-	preserveStash := device.Status.Summary.Status != domain.DeviceSummaryStatusAwaitingReconnect &&
+	preserveStash := applicationStash != nil &&
+		device.Status.Summary.Status != domain.DeviceSummaryStatusAwaitingReconnect &&
 		device.Status.Summary.Status != domain.DeviceSummaryStatusConflictPaused
 
 	stashChanged := false
-	if !preserveStash {
-		stashChanged = clearApplicationSummaryStash(device)
+	if applicationStash != nil && !preserveStash {
+		stashChanged = clearApplicationSummaryStash(applicationStash)
 	}
 
 	if device.IsDisconnected(domain.DeviceDisconnectedTimeout) {
 		if preserveStash {
-			stashChanged = stashApplicationsSummary(device) || stashChanged
+			stashChanged = stashApplicationsSummary(device, applicationStash) || stashChanged
 		}
 		device.Status.ApplicationsSummary.Status = domain.ApplicationsSummaryStatusUnknown
 		device.Status.ApplicationsSummary.Info = deviceDisconnectedInfo()
@@ -381,7 +386,7 @@ func UpdateServerSideApplicationStatus(device *domain.Device) bool {
 	}
 
 	if preserveStash {
-		stashChanged = restoreApplicationsSummary(device) || stashChanged
+		stashChanged = restoreApplicationsSummary(device, applicationStash) || stashChanged
 	}
 
 	if device.IsRebooting() && len(device.Status.Applications) > 0 {
@@ -405,22 +410,21 @@ func UpdateServerSideApplicationStatus(device *domain.Device) bool {
 // stashApplicationsSummary preserves the agent-reported application summary
 // before the service replaces it with the disconnect marker. It reports
 // whether the stash changed so the caller can persist it in the same write.
-func stashApplicationsSummary(device *domain.Device) bool {
+func stashApplicationsSummary(device *domain.Device, stash *domain.ApplicationSummaryStash) bool {
 	if isDeviceDisconnectedSummary(device.Status.ApplicationsSummary) {
 		return false
 	}
-	if device.Status.LastReportedApplicationsSummary != nil &&
-		agentStatusVersionsEqual(device.Status.LastReportedApplicationsSummaryVersion, device.Status.AgentStatusVersion) {
+	if stash.Summary != nil && agentStatusVersionsEqual(stash.Version, device.Status.AgentStatusVersion) {
 		return false
 	}
-	device.Status.LastReportedApplicationsSummary = &domain.DeviceApplicationsSummaryStatus{
+	stash.Summary = &domain.DeviceApplicationsSummaryStatus{
 		Status: device.Status.ApplicationsSummary.Status,
 		Info:   device.Status.ApplicationsSummary.Info,
 	}
 	if device.Status.AgentStatusVersion != nil {
-		device.Status.LastReportedApplicationsSummaryVersion = lo.ToPtr(*device.Status.AgentStatusVersion)
+		stash.Version = lo.ToPtr(*device.Status.AgentStatusVersion)
 	} else {
-		device.Status.LastReportedApplicationsSummaryVersion = nil
+		stash.Version = nil
 	}
 	return true
 }
@@ -429,13 +433,13 @@ func stashApplicationsSummary(device *domain.Device) bool {
 // the device reconnects. It clears the stash on every connected pass so it
 // cannot leak into a later disconnect cycle. It reports whether the stash was
 // cleared or restored so the caller persists the change.
-func restoreApplicationsSummary(device *domain.Device) bool {
-	stashed := device.Status.LastReportedApplicationsSummary
-	if stashed == nil {
+func restoreApplicationsSummary(device *domain.Device, stash *domain.ApplicationSummaryStash) bool {
+	if stash.Summary == nil {
 		return false
 	}
-	device.Status.LastReportedApplicationsSummary = nil
-	device.Status.LastReportedApplicationsSummaryVersion = nil
+	stashed := stash.Summary
+	stash.Summary = nil
+	stash.Version = nil
 
 	// The synthetic marker is service-owned, so restoring the stashed
 	// agent-reported summary cannot overwrite a newer agent report.
@@ -448,13 +452,12 @@ func restoreApplicationsSummary(device *domain.Device) bool {
 
 // clearApplicationSummaryStash drops any preserved summary. It reports
 // whether the stash changed so the caller persists the removal.
-func clearApplicationSummaryStash(device *domain.Device) bool {
-	if device.Status.LastReportedApplicationsSummary == nil &&
-		device.Status.LastReportedApplicationsSummaryVersion == nil {
+func clearApplicationSummaryStash(stash *domain.ApplicationSummaryStash) bool {
+	if stash.Summary == nil && stash.Version == nil {
 		return false
 	}
-	device.Status.LastReportedApplicationsSummary = nil
-	device.Status.LastReportedApplicationsSummaryVersion = nil
+	stash.Summary = nil
+	stash.Version = nil
 	return true
 }
 
@@ -482,11 +485,6 @@ func KeepDBDeviceStatus(device, dbDevice *domain.Device) {
 		device.Status.Summary.Status = dbDevice.Status.Summary.Status
 		device.Status.Summary.Info = dbDevice.Status.Summary.Info
 	}
-
-	// The agent's full status report supersedes the service-side application
-	// summary stash, so it must not be carried over to the stored status.
-	device.Status.LastReportedApplicationsSummary = nil
-	device.Status.LastReportedApplicationsSummaryVersion = nil
 
 	KeepDBEnrollmentStatus(device.Status, dbDevice.Status)
 }

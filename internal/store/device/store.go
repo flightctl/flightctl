@@ -73,7 +73,8 @@ type Store interface {
 	// m.RequireExisting() in apply.
 	// Pass WithTimestamp() when apply will run UpdateServiceSideStatus (needs LastSeen).
 	Mutate(ctx context.Context, orgId uuid.UUID, name string, previous *domain.Device, apply DeviceApplyFunc, opts ...MutateOption) (updated *domain.Device, before *domain.Device, created bool, err error)
-	// UpdateStatus writes status + resource_version only (service_conditions unchanged).
+	// UpdateStatus writes status + resource_version. Service-owned
+	// service_conditions are updated only when an option requests it.
 	// previous is optional (first attempt only). No events; caller uses before/updated.
 	UpdateStatus(ctx context.Context, orgId uuid.UUID, device *domain.Device, previous *domain.Device, opts ...UpdateStatusOption) (updated *domain.Device, before *domain.Device, err error)
 	// ReplaceServiceOwnedStatus updates service-owned status fields without
@@ -104,6 +105,12 @@ type Store interface {
 	SetOutOfDate(ctx context.Context, orgId uuid.UUID, owner string) error
 	ListConnectivityChanged(ctx context.Context, orgId uuid.UUID, listParams store.ListParams, cutoffTime time.Time) (*domain.DeviceList, error)
 	GetWithTimestamp(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, error)
+	// GetWithTimestampAndStash loads the device with LastSeen and its
+	// service-owned application summary stash.
+	GetWithTimestampAndStash(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, *domain.ApplicationSummaryStash, error)
+	// GetApplicationSummaryStash returns the service-owned application summary
+	// stash, or nil when none is stored.
+	GetApplicationSummaryStash(ctx context.Context, orgId uuid.UUID, name string) (*domain.ApplicationSummaryStash, error)
 
 	// Used only by rollout
 	Count(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, error)
@@ -202,6 +209,10 @@ func applyRenderedDeltaEstimates(device *model.Device, estimates *DeviceDeltaEst
 type DeviceMutation struct {
 	Device   *domain.Device
 	Rendered *DeviceRendered
+	// ServiceConditions carries the service-owned JSON blob through the
+	// mutation so internal fields (e.g. the application summary stash) are not
+	// dropped when the API resource is converted back to a model.
+	ServiceConditions *model.ServiceConditions
 	// StoredRendered reads the rendered fields from this attempt's snapshot.
 	StoredRendered func() (*DeviceRendered, error)
 	// PreserveGeneration keeps metadata.generation unchanged on PersistUpdate
@@ -221,7 +232,7 @@ func (m *DeviceMutation) Resource() *domain.Device { return m.Device }
 func (m *DeviceMutation) SetResource(device *domain.Device) { m.Device = device }
 
 func (m *DeviceMutation) Clone() (store.ResourceMutation[domain.Device], error) {
-	out := &DeviceMutation{PreserveGeneration: m.PreserveGeneration, StoredRendered: m.StoredRendered}
+	out := &DeviceMutation{PreserveGeneration: m.PreserveGeneration, StoredRendered: m.StoredRendered, ServiceConditions: m.ServiceConditions}
 	if m.RepositoryRefs != nil {
 		refs := append([]string{}, (*m.RepositoryRefs)...)
 		out.RepositoryRefs = &refs
@@ -345,6 +356,16 @@ func StatusMergeOf(opts ...UpdateStatusOption) StatusMergeFunc {
 		opt(cfg)
 	}
 	return cfg.merge
+}
+
+// StatusAndStashMergeOf returns the status+stash merge that opts configure for
+// UpdateStatus, or nil (for tests/fakes).
+func StatusAndStashMergeOf(opts ...UpdateStatusOption) StatusAndStashMergeFunc {
+	cfg := &updateStatusConfig{}
+	for _, opt := range opts {
+		opt(cfg)
+	}
+	return cfg.statusAndStash
 }
 
 // AnnotationMergeOf returns the merge that opts configure for
@@ -918,9 +939,21 @@ func (s *DeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, 
 	}
 
 	var storedRendered func() (*DeviceRendered, error)
+	var loadedServiceConditions *model.ServiceConditions
+	if previous != nil {
+		// The first attempt uses the caller's snapshot; load the service-owned
+		// blob separately so internal fields survive the mutation.
+		existing, err := s.loadModel(ctx, orgId, name)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if existing != nil {
+			loadedServiceConditions = serviceConditionsData(existing.ServiceConditions)
+		}
+	}
 	hooks := store.MutateHooks[domain.Device]{
 		Wrap: func(device *domain.Device) store.ResourceMutation[domain.Device] {
-			return &DeviceMutation{Device: device, StoredRendered: storedRendered}
+			return &DeviceMutation{Device: device, ServiceConditions: loadedServiceConditions, StoredRendered: storedRendered}
 		},
 		PersistCreate: func(ctx context.Context, orgId uuid.UUID, m store.ResourceMutation[domain.Device]) (*domain.Device, error) {
 			dm := m.(*DeviceMutation)
@@ -943,12 +976,12 @@ func (s *DeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, 
 		PersistUpdate: func(ctx context.Context, orgId uuid.UUID, _ string, before *domain.Device, m store.ResourceMutation[domain.Device]) (bool, error) {
 			dm := m.(*DeviceMutation)
 			if dm.RepositoryRefs == nil && dm.FleetDependencyRefs == nil {
-				return s.update(ctx, orgId, before, dm.Device, dm.Rendered, dm.PreserveGeneration, cfg)
+				return s.update(ctx, orgId, before, dm.Device, dm.Rendered, dm.PreserveGeneration, dm.ServiceConditions, cfg)
 			}
 			retry := false
 			err := s.inMutationTransaction(ctx, func(txCtx context.Context) error {
 				var updateErr error
-				if retry, updateErr = s.update(txCtx, orgId, before, dm.Device, dm.Rendered, dm.PreserveGeneration, cfg); updateErr != nil {
+				if retry, updateErr = s.update(txCtx, orgId, before, dm.Device, dm.Rendered, dm.PreserveGeneration, dm.ServiceConditions, cfg); updateErr != nil {
 					return updateErr
 				}
 				if refsErr := s.replaceMutationReferences(txCtx, orgId, name, dm); refsErr != nil {
@@ -960,9 +993,9 @@ func (s *DeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, 
 			return retry, err
 		},
 	}
-	if cfg.withTimestamp {
-		hooks.Load = func(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, error) {
-			storedRendered = nil
+	hooks.Load = func(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, error) {
+		storedRendered = nil
+		if cfg.withTimestamp {
 			row, err := s.loadWithTimestamp(ctx, orgId, name)
 			if errors.Is(err, flterrors.ErrResourceNotFound) {
 				return nil, nil
@@ -970,6 +1003,7 @@ func (s *DeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, 
 			if err != nil {
 				return nil, err
 			}
+			loadedServiceConditions = serviceConditionsData(row.ServiceConditions)
 			if cfg.withStoredRendered {
 				storedRendered = sync.OnceValues(func() (*DeviceRendered, error) {
 					return storedDeviceRendered(ctx, &row.Device)
@@ -977,6 +1011,15 @@ func (s *DeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, 
 			}
 			return row.ToApiResource()
 		}
+		row, err := s.loadModel(ctx, orgId, name)
+		if err != nil {
+			return nil, err
+		}
+		if row == nil {
+			return nil, nil
+		}
+		loadedServiceConditions = serviceConditionsData(row.ServiceConditions)
+		return row.ToApiResource()
 	}
 
 	return s.genericStore.Mutate(ctx, orgId, name, previous, hooks, func(m store.ResourceMutation[domain.Device]) error {
@@ -990,6 +1033,31 @@ type UpdateStatusOption func(*updateStatusConfig)
 type updateStatusConfig struct {
 	merge             StatusMergeFunc
 	serviceConditions ServiceConditionsMergeFunc
+	statusAndStash    StatusAndStashMergeFunc
+	stashSet          bool
+	stash             *domain.ApplicationSummaryStash
+}
+
+// StatusAndStashMergeFunc returns the status and service-owned application
+// summary stash to write, given the device and stash as currently stored. It
+// must not modify its inputs.
+type StatusAndStashMergeFunc func(current *domain.Device, stash *domain.ApplicationSummaryStash) (*domain.DeviceStatus, *domain.ApplicationSummaryStash, error)
+
+// WithStatusAndStashMerge makes UpdateStatus write the status and application
+// summary stash derived from the device and stash loaded for each attempt.
+// Both are persisted in the same update. merge runs again after a concurrent
+// write forces a retry, so its decision is always based on fresh state.
+func WithStatusAndStashMerge(merge StatusAndStashMergeFunc) UpdateStatusOption {
+	return func(cfg *updateStatusConfig) { cfg.statusAndStash = merge }
+}
+
+// WithApplicationSummaryStashValue replaces the service-owned application
+// summary stash in the same update as the status write. A nil stash clears it.
+func WithApplicationSummaryStashValue(stash *domain.ApplicationSummaryStash) UpdateStatusOption {
+	return func(cfg *updateStatusConfig) {
+		cfg.stashSet = true
+		cfg.stash = stash
+	}
 }
 
 // StatusMergeFunc returns the status to write given the device as currently
@@ -1047,10 +1115,122 @@ func staleStatusVersion(incoming, stored *int64) bool {
 	return *incoming <= lo.FromPtr(stored)
 }
 
+func (s *DeviceStore) loadCurrentForStatusUpdate(ctx context.Context, orgId uuid.UUID, name string, attempt int, previous *domain.Device, cfg *updateStatusConfig) (*domain.Device, *domain.ApplicationSummaryStash, error) {
+	if cfg.statusAndStash != nil {
+		// The stash merge needs the service-owned blob, which is not part of the
+		// API resource, so always load the model row for this attempt.
+		row, err := s.loadWithTimestamp(ctx, orgId, name)
+		if err != nil {
+			return nil, nil, err
+		}
+		current, err := row.ToApiResource()
+		if err != nil {
+			return nil, nil, err
+		}
+		return current, applicationSummaryStashFromServiceConditions(serviceConditionsData(row.ServiceConditions)), nil
+	}
+	if attempt == 0 && previous != nil && lo.FromPtr(previous.Metadata.Name) == name {
+		return previous, nil, nil
+	}
+	current, err := s.getWithTimestamp(ctx, orgId, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	return current, nil, nil
+}
+
+func mergeStatusForUpdate(device, current *domain.Device, currentStash *domain.ApplicationSummaryStash, cfg *updateStatusConfig) (*domain.DeviceStatus, *domain.ApplicationSummaryStash, bool, error) {
+	status := device.Status
+	var stashToWrite *domain.ApplicationSummaryStash
+	stashChanged := false
+	if cfg.statusAndStash != nil {
+		mergedStatus, mergedStash, err := cfg.statusAndStash(current, currentStash)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		status = mergedStatus
+		stashToWrite = mergedStash
+		stashChanged = true
+	} else if cfg.merge != nil {
+		mergedStatus, err := cfg.merge(current)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		status = mergedStatus
+	}
+	if cfg.stashSet {
+		stashToWrite = cfg.stash
+		stashChanged = true
+	}
+	if status == nil {
+		empty := domain.NewDeviceStatus()
+		status = &empty
+	}
+	statusCopy := *status
+	status = &statusCopy
+	if device.Status != nil && device.Status.AgentStatusVersion != nil {
+		version := *device.Status.AgentStatusVersion
+		status.AgentStatusVersion = &version
+	} else if stored := storedStatusVersion(current); stored != nil {
+		// A legacy write must not reset the sequence a newer agent relies on.
+		version := *stored
+		status.AgentStatusVersion = &version
+	}
+	return status, stashToWrite, stashChanged, nil
+}
+
+func buildServiceConditionsUpdate(cfg *updateStatusConfig, current *domain.Device, status *domain.DeviceStatus, stashToWrite *domain.ApplicationSummaryStash, stashChanged bool) (string, []interface{}, error) {
+	expr := ""
+	var args []interface{}
+	if cfg.serviceConditions != nil {
+		conditions, err := cfg.serviceConditions(current, status)
+		if err != nil {
+			return "", nil, err
+		}
+		if conditions == nil {
+			conditions = []domain.Condition{}
+		}
+		if !reflect.DeepEqual(serviceConditionsInStatus(current.Status), conditions) {
+			data, err := json.Marshal(conditions)
+			if err != nil {
+				return "", nil, err
+			}
+			expr = "jsonb_set(COALESCE(service_conditions, '{}'::jsonb), '{conditions}', ?::jsonb)"
+			args = append(args, string(data))
+		}
+	}
+	if !stashChanged {
+		return expr, args, nil
+	}
+	if expr == "" {
+		expr = "COALESCE(service_conditions, '{}'::jsonb)"
+	}
+	if stashToWrite == nil || stashToWrite.Summary == nil {
+		return fmt.Sprintf("(%s - 'applicationSummary' - 'applicationSummaryVersion')", expr), args, nil
+	}
+	data, err := json.Marshal(stashToWrite.Summary)
+	if err != nil {
+		return "", nil, err
+	}
+	expr = fmt.Sprintf("jsonb_set(%s, '{applicationSummary}', ?::jsonb)", expr)
+	args = append(args, string(data))
+	if stashToWrite.Version == nil {
+		return fmt.Sprintf("(%s - 'applicationSummaryVersion')", expr), args, nil
+	}
+	versionData, err := json.Marshal(stashToWrite.Version)
+	if err != nil {
+		return "", nil, err
+	}
+	expr = fmt.Sprintf("jsonb_set(%s, '{applicationSummaryVersion}', ?::jsonb)", expr)
+	args = append(args, string(versionData))
+	return expr, args, nil
+}
+
 // UpdateStatus writes status + resource_version, so other service-owned status
 // fields (DependencySync, delta estimates, …) are left intact unless
-// WithServiceConditions replaces the stored service conditions in the same
-// update. previous is optional (first attempt).
+// WithServiceConditions or an application-summary stash option updates the
+// stored service conditions in the same statement. previous is optional
+// (first attempt).
 func (s *DeviceStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, device *domain.Device, previous *domain.Device, opts ...UpdateStatusOption) (*domain.Device, *domain.Device, error) {
 	if device == nil {
 		return nil, nil, flterrors.ErrResourceIsNil
@@ -1064,15 +1244,9 @@ func (s *DeviceStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, device 
 	var before, updated *domain.Device
 	attempt := 0
 	err := store.RetryUpdate(func() (bool, error) {
-		var current *domain.Device
-		if attempt == 0 && previous != nil && lo.FromPtr(previous.Metadata.Name) == name {
-			current = previous
-		} else {
-			loaded, getErr := s.getWithTimestamp(ctx, orgId, name)
-			if getErr != nil {
-				return false, getErr
-			}
-			current = loaded
+		current, currentStash, loadErr := s.loadCurrentForStatusUpdate(ctx, orgId, name, attempt, previous, &cfg)
+		if loadErr != nil {
+			return false, loadErr
 		}
 		attempt++
 		// current is only read below, never mutated, so it's safe to return directly as
@@ -1092,47 +1266,14 @@ func (s *DeviceStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, device 
 			return false, flterrors.ErrIllegalResourceVersionFormat
 		}
 
-		status := device.Status
-		if cfg.merge != nil {
-			mergedStatus, mergeErr := cfg.merge(current)
-			if mergeErr != nil {
-				return false, mergeErr
-			}
-			status = mergedStatus
-		}
-		if status == nil {
-			empty := domain.NewDeviceStatus()
-			status = &empty
-		}
-		statusCopy := *status
-		status = &statusCopy
-		if device.Status != nil && device.Status.AgentStatusVersion != nil {
-			version := *device.Status.AgentStatusVersion
-			status.AgentStatusVersion = &version
-		} else if stored := storedStatusVersion(current); stored != nil {
-			// A legacy write must not reset the sequence a newer agent relies on.
-			version := *stored
-			status.AgentStatusVersion = &version
+		status, stashToWrite, stashChanged, mergeErr := mergeStatusForUpdate(device, current, currentStash, &cfg)
+		if mergeErr != nil {
+			return false, mergeErr
 		}
 
-		var serviceConditionsJSON string
-		serviceConditionsChanged := false
-		if cfg.serviceConditions != nil {
-			conditions, mergeErr := cfg.serviceConditions(current, status)
-			if mergeErr != nil {
-				return false, mergeErr
-			}
-			if conditions == nil {
-				conditions = []domain.Condition{}
-			}
-			serviceConditionsChanged = !reflect.DeepEqual(serviceConditionsInStatus(current.Status), conditions)
-			if serviceConditionsChanged {
-				data, marshalErr := json.Marshal(conditions)
-				if marshalErr != nil {
-					return false, marshalErr
-				}
-				serviceConditionsJSON = string(data)
-			}
+		serviceConditionsExpr, serviceConditionsArgs, err := buildServiceConditionsUpdate(&cfg, current, status, stashToWrite, stashChanged)
+		if err != nil {
+			return false, err
 		}
 
 		mergedDevice := *device
@@ -1142,7 +1283,7 @@ func (s *DeviceStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, device 
 			return false, convertErr
 		}
 		toWrite.OrgID = orgId
-		if cfg.merge != nil || cfg.serviceConditions != nil {
+		if cfg.merge != nil || cfg.serviceConditions != nil || cfg.statusAndStash != nil || cfg.stashSet {
 			// Lets integration tests commit a concurrent write between the merge
 			// decision and the conditional update.
 			s.genericStore.IntegrationTestCreateOrUpdateCallback()
@@ -1151,11 +1292,8 @@ func (s *DeviceStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, device 
 			"status":           toWrite.Status,
 			"resource_version": gorm.Expr("resource_version + 1"),
 		}
-		if serviceConditionsChanged {
-			updates["service_conditions"] = gorm.Expr(
-				"jsonb_set(COALESCE(service_conditions, '{}'::jsonb), '{conditions}', ?::jsonb)",
-				serviceConditionsJSON,
-			)
+		if serviceConditionsExpr != "" {
+			updates["service_conditions"] = gorm.Expr(serviceConditionsExpr, serviceConditionsArgs...)
 		}
 		// Return the stored service conditions with the CAS update so the API
 		// response can merge estimates with the new agent status without a read.
@@ -1316,10 +1454,29 @@ func (s *DeviceStore) Create(ctx context.Context, orgId uuid.UUID, device *domai
 // Update writes a device update. Returns retry=true on lost optimistic lock / deadlock.
 // rendered is optional; when nil, rendered_* columns are left unchanged.
 func (s *DeviceStore) Update(ctx context.Context, orgId uuid.UUID, before, device *domain.Device, rendered *DeviceRendered, preserveGeneration bool) (bool, error) {
-	return s.update(ctx, orgId, before, device, rendered, preserveGeneration, &mutateConfig{})
+	return s.update(ctx, orgId, before, device, rendered, preserveGeneration, nil, &mutateConfig{})
 }
 
-func (s *DeviceStore) update(ctx context.Context, orgId uuid.UUID, before, device *domain.Device, rendered *DeviceRendered, preserveGeneration bool, cfg *mutateConfig) (bool, error) {
+// preserveInternalServiceConditions carries service-owned fields that are not
+// part of the API resource across a model conversion.
+func (s *DeviceStore) preserveInternalServiceConditions(ctx context.Context, orgId uuid.UUID, name string, device *model.Device, serviceConditions *model.ServiceConditions) error {
+	if serviceConditions == nil {
+		existingModel, err := s.loadModel(ctx, orgId, name)
+		if err != nil {
+			return err
+		}
+		if existingModel != nil {
+			serviceConditions = serviceConditionsData(existingModel.ServiceConditions)
+		}
+	}
+	if serviceConditions != nil {
+		device.ServiceConditions.Data.ApplicationSummary = serviceConditions.ApplicationSummary
+		device.ServiceConditions.Data.ApplicationSummaryVersion = serviceConditions.ApplicationSummaryVersion
+	}
+	return nil
+}
+
+func (s *DeviceStore) update(ctx context.Context, orgId uuid.UUID, before, device *domain.Device, rendered *DeviceRendered, preserveGeneration bool, serviceConditions *model.ServiceConditions, cfg *mutateConfig) (bool, error) {
 	existing, err := model.NewDeviceFromApiResource(before)
 	if err != nil {
 		return false, err
@@ -1331,6 +1488,9 @@ func (s *DeviceStore) update(ctx context.Context, orgId uuid.UUID, before, devic
 		return false, err
 	}
 	fromAPI.OrgID = orgId
+	if err := s.preserveInternalServiceConditions(ctx, orgId, existing.Name, fromAPI, serviceConditions); err != nil {
+		return false, err
+	}
 	if cfg.preserveOmittedManagedLabels {
 		if err := s.preserveOmittedManagedLabels(ctx, orgId, existing, fromAPI, device, cfg.explicitLabelRemovalPaths); err != nil {
 			return false, err
@@ -1503,6 +1663,60 @@ func (s *DeviceStore) Get(ctx context.Context, orgId uuid.UUID, name string) (*d
 
 func (s *DeviceStore) GetWithTimestamp(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, error) {
 	return s.getWithTimestamp(ctx, orgId, name)
+}
+
+// loadModel loads the raw device model, including service-owned columns that
+// are not part of the API resource.
+func (s *DeviceStore) loadModel(ctx context.Context, orgId uuid.UUID, name string) (*model.Device, error) {
+	var deviceModel model.Device
+	result := s.getDB(ctx).Where("org_id = ? AND name = ?", orgId, name).Take(&deviceModel)
+	if result.Error != nil {
+		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, store.ErrorFromGormError(result.Error)
+	}
+	return &deviceModel, nil
+}
+
+func serviceConditionsData(sc *model.JSONField[model.ServiceConditions]) *model.ServiceConditions {
+	if sc == nil {
+		return nil
+	}
+	return &sc.Data
+}
+
+func applicationSummaryStashFromServiceConditions(sc *model.ServiceConditions) *domain.ApplicationSummaryStash {
+	if sc == nil || (sc.ApplicationSummary == nil && sc.ApplicationSummaryVersion == nil) {
+		return nil
+	}
+	return &domain.ApplicationSummaryStash{
+		Summary: sc.ApplicationSummary,
+		Version: sc.ApplicationSummaryVersion,
+	}
+}
+
+func (s *DeviceStore) GetWithTimestampAndStash(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, *domain.ApplicationSummaryStash, error) {
+	row, err := s.loadWithTimestamp(ctx, orgId, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	device, err := row.ToApiResource()
+	if err != nil {
+		return nil, nil, err
+	}
+	return device, applicationSummaryStashFromServiceConditions(serviceConditionsData(row.ServiceConditions)), nil
+}
+
+func (s *DeviceStore) GetApplicationSummaryStash(ctx context.Context, orgId uuid.UUID, name string) (*domain.ApplicationSummaryStash, error) {
+	deviceModel, err := s.loadModel(ctx, orgId, name)
+	if err != nil {
+		return nil, err
+	}
+	if deviceModel == nil {
+		return nil, flterrors.ErrResourceNotFound
+	}
+	return applicationSummaryStashFromServiceConditions(serviceConditionsData(deviceModel.ServiceConditions)), nil
 }
 
 func (s *DeviceStore) List(ctx context.Context, orgId uuid.UUID, listParams DeviceListParams) (*domain.DeviceList, error) {

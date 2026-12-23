@@ -7,6 +7,7 @@ import (
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/service/events"
@@ -183,7 +184,14 @@ var _ = Describe("DeviceConnection", func() {
 			}
 			device.Status.Applications = []api.DeviceApplicationStatus{{Name: "app1", Status: api.ApplicationStatusRunning}}
 			device.Status.AgentStatusVersion = lo.ToPtr(int64(7))
-			_, _, err = deviceStore.UpdateStatus(ctx, orgId, device, nil)
+			_, _, err = deviceStore.UpdateStatus(ctx, orgId, device, nil,
+				devicestore.WithApplicationSummaryStashValue(&domain.ApplicationSummaryStash{
+					Summary: &api.DeviceApplicationsSummaryStatus{
+						Status: api.ApplicationsSummaryStatusHealthy,
+						Info:   lo.ToPtr("Device's application workloads are healthy."),
+					},
+					Version: lo.ToPtr(int64(7)),
+				}))
 			Expect(err).ToNot(HaveOccurred())
 
 			Expect(setDeviceLastSeen(deviceName, time.Now().Add(-10*time.Minute))).To(Succeed())
@@ -198,9 +206,11 @@ var _ = Describe("DeviceConnection", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(device.Status.Summary.Status).To(Equal(api.DeviceSummaryStatusUnknown))
 			Expect(device.Status.ApplicationsSummary.Status).To(Equal(api.ApplicationsSummaryStatusUnknown))
-			Expect(device.Status.LastReportedApplicationsSummary).ToNot(BeNil())
-			Expect(device.Status.LastReportedApplicationsSummary.Status).To(Equal(api.ApplicationsSummaryStatusHealthy))
-			Expect(lo.FromPtr(device.Status.LastReportedApplicationsSummaryVersion)).To(Equal(int64(7)))
+			stash, err := deviceStore.GetApplicationSummaryStash(ctx, orgId, deviceName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(stash).ToNot(BeNil())
+			Expect(stash.Summary.Status).To(Equal(api.ApplicationsSummaryStatusHealthy))
+			Expect(lo.FromPtr(stash.Version)).To(Equal(int64(7)))
 
 			Expect(setDeviceLastSeen(deviceName, time.Now().Add(-1*time.Minute))).To(Succeed())
 			connectionTask.Poll(ctx, orgId)
@@ -210,8 +220,9 @@ var _ = Describe("DeviceConnection", func() {
 			Expect(device.Status.Summary.Status).To(Equal(api.DeviceSummaryStatusOnline))
 			Expect(device.Status.ApplicationsSummary.Status).To(Equal(api.ApplicationsSummaryStatusHealthy))
 			Expect(lo.FromPtr(device.Status.ApplicationsSummary.Info)).To(Equal("Device's application workloads are healthy."))
-			Expect(device.Status.LastReportedApplicationsSummary).To(BeNil())
-			Expect(device.Status.LastReportedApplicationsSummaryVersion).To(BeNil())
+			stash, err = deviceStore.GetApplicationSummaryStash(ctx, orgId, deviceName)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(stash).To(BeNil())
 		})
 	})
 
