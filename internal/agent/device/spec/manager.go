@@ -809,6 +809,13 @@ func (s *manager) Publisher() Publisher {
 	return s.publisher
 }
 
+// SetFirmwareEnabled selects the private rendered transport. When enabled,
+// the publisher polls the private route and fails rather than silently using
+// the public route if the private transport is unavailable.
+func (s *manager) SetFirmwareEnabled(enabled bool) {
+	s.publisher.SetFirmwareEnabled(enabled)
+}
+
 func (s *manager) write(ctx context.Context, specType Type, device *v1beta1.Device, reason audit.Reason) error {
 	private := convertv1beta1.NewDeviceConverter().ToDomain(*device)
 	// Public writes cannot express firmware. Preserve the private firmware

@@ -665,6 +665,7 @@ func staleStatusVersionStatus(stored *domain.Device) domain.Status {
 	status.Details = &domain.StatusDetails{}
 	if stored != nil && stored.Status != nil {
 		status.Details.AgentStatusVersion = stored.Status.AgentStatusVersion
+		status.Details.Firmware = stored.Status.Firmware
 	}
 	return status
 }

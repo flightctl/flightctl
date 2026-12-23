@@ -267,6 +267,10 @@ type SystemInfoPeriodicConfig struct {
 
 // FirmwareConfig holds device-local firmware settings owned by the device administrator.
 type FirmwareConfig struct {
+	// Enabled gates the firmware update runtime. Firmware is disabled by
+	// default until its public API and agent protocol are ready for release.
+	Enabled bool `json:"enabled,omitempty"`
+
 	// UpdaterAccess is the maximum access an approved updater release may declare
 	// in each phase. Empty grants permit no access. Invalid settings deny all access.
 	UpdaterAccess UpdaterAccessPolicy `json:"updater-access,omitempty"`
@@ -324,6 +328,7 @@ type UpdaterAccessGrant struct {
 func (f *FirmwareConfig) UnmarshalJSON(data []byte) error {
 	*f = FirmwareConfig{present: true}
 	var section struct {
+		Enabled       bool                `json:"enabled"`
 		UpdaterAccess UpdaterAccessPolicy `json:"updater-access"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -336,6 +341,7 @@ func (f *FirmwareConfig) UnmarshalJSON(data []byte) error {
 		f.problem = fmt.Sprintf("firmware: %v", err)
 		return nil
 	}
+	f.Enabled = section.Enabled
 	f.UpdaterAccess = section.UpdaterAccess
 	return nil
 }
@@ -409,7 +415,7 @@ func (cfg *Config) checkFirmwareLayer(source string, f *FirmwareConfig) {
 	if problem == "" {
 		return
 	}
-	*f = FirmwareConfig{present: true}
+	*f = FirmwareConfig{present: true, Enabled: f.Enabled}
 	cfg.addWarning(fmt.Sprintf("Denying all firmware.updater-access: invalid settings in %s: %s", source, problem))
 }
 

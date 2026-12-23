@@ -9,12 +9,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	agentclient "github.com/flightctl/flightctl/internal/api/client/agent"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
-	"github.com/oapi-codegen/runtime"
 )
 
 func (m *management) GetFirmwarePolicy(ctx context.Context, name string, known firmwarepolicy.Receipt, rcb ...agentclient.RequestEditorFn) (view *firmwarepolicy.View, status int, err error) {
@@ -78,50 +76,5 @@ func (m *management) AcknowledgeFirmwarePolicy(ctx context.Context, name string,
 }
 
 func (m *management) firmwarePolicyRequest(ctx context.Context, method, name string, body io.Reader, query url.Values, rcb ...agentclient.RequestEditorFn) (*http.Response, error) {
-	httpClient, ok := m.client.ClientInterface.(*agentclient.Client)
-	if !ok {
-		return nil, errors.New("firmware policy transport requires an agent HTTP client")
-	}
-	req, err := newFirmwarePolicyRequest(httpClient.Server, method, name, body)
-	if err != nil {
-		return nil, err
-	}
-	if query != nil {
-		req.URL.RawQuery = query.Encode()
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	req = req.WithContext(ctx)
-	for _, editor := range httpClient.RequestEditors {
-		if err := editor(ctx, req); err != nil {
-			return nil, err
-		}
-	}
-	for _, editor := range rcb {
-		if err := editor(ctx, req); err != nil {
-			return nil, err
-		}
-	}
-	return httpClient.Client.Do(req)
-}
-
-func newFirmwarePolicyRequest(server, method, name string, body io.Reader) (*http.Request, error) {
-	pathName, err := runtime.StyleParamWithOptions("simple", false, "name", name, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string"})
-	if err != nil {
-		return nil, err
-	}
-	serverURL, err := url.Parse(server)
-	if err != nil {
-		return nil, err
-	}
-	operationPath := fmt.Sprintf("/devices/%s/firmwarepolicy", pathName)
-	if strings.HasPrefix(operationPath, "/") {
-		operationPath = "." + operationPath
-	}
-	requestURL, err := serverURL.Parse(operationPath)
-	if err != nil {
-		return nil, err
-	}
-	return http.NewRequest(method, requestURL.String(), body)
+	return privateRequest(ctx, m.client, method, fmt.Sprintf("/internal/devices/%s/firmwarepolicy", url.PathEscape(name)), body, query, rcb...)
 }

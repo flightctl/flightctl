@@ -46,6 +46,7 @@ func TestPublisherStartsFirmwarePolicyWithoutNewRender(t *testing.T) {
 		r.Use(oapimiddleware.OapiRequestValidatorWithOptions(swagger, &oapimiddleware.Options{SilenceServersWarning: true}))
 		agentserver.HandlerWithOptions(handler, agentserver.ChiServerOptions{BaseRouter: r})
 	})
+	router.Route("/internal", handler.RegisterPrivateRoutes)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(util.WithOrganizationID(r.Context(), org), consts.IdentityCtxKey, identity)
 		router.ServeHTTP(w, r.WithContext(ctx))
@@ -61,6 +62,7 @@ func TestPublisherStartsFirmwarePolicyWithoutNewRender(t *testing.T) {
 	receiver, err := firmwarepolicy.New(v.deviceName, dataDir, rw, receiverManagement, log.NewPrefixLogger(""))
 	require.NoError(t, err)
 	v.notifier.SetClient(management)
+	v.notifier.SetFirmwareEnabled(true)
 	v.notifier.SetFirmwarePolicyReceiver(receiver)
 
 	ctx, cancel := context.WithTimeout(v.ctx, 5*time.Second)
@@ -91,7 +93,7 @@ func TestPublisherStartsFirmwarePolicyWithoutNewRender(t *testing.T) {
 	require.NoError(t, v.notifier.pollAndPublish(ctx))
 	require.True(t, receiver.PolicyRequired())
 	// Once activated, the publisher stops checking stored intent on spec polls.
-	svc.EXPECT().GetRenderedDevice(gomock.Any(), org, v.deviceName, renderParams).Return(nil, domain.StatusNoContent())
+	svc.EXPECT().GetRenderedDeviceWithFirmwarePolicyCheck(gomock.Any(), org, v.deviceName, renderParams).Return(nil, false, domain.StatusNoContent())
 	require.NoError(t, v.notifier.pollAndPublish(ctx))
 
 	path := filepath.Join(dataDir, "firmware", "policy.json")

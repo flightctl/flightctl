@@ -521,6 +521,9 @@ func TestStaleStatusVersionSkipsFirmwareValidation(t *testing.T) {
 	_, status := f.svc.ReplaceDeviceStatus(context.Background(), f.orgId, "foo", write, true)
 	require.Equal(t, int32(http.StatusConflict), status.Code, status.Message)
 	require.Equal(t, domain.StatusReasonStaleStatusVersion, status.Reason)
+	require.NotNil(t, status.Details)
+	require.Equal(t, lo.ToPtr(int64(5)), status.Details.AgentStatusVersion)
+	require.Equal(t, f.store.device.devices["foo"].Status.Firmware, status.Details.Firmware)
 	require.Empty(t, f.evidence.schemaLookups)
 }
 
