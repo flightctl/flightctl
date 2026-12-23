@@ -21,6 +21,8 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/status"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
 	"github.com/flightctl/flightctl/internal/agent/identity"
+	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/tpm"
 	"github.com/flightctl/flightctl/internal/util/validation"
 	"github.com/flightctl/flightctl/pkg/log"
@@ -314,7 +316,17 @@ func (m *LifecycleManager) IsInitialized() bool {
 }
 
 func (m *LifecycleManager) verifyEnrollment(ctx context.Context) (bool, error) {
-	enrollmentRequest, err := m.enrollmentClient.GetEnrollmentRequest(ctx, m.deviceName)
+	var enrollmentRequest *v1beta1.EnrollmentRequest
+	var err error
+	if privateEnrollment, ok := m.enrollmentClient.(client.FirmwareEnrollment); ok {
+		var privateRequest *domain.EnrollmentRequest
+		privateRequest, err = privateEnrollment.GetEnrollmentRequestPrivate(ctx, m.deviceName)
+		if privateRequest != nil {
+			enrollmentRequest = convertv1beta1.NewEnrollmentRequestConverter().FromDomain(privateRequest)
+		}
+	} else {
+		enrollmentRequest, err = m.enrollmentClient.GetEnrollmentRequest(ctx, m.deviceName)
+	}
 	if err != nil {
 		m.log.Errorf("Error checking enrollment status: %v", err)
 		return false, nil
@@ -572,7 +584,46 @@ func (m *LifecycleManager) enrollmentRequest(ctx context.Context, deviceStatus *
 		req.Spec.PreEnrollment = pre
 	}
 
+	privateReq := domain.EnrollmentRequest{
+		ApiVersion: req.ApiVersion,
+		Kind:       req.Kind,
+		Metadata:   req.Metadata,
+		Spec: domain.EnrollmentRequestSpec{
+			Csr:                  req.Spec.Csr,
+			KnownRenderedVersion: req.Spec.KnownRenderedVersion,
+			Labels:               req.Spec.Labels,
+			OsMode:               req.Spec.OsMode,
+		},
+	}
+	if privateStatus, ok := m.statusManager.(status.PrivateManager); ok {
+		privateReq.Spec.DeviceStatus = privateStatus.GetPrivate(ctx)
+	} else {
+		privateReq.Spec.DeviceStatus = convertv1beta1.DeviceStatusToDomain(deviceStatus)
+	}
+	if preResult != nil {
+		pre := &v1beta1.PreEnrollmentResult{Success: preResult.success}
+		if len(preResult.actions) > 0 {
+			actions := make([]v1beta1.PreEnrollmentActionResult, len(preResult.actions))
+			for i, action := range preResult.actions {
+				actions[i] = v1beta1.PreEnrollmentActionResult{Source: action.Source, ExitCode: action.ExitCode}
+				if action.Output != "" {
+					actions[i].Output = &action.Output
+				}
+			}
+			pre.Actions = &actions
+		}
+		privateReq.Spec.PreEnrollment = pre
+	}
+
 	err := wait.ExponentialBackoffWithContext(ctx, m.backoff, func(ctx context.Context) (bool, error) {
+		if privateEnrollment, ok := m.enrollmentClient.(client.FirmwareEnrollment); ok {
+			_, err := privateEnrollment.CreateEnrollmentRequestPrivate(ctx, privateReq)
+			if err != nil {
+				m.log.Warnf("failed to create enrollment request: %v", err)
+				return false, nil
+			}
+			return true, nil
+		}
 		_, err := m.enrollmentClient.CreateEnrollmentRequest(ctx, req)
 		if err != nil {
 			m.log.Warnf("failed to create enrollment request: %v", err)

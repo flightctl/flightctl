@@ -434,7 +434,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 
 	firmwareReadiness := firmware.NewReadinessManager(systemInfoManager.ReadFirmwareHostInfo, rootReadWriter, a.config.DataDir)
-	statusManager.RegisterStatusExporter(firmwareReadiness)
+	statusManager.RegisterFirmwareExporter(firmwareReadiness)
 
 	// Initialize certificate manager
 	certManager, err := certmanager.NewAgentCertManager(
@@ -519,6 +519,13 @@ func (a *Agent) Run(ctx context.Context) error {
 	specManager.Publisher().SetFirmwarePolicyReceiver(firmwarePolicy)
 
 	// create agent
+	agentOptions := []device.AgentOption{
+		device.WithFirmwarePolicyReceiver(firmwarePolicy, specManager.Watch()),
+		device.WithPendingRollbackResult(bootstrap.PendingRollbackResult()),
+		device.WithFirmwareReadiness(firmwareReadiness),
+	}
+	agentOptions = append(agentOptions, device.WithFirmwarePolicyPrivateUpdates(firmwarePolicy, specManager.WatchPrivate()))
+
 	agent := device.NewAgent(
 		deviceName,
 		rootSystemdClient,
@@ -547,9 +554,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		criticalCh,
 		backoff,
 		a.log,
-		device.WithFirmwarePolicyReceiver(firmwarePolicy, specManager.Watch()),
-		device.WithPendingRollbackResult(bootstrap.PendingRollbackResult()),
-		device.WithFirmwareReadiness(firmwareReadiness),
+		agentOptions...,
 	)
 
 	// Populate collectors registered during startup before asynchronous work begins.

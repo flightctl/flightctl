@@ -6,7 +6,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"regexp"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/domain"
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/updaters/nvidia"
 )
@@ -15,7 +15,7 @@ type orinFixtureEvidenceProbe interface {
 	ReadFirmwareEvidence(ctx context.Context, maxBytes int64) (nvidia.PlatformEvidence, error)
 }
 
-func attachOrinSelectionInput(ctx context.Context, call phaseInvocation, spec api.FirmwareSpec, probe orinFixtureEvidenceProbe, maxBytes int64) (phaseInvocation, error) {
+func attachOrinSelectionInput(ctx context.Context, call phaseInvocation, spec domain.FirmwareSpec, probe orinFixtureEvidenceProbe, maxBytes int64) (phaseInvocation, error) {
 	id := &call.request.Identity
 	if id.Action != phasePrepare || call.source != nil || probe == nil || maxBytes <= 0 ||
 		spec.Updater.Name != id.Name || spec.Updater.Version != id.Version || len(spec.Validate(false)) != 0 {
@@ -51,7 +51,7 @@ func attachOrinSelectionInput(ctx context.Context, call phaseInvocation, spec ap
 	return call, nil
 }
 
-func prepareOrinFixture(ctx context.Context, r *phaseRunner, call phaseInvocation, spec api.FirmwareSpec, probe orinFixtureEvidenceProbe) (phaseResult, error) {
+func prepareOrinFixture(ctx context.Context, r *phaseRunner, call phaseInvocation, spec domain.FirmwareSpec, probe orinFixtureEvidenceProbe) (phaseResult, error) {
 	if !r.selfContainedCheckpoints {
 		return phaseResult{}, &nvidia.SelectionError{Reason: "FirmwareNotSupported"}
 	}
