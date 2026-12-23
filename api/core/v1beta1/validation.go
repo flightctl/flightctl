@@ -86,7 +86,7 @@ func (d *Device) ValidateUpdate(newObj *Device) []error {
 		d.Status, newObj.Status)
 }
 
-func (r DeviceSpecInternal) Validate(fleetTemplate bool) []error {
+func (r DeviceSpec) Validate(fleetTemplate bool) []error {
 	allErrs := []error{}
 	if r.ConfigResources != nil {
 		allErrs = append(allErrs, errors.New("spec.configResources is rendered-only and cannot be authored"))
@@ -132,9 +132,6 @@ func (r DeviceSpecInternal) Validate(fleetTemplate bool) []error {
 		for i, matchPattern := range *r.Systemd.MatchPatterns {
 			allErrs = append(allErrs, validation.ValidateSystemdName(&matchPattern, fmt.Sprintf("spec.systemd.matchPatterns[%d]", i))...)
 		}
-	}
-	if r.Firmware != nil {
-		allErrs = append(allErrs, r.Firmware.Validate(fleetTemplate)...)
 	}
 	return allErrs
 }

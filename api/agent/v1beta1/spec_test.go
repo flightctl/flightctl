@@ -1,7 +1,9 @@
 package v1beta1
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	core "github.com/flightctl/flightctl/api/core/v1beta1"
@@ -77,6 +79,10 @@ func TestFirmwarePolicyIsOutsidePublicAgentAPI(t *testing.T) {
 	require.Nil(t, spec.Paths.Find("/devices/{name}/firmwarepolicy"))
 	require.NotContains(t, spec.Components.Schemas, "FirmwarePolicy")
 	require.NotContains(t, spec.Components.Schemas, "FirmwarePolicyReceipt")
+
+	document, err := json.Marshal(spec)
+	require.NoError(t, err)
+	require.NotContains(t, strings.ToLower(string(document)), "firmware")
 }
 
 func TestAgentDeviceStatusConflictDescriptions(t *testing.T) {

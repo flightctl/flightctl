@@ -4,7 +4,6 @@ import (
 	"io"
 	"net/http"
 
-	agentapi "github.com/flightctl/flightctl/api/agent/v1beta1"
 	"github.com/flightctl/flightctl/internal/api_server/middleware"
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
@@ -31,7 +30,7 @@ func (s *AgentTransportHandler) authorizePolicyDevice(w http.ResponseWriter, r *
 	return true
 }
 
-func (s *AgentTransportHandler) GetFirmwarePolicy(w http.ResponseWriter, r *http.Request, name string, params agentapi.GetFirmwarePolicyParams) {
+func (s *AgentTransportHandler) GetFirmwarePolicy(w http.ResponseWriter, r *http.Request, name string, params firmwarepolicy.PollParams) {
 	if !s.authorizePolicyDevice(w, r, name) {
 		return
 	}
@@ -48,7 +47,7 @@ func (s *AgentTransportHandler) GetFirmwarePolicy(w http.ResponseWriter, r *http
 		s.SetResponse(w, nil, status)
 		return
 	}
-	s.SetResponse(w, agentapi.FirmwarePolicy{Revision: view.Revision, Digest: view.Digest, Document: view.Document}, status)
+	s.SetResponse(w, view, status)
 }
 
 func (s *AgentTransportHandler) AcknowledgeFirmwarePolicy(w http.ResponseWriter, r *http.Request, name string) {
