@@ -887,14 +887,14 @@ func TestWhenRetainedParentExtractionIsMissingItShouldRebuildNestedTargets(t *te
 					}
 				}
 			}
-			if len(args) >= 5 && args[0] == "unshare" && args[1] == "podman" && args[2] == "image" && args[3] == "mount" {
+			if len(args) >= 3 && args[0] == "image" && args[1] == "mount" {
 				mounts++
 				return "/mount", "", 0
 			}
 			return "", "", 0
 		},
 	).AnyTimes()
-	podman := client.NewPodman(logger, mockExec, rw, testutil.NewPollConfig())
+	podman := client.NewPodman(logger, mockExec, rw, testutil.NewPollConfig(), client.WithRootless(false))
 	var app v1beta1.ComposeApplication
 	app.Name = lo.ToPtr(application)
 	app.AppType = v1beta1.AppTypeCompose

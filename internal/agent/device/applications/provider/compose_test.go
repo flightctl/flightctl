@@ -196,7 +196,7 @@ image: quay.io/flightctl-tests/alpine:v1`,
 			require.NoError(err)
 			err = rw.WriteFile("/mount/podman-compose.yaml", []byte(composeSpec), fileio.DefaultFilePermissions)
 			require.NoError(err)
-			podman := client.NewPodman(log, mockExec, rw, util.NewPollConfig())
+			podman := client.NewPodman(log, mockExec, rw, util.NewPollConfig(), client.WithRootless(false))
 
 			// Build the ComposeApplication with the new schema
 			composeApp := v1beta1.ComposeApplication{
@@ -268,7 +268,7 @@ func expectComposeImageExtraction(mockExec *executer.MockExecuter, imageRef, ima
 	return []any{
 		mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "image", "inspect", "--format", "{{.Id}}", imageRef).Return(imageID, "", 0),
 		mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "image", "inspect", "--format", "{{.Digest}}", imageID).Return(imageDigest, "", 0),
-		mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "unshare", "podman", "image", "mount", imageID).Return("/mount", "", 0),
+		mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "image", "mount", imageID).Return("/mount", "", 0),
 		mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "image", "unmount", imageID).Return("", "", 0),
 	}
 }
@@ -408,9 +408,9 @@ func TestWhenCollectedParentExtractionIsMissingItShouldExtractFromTheImageAgain(
 			mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "image", "exists", imageRef).Return("", "", 0)
 			mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "image", "inspect", "--format", "{{.Id}}", imageRef).Return(imageID, "", 0)
 			mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "image", "inspect", "--format", "{{.Digest}}", imageID).Return(tc.digest, "", 0)
-			mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "unshare", "podman", "image", "mount", imageID).Return("/mount", "", 0)
+			mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "image", "mount", imageID).Return("/mount", "", 0)
 			mockExec.EXPECT().ExecuteWithContext(gomock.Any(), "podman", "image", "unmount", imageID).Return("", "", 0)
-			podman := client.NewPodman(log.NewPrefixLogger("test"), mockExec, rw, util.NewPollConfig())
+			podman := client.NewPodman(log.NewPrefixLogger("test"), mockExec, rw, util.NewPollConfig(), client.WithRootless(false))
 			compose := &composeProvider{
 				imageRef: imageRef, spec: spec, readWriter: rw, podman: podman,
 				log: log.NewPrefixLogger("test"),
