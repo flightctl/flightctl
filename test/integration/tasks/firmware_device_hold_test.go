@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/rendered"
 	dependencyrefservice "github.com/flightctl/flightctl/internal/service/dependencyref"
@@ -565,7 +565,7 @@ var _ = Describe("Device firmware hold", func() {
 		owner := lo.ToPtr("Fleet/" + fleetName)
 		createFleet := func(tvName string, tvStatus api.TemplateVersionStatus) {
 			testutil.CreateTestFleet(ctx, fleetStore, orgId, fleetName, nil, nil)
-			Expect(testutil.CreateTestTemplateVersion(ctx, tvStore, orgId, fleetName, tvName, &tvStatus)).To(Succeed())
+			Expect(testutil.CreateTestTemplateVersionDomain(ctx, tvStore, orgId, fleetName, tvName, &tvStatus)).To(Succeed())
 		}
 		rollout := func(kind api.ResourceKind, name string) error {
 			event := api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: string(kind), Name: name}}

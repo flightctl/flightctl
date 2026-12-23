@@ -9,4 +9,7 @@ type LabelSyncMappingStatus = v1beta1.LabelSyncMappingStatus
 type LabelSyncMappingResourceType = v1beta1.LabelSyncMappingSpecResourceType
 type ListLabelSyncMappingsParams = v1beta1.ListLabelSyncMappingsParams
 
-const LabelSyncMappingDevice = v1beta1.LabelSyncMappingSpecResourceTypeDevice
+const (
+	LabelSyncMappingDevice               = v1beta1.LabelSyncMappingSpecResourceTypeDevice
+	LabelSyncMappingKindLabelSyncMapping = v1beta1.LabelSyncMappingKindLabelSyncMapping
+)

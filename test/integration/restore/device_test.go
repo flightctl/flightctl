@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/restore"
 	"github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"

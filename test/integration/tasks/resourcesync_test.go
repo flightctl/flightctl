@@ -5,9 +5,8 @@ import (
 	"fmt"
 	"net/http"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
-	"github.com/flightctl/flightctl/internal/domain"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
 	"github.com/flightctl/flightctl/internal/service/events"
@@ -1015,12 +1014,12 @@ var _ = Describe("ResourceSync Task Integration Tests", func() {
 			createTestRepository("catalog-sync-repo", "https://github.com/test/repo")
 			rs := createTestResourceSync("catalog-sync-rs", "catalog-sync-repo", "/catalog")
 
-			catalogs := []*domain.Catalog{
+			catalogs := []*api.Catalog{
 				{
 					ApiVersion: "flightctl.io/v1alpha1",
-					Kind:       domain.CatalogKind,
+					Kind:       api.CatalogKind,
 					Metadata:   api.ObjectMeta{Name: lo.ToPtr("infrastructure")},
-					Spec: domain.CatalogSpec{
+					Spec: api.CatalogSpec{
 						DisplayName: lo.ToPtr("Infrastructure"),
 					},
 				},
@@ -1037,33 +1036,33 @@ var _ = Describe("ResourceSync Task Integration Tests", func() {
 			Expect(*created.Metadata.Owner).To(Equal("ResourceSync/catalog-sync-rs"))
 
 			// Sync catalog items
-			items := []*domain.CatalogItem{
+			items := []*api.CatalogItem{
 				{
 					ApiVersion: "flightctl.io/v1alpha1",
-					Kind:       domain.CatalogItemKind,
-					Metadata:   domain.CatalogItemMeta{Name: lo.ToPtr("caddy"), Catalog: "infrastructure"},
-					Spec: domain.CatalogItemSpec{
-						Type: domain.CatalogItemTypeContainer,
-						Artifacts: []domain.CatalogItemArtifact{
-							{Type: domain.CatalogItemArtifactTypeContainer, Uri: "docker.io/library/caddy"},
+					Kind:       api.CatalogItemKind,
+					Metadata:   api.CatalogItemMeta{Name: lo.ToPtr("caddy"), Catalog: "infrastructure"},
+					Spec: api.CatalogItemSpec{
+						Type: api.CatalogItemTypeContainer,
+						Artifacts: []api.CatalogItemArtifact{
+							{Type: api.CatalogItemArtifactTypeContainer, Uri: "docker.io/library/caddy"},
 						},
-						Versions: []domain.CatalogItemVersion{
-							{Version: "2.7.6", References: map[domain.CatalogItemArtifactType]string{"container": "v2.7.6"}, Channels: []string{"stable"}},
+						Versions: []api.CatalogItemVersion{
+							{Version: "2.7.6", References: map[api.CatalogItemArtifactType]string{"container": "v2.7.6"}, Channels: []string{"stable"}},
 						},
 					},
 				},
 				{
 					ApiVersion: "flightctl.io/v1alpha1",
-					Kind:       domain.CatalogItemKind,
-					Metadata:   domain.CatalogItemMeta{Name: lo.ToPtr("prometheus"), Catalog: "infrastructure"},
-					Spec: domain.CatalogItemSpec{
-						Type: domain.CatalogItemTypeQuadlet,
-						Artifacts: []domain.CatalogItemArtifact{
-							{Type: domain.CatalogItemArtifactTypeContainer, Uri: "quay.io/prometheus/node-exporter"},
+					Kind:       api.CatalogItemKind,
+					Metadata:   api.CatalogItemMeta{Name: lo.ToPtr("prometheus"), Catalog: "infrastructure"},
+					Spec: api.CatalogItemSpec{
+						Type: api.CatalogItemTypeQuadlet,
+						Artifacts: []api.CatalogItemArtifact{
+							{Type: api.CatalogItemArtifactTypeContainer, Uri: "quay.io/prometheus/node-exporter"},
 						},
-						Versions: []domain.CatalogItemVersion{
-							{Version: "1.7.0", References: map[domain.CatalogItemArtifactType]string{"container": "v1.7.0"}, Channels: []string{"stable"}},
-							{Version: "1.8.0", References: map[domain.CatalogItemArtifactType]string{"container": "v1.8.0"}, Channels: []string{"stable", "candidate"}, Replaces: lo.ToPtr("1.7.0")},
+						Versions: []api.CatalogItemVersion{
+							{Version: "1.7.0", References: map[api.CatalogItemArtifactType]string{"container": "v1.7.0"}, Channels: []string{"stable"}},
+							{Version: "1.8.0", References: map[api.CatalogItemArtifactType]string{"container": "v1.8.0"}, Channels: []string{"stable", "candidate"}, Replaces: lo.ToPtr("1.7.0")},
 						},
 					},
 				},
@@ -1090,12 +1089,12 @@ var _ = Describe("ResourceSync Task Integration Tests", func() {
 			createTestRepository("catalog-owner-repo", "https://github.com/test/repo")
 			rs := createTestResourceSync("catalog-owner-rs", "catalog-owner-repo", "/catalog")
 
-			catalogs := []*domain.Catalog{
+			catalogs := []*api.Catalog{
 				{
 					ApiVersion: "flightctl.io/v1alpha1",
-					Kind:       domain.CatalogKind,
+					Kind:       api.CatalogKind,
 					Metadata:   api.ObjectMeta{Name: lo.ToPtr("owned-catalog")},
-					Spec: domain.CatalogSpec{
+					Spec: api.CatalogSpec{
 						DisplayName: lo.ToPtr("Owned Catalog"),
 					},
 				},
@@ -1120,12 +1119,12 @@ var _ = Describe("ResourceSync Task Integration Tests", func() {
 			createTestRepository("catalog-conflict-repo1", "https://github.com/test/repo1")
 			rs1 := createTestResourceSync("catalog-conflict-rs1", "catalog-conflict-repo1", "/catalog")
 
-			catalogs := []*domain.Catalog{
+			catalogs := []*api.Catalog{
 				{
 					ApiVersion: "flightctl.io/v1alpha1",
-					Kind:       domain.CatalogKind,
+					Kind:       api.CatalogKind,
 					Metadata:   api.ObjectMeta{Name: lo.ToPtr("contested-catalog")},
-					Spec:       domain.CatalogSpec{},
+					Spec:       api.CatalogSpec{},
 				},
 			}
 
@@ -1149,36 +1148,36 @@ var _ = Describe("ResourceSync Task Integration Tests", func() {
 			rs := createTestResourceSync("catalog-remove-rs", "catalog-remove-repo", "/catalog")
 
 			// Initial sync with catalog + 2 items
-			catalogs := []*domain.Catalog{
+			catalogs := []*api.Catalog{
 				{
 					ApiVersion: "flightctl.io/v1alpha1",
-					Kind:       domain.CatalogKind,
+					Kind:       api.CatalogKind,
 					Metadata:   api.ObjectMeta{Name: lo.ToPtr("removable-catalog")},
-					Spec:       domain.CatalogSpec{},
+					Spec:       api.CatalogSpec{},
 				},
 			}
 			_, err := resourceSync.SyncCatalogs(ctx, log, orgId, rs, catalogs, "catalog-remove-rs")
 			Expect(err).ToNot(HaveOccurred())
 
-			items := []*domain.CatalogItem{
+			items := []*api.CatalogItem{
 				{
 					ApiVersion: "flightctl.io/v1alpha1",
-					Kind:       domain.CatalogItemKind,
-					Metadata:   domain.CatalogItemMeta{Name: lo.ToPtr("item-a"), Catalog: "removable-catalog"},
-					Spec: domain.CatalogItemSpec{
-						Type:      domain.CatalogItemTypeContainer,
-						Artifacts: []domain.CatalogItemArtifact{{Type: domain.CatalogItemArtifactTypeContainer, Uri: "quay.io/test/a"}},
-						Versions:  []domain.CatalogItemVersion{{Version: "1.0.0", References: map[domain.CatalogItemArtifactType]string{"container": "v1.0.0"}, Channels: []string{"stable"}}},
+					Kind:       api.CatalogItemKind,
+					Metadata:   api.CatalogItemMeta{Name: lo.ToPtr("item-a"), Catalog: "removable-catalog"},
+					Spec: api.CatalogItemSpec{
+						Type:      api.CatalogItemTypeContainer,
+						Artifacts: []api.CatalogItemArtifact{{Type: api.CatalogItemArtifactTypeContainer, Uri: "quay.io/test/a"}},
+						Versions:  []api.CatalogItemVersion{{Version: "1.0.0", References: map[api.CatalogItemArtifactType]string{"container": "v1.0.0"}, Channels: []string{"stable"}}},
 					},
 				},
 				{
 					ApiVersion: "flightctl.io/v1alpha1",
-					Kind:       domain.CatalogItemKind,
-					Metadata:   domain.CatalogItemMeta{Name: lo.ToPtr("item-b"), Catalog: "removable-catalog"},
-					Spec: domain.CatalogItemSpec{
-						Type:      domain.CatalogItemTypeContainer,
-						Artifacts: []domain.CatalogItemArtifact{{Type: domain.CatalogItemArtifactTypeContainer, Uri: "quay.io/test/b"}},
-						Versions:  []domain.CatalogItemVersion{{Version: "1.0.0", References: map[domain.CatalogItemArtifactType]string{"container": "v1.0.0"}, Channels: []string{"stable"}}},
+					Kind:       api.CatalogItemKind,
+					Metadata:   api.CatalogItemMeta{Name: lo.ToPtr("item-b"), Catalog: "removable-catalog"},
+					Spec: api.CatalogItemSpec{
+						Type:      api.CatalogItemTypeContainer,
+						Artifacts: []api.CatalogItemArtifact{{Type: api.CatalogItemArtifactTypeContainer, Uri: "quay.io/test/b"}},
+						Versions:  []api.CatalogItemVersion{{Version: "1.0.0", References: map[api.CatalogItemArtifactType]string{"container": "v1.0.0"}, Channels: []string{"stable"}}},
 					},
 				},
 			}

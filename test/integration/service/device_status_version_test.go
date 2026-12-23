@@ -10,7 +10,7 @@ import (
 	"time"
 
 	agentv1beta1 "github.com/flightctl/flightctl/api/agent/v1beta1"
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	apiv1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
 	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	"github.com/flightctl/flightctl/internal/api/server"
 	agentserver "github.com/flightctl/flightctl/internal/api/server/agent"
@@ -18,7 +18,7 @@ import (
 	"github.com/flightctl/flightctl/internal/api_server/middleware"
 	"github.com/flightctl/flightctl/internal/api_server/versioning"
 	"github.com/flightctl/flightctl/internal/consts"
-	"github.com/flightctl/flightctl/internal/domain"
+	api "github.com/flightctl/flightctl/internal/domain"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/service/events"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
@@ -77,7 +77,7 @@ func newStatusVersionHarness() *statusVersionHarness {
 	})
 	Expect(status.Code).To(Equal(int32(http.StatusCreated)), status.Message)
 
-	userSwagger, err := api.GetSpec()
+	userSwagger, err := apiv1beta1.GetSpec()
 	Expect(err).ToNot(HaveOccurred())
 	userHandler := transportv1beta1.NewTransportHandler(nil, nil, h.svc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
 		convertv1beta1.NewConverter(), nil, nil, nil, nil)
@@ -239,9 +239,9 @@ func seededStatus(version int64, conditions ...api.Condition) *api.DeviceStatus 
 
 func pendingHookCondition(at time.Time) api.Condition {
 	return api.Condition{
-		Type:               domain.ConditionTypeDeviceEnrollmentHooks,
-		Status:             domain.ConditionStatusFalse,
-		Reason:             domain.EnrollmentHooksReasonPending,
+		Type:               api.ConditionTypeDeviceEnrollmentHooks,
+		Status:             api.ConditionStatusFalse,
+		Reason:             api.EnrollmentHooksReasonPending,
 		Message:            "hooks pending",
 		LastTransitionTime: at,
 	}
@@ -249,7 +249,7 @@ func pendingHookCondition(at time.Time) api.Condition {
 
 func hookCondition(status *api.DeviceStatus) *api.Condition {
 	for index := range status.Conditions {
-		if status.Conditions[index].Type == domain.ConditionTypeDeviceEnrollmentHooks {
+		if status.Conditions[index].Type == api.ConditionTypeDeviceEnrollmentHooks {
 			return &status.Conditions[index]
 		}
 	}
@@ -298,7 +298,7 @@ var _ = Describe("Device status version contract", func() {
 				})
 				Expect(code).To(Equal(http.StatusConflict), "version %d: %s", version, body)
 				status := decodeStatus(body)
-				Expect(status.Reason).To(Equal(domain.StatusReasonStaleStatusVersion))
+				Expect(status.Reason).To(Equal(api.StatusReasonStaleStatusVersion))
 				Expect(status.Details).ToNot(BeNil())
 				Expect(status.Details.AgentStatusVersion).To(Equal(lo.ToPtr(int64(101))))
 			}
@@ -355,7 +355,7 @@ var _ = Describe("Device status version contract", func() {
 				device := h.stored()
 				condition := hookCondition(device.Status)
 				Expect(condition).ToNot(BeNil())
-				Expect(condition.Status).To(Equal(domain.ConditionStatusTrue))
+				Expect(condition.Status).To(Equal(api.ConditionStatusTrue))
 				Expect(condition.Reason).To(Equal(reason))
 				Expect(condition.LastTransitionTime).To(BeTemporally(">", transitionTime))
 				Expect(device.Status.EnrollmentHooks).ToNot(BeNil())
@@ -363,8 +363,8 @@ var _ = Describe("Device status version contract", func() {
 				Expect(device.Status.EnrollmentHooks.Outcome.Status).To(Equal(outcome))
 				Expect(device.Status.AgentStatusVersion).To(Equal(lo.ToPtr(int64(201))))
 			},
-			Entry("Succeeded", api.EnrollmentHookOutcomeStatusSucceeded, domain.EnrollmentHooksReasonSucceeded),
-			Entry("Continued", api.EnrollmentHookOutcomeStatusContinued, domain.EnrollmentHooksReasonContinued),
+			Entry("Succeeded", api.EnrollmentHookOutcomeStatusSucceeded, api.EnrollmentHooksReasonSucceeded),
+			Entry("Continued", api.EnrollmentHookOutcomeStatusContinued, api.EnrollmentHooksReasonContinued),
 		)
 
 		It("When the outcome fails it should keep the transition time and store the failure time", func() {
@@ -378,8 +378,8 @@ var _ = Describe("Device status version contract", func() {
 
 			device := h.stored()
 			condition := hookCondition(device.Status)
-			Expect(condition.Status).To(Equal(domain.ConditionStatusFalse))
-			Expect(condition.Reason).To(Equal(domain.EnrollmentHooksReasonFailed))
+			Expect(condition.Status).To(Equal(api.ConditionStatusFalse))
+			Expect(condition.Reason).To(Equal(api.EnrollmentHooksReasonFailed))
 			Expect(condition.LastTransitionTime).To(BeTemporally("==", transitionTime))
 			Expect(device.Status.EnrollmentHooks.Outcome.ObservedAt).To(BeTemporally("==", observedAt))
 		})
@@ -402,9 +402,9 @@ var _ = Describe("Device status version contract", func() {
 
 		It("When the stored condition cannot transition it should reject the outcome", func() {
 			h.seed(seededStatus(200, api.Condition{
-				Type:               domain.ConditionTypeDeviceEnrollmentHooks,
-				Status:             domain.ConditionStatusFalse,
-				Reason:             domain.EnrollmentHooksReasonNotifyPending,
+				Type:               api.ConditionTypeDeviceEnrollmentHooks,
+				Status:             api.ConditionStatusFalse,
+				Reason:             api.EnrollmentHooksReasonNotifyPending,
 				LastTransitionTime: transitionTime,
 			}))
 
@@ -413,21 +413,21 @@ var _ = Describe("Device status version contract", func() {
 			})
 			Expect(code).To(Equal(http.StatusConflict), body)
 			status := decodeStatus(body)
-			Expect(status.Reason).To(Equal(domain.StatusReasonEnrollmentHookTransitionConflict))
+			Expect(status.Reason).To(Equal(api.StatusReasonEnrollmentHookTransitionConflict))
 			Expect(status.Details).ToNot(BeNil())
 			Expect(status.Details.EnrollmentHooksCondition).ToNot(BeNil())
-			Expect(status.Details.EnrollmentHooksCondition.Reason).To(Equal(domain.EnrollmentHooksReasonNotifyPending))
+			Expect(status.Details.EnrollmentHooksCondition.Reason).To(Equal(api.EnrollmentHooksReasonNotifyPending))
 
 			device := h.stored()
-			Expect(hookCondition(device.Status).Reason).To(Equal(domain.EnrollmentHooksReasonNotifyPending))
+			Expect(hookCondition(device.Status).Reason).To(Equal(api.EnrollmentHooksReasonNotifyPending))
 			Expect(device.Status.EnrollmentHooks).To(BeNil())
 		})
 
 		It("When the manual override wins the agent outcome should conflict", func() {
 			h.seed(seededStatus(200, api.Condition{
-				Type:               domain.ConditionTypeDeviceEnrollmentHooks,
-				Status:             domain.ConditionStatusFalse,
-				Reason:             domain.EnrollmentHooksReasonFailed,
+				Type:               api.ConditionTypeDeviceEnrollmentHooks,
+				Status:             api.ConditionStatusFalse,
+				Reason:             api.EnrollmentHooksReasonFailed,
 				Message:            "hook failed",
 				LastTransitionTime: transitionTime,
 			}))
@@ -439,14 +439,14 @@ var _ = Describe("Device status version contract", func() {
 			})
 			Expect(code).To(Equal(http.StatusConflict), body)
 			conflictStatus := decodeStatus(body)
-			Expect(conflictStatus.Reason).To(Equal(domain.StatusReasonEnrollmentHookTransitionConflict))
+			Expect(conflictStatus.Reason).To(Equal(api.StatusReasonEnrollmentHookTransitionConflict))
 			Expect(conflictStatus.Details).ToNot(BeNil())
 			Expect(conflictStatus.Details.EnrollmentHooksCondition).ToNot(BeNil())
-			Expect(conflictStatus.Details.EnrollmentHooksCondition.Reason).To(Equal(domain.EnrollmentHooksReasonManualOverride))
+			Expect(conflictStatus.Details.EnrollmentHooksCondition.Reason).To(Equal(api.EnrollmentHooksReasonManualOverride))
 
 			device := h.stored()
-			Expect(hookCondition(device.Status).Status).To(Equal(domain.ConditionStatusTrue))
-			Expect(hookCondition(device.Status).Reason).To(Equal(domain.EnrollmentHooksReasonManualOverride))
+			Expect(hookCondition(device.Status).Status).To(Equal(api.ConditionStatusTrue))
+			Expect(hookCondition(device.Status).Reason).To(Equal(api.EnrollmentHooksReasonManualOverride))
 		})
 
 		It("When the same outcome arrives after a manual override it should stay idempotent", func() {
@@ -467,23 +467,23 @@ var _ = Describe("Device status version contract", func() {
 			Expect(code).To(Equal(http.StatusOK), body)
 
 			device := h.stored()
-			Expect(hookCondition(device.Status).Reason).To(Equal(domain.EnrollmentHooksReasonManualOverride))
+			Expect(hookCondition(device.Status).Reason).To(Equal(api.EnrollmentHooksReasonManualOverride))
 			Expect(device.Status.EnrollmentHooks.Outcome.Status).To(Equal(api.EnrollmentHookOutcomeStatusFailed))
 			Expect(device.Status.AgentStatusVersion).To(Equal(lo.ToPtr(int64(202))))
 		})
 
 		It("When the agent sends a service condition it should not overwrite it", func() {
 			h.seed(seededStatus(500, api.Condition{
-				Type:               domain.ConditionTypeDeviceSpecValid,
-				Status:             domain.ConditionStatusTrue,
+				Type:               api.ConditionTypeDeviceSpecValid,
+				Status:             api.ConditionStatusTrue,
 				Reason:             "Valid",
 				LastTransitionTime: transitionTime,
 			}))
 
 			code, body := h.putStatus(lo.ToPtr(int64(501)), map[string]any{
 				"conditions": []map[string]any{{
-					"type":               string(domain.ConditionTypeDeviceSpecValid),
-					"status":             string(domain.ConditionStatusFalse),
+					"type":               string(api.ConditionTypeDeviceSpecValid),
+					"status":             string(api.ConditionStatusFalse),
 					"reason":             "Forged",
 					"message":            "forged by the agent",
 					"lastTransitionTime": time.Now().UTC().Format(time.RFC3339),
@@ -492,24 +492,24 @@ var _ = Describe("Device status version contract", func() {
 			Expect(code).To(Equal(http.StatusOK), body)
 
 			device := h.stored()
-			condition := hookConditionFor(device.Status, domain.ConditionTypeDeviceSpecValid)
+			condition := hookConditionFor(device.Status, api.ConditionTypeDeviceSpecValid)
 			Expect(condition).ToNot(BeNil())
-			Expect(condition.Status).To(Equal(domain.ConditionStatusTrue))
+			Expect(condition.Status).To(Equal(api.ConditionStatusTrue))
 			Expect(condition.Reason).To(Equal("Valid"))
 		})
 
 		It("When the agent omits service-owned hooks fields it should keep them", func() {
 			status := seededStatus(500,
 				api.Condition{
-					Type:               domain.ConditionTypeDeviceSpecValid,
-					Status:             domain.ConditionStatusTrue,
+					Type:               api.ConditionTypeDeviceSpecValid,
+					Status:             api.ConditionStatusTrue,
 					Reason:             "Valid",
 					Message:            "spec is valid",
 					LastTransitionTime: transitionTime,
 				},
 				api.Condition{
-					Type:               domain.ConditionTypeDeviceLabelsSynced,
-					Status:             domain.ConditionStatusTrue,
+					Type:               api.ConditionTypeDeviceLabelsSynced,
+					Status:             api.ConditionStatusTrue,
 					Reason:             "Synced",
 					Message:            "labels are synced",
 					LastTransitionTime: transitionTime,
@@ -523,8 +523,8 @@ var _ = Describe("Device status version contract", func() {
 			Expect(code).To(Equal(http.StatusOK), body)
 
 			device := h.stored()
-			Expect(hookConditionFor(device.Status, domain.ConditionTypeDeviceSpecValid)).ToNot(BeNil())
-			Expect(hookConditionFor(device.Status, domain.ConditionTypeDeviceLabelsSynced)).ToNot(BeNil())
+			Expect(hookConditionFor(device.Status, api.ConditionTypeDeviceSpecValid)).ToNot(BeNil())
+			Expect(hookConditionFor(device.Status, api.ConditionTypeDeviceLabelsSynced)).ToNot(BeNil())
 			Expect(device.Status.Os.Image).To(Equal("quay.io/example/os:agent-owned"))
 			Expect(device.Status.EnrollmentHooks).ToNot(BeNil())
 			Expect(device.Status.EnrollmentHooks.Snapshot).ToNot(BeNil())
@@ -567,7 +567,7 @@ var _ = Describe("Device status version contract", func() {
 				},
 			})
 			Expect(code).To(Equal(http.StatusConflict), body)
-			Expect(decodeStatus(body).Reason).To(Equal(domain.StatusReasonStaleStatusVersion))
+			Expect(decodeStatus(body).Reason).To(Equal(api.StatusReasonStaleStatusVersion))
 
 			device := h.stored()
 			Expect(device.Status.AgentStatusVersion).To(Equal(lo.ToPtr(int64(300))))
@@ -587,7 +587,7 @@ var _ = Describe("Device status version contract", func() {
 				},
 			})
 			Expect(code).To(Equal(http.StatusConflict), body)
-			Expect(decodeStatus(body).Reason).To(Equal(domain.StatusReasonStaleStatusVersion))
+			Expect(decodeStatus(body).Reason).To(Equal(api.StatusReasonStaleStatusVersion))
 
 			device := h.stored()
 			Expect(device.Status.AgentStatusVersion).To(Equal(lo.ToPtr(int64(8589934593))))
@@ -620,17 +620,17 @@ var _ = Describe("Device status version contract", func() {
 			h.seed(seededStatus(400, pendingHookCondition(transitionTime)))
 
 			code, body := h.patchStatus(api.PatchRequest{
-				{Op: "test", Path: "/status/conditions/0/type", Value: string(domain.ConditionTypeDeviceEnrollmentHooks)},
-				{Op: "replace", Path: "/status/conditions/0/status", Value: string(domain.ConditionStatusTrue)},
-				{Op: "replace", Path: "/status/conditions/0/reason", Value: domain.EnrollmentHooksReasonSucceeded},
+				{Op: "test", Path: "/status/conditions/0/type", Value: string(api.ConditionTypeDeviceEnrollmentHooks)},
+				{Op: "replace", Path: "/status/conditions/0/status", Value: string(api.ConditionStatusTrue)},
+				{Op: "replace", Path: "/status/conditions/0/reason", Value: api.EnrollmentHooksReasonSucceeded},
 				{Op: "replace", Path: "/status/conditions/0/message", Value: "hooks completed successfully"},
 			})
 			Expect(code).To(Equal(http.StatusOK), body)
 
 			device := h.stored()
 			condition := hookCondition(device.Status)
-			Expect(condition.Status).To(Equal(domain.ConditionStatusTrue))
-			Expect(condition.Reason).To(Equal(domain.EnrollmentHooksReasonSucceeded))
+			Expect(condition.Status).To(Equal(api.ConditionStatusTrue))
+			Expect(condition.Reason).To(Equal(api.EnrollmentHooksReasonSucceeded))
 			Expect(condition.LastTransitionTime).ToNot(BeTemporally("==", transitionTime))
 			Expect(device.Status.EnrollmentHooks.Outcome).ToNot(BeNil())
 			Expect(device.Status.EnrollmentHooks.Outcome.Status).To(Equal(api.EnrollmentHookOutcomeStatusSucceeded))
@@ -641,16 +641,16 @@ var _ = Describe("Device status version contract", func() {
 			h.seed(seededStatus(400, pendingHookCondition(transitionTime)))
 
 			code, body := h.patchStatus(api.PatchRequest{
-				{Op: "replace", Path: "/status/conditions/0/status", Value: string(domain.ConditionStatusFalse)},
-				{Op: "replace", Path: "/status/conditions/0/reason", Value: domain.EnrollmentHooksReasonFailed},
+				{Op: "replace", Path: "/status/conditions/0/status", Value: string(api.ConditionStatusFalse)},
+				{Op: "replace", Path: "/status/conditions/0/reason", Value: api.EnrollmentHooksReasonFailed},
 				{Op: "replace", Path: "/status/conditions/0/message", Value: "hook failed"},
 			})
 			Expect(code).To(Equal(http.StatusOK), body)
 
 			device := h.stored()
 			condition := hookCondition(device.Status)
-			Expect(condition.Status).To(Equal(domain.ConditionStatusFalse))
-			Expect(condition.Reason).To(Equal(domain.EnrollmentHooksReasonFailed))
+			Expect(condition.Status).To(Equal(api.ConditionStatusFalse))
+			Expect(condition.Reason).To(Equal(api.EnrollmentHooksReasonFailed))
 			Expect(condition.LastTransitionTime).To(BeTemporally("==", transitionTime))
 			Expect(device.Status.EnrollmentHooks.Outcome.ObservedAt).ToNot(BeZero())
 		})
@@ -659,18 +659,18 @@ var _ = Describe("Device status version contract", func() {
 			h.seed(seededStatus(400, pendingHookCondition(transitionTime)))
 
 			code, body := h.patchStatus(api.PatchRequest{
-				{Op: "replace", Path: "/status/conditions/0/reason", Value: domain.EnrollmentHooksReasonManualOverride},
+				{Op: "replace", Path: "/status/conditions/0/reason", Value: api.EnrollmentHooksReasonManualOverride},
 			})
 			Expect(code).To(Equal(http.StatusBadRequest), body)
 			Expect(body).To(ContainSubstring("EnrollmentHooks condition cannot be modified via status patch"))
 
 			device := h.stored()
-			Expect(hookCondition(device.Status).Reason).To(Equal(domain.EnrollmentHooksReasonPending))
+			Expect(hookCondition(device.Status).Reason).To(Equal(api.EnrollmentHooksReasonPending))
 		})
 	})
 })
 
-func hookConditionFor(status *api.DeviceStatus, conditionType domain.ConditionType) *api.Condition {
+func hookConditionFor(status *api.DeviceStatus, conditionType api.ConditionType) *api.Condition {
 	for index := range status.Conditions {
 		if status.Conditions[index].Type == conditionType {
 			return &status.Conditions[index]

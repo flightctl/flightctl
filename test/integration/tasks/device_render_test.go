@@ -10,11 +10,10 @@ import (
 	"time"
 
 	v1alpha1 "github.com/flightctl/flightctl/api/core/v1alpha1"
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
 	deltamodel "github.com/flightctl/flightctl/internal/delta_worker/model"
 	deltastore "github.com/flightctl/flightctl/internal/delta_worker/store/deltageneration"
-	"github.com/flightctl/flightctl/internal/domain"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/instrumentation/encryption"
 	"github.com/flightctl/flightctl/internal/kvstore"
@@ -792,8 +791,8 @@ var _ = Describe("DeviceRender", func() {
 			Expect(changes).To(HaveLen(1))
 			details, err := changes[0].Details.AsDependencyChangeDetectedDetails()
 			Expect(err).NotTo(HaveOccurred())
-			Expect(details.ResourceKey).To(Equal(domain.AgentCapabilitiesResourceKey))
-			Expect(details.Fingerprint).To(Equal(string(domain.AgentCapabilityConfigResources)))
+			Expect(details.ResourceKey).To(Equal(api.AgentCapabilitiesResourceKey))
+			Expect(details.Fingerprint).To(Equal(string(api.AgentCapabilityConfigResources)))
 			Expect(logic.RenderDevice(ctx, orgId, changes[0])).To(Succeed())
 
 			recovered, st := deviceSvc.GetDevice(ctx, orgId, deviceName)
@@ -1080,7 +1079,7 @@ var _ = Describe("DeviceRender", func() {
 			tvStatus := api.TemplateVersionStatus{
 				Config: &[]api.ConfigProviderSpec{configProvider},
 			}
-			err = testutil.CreateTestTemplateVersion(ctx, tvStore, orgId, fleetName, "1.0.0", &tvStatus)
+			err = testutil.CreateTestTemplateVersionDomain(ctx, tvStore, orgId, fleetName, "1.0.0", &tvStatus)
 			Expect(err).ToNot(HaveOccurred())
 
 			// Create a device with initial label
@@ -1232,7 +1231,7 @@ var _ = Describe("DeviceRender", func() {
 			tvStatus := api.TemplateVersionStatus{
 				Config: &[]api.ConfigProviderSpec{configProvider},
 			}
-			err = testutil.CreateTestTemplateVersion(ctx, tvStore, orgId, fleetName, "1.0.0", &tvStatus)
+			err = testutil.CreateTestTemplateVersionDomain(ctx, tvStore, orgId, fleetName, "1.0.0", &tvStatus)
 			Expect(err).ToNot(HaveOccurred())
 
 			// Create a device
@@ -1829,9 +1828,9 @@ var _ = Describe("DeviceRender", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			tvStatus := api.TemplateVersionStatus{Config: &[]api.ConfigProviderSpec{configProvider}}
-			err = testutil.CreateTestTemplateVersion(ctx, tvStore, orgId, fleetName, "v1", &tvStatus)
+			err = testutil.CreateTestTemplateVersionDomain(ctx, tvStore, orgId, fleetName, "v1", &tvStatus)
 			Expect(err).ToNot(HaveOccurred())
-			err = testutil.CreateTestTemplateVersion(ctx, tvStore, orgId, fleetName, "v1-abc12345", &tvStatus)
+			err = testutil.CreateTestTemplateVersionDomain(ctx, tvStore, orgId, fleetName, "v1-abc12345", &tvStatus)
 			Expect(err).ToNot(HaveOccurred())
 
 			testDeviceName := deviceName + "-fleet-rollout-" + uuid.New().String()[:8]
@@ -1949,7 +1948,7 @@ var _ = Describe("DeviceRender", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			tvStatus := api.TemplateVersionStatus{Config: &[]api.ConfigProviderSpec{configProvider}}
-			err = testutil.CreateTestTemplateVersion(ctx, tvStore, orgId, fleetName, "v1", &tvStatus)
+			err = testutil.CreateTestTemplateVersionDomain(ctx, tvStore, orgId, fleetName, "v1", &tvStatus)
 			Expect(err).ToNot(HaveOccurred())
 
 			testDeviceName := deviceName + "-fleet-rollout-skip-" + uuid.New().String()[:8]
@@ -2065,8 +2064,8 @@ var _ = Describe("DeviceRender", func() {
 			})
 			Expect(err).ToNot(HaveOccurred())
 			status := deviceSvc.UpdateDeviceAnnotations(ctx, orgId, holdDeviceName, map[string]string{
-				api.DeviceAnnotationTemplateVersion:           "v2",
-				domain.DeviceAnnotationFleetRolloutRenderHold: "v2",
+				api.DeviceAnnotationTemplateVersion:        "v2",
+				api.DeviceAnnotationFleetRolloutRenderHold: "v2",
 			}, nil)
 			Expect(status.Code).To(Equal(int32(http.StatusOK)))
 
@@ -2093,7 +2092,7 @@ var _ = Describe("DeviceRender", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedVersion]).To(Equal("1"))
 			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedTemplateVersion]).To(Equal("v1"))
-			Expect((*device.Metadata.Annotations)[domain.DeviceAnnotationFleetRolloutRenderHold]).To(Equal("v2"))
+			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationFleetRolloutRenderHold]).To(Equal("v2"))
 
 			// Selection for an old version or another Fleet must not release the hold.
 			staleSelection := common.GetFleetRolloutDeviceSelectedEvent(ctx, holdDeviceName, holdFleetName, "v1")
@@ -2112,7 +2111,7 @@ var _ = Describe("DeviceRender", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedVersion]).To(Equal("2"))
 			Expect((*device.Metadata.Annotations)[api.DeviceAnnotationRenderedTemplateVersion]).To(Equal("v2"))
-			Expect(lo.FromPtr(device.Metadata.Annotations)).ToNot(HaveKey(domain.DeviceAnnotationFleetRolloutRenderHold))
+			Expect(lo.FromPtr(device.Metadata.Annotations)).ToNot(HaveKey(api.DeviceAnnotationFleetRolloutRenderHold))
 			renderedDevice, err := deviceStore.GetRendered(ctx, orgId, holdDeviceName, nil, "")
 			Expect(err).ToNot(HaveOccurred())
 			Expect(renderedDevice.Spec.UpdatePolicy.UpdateSchedule.OneTimeWindows).ToNot(BeNil())

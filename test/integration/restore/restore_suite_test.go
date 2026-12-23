@@ -176,9 +176,9 @@ func GenerateDeviceNameAndCSR() (string, []byte) {
 }
 
 // CreateTestER creates a test enrollment request with a valid CSR.
-func CreateTestER() api.EnrollmentRequest {
+func CreateTestER() domain.EnrollmentRequest {
 	name, csrData := GenerateDeviceNameAndCSR()
-	return api.EnrollmentRequest{
+	return domain.EnrollmentRequest{
 		ApiVersion: "v1beta1",
 		Kind:       "EnrollmentRequest",
 		Metadata: api.ObjectMeta{
@@ -187,7 +187,7 @@ func CreateTestER() api.EnrollmentRequest {
 				"test": "integration",
 			},
 		},
-		Spec: api.EnrollmentRequestSpec{
+		Spec: domain.EnrollmentRequestSpec{
 			Csr: string(csrData),
 		},
 	}

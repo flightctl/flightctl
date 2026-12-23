@@ -12,12 +12,13 @@ import (
 	"strings"
 	"sync/atomic"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	apiv1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
 	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	"github.com/flightctl/flightctl/internal/api/server"
 	apiserver "github.com/flightctl/flightctl/internal/api_server"
 	"github.com/flightctl/flightctl/internal/api_server/versioning"
 	"github.com/flightctl/flightctl/internal/consts"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
@@ -586,7 +587,7 @@ var _ = Describe("Firmware admission at the write boundary", func() {
 		var apiServer *httptest.Server
 
 		BeforeEach(func() {
-			swagger, err := api.GetSpec()
+			swagger, err := apiv1beta1.GetSpec()
 			Expect(err).ToNot(HaveOccurred())
 			validator := oapimiddleware.OapiRequestValidatorWithOptions(swagger, &oapimiddleware.Options{
 				ErrorHandler:          apiserver.OapiErrorHandlerForVersion(versioning.V1Beta1),

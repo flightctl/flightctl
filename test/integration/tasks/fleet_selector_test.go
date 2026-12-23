@@ -5,10 +5,9 @@ import (
 	"fmt"
 	"strings"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/consts"
-	"github.com/flightctl/flightctl/internal/domain"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/service/events"
@@ -219,7 +218,7 @@ var _ = Describe("FleetSelector", func() {
 			deviceName := "hooks-complete-device"
 			labels := map[string]string{"env": "prod"}
 			testutil.CreateTestFleet(ctx, fleetStore, orgId, fleetName, &labels, nil)
-			resource := testutil.ReturnTestDevice(orgId, deviceName, nil, nil, &labels)
+			resource := testutil.ReturnTestDeviceDomain(orgId, deviceName, nil, nil, &labels)
 			resource.Spec.Config = nil
 			_, err := deviceStore.Create(ctx, orgId, &resource, nil)
 			Expect(err).NotTo(HaveOccurred())
@@ -244,7 +243,7 @@ var _ = Describe("FleetSelector", func() {
 			conditionPath := fmt.Sprintf("/status/conditions/%d", conditionIndex)
 			var succeededStatus any = api.ConditionStatusTrue
 			var succeededReason any = api.EnrollmentHooksReasonSucceeded
-			_, status = deviceSvc.PatchDeviceStatus(ctx, orgId, deviceName, domain.PatchRequest{
+			_, status = deviceSvc.PatchDeviceStatus(ctx, orgId, deviceName, api.PatchRequest{
 				{Op: "replace", Path: conditionPath + "/status", Value: &succeededStatus},
 				{Op: "replace", Path: conditionPath + "/reason", Value: &succeededReason},
 			}, false)

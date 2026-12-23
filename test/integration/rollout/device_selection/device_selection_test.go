@@ -8,9 +8,8 @@ import (
 	"testing"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
-	"github.com/flightctl/flightctl/internal/domain"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/rollout/device_selection"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
@@ -45,7 +44,7 @@ var (
 	suiteCtx      context.Context
 	redisHost     string
 	redisPort     uint
-	redisPassword domain.SecureString
+	redisPassword api.SecureString
 	redisCleanup  func()
 )
 

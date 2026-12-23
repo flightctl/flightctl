@@ -9,6 +9,7 @@ import (
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
+	"github.com/flightctl/flightctl/internal/domain"
 	authproviderstore "github.com/flightctl/flightctl/internal/store/authprovider"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
@@ -99,6 +100,10 @@ func ReturnTestDevice(orgId uuid.UUID, name string, owner *string, tv *string, l
 	return resource
 }
 
+func ReturnTestDeviceDomain(orgId uuid.UUID, name string, owner *string, tv *string, labels *map[string]string) domain.Device {
+	return convertv1beta1.NewConverter().Device().ToDomain(ReturnTestDevice(orgId, name, owner, tv, labels))
+}
+
 func CreateTestDevice(ctx context.Context, deviceStore devicestore.Store, orgId uuid.UUID, name string, owner *string, tv *string, labels *map[string]string) {
 	resource := ReturnTestDevice(orgId, name, owner, tv, labels)
 	domainResource := convertv1beta1.NewConverter().Device().ToDomain(resource)
@@ -171,6 +176,25 @@ func CreateTestTemplateVersion(ctx context.Context, tvStore templateversionstore
 	domainResource := convertv1beta1.NewConverter().TemplateVersion().ToDomain(resource)
 	_, err := tvStore.Create(ctx, orgId, &domainResource)
 
+	return err
+}
+
+func CreateTestTemplateVersionDomain(ctx context.Context, tvStore templateversionstore.Store, orgId uuid.UUID, fleet, name string, status *domain.TemplateVersionStatus) error {
+	owner := util.SetResourceOwner(domain.FleetKind, fleet)
+	resource := domain.TemplateVersion{
+		Metadata: domain.ObjectMeta{
+			Name:  &name,
+			Owner: owner,
+		},
+		Spec: domain.TemplateVersionSpec{
+			Fleet: fleet,
+		},
+		Status: &domain.TemplateVersionStatus{},
+	}
+	if status != nil {
+		resource.Status = status
+	}
+	_, err := tvStore.Create(ctx, orgId, &resource)
 	return err
 }
 

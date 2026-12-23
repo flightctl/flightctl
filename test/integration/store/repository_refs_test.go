@@ -7,8 +7,8 @@ import (
 	"slices"
 	"sync"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
@@ -239,7 +239,7 @@ var _ = Describe("Repository reference sets", func() {
 		})
 
 		It("When a mutation creates a device with references it should create both", func() {
-			device := testutil.ReturnTestDevice(orgId, "newdevice", nil, nil, nil)
+			device := testutil.ReturnTestDeviceDomain(orgId, "newdevice", nil, nil, nil)
 			_, _, created, err := devStore.Mutate(ctx, orgId, "newdevice", nil, func(m *devicestore.DeviceMutation) error {
 				m.Device = &device
 				refs := []string{"myrepository-3"}
@@ -272,7 +272,7 @@ var _ = Describe("Repository reference sets", func() {
 
 		It("When creating a device with references fails it should not create the device", func() {
 			failJoinTableWrites("device_repos")
-			device := testutil.ReturnTestDevice(orgId, "newdevice", nil, nil, nil)
+			device := testutil.ReturnTestDeviceDomain(orgId, "newdevice", nil, nil, nil)
 
 			_, _, _, err := devStore.Mutate(ctx, orgId, "newdevice", nil, func(m *devicestore.DeviceMutation) error {
 				m.Device = &device
@@ -342,7 +342,7 @@ var _ = Describe("Repository reference sets", func() {
 	Context("device creation with references in one transaction", func() {
 		createWithRefs := func(name string, refs ...string) error {
 			return devStore.WithTransaction(ctx, func(txCtx context.Context) error {
-				device := testutil.ReturnTestDevice(orgId, name, nil, nil, nil)
+				device := testutil.ReturnTestDeviceDomain(orgId, name, nil, nil, nil)
 				created, err := devStore.Create(txCtx, orgId, &device, nil)
 				if err != nil {
 					return err

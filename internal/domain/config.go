@@ -158,6 +158,10 @@ type HttpConfigResourceConsumerType = PrivateHttpConfigResourceConsumerType
 type RegistryConfigResource = PrivateRegistryConfigResource
 type RegistryConfigResourceType = PrivateRegistryConfigResourceType
 type RegistryConfigResourceScheme = PrivateRegistryConfigResourceScheme
+type RegistryConfigConsumer = v1beta1.RegistryConfigConsumer
+type RegistryConfigConsumerType = v1beta1.RegistryConfigConsumerType
+
+type Username = v1beta1.Username
 
 const (
 	HttpConfigResourceTypeHttp             = PrivateHttpConfigResourceTypeHttp
@@ -165,4 +169,6 @@ const (
 	Registry                               = PrivateRegistry
 	RegistrySchemeHTTP                     = PrivateRegistrySchemeHTTP
 	RegistrySchemeHTTPS                    = PrivateRegistrySchemeHTTPS
+
+	Container = v1beta1.Container
 )

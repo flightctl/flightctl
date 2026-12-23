@@ -6,8 +6,7 @@ import (
 	"net/http"
 	"sync/atomic"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
-	"github.com/flightctl/flightctl/internal/domain"
+	api "github.com/flightctl/flightctl/internal/domain"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	dependencyrefstore "github.com/flightctl/flightctl/internal/store/dependencyref"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
@@ -29,14 +28,14 @@ var _ = Describe("Atomic firmware rollout safeguards", func() {
 		suite = NewServiceTestSuite()
 		suite.Setup()
 		status := api.NewDeviceStatus()
-		_, err := suite.DeviceStore.Create(suite.Ctx, suite.OrgID, &api.Device{Metadata: api.ObjectMeta{Name: lo.ToPtr(deviceName), Owner: lo.ToPtr(owner), Annotations: &map[string]string{domain.DeviceAnnotationTemplateVersion: "old-version"}}, Spec: &api.DeviceSpec{Os: &api.DeviceOsSpec{Image: "os:old"}}, Status: &status}, nil)
+		_, err := suite.DeviceStore.Create(suite.Ctx, suite.OrgID, &api.Device{Metadata: api.ObjectMeta{Name: lo.ToPtr(deviceName), Owner: lo.ToPtr(owner), Annotations: &map[string]string{api.DeviceAnnotationTemplateVersion: "old-version"}}, Spec: &api.DeviceSpec{Os: &api.DeviceOsSpec{Image: "os:old"}}, Status: &status}, nil)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(dependencyrefstore.NewDependencyRefStore(suite.DB, suite.Log).ReplaceFleetScopedDeviceRefs(suite.Ctx, suite.OrgID, deviceName, refs("old", "old-ref"))).To(Succeed())
 	})
 	AfterEach(func() { suite.Teardown() })
 	write := func() api.Status {
 		replacement := refs("old", "new-ref")
-		_, status := suite.Device.ReplaceDeviceSpec(suite.Ctx, suite.OrgID, deviceName, lo.ToPtr(owner), api.DeviceSpec{Os: &api.DeviceOsSpec{Image: "os:new"}}, map[string]string{domain.DeviceAnnotationTemplateVersion: "new-version"}, nil, deviceservice.SpecUpdateOptions{FleetDependencyRefs: &replacement})
+		_, status := suite.Device.ReplaceDeviceSpec(suite.Ctx, suite.OrgID, deviceName, lo.ToPtr(owner), api.DeviceSpec{Os: &api.DeviceOsSpec{Image: "os:new"}}, map[string]string{api.DeviceAnnotationTemplateVersion: "new-version"}, nil, deviceservice.SpecUpdateOptions{FleetDependencyRefs: &replacement})
 		return status
 	}
 	storedRefs := func() []model.DependencyRef {
@@ -56,7 +55,7 @@ var _ = Describe("Atomic firmware rollout safeguards", func() {
 		current, err := suite.DeviceStore.Get(suite.Ctx, suite.OrgID, deviceName)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(current.Spec.Os.Image).To(Equal("os:old"))
-		Expect((*current.Metadata.Annotations)[domain.DeviceAnnotationTemplateVersion]).To(Equal("old-version"))
+		Expect((*current.Metadata.Annotations)[api.DeviceAnnotationTemplateVersion]).To(Equal("old-version"))
 		Expect(storedRefs()).To(HaveLen(1))
 		Expect(storedRefs()[0].ResourceKey).To(Equal("old-ref"))
 		Expect(suite.DB.Callback().Create().Remove(callback)).To(Succeed())
@@ -64,7 +63,7 @@ var _ = Describe("Atomic firmware rollout safeguards", func() {
 		current, err = suite.DeviceStore.Get(suite.Ctx, suite.OrgID, deviceName)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(current.Spec.Os.Image).To(Equal("os:new"))
-		Expect((*current.Metadata.Annotations)[domain.DeviceAnnotationTemplateVersion]).To(Equal("new-version"))
+		Expect((*current.Metadata.Annotations)[api.DeviceAnnotationTemplateVersion]).To(Equal("new-version"))
 		Expect(storedRefs()).To(HaveLen(1))
 		Expect(storedRefs()[0].ResourceKey).To(Equal("new-ref"))
 	})

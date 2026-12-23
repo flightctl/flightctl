@@ -469,7 +469,7 @@ var _ = Describe("PrepareDeltas persist", func() {
 			})
 			Expect(err).ToNot(HaveOccurred())
 			tvs := templateversionstore.NewTemplateVersionStore(db, log.WithField("pkg", "tv-store"))
-			Expect(testutil.CreateTestTemplateVersion(ctx, tvs, orgId, fleetName, tvName, &domain.TemplateVersionStatus{
+			Expect(testutil.CreateTestTemplateVersionDomain(ctx, tvs, orgId, fleetName, tvName, &domain.TemplateVersionStatus{
 				Os: &domain.DeviceOsSpec{Image: "quay.io/acme/os:v2"},
 			})).To(Succeed())
 

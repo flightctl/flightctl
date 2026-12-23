@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	grpc_v1 "github.com/flightctl/flightctl/api/grpc/v1"
 	fcmiddleware "github.com/flightctl/flightctl/internal/api_server/middleware"
 	cacfg "github.com/flightctl/flightctl/internal/config/ca"
@@ -294,7 +293,7 @@ func TestValidateEnrollmentRequest(t *testing.T) {
 			enrollmentName: "non-existent-request",
 			setupMocks: func(mockService *enrollmentrequestservice.MockService, mockStream *grpc_v1.MockEnrollment_TPMChallengeServer) {
 				mockService.EXPECT().GetEnrollmentRequest(gomock.Any(), gomock.Any(), "non-existent-request").Return(
-					nil, api.Status{Code: http.StatusNotFound, Message: "not found"},
+					nil, domain.Status{Code: http.StatusNotFound, Message: "not found"},
 				)
 				mockStream.EXPECT().Send(gomock.Any()).Return(nil)
 			},
@@ -305,7 +304,7 @@ func TestValidateEnrollmentRequest(t *testing.T) {
 			enrollmentName: "test-request",
 			setupMocks: func(mockService *enrollmentrequestservice.MockService, mockStream *grpc_v1.MockEnrollment_TPMChallengeServer) {
 				mockService.EXPECT().GetEnrollmentRequest(gomock.Any(), gomock.Any(), "test-request").Return(
-					nil, api.Status{Code: http.StatusInternalServerError, Message: "server error"},
+					nil, domain.Status{Code: http.StatusInternalServerError, Message: "server error"},
 				)
 				mockStream.EXPECT().Send(gomock.Any()).Return(status.Error(codes.Internal, "stream failed"))
 			},
@@ -441,7 +440,7 @@ func TestPerformTPMChallenge(t *testing.T) {
 					},
 				}, nil)
 				mockService.EXPECT().GetEnrollmentRequest(gomock.Any(), gomock.Any(), "").Return(
-					nil, api.Status{Code: http.StatusNotFound, Message: "not found"},
+					nil, domain.Status{Code: http.StatusNotFound, Message: "not found"},
 				)
 				mockStream.EXPECT().Send(gomock.Any()).Return(nil).AnyTimes()
 			},
@@ -453,19 +452,19 @@ func TestPerformTPMChallenge(t *testing.T) {
 				ctx := context.Background()
 				enrollmentRequestName := "test-enrollment-request"
 
-				enrollmentRequest := &api.EnrollmentRequest{
-					Metadata: api.ObjectMeta{
+				enrollmentRequest := &domain.EnrollmentRequest{
+					Metadata: domain.ObjectMeta{
 						Name: &enrollmentRequestName,
 					},
-					Spec: api.EnrollmentRequestSpec{
+					Spec: domain.EnrollmentRequestSpec{
 						Csr: tcgCSR,
 					},
-					Status: &api.EnrollmentRequestStatus{
-						Conditions: []api.Condition{
+					Status: &domain.EnrollmentRequestStatus{
+						Conditions: []domain.Condition{
 							{
-								Type:    api.ConditionTypeEnrollmentRequestTPMVerified,
-								Status:  api.ConditionStatusFalse,
-								Reason:  api.TPMChallengeRequiredReason,
+								Type:    domain.ConditionTypeEnrollmentRequestTPMVerified,
+								Status:  domain.ConditionStatusFalse,
+								Reason:  domain.TPMChallengeRequiredReason,
 								Message: "TPM challenge required for verification",
 							},
 						},
@@ -486,7 +485,7 @@ func TestPerformTPMChallenge(t *testing.T) {
 
 				// 2. Service validates enrollment request
 				mockService.EXPECT().GetEnrollmentRequest(ctx, gomock.Any(), enrollmentRequestName).Return(
-					enrollmentRequest, api.Status{Code: http.StatusOK},
+					enrollmentRequest, domain.Status{Code: http.StatusOK},
 				)
 
 				// 3. Server sends challenge to agent
@@ -512,14 +511,14 @@ func TestPerformTPMChallenge(t *testing.T) {
 
 				// 5. Server updates enrollment status to failed (due to challenge verification failure)
 				mockService.EXPECT().ReplaceEnrollmentRequestStatus(ctx, gomock.Any(), enrollmentRequestName, gomock.Any()).DoAndReturn(
-					func(ctx context.Context, orgId uuid.UUID, name string, req api.EnrollmentRequest) (*api.EnrollmentRequest, api.Status) {
+					func(ctx context.Context, orgId uuid.UUID, name string, req domain.EnrollmentRequest) (*domain.EnrollmentRequest, domain.Status) {
 						// Verify the status was updated to failed
 						require.Len(t, req.Status.Conditions, 1)
 						condition := req.Status.Conditions[0]
-						require.Equal(t, api.ConditionTypeEnrollmentRequestTPMVerified, condition.Type)
-						require.Equal(t, api.ConditionStatusFalse, condition.Status)
-						require.Equal(t, api.TPMChallengeFailedReason, condition.Reason)
-						return &req, api.Status{Code: http.StatusOK}
+						require.Equal(t, domain.ConditionTypeEnrollmentRequestTPMVerified, condition.Type)
+						require.Equal(t, domain.ConditionStatusFalse, condition.Status)
+						require.Equal(t, domain.TPMChallengeFailedReason, condition.Reason)
+						return &req, domain.Status{Code: http.StatusOK}
 					},
 				)
 

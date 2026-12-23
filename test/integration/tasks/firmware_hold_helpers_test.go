@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/service/firmware"
 	"github.com/flightctl/flightctl/internal/worker_client"
 	. "github.com/onsi/gomega"

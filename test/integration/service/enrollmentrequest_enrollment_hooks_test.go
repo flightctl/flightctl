@@ -4,9 +4,8 @@ import (
 	"context"
 	"net/http"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/consts"
-	"github.com/flightctl/flightctl/internal/domain"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/identity"
 	"github.com/flightctl/flightctl/internal/store/model"
 	. "github.com/onsi/ginkgo/v2"
@@ -83,10 +82,10 @@ var _ = Describe("EnrollmentRequest EnrollmentHooks Integration", func() {
 			Expect(dev).NotTo(BeNil())
 			Expect(dev.Status).NotTo(BeNil())
 
-			cond := domain.FindStatusCondition(dev.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
+			cond := api.FindStatusCondition(dev.Status.Conditions, api.ConditionTypeDeviceEnrollmentHooks)
 			Expect(cond).NotTo(BeNil())
-			Expect(cond.Status).To(Equal(domain.ConditionStatusFalse))
-			Expect(cond.Reason).To(Equal(domain.EnrollmentHooksReasonNotifyPending))
+			Expect(cond.Status).To(Equal(api.ConditionStatusFalse))
+			Expect(cond.Reason).To(Equal(api.EnrollmentHooksReasonNotifyPending))
 
 			By("verifying snapshot has URL and retry fields but no bearer token")
 			Expect(dev.Status.EnrollmentHooks).NotTo(BeNil())
@@ -139,14 +138,14 @@ var _ = Describe("EnrollmentRequest EnrollmentHooks Integration", func() {
 			approveER(suite, ctx, erName)
 
 			By("simulating an agent heartbeat that replaces device status")
-			agentStatus := domain.NewDeviceStatus()
+			agentStatus := api.NewDeviceStatus()
 			agentStatus.SystemInfo = api.DeviceSystemInfo{
 				OperatingSystem: "linux",
 				Architecture:    "amd64",
 				AgentVersion:    "v1.0.0",
 			}
-			agentDevice := domain.Device{
-				Metadata: domain.ObjectMeta{Name: lo.ToPtr(erName)},
+			agentDevice := api.Device{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr(erName)},
 				Status:   &agentStatus,
 			}
 			_, replaceSt := suite.Device.ReplaceDeviceStatus(ctx, suite.OrgID, erName, agentDevice, true)
@@ -156,10 +155,10 @@ var _ = Describe("EnrollmentRequest EnrollmentHooks Integration", func() {
 			dev, devSt := suite.Device.GetDevice(ctx, suite.OrgID, erName)
 			Expect(devSt.Code).To(BeEquivalentTo(http.StatusOK))
 
-			cond := domain.FindStatusCondition(dev.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
+			cond := api.FindStatusCondition(dev.Status.Conditions, api.ConditionTypeDeviceEnrollmentHooks)
 			Expect(cond).NotTo(BeNil())
-			Expect(cond.Status).To(Equal(domain.ConditionStatusFalse))
-			Expect(cond.Reason).To(Equal(domain.EnrollmentHooksReasonNotifyPending))
+			Expect(cond.Status).To(Equal(api.ConditionStatusFalse))
+			Expect(cond.Reason).To(Equal(api.EnrollmentHooksReasonNotifyPending))
 
 			Expect(dev.Status.EnrollmentHooks).NotTo(BeNil())
 			Expect(dev.Status.EnrollmentHooks.Snapshot).NotTo(BeNil())
@@ -197,10 +196,10 @@ var _ = Describe("EnrollmentRequest EnrollmentHooks Integration", func() {
 			dev, devSt := suite.Device.GetDevice(ctx, suite.OrgID, erName)
 			Expect(devSt.Code).To(BeEquivalentTo(http.StatusOK))
 
-			cond := domain.FindStatusCondition(dev.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
+			cond := api.FindStatusCondition(dev.Status.Conditions, api.ConditionTypeDeviceEnrollmentHooks)
 			Expect(cond).NotTo(BeNil())
-			Expect(cond.Status).To(Equal(domain.ConditionStatusFalse))
-			Expect(cond.Reason).To(Equal(domain.EnrollmentHooksReasonPending))
+			Expect(cond.Status).To(Equal(api.ConditionStatusFalse))
+			Expect(cond.Reason).To(Equal(api.EnrollmentHooksReasonPending))
 		})
 	})
 
@@ -217,7 +216,7 @@ var _ = Describe("EnrollmentRequest EnrollmentHooks Integration", func() {
 			dev, devSt := suite.Device.GetDevice(ctx, suite.OrgID, erName)
 			Expect(devSt.Code).To(BeEquivalentTo(http.StatusOK))
 
-			cond := domain.FindStatusCondition(dev.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
+			cond := api.FindStatusCondition(dev.Status.Conditions, api.ConditionTypeDeviceEnrollmentHooks)
 			Expect(cond).To(BeNil())
 			Expect(dev.Status.EnrollmentHooks).To(BeNil())
 		})

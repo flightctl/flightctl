@@ -31,6 +31,7 @@ For each revision, supply the full catalog, preserving unrelated approvals and p
 
 ```shell
 E2E_UPDATER_CATALOG=1 API_ENDPOINT="$E2E_API_ENDPOINT" make run-e2e-test \
+  GOFLAGS='-tags=firmware_e2e' \\
   GO_E2E_DIRS=./test/e2e/firmware_updater \
   GINKGO_PROCS=1 GINKGO_LABEL_FILTER=firmware-updater
 ```

@@ -6,8 +6,7 @@ import (
 	"reflect"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
-	"github.com/flightctl/flightctl/internal/domain"
+	api "github.com/flightctl/flightctl/internal/domain"
 	servicecommon "github.com/flightctl/flightctl/internal/service/common"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/util"
@@ -79,7 +78,7 @@ var _ = Describe("Device status PATCH immutability", func() {
 
 	createDevice := func(name string, spec *api.DeviceSpec) {
 		GinkgoHelper()
-		deviceStatus := domain.NewDeviceStatus()
+		deviceStatus := api.NewDeviceStatus()
 		deviceStatus.SystemInfo.Architecture = "amd64"
 		_, status := suite.Device.CreateDevice(suite.Ctx, suite.OrgID, api.Device{
 			ApiVersion: api.DeviceAPIVersion,
@@ -117,12 +116,12 @@ var _ = Describe("Device status PATCH immutability", func() {
 			// handed back, even though the documents are identical.
 			encoded, err := json.Marshal(stored)
 			Expect(err).ToNot(HaveOccurred())
-			roundTripped := &domain.Device{}
+			roundTripped := &api.Device{}
 			Expect(json.Unmarshal(encoded, roundTripped)).To(Succeed())
 
 			Expect(reflect.DeepEqual(stored.Spec, roundTripped.Spec)).To(BeFalse(),
 				"precondition: a byte-wise comparison must see a difference, otherwise this test proves nothing")
-			Expect(domain.DeviceSpecsAreEqual(lo.FromPtr(stored.Spec), lo.FromPtr(roundTripped.Spec))).To(BeTrue(),
+			Expect(api.DeviceSpecsAreEqual(lo.FromPtr(stored.Spec), lo.FromPtr(roundTripped.Spec))).To(BeTrue(),
 				"the semantic comparison must treat the two specs as equal")
 
 			_, status := suite.Device.PatchDeviceStatus(suite.Ctx, suite.OrgID, deviceName, systemInfoPatch("arm64"), false)
@@ -172,16 +171,16 @@ var _ = Describe("Device status PATCH immutability", func() {
 			// disconnect event for a device that just checked in.
 			events, err := suite.EventStore.List(suite.Ctx, suite.OrgID, store.ListParams{Limit: 100})
 			Expect(err).ToNot(HaveOccurred())
-			var criticalEvent, disconnectedEvent *domain.Event
+			var criticalEvent, disconnectedEvent *api.Event
 			for i := range events.Items {
 				event := &events.Items[i]
-				if event.InvolvedObject.Kind != domain.DeviceKind || event.InvolvedObject.Name != deviceName {
+				if event.InvolvedObject.Kind != api.DeviceKind || event.InvolvedObject.Name != deviceName {
 					continue
 				}
 				switch event.Reason {
-				case domain.EventReasonDeviceDiskCritical:
+				case api.EventReasonDeviceDiskCritical:
 					criticalEvent = event
-				case domain.EventReasonDeviceDisconnected:
+				case api.EventReasonDeviceDisconnected:
 					disconnectedEvent = event
 				}
 			}
@@ -276,7 +275,7 @@ var _ = Describe("Device status PATCH immutability", func() {
 
 		createPendingHookDevice := func(name string) {
 			GinkgoHelper()
-			deviceStatus := domain.NewDeviceStatus()
+			deviceStatus := api.NewDeviceStatus()
 			deviceStatus.Conditions = append(deviceStatus.Conditions, api.Condition{
 				Type:               api.ConditionTypeDeviceEnrollmentHooks,
 				Status:             api.ConditionStatusFalse,
@@ -334,7 +333,7 @@ var _ = Describe("Device status PATCH immutability", func() {
 
 			persisted, err := suite.DeviceStore.Get(suite.Ctx, suite.OrgID, deviceName)
 			Expect(err).ToNot(HaveOccurred())
-			condition := domain.FindStatusCondition(persisted.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
+			condition := api.FindStatusCondition(persisted.Status.Conditions, api.ConditionTypeDeviceEnrollmentHooks)
 			Expect(condition).ToNot(BeNil())
 			Expect(condition.Status).To(Equal(api.ConditionStatusTrue))
 			Expect(condition.Reason).To(Equal(api.EnrollmentHooksReasonSucceeded))
@@ -357,7 +356,7 @@ var _ = Describe("Device status PATCH immutability", func() {
 
 			persisted, err := suite.DeviceStore.Get(suite.Ctx, suite.OrgID, deviceName)
 			Expect(err).ToNot(HaveOccurred())
-			condition := domain.FindStatusCondition(persisted.Status.Conditions, domain.ConditionTypeDeviceEnrollmentHooks)
+			condition := api.FindStatusCondition(persisted.Status.Conditions, api.ConditionTypeDeviceEnrollmentHooks)
 			Expect(condition).ToNot(BeNil())
 			Expect(condition.Status).To(Equal(api.ConditionStatusFalse))
 			Expect(condition.Reason).To(Equal(api.EnrollmentHooksReasonFailed))
@@ -370,7 +369,7 @@ var _ = Describe("Device status PATCH immutability", func() {
 
 		It("it should reject a patch that writes reportSequence", func() {
 			deviceName := "status-patch-report-sequence"
-			deviceStatus := domain.NewDeviceStatus()
+			deviceStatus := api.NewDeviceStatus()
 			deviceStatus.Firmware = &api.FirmwareStatus{
 				BootID:     "boot-1",
 				ObservedAt: transition,

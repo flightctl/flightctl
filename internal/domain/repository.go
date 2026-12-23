@@ -40,6 +40,11 @@ const (
 	OciRepoAccessModeReadWrite = v1beta1.ReadWrite
 	OciRepoSchemeHttp          = v1beta1.Http
 	OciRepoSchemeHttps         = v1beta1.Https
+
+	Read      = v1beta1.Read
+	ReadWrite = v1beta1.ReadWrite
+	Http      = v1beta1.Http
+	Https     = v1beta1.Https
 )
 
 // ========== Repo Spec Type ==========

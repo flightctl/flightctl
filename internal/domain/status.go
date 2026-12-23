@@ -136,6 +136,13 @@ type PatchRequest = v1beta1.PatchRequest
 type PatchRequestOp = v1beta1.PatchRequestOp
 
 const (
+	Add     = v1beta1.Add
+	Remove  = v1beta1.Remove
+	Replace = v1beta1.Replace
+	Test    = v1beta1.Test
+)
+
+const (
 	PatchOpAdd     = v1beta1.Add
 	PatchOpRemove  = v1beta1.Remove
 	PatchOpReplace = v1beta1.Replace

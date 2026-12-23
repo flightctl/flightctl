@@ -5,8 +5,8 @@ import (
 	"net/http"
 
 	api "github.com/flightctl/flightctl/api/core/v1alpha1"
-	apiv1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
 	apiversioning "github.com/flightctl/flightctl/api/versioning"
+	apiv1beta1 "github.com/flightctl/flightctl/internal/domain"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"

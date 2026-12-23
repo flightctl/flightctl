@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/rendered"
 	"github.com/flightctl/flightctl/internal/service/common"
@@ -133,7 +133,7 @@ var _ = Describe("Application lifecycle overlay at render time", func() {
 		tvStatus := api.TemplateVersionStatus{
 			Applications: &[]api.ApplicationProviderSpec{containerAppTemplate("app-1")},
 		}
-		Expect(testutil.CreateTestTemplateVersion(ctx, tvStore, orgId, fleetName, "1.0.0", &tvStatus)).To(Succeed())
+		Expect(testutil.CreateTestTemplateVersionDomain(ctx, tvStore, orgId, fleetName, "1.0.0", &tvStatus)).To(Succeed())
 		testutil.CreateTestDevice(ctx, deviceStore, orgId, deviceName, lo.ToPtr("Fleet/"+fleetName), nil, nil)
 
 		event := api.Event{
@@ -237,7 +237,7 @@ var _ = Describe("Application lifecycle overlay at render time", func() {
 		tvStatus := api.TemplateVersionStatus{
 			Applications: &[]api.ApplicationProviderSpec{fleetApp},
 		}
-		Expect(testutil.CreateTestTemplateVersion(ctx, tvStore, orgId, fleetName, "1.0.0", &tvStatus)).To(Succeed())
+		Expect(testutil.CreateTestTemplateVersionDomain(ctx, tvStore, orgId, fleetName, "1.0.0", &tvStatus)).To(Succeed())
 		testutil.CreateTestDevice(ctx, deviceStore, orgId, deviceName, lo.ToPtr("Fleet/"+fleetName), nil, nil)
 
 		rolloutEvent := func(name string) api.Event {

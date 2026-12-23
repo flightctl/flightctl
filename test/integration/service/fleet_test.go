@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	api "github.com/flightctl/flightctl/internal/domain"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
