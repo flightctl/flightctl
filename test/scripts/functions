@@ -302,7 +302,7 @@ function setup_pam_admin_user() {
 
   # Set the password (always update to ensure it matches expected value)
   echo "Setting password for '${pam_user}'..."
-  if ! run_on_quadlet sudo podman exec -i flightctl-pam-issuer sh -c "echo '${pam_user}:${pam_pass}' | chpasswd"; then
+  if ! echo "${pam_user}:${pam_pass}" | run_on_quadlet sudo podman exec -i flightctl-pam-issuer chpasswd; then
     echo "Warning: failed to set password for '${pam_user}' in PAM issuer" >&2
     return 1
   fi
@@ -317,9 +317,45 @@ function setup_pam_admin_user() {
   groups=$(run_on_quadlet sudo podman exec flightctl-pam-issuer groups "${pam_user}" 2>/dev/null || echo "")
   if echo "$groups" | grep -q "flightctl-admin"; then
     echo "PAM admin user '${pam_user}' is ready (groups: ${groups})"
+  else
+    echo "Warning: User '${pam_user}' may not have flightctl-admin role" >&2
+  fi
+
+  # Provision the built-in role identities the multi-organization and RBAC
+  # parity suites use on Quadlet deployments. PAM groups map directly to
+  # flightctl roles, so group membership grants the role.
+  local role_status=0
+  setup_pam_role_user multiorg-operator flightctl-operator || role_status=1
+  setup_pam_role_user multiorg-viewer flightctl-viewer || role_status=1
+  return "${role_status}"
+}
+
+function setup_pam_role_user() {
+  local pam_user="$1"
+  local pam_group="$2"
+  # The multi-organization suite convention is password == username.
+  local pam_pass="$pam_user"
+
+  echo "Setting up PAM role user '${pam_user}' (group: ${pam_group})..."
+  run_on_quadlet sudo podman exec -i flightctl-pam-issuer groupadd "${pam_group}" 2>/dev/null || true
+  if ! run_on_quadlet sudo podman exec flightctl-pam-issuer id "${pam_user}" &>/dev/null; then
+    run_on_quadlet sudo podman exec flightctl-pam-issuer adduser "${pam_user}" 2>/dev/null || true
+  fi
+  if ! echo "${pam_user}:${pam_pass}" | run_on_quadlet sudo podman exec -i flightctl-pam-issuer chpasswd; then
+    echo "Warning: failed to set password for '${pam_user}' in PAM issuer" >&2
+    return 1
+  fi
+  # Group membership is idempotent; a missing group or user is not fatal here
+  # because the verification step below catches it.
+  run_on_quadlet sudo podman exec -i flightctl-pam-issuer usermod -aG "${pam_group}" "${pam_user}" 2>/dev/null || true
+
+  local groups
+  groups=$(run_on_quadlet sudo podman exec flightctl-pam-issuer groups "${pam_user}" 2>/dev/null || echo "")
+  if echo "${groups}" | grep -q "${pam_group}"; then
+    echo "PAM role user '${pam_user}' is ready (groups: ${groups})"
     return 0
   fi
-  echo "Warning: User '${pam_user}' may not have flightctl-admin role" >&2
+  echo "Warning: User '${pam_user}' may not have '${pam_group}' role" >&2
   return 1
 }
 
@@ -597,4 +633,110 @@ function check_registry() {
 
     echo "Error: Registry unavailable after ${timeout}s"
     return 1
+}
+
+# E2E_OCP_HTPASSWD_PROVIDER is the name of the OpenShift identity provider
+# and secret this function owns. Prepared QE clusters that already provide
+# the role identities are left untouched (the function skips when both users
+# can log in), and only this provider/secret pair is ever created or updated.
+E2E_OCP_HTPASSWD_PROVIDER="flightctl-e2e"
+
+# setup_openshift_role_users idempotently ensures the built-in operator and
+# viewer identities exist on OpenShift deployments by managing a dedicated
+# htpasswd identity provider. The multi-organization convention is
+# password == username. Org-level role bindings are created by the suites
+# themselves; this only provisions the cluster identities.
+function setup_openshift_role_users() {
+  command -v oc &>/dev/null || { echo "Skipping OpenShift role users: oc not available"; return 0; }
+  command -v htpasswd &>/dev/null || { echo "Warning: htpasswd not available; cannot provision OpenShift role users" >&2; return 1; }
+  local server
+  server=$(oc whoami --show-server 2>/dev/null) || { echo "Skipping OpenShift role users: no oc context" >&2; return 0; }
+  oc get --raw /apis/project.openshift.io/v1 >/dev/null 2>&1 || { echo "Skipping OpenShift role users: not an OpenShift cluster" >&2; return 0; }
+
+  # Probe the identities with a throwaway kubeconfig so the ambient one
+  # (and the current login the rest of the run depends on) stays intact.
+  local probe_kc
+  probe_kc=$(mktemp)
+  trap 'rm -f "${probe_kc}" "${htpasswd_file:-}"' RETURN
+
+  local user missing=false
+  for user in operator viewer; do
+    if ! KUBECONFIG="${probe_kc}" oc login -u "${user}" -p "${user}" "${server}" --insecure-skip-tls-verify &>/dev/null; then
+      missing=true
+    fi
+  done
+  if [[ "${missing}" == "false" ]]; then
+    echo "OpenShift role users operator/viewer can log in; nothing to provision"
+    return 0
+  fi
+
+  echo "Provisioning OpenShift role users operator/viewer via htpasswd provider '${E2E_OCP_HTPASSWD_PROVIDER}'..."
+  local htpasswd_file
+  htpasswd_file=$(mktemp)
+  if ! htpasswd -bB -c "${htpasswd_file}" operator operator; then
+    echo "Warning: failed to generate htpasswd entry for operator" >&2
+    return 1
+  fi
+  if ! htpasswd -bB "${htpasswd_file}" viewer viewer; then
+    echo "Warning: failed to generate htpasswd entry for viewer" >&2
+    return 1
+  fi
+  rm -f "${probe_kc}"; probe_kc=$(mktemp)
+
+  if ! oc create secret generic "${E2E_OCP_HTPASSWD_PROVIDER}" --from-file=htpasswd="${htpasswd_file}" -n openshift-config 2>/dev/null; then
+    if ! oc patch secret "${E2E_OCP_HTPASSWD_PROVIDER}" -n openshift-config \
+      -p "{\"data\":{\"htpasswd\":\"$(base64 -w0 "${htpasswd_file}")\"}}" >/dev/null; then
+      echo "Warning: could not create or update the ${E2E_OCP_HTPASSWD_PROVIDER} secret" >&2
+      return 1
+    fi
+  fi
+
+  # Append the provider to the cluster OAuth when it is not present. The
+  # JSON patch appends to an existing list; when no identity providers are
+  # configured the whole list is added.
+  local provider_json
+  provider_json=$(printf '{"name":"%s","mappingMethod":"claim","type":"HTPasswd","htpasswd":{"fileData":{"name":"%s"}}}' \
+    "${E2E_OCP_HTPASSWD_PROVIDER}" "${E2E_OCP_HTPASSWD_PROVIDER}")
+
+  # Read the OAuth configuration once. A failed read must not fall through to
+  # the merge-set branch, which would replace all existing providers.
+  local existing_providers
+  if ! existing_providers=$(oc get oauth cluster -o jsonpath='{.spec.identityProviders[*].name}' 2>&1); then
+    echo "Warning: could not read the OAuth identity providers" >&2
+    return 1
+  fi
+
+  if ! echo "${existing_providers}" | tr ' ' '\n' | grep -qx "${E2E_OCP_HTPASSWD_PROVIDER}"; then
+    if [[ -n "$(echo "${existing_providers}" | tr -d ' ')" ]]; then
+      # Existing providers present — append to the list without disturbing them.
+      if ! oc patch oauth cluster --type=json \
+        -p "[{\"op\":\"add\",\"path\":\"/spec/identityProviders/-\",\"value\":${provider_json}}]" >/dev/null; then
+        echo "Warning: could not append the ${E2E_OCP_HTPASSWD_PROVIDER} identity provider" >&2
+        return 1
+      fi
+    else
+      # No providers configured — initialize the list with only ours.
+      if ! oc patch oauth cluster --type=merge \
+        -p "{\"spec\":{\"identityProviders\":[${provider_json}]}}"; then
+        echo "Warning: could not set the ${E2E_OCP_HTPASSWD_PROVIDER} identity provider" >&2
+        return 1
+      fi
+    fi
+  fi
+
+  # The OAuth pods roll after the change; wait until the identities can log in.
+  local deadline=$((SECONDS + 180))
+  while (( SECONDS < deadline )); do
+    local ready=true
+    for user in operator viewer; do
+      KUBECONFIG="${probe_kc}" oc login -u "${user}" -p "${user}" "${server}" --insecure-skip-tls-verify &>/dev/null || ready=false
+    done
+    if [[ "${ready}" == "true" ]]; then
+      echo "OpenShift role users operator/viewer are ready"
+      return 0
+    fi
+    sleep 10
+  done
+  echo "Warning: OpenShift role users did not become ready within 180s" >&2
+  return 1
 }
