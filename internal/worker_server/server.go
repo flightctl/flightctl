@@ -298,7 +298,7 @@ func (s *Server) Run(ctx context.Context) error {
 	enqueueCtx, cancelEnqueue := context.WithCancel(ctx)
 	defer cancelEnqueue()
 	var enqueueWG sync.WaitGroup
-	enqueueWG.Add(1)
+	enqueueWG.Add(2)
 	if firmwareEnabled {
 		policyNotifier, err := rendered.NewFirmwarePolicyNotifier(s.queuesProvider)
 		if err != nil {
