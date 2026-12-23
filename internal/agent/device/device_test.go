@@ -31,6 +31,8 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/status"
 	"github.com/flightctl/flightctl/internal/agent/device/systemd"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
+	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/pkg/executer"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/poll"
@@ -1840,39 +1842,44 @@ func setupOSRollbackHookFailure(
 func TestSyncDeviceSpecHoldsFirmwareBeforeUpdate(t *testing.T) {
 	for _, tc := range []struct {
 		name             string
-		prepare          func(*v1beta1.Device, *v1beta1.Device)
+		prepare          func(*domain.Device, *domain.Device)
 		readinessMissing bool
-		localStatus      *v1beta1.DeviceStatus
+		localStatus      *domain.DeviceStatus
 	}{
-		{name: "When desired firmware is present it should hold the update", prepare: func(_, desired *v1beta1.Device) {
-			desired.Spec.Firmware = &v1beta1.FirmwareSpec{}
+		{name: "When desired firmware is present it should hold the update", prepare: func(_, desired *domain.Device) {
+			desired.Spec.Firmware = &domain.FirmwareSpec{}
 		}},
-		{name: "When a target removes managed firmware it should hold the update", prepare: func(current, _ *v1beta1.Device) {
-			current.Spec.Firmware = &v1beta1.FirmwareSpec{}
+		{name: "When a target removes managed firmware it should hold the update", prepare: func(current, _ *domain.Device) {
+			current.Spec.Firmware = &domain.FirmwareSpec{}
 		}},
-		{name: "When an attempt remains outstanding it should hold the update", prepare: func(current, _ *v1beta1.Device) {
-			current.Status = &v1beta1.DeviceStatus{Firmware: &v1beta1.FirmwareStatus{
-				Attempt: &v1beta1.FirmwareAttemptStatus{Phase: v1beta1.FirmwareAttemptPhaseAwaitingReboot},
+		{name: "When an attempt remains outstanding it should hold the update", prepare: func(current, _ *domain.Device) {
+			current.Status = &domain.DeviceStatus{Firmware: &domain.FirmwareStatus{
+				Attempt: &domain.FirmwareAttemptStatus{Phase: domain.FirmwareAttemptPhaseAwaitingReboot},
 			}}
 		}},
-		{name: "When only local status has an outstanding attempt it should hold the update", localStatus: &v1beta1.DeviceStatus{
-			Firmware: &v1beta1.FirmwareStatus{Attempt: &v1beta1.FirmwareAttemptStatus{Phase: v1beta1.FirmwareAttemptPhaseStaging}},
+		{name: "When only local status has an outstanding attempt it should hold the update", localStatus: &domain.DeviceStatus{
+			Firmware: &domain.FirmwareStatus{Attempt: &domain.FirmwareAttemptStatus{Phase: domain.FirmwareAttemptPhaseStaging}},
 		}},
-		{name: "When the readiness manager is unavailable it should still hold firmware", readinessMissing: true, prepare: func(_, desired *v1beta1.Device) {
-			desired.Spec.Firmware = &v1beta1.FirmwareSpec{}
+		{name: "When the readiness manager is unavailable it should still hold firmware", readinessMissing: true, prepare: func(_, desired *domain.Device) {
+			desired.Spec.Firmware = &domain.FirmwareSpec{}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctrl := gomock.NewController(t)
-			specManager := spec.NewMockManager(ctrl)
-			statusManager := status.NewMockManager(ctrl)
 			current, desired := newVersionedDevice("1"), newVersionedDevice("2")
+			privateCurrent := convertv1beta1.NewDeviceConverter().ToDomain(*current)
+			privateDesired := convertv1beta1.NewDeviceConverter().ToDomain(*desired)
 			if tc.prepare != nil {
-				tc.prepare(current, desired)
+				tc.prepare(&privateCurrent, &privateDesired)
 			}
-			if tc.localStatus != nil {
-				statusManager.EXPECT().Get(gomock.Any()).Return(tc.localStatus)
+			specManager := &fakePrivateSpecManager{
+				MockManager: spec.NewMockManager(ctrl),
+				devices: map[spec.Type]*domain.Device{
+					spec.Current: &privateCurrent,
+					spec.Desired: &privateDesired,
+				},
 			}
+			statusManager := &fakePrivateStatusManager{MockManager: status.NewMockManager(ctrl), status: tc.localStatus}
 			specManager.EXPECT().GetDesired(gomock.Any()).Return(desired, false, nil)
 			specManager.EXPECT().Read(spec.Current).Return(current, nil)
 			statusManager.EXPECT().UpdateCondition(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, c v1beta1.Condition) error {

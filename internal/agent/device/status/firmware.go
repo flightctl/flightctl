@@ -1,14 +1,14 @@
 package status
 
 import (
-	"github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/domain"
 )
 
 // retainStoredFirmwareAttempt carries an outstanding attempt and its component
 // observations into the next regular status sync after the server rejects a
 // report that omitted them. The fresh report supplies the current boot and
 // support observation; an absent support field still clears eligibility.
-func (m *StatusManager) retainStoredFirmwareAttempt(report, stored *v1beta1.FirmwareStatus) {
+func (m *StatusManager) retainStoredFirmwareAttempt(report, stored *domain.FirmwareStatus) {
 	if m.versionState == nil || stored == nil {
 		return
 	}
@@ -16,12 +16,12 @@ func (m *StatusManager) retainStoredFirmwareAttempt(report, stored *v1beta1.Firm
 		return
 	}
 	switch stored.Attempt.Phase {
-	case v1beta1.FirmwareAttemptPhaseSucceeded, v1beta1.FirmwareAttemptPhaseFailed, v1beta1.FirmwareAttemptPhaseCanceled:
+	case domain.FirmwareAttemptPhaseSucceeded, domain.FirmwareAttemptPhaseFailed, domain.FirmwareAttemptPhaseCanceled:
 		return
 	}
 	components := stored.Components
 	if components == nil {
-		components = []v1beta1.FirmwareComponentStatus{}
+		components = []domain.FirmwareComponentStatus{}
 	}
 	merged := *report
 	if report.Support == nil {

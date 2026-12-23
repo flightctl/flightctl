@@ -18,6 +18,7 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/spec"
 	"github.com/flightctl/flightctl/internal/agent/device/status"
 	generatedclient "github.com/flightctl/flightctl/internal/api/client/agent"
+	"github.com/flightctl/flightctl/internal/domain"
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/pkg/log"
@@ -71,18 +72,18 @@ func TestAgentAcceptsPolicyWithInvalidDesiredState(t *testing.T) {
 }
 
 func TestAgentStartsPolicyDeliveryForFirmwareWork(t *testing.T) {
-	target := &api.Device{Spec: &api.DeviceSpec{Firmware: &api.FirmwareSpec{}}}
-	attempt := &api.Device{Status: &api.DeviceStatus{Firmware: &api.FirmwareStatus{Attempt: &api.FirmwareAttemptStatus{}}}}
+	target := &domain.Device{Spec: &domain.DeviceSpec{Firmware: &domain.FirmwareSpec{}}}
+	attempt := &domain.Device{Status: &domain.DeviceStatus{Firmware: &domain.FirmwareStatus{Attempt: &domain.FirmwareAttemptStatus{}}}}
 	for _, tc := range []struct {
 		name     string
 		kind     spec.Type
-		retained *api.Device
+		retained *domain.Device
 		readErr  error
-		incoming *api.Device
+		incoming *domain.Device
 		active   bool
 	}{
 		{name: "no firmware work"},
-		{name: "support reporting only", incoming: &api.Device{Status: &api.DeviceStatus{Firmware: &api.FirmwareStatus{}}}},
+		{name: "support reporting only", incoming: &domain.Device{Status: &domain.DeviceStatus{Firmware: &domain.FirmwareStatus{}}}},
 		{name: "current firmware", kind: spec.Current, retained: target, active: true},
 		{name: "desired firmware", kind: spec.Desired, retained: target, active: true},
 		{name: "rollback firmware", kind: spec.Rollback, retained: target, active: true},
@@ -105,23 +106,27 @@ func TestAgentStartsPolicyDeliveryForFirmwareWork(t *testing.T) {
 			done := make(chan struct{})
 			go func() { m.Run(ctx); close(done) }()
 			defer func() { cancel(); <-done }()
-			specs := spec.NewMockManager(ctrl)
+			specs := &fakePrivateSpecManager{
+				MockManager: spec.NewMockManager(ctrl),
+				devices:     make(map[spec.Type]*domain.Device),
+				errs:        make(map[spec.Type]error),
+			}
 			for _, kind := range []spec.Type{spec.Current, spec.Desired, spec.Rollback} {
 				if kind == tc.kind {
-					specs.EXPECT().Read(kind).Return(tc.retained, tc.readErr)
+					specs.devices[kind] = tc.retained
+					specs.errs[kind] = tc.readErr
 				} else {
-					specs.EXPECT().Read(kind).Return(nil, fmt.Errorf("read target: %w", os.ErrNotExist))
+					specs.errs[kind] = fmt.Errorf("read target: %w", os.ErrNotExist)
 				}
 			}
 			// The desired-state policy queue remains blocked throughout the test.
 			specs.EXPECT().GetDesired(gomock.Any()).Return(nil, true, nil).AnyTimes()
-			updates := spec.NewMockWatcher(ctrl)
+			updates := &fakePrivateWatcher{}
 			if tc.incoming != nil {
-				updates.EXPECT().TryPop().Return(tc.incoming, true, nil)
+				updates.devices = append(updates.devices, tc.incoming)
 			}
-			updates.EXPECT().TryPop().Return(nil, false, nil).AnyTimes()
 			agent := &Agent{specManager: specs, log: log.NewPrefixLogger("activation")}
-			WithFirmwarePolicyReceiver(m, updates)(agent)
+			WithFirmwarePolicyPrivateUpdates(m, updates)(agent)
 			agent.syncDeviceSpec(ctx)
 			if tc.active {
 				require.Eventually(t, func() bool { return calls.Load() > 0 }, time.Second, time.Millisecond)

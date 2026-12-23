@@ -5,8 +5,8 @@ import (
 	"slices"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
+	"github.com/flightctl/flightctl/internal/domain"
 )
 
 type qualificationIdentity struct {
@@ -44,14 +44,14 @@ type qualificationProfile struct {
 	allowDMIFallback           bool
 	host                       systeminfo.FirmwareHostInfo
 	identity                   qualificationIdentity
-	updater                    api.FirmwareSupportedUpdater
+	updater                    domain.FirmwareSupportedUpdater
 	budgets                    qualificationBudgets
 }
 
 type qualificationEvidence struct {
 	bootID   string
 	identity qualificationIdentity
-	updaters []api.FirmwareSupportedUpdater
+	updaters []domain.FirmwareSupportedUpdater
 }
 
 func (p qualificationProfile) matchesBoard(h systeminfo.FirmwareHostInfo) bool {
@@ -68,7 +68,7 @@ func (p qualificationProfile) qualified(h systeminfo.FirmwareHostInfo, evidence 
 		p.budgets.valid() && p.identity.complete() && p.identity == evidence.identity
 }
 
-func (p qualificationProfile) approvedUpdater(evidence qualificationEvidence) (api.FirmwareSupportedUpdater, bool) {
+func (p qualificationProfile) approvedUpdater(evidence qualificationEvidence) (domain.FirmwareSupportedUpdater, bool) {
 	for _, updater := range evidence.updaters {
 		if updater.Name != "" && updater.Version != "" && updater.BuildDigest != "" &&
 			updater.SchemaDigest != "" && updater.Protocol == 1 &&
@@ -78,5 +78,5 @@ func (p qualificationProfile) approvedUpdater(evidence qualificationEvidence) (a
 			return updater, true
 		}
 	}
-	return api.FirmwareSupportedUpdater{}, false
+	return domain.FirmwareSupportedUpdater{}, false
 }

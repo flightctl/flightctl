@@ -20,6 +20,7 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/identity"
 	baseclient "github.com/flightctl/flightctl/internal/client"
 	"github.com/flightctl/flightctl/internal/config"
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/pkg/executer"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/test/util"
@@ -961,7 +962,7 @@ func TestFlushEnrollmentHookOutcome(t *testing.T) {
 	hookConflict := func(condStatus v1beta1.ConditionStatus, reason string) error {
 		return &client.StatusWriteError{
 			Err: client.ErrEnrollmentHookTransitionConflict,
-			Details: &v1beta1.StatusDetails{EnrollmentHooksCondition: &v1beta1.Condition{
+			Details: &domain.StatusDetails{EnrollmentHooksCondition: &v1beta1.Condition{
 				Type:   v1beta1.ConditionTypeDeviceEnrollmentHooks,
 				Status: condStatus,
 				Reason: reason,
@@ -1070,7 +1071,7 @@ func TestFlushEnrollmentHookOutcome(t *testing.T) {
 
 		mockStatusManager.EXPECT().Update(gomock.Any()).Return(nil, &client.StatusWriteError{
 			Err:     client.ErrEnrollmentHookTransitionConflict,
-			Details: &v1beta1.StatusDetails{},
+			Details: &domain.StatusDetails{},
 		})
 
 		err := b.flushEnrollmentHookOutcome(context.Background())

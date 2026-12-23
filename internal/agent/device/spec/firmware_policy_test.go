@@ -57,7 +57,8 @@ func TestPublisherStartsFirmwarePolicyWithoutNewRender(t *testing.T) {
 	management := client.NewManagement(httpClient, nil)
 	dataDir := t.TempDir()
 	rw := fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter())
-	receiver, err := firmwarepolicy.New(v.deviceName, dataDir, rw, management, log.NewPrefixLogger(""))
+	receiverManagement := client.NewMockManagement(v.ctrl)
+	receiver, err := firmwarepolicy.New(v.deviceName, dataDir, rw, receiverManagement, log.NewPrefixLogger(""))
 	require.NoError(t, err)
 	v.notifier.SetClient(management)
 	v.notifier.SetFirmwarePolicyReceiver(receiver)
@@ -85,7 +86,8 @@ func TestPublisherStartsFirmwarePolicyWithoutNewRender(t *testing.T) {
 
 	view, err := policy.New(1, nil, nil)
 	require.NoError(t, err)
-	svc.EXPECT().GetFirmwarePolicy(gomock.Any(), org, v.deviceName, int64(0), "").Return(&view, domain.StatusOK())
+	receiverManagement.EXPECT().GetFirmwarePolicy(gomock.Any(), v.deviceName, policy.Receipt{}).Return(&view, http.StatusOK, nil)
+	receiverManagement.EXPECT().AcknowledgeFirmwarePolicy(gomock.Any(), v.deviceName, gomock.Any()).Return(http.StatusNoContent, nil).AnyTimes()
 	require.NoError(t, v.notifier.pollAndPublish(ctx))
 	require.True(t, receiver.PolicyRequired())
 	// Once activated, the publisher stops checking stored intent on spec polls.

@@ -13,6 +13,8 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/config"
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
+	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/mohae/deepcopy"
 )
@@ -27,6 +29,7 @@ const (
 var ErrFirmwareReportUnavailable = errors.New("firmware report unavailable")
 
 var _ Manager = (*StatusManager)(nil)
+var _ PrivateManager = (*StatusManager)(nil)
 
 // NewManager creates a new device status manager.
 func NewManager(
@@ -34,10 +37,10 @@ func NewManager(
 	log *log.PrefixLogger,
 	opts ...ManagerOption,
 ) *StatusManager {
-	status := v1beta1.NewDeviceStatus()
+	status := domain.NewDeviceStatus()
 	mgr := &StatusManager{
 		deviceName: deviceName,
-		device: &v1beta1.Device{
+		device: &domain.Device{
 			ApiVersion: v1beta1.DeviceAPIVersion,
 			Kind:       v1beta1.DeviceKind,
 			Metadata: v1beta1.ObjectMeta{
@@ -74,12 +77,15 @@ type StatusManager struct {
 	deviceName           string
 	managementClient     client.Management
 	exporters            []Exporter
+	firmwareExporters    []FirmwareExporter
 	criticalExporters    []Exporter
 	criticalCh           chan struct{}
-	device               *v1beta1.Device
-	lastStatus           *v1beta1.DeviceStatus
-	acknowledgedFirmware *v1beta1.FirmwareStatus
+	device               *domain.Device
+	lastStatus           *domain.DeviceStatus
+	acknowledgedFirmware *domain.FirmwareStatus
 	omitFirmware         bool
+	firmwareEnabled      bool
+	privateWrite         bool
 	versionState         *VersionState
 	observeStatusVersion func(int64)
 
@@ -185,13 +191,13 @@ func (m *StatusManager) WipeStatusVersion() error {
 
 // AcknowledgedFirmwareReport returns the last successfully published firmware
 // report. Callers must still verify that its boot and qualification are current.
-func (m *StatusManager) AcknowledgedFirmwareReport() *v1beta1.FirmwareStatus {
+func (m *StatusManager) AcknowledgedFirmwareReport() *domain.FirmwareStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.acknowledgedFirmware == nil {
 		return nil
 	}
-	report, _ := deepcopy.Copy(m.acknowledgedFirmware).(*v1beta1.FirmwareStatus)
+	report, _ := deepcopy.Copy(m.acknowledgedFirmware).(*domain.FirmwareStatus)
 	return report
 }
 
@@ -200,8 +206,16 @@ func (m *StatusManager) Get(ctx context.Context) *v1beta1.DeviceStatus {
 	defer m.mu.Unlock()
 
 	// ensure status is immutable
-	statusCopy := *m.device.Status
-	return &statusCopy
+	return convertv1beta1.DeviceStatusFromDomain(m.device.Status)
+}
+
+// GetPrivate returns a copy of the private status, including firmware.
+func (m *StatusManager) GetPrivate(_ context.Context) *domain.DeviceStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	statusCopy, _ := deepcopy.Copy(m.device.Status).(*domain.DeviceStatus)
+	return statusCopy
 }
 
 // reset assumes the lock is held
@@ -213,6 +227,15 @@ func (m *StatusManager) RegisterStatusExporter(exporter Exporter) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.exporters = append(m.exporters, exporter)
+}
+
+// RegisterFirmwareExporter registers a private firmware exporter and enables
+// private status writes for the lifetime of the manager.
+func (m *StatusManager) RegisterFirmwareExporter(exporter FirmwareExporter) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.firmwareExporters = append(m.firmwareExporters, exporter)
+	m.firmwareEnabled = true
 }
 
 func (m *StatusManager) RegisterCriticalExporter(exporter Exporter) {
@@ -234,7 +257,25 @@ func (m *StatusManager) collect(ctx context.Context, opts ...CollectorOpt) error
 	m.omitFirmware = false
 
 	errs := []error{}
+	publicStatus := convertv1beta1.DeviceStatusFromDomain(m.device.Status)
 	for _, export := range m.exporters {
+		if err := export.Status(ctx, publicStatus, opts...); err != nil {
+			if errors.Is(err, ErrFirmwareReportUnavailable) {
+				m.omitFirmware = true
+				m.log.Warn(err)
+				continue
+			}
+			if errors.Is(err, context.Canceled) {
+				return nil
+			}
+			errs = append(errs, err)
+		}
+	}
+	firmware := m.device.Status.Firmware
+	m.device.Status = convertv1beta1.DeviceStatusToDomain(publicStatus)
+	m.device.Status.Firmware = firmware
+
+	for _, export := range m.firmwareExporters {
 		if err := export.Status(ctx, m.device.Status, opts...); err != nil {
 			if errors.Is(err, ErrFirmwareReportUnavailable) {
 				m.omitFirmware = true
@@ -294,7 +335,7 @@ func (m *StatusManager) update(ctx context.Context) error {
 	attempts := 0
 	device, version, err := m.pushStatus(ctx, device, &attempts)
 	if device.Status.Firmware != nil && errors.Is(err, client.ErrFirmwareAttemptMissing) && attempts < maxStatusPushAttempts {
-		var stored *v1beta1.FirmwareStatus
+		var stored *domain.FirmwareStatus
 		var writeErr *client.StatusWriteError
 		if errors.As(err, &writeErr) && writeErr.Details != nil {
 			stored = writeErr.Details.Firmware
@@ -316,7 +357,7 @@ func (m *StatusManager) update(ctx context.Context) error {
 	return m.recordStatusWrite(device, version)
 }
 
-func enrollmentHookOutcome(status *v1beta1.DeviceStatus) *v1beta1.EnrollmentHookOutcome {
+func enrollmentHookOutcome(status *domain.DeviceStatus) *v1beta1.EnrollmentHookOutcome {
 	if status == nil || status.EnrollmentHooks == nil {
 		return nil
 	}
@@ -324,8 +365,8 @@ func enrollmentHookOutcome(status *v1beta1.DeviceStatus) *v1beta1.EnrollmentHook
 }
 
 // recordStatusWrite updates the local acknowledgement state after a successful write.
-func (m *StatusManager) recordStatusWrite(device v1beta1.Device, version int64) error {
-	st, ok := deepcopy.Copy(device.Status).(*v1beta1.DeviceStatus)
+func (m *StatusManager) recordStatusWrite(device domain.Device, version int64) error {
+	st, ok := deepcopy.Copy(device.Status).(*domain.DeviceStatus)
 	if !ok {
 		m.log.Warn("Failed to deep copy device status")
 		return deviceerrors.ErrFailedToPushStatus
@@ -349,13 +390,22 @@ func clearEnrollmentHookOutcome(status *v1beta1.DeviceStatus) {
 	status.EnrollmentHooks = &hooks
 }
 
+func clearPrivateEnrollmentHookOutcome(status *domain.DeviceStatus) {
+	if status == nil || status.EnrollmentHooks == nil || status.EnrollmentHooks.Outcome == nil {
+		return
+	}
+	hooks := *status.EnrollmentHooks
+	hooks.Outcome = nil
+	status.EnrollmentHooks = &hooks
+}
+
 // pushStatus sends one full status write with the next agent status version.
 // A stale-version conflict reserves above the version returned by the server
 // and retries, bounded by maxStatusPushAttempts for the whole sync.
-func (m *StatusManager) pushStatus(ctx context.Context, device v1beta1.Device, attempts *int) (v1beta1.Device, int64, error) {
+func (m *StatusManager) pushStatus(ctx context.Context, device domain.Device, attempts *int) (domain.Device, int64, error) {
 	if m.versionState == nil {
 		(*attempts)++
-		return device, 0, m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
+		return device, 0, m.writeStatus(ctx, device)
 	}
 	for {
 		version, err := m.versionState.Next()
@@ -368,7 +418,7 @@ func (m *StatusManager) pushStatus(ctx context.Context, device v1beta1.Device, a
 		device.Status = &status
 
 		(*attempts)++
-		err = m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, device)
+		err = m.writeStatus(ctx, device)
 		if err == nil {
 			if m.observeStatusVersion != nil {
 				m.observeStatusVersion(version)
@@ -388,6 +438,21 @@ func (m *StatusManager) pushStatus(ctx context.Context, device v1beta1.Device, a
 			m.versionState.ForceReserve()
 		}
 	}
+}
+
+func (m *StatusManager) writeStatus(ctx context.Context, device domain.Device) error {
+	private, ok := m.managementClient.(client.FirmwareManagement)
+	if m.privateWrite || m.firmwareEnabled {
+		if !ok {
+			return fmt.Errorf("private firmware status transport is unavailable")
+		}
+		return private.UpdateDeviceStatusPrivate(ctx, m.deviceName, device)
+	}
+	public := convertv1beta1.NewDeviceConverter().FromDomain(&device)
+	if public == nil {
+		return fmt.Errorf("converting device status to public model")
+	}
+	return m.managementClient.UpdateDeviceStatus(ctx, m.deviceName, *public)
 }
 
 // RecordEnrollmentHookOutcome stores an agent-owned enrollment hook outcome
@@ -415,7 +480,7 @@ func (m *StatusManager) RecordEnrollmentHookOutcome(outcome v1beta1.EnrollmentHo
 func (m *StatusManager) ClearEnrollmentHookOutcome() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	clearEnrollmentHookOutcome(m.device.Status)
+	clearPrivateEnrollmentHookOutcome(m.device.Status)
 }
 
 func (m *StatusManager) Sync(ctx context.Context) error {
@@ -447,7 +512,7 @@ func (m *StatusManager) UpdateCondition(ctx context.Context, condition v1beta1.C
 	}
 
 	changed := v1beta1.SetStatusCondition(&m.device.Status.Conditions, condition)
-	changed = clearUpdateContext(m.device.Status, condition) || changed
+	changed = clearPrivateUpdateContext(m.device.Status, condition) || changed
 	if !changed {
 		return nil
 	}
@@ -471,12 +536,12 @@ func (m *StatusManager) UpdateCritical(ctx context.Context) error {
 		return fmt.Errorf("management client not set")
 	}
 
-	before, ok := deepcopy.Copy(m.device.Status).(*v1beta1.DeviceStatus)
+	before, ok := deepcopy.Copy(convertv1beta1.DeviceStatusFromDomain(m.device.Status)).(*v1beta1.DeviceStatus)
 	if !ok {
 		m.mu.Unlock()
 		return fmt.Errorf("failed to deep copy device status for patch")
 	}
-	after, ok := deepcopy.Copy(m.device.Status).(*v1beta1.DeviceStatus)
+	after, ok := deepcopy.Copy(convertv1beta1.DeviceStatusFromDomain(m.device.Status)).(*v1beta1.DeviceStatus)
 	if !ok {
 		m.mu.Unlock()
 		return fmt.Errorf("failed to deep copy device status for patch")
@@ -499,15 +564,16 @@ func (m *StatusManager) UpdateCritical(ctx context.Context) error {
 	// firing was pushed looks like no change, because the collect still
 	// holds the pre-alert state. Before anything was pushed there is no
 	// server state to diff against, so fall back to the collected status.
-	baseline := m.lastStatus
+	baselinePrivate := m.lastStatus
 	var acknowledgedOutcome *v1beta1.EnrollmentHookOutcome
-	if baseline != nil {
-		acknowledgedOutcome, _ = deepcopy.Copy(enrollmentHookOutcome(baseline)).(*v1beta1.EnrollmentHookOutcome)
+	if baselinePrivate != nil {
+		acknowledgedOutcome, _ = deepcopy.Copy(enrollmentHookOutcome(baselinePrivate)).(*v1beta1.EnrollmentHookOutcome)
 	}
 	if m.omitFirmware {
 		after.Firmware = nil
 	}
 	m.mu.Unlock()
+	baseline := convertv1beta1.DeviceStatusFromDomain(baselinePrivate)
 	if baseline == nil {
 		baseline = before
 	} else {
@@ -544,7 +610,9 @@ func (m *StatusManager) UpdateCritical(ctx context.Context) error {
 		hooks.Outcome = acknowledgedOutcome
 		after.EnrollmentHooks = hooks
 	}
-	m.lastStatus = after
+	firmware := m.device.Status.Firmware
+	m.lastStatus = convertv1beta1.DeviceStatusToDomain(after)
+	m.lastStatus.Firmware = firmware
 	m.mu.Unlock()
 	return nil
 }
@@ -607,11 +675,15 @@ func (m *StatusManager) Update(ctx context.Context, updateFuncs ...UpdateStatusF
 		return nil, err
 	}
 
+	publicStatus := convertv1beta1.DeviceStatusFromDomain(m.device.Status)
 	for _, update := range updateFuncs {
-		if err := update(m.device.Status); err != nil {
+		if err := update(publicStatus); err != nil {
 			return nil, err
 		}
 	}
+	firmware := m.device.Status.Firmware
+	m.device.Status = convertv1beta1.DeviceStatusToDomain(publicStatus)
+	m.device.Status.Firmware = firmware
 
 	// TODO: handle retries
 
@@ -619,7 +691,38 @@ func (m *StatusManager) Update(ctx context.Context, updateFuncs ...UpdateStatusF
 		return nil, err
 	}
 
-	return m.device.Status, nil
+	return convertv1beta1.DeviceStatusFromDomain(m.device.Status), nil
+}
+
+// UpdatePrivate applies private update functions and writes firmware status
+// through the private transport.
+func (m *StatusManager) UpdatePrivate(ctx context.Context, updateFuncs ...PrivateUpdateStatusFn) (*domain.DeviceStatus, error) {
+	if m.managementClient == nil {
+		return nil, fmt.Errorf("management client not set")
+	}
+	if _, ok := m.managementClient.(client.FirmwareManagement); !ok {
+		return nil, fmt.Errorf("private firmware status transport is unavailable")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.collect(ctx); err != nil {
+		return nil, err
+	}
+	for _, update := range updateFuncs {
+		if err := update(m.device.Status); err != nil {
+			return nil, err
+		}
+	}
+
+	m.privateWrite = true
+	defer func() { m.privateWrite = false }()
+	if err := m.update(ctx); err != nil {
+		return nil, err
+	}
+	status, _ := deepcopy.Copy(m.device.Status).(*domain.DeviceStatus)
+	return status, nil
 }
 
 func SetDeviceSummary(summaryStatus v1beta1.DeviceSummaryStatus) UpdateStatusFn {
@@ -646,6 +749,17 @@ func SetCondition(condition v1beta1.Condition) UpdateStatusFn {
 }
 
 func clearUpdateContext(deviceStatus *v1beta1.DeviceStatus, condition v1beta1.Condition) bool {
+	if condition.Type != v1beta1.ConditionTypeDeviceUpdating || deviceStatus.UpdateContext == nil {
+		return false
+	}
+	if condition.Status != v1beta1.ConditionStatusTrue && condition.Reason != string(v1beta1.UpdateStateUpdated) {
+		return false
+	}
+	deviceStatus.UpdateContext = nil
+	return true
+}
+
+func clearPrivateUpdateContext(deviceStatus *domain.DeviceStatus, condition v1beta1.Condition) bool {
 	if condition.Type != v1beta1.ConditionTypeDeviceUpdating || deviceStatus.UpdateContext == nil {
 		return false
 	}

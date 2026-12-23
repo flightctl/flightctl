@@ -302,3 +302,11 @@ func ParseReceipt(data []byte) (Receipt, error) {
 	}
 	return receipt, receipt.Validate()
 }
+
+const (
+	// CheckPolicyHeader requests a firmware policy polling signal on a
+	// rendered-device response.
+	CheckPolicyHeader = "Flightctl-Check-Firmware-Policy"
+	// PolicyRequiredHeader reports that a newer firmware policy is available.
+	PolicyRequiredHeader = "Flightctl-Firmware-Policy-Required"
+)

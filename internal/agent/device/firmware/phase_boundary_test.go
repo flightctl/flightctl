@@ -18,10 +18,10 @@ import (
 	"testing"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	receiver "github.com/flightctl/flightctl/internal/agent/device/firmwarepolicy"
+	"github.com/flightctl/flightctl/internal/domain"
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/pkg/executer"
 	"github.com/flightctl/flightctl/pkg/log"
@@ -463,7 +463,7 @@ func TestOrinSelectionNativePrepare(t *testing.T) {
 	gate := newPhaseBoundaryApproval(t, dir, rw, binding)
 	runner := phaseRunner{approval: gate, retention: retention, executor: &executer.LinuxPhaseExecutor{},
 		launcherPath: stagePhaseLauncher(t), selfContainedCheckpoints: true}
-	spec := api.FirmwareSpec{Updater: api.FirmwareUpdaterSpec{Name: release.Name, Version: release.Version, Config: fixture.Config}}
+	spec := domain.FirmwareSpec{Updater: domain.FirmwareUpdaterSpec{Name: release.Name, Version: release.Version, Config: fixture.Config}}
 	config, err := json.Marshal(fixture.Config)
 	require.NoError(t, err)
 	grant, err := json.Marshal(descriptor.Access.Prepare)
@@ -552,7 +552,7 @@ func TestOrinSelectionNativePrepare(t *testing.T) {
 
 }
 
-func assertOrinSelectionAlternatives(t *testing.T, runner *phaseRunner, retention *Retention, call phaseInvocation, spec api.FirmwareSpec, probe nativeFixtureProbe) {
+func assertOrinSelectionAlternatives(t *testing.T, runner *phaseRunner, retention *Retention, call phaseInvocation, spec domain.FirmwareSpec, probe nativeFixtureProbe) {
 	t.Helper()
 	digest := "sha256:" + strings.Repeat("c", 64)
 	config := maps.Clone(spec.Updater.Config)
@@ -613,7 +613,7 @@ func assertOrinSelectionAlternatives(t *testing.T, runner *phaseRunner, retentio
 	}
 }
 
-func withOrinFixtureIntent(t *testing.T, spec api.FirmwareSpec, call *phaseInvocation, edit func(*nvidia.SelectionIntent)) api.FirmwareSpec {
+func withOrinFixtureIntent(t *testing.T, spec domain.FirmwareSpec, call *phaseInvocation, edit func(*nvidia.SelectionIntent)) domain.FirmwareSpec {
 	t.Helper()
 	encoded, err := json.Marshal(spec.Updater.Config["intent"])
 	require.NoError(t, err)

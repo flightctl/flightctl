@@ -6,8 +6,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/flightctl/flightctl/api/core/v1beta1"
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
+	"github.com/flightctl/flightctl/internal/domain"
 )
 
 // Reason is the failure reason projected into firmware status by callers.
@@ -22,7 +22,7 @@ const (
 	ReasonFirmwareNotSupported Reason = "FirmwareNotSupported"
 	// ReasonResourceLimitExceeded means extraction exceeded a budget admitted
 	// for the release; FetchError.ExceededBudget names that budget.
-	ReasonResourceLimitExceeded Reason = Reason(v1beta1.FirmwareErrorReasonResourceLimitExceeded)
+	ReasonResourceLimitExceeded Reason = Reason(domain.FirmwareErrorReasonResourceLimitExceeded)
 	// ReasonInsufficientSpace means the cache lacked the free space the
 	// release requires for extraction.
 	ReasonInsufficientSpace Reason = "InsufficientSpace"
