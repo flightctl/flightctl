@@ -9,7 +9,7 @@ import (
 	"net/url"
 	"strings"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/instrumentation/encryption"
 	repositorystore "github.com/flightctl/flightctl/internal/store/repository"
 	testutil "github.com/flightctl/flightctl/test/util"

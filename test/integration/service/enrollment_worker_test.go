@@ -82,7 +82,7 @@ func assertEnrollmentFleetRender(ctx context.Context, suite *ServiceTestSuite, e
 		Name: "fleet-config", Inline: []domain.FileSpec{{Path: "/etc/fleet-test", Content: "policy fleet config"}},
 	})).To(Succeed())
 	tv := templateversionstore.NewTemplateVersionStore(suite.DB, suite.Log)
-	Expect(testutil.CreateTestTemplateVersion(ctx, tv, suite.OrgID, "policy-fleet", "1.0.0", &domain.TemplateVersionStatus{
+	Expect(testutil.CreateTestTemplateVersionDomain(ctx, tv, suite.OrgID, "policy-fleet", "1.0.0", &domain.TemplateVersionStatus{
 		Config: lo.ToPtr([]domain.ConfigProviderSpec{inline}),
 	})).To(Succeed())
 	labelSync, err := labelsyncservice.NewService(labelsyncstore.NewStore(suite.DB, suite.Log), suite.DeviceStore, eventSvc, suite.Log)

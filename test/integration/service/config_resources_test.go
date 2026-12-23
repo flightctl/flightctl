@@ -41,9 +41,11 @@ var _ = Describe("Configuration resource authored API boundaries", func() {
 
 	It("When authored fields are submitted it should reject every mutation route without changing stored state or events", func() {
 		name := "config-contract"
-		_, status := suite.Device.CreateDevice(suite.Ctx, suite.OrgID, api.Device{Metadata: api.ObjectMeta{Name: &name}, Spec: &api.DeviceSpec{}})
+		device := convert.NewConverter().Device().ToDomain(api.Device{Metadata: api.ObjectMeta{Name: &name}, Spec: &api.DeviceSpec{}})
+		_, status := suite.Device.CreateDevice(suite.Ctx, suite.OrgID, device)
 		Expect(status.Code).To(Equal(int32(http.StatusCreated)))
-		_, status = suite.Fleet.CreateFleet(suite.Ctx, suite.OrgID, api.Fleet{Metadata: api.ObjectMeta{Name: &name}})
+		fleet := convert.NewConverter().Fleet().ToDomain(api.Fleet{Metadata: api.ObjectMeta{Name: &name}})
+		_, status = suite.Fleet.CreateFleet(suite.Ctx, suite.OrgID, fleet)
 		Expect(status.Code).To(Equal(int32(http.StatusCreated)))
 		beforeDevice, err := suite.DeviceStore.Get(suite.Ctx, suite.OrgID, name)
 		Expect(err).NotTo(HaveOccurred())

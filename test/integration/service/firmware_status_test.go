@@ -12,7 +12,7 @@ import (
 	"time"
 
 	agentv1beta1 "github.com/flightctl/flightctl/api/agent/v1beta1"
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	apiv1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
 	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	"github.com/flightctl/flightctl/internal/api/server"
 	agentserver "github.com/flightctl/flightctl/internal/api/server/agent"
@@ -20,6 +20,7 @@ import (
 	"github.com/flightctl/flightctl/internal/api_server/middleware"
 	"github.com/flightctl/flightctl/internal/api_server/versioning"
 	"github.com/flightctl/flightctl/internal/consts"
+	api "github.com/flightctl/flightctl/internal/domain"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/service/events"
 	"github.com/flightctl/flightctl/internal/service/firmware"
@@ -405,7 +406,7 @@ var _ = Describe("Firmware status writes at the write boundary", func() {
 		BeforeEach(func() {
 			identity := ctx.Value(consts.MappedIdentityCtxKey)
 
-			userSwagger, err := api.GetSpec()
+			userSwagger, err := apiv1beta1.GetSpec()
 			Expect(err).ToNot(HaveOccurred())
 			userHandler := transportv1beta1.NewTransportHandler(nil, nil, deviceSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
 				convertv1beta1.NewConverter(), nil, nil, nil, nil)

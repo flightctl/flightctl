@@ -5,9 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
-	"github.com/flightctl/flightctl/internal/domain"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
@@ -396,7 +395,7 @@ var _ = Describe("FleetStore create", func() {
 				return nil
 			})
 			if callback != nil {
-				callback(ctx, domain.FleetKind, orgId, lo.FromPtr(fleet.Metadata.Name), before, nil, created, err)
+				callback(ctx, api.FleetKind, orgId, lo.FromPtr(fleet.Metadata.Name), before, nil, created, err)
 			}
 			Expect(called).To(BeTrue())
 			Expect(err).ToNot(HaveOccurred())
@@ -462,7 +461,7 @@ var _ = Describe("FleetStore create", func() {
 
 			if callback != nil {
 
-				callback(ctx, domain.FleetKind, orgId, lo.FromPtr(updatedFleet.Metadata.Name), before, returnedFleet, created, err)
+				callback(ctx, api.FleetKind, orgId, lo.FromPtr(updatedFleet.Metadata.Name), before, returnedFleet, created, err)
 
 			}
 			Expect(err).ToNot(HaveOccurred())
@@ -513,7 +512,7 @@ var _ = Describe("FleetStore create", func() {
 
 			if callback != nil {
 
-				callback(ctx, domain.FleetKind, orgId, lo.FromPtr(fleet.Metadata.Name), before, nil, created, err)
+				callback(ctx, api.FleetKind, orgId, lo.FromPtr(fleet.Metadata.Name), before, nil, created, err)
 
 			}
 			Expect(called).To(BeTrue())
@@ -630,7 +629,7 @@ var _ = Describe("FleetStore create", func() {
 
 				if current.Status == nil {
 
-					current.Status = &domain.FleetStatus{}
+					current.Status = &api.FleetStatus{}
 
 				}
 
@@ -638,7 +637,7 @@ var _ = Describe("FleetStore create", func() {
 
 				for _, condition := range conditions {
 
-					if domain.SetStatusCondition(&current.Status.Conditions, condition) {
+					if api.SetStatusCondition(&current.Status.Conditions, condition) {
 
 						changed = true
 

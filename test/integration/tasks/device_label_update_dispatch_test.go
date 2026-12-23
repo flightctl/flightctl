@@ -223,7 +223,7 @@ var _ = Describe("Device label update dispatch", func() {
 		Expect(testutil.CreateTestTemplateVersion(ctx, templateVersionDB, orgID, "new-promoted", "2.0.0", nil)).To(Succeed())
 
 		labels := map[string]string{"architecture": "amd64", "site": "west"}
-		device := testutil.ReturnTestDevice(orgID, "promoted-device", lo.ToPtr("Fleet/old-promoted"), lo.ToPtr("0.9.0"), &labels)
+		device := testutil.ReturnTestDeviceDomain(orgID, "promoted-device", lo.ToPtr("Fleet/old-promoted"), lo.ToPtr("0.9.0"), &labels)
 		device.Status.SystemInfo.Architecture = "arm64"
 		customInfo := domain.CustomDeviceInfo{"site": "east"}
 		device.Status.SystemInfo.CustomInfo = &customInfo

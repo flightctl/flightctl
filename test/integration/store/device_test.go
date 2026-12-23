@@ -9,9 +9,8 @@ import (
 	"testing"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
-	"github.com/flightctl/flightctl/internal/domain"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/instrumentation/encryption"
 	"github.com/flightctl/flightctl/internal/service/common"
@@ -158,7 +157,7 @@ var _ = Describe("DeviceStore create", func() {
 	It("When rendered resources are published it should encrypt them and reject partial writes", func() {
 		const payload = `[{"name":"registry:quay.io","type":"registry","registry":"quay.io","scheme":"https","skipServerVerification":false,"access":[{"scope":"","authentication":{"authType":"docker","username":"device","password":"resource-store-sentinel"},"consumers":[{"type":"os"}]}]}]`
 		const name = "rendered-resources"
-		device := &domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr(name), Annotations: &map[string]string{domain.DeviceAnnotationRenderedVersion: "1"}}, Spec: &domain.DeviceSpec{}}
+		device := &api.Device{Metadata: api.ObjectMeta{Name: lo.ToPtr(name), Annotations: &map[string]string{api.DeviceAnnotationRenderedVersion: "1"}}, Spec: &api.DeviceSpec{}}
 		_, err := devStore.Create(ctx, orgId, device, &devicestore.DeviceRendered{ConfigResources: payload, OsImage: "old-image"})
 		Expect(err).ToNot(HaveOccurred())
 		var before model.Device
@@ -171,7 +170,7 @@ var _ = Describe("DeviceStore create", func() {
 		Expect(err).ToNot(HaveOccurred())
 		Expect(string(data)).To(MatchJSON(payload))
 		_, _, _, err = devStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
-			(*m.Device.Metadata.Annotations)[domain.DeviceAnnotationRenderedVersion] = "2"
+			(*m.Device.Metadata.Annotations)[api.DeviceAnnotationRenderedVersion] = "2"
 			// PostgreSQL JSONB rejects a NUL character in the same UPDATE.
 			(*m.Device.Metadata.Annotations)["invalid"] = "\x00"
 			m.Rendered = &devicestore.DeviceRendered{Config: `[]`, ConfigResources: `[]`, Applications: `[]`, OsImage: "rejected-image", DeltaImage: lo.ToPtr("new-hint")}
@@ -218,7 +217,7 @@ var _ = Describe("DeviceStore create", func() {
 
 		if callback != nil {
 
-			callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, created, err)
+			callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, created, err)
 
 		}
 		Expect(err).ToNot(HaveOccurred())
@@ -258,7 +257,7 @@ var _ = Describe("DeviceStore create", func() {
 
 		if callback != nil {
 
-			callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, dev, created, err)
+			callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, dev, created, err)
 
 		}
 		Expect(err).ToNot(HaveOccurred())
@@ -277,7 +276,7 @@ var _ = Describe("DeviceStore create", func() {
 		dev.Spec.Os.Image = "oldos"
 		dev, before, _, err := mutateCreateOrReplace(ctx, devStore, orgId, dev)
 		if callback != nil {
-			callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(dev.Metadata.Name), before, dev, false, err)
+			callback(ctx, api.DeviceKind, orgId, lo.FromPtr(dev.Metadata.Name), before, dev, false, err)
 		}
 		Expect(err).ToNot(HaveOccurred())
 		Expect(called).To(BeTrue())
@@ -285,7 +284,7 @@ var _ = Describe("DeviceStore create", func() {
 		dev.Spec.Os.Image = "newos"
 		updated, before, _, err := mutateCreateOrReplace(ctx, devStore, orgId, dev)
 		if callback != nil {
-			callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(dev.Metadata.Name), before, updated, false, err)
+			callback(ctx, api.DeviceKind, orgId, lo.FromPtr(dev.Metadata.Name), before, updated, false, err)
 		}
 		Expect(err).ToNot(HaveOccurred())
 		Expect(updated.Spec.Os.Image).To(Equal("newos"))
@@ -1381,7 +1380,7 @@ var _ = Describe("DeviceStore create", func() {
 			}
 			dev, before, created, err := mutateCreateOrReplace(ctx, devStore, orgId, &device)
 			if callback != nil {
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, dev, created, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, dev, created, err)
 			}
 			Expect(err).ToNot(HaveOccurred())
 			Expect(created).To(Equal(true))
@@ -1405,7 +1404,7 @@ var _ = Describe("DeviceStore create", func() {
 			}
 			dev, before, created, err := mutateCreateOrReplace(ctx, devStore, orgId, &device)
 			if callback != nil {
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, dev, created, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, dev, created, err)
 			}
 			Expect(err).ToNot(HaveOccurred())
 			Expect(created).To(Equal(false))
@@ -1421,7 +1420,7 @@ var _ = Describe("DeviceStore create", func() {
 			dev.Spec.Os.Image = "oldos"
 			dev, before, _, err := mutateCreateOrReplace(ctx, devStore, orgId, dev)
 			if callback != nil {
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(dev.Metadata.Name), before, dev, false, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(dev.Metadata.Name), before, dev, false, err)
 			}
 			Expect(err).ToNot(HaveOccurred())
 			Expect(called).To(BeTrue())
@@ -1429,7 +1428,7 @@ var _ = Describe("DeviceStore create", func() {
 			dev.Spec.Os.Image = "newos"
 			updated, before, _, err := mutateCreateOrReplace(ctx, devStore, orgId, dev)
 			if callback != nil {
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(dev.Metadata.Name), before, updated, false, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(dev.Metadata.Name), before, updated, false, err)
 			}
 			Expect(err).ToNot(HaveOccurred())
 			Expect(updated.Spec.Os.Image).To(Equal("newos"))
@@ -1624,7 +1623,7 @@ var _ = Describe("DeviceStore create", func() {
 			device1 := createComprehensiveTestDevice(orgId, "owned-device", lo.ToPtr("ownerfleet"), nil)
 			_, before, _, err := mutateCreateOrReplace(ctx, devStore, orgId, &device1)
 			if callback != nil {
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device1.Metadata.Name), before, nil, false, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device1.Metadata.Name), before, nil, false, err)
 			}
 			Expect(err).ToNot(HaveOccurred())
 
@@ -1639,7 +1638,7 @@ var _ = Describe("DeviceStore create", func() {
 			// This should succeed because only labels (metadata) are different, not the spec
 			_, before, _, err = mutateCreateOrReplace(ctx, devStore, orgId, &newDev)
 			if callback != nil {
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(newDev.Metadata.Name), before, nil, false, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(newDev.Metadata.Name), before, nil, false, err)
 			}
 			Expect(err).ToNot(HaveOccurred())
 			Expect(called).To(BeTrue())
@@ -1683,7 +1682,7 @@ var _ = Describe("DeviceStore create", func() {
 			dev.Metadata.Owner = lo.ToPtr("newowner")
 			_, before, _, err := mutateCreateOrReplace(ctx, devStore, orgId, dev)
 			if callback != nil {
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(dev.Metadata.Name), before, nil, false, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(dev.Metadata.Name), before, nil, false, err)
 			}
 			Expect(err).ToNot(HaveOccurred())
 			Expect(called).To(BeTrue())
@@ -1710,7 +1709,7 @@ var _ = Describe("DeviceStore create", func() {
 				return nil
 			})
 			if callback != nil {
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(dev.Metadata.Name), before, nil, false, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(dev.Metadata.Name), before, nil, false, err)
 			}
 			Expect(err).ToNot(HaveOccurred())
 			Expect(called).To(BeTrue())
@@ -1875,7 +1874,7 @@ var _ = Describe("DeviceStore create", func() {
 
 						if callback != nil {
 
-							callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
+							callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
 
 						}
 						Expect(err).ToNot(HaveOccurred())
@@ -2070,21 +2069,21 @@ var _ = Describe("DeviceStore create", func() {
 					return err
 				}
 				ann := util.EnsureMap(lo.FromPtr(m.Device.Metadata.Annotations))
-				var status *domain.DeviceStatus
+				var status *api.DeviceStatus
 				if m.Device.Status != nil {
 					status = m.Device.Status
 				}
-				next, err := domain.GetNextDeviceRenderedVersion(ann, status)
+				next, err := api.GetNextDeviceRenderedVersion(ann, status)
 				if err != nil {
 					return err
 				}
-				if lo.HasKey(ann, domain.DeviceAnnotationRenderedSpecHash) && ann[domain.DeviceAnnotationRenderedSpecHash] == "hash1" && len(([]domain.DependencySyncConfigRefStatus)(nil)) == 0 && !false {
+				if lo.HasKey(ann, api.DeviceAnnotationRenderedSpecHash) && ann[api.DeviceAnnotationRenderedSpecHash] == "hash1" && len(([]api.DependencySyncConfigRefStatus)(nil)) == 0 && !false {
 					return store.ErrMutateSkipWrite
 				}
-				ann[domain.DeviceAnnotationRenderedVersion] = next
-				ann[domain.DeviceAnnotationRenderedSpecHash] = "hash1"
-				if lo.HasKey(ann, domain.DeviceAnnotationTemplateVersion) {
-					ann[domain.DeviceAnnotationRenderedTemplateVersion] = ann[domain.DeviceAnnotationTemplateVersion]
+				ann[api.DeviceAnnotationRenderedVersion] = next
+				ann[api.DeviceAnnotationRenderedSpecHash] = "hash1"
+				if lo.HasKey(ann, api.DeviceAnnotationTemplateVersion) {
+					ann[api.DeviceAnnotationRenderedTemplateVersion] = ann[api.DeviceAnnotationTemplateVersion]
 				}
 				m.Device.Metadata.Annotations = &ann
 				m.Rendered = &devicestore.DeviceRendered{
@@ -2136,21 +2135,21 @@ var _ = Describe("DeviceStore create", func() {
 					return err
 				}
 				ann := util.EnsureMap(lo.FromPtr(m.Device.Metadata.Annotations))
-				var status *domain.DeviceStatus
+				var status *api.DeviceStatus
 				if m.Device.Status != nil {
 					status = m.Device.Status
 				}
-				next, err := domain.GetNextDeviceRenderedVersion(ann, status)
+				next, err := api.GetNextDeviceRenderedVersion(ann, status)
 				if err != nil {
 					return err
 				}
-				if lo.HasKey(ann, domain.DeviceAnnotationRenderedSpecHash) && ann[domain.DeviceAnnotationRenderedSpecHash] == "hash2" && len(([]domain.DependencySyncConfigRefStatus)(nil)) == 0 && !false {
+				if lo.HasKey(ann, api.DeviceAnnotationRenderedSpecHash) && ann[api.DeviceAnnotationRenderedSpecHash] == "hash2" && len(([]api.DependencySyncConfigRefStatus)(nil)) == 0 && !false {
 					return store.ErrMutateSkipWrite
 				}
-				ann[domain.DeviceAnnotationRenderedVersion] = next
-				ann[domain.DeviceAnnotationRenderedSpecHash] = "hash2"
-				if lo.HasKey(ann, domain.DeviceAnnotationTemplateVersion) {
-					ann[domain.DeviceAnnotationRenderedTemplateVersion] = ann[domain.DeviceAnnotationTemplateVersion]
+				ann[api.DeviceAnnotationRenderedVersion] = next
+				ann[api.DeviceAnnotationRenderedSpecHash] = "hash2"
+				if lo.HasKey(ann, api.DeviceAnnotationTemplateVersion) {
+					ann[api.DeviceAnnotationRenderedTemplateVersion] = ann[api.DeviceAnnotationTemplateVersion]
 				}
 				m.Device.Metadata.Annotations = &ann
 				m.Rendered = &devicestore.DeviceRendered{
@@ -2193,7 +2192,7 @@ var _ = Describe("DeviceStore create", func() {
 
 				ann := util.EnsureMap(lo.FromPtr(m.Device.Metadata.Annotations))
 
-				var status *domain.DeviceStatus
+				var status *api.DeviceStatus
 
 				if m.Device.Status != nil {
 
@@ -2201,7 +2200,7 @@ var _ = Describe("DeviceStore create", func() {
 
 				}
 
-				next, err := domain.GetNextDeviceRenderedVersion(ann, status)
+				next, err := api.GetNextDeviceRenderedVersion(ann, status)
 
 				if err != nil {
 
@@ -2209,19 +2208,19 @@ var _ = Describe("DeviceStore create", func() {
 
 				}
 
-				if lo.HasKey(ann, domain.DeviceAnnotationRenderedSpecHash) && ann[domain.DeviceAnnotationRenderedSpecHash] == "samehash" && len(([]domain.DependencySyncConfigRefStatus)(nil)) == 0 && !false {
+				if lo.HasKey(ann, api.DeviceAnnotationRenderedSpecHash) && ann[api.DeviceAnnotationRenderedSpecHash] == "samehash" && len(([]api.DependencySyncConfigRefStatus)(nil)) == 0 && !false {
 
 					return store.ErrMutateSkipWrite
 
 				}
 
-				ann[domain.DeviceAnnotationRenderedVersion] = next
+				ann[api.DeviceAnnotationRenderedVersion] = next
 
-				ann[domain.DeviceAnnotationRenderedSpecHash] = "samehash"
+				ann[api.DeviceAnnotationRenderedSpecHash] = "samehash"
 
-				if lo.HasKey(ann, domain.DeviceAnnotationTemplateVersion) {
+				if lo.HasKey(ann, api.DeviceAnnotationTemplateVersion) {
 
-					ann[domain.DeviceAnnotationRenderedTemplateVersion] = ann[domain.DeviceAnnotationTemplateVersion]
+					ann[api.DeviceAnnotationRenderedTemplateVersion] = ann[api.DeviceAnnotationTemplateVersion]
 
 				}
 
@@ -2257,21 +2256,21 @@ var _ = Describe("DeviceStore create", func() {
 					return err
 				}
 				ann := util.EnsureMap(lo.FromPtr(m.Device.Metadata.Annotations))
-				var status *domain.DeviceStatus
+				var status *api.DeviceStatus
 				if m.Device.Status != nil {
 					status = m.Device.Status
 				}
-				next, err := domain.GetNextDeviceRenderedVersion(ann, status)
+				next, err := api.GetNextDeviceRenderedVersion(ann, status)
 				if err != nil {
 					return err
 				}
-				if lo.HasKey(ann, domain.DeviceAnnotationRenderedSpecHash) && ann[domain.DeviceAnnotationRenderedSpecHash] == "samehash" && len(([]domain.DependencySyncConfigRefStatus)(nil)) == 0 && !false {
+				if lo.HasKey(ann, api.DeviceAnnotationRenderedSpecHash) && ann[api.DeviceAnnotationRenderedSpecHash] == "samehash" && len(([]api.DependencySyncConfigRefStatus)(nil)) == 0 && !false {
 					return store.ErrMutateSkipWrite
 				}
-				ann[domain.DeviceAnnotationRenderedVersion] = next
-				ann[domain.DeviceAnnotationRenderedSpecHash] = "samehash"
-				if lo.HasKey(ann, domain.DeviceAnnotationTemplateVersion) {
-					ann[domain.DeviceAnnotationRenderedTemplateVersion] = ann[domain.DeviceAnnotationTemplateVersion]
+				ann[api.DeviceAnnotationRenderedVersion] = next
+				ann[api.DeviceAnnotationRenderedSpecHash] = "samehash"
+				if lo.HasKey(ann, api.DeviceAnnotationTemplateVersion) {
+					ann[api.DeviceAnnotationRenderedTemplateVersion] = ann[api.DeviceAnnotationTemplateVersion]
 				}
 				m.Device.Metadata.Annotations = &ann
 				m.Rendered = &devicestore.DeviceRendered{
@@ -2294,21 +2293,21 @@ var _ = Describe("DeviceStore create", func() {
 					return err
 				}
 				ann := util.EnsureMap(lo.FromPtr(m.Device.Metadata.Annotations))
-				var status *domain.DeviceStatus
+				var status *api.DeviceStatus
 				if m.Device.Status != nil {
 					status = m.Device.Status
 				}
-				next, err := domain.GetNextDeviceRenderedVersion(ann, status)
+				next, err := api.GetNextDeviceRenderedVersion(ann, status)
 				if err != nil {
 					return err
 				}
-				if lo.HasKey(ann, domain.DeviceAnnotationRenderedSpecHash) && ann[domain.DeviceAnnotationRenderedSpecHash] == "samehash" && len(([]domain.DependencySyncConfigRefStatus)(nil)) == 0 && !true {
+				if lo.HasKey(ann, api.DeviceAnnotationRenderedSpecHash) && ann[api.DeviceAnnotationRenderedSpecHash] == "samehash" && len(([]api.DependencySyncConfigRefStatus)(nil)) == 0 && !true {
 					return store.ErrMutateSkipWrite
 				}
-				ann[domain.DeviceAnnotationRenderedVersion] = next
-				ann[domain.DeviceAnnotationRenderedSpecHash] = "samehash"
-				if lo.HasKey(ann, domain.DeviceAnnotationTemplateVersion) {
-					ann[domain.DeviceAnnotationRenderedTemplateVersion] = ann[domain.DeviceAnnotationTemplateVersion]
+				ann[api.DeviceAnnotationRenderedVersion] = next
+				ann[api.DeviceAnnotationRenderedSpecHash] = "samehash"
+				if lo.HasKey(ann, api.DeviceAnnotationTemplateVersion) {
+					ann[api.DeviceAnnotationRenderedTemplateVersion] = ann[api.DeviceAnnotationTemplateVersion]
 				}
 				m.Device.Metadata.Annotations = &ann
 				m.Rendered = &devicestore.DeviceRendered{
@@ -2330,21 +2329,21 @@ var _ = Describe("DeviceStore create", func() {
 					return err
 				}
 				ann := util.EnsureMap(lo.FromPtr(m.Device.Metadata.Annotations))
-				var status *domain.DeviceStatus
+				var status *api.DeviceStatus
 				if m.Device.Status != nil {
 					status = m.Device.Status
 				}
-				next, err := domain.GetNextDeviceRenderedVersion(ann, status)
+				next, err := api.GetNextDeviceRenderedVersion(ann, status)
 				if err != nil {
 					return err
 				}
-				if lo.HasKey(ann, domain.DeviceAnnotationRenderedSpecHash) && ann[domain.DeviceAnnotationRenderedSpecHash] == "clearhash" && len(([]domain.DependencySyncConfigRefStatus)(nil)) == 0 && !false {
+				if lo.HasKey(ann, api.DeviceAnnotationRenderedSpecHash) && ann[api.DeviceAnnotationRenderedSpecHash] == "clearhash" && len(([]api.DependencySyncConfigRefStatus)(nil)) == 0 && !false {
 					return store.ErrMutateSkipWrite
 				}
-				ann[domain.DeviceAnnotationRenderedVersion] = next
-				ann[domain.DeviceAnnotationRenderedSpecHash] = "clearhash"
-				if lo.HasKey(ann, domain.DeviceAnnotationTemplateVersion) {
-					ann[domain.DeviceAnnotationRenderedTemplateVersion] = ann[domain.DeviceAnnotationTemplateVersion]
+				ann[api.DeviceAnnotationRenderedVersion] = next
+				ann[api.DeviceAnnotationRenderedSpecHash] = "clearhash"
+				if lo.HasKey(ann, api.DeviceAnnotationTemplateVersion) {
+					ann[api.DeviceAnnotationRenderedTemplateVersion] = ann[api.DeviceAnnotationTemplateVersion]
 				}
 				m.Device.Metadata.Annotations = &ann
 				m.Rendered = &devicestore.DeviceRendered{
@@ -2383,21 +2382,21 @@ var _ = Describe("DeviceStore create", func() {
 					return err
 				}
 				ann := util.EnsureMap(lo.FromPtr(m.Device.Metadata.Annotations))
-				var status *domain.DeviceStatus
+				var status *api.DeviceStatus
 				if m.Device.Status != nil {
 					status = m.Device.Status
 				}
-				next, err := domain.GetNextDeviceRenderedVersion(ann, status)
+				next, err := api.GetNextDeviceRenderedVersion(ann, status)
 				if err != nil {
 					return err
 				}
-				if lo.HasKey(ann, domain.DeviceAnnotationRenderedSpecHash) && ann[domain.DeviceAnnotationRenderedSpecHash] == "hash-status" && len(([]domain.DependencySyncConfigRefStatus)(nil)) == 0 && !false {
+				if lo.HasKey(ann, api.DeviceAnnotationRenderedSpecHash) && ann[api.DeviceAnnotationRenderedSpecHash] == "hash-status" && len(([]api.DependencySyncConfigRefStatus)(nil)) == 0 && !false {
 					return store.ErrMutateSkipWrite
 				}
-				ann[domain.DeviceAnnotationRenderedVersion] = next
-				ann[domain.DeviceAnnotationRenderedSpecHash] = "hash-status"
-				if lo.HasKey(ann, domain.DeviceAnnotationTemplateVersion) {
-					ann[domain.DeviceAnnotationRenderedTemplateVersion] = ann[domain.DeviceAnnotationTemplateVersion]
+				ann[api.DeviceAnnotationRenderedVersion] = next
+				ann[api.DeviceAnnotationRenderedSpecHash] = "hash-status"
+				if lo.HasKey(ann, api.DeviceAnnotationTemplateVersion) {
+					ann[api.DeviceAnnotationRenderedTemplateVersion] = ann[api.DeviceAnnotationTemplateVersion]
 				}
 				m.Device.Metadata.Annotations = &ann
 				m.Rendered = &devicestore.DeviceRendered{
@@ -2405,19 +2404,19 @@ var _ = Describe("DeviceStore create", func() {
 					Applications: "",
 					OsImage:      "",
 				}
-				func(device *domain.Device) bool {
+				func(device *api.Device) bool {
 					mutatorCalls++
 					Expect(device.Version()).ToNot(BeEmpty())
 					if device.Status == nil {
-						device.Status = lo.ToPtr(domain.NewDeviceStatus())
+						device.Status = lo.ToPtr(api.NewDeviceStatus())
 					}
-					device.Status.Updated.Status = domain.DeviceUpdatedStatusOutOfDate
+					device.Status.Updated.Status = api.DeviceUpdatedStatusOutOfDate
 					device.Status.Updated.Info = lo.ToPtr("rendered ahead of agent")
 					return true
 				}(m.Device)
-				domain.SetStatusCondition(&m.Device.Status.Conditions, domain.Condition{
-					Type:   domain.ConditionTypeDeviceSpecValid,
-					Status: domain.ConditionStatusTrue,
+				api.SetStatusCondition(&m.Device.Status.Conditions, api.Condition{
+					Type:   api.ConditionTypeDeviceSpecValid,
+					Status: api.ConditionStatusTrue,
 					Reason: "Valid",
 				})
 				version = next
@@ -2430,11 +2429,11 @@ var _ = Describe("DeviceStore create", func() {
 			after, err := devStore.Get(ctx, orgId, "dev-render-status")
 			Expect(err).ToNot(HaveOccurred())
 			Expect(lo.FromPtr(after.Metadata.ResourceVersion)).ToNot(Equal(beforeRV))
-			Expect(after.Status.Updated.Status).To(Equal(domain.DeviceUpdatedStatusOutOfDate))
+			Expect(after.Status.Updated.Status).To(Equal(api.DeviceUpdatedStatusOutOfDate))
 			Expect(lo.FromPtr(after.Status.Updated.Info)).To(Equal("rendered ahead of agent"))
-			specValid := domain.FindStatusCondition(after.Status.Conditions, domain.ConditionTypeDeviceSpecValid)
+			specValid := api.FindStatusCondition(after.Status.Conditions, api.ConditionTypeDeviceSpecValid)
 			Expect(specValid).ToNot(BeNil())
-			Expect(specValid.Status).To(Equal(domain.ConditionStatusTrue))
+			Expect(specValid.Status).To(Equal(api.ConditionStatusTrue))
 			Expect(specValid.Reason).To(Equal("Valid"))
 			// SpecValid is newly added on top of whatever device-owned conditions already
 			// existed; it must not also duplicate itself (or any other service-managed
@@ -2452,21 +2451,21 @@ var _ = Describe("DeviceStore create", func() {
 					return err
 				}
 				ann := util.EnsureMap(lo.FromPtr(m.Device.Metadata.Annotations))
-				var status *domain.DeviceStatus
+				var status *api.DeviceStatus
 				if m.Device.Status != nil {
 					status = m.Device.Status
 				}
-				next, err := domain.GetNextDeviceRenderedVersion(ann, status)
+				next, err := api.GetNextDeviceRenderedVersion(ann, status)
 				if err != nil {
 					return err
 				}
-				if lo.HasKey(ann, domain.DeviceAnnotationRenderedSpecHash) && ann[domain.DeviceAnnotationRenderedSpecHash] == "hash-status-2" && len(([]domain.DependencySyncConfigRefStatus)(nil)) == 0 && !false {
+				if lo.HasKey(ann, api.DeviceAnnotationRenderedSpecHash) && ann[api.DeviceAnnotationRenderedSpecHash] == "hash-status-2" && len(([]api.DependencySyncConfigRefStatus)(nil)) == 0 && !false {
 					return store.ErrMutateSkipWrite
 				}
-				ann[domain.DeviceAnnotationRenderedVersion] = next
-				ann[domain.DeviceAnnotationRenderedSpecHash] = "hash-status-2"
-				if lo.HasKey(ann, domain.DeviceAnnotationTemplateVersion) {
-					ann[domain.DeviceAnnotationRenderedTemplateVersion] = ann[domain.DeviceAnnotationTemplateVersion]
+				ann[api.DeviceAnnotationRenderedVersion] = next
+				ann[api.DeviceAnnotationRenderedSpecHash] = "hash-status-2"
+				if lo.HasKey(ann, api.DeviceAnnotationTemplateVersion) {
+					ann[api.DeviceAnnotationRenderedTemplateVersion] = ann[api.DeviceAnnotationTemplateVersion]
 				}
 				m.Device.Metadata.Annotations = &ann
 				m.Rendered = &devicestore.DeviceRendered{
@@ -2474,13 +2473,13 @@ var _ = Describe("DeviceStore create", func() {
 					Applications: "",
 					OsImage:      "",
 				}
-				func(device *domain.Device) bool {
-					device.Status.Updated.Status = domain.DeviceUpdatedStatusUpdating
+				func(device *api.Device) bool {
+					device.Status.Updated.Status = api.DeviceUpdatedStatusUpdating
 					return true
 				}(m.Device)
-				domain.SetStatusCondition(&m.Device.Status.Conditions, domain.Condition{
-					Type:   domain.ConditionTypeDeviceSpecValid,
-					Status: domain.ConditionStatusTrue,
+				api.SetStatusCondition(&m.Device.Status.Conditions, api.Condition{
+					Type:   api.ConditionTypeDeviceSpecValid,
+					Status: api.ConditionStatusTrue,
 					Reason: "Valid",
 				})
 				version2 = next
@@ -2622,7 +2621,7 @@ var _ = Describe("DeviceStore create", func() {
 			// Store the device in database
 			_, before, created, err := mutateCreateOrReplace(ctx, devStore, orgId, &device)
 			if callback != nil {
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, created, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, created, err)
 			}
 			Expect(err).ToNot(HaveOccurred())
 			Expect(created).To(BeTrue())
@@ -2632,7 +2631,7 @@ var _ = Describe("DeviceStore create", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			// Test: Specs should be equal after database round-trip
-			Expect(domain.DeviceSpecsAreEqual(originalSpec, *retrieved.Spec)).To(BeTrue(),
+			Expect(api.DeviceSpecsAreEqual(originalSpec, *retrieved.Spec)).To(BeTrue(),
 				"DeviceSpec should be equal after database round-trip")
 
 			// Test: Create equivalent spec with different map ordering
@@ -2666,7 +2665,7 @@ var _ = Describe("DeviceStore create", func() {
 			}
 
 			// Test: Specs should be equal despite different map ordering
-			Expect(domain.DeviceSpecsAreEqual(originalSpec, equivalentSpec)).To(BeTrue(),
+			Expect(api.DeviceSpecsAreEqual(originalSpec, equivalentSpec)).To(BeTrue(),
 				"DeviceSpecs should be equal despite different map key ordering")
 
 			// Test: JSON serialization consistency
@@ -2699,7 +2698,7 @@ var _ = Describe("DeviceStore create", func() {
 			differentSpec := originalSpec
 			differentSpec.Config = &[]api.ConfigProviderSpec{differentConfig}
 
-			Expect(domain.DeviceSpecsAreEqual(originalSpec, differentSpec)).To(BeFalse(),
+			Expect(api.DeviceSpecsAreEqual(originalSpec, differentSpec)).To(BeFalse(),
 				"DeviceSpecs with different configs should not be equal")
 
 			// Test: nil vs empty slice differences
@@ -2709,7 +2708,7 @@ var _ = Describe("DeviceStore create", func() {
 			emptySliceSpec := originalSpec
 			emptySliceSpec.Applications = &[]api.ApplicationProviderSpec{}
 
-			Expect(domain.DeviceSpecsAreEqual(nilSliceSpec, emptySliceSpec)).To(BeFalse(),
+			Expect(api.DeviceSpecsAreEqual(nilSliceSpec, emptySliceSpec)).To(BeFalse(),
 				"DeviceSpecs with nil vs empty slice should not be equal")
 		})
 
@@ -2765,7 +2764,7 @@ var _ = Describe("DeviceStore create", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			// Test: FleetSpecs should be equal after database round-trip
-			Expect(domain.FleetSpecsAreEqual(originalFleetSpec, retrieved.Spec)).To(BeTrue(),
+			Expect(api.FleetSpecsAreEqual(originalFleetSpec, retrieved.Spec)).To(BeTrue(),
 				"FleetSpec should be equal after database round-trip")
 
 			// Test: Create equivalent spec with different map ordering
@@ -2802,7 +2801,7 @@ var _ = Describe("DeviceStore create", func() {
 			}
 
 			// Test: FleetSpecs should be equal despite map ordering differences
-			Expect(domain.FleetSpecsAreEqual(originalFleetSpec, equivalentFleetSpec)).To(BeTrue(),
+			Expect(api.FleetSpecsAreEqual(originalFleetSpec, equivalentFleetSpec)).To(BeTrue(),
 				"FleetSpecs should be equal despite different map key ordering")
 
 			// Test: Different rollout policies should not be equal
@@ -2813,7 +2812,7 @@ var _ = Describe("DeviceStore create", func() {
 				},
 			}
 
-			Expect(domain.FleetSpecsAreEqual(originalFleetSpec, differentFleetSpec)).To(BeFalse(),
+			Expect(api.FleetSpecsAreEqual(originalFleetSpec, differentFleetSpec)).To(BeFalse(),
 				"FleetSpecs with different rollout policies should not be equal")
 		})
 
@@ -2911,7 +2910,7 @@ var _ = Describe("DeviceStore create", func() {
 			for _, device := range devices {
 				_, before, created, err := mutateCreateOrReplace(ctx, devStore, orgId, device)
 				if callback != nil {
-					callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, created, err)
+					callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, created, err)
 				}
 				Expect(err).ToNot(HaveOccurred())
 				Expect(created).To(BeTrue())
@@ -2978,7 +2977,7 @@ var _ = Describe("DeviceStore create", func() {
 			// Create the device
 			createdDevice, before, created, err := mutateCreateOrReplace(ctx, devStore, orgId, device)
 			if callback != nil {
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, createdDevice, created, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, createdDevice, created, err)
 			}
 			Expect(err).ToNot(HaveOccurred())
 			Expect(created).To(BeTrue())
@@ -3026,7 +3025,7 @@ var _ = Describe("DeviceStore create", func() {
 			// Create the device
 			_, before, created, err := mutateCreateOrReplace(ctx, devStore, orgId, device)
 			if callback != nil {
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, created, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, created, err)
 			}
 			Expect(err).ToNot(HaveOccurred())
 			Expect(created).To(BeTrue())
@@ -3086,7 +3085,7 @@ var _ = Describe("DeviceStore create", func() {
 
 			if callback != nil {
 
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
 
 			}
 			Expect(err).ToNot(HaveOccurred())
@@ -3122,7 +3121,7 @@ var _ = Describe("DeviceStore create", func() {
 
 			if callback != nil {
 
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
 
 			}
 			Expect(err).ToNot(HaveOccurred())
@@ -3164,7 +3163,7 @@ var _ = Describe("DeviceStore create", func() {
 
 			if callback != nil {
 
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
 
 			}
 			Expect(err).ToNot(HaveOccurred())
@@ -3226,7 +3225,7 @@ var _ = Describe("DeviceStore create", func() {
 
 			if callback != nil {
 
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
 
 			}
 			Expect(err).ToNot(HaveOccurred())
@@ -3290,7 +3289,7 @@ var _ = Describe("DeviceStore create", func() {
 
 			if callback != nil {
 
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
 
 			}
 			Expect(err).ToNot(HaveOccurred())
@@ -3342,7 +3341,7 @@ var _ = Describe("DeviceStore create", func() {
 
 			if callback != nil {
 
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
 
 			}
 			Expect(err).ToNot(HaveOccurred())
@@ -3395,7 +3394,7 @@ var _ = Describe("DeviceStore create", func() {
 
 			if callback != nil {
 
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
 
 			}
 			Expect(err).ToNot(HaveOccurred())
@@ -3448,7 +3447,7 @@ var _ = Describe("DeviceStore create", func() {
 
 			if callback != nil {
 
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
 
 			}
 			Expect(err).ToNot(HaveOccurred())
@@ -3504,7 +3503,7 @@ var _ = Describe("DeviceStore create", func() {
 
 			if callback != nil {
 
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
 
 			}
 			Expect(err).ToNot(HaveOccurred())
@@ -3571,7 +3570,7 @@ var _ = Describe("DeviceStore create", func() {
 
 			if callback != nil {
 
-				callback(ctx, domain.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
+				callback(ctx, api.DeviceKind, orgId, lo.FromPtr(device.Metadata.Name), before, nil, false, err)
 
 			}
 			Expect(err).ToNot(HaveOccurred())
