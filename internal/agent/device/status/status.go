@@ -569,9 +569,6 @@ func (m *StatusManager) UpdateCritical(ctx context.Context) error {
 	if baselinePrivate != nil {
 		acknowledgedOutcome, _ = deepcopy.Copy(enrollmentHookOutcome(baselinePrivate)).(*v1beta1.EnrollmentHookOutcome)
 	}
-	if m.omitFirmware {
-		after.Firmware = nil
-	}
 	m.mu.Unlock()
 	baseline := convertv1beta1.DeviceStatusFromDomain(baselinePrivate)
 	if baseline == nil {

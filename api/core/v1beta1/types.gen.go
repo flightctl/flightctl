@@ -434,6 +434,11 @@ const (
 	GitRepoSpecTypeGit GitRepoSpecType = "git"
 )
 
+// Defines values for HttpConfigResourceType.
+const (
+	HttpConfigResourceTypeHttp HttpConfigResourceType = "http"
+)
+
 // Defines values for HttpRepoSpecType.
 const (
 	HttpRepoSpecTypeHttp HttpRepoSpecType = "http"
@@ -1834,10 +1839,106 @@ type DeviceResumeResponse struct {
 }
 
 // DeviceSpec DeviceSpec describes a device.
-type DeviceSpec = DeviceSpecInternal
+type DeviceSpec struct {
+	// Applications List of application providers.
+	Applications *[]ApplicationProviderSpec `json:"applications,omitempty"`
+
+	// Config List of config providers.
+	Config *[]ConfigProviderSpec `json:"config,omitempty"`
+
+	// ConfigResources Configuration resources that the agent translates into component-specific settings.
+	ConfigResources *[]ConfigResource `json:"configResources,omitempty"`
+
+	// Consoles The list of active console sessions.
+	Consoles *[]DeviceConsole `json:"consoles,omitempty"`
+
+	// Decommissioning Metadata about a device decommissioning request.
+	Decommissioning *DeviceDecommission `json:"decommissioning,omitempty"`
+
+	// LogSessions The list of pending log sessions.
+	LogSessions *[]DeviceLogSession `json:"logSessions,omitempty"`
+
+	// Os Either a specific OCI image reference, or a reference to a catalog item version that can be resolved to an OCI image ref.
+	Os *DeviceOsSpec `json:"os,omitempty"`
+
+	// Resources Array of resource monitor configurations.
+	Resources *[]ResourceMonitor `json:"resources,omitempty"`
+
+	// Systemd The systemd services to monitor.
+	Systemd *struct {
+		// MatchPatterns A list of match patterns.
+		MatchPatterns *[]string `json:"matchPatterns,omitempty"`
+	} `json:"systemd,omitempty"`
+
+	// UpdatePolicy Specifies the policy for managing device updates, including when updates should be downloaded and applied.
+	UpdatePolicy *DeviceUpdatePolicySpec `json:"updatePolicy,omitempty"`
+}
 
 // DeviceStatus DeviceStatus represents information about the status of a device. Status may trail the actual state of a device.
-type DeviceStatus = DeviceStatusInternal
+type DeviceStatus struct {
+	// AgentStatusVersion Monotonic agent-owned version of the device status. The agent increments it for every status write, and the service rejects a write whose version is not greater than the stored one. Agents that predate the field omit it.
+	AgentStatusVersion *int64 `json:"agentStatusVersion,omitempty"`
+
+	// Applications List of device application statuses.
+	Applications []DeviceApplicationStatus `json:"applications"`
+
+	// ApplicationsSummary A summary of the health of applications on the device.
+	ApplicationsSummary DeviceApplicationsSummaryStatus `json:"applicationsSummary"`
+
+	// Capabilities Capabilities reported by the device agent.
+	Capabilities *DeviceCapabilities `json:"capabilities,omitempty"`
+
+	// Conditions Conditions represent the observations of a the current state of a device.
+	Conditions []Condition `json:"conditions"`
+
+	// Config Current status of the device config.
+	Config DeviceConfigStatus `json:"config"`
+
+	// DeltaGeneration Pair counts (completed/total) for a prepare in flight. Per-pair phase is one DeltaGenerationProgress event per step, not a percent heartbeat. Condition messages carry the same completed/total counts.
+	DeltaGeneration *DeltaGenerationStatus `json:"deltaGeneration,omitempty"`
+
+	// DependencySync DependencySyncStatus represents the synchronization fingerprints for external dependencies of a device, captured at render time.
+	DependencySync *DependencySyncStatus `json:"dependencySync,omitempty"`
+
+	// EnrollmentCredential Server-owned enrollment credential revocation state for a device.
+	EnrollmentCredential *DeviceEnrollmentCredentialStatus `json:"enrollmentCredential,omitempty"`
+
+	// EnrollmentHooks Enrollment hooks state for a device.
+	EnrollmentHooks *DeviceEnrollmentHooksStatus `json:"enrollmentHooks,omitempty"`
+
+	// Integrity Summary status of the integrity of the device.
+	Integrity DeviceIntegrityStatus `json:"integrity"`
+
+	// LastSeen The last time the device was seen by the service (NOTE: this property is not returned by the API).
+	LastSeen *time.Time `json:"-"`
+
+	// Lifecycle Current status of the device lifecycle.
+	Lifecycle DeviceLifecycleStatus `json:"lifecycle"`
+
+	// Os Current status of the device OS.
+	Os DeviceOsStatus `json:"os"`
+
+	// Resources Current status of the resources of the device.
+	Resources DeviceResourceStatus `json:"resources"`
+
+	// Summary A summary of the health of the device hardware and operating system resources.
+	Summary DeviceSummaryStatus `json:"summary"`
+
+	// SystemInfo System information collected from the device. Capability fields require a server-first rollout: a server that does not recognize a field rejects the status update.
+	SystemInfo DeviceSystemInfo `json:"systemInfo"`
+
+	// SystemInfoStatus Status of the system information collection sources for a device.
+	SystemInfoStatus *DeviceSystemInfoStatus `json:"systemInfoStatus,omitempty"`
+
+	// Systemd List of systemd unit statuses.
+	Systemd *[]SystemdUnitStatus `json:"systemd,omitempty"`
+
+	// UpdateContext Reported terminal rollback result. Present only with an Updating condition whose status is False and reason is Error.
+	UpdateContext *DeviceUpdateContext `json:"updateContext,omitempty"`
+
+	// Updated Current status of the device update.
+	Updated DeviceUpdatedStatus `json:"updated"`
+}
 
 // DeviceSummaryStatus A summary of the health of the device hardware and operating system resources.
 type DeviceSummaryStatus struct {
@@ -2882,7 +2983,25 @@ type HttpConfigProviderSpec struct {
 }
 
 // HttpConfigResource HTTPS Repository settings for an authorized device consumer. The service generates this resource when rendering.
-type HttpConfigResource = HttpConfigResourceInternal
+type HttpConfigResource struct {
+	// HttpConfig Configuration for HTTP transport.
+	HttpConfig *HttpConfig `json:"httpConfig,omitempty"`
+
+	// Name The literal http prefix followed by the Repository name.
+	Name string `json:"name"`
+
+	// Repository Name of the Repository in the device's organization.
+	Repository string `json:"repository"`
+
+	// Type Configuration resource kind.
+	Type HttpConfigResourceType `json:"type"`
+
+	// Url HTTPS base URL of the Repository.
+	Url string `json:"url"`
+}
+
+// HttpConfigResourceType Configuration resource kind.
+type HttpConfigResourceType string
 
 // HttpRepoSpec HTTP endpoint specification for fetching configuration.
 type HttpRepoSpec struct {
@@ -3985,7 +4104,13 @@ type Status struct {
 }
 
 // StatusDetails Machine-readable state that lets a client recover from a rejected write without reading the resource again.
-type StatusDetails = StatusDetailsInternal
+type StatusDetails struct {
+	// AgentStatusVersion Last agent status version accepted by the server.
+	AgentStatusVersion *int64 `json:"agentStatusVersion,omitempty"`
+
+	// EnrollmentHooksCondition Condition contains details for one aspect of the current state of this API Resource.
+	EnrollmentHooksCondition *Condition `json:"enrollmentHooksCondition,omitempty"`
+}
 
 // SystemInfoSourceStatus Collection status for a single system information source.
 type SystemInfoSourceStatus struct {

@@ -14,7 +14,7 @@ type Status = PrivateStatus
 // StatusDetails carries machine-readable recovery state for a rejected write.
 type StatusDetails = PrivateStatusDetails
 
-const StatusReasonFirmwareAttemptMissing = v1beta1.StatusReasonFirmwareAttemptMissing
+const StatusReasonFirmwareAttemptMissing = "FirmwareAttemptMissing"
 
 const StatusReasonStaleStatusVersion = v1beta1.StatusReasonStaleStatusVersion
 

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	agentapi "github.com/flightctl/flightctl/api/agent/v1beta1"
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	convert "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	"github.com/flightctl/flightctl/internal/api_server/middleware"
@@ -54,7 +53,7 @@ func TestFirmwarePolicyAuthentication(t *testing.T) {
 				req := httptest.NewRequest(method, "/", nil).WithContext(ctx)
 				w := httptest.NewRecorder()
 				if method == http.MethodGet {
-					handler.GetFirmwarePolicy(w, req, tc.device, agentapi.GetFirmwarePolicyParams{})
+				handler.GetFirmwarePolicy(w, req, tc.device, firmwarepolicy.PollParams{})
 				} else {
 					handler.AcknowledgeFirmwarePolicy(w, req, tc.device)
 				}
@@ -83,11 +82,11 @@ func TestRenderedFirmwarePolicySignalAuthentication(t *testing.T) {
 			handler := NewAgentTransportHandler(svc, nil, nil, convert.NewConverter(), nil, logrus.New())
 			ctx := context.WithValue(util.WithOrganizationID(context.Background(), tc.org), consts.IdentityCtxKey, identity)
 			req := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
-			req.Header.Set(agentapi.CheckFirmwarePolicyHeader, "true")
+			req.Header.Set(firmwarepolicy.CheckPolicyHeader, "true")
 			w := httptest.NewRecorder()
 			handler.GetRenderedDevice(w, req, tc.device, api.GetRenderedDeviceParams{})
 			require.Equal(t, tc.status, w.Code)
-			require.Empty(t, w.Header().Get(agentapi.FirmwarePolicyRequiredHeader))
+			require.Empty(t, w.Header().Get(firmwarepolicy.PolicyRequiredHeader))
 		})
 	}
 }
@@ -102,7 +101,7 @@ func TestFirmwarePolicyAuthenticatedRead(t *testing.T) {
 	svc.EXPECT().GetFirmwarePolicy(gomock.Any(), org, "device", int64(0), "").Return(view, domain.StatusOK())
 	req := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx)
 	w := httptest.NewRecorder()
-	handler.GetFirmwarePolicy(w, req, "device", agentapi.GetFirmwarePolicyParams{})
+	handler.GetFirmwarePolicy(w, req, "device", firmwarepolicy.PollParams{})
 	require.Equal(t, 200, w.Code)
 	require.Contains(t, w.Body.String(), view.Digest)
 }

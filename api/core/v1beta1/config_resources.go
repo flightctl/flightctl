@@ -17,28 +17,20 @@ import (
 )
 
 var (
-	registryScopeRegexp  = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$`)
-	consumerDigestRegexp = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	registryScopeRegexp = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$`)
 )
 
 // ValidateConfigResources validates the public rendered intent contract and
 // collection-wide identities.
 func ValidateConfigResources(resources []ConfigResource) []error {
-	return validateConfigResources(resources, false)
+	return validateConfigResources(resources)
 }
 
-// ValidateConfigResourcesInternal validates rendered resources that may carry
-// the internal firmware consumer binding. It is intentionally not part of the
-// public API contract.
-func ValidateConfigResourcesInternal(resources []ConfigResource) []error {
-	return validateConfigResources(resources, true)
-}
-
-func validateConfigResources(resources []ConfigResource, internal bool) []error {
+func validateConfigResources(resources []ConfigResource) []error {
 	var errs []error
 	names, endpoints := map[string]bool{}, map[string]bool{}
 	for i, resource := range resources {
-		for _, err := range resource.validate(internal) {
+		for _, err := range resource.validate() {
 			errs = append(errs, fmt.Errorf("configResources[%d]: %w", i, err))
 		}
 		var name string
@@ -72,16 +64,10 @@ func validateConfigResources(resources []ConfigResource, internal bool) []error 
 }
 
 func (resource ConfigResource) Validate() []error {
-	return resource.validate(false)
+	return resource.validate()
 }
 
-// ValidateInternal validates an internal rendered resource, including the
-// firmware consumer binding that is absent from the public schema.
-func (resource ConfigResource) ValidateInternal() []error {
-	return resource.validate(true)
-}
-
-func (resource ConfigResource) validate(internal bool) []error {
+func (resource ConfigResource) validate() []error {
 	kind, _ := resource.Discriminator()
 	var errs []error
 	switch kind {
@@ -106,28 +92,12 @@ func (resource ConfigResource) validate(internal bool) []error {
 		if cfg := repository.HttpConfig; cfg != nil && cfg.SkipServerVerification != nil && *cfg.SkipServerVerification {
 			errs = append(errs, errors.New("httpConfig must verify the server certificate"))
 		}
-		if internal {
-			if repository.Consumer.Type != HttpConfigResourceConsumerTypeFirmware {
-				errs = append(errs, errors.New("consumer type must be firmware"))
-			}
-			if !consumerDigestRegexp.MatchString(repository.Consumer.IntentDigest) {
-				errs = append(errs, errors.New("consumer intentDigest must be a sha256 digest"))
-			}
-			if !consumerDigestRegexp.MatchString(repository.Consumer.DescriptorDigest) {
-				errs = append(errs, errors.New("consumer descriptorDigest must be a sha256 digest"))
-			}
-		}
 	default:
 		return []error{errors.New("type must be registry or http")}
 	}
 	var value any
 	if err := json.Unmarshal(resource.union, &value); err != nil {
 		return append(errs, errors.New("configuration resource must be a JSON object"))
-	}
-	if internal {
-		if object, ok := value.(map[string]any); ok {
-			delete(object, "consumer")
-		}
 	}
 	spec, err := GetSpec()
 	if err != nil {

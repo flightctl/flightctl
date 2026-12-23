@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/pkg/jsonpatch"
 	"github.com/getkin/kin-openapi/openapi3"
@@ -20,8 +19,8 @@ const (
 )
 
 const (
-	firmwareSpecSchemaName   = "FirmwareSpec"
-	firmwareStatusSchemaName = "FirmwareStatus"
+	firmwareSpecSchemaName   = "PrivateFirmwareSpec"
+	firmwareStatusSchemaName = "PrivateFirmwareStatus"
 )
 
 // ValidateFirmwareReplacement rejects a PUT that would omit managed firmware.
@@ -96,7 +95,7 @@ func ValidatePatchedFirmwareJSON(patched []byte, path string) error {
 // validateRawFirmware checks a decoded raw JSON value at path against the
 // named API schema.
 func validateRawFirmware(value any, path, schemaName string) error {
-	swagger, err := api.GetFirmwareInternalSpec()
+	swagger, err := domain.GetPrivateSpec()
 	if err != nil {
 		return fmt.Errorf("failed to load the API schema: %w", err)
 	}

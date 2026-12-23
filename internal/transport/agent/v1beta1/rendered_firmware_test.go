@@ -21,7 +21,7 @@ import (
 	"go.uber.org/mock/gomock"
 )
 
-func TestRenderedDeviceOnlyCarriesFirmwareIntent(t *testing.T) {
+func TestRenderedDeviceOmitsFirmwareIntent(t *testing.T) {
 	org := uuid.New()
 	svc := device.NewMockService(gomock.NewController(t))
 	handler := NewAgentTransportHandler(svc, nil, nil, convert.NewConverter(), nil, logrus.New())
@@ -32,6 +32,6 @@ func TestRenderedDeviceOnlyCarriesFirmwareIntent(t *testing.T) {
 	res := httptest.NewRecorder()
 	handler.GetRenderedDevice(res, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx), "device", api.GetRenderedDeviceParams{})
 	require.Equal(t, http.StatusOK, res.Code)
-	require.Contains(t, res.Body.String(), `"firmware"`)
+	require.NotContains(t, res.Body.String(), `"firmware"`)
 	require.NotContains(t, res.Body.String(), `"firmwareTransport"`)
 }

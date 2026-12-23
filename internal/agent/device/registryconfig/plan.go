@@ -269,7 +269,7 @@ func validateResources(resources *[]v1beta1.ConfigResource) ([]v1beta1.RegistryC
 	if resources == nil {
 		return nil, nil
 	}
-	if err := errors.Join(v1beta1.ValidateConfigResourcesInternal(*resources)...); err != nil {
+	if err := errors.Join(v1beta1.ValidateConfigResources(*resources)...); err != nil {
 		return nil, fmt.Errorf("%w: %w", deviceerrors.ErrInvalidConfigResource, err)
 	}
 	registries := make([]v1beta1.RegistryConfigResource, 0, len(*resources))

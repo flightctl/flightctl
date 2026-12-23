@@ -61,9 +61,6 @@ func StatusResourceNotFound(kind, name string) Status {
 	return NewFailureStatus(http.StatusNotFound, http.StatusText(http.StatusNotFound), fmt.Sprintf("%s of name %q not found", kind, name))
 }
 
-// StatusReasonFirmwareAttemptMissing identifies a report that omits an outstanding attempt.
-const StatusReasonFirmwareAttemptMissing = "FirmwareAttemptMissing"
-
 // StatusReasonStaleStatusVersion identifies a status write whose version is not newer than the stored version.
 const StatusReasonStaleStatusVersion = "StaleStatusVersion"
 

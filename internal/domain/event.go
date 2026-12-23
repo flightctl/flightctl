@@ -173,7 +173,7 @@ const (
 	UpdatedFieldSpecSelector             = v1beta1.SpecSelector
 	UpdatedFieldSpecTemplate             = v1beta1.SpecTemplate
 	UpdatedFieldEnrollmentHooksCondition = v1beta1.StatusConditionsEnrollmentHooks
-	UpdatedFieldStatusFirmware           = v1beta1.StatusFirmware
+	UpdatedFieldStatusFirmware           = "status.firmware"
 
 	// Direct aliases for compatibility
 	Labels         = v1beta1.Labels
@@ -181,7 +181,7 @@ const (
 	Spec           = v1beta1.Spec
 	SpecSelector   = v1beta1.SpecSelector
 	SpecTemplate   = v1beta1.SpecTemplate
-	StatusFirmware = v1beta1.StatusFirmware
+	StatusFirmware = "status.firmware"
 )
 
 // ========== Utility Functions ==========
