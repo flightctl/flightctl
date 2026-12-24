@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -136,31 +138,33 @@ func (m *management) UpdateDeviceStatusPrivate(ctx context.Context, name string,
 	if err != nil {
 		return err
 	}
-	resp, err := m.client.ReplaceDeviceStatusWithBodyWithResponse(ctx, name, "application/json", bytes.NewReader(body), rcb...)
+	resp, err := privateRequest(ctx, m.client, http.MethodPut, fmt.Sprintf("/internal/devices/%s/status", url.PathEscape(name)), bytes.NewReader(body), nil, rcb...)
 	if m.rpcMetricsCallbackFunc != nil {
 		m.rpcMetricsCallbackFunc("update_device_status_duration", time.Since(start).Seconds(), err)
 	}
 	if err != nil {
 		return err
 	}
-	if resp.HTTPResponse != nil {
-		defer func() { _ = resp.HTTPResponse.Body.Close() }()
+	defer func() { _ = resp.Body.Close() }()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
 	}
 
-	switch resp.StatusCode() {
+	switch resp.StatusCode {
 	case http.StatusOK:
 		return nil
 	case http.StatusBadRequest:
-		status := privateResponseStatus(resp.Body)
+		status := privateResponseStatus(respBody)
 		if status != nil && status.Reason == domain.StatusReasonFirmwareAttemptMissing {
 			return statusWriteError(ErrFirmwareAttemptMissing, status)
 		}
 		if status != nil && status.Message != "" {
-			return fmt.Errorf("%w: %s: %s", ErrStatusWriteBadRequest, resp.Status(), status.Message)
+			return fmt.Errorf("%w: %s: %s", ErrStatusWriteBadRequest, resp.Status, status.Message)
 		}
-		return fmt.Errorf("%w: %s", ErrStatusWriteBadRequest, resp.Status())
+		return fmt.Errorf("%w: %s", ErrStatusWriteBadRequest, resp.Status)
 	case http.StatusConflict:
-		status := privateResponseStatus(resp.Body)
+		status := privateResponseStatus(respBody)
 		if status != nil {
 			switch status.Reason {
 			case domain.StatusReasonStaleStatusVersion:
@@ -170,7 +174,7 @@ func (m *management) UpdateDeviceStatusPrivate(ctx context.Context, name string,
 			}
 		}
 	}
-	return fmt.Errorf("update device status failed: %s", resp.Status())
+	return fmt.Errorf("update device status failed: %s", resp.Status)
 }
 
 func privateResponseStatus(body []byte) *domain.Status {
@@ -266,37 +270,44 @@ func (m *management) GetRenderedDevice(ctx context.Context, name string, params 
 // generated model no longer contains them.
 func (m *management) GetRenderedDevicePrivate(ctx context.Context, name string, params *v1beta1.GetRenderedDeviceParams, rcb ...client.RequestEditorFn) (*domain.Device, int, bool, error) {
 	start := time.Now()
-	resp, err := m.client.GetRenderedDeviceWithResponse(ctx, name, params, rcb...)
+	var query url.Values
+	if params != nil && params.KnownRenderedVersion != nil {
+		query = url.Values{}
+		query.Set("knownRenderedVersion", *params.KnownRenderedVersion)
+	}
+	resp, err := privateRequest(ctx, m.client, http.MethodGet, fmt.Sprintf("/internal/devices/%s/rendered", url.PathEscape(name)), nil, query, rcb...)
 	if m.rpcMetricsCallbackFunc != nil {
 		m.rpcMetricsCallbackFunc("get_rendered_device_spec_duration", time.Since(start).Seconds(), err)
 	}
 	if err != nil {
 		return nil, http.StatusInternalServerError, false, err
 	}
-	if resp.HTTPResponse != nil {
-		defer func() { _ = resp.HTTPResponse.Body.Close() }()
+	defer func() { _ = resp.Body.Close() }()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, resp.StatusCode, false, err
 	}
 
 	required := false
-	switch resp.StatusCode() {
+	switch resp.StatusCode {
 	case http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusConflict:
-		required = resp.HTTPResponse.Header.Get(firmwarepolicy.PolicyRequiredHeader) == "true"
+		required = resp.Header.Get(firmwarepolicy.PolicyRequiredHeader) == "true"
 	}
 
-	switch resp.StatusCode() {
+	switch resp.StatusCode {
 	case http.StatusOK, http.StatusAccepted:
 		var device domain.Device
-		if err := json.Unmarshal(resp.Body, &device); err != nil {
-			return nil, resp.StatusCode(), required, err
+		if err := json.Unmarshal(respBody, &device); err != nil {
+			return nil, resp.StatusCode, required, err
 		}
-		return &device, resp.StatusCode(), required, nil
+		return &device, resp.StatusCode, required, nil
 	case http.StatusNotFound:
-		if len(resp.Body) > 0 && strings.Contains(string(resp.Body), "Device of name") && strings.Contains(string(resp.Body), "not found") {
-			return nil, resp.StatusCode(), false, ErrDeviceNotFound
+		if len(respBody) > 0 && strings.Contains(string(respBody), "Device of name") && strings.Contains(string(respBody), "not found") {
+			return nil, resp.StatusCode, false, ErrDeviceNotFound
 		}
-		return nil, resp.StatusCode(), required, nil
+		return nil, resp.StatusCode, required, nil
 	default:
-		return nil, resp.StatusCode(), required, nil
+		return nil, resp.StatusCode, required, nil
 	}
 }
 

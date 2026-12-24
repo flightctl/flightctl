@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	agentv1beta1 "github.com/flightctl/flightctl/api/agent/v1beta1"
@@ -376,6 +377,13 @@ func (s *AgentServer) prepareHTTPHandler(ctx context.Context) (http.Handler, err
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// This closure "captures" the handlers created above.
 
+			// Private enrollment routes are not in the public metadata
+			// registry, so route them explicitly to enrollment auth.
+			if r.URL.Path == "/internal/enrollmentrequests" || strings.HasPrefix(r.URL.Path, "/internal/enrollmentrequests/") {
+				enrollmentAuthHandler.ServeHTTP(w, r)
+				return
+			}
+
 			// Check if this is an enrollment request
 			if isEnrollmentRequest(r) {
 				// Route to the pre-built enrollment handler
@@ -476,11 +484,23 @@ func (s *AgentServer) prepareHTTPHandler(ctx context.Context) (http.Handler, err
 		r.Mount("/", negotiatedRouter)
 	})
 
+	s.registerPrivateRoutes(router, handlerV1Beta1)
+
 	if err := s.enrollmentAuthMiddleware.Start(ctx); err != nil {
 		return nil, err
 	}
 
 	return otelhttp.NewHandler(router, "agent-http-server", otelhttp.WithServerName(s.cfg.Service.AgentEndpointAddress)), nil
+}
+
+// registerPrivateRoutes mounts the firmware-bearing agent transport only when
+// the server firmware gate is enabled. These routes are not part of the public
+// OpenAPI contract.
+func (s *AgentServer) registerPrivateRoutes(r chi.Router, handler *agenttransportv1beta1.AgentTransportHandler) {
+	if !s.cfg.Firmware.Enabled {
+		return
+	}
+	r.Route("/internal", handler.RegisterPrivateRoutes)
 }
 
 // grpcMuxHandlerFunc dispatches requests to the gRPC server or the HTTP handler based on the request headers

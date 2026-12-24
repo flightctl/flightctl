@@ -78,7 +78,7 @@ func Test_getRenderedFromManagementAPIWithRetry(t *testing.T) {
 		requestErr := errors.New("failed to make request for spec")
 		v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, gomock.Any()).Return(nil, http.StatusInternalServerError, false, requestErr)
 
-		_, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1", &v1beta1.Device{})
+		_, _, _, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1")
 		v.assertions.ErrorIs(err, errors.ErrGettingDeviceSpec)
 	})
 
@@ -87,7 +87,7 @@ func Test_getRenderedFromManagementAPIWithRetry(t *testing.T) {
 		defer v.finish()
 		v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, gomock.Any()).Return(nil, http.StatusNoContent, false, nil)
 
-		_, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1", &v1beta1.Device{})
+		_, _, _, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1")
 		v.assertions.ErrorIs(err, errors.ErrNoContent)
 	})
 
@@ -96,7 +96,7 @@ func Test_getRenderedFromManagementAPIWithRetry(t *testing.T) {
 		defer v.finish()
 		v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, gomock.Any()).Return(nil, http.StatusConflict, false, nil)
 
-		_, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1", &v1beta1.Device{})
+		_, _, _, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1")
 		v.assertions.ErrorIs(err, errors.ErrNoContent)
 	})
 	t.Run("accepts console-only update with 202", func(tt *testing.T) {
@@ -109,18 +109,18 @@ func Test_getRenderedFromManagementAPIWithRetry(t *testing.T) {
 		}
 		v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, gomock.Any()).Return(device, http.StatusAccepted, false, nil)
 
-		rendered := &v1beta1.Device{}
-		success, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1", rendered)
+		rendered, private, success, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1")
 		v.assertions.NoError(err)
 		v.assertions.True(success)
 		v.assertions.Equal(device, rendered)
+		v.assertions.Nil(private)
 	})
 	t.Run("rejects 202 without console-only marker", func(tt *testing.T) {
 		v := setup(tt)
 		defer v.finish()
 		v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, gomock.Any()).Return(&v1beta1.Device{}, http.StatusAccepted, false, nil)
 
-		_, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1", &v1beta1.Device{})
+		_, _, _, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1")
 		v.assertions.ErrorIs(err, errors.ErrGettingDeviceSpec)
 	})
 
@@ -129,7 +129,7 @@ func Test_getRenderedFromManagementAPIWithRetry(t *testing.T) {
 		defer v.finish()
 		v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, gomock.Any()).Return(nil, http.StatusOK, false, nil)
 
-		_, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1", &v1beta1.Device{})
+		_, _, _, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "1")
 		v.assertions.ErrorIs(err, errors.ErrNilResponse)
 	})
 
@@ -140,11 +140,11 @@ func Test_getRenderedFromManagementAPIWithRetry(t *testing.T) {
 		params := &v1beta1.GetRenderedDeviceParams{}
 		v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, params).Return(device, http.StatusOK, false, nil)
 
-		rendered := &v1beta1.Device{}
-		success, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "", rendered)
+		rendered, private, success, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "")
 		v.assertions.NoError(err)
 		v.assertions.True(success)
 		v.assertions.Equal(device, rendered)
+		v.assertions.Nil(private)
 	})
 
 	t.Run("makes a request with the passed renderedVersion when set", func(tt *testing.T) {
@@ -155,11 +155,11 @@ func Test_getRenderedFromManagementAPIWithRetry(t *testing.T) {
 		params := &v1beta1.GetRenderedDeviceParams{KnownRenderedVersion: &renderedVersion}
 		v.mockClient.EXPECT().GetRenderedDevice(v.ctx, v.deviceName, params).Return(device, http.StatusOK, false, nil)
 
-		rendered := &v1beta1.Device{}
-		success, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "24", rendered)
+		rendered, private, success, err := v.notifier.getRenderedFromManagementAPIWithRetry(v.ctx, "24")
 		v.assertions.NoError(err)
 		v.assertions.True(success)
 		v.assertions.Equal(device, rendered)
+		v.assertions.Nil(private)
 	})
 }
 

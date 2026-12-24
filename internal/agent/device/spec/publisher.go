@@ -2,7 +2,6 @@ package spec
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -14,6 +13,7 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/errors"
 	agentclient "github.com/flightctl/flightctl/internal/api/client/agent"
+	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/pkg/log"
@@ -89,9 +89,9 @@ type Publisher interface {
 	WatchConsoles() Watcher
 	WatchLogSessions() Watcher
 	SetClient(client.Management)
+	SetFirmwareEnabled(bool)
 	SetOnConflictPausedInvalidator(LastStatusInvalidator)
 	SetFirmwarePolicyReceiver(FirmwarePolicyReceiver)
-	SetFirmwareEnabled(bool)
 	ResetVersion(version string)
 }
 
@@ -148,8 +148,7 @@ func (n *publisher) ResetVersion(version string) {
 func (n *publisher) getRenderedFromManagementAPIWithRetry(
 	ctx context.Context,
 	renderedVersion string,
-	rendered *v1beta1.Device,
-) (bool, error) {
+) (*v1beta1.Device, *domain.Device, bool, error) {
 	params := &v1beta1.GetRenderedDeviceParams{}
 	if renderedVersion != "" {
 		params.KnownRenderedVersion = &renderedVersion
@@ -163,10 +162,45 @@ func (n *publisher) getRenderedFromManagementAPIWithRetry(
 		})
 	}
 
+	if n.firmwareEnabled.Load() {
+		privateClient, ok := n.managementClient.(client.FirmwareManagement)
+		if !ok {
+			return nil, nil, false, fmt.Errorf("%w: private firmware rendered transport is unavailable", errors.ErrGettingDeviceSpec)
+		}
+		device, statusCode, policyRequired, err := privateClient.GetRenderedDevicePrivate(ctx, n.deviceName, params, editors...)
+		if err != nil {
+			n.log.Debugf("Failed to get private rendered device spec: %v", err)
+			return nil, nil, false, fmt.Errorf("%w: %w", errors.ErrGettingDeviceSpec, err)
+		}
+		if checkPolicy && policyRequired {
+			n.firmwarePolicy.RequirePolicy()
+		}
+		switch statusCode {
+		case http.StatusOK:
+			if device == nil {
+				return nil, nil, false, errors.ErrNilResponse
+			}
+			return convertv1beta1.NewDeviceConverter().FromDomain(device), device, true, nil
+		case http.StatusAccepted:
+			if device == nil {
+				return nil, nil, false, errors.ErrNilResponse
+			}
+			public := convertv1beta1.NewDeviceConverter().FromDomain(device)
+			if !isConsoleOnlyResponse(public) {
+				return nil, nil, false, fmt.Errorf("%w: accepted response was not a console-only update", errors.ErrGettingDeviceSpec)
+			}
+			return public, device, true, nil
+		case http.StatusNoContent, http.StatusConflict:
+			return nil, nil, true, errors.ErrNoContent
+		default:
+			return nil, nil, false, fmt.Errorf("%w: unexpected status code %d", errors.ErrGettingDeviceSpec, statusCode)
+		}
+	}
+
 	resp, statusCode, policyRequired, err := n.managementClient.GetRenderedDevice(ctx, n.deviceName, params, editors...)
 	if err != nil {
 		n.log.Debugf("Failed to get rendered device spec: %v", err)
-		return false, fmt.Errorf("%w: %w", errors.ErrGettingDeviceSpec, err)
+		return nil, nil, false, fmt.Errorf("%w: %w", errors.ErrGettingDeviceSpec, err)
 	}
 	if checkPolicy && policyRequired {
 		n.firmwarePolicy.RequirePolicy()
@@ -176,28 +210,26 @@ func (n *publisher) getRenderedFromManagementAPIWithRetry(
 	case http.StatusOK:
 		if resp == nil {
 			// 200 OK but response is nil
-			return false, errors.ErrNilResponse
+			return nil, nil, false, errors.ErrNilResponse
 		}
-		*rendered = *resp
-		return true, nil
+		return resp, nil, true, nil
 
 	case http.StatusAccepted:
 		if resp == nil {
-			return false, errors.ErrNilResponse
+			return nil, nil, false, errors.ErrNilResponse
 		}
 		if !isConsoleOnlyResponse(resp) {
-			return false, fmt.Errorf("%w: accepted response was not a console-only update", errors.ErrGettingDeviceSpec)
+			return nil, nil, false, fmt.Errorf("%w: accepted response was not a console-only update", errors.ErrGettingDeviceSpec)
 		}
-		*rendered = *resp
-		return true, nil
+		return resp, nil, true, nil
 
 	case http.StatusNoContent, http.StatusConflict:
 		// no new content available, spec unchanged
-		return true, errors.ErrNoContent
+		return nil, nil, true, errors.ErrNoContent
 
 	default:
 		// unexpected status codes
-		return false, fmt.Errorf("%w: unexpected status code %d", errors.ErrGettingDeviceSpec, statusCode)
+		return nil, nil, false, fmt.Errorf("%w: unexpected status code %d", errors.ErrGettingDeviceSpec, statusCode)
 	}
 }
 
@@ -288,14 +320,18 @@ func (n *publisher) pollAndPublish(ctx context.Context) error {
 
 	n.log.Debugf("Polling management service for new rendered device spec: last known version: %s", n.lastKnownVersion)
 
-	newDesired := &v1beta1.Device{}
+	var newDesired *v1beta1.Device
+	var privateDesired *domain.Device
 
 	var cancel context.CancelFunc
 	startTime := time.Now()
 	ctx, cancel = context.WithTimeout(ctx, longPollTimeout)
 	defer cancel()
 	err := poll.BackoffWithContext(ctx, n.pollConfig, func(ctx context.Context) (bool, error) {
-		return n.getRenderedFromManagementAPIWithRetry(ctx, n.lastKnownVersion, newDesired)
+		var retry bool
+		var err error
+		newDesired, privateDesired, retry, err = n.getRenderedFromManagementAPIWithRetry(ctx, n.lastKnownVersion)
+		return retry, err
 	})
 
 	duration := time.Since(startTime)
@@ -378,8 +414,7 @@ func (n *publisher) pollAndPublish(ctx context.Context) error {
 		n.log.Debugf("Received rendered device with unchanged version %s (last known: %s)", newVersion, n.lastKnownVersion)
 	}
 
-	if n.firmwareEnabled.Load() {
-		privateDesired := deviceToPrivate(newDesired)
+	if n.firmwareEnabled.Load() && privateDesired != nil {
 		for _, w := range n.privateWatchers {
 			if err := w.buffer.Push(privateDesired); err != nil {
 				n.log.Errorf("Failed to notify private watcher: %v", err)
@@ -392,23 +427,6 @@ func (n *publisher) pollAndPublish(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-// deviceToPrivate converts a public rendered device to the private model via
-// JSON without referencing public firmware symbols.
-func deviceToPrivate(device *v1beta1.Device) *domain.Device {
-	if device == nil {
-		return nil
-	}
-	raw, err := json.Marshal(device)
-	if err != nil {
-		return nil
-	}
-	var out domain.Device
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil
-	}
-	return &out
 }
 
 func (n *publisher) Run(ctx context.Context) {
