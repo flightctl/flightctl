@@ -1941,6 +1941,10 @@ func TestRenderDeviceRepositoryReferenceOutcomes(t *testing.T) {
 	}
 }
 
+func firmwareEnabledConfig() *config.Config {
+	return &config.Config{Firmware: config.FirmwareConfig{Enabled: true}}
+}
+
 func TestRenderDevice_WhenTheRenderedWriteIsHeldForFirmwareItShouldNotRecordARenderFailure(t *testing.T) {
 	const deviceName = "device-with-firmware"
 	orgId := uuid.New()
@@ -1966,7 +1970,7 @@ func TestRenderDevice_WhenTheRenderedWriteIsHeldForFirmwareItShouldNotRecordARen
 		Return(domain.NewFailureStatus(http.StatusConflict, domain.DeviceSpecValidReasonFirmwareUnsupported, "device is held"))
 
 	event := createTestEvent(domain.DeviceKind, domain.EventReasonResourceUpdated, deviceName)
-	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
+	logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), firmwareEnabledConfig())
 
 	require.NoError(t, logic.RenderDevice(context.Background(), orgId, event))
 }
@@ -2064,7 +2068,7 @@ func TestRenderDevice_UnchangedSpecFirmwareHoldReconciliation(t *testing.T) {
 			}
 
 			event := createTestEvent(domain.DeviceKind, domain.EventReasonReferencedRepositoryUpdated, deviceName)
-			logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
+			logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), firmwareEnabledConfig())
 
 			require.NoError(t, logic.RenderDevice(context.Background(), orgId, event))
 		})
@@ -2114,7 +2118,7 @@ func TestRenderDevice_RedundantRolloutSelectionReconcilesFirmwareHold(t *testing
 				Return(statusOK)
 
 			event := createTestEvent(domain.DeviceKind, domain.EventReasonFleetRolloutDeviceSelected, deviceName)
-			logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), &config.Config{})
+			logic := NewDeviceRenderLogic(logrus.New(), mockDeviceSvc, emptyRegistryRepositories(ctrl), nil, nil, newTestKVStore(), firmwareEnabledConfig())
 
 			require.NoError(t, logic.RenderDevice(context.Background(), orgId, event))
 		})

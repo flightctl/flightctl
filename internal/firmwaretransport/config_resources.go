@@ -40,7 +40,7 @@ func ConfigResources(binding Binding, target *domain.FirmwareSpec, descriptorDig
 		entry := domain.HttpConfigResource{
 			Type: domain.HttpConfigResourceTypeHttp, Name: "http:" + source.Repository,
 			Repository: source.Repository, Url: source.URL,
-			Consumer: domain.HttpConfigResourceConsumer{
+			Consumer: &domain.HttpConfigResourceConsumer{
 				Type: domain.HttpConfigResourceConsumerTypeFirmware, IntentDigest: digest, DescriptorDigest: descriptorDigest,
 			},
 		}
@@ -85,7 +85,7 @@ func SelectedBinding(target *domain.Device, repositories []string, descriptorDig
 		if !slices.Contains(repositories, entry.Repository) {
 			continue
 		}
-		if entry.Consumer.Type != domain.HttpConfigResourceConsumerTypeFirmware || entry.Consumer.IntentDigest != digest ||
+		if entry.Consumer == nil || entry.Consumer.Type != domain.HttpConfigResourceConsumerTypeFirmware || entry.Consumer.IntentDigest != digest ||
 			entry.Consumer.DescriptorDigest != descriptorDigest || len(resource.ValidateInternal()) != 0 {
 			return Binding{}, errors.New("selected Repository resource does not match the admitted firmware target")
 		}

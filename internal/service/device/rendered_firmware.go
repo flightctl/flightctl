@@ -94,6 +94,9 @@ func (h *DeviceServiceHandler) renderFirmwareTransport(ctx context.Context, orgI
 }
 
 func (h *DeviceServiceHandler) renderDeviceConfigResources(ctx context.Context, orgID uuid.UUID, name string, device *domain.Device, existing string) (resources string, held bool, err error) {
+	if !h.firmwareEnabled {
+		return existing, false, nil
+	}
 	firmware, acquire, err := h.renderFirmwareTransport(ctx, orgID, name, device)
 	if err != nil {
 		return "", false, err
@@ -160,7 +163,7 @@ func (h *DeviceServiceHandler) filterRenderedHTTPResources(ctx context.Context, 
 			continue
 		}
 		entry, err := resource.AsPrivateHttpConfigResource()
-		if err != nil || entry.Consumer.IntentDigest != targetDigest {
+		if err != nil || entry.Consumer == nil || entry.Consumer.IntentDigest != targetDigest {
 			continue
 		}
 		if !h.firmwareAcquisitionGranted(orgID, name, profile, revision, entry.Consumer.DescriptorDigest) {
@@ -190,7 +193,7 @@ func isHTTPConfigResource(resource domain.ConfigResource) bool {
 // bindings during a firmware hold or withdrawal.
 func isFirmwareHTTPConfigResource(resource domain.ConfigResource) bool {
 	entry, err := resource.AsPrivateHttpConfigResource()
-	return err == nil && entry.Consumer.Type == domain.HttpConfigResourceConsumerTypeFirmware
+	return err == nil && entry.Consumer != nil && entry.Consumer.Type == domain.HttpConfigResourceConsumerTypeFirmware
 }
 
 func appendFirmwareConfigResources(rendered string, firmware []domain.ConfigResource) (string, error) {

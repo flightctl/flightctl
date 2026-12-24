@@ -26,10 +26,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newTestHandler() (*fakeStore, *fakeEvents, Service) {
+func newTestHandler(opts ...HandlerOption) (*fakeStore, *fakeEvents, Service) {
 	st := newFakeStore()
 	ev := &fakeEvents{}
-	svc := NewDeviceServiceHandler(st.device, st.catalog, st.fleet, ev, nil, "agent.example.com", logrus.New())
+	svc := NewDeviceServiceHandler(st.device, st.catalog, st.fleet, ev, nil, "agent.example.com", logrus.New(), opts...)
 	return st, ev, svc
 }
 
@@ -708,7 +708,7 @@ func TestReplaceDeviceRepositoryRefsIfCurrent(t *testing.T) {
 	})
 
 	t.Run("When firmware references cannot be known it should leave the stored references unchanged", func(t *testing.T) {
-		st, _, svc := newTestHandler()
+		st, _, svc := newTestHandler(WithApprovedDescriptorProvider(nil))
 		orgId := uuid.New()
 		generation := newDevice(t, st, orgId, nil)
 		_, status := svc.ReplaceDeviceRepositoryRefsIfCurrent(ctx, orgId, "foo", generation, testRefsSpec(t, false))
@@ -2039,7 +2039,7 @@ func TestGetRenderedDeviceWithFirmwarePolicyCheck(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			st, _, svc := newTestHandler()
+			st, _, svc := newTestHandler(WithApprovedDescriptorProvider(nil))
 			ctx := context.Background()
 			orgId := uuid.New()
 			_, err := st.device.Create(ctx, orgId, &tt.device, nil)
@@ -2079,7 +2079,7 @@ func TestGetRenderedDeviceWithFirmwarePolicyCheck_NoRenderedVersion(t *testing.T
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			st, _, svc := newTestHandler()
+			st, _, svc := newTestHandler(WithApprovedDescriptorProvider(nil))
 			ctx := context.Background()
 			orgId := uuid.New()
 			_, err := st.device.Create(ctx, orgId, &tt.device, nil)

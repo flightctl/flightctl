@@ -31,6 +31,16 @@ Detailed upgrade procedures will be documented here once upgrade paths are avail
 
 ### Release 1.5
 
+#### Firmware API removed before the final 1.5 release
+
+The firmware intent and observation surface (`spec.firmware` and
+`status.firmware`) was present in the `v1.5.0-rc1` release candidate but is not
+part of the final 1.5 public API. It was removed before the final release
+because the API is expected to change in 1.6, and 1.5 must not publish a
+supported contract that will break. Firmware code remains internal and
+disabled by default. No user action is required; manifests that used the
+release-candidate fields must remove them.
+
 #### Registry configuration delivery
 
 Automatic delivery of registry authentication, CA trust, and transport settings requires Flight Control agent 1.5 or later. Agents report support through `status.systemInfo.configResourcesSupported`. Renders that require registry configuration are held with `AgentCompatible=False` until the agent is upgraded. Existing manually configured authentication files continue to work. See [Delivering registry configuration to devices](../using/delivering-registry-configuration.md).

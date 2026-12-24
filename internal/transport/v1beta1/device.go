@@ -19,26 +19,27 @@ func (h *TransportHandler) CreateDevice(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	domainDevice := h.converter.Device().ToDomain(device)
+	domainDevice, err := h.converter.Device().ToDomainE(device)
+	if err != nil {
+		h.SetResponse(w, nil, domain.StatusBadRequest(err.Error()))
+		return
+	}
 	ctx := contextutil.WithPublicV1Beta1(r.Context())
 	body, status := deviceservice.CreateDeviceFromUntrusted(ctx, h.device, transport.OrgIDFromContext(ctx), domainDevice)
-	apiResult := h.converter.Device().FromDomain(body)
-	h.SetResponse(w, apiResult, status)
+	h.setDeviceResponse(w, body, status)
 }
 
 // (GET /api/v1/devices)
 func (h *TransportHandler) ListDevices(w http.ResponseWriter, r *http.Request, params apiv1beta1.ListDevicesParams) {
 	domainParams := h.converter.Device().ListParamsToDomain(params)
 	body, status := h.device.ListDevices(r.Context(), transport.OrgIDFromContext(r.Context()), domainParams, nil)
-	apiResult := h.converter.Device().ListFromDomain(body)
-	h.SetResponse(w, apiResult, status)
+	h.setDeviceListResponse(w, body, status)
 }
 
 // (GET /api/v1/devices/{name})
 func (h *TransportHandler) GetDevice(w http.ResponseWriter, r *http.Request, name string) {
 	body, status := h.device.GetDevice(r.Context(), transport.OrgIDFromContext(r.Context()), name)
-	apiResult := h.converter.Device().FromDomain(body)
-	h.SetResponse(w, apiResult, status)
+	h.setDeviceResponse(w, body, status)
 }
 
 // (PUT /api/v1/devices/{name})
@@ -49,11 +50,14 @@ func (h *TransportHandler) ReplaceDevice(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	domainDevice := h.converter.Device().ToDomain(device)
+	domainDevice, err := h.converter.Device().ToDomainE(device)
+	if err != nil {
+		h.SetResponse(w, nil, domain.StatusBadRequest(err.Error()))
+		return
+	}
 	ctx := contextutil.WithPublicV1Beta1(r.Context())
 	body, status := deviceservice.ReplaceDeviceFromUntrusted(ctx, h.device, transport.OrgIDFromContext(ctx), name, domainDevice, nil, true, true)
-	apiResult := h.converter.Device().FromDomain(body)
-	h.SetResponse(w, apiResult, status)
+	h.setDeviceResponse(w, body, status)
 }
 
 // (DELETE /api/v1/devices/{name})
@@ -65,8 +69,7 @@ func (h *TransportHandler) DeleteDevice(w http.ResponseWriter, r *http.Request, 
 // (GET /api/v1/devices/{name}/status)
 func (h *TransportHandler) GetDeviceStatus(w http.ResponseWriter, r *http.Request, name string) {
 	body, status := h.device.GetDeviceStatus(r.Context(), transport.OrgIDFromContext(r.Context()), name)
-	apiResult := h.converter.Device().FromDomain(body)
-	h.SetResponse(w, apiResult, status)
+	h.setDeviceResponse(w, body, status)
 }
 
 // (GET /api/v1/devices/{name}/lastseen)
@@ -84,18 +87,20 @@ func (h *TransportHandler) ReplaceDeviceStatus(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	domainDevice := h.converter.Device().ToDomain(device)
+	domainDevice, err := h.converter.Device().ToDomainE(device)
+	if err != nil {
+		h.SetResponse(w, nil, domain.StatusBadRequest(err.Error()))
+		return
+	}
 	body, status := h.device.ReplaceDeviceStatus(r.Context(), transport.OrgIDFromContext(r.Context()), name, domainDevice, false)
-	apiResult := h.converter.Device().FromDomain(body)
-	h.SetResponse(w, apiResult, status)
+	h.setDeviceResponse(w, body, status)
 }
 
 // (GET /api/v1/devices/{name}/rendered)
 func (h *TransportHandler) GetRenderedDevice(w http.ResponseWriter, r *http.Request, name string, params apiv1beta1.GetRenderedDeviceParams) {
 	domainParams := h.converter.Device().GetRenderedParamsToDomain(params)
 	body, status := h.device.GetRenderedDevice(r.Context(), transport.OrgIDFromContext(r.Context()), name, domainParams)
-	apiResult := h.converter.Device().FromDomain(body)
-	h.SetResponse(w, apiResult, status)
+	h.setDeviceResponse(w, body, status)
 }
 
 // (PATCH /api/v1/devices/{name})
@@ -109,8 +114,7 @@ func (h *TransportHandler) PatchDevice(w http.ResponseWriter, r *http.Request, n
 	domainPatch := h.converter.Common().PatchRequestToDomain(patch)
 	ctx := contextutil.WithPublicV1Beta1(r.Context())
 	body, status := h.device.PatchDevice(ctx, transport.OrgIDFromContext(ctx), name, domainPatch, true, true)
-	apiResult := h.converter.Device().FromDomain(body)
-	h.SetResponse(w, apiResult, status)
+	h.setDeviceResponse(w, body, status)
 }
 
 // (PATCH /api/v1/devices/{name}/status)
@@ -123,8 +127,7 @@ func (h *TransportHandler) PatchDeviceStatus(w http.ResponseWriter, r *http.Requ
 
 	domainPatch := h.converter.Common().PatchRequestToDomain(patch)
 	body, status := h.device.PatchDeviceStatus(r.Context(), transport.OrgIDFromContext(r.Context()), name, domainPatch, false)
-	apiResult := h.converter.Device().FromDomain(body)
-	h.SetResponse(w, apiResult, status)
+	h.setDeviceResponse(w, body, status)
 }
 
 // (PUT /api/v1/devices/{name}/decommission)
@@ -137,36 +140,31 @@ func (h *TransportHandler) DecommissionDevice(w http.ResponseWriter, r *http.Req
 
 	domainDecom := h.converter.Device().DecommissionToDomain(decom)
 	body, status := h.device.DecommissionDevice(r.Context(), transport.OrgIDFromContext(r.Context()), name, domainDecom)
-	apiResult := h.converter.Device().FromDomain(body)
-	h.SetResponse(w, apiResult, status)
+	h.setDeviceResponse(w, body, status)
 }
 
 // (POST /api/v1/devices/{name}/applications/{appname}/actions/stop)
 func (h *TransportHandler) StopDeviceApplication(w http.ResponseWriter, r *http.Request, name string, appName string) {
 	body, status := h.device.StopDeviceApplication(r.Context(), transport.OrgIDFromContext(r.Context()), name, appName)
-	apiResult := h.converter.Device().FromDomain(body)
-	h.SetResponse(w, apiResult, status)
+	h.setDeviceResponse(w, body, status)
 }
 
 // (POST /api/v1/devices/{name}/applications/{appname}/actions/start)
 func (h *TransportHandler) StartDeviceApplication(w http.ResponseWriter, r *http.Request, name string, appName string) {
 	body, status := h.device.StartDeviceApplication(r.Context(), transport.OrgIDFromContext(r.Context()), name, appName)
-	apiResult := h.converter.Device().FromDomain(body)
-	h.SetResponse(w, apiResult, status)
+	h.setDeviceResponse(w, body, status)
 }
 
 // (POST /api/v1/devices/{name}/applications/{appname}/actions/restart)
 func (h *TransportHandler) RestartDeviceApplication(w http.ResponseWriter, r *http.Request, name string, appName string) {
 	body, status := h.device.RestartDeviceApplication(r.Context(), transport.OrgIDFromContext(r.Context()), name, appName)
-	apiResult := h.converter.Device().FromDomain(body)
-	h.SetResponse(w, apiResult, status)
+	h.setDeviceResponse(w, body, status)
 }
 
 // (POST /api/v1/devices/{name}/enrollmenthooks/override)
 func (h *TransportHandler) OverrideDeviceEnrollmentHook(w http.ResponseWriter, r *http.Request, name string) {
 	body, status := h.device.OverrideDeviceEnrollmentHook(r.Context(), transport.OrgIDFromContext(r.Context()), name)
-	apiResult := h.converter.Device().FromDomain(body)
-	h.SetResponse(w, apiResult, status)
+	h.setDeviceResponse(w, body, status)
 }
 
 func (h *TransportHandler) OverrideDeviceEnrollmentCredential(w http.ResponseWriter, r *http.Request, name string) {
@@ -183,7 +181,7 @@ func (h *TransportHandler) OverrideDeviceEnrollmentCredential(w http.ResponseWri
 	}
 
 	device, status := h.device.OverrideDeviceEnrollmentCredential(r.Context(), transport.OrgIDFromContext(r.Context()), name, request)
-	h.SetResponse(w, h.converter.Device().FromDomain(device), status)
+	h.setDeviceResponse(w, device, status)
 }
 
 // (POST /api/v1/deviceactions/resume)

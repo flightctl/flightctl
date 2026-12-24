@@ -31,6 +31,7 @@ import (
 	enrollmentrequestservice "github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
 	"github.com/flightctl/flightctl/internal/service/events"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
 	"github.com/flightctl/flightctl/internal/store"
 	checkpointstore "github.com/flightctl/flightctl/internal/store/checkpoint"
@@ -87,6 +88,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		var err error
 		cfg, name, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
+		cfg.Firmware.Enabled = true
 		DeferCleanup(func() { Expect(testdb.DeleteTestDB(ctx, log, cfg, db, name)).To(Succeed()) })
 		kv, err = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
 		Expect(err).NotTo(HaveOccurred())
@@ -106,12 +108,13 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		producer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().Return(nil)
 		eventDelivery = events.NewServiceHandler(eventStore, worker_client.NewWorkerClient(producer, log), log)
 		repoSvc = repositoryservice.NewServiceHandler(repoStore, eventDelivery, log)
-		deviceSvc = deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetstore.NewFleetStore(db, log), eventDelivery, kv, "", log)
+		deviceSvc = deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetstore.NewFleetStore(db, log), eventDelivery, kv, "", log,
+			deviceservice.WithApprovedDescriptorProvider(firmware.UnavailableDescriptorProvider{}))
 		index = deviceendpoint.NewStore(db)
 		indexSvc, err := deviceendpointservice.NewServiceHandler(index)
 		Expect(err).NotTo(HaveOccurred())
 		dispatcher = tasks.TaskConsumer{
-			DeviceSvc: deviceSvc, RepositorySvc: repoSvc, DeviceEndpointSvc: indexSvc,
+			Cfg: cfg, DeviceSvc: deviceSvc, RepositorySvc: repoSvc, DeviceEndpointSvc: indexSvc,
 			EventSvc:             eventservice.NewServiceHandler(eventStore, eventDelivery),
 			EnrollmentRequestSvc: enrollmentrequestservice.NewMockService(ctrl),
 			DeviceRenderer:       tasks.NewDeviceRenderLogic(log, deviceSvc, repoSvc, nil, nil, kv, cfg).WithDeviceEndpointRecorder(index),

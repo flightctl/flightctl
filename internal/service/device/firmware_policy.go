@@ -16,6 +16,7 @@ import (
 
 func WithFirmwarePolicy(catalog *catalogservice.Service, hub *rendered.FirmwarePolicyHub, wait time.Duration) HandlerOption {
 	return func(h *DeviceServiceHandler) {
+		h.firmwareEnabled = true
 		h.policyCatalog = catalog
 		h.policyHub = hub
 		h.policyWait = wait

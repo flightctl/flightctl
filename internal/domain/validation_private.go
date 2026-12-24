@@ -14,10 +14,11 @@ import (
 // Validate checks the private device spec. Public validation covers the shared
 // fields; firmware is private and is validated by the private model.
 func (r PrivateDeviceSpec) Validate(fleetTemplate bool) []error {
+	configResources, configErrs := configResourcesToPublic(r.ConfigResources)
 	publicSpec := v1beta1.DeviceSpec{
 		Applications:    r.Applications,
 		Config:          r.Config,
-		ConfigResources: configResourcesToPublic(r.ConfigResources),
+		ConfigResources: configResources,
 		Consoles:        r.Consoles,
 		Decommissioning: r.Decommissioning,
 		LogSessions:     r.LogSessions,
@@ -27,25 +28,28 @@ func (r PrivateDeviceSpec) Validate(fleetTemplate bool) []error {
 		UpdatePolicy:    r.UpdatePolicy,
 	}
 	allErrs := publicSpec.Validate(fleetTemplate)
+	allErrs = append(allErrs, configErrs...)
 	if r.Firmware != nil {
 		allErrs = append(allErrs, r.Firmware.Validate(fleetTemplate)...)
 	}
 	return allErrs
 }
 
-func configResourcesToPublic(in *[]PrivateConfigResource) *[]v1beta1.ConfigResource {
+func configResourcesToPublic(in *[]PrivateConfigResource) (*[]v1beta1.ConfigResource, []error) {
 	if in == nil {
-		return nil
+		return nil, nil
 	}
 	out := make([]v1beta1.ConfigResource, 0, len(*in))
-	for _, resource := range *in {
+	var errs []error
+	for i, resource := range *in {
 		converted, err := configResourceToPublic(resource)
 		if err != nil {
+			errs = append(errs, fmt.Errorf("configResources[%d]: %w", i, err))
 			continue
 		}
 		out = append(out, converted)
 	}
-	return &out
+	return &out, errs
 }
 
 func configResourceToPublic(in PrivateConfigResource) (v1beta1.ConfigResource, error) {
@@ -84,7 +88,7 @@ func configResourceToPublic(in PrivateConfigResource) (v1beta1.ConfigResource, e
 		})
 		return out, err
 	default:
-		return out, nil
+		return out, fmt.Errorf("unsupported config resource type %q", kind)
 	}
 }
 

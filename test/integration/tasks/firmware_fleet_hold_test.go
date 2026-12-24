@@ -8,6 +8,7 @@ import (
 	"github.com/flightctl/flightctl/internal/kvstore"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/service/events"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
 	templateversionservice "github.com/flightctl/flightctl/internal/service/templateversion"
@@ -174,7 +175,8 @@ var _ = Describe("Fleet template firmware hold", func() {
 	})
 
 	It("When the firmware references of the fleet template are not known yet it should hold the fleet, keep the stored references and ask for a retry", func() {
-		fleetSvc := fleetservice.NewServiceHandler(fleetStore, nil, eventsSvc, log)
+		fleetSvc := fleetservice.NewServiceHandler(fleetStore, nil, eventsSvc, log,
+			fleetservice.WithApprovedDescriptorProvider(firmware.UnavailableDescriptorProvider{}))
 		createFleet(templateSpec(nil))
 		Expect(validate(fleetSvc)).To(Succeed())
 		Expect(templateVersions()).To(HaveLen(1))

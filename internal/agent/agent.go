@@ -433,8 +433,16 @@ func (a *Agent) Run(ctx context.Context) error {
 		return fmt.Errorf("bootstrap failed: %w", err)
 	}
 
-	firmwareReadiness := firmware.NewReadinessManager(systemInfoManager.ReadFirmwareHostInfo, rootReadWriter, a.config.DataDir)
-	statusManager.RegisterFirmwareExporter(firmwareReadiness)
+	firmwareEnabled := a.config.Firmware.Enabled
+	a.log.Infof("Firmware runtime enabled: %t", firmwareEnabled)
+	specManager.SetFirmwareEnabled(firmwareEnabled)
+	lifecycleManager.SetFirmwareEnabled(firmwareEnabled)
+
+	var firmwareReadiness *firmware.ReadinessManager
+	if firmwareEnabled {
+		firmwareReadiness = firmware.NewReadinessManager(systemInfoManager.ReadFirmwareHostInfo, rootReadWriter, a.config.DataDir)
+		statusManager.RegisterFirmwareExporter(firmwareReadiness)
+	}
 
 	// Initialize certificate manager
 	certManager, err := certmanager.NewAgentCertManager(
@@ -498,7 +506,10 @@ func (a *Agent) Run(ctx context.Context) error {
 		applications.WithControllerAppDataCache(appDataCache),
 	)
 
-	// create image pruning manager
+	var pruningOptions []imagepruning.Option
+	if firmwareEnabled {
+		pruningOptions = append(pruningOptions, imagepruning.WithRequiredReferenceSource("firmware", firmwareRequiredReferences(firmware.NewRetention(a.config.DataDir, rootReadWriter, a.log))))
+	}
 	pruningManager := imagepruning.New(
 		podmanClientFactory,
 		rootPodmanClient,
@@ -509,22 +520,27 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.log,
 		a.config.ImagePruning,
 		a.config.DataDir,
-		imagepruning.WithRequiredReferenceSource("firmware", firmwareRequiredReferences(firmware.NewRetention(a.config.DataDir, rootReadWriter, a.log))),
+		pruningOptions...,
 	)
-
-	firmwarePolicy, err := firmwarepolicy.New(deviceName, a.config.DataDir, rootReadWriter, bootstrap.ManagementClient(), a.log)
-	if err != nil {
-		return fmt.Errorf("initialize firmware policy receiver: %w", err)
-	}
-	specManager.Publisher().SetFirmwarePolicyReceiver(firmwarePolicy)
 
 	// create agent
 	agentOptions := []device.AgentOption{
-		device.WithFirmwarePolicyReceiver(firmwarePolicy, specManager.Watch()),
 		device.WithPendingRollbackResult(bootstrap.PendingRollbackResult()),
-		device.WithFirmwareReadiness(firmwareReadiness),
 	}
-	agentOptions = append(agentOptions, device.WithFirmwarePolicyPrivateUpdates(firmwarePolicy, specManager.WatchPrivate()))
+	if firmwareEnabled {
+		firmwarePolicy, err := firmwarepolicy.New(deviceName, a.config.DataDir, rootReadWriter, bootstrap.ManagementClient(), a.log)
+		if err != nil {
+			return fmt.Errorf("initialize firmware policy receiver: %w", err)
+		}
+		specManager.Publisher().SetFirmwarePolicyReceiver(firmwarePolicy)
+		agentOptions = append(agentOptions,
+			device.WithFirmwarePolicyReceiver(firmwarePolicy, specManager.Watch()),
+			device.WithFirmwareReadiness(firmwareReadiness),
+			device.WithFirmwarePolicyPrivateUpdates(firmwarePolicy, specManager.WatchPrivate()),
+		)
+		// Once firmware is used, policy polling progresses independently of target delivery.
+		startAsync(firmwarePolicy.Run)
+	}
 
 	agent := device.NewAgent(
 		deviceName,
@@ -584,8 +600,6 @@ func (a *Agent) Run(ctx context.Context) error {
 		startAsync(logSessionManager.Run)
 	}
 	startAsync(func(ctx context.Context) { applicationsManager.RunConsole(ctx, appConsoleWatcher) })
-	// Once firmware is used, policy polling progresses independently of target delivery.
-	startAsync(firmwarePolicy.Run)
 	startAsync(specManager.Publisher().Run)
 	startAsync(certManager.Run)
 

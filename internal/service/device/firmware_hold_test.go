@@ -10,6 +10,7 @@ import (
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -36,6 +37,13 @@ func holdTestFirmware() *domain.FirmwareSpec {
 		panic(err)
 	}
 	return &firmware
+}
+
+func newFirmwareHoldTestHandler() (*fakeStore, *fakeEvents, Service) {
+	st := newFakeStore()
+	ev := &fakeEvents{}
+	svc := NewDeviceServiceHandler(st.device, st.catalog, st.fleet, ev, nil, "agent.example.com", logrus.New(), WithApprovedDescriptorProvider(nil))
+	return st, ev, svc
 }
 
 func holdTestAttempt(phase domain.FirmwareAttemptPhase) *domain.FirmwareStatus {
@@ -94,7 +102,7 @@ func TestUpdateRenderedDeviceFirmwareHold(t *testing.T) {
 	}
 
 	t.Run("When the device has desired firmware it should hold the rendered write", func(t *testing.T) {
-		st, ev, svc := newTestHandler()
+		st, ev, svc := newFirmwareHoldTestHandler()
 		orgId := uuid.New()
 		holdTestDevice(t, st, orgId, nil, holdTestFirmware(), nil)
 		before := deepCopyDevice(st.device.devices["dev"])
@@ -106,7 +114,7 @@ func TestUpdateRenderedDeviceFirmwareHold(t *testing.T) {
 
 	for _, phase := range holdOutstandingPhases {
 		t.Run("When the device has an outstanding "+string(phase)+" attempt and no desired firmware it should hold the rendered write", func(t *testing.T) {
-			st, ev, svc := newTestHandler()
+			st, ev, svc := newFirmwareHoldTestHandler()
 			orgId := uuid.New()
 			holdTestDevice(t, st, orgId, nil, nil, holdTestAttempt(phase))
 			before := deepCopyDevice(st.device.devices["dev"])
@@ -118,7 +126,7 @@ func TestUpdateRenderedDeviceFirmwareHold(t *testing.T) {
 	}
 
 	t.Run("When the hold is already recorded it should write nothing", func(t *testing.T) {
-		st, _, svc := newTestHandler()
+		st, _, svc := newFirmwareHoldTestHandler()
 		orgId := uuid.New()
 		holdTestDevice(t, st, orgId, nil, holdTestFirmware(), nil)
 		require.True(t, IsFirmwareHold(svc.UpdateRenderedDevice(context.Background(), orgId, "dev", "config", "apps", "", "new-hash", "", nil, false, nil)))
@@ -131,7 +139,7 @@ func TestUpdateRenderedDeviceFirmwareHold(t *testing.T) {
 	})
 
 	t.Run("When the stored device has firmware state an unchanged render should hold instead", func(t *testing.T) {
-		st, ev, svc := newTestHandler()
+		st, ev, svc := newFirmwareHoldTestHandler()
 		orgId := uuid.New()
 		holdTestDevice(t, st, orgId, nil, nil, nil)
 		st.device.devices["dev"].Status.Conditions = []domain.Condition{{Type: domain.ConditionTypeDeviceSpecValid, Status: domain.ConditionStatusFalse, Reason: "Invalid"}}
@@ -148,7 +156,7 @@ func TestUpdateRenderedDeviceFirmwareHold(t *testing.T) {
 
 	for _, phase := range holdTerminalPhases {
 		t.Run("When the device has only a "+string(phase)+" attempt and an unchanged render it should mark the spec valid", func(t *testing.T) {
-			st, _, svc := newTestHandler()
+			st, _, svc := newFirmwareHoldTestHandler()
 			orgId := uuid.New()
 			holdTestDevice(t, st, orgId, nil, nil, holdTestAttempt(phase))
 			st.device.devices["dev"].Status.Conditions = nil
@@ -170,7 +178,7 @@ func TestReplaceDeviceSpecFirmwareHold(t *testing.T) {
 	setAnnotations := map[string]string{domain.DeviceAnnotationTemplateVersion: "tv-2"}
 
 	t.Run("When the device has desired firmware it should keep its spec and record the hold", func(t *testing.T) {
-		st, _, svc := newTestHandler()
+		st, _, svc := newFirmwareHoldTestHandler()
 		orgId := uuid.New()
 		holdTestDevice(t, st, orgId, owner, holdTestFirmware(), nil)
 		before := deepCopyDevice(st.device.devices["dev"])
@@ -186,7 +194,7 @@ func TestReplaceDeviceSpecFirmwareHold(t *testing.T) {
 
 	for _, phase := range holdOutstandingPhases {
 		t.Run("When the device has an outstanding "+string(phase)+" attempt it should keep its spec and attempt and record the hold", func(t *testing.T) {
-			st, _, svc := newTestHandler()
+			st, _, svc := newFirmwareHoldTestHandler()
 			orgId := uuid.New()
 			holdTestDevice(t, st, orgId, owner, nil, holdTestAttempt(phase))
 			before := deepCopyDevice(st.device.devices["dev"])
@@ -204,7 +212,7 @@ func TestReplaceDeviceSpecFirmwareHold(t *testing.T) {
 
 	for _, phase := range holdTerminalPhases {
 		t.Run("When the device has only a "+string(phase)+" attempt it should replace its spec", func(t *testing.T) {
-			st, _, svc := newTestHandler()
+			st, _, svc := newFirmwareHoldTestHandler()
 			orgId := uuid.New()
 			holdTestDevice(t, st, orgId, owner, nil, holdTestAttempt(phase))
 
@@ -218,7 +226,7 @@ func TestReplaceDeviceSpecFirmwareHold(t *testing.T) {
 	}
 
 	t.Run("When the owner changed it should report the owner conflict instead of a hold", func(t *testing.T) {
-		st, _, svc := newTestHandler()
+		st, _, svc := newFirmwareHoldTestHandler()
 		orgId := uuid.New()
 		holdTestDevice(t, st, orgId, lo.ToPtr("Fleet/other"), holdTestFirmware(), nil)
 		writes := st.device.deviceWrites
@@ -235,7 +243,7 @@ func TestHoldDeviceForFirmware(t *testing.T) {
 	owner := lo.ToPtr("Fleet/fleet-a")
 
 	t.Run("When the source carries firmware it should hold a device without firmware state", func(t *testing.T) {
-		st, _, svc := newTestHandler()
+		st, _, svc := newFirmwareHoldTestHandler()
 		orgId := uuid.New()
 		holdTestDevice(t, st, orgId, owner, nil, nil)
 
@@ -247,7 +255,7 @@ func TestHoldDeviceForFirmware(t *testing.T) {
 	})
 
 	t.Run("When the device has desired firmware it should hold it", func(t *testing.T) {
-		st, _, svc := newTestHandler()
+		st, _, svc := newFirmwareHoldTestHandler()
 		orgId := uuid.New()
 		holdTestDevice(t, st, orgId, owner, holdTestFirmware(), nil)
 
@@ -259,7 +267,7 @@ func TestHoldDeviceForFirmware(t *testing.T) {
 	})
 
 	t.Run("When the device has an outstanding attempt it should hold it and keep the attempt", func(t *testing.T) {
-		st, _, svc := newTestHandler()
+		st, _, svc := newFirmwareHoldTestHandler()
 		orgId := uuid.New()
 		holdTestDevice(t, st, orgId, owner, nil, holdTestAttempt(domain.FirmwareAttemptPhaseAwaitingReboot))
 
@@ -272,7 +280,7 @@ func TestHoldDeviceForFirmware(t *testing.T) {
 	})
 
 	t.Run("When neither the source nor the device has firmware state it should leave the device unchanged", func(t *testing.T) {
-		st, _, svc := newTestHandler()
+		st, _, svc := newFirmwareHoldTestHandler()
 		orgId := uuid.New()
 		holdTestDevice(t, st, orgId, owner, nil, holdTestAttempt(domain.FirmwareAttemptPhaseSucceeded))
 		before := deepCopyDevice(st.device.devices["dev"])
@@ -287,7 +295,7 @@ func TestHoldDeviceForFirmware(t *testing.T) {
 	})
 
 	t.Run("When the hold is already recorded it should write nothing", func(t *testing.T) {
-		st, _, svc := newTestHandler()
+		st, _, svc := newFirmwareHoldTestHandler()
 		orgId := uuid.New()
 		holdTestDevice(t, st, orgId, owner, holdTestFirmware(), nil)
 		held, status := svc.HoldDeviceForFirmware(context.Background(), orgId, "dev", owner, false)
@@ -302,7 +310,7 @@ func TestHoldDeviceForFirmware(t *testing.T) {
 	})
 
 	t.Run("When the owner changed it should report the owner conflict and write nothing", func(t *testing.T) {
-		st, _, svc := newTestHandler()
+		st, _, svc := newFirmwareHoldTestHandler()
 		orgId := uuid.New()
 		holdTestDevice(t, st, orgId, lo.ToPtr("Fleet/other"), holdTestFirmware(), nil)
 		writes := st.device.deviceWrites
@@ -315,7 +323,7 @@ func TestHoldDeviceForFirmware(t *testing.T) {
 	})
 
 	t.Run("When the device does not exist it should report it as not found", func(t *testing.T) {
-		_, _, svc := newTestHandler()
+		_, _, svc := newFirmwareHoldTestHandler()
 
 		held, status := svc.HoldDeviceForFirmware(context.Background(), uuid.New(), "dev", owner, true)
 
@@ -324,7 +332,7 @@ func TestHoldDeviceForFirmware(t *testing.T) {
 	})
 
 	t.Run("When the device is being decommissioned it should report the conflict and write nothing", func(t *testing.T) {
-		st, _, svc := newTestHandler()
+		st, _, svc := newFirmwareHoldTestHandler()
 		orgId := uuid.New()
 		holdTestDevice(t, st, orgId, owner, holdTestFirmware(), nil)
 		st.device.devices["dev"].Spec.Decommissioning = &domain.DeviceDecommission{Target: domain.DeviceDecommissionTargetTypeUnenroll}
@@ -340,7 +348,7 @@ func TestHoldDeviceForFirmware(t *testing.T) {
 
 func TestServiceConditionsPreserveFirmwareHold(t *testing.T) {
 	t.Run("When a held device has a render error it should retain its firmware hold", func(t *testing.T) {
-		st, _, svc := newTestHandler()
+		st, _, svc := newFirmwareHoldTestHandler()
 		orgID := uuid.New()
 		holdTestDevice(t, st, orgID, nil, holdTestFirmware(), nil)
 		status := svc.SetDeviceServiceConditions(context.Background(), orgID, "dev", []domain.Condition{

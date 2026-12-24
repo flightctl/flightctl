@@ -9,6 +9,15 @@ components:
     PrivateConfigResource:
       type: object
       description: Typed configuration intent for device components.
+      # The private union intentionally mirrors the public ConfigResource
+      # variants. The HTTP variant must diverge because it carries the
+      # firmware consumer binding, which is not part of the public contract.
+      # The registry variant has no firmware-bearing field, but it cannot
+      # reference the public schema directly: oapi-codegen generates union
+      # helpers from the referenced schema name and produces invalid helper
+      # names for external registry references. Keep the private registry
+      # shape identical to the public one and verify ordinary HTTP and
+      # registry payloads round-trip unchanged across the boundary.
       discriminator:
         propertyName: type
         mapping:
@@ -835,14 +844,13 @@ components:
       additionalProperties: false
     PrivateHttpConfigResource:
       type: object
-      description: HTTPS Repository settings for an authorized device consumer. The service generates this resource when rendering.
+      description: HTTPS Repository settings. The service generates this resource when rendering; firmware consumer metadata is present only for firmware-admitted resources.
       additionalProperties: false
       required:
       - type
       - name
       - repository
       - url
-      - consumer
       properties:
         type:
           type: string

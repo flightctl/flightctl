@@ -290,11 +290,20 @@ func (t *DeviceRenderLogic) renderDevice(ctx context.Context, orgId uuid.UUID, e
 	return state.renderDevice(ctx)
 }
 
+func (t *DeviceRenderLogic) firmwareEnabled() bool {
+	return t.cfg != nil && t.cfg.Firmware.Enabled
+}
+
 //nolint:gocyclo
 func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 	device, status := t.deviceSvc.GetDevice(ctx, t.orgId, t.event.InvolvedObject.Name)
 	if status.Code != http.StatusOK {
 		return fmt.Errorf("failed getting device %s/%s: %s", t.orgId, t.event.InvolvedObject.Name, status.Message)
+	}
+	if !t.firmwareEnabled() && device.Spec != nil {
+		spec := *device.Spec
+		spec.Firmware = nil
+		device.Spec = &spec
 	}
 	if !canRenderPendingFleetDevice(device, t.event) {
 		t.log.Infof("Device %s is waiting for a matching fleet rollout selection; skipping render for event %s", t.event.InvolvedObject.Name, t.event.Reason)
@@ -329,12 +338,13 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		domain.EventReasonFleetRolloutDeviceSelected,
 		domain.EventReasonApplicationLifecycleChanged,
 	}, t.event.Reason)
-	if t.event.Reason == domain.EventReasonResourceUpdated && hasUpdatedFields(t.event.Details, t.log, domain.UpdatedFieldStatusFirmware) {
+	if t.firmwareEnabled() && t.event.Reason == domain.EventReasonResourceUpdated && hasUpdatedFields(t.event.Details, t.log, domain.UpdatedFieldStatusFirmware) {
 		bypassHashCheck = true
 	}
-	if t.event.Reason == domain.EventReasonReferencedRepositoryUpdated && device.Spec != nil && device.Spec.Firmware != nil {
+	if t.firmwareEnabled() && t.event.Reason == domain.EventReasonReferencedRepositoryUpdated && device.Spec != nil && device.Spec.Firmware != nil {
 		bypassHashCheck = true
 	}
+	firmwareHoldRequired := t.firmwareEnabled() && domain.DeviceRequiresFirmwareHold(device)
 
 	if device.Metadata.Annotations != nil {
 		annotations := lo.FromPtr(device.Metadata.Annotations)
@@ -363,7 +373,7 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 			templateVersion, hasTemplateVersion := annotations[domain.DeviceAnnotationTemplateVersion]
 			renderedTemplateVersion, hasRenderedTemplateVersion := annotations[domain.DeviceAnnotationRenderedTemplateVersion]
 			if hasTemplateVersion && hasRenderedTemplateVersion && templateVersion == renderedTemplateVersion {
-				if firmwareHoldRecorded(device) == domain.DeviceRequiresFirmwareHold(device) {
+				if firmwareHoldRecorded(device) == firmwareHoldRequired {
 					t.log.Infof("Device %s already rendered for template version %s, skipping redundant rollout selection event", t.event.InvolvedObject.Name, templateVersion)
 					return nil
 				}
@@ -377,7 +387,7 @@ func (t *deviceRenderState) renderDevice(ctx context.Context) error {
 		// bypassHashCheck says this event must always produce a fresh render, or the firmware
 		// hold condition does not match the device's firmware state, which the rendered write
 		// must then record or clear.
-		if !bypassHashCheck && firmwareHoldRecorded(device) == domain.DeviceRequiresFirmwareHold(device) {
+		if !bypassHashCheck && firmwareHoldRecorded(device) == firmwareHoldRequired {
 			if val, ok := annotations[domain.DeviceAnnotationRenderedSpecHash]; ok {
 				if val == specHash {
 					t.log.Infof("Device %s spec hash hasn't changed since the last render", t.event.InvolvedObject.Name)

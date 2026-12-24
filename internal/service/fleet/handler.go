@@ -32,6 +32,7 @@ type ServiceHandler struct {
 	events            events.Service
 	log               logrus.FieldLogger
 	callEventCallback store.EventCallbackCaller
+	firmwareEnabled   bool
 	descriptors       firmware.ApprovedDescriptorProvider
 	repositoryService repository.Service
 }
@@ -43,9 +44,8 @@ type HandlerOption func(*ServiceHandler)
 // releases. Without it, every lookup reports the releases as unavailable.
 func WithApprovedDescriptorProvider(provider firmware.ApprovedDescriptorProvider) HandlerOption {
 	return func(h *ServiceHandler) {
-		if provider != nil {
-			h.descriptors = provider
-		}
+		h.firmwareEnabled = true
+		h.descriptors = provider
 	}
 }
 
@@ -184,7 +184,7 @@ func (h *ServiceHandler) ReplaceFleet(ctx context.Context, orgId uuid.UUID, name
 			return err
 		}
 		incoming := fleet
-		if publicAPI {
+		if publicAPI || !h.firmwareEnabled {
 			incoming.Spec.Template.Spec = *firmware.PreserveOmittedFirmware(&incoming.Spec.Template.Spec, &current.Spec.Template.Spec)
 		} else if err := firmware.ValidateFirmwareReplacement(&incoming.Spec.Template.Spec, &current.Spec.Template.Spec, firmware.FleetFirmwarePatchPath); err != nil {
 			callbackStatus = domain.StatusBadRequest(err.Error())
@@ -237,7 +237,9 @@ func (h *ServiceHandler) ReplaceFleetRequireExisting(ctx context.Context, orgId 
 		if err := common.CheckResourceVersionConflict(&current.Metadata, &fleet.Metadata); err != nil {
 			return err
 		}
-		if err := firmware.ValidateFirmwareReplacement(&fleet.Spec.Template.Spec, &current.Spec.Template.Spec, firmware.FleetFirmwarePatchPath); err != nil {
+		if !h.firmwareEnabled {
+			fleet.Spec.Template.Spec = *firmware.PreserveOmittedFirmware(&fleet.Spec.Template.Spec, &current.Spec.Template.Spec)
+		} else if err := firmware.ValidateFirmwareReplacement(&fleet.Spec.Template.Spec, &current.Spec.Template.Spec, firmware.FleetFirmwarePatchPath); err != nil {
 			callbackStatus = domain.StatusBadRequest(err.Error())
 			return common.ApiStatusToErr(callbackStatus)
 		}
@@ -426,7 +428,7 @@ func applyFleetPatch(ctx context.Context, current *domain.Fleet, patch domain.Pa
 // that keeps the stored template spec stores nothing new, and admission never
 // writes repository references.
 func (h *ServiceHandler) admitFirmware(ctx context.Context, orgId uuid.UUID, name string, stored, candidate *domain.DeviceSpec, creating bool) (firmware.FirmwareAdmission, domain.Status) {
-	if contextutil.IsPublicV1Beta1(ctx) {
+	if !h.firmwareEnabled || contextutil.IsPublicV1Beta1(ctx) {
 		return firmware.FirmwareAdmission{}, domain.StatusOK()
 	}
 	if candidate == nil || candidate.Firmware == nil {
@@ -535,6 +537,11 @@ func (h *ServiceHandler) SetDeltaPrepareIdentity(ctx context.Context, orgId uuid
 // generation. When the firmware references cannot be known, nothing is
 // written.
 func (h *ServiceHandler) ReplaceFleetRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, templateSpec *domain.DeviceSpec) (firmware.RepositoryRefsOutcome, domain.Status) {
+	if !h.firmwareEnabled && templateSpec != nil {
+		specCopy := *templateSpec
+		specCopy.Firmware = nil
+		templateSpec = &specCopy
+	}
 	names, complete, err := firmware.CollectRepositoryDependencies(ctx, h.descriptors, templateSpec, firmware.FirmwareFleetTemplate)
 	if err != nil {
 		return 0, domain.StatusInternalServerError(fmt.Sprintf("computing repository references of fleet %q: %v", name, err))

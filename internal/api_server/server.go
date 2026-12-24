@@ -238,6 +238,8 @@ func (s *Server) Run(ctx context.Context) error {
 	// wrapped with tracing. Wire owning services and provider interfaces explicitly, and
 	// finish initializing the shared TPM verifier before serving requests.
 	vulnerabilityEnabled := s.cfg.VulnerabilityReporting != nil && s.cfg.VulnerabilityReporting.Enabled
+	firmwareEnabled := s.cfg.Firmware.Enabled
+	s.log.Infof("Firmware runtime enabled: %t", firmwareEnabled)
 
 	deviceStore := devicestore.NewDeviceStore(s.db, s.log.WithField("pkg", "device-store"))
 	fleetStore := fleetstore.NewFleetStore(s.db, s.log.WithField("pkg", "fleet-store"))
@@ -252,22 +254,33 @@ func (s *Server) Run(ctx context.Context) error {
 	authProviderStore := authproviderstore.NewAuthProviderStore(s.db, s.log.WithField("pkg", "authprovider-store"))
 	vulnerabilityFindingStore := vulnerabilityfindingstore.NewVulnerabilityFindingStore(s.db, s.log.WithField("pkg", "vulnerabilityfinding-store"))
 
-	updaterProvider, err := updatercatalogservice.Bootstrap(ctx, s.db, s.cfg.FirmwareUpdaterCatalogFile)
-	if err != nil {
-		return fmt.Errorf("initialize approved updater catalog: %w", err)
+	var updaterProvider *updatercatalogservice.Service
+	if firmwareEnabled {
+		updaterProvider, err = updatercatalogservice.Bootstrap(ctx, s.db, s.cfg.FirmwareUpdaterCatalogFile)
+		if err != nil {
+			return fmt.Errorf("initialize approved updater catalog: %w", err)
+		}
 	}
 
 	eventsSvc := events.NewServiceHandler(eventStore, workerClient, s.log)
 
 	repositorySvc := repositoryservice.WrapWithTracing(
 		repositoryservice.NewServiceHandler(repositoryStore, eventsSvc, s.log))
+	deviceOptions := []deviceservice.HandlerOption{}
+	fleetOptions := []fleetservice.HandlerOption{}
+	if firmwareEnabled {
+		deviceOptions = append(deviceOptions,
+			deviceservice.WithRepositoryService(repositorySvc),
+			deviceservice.WithApprovedDescriptorProvider(updaterProvider),
+			deviceservice.WithFirmwareAcquisition(s.cfg.FirmwareAcquisition))
+		fleetOptions = append(fleetOptions,
+			fleetservice.WithRepositoryService(repositorySvc),
+			fleetservice.WithApprovedDescriptorProvider(updaterProvider))
+	}
 	deviceSvc := deviceservice.WrapWithTracing(
-		deviceservice.NewDeviceServiceHandler(deviceStore, catalogStore, fleetStore, eventsSvc, kvStore, s.cfg.Service.BaseAgentEndpointUrl, s.log,
-			deviceservice.WithRepositoryService(repositorySvc), deviceservice.WithApprovedDescriptorProvider(updaterProvider),
-			deviceservice.WithFirmwareAcquisition(s.cfg.FirmwareAcquisition)))
+		deviceservice.NewDeviceServiceHandler(deviceStore, catalogStore, fleetStore, eventsSvc, kvStore, s.cfg.Service.BaseAgentEndpointUrl, s.log, deviceOptions...))
 	fleetSvc := fleetservice.WrapWithTracing(
-		fleetservice.NewServiceHandler(fleetStore, catalogStore, eventsSvc, s.log,
-			fleetservice.WithRepositoryService(repositorySvc), fleetservice.WithApprovedDescriptorProvider(updaterProvider)))
+		fleetservice.NewServiceHandler(fleetStore, catalogStore, eventsSvc, s.log, fleetOptions...))
 	enrollmentHookPolicyStore := enrollmenthookpolicystore.NewStore(s.db, s.log.WithField("pkg", "enrollmenthookpolicy-store"))
 	enrollmentHookPolicySvc := enrollmenthookpolicyservice.WrapWithTracing(
 		enrollmenthookpolicyservice.NewServiceHandler(enrollmentHookPolicyStore, eventsSvc, s.log))

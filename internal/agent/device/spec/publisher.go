@@ -91,6 +91,7 @@ type Publisher interface {
 	SetClient(client.Management)
 	SetOnConflictPausedInvalidator(LastStatusInvalidator)
 	SetFirmwarePolicyReceiver(FirmwarePolicyReceiver)
+	SetFirmwareEnabled(bool)
 	ResetVersion(version string)
 }
 
@@ -109,6 +110,7 @@ type publisher struct {
 	deviceNotFoundHandler       func() error
 	onConflictPausedInvalidator LastStatusInvalidator
 	firmwarePolicy              FirmwarePolicyReceiver
+	firmwareEnabled             atomic.Bool
 	mu                          sync.Mutex
 }
 
@@ -265,6 +267,10 @@ func (n *publisher) SetFirmwarePolicyReceiver(receiver FirmwarePolicyReceiver) {
 	n.firmwarePolicy = receiver
 }
 
+func (n *publisher) SetFirmwareEnabled(enabled bool) {
+	n.firmwareEnabled.Store(enabled)
+}
+
 func (n *publisher) SetOnConflictPausedInvalidator(invalidator LastStatusInvalidator) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -372,10 +378,12 @@ func (n *publisher) pollAndPublish(ctx context.Context) error {
 		n.log.Debugf("Received rendered device with unchanged version %s (last known: %s)", newVersion, n.lastKnownVersion)
 	}
 
-	privateDesired := deviceToPrivate(newDesired)
-	for _, w := range n.privateWatchers {
-		if err := w.buffer.Push(privateDesired); err != nil {
-			n.log.Errorf("Failed to notify private watcher: %v", err)
+	if n.firmwareEnabled.Load() {
+		privateDesired := deviceToPrivate(newDesired)
+		for _, w := range n.privateWatchers {
+			if err := w.buffer.Push(privateDesired); err != nil {
+				n.log.Errorf("Failed to notify private watcher: %v", err)
+			}
 		}
 	}
 	for _, w := range n.watchers {

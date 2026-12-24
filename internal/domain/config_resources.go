@@ -113,6 +113,10 @@ func (resource PrivateConfigResource) validate(internal bool) []error {
 			errs = append(errs, errors.New("httpConfig must verify the server certificate"))
 		}
 		if internal {
+			if repository.Consumer == nil {
+				errs = append(errs, errors.New("consumer is required for internal firmware resources"))
+				break
+			}
 			if repository.Consumer.Type != PrivateHttpConfigResourceConsumerTypeFirmware {
 				errs = append(errs, errors.New("consumer type must be firmware"))
 			}
