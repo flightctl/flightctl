@@ -11,7 +11,7 @@ metadata:
   name: flightctl-remote-access-agent
   namespace: {{ .Release.Namespace }}
 spec:
-  host: agent-remote-access.{{ include "flightctl.getBaseDomain" . }}
+  host: {{ include "flightctl.getHostname" (dict "root" . "component" "agentRemoteAccess") }}
   port:
     targetPort: 7444
   tls:

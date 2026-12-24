@@ -9,9 +9,13 @@ The system hostname is used as the default `baseDomain` for Flight Control servi
 - Only lowercase letters, digits, and hyphens (e.g. `my-host`, `flightctl.example.com`)
 - Must start and end with a letter or digit (not a hyphen)
 - Must not be an IP address
+- The first label must not be `api` or `agent-api`, and must not begin with `api-` or `agent-api-`
 
 > [!NOTE]
 > Uppercase letters in the hostname (e.g. `rhel9-GA`) are automatically normalized to lowercase. However, other invalid characters such as underscores will cause service startup failures.
+
+> [!IMPORTANT]
+> A quadlet installation serves every service from the `baseDomain` host. The CLI and the agent treat an `api` or `agent-api` first label as a per-service hostname of a Kubernetes deployment, and derive sibling hostnames such as `remote-access-<rest>` that this host does not answer on. If you cannot rename the host, set `global.baseDomain` in `/etc/flightctl/service-config.yaml` to a different name that resolves to it.
 
 To check your hostname:
 

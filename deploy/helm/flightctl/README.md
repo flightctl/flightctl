@@ -201,6 +201,12 @@ After installation, flightctl will be available in your cluster.
 2. **UI Access**: If enabled, the web UI will be accessible through the configured route/ingress
 3. **Agent Connection**: Devices can connect using the agent endpoint
 
+### Customizing the exposed hostnames
+
+Each component is exposed at `<prefix><separator><base domain>`, such as `ui.rhem.example.com`. Set `global.hostnames.separator` to `-` to generate single-level hostnames, such as `ui-rhem.example.com`, that a single-level wildcard certificate such as `*.example.com` covers. Set `global.hostnames.prefixes.<component>` to rename a single component, or `global.hostnames.overrides.<component>` to replace its hostname entirely.
+
+For the component keys and the constraints the CLI and agent endpoint derivation imposes, see the [hostname customization documentation](../../../docs/user/installing/installing-service-on-kubernetes.md#customizing-the-exposed-hostnames).
+
 ### TLS/SSL Certificate Configuration
 
 When using external PostgreSQL databases with TLS/SSL, Flight Control supports multiple certificate management options:
@@ -395,6 +401,19 @@ For more detailed configuration options, see the [Values](#values) section below
 | global.gateway.ports.http | int | `80` | HTTP port for Gateway API configuration |
 | global.gateway.ports.tls | int | `443` | TLS port for Gateway API configuration |
 | global.generateCertificates | string | `"auto"` | Certificate generation method - one of 'none', 'cert-manager', 'builtin', 'auto'. - none: Do not generate required certificates. The user must provide the Secrets containing the required certificates or the service will fail to start. - cert-manager: Request cert-manager to issue the required certificates. cert-manager must be installed on the cluster. - builtin: Generate required certificates using Helm's builtin library functions. - auto: If cert-manager is installed, use it; otherwise, fall back to builtin. |
+| global.hostnames | object | `{"overrides":{},"prefixes":{"agentApi":"agent-api","agentRemoteAccess":"agent-remote-access","alertmanagerProxy":"alertmanager-proxy","api":"api","cliArtifacts":"cli-artifacts","imagebuilderApi":"imagebuilder-api","remoteAccess":"remote-access","telemetry":"telemetry","ui":"ui"},"separator":"."}` | Hostnames of the endpoints the chart exposes, which are also used in the service configuration, the generated certificates and the OIDC redirect URIs. |
+| global.hostnames.overrides | object | `{}` | Fully qualified hostname of a component, overriding the one constructed from its prefix and baseDomain. Keyed by the component names of prefixes above, for example `ui: console.example.com`. Empty by default, which keeps the constructed hostnames. |
+| global.hostnames.prefixes | object | `{"agentApi":"agent-api","agentRemoteAccess":"agent-remote-access","alertmanagerProxy":"alertmanager-proxy","api":"api","cliArtifacts":"cli-artifacts","imagebuilderApi":"imagebuilder-api","remoteAccess":"remote-access","telemetry":"telemetry","ui":"ui"}` | Prefix of each component hostname, which is ${prefix}${separator}${baseDomain}. Empty keeps the default. |
+| global.hostnames.prefixes.agentApi | string | `"agent-api"` | Prefix of the agent API hostname. |
+| global.hostnames.prefixes.agentRemoteAccess | string | `"agent-remote-access"` | Prefix of the agent remote access hostname. |
+| global.hostnames.prefixes.alertmanagerProxy | string | `"alertmanager-proxy"` | Prefix of the Alertmanager proxy hostname. |
+| global.hostnames.prefixes.api | string | `"api"` | Prefix of the API hostname. |
+| global.hostnames.prefixes.cliArtifacts | string | `"cli-artifacts"` | Prefix of the CLI artifacts hostname. |
+| global.hostnames.prefixes.imagebuilderApi | string | `"imagebuilder-api"` | Prefix of the image builder API hostname. |
+| global.hostnames.prefixes.remoteAccess | string | `"remote-access"` | Prefix of the remote access hostname. |
+| global.hostnames.prefixes.telemetry | string | `"telemetry"` | Prefix of the telemetry gateway hostname. |
+| global.hostnames.prefixes.ui | string | `"ui"` | Prefix of the UI hostname. |
+| global.hostnames.separator | string | `"."` | Separator between the component prefix and baseDomain. Set it to "-" to generate single-level hostnames such as ui-rhem.example.com, which a single-level wildcard certificate such as *.example.com covers, instead of ui.rhem.example.com. |
 | global.imagePullPolicy | string | `"IfNotPresent"` | Image pull policy for all containers |
 | global.imagePullSecretName | string | `""` | Name of the secret that holds image pull secret for accessing private container registries |
 | global.internalNamespace | string | `""` | A separate Namespace to which non-user-facing components should be deployed for increased security isolation. |

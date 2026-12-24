@@ -19,6 +19,7 @@ import (
 	"github.com/flightctl/flightctl/internal/cli/display"
 	"github.com/flightctl/flightctl/internal/cli/login"
 	"github.com/flightctl/flightctl/internal/client"
+	"github.com/flightctl/flightctl/internal/util"
 	"github.com/samber/lo"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -894,9 +895,17 @@ func (o *LoginOptions) validateURLFormat(urlStr string) error {
 	return nil
 }
 
+// isRootPath reports whether the URL addresses the root of its host. Sibling hostnames are only
+// derived for such URLs: a base path means one host serves every service under distinct paths, so
+// the sibling service lives on a path of that same host rather than on a hostname of its own.
+func isRootPath(u *url.URL) bool {
+	return u.Path == "" || u.Path == "/"
+}
+
 // deriveImageBuilderService derives the imagebuilder service configuration from the main API service.
 // For nodePort mode: uses the same host as the main API but on port 8445.
-// For route mode: uses imagebuilder-api.{domain} with standard ports (443 for https, 80 for http).
+// For route mode: uses imagebuilder-api.{domain}, or imagebuilder-api-{domain} for a single-level
+// hostname, with standard ports (443 for https, 80 for http) and no base path.
 func deriveImageBuilderService(mainService client.Service) (*client.Service, error) {
 	const defaultImageBuilderPort = 8445
 
@@ -912,9 +921,10 @@ func deriveImageBuilderService(mainService client.Service) (*client.Service, err
 	// For routes, use a different hostname: imagebuilder-api.{domain}
 	// For nodePort, use the same hostname with the /_/imagebuilder/ path.
 	var imageBuilderURL string
-	// Route mode: replace "api." with "imagebuilder-api." in the hostname
-	if (port == "" || port == "443" || port == "80") && strings.HasPrefix(hostname, "api.") {
-		imageBuilderURL = parsedUrl.Scheme + "://" + strings.Replace(hostname, "api.", "imagebuilder-api.", 1)
+	// Route mode: replace the "api" prefix with "imagebuilder-api" in the hostname
+	imageBuilderHost, derived := util.ReplaceHostnamePrefix(hostname, "api", "imagebuilder-api")
+	if (port == "" || port == "443" || port == "80") && derived && isRootPath(parsedUrl) {
+		imageBuilderURL = parsedUrl.Scheme + "://" + imageBuilderHost
 	} else if port == "3443" {
 		// NodePort mode: use the same host but with the imagebuilder port
 		imageBuilderURL = fmt.Sprintf("%s://%s:%d", parsedUrl.Scheme, hostname, defaultImageBuilderPort)
@@ -932,7 +942,8 @@ func deriveImageBuilderService(mainService client.Service) (*client.Service, err
 }
 
 // deriveRemoteAccessService derives the flightctl-remote-access HTTP service URL from the main API service URL.
-// For route mode (api.{domain} with standard ports): replaces "api." prefix with "remote-access.".
+// For route mode (api.{domain} or the single-level api-{domain}, with standard ports and no base
+// path): replaces the "api" prefix with "remote-access".
 // For nodePort mode (port 3443): uses the same hostname on port 3444.
 // For all other cases: uses the gateway path /_/remote-access on the same host.
 func deriveRemoteAccessService(mainService client.Service) (*client.Service, error) {
@@ -946,11 +957,13 @@ func deriveRemoteAccessService(mainService client.Service) (*client.Service, err
 	hostname := parsedURL.Hostname()
 	port := parsedURL.Port()
 
+	remoteAccessHost, derived := util.ReplaceHostnamePrefix(hostname, "api", "remote-access")
+
 	var remoteAccessURL string
 	switch {
-	case (port == "" || port == "443" || port == "80") && strings.HasPrefix(hostname, "api."):
-		// Route mode: replace "api." with "remote-access." in the hostname
-		remoteAccessURL = parsedURL.Scheme + "://" + strings.Replace(hostname, "api.", "remote-access.", 1)
+	case (port == "" || port == "443" || port == "80") && derived && isRootPath(parsedURL):
+		// Route mode: replace the "api" prefix with "remote-access" in the hostname
+		remoteAccessURL = parsedURL.Scheme + "://" + remoteAccessHost
 	case port == "3443":
 		// NodePort mode: same hostname, remote access service port
 		remoteAccessURL = fmt.Sprintf("%s://%s:%d", parsedURL.Scheme, hostname, defaultRemoteAccessPort)

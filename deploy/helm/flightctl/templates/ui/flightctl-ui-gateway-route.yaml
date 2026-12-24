@@ -13,7 +13,7 @@ spec:
     - name: flightctl-gateway
       sectionName: ui
   hostnames:
-    - ui.{{ include "flightctl.getBaseDomain" . }}
+    - {{ include "flightctl.getHostname" (dict "root" . "component" "ui") }}
   rules:
     - backendRefs:
       - name: flightctl-ui

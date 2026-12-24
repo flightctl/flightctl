@@ -29,7 +29,7 @@ metadata:
     {{- end }}
     flightctl.service: flightctl-ui
 spec:
-  host:  ui.{{ include "flightctl.getBaseDomain" . }}
+  host: {{ include "flightctl.getHostname" (dict "root" . "component" "ui") }}
   to:
     kind: Service
     name: flightctl-ui
