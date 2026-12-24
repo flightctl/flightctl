@@ -526,6 +526,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	// create agent
 	agentOptions := []device.AgentOption{
 		device.WithPendingRollbackResult(bootstrap.PendingRollbackResult()),
+		device.WithFirmwareEnabled(firmwareEnabled),
 	}
 	if firmwareEnabled {
 		firmwarePolicy, err := firmwarepolicy.New(deviceName, a.config.DataDir, rootReadWriter, bootstrap.ManagementClient(), a.log)
