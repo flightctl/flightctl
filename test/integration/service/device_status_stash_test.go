@@ -1,6 +1,8 @@
 package service_test
 
 import (
+	"time"
+
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
@@ -116,5 +118,61 @@ var _ = Describe("Device application summary stash", func() {
 		_, status := suite.Device.PatchDeviceStatus(suite.Ctx, suite.OrgID, deviceName, patch, false)
 		Expect(status.Code).To(Equal(int32(200)), status.Message)
 		expectStashPreserved(deviceName)
+	})
+
+	markDisconnected := func(name string) {
+		GinkgoHelper()
+		Expect(suite.SetDeviceLastSeen(name, time.Now().Add(-10*time.Minute))).To(Succeed())
+		Expect(suite.Device.UpdateServerSideDeviceStatus(suite.Ctx, suite.OrgID, name)).To(Succeed())
+		device, err := suite.DeviceStore.Get(suite.Ctx, suite.OrgID, name)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(device.Status.ApplicationsSummary.Status).To(Equal(api.ApplicationsSummaryStatusUnknown))
+		expectStashPreserved(name)
+	}
+
+	It("When an agent status patch omits the application summary it should restore the stash", func() {
+		deviceName := "stash-agent-patch-without-summary"
+		createDevice(deviceName)
+		seedStash(deviceName)
+		markDisconnected(deviceName)
+
+		var value interface{} = map[string]interface{}{
+			"status": string(api.DeviceSummaryStatusOnline),
+			"info":   "agent reconnected",
+		}
+		patch := api.PatchRequest{{Op: "replace", Path: "/status/summary", Value: &value}}
+		_, status := suite.Device.PatchDeviceStatus(suite.Ctx, suite.OrgID, deviceName, patch, true)
+		Expect(status.Code).To(Equal(int32(200)), status.Message)
+
+		device, err := suite.DeviceStore.Get(suite.Ctx, suite.OrgID, deviceName)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(device.Status.ApplicationsSummary.Status).To(Equal(api.ApplicationsSummaryStatusHealthy))
+		Expect(lo.FromPtr(device.Status.ApplicationsSummary.Info)).To(Equal("agent summary"))
+		_, stash, err := suite.DeviceStore.GetWithTimestampAndStash(suite.Ctx, suite.OrgID, deviceName)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(stash).To(BeNil())
+	})
+
+	It("When an agent status patch replaces the application summary it should clear the stash", func() {
+		deviceName := "stash-agent-patch-with-summary"
+		createDevice(deviceName)
+		seedStash(deviceName)
+		markDisconnected(deviceName)
+
+		var value interface{} = map[string]interface{}{
+			"status": string(api.ApplicationsSummaryStatusDegraded),
+			"info":   "agent summary updated",
+		}
+		patch := api.PatchRequest{{Op: "replace", Path: "/status/applicationsSummary", Value: &value}}
+		_, status := suite.Device.PatchDeviceStatus(suite.Ctx, suite.OrgID, deviceName, patch, true)
+		Expect(status.Code).To(Equal(int32(200)), status.Message)
+
+		device, err := suite.DeviceStore.Get(suite.Ctx, suite.OrgID, deviceName)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(device.Status.ApplicationsSummary.Status).To(Equal(api.ApplicationsSummaryStatusDegraded))
+		Expect(lo.FromPtr(device.Status.ApplicationsSummary.Info)).To(Equal("agent summary updated"))
+		_, stash, err := suite.DeviceStore.GetWithTimestampAndStash(suite.Ctx, suite.OrgID, deviceName)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(stash).To(BeNil())
 	})
 })

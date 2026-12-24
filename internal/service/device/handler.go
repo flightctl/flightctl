@@ -1082,11 +1082,19 @@ func (h *DeviceServiceHandler) PatchDeviceStatus(ctx context.Context, orgId uuid
 			}
 			hookAdapterApplied = adapterApplied
 			m.Device.Status = patched.Status
-			if refreshLastSeen {
-				// A full agent status report supersedes the service-owned stash.
+			switch {
+			case !refreshLastSeen:
+				// User status writes keep their existing behavior.
+				_ = common.UpdateServiceSideStatus(txCtx, orgId, m.Device, h.fleetStore, h.log)
+			case patchReplacesApplicationSummary(patch):
+				// An agent-supplied application summary supersedes the stash.
 				m.ClearApplicationSummaryStash()
+				_ = common.UpdateServiceSideStatus(txCtx, orgId, m.Device, h.fleetStore, h.log)
+			default:
+				// The patch does not report applications, so reconnect processing
+				// must still be able to restore the preserved summary.
+				_ = updateServiceSideStatusWithStash(txCtx, orgId, m.Device, m, h.fleetStore, h.log)
 			}
-			_ = common.UpdateServiceSideStatus(txCtx, orgId, m.Device, h.fleetStore, h.log)
 			return nil
 		}, devicestore.WithTimestamp())
 		return result, before, err
@@ -1713,6 +1721,23 @@ func applyDevicePatch(ctx context.Context, current *domain.Device, patch domain.
 	common.NilOutManagedObjectMetaProperties(&patched.Metadata)
 	patched.Metadata.ResourceVersion = nil
 	return patched, nil
+}
+
+// patchReplacesApplicationSummary reports whether an agent patch supplies a
+// new application summary, either directly or as part of a whole-status
+// replacement. Patches that omit the summary must not clear the stash.
+func patchReplacesApplicationSummary(patch domain.PatchRequest) bool {
+	for _, operation := range patch {
+		if operation.Op != domain.PatchOpAdd && operation.Op != domain.PatchOpReplace {
+			continue
+		}
+		if operation.Path == "/status" ||
+			operation.Path == "/status/applicationsSummary" ||
+			strings.HasPrefix(operation.Path, "/status/applicationsSummary/") {
+			return true
+		}
+	}
+	return false
 }
 
 func managedLabelMapReplacement(patch domain.PatchRequest) ([]string, bool) {
