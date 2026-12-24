@@ -11,15 +11,13 @@ import (
 func (h *TransportHandler) ListTemplateVersions(w http.ResponseWriter, r *http.Request, fleet string, params apiv1beta1.ListTemplateVersionsParams) {
 	domainParams := h.converter.TemplateVersion().ListParamsToDomain(params)
 	body, status := h.templateversion.ListTemplateVersions(r.Context(), transport.OrgIDFromContext(r.Context()), fleet, domainParams)
-	apiResult := h.converter.TemplateVersion().ListFromDomain(body)
-	h.SetResponse(w, apiResult, status)
+	h.setTemplateVersionListResponse(w, body, status)
 }
 
 // (GET /api/v1/fleets/{fleet}/templateVersions/{name})
 func (h *TransportHandler) GetTemplateVersion(w http.ResponseWriter, r *http.Request, fleet string, name string) {
 	body, status := h.templateversion.GetTemplateVersion(r.Context(), transport.OrgIDFromContext(r.Context()), fleet, name)
-	apiResult := h.converter.TemplateVersion().FromDomain(body)
-	h.SetResponse(w, apiResult, status)
+	h.setTemplateVersionResponse(w, body, status)
 }
 
 // (DELETE /api/v1/fleets/{fleet}/templateVersions/{name})

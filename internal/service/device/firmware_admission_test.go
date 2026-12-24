@@ -180,8 +180,12 @@ func newAdmissionFixture(t *testing.T, opts ...func(*admissionFixture)) *admissi
 	for _, opt := range opts {
 		opt(f)
 	}
+	var descriptorProvider firmware.ApprovedDescriptorProvider
+	if f.descriptors != nil {
+		descriptorProvider = f.descriptors
+	}
 	f.svc = NewDeviceServiceHandler(f.store.device, f.store.catalog, f.store.fleet, f.events, nil, "agent.example.com", logrus.New(),
-		WithApprovedDescriptorProvider(f.descriptors), WithRepositoryService(f.repos))
+		WithApprovedDescriptorProvider(descriptorProvider), WithRepositoryService(f.repos))
 	return f
 }
 
@@ -375,10 +379,11 @@ func TestCreateDeviceFirmwareAdmission(t *testing.T) {
 			for _, opt := range tt.fixture {
 				opt(t, f)
 			}
-			var opts []HandlerOption
+			var descriptorProvider firmware.ApprovedDescriptorProvider
 			if f.descriptors != nil {
-				opts = append(opts, WithApprovedDescriptorProvider(f.descriptors))
+				descriptorProvider = f.descriptors
 			}
+			opts := []HandlerOption{WithApprovedDescriptorProvider(descriptorProvider)}
 			if f.repos != nil {
 				opts = append(opts, WithRepositoryService(f.repos))
 			}
@@ -734,8 +739,14 @@ func TestPublicDeviceFirmwareContainment(t *testing.T) {
 }
 
 func TestLegacyUpdateDeviceFirmware(t *testing.T) {
+	newFirmwareHandler := func() (*fakeStore, Service) {
+		st := newFakeStore()
+		svc := NewDeviceServiceHandler(st.device, st.catalog, st.fleet, &fakeEvents{}, nil, "agent.example.com", logrus.New(), WithApprovedDescriptorProvider(nil))
+		return st, svc
+	}
+
 	t.Run("When a legacy writer omits firmware it should preserve the stored intent", func(t *testing.T) {
-		st, _, svc := newTestHandler()
+		st, svc := newFirmwareHandler()
 		orgID := uuid.New()
 		holdTestDevice(t, st, orgID, nil, holdTestFirmware(), nil)
 		incoming := deepCopyDevice(st.device.devices["dev"])
@@ -745,7 +756,7 @@ func TestLegacyUpdateDeviceFirmware(t *testing.T) {
 		require.Equal(t, holdTestFirmware(), result.Spec.Firmware)
 	})
 	t.Run("When a legacy writer introduces an unauthorized updater it should reject the write", func(t *testing.T) {
-		st, _, svc := newTestHandler()
+		st, svc := newFirmwareHandler()
 		orgID := uuid.New()
 		holdTestDevice(t, st, orgID, nil, nil, nil)
 		incoming := deepCopyDevice(st.device.devices["dev"])

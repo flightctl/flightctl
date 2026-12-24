@@ -1025,7 +1025,8 @@ func TestReplaceFleetRepositoryRefsIfCurrent(t *testing.T) {
 	})
 
 	t.Run("When the template's firmware references cannot be known it should not write", func(t *testing.T) {
-		h, fakeStore, _ := newTestHandler()
+		fakeStore := newFakeFleetStore()
+		h := NewServiceHandler(fakeStore, nil, &fakeEventsService{}, logrus.New(), WithApprovedDescriptorProvider(nil))
 
 		outcome, status := h.ReplaceFleetRepositoryRefsIfCurrent(ctx, uuid.New(), "f1", 7, testTemplateSpec(t, true))
 		require.Equal(t, statusSuccessCode, status.Code, status.Message)

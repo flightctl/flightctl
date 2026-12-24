@@ -132,6 +132,7 @@ var _ = Describe("Firmware repository references in the reconcile workflow", fun
 		var err error
 		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
+		cfg.Firmware.Enabled = true
 		otherOrgId = uuid.New()
 		Expect(testutil.CreateTestOrganization(ctx, organizationstore.NewOrganizationStore(db), otherOrgId)).To(Succeed())
 		deviceStore = devicestore.NewDeviceStore(db, log.WithField("pkg", "device-store"))
@@ -252,7 +253,7 @@ var _ = Describe("Firmware repository references in the reconcile workflow", fun
 	}
 	render := func(name string, reason api.EventReason) {
 		event := api.Event{Reason: reason, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: name}}
-		Expect(tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStore, nil).RenderDevice(ctx, orgId, event)).To(Succeed())
+		Expect(tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStore, cfg).RenderDevice(ctx, orgId, event)).To(Succeed())
 	}
 	specValid := func(device *api.Device) *api.Condition {
 		return api.FindStatusCondition(device.Status.Conditions, api.ConditionTypeDeviceSpecValid)
@@ -365,10 +366,11 @@ var _ = Describe("Firmware repository references in the reconcile workflow", fun
 			Spec: &api.DeviceSpec{Config: httpConfig("shared"), Firmware: workflowFirmware("shared", "sig-s")}, Status: &status}, nil)
 		Expect(err).ToNot(HaveOccurred())
 		Expect(deviceStore.OverwriteRepositoryRefs(ctx, orgId, "device-1", "shared", "sig-s")).To(Succeed())
-		unavailable := deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, events.NewServiceHandler(eventstore.NewEventStore(db, log), workerClient, log), kvStore, "", log)
+		unavailable := deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, events.NewServiceHandler(eventstore.NewEventStore(db, log), workerClient, log), kvStore, "", log,
+			deviceservice.WithApprovedDescriptorProvider(firmware.UnavailableDescriptorProvider{}))
 
 		event := api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: "device-1"}}
-		Expect(tasks.NewDeviceRenderLogic(log, unavailable, repositorySvc, nil, nil, kvStore, nil).RenderDevice(ctx, orgId, event)).To(Succeed())
+		Expect(tasks.NewDeviceRenderLogic(log, unavailable, repositorySvc, nil, nil, kvStore, cfg).RenderDevice(ctx, orgId, event)).To(Succeed())
 
 		held := getDevice("device-1")
 		Expect(specValid(held).Reason).To(Equal(api.DeviceSpecValidReasonFirmwareUnsupported))

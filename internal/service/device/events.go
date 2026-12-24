@@ -21,7 +21,11 @@ import (
 // operation (e.g. internal/service/enrollmentrequest, approving an enrollment request) can
 // emit the same device-updated event a direct device update would, without depending on a
 // generic events hub for device-specific decisions.
-func EmitDeviceUpdatedEvent(ctx context.Context, eventsService events.Service, log logrus.FieldLogger, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
+func EmitDeviceUpdatedEvent(ctx context.Context, eventsService events.Service, log logrus.FieldLogger, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error, firmwareGate ...bool) {
+	firmwareEnabled := true
+	if len(firmwareGate) > 0 {
+		firmwareEnabled = firmwareGate[0]
+	}
 	if err != nil {
 		status := common.StoreErrorToApiStatus(err, created, domain.DeviceKind, &name)
 		eventsService.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, domain.DeviceKind, name, status, nil))
@@ -77,8 +81,9 @@ func EmitDeviceUpdatedEvent(ctx context.Context, eventsService events.Service, l
 	// Spec changes must trigger ResourceUpdated even when Generation is missing/unchanged
 	// on the before/after snapshots (render tasks key off UpdatedFields=Spec).
 	updateDetails = ensureSpecUpdatedField(updateDetails, oldDevice, newDevice)
-	if domain.DeviceRequiresFirmwareHold(oldDevice) != domain.DeviceRequiresFirmwareHold(newDevice) ||
-		acquisitionReadinessChanged(storedFirmwareStatus(oldDevice), storedFirmwareStatus(newDevice)) {
+	if firmwareEnabled &&
+		(domain.DeviceRequiresFirmwareHold(oldDevice) != domain.DeviceRequiresFirmwareHold(newDevice) ||
+			acquisitionReadinessChanged(storedFirmwareStatus(oldDevice), storedFirmwareStatus(newDevice))) {
 		updateDetails = ensureUpdatedField(updateDetails, domain.UpdatedFieldStatusFirmware)
 	}
 	// Fleet matching needs an explicit gate-change field when the agent reports

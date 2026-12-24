@@ -187,10 +187,11 @@ func newAdmissionFixture(t *testing.T, opts ...func(t *testing.T, f *admissionFi
 	for _, opt := range opts {
 		opt(t, f)
 	}
-	var handlerOpts []HandlerOption
+	var descriptorProvider firmwarepkg.ApprovedDescriptorProvider
 	if f.descriptors != nil {
-		handlerOpts = append(handlerOpts, WithApprovedDescriptorProvider(f.descriptors))
+		descriptorProvider = f.descriptors
 	}
+	handlerOpts := []HandlerOption{WithApprovedDescriptorProvider(descriptorProvider)}
 	if f.repos != nil {
 		handlerOpts = append(handlerOpts, WithRepositoryService(f.repos))
 	}

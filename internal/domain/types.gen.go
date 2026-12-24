@@ -609,10 +609,10 @@ type PrivateFleetSpec struct {
 	} `json:"template"`
 }
 
-// PrivateHttpConfigResource HTTPS Repository settings for an authorized device consumer. The service generates this resource when rendering.
+// PrivateHttpConfigResource HTTPS Repository settings. The service generates this resource when rendering; firmware consumer metadata is present only for firmware-admitted resources.
 type PrivateHttpConfigResource struct {
 	// Consumer The approved use of this Repository on the device.
-	Consumer PrivateHttpConfigResourceConsumer `json:"consumer"`
+	Consumer *PrivateHttpConfigResourceConsumer `json:"consumer,omitempty"`
 
 	// HttpConfig Configuration for HTTP transport.
 	HttpConfig *externalRef0.HttpConfig `json:"httpConfig,omitempty"`

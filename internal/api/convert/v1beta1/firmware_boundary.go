@@ -2,6 +2,7 @@ package v1beta1
 
 import (
 	"encoding/json"
+	"fmt"
 
 	apiv1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
@@ -11,7 +12,11 @@ import (
 // only the public fields across the boundary so private firmware state can
 // never leak into a public response or be accepted from a public request.
 
-func deviceSpecToDomain(in apiv1beta1.DeviceSpec) domain.DeviceSpec {
+func deviceSpecToDomain(in apiv1beta1.DeviceSpec) (domain.DeviceSpec, error) {
+	configResources, err := configResourcesToDomain(in.ConfigResources)
+	if err != nil {
+		return domain.DeviceSpec{}, err
+	}
 	out := domain.DeviceSpec{
 		Applications:    in.Applications,
 		Config:          in.Config,
@@ -22,12 +27,16 @@ func deviceSpecToDomain(in apiv1beta1.DeviceSpec) domain.DeviceSpec {
 		Resources:       in.Resources,
 		Systemd:         in.Systemd,
 		UpdatePolicy:    in.UpdatePolicy,
-		ConfigResources: configResourcesToDomain(in.ConfigResources),
+		ConfigResources: configResources,
 	}
-	return out
+	return out, nil
 }
 
-func deviceSpecFromDomain(in domain.DeviceSpec) apiv1beta1.DeviceSpec {
+func deviceSpecFromDomain(in domain.DeviceSpec) (apiv1beta1.DeviceSpec, error) {
+	configResources, err := configResourcesFromDomain(in.ConfigResources)
+	if err != nil {
+		return apiv1beta1.DeviceSpec{}, err
+	}
 	out := apiv1beta1.DeviceSpec{
 		Applications:    in.Applications,
 		Config:          in.Config,
@@ -38,42 +47,46 @@ func deviceSpecFromDomain(in domain.DeviceSpec) apiv1beta1.DeviceSpec {
 		Resources:       in.Resources,
 		Systemd:         in.Systemd,
 		UpdatePolicy:    in.UpdatePolicy,
-		ConfigResources: configResourcesFromDomain(in.ConfigResources),
+		ConfigResources: configResources,
 	}
-	return out
+	return out, nil
 }
 
-func configResourcesToDomain(in *[]apiv1beta1.ConfigResource) *[]domain.ConfigResource {
+func configResourcesToDomain(in *[]apiv1beta1.ConfigResource) (*[]domain.ConfigResource, error) {
 	if in == nil {
-		return nil
+		return nil, nil
 	}
 	out := make([]domain.ConfigResource, 0, len(*in))
-	for _, resource := range *in {
-		out = append(out, configResourceToDomain(resource))
-	}
-	return &out
-}
-
-func configResourcesFromDomain(in *[]domain.ConfigResource) *[]apiv1beta1.ConfigResource {
-	if in == nil {
-		return nil
-	}
-	out := make([]apiv1beta1.ConfigResource, 0, len(*in))
-	for _, resource := range *in {
-		converted, err := configResourceFromDomain(resource)
+	for i, resource := range *in {
+		converted, err := configResourceToDomain(resource)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("configResources[%d]: %w", i, err)
 		}
 		out = append(out, converted)
 	}
-	return &out
+	return &out, nil
 }
 
-func configResourceToDomain(in apiv1beta1.ConfigResource) domain.ConfigResource {
+func configResourcesFromDomain(in *[]domain.ConfigResource) (*[]apiv1beta1.ConfigResource, error) {
+	if in == nil {
+		return nil, nil
+	}
+	out := make([]apiv1beta1.ConfigResource, 0, len(*in))
+	for i, resource := range *in {
+		converted, err := configResourceFromDomain(resource)
+		if err != nil {
+			return nil, fmt.Errorf("configResources[%d]: %w", i, err)
+		}
+		out = append(out, converted)
+	}
+	return &out, nil
+}
+
+func configResourceToDomain(in apiv1beta1.ConfigResource) (domain.ConfigResource, error) {
 	var out domain.ConfigResource
 	kind, err := in.Discriminator()
 	if err != nil {
-		return out
+		return out, err
 	}
 	switch kind {
 	case string(apiv1beta1.Registry):
@@ -81,17 +94,21 @@ func configResourceToDomain(in apiv1beta1.ConfigResource) domain.ConfigResource 
 	case string(apiv1beta1.HttpConfigResourceTypeHttp):
 		httpResource, err := in.AsHttpConfigResource()
 		if err != nil {
-			return out
+			return out, err
 		}
-		_ = out.FromPrivateHttpConfigResource(domain.PrivateHttpConfigResource{
+		if err := out.FromPrivateHttpConfigResource(domain.PrivateHttpConfigResource{
 			HttpConfig: httpResource.HttpConfig,
 			Name:       httpResource.Name,
 			Repository: httpResource.Repository,
 			Type:       domain.PrivateHttpConfigResourceType(httpResource.Type),
 			Url:        httpResource.Url,
-		})
+		}); err != nil {
+			return out, err
+		}
+		return out, nil
+	default:
+		return out, fmt.Errorf("unsupported config resource type %q", kind)
 	}
-	return out
 }
 
 func configResourceFromDomain(in domain.ConfigResource) (apiv1beta1.ConfigResource, error) {
@@ -117,18 +134,20 @@ func configResourceFromDomain(in domain.ConfigResource) (apiv1beta1.ConfigResour
 		})
 		return out, err
 	default:
-		return out, nil
+		return out, fmt.Errorf("unsupported config resource type %q", kind)
 	}
 }
 
-func configResourceUnionToDomain(in apiv1beta1.ConfigResource) domain.ConfigResource {
+func configResourceUnionToDomain(in apiv1beta1.ConfigResource) (domain.ConfigResource, error) {
 	var out domain.ConfigResource
 	raw, err := json.Marshal(in)
 	if err != nil {
-		return out
+		return out, err
 	}
-	_ = json.Unmarshal(raw, &out)
-	return out
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return out, err
+	}
+	return out, nil
 }
 
 func configResourceUnionFromDomain(in domain.ConfigResource) (apiv1beta1.ConfigResource, error) {
@@ -211,13 +230,13 @@ func statusDetailsFromDomain(in *domain.StatusDetails) *apiv1beta1.StatusDetails
 
 // DeviceSpecToDomain converts a public device spec to the private model. It
 // intentionally drops firmware, which the public contract cannot express.
-func DeviceSpecToDomain(in apiv1beta1.DeviceSpec) domain.DeviceSpec {
+func DeviceSpecToDomain(in apiv1beta1.DeviceSpec) (domain.DeviceSpec, error) {
 	return deviceSpecToDomain(in)
 }
 
 // DeviceSpecFromDomain converts a private device spec to the public model,
 // omitting firmware and other private fields.
-func DeviceSpecFromDomain(in domain.DeviceSpec) apiv1beta1.DeviceSpec {
+func DeviceSpecFromDomain(in domain.DeviceSpec) (apiv1beta1.DeviceSpec, error) {
 	return deviceSpecFromDomain(in)
 }
 
