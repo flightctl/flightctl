@@ -59,6 +59,7 @@ type TestHarness struct {
 	agentFinished  chan struct{}
 	agentConfig    *agent_config.Config
 	skipAutoStart  bool
+	agentLogOutput io.Writer
 
 	// internals for server
 	serverListener  net.Listener
@@ -177,6 +178,14 @@ func WithAgentAudit() TestHarnessOption {
 func WithoutAutoStartAgent() TestHarnessOption {
 	return func(h *TestHarness) {
 		h.skipAutoStart = true
+	}
+}
+
+// WithAgentLogOutput directs agent logs to the supplied writer. Callers must
+// provide a writer that is safe for concurrent use.
+func WithAgentLogOutput(output io.Writer) TestHarnessOption {
+	return func(h *TestHarness) {
+		h.agentLogOutput = output
 	}
 }
 
@@ -395,6 +404,7 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 		redisHost:            tempHarness.redisHost,
 		redisPort:            tempHarness.redisPort,
 		redisPassword:        tempHarness.redisPassword,
+		agentLogOutput:       tempHarness.agentLogOutput,
 	}
 
 	// Re-apply options that modify agentConfig (tempHarness.agentConfig is nil since agentConfig is created later)
@@ -474,6 +484,9 @@ func (h *TestHarness) StopAgent() {
 
 func (h *TestHarness) StartAgent() {
 	agentLog := log.NewPrefixLogger("")
+	if h.agentLogOutput != nil {
+		agentLog.SetOutput(h.agentLogOutput)
+	}
 
 	// Use SafeExecuter in tests to prevent dangerous commands like systemctl reboot
 	safeExec := testutil.NewDefaultSafeExecuter()

@@ -1897,3 +1897,28 @@ func TestSyncDeviceSpecHoldsFirmwareBeforeUpdate(t *testing.T) {
 		})
 	}
 }
+
+func TestHoldFirmwareUpdateSkippedWhenFirmwareDisabled(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	current, desired := newVersionedDevice("1"), newVersionedDevice("2")
+	privateCurrent := convertv1beta1.NewDeviceConverter().ToDomain(*current)
+	privateDesired := convertv1beta1.NewDeviceConverter().ToDomain(*desired)
+	privateCurrent.Spec.Firmware = &domain.FirmwareSpec{}
+	privateDesired.Spec.Firmware = &domain.FirmwareSpec{}
+	specManager := &fakePrivateSpecManager{
+		MockManager: spec.NewMockManager(ctrl),
+		devices: map[spec.Type]*domain.Device{
+			spec.Current: &privateCurrent,
+			spec.Desired: &privateDesired,
+		},
+	}
+	statusManager := &fakePrivateStatusManager{MockManager: status.NewMockManager(ctrl)}
+	a := &Agent{
+		specManager:      specManager,
+		statusManager:    statusManager,
+		firmwareDisabled: true,
+		log:              log.NewPrefixLogger("test"),
+	}
+
+	require.False(t, a.holdFirmwareUpdate(context.Background(), current, desired))
+}

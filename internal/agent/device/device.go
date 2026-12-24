@@ -42,6 +42,7 @@ type Agent struct {
 	privatePolicyUpdates   spec.PrivateWatcher
 	firmwarePolicyChecked  bool
 	firmwareReadiness      firmwareAdmission
+	firmwareDisabled       bool
 	name                   string
 	systemdClient          *client.Systemd
 	deviceWriter           fileio.Writer
@@ -107,6 +108,13 @@ type firmwareAdmission interface {
 // WithFirmwareReadiness supplies the firmware admission check.
 func WithFirmwareReadiness(readiness firmwareAdmission) AgentOption {
 	return func(a *Agent) { a.firmwareReadiness = readiness }
+}
+
+// WithFirmwareEnabled controls whether firmware-only admission holds apply.
+// When the firmware runtime is disabled, stale firmware state must not block
+// ordinary device updates.
+func WithFirmwareEnabled(enabled bool) AgentOption {
+	return func(a *Agent) { a.firmwareDisabled = !enabled }
 }
 
 // NewAgent creates a new device agent.
@@ -427,6 +435,9 @@ func (a *Agent) syncDeviceSpec(ctx context.Context) {
 }
 
 func (a *Agent) holdFirmwareUpdate(ctx context.Context, current, desired *v1beta1.Device) bool {
+	if a.firmwareDisabled {
+		return false
+	}
 	privateCurrent := convertv1beta1.NewDeviceConverter().ToDomain(*current)
 	privateDesired := convertv1beta1.NewDeviceConverter().ToDomain(*desired)
 	if privateSpecs, ok := a.specManager.(spec.PrivateManager); ok {
