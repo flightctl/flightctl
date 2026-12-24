@@ -15,11 +15,8 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/policy"
 	"github.com/flightctl/flightctl/internal/agent/device/spec/audit"
 	"github.com/flightctl/flightctl/internal/agent/device/status"
-	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
-	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/poll"
-	"github.com/samber/lo"
 )
 
 var _ Manager = (*manager)(nil)
@@ -51,13 +48,11 @@ type manager struct {
 	caps             os.Capabilities
 	publisher        Publisher
 	watcher          Watcher
-	privateWatcher   PrivateWatcher
 	cache            *cache
 	queue            PriorityQueue
 	admissionStore   *filePolicyAdmissionStore
 	policyManager    policy.Manager
 	auditLogger      audit.Logger
-	privateCache     map[Type]*domain.Device
 
 	lastConsumedDevice *v1beta1.Device
 	log                *log.PrefixLogger
@@ -106,7 +101,6 @@ func NewManager(
 		queue:            queue,
 		log:              log,
 		admissionStore:   admissionStore,
-		privateCache:     make(map[Type]*domain.Device),
 	}
 
 	lastKnownVersion := "0"
@@ -117,7 +111,6 @@ func NewManager(
 	pub := newPublisher(deviceName, pollConfig, errorBackoff, lastKnownVersion, deviceNotFoundHandler, log)
 	m.publisher = pub
 	m.watcher = pub.Watch()
-	m.privateWatcher = pub.WatchPrivate()
 
 	return m
 }
@@ -198,39 +191,37 @@ func (s *manager) Ensure(ctx context.Context) error {
 		}
 	}
 
-	current, err := s.ReadPrivate(Current)
+	current, err := s.Read(Current)
 	if err != nil {
 		return fmt.Errorf("ensuring cache: %w", err)
 	}
-	desired, err := s.ReadPrivate(Desired)
+	desired, err := s.Read(Desired)
 	if err != nil {
 		return fmt.Errorf("ensuring cache: %w", err)
 	}
-	if _, err := s.ReadPrivate(Rollback); err != nil {
+	rollback, err := s.Read(Rollback)
+	if err != nil {
 		return fmt.Errorf("ensuring cache: %w", err)
 	}
 
 	// update cached rendered versions
-	converter := convertv1beta1.NewDeviceConverter()
-	s.cache.update(Current, converter.FromDomain(current))
-	s.cache.update(Desired, converter.FromDomain(desired))
+	s.cache.update(Current, current)
+	s.cache.update(Desired, desired)
+	s.cache.update(Rollback, rollback)
 
 	// Rehydrate the policy manager before queueing the persisted desired spec.
 	// Otherwise a newly created policy manager treats both policies as unset and
 	// can admit a policy-blocked update during the first reconciliation after a
 	// restart.
-	publicDesired := converter.FromDomain(desired)
-	if publicDesired != nil && publicDesired.Spec != nil && s.policyManager != nil {
-		if err := s.policyManager.Sync(ctx, publicDesired.Spec); err != nil {
+	if desired.Spec != nil && s.policyManager != nil {
+		if err := s.policyManager.Sync(ctx, desired.Spec); err != nil {
 			s.log.Errorf("Failed to sync persisted device version %s policy manager: %v", desired.Version(), err)
 		}
 	}
 
 	// add the desired spec to the queue this ensures that the device will
 	// reconcile the desired spec on startup.
-	if publicDesired != nil {
-		s.queue.Add(ctx, publicDesired)
-	}
+	s.queue.Add(ctx, desired)
 
 	return nil
 }
@@ -283,12 +274,12 @@ func (s *manager) Upgrade(ctx context.Context) error {
 
 	// only upgrade if the device is in the process of reconciling the desired spec
 	if s.IsUpgrading() {
-		desired, err := s.ReadPrivate(Desired)
+		desired, err := s.Read(Desired)
 		if err != nil {
 			return err
 		}
 
-		if err := s.writePrivate(ctx, Current, desired, audit.ReasonUpgrade); err != nil {
+		if err := s.write(ctx, Current, desired, audit.ReasonUpgrade); err != nil {
 			return err
 		}
 
@@ -324,7 +315,7 @@ func (s *manager) IsUpgrading() bool {
 }
 
 func (s *manager) CreateRollback(ctx context.Context) error {
-	current, err := s.ReadPrivate(Current)
+	current, err := s.Read(Current)
 	if err != nil {
 		return err
 	}
@@ -344,8 +335,8 @@ func (s *manager) CreateRollback(ctx context.Context) error {
 
 	// rollback is a basic copy of the current rendered spec
 	// which contains the rendered version and the OS image.
-	rollback := newVersionedDomainDevice(current.Version())
-	rollback.Spec = &domain.DeviceSpec{
+	rollback := newVersionedDevice(current.Version())
+	rollback.Spec = &v1beta1.DeviceSpec{
 		Os: &v1beta1.DeviceOsSpec{Image: currentOSImage},
 	}
 
@@ -367,14 +358,14 @@ func (s *manager) CreateRollback(ctx context.Context) error {
 		}
 	}
 
-	if err := s.writePrivate(ctx, Rollback, rollback, audit.ReasonInitialization); err != nil {
+	if err := s.write(ctx, Rollback, rollback, audit.ReasonInitialization); err != nil {
 		return err
 	}
 	return nil
 }
 
 func (s *manager) ClearRollback() error {
-	return s.writePrivate(context.TODO(), Rollback, newVersionedDomainDevice(""), audit.ReasonInitialization)
+	return s.write(context.TODO(), Rollback, newVersionedDevice(""), audit.ReasonInitialization)
 }
 
 func (s *manager) GetRollbackInfo() (RollbackInfo, error) {
@@ -406,7 +397,7 @@ func (s *manager) RecordRollbackError(ctx context.Context, message string) error
 	if message == "" {
 		return nil
 	}
-	rollback, err := s.ReadPrivate(Rollback)
+	rollback, err := s.Read(Rollback)
 	if err != nil {
 		return fmt.Errorf("reading rollback spec: %w", err)
 	}
@@ -419,7 +410,7 @@ func (s *manager) RecordRollbackError(ctx context.Context, message string) error
 	(*annotations)[annotationRollbackError] = message
 	delete(*annotations, annotationRollbackOutcome)
 	delete(*annotations, annotationRollbackCause)
-	if err := s.writePrivate(ctx, Rollback, rollback, audit.ReasonRollback); err != nil {
+	if err := s.write(ctx, Rollback, rollback, audit.ReasonRollback); err != nil {
 		return fmt.Errorf("writing rollback error: %w", err)
 	}
 	return nil
@@ -432,7 +423,7 @@ func (s *manager) RecordRollbackResult(ctx context.Context, outcome v1beta1.Devi
 	if errorMessage == "" {
 		return fmt.Errorf("rollback result requires the original update error")
 	}
-	rollback, err := s.ReadPrivate(Rollback)
+	rollback, err := s.Read(Rollback)
 	if err != nil {
 		return fmt.Errorf("reading rollback spec: %w", err)
 	}
@@ -447,7 +438,7 @@ func (s *manager) RecordRollbackResult(ctx context.Context, outcome v1beta1.Devi
 	} else {
 		delete(*rollback.Metadata.Annotations, annotationRollbackCause)
 	}
-	if err := s.writePrivate(ctx, Rollback, rollback, audit.ReasonRollback); err != nil {
+	if err := s.write(ctx, Rollback, rollback, audit.ReasonRollback); err != nil {
 		return fmt.Errorf("writing rollback outcome: %w", err)
 	}
 	return nil
@@ -495,69 +486,18 @@ func (s *manager) Rollback(ctx context.Context, opts ...RollbackOption) error {
 }
 
 func (s *manager) Read(specType Type) (*v1beta1.Device, error) {
-	private, err := s.ReadPrivate(specType)
-	if err != nil {
-		return nil, err
-	}
-	spec := convertv1beta1.NewDeviceConverter().FromDomain(private)
-	if spec == nil {
-		return nil, fmt.Errorf("reading %s: %w", specType, errors.ErrMissingRenderedSpec)
-	}
-	s.cache.update(specType, spec)
-	return spec, nil
-}
-
-// ReadPrivate returns the private rendered device, including firmware state.
-func (s *manager) ReadPrivate(specType Type) (*domain.Device, error) {
 	filePath, err := s.pathFromType(specType)
 	if err != nil {
 		return nil, err
 	}
-	spec, err := readDomainDeviceFromFile(s.deviceReadWriter, filePath)
+	spec, err := readDeviceFromFile(s.deviceReadWriter, filePath)
 	if err != nil {
 		return nil, fmt.Errorf("reading %s: %w", specType, err)
 	}
-	if s.privateCache == nil {
-		s.privateCache = make(map[Type]*domain.Device)
-	}
-	s.privateCache[specType] = spec
-	if public := convertv1beta1.NewDeviceConverter().FromDomain(spec); public != nil {
-		s.cache.update(specType, public)
-	}
+
+	s.cache.update(specType, spec)
+
 	return spec, nil
-}
-
-// WatchPrivate returns a watcher for private rendered devices.
-func (s *manager) WatchPrivate() PrivateWatcher {
-	return s.privateWatcher
-}
-
-// GetDesiredPrivate returns the private desired device. The public GetDesired
-// path remains responsible for queueing and policy; this method only drains
-// the private watcher and persists the private payload so firmware survives.
-func (s *manager) GetDesiredPrivate(ctx context.Context) (*domain.Device, bool, error) {
-	var latest *domain.Device
-	for s.privateWatcher != nil {
-		device, ok, err := s.privateWatcher.TryPop()
-		if err != nil {
-			return nil, false, err
-		}
-		if !ok {
-			break
-		}
-		latest = device
-	}
-	if latest != nil {
-		if err := s.writePrivate(ctx, Desired, latest, audit.ReasonSync); err != nil {
-			return nil, false, err
-		}
-		return latest, false, nil
-	}
-	desired, err := s.ReadPrivate(Desired)
-	if err != nil {
-		return nil, false, err
-	}
-	return desired, false, nil
 }
 
 func (s *manager) RenderedVersion(specType Type) string {
@@ -618,19 +558,6 @@ func (s *manager) consumeLatest(ctx context.Context) (bool, error) {
 }
 
 func (s *manager) GetDesired(ctx context.Context) (*v1beta1.Device, bool, error) {
-	// The publisher emits the private device alongside the public one. Keep
-	// the latest private desired state so public queue writes preserve newly
-	// received firmware instead of reusing only the previous on-disk value.
-	for s.privateWatcher != nil {
-		private, ok, err := s.privateWatcher.TryPop()
-		if err != nil {
-			return nil, false, err
-		}
-		if !ok {
-			break
-		}
-		s.privateCache[Desired] = private
-	}
 	consumed, err := s.consumeLatest(ctx)
 	if err != nil {
 		return nil, false, err
@@ -809,34 +736,7 @@ func (s *manager) Publisher() Publisher {
 	return s.publisher
 }
 
-// SetFirmwareEnabled selects the private rendered transport. When enabled,
-// the publisher polls the private route and fails rather than silently using
-// the public route if the private transport is unavailable.
-func (s *manager) SetFirmwareEnabled(enabled bool) {
-	s.publisher.SetFirmwareEnabled(enabled)
-}
-
 func (s *manager) write(ctx context.Context, specType Type, device *v1beta1.Device, reason audit.Reason) error {
-	private := convertv1beta1.NewDeviceConverter().ToDomain(*device)
-	// Public writes cannot express firmware. Preserve the private firmware
-	// already stored for this spec so a public update cannot erase it.
-	if existing := s.privateCache[specType]; existing != nil {
-		preservePrivateFirmware(&private, existing)
-	}
-	return s.writePrivate(ctx, specType, &private, reason)
-}
-
-func preservePrivateFirmware(dst, src *domain.Device) {
-	if dst == nil || src == nil || src.Spec == nil {
-		return
-	}
-	if dst.Spec == nil {
-		dst.Spec = &domain.DeviceSpec{}
-	}
-	dst.Spec.Firmware = src.Spec.Firmware
-}
-
-func (s *manager) writePrivate(ctx context.Context, specType Type, device *domain.Device, reason audit.Reason) error {
 	filePath, err := s.pathFromType(specType)
 	if err != nil {
 		return err
@@ -856,17 +756,12 @@ func (s *manager) writePrivate(ctx context.Context, specType Type, device *domai
 		}
 	}
 
-	if err := writeDomainDeviceToFile(s.deviceReadWriter, device, filePath); err != nil {
+	err = writeDeviceToFile(s.deviceReadWriter, device, filePath)
+	if err != nil {
 		return fmt.Errorf("writing %s: %w", specType, err)
 	}
-	if s.privateCache == nil {
-		s.privateCache = make(map[Type]*domain.Device)
-	}
-	s.privateCache[specType] = device
 
-	if public := convertv1beta1.NewDeviceConverter().FromDomain(device); public != nil {
-		s.cache.update(specType, public)
-	}
+	s.cache.update(specType, device)
 
 	// Validate reason is provided
 	if reason == "" {
@@ -883,9 +778,7 @@ func (s *manager) writePrivate(ctx context.Context, specType Type, device *domai
 	case Rollback:
 		auditType = audit.TypeRollback
 	}
-	if public := convertv1beta1.NewDeviceConverter().FromDomain(device); public != nil {
-		s.logAudit(ctx, public, oldVersion, device.Version(), audit.ResultSuccess, reason, auditType)
-	}
+	s.logAudit(ctx, device, oldVersion, device.Version(), audit.ResultSuccess, reason, auditType)
 
 	return nil
 }
@@ -964,45 +857,6 @@ func writeDeviceToFile(writer fileio.Writer, device *v1beta1.Device, filePath st
 		return fmt.Errorf("%w: writing to %q: %w", errors.ErrWritingRenderedSpec, filePath, err)
 	}
 	return nil
-}
-
-func readDomainDeviceFromFile(reader fileio.Reader, filePath string) (*domain.Device, error) {
-	var current domain.Device
-	renderedBytes, err := reader.ReadFile(filePath)
-	if err != nil {
-		if fileio.IsNotExist(err) {
-			return nil, fmt.Errorf("%w: reading %q: %w", errors.ErrMissingRenderedSpec, filePath, err)
-		}
-		return nil, fmt.Errorf("%w: reading %q: %w", errors.ErrReadingRenderedSpec, filePath, err)
-	}
-	if err := json.Unmarshal(renderedBytes, &current); err != nil {
-		return nil, fmt.Errorf("%w: %w", errors.ErrUnmarshalSpec, err)
-	}
-	return &current, nil
-}
-
-func writeDomainDeviceToFile(writer fileio.Writer, device *domain.Device, filePath string) error {
-	deviceBytes, err := json.Marshal(device)
-	if err != nil {
-		return err
-	}
-	if err := writer.WriteFileDurable(filePath, deviceBytes, fileio.DefaultDirectoryPermissions, fileio.DefaultFilePermissions); err != nil {
-		return fmt.Errorf("%w: writing to %q: %w", errors.ErrWritingRenderedSpec, filePath, err)
-	}
-	return nil
-}
-
-func newVersionedDomainDevice(version string) *domain.Device {
-	annotations := map[string]string{
-		v1beta1.DeviceAnnotationRenderedVersion: version,
-	}
-	device := &domain.Device{
-		Metadata: v1beta1.ObjectMeta{
-			Annotations: lo.ToPtr(annotations),
-		},
-	}
-	device.Spec = &domain.DeviceSpec{}
-	return device
 }
 
 func validRollbackOutcome(outcome v1beta1.DeviceUpdateContext) bool {

@@ -18,7 +18,6 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/dependency"
 	"github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
-	"github.com/flightctl/flightctl/internal/agent/device/firmware"
 	"github.com/flightctl/flightctl/internal/agent/device/hook"
 	imagepruning "github.com/flightctl/flightctl/internal/agent/device/image_pruning"
 	"github.com/flightctl/flightctl/internal/agent/device/lifecycle"
@@ -31,8 +30,6 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/status"
 	"github.com/flightctl/flightctl/internal/agent/device/systemd"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
-	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
-	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/pkg/executer"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/poll"
@@ -1837,88 +1834,4 @@ func setupOSRollbackHookFailure(
 		Spec: &v1beta1.DeviceSpec{Os: &v1beta1.DeviceOsSpec{Image: "quay.io/org/os:v1"}},
 	}, nil)
 	mockHookManager.EXPECT().OnBeforeRebooting(gomock.Any()).Return(errors.New("hook failed"))
-}
-
-func TestSyncDeviceSpecHoldsFirmwareBeforeUpdate(t *testing.T) {
-	for _, tc := range []struct {
-		name             string
-		prepare          func(*domain.Device, *domain.Device)
-		readinessMissing bool
-		localStatus      *domain.DeviceStatus
-	}{
-		{name: "When desired firmware is present it should hold the update", prepare: func(_, desired *domain.Device) {
-			desired.Spec.Firmware = &domain.FirmwareSpec{}
-		}},
-		{name: "When a target removes managed firmware it should hold the update", prepare: func(current, _ *domain.Device) {
-			current.Spec.Firmware = &domain.FirmwareSpec{}
-		}},
-		{name: "When an attempt remains outstanding it should hold the update", prepare: func(current, _ *domain.Device) {
-			current.Status = &domain.DeviceStatus{Firmware: &domain.FirmwareStatus{
-				Attempt: &domain.FirmwareAttemptStatus{Phase: domain.FirmwareAttemptPhaseAwaitingReboot},
-			}}
-		}},
-		{name: "When only local status has an outstanding attempt it should hold the update", localStatus: &domain.DeviceStatus{
-			Firmware: &domain.FirmwareStatus{Attempt: &domain.FirmwareAttemptStatus{Phase: domain.FirmwareAttemptPhaseStaging}},
-		}},
-		{name: "When the readiness manager is unavailable it should still hold firmware", readinessMissing: true, prepare: func(_, desired *domain.Device) {
-			desired.Spec.Firmware = &domain.FirmwareSpec{}
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctrl := gomock.NewController(t)
-			current, desired := newVersionedDevice("1"), newVersionedDevice("2")
-			privateCurrent := convertv1beta1.NewDeviceConverter().ToDomain(*current)
-			privateDesired := convertv1beta1.NewDeviceConverter().ToDomain(*desired)
-			if tc.prepare != nil {
-				tc.prepare(&privateCurrent, &privateDesired)
-			}
-			specManager := &fakePrivateSpecManager{
-				MockManager: spec.NewMockManager(ctrl),
-				devices: map[spec.Type]*domain.Device{
-					spec.Current: &privateCurrent,
-					spec.Desired: &privateDesired,
-				},
-			}
-			statusManager := &fakePrivateStatusManager{MockManager: status.NewMockManager(ctrl), status: tc.localStatus}
-			specManager.EXPECT().GetDesired(gomock.Any()).Return(desired, false, nil)
-			specManager.EXPECT().Read(spec.Current).Return(current, nil)
-			statusManager.EXPECT().UpdateCondition(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, c v1beta1.Condition) error {
-				require.Equal(t, "FirmwareAdmissionHeld", c.Reason)
-				return nil
-			})
-			a := &Agent{specManager: specManager, statusManager: statusManager, log: log.NewPrefixLogger("test")}
-			manager := firmware.NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) {
-				return systeminfo.FirmwareHostInfo{BootID: "boot"}, nil
-			}, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
-			if !tc.readinessMissing {
-				WithFirmwareReadiness(manager)(a)
-			}
-			a.syncDeviceSpec(context.Background())
-		})
-	}
-}
-
-func TestHoldFirmwareUpdateSkippedWhenFirmwareDisabled(t *testing.T) {
-	ctrl := gomock.NewController(t)
-	current, desired := newVersionedDevice("1"), newVersionedDevice("2")
-	privateCurrent := convertv1beta1.NewDeviceConverter().ToDomain(*current)
-	privateDesired := convertv1beta1.NewDeviceConverter().ToDomain(*desired)
-	privateCurrent.Spec.Firmware = &domain.FirmwareSpec{}
-	privateDesired.Spec.Firmware = &domain.FirmwareSpec{}
-	specManager := &fakePrivateSpecManager{
-		MockManager: spec.NewMockManager(ctrl),
-		devices: map[spec.Type]*domain.Device{
-			spec.Current: &privateCurrent,
-			spec.Desired: &privateDesired,
-		},
-	}
-	statusManager := &fakePrivateStatusManager{MockManager: status.NewMockManager(ctrl)}
-	a := &Agent{
-		specManager:      specManager,
-		statusManager:    statusManager,
-		firmwareDisabled: true,
-		log:              log.NewPrefixLogger("test"),
-	}
-
-	require.False(t, a.holdFirmwareUpdate(context.Background(), current, desired))
 }

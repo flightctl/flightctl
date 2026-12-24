@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
+	agentclient "github.com/flightctl/flightctl/internal/api/client/agent"
 	policy "github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/poll"
@@ -30,12 +30,19 @@ type retained struct {
 type Option func(*options)
 type options struct{ poll poll.Config }
 
+// PolicyClient is the narrow transport dependency for the dormant firmware
+// policy runtime. It is intentionally separate from the public agent client.
+type PolicyClient interface {
+	GetFirmwarePolicy(ctx context.Context, name string, known policy.Receipt, rcb ...agentclient.RequestEditorFn) (*policy.View, int, error)
+	AcknowledgeFirmwarePolicy(ctx context.Context, name string, receipt policy.Receipt, rcb ...agentclient.RequestEditorFn) (int, error)
+}
+
 func WithPollConfig(cfg poll.Config) Option { return func(o *options) { o.poll = cfg } }
 
 type Manager struct {
 	name, path string
 	rw         fileio.ReadWriter
-	client     client.Management
+	client     PolicyClient
 	log        *log.PrefixLogger
 	poll       poll.Config
 	acceptGate chan struct{}
@@ -44,7 +51,7 @@ type Manager struct {
 	require    sync.Once
 }
 
-func New(name, dataDir string, rw fileio.ReadWriter, management client.Management, logger *log.PrefixLogger, opts ...Option) (*Manager, error) {
+func New(name, dataDir string, rw fileio.ReadWriter, management PolicyClient, logger *log.PrefixLogger, opts ...Option) (*Manager, error) {
 	if name == "" || !filepath.IsAbs(dataDir) || rw == nil || management == nil || logger == nil {
 		return nil, errors.New("firmware policy requires identity, absolute data directory, fileio, management client and logger")
 	}

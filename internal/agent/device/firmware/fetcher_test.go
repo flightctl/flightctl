@@ -248,7 +248,7 @@ func (h *fetchHarness) writeAuthFile(path string) {
 
 func (h *fetchHarness) fetcher(opts ...firmware.FetcherOption) *firmware.Fetcher {
 	h.t.Helper()
-	recv, err := receiver.New("device", testDataDir, h.rw, client.NewMockManagement(gomock.NewController(h.t)), h.logger)
+	recv, err := receiver.New("device", testDataDir, h.rw, receiver.NewMockPolicyClient(gomock.NewController(h.t)), h.logger)
 	require.NoError(h.t, err)
 	f, err := firmware.NewFetcher(testDataDir, h.client, recv, h.resolver, h.rw, h.cfg, h.logger, opts...)
 	require.NoError(h.t, err)
@@ -808,7 +808,7 @@ func TestFetchKeepsRegistryCredentialsOutOfRecordsLogsAndErrors(t *testing.T) {
 
 func TestNewFetcherRequiresItsDependencies(t *testing.T) {
 	h := newFetchHarness(t)
-	recv, err := receiver.New("device", testDataDir, h.rw, client.NewMockManagement(gomock.NewController(t)), h.logger)
+	recv, err := receiver.New("device", testDataDir, h.rw, receiver.NewMockPolicyClient(gomock.NewController(t)), h.logger)
 	require.NoError(t, err)
 	testCases := []struct {
 		name  string

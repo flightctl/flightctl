@@ -13,13 +13,12 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	baseclient "github.com/flightctl/flightctl/internal/client"
-	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/tpm"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/stretchr/testify/require"
@@ -29,7 +28,7 @@ import (
 func TestManagementLongPollsShareHTTP2Connection(t *testing.T) {
 	for _, tpmBacked := range []bool{false, true} {
 		name := map[bool]string{false: "file", true: "TPM"}[tpmBacked]
-		t.Run("When identity is "+name+" it should share mTLS HTTP2 across policy and rendered requests", func(t *testing.T) {
+		t.Run("When identity is "+name+" it should share mTLS HTTP2 across concurrent rendered requests", func(t *testing.T) {
 			ctrl := gomock.NewController(t)
 			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 			require.NoError(t, err)
@@ -54,9 +53,10 @@ func TestManagementLongPollsShareHTTP2Connection(t *testing.T) {
 			}
 			requests := make(chan request, 2)
 			release := make(chan struct{})
+			var requestCount atomic.Int32
 			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests <- request{address: r.RemoteAddr, proto: r.ProtoMajor, peer: r.TLS.PeerCertificates[0].Subject.CommonName}
-				if strings.HasSuffix(r.URL.Path, "/firmwarepolicy") {
+				if requestCount.Add(1) == 1 {
 					select {
 					case <-release:
 					case <-r.Context().Done():
@@ -93,9 +93,9 @@ func TestManagementLongPollsShareHTTP2Connection(t *testing.T) {
 			require.NoError(t, err)
 			completed := make(chan error, 1)
 			go func() {
-				_, status, err := management.GetFirmwarePolicy(ctx, "device", firmwarepolicy.Receipt{})
+				_, status, _, err := management.GetRenderedDevice(ctx, "device", nil)
 				if err == nil && status != http.StatusNoContent {
-					err = fmt.Errorf("policy status %d", status)
+					err = fmt.Errorf("rendered status %d", status)
 				}
 				completed <- err
 			}()
@@ -103,9 +103,9 @@ func TestManagementLongPollsShareHTTP2Connection(t *testing.T) {
 			select {
 			case first = <-requests:
 			case err := <-completed:
-				t.Fatalf("policy request ended before reaching server: %v", err)
+				t.Fatalf("rendered request ended before reaching server: %v", err)
 			case <-ctx.Done():
-				t.Fatal("policy request did not reach server")
+				t.Fatal("rendered request did not reach server")
 			}
 			_, status, _, err := management.GetRenderedDevice(ctx, "device", nil)
 			require.NoError(t, err)

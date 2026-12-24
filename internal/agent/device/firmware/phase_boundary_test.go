@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	receiver "github.com/flightctl/flightctl/internal/agent/device/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/domain"
@@ -322,7 +321,7 @@ type phaseBoundaryApproval struct {
 
 func newPhaseBoundaryApproval(t *testing.T, dir string, rw fileio.ReadWriter, binding policy.Binding) *phaseBoundaryApproval {
 	t.Helper()
-	manager, err := receiver.New("fixture-device", dir, rw, client.NewMockManagement(gomock.NewController(t)), log.NewPrefixLogger("phase-approval"))
+	manager, err := receiver.New("fixture-device", dir, rw, receiver.NewMockPolicyClient(gomock.NewController(t)), log.NewPrefixLogger("phase-approval"))
 	require.NoError(t, err)
 	first, err := policy.New(1, []policy.Binding{binding}, nil)
 	require.NoError(t, err)

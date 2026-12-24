@@ -2,7 +2,6 @@ package spec
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -13,9 +12,6 @@ import (
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/errors"
-	agentclient "github.com/flightctl/flightctl/internal/api/client/agent"
-	"github.com/flightctl/flightctl/internal/domain"
-	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/flightctl/flightctl/pkg/poll"
 	"github.com/flightctl/flightctl/pkg/ring_buffer"
@@ -52,46 +48,19 @@ func (w *watcher) TryPop() (*v1beta1.Device, bool, error) {
 	return w.buffer.TryPop()
 }
 
-// privateWatcher carries the private device model to firmware-aware consumers.
-type privateWatcher struct {
-	buffer *ring_buffer.RingBuffer[*domain.Device]
-}
-
-func newPrivateWatcher() *privateWatcher {
-	return &privateWatcher{
-		buffer: ring_buffer.NewRingBuffer[*domain.Device](3),
-	}
-}
-
-func (w *privateWatcher) Pop() (*domain.Device, error) {
-	return w.buffer.Pop()
-}
-
-func (w *privateWatcher) TryPop() (*domain.Device, bool, error) {
-	return w.buffer.TryPop()
-}
-
 // LastStatusInvalidator is called when the server returns ConflictPaused so the next status sync pushes device details.
 // Implemented by status.Manager.
 type LastStatusInvalidator interface {
 	InvalidateLastStatus()
 }
 
-type FirmwarePolicyReceiver interface {
-	PolicyRequired() bool
-	RequirePolicy()
-}
-
 type Publisher interface {
 	Run(ctx context.Context)
 	Watch() Watcher
-	WatchPrivate() PrivateWatcher
 	WatchConsoles() Watcher
 	WatchLogSessions() Watcher
 	SetClient(client.Management)
 	SetOnConflictPausedInvalidator(LastStatusInvalidator)
-	SetFirmwarePolicyReceiver(FirmwarePolicyReceiver)
-	SetFirmwareEnabled(bool)
 	ResetVersion(version string)
 }
 
@@ -99,7 +68,6 @@ type publisher struct {
 	managementClient            client.Management
 	deviceName                  string
 	watchers                    []*watcher
-	privateWatchers             []*privateWatcher
 	consoleWatchers             []*watcher
 	logSessionWatchers          []*watcher
 	lastKnownVersion            string
@@ -109,8 +77,6 @@ type publisher struct {
 	errorBackoff                poll.Config
 	deviceNotFoundHandler       func() error
 	onConflictPausedInvalidator LastStatusInvalidator
-	firmwarePolicy              FirmwarePolicyReceiver
-	firmwareEnabled             atomic.Bool
 	mu                          sync.Mutex
 }
 
@@ -154,24 +120,11 @@ func (n *publisher) getRenderedFromManagementAPIWithRetry(
 	if renderedVersion != "" {
 		params.KnownRenderedVersion = &renderedVersion
 	}
-	checkPolicy := n.firmwarePolicy != nil && !n.firmwarePolicy.PolicyRequired()
-	var editors []agentclient.RequestEditorFn
-	if checkPolicy {
-		editors = append(editors, func(_ context.Context, req *http.Request) error {
-			req.Header.Set(firmwarepolicy.CheckPolicyHeader, "true")
-			return nil
-		})
-	}
-
-	resp, statusCode, policyRequired, err := n.managementClient.GetRenderedDevice(ctx, n.deviceName, params, editors...)
+	resp, statusCode, _, err := n.managementClient.GetRenderedDevice(ctx, n.deviceName, params)
 	if err != nil {
 		n.log.Debugf("Failed to get rendered device spec: %v", err)
 		return false, fmt.Errorf("%w: %w", errors.ErrGettingDeviceSpec, err)
 	}
-	if checkPolicy && policyRequired {
-		n.firmwarePolicy.RequirePolicy()
-	}
-
 	switch statusCode {
 	case http.StatusOK:
 		if resp == nil {
@@ -206,17 +159,6 @@ func (n *publisher) Watch() Watcher {
 	defer n.mu.Unlock()
 	w := newWatcher()
 	n.watchers = append(n.watchers, w)
-	if n.stopped.Load() {
-		w.buffer.Stop()
-	}
-	return w
-}
-
-func (n *publisher) WatchPrivate() PrivateWatcher {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	w := newPrivateWatcher()
-	n.privateWatchers = append(n.privateWatchers, w)
 	if n.stopped.Load() {
 		w.buffer.Stop()
 	}
@@ -261,14 +203,6 @@ func isLogSessionOnlyResponse(device *v1beta1.Device) bool {
 
 func (n *publisher) SetClient(client client.Management) {
 	n.managementClient = client
-}
-
-func (n *publisher) SetFirmwarePolicyReceiver(receiver FirmwarePolicyReceiver) {
-	n.firmwarePolicy = receiver
-}
-
-func (n *publisher) SetFirmwareEnabled(enabled bool) {
-	n.firmwareEnabled.Store(enabled)
 }
 
 func (n *publisher) SetOnConflictPausedInvalidator(invalidator LastStatusInvalidator) {
@@ -378,37 +312,12 @@ func (n *publisher) pollAndPublish(ctx context.Context) error {
 		n.log.Debugf("Received rendered device with unchanged version %s (last known: %s)", newVersion, n.lastKnownVersion)
 	}
 
-	if n.firmwareEnabled.Load() {
-		privateDesired := deviceToPrivate(newDesired)
-		for _, w := range n.privateWatchers {
-			if err := w.buffer.Push(privateDesired); err != nil {
-				n.log.Errorf("Failed to notify private watcher: %v", err)
-			}
-		}
-	}
 	for _, w := range n.watchers {
 		if err := w.buffer.Push(newDesired); err != nil {
 			n.log.Errorf("Failed to notify watcher: %v", err)
 		}
 	}
 	return nil
-}
-
-// deviceToPrivate converts a public rendered device to the private model via
-// JSON without referencing public firmware symbols.
-func deviceToPrivate(device *v1beta1.Device) *domain.Device {
-	if device == nil {
-		return nil
-	}
-	raw, err := json.Marshal(device)
-	if err != nil {
-		return nil
-	}
-	var out domain.Device
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil
-	}
-	return &out
 }
 
 func (n *publisher) Run(ctx context.Context) {
@@ -458,9 +367,6 @@ func (n *publisher) stop() {
 	defer n.mu.Unlock()
 	n.stopped.Store(true)
 	for _, w := range n.watchers {
-		w.buffer.Stop()
-	}
-	for _, w := range n.privateWatchers {
 		w.buffer.Stop()
 	}
 	for _, w := range n.consoleWatchers {

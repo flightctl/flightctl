@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	receiver "github.com/flightctl/flightctl/internal/agent/device/firmwarepolicy"
 	generatedclient "github.com/flightctl/flightctl/internal/api/client/agent"
@@ -37,7 +36,7 @@ func views(t *testing.T) (policy.View, policy.View, policy.Binding) {
 }
 
 type network struct {
-	client *client.MockManagement
+	client *receiver.MockPolicyClient
 	views  chan policy.View
 	acks   chan policy.Receipt
 }
@@ -45,7 +44,7 @@ type network struct {
 func newNetwork(t *testing.T) *network {
 	t.Helper()
 	ctrl := gomock.NewController(t)
-	n := &network{client: client.NewMockManagement(ctrl), views: make(chan policy.View, 1), acks: make(chan policy.Receipt, 20)}
+	n := &network{client: receiver.NewMockPolicyClient(ctrl), views: make(chan policy.View, 1), acks: make(chan policy.Receipt, 20)}
 	n.client.EXPECT().GetFirmwarePolicy(gomock.Any(), "device", gomock.Any()).DoAndReturn(func(ctx context.Context, _ string, _ policy.Receipt, _ ...any) (*policy.View, int, error) {
 		select {
 		case v := <-n.views:
@@ -216,7 +215,7 @@ func TestPolicyAckFailureDoesNotSuppressRevocation(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, rw.WriteFileDurable(filepath.Join(dir, "firmware/policy.json"), data, 0700, 0600))
 	ctrl := gomock.NewController(t)
-	management := client.NewMockManagement(ctrl)
+	management := receiver.NewMockPolicyClient(ctrl)
 	management.EXPECT().AcknowledgeFirmwarePolicy(gomock.Any(), "device", gomock.Any()).Return(503, nil).AnyTimes()
 	first := management.EXPECT().GetFirmwarePolicy(gomock.Any(), "device", gomock.Any()).Return(&two, 200, nil)
 	management.EXPECT().GetFirmwarePolicy(gomock.Any(), "device", gomock.Any()).DoAndReturn(func(ctx context.Context, _ string, _ policy.Receipt, _ ...generatedclient.RequestEditorFn) (*policy.View, int, error) {
@@ -238,7 +237,7 @@ func TestPolicyConstructorValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name, dir string
 		rw        fileio.ReadWriter
-		client    client.Management
+		client    receiver.PolicyClient
 		log       *log.PrefixLogger
 	}{{"", "/data", rw, n.client, logger}, {"device", "relative", rw, n.client, logger}, {"device", "/data", nil, n.client, logger}, {"device", "/data", rw, nil, logger}, {"device", "/data", rw, n.client, nil}} {
 		_, err := receiver.New(tc.name, tc.dir, tc.rw, tc.client, tc.log)
@@ -257,7 +256,7 @@ func TestPolicyOfflineRetention(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, rw.WriteFileDurable(filepath.Join(dir, "firmware/policy.json"), data, 0700, 0600))
 	ctrl := gomock.NewController(t)
-	management := client.NewMockManagement(ctrl)
+	management := receiver.NewMockPolicyClient(ctrl)
 	observed := make(chan struct{}, 1)
 	management.EXPECT().AcknowledgeFirmwarePolicy(gomock.Any(), "device", gomock.Any()).Return(503, nil).AnyTimes()
 	management.EXPECT().GetFirmwarePolicy(gomock.Any(), "device", gomock.Any()).DoAndReturn(func(context.Context, string, policy.Receipt, ...generatedclient.RequestEditorFn) (*policy.View, int, error) {
@@ -296,7 +295,7 @@ func TestPolicyDeliveryActivation(t *testing.T) {
 				require.NoError(t, rw.WriteFileDurable(filepath.Join(dir, "firmware/policy.json"), data, 0700, 0600))
 			}
 			ctrl := gomock.NewController(t)
-			management := client.NewMockManagement(ctrl)
+			management := receiver.NewMockPolicyClient(ctrl)
 			called := make(chan struct{}, 1)
 			management.EXPECT().GetFirmwarePolicy(gomock.Any(), "device", gomock.Any()).DoAndReturn(func(ctx context.Context, _ string, _ policy.Receipt, _ ...generatedclient.RequestEditorFn) (*policy.View, int, error) {
 				called <- struct{}{}
@@ -327,7 +326,7 @@ func TestPolicyReceiveWithoutHTTP(t *testing.T) {
 	dir := t.TempDir()
 	ctrl := gomock.NewController(t)
 	// Receive must not issue HTTP calls or depend on the poller's lifecycle.
-	m, err := receiver.New("device", dir, rw, client.NewMockManagement(ctrl), log.NewPrefixLogger("receive"))
+	m, err := receiver.New("device", dir, rw, receiver.NewMockPolicyClient(ctrl), log.NewPrefixLogger("receive"))
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -364,7 +363,7 @@ func TestPolicyReceiveSerializesDurableAcceptance(t *testing.T) {
 		return nil
 	})
 	rw.EXPECT().WriteFileDurable("/data/firmware/policy.json", gomock.Any(), os.FileMode(0700), os.FileMode(0600)).Return(nil).After(first)
-	m, err := receiver.New("device", "/data", rw, client.NewMockManagement(ctrl), log.NewPrefixLogger("serialized"))
+	m, err := receiver.New("device", "/data", rw, receiver.NewMockPolicyClient(ctrl), log.NewPrefixLogger("serialized"))
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()

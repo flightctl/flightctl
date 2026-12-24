@@ -7,8 +7,6 @@ import (
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	agentclient "github.com/flightctl/flightctl/internal/api/client/agent"
-	"github.com/flightctl/flightctl/internal/domain"
-	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 )
 
 // Reloadable is an optional interface that callers can use to force recreating
@@ -18,7 +16,6 @@ type Reloadable interface {
 }
 
 var _ Management = (*ManagementDelegate)(nil)
-var _ FirmwareManagement = (*ManagementDelegate)(nil)
 var _ Reloadable = (*ManagementDelegate)(nil)
 
 // ManagementFactory creates a new underlying Management client.
@@ -129,23 +126,6 @@ func (d *ManagementDelegate) UpdateDeviceStatus(
 	return m.UpdateDeviceStatus(ctx, name, device, rcb...)
 }
 
-func (d *ManagementDelegate) UpdateDeviceStatusPrivate(
-	ctx context.Context,
-	name string,
-	device domain.Device,
-	rcb ...agentclient.RequestEditorFn,
-) error {
-	m, err := d.mgmt()
-	if err != nil {
-		return err
-	}
-	private, ok := m.(FirmwareManagement)
-	if !ok {
-		return fmt.Errorf("private firmware status transport is unavailable")
-	}
-	return private.UpdateDeviceStatusPrivate(ctx, name, device, rcb...)
-}
-
 func (d *ManagementDelegate) GetRenderedDevice(
 	ctx context.Context,
 	name string,
@@ -157,23 +137,6 @@ func (d *ManagementDelegate) GetRenderedDevice(
 		return nil, 0, false, err
 	}
 	return m.GetRenderedDevice(ctx, name, params, rcb...)
-}
-
-func (d *ManagementDelegate) GetRenderedDevicePrivate(
-	ctx context.Context,
-	name string,
-	params *api.GetRenderedDeviceParams,
-	rcb ...agentclient.RequestEditorFn,
-) (*domain.Device, int, bool, error) {
-	m, err := d.mgmt()
-	if err != nil {
-		return nil, 0, false, err
-	}
-	private, ok := m.(FirmwareManagement)
-	if !ok {
-		return nil, 0, false, fmt.Errorf("private rendered-device transport is unavailable")
-	}
-	return private.GetRenderedDevicePrivate(ctx, name, params, rcb...)
 }
 
 func (d *ManagementDelegate) PatchDeviceStatus(
@@ -224,19 +187,4 @@ func (d *ManagementDelegate) GetCertificateSigningRequest(
 		return nil, 0, err
 	}
 	return m.GetCertificateSigningRequest(ctx, name, rcb...)
-}
-
-func (d *ManagementDelegate) GetFirmwarePolicy(ctx context.Context, name string, known firmwarepolicy.Receipt, rcb ...agentclient.RequestEditorFn) (*firmwarepolicy.View, int, error) {
-	m, err := d.mgmt()
-	if err != nil {
-		return nil, 0, err
-	}
-	return m.GetFirmwarePolicy(ctx, name, known, rcb...)
-}
-func (d *ManagementDelegate) AcknowledgeFirmwarePolicy(ctx context.Context, name string, receipt firmwarepolicy.Receipt, rcb ...agentclient.RequestEditorFn) (int, error) {
-	m, err := d.mgmt()
-	if err != nil {
-		return 0, err
-	}
-	return m.AcknowledgeFirmwarePolicy(ctx, name, receipt, rcb...)
 }
