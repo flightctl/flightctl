@@ -9,11 +9,11 @@ import (
 	"sync"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	"github.com/flightctl/flightctl/internal/agent/device/status"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
+	"github.com/flightctl/flightctl/internal/domain"
 )
 
 type ReadinessState uint8
@@ -30,7 +30,7 @@ type Readiness struct {
 	Reason     string
 	BootID     string
 	ObservedAt time.Time
-	Support    *api.FirmwareSupportStatus
+	Support    *domain.FirmwareSupportStatus
 }
 
 // ReadinessManager evaluates host facts against qualified platform profiles.
@@ -54,7 +54,7 @@ func (m *ReadinessManager) Assess(ctx context.Context) Readiness {
 	result := Readiness{BootID: host.BootID, ObservedAt: time.Now().UTC(), Reason: "EvidenceUnavailable"}
 	if host.BootID != "" && (m.arch == "amd64" || m.arch == "386") {
 		result.State, result.Reason = ReadinessUnsupported, "UnsupportedArchitecture"
-		result.Support = &api.FirmwareSupportStatus{ApiVersion: 1, Reason: &result.Reason, Updaters: []api.FirmwareSupportedUpdater{}}
+		result.Support = &domain.FirmwareSupportStatus{ApiVersion: 1, Reason: &result.Reason, Updaters: []domain.FirmwareSupportedUpdater{}}
 		return result
 	}
 	if err != nil || host.BootID == "" || host.Carrier == "" || host.SKU == "" ||
@@ -82,9 +82,9 @@ func (m *ReadinessManager) Assess(ctx context.Context) Readiness {
 		if result.Support != nil {
 			return Readiness{BootID: host.BootID, ObservedAt: result.ObservedAt, Reason: "EvidenceUnavailable"}
 		}
-		result.Support = &api.FirmwareSupportStatus{
+		result.Support = &domain.FirmwareSupportStatus{
 			ApiVersion: 1, Supported: true, Profile: &profile.name, ProfileRevision: &profile.revision,
-			Updaters: []api.FirmwareSupportedUpdater{updater},
+			Updaters: []domain.FirmwareSupportedUpdater{updater},
 		}
 	}
 	if result.Support != nil {
@@ -96,12 +96,12 @@ func (m *ReadinessManager) Assess(ctx context.Context) Readiness {
 		return result
 	}
 	result.State, result.Reason = ReadinessUnsupported, "QualificationIncomplete"
-	result.Support = &api.FirmwareSupportStatus{ApiVersion: 1, Reason: &result.Reason, Updaters: []api.FirmwareSupportedUpdater{}}
+	result.Support = &domain.FirmwareSupportStatus{ApiVersion: 1, Reason: &result.Reason, Updaters: []domain.FirmwareSupportedUpdater{}}
 	return result
 }
 
 // Status projects the current readiness without replacing attempt or component observations.
-func (m *ReadinessManager) Status(ctx context.Context, deviceStatus *api.DeviceStatus, _ ...status.CollectorOpt) error {
+func (m *ReadinessManager) Status(ctx context.Context, deviceStatus *domain.DeviceStatus, _ ...status.CollectorOpt) error {
 	m.statusMu.Lock()
 	defer m.statusMu.Unlock()
 	readiness := m.Assess(ctx)
@@ -117,11 +117,11 @@ func (m *ReadinessManager) Status(ctx context.Context, deviceStatus *api.DeviceS
 		previous.Components != nil && reflect.DeepEqual(previous.Support, readiness.Support) {
 		return nil
 	}
-	firmwareStatus := api.FirmwareStatus{Components: []api.FirmwareComponentStatus{}}
+	firmwareStatus := domain.FirmwareStatus{Components: []domain.FirmwareComponentStatus{}}
 	if deviceStatus.Firmware != nil {
 		firmwareStatus = *deviceStatus.Firmware
 		if firmwareStatus.Components == nil {
-			firmwareStatus.Components = []api.FirmwareComponentStatus{}
+			firmwareStatus.Components = []domain.FirmwareComponentStatus{}
 		}
 	}
 	firmwareStatus.BootID = readiness.BootID
@@ -133,12 +133,12 @@ func (m *ReadinessManager) Status(ctx context.Context, deviceStatus *api.DeviceS
 }
 
 // CheckAdmission holds firmware work until the current host and workflow can admit the target.
-func (m *ReadinessManager) CheckAdmission(ctx context.Context, target *api.FirmwareSpec) error {
+func (m *ReadinessManager) CheckAdmission(ctx context.Context, target *domain.FirmwareSpec) error {
 	readiness := m.Assess(ctx)
 	reason := readiness.Reason
 	if readiness.State == ReadinessSupported {
 		reason = "FirmwareLifecycleUnavailable"
-		if target != nil && !slices.ContainsFunc(readiness.Support.Updaters, func(updater api.FirmwareSupportedUpdater) bool {
+		if target != nil && !slices.ContainsFunc(readiness.Support.Updaters, func(updater domain.FirmwareSupportedUpdater) bool {
 			return updater.Name == target.Updater.Name && updater.Version == target.Updater.Version
 		}) {
 			reason = "UnqualifiedFirmwareTarget"

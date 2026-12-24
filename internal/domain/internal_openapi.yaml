@@ -1,0 +1,1055 @@
+openapi: 3.0.1
+info:
+  title: Flight Control private firmware model
+  version: v1beta1
+  description: Build-time schema for the private firmware-bearing domain graph.
+paths: {}
+components:
+  schemas:
+    PrivateConfigResource:
+      type: object
+      description: Typed configuration intent for device components.
+      # The private union intentionally mirrors the public ConfigResource
+      # variants. The HTTP variant must diverge because it carries the
+      # firmware consumer binding, which is not part of the public contract.
+      # The registry variant has no firmware-bearing field, but it cannot
+      # reference the public schema directly: oapi-codegen generates union
+      # helpers from the referenced schema name and produces invalid helper
+      # names for external registry references. Keep the private registry
+      # shape identical to the public one and verify ordinary HTTP and
+      # registry payloads round-trip unchanged across the boundary.
+      discriminator:
+        propertyName: type
+        mapping:
+          registry: '#/components/schemas/PrivateRegistryConfigResource'
+          http: '#/components/schemas/PrivateHttpConfigResource'
+      oneOf:
+      - $ref: '#/components/schemas/PrivateRegistryConfigResource'
+      - $ref: '#/components/schemas/PrivateHttpConfigResource'
+    PrivateDevice:
+      type: object
+      properties:
+        apiVersion:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ApiVersion
+        kind:
+          type: string
+          description: 'Kind is a string value representing the REST resource this object represents. Servers may infer this
+            from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds.'
+        metadata:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ObjectMeta
+        spec:
+          $ref: '#/components/schemas/PrivateDeviceSpec'
+        status:
+          $ref: '#/components/schemas/PrivateDeviceStatus'
+      required:
+      - apiVersion
+      - kind
+      - metadata
+      additionalProperties: false
+      description: Device represents a physical device.
+      example:
+        apiVersion: flightctl.io/v1beta1
+        kind: Device
+        metadata:
+          name: f62dfb4f5d2cdbb9339362b5f18f2ce268d75649bdc80003f0e04292a7ef8c3
+          labels:
+            fleet: default
+    PrivateDeviceList:
+      type: object
+      properties:
+        apiVersion:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ApiVersion
+        kind:
+          type: string
+          description: 'Kind is a string value representing the REST resource this object represents. Servers may infer this
+            from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds.'
+        metadata:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ListMeta
+        items:
+          type: array
+          description: List of Devices.
+          items:
+            $ref: '#/components/schemas/PrivateDevice'
+        summary:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DevicesSummary
+      description: DeviceList is a list of Devices.
+      required:
+      - apiVersion
+      - kind
+      - metadata
+      - items
+    PrivateDeviceSpec:
+      type: object
+      description: DeviceSpec describes a device.
+      properties:
+        updatePolicy:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceUpdatePolicySpec
+        os:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceOsSpec
+        configResources:
+          type: array
+          description: Configuration resources that the agent translates into component-specific settings.
+          items:
+            $ref: '#/components/schemas/PrivateConfigResource'
+        config:
+          type: array
+          description: List of config providers.
+          items:
+            $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ConfigProviderSpec
+        applications:
+          type: array
+          description: List of application providers.
+          items:
+            $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ApplicationProviderSpec
+        systemd:
+          type: object
+          description: The systemd services to monitor.
+          properties:
+            matchPatterns:
+              type: array
+              description: A list of match patterns.
+              items:
+                type: string
+                description: A single systemd unit name, with or without suffix, or a shell-style glob pattern to match against
+                  currently loaded units.
+                pattern: ^[0-9a-zA-Z:\-_.\\\[\]!\-\*\?]+(@[0-9a-zA-Z:\-_.\\\[\]!\-\*\?]+)?(\.[a-zA-Z\[\]!\-\*\?]+)?$
+                maxLength: 256
+          additionalProperties: false
+        resources:
+          type: array
+          description: Array of resource monitor configurations.
+          items:
+            $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ResourceMonitor
+        consoles:
+          type: array
+          description: The list of active console sessions.
+          items:
+            $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceConsole
+        logSessions:
+          type: array
+          description: The list of pending log sessions.
+          items:
+            $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceLogSession
+        decommissioning:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceDecommission
+        firmware:
+          $ref: '#/components/schemas/PrivateFirmwareSpec'
+    PrivateDeviceStatus:
+      type: object
+      description: DeviceStatus represents information about the status of a device. Status may trail the actual state of
+        a device.
+      required:
+      - conditions
+      - systemInfo
+      - applications
+      - applicationsSummary
+      - resources
+      - integrity
+      - config
+      - os
+      - updated
+      - summary
+      - lifecycle
+      properties:
+        agentStatusVersion:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 9007199254740991
+          description: Monotonic agent-owned version of the device status. The agent increments it for every status write,
+            and the service rejects a write whose version is not greater than the stored one. Agents that predate the field
+            omit it.
+        conditions:
+          type: array
+          description: Conditions represent the observations of a the current state of a device.
+          items:
+            $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/Condition
+        systemInfo:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceSystemInfo
+        systemd:
+          type: array
+          description: List of systemd unit statuses.
+          items:
+            $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/SystemdUnitStatus
+        applications:
+          type: array
+          description: List of device application statuses.
+          items:
+            $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceApplicationStatus
+        applicationsSummary:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceApplicationsSummaryStatus
+        resources:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceResourceStatus
+        integrity:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceIntegrityStatus
+        config:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceConfigStatus
+        os:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceOsStatus
+        updated:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceUpdatedStatus
+        updateContext:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceUpdateContext
+        summary:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceSummaryStatus
+        lastSeen:
+          type: string
+          description: 'The last time the device was seen by the service (NOTE: this property is not returned by the API).'
+          format: date-time
+          x-go-json-ignore: true
+        lifecycle:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceLifecycleStatus
+        dependencySync:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DependencySyncStatus
+        capabilities:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceCapabilities
+        deltaGeneration:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeltaGenerationStatus
+        enrollmentCredential:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceEnrollmentCredentialStatus
+        enrollmentHooks:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceEnrollmentHooksStatus
+        systemInfoStatus:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/DeviceSystemInfoStatus
+        firmware:
+          $ref: '#/components/schemas/PrivateFirmwareStatus'
+      additionalProperties: false
+    PrivateEnrollmentRequest:
+      type: object
+      properties:
+        apiVersion:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ApiVersion
+        kind:
+          type: string
+          description: 'Kind is a string value representing the REST resource this object represents. Servers may infer this
+            from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds.'
+        metadata:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ObjectMeta
+        spec:
+          $ref: '#/components/schemas/PrivateEnrollmentRequestSpec'
+        status:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/EnrollmentRequestStatus
+      required:
+      - apiVersion
+      - kind
+      - metadata
+      - spec
+      description: EnrollmentRequest represents a request for approval to enroll a device.
+      example:
+        apiVersion: flightctl.io/v1beta1
+        kind: EnrollmentRequest
+        metadata:
+          name: 13d632d86373caaeda64da4052f957faa742fc7050026748bc79065c8819d1b0
+        spec:
+          csr: '-----BEGIN CERTIFICATE REQUEST-----
+
+            MIIBBjCBrQIBADBLMUkwRwYDVQQDE0AxM2Q2MzJkODYzNzNjYWFlZGE2NGRhNDA1
+
+            MmY5NTdmYWE3NDJmYzcwNTAwMjY3NDhiYzc5MDY1Yzg4MTlkMWIwMFkwEwYHKoZI
+
+            zj0CAQYIKoZIzj0DAQcDQgAEHBMC30NRJTJ3NWOlei9YWkBM/MzoNDGyMRKuzE0/
+
+            cKkyXVJexHq0xIn22YCNN3ZDNxxwW6LlQg3ijGnvStQOb6AAMAoGCCqGSM49BAMC
+
+            A0gAMEUCIQDSrxi6krdCKcLChdMB3w7IqmDlZhREGbHMCESVn6ssPAIgZL+QrJtw
+
+            8R+r4piaYvZktrsk3yCIuz3hI7loYmXP3d8=
+
+            -----END CERTIFICATE REQUEST-----
+
+            '
+    PrivateEnrollmentRequestList:
+      type: object
+      properties:
+        apiVersion:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ApiVersion
+        kind:
+          type: string
+          description: 'Kind is a string value representing the REST resource this object represents. Servers may infer this
+            from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds.'
+        metadata:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ListMeta
+        items:
+          type: array
+          description: List of EnrollmentRequest.
+          items:
+            $ref: '#/components/schemas/PrivateEnrollmentRequest'
+      required:
+      - apiVersion
+      - kind
+      - metadata
+      - items
+      description: EnrollmentRequestList is a list of EnrollmentRequest.
+    PrivateEnrollmentRequestSpec:
+      required:
+      - csr
+      type: object
+      properties:
+        csr:
+          type: string
+          description: The PEM-encoded PKCS#10 certificate signing request.
+        deviceStatus:
+          $ref: '#/components/schemas/PrivateDeviceStatus'
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+          description: A set of labels that the service will apply to this device when its enrollment is approved.
+        knownRenderedVersion:
+          type: string
+          description: The rendered version of the device from desired.json (optional).
+        osMode:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/OsModeType
+        preEnrollment:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/PreEnrollmentResult
+      description: EnrollmentRequestSpec is a description of a EnrollmentRequest's target state.
+    PrivateFirmwareActualState:
+      type: object
+      description: FirmwareActualState reports the firmware observed on the device. Values that cannot be observed are absent.
+      properties:
+        version:
+          type: string
+          description: Observed firmware version.
+        rawVersion:
+          type: string
+          description: Firmware version text as reported by the device firmware.
+        active:
+          type: boolean
+          description: Whether an overlay has been verified active by its activation check.
+      additionalProperties: false
+    PrivateFirmwareAttemptPhase:
+      type: string
+      description: Phase of a firmware attempt. Succeeded, Failed and Canceled are terminal phases.
+      enum:
+      - Preparing
+      - WaitingForPolicy
+      - Staging
+      - AwaitingReboot
+      - Verifying
+      - Succeeded
+      - Failed
+      - Canceled
+      x-enum-varnames:
+      - PrivateFirmwareAttemptPhasePreparing
+      - PrivateFirmwareAttemptPhaseWaitingForPolicy
+      - PrivateFirmwareAttemptPhaseStaging
+      - PrivateFirmwareAttemptPhaseAwaitingReboot
+      - PrivateFirmwareAttemptPhaseVerifying
+      - PrivateFirmwareAttemptPhaseSucceeded
+      - PrivateFirmwareAttemptPhaseFailed
+      - PrivateFirmwareAttemptPhaseCanceled
+    PrivateFirmwareAttemptStatus:
+      type: object
+      description: FirmwareAttemptStatus reports the current or most recent firmware attempt. An attempt canceled because
+        newer desired firmware superseded it keeps its own identity; a cancellation is neither a successful nor a failed activation.
+      required:
+      - id
+      - renderedVersion
+      - specHash
+      - retryGeneration
+      - phase
+      - startedAt
+      - updatedAt
+      - changed
+      - recovery
+      properties:
+        id:
+          type: string
+          minLength: 1
+          description: Identifier of the attempt.
+        renderedVersion:
+          type: string
+          minLength: 1
+          description: Rendered device version that the attempt applies.
+        specHash:
+          type: string
+          minLength: 1
+          description: Hash of the firmware specification that the attempt applies.
+        retryGeneration:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Retry generation that the attempt consumed.
+        updater:
+          $ref: '#/components/schemas/PrivateFirmwareAttemptUpdater'
+        phase:
+          $ref: '#/components/schemas/PrivateFirmwareAttemptPhase'
+        startedAt:
+          type: string
+          format: date-time
+          description: Time at which the attempt started.
+        updatedAt:
+          type: string
+          format: date-time
+          description: Time at which the attempt status last changed.
+        changed:
+          type: boolean
+          description: Whether the attempt has changed firmware or boot configuration on the device.
+        error:
+          $ref: '#/components/schemas/PrivateFirmwareError'
+        cancellationReason:
+          $ref: '#/components/schemas/PrivateFirmwareCancellationReason'
+        recovery:
+          type: array
+          description: Recovery actions available to the operator.
+          items:
+            $ref: '#/components/schemas/PrivateFirmwareRecoveryAction'
+      additionalProperties: false
+    PrivateFirmwareAttemptUpdater:
+      type: object
+      description: FirmwareAttemptUpdater identifies the updater release pinned for an attempt. It is absent when the attempt
+        was rejected before an updater release was selected.
+      required:
+      - name
+      - version
+      - buildDigest
+      - protocol
+      - schemaDigest
+      - configDigest
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: Name of the updater.
+        version:
+          type: string
+          minLength: 1
+          description: Version of the updater release.
+        buildDigest:
+          type: string
+          minLength: 1
+          description: Digest of the immutable delivery image of the updater release.
+        protocol:
+          type: integer
+          description: Version of the firmware workflow protocol that the updater release implements.
+        schemaDigest:
+          type: string
+          minLength: 1
+          description: Digest of the configuration schema that the attempt was validated against.
+        configDigest:
+          type: string
+          minLength: 1
+          description: Digest of the updater configuration that the attempt applies.
+        manifestDigest:
+          type: string
+          description: Digest of the verified extraction manifest of the updater package. It is required before the updater
+            changes the device.
+      additionalProperties: false
+    PrivateFirmwareBudgetKey:
+      type: string
+      description: Name of the resource budget that a ResourceLimitExceeded failure exceeded. It is required when the reason
+        is ResourceLimitExceeded and must be absent for every other reason. The updater release defines the valid budget names.
+    PrivateFirmwareCancellationReason:
+      type: string
+      description: Reason a firmware attempt was canceled. It is required when the attempt phase is Canceled.
+      enum:
+      - Superseded
+      x-enum-varnames:
+      - PrivateFirmwareCancellationReasonSuperseded
+    PrivateFirmwareComponentState:
+      type: string
+      description: Observed state of a firmware component or overlay.
+      enum:
+      - Unknown
+      - Pending
+      - Active
+      - Failed
+      x-enum-varnames:
+      - PrivateFirmwareComponentStateUnknown
+      - PrivateFirmwareComponentStatePending
+      - PrivateFirmwareComponentStateActive
+      - PrivateFirmwareComponentStateFailed
+    PrivateFirmwareComponentStatus:
+      type: object
+      description: FirmwareComponentStatus reports the selected and the observed state of one firmware component or overlay.
+        Selected and observed values are reported separately, and an observed value that is not known is absent.
+      required:
+      - name
+      - type
+      - managed
+      - state
+      - observedAt
+      - bootID
+      properties:
+        name:
+          type: string
+          minLength: 1
+          pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+          description: Name of the firmware component or overlay.
+        type:
+          $ref: '#/components/schemas/PrivateFirmwareComponentType'
+        managed:
+          type: boolean
+          description: Whether the firmware specification manages the component.
+        state:
+          $ref: '#/components/schemas/PrivateFirmwareComponentState'
+        selected:
+          $ref: '#/components/schemas/PrivateFirmwareSelectedArtifact'
+        actual:
+          $ref: '#/components/schemas/PrivateFirmwareActualState'
+        observation:
+          $ref: '#/components/schemas/PrivateFirmwareObservation'
+        observedAt:
+          type: string
+          format: date-time
+          description: Time at which the component was observed.
+        bootID:
+          type: string
+          minLength: 1
+          description: Boot ID of the device when the component was observed.
+        error:
+          $ref: '#/components/schemas/PrivateFirmwareError'
+      additionalProperties: false
+    PrivateFirmwareComponentType:
+      type: string
+      description: Type of a firmware status entry, either a firmware component or a device tree overlay.
+      enum:
+      - firmware
+      - overlay
+      x-enum-varnames:
+      - PrivateFirmwareComponentTypeFirmware
+      - PrivateFirmwareComponentTypeOverlay
+    PrivateFirmwareError:
+      type: object
+      description: FirmwareError describes a firmware failure.
+      required:
+      - reason
+      - message
+      - retryable
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          description: Machine-readable reason for the failure. ResourceLimitExceeded is the reason for every failure caused
+            by exceeding a resource budget of the updater release, and such an error must name the budget in exceededBudget.
+        message:
+          type: string
+          minLength: 1
+          description: Human-readable description of the failure.
+        retryable:
+          type: boolean
+          description: Whether the agent retries preparation automatically. It does not permit retrying activation.
+        component:
+          type: string
+          description: Name of the affected firmware component or overlay, when known.
+        phase:
+          $ref: '#/components/schemas/PrivateFirmwareAttemptPhase'
+        exceededBudget:
+          $ref: '#/components/schemas/PrivateFirmwareBudgetKey'
+      additionalProperties: false
+    PrivateFirmwareObservation:
+      type: object
+      description: FirmwareObservation carries evidence about a firmware component or overlay observed on the device.
+      properties:
+        producerIdentity:
+          type: string
+          description: Identity of the component that produced the observation, when known.
+        backend:
+          $ref: '#/components/schemas/PrivateFirmwareObservationBackend'
+      additionalProperties: false
+    PrivateFirmwareObservationBackend:
+      type: object
+      description: FirmwareObservationBackend carries updater-specific observation data and identifies the schema that defines
+        it.
+      required:
+      - updater
+      - schemaDigest
+      - data
+      properties:
+        updater:
+          type: string
+          minLength: 1
+          description: Name of the updater that produced the observation.
+        schemaDigest:
+          type: string
+          minLength: 1
+          description: Digest of the observation schema that defines data.
+        data:
+          type: object
+          additionalProperties: true
+          description: Updater-specific observation data. The observation schema identified by updater and schemaDigest defines
+            every allowed field.
+      additionalProperties: false
+    PrivateFirmwareRecoveryAction:
+      type: object
+      description: FirmwareRecoveryAction describes an operator action that recovers from a firmware failure.
+      required:
+      - code
+      - message
+      - requiresPhysicalAccess
+      properties:
+        code:
+          type: string
+          minLength: 1
+          description: Identifier of the recovery action.
+        message:
+          type: string
+          minLength: 1
+          description: Description of the recovery action.
+        documentationURL:
+          type: string
+          format: uri
+          description: Link to documentation for the recovery action.
+        requiresPhysicalAccess:
+          type: boolean
+          description: Whether the recovery action requires physical access to the device.
+      additionalProperties: false
+    PrivateFirmwareSelectedArtifact:
+      type: object
+      description: FirmwareSelectedArtifact identifies the artifact selected for a firmware component or overlay.
+      required:
+      - source
+      properties:
+        source:
+          $ref: '#/components/schemas/PrivateFirmwareSelectedSource'
+        version:
+          type: string
+          description: Firmware version of the selected artifact.
+      additionalProperties: false
+    PrivateFirmwareSelectedSource:
+      type: object
+      description: FirmwareSelectedSource identifies where a selected artifact comes from and its immutable digest, without
+        credentials or signed URL parameters.
+      required:
+      - kind
+      - identity
+      - digest
+      properties:
+        kind:
+          type: string
+          minLength: 1
+          description: Kind of the artifact source, for example http.
+        identity:
+          type: string
+          minLength: 1
+          description: Sanitized identity of the artifact source.
+        digest:
+          type: string
+          minLength: 1
+          description: Digest of the selected artifact.
+      additionalProperties: false
+    PrivateFirmwareSpec:
+      type: object
+      description: Desired firmware is expressed in the approved updater release's configuration object. When firmware is
+        absent, installed device firmware is left unmanaged.
+      required:
+      - updater
+      properties:
+        retryGeneration:
+          type: integer
+          format: int64
+          minimum: 0
+          default: 0
+          description: Counter that requests a new firmware attempt with unchanged versions and artifacts. Increase it only
+            after the cause of a failed attempt has been resolved. It is not a command to force flashing.
+        updater:
+          $ref: '#/components/schemas/PrivateFirmwareUpdaterSpec'
+      additionalProperties: false
+    PrivateFirmwareStatus:
+      type: object
+      description: FirmwareStatus reports firmware support on the device, the current or most recent firmware attempt and
+        the observed state of each firmware component and overlay.
+      required:
+      - components
+      - observedAt
+      - bootID
+      properties:
+        observedBootTimeNs:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Diagnostic monotonic nanoseconds since boot when the observation was collected.
+        support:
+          $ref: '#/components/schemas/PrivateFirmwareSupportStatus'
+        attempt:
+          $ref: '#/components/schemas/PrivateFirmwareAttemptStatus'
+        components:
+          type: array
+          description: Observed state of each firmware component and overlay.
+          items:
+            $ref: '#/components/schemas/PrivateFirmwareComponentStatus'
+        observedAt:
+          type: string
+          format: date-time
+          description: Time at which the firmware status was observed.
+        bootID:
+          type: string
+          minLength: 1
+          description: Boot ID of the device when the firmware status was observed.
+      additionalProperties: false
+    PrivateFirmwareSupportStatus:
+      type: object
+      description: FirmwareSupportStatus reports whether the agent can manage firmware on the device and which updater releases
+        it can run. Agents report readiness even when no firmware is managed. Omission of support from a firmware status means
+        eligibility is unknown.
+      required:
+      - apiVersion
+      - supported
+      - updaters
+      properties:
+        apiVersion:
+          type: integer
+          minimum: 1
+          description: Version of the firmware support contract that the agent reports.
+        supported:
+          type: boolean
+          description: Whether firmware management is supported on the device.
+        acquisitionReady:
+          type: boolean
+          description: Whether the current boot can run firmware acquisition under an approved acquisition profile. Requires
+            support API version 2. This does not authorize apply.
+        profile:
+          type: string
+          description: Firmware profile detected for the device hardware, when known.
+        profileRevision:
+          type: string
+          description: Revision of the detected firmware profile, when known.
+        reason:
+          type: string
+          description: Reason firmware management is or is not supported.
+        updaters:
+          type: array
+          description: Updater releases that the agent can run.
+          items:
+            $ref: '#/components/schemas/PrivateFirmwareSupportedUpdater'
+      additionalProperties: false
+    PrivateFirmwareSupportedUpdater:
+      type: object
+      description: FirmwareSupportedUpdater identifies an updater release that the agent can run.
+      required:
+      - name
+      - version
+      - buildDigest
+      - protocol
+      - schemaDigest
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: Name of the updater.
+        version:
+          type: string
+          minLength: 1
+          description: Version of the updater release.
+        buildDigest:
+          type: string
+          minLength: 1
+          description: Digest of the immutable delivery image of the updater release.
+        descriptorDigest:
+          type: string
+          pattern: ^sha256:[a-f0-9]{64}$
+          description: Digest of the exact approved release descriptor reported for acquisition.
+        protocol:
+          type: integer
+          description: Version of the firmware workflow protocol that the updater release implements.
+        schemaDigest:
+          type: string
+          minLength: 1
+          description: Digest of the configuration schema of the updater release.
+        cached:
+          type: boolean
+          description: Whether the updater release is already available on the device. An updater release that is not cached
+            can still be fetched when it is needed.
+      additionalProperties: false
+    PrivateFirmwareUpdaterSpec:
+      type: object
+      description: FirmwareUpdaterSpec selects the approved updater release that applies the firmware, by exact name and version,
+        together with its updater-specific configuration. Executable paths, runtime flags, privileges and trust anchors are
+        not configurable; the approved updater release defines them.
+      required:
+      - name
+      - version
+      - config
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: Name of the approved updater. In a fleet template the value may use template parameters.
+        version:
+          type: string
+          minLength: 1
+          description: Exact version of the approved updater release. In a fleet template the value may use template parameters.
+        config:
+          type: object
+          additionalProperties: true
+          description: Updater-specific desired state and configuration. The updater defines its target model, version intent,
+            and artifact sources. The closed configuration schema of the selected updater release defines every allowed field.
+            In a fleet template, only string fields that the updater release designates as templatable may use template parameters.
+      additionalProperties: false
+    PrivateFleet:
+      type: object
+      properties:
+        apiVersion:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ApiVersion
+        kind:
+          type: string
+          description: 'Kind is a string value representing the REST resource this object represents. Servers may infer this
+            from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds.'
+        metadata:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ObjectMeta
+        spec:
+          $ref: '#/components/schemas/PrivateFleetSpec'
+        status:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/FleetStatus
+      required:
+      - apiVersion
+      - kind
+      - metadata
+      - spec
+      additionalProperties: false
+      description: Fleet represents a set of devices.
+    PrivateFleetList:
+      type: object
+      properties:
+        apiVersion:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ApiVersion
+        kind:
+          type: string
+          description: 'Kind is a string value representing the REST resource this object represents. Servers may infer this
+            from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds.'
+        metadata:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ListMeta
+        items:
+          type: array
+          description: List of Fleets.
+          items:
+            $ref: '#/components/schemas/PrivateFleet'
+      required:
+      - apiVersion
+      - kind
+      - metadata
+      - items
+      description: FleetList is a list of Fleets.
+    PrivateFleetSpec:
+      type: object
+      description: FleetSpec is a description of a fleet's target state.
+      properties:
+        selector:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/LabelSelector
+        rolloutPolicy:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/RolloutPolicy
+        template:
+          type: object
+          description: The template for the devices in the fleet.
+          properties:
+            metadata:
+              $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ObjectMeta
+            spec:
+              $ref: '#/components/schemas/PrivateDeviceSpec'
+          required:
+          - spec
+          additionalProperties: false
+      required:
+      - template
+      additionalProperties: false
+    PrivateHttpConfigResource:
+      type: object
+      description: HTTPS Repository settings. The service generates this resource when rendering; firmware consumer metadata is present only for firmware-admitted resources.
+      additionalProperties: false
+      required:
+      - type
+      - name
+      - repository
+      - url
+      properties:
+        type:
+          type: string
+          description: Configuration resource kind.
+          enum:
+          - http
+          x-enum-varnames:
+          - PrivateHttpConfigResourceTypeHttp
+        name:
+          type: string
+          description: The literal http prefix followed by the Repository name.
+        repository:
+          type: string
+          description: Name of the Repository in the device's organization.
+          pattern: ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$
+        url:
+          type: string
+          format: uri
+          description: HTTPS base URL of the Repository.
+        httpConfig:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/HttpConfig
+        consumer:
+          $ref: '#/components/schemas/PrivateHttpConfigResourceConsumer'
+    PrivateHttpConfigResourceConsumer:
+      type: object
+      description: The approved use of this Repository on the device.
+      additionalProperties: false
+      required:
+      - type
+      - intentDigest
+      - descriptorDigest
+      properties:
+        type:
+          type: string
+          description: Kind of agent consumer authorized to use the Repository.
+          enum:
+          - firmware
+          x-enum-varnames:
+          - PrivateHttpConfigResourceConsumerTypeFirmware
+        intentDigest:
+          type: string
+          pattern: ^sha256:[0-9a-f]{64}$
+          description: Digest of the admitted firmware target.
+        descriptorDigest:
+          type: string
+          pattern: ^sha256:[0-9a-f]{64}$
+          description: Digest of the approved updater release descriptor.
+    PrivateRegistryConfigResource:
+      type: object
+      description: Registry connection settings with scoped access for device pull contexts.
+      additionalProperties: false
+      required:
+      - name
+      - type
+      - registry
+      - scheme
+      - skipServerVerification
+      - access
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: The literal registry prefix followed by the normalized endpoint.
+        type:
+          type: string
+          description: Configuration resource kind.
+          enum:
+          - registry
+          x-enum-varnames:
+          - PrivateRegistry
+        registry:
+          type: string
+          minLength: 1
+          description: Normalized registry host with an optional explicit port.
+        ca.crt:
+          type: string
+          description: Optional base64-encoded PEM certificate bundle.
+        scheme:
+          type: string
+          description: Protocol used to connect to the registry.
+          enum:
+          - https
+          - http
+          x-enum-varnames:
+          - PrivateRegistrySchemeHTTPS
+          - PrivateRegistrySchemeHTTP
+        skipServerVerification:
+          type: boolean
+          x-go-type: '*bool'
+          x-omitempty: false
+          description: Whether to skip server certificate verification.
+        access:
+          type: array
+          description: Scoped registry access settings.
+          minItems: 1
+          items:
+            $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/RegistryConfigAccess
+    PrivateStatus:
+      type: object
+      properties:
+        apiVersion:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ApiVersion
+        kind:
+          type: string
+          description: 'Kind is a string value representing the REST resource this object represents. Servers may infer this
+            from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds.'
+        code:
+          type: integer
+          format: int32
+          description: Suggested HTTP return code for this status, 0 if not set.
+        message:
+          type: string
+          description: A human-readable description of the status of this operation.
+        reason:
+          type: string
+          description: A machine-readable description of why this operation is in the "Failure" status. If this value is empty
+            there is no information available. A Reason clarifies an HTTP status code but does not override it.
+        status:
+          type: string
+          description: 'Status of the operation. One of: "Success" or "Failure". More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#spec-and-status.'
+        details:
+          $ref: '#/components/schemas/PrivateStatusDetails'
+      description: Status is a return value for calls that don't return other objects.
+      required:
+      - apiVersion
+      - kind
+      - status
+      - code
+      - reason
+      - message
+    PrivateStatusDetails:
+      type: object
+      description: Machine-readable state that lets a client recover from a rejected write without reading the resource again.
+      properties:
+        agentStatusVersion:
+          type: integer
+          format: int64
+          description: Last agent status version accepted by the server.
+        enrollmentHooksCondition:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/Condition
+        firmware:
+          $ref: '#/components/schemas/PrivateFirmwareStatus'
+    PrivateTemplateVersion:
+      type: object
+      properties:
+        apiVersion:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ApiVersion
+        kind:
+          type: string
+          description: 'Kind is a string value representing the REST resource this object represents. Servers may infer this
+            from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds.'
+        metadata:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ObjectMeta
+        spec:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/TemplateVersionSpec
+        status:
+          $ref: '#/components/schemas/PrivateTemplateVersionStatus'
+      required:
+      - apiVersion
+      - kind
+      - metadata
+      - spec
+      description: TemplateVersion represents a version of a template.
+    PrivateTemplateVersionList:
+      type: object
+      properties:
+        apiVersion:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ApiVersion
+        kind:
+          type: string
+          description: 'Kind is a string value representing the REST resource this object represents. Servers may infer this
+            from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds.'
+        metadata:
+          $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/ListMeta
+        items:
+          type: array
+          description: List of TemplateVersions.
+          items:
+            $ref: '#/components/schemas/PrivateTemplateVersion'
+      required:
+      - apiVersion
+      - kind
+      - metadata
+      - items
+      description: TemplateVersionList is a list of TemplateVersions.
+    PrivateTemplateVersionStatus:
+      description: TemplateVersionStatus represents information about the status of a template version.
+      allOf:
+      - $ref: '#/components/schemas/PrivateDeviceSpec'
+      - type: object
+        properties:
+          updatedAt:
+            type: string
+            description: The time at which the template was last updated.
+            format: date-time
+          conditions:
+            type: array
+            description: Current state of the device.
+            items:
+              $ref: ../../api/core/v1beta1/openapi.yaml#/components/schemas/Condition
+        required:
+        - conditions

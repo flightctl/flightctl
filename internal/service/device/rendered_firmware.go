@@ -94,6 +94,9 @@ func (h *DeviceServiceHandler) renderFirmwareTransport(ctx context.Context, orgI
 }
 
 func (h *DeviceServiceHandler) renderDeviceConfigResources(ctx context.Context, orgID uuid.UUID, name string, device *domain.Device, existing string) (resources string, held bool, err error) {
+	if !h.firmwareEnabled {
+		return existing, false, nil
+	}
 	firmware, acquire, err := h.renderFirmwareTransport(ctx, orgID, name, device)
 	if err != nil {
 		return "", false, err
@@ -159,8 +162,8 @@ func (h *DeviceServiceHandler) filterRenderedHTTPResources(ctx context.Context, 
 		if targetDigest == "" {
 			continue
 		}
-		entry, err := resource.AsHttpConfigResource()
-		if err != nil || entry.Consumer.IntentDigest != targetDigest {
+		entry, err := resource.AsPrivateHttpConfigResource()
+		if err != nil || entry.Consumer == nil || entry.Consumer.IntentDigest != targetDigest {
 			continue
 		}
 		if !h.firmwareAcquisitionGranted(orgID, name, profile, revision, entry.Consumer.DescriptorDigest) {
@@ -189,8 +192,8 @@ func isHTTPConfigResource(resource domain.ConfigResource) bool {
 // admitted for the firmware consumer. Non-firmware HTTP consumers keep their
 // bindings during a firmware hold or withdrawal.
 func isFirmwareHTTPConfigResource(resource domain.ConfigResource) bool {
-	entry, err := resource.AsHttpConfigResource()
-	return err == nil && entry.Consumer.Type == domain.HttpConfigResourceConsumerTypeFirmware
+	entry, err := resource.AsPrivateHttpConfigResource()
+	return err == nil && entry.Consumer != nil && entry.Consumer.Type == domain.HttpConfigResourceConsumerTypeFirmware
 }
 
 func appendFirmwareConfigResources(rendered string, firmware []domain.ConfigResource) (string, error) {
@@ -202,7 +205,7 @@ func appendFirmwareConfigResources(rendered string, firmware []domain.ConfigReso
 		return "", errors.New("invalid rendered configuration resources")
 	}
 	resources = append(resources, firmware...)
-	if errs := domain.ValidateConfigResources(resources); len(errs) != 0 {
+	if errs := domain.ValidateConfigResourcesInternal(resources); len(errs) != 0 {
 		return "", fmt.Errorf("invalid rendered configuration resources: %w", errs[0])
 	}
 	data, err := json.Marshal(resources)

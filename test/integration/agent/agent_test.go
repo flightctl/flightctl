@@ -19,6 +19,7 @@ import (
 	"github.com/ccoveille/go-safecast"
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/device/certmanager/provider"
+	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	"github.com/flightctl/flightctl/internal/crypto/signer"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
@@ -184,7 +185,7 @@ var _ = Describe("Device Agent behavior", func() {
 				}
 				mockSecret(h.GetMockK8sClient(), secrets)
 				fleet := getTestFleet("fleet.yaml")
-				_, status := h.Fleet.CreateFleet(h.AuthenticatedContext(h.Context), org.DefaultID, fleet)
+				_, status := h.Fleet.CreateFleet(h.AuthenticatedContext(h.Context), org.DefaultID, convertv1beta1.NewConverter().Fleet().ToDomain(fleet))
 				Expect(status.Code).To(BeEquivalentTo(http.StatusCreated))
 				approval := testutil.TestEnrollmentApproval()
 				approval.Labels = &map[string]string{"fleet": "default"}
@@ -233,9 +234,9 @@ var _ = Describe("Device Agent behavior", func() {
 				// The test uses a sentinel in place of the renderer's device-spec hash. A later
 				// render event can still replace the config, so check the sentinel and both
 				// versions in the same device snapshot to identify the test render.
-				waitForRender := func(wantHash string) *v1beta1.Device {
+				waitForRender := func(wantHash string) *domain.Device {
 					GinkgoHelper()
-					var d *v1beta1.Device
+					var d *domain.Device
 					Eventually(func(g Gomega) {
 						var st domain.Status
 						d, st = h.Device.GetDevice(h.AuthenticatedContext(h.Context), orgID, deviceName)
@@ -584,7 +585,7 @@ var _ = Describe("Device Agent behavior", func() {
 			}
 			fleet.Spec.Template.Metadata = &v1beta1.ObjectMeta{Labels: &map[string]string{"fleet": fleetName}}
 
-			_, status := h.Fleet.CreateFleet(h.AuthenticatedContext(h.Context), org.DefaultID, fleet)
+			_, status := h.Fleet.CreateFleet(h.AuthenticatedContext(h.Context), org.DefaultID, convertv1beta1.NewConverter().Fleet().ToDomain(fleet))
 			Expect(status.Code).To(BeEquivalentTo(http.StatusCreated), status.Message)
 
 			approval := testutil.TestEnrollmentApproval()
@@ -750,7 +751,7 @@ var _ = Describe("Device Agent behavior", func() {
 				},
 			}
 			fleet.Spec.Template.Metadata = &v1beta1.ObjectMeta{Labels: &map[string]string{"fleet": fleetName}}
-			_, status := h.Fleet.CreateFleet(h.AuthenticatedContext(h.Context), org.DefaultID, fleet)
+			_, status := h.Fleet.CreateFleet(h.AuthenticatedContext(h.Context), org.DefaultID, convertv1beta1.NewConverter().Fleet().ToDomain(fleet))
 			Expect(status.Code).To(BeEquivalentTo(http.StatusCreated), status.Message)
 
 			approval := testutil.TestEnrollmentApproval()
@@ -895,7 +896,7 @@ var _ = Describe("Device Agent behavior", func() {
 	})
 })
 
-func enrollAndWaitForDevice(h *harness.TestHarness, approval *v1beta1.EnrollmentRequestApproval) *v1beta1.Device {
+func enrollAndWaitForDevice(h *harness.TestHarness, approval *v1beta1.EnrollmentRequestApproval) *domain.Device {
 	deviceName := ""
 	Eventually(getEnrollmentDeviceName, TIMEOUT, POLLING).WithArguments(h, &deviceName).Should(BeTrue())
 	approveEnrollment(h, deviceName, approval)

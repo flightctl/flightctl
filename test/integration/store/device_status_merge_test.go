@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"

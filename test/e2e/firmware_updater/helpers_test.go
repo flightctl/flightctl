@@ -1,3 +1,5 @@
+//go:build firmware_e2e
+
 package firmware_updater_test
 
 import (

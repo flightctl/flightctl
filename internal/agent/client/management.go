@@ -1,19 +1,23 @@
 package client
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
-	agentapi "github.com/flightctl/flightctl/api/agent/v1beta1"
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	client "github.com/flightctl/flightctl/internal/api/client/agent"
+	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 )
 
 var _ Management = (*management)(nil)
+var _ FirmwareManagement = (*management)(nil)
 
 var (
 	ErrFirmwareAttemptMissing           = errors.New("outstanding firmware attempt missing from report")
@@ -28,18 +32,43 @@ var (
 // needed to recover without reading the device status again.
 type StatusWriteError struct {
 	Err     error
-	Details *v1beta1.StatusDetails
+	Details *domain.StatusDetails
 }
 
 func (e *StatusWriteError) Error() string { return e.Err.Error() }
 
 func (e *StatusWriteError) Unwrap() error { return e.Err }
 
-func statusWriteError(err error, status *v1beta1.Status) error {
+func statusWriteError(err error, status *domain.Status) error {
 	if status == nil || status.Details == nil {
 		return err
 	}
 	return &StatusWriteError{Err: err, Details: status.Details}
+}
+
+func statusFromPublic(status *v1beta1.Status) *domain.Status {
+	if status == nil {
+		return nil
+	}
+	return &domain.Status{
+		ApiVersion: status.ApiVersion,
+		Kind:       status.Kind,
+		Code:       status.Code,
+		Message:    status.Message,
+		Reason:     status.Reason,
+		Status:     status.Status,
+		Details:    statusDetailsToDomain(status.Details),
+	}
+}
+
+func statusDetailsToDomain(in *v1beta1.StatusDetails) *domain.StatusDetails {
+	if in == nil {
+		return nil
+	}
+	return &domain.StatusDetails{
+		AgentStatusVersion:       in.AgentStatusVersion,
+		EnrollmentHooksCondition: in.EnrollmentHooksCondition,
+	}
 }
 
 func NewManagement(
@@ -79,14 +108,14 @@ func (m *management) UpdateDeviceStatus(ctx context.Context, name string, device
 		defer func() { _ = resp.HTTPResponse.Body.Close() }()
 	}
 
-	if resp.JSON400 != nil && resp.JSON400.Reason == v1beta1.StatusReasonFirmwareAttemptMissing {
-		return statusWriteError(ErrFirmwareAttemptMissing, resp.JSON400)
+	if resp.JSON400 != nil && resp.JSON400.Reason == domain.StatusReasonFirmwareAttemptMissing {
+		return statusWriteError(ErrFirmwareAttemptMissing, statusFromPublic(resp.JSON400))
 	}
 	if resp.JSON409 != nil && resp.JSON409.Reason == v1beta1.StatusReasonStaleStatusVersion {
-		return statusWriteError(ErrStaleStatusVersion, resp.JSON409)
+		return statusWriteError(ErrStaleStatusVersion, statusFromPublic(resp.JSON409))
 	}
 	if resp.JSON409 != nil && resp.JSON409.Reason == v1beta1.StatusReasonEnrollmentHookTransitionConflict {
-		return statusWriteError(ErrEnrollmentHookTransitionConflict, resp.JSON409)
+		return statusWriteError(ErrEnrollmentHookTransitionConflict, statusFromPublic(resp.JSON409))
 	}
 	if resp.StatusCode() == http.StatusBadRequest {
 		if resp.JSON400 != nil && resp.JSON400.Message != "" {
@@ -98,6 +127,58 @@ func (m *management) UpdateDeviceStatus(ctx context.Context, name string, device
 		return fmt.Errorf("update device status failed: %s", resp.Status())
 	}
 	return nil
+}
+
+// UpdateDeviceStatusPrivate sends the private status graph, including firmware.
+func (m *management) UpdateDeviceStatusPrivate(ctx context.Context, name string, device domain.Device, rcb ...client.RequestEditorFn) error {
+	start := time.Now()
+	body, err := json.Marshal(device)
+	if err != nil {
+		return err
+	}
+	resp, err := m.client.ReplaceDeviceStatusWithBodyWithResponse(ctx, name, "application/json", bytes.NewReader(body), rcb...)
+	if m.rpcMetricsCallbackFunc != nil {
+		m.rpcMetricsCallbackFunc("update_device_status_duration", time.Since(start).Seconds(), err)
+	}
+	if err != nil {
+		return err
+	}
+	if resp.HTTPResponse != nil {
+		defer func() { _ = resp.HTTPResponse.Body.Close() }()
+	}
+
+	switch resp.StatusCode() {
+	case http.StatusOK:
+		return nil
+	case http.StatusBadRequest:
+		status := privateResponseStatus(resp.Body)
+		if status != nil && status.Reason == domain.StatusReasonFirmwareAttemptMissing {
+			return statusWriteError(ErrFirmwareAttemptMissing, status)
+		}
+		if status != nil && status.Message != "" {
+			return fmt.Errorf("%w: %s: %s", ErrStatusWriteBadRequest, resp.Status(), status.Message)
+		}
+		return fmt.Errorf("%w: %s", ErrStatusWriteBadRequest, resp.Status())
+	case http.StatusConflict:
+		status := privateResponseStatus(resp.Body)
+		if status != nil {
+			switch status.Reason {
+			case domain.StatusReasonStaleStatusVersion:
+				return statusWriteError(ErrStaleStatusVersion, status)
+			case domain.StatusReasonEnrollmentHookTransitionConflict:
+				return statusWriteError(ErrEnrollmentHookTransitionConflict, status)
+			}
+		}
+	}
+	return fmt.Errorf("update device status failed: %s", resp.Status())
+}
+
+func privateResponseStatus(body []byte) *domain.Status {
+	var status domain.Status
+	if err := json.Unmarshal(body, &status); err != nil {
+		return nil
+	}
+	return &status
 }
 
 func (m *management) PatchDeviceStatus(ctx context.Context, name string, patch v1beta1.PatchRequest, rcb ...client.RequestEditorFn) error {
@@ -150,7 +231,7 @@ func (m *management) GetRenderedDevice(ctx context.Context, name string, params 
 	required := false
 	switch resp.StatusCode() {
 	case http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusConflict:
-		required = resp.HTTPResponse.Header.Get(agentapi.FirmwarePolicyRequiredHeader) == "true"
+		required = resp.HTTPResponse.Header.Get(firmwarepolicy.PolicyRequiredHeader) == "true"
 	}
 	if resp.JSON200 != nil {
 		return resp.JSON200, resp.StatusCode(), required, nil
@@ -178,6 +259,45 @@ func (m *management) GetRenderedDevice(ctx context.Context, name string, params 
 	// the status code
 
 	return nil, resp.StatusCode(), required, nil
+}
+
+// GetRenderedDevicePrivate retrieves the private rendered device directly
+// from the response body so firmware fields survive even after the public
+// generated model no longer contains them.
+func (m *management) GetRenderedDevicePrivate(ctx context.Context, name string, params *v1beta1.GetRenderedDeviceParams, rcb ...client.RequestEditorFn) (*domain.Device, int, bool, error) {
+	start := time.Now()
+	resp, err := m.client.GetRenderedDeviceWithResponse(ctx, name, params, rcb...)
+	if m.rpcMetricsCallbackFunc != nil {
+		m.rpcMetricsCallbackFunc("get_rendered_device_spec_duration", time.Since(start).Seconds(), err)
+	}
+	if err != nil {
+		return nil, http.StatusInternalServerError, false, err
+	}
+	if resp.HTTPResponse != nil {
+		defer func() { _ = resp.HTTPResponse.Body.Close() }()
+	}
+
+	required := false
+	switch resp.StatusCode() {
+	case http.StatusOK, http.StatusAccepted, http.StatusNoContent, http.StatusConflict:
+		required = resp.HTTPResponse.Header.Get(firmwarepolicy.PolicyRequiredHeader) == "true"
+	}
+
+	switch resp.StatusCode() {
+	case http.StatusOK, http.StatusAccepted:
+		var device domain.Device
+		if err := json.Unmarshal(resp.Body, &device); err != nil {
+			return nil, resp.StatusCode(), required, err
+		}
+		return &device, resp.StatusCode(), required, nil
+	case http.StatusNotFound:
+		if len(resp.Body) > 0 && strings.Contains(string(resp.Body), "Device of name") && strings.Contains(string(resp.Body), "not found") {
+			return nil, resp.StatusCode(), false, ErrDeviceNotFound
+		}
+		return nil, resp.StatusCode(), required, nil
+	default:
+		return nil, resp.StatusCode(), required, nil
+	}
 }
 
 // CreateCertificateSigningRequest submits a new CSR to the management server for certificate approval.

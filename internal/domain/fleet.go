@@ -4,9 +4,9 @@ import v1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
 
 // ========== Resource Types ==========
 
-type Fleet = v1beta1.Fleet
-type FleetList = v1beta1.FleetList
-type FleetSpec = v1beta1.FleetSpec
+type Fleet = PrivateFleet
+type FleetList = PrivateFleetList
+type FleetSpec = PrivateFleetSpec
 type FleetStatus = v1beta1.FleetStatus
 
 // ========== Rollout Types ==========

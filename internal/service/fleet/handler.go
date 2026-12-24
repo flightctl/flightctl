@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/flightctl/flightctl/internal/contextutil"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/service/common"
@@ -31,6 +32,7 @@ type ServiceHandler struct {
 	events            events.Service
 	log               logrus.FieldLogger
 	callEventCallback store.EventCallbackCaller
+	firmwareEnabled   bool
 	descriptors       firmware.ApprovedDescriptorProvider
 	repositoryService repository.Service
 }
@@ -42,9 +44,8 @@ type HandlerOption func(*ServiceHandler)
 // releases. Without it, every lookup reports the releases as unavailable.
 func WithApprovedDescriptorProvider(provider firmware.ApprovedDescriptorProvider) HandlerOption {
 	return func(h *ServiceHandler) {
-		if provider != nil {
-			h.descriptors = provider
-		}
+		h.firmwareEnabled = true
+		h.descriptors = provider
 	}
 }
 
@@ -159,6 +160,7 @@ func (h *ServiceHandler) ReplaceFleet(ctx context.Context, orgId uuid.UUID, name
 		return nil, status
 	}
 
+	publicAPI := contextutil.IsPublicV1Beta1(ctx)
 	var callbackStatus domain.Status
 	result, before, created, err := h.store.Mutate(ctx, orgId, name, nil, func(m *fleetstore.FleetMutation) error {
 		creating := m.Fleet == nil
@@ -181,11 +183,13 @@ func (h *ServiceHandler) ReplaceFleet(ctx context.Context, orgId uuid.UUID, name
 		if err := common.CheckResourceVersionConflict(&current.Metadata, &fleet.Metadata); err != nil {
 			return err
 		}
-		if err := firmware.ValidateFirmwareReplacement(&fleet.Spec.Template.Spec, &current.Spec.Template.Spec, firmware.FleetFirmwarePatchPath); err != nil {
+		incoming := fleet
+		if publicAPI || !h.firmwareEnabled {
+			incoming.Spec.Template.Spec = *firmware.PreserveOmittedFirmware(&incoming.Spec.Template.Spec, &current.Spec.Template.Spec)
+		} else if err := firmware.ValidateFirmwareReplacement(&incoming.Spec.Template.Spec, &current.Spec.Template.Spec, firmware.FleetFirmwarePatchPath); err != nil {
 			callbackStatus = domain.StatusBadRequest(err.Error())
 			return common.ApiStatusToErr(callbackStatus)
 		}
-		incoming := fleet
 		if enforceOwnership && fleetOwnershipConflict(current, &incoming) {
 			return flterrors.ErrUpdatingResourceWithOwnerNotAllowed
 		}
@@ -233,7 +237,9 @@ func (h *ServiceHandler) ReplaceFleetRequireExisting(ctx context.Context, orgId 
 		if err := common.CheckResourceVersionConflict(&current.Metadata, &fleet.Metadata); err != nil {
 			return err
 		}
-		if err := firmware.ValidateFirmwareReplacement(&fleet.Spec.Template.Spec, &current.Spec.Template.Spec, firmware.FleetFirmwarePatchPath); err != nil {
+		if !h.firmwareEnabled {
+			fleet.Spec.Template.Spec = *firmware.PreserveOmittedFirmware(&fleet.Spec.Template.Spec, &current.Spec.Template.Spec)
+		} else if err := firmware.ValidateFirmwareReplacement(&fleet.Spec.Template.Spec, &current.Spec.Template.Spec, firmware.FleetFirmwarePatchPath); err != nil {
 			callbackStatus = domain.StatusBadRequest(err.Error())
 			return common.ApiStatusToErr(callbackStatus)
 		}
@@ -382,16 +388,24 @@ func (h *ServiceHandler) validateFleetPatch(ctx context.Context, orgId uuid.UUID
 }
 
 func applyFleetPatch(ctx context.Context, current *domain.Fleet, patch domain.PatchRequest, name string) (*domain.Fleet, error) {
-	if err := firmware.ValidatePatchedFirmware(current, patch, firmware.FleetFirmwarePatchPath); err != nil {
-		return nil, err
+	publicAPI := contextutil.IsPublicV1Beta1(ctx)
+	if !publicAPI {
+		if err := firmware.ValidatePatchedFirmware(current, patch, firmware.FleetFirmwarePatchPath); err != nil {
+			return nil, err
+		}
 	}
 	patched := &domain.Fleet{}
-	if err := common.ApplyJSONPatch(ctx, current, patched, patch, "/fleets/"+name); err != nil {
+	if err := common.ApplyPrivateJSONPatch(ctx, current, patched, patch, "PrivateFleet"); err != nil {
 		return nil, err
 	}
-	// Only an explicit removal withdraws the template firmware; any other patch
-	// that leaves it absent keeps the stored firmware.
-	if !firmware.FirmwareRemovedByPatch(patch, firmware.FleetFirmwarePatchPath) {
+	if publicAPI {
+		// The public contract cannot express firmware. Discard any value an
+		// ancestor patch may have carried and keep the stored intent.
+		patched.Spec.Template.Spec.Firmware = nil
+		patched.Spec.Template.Spec = *firmware.PreserveOmittedFirmware(&patched.Spec.Template.Spec, &current.Spec.Template.Spec)
+	} else if !firmware.FirmwareRemovedByPatch(patch, firmware.FleetFirmwarePatchPath) {
+		// Only an explicit removal withdraws the template firmware; any other
+		// patch that leaves it absent keeps the stored firmware.
 		patched.Spec.Template.Spec = *firmware.PreserveOmittedFirmware(&patched.Spec.Template.Spec, &current.Spec.Template.Spec)
 	}
 	if errs := patched.Validate(); len(errs) > 0 {
@@ -414,6 +428,9 @@ func applyFleetPatch(ctx context.Context, current *domain.Fleet, patch domain.Pa
 // that keeps the stored template spec stores nothing new, and admission never
 // writes repository references.
 func (h *ServiceHandler) admitFirmware(ctx context.Context, orgId uuid.UUID, name string, stored, candidate *domain.DeviceSpec, creating bool) (firmware.FirmwareAdmission, domain.Status) {
+	if !h.firmwareEnabled || contextutil.IsPublicV1Beta1(ctx) {
+		return firmware.FirmwareAdmission{}, domain.StatusOK()
+	}
 	if candidate == nil || candidate.Firmware == nil {
 		return firmware.FirmwareAdmission{}, domain.StatusOK()
 	}
@@ -520,6 +537,11 @@ func (h *ServiceHandler) SetDeltaPrepareIdentity(ctx context.Context, orgId uuid
 // generation. When the firmware references cannot be known, nothing is
 // written.
 func (h *ServiceHandler) ReplaceFleetRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, templateSpec *domain.DeviceSpec) (firmware.RepositoryRefsOutcome, domain.Status) {
+	if !h.firmwareEnabled && templateSpec != nil {
+		specCopy := *templateSpec
+		specCopy.Firmware = nil
+		templateSpec = &specCopy
+	}
 	names, complete, err := firmware.CollectRepositoryDependencies(ctx, h.descriptors, templateSpec, firmware.FirmwareFleetTemplate)
 	if err != nil {
 		return 0, domain.StatusInternalServerError(fmt.Sprintf("computing repository references of fleet %q: %v", name, err))

@@ -1,13 +1,13 @@
-package v1beta1
+package domain
 
-// testFirmwareDigest is a syntactically valid sha256 digest used across the
+// testPrivateFirmwareDigest is a syntactically valid sha256 digest used across the
 // firmware fixtures.
-const testFirmwareDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+const testPrivateFirmwareDigest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-// testFirmwareSpecJSON is a complete desired firmware document. Every optional
+// testPrivateFirmwareSpecJSON is a complete desired firmware document. Every optional
 // field is set, and updater.config carries nested updater-owned records,
 // numbers and booleans that only the selected updater release schema defines.
-const testFirmwareSpecJSON = `{
+const testPrivateFirmwareSpecJSON = `{
   "retryGeneration": 1,
   "updater": {
     "name": "nvidia-orin",
@@ -21,7 +21,7 @@ const testFirmwareSpecJSON = `{
         "profiles": ["orin-example-profile"],
         "artifact": {
           "source": {"type": "http", "repository": "firmware-artifacts", "suffix": "orin/system.Cap"},
-          "digest": "` + testFirmwareDigest + `"
+          "digest": "` + testPrivateFirmwareDigest + `"
         }
       }],
       "overlays": [{
@@ -29,12 +29,12 @@ const testFirmwareSpecJSON = `{
         "artifactFormat": "dtb",
         "artifact": {
           "source": {"type": "http", "repository": "firmware-artifacts", "suffix": "orin/camera.dtb"},
-          "digest": "` + testFirmwareDigest + `",
+          "digest": "` + testPrivateFirmwareDigest + `",
           "authentication": {
             "type": "cms-detached",
             "signature": {
               "source": {"type": "http", "repository": "firmware-signatures", "suffix": "orin/camera.dtb.p7s"},
-              "digest": "` + testFirmwareDigest + `"
+              "digest": "` + testPrivateFirmwareDigest + `"
             }
           }
         }
@@ -47,7 +47,7 @@ const testFirmwareSpecJSON = `{
           {
             "name": "system",
             "version": {"exact": "36.5.2", "minimum": "36.4.2", "maximum": "36.5.2"},
-            "artifactDigest": "` + testFirmwareDigest + `"
+            "artifactDigest": "` + testPrivateFirmwareDigest + `"
           },
           {
             "name": "bootloader",
@@ -68,10 +68,10 @@ const testFirmwareSpecJSON = `{
   }
 }`
 
-// testFirmwareStatusJSON is a complete firmware status document. Every
+// testPrivateFirmwareStatusJSON is a complete firmware status document. Every
 // optional field is set, and the observation backend data carries
 // updater-owned records that only the observation schema defines.
-const testFirmwareStatusJSON = `{
+const testPrivateFirmwareStatusJSON = `{
   "support": {
     "apiVersion": 1,
     "supported": true,
@@ -81,25 +81,25 @@ const testFirmwareStatusJSON = `{
     "updaters": [{
       "name": "nvidia-orin",
       "version": "0.1.0",
-      "buildDigest": "` + testFirmwareDigest + `",
+      "buildDigest": "` + testPrivateFirmwareDigest + `",
       "protocol": 1,
-      "schemaDigest": "` + testFirmwareDigest + `",
+      "schemaDigest": "` + testPrivateFirmwareDigest + `",
       "cached": true
     }]
   },
   "attempt": {
     "id": "attempt-1",
     "renderedVersion": "7",
-    "specHash": "` + testFirmwareDigest + `",
+    "specHash": "` + testPrivateFirmwareDigest + `",
     "retryGeneration": 1,
     "updater": {
       "name": "nvidia-orin",
       "version": "0.1.0",
-      "buildDigest": "` + testFirmwareDigest + `",
+      "buildDigest": "` + testPrivateFirmwareDigest + `",
       "protocol": 1,
-      "schemaDigest": "` + testFirmwareDigest + `",
-      "configDigest": "` + testFirmwareDigest + `",
-      "manifestDigest": "` + testFirmwareDigest + `"
+      "schemaDigest": "` + testPrivateFirmwareDigest + `",
+      "configDigest": "` + testPrivateFirmwareDigest + `",
+      "manifestDigest": "` + testPrivateFirmwareDigest + `"
     },
     "phase": "Failed",
     "startedAt": "2026-11-09T10:00:00Z",
@@ -127,7 +127,7 @@ const testFirmwareStatusJSON = `{
       "managed": true,
       "state": "Failed",
       "selected": {
-        "source": {"kind": "http", "identity": "firmware-artifacts/orin/system.Cap", "digest": "` + testFirmwareDigest + `"},
+        "source": {"kind": "http", "identity": "firmware-artifacts/orin/system.Cap", "digest": "` + testPrivateFirmwareDigest + `"},
         "version": "36.5.2"
       },
       "actual": {"version": "36.4.4", "rawVersion": "36.4.4-gcid-1", "active": true},
@@ -135,7 +135,7 @@ const testFirmwareStatusJSON = `{
         "producerIdentity": "nvidia-orin/0.1.0",
         "backend": {
           "updater": "nvidia-orin",
-          "schemaDigest": "` + testFirmwareDigest + `",
+          "schemaDigest": "` + testPrivateFirmwareDigest + `",
           "data": {
             "dmiVersion": "36.4.4-gcid-1",
             "esrt": {"resourceGuid": "00000000-0000-4000-8000-000000000001", "currentVersion": "2359554", "lastAttemptStatus": 0}
@@ -160,11 +160,11 @@ const testFirmwareStatusJSON = `{
   "bootID": "boot-1"
 }`
 
-// testCanceledFirmwareAttemptJSON is a terminal attempt that was superseded.
-const testCanceledFirmwareAttemptJSON = `{
+// testCanceledPrivateFirmwareAttemptJSON is a terminal attempt that was superseded.
+const testCanceledPrivateFirmwareAttemptJSON = `{
   "id": "attempt-2",
   "renderedVersion": "8",
-  "specHash": "` + testFirmwareDigest + `",
+  "specHash": "` + testPrivateFirmwareDigest + `",
   "retryGeneration": 0,
   "phase": "Canceled",
   "startedAt": "2026-11-09T11:00:00Z",

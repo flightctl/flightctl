@@ -3,7 +3,7 @@ package service_test
 import (
 	"net/http"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/store"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"

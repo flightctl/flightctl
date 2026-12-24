@@ -16,14 +16,21 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 )
 
-var registryScopeRegexp = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$`)
+var (
+	registryScopeRegexp = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$`)
+)
 
-// ValidateConfigResources validates rendered intent and collection-wide identities.
+// ValidateConfigResources validates the public rendered intent contract and
+// collection-wide identities.
 func ValidateConfigResources(resources []ConfigResource) []error {
+	return validateConfigResources(resources)
+}
+
+func validateConfigResources(resources []ConfigResource) []error {
 	var errs []error
 	names, endpoints := map[string]bool{}, map[string]bool{}
 	for i, resource := range resources {
-		for _, err := range resource.Validate() {
+		for _, err := range resource.validate() {
 			errs = append(errs, fmt.Errorf("configResources[%d]: %w", i, err))
 		}
 		var name string
@@ -57,6 +64,10 @@ func ValidateConfigResources(resources []ConfigResource) []error {
 }
 
 func (resource ConfigResource) Validate() []error {
+	return resource.validate()
+}
+
+func (resource ConfigResource) validate() []error {
 	kind, _ := resource.Discriminator()
 	var errs []error
 	switch kind {

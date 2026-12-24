@@ -4,9 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
-	"github.com/flightctl/flightctl/internal/domain"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/store"
 	devicestore "github.com/flightctl/flightctl/internal/store/device"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
@@ -94,7 +93,7 @@ var _ = Describe("Device completion counts with firmware state", func() {
 			owner := completedDevice(name, firmwareSpec, firmwareStatus)
 			device, err := devStore.Get(ctx, orgId, name)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(domain.DeviceRequiresFirmwareHold(device)).To(Equal(held), "the stored state must match the hold predicate")
+			Expect(api.DeviceRequiresFirmwareHold(device)).To(Equal(held), "the stored state must match the hold predicate")
 
 			counts, err := devStore.CompletionCounts(ctx, orgId, owner, templateVersion, nil)
 

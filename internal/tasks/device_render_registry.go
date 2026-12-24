@@ -349,7 +349,7 @@ func registryConfigResources(ctx context.Context, composition *registryconfig.Co
 	slices.Sort(registries)
 	for _, registry := range registries {
 		endpoint := endpoints[registry]
-		resource := api.RegistryConfigResource{Type: api.Registry, Name: "registry:" + registry, Registry: registry, Scheme: api.RegistryConfigResourceScheme(endpoint.Scheme), SkipServerVerification: lo.ToPtr(endpoint.SkipServerVerification)}
+		resource := domain.RegistryConfigResource{Type: domain.Registry, Name: "registry:" + registry, Registry: registry, Scheme: domain.RegistryConfigResourceScheme(endpoint.Scheme), SkipServerVerification: lo.ToPtr(endpoint.SkipServerVerification)}
 		if endpoint.CABundle != "" {
 			resource.CaCrt = lo.ToPtr(base64.StdEncoding.EncodeToString([]byte(endpoint.CABundle)))
 		}
@@ -364,12 +364,12 @@ func registryConfigResources(ctx context.Context, composition *registryconfig.Co
 			return cmp.Or(cmp.Compare(lo.FromPtr(a.Scope), lo.FromPtr(b.Scope)), slices.CompareFunc(a.Consumers, b.Consumers, compareConsumers))
 		})
 		var union domain.ConfigResource
-		if err := union.FromRegistryConfigResource(resource); err != nil {
+		if err := union.FromPrivateRegistryConfigResource(resource); err != nil {
 			return nil, err
 		}
 		resources = append(resources, union)
 	}
-	if errs := api.ValidateConfigResources(resources); len(errs) > 0 {
+	if errs := domain.ValidateConfigResources(resources); len(errs) > 0 {
 		return nil, fmt.Errorf("invalid rendered registry configuration: %w", errors.Join(errs...))
 	}
 	return resources, nil

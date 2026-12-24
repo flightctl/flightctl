@@ -42,10 +42,8 @@ func TestUpdaterCatalogPeriodicChild(t *testing.T) {
 	if path == "" {
 		return
 	}
-	data, err := os.ReadFile(path)
+	cfg, err := config.Load(path)
 	require.NoError(t, err)
-	cfg := config.NewDefault()
-	require.NoError(t, json.Unmarshal(data, cfg))
 	shutdown := testutil.InitTracerForTests()
 	defer func() { require.NoError(t, shutdown(context.Background())) }()
 	ctx, span := tracing.StartSpan(context.Background(), "flightctl/tests", "PeriodicRuntime")
@@ -71,6 +69,7 @@ var _ = Describe("Updater catalog periodic runtime", func() {
 		cfg.KV.Port = redisPort
 		cfg.KV.Password = redisPassword
 		cfg.Metrics.Enabled = false
+		cfg.Firmware.Enabled = true
 		// Task request-ID prefixes are process-global; this fixture tests provider wiring.
 		Expect(json.Unmarshal([]byte(`{"periodic":{"consumers":1,"clusterLevelSecretAccess":false,"tasks":{"resourceSync":{"schedule":{"interval":"500ms"}}}}}`), cfg)).To(Succeed())
 		dir := GinkgoT().TempDir()
@@ -139,7 +138,10 @@ var _ = Describe("Updater catalog periodic runtime", func() {
 		executable, err := os.Executable()
 		Expect(err).NotTo(HaveOccurred())
 		command := exec.Command(executable, "-test.run=^TestUpdaterCatalogPeriodicChild$") //nolint:gosec // Execute only this integration test binary.
-		command.Env = append(os.Environ(), periodicCatalogConfigEnv+"="+configPath)
+		command.Env = append(os.Environ(),
+			periodicCatalogConfigEnv+"="+configPath,
+			"FLIGHTCTL_FIRMWARE_ENABLED=true",
+		)
 		output, err := os.Create(filepath.Join(dir, "periodic.log"))
 		Expect(err).NotTo(HaveOccurred())
 		command.Stdout = output

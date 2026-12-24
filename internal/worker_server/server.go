@@ -183,9 +183,15 @@ func (s *Server) Run(ctx context.Context) error {
 
 	notifySecretsStore := enrollmenthooknotifysecrets.NewStore(s.db, s.log.WithField("pkg", "enrollmenthooknotifysecret-store"))
 
-	updaterProvider, err := updatercatalogservice.Bootstrap(ctx, s.db, s.cfg.FirmwareUpdaterCatalogFile)
-	if err != nil {
-		return fmt.Errorf("initialize approved updater catalog: %w", err)
+	firmwareEnabled := s.cfg.Firmware.Enabled
+	s.log.Infof("Firmware runtime enabled: %t", firmwareEnabled)
+
+	var updaterProvider *updatercatalogservice.Service
+	if firmwareEnabled {
+		updaterProvider, err = updatercatalogservice.Bootstrap(ctx, s.db, s.cfg.FirmwareUpdaterCatalogFile)
+		if err != nil {
+			return fmt.Errorf("initialize approved updater catalog: %w", err)
+		}
 	}
 
 	eventsSvc := events.NewServiceHandler(eventStore, workerClient, s.log)
@@ -204,12 +210,19 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 	labelSyncMappingSvc := labelsyncmappingservice.WrapWithTracing(labelSyncMappingHandler)
 
-	fleetSvc := fleetservice.WrapWithTracing(fleetservice.NewServiceHandler(fleetStore, catStore, eventsSvc, s.log, fleetservice.WithApprovedDescriptorProvider(updaterProvider)))
-	templateVersionSvc := templateversionservice.WrapWithTracing(templateversionservice.NewServiceHandler(templateVersionStore, kvStore, eventsSvc, s.log))
 	repositorySvc := repositoryservice.WrapWithTracing(repositoryservice.NewServiceHandler(repositoryStore, eventsSvc, s.log))
-	deviceSvc := deviceservice.WrapWithTracing(deviceservice.NewDeviceServiceHandler(deviceStore, catStore, fleetStore, eventsSvc, kvStore, "", s.log,
-		deviceservice.WithApprovedDescriptorProvider(updaterProvider), deviceservice.WithRepositoryService(repositorySvc),
-		deviceservice.WithFirmwareAcquisition(s.cfg.FirmwareAcquisition)))
+	fleetOptions := []fleetservice.HandlerOption{}
+	deviceOptions := []deviceservice.HandlerOption{}
+	if firmwareEnabled {
+		fleetOptions = append(fleetOptions, fleetservice.WithApprovedDescriptorProvider(updaterProvider))
+		deviceOptions = append(deviceOptions,
+			deviceservice.WithApprovedDescriptorProvider(updaterProvider),
+			deviceservice.WithRepositoryService(repositorySvc),
+			deviceservice.WithFirmwareAcquisition(s.cfg.FirmwareAcquisition))
+	}
+	fleetSvc := fleetservice.WrapWithTracing(fleetservice.NewServiceHandler(fleetStore, catStore, eventsSvc, s.log, fleetOptions...))
+	templateVersionSvc := templateversionservice.WrapWithTracing(templateversionservice.NewServiceHandler(templateVersionStore, kvStore, eventsSvc, s.log))
+	deviceSvc := deviceservice.WrapWithTracing(deviceservice.NewDeviceServiceHandler(deviceStore, catStore, fleetStore, eventsSvc, kvStore, "", s.log, deviceOptions...))
 	dependencyrefSvc := dependencyrefservice.WrapWithTracing(dependencyrefservice.NewServiceHandler(dependencyRefStore, s.log))
 	catalogSvc := catalogservice.WrapWithTracing(catalogservice.NewServiceHandler(catStore, deviceStore, fleetStore, eventsSvc, s.log))
 	eventSvc := eventservice.WrapWithTracing(eventservice.NewServiceHandler(eventStore, eventsSvc))
@@ -277,24 +290,27 @@ func (s *Server) Run(ctx context.Context) error {
 		s.log.WithError(err).Error("failed to launch consumers")
 		return err
 	}
-	policyNotifier, err := rendered.NewFirmwarePolicyNotifier(s.queuesProvider)
-	if err != nil {
-		return err
-	}
-	policyRefresh, err := tasks.NewUpdaterCatalogRefresh(updaterProvider, policyNotifier, s.log)
-	if err != nil {
-		return err
-	}
 	checkpoints := checkpointservice.WrapWithTracing(checkpointservice.NewServiceHandler(checkpointStore))
 	if err := tasks.RegisterDeviceEndpointBackfillWorker(ctx, checkpoints); err != nil {
 		return err
 	}
 
 	enqueueCtx, cancelEnqueue := context.WithCancel(ctx)
+	defer cancelEnqueue()
 	var enqueueWG sync.WaitGroup
-	enqueueWG.Add(3)
-	go func() { defer enqueueWG.Done(); policyRefresh.Run(enqueueCtx) }()
-
+	enqueueWG.Add(2)
+	if firmwareEnabled {
+		policyNotifier, err := rendered.NewFirmwarePolicyNotifier(s.queuesProvider)
+		if err != nil {
+			return err
+		}
+		policyRefresh, err := tasks.NewUpdaterCatalogRefresh(updaterProvider, policyNotifier, s.log)
+		if err != nil {
+			return err
+		}
+		enqueueWG.Add(1)
+		go func() { defer enqueueWG.Done(); policyRefresh.Run(enqueueCtx) }()
+	}
 	go func() {
 		defer enqueueWG.Done()
 		if err := tasks.EnqueueEncryptionMigrationIfNeeded(enqueueCtx, publisher, encryptionMigrator, s.log); err != nil {

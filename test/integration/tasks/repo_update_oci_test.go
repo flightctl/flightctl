@@ -14,12 +14,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
 	"github.com/flightctl/flightctl/internal/consts"
 	deltamodel "github.com/flightctl/flightctl/internal/delta_worker/model"
 	deltastore "github.com/flightctl/flightctl/internal/delta_worker/store/deltageneration"
-	"github.com/flightctl/flightctl/internal/domain"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/flightctl/flightctl/internal/firmwaretransport"
 	"github.com/flightctl/flightctl/internal/kvstore"
@@ -32,6 +31,7 @@ import (
 	enrollmentrequestservice "github.com/flightctl/flightctl/internal/service/enrollmentrequest"
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
 	"github.com/flightctl/flightctl/internal/service/events"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
 	"github.com/flightctl/flightctl/internal/store"
 	checkpointstore "github.com/flightctl/flightctl/internal/store/checkpoint"
@@ -88,6 +88,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		var err error
 		cfg, name, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
+		cfg.Firmware.Enabled = true
 		DeferCleanup(func() { Expect(testdb.DeleteTestDB(ctx, log, cfg, db, name)).To(Succeed()) })
 		kv, err = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
 		Expect(err).NotTo(HaveOccurred())
@@ -107,12 +108,13 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		producer.EXPECT().Enqueue(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes().Return(nil)
 		eventDelivery = events.NewServiceHandler(eventStore, worker_client.NewWorkerClient(producer, log), log)
 		repoSvc = repositoryservice.NewServiceHandler(repoStore, eventDelivery, log)
-		deviceSvc = deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetstore.NewFleetStore(db, log), eventDelivery, kv, "", log)
+		deviceSvc = deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetstore.NewFleetStore(db, log), eventDelivery, kv, "", log,
+			deviceservice.WithApprovedDescriptorProvider(firmware.UnavailableDescriptorProvider{}))
 		index = deviceendpoint.NewStore(db)
 		indexSvc, err := deviceendpointservice.NewServiceHandler(index)
 		Expect(err).NotTo(HaveOccurred())
 		dispatcher = tasks.TaskConsumer{
-			DeviceSvc: deviceSvc, RepositorySvc: repoSvc, DeviceEndpointSvc: indexSvc,
+			Cfg: cfg, DeviceSvc: deviceSvc, RepositorySvc: repoSvc, DeviceEndpointSvc: indexSvc,
 			EventSvc:             eventservice.NewServiceHandler(eventStore, eventDelivery),
 			EnrollmentRequestSvc: enrollmentrequestservice.NewMockService(ctrl),
 			DeviceRenderer:       tasks.NewDeviceRenderLogic(log, deviceSvc, repoSvc, nil, nil, kv, cfg).WithDeviceEndpointRecorder(index),
@@ -191,7 +193,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		for _, child := range children {
 			details, err := child.Details.AsDependencyChangeDetectedDetails()
 			Expect(err).NotTo(HaveOccurred())
-			Expect(details.ResourceKey).To(Equal(domain.OCIRepositoryChangeResourceKey))
+			Expect(details.ResourceKey).To(Equal(api.OCIRepositoryChangeResourceKey))
 			Expect(details.Fingerprint).To(BeEmpty())
 		}
 		return children
@@ -681,7 +683,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		createDevice(device, registry, "team/app", lo.ToPtr("Fleet/"+fleet))
 		verify(device, "1", "password-canary-v1")
 		Expect(deviceStore.UpdateAnnotations(ctx, orgID, device, map[string]string{
-			api.DeviceAnnotationTemplateVersion: "v2", domain.DeviceAnnotationFleetRolloutRenderHold: "v2",
+			api.DeviceAnnotationTemplateVersion: "v2", api.DeviceAnnotationFleetRolloutRenderHold: "v2",
 		}, nil)).To(Succeed())
 
 		replaceRepo(registered(repo, registry, "team", "password-canary-v2", true))
@@ -693,7 +695,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 			deviceservice.RenderedDeviceOptions{CompareRenderedPayload: true, ExpectedGeneration: get(device).Metadata.Generation})
 		Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
 		verify(device, "1", "password-canary-v1")
-		Expect(lo.FromPtr(get(device).Metadata.Annotations)).To(HaveKeyWithValue(domain.DeviceAnnotationFleetRolloutRenderHold, "v2"))
+		Expect(lo.FromPtr(get(device).Metadata.Annotations)).To(HaveKeyWithValue(api.DeviceAnnotationFleetRolloutRenderHold, "v2"))
 		dispatch(*common.GetFleetRolloutDeviceSelectedEvent(ctx, device, fleet, "v2"))
 		verify(device, "2", "password-canary-v2")
 		dispatch(child)
@@ -737,7 +739,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		dispatch(child)
 		verify(device, "2", "password-canary-v1")
 		Expect(lo.FromPtr(published(device).Spec.ConfigResources)).To(HaveLen(1))
-		Expect(domain.DeviceRequiresFirmwareHold(get(device))).To(BeTrue())
+		Expect(api.DeviceRequiresFirmwareHold(get(device))).To(BeTrue())
 		dispatch(child)
 		verify(device, "2", "password-canary-v1")
 
@@ -753,7 +755,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 				return false
 			}
 			details, err := e.Details.AsResourceUpdatedDetails()
-			return err == nil && lo.Contains(details.UpdatedFields, domain.UpdatedFieldStatusFirmware)
+			return err == nil && lo.Contains(details.UpdatedFields, api.UpdatedFieldStatusFirmware)
 		})
 		Expect(found).To(BeTrue())
 		dispatch(trigger)

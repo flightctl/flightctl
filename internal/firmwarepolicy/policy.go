@@ -45,6 +45,12 @@ type Receipt struct {
 	Digest   string `json:"digest"`
 }
 
+// PollParams identifies the policy view already retained by an agent.
+type PollParams struct {
+	KnownRevision *int64  `form:"knownRevision,omitempty" json:"knownRevision,omitempty"`
+	KnownDigest   *string `form:"knownDigest,omitempty" json:"knownDigest,omitempty"`
+}
+
 // View binds exact canonical document bytes to the accepted revision.
 type View struct {
 	Revision int64  `json:"revision"`
@@ -302,3 +308,11 @@ func ParseReceipt(data []byte) (Receipt, error) {
 	}
 	return receipt, receipt.Validate()
 }
+
+const (
+	// CheckPolicyHeader requests a firmware policy polling signal on a
+	// rendered-device response.
+	CheckPolicyHeader = "Flightctl-Check-Firmware-Policy"
+	// PolicyRequiredHeader reports that a newer firmware policy is available.
+	PolicyRequiredHeader = "Flightctl-Firmware-Policy-Required"
+)

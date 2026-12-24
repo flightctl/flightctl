@@ -3,7 +3,7 @@ package firmwaretransport
 import (
 	"testing"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
 	"github.com/stretchr/testify/require"
 )
@@ -24,13 +24,13 @@ func TestSelectedBindingUsesTheAdmittedResources(t *testing.T) {
 		{name: "When the selection repeats a source it should reject the selection", repos: []string{"payload", "payload"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			target := &api.FirmwareSpec{}
+			target := &domain.FirmwareSpec{}
 			resources, err := ConfigResources(Binding{APIVersion: Version, Sources: []Source{
 				{Repository: "payload", URL: "https://payload.example/capsules", Auth: &Auth{Token: "payload-canary"}},
 				{Repository: "unused", URL: "https://unused.example/capsules", Auth: &Auth{Token: "unused-canary"}},
 			}}, target, descriptor)
 			require.NoError(t, err)
-			require.Empty(t, api.ValidateConfigResources(resources))
+			require.Empty(t, domain.ValidateConfigResourcesInternal(resources))
 			if tc.revoked {
 				resources = resources[1:]
 			}
@@ -38,7 +38,7 @@ func TestSelectedBindingUsesTheAdmittedResources(t *testing.T) {
 				retry := int64(1)
 				target.RetryGeneration = &retry
 			}
-			binding, err := SelectedBinding(&api.Device{Spec: &api.DeviceSpec{Firmware: target, ConfigResources: &resources}}, tc.repos, descriptor)
+			binding, err := SelectedBinding(&domain.Device{Spec: &domain.DeviceSpec{Firmware: target, ConfigResources: &resources}}, tc.repos, descriptor)
 			if tc.wantRepo != "" {
 				require.NoError(t, err)
 				require.Len(t, binding.Sources, 1)

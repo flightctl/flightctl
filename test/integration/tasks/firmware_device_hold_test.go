@@ -7,13 +7,14 @@ import (
 	"net/http"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
+	api "github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	"github.com/flightctl/flightctl/internal/rendered"
 	dependencyrefservice "github.com/flightctl/flightctl/internal/service/dependencyref"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/service/events"
+	"github.com/flightctl/flightctl/internal/service/firmware"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
 	templateversionservice "github.com/flightctl/flightctl/internal/service/templateversion"
@@ -85,6 +86,7 @@ var _ = Describe("Device firmware hold", func() {
 		var err error
 		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
+		cfg.Firmware.Enabled = true
 		deviceStore = devicestore.NewDeviceStore(db, log.WithField("pkg", "device-store"))
 		concurrentStore = devicestore.NewDeviceStore(db, log.WithField("pkg", "concurrent-device-store"))
 		fleetStore = fleetstore.NewFleetStore(db, log.WithField("pkg", "fleet-store"))
@@ -95,7 +97,8 @@ var _ = Describe("Device firmware hold", func() {
 		kvStore, err = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
 		Expect(err).ToNot(HaveOccurred())
 		eventsSvc := events.NewServiceHandler(eventstore.NewEventStore(db, log.WithField("pkg", "event-store")), workerClient, log)
-		deviceSvc = deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventsSvc, kvStore, "", log)
+		deviceSvc = deviceservice.NewDeviceServiceHandler(deviceStore, nil, fleetStore, eventsSvc, kvStore, "", log,
+			deviceservice.WithApprovedDescriptorProvider(firmware.UnavailableDescriptorProvider{}))
 		repositorySvc = repositoryservice.NewServiceHandler(repositorystore.NewRepositoryStore(db, log.WithField("pkg", "repository-store")), eventsSvc, log)
 		fleetSvc = fleetservice.NewServiceHandler(fleetStore, nil, eventsSvc, log)
 		tvSvc = templateversionservice.NewServiceHandler(tvStore, kvStore, eventsSvc, log)
@@ -241,7 +244,7 @@ var _ = Describe("Device firmware hold", func() {
 	}
 	renderDevice := func(name string) error {
 		event := api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: name}}
-		return tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStore, nil).RenderDevice(ctx, orgId, event)
+		return tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStore, cfg).RenderDevice(ctx, orgId, event)
 	}
 	expectHoldCondition := func(device *api.Device) {
 		condition := conditionOf(device.Status.Conditions, api.ConditionTypeDeviceSpecValid)
@@ -358,7 +361,7 @@ var _ = Describe("Device firmware hold", func() {
 	Context("renders of an unchanged spec", func() {
 		renderFor := func(name string, reason api.EventReason) error {
 			event := api.Event{Reason: reason, InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: name}}
-			return tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStore, nil).RenderDevice(ctx, orgId, event)
+			return tasks.NewDeviceRenderLogic(log, deviceSvc, repositorySvc, nil, nil, kvStore, cfg).RenderDevice(ctx, orgId, event)
 		}
 		// reportStatus writes the agent status of the device through the device
 		// service, reporting the rendered version it runs and firmware.
@@ -565,7 +568,7 @@ var _ = Describe("Device firmware hold", func() {
 		owner := lo.ToPtr("Fleet/" + fleetName)
 		createFleet := func(tvName string, tvStatus api.TemplateVersionStatus) {
 			testutil.CreateTestFleet(ctx, fleetStore, orgId, fleetName, nil, nil)
-			Expect(testutil.CreateTestTemplateVersion(ctx, tvStore, orgId, fleetName, tvName, &tvStatus)).To(Succeed())
+			Expect(testutil.CreateTestTemplateVersionDomain(ctx, tvStore, orgId, fleetName, tvName, &tvStatus)).To(Succeed())
 		}
 		rollout := func(kind api.ResourceKind, name string) error {
 			event := api.Event{Reason: api.EventReasonResourceUpdated, InvolvedObject: api.ObjectReference{Kind: string(kind), Name: name}}

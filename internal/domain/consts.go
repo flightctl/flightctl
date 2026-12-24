@@ -304,8 +304,8 @@ const (
 	EnrollmentHooksReasonContinued      = v1beta1.EnrollmentHooksReasonContinued
 	EnrollmentHooksReasonManualOverride = v1beta1.EnrollmentHooksReasonManualOverride
 
-	FleetValidReasonFirmwareRenderingUnsupported = v1beta1.FleetValidReasonFirmwareRenderingUnsupported
-	DeviceSpecValidReasonFirmwareUnsupported     = v1beta1.DeviceSpecValidReasonFirmwareUnsupported
+	FleetValidReasonFirmwareRenderingUnsupported = "FirmwareRenderingUnsupported"
+	DeviceSpecValidReasonFirmwareUnsupported     = "FirmwareUnsupported"
 )
 
 // ========== Device Text ==========
@@ -334,8 +334,7 @@ func EnrollmentCredentialRevokedEnrollmentRequestMessage(credentialName string) 
 // ========== Template Functions ==========
 
 var (
-	GetGoTemplateFuncMap      = v1beta1.GetGoTemplateFuncMap
-	ExecuteGoTemplateOnDevice = v1beta1.ExecuteGoTemplateOnDevice
+	GetGoTemplateFuncMap = v1beta1.GetGoTemplateFuncMap
 )
 
 const DeviceHasImageModeFunc = v1beta1.DeviceHasImageModeFunc

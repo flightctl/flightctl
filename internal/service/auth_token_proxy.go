@@ -122,7 +122,8 @@ func (p *AuthTokenProxy) ProxyTokenRequest(ctx context.Context, providerName str
 // findProviderForToken finds the authentication provider configuration for a token request by provider name
 func (p *AuthTokenProxy) findProviderForToken(ctx context.Context, providerName string) (*ProviderConfig, string, string, domain.Status) {
 	// Get the provider middleware directly to access internal spec (not through JSON marshaling)
-	providerMiddleware, status := p.authN.GetProviderMiddleware(providerName)
+	providerMiddleware, publicStatus := p.authN.GetProviderMiddleware(providerName)
+	status := domain.StatusFromPublic(publicStatus)
 	if status != domain.StatusOK() || providerMiddleware == nil {
 		return nil, "", "", status
 	}

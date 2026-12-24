@@ -1,4 +1,4 @@
-package v1beta1
+package domain
 
 import (
 	"maps"
@@ -6,13 +6,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/samber/lo"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
-// FirmwareErrorReasonResourceLimitExceeded is the reason of a firmware error
+// PrivateFirmwareErrorReasonResourceLimitExceeded is the reason of a firmware error
 // that reports an exceeded resource budget.
-const FirmwareErrorReasonResourceLimitExceeded = "ResourceLimitExceeded"
+const PrivateFirmwareErrorReasonResourceLimitExceeded = "ResourceLimitExceeded"
 
 const (
 	firmwareStandaloneTemplateDetail = "template parameters are only supported in fleet templates"
@@ -29,87 +30,87 @@ const (
 var (
 	firmwareComponentNamePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
-	firmwareAttemptPhases = []FirmwareAttemptPhase{
-		FirmwareAttemptPhasePreparing,
-		FirmwareAttemptPhaseWaitingForPolicy,
-		FirmwareAttemptPhaseStaging,
-		FirmwareAttemptPhaseAwaitingReboot,
-		FirmwareAttemptPhaseVerifying,
-		FirmwareAttemptPhaseSucceeded,
-		FirmwareAttemptPhaseFailed,
-		FirmwareAttemptPhaseCanceled,
+	firmwareAttemptPhases = []PrivateFirmwareAttemptPhase{
+		PrivateFirmwareAttemptPhasePreparing,
+		PrivateFirmwareAttemptPhaseWaitingForPolicy,
+		PrivateFirmwareAttemptPhaseStaging,
+		PrivateFirmwareAttemptPhaseAwaitingReboot,
+		PrivateFirmwareAttemptPhaseVerifying,
+		PrivateFirmwareAttemptPhaseSucceeded,
+		PrivateFirmwareAttemptPhaseFailed,
+		PrivateFirmwareAttemptPhaseCanceled,
 	}
-	firmwareCancellationReasons = []FirmwareCancellationReason{FirmwareCancellationReasonSuperseded}
-	firmwareComponentTypes      = []FirmwareComponentType{FirmwareComponentTypeFirmware, FirmwareComponentTypeOverlay}
-	firmwareComponentStates     = []FirmwareComponentState{
-		FirmwareComponentStateUnknown,
-		FirmwareComponentStatePending,
-		FirmwareComponentStateActive,
-		FirmwareComponentStateFailed,
+	firmwareCancellationReasons = []PrivateFirmwareCancellationReason{PrivateFirmwareCancellationReasonSuperseded}
+	firmwareComponentTypes      = []PrivateFirmwareComponentType{PrivateFirmwareComponentTypeFirmware, PrivateFirmwareComponentTypeOverlay}
+	firmwareComponentStates     = []PrivateFirmwareComponentState{
+		PrivateFirmwareComponentStateUnknown,
+		PrivateFirmwareComponentStatePending,
+		PrivateFirmwareComponentStateActive,
+		PrivateFirmwareComponentStateFailed,
 	}
 )
 
 // Validate checks the common firmware envelope. The approved updater release
 // defines the contents and template permissions of updater.config.
-func (f FirmwareSpec) Validate(fleetTemplate bool) []error {
+func (f PrivateFirmwareSpec) Validate(fleetTemplate bool) []error {
 	path := field.NewPath("spec", "firmware")
 	var errs []error
 	if f.RetryGeneration != nil && *f.RetryGeneration < 0 {
 		errs = append(errs, field.Invalid(path.Child("retryGeneration"), *f.RetryGeneration, "must be greater than or equal to 0"))
 	}
-	return append(errs, validateFirmwareUpdater(f.Updater, path.Child("updater"), fleetTemplate)...)
+	return append(errs, validatePrivateFirmwareUpdater(f.Updater, path.Child("updater"), fleetTemplate)...)
 }
 
 // UpdaterIdentityTemplated reports whether updater.name or updater.version
 // contains template parameters. Such an updater release can only be resolved
 // once the template is rendered for a device.
-func (f FirmwareSpec) UpdaterIdentityTemplated() bool {
+func (f PrivateFirmwareSpec) UpdaterIdentityTemplated() bool {
 	return hasTemplateParameters(f.Updater.Name) || hasTemplateParameters(f.Updater.Version)
 }
 
 // Validate checks the structure of reported firmware status: enumerated
 // values, the cancellation reason of canceled attempts and the required
 // fields of firmware errors.
-func (s FirmwareStatus) Validate() []error {
+func (s PrivateFirmwareStatus) Validate() []error {
 	path := field.NewPath("status", "firmware")
 	var errs []error
 	if s.ObservedBootTimeNs != nil && *s.ObservedBootTimeNs < 0 {
 		errs = append(errs, field.Invalid(path.Child("observedBootTimeNs"), *s.ObservedBootTimeNs, "must not be negative"))
 	}
-	errs = append(errs, validateFirmwareRequiredStrings(path, map[string]string{"bootID": s.BootID})...)
+	errs = append(errs, validatePrivateFirmwareRequiredStrings(path, map[string]string{"bootID": s.BootID})...)
 	if s.Support != nil {
 		if s.Support.ApiVersion < 1 {
 			errs = append(errs, field.Invalid(path.Child("support", "apiVersion"), s.Support.ApiVersion, "must be greater than or equal to 1"))
 		}
 		for i, updater := range s.Support.Updaters {
-			errs = append(errs, validateFirmwareRequiredStrings(path.Child("support", "updaters").Index(i), map[string]string{
+			errs = append(errs, validatePrivateFirmwareRequiredStrings(path.Child("support", "updaters").Index(i), map[string]string{
 				"name": updater.Name, "version": updater.Version, "buildDigest": updater.BuildDigest, "schemaDigest": updater.SchemaDigest,
 			})...)
 		}
 	}
 	if s.Attempt != nil {
-		errs = append(errs, validateFirmwareAttempt(*s.Attempt, path.Child("attempt"))...)
+		errs = append(errs, validatePrivateFirmwareAttempt(*s.Attempt, path.Child("attempt"))...)
 	}
 	names := map[string]struct{}{}
 	for i, component := range s.Components {
 		componentPath := path.Child("components").Index(i)
-		errs = append(errs, validateFirmwareRequiredStrings(componentPath, map[string]string{"name": component.Name, "bootID": component.BootID})...)
+		errs = append(errs, validatePrivateFirmwareRequiredStrings(componentPath, map[string]string{"name": component.Name, "bootID": component.BootID})...)
 		if component.Name != "" && !firmwareComponentNamePattern.MatchString(component.Name) {
 			errs = append(errs, field.Invalid(componentPath.Child("name"), component.Name, firmwareNameDetail))
 		}
-		errs = append(errs, checkFirmwareNameUnique(component.Name, componentPath.Child("name"), names)...)
+		errs = append(errs, checkPrivateFirmwareNameUnique(component.Name, componentPath.Child("name"), names)...)
 		if component.Selected != nil {
 			source := component.Selected.Source
-			errs = append(errs, validateFirmwareRequiredStrings(componentPath.Child("selected", "source"), map[string]string{"kind": source.Kind, "identity": source.Identity, "digest": source.Digest})...)
+			errs = append(errs, validatePrivateFirmwareRequiredStrings(componentPath.Child("selected", "source"), map[string]string{"kind": source.Kind, "identity": source.Identity, "digest": source.Digest})...)
 		}
 		if component.Observation != nil && component.Observation.Backend != nil {
 			backend := component.Observation.Backend
-			errs = append(errs, validateFirmwareRequiredStrings(componentPath.Child("observation", "backend"), map[string]string{"updater": backend.Updater, "schemaDigest": backend.SchemaDigest})...)
+			errs = append(errs, validatePrivateFirmwareRequiredStrings(componentPath.Child("observation", "backend"), map[string]string{"updater": backend.Updater, "schemaDigest": backend.SchemaDigest})...)
 		}
-		errs = append(errs, validateFirmwareEnum(component.Type, firmwareComponentTypes, componentPath.Child("type"))...)
-		errs = append(errs, validateFirmwareEnum(component.State, firmwareComponentStates, componentPath.Child("state"))...)
+		errs = append(errs, validatePrivateFirmwareEnum(component.Type, firmwareComponentTypes, componentPath.Child("type"))...)
+		errs = append(errs, validatePrivateFirmwareEnum(component.State, firmwareComponentStates, componentPath.Child("state"))...)
 		if component.Error != nil {
-			errs = append(errs, validateFirmwareError(*component.Error, componentPath.Child("error"))...)
+			errs = append(errs, validatePrivateFirmwareError(*component.Error, componentPath.Child("error"))...)
 		}
 	}
 	return errs
@@ -119,10 +120,10 @@ func hasTemplateParameters(s string) bool {
 	return strings.Contains(s, "{{")
 }
 
-// validateTemplatableFirmwareString checks a required string that a fleet
+// validateTemplatablePrivateFirmwareString checks a required string that a fleet
 // template may parameterize. A parameterized value is checked for template
 // syntax only, because its own value is known only after rendering.
-func validateTemplatableFirmwareString(value string, path *field.Path, fleetTemplate bool) []error {
+func validateTemplatablePrivateFirmwareString(value string, path *field.Path, fleetTemplate bool) []error {
 	if !hasTemplateParameters(value) {
 		if value == "" {
 			return []error{field.Required(path, "")}
@@ -136,15 +137,15 @@ func validateTemplatableFirmwareString(value string, path *field.Path, fleetTemp
 	return errs
 }
 
-// validateFixedFirmwareString checks a required string that must be literal.
-func validateFirmwareUpdater(updater FirmwareUpdaterSpec, path *field.Path, fleetTemplate bool) []error {
+// validateFixedPrivateFirmwareString checks a required string that must be literal.
+func validatePrivateFirmwareUpdater(updater PrivateFirmwareUpdaterSpec, path *field.Path, fleetTemplate bool) []error {
 	var errs []error
-	errs = append(errs, validateTemplatableFirmwareString(updater.Name, path.Child("name"), fleetTemplate)...)
-	errs = append(errs, validateTemplatableFirmwareString(updater.Version, path.Child("version"), fleetTemplate)...)
+	errs = append(errs, validateTemplatablePrivateFirmwareString(updater.Name, path.Child("name"), fleetTemplate)...)
+	errs = append(errs, validateTemplatablePrivateFirmwareString(updater.Version, path.Child("version"), fleetTemplate)...)
 	if updater.Config == nil {
 		return append(errs, field.Required(path.Child("config"), "must be a JSON object"))
 	}
-	return append(errs, validateFirmwareConfigTemplates(updater.Config, path.Child("config"), fleetTemplate)...)
+	return append(errs, validatePrivateFirmwareConfigTemplates(updater.Config, path.Child("config"), fleetTemplate)...)
 }
 
 type firmwareConfigTemplateValidator struct {
@@ -154,10 +155,10 @@ type firmwareConfigTemplateValidator struct {
 	errs          []error
 }
 
-// validateFirmwareConfigTemplates walks decoded updater configuration and
+// validatePrivateFirmwareConfigTemplates walks decoded updater configuration and
 // checks every template parameter in it. Keys are never templatable, and
 // standalone devices accept no template parameters at all.
-func validateFirmwareConfigTemplates(value any, path *field.Path, fleetTemplate bool) []error {
+func validatePrivateFirmwareConfigTemplates(value any, path *field.Path, fleetTemplate bool) []error {
 	validator := &firmwareConfigTemplateValidator{fleetTemplate: fleetTemplate}
 	validator.walk(value, path)
 	return validator.errs
@@ -228,7 +229,7 @@ func (v *firmwareConfigTemplateValidator) walk(value any, path *field.Path) {
 	}
 }
 
-func checkFirmwareNameUnique(name string, path *field.Path, names map[string]struct{}) []error {
+func checkPrivateFirmwareNameUnique(name string, path *field.Path, names map[string]struct{}) []error {
 	if name == "" {
 		return nil
 	}
@@ -239,38 +240,38 @@ func checkFirmwareNameUnique(name string, path *field.Path, names map[string]str
 	return nil
 }
 
-func validateFirmwareAttempt(attempt FirmwareAttemptStatus, path *field.Path) []error {
+func validatePrivateFirmwareAttempt(attempt PrivateFirmwareAttemptStatus, path *field.Path) []error {
 	var errs []error
-	errs = append(errs, validateFirmwareRequiredStrings(path, map[string]string{"id": attempt.Id, "renderedVersion": attempt.RenderedVersion, "specHash": attempt.SpecHash})...)
+	errs = append(errs, validatePrivateFirmwareRequiredStrings(path, map[string]string{"id": attempt.Id, "renderedVersion": attempt.RenderedVersion, "specHash": attempt.SpecHash})...)
 	if attempt.Updater != nil {
 		u := attempt.Updater
-		errs = append(errs, validateFirmwareRequiredStrings(path.Child("updater"), map[string]string{"name": u.Name, "version": u.Version, "buildDigest": u.BuildDigest, "schemaDigest": u.SchemaDigest, "configDigest": u.ConfigDigest})...)
+		errs = append(errs, validatePrivateFirmwareRequiredStrings(path.Child("updater"), map[string]string{"name": u.Name, "version": u.Version, "buildDigest": u.BuildDigest, "schemaDigest": u.SchemaDigest, "configDigest": u.ConfigDigest})...)
 	}
 	for i, action := range attempt.Recovery {
-		errs = append(errs, validateFirmwareRequiredStrings(path.Child("recovery").Index(i), map[string]string{"code": action.Code, "message": action.Message})...)
+		errs = append(errs, validatePrivateFirmwareRequiredStrings(path.Child("recovery").Index(i), map[string]string{"code": action.Code, "message": action.Message})...)
 	}
-	errs = append(errs, validateFirmwareEnum(attempt.Phase, firmwareAttemptPhases, path.Child("phase"))...)
+	errs = append(errs, validatePrivateFirmwareEnum(attempt.Phase, firmwareAttemptPhases, path.Child("phase"))...)
 	if attempt.RetryGeneration < 0 {
 		errs = append(errs, field.Invalid(path.Child("retryGeneration"), attempt.RetryGeneration, "must be greater than or equal to 0"))
 	}
 	reasonPath := path.Child("cancellationReason")
 	switch {
 	case attempt.CancellationReason != nil:
-		errs = append(errs, validateFirmwareEnum(*attempt.CancellationReason, firmwareCancellationReasons, reasonPath)...)
-	case attempt.Phase == FirmwareAttemptPhaseCanceled:
+		errs = append(errs, validatePrivateFirmwareEnum(*attempt.CancellationReason, firmwareCancellationReasons, reasonPath)...)
+	case attempt.Phase == PrivateFirmwareAttemptPhaseCanceled:
 		errs = append(errs, field.Required(reasonPath, "required when the attempt phase is Canceled"))
 	}
 	if attempt.Error != nil {
-		errs = append(errs, validateFirmwareError(*attempt.Error, path.Child("error"))...)
+		errs = append(errs, validatePrivateFirmwareError(*attempt.Error, path.Child("error"))...)
 	}
 	return errs
 }
 
-// validateFirmwareError checks the required fields of a firmware error and
+// validatePrivateFirmwareError checks the required fields of a firmware error and
 // that it names an exceeded budget exactly when its reason is
 // ResourceLimitExceeded. Whether the named budget exists depends on the
 // updater release and is checked by the service.
-func validateFirmwareError(firmwareErr FirmwareError, path *field.Path) []error {
+func validatePrivateFirmwareError(firmwareErr PrivateFirmwareError, path *field.Path) []error {
 	var errs []error
 	if firmwareErr.Reason == "" {
 		errs = append(errs, field.Required(path.Child("reason"), ""))
@@ -279,21 +280,21 @@ func validateFirmwareError(firmwareErr FirmwareError, path *field.Path) []error 
 		errs = append(errs, field.Required(path.Child("message"), ""))
 	}
 	if firmwareErr.Phase != nil {
-		errs = append(errs, validateFirmwareEnum(*firmwareErr.Phase, firmwareAttemptPhases, path.Child("phase"))...)
+		errs = append(errs, validatePrivateFirmwareEnum(*firmwareErr.Phase, firmwareAttemptPhases, path.Child("phase"))...)
 	}
 	budgetPath := path.Child("exceededBudget")
 	switch {
 	case firmwareErr.Reason == "":
 		// Without a reason, the budget rule cannot apply; the missing reason is reported above.
-	case firmwareErr.Reason == FirmwareErrorReasonResourceLimitExceeded && lo.FromPtr(firmwareErr.ExceededBudget) == "":
-		errs = append(errs, field.Required(budgetPath, "a "+FirmwareErrorReasonResourceLimitExceeded+" error must name the exceeded budget"))
-	case firmwareErr.Reason != FirmwareErrorReasonResourceLimitExceeded && firmwareErr.ExceededBudget != nil:
-		errs = append(errs, field.Forbidden(budgetPath, "only a "+FirmwareErrorReasonResourceLimitExceeded+" error may name an exceeded budget"))
+	case firmwareErr.Reason == PrivateFirmwareErrorReasonResourceLimitExceeded && lo.FromPtr(firmwareErr.ExceededBudget) == "":
+		errs = append(errs, field.Required(budgetPath, "a "+PrivateFirmwareErrorReasonResourceLimitExceeded+" error must name the exceeded budget"))
+	case firmwareErr.Reason != PrivateFirmwareErrorReasonResourceLimitExceeded && firmwareErr.ExceededBudget != nil:
+		errs = append(errs, field.Forbidden(budgetPath, "only a "+PrivateFirmwareErrorReasonResourceLimitExceeded+" error may name an exceeded budget"))
 	}
 	return errs
 }
 
-func validateFirmwareEnum[T ~string](value T, allowed []T, path *field.Path) []error {
+func validatePrivateFirmwareEnum[T ~string](value T, allowed []T, path *field.Path) []error {
 	if value == "" {
 		return []error{field.Required(path, "")}
 	}
@@ -303,7 +304,7 @@ func validateFirmwareEnum[T ~string](value T, allowed []T, path *field.Path) []e
 	return nil
 }
 
-func validateFirmwareRequiredStrings(path *field.Path, values map[string]string) []error {
+func validatePrivateFirmwareRequiredStrings(path *field.Path, values map[string]string) []error {
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		if values[name] == "" {
@@ -311,4 +312,8 @@ func validateFirmwareRequiredStrings(path *field.Path, values map[string]string)
 		}
 	}
 	return errs
+}
+
+func validateParametersInString(value *string, path string, fleetTemplate bool) (bool, []error) {
+	return v1beta1.ValidateTemplateParameters(value, path, fleetTemplate)
 }

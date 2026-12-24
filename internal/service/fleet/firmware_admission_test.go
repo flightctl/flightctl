@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/flightctl/flightctl/internal/contextutil"
 	"github.com/flightctl/flightctl/internal/domain"
 	firmwarepkg "github.com/flightctl/flightctl/internal/service/firmware"
 	repository "github.com/flightctl/flightctl/internal/service/repository"
@@ -186,10 +187,11 @@ func newAdmissionFixture(t *testing.T, opts ...func(t *testing.T, f *admissionFi
 	for _, opt := range opts {
 		opt(t, f)
 	}
-	var handlerOpts []HandlerOption
+	var descriptorProvider firmwarepkg.ApprovedDescriptorProvider
 	if f.descriptors != nil {
-		handlerOpts = append(handlerOpts, WithApprovedDescriptorProvider(f.descriptors))
+		descriptorProvider = f.descriptors
 	}
+	handlerOpts := []HandlerOption{WithApprovedDescriptorProvider(descriptorProvider)}
 	if f.repos != nil {
 		handlerOpts = append(handlerOpts, WithRepositoryService(f.repos))
 	}
@@ -644,5 +646,57 @@ func TestPatchFleetFirmwareAdmission(t *testing.T) {
 		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
 		assert.Empty(t, f.descriptors.lookups)
 		assert.Empty(t, f.repos.gets)
+	})
+}
+
+func TestPublicFleetFirmwareContainment(t *testing.T) {
+	ctx := contextutil.WithPublicV1Beta1(context.Background())
+	fwValue := func(t *testing.T) map[string]any {
+		t.Helper()
+		var value map[string]any
+		require.NoError(t, json.Unmarshal([]byte(admissionFirmwareJSON), &value))
+		return value
+	}
+
+	t.Run("When a public replacement omits template firmware it should preserve the stored intent without admission", func(t *testing.T) {
+		f := newAdmissionFixture(t, func(t *testing.T, f *admissionFixture) {
+			f.descriptors = nil
+		})
+		before := f.storeFleet(t, admissionFleet("fleet-1", admissionFirmware(t)))
+
+		result, status := f.svc.ReplaceFleet(ctx, f.orgId, "fleet-1", admissionFleet("fleet-1", nil), true)
+
+		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+		require.NotNil(t, result)
+		assert.Equal(t, before.Spec.Template.Spec.Firmware, result.Spec.Template.Spec.Firmware)
+		assert.Equal(t, before.Spec.Template.Spec.Firmware, f.store.fleets["fleet-1"].Spec.Template.Spec.Firmware)
+	})
+
+	t.Run("When a public patch replaces the template spec with firmware it should discard the injected value", func(t *testing.T) {
+		f := newAdmissionFixture(t)
+		f.storeFleet(t, admissionFleet("fleet-1", nil))
+		f.resetRecords()
+
+		_, status := f.svc.PatchFleet(ctx, f.orgId, "fleet-1", domain.PatchRequest{{
+			Op: "replace", Path: "/spec/template/spec", Value: map[string]any{"firmware": fwValue(t)},
+		}}, true)
+
+		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+		assert.Nil(t, f.store.fleets["fleet-1"].Spec.Template.Spec.Firmware)
+		assert.Empty(t, f.descriptors.lookups)
+	})
+
+	t.Run("When a public patch removes template firmware it should preserve the stored intent", func(t *testing.T) {
+		f := newAdmissionFixture(t)
+		before := f.storeFleet(t, admissionFleet("fleet-1", admissionFirmware(t)))
+		f.resetRecords()
+
+		_, status := f.svc.PatchFleet(ctx, f.orgId, "fleet-1", domain.PatchRequest{{
+			Op: "remove", Path: firmwarepkg.FleetFirmwarePatchPath,
+		}}, true)
+
+		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+		assert.Equal(t, before.Spec.Template.Spec.Firmware, f.store.fleets["fleet-1"].Spec.Template.Spec.Firmware)
+		assert.Empty(t, f.descriptors.lookups)
 	})
 }

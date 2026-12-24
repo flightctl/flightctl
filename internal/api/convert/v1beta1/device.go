@@ -1,6 +1,8 @@
 package v1beta1
 
 import (
+	"fmt"
+
 	apiv1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
 )
@@ -11,6 +13,9 @@ type DeviceConverter interface {
 	ToDomain(apiv1beta1.Device) domain.Device
 	FromDomain(*domain.Device) *apiv1beta1.Device
 	ListFromDomain(*domain.DeviceList) *apiv1beta1.DeviceList
+	ToDomainE(apiv1beta1.Device) (domain.Device, error)
+	FromDomainE(*domain.Device) (*apiv1beta1.Device, error)
+	ListFromDomainE(*domain.DeviceList) (*apiv1beta1.DeviceList, error)
 
 	// Operation types
 	DecommissionToDomain(apiv1beta1.DeviceDecommission) domain.DeviceDecommission
@@ -31,15 +36,76 @@ func NewDeviceConverter() DeviceConverter {
 }
 
 func (c *deviceConverter) ToDomain(d apiv1beta1.Device) domain.Device {
-	return d
+	out, _ := c.ToDomainE(d)
+	return out
+}
+
+func (c *deviceConverter) ToDomainE(d apiv1beta1.Device) (domain.Device, error) {
+	out := domain.Device{
+		ApiVersion: d.ApiVersion,
+		Kind:       d.Kind,
+		Metadata:   d.Metadata,
+	}
+	if d.Spec != nil {
+		spec, err := deviceSpecToDomain(*d.Spec)
+		if err != nil {
+			return domain.Device{}, err
+		}
+		out.Spec = &spec
+	}
+	out.Status = deviceStatusToDomain(d.Status)
+	return out, nil
 }
 
 func (c *deviceConverter) FromDomain(d *domain.Device) *apiv1beta1.Device {
-	return d
+	out, _ := c.FromDomainE(d)
+	return out
+}
+
+func (c *deviceConverter) FromDomainE(d *domain.Device) (*apiv1beta1.Device, error) {
+	if d == nil {
+		return nil, nil
+	}
+	out := &apiv1beta1.Device{
+		ApiVersion: d.ApiVersion,
+		Kind:       d.Kind,
+		Metadata:   d.Metadata,
+	}
+	if d.Spec != nil {
+		spec, err := deviceSpecFromDomain(*d.Spec)
+		if err != nil {
+			return nil, err
+		}
+		out.Spec = &spec
+	}
+	out.Status = deviceStatusFromDomain(d.Status)
+	return out, nil
 }
 
 func (c *deviceConverter) ListFromDomain(l *domain.DeviceList) *apiv1beta1.DeviceList {
-	return l
+	out, _ := c.ListFromDomainE(l)
+	return out
+}
+
+func (c *deviceConverter) ListFromDomainE(l *domain.DeviceList) (*apiv1beta1.DeviceList, error) {
+	if l == nil {
+		return nil, nil
+	}
+	out := &apiv1beta1.DeviceList{
+		ApiVersion: l.ApiVersion,
+		Kind:       l.Kind,
+		Metadata:   l.Metadata,
+		Summary:    l.Summary,
+		Items:      make([]apiv1beta1.Device, 0, len(l.Items)),
+	}
+	for i := range l.Items {
+		item, err := c.FromDomainE(&l.Items[i])
+		if err != nil {
+			return nil, fmt.Errorf("items[%d]: %w", i, err)
+		}
+		out.Items = append(out.Items, *item)
+	}
+	return out, nil
 }
 
 func (c *deviceConverter) DecommissionToDomain(d apiv1beta1.DeviceDecommission) domain.DeviceDecommission {

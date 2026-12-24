@@ -51,6 +51,7 @@ type FleetValidateLogic struct {
 	orgId              uuid.UUID
 	event              domain.Event
 	templateConfig     *[]domain.ConfigProviderSpec
+	firmwareEnabled    bool
 	WorkerClient       worker_client.WorkerClient
 }
 
@@ -71,7 +72,11 @@ func isInvalidFleetConfigError(err error) bool {
 	return errors.As(err, &invalidErr)
 }
 
-func NewFleetValidateLogic(log logrus.FieldLogger, fleetSvc fleetservice.Service, templateversionSvc templateversionservice.Service, _ deviceservice.Service, repositorySvc repositoryservice.Service, k8sClient k8sclient.K8SClient, orgId uuid.UUID, event domain.Event) FleetValidateLogic {
+func NewFleetValidateLogic(log logrus.FieldLogger, fleetSvc fleetservice.Service, templateversionSvc templateversionservice.Service, _ deviceservice.Service, repositorySvc repositoryservice.Service, k8sClient k8sclient.K8SClient, orgId uuid.UUID, event domain.Event, firmwareGate ...bool) FleetValidateLogic {
+	firmwareEnabled := true
+	if len(firmwareGate) > 0 {
+		firmwareEnabled = firmwareGate[0]
+	}
 	return FleetValidateLogic{
 		log:                log,
 		fleetSvc:           fleetSvc,
@@ -80,6 +85,7 @@ func NewFleetValidateLogic(log logrus.FieldLogger, fleetSvc fleetservice.Service
 		k8sClient:          k8sClient,
 		orgId:              orgId,
 		event:              event,
+		firmwareEnabled:    firmwareEnabled,
 	}
 }
 
@@ -106,7 +112,7 @@ func (t *FleetValidateLogic) CreateNewTemplateVersionIfFleetValid(ctx context.Co
 	if outcome == firmware.RepositoryRefsStale {
 		return nil
 	}
-	holdFirmware := fleet.Spec.Template.Spec.Firmware != nil
+	holdFirmware := t.firmwareEnabled && fleet.Spec.Template.Spec.Firmware != nil
 	if outcome == firmware.RepositoryRefsIncomplete {
 		refsErr := fmt.Errorf("firmware repository references of fleet %s are not known yet because its updater release is unavailable. Retryable validation error", *fleet.Metadata.Name)
 		if validationErr != nil {

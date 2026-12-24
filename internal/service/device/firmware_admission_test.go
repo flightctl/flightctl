@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/flightctl/flightctl/internal/contextutil"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/service/firmware"
 	repository "github.com/flightctl/flightctl/internal/service/repository"
@@ -179,8 +180,12 @@ func newAdmissionFixture(t *testing.T, opts ...func(*admissionFixture)) *admissi
 	for _, opt := range opts {
 		opt(f)
 	}
+	var descriptorProvider firmware.ApprovedDescriptorProvider
+	if f.descriptors != nil {
+		descriptorProvider = f.descriptors
+	}
 	f.svc = NewDeviceServiceHandler(f.store.device, f.store.catalog, f.store.fleet, f.events, nil, "agent.example.com", logrus.New(),
-		WithApprovedDescriptorProvider(f.descriptors), WithRepositoryService(f.repos))
+		WithApprovedDescriptorProvider(descriptorProvider), WithRepositoryService(f.repos))
 	return f
 }
 
@@ -374,10 +379,11 @@ func TestCreateDeviceFirmwareAdmission(t *testing.T) {
 			for _, opt := range tt.fixture {
 				opt(t, f)
 			}
-			var opts []HandlerOption
+			var descriptorProvider firmware.ApprovedDescriptorProvider
 			if f.descriptors != nil {
-				opts = append(opts, WithApprovedDescriptorProvider(f.descriptors))
+				descriptorProvider = f.descriptors
 			}
+			opts := []HandlerOption{WithApprovedDescriptorProvider(descriptorProvider)}
 			if f.repos != nil {
 				opts = append(opts, WithRepositoryService(f.repos))
 			}
@@ -677,9 +683,70 @@ func TestPatchDeviceFirmwareAdmission(t *testing.T) {
 	})
 }
 
+func TestPublicDeviceFirmwareContainment(t *testing.T) {
+	ctx := contextutil.WithPublicV1Beta1(context.Background())
+	completeSet := []string{"config-http", "firmware-artifacts", "firmware-signatures"}
+	fwValue := func(t *testing.T) map[string]any {
+		t.Helper()
+		var value map[string]any
+		require.NoError(t, json.Unmarshal([]byte(admissionFirmwareJSON), &value))
+		return value
+	}
+
+	t.Run("When a public replacement omits firmware it should preserve the stored intent without admission", func(t *testing.T) {
+		f := newAdmissionFixture(t, func(f *admissionFixture) {
+			f.descriptors = nil
+		})
+		before := f.storeDevice(t, "foo", admissionSpec(t, admissionFirmware(t)), nil, completeSet...)
+
+		result, status := f.svc.ReplaceDevice(ctx, f.orgId, "foo", newAdmissionDevice("foo", admissionSpec(t, nil)), nil, true, true)
+
+		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+		require.NotNil(t, result.Spec)
+		assert.Equal(t, before.Spec.Firmware, result.Spec.Firmware)
+		assert.Equal(t, before.Spec.Firmware, f.store.device.devices["foo"].Spec.Firmware)
+		assert.Equal(t, completeSet, f.store.device.repoRefs["foo"])
+		assert.Zero(t, f.store.device.repoRefWrites)
+	})
+
+	t.Run("When a public patch replaces the spec with firmware it should discard the injected value", func(t *testing.T) {
+		f := newAdmissionFixture(t)
+		f.storeDevice(t, "foo", admissionSpec(t, nil), nil, "config-http")
+		f.resetRecords()
+
+		_, status := f.svc.PatchDevice(ctx, f.orgId, "foo", domain.PatchRequest{{
+			Op: "replace", Path: "/spec", Value: map[string]any{"firmware": fwValue(t)},
+		}}, true, true)
+
+		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+		assert.Nil(t, f.store.device.devices["foo"].Spec.Firmware)
+		assert.Empty(t, f.descriptors.lookups)
+	})
+
+	t.Run("When a public patch removes firmware it should preserve the stored intent", func(t *testing.T) {
+		f := newAdmissionFixture(t)
+		before := f.storeDevice(t, "foo", admissionSpec(t, admissionFirmware(t)), nil, completeSet...)
+		f.resetRecords()
+
+		_, status := f.svc.PatchDevice(ctx, f.orgId, "foo", domain.PatchRequest{{
+			Op: "remove", Path: firmware.DeviceFirmwarePatchPath,
+		}}, true, true)
+
+		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+		assert.Equal(t, before.Spec.Firmware, f.store.device.devices["foo"].Spec.Firmware)
+		assert.Empty(t, f.descriptors.lookups)
+	})
+}
+
 func TestLegacyUpdateDeviceFirmware(t *testing.T) {
+	newFirmwareHandler := func() (*fakeStore, Service) {
+		st := newFakeStore()
+		svc := NewDeviceServiceHandler(st.device, st.catalog, st.fleet, &fakeEvents{}, nil, "agent.example.com", logrus.New(), WithApprovedDescriptorProvider(nil))
+		return st, svc
+	}
+
 	t.Run("When a legacy writer omits firmware it should preserve the stored intent", func(t *testing.T) {
-		st, _, svc := newTestHandler()
+		st, svc := newFirmwareHandler()
 		orgID := uuid.New()
 		holdTestDevice(t, st, orgID, nil, holdTestFirmware(), nil)
 		incoming := deepCopyDevice(st.device.devices["dev"])
@@ -689,7 +756,7 @@ func TestLegacyUpdateDeviceFirmware(t *testing.T) {
 		require.Equal(t, holdTestFirmware(), result.Spec.Firmware)
 	})
 	t.Run("When a legacy writer introduces an unauthorized updater it should reject the write", func(t *testing.T) {
-		st, _, svc := newTestHandler()
+		st, svc := newFirmwareHandler()
 		orgID := uuid.New()
 		holdTestDevice(t, st, orgID, nil, nil, nil)
 		incoming := deepCopyDevice(st.device.devices["dev"])

@@ -27,6 +27,8 @@ import (
 	"github.com/flightctl/flightctl/internal/agent/device/spec"
 	"github.com/flightctl/flightctl/internal/agent/device/status"
 	"github.com/flightctl/flightctl/internal/agent/device/systemd"
+	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/pkg/log"
 	"github.com/samber/lo"
@@ -37,8 +39,10 @@ import (
 type Agent struct {
 	firmwarePolicy         *firmwarepolicy.Manager
 	firmwarePolicyUpdates  spec.Watcher
+	privatePolicyUpdates   spec.PrivateWatcher
 	firmwarePolicyChecked  bool
 	firmwareReadiness      firmwareAdmission
+	firmwareDisabled       bool
 	name                   string
 	systemdClient          *client.Systemd
 	deviceWriter           fileio.Writer
@@ -82,6 +86,15 @@ func WithFirmwarePolicyReceiver(receiver *firmwarepolicy.Manager, updates spec.W
 	}
 }
 
+// WithFirmwarePolicyPrivateUpdates supplies the private rendered-device
+// stream used to observe firmware targets before policy queueing.
+func WithFirmwarePolicyPrivateUpdates(receiver *firmwarepolicy.Manager, updates spec.PrivateWatcher) AgentOption {
+	return func(a *Agent) {
+		a.firmwarePolicy = receiver
+		a.privatePolicyUpdates = updates
+	}
+}
+
 func WithPendingRollbackResult(result *spec.RollbackInfo) AgentOption {
 	return func(a *Agent) {
 		a.pendingRollbackResult = result
@@ -89,12 +102,19 @@ func WithPendingRollbackResult(result *spec.RollbackInfo) AgentOption {
 }
 
 type firmwareAdmission interface {
-	CheckAdmission(context.Context, *v1beta1.FirmwareSpec) error
+	CheckAdmission(context.Context, *domain.FirmwareSpec) error
 }
 
 // WithFirmwareReadiness supplies the firmware admission check.
 func WithFirmwareReadiness(readiness firmwareAdmission) AgentOption {
 	return func(a *Agent) { a.firmwareReadiness = readiness }
+}
+
+// WithFirmwareEnabled controls whether firmware-only admission holds apply.
+// When the firmware runtime is disabled, stale firmware state must not block
+// ordinary device updates.
+func WithFirmwareEnabled(enabled bool) AgentOption {
+	return func(a *Agent) { a.firmwareDisabled = !enabled }
 }
 
 // NewAgent creates a new device agent.
@@ -209,20 +229,33 @@ func (a *Agent) sync(ctx context.Context, current, desired *v1beta1.Device) erro
 func (a *Agent) syncFirmwarePolicy() {
 	if a.firmwarePolicy != nil {
 		if !a.firmwarePolicyChecked {
+			privateSpecs, private := a.specManager.(spec.PrivateManager)
 			for _, kind := range []spec.Type{spec.Current, spec.Desired, spec.Rollback} {
+				if private {
+					device, err := privateSpecs.ReadPrivate(kind)
+					if err != nil && !stderrors.Is(err, stdos.ErrNotExist) {
+						// An unreadable target cannot establish that firmware is unused.
+						a.firmwarePolicy.RequirePolicy()
+					}
+					a.requireFirmwarePolicy(device)
+					continue
+				}
 				device, err := a.specManager.Read(kind)
 				if err != nil && !stderrors.Is(err, stdos.ErrNotExist) {
 					// An unreadable target cannot establish that firmware is unused.
 					a.firmwarePolicy.RequirePolicy()
 				}
-				a.requireFirmwarePolicy(device)
+				if device != nil {
+					converted := convertv1beta1.NewDeviceConverter().ToDomain(*device)
+					a.requireFirmwarePolicy(&converted)
+				}
 			}
 			a.firmwarePolicyChecked = true
 		}
 		// Observe published targets before the download/update policy queue.
 		// A maintenance window must not delay authorization revocations.
-		for a.firmwarePolicyUpdates != nil {
-			device, ok, err := a.firmwarePolicyUpdates.TryPop()
+		for a.privatePolicyUpdates != nil {
+			device, ok, err := a.privatePolicyUpdates.TryPop()
 			if err != nil {
 				a.firmwarePolicy.RequirePolicy()
 				break
@@ -232,10 +265,24 @@ func (a *Agent) syncFirmwarePolicy() {
 			}
 			a.requireFirmwarePolicy(device)
 		}
+		for a.firmwarePolicyUpdates != nil {
+			device, ok, err := a.firmwarePolicyUpdates.TryPop()
+			if err != nil {
+				a.firmwarePolicy.RequirePolicy()
+				break
+			}
+			if !ok {
+				break
+			}
+			if device != nil {
+				converted := convertv1beta1.NewDeviceConverter().ToDomain(*device)
+				a.requireFirmwarePolicy(&converted)
+			}
+		}
 	}
 }
 
-func (a *Agent) requireFirmwarePolicy(device *v1beta1.Device) {
+func (a *Agent) requireFirmwarePolicy(device *domain.Device) {
 	if device != nil && ((device.Spec != nil && device.Spec.Firmware != nil) ||
 		(device.Status != nil && device.Status.Firmware != nil && device.Status.Firmware.Attempt != nil)) {
 		a.firmwarePolicy.RequirePolicy()
@@ -388,7 +435,20 @@ func (a *Agent) syncDeviceSpec(ctx context.Context) {
 }
 
 func (a *Agent) holdFirmwareUpdate(ctx context.Context, current, desired *v1beta1.Device) bool {
-	err := a.checkFirmwareAdmission(ctx, current, desired)
+	if a.firmwareDisabled {
+		return false
+	}
+	privateCurrent := convertv1beta1.NewDeviceConverter().ToDomain(*current)
+	privateDesired := convertv1beta1.NewDeviceConverter().ToDomain(*desired)
+	if privateSpecs, ok := a.specManager.(spec.PrivateManager); ok {
+		if device, err := privateSpecs.ReadPrivate(spec.Current); err == nil {
+			privateCurrent = *device
+		}
+		if device, err := privateSpecs.ReadPrivate(spec.Desired); err == nil {
+			privateDesired = *device
+		}
+	}
+	err := a.checkFirmwareAdmission(ctx, &privateCurrent, &privateDesired)
 	if err == nil {
 		return false
 	}
@@ -404,27 +464,31 @@ func (a *Agent) holdFirmwareUpdate(ctx context.Context, current, desired *v1beta
 	return true
 }
 
-func firmwareAttemptOutstanding(status *v1beta1.DeviceStatus) bool {
+func firmwareAttemptOutstanding(status *domain.DeviceStatus) bool {
 	if status == nil || status.Firmware == nil || status.Firmware.Attempt == nil {
 		return false
 	}
 	switch status.Firmware.Attempt.Phase {
-	case v1beta1.FirmwareAttemptPhaseSucceeded, v1beta1.FirmwareAttemptPhaseFailed, v1beta1.FirmwareAttemptPhaseCanceled:
+	case domain.FirmwareAttemptPhaseSucceeded, domain.FirmwareAttemptPhaseFailed, domain.FirmwareAttemptPhaseCanceled:
 		return false
 	default:
 		return true
 	}
 }
 
-func (a *Agent) checkFirmwareAdmission(ctx context.Context, current, desired *v1beta1.Device) error {
-	var target *v1beta1.FirmwareSpec
+func (a *Agent) checkFirmwareAdmission(ctx context.Context, current, desired *domain.Device) error {
+	var target *domain.FirmwareSpec
 	if desired.Spec != nil {
 		target = desired.Spec.Firmware
 	}
 	mayMutate := target != nil || (current.Spec != nil && current.Spec.Firmware != nil) ||
 		firmwareAttemptOutstanding(current.Status) || firmwareAttemptOutstanding(desired.Status)
 	if !mayMutate && a.firmwareReadiness != nil {
-		mayMutate = firmwareAttemptOutstanding(a.statusManager.Get(ctx))
+		if privateStatus, ok := a.statusManager.(status.PrivateManager); ok {
+			mayMutate = firmwareAttemptOutstanding(privateStatus.GetPrivate(ctx))
+		} else {
+			mayMutate = firmwareAttemptOutstanding(convertv1beta1.DeviceStatusToDomain(a.statusManager.Get(ctx)))
+		}
 	}
 	if !mayMutate {
 		return nil

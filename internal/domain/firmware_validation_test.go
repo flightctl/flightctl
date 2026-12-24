@@ -1,4 +1,4 @@
-package v1beta1
+package domain
 
 import (
 	"encoding/json"
@@ -11,27 +11,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newTestFirmwareSpec(t *testing.T) FirmwareSpec {
+func newTestPrivateFirmwareSpec(t *testing.T) PrivateFirmwareSpec {
 	t.Helper()
-	var spec FirmwareSpec
-	require.NoError(t, json.Unmarshal([]byte(testFirmwareSpecJSON), &spec))
+	var spec PrivateFirmwareSpec
+	require.NoError(t, json.Unmarshal([]byte(testPrivateFirmwareSpecJSON), &spec))
 	return spec
 }
 
-func newTestFirmwareStatus(t *testing.T) FirmwareStatus {
+func newTestPrivateFirmwareStatus(t *testing.T) PrivateFirmwareStatus {
 	t.Helper()
-	var status FirmwareStatus
-	require.NoError(t, json.Unmarshal([]byte(testFirmwareStatusJSON), &status))
+	var status PrivateFirmwareStatus
+	require.NoError(t, json.Unmarshal([]byte(testPrivateFirmwareStatusJSON), &status))
 	return status
 }
 
-func firmwareConfigResource(f *FirmwareSpec, index int) map[string]any {
+func firmwareConfigResource(f *PrivateFirmwareSpec, index int) map[string]any {
 	return f.Updater.Config["resources"].([]any)[index].(map[string]any)
 }
 
-// requireFirmwareErrors asserts that errs holds exactly one error per entry in
+// requirePrivateFirmwareErrors asserts that errs holds exactly one error per entry in
 // want, each containing the corresponding text.
-func requireFirmwareErrors(t *testing.T, errs []error, want []string) {
+func requirePrivateFirmwareErrors(t *testing.T, errs []error, want []string) {
 	t.Helper()
 	joined := errors.Join(errs...)
 	if len(want) == 0 {
@@ -44,47 +44,47 @@ func requireFirmwareErrors(t *testing.T, errs []error, want []string) {
 	}
 }
 
-func TestFirmwareSpecValidateStructure(t *testing.T) {
+func TestPrivateFirmwareSpecValidateStructure(t *testing.T) {
 	tests := []struct {
 		name     string
-		mutate   func(f *FirmwareSpec)
+		mutate   func(f *PrivateFirmwareSpec)
 		wantErrs []string
 	}{
 		{
 			name:   "When the firmware spec is complete it should pass",
-			mutate: func(f *FirmwareSpec) {},
+			mutate: func(f *PrivateFirmwareSpec) {},
 		},
 		{
 			name:     "When the updater name is empty it should be required",
-			mutate:   func(f *FirmwareSpec) { f.Updater.Name = "" },
+			mutate:   func(f *PrivateFirmwareSpec) { f.Updater.Name = "" },
 			wantErrs: []string{"spec.firmware.updater.name: Required value"},
 		},
 		{
 			name:     "When the updater version is empty it should be required",
-			mutate:   func(f *FirmwareSpec) { f.Updater.Version = "" },
+			mutate:   func(f *PrivateFirmwareSpec) { f.Updater.Version = "" },
 			wantErrs: []string{"spec.firmware.updater.version: Required value"},
 		},
 		{
 			name:     "When the updater config is absent it should require a JSON object",
-			mutate:   func(f *FirmwareSpec) { f.Updater.Config = nil },
+			mutate:   func(f *PrivateFirmwareSpec) { f.Updater.Config = nil },
 			wantErrs: []string{"spec.firmware.updater.config: Required value"},
 		},
 		{
 			name:   "When the updater config is an empty object it should pass",
-			mutate: func(f *FirmwareSpec) { f.Updater.Config = map[string]any{} },
+			mutate: func(f *PrivateFirmwareSpec) { f.Updater.Config = map[string]any{} },
 		},
 		{
 			name:     "When retryGeneration is negative it should be rejected",
-			mutate:   func(f *FirmwareSpec) { f.RetryGeneration = lo.ToPtr(int64(-1)) },
+			mutate:   func(f *PrivateFirmwareSpec) { f.RetryGeneration = lo.ToPtr(int64(-1)) },
 			wantErrs: []string{"spec.firmware.retryGeneration: Invalid value: -1"},
 		},
 		{
 			name:   "When retryGeneration is zero it should pass",
-			mutate: func(f *FirmwareSpec) { f.RetryGeneration = lo.ToPtr(int64(0)) },
+			mutate: func(f *PrivateFirmwareSpec) { f.RetryGeneration = lo.ToPtr(int64(0)) },
 		},
 		{
 			name:   "When retryGeneration is omitted it should pass",
-			mutate: func(f *FirmwareSpec) { f.RetryGeneration = nil },
+			mutate: func(f *PrivateFirmwareSpec) { f.RetryGeneration = nil },
 		},
 	}
 
@@ -95,25 +95,25 @@ func TestFirmwareSpecValidateStructure(t *testing.T) {
 				name += " in a fleet template"
 			}
 			t.Run(name, func(t *testing.T) {
-				spec := newTestFirmwareSpec(t)
+				spec := newTestPrivateFirmwareSpec(t)
 				tt.mutate(&spec)
-				requireFirmwareErrors(t, spec.Validate(fleetTemplate), tt.wantErrs)
+				requirePrivateFirmwareErrors(t, spec.Validate(fleetTemplate), tt.wantErrs)
 			})
 		}
 	}
 }
 
-func TestFirmwareConfigTemplateValidationBounds(t *testing.T) {
+func TestPrivateFirmwareConfigTemplateValidationBounds(t *testing.T) {
 	t.Run("When configuration nesting exceeds the depth limit it should be rejected", func(t *testing.T) {
 		value := any("{{ .metadata.labels.value }}")
 		for range 65 {
 			value = map[string]any{"nested": value}
 		}
-		spec := newTestFirmwareSpec(t)
+		spec := newTestPrivateFirmwareSpec(t)
 		spec.Updater.Config = map[string]any{"deep": value}
 
 		errs := spec.Validate(true)
-		requireFirmwareErrors(t, errs, []string{"spec.firmware.updater.config.deep"})
+		requirePrivateFirmwareErrors(t, errs, []string{"spec.firmware.updater.config.deep"})
 		assert.Contains(t, errors.Join(errs...).Error(), "must not nest deeper than 64 levels")
 	})
 
@@ -122,7 +122,7 @@ func TestFirmwareConfigTemplateValidationBounds(t *testing.T) {
 		for i := range firmwareConfigMaxNodes + 1 {
 			config[fmt.Sprintf("key-%d", i)] = "value"
 		}
-		spec := newTestFirmwareSpec(t)
+		spec := newTestPrivateFirmwareSpec(t)
 		spec.Updater.Config = config
 
 		errs := spec.Validate(true)
@@ -135,7 +135,7 @@ func TestFirmwareConfigTemplateValidationBounds(t *testing.T) {
 		for i := range firmwareConfigMaxErrors + 1 {
 			config[fmt.Sprintf("{{ .metadata.labels.key%d }}", i)] = "value"
 		}
-		spec := newTestFirmwareSpec(t)
+		spec := newTestPrivateFirmwareSpec(t)
 		spec.Updater.Config = config
 
 		errs := spec.Validate(true)
@@ -143,7 +143,7 @@ func TestFirmwareConfigTemplateValidationBounds(t *testing.T) {
 	})
 }
 
-func TestFirmwareSpecValidateTemplates(t *testing.T) {
+func TestPrivateFirmwareSpecValidateTemplates(t *testing.T) {
 	const (
 		labelParameter   = "{{ .metadata.labels.board }}"
 		unclosedTemplate = "{{ .metadata.labels.board"
@@ -153,14 +153,14 @@ func TestFirmwareSpecValidateTemplates(t *testing.T) {
 	tests := []struct {
 		name          string
 		fleetTemplate bool
-		mutate        func(f *FirmwareSpec)
+		mutate        func(f *PrivateFirmwareSpec)
 		wantErrs      []string
 		wantText      []string
 	}{
 		{
 			name:          "When config and updater identity use template parameters in a fleet template it should pass",
 			fleetTemplate: true,
-			mutate: func(f *FirmwareSpec) {
+			mutate: func(f *PrivateFirmwareSpec) {
 				f.Updater.Config["profile"] = "{{ .metadata.labels.profile }}"
 				f.Updater.Name = "{{ .metadata.labels.updater }}"
 				f.Updater.Version = "{{ .metadata.labels.version }}"
@@ -169,58 +169,58 @@ func TestFirmwareSpecValidateTemplates(t *testing.T) {
 		{
 			name:          "When a templated config string mixes literal text and parameters in a fleet template it should pass",
 			fleetTemplate: true,
-			mutate:        func(f *FirmwareSpec) { f.Updater.Config["profile"] = "orin-" + labelParameter },
+			mutate:        func(f *PrivateFirmwareSpec) { f.Updater.Config["profile"] = "orin-" + labelParameter },
 		},
 		{
 			name:          "When a templated field uses template functions in a fleet template it should pass",
 			fleetTemplate: true,
-			mutate: func(f *FirmwareSpec) {
+			mutate: func(f *PrivateFirmwareSpec) {
 				f.Updater.Version = `{{ getOrDefault .metadata.labels "updater-version" "0.1.0" }}`
 			},
 		},
 		{
 			name:          "When a templated config string has invalid syntax in a fleet template it should be rejected",
 			fleetTemplate: true,
-			mutate:        func(f *FirmwareSpec) { f.Updater.Config["profile"] = unclosedTemplate },
+			mutate:        func(f *PrivateFirmwareSpec) { f.Updater.Config["profile"] = unclosedTemplate },
 			wantErrs:      []string{"spec.firmware.updater.config.profile: Invalid value"},
 			wantText:      []string{"invalid parameter syntax"},
 		},
 		{
 			name:          "When a templated updater name accesses an unsupported field in a fleet template it should be rejected",
 			fleetTemplate: true,
-			mutate:        func(f *FirmwareSpec) { f.Updater.Name = "{{ .metadata.annotations.updater }}" },
+			mutate:        func(f *PrivateFirmwareSpec) { f.Updater.Name = "{{ .metadata.annotations.updater }}" },
 			wantErrs:      []string{"spec.firmware.updater.name: Invalid value"},
 		},
 		{
 			name:          "When a config string uses template parameters in a fleet template it should leave placement to the updater release",
 			fleetTemplate: true,
-			mutate: func(f *FirmwareSpec) {
+			mutate: func(f *PrivateFirmwareSpec) {
 				firmwareConfigResource(f, 0)["targetGuid"] = "{{ .metadata.labels.guid }}"
 			},
 		},
 		{
 			name:          "When a config string has invalid template syntax in a fleet template it should be rejected",
 			fleetTemplate: true,
-			mutate:        func(f *FirmwareSpec) { firmwareConfigResource(f, 0)["targetGuid"] = unclosedTemplate },
+			mutate:        func(f *PrivateFirmwareSpec) { firmwareConfigResource(f, 0)["targetGuid"] = unclosedTemplate },
 			wantErrs:      []string{"spec.firmware.updater.config.resources[0].targetGuid: Invalid value"},
 			wantText:      []string{"invalid parameter syntax"},
 		},
 		{
 			name:          "When a config key uses template parameters in a fleet template it should be rejected",
 			fleetTemplate: true,
-			mutate:        func(f *FirmwareSpec) { f.Updater.Config[labelParameter] = "value" },
+			mutate:        func(f *PrivateFirmwareSpec) { f.Updater.Config[labelParameter] = "value" },
 			wantErrs:      []string{"template parameters are not supported in configuration keys"},
 			wantText:      []string{"spec.firmware.updater.config.{{ .metadata.labels.board }}"},
 		},
 		{
 			name:     "When a config string uses template parameters on a standalone device it should be rejected",
-			mutate:   func(f *FirmwareSpec) { f.Updater.Config["profile"] = labelParameter },
+			mutate:   func(f *PrivateFirmwareSpec) { f.Updater.Config["profile"] = labelParameter },
 			wantErrs: []string{"spec.firmware.updater.config.profile: Invalid value"},
 			wantText: []string{standaloneDetail},
 		},
 		{
 			name: "When the updater identity uses template parameters on a standalone device it should be rejected",
-			mutate: func(f *FirmwareSpec) {
+			mutate: func(f *PrivateFirmwareSpec) {
 				f.Updater.Name = "{{ .metadata.labels.updater }}"
 				f.Updater.Version = "{{ .metadata.labels.version }}"
 			},
@@ -230,14 +230,16 @@ func TestFirmwareSpecValidateTemplates(t *testing.T) {
 			},
 		},
 		{
-			name:     "When a config string uses template parameters on a standalone device it should be rejected",
-			mutate:   func(f *FirmwareSpec) { firmwareConfigResource(f, 0)["targetGuid"] = "{{ .metadata.labels.guid }}" },
+			name: "When a config string uses template parameters on a standalone device it should be rejected",
+			mutate: func(f *PrivateFirmwareSpec) {
+				firmwareConfigResource(f, 0)["targetGuid"] = "{{ .metadata.labels.guid }}"
+			},
 			wantErrs: []string{"spec.firmware.updater.config.resources[0].targetGuid: Invalid value"},
 			wantText: []string{standaloneDetail},
 		},
 		{
 			name: "When a nested config string uses an unclosed template on a standalone device it should be rejected",
-			mutate: func(f *FirmwareSpec) {
+			mutate: func(f *PrivateFirmwareSpec) {
 				f.Updater.Config["releases"].([]any)[0].(map[string]any)["profiles"] = []any{unclosedTemplate}
 			},
 			wantErrs: []string{"spec.firmware.updater.config.releases[0].profiles[0]: Invalid value"},
@@ -245,17 +247,17 @@ func TestFirmwareSpecValidateTemplates(t *testing.T) {
 		},
 		{
 			name:     "When a config key uses template parameters on a standalone device it should be rejected",
-			mutate:   func(f *FirmwareSpec) { f.Updater.Config[labelParameter] = "value" },
+			mutate:   func(f *PrivateFirmwareSpec) { f.Updater.Config[labelParameter] = "value" },
 			wantErrs: []string{"template parameters are not supported in configuration keys"},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			spec := newTestFirmwareSpec(t)
+			spec := newTestPrivateFirmwareSpec(t)
 			tt.mutate(&spec)
 			errs := spec.Validate(tt.fleetTemplate)
-			requireFirmwareErrors(t, errs, tt.wantErrs)
+			requirePrivateFirmwareErrors(t, errs, tt.wantErrs)
 			for _, text := range tt.wantText {
 				assert.Contains(t, errors.Join(errs...).Error(), text)
 			}
@@ -263,171 +265,139 @@ func TestFirmwareSpecValidateTemplates(t *testing.T) {
 	}
 }
 
-func TestFirmwareSpecUpdaterIdentityTemplated(t *testing.T) {
+func TestPrivateFirmwareSpecUpdaterIdentityTemplated(t *testing.T) {
 	tests := []struct {
 		name   string
-		mutate func(f *FirmwareSpec)
+		mutate func(f *PrivateFirmwareSpec)
 		want   bool
 	}{
-		{name: "When the updater name and version are literal it should report a concrete identity", mutate: func(f *FirmwareSpec) {}},
+		{name: "When the updater name and version are literal it should report a concrete identity", mutate: func(f *PrivateFirmwareSpec) {}},
 		{
 			name:   "When the updater name uses template parameters it should report a templated identity",
-			mutate: func(f *FirmwareSpec) { f.Updater.Name = "{{ .metadata.labels.updater }}" },
+			mutate: func(f *PrivateFirmwareSpec) { f.Updater.Name = "{{ .metadata.labels.updater }}" },
 			want:   true,
 		},
 		{
 			name:   "When the updater version uses template parameters it should report a templated identity",
-			mutate: func(f *FirmwareSpec) { f.Updater.Version = "0.{{ .metadata.labels.minor }}.0" },
+			mutate: func(f *PrivateFirmwareSpec) { f.Updater.Version = "0.{{ .metadata.labels.minor }}.0" },
 			want:   true,
 		},
 		{
-			name:   "When only a config string uses template parameters it should report a concrete identity",
-			mutate: func(f *FirmwareSpec) { firmwareConfigResource(f, 0)["targetGuid"] = "{{ .metadata.labels.guid }}" },
+			name: "When only a config string uses template parameters it should report a concrete identity",
+			mutate: func(f *PrivateFirmwareSpec) {
+				firmwareConfigResource(f, 0)["targetGuid"] = "{{ .metadata.labels.guid }}"
+			},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			spec := newTestFirmwareSpec(t)
+			spec := newTestPrivateFirmwareSpec(t)
 			tt.mutate(&spec)
 			assert.Equal(t, tt.want, spec.UpdaterIdentityTemplated())
 		})
 	}
 }
 
-func TestResourceValidationIncludesFirmware(t *testing.T) {
-	templatedConfig := func(t *testing.T) *FirmwareSpec {
-		spec := newTestFirmwareSpec(t)
-		spec.Updater.Config["profile"] = "{{ .metadata.labels.profile }}"
-		return &spec
-	}
-
-	t.Run("When a device spec has invalid firmware it should report the firmware errors", func(t *testing.T) {
-		firmware := newTestFirmwareSpec(t)
-		firmware.Updater.Config = nil
-		requireFirmwareErrors(t, DeviceSpec{Firmware: &firmware}.Validate(false), []string{"spec.firmware.updater.config: Required value"})
-	})
-
-	t.Run("When a device spec has no firmware it should not report firmware errors", func(t *testing.T) {
-		requireFirmwareErrors(t, DeviceSpec{}.Validate(false), nil)
-	})
-
-	t.Run("When a standalone device uses firmware template parameters it should be rejected", func(t *testing.T) {
-		device := Device{Metadata: ObjectMeta{Name: lo.ToPtr("orin-1")}, Spec: &DeviceSpec{Firmware: templatedConfig(t)}}
-		requireFirmwareErrors(t, device.Validate(), []string{"spec.firmware.updater.config.profile: Invalid value"})
-	})
-
-	t.Run("When a fleet template uses firmware template parameters it should pass", func(t *testing.T) {
-		fleet := Fleet{
-			Metadata: ObjectMeta{Name: lo.ToPtr("orin-fleet")},
-			Spec: FleetSpec{
-				Selector: &LabelSelector{MatchLabels: &map[string]string{"board": "orin"}},
-			},
-		}
-		fleet.Spec.Template.Spec.Firmware = templatedConfig(t)
-		requireFirmwareErrors(t, fleet.Validate(), nil)
-	})
-}
-
-func TestFirmwareStatusValidate(t *testing.T) {
+func TestPrivateFirmwareStatusValidate(t *testing.T) {
 	tests := []struct {
 		name     string
-		mutate   func(s *FirmwareStatus)
+		mutate   func(s *PrivateFirmwareStatus)
 		wantErrs []string
 	}{
 		{
 			name:   "When the firmware status is complete it should pass",
-			mutate: func(s *FirmwareStatus) {},
+			mutate: func(s *PrivateFirmwareStatus) {},
 		},
 		{
 			name:   "When no attempt is reported it should pass",
-			mutate: func(s *FirmwareStatus) { s.Attempt = nil },
+			mutate: func(s *PrivateFirmwareStatus) { s.Attempt = nil },
 		},
 		{
 			name:     "When the attempt phase is not a known phase it should be rejected",
-			mutate:   func(s *FirmwareStatus) { s.Attempt.Phase = "Flashing" },
+			mutate:   func(s *PrivateFirmwareStatus) { s.Attempt.Phase = "Flashing" },
 			wantErrs: []string{`status.firmware.attempt.phase: Unsupported value: "Flashing"`},
 		},
 		{
 			name:     "When the attempt phase is empty it should be required",
-			mutate:   func(s *FirmwareStatus) { s.Attempt.Phase = "" },
+			mutate:   func(s *PrivateFirmwareStatus) { s.Attempt.Phase = "" },
 			wantErrs: []string{"status.firmware.attempt.phase: Required value"},
 		},
 		{
 			name: "When a canceled attempt has no cancellation reason it should be rejected",
-			mutate: func(s *FirmwareStatus) {
-				s.Attempt.Phase = FirmwareAttemptPhaseCanceled
+			mutate: func(s *PrivateFirmwareStatus) {
+				s.Attempt.Phase = PrivateFirmwareAttemptPhaseCanceled
 				s.Attempt.CancellationReason = nil
 			},
 			wantErrs: []string{"status.firmware.attempt.cancellationReason: Required value"},
 		},
 		{
 			name: "When a canceled attempt was superseded it should pass",
-			mutate: func(s *FirmwareStatus) {
-				s.Attempt.Phase = FirmwareAttemptPhaseCanceled
-				s.Attempt.CancellationReason = lo.ToPtr(FirmwareCancellationReasonSuperseded)
+			mutate: func(s *PrivateFirmwareStatus) {
+				s.Attempt.Phase = PrivateFirmwareAttemptPhaseCanceled
+				s.Attempt.CancellationReason = lo.ToPtr(PrivateFirmwareCancellationReasonSuperseded)
 			},
 		},
 		{
 			name: "When the cancellation reason is not a known reason it should be rejected",
-			mutate: func(s *FirmwareStatus) {
-				s.Attempt.Phase = FirmwareAttemptPhaseCanceled
-				s.Attempt.CancellationReason = lo.ToPtr(FirmwareCancellationReason("OperatorRequest"))
+			mutate: func(s *PrivateFirmwareStatus) {
+				s.Attempt.Phase = PrivateFirmwareAttemptPhaseCanceled
+				s.Attempt.CancellationReason = lo.ToPtr(PrivateFirmwareCancellationReason("OperatorRequest"))
 			},
 			wantErrs: []string{`status.firmware.attempt.cancellationReason: Unsupported value: "OperatorRequest"`},
 		},
 		{
 			name:     "When the attempt retry generation is negative it should be rejected",
-			mutate:   func(s *FirmwareStatus) { s.Attempt.RetryGeneration = -1 },
+			mutate:   func(s *PrivateFirmwareStatus) { s.Attempt.RetryGeneration = -1 },
 			wantErrs: []string{"status.firmware.attempt.retryGeneration: Invalid value: -1"},
 		},
 		{
 			name:     "When the attempt error has no reason it should be required",
-			mutate:   func(s *FirmwareStatus) { s.Attempt.Error.Reason = "" },
+			mutate:   func(s *PrivateFirmwareStatus) { s.Attempt.Error.Reason = "" },
 			wantErrs: []string{"status.firmware.attempt.error.reason: Required value"},
 		},
 		{
 			name:     "When the attempt error has no message it should be required",
-			mutate:   func(s *FirmwareStatus) { s.Attempt.Error.Message = "" },
+			mutate:   func(s *PrivateFirmwareStatus) { s.Attempt.Error.Message = "" },
 			wantErrs: []string{"status.firmware.attempt.error.message: Required value"},
 		},
 		{
 			name:   "When support is omitted it should accept unknown eligibility",
-			mutate: func(s *FirmwareStatus) { s.Support = nil },
+			mutate: func(s *PrivateFirmwareStatus) { s.Support = nil },
 		},
 		{
 			name:     "When the boot-relative observation time is negative it should be rejected",
-			mutate:   func(s *FirmwareStatus) { s.ObservedBootTimeNs = lo.ToPtr(int64(-1)) },
+			mutate:   func(s *PrivateFirmwareStatus) { s.ObservedBootTimeNs = lo.ToPtr(int64(-1)) },
 			wantErrs: []string{"status.firmware.observedBootTimeNs: Invalid value: -1"},
 		},
 		{
 			name:     "When the support contract version is below 1 it should be rejected",
-			mutate:   func(s *FirmwareStatus) { s.Support.ApiVersion = 0 },
+			mutate:   func(s *PrivateFirmwareStatus) { s.Support.ApiVersion = 0 },
 			wantErrs: []string{"status.firmware.support.apiVersion: Invalid value: 0"},
 		},
 		{
 			name:     "When a component type is not firmware or overlay it should be rejected",
-			mutate:   func(s *FirmwareStatus) { s.Components[0].Type = "bootloader" },
+			mutate:   func(s *PrivateFirmwareStatus) { s.Components[0].Type = "bootloader" },
 			wantErrs: []string{`status.firmware.components[0].type: Unsupported value: "bootloader"`},
 		},
 		{
 			name:     "When a component type is empty it should be required",
-			mutate:   func(s *FirmwareStatus) { s.Components[1].Type = "" },
+			mutate:   func(s *PrivateFirmwareStatus) { s.Components[1].Type = "" },
 			wantErrs: []string{"status.firmware.components[1].type: Required value"},
 		},
 		{
 			name:     "When a component state is not a known state it should be rejected",
-			mutate:   func(s *FirmwareStatus) { s.Components[0].State = "Flashed" },
+			mutate:   func(s *PrivateFirmwareStatus) { s.Components[0].State = "Flashed" },
 			wantErrs: []string{`status.firmware.components[0].state: Unsupported value: "Flashed"`},
 		},
 		{
 			name:     "When a component state is empty it should be required",
-			mutate:   func(s *FirmwareStatus) { s.Components[0].State = "" },
+			mutate:   func(s *PrivateFirmwareStatus) { s.Components[0].State = "" },
 			wantErrs: []string{"status.firmware.components[0].state: Required value"},
 		},
 		{
 			name: "When a component error lacks its reason and message it should require both",
-			mutate: func(s *FirmwareStatus) {
+			mutate: func(s *PrivateFirmwareStatus) {
 				s.Components[0].Error.Reason = ""
 				s.Components[0].Error.Message = ""
 			},
@@ -440,22 +410,22 @@ func TestFirmwareStatusValidate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			status := newTestFirmwareStatus(t)
+			status := newTestPrivateFirmwareStatus(t)
 			tt.mutate(&status)
-			requireFirmwareErrors(t, status.Validate(), tt.wantErrs)
+			requirePrivateFirmwareErrors(t, status.Validate(), tt.wantErrs)
 		})
 	}
 }
 
-func TestFirmwareStatusValidateExceededBudgetPresence(t *testing.T) {
+func TestPrivateFirmwareStatusValidateExceededBudgetPresence(t *testing.T) {
 	type location struct {
 		name  string
 		path  string
-		error func(s *FirmwareStatus) *FirmwareError
+		error func(s *PrivateFirmwareStatus) *PrivateFirmwareError
 	}
 	locations := []location{
-		{name: "attempt", path: "status.firmware.attempt.error.exceededBudget", error: func(s *FirmwareStatus) *FirmwareError { return s.Attempt.Error }},
-		{name: "component", path: "status.firmware.components[0].error.exceededBudget", error: func(s *FirmwareStatus) *FirmwareError { return s.Components[0].Error }},
+		{name: "attempt", path: "status.firmware.attempt.error.exceededBudget", error: func(s *PrivateFirmwareStatus) *PrivateFirmwareError { return s.Attempt.Error }},
+		{name: "component", path: "status.firmware.components[0].error.exceededBudget", error: func(s *PrivateFirmwareStatus) *PrivateFirmwareError { return s.Components[0].Error }},
 	}
 	tests := []struct {
 		name    string
@@ -463,9 +433,9 @@ func TestFirmwareStatusValidateExceededBudgetPresence(t *testing.T) {
 		budget  *string
 		wantErr string
 	}{
-		{name: "a limit failure that names its budget", reason: FirmwareErrorReasonResourceLimitExceeded, budget: lo.ToPtr("maxArtifactBytes")},
-		{name: "a limit failure without a budget", reason: FirmwareErrorReasonResourceLimitExceeded, wantErr: "Required value"},
-		{name: "a limit failure with an empty budget", reason: FirmwareErrorReasonResourceLimitExceeded, budget: lo.ToPtr(""), wantErr: "Required value"},
+		{name: "a limit failure that names its budget", reason: PrivateFirmwareErrorReasonResourceLimitExceeded, budget: lo.ToPtr("maxArtifactBytes")},
+		{name: "a limit failure without a budget", reason: PrivateFirmwareErrorReasonResourceLimitExceeded, wantErr: "Required value"},
+		{name: "a limit failure with an empty budget", reason: PrivateFirmwareErrorReasonResourceLimitExceeded, budget: lo.ToPtr(""), wantErr: "Required value"},
 		{name: "an unauthenticated artifact failure that names a budget", reason: "ArtifactUnauthenticated", budget: lo.ToPtr("maxArtifactBytes"), wantErr: "Forbidden"},
 		{name: "a digest mismatch that names a budget", reason: "ArtifactDigestMismatch", budget: lo.ToPtr("maxArtifactBytes"), wantErr: "Forbidden"},
 		{name: "a failure with another reason that names an unknown budget", reason: "StagingFailed", budget: lo.ToPtr("noSuchBudget"), wantErr: "Forbidden"},
@@ -480,81 +450,81 @@ func TestFirmwareStatusValidateExceededBudgetPresence(t *testing.T) {
 				outcome = "it should reject the exceeded budget"
 			}
 			t.Run("When the "+loc.name+" reports "+tt.name+" "+outcome, func(t *testing.T) {
-				status := newTestFirmwareStatus(t)
-				status.Attempt.Error = &FirmwareError{Reason: "StagingFailed", Message: "staging failed", Retryable: false}
-				status.Components[0].Error = &FirmwareError{Reason: "ArtifactDigestMismatch", Message: "digest mismatch", Retryable: false}
+				status := newTestPrivateFirmwareStatus(t)
+				status.Attempt.Error = &PrivateFirmwareError{Reason: "StagingFailed", Message: "staging failed", Retryable: false}
+				status.Components[0].Error = &PrivateFirmwareError{Reason: "ArtifactDigestMismatch", Message: "digest mismatch", Retryable: false}
 				firmwareErr := loc.error(&status)
 				firmwareErr.Reason = tt.reason
 				firmwareErr.ExceededBudget = tt.budget
 				if tt.wantErr == "" {
-					requireFirmwareErrors(t, status.Validate(), nil)
+					requirePrivateFirmwareErrors(t, status.Validate(), nil)
 					return
 				}
-				requireFirmwareErrors(t, status.Validate(), []string{loc.path + ": " + tt.wantErr})
+				requirePrivateFirmwareErrors(t, status.Validate(), []string{loc.path + ": " + tt.wantErr})
 			})
 		}
 	}
 }
 
-func TestFirmwareStatusValidateAcceptsEveryEnumValue(t *testing.T) {
-	phases := []FirmwareAttemptPhase{
-		FirmwareAttemptPhasePreparing, FirmwareAttemptPhaseWaitingForPolicy, FirmwareAttemptPhaseStaging,
-		FirmwareAttemptPhaseAwaitingReboot, FirmwareAttemptPhaseVerifying, FirmwareAttemptPhaseSucceeded,
-		FirmwareAttemptPhaseFailed, FirmwareAttemptPhaseCanceled,
+func TestPrivateFirmwareStatusValidateAcceptsEveryEnumValue(t *testing.T) {
+	phases := []PrivateFirmwareAttemptPhase{
+		PrivateFirmwareAttemptPhasePreparing, PrivateFirmwareAttemptPhaseWaitingForPolicy, PrivateFirmwareAttemptPhaseStaging,
+		PrivateFirmwareAttemptPhaseAwaitingReboot, PrivateFirmwareAttemptPhaseVerifying, PrivateFirmwareAttemptPhaseSucceeded,
+		PrivateFirmwareAttemptPhaseFailed, PrivateFirmwareAttemptPhaseCanceled,
 	}
 	for _, phase := range phases {
 		t.Run("When the attempt phase is "+string(phase)+" it should pass", func(t *testing.T) {
-			status := newTestFirmwareStatus(t)
+			status := newTestPrivateFirmwareStatus(t)
 			status.Attempt.Phase = phase
-			if phase == FirmwareAttemptPhaseCanceled {
-				status.Attempt.CancellationReason = lo.ToPtr(FirmwareCancellationReasonSuperseded)
+			if phase == PrivateFirmwareAttemptPhaseCanceled {
+				status.Attempt.CancellationReason = lo.ToPtr(PrivateFirmwareCancellationReasonSuperseded)
 			}
-			requireFirmwareErrors(t, status.Validate(), nil)
+			requirePrivateFirmwareErrors(t, status.Validate(), nil)
 		})
 	}
 
-	for _, componentType := range []FirmwareComponentType{FirmwareComponentTypeFirmware, FirmwareComponentTypeOverlay} {
-		for _, state := range []FirmwareComponentState{FirmwareComponentStateUnknown, FirmwareComponentStatePending, FirmwareComponentStateActive, FirmwareComponentStateFailed} {
+	for _, componentType := range []PrivateFirmwareComponentType{PrivateFirmwareComponentTypeFirmware, PrivateFirmwareComponentTypeOverlay} {
+		for _, state := range []PrivateFirmwareComponentState{PrivateFirmwareComponentStateUnknown, PrivateFirmwareComponentStatePending, PrivateFirmwareComponentStateActive, PrivateFirmwareComponentStateFailed} {
 			t.Run("When a "+string(componentType)+" component is "+string(state)+" it should pass", func(t *testing.T) {
-				status := newTestFirmwareStatus(t)
+				status := newTestPrivateFirmwareStatus(t)
 				status.Components[0].Type = componentType
 				status.Components[0].State = state
-				requireFirmwareErrors(t, status.Validate(), nil)
+				requirePrivateFirmwareErrors(t, status.Validate(), nil)
 			})
 		}
 	}
 }
 
-func TestFirmwareStatusIdentityValidation(t *testing.T) {
+func TestPrivateFirmwareStatusIdentityValidation(t *testing.T) {
 	cases := []struct {
 		name   string
-		mutate func(*FirmwareStatus)
+		mutate func(*PrivateFirmwareStatus)
 		path   string
 	}{
-		{"When an attempt ID is empty it should reject it", func(s *FirmwareStatus) { s.Attempt.Id = "" }, "attempt.id"},
-		{"When a target hash is empty it should reject it", func(s *FirmwareStatus) { s.Attempt.SpecHash = "" }, "attempt.specHash"},
-		{"When a boot ID is empty it should reject it", func(s *FirmwareStatus) { s.BootID = "" }, "firmware.bootID"},
-		{"When a component name is empty it should reject it", func(s *FirmwareStatus) { s.Components[0].Name = "" }, "components[0].name"},
-		{"When a component name is invalid it should reject it", func(s *FirmwareStatus) { s.Components[0].Name = "Bad_Name" }, "components[0].name"},
-		{"When status names repeat across component types it should reject them", func(s *FirmwareStatus) {
+		{"When an attempt ID is empty it should reject it", func(s *PrivateFirmwareStatus) { s.Attempt.Id = "" }, "attempt.id"},
+		{"When a target hash is empty it should reject it", func(s *PrivateFirmwareStatus) { s.Attempt.SpecHash = "" }, "attempt.specHash"},
+		{"When a boot ID is empty it should reject it", func(s *PrivateFirmwareStatus) { s.BootID = "" }, "firmware.bootID"},
+		{"When a component name is empty it should reject it", func(s *PrivateFirmwareStatus) { s.Components[0].Name = "" }, "components[0].name"},
+		{"When a component name is invalid it should reject it", func(s *PrivateFirmwareStatus) { s.Components[0].Name = "Bad_Name" }, "components[0].name"},
+		{"When status names repeat across component types it should reject them", func(s *PrivateFirmwareStatus) {
 			c := s.Components[0]
-			c.Type = FirmwareComponentTypeOverlay
+			c.Type = PrivateFirmwareComponentTypeOverlay
 			s.Components = append(s.Components, c)
 		}, "name"},
-		{"When an error phase is unknown it should reject it", func(s *FirmwareStatus) {
-			s.Attempt.Error = &FirmwareError{Reason: "Failed", Message: "failure", Phase: lo.ToPtr(FirmwareAttemptPhase("Stagging"))}
+		{"When an error phase is unknown it should reject it", func(s *PrivateFirmwareStatus) {
+			s.Attempt.Error = &PrivateFirmwareError{Reason: "Failed", Message: "failure", Phase: lo.ToPtr(PrivateFirmwareAttemptPhase("Stagging"))}
 		}, "attempt.error.phase"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			status := newTestFirmwareStatus(t)
+			status := newTestPrivateFirmwareStatus(t)
 			tc.mutate(&status)
-			requireFirmwareErrors(t, status.Validate(), []string{tc.path})
+			requirePrivateFirmwareErrors(t, status.Validate(), []string{tc.path})
 		})
 	}
 }
 
-func TestFirmwareConfigArrayDepth(t *testing.T) {
+func TestPrivateFirmwareConfigArrayDepth(t *testing.T) {
 	for _, mixed := range []bool{false, true} {
 		for _, levels := range []int{60, 65} {
 			kind := "array-only"
@@ -574,7 +544,7 @@ func TestFirmwareConfigArrayDepth(t *testing.T) {
 						value = []any{value}
 					}
 				}
-				spec := newTestFirmwareSpec(t)
+				spec := newTestPrivateFirmwareSpec(t)
 				spec.Updater.Config = map[string]any{"nested": value}
 				errs := spec.Validate(true)
 				if levels > 64 {

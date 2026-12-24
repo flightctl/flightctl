@@ -1,4 +1,4 @@
-package v1beta1
+package domain
 
 import (
 	"encoding/json"
@@ -27,10 +27,10 @@ func firmwareSubdocument(t *testing.T, value any, path ...string) string {
 	return string(out)
 }
 
-func TestDeviceSpecFirmwareJSONRoundTrip(t *testing.T) {
-	input := `{"firmware":` + testFirmwareSpecJSON + `}`
+func TestDeviceSpecPrivateFirmwareJSONRoundTrip(t *testing.T) {
+	input := `{"firmware":` + testPrivateFirmwareSpecJSON + `}`
 
-	var spec DeviceSpec
+	var spec PrivateDeviceSpec
 	require.NoError(t, json.Unmarshal([]byte(input), &spec))
 
 	require.NotNil(t, spec.Firmware)
@@ -50,7 +50,7 @@ func TestDeviceSpecFirmwareJSONRoundTrip(t *testing.T) {
 	assert.JSONEq(t, input, string(out), "every firmware field, including updater-defined config, must survive a round trip")
 }
 
-func TestFleetTemplateFirmwareJSONRoundTrip(t *testing.T) {
+func TestFleetTemplatePrivateFirmwareJSONRoundTrip(t *testing.T) {
 	input := `{
 	  "apiVersion": "v1beta1",
 	  "kind": "Fleet",
@@ -59,21 +59,21 @@ func TestFleetTemplateFirmwareJSONRoundTrip(t *testing.T) {
 	    "selector": {"matchLabels": {"board": "orin"}},
 	    "template": {
 	      "metadata": {"labels": {"board": "orin"}},
-	      "spec": {"firmware": ` + testFirmwareSpecJSON + `}
+	      "spec": {"firmware": ` + testPrivateFirmwareSpecJSON + `}
 	    }
 	  }
 	}`
 
-	var fleet Fleet
+	var fleet PrivateFleet
 	require.NoError(t, json.Unmarshal([]byte(input), &fleet))
 	require.NotNil(t, fleet.Spec.Template.Spec.Firmware)
 
-	assert.JSONEq(t, testFirmwareSpecJSON, firmwareSubdocument(t, fleet, "spec", "template", "spec", "firmware"))
+	assert.JSONEq(t, testPrivateFirmwareSpecJSON, firmwareSubdocument(t, fleet, "spec", "template", "spec", "firmware"))
 }
 
-func TestDeviceStatusFirmwareJSONRoundTrip(t *testing.T) {
-	var status DeviceStatus
-	require.NoError(t, json.Unmarshal([]byte(`{"firmware":`+testFirmwareStatusJSON+`}`), &status))
+func TestDeviceStatusPrivateFirmwareJSONRoundTrip(t *testing.T) {
+	var status PrivateDeviceStatus
+	require.NoError(t, json.Unmarshal([]byte(`{"firmware":`+testPrivateFirmwareStatusJSON+`}`), &status))
 
 	require.NotNil(t, status.Firmware)
 	firmware := status.Firmware
@@ -82,53 +82,53 @@ func TestDeviceStatusFirmwareJSONRoundTrip(t *testing.T) {
 	require.Len(t, firmware.Support.Updaters, 1)
 	assert.True(t, *firmware.Support.Updaters[0].Cached)
 	require.NotNil(t, firmware.Attempt)
-	assert.Equal(t, FirmwareAttemptPhaseFailed, firmware.Attempt.Phase)
+	assert.Equal(t, PrivateFirmwareAttemptPhaseFailed, firmware.Attempt.Phase)
 	assert.Equal(t, int64(1), firmware.Attempt.RetryGeneration)
 	require.NotNil(t, firmware.Attempt.Updater)
-	assert.Equal(t, testFirmwareDigest, *firmware.Attempt.Updater.ManifestDigest)
+	assert.Equal(t, testPrivateFirmwareDigest, *firmware.Attempt.Updater.ManifestDigest)
 	require.NotNil(t, firmware.Attempt.Error)
 	assert.Equal(t, "maxArtifactBytes", *firmware.Attempt.Error.ExceededBudget)
 	require.Len(t, firmware.Attempt.Recovery, 1)
 	assert.Equal(t, "https://example.com/firmware/recovery", *firmware.Attempt.Recovery[0].DocumentationURL)
 	require.Len(t, firmware.Components, 2)
 	system := firmware.Components[0]
-	assert.Equal(t, FirmwareComponentTypeFirmware, system.Type)
-	assert.Equal(t, FirmwareComponentStateFailed, system.State)
+	assert.Equal(t, PrivateFirmwareComponentTypeFirmware, system.Type)
+	assert.Equal(t, PrivateFirmwareComponentStateFailed, system.State)
 	assert.Equal(t, "36.5.2", *system.Selected.Version)
-	assert.Equal(t, testFirmwareDigest, system.Selected.Source.Digest)
+	assert.Equal(t, testPrivateFirmwareDigest, system.Selected.Source.Digest)
 	assert.Equal(t, "36.4.4", *system.Actual.Version)
 	require.NotNil(t, system.Observation)
 	require.NotNil(t, system.Observation.Backend)
 	assert.Contains(t, system.Observation.Backend.Data, "esrt", "updater-defined observation data must be retained")
-	assert.Equal(t, FirmwareComponentTypeOverlay, firmware.Components[1].Type)
+	assert.Equal(t, PrivateFirmwareComponentTypeOverlay, firmware.Components[1].Type)
 	assert.False(t, *firmware.Components[1].Actual.Active)
 
-	assert.JSONEq(t, testFirmwareStatusJSON, firmwareSubdocument(t, status, "firmware"), "every firmware status field must survive a round trip")
+	assert.JSONEq(t, testPrivateFirmwareStatusJSON, firmwareSubdocument(t, status, "firmware"), "every firmware status field must survive a round trip")
 }
 
-func TestCanceledFirmwareAttemptJSONRoundTrip(t *testing.T) {
-	var attempt FirmwareAttemptStatus
-	require.NoError(t, json.Unmarshal([]byte(testCanceledFirmwareAttemptJSON), &attempt))
+func TestCanceledPrivateFirmwareAttemptJSONRoundTrip(t *testing.T) {
+	var attempt PrivateFirmwareAttemptStatus
+	require.NoError(t, json.Unmarshal([]byte(testCanceledPrivateFirmwareAttemptJSON), &attempt))
 
-	assert.Equal(t, FirmwareAttemptPhaseCanceled, attempt.Phase)
+	assert.Equal(t, PrivateFirmwareAttemptPhaseCanceled, attempt.Phase)
 	require.NotNil(t, attempt.CancellationReason)
-	assert.Equal(t, FirmwareCancellationReasonSuperseded, *attempt.CancellationReason)
+	assert.Equal(t, PrivateFirmwareCancellationReasonSuperseded, *attempt.CancellationReason)
 	assert.Nil(t, attempt.Updater, "an attempt rejected before updater selection has no pinned updater")
 
 	out, err := json.Marshal(attempt)
 	require.NoError(t, err)
-	assert.JSONEq(t, testCanceledFirmwareAttemptJSON, string(out))
+	assert.JSONEq(t, testCanceledPrivateFirmwareAttemptJSON, string(out))
 }
 
-func TestAbsentFirmwareStaysAbsent(t *testing.T) {
-	var spec DeviceSpec
+func TestAbsentPrivateFirmwareStaysAbsent(t *testing.T) {
+	var spec PrivateDeviceSpec
 	require.NoError(t, json.Unmarshal([]byte(`{"os":{"image":"quay.io/example/os:1"}}`), &spec))
 	assert.Nil(t, spec.Firmware, "a spec without firmware leaves firmware unmanaged")
 	out, err := json.Marshal(spec)
 	require.NoError(t, err)
 	assert.NotContains(t, string(out), "firmware")
 
-	var status DeviceStatus
+	var status PrivateDeviceStatus
 	require.NoError(t, json.Unmarshal([]byte(`{"conditions":[],"applications":[]}`), &status))
 	assert.Nil(t, status.Firmware)
 	out, err = json.Marshal(status)
@@ -136,7 +136,7 @@ func TestAbsentFirmwareStaysAbsent(t *testing.T) {
 	assert.NotContains(t, string(out), "firmware")
 }
 
-func TestFirmwareTypesRejectMismatchedJSONTypes(t *testing.T) {
+func TestPrivateFirmwareTypesRejectMismatchedJSONTypes(t *testing.T) {
 	tests := []struct {
 		name   string
 		mutate func(firmware map[string]any)
@@ -158,12 +158,12 @@ func TestFirmwareTypesRejectMismatchedJSONTypes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var firmware map[string]any
-			require.NoError(t, json.Unmarshal([]byte(testFirmwareSpecJSON), &firmware))
+			require.NoError(t, json.Unmarshal([]byte(testPrivateFirmwareSpecJSON), &firmware))
 			tt.mutate(firmware)
 			raw, err := json.Marshal(map[string]any{"firmware": firmware})
 			require.NoError(t, err)
 
-			var spec DeviceSpec
+			var spec PrivateDeviceSpec
 			assert.Error(t, json.Unmarshal(raw, &spec))
 		})
 	}

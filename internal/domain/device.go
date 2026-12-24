@@ -9,17 +9,12 @@ import (
 
 // ========== Resource Types ==========
 
-type Device = v1beta1.Device
-type DeviceList = v1beta1.DeviceList
-type DeviceSpec = v1beta1.DeviceSpec
-type ConfigResource = v1beta1.ConfigResource
+type Device = PrivateDevice
+type DeviceList = PrivateDeviceList
+type DeviceSpec = PrivateDeviceSpec
+type ConfigResource = PrivateConfigResource
 
-const (
-	HttpConfigResourceTypeHttp             = v1beta1.HttpConfigResourceTypeHttp
-	HttpConfigResourceConsumerTypeFirmware = v1beta1.HttpConfigResourceConsumerTypeFirmware
-)
-
-type DeviceStatus = v1beta1.DeviceStatus
+type DeviceStatus = PrivateDeviceStatus
 
 // ========== Status Subtypes ==========
 
@@ -37,6 +32,9 @@ type DeviceLastSeen = v1beta1.DeviceLastSeen
 type DeviceOsStatus = v1beta1.DeviceOsStatus
 type DeviceDeltaApplyStatus = v1beta1.DeviceDeltaApplyStatus
 type DeviceSystemInfo = v1beta1.DeviceSystemInfo
+type DeviceDeltaApplyOutcomeType = v1beta1.DeviceDeltaApplyOutcomeType
+type DeviceGpu = v1beta1.DeviceGpu
+type DeviceKvm = v1beta1.DeviceKvm
 type CustomDeviceInfo = v1beta1.CustomDeviceInfo
 type DeviceCapabilities = v1beta1.DeviceCapabilities
 type DeviceEnrollmentHooksStatus = v1beta1.DeviceEnrollmentHooksStatus
@@ -49,6 +47,12 @@ type EnrollmentHookSnapshot = v1beta1.EnrollmentHookSnapshot
 type EnrollmentHookSnapshotAction = v1beta1.EnrollmentHookSnapshotAction
 
 const (
+	DeviceDeltaApplyOutcomeApplied     = v1beta1.DeviceDeltaApplyOutcomeApplied
+	DeviceDeltaApplyOutcomeFallback    = v1beta1.DeviceDeltaApplyOutcomeFallback
+	DeviceDeltaApplyOutcomeNotRequired = v1beta1.DeviceDeltaApplyOutcomeNotRequired
+	DeviceDeltaApplyOutcomeNotUsed     = v1beta1.DeviceDeltaApplyOutcomeNotUsed
+	DeviceDeltaApplyOutcomePartial     = v1beta1.DeviceDeltaApplyOutcomePartial
+
 	EnrollmentHookOutcomeStatusSucceeded = v1beta1.EnrollmentHookOutcomeStatusSucceeded
 	EnrollmentHookOutcomeStatusContinued = v1beta1.EnrollmentHookOutcomeStatusContinued
 	EnrollmentHookOutcomeStatusFailed    = v1beta1.EnrollmentHookOutcomeStatusFailed
@@ -61,32 +65,35 @@ type DeviceUpdatePolicySpec = v1beta1.DeviceUpdatePolicySpec
 
 // ========== Firmware Types ==========
 
-type FirmwareSpec = v1beta1.FirmwareSpec
+type FirmwareSpec = PrivateFirmwareSpec
 
-type FirmwareUpdaterSpec = v1beta1.FirmwareUpdaterSpec
-type FirmwareStatus = v1beta1.FirmwareStatus
-type FirmwareAttemptStatus = v1beta1.FirmwareAttemptStatus
-type FirmwareAttemptPhase = v1beta1.FirmwareAttemptPhase
-type FirmwareError = v1beta1.FirmwareError
-type FirmwareObservationBackend = v1beta1.FirmwareObservationBackend
-type FirmwareComponentStatus = v1beta1.FirmwareComponentStatus
-type FirmwareSupportStatus = v1beta1.FirmwareSupportStatus
-type FirmwareSupportedUpdater = v1beta1.FirmwareSupportedUpdater
-type FirmwareRecoveryAction = v1beta1.FirmwareRecoveryAction
+type FirmwareUpdaterSpec = PrivateFirmwareUpdaterSpec
+type FirmwareStatus = PrivateFirmwareStatus
+type FirmwareAttemptStatus = PrivateFirmwareAttemptStatus
+type FirmwareAttemptPhase = PrivateFirmwareAttemptPhase
+type FirmwareError = PrivateFirmwareError
+type FirmwareObservationBackend = PrivateFirmwareObservationBackend
+type FirmwareComponentStatus = PrivateFirmwareComponentStatus
+type FirmwareSupportStatus = PrivateFirmwareSupportStatus
+type FirmwareSupportedUpdater = PrivateFirmwareSupportedUpdater
+type FirmwareRecoveryAction = PrivateFirmwareRecoveryAction
 
 // FirmwareErrorReasonResourceLimitExceeded is the reason of a firmware error
 // that reports an exceeded resource budget.
-const FirmwareErrorReasonResourceLimitExceeded = v1beta1.FirmwareErrorReasonResourceLimitExceeded
+const FirmwareErrorReasonResourceLimitExceeded = PrivateFirmwareErrorReasonResourceLimitExceeded
 
 const (
-	FirmwareAttemptPhasePreparing        = v1beta1.FirmwareAttemptPhasePreparing
-	FirmwareAttemptPhaseWaitingForPolicy = v1beta1.FirmwareAttemptPhaseWaitingForPolicy
-	FirmwareAttemptPhaseStaging          = v1beta1.FirmwareAttemptPhaseStaging
-	FirmwareAttemptPhaseAwaitingReboot   = v1beta1.FirmwareAttemptPhaseAwaitingReboot
-	FirmwareAttemptPhaseVerifying        = v1beta1.FirmwareAttemptPhaseVerifying
-	FirmwareAttemptPhaseSucceeded        = v1beta1.FirmwareAttemptPhaseSucceeded
-	FirmwareAttemptPhaseFailed           = v1beta1.FirmwareAttemptPhaseFailed
-	FirmwareAttemptPhaseCanceled         = v1beta1.FirmwareAttemptPhaseCanceled
+	FirmwareAttemptPhasePreparing        = PrivateFirmwareAttemptPhasePreparing
+	FirmwareAttemptPhaseWaitingForPolicy = PrivateFirmwareAttemptPhaseWaitingForPolicy
+	FirmwareAttemptPhaseStaging          = PrivateFirmwareAttemptPhaseStaging
+	FirmwareAttemptPhaseAwaitingReboot   = PrivateFirmwareAttemptPhaseAwaitingReboot
+	FirmwareAttemptPhaseVerifying        = PrivateFirmwareAttemptPhaseVerifying
+	FirmwareAttemptPhaseSucceeded        = PrivateFirmwareAttemptPhaseSucceeded
+	FirmwareAttemptPhaseFailed           = PrivateFirmwareAttemptPhaseFailed
+	FirmwareAttemptPhaseCanceled         = PrivateFirmwareAttemptPhaseCanceled
+
+	FirmwareComponentTypeFirmware = PrivateFirmwareComponentTypeFirmware
+	FirmwareComponentStateActive  = PrivateFirmwareComponentStateActive
 )
 
 // ========== Operations ==========

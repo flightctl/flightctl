@@ -8,8 +8,7 @@ import (
 	"sync"
 	"time"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
-	"github.com/flightctl/flightctl/internal/domain"
+	api "github.com/flightctl/flightctl/internal/domain"
 	csrservice "github.com/flightctl/flightctl/internal/service/certificatesigningrequest"
 	"github.com/flightctl/flightctl/internal/store"
 	csrstore "github.com/flightctl/flightctl/internal/store/certificatesigningrequest"
@@ -413,9 +412,9 @@ var _ = Describe("CertificateSigningRequest Integration Tests", func() {
 				By("persisting one durable revocation event")
 				events, err := suite.EventStore.List(suite.Ctx, suite.OrgID, store.ListParams{})
 				Expect(err).NotTo(HaveOccurred())
-				var revocationEvents []domain.Event
+				var revocationEvents []api.Event
 				for _, event := range events.Items {
-					if event.Reason == domain.EventReasonEnrollmentCredentialRevoked {
+					if event.Reason == api.EventReasonEnrollmentCredentialRevoked {
 						revocationEvents = append(revocationEvents, event)
 					}
 				}

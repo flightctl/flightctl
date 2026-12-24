@@ -6,10 +6,10 @@ import (
 	"math"
 	"testing"
 
-	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	deviceerrors "github.com/flightctl/flightctl/internal/agent/device/errors"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 )
@@ -24,7 +24,7 @@ func TestReadinessAssessment(t *testing.T) {
 		image: "image", bootStack: "boot-stack", security: "security", toolchain: "toolchain",
 		trust: "trust", recovery: "recovery", agent: "agent", runner: "runner", rollbackAgent: "rollback-agent",
 	}
-	updater := api.FirmwareSupportedUpdater{Name: "fixture", Version: "1", BuildDigest: "sha256:package", Protocol: 1, SchemaDigest: "sha256:schema"}
+	updater := domain.FirmwareSupportedUpdater{Name: "fixture", Version: "1", BuildDigest: "sha256:package", Protocol: 1, SchemaDigest: "sha256:schema"}
 	profile := qualificationProfile{
 		name: "fixture", revision: "1", compatible: "fixture,board", host: host,
 		identity: identity, updater: updater,
@@ -84,7 +84,7 @@ func TestReadinessAssessment(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, p := host, profile
-			e := qualificationEvidence{bootID: host.BootID, identity: identity, updaters: []api.FirmwareSupportedUpdater{updater}}
+			e := qualificationEvidence{bootID: host.BootID, identity: identity, updaters: []domain.FirmwareSupportedUpdater{updater}}
 			if tc.change != nil {
 				tc.change(&h, &p, &e)
 			}
@@ -109,13 +109,13 @@ func TestReadinessAssessment(t *testing.T) {
 				require.ErrorContains(t, hold, tc.reason)
 			} else {
 				require.ErrorContains(t, hold, "FirmwareLifecycleUnavailable")
-				target := &api.FirmwareSpec{Updater: api.FirmwareUpdaterSpec{Name: updater.Name, Version: updater.Version}}
+				target := &domain.FirmwareSpec{Updater: domain.FirmwareUpdaterSpec{Name: updater.Name, Version: updater.Version}}
 				require.ErrorContains(t, m.CheckAdmission(context.Background(), target), "FirmwareLifecycleUnavailable")
 				target.Updater.Version = "different"
 				require.ErrorContains(t, m.CheckAdmission(context.Background(), target), "UnqualifiedFirmwareTarget")
 			}
 			if tc.state == ReadinessSupported {
-				require.Equal(t, []api.FirmwareSupportedUpdater{updater}, got.Support.Updaters)
+				require.Equal(t, []domain.FirmwareSupportedUpdater{updater}, got.Support.Updaters)
 				for _, cached := range []bool{true, false} {
 					e.updaters[0].Cached = lo.ToPtr(cached)
 					report := m.Assess(context.Background())
@@ -136,17 +136,17 @@ func TestReadinessStatusWithoutDesiredFirmware(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		host    systeminfo.FirmwareHostInfo
-		support *api.FirmwareSupportStatus
+		support *domain.FirmwareSupportStatus
 	}{
 		{name: "When evidence is incomplete it should report a minimum unknown envelope", host: systeminfo.FirmwareHostInfo{BootID: "boot"}},
 		{name: "When the platform is ineligible it should report explicit false",
 			host:    systeminfo.FirmwareHostInfo{BootID: "boot", BoardCompatible: []string{"fixture,board"}, Carrier: "carrier", SKU: "sku", OSID: "os", OSVersion: "1", KernelRelease: "kernel", FirmwareBuild: "build"},
-			support: &api.FirmwareSupportStatus{ApiVersion: 1, Reason: lo.ToPtr("QualificationIncomplete"), Updaters: []api.FirmwareSupportedUpdater{}}},
+			support: &domain.FirmwareSupportStatus{ApiVersion: 1, Reason: lo.ToPtr("QualificationIncomplete"), Updaters: []domain.FirmwareSupportedUpdater{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) { return tc.host, nil }, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
 			m.arch = "arm64"
-			var status api.DeviceStatus
+			var status domain.DeviceStatus
 			require.NoError(t, m.Status(context.Background(), &status))
 			require.NotNil(t, status.Firmware)
 			require.Equal(t, "boot", status.Firmware.BootID)
@@ -164,13 +164,13 @@ func TestReadinessStatusPreservesFirmwareHistory(t *testing.T) {
 	m := NewReadinessManager(func(context.Context) (systeminfo.FirmwareHostInfo, error) {
 		return systeminfo.FirmwareHostInfo{BootID: bootID}, nil
 	}, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
-	prior := &api.FirmwareStatus{
-		BootID: "boot-1", Support: &api.FirmwareSupportStatus{Supported: true},
-		Attempt:    &api.FirmwareAttemptStatus{Id: "attempt"},
-		Components: []api.FirmwareComponentStatus{{Name: "system"}},
+	prior := &domain.FirmwareStatus{
+		BootID: "boot-1", Support: &domain.FirmwareSupportStatus{Supported: true},
+		Attempt:    &domain.FirmwareAttemptStatus{Id: "attempt"},
+		Components: []domain.FirmwareComponentStatus{{Name: "system"}},
 	}
 	m.arch = "arm64"
-	report := api.DeviceStatus{Firmware: prior}
+	report := domain.DeviceStatus{Firmware: prior}
 	require.NoError(t, m.Status(context.Background(), &report))
 	require.Nil(t, report.Firmware.Support)
 	require.Equal(t, "boot-2", report.Firmware.BootID)
@@ -195,7 +195,7 @@ func TestReadinessKnownNonOrinArchitecture(t *testing.T) {
 		return systeminfo.FirmwareHostInfo{BootID: "boot"}, nil
 	}, fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter()), t.TempDir())
 	m.arch = "amd64"
-	var status api.DeviceStatus
+	var status domain.DeviceStatus
 	require.NoError(t, m.Status(context.Background(), &status))
 	require.NotNil(t, status.Firmware)
 	require.NotNil(t, status.Firmware.Support)
