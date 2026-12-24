@@ -179,6 +179,11 @@ reviews:
           goroutines without shutdown signaling
         - API contracts: exported types/functions must remain backward-compatible;
           breaking changes need clear justification
+        - Device capabilities: check explicit optional `status.systemInfo`
+          capability fields such as `oneTimeWindowsEligible` or
+          `rebootDirectionSupported`; only a present `true` means supported.
+          Flag any parsing or comparison of `status.systemInfo.agentVersion`
+          to infer feature support
         - Error handling: never ignore error returns; wrap errors with
           fmt.Errorf("context: %w", err) for debuggability
         - Avoid package-level mutable state; prefer dependency injection
@@ -209,6 +214,9 @@ reviews:
         - Validate that enum values match Go type constants in types.go
         - New enums must include x-enum-varnames for each value (required by
           the TypeScript client generator used in flightctl-ui)
+        - Device capabilities: model support as optional `DeviceSystemInfo`
+          (`status.systemInfo`) fields, not as behavior inferred from
+          `agentVersion`
         - Security schemes defined on all non-public endpoints
 
     # ── API types (hand-maintained source of truth) ──────────────
