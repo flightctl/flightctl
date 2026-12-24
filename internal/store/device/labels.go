@@ -269,6 +269,14 @@ func updateDeviceLabels(tx *gorm.DB, orgID uuid.UUID, name string, resourceVersi
 		if err != nil {
 			return err
 		}
+		// The API resource does not carry internal service-owned fields. Keep
+		// the application summary stash from the stored blob so a label sync
+		// does not erase it.
+		var stored model.Device
+		if err := tx.Select("service_conditions").Where("org_id = ? AND name = ?", orgID, name).Take(&stored).Error; err != nil {
+			return store.ErrorFromGormError(err)
+		}
+		mergeInternalServiceConditions(device, serviceConditionsData(stored.ServiceConditions))
 		updates["service_conditions"] = device.ServiceConditions
 	}
 	write := tx.Model(&model.Device{Resource: model.Resource{OrgID: orgID, Name: name}}).

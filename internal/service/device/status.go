@@ -231,26 +231,5 @@ func unmanagedDeviceOutOfDateMessage(device *domain.Device) string {
 }
 
 func updateServerSideApplicationStatus(device *domain.Device) bool {
-	lastApplicationSummaryStatus := device.Status.ApplicationsSummary.Status
-	if device.IsDisconnected(domain.DeviceDisconnectedTimeout) {
-		device.Status.ApplicationsSummary.Status = domain.ApplicationsSummaryStatusUnknown
-		device.Status.ApplicationsSummary.Info = lo.ToPtr(fmt.Sprintf("Device is disconnected (last seen more than %s).", humanize.Time(time.Now().Add(-domain.DeviceDisconnectedTimeout))))
-		return device.Status.ApplicationsSummary.Status != lastApplicationSummaryStatus
-	}
-	if device.IsRebooting() && len(device.Status.Applications) > 0 {
-		device.Status.ApplicationsSummary.Status = domain.ApplicationsSummaryStatusDegraded
-		device.Status.ApplicationsSummary.Info = lo.ToPtr(common.DeviceStatusInfoRebooting)
-		return device.Status.ApplicationsSummary.Status != lastApplicationSummaryStatus
-	}
-	if len(device.Status.Applications) == 0 {
-		device.Status.ApplicationsSummary.Status = domain.ApplicationsSummaryStatusNoApplications
-		device.Status.ApplicationsSummary.Info = lo.ToPtr(common.ApplicationStatusInfoUndefined)
-		return device.Status.ApplicationsSummary.Status != lastApplicationSummaryStatus
-	}
-	if device.Status.ApplicationsSummary.Status == domain.ApplicationsSummaryStatusHealthy &&
-		device.Status.ApplicationsSummary.Info == nil {
-		device.Status.ApplicationsSummary.Info = lo.ToPtr(common.ApplicationStatusInfoHealthy)
-	}
-
-	return device.Status.ApplicationsSummary.Status != lastApplicationSummaryStatus
+	return common.UpdateServerSideApplicationStatus(device)
 }

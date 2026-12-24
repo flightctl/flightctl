@@ -49,14 +49,15 @@ func IsFirmwareHold(status domain.Status) bool {
 // current mutation attempt, and refreshes its service-side status. It returns
 // the service conditions before and after the change, or
 // store.ErrMutateSkipWrite when the condition is already recorded.
-func (h *DeviceServiceHandler) holdForFirmware(ctx context.Context, orgId uuid.UUID, device *domain.Device) ([]domain.Condition, []domain.Condition, error) {
+func (h *DeviceServiceHandler) holdForFirmware(ctx context.Context, orgId uuid.UUID, mutation *devicestore.DeviceMutation) ([]domain.Condition, []domain.Condition, error) {
+	device := mutation.Device
 	existing := serviceConditionsFromDevice(device)
 	merged, changed := common.MergeStatusConditions(existing, []domain.Condition{firmwareHoldCondition()})
 	if !changed {
 		return nil, nil, store.ErrMutateSkipWrite
 	}
 	replaceServiceConditionsOnDevice(device, merged)
-	_ = common.UpdateServiceSideStatus(ctx, orgId, device, h.fleetStore, h.log)
+	_ = updateServiceSideStatusWithStash(ctx, orgId, device, mutation, h.fleetStore, h.log)
 	return existing, merged, nil
 }
 
@@ -79,7 +80,7 @@ func (h *DeviceServiceHandler) HoldDeviceForFirmware(ctx context.Context, orgId 
 		}
 		held = true
 		var err error
-		oldConditions, newConditions, err = h.holdForFirmware(ctx, orgId, m.Device)
+		oldConditions, newConditions, err = h.holdForFirmware(ctx, orgId, m)
 		return err
 	}, devicestore.WithTimestamp())
 	if err != nil {

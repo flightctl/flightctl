@@ -43,6 +43,7 @@ func (s *RestoreStore) PrepareDevicesAfterRestore(ctx context.Context) (int64, e
 				ELSE 
 					jsonb_build_object('summary', jsonb_build_object('status', $2::text, 'info', $3::text)) || jsonb_build_object('updated', jsonb_build_object('status', $6::text))
 			END,
+			service_conditions = COALESCE(service_conditions, '{}'::jsonb) - 'applicationSummary' - 'applicationSummaryVersion',
 			resource_version = COALESCE(resource_version, 0) + 1
 		WHERE deleted_at IS NULL 
 			AND COALESCE(status->'lifecycle'->>'status', '') NOT IN ($4, $5)

@@ -106,7 +106,7 @@ func (h *DeviceServiceHandler) renderDeviceConfigResources(ctx context.Context, 
 }
 
 func (h *DeviceServiceHandler) holdRenderedFirmware(ctx context.Context, orgID uuid.UUID, mutation *devicestore.DeviceMutation) (string, error) {
-	_, _, holdErr := h.holdForFirmware(ctx, orgID, mutation.Device)
+	_, _, holdErr := h.holdForFirmware(ctx, orgID, mutation)
 	if holdErr != nil && !errors.Is(holdErr, store.ErrMutateSkipWrite) {
 		return "", holdErr
 	}
