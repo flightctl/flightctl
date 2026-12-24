@@ -9,6 +9,7 @@ import (
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/consts"
+	domain "github.com/flightctl/flightctl/internal/domain"
 	checkpointservice "github.com/flightctl/flightctl/internal/service/checkpoint"
 	eventservice "github.com/flightctl/flightctl/internal/service/event"
 	organizationservice "github.com/flightctl/flightctl/internal/service/organization"
@@ -202,18 +203,18 @@ var _ = Describe("Queue Maintenance Integration Tests", func() {
 		It("should execute queue maintenance without errors", func() {
 			// Setup expectations for basic execution - recovery may or may not happen depending on Redis state
 			mockOrganizationSvc.EXPECT().ListAllOrganizations(gomock.Any(), gomock.Any()).Return(
-				&api.OrganizationList{Items: []api.Organization{}}, api.Status{Code: 200}).AnyTimes()
+				&api.OrganizationList{Items: []api.Organization{}}, domain.Status{Code: 200}).AnyTimes()
 
 			// The queue maintenance will try to get checkpoint during recovery process
 			mockCheckpointSvc.EXPECT().GetCheckpoint(gomock.Any(), "task_queue", "global_checkpoint").Return(
-				nil, api.Status{Code: 404, Message: "checkpoint not found"}).AnyTimes()
+				nil, domain.Status{Code: 404, Message: "checkpoint not found"}).AnyTimes()
 
 			// Mock CreateEvent calls for any internal task events that might be emitted
 			mockEventSvc.EXPECT().CreateEvent(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 			// Mock SetCheckpoint calls for checkpoint synchronization
 			mockCheckpointSvc.EXPECT().SetCheckpoint(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
-				api.Status{Code: 200}).AnyTimes()
+				domain.Status{Code: 200}).AnyTimes()
 
 			err := queueMaintenanceTask.Execute(ctx)
 			Expect(err).ToNot(HaveOccurred())
@@ -222,18 +223,18 @@ var _ = Describe("Queue Maintenance Integration Tests", func() {
 		It("should handle empty system gracefully", func() {
 			// Setup expectations for empty organization list - recovery may or may not happen
 			mockOrganizationSvc.EXPECT().ListAllOrganizations(gomock.Any(), gomock.Any()).Return(
-				&api.OrganizationList{Items: []api.Organization{}}, api.Status{Code: 200}).AnyTimes()
+				&api.OrganizationList{Items: []api.Organization{}}, domain.Status{Code: 200}).AnyTimes()
 
 			// The queue maintenance will try to get checkpoint during recovery process
 			mockCheckpointSvc.EXPECT().GetCheckpoint(gomock.Any(), "task_queue", "global_checkpoint").Return(
-				nil, api.Status{Code: 404, Message: "checkpoint not found"}).AnyTimes()
+				nil, domain.Status{Code: 404, Message: "checkpoint not found"}).AnyTimes()
 
 			// Mock CreateEvent calls for any internal task events that might be emitted
 			mockEventSvc.EXPECT().CreateEvent(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 			// Mock SetCheckpoint calls for checkpoint synchronization
 			mockCheckpointSvc.EXPECT().SetCheckpoint(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
-				api.Status{Code: 200}).AnyTimes()
+				domain.Status{Code: 200}).AnyTimes()
 
 			err := queueMaintenanceTask.Execute(ctx)
 			Expect(err).ToNot(HaveOccurred())
@@ -247,7 +248,7 @@ var _ = Describe("Queue Maintenance Integration Tests", func() {
 				orgs := createTestOrganizations([]uuid.UUID{testOrg1ID, testOrg2ID})
 
 				// Setup mock expectations
-				mockOrganizationSvc.EXPECT().ListAllOrganizations(gomock.Any(), gomock.Any()).Return(orgs, api.Status{Code: 200})
+				mockOrganizationSvc.EXPECT().ListAllOrganizations(gomock.Any(), gomock.Any()).Return(orgs, domain.Status{Code: 200})
 
 				// Setup database checkpoint to trigger republishing
 				baseTime := time.Now().Add(-1 * time.Hour)
@@ -255,19 +256,19 @@ var _ = Describe("Queue Maintenance Integration Tests", func() {
 				checkpoints["task_queue-global_checkpoint"] = []byte(checkpointTime)
 
 				mockCheckpointSvc.EXPECT().GetCheckpoint(gomock.Any(), "task_queue", "global_checkpoint").Return(
-					[]byte(checkpointTime), api.Status{Code: 200})
+					[]byte(checkpointTime), domain.Status{Code: 200})
 
 				// Setup expectations for ListEvents calls
 				mockEventSvc.EXPECT().ListEvents(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(
-					func(ctx context.Context, orgId uuid.UUID, params api.ListEventsParams) (*api.EventList, api.Status) {
+					func(ctx context.Context, orgId uuid.UUID, params domain.ListEventsParams) (*domain.EventList, domain.Status) {
 						// Use the orgId parameter directly
 						if orgId == testOrg1ID {
-							return createEventsForOrg(testOrg1Events, params.FieldSelector), api.Status{Code: 200}
+							return createEventsForOrg(testOrg1Events, params.FieldSelector), domain.Status{Code: 200}
 						} else if orgId == testOrg2ID {
-							return createEventsForOrg(testOrg2Events, params.FieldSelector), api.Status{Code: 200}
+							return createEventsForOrg(testOrg2Events, params.FieldSelector), domain.Status{Code: 200}
 						}
 
-						return &api.EventList{Items: []api.Event{}}, api.Status{Code: 200}
+						return &api.EventList{Items: []api.Event{}}, domain.Status{Code: 200}
 					}).AnyTimes() // Allow multiple calls for debugging
 
 				// Mock CreateEvent calls for any internal task events that might be emitted
@@ -275,7 +276,7 @@ var _ = Describe("Queue Maintenance Integration Tests", func() {
 
 				// Mock SetCheckpoint calls for checkpoint synchronization
 				mockCheckpointSvc.EXPECT().SetCheckpoint(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
-					api.Status{Code: 200}).AnyTimes()
+					domain.Status{Code: 200}).AnyTimes()
 
 				// Execute queue maintenance to trigger republishing
 				err := queueMaintenanceTask.Execute(ctx)
@@ -325,22 +326,22 @@ var _ = Describe("Queue Maintenance Integration Tests", func() {
 				emptyOrgID := uuid.New()
 				orgs := createTestOrganizations([]uuid.UUID{emptyOrgID})
 
-				mockOrganizationSvc.EXPECT().ListAllOrganizations(gomock.Any(), gomock.Any()).Return(orgs, api.Status{Code: 200}).AnyTimes()
+				mockOrganizationSvc.EXPECT().ListAllOrganizations(gomock.Any(), gomock.Any()).Return(orgs, domain.Status{Code: 200}).AnyTimes()
 
 				// Mock ListEvents for the organization (returns empty list)
 				mockEventSvc.EXPECT().ListEvents(gomock.Any(), gomock.Any(), gomock.Any()).Return(
-					&api.EventList{Items: []api.Event{}}, api.Status{Code: 200}).AnyTimes()
+					&api.EventList{Items: []api.Event{}}, domain.Status{Code: 200}).AnyTimes()
 
 				// The queue maintenance will try to get checkpoint during recovery process
 				mockCheckpointSvc.EXPECT().GetCheckpoint(gomock.Any(), "task_queue", "global_checkpoint").Return(
-					nil, api.Status{Code: 404, Message: "checkpoint not found"}).AnyTimes()
+					nil, domain.Status{Code: 404, Message: "checkpoint not found"}).AnyTimes()
 
 				// Mock CreateEvent calls for any internal task events that might be emitted
 				mockEventSvc.EXPECT().CreateEvent(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 				// Mock SetCheckpoint calls for checkpoint synchronization
 				mockCheckpointSvc.EXPECT().SetCheckpoint(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
-					api.Status{Code: 200}).AnyTimes()
+					domain.Status{Code: 200}).AnyTimes()
 
 				err := queueMaintenanceTask.Execute(ctx)
 				Expect(err).ToNot(HaveOccurred())
@@ -352,24 +353,24 @@ var _ = Describe("Queue Maintenance Integration Tests", func() {
 		It("should recover when Redis checkpoint is missing but database checkpoint exists", func() {
 			// Setup organizations
 			orgs := createTestOrganizations([]uuid.UUID{testOrg1ID})
-			mockOrganizationSvc.EXPECT().ListAllOrganizations(gomock.Any(), gomock.Any()).Return(orgs, api.Status{Code: 200})
+			mockOrganizationSvc.EXPECT().ListAllOrganizations(gomock.Any(), gomock.Any()).Return(orgs, domain.Status{Code: 200})
 
 			// Set only database checkpoint (simulate Redis failure)
 			checkpointTime := time.Now().Add(-30 * time.Minute)
 			mockCheckpointSvc.EXPECT().GetCheckpoint(gomock.Any(), "task_queue", "global_checkpoint").Return(
-				[]byte(checkpointTime.Format(time.RFC3339Nano)), api.Status{Code: 200})
+				[]byte(checkpointTime.Format(time.RFC3339Nano)), domain.Status{Code: 200})
 
 			// Setup ListEvents expectation for recovery
 			mockEventSvc.EXPECT().ListEvents(gomock.Any(), gomock.Any(), gomock.Any()).Return(
 				&api.EventList{Items: []api.Event{createTestEvent("recent-event", time.Now().Add(-15*time.Minute))}},
-				api.Status{Code: 200})
+				domain.Status{Code: 200})
 
 			// Mock CreateEvent calls for any internal task events that might be emitted
 			mockEventSvc.EXPECT().CreateEvent(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 			// Mock SetCheckpoint calls for checkpoint synchronization
 			mockCheckpointSvc.EXPECT().SetCheckpoint(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
-				api.Status{Code: 200}).AnyTimes()
+				domain.Status{Code: 200}).AnyTimes()
 
 			err := queueMaintenanceTask.Execute(ctx)
 			Expect(err).ToNot(HaveOccurred())
@@ -381,18 +382,18 @@ var _ = Describe("Queue Maintenance Integration Tests", func() {
 		It("should handle fresh system with no checkpoints", func() {
 			// Setup empty organizations - recovery may or may not happen
 			mockOrganizationSvc.EXPECT().ListAllOrganizations(gomock.Any(), gomock.Any()).Return(
-				&api.OrganizationList{Items: []api.Organization{}}, api.Status{Code: 200}).AnyTimes()
+				&api.OrganizationList{Items: []api.Organization{}}, domain.Status{Code: 200}).AnyTimes()
 
 			// The queue maintenance will try to get checkpoint during recovery process
 			mockCheckpointSvc.EXPECT().GetCheckpoint(gomock.Any(), "task_queue", "global_checkpoint").Return(
-				nil, api.Status{Code: 404, Message: "checkpoint not found"}).AnyTimes()
+				nil, domain.Status{Code: 404, Message: "checkpoint not found"}).AnyTimes()
 
 			// Mock CreateEvent calls for any internal task events that might be emitted
 			mockEventSvc.EXPECT().CreateEvent(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 			// Mock SetCheckpoint calls for checkpoint synchronization
 			mockCheckpointSvc.EXPECT().SetCheckpoint(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
-				api.Status{Code: 200}).AnyTimes()
+				domain.Status{Code: 200}).AnyTimes()
 
 			err := queueMaintenanceTask.Execute(ctx)
 			Expect(err).ToNot(HaveOccurred())
@@ -403,19 +404,19 @@ var _ = Describe("Queue Maintenance Integration Tests", func() {
 		It("should handle service errors gracefully", func() {
 			// Setup service to return an error - may or may not be called depending on Redis state
 			mockOrganizationSvc.EXPECT().ListAllOrganizations(gomock.Any(), gomock.Any()).Return(
-				nil, api.Status{Code: 500, Message: "internal server error"}).AnyTimes()
+				nil, domain.Status{Code: 500, Message: "internal server error"}).AnyTimes()
 
 			// Even when ListOrganizations fails, other queue maintenance operations may still run
 			// The queue maintenance will try to get checkpoint during recovery process
 			mockCheckpointSvc.EXPECT().GetCheckpoint(gomock.Any(), "task_queue", "global_checkpoint").Return(
-				nil, api.Status{Code: 404, Message: "checkpoint not found"}).AnyTimes()
+				nil, domain.Status{Code: 404, Message: "checkpoint not found"}).AnyTimes()
 
 			// Mock CreateEvent calls for any internal task events that might be emitted
 			mockEventSvc.EXPECT().CreateEvent(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 			// Mock SetCheckpoint calls for checkpoint synchronization
 			mockCheckpointSvc.EXPECT().SetCheckpoint(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
-				api.Status{Code: 200}).AnyTimes()
+				domain.Status{Code: 200}).AnyTimes()
 
 			err := queueMaintenanceTask.Execute(ctx)
 			// Should handle the error gracefully - may or may not fail depending on when the error occurs
@@ -433,18 +434,18 @@ var _ = Describe("Queue Maintenance Integration Tests", func() {
 			}
 			orgs := &api.OrganizationList{Items: []api.Organization{invalidOrg}}
 
-			mockOrganizationSvc.EXPECT().ListAllOrganizations(gomock.Any(), gomock.Any()).Return(orgs, api.Status{Code: 200}).AnyTimes()
+			mockOrganizationSvc.EXPECT().ListAllOrganizations(gomock.Any(), gomock.Any()).Return(orgs, domain.Status{Code: 200}).AnyTimes()
 
 			// The queue maintenance will try to get checkpoint during recovery process
 			mockCheckpointSvc.EXPECT().GetCheckpoint(gomock.Any(), "task_queue", "global_checkpoint").Return(
-				nil, api.Status{Code: 404, Message: "checkpoint not found"}).AnyTimes()
+				nil, domain.Status{Code: 404, Message: "checkpoint not found"}).AnyTimes()
 
 			// Mock CreateEvent calls for any internal task events that might be emitted
 			mockEventSvc.EXPECT().CreateEvent(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 			// Mock SetCheckpoint calls for checkpoint synchronization
 			mockCheckpointSvc.EXPECT().SetCheckpoint(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
-				api.Status{Code: 200}).AnyTimes()
+				domain.Status{Code: 200}).AnyTimes()
 
 			err := queueMaintenanceTask.Execute(ctx)
 			Expect(err).ToNot(HaveOccurred()) // Should continue gracefully
@@ -455,18 +456,18 @@ var _ = Describe("Queue Maintenance Integration Tests", func() {
 		It("should handle message timeouts and retries", func() {
 			// Setup basic organizations for queue operations - recovery may or may not happen
 			mockOrganizationSvc.EXPECT().ListAllOrganizations(gomock.Any(), gomock.Any()).Return(
-				&api.OrganizationList{Items: []api.Organization{}}, api.Status{Code: 200}).AnyTimes()
+				&api.OrganizationList{Items: []api.Organization{}}, domain.Status{Code: 200}).AnyTimes()
 
 			// The queue maintenance will try to get checkpoint during recovery process
 			mockCheckpointSvc.EXPECT().GetCheckpoint(gomock.Any(), "task_queue", "global_checkpoint").Return(
-				nil, api.Status{Code: 404, Message: "checkpoint not found"}).AnyTimes()
+				nil, domain.Status{Code: 404, Message: "checkpoint not found"}).AnyTimes()
 
 			// Mock CreateEvent calls for any internal task events that might be emitted
 			mockEventSvc.EXPECT().CreateEvent(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 			// Mock SetCheckpoint calls for checkpoint synchronization
 			mockCheckpointSvc.EXPECT().SetCheckpoint(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
-				api.Status{Code: 200}).AnyTimes()
+				domain.Status{Code: 200}).AnyTimes()
 
 			// Simulate queue operations (processTimedOutMessages, retryFailedMessages, etc.)
 			// Note: The actual timeout/retry testing would require more complex setup
@@ -479,18 +480,18 @@ var _ = Describe("Queue Maintenance Integration Tests", func() {
 		It("should advance checkpoint after processing", func() {
 			// Setup basic organizations - recovery may or may not happen
 			mockOrganizationSvc.EXPECT().ListAllOrganizations(gomock.Any(), gomock.Any()).Return(
-				&api.OrganizationList{Items: []api.Organization{}}, api.Status{Code: 200}).AnyTimes()
+				&api.OrganizationList{Items: []api.Organization{}}, domain.Status{Code: 200}).AnyTimes()
 
 			// The queue maintenance will try to get checkpoint during recovery process
 			mockCheckpointSvc.EXPECT().GetCheckpoint(gomock.Any(), "task_queue", "global_checkpoint").Return(
-				nil, api.Status{Code: 404, Message: "checkpoint not found"}).AnyTimes()
+				nil, domain.Status{Code: 404, Message: "checkpoint not found"}).AnyTimes()
 
 			// Mock CreateEvent calls for any internal task events that might be emitted
 			mockEventSvc.EXPECT().CreateEvent(gomock.Any(), gomock.Any(), gomock.Any()).AnyTimes()
 
 			// Mock SetCheckpoint calls for checkpoint synchronization
 			mockCheckpointSvc.EXPECT().SetCheckpoint(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(
-				api.Status{Code: 200}).AnyTimes()
+				domain.Status{Code: 200}).AnyTimes()
 
 			// Test checkpoint advancement (requires Redis operations)
 			err := queueMaintenanceTask.Execute(ctx)

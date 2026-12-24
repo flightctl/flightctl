@@ -5,15 +5,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"time"
 
-	agentapi "github.com/flightctl/flightctl/api/agent/v1beta1"
 	agentclient "github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	receiver "github.com/flightctl/flightctl/internal/agent/device/firmwarepolicy"
 	generatedclient "github.com/flightctl/flightctl/internal/api/client/agent"
 	convert "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
-	agentserver "github.com/flightctl/flightctl/internal/api/server/agent"
 	"github.com/flightctl/flightctl/internal/api_server/middleware"
 	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
@@ -31,7 +30,6 @@ import (
 	"github.com/flightctl/flightctl/test/util/firmwarecatalog"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	oapimiddleware "github.com/oapi-codegen/nethttp-middleware"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -203,8 +201,6 @@ var _ = Describe("Private updater policy delivery", func() {
 		_, err := catalog.Activate(suite.Ctx, input)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(suite.DB.WithContext(suite.Ctx).Table("devices").Where("org_id = ? AND name = ?", suite.OrgID, name).Update("spec", `{"firmware":"invalid"}`).Error).To(Succeed())
-		swagger, err := agentapi.GetSpec()
-		Expect(err).NotTo(HaveOccurred())
 		transport := agenttransport.NewAgentTransportHandler(device, nil, nil, convert.NewConverter(), nil, suite.Log)
 		identity := middleware.NewAgentIdentity(name, suite.OrgID.String(), name, time.Now().Add(time.Hour))
 		router := chi.NewRouter()
@@ -214,13 +210,12 @@ var _ = Describe("Private updater policy delivery", func() {
 				next.ServeHTTP(w, r.WithContext(ctx))
 			})
 		})
-		router.Route("/api/v1", func(r chi.Router) {
-			r.Use(oapimiddleware.OapiRequestValidatorWithOptions(swagger, &oapimiddleware.Options{SilenceServersWarning: true}))
-			agentserver.HandlerWithOptions(transport, agentserver.ChiServerOptions{BaseRouter: r})
+		router.Route("/internal", func(r chi.Router) {
+			mountPrivateFirmwarePolicyRoutes(r, transport)
 		})
 		server := httptest.NewServer(router)
 		defer server.Close()
-		generated, err := generatedclient.NewClientWithResponses(server.URL + "/api/v1")
+		generated, err := generatedclient.NewClientWithResponses(server.URL + "/internal")
 		Expect(err).NotTo(HaveOccurred())
 		client := agentclient.NewManagement(generated, nil)
 		first, status, err := client.GetFirmwarePolicy(suite.Ctx, name, firmwarepolicy.Receipt{})
@@ -259,12 +254,12 @@ var _ = Describe("Private updater policy delivery", func() {
 				next.ServeHTTP(w, r.WithContext(ctx))
 			})
 		})
-		router.Route("/api/v1", func(r chi.Router) {
-			agentserver.HandlerWithOptions(transport, agentserver.ChiServerOptions{BaseRouter: r})
+		router.Route("/internal", func(r chi.Router) {
+			mountPrivateFirmwarePolicyRoutes(r, transport)
 		})
 		server := httptest.NewServer(router)
 		defer server.Close()
-		generated, err := generatedclient.NewClientWithResponses(server.URL + "/api/v1")
+		generated, err := generatedclient.NewClientWithResponses(server.URL + "/internal")
 		Expect(err).NotTo(HaveOccurred())
 		client := agentclient.NewManagement(generated, nil)
 		dir := GinkgoT().TempDir()
@@ -356,3 +351,21 @@ var _ = Describe("Private updater policy delivery", func() {
 		Expect(next.Revision).To(Equal(int64(2)))
 	})
 })
+
+func mountPrivateFirmwarePolicyRoutes(r chi.Router, transport *agenttransport.AgentTransportHandler) {
+	r.Get("/devices/{name}/firmwarepolicy", func(w http.ResponseWriter, r *http.Request) {
+		params := firmwarepolicy.PollParams{}
+		if raw := r.URL.Query().Get("knownRevision"); raw != "" {
+			revision, err := strconv.ParseInt(raw, 10, 64)
+			Expect(err).NotTo(HaveOccurred())
+			params.KnownRevision = &revision
+		}
+		if raw := r.URL.Query().Get("knownDigest"); raw != "" {
+			params.KnownDigest = &raw
+		}
+		transport.GetFirmwarePolicy(w, r, chi.URLParam(r, "name"), params)
+	})
+	r.Put("/devices/{name}/firmwarepolicy", func(w http.ResponseWriter, r *http.Request) {
+		transport.AcknowledgeFirmwarePolicy(w, r, chi.URLParam(r, "name"))
+	})
+}
