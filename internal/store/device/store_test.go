@@ -197,3 +197,24 @@ func TestMergeInternalServiceConditions(t *testing.T) {
 	require.Equal(t, summary, device.ServiceConditions.Data.ApplicationSummary)
 	require.Equal(t, &version, device.ServiceConditions.Data.ApplicationSummaryVersion)
 }
+
+func TestDeviceMutationApplicationSummaryStash(t *testing.T) {
+	summary := &domain.DeviceApplicationsSummaryStatus{Status: domain.ApplicationsSummaryStatusHealthy}
+	version := int64(7)
+
+	mutation := &DeviceMutation{ServiceConditions: &model.ServiceConditions{
+		ApplicationSummary:        summary,
+		ApplicationSummaryVersion: &version,
+	}}
+	stash := mutation.ApplicationSummaryStash()
+	require.Equal(t, summary, stash.Summary)
+	require.Equal(t, &version, stash.Version)
+
+	mutation.ClearApplicationSummaryStash()
+	require.Nil(t, mutation.ServiceConditions.ApplicationSummary)
+	require.Nil(t, mutation.ServiceConditions.ApplicationSummaryVersion)
+
+	mutation.SetApplicationSummaryStash(&domain.ApplicationSummaryStash{Summary: summary, Version: &version})
+	require.Equal(t, summary, mutation.ServiceConditions.ApplicationSummary)
+	require.Equal(t, &version, mutation.ServiceConditions.ApplicationSummaryVersion)
+}

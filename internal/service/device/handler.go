@@ -1082,6 +1082,10 @@ func (h *DeviceServiceHandler) PatchDeviceStatus(ctx context.Context, orgId uuid
 			}
 			hookAdapterApplied = adapterApplied
 			m.Device.Status = patched.Status
+			if refreshLastSeen {
+				// A full agent status report supersedes the service-owned stash.
+				m.ClearApplicationSummaryStash()
+			}
 			_ = common.UpdateServiceSideStatus(txCtx, orgId, m.Device, h.fleetStore, h.log)
 			return nil
 		}, devicestore.WithTimestamp())

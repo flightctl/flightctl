@@ -250,6 +250,16 @@ func (m *DeviceMutation) SetApplicationSummaryStash(stash *domain.ApplicationSum
 	m.ServiceConditions.ApplicationSummaryVersion = stash.Version
 }
 
+// ClearApplicationSummaryStash drops the service-owned application summary
+// stash from the mutation.
+func (m *DeviceMutation) ClearApplicationSummaryStash() {
+	if m.ServiceConditions == nil {
+		return
+	}
+	m.ServiceConditions.ApplicationSummary = nil
+	m.ServiceConditions.ApplicationSummaryVersion = nil
+}
+
 func (m *DeviceMutation) Clone() (store.ResourceMutation[domain.Device], error) {
 	out := &DeviceMutation{PreserveGeneration: m.PreserveGeneration, StoredRendered: m.StoredRendered, ServiceConditions: m.ServiceConditions}
 	if m.RepositoryRefs != nil {
@@ -2355,6 +2365,7 @@ func (s *DeviceStore) processAwaitingReconnectAnnotation(ctx context.Context, or
 				),
 				'{config,renderedVersion}', to_jsonb(?::text), true
 			),
+			service_conditions = COALESCE(service_conditions, '{}'::jsonb) - 'applicationSummary' - 'applicationSummaryVersion',
 			resource_version = COALESCE(resource_version, 0) + 1
 		WHERE org_id = ? AND name = ? AND deleted_at IS NULL
 	`, capabilityBlockedSQL)

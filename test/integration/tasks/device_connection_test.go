@@ -7,7 +7,6 @@ import (
 
 	api "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/config"
-	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/kvstore"
 	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/service/events"
@@ -184,14 +183,7 @@ var _ = Describe("DeviceConnection", func() {
 			}
 			device.Status.Applications = []api.DeviceApplicationStatus{{Name: "app1", Status: api.ApplicationStatusRunning}}
 			device.Status.AgentStatusVersion = lo.ToPtr(int64(7))
-			_, _, err = deviceStore.UpdateStatus(ctx, orgId, device, nil,
-				devicestore.WithApplicationSummaryStashValue(&domain.ApplicationSummaryStash{
-					Summary: &api.DeviceApplicationsSummaryStatus{
-						Status: api.ApplicationsSummaryStatusHealthy,
-						Info:   lo.ToPtr("Device's application workloads are healthy."),
-					},
-					Version: lo.ToPtr(int64(7)),
-				}))
+			_, _, err = deviceStore.UpdateStatus(ctx, orgId, device, nil)
 			Expect(err).ToNot(HaveOccurred())
 
 			Expect(setDeviceLastSeen(deviceName, time.Now().Add(-10*time.Minute))).To(Succeed())
