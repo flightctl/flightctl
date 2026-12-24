@@ -165,9 +165,12 @@ func TestPackageModeInstall(t *testing.T) {
 	c := startContainer(t, "verify-rpm-pkg-mode", dir)
 
 	c.mustExec("dnf", "install", "-y", "--setopt=install_weak_deps=False", "flightctl-agent")
+	c.mustExec("dnf", "install", "-y", "-q", "systemd")
 
 	c.assertInstalled("flightctl-agent")
 	c.assertInstalled("flightctl-selinux")
+	c.assertInstalled("podman")
+	c.assertInstalled("skopeo")
 	c.assertNotInstalled("flightctl-greenboot")
 	c.assertNotInstalled("greenboot")
 	c.assertFileExists("/usr/bin/flightctl-agent")
