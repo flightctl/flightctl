@@ -1,17 +1,20 @@
 package service_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"time"
 
-	agentclient "github.com/flightctl/flightctl/internal/agent/client"
 	"github.com/flightctl/flightctl/internal/agent/device/fileio"
 	receiver "github.com/flightctl/flightctl/internal/agent/device/firmwarepolicy"
-	generatedclient "github.com/flightctl/flightctl/internal/api/client/agent"
+	agentclient "github.com/flightctl/flightctl/internal/api/client/agent"
 	convert "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	"github.com/flightctl/flightctl/internal/api_server/middleware"
 	"github.com/flightctl/flightctl/internal/consts"
@@ -215,9 +218,7 @@ var _ = Describe("Private updater policy delivery", func() {
 		})
 		server := httptest.NewServer(router)
 		defer server.Close()
-		generated, err := generatedclient.NewClientWithResponses(server.URL + "/internal")
-		Expect(err).NotTo(HaveOccurred())
-		client := agentclient.NewManagement(generated, nil)
+		client := &privatePolicyClient{baseURL: server.URL + "/internal", client: server.Client()}
 		first, status, err := client.GetFirmwarePolicy(suite.Ctx, name, firmwarepolicy.Receipt{})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(status).To(Equal(200))
@@ -259,9 +260,7 @@ var _ = Describe("Private updater policy delivery", func() {
 		})
 		server := httptest.NewServer(router)
 		defer server.Close()
-		generated, err := generatedclient.NewClientWithResponses(server.URL + "/internal")
-		Expect(err).NotTo(HaveOccurred())
-		client := agentclient.NewManagement(generated, nil)
+		client := &privatePolicyClient{baseURL: server.URL + "/internal", client: server.Client()}
 		dir := GinkgoT().TempDir()
 		rw := fileio.NewReadWriter(fileio.NewReader(), fileio.NewWriter())
 		control := filepath.Join(dir, "current.json")
@@ -368,4 +367,66 @@ func mountPrivateFirmwarePolicyRoutes(r chi.Router, transport *agenttransport.Ag
 	r.Put("/devices/{name}/firmwarepolicy", func(w http.ResponseWriter, r *http.Request) {
 		transport.AcknowledgeFirmwarePolicy(w, r, chi.URLParam(r, "name"))
 	})
+}
+
+// privatePolicyClient is a test-local implementation of the dormant policy
+// runtime's client contract. The 1.5 public agent client intentionally has no
+// firmware methods; this exercises the retained private server behavior.
+type privatePolicyClient struct {
+	baseURL string
+	client  *http.Client
+}
+
+func (c *privatePolicyClient) GetFirmwarePolicy(ctx context.Context, name string, known firmwarepolicy.Receipt, _ ...agentclient.RequestEditorFn) (*firmwarepolicy.View, int, error) {
+	if known.Revision != 0 || known.Digest != "" {
+		if err := known.Validate(); err != nil {
+			return nil, 0, err
+		}
+	}
+	requestURL := c.baseURL + "/devices/" + url.PathEscape(name) + "/firmwarepolicy"
+	if known.Revision != 0 || known.Digest != "" {
+		requestURL += "?knownRevision=" + strconv.FormatInt(known.Revision, 10) + "&knownDigest=" + url.QueryEscape(known.Digest)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, resp.StatusCode, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, firmwarepolicy.MaxWireBytes+1))
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	view, err := firmwarepolicy.ParseView(data)
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	return &view, resp.StatusCode, nil
+}
+
+func (c *privatePolicyClient) AcknowledgeFirmwarePolicy(ctx context.Context, name string, receipt firmwarepolicy.Receipt, _ ...agentclient.RequestEditorFn) (int, error) {
+	if err := receipt.Validate(); err != nil {
+		return 0, err
+	}
+	data, err := json.Marshal(receipt)
+	if err != nil {
+		return 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, c.baseURL+"/devices/"+url.PathEscape(name)+"/firmwarepolicy", bytes.NewReader(data))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode, nil
 }

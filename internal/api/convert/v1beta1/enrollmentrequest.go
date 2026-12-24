@@ -54,7 +54,7 @@ func (c *enrollmentRequestConverter) FromDomain(er *domain.EnrollmentRequest) *a
 		ApiVersion: er.ApiVersion,
 		Kind:       er.Kind,
 		Metadata:   er.Metadata,
-		Status:     er.Status,
+		Status:     enrollmentRequestStatusFromDomain(er.Status),
 	}
 	out.Spec.Csr = er.Spec.Csr
 	out.Spec.DeviceStatus = deviceStatusFromDomain(er.Spec.DeviceStatus)
@@ -63,6 +63,15 @@ func (c *enrollmentRequestConverter) FromDomain(er *domain.EnrollmentRequest) *a
 	out.Spec.OsMode = er.Spec.OsMode
 	out.Spec.PreEnrollment = er.Spec.PreEnrollment
 	return out
+}
+
+func enrollmentRequestStatusFromDomain(in *domain.EnrollmentRequestStatus) *apiv1beta1.EnrollmentRequestStatus {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	out.Conditions = conditionsFromDomain(in.Conditions)
+	return &out
 }
 
 func (c *enrollmentRequestConverter) ListFromDomain(l *domain.EnrollmentRequestList) *apiv1beta1.EnrollmentRequestList {

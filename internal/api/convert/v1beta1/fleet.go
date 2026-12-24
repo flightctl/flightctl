@@ -64,7 +64,7 @@ func (c *fleetConverter) FromDomainE(f *domain.Fleet) (*apiv1beta1.Fleet, error)
 		ApiVersion: f.ApiVersion,
 		Kind:       f.Kind,
 		Metadata:   f.Metadata,
-		Status:     f.Status,
+		Status:     fleetStatusFromDomain(f.Status),
 	}
 	out.Spec.RolloutPolicy = f.Spec.RolloutPolicy
 	out.Spec.Selector = f.Spec.Selector
@@ -75,6 +75,15 @@ func (c *fleetConverter) FromDomainE(f *domain.Fleet) (*apiv1beta1.Fleet, error)
 	}
 	out.Spec.Template.Spec = spec
 	return out, nil
+}
+
+func fleetStatusFromDomain(in *domain.FleetStatus) *apiv1beta1.FleetStatus {
+	if in == nil {
+		return nil
+	}
+	out := *in
+	out.Conditions = conditionsFromDomain(in.Conditions)
+	return &out
 }
 
 func (c *fleetConverter) ListFromDomain(l *domain.FleetList) *apiv1beta1.FleetList {

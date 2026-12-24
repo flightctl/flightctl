@@ -28,13 +28,14 @@ func (c *commonConverter) PatchRequestToDomain(p apiv1beta1.PatchRequest) domain
 }
 
 func (c *commonConverter) StatusFromDomain(s domain.Status) apiv1beta1.Status {
+	reason, message := sanitizeStatusText(s.Code, s.Reason, s.Message)
 	return apiv1beta1.Status{
 		ApiVersion: apiversioning.QualifiedV1Beta1,
 		Kind:       apiv1beta1.StatusKind,
 		Code:       s.Code,
 		Details:    statusDetailsFromDomain(s.Details),
-		Message:    s.Message,
-		Reason:     s.Reason,
+		Message:    message,
+		Reason:     reason,
 		Status:     s.Status,
 	}
 }

@@ -77,6 +77,7 @@ type TestHarness struct {
 
 	vulnerabilityEnabled bool
 	oidcProvider         *api.OIDCProviderSpec
+	serverFirmwareGate   bool
 
 	// Redis connection params (must be set via WithRedis for ephemeral Redis isolation)
 	redisHost     string
@@ -89,6 +90,10 @@ type TestHarness struct {
 	Agent       *agent.Agent
 	Client      *apiclient.ClientWithResponses
 	DeviceStore devicestore.Store
+	EventStore  eventstore.Store
+
+	// AgentEndpoint is the base URL of the agent-side API server.
+	AgentEndpoint string
 
 	// Focused service handlers for direct service calls (bypasses HTTP/auth). Only the
 	// resources actually exercised by harness consumers are exposed here - see
@@ -175,6 +180,25 @@ func WithAgentAudit() TestHarnessOption {
 	}
 }
 
+// WithServerFirmwareGate enables the server-side firmware runtime before the
+// agent-side API server is constructed. It is used to prove that private
+// firmware routes stay absent even when the server gate is on.
+func WithServerFirmwareGate() TestHarnessOption {
+	return func(h *TestHarness) {
+		h.serverFirmwareGate = true
+	}
+}
+
+// WithAgentFirmwareGate enables the agent-side firmware gate. The 1.5 agent
+// has no firmware runtime consumer, so this only exercises gate-on behavior.
+func WithAgentFirmwareGate() TestHarnessOption {
+	return func(h *TestHarness) {
+		if h.agentConfig != nil {
+			h.agentConfig.Firmware.Enabled = true
+		}
+	}
+}
+
 func WithoutAutoStartAgent() TestHarnessOption {
 	return func(h *TestHarness) {
 		h.skipAutoStart = true
@@ -233,6 +257,9 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 	}
 
 	serverCfg := *config.NewDefault()
+	if tempHarness.serverFirmwareGate {
+		serverCfg.Firmware.Enabled = true
+	}
 	if tempHarness.oidcProvider != nil {
 		serverCfg.Auth.OIDC = tempHarness.oidcProvider
 	}
@@ -322,6 +349,7 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 
 	serverCfg.Service.Address = listener.Addr().String()
 	serverCfg.Service.AgentEndpointAddress = agentListener.Addr().String()
+	agentEndpoint := "https://" + serverCfg.Service.AgentEndpointAddress
 
 	// Track when all servers have finished for proper cleanup
 	var serversWg sync.WaitGroup
@@ -394,6 +422,8 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 		Server:                apiServer,
 		Client:                client,
 		DeviceStore:           deviceStore,
+		EventStore:            eventStore,
+		AgentEndpoint:         agentEndpoint,
 		KVStore:               kvStore,
 		mockK8sClient:         mockK8sClient,
 		ctrl:                  ctrl,

@@ -84,7 +84,7 @@ func (c *templateVersionConverter) FromDomainE(tv *domain.TemplateVersion) (*api
 		}
 		out.Status = &apiv1beta1.TemplateVersionStatus{
 			Applications:    tv.Status.Applications,
-			Conditions:      tv.Status.Conditions,
+			Conditions:      conditionsFromDomain(tv.Status.Conditions),
 			Config:          tv.Status.Config,
 			ConfigResources: configResources,
 			Consoles:        tv.Status.Consoles,

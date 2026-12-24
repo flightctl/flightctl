@@ -3,10 +3,14 @@ package v1beta1
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"strings"
 
 	apiv1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/domain"
 )
+
+const FirmwareRejectionMessage = "spec.firmware is not supported in v1beta1"
 
 // The public v1beta1 contract does not expose firmware. These helpers copy
 // only the public fields across the boundary so private firmware state can
@@ -198,7 +202,7 @@ func deviceStatusFromDomain(in *domain.DeviceStatus) *apiv1beta1.DeviceStatus {
 		Applications:         in.Applications,
 		ApplicationsSummary:  in.ApplicationsSummary,
 		Capabilities:         in.Capabilities,
-		Conditions:           in.Conditions,
+		Conditions:           conditionsFromDomain(in.Conditions),
 		Config:               in.Config,
 		DeltaGeneration:      in.DeltaGeneration,
 		DependencySync:       in.DependencySync,
@@ -222,10 +226,68 @@ func statusDetailsFromDomain(in *domain.StatusDetails) *apiv1beta1.StatusDetails
 	if in == nil {
 		return nil
 	}
-	return &apiv1beta1.StatusDetails{
-		AgentStatusVersion:       in.AgentStatusVersion,
-		EnrollmentHooksCondition: in.EnrollmentHooksCondition,
+	out := &apiv1beta1.StatusDetails{
+		EnrollmentHooksCondition: conditionFromDomain(in.EnrollmentHooksCondition),
 	}
+	if in.AgentStatusVersion != nil {
+		version := *in.AgentStatusVersion
+		out.AgentStatusVersion = &version
+	}
+	if out.AgentStatusVersion == nil && out.EnrollmentHooksCondition == nil {
+		return nil
+	}
+	return out
+}
+
+func conditionsFromDomain(in []apiv1beta1.Condition) []apiv1beta1.Condition {
+	if in == nil {
+		return nil
+	}
+	out := make([]apiv1beta1.Condition, 0, len(in))
+	for _, condition := range in {
+		if !isFirmwareCondition(condition) {
+			out = append(out, condition)
+		}
+	}
+	return out
+}
+
+func conditionFromDomain(in *apiv1beta1.Condition) *apiv1beta1.Condition {
+	if in == nil || isFirmwareCondition(*in) {
+		return nil
+	}
+	out := *in
+	return &out
+}
+
+func isFirmwareCondition(condition apiv1beta1.Condition) bool {
+	return isFirmwareReason(condition.Reason) || strings.Contains(strings.ToLower(condition.Message), "firmware")
+}
+
+func isFirmwareReason(reason string) bool {
+	return strings.Contains(strings.ToLower(reason), "firmware")
+}
+
+func sanitizeStatusText(code int32, reason, message string) (string, string) {
+	if !isFirmwareReason(reason) && !containsFirmwareStatusText(message) {
+		return reason, message
+	}
+	generic := http.StatusText(int(code))
+	if generic == "" {
+		generic = "Unknown error"
+	}
+	return generic, generic
+}
+
+func containsFirmwareStatusText(message string) bool {
+	if message == FirmwareRejectionMessage || isResourceNotFoundMessage(message) {
+		return false
+	}
+	return strings.Contains(strings.ToLower(message), "firmware")
+}
+
+func isResourceNotFoundMessage(message string) bool {
+	return strings.Contains(message, ` of name "`) && strings.HasSuffix(message, `" not found`)
 }
 
 // DeviceSpecToDomain converts a public device spec to the private model. It

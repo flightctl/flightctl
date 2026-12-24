@@ -76,6 +76,7 @@ var _ = Describe("FleetRollout", func() {
 		newDeviceStore     devicestore.Store
 		fleetStore         fleetstore.Store
 		tvStore            templateversionstore.Store
+		eventStore         eventstore.Store
 		fleetSvc           fleetservice.Service
 		templateVersionSvc templateversionservice.Service
 		deviceSvc          deviceservice.Service
@@ -105,7 +106,7 @@ var _ = Describe("FleetRollout", func() {
 		newFleetStore := fleetstore.NewFleetStore(db, log.WithField("pkg", "fleet-store"))
 		newTvStore := templateversionstore.NewTemplateVersionStore(db, log.WithField("pkg", "templateversion-store"))
 		dependencyrefStore := dependencyrefstore.NewDependencyRefStore(db, log.WithField("pkg", "dependencyref-store"))
-		eventStore := eventstore.NewEventStore(db, log.WithField("pkg", "event-store"))
+		eventStore = eventstore.NewEventStore(db, log.WithField("pkg", "event-store"))
 		fleetName = "myfleet"
 		ctrl = gomock.NewController(GinkgoT())
 		mockQueueProducer = queues.NewMockQueueProducer(ctrl)
@@ -165,6 +166,85 @@ var _ = Describe("FleetRollout", func() {
 				Expect(err).ToNot(HaveOccurred())
 				Expect(dev.Metadata.Annotations).ToNot(BeNil())
 				Expect((*dev.Metadata.Annotations)[api.DeviceAnnotationTemplateVersion]).To(Equal("1.0.1"))
+			}
+		})
+
+		It("When the firmware gate is off it should roll out two devices with dormant firmware", func() {
+			Expect(cfg.Firmware.Enabled).To(BeFalse())
+			testutil.CreateTestFleet(ctx, fleetStore, orgId, fleetName, nil, nil)
+			testutil.CreateTestDevices(ctx, 2, deviceStore, orgId, lo.ToPtr("Fleet/myfleet"), true)
+
+			firmware := &api.FirmwareSpec{
+				Updater: api.FirmwareUpdaterSpec{
+					Name:    "nvidia-orin",
+					Version: "0.1.0",
+					Config:  map[string]any{},
+				},
+			}
+			for i := 1; i <= 2; i++ {
+				name := fmt.Sprintf("mydevice-%d", i)
+				updated, _, _, err := deviceStore.Mutate(ctx, orgId, name, nil, func(mutation *devicestore.DeviceMutation) error {
+					if err := mutation.RequireExisting(); err != nil {
+						return err
+					}
+					mutation.Device.Spec.Firmware = firmware
+					return nil
+				})
+				Expect(err).ToNot(HaveOccurred())
+				updated.Status.Firmware = &api.FirmwareStatus{BootID: "stale-boot"}
+				_, _, err = deviceStore.UpdateStatus(ctx, orgId, updated, nil)
+				Expect(err).ToNot(HaveOccurred())
+			}
+
+			tvStatus := api.TemplateVersionStatus{Os: &api.DeviceOsSpec{Image: "quay.io/example/os:2"}}
+			Expect(testutil.CreateTestTemplateVersionDomain(ctx, tvStore, orgId, fleetName, "1.0.0", &tvStatus)).To(Succeed())
+			_, _, err := fleetStore.UpdateAnnotations(ctx, orgId, fleetName, map[string]string{
+				api.FleetAnnotationTemplateVersion: "1.0.0",
+			}, nil)
+			Expect(err).ToNot(HaveOccurred())
+			event := api.Event{
+				Reason:         api.EventReasonResourceUpdated,
+				InvolvedObject: api.ObjectReference{Kind: api.FleetKind, Name: fleetName},
+			}
+			logic := tasks.NewFleetRolloutsLogic(log, fleetSvc, templateVersionSvc, deviceSvc, dependencyrefSvc, orgId, event)
+			Expect(logic.RolloutFleet(ctx)).To(Succeed())
+
+			for i := 1; i <= 2; i++ {
+				name := fmt.Sprintf("mydevice-%d", i)
+				dev, err := deviceStore.Get(ctx, orgId, name)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(dev.Spec.Firmware).To(Equal(firmware))
+				Expect(dev.Spec.Os.Image).To(Equal("quay.io/example/os:2"))
+				Expect(lo.FromPtr(dev.Metadata.Annotations)).To(HaveKeyWithValue(api.DeviceAnnotationTemplateVersion, "1.0.0"))
+
+				dev, err = deviceStore.Get(ctx, orgId, name)
+				Expect(err).ToNot(HaveOccurred())
+				annotations := lo.FromPtr(dev.Metadata.Annotations)
+				Expect(deviceStore.UpdateAnnotations(ctx, orgId, name, map[string]string{
+					api.DeviceAnnotationRenderedVersion:         "1",
+					api.DeviceAnnotationRenderedTemplateVersion: annotations[api.DeviceAnnotationTemplateVersion],
+					api.DeviceAnnotationRenderedSpecHash:        "rollout-hash",
+				}, nil)).To(Succeed())
+				dev, err = deviceStore.Get(ctx, orgId, name)
+				Expect(err).ToNot(HaveOccurred())
+				dev.Status.Config.RenderedVersion = "1"
+				dev.Status.Os.Image = "quay.io/example/os:2"
+				_, _, err = deviceStore.UpdateStatus(ctx, orgId, dev, nil)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(deviceSvc.UpdateServerSideDeviceStatus(ctx, orgId, name)).To(Succeed())
+
+				dev, err = deviceStore.Get(ctx, orgId, name)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(dev.Status.Updated.Status).To(Equal(api.DeviceUpdatedStatusUpToDate),
+					"updated info=%q annotations=%v", lo.FromPtr(dev.Status.Updated.Info), lo.FromPtr(dev.Metadata.Annotations))
+				Expect(dev.Status.Firmware).ToNot(BeNil())
+			}
+
+			events, err := eventStore.List(ctx, orgId, store.ListParams{Limit: 1000})
+			Expect(err).ToNot(HaveOccurred())
+			for _, event := range events.Items {
+				Expect(event.Message).ToNot(MatchRegexp("(?i)firmware"))
+				Expect(string(event.Reason)).ToNot(MatchRegexp("(?i)firmware"))
 			}
 		})
 

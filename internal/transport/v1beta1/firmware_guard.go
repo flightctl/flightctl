@@ -7,11 +7,12 @@ import (
 	"net/http"
 	"strings"
 
+	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
 	"github.com/flightctl/flightctl/internal/api_server/versioning"
 	"github.com/flightctl/flightctl/internal/transport"
 )
 
-const firmwareUnsupportedMessage = "spec.firmware is not supported in v1beta1"
+const firmwareUnsupportedMessage = convertv1beta1.FirmwareRejectionMessage
 
 var firmwarePatchPaths = []string{
 	"/spec/firmware",
