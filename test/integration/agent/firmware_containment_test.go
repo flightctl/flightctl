@@ -91,7 +91,8 @@ fi
 exec %q "$@"
 `, shim.logPath, realPodman)
 	shimPath := filepath.Join(dir, "podman")
-	Expect(os.WriteFile(shimPath, []byte(script), 0o755)).To(Succeed())
+	Expect(os.WriteFile(shimPath, []byte(script), 0o600)).To(Succeed())
+	Expect(os.Chmod(shimPath, 0o700)).To(Succeed())
 
 	oldPath := os.Getenv("PATH")
 	Expect(os.Setenv("PATH", dir+string(os.PathListSeparator)+oldPath)).To(Succeed())

@@ -83,7 +83,7 @@ func newFetchEnvWithBindings(home, authFile string, bindings []policy.Binding) *
 	data, err := json.Marshal(view)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(rw.WriteFileDurable(filepath.Join(e.dataDir, "firmware", "policy.json"), data, 0o700, 0o600)).To(Succeed())
-	recv, err := receiver.New("device", e.dataDir, rw, client.NewMockManagement(gomock.NewController(GinkgoT())), logger)
+	recv, err := receiver.New("device", e.dataDir, rw, receiver.NewMockPolicyClient(gomock.NewController(GinkgoT())), logger)
 	Expect(err).NotTo(HaveOccurred())
 	e.receiver, e.logger = recv, logger
 

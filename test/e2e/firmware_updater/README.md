@@ -29,10 +29,12 @@ For each revision, supply the full catalog, preserving unrelated approvals and p
 
 ## Run
 
-This suite is deferred until the firmware API and agent protocol are released.
-The 1.5 public API no longer exposes firmware, so the suite must be migrated to
-the private agent transport and run against a deployment with the firmware
-gates enabled. The `firmware_e2e` build tag keeps it out of default test runs.
+This suite is deferred to 1.6. The 1.5 core and agent v1beta1 APIs expose no
+firmware-update surface, and the agent has no private firmware transport or
+firmware runtime wiring.
+Enabling `FLIGHTCTL_FIRMWARE_ENABLED` does not make the suite runnable in 1.5.
+The suite must be migrated to the private agent transport when that transport
+lands in 1.6. The `firmware_e2e` build tag keeps it out of default test runs.
 The suite does not compile with that tag today because it still references the
 removed public firmware types, so do not use the tag as a test entry point
 until the migration lands.
