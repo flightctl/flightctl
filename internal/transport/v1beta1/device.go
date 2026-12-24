@@ -90,7 +90,7 @@ func (h *TransportHandler) ReplaceDeviceStatus(w http.ResponseWriter, r *http.Re
 // (GET /api/v1/devices/{name}/rendered)
 func (h *TransportHandler) GetRenderedDevice(w http.ResponseWriter, r *http.Request, name string, params apiv1beta1.GetRenderedDeviceParams) {
 	domainParams := h.converter.Device().GetRenderedParamsToDomain(params)
-	body, status := h.device.GetRenderedDevice(r.Context(), transport.OrgIDFromContext(r.Context()), name, domainParams)
+	body, status := deviceservice.GetRenderedDeviceWithRedactedCredentials(r.Context(), h.device, transport.OrgIDFromContext(r.Context()), name, domainParams)
 	apiResult := h.converter.Device().FromDomain(body)
 	h.SetResponse(w, apiResult, status)
 }
