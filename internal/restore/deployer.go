@@ -125,6 +125,9 @@ type deploymentInfo struct {
 	Name string
 	// Internal controls which namespace is used: true → internalNamespace, false → namespace (external).
 	Internal bool
+	// Optional marks a Deployment that the Helm chart only installs when its
+	// component is enabled. StopServices skips it if it does not exist.
+	Optional bool
 }
 
 // defaultDeploymentRegistry is the ordered list of FlightCtl deployments that
@@ -137,10 +140,10 @@ var defaultDeploymentRegistry = []deploymentInfo{
 	{Name: "flightctl-worker", Internal: true},
 	{Name: "flightctl-delta-worker", Internal: true},
 	{Name: "flightctl-periodic", Internal: true},
-	{Name: "flightctl-imagebuilder-api", Internal: false},
-	{Name: "flightctl-imagebuilder-worker", Internal: true},
-	{Name: "flightctl-alert-exporter", Internal: true},
-	{Name: "flightctl-alertmanager-proxy", Internal: false},
+	{Name: "flightctl-imagebuilder-api", Internal: false, Optional: true},   // imageBuilderApi.enabled
+	{Name: "flightctl-imagebuilder-worker", Internal: true, Optional: true}, // imageBuilderWorker.enabled
+	{Name: "flightctl-alert-exporter", Internal: true, Optional: true},      // alertExporter.enabled
+	{Name: "flightctl-alertmanager-proxy", Internal: false, Optional: true}, // alertmanagerProxy.enabled
 }
 
 // Deployer performs deployment-type-specific restore operations.
@@ -1274,7 +1277,8 @@ const (
 
 // StopServices scales FlightCtl deployments to zero replicas, recording the
 // original counts so StartServices can restore them, then waits until each
-// deployment has no running pods before returning.
+// deployment has no running pods before returning. Optional deployments that are
+// not installed are skipped.
 func (k *KubernetesRestoreDeployer) StopServices(ctx context.Context) error {
 	clientset, err := k.resolveClientset()
 	if err != nil {
@@ -1288,6 +1292,10 @@ func (k *KubernetesRestoreDeployer) StopServices(ctx context.Context) error {
 	for _, dep := range defaultDeploymentRegistry {
 		ns := k.namespaceFor(dep)
 		deployment, err := clientset.AppsV1().Deployments(ns).Get(ctx, dep.Name, metav1.GetOptions{})
+		if dep.Optional && apierrors.IsNotFound(err) {
+			k.log.Infof("Optional deployment %q not found in namespace %q, skipping", dep.Name, ns)
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("failed to get deployment %q in namespace %q: %w", dep.Name, ns, err)
 		}
