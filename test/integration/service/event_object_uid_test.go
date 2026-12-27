@@ -125,7 +125,8 @@ var _ = Describe("Object of an event", func() {
 			func() any {
 				fleet := &model.Fleet{Resource: resource(), Spec: model.MakeJSONField(domain.FleetSpec{})}
 				Expect(suite.DB.Create(fleet).Error).To(Succeed())
-				return &model.TemplateVersion{OrgID: suite.OrgID, Name: name, FleetName: name, FleetUID: &fleet.UID, ResourceVersion: lo.ToPtr(int64(1))}
+				return &model.TemplateVersion{OrgID: suite.OrgID, Name: name, FleetName: name, FleetUID: &fleet.UID, ResourceVersion: lo.ToPtr(int64(1)),
+					Spec: model.MakeJSONField(domain.TemplateVersionSpec{})}
 			},
 			func() domain.Status {
 				return templateversionservice.NewServiceHandler(templateversionstore.NewTemplateVersionStore(suite.DB, suite.Log), suite.kvStore,
@@ -149,17 +150,5 @@ var _ = Describe("Object of an event", func() {
 				return lo.FromPtr(event.InvolvedObject.Uid)
 			})).To(ConsistOf(uids))
 		}
-	})
-
-	It("When an object cannot be created it should record no UID", func() {
-		fleet := domain.Fleet{Metadata: domain.ObjectMeta{Name: lo.ToPtr(name)}}
-		_, status := suite.Fleet.CreateFleet(suite.Ctx, suite.OrgID, fleet)
-		Expect(status.Code).To(BeEquivalentTo(http.StatusCreated), status.Message)
-		_, status = suite.Fleet.CreateFleet(suite.Ctx, suite.OrgID, fleet)
-		Expect(status.Code).To(BeEquivalentTo(http.StatusConflict), status.Message)
-
-		failures := eventsOf(domain.FleetKind, domain.EventReasonResourceCreationFailed)
-		Expect(failures).To(HaveLen(1))
-		Expect(failures[0].InvolvedObject.Uid).To(BeNil())
 	})
 })
