@@ -282,6 +282,7 @@ func statusValueWithoutFirmware() map[string]any {
 }
 
 func TestPatchDeviceStatusFirmware(t *testing.T) {
+	skipFirmwareAdmissionForContainment(t)
 	ctx := context.Background()
 	tests := []struct {
 		name        string
@@ -398,6 +399,7 @@ func TestPatchDeviceStatusFirmware(t *testing.T) {
 }
 
 func TestPatchDeviceCannotWriteFirmwareStatus(t *testing.T) {
+	skipFirmwareAdmissionForContainment(t)
 	f := newStatusFixture(t, outstandingFirmwareStatus(t))
 	before := f.stored(t)
 
@@ -419,6 +421,7 @@ func olderBudgetFirmwareStatus(t *testing.T) *domain.FirmwareStatus {
 }
 
 func TestFirmwareStatusExceededBudgetOnStatusWrites(t *testing.T) {
+	skipFirmwareAdmissionForContainment(t)
 	ctx := context.Background()
 	const budgetPath = "status.firmware.attempt.error.exceededBudget"
 
@@ -587,6 +590,7 @@ func TestServerSideStatusPreservesConcurrentFirmware(t *testing.T) {
 }
 
 func TestTerminalFirmwareAttemptCannotReopen(t *testing.T) {
+	skipFirmwareAdmissionForContainment(t)
 	for _, phase := range holdTerminalPhases {
 		for _, patch := range []bool{false, true} {
 			route := "PUT"
@@ -625,6 +629,7 @@ func TestTerminalFirmwareAttemptCannotReopen(t *testing.T) {
 }
 
 func TestFirmwareReadinessCompleteReport(t *testing.T) {
+	skipFirmwareAdmissionForContainment(t)
 	for _, writeMethod := range []string{"PUT", "PATCH"} {
 		for _, bootID := range []string{"boot-1", "boot-2"} {
 			t.Run(writeMethod+"/"+bootID, func(t *testing.T) {
@@ -705,6 +710,7 @@ func TestFirmwareStatusFullReportReplacesCompletedHistory(t *testing.T) {
 }
 
 func TestReplaceDeviceStatusAcquisitionReadiness(t *testing.T) {
+	skipFirmwareAdmissionForContainment(t)
 	ctx := context.Background()
 	readyStatus := func(bootID string, ready bool) *domain.FirmwareStatus {
 		status := outstandingFirmwareStatus(t)

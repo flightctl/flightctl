@@ -60,7 +60,6 @@ spec:
             {{- end }}
             {{- end }}
           volumeMounts:
-            {{- include "flightctl.firmwareUpdaterCatalogMount" . | nindent 12 }}
             - mountPath: /root/.flightctl/certs/enrollment
               name: enrollment-signing
               readOnly: true
@@ -77,7 +76,6 @@ spec:
             {{- include "flightctl.dbSslVolumeMounts" . | nindent 12 }}
       restartPolicy: Always
       volumes:
-        {{- include "flightctl.firmwareUpdaterCatalogVolume" . | nindent 8 }}
         - name: enrollment-signing
           projected:
             sources:

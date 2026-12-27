@@ -430,7 +430,7 @@ func (a *Agent) checkFirmwareAdmission(ctx context.Context, current, desired *v1
 		return nil
 	}
 	if a.firmwareReadiness == nil {
-		return errors.ErrFirmwareAdmissionHeld
+		return nil
 	}
 	return a.firmwareReadiness.CheckAdmission(ctx, target)
 }

@@ -566,16 +566,16 @@ func TestClassifyFirmwareStatusPatch(t *testing.T) {
 			want:    FirmwareStatusKept,
 		},
 		{
-			name:    "When the request changes the firmware status it should keep it for validation",
+			name:    "When the request changes the firmware status it should reject the unsupported field",
 			current: device,
 			patch:   domain.PatchRequest{{Op: "replace", Path: "/status/firmware/attempt/phase", Value: "Succeeded"}},
-			want:    FirmwareStatusKept,
+			wantErr: []string{"status/firmware is not supported in v1beta1"},
 		},
 		{
-			name:    "When the request removes the attempt it should keep the firmware status without it",
+			name:    "When the request removes the attempt it should reject the remaining unsupported field",
 			current: device,
 			patch:   domain.PatchRequest{{Op: "remove", Path: "/status/firmware/attempt"}},
-			want:    FirmwareStatusKept,
+			wantErr: []string{"status/firmware is not supported in v1beta1"},
 		},
 		{
 			name:    "When the request removes the firmware status it should report an explicit removal",
@@ -614,22 +614,22 @@ func TestClassifyFirmwareStatusPatch(t *testing.T) {
 			want:    FirmwareStatusKept,
 		},
 		{
-			name:    "When the request adds observation data keys it should leave them to the retained schema",
+			name:    "When the request adds observation data keys it should reject the unsupported field",
 			current: device,
 			patch:   domain.PatchRequest{{Op: "add", Path: "/status/firmware/components/0/observation/backend/data/flashCount", Value: 3}},
-			want:    FirmwareStatusKept,
+			wantErr: []string{"status/firmware is not supported in v1beta1"},
 		},
 		{
 			name:    "When the request adds an unknown firmware status field it should reject it",
 			current: device,
 			patch:   domain.PatchRequest{{Op: "add", Path: "/status/firmware/flashNow", Value: true}},
-			wantErr: []string{"status.firmware", `"flashNow"`},
+			wantErr: []string{"status/firmware is not supported in v1beta1"},
 		},
 		{
 			name:    "When the request adds a field that differs from an attempt field only in case it should reject it",
 			current: device,
 			patch:   domain.PatchRequest{{Op: "add", Path: "/status/firmware/attempt/Id", Value: "attempt-2"}},
-			wantErr: []string{"status.firmware.attempt", `"Id"`},
+			wantErr: []string{"status/firmware is not supported in v1beta1"},
 		},
 		{
 			name:    "When the patch cannot be applied it should report the error",

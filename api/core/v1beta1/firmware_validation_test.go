@@ -295,29 +295,29 @@ func TestFirmwareSpecUpdaterIdentityTemplated(t *testing.T) {
 	}
 }
 
-func TestResourceValidationIncludesFirmware(t *testing.T) {
+func TestResourceValidationRejectsFirmware(t *testing.T) {
 	templatedConfig := func(t *testing.T) *FirmwareSpec {
 		spec := newTestFirmwareSpec(t)
 		spec.Updater.Config["profile"] = "{{ .metadata.labels.profile }}"
 		return &spec
 	}
 
-	t.Run("When a device spec has invalid firmware it should report the firmware errors", func(t *testing.T) {
+	t.Run("When a device spec has firmware it should reject the unsupported field", func(t *testing.T) {
 		firmware := newTestFirmwareSpec(t)
 		firmware.Updater.Config = nil
-		requireFirmwareErrors(t, DeviceSpec{Firmware: &firmware}.Validate(false), []string{"spec.firmware.updater.config: Required value"})
+		requireFirmwareErrors(t, DeviceSpec{Firmware: &firmware}.Validate(false), []string{"spec.firmware is not supported in v1beta1"})
 	})
 
 	t.Run("When a device spec has no firmware it should not report firmware errors", func(t *testing.T) {
 		requireFirmwareErrors(t, DeviceSpec{}.Validate(false), nil)
 	})
 
-	t.Run("When a standalone device uses firmware template parameters it should be rejected", func(t *testing.T) {
+	t.Run("When a standalone device uses firmware it should be rejected", func(t *testing.T) {
 		device := Device{Metadata: ObjectMeta{Name: lo.ToPtr("orin-1")}, Spec: &DeviceSpec{Firmware: templatedConfig(t)}}
-		requireFirmwareErrors(t, device.Validate(), []string{"spec.firmware.updater.config.profile: Invalid value"})
+		requireFirmwareErrors(t, device.Validate(), []string{"spec.firmware is not supported in v1beta1"})
 	})
 
-	t.Run("When a fleet template uses firmware template parameters it should pass", func(t *testing.T) {
+	t.Run("When a fleet template uses firmware it should be rejected", func(t *testing.T) {
 		fleet := Fleet{
 			Metadata: ObjectMeta{Name: lo.ToPtr("orin-fleet")},
 			Spec: FleetSpec{
@@ -325,7 +325,7 @@ func TestResourceValidationIncludesFirmware(t *testing.T) {
 			},
 		}
 		fleet.Spec.Template.Spec.Firmware = templatedConfig(t)
-		requireFirmwareErrors(t, fleet.Validate(), nil)
+		requireFirmwareErrors(t, fleet.Validate(), []string{"spec.firmware is not supported in v1beta1"})
 	})
 }
 

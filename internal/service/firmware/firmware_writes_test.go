@@ -116,26 +116,28 @@ func TestValidatePatchedFirmware(t *testing.T) {
 			patch:   domain.PatchRequest{{Op: "add", Path: "/metadata/labels/site", Value: "lab"}},
 		},
 		{
-			name:    "When the request changes a firmware field it should accept it",
+			name:    "When the request changes a firmware field it should reject the unsupported field",
 			current: device,
 			patch:   domain.PatchRequest{{Op: "replace", Path: DeviceFirmwarePatchPath + "/updater/version", Value: "0.2.0"}},
+			wantErr: []string{"spec/firmware is not supported in v1beta1"},
 		},
 		{
-			name:    "When the request adds an updater configuration key it should leave it to the release schema",
+			name:    "When the request adds an updater configuration key it should reject the unsupported field",
 			current: device,
 			patch:   domain.PatchRequest{{Op: "add", Path: DeviceFirmwarePatchPath + "/updater/config/unknownSetting", Value: true}},
+			wantErr: []string{"spec/firmware is not supported in v1beta1"},
 		},
 		{
 			name:    "When the request adds a field that differs from a firmware field only in case it should reject it",
 			current: device,
 			patch:   domain.PatchRequest{{Op: "add", Path: DeviceFirmwarePatchPath + "/updater/Version", Value: "9.9.9"}},
-			wantErr: []string{"spec.firmware.updater", `"Version"`},
+			wantErr: []string{"spec/firmware is not supported in v1beta1"},
 		},
 		{
 			name:    "When the request adds an unknown firmware field it should reject it",
 			current: device,
 			patch:   domain.PatchRequest{{Op: "add", Path: DeviceFirmwarePatchPath + "/flashNow", Value: true}},
-			wantErr: []string{"spec.firmware", `"flashNow"`},
+			wantErr: []string{"spec/firmware is not supported in v1beta1"},
 		},
 		{
 			name:    "When the request replaces the spec with null it should leave the decision to the caller",
@@ -148,7 +150,7 @@ func TestValidatePatchedFirmware(t *testing.T) {
 			patch: domain.PatchRequest{{Op: "replace", Path: "/spec", Value: map[string]any{
 				"firmware": map[string]any{"retryGeneration": 0, "RetryGeneration": 1, "updater": map[string]any{"name": "u", "version": "1", "config": map[string]any{}}},
 			}}},
-			wantErr: []string{"spec.firmware", `"RetryGeneration"`},
+			wantErr: []string{"spec/firmware is not supported in v1beta1"},
 		},
 		{
 			name:    "When the request removes the firmware it should accept it",
