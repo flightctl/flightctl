@@ -1,0 +1,277 @@
+kind: Repository
+metadata: {name: config}
+spec: {type: git, url: https://git.example.com/config.git}
+---
+kind: Repository
+metadata: {name: files}
+spec: {type: http, url: https://files.example.com}
+---
+kind: Repository
+metadata: {name: images}
+spec: {type: oci, registry: registry.example.com, scheme: https, accessMode: ReadWrite}
+---
+kind: ResourceSync
+metadata: {name: sync}
+spec: {repository: config, path: /fleets, targetRevision: main}
+---
+kind: Fleet
+metadata: {name: edge, owner: ResourceSync/sync, labels: {tier: gold}}
+spec:
+  selector: {matchLabels: {site: berlin}}
+  template:
+    metadata: {labels: {fleet: edge}}
+    spec:
+      os: {image: "registry.example.com/os:1"}
+      config:
+      - {name: motd, inline: [{path: /etc/motd, content: hello}]}
+      - {name: git, gitRef: {repository: config, targetRevision: main, path: /etc}}
+---
+kind: Fleet
+metadata: {name: standalone}
+spec:
+  template:
+    spec:
+      os: {image: "registry.example.com/os:1"}
+---
+kind: Fleet
+metadata: {name: orphan, owner: ResourceSync/deleted}
+spec:
+  selector: {matchLabels: {site: paris}}
+  template:
+    spec: {}
+---
+kind: TemplateVersion
+metadata: {name: v1, owner: Fleet/edge}
+spec: {fleet: edge}
+status: {os: {image: "registry.example.com/os:1"}, updatedAt: "2026-01-01T00:00:00Z"}
+---
+kind: TemplateVersion
+metadata: {name: v2, owner: Fleet/edge}
+spec: {fleet: edge}
+status: {os: {image: "registry.example.com/os:2"}, updatedAt: "2026-01-02T00:00:00Z"}
+---
+kind: TemplateVersion
+metadata: {name: v1, owner: Fleet/standalone}
+spec: {fleet: standalone}
+status: {os: {image: "registry.example.com/os:1"}, updatedAt: "2026-01-01T00:00:00Z"}
+---
+kind: Device
+metadata:
+  name: member
+  owner: Fleet/edge
+  labels: {site: berlin, alias: Member, region: eu}
+  annotations: {device-controller/templateVersion: v2, device-controller/renderedTemplateVersion: v2, device-controller/renderedVersion: "3"}
+spec:
+  os: {image: "registry.example.com/os:2"}
+  config:
+  - {name: motd, inline: [{path: /etc/motd, content: hello}]}
+  - {name: git, gitRef: {repository: config, targetRevision: main, path: /etc}}
+  - {name: http, httpRef: {repository: files, suffix: /a, filePath: /etc/a}}
+  - {name: secret, secretRef: {name: credentials, namespace: default, mountPath: /etc/secret}}
+---
+kind: Device
+metadata:
+  name: standalone
+  labels: {site: rome}
+  annotations: {device-controller/renderedVersion: "1"}
+spec:
+  applications:
+  - {name: web, appType: container, image: "registry.example.com/web:1", ports: ["8080:80"]}
+  - {name: shop, appType: compose, inline: [{path: podman-compose.yaml, content: "services: {}"}]}
+---
+kind: Device
+metadata: {name: orphan, owner: Fleet/deleted, labels: {site: oslo}}
+spec: {}
+---
+kind: Device
+metadata: {name: retired}
+spec: {decommissioning: {target: Unenroll}}
+---
+kind: Catalog
+metadata: {name: apps, owner: ResourceSync/sync}
+spec: {displayName: Apps}
+---
+kind: Catalog
+metadata: {name: own}
+spec: {displayName: Own}
+---
+kind: CatalogItem
+metadata: {name: web, catalog: apps, owner: ResourceSync/sync}
+spec:
+  type: container
+  artifacts: [{type: container, uri: registry.example.com/web}]
+  versions: [{version: 1.0.0, references: {container: 1.0.0}, channels: [stable]}]
+---
+kind: CatalogItem
+metadata: {name: web, catalog: own}
+spec:
+  type: container
+  artifacts: [{type: container, uri: registry.example.com/web}]
+  versions: [{version: 1.0.0, references: {container: 1.0.0}, channels: [stable]}]
+---
+kind: CertificateSigningRequest
+metadata: {name: installer}
+spec: {request: "@REQUEST_BASE64@", signerName: flightctl.io/enrollment, usages: [clientAuth]}
+status:
+  certificate: "@CERTIFICATE_BASE64@"
+  conditions: [{type: Approved, status: "True", reason: Approved, message: "", lastTransitionTime: "2026-01-01T00:00:00Z"}]
+---
+kind: CertificateSigningRequest
+metadata: {name: member-renewal, owner: Device/member}
+spec: {request: "@REQUEST_BASE64@", signerName: flightctl.io/device-management, usages: [clientAuth]}
+status: {conditions: []}
+---
+kind: CertificateSigningRequest
+metadata: {name: gone-renewal, owner: Device/deleted}
+spec: {request: "@REQUEST_BASE64@", signerName: flightctl.io/device-management, usages: [clientAuth]}
+status: {conditions: []}
+---
+kind: CertificateSigningRequest
+metadata: {name: build-credential, owner: ImageBuild/os}
+spec: {request: "@REQUEST_BASE64@", signerName: flightctl.io/enrollment, usages: [clientAuth]}
+status: {conditions: []}
+---
+kind: EnrollmentApprovalPolicy
+metadata: {name: berlin}
+spec:
+  enabled: true
+  certificateName: installer
+  matchExpression: "true"
+  deviceLabels: {site: berlin}
+---
+kind: EnrollmentRequest
+metadata: {name: member}
+spec:
+  csr: |
+    @REQUEST@
+status:
+  certificate: |
+    @CERTIFICATE@
+  conditions: [{type: Approved, status: "True", reason: Approved, message: "", lastTransitionTime: "2026-01-01T00:00:00Z"}]
+  approval: {approved: true, approvedAt: "2026-01-01T00:00:00Z", approvedBy: policy, labels: {site: berlin}}
+  enrollmentPolicyName: berlin
+  enrollmentPolicyResourceVersion: "1"
+  enrollmentCertificateName: installer
+---
+kind: EnrollmentRequest
+metadata: {name: waiting}
+spec:
+  csr: |
+    @REQUEST@
+status:
+  conditions: []
+  enrollmentCertificateName: deleted
+---
+kind: EnrollmentHookPolicy
+metadata: {name: default}
+spec: {afterEnrolling: {failurePolicy: Block}}
+---
+kind: LabelSyncMapping
+metadata: {name: region}
+spec: {resourceType: Device, key: region, expression: "'eu'"}
+---
+kind: AuthProvider
+metadata: {name: oidc}
+spec:
+  providerType: oidc
+  displayName: OIDC
+  issuer: https://auth.example.com/@ORGANIZATION@
+  clientId: client
+  clientSecret: secret
+  enabled: true
+  scopes: [openid]
+  organizationAssignment: {type: static, organizationName: default}
+  roleAssignment: {type: static, roles: [flightctl-operator]}
+---
+kind: ImageBuild
+metadata: {name: os}
+spec:
+  source: {repository: images, imageName: os, imageTag: "1"}
+  destination: {repository: images, imageName: os-custom, imageTag: "1"}
+  binding: {type: late}
+---
+kind: ImageExport
+metadata: {name: disk, owner: ImageBuild/os}
+spec: {source: {type: imageBuild, imageBuildRef: os}, format: qcow2}
+---
+kind: ImageExport
+metadata: {name: orphan, owner: ImageBuild/deleted}
+spec: {source: {type: imageBuild, imageBuildRef: deleted}, format: iso}
+---
+kind: ImagePromotion
+metadata: {name: release}
+spec:
+  source: {imageBuildRef: os, exportFormats: [qcow2]}
+  target: {type: ExistingCatalogItem, catalogName: own, catalogItemName: web, version: 1.1.0}
+---
+kind: Event
+metadata: {name: event-fleet-edge}
+involvedObject: {kind: Fleet, name: edge}
+reason: ResourceCreated
+source: {component: flightctl-api}
+actor: user:admin
+type: Normal
+message: ResourceCreated Fleet edge
+---
+kind: Event
+metadata: {name: event-device-member}
+involvedObject: {kind: Device, name: member}
+reason: ResourceCreated
+source: {component: flightctl-api}
+actor: user:admin
+type: Normal
+message: ResourceCreated Device member
+---
+kind: Event
+metadata: {name: event-device-deleted}
+involvedObject: {kind: Device, name: deleted}
+reason: ResourceDeleted
+source: {component: flightctl-api}
+actor: user:admin
+type: Normal
+message: ResourceDeleted Device deleted
+---
+kind: Event
+metadata: {name: event-repository-config}
+involvedObject: {kind: Repository, name: config}
+reason: ResourceUpdated
+source: {component: flightctl-api}
+actor: user:admin
+type: Normal
+message: ResourceUpdated Repository config
+---
+kind: Event
+metadata: {name: event-certificatesigningrequest-installer}
+involvedObject: {kind: CertificateSigningRequest, name: installer}
+reason: ResourceCreated
+source: {component: flightctl-api}
+actor: user:admin
+type: Normal
+message: ResourceCreated CertificateSigningRequest installer
+---
+kind: Event
+metadata: {name: event-enrollmentrequest-member}
+involvedObject: {kind: EnrollmentRequest, name: member}
+reason: EnrollmentRequestApproved
+source: {component: flightctl-api}
+actor: user:admin
+type: Normal
+message: EnrollmentRequestApproved EnrollmentRequest member
+---
+kind: Event
+metadata: {name: event-catalogitem-web}
+involvedObject: {kind: CatalogItem, name: web}
+reason: ResourceCreated
+source: {component: flightctl-api}
+actor: user:admin
+type: Normal
+message: ResourceCreated CatalogItem web
+---
+kind: Event
+metadata: {name: event-repository-wrong}
+involvedObject: {kind: Repository, name: wrong}
+reason: ResourceCreationFailed
+source: {component: flightctl-api}
+actor: user:admin
+type: Normal
+message: ResourceCreationFailed Repository wrong
