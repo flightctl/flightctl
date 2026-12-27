@@ -501,6 +501,7 @@ func (h *TestHarness) StartAgent() {
 	agentLog := log.NewPrefixLogger("")
 
 	ctx, cancel := context.WithCancel(context.Background())
+	h.agentRebooted.Store(false)
 
 	// Use SafeExecuter in tests to prevent dangerous commands like systemctl reboot.
 	// A real reboot would end the agent, so stop it when it asks for one.
