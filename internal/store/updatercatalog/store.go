@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/flightctl/flightctl/internal/firmwarepolicy"
-	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/google/uuid"
@@ -81,11 +80,6 @@ func (s *Store) InitialMigration(ctx context.Context) error {
 	db := store.DB(ctx, s.db)
 	if err := db.AutoMigrate(&model.UpdaterCatalogHead{}, &model.UpdaterRelease{}, &model.UpdaterRevocation{}, &model.UpdaterSchemaEvidence{}, &model.UpdaterCatalogRefresh{}, &model.UpdaterPolicyTarget{}); err != nil {
 		return err
-	}
-	if !db.Migrator().HasConstraint(&model.UpdaterPolicyTarget{}, "updater_policy_targets_device_fk") {
-		if err := db.Exec(`ALTER TABLE updater_policy_targets ADD CONSTRAINT updater_policy_targets_device_fk FOREIGN KEY (org_id, device_name) REFERENCES devices(org_id, name) ON DELETE CASCADE`).Error; err != nil {
-			return err
-		}
 	}
 	if !db.Migrator().HasIndex(&model.UpdaterPolicyTarget{}, "updater_policy_targets_pending_idx") {
 		if err := db.Exec(`CREATE INDEX updater_policy_targets_pending_idx ON updater_policy_targets (revision DESC, org_id, device_name) WHERE notified_revision < revision`).Error; err != nil {
@@ -522,16 +516,17 @@ func (s *Store) ExpandPendingRefresh(ctx context.Context, limit int) (bool, erro
 			return err
 		}
 		var identities []struct {
+			UID   uuid.UUID
 			OrgID uuid.UUID
 			Name  string
 		}
-		err = tx.Table("devices").Select("org_id, name").Where("deleted_at IS NULL").Where("(org_id, name) > (?, ?)", job.CursorOrgID, job.CursorName).Order("org_id, name").Limit(limit).Find(&identities).Error
+		err = tx.Table("devices").Select("uid, org_id, name").Where("deleted_at IS NULL").Where("(org_id, name) > (?, ?)", job.CursorOrgID, job.CursorName).Order("org_id, name").Limit(limit).Find(&identities).Error
 		if err != nil {
 			return err
 		}
 		targets := make([]model.UpdaterPolicyTarget, 0, len(identities))
 		for _, id := range identities {
-			targets = append(targets, model.UpdaterPolicyTarget{OrgID: id.OrgID, DeviceName: id.Name, Revision: job.Revision})
+			targets = append(targets, model.UpdaterPolicyTarget{OrgID: id.OrgID, DeviceName: id.Name, DeviceUID: &id.UID, Revision: job.Revision})
 		}
 		if len(targets) > 0 {
 			err = tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "org_id"}, {Name: "device_name"}}, DoUpdates: clause.Assignments(map[string]any{"revision": gorm.Expr("GREATEST(updater_policy_targets.revision, EXCLUDED.revision)")})}).Create(&targets).Error
@@ -582,21 +577,17 @@ func (s Snapshot) PolicyView() (firmwarepolicy.View, error) {
 
 var ErrPolicyConflict = errors.New("policy revision or digest differs from accepted head")
 
-func requirePolicyDevice(tx *gorm.DB, org uuid.UUID, name string) error {
-	var count int64
-	if err := tx.Table("devices").Where("org_id = ? AND name = ? AND deleted_at IS NULL", org, name).Count(&count).Error; err != nil {
-		return err
-	}
-	if count == 0 {
-		return flterrors.ErrResourceNotFound
-	}
-	return nil
+// findPolicyDevice returns the UID of the device.
+func findPolicyDevice(tx *gorm.DB, org uuid.UUID, name string) (uuid.UUID, error) {
+	var device model.Device
+	err := tx.Select("uid").Where("org_id = ? AND name = ?", org, name).Take(&device).Error
+	return device.UID, store.ErrorFromGormError(err)
 }
 
 func (s *Store) PolicyForDevice(ctx context.Context, org uuid.UUID, name string) (firmwarepolicy.View, error) {
 	var view firmwarepolicy.View
 	err := store.RunInTransaction(ctx, s.db, func(tx *gorm.DB) error {
-		if err := requirePolicyDevice(tx, org, name); err != nil {
+		if _, err := findPolicyDevice(tx, org, name); err != nil {
 			return err
 		}
 		head, err := readHead(tx, "SHARE")
@@ -630,7 +621,8 @@ func (s *Store) AcknowledgePolicy(ctx context.Context, org uuid.UUID, name strin
 		return errors.New("invalid policy receipt")
 	}
 	return store.RunInTransaction(ctx, s.db, func(tx *gorm.DB) error {
-		if err := requirePolicyDevice(tx, org, name); err != nil {
+		device, err := findPolicyDevice(tx, org, name)
+		if err != nil {
 			return err
 		}
 		head, err := readHead(tx, "SHARE")
@@ -640,7 +632,7 @@ func (s *Store) AcknowledgePolicy(ctx context.Context, org uuid.UUID, name strin
 		if head.Revision != receipt.Revision || head.PolicyDigest != receipt.Digest {
 			return ErrPolicyConflict
 		}
-		row := model.UpdaterPolicyTarget{OrgID: org, DeviceName: name, Revision: receipt.Revision, ReceivedRevision: receipt.Revision, ReceivedDigest: receipt.Digest}
+		row := model.UpdaterPolicyTarget{OrgID: org, DeviceName: name, DeviceUID: &device, Revision: receipt.Revision, ReceivedRevision: receipt.Revision, ReceivedDigest: receipt.Digest}
 		return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "org_id"}, {Name: "device_name"}}, DoUpdates: clause.Assignments(map[string]any{
 			"revision":          gorm.Expr("GREATEST(updater_policy_targets.revision, EXCLUDED.revision)"),
 			"received_revision": gorm.Expr("GREATEST(updater_policy_targets.received_revision, EXCLUDED.received_revision)"),
@@ -652,7 +644,7 @@ func (s *Store) AcknowledgePolicy(ctx context.Context, org uuid.UUID, name strin
 func (s *Store) PolicyHeadForDevice(ctx context.Context, org uuid.UUID, name string) (firmwarepolicy.Receipt, error) {
 	var receipt firmwarepolicy.Receipt
 	err := store.RunInTransaction(ctx, s.db, func(tx *gorm.DB) error {
-		if err := requirePolicyDevice(tx, org, name); err != nil {
+		if _, err := findPolicyDevice(tx, org, name); err != nil {
 			return err
 		}
 		head, err := readHead(tx, "SHARE")

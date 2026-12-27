@@ -89,11 +89,10 @@ var _ = Describe("LabelSyncMapping store CRUD", func() {
 			Expect(db.Migrator().HasColumn("label_sync_mappings", column)).To(BeTrue(), "missing label_sync_mappings.%s", column)
 		}
 		Expect(db.Migrator().HasColumn("device_labels", "label_sync_mapping_id")).To(BeTrue())
-		Expect(db.Migrator().HasIndex("label_sync_mappings", "label_sync_mappings_org_id_id_uq")).To(BeTrue())
 		Expect(db.Migrator().HasIndex("label_sync_mappings", "label_sync_mappings_org_resource_destination_key_uq")).To(BeTrue())
-		Expect(db.Migrator().HasIndex("device_labels", "device_labels_label_sync_mapping_idx")).To(BeTrue())
+		Expect(db.Migrator().HasIndex("device_labels", "idx_device_labels_label_sync_mapping_id")).To(BeTrue())
 		Expect(db.Migrator().HasIndex("device_labels", "device_labels_label_sync_key_idx")).To(BeTrue())
-		Expect(db.Migrator().HasConstraint(&model.DeviceLabel{}, "device_labels_label_sync_mapping_fk")).To(BeTrue())
+		Expect(db.Migrator().HasConstraint(&model.DeviceLabel{}, "fk_device_labels_label_sync_mapping")).To(BeTrue())
 
 		first, err := mappingStore.Create(ctx, orgID, newStoreCoverageLabelSyncMapping("scalar", "systeminfo/architecture"))
 		Expect(err).NotTo(HaveOccurred())

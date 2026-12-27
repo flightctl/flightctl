@@ -25,7 +25,7 @@ func (s *DeviceStore) GetLabelSnapshot(ctx context.Context, orgID uuid.UUID, nam
 	var snapshot domain.DeviceLabelSnapshot
 	err := s.getDB(ctx).Transaction(func(tx *gorm.DB) error {
 		var device model.Device
-		if err := tx.Select("name", "created_at", "labels", "annotations", "generation", "owner", "resource_version", "spec", "status", "service_conditions").
+		if err := tx.Select("uid", "name", "created_at", "labels", "annotations", "generation", "owner", "resource_version", "spec", "status", "service_conditions").
 			Where("org_id = ? AND name = ?", orgID, name).Take(&device).Error; err != nil {
 			return store.ErrorFromGormError(err)
 		}
@@ -36,7 +36,7 @@ func (s *DeviceStore) GetLabelSnapshot(ctx context.Context, orgID uuid.UUID, nam
 		snapshot.Device = *resource
 
 		var labels []model.DeviceLabel
-		if err := tx.Where("org_id = ? AND device_name = ?", orgID, name).Order("label_key ASC").Find(&labels).Error; err != nil {
+		if err := tx.Where("org_id = ? AND device_uid = ?", orgID, device.UID).Order("label_key ASC").Find(&labels).Error; err != nil {
 			return store.ErrorFromGormError(err)
 		}
 		snapshot.Labels = make([]domain.DeviceLabelOwnership, len(labels))
@@ -84,6 +84,7 @@ func (s *DeviceStore) GetLabelSyncMappingIDsByKeys(ctx context.Context, orgID uu
 }
 
 type labelApplyPlan struct {
+	deviceUID        uuid.UUID
 	resourceVersion  int64
 	labels           map[string]string
 	annotations      map[string]string
@@ -114,7 +115,7 @@ func (s *DeviceStore) ApplyLabels(ctx context.Context, orgID uuid.UUID, name str
 	if !changed {
 		// A single read fences no-op observations and joins any caller-owned transaction.
 		var current model.Device
-		err = s.getDB(ctx).Select("resource_version").Where("org_id = ? AND name = ? AND resource_version = ?", orgID, name, plan.resourceVersion).Take(&current).Error
+		err = store.WhereObject(s.getDB(ctx).Select("resource_version"), orgID, plan.deviceUID, name).Where("resource_version = ?", plan.resourceVersion).Take(&current).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return domain.DeviceLabelApplyResult{}, flterrors.ErrResourceVersionConflict
 		}
@@ -161,6 +162,10 @@ func newLabelApplyPlan(name string, snapshot domain.DeviceLabelSnapshot, desired
 	if err != nil {
 		return labelApplyPlan{}, flterrors.ErrIllegalResourceVersionFormat
 	}
+	deviceUID, err := model.UIDFromAPI(snapshot.Device.Metadata.Uid)
+	if err != nil {
+		return labelApplyPlan{}, err
+	}
 
 	labels := deviceLabelValues(desired)
 	annotations := maps.Clone(lo.FromPtr(snapshot.Device.Metadata.Annotations))
@@ -185,6 +190,7 @@ func newLabelApplyPlan(name string, snapshot domain.DeviceLabelSnapshot, desired
 		updated.Metadata.Annotations = &annotations
 	}
 	return labelApplyPlan{
+		deviceUID:       deviceUID,
 		resourceVersion: resourceVersion,
 		labels:          labels,
 		annotations:     annotations,
@@ -244,14 +250,14 @@ func deviceLabelOwnershipChanged(currentRows map[string]domain.DeviceLabelOwners
 func (s *DeviceStore) applyLabelsInTransaction(tx *gorm.DB, orgID uuid.UUID, name string, snapshot domain.DeviceLabelSnapshot, desired map[string]domain.DesiredDeviceLabel, plan labelApplyPlan) error {
 	currentRowsByKey := deviceLabelOwnersByKey(snapshot.Labels)
 	if plan.visibleChanged || plan.result.OwnershipChanged || plan.conditionChanged {
-		if err := updateDeviceLabels(tx, orgID, name, plan.resourceVersion, plan); err != nil {
+		if err := updateDeviceLabels(tx, orgID, name, plan); err != nil {
 			return err
 		}
 	}
-	return updateDeviceLabelOwners(tx, orgID, name, currentRowsByKey, desired)
+	return updateDeviceLabelOwners(tx, orgID, name, plan.deviceUID, currentRowsByKey, desired)
 }
 
-func updateDeviceLabels(tx *gorm.DB, orgID uuid.UUID, name string, resourceVersion int64, plan labelApplyPlan) error {
+func updateDeviceLabels(tx *gorm.DB, orgID uuid.UUID, name string, plan labelApplyPlan) error {
 	updates := map[string]interface{}{
 		"resource_version": gorm.Expr("resource_version + 1"),
 	}
@@ -273,14 +279,14 @@ func updateDeviceLabels(tx *gorm.DB, orgID uuid.UUID, name string, resourceVersi
 		// the application summary stash from the stored blob so a label sync
 		// does not erase it.
 		var stored model.Device
-		if err := tx.Select("service_conditions").Where("org_id = ? AND name = ?", orgID, name).Take(&stored).Error; err != nil {
+		if err := store.WhereObject(tx.Select("service_conditions"), orgID, plan.deviceUID, name).Take(&stored).Error; err != nil {
 			return store.ErrorFromGormError(err)
 		}
 		mergeInternalServiceConditions(device, serviceConditionsData(stored.ServiceConditions))
 		updates["service_conditions"] = device.ServiceConditions
 	}
-	write := tx.Model(&model.Device{}).
-		Where("org_id = ? AND name = ? AND resource_version = ?", orgID, name, resourceVersion).
+	write := store.WhereObject(tx.Model(&model.Device{}), orgID, plan.deviceUID, name).
+		Where("resource_version = ?", plan.resourceVersion).
 		Updates(updates)
 	if write.Error != nil {
 		return store.ErrorFromGormError(write.Error)
@@ -291,7 +297,7 @@ func updateDeviceLabels(tx *gorm.DB, orgID uuid.UUID, name string, resourceVersi
 	return nil
 }
 
-func updateDeviceLabelOwners(tx *gorm.DB, orgID uuid.UUID, name string, currentRowsByKey map[string]domain.DeviceLabelOwnership, desired map[string]domain.DesiredDeviceLabel) error {
+func updateDeviceLabelOwners(tx *gorm.DB, orgID uuid.UUID, name string, deviceUID uuid.UUID, currentRowsByKey map[string]domain.DeviceLabelOwnership, desired map[string]domain.DesiredDeviceLabel) error {
 	for key, label := range desired {
 		previous, exists := currentRowsByKey[key]
 		if exists && sameDeviceLabelOwner(previous.MappingID, label.MappingID) {
@@ -301,8 +307,8 @@ func updateDeviceLabelOwners(tx *gorm.DB, orgID uuid.UUID, name string, currentR
 			continue
 		}
 
-		write := tx.Model(&model.DeviceLabel{}).
-			Where("org_id = ? AND device_name = ? AND label_key = ? AND label_value = ?", orgID, name, key, label.Value)
+		write := whereDeviceLabels(tx.Model(&model.DeviceLabel{}), orgID, deviceUID, name).
+			Where("label_key = ? AND label_value = ?", key, label.Value)
 		if previous.MappingID == nil {
 			write = write.Where("label_sync_mapping_id IS NULL")
 		} else {
@@ -317,6 +323,15 @@ func updateDeviceLabelOwners(tx *gorm.DB, orgID uuid.UUID, name string, currentR
 		}
 	}
 	return nil
+}
+
+// whereDeviceLabels selects the labels of a device by its UID, or by its name
+// if the UID is zero.
+func whereDeviceLabels(db *gorm.DB, orgID, deviceUID uuid.UUID, deviceName string) *gorm.DB {
+	if deviceUID == uuid.Nil {
+		return db.Where("org_id = ? AND device_name = ?", orgID, deviceName)
+	}
+	return db.Where("org_id = ? AND device_uid = ?", orgID, deviceUID)
 }
 
 func managedLabelsValue(desired map[string]domain.DesiredDeviceLabel) (*string, error) {
@@ -352,14 +367,14 @@ func sameDeviceLabelOwner(left, right *uuid.UUID) bool {
 	return *left == *right
 }
 
-func (s *DeviceStore) rejectManagedLabelChanges(ctx context.Context, orgID uuid.UUID, deviceName string, before, after map[string]string) error {
+func (s *DeviceStore) rejectManagedLabelChanges(ctx context.Context, device *model.Device, before, after map[string]string) error {
 	changedKeys := changedDeviceLabelKeys(before, after)
 	if len(changedKeys) == 0 {
 		return nil
 	}
 	var ownedCount int64
-	if err := s.getDB(ctx).Model(&model.DeviceLabel{}).
-		Where("org_id = ? AND device_name = ? AND label_key IN ? AND label_sync_mapping_id IS NOT NULL", orgID, deviceName, changedKeys).
+	if err := whereDeviceLabels(s.getDB(ctx).Model(&model.DeviceLabel{}), device.OrgID, device.UID, device.Name).
+		Where("label_key IN ? AND label_sync_mapping_id IS NOT NULL", changedKeys).
 		Count(&ownedCount).Error; err != nil {
 		return store.ErrorFromGormError(err)
 	}
@@ -377,9 +392,8 @@ func (s *DeviceStore) preserveOmittedManagedLabels(
 	explicitRemovalPaths map[string]struct{},
 ) error {
 	var managedLabels []model.DeviceLabel
-	if err := s.getDB(ctx).
-		Select("label_key").
-		Where("org_id = ? AND device_name = ? AND label_sync_mapping_id IS NOT NULL", orgID, existing.Name).
+	if err := whereDeviceLabels(s.getDB(ctx).Select("label_key"), orgID, existing.UID, existing.Name).
+		Where("label_sync_mapping_id IS NOT NULL").
 		Find(&managedLabels).Error; err != nil {
 		return store.ErrorFromGormError(err)
 	}

@@ -9,6 +9,7 @@ import (
 	v1alpha1 "github.com/flightctl/flightctl/api/core/v1alpha1"
 	v1beta1 "github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/service/common"
+	"github.com/flightctl/flightctl/internal/store"
 	catalogstore "github.com/flightctl/flightctl/internal/store/catalog"
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/google/uuid"
@@ -126,8 +127,7 @@ func migrateDevices(ctx context.Context, tx *gorm.DB, cache map[catalogItemCache
 		spec := device.Spec
 		if spec == nil {
 			removeCatalogLabels(labels)
-			if err := tx.Model(&model.Device{}).
-				Where("org_id = ? AND name = ?", ref.OrgID, ref.DeviceName).
+			if err := store.WhereObject(tx.Model(&model.Device{}), device.OrgID, device.UID, device.Name).
 				Update("labels", labels).Error; err != nil {
 				return fmt.Errorf("update device %s/%s labels: %w", ref.OrgID, ref.DeviceName, err)
 			}
@@ -150,8 +150,7 @@ func migrateDevices(ctx context.Context, tx *gorm.DB, cache map[catalogItemCache
 
 		removeCatalogLabels(labels)
 
-		if err := tx.Model(&model.Device{}).
-			Where("org_id = ? AND name = ?", ref.OrgID, ref.DeviceName).
+		if err := store.WhereObject(tx.Model(&model.Device{}), device.OrgID, device.UID, device.Name).
 			Updates(map[string]any{
 				"labels": labels,
 				"spec":   spec,

@@ -69,6 +69,11 @@ func run(ctx context.Context, db *gorm.DB, log logrus.FieldLogger, dryRun bool, 
 	ctx = store.WithBypassSpanCheck(ctx)
 
 	return withMigrationLock(ctx, db, log, func(conn *gorm.DB) error {
+		if !dryRun {
+			if err := prepareLargeTables(ctx, conn, log); err != nil {
+				return err
+			}
+		}
 		err := conn.Transaction(func(tx *gorm.DB) error {
 			txLog := log.WithFields(logrus.Fields{
 				"pkg":     "migration-store-tx",
@@ -86,6 +91,9 @@ func run(ctx context.Context, db *gorm.DB, log logrus.FieldLogger, dryRun bool, 
 			}
 
 			if err := linkSmallTables(tx.WithContext(ctx)); err != nil {
+				return err
+			}
+			if err := linkLargeTables(tx.WithContext(ctx)); err != nil {
 				return err
 			}
 

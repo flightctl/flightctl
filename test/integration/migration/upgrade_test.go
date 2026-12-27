@@ -18,6 +18,46 @@ import (
 	"gorm.io/gorm"
 )
 
+func loadRelease15(db *gorm.DB) {
+	GinkgoHelper()
+	file, err := os.Open("testdata/release-1.5.sql.gz")
+	Expect(err).NotTo(HaveOccurred())
+	defer file.Close()
+	reader, err := gzip.NewReader(file)
+	Expect(err).NotTo(HaveOccurred())
+	dump, err := io.ReadAll(reader)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(db.Exec(string(dump)).Error).To(Succeed())
+}
+
+func newInstallation(ctx context.Context, log *logrus.Logger) *gorm.DB {
+	GinkgoHelper()
+	cfg, dbName, installed, err := testdb.CreateEmptyTestDB(ctx, log, "", store.InitDB)
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(func() { Expect(testdb.DeleteTestDB(ctx, log, cfg, installed, dbName)).To(Succeed()) })
+	installed = installed.WithContext(ctx)
+	Expect(migration.Run(ctx, installed, log, false, enrollmentSignerName)).To(Succeed())
+	return installed
+}
+
+// schemaOf describes everything in the schema except the order of columns.
+func schemaOf(db *gorm.DB) []string {
+	GinkgoHelper()
+	var schema []string
+	Expect(db.Raw(`
+		SELECT 'column ' || table_name || '.' || column_name || ' ' || udt_name || ' ' || is_nullable || ' ' || COALESCE(column_default, '')
+			FROM information_schema.columns WHERE table_schema = 'public'
+		UNION ALL SELECT 'constraint ' || conrelid::regclass || '.' || conname || ' ' || pg_get_constraintdef(oid) || ' ' || convalidated
+			FROM pg_constraint WHERE connamespace = 'public'::regnamespace
+		UNION ALL SELECT 'index ' || pg_get_indexdef(i.indexrelid) || ' ' || i.indisvalid
+			FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relnamespace = 'public'::regnamespace
+		UNION ALL SELECT 'trigger ' || pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal
+		UNION ALL SELECT 'function ' || pg_get_functiondef(p.oid) FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
+			WHERE p.pronamespace = 'public'::regnamespace AND l.lanname = 'plpgsql'
+		ORDER BY 1`).Scan(&schema).Error).To(Succeed())
+	return schema
+}
+
 var _ = Describe("Upgrade from release-1.5", func() {
 	var (
 		log *logrus.Logger
@@ -25,27 +65,14 @@ var _ = Describe("Upgrade from release-1.5", func() {
 		db  *gorm.DB
 	)
 
-	createDB := func() *gorm.DB {
-		GinkgoHelper()
-		cfg, dbName, created, err := testdb.CreateEmptyTestDB(ctx, log, "", store.InitDB)
-		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(func() { Expect(testdb.DeleteTestDB(ctx, log, cfg, created, dbName)).To(Succeed()) })
-		return created.WithContext(ctx)
-	}
-
 	BeforeEach(func() {
 		ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
 		log = flightlog.InitLogs()
-		db = createDB()
-
-		file, err := os.Open("testdata/release-1.5.sql.gz")
+		cfg, dbName, created, err := testdb.CreateEmptyTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
-		defer file.Close()
-		reader, err := gzip.NewReader(file)
-		Expect(err).NotTo(HaveOccurred())
-		dump, err := io.ReadAll(reader)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(db.Exec(string(dump)).Error).To(Succeed())
+		DeferCleanup(func() { Expect(testdb.DeleteTestDB(ctx, log, cfg, created, dbName)).To(Succeed()) })
+		db = created.WithContext(ctx)
+		loadRelease15(db)
 	})
 
 	queryStrings := func(db *gorm.DB, sql string, args ...any) []string {
@@ -62,22 +89,6 @@ var _ = Describe("Upgrade from release-1.5", func() {
 		GinkgoHelper()
 		return strings.Join(queryStrings(db, `SELECT column_name FROM information_schema.columns WHERE table_name = ? ORDER BY 1`, table), ", ")
 	}
-	// schemaOf describes everything in the schema except the order of columns.
-	schemaOf := func(db *gorm.DB) []string {
-		GinkgoHelper()
-		return queryStrings(db, `
-			SELECT 'column ' || table_name || '.' || column_name || ' ' || udt_name || ' ' || is_nullable || ' ' || COALESCE(column_default, '')
-				FROM information_schema.columns WHERE table_schema = 'public'
-			UNION ALL SELECT 'constraint ' || conrelid::regclass || '.' || conname || ' ' || pg_get_constraintdef(oid) || ' ' || convalidated
-				FROM pg_constraint WHERE connamespace = 'public'::regnamespace
-			UNION ALL SELECT 'index ' || pg_get_indexdef(i.indexrelid) || ' ' || i.indisvalid
-				FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relnamespace = 'public'::regnamespace
-			UNION ALL SELECT 'trigger ' || pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal
-			UNION ALL SELECT 'function ' || pg_get_functiondef(p.oid) FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
-				WHERE p.pronamespace = 'public'::regnamespace AND l.lanname = 'plpgsql'
-			ORDER BY 1`)
-	}
-
 	It("When the migration runs it should change no existing value and give the schema of a new installation", func() {
 		previous := map[string]string{}
 		content := func(table string) []string {
@@ -102,9 +113,7 @@ var _ = Describe("Upgrade from release-1.5", func() {
 			}
 		}
 
-		installed := createDB()
-		Expect(migration.Run(ctx, installed, log, false, enrollmentSignerName)).To(Succeed())
-		Expect(schemaOf(db)).To(Equal(schemaOf(installed)))
+		Expect(schemaOf(db)).To(Equal(schemaOf(newInstallation(ctx, log))))
 	})
 
 	It("When the migration is a dry run it should leave the database unchanged", func() {
