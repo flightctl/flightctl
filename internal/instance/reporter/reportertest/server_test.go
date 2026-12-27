@@ -332,7 +332,7 @@ func dialWithCertificate(t *testing.T, server *reportertest.Server, certPEM, key
 	roots := x509.NewCertPool()
 	require.True(t, roots.AppendCertsFromPEM(server.CABundle()))
 
-	conn, err := grpc.Dial(server.Addr(), grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
+	conn, err := grpc.NewClient(server.Addr(), grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
 		RootCAs:      roots,
 		Certificates: []tls.Certificate{cert},
 		MinVersion:   tls.VersionTLS13,
