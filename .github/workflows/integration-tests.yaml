@@ -27,9 +27,9 @@ jobs:
       fail-fast: false
       matrix:
         # Must be 0..INTEGRATION_SHARDS-1 (test/ci checks this).
-        shard: [0, 1, 2, 3, 4, 5, 6]
+        shard: [0, 1, 2, 3, 4]
     env:
-      INTEGRATION_SHARDS: 7
+      INTEGRATION_SHARDS: 5
     steps:
       - name: Checkout current commit
         uses: actions/checkout@v4

@@ -34,7 +34,7 @@ INTEGRATION_GINKGO_FOCUS ?=
 INTEGRATION_PROCS ?= 4
 # Run one of INTEGRATION_SHARDS groups of suites (0-based INTEGRATION_SHARD), as CI does. Unset runs all of them.
 INTEGRATION_SHARD ?=
-INTEGRATION_SHARDS ?= 7
+INTEGRATION_SHARDS ?= 5
 ifneq ($(strip $(INTEGRATION_SHARD)),)
 ifndef TEST_DIR
 TEST_DIR := $(shell $(ROOT_DIR)/test/scripts/integration_shard.sh $(INTEGRATION_SHARD) $(INTEGRATION_SHARDS))
