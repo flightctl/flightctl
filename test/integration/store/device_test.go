@@ -209,7 +209,7 @@ var _ = Describe("DeviceStore create", func() {
 				return
 			}
 			raceCalled = true
-			result := db.WithContext(ctx).Create(&model.Device{NamedResource: model.NamedResource{OrgID: orgId, Name: "newresourcename", ResourceVersion: lo.ToPtr(int64(1))}, Spec: model.MakeJSONField(api.DeviceSpec{})})
+			result := db.WithContext(ctx).Create(&model.Device{Resource: model.Resource{OrgID: orgId, Name: "newresourcename", ResourceVersion: lo.ToPtr(int64(1))}, Spec: model.MakeJSONField(api.DeviceSpec{})})
 			Expect(result.Error).ToNot(HaveOccurred())
 		}
 		devStore.SetIntegrationTestCreateOrUpdateCallback(race)
@@ -246,10 +246,10 @@ var _ = Describe("DeviceStore create", func() {
 			}
 			otherupdate := api.Device{Metadata: api.ObjectMeta{Name: lo.ToPtr("mydevice-1")}, Spec: &api.DeviceSpec{Os: &api.DeviceOsSpec{Image: "bah"}}}
 			device, err := model.NewDeviceFromApiResource(&otherupdate)
-			device.OrgID = orgId
-			device.ResourceVersion = lo.ToPtr(int64(5))
 			Expect(err).ToNot(HaveOccurred())
-			result := db.WithContext(ctx).Where("org_id = ? AND name = ?", orgId, device.Name).Updates(device)
+			device.Name = ""
+			device.ResourceVersion = lo.ToPtr(int64(5))
+			result := db.WithContext(ctx).Model(&model.Device{}).Where("org_id = ? AND name = ?", orgId, "mydevice-1").Updates(device)
 			Expect(result.Error).ToNot(HaveOccurred())
 		}
 		devStore.SetIntegrationTestCreateOrUpdateCallback(race)

@@ -65,21 +65,15 @@ func (s *labelSyncMappingStore) InitialMigration(ctx context.Context) error {
 	}
 
 	indexes := []string{
-		`CREATE UNIQUE INDEX label_sync_mappings_org_id_id_uq ON label_sync_mappings (org_id, id)`,
 		`CREATE UNIQUE INDEX ` + destinationKeyUniqueIndexName + ` ON label_sync_mappings (org_id, (spec->>'resourceType'), (spec->>'key')) WHERE spec->>'key' IS NOT NULL`,
-		`CREATE INDEX device_labels_label_sync_mapping_idx ON device_labels (org_id, label_sync_mapping_id) WHERE label_sync_mapping_id IS NOT NULL`,
 		`CREATE INDEX device_labels_label_sync_key_idx ON device_labels (org_id, label_key) INCLUDE (label_sync_mapping_id)`,
 	}
 	models := []any{
 		&model.LabelSyncMapping{},
-		&model.LabelSyncMapping{},
-		&model.DeviceLabel{},
 		&model.DeviceLabel{},
 	}
 	indexNames := []string{
-		"label_sync_mappings_org_id_id_uq",
 		destinationKeyUniqueIndexName,
-		"device_labels_label_sync_mapping_idx",
 		"device_labels_label_sync_key_idx",
 	}
 	for i, statement := range indexes {
@@ -87,15 +81,6 @@ func (s *labelSyncMappingStore) InitialMigration(ctx context.Context) error {
 			if err := db.Exec(statement).Error; err != nil {
 				return err
 			}
-		}
-	}
-
-	if !db.Migrator().HasConstraint(&model.DeviceLabel{}, "device_labels_label_sync_mapping_fk") {
-		if err := db.Exec(`ALTER TABLE device_labels
-			ADD CONSTRAINT device_labels_label_sync_mapping_fk
-			FOREIGN KEY (org_id, label_sync_mapping_id)
-			REFERENCES label_sync_mappings (org_id, id) ON DELETE RESTRICT`).Error; err != nil {
-			return err
 		}
 	}
 	return nil

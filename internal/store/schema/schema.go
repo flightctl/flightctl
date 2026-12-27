@@ -39,6 +39,7 @@ type Index struct {
 	Table   string
 	Columns []string
 	Unique  bool
+	Where   string // condition of the rows in the index; all rows if empty
 }
 
 // EnsureIndex creates an index, and replaces an invalid one that an interrupted
@@ -62,8 +63,12 @@ func EnsureIndex(db *gorm.DB, index Index, concurrently bool) error {
 	if index.Unique {
 		unique = "UNIQUE "
 	}
+	where := ""
+	if index.Where != "" {
+		where = " WHERE " + index.Where
+	}
 	return db.Exec("CREATE " + unique + "INDEX " + mode + "IF NOT EXISTS " + index.Name +
-		" ON " + index.Table + " (" + strings.Join(index.Columns, ", ") + ")").Error
+		" ON " + index.Table + " (" + strings.Join(index.Columns, ", ") + ")" + where).Error
 }
 
 // ReplacePrimaryKey makes a finished unique index on columns the primary key of
@@ -153,12 +158,13 @@ const (
 
 // ForeignKey refers from a column to the UID of a row in the parent table.
 type ForeignKey struct {
-	Name     string
-	Table    string
-	Column   string
-	Parent   string
-	OnDelete DeleteRule
-	NotValid bool // does not check existing rows
+	Name         string
+	Table        string
+	Column       string
+	Parent       string
+	ParentColumn string // uid if empty
+	OnDelete     DeleteRule
+	NotValid     bool // does not check existing rows
 }
 
 // EnsureForeignKey adds a foreign key. If it exists without validation, it
@@ -173,8 +179,12 @@ func EnsureForeignKey(db *gorm.DB, key ForeignKey) error {
 		if key.NotValid {
 			notValid = " NOT VALID"
 		}
+		parentColumn := key.ParentColumn
+		if parentColumn == "" {
+			parentColumn = "uid"
+		}
 		return db.Exec("ALTER TABLE " + key.Table + " ADD CONSTRAINT " + key.Name + " FOREIGN KEY (" + key.Column + ") REFERENCES " + key.Parent +
-			" (uid) ON UPDATE CASCADE ON DELETE " + string(key.OnDelete) + notValid).Error
+			" (" + parentColumn + ") ON UPDATE CASCADE ON DELETE " + string(key.OnDelete) + notValid).Error
 	}
 	if !*validated && !key.NotValid {
 		return db.Exec("ALTER TABLE " + key.Table + " VALIDATE CONSTRAINT " + key.Name).Error

@@ -17,11 +17,11 @@ func (FleetRepository) TableName() string { return "fleet_repos" }
 // DeviceRepository says that the spec of a device without an owner refers to a
 // repository. It has no foreign key to the repository.
 type DeviceRepository struct {
-	RepositoryOrgID uuid.UUID `gorm:"type:uuid;primaryKey"`
-	RepositoryName  string    `gorm:"primaryKey"`
-	DeviceOrgID     uuid.UUID `gorm:"type:uuid;primaryKey"`
-	DeviceName      string    `gorm:"primaryKey"`
-	Device          Device    `gorm:"foreignKey:DeviceOrgID,DeviceName;references:OrgID,Name;constraint:OnDelete:CASCADE"`
+	RepositoryOrgID uuid.UUID  `gorm:"type:uuid;primaryKey"`
+	RepositoryName  string     `gorm:"primaryKey"`
+	DeviceOrgID     uuid.UUID  `gorm:"type:uuid;primaryKey"`
+	DeviceName      string     `gorm:"primaryKey"`
+	DeviceUID       *uuid.UUID `gorm:"column:device_uid;type:uuid"`
 }
 
 func (DeviceRepository) TableName() string { return "device_repos" }

@@ -6,6 +6,8 @@ import (
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/store"
+	"github.com/flightctl/flightctl/internal/store/model"
+	"github.com/flightctl/flightctl/internal/store/schema"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"gorm.io/gorm"
@@ -25,22 +27,28 @@ func (s *Store) InitialMigration(ctx context.Context) error {
 			device_name text NOT NULL,
 			type text NOT NULL,
 			endpoint text NOT NULL,
-			PRIMARY KEY (org_id, device_name, type, endpoint),
-			FOREIGN KEY (org_id, device_name) REFERENCES devices (org_id, name) ON DELETE CASCADE
+			PRIMARY KEY (org_id, device_name, type, endpoint)
 		)`).Error; err != nil {
 		return err
 	}
 	if err := db.Exec(`CREATE INDEX IF NOT EXISTS device_endpoints_lookup_idx ON device_endpoints (org_id, type, endpoint, device_name)`).Error; err != nil {
 		return err
 	}
-	return db.Exec(`CREATE TABLE IF NOT EXISTS device_endpoint_discoveries (
+	if err := db.Exec(`CREATE TABLE IF NOT EXISTS device_endpoint_discoveries (
 			org_id uuid NOT NULL,
 			device_name text NOT NULL,
 			type text NOT NULL,
 			attempt uuid NOT NULL,
-			PRIMARY KEY (org_id, device_name, type),
-			FOREIGN KEY (org_id, device_name) REFERENCES devices (org_id, name) ON DELETE CASCADE
-		)`).Error
+			PRIMARY KEY (org_id, device_name, type)
+		)`).Error; err != nil {
+		return err
+	}
+	for _, table := range []string{"device_endpoints", "device_endpoint_discoveries"} {
+		if err := schema.AddReferenceColumn(db, table, "device_uid"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CheckReady verifies that both relations needed to record endpoint discovery exist.
@@ -51,6 +59,7 @@ func (s *Store) CheckReady(ctx context.Context) error {
 type deviceEndpoint struct {
 	OrgID      uuid.UUID
 	DeviceName string
+	DeviceUID  uuid.UUID
 	Type       string
 	Endpoint   string
 }
@@ -76,16 +85,16 @@ func (s *Store) Begin(ctx context.Context, orgID uuid.UUID, device *domain.Devic
 	var attempt uuid.UUID
 	err := store.RunInTransaction(ctx, s.db, func(tx *gorm.DB) error {
 		current, err := lockCurrentDevice(tx, orgID, device)
-		if err != nil || !current {
+		if err != nil || current == nil {
 			return err
 		}
 		attempt = uuid.New()
-		if err := tx.Exec(`INSERT INTO device_endpoint_discoveries (org_id, device_name, type, attempt)
-			VALUES (?, ?, ?, ?) ON CONFLICT (org_id, device_name, type) DO UPDATE SET attempt = EXCLUDED.attempt`,
-			orgID, *device.Metadata.Name, kind, attempt).Error; err != nil {
+		if err := tx.Exec(`INSERT INTO device_endpoint_discoveries (org_id, device_name, device_uid, type, attempt)
+			VALUES (?, ?, ?, ?, ?) ON CONFLICT (org_id, device_name, type) DO UPDATE SET attempt = EXCLUDED.attempt`,
+			orgID, current.Name, current.UID, kind, attempt).Error; err != nil {
 			return err
 		}
-		return addEndpoints(tx, orgID, *device.Metadata.Name, kind, seeds)
+		return addEndpoints(tx, current, kind, seeds)
 	})
 	return attempt, err
 }
@@ -94,18 +103,17 @@ func (s *Store) Begin(ctx context.Context, orgID uuid.UUID, device *domain.Devic
 func (s *Store) Record(ctx context.Context, orgID uuid.UUID, device *domain.Device, kind string, attempt uuid.UUID, endpoints []string, complete bool) error {
 	return store.RunInTransaction(ctx, s.db, func(tx *gorm.DB) error {
 		current, err := lockCurrentDevice(tx, orgID, device)
-		if err != nil || !current {
+		if err != nil || current == nil {
 			return err
 		}
-		name := *device.Metadata.Name
 		var active int
-		result := tx.Raw(`SELECT 1 FROM device_endpoint_discoveries WHERE org_id = ? AND device_name = ? AND type = ? AND attempt = ?`,
-			orgID, name, kind, attempt).Scan(&active)
+		result := tx.Raw(`SELECT 1 FROM device_endpoint_discoveries WHERE org_id = ? AND device_uid = ? AND type = ? AND attempt = ?`,
+			orgID, current.UID, kind, attempt).Scan(&active)
 		if result.Error != nil || result.RowsAffected == 0 {
 			return result.Error
 		}
 		if complete {
-			stale := tx.Where("org_id = ? AND device_name = ? AND type = ?", orgID, name, kind)
+			stale := tx.Where("org_id = ? AND device_uid = ? AND type = ?", orgID, current.UID, kind)
 			if len(endpoints) > 0 {
 				stale = stale.Where("endpoint NOT IN ?", endpoints)
 			}
@@ -113,27 +121,34 @@ func (s *Store) Record(ctx context.Context, orgID uuid.UUID, device *domain.Devi
 				return err
 			}
 		}
-		return addEndpoints(tx, orgID, name, kind, endpoints)
+		return addEndpoints(tx, current, kind, endpoints)
 	})
 }
 
-func lockCurrentDevice(tx *gorm.DB, orgID uuid.UUID, device *domain.Device) (bool, error) {
+// lockCurrentDevice returns nil if the device is not the current one.
+func lockCurrentDevice(tx *gorm.DB, orgID uuid.UUID, device *domain.Device) (*model.Device, error) {
 	// Serialize index writes with changes to the desired spec and physical device deletion.
 	meta := device.Metadata
-	var present int
-	result := tx.Raw(`SELECT 1 FROM devices WHERE org_id = ? AND name = ? AND deleted_at IS NULL
+	var current model.Device
+	result := tx.Raw(`SELECT uid, org_id, name FROM devices WHERE org_id = ? AND name = ? AND deleted_at IS NULL
 		AND created_at = ? AND generation IS NOT DISTINCT FROM ? AND COALESCE(owner, '') = ? FOR UPDATE`,
-		orgID, lo.FromPtr(meta.Name), meta.CreationTimestamp, meta.Generation, lo.FromPtr(meta.Owner)).Scan(&present)
-	return result.RowsAffected != 0, result.Error
+		orgID, lo.FromPtr(meta.Name), meta.CreationTimestamp, meta.Generation, lo.FromPtr(meta.Owner)).Scan(&current)
+	if result.Error != nil || result.RowsAffected == 0 {
+		return nil, result.Error
+	}
+	if meta.Uid != nil && *meta.Uid != current.UID.String() {
+		return nil, nil
+	}
+	return &current, nil
 }
 
-func addEndpoints(tx *gorm.DB, orgID uuid.UUID, deviceName, kind string, endpoints []string) error {
+func addEndpoints(tx *gorm.DB, device *model.Device, kind string, endpoints []string) error {
 	if len(endpoints) == 0 {
 		return nil
 	}
 	rows := make([]deviceEndpoint, 0, len(endpoints))
 	for _, endpoint := range endpoints {
-		rows = append(rows, deviceEndpoint{OrgID: orgID, DeviceName: deviceName, Type: kind, Endpoint: endpoint})
+		rows = append(rows, deviceEndpoint{OrgID: device.OrgID, DeviceName: device.Name, DeviceUID: device.UID, Type: kind, Endpoint: endpoint})
 	}
 	return tx.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(rows, 500).Error
 }

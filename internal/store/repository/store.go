@@ -209,9 +209,9 @@ func (s *RepositoryStore) GetFleetRefs(ctx context.Context, orgId uuid.UUID, nam
 
 func (s *RepositoryStore) GetDeviceRefs(ctx context.Context, orgId uuid.UUID, name string) (*domain.DeviceList, error) {
 	db := s.getDB(ctx)
-	referring := db.Model(&model.DeviceRepository{}).Select("device_name").Where("repository_org_id = ? AND repository_name = ? AND device_org_id = ?", orgId, name, orgId)
+	referring := db.Model(&model.DeviceRepository{}).Select("device_uid").Where("repository_org_id = ? AND repository_name = ? AND device_org_id = ?", orgId, name, orgId)
 	var devices []model.Device
-	if err := db.Where("org_id = ? AND name IN (?)", orgId, referring).Find(&devices).Error; err != nil {
+	if err := db.Where("org_id = ? AND uid IN (?)", orgId, referring).Find(&devices).Error; err != nil {
 		return nil, store.ErrorFromGormError(err)
 	}
 	deviceList, _ := model.DevicesToApiResource(devices, nil, nil)

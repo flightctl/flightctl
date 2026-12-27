@@ -60,6 +60,9 @@ func (c *Change) DB() *gorm.DB { return c.db }
 
 // FillIdentity gives each row without a UID a random one.
 func (c *Change) FillIdentity(table string) error {
+	if complete, err := c.hasRequiredValue(table, "uid"); err != nil || complete {
+		return err
+	}
 	if !c.online {
 		return c.db.Exec("UPDATE " + table + " SET uid = gen_random_uuid() WHERE uid IS NULL").Error
 	}
@@ -69,6 +72,9 @@ func (c *Change) FillIdentity(table string) error {
 
 // FillReference sets the UID in all rows that have the name of an existing object but no UID.
 func (c *Change) FillReference(reference Reference) error {
+	if complete, err := c.hasRequiredValue(reference.Table, reference.Column); err != nil || complete {
+		return err
+	}
 	if !c.online {
 		return FillReference(c.db, reference)
 	}
@@ -112,8 +118,7 @@ func (c *Change) EnsureForeignKey(key ForeignKey) error {
 
 // RequireValue makes a column NOT NULL. All rows must have a value.
 func (c *Change) RequireValue(table, column string) error {
-	var required bool
-	if err := c.db.Raw("SELECT attnotnull FROM pg_attribute WHERE attrelid = to_regclass(?) AND attname = ?", table, column).Scan(&required).Error; err != nil || required {
+	if required, err := c.hasRequiredValue(table, column); err != nil || required {
 		return err
 	}
 	setNotNull := "ALTER TABLE " + table + " ALTER COLUMN " + column + " SET NOT NULL"
@@ -138,6 +143,12 @@ func (c *Change) RequireValue(table, column string) error {
 		}
 		return tx.Exec("ALTER TABLE " + table + " DROP CONSTRAINT " + check).Error
 	})
+}
+
+func (c *Change) hasRequiredValue(table, column string) (bool, error) {
+	var required bool
+	err := c.db.Raw("SELECT attnotnull FROM pg_attribute WHERE attrelid = to_regclass(?) AND attname = ?", table, column).Scan(&required).Error
+	return required, err
 }
 
 // WithLockedTables runs change in one transaction that locks the tables in this

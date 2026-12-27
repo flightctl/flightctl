@@ -16,6 +16,7 @@ import (
 	"github.com/flightctl/flightctl/internal/store"
 	dependencyrefstore "github.com/flightctl/flightctl/internal/store/dependencyref"
 	"github.com/flightctl/flightctl/internal/store/model"
+	"github.com/flightctl/flightctl/internal/store/schema"
 	"github.com/flightctl/flightctl/internal/store/selector"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
@@ -510,7 +511,7 @@ func (s *DeviceStore) FlagDevicesForRevokedEnrollmentCredential(ctx context.Cont
 	}
 	result := s.getDB(ctx).Exec(`
 		WITH batch AS (
-			SELECT d.name
+			SELECT d.uid
 			FROM devices d
 			WHERE d.org_id = CAST(@org_id AS uuid)
 			  AND d.deleted_at IS NULL
@@ -562,7 +563,7 @@ func (s *DeviceStore) FlagDevicesForRevokedEnrollmentCredential(ctx context.Cont
 			resource_version = d.resource_version + 1
 		FROM batch
 		WHERE d.org_id = CAST(@org_id AS uuid)
-		  AND d.name = batch.name
+		  AND d.uid = batch.uid
 	`, map[string]interface{}{
 		"org_id":            orgId,
 		"credential_name":   credentialName,
@@ -613,6 +614,12 @@ func (s *DeviceStore) SetIntegrationTestCreateOrUpdateCallback(c store.Integrati
 func (s *DeviceStore) InitialMigration(ctx context.Context) error {
 	db := s.getDB(ctx)
 
+	// AutoMigrate would rewrite the locked table to fill the new column.
+	if db.Migrator().HasTable("devices") {
+		if err := schema.AddIdentityColumn(db, "devices"); err != nil {
+			return err
+		}
+	}
 	if err := db.AutoMigrate(&model.Device{}, &model.DeviceLabel{}, &model.DeviceTimestamp{}, &model.DeviceRepository{}); err != nil {
 		return err
 	}
@@ -645,7 +652,7 @@ func (s *DeviceStore) InitialMigration(ctx context.Context) error {
 		return err
 	}
 
-	if err := s.createDeviceLabelsTrigger(db); err != nil {
+	if err := EnsureLabelsTrigger(db); err != nil {
 		return err
 	}
 
@@ -854,8 +861,19 @@ func (s *DeviceStore) createDeviceEnrollmentCredentialIndexes(db *gorm.DB) error
 	return nil
 }
 
-func (s *DeviceStore) createDeviceLabelsTrigger(db *gorm.DB) error {
+// EnsureLabelsTrigger copies the labels of devices to device_labels. The
+// conflict clause of the trigger must match the primary key of device_labels,
+// so this must run again in the transaction that replaces the key.
+func EnsureLabelsTrigger(db *gorm.DB) error {
 	if db.Dialector.Name() == "postgres" {
+		byUID, err := schema.HasPrimaryKey(db, "device_labels", "device_uid", "label_key")
+		if err != nil {
+			return err
+		}
+		device, key := "org_id = NEW.org_id AND device_name = NEW.name", "org_id, device_name, label_key"
+		if byUID {
+			device, key = "device_uid = NEW.uid", "device_uid, label_key"
+		}
 		triggerSQL := `
 		DROP TRIGGER IF EXISTS device_labels_insert ON devices;
 		DROP TRIGGER IF EXISTS device_labels_update ON devices;
@@ -867,15 +885,15 @@ func (s *DeviceStore) createDeviceLabelsTrigger(db *gorm.DB) error {
 		BEGIN
 			IF TG_OP = 'UPDATE' THEN
 				DELETE FROM device_labels
-				WHERE org_id = OLD.org_id AND device_name = OLD.name
+				WHERE ` + device + `
 				AND label_key NOT IN (SELECT jsonb_object_keys(NEW.labels));
 			END IF;
 
 			FOR label IN SELECT * FROM jsonb_each_text(NEW.labels)
 			LOOP
-				INSERT INTO device_labels (org_id, device_name, label_key, label_value)
-				VALUES (NEW.org_id, NEW.name, label.key, label.value)
-				ON CONFLICT (org_id, device_name, label_key) DO UPDATE
+				INSERT INTO device_labels (device_uid, org_id, device_name, label_key, label_value)
+				VALUES (NEW.uid, NEW.org_id, NEW.name, label.key, label.value)
+				ON CONFLICT (` + key + `) DO UPDATE
 				SET label_value = EXCLUDED.label_value;
 			END LOOP;
 
@@ -907,8 +925,8 @@ func (s *DeviceStore) createDeviceTimestampInsertTrigger(db *gorm.DB) error {
 		CREATE OR REPLACE FUNCTION create_device_timestamp()
 		RETURNS TRIGGER AS $$
 		BEGIN
-		    INSERT INTO device_timestamps (name, org_id)
-		    VALUES (NEW.name, NEW.org_id);
+		    INSERT INTO device_timestamps (device_uid, name, org_id)
+		    VALUES (NEW.uid, NEW.name, NEW.org_id);
 		    RETURN NEW;
 		END;
 		$$ LANGUAGE plpgsql;
@@ -923,8 +941,8 @@ func (s *DeviceStore) createDeviceTimestampInsertTrigger(db *gorm.DB) error {
 }
 
 func (s *DeviceStore) backfillDeviceTimestamps(db *gorm.DB) error {
-	return db.Exec(`INSERT INTO device_timestamps (org_id, name)
-		SELECT org_id, name FROM devices WHERE (org_id, name) NOT IN (SELECT org_id, name FROM device_timestamps)`).Error
+	return db.Exec(`INSERT INTO device_timestamps (device_uid, org_id, name)
+		SELECT uid, org_id, name FROM devices WHERE (org_id, name) NOT IN (SELECT org_id, name FROM device_timestamps)`).Error
 }
 
 func (s *DeviceStore) dropLastSeenColumnIfExists(db *gorm.DB) error {
@@ -934,9 +952,14 @@ func (s *DeviceStore) dropLastSeenColumnIfExists(db *gorm.DB) error {
 	return nil
 }
 
-func (s *DeviceStore) replaceMutationReferences(ctx context.Context, orgID uuid.UUID, name string, mutation *DeviceMutation) error {
+func (s *DeviceStore) replaceMutationReferences(ctx context.Context, orgID uuid.UUID, name string, stored *domain.Device, mutation *DeviceMutation) error {
 	if mutation.RepositoryRefs != nil {
-		if err := replaceDeviceRepositoryRefs(s.getDB(ctx), orgID, name, *mutation.RepositoryRefs); err != nil {
+		uid, err := model.UIDFromAPI(stored.Metadata.Uid)
+		if err != nil {
+			return err
+		}
+		device := &model.Device{Resource: model.Resource{UID: uid, OrgID: orgID, Name: name}}
+		if err := replaceDeviceRepositoryRefs(s.getDB(ctx), device, *mutation.RepositoryRefs); err != nil {
 			return err
 		}
 	}
@@ -995,7 +1018,7 @@ func (s *DeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, 
 				if created, createErr = s.Create(txCtx, orgId, dm.Device, dm.Rendered); createErr != nil {
 					return createErr
 				}
-				return s.replaceMutationReferences(txCtx, orgId, name, dm)
+				return s.replaceMutationReferences(txCtx, orgId, name, created, dm)
 			})
 			if err != nil {
 				return nil, err
@@ -1013,7 +1036,7 @@ func (s *DeviceStore) Mutate(ctx context.Context, orgId uuid.UUID, name string, 
 				if retry, updateErr = s.update(txCtx, orgId, before, dm.Device, dm.Rendered, dm.PreserveGeneration, dm.ServiceConditions, cfg); updateErr != nil {
 					return updateErr
 				}
-				if refsErr := s.replaceMutationReferences(txCtx, orgId, name, dm); refsErr != nil {
+				if refsErr := s.replaceMutationReferences(txCtx, orgId, name, before, dm); refsErr != nil {
 					retry = strings.Contains(refsErr.Error(), "deadlock")
 					return refsErr
 				}
@@ -1294,6 +1317,10 @@ func (s *DeviceStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, device 
 		if rvErr != nil {
 			return false, flterrors.ErrIllegalResourceVersionFormat
 		}
+		uid, uidErr := model.UIDFromAPI(current.Metadata.Uid)
+		if uidErr != nil {
+			return false, uidErr
+		}
 
 		status, stashToWrite, stashChanged, mergeErr := mergeStatusForUpdate(device, current, currentStash, &cfg)
 		if mergeErr != nil {
@@ -1327,8 +1354,8 @@ func (s *DeviceStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, device 
 		// Return the stored service conditions with the CAS update so the API
 		// response can merge estimates with the new agent status without a read.
 		var returned model.Device
-		result := s.getDB(ctx).Model(&returned).
-			Where("org_id = ? AND name = ? AND resource_version = ?", orgId, name, rv).
+		result := store.WhereObject(s.getDB(ctx).Model(&returned), orgId, uid, name).
+			Where("resource_version = ?", rv).
 			Clauses(clause.Returning{Columns: []clause.Column{{Name: "service_conditions"}}}).
 			Updates(updates)
 		if result.Error != nil {
@@ -1517,6 +1544,9 @@ func (s *DeviceStore) update(ctx context.Context, orgId uuid.UUID, before, devic
 	if err != nil {
 		return false, err
 	}
+	if existing.UID, err = model.UIDFromAPI(before.Metadata.Uid); err != nil {
+		return false, err
+	}
 	existing.OrgID = orgId
 
 	fromAPI, err := model.NewDeviceFromApiResource(device)
@@ -1595,11 +1625,12 @@ func (s *DeviceStore) update(ctx context.Context, orgId uuid.UUID, before, devic
 		device.Status != nil && device.Status.Lifecycle.Status == domain.DeviceLifecycleStatusDecommissioning &&
 		len(lo.FromPtr(device.Metadata.Labels)) == 0
 	if !decommissionCleanup {
-		if err := s.rejectManagedLabelChanges(ctx, orgId, existing.Name, map[string]string(existing.Labels), map[string]string(fromAPI.Labels)); err != nil {
+		if err := s.rejectManagedLabelChanges(ctx, existing, map[string]string(existing.Labels), map[string]string(fromAPI.Labels)); err != nil {
 			return false, err
 		}
 	}
-	result := s.getDB(ctx).Model(existing).Where("resource_version = ?", lo.FromPtr(existing.ResourceVersion)).Updates(updates)
+	result := store.WhereObject(s.getDB(ctx).Model(&model.Device{}), orgId, existing.UID, existing.Name).
+		Where("resource_version = ?", lo.FromPtr(existing.ResourceVersion)).Updates(updates)
 	if result.Error != nil {
 		err := store.ErrorFromGormError(result.Error)
 		return strings.Contains(err.Error(), "deadlock"), err
@@ -1651,7 +1682,7 @@ func (s *DeviceStore) loadWithTimestamp(ctx context.Context, orgId uuid.UUID, na
 	// (LastSeen nil → disconnected), instead of masquerading as not-found/create.
 	device := s.getDB(ctx).Raw(`SELECT d.*, dt.last_seen
           FROM devices d
-          LEFT JOIN device_timestamps dt ON d.org_id = dt.org_id AND d.name = dt.name
+          LEFT JOIN device_timestamps dt ON dt.device_uid = d.uid
           WHERE d.org_id = ? AND d.name = ? AND d.deleted_at is NULL`, orgId, name).Scan(&deviceModel)
 	if device.Error != nil {
 		return nil, store.ErrorFromGormError(device.Error)
@@ -1787,7 +1818,7 @@ func (s *DeviceStore) List(ctx context.Context, orgId uuid.UUID, listParams Devi
 		}
 		baseQuery = baseQuery.Where("devices.status->'updated'->>'status' = ? AND ("+strings.Join(predicates, " OR ")+")", args...)
 		baseQuery = baseQuery.Where(`EXISTS (SELECT 1 FROM device_timestamps dt
-			WHERE dt.org_id = devices.org_id AND dt.name = devices.name AND dt.last_seen >= ?)`,
+			WHERE dt.device_uid = devices.uid AND dt.last_seen >= ?)`,
 			time.Now().UTC().Add(-domain.DeviceDisconnectedTimeout))
 	}
 
@@ -1896,7 +1927,7 @@ func (s *DeviceStore) ListConnectivityChanged(ctx context.Context, orgId uuid.UU
 	var devices []model.DeviceWithTimestamp
 	queryStr := `SELECT d.*, dt.last_seen
           FROM devices d, device_timestamps dt
-          WHERE d.org_id = ? AND d.deleted_at is NULL AND d.name = dt.name AND d.org_id = dt.org_id AND ((dt.last_seen < ? AND d.status->'summary'->>'status' != ?)
+          WHERE d.org_id = ? AND d.deleted_at is NULL AND dt.device_uid = d.uid AND ((dt.last_seen < ? AND d.status->'summary'->>'status' != ?)
           OR (dt.last_seen >= ? AND d.status->'summary'->>'status' = ?))`
 
 	args := []interface{}{
@@ -1971,7 +2002,7 @@ func (s *DeviceStore) Labels(ctx context.Context, orgId uuid.UUID, listParams st
 	}
 
 	query = query.Select("DISTINCT device_labels.label_key, device_labels.label_value").
-		Joins("JOIN device_labels ON devices.org_id = device_labels.org_id AND devices.name = device_labels.device_name")
+		Joins("JOIN device_labels ON device_labels.device_uid = devices.uid")
 
 	if listParams.Limit > 0 {
 		query = query.Limit(listParams.Limit)
@@ -2118,8 +2149,8 @@ func (s *DeviceStore) markRolloutSelection(ctx context.Context, orgId uuid.UUID,
 	}
 	if limit != nil {
 		query = query.Limit(*limit)
-		query = s.getDB(ctx).Model(&model.Device{}).Where("org_id = ? and name in (?)", orgId,
-			query.Select("name"))
+		query = s.getDB(ctx).Model(&model.Device{}).Where("org_id = ? AND uid IN (?)", orgId,
+			query.Select("uid"))
 	}
 	err = query.Updates(map[string]any{
 		"annotations":      gorm.Expr(fmt.Sprintf(`jsonb_set(COALESCE(annotations, '{}'::jsonb), '{%s}', '""')`, domain.DeviceAnnotationSelectedForRollout)),
@@ -2367,7 +2398,7 @@ func (s *DeviceStore) processAwaitingReconnectAnnotation(ctx context.Context, or
 			),
 			service_conditions = COALESCE(service_conditions, '{}'::jsonb) - 'applicationSummary' - 'applicationSummaryVersion',
 			resource_version = COALESCE(resource_version, 0) + 1
-		WHERE org_id = ? AND name = ? AND deleted_at IS NULL
+		WHERE org_id = ? AND uid = ? AND deleted_at IS NULL
 	`, capabilityBlockedSQL)
 
 	var status string
@@ -2404,7 +2435,7 @@ func (s *DeviceStore) processAwaitingReconnectAnnotation(ctx context.Context, or
 		updatedStatus,
 		deviceReportedVersionStr,
 		orgId,
-		deviceName,
+		device.UID,
 	)
 	err := store.ErrorFromGormError(result.Error)
 	if err != nil {
@@ -2462,7 +2493,11 @@ func (s *DeviceStore) GetLastSeen(ctx context.Context, orgId uuid.UUID, name str
 
 func (s *DeviceStore) OverwriteRepositoryRefs(ctx context.Context, orgId uuid.UUID, name string, repositoryNames ...string) error {
 	return s.getDB(ctx).Transaction(func(innerTx *gorm.DB) error {
-		return replaceDeviceRepositoryRefs(innerTx, orgId, name, repositoryNames)
+		var device model.Device
+		if err := innerTx.Select("uid", "org_id", "name").Where("org_id = ? AND name = ?", orgId, name).Take(&device).Error; err != nil {
+			return store.ErrorFromGormError(err)
+		}
+		return replaceDeviceRepositoryRefs(innerTx, &device, repositoryNames)
 	})
 }
 
@@ -2476,11 +2511,8 @@ func (s *DeviceStore) OverwriteRepositoryRefs(ctx context.Context, orgId uuid.UU
 func (s *DeviceStore) ReplaceRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, repositoryNames ...string) (bool, error) {
 	applied := false
 	err := store.RunInTransaction(ctx, s.dbHandler, func(tx *gorm.DB) error {
-		var current struct {
-			Generation *int64
-			Owner      *string
-		}
-		result := tx.Raw(`SELECT generation, owner FROM devices WHERE org_id = ? AND name = ? AND deleted_at IS NULL FOR UPDATE`, orgId, name).Scan(&current)
+		var current model.Device
+		result := tx.Raw(`SELECT uid, org_id, name, generation, owner FROM devices WHERE org_id = ? AND name = ? AND deleted_at IS NULL FOR UPDATE`, orgId, name).Scan(&current)
 		if result.Error != nil {
 			return store.ErrorFromGormError(result.Error)
 		}
@@ -2490,7 +2522,7 @@ func (s *DeviceStore) ReplaceRepositoryRefsIfCurrent(ctx context.Context, orgId 
 		if lo.FromPtr(current.Generation) != generation || lo.FromPtr(current.Owner) != "" {
 			return nil
 		}
-		if err := replaceDeviceRepositoryRefs(tx, orgId, name, repositoryNames); err != nil {
+		if err := replaceDeviceRepositoryRefs(tx, &current, repositoryNames); err != nil {
 			return err
 		}
 		applied = true
@@ -2502,14 +2534,14 @@ func (s *DeviceStore) ReplaceRepositoryRefsIfCurrent(ctx context.Context, orgId 
 // replaceDeviceRepositoryRefs makes db's device_repos rows for the device
 // match exactly repositoryNames. Names without a Repository yet get a
 // placeholder repository row, as references always have.
-func replaceDeviceRepositoryRefs(db *gorm.DB, orgId uuid.UUID, name string, repositoryNames []string) error {
-	if err := store.CreateMissingRepositories(db, orgId, repositoryNames); err != nil {
+func replaceDeviceRepositoryRefs(db *gorm.DB, device *model.Device, repositoryNames []string) error {
+	if err := store.CreateMissingRepositories(db, device.OrgID, repositoryNames); err != nil {
 		return err
 	}
-	stale := db.Where("device_org_id = ? AND device_name = ?", orgId, name)
+	stale := db.Where("device_org_id = ? AND device_uid = ?", device.OrgID, device.UID)
 	if len(repositoryNames) > 0 {
 		references := lo.Map(lo.Uniq(repositoryNames), func(repositoryName string, _ int) model.DeviceRepository {
-			return model.DeviceRepository{RepositoryOrgID: orgId, RepositoryName: repositoryName, DeviceOrgID: orgId, DeviceName: name}
+			return model.DeviceRepository{RepositoryOrgID: device.OrgID, RepositoryName: repositoryName, DeviceOrgID: device.OrgID, DeviceName: device.Name, DeviceUID: &device.UID}
 		})
 		if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&references).Error; err != nil {
 			return store.ErrorFromGormError(err)
@@ -2521,7 +2553,8 @@ func replaceDeviceRepositoryRefs(db *gorm.DB, orgId uuid.UUID, name string, repo
 
 func (s *DeviceStore) GetRepositoryRefs(ctx context.Context, orgId uuid.UUID, name string) (*domain.RepositoryList, error) {
 	db := s.getDB(ctx)
-	referenced := db.Model(&model.DeviceRepository{}).Select("repository_name").Where("repository_org_id = ? AND device_org_id = ? AND device_name = ?", orgId, orgId, name)
+	device := db.Model(&model.Device{}).Select("uid").Where("org_id = ? AND name = ?", orgId, name)
+	referenced := db.Model(&model.DeviceRepository{}).Select("repository_name").Where("repository_org_id = ? AND device_uid = (?)", orgId, device)
 	var repos []model.Repository
 	if err := db.Where("org_id = ? AND name IN (?)", orgId, referenced).Find(&repos).Error; err != nil {
 		return nil, store.ErrorFromGormError(err)

@@ -10,11 +10,14 @@ import (
 	"github.com/flightctl/flightctl/internal/migration"
 	"github.com/flightctl/flightctl/internal/store"
 	catalogstore "github.com/flightctl/flightctl/internal/store/catalog"
+	devicestore "github.com/flightctl/flightctl/internal/store/device"
+	"github.com/flightctl/flightctl/internal/store/deviceendpoint"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
 	"github.com/flightctl/flightctl/internal/store/model"
 	organizationstore "github.com/flightctl/flightctl/internal/store/organization"
 	repositorystore "github.com/flightctl/flightctl/internal/store/repository"
 	resourcesyncstore "github.com/flightctl/flightctl/internal/store/resourcesync"
+	updatercatalogstore "github.com/flightctl/flightctl/internal/store/updatercatalog"
 	flightlog "github.com/flightctl/flightctl/pkg/log"
 	testutil "github.com/flightctl/flightctl/test/util"
 	"github.com/flightctl/flightctl/test/util/testdb"
@@ -55,6 +58,17 @@ var linkedByUID = []struct{ table, column, parent, onDelete string }{
 	{"image_exports", "owner_uid", "image_builds", " ON DELETE SET NULL"},
 }
 
+// deviceDependents lists the tables with a device_uid and their primary keys.
+// The previous version names the columns of the keys with a device name.
+var deviceDependents = []struct{ table, key string }{
+	{"device_labels", "device_uid, label_key"},
+	{"device_timestamps", "device_uid"},
+	{"device_repos", "repository_org_id, repository_name, device_org_id, device_name"},
+	{"device_endpoints", "org_id, device_name, type, endpoint"},
+	{"device_endpoint_discoveries", "org_id, device_name, type"},
+	{"updater_policy_targets", "org_id, device_name"},
+}
+
 var _ = Describe("Identity of resources", func() {
 	var (
 		log        *logrus.Logger
@@ -88,11 +102,14 @@ var _ = Describe("Identity of resources", func() {
 		Expect(db.Raw(sql, args...).Scan(&values).Error).To(Succeed())
 		return values
 	}
+	primaryKey := func(table string) []string {
+		GinkgoHelper()
+		return queryStrings(`SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = to_regclass(?) AND contype = 'p'`, table)
+	}
 	expectKeys := func() {
 		GinkgoHelper()
 		for _, expected := range identifiedByUID {
-			Expect(queryStrings(`SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = to_regclass(?) AND contype = 'p'`, expected.table)).
-				To(Equal([]string{"PRIMARY KEY (" + expected.uid + ")"}), expected.table)
+			Expect(primaryKey(expected.table)).To(Equal([]string{"PRIMARY KEY (" + expected.uid + ")"}), expected.table)
 			Expect(queryStrings(`SELECT indexdef FROM pg_indexes WHERE tablename = ? AND indexdef LIKE 'CREATE UNIQUE INDEX %'`, expected.table)).
 				To(ContainElement(HaveSuffix("USING btree ("+expected.names+")")), expected.table)
 		}
@@ -112,6 +129,23 @@ var _ = Describe("Identity of resources", func() {
 
 	It("When a database is new it should identify each resource by UID and keep names unique", func() {
 		expectKeys()
+	})
+
+	It("When a database is new it should link the rows of a device by UID", func() {
+		Expect(primaryKey("devices")).To(Equal([]string{"PRIMARY KEY (uid)"}))
+		Expect(queryStrings(`SELECT indexdef FROM pg_indexes WHERE tablename = 'devices' AND indexdef LIKE 'CREATE UNIQUE INDEX %'`)).
+			To(ContainElement(HaveSuffix("USING btree (org_id, name)")))
+		keys := []string{}
+		for _, dependent := range deviceDependents {
+			Expect(primaryKey(dependent.table)).To(Equal([]string{"PRIMARY KEY (" + dependent.key + ")"}))
+			keys = append(keys, dependent.table+": FOREIGN KEY (device_uid) REFERENCES devices(uid) ON UPDATE CASCADE ON DELETE CASCADE")
+			Expect(queryStrings(`SELECT indexdef FROM pg_indexes WHERE tablename = ?`, dependent.table)).
+				To(ContainElement(ContainSubstring("USING btree (device_uid")), dependent.table)
+			Expect(queryStrings(`SELECT is_nullable::text FROM information_schema.columns WHERE table_name = ? AND column_name = 'device_uid'`, dependent.table)).
+				To(Equal([]string{"NO"}), dependent.table)
+		}
+		Expect(queryStrings(`SELECT conrelid::regclass || ': ' || pg_get_constraintdef(oid) FROM pg_constraint WHERE contype = 'f' AND confrelid = 'devices'::regclass`)).
+			To(ConsistOf(keys))
 	})
 
 	It("When a database has the previous keys it should keep its rows and give each a UID", func() {
@@ -210,6 +244,46 @@ var _ = Describe("Identity of resources", func() {
 		Expect(recreated.Metadata.Uid).NotTo(Equal(created.Metadata.Uid))
 	})
 
+	It("When a device is created, updated, and created again it should keep its UID until it is deleted", func() {
+		devices := devicestore.NewDeviceStore(db, log)
+		device := domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr("edge"), Uid: lo.ToPtr(uuid.NewString()), Labels: &map[string]string{"site": "a"}}, Spec: &domain.DeviceSpec{}}
+		created, err := devices.Create(ctx, orgA, &device, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(created.Metadata.Uid).NotTo(BeNil())
+		Expect(created.Metadata.Uid).NotTo(Equal(device.Metadata.Uid), "a client must not choose the UID")
+
+		Expect(devices.UpdateAnnotations(ctx, orgA, "edge", map[string]string{"key": "value"}, nil)).To(Succeed())
+		updated, err := devices.GetWithTimestamp(ctx, orgA, "edge")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(updated.Metadata.Uid).To(Equal(created.Metadata.Uid))
+
+		_, err = devices.Create(ctx, orgA, &device, nil)
+		Expect(err).To(MatchError(flterrors.ErrDuplicateName))
+
+		snapshot, err := devices.GetLabelSnapshot(ctx, orgA, "edge")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(snapshot.Device.Metadata.Uid).To(Equal(created.Metadata.Uid))
+
+		deleted, err := devices.Delete(ctx, orgA, "edge", nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(deleted).To(BeTrue())
+		recreated, err := devices.Create(ctx, orgA, &device, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(recreated.Metadata.Uid).NotTo(Equal(created.Metadata.Uid))
+		Expect(devices.UpdateAnnotations(ctx, orgA, "edge", map[string]string{"key": "value"}, nil)).To(Succeed())
+		same, err := devices.Get(ctx, orgA, "edge")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(same.Metadata.ResourceVersion).To(Equal(snapshot.Device.Metadata.ResourceVersion))
+
+		By("writing with what was read from the deleted device")
+		_, err = devices.ApplyLabels(ctx, orgA, "edge", snapshot, map[string]domain.DesiredDeviceLabel{"site": {Value: "b"}}, nil)
+		Expect(err).To(MatchError(flterrors.ErrResourceVersionConflict))
+		status := domain.NewDeviceStatus()
+		written, _, err := devices.UpdateStatus(ctx, orgA, &domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr("edge")}, Status: &status}, updated)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(written.Metadata.Uid).To(Equal(recreated.Metadata.Uid))
+	})
+
 	Context("two organizations with the same names", func() {
 		row := func(table string, org uuid.UUID) string {
 			GinkgoHelper()
@@ -248,6 +322,72 @@ var _ = Describe("Identity of resources", func() {
 				return err
 			})
 			expectOnlyFirstChanges("fleets", func() error { return fleets.Delete(ctx, orgA, "same", nil) })
+		})
+
+		It("When a device of one is changed or deleted it should leave the other and its rows unchanged", func() {
+			create(func(org uuid.UUID) any {
+				device := &model.Device{Resource: resource(org), Spec: model.MakeJSONField(domain.DeviceSpec{}), Status: model.MakeJSONField(domain.NewDeviceStatus())}
+				device.Labels = map[string]string{"site": "a"}
+				return device
+			})
+			devices := devicestore.NewDeviceStore(db, log)
+			endpoints := deviceendpoint.NewStore(db)
+			policies, err := updatercatalogstore.NewStore(db)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(db.Create(&model.UpdaterCatalogRefresh{Revision: 1}).Error).To(Succeed())
+			_, err = policies.ExpandPendingRefresh(ctx, 10)
+			Expect(err).NotTo(HaveOccurred())
+			for _, org := range []uuid.UUID{orgA, orgB} {
+				Expect(devices.OverwriteRepositoryRefs(ctx, org, "same", "config")).To(Succeed())
+				device, err := devices.Get(ctx, org, "same")
+				Expect(err).NotTo(HaveOccurred())
+				_, err = endpoints.Begin(ctx, org, device, deviceendpoint.OCI, []string{"registry.example.com"})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(devices.Healthcheck(ctx, org, []string{"same"})).To(Succeed())
+			}
+			dependents := func(org uuid.UUID) []string {
+				GinkgoHelper()
+				var rows []string
+				for _, dependent := range deviceDependents {
+					rows = append(rows, queryStrings(`SELECT '`+dependent.table+`' || to_jsonb(r)::text FROM `+dependent.table+` r JOIN devices d ON d.uid = r.device_uid WHERE d.org_id = ?`, org)...)
+				}
+				return rows
+			}
+			Expect(dependents(orgA)).To(HaveLen(len(deviceDependents)))
+			others := dependents(orgB)
+			Expect(others).To(HaveLen(len(deviceDependents)))
+
+			for _, change := range []func() error{
+				func() error {
+					return devices.UpdateAnnotations(ctx, orgA, "same", map[string]string{"key": "value"}, nil)
+				},
+				func() error {
+					snapshot, err := devices.GetLabelSnapshot(ctx, orgA, "same")
+					Expect(err).NotTo(HaveOccurred())
+					_, err = devices.ApplyLabels(ctx, orgA, "same", snapshot, map[string]domain.DesiredDeviceLabel{"site": {Value: "b"}}, nil)
+					return err
+				},
+				func() error {
+					status := domain.NewDeviceStatus()
+					_, _, err := devices.UpdateStatus(ctx, orgA, &domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr("same")}, Status: &status}, nil)
+					return err
+				},
+				func() error { return devices.MarkRolloutSelection(ctx, orgA, store.ListParams{}, lo.ToPtr(1)) },
+				func() error { return devices.OverwriteRepositoryRefs(ctx, orgA, "same", "other") },
+				func() error {
+					_, err := devices.Delete(ctx, orgA, "same", nil)
+					return err
+				},
+			} {
+				second := row("devices", orgB)
+				Expect(change()).To(Succeed())
+				Expect(row("devices", orgB)).To(Equal(second))
+				Expect(dependents(orgB)).To(Equal(others))
+			}
+			Expect(row("devices", orgA)).To(BeEmpty())
+			for _, dependent := range deviceDependents {
+				Expect(queryStrings(`SELECT device_uid::text FROM `+dependent.table)).To(HaveLen(1), dependent.table)
+			}
 		})
 
 		It("When a repository of one is changed or deleted it should leave the other unchanged", func() {

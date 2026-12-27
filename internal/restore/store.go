@@ -48,11 +48,11 @@ func (s *RestoreStore) PrepareDevicesAfterRestore(ctx context.Context) (int64, e
 		WHERE deleted_at IS NULL 
 			AND COALESCE(status->'lifecycle'->>'status', '') NOT IN ($4, $5)
 			AND (annotations->>$1) IS DISTINCT FROM 'true'
-        RETURNING name, org_id)
+        RETURNING uid)
         UPDATE device_timestamps dt
         SET last_seen = NULL
 		FROM updated_devices ud
-		WHERE dt.org_id = ud.org_id AND dt.name = ud.name
+		WHERE dt.device_uid = ud.uid
 	`
 
 	result := db.Exec(sql,

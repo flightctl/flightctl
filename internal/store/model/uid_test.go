@@ -18,6 +18,10 @@ func TestToApiResourceReturnsUID(t *testing.T) {
 		meta func() (domain.ObjectMeta, error)
 		want string
 	}{
+		{"When a device is converted it should return its UID", func() (domain.ObjectMeta, error) {
+			r, err := (&Device{Resource: resource}).ToApiResource()
+			return r.Metadata, err
+		}, uid.String()},
 		{"When a fleet is converted it should return its UID", func() (domain.ObjectMeta, error) {
 			r, err := (&Fleet{Resource: resource}).ToApiResource()
 			return r.Metadata, err
@@ -78,6 +82,9 @@ func TestNewModelIgnoresUIDOfRequest(t *testing.T) {
 		name  string
 		build func() (ResourceInterface, error)
 	}{
+		{"When a device has a UID it should be ignored", func() (ResourceInterface, error) {
+			return NewDeviceFromApiResource(&domain.Device{Metadata: meta})
+		}},
 		{"When a fleet has a UID it should be ignored", func() (ResourceInterface, error) {
 			return NewFleetFromApiResource(&domain.Fleet{Metadata: meta})
 		}},

@@ -565,7 +565,7 @@ func insertMappingScanDevices(ctx context.Context, db *gorm.DB, orgID uuid.UUID,
 		stored.ResourceVersion = lo.ToPtr(int64(1))
 		devices[index] = *stored
 	}
-	return db.WithContext(ctx).Omit("DeviceTimestamp").CreateInBatches(&devices, 500).Error
+	return db.WithContext(ctx).CreateInBatches(&devices, 500).Error
 }
 
 func mappingID(ctx context.Context, db *gorm.DB, orgID uuid.UUID, name string) uuid.UUID {

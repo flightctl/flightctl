@@ -19,12 +19,58 @@ const (
 // largeTable is a table, with the tables that depend on it, that is too large
 // to be changed while it is locked.
 type largeTable struct {
-	name   string
-	change func(change *schema.Change) error
+	name       string
+	names      schema.Index       // keeps the names unique without the primary key
+	references []schema.Reference // to this table; change requires their objects at the end
+	change     func(change *schema.Change) error
 }
 
 // largeTables are changed in this order.
-var largeTables []largeTable
+var largeTables = []largeTable{devices}
+
+// prepareLargeTables creates the indexes that AutoMigrate would otherwise
+// create while the tables are locked.
+func prepareLargeTables(ctx context.Context, db *gorm.DB, log logrus.FieldLogger) error {
+	db = db.WithContext(ctx)
+	change := schema.ChangeOnline(db, log, schema.DefaultLockPolicy)
+	for _, table := range largeTables {
+		if !db.Migrator().HasTable(table.name) {
+			continue
+		}
+		if err := change.EnsureIndex(table.names); err != nil {
+			return fmt.Errorf("prepare %s: %w", table.name, err)
+		}
+	}
+	return nil
+}
+
+// linkLargeTables fills the UIDs of references in new rows. It completely
+// changes tables without rows.
+func linkLargeTables(tx *gorm.DB) error {
+	for _, table := range largeTables {
+		identified, err := schema.HasPrimaryKey(tx, table.name, "uid")
+		if err != nil {
+			return err
+		}
+		for _, reference := range table.references {
+			reference.Required = identified
+			if err := schema.EnsureReferenceTrigger(tx, reference); err != nil {
+				return fmt.Errorf("link %s.%s: %w", reference.Table, reference.Column, err)
+			}
+		}
+		empty, err := schema.TableIsEmpty(tx, table.name)
+		if err != nil {
+			return err
+		}
+		if !empty {
+			continue
+		}
+		if err := table.change(schema.ChangeInTransaction(tx)); err != nil {
+			return fmt.Errorf("migrate %s: %w", table.name, err)
+		}
+	}
+	return nil
+}
 
 // migrateLargeTables changes the large tables while the previous version uses
 // them. After an interruption, the next run continues with the remaining rows.

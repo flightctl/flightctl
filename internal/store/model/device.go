@@ -17,7 +17,7 @@ import (
 )
 
 type Device struct {
-	NamedResource
+	Resource
 
 	// The alias for the device.
 	Alias *string `selector:"metadata.alias"`
@@ -50,16 +50,15 @@ type Device struct {
 	// separately from Spec prevents a console-only response from exposing a
 	// staged policy while a render is held.
 	RenderedUpdatePolicy *JSONField[*domain.DeviceUpdatePolicySpec] `gorm:"type:jsonb"`
-
-	DeviceTimestamp DeviceTimestamp `gorm:"foreignKey:OrgID,Name;references:OrgID,Name;constraint:OnDelete:CASCADE"`
 }
 
 type DeviceTimestamp struct {
-	OrgID uuid.UUID `gorm:"type:uuid;primaryKey;index:,composite:org_name,priority:1"`
+	DeviceUID uuid.UUID `gorm:"column:device_uid;type:uuid;primaryKey"`
+	OrgID     uuid.UUID `gorm:"type:uuid;not null;index:,composite:org_name,priority:1"`
 	// Uniquely identifies the resource within an organization and schema.
 	// Depending on the schema (kind), assigned by the device management system or the crypto identity of the device (public key). Immutable.
 	// This may become a URN later, so it's important API users treat this as an opaque handle.
-	Name string `gorm:"primaryKey;index:,composite:org_name,priority:2" selector:"metadata.name"`
+	Name string `gorm:"not null;index:,composite:org_name,priority:2" selector:"metadata.name"`
 
 	// The last time the device was seen (reported status).  Since this is updated frequently,
 	// we store it in a separate table to avoid bloating the main device table.  In addition we don't index this field
@@ -81,14 +80,12 @@ type DeviceTypePtr interface {
 }
 
 type DeviceLabel struct {
-	OrgID              uuid.UUID  `gorm:"primaryKey;type:uuid;index:,composite:device_label_org_device" selector:"metadata.orgid,hidden,private"`
-	DeviceName         string     `gorm:"primaryKey;index:,composite:device_label_org_device" selector:"metadata.name"`
+	DeviceUID          uuid.UUID  `gorm:"column:device_uid;type:uuid;primaryKey"`
+	OrgID              uuid.UUID  `gorm:"type:uuid;not null;index:,composite:device_label_org_device" selector:"metadata.orgid,hidden,private"`
+	DeviceName         string     `gorm:"not null;index:,composite:device_label_org_device" selector:"metadata.name"`
 	LabelKey           string     `gorm:"primaryKey;index:,composite:device_label_key" selector:"metadata.labels.key"`
 	LabelValue         string     `gorm:"index" selector:"metadata.labels.value"`
 	LabelSyncMappingID *uuid.UUID `gorm:"type:uuid"`
-
-	// Foreign Key Constraint with CASCADE DELETE
-	Device Device `gorm:"foreignKey:OrgID,DeviceName;references:OrgID,Name;constraint:OnDelete:CASCADE"`
 }
 
 type ServiceConditions struct {
@@ -270,7 +267,7 @@ func NewDeviceFromApiResource(resource *domain.Device) (*Device, error) {
 	}
 
 	return &Device{
-		NamedResource: NamedResource{
+		Resource: Resource{
 			Name:            *resource.Metadata.Name,
 			Labels:          lo.FromPtrOr(resource.Metadata.Labels, make(map[string]string)),
 			Annotations:     lo.FromPtr(resource.Metadata.Annotations),
@@ -452,10 +449,11 @@ func (d *Device) ToApiResource(opts ...APIResourceOption) (*domain.Device, error
 		ApiVersion: DeviceAPIVersion(),
 		Kind:       domain.DeviceKind,
 		Metadata: domain.ObjectMeta{
+			Uid:               UIDToAPI(d.UID),
 			Name:              lo.ToPtr(d.Name),
 			CreationTimestamp: lo.ToPtr(d.CreatedAt.UTC()),
-			Labels:            lo.ToPtr(util.EnsureMap(d.NamedResource.Labels)),
-			Annotations:       lo.ToPtr(util.EnsureMap(d.NamedResource.Annotations)),
+			Labels:            lo.ToPtr(util.EnsureMap(d.Resource.Labels)),
+			Annotations:       lo.ToPtr(util.EnsureMap(d.Resource.Annotations)),
 			Generation:        clonePtr(d.Generation),
 			Owner:             clonePtr(d.Owner),
 			ResourceVersion:   resourceVersion,
