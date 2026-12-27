@@ -45,7 +45,9 @@ sudo dnf install -y --setopt=install_weak_deps=False flightctl-agent
 ```
 
 This installs the agent binary, systemd unit, and related core files. It does
-not install greenboot health checks or bootc timer masking. See
+not install greenboot health checks or bootc timer masking. It also installs
+the `podman` and `skopeo` runtime dependencies required to deploy container,
+Quadlet, compose, and VM applications. See
 [Integrating with Greenboot](configuring-device-greenboot.md) for the optional
 `flightctl-greenboot` subpackage.
 
