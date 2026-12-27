@@ -39,8 +39,11 @@ The following fields are encrypted before being stored in PostgreSQL:
 | Device | `renderedConfig` | Rendered device configuration |
 | Device | `renderedApplications` | Rendered device applications |
 | Device | `renderedConfigResources` | Rendered registry configuration resources, including delivered credentials |
+| Instance identity | `privateKey` | Private key used by a child instance to authenticate to its parent |
 
 ### Unprotected fields
+
+Child instance identity private keys are included in encryption key rotation. After rotation, the background migration re-encrypts the key with the active encryption key.
 
 Fields that are not listed in the protected-fields table are not encrypted by Flight Control application-level encryption at rest.
 

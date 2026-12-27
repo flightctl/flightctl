@@ -321,6 +321,7 @@ new_version
 old_version
 ORAS
 p95
+parentconnection
 patch_device_status_duration_seconds
 pprof
 RFC3339
