@@ -70,7 +70,7 @@ func EnsureIndex(db *gorm.DB, index Index, concurrently bool) error {
 // table. The key keeps its name. Foreign keys to the old key must be removed first.
 func ReplacePrimaryKey(db *gorm.DB, table, index string, columns ...string) error {
 	current, err := currentPrimaryKey(db, table)
-	if err != nil || current.Columns == strings.Join(columns, ",") {
+	if err != nil || current.isOn(columns) {
 		return err
 	}
 	name, drop := table+"_pkey", ""
@@ -86,7 +86,7 @@ func ReplacePrimaryKey(db *gorm.DB, table, index string, columns ...string) erro
 // caller creates again, and the index oldIndex on the old columns, if not empty.
 func IdentifyByUID(db *gorm.DB, table, column, oldIndex string) error {
 	current, err := currentPrimaryKey(db, table)
-	if err != nil || current.Columns == column {
+	if err != nil || current.isOn([]string{column}) {
 		return err
 	}
 	var dependents []struct{ Table, Name string }
@@ -115,9 +115,19 @@ func IdentifyByUID(db *gorm.DB, table, column, oldIndex string) error {
 	return db.Exec("DROP INDEX IF EXISTS " + oldIndex).Error
 }
 
+// HasPrimaryKey reports whether the primary key of table is on columns.
+func HasPrimaryKey(db *gorm.DB, table string, columns ...string) (bool, error) {
+	current, err := currentPrimaryKey(db, table)
+	return current.isOn(columns), err
+}
+
 type primaryKey struct {
 	Name    sql.NullString
 	Columns string
+}
+
+func (k primaryKey) isOn(columns []string) bool {
+	return k.Columns == strings.Join(columns, ",")
 }
 
 func currentPrimaryKey(db *gorm.DB, table string) (primaryKey, error) {
@@ -259,7 +269,7 @@ func EnsureReferenceTrigger(db *gorm.DB, reference Reference) error {
 		name, reference.Column, strings.Join(changed, " OR "), lookups.String(), reference.NameColumn, reference.Table)).Error
 }
 
-// FillReference sets the UID in all rows that have a name but no UID.
+// FillReference sets the UID in all rows that have a name but no UID, with one statement.
 func FillReference(db *gorm.DB, reference Reference) error {
 	for _, target := range reference.Targets {
 		if err := db.Exec(fmt.Sprintf(`
