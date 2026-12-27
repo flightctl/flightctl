@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/service/catalog"
 	"github.com/flightctl/flightctl/internal/service/common"
 	"github.com/flightctl/flightctl/internal/service/events"
@@ -104,26 +105,28 @@ func (h *ServiceHandler) ReplaceResourceSync(ctx context.Context, orgId uuid.UUI
 }
 
 func (h *ServiceHandler) DeleteResourceSync(ctx context.Context, orgId uuid.UUID, name string) domain.Status {
-	// Service owns the cascade: one TX for delete + owner cleanup. Catalog/fleet
+	// Service owns the cascade: one TX for owner cleanup + delete. Catalog/fleet
 	// UnsetOwner* join the active TX from ctx via store.DB(ctx, nil).
 	var deleted bool
 	err := h.store.WithTransaction(ctx, func(ctx context.Context) error {
-		var delErr error
-		deleted, delErr = h.store.Delete(ctx, orgId, name)
-		if delErr != nil {
-			return delErr
-		}
-		if !deleted {
+		uid, err := h.store.LockForDelete(ctx, orgId, name)
+		if errors.Is(err, flterrors.ErrResourceNotFound) {
 			return nil
 		}
-		owner := util.SetResourceOwner(domain.ResourceSyncKind, name)
-		if err := h.catalogs.UnsetItemOwner(ctx, orgId, *owner); err != nil {
+		if err != nil {
 			return err
 		}
-		if err := h.catalogs.UnsetOwner(ctx, orgId, *owner); err != nil {
+		if err := h.catalogs.UnsetItemOwner(ctx, orgId, uid); err != nil {
 			return err
 		}
-		return h.fleets.UnsetOwner(ctx, orgId, *owner)
+		if err := h.catalogs.UnsetOwner(ctx, orgId, uid); err != nil {
+			return err
+		}
+		if err := h.fleets.UnsetOwner(ctx, orgId, uid); err != nil {
+			return err
+		}
+		deleted, err = h.store.Delete(ctx, orgId, name)
+		return err
 	})
 	if err == nil && deleted {
 		h.callbackResourceSyncDeleted(ctx, domain.ResourceSyncKind, orgId, name, nil, nil, false, nil)

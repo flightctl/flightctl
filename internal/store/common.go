@@ -458,7 +458,7 @@ func ApplyObjectMetaUpdate(current, resource *domain.ObjectMeta, fieldsToUnset [
 		current.Annotations = resource.Annotations
 	}
 	if resource.Owner != nil || unset("owner") {
-		current.Owner = resource.Owner
+		current.Owner, current.OwnerUid = resource.Owner, resource.OwnerUid
 	}
 }
 

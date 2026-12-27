@@ -113,13 +113,18 @@ var _ = Describe("ResourceSyncStore create", func() {
 			}
 			testutil.CreateTestFleet(ctx, fleetStore, orgId, "myfleet", nil, fleetowner)
 			err := resourceSyncStore.WithTransaction(ctx, func(ctx context.Context) error {
-				if _, err := resourceSyncStore.Delete(ctx, orgId, rsName); err != nil {
+				uid, err := resourceSyncStore.LockForDelete(ctx, orgId, rsName)
+				if err != nil {
 					return err
 				}
 				f, err := fleetStore.List(ctx, orgId, listParams)
 				Expect(err).ToNot(HaveOccurred())
 				Expect(len(f.Items)).To(Equal(1))
-				return fleetStore.UnsetOwner(ctx, store.DB(ctx, nil), orgId, *fleetowner)
+				if err := fleetStore.UnsetOwner(ctx, store.DB(ctx, nil), orgId, uid); err != nil {
+					return err
+				}
+				_, err = resourceSyncStore.Delete(ctx, orgId, rsName)
+				return err
 			})
 			Expect(err).ToNot(HaveOccurred())
 			f, err := fleetStore.List(ctx, orgId, listParams)

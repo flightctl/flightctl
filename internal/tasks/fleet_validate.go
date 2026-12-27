@@ -127,8 +127,9 @@ func (t *FleetValidateLogic) CreateNewTemplateVersionIfFleetValid(ctx context.Co
 
 	templateVersion := domain.TemplateVersion{
 		Metadata: domain.ObjectMeta{
-			Name:  &templateVersionName,
-			Owner: util.SetResourceOwner(domain.FleetKind, *fleet.Metadata.Name),
+			Name:     &templateVersionName,
+			Owner:    util.SetResourceOwner(domain.FleetKind, *fleet.Metadata.Name),
+			OwnerUid: fleet.Metadata.Uid,
 		},
 		Spec: domain.TemplateVersionSpec{Fleet: *fleet.Metadata.Name},
 		Status: &domain.TemplateVersionStatus{

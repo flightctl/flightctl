@@ -297,17 +297,17 @@ func (mr *MockServiceMockRecorder) StopFleetApplication(ctx, orgId, name, appNam
 }
 
 // UnsetOwner mocks base method.
-func (m *MockService) UnsetOwner(ctx context.Context, orgId uuid.UUID, owner string) error {
+func (m *MockService) UnsetOwner(ctx context.Context, orgId, ownerUID uuid.UUID) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "UnsetOwner", ctx, orgId, owner)
+	ret := m.ctrl.Call(m, "UnsetOwner", ctx, orgId, ownerUID)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
 // UnsetOwner indicates an expected call of UnsetOwner.
-func (mr *MockServiceMockRecorder) UnsetOwner(ctx, orgId, owner any) *gomock.Call {
+func (mr *MockServiceMockRecorder) UnsetOwner(ctx, orgId, ownerUID any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnsetOwner", reflect.TypeOf((*MockService)(nil).UnsetOwner), ctx, orgId, owner)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UnsetOwner", reflect.TypeOf((*MockService)(nil).UnsetOwner), ctx, orgId, ownerUID)
 }
 
 // UpdateFleetAnnotations mocks base method.

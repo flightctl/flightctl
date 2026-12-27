@@ -27,6 +27,7 @@ const (
 // fakeResourceSyncStore is a small in-memory implementation of internal/store/resourcesync.Store.
 type fakeResourceSyncStore struct {
 	items map[string]*domain.ResourceSync
+	calls []string
 }
 
 func newFakeResourceSyncStore() *fakeResourceSyncStore {
@@ -84,7 +85,17 @@ func (f *fakeResourceSyncStore) WithTransaction(ctx context.Context, fn func(ctx
 	return fn(ctx)
 }
 
+func (f *fakeResourceSyncStore) LockForDelete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error) {
+	f.calls = append(f.calls, "lock")
+	item, exists := f.items[name]
+	if !exists {
+		return uuid.Nil, flterrors.ErrResourceNotFound
+	}
+	return uuid.MustParse(lo.FromPtr(item.Metadata.Uid)), nil
+}
+
 func (f *fakeResourceSyncStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
+	f.calls = append(f.calls, "delete")
 	if _, exists := f.items[name]; !exists {
 		return false, nil
 	}
@@ -115,16 +126,16 @@ func (f *fakeResourceSyncStore) CountByOrgAndStatus(ctx context.Context, orgId *
 // used by DeleteResourceSync's service-owned cascade.
 type fakeCatalogService struct {
 	catalog.Service
-	unsetItemOwnerCalls []string
-	unsetOwnerCalls     []string
+	unsetItemOwnerCalls []uuid.UUID
+	unsetOwnerCalls     []uuid.UUID
 }
 
-func (f *fakeCatalogService) UnsetItemOwner(ctx context.Context, orgId uuid.UUID, owner string) error {
+func (f *fakeCatalogService) UnsetItemOwner(ctx context.Context, orgId, owner uuid.UUID) error {
 	f.unsetItemOwnerCalls = append(f.unsetItemOwnerCalls, owner)
 	return nil
 }
 
-func (f *fakeCatalogService) UnsetOwner(ctx context.Context, orgId uuid.UUID, owner string) error {
+func (f *fakeCatalogService) UnsetOwner(ctx context.Context, orgId, owner uuid.UUID) error {
 	f.unsetOwnerCalls = append(f.unsetOwnerCalls, owner)
 	return nil
 }
@@ -132,12 +143,14 @@ func (f *fakeCatalogService) UnsetOwner(ctx context.Context, orgId uuid.UUID, ow
 // fakeFleetService embeds fleet.Service (nil) and overrides only UnsetOwner.
 type fakeFleetService struct {
 	fleet.Service
-	unsetOwnerCalls []string
+	store           *fakeResourceSyncStore
+	unsetOwnerCalls []uuid.UUID
 	failUnset       bool
 }
 
-func (f *fakeFleetService) UnsetOwner(ctx context.Context, orgId uuid.UUID, owner string) error {
+func (f *fakeFleetService) UnsetOwner(ctx context.Context, orgId, owner uuid.UUID) error {
 	f.unsetOwnerCalls = append(f.unsetOwnerCalls, owner)
+	f.store.calls = append(f.store.calls, "unset")
 	if f.failUnset {
 		return flterrors.ErrResourceNotFound
 	}
@@ -175,7 +188,7 @@ func (f *fakeEventsService) HandleGenericResourceDeletedEvents(ctx context.Conte
 func newTestHandler() (*ServiceHandler, *fakeResourceSyncStore, *fakeCatalogService, *fakeFleetService, *fakeEventsService) {
 	rsStore := newFakeResourceSyncStore()
 	catSvc := &fakeCatalogService{}
-	flSvc := &fakeFleetService{}
+	flSvc := &fakeFleetService{store: rsStore}
 	evStore := &fakeEventsService{}
 	return NewServiceHandler(rsStore, catSvc, flSvc, evStore, logrus.New()), rsStore, catSvc, flSvc, evStore
 }
@@ -389,28 +402,38 @@ func TestPatchResourceSync(t *testing.T) {
 }
 
 func TestDeleteResourceSync(t *testing.T) {
-	t.Run("When deleting a resource sync it should unset ownership on Catalog and Fleet and fire a deleted callback", func(t *testing.T) {
+	t.Run("When deleting a resource sync it should clear its UID as owner before the deletion and fire a deleted callback", func(t *testing.T) {
 		h, fakeStore, fakeCatalog, fakeFleet, fakeEvents := newTestHandler()
-		orgId := uuid.New()
+		orgId, uid := uuid.New(), uuid.New()
 		rs := testResourceSync("foo")
+		rs.Metadata.Uid = lo.ToPtr(uid.String())
 		fakeStore.items["foo"] = &rs
 
 		status := h.DeleteResourceSync(context.Background(), orgId, "foo")
 		require.Equal(t, statusSuccessCode, status.Code)
 
-		require.Len(t, fakeCatalog.unsetItemOwnerCalls, 1)
-		require.Equal(t, "ResourceSync/foo", fakeCatalog.unsetItemOwnerCalls[0])
-		require.Len(t, fakeCatalog.unsetOwnerCalls, 1)
-		require.Equal(t, "ResourceSync/foo", fakeCatalog.unsetOwnerCalls[0])
-		require.Len(t, fakeFleet.unsetOwnerCalls, 1)
-		require.Equal(t, "ResourceSync/foo", fakeFleet.unsetOwnerCalls[0])
+		require.Equal(t, []uuid.UUID{uid}, fakeCatalog.unsetItemOwnerCalls)
+		require.Equal(t, []uuid.UUID{uid}, fakeCatalog.unsetOwnerCalls)
+		require.Equal(t, []uuid.UUID{uid}, fakeFleet.unsetOwnerCalls)
+		require.Equal(t, []string{"lock", "unset", "delete"}, fakeStore.calls)
 		require.Len(t, fakeEvents.deleted, 1)
+	})
+
+	t.Run("When the resource sync does not exist it should succeed without a deleted event", func(t *testing.T) {
+		h, _, fakeCatalog, fakeFleet, fakeEvents := newTestHandler()
+
+		status := h.DeleteResourceSync(context.Background(), uuid.New(), "foo")
+		require.Equal(t, statusSuccessCode, status.Code)
+		require.Empty(t, fakeCatalog.unsetOwnerCalls)
+		require.Empty(t, fakeFleet.unsetOwnerCalls)
+		require.Empty(t, fakeEvents.deleted)
 	})
 
 	t.Run("When owner cleanup fails it should not emit a deleted event", func(t *testing.T) {
 		h, fakeStore, _, fakeFleet, fakeEvents := newTestHandler()
 		orgId := uuid.New()
 		rs := testResourceSync("foo")
+		rs.Metadata.Uid = lo.ToPtr(uuid.NewString())
 		fakeStore.items["foo"] = &rs
 		fakeFleet.failUnset = true
 

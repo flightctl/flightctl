@@ -7,6 +7,7 @@ import (
 
 	"github.com/flightctl/flightctl/api/core/v1alpha1"
 	"github.com/flightctl/flightctl/internal/domain"
+	catalogservice "github.com/flightctl/flightctl/internal/service/catalog"
 	fleetservice "github.com/flightctl/flightctl/internal/service/fleet"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -635,7 +636,11 @@ func TestCreateOrUpdateMultiple_DoesNotMutateSourceTemplateMetadata(t *testing.T
 	fleetMock := fleetservice.NewMockService(ctrl)
 	fleetMock.EXPECT().
 		ReplaceFleet(gomock.Any(), gomock.Any(), "fleet1", gomock.Any(), false).
-		Return(&domain.Fleet{}, domain.StatusOK())
+		DoAndReturn(func(_ context.Context, _ uuid.UUID, _ string, fleet domain.Fleet, _ bool) (*domain.Fleet, domain.Status) {
+			require.Equal(t, "ResourceSync/owner", lo.FromPtr(fleet.Metadata.Owner))
+			require.Equal(t, "owner-uid", lo.FromPtr(fleet.Metadata.OwnerUid))
+			return &fleet, domain.StatusOK()
+		})
 
 	log := logrus.New()
 	rs := NewResourceSync(nil, fleetMock, nil, nil, log, nil, nil)
@@ -648,7 +653,7 @@ func TestCreateOrUpdateMultiple_DoesNotMutateSourceTemplateMetadata(t *testing.T
 		Generation: lo.ToPtr(int64(3)),
 	}
 
-	err := rs.createOrUpdateMultiple(context.Background(), uuid.New(), lo.ToPtr("owner"), resource)
+	err := rs.createOrUpdateMultiple(context.Background(), uuid.New(), &domain.OwnerRef{Kind: domain.ResourceSyncKind, Name: "owner", UID: "owner-uid"}, resource)
 	require.NoError(t, err)
 
 	require.Equal(t, "Fleet/other", lo.FromPtr(resource.Spec.Template.Metadata.Owner),
@@ -678,6 +683,66 @@ func TestIsValidFile(t *testing.T) {
 		t.Run(tc.filename, func(t *testing.T) {
 			result := isValidFile(tc.filename)
 			assert.Equal(t, tc.expected, result, "Filename: %s", tc.filename)
+		})
+	}
+}
+
+func TestSyncComparesUIDOfOwner(t *testing.T) {
+	const name = "config"
+	meta := func(ownerUID *string) domain.ObjectMeta {
+		return domain.ObjectMeta{Name: lo.ToPtr("object"), Owner: lo.ToPtr("ResourceSync/" + name), OwnerUid: ownerUID}
+	}
+	tests := []struct {
+		name     string
+		ownerUID *string
+		owned    bool
+	}{
+		{"When the owner has the same UID it should manage the object", lo.ToPtr("uid"), true},
+		{"When the owner has only the same name it should not manage the object", lo.ToPtr("other-uid"), false},
+		{"When the owner has the same name and no UID it should manage the object", nil, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			fleets := fleetservice.NewMockService(ctrl)
+			catalogs := catalogservice.NewMockService(ctrl)
+			existing := meta(tt.ownerUID)
+			item := domain.CatalogItem{Metadata: domain.CatalogItemMeta{Catalog: "catalog", Name: existing.Name, Owner: existing.Owner, OwnerUid: existing.OwnerUid}}
+			fleets.EXPECT().GetFleet(gomock.Any(), gomock.Any(), "object", gomock.Any()).Return(&domain.Fleet{Metadata: existing}, domain.StatusOK())
+			fleets.EXPECT().ListFleets(gomock.Any(), gomock.Any(), gomock.Any()).Return(&domain.FleetList{Items: []domain.Fleet{{Metadata: existing}}}, domain.StatusOK())
+			catalogs.EXPECT().GetCatalog(gomock.Any(), gomock.Any(), "object").Return(&domain.Catalog{Metadata: existing}, domain.StatusOK())
+			catalogs.EXPECT().GetCatalog(gomock.Any(), gomock.Any(), "catalog").Return(&domain.Catalog{Metadata: existing}, domain.StatusOK())
+			catalogs.EXPECT().ListCatalogs(gomock.Any(), gomock.Any(), gomock.Any()).Return(&domain.CatalogList{Items: []domain.Catalog{{Metadata: existing}}}, domain.StatusOK())
+			catalogs.EXPECT().GetCatalogItem(gomock.Any(), gomock.Any(), "catalog", "object").Return(&item, domain.StatusOK())
+			catalogs.EXPECT().ListAllCatalogItems(gomock.Any(), gomock.Any(), gomock.Any()).Return(&domain.CatalogItemList{Items: []domain.CatalogItem{item}}, domain.StatusOK())
+			if tt.owned {
+				fleets.EXPECT().DeleteFleet(gomock.Any(), gomock.Any(), "object", false).Return(domain.StatusOK())
+			}
+
+			ctx, log, orgID := context.Background(), logrus.New(), uuid.New()
+			sync := NewResourceSync(nil, fleets, nil, catalogs, log, nil, nil)
+			owner := domain.OwnerRef{Kind: domain.ResourceSyncKind, Name: name, UID: "uid"}
+			desired := domain.ObjectMeta{Name: lo.ToPtr("object")}
+			check := func(err error) {
+				t.Helper()
+				if tt.owned {
+					require.NoError(t, err)
+				} else {
+					require.ErrorContains(t, err, "ResourceSyncs")
+				}
+			}
+			check(sync.validateFleetNameConflicts(ctx, orgID, []*domain.Fleet{{Metadata: desired}}, owner))
+			check(sync.validateCatalogNameConflicts(ctx, orgID, []*domain.Catalog{{Metadata: desired}}, owner))
+			check(sync.validateCatalogItemConflicts(ctx, orgID, []*domain.CatalogItem{{Metadata: domain.CatalogItemMeta{Catalog: "catalog", Name: desired.Name}}}, owner))
+
+			rs := &domain.ResourceSync{Metadata: domain.ObjectMeta{Name: lo.ToPtr(name), Uid: lo.ToPtr("uid")}}
+			require.NoError(t, sync.SyncFleets(ctx, log, orgID, rs, nil, name))
+			staleCatalogs, err := sync.SyncCatalogs(ctx, log, orgID, rs, nil, name)
+			require.NoError(t, err)
+			staleItems, err := sync.SyncCatalogItems(ctx, log, orgID, rs, nil, name)
+			require.NoError(t, err)
+			require.Len(t, staleCatalogs, lo.Ternary(tt.owned, 1, 0))
+			require.Len(t, staleItems, lo.Ternary(tt.owned, 1, 0))
 		})
 	}
 }

@@ -152,9 +152,9 @@ var _ = Describe("ResourceSync Task Integration Tests", func() {
 			},
 		}
 
-		_, status := resourcesyncSvc.CreateResourceSync(ctx, orgId, *resourceSync)
+		created, status := resourcesyncSvc.CreateResourceSync(ctx, orgId, *resourceSync)
 		Expect(status.Code).To(Equal(int32(201)))
-		return resourceSync
+		return created
 	}
 
 	Context("ResourceSync Helper Methods", func() {
@@ -334,6 +334,7 @@ var _ = Describe("ResourceSync Task Integration Tests", func() {
 			Expect(status.Code).To(Equal(int32(200)))
 			Expect(createdFleet.Metadata.Owner).ToNot(BeNil())
 			Expect(*createdFleet.Metadata.Owner).To(Equal("ResourceSync/owner-test-resourcesync"))
+			Expect(createdFleet.Metadata.OwnerUid).To(Equal(rs.Metadata.Uid))
 
 			// Verify the fleet cannot be edited (spec update should fail)
 			updatedFleet := *createdFleet
@@ -1035,6 +1036,7 @@ var _ = Describe("ResourceSync Task Integration Tests", func() {
 			Expect(status.Code).To(Equal(int32(http.StatusOK)))
 			Expect(created.Metadata.Owner).ToNot(BeNil())
 			Expect(*created.Metadata.Owner).To(Equal("ResourceSync/catalog-sync-rs"))
+			Expect(created.Metadata.OwnerUid).To(Equal(rs.Metadata.Uid))
 
 			// Sync catalog items
 			items := []*domain.CatalogItem{
@@ -1078,6 +1080,7 @@ var _ = Describe("ResourceSync Task Integration Tests", func() {
 			Expect(status.Code).To(Equal(int32(http.StatusOK)))
 			Expect(caddy.Metadata.Owner).ToNot(BeNil())
 			Expect(*caddy.Metadata.Owner).To(Equal("ResourceSync/catalog-sync-rs"))
+			Expect(caddy.Metadata.OwnerUid).To(Equal(rs.Metadata.Uid))
 			Expect(caddy.Spec.Versions).To(HaveLen(1))
 
 			prom, status := catalogSvc.GetCatalogItem(ctx, orgId, "infrastructure", "prometheus")

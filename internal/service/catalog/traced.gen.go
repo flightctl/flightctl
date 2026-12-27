@@ -180,10 +180,10 @@ func (_d *TracedService) ReplaceCatalogStatus(ctx context.Context, orgId uuid.UU
 	return cp1, s1
 }
 
-func (_d *TracedService) UnsetItemOwner(ctx context.Context, orgId uuid.UUID, owner string) (err error) {
+func (_d *TracedService) UnsetItemOwner(ctx context.Context, orgId uuid.UUID, ownerUID uuid.UUID) (err error) {
 	ctx, span := startSpan(ctx, "UnsetItemOwner")
 
-	err = _d.inner.UnsetItemOwner(ctx, orgId, owner)
+	err = _d.inner.UnsetItemOwner(ctx, orgId, ownerUID)
 	st := domain.StatusOK()
 	if err != nil {
 		st = domain.StatusInternalServerError(err.Error())
@@ -192,10 +192,10 @@ func (_d *TracedService) UnsetItemOwner(ctx context.Context, orgId uuid.UUID, ow
 	return err
 }
 
-func (_d *TracedService) UnsetOwner(ctx context.Context, orgId uuid.UUID, owner string) (err error) {
+func (_d *TracedService) UnsetOwner(ctx context.Context, orgId uuid.UUID, ownerUID uuid.UUID) (err error) {
 	ctx, span := startSpan(ctx, "UnsetOwner")
 
-	err = _d.inner.UnsetOwner(ctx, orgId, owner)
+	err = _d.inner.UnsetOwner(ctx, orgId, ownerUID)
 	st := domain.StatusOK()
 	if err != nil {
 		st = domain.StatusInternalServerError(err.Error())

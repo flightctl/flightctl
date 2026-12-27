@@ -206,7 +206,7 @@ func (f *fakeFleetStore) ListDisruptionBudgetFleets(ctx context.Context, orgId u
 	return &domain.FleetList{}, nil
 }
 
-func (f *fakeFleetStore) UnsetOwner(ctx context.Context, tx *gorm.DB, orgId uuid.UUID, owner string) error {
+func (f *fakeFleetStore) UnsetOwner(ctx context.Context, tx *gorm.DB, orgId, owner uuid.UUID) error {
 	return f.err
 }
 
@@ -551,6 +551,30 @@ func TestReplaceFleetOwnership(t *testing.T) {
 		require.NotNil(t, result)
 		require.Equal(t, "img-updated", fakeStore.fleets["owned-fleet"].Spec.Template.Spec.Os.Image)
 		require.Equal(t, owner, lo.FromPtr(fakeStore.fleets["owned-fleet"].Metadata.Owner))
+	})
+
+	t.Run("When a new owner is set on an existing fleet it should store its name and UID", func(t *testing.T) {
+		for name, replace := range map[string]func(*ServiceHandler, domain.Fleet) domain.Status{
+			"ReplaceFleet": func(h *ServiceHandler, fleet domain.Fleet) domain.Status {
+				_, status := h.ReplaceFleet(context.Background(), uuid.New(), "fleet", fleet, false)
+				return status
+			},
+			"ReplaceFleetRequireExisting": func(h *ServiceHandler, fleet domain.Fleet) domain.Status {
+				_, status := h.ReplaceFleetRequireExisting(context.Background(), uuid.New(), "fleet", fleet)
+				return status
+			},
+		} {
+			h, fakeStore, _ := newTestHandler()
+			existing := createTestFleet("fleet", &owner)
+			existing.Metadata.OwnerUid = lo.ToPtr("old-uid")
+			fakeStore.fleets["fleet"] = &existing
+
+			updated := createTestFleet("fleet", &owner)
+			updated.Metadata.OwnerUid = lo.ToPtr("new-uid")
+			require.Equal(t, statusSuccessCode, replace(h, updated).Code, name)
+			require.Equal(t, owner, lo.FromPtr(fakeStore.fleets["fleet"].Metadata.Owner), name)
+			require.Equal(t, "new-uid", lo.FromPtr(fakeStore.fleets["fleet"].Metadata.OwnerUid), name)
+		}
 	})
 
 	t.Run("When replacing an unowned fleet with a changed spec it should allow the update", func(t *testing.T) {

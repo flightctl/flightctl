@@ -26,7 +26,6 @@ import (
 	repositoryservice "github.com/flightctl/flightctl/internal/service/repository"
 	mainstore "github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/selector"
-	"github.com/flightctl/flightctl/internal/util"
 	"github.com/flightctl/flightctl/internal/util/validation"
 	"github.com/flightctl/flightctl/internal/worker_client"
 	"github.com/flightctl/flightctl/pkg/queues"
@@ -117,18 +116,18 @@ func (s *imageExportService) Create(ctx context.Context, orgId uuid.UUID, imageE
 	NilOutManagedObjectMetaProperties(&imageExport.Metadata)
 
 	// Validate input
-	if errs, internalErr := s.validate(ctx, orgId, &imageExport); internalErr != nil {
+	sourceBuild, errs, internalErr := s.validate(ctx, orgId, &imageExport)
+	if internalErr != nil {
 		return nil, StatusInternalServerError(internalErr.Error())
 	} else if len(errs) > 0 {
 		return nil, StatusBadRequest(errors.Join(errs...).Error())
 	}
 
-	// Set owner based on the source ImageBuild reference
-	sourceType, _ := imageExport.Spec.Source.Discriminator()
-	if sourceType == string(domain.ImageExportSourceTypeImageBuild) {
-		source, _ := imageExport.Spec.Source.AsImageBuildRefSource()
-		imageExport.Metadata.Owner = util.SetResourceOwner(string(domain.ResourceKindImageBuild), source.ImageBuildRef)
-	}
+	coredomain.SetOwner(&imageExport.Metadata, &coredomain.OwnerRef{
+		Kind: string(domain.ResourceKindImageBuild),
+		Name: lo.FromPtr(sourceBuild.Metadata.Name),
+		UID:  lo.FromPtr(sourceBuild.Metadata.Uid),
+	})
 
 	result, err := s.imageExportStore.Create(ctx, orgId, &imageExport)
 	if err != nil {
@@ -816,8 +815,7 @@ func validateImageExportForDownload(imageExport *domain.ImageExport) error {
 
 // validate performs validation on an ImageExport resource
 // Returns validation errors (4xx) and internal errors (5xx) separately
-func (s *imageExportService) validate(ctx context.Context, orgId uuid.UUID, imageExport *domain.ImageExport) ([]error, error) {
-	var errs []error
+func (s *imageExportService) validate(ctx context.Context, orgId uuid.UUID, imageExport *domain.ImageExport) (sourceBuild *domain.ImageBuild, errs []error, err error) {
 
 	errs = append(errs, validation.ValidateResourceName(imageExport.Metadata.Name)...)
 	errs = append(errs, validation.ValidateLabels(imageExport.Metadata.Labels)...)
@@ -841,8 +839,9 @@ func (s *imageExportService) validate(ctx context.Context, orgId uuid.UUID, imag
 				if errors.Is(err, flterrors.ErrResourceNotFound) {
 					errs = append(errs, fmt.Errorf("spec.source.imageBuildRef: ImageBuild %q not found", source.ImageBuildRef))
 				} else if err != nil {
-					return nil, fmt.Errorf("failed to get ImageBuild %q: %w", source.ImageBuildRef, err)
+					return nil, nil, fmt.Errorf("failed to get ImageBuild %q: %w", source.ImageBuildRef, err)
 				} else {
+					sourceBuild = imageBuild
 					// Validate that the ImageBuild has a destination configured
 					if imageBuild.Spec.Destination.Repository == "" {
 						errs = append(errs, fmt.Errorf("spec.source.imageBuildRef: ImageBuild %q does not have a destination repository configured", source.ImageBuildRef))
@@ -865,7 +864,7 @@ func (s *imageExportService) validate(ctx context.Context, orgId uuid.UUID, imag
 		errs = append(errs, errors.New("spec.format is required"))
 	}
 
-	return errs, nil
+	return sourceBuild, errs, nil
 }
 
 // enqueueImageExportEvent enqueues an event to the imagebuild-queue

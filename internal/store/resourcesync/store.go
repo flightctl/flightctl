@@ -13,6 +13,7 @@ import (
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Store interface {
@@ -23,6 +24,9 @@ type Store interface {
 	CreateOrUpdate(ctx context.Context, orgId uuid.UUID, resourceSync *domain.ResourceSync) (*domain.ResourceSync, *domain.ResourceSync, bool, error)
 	Get(ctx context.Context, orgId uuid.UUID, name string) (*domain.ResourceSync, error)
 	List(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (*domain.ResourceSyncList, error)
+	// LockForDelete returns the UID of a resource sync. Until the transaction of
+	// ctx ends, no other transaction can store this UID as an owner.
+	LockForDelete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error)
 	Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error)
 	WithTransaction(ctx context.Context, fn func(ctx context.Context) error) error
 	UpdateStatus(ctx context.Context, orgId uuid.UUID, resource *domain.ResourceSync) (*domain.ResourceSync, *domain.ResourceSync, error)
@@ -122,6 +126,13 @@ func (s *ResourceSyncStore) List(ctx context.Context, orgId uuid.UUID, listParam
 
 func (s *ResourceSyncStore) WithTransaction(ctx context.Context, fn func(ctx context.Context) error) error {
 	return store.WithTransaction(ctx, s.dbHandler, fn)
+}
+
+func (s *ResourceSyncStore) LockForDelete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error) {
+	var resourceSync model.ResourceSync
+	err := store.DB(ctx, s.dbHandler).Select("uid").Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("org_id = ? AND name = ?", orgId, name).Take(&resourceSync).Error
+	return resourceSync.UID, store.ErrorFromGormError(err)
 }
 
 func (s *ResourceSyncStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {

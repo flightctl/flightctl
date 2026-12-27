@@ -371,6 +371,7 @@ func (s *GenericStore[P, M, A, AL]) updateResource(ctx context.Context, existing
 	// However, don't preserve fields that are explicitly being unset via fieldsToUnset.
 	if resource.GetOwner() == nil && !lo.Contains(fieldsToUnset, "owner") {
 		resource.SetOwner(existing.GetOwner())
+		resource.SetOwnerUID(existing.GetOwnerUID())
 	}
 	// Preserve annotations if they were nil (not updated)
 	if resource.GetAnnotations() == nil && !lo.Contains(fieldsToUnset, "annotations") {

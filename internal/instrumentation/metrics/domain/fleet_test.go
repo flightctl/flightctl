@@ -84,7 +84,7 @@ func (m *MockFleetStore) ListDisruptionBudgetFleets(ctx context.Context, orgId u
 	return nil, nil
 }
 
-func (m *MockFleetStore) UnsetOwner(ctx context.Context, tx *gorm.DB, orgId uuid.UUID, owner string) error {
+func (m *MockFleetStore) UnsetOwner(ctx context.Context, tx *gorm.DB, orgId, owner uuid.UUID) error {
 	return nil
 }
 

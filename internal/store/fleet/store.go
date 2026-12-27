@@ -83,7 +83,7 @@ type Store interface {
 
 	ListRolloutDeviceSelection(ctx context.Context, orgId uuid.UUID) (*domain.FleetList, error)
 	ListDisruptionBudgetFleets(ctx context.Context, orgId uuid.UUID) (*domain.FleetList, error)
-	UnsetOwner(ctx context.Context, tx *gorm.DB, orgId uuid.UUID, owner string) error
+	UnsetOwner(ctx context.Context, tx *gorm.DB, orgId, ownerUID uuid.UUID) error
 	UnsetOwnerByKind(ctx context.Context, tx *gorm.DB, orgId uuid.UUID, resourceKind string) error
 	OverwriteRepositoryRefs(ctx context.Context, orgId uuid.UUID, name string, repositoryNames ...string) error
 	ReplaceRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, repositoryNames ...string) (bool, error)
@@ -396,6 +396,7 @@ func (s *FleetStore) Update(ctx context.Context, orgId uuid.UUID, before, fleet 
 		"labels":           model.MakeJSONMap(fromAPI.Labels),
 		"annotations":      model.MakeJSONMap(fromAPI.Annotations),
 		"owner":            fromAPI.Owner,
+		"owner_uid":        fromAPI.OwnerUID,
 		"generation":       generation,
 		"status":           fromAPI.Status,
 		"resource_version": gorm.Expr("resource_version + 1"),
@@ -657,13 +658,14 @@ func (s *FleetStore) Delete(ctx context.Context, orgId uuid.UUID, name string, e
 	}
 	return err
 }
-func (s *FleetStore) UnsetOwner(ctx context.Context, tx *gorm.DB, orgId uuid.UUID, owner string) error {
+func (s *FleetStore) UnsetOwner(ctx context.Context, tx *gorm.DB, orgId, ownerUID uuid.UUID) error {
 	db := s.getDB(ctx)
 	if tx != nil {
 		db = tx
 	}
-	result := db.Model(&model.Fleet{}).Where("org_id = ? and owner = ?", orgId, owner).Updates(map[string]interface{}{
+	result := db.Model(&model.Fleet{}).Where("org_id = ? AND owner_uid = ?", orgId, ownerUID).Updates(map[string]interface{}{
 		"owner":            nil,
+		"owner_uid":        nil,
 		"resource_version": gorm.Expr("resource_version + 1"),
 	})
 	return store.ErrorFromGormError(result.Error)
@@ -676,6 +678,7 @@ func (s *FleetStore) UnsetOwnerByKind(ctx context.Context, tx *gorm.DB, orgId uu
 	}
 	result := db.Model(&model.Fleet{}).Where("org_id = ? AND owner LIKE ?", orgId, "%"+resourceKind+"/%").Updates(map[string]interface{}{
 		"owner":            nil,
+		"owner_uid":        nil,
 		"resource_version": gorm.Expr("resource_version + 1"),
 	})
 	return store.ErrorFromGormError(result.Error)
@@ -683,7 +686,11 @@ func (s *FleetStore) UnsetOwnerByKind(ctx context.Context, tx *gorm.DB, orgId uu
 
 func (s *FleetStore) OverwriteRepositoryRefs(ctx context.Context, orgId uuid.UUID, name string, repositoryNames ...string) error {
 	return s.getDB(ctx).Transaction(func(innerTx *gorm.DB) error {
-		return replaceFleetRepositoryRefs(innerTx, orgId, name, repositoryNames)
+		var fleet model.Fleet
+		if err := innerTx.Select("uid", "org_id", "name").Where("org_id = ? AND name = ?", orgId, name).Take(&fleet).Error; err != nil {
+			return store.ErrorFromGormError(err)
+		}
+		return replaceFleetRepositoryRefs(innerTx, &fleet, repositoryNames)
 	})
 }
 
@@ -696,10 +703,8 @@ func (s *FleetStore) OverwriteRepositoryRefs(ctx context.Context, orgId uuid.UUI
 func (s *FleetStore) ReplaceRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, repositoryNames ...string) (bool, error) {
 	applied := false
 	err := store.RunInTransaction(ctx, s.dbHandler, func(tx *gorm.DB) error {
-		var current struct {
-			Generation *int64
-		}
-		result := tx.Raw(`SELECT generation FROM fleets WHERE org_id = ? AND name = ? AND deleted_at IS NULL FOR UPDATE`, orgId, name).Scan(&current)
+		var current model.Fleet
+		result := tx.Raw(`SELECT uid, org_id, name, generation FROM fleets WHERE org_id = ? AND name = ? AND deleted_at IS NULL FOR UPDATE`, orgId, name).Scan(&current)
 		if result.Error != nil {
 			return store.ErrorFromGormError(result.Error)
 		}
@@ -709,7 +714,7 @@ func (s *FleetStore) ReplaceRepositoryRefsIfCurrent(ctx context.Context, orgId u
 		if lo.FromPtr(current.Generation) != generation {
 			return nil
 		}
-		if err := replaceFleetRepositoryRefs(tx, orgId, name, repositoryNames); err != nil {
+		if err := replaceFleetRepositoryRefs(tx, &current, repositoryNames); err != nil {
 			return err
 		}
 		applied = true
@@ -845,14 +850,14 @@ func validateFleetOsImage(image string) []error {
 // replaceFleetRepositoryRefs makes db's fleet_repos rows for the fleet match
 // exactly repositoryNames. Names without a Repository yet get a placeholder
 // repository row, as references always have.
-func replaceFleetRepositoryRefs(db *gorm.DB, orgId uuid.UUID, name string, repositoryNames []string) error {
-	if err := store.CreateMissingRepositories(db, orgId, repositoryNames); err != nil {
+func replaceFleetRepositoryRefs(db *gorm.DB, fleet *model.Fleet, repositoryNames []string) error {
+	if err := store.CreateMissingRepositories(db, fleet.OrgID, repositoryNames); err != nil {
 		return err
 	}
-	stale := db.Where("fleet_org_id = ? AND fleet_name = ?", orgId, name)
+	stale := db.Where("fleet_org_id = ? AND fleet_uid = ?", fleet.OrgID, fleet.UID)
 	if len(repositoryNames) > 0 {
 		references := lo.Map(lo.Uniq(repositoryNames), func(repositoryName string, _ int) model.FleetRepository {
-			return model.FleetRepository{RepositoryOrgID: orgId, RepositoryName: repositoryName, FleetOrgID: orgId, FleetName: name}
+			return model.FleetRepository{RepositoryOrgID: fleet.OrgID, RepositoryName: repositoryName, FleetOrgID: fleet.OrgID, FleetName: fleet.Name, FleetUID: &fleet.UID}
 		})
 		if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&references).Error; err != nil {
 			return store.ErrorFromGormError(err)
@@ -864,7 +869,8 @@ func replaceFleetRepositoryRefs(db *gorm.DB, orgId uuid.UUID, name string, repos
 
 func (s *FleetStore) GetRepositoryRefs(ctx context.Context, orgId uuid.UUID, name string) (*domain.RepositoryList, error) {
 	db := s.getDB(ctx)
-	referenced := db.Model(&model.FleetRepository{}).Select("repository_name").Where("repository_org_id = ? AND fleet_org_id = ? AND fleet_name = ?", orgId, orgId, name)
+	fleet := db.Model(&model.Fleet{}).Select("uid").Where("org_id = ? AND name = ?", orgId, name)
+	referenced := db.Model(&model.FleetRepository{}).Select("repository_name").Where("repository_org_id = ? AND fleet_uid = (?)", orgId, fleet)
 	var repos []model.Repository
 	if err := db.Where("org_id = ? AND name IN (?)", orgId, referenced).Find(&repos).Error; err != nil {
 		return nil, store.ErrorFromGormError(err)
