@@ -308,6 +308,15 @@ const (
 	DeviceSpecValidReasonFirmwareUnsupported     = "FirmwareUnsupported"
 )
 
+// Firmware hold messages. A device or fleet is held when rendering does not
+// support its firmware state. The public v1beta1 boundary uses these exact
+// messages to recognize the resulting events, which carry no public details.
+const (
+	DeviceFirmwareHoldMessage = "The device keeps its current spec and rendered output because it has desired firmware or an outstanding firmware attempt, " +
+		"or its template version carries firmware, and device rendering does not support firmware yet."
+	FleetFirmwareHoldMessage = "The fleet template carries firmware, which device rendering does not support yet, so no template version is created from it."
+)
+
 // ========== Device Text ==========
 
 const (

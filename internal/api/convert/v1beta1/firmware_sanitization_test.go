@@ -211,6 +211,29 @@ func TestEventListFromDomainSanitizesFirmwareUpdates(t *testing.T) {
 	require.Equal(t, []domain.ResourceUpdatedDetailsUpdatedFields{domain.Spec, domain.UpdatedFieldStatusFirmware}, sourceDetails.UpdatedFields)
 }
 
+func TestEventListFromDomainOmitsFirmwareHoldEvents(t *testing.T) {
+	deviceHold := domain.Event{
+		Reason:         domain.EventReasonDeviceSpecInvalid,
+		Message:        "Device specification is invalid: " + domain.DeviceFirmwareHoldMessage,
+		InvolvedObject: domain.ObjectReference{Kind: domain.DeviceKind, Name: "dev-a"},
+	}
+	fleetHold := domain.Event{
+		Reason:         domain.EventReasonFleetInvalid,
+		Message:        "Fleet specification is invalid: " + domain.FleetFirmwareHoldMessage + " repository is missing.",
+		InvolvedObject: domain.ObjectReference{Kind: domain.FleetKind, Name: "fleet-a"},
+	}
+	ordinaryInvalid := domain.Event{
+		Reason:         domain.EventReasonDeviceSpecInvalid,
+		Message:        `Device specification is invalid: config "firmware" is invalid.`,
+		InvolvedObject: domain.ObjectReference{Kind: domain.DeviceKind, Name: "dev-b"},
+	}
+
+	converted := NewEventConverter().ListFromDomain(&domain.EventList{Items: []domain.Event{deviceHold, fleetHold, ordinaryInvalid}})
+
+	require.Len(t, converted.Items, 1)
+	require.Equal(t, ordinaryInvalid.Message, converted.Items[0].Message)
+}
+
 func TestConfigResourceFromDomainOmitsFirmwareConsumerBinding(t *testing.T) {
 	private := decodePrivateConfigResource(t, `{"name":"http:vendor","type":"http","repository":"vendor","url":"https://repo.example.com","consumer":{"type":"firmware","intentDigest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","descriptorDigest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},"httpConfig":{"skipServerVerification":true}}`)
 

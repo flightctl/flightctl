@@ -234,15 +234,23 @@ func (h *containmentHarness) seedEnrollmentRequest(name string, mutate func(*api
 func (h *containmentHarness) seedEvent(name, message string, fields ...api.ResourceUpdatedDetailsUpdatedFields) {
 	details := &api.EventDetails{}
 	Expect(details.FromResourceUpdatedDetails(api.ResourceUpdatedDetails{UpdatedFields: fields})).To(Succeed())
+	h.createEvent(name, api.EventReasonResourceUpdated, api.EventTypeNormal, message, details)
+}
+
+func (h *containmentHarness) seedEventWithReason(name string, reason api.EventReason, message string) {
+	h.createEvent(name, reason, api.EventTypeWarning, message, nil)
+}
+
+func (h *containmentHarness) createEvent(name string, reason api.EventReason, eventType api.EventType, message string, details *api.EventDetails) {
 	event := api.Event{
 		ApiVersion:     "v1beta1",
 		Kind:           api.EventKind,
 		Metadata:       api.ObjectMeta{Name: lo.ToPtr(name)},
 		InvolvedObject: api.ObjectReference{Kind: api.DeviceKind, Name: "dev-a"},
-		Reason:         api.EventReasonResourceUpdated,
+		Reason:         reason,
 		Source:         api.EventSource{Component: "containment-test"},
 		Actor:          "service:containment-test",
-		Type:           api.EventTypeNormal,
+		Type:           eventType,
 		Message:        message,
 		Details:        details,
 	}
@@ -582,6 +590,24 @@ var _ = Describe("Firmware public API containment", func() {
 				"event-ordinary": "Device was updated successfully (spec).",
 				"event-mixed":    "Device was updated successfully (spec).",
 			}))
+		})
+
+		It("When firmware hold events exist it should omit them and preserve ordinary invalid events", func() {
+			h.seedEventWithReason("event-device-hold", api.EventReasonDeviceSpecInvalid,
+				"Device specification is invalid: "+api.DeviceFirmwareHoldMessage)
+			h.seedEventWithReason("event-fleet-hold", api.EventReasonFleetInvalid,
+				"Fleet specification is invalid: "+api.FleetFirmwareHoldMessage+" repository is missing.")
+			h.seedEventWithReason("event-ordinary-invalid", api.EventReasonDeviceSpecInvalid,
+				`Device specification is invalid: config "firmware" is invalid.`)
+
+			code, response := h.send(http.MethodGet, "/events", nil)
+			Expect(code).To(Equal(http.StatusOK), response)
+
+			var events apiv1beta1.EventList
+			Expect(json.Unmarshal([]byte(response), &events)).To(Succeed())
+			Expect(events.Items).To(HaveLen(1))
+			Expect(*events.Items[0].Metadata.Name).To(Equal("event-ordinary-invalid"))
+			Expect(events.Items[0].Message).To(Equal(`Device specification is invalid: config "firmware" is invalid.`))
 		})
 	})
 

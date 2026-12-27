@@ -252,7 +252,7 @@ func (t *FleetValidateLogic) setStatus(ctx context.Context, validationErr error)
 // semantics. A hold alone returns nil: the fleet is validated again when it
 // or one of its repositories changes.
 func (t *FleetValidateLogic) setFirmwareHoldStatus(ctx context.Context, validationErr error) error {
-	message := "The fleet template carries firmware, which device rendering does not support yet, so no template version is created from it."
+	message := domain.FleetFirmwareHoldMessage
 	if validationErr != nil {
 		message = fmt.Sprintf("%s %v", message, validationErr)
 	}

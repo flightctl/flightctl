@@ -24,11 +24,10 @@ import (
 // firmwareHoldCondition is the SpecValid condition of a held device.
 func firmwareHoldCondition() domain.Condition {
 	return domain.Condition{
-		Type:   domain.ConditionTypeDeviceSpecValid,
-		Status: domain.ConditionStatusUnknown,
-		Reason: domain.DeviceSpecValidReasonFirmwareUnsupported,
-		Message: "The device keeps its current spec and rendered output because it has desired firmware or an outstanding firmware attempt, " +
-			"or its template version carries firmware, and device rendering does not support firmware yet.",
+		Type:    domain.ConditionTypeDeviceSpecValid,
+		Status:  domain.ConditionStatusUnknown,
+		Reason:  domain.DeviceSpecValidReasonFirmwareUnsupported,
+		Message: domain.DeviceFirmwareHoldMessage,
 	}
 }
 

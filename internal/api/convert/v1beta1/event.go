@@ -43,6 +43,9 @@ func (c *eventConverter) ListFromDomain(l *domain.EventList) *apiv1beta1.EventLi
 
 func eventFromDomain(in domain.Event) (apiv1beta1.Event, bool) {
 	out := in
+	if isFirmwareHoldEvent(in) {
+		return out, false
+	}
 	if in.Details == nil {
 		return out, true
 	}
@@ -75,6 +78,21 @@ func eventFromDomain(in domain.Event) (apiv1beta1.Event, bool) {
 	out.Details = publicDetails
 	out.Message = resourceUpdatedMessage(in.InvolvedObject.Kind, fields)
 	return out, true
+}
+
+// isFirmwareHoldEvent recognizes the events emitted when a device or fleet is
+// held because rendering does not support its firmware state. They carry no
+// details and their whole message is firmware-specific, so the public
+// contract drops them instead of exposing the private feature.
+func isFirmwareHoldEvent(in domain.Event) bool {
+	switch in.Reason {
+	case domain.EventReasonDeviceSpecInvalid:
+		return strings.HasPrefix(in.Message, "Device specification is invalid: "+domain.DeviceFirmwareHoldMessage)
+	case domain.EventReasonFleetInvalid:
+		return strings.HasPrefix(in.Message, "Fleet specification is invalid: "+domain.FleetFirmwareHoldMessage)
+	default:
+		return false
+	}
 }
 
 func resourceUpdatedMessage(kind string, fields []apiv1beta1.ResourceUpdatedDetailsUpdatedFields) string {
