@@ -51,6 +51,7 @@ import (
 	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	"go.uber.org/mock/gomock"
+	"gorm.io/gorm"
 )
 
 type TestHarness struct {
@@ -64,6 +65,7 @@ type TestHarness struct {
 	// internals for server
 	serverListener  net.Listener
 	serversFinished chan struct{}
+	db              *gorm.DB
 
 	// error handler for go routines
 	goRoutineErrorHandler func(error)
@@ -420,6 +422,7 @@ func NewTestHarness(ctx context.Context, testDirPath string, goRoutineErrorHandl
 		Context:               ctx,
 		cancelCtx:             cancel,
 		Server:                apiServer,
+		db:                    db,
 		Client:                client,
 		DeviceStore:           deviceStore,
 		EventStore:            eventStore,
@@ -492,6 +495,8 @@ func (h *TestHarness) Cleanup() {
 	// unset env var for the test dir path
 	os.Unsetenv(agent_config.TestRootDirEnvKey)
 	h.ctrl.Finish()
+	testdb.CloseDB(h.db)
+	h.db = nil
 }
 
 func (h *TestHarness) AgentDownloadedCertificate() bool {
