@@ -74,7 +74,12 @@ func (s *AgentTransportHandler) GetRenderedDevice(w http.ResponseWriter, r *http
 	if body.Spec != nil && body.Spec.ConfigResources != nil {
 		w.Header().Set("Cache-Control", "no-store")
 	}
-	s.SetResponse(w, s.converter.Device().FromDomain(body), status)
+	result, err := s.converter.Device().FromDomainE(body)
+	if err != nil {
+		s.SetResponse(w, nil, domain.StatusInternalServerError(fmt.Sprintf("converting rendered device response: %v", err)))
+		return
+	}
+	s.SetResponse(w, result, status)
 }
 
 // (PUT /api/v1/devices/{name}/status)
@@ -91,9 +96,17 @@ func (s *AgentTransportHandler) ReplaceDeviceStatus(w http.ResponseWriter, r *ht
 		return
 	}
 
-	domainDevice := s.converter.Device().ToDomain(device)
+	domainDevice, err := s.converter.Device().ToDomainE(device)
+	if err != nil {
+		s.SetResponse(w, nil, domain.StatusBadRequest(err.Error()))
+		return
+	}
 	body, status := s.device.ReplaceDeviceStatus(ctx, transport.OrgIDFromContext(ctx), fingerprint, domainDevice, true)
-	apiResult := s.converter.Device().FromDomain(body)
+	apiResult, err := s.converter.Device().FromDomainE(body)
+	if err != nil {
+		s.SetResponse(w, nil, domain.StatusInternalServerError(fmt.Sprintf("converting device response: %v", err)))
+		return
+	}
 	s.SetResponse(w, apiResult, status)
 }
 
@@ -113,7 +126,11 @@ func (s *AgentTransportHandler) PatchDeviceStatus(w http.ResponseWriter, r *http
 
 	domainPatch := s.converter.Common().PatchRequestToDomain(patch)
 	body, status := s.device.PatchDeviceStatus(ctx, transport.OrgIDFromContext(ctx), fingerprint, domainPatch, true)
-	apiResult := s.converter.Device().FromDomain(body)
+	apiResult, err := s.converter.Device().FromDomainE(body)
+	if err != nil {
+		s.SetResponse(w, nil, domain.StatusInternalServerError(fmt.Sprintf("converting device response: %v", err)))
+		return
+	}
 	s.SetResponse(w, apiResult, status)
 }
 
