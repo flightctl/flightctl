@@ -36,5 +36,8 @@ func identifyEnrollmentRequests(change *schema.Change) error {
 	if err := change.EnsureIndex(indexOf(enrollmentRequestCertificate)); err != nil {
 		return err
 	}
-	return change.FillReference(enrollmentRequestPolicy)
+	if err := change.FillReference(enrollmentRequestPolicy); err != nil {
+		return err
+	}
+	return change.EnsureIndex(indexOf(enrollmentRequestPolicy))
 }

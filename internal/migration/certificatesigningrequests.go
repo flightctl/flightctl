@@ -34,5 +34,8 @@ func identifyCertificateSigningRequests(change *schema.Change) error {
 	}); err != nil {
 		return err
 	}
-	return change.FillReference(certificateSigningRequestOwner)
+	if err := change.FillReference(certificateSigningRequestOwner); err != nil {
+		return err
+	}
+	return change.EnsureIndex(indexOf(certificateSigningRequestOwner))
 }
