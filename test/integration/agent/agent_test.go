@@ -19,6 +19,7 @@ import (
 	"github.com/ccoveille/go-safecast"
 	"github.com/flightctl/flightctl/api/core/v1beta1"
 	"github.com/flightctl/flightctl/internal/agent/device/certmanager/provider"
+	"github.com/flightctl/flightctl/internal/agent/device/systeminfo"
 	"github.com/flightctl/flightctl/internal/crypto/signer"
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
@@ -876,18 +877,21 @@ var _ = Describe("Device Agent behavior", func() {
 				return true
 			}, TIMEOUT, POLLING).Should(BeTrue(), "All files in data directory should be deleted during decommissioning")
 
+			Expect(h.WaitForAgentReboot(30*time.Second)).To(Succeed(), "Agent should reboot the device after wiping its data directory")
+
 			// Verify the data directory itself still exists but is empty (or only contains subdirs that are empty)
 			entries, err := os.ReadDir(dataDir)
 			Expect(err).ToNot(HaveOccurred(), "Data directory must exist after decommissioning")
 
-			// Directory should be empty or only contain empty subdirectories
+			// Besides the system info cache, it should be empty or only contain empty subdirectories
 			for _, entry := range entries {
 				if entry.IsDir() {
 					subEntries, subErr := os.ReadDir(filepath.Join(dataDir, entry.Name()))
 					Expect(subErr).ToNot(HaveOccurred())
 					names := lo.Map(subEntries, func(subEntry os.DirEntry, _ int) string { return subEntry.Name() })
 					Expect(names).To(BeEmpty(), "subdirectory %q should be empty after decommissioning, found %v", entry.Name(), names)
-				} else {
+				} else if entry.Name() != systeminfo.ExecutorCacheFileName {
+					// A system info collection already in progress can still write its cache after the wipe.
 					Fail(fmt.Sprintf("Found unexpected file after decommissioning: %s", entry.Name()))
 				}
 			}
