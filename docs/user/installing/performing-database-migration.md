@@ -154,7 +154,7 @@ upgradeHooks:
 
 **Migration Execution Order**:
 
-1. Pre-upgrade hook: migration dry-run (validation only). Any failure aborts the upgrade.
+1. Pre-upgrade hook: migration dry-run (validation only). It creates the indexes for large tables concurrently and leaves them in place, so validation does not lock the tables. Any failure aborts the upgrade.
 2. Pre-upgrade hook: actual migration (expand-only/backward-compatible).
 3. Helm applies the rest of the release changes.
 
@@ -191,7 +191,7 @@ export DB_MIGRATION_PASSWORD=<migration_password>
 # Run migration
 flightctl-db-migrate
 
-# Run dry-run validation only (without applying changes)
+# Run dry-run validation (schema changes are rolled back; prepared indexes remain)
 flightctl-db-migrate --dry-run
 ```
 

@@ -117,10 +117,27 @@ var _ = Describe("Upgrade from release-1.5", func() {
 		Expect(schemaOf(db)).To(Equal(schemaOf(newInstallation(ctx, log))))
 	})
 
-	It("When the migration is a dry run it should leave the database unchanged", func() {
+	It("When the migration is a dry run it should only add the indexes it prepares concurrently", func() {
 		before := schemaOf(db)
+		beforeIndexes := queryStrings(db, `SELECT indexname FROM pg_indexes WHERE schemaname = 'public'`)
+		withoutIndexes := func(lines []string) []string {
+			var result []string
+			for _, line := range lines {
+				if !strings.HasPrefix(line, "index ") {
+					result = append(result, line)
+				}
+			}
+			return result
+		}
+
 		Expect(migration.Run(ctx, db, log, true, enrollmentSignerName)).To(MatchError(migration.ErrDryRunComplete))
-		Expect(schemaOf(db)).To(Equal(before))
+
+		Expect(withoutIndexes(schemaOf(db))).To(Equal(withoutIndexes(before)))
+		Expect(queryStrings(db, `SELECT indexname FROM pg_indexes WHERE schemaname = 'public'`)).To(ConsistOf(append(beforeIndexes,
+			"idx_devices_org_name_uq",
+			"idx_certificate_signing_requests_org_name_uq",
+			"idx_enrollment_requests_org_name_uq",
+		)))
 	})
 
 	It("When step 1 changes label sync mappings it should keep the foreign key of the previous version", func() {
