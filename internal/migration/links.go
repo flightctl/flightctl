@@ -25,7 +25,12 @@ func linkedTable(reference schema.Reference) largeTable {
 	return largeTable{
 		name:       reference.Table,
 		references: []schema.Reference{reference},
-		change:     func(change *schema.Change) error { return change.FillReference(reference) },
+		change: func(change *schema.Change) error {
+			if err := change.FillReference(reference); err != nil {
+				return err
+			}
+			return change.EnsureIndex(indexOf(reference))
+		},
 	}
 }
 

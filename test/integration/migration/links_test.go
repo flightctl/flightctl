@@ -75,6 +75,18 @@ var _ = Describe("Rows of release-1.5 that name another object", func() {
 		Expect(count("certificate_signing_requests WHERE owner = 'ImageBuild/os' AND owner_uid IS NOT NULL")).NotTo(BeZero())
 	})
 
+	It("When the migration runs it should index every UID reference", func() {
+		Expect(migration.Run(ctx, db, log, false, enrollmentSignerName)).To(Succeed())
+		for _, index := range []struct{ table, name string }{
+			{"dependency_refs", "idx_dependency_refs_fleet_uid"},
+			{"delta_prepares", "idx_delta_prepares_object_uid"},
+			{"certificate_signing_requests", "idx_certificate_signing_requests_owner_uid"},
+			{"enrollment_requests", "idx_enrollment_requests_enrollment_policy_uid"},
+		} {
+			Expect(db.Migrator().HasIndex(index.table, index.name)).To(BeTrue(), index.name)
+		}
+	})
+
 	It("When release-1.5 writes after the migration it should link the new rows", func() {
 		Expect(migration.Run(ctx, db, log, false, enrollmentSignerName)).To(Succeed())
 		exec(`DELETE FROM dependency_refs`)
