@@ -49,8 +49,9 @@ var ErrDryRunComplete = errors.New("dry-run complete")
 // Run executes schema migrations within a single transaction, then changes the
 // large tables and runs the vulnerability-source data backfill in bounded
 // transactions. If dryRun is true, the schema migration transaction is rolled
-// back after validation and the other steps are skipped. If another process
-// runs a migration, Run waits until it has finished.
+// back after validation and the other steps are skipped. The indexes prepared
+// concurrently for large tables are left in place. If another process runs a
+// migration, Run waits until it has finished.
 // The provided db must be connected as a user with migration privileges.
 func Run(ctx context.Context, db *gorm.DB, log logrus.FieldLogger, dryRun bool, enrollmentSignerName string) error {
 	return run(ctx, db, log, dryRun, enrollmentSignerName, "", false)
@@ -69,10 +70,8 @@ func run(ctx context.Context, db *gorm.DB, log logrus.FieldLogger, dryRun bool, 
 	ctx = store.WithBypassSpanCheck(ctx)
 
 	return withMigrationLock(ctx, db, log, func(conn *gorm.DB) error {
-		if !dryRun {
-			if err := prepareLargeTables(ctx, conn, log); err != nil {
-				return err
-			}
+		if err := prepareLargeTables(ctx, conn, log); err != nil {
+			return err
 		}
 		err := conn.Transaction(func(tx *gorm.DB) error {
 			txLog := log.WithFields(logrus.Fields{
