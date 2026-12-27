@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/flightctl/flightctl/internal/domain"
+	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/stretchr/testify/require"
 )
@@ -29,6 +30,20 @@ func TestEnrollmentApprovalPolicyConversionOwnsGeneration(t *testing.T) {
 	converted, err = NewEnrollmentApprovalPolicyFromApiResource(resource)
 	require.NoError(t, err)
 	require.Nil(t, converted.Generation)
+}
+
+func TestEnrollmentApprovalPolicyKeepsUIDOfCertificateInColumn(t *testing.T) {
+	uid := uuid.New()
+	record := &EnrollmentApprovalPolicy{Resource: Resource{Name: "west"}, CertificateUID: &uid}
+	resource, err := record.ToApiResource()
+	require.NoError(t, err)
+	require.Equal(t, lo.ToPtr(uid.String()), resource.Status.CertificateUid)
+
+	converted, err := NewEnrollmentApprovalPolicyFromApiResource(resource)
+	require.NoError(t, err)
+	require.Nil(t, converted.CertificateUID)
+	require.Nil(t, converted.Status.Data.CertificateUid)
+	require.Equal(t, lo.ToPtr(uid.String()), resource.Status.CertificateUid, "the argument must not change")
 }
 
 func TestPolicyModelNumericRoundTrip(t *testing.T) {

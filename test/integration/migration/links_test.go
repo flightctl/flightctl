@@ -49,6 +49,8 @@ var _ = Describe("Rows of release-1.5 that name another object", func() {
 	links := []struct{ table, column, uid string }{
 		{"dependency_refs", "fleet_uid", "(SELECT f.uid FROM fleets f WHERE f.org_id = r.org_id AND f.name = r.fleet_name)"},
 		{"enrollment_requests", "enrollment_policy_uid", "(SELECT p.uid FROM enrollment_approval_policies p WHERE p.org_id = r.org_id AND p.name = r.status->>'enrollmentPolicyName')"},
+		{"enrollment_requests", "enrollment_certificate_uid", "(SELECT c.uid FROM certificate_signing_requests c WHERE c.org_id = r.org_id AND c.name = r.status->>'enrollmentCertificateName')"},
+		{"enrollment_approval_policies", "certificate_uid", "(SELECT c.uid FROM certificate_signing_requests c WHERE c.org_id = r.org_id AND c.name = r.certificate_name)"},
 		{"certificate_signing_requests", "owner_uid", `CASE split_part(r.owner, '/', 1)
 			WHEN 'Device' THEN (SELECT d.uid FROM devices d WHERE d.org_id = r.org_id AND 'Device/' || d.name = r.owner)
 			WHEN 'ImageBuild' THEN (SELECT b.uid FROM image_builds b WHERE b.org_id = r.org_id AND 'ImageBuild/' || b.name = r.owner) END`},

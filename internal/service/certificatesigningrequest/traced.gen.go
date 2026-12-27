@@ -77,10 +77,10 @@ func (_d *TracedService) ListCertificateSigningRequests(ctx context.Context, org
 	return cp1, s1
 }
 
-func (_d *TracedService) MarkEnrollmentCredentialFlaggingCompleted(ctx context.Context, orgId uuid.UUID, name string) (cp1 *domain.CertificateSigningRequest, s1 domain.Status) {
+func (_d *TracedService) MarkEnrollmentCredentialFlaggingCompleted(ctx context.Context, orgId uuid.UUID, name string, uid uuid.UUID) (cp1 *domain.CertificateSigningRequest, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "MarkEnrollmentCredentialFlaggingCompleted")
 
-	cp1, s1 = _d.inner.MarkEnrollmentCredentialFlaggingCompleted(ctx, orgId, name)
+	cp1, s1 = _d.inner.MarkEnrollmentCredentialFlaggingCompleted(ctx, orgId, name, uid)
 	endSpan(span, s1)
 	return cp1, s1
 }

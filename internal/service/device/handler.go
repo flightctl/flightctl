@@ -1686,10 +1686,10 @@ func (h *DeviceServiceHandler) validateDevicePatch(ctx context.Context, orgId uu
 	return status
 }
 
-func (h *DeviceServiceHandler) FlagDevicesForRevokedEnrollmentCredential(ctx context.Context, orgId uuid.UUID, credentialName string, limit int) (int64, domain.Status) {
-	count, err := h.deviceStore.FlagDevicesForRevokedEnrollmentCredential(ctx, orgId, credentialName, limit)
+func (h *DeviceServiceHandler) FlagDevicesForRevokedEnrollmentCredential(ctx context.Context, orgId, credentialUID uuid.UUID, limit int) (int64, domain.Status) {
+	count, err := h.deviceStore.FlagDevicesForRevokedEnrollmentCredential(ctx, orgId, credentialUID, limit)
 	if err != nil {
-		return 0, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &credentialName)
+		return 0, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, nil)
 	}
 	return count, domain.StatusOK()
 }

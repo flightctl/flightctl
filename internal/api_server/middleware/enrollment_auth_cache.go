@@ -17,6 +17,7 @@ const missingCSRStatusValue = "null"
 
 type enrollmentCSRStatusCacheEntry struct {
 	Name   *string                                 `json:"name,omitempty"`
+	UID    *string                                 `json:"uid,omitempty"`
 	Status *domain.CertificateSigningRequestStatus `json:"status,omitempty"`
 }
 

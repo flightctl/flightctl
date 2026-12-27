@@ -47,7 +47,7 @@ func (h *ServiceHandler) completeTPMChallenge(ctx context.Context, orgID uuid.UU
 			// was challenged. Unrelated edits can leave the proof intact.
 			if expected.Status == nil || current.Status == nil || current.Spec.Csr != expected.Spec.Csr ||
 				lo.FromPtr(current.Metadata.Uid) != lo.FromPtr(expected.Metadata.Uid) ||
-				lo.FromPtr(current.Status.EnrollmentCertificateName) != lo.FromPtr(expected.Status.EnrollmentCertificateName) {
+				lo.FromPtr(current.Status.EnrollmentCertificateUid) != lo.FromPtr(expected.Status.EnrollmentCertificateUid) {
 				return flterrors.ErrResourceVersionConflict
 			}
 			if tpmChallengeSucceeded(current) {
@@ -95,6 +95,7 @@ func (h *ServiceHandler) updateStatus(ctx context.Context, orgId uuid.UUID, reso
 		status.Certificate = nil
 		status.Approval = nil
 		status.EnrollmentCertificateName = nil
+		status.EnrollmentCertificateUid = nil
 		status.EnrollmentPolicyName = nil
 		status.EnrollmentPolicyUid = nil
 		status.EnrollmentPolicyResourceVersion = nil
@@ -106,6 +107,7 @@ func (h *ServiceHandler) updateStatus(ctx context.Context, orgId uuid.UUID, reso
 			status.Certificate = current.Status.Certificate
 			status.Approval = current.Status.Approval
 			status.EnrollmentCertificateName = current.Status.EnrollmentCertificateName
+			status.EnrollmentCertificateUid = current.Status.EnrollmentCertificateUid
 			status.EnrollmentPolicyName = current.Status.EnrollmentPolicyName
 			status.EnrollmentPolicyUid = current.Status.EnrollmentPolicyUid
 			status.EnrollmentPolicyResourceVersion = current.Status.EnrollmentPolicyResourceVersion

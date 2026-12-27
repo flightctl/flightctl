@@ -301,6 +301,28 @@ func (s *AgentGrpcServer) updateStatusAndSendSuccess(ctx context.Context, stream
 	return nil
 }
 
+// withChallengeCredential refuses a challenge with another enrollment credential
+// than the one that created the request.
+func (s *AgentGrpcServer) withChallengeCredential(ctx context.Context, request *api.EnrollmentRequest) (context.Context, error) {
+	if request.Status.EnrollmentCertificateName == nil {
+		return ctx, nil
+	}
+	leaf, err := verifiedPeerCertificate(ctx)
+	if err != nil {
+		return nil, err
+	}
+	orgID, ok := util.GetOrgIdFromContext(ctx)
+	if !ok {
+		orgID = org.DefaultID
+	}
+	credential, allowed, _ := s.enrollmentAuthMiddleware.CSRStatusAllowsEnrollment(ctx, orgID, leaf)
+	bound := request.Status.EnrollmentCertificateUid
+	if !allowed || bound == nil || lo.FromPtr(credential.UID) != *bound {
+		return nil, status.Error(codes.PermissionDenied, "TPM challenge credential does not match the enrollment request")
+	}
+	return enrollmentrequest.WithTPMChallengeCredential(ctx, crypto.CertificateDigest(leaf.Raw)), nil
+}
+
 // TPMChallenge implements the TPM challenge-response protocol for device enrollment
 func (s *AgentGrpcServer) TPMChallenge(stream pb.Enrollment_TPMChallengeServer) error {
 	ctx := stream.Context()
@@ -319,20 +341,9 @@ func (s *AgentGrpcServer) TPMChallenge(stream pb.Enrollment_TPMChallengeServer) 
 		return err
 	}
 
-	if binding := enrollmentRequest.Status.EnrollmentCertificateName; binding != nil {
-		leaf, err := verifiedPeerCertificate(ctx)
-		if err != nil {
-			return err
-		}
-		orgID, ok := util.GetOrgIdFromContext(ctx)
-		if !ok {
-			orgID = org.DefaultID
-		}
-		name, allowed, _ := s.enrollmentAuthMiddleware.CSRStatusAllowsEnrollment(ctx, orgID, leaf)
-		if !allowed || lo.FromPtr(name) != *binding {
-			return status.Error(codes.PermissionDenied, "TPM challenge credential does not match the enrollment request")
-		}
-		ctx = enrollmentrequest.WithTPMChallengeCredential(ctx, crypto.CertificateDigest(leaf.Raw))
+	ctx, err = s.withChallengeCredential(ctx, enrollmentRequest)
+	if err != nil {
+		return err
 	}
 
 	challenge, err := s.generateAndSendChallenge(stream, parsed)

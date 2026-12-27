@@ -105,9 +105,7 @@ func (policies *PolicyStore) Mutate(ctx context.Context, orgID uuid.UUID, name s
 			record.OrgID = orgID
 			record.Status = model.MakeJSONField(domain.EnrollmentApprovalPolicyStatus{})
 			record.ResourceVersion, record.Generation = lo.ToPtr(int64(1)), lo.ToPtr(int64(1))
-			if err := policies.writePolicy(ctx, record, func(db *gorm.DB) error {
-				return db.Clauses(clause.Returning{}).Create(record).Error
-			}); err != nil {
+			if err := policies.createPolicy(ctx, record); err != nil {
 				return nil, persistenceError(err)
 			}
 			return record.ToApiResource()
@@ -163,6 +161,10 @@ func (policies *PolicyStore) persistUpdate(ctx context.Context, orgID uuid.UUID,
 	if record.UID, err = model.UIDFromAPI(before.Metadata.Uid); err != nil {
 		return false, fmt.Errorf("read UID of enrollment approval policy: %w", err)
 	}
+	certificateUID, err := model.UIDFromAPI(before.Status.CertificateUid)
+	if err != nil {
+		return false, fmt.Errorf("read certificate UID of enrollment approval policy: %w", err)
+	}
 	record.OrgID = orgID
 	record.ResourceVersion = lo.ToPtr(lo.FromPtr(previous.ResourceVersion) + 1)
 	record.Generation = previous.Generation
@@ -171,7 +173,7 @@ func (policies *PolicyStore) persistUpdate(ctx context.Context, orgID uuid.UUID,
 	}
 	// RETURNING populates server-owned status without including it in the update.
 	var rowsAffected int64
-	err = policies.writePolicy(ctx, record, func(db *gorm.DB) error {
+	err = policies.updatePolicy(ctx, record, certificateUID, func(db *gorm.DB) error {
 		result := db.Model(record).Where("org_id = ? AND uid = ? AND certificate_name = ? AND resource_version = ?", orgID, record.UID, previous.CertificateName, previous.ResourceVersion).Clauses(clause.Returning{}).Select("spec", "labels", "annotations", "resource_version", "generation", "updated_at").Updates(record)
 		rowsAffected = result.RowsAffected
 		return result.Error
@@ -190,28 +192,59 @@ func (policies *PolicyStore) persistUpdate(ctx context.Context, orgID uuid.UUID,
 	return false, nil
 }
 
-func (policies *PolicyStore) writePolicy(ctx context.Context, record *model.EnrollmentApprovalPolicy, write func(*gorm.DB) error) error {
+// createPolicy links the policy to the certificate signing request that has the
+// name at this moment. The lock keeps the request until the policy is stored.
+func (policies *PolicyStore) createPolicy(ctx context.Context, record *model.EnrollmentApprovalPolicy) error {
+	return store.RunInTransaction(ctx, policies.db, func(db *gorm.DB) error {
+		credential, err := lockCredential(db.Where("org_id = ? AND name = ?", record.OrgID, record.CertificateName))
+		if err != nil {
+			return err
+		}
+		if record.Spec.Data.Enabled && !credentialIsUsable(credential) {
+			return ErrCredentialUnavailable
+		}
+		if credential != nil {
+			record.CertificateUID = &credential.UID
+		}
+		// Without a credential, the foreign key refuses the policy.
+		return db.Clauses(clause.Returning{}).Create(record).Error
+	})
+}
+
+func (policies *PolicyStore) updatePolicy(ctx context.Context, record *model.EnrollmentApprovalPolicy, certificateUID uuid.UUID, update func(*gorm.DB) error) error {
 	if !record.Spec.Data.Enabled {
-		return write(store.DB(ctx, policies.db))
+		return update(store.DB(ctx, policies.db))
 	}
 	// Validation may have read the credential before revocation. Lock the CSR
 	// through the enabled write so revocation either sees this policy or wins
 	// first and causes the write to be rejected.
 	return store.RunInTransaction(ctx, policies.db, func(db *gorm.DB) error {
-		var credential model.CertificateSigningRequest
-		err := db.Select("status").Clauses(clause.Locking{Strength: "SHARE"}).
-			Where("org_id = ? AND name = ? AND spec IS NOT NULL", record.OrgID, record.CertificateName).Take(&credential).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrCredentialUnavailable
-		}
+		credential, err := lockCredential(db.Where("org_id = ? AND uid = ?", record.OrgID, certificateUID))
 		if err != nil {
 			return err
 		}
-		if credential.Status != nil && credential.Status.Data.HasRevocation() {
+		if !credentialIsUsable(credential) {
 			return ErrCredentialUnavailable
 		}
-		return write(db)
+		return update(db)
 	})
+}
+
+// lockCredential returns nil if the query finds no certificate signing request.
+func lockCredential(query *gorm.DB) (*model.CertificateSigningRequest, error) {
+	var credential model.CertificateSigningRequest
+	err := query.Select("uid", "status").Clauses(clause.Locking{Strength: "SHARE"}).Where("spec IS NOT NULL").Take(&credential).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &credential, nil
+}
+
+func credentialIsUsable(credential *model.CertificateSigningRequest) bool {
+	return credential != nil && (credential.Status == nil || !credential.Status.Data.HasRevocation())
 }
 
 // Delete retains policy history, accounting and the reserved name.

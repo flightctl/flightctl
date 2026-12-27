@@ -35,7 +35,7 @@ func withoutUIDs(body any) any {
 			clearUIDs(&result.Metadata)
 			if resource.Status != nil {
 				status := *resource.Status
-				status.EnrollmentPolicyUid = nil
+				status.EnrollmentCertificateUid, status.EnrollmentPolicyUid = nil, nil
 				result.Status = &status
 			}
 			return &result

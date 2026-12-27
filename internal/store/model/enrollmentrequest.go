@@ -18,6 +18,9 @@ type EnrollmentRequest struct {
 	// TPMCredentialDigest binds a verified TPM result to the authenticated issuing leaf.
 	TPMCredentialDigest string
 
+	// The certificate signing request of the enrollment credential, whose name is in the status.
+	EnrollmentCertificateUID *uuid.UUID `gorm:"type:uuid" selector:"status.enrollmentCertificateUid"`
+
 	// The policy that approved the request, whose name is in the status.
 	EnrollmentPolicyUID *uuid.UUID `gorm:"type:uuid"`
 
@@ -42,11 +45,15 @@ func NewEnrollmentRequestFromApiResource(resource *domain.EnrollmentRequest) (*E
 	if resource.Status != nil {
 		status = *resource.Status
 	}
+	certificateUID, err := UIDFromAPI(status.EnrollmentCertificateUid)
+	if err != nil {
+		return nil, fmt.Errorf("invalid UID of the enrollment certificate: %w", err)
+	}
 	policyUID, err := UIDFromAPI(status.EnrollmentPolicyUid)
 	if err != nil {
 		return nil, fmt.Errorf("invalid UID of the enrollment policy: %w", err)
 	}
-	status.EnrollmentPolicyUid = nil
+	status.EnrollmentCertificateUid, status.EnrollmentPolicyUid = nil, nil
 	var resourceVersion *int64
 	if resource.Metadata.ResourceVersion != nil {
 		i, err := strconv.ParseInt(lo.FromPtr(resource.Metadata.ResourceVersion), 10, 64)
@@ -62,9 +69,10 @@ func NewEnrollmentRequestFromApiResource(resource *domain.EnrollmentRequest) (*E
 			Annotations:     lo.FromPtr(resource.Metadata.Annotations),
 			ResourceVersion: resourceVersion,
 		},
-		EnrollmentPolicyUID: lo.EmptyableToPtr(policyUID),
-		Spec:                MakeJSONField(resource.Spec),
-		Status:              MakeJSONField(status),
+		EnrollmentCertificateUID: lo.EmptyableToPtr(certificateUID),
+		EnrollmentPolicyUID:      lo.EmptyableToPtr(policyUID),
+		Spec:                     MakeJSONField(resource.Spec),
+		Status:                   MakeJSONField(status),
 	}, nil
 }
 
@@ -86,6 +94,7 @@ func (e *EnrollmentRequest) ToApiResource(opts ...APIResourceOption) (*domain.En
 	if e.Status != nil {
 		status = e.Status.Data
 	}
+	status.EnrollmentCertificateUid = UIDToAPI(lo.FromPtr(e.EnrollmentCertificateUID))
 	status.EnrollmentPolicyUid = UIDToAPI(lo.FromPtr(e.EnrollmentPolicyUID))
 
 	return &domain.EnrollmentRequest{

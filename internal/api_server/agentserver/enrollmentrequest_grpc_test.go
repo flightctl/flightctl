@@ -23,6 +23,7 @@ import (
 	"github.com/flightctl/flightctl/internal/tpm"
 	fcrypto "github.com/flightctl/flightctl/pkg/crypto"
 	"github.com/google/uuid"
+	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -56,13 +57,16 @@ func (f *agentServerFakeStatusKVStore) Set(ctx context.Context, key string, valu
 	return nil
 }
 
-func TestEnrollmentCSRStatusStreamInterceptorWhenCSRIsDeniedItShouldRejectTPMChallenge(t *testing.T) {
+// newServerWithCredential returns a server that knows one enrollment credential
+// and the context of a client that presents it.
+func newServerWithCredential(t *testing.T, csrUID string, condition domain.ConditionType) (*AgentGrpcServer, *agentServerFakeCSRService, context.Context) {
+	t.Helper()
 	ctx := context.Background()
 	tempDir := t.TempDir()
 	caClient, _, err := crypto.EnsureCA(cacfg.NewDefault(tempDir))
 	require.NoError(t, err)
 
-	csrName := "denied-enrollment-credential"
+	csrName := "enrollment-credential"
 	clientCert, err := caClient.MakeClientCertificate(ctx, filepath.Join(tempDir, "client.crt"), filepath.Join(tempDir, "client.key"), csrName, 1)
 	require.NoError(t, err)
 	peerCertificate := clientCert.Certs[0]
@@ -71,11 +75,11 @@ func TestEnrollmentCSRStatusStreamInterceptorWhenCSRIsDeniedItShouldRejectTPMCha
 
 	csrs := &agentServerFakeCSRService{
 		items: []domain.CertificateSigningRequest{{
-			Metadata: domain.ObjectMeta{Name: &csrName},
+			Metadata: domain.ObjectMeta{Name: &csrName, Uid: &csrUID},
 			Status: &domain.CertificateSigningRequestStatus{
 				Certificate: &certificatePEM,
 				Conditions: []domain.Condition{{
-					Type:   domain.ConditionTypeCertificateSigningRequestDenied,
+					Type:   condition,
 					Status: domain.ConditionStatusTrue,
 				}},
 			},
@@ -98,6 +102,11 @@ func TestEnrollmentCSRStatusStreamInterceptorWhenCSRIsDeniedItShouldRejectTPMCha
 			},
 		},
 	})
+	return server, csrs, peerCtx
+}
+
+func TestEnrollmentCSRStatusStreamInterceptorWhenCSRIsDeniedItShouldRejectTPMChallenge(t *testing.T) {
+	server, csrs, peerCtx := newServerWithCredential(t, uuid.NewString(), domain.ConditionTypeCertificateSigningRequestDenied)
 
 	ctrl := gomock.NewController(t)
 	defer ctrl.Finish()
@@ -108,7 +117,7 @@ func TestEnrollmentCSRStatusStreamInterceptorWhenCSRIsDeniedItShouldRejectTPMCha
 		require.FailNow(t, "denied CSR must not reach TPMChallenge handler")
 		return nil
 	}
-	err = server.enrollmentCSRStatusStreamInterceptor(
+	err := server.enrollmentCSRStatusStreamInterceptor(
 		nil,
 		stream,
 		&grpc.StreamServerInfo{FullMethod: tpmChallengeFullMethod},
@@ -119,6 +128,32 @@ func TestEnrollmentCSRStatusStreamInterceptorWhenCSRIsDeniedItShouldRejectTPMCha
 	require.True(t, ok)
 	require.Equal(t, codes.Unauthenticated, st.Code())
 	require.Equal(t, 1, csrs.calls)
+}
+
+func TestWithChallengeCredential(t *testing.T) {
+	csrUID := uuid.NewString()
+	server, _, peerCtx := newServerWithCredential(t, csrUID, domain.ConditionTypeCertificateSigningRequestApproved)
+	name := lo.ToPtr("enrollment-credential")
+	tests := []struct {
+		name    string
+		status  api.EnrollmentRequestStatus
+		refused bool
+	}{
+		{"When the request was created with the credential it should accept the challenge", api.EnrollmentRequestStatus{EnrollmentCertificateName: name, EnrollmentCertificateUid: &csrUID}, false},
+		{"When the request belongs to a deleted credential with the same name it should refuse the challenge", api.EnrollmentRequestStatus{EnrollmentCertificateName: name, EnrollmentCertificateUid: lo.ToPtr(uuid.NewString())}, true},
+		{"When the request has only the name of the credential it should refuse the challenge", api.EnrollmentRequestStatus{EnrollmentCertificateName: name}, true},
+		{"When the request was created without a credential it should accept the challenge", api.EnrollmentRequestStatus{}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := server.withChallengeCredential(peerCtx, &api.EnrollmentRequest{Status: &tt.status})
+			if tt.refused {
+				require.Equal(t, codes.PermissionDenied, status.Code(err))
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestEnrollmentCSRStatusStreamInterceptorWhenMethodUsesManagementAuthItShouldPassThrough(t *testing.T) {

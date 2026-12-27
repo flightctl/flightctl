@@ -28,3 +28,7 @@ func linkedTable(reference schema.Reference) largeTable {
 		change:     func(change *schema.Change) error { return change.FillReference(reference) },
 	}
 }
+
+func indexOf(reference schema.Reference) schema.Index {
+	return schema.Index{Name: "idx_" + reference.Table + "_" + reference.Column, Table: reference.Table, Columns: []string{reference.Column}}
+}

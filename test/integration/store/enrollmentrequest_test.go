@@ -331,6 +331,7 @@ var _ = Describe("enrollmentRequestStore create", func() {
 					Spec:     api.EnrollmentRequestSpec{Csr: "csr"},
 					Status: &api.EnrollmentRequestStatus{
 						EnrollmentCertificateName: lo.ToPtr(credentialName),
+						EnrollmentCertificateUid:  lo.ToPtr(credentialUID(credentialName).String()),
 						Conditions:                conditions,
 						Approval:                  approval,
 					},
@@ -360,12 +361,17 @@ var _ = Describe("enrollmentRequestStore create", func() {
 				Message: "kept",
 			}}, nil)
 			createRequest("pending-b", "credential-b", nil, nil)
+			_, err := enrollmentRequestStore.Create(ctx, orgId, &api.EnrollmentRequest{
+				Metadata: api.ObjectMeta{Name: lo.ToPtr("pending-of-deleted-a")},
+				Status:   &api.EnrollmentRequestStatus{EnrollmentCertificateName: lo.ToPtr("credential-a"), EnrollmentCertificateUid: lo.ToPtr(uuid.NewString())},
+			})
+			Expect(err).ToNot(HaveOccurred())
 
-			count, err := enrollmentRequestStore.DenyEnrollmentRequestsForRevokedCredential(ctx, orgId, "credential-a", 1)
+			count, err := enrollmentRequestStore.DenyEnrollmentRequestsForRevokedCredential(ctx, orgId, credentialUID("credential-a"), "credential-a", 1)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(count).To(Equal(int64(1)))
 
-			count, err = enrollmentRequestStore.DenyEnrollmentRequestsForRevokedCredential(ctx, orgId, "credential-a", 1000)
+			count, err = enrollmentRequestStore.DenyEnrollmentRequestsForRevokedCredential(ctx, orgId, credentialUID("credential-a"), "credential-a", 1000)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(count).To(Equal(int64(1)))
 
@@ -394,11 +400,13 @@ var _ = Describe("enrollmentRequestStore create", func() {
 			Expect(alreadyDeniedCondition).ToNot(BeNil())
 			Expect(alreadyDeniedCondition.Message).To(Equal("kept"))
 
-			other, err := enrollmentRequestStore.Get(ctx, orgId, "pending-b")
-			Expect(err).ToNot(HaveOccurred())
-			Expect(api.FindStatusCondition(other.Status.Conditions, api.ConditionTypeCertificateSigningRequestDenied)).To(BeNil())
+			for _, name := range []string{"pending-b", "pending-of-deleted-a"} {
+				other, err := enrollmentRequestStore.Get(ctx, orgId, name)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(api.FindStatusCondition(other.Status.Conditions, api.ConditionTypeCertificateSigningRequestDenied)).To(BeNil())
+			}
 
-			count, err = enrollmentRequestStore.DenyEnrollmentRequestsForRevokedCredential(ctx, orgId, "credential-a", 1000)
+			count, err = enrollmentRequestStore.DenyEnrollmentRequestsForRevokedCredential(ctx, orgId, credentialUID("credential-a"), "credential-a", 1000)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(count).To(BeZero())
 		})

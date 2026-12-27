@@ -105,10 +105,10 @@ func (_d *TracedDeviceService) DeleteDevice(ctx context.Context, orgId uuid.UUID
 	return s1
 }
 
-func (_d *TracedDeviceService) FlagDevicesForRevokedEnrollmentCredential(ctx context.Context, orgId uuid.UUID, credentialName string, limit int) (i1 int64, s1 domain.Status) {
+func (_d *TracedDeviceService) FlagDevicesForRevokedEnrollmentCredential(ctx context.Context, orgId uuid.UUID, credentialUID uuid.UUID, limit int) (i1 int64, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "FlagDevicesForRevokedEnrollmentCredential")
 
-	i1, s1 = _d.inner.FlagDevicesForRevokedEnrollmentCredential(ctx, orgId, credentialName, limit)
+	i1, s1 = _d.inner.FlagDevicesForRevokedEnrollmentCredential(ctx, orgId, credentialUID, limit)
 	endSpan(span, s1)
 	return i1, s1
 }

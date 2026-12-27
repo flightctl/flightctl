@@ -9516,6 +9516,10 @@ components:
           maxLength: 253
           pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
           description: Optional tenant-local enrollment credential CSR reference. Consumers must resolve authoritative state before use; absence does not prevent enrollment.
+        enrollmentCertificateUid:
+          type: string
+          readOnly: true
+          description: The unique identifier of the certificate signing request of the enrollment credential.
         enrollmentPolicyName:
           type: string
           readOnly: true
@@ -12430,6 +12434,10 @@ components:
       additionalProperties: false
       required: [enrollmentCount]
       properties:
+        certificateUid:
+          description: The unique identifier of the certificate signing request that spec.certificateName selects.
+          type: string
+          readOnly: true
         enrollmentCount:
           description: Server-owned lifetime count of committed automatic approvals, initialized to zero.
           type: integer

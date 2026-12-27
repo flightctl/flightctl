@@ -300,6 +300,15 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *request.Metadata.Name)).To(Succeed())
 		assertRollback(*request.Metadata.Name)
 	})
+	It("When a request belongs to a deleted credential with the same name it should not approve it automatically", func() {
+		request := CreateTestER()
+		request.Status = &domain.EnrollmentRequestStatus{EnrollmentCertificateName: &credentialName, EnrollmentCertificateUid: lo.ToPtr(uuid.NewString()), Conditions: []domain.Condition{}}
+		_, err := requests.Create(suite.Ctx, suite.OrgID, &request)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, *request.Metadata.Name)).To(Succeed())
+		Expect(domain.FindStatusCondition(load(*request.Metadata.Name).Status.Conditions, domain.ConditionTypeEnrollmentRequestAutoApprovalPending).Reason).To(Equal("EnrollmentCredentialUnavailable"))
+		Expect(count()).To(BeZero())
+	})
 	It("When many policies exist it should bound candidates for the selected credential", func() {
 		otherCredential, status := suite.CertificateSigningRequest.CreateCertificateSigningRequest(suite.Ctx, suite.OrgID, CreateTestCSR())
 		Expect(status.Code).To(Equal(int32(201)))
@@ -318,7 +327,7 @@ var _ = Describe("Enrollment admission", func() {
 		}
 		Expect(suite.DB.WithContext(suite.Ctx).Create(&records).Error).To(Succeed())
 
-		candidates, err := requests.ListEnabledPolicies(suite.Ctx, suite.OrgID, *otherCredential.Metadata.Name)
+		candidates, err := requests.ListEnabledPolicies(suite.Ctx, suite.OrgID, domain.UIDOf(&otherCredential.Metadata))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(candidates).To(HaveLen(enrollmentpolicy.MaxCandidates + 1))
 
@@ -631,6 +640,9 @@ var _ = Describe("Enrollment admission", func() {
 		foreignRequest := *pending
 		foreignRequest.Metadata.ResourceVersion = nil
 		foreignRequest.Metadata.CreationTimestamp = nil
+		foreignStatus := *pending.Status
+		foreignStatus.EnrollmentCertificateUid = nil
+		foreignRequest.Status = &foreignStatus
 		foreign, err := requests.Create(otherOrgCtx, otherOrg, &foreignRequest)
 		Expect(err).NotTo(HaveOccurred())
 		var foreignPolicy model.EnrollmentApprovalPolicy
@@ -783,12 +795,12 @@ var _ = Describe("Enrollment admission", func() {
 		Expect(handler.TryAutoApproveEnrollmentRequest(suite.Ctx, suite.OrgID, name)).To(Succeed())
 		committed := load(name)
 		pending := create()
-		_, status := suite.CertificateSigningRequest.RevokeCertificateSigningRequest(suite.Ctx, suite.OrgID, credentialName, domain.EnrollmentCertificateRevocationRequest{Reason: "test"})
+		revoked, status := suite.CertificateSigningRequest.RevokeCertificateSigningRequest(suite.Ctx, suite.OrgID, credentialName, domain.EnrollmentCertificateRevocationRequest{Reason: "test"})
 		Expect(status.Code).To(Equal(int32(200)))
-		changed, status := handler.DenyEnrollmentRequestsForRevokedCredential(suite.Ctx, suite.OrgID, credentialName, domain.EnrollmentCredentialRevocationBatchSize)
+		changed, status := handler.DenyEnrollmentRequestsForRevokedCredential(suite.Ctx, suite.OrgID, domain.UIDOf(&revoked.Metadata), credentialName, domain.EnrollmentCredentialRevocationBatchSize)
 		Expect(status.Code).To(Equal(int32(200)))
 		Expect(changed).To(Equal(int64(1)))
-		changed, status = suite.Device.FlagDevicesForRevokedEnrollmentCredential(suite.Ctx, suite.OrgID, credentialName, domain.EnrollmentCredentialRevocationBatchSize)
+		changed, status = suite.Device.FlagDevicesForRevokedEnrollmentCredential(suite.Ctx, suite.OrgID, domain.UIDOf(&revoked.Metadata), domain.EnrollmentCredentialRevocationBatchSize)
 		Expect(status.Code).To(Equal(int32(200)))
 		Expect(changed).To(Equal(int64(1)))
 		device, err := suite.DeviceStore.Get(suite.Ctx, suite.OrgID, name)

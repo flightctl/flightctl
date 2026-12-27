@@ -396,7 +396,7 @@ func (s *CertificateSigningRequestStore) Revoke(ctx context.Context, orgId uuid.
 		}
 		// Preserve the policy binding and status, including its lifetime count.
 		return s.getDB(txCtx).Model(&model.EnrollmentApprovalPolicy{}).
-			Where("org_id = ? AND certificate_name = ? AND spec->'enabled' = 'true'::jsonb", orgId, name).
+			Where("org_id = ? AND certificate_uid = ? AND spec->'enabled' = 'true'::jsonb", orgId, domain.UIDOf(&updated.Metadata)).
 			Updates(map[string]any{
 				"spec":             gorm.Expr("jsonb_set(spec, '{enabled}', 'false'::jsonb)"),
 				"resource_version": gorm.Expr("COALESCE(resource_version, 0) + 1"),

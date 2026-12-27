@@ -42,27 +42,27 @@ func (s *EnrollmentRequestStore) GetAdmissionSnapshot(ctx context.Context, orgID
 		return nil, err
 	}
 	snapshot := &AdmissionSnapshot{Request: request, TPMCredentialDigest: record.TPMCredentialDigest}
-	if request.Status == nil || lo.FromPtr(request.Status.EnrollmentCertificateName) == "" {
+	if record.EnrollmentCertificateUID == nil {
 		return snapshot, nil
 	}
 	var credential model.CertificateSigningRequest
-	err = db.Where("org_id = ? AND name = ? AND spec IS NOT NULL", orgID, *request.Status.EnrollmentCertificateName).Take(&credential).Error
+	err = db.Where("org_id = ? AND uid = ? AND spec IS NOT NULL", orgID, *record.EnrollmentCertificateUID).Take(&credential).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return snapshot, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read enrollment credential %q: %w", *request.Status.EnrollmentCertificateName, err)
+		return nil, fmt.Errorf("read enrollment credential %s: %w", *record.EnrollmentCertificateUID, err)
 	}
 	snapshot.Credential, err = credential.ToApiResource()
 	return snapshot, err
 }
 
-func (s *EnrollmentRequestStore) ListEnabledPolicies(ctx context.Context, orgID uuid.UUID, certificateName string) ([]domain.EnrollmentApprovalPolicy, error) {
+func (s *EnrollmentRequestStore) ListEnabledPolicies(ctx context.Context, orgID, certificateUID uuid.UUID) ([]domain.EnrollmentApprovalPolicy, error) {
 	var records []model.EnrollmentApprovalPolicy
-	err := s.getDB(ctx).Where("org_id = ? AND certificate_name = ? AND spec @> ?", orgID, certificateName, `{"enabled":true}`).
+	err := s.getDB(ctx).Where("org_id = ? AND certificate_uid = ? AND spec @> ?", orgID, certificateUID, `{"enabled":true}`).
 		Order("name").Limit(enrollmentpolicy.MaxCandidates + 1).Find(&records).Error
 	if err != nil {
-		return nil, fmt.Errorf("list enabled enrollment policies for credential %q: %w", certificateName, err)
+		return nil, fmt.Errorf("list enabled enrollment policies for credential %s: %w", certificateUID, err)
 	}
 	policies, err := model.EnrollmentApprovalPoliciesToApiResource(records, nil, nil)
 	return policies.Items, err

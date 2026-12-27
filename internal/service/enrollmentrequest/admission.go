@@ -113,7 +113,7 @@ func (h *ServiceHandler) tryAutoApprove(ctx context.Context, orgID uuid.UUID, sn
 	if reason != "" {
 		return h.savePendingAdmission(ctx, orgID, request, pendingAdmission{reason: reason})
 	}
-	policies, err := h.store.ListEnabledPolicies(ctx, orgID, *request.Status.EnrollmentCertificateName)
+	policies, err := h.store.ListEnabledPolicies(ctx, orgID, domain.UIDOf(&snapshot.Credential.Metadata))
 	if err != nil {
 		return err
 	}

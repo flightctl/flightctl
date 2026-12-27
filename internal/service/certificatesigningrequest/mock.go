@@ -107,18 +107,18 @@ func (mr *MockServiceMockRecorder) ListCertificateSigningRequests(ctx, orgId, pa
 }
 
 // MarkEnrollmentCredentialFlaggingCompleted mocks base method.
-func (m *MockService) MarkEnrollmentCredentialFlaggingCompleted(ctx context.Context, orgId uuid.UUID, name string) (*domain.CertificateSigningRequest, domain.Status) {
+func (m *MockService) MarkEnrollmentCredentialFlaggingCompleted(ctx context.Context, orgId uuid.UUID, name string, uid uuid.UUID) (*domain.CertificateSigningRequest, domain.Status) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "MarkEnrollmentCredentialFlaggingCompleted", ctx, orgId, name)
+	ret := m.ctrl.Call(m, "MarkEnrollmentCredentialFlaggingCompleted", ctx, orgId, name, uid)
 	ret0, _ := ret[0].(*domain.CertificateSigningRequest)
 	ret1, _ := ret[1].(domain.Status)
 	return ret0, ret1
 }
 
 // MarkEnrollmentCredentialFlaggingCompleted indicates an expected call of MarkEnrollmentCredentialFlaggingCompleted.
-func (mr *MockServiceMockRecorder) MarkEnrollmentCredentialFlaggingCompleted(ctx, orgId, name any) *gomock.Call {
+func (mr *MockServiceMockRecorder) MarkEnrollmentCredentialFlaggingCompleted(ctx, orgId, name, uid any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkEnrollmentCredentialFlaggingCompleted", reflect.TypeOf((*MockService)(nil).MarkEnrollmentCredentialFlaggingCompleted), ctx, orgId, name)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkEnrollmentCredentialFlaggingCompleted", reflect.TypeOf((*MockService)(nil).MarkEnrollmentCredentialFlaggingCompleted), ctx, orgId, name, uid)
 }
 
 // PatchCertificateSigningRequest mocks base method.

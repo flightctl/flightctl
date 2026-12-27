@@ -73,7 +73,7 @@ type fakeDeviceStore struct {
 	devicestore.Store
 	lastListParams    devicestore.DeviceListParams
 	devices           map[string]*domain.Device
-	deviceCredentials map[string]string
+	deviceCredentials map[string]uuid.UUID
 	rendered          map[string]*devicestore.DeviceRendered
 	repoRefs          map[string][]string
 	lastSeen          map[string]*time.Time
@@ -100,17 +100,17 @@ type fakeDeviceStore struct {
 	deviceWrites int
 }
 
-func (s *fakeDeviceStore) setEnrollmentCredential(deviceName, credentialName string) {
+func (s *fakeDeviceStore) setEnrollmentCredential(deviceName string, credentialUID uuid.UUID) {
 	if s.deviceCredentials == nil {
-		s.deviceCredentials = map[string]string{}
+		s.deviceCredentials = map[string]uuid.UUID{}
 	}
-	s.deviceCredentials[deviceName] = credentialName
+	s.deviceCredentials[deviceName] = credentialUID
 }
 
-func (s *fakeDeviceStore) FlagDevicesForRevokedEnrollmentCredential(ctx context.Context, orgId uuid.UUID, credentialName string, _ int) (int64, error) {
+func (s *fakeDeviceStore) FlagDevicesForRevokedEnrollmentCredential(ctx context.Context, orgId, credentialUID uuid.UUID, _ int) (int64, error) {
 	var count int64
 	for name, stored := range s.devices {
-		if s.deviceCredentials[name] != credentialName {
+		if s.deviceCredentials[name] != credentialUID {
 			continue
 		}
 		if stored.Status == nil {

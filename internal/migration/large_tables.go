@@ -27,7 +27,7 @@ type largeTable struct {
 }
 
 // largeTables are changed in this order.
-var largeTables = []largeTable{devices, certificateSigningRequests, enrollmentRequests, dependencyRefs, deltaPrepares}
+var largeTables = []largeTable{devices, certificateSigningRequests, enrollmentApprovalPolicies, enrollmentRequests, dependencyRefs, deltaPrepares}
 
 // prepareLargeTables creates the indexes that AutoMigrate would otherwise
 // create while the tables are locked.

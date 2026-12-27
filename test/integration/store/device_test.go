@@ -1094,7 +1094,7 @@ var _ = Describe("DeviceStore create", func() {
 				_, err = erStore.Create(ctx, orgId, &api.EnrollmentRequest{
 					Metadata: api.ObjectMeta{Name: lo.ToPtr(name)},
 					Spec:     api.EnrollmentRequestSpec{Csr: "csr"},
-					Status:   &api.EnrollmentRequestStatus{EnrollmentCertificateName: lo.ToPtr(certificateName)},
+					Status:   &api.EnrollmentRequestStatus{EnrollmentCertificateName: lo.ToPtr(certificateName), EnrollmentCertificateUid: lo.ToPtr(credentialUID(certificateName).String())},
 				})
 				Expect(err).ToNot(HaveOccurred())
 			}
@@ -1118,6 +1118,15 @@ var _ = Describe("DeviceStore create", func() {
 			})
 			Expect(err).ToNot(HaveOccurred())
 			Expect(deviceNames(credentialList.Items)).To(ConsistOf("credential-a-revoked", "credential-a-active"))
+
+			credentialList, err = devStore.List(ctx, orgId, devicestore.DeviceListParams{
+				ListParams: store.ListParams{
+					Limit:         1000,
+					FieldSelector: selector.NewFieldSelectorOrDie("enrollmentCertificateUid=" + credentialUID("credential-b").String()),
+				},
+			})
+			Expect(err).ToNot(HaveOccurred())
+			Expect(deviceNames(credentialList.Items)).To(ConsistOf("credential-b-active"))
 
 			revocationList, err := devStore.List(ctx, orgId, devicestore.DeviceListParams{
 				ListParams: store.ListParams{
@@ -1148,7 +1157,7 @@ var _ = Describe("DeviceStore create", func() {
 				_, err = erStore.Create(ctx, orgId, &api.EnrollmentRequest{
 					Metadata: api.ObjectMeta{Name: lo.ToPtr(name)},
 					Spec:     api.EnrollmentRequestSpec{Csr: "csr"},
-					Status:   &api.EnrollmentRequestStatus{EnrollmentCertificateName: lo.ToPtr(credentialName)},
+					Status:   &api.EnrollmentRequestStatus{EnrollmentCertificateName: lo.ToPtr(credentialName), EnrollmentCertificateUid: lo.ToPtr(credentialUID(credentialName).String())},
 				})
 				Expect(err).ToNot(HaveOccurred())
 			}
@@ -1170,15 +1179,15 @@ var _ = Describe("DeviceStore create", func() {
 			_, err = erStore.Create(ctx, orgId, &api.EnrollmentRequest{
 				Metadata: api.ObjectMeta{Name: lo.ToPtr("credential-a-legacy")},
 				Spec:     api.EnrollmentRequestSpec{Csr: "csr"},
-				Status:   &api.EnrollmentRequestStatus{EnrollmentCertificateName: lo.ToPtr("credential-a")},
+				Status:   &api.EnrollmentRequestStatus{EnrollmentCertificateName: lo.ToPtr("credential-a"), EnrollmentCertificateUid: lo.ToPtr(credentialUID("credential-a").String())},
 			})
 			Expect(err).ToNot(HaveOccurred())
 
-			count, err := devStore.FlagDevicesForRevokedEnrollmentCredential(ctx, orgId, "credential-a", 1)
+			count, err := devStore.FlagDevicesForRevokedEnrollmentCredential(ctx, orgId, credentialUID("credential-a"), 1)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(count).To(Equal(int64(1)))
 
-			count, err = devStore.FlagDevicesForRevokedEnrollmentCredential(ctx, orgId, "credential-a", 1000)
+			count, err = devStore.FlagDevicesForRevokedEnrollmentCredential(ctx, orgId, credentialUID("credential-a"), 1000)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(count).To(Equal(int64(2)))
 
@@ -1202,7 +1211,7 @@ var _ = Describe("DeviceStore create", func() {
 			Expect(deviceB.Status.EnrollmentCredential.Revoked).To(BeFalse())
 			Expect(api.FindStatusCondition(deviceB.Status.Conditions, api.ConditionTypeDeviceEnrollmentCredentialRevoked)).To(BeNil())
 
-			count, err = devStore.FlagDevicesForRevokedEnrollmentCredential(ctx, orgId, "credential-a", 1000)
+			count, err = devStore.FlagDevicesForRevokedEnrollmentCredential(ctx, orgId, credentialUID("credential-a"), 1000)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(count).To(BeZero())
 		})

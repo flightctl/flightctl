@@ -1708,6 +1708,7 @@ func TestOverrideDeviceEnrollmentCredentialRejectsInvalidRequests(t *testing.T) 
 func TestFlagDevicesForRevokedEnrollmentCredential(t *testing.T) {
 	ctx := context.Background()
 	orgId := uuid.New()
+	credential, otherCredential := uuid.New(), uuid.New()
 	priorTransition := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 
 	tests := []struct {
@@ -1718,7 +1719,7 @@ func TestFlagDevicesForRevokedEnrollmentCredential(t *testing.T) {
 		{
 			name: "When a credential is revoked it should flag every matching device in one update",
 			setup: func(t *testing.T, deviceStore *fakeDeviceStore) {
-				createDevice := func(name, credentialName string, revoked bool, conditions []domain.Condition) {
+				createDevice := func(name string, credentialUID uuid.UUID, revoked bool, conditions []domain.Condition) {
 					_, err := deviceStore.Create(ctx, orgId, &domain.Device{
 						Metadata: domain.ObjectMeta{Name: lo.ToPtr(name)},
 						Status: &domain.DeviceStatus{
@@ -1729,19 +1730,19 @@ func TestFlagDevicesForRevokedEnrollmentCredential(t *testing.T) {
 						},
 					}, nil)
 					require.NoError(t, err)
-					deviceStore.setEnrollmentCredential(name, credentialName)
+					deviceStore.setEnrollmentCredential(name, credentialUID)
 				}
-				createDevice("device-1", "credential-1", false, nil)
-				createDevice("device-2", "credential-1", false, nil)
-				createDevice("partially-revoked", "credential-1", true, nil)
-				createDevice("already-revoked", "credential-1", true, []domain.Condition{{
+				createDevice("device-1", credential, false, nil)
+				createDevice("device-2", credential, false, nil)
+				createDevice("partially-revoked", credential, true, nil)
+				createDevice("already-revoked", credential, true, []domain.Condition{{
 					Type:               domain.ConditionTypeDeviceEnrollmentCredentialRevoked,
 					Status:             domain.ConditionStatusTrue,
 					Reason:             domain.EnrollmentCredentialRevokedReason,
 					Message:            "prior",
 					LastTransitionTime: priorTransition,
 				}})
-				createDevice("other-device", "credential-2", false, nil)
+				createDevice("other-device", otherCredential, false, nil)
 			},
 			assert: func(t *testing.T, deviceStore *fakeDeviceStore, count int64, status domain.Status) {
 				require.Equal(t, int32(http.StatusOK), status.Code)
@@ -1777,7 +1778,7 @@ func TestFlagDevicesForRevokedEnrollmentCredential(t *testing.T) {
 					}},
 				}, nil)
 				require.NoError(t, err)
-				deviceStore.setEnrollmentCredential("device-1", "other-credential")
+				deviceStore.setEnrollmentCredential("device-1", otherCredential)
 			},
 			assert: func(t *testing.T, _ *fakeDeviceStore, count int64, status domain.Status) {
 				require.Equal(t, int32(http.StatusOK), status.Code)
@@ -1791,7 +1792,7 @@ func TestFlagDevicesForRevokedEnrollmentCredential(t *testing.T) {
 			st, _, svc := newTestHandler()
 			tt.setup(t, st.device)
 
-			results, status := svc.FlagDevicesForRevokedEnrollmentCredential(ctx, orgId, "credential-1", domain.EnrollmentCredentialRevocationBatchSize)
+			results, status := svc.FlagDevicesForRevokedEnrollmentCredential(ctx, orgId, credential, domain.EnrollmentCredentialRevocationBatchSize)
 
 			tt.assert(t, st.device, results, status)
 		})
