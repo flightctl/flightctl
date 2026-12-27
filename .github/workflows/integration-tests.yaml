@@ -27,9 +27,9 @@ jobs:
       fail-fast: false
       matrix:
         # Must be 0..INTEGRATION_SHARDS-1 (test/ci checks this).
-        shard: [0, 1, 2, 3, 4]
+        shard: [0, 1, 2, 3, 4, 5]
     env:
-      INTEGRATION_SHARDS: 5
+      INTEGRATION_SHARDS: 6
     steps:
       - name: Checkout current commit
         uses: actions/checkout@v4
@@ -147,8 +147,23 @@ jobs:
     steps:
       - name: Checkout current commit
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Get changed files
+        id: changed-files
+        uses: tj-actions/changed-files@v46
+        with:
+          since_last_remote_commit: 'true'
+          files_ignore: |
+            .spelling
+            README.md
+            docs/**
+            examples/**
+            packaging/rpm/**
 
       - name: Setup all dependencies
+        if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
         uses: ./.github/actions/setup-dependencies
         with:
           go_cache: 'false'
@@ -156,11 +171,13 @@ jobs:
 
       # Built from scratch: starting from the previous cache would make it grow forever.
       - name: Build integration tests
+        if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
         run: make build-integration-tests
         env:
           DISABLE_FIPS: true
 
       - name: Save Go cache
+        if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
         uses: actions/cache/save@v4
         with:
           path: |

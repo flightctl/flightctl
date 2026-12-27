@@ -40,7 +40,7 @@ func TestIntegrationShardsCoverEverySuiteOnce(t *testing.T) {
 }
 
 func TestIntegrationShardRunsGinkgoOnPackageDirectories(t *testing.T) {
-	cmd := exec.Command("make", "-C", "../..", "-s", "-n", "_integration_test", "INTEGRATION_SHARD=0", "INTEGRATION_SHARDS=5")
+	cmd := exec.Command("make", "-C", "../..", "-s", "-n", "_integration_test", "INTEGRATION_SHARD=0", "INTEGRATION_SHARDS=6")
 	cmd.Env = withoutEnv(os.Environ(), "TEST_DIR", "INTEGRATION_SHARD", "INTEGRATION_SHARDS", "INTEGRATION_PROCS", "TESTS")
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
