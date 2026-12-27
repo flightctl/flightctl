@@ -6963,6 +6963,9 @@ paths:
       summary: Get parent connection
       description: Retrieves the child instance's connection state to its parent. The response is read from the child database and never depends on reaching the parent.
       operationId: getParentConnection
+      x-rbac:
+        resource: parentconnection
+        action: get
       responses:
         "200":
           description: OK

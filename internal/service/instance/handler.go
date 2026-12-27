@@ -51,11 +51,16 @@ func (h *ServiceHandler) GetParentConnection(ctx context.Context) (*domain.Paren
 	connection.LastReportTime = state.LastReportTime
 	connection.CertificateExpirationTime = state.CertificateExpirationTime
 	connection.RefusedItemCount = state.RefusedItemCount
+
+	allowedOrganizations, allOrganizations := allowedOrganizationIDs(mappedIdentity)
 	if state.Organizations.Data != nil {
-		connection.Organizations = filterOrganizations(state.Organizations.Data, mappedIdentity)
+		connection.Organizations = filterOrganizations(state.Organizations.Data, allowedOrganizations, allOrganizations)
 	}
 	if state.RefusedItems.Data != nil {
-		connection.RefusedItems = state.RefusedItems.Data
+		connection.RefusedItems = filterRefusedItems(state.RefusedItems.Data, allowedOrganizations, allOrganizations)
+	}
+	if !allOrganizations {
+		connection.RefusedItemCount = len(connection.RefusedItems)
 	}
 	if state.LastErrorTime != nil || state.LastErrorReason != "" || state.LastErrorMessage != "" {
 		connection.LastError = &domain.ParentConnectionError{
@@ -69,18 +74,43 @@ func (h *ServiceHandler) GetParentConnection(ctx context.Context) (*domain.Paren
 	return connection, domain.StatusOK()
 }
 
-func filterOrganizations(organizations []domain.ParentConnectionOrganization, mappedIdentity *identity.MappedIdentity) []domain.ParentConnectionOrganization {
+func allowedOrganizationIDs(mappedIdentity *identity.MappedIdentity) (map[string]struct{}, bool) {
 	if mappedIdentity.IsSuperAdmin() {
-		return organizations
+		return nil, true
 	}
-	allowed := make(map[string]struct{}, len(mappedIdentity.Organizations))
-	for _, organization := range mappedIdentity.Organizations {
-		allowed[organization.ID.String()] = struct{}{}
+	allowed := make(map[string]struct{})
+	for organizationID, roles := range mappedIdentity.OrgRoles {
+		for _, role := range roles {
+			if role == domain.RoleOrgAdmin {
+				allowed[organizationID] = struct{}{}
+				break
+			}
+		}
+	}
+	return allowed, false
+}
+
+func filterOrganizations(organizations []domain.ParentConnectionOrganization, allowed map[string]struct{}, all bool) []domain.ParentConnectionOrganization {
+	if all {
+		return organizations
 	}
 	filtered := make([]domain.ParentConnectionOrganization, 0, len(organizations))
 	for _, organization := range organizations {
 		if _, ok := allowed[organization.ID]; ok {
 			filtered = append(filtered, organization)
+		}
+	}
+	return filtered
+}
+
+func filterRefusedItems(items []domain.ParentConnectionRefusedItem, allowed map[string]struct{}, all bool) []domain.ParentConnectionRefusedItem {
+	if all {
+		return items
+	}
+	filtered := make([]domain.ParentConnectionRefusedItem, 0, len(items))
+	for _, item := range items {
+		if _, ok := allowed[item.Organization]; ok {
+			filtered = append(filtered, item)
 		}
 	}
 	return filtered

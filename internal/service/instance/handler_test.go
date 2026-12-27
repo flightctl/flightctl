@@ -124,11 +124,29 @@ func TestGetParentConnection(t *testing.T) {
 					{ID: orgAID.String(), DisplayName: "Org A", Status: "Reported"},
 					{ID: orgBID.String(), DisplayName: "Org B", Status: "NotAccepted"},
 				}},
+				RefusedItemCount: 2,
+				RefusedItems: model.JSONField[[]domain.ParentConnectionRefusedItem]{Data: []domain.ParentConnectionRefusedItem{
+					{Kind: "Device", Name: "edge-a", Organization: orgAID.String(), Reason: "NotGranted"},
+					{Kind: "Device", Name: "edge-b", Organization: orgBID.String(), Reason: "NotGranted"},
+				}},
 			},
-			identity: identity.NewMappedIdentity("org-admin", "uid", []*orgmodel.Organization{{ID: orgAID}}, nil, false, nil),
+			identity: identity.NewMappedIdentity(
+				"org-admin",
+				"uid",
+				[]*orgmodel.Organization{{ID: orgAID}, {ID: orgBID}},
+				map[string][]string{
+					orgAID.String(): {domain.RoleOrgAdmin},
+					orgBID.String(): {domain.RoleViewer},
+				},
+				false,
+				nil,
+			),
 			assert: func(t *testing.T, connection *domain.ParentConnection) {
 				require.Len(t, connection.Organizations, 1)
 				require.Equal(t, orgAID.String(), connection.Organizations[0].ID)
+				require.Equal(t, 1, connection.RefusedItemCount)
+				require.Len(t, connection.RefusedItems, 1)
+				require.Equal(t, orgAID.String(), connection.RefusedItems[0].Organization)
 			},
 		},
 		{
