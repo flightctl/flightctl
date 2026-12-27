@@ -201,7 +201,7 @@ func migrateFleets(ctx context.Context, tx *gorm.DB, cache map[catalogItemCacheK
 		removeCatalogLabels(labels)
 
 		if err := tx.Model(&model.Fleet{}).
-			Where("org_id = ? AND name = ?", fleet.OrgID, fleet.Name).
+			Where("org_id = ? AND uid = ?", fleet.OrgID, fleet.UID).
 			Updates(map[string]any{
 				"labels": labels,
 				"spec":   fleet.Spec,

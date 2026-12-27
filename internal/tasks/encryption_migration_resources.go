@@ -11,6 +11,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/instrumentation/encryption"
+	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -72,7 +73,7 @@ func (r *repositoryMigratableRow) Persist(ctx context.Context) error {
 	expected := resourceVersionValue(r.row.ResourceVersion)
 	newRV := expected + 1
 	r.row.ResourceVersion = &newRV
-	return persistMigratedModel(ctx, r.db, r.row, r.row.OrgID, r.row.Name, expected, []string{"Spec", "ResourceVersion", "UpdatedAt"})
+	return persistMigratedModel(ctx, r.db, r.row, expected, []string{"Spec", "ResourceVersion", "UpdatedAt"})
 }
 
 type authProviderEncryptionResource struct {
@@ -131,7 +132,7 @@ func (r *authProviderMigratableRow) Persist(ctx context.Context) error {
 	expected := resourceVersionValue(r.row.ResourceVersion)
 	newRV := expected + 1
 	r.row.ResourceVersion = &newRV
-	return persistMigratedModel(ctx, r.db, r.row, r.row.OrgID, r.row.Name, expected, []string{"Spec", "ResourceVersion", "UpdatedAt"})
+	return persistMigratedModel(ctx, r.db, r.row, expected, []string{"Spec", "ResourceVersion", "UpdatedAt"})
 }
 
 type deviceEncryptionResource struct {
@@ -190,7 +191,7 @@ func (r *deviceMigratableRow) Persist(ctx context.Context) error {
 	expected := resourceVersionValue(r.row.ResourceVersion)
 	newRV := expected + 1
 	r.row.ResourceVersion = &newRV
-	return persistMigratedModel(ctx, r.db, r.row, r.row.OrgID, r.row.Name, expected, []string{"RenderedConfig", "RenderedApplications", "RenderedConfigResources", "ResourceVersion", "UpdatedAt"})
+	return persistMigratedModel(ctx, r.db, r.row, expected, []string{"RenderedConfig", "RenderedApplications", "RenderedConfigResources", "ResourceVersion", "UpdatedAt"})
 }
 
 func migrateModelRow(ctx context.Context, row any, kind string, encrypt encryption.EncryptFunc, mgr *encryption.Manager, handler encryption.ModelEncryptHandler) (bool, []string, error) {
@@ -247,16 +248,16 @@ func resourceVersionValue(rv *int64) int64 {
 // persistMigratedModel writes migrated fields with optimistic concurrency.
 // Uses Updates(struct) so the GORM encryption plugin runs the normal production
 // path; ProcessEncryption is idempotent for already-encrypted values.
-func persistMigratedModel(ctx context.Context, db *gorm.DB, row any, orgID uuid.UUID, name string, expectedRV int64, columns []string) error {
-	result := db.WithContext(ctx).Model(row).
-		Where("org_id = ? AND name = ? AND (resource_version IS NULL OR resource_version = ?)", orgID, name, expectedRV).
+func persistMigratedModel(ctx context.Context, db *gorm.DB, row model.ResourceInterface, expectedRV int64, columns []string) error {
+	result := store.WhereObject(db.WithContext(ctx).Model(row), row.GetOrgID(), row.GetUID(), row.GetName()).
+		Where("(resource_version IS NULL OR resource_version = ?)", expectedRV).
 		Select(columns).
 		Updates(row)
 	if result.Error != nil {
 		return result.Error
 	}
 	if result.RowsAffected == 0 {
-		return fmt.Errorf("%w: encryption migration concurrent update for %s/%s", flterrors.ErrResourceVersionConflict, orgID, name)
+		return fmt.Errorf("%w: encryption migration concurrent update for %s/%s", flterrors.ErrResourceVersionConflict, row.GetOrgID(), row.GetName())
 	}
 	return nil
 }
@@ -319,7 +320,7 @@ func (r *enrollmentHookPolicyMigratableRow) Persist(ctx context.Context) error {
 	expected := resourceVersionValue(r.row.ResourceVersion)
 	newRV := expected + 1
 	r.row.ResourceVersion = &newRV
-	return persistMigratedModel(ctx, r.db, r.row, r.row.OrgID, r.row.Name, expected, []string{"Spec", "ResourceVersion", "UpdatedAt"})
+	return persistMigratedModel(ctx, r.db, r.row, expected, []string{"Spec", "ResourceVersion", "UpdatedAt"})
 }
 
 // enrollmentHookNotifySecretEncryptionResource is a custom encryption migration adapter

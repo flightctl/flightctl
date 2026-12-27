@@ -69,28 +69,32 @@ func TestExplicitKeyGuard(t *testing.T) {
 			refused: true,
 		},
 		{
-			name: "When an update selects a relation and a column it should be refused",
+			name: "When an update has a condition but its model has only a name it should be refused",
 			run: func(db *gorm.DB) *gorm.DB {
-				fleet := keyed()
-				return db.Select("Repositories", "Owner").Updates(&fleet)
+				return db.Model(&model.Fleet{Resource: model.Resource{Name: "production"}}).Where("resource_version = ?", 3).Updates(map[string]any{"owner": nil})
 			},
 			refused: true,
 		},
 		{
-			name: "When a deletion selects a relation it should be refused",
+			name: "When a deletion has a condition but its model has only an organization it should be refused",
 			run: func(db *gorm.DB) *gorm.DB {
-				fleet := keyed()
-				return db.Select("Repositories").Delete(&fleet)
+				return db.Where("resource_version = ?", 3).Delete(&model.Fleet{Resource: model.Resource{OrgID: orgID}})
 			},
 			refused: true,
 		},
 		{
-			name: "When an update writes only a relation it should be accepted",
+			name: "When an update has a condition and its model has a UID it should be accepted",
 			run: func(db *gorm.DB) *gorm.DB {
 				fleet := keyed()
-				tx := db.Model(&fleet)
-				_ = tx.AddError(tx.Association("Repositories").Replace([]model.Repository{{Resource: model.Resource{OrgID: orgID, Name: "config"}}}))
-				return tx
+				fleet.UID = uuid.MustParse("22222222-2222-2222-2222-222222222222")
+				return db.Model(&fleet).Where("org_id = ? AND uid = ?", orgID, fleet.UID).Updates(map[string]any{"owner": nil})
+			},
+		},
+		{
+			name: "When an update has a condition and the table is identified by name it should be accepted",
+			run: func(db *gorm.DB) *gorm.DB {
+				event := model.Event{NamedResource: model.NamedResource{OrgID: orgID, Name: "created"}}
+				return db.Model(&event).Where("org_id = ? AND name = ?", orgID, "created").Updates(map[string]any{"reason": ""})
 			},
 		},
 		{

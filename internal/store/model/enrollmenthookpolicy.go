@@ -77,6 +77,7 @@ func (p *EnrollmentHookPolicy) ToApiResource(opts ...APIResourceOption) (*domain
 		Kind:       domain.EnrollmentHookPolicyKind,
 		Metadata: domain.ObjectMeta{
 			Name:              lo.ToPtr(p.Name),
+			Uid:               UIDToAPI(p.UID),
 			CreationTimestamp: lo.ToPtr(p.CreatedAt.UTC()),
 			Labels:            lo.ToPtr(util.EnsureMap(p.Resource.Labels)),
 			Annotations:       lo.ToPtr(util.EnsureMap(p.Resource.Annotations)),

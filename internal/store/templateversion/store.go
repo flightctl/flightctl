@@ -7,6 +7,7 @@ import (
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
+	"github.com/flightctl/flightctl/internal/store/schema"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
@@ -53,6 +54,9 @@ func (s *TemplateVersionStore) InitialMigration(ctx context.Context) error {
 	db := s.getDB(ctx)
 
 	if err := db.AutoMigrate(&model.TemplateVersion{}); err != nil {
+		return err
+	}
+	if err := schema.IdentifyByUID(db, "template_versions", "uid", "idx_template_versions_org_name"); err != nil {
 		return err
 	}
 

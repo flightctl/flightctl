@@ -36,7 +36,7 @@ import (
 var testEnrollmentSignerName = config.NewDefault().CA.DeviceEnrollmentSignerName
 
 type legacyCertificateSigningRequest struct {
-	model.Resource
+	model.NamedResource
 	Spec   *model.JSONField[domain.CertificateSigningRequestSpec]   `gorm:"type:jsonb"`
 	Status *model.JSONField[domain.CertificateSigningRequestStatus] `gorm:"type:jsonb"`
 }
@@ -607,12 +607,12 @@ var _ = Describe("Normal retained certificate migration", func() {
 			if row.retained != nil {
 				status.Certificate = &row.retained
 			}
-			Expect(database.Create(&legacyCertificateSigningRequest{Resource: model.Resource{OrgID: suite.OrgID, Name: row.name},
+			Expect(database.Create(&legacyCertificateSigningRequest{NamedResource: model.NamedResource{OrgID: suite.OrgID, Name: row.name},
 				Spec: model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: row.signerName}), Status: model.MakeJSONField(status)}).Error).To(Succeed())
 		}
 		padding := make([]legacyCertificateSigningRequest, 505)
 		for index := range padding {
-			padding[index] = legacyCertificateSigningRequest{Resource: model.Resource{OrgID: suite.OrgID, Name: fmt.Sprintf("padding-%04d", index)},
+			padding[index] = legacyCertificateSigningRequest{NamedResource: model.NamedResource{OrgID: suite.OrgID, Name: fmt.Sprintf("padding-%04d", index)},
 				Spec: model.MakeJSONField(domain.CertificateSigningRequestSpec{})}
 		}
 		Expect(database.Create(&padding).Error).To(Succeed())

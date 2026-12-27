@@ -10,6 +10,7 @@ import (
 	"github.com/flightctl/flightctl/internal/imagebuilder_api/domain"
 	flightctlstore "github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
+	"github.com/flightctl/flightctl/internal/store/schema"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -71,7 +72,11 @@ func NewImageBuildStore(db *gorm.DB, log logrus.FieldLogger) ImageBuildStore {
 
 // InitialMigration creates the image_builds table
 func (s *imageBuildStore) InitialMigration(ctx context.Context) error {
-	return s.db.WithContext(ctx).AutoMigrate(&ImageBuild{})
+	db := s.db.WithContext(ctx)
+	if err := db.AutoMigrate(&ImageBuild{}); err != nil {
+		return err
+	}
+	return schema.IdentifyByUID(db, "image_builds", "uid", "idx_image_builds_org_name")
 }
 
 // Create creates a new ImageBuild resource
@@ -296,7 +301,7 @@ func (s *imageBuildStore) Delete(ctx context.Context, orgId uuid.UUID, name stri
 		}
 
 		// Delete the ImageBuild
-		result = tx.Unscoped().Where("org_id = ? AND name = ?", orgId, name).Delete(&ImageBuild{})
+		result = tx.Unscoped().Where("org_id = ? AND uid = ?", orgId, m.UID).Delete(&ImageBuild{})
 		if result.Error != nil {
 			return flightctlstore.ErrorFromGormError(result.Error)
 		}

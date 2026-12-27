@@ -9,6 +9,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
+	"github.com/flightctl/flightctl/internal/store/schema"
 	"github.com/flightctl/flightctl/internal/store/selector"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -66,6 +67,9 @@ func (s *AuthProviderStore) InitialMigration(ctx context.Context) error {
 	db := s.getDB(ctx)
 
 	if err := db.AutoMigrate(&model.AuthProvider{}); err != nil {
+		return err
+	}
+	if err := schema.IdentifyByUID(db, "auth_providers", "uid", "idx_auth_providers_org_name"); err != nil {
 		return err
 	}
 

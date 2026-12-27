@@ -13,7 +13,7 @@ import (
 )
 
 type EnrollmentRequest struct {
-	Resource
+	NamedResource
 	// TPMCredentialDigest binds a verified TPM result to the authenticated issuing leaf.
 	TPMCredentialDigest string
 
@@ -47,7 +47,7 @@ func NewEnrollmentRequestFromApiResource(resource *domain.EnrollmentRequest) (*E
 		resourceVersion = &i
 	}
 	return &EnrollmentRequest{
-		Resource: Resource{
+		NamedResource: NamedResource{
 			Name:            *resource.Metadata.Name,
 			Labels:          lo.FromPtrOr(resource.Metadata.Labels, make(map[string]string)),
 			Annotations:     lo.FromPtr(resource.Metadata.Annotations),
@@ -83,8 +83,8 @@ func (e *EnrollmentRequest) ToApiResource(opts ...APIResourceOption) (*domain.En
 		Metadata: domain.ObjectMeta{
 			Name:              lo.ToPtr(e.Name),
 			CreationTimestamp: lo.ToPtr(e.CreatedAt.UTC()),
-			Labels:            lo.ToPtr(util.EnsureMap(e.Resource.Labels)),
-			Annotations:       lo.ToPtr(util.EnsureMap(e.Resource.Annotations)),
+			Labels:            lo.ToPtr(util.EnsureMap(e.NamedResource.Labels)),
+			Annotations:       lo.ToPtr(util.EnsureMap(e.NamedResource.Annotations)),
 			ResourceVersion:   lo.Ternary(e.ResourceVersion != nil, lo.ToPtr(strconv.FormatInt(lo.FromPtr(e.ResourceVersion), 10)), nil),
 		},
 		Spec:   spec,

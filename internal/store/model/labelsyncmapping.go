@@ -16,7 +16,7 @@ import (
 )
 
 type LabelSyncMapping struct {
-	Resource
+	NamedResource
 	ID                uuid.UUID `gorm:"type:uuid;not null;default:gen_random_uuid()"`
 	FailureRevision   int64     `gorm:"not null;default:0"`
 	DeletionRevision  *int64
@@ -56,7 +56,7 @@ func NewLabelSyncMappingFromApiResource(resource *domain.LabelSyncMapping) (*Lab
 		status = *resource.Status
 	}
 	return &LabelSyncMapping{
-		Resource: Resource{
+		NamedResource: NamedResource{
 			Name:            *resource.Metadata.Name,
 			Labels:          lo.FromPtrOr(resource.Metadata.Labels, make(map[string]string)),
 			Annotations:     lo.FromPtr(resource.Metadata.Annotations),
@@ -89,6 +89,7 @@ func (m *LabelSyncMapping) ToApiResource(_ ...APIResourceOption) (*domain.LabelS
 		Kind:       domain.LabelSyncMappingKind,
 		Metadata: domain.ObjectMeta{
 			Name:              lo.ToPtr(m.Name),
+			Uid:               UIDToAPI(m.ID),
 			CreationTimestamp: lo.ToPtr(m.CreatedAt.UTC()),
 			Labels:            lo.ToPtr(util.EnsureMap(m.Labels)),
 			Annotations:       lo.ToPtr(util.EnsureMap(m.Annotations)),
@@ -117,6 +118,9 @@ func LabelSyncMappingsToApiResource(mappings []LabelSyncMapping, cont *string, r
 		Items:      items,
 	}, nil
 }
+
+func (m *LabelSyncMapping) GetUID() uuid.UUID    { return m.ID }
+func (m *LabelSyncMapping) SetUID(uid uuid.UUID) { m.ID = uid }
 
 func (*LabelSyncMapping) GetKind() string    { return domain.LabelSyncMappingKind }
 func (m *LabelSyncMapping) HasNilSpec() bool { return m.Spec == nil }

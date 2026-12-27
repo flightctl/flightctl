@@ -20,12 +20,6 @@ type Repository struct {
 
 	// The last reported state, stored as opaque JSON object.
 	Status *JSONField[domain.RepositoryStatus] `gorm:"type:jsonb"`
-
-	// Join table with the relationship of repository to fleets
-	Fleets []Fleet `gorm:"many2many:fleet_repos;constraint:OnDelete:CASCADE;"`
-
-	// Join table with the relationship of repository to devices (only maintained for standalone devices)
-	Devices []Device `gorm:"many2many:device_repos;constraint:OnDelete:CASCADE;"`
 }
 
 func (r Repository) String() string {
@@ -86,6 +80,7 @@ func (r *Repository) ToApiResource(opts ...APIResourceOption) (*domain.Repositor
 		Kind:       domain.RepositoryKind,
 		Metadata: domain.ObjectMeta{
 			Name:              lo.ToPtr(r.Name),
+			Uid:               UIDToAPI(r.UID),
 			CreationTimestamp: lo.ToPtr(r.CreatedAt.UTC()),
 			Labels:            lo.ToPtr(util.EnsureMap(r.Resource.Labels)),
 			Annotations:       lo.ToPtr(util.EnsureMap(r.Resource.Annotations)),

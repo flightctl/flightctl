@@ -84,6 +84,7 @@ func (policyRecord *EnrollmentApprovalPolicy) ToApiResource(opts ...APIResourceO
 		Kind:       domain.EnrollmentApprovalPolicyKind,
 		Metadata: domain.ObjectMeta{
 			Name:              lo.ToPtr(policyRecord.Name),
+			Uid:               UIDToAPI(policyRecord.UID),
 			CreationTimestamp: lo.ToPtr(policyRecord.CreatedAt.UTC()),
 			Labels:            lo.ToPtr(util.EnsureMap(policyRecord.Resource.Labels)),
 			Annotations:       lo.ToPtr(util.EnsureMap(policyRecord.Resource.Annotations)),

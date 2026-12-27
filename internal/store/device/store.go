@@ -613,7 +613,7 @@ func (s *DeviceStore) SetIntegrationTestCreateOrUpdateCallback(c store.Integrati
 func (s *DeviceStore) InitialMigration(ctx context.Context) error {
 	db := s.getDB(ctx)
 
-	if err := db.AutoMigrate(&model.Device{}, &model.DeviceLabel{}, &model.DeviceTimestamp{}); err != nil {
+	if err := db.AutoMigrate(&model.Device{}, &model.DeviceLabel{}, &model.DeviceTimestamp{}, &model.DeviceRepository{}); err != nil {
 		return err
 	}
 
@@ -2503,22 +2503,27 @@ func (s *DeviceStore) ReplaceRepositoryRefsIfCurrent(ctx context.Context, orgId 
 // match exactly repositoryNames. Names without a Repository yet get a
 // placeholder repository row, as references always have.
 func replaceDeviceRepositoryRefs(db *gorm.DB, orgId uuid.UUID, name string, repositoryNames []string) error {
-	repos := make([]model.Repository, 0, len(repositoryNames))
-	for _, repoName := range repositoryNames {
-		repos = append(repos, model.Repository{Resource: model.Resource{OrgID: orgId, Name: repoName}})
+	if err := store.CreateMissingRepositories(db, orgId, repositoryNames); err != nil {
+		return err
 	}
-	device := model.Device{Resource: model.Resource{OrgID: orgId, Name: name}}
-	if err := db.Model(&device).Association("Repositories").Replace(repos); err != nil {
-		return store.ErrorFromGormError(err)
+	stale := db.Where("device_org_id = ? AND device_name = ?", orgId, name)
+	if len(repositoryNames) > 0 {
+		references := lo.Map(lo.Uniq(repositoryNames), func(repositoryName string, _ int) model.DeviceRepository {
+			return model.DeviceRepository{RepositoryOrgID: orgId, RepositoryName: repositoryName, DeviceOrgID: orgId, DeviceName: name}
+		})
+		if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&references).Error; err != nil {
+			return store.ErrorFromGormError(err)
+		}
+		stale = stale.Where("repository_name NOT IN ?", repositoryNames)
 	}
-	return nil
+	return store.ErrorFromGormError(stale.Delete(&model.DeviceRepository{}).Error)
 }
 
 func (s *DeviceStore) GetRepositoryRefs(ctx context.Context, orgId uuid.UUID, name string) (*domain.RepositoryList, error) {
-	device := model.Device{Resource: model.Resource{OrgID: orgId, Name: name}}
+	db := s.getDB(ctx)
+	referenced := db.Model(&model.DeviceRepository{}).Select("repository_name").Where("repository_org_id = ? AND device_org_id = ? AND device_name = ?", orgId, orgId, name)
 	var repos []model.Repository
-	err := s.getDB(ctx).Model(&device).Association("Repositories").Find(&repos)
-	if err != nil {
+	if err := db.Where("org_id = ? AND name IN (?)", orgId, referenced).Find(&repos).Error; err != nil {
 		return nil, store.ErrorFromGormError(err)
 	}
 	repositories, err := model.RepositoriesToApiResource(repos, nil, nil)

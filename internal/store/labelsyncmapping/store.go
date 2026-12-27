@@ -10,6 +10,7 @@ import (
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
+	"github.com/flightctl/flightctl/internal/store/schema"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -55,6 +56,13 @@ func (s *labelSyncMappingStore) InitialMigration(ctx context.Context) error {
 	if db.Dialector.Name() != "postgres" {
 		return nil
 	}
+	nameIndex := schema.Index{Name: "idx_label_sync_mappings_org_name_uq", Table: "label_sync_mappings", Columns: []string{"org_id", "name"}, Unique: true}
+	if err := schema.EnsureIndex(db, nameIndex, false); err != nil {
+		return err
+	}
+	if err := schema.IdentifyByUID(db, "label_sync_mappings", "id", ""); err != nil {
+		return err
+	}
 
 	indexes := []string{
 		`CREATE UNIQUE INDEX label_sync_mappings_org_id_id_uq ON label_sync_mappings (org_id, id)`,
@@ -68,14 +76,14 @@ func (s *labelSyncMappingStore) InitialMigration(ctx context.Context) error {
 		&model.DeviceLabel{},
 		&model.DeviceLabel{},
 	}
-	names := []string{
+	indexNames := []string{
 		"label_sync_mappings_org_id_id_uq",
 		destinationKeyUniqueIndexName,
 		"device_labels_label_sync_mapping_idx",
 		"device_labels_label_sync_key_idx",
 	}
 	for i, statement := range indexes {
-		if !db.Migrator().HasIndex(models[i], names[i]) {
+		if !db.Migrator().HasIndex(models[i], indexNames[i]) {
 			if err := db.Exec(statement).Error; err != nil {
 				return err
 			}
@@ -189,7 +197,7 @@ func (s *labelSyncMappingStore) Update(ctx context.Context, orgID uuid.UUID, map
 			updates["annotations"] = updated.Annotations
 		}
 		write := tx.Model(&model.LabelSyncMapping{}).
-			Where("org_id = ? AND name = ? AND id = ? AND resource_version = ?", orgID, current.Name, current.ID, lo.FromPtr(current.ResourceVersion)).
+			Where("org_id = ? AND id = ? AND resource_version = ?", orgID, current.ID, lo.FromPtr(current.ResourceVersion)).
 			Updates(updates)
 		if write.Error != nil {
 			if errors.Is(write.Error, gorm.ErrDuplicatedKey) {
@@ -247,7 +255,7 @@ func (s *labelSyncMappingStore) Delete(ctx context.Context, orgID uuid.UUID, nam
 			deletionTimestamp := time.Now().UTC()
 			pending := model.MakeJSONField(pendingStatus(lo.FromPtr(mapping.Generation)))
 			write := tx.Model(&model.LabelSyncMapping{}).
-				Where("org_id = ? AND name = ? AND id = ? AND resource_version = ? AND deletion_timestamp IS NULL", orgID, name, mappingID, currentResourceVersion).
+				Where("org_id = ? AND id = ? AND resource_version = ? AND deletion_timestamp IS NULL", orgID, mappingID, currentResourceVersion).
 				Updates(map[string]interface{}{
 					"deletion_timestamp": deletionTimestamp,
 					"deletion_revision":  resourceVersion,
@@ -284,7 +292,7 @@ func (s *labelSyncMappingStore) FinalizeDelete(ctx context.Context, orgID uuid.U
 		if err := tx.SavePoint(savepoint).Error; err != nil {
 			return err
 		}
-		result := tx.Unscoped().Where("org_id = ? AND name = ? AND id = ? AND deletion_timestamp IS NOT NULL", orgID, name, mapping.ID).Delete(&model.LabelSyncMapping{})
+		result := tx.Unscoped().Where("org_id = ? AND id = ? AND deletion_timestamp IS NOT NULL", orgID, mapping.ID).Delete(&model.LabelSyncMapping{})
 		if result.Error != nil {
 			if errors.Is(result.Error, gorm.ErrForeignKeyViolated) {
 				if err := tx.RollbackTo(savepoint).Error; err != nil {

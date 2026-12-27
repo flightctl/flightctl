@@ -152,8 +152,8 @@ var _ = Describe("RestoreDatabase", func() {
 	Context("PodmanRestoreDeployer", func() {
 		DescribeTable("When restoring enrollment policies it should preserve accounting, credential bindings and reserved names", func(legacySchema bool) {
 			credential := model.CertificateSigningRequest{
-				Resource: model.Resource{OrgID: s.OrgID, Name: "restore-credential"},
-				Spec:     model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: s.cfg.CA.DeviceEnrollmentSignerName}),
+				NamedResource: model.NamedResource{OrgID: s.OrgID, Name: "restore-credential"},
+				Spec:          model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: s.cfg.CA.DeviceEnrollmentSignerName}),
 			}
 			Expect(s.DB.Create(&credential).Error).To(Succeed())
 			for _, name := range []string{"active-policy", "retained-policy"} {

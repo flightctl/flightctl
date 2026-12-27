@@ -129,14 +129,18 @@ func incrementEnrollmentCount(tx *gorm.DB, orgID uuid.UUID, policy *domain.Enrol
 	if err != nil {
 		return err
 	}
+	uid, err := model.UIDFromAPI(policy.Metadata.Uid)
+	if err != nil {
+		return err
+	}
 	count := record.Status.Data.EnrollmentCount
 	if !policy.Spec.Enabled || count < 0 || count == math.MaxInt64 || (policy.Spec.ApprovalLimit != nil && count >= int64(*policy.Spec.ApprovalLimit)) {
 		return flterrors.ErrResourceVersionConflict
 	}
 	record.Status.Data.EnrollmentCount++
 	// Updates to the policy spec and to its count both change resourceVersion.
-	updated := tx.Model(&model.EnrollmentApprovalPolicy{}).
-		Where("org_id = ? AND name = ? AND resource_version IS NOT DISTINCT FROM ?", orgID, record.Name, record.ResourceVersion).
+	updated := store.WhereObject(tx.Model(&model.EnrollmentApprovalPolicy{}), orgID, uid, record.Name).
+		Where("resource_version IS NOT DISTINCT FROM ?", record.ResourceVersion).
 		Updates(map[string]any{"status": record.Status, "resource_version": gorm.Expr("COALESCE(resource_version, 0) + 1")})
 	if updated.Error != nil {
 		return fmt.Errorf("increment enrollment count for policy %q: %w", record.Name, updated.Error)

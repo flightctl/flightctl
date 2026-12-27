@@ -10,7 +10,7 @@ import (
 )
 
 type Event struct {
-	Resource
+	NamedResource
 	Reason             string                          `gorm:"type:string;index" selector:"reason"`
 	SourceComponent    string                          `gorm:"type:string"`
 	Actor              string                          `gorm:"type:string" selector:"actor"`
@@ -35,7 +35,7 @@ func NewEventFromApiResource(resource *domain.Event) (*Event, error) {
 		details = *resource.Details
 	}
 	return &Event{
-		Resource: Resource{
+		NamedResource: NamedResource{
 			Name:        *resource.Metadata.Name,
 			Annotations: lo.FromPtrOr(resource.Metadata.Annotations, make(map[string]string)),
 		},
@@ -69,7 +69,8 @@ func (e *Event) ToApiResource(opts ...APIResourceOption) (*domain.Event, error) 
 		Kind:       domain.EventKind,
 		Metadata: domain.ObjectMeta{
 			Name:              lo.ToPtr(e.Name),
-			Annotations:       lo.ToPtr(util.EnsureMap(e.Resource.Annotations)),
+			Uid:               lo.ToPtr(e.Name),
+			Annotations:       lo.ToPtr(util.EnsureMap(e.NamedResource.Annotations)),
 			CreationTimestamp: lo.ToPtr(e.CreatedAt.UTC()),
 		},
 		InvolvedObject: domain.ObjectReference{

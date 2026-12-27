@@ -8,6 +8,7 @@ import (
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
+	"github.com/flightctl/flightctl/internal/store/schema"
 	"github.com/flightctl/flightctl/internal/store/selector"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
@@ -69,6 +70,9 @@ func (s *CatalogStore) InitialMigration(ctx context.Context) error {
 	if err := db.AutoMigrate(&model.Catalog{}); err != nil {
 		return err
 	}
+	if err := schema.IdentifyByUID(db, "catalogs", "uid", "idx_catalogs_org_name"); err != nil {
+		return err
+	}
 
 	// Create GIN index for Catalog labels
 	if !db.Migrator().HasIndex(&model.Catalog{}, "idx_catalogs_labels") {
@@ -98,6 +102,9 @@ func (s *CatalogStore) InitialMigration(ctx context.Context) error {
 
 	// Migrate CatalogItem table
 	if err := db.AutoMigrate(&model.CatalogItem{}); err != nil {
+		return err
+	}
+	if err := schema.IdentifyByUID(db, "catalog_items", "uid", ""); err != nil {
 		return err
 	}
 
@@ -155,7 +162,7 @@ func (s *CatalogStore) Delete(ctx context.Context, orgId uuid.UUID, name string)
 			return flterrors.ErrResourceNotEmpty
 		}
 
-		result = tx.Unscoped().Where("org_id = ? AND name = ?", orgId, name).Delete(&model.Catalog{})
+		result = tx.Unscoped().Where("org_id = ? AND uid = ?", orgId, existingRecord.UID).Delete(&model.Catalog{})
 		if result.Error != nil {
 			return store.ErrorFromGormError(result.Error)
 		}
@@ -433,7 +440,7 @@ func (s *CatalogStore) UpdateItem(ctx context.Context, orgId uuid.UUID, catalogN
 	if modelItem.Owner != nil {
 		updates["owner"] = modelItem.Owner
 	}
-	if err := db.Model(&existingItem).Where("org_id = ? AND catalog_name = ? AND app_name = ?", orgId, catalogName, existingItem.AppName).Updates(updates).Error; err != nil {
+	if err := db.Model(&existingItem).Where("org_id = ? AND uid = ?", orgId, existingItem.UID).Updates(updates).Error; err != nil {
 		return nil, store.ErrorFromGormError(err)
 	}
 

@@ -303,7 +303,7 @@ func (s *GenericStore[P, M, A, AL]) createOrUpdate(ctx context.Context, orgId uu
 func (s *GenericStore[P, M, A, AL]) getExistingResource(ctx context.Context, orgId uuid.UUID, resource P) (*M, error) {
 	var existingResource M
 	query := s.getDB(ctx).Where("org_id = ?", orgId)
-	// TemplateVersion has a composite primary key (org_id, name, fleet_name); use all three for lookup.
+	// The name of a template version is unique only within its fleet.
 	if tv, ok := any(resource).(*model.TemplateVersion); ok {
 		query = query.Where("name = ? AND fleet_name = ?", tv.Name, tv.FleetName)
 	} else {
@@ -351,11 +351,9 @@ func (s *GenericStore[P, M, A, AL]) updateResource(ctx context.Context, existing
 	selectFields = append(selectFields, resource.GetNonNilFieldsFromResource()...)
 	selectFields = append(selectFields, fieldsToUnset...)
 
-	query := s.getDB(ctx).Model(resource).
-		Where("org_id = ? AND name = ? AND (resource_version IS NULL OR resource_version = ?)",
-			resource.GetOrgID(),
-			resource.GetName(),
-			lo.FromPtr(existing.GetResourceVersion())).
+	resource.SetUID(existing.GetUID())
+	query := WhereObject(s.getDB(ctx).Model(resource), resource.GetOrgID(), resource.GetUID(), resource.GetName()).
+		Where("(resource_version IS NULL OR resource_version = ?)", lo.FromPtr(existing.GetResourceVersion())).
 		Select(selectFields)
 
 	result := query.Clauses(clause.Returning{}).Updates(resource)
@@ -383,6 +381,15 @@ func (s *GenericStore[P, M, A, AL]) updateResource(ctx context.Context, existing
 	}
 
 	return false, nil
+}
+
+// WhereObject selects one object of an organization by its UID, or by its name
+// if the UID is zero.
+func WhereObject(db *gorm.DB, orgID, uid uuid.UUID, name string) *gorm.DB {
+	if uid == uuid.Nil {
+		return db.Where("org_id = ? AND name = ?", orgID, name)
+	}
+	return db.Where("org_id = ? AND uid = ?", orgID, uid)
 }
 
 func (s *GenericStore[P, M, A, AL]) Get(ctx context.Context, orgId uuid.UUID, name string) (*A, error) {
@@ -420,7 +427,8 @@ func (s *GenericStore[P, M, A, AL]) UpdateStatus(ctx context.Context, orgId uuid
 		return nil, err
 	}
 
-	result := s.getDB(ctx).Model(model).Where("org_id = ? AND name = ?", orgId, model.GetName()).Clauses(clause.Returning{}).Updates(
+	var updated M
+	result := s.getDB(ctx).Model(&updated).Where("org_id = ? AND name = ?", orgId, model.GetName()).Clauses(clause.Returning{}).Updates(
 		map[string]interface{}{
 			"status":           json,
 			"resource_version": gorm.Expr("resource_version + 1"),
@@ -429,11 +437,10 @@ func (s *GenericStore[P, M, A, AL]) UpdateStatus(ctx context.Context, orgId uuid
 		return nil, err
 	}
 
-	apiResource, err := s.modelPtrToAPI(model)
-	if err != nil {
-		return nil, err
+	if result.RowsAffected > 0 {
+		model = &updated
 	}
-	return apiResource, nil
+	return s.modelPtrToAPI(model)
 }
 
 func hasSpecColumn[M any]() bool {
