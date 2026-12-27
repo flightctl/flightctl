@@ -1,0 +1,464 @@
+{
+  "first/member": {
+    "apiVersion": "flightctl.io/v1beta1",
+    "kind": "Device",
+    "metadata": {
+      "annotations": {
+        "device-controller/renderedTemplateVersion": "v2",
+        "device-controller/renderedVersion": "3",
+        "device-controller/templateVersion": "v2"
+      },
+      "creationTimestamp": "2026-12-27T15:52:53.932146Z",
+      "generation": 1,
+      "labels": {
+        "alias": "Member",
+        "region": "eu",
+        "site": "berlin"
+      },
+      "name": "member",
+      "owner": "Fleet/edge",
+      "resourceVersion": "1"
+    },
+    "spec": {
+      "config": [
+        {
+          "path": "/etc/motd",
+          "content": "hello"
+        },
+        {
+          "path": "/etc/a",
+          "content": "a"
+        },
+        {
+          "path": "/etc/secret/password",
+          "content": "c2VjcmV0",
+          "contentEncoding": "base64"
+        }
+      ],
+      "configResources": [],
+      "consoles": [],
+      "logSessions": [],
+      "os": {
+        "image": "registry.example.com/os:2"
+      }
+    },
+    "status": {
+      "applications": [],
+      "applicationsSummary": {
+        "status": "Unknown"
+      },
+      "conditions": [
+        {
+          "lastTransitionTime": "0001-01-01T00:00:00Z",
+          "message": "",
+          "reason": "",
+          "status": "Unknown",
+          "type": "Updating"
+        }
+      ],
+      "config": {
+        "renderedVersion": ""
+      },
+      "integrity": {
+        "status": "Unknown"
+      },
+      "lifecycle": {
+        "status": "Unknown"
+      },
+      "os": {
+        "image": "",
+        "imageDigest": ""
+      },
+      "resources": {
+        "cpu": "Unknown",
+        "disk": "Unknown",
+        "memory": "Unknown"
+      },
+      "summary": {
+        "status": "Unknown"
+      },
+      "systemInfo": {
+        "agentVersion": "",
+        "architecture": "",
+        "bootID": "",
+        "operatingSystem": ""
+      },
+      "updated": {
+        "status": "Unknown"
+      }
+    }
+  },
+  "first/standalone": {
+    "apiVersion": "flightctl.io/v1beta1",
+    "kind": "Device",
+    "metadata": {
+      "annotations": {
+        "device-controller/renderedVersion": "1"
+      },
+      "creationTimestamp": "2026-12-27T15:52:53.944259Z",
+      "generation": 1,
+      "labels": {
+        "site": "rome"
+      },
+      "name": "standalone",
+      "resourceVersion": "1"
+    },
+    "spec": {
+      "applications": [
+        {
+          "name": "web",
+          "image": "registry.example.com/web:1",
+          "ports": [
+            "8080:80"
+          ],
+          "appType": "container"
+        },
+        {
+          "name": "shop",
+          "inline": [
+            {
+              "path": "podman-compose.yaml",
+              "content": "services: {}"
+            }
+          ],
+          "appType": "compose"
+        },
+        {
+          "name": "cache",
+          "runAs": "cache",
+          "inline": [
+            {
+              "path": "cache.container",
+              "content": "[Container]\nImage=registry.example.com/cache:1"
+            }
+          ],
+          "appType": "quadlet",
+          "volumes": [
+            {
+              "name": "data",
+              "image": {
+                "reference": "registry.example.com/data:1"
+              }
+            }
+          ]
+        },
+        {
+          "name": "chart",
+          "image": "registry.example.com/chart:1",
+          "values": {
+            "replicas": 2
+          },
+          "appType": "helm",
+          "namespace": "shop"
+        },
+        {
+          "name": "desktop",
+          "inline": [
+            {
+              "path": "vm.yaml",
+              "content": "apiVersion: kubevirt.io/v1"
+            }
+          ],
+          "appType": "vm",
+          "publishPorts": [
+            "2222:22"
+          ]
+        }
+      ],
+      "config": [
+        {
+          "path": "/etc/motd",
+          "content": "hello"
+        },
+        {
+          "path": "/etc/a",
+          "content": "a"
+        },
+        {
+          "path": "/etc/secret/password",
+          "content": "c2VjcmV0",
+          "contentEncoding": "base64"
+        }
+      ],
+      "configResources": [],
+      "consoles": [],
+      "logSessions": []
+    },
+    "status": {
+      "applications": [],
+      "applicationsSummary": {
+        "status": "Unknown"
+      },
+      "conditions": [
+        {
+          "lastTransitionTime": "0001-01-01T00:00:00Z",
+          "message": "",
+          "reason": "",
+          "status": "Unknown",
+          "type": "Updating"
+        }
+      ],
+      "config": {
+        "renderedVersion": ""
+      },
+      "integrity": {
+        "status": "Unknown"
+      },
+      "lifecycle": {
+        "status": "Unknown"
+      },
+      "os": {
+        "image": "",
+        "imageDigest": ""
+      },
+      "resources": {
+        "cpu": "Unknown",
+        "disk": "Unknown",
+        "memory": "Unknown"
+      },
+      "summary": {
+        "status": "Unknown"
+      },
+      "systemInfo": {
+        "agentVersion": "",
+        "architecture": "",
+        "bootID": "",
+        "operatingSystem": ""
+      },
+      "updated": {
+        "status": "Unknown"
+      }
+    }
+  },
+  "second/member": {
+    "apiVersion": "flightctl.io/v1beta1",
+    "kind": "Device",
+    "metadata": {
+      "annotations": {
+        "device-controller/renderedTemplateVersion": "v2",
+        "device-controller/renderedVersion": "3",
+        "device-controller/templateVersion": "v2"
+      },
+      "creationTimestamp": "2026-12-27T15:52:54.260095Z",
+      "generation": 1,
+      "labels": {
+        "alias": "Member",
+        "region": "eu",
+        "site": "berlin"
+      },
+      "name": "member",
+      "owner": "Fleet/edge",
+      "resourceVersion": "1"
+    },
+    "spec": {
+      "config": [
+        {
+          "path": "/etc/motd",
+          "content": "hello"
+        },
+        {
+          "path": "/etc/a",
+          "content": "a"
+        },
+        {
+          "path": "/etc/secret/password",
+          "content": "c2VjcmV0",
+          "contentEncoding": "base64"
+        }
+      ],
+      "configResources": [],
+      "consoles": [],
+      "logSessions": [],
+      "os": {
+        "image": "registry.example.com/os:2"
+      }
+    },
+    "status": {
+      "applications": [],
+      "applicationsSummary": {
+        "status": "Unknown"
+      },
+      "conditions": [
+        {
+          "lastTransitionTime": "0001-01-01T00:00:00Z",
+          "message": "",
+          "reason": "",
+          "status": "Unknown",
+          "type": "Updating"
+        }
+      ],
+      "config": {
+        "renderedVersion": ""
+      },
+      "integrity": {
+        "status": "Unknown"
+      },
+      "lifecycle": {
+        "status": "Unknown"
+      },
+      "os": {
+        "image": "",
+        "imageDigest": ""
+      },
+      "resources": {
+        "cpu": "Unknown",
+        "disk": "Unknown",
+        "memory": "Unknown"
+      },
+      "summary": {
+        "status": "Unknown"
+      },
+      "systemInfo": {
+        "agentVersion": "",
+        "architecture": "",
+        "bootID": "",
+        "operatingSystem": ""
+      },
+      "updated": {
+        "status": "Unknown"
+      }
+    }
+  },
+  "second/standalone": {
+    "apiVersion": "flightctl.io/v1beta1",
+    "kind": "Device",
+    "metadata": {
+      "annotations": {
+        "device-controller/renderedVersion": "1"
+      },
+      "creationTimestamp": "2026-12-27T15:52:54.26775Z",
+      "generation": 1,
+      "labels": {
+        "site": "rome"
+      },
+      "name": "standalone",
+      "resourceVersion": "1"
+    },
+    "spec": {
+      "applications": [
+        {
+          "name": "web",
+          "image": "registry.example.com/web:1",
+          "ports": [
+            "8080:80"
+          ],
+          "appType": "container"
+        },
+        {
+          "name": "shop",
+          "inline": [
+            {
+              "path": "podman-compose.yaml",
+              "content": "services: {}"
+            }
+          ],
+          "appType": "compose"
+        },
+        {
+          "name": "cache",
+          "runAs": "cache",
+          "inline": [
+            {
+              "path": "cache.container",
+              "content": "[Container]\nImage=registry.example.com/cache:1"
+            }
+          ],
+          "appType": "quadlet",
+          "volumes": [
+            {
+              "name": "data",
+              "image": {
+                "reference": "registry.example.com/data:1"
+              }
+            }
+          ]
+        },
+        {
+          "name": "chart",
+          "image": "registry.example.com/chart:1",
+          "values": {
+            "replicas": 2
+          },
+          "appType": "helm",
+          "namespace": "shop"
+        },
+        {
+          "name": "desktop",
+          "inline": [
+            {
+              "path": "vm.yaml",
+              "content": "apiVersion: kubevirt.io/v1"
+            }
+          ],
+          "appType": "vm",
+          "publishPorts": [
+            "2222:22"
+          ]
+        }
+      ],
+      "config": [
+        {
+          "path": "/etc/motd",
+          "content": "hello"
+        },
+        {
+          "path": "/etc/a",
+          "content": "a"
+        },
+        {
+          "path": "/etc/secret/password",
+          "content": "c2VjcmV0",
+          "contentEncoding": "base64"
+        }
+      ],
+      "configResources": [],
+      "consoles": [],
+      "logSessions": []
+    },
+    "status": {
+      "applications": [],
+      "applicationsSummary": {
+        "status": "Unknown"
+      },
+      "conditions": [
+        {
+          "lastTransitionTime": "0001-01-01T00:00:00Z",
+          "message": "",
+          "reason": "",
+          "status": "Unknown",
+          "type": "Updating"
+        }
+      ],
+      "config": {
+        "renderedVersion": ""
+      },
+      "integrity": {
+        "status": "Unknown"
+      },
+      "lifecycle": {
+        "status": "Unknown"
+      },
+      "os": {
+        "image": "",
+        "imageDigest": ""
+      },
+      "resources": {
+        "cpu": "Unknown",
+        "disk": "Unknown",
+        "memory": "Unknown"
+      },
+      "summary": {
+        "status": "Unknown"
+      },
+      "systemInfo": {
+        "agentVersion": "",
+        "architecture": "",
+        "bootID": "",
+        "operatingSystem": ""
+      },
+      "updated": {
+        "status": "Unknown"
+      }
+    }
+  }
+}

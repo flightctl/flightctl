@@ -83,6 +83,7 @@ help:
 	@echo "    fix-spelling:    run markdown-spellcheck interactively to fix spelling issues"
 	@echo "    build:           run all builds"
 	@echo "    integration-test: run integration tests (starts testcontainers, stops them on exit)"
+	@echo "    previous-release-integration-test: run integration tests of the previous release on the new database schema"
 	@echo "    start-integration-services: start Postgres/Redis/Alertmanager for integration tests"
 	@echo "    stop-integration-services: stop those containers and remove the env file"
 	@echo "    unit-test:       run unit tests"

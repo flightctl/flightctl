@@ -58,3 +58,44 @@ jobs:
           path: reports/junit_integration_test.xml
           if-no-files-found: ignore
 
+  previous-release:
+    # Services of the previous release use the new schema during an upgrade
+    runs-on: "ubuntu-24.04"
+    steps:
+      - name: Checkout current commit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Get changed files
+        id: changed-files
+        uses: tj-actions/changed-files@v46
+        with:
+          since_last_remote_commit: 'true'
+          files_ignore: |
+            .spelling
+            README.md
+            docs/**
+            .github/**
+            examples/**
+            packaging/rpm/**
+
+      - name: Setup all dependencies
+        if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
+        uses: ./.github/actions/setup-dependencies
+
+      - name: Running integration tests of the previous release
+        if: ${{ steps.changed-files.outputs.any_changed == 'true' }}
+        run: |
+          make previous-release-integration-test INTEGRATION_PROCS=4
+        env:
+          DISABLE_FIPS: true
+
+      - name: Upload JUnit results
+        if: always() && steps.changed-files.outputs.any_changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-previous-release-test
+          path: reports/junit_previous_release_test.xml
+          if-no-files-found: ignore
+

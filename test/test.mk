@@ -113,10 +113,10 @@ start-integration-services: $(BIN_PREFLIGHT)
 stop-integration-services: $(BIN_PREFLIGHT)
 	@cd "$(ROOT_DIR)" && "$(BIN_PREFLIGHT)" stop || true
 
-integration-test: export FLIGHTCTL_KV_PASSWORD=adminpass
-integration-test: export FLIGHTCTL_POSTGRESQL_MASTER_PASSWORD=adminpass
-integration-test: export FLIGHTCTL_POSTGRESQL_USER_PASSWORD=adminpass
-integration-test: export FLIGHTCTL_POSTGRESQL_MIGRATOR_PASSWORD=adminpass
+integration-test previous-release-integration-test: export FLIGHTCTL_KV_PASSWORD=adminpass
+integration-test previous-release-integration-test: export FLIGHTCTL_POSTGRESQL_MASTER_PASSWORD=adminpass
+integration-test previous-release-integration-test: export FLIGHTCTL_POSTGRESQL_USER_PASSWORD=adminpass
+integration-test previous-release-integration-test: export FLIGHTCTL_POSTGRESQL_MIGRATOR_PASSWORD=adminpass
 
 # Starts integration containers, runs migrations via flightctl-db-migrate binary (same as production),
 # then runs tests. Each test clones from the migrated 'flightctl' database for isolation.
@@ -128,6 +128,14 @@ integration-test:
 	  echo "Running integration tests"; \
 	  echo "##################################################"; \
 	  $(MAKE) -C "$(ROOT_DIR)" run-integration-test \
+	'
+
+# Runs suites of the previous release (PREVIOUS_RELEASE) on a database with the schema of this checkout.
+previous-release-integration-test:
+	@bash -euo pipefail -c '\
+	  trap "set +e; if [ \"$${KEEP_INTEGRATION_STACK:-}\" != \"1\" ]; then $(MAKE) -C \"$(ROOT_DIR)\" stop-integration-services || true; fi" EXIT; \
+	  $(ENV_TRACE_FLAGS) INTEGRATION_PROCS=$(INTEGRATION_PROCS) TIMEOUT=$(TIMEOUT) REPORTS="$(REPORTS)" \
+	    "$(ROOT_DIR)/test/scripts/run_previous_release_integration.sh" \
 	'
 
 # DEPRECATED: deploy-e2e-extras is no longer used
@@ -311,7 +319,7 @@ stop-aux:
 	go run ./cmd/aux-service stop all
 
 .PHONY: start-registry stop-registry start-git-server stop-git-server start-prometheus stop-prometheus start-tracing stop-tracing start-keycloak stop-keycloak start-trustify stop-trustify start-model-registry stop-model-registry start-aux stop-aux
-.PHONY: unit-test prepare-integration-test integration-test run-integration-test build-integration-preflight start-integration-services stop-integration-services view-coverage prepare-e2e-test deploy-e2e-ocp-test-vm prepare-swtpm-certs clean-swtpm-certs
+.PHONY: unit-test prepare-integration-test integration-test previous-release-integration-test run-integration-test build-integration-preflight start-integration-services stop-integration-services view-coverage prepare-e2e-test deploy-e2e-ocp-test-vm prepare-swtpm-certs clean-swtpm-certs
 
 # Schemathesis API testing
 SCHEMATHESIS_IMAGE ?= flightctl-schemathesis:latest

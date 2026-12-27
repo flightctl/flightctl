@@ -1,11 +1,12 @@
 // Command release-1.5 fills a database with the schema and the resources of
-// release-1.5, for the dump ../release-1.5.sql.gz. The database must be empty
-// except for the extension pg_trgm. The command uses the stores of that
-// release, so it must be built in a checkout of it:
+// release-1.5, for the dump ../release-1.5.sql.gz, and writes what that release
+// sends to the agents of its devices to ../release-1.5.rendered.json. The
+// database must be empty except for the extension pg_trgm. The command uses the
+// code of that release, so it must be built in a checkout of it:
 //
 //	git worktree add /tmp/release-1.5 origin/release-1.5
 //	cp -r test/integration/migration/testdata/release-1.5 /tmp/release-1.5/cmd/fill
-//	cd /tmp/release-1.5 && go run ./cmd/fill <port> <database>
+//	cd /tmp/release-1.5 && go run ./cmd/fill <port> <database> > release-1.5.rendered.json
 //	pg_dump --inserts --rows-per-insert=100 --no-owner --no-privileges --no-comments <database> |
 //	    grep -v -e '^\\' -e '^SET ' -e '^SELECT pg_catalog.set_config' | gzip -9n
 package main
@@ -19,19 +20,27 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	_ "embed"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"log"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	api "github.com/flightctl/flightctl/api/core/v1beta1"
+	convertv1beta1 "github.com/flightctl/flightctl/internal/api/convert/v1beta1"
+	"github.com/flightctl/flightctl/internal/api_server/middleware"
 	"github.com/flightctl/flightctl/internal/config"
+	"github.com/flightctl/flightctl/internal/consts"
 	"github.com/flightctl/flightctl/internal/domain"
 	imagebuilderstore "github.com/flightctl/flightctl/internal/imagebuilder_api/store"
 	"github.com/flightctl/flightctl/internal/migration"
+	deviceservice "github.com/flightctl/flightctl/internal/service/device"
 	"github.com/flightctl/flightctl/internal/store"
 	authproviderstore "github.com/flightctl/flightctl/internal/store/authprovider"
 	catalogstore "github.com/flightctl/flightctl/internal/store/catalog"
@@ -48,6 +57,8 @@ import (
 	repositorystore "github.com/flightctl/flightctl/internal/store/repository"
 	resourcesyncstore "github.com/flightctl/flightctl/internal/store/resourcesync"
 	templateversionstore "github.com/flightctl/flightctl/internal/store/templateversion"
+	agenttransport "github.com/flightctl/flightctl/internal/transport/agent/v1beta1"
+	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
@@ -80,6 +91,7 @@ func main() {
 	signer := cfg.CA.DeviceEnrollmentSignerName
 	check(migration.Run(ctx, db, logger, false, signer))
 
+	responses := map[string]json.RawMessage{}
 	for _, name := range []string{"first", "second"} {
 		org := uuid.NewSHA1(uuid.NameSpaceDNS, []byte(name))
 		_, err := organizationstore.NewOrganizationStore(db).Create(ctx, &model.Organization{ID: org, ExternalID: name, DisplayName: name})
@@ -99,7 +111,26 @@ func main() {
 			}
 		}
 		check(db.Exec(strings.ReplaceAll(rows, "@ORG@", org.String())).Error)
+		for _, device := range []string{"member", "standalone"} {
+			responses[name+"/"+device] = rendered(ctx, db, logger, org, device)
+		}
 	}
+	output := json.NewEncoder(os.Stdout)
+	output.SetIndent("", "  ")
+	check(output.Encode(responses))
+}
+
+// rendered returns the response for an agent that asks for its rendered device.
+func rendered(ctx context.Context, db *gorm.DB, logger *logrus.Logger, org uuid.UUID, device string) []byte {
+	devices := deviceservice.NewDeviceServiceHandler(devicestore.NewDeviceStore(db, logger), nil, nil, nil, nil, "", logger)
+	handler := agenttransport.NewAgentTransportHandler(devices, nil, nil, convertv1beta1.NewConverter(), nil, logger)
+	ctx = context.WithValue(util.WithOrganizationID(ctx, org), consts.IdentityCtxKey, middleware.NewAgentIdentity(device, org.String(), device, time.Time{}))
+	response := httptest.NewRecorder()
+	handler.GetRenderedDevice(response, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx), device, api.GetRenderedDeviceParams{})
+	if response.Code != http.StatusOK {
+		log.Fatalf("rendered device %s: %d %s", device, response.Code, response.Body)
+	}
+	return response.Body.Bytes()
 }
 
 func creators(ctx context.Context, db *gorm.DB, logger logrus.FieldLogger, org uuid.UUID, signer string) map[string]func([]byte) error {
