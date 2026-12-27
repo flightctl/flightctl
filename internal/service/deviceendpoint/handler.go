@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/store/deviceendpoint"
 	"github.com/google/uuid"
 )
@@ -21,6 +22,6 @@ func NewServiceHandler(store *deviceendpoint.Store) (*ServiceHandler, error) {
 	return &ServiceHandler{store: store}, nil
 }
 
-func (h *ServiceHandler) ListOCIDeviceNames(ctx context.Context, orgID uuid.UUID, endpoints []string, after string, limit int) ([]string, error) {
-	return h.store.ListDeviceNames(ctx, orgID, deviceendpoint.OCI, endpoints, after, limit)
+func (h *ServiceHandler) ListOCIDevices(ctx context.Context, orgID uuid.UUID, endpoints []string, after string, limit int) ([]domain.ObjectReference, error) {
+	return h.store.ListDevices(ctx, orgID, deviceendpoint.OCI, endpoints, after, limit)
 }

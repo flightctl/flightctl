@@ -9,6 +9,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/google/uuid"
+	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/require"
 )
@@ -88,7 +89,7 @@ func TestCreateEvent(t *testing.T) {
 	t.Run("When the store succeeds it should persist the event and notify the worker client", func(t *testing.T) {
 		h, fakeStore, fakeWorker := newTestHandler()
 		orgId := uuid.New()
-		event := domain.GetBaseEvent(context.Background(), domain.DeviceKind, "dev1", domain.EventReasonResourceCreated, "created", nil)
+		event := domain.GetBaseEvent(context.Background(), domain.ObjectReference{Kind: domain.DeviceKind, Name: "dev1"}, domain.EventReasonResourceCreated, "created", nil)
 		h.CreateEvent(context.Background(), orgId, event)
 		require.Len(t, fakeStore.events, 1)
 		require.Len(t, fakeWorker.emitted, 1)
@@ -98,7 +99,7 @@ func TestCreateEvent(t *testing.T) {
 		h, fakeStore, fakeWorker := newTestHandler()
 		fakeStore.createErr = errors.New("db down")
 		orgId := uuid.New()
-		event := domain.GetBaseEvent(context.Background(), domain.DeviceKind, "dev1", domain.EventReasonResourceCreated, "created", nil)
+		event := domain.GetBaseEvent(context.Background(), domain.ObjectReference{Kind: domain.DeviceKind, Name: "dev1"}, domain.EventReasonResourceCreated, "created", nil)
 		h.CreateEvent(context.Background(), orgId, event)
 		require.Empty(t, fakeStore.events)
 		require.Empty(t, fakeWorker.emitted)
@@ -108,7 +109,7 @@ func TestCreateEvent(t *testing.T) {
 		fakeStore := &fakeEventStore{}
 		h := NewServiceHandler(fakeStore, nil, logrus.New())
 		orgId := uuid.New()
-		event := domain.GetBaseEvent(context.Background(), domain.DeviceKind, "dev1", domain.EventReasonResourceCreated, "created", nil)
+		event := domain.GetBaseEvent(context.Background(), domain.ObjectReference{Kind: domain.DeviceKind, Name: "dev1"}, domain.EventReasonResourceCreated, "created", nil)
 		h.CreateEvent(context.Background(), orgId, event)
 		require.Len(t, fakeStore.events, 1)
 	})
@@ -121,7 +122,7 @@ func TestCreateEventWithRetry_WhenContextCanceledDuringBackoffItStopsBeforeNextA
 		publishErr: errors.New("queue unavailable"),
 	}
 	h := NewServiceHandler(&fakeEventStore{}, worker, logrus.New())
-	event := domain.GetBaseEvent(ctx, domain.DeviceKind, "dev1", domain.EventReasonResourceUpdated, "updated", nil)
+	event := domain.GetBaseEvent(ctx, domain.ObjectReference{Kind: domain.DeviceKind, Name: "dev1"}, domain.EventReasonResourceUpdated, "updated", nil)
 
 	err := h.CreateEventWithRetry(ctx, uuid.New(), event)
 
@@ -132,13 +133,15 @@ func TestCreateEventWithRetry_WhenContextCanceledDuringBackoffItStopsBeforeNextA
 func TestHandleGenericResourceDeletedEvents(t *testing.T) {
 	t.Run("When err is nil it should emit a deletion-success event", func(t *testing.T) {
 		h, fakeStore, _ := newTestHandler()
-		h.HandleGenericResourceDeletedEvents(context.Background(), domain.FleetKind, uuid.New(), "f1", nil, nil, false, nil)
+		h.HandleGenericResourceDeletedEvents(context.Background(), uuid.New(), domain.ObjectReference{Kind: domain.FleetKind, Name: "f1", Uid: lo.ToPtr("fleet-uid")}, nil)
 		compareEventReasons(t, []domain.EventReason{domain.EventReasonResourceDeleted}, fakeStore.events)
+		require.Equal(t, lo.ToPtr("fleet-uid"), fakeStore.events[0].InvolvedObject.Uid)
 	})
 
 	t.Run("When err is non-nil it should emit a deletion-failure event", func(t *testing.T) {
 		h, fakeStore, _ := newTestHandler()
-		h.HandleGenericResourceDeletedEvents(context.Background(), domain.FleetKind, uuid.New(), "f1", nil, nil, false, errors.New("boom"))
+		h.HandleGenericResourceDeletedEvents(context.Background(), uuid.New(), domain.ObjectReference{Kind: domain.FleetKind, Name: "f1", Uid: lo.ToPtr("fleet-uid")}, errors.New("boom"))
 		compareEventReasons(t, []domain.EventReason{domain.EventReasonResourceDeletionFailed}, fakeStore.events)
+		require.Equal(t, lo.ToPtr("fleet-uid"), fakeStore.events[0].InvolvedObject.Uid)
 	})
 }

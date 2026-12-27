@@ -260,12 +260,22 @@ var _ = Describe("DependencyRefStore", func() {
 				SecretName:      lo.ToPtr("db-creds"),
 				SecretNamespace: lo.ToPtr("prod"),
 			}
+			testutil.CreateTestFleet(ctx, fleetStore, orgId, "fleet-a", nil, nil)
+			fleet, err := fleetStore.Get(ctx, orgId, "fleet-a")
+			Expect(err).ToNot(HaveOccurred())
+			testutil.CreateTestDevice(ctx, deviceStore, orgId, "device-x", nil, nil, nil)
+			device, err := deviceStore.Get(ctx, orgId, "device-x")
+			Expect(err).ToNot(HaveOccurred())
 			Expect(dependencyRefStore.Upsert(ctx, orgId, fleetRef)).To(Succeed())
 			Expect(dependencyRefStore.Upsert(ctx, orgId, deviceRef)).To(Succeed())
 
 			refs, err := dependencyRefStore.ListSecretDependencyTargets(ctx, "prod", "db-creds", "sha256:new")
 			Expect(err).ToNot(HaveOccurred())
-			Expect(refs).To(HaveLen(2))
+			targets := lo.Map(refs, func(ref model.SecretDependencyRef, _ int) domain.ObjectReference { return ref.Target() })
+			Expect(targets).To(ConsistOf(
+				domain.ObjectReference{Kind: domain.FleetKind, Name: "fleet-a", Uid: fleet.Metadata.Uid},
+				domain.ObjectReference{Kind: domain.DeviceKind, Name: "device-x", Uid: device.Metadata.Uid},
+			))
 		})
 
 		It("should return refs from multiple orgs for the same secret", func() {
@@ -401,8 +411,7 @@ var _ = Describe("DependencyRefStore", func() {
 			Expect(probes[0].RepositoryName).To(Equal(httpRepoName))
 			Expect(probes[0].HTTPSuffix).To(Equal("/config.json"))
 			Expect(probes[0].Fingerprint).To(BeNil())
-			Expect(probes[0].FleetNames).To(ContainElement("fleet-a"))
-			Expect(probes[0].DeviceNames).To(BeNil())
+			Expect(probes[0].Targets.Data).To(ConsistOf(domain.ObjectReference{Kind: domain.FleetKind, Name: "fleet-a"}))
 			Expect(probes[0].RepoSpec).ToNot(BeNil())
 		})
 
@@ -485,8 +494,11 @@ var _ = Describe("DependencyRefStore", func() {
 			probes, err := dependencyRefStore.ListDueHttpDependencies(ctx, orgId, 15*time.Minute)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(probes).To(HaveLen(1))
-			Expect(probes[0].FleetNames).To(ContainElements("fleet-a", "fleet-b"))
-			Expect(probes[0].DeviceNames).To(ContainElement("device-x"))
+			Expect(probes[0].Targets.Data).To(ConsistOf(
+				domain.ObjectReference{Kind: domain.FleetKind, Name: "fleet-a"},
+				domain.ObjectReference{Kind: domain.FleetKind, Name: "fleet-b"},
+				domain.ObjectReference{Kind: domain.DeviceKind, Name: "device-x"},
+			))
 		})
 
 		It("should return separate probes for different suffixes on the same repo", func() {
@@ -601,7 +613,7 @@ var _ = Describe("DependencyRefStore", func() {
 					{ConfigProviderName: "other-config", Fingerprint: &otherFingerprint},
 				}},
 			}
-			_, err = deviceStore.Create(ctx, orgId, &domain.Device{
+			deviceX, err := deviceStore.Create(ctx, orgId, &domain.Device{
 				Metadata: domain.ObjectMeta{Name: lo.ToPtr("device-x"), Owner: lo.ToPtr("Fleet/fleet-a")},
 				Status:   &deviceStatus,
 			}, nil)
@@ -609,7 +621,7 @@ var _ = Describe("DependencyRefStore", func() {
 
 			currentFingerprint := "current-commit"
 			currentCommaFingerprint := "current-comma-commit"
-			_, err = deviceStore.Create(ctx, orgId, &domain.Device{
+			deviceY, err := deviceStore.Create(ctx, orgId, &domain.Device{
 				Metadata: domain.ObjectMeta{Name: lo.ToPtr("device-y"), Owner: lo.ToPtr("Fleet/fleet-a")},
 				Status: &domain.DeviceStatus{DependencySync: &domain.DependencySyncStatus{ConfigRefs: &[]domain.DependencySyncConfigRefStatus{
 					{ConfigProviderName: "git-config", Fingerprint: &currentFingerprint},
@@ -635,14 +647,16 @@ var _ = Describe("DependencyRefStore", func() {
 			Expect(probes).To(HaveLen(1))
 			Expect(probes[0].RepositoryName).To(Equal(repoName))
 			Expect(probes[0].Revision).To(Equal("main"))
-			Expect(probes[0].FleetNames).To(ConsistOf("fleet-a"))
-			Expect(probes[0].DeviceNames).To(BeEmpty())
+			fleet, err := fleetStore.Get(ctx, orgId, "fleet-a")
+			Expect(err).ToNot(HaveOccurred())
+			fleetUID := fleet.Metadata.Uid
+			Expect(probes[0].Targets.Data).To(ConsistOf(domain.ObjectReference{Kind: domain.FleetKind, Name: "fleet-a", Uid: fleetUID}))
 			Expect(probes[0].RenderedTargets).NotTo(BeNil())
 			Expect(probes[0].RenderedTargets.Data).To(ConsistOf(
-				model.GitDependencyRenderedTarget{FleetName: "fleet-a", DeviceName: "device-x", Fingerprint: "old-commit", DeviceLevel: false},
-				model.GitDependencyRenderedTarget{FleetName: "fleet-a", DeviceName: "device-x", Fingerprint: "old-comma-commit", DeviceLevel: false},
-				model.GitDependencyRenderedTarget{FleetName: "fleet-a", DeviceName: "device-y", Fingerprint: "current-commit", DeviceLevel: false},
-				model.GitDependencyRenderedTarget{FleetName: "fleet-a", DeviceName: "device-y", Fingerprint: "current-comma-commit", DeviceLevel: false},
+				model.GitDependencyRenderedTarget{FleetName: "fleet-a", FleetUID: fleetUID, DeviceName: "device-x", DeviceUID: deviceX.Metadata.Uid, Fingerprint: "old-commit", DeviceLevel: false},
+				model.GitDependencyRenderedTarget{FleetName: "fleet-a", FleetUID: fleetUID, DeviceName: "device-x", DeviceUID: deviceX.Metadata.Uid, Fingerprint: "old-comma-commit", DeviceLevel: false},
+				model.GitDependencyRenderedTarget{FleetName: "fleet-a", FleetUID: fleetUID, DeviceName: "device-y", DeviceUID: deviceY.Metadata.Uid, Fingerprint: "current-commit", DeviceLevel: false},
+				model.GitDependencyRenderedTarget{FleetName: "fleet-a", FleetUID: fleetUID, DeviceName: "device-y", DeviceUID: deviceY.Metadata.Uid, Fingerprint: "current-comma-commit", DeviceLevel: false},
 			))
 		})
 
@@ -662,7 +676,7 @@ var _ = Describe("DependencyRefStore", func() {
 			Expect(err).ToNot(HaveOccurred())
 
 			fingerprint := "direct-old-commit"
-			_, err = deviceStore.Create(ctx, orgId, &domain.Device{
+			device, err := deviceStore.Create(ctx, orgId, &domain.Device{
 				Metadata: domain.ObjectMeta{Name: lo.ToPtr("standalone-device")},
 				Status: &domain.DeviceStatus{DependencySync: &domain.DependencySyncStatus{ConfigRefs: &[]domain.DependencySyncConfigRefStatus{
 					{ConfigProviderName: "direct-git-config", Fingerprint: &fingerprint},
@@ -685,9 +699,9 @@ var _ = Describe("DependencyRefStore", func() {
 			probes, err := dependencyRefStore.ListDueGitDependencies(ctx, orgId, 15*time.Minute)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(probes).To(HaveLen(1))
-			Expect(probes[0].DeviceNames).To(ConsistOf("standalone-device"))
+			Expect(probes[0].Targets.Data).To(ConsistOf(domain.ObjectReference{Kind: domain.DeviceKind, Name: "standalone-device", Uid: device.Metadata.Uid}))
 			Expect(probes[0].RenderedTargets.Data).To(ConsistOf(model.GitDependencyRenderedTarget{
-				DeviceName: "standalone-device", Fingerprint: "direct-old-commit", DeviceLevel: true,
+				DeviceName: "standalone-device", DeviceUID: device.Metadata.Uid, Fingerprint: "direct-old-commit", DeviceLevel: true,
 			}))
 		})
 

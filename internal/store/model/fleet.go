@@ -43,7 +43,7 @@ func NewFleetFromApiResource(resource *domain.Fleet) (*Fleet, error) {
 		}
 		resourceVersion = &i
 	}
-	ownerUID, err := ownerUIDFromAPI(resource.Metadata.OwnerUid)
+	ownerUID, err := optionalUIDFromAPI(resource.Metadata.OwnerUid)
 	if err != nil {
 		return nil, err
 	}

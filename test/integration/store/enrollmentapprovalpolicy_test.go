@@ -415,7 +415,7 @@ var _ = Describe("EnrollmentApprovalPolicyStore", func() {
 		}
 		remove := func(txCtx context.Context) error {
 			deleted, err := csrs.Delete(txCtx, orgID, "credential")
-			if err == nil && !deleted {
+			if err == nil && deleted == uuid.Nil {
 				return errors.New("expected an existing CSR to be deleted")
 			}
 			return err
@@ -556,7 +556,8 @@ func mutatePolicy(ctx context.Context, policies policystore.Store, orgID uuid.UU
 }
 
 func deletePolicy(ctx context.Context, policies policystore.Store, orgID uuid.UUID, name string) error {
-	return policies.Delete(ctx, orgID, name)
+	_, err := policies.Delete(ctx, orgID, name)
+	return err
 }
 
 func receivePolicyResult(ctx context.Context, results <-chan error) error {

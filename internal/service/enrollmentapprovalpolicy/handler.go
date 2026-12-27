@@ -15,6 +15,7 @@ import (
 	"github.com/flightctl/flightctl/internal/service/events"
 	"github.com/flightctl/flightctl/internal/store"
 	policystore "github.com/flightctl/flightctl/internal/store/enrollmentapprovalpolicy"
+	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/store/selector"
 	fcrypto "github.com/flightctl/flightctl/pkg/crypto"
 	"github.com/google/uuid"
@@ -158,7 +159,7 @@ func (handler *ServiceHandler) updatedEvent(ctx context.Context, orgID uuid.UUID
 			metadata = previous.Metadata
 		}
 		details := common.ComputeResourceUpdatedDetails(metadata, result.Metadata)
-		handler.events.CreateEvent(ctx, orgID, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.EnrollmentApprovalPolicyKind, *result.Metadata.Name, details, handler.log, nil))
+		handler.events.CreateEvent(ctx, orgID, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.ReferenceTo(domain.EnrollmentApprovalPolicyKind, &result.Metadata), details, handler.log, nil))
 	})
 }
 
@@ -354,12 +355,15 @@ func (handler *ServiceHandler) updatePolicy(ctx context.Context, orgID uuid.UUID
 }
 
 func (handler *ServiceHandler) DeleteEnrollmentApprovalPolicy(ctx context.Context, orgID uuid.UUID, name string) domain.Status {
+	object := domain.ObjectReference{Kind: domain.EnrollmentApprovalPolicyKind, Name: name}
 	err := handler.withPolicyWrite(ctx, func(txCtx context.Context) error {
-		return handler.store.Delete(txCtx, orgID, name)
+		uid, err := handler.store.Delete(txCtx, orgID, name)
+		object.Uid = model.UIDToAPI(uid)
+		return err
 	})
 	if err == nil && handler.events != nil {
 		common.SafeEventCallback(handler.log, func() {
-			handler.events.HandleGenericResourceDeletedEvents(ctx, domain.EnrollmentApprovalPolicyKind, orgID, name, nil, nil, false, nil)
+			handler.events.HandleGenericResourceDeletedEvents(ctx, orgID, object, nil)
 		})
 	}
 	return policyErrorToAPIStatus(err, name, false)

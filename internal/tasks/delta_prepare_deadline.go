@@ -198,7 +198,7 @@ func (t *DeltaPrepareDeadline) emitResume(ctx context.Context, prep *model.Delta
 	case domain.FleetKind:
 		return t.emitFleetResume(ctx, prep)
 	case domain.DeviceKind:
-		t.eventSvc.CreateEvent(ctx, prep.OrgID, domain.GetDeviceDeltaGenerationCompletedEvent(ctx, prep.Name, *prep.Generation))
+		t.eventSvc.CreateEvent(ctx, prep.OrgID, domain.GetDeviceDeltaGenerationCompletedEvent(ctx, prep.Object(), *prep.Generation))
 		return nil
 	default:
 		return fmt.Errorf("unsupported prepare kind %q", prep.Kind)
@@ -227,7 +227,7 @@ func (t *DeltaPrepareDeadline) emitFleetResume(ctx context.Context, prep *model.
 		return err
 	}
 	immediate := fleet.Spec.RolloutPolicy == nil || fleet.Spec.RolloutPolicy.DeviceSelection == nil
-	t.eventSvc.CreateEvent(ctx, prep.OrgID, common.GetFleetRolloutStartedEvent(ctx, tv, prep.Name, immediate, false))
+	t.eventSvc.CreateEvent(ctx, prep.OrgID, common.GetFleetRolloutStartedEvent(ctx, tv, domain.ReferenceTo(domain.FleetKind, &fleet.Metadata), immediate, false))
 	return nil
 }
 

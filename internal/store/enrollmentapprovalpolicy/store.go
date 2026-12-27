@@ -30,7 +30,7 @@ type Store interface {
 	WithTransaction(context.Context, func(context.Context) error) error
 	GetCredential(context.Context, uuid.UUID, string) (*domain.CertificateSigningRequest, error)
 	Mutate(context.Context, uuid.UUID, string, ApplyFunc) (*domain.EnrollmentApprovalPolicy, *domain.EnrollmentApprovalPolicy, bool, error)
-	Delete(context.Context, uuid.UUID, string) error
+	Delete(context.Context, uuid.UUID, string) (uuid.UUID, error)
 }
 
 type PolicyStore struct {
@@ -248,17 +248,19 @@ func credentialIsUsable(credential *model.CertificateSigningRequest) bool {
 }
 
 // Delete retains policy history, accounting and the reserved name.
-func (policies *PolicyStore) Delete(ctx context.Context, orgID uuid.UUID, name string) error {
+func (policies *PolicyStore) Delete(ctx context.Context, orgID uuid.UUID, name string) (uuid.UUID, error) {
+	var policy model.EnrollmentApprovalPolicy
 	result := store.DB(ctx, policies.db).
+		Clauses(clause.Returning{Columns: []clause.Column{{Name: "uid"}}}).
 		Where("org_id = ? AND name = ?", orgID, name).
-		Delete(&model.EnrollmentApprovalPolicy{})
+		Delete(&policy)
 	if result.Error != nil {
-		return persistenceError(result.Error)
+		return uuid.Nil, persistenceError(result.Error)
 	}
 	if result.RowsAffected != 1 {
-		return flterrors.ErrResourceNotFound
+		return uuid.Nil, flterrors.ErrResourceNotFound
 	}
-	return nil
+	return policy.UID, nil
 }
 
 func persistenceError(err error) error {

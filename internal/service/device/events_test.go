@@ -29,7 +29,7 @@ func TestRequestOCIRepositoryReconcile(t *testing.T) {
 		require.Empty(t, details.Fingerprint)
 		return publishErr
 	})
-	require.ErrorIs(t, h.RequestOCIRepositoryReconcile(ctx, orgID, "device"), publishErr)
+	require.ErrorIs(t, h.RequestOCIRepositoryReconcile(ctx, orgID, domain.ObjectReference{Kind: domain.DeviceKind, Name: "device"}), publishErr)
 }
 
 func prepareTestDeviceForEvents(name string) *domain.Device {
@@ -375,14 +375,14 @@ func TestEmitStandalonePrepareDeltasGeneration(t *testing.T) {
 func TestEmitDeviceDecommissionEvent(t *testing.T) {
 	t.Run("When err is nil it should emit a decommission-success event", func(t *testing.T) {
 		ev := &fakeEvents{}
-		EmitDeviceDecommissionEvent(context.Background(), ev, domain.DeviceKind, uuid.New(), "dev1", false, nil)
+		EmitDeviceDecommissionEvent(context.Background(), ev, uuid.New(), domain.ObjectReference{Kind: domain.DeviceKind, Name: "dev1"}, false, nil)
 		require.Len(t, ev.created, 1)
 		require.Equal(t, domain.EventReasonDeviceDecommissioned, ev.created[0].Reason)
 	})
 
 	t.Run("When err is non-nil it should emit a decommission-failure event", func(t *testing.T) {
 		ev := &fakeEvents{}
-		EmitDeviceDecommissionEvent(context.Background(), ev, domain.DeviceKind, uuid.New(), "dev1", false, errors.New("boom"))
+		EmitDeviceDecommissionEvent(context.Background(), ev, uuid.New(), domain.ObjectReference{Kind: domain.DeviceKind, Name: "dev1"}, false, errors.New("boom"))
 		require.Len(t, ev.created, 1)
 		require.Equal(t, domain.EventReasonDeviceDecommissionFailed, ev.created[0].Reason)
 	})

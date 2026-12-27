@@ -22,9 +22,10 @@ import (
 // emit the same device-updated event a direct device update would, without depending on a
 // generic events hub for device-specific decisions.
 func EmitDeviceUpdatedEvent(ctx context.Context, eventsService events.Service, log logrus.FieldLogger, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
+	object := common.ResourceReference(domain.DeviceKind, name, newResource, oldResource)
 	if err != nil {
 		status := common.StoreErrorToApiStatus(err, created, domain.DeviceKind, &name)
-		eventsService.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, domain.DeviceKind, name, status, nil))
+		eventsService.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, object, status, nil))
 		return
 	}
 	var (
@@ -48,18 +49,18 @@ func EmitDeviceUpdatedEvent(ctx context.Context, eventsService events.Service, l
 			}
 			if update.Reason == domain.EventReasonDeviceDisconnected {
 				if !deviceDisconnectedEmitted {
-					eventsService.CreateEvent(ctx, orgId, common.GetDeviceEventFromUpdateDetails(ctx, name, update))
+					eventsService.CreateEvent(ctx, orgId, common.GetDeviceEventFromUpdateDetails(ctx, object, update))
 					deviceDisconnectedEmitted = true
 				}
 			} else {
-				eventsService.CreateEvent(ctx, orgId, common.GetDeviceEventFromUpdateDetails(ctx, name, update))
+				eventsService.CreateEvent(ctx, orgId, common.GetDeviceEventFromUpdateDetails(ctx, object, update))
 			}
 		}
 	}
 
 	// Generate resource creation/update events
 	if created {
-		eventsService.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, true, domain.DeviceKind, name, nil, log, nil))
+		eventsService.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, true, object, nil, log, nil))
 		return
 	}
 	if oldDevice == nil || newDevice == nil {
@@ -70,7 +71,7 @@ func EmitDeviceUpdatedEvent(ctx context.Context, eventsService events.Service, l
 	current := domain.SupportedAgentCapabilities(newDevice.Status)
 	if !slices.Equal(previous, current) {
 		fingerprint := strings.Join(lo.Map(current, func(name domain.AgentCapability, _ int) string { return string(name) }), ",")
-		eventsService.CreateEvent(ctx, orgId, common.GetDependencyChangeDetectedEvent(ctx, domain.DeviceKind, name, domain.AgentCapabilitiesResourceKey, fingerprint))
+		eventsService.CreateEvent(ctx, orgId, common.GetDependencyChangeDetectedEvent(ctx, object, domain.AgentCapabilitiesResourceKey, fingerprint))
 	}
 
 	updateDetails := common.ComputeResourceUpdatedDetails(oldDevice.Metadata, newDevice.Metadata)
@@ -99,9 +100,9 @@ func EmitDeviceUpdatedEvent(ctx context.Context, eventsService events.Service, l
 	if (ok && delayDeviceRender) || holdStandalone {
 		annotations[domain.EventAnnotationDelayDeviceRender] = "true"
 	}
-	eventsService.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, false, domain.DeviceKind, name, updateDetails, log, annotations))
+	eventsService.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, false, object, updateDetails, log, annotations))
 	if holdStandalone {
-		emitStandalonePrepareDeltas(ctx, eventsService, log, orgId, name, newDevice)
+		emitStandalonePrepareDeltas(ctx, eventsService, log, orgId, object, newDevice)
 	}
 }
 
@@ -120,7 +121,7 @@ func hasFleetOwner(device *domain.Device) bool {
 	return err == nil && kind == domain.FleetKind
 }
 
-func emitStandalonePrepareDeltas(ctx context.Context, eventsService events.Service, log logrus.FieldLogger, orgId uuid.UUID, name string, device *domain.Device) {
+func emitStandalonePrepareDeltas(ctx context.Context, eventsService events.Service, log logrus.FieldLogger, orgId uuid.UUID, object domain.ObjectReference, device *domain.Device) {
 	details := domain.PrepareDeltasDetails{
 		DetailType: domain.PrepareDeltasDetailsDetailType("PrepareDeltas"),
 	}
@@ -132,14 +133,14 @@ func emitStandalonePrepareDeltas(ctx context.Context, eventsService events.Servi
 	if err := eventDetails.FromPrepareDeltasDetails(details); err != nil {
 		return
 	}
-	event := domain.GetBaseEvent(ctx, domain.DeviceKind, name, domain.EventReasonPrepareDeltas, "Preparing OS image deltas", &eventDetails)
+	event := domain.GetBaseEvent(ctx, object, domain.EventReasonPrepareDeltas, "Preparing OS image deltas", &eventDetails)
 	if err := eventsService.CreateEventWithRetry(ctx, orgId, event); err != nil {
 		log.WithError(err).Error("failed to publish standalone PrepareDeltas event")
 	}
 }
 
-func (h *DeviceServiceHandler) RequestOCIRepositoryReconcile(ctx context.Context, orgId uuid.UUID, name string) error {
-	event := common.GetDependencyChangeDetectedEvent(ctx, domain.DeviceKind, name, domain.OCIRepositoryChangeResourceKey, "")
+func (h *DeviceServiceHandler) RequestOCIRepositoryReconcile(ctx context.Context, orgId uuid.UUID, device domain.ObjectReference) error {
+	event := common.GetDependencyChangeDetectedEvent(ctx, device, domain.OCIRepositoryChangeResourceKey, "")
 	return h.events.CreateEventWithRetry(ctx, orgId, event)
 }
 
@@ -176,11 +177,11 @@ func deviceSpecsChanged(oldDevice, newDevice *domain.Device) bool {
 }
 
 // EmitDeviceDecommissionEvent handles device decommission event emission logic.
-func EmitDeviceDecommissionEvent(ctx context.Context, eventsService events.Service, _ domain.ResourceKind, orgId uuid.UUID, name string, created bool, err error) {
+func EmitDeviceDecommissionEvent(ctx context.Context, eventsService events.Service, orgId uuid.UUID, device domain.ObjectReference, created bool, err error) {
 	if err != nil {
-		status := common.StoreErrorToApiStatus(err, created, domain.DeviceKind, &name)
-		eventsService.CreateEvent(ctx, orgId, common.GetDeviceDecommissionedFailureEvent(ctx, created, domain.DeviceKind, name, status))
+		status := common.StoreErrorToApiStatus(err, created, domain.DeviceKind, &device.Name)
+		eventsService.CreateEvent(ctx, orgId, common.GetDeviceDecommissionedFailureEvent(ctx, created, device, status))
 	} else {
-		eventsService.CreateEvent(ctx, orgId, common.GetDeviceDecommissionedSuccessEvent(ctx, created, domain.DeviceKind, name, nil, nil))
+		eventsService.CreateEvent(ctx, orgId, common.GetDeviceDecommissionedSuccessEvent(ctx, created, device, nil, nil))
 	}
 }

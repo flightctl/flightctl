@@ -69,7 +69,7 @@ func NewTemplateVersionFromApiResource(resource *domain.TemplateVersion) (*Templ
 		}
 		resourceVersion = &i
 	}
-	fleetUID, err := ownerUIDFromAPI(resource.Metadata.OwnerUid)
+	fleetUID, err := optionalUIDFromAPI(resource.Metadata.OwnerUid)
 	if err != nil {
 		return nil, err
 	}

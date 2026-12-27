@@ -44,14 +44,14 @@ func endSpan(span trace.Span, st domain.Status) {
 	span.End()
 }
 
-func (_d *TracedService) ListOCIDeviceNames(ctx context.Context, orgID uuid.UUID, endpoints []string, after string, limit int) (sa1 []string, err error) {
-	ctx, span := startSpan(ctx, "ListOCIDeviceNames")
+func (_d *TracedService) ListOCIDevices(ctx context.Context, orgID uuid.UUID, endpoints []string, after string, limit int) (oa1 []domain.ObjectReference, err error) {
+	ctx, span := startSpan(ctx, "ListOCIDevices")
 
-	sa1, err = _d.inner.ListOCIDeviceNames(ctx, orgID, endpoints, after, limit)
+	oa1, err = _d.inner.ListOCIDevices(ctx, orgID, endpoints, after, limit)
 	st := domain.StatusOK()
 	if err != nil {
 		st = domain.StatusInternalServerError(err.Error())
 	}
 	endSpan(span, st)
-	return sa1, err
+	return oa1, err
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/flightctl/flightctl/internal/service/tpmcsr"
 	"github.com/flightctl/flightctl/internal/store"
 	certificatesigningrequeststore "github.com/flightctl/flightctl/internal/store/certificatesigningrequest"
+	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/store/selector"
 	"github.com/flightctl/flightctl/internal/tpm"
 	"github.com/flightctl/flightctl/internal/util/validation"
@@ -289,8 +290,8 @@ func (h *ServiceHandler) DeleteCertificateSigningRequest(ctx context.Context, or
 	if store.IsEnrollmentPolicyCredentialFKViolation(err) {
 		return domain.StatusConflict(flterrors.ErrEnrollmentCredentialRetained.Error())
 	}
-	if err == nil && deleted {
-		h.callbackCertificateSigningRequestDeleted(ctx, domain.CertificateSigningRequestKind, orgId, name, nil, nil, false, nil)
+	if err == nil && deleted != uuid.Nil {
+		h.callbackCertificateSigningRequestDeleted(ctx, orgId, deleted, name)
 	}
 	status := common.StoreErrorToApiStatus(err, false, domain.CertificateSigningRequestKind, &name)
 	if status.Code == 500 {
@@ -558,7 +559,7 @@ func (h *ServiceHandler) RevokeCertificateSigningRequest(ctx context.Context, or
 		if !changed {
 			return nil
 		}
-		event := domain.GetBaseEvent(txCtx, domain.CertificateSigningRequestKind, name,
+		event := domain.GetBaseEvent(txCtx, domain.ReferenceTo(domain.CertificateSigningRequestKind, &revoked.Metadata),
 			domain.EventReasonEnrollmentCredentialRevoked, "Enrollment credential revoked.", nil)
 		event.Actor = "user:" + actor
 		revocationEvent = event
@@ -649,9 +650,10 @@ func (h *ServiceHandler) validateAllowedSignersForCSRService(csr *domain.Certifi
 // callbackCertificateSigningRequestUpdated is the certificate signing request-specific callback that handles CSR events
 func (h *ServiceHandler) callbackCertificateSigningRequestUpdated(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
 	common.SafeEventCallback(h.log, func() {
+		object := common.ResourceReference(resourceKind, name, newResource, oldResource)
 		if err != nil {
 			status := common.StoreErrorToApiStatus(err, created, string(resourceKind), &name)
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, resourceKind, name, status, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, object, status, nil))
 		} else {
 			// Compute ResourceUpdatedDetails for updates
 			var updateDetails *domain.ResourceUpdatedDetails
@@ -664,15 +666,15 @@ func (h *ServiceHandler) callbackCertificateSigningRequestUpdated(ctx context.Co
 					updateDetails = common.ComputeResourceUpdatedDetails(oldCSR.Metadata, newCSR.Metadata)
 				}
 			}
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, resourceKind, name, updateDetails, h.log, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, object, updateDetails, h.log, nil))
 		}
 	})
 }
 
 // callbackCertificateSigningRequestDeleted is the certificate signing request-specific callback that handles CSR deletion events
-func (h *ServiceHandler) callbackCertificateSigningRequestDeleted(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
+func (h *ServiceHandler) callbackCertificateSigningRequestDeleted(ctx context.Context, orgId, uid uuid.UUID, name string) {
 	common.SafeEventCallback(h.log, func() {
-		h.events.HandleGenericResourceDeletedEvents(ctx, resourceKind, orgId, name, oldResource, newResource, created, err)
+		h.events.HandleGenericResourceDeletedEvents(ctx, orgId, domain.ObjectReference{Kind: domain.CertificateSigningRequestKind, Name: name, Uid: model.UIDToAPI(uid)}, nil)
 	})
 }
 

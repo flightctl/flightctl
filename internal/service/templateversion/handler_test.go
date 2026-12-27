@@ -67,13 +67,13 @@ func (f *fakeTemplateVersionStore) List(ctx context.Context, orgId uuid.UUID, li
 	return &domain.TemplateVersionList{Items: items}, nil
 }
 
-func (f *fakeTemplateVersionStore) Delete(ctx context.Context, orgId uuid.UUID, fleet string, name string) (bool, error) {
+func (f *fakeTemplateVersionStore) Delete(ctx context.Context, orgId uuid.UUID, fleet string, name string) (uuid.UUID, error) {
 	key := tvKey{fleet: fleet, name: name}
 	if _, exists := f.items[key]; !exists {
-		return false, nil
+		return uuid.Nil, nil
 	}
 	delete(f.items, key)
-	return true, nil
+	return uuid.New(), nil
 }
 
 func (f *fakeTemplateVersionStore) GetLatest(ctx context.Context, orgId uuid.UUID, fleet string) (*domain.TemplateVersion, error) {
@@ -132,8 +132,8 @@ func (f *fakeEventsService) CreateEvent(ctx context.Context, orgId uuid.UUID, ev
 	f.created = append(f.created, event)
 }
 
-func (f *fakeEventsService) HandleGenericResourceDeletedEvents(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
-	f.deleted = append(f.deleted, name)
+func (f *fakeEventsService) HandleGenericResourceDeletedEvents(_ context.Context, _ uuid.UUID, object domain.ObjectReference, _ error) {
+	f.deleted = append(f.deleted, object.Name)
 }
 
 func newTestHandler() (*ServiceHandler, *fakeTemplateVersionStore, *fakeKVStore, *fakeEventsService) {

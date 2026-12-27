@@ -90,6 +90,18 @@ func TestProcessEnrollmentCredentialRevocation(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("When the credential of the event was replaced it should do nothing", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		mockCSR := certificatesigningrequestservice.NewMockService(ctrl)
+		orgId := uuid.New()
+		mockCSR.EXPECT().GetCertificateSigningRequest(gomock.Any(), orgId, "credential-1").Return(revokedCertificateSigningRequest(), domain.StatusOK())
+
+		event := createTestEvent(domain.CertificateSigningRequestKind, domain.EventReasonEnrollmentCredentialRevoked, "credential-1")
+		event.InvolvedObject.Uid = lo.ToPtr(uuid.NewString())
+		err := processEnrollmentCredentialRevocation(context.Background(), orgId, event, deviceservice.NewMockService(ctrl), enrollmentrequestservice.NewMockService(ctrl), mockCSR, logrus.New())
+		require.NoError(t, err)
+	})
+
 	t.Run("When enrollment request denial fails it should not flag devices", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		defer ctrl.Finish()

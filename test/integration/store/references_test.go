@@ -178,7 +178,7 @@ var _ = Describe("References between resources", func() {
 			<-started
 			Consistently(created, "300ms").ShouldNot(Receive())
 			deleted, err := syncs.Delete(txCtx, orgA, "config")
-			Expect(deleted).To(BeTrue())
+			Expect(deleted).NotTo(Equal(uuid.Nil))
 			return err
 		})).To(Succeed())
 		Eventually(created).Should(Receive(MatchError(flterrors.ErrResourceNotFound)))
@@ -238,7 +238,7 @@ var _ = Describe("References between resources", func() {
 		Expect(catalogs.DeleteItem(ctx, orgA, "same", "item")).To(Succeed())
 		deleted, err := catalogs.Delete(ctx, orgA, "same")
 		Expect(err).NotTo(HaveOccurred())
-		Expect(deleted).To(BeTrue())
+		Expect(deleted).NotTo(Equal(uuid.Nil))
 	})
 
 	It("When a fleet is deleted it should delete its template versions and repository links only", func() {

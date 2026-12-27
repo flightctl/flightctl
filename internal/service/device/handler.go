@@ -2124,8 +2124,8 @@ func (h *DeviceServiceHandler) diffAndEmitConditionEvents(ctx context.Context, o
 		updates := &domain.ResourceUpdatedDetails{
 			UpdatedFields: []domain.ResourceUpdatedDetailsUpdatedFields{domain.UpdatedFieldEnrollmentHooksCondition},
 		}
-		event := common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, false, domain.DeviceKind,
-			lo.FromPtr(device.Metadata.Name), updates, h.log, lo.FromPtr(device.Metadata.Annotations))
+		event := common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, false,
+			domain.ReferenceTo(domain.DeviceKind, &device.Metadata), updates, h.log, lo.FromPtr(device.Metadata.Annotations))
 		if event != nil {
 			h.events.CreateEvent(ctx, orgId, event)
 		}
@@ -2260,7 +2260,7 @@ func (h *DeviceServiceHandler) ResumeDevices(ctx context.Context, orgId uuid.UUI
 		return domain.DeviceResumeResponse{}, status
 	}
 	// Remove conflictPaused annotation from all matching devices in a single SQL query
-	resumedCount, deviceIDs, err := h.deviceStore.RemoveConflictPausedAnnotation(ctx, orgId, lo.FromPtr(listParams))
+	resumedCount, devices, err := h.deviceStore.RemoveConflictPausedAnnotation(ctx, orgId, lo.FromPtr(listParams))
 	if err != nil {
 		var se *selector.SelectorError
 		switch {
@@ -2271,15 +2271,15 @@ func (h *DeviceServiceHandler) ResumeDevices(ctx context.Context, orgId uuid.UUI
 		}
 	}
 
-	h.log.Infof("Resumed %d devices: %v", resumedCount, deviceIDs)
+	h.log.Infof("Resumed %d devices: %v", resumedCount, lo.Map(devices, func(device domain.ObjectReference, _ int) string { return device.Name }))
 
 	// Emit DeviceConflictResolved events for each resumed device
 	if h.events != nil {
-		for _, deviceID := range deviceIDs {
-			event := common.GetDeviceConflictResolvedEvent(ctx, deviceID)
+		for _, device := range devices {
+			event := common.GetDeviceConflictResolvedEvent(ctx, device)
 			h.events.CreateEvent(ctx, orgId, event)
 		}
-		h.log.Infof("Created DeviceConflictResolved events for %d devices", len(deviceIDs))
+		h.log.Infof("Created DeviceConflictResolved events for %d devices", len(devices))
 	}
 
 	return domain.DeviceResumeResponse{
@@ -2327,12 +2327,12 @@ func (h *DeviceServiceHandler) callbackDeviceUpdated(ctx context.Context, resour
 
 // callbackDeviceDecommission is the device-specific callback that handles device decommission events
 func (h *DeviceServiceHandler) callbackDeviceDecommission(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
-	EmitDeviceDecommissionEvent(ctx, h.events, resourceKind, orgId, name, created, err)
+	EmitDeviceDecommissionEvent(ctx, h.events, orgId, common.ResourceReference(resourceKind, name, newResource, oldResource), created, err)
 }
 
 // callbackDeviceDeleted is the device-specific callback that handles device deletion events
 func (h *DeviceServiceHandler) callbackDeviceDeleted(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
-	h.events.HandleGenericResourceDeletedEvents(ctx, resourceKind, orgId, name, oldResource, newResource, created, err)
+	h.events.HandleGenericResourceDeletedEvents(ctx, orgId, common.ResourceReference(resourceKind, name, oldResource), err)
 }
 
 // processAwaitingReconnectIfNeeded processes the awaiting reconnect annotation only if the KV store contains the awaiting reconnection key.
@@ -2358,7 +2358,7 @@ func (h *DeviceServiceHandler) processAwaitingReconnectIfNeeded(ctx context.Cont
 		}
 		h.log.Infof("Processing awaiting reconnect annotation for device %s (orgId: %s, version: %s)", deviceName, orgId, versionStr)
 		// Only process the annotation if the KV store contains the key with value "true"
-		wasConflictPaused, err := h.deviceStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, deviceReportedVersion)
+		uid, wasConflictPaused, err := h.deviceStore.ProcessAwaitingReconnectAnnotation(ctx, orgId, deviceName, deviceReportedVersion)
 		if err != nil {
 			h.log.WithError(err).Warnf("failed to process awaiting reconnect annotation for device %s", deviceName)
 			// Don't fail the request, just log the warning
@@ -2376,7 +2376,7 @@ func (h *DeviceServiceHandler) processAwaitingReconnectIfNeeded(ctx context.Cont
 		// Create event if device was moved to conflict paused state
 		if wasConflictPaused && h.events != nil {
 			h.log.Infof("Device %s was moved to conflict paused state, creating event", deviceName)
-			event := common.GetDeviceConflictPausedEvent(ctx, deviceName)
+			event := common.GetDeviceConflictPausedEvent(ctx, domain.ObjectReference{Kind: domain.DeviceKind, Name: deviceName, Uid: model.UIDToAPI(uid)})
 			if event != nil {
 				h.events.CreateEvent(ctx, orgId, event)
 				h.log.Infof("Successfully created conflict paused event for device %s", deviceName)

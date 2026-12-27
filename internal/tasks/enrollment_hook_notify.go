@@ -211,7 +211,7 @@ func enrollmentHookNotifyWithClient(
 		log.Infof("enrollment hook notify: executing action %s for device %s", deliveryID, erName)
 		if err := executeNotifyAction(notifyCtx, action, bearerToken, payload, deliveryID, log, httpClient); err != nil {
 			log.WithError(err).Errorf("enrollment hook notify: action %s failed for device %s", deliveryID, erName)
-			return handleNotifyFailure(notifyCtx, deviceSvc, eventSvc, orgId, erName, snapshot.FailurePolicy, err, log)
+			return handleNotifyFailure(notifyCtx, deviceSvc, eventSvc, orgId, domain.ReferenceTo(domain.DeviceKind, &device.Metadata), snapshot.FailurePolicy, err, log)
 		}
 	}
 
@@ -226,7 +226,7 @@ func handleNotifyFailure(
 	deviceSvc deviceservice.Service,
 	eventSvc eventservice.Service,
 	orgId uuid.UUID,
-	deviceName string,
+	device domain.ObjectReference,
 	failurePolicy domain.FailurePolicyType,
 	notifyErr error,
 	log logrus.FieldLogger,
@@ -235,7 +235,7 @@ func handleNotifyFailure(
 	case domain.FailurePolicyBlock:
 		// Block + failure: SetDeviceServiceConditions(Failed) ONLY.
 		// EnrollmentHookFailed event is auto-emitted by diffAndEmitConditionEvents.
-		if err := setNotifyCondition(ctx, deviceSvc, orgId, deviceName, domain.EnrollmentHooksReasonFailed, notifyErr.Error(), log); err != nil {
+		if err := setNotifyCondition(ctx, deviceSvc, orgId, device.Name, domain.EnrollmentHooksReasonFailed, notifyErr.Error(), log); err != nil {
 			return err
 		}
 		return notifyErr
@@ -243,15 +243,15 @@ func handleNotifyFailure(
 	case domain.FailurePolicyContinue:
 		// Continue + failure: SetDeviceServiceConditions(Pending) FIRST,
 		// then CreateEvent(NotifyFailed). Condition-first for redelivery safety.
-		if err := setNotifyCondition(ctx, deviceSvc, orgId, deviceName, domain.EnrollmentHooksReasonPending, "", log); err != nil {
+		if err := setNotifyCondition(ctx, deviceSvc, orgId, device.Name, domain.EnrollmentHooksReasonPending, "", log); err != nil {
 			return err
 		}
-		eventSvc.CreateEvent(ctx, orgId, common.GetEnrollmentHookNotifyFailedEvent(ctx, deviceName, notifyErr.Error()))
+		eventSvc.CreateEvent(ctx, orgId, common.GetEnrollmentHookNotifyFailedEvent(ctx, device, notifyErr.Error()))
 		return nil // Continue policy: return nil so enrollment proceeds
 
 	default:
 		// Default to Block behavior for unknown policies.
-		if err := setNotifyCondition(ctx, deviceSvc, orgId, deviceName, domain.EnrollmentHooksReasonFailed, notifyErr.Error(), log); err != nil {
+		if err := setNotifyCondition(ctx, deviceSvc, orgId, device.Name, domain.EnrollmentHooksReasonFailed, notifyErr.Error(), log); err != nil {
 			return err
 		}
 		return notifyErr

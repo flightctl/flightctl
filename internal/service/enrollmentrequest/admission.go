@@ -148,7 +148,7 @@ func (h *ServiceHandler) signApproval(ctx context.Context, orgID uuid.UUID, requ
 
 func (h *ServiceHandler) saveApproval(ctx context.Context, orgID uuid.UUID, request *domain.EnrollmentRequest, credential *domain.CertificateSigningRequest, policy *domain.EnrollmentApprovalPolicy, validUntil time.Time) (*domain.EnrollmentRequest, error) {
 	name := lo.FromPtr(request.Metadata.Name)
-	approvedEvent := common.GetEnrollmentRequestApprovedEvent(ctx, name, h.log)
+	approvedEvent := common.GetEnrollmentRequestApprovedEvent(ctx, domain.ReferenceTo(domain.EnrollmentRequestKind, &request.Metadata), h.log)
 	if policy != nil {
 		approvedEvent.Actor = request.Status.Approval.ApprovedBy
 		annotations := util.EnsureMap(lo.FromPtr(approvedEvent.Metadata.Annotations))
@@ -157,10 +157,7 @@ func (h *ServiceHandler) saveApproval(ctx context.Context, orgID uuid.UUID, requ
 		annotations[domain.EventAnnotationEnrollmentPolicyResourceVersion] = lo.FromPtr(policy.Metadata.ResourceVersion)
 		approvedEvent.Metadata.Annotations = &annotations
 	}
-	events := []domain.Event{
-		*common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, true, domain.DeviceKind, name, nil, h.log, nil),
-		*approvedEvent,
-	}
+	var events []domain.Event
 	var deviceCredential *domain.DeviceEnrollmentCredentialStatus
 	if credential != nil && credential.Status != nil && credential.Status.Certificate != nil {
 		deviceCredential = &domain.DeviceEnrollmentCredentialStatus{Revoked: credential.Status.HasRevocation()}
@@ -177,6 +174,8 @@ func (h *ServiceHandler) saveApproval(ctx context.Context, orgID uuid.UUID, requ
 		if err != nil {
 			return err
 		}
+		createdEvent := common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, true, domain.ReferenceTo(domain.DeviceKind, &device.Metadata), nil, h.log, nil)
+		events = []domain.Event{*createdEvent, *approvedEvent}
 		for i := range events {
 			if err := h.events.PersistEvent(txCtx, orgID, &events[i]); err != nil {
 				return err
@@ -245,7 +244,7 @@ func (h *ServiceHandler) ApproveEnrollmentRequest(ctx context.Context, orgID uui
 	identity, ok := contextutil.GetMappedIdentityFromContext(ctx)
 	if !ok {
 		status := domain.StatusInternalServerError("approval identity is unavailable")
-		h.emitApprovalFailure(ctx, orgID, name, status)
+		h.emitApprovalFailure(ctx, orgID, request, status)
 		return nil, status
 	}
 	actor := "unknown"
@@ -315,7 +314,7 @@ func (h *ServiceHandler) commitManualApproval(ctx context.Context, orgID uuid.UU
 			status = domain.StatusBadRequest(err.Error())
 		}
 		if !errors.Is(err, flterrors.ErrResourceNotFound) {
-			h.emitApprovalFailure(ctx, orgID, name, status)
+			h.emitApprovalFailure(ctx, orgID, snapshot.Request, status)
 		}
 		return nil, status
 	}
@@ -396,9 +395,9 @@ func committedApproval(request *domain.EnrollmentRequest) (*domain.EnrollmentReq
 	return nil, domain.StatusConflict("Enrollment request is already denied")
 }
 
-func (h *ServiceHandler) emitApprovalFailure(ctx context.Context, orgID uuid.UUID, name string, status domain.Status) {
+func (h *ServiceHandler) emitApprovalFailure(ctx context.Context, orgID uuid.UUID, request *domain.EnrollmentRequest, status domain.Status) {
 	common.SafeEventCallback(h.log, func() {
-		h.events.CreateEvent(ctx, orgID, common.GetEnrollmentRequestApprovalFailedEvent(ctx, name, status, h.log))
+		h.events.CreateEvent(ctx, orgID, common.GetEnrollmentRequestApprovalFailedEvent(ctx, domain.ReferenceTo(domain.EnrollmentRequestKind, &request.Metadata), status, h.log))
 	})
 }
 

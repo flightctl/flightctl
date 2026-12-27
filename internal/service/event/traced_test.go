@@ -22,7 +22,7 @@ func TestWrapWithTracing(t *testing.T) {
 		require.NotNil(t, traced)
 
 		orgId := uuid.New()
-		event := domain.GetBaseEvent(context.Background(), domain.DeviceKind, "dev1", domain.EventReasonResourceCreated, "created", nil)
+		event := domain.GetBaseEvent(context.Background(), domain.ObjectReference{Kind: domain.DeviceKind, Name: "dev1"}, domain.EventReasonResourceCreated, "created", nil)
 		traced.CreateEvent(context.Background(), orgId, event)
 		require.Len(t, fakeEvents.created, 1)
 

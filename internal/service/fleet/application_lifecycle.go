@@ -62,7 +62,7 @@ func (h *ServiceHandler) StopFleetApplication(ctx context.Context, orgId uuid.UU
 		return nil, status
 	}
 
-	_, _, _, err := h.store.Mutate(ctx, orgId, name, nil, func(m *fleetstore.FleetMutation) error {
+	fleet, _, _, err := h.store.Mutate(ctx, orgId, name, nil, func(m *fleetstore.FleetMutation) error {
 		if err := m.RequireExisting(); err != nil {
 			return err
 		}
@@ -86,7 +86,7 @@ func (h *ServiceHandler) StopFleetApplication(ctx context.Context, orgId uuid.UU
 		return nil, lifecycleActionStatus(err, domain.FleetKind, name, appName)
 	}
 
-	h.events.CreateEvent(ctx, orgId, common.GetFleetApplicationLifecycleChangedEvent(ctx, name, appName, domain.ApplicationLifecycleActionStop))
+	h.events.CreateEvent(ctx, orgId, common.GetFleetApplicationLifecycleChangedEvent(ctx, domain.ReferenceTo(domain.FleetKind, &fleet.Metadata), appName, domain.ApplicationLifecycleActionStop))
 	return h.GetFleet(ctx, orgId, name, domain.GetFleetParams{})
 }
 
@@ -99,7 +99,7 @@ func (h *ServiceHandler) StartFleetApplication(ctx context.Context, orgId uuid.U
 		return nil, status
 	}
 
-	_, _, _, err := h.store.Mutate(ctx, orgId, name, nil, func(m *fleetstore.FleetMutation) error {
+	fleet, _, _, err := h.store.Mutate(ctx, orgId, name, nil, func(m *fleetstore.FleetMutation) error {
 		if err := m.RequireExisting(); err != nil {
 			return err
 		}
@@ -123,7 +123,7 @@ func (h *ServiceHandler) StartFleetApplication(ctx context.Context, orgId uuid.U
 		return nil, lifecycleActionStatus(err, domain.FleetKind, name, appName)
 	}
 
-	h.events.CreateEvent(ctx, orgId, common.GetFleetApplicationLifecycleChangedEvent(ctx, name, appName, domain.ApplicationLifecycleActionStart))
+	h.events.CreateEvent(ctx, orgId, common.GetFleetApplicationLifecycleChangedEvent(ctx, domain.ReferenceTo(domain.FleetKind, &fleet.Metadata), appName, domain.ApplicationLifecycleActionStart))
 	return h.GetFleet(ctx, orgId, name, domain.GetFleetParams{})
 }
 

@@ -120,7 +120,7 @@ func (b *DeviceEndpointBackfill) deliverPage(ctx context.Context, orgID uuid.UUI
 		}
 		name := *device.Metadata.Name
 		deliveryCtx, cancel := context.WithTimeout(ctx, deviceEndpointBackfillDeliveryTimeout)
-		event := common.GetDependencyChangeDetectedEvent(deliveryCtx, domain.DeviceKind, name, deviceEndpointBackfillResourceKey, "")
+		event := common.GetDependencyChangeDetectedEvent(deliveryCtx, domain.ReferenceTo(domain.DeviceKind, &device.Metadata), deviceEndpointBackfillResourceKey, "")
 		err := b.events.CreateEventWithRetry(deliveryCtx, orgID, event)
 		cancel()
 		if err != nil {

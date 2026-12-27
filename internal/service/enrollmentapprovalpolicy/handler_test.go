@@ -149,10 +149,10 @@ func (memory *policyMemoryStore) WithTransaction(ctx context.Context, fn func(co
 func (memory *policyMemoryStore) GetCredential(context.Context, uuid.UUID, string) (*domain.CertificateSigningRequest, error) {
 	return memory.credential, nil
 }
-func (memory *policyMemoryStore) Delete(context.Context, uuid.UUID, string) error {
+func (memory *policyMemoryStore) Delete(context.Context, uuid.UUID, string) (uuid.UUID, error) {
 	memory.policy = nil
 	memory.writes++
-	return nil
+	return uuid.New(), nil
 }
 func (memory *policyMemoryStore) Mutate(ctx context.Context, orgID uuid.UUID, name string, apply policystore.ApplyFunc) (*domain.EnrollmentApprovalPolicy, *domain.EnrollmentApprovalPolicy, bool, error) {
 	current, _ := memory.Get(ctx, orgID, name)

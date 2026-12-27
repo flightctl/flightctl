@@ -178,7 +178,7 @@ var _ = Describe("TemplateVersion", func() {
 			Expect(err).ToNot(HaveOccurred())
 			deleted, err := tvStore.Delete(ctx, orgId, "myfleet", "1.0.1")
 			Expect(err).ToNot(HaveOccurred())
-			Expect(deleted).To(BeTrue())
+			Expect(deleted).NotTo(Equal(uuid.Nil))
 			_, err = tvStore.Get(ctx, orgId, "myfleet", "1.0.1")
 			Expect(err).To(HaveOccurred())
 			Expect(err).To(Equal(flterrors.ErrResourceNotFound))
@@ -191,7 +191,7 @@ var _ = Describe("TemplateVersion", func() {
 			err := store.WithTransaction(ctx, db, func(txCtx context.Context) error {
 				deleted, err := tvStore.Delete(txCtx, orgId, "myfleet", "1.0.1")
 				Expect(err).ToNot(HaveOccurred())
-				Expect(deleted).To(BeTrue())
+				Expect(deleted).NotTo(Equal(uuid.Nil))
 				return rollback
 			})
 			Expect(err).To(MatchError(rollback))
@@ -202,7 +202,7 @@ var _ = Describe("TemplateVersion", func() {
 		It("Delete templateVersion success when not found", func() {
 			deleted, err := tvStore.Delete(ctx, orgId, "myfleet", "1.0.1")
 			Expect(err).ToNot(HaveOccurred())
-			Expect(deleted).To(BeFalse())
+			Expect(deleted).To(Equal(uuid.Nil))
 		})
 
 		It("Get latest", func() {

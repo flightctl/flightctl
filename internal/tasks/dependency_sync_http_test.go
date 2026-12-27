@@ -40,8 +40,7 @@ func makeHttpProbe(repoName, suffix string, fingerprint *string, fleetNames, dev
 		RepositoryName: repoName,
 		HTTPSuffix:     suffix,
 		Fingerprint:    fingerprint,
-		FleetNames:     fleetNames,
-		DeviceNames:    deviceNames,
+		Targets:        dependencyTargetsOf(fleetNames, deviceNames),
 		RepoSpec:       repoSpec,
 	}
 }

@@ -42,7 +42,7 @@ type completionEventServiceStub struct{ events.Service }
 
 func (completionEventServiceStub) CreateEvent(context.Context, uuid.UUID, *domain.Event) {}
 
-func (completionEventServiceStub) HandleGenericResourceDeletedEvents(context.Context, domain.ResourceKind, uuid.UUID, string, interface{}, interface{}, bool, error) {
+func (completionEventServiceStub) HandleGenericResourceDeletedEvents(context.Context, uuid.UUID, domain.ObjectReference, error) {
 }
 
 func newCompletionServiceForTest(t *testing.T, store deltapreparestore.Store) *deltaprepare.ServiceHandler {

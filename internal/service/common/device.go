@@ -669,10 +669,11 @@ func checkResourceStatus(oldDevice, newDevice *domain.Device, statusMap statusTy
 // EmitMultipleOwnersEvents emits events for MultipleOwners condition changes
 func EmitMultipleOwnersEvents(ctx context.Context, device *domain.Device, oldCondition, newCondition *domain.Condition,
 	createEvent func(context.Context, *domain.Event),
-	getDeviceMultipleOwnersDetectedEvent func(context.Context, string, []string, logrus.FieldLogger) *domain.Event,
-	getDeviceMultipleOwnersResolvedEvent func(context.Context, string, domain.DeviceMultipleOwnersResolvedDetailsResolutionType, *string, []string, logrus.FieldLogger) *domain.Event,
+	getDeviceMultipleOwnersDetectedEvent func(context.Context, domain.ObjectReference, []string, logrus.FieldLogger) *domain.Event,
+	getDeviceMultipleOwnersResolvedEvent func(context.Context, domain.ObjectReference, domain.DeviceMultipleOwnersResolvedDetailsResolutionType, *string, []string, logrus.FieldLogger) *domain.Event,
 	log logrus.FieldLogger) {
 
+	object := domain.ReferenceTo(domain.DeviceKind, &device.Metadata)
 	deviceName := *device.Metadata.Name
 	wasMultipleOwners := oldCondition != nil && oldCondition.Status == domain.ConditionStatusTrue
 	isMultipleOwners := newCondition != nil && newCondition.Status == domain.ConditionStatusTrue
@@ -686,7 +687,7 @@ func EmitMultipleOwnersEvents(ctx context.Context, device *domain.Device, oldCon
 			matchingFleets = strings.Split(newCondition.Message, ",")
 		}
 		log.Infof("Device %s: Emitting DeviceMultipleOwnersDetectedEvent", deviceName)
-		createEvent(ctx, getDeviceMultipleOwnersDetectedEvent(ctx, deviceName, matchingFleets, log))
+		createEvent(ctx, getDeviceMultipleOwnersDetectedEvent(ctx, object, matchingFleets, log))
 	} else if wasMultipleOwners && !isMultipleOwners {
 		// Multiple owners resolved
 		log.Infof("Device %s: Emitting DeviceMultipleOwnersResolvedEvent", deviceName)
@@ -708,7 +709,7 @@ func EmitMultipleOwnersEvents(ctx context.Context, device *domain.Device, oldCon
 			previousMatchingFleets = strings.Split(oldCondition.Message, ",")
 		}
 
-		createEvent(ctx, getDeviceMultipleOwnersResolvedEvent(ctx, deviceName, resolutionType, assignedOwner, previousMatchingFleets, log))
+		createEvent(ctx, getDeviceMultipleOwnersResolvedEvent(ctx, object, resolutionType, assignedOwner, previousMatchingFleets, log))
 	}
 }
 
@@ -742,11 +743,12 @@ func getOSImageDigest(device *domain.Device) string {
 // EmitSpecValidEvents emits events for SpecValid condition changes
 func EmitSpecValidEvents(ctx context.Context, device *domain.Device, oldCondition, newCondition *domain.Condition,
 	createEvent func(context.Context, *domain.Event),
-	getDeviceSpecValidEvent func(ctx context.Context, deviceName string) *domain.Event,
-	getDeviceSpecInvalidEvent func(ctx context.Context, deviceName string, message string) *domain.Event,
+	getDeviceSpecValidEvent func(ctx context.Context, device domain.ObjectReference) *domain.Event,
+	getDeviceSpecInvalidEvent func(ctx context.Context, device domain.ObjectReference, message string) *domain.Event,
 	log logrus.FieldLogger,
 ) {
 
+	object := domain.ReferenceTo(domain.DeviceKind, &device.Metadata)
 	deviceName := *device.Metadata.Name
 	wasSpecValid := oldCondition != nil && oldCondition.Status == domain.ConditionStatusTrue
 	isSpecValid := newCondition != nil && newCondition.Status == domain.ConditionStatusTrue
@@ -756,7 +758,7 @@ func EmitSpecValidEvents(ctx context.Context, device *domain.Device, oldConditio
 	if !wasSpecValid && isSpecValid {
 		// Spec became valid (or was valid from the start)
 		log.Infof("Device %s: Emitting DeviceSpecValidEvent", deviceName)
-		createEvent(ctx, getDeviceSpecValidEvent(ctx, deviceName))
+		createEvent(ctx, getDeviceSpecValidEvent(ctx, object))
 	} else if wasSpecValid && !isSpecValid {
 		// Spec became invalid (was valid before)
 		log.Infof("Device %s: Emitting DeviceSpecInvalidEvent", deviceName)
@@ -765,7 +767,7 @@ func EmitSpecValidEvents(ctx context.Context, device *domain.Device, oldConditio
 		if newCondition != nil && newCondition.Message != "" {
 			message = newCondition.Message
 		}
-		createEvent(ctx, getDeviceSpecInvalidEvent(ctx, deviceName, message))
+		createEvent(ctx, getDeviceSpecInvalidEvent(ctx, object, message))
 	} else if oldCondition == nil && newCondition != nil {
 		// Special case: device created with invalid spec (no previous condition, but new condition is invalid)
 		log.Infof("Device %s: Emitting DeviceSpecInvalidEvent for initial invalid spec", deviceName)
@@ -774,7 +776,7 @@ func EmitSpecValidEvents(ctx context.Context, device *domain.Device, oldConditio
 		if newCondition.Message != "" {
 			message = newCondition.Message
 		}
-		createEvent(ctx, getDeviceSpecInvalidEvent(ctx, deviceName, message))
+		createEvent(ctx, getDeviceSpecInvalidEvent(ctx, object, message))
 	}
 }
 
@@ -790,6 +792,7 @@ func EmitEnrollmentHookEvents(ctx context.Context, device *domain.Device, oldCon
 	log logrus.FieldLogger,
 ) {
 	deviceName := *device.Metadata.Name
+	object := domain.ReferenceTo(domain.DeviceKind, &device.Metadata)
 
 	if newCondition == nil {
 		return
@@ -805,16 +808,16 @@ func EmitEnrollmentHookEvents(ctx context.Context, device *domain.Device, oldCon
 	switch newCondition.Reason {
 	case domain.EnrollmentHooksReasonSucceeded:
 		log.Infof("Device %s: Emitting EnrollmentHookSucceededEvent", deviceName)
-		createEvent(ctx, GetEnrollmentHookSucceededEvent(ctx, deviceName))
+		createEvent(ctx, GetEnrollmentHookSucceededEvent(ctx, object))
 	case domain.EnrollmentHooksReasonFailed:
 		log.Infof("Device %s: Emitting EnrollmentHookFailedEvent", deviceName)
 		message := "Unknown"
 		if newCondition.Message != "" {
 			message = newCondition.Message
 		}
-		createEvent(ctx, GetEnrollmentHookFailedEvent(ctx, deviceName, message))
+		createEvent(ctx, GetEnrollmentHookFailedEvent(ctx, object, message))
 	case domain.EnrollmentHooksReasonManualOverride:
 		log.Infof("Device %s: Emitting EnrollmentHookManualOverrideEvent", deviceName)
-		createEvent(ctx, GetEnrollmentHookManualOverrideEvent(ctx, deviceName))
+		createEvent(ctx, GetEnrollmentHookManualOverrideEvent(ctx, object))
 	}
 }

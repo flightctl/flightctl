@@ -11287,6 +11287,10 @@ components:
         name:
           type: string
           description: The name of the referenced object.
+        uid:
+          type: string
+          readOnly: true
+          description: The unique identifier of the referenced object. It is not set if the object was not created, if the object has no unique identifier, or if the reference was recorded by a version that did not store it.
     EventList:
       type: object
       properties:

@@ -42,13 +42,23 @@ func gitRepoSpec(t *testing.T, url string) *model.JSONField[api.RepositorySpec] 
 	return model.MakeJSONField(spec)
 }
 
+func dependencyTargetsOf(fleetNames, deviceNames []string) *model.JSONField[[]domain.ObjectReference] {
+	var targets []domain.ObjectReference
+	for _, name := range fleetNames {
+		targets = append(targets, domain.ObjectReference{Kind: domain.FleetKind, Name: name, Uid: lo.ToPtr(name + "-uid")})
+	}
+	for _, name := range deviceNames {
+		targets = append(targets, domain.ObjectReference{Kind: domain.DeviceKind, Name: name, Uid: lo.ToPtr(name + "-uid")})
+	}
+	return model.MakeJSONField(targets)
+}
+
 func makeProbe(repoName, revision string, fingerprint *string, fleetNames, deviceNames model.StringArray, repoSpec *model.JSONField[api.RepositorySpec]) model.GitDependencyProbe {
 	return model.GitDependencyProbe{
 		RepositoryName: repoName,
 		Revision:       revision,
 		Fingerprint:    fingerprint,
-		FleetNames:     fleetNames,
-		DeviceNames:    deviceNames,
+		Targets:        dependencyTargetsOf(fleetNames, deviceNames),
 		RepoSpec:       repoSpec,
 	}
 }
@@ -392,9 +402,10 @@ func TestDependencySyncGit_Poll(t *testing.T) {
 			{
 				RepositoryName: "new-repo",
 				Revision:       "main",
-				FleetNames:     model.StringArray{"fleet-1", "fleet-2"},
+				Targets:        dependencyTargetsOf([]string{"fleet-1", "fleet-2"}, nil),
 				RenderedTargets: model.MakeJSONField([]model.GitDependencyRenderedTarget{{
 					FleetName:   "fleet-1",
+					FleetUID:    lo.ToPtr("fleet-1-uid"),
 					DeviceName:  "device-1",
 					Fingerprint: "rendered-old-sha",
 					DeviceLevel: false,
@@ -412,6 +423,7 @@ func TestDependencySyncGit_Poll(t *testing.T) {
 			assert.Equal(t, domain.EventReasonDependencyChangeDetected, event.Reason)
 			assert.Equal(t, domain.FleetKind, event.InvolvedObject.Kind)
 			assert.Equal(t, "fleet-1", event.InvolvedObject.Name)
+			assert.Equal(t, "fleet-1-uid", lo.FromPtr(event.InvolvedObject.Uid))
 		})
 		mockSyncStateSvc.EXPECT().BulkUpsertSyncState(gomock.Any(), orgId, gomock.Any()).DoAndReturn(
 			func(_ context.Context, _ uuid.UUID, states []model.SyncState) domain.Status {
@@ -479,9 +491,9 @@ func TestDependencySyncGit_Poll(t *testing.T) {
 			{
 				RepositoryName: "new-repo",
 				Revision:       "main",
-				DeviceNames:    model.StringArray{"stale-device", "current-device"},
+				Targets:        dependencyTargetsOf(nil, []string{"stale-device", "current-device"}),
 				RenderedTargets: model.MakeJSONField([]model.GitDependencyRenderedTarget{
-					{DeviceName: "stale-device", Fingerprint: "rendered-old-sha", DeviceLevel: true},
+					{DeviceName: "stale-device", DeviceUID: lo.ToPtr("stale-device-uid"), Fingerprint: "rendered-old-sha", DeviceLevel: true},
 					{DeviceName: "current-device", Fingerprint: "rendered-new-sha", DeviceLevel: true},
 				}),
 				RepoSpec: repoSpec,
@@ -491,6 +503,7 @@ func TestDependencySyncGit_Poll(t *testing.T) {
 		mockEventSvc.EXPECT().CreateEvent(gomock.Any(), orgId, gomock.Any()).Do(func(_ context.Context, _ uuid.UUID, event *domain.Event) {
 			assert.Equal(t, domain.DeviceKind, event.InvolvedObject.Kind)
 			assert.Equal(t, "stale-device", event.InvolvedObject.Name)
+			assert.Equal(t, "stale-device-uid", lo.FromPtr(event.InvolvedObject.Uid))
 		}).Times(1)
 		mockSyncStateSvc.EXPECT().BulkUpsertSyncState(gomock.Any(), orgId, gomock.Any()).Return(statusOK)
 

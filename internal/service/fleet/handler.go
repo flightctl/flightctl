@@ -549,7 +549,7 @@ func (h *ServiceHandler) callbackFleetUpdated(ctx context.Context, resourceKind 
 
 // callbackFleetDeleted is the fleet-specific callback that handles fleet deletion events
 func (h *ServiceHandler) callbackFleetDeleted(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
-	h.events.HandleGenericResourceDeletedEvents(ctx, resourceKind, orgId, name, oldResource, newResource, created, err)
+	h.events.HandleGenericResourceDeletedEvents(ctx, orgId, common.ResourceReference(resourceKind, name, oldResource), err)
 }
 
 func (h *ServiceHandler) UnsetOwner(ctx context.Context, orgId, ownerUID uuid.UUID) error {

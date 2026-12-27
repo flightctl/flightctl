@@ -127,7 +127,7 @@ func (s *imageBuildService) Create(ctx context.Context, orgId uuid.UUID, imageBu
 	// Create event separately (no transaction)
 	var event *coredomain.Event
 	if result != nil && s.eventSvc != nil {
-		event = common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, true, coredomain.ResourceKind(string(domain.ResourceKindImageBuild)), lo.FromPtr(result.Metadata.Name), nil, s.log, nil)
+		event = common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, true, coredomain.ReferenceTo(coredomain.ResourceKind(string(domain.ResourceKindImageBuild)), &result.Metadata), nil, s.log, nil)
 		if event != nil {
 			s.eventSvc.CreateEvent(ctx, orgId, event)
 		}
@@ -456,8 +456,7 @@ func (s *imageBuildService) UpdateStatus(ctx context.Context, orgId uuid.UUID, i
 
 	event := coredomain.GetBaseEvent(
 		ctx,
-		coredomain.ResourceKind(string(domain.ResourceKindImageBuild)),
-		*result.Metadata.Name,
+		coredomain.ReferenceTo(coredomain.ResourceKind(string(domain.ResourceKindImageBuild)), &result.Metadata),
 		coredomain.EventReasonResourceUpdated,
 		fmt.Sprintf("%s status was updated successfully.", string(domain.ResourceKindImageBuild)),
 		nil,

@@ -68,15 +68,15 @@ func (mr *MockServiceMockRecorder) CreateEventWithRetry(ctx, orgId, event any) *
 }
 
 // HandleGenericResourceDeletedEvents mocks base method.
-func (m *MockService) HandleGenericResourceDeletedEvents(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource any, created bool, err error) {
+func (m *MockService) HandleGenericResourceDeletedEvents(ctx context.Context, orgId uuid.UUID, object domain.ObjectReference, err error) {
 	m.ctrl.T.Helper()
-	m.ctrl.Call(m, "HandleGenericResourceDeletedEvents", ctx, resourceKind, orgId, name, oldResource, newResource, created, err)
+	m.ctrl.Call(m, "HandleGenericResourceDeletedEvents", ctx, orgId, object, err)
 }
 
 // HandleGenericResourceDeletedEvents indicates an expected call of HandleGenericResourceDeletedEvents.
-func (mr *MockServiceMockRecorder) HandleGenericResourceDeletedEvents(ctx, resourceKind, orgId, name, oldResource, newResource, created, err any) *gomock.Call {
+func (mr *MockServiceMockRecorder) HandleGenericResourceDeletedEvents(ctx, orgId, object, err any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HandleGenericResourceDeletedEvents", reflect.TypeOf((*MockService)(nil).HandleGenericResourceDeletedEvents), ctx, resourceKind, orgId, name, oldResource, newResource, created, err)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HandleGenericResourceDeletedEvents", reflect.TypeOf((*MockService)(nil).HandleGenericResourceDeletedEvents), ctx, orgId, object, err)
 }
 
 // PersistEvent mocks base method.

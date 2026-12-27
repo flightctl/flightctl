@@ -74,12 +74,12 @@ func (d TaskConsumer) reconcileOCIRepositoryChange(ctx context.Context, message 
 	deadline, _ := ctx.Deadline()
 	after := message.OCIRepositoryAfter
 	lookupCtx, cancelLookup := context.WithTimeout(ctx, ociRepositoryLookupTimeout)
-	page, err := d.DeviceEndpointSvc.ListOCIDeviceNames(lookupCtx, message.OrgId, endpoints, after, ociRepositoryTargetPageSize)
+	page, err := d.DeviceEndpointSvc.ListOCIDevices(lookupCtx, message.OrgId, endpoints, after, ociRepositoryTargetPageSize)
 	cancelLookup()
 	if err != nil {
 		return fmt.Errorf("list devices for OCI Repository change: %w", err)
 	}
-	for _, name := range page {
+	for _, device := range page {
 		// Reserve time to enqueue a continuation after the last successful delivery.
 		if time.Until(deadline) < ociRepositoryDeliveryTimeout+ociRepositoryEnqueueTimeout {
 			if after == message.OCIRepositoryAfter {
@@ -88,12 +88,12 @@ func (d TaskConsumer) reconcileOCIRepositoryChange(ctx context.Context, message 
 			return d.enqueueOCIRepositoryContinuation(ctx, message, after)
 		}
 		deliveryCtx, cancelDelivery := context.WithTimeout(ctx, ociRepositoryDeliveryTimeout)
-		err := d.DeviceSvc.RequestOCIRepositoryReconcile(deliveryCtx, message.OrgId, name)
+		err := d.DeviceSvc.RequestOCIRepositoryReconcile(deliveryCtx, message.OrgId, device)
 		cancelDelivery()
 		if err != nil {
-			return fmt.Errorf("request OCI reconciliation for device %q: %w", name, err)
+			return fmt.Errorf("request OCI reconciliation for device %q: %w", device.Name, err)
 		}
-		after = name
+		after = device.Name
 	}
 	if len(page) == ociRepositoryTargetPageSize {
 		return d.enqueueOCIRepositoryContinuation(ctx, message, after)

@@ -71,7 +71,7 @@ func (h *ServiceHandler) emitResume(ctx context.Context, orgID uuid.UUID, kind s
 	case domain.FleetKind:
 		return h.emitFleetResume(ctx, orgID, prepare, fleet)
 	case domain.DeviceKind:
-		return h.createEvent(ctx, orgID, domain.GetDeviceDeltaGenerationCompletedEvent(ctx, prepare.Name, *prepare.Generation))
+		return h.createEvent(ctx, orgID, domain.GetDeviceDeltaGenerationCompletedEvent(ctx, prepare.Object(), *prepare.Generation))
 	default:
 		return fmt.Errorf("unsupported prepare kind %q", kind)
 	}
@@ -85,7 +85,7 @@ func (h *ServiceHandler) emitFleetResume(ctx context.Context, orgID uuid.UUID, p
 		return fmt.Errorf("fleet template version is required after conditional resume")
 	}
 	immediate := fleet.Spec.RolloutPolicy == nil || fleet.Spec.RolloutPolicy.DeviceSelection == nil
-	return h.createEvent(ctx, orgID, common.GetFleetRolloutStartedEvent(ctx, *prepare.TemplateVersion, prepare.Name, immediate, false))
+	return h.createEvent(ctx, orgID, common.GetFleetRolloutStartedEvent(ctx, *prepare.TemplateVersion, domain.ReferenceTo(domain.FleetKind, &fleet.Metadata), immediate, false))
 }
 
 type reliableEventService interface {

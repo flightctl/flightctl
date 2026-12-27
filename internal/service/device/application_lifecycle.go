@@ -95,7 +95,7 @@ func (h *DeviceServiceHandler) StopDeviceApplication(ctx context.Context, orgId 
 		return nil, status
 	}
 
-	_, _, _, err := h.deviceStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
+	device, _, _, err := h.deviceStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
 		if err := m.RequireExisting(); err != nil {
 			return err
 		}
@@ -119,7 +119,7 @@ func (h *DeviceServiceHandler) StopDeviceApplication(ctx context.Context, orgId 
 		return nil, lifecycleActionStatus(err, domain.DeviceKind, name, appName)
 	}
 
-	h.events.CreateEvent(ctx, orgId, common.GetApplicationLifecycleChangedEvent(ctx, name, appName, domain.ApplicationLifecycleActionStop))
+	h.events.CreateEvent(ctx, orgId, common.GetApplicationLifecycleChangedEvent(ctx, domain.ReferenceTo(domain.DeviceKind, &device.Metadata), appName, domain.ApplicationLifecycleActionStop))
 	return h.GetDevice(ctx, orgId, name)
 }
 
@@ -131,7 +131,7 @@ func (h *DeviceServiceHandler) StartDeviceApplication(ctx context.Context, orgId
 		return nil, status
 	}
 
-	_, _, _, err := h.deviceStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
+	device, _, _, err := h.deviceStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
 		if err := m.RequireExisting(); err != nil {
 			return err
 		}
@@ -155,7 +155,7 @@ func (h *DeviceServiceHandler) StartDeviceApplication(ctx context.Context, orgId
 		return nil, lifecycleActionStatus(err, domain.DeviceKind, name, appName)
 	}
 
-	h.events.CreateEvent(ctx, orgId, common.GetApplicationLifecycleChangedEvent(ctx, name, appName, domain.ApplicationLifecycleActionStart))
+	h.events.CreateEvent(ctx, orgId, common.GetApplicationLifecycleChangedEvent(ctx, domain.ReferenceTo(domain.DeviceKind, &device.Metadata), appName, domain.ApplicationLifecycleActionStart))
 	return h.GetDevice(ctx, orgId, name)
 }
 
@@ -168,7 +168,7 @@ func (h *DeviceServiceHandler) RestartDeviceApplication(ctx context.Context, org
 		return nil, status
 	}
 
-	_, _, _, err := h.deviceStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
+	device, _, _, err := h.deviceStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
 		if err := m.RequireExisting(); err != nil {
 			return err
 		}
@@ -197,7 +197,7 @@ func (h *DeviceServiceHandler) RestartDeviceApplication(ctx context.Context, org
 		return nil, lifecycleActionStatus(err, domain.DeviceKind, name, appName)
 	}
 
-	h.events.CreateEvent(ctx, orgId, common.GetApplicationLifecycleChangedEvent(ctx, name, appName, domain.ApplicationLifecycleActionRestart))
+	h.events.CreateEvent(ctx, orgId, common.GetApplicationLifecycleChangedEvent(ctx, domain.ReferenceTo(domain.DeviceKind, &device.Metadata), appName, domain.ApplicationLifecycleActionRestart))
 	return h.GetDevice(ctx, orgId, name)
 }
 

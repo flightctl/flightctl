@@ -55,7 +55,7 @@ func (t *RepositoryUpdateLogic) HandleRepositoryUpdate(ctx context.Context) erro
 	}
 
 	for _, fleet := range fleets.Items {
-		t.eventSvc.CreateEvent(ctx, t.orgId, servicecommon.GetReferencedRepositoryUpdatedEvent(ctx, domain.FleetKind, *fleet.Metadata.Name, t.event.InvolvedObject.Name))
+		t.eventSvc.CreateEvent(ctx, t.orgId, servicecommon.GetReferencedRepositoryUpdatedEvent(ctx, domain.ReferenceTo(domain.FleetKind, &fleet.Metadata), t.event.InvolvedObject.Name))
 	}
 
 	devices, status := t.repositorySvc.GetRepositoryDeviceReferences(ctx, t.orgId, t.event.InvolvedObject.Name)
@@ -64,7 +64,7 @@ func (t *RepositoryUpdateLogic) HandleRepositoryUpdate(ctx context.Context) erro
 	}
 
 	for _, device := range devices.Items {
-		t.eventSvc.CreateEvent(ctx, t.orgId, servicecommon.GetReferencedRepositoryUpdatedEvent(ctx, domain.DeviceKind, *device.Metadata.Name, t.event.InvolvedObject.Name))
+		t.eventSvc.CreateEvent(ctx, t.orgId, servicecommon.GetReferencedRepositoryUpdatedEvent(ctx, domain.ReferenceTo(domain.DeviceKind, &device.Metadata), t.event.InvolvedObject.Name))
 	}
 
 	return nil

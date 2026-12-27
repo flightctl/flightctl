@@ -27,7 +27,7 @@ type Store interface {
 	// LockForDelete returns the UID of a resource sync. Until the transaction of
 	// ctx ends, no other transaction can store this UID as an owner.
 	LockForDelete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error)
-	Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error)
+	Delete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error)
 	WithTransaction(ctx context.Context, fn func(ctx context.Context) error) error
 	UpdateStatus(ctx context.Context, orgId uuid.UUID, resource *domain.ResourceSync) (*domain.ResourceSync, *domain.ResourceSync, error)
 	Count(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, error)
@@ -135,7 +135,7 @@ func (s *ResourceSyncStore) LockForDelete(ctx context.Context, orgId uuid.UUID, 
 	return resourceSync.UID, store.ErrorFromGormError(err)
 }
 
-func (s *ResourceSyncStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
+func (s *ResourceSyncStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error) {
 	var existingRecord model.ResourceSync
 	// Join caller TX when present so service-owned cascades stay atomic.
 	err := store.RunInTransaction(ctx, s.dbHandler, func(tx *gorm.DB) error {
@@ -153,12 +153,12 @@ func (s *ResourceSyncStore) Delete(ctx context.Context, orgId uuid.UUID, name st
 
 	if err != nil {
 		if errors.Is(err, flterrors.ErrResourceNotFound) {
-			return false, nil
+			return uuid.Nil, nil
 		}
-		return false, err
+		return uuid.Nil, err
 	}
 
-	return true, nil
+	return existingRecord.UID, nil
 }
 
 func (s *ResourceSyncStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, resource *domain.ResourceSync) (*domain.ResourceSync, *domain.ResourceSync, error) {

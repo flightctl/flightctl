@@ -10,6 +10,7 @@ import (
 	"github.com/flightctl/flightctl/internal/service/common"
 	"github.com/flightctl/flightctl/internal/service/events"
 	"github.com/flightctl/flightctl/internal/service/fleet"
+	"github.com/flightctl/flightctl/internal/store/model"
 	resourcesyncstore "github.com/flightctl/flightctl/internal/store/resourcesync"
 	"github.com/flightctl/flightctl/internal/store/selector"
 	"github.com/flightctl/flightctl/internal/util"
@@ -107,7 +108,7 @@ func (h *ServiceHandler) ReplaceResourceSync(ctx context.Context, orgId uuid.UUI
 func (h *ServiceHandler) DeleteResourceSync(ctx context.Context, orgId uuid.UUID, name string) domain.Status {
 	// Service owns the cascade: one TX for owner cleanup + delete. Catalog/fleet
 	// UnsetOwner* join the active TX from ctx via store.DB(ctx, nil).
-	var deleted bool
+	var deleted uuid.UUID
 	err := h.store.WithTransaction(ctx, func(ctx context.Context) error {
 		uid, err := h.store.LockForDelete(ctx, orgId, name)
 		if errors.Is(err, flterrors.ErrResourceNotFound) {
@@ -128,8 +129,8 @@ func (h *ServiceHandler) DeleteResourceSync(ctx context.Context, orgId uuid.UUID
 		deleted, err = h.store.Delete(ctx, orgId, name)
 		return err
 	})
-	if err == nil && deleted {
-		h.callbackResourceSyncDeleted(ctx, domain.ResourceSyncKind, orgId, name, nil, nil, false, nil)
+	if err == nil && deleted != uuid.Nil {
+		h.callbackResourceSyncDeleted(ctx, orgId, deleted, name)
 	}
 	status := common.StoreErrorToApiStatus(err, false, domain.ResourceSyncKind, &name)
 	return status
@@ -178,9 +179,10 @@ func (h *ServiceHandler) ReplaceResourceSyncStatus(ctx context.Context, orgId uu
 // callbackResourceSyncUpdated is the resource sync-specific callback that handles resource sync events
 func (h *ServiceHandler) callbackResourceSyncUpdated(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
 	common.SafeEventCallback(h.log, func() {
+		object := common.ResourceReference(resourceKind, name, newResource, oldResource)
 		if err != nil {
 			status := common.StoreErrorToApiStatus(err, created, string(resourceKind), &name)
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, resourceKind, name, status, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, object, status, nil))
 			return
 		}
 
@@ -194,25 +196,25 @@ func (h *ServiceHandler) callbackResourceSyncUpdated(ctx context.Context, resour
 
 		// Emit success event for create/update
 		if created {
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, resourceKind, name, nil, h.log, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, object, nil, h.log, nil))
 		} else if oldResourceSync != nil && newResourceSync != nil {
 			updateDetails := common.ComputeResourceUpdatedDetails(oldResourceSync.Metadata, newResourceSync.Metadata)
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, resourceKind, name, updateDetails, h.log, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, object, updateDetails, h.log, nil))
 		}
 
 		// Emit condition-specific events
-		emitResourceSyncConditionEvents(ctx, h.events, orgId, name, oldResourceSync, newResourceSync)
+		emitResourceSyncConditionEvents(ctx, h.events, orgId, object, oldResourceSync, newResourceSync)
 	})
 }
 
 // callbackResourceSyncDeleted is the resource sync-specific callback that handles resource sync deletion events
-func (h *ServiceHandler) callbackResourceSyncDeleted(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
+func (h *ServiceHandler) callbackResourceSyncDeleted(ctx context.Context, orgId, uid uuid.UUID, name string) {
 	common.SafeEventCallback(h.log, func() {
-		h.events.HandleGenericResourceDeletedEvents(ctx, resourceKind, orgId, name, oldResource, newResource, created, err)
+		h.events.HandleGenericResourceDeletedEvents(ctx, orgId, domain.ObjectReference{Kind: domain.ResourceSyncKind, Name: name, Uid: model.UIDToAPI(uid)}, nil)
 	})
 }
 
-func emitResourceSyncConditionEvents(ctx context.Context, eventsService events.Service, orgId uuid.UUID, name string, oldResourceSync, newResourceSync *domain.ResourceSync) {
+func emitResourceSyncConditionEvents(ctx context.Context, eventsService events.Service, orgId uuid.UUID, object domain.ObjectReference, oldResourceSync, newResourceSync *domain.ResourceSync) {
 	if oldResourceSync == nil || newResourceSync == nil {
 		return
 	}
@@ -226,7 +228,7 @@ func emitResourceSyncConditionEvents(ctx context.Context, eventsService events.S
 		newCommit = util.DefaultIfNil(newResourceSync.Status.ObservedCommit, "")
 	}
 	if oldCommit != newCommit && newCommit != "" {
-		eventsService.CreateEvent(ctx, orgId, common.GetResourceSyncCommitDetectedEvent(ctx, name, newCommit))
+		eventsService.CreateEvent(ctx, orgId, common.GetResourceSyncCommitDetectedEvent(ctx, object, newCommit))
 	}
 
 	// Check for condition changes
@@ -243,13 +245,13 @@ func emitResourceSyncConditionEvents(ctx context.Context, eventsService events.S
 	newAccessible := domain.FindStatusCondition(newConditions, domain.ConditionTypeResourceSyncAccessible)
 	if common.HasConditionChanged(oldAccessible, newAccessible) {
 		if domain.IsStatusConditionTrue(newConditions, domain.ConditionTypeResourceSyncAccessible) {
-			eventsService.CreateEvent(ctx, orgId, common.GetResourceSyncAccessibleEvent(ctx, name))
+			eventsService.CreateEvent(ctx, orgId, common.GetResourceSyncAccessibleEvent(ctx, object))
 		} else {
 			message := "Repository access failed"
 			if newAccessible != nil && newAccessible.Message != "" {
 				message = newAccessible.Message
 			}
-			eventsService.CreateEvent(ctx, orgId, common.GetResourceSyncInaccessibleEvent(ctx, name, message))
+			eventsService.CreateEvent(ctx, orgId, common.GetResourceSyncInaccessibleEvent(ctx, object, message))
 		}
 	}
 
@@ -258,13 +260,13 @@ func emitResourceSyncConditionEvents(ctx context.Context, eventsService events.S
 	newParsed := domain.FindStatusCondition(newConditions, domain.ConditionTypeResourceSyncResourceParsed)
 	if common.HasConditionChanged(oldParsed, newParsed) {
 		if domain.IsStatusConditionTrue(newConditions, domain.ConditionTypeResourceSyncResourceParsed) {
-			eventsService.CreateEvent(ctx, orgId, common.GetResourceSyncParsedEvent(ctx, name))
+			eventsService.CreateEvent(ctx, orgId, common.GetResourceSyncParsedEvent(ctx, object))
 		} else {
 			message := "Resource parsing failed"
 			if newParsed != nil && newParsed.Message != "" {
 				message = newParsed.Message
 			}
-			eventsService.CreateEvent(ctx, orgId, common.GetResourceSyncParsingFailedEvent(ctx, name, message))
+			eventsService.CreateEvent(ctx, orgId, common.GetResourceSyncParsingFailedEvent(ctx, object, message))
 		}
 	}
 
@@ -273,7 +275,7 @@ func emitResourceSyncConditionEvents(ctx context.Context, eventsService events.S
 	newSynced := domain.FindStatusCondition(newConditions, domain.ConditionTypeResourceSyncSynced)
 	if common.HasConditionChanged(oldSynced, newSynced) {
 		if domain.IsStatusConditionTrue(newConditions, domain.ConditionTypeResourceSyncSynced) {
-			eventsService.CreateEvent(ctx, orgId, common.GetResourceSyncSyncedEvent(ctx, name))
+			eventsService.CreateEvent(ctx, orgId, common.GetResourceSyncSyncedEvent(ctx, object))
 		} else {
 			// Only emit failure event if it's an actual failure, not just "NewHashDetected"
 			// "NewHashDetected" is a normal state change, not a failure
@@ -283,7 +285,7 @@ func emitResourceSyncConditionEvents(ctx context.Context, eventsService events.S
 				if newSynced.Message != "" {
 					message = newSynced.Message
 				}
-				eventsService.CreateEvent(ctx, orgId, common.GetResourceSyncSyncFailedEvent(ctx, name, message))
+				eventsService.CreateEvent(ctx, orgId, common.GetResourceSyncSyncFailedEvent(ctx, object, message))
 			}
 		}
 	}

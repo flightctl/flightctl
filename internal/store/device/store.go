@@ -91,10 +91,10 @@ type Store interface {
 	Get(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, error)
 	List(ctx context.Context, orgId uuid.UUID, listParams DeviceListParams) (*domain.DeviceList, error)
 	Labels(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (domain.LabelList, error)
-	Delete(ctx context.Context, orgId uuid.UUID, name string, eventCallback store.EventCallback) (bool, error)
+	Delete(ctx context.Context, orgId uuid.UUID, name string, eventCallback store.EventCallback) (uuid.UUID, error)
 	GetRendered(ctx context.Context, orgId uuid.UUID, name string, knownRenderedVersion *string, consoleGrpcEndpoint string) (*domain.Device, error)
 	Healthcheck(ctx context.Context, orgId uuid.UUID, names []string) error
-	ProcessAwaitingReconnectAnnotation(ctx context.Context, orgId uuid.UUID, deviceName string, deviceReportedVersion *string) (bool, error)
+	ProcessAwaitingReconnectAnnotation(ctx context.Context, orgId uuid.UUID, deviceName string, deviceReportedVersion *string) (uid uuid.UUID, conflictPaused bool, err error)
 	GetLastSeen(ctx context.Context, orgId uuid.UUID, name string) (*time.Time, error)
 
 	// Used internally
@@ -102,7 +102,7 @@ type Store interface {
 	OverwriteRepositoryRefs(ctx context.Context, orgId uuid.UUID, name string, repositoryNames ...string) error
 	ReplaceRepositoryRefsIfCurrent(ctx context.Context, orgId uuid.UUID, name string, generation int64, repositoryNames ...string) (bool, error)
 	GetRepositoryRefs(ctx context.Context, orgId uuid.UUID, name string) (*domain.RepositoryList, error)
-	RemoveConflictPausedAnnotation(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, []string, error)
+	RemoveConflictPausedAnnotation(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, []domain.ObjectReference, error)
 	SetOutOfDate(ctx context.Context, orgId, fleetUID uuid.UUID) error
 	ListConnectivityChanged(ctx context.Context, orgId uuid.UUID, listParams store.ListParams, cutoffTime time.Time) (*domain.DeviceList, error)
 	GetWithTimestamp(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, error)
@@ -2033,15 +2033,15 @@ func (s *DeviceStore) Labels(ctx context.Context, orgId uuid.UUID, listParams st
 	return labelStrings, nil
 }
 
-func (s *DeviceStore) Delete(ctx context.Context, orgId uuid.UUID, name string, eventCallback store.EventCallback) (bool, error) {
-	var rowsAffected int64
+func (s *DeviceStore) Delete(ctx context.Context, orgId uuid.UUID, name string, eventCallback store.EventCallback) (uuid.UUID, error) {
+	var uid uuid.UUID
 	err := s.getDB(ctx).Transaction(func(innerTx *gorm.DB) error {
 		// Delete the device
-		result := innerTx.Unscoped().Where("org_id = ? AND name = ?", orgId, name).Delete(&model.Device{})
-		if result.Error != nil {
-			return store.ErrorFromGormError(result.Error)
+		var err error
+		uid, err = store.DeleteReturningUID(innerTx.Unscoped().Where("org_id = ? AND name = ?", orgId, name), &model.Device{})
+		if err != nil {
+			return err
 		}
-		rowsAffected = result.RowsAffected
 
 		// Delete associated enrollment requests
 		if err := innerTx.Unscoped().
@@ -2060,11 +2060,14 @@ func (s *DeviceStore) Delete(ctx context.Context, orgId uuid.UUID, name string, 
 
 		return nil
 	})
-	deleted := err == nil && rowsAffected != 0
-	if deleted && eventCallback != nil {
-		s.callEventCallback(ctx, eventCallback, orgId, name, nil, nil, false, err)
+	if err != nil {
+		return uuid.Nil, err
 	}
-	return deleted, err
+	if uid != uuid.Nil && eventCallback != nil {
+		deleted := &domain.Device{Metadata: domain.ObjectMeta{Name: &name, Uid: model.UIDToAPI(uid)}}
+		s.callEventCallback(ctx, eventCallback, orgId, name, deleted, nil, false, nil)
+	}
+	return uid, nil
 }
 
 func (s *DeviceStore) Count(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, error) {
@@ -2305,18 +2308,15 @@ func (s *DeviceStore) Healthcheck(ctx context.Context, orgId uuid.UUID, names []
 // ProcessAwaitingReconnectAnnotation processes the AwaitingReconnect annotation for a specific device
 // This is called from GetRenderedDevice when a device connects and has the awaiting-reconnect annotation
 // Returns true if the device was moved to conflict paused state, false otherwise
-func (s *DeviceStore) ProcessAwaitingReconnectAnnotation(ctx context.Context, orgId uuid.UUID, deviceName string, deviceReportedVersion *string) (bool, error) {
-	var wasConflictPaused bool
-	err := store.RetryUpdate(func() (bool, error) {
-		var retry bool
-		var err error
-		retry, wasConflictPaused, err = s.processAwaitingReconnectAnnotation(ctx, orgId, deviceName, deviceReportedVersion)
+func (s *DeviceStore) ProcessAwaitingReconnectAnnotation(ctx context.Context, orgId uuid.UUID, deviceName string, deviceReportedVersion *string) (uid uuid.UUID, conflictPaused bool, err error) {
+	err = store.RetryUpdate(func() (retry bool, err error) {
+		retry, uid, conflictPaused, err = s.processAwaitingReconnectAnnotation(ctx, orgId, deviceName, deviceReportedVersion)
 		return retry, err
 	})
-	return wasConflictPaused, err
+	return uid, conflictPaused, err
 }
 
-func (s *DeviceStore) processAwaitingReconnectAnnotation(ctx context.Context, orgId uuid.UUID, deviceName string, deviceReportedVersion *string) (bool, bool, error) {
+func (s *DeviceStore) processAwaitingReconnectAnnotation(ctx context.Context, orgId uuid.UUID, deviceName string, deviceReportedVersion *string) (retry bool, uid uuid.UUID, conflictPaused bool, err error) {
 	s.log.Infof("Starting processAwaitingReconnectAnnotation for device %s (orgId: %s)", deviceName, orgId)
 
 	// First, get the device to check its current annotations
@@ -2324,7 +2324,7 @@ func (s *DeviceStore) processAwaitingReconnectAnnotation(ctx context.Context, or
 	result := s.getDB(ctx).Where("org_id = ? and name = ?", orgId, deviceName).First(&device)
 	if result.Error != nil {
 		s.log.WithError(result.Error).Errorf("Failed to fetch device %s from database", deviceName)
-		return strings.Contains(result.Error.Error(), "deadlock"), false, store.ErrorFromGormError(result.Error)
+		return strings.Contains(result.Error.Error(), "deadlock"), uuid.Nil, false, store.ErrorFromGormError(result.Error)
 	}
 	s.log.Infof("Successfully fetched device %s from database", deviceName)
 
@@ -2335,14 +2335,13 @@ func (s *DeviceStore) processAwaitingReconnectAnnotation(ctx context.Context, or
 
 	if !hasWaitingAnnotation || waitingAnnotation != "true" {
 		s.log.Infof("Device %s does not have awaiting reconnect annotation or value is not 'true', skipping processing", deviceName)
-		return false, false, nil // No awaiting reconnect annotation, nothing to do
+		return false, uuid.Nil, false, nil // No awaiting reconnect annotation, nothing to do
 	}
 
 	// Get device-reported version from params (what the device thinks its current version is)
 	var deviceVersion int64 = 0
 	deviceVersionStr := "0"
 	if deviceReportedVersion != nil && *deviceReportedVersion != "" {
-		var err error
 		deviceVersion, err = strconv.ParseInt(*deviceReportedVersion, 10, 64)
 		if err != nil {
 			s.log.Warnf("Failed to parse device reported version '%s' for device %s: %v", *deviceReportedVersion, deviceName, err)
@@ -2361,7 +2360,6 @@ func (s *DeviceStore) processAwaitingReconnectAnnotation(ctx context.Context, or
 	serviceVersionStr := "not found"
 	if serviceVersionStrFromAnnotation, hasServiceVersion := annotations[domain.DeviceAnnotationRenderedVersion]; hasServiceVersion {
 		serviceVersionStr = serviceVersionStrFromAnnotation
-		var err error
 		serviceVersion, err = strconv.ParseInt(serviceVersionStrFromAnnotation, 10, 64)
 		if err != nil {
 			s.log.Warnf("Failed to parse service version '%s' for device %s: %v", serviceVersionStrFromAnnotation, deviceName, err)
@@ -2450,19 +2448,19 @@ func (s *DeviceStore) processAwaitingReconnectAnnotation(ctx context.Context, or
 		orgId,
 		device.UID,
 	)
-	err := store.ErrorFromGormError(result.Error)
+	err = store.ErrorFromGormError(result.Error)
 	if err != nil {
 		s.log.WithError(err).Errorf("Failed to update device %s in database", deviceName)
-		return strings.Contains(err.Error(), "deadlock"), false, err
+		return strings.Contains(err.Error(), "deadlock"), uuid.Nil, false, err
 	}
 	if result.RowsAffected == 0 {
 		s.log.Warnf("No rows were updated for device %s - device may have been deleted or modified concurrently", deviceName)
-		return true, false, flterrors.ErrNoRowsUpdated
+		return true, uuid.Nil, false, flterrors.ErrNoRowsUpdated
 	}
 
 	s.log.Infof("Successfully updated device %s in database: rowsAffected=%d, willBeConflictPaused=%t",
 		deviceName, result.RowsAffected, willBeConflictPaused)
-	return false, willBeConflictPaused, nil
+	return false, device.UID, willBeConflictPaused, nil
 }
 
 func (s *DeviceStore) setOutOfDate(ctx context.Context, orgId, fleetUID uuid.UUID) (bool, error) {
@@ -2874,9 +2872,9 @@ func (s *DeviceStore) CountByOrgAndStatus(ctx context.Context, orgId *uuid.UUID,
 
 // RemoveConflictPausedAnnotation removes the conflictPaused annotation from all devices matching the selector
 // Returns the count of affected devices and their IDs
-func (s *DeviceStore) RemoveConflictPausedAnnotation(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, []string, error) {
+func (s *DeviceStore) RemoveConflictPausedAnnotation(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (int64, []domain.ObjectReference, error) {
 	var affectedRows int64
-	var deviceIDs []string
+	var devices []domain.ObjectReference
 	resolver, err := selector.NewCompositeSelectorResolver(&model.Device{})
 	if err != nil {
 		return 0, nil, fmt.Errorf("create device selector resolver: %w", err)
@@ -2907,16 +2905,15 @@ func (s *DeviceStore) RemoveConflictPausedAnnotation(ctx context.Context, orgId 
 			return strings.Contains(err.Error(), "deadlock"), err
 		}
 
-		// Extract device names from the returned devices
-		deviceIDs = make([]string, len(updatedDevices))
+		devices = make([]domain.ObjectReference, len(updatedDevices))
 		for i, device := range updatedDevices {
-			deviceIDs[i] = device.Name
+			devices[i] = domain.ObjectReference{Kind: domain.DeviceKind, Name: device.Name, Uid: model.UIDToAPI(device.UID)}
 		}
 
 		return false, nil
 	})
 
-	return affectedRows, deviceIDs, err
+	return affectedRows, devices, err
 }
 
 func getSortColumns(listParams store.ListParams) ([]store.SortColumn, store.SortOrder, string) {

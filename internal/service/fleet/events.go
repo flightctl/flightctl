@@ -17,8 +17,8 @@ import (
 // internal/service/templateversion triggers a fleet rollout as part of deploying a template
 // version and needs to emit this fleet-owned event without depending on a shared events hub
 // for fleet-specific decisions.
-func EmitFleetRolloutStartedEvent(ctx context.Context, eventsService events.Service, orgId uuid.UUID, templateVersionName string, fleetName string, immediateRollout bool) {
-	event := common.GetFleetRolloutStartedEvent(ctx, templateVersionName, fleetName, immediateRollout, false)
+func EmitFleetRolloutStartedEvent(ctx context.Context, eventsService events.Service, orgId uuid.UUID, templateVersionName string, fleet domain.ObjectReference, immediateRollout bool) {
+	event := common.GetFleetRolloutStartedEvent(ctx, templateVersionName, fleet, immediateRollout, false)
 	if event != nil {
 		eventsService.CreateEvent(ctx, orgId, event)
 	}
@@ -36,9 +36,10 @@ func EmitFleetUpdatedEvent(ctx context.Context, eventsService events.Service, lo
 		return
 	}
 
+	object := common.ResourceReference(domain.FleetKind, name, newResource, oldResource)
 	if err != nil {
 		status := common.StoreErrorToApiStatus(err, created, domain.FleetKind, &name)
-		event = common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, domain.FleetKind, name, status, nil)
+		event = common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, object, status, nil)
 	} else {
 		// Compute ResourceUpdatedDetails at service level
 		var updateDetails *domain.ResourceUpdatedDetails
@@ -64,14 +65,14 @@ func EmitFleetUpdatedEvent(ctx context.Context, eventsService events.Service, lo
 				}
 			}
 		}
-		event = common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.FleetKind, name, updateDetails, log, nil)
+		event = common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, object, updateDetails, log, nil)
 	}
 
 	// Emit a created/updated event (if nil, no event is emitted)
 	eventsService.CreateEvent(ctx, orgId, event)
 
 	// Emit fleet validation events if applicable
-	emitFleetValidEvents(ctx, eventsService, orgId, name, oldFleet, newFleet)
+	emitFleetValidEvents(ctx, eventsService, orgId, object, oldFleet, newFleet)
 
 	// Guard against nil newFleet (e.g., in delete operations)
 	if newFleet == nil {
@@ -84,10 +85,10 @@ func EmitFleetUpdatedEvent(ctx context.Context, eventsService events.Service, lo
 	}
 
 	// Emit fleet rollout events if applicable
-	emitFleetRolloutNewEvent(ctx, eventsService, orgId, name, oldFleet, newFleet)
-	emitFleetRolloutBatchCompletedEvent(ctx, eventsService, orgId, name, deployingTemplateVersion, oldFleet, newFleet)
-	emitFleetRolloutCompletedEvent(ctx, eventsService, orgId, name, deployingTemplateVersion, oldFleet, newFleet)
-	emitFleetRolloutFailedEvent(ctx, eventsService, orgId, name, deployingTemplateVersion, oldFleet, newFleet)
+	emitFleetRolloutNewEvent(ctx, eventsService, orgId, object, oldFleet, newFleet)
+	emitFleetRolloutBatchCompletedEvent(ctx, eventsService, orgId, object, deployingTemplateVersion, oldFleet, newFleet)
+	emitFleetRolloutCompletedEvent(ctx, eventsService, orgId, object, deployingTemplateVersion, oldFleet, newFleet)
+	emitFleetRolloutFailedEvent(ctx, eventsService, orgId, object, deployingTemplateVersion, oldFleet, newFleet)
 }
 
 func fleetDeltaGenerationEnabled(fleet *domain.Fleet) bool {
@@ -98,17 +99,17 @@ func fleetDeltaGenerationEnabled(fleet *domain.Fleet) bool {
 	return deltaGeneration == nil || deltaGeneration.GenerateDelta == nil || *deltaGeneration.GenerateDelta
 }
 
-func emitFleetRolloutNewEvent(ctx context.Context, eventsService events.Service, orgId uuid.UUID, name string, oldFleet, newFleet *domain.Fleet) {
+func emitFleetRolloutNewEvent(ctx context.Context, eventsService events.Service, orgId uuid.UUID, fleet domain.ObjectReference, oldFleet, newFleet *domain.Fleet) {
 	if newFleet == nil {
 		return
 	}
 	if !newFleet.IsRolloutNew(oldFleet) {
 		return
 	}
-	eventsService.CreateEvent(ctx, orgId, common.GetFleetRolloutNewEvent(ctx, name))
+	eventsService.CreateEvent(ctx, orgId, common.GetFleetRolloutNewEvent(ctx, fleet))
 }
 
-func emitFleetRolloutBatchCompletedEvent(ctx context.Context, eventsService events.Service, orgId uuid.UUID, name string, deployingTemplateVersion string, oldFleet, newFleet *domain.Fleet) {
+func emitFleetRolloutBatchCompletedEvent(ctx context.Context, eventsService events.Service, orgId uuid.UUID, fleet domain.ObjectReference, deployingTemplateVersion string, oldFleet, newFleet *domain.Fleet) {
 	if newFleet == nil {
 		return
 	}
@@ -116,14 +117,14 @@ func emitFleetRolloutBatchCompletedEvent(ctx context.Context, eventsService even
 	if !batchCompleted {
 		return
 	}
-	eventsService.CreateEvent(ctx, orgId, common.GetFleetRolloutBatchCompletedEvent(ctx, name, deployingTemplateVersion, report))
+	eventsService.CreateEvent(ctx, orgId, common.GetFleetRolloutBatchCompletedEvent(ctx, fleet, deployingTemplateVersion, report))
 
 	if report.BatchName == domain.FinalImplicitBatchName {
-		eventsService.CreateEvent(ctx, orgId, common.GetFleetRolloutCompletedEvent(ctx, name, deployingTemplateVersion))
+		eventsService.CreateEvent(ctx, orgId, common.GetFleetRolloutCompletedEvent(ctx, fleet, deployingTemplateVersion))
 	}
 }
 
-func emitFleetValidEvents(ctx context.Context, eventsService events.Service, orgId uuid.UUID, name string, oldFleet, newFleet *domain.Fleet) {
+func emitFleetValidEvents(ctx context.Context, eventsService events.Service, orgId uuid.UUID, fleet domain.ObjectReference, oldFleet, newFleet *domain.Fleet) {
 	if newFleet == nil || newFleet.Status == nil {
 		return
 	}
@@ -149,18 +150,18 @@ func emitFleetValidEvents(ctx context.Context, eventsService events.Service, org
 
 	// Emit events based on the condition status
 	if newCondition.Status == domain.ConditionStatusTrue {
-		eventsService.CreateEvent(ctx, orgId, common.GetFleetSpecValidEvent(ctx, name))
+		eventsService.CreateEvent(ctx, orgId, common.GetFleetSpecValidEvent(ctx, fleet))
 	} else {
 		// Fleet became invalid
 		message := "Unknown"
 		if newCondition.Message != "" {
 			message = newCondition.Message
 		}
-		eventsService.CreateEvent(ctx, orgId, common.GetFleetSpecInvalidEvent(ctx, name, message))
+		eventsService.CreateEvent(ctx, orgId, common.GetFleetSpecInvalidEvent(ctx, fleet, message))
 	}
 }
 
-func emitFleetRolloutCompletedEvent(ctx context.Context, eventsService events.Service, orgId uuid.UUID, name string, deployingTemplateVersion string, oldFleet, newFleet *domain.Fleet) {
+func emitFleetRolloutCompletedEvent(ctx context.Context, eventsService events.Service, orgId uuid.UUID, fleet domain.ObjectReference, deployingTemplateVersion string, oldFleet, newFleet *domain.Fleet) {
 	if newFleet == nil || newFleet.Status == nil {
 		return
 	}
@@ -177,10 +178,10 @@ func emitFleetRolloutCompletedEvent(ctx context.Context, eventsService events.Se
 		return
 	}
 
-	eventsService.CreateEvent(ctx, orgId, common.GetFleetRolloutCompletedEvent(ctx, name, deployingTemplateVersion))
+	eventsService.CreateEvent(ctx, orgId, common.GetFleetRolloutCompletedEvent(ctx, fleet, deployingTemplateVersion))
 }
 
-func emitFleetRolloutFailedEvent(ctx context.Context, eventsService events.Service, orgId uuid.UUID, name string, deployingTemplateVersion string, oldFleet, newFleet *domain.Fleet) {
+func emitFleetRolloutFailedEvent(ctx context.Context, eventsService events.Service, orgId uuid.UUID, fleet domain.ObjectReference, deployingTemplateVersion string, oldFleet, newFleet *domain.Fleet) {
 	if newFleet == nil || newFleet.Status == nil {
 		return
 	}
@@ -197,5 +198,5 @@ func emitFleetRolloutFailedEvent(ctx context.Context, eventsService events.Servi
 		return
 	}
 
-	eventsService.CreateEvent(ctx, orgId, common.GetFleetRolloutFailedEvent(ctx, name, deployingTemplateVersion, newCondition.Message))
+	eventsService.CreateEvent(ctx, orgId, common.GetFleetRolloutFailedEvent(ctx, fleet, deployingTemplateVersion, newCondition.Message))
 }

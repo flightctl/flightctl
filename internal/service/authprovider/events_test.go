@@ -47,7 +47,9 @@ func TestCallbackAuthProviderUpdated(t *testing.T) {
 func TestCallbackAuthProviderDeleted(t *testing.T) {
 	t.Run("When err is nil it should emit a deletion-success event", func(t *testing.T) {
 		h, _, ev := newTestHandler()
-		h.callbackAuthProviderDeleted(context.Background(), domain.AuthProviderKind, uuid.New(), "ap1", nil, nil, false, nil)
+		uid := uuid.New()
+		h.callbackAuthProviderDeleted(context.Background(), uuid.New(), uid, "ap1")
 		require.Len(t, ev.deleted, 1)
+		require.Equal(t, domain.ObjectReference{Kind: domain.AuthProviderKind, Name: "ap1", Uid: lo.ToPtr(uid.String())}, ev.deleted[0].object)
 	})
 }

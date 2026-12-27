@@ -86,6 +86,12 @@ var _ = Describe("Device endpoint index", func() {
 	})
 
 	It("When paging the union it should find each matching device once in its organization", func() {
+		device := func(name string) domain.ObjectReference {
+			GinkgoHelper()
+			device, err := devices.Get(ctx, org, name)
+			Expect(err).NotTo(HaveOccurred())
+			return domain.ReferenceTo(domain.DeviceKind, &device.Metadata)
+		}
 		otherOrg := uuid.New()
 		Expect(testutil.CreateTestOrganization(ctx, organizationstore.NewOrganizationStore(db), otherOrg)).To(Succeed())
 		begin(org, createDevice(org, "alpha"), deviceendpoint.OCI, "old.example:5000", "new.example")
@@ -95,19 +101,19 @@ var _ = Describe("Device endpoint index", func() {
 		begin(otherOrg, createDevice(otherOrg, "other-tenant"), deviceendpoint.OCI, "old.example:5000")
 
 		keys := []string{"old.example:5000", "new.example"}
-		first, err := endpoints.ListDeviceNames(ctx, org, deviceendpoint.OCI, keys, "", 1)
+		first, err := endpoints.ListDevices(ctx, org, deviceendpoint.OCI, keys, "", 1)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(first).To(Equal([]string{"alpha"}))
-		second, err := endpoints.ListDeviceNames(ctx, org, deviceendpoint.OCI, keys, "alpha", 1)
+		Expect(first).To(Equal([]domain.ObjectReference{device("alpha")}))
+		second, err := endpoints.ListDevices(ctx, org, deviceendpoint.OCI, keys, "alpha", 1)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(second).To(Equal([]string{"bravo"}))
-		rest, err := endpoints.ListDeviceNames(ctx, org, deviceendpoint.OCI, keys, "bravo", 1)
+		Expect(second).To(Equal([]domain.ObjectReference{device("bravo")}))
+		rest, err := endpoints.ListDevices(ctx, org, deviceendpoint.OCI, keys, "bravo", 1)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(rest).To(BeEmpty())
-		empty, err := endpoints.ListDeviceNames(ctx, org, deviceendpoint.OCI, nil, "", 1)
+		empty, err := endpoints.ListDevices(ctx, org, deviceendpoint.OCI, nil, "", 1)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(empty).To(BeEmpty())
-		_, err = endpoints.ListDeviceNames(ctx, org, deviceendpoint.OCI, keys, "", 0)
+		_, err = endpoints.ListDevices(ctx, org, deviceendpoint.OCI, keys, "", 0)
 		Expect(err).To(HaveOccurred())
 	})
 
@@ -133,7 +139,7 @@ var _ = Describe("Device endpoint index", func() {
 
 		deleted, err := devices.Delete(ctx, org, name, nil)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(deleted).To(BeTrue())
+		Expect(deleted).NotTo(Equal(uuid.Nil))
 		Expect(readEndpoints(org, deviceendpoint.OCI)).To(BeEmpty())
 		recreated := createDevice(org, name)
 		begin(org, recreated, deviceendpoint.OCI, "recreated.example")

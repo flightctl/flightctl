@@ -222,15 +222,15 @@ func (f *fakeEnrollmentRequestStore) List(ctx context.Context, orgId uuid.UUID, 
 	return &domain.EnrollmentRequestList{Items: items}, nil
 }
 
-func (f *fakeEnrollmentRequestStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error) {
+func (f *fakeEnrollmentRequestStore) Delete(ctx context.Context, orgId uuid.UUID, name string) (uuid.UUID, error) {
 	if device := f.devices.items[name]; device != nil && device.Spec != nil && f.devices.orgs[name] == orgId {
-		return false, enrollmentrequeststore.ErrEnrolledDeviceExists
+		return uuid.Nil, enrollmentrequeststore.ErrEnrolledDeviceExists
 	}
 	if _, exists := f.items[name]; !exists {
-		return false, nil
+		return uuid.Nil, nil
 	}
 	delete(f.items, name)
-	return true, nil
+	return uuid.New(), nil
 }
 
 func (f *fakeEnrollmentRequestStore) DenyEnrollmentRequestsForRevokedCredential(ctx context.Context, orgId, credentialUID uuid.UUID, credentialName string, _ int) (int64, error) {
@@ -361,8 +361,8 @@ func (f *fakeEventsService) PublishEvent(ctx context.Context, orgID uuid.UUID, e
 	return nil
 }
 
-func (f *fakeEventsService) HandleGenericResourceDeletedEvents(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
-	f.deleted = append(f.deleted, name)
+func (f *fakeEventsService) HandleGenericResourceDeletedEvents(_ context.Context, _ uuid.UUID, object domain.ObjectReference, _ error) {
+	f.deleted = append(f.deleted, object.Name)
 }
 
 func (f *fakeEventsService) createdWithReason(reason domain.EventReason) []*domain.Event {

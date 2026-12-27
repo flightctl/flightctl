@@ -84,7 +84,7 @@ var _ = Describe("EnrollmentHookPolicyStore", func() {
 
 		deleted, err := ehpStore.Delete(ctx, orgId, "default")
 		Expect(err).ToNot(HaveOccurred())
-		Expect(deleted).To(BeTrue())
+		Expect(deleted).NotTo(Equal(uuid.Nil))
 
 		_, err = ehpStore.Get(ctx, orgId, "default")
 		Expect(err).To(MatchError(flterrors.ErrResourceNotFound))

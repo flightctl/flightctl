@@ -184,9 +184,9 @@ func (h *ServiceHandler) DeleteRepository(ctx context.Context, orgId uuid.UUID, 
 	}
 	deleted, err := h.store.Delete(ctx, orgId, name)
 	if err == nil && deleted != nil {
-		h.callbackRepositoryDeleted(ctx, orgId, name, deleted)
+		h.callbackRepositoryDeleted(ctx, orgId, deleted)
 		for _, resource := range referers {
-			h.events.CreateEvent(ctx, orgId, common.GetReferencedRepositoryUpdatedEvent(ctx, domain.ResourceKind(resource.Kind), resource.Name, name))
+			h.events.CreateEvent(ctx, orgId, common.GetReferencedRepositoryUpdatedEvent(ctx, resource, name))
 		}
 	}
 	return common.StoreErrorToApiStatus(err, false, domain.RepositoryKind, &name)
@@ -218,14 +218,14 @@ func (h *ServiceHandler) firmwareRepositoryReferers(ctx context.Context, orgID u
 	if devices != nil {
 		for _, device := range devices.Items {
 			if device.Spec != nil && device.Spec.Firmware != nil && lo.FromPtr(device.Metadata.Name) != "" {
-				referers = append(referers, domain.ObjectReference{Kind: domain.DeviceKind, Name: *device.Metadata.Name})
+				referers = append(referers, domain.ReferenceTo(domain.DeviceKind, &device.Metadata))
 			}
 		}
 	}
 	if fleets != nil {
 		for _, fleet := range fleets.Items {
 			if fleet.Spec.Template.Spec.Firmware != nil && lo.FromPtr(fleet.Metadata.Name) != "" {
-				referers = append(referers, domain.ObjectReference{Kind: domain.FleetKind, Name: *fleet.Metadata.Name})
+				referers = append(referers, domain.ReferenceTo(domain.FleetKind, &fleet.Metadata))
 			}
 		}
 	}
@@ -304,9 +304,10 @@ func (h *ServiceHandler) GetRepositoryDeviceReferences(ctx context.Context, orgI
 // callbackRepositoryUpdated is the repository-specific callback that handles repository update events
 func (h *ServiceHandler) callbackRepositoryUpdated(ctx context.Context, resourceKind domain.ResourceKind, orgId uuid.UUID, name string, oldResource, newResource interface{}, created bool, err error) {
 	common.SafeEventCallback(h.log, func() {
+		object := common.ResourceReference(domain.RepositoryKind, name, newResource, oldResource)
 		if err != nil {
 			status := common.StoreErrorToApiStatus(err, created, domain.RepositoryKind, &name)
-			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, domain.RepositoryKind, name, status, nil))
+			h.events.CreateEvent(ctx, orgId, common.GetResourceCreatedOrUpdatedFailureEvent(ctx, created, object, status, nil))
 			return
 		}
 
@@ -320,7 +321,7 @@ func (h *ServiceHandler) callbackRepositoryUpdated(ctx context.Context, resource
 
 		// Emit success event for create/update
 		if created {
-			event := common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.RepositoryKind, name, nil, h.log, nil)
+			event := common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, object, nil, h.log, nil)
 			h.setOCIScopeDetails(event, nil, nil, newRepository)
 			h.events.CreateEvent(ctx, orgId, event)
 		} else if oldRepository != nil && newRepository != nil {
@@ -338,20 +339,20 @@ func (h *ServiceHandler) callbackRepositoryUpdated(ctx context.Context, resource
 
 			if common.HasConditionChanged(oldAccessible, newAccessible) {
 				if domain.IsStatusConditionTrue(newConditions, domain.ConditionTypeRepositoryAccessible) {
-					h.events.CreateEvent(ctx, orgId, common.GetRepositoryAccessibleEvent(ctx, name))
+					h.events.CreateEvent(ctx, orgId, common.GetRepositoryAccessibleEvent(ctx, object))
 				} else {
 					message := "Repository access failed"
 					if newAccessible != nil && newAccessible.Message != "" {
 						message = newAccessible.Message
 					}
-					h.events.CreateEvent(ctx, orgId, common.GetRepositoryInaccessibleEvent(ctx, name, message))
+					h.events.CreateEvent(ctx, orgId, common.GetRepositoryInaccessibleEvent(ctx, object, message))
 				}
 			}
 
 			updateDetails := common.ComputeResourceUpdatedDetails(oldRepository.Metadata, newRepository.Metadata)
 
 			// Also emit the standard update event
-			event := common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, domain.RepositoryKind, name, updateDetails, h.log, nil)
+			event := common.GetResourceCreatedOrUpdatedSuccessEvent(ctx, created, object, updateDetails, h.log, nil)
 			if updateDetails != nil && slices.Contains(updateDetails.UpdatedFields, domain.Spec) {
 				h.setOCIScopeDetails(event, updateDetails, oldRepository, newRepository)
 			}
@@ -361,14 +362,15 @@ func (h *ServiceHandler) callbackRepositoryUpdated(ctx context.Context, resource
 }
 
 // callbackRepositoryDeleted is the repository-specific callback that handles repository deletion events
-func (h *ServiceHandler) callbackRepositoryDeleted(ctx context.Context, orgId uuid.UUID, name string, deleted *domain.Repository) {
+func (h *ServiceHandler) callbackRepositoryDeleted(ctx context.Context, orgId uuid.UUID, deleted *domain.Repository) {
 	common.SafeEventCallback(h.log, func() {
-		event := common.GetResourceDeletedSuccessEvent(ctx, domain.RepositoryKind, name)
+		object := domain.ReferenceTo(domain.RepositoryKind, &deleted.Metadata)
+		event := common.GetResourceDeletedSuccessEvent(ctx, object)
 		if h.setOCIScopeDetails(event, nil, deleted, nil) {
 			h.events.CreateEvent(ctx, orgId, event)
 			return
 		}
-		h.events.HandleGenericResourceDeletedEvents(ctx, domain.RepositoryKind, orgId, name, deleted, nil, false, nil)
+		h.events.HandleGenericResourceDeletedEvents(ctx, orgId, object, nil)
 	})
 }
 

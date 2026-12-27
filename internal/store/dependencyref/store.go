@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/store/storeutil"
 	"github.com/google/uuid"
@@ -162,11 +163,17 @@ func (s *DependencyRefStore) BulkUpsertDeviceRefs(ctx context.Context, orgID uui
 	}).Create(&refs).Error
 }
 
+// dependencyTargets collects references to the devices and fleets of a group of dependencies.
+const dependencyTargets = `COALESCE(jsonb_agg(DISTINCT CASE WHEN dr.device_name <> ''
+	THEN jsonb_build_object('kind', '` + domain.DeviceKind + `', 'name', dr.device_name, 'uid', target.uid)
+	ELSE jsonb_build_object('kind', '` + domain.FleetKind + `', 'name', dr.fleet_name, 'uid', dr.fleet_uid) END)
+	FILTER (WHERE dr.device_name <> '' OR dr.fleet_name <> ''), '[]'::jsonb) AS targets`
+
 // ListDueGitDependencies returns git dependency probes that are due for
 // polling. It LEFT JOINs dependency_refs with sync_states so that refs
 // without a sync state row (never polled) are included, filters out
 // parameterized revisions, applies the poll-interval time gate, and groups
-// by (repository_name, revision) with array_agg for fan-out targets. Rendered
+// by (repository_name, revision). Rendered
 // fingerprints are read from device service conditions so the first probe can
 // detect a remote change that happened after the device rendered its dependency.
 func (s *DependencyRefStore) ListDueGitDependencies(ctx context.Context, orgID uuid.UUID, pollInterval time.Duration) ([]model.GitDependencyProbe, error) {
@@ -175,23 +182,25 @@ func (s *DependencyRefStore) ListDueGitDependencies(ctx context.Context, orgID u
 		Table("dependency_refs dr").
 		Select(
 			"dr.repository_name, dr.revision, ss.fingerprint, r.spec AS repo_spec, "+
-				"array_agg(DISTINCT dr.fleet_name) FILTER (WHERE dr.fleet_name <> '' AND dr.device_name = '') AS fleet_names, "+
-				"array_agg(DISTINCT dr.device_name) FILTER (WHERE dr.device_name <> '') AS device_names, "+
+				dependencyTargets+", "+
 				"COALESCE(jsonb_agg(DISTINCT jsonb_build_object("+
 				"'fleetName', dr.fleet_name, "+
+				"'fleetUid', dr.fleet_uid, "+
 				"'deviceName', rendered_ref.device_name, "+
+				"'deviceUid', rendered_ref.device_uid, "+
 				"'fingerprint', rendered_ref.fingerprint, "+
 				"'deviceLevel', dr.device_name <> ''"+
 				")) FILTER (WHERE rendered_ref.fingerprint IS NOT NULL AND rendered_ref.fingerprint <> ''), '[]'::jsonb) AS rendered_targets",
 		).
+		Joins("LEFT JOIN devices target ON target.org_id = dr.org_id AND target.name = dr.device_name AND target.deleted_at IS NULL").
 		Joins("LEFT JOIN sync_states ss ON ss.org_id = dr.org_id AND ss.resource_key = dr.resource_key").
 		Joins("LEFT JOIN repositories r ON r.org_id = dr.org_id AND r.name = dr.repository_name").
 		Joins("LEFT JOIN ("+
-			"SELECT first_seen_device.org_id, first_seen_device.device_name, first_seen_device.owner_uid, "+
+			"SELECT first_seen_device.org_id, first_seen_device.device_name, first_seen_device.device_uid, first_seen_device.owner_uid, "+
 			"rendered_ref->>'configProviderName' AS config_provider_name, "+
 			"rendered_ref->>'fingerprint' AS fingerprint "+
 			"FROM ("+
-			"SELECT DISTINCT d.org_id, d.name AS device_name, d.owner_uid "+
+			"SELECT DISTINCT d.org_id, d.name AS device_name, d.uid AS device_uid, d.owner_uid "+
 			"FROM dependency_refs dr0 "+
 			"LEFT JOIN sync_states ss0 ON ss0.org_id = dr0.org_id AND ss0.resource_key = dr0.resource_key "+
 			"JOIN devices d ON d.org_id = dr0.org_id AND d.deleted_at IS NULL AND ((dr0.device_name <> '' AND d.name = dr0.device_name) OR (dr0.device_name = '' AND d.owner_uid = dr0.fleet_uid)) "+
@@ -221,9 +230,9 @@ func (s *DependencyRefStore) ListDueHttpDependencies(ctx context.Context, orgID 
 		Table("dependency_refs dr").
 		Select(
 			"dr.repository_name, dr.http_suffix, ss.fingerprint, r.spec AS repo_spec, "+
-				"array_agg(DISTINCT dr.fleet_name) FILTER (WHERE dr.fleet_name <> '' AND dr.device_name = '') AS fleet_names, "+
-				"array_agg(DISTINCT dr.device_name) FILTER (WHERE dr.device_name <> '') AS device_names",
+				dependencyTargets,
 		).
+		Joins("LEFT JOIN devices target ON target.org_id = dr.org_id AND target.name = dr.device_name AND target.deleted_at IS NULL").
 		Joins("LEFT JOIN sync_states ss ON ss.org_id = dr.org_id AND ss.resource_key = dr.resource_key").
 		Joins("LEFT JOIN repositories r ON r.org_id = dr.org_id AND r.name = dr.repository_name").
 		Where("dr.org_id = ?", orgID).
@@ -244,7 +253,8 @@ func (s *DependencyRefStore) ListSecretDependencyTargets(ctx context.Context, se
 	var refs []model.SecretDependencyRef
 	err := s.getDB(ctx).
 		Table("dependency_refs dr").
-		Select("dr.org_id, dr.fleet_name, dr.device_name, ss.fingerprint").
+		Select("dr.org_id, dr.fleet_name, dr.device_name, dr.fleet_uid, target.uid AS device_uid, ss.fingerprint").
+		Joins("LEFT JOIN devices target ON target.org_id = dr.org_id AND target.name = dr.device_name AND target.deleted_at IS NULL").
 		Joins("LEFT JOIN sync_states ss ON ss.resource_key = dr.resource_key").
 		Where("dr.ref_type = 'secret'").
 		Where("dr.secret_namespace = ?", secretNamespace).

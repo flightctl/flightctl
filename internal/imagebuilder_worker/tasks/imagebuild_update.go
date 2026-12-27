@@ -124,8 +124,7 @@ func (c *Consumer) requeuePendingImageExports(ctx context.Context, orgID uuid.UU
 		requeueEvent := common.GetResourceCreatedOrUpdatedSuccessEvent(
 			ctx,
 			true,
-			coredomain.ResourceKind(string(domain.ResourceKindImageExport)),
-			exportName,
+			coredomain.ReferenceTo(coredomain.ResourceKind(string(domain.ResourceKindImageExport)), &imageExport.Metadata),
 			nil,
 			log,
 			nil,

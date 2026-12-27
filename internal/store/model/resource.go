@@ -79,8 +79,8 @@ func UIDFromAPI(value *string) (uuid.UUID, error) {
 	return uuid.Parse(*value)
 }
 
-// ownerUIDFromAPI returns nil if value is nil.
-func ownerUIDFromAPI(value *string) (*uuid.UUID, error) {
+// optionalUIDFromAPI returns nil if value is nil.
+func optionalUIDFromAPI(value *string) (*uuid.UUID, error) {
 	uid, err := UIDFromAPI(value)
 	return lo.EmptyableToPtr(uid), err
 }

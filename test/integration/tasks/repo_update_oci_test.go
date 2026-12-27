@@ -269,9 +269,9 @@ var _ = Describe("OCI Repository reconciliation", func() {
 	}
 	indexed := func(org uuid.UUID, endpoint string) []string {
 		GinkgoHelper()
-		names, err := index.ListDeviceNames(ctx, org, deviceendpoint.OCI, []string{endpoint}, "", 100)
+		devices, err := index.ListDevices(ctx, org, deviceendpoint.OCI, []string{endpoint}, "", 100)
 		Expect(err).NotTo(HaveOccurred())
-		return names
+		return lo.Map(devices, func(device api.ObjectReference, _ int) string { return device.Name })
 	}
 
 	It("backfills legacy standalone and fleet devices without publishing and targets them on Repository creation, rotation, and scope movement", func() {
@@ -694,7 +694,7 @@ var _ = Describe("OCI Repository reconciliation", func() {
 		Expect(status.Code).To(BeEquivalentTo(http.StatusOK), status.Message)
 		verify(device, "1", "password-canary-v1")
 		Expect(lo.FromPtr(get(device).Metadata.Annotations)).To(HaveKeyWithValue(domain.DeviceAnnotationFleetRolloutRenderHold, "v2"))
-		dispatch(*common.GetFleetRolloutDeviceSelectedEvent(ctx, device, fleet, "v2"))
+		dispatch(*common.GetFleetRolloutDeviceSelectedEvent(ctx, api.ObjectReference{Kind: api.DeviceKind, Name: device}, fleet, "v2"))
 		verify(device, "2", "password-canary-v2")
 		dispatch(child)
 		verify(device, "2", "password-canary-v2")
@@ -867,9 +867,9 @@ type failFirstOCIEndpointLookup struct {
 	failed atomic.Bool
 }
 
-func (s *failFirstOCIEndpointLookup) ListOCIDeviceNames(ctx context.Context, orgID uuid.UUID, endpoints []string, after string, limit int) ([]string, error) {
+func (s *failFirstOCIEndpointLookup) ListOCIDevices(ctx context.Context, orgID uuid.UUID, endpoints []string, after string, limit int) ([]api.ObjectReference, error) {
 	if s.failed.CompareAndSwap(false, true) {
 		return nil, errors.New("simulated index lookup failure")
 	}
-	return s.Service.ListOCIDeviceNames(ctx, orgID, endpoints, after, limit)
+	return s.Service.ListOCIDevices(ctx, orgID, endpoints, after, limit)
 }

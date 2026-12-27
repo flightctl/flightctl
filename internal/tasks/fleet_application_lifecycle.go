@@ -120,6 +120,6 @@ func (f FleetApplicationLifecycleLogic) syncDevice(ctx context.Context, device *
 		return common.ApiStatusToErr(status)
 	}
 
-	f.eventSvc.CreateEvent(ctx, f.orgId, common.GetApplicationLifecycleChangedEvent(ctx, deviceName, details.AppName, details.Action))
+	f.eventSvc.CreateEvent(ctx, f.orgId, common.GetApplicationLifecycleChangedEvent(ctx, domain.ReferenceTo(domain.DeviceKind, &device.Metadata), details.AppName, details.Action))
 	return nil
 }

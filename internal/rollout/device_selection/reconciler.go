@@ -44,14 +44,14 @@ func (r *reconciler) emitFleetRolloutStartedEventDueToPolicyRemoval(ctx context.
 		templateVersionName = "unknown"
 		r.log.Warnf("%v/%s: Active rollout detected but no template version found, using 'unknown'", orgId, fleetName)
 	}
-	r.eventSvc.CreateEvent(ctx, orgId, common.GetFleetRolloutStartedEvent(ctx, templateVersionName, fleetName, true, true))
+	r.eventSvc.CreateEvent(ctx, orgId, common.GetFleetRolloutStartedEvent(ctx, templateVersionName, domain.ReferenceTo(domain.FleetKind, &fleet.Metadata), true, true))
 }
 
 func (r *reconciler) emitFleetRolloutBatchDispatchedEvent(ctx context.Context, orgId uuid.UUID, fleet domain.Fleet, templateVersionName string) {
 	fleetName := lo.FromPtr(fleet.Metadata.Name)
 	batchNumberStr, exists := util.GetFromMap(lo.FromPtr(fleet.Metadata.Annotations), domain.FleetAnnotationBatchNumber)
 	if exists {
-		if evt := common.GetFleetRolloutBatchDispatchedEvent(ctx, fleetName, templateVersionName, batchNumberStr); evt != nil {
+		if evt := common.GetFleetRolloutBatchDispatchedEvent(ctx, domain.ReferenceTo(domain.FleetKind, &fleet.Metadata), templateVersionName, batchNumberStr); evt != nil {
 			r.eventSvc.CreateEvent(ctx, orgId, evt)
 		} else {
 			r.log.Warnf("%v/%s: Failed to build FleetRolloutBatchDispatched event", orgId, fleetName)

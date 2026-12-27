@@ -7,6 +7,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/google/uuid"
+	"github.com/samber/lo"
 )
 
 // StringArray is a []string that scans PostgreSQL text arrays ({a,b,c}).
@@ -211,22 +212,34 @@ type SecretDependencyRef struct {
 	OrgID       uuid.UUID
 	FleetName   string
 	DeviceName  string
+	FleetUID    *uuid.UUID
+	DeviceUID   *uuid.UUID
 	Fingerprint *string
+}
+
+// Target returns the device or fleet that depends on the secret.
+func (r SecretDependencyRef) Target() domain.ObjectReference {
+	if r.DeviceName != "" {
+		return domain.ObjectReference{Kind: domain.DeviceKind, Name: r.DeviceName, Uid: UIDToAPI(lo.FromPtr(r.DeviceUID))}
+	}
+	return domain.ObjectReference{Kind: domain.FleetKind, Name: r.FleetName, Uid: UIDToAPI(lo.FromPtr(r.FleetUID))}
 }
 
 // GitDependencyRenderedTarget associates a rendered fingerprint with the
 // device that produced it. DeviceLevel distinguishes a direct device ref from
 // a fleet ref expanded to its owned devices for first-probe comparisons.
 type GitDependencyRenderedTarget struct {
-	FleetName   string `json:"fleetName"`
-	DeviceName  string `json:"deviceName"`
-	Fingerprint string `json:"fingerprint"`
-	DeviceLevel bool   `json:"deviceLevel"`
+	FleetName   string  `json:"fleetName"`
+	FleetUID    *string `json:"fleetUid"`
+	DeviceName  string  `json:"deviceName"`
+	DeviceUID   *string `json:"deviceUid"`
+	Fingerprint string  `json:"fingerprint"`
+	DeviceLevel bool    `json:"deviceLevel"`
 }
 
 // GitDependencyProbe is the result of ListDueGitDependencies — one row per
-// unique (repository_name, revision) pair that is due for polling. FleetNames
-// and DeviceNames carry the fan-out targets collected via array_agg, while
+// unique (repository_name, revision) pair that is due for polling. Targets are
+// the fleets and devices that depend on it, while
 // RenderedTargets preserve the device/fingerprint association used for a
 // first-probe comparison.
 // RepoSpec carries the repository's JSONB spec so callers can extract the
@@ -235,8 +248,7 @@ type GitDependencyProbe struct {
 	RepositoryName  string
 	Revision        string
 	Fingerprint     *string
-	FleetNames      StringArray
-	DeviceNames     StringArray
+	Targets         *JSONField[[]domain.ObjectReference]      `gorm:"type:jsonb"`
 	RenderedTargets *JSONField[[]GitDependencyRenderedTarget] `gorm:"type:jsonb"`
 	RepoSpec        *JSONField[domain.RepositorySpec]         `gorm:"type:jsonb"`
 }
@@ -247,7 +259,6 @@ type HttpDependencyProbe struct {
 	RepositoryName string
 	HTTPSuffix     string
 	Fingerprint    *string
-	FleetNames     StringArray
-	DeviceNames    StringArray
-	RepoSpec       *JSONField[domain.RepositorySpec] `gorm:"type:jsonb"`
+	Targets        *JSONField[[]domain.ObjectReference] `gorm:"type:jsonb"`
+	RepoSpec       *JSONField[domain.RepositorySpec]    `gorm:"type:jsonb"`
 }

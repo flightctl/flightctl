@@ -14,6 +14,7 @@ import (
 	eventstore "github.com/flightctl/flightctl/internal/store/event"
 	"github.com/flightctl/flightctl/internal/store/model"
 	fcrypto "github.com/flightctl/flightctl/pkg/crypto"
+	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -130,7 +131,7 @@ var _ = Describe("CSR revocation mutations", func() {
 
 		deleted, err := provider.Delete(ctx, suite.OrgID, *revoked.Metadata.Name)
 		Expect(errors.Is(err, flterrors.ErrRevocationConsequencesPending)).To(BeTrue())
-		Expect(deleted).To(BeFalse())
+		Expect(deleted).To(Equal(uuid.Nil))
 		_, err = provider.Get(ctx, suite.OrgID, *revoked.Metadata.Name)
 		Expect(err).NotTo(HaveOccurred())
 
@@ -141,7 +142,7 @@ var _ = Describe("CSR revocation mutations", func() {
 
 		deleted, err = provider.Delete(ctx, suite.OrgID, *revoked.Metadata.Name)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(deleted).To(BeTrue())
+		Expect(deleted).NotTo(Equal(uuid.Nil))
 		_, err = provider.Get(ctx, suite.OrgID, *revoked.Metadata.Name)
 		Expect(errors.Is(err, flterrors.ErrResourceNotFound)).To(BeTrue())
 	})
@@ -159,7 +160,7 @@ var _ = Describe("CSR revocation mutations", func() {
 
 		deleted, err := provider.Delete(ctx, suite.OrgID, *issued.Metadata.Name)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(deleted).To(BeTrue())
+		Expect(deleted).NotTo(Equal(uuid.Nil))
 
 		replacement := newStoredCSR()
 		replacement.Metadata.Name = issued.Metadata.Name
@@ -208,7 +209,7 @@ var _ = Describe("CSR revocation mutations", func() {
 			if revokeErr != nil {
 				return revokeErr
 			}
-			if eventErr := events.Create(txCtx, suite.OrgID, domain.GetBaseEvent(txCtx, domain.CertificateSigningRequestKind, *created.Metadata.Name, domain.EventReasonEnrollmentCredentialRevoked, "Enrollment credential revoked.", nil)); eventErr != nil {
+			if eventErr := events.Create(txCtx, suite.OrgID, domain.GetBaseEvent(txCtx, domain.ReferenceTo(domain.CertificateSigningRequestKind, &created.Metadata), domain.EventReasonEnrollmentCredentialRevoked, "Enrollment credential revoked.", nil)); eventErr != nil {
 				return eventErr
 			}
 			return errors.New("rollback")

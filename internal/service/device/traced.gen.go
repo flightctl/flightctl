@@ -329,10 +329,10 @@ func (_d *TracedDeviceService) ReplaceServiceOwnedStatus(ctx context.Context, or
 	return dp1, s1
 }
 
-func (_d *TracedDeviceService) RequestOCIRepositoryReconcile(ctx context.Context, orgId uuid.UUID, name string) (err error) {
+func (_d *TracedDeviceService) RequestOCIRepositoryReconcile(ctx context.Context, orgId uuid.UUID, device domain.ObjectReference) (err error) {
 	ctx, span := startSpan(ctx, "RequestOCIRepositoryReconcile")
 
-	err = _d.inner.RequestOCIRepositoryReconcile(ctx, orgId, name)
+	err = _d.inner.RequestOCIRepositoryReconcile(ctx, orgId, device)
 	st := domain.StatusOK()
 	if err != nil {
 		st = domain.StatusInternalServerError(err.Error())

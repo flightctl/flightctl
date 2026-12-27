@@ -64,19 +64,21 @@ type deviceEndpoint struct {
 	Endpoint   string
 }
 
-// ListDeviceNames pages the distinct device names matching any of the endpoints.
-func (s *Store) ListDeviceNames(ctx context.Context, orgID uuid.UUID, kind string, endpoints []string, after string, limit int) ([]string, error) {
+// ListDevices pages the distinct devices matching any of the endpoints, by name.
+func (s *Store) ListDevices(ctx context.Context, orgID uuid.UUID, kind string, endpoints []string, after string, limit int) ([]domain.ObjectReference, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("device endpoint page limit must be positive")
 	}
 	if len(endpoints) == 0 {
 		return nil, nil
 	}
-	var names []string
+	var rows []deviceEndpoint
 	result := store.DB(ctx, s.db).Model(&deviceEndpoint{}).
 		Where("org_id = ? AND type = ? AND endpoint IN ? AND device_name > ?", orgID, kind, endpoints, after).
-		Distinct("device_name").Order("device_name ASC").Limit(limit).Pluck("device_name", &names)
-	return names, store.ErrorFromGormError(result.Error)
+		Distinct("device_name", "device_uid").Order("device_name ASC").Limit(limit).Find(&rows)
+	return lo.Map(rows, func(row deviceEndpoint, _ int) domain.ObjectReference {
+		return domain.ObjectReference{Kind: domain.DeviceKind, Name: row.DeviceName, Uid: model.UIDToAPI(row.DeviceUID)}
+	}), store.ErrorFromGormError(result.Error)
 }
 
 // Begin seeds known endpoints and supersedes any older attempt for this device and type.

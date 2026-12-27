@@ -40,6 +40,7 @@ type ChangedFinding struct {
 type CVEEventAction struct {
 	OrgID            uuid.UUID
 	DeviceName       string
+	DeviceUID        uuid.UUID
 	CveID            string
 	Action           string // "new", "supersede", "resolved"
 	Severity         string

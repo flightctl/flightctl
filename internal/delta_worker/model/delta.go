@@ -3,6 +3,7 @@ package model
 import (
 	"time"
 
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/google/uuid"
 )
 
@@ -57,6 +58,16 @@ type DeltaPrepare struct {
 
 func (DeltaPrepare) TableName() string {
 	return "delta_prepares"
+}
+
+// Object returns the fleet or device that the prepare belongs to.
+func (p *DeltaPrepare) Object() domain.ObjectReference {
+	object := domain.ObjectReference{Kind: p.Kind, Name: p.Name}
+	if p.ObjectUID != nil {
+		uid := p.ObjectUID.String()
+		object.Uid = &uid
+	}
+	return object
 }
 
 // MatchesTarget compares the desired fleet template or standalone device generation.

@@ -261,7 +261,7 @@ var _ = Describe("Application lifecycle overlay at render time", func() {
 			renderDevice(event)
 		}
 		syncFleetFanOut := func(action api.ApplicationLifecycleChangedDetailsAction) {
-			event := lo.FromPtr(common.GetFleetApplicationLifecycleChangedEvent(ctx, fleetName, "app-1", action))
+			event := lo.FromPtr(common.GetFleetApplicationLifecycleChangedEvent(ctx, api.ObjectReference{Kind: api.FleetKind, Name: fleetName}, "app-1", action))
 			Expect(tasks.NewFleetApplicationLifecycleLogic(log, fleetSvc, deviceSvc, eventSvc, orgId, event).SyncFleet(ctx)).To(Succeed())
 		}
 		desiredStateOf := func(name string) api.ApplicationDesiredState {
