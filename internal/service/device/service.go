@@ -43,7 +43,7 @@ type Service interface {
 	// Like ReplaceDeviceSpec, it skips resourceVersion matching and never touches
 	// Spec/Labels/Annotations, so fleet-selector reassignment can't race with heartbeats
 	// or silently overwrite a concurrently-rendered spec.
-	SetDeviceOwner(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *string, newOwner *string) (*domain.Device, domain.Status)
+	SetDeviceOwner(ctx context.Context, orgId uuid.UUID, name string, expected, owner *domain.OwnerRef) (*domain.Device, domain.Status)
 	DeleteDevice(ctx context.Context, orgId uuid.UUID, name string) domain.Status
 	GetDeviceStatus(ctx context.Context, orgId uuid.UUID, name string) (*domain.Device, domain.Status)
 	GetDeviceLastSeen(ctx context.Context, orgId uuid.UUID, name string) (*domain.DeviceLastSeen, domain.Status)

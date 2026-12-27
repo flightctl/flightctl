@@ -1594,6 +1594,7 @@ func (s *DeviceStore) update(ctx context.Context, orgId uuid.UUID, before, devic
 		"labels":             model.MakeJSONMap(fromAPI.Labels),
 		"annotations":        model.MakeJSONMap(fromAPI.Annotations),
 		"owner":              fromAPI.Owner,
+		"owner_uid":          fromAPI.OwnerUID,
 		"generation":         generation,
 		"status":             fromAPI.Status,
 		"service_conditions": fromAPI.ServiceConditions,
@@ -1632,8 +1633,7 @@ func (s *DeviceStore) update(ctx context.Context, orgId uuid.UUID, before, devic
 	result := store.WhereObject(s.getDB(ctx).Model(&model.Device{}), orgId, existing.UID, existing.Name).
 		Where("resource_version = ?", lo.FromPtr(existing.ResourceVersion)).Updates(updates)
 	if result.Error != nil {
-		err := store.ErrorFromGormError(result.Error)
-		return strings.Contains(err.Error(), "deadlock"), err
+		return updateFailure(ctx, result.Error, existing, fromAPI)
 	}
 	if result.RowsAffected == 0 {
 		return true, flterrors.ErrNoRowsUpdated
@@ -1648,6 +1648,17 @@ func (s *DeviceStore) update(ctx context.Context, orgId uuid.UUID, before, devic
 	device.Metadata.Generation = lo.ToPtr(generation)
 	device.Metadata.ResourceVersion = lo.ToPtr(strconv.FormatInt(lo.FromPtr(existing.ResourceVersion)+1, 10))
 	return false, nil
+}
+
+// updateFailure reports whether a failed update should be repeated.
+func updateFailure(ctx context.Context, err error, existing, updated *model.Device) (bool, error) {
+	if updated.OwnerUID != nil && errors.Is(err, gorm.ErrForeignKeyViolated) {
+		// The deletion of the owner clears owner_uid without a new resource_version.
+		kept := *updated.OwnerUID == lo.FromPtr(existing.OwnerUID)
+		return kept && !store.InTransaction(ctx), flterrors.ErrOwnerNotFound
+	}
+	err = store.ErrorFromGormError(err)
+	return strings.Contains(err.Error(), "deadlock"), err
 }
 
 // preserveDeltaEstimatesFromSnapshot keeps delta estimates service-owned for

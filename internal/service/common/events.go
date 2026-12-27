@@ -789,7 +789,7 @@ func ComputeResourceUpdatedDetails(oldMetadata, newMetadata domain.ObjectMeta) *
 	}
 
 	// Check if owner changed
-	if !util.StringsAreEqual(oldMetadata.Owner, newMetadata.Owner) {
+	if !util.StringsAreEqual(oldMetadata.Owner, newMetadata.Owner) || !util.StringsAreEqual(oldMetadata.OwnerUid, newMetadata.OwnerUid) {
 		updateDetails.UpdatedFields = append(updateDetails.UpdatedFields, domain.Owner)
 		if oldMetadata.Owner != nil {
 			updateDetails.PreviousOwner = oldMetadata.Owner

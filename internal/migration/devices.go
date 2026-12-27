@@ -1,6 +1,7 @@
 package migration
 
 import (
+	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/store/device"
 	"github.com/flightctl/flightctl/internal/store/schema"
 	"gorm.io/gorm"
@@ -9,9 +10,15 @@ import (
 var devices = largeTable{
 	name:       "devices",
 	names:      schema.Index{Name: "idx_devices_org_name_uq", Table: "devices", Columns: []string{"org_id", "name"}, Unique: true},
-	references: deviceNameReferences,
+	references: append([]schema.Reference{deviceOwner}, deviceNameReferences...),
+	keys:       []schema.ForeignKey{deviceOwnerKey},
 	change:     identifyDevices,
 }
+
+var (
+	deviceOwner    = ownerReference("devices", domain.FleetKind, "fleets")
+	deviceOwnerKey = schema.ForeignKey{Name: "fk_devices_owner", Table: "devices", Column: "owner_uid", Parent: "fleets", OnDelete: schema.SetNull}
+)
 
 // deviceNameReferences are the references that the previous version writes by
 // name. Triggers of devices write the rows of the other two tables.
@@ -24,7 +31,7 @@ var deviceNameReferences = []schema.Reference{
 
 func deviceReference(table, orgColumn, nameColumn string) schema.Reference {
 	return schema.Reference{
-		Table: table, Column: "device_uid", NameColumn: nameColumn, OrgColumn: orgColumn,
+		Table: table, Column: "device_uid", NameColumn: nameColumn, OrgColumn: orgColumn, Required: true,
 		Targets: []schema.Target{{Table: "devices", Name: schema.NameIn(nameColumn)}},
 	}
 }
@@ -36,6 +43,9 @@ func identifyDevices(change *schema.Change) error {
 		return err
 	}
 	if err := change.RequireValue("devices", "uid"); err != nil {
+		return err
+	}
+	if err := linkToOwner(change); err != nil {
 		return err
 	}
 	identified, err := schema.HasPrimaryKey(change.DB(), "devices", "uid")
@@ -85,6 +95,16 @@ func identifyDevices(change *schema.Change) error {
 	return change.WithLockedTables(append(tables, "label_sync_mappings"), replaceDeviceKeys)
 }
 
+func linkToOwner(change *schema.Change) error {
+	if err := change.EnsureIndex(schema.Index{Name: "idx_devices_owner_uid", Table: "devices", Columns: []string{"owner_uid"}}); err != nil {
+		return err
+	}
+	if err := change.EnsureForeignKey(deviceOwnerKey); err != nil {
+		return err
+	}
+	return change.FillReference(deviceOwner)
+}
+
 func linkToDevice(change *schema.Change, reference schema.Reference) error {
 	if err := change.FillReference(reference); err != nil {
 		return err
@@ -115,7 +135,6 @@ func replaceDeviceKeys(tx *gorm.DB) error {
 		}
 	}
 	for _, reference := range deviceNameReferences {
-		reference.Required = true
 		if err := schema.EnsureReferenceTrigger(tx, reference); err != nil {
 			return err
 		}

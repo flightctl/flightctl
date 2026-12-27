@@ -16,6 +16,14 @@ func TestReferencesKeepTheirUID(t *testing.T) {
 		roundTrip func(domain.ObjectMeta) (domain.ObjectMeta, error)
 		owner     string
 	}{
+		{"When a device has an owner it should keep its name and UID", func(meta domain.ObjectMeta) (domain.ObjectMeta, error) {
+			m, err := NewDeviceFromApiResource(&domain.Device{Metadata: meta})
+			if err != nil {
+				return domain.ObjectMeta{}, err
+			}
+			r, err := m.ToApiResource()
+			return r.Metadata, err
+		}, "Fleet/production"},
 		{"When a fleet has an owner it should keep its name and UID", func(meta domain.ObjectMeta) (domain.ObjectMeta, error) {
 			m, err := NewFleetFromApiResource(&domain.Fleet{Metadata: meta})
 			if err != nil {

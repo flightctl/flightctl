@@ -357,10 +357,10 @@ func (_d *TracedDeviceService) ResumeDevices(ctx context.Context, orgId uuid.UUI
 	return d1, s1
 }
 
-func (_d *TracedDeviceService) SetDeviceOwner(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *string, newOwner *string) (dp1 *domain.Device, s1 domain.Status) {
+func (_d *TracedDeviceService) SetDeviceOwner(ctx context.Context, orgId uuid.UUID, name string, expected *domain.OwnerRef, owner *domain.OwnerRef) (dp1 *domain.Device, s1 domain.Status) {
 	ctx, span := startSpan(ctx, "SetDeviceOwner")
 
-	dp1, s1 = _d.inner.SetDeviceOwner(ctx, orgId, name, expectedOwner, newOwner)
+	dp1, s1 = _d.inner.SetDeviceOwner(ctx, orgId, name, expected, owner)
 	endSpan(span, s1)
 	return dp1, s1
 }
