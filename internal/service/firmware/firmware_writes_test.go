@@ -23,12 +23,10 @@ func TestPreserveOmittedFirmware(t *testing.T) {
 		assert.Nil(t, incoming.Firmware)
 	})
 
-	t.Run("When the incoming spec is absent it should keep only the stored firmware", func(t *testing.T) {
+	t.Run("When the incoming spec is absent it should remain absent", func(t *testing.T) {
 		effective := PreserveOmittedFirmware(nil, stored)
 
-		require.NotNil(t, effective)
-		assert.Same(t, stored.Firmware, effective.Firmware)
-		assert.Nil(t, effective.Os)
+		assert.Nil(t, effective)
 	})
 
 	t.Run("When the incoming spec declares firmware it should be used unchanged", func(t *testing.T) {

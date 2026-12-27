@@ -709,6 +709,22 @@ func TestPublicDeviceFirmwareContainment(t *testing.T) {
 		assert.Zero(t, f.store.device.repoRefWrites)
 	})
 
+	t.Run("When a public replacement omits the spec it should leave the stored spec unchanged", func(t *testing.T) {
+		f := newAdmissionFixture(t, func(f *admissionFixture) {
+			f.descriptors = nil
+		})
+		before := f.storeDevice(t, "foo", admissionSpec(t, admissionFirmware(t)), nil, completeSet...)
+
+		result, status := f.svc.ReplaceDevice(ctx, f.orgId, "foo", newAdmissionDevice("foo", nil), nil, true, true)
+
+		require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+		require.NotNil(t, result.Spec)
+		assert.Equal(t, before.Spec, result.Spec)
+		assert.Equal(t, before.Spec, f.store.device.devices["foo"].Spec)
+		assert.Equal(t, completeSet, f.store.device.repoRefs["foo"])
+		assert.Zero(t, f.store.device.repoRefWrites)
+	})
+
 	t.Run("When a public patch replaces the spec with firmware it should discard the injected value", func(t *testing.T) {
 		f := newAdmissionFixture(t)
 		f.storeDevice(t, "foo", admissionSpec(t, nil), nil, "config-http")
@@ -736,6 +752,25 @@ func TestPublicDeviceFirmwareContainment(t *testing.T) {
 		assert.Equal(t, before.Spec.Firmware, f.store.device.devices["foo"].Spec.Firmware)
 		assert.Empty(t, f.descriptors.lookups)
 	})
+}
+
+func TestFirmwareDisabledReplacementWithoutSpec(t *testing.T) {
+	f := &admissionFixture{
+		store:  newFakeStore(),
+		events: &fakeEvents{},
+		orgId:  uuid.New(),
+	}
+	f.svc = NewDeviceServiceHandler(f.store.device, f.store.catalog, f.store.fleet, f.events, nil, "agent.example.com", logrus.New())
+	before := f.storeDevice(t, "foo", admissionSpec(t, admissionFirmware(t)), nil, "config-http", "firmware-artifacts", "firmware-signatures")
+
+	result, status := f.svc.ReplaceDevice(context.Background(), f.orgId, "foo", newAdmissionDevice("foo", nil), nil, true, true)
+
+	require.Equal(t, int32(http.StatusOK), status.Code, status.Message)
+	require.NotNil(t, result.Spec)
+	assert.Equal(t, before.Spec, result.Spec)
+	assert.Equal(t, before.Spec, f.store.device.devices["foo"].Spec)
+	assert.Equal(t, []string{"config-http", "firmware-artifacts", "firmware-signatures"}, f.store.device.repoRefs["foo"])
+	assert.Zero(t, f.store.device.repoRefWrites)
 }
 
 func TestLegacyUpdateDeviceFirmware(t *testing.T) {

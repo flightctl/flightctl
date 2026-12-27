@@ -35,9 +35,10 @@ func ValidateFirmwareReplacement(spec, stored *domain.DeviceSpec, path string) e
 
 // PreserveOmittedFirmware preserves firmware for internal updates and patches
 // that do not explicitly remove it. PUT requests use ValidateFirmwareReplacement
-// instead. spec is never modified; a shallow copy carries the stored firmware.
+// instead. A nil spec stays nil so a replacement that omits the spec remains a
+// no-op. spec is never modified; a shallow copy carries the stored firmware.
 func PreserveOmittedFirmware(spec, stored *domain.DeviceSpec) *domain.DeviceSpec {
-	if stored == nil || stored.Firmware == nil || (spec != nil && spec.Firmware != nil) {
+	if spec == nil || stored == nil || stored.Firmware == nil || spec.Firmware != nil {
 		return spec
 	}
 	var effective domain.DeviceSpec
