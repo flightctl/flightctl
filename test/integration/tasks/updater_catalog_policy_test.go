@@ -70,7 +70,7 @@ var _ = Describe("Durable updater policy fanout", func() {
 		renderedKeys = nil
 		log := flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
 		Expect(err).NotTo(HaveOccurred())
 		kv, err = kvstore.NewKVStore(ctx, log, redisHost, redisPort, redisPassword)
 		Expect(err).NotTo(HaveOccurred())
@@ -152,7 +152,7 @@ var _ = Describe("Durable updater policy fanout", func() {
 		}
 	}
 	ddl := func(statement string) {
-		admin, err := store.InitMigrationDB(cfg, flightlog.InitLogs())
+		admin, err := store.InitMigrationDBForTest(cfg, flightlog.InitLogs())
 		Expect(err).NotTo(HaveOccurred())
 		sqlDB, err := admin.DB()
 		Expect(err).NotTo(HaveOccurred())

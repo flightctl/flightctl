@@ -65,7 +65,7 @@ var _ = Describe("PodmanDeployer Integration", func() {
 		log = testutil.InitLogsWithDebug()
 
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
 		Expect(err).NotTo(HaveOccurred())
 
 		svcCfgPath, err = writeServiceConfig(testDeployerConfig(dbName))

@@ -305,40 +305,22 @@ var _ = Describe("Native updater contract bundle", Ordered, func() {
 	BeforeAll(func(ctx SpecContext) {
 		requireNativeHost()
 		work := tempDir()
-		var amd64Build, amd64Repeat, arm64Build, arm64Repeat contractBuild
-		build := func(b *contractBuild, arch, dir string) func() {
-			return func() { *b = buildContract(ctx, arch, filepath.Join(work, dir)) }
+		builds, repeats = map[string]contractBuild{}, map[string]contractBuild{}
+		for _, arch := range []string{"amd64", "arm64"} {
+			builds[arch] = buildContract(ctx, arch, filepath.Join(work, arch+"-1"))
+			repeats[arch] = buildContract(ctx, arch, filepath.Join(work, arch+"-2"))
 		}
-		// Every run is a clean image build with its own output and storage. The
-		// first runs alone so that a cold Go build cache compiles the packaging
-		// tool once, not in each concurrent run.
-		build(&amd64Build, "amd64", "amd64-1")()
-		concurrently(
-			build(&amd64Repeat, "amd64", "amd64-2"),
-			build(&arm64Build, "arm64", "arm64-1"),
-			build(&arm64Repeat, "arm64", "arm64-2"),
-		)
-		builds = map[string]contractBuild{"amd64": amd64Build, "arm64": arm64Build}
-		repeats = map[string]contractBuild{"amd64": amd64Repeat, "arm64": arm64Repeat}
 		native, foreign := builds[runtime.GOARCH], builds[foreignArch()]
-		var nativeDigest, foreignDigest, unsignedDigest, unknownSignerDigest, malformedDigest string
-		push := func(digest *string, b contractBuild, repository, tag, key string) func() {
-			return func() { *digest = pushContract(ctx, b, b.tag, repository, tag, key) }
-		}
-		concurrently(
-			push(&nativeDigest, native, contractRepository, contractVersion+"-linux-"+native.arch, "approved"),
-			push(&foreignDigest, foreign, contractRepository, contractVersion+"-linux-"+foreign.arch, "approved"),
-			push(&unsignedDigest, native, "firmware/contract-unsigned", contractVersion, ""),
-			push(&unknownSignerDigest, native, "firmware/contract-unknown-signer", contractVersion, "unknown"),
-			func() { malformedDigest = buildMalformedContract(ctx, native) },
-		)
 		digests = map[string]string{
-			native.arch: nativeDigest, foreign.arch: foreignDigest,
-			"unsigned": unsignedDigest, "unknown-signer": unknownSignerDigest, "malformed": malformedDigest,
+			native.arch:      pushContract(ctx, native, native.tag, contractRepository, contractVersion+"-linux-"+native.arch, "approved"),
+			foreign.arch:     pushContract(ctx, foreign, foreign.tag, contractRepository, contractVersion+"-linux-"+foreign.arch, "approved"),
+			"unsigned":       pushContract(ctx, native, native.tag, "firmware/contract-unsigned", contractVersion, ""),
+			"unknown-signer": pushContract(ctx, native, native.tag, "firmware/contract-unknown-signer", contractVersion, "unknown"),
 		}
 		for _, ref := range []string{digests[native.arch], signatureTag(digests[native.arch])} {
 			Expect(copyManifest(ctx, state, contractRepository, "firmware/contract-elsewhere", ref)).To(Succeed())
 		}
+		digests["malformed"] = buildMalformedContract(ctx, native)
 		key := approvedPublisherKey()
 		bindings = contractBindings(
 			contractRelease(native, contractVersion, contractRepository, digests[native.arch], key),

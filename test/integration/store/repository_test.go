@@ -63,7 +63,7 @@ var _ = Describe("RepositoryStore create", func() {
 		log = flightlog.InitLogs()
 		numRepositories = 3
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
 		Expect(err).NotTo(HaveOccurred())
 		repositoryStore = repositorystore.NewRepositoryStore(db, log.WithField("pkg", "repository-store"))
 		deviceStore = devicestore.NewDeviceStore(db, log.WithField("pkg", "device-store"))

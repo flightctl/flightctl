@@ -52,7 +52,7 @@ func TestUpdaterCatalogPeriodicChild(t *testing.T) {
 	defer span.End()
 	log := flightlog.InitLogs()
 	integrationstack.EnsureTestEncryption(log)
-	db, err := store.InitDB(cfg, log)
+	db, err := store.InitDBForTest(cfg, log)
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
 	require.NoError(t, err)

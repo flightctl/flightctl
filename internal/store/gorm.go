@@ -25,11 +25,23 @@ import (
 )
 
 func InitDB(cfg *config.Config, log *logrus.Logger) (*gorm.DB, error) {
-	return initDBWithUser(cfg, log, cfg.Database.User, cfg.Database.Password)
+	return initDBWithUser(cfg, log, cfg.Database.User, cfg.Database.Password, true)
 }
 
 func InitMigrationDB(cfg *config.Config, log *logrus.Logger) (*gorm.DB, error) {
-	return initDBWithUser(cfg, log, cfg.Database.MigrationUser, cfg.Database.MigrationPassword)
+	return initDBWithUser(cfg, log, cfg.Database.MigrationUser, cfg.Database.MigrationPassword, true)
+}
+
+// InitDBForTest is InitDB without the Prometheus metrics server. Integration tests create many
+// databases per process, but the server can bind its fixed port only once and is not exercised
+// by those tests.
+func InitDBForTest(cfg *config.Config, log *logrus.Logger) (*gorm.DB, error) {
+	return initDBWithUser(cfg, log, cfg.Database.User, cfg.Database.Password, false)
+}
+
+// InitMigrationDBForTest is InitMigrationDB without the Prometheus metrics server.
+func InitMigrationDBForTest(cfg *config.Config, log *logrus.Logger) (*gorm.DB, error) {
+	return initDBWithUser(cfg, log, cfg.Database.MigrationUser, cfg.Database.MigrationPassword, false)
 }
 
 // CheckHealth verifies database connectivity and basic read capability. It depends only on
@@ -63,7 +75,7 @@ func (h *DBHealthChecker) CheckHealth(ctx context.Context) error {
 	return CheckHealth(ctx, h.DB)
 }
 
-func initDBWithUser(cfg *config.Config, log *logrus.Logger, user string, password domain.SecureString) (*gorm.DB, error) {
+func initDBWithUser(cfg *config.Config, log *logrus.Logger, user string, password domain.SecureString, startMetrics bool) (*gorm.DB, error) {
 	var dia gorm.Dialector
 
 	if cfg.Database.Type != "pgsql" {
@@ -113,18 +125,20 @@ func initDBWithUser(cfg *config.Config, log *logrus.Logger, user string, passwor
 		return nil, fmt.Errorf("failed to get underlying sql.DB: %w", err)
 	}
 
-	// TODO: Make exposing DB metrics optional
-	err = newDB.Use(prometheus.New(prometheus.Config{
-		DBName:          cfg.Database.Name,
-		RefreshInterval: 5,
-		StartServer:     true,
-		HTTPServerPort:  15691,
-	}))
+	if startMetrics {
+		// TODO: Make exposing DB metrics optional
+		err = newDB.Use(prometheus.New(prometheus.Config{
+			DBName:          cfg.Database.Name,
+			RefreshInterval: 5,
+			StartServer:     true,
+			HTTPServerPort:  15691,
+		}))
 
-	if err != nil {
-		sqlDB.Close()
-		log.Errorf("Failed to register prometheus exporter: %v", err)
-		return nil, fmt.Errorf("failed to register prometheus exporter: %w", err)
+		if err != nil {
+			sqlDB.Close()
+			log.Errorf("Failed to register prometheus exporter: %v", err)
+			return nil, fmt.Errorf("failed to register prometheus exporter: %w", err)
+		}
 	}
 
 	sqlDB.SetMaxIdleConns(10)

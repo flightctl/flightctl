@@ -140,7 +140,7 @@ func (s *ServiceTestSuite) Setup() {
 	s.Log = testutil.InitLogsWithDebug()
 
 	var err error
-	s.cfg, s.dbName, s.DB, err = testdb.CreateTestDB(s.Ctx, s.Log, "", store.InitDB)
+	s.cfg, s.dbName, s.DB, err = testdb.CreateTestDB(s.Ctx, s.Log, "", store.InitDBForTest)
 	Expect(err).NotTo(HaveOccurred())
 
 	s.AuthProviderStore = authproviderstore.NewAuthProviderStore(s.DB, s.Log.WithField("pkg", "authprovider-store"))

@@ -32,7 +32,7 @@ var _ = Describe("CanaryStore", func() {
 		ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
 		Expect(err).NotTo(HaveOccurred())
 		canaryStr = canarystore.NewCanaryStore(db, log.WithField("pkg", "canary-store"))
 	})

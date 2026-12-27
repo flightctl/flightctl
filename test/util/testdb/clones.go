@@ -17,13 +17,14 @@ import (
 const (
 	// cloneTimeout bounds one background CREATE or DROP DATABASE.
 	cloneTimeout = time.Minute
-	// spareClones is the number of clones a process keeps ready or in preparation.
-	spareClones = 2
+	// spareClones is the number of clones a process keeps ready or in preparation. Keep this
+	// small: preparing clones is background work on the developer's machine.
+	spareClones = 1
 	// dropWorkers is the number of databases one process drops at the same time.
-	dropWorkers = 2
+	dropWorkers = 1
 	// maxPendingDrops bounds how many finished databases may wait for a drop worker. Once it is
 	// reached, DeleteTestDB waits.
-	maxPendingDrops = 8
+	maxPendingDrops = 4
 )
 
 var (

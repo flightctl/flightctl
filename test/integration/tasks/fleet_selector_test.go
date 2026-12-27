@@ -56,7 +56,7 @@ var _ = Describe("FleetSelector", func() {
 		orgId = store.NullOrgId
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
 		Expect(err).NotTo(HaveOccurred())
 		deviceStore = devicestore.NewDeviceStore(db, log.WithField("pkg", "device-store"))
 		fleetStore = fleetstore.NewFleetStore(db, log.WithField("pkg", "fleet-store"))

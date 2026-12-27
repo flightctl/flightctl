@@ -228,7 +228,7 @@ func (h *collectorHarness) startAPIServer() string {
 
 	var err error
 	h.serverCfg, h.dbName, h.db, err = testdb.CreateTestDB(
-		h.Ctx, h.Log, "", store.InitDB)
+		h.Ctx, h.Log, "", store.InitDBForTest)
 	Expect(err).ToNot(HaveOccurred())
 	DeferCleanup(func() {
 		Expect(testdb.DeleteTestDB(

@@ -724,7 +724,7 @@ func runMigrate(ctx context.Context, host string, port uint, migrationUser, migr
 
 	log := logrus.StandardLogger()
 
-	migrationDB, err := store.InitMigrationDB(cfg, log)
+	migrationDB, err := store.InitMigrationDBForTest(cfg, log)
 	if err != nil {
 		return fmt.Errorf("initializing migration database: %w", err)
 	}

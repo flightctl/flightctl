@@ -46,7 +46,7 @@ const (
 
 var containerdBackoff = poll.Config{BaseDelay: 20 * time.Millisecond, Factor: 1, MaxSteps: 1}
 
-var _ = Describe("Containerd registry configuration", func() {
+var _ = Describe("Containerd registry configuration", Serial, func() {
 	It("should prefetch private workload images with updated trust and roll back native files", func(ctx SpecContext) {
 		f := newContainerdDevice(ctx, "configured")
 		wrongCA, _ := newTestCA()

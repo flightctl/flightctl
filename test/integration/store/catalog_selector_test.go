@@ -35,7 +35,7 @@ var _ = Describe("Catalog item fleet field selector", func() {
 		ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
 		Expect(err).NotTo(HaveOccurred())
 		catalogStore = catalogstore.NewCatalogStore(db, log.WithField("pkg", "catalog-store"))
 		orgID = uuid.New()

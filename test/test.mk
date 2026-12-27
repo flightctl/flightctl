@@ -32,15 +32,6 @@ INTEGRATION_GINKGO_FOCUS ?=
 # Number of parallel test suite processes. Each suite gets its own ephemeral Redis container.
 # Set to 1 to disable parallel execution. Default: 4.
 INTEGRATION_PROCS ?= 4
-# Run one of INTEGRATION_SHARDS groups of suites (0-based INTEGRATION_SHARD), as CI does. Unset runs all of them.
-INTEGRATION_SHARD ?=
-INTEGRATION_SHARDS ?= 6
-ifneq ($(strip $(INTEGRATION_SHARD)),)
-ifndef TEST_DIR
-TEST_DIR := $(shell $(ROOT_DIR)/test/scripts/integration_shard.sh $(INTEGRATION_SHARD) $(INTEGRATION_SHARDS))
-endif
-endif
-
 GO_UNITTEST_FLAGS 		 = $(GO_TESTING_FLAGS) $(GO_UNITTEST_DIRS)
 ifeq ($(COVERAGE), 1)
 	GO_UNITTEST_FLAGS += -coverprofile=$(REPORTS)/unit-coverage.out
@@ -59,13 +50,10 @@ GO_TEST_FLAGS := 			 --format=$(GO_TEST_FORMAT) --junitfile $(REPORTS)/junit_uni
 KUBECONFIG_PATH = '/home/kni/clusterconfigs/auth/kubeconfig'
 TEMP_SWTPM_CERT_DIR := bin/tmp/swtpm-certs
 
-# Ginkgo runs filesystem directories, while the shard script names packages by import path.
-# Resolve both forms (and the default ./test/integration/... pattern) to the directories of
-# packages that actually contain tests.
+# Resolve TEST_DIR and the default package pattern to filesystem directories for Ginkgo.
 INTEGRATION_TEST_DIRS = $(shell go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}' $(if $(TEST_DIR),$(TEST_DIR),$(GO_INTEGRATIONTEST_DIRS)))
 
 _integration_test: $(REPORTS)
-	$(if $(strip $(INTEGRATION_SHARD)),$(if $(strip $(INTEGRATION_TEST_DIRS)),,$(error no integration test packages for shard $(INTEGRATION_SHARD) of $(INTEGRATION_SHARDS))))
 	@go install github.com/onsi/ginkgo/v2/ginkgo
 	@GOBIN=$$(go env GOBIN); \
 	if [ -z "$$GOBIN" ]; then GOBIN=$$(go env GOPATH)/bin; fi; \

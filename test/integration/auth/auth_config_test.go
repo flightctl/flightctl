@@ -56,7 +56,7 @@ var _ = Describe("Auth Config Integration Tests", func() {
 		log := util.InitLogsWithDebug()
 
 		// Setup test database and service handler
-		dbCfg, dbName, db, err := testdb.CreateTestDB(ctx, log, "", store.InitDB)
+		dbCfg, dbName, db, err := testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() error { return testdb.DeleteTestDB(suiteCtx, log, dbCfg, db, dbName) })
 		authProviderStore := authproviderstore.NewAuthProviderStore(db, log.WithField("pkg", "authprovider-store"))

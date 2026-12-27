@@ -35,7 +35,7 @@ var _ = Describe("EnrollmentHookPolicyStore", func() {
 		ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
 		Expect(err).NotTo(HaveOccurred())
 		ehpStore = enrollmenthookpolicystore.NewStore(db, log.WithField("pkg", "enrollmenthookpolicy-store"))
 		organizationStore := organizationstore.NewOrganizationStore(db)

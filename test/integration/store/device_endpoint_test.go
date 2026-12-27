@@ -56,7 +56,7 @@ var _ = Describe("Device endpoint index", func() {
 		ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateEmptyTestDB(ctx, log, "test_device_endpoint_", store.InitDB)
+		cfg, dbName, db, err = testdb.CreateEmptyTestDB(ctx, log, "test_device_endpoint_", store.InitDBForTest)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() { Expect(testdb.DeleteTestDB(ctx, log, cfg, db, dbName)).To(Succeed()) })
 		Expect(migration.Run(ctx, db, log, false, testEnrollmentSignerName)).To(Succeed())

@@ -59,7 +59,7 @@ func newOsGuardFixture() *osGuardFixture {
 		f.orgID = store.NullOrgId
 		f.log = flightlog.InitLogs()
 		var err error
-		f.cfg, f.dbName, f.db, err = testdb.CreateTestDB(f.ctx, f.log, "", store.InitDB)
+		f.cfg, f.dbName, f.db, err = testdb.CreateTestDB(f.ctx, f.log, "", store.InitDBForTest)
 		Expect(err).NotTo(HaveOccurred())
 
 		cpStore := checkpointstore.NewCheckpointStore(f.db, f.log.WithField("pkg", "checkpoint-store"))

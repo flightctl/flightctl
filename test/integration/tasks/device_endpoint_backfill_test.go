@@ -31,7 +31,7 @@ import (
 var _ = Describe("Device endpoint backfill", func() {
 	It("waits for the upgraded worker and schema, then resumes per organization at the accepted prefix across ticks and restarts", func() {
 		ctx, log := suiteCtx, logrus.New()
-		cfg, dbName, db, err := testdb.CreateTestDB(ctx, log, "", store.InitDB)
+		cfg, dbName, db, err := testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() { Expect(testdb.DeleteTestDB(ctx, log, cfg, db, dbName)).To(Succeed()) })
 		index := deviceendpoint.NewStore(db)

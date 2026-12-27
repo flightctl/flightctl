@@ -43,7 +43,7 @@ var _ = Describe("ResourceSyncStore create", func() {
 		log = flightlog.InitLogs()
 		numResourceSyncs = 3
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
 		Expect(err).NotTo(HaveOccurred())
 		resourceSyncStore = resourcesyncstore.NewResourceSyncStore(db, log.WithField("pkg", "resourcesync-store"))
 		fleetStore = fleetstore.NewFleetStore(db, log.WithField("pkg", "fleet-store"))

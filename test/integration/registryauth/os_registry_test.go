@@ -57,7 +57,7 @@ type osPullCase struct {
 	authored     bool
 }
 
-var _ = Describe("OS registry configuration", func() {
+var _ = Describe("OS registry configuration", Serial, func() {
 	DescribeTable("When an OS image needs preparation", func(ctx SpecContext, tc osPullCase) {
 		_, err := exec.LookPath("skopeo")
 		Expect(err).NotTo(HaveOccurred(), "OS registry integration requires Skopeo")

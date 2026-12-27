@@ -115,7 +115,7 @@ var _ = Describe("RepoTester", func() {
 		orgId = store.NullOrgId
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
 		Expect(err).NotTo(HaveOccurred())
 		repositoryStore = repositorystore.NewRepositoryStore(db, log.WithField("pkg", "repository-store"))
 		eventStore := eventstore.NewEventStore(db, log.WithField("pkg", "event-store"))

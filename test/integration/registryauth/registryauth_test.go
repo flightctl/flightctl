@@ -86,7 +86,7 @@ func (c *appCollector) CollectOCITargets(ctx context.Context, _, desired *v1beta
 	return c.collect(ctx, desired)
 }
 
-var _ = Describe("Container registry credentials", func() {
+var _ = Describe("Container registry credentials", Serial, func() {
 	It("When private workloads are prefetched it should authenticate with staged auth before applying configuration", func(ctx SpecContext) {
 		work := GinkgoT().TempDir()
 		password := rand.Text()

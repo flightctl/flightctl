@@ -81,7 +81,7 @@ var _ = Describe("ImageExportStore", func() {
 
 		// Use testdb.CreateTestDB which includes organizations table
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", flightctlstore.InitDB)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", flightctlstore.InitDBForTest)
 		Expect(err).NotTo(HaveOccurred())
 		organizationStore = organizationstore.NewOrganizationStore(db)
 

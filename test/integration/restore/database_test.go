@@ -114,7 +114,7 @@ func overwriteMarker(s RestoreTestSuite, marker string) {
 }
 
 func reconnectDB(s RestoreTestSuite) *gorm.DB {
-	freshDB, err := store.InitDB(s.cfg, s.Log)
+	freshDB, err := store.InitDBForTest(s.cfg, s.Log)
 	Expect(err).NotTo(HaveOccurred())
 	return freshDB
 }
@@ -173,7 +173,7 @@ var _ = Describe("RestoreDatabase", func() {
 				}
 			}
 			if legacySchema {
-				migrationDB, err := store.InitMigrationDB(s.cfg, s.Log)
+				migrationDB, err := store.InitMigrationDBForTest(s.cfg, s.Log)
 				Expect(err).NotTo(HaveOccurred())
 				defer testdb.CloseDB(migrationDB)
 				ddl := migrationDB.WithContext(store.WithBypassSpanCheck(s.Ctx))
@@ -188,7 +188,7 @@ var _ = Describe("RestoreDatabase", func() {
 			freshDB := reconnectDB(s)
 			defer testdb.CloseDB(freshDB)
 			if legacySchema {
-				migrationDB, err := store.InitMigrationDB(s.cfg, s.Log)
+				migrationDB, err := store.InitMigrationDBForTest(s.cfg, s.Log)
 				Expect(err).NotTo(HaveOccurred())
 				defer testdb.CloseDB(migrationDB)
 				Expect(migration.Run(s.Ctx, migrationDB, s.Log, false, s.cfg.CA.DeviceEnrollmentSignerName)).To(Succeed())

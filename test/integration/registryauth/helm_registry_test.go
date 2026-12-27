@@ -33,7 +33,7 @@ const (
 	chartName = "registry-auth-chart"
 )
 
-var _ = Describe("Helm registry configuration", func() {
+var _ = Describe("Helm registry configuration", Serial, func() {
 	It("When preparing charts it should add a delivered CA and preserve host trust", func(ctx SpecContext) {
 		f := newChartDevice()
 		ca, key := newTestCA()

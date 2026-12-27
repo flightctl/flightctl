@@ -69,7 +69,7 @@ var _ = Describe("PrepareDeltas persist", func() {
 		ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
 		Expect(err).NotTo(HaveOccurred())
 		generationStore := deltastore.NewStore(db, log.WithField("pkg", "delta-generation-store"))
 		prepareStore := deltapreparestore.NewStore(db, log.WithField("pkg", "delta-prepare-store"))

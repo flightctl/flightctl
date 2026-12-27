@@ -54,7 +54,7 @@ var _ = Describe("PackageModeFleetTemplateMigration", func() {
 		orgId = store.NullOrgId
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
 		Expect(err).NotTo(HaveOccurred())
 
 		fStore := fleetstore.NewFleetStore(db, log.WithField("pkg", "fleet-store"))

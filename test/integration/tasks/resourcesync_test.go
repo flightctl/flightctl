@@ -60,7 +60,7 @@ var _ = Describe("ResourceSync Task Integration Tests", func() {
 		orgId = store.NullOrgId
 		log = flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDBForTest)
 		Expect(err).NotTo(HaveOccurred())
 		repositoryStore := repositorystore.NewRepositoryStore(db, log.WithField("pkg", "repository-store"))
 		fleetStore := fleetstore.NewFleetStore(db, log.WithField("pkg", "fleet-store"))
