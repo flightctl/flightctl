@@ -277,3 +277,31 @@ func waitForIdentity(t reportertest.TestHelper, ctx context.Context, instanceSto
 func utilDuration(duration time.Duration) util.Duration {
 	return util.Duration(duration)
 }
+var _ = Describe("Instance reporter disabled", func() {
+	It("writes the not-configured state", func() {
+		t := GinkgoT()
+		ctx := context.Background()
+		require.NoError(t, integrationstack.EnsureRunning(ctx))
+		instanceStore := newInstanceStore(t, ctx)
+
+		cfg, err := reporter.LoadConfig(config.InstanceReportingConfig{Enabled: false})
+		require.NoError(t, err)
+		orgSvc := organizationservice.NewMockService(gomock.NewController(t))
+		reporterUnderTest, err := reporter.New(cfg, reporter.Dependencies{
+			Store:         instanceStore,
+			Organizations: orgSvc,
+			Clients:       reporter.NewClientFactory(),
+			Clock:         clock.RealClock{},
+			Rand:          rand.New(rand.NewPCG(7, 8)), //nolint:gosec // G404: deterministic test randomness
+			Log:           logrus.New(),
+		})
+		require.NoError(t, err)
+		require.NoError(t, reporterUnderTest.Run(ctx))
+
+		state, err := instanceStore.GetExportState(ctx)
+		require.NoError(t, err)
+		require.NotNil(t, state)
+		require.False(t, state.Configured)
+		require.Equal(t, domain.ParentConnectionStateNotConfigured, state.State)
+	})
+})
