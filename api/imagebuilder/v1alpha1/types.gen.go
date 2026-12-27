@@ -143,6 +143,9 @@ type ArtifactPromotionStatus struct {
 
 	// ResolvedExport Name of the ImageExport resource that will be (or was) used for this format. Absent for the container artifact and for formats not yet ready.
 	ResolvedExport *string `json:"resolvedExport,omitempty"`
+
+	// ResolvedExportUid Unique identifier of the ImageExport resource in resolvedExport. Absent if resolvedExport is absent or was recorded by a version that did not store the identifier.
+	ResolvedExportUid *string `json:"resolvedExportUid,omitempty"`
 }
 
 // BindingType The type of binding for the image build.

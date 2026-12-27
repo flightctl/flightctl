@@ -456,25 +456,25 @@ var _ = Describe("LabelSyncMapping reconciliation", func() {
 		initial, status := service.GetLabelSyncProvenance(ctx, orgID, []string{"old.key", "null.key", "shared.key", "other-org.key"})
 		Expect(status.Code).To(Equal(int32(200)))
 		Expect(initial.Items).To(Equal([]domain.LabelSyncProvenanceItem{
-			{Key: "old.key", Owners: []string{"shared-owner"}},
-			{Key: "null.key", Owners: []string{"shared-owner"}},
-			{Key: "shared.key", Owners: []string{"shared-owner"}},
-			{Key: "other-org.key", Owners: []string{}},
+			{Key: "old.key", Owners: []string{"shared-owner"}, OwnerUIDs: []string{firstID.String()}},
+			{Key: "null.key", Owners: []string{"shared-owner"}, OwnerUIDs: []string{firstID.String()}},
+			{Key: "shared.key", Owners: []string{"shared-owner"}, OwnerUIDs: []string{firstID.String()}},
+			{Key: "other-org.key", Owners: []string{}, OwnerUIDs: []string{}},
 		}))
 		otherOrgInitial, status := service.GetLabelSyncProvenance(ctx, otherOrgID, []string{"other-org.key", "old.key", "shared.key"})
 		Expect(status.Code).To(Equal(int32(200)))
 		Expect(otherOrgInitial.Items).To(Equal([]domain.LabelSyncProvenanceItem{
-			{Key: "other-org.key", Owners: []string{"shared-owner"}},
-			{Key: "old.key", Owners: []string{}},
-			{Key: "shared.key", Owners: []string{"shared-owner"}},
+			{Key: "other-org.key", Owners: []string{"shared-owner"}, OwnerUIDs: []string{otherOrgIDForMapping.String()}},
+			{Key: "old.key", Owners: []string{}, OwnerUIDs: []string{}},
+			{Key: "shared.key", Owners: []string{"shared-owner"}, OwnerUIDs: []string{otherOrgIDForMapping.String()}},
 		}))
 
 		deviceInitial, status := service.GetDeviceLabelSyncProvenance(ctx, orgID, "shared-device")
 		Expect(status.Code).To(Equal(int32(200)))
 		Expect(deviceInitial.Items).To(Equal([]domain.LabelSyncProvenanceItem{
-			{Key: "null.key", Owners: []string{"shared-owner"}},
-			{Key: "old.key", Owners: []string{"shared-owner"}},
-			{Key: "shared.key", Owners: []string{"shared-owner"}},
+			{Key: "null.key", Owners: []string{"shared-owner"}, OwnerUIDs: []string{firstID.String()}},
+			{Key: "old.key", Owners: []string{"shared-owner"}, OwnerUIDs: []string{firstID.String()}},
+			{Key: "shared.key", Owners: []string{"shared-owner"}, OwnerUIDs: []string{firstID.String()}},
 		}))
 
 		updated, err := mappingStore.Get(ctx, orgID, "shared-owner")
@@ -489,17 +489,17 @@ var _ = Describe("LabelSyncMapping reconciliation", func() {
 		afterUpdate, status := service.GetLabelSyncProvenance(ctx, orgID, []string{"old.key", "null.key", "new.key", "shared.key", "other-org.key"})
 		Expect(status.Code).To(Equal(int32(200)))
 		Expect(afterUpdate.Items).To(Equal([]domain.LabelSyncProvenanceItem{
-			{Key: "old.key", Owners: []string{}},
-			{Key: "null.key", Owners: []string{}},
-			{Key: "new.key", Owners: []string{"shared-owner"}},
-			{Key: "shared.key", Owners: []string{"shared-owner"}},
-			{Key: "other-org.key", Owners: []string{}},
+			{Key: "old.key", Owners: []string{}, OwnerUIDs: []string{}},
+			{Key: "null.key", Owners: []string{}, OwnerUIDs: []string{}},
+			{Key: "new.key", Owners: []string{"shared-owner"}, OwnerUIDs: []string{firstID.String()}},
+			{Key: "shared.key", Owners: []string{"shared-owner"}, OwnerUIDs: []string{firstID.String()}},
+			{Key: "other-org.key", Owners: []string{}, OwnerUIDs: []string{}},
 		}))
 		deviceAfterUpdate, status := service.GetDeviceLabelSyncProvenance(ctx, orgID, "shared-device")
 		Expect(status.Code).To(Equal(int32(200)))
 		Expect(deviceAfterUpdate.Items).To(Equal([]domain.LabelSyncProvenanceItem{
-			{Key: "new.key", Owners: []string{"shared-owner"}},
-			{Key: "shared.key", Owners: []string{"shared-owner"}},
+			{Key: "new.key", Owners: []string{"shared-owner"}, OwnerUIDs: []string{firstID.String()}},
+			{Key: "shared.key", Owners: []string{"shared-owner"}, OwnerUIDs: []string{firstID.String()}},
 		}))
 		device, err := deviceStore.Get(ctx, orgID, "shared-device")
 		Expect(err).NotTo(HaveOccurred())
@@ -517,8 +517,8 @@ var _ = Describe("LabelSyncMapping reconciliation", func() {
 		deletedProvenance, status := service.GetLabelSyncProvenance(ctx, orgID, []string{"new.key", "shared.key"})
 		Expect(status.Code).To(Equal(int32(200)))
 		Expect(deletedProvenance.Items).To(Equal([]domain.LabelSyncProvenanceItem{
-			{Key: "new.key", Owners: []string{}},
-			{Key: "shared.key", Owners: []string{}},
+			{Key: "new.key", Owners: []string{}, OwnerUIDs: []string{}},
+			{Key: "shared.key", Owners: []string{}, OwnerUIDs: []string{}},
 		}))
 		finalized, err := mappingStore.FinalizeDelete(ctx, orgID, "shared-owner")
 		Expect(err).NotTo(HaveOccurred())
@@ -538,22 +538,22 @@ var _ = Describe("LabelSyncMapping reconciliation", func() {
 		recreatedDeviceProvenance, status := service.GetDeviceLabelSyncProvenance(ctx, orgID, "shared-device")
 		Expect(status.Code).To(Equal(int32(200)))
 		Expect(recreatedDeviceProvenance.Items).To(Equal([]domain.LabelSyncProvenanceItem{
-			{Key: "recreated.key", Owners: []string{"shared-owner"}},
+			{Key: "recreated.key", Owners: []string{"shared-owner"}, OwnerUIDs: []string{recreatedID.String()}},
 		}))
 		afterRecreate, status := service.GetLabelSyncProvenance(ctx, orgID, []string{"new.key", "shared.key", "recreated.key", "other-org.key"})
 		Expect(status.Code).To(Equal(int32(200)))
 		Expect(afterRecreate.Items).To(Equal([]domain.LabelSyncProvenanceItem{
-			{Key: "new.key", Owners: []string{}},
-			{Key: "shared.key", Owners: []string{}},
-			{Key: "recreated.key", Owners: []string{"shared-owner"}},
-			{Key: "other-org.key", Owners: []string{}},
+			{Key: "new.key", Owners: []string{}, OwnerUIDs: []string{}},
+			{Key: "shared.key", Owners: []string{}, OwnerUIDs: []string{}},
+			{Key: "recreated.key", Owners: []string{"shared-owner"}, OwnerUIDs: []string{recreatedID.String()}},
+			{Key: "other-org.key", Owners: []string{}, OwnerUIDs: []string{}},
 		}))
 
 		otherOrgAfterRecreate, status := service.GetLabelSyncProvenance(ctx, otherOrgID, []string{"other-org.key", "recreated.key"})
 		Expect(status.Code).To(Equal(int32(200)))
 		Expect(otherOrgAfterRecreate.Items).To(Equal([]domain.LabelSyncProvenanceItem{
-			{Key: "other-org.key", Owners: []string{"shared-owner"}},
-			{Key: "recreated.key", Owners: []string{}},
+			{Key: "other-org.key", Owners: []string{"shared-owner"}, OwnerUIDs: []string{otherOrgIDForMapping.String()}},
+			{Key: "recreated.key", Owners: []string{}, OwnerUIDs: []string{}},
 		}))
 	})
 	It("When a mapping scan token changes it should fence only that mapping completion", func() {

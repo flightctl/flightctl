@@ -2086,6 +2086,9 @@ components:
         resolvedExport:
           type: string
           description: Name of the ImageExport resource that will be (or was) used for this format. Absent for the container artifact and for formats not yet ready.
+        resolvedExportUid:
+          type: string
+          description: Unique identifier of the ImageExport resource in resolvedExport. Absent if resolvedExport is absent or was recorded by a version that did not store the identifier.
       required:
         - format
         - ready

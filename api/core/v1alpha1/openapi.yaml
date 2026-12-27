@@ -2082,6 +2082,9 @@ components:
             resourceName:
               type: string
               description: 'The name of the device or fleet.'
+            resourceUid:
+              type: string
+              description: 'The unique identifier of the device or fleet.'
         catalog:
           type: string
           description: 'The catalog of the catalogItem.'
@@ -2698,6 +2701,9 @@ components:
         fleetName:
           type: string
           description: Fleet metadata.name, empty for the fleetless aggregate.
+        fleetUid:
+          type: string
+          description: Fleet metadata.uid, absent for the fleetless aggregate and for devices whose fleet no longer exists.
         fleetless:
           type: boolean
           description: True when this row represents devices not owned by a fleet.

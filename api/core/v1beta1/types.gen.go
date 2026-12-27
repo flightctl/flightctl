@@ -3651,6 +3651,9 @@ type LabelSyncProvenanceItem struct {
 	// Key Exact label key.
 	Key string `json:"key"`
 
+	// OwnerUids Unique identifiers of current owning LabelSyncMapping resources, in the order of owners.
+	OwnerUids *[]string `json:"ownerUids,omitempty"`
+
 	// Owners Names of current owning LabelSyncMapping resources. An empty array means the key has no current mapping owner.
 	Owners []string `json:"owners"`
 }

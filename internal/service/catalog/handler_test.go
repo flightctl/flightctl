@@ -1803,7 +1803,7 @@ func TestPatchCatalogItemInUse(t *testing.T) {
 
 func makeFleetWithOsRef(name, catalog, item, version string, channel *string) domain.Fleet {
 	return domain.Fleet{
-		Metadata: domain.ObjectMeta{Name: lo.ToPtr(name)},
+		Metadata: domain.ObjectMeta{Name: lo.ToPtr(name), Uid: lo.ToPtr(name + "-uid")},
 		Spec: domain.FleetSpec{
 			Template: struct {
 				Metadata *domain.ObjectMeta `json:"metadata,omitempty"`
@@ -1847,7 +1847,7 @@ func makeContainerAppSpec(t *testing.T, catalog, item, version string, channel *
 
 func makeDeviceWithOsRef(name, catalog, item, version string, channel *string) domain.Device {
 	return domain.Device{
-		Metadata: domain.ObjectMeta{Name: lo.ToPtr(name)},
+		Metadata: domain.ObjectMeta{Name: lo.ToPtr(name), Uid: lo.ToPtr(name + "-uid")},
 		Spec: &domain.DeviceSpec{
 			Os: &domain.DeviceOsSpec{
 				CatalogItemRef: &domain.CatalogItemRefSpec{
@@ -1939,7 +1939,7 @@ func TestGetCatalogItemDeployments(t *testing.T) {
 			itemName:    "my-item",
 			appDevices: []domain.Device{
 				{
-					Metadata: domain.ObjectMeta{Name: lo.ToPtr("dev1")},
+					Metadata: domain.ObjectMeta{Name: lo.ToPtr("dev1"), Uid: lo.ToPtr("dev1-uid")},
 				},
 			},
 			expectStatusCode:  http.StatusOK,
@@ -1957,7 +1957,7 @@ func TestGetCatalogItemDeployments(t *testing.T) {
 			},
 			appDevices: []domain.Device{
 				{
-					Metadata: domain.ObjectMeta{Name: lo.ToPtr("dev2")},
+					Metadata: domain.ObjectMeta{Name: lo.ToPtr("dev2"), Uid: lo.ToPtr("dev2-uid")},
 				},
 			},
 			expectStatusCode:  http.StatusOK,
@@ -1973,7 +1973,7 @@ func TestGetCatalogItemDeployments(t *testing.T) {
 			itemName:    "my-item",
 			volDevices: []domain.Device{
 				{
-					Metadata: domain.ObjectMeta{Name: lo.ToPtr("dev1")},
+					Metadata: domain.ObjectMeta{Name: lo.ToPtr("dev1"), Uid: lo.ToPtr("dev1-uid")},
 				},
 			},
 			expectStatusCode:  http.StatusOK,
@@ -1991,12 +1991,12 @@ func TestGetCatalogItemDeployments(t *testing.T) {
 			},
 			appDevices: []domain.Device{
 				{
-					Metadata: domain.ObjectMeta{Name: lo.ToPtr("dev2")},
+					Metadata: domain.ObjectMeta{Name: lo.ToPtr("dev2"), Uid: lo.ToPtr("dev2-uid")},
 				},
 			},
 			volDevices: []domain.Device{
 				{
-					Metadata: domain.ObjectMeta{Name: lo.ToPtr("dev3")},
+					Metadata: domain.ObjectMeta{Name: lo.ToPtr("dev3"), Uid: lo.ToPtr("dev3-uid")},
 				},
 			},
 			expectStatusCode:  http.StatusOK,
@@ -2123,6 +2123,7 @@ func TestGetCatalogItemDeployments(t *testing.T) {
 				require.NotNil(t, dep.DeployedTo)
 				require.NotNil(t, dep.DeployedTo.ResourceKind)
 				require.NotNil(t, dep.DeployedTo.ResourceName)
+				require.Equal(t, lo.ToPtr(*dep.DeployedTo.ResourceName+"-uid"), dep.DeployedTo.ResourceUid)
 			}
 
 			if tt.expectAppNames != nil {

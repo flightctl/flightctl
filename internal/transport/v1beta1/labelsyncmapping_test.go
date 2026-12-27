@@ -23,7 +23,7 @@ func TestGetDeviceLabelSyncProvenance(t *testing.T) {
 	ctx := util.WithOrganizationID(context.Background(), orgID)
 	service := labelsyncmappingservice.NewMockService(gomock.NewController(t))
 	service.EXPECT().GetDeviceLabelSyncProvenance(gomock.Any(), orgID, "edge-01").Return(&domain.LabelSyncProvenanceList{
-		Items: []domain.LabelSyncProvenanceItem{{Key: "hardware.architecture", Owners: []string{"device-facts"}}},
+		Items: []domain.LabelSyncProvenanceItem{{Key: "hardware.architecture", Owners: []string{"device-facts"}, OwnerUIDs: []string{"facts-uid"}}},
 	}, domain.StatusOK())
 	handler := &TransportHandler{labelsyncmapping: service, converter: convertv1beta1.NewConverter()}
 	response := httptest.NewRecorder()
@@ -34,7 +34,7 @@ func TestGetDeviceLabelSyncProvenance(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.Code)
 	var body apiv1beta1.LabelSyncProvenanceList
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&body))
-	assert.Equal(t, []apiv1beta1.LabelSyncProvenanceItem{{Key: "hardware.architecture", Owners: []string{"device-facts"}}}, body.Items)
+	assert.Equal(t, []apiv1beta1.LabelSyncProvenanceItem{{Key: "hardware.architecture", Owners: []string{"device-facts"}, OwnerUids: &[]string{"facts-uid"}}}, body.Items)
 }
 
 func TestGetLabelSyncProvenance(t *testing.T) {
@@ -44,7 +44,7 @@ func TestGetLabelSyncProvenance(t *testing.T) {
 	service := labelsyncmappingservice.NewMockService(gomock.NewController(t))
 	service.EXPECT().GetLabelSyncProvenance(gomock.Any(), orgID, keys).Return(&domain.LabelSyncProvenanceList{
 		Items: []domain.LabelSyncProvenanceItem{
-			{Key: "hardware.architecture", Owners: []string{"device-facts", "hardware-map"}},
+			{Key: "hardware.architecture", Owners: []string{"device-facts", "hardware-map"}, OwnerUIDs: []string{"facts-uid", "map-uid"}},
 			{Key: "operator.label", Owners: []string{}},
 		},
 	}, domain.StatusOK())
@@ -58,8 +58,8 @@ func TestGetLabelSyncProvenance(t *testing.T) {
 	var body apiv1beta1.LabelSyncProvenanceList
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&body))
 	assert.Equal(t, []apiv1beta1.LabelSyncProvenanceItem{
-		{Key: "hardware.architecture", Owners: []string{"device-facts", "hardware-map"}},
-		{Key: "operator.label", Owners: []string{}},
+		{Key: "hardware.architecture", Owners: []string{"device-facts", "hardware-map"}, OwnerUids: &[]string{"facts-uid", "map-uid"}},
+		{Key: "operator.label", Owners: []string{}, OwnerUids: &[]string{}},
 	}, body.Items)
 }
 

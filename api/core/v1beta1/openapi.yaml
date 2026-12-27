@@ -12804,6 +12804,11 @@ components:
           description: Names of current owning LabelSyncMapping resources. An empty array means the key has no current mapping owner.
           items:
             type: string
+        ownerUids:
+          type: array
+          description: Unique identifiers of current owning LabelSyncMapping resources, in the order of owners.
+          items:
+            type: string
       required:
         - key
         - owners

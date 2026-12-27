@@ -238,7 +238,7 @@ func (c *Consumer) transitionToPublishing(ctx context.Context, orgID uuid.UUID, 
 // executeAmendmentPublish patches an existing CatalogItemVersion with new artifact refs.
 func (c *Consumer) executeAmendmentPublish(ctx context.Context, orgID uuid.UUID, promotion *domain.ImagePromotion, imageBuild *domain.ImageBuild, newFormats []domain.ExportFormatType) error {
 	newReferences := make(map[coredomain.CatalogItemArtifactType]string)
-	resolvedExports := make(map[string]string)
+	resolvedExports := make(map[string]*domain.ImageExport)
 
 	for _, format := range newFormats {
 		export, err := c.resolveLatestCompletedExport(ctx, orgID, promotion.Spec.Source.ImageBuildRef, format)
@@ -257,9 +257,7 @@ func (c *Consumer) executeAmendmentPublish(ctx context.Context, orgID uuid.UUID,
 			return c.transitionToAmendmentFailed(ctx, orgID, promotion, fmt.Sprintf("ImageExport for format %s has no manifest digest", format))
 		}
 		newReferences[artifactType] = ref
-		if export.Metadata.Name != nil {
-			resolvedExports[string(format)] = *export.Metadata.Name
-		}
+		resolvedExports[string(format)] = export
 	}
 
 	var baseURI string
@@ -465,10 +463,10 @@ func (c *Consumer) appendVersionToCatalogItem(ctx context.Context, orgID uuid.UU
 	return nil
 }
 
-// resolveArtifactReferences builds the references map and resolvedExport names per format.
-func (c *Consumer) resolveArtifactReferences(ctx context.Context, orgID uuid.UUID, promotion *domain.ImagePromotion, imageBuild *domain.ImageBuild) (map[coredomain.CatalogItemArtifactType]string, map[string]string, error) {
+// resolveArtifactReferences builds the references map and the resolved exports per format.
+func (c *Consumer) resolveArtifactReferences(ctx context.Context, orgID uuid.UUID, promotion *domain.ImagePromotion, imageBuild *domain.ImageBuild) (map[coredomain.CatalogItemArtifactType]string, map[string]*domain.ImageExport, error) {
 	references := make(map[coredomain.CatalogItemArtifactType]string)
-	resolvedExports := make(map[string]string)
+	resolvedExports := make(map[string]*domain.ImageExport)
 
 	containerRef := ""
 	if imageBuild != nil {
@@ -500,7 +498,7 @@ func (c *Consumer) resolveArtifactReferences(ctx context.Context, orgID uuid.UUI
 				return nil, nil, fmt.Errorf("ImageExport %s for format %s has no manifest digest", *export.Metadata.Name, format)
 			}
 			references[artifactType] = ref
-			resolvedExports[string(format)] = *export.Metadata.Name
+			resolvedExports[string(format)] = export
 		}
 	}
 
@@ -554,7 +552,7 @@ func (c *Consumer) computeArtifactsStatus(ctx context.Context, orgID uuid.UUID, 
 		ready := export != nil
 		entry := domain.ArtifactPromotionStatus{Format: string(format), Ready: ready}
 		if ready {
-			entry.ResolvedExport = export.Metadata.Name
+			setResolvedExport(&entry, export)
 		} else {
 			allUnpublishedReady = false
 		}
@@ -570,9 +568,14 @@ func (c *Consumer) resolveLatestCompletedExport(ctx context.Context, orgID uuid.
 	return c.imageBuilderService.ImageExport().ListCompletedForBuild(ctx, orgID, imageBuildRef, format)
 }
 
+func setResolvedExport(entry *domain.ArtifactPromotionStatus, export *domain.ImageExport) {
+	entry.ResolvedExport = export.Metadata.Name
+	entry.ResolvedExportUid = export.Metadata.Uid
+}
+
 // ---- state transition helpers ----
 
-func (c *Consumer) transitionToCompleted(ctx context.Context, orgID uuid.UUID, promotion *domain.ImagePromotion, resolvedExports map[string]string) error {
+func (c *Consumer) transitionToCompleted(ctx context.Context, orgID uuid.UUID, promotion *domain.ImagePromotion, resolvedExports map[string]*domain.ImageExport) error {
 	now := time.Now().UTC()
 	if promotion.Status == nil {
 		promotion.Status = &domain.ImagePromotionStatus{}
@@ -594,8 +597,8 @@ func (c *Consumer) transitionToCompleted(ctx context.Context, orgID uuid.UUID, p
 			entry := &(*promotion.Status.ArtifactStatuses)[i]
 			entry.Ready = true
 			entry.Published = true
-			if exportName, ok := resolvedExports[entry.Format]; ok {
-				entry.ResolvedExport = lo.ToPtr(exportName)
+			if export, ok := resolvedExports[entry.Format]; ok {
+				setResolvedExport(entry, export)
 			}
 		}
 	}
@@ -631,7 +634,7 @@ func (c *Consumer) transitionToFailed(ctx context.Context, orgID uuid.UUID, prom
 	return nil
 }
 
-func (c *Consumer) transitionToAmendmentCompleted(ctx context.Context, orgID uuid.UUID, promotion *domain.ImagePromotion, resolvedExports map[string]string) error {
+func (c *Consumer) transitionToAmendmentCompleted(ctx context.Context, orgID uuid.UUID, promotion *domain.ImagePromotion, resolvedExports map[string]*domain.ImageExport) error {
 	now := time.Now().UTC()
 	if promotion.Status == nil {
 		promotion.Status = &domain.ImagePromotionStatus{}
@@ -651,10 +654,10 @@ func (c *Consumer) transitionToAmendmentCompleted(ctx context.Context, orgID uui
 	if promotion.Status.ArtifactStatuses != nil {
 		for i := range *promotion.Status.ArtifactStatuses {
 			entry := &(*promotion.Status.ArtifactStatuses)[i]
-			if exportName, ok := resolvedExports[entry.Format]; ok {
+			if export, ok := resolvedExports[entry.Format]; ok {
 				entry.Ready = true
 				entry.Published = true
-				entry.ResolvedExport = lo.ToPtr(exportName)
+				setResolvedExport(entry, export)
 			}
 		}
 	}

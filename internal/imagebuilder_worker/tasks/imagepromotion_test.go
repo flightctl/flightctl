@@ -718,6 +718,7 @@ func TestEvaluator_ExportsReady(t *testing.T) {
 	_, _ = svc.builds.Create(ctx, orgID, build)
 
 	export := makeCompletedExport("exp-qcow2", "build-2", domain.ExportFormatTypeQCOW2, "sha256:qcow2digest")
+	export.Metadata.Uid = lo.ToPtr(uuid.NewString())
 	_, _ = svc.exports.Create(ctx, orgID, export)
 
 	target := api.ImagePromotionTarget{}
@@ -743,6 +744,13 @@ func TestEvaluator_ExportsReady(t *testing.T) {
 	require.NoError(consumer.evaluateAndTransition(ctx, orgID, promotion, build))
 
 	requirePromotionReasonWorker(t, svc.promotions, "promo-ready", domain.ImagePromotionConditionReasonCompleted)
+	completed, err := svc.promotions.Get(ctx, orgID, "promo-ready")
+	require.NoError(err)
+	artifacts := lo.FromPtr(completed.Status.ArtifactStatuses)
+	require.Len(artifacts, 2)
+	require.Nil(artifacts[0].ResolvedExportUid, "the container artifact has no export")
+	require.Equal(export.Metadata.Name, artifacts[1].ResolvedExport)
+	require.Equal(export.Metadata.Uid, artifacts[1].ResolvedExportUid)
 
 	item := catalogWriter.GetItem("my-catalog", "my-app")
 	require.NotNil(item, "CatalogItem should be created")
