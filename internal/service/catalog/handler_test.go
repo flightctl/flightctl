@@ -174,7 +174,7 @@ func (f *fakeDeviceStore) Summary(context.Context, uuid.UUID, store.ListParams) 
 func (f *fakeDeviceStore) ListDevicesByServiceCondition(context.Context, uuid.UUID, string, string, store.ListParams) (*domain.DeviceList, error) {
 	panic("not implemented")
 }
-func (f *fakeDeviceStore) FlagDevicesForRevokedEnrollmentCredential(context.Context, uuid.UUID, string, int) (int64, error) {
+func (f *fakeDeviceStore) FlagDevicesForRevokedEnrollmentCredential(context.Context, uuid.UUID, uuid.UUID, int) (int64, error) {
 	panic("not implemented")
 }
 func (f *fakeDeviceStore) SetIntegrationTestCreateOrUpdateCallback(store.IntegrationTestCallback) {

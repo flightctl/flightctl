@@ -203,7 +203,7 @@ func TestAuthenticateEnrollment(t *testing.T) {
 			wantMessageContains: "revoked",
 		},
 		{
-			name:                "When a legacy approved credential is resolved it should carry the resolved CSR name",
+			name:                "When a legacy approved credential is resolved it should carry the name and the UID of the CSR",
 			legacyCertificate:   true,
 			hasItem:             true,
 			itemCondition:       domain.ConditionTypeCertificateSigningRequestApproved,
@@ -222,7 +222,7 @@ func TestAuthenticateEnrollment(t *testing.T) {
 			caClient, _, err := crypto.EnsureCA(cacfg.NewDefault(tempDir))
 			require.NoError(t, err)
 
-			csrName := "enrollment-credential"
+			csrName, csrUID := "enrollment-credential", uuid.NewString()
 			peerCertificate := namedEnrollmentCertificate(t, ctx, caClient, tempDir, csrName)
 			if test.legacyCertificate {
 				peerCertificate = legacyEnrollmentCertificate(t, ctx, caClient)
@@ -233,6 +233,7 @@ func TestAuthenticateEnrollment(t *testing.T) {
 			csrs := &fakeCSRService{}
 			if test.hasItem {
 				item := enrollmentCSR(csrName, test.itemCondition, &certificatePEM)
+				item.Metadata.Uid = &csrUID
 				if test.itemRevoked {
 					item.Status.Revocation = testRevocation()
 				}
@@ -260,11 +261,13 @@ func TestAuthenticateEnrollment(t *testing.T) {
 			handler := middleware.AuthenticateEnrollment(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				identity, ok := r.Context().Value(consts.IdentityCtxKey).(*EnrollmentIdentity)
 				require.True(t, ok)
+				name, uid := identity.GetEnrollmentCSR()
 				if test.wantCSRName == "" {
-					require.Nil(t, identity.GetEnrollmentCSRName())
+					require.Nil(t, name)
+					require.Nil(t, uid)
 				} else {
-					require.NotNil(t, identity.GetEnrollmentCSRName())
-					require.Equal(t, test.wantCSRName, *identity.GetEnrollmentCSRName())
+					require.Equal(t, &test.wantCSRName, name)
+					require.Equal(t, &csrUID, uid)
 				}
 				w.WriteHeader(http.StatusOK)
 			}))

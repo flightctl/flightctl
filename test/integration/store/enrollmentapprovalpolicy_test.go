@@ -163,6 +163,14 @@ var _ = Describe("EnrollmentApprovalPolicyStore", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(listed.Items).To(HaveLen(1), "unexpected policies: %v", listed.Items)
 		Expect(lo.FromPtr(listed.Items[0].Metadata.Name)).To(Equal("west"))
+
+		var other model.CertificateSigningRequest
+		Expect(db.WithContext(ctx).Where("org_id = ? AND name = ?", orgID, "other-credential").Take(&other).Error).To(Succeed())
+		listed, err = policies.List(ctx, orgID, store.ListParams{FieldSelector: selector.NewFieldSelectorOrDie("status.certificateUid=" + other.UID.String())})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(listed.Items).To(HaveLen(1), "unexpected policies: %v", listed.Items)
+		Expect(listed.Items[0].Metadata.Name).To(HaveValue(Equal("east")))
+		Expect(listed.Items[0].Status.CertificateUid).To(HaveValue(Equal(other.UID.String())))
 	})
 
 	It("When tenants share a credential name it should enforce the qualified reference and immutable binding", func() {

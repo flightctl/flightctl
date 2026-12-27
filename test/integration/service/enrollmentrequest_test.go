@@ -11,6 +11,7 @@ import (
 	"github.com/flightctl/flightctl/internal/identity"
 	"github.com/flightctl/flightctl/internal/store/model"
 	"github.com/flightctl/flightctl/internal/util"
+	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	. "github.com/onsi/gomega/gstruct"
@@ -18,13 +19,13 @@ import (
 	"github.com/samber/lo"
 )
 
-type enrollmentIdentityWithCSRName struct {
+type enrollmentIdentityWithCSR struct {
 	*authcommon.BaseIdentity
-	csrName *string
+	csrName, csrUID *string
 }
 
-func (i *enrollmentIdentityWithCSRName) GetEnrollmentCSRName() *string {
-	return i.csrName
+func (i *enrollmentIdentityWithCSR) GetEnrollmentCSR() (name, uid *string) {
+	return i.csrName, i.csrUID
 }
 
 func useEnrollmentCredential(suite *ServiceTestSuite) {
@@ -32,9 +33,10 @@ func useEnrollmentCredential(suite *ServiceTestSuite) {
 	ExpectWithOffset(1, status.Code).To(BeEquivalentTo(http.StatusCreated))
 	ExpectWithOffset(1, credential.Status.Certificate).NotTo(BeNil())
 	suite.Ctx = util.WithOrganizationID(suite.Ctx, suite.OrgID)
-	suite.Ctx = context.WithValue(suite.Ctx, consts.IdentityCtxKey, &enrollmentIdentityWithCSRName{
+	suite.Ctx = context.WithValue(suite.Ctx, consts.IdentityCtxKey, &enrollmentIdentityWithCSR{
 		BaseIdentity: authcommon.NewBaseIdentity("enrollment-agent", "enrollment-agent", nil),
 		csrName:      credential.Metadata.Name,
+		csrUID:       credential.Metadata.Uid,
 	})
 }
 
@@ -686,22 +688,26 @@ var _ = Describe("EnrollmentRequest Integration Tests", func() {
 			suite.Ctx = util.WithOrganizationID(suite.Ctx, suite.OrgID)
 		})
 
-		It("When enrollment authentication supplies a CSR name it should persist and protect it", func() {
-			credentialName := "enrollment-credential"
-			enrollmentIdentity := &enrollmentIdentityWithCSRName{
+		It("When enrollment authentication supplies a CSR it should persist and protect its name and UID", func() {
+			credentialName, credentialUID := "enrollment-credential", uuid.NewString()
+			enrollmentIdentity := &enrollmentIdentityWithCSR{
 				BaseIdentity: authcommon.NewBaseIdentity("enrollment-agent", "enrollment-agent", nil),
 				csrName:      &credentialName,
+				csrUID:       &credentialUID,
 			}
 			ctx := context.WithValue(suite.Ctx, consts.IdentityCtxKey, enrollmentIdentity)
 
 			created, status := suite.EnrollmentRequest.CreateEnrollmentRequest(ctx, suite.OrgID, CreateTestER())
 			Expect(status.Code).To(BeEquivalentTo(http.StatusCreated))
 			Expect(created.Status.EnrollmentCertificateName).To(Equal(&credentialName))
+			Expect(created.Status.EnrollmentCertificateUid).To(Equal(&credentialUID))
 
 			created.Status.EnrollmentCertificateName = lo.ToPtr("forged-origin")
+			created.Status.EnrollmentCertificateUid = lo.ToPtr(uuid.NewString())
 			updated, status := suite.EnrollmentRequest.ReplaceEnrollmentRequestStatus(suite.Ctx, suite.OrgID, *created.Metadata.Name, *created)
 			Expect(status.Code).To(BeEquivalentTo(http.StatusOK))
 			Expect(updated.Status.EnrollmentCertificateName).To(Equal(&credentialName))
+			Expect(updated.Status.EnrollmentCertificateUid).To(Equal(&credentialUID))
 		})
 	})
 })

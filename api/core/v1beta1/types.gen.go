@@ -2256,6 +2256,9 @@ type EnrollmentApprovalPolicySpec struct {
 
 // EnrollmentApprovalPolicyStatus Server-owned enrollment policy accounting.
 type EnrollmentApprovalPolicyStatus struct {
+	// CertificateUid The unique identifier of the certificate signing request that spec.certificateName selects.
+	CertificateUid *string `json:"certificateUid,omitempty"`
+
 	// EnrollmentCount Server-owned lifetime count of committed automatic approvals, initialized to zero.
 	EnrollmentCount int64 `json:"enrollmentCount"`
 }
@@ -2540,6 +2543,9 @@ type EnrollmentRequestStatus struct {
 
 	// EnrollmentCertificateName Optional tenant-local enrollment credential CSR reference. Consumers must resolve authoritative state before use; absence does not prevent enrollment.
 	EnrollmentCertificateName *string `json:"enrollmentCertificateName,omitempty"`
+
+	// EnrollmentCertificateUid The unique identifier of the certificate signing request of the enrollment credential.
+	EnrollmentCertificateUid *string `json:"enrollmentCertificateUid,omitempty"`
 
 	// EnrollmentPolicyName The enrollment approval policy that approved this request.
 	EnrollmentPolicyName *string `json:"enrollmentPolicyName,omitempty"`

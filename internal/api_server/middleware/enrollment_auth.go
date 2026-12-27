@@ -146,7 +146,7 @@ func (m *EnrollmentAuthMiddleware) AuthenticateEnrollment(next http.Handler) htt
 			orgID = org.DefaultID
 		}
 
-		credentialName, allowed, denialReason := m.CSRStatusAllowsEnrollment(ctx, orgID, peerCertificate)
+		credential, allowed, denialReason := m.CSRStatusAllowsEnrollment(ctx, orgID, peerCertificate)
 		if !allowed {
 			transport.WriteJSONError(w, r, denialReason, http.StatusUnauthorized)
 			return
@@ -176,10 +176,10 @@ func (m *EnrollmentAuthMiddleware) AuthenticateEnrollment(next http.Handler) htt
 
 		// Create enrollment identity with basic certificate information
 		identity := &EnrollmentIdentity{
-			orgID:             orgID.String(),
-			commonName:        peerCertificate.Subject.CommonName,
-			expirationDate:    peerCertificate.NotAfter,
-			enrollmentCSRName: credentialName,
+			orgID:          orgID.String(),
+			commonName:     peerCertificate.Subject.CommonName,
+			expirationDate: peerCertificate.NotAfter,
+			enrollmentCSR:  credential,
 		}
 
 		// Cache the identity if we have a valid cache key
@@ -204,17 +204,23 @@ const (
 	enrollmentDeniedRevoked     = "Enrollment certificate is revoked"
 )
 
-func (m *EnrollmentAuthMiddleware) CSRStatusAllowsEnrollment(ctx context.Context, orgId uuid.UUID, peerCertificate *x509.Certificate) (*string, bool, string) {
+// EnrollmentCSR identifies the certificate signing request of an enrollment certificate.
+type EnrollmentCSR struct {
+	Name *string
+	UID  *string
+}
+
+func (m *EnrollmentAuthMiddleware) CSRStatusAllowsEnrollment(ctx context.Context, orgId uuid.UUID, peerCertificate *x509.Certificate) (EnrollmentCSR, bool, string) {
 	certificateDigest := crypto.CertificateDigest(peerCertificate.Raw)
 	entry, found, err := m.statusCache.Get(ctx, orgId, certificateDigest)
 	if err != nil {
 		m.log.WithError(err).Warnf("Failed to get cached CSR status for certificate digest %q", certificateDigest)
 	} else if found {
 		if entry.Status == nil {
-			return nil, false, enrollmentDeniedNotApproved
+			return EnrollmentCSR{}, false, enrollmentDeniedNotApproved
 		}
 		if !enrollmentCSRStatusAllows(*entry.Status) {
-			return entry.Name, false, enrollmentCSRStatusDenialReason(*entry.Status)
+			return EnrollmentCSR{Name: entry.Name, UID: entry.UID}, false, enrollmentCSRStatusDenialReason(*entry.Status)
 		}
 	}
 
@@ -223,28 +229,29 @@ func (m *EnrollmentAuthMiddleware) CSRStatusAllowsEnrollment(ctx context.Context
 		if cacheErr := m.statusCache.SetMissing(ctx, orgId, certificateDigest); cacheErr != nil {
 			m.log.WithError(cacheErr).Warnf("Failed to cache missing CSR status for certificate digest %q", certificateDigest)
 		}
-		return nil, false, enrollmentDeniedNotApproved
+		return EnrollmentCSR{}, false, enrollmentDeniedNotApproved
 	}
 	if err != nil {
 		m.log.WithError(err).Warn("Failed to resolve enrollment certificate to CSR")
-		return nil, false, enrollmentDeniedNotApproved
+		return EnrollmentCSR{}, false, enrollmentDeniedNotApproved
 	}
 	if csr.Status == nil {
 		if cacheErr := m.statusCache.SetMissing(ctx, orgId, certificateDigest); cacheErr != nil {
 			m.log.WithError(cacheErr).Warnf("Failed to cache missing CSR status for certificate digest %q", certificateDigest)
 		}
-		return nil, false, enrollmentDeniedNotApproved
+		return EnrollmentCSR{}, false, enrollmentDeniedNotApproved
 	}
+	resolved := EnrollmentCSR{Name: csr.Metadata.Name, UID: csr.Metadata.Uid}
 	allowed := enrollmentCSRStatusAllows(*csr.Status)
 	if !allowed {
-		if cacheErr := m.statusCache.Set(ctx, orgId, certificateDigest, enrollmentCSRStatusCacheEntry{Name: csr.Metadata.Name, Status: csr.Status}); cacheErr != nil {
+		if cacheErr := m.statusCache.Set(ctx, orgId, certificateDigest, enrollmentCSRStatusCacheEntry{Name: csr.Metadata.Name, UID: csr.Metadata.Uid, Status: csr.Status}); cacheErr != nil {
 			m.log.WithError(cacheErr).Warnf("Failed to cache CSR status for certificate digest %q", certificateDigest)
 		}
 	}
 	if !allowed {
-		return csr.Metadata.Name, false, enrollmentCSRStatusDenialReason(*csr.Status)
+		return resolved, false, enrollmentCSRStatusDenialReason(*csr.Status)
 	}
-	return csr.Metadata.Name, true, ""
+	return resolved, true, ""
 }
 
 func enrollmentCSRStatusAllows(status domain.CertificateSigningRequestStatus) bool {
@@ -287,10 +294,10 @@ type CertificateInfo struct {
 // - No traditional roles (enrollment requests are authenticated by certificate)
 // - Certificate-based issuer (not OIDC/AAP/K8s)
 type EnrollmentIdentity struct {
-	orgID             string
-	commonName        string
-	expirationDate    time.Time
-	enrollmentCSRName *string
+	orgID          string
+	commonName     string
+	expirationDate time.Time
+	enrollmentCSR  EnrollmentCSR
 }
 
 // GetUsername returns the certificate common name as the username
@@ -341,9 +348,9 @@ func (e *EnrollmentIdentity) GetCommonName() string {
 	return e.commonName
 }
 
-// GetEnrollmentCSRName returns the CSR resolved for the presented enrollment leaf.
-func (e *EnrollmentIdentity) GetEnrollmentCSRName() *string {
-	return e.enrollmentCSRName
+// GetEnrollmentCSR returns the name and the UID of the CSR resolved for the presented enrollment leaf.
+func (e *EnrollmentIdentity) GetEnrollmentCSR() (name, uid *string) {
+	return e.enrollmentCSR.Name, e.enrollmentCSR.UID
 }
 
 // IsAgent returns false to identify this as an enrollment identity (not an agent)

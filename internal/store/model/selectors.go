@@ -29,6 +29,7 @@ var (
 	}
 	deviceDerivedSelectors = selectorToTypeMap{
 		selector.NewSelectorName("enrollmentCertificateName"): selector.String,
+		selector.NewSelectorName("enrollmentCertificateUid"):  selector.UUID,
 		selector.NewSelectorName("status.updateStage"):        selector.String,
 	}
 	deviceStatusSelectors = selectorToTypeMap{
@@ -89,6 +90,12 @@ func (m *Device) ResolveSelector(name selector.SelectorName) (*selector.Selector
 		return &selector.SelectorField{
 			Type:      selector.String,
 			FieldName: "(SELECT er.status->>'enrollmentCertificateName' FROM enrollment_requests er WHERE er.org_id = devices.org_id AND er.name = devices.name AND er.deleted_at IS NULL)",
+		}, nil
+	}
+	if name.String() == "enrollmentCertificateUid" {
+		return &selector.SelectorField{
+			Type:      selector.UUID,
+			FieldName: "(SELECT er.enrollment_certificate_uid FROM enrollment_requests er WHERE er.org_id = devices.org_id AND er.name = devices.name AND er.deleted_at IS NULL)",
 		}, nil
 	}
 	if field, exists := deviceEnrollmentCredentialSelectors[name]; exists {

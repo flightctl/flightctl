@@ -193,6 +193,7 @@ func approveAndSignEnrollmentRequest(ctx context.Context, ca *crypto.CAClient, e
 	}
 
 	enrollmentCertificateName := enrollmentRequest.Status.EnrollmentCertificateName
+	enrollmentCertificateUID := enrollmentRequest.Status.EnrollmentCertificateUid
 	rejection := enrollmentRequest.Status.Rejection
 	policyName := enrollmentRequest.Status.EnrollmentPolicyName
 	policyUID := enrollmentRequest.Status.EnrollmentPolicyUid
@@ -203,6 +204,7 @@ func approveAndSignEnrollmentRequest(ctx context.Context, ca *crypto.CAClient, e
 		Approval:                        approval,
 		Rejection:                       rejection,
 		EnrollmentCertificateName:       enrollmentCertificateName,
+		EnrollmentCertificateUid:        enrollmentCertificateUID,
 		EnrollmentPolicyName:            policyName,
 		EnrollmentPolicyUid:             policyUID,
 		EnrollmentPolicyResourceVersion: policyResourceVersion,
@@ -402,7 +404,7 @@ func (h *ServiceHandler) createDeviceFromEnrollmentRequest(ctx context.Context, 
 
 func (h *ServiceHandler) CreateEnrollmentRequest(ctx context.Context, orgId uuid.UUID, er domain.EnrollmentRequest) (*domain.EnrollmentRequest, domain.Status) {
 	addStatusIfNeeded(&er)
-	er.Status.EnrollmentCertificateName = enrollmentCSRNameFromContext(ctx)
+	er.Status.EnrollmentCertificateName, er.Status.EnrollmentCertificateUid = enrollmentCSRFromContext(ctx)
 
 	// Check if knownRenderedVersion is provided and not "0", add awaitingReconnect annotation
 	if er.Spec.KnownRenderedVersion != nil && *er.Spec.KnownRenderedVersion != "" && *er.Spec.KnownRenderedVersion != "0" {
@@ -472,7 +474,7 @@ func (h *Reader) GetEnrollmentRequest(ctx context.Context, orgId uuid.UUID, name
 
 func (h *ServiceHandler) ReplaceEnrollmentRequest(ctx context.Context, orgId uuid.UUID, name string, er domain.EnrollmentRequest) (*domain.EnrollmentRequest, domain.Status) {
 	addStatusIfNeeded(&er)
-	credentialName := enrollmentCSRNameFromContext(ctx)
+	credentialName, credentialUID := enrollmentCSRFromContext(ctx)
 
 	if errs := er.Validate(); len(errs) > 0 {
 		return nil, domain.StatusBadRequest(errors.Join(errs...).Error())
@@ -500,7 +502,7 @@ func (h *ServiceHandler) ReplaceEnrollmentRequest(ctx context.Context, orgId uui
 
 	result, oldER, created, err := h.store.Mutate(ctx, orgId, name, nil, func(mutation *enrollmentrequeststore.EnrollmentRequestMutation) error {
 		if mutation.EnrollmentRequest == nil {
-			er.Status.EnrollmentCertificateName = credentialName
+			er.Status.EnrollmentCertificateName, er.Status.EnrollmentCertificateUid = credentialName, credentialUID
 			mutation.EnrollmentRequest = &er
 			return nil
 		}
@@ -607,8 +609,8 @@ func (h *ServiceHandler) GetEnrollmentRequestStatus(ctx context.Context, orgId u
 	return result, common.StoreErrorToApiStatus(err, false, domain.EnrollmentRequestKind, &name)
 }
 
-func (h *ServiceHandler) DenyEnrollmentRequestsForRevokedCredential(ctx context.Context, orgId uuid.UUID, credentialName string, limit int) (int64, domain.Status) {
-	count, err := h.store.DenyEnrollmentRequestsForRevokedCredential(ctx, orgId, credentialName, limit)
+func (h *ServiceHandler) DenyEnrollmentRequestsForRevokedCredential(ctx context.Context, orgId, credentialUID uuid.UUID, credentialName string, limit int) (int64, domain.Status) {
+	count, err := h.store.DenyEnrollmentRequestsForRevokedCredential(ctx, orgId, credentialUID, credentialName, limit)
 	if err != nil {
 		return 0, common.StoreErrorToApiStatus(err, false, domain.EnrollmentRequestKind, &credentialName)
 	}

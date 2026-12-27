@@ -106,7 +106,7 @@ func (f *fakeEnrollmentRequestStore) SaveAdmission(_ context.Context, _ uuid.UUI
 	return store.CloneJSON(request)
 }
 
-func (*fakeEnrollmentRequestStore) ListEnabledPolicies(context.Context, uuid.UUID, string) ([]domain.EnrollmentApprovalPolicy, error) {
+func (*fakeEnrollmentRequestStore) ListEnabledPolicies(context.Context, uuid.UUID, uuid.UUID) ([]domain.EnrollmentApprovalPolicy, error) {
 	return nil, nil
 }
 
@@ -233,10 +233,10 @@ func (f *fakeEnrollmentRequestStore) Delete(ctx context.Context, orgId uuid.UUID
 	return true, nil
 }
 
-func (f *fakeEnrollmentRequestStore) DenyEnrollmentRequestsForRevokedCredential(ctx context.Context, orgId uuid.UUID, credentialName string, _ int) (int64, error) {
+func (f *fakeEnrollmentRequestStore) DenyEnrollmentRequestsForRevokedCredential(ctx context.Context, orgId, credentialUID uuid.UUID, credentialName string, _ int) (int64, error) {
 	var count int64
 	for name, request := range f.items {
-		if request.Status == nil || lo.FromPtr(request.Status.EnrollmentCertificateName) != credentialName {
+		if request.Status == nil || lo.FromPtr(request.Status.EnrollmentCertificateUid) != credentialUID.String() {
 			continue
 		}
 		if domain.IsStatusConditionTrue(request.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved) ||
@@ -431,17 +431,18 @@ func adminContext() context.Context {
 
 type testEnrollmentIdentity struct {
 	*authcommon.BaseIdentity
-	csrName *string
+	csrName, csrUID *string
 }
 
-func (i *testEnrollmentIdentity) GetEnrollmentCSRName() *string {
-	return i.csrName
+func (i *testEnrollmentIdentity) GetEnrollmentCSR() (name, uid *string) {
+	return i.csrName, i.csrUID
 }
 
-func enrollmentContext(csrName *string) context.Context {
+func enrollmentContext(csrName, csrUID *string) context.Context {
 	enrollmentIdentity := &testEnrollmentIdentity{
 		BaseIdentity: authcommon.NewBaseIdentity("enrollment-agent", "enrollment-agent", nil),
 		csrName:      csrName,
+		csrUID:       csrUID,
 	}
 	return context.WithValue(context.Background(), consts.IdentityCtxKey, enrollmentIdentity)
 }
@@ -516,13 +517,15 @@ func TestCreateEnrollmentRequest(t *testing.T) {
 			Kind:       "EnrollmentRequest",
 			Metadata:   domain.ObjectMeta{Name: lo.ToPtr(cn)},
 			Spec:       domain.EnrollmentRequestSpec{Csr: csrPEM(t, cn)},
-			Status:     &domain.EnrollmentRequestStatus{EnrollmentCertificateName: lo.ToPtr("forged-origin")},
+			Status:     &domain.EnrollmentRequestStatus{EnrollmentCertificateName: lo.ToPtr("forged-origin"), EnrollmentCertificateUid: lo.ToPtr("forged-uid")},
 		}
 
 		result, status := h.CreateEnrollmentRequest(context.Background(), uuid.New(), er)
 		require.Equal(t, statusCreatedCode, status.Code)
 		require.NotNil(t, result)
 		require.Contains(t, fakeStore.items, cn)
+		require.Nil(t, result.Status.EnrollmentCertificateName)
+		require.Nil(t, result.Status.EnrollmentCertificateUid)
 		require.Len(t, fakeEvents.createdWithReason(domain.EventReasonResourceCreated), 1)
 	})
 
@@ -574,10 +577,10 @@ func TestCreateEnrollmentRequest(t *testing.T) {
 		require.Equal(t, int64(5), lo.FromPtr(fakeStore.items[cn].Metadata.Generation))
 	})
 
-	t.Run("When enrollment authentication supplies a CSR name it should persist it", func(t *testing.T) {
+	t.Run("When enrollment authentication supplies a CSR it should persist its name and UID", func(t *testing.T) {
 		h, fakeStore, _, _, _ := newTestHandler(t)
 		cn := "enrollment-identity-device"
-		credentialName := "enrollment-credential"
+		credentialName, credentialUID := "enrollment-credential", uuid.NewString()
 		er := domain.EnrollmentRequest{
 			ApiVersion: "v1beta1",
 			Kind:       "EnrollmentRequest",
@@ -585,10 +588,12 @@ func TestCreateEnrollmentRequest(t *testing.T) {
 			Spec:       domain.EnrollmentRequestSpec{Csr: csrPEM(t, cn)},
 		}
 
-		result, status := h.CreateEnrollmentRequest(enrollmentContext(&credentialName), uuid.New(), er)
+		result, status := h.CreateEnrollmentRequest(enrollmentContext(&credentialName, &credentialUID), uuid.New(), er)
 		require.Equal(t, statusCreatedCode, status.Code)
 		require.Equal(t, &credentialName, result.Status.EnrollmentCertificateName)
 		require.Equal(t, &credentialName, fakeStore.items[cn].Status.EnrollmentCertificateName)
+		require.Equal(t, &credentialUID, result.Status.EnrollmentCertificateUid)
+		require.Equal(t, &credentialUID, fakeStore.items[cn].Status.EnrollmentCertificateUid)
 	})
 }
 
@@ -622,7 +627,7 @@ func TestReplaceEnrollmentRequest(t *testing.T) {
 		er := domain.EnrollmentRequest{
 			Metadata: domain.ObjectMeta{Name: lo.ToPtr(cn)},
 			Spec:     domain.EnrollmentRequestSpec{Csr: csrPEM(t, cn)},
-			Status:   &domain.EnrollmentRequestStatus{EnrollmentCertificateName: lo.ToPtr("forged-origin")},
+			Status:   &domain.EnrollmentRequestStatus{EnrollmentCertificateName: lo.ToPtr("forged-origin"), EnrollmentCertificateUid: lo.ToPtr("forged-uid")},
 		}
 		fakeStore.items[cn] = &er
 
@@ -683,20 +688,22 @@ func TestReplaceEnrollmentRequest(t *testing.T) {
 		require.Equal(t, int64(5), lo.FromPtr(fakeStore.items[cn].Metadata.Generation))
 	})
 
-	t.Run("When creating by replacement it should persist the authenticated CSR name", func(t *testing.T) {
+	t.Run("When creating by replacement it should persist the name and the UID of the authenticated CSR", func(t *testing.T) {
 		h, fakeStore, _, _, _ := newTestHandler(t)
 		orgId := uuid.New()
 		cn := "replace-enrollment-identity"
-		credentialName := "enrollment-credential"
+		credentialName, credentialUID := "enrollment-credential", uuid.NewString()
 		er := domain.EnrollmentRequest{
 			Metadata: domain.ObjectMeta{Name: lo.ToPtr(cn)},
 			Spec:     domain.EnrollmentRequestSpec{Csr: csrPEM(t, cn)},
 		}
 
-		result, status := h.ReplaceEnrollmentRequest(enrollmentContext(&credentialName), orgId, cn, er)
+		result, status := h.ReplaceEnrollmentRequest(enrollmentContext(&credentialName, &credentialUID), orgId, cn, er)
 		require.Equal(t, statusCreatedCode, status.Code)
 		require.Equal(t, &credentialName, result.Status.EnrollmentCertificateName)
 		require.Equal(t, &credentialName, fakeStore.items[cn].Status.EnrollmentCertificateName)
+		require.Equal(t, &credentialUID, result.Status.EnrollmentCertificateUid)
+		require.Equal(t, &credentialUID, fakeStore.items[cn].Status.EnrollmentCertificateUid)
 	})
 
 	t.Run("When the client supplies a stale resource version it should return conflict", func(t *testing.T) {
@@ -1336,6 +1343,7 @@ func TestReplaceEnrollmentRequestStatusPreservesUnboundRequest(t *testing.T) {
 		Metadata: domain.ObjectMeta{Name: &name},
 		Status: &domain.EnrollmentRequestStatus{
 			EnrollmentCertificateName: lo.ToPtr("other-credential"),
+			EnrollmentCertificateUid:  lo.ToPtr(uuid.NewString()),
 			Certificate:               lo.ToPtr("reported certificate"),
 			Approval:                  &domain.EnrollmentRequestApprovalStatus{Approved: true},
 			Conditions:                []domain.Condition{{Type: domain.ConditionTypeEnrollmentRequestApproved, Status: domain.ConditionStatusTrue}},
@@ -1343,6 +1351,7 @@ func TestReplaceEnrollmentRequestStatusPreservesUnboundRequest(t *testing.T) {
 	})
 	require.Equal(t, statusSuccessCode, status.Code)
 	require.Nil(t, result.Status.EnrollmentCertificateName)
+	require.Nil(t, result.Status.EnrollmentCertificateUid)
 	require.True(t, enrollmentrequeststore.Pending(result))
 	require.Nil(t, domain.FindStatusCondition(result.Status.Conditions, domain.ConditionTypeEnrollmentRequestApproved))
 }
@@ -1354,6 +1363,7 @@ func TestReplaceEnrollmentRequestStatusPreservesAdmission(t *testing.T) {
 			name := "admitted"
 			committed := &domain.EnrollmentRequestStatus{
 				EnrollmentCertificateName: lo.ToPtr("credential"),
+				EnrollmentCertificateUid:  lo.ToPtr("credential-uid"),
 				Certificate:               lo.ToPtr("committed certificate"),
 				Approval:                  &domain.EnrollmentRequestApprovalStatus{Approved: true, ApprovedBy: actor},
 				Conditions: []domain.Condition{{
@@ -1374,27 +1384,28 @@ func TestReplaceEnrollmentRequestStatusPreservesAdmission(t *testing.T) {
 func TestDenyEnrollmentRequestsForRevokedCredential(t *testing.T) {
 	h, store, _, _, _ := newTestHandler(t)
 	orgId := uuid.New()
-	credentialName := "credential-1"
+	credentialName, credentialUID := "credential-1", uuid.New()
 	store.items["pending"] = &domain.EnrollmentRequest{
 		Metadata: domain.ObjectMeta{Name: lo.ToPtr("pending")},
-		Status:   &domain.EnrollmentRequestStatus{EnrollmentCertificateName: lo.ToPtr(credentialName)},
+		Status:   &domain.EnrollmentRequestStatus{EnrollmentCertificateName: lo.ToPtr(credentialName), EnrollmentCertificateUid: lo.ToPtr(credentialUID.String())},
 	}
 	store.items["approved"] = &domain.EnrollmentRequest{
 		Metadata: domain.ObjectMeta{Name: lo.ToPtr("approved")},
 		Status: &domain.EnrollmentRequestStatus{
 			EnrollmentCertificateName: lo.ToPtr(credentialName),
+			EnrollmentCertificateUid:  lo.ToPtr(credentialUID.String()),
 			Conditions: []domain.Condition{{
 				Type:   domain.ConditionTypeEnrollmentRequestApproved,
 				Status: domain.ConditionStatusTrue,
 			}},
 		},
 	}
-	store.items["other-credential"] = &domain.EnrollmentRequest{
-		Metadata: domain.ObjectMeta{Name: lo.ToPtr("other-credential")},
-		Status:   &domain.EnrollmentRequestStatus{EnrollmentCertificateName: lo.ToPtr("credential-2")},
+	store.items["deleted-credential"] = &domain.EnrollmentRequest{
+		Metadata: domain.ObjectMeta{Name: lo.ToPtr("deleted-credential")},
+		Status:   &domain.EnrollmentRequestStatus{EnrollmentCertificateName: lo.ToPtr(credentialName), EnrollmentCertificateUid: lo.ToPtr(uuid.NewString())},
 	}
 
-	count, status := h.DenyEnrollmentRequestsForRevokedCredential(context.Background(), orgId, credentialName, domain.EnrollmentCredentialRevocationBatchSize)
+	count, status := h.DenyEnrollmentRequestsForRevokedCredential(context.Background(), orgId, credentialUID, credentialName, domain.EnrollmentCredentialRevocationBatchSize)
 
 	require.Equal(t, statusSuccessCode, status.Code)
 	require.Equal(t, int64(1), count)
@@ -1403,7 +1414,7 @@ func TestDenyEnrollmentRequestsForRevokedCredential(t *testing.T) {
 	require.Equal(t, domain.ConditionStatusTrue, condition.Status)
 	require.Equal(t, domain.EnrollmentCredentialRevokedReason, condition.Reason)
 	require.Nil(t, domain.FindStatusCondition(store.items["approved"].Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied))
-	require.Nil(t, domain.FindStatusCondition(store.items["other-credential"].Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied))
+	require.Nil(t, domain.FindStatusCondition(store.items["deleted-credential"].Status.Conditions, domain.ConditionTypeEnrollmentRequestDenied))
 }
 
 func TestReplaceEnrollmentRequestStatusPreservesRevocationDenial(t *testing.T) {

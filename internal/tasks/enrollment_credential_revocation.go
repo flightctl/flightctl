@@ -40,21 +40,22 @@ func processEnrollmentCredentialRevocation(ctx context.Context, orgId uuid.UUID,
 		return nil
 	}
 
-	if err := rejectPendingEnrollmentRequests(ctx, orgId, credentialName, enrollmentRequestSvc, log); err != nil {
+	credentialUID := domain.UIDOf(&credential.Metadata)
+	if err := rejectPendingEnrollmentRequests(ctx, orgId, credentialUID, credentialName, enrollmentRequestSvc, log); err != nil {
 		return fmt.Errorf("reject pending enrollment requests for credential %q: %w", credentialName, err)
 	}
-	if err := flagDevicesForRevokedCredential(ctx, orgId, credentialName, deviceSvc, log); err != nil {
+	if err := flagDevicesForRevokedCredential(ctx, orgId, credentialUID, credentialName, deviceSvc, log); err != nil {
 		return fmt.Errorf("flag devices for revoked credential %q: %w", credentialName, err)
 	}
-	if _, status := csrSvc.MarkEnrollmentCredentialFlaggingCompleted(ctx, orgId, credentialName); status.Code != http.StatusOK {
+	if _, status := csrSvc.MarkEnrollmentCredentialFlaggingCompleted(ctx, orgId, credentialName, credentialUID); status.Code != http.StatusOK {
 		return fmt.Errorf("mark flagging completed for credential %q: %s", credentialName, status.Message)
 	}
 	return nil
 }
 
-func rejectPendingEnrollmentRequests(ctx context.Context, orgId uuid.UUID, credentialName string, svc enrollmentrequestservice.Service, log logrus.FieldLogger) error {
+func rejectPendingEnrollmentRequests(ctx context.Context, orgId, credentialUID uuid.UUID, credentialName string, svc enrollmentrequestservice.Service, log logrus.FieldLogger) error {
 	return updateInBatches(ctx, func(ctx context.Context) (int64, error) {
-		count, status := svc.DenyEnrollmentRequestsForRevokedCredential(ctx, orgId, credentialName, domain.EnrollmentCredentialRevocationBatchSize)
+		count, status := svc.DenyEnrollmentRequestsForRevokedCredential(ctx, orgId, credentialUID, credentialName, domain.EnrollmentCredentialRevocationBatchSize)
 		if status.Code != http.StatusOK {
 			return 0, fmt.Errorf("deny enrollment requests: %s", status.Message)
 		}
@@ -65,9 +66,9 @@ func rejectPendingEnrollmentRequests(ctx context.Context, orgId uuid.UUID, crede
 	})
 }
 
-func flagDevicesForRevokedCredential(ctx context.Context, orgId uuid.UUID, credentialName string, svc deviceservice.Service, log logrus.FieldLogger) error {
+func flagDevicesForRevokedCredential(ctx context.Context, orgId, credentialUID uuid.UUID, credentialName string, svc deviceservice.Service, log logrus.FieldLogger) error {
 	return updateInBatches(ctx, func(ctx context.Context) (int64, error) {
-		count, status := svc.FlagDevicesForRevokedEnrollmentCredential(ctx, orgId, credentialName, domain.EnrollmentCredentialRevocationBatchSize)
+		count, status := svc.FlagDevicesForRevokedEnrollmentCredential(ctx, orgId, credentialUID, domain.EnrollmentCredentialRevocationBatchSize)
 		if status.Code != http.StatusOK {
 			return 0, fmt.Errorf("flag devices: %s", status.Message)
 		}

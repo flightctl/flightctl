@@ -41,7 +41,8 @@ func TestAgentResponsesContainNoUIDs(t *testing.T) {
 	}
 	storedDevice := &domain.Device{Metadata: metadata}
 	storedEnrollment := &domain.EnrollmentRequest{Metadata: metadata, Status: &domain.EnrollmentRequestStatus{
-		Conditions: []domain.Condition{}, EnrollmentPolicyName: lo.ToPtr("policy"), EnrollmentPolicyUid: lo.ToPtr("policy-uid"),
+		Conditions: []domain.Condition{}, EnrollmentCertificateName: lo.ToPtr("credential"), EnrollmentCertificateUid: lo.ToPtr("credential-uid"),
+		EnrollmentPolicyName: lo.ToPtr("policy"), EnrollmentPolicyUid: lo.ToPtr("policy-uid"),
 	}}
 	storedCSR := &domain.CertificateSigningRequest{Metadata: metadata, Status: &domain.CertificateSigningRequestStatus{Conditions: []domain.Condition{}}}
 

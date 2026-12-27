@@ -68,7 +68,7 @@ var _ = Describe("Devices written by release-1.5 during an upgrade", func() {
 			`INSERT INTO updater_policy_targets (org_id, device_name, revision) VALUES (@org, '@created', 1), (@org, '@changed', 1) ON CONFLICT (org_id, device_name) DO UPDATE SET revision = GREATEST(updater_policy_targets.revision, EXCLUDED.revision)`,
 			`DELETE FROM devices WHERE org_id = @org AND name = '@deleted'`,
 			`INSERT INTO enrollment_requests (org_id, name, spec, status, generation, resource_version) VALUES (@org, '@created', '{}', '{"conditions":[]}', 1, 1)`,
-			`UPDATE enrollment_requests SET status = '{"conditions":[],"enrollmentPolicyName":"berlin"}', resource_version = 2 WHERE org_id = @org AND name = '@created'`,
+			`UPDATE enrollment_requests SET status = '{"conditions":[],"enrollmentCertificateName":"installer","enrollmentPolicyName":"berlin"}', resource_version = 2 WHERE org_id = @org AND name = '@created'`,
 			`INSERT INTO certificate_signing_requests (org_id, name, owner, spec, status, generation, resource_version) VALUES (@org, '@created', 'Device/@created', '{}', '{"conditions":[]}', 1, 1)`,
 			`UPDATE certificate_signing_requests SET status = '{"conditions":[],"certificate":"YQ=="}', resource_version = 2 WHERE org_id = @org AND name = '@created'`,
 			`INSERT INTO enrollment_approval_policies (org_id, name, certificate_name, spec, status, generation, resource_version) VALUES (@org, '@created', '@created', '{"enabled":false,"certificateName":"@created"}', '{}', 1, 1)`,
@@ -102,6 +102,8 @@ var _ = Describe("Devices written by release-1.5 during an upgrade", func() {
 		Expect(count("enrollment_requests WHERE uid IS NULL")).To(BeZero())
 		Expect(count("enrollment_requests WHERE enrollment_policy_uid IS NOT NULL")).NotTo(BeZero())
 		Expect(count("enrollment_requests r WHERE r.enrollment_policy_uid IS DISTINCT FROM (SELECT p.uid FROM enrollment_approval_policies p WHERE p.org_id = r.org_id AND p.name = r.status->>'enrollmentPolicyName')")).To(BeZero())
+		Expect(count("enrollment_requests r WHERE r.enrollment_certificate_uid IS DISTINCT FROM (SELECT c.uid FROM certificate_signing_requests c WHERE c.org_id = r.org_id AND c.name = r.status->>'enrollmentCertificateName')")).To(BeZero())
+		Expect(count("enrollment_approval_policies p WHERE NOT EXISTS (SELECT 1 FROM certificate_signing_requests c WHERE c.uid = p.certificate_uid AND c.org_id = p.org_id AND c.name = p.certificate_name)")).To(BeZero())
 		Expect(count("certificate_signing_requests WHERE uid IS NULL")).To(BeZero())
 		Expect(count("certificate_signing_requests WHERE owner_uid IS NOT NULL")).NotTo(BeZero())
 		Expect(count("certificate_signing_requests r WHERE r.owner LIKE 'Device/%' AND r.owner_uid IS DISTINCT FROM (SELECT d.uid FROM devices d WHERE d.org_id = r.org_id AND 'Device/' || d.name = r.owner)")).To(BeZero())
@@ -155,6 +157,8 @@ var _ = Describe("Devices written by release-1.5 during an upgrade", func() {
 		Entry("before the first certificate signing request has a UID", "certificate_signing_requests", "uid"),
 		Entry("before the first certificate signing request is linked to its owner", "certificate_signing_requests", "owner_uid"),
 		Entry("before the first enrollment request has a UID", "enrollment_requests", "uid"),
+		Entry("before the first policy is linked to its certificate", "enrollment_approval_policies", "certificate_uid"),
+		Entry("before the first enrollment request is linked to its certificate", "enrollment_requests", "enrollment_certificate_uid"),
 		Entry("before the first enrollment request is linked to its policy", "enrollment_requests", "enrollment_policy_uid"),
 	)
 

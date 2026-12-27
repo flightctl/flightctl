@@ -9,6 +9,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/util"
+	"github.com/google/uuid"
 	"github.com/samber/lo"
 )
 
@@ -16,6 +17,8 @@ type EnrollmentApprovalPolicy struct {
 	Resource
 
 	CertificateName string `gorm:"not null" selector:"spec.certificateName"`
+	// The certificate signing request with this name when the policy was created.
+	CertificateUID *uuid.UUID `gorm:"type:uuid" selector:"status.certificateUid"`
 
 	Spec   *JSONField[domain.EnrollmentApprovalPolicySpec]   `gorm:"type:jsonb"`
 	Status *JSONField[domain.EnrollmentApprovalPolicyStatus] `gorm:"type:jsonb"`
@@ -29,6 +32,7 @@ func (policyRecord EnrollmentApprovalPolicy) String() string {
 	return string(val)
 }
 
+// NewEnrollmentApprovalPolicyFromApiResource leaves out the UID of the certificate.
 func NewEnrollmentApprovalPolicyFromApiResource(resource *domain.EnrollmentApprovalPolicy) (*EnrollmentApprovalPolicy, error) {
 	if resource == nil || resource.Metadata.Name == nil {
 		return &EnrollmentApprovalPolicy{}, nil
@@ -38,6 +42,7 @@ func NewEnrollmentApprovalPolicyFromApiResource(resource *domain.EnrollmentAppro
 	if resource.Status != nil {
 		status = *resource.Status
 	}
+	status.CertificateUid = nil
 	var resourceVersion *int64
 	if resource.Metadata.ResourceVersion != nil {
 		index, err := strconv.ParseInt(lo.FromPtr(resource.Metadata.ResourceVersion), 10, 64)
@@ -78,6 +83,7 @@ func (policyRecord *EnrollmentApprovalPolicy) ToApiResource(opts ...APIResourceO
 	if policyRecord.Status != nil {
 		status = policyRecord.Status.Data
 	}
+	status.CertificateUid = UIDToAPI(lo.FromPtr(policyRecord.CertificateUID))
 
 	return &domain.EnrollmentApprovalPolicy{
 		ApiVersion: EnrollmentApprovalPolicyAPIVersion(),

@@ -31,6 +31,11 @@ import (
 	"gorm.io/gorm"
 )
 
+// credentialUID gives a credential that does not exist a fixed UID.
+func credentialUID(name string) uuid.UUID {
+	return uuid.NewSHA1(uuid.Nil, []byte(name))
+}
+
 // identifiedByUID lists the tables with their UID column and the names that
 // must stay unique.
 var identifiedByUID = []struct{ table, uid, names string }{
@@ -398,9 +403,10 @@ var _ = Describe("Identity of resources", func() {
 		It("When an enrollment request of one is changed or deleted it should leave the other unchanged", func() {
 			create(func(org uuid.UUID) any {
 				return &model.EnrollmentRequest{
-					Resource: resource(org),
-					Spec:     model.MakeJSONField(domain.EnrollmentRequestSpec{Csr: "csr"}),
-					Status:   model.MakeJSONField(domain.EnrollmentRequestStatus{EnrollmentCertificateName: lo.ToPtr("credential")}),
+					Resource:                 resource(org),
+					Spec:                     model.MakeJSONField(domain.EnrollmentRequestSpec{Csr: "csr"}),
+					Status:                   model.MakeJSONField(domain.EnrollmentRequestStatus{EnrollmentCertificateName: lo.ToPtr("credential")}),
+					EnrollmentCertificateUID: lo.ToPtr(credentialUID("credential")),
 				}
 			})
 			requests := enrollmentrequeststore.NewEnrollmentRequestStore(db, log)
@@ -413,7 +419,7 @@ var _ = Describe("Identity of resources", func() {
 				return err
 			})
 			expectOnlyFirstChanges("enrollment_requests", func() error {
-				_, err := requests.DenyEnrollmentRequestsForRevokedCredential(ctx, orgA, "credential", 10)
+				_, err := requests.DenyEnrollmentRequestsForRevokedCredential(ctx, orgA, credentialUID("credential"), "credential", 10)
 				return err
 			})
 			expectOnlyFirstChanges("enrollment_requests", func() error {

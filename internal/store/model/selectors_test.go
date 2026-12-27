@@ -154,6 +154,32 @@ func TestDeviceEnrollmentCertificateNameSelector(t *testing.T) {
 	}
 }
 
+func TestCertificateUIDSelectors(t *testing.T) {
+	uid := "11111111-1111-1111-1111-111111111111"
+	tests := []struct {
+		name, column string
+		model        any
+	}{
+		{"enrollmentCertificateUid", "er.enrollment_certificate_uid", &Device{}},
+		{"status.enrollmentCertificateUid", "enrollment_certificate_uid", &EnrollmentRequest{}},
+		{"status.certificateUid", "certificate_uid", &EnrollmentApprovalPolicy{}},
+	}
+	for _, tt := range tests {
+		t.Run("When filtering by "+tt.name+" it should accept only a UID", func(t *testing.T) {
+			resolver, err := selector.NewCompositeSelectorResolver(tt.model)
+			require.NoError(t, err)
+			query, args, err := selector.NewFieldSelectorOrDie(tt.name+"="+uid).Parse(context.Background(), resolver)
+			require.NoError(t, err)
+			require.Contains(t, query, tt.column)
+			require.Len(t, args, 1)
+
+			_, _, err = selector.NewFieldSelectorOrDie(tt.name+"=invalid").Parse(context.Background(), resolver)
+			var selectorErr *selector.SelectorError
+			require.ErrorAs(t, err, &selectorErr)
+		})
+	}
+}
+
 func TestDeviceUpdateStageSelectorOutsideList(t *testing.T) {
 	var device Device
 	field, err := device.ResolveSelector(selector.NewSelectorName("status.updateStage"))

@@ -17,6 +17,7 @@ func TestMarkEnrollmentCredentialFlaggingCompleted(t *testing.T) {
 	nowFunc = func() time.Time { return completedAt }
 	t.Cleanup(func() { nowFunc = originalNow })
 
+	uid := uuid.New()
 	existingCompletion := completedAt.Add(-time.Hour)
 	tests := []struct {
 		name           string
@@ -30,7 +31,7 @@ func TestMarkEnrollmentCredentialFlaggingCompleted(t *testing.T) {
 			credentialName: "revoked-credential",
 			setup: func(csrStore *fakeCertificateSigningRequestStore) {
 				csrStore.items["revoked-credential"] = &domain.CertificateSigningRequest{
-					Metadata: domain.ObjectMeta{Name: lo.ToPtr("revoked-credential")},
+					Metadata: domain.ObjectMeta{Name: lo.ToPtr("revoked-credential"), Uid: lo.ToPtr(uid.String())},
 					Status: &domain.CertificateSigningRequestStatus{
 						Revocation: &domain.EnrollmentCertificateRevocation{Reason: "Compromised"},
 					},
@@ -48,7 +49,7 @@ func TestMarkEnrollmentCredentialFlaggingCompleted(t *testing.T) {
 			credentialName: "already-completed",
 			setup: func(csrStore *fakeCertificateSigningRequestStore) {
 				csrStore.items["already-completed"] = &domain.CertificateSigningRequest{
-					Metadata: domain.ObjectMeta{Name: lo.ToPtr("already-completed")},
+					Metadata: domain.ObjectMeta{Name: lo.ToPtr("already-completed"), Uid: lo.ToPtr(uid.String())},
 					Status: &domain.CertificateSigningRequestStatus{
 						Revocation: &domain.EnrollmentCertificateRevocation{
 							Reason:              "Compromised",
@@ -87,6 +88,22 @@ func TestMarkEnrollmentCredentialFlaggingCompleted(t *testing.T) {
 			},
 		},
 		{
+			name:           "When the credential was replaced by another one with the same name it should leave the new one unchanged",
+			credentialName: "recreated-credential",
+			setup: func(csrStore *fakeCertificateSigningRequestStore) {
+				csrStore.items["recreated-credential"] = &domain.CertificateSigningRequest{
+					Metadata: domain.ObjectMeta{Name: lo.ToPtr("recreated-credential"), Uid: lo.ToPtr(uuid.NewString())},
+					Status: &domain.CertificateSigningRequestStatus{
+						Revocation: &domain.EnrollmentCertificateRevocation{Reason: "Compromised"},
+					},
+				}
+			},
+			wantCode: statusSuccessCode,
+			assert: func(t *testing.T, result *domain.CertificateSigningRequest) {
+				require.Nil(t, result.Status.Revocation.FlaggingCompletedAt)
+			},
+		},
+		{
 			name:           "When the name is empty it should return bad request",
 			credentialName: "",
 			wantCode:       statusBadRequestCode,
@@ -103,7 +120,7 @@ func TestMarkEnrollmentCredentialFlaggingCompleted(t *testing.T) {
 				tt.setup(csrStore)
 			}
 
-			result, status := h.MarkEnrollmentCredentialFlaggingCompleted(context.Background(), uuid.New(), tt.credentialName)
+			result, status := h.MarkEnrollmentCredentialFlaggingCompleted(context.Background(), uuid.New(), tt.credentialName, uid)
 
 			require.Equal(t, tt.wantCode, status.Code)
 			tt.assert(t, result)

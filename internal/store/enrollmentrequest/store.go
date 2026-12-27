@@ -24,7 +24,7 @@ var ErrEnrolledDeviceExists = errors.New("enrolled device exists")
 type Store interface {
 	InitialMigration(ctx context.Context) error
 	GetAdmissionSnapshot(ctx context.Context, orgID uuid.UUID, name string) (*AdmissionSnapshot, error)
-	ListEnabledPolicies(ctx context.Context, orgID uuid.UUID, certificateName string) ([]domain.EnrollmentApprovalPolicy, error)
+	ListEnabledPolicies(ctx context.Context, orgID, certificateUID uuid.UUID) ([]domain.EnrollmentApprovalPolicy, error)
 	WithTransaction(ctx context.Context, apply func(context.Context) error) error
 	SaveAdmission(ctx context.Context, orgID uuid.UUID, request *domain.EnrollmentRequest, credential *domain.CertificateSigningRequest, policy *domain.EnrollmentApprovalPolicy) (*domain.EnrollmentRequest, error)
 	PendingNames(ctx context.Context, orgID uuid.UUID, after string, limit int) ([]string, error)
@@ -37,9 +37,9 @@ type Store interface {
 	List(ctx context.Context, orgId uuid.UUID, listParams store.ListParams) (*domain.EnrollmentRequestList, error)
 	Delete(ctx context.Context, orgId uuid.UUID, name string) (bool, error)
 	// DenyEnrollmentRequestsForRevokedCredential denies up to limit pending
-	// Enrollment Requests bound to credentialName in one statement. Callers
-	// repeat it until it returns zero rows.
-	DenyEnrollmentRequestsForRevokedCredential(ctx context.Context, orgId uuid.UUID, credentialName string, limit int) (int64, error)
+	// Enrollment Requests of the credential in one statement. The name is for
+	// the message. Callers repeat it until it returns zero rows.
+	DenyEnrollmentRequestsForRevokedCredential(ctx context.Context, orgId, credentialUID uuid.UUID, credentialName string, limit int) (int64, error)
 }
 
 type EnrollmentRequestStore struct {
@@ -237,9 +237,10 @@ func (s *EnrollmentRequestStore) persistMutation(ctx context.Context, orgId uuid
 		return false, err
 	}
 	updates := map[string]interface{}{
-		"status":                proposed.Status,
-		"enrollment_policy_uid": proposed.EnrollmentPolicyUID,
-		"resource_version":      gorm.Expr("COALESCE(resource_version, 0) + 1"),
+		"status":                     proposed.Status,
+		"enrollment_certificate_uid": proposed.EnrollmentCertificateUID,
+		"enrollment_policy_uid":      proposed.EnrollmentPolicyUID,
+		"resource_version":           gorm.Expr("COALESCE(resource_version, 0) + 1"),
 	}
 	if digest := mutation.(*EnrollmentRequestMutation).TPMCredentialDigest; digest != nil {
 		updates["tpm_credential_digest"] = *digest
@@ -272,11 +273,11 @@ func (s *EnrollmentRequestStore) persistMutation(ctx context.Context, orgId uuid
 }
 
 // DenyEnrollmentRequestsForRevokedCredential denies up to limit pending
-// Enrollment Requests bound to credentialName. Approved and already-denied
+// Enrollment Requests of the credential. Approved and already-denied
 // requests are left unchanged, and the denial condition is merged in place.
 // Callers repeat the call until it returns zero rows.
-func (s *EnrollmentRequestStore) DenyEnrollmentRequestsForRevokedCredential(ctx context.Context, orgId uuid.UUID, credentialName string, limit int) (int64, error) {
-	if credentialName == "" || limit <= 0 {
+func (s *EnrollmentRequestStore) DenyEnrollmentRequestsForRevokedCredential(ctx context.Context, orgId, credentialUID uuid.UUID, credentialName string, limit int) (int64, error) {
+	if credentialUID == uuid.Nil || limit <= 0 {
 		return 0, nil
 	}
 	result := s.getDB(ctx).Exec(`
@@ -285,7 +286,7 @@ func (s *EnrollmentRequestStore) DenyEnrollmentRequestsForRevokedCredential(ctx 
 			FROM enrollment_requests
 			WHERE org_id = CAST(@org_id AS uuid)
 			  AND deleted_at IS NULL
-			  AND status->>'enrollmentCertificateName' = CAST(@credential_name AS text)
+			  AND enrollment_certificate_uid = CAST(@credential_uid AS uuid)
 			  AND COALESCE(status->'approval'->>'approved', 'false') <> 'true'
 			  AND NOT jsonb_path_exists(
 				  COALESCE(status, '{}'::jsonb),
@@ -324,7 +325,7 @@ func (s *EnrollmentRequestStore) DenyEnrollmentRequestsForRevokedCredential(ctx 
 		  AND er.uid = batch.uid
 	`, map[string]interface{}{
 		"org_id":            orgId,
-		"credential_name":   credentialName,
+		"credential_uid":    credentialUID,
 		"approved_type":     string(domain.ConditionTypeEnrollmentRequestApproved),
 		"denied_type":       string(domain.ConditionTypeEnrollmentRequestDenied),
 		"condition_type":    string(domain.ConditionTypeEnrollmentRequestDenied),

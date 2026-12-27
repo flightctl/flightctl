@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 )
 
-func (h *ServiceHandler) MarkEnrollmentCredentialFlaggingCompleted(ctx context.Context, orgId uuid.UUID, name string) (*domain.CertificateSigningRequest, domain.Status) {
+func (h *ServiceHandler) MarkEnrollmentCredentialFlaggingCompleted(ctx context.Context, orgId uuid.UUID, name string, uid uuid.UUID) (*domain.CertificateSigningRequest, domain.Status) {
 	if name == "" {
 		return nil, domain.StatusBadRequest("certificate signing request name is required")
 	}
@@ -19,7 +19,7 @@ func (h *ServiceHandler) MarkEnrollmentCredentialFlaggingCompleted(ctx context.C
 			return err
 		}
 		current := mutation.Resource()
-		if current.Status == nil || current.Status.Revocation == nil || current.Status.Revocation.FlaggingCompletedAt != nil {
+		if domain.UIDOf(&current.Metadata) != uid || current.Status == nil || current.Status.Revocation == nil || current.Status.Revocation.FlaggingCompletedAt != nil {
 			return store.ErrMutateSkipWrite
 		}
 		completedAt := nowFunc().UTC()

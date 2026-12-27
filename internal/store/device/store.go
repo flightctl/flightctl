@@ -121,10 +121,10 @@ type Store interface {
 	// Used by fleet selector
 	ListDevicesByServiceCondition(ctx context.Context, orgId uuid.UUID, conditionType string, conditionStatus string, listParams store.ListParams) (*domain.DeviceList, error)
 	// FlagDevicesForRevokedEnrollmentCredential flags up to limit devices whose
-	// enrollmentCredential projection references credentialName. The update is
+	// Enrollment Request refers to the credential with this UID. The update is
 	// a single statement and is idempotent; callers repeat it until it returns
 	// zero rows.
-	FlagDevicesForRevokedEnrollmentCredential(ctx context.Context, orgId uuid.UUID, credentialName string, limit int) (int64, error)
+	FlagDevicesForRevokedEnrollmentCredential(ctx context.Context, orgId, credentialUID uuid.UUID, limit int) (int64, error)
 
 	// Used by catalog
 	ListDevicesByOsCatalogItemRef(ctx context.Context, orgId uuid.UUID, catalog string, item string, listParams store.ListParams) (*domain.DeviceList, error)
@@ -503,12 +503,12 @@ func (s *DeviceStore) clearDeltaPreparingIfCurrent(ctx context.Context, orgID uu
 }
 
 // FlagDevicesForRevokedEnrollmentCredential flags up to limit devices whose
-// same-name Enrollment Request references credentialName. Conditions are
+// same-name Enrollment Request refers to the credential. Conditions are
 // merged in place so unrelated service conditions survive. Already-flagged
 // devices keep their original transition time and dismissed flags stay dismissed.
 // Callers repeat the call until it returns zero rows.
-func (s *DeviceStore) FlagDevicesForRevokedEnrollmentCredential(ctx context.Context, orgId uuid.UUID, credentialName string, limit int) (int64, error) {
-	if credentialName == "" || limit <= 0 {
+func (s *DeviceStore) FlagDevicesForRevokedEnrollmentCredential(ctx context.Context, orgId, credentialUID uuid.UUID, limit int) (int64, error) {
+	if credentialUID == uuid.Nil || limit <= 0 {
 		return 0, nil
 	}
 	result := s.getDB(ctx).Exec(`
@@ -522,7 +522,7 @@ func (s *DeviceStore) FlagDevicesForRevokedEnrollmentCredential(ctx context.Cont
 				  FROM enrollment_requests er
 				  WHERE er.org_id = CAST(@org_id AS uuid)
 				    AND er.deleted_at IS NULL
-				    AND er.status->>'enrollmentCertificateName' = CAST(@credential_name AS text)
+				    AND er.enrollment_certificate_uid = CAST(@credential_uid AS uuid)
 			  )
 			  AND d.service_conditions #>> '{enrollmentCredential,override}' IS NULL
 			  AND (
@@ -568,7 +568,7 @@ func (s *DeviceStore) FlagDevicesForRevokedEnrollmentCredential(ctx context.Cont
 		  AND d.uid = batch.uid
 	`, map[string]interface{}{
 		"org_id":            orgId,
-		"credential_name":   credentialName,
+		"credential_uid":    credentialUID,
 		"condition_type":    string(domain.ConditionTypeDeviceEnrollmentCredentialRevoked),
 		"condition_status":  string(domain.ConditionStatusTrue),
 		"condition_reason":  domain.EnrollmentCredentialRevokedReason,
