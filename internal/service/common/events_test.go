@@ -132,6 +132,16 @@ func TestComputeResourceUpdatedDetails(t *testing.T) {
 		require.Equal(t, lo.ToPtr("owner2"), details.NewOwner)
 	})
 
+	t.Run("When the owner is another object with the same name it should report an Owner update", func(t *testing.T) {
+		old := domain.ObjectMeta{Name: lo.ToPtr("x"), Owner: lo.ToPtr("owner"), OwnerUid: lo.ToPtr("1")}
+		newM := domain.ObjectMeta{Name: lo.ToPtr("x"), Owner: lo.ToPtr("owner"), OwnerUid: lo.ToPtr("2")}
+		details := ComputeResourceUpdatedDetails(old, newM)
+		require.NotNil(t, details)
+		require.Equal(t, []domain.ResourceUpdatedDetailsUpdatedFields{domain.Owner}, details.UpdatedFields)
+		require.Equal(t, lo.ToPtr("owner"), details.PreviousOwner)
+		require.Equal(t, lo.ToPtr("owner"), details.NewOwner)
+	})
+
 	t.Run("When nothing changes it should return nil", func(t *testing.T) {
 		old := domain.ObjectMeta{Name: lo.ToPtr("x"), Generation: lo.ToPtr(int64(1))}
 		details := ComputeResourceUpdatedDetails(old, old)

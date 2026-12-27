@@ -602,18 +602,18 @@ func (mr *MockServiceMockRecorder) ResumeDevices(ctx, orgId, request any) *gomoc
 }
 
 // SetDeviceOwner mocks base method.
-func (m *MockService) SetDeviceOwner(ctx context.Context, orgId uuid.UUID, name string, expectedOwner, newOwner *string) (*domain.Device, domain.Status) {
+func (m *MockService) SetDeviceOwner(ctx context.Context, orgId uuid.UUID, name string, expected, owner *domain.OwnerRef) (*domain.Device, domain.Status) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "SetDeviceOwner", ctx, orgId, name, expectedOwner, newOwner)
+	ret := m.ctrl.Call(m, "SetDeviceOwner", ctx, orgId, name, expected, owner)
 	ret0, _ := ret[0].(*domain.Device)
 	ret1, _ := ret[1].(domain.Status)
 	return ret0, ret1
 }
 
 // SetDeviceOwner indicates an expected call of SetDeviceOwner.
-func (mr *MockServiceMockRecorder) SetDeviceOwner(ctx, orgId, name, expectedOwner, newOwner any) *gomock.Call {
+func (mr *MockServiceMockRecorder) SetDeviceOwner(ctx, orgId, name, expected, owner any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetDeviceOwner", reflect.TypeOf((*MockService)(nil).SetDeviceOwner), ctx, orgId, name, expectedOwner, newOwner)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetDeviceOwner", reflect.TypeOf((*MockService)(nil).SetDeviceOwner), ctx, orgId, name, expected, owner)
 }
 
 // SetDeviceServiceConditions mocks base method.

@@ -31,7 +31,7 @@ type Resource struct {
 	Owner *string `gorm:"index:owner_idx" selector:"metadata.owner"`
 
 	// The UID of the owner. Empty if the owner no longer exists.
-	OwnerUID *uuid.UUID `gorm:"type:uuid"`
+	OwnerUID *uuid.UUID `gorm:"type:uuid" selector:"metadata.ownerUid"`
 
 	// Labels associated with the resource, used for selecting and querying objects.
 	// Labels are stored as a JSONB object, supporting flexible indexing and querying capabilities.

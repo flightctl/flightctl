@@ -8,6 +8,7 @@ var (
 	ErrResourceIsNil                       = errors.New("resource is nil")
 	ErrResourceNameIsNil                   = errors.New("metadata.name is not set")
 	ErrResourceOwnerIsNil                  = errors.New("metadata.owner not set")
+	ErrOwnerNotFound                       = errors.New("the owner does not exist")
 	ErrResourceNotFound                    = errors.New("resource not found")
 	ErrParentResourceNotFound              = errors.New("parent resource not found")
 	ErrUpdatingResourceWithOwnerNotAllowed = errors.New("updating the resource is not allowed because it has an owner")

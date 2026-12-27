@@ -20,8 +20,9 @@ const (
 // to be changed while it is locked.
 type largeTable struct {
 	name       string
-	names      schema.Index       // keeps the names unique without the primary key
-	references []schema.Reference // to this table; change requires their objects at the end
+	names      schema.Index        // keeps the names unique without the primary key
+	references []schema.Reference  // triggers fill them from the first step on
+	keys       []schema.ForeignKey // of references that can lose their object before change
 	change     func(change *schema.Change) error
 }
 
@@ -52,8 +53,14 @@ func linkLargeTables(tx *gorm.DB) error {
 		if err != nil {
 			return err
 		}
+		for _, key := range table.keys {
+			key.NotValid = true
+			if err := schema.EnsureForeignKey(tx, key); err != nil {
+				return fmt.Errorf("add foreign key %s: %w", key.Name, err)
+			}
+		}
 		for _, reference := range table.references {
-			reference.Required = identified
+			reference.Required = reference.Required && identified // old rows have no UID yet
 			if err := schema.EnsureReferenceTrigger(tx, reference); err != nil {
 				return fmt.Errorf("link %s.%s: %w", reference.Table, reference.Column, err)
 			}

@@ -67,6 +67,10 @@ var _ = Describe("Devices written by release-1.5 during an upgrade", func() {
 			`INSERT INTO device_endpoints (org_id, device_name, type, endpoint) VALUES (@org, '@changed', 'oci', 'quay.io') ON CONFLICT DO NOTHING`,
 			`INSERT INTO updater_policy_targets (org_id, device_name, revision) VALUES (@org, '@created', 1), (@org, '@changed', 1) ON CONFLICT (org_id, device_name) DO UPDATE SET revision = GREATEST(updater_policy_targets.revision, EXCLUDED.revision)`,
 			`DELETE FROM devices WHERE org_id = @org AND name = '@deleted'`,
+			`INSERT INTO fleets (org_id, name, spec, status, generation, resource_version) VALUES (@org, 'fleet-@created', '{}', '{}', 1, 1), (@org, 'gone-@created', '{}', '{}', 1, 1)`,
+			`UPDATE devices SET owner = 'Fleet/gone-@created', resource_version = resource_version + 1 WHERE org_id = @org AND name = '@changed'`,
+			`DELETE FROM fleets WHERE org_id = @org AND name = 'gone-@created'`,
+			`UPDATE devices SET owner = 'Fleet/fleet-@created', resource_version = resource_version + 1 WHERE org_id = @org AND name = '@created'`,
 		} {
 			if err := db.Exec(replace.Replace(statement)).Error; err != nil {
 				return fmt.Errorf("%s: %w", statement, err)
@@ -82,6 +86,8 @@ var _ = Describe("Devices written by release-1.5 during an upgrade", func() {
 		Expect(count(fmt.Sprintf("device_labels WHERE %s AND device_name = '%s' AND label_key || label_value IN ('siteb', 'addedy')", first, changed))).To(Equal(2))
 		Expect(count(fmt.Sprintf("device_timestamps WHERE %s AND name IN ('%s', '%s') AND last_seen IS NOT NULL", first, created, changed))).To(Equal(2))
 		Expect(count(fmt.Sprintf("device_endpoints WHERE %s AND device_name = '%s' AND type = 'oci'", first, changed))).To(Equal(1))
+		Expect(count(fmt.Sprintf("devices WHERE %s AND name = '%s' AND owner = 'Fleet/fleet-%s'", first, created, created))).To(Equal(1))
+		Expect(count(fmt.Sprintf("devices WHERE %s AND name = '%s' AND owner LIKE 'Fleet/gone-%%'", first, changed))).To(Equal(1))
 		for _, rows := range deviceRows {
 			Expect(count(fmt.Sprintf("%s WHERE %s = (SELECT id FROM organizations WHERE external_id = 'first') AND %s = '%s'", rows.table, rows.org, rows.name, deleted))).To(BeZero(), rows.table)
 		}
@@ -94,6 +100,8 @@ var _ = Describe("Devices written by release-1.5 during an upgrade", func() {
 			Expect(count(fmt.Sprintf("%[1]s r WHERE NOT EXISTS (SELECT 1 FROM devices d WHERE d.uid = r.device_uid AND d.org_id = r.%[2]s AND d.name = r.%[3]s)", rows.table, rows.org, rows.name))).
 				To(BeZero(), rows.table)
 		}
+		Expect(count("devices WHERE owner_uid IS NOT NULL")).NotTo(BeZero())
+		Expect(count("devices d WHERE d.owner_uid IS DISTINCT FROM (SELECT f.uid FROM fleets f WHERE f.org_id = d.org_id AND 'Fleet/' || f.name = d.owner)")).To(BeZero())
 		Expect(count("devices d WHERE NOT EXISTS (SELECT 1 FROM device_timestamps t WHERE t.device_uid = d.uid)")).To(BeZero())
 		Expect(count(`(SELECT d.uid, l.key, l.value FROM devices d, jsonb_each_text(d.labels) l
 			EXCEPT SELECT device_uid, label_key, label_value FROM device_labels) missing`)).To(BeZero())
@@ -130,6 +138,7 @@ var _ = Describe("Devices written by release-1.5 during an upgrade", func() {
 			Expect(schemaOf(db)).To(Equal(schemaOf(newInstallation(ctx, log))))
 		},
 		Entry("before the first device has a UID", "devices", "uid"),
+		Entry("before the first device is linked to its fleet", "devices", "owner_uid"),
 		Entry("before the first label has a UID", "device_labels", "device_uid"),
 		Entry("before the last table has UIDs", "updater_policy_targets", "device_uid"),
 	)
@@ -163,6 +172,15 @@ var _ = Describe("Devices written by release-1.5 during an upgrade", func() {
 		Expect(count("devices WHERE name LIKE 'new-%'")).To(Equal(rounds))
 		expectWritten(fmt.Sprintf("new-%d", rounds-1), "old-1499", "old-0")
 		expectLinked()
+	})
+
+	It("When a fleet of the same name exists in another organization it should link each device to its own fleet", func() {
+		exec(`INSERT INTO fleets (org_id, name, spec, status, generation, resource_version)
+			SELECT id, 'same', '{}', '{}', 1, 1 FROM organizations WHERE external_id IN ('first', 'second')`)
+		addDevices("old-", 2)
+		exec(`UPDATE devices SET owner = 'Fleet/same' WHERE name LIKE 'old-%'`)
+		Expect(migration.Run(ctx, db, log, false, enrollmentSignerName)).To(Succeed())
+		Expect(count("devices d JOIN fleets f ON f.uid = d.owner_uid AND f.org_id = d.org_id WHERE d.name LIKE 'old-%'")).To(Equal(4))
 	})
 
 	It("When no device exists it should change the tables in the schema transaction", func() {

@@ -154,6 +154,11 @@ func TestStoreErrorToApiStatus(t *testing.T) {
 			expectedCode: 409,
 		},
 		{
+			name:         "When the new owner does not exist it should return 409",
+			err:          flterrors.ErrOwnerNotFound,
+			expectedCode: 409,
+		},
+		{
 			name:         "When err is ErrDuplicateDeltaStorageTarget it should return 409",
 			err:          flterrors.ErrDuplicateDeltaStorageTarget,
 			expectedCode: 409,

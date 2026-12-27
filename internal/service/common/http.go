@@ -194,6 +194,7 @@ var conflictErrors = map[error]bool{
 	flterrors.ErrNoRowsUpdated:                       true,
 	flterrors.ErrResourceVersionConflict:             true,
 	flterrors.ErrResourceOwnerIsNil:                  true,
+	flterrors.ErrOwnerNotFound:                       true,
 	flterrors.ErrTemplateVersionIsNil:                true,
 	flterrors.ErrInvalidTemplateVersion:              true,
 	flterrors.ErrNoRenderedVersion:                   true,

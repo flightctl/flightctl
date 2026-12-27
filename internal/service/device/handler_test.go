@@ -14,6 +14,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/identity"
+	"github.com/flightctl/flightctl/internal/service/common"
 	"github.com/flightctl/flightctl/internal/service/firmware"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
@@ -310,6 +311,89 @@ func TestReplaceDeviceOwnership(t *testing.T) {
 		require.NotNil(t, result)
 		require.Equal(t, "img-updated", st.device.devices["unowned-device"].Spec.Os.Image)
 	})
+}
+
+func TestSetDeviceOwner(t *testing.T) {
+	const name = "dev"
+	old := &domain.OwnerRef{Kind: domain.FleetKind, Name: "f1", UID: "uid-1"}
+	recreated := &domain.OwnerRef{Kind: domain.FleetKind, Name: "f1", UID: "uid-2"}
+
+	tests := []struct {
+		name     string
+		current  *domain.OwnerRef
+		expected *domain.OwnerRef
+		owner    *domain.OwnerRef
+		wantCode int32
+		want     *domain.OwnerRef
+	}{
+		{"When the fleet was created again it should write the new UID", old, old, recreated, http.StatusOK, recreated},
+		{"When a device has no owner it should write name and UID", nil, nil, old, http.StatusOK, old},
+		{"When the owner is removed it should clear name and UID", old, old, nil, http.StatusOK, nil},
+		{"When another object with the expected name owns the device it should return a conflict", recreated, old, nil, http.StatusConflict, recreated},
+		{"When the expected owner was deleted it should return a conflict", &domain.OwnerRef{Kind: domain.FleetKind, Name: "f1"}, old, nil, http.StatusConflict, &domain.OwnerRef{Kind: domain.FleetKind, Name: "f1"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			st, _, svc := newTestHandler()
+			ctx, orgId := context.Background(), uuid.New()
+			device := domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr(name)}, Spec: &domain.DeviceSpec{}}
+			domain.SetOwner(&device.Metadata, tt.current)
+			_, err := st.device.Create(ctx, orgId, &device, nil)
+			require.NoError(t, err)
+
+			_, status := svc.SetDeviceOwner(ctx, orgId, name, tt.expected, tt.owner)
+
+			require.Equal(t, tt.wantCode, status.Code, status.Message)
+			got, err := domain.OwnerOf(&st.device.devices[name].Metadata)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestReplaceDeviceKeepsOwnerNameAndUIDTogether(t *testing.T) {
+	first := &domain.OwnerRef{Kind: domain.FleetKind, Name: "f1", UID: "uid-1"}
+	second := &domain.OwnerRef{Kind: domain.FleetKind, Name: "f2", UID: "uid-2"}
+
+	tests := []struct {
+		name  string
+		owner *domain.OwnerRef
+		unset []string
+		want  *domain.OwnerRef
+	}{
+		{"When the request has no owner it should keep both", nil, nil, first},
+		{"When the request has another owner it should replace both", second, nil, second},
+		{"When the owner is unset it should clear both", nil, []string{"owner"}, nil},
+	}
+	for _, tt := range tests {
+		for operation, write := range map[string]func(svc Service, ctx context.Context, orgId uuid.UUID, device domain.Device) error{
+			"replace": func(svc Service, ctx context.Context, orgId uuid.UUID, device domain.Device) error {
+				_, status := svc.ReplaceDevice(ctx, orgId, "dev", device, tt.unset, false, false)
+				return common.ApiStatusToErr(status)
+			},
+			"update": func(svc Service, ctx context.Context, orgId uuid.UUID, device domain.Device) error {
+				_, err := svc.UpdateDevice(ctx, orgId, "dev", device, tt.unset)
+				return err
+			},
+		} {
+			t.Run(tt.name+" ("+operation+")", func(t *testing.T) {
+				st, _, svc := newTestHandler()
+				ctx, orgId := context.Background(), uuid.New()
+				device := domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr("dev")}, Spec: &domain.DeviceSpec{}}
+				domain.SetOwner(&device.Metadata, first)
+				_, err := st.device.Create(ctx, orgId, &device, nil)
+				require.NoError(t, err)
+
+				request := domain.Device{Metadata: domain.ObjectMeta{Name: lo.ToPtr("dev")}, Spec: &domain.DeviceSpec{}}
+				domain.SetOwner(&request.Metadata, tt.owner)
+				require.NoError(t, write(svc, ctx, orgId, request))
+
+				got, err := domain.OwnerOf(&st.device.devices["dev"].Metadata)
+				require.NoError(t, err)
+				require.Equal(t, tt.want, got)
+			})
+		}
+	}
 }
 
 func TestReplaceDeviceSpec_PreservesOnlineWhenRecentlySeen(t *testing.T) {

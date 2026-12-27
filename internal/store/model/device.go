@@ -266,6 +266,10 @@ func NewDeviceFromApiResource(resource *domain.Device) (*Device, error) {
 		}
 	}
 
+	ownerUID, err := ownerUIDFromAPI(resource.Metadata.OwnerUid)
+	if err != nil {
+		return nil, err
+	}
 	return &Device{
 		Resource: Resource{
 			Name:            *resource.Metadata.Name,
@@ -273,6 +277,7 @@ func NewDeviceFromApiResource(resource *domain.Device) (*Device, error) {
 			Annotations:     lo.FromPtr(resource.Metadata.Annotations),
 			Generation:      clonePtr(resource.Metadata.Generation),
 			Owner:           clonePtr(resource.Metadata.Owner),
+			OwnerUID:        ownerUID,
 			ResourceVersion: resourceVersion,
 		},
 		Alias:             alias,
@@ -456,6 +461,7 @@ func (d *Device) ToApiResource(opts ...APIResourceOption) (*domain.Device, error
 			Annotations:       lo.ToPtr(util.EnsureMap(d.Resource.Annotations)),
 			Generation:        clonePtr(d.Generation),
 			Owner:             clonePtr(d.Owner),
+			OwnerUid:          UIDToAPI(lo.FromPtr(d.OwnerUID)),
 			ResourceVersion:   resourceVersion,
 		},
 		Spec:   &spec,

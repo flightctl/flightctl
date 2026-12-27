@@ -23,12 +23,11 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/service/common"
@@ -64,6 +63,11 @@ func fleetSelectorMatching(ctx context.Context, orgId uuid.UUID, event domain.Ev
 
 	return err
 }
+
+const maxOwnerAttempts = 5
+
+// errOwnerConflict means that the owner of the device or the new owner changed.
+var errOwnerConflict = errors.New("owner changed")
 
 type FleetSelectorMatchingLogic struct {
 	log          logrus.FieldLogger
@@ -110,7 +114,7 @@ func (f FleetSelectorMatchingLogic) DeviceLabelsUpdated(ctx context.Context) err
 	}
 
 	// Get the current owner and make sure it's a fleet
-	currentOwnerFleet, isOwnerAFleet, err := getOwnerFleet(device)
+	_, isOwnerAFleet, err := getOwnerFleet(device)
 	if err != nil {
 		errorMsg := f.formatDeviceError(f.event.InvolvedObject.Name, "device labels update", fmt.Sprintf("failed to get owner fleet: %v", err))
 		f.log.Warnf("%s", errorMsg)
@@ -121,108 +125,66 @@ func (f FleetSelectorMatchingLogic) DeviceLabelsUpdated(ctx context.Context) err
 		return nil
 	}
 
-	if !f.hasLabels(device) {
-		return f.handleUnlabeledDevice(ctx, device)
-	}
-
-	// Find all fleets that match the device's labels
-	fleets, err := f.fetchAllFleets(ctx)
-	if err != nil {
-		errorMsg := f.formatCriticalError("device labels update", fmt.Sprintf("failed to fetch fleets: %v", err))
-		f.log.Errorf("%s", errorMsg)
-		return fmt.Errorf("%s", errorMsg)
-	}
-	matchingFleets := findMatchingFleets(*device.Metadata.Labels, fleets)
-
-	var processedWithErrors bool
-	// Handle different cases based on number of matching fleets
-	switch len(matchingFleets) {
-	case 0:
-		// No fleet matches, remove owner if it exists
-		if len(currentOwnerFleet) != 0 {
-			err = f.updateDeviceOwner(ctx, device, "")
-			if err != nil {
-				f.log.Warnf("Device-specific error: failed to update device owner for device %s (removing owner from %s): %v", f.event.InvolvedObject.Name, currentOwnerFleet, err)
-				processedWithErrors = true
-			}
-		}
-		// Set MultipleOwners condition to false
-		err = f.setDeviceMultipleOwnersCondition(ctx, device, matchingFleets)
-		if err != nil {
-			f.log.Warnf("Device-specific error: failed to set multiple owners condition for device %s (no matching fleets): %v", f.event.InvolvedObject.Name, err)
-			processedWithErrors = true
-		}
-	case 1:
-		// Single fleet matches, update owner if needed
-		newOwnerFleet := matchingFleets[0]
-		if currentOwnerFleet != newOwnerFleet {
-			err = f.updateDeviceOwner(ctx, device, newOwnerFleet)
-			if err != nil {
-				f.log.Warnf("Device-specific error: failed to update device owner for device %s (from %s to %s): %v", f.event.InvolvedObject.Name, currentOwnerFleet, newOwnerFleet, err)
-				processedWithErrors = true
-			}
-		}
-		// Set MultipleOwners condition to false
-		err = f.setDeviceMultipleOwnersCondition(ctx, device, matchingFleets)
-		if err != nil {
-			f.log.Warnf("Device-specific error: failed to set multiple owners condition for device %s (single fleet match: %s): %v", f.event.InvolvedObject.Name, newOwnerFleet, err)
-			processedWithErrors = true
-		}
-	default:
-		// Multiple fleets match - do NOT update device owner, only set condition
-		err = f.setDeviceMultipleOwnersCondition(ctx, device, matchingFleets)
-		if err != nil {
-			f.log.Warnf("Device-specific error: failed to set multiple owners condition for device %s (multiple fleet matches: %v): %v", f.event.InvolvedObject.Name, matchingFleets, err)
-			processedWithErrors = true
-		}
-	}
-
-	if processedWithErrors {
-		return fmt.Errorf("device labels update completed with errors")
+	if err := f.recomputeDeviceOwnership(ctx, device, f.newFleetList(ctx)); err != nil {
+		errorMsg := f.formatDeviceError(f.event.InvolvedObject.Name, "device labels update", fmt.Sprintf("failed to recompute ownership: %v", err))
+		f.log.Warnf("%s", errorMsg)
+		return errors.New(errorMsg)
 	}
 	return nil
 }
 
 // Iterate devices that match the fleet's selector and set owners/conditions as necessary
 func (f FleetSelectorMatchingLogic) FleetSelectorUpdated(ctx context.Context) error {
-	startTime := time.Now()
 	f.log.Infof("Checking fleet owner due to fleet selector update %s/%s", f.orgId, f.event.InvolvedObject.Name)
 
-	// Setup lazy fleet fetching
-	allFleetsFetcher := f.createFleetFetcher(ctx)
+	fleets := f.newFleetList(ctx)
+
+	// A deletion of the fleet leaves its name in the devices, also if a fleet
+	// with this name exists again.
+	owner := *util.SetResourceOwner(domain.FleetKind, f.event.InvolvedObject.Name)
+	unlinkedErr := f.recomputeDevices(ctx, fmt.Sprintf("metadata.owner=%s,!metadata.ownerUid", owner), fleets)
 
 	// Validate and get fleet
-	result := f.validateAndGetFleet(ctx, allFleetsFetcher, startTime)
+	result := f.validateAndGetFleet(ctx, fleets)
 	if result.Error != nil {
-		return result.Error
+		return errors.Join(unlinkedErr, result.Error)
 	}
 
 	// Process fleet selector updates (only if fleet exists)
 	var stats ProcessingStats
 	if result.Fleet != nil {
-		stats = f.processFleetSelectorUpdate(ctx, result.Fleet, allFleetsFetcher)
+		stats = f.processFleetSelectorUpdate(ctx, result.Fleet, fleets)
 	}
 
 	if stats.TotalErrors > 0 {
-		return fmt.Errorf("fleet selector processing completed with %d errors out of %d devices processed", stats.TotalErrors, stats.TotalDevicesProcessed)
+		return errors.Join(unlinkedErr, fmt.Errorf("fleet selector processing completed with %d errors out of %d devices processed", stats.TotalErrors, stats.TotalDevicesProcessed))
 	}
 
-	return nil
+	return unlinkedErr
 }
 
-// createFleetFetcher creates a lazy fleet fetcher using sync.Once
-func (f FleetSelectorMatchingLogic) createFleetFetcher(ctx context.Context) func() ([]domain.Fleet, error) {
-	var once sync.Once
-	var allFleets []domain.Fleet
-	var fetchErr error
+// fleetList reads the fleets of the organization when they are first needed.
+type fleetList struct {
+	fetch  func() ([]domain.Fleet, error)
+	loaded bool
+	fleets []domain.Fleet
+	err    error
+}
 
-	return func() ([]domain.Fleet, error) {
-		once.Do(func() {
-			allFleets, fetchErr = f.fetchAllFleets(ctx)
-		})
-		return allFleets, fetchErr
+func (f FleetSelectorMatchingLogic) newFleetList(ctx context.Context) *fleetList {
+	return &fleetList{fetch: func() ([]domain.Fleet, error) { return f.fetchAllFleets(ctx) }}
+}
+
+func (l *fleetList) get() ([]domain.Fleet, error) {
+	if !l.loaded {
+		l.fleets, l.err = l.fetch()
+		l.loaded = true
 	}
+	return l.fleets, l.err
 }
+
+// expire makes the next get read the fleets again.
+func (l *fleetList) expire() { l.loaded = false }
 
 // FleetValidationResult holds the result of fleet validation
 type FleetValidationResult struct {
@@ -231,14 +193,13 @@ type FleetValidationResult struct {
 }
 
 // validateAndGetFleet validates the fleet exists and returns it, or handles deletion cases
-func (f FleetSelectorMatchingLogic) validateAndGetFleet(ctx context.Context, allFleetsFetcher func() ([]domain.Fleet, error), startTime time.Time) FleetValidationResult {
+func (f FleetSelectorMatchingLogic) validateAndGetFleet(ctx context.Context, fleets *fleetList) FleetValidationResult {
 	fleet, status := f.fleetSvc.GetFleet(ctx, f.orgId, f.event.InvolvedObject.Name, domain.GetFleetParams{})
 	if status.Code != http.StatusOK {
 		if status.Code == http.StatusNotFound {
-			// Case 1: Fleet was deleted - recompute matching fleets for devices that had this fleet as owner
-			f.log.Infof("Fleet %s was deleted, recomputing owners for devices that had this fleet as owner", f.event.InvolvedObject.Name)
-			err := f.clearFleetOwnershipFromDevices(ctx, allFleetsFetcher)
-			return FleetValidationResult{Fleet: nil, Error: err}
+			// Case 1: Fleet was deleted - its devices have been processed, but this can also resolve multiple owners
+			f.log.Infof("Fleet %s was deleted, re-examining devices with multiple owners", f.event.InvolvedObject.Name)
+			return FleetValidationResult{Fleet: nil, Error: f.resolveMultipleOwners(ctx, fleets)}
 		}
 		errorMsg := f.formatCriticalError("fleet selector update", fmt.Sprintf("failed to get fleet: %s", status.Message))
 		f.log.Errorf("%s", errorMsg)
@@ -248,7 +209,7 @@ func (f FleetSelectorMatchingLogic) validateAndGetFleet(ctx context.Context, all
 	// empty selector matches no devices - treat as if fleet was deleted
 	if len(getMatchLabelsSafe(fleet)) == 0 {
 		f.log.Infof("Fleet %s has empty selector (matches no devices), clearing device ownership", f.event.InvolvedObject.Name)
-		err := f.clearFleetOwnershipFromDevices(ctx, allFleetsFetcher)
+		err := errors.Join(f.recomputeDevices(ctx, ownedBy(fleet), fleets), f.resolveMultipleOwners(ctx, fleets))
 		return FleetValidationResult{Fleet: nil, Error: err}
 	}
 
@@ -262,41 +223,39 @@ type ProcessingStats struct {
 }
 
 // processFleetSelectorUpdate handles all the fleet selector processing steps
-func (f FleetSelectorMatchingLogic) processFleetSelectorUpdate(ctx context.Context, fleet *domain.Fleet, allFleetsFetcher func() ([]domain.Fleet, error)) ProcessingStats {
+func (f FleetSelectorMatchingLogic) processFleetSelectorUpdate(ctx context.Context, fleet *domain.Fleet, fleets *fleetList) ProcessingStats {
 	var stats ProcessingStats
 
 	// Case 2: Handle devices previously owned by this fleet but no longer match
-	devicesProcessed, errors := f.handleOrphanedDevices(ctx, fleet, allFleetsFetcher)
+	devicesProcessed, errors := f.handleOrphanedDevices(ctx, fleet, fleets)
 	stats.TotalDevicesProcessed += devicesProcessed
 	stats.TotalErrors += errors
 
 	// Case 3: Handle devices now matching this fleet that have no owner or multipleowners condition
-	devicesProcessed, errors = f.handleDevicesMatchingFleet(ctx, fleet, allFleetsFetcher)
+	devicesProcessed, errors = f.handleDevicesMatchingFleet(ctx, fleet, fleets)
 	stats.TotalDevicesProcessed += devicesProcessed
 	stats.TotalErrors += errors
 
 	// Case 4: Re-examine all devices with multipleowners condition set
-	devicesProcessed, errors = f.handleDevicesWithMultipleOwnersCondition(ctx, allFleetsFetcher)
+	devicesProcessed, errors = f.handleDevicesWithMultipleOwnersCondition(ctx, fleets)
 	stats.TotalDevicesProcessed += devicesProcessed
 	stats.TotalErrors += errors
 
 	return stats
 }
 
-// Helper method to clear fleet ownership from devices and cleanup multiple owners conditions
-func (f FleetSelectorMatchingLogic) clearFleetOwnershipFromDevices(ctx context.Context, allFleetsFetcher func() ([]domain.Fleet, error)) error {
-
-	// Get all devices that had this fleet as owner
+// recomputeDevices recomputes the owner of all devices that a field selector finds.
+func (f FleetSelectorMatchingLogic) recomputeDevices(ctx context.Context, fieldSelector string, fleets *fleetList) error {
 	listParams := domain.ListDevicesParams{
-		FieldSelector: lo.ToPtr(fmt.Sprintf("metadata.owner=%s", *util.SetResourceOwner(domain.FleetKind, f.event.InvolvedObject.Name))),
+		FieldSelector: &fieldSelector,
 		Limit:         lo.ToPtr(f.itemsPerPage),
 	}
 
-	errors := 0
+	failed := 0
 	for {
 		devices, status := f.deviceSvc.ListDevices(ctx, f.orgId, listParams, nil)
 		if status.Code != http.StatusOK {
-			return fmt.Errorf("failed to list devices owned by deleted fleet: %s", status.Message)
+			return fmt.Errorf("failed to list devices of fleet %s: %s", f.event.InvolvedObject.Name, status.Message)
 		}
 
 		for _, device := range devices.Items {
@@ -304,18 +263,9 @@ func (f FleetSelectorMatchingLogic) clearFleetOwnershipFromDevices(ctx context.C
 				f.log.Infof("Skipping ownership recomputation for device %s/%s: enrollment hooks gate is active", f.orgId, lo.FromPtr(device.Metadata.Name))
 				continue
 			}
-
-			// Recompute matching fleets for this device
-			allFleets, err := allFleetsFetcher()
-			if err != nil {
-				f.log.Errorf("failed to fetch all fleets: %v", err)
-				errors++
-				continue
-			}
-			err = f.recomputeDeviceOwnership(ctx, &device, allFleets)
-			if err != nil {
+			if err := f.recomputeDeviceOwnership(ctx, &device, fleets); err != nil {
 				f.log.Errorf("failed to recompute ownership for device %s/%s: %v", f.orgId, *device.Metadata.Name, err)
-				errors++
+				failed++
 			}
 		}
 
@@ -324,20 +274,25 @@ func (f FleetSelectorMatchingLogic) clearFleetOwnershipFromDevices(ctx context.C
 		}
 		listParams.Continue = devices.Metadata.Continue
 	}
-
-	// Also re-examine devices with multipleowners condition since fleet deletion
-	// might resolve multiple owner conflicts
-	_, multipleOwnersErrors := f.handleDevicesWithMultipleOwnersCondition(ctx, allFleetsFetcher)
-	errors += multipleOwnersErrors
-
-	if errors != 0 {
-		return fmt.Errorf("failed to recompute ownership for %d devices", errors)
+	if failed != 0 {
+		return fmt.Errorf("failed to recompute ownership for %d devices", failed)
 	}
 	return nil
 }
 
+func (f FleetSelectorMatchingLogic) resolveMultipleOwners(ctx context.Context, fleets *fleetList) error {
+	if _, failed := f.handleDevicesWithMultipleOwnersCondition(ctx, fleets); failed != 0 {
+		return fmt.Errorf("failed to recompute ownership for %d devices with multiple owners", failed)
+	}
+	return nil
+}
+
+func ownedBy(fleet *domain.Fleet) string {
+	return "metadata.ownerUid=" + lo.FromPtr(fleet.Metadata.Uid)
+}
+
 // Case 3: Handle devices now matching this fleet that have no owner or multipleowners condition
-func (f FleetSelectorMatchingLogic) handleDevicesMatchingFleet(ctx context.Context, fleet *domain.Fleet, allFleetsFetcher func() ([]domain.Fleet, error)) (int, int) {
+func (f FleetSelectorMatchingLogic) handleDevicesMatchingFleet(ctx context.Context, fleet *domain.Fleet, fleets *fleetList) (int, int) {
 	f.log.Infof("Handling devices now matching fleet %s", f.event.InvolvedObject.Name)
 
 	// Get devices that match this fleet's selector
@@ -387,13 +342,13 @@ func (f FleetSelectorMatchingLogic) handleDevicesMatchingFleet(ctx context.Conte
 			}
 
 			// Process device to recompute ownership
-			allFleets, err := allFleetsFetcher()
+			_, err := fleets.get()
 			if err != nil {
 				f.log.Errorf("Critical system error: failed to fetch all fleets while processing device %s: %v", lo.FromPtr(device.Metadata.Name), err)
 				errors++
 				return devicesProcessed, errors
 			}
-			err = f.recomputeDeviceOwnership(ctx, &device, allFleets)
+			err = f.recomputeDeviceOwnership(ctx, &device, fleets)
 			if err != nil {
 				f.log.Warnf("Device-specific error: failed to recompute ownership for device %s (labels: %v, current owner: %s): %v",
 					lo.FromPtr(device.Metadata.Name),
@@ -439,7 +394,7 @@ func (f FleetSelectorMatchingLogic) hasLabels(device *domain.Device) bool {
 func (f FleetSelectorMatchingLogic) handleUnlabeledDevice(ctx context.Context, device *domain.Device) error {
 	// remove owner if it exists
 	if lo.FromPtr(device.Metadata.Owner) != "" {
-		err := f.updateDeviceOwner(ctx, device, "")
+		err := f.updateDeviceOwner(ctx, device, nil)
 		if err != nil {
 			return err
 		}
@@ -448,51 +403,69 @@ func (f FleetSelectorMatchingLogic) handleUnlabeledDevice(ctx context.Context, d
 	return f.setDeviceMultipleOwnersCondition(ctx, device, []string{})
 }
 
-// Helper function to recompute device ownership given all fleets
-func (f FleetSelectorMatchingLogic) recomputeDeviceOwnership(ctx context.Context, device *domain.Device, allFleets []domain.Fleet) error {
+// recomputeDeviceOwnership assigns a device to the fleet that matches it. If its
+// owner or a fleet changes in the meantime, it reads both again.
+func (f FleetSelectorMatchingLogic) recomputeDeviceOwnership(ctx context.Context, device *domain.Device, fleets *fleetList) error {
+	for attempt := 1; ; attempt++ {
+		err := f.assignDevice(ctx, device, fleets)
+		if !errors.Is(err, errOwnerConflict) || attempt == maxOwnerAttempts {
+			return err
+		}
+		fleets.expire()
+		current, status := f.deviceSvc.GetDevice(ctx, f.orgId, *device.Metadata.Name)
+		if status.Code == http.StatusNotFound {
+			return nil
+		}
+		if status.Code != http.StatusOK {
+			return common.ApiStatusToErr(status)
+		}
+		if domain.IsDeviceEnrollmentHooksGated(current) {
+			return nil
+		}
+		*device = *current
+	}
+}
+
+func (f FleetSelectorMatchingLogic) assignDevice(ctx context.Context, device *domain.Device, fleets *fleetList) error {
 	if !f.hasLabels(device) {
 		return f.handleUnlabeledDevice(ctx, device)
 	}
 
-	// Find all fleets that match the device's labels
-	matchingFleets := findMatchingFleets(*device.Metadata.Labels, allFleets)
-
-	// Get current owner fleet
-	currentOwnerFleet, isOwnerAFleet, err := getOwnerFleet(device)
+	allFleets, err := fleets.get()
 	if err != nil {
 		return err
 	}
-	if !isOwnerAFleet {
-		currentOwnerFleet = ""
+	matchingFleets := findMatchingFleets(*device.Metadata.Labels, allFleets)
+
+	owner, err := domain.OwnerOf(&device.Metadata)
+	if err != nil {
+		return err
+	}
+	if owner != nil && owner.Kind != domain.FleetKind {
+		owner = nil
 	}
 
-	// Handle different cases based on number of matching fleets
+	newOwner := owner
 	switch len(matchingFleets) {
 	case 0:
-		// No fleet matches, remove owner if it exists
-		if currentOwnerFleet != "" {
-			err = f.updateDeviceOwner(ctx, device, "")
-			if err != nil {
-				return err
-			}
-		}
-		// Set MultipleOwners condition to false
-		return f.setDeviceMultipleOwnersCondition(ctx, device, matchingFleets)
+		newOwner = nil
 	case 1:
-		// Single fleet matches, update owner if needed
-		newOwnerFleet := matchingFleets[0]
-		if currentOwnerFleet != newOwnerFleet {
-			err = f.updateDeviceOwner(ctx, device, newOwnerFleet)
-			if err != nil {
-				return err
+		newOwner = &matchingFleets[0]
+	default:
+		// Several fleets match - do not choose one, but keep a fleet that was
+		// deleted and created again.
+		if owner != nil && owner.UID == "" {
+			if same, ok := lo.Find(matchingFleets, func(fleet domain.OwnerRef) bool { return fleet.Name == owner.Name }); ok {
+				newOwner = &same
 			}
 		}
-		// Set MultipleOwners condition to false
-		return f.setDeviceMultipleOwnersCondition(ctx, device, matchingFleets)
-	default:
-		// Multiple fleets match - do NOT update device owner, only set condition
-		return f.setDeviceMultipleOwnersCondition(ctx, device, matchingFleets)
 	}
+	if lo.FromPtr(newOwner) != lo.FromPtr(owner) {
+		if err := f.updateDeviceOwner(ctx, device, newOwner); err != nil {
+			return err
+		}
+	}
+	return f.setDeviceMultipleOwnersCondition(ctx, device, lo.Map(matchingFleets, func(fleet domain.OwnerRef, _ int) string { return fleet.Name }))
 }
 
 func (f FleetSelectorMatchingLogic) setDeviceMultipleOwnersCondition(ctx context.Context, device *domain.Device, matchingFleets []string) error {
@@ -532,28 +505,36 @@ func (f FleetSelectorMatchingLogic) setDeviceMultipleOwnersCondition(ctx context
 }
 
 // Update a device's owner, which in effect updates the fleet (may require rollout to the device)
-func (f FleetSelectorMatchingLogic) updateDeviceOwner(ctx context.Context, device *domain.Device, newOwnerFleet string) error {
+func (f FleetSelectorMatchingLogic) updateDeviceOwner(ctx context.Context, device *domain.Device, newOwner *domain.OwnerRef) error {
 	// do not update decommissioning devices
 	if device.Spec != nil && device.Spec.Decommissioning != nil {
 		f.log.Debugf("Skipping update of device owner for decommissioned device: %s", device.Metadata.Name)
 		return nil
 	}
 
-	var newOwnerRef *string
-	if len(newOwnerFleet) != 0 {
-		newOwnerRef = util.SetResourceOwner(domain.FleetKind, newOwnerFleet)
+	owner, err := domain.OwnerOf(&device.Metadata)
+	if err != nil {
+		return err
 	}
-
-	f.log.Infof("Updating fleet of device %s from %s to %s", *device.Metadata.Name, util.DefaultIfNil(device.Metadata.Owner, "<none>"), util.DefaultIfNil(newOwnerRef, "<none>"))
+	f.log.Infof("Updating fleet of device %s from %s to %s", *device.Metadata.Name, describeOwner(owner), describeOwner(newOwner))
 	// SetDeviceOwner (unlike ReplaceDevice) doesn't require our resourceVersion to match and
 	// never touches Spec/Labels/Annotations, so it can't race with agent status heartbeats
 	// or clobber a spec that's being concurrently rendered/rolled out for this device.
-	_, status := f.deviceSvc.SetDeviceOwner(ctx, f.orgId, *device.Metadata.Name, device.Metadata.Owner, newOwnerRef)
-
+	_, status := f.deviceSvc.SetDeviceOwner(ctx, f.orgId, *device.Metadata.Name, owner, newOwner)
+	if status.Code == http.StatusConflict {
+		return fmt.Errorf("%w: %s", errOwnerConflict, status.Message)
+	}
 	if err := common.ApiStatusToErr(status); err != nil {
 		return err
 	}
 	return f.deviceSvc.UpdateServerSideDeviceStatus(ctx, f.orgId, *device.Metadata.Name)
+}
+
+func describeOwner(owner *domain.OwnerRef) string {
+	if owner == nil {
+		return "<none>"
+	}
+	return fmt.Sprintf("%s (%s)", owner.Name, lo.CoalesceOrEmpty(owner.UID, "deleted"))
 }
 
 func (f FleetSelectorMatchingLogic) fetchAllFleets(ctx context.Context) ([]domain.Fleet, error) {
@@ -604,12 +585,12 @@ func labelSelectorFromLabelMap(labels map[string]string) *string {
 	return lo.ToPtr(strings.Join(parts, ","))
 }
 
-func findMatchingFleets(labels map[string]string, fleets []domain.Fleet) []string {
+func findMatchingFleets(labels map[string]string, fleets []domain.Fleet) []domain.OwnerRef {
 	// Find all fleets with a selector that the device matches
-	var matchingFleets []string
+	var matchingFleets []domain.OwnerRef
 	for _, fleet := range fleets {
 		if util.LabelsMatchLabelSelector(labels, getMatchLabelsSafe(&fleet)) {
-			matchingFleets = append(matchingFleets, *fleet.Metadata.Name)
+			matchingFleets = append(matchingFleets, domain.OwnerRef{Kind: domain.FleetKind, Name: *fleet.Metadata.Name, UID: lo.FromPtr(fleet.Metadata.Uid)})
 		}
 	}
 	return matchingFleets
@@ -625,7 +606,7 @@ func (f FleetSelectorMatchingLogic) formatDeviceError(deviceName, operation, mes
 }
 
 // Wrapper methods that return device counts and error counts
-func (f FleetSelectorMatchingLogic) handleOrphanedDevices(ctx context.Context, fleet *domain.Fleet, allFleetsFetcher func() ([]domain.Fleet, error)) (int, int) {
+func (f FleetSelectorMatchingLogic) handleOrphanedDevices(ctx context.Context, fleet *domain.Fleet, fleets *fleetList) (int, int) {
 	f.log.Infof("Handling devices previously owned by fleet %s but no longer match", f.event.InvolvedObject.Name)
 
 	// Get devices owned by this fleet that no longer match its selector
@@ -642,7 +623,7 @@ func (f FleetSelectorMatchingLogic) handleOrphanedDevices(ctx context.Context, f
 	listParams := domain.ListDevicesParams{
 		Limit:         lo.ToPtr(f.itemsPerPage),
 		LabelSelector: lo.ToPtr(fmt.Sprintf("(%s) != (%s)", strings.Join(keys, ","), strings.Join(values, ","))),
-		FieldSelector: lo.ToPtr(fmt.Sprintf("metadata.owner=%s", *util.SetResourceOwner(domain.FleetKind, f.event.InvolvedObject.Name))),
+		FieldSelector: lo.ToPtr(ownedBy(fleet)),
 	}
 
 	devicesProcessed, errors := 0, 0
@@ -674,12 +655,12 @@ func (f FleetSelectorMatchingLogic) handleOrphanedDevices(ctx context.Context, f
 
 			devicesProcessed++
 			// Recompute matching fleets for this orphaned device
-			allFleets, err := allFleetsFetcher()
+			_, err := fleets.get()
 			if err != nil {
 				f.log.Errorf("Critical system error: failed to fetch all fleets while processing orphaned device %s: %v", lo.FromPtr(device.Metadata.Name), err)
 				return devicesProcessed, errors + 1
 			}
-			err = f.recomputeDeviceOwnership(ctx, &device, allFleets)
+			err = f.recomputeDeviceOwnership(ctx, &device, fleets)
 			if err != nil {
 				f.log.Warnf("Device-specific error: failed to recompute ownership for orphaned device %s (labels: %v, current owner: %s): %v",
 					lo.FromPtr(device.Metadata.Name),
@@ -699,7 +680,7 @@ func (f FleetSelectorMatchingLogic) handleOrphanedDevices(ctx context.Context, f
 	return devicesProcessed, errors
 }
 
-func (f FleetSelectorMatchingLogic) handleDevicesWithMultipleOwnersCondition(ctx context.Context, allFleetsFetcher func() ([]domain.Fleet, error)) (int, int) {
+func (f FleetSelectorMatchingLogic) handleDevicesWithMultipleOwnersCondition(ctx context.Context, fleets *fleetList) (int, int) {
 	f.log.Infof("Re-examining all devices with multipleowners condition")
 
 	devicesProcessed, errors := 0, 0
@@ -750,13 +731,13 @@ func (f FleetSelectorMatchingLogic) handleDevicesWithMultipleOwnersCondition(ctx
 			}
 
 			// Recompute ownership for this device
-			allFleets, err := allFleetsFetcher()
+			_, err := fleets.get()
 			if err != nil {
 				f.log.Errorf("Critical system error: failed to fetch all fleets while processing device with multiple owners condition %s: %v", lo.FromPtr(device.Metadata.Name), err)
 				errors++
 				continue
 			}
-			err = f.recomputeDeviceOwnership(ctx, &device, allFleets)
+			err = f.recomputeDeviceOwnership(ctx, &device, fleets)
 			if err != nil {
 				f.log.Warnf("Device-specific error: failed to recompute ownership for device with multiple owners condition %s (labels: %v, current owner: %s): %v",
 					lo.FromPtr(device.Metadata.Name),

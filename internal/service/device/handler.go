@@ -462,12 +462,11 @@ func (h *DeviceServiceHandler) ReplaceDevice(ctx context.Context, orgId uuid.UUI
 		if enforceCapabilities && isPackageModeOsTargetConflict(current, &device) {
 			return flterrors.ErrOsTargetNotSupportedOnPackageMode
 		}
-		owner := current.Metadata.Owner
 		if device.Metadata.Owner != nil || lo.Contains(fieldsToUnset, "owner") {
-			owner = device.Metadata.Owner
+			current.Metadata.Owner, current.Metadata.OwnerUid = device.Metadata.Owner, device.Metadata.OwnerUid
 		}
 		if spec != nil {
-			repositoryRefs, admitted := h.admitFirmware(ctx, orgId, current.Spec, spec, false, owner)
+			repositoryRefs, admitted := h.admitFirmware(ctx, orgId, current.Spec, spec, false, current.Metadata.Owner)
 			if admitted.Code != http.StatusOK {
 				callbackStatus = admitted
 				return common.ApiStatusToErr(admitted)
@@ -481,7 +480,6 @@ func (h *DeviceServiceHandler) ReplaceDevice(ctx context.Context, orgId uuid.UUI
 		if device.Metadata.Annotations != nil || lo.Contains(fieldsToUnset, "annotations") {
 			current.Metadata.Annotations = device.Metadata.Annotations
 		}
-		current.Metadata.Owner = owner
 		_ = updateServiceSideStatusWithStash(ctx, orgId, current, m, h.fleetStore, h.log)
 		return pruneLifecycleOnCurrent(h.log, current)
 	}, devicestore.WithTimestamp())
@@ -543,23 +541,27 @@ func (h *DeviceServiceHandler) ReplaceDeviceSpec(ctx context.Context, orgId uuid
 	return result, common.StoreErrorToApiStatus(err, false, domain.DeviceKind, &name)
 }
 
-// SetDeviceOwner sets (newOwner non-nil) or clears (newOwner nil) only Owner, re-verified
-// against the freshly-loaded device's owner on every retry attempt. Spec/Labels/Annotations
-// are never part of the write payload, so this cannot race with heartbeats or clobber a
+// SetDeviceOwner sets or clears (owner nil) only the owner, and returns a conflict if the
+// device has another owner than expected or if the new owner does not exist. It is verified
+// against the freshly-loaded device on every retry attempt. Spec/Labels/Annotations are never
+// part of the write payload, so this cannot race with heartbeats or clobber a
 // concurrently-rendered spec the way a full ReplaceDevice call would.
-func (h *DeviceServiceHandler) SetDeviceOwner(ctx context.Context, orgId uuid.UUID, name string, expectedOwner *string, newOwner *string) (*domain.Device, domain.Status) {
+func (h *DeviceServiceHandler) SetDeviceOwner(ctx context.Context, orgId uuid.UUID, name string, expected, owner *domain.OwnerRef) (*domain.Device, domain.Status) {
 	result, before, _, err := h.deviceStore.Mutate(ctx, orgId, name, nil, func(m *devicestore.DeviceMutation) error {
 		if err := m.RequireExisting(); err != nil {
 			return err
 		}
-		current := m.Device
-		if err := rejectDecommissionedDevice(current); err != nil {
+		if err := rejectDecommissionedDevice(m.Device); err != nil {
 			return err
 		}
-		if util.DefaultIfNil(current.Metadata.Owner, "") != util.DefaultIfNil(expectedOwner, "") {
+		current, err := domain.OwnerOf(&m.Device.Metadata)
+		if err != nil {
+			return err
+		}
+		if lo.FromPtr(current) != lo.FromPtr(expected) {
 			return flterrors.ErrUpdatingResourceWithOwnerNotAllowed
 		}
-		current.Metadata.Owner = newOwner
+		domain.SetOwner(&m.Device.Metadata, owner)
 		return nil
 	})
 	h.callEventCallback(ctx, h.callbackDeviceUpdated, orgId, name, before, result, false, err)
@@ -588,13 +590,12 @@ func (h *DeviceServiceHandler) UpdateDevice(ctx context.Context, orgId uuid.UUID
 		if err := rejectDecommissionedDevice(current); err != nil {
 			return err
 		}
+		if device.Metadata.Owner != nil || lo.Contains(fieldsToUnset, "owner") {
+			current.Metadata.Owner, current.Metadata.OwnerUid = device.Metadata.Owner, device.Metadata.OwnerUid
+		}
 		if device.Spec != nil {
 			spec := firmware.PreserveOmittedFirmware(device.Spec, current.Spec)
-			owner := current.Metadata.Owner
-			if device.Metadata.Owner != nil || lo.Contains(fieldsToUnset, "owner") {
-				owner = device.Metadata.Owner
-			}
-			refs, status := h.admitFirmware(ctx, orgId, current.Spec, spec, false, owner)
+			refs, status := h.admitFirmware(ctx, orgId, current.Spec, spec, false, current.Metadata.Owner)
 			if status.Code != http.StatusOK {
 				return common.ApiStatusToErr(status)
 			}
@@ -606,9 +607,6 @@ func (h *DeviceServiceHandler) UpdateDevice(ctx context.Context, orgId uuid.UUID
 		}
 		if device.Metadata.Annotations != nil || lo.Contains(fieldsToUnset, "annotations") {
 			current.Metadata.Annotations = device.Metadata.Annotations
-		}
-		if device.Metadata.Owner != nil || lo.Contains(fieldsToUnset, "owner") {
-			current.Metadata.Owner = device.Metadata.Owner
 		}
 		_ = updateServiceSideStatusWithStash(ctx, orgId, current, m, h.fleetStore, h.log)
 		return pruneLifecycleOnCurrent(h.log, current)
@@ -1883,7 +1881,7 @@ func applyDeviceDecommission(device *domain.Device, decom domain.DeviceDecommiss
 	status.Lifecycle.Status = domain.DeviceLifecycleStatusDecommissioning
 	device.Status = &status
 
-	device.Metadata.Owner = nil
+	domain.SetOwner(&device.Metadata, nil)
 	// Clearing labels deletes their device_labels rows through the store trigger.
 	device.Metadata.Labels = nil
 	if annotations := lo.FromPtr(device.Metadata.Annotations); annotations != nil {

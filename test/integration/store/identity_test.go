@@ -56,6 +56,7 @@ var linkedByUID = []struct{ table, column, parent, onDelete string }{
 	{"template_versions", "fleet_uid", "fleets", " ON DELETE CASCADE"},
 	{"fleet_repos", "fleet_uid", "fleets", " ON DELETE CASCADE"},
 	{"image_exports", "owner_uid", "image_builds", " ON DELETE SET NULL"},
+	{"devices", "owner_uid", "fleets", " ON DELETE SET NULL"},
 }
 
 // deviceDependents lists the tables with a device_uid and their primary keys.
