@@ -22,6 +22,7 @@ import (
 	catalogservice "github.com/flightctl/flightctl/internal/service/updatercatalog"
 	fleetstore "github.com/flightctl/flightctl/internal/store/fleet"
 	catalogstore "github.com/flightctl/flightctl/internal/store/updatercatalog"
+	"github.com/flightctl/flightctl/test/util/testdb"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/samber/lo"
@@ -54,6 +55,12 @@ var _ = Describe("Durable updater catalog provider", func() {
 	BeforeEach(func() {
 		suite = NewServiceTestSuite()
 		suite.Setup()
+		migrationDB, err := testdb.OpenIntegrationMigrationDB(suite.cfg, suite.Log)
+		Expect(err).NotTo(HaveOccurred())
+		migrationStore, err := catalogstore.NewStore(migrationDB)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(migrationStore.InitialMigration(suite.Ctx)).To(Succeed())
+		testdb.CloseDB(migrationDB)
 		st, err := catalogstore.NewStore(suite.DB)
 		Expect(err).NotTo(HaveOccurred())
 		provider, err = catalogservice.NewService(st)

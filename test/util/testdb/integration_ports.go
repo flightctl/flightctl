@@ -64,3 +64,12 @@ func IntegrationPostgresAdminPassword() domain.SecureString {
 	}
 	return domain.SecureString("adminpass")
 }
+
+// IntegrationPostgresMigrationPassword returns the migration user's password for integration tests.
+// Reads FLIGHTCTL_POSTGRESQL_MIGRATOR_PASSWORD (same as integrationstack), else adminpass.
+func IntegrationPostgresMigrationPassword() domain.SecureString {
+	if p := strings.TrimSpace(os.Getenv("FLIGHTCTL_POSTGRESQL_MIGRATOR_PASSWORD")); p != "" {
+		return domain.SecureString(p)
+	}
+	return domain.SecureString("adminpass")
+}

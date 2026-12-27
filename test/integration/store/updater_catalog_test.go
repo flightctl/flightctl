@@ -42,9 +42,16 @@ var _ = Describe("Updater catalog persistence", func() {
 	)
 	BeforeEach(func() {
 		ctx = testutil.StartSpecTracerForGinkgo(suiteCtx)
+		log := flightlog.InitLogs()
 		var err error
-		cfg, dbName, db, err = testdb.CreateTestDB(ctx, flightlog.InitLogs(), "", store.InitDB)
+		cfg, dbName, db, err = testdb.CreateTestDB(ctx, log, "", store.InitDB)
 		Expect(err).NotTo(HaveOccurred())
+		migrationDB, err := testdb.OpenIntegrationMigrationDB(cfg, log)
+		Expect(err).NotTo(HaveOccurred())
+		migrationStore, err := updaterstore.NewStore(migrationDB)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(migrationStore.InitialMigration(ctx)).To(Succeed())
+		testdb.CloseDB(migrationDB)
 		catalog, err = updaterstore.NewStore(db)
 		Expect(err).NotTo(HaveOccurred())
 	})

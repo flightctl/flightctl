@@ -16,6 +16,18 @@ func TestPublishedCoreAPIDoesNotExposeFirmware(t *testing.T) {
 	raw, err := json.Marshal(spec)
 	require.NoError(t, err)
 	require.NotContains(t, strings.ToLower(string(raw)), "firmware")
+
+	require.NotContains(t, spec.Components.Schemas, "HttpConfigResource")
+	configResource, ok := spec.Components.Schemas["ConfigResource"]
+	require.True(t, ok)
+	require.NotNil(t, configResource.Value)
+	require.Len(t, configResource.Value.OneOf, 1)
+	require.Equal(t, "#/components/schemas/RegistryConfigResource", configResource.Value.OneOf[0].Ref)
+	require.NotNil(t, configResource.Value.Discriminator)
+	require.Len(t, configResource.Value.Discriminator.Mapping, 1)
+	registryMapping, ok := configResource.Value.Discriminator.Mapping["registry"]
+	require.True(t, ok)
+	require.Equal(t, "#/components/schemas/RegistryConfigResource", registryMapping.Ref)
 }
 
 func TestFirmwareWritesAreRejected(t *testing.T) {

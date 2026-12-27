@@ -478,6 +478,39 @@ actions:
       type: string
       description: Name of the resource budget that a ResourceLimitExceeded failure exceeded. It is required when the reason
         is ResourceLimitExceeded and must be absent for every other reason. The updater release defines the valid budget names.
+    HttpConfigResource:
+      type: object
+      description: HTTPS Repository settings for an authorized device consumer. The service generates this resource when rendering.
+      additionalProperties: false
+      required:
+      - type
+      - name
+      - repository
+      - url
+      - consumer
+      properties:
+        type:
+          type: string
+          description: Configuration resource kind.
+          enum:
+          - http
+          x-enum-varnames:
+          - HttpConfigResourceTypeHttp
+        name:
+          type: string
+          description: The literal http prefix followed by the Repository name.
+        repository:
+          type: string
+          description: Name of the Repository in the device's organization.
+          pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$'
+        url:
+          type: string
+          format: uri
+          description: HTTPS base URL of the Repository.
+        httpConfig:
+          $ref: '#/components/schemas/HttpConfig'
+        consumer:
+          $ref: '#/components/schemas/HttpConfigResourceConsumer'
     HttpConfigResourceConsumer:
       type: object
       description: The approved use of this Repository on the device.
@@ -514,17 +547,14 @@ actions:
   update:
     firmware:
       $ref: '#/components/schemas/FirmwareStatus'
-- target: $.components.schemas.HttpConfigResource
+- target: $.components.schemas.ConfigResource
   update:
-    required:
-    - type
-    - name
-    - repository
-    - url
-    - consumer
-    properties:
-      consumer:
-        $ref: '#/components/schemas/HttpConfigResourceConsumer'
+    discriminator:
+      propertyName: type
+      mapping:
+        http: '#/components/schemas/HttpConfigResource'
+    oneOf:
+    - $ref: '#/components/schemas/HttpConfigResource'
 - target: $.components.schemas.ResourceUpdatedDetailsUpdatedFields
   update:
     type: string

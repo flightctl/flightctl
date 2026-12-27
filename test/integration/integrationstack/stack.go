@@ -23,7 +23,6 @@ import (
 	"github.com/flightctl/flightctl/internal/instrumentation/encryption"
 	"github.com/flightctl/flightctl/internal/migration"
 	"github.com/flightctl/flightctl/internal/store"
-	updatercatalogstore "github.com/flightctl/flightctl/internal/store/updatercatalog"
 	"github.com/flightctl/flightctl/pkg/crypto"
 	"github.com/flightctl/flightctl/test/harness/containers"
 	"github.com/sirupsen/logrus"
@@ -537,18 +536,7 @@ func runMigrate(ctx context.Context, host string, port uint, migrationUser, migr
 		}
 	}()
 
-	if err := migration.Run(ctx, migrationDB, log, false, cfg.CA.DeviceEnrollmentSignerName); err != nil {
-		return err
-	}
-
-	// The 1.5 production migration no longer creates the updater catalog schema.
-	// Retained firmware tests still exercise that 1.6 code, so create it explicitly
-	// in the integration template database.
-	catalogStore, err := updatercatalogstore.NewStore(migrationDB)
-	if err != nil {
-		return fmt.Errorf("initializing updater catalog store: %w", err)
-	}
-	return catalogStore.InitialMigration(ctx)
+	return migration.Run(ctx, migrationDB, log, false, cfg.CA.DeviceEnrollmentSignerName)
 }
 
 // findSetupDatabaseUsersSQL locates deploy/scripts/setup_database_users.sql relative to repository root.

@@ -18,6 +18,10 @@ qualification remain separate execution requirements.
 
 ## Startup configuration
 
+The 1.5 runtimes do not load the updater catalog: `firmwareUpdaterCatalogFile` has
+no effect, and the 1.5 migration does not create the catalog tables. The rest of
+this section describes the behavior planned for a future release.
+
 The API, agent API, worker, and periodic runtimes accept this configuration field:
 
 ```yaml
@@ -816,6 +820,10 @@ data:
     revision: 1
     releases: []
 ```
+
+The 1.5 runtimes do not load the updater catalog: `firmwareUpdaterCatalogFile` has
+no effect, and the 1.5 migration does not create the catalog tables. The rest of
+this section describes the behavior planned for a future release.
 
 The 1.5 Helm chart does not expose this internal runtime setting. In development
 environments that exercise the retained implementation, mount the catalog file

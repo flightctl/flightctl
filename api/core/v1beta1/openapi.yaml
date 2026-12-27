@@ -7257,34 +7257,8 @@ components:
         propertyName: type
         mapping:
           registry: '#/components/schemas/RegistryConfigResource'
-          http: '#/components/schemas/HttpConfigResource'
       oneOf:
         - $ref: '#/components/schemas/RegistryConfigResource'
-        - $ref: '#/components/schemas/HttpConfigResource'
-    HttpConfigResource:
-      type: object
-      description: HTTPS Repository settings for an authorized device consumer. The service generates this resource when rendering.
-      additionalProperties: false
-      required: [type, name, repository, url]
-      properties:
-        type:
-          type: string
-          description: Configuration resource kind.
-          enum: [http]
-          x-enum-varnames: [HttpConfigResourceTypeHttp]
-        name:
-          type: string
-          description: The literal http prefix followed by the Repository name.
-        repository:
-          type: string
-          description: Name of the Repository in the device's organization.
-          pattern: '^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$'
-        url:
-          type: string
-          format: uri
-          description: HTTPS base URL of the Repository.
-        httpConfig:
-          $ref: '#/components/schemas/HttpConfig'
     RegistryConfigResource:
       type: object
       description: Registry connection settings with scoped access for device pull contexts.

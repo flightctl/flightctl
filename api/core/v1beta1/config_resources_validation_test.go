@@ -107,6 +107,7 @@ func TestValidateConfigResources(t *testing.T) {
 }
 
 func TestHTTPConfigResourceValidation(t *testing.T) {
+	t.Skip("firmware updates are not supported in 1.5")
 	base := `{"name":"http:repo","type":"http","repository":"repo","url":"https://firmware.example/repo"}`
 	var valid ConfigResource
 	require.NoError(t, json.Unmarshal([]byte(base), &valid))
