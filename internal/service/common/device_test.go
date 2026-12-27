@@ -11,6 +11,7 @@ import (
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type stubFleetStore struct {
@@ -424,7 +425,7 @@ func TestUpdateServerSideApplicationStatus_PreservesDeviceStatus(t *testing.T) {
 				},
 			}
 
-			updateServerSideApplicationStatus(device)
+			UpdateServerSideApplicationStatus(device)
 
 			assert.Equal(t, tt.expectedStatus, device.Status.ApplicationsSummary.Status, "Status should be preserved from device")
 			if tt.expectedInfo != "" {
@@ -997,7 +998,7 @@ func TestRollbackRebootServerSummaries(t *testing.T) {
 			}}
 
 			updateServerSideDeviceStatus(device)
-			updateServerSideApplicationStatus(device)
+			UpdateServerSideApplicationStatus(device)
 			assert.Equal(t, tt.wantDevice, device.Status.Summary.Status)
 			assert.Equal(t, tt.wantApp, device.Status.ApplicationsSummary.Status)
 		})
@@ -1064,6 +1065,208 @@ func TestKeepDBDeviceStatusMergesEnrollmentHooks(t *testing.T) {
 			KeepDBDeviceStatus(incoming, stored)
 
 			assert.Equal(t, tt.expected, incoming.Status.EnrollmentHooks)
+		})
+	}
+}
+
+func TestUpdateServerSideApplicationStatus_PreservesSummaryAcrossDisconnect(t *testing.T) {
+	disconnected := func() *time.Time { return lo.ToPtr(time.Now().Add(-2 * domain.DeviceDisconnectedTimeout)) }
+	connected := func() *time.Time { return lo.ToPtr(time.Now()) }
+
+	newStatus := func() (*domain.Device, *domain.ApplicationSummaryStash) {
+		return &domain.Device{
+			Status: &domain.DeviceStatus{
+				LastSeen: disconnected(),
+				ApplicationsSummary: domain.DeviceApplicationsSummaryStatus{
+					Status: domain.ApplicationsSummaryStatusHealthy,
+					Info:   lo.ToPtr(ApplicationStatusInfoHealthy),
+				},
+				Applications:       []domain.DeviceApplicationStatus{{Name: "app1", Status: domain.ApplicationStatusRunning}},
+				AgentStatusVersion: lo.ToPtr(int64(7)),
+			},
+		}, &domain.ApplicationSummaryStash{}
+	}
+
+	tests := []struct {
+		name string
+		run  func(t *testing.T, device *domain.Device, stash *domain.ApplicationSummaryStash)
+	}{
+		{
+			name: "When the device disconnects it should stash the agent summary and set the disconnect marker",
+			run: func(t *testing.T, device *domain.Device, stash *domain.ApplicationSummaryStash) {
+				require.True(t, UpdateServerSideApplicationStatus(device, stash))
+				require.Equal(t, domain.ApplicationsSummaryStatusUnknown, device.Status.ApplicationsSummary.Status)
+				require.True(t, isDeviceDisconnectedSummary(device.Status.ApplicationsSummary))
+				require.NotNil(t, stash.Summary)
+				require.Equal(t, domain.ApplicationsSummaryStatusHealthy, stash.Summary.Status)
+				require.Equal(t, ApplicationStatusInfoHealthy, lo.FromPtr(stash.Summary.Info))
+				require.Equal(t, int64(7), lo.FromPtr(stash.Version))
+			},
+		},
+		{
+			name: "When the device stays disconnected it should not overwrite the stash with the synthetic summary",
+			run: func(t *testing.T, device *domain.Device, stash *domain.ApplicationSummaryStash) {
+				UpdateServerSideApplicationStatus(device, stash)
+				stashed := *stash.Summary
+				require.False(t, UpdateServerSideApplicationStatus(device, stash))
+				require.Equal(t, stashed, *stash.Summary)
+				require.True(t, isDeviceDisconnectedSummary(device.Status.ApplicationsSummary))
+			},
+		},
+		{
+			name: "When the device reconnects it should restore the stashed summary and clear the stash",
+			run: func(t *testing.T, device *domain.Device, stash *domain.ApplicationSummaryStash) {
+				UpdateServerSideApplicationStatus(device, stash)
+				device.Status.LastSeen = connected()
+				require.True(t, UpdateServerSideApplicationStatus(device, stash))
+				require.Equal(t, domain.ApplicationsSummaryStatusHealthy, device.Status.ApplicationsSummary.Status)
+				require.Equal(t, ApplicationStatusInfoHealthy, lo.FromPtr(device.Status.ApplicationsSummary.Info))
+				require.Nil(t, stash.Summary)
+				require.Nil(t, stash.Version)
+			},
+		},
+		{
+			name: "When the agent reports a fresh summary before the reconnect pass it should keep it and clear the stash",
+			run: func(t *testing.T, device *domain.Device, stash *domain.ApplicationSummaryStash) {
+				UpdateServerSideApplicationStatus(device, stash)
+				device.Status.LastSeen = connected()
+				device.Status.AgentStatusVersion = lo.ToPtr(int64(8))
+				device.Status.ApplicationsSummary = domain.DeviceApplicationsSummaryStatus{
+					Status: domain.ApplicationsSummaryStatusDegraded,
+					Info:   lo.ToPtr("app1 is in status Degraded"),
+				}
+				require.True(t, UpdateServerSideApplicationStatus(device, stash))
+				require.Equal(t, domain.ApplicationsSummaryStatusDegraded, device.Status.ApplicationsSummary.Status)
+				require.Equal(t, "app1 is in status Degraded", lo.FromPtr(device.Status.ApplicationsSummary.Info))
+				require.Nil(t, stash.Summary)
+				require.Nil(t, stash.Version)
+			},
+		},
+		{
+			name: "When the agent version advanced while the synthetic summary is active it should restore the stash",
+			run: func(t *testing.T, device *domain.Device, stash *domain.ApplicationSummaryStash) {
+				UpdateServerSideApplicationStatus(device, stash)
+				device.Status.LastSeen = connected()
+				device.Status.AgentStatusVersion = lo.ToPtr(int64(8))
+				require.True(t, UpdateServerSideApplicationStatus(device, stash))
+				require.Equal(t, domain.ApplicationsSummaryStatusHealthy, device.Status.ApplicationsSummary.Status)
+				require.Equal(t, ApplicationStatusInfoHealthy, lo.FromPtr(device.Status.ApplicationsSummary.Info))
+				require.Nil(t, stash.Summary)
+				require.Nil(t, stash.Version)
+			},
+		},
+		{
+			name: "When the agent version is nil it should restore the stash",
+			run: func(t *testing.T, device *domain.Device, stash *domain.ApplicationSummaryStash) {
+				device.Status.AgentStatusVersion = nil
+				UpdateServerSideApplicationStatus(device, stash)
+				device.Status.LastSeen = connected()
+				require.True(t, UpdateServerSideApplicationStatus(device, stash))
+				require.Equal(t, domain.ApplicationsSummaryStatusHealthy, device.Status.ApplicationsSummary.Status)
+				require.Nil(t, stash.Summary)
+			},
+		},
+		{
+			name: "When the device reconnects with no applications it should clear the stash",
+			run: func(t *testing.T, device *domain.Device, stash *domain.ApplicationSummaryStash) {
+				UpdateServerSideApplicationStatus(device, stash)
+				device.Status.LastSeen = connected()
+				device.Status.Applications = nil
+				require.True(t, UpdateServerSideApplicationStatus(device, stash))
+				require.Equal(t, domain.ApplicationsSummaryStatusNoApplications, device.Status.ApplicationsSummary.Status)
+				require.Nil(t, stash.Summary)
+			},
+		},
+		{
+			name: "When the device reconnects while rebooting it should clear the stash",
+			run: func(t *testing.T, device *domain.Device, stash *domain.ApplicationSummaryStash) {
+				UpdateServerSideApplicationStatus(device, stash)
+				device.Status.LastSeen = connected()
+				device.Status.Conditions = []domain.Condition{{
+					Type:   domain.ConditionTypeDeviceUpdating,
+					Status: domain.ConditionStatusTrue,
+					Reason: string(domain.UpdateStateRebooting),
+				}}
+				require.True(t, UpdateServerSideApplicationStatus(device, stash))
+				require.Equal(t, domain.ApplicationsSummaryStatusDegraded, device.Status.ApplicationsSummary.Status)
+				require.Nil(t, stash.Summary)
+			},
+		},
+		{
+			name: "When the summary is already Unknown it should still persist the stash",
+			run: func(t *testing.T, device *domain.Device, stash *domain.ApplicationSummaryStash) {
+				device.Status.ApplicationsSummary = domain.DeviceApplicationsSummaryStatus{
+					Status: domain.ApplicationsSummaryStatusUnknown,
+					Info:   lo.ToPtr("agent reported unknown"),
+				}
+				require.True(t, UpdateServerSideApplicationStatus(device, stash))
+				require.NotNil(t, stash.Summary)
+				require.Equal(t, domain.ApplicationsSummaryStatusUnknown, stash.Summary.Status)
+				require.Equal(t, "agent reported unknown", lo.FromPtr(stash.Summary.Info))
+			},
+		},
+		{
+			name: "When the summary is Unknown with no info it should still persist the stash",
+			run: func(t *testing.T, device *domain.Device, stash *domain.ApplicationSummaryStash) {
+				device.Status.ApplicationsSummary = domain.DeviceApplicationsSummaryStatus{
+					Status: domain.ApplicationsSummaryStatusUnknown,
+				}
+				require.True(t, UpdateServerSideApplicationStatus(device, stash))
+				require.NotNil(t, stash.Summary)
+				require.Equal(t, domain.ApplicationsSummaryStatusUnknown, stash.Summary.Status)
+				require.Nil(t, stash.Summary.Info)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			device, stash := newStatus()
+			tt.run(t, device, stash)
+		})
+	}
+}
+
+func TestUpdateServerSideApplicationStatus_BackupRestoreSummariesKeepMainBehavior(t *testing.T) {
+	tests := []struct {
+		name          string
+		summaryStatus domain.DeviceSummaryStatusType
+	}{
+		{name: "When the device is awaiting reconnect it should keep the main application summary behavior", summaryStatus: domain.DeviceSummaryStatusAwaitingReconnect},
+		{name: "When the device is conflict paused it should keep the main application summary behavior", summaryStatus: domain.DeviceSummaryStatusConflictPaused},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			device := &domain.Device{Status: &domain.DeviceStatus{
+				LastSeen: lo.ToPtr(time.Now().Add(-2 * domain.DeviceDisconnectedTimeout)),
+				Summary:  domain.DeviceSummaryStatus{Status: tt.summaryStatus},
+				ApplicationsSummary: domain.DeviceApplicationsSummaryStatus{
+					Status: domain.ApplicationsSummaryStatusHealthy,
+					Info:   lo.ToPtr(ApplicationStatusInfoHealthy),
+				},
+				Applications:       []domain.DeviceApplicationStatus{{Name: "app1", Status: domain.ApplicationStatusRunning}},
+				AgentStatusVersion: lo.ToPtr(int64(7)),
+			}}
+			stash := &domain.ApplicationSummaryStash{
+				Summary: &domain.DeviceApplicationsSummaryStatus{
+					Status: domain.ApplicationsSummaryStatusHealthy,
+					Info:   lo.ToPtr(ApplicationStatusInfoHealthy),
+				},
+				Version: lo.ToPtr(int64(7)),
+			}
+
+			changed := UpdateServerSideApplicationStatus(device, stash)
+			require.True(t, changed)
+			require.Equal(t, domain.ApplicationsSummaryStatusUnknown, device.Status.ApplicationsSummary.Status)
+			require.Nil(t, stash.Summary)
+			require.Nil(t, stash.Version)
+
+			device.Status.LastSeen = lo.ToPtr(time.Now())
+			changed = UpdateServerSideApplicationStatus(device, stash)
+			require.False(t, changed)
+			require.Equal(t, domain.ApplicationsSummaryStatusUnknown, device.Status.ApplicationsSummary.Status)
+			require.Nil(t, stash.Summary)
+			require.Nil(t, stash.Version)
 		})
 	}
 }

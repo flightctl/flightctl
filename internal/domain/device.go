@@ -26,6 +26,15 @@ type DeviceStatus = v1beta1.DeviceStatus
 type DeviceSummaryStatus = v1beta1.DeviceSummaryStatus
 type DeviceApplicationStatus = v1beta1.DeviceApplicationStatus
 type DeviceApplicationsSummaryStatus = v1beta1.DeviceApplicationsSummaryStatus
+
+// ApplicationSummaryStash is the service-owned snapshot of the last reported
+// application summary, kept while a device is disconnected so it can be
+// restored on reconnect. It is stored in service_conditions, not in the
+// device status exposed by the API.
+type ApplicationSummaryStash struct {
+	Summary *DeviceApplicationsSummaryStatus
+	Version *int64
+}
 type DeviceConfigStatus = v1beta1.DeviceConfigStatus
 type DeviceIntegrityStatus = v1beta1.DeviceIntegrityStatus
 type DeviceIntegrityCheckStatus = v1beta1.DeviceIntegrityCheckStatus
