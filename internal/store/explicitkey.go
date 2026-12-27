@@ -14,10 +14,10 @@ import (
 var ErrImplicitKey = errors.New("resource statement has no explicit condition")
 
 // RegisterExplicitKeyGuard makes reads, updates, and deletions on resource
-// tables fail if they have no explicit condition. GORM ignores the fields of a
-// model that are not part of its primary key, so a statement that relies on
-// them could affect the rows of any organization. Lists and counts of a whole
-// table are allowed.
+// tables fail if they have no explicit condition, or if their model has an
+// organization or a name but no UID. GORM ignores the fields of a model that are
+// not part of its primary key, so a statement that relies on them could affect
+// the rows of any organization. Lists and counts of a whole table are allowed.
 func RegisterExplicitKeyGuard(db *gorm.DB) error {
 	const name = "explicitKeyGuard"
 	return errors.Join(
@@ -25,21 +25,18 @@ func RegisterExplicitKeyGuard(db *gorm.DB) error {
 			requireExplicitKey(tx, tx.Statement.RaiseErrorOnNotFound)
 		}),
 		db.Callback().Row().Before("*").Register(name, func(tx *gorm.DB) { requireExplicitKey(tx, false) }),
-		db.Callback().Update().Before("*").Register(name, func(tx *gorm.DB) {
-			if !updatesOnlyRelation(tx.Statement) {
-				requireExplicitKey(tx, true)
-			}
-		}),
+		db.Callback().Update().Before("*").Register(name, func(tx *gorm.DB) { requireExplicitKey(tx, true) }),
 		db.Callback().Delete().Before("*").Register(name, func(tx *gorm.DB) { requireExplicitKey(tx, true) }),
 	)
 }
 
 func requireExplicitKey(tx *gorm.DB, needsCondition bool) {
 	stmt := tx.Statement
-	if stmt.SQL.Len() > 0 || stmt.Schema == nil || !isResourceModel(stmt.Schema.ModelType) || hasExplicitCondition(stmt) {
+	if stmt.SQL.Len() > 0 || stmt.Schema == nil || !isResourceModel(stmt.Schema.ModelType) {
 		return
 	}
-	if needsCondition || carriesOrganization(stmt) {
+	implicit := !hasExplicitCondition(stmt) && (needsCondition || !isZeroInModel(stmt, "org_id"))
+	if implicit || carriesNameWithoutUID(stmt) {
 		_ = tx.AddError(fmt.Errorf("%w: table %s", ErrImplicitKey, stmt.Table))
 	}
 }
@@ -58,25 +55,31 @@ func hasExplicitCondition(stmt *gorm.Statement) bool {
 	return ok && len(where.Exprs) > 0
 }
 
-// updatesOnlyRelation reports whether an update saves an association, which
-// changes no column of the resource itself.
-func updatesOnlyRelation(stmt *gorm.Statement) bool {
-	if stmt.Schema == nil || len(stmt.Selects) == 0 || stmt.Schema.Relationships.Relations[stmt.Selects[0]] == nil {
+// carriesNameWithoutUID reports whether GORM would ignore the organization or
+// the name in the model of the statement, because only the UID is the key.
+func carriesNameWithoutUID(stmt *gorm.Statement) bool {
+	key := stmt.Schema.PrioritizedPrimaryField
+	if key == nil || key.DBName != "uid" || !isZeroInModel(stmt, "uid") {
 		return false
 	}
-	for _, name := range stmt.Selects[1:] {
-		if field := stmt.Schema.LookUpField(name); name == "*" || field != nil && field.DBName != "" {
+	return !isZeroInModel(stmt, "org_id") || !isZeroInModel(stmt, "name")
+}
+
+// isZeroInModel also returns true if the model of the statement is not a single
+// row or has no such column.
+func isZeroInModel(stmt *gorm.Statement, column string) bool {
+	field := stmt.Schema.LookUpField(column)
+	if field == nil {
+		return true
+	}
+	// An update takes its key from the model, a read from the destination.
+	for _, row := range []reflect.Value{reflect.Indirect(reflect.ValueOf(stmt.Model)), stmt.ReflectValue} {
+		if row.Kind() != reflect.Struct || row.Type() != stmt.Schema.ModelType {
+			continue
+		}
+		if _, isZero := field.ValueOf(stmt.Context, row); !isZero {
 			return false
 		}
 	}
 	return true
-}
-
-func carriesOrganization(stmt *gorm.Statement) bool {
-	field := stmt.Schema.LookUpField("org_id")
-	if field == nil || stmt.ReflectValue.Kind() != reflect.Struct || stmt.ReflectValue.Type() != stmt.Schema.ModelType {
-		return false
-	}
-	_, isZero := field.ValueOf(stmt.Context, stmt.ReflectValue)
-	return !isZero
 }

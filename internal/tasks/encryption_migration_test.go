@@ -366,6 +366,7 @@ func TestRepositoryEncryptionMigration_EndToEnd(t *testing.T) {
 	mgr := newLocalEncryptionManager(t)
 	db := openTestDB(t)
 	require.NoError(t, db.Exec(`CREATE TABLE repositories (
+		uid TEXT PRIMARY KEY,
 		org_id TEXT NOT NULL,
 		name TEXT NOT NULL,
 		resource_version INTEGER,
@@ -373,10 +374,10 @@ func TestRepositoryEncryptionMigration_EndToEnd(t *testing.T) {
 		updated_at DATETIME,
 		deleted_at DATETIME,
 		spec TEXT,
-		PRIMARY KEY (org_id, name)
+		UNIQUE (org_id, name)
 	)`).Error)
 
-	org := uuid.New()
+	org, uid := uuid.New(), uuid.New()
 	var spec domain.RepositorySpec
 	require.NoError(t, spec.FromGitRepoSpec(domain.GitRepoSpec{
 		Url: "https://example.com/repo.git",
@@ -386,6 +387,7 @@ func TestRepositoryEncryptionMigration_EndToEnd(t *testing.T) {
 		},
 	}))
 	require.NoError(t, db.Table("repositories").Create(map[string]any{
+		"uid":              uid,
 		"org_id":           org,
 		"name":             "repo-1",
 		"resource_version": 1,
@@ -418,6 +420,7 @@ func TestRepositoryEncryptionMigration_EndToEnd(t *testing.T) {
 func TestPersistMigratedModel_WhenResourceVersionConflictsItShouldError(t *testing.T) {
 	db := openTestDB(t)
 	require.NoError(t, db.Exec(`CREATE TABLE repositories (
+		uid TEXT PRIMARY KEY,
 		org_id TEXT NOT NULL,
 		name TEXT NOT NULL,
 		resource_version INTEGER,
@@ -425,10 +428,10 @@ func TestPersistMigratedModel_WhenResourceVersionConflictsItShouldError(t *testi
 		updated_at DATETIME,
 		deleted_at DATETIME,
 		spec TEXT,
-		PRIMARY KEY (org_id, name)
+		UNIQUE (org_id, name)
 	)`).Error)
 
-	org := uuid.New()
+	org, uid := uuid.New(), uuid.New()
 	var spec domain.RepositorySpec
 	require.NoError(t, spec.FromGitRepoSpec(domain.GitRepoSpec{
 		Url: "https://example.com/repo.git",
@@ -438,6 +441,7 @@ func TestPersistMigratedModel_WhenResourceVersionConflictsItShouldError(t *testi
 		},
 	}))
 	require.NoError(t, db.Table("repositories").Create(map[string]any{
+		"uid":              uid,
 		"org_id":           org,
 		"name":             "repo-1",
 		"resource_version": 2,
@@ -447,10 +451,10 @@ func TestPersistMigratedModel_WhenResourceVersionConflictsItShouldError(t *testi
 	staleVersion := int64(1)
 	newVersion := staleVersion + 1
 	row := &model.Repository{
-		Resource: model.Resource{OrgID: org, Name: "repo-1", ResourceVersion: &newVersion},
+		Resource: model.Resource{UID: uid, OrgID: org, Name: "repo-1", ResourceVersion: &newVersion},
 		Spec:     model.MakeJSONField(spec),
 	}
-	err := persistMigratedModel(context.Background(), db, row, org, "repo-1", staleVersion, []string{"Spec", "ResourceVersion"})
+	err := persistMigratedModel(context.Background(), db, row, staleVersion, []string{"Spec", "ResourceVersion"})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, flterrors.ErrResourceVersionConflict)
 }
@@ -459,6 +463,7 @@ func TestAuthProviderEncryptionMigration_EndToEnd(t *testing.T) {
 	mgr := newLocalEncryptionManager(t)
 	db := openTestDB(t)
 	require.NoError(t, db.Exec(`CREATE TABLE auth_providers (
+		uid TEXT PRIMARY KEY,
 		org_id TEXT NOT NULL,
 		name TEXT NOT NULL,
 		resource_version INTEGER,
@@ -466,10 +471,10 @@ func TestAuthProviderEncryptionMigration_EndToEnd(t *testing.T) {
 		updated_at DATETIME,
 		deleted_at DATETIME,
 		spec TEXT,
-		PRIMARY KEY (org_id, name)
+		UNIQUE (org_id, name)
 	)`).Error)
 
-	org := uuid.New()
+	org, uid := uuid.New(), uuid.New()
 	var spec domain.AuthProviderSpec
 	require.NoError(t, spec.FromOIDCProviderSpec(domain.OIDCProviderSpec{
 		ClientId:               "client",
@@ -479,6 +484,7 @@ func TestAuthProviderEncryptionMigration_EndToEnd(t *testing.T) {
 		OrganizationAssignment: staticOrgAssignment(),
 	}))
 	require.NoError(t, db.Table("auth_providers").Create(map[string]any{
+		"uid":              uid,
 		"org_id":           org,
 		"name":             "oidc-1",
 		"resource_version": 1,

@@ -6,6 +6,7 @@ import (
 
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
+	"github.com/flightctl/flightctl/internal/store/schema"
 )
 
 func (policies *PolicyStore) InitialMigration(ctx context.Context) error {
@@ -13,6 +14,9 @@ func (policies *PolicyStore) InitialMigration(ctx context.Context) error {
 	policy := &model.EnrollmentApprovalPolicy{}
 	if err := db.AutoMigrate(policy); err != nil {
 		return fmt.Errorf("create enrollment approval policy table: %w", err)
+	}
+	if err := schema.IdentifyByUID(db, "enrollment_approval_policies", "uid", "idx_enrollment_approval_policies_org_name"); err != nil {
+		return fmt.Errorf("identify enrollment approval policies by UID: %w", err)
 	}
 	if err := db.Exec("CREATE INDEX IF NOT EXISTS idx_approval_policy_org_credential ON enrollment_approval_policies (org_id, certificate_name)").Error; err != nil {
 		return fmt.Errorf("create enrollment approval policy credential index: %w", err)

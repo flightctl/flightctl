@@ -100,6 +100,18 @@ var _ = Describe("Schema helpers", func() {
 			To(MatchError(gorm.ErrDuplicatedKey))
 	})
 
+	It("When a table becomes identified by UID it should replace the key and remove what depends on it", func() {
+		exec(`CREATE INDEX parents_names ON parents (org_id, name)`)
+		exec(`ALTER TABLE children ADD CONSTRAINT children_parent_fk FOREIGN KEY (org_id, parent_name) REFERENCES parents (org_id, name)`)
+		Expect(schema.AddIdentityColumn(db, "parents")).To(Succeed())
+		exec(`INSERT INTO parents (org_id, name) VALUES (?, 'one')`, orgA)
+
+		twice(func() error { return schema.IdentifyByUID(db, "parents", "uid", "parents_names") })
+		Expect(queryString(`SELECT string_agg(conname || ' ' || pg_get_constraintdef(oid), ', ') FROM pg_constraint WHERE 'parents'::regclass IN (conrelid, confrelid)`)).
+			To(Equal("parents_pkey PRIMARY KEY (uid)"))
+		Expect(queryString(`SELECT string_agg(indexname, ',') FROM pg_indexes WHERE tablename = 'parents'`)).To(Equal("parents_pkey"))
+	})
+
 	It("When an earlier run left an invalid index it should create the index again", func() {
 		exec(`INSERT INTO builds (org_id, name) VALUES (?, 'same'), (?, 'same')`, orgA, orgA)
 		index := schema.Index{Name: "builds_name", Table: "builds", Columns: []string{"org_id", "name"}, Unique: true}

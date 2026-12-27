@@ -17,7 +17,7 @@ import (
 )
 
 type Device struct {
-	Resource
+	NamedResource
 
 	// The alias for the device.
 	Alias *string `selector:"metadata.alias"`
@@ -50,9 +50,6 @@ type Device struct {
 	// separately from Spec prevents a console-only response from exposing a
 	// staged policy while a render is held.
 	RenderedUpdatePolicy *JSONField[*domain.DeviceUpdatePolicySpec] `gorm:"type:jsonb"`
-
-	// Join table with the relationship of devices to repositories (only maintained for standalone devices)
-	Repositories []Repository `gorm:"many2many:device_repos;constraint:OnDelete:CASCADE;"`
 
 	DeviceTimestamp DeviceTimestamp `gorm:"foreignKey:OrgID,Name;references:OrgID,Name;constraint:OnDelete:CASCADE"`
 }
@@ -273,7 +270,7 @@ func NewDeviceFromApiResource(resource *domain.Device) (*Device, error) {
 	}
 
 	return &Device{
-		Resource: Resource{
+		NamedResource: NamedResource{
 			Name:            *resource.Metadata.Name,
 			Labels:          lo.FromPtrOr(resource.Metadata.Labels, make(map[string]string)),
 			Annotations:     lo.FromPtr(resource.Metadata.Annotations),
@@ -457,8 +454,8 @@ func (d *Device) ToApiResource(opts ...APIResourceOption) (*domain.Device, error
 		Metadata: domain.ObjectMeta{
 			Name:              lo.ToPtr(d.Name),
 			CreationTimestamp: lo.ToPtr(d.CreatedAt.UTC()),
-			Labels:            lo.ToPtr(util.EnsureMap(d.Resource.Labels)),
-			Annotations:       lo.ToPtr(util.EnsureMap(d.Resource.Annotations)),
+			Labels:            lo.ToPtr(util.EnsureMap(d.NamedResource.Labels)),
+			Annotations:       lo.ToPtr(util.EnsureMap(d.NamedResource.Annotations)),
 			Generation:        clonePtr(d.Generation),
 			Owner:             clonePtr(d.Owner),
 			ResourceVersion:   resourceVersion,

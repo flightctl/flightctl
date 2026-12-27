@@ -160,6 +160,9 @@ func (policies *PolicyStore) persistUpdate(ctx context.Context, orgID uuid.UUID,
 	if err != nil {
 		return false, err
 	}
+	if record.UID, err = model.UIDFromAPI(before.Metadata.Uid); err != nil {
+		return false, fmt.Errorf("read UID of enrollment approval policy: %w", err)
+	}
 	record.OrgID = orgID
 	record.ResourceVersion = lo.ToPtr(lo.FromPtr(previous.ResourceVersion) + 1)
 	record.Generation = previous.Generation
@@ -169,7 +172,7 @@ func (policies *PolicyStore) persistUpdate(ctx context.Context, orgID uuid.UUID,
 	// RETURNING populates server-owned status without including it in the update.
 	var rowsAffected int64
 	err = policies.writePolicy(ctx, record, func(db *gorm.DB) error {
-		result := db.Model(record).Where("org_id = ? AND name = ? AND certificate_name = ? AND resource_version = ?", orgID, name, previous.CertificateName, previous.ResourceVersion).Clauses(clause.Returning{}).Select("spec", "labels", "annotations", "resource_version", "generation", "updated_at").Updates(record)
+		result := db.Model(record).Where("org_id = ? AND uid = ? AND certificate_name = ? AND resource_version = ?", orgID, record.UID, previous.CertificateName, previous.ResourceVersion).Clauses(clause.Returning{}).Select("spec", "labels", "annotations", "resource_version", "generation", "updated_at").Updates(record)
 		rowsAffected = result.RowsAffected
 		return result.Error
 	})

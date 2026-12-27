@@ -8,6 +8,7 @@ import (
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
+	"github.com/flightctl/flightctl/internal/store/schema"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -64,6 +65,9 @@ func (s *ResourceSyncStore) InitialMigration(ctx context.Context) error {
 	db := s.getDB(ctx)
 
 	if err := db.AutoMigrate(&model.ResourceSync{}); err != nil {
+		return err
+	}
+	if err := schema.IdentifyByUID(db, "resource_syncs", "uid", "idx_resource_syncs_org_name"); err != nil {
 		return err
 	}
 
@@ -129,7 +133,7 @@ func (s *ResourceSyncStore) Delete(ctx context.Context, orgId uuid.UUID, name st
 			return store.ErrorFromGormError(result.Error)
 		}
 
-		result = tx.Unscoped().Where("org_id = ? AND name = ?", orgId, name).Delete(&model.ResourceSync{})
+		result = tx.Unscoped().Where("org_id = ? AND uid = ?", orgId, existingRecord.UID).Delete(&model.ResourceSync{})
 		if result.Error != nil {
 			return store.ErrorFromGormError(result.Error)
 		}

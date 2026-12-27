@@ -13,12 +13,14 @@ import (
 	"github.com/flightctl/flightctl/internal/flterrors"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
+	"github.com/flightctl/flightctl/internal/store/schema"
 	"github.com/flightctl/flightctl/internal/store/selector"
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // FleetMutation is the unit apply mutates. Handlers decide all field changes.
@@ -215,6 +217,12 @@ func (s *FleetStore) InitialMigration(ctx context.Context) error {
 	if err := db.AutoMigrate(&model.Fleet{}); err != nil {
 		return err
 	}
+	if err := schema.IdentifyByUID(db, "fleets", "uid", "idx_fleets_org_name"); err != nil {
+		return err
+	}
+	if err := db.AutoMigrate(&model.FleetRepository{}); err != nil {
+		return err
+	}
 
 	// Create GIN index for Fleet labels
 	if !db.Migrator().HasIndex(&model.Fleet{}, "idx_fleet_labels") {
@@ -363,13 +371,15 @@ func (s *FleetStore) Update(ctx context.Context, orgId uuid.UUID, before, fleet 
 	if err != nil {
 		return false, err
 	}
-	existing.OrgID = orgId
+	uid, err := model.UIDFromAPI(before.Metadata.Uid)
+	if err != nil {
+		return false, err
+	}
 
 	fromAPI, err := model.NewFleetFromApiResource(fleet)
 	if err != nil {
 		return false, err
 	}
-	fromAPI.OrgID = orgId
 
 	// Prefer API-level Spec comparison so generation tracks the same Spec delta
 	// that event emission uses (HasSameSpecAs alone can miss union/ref changes
@@ -391,7 +401,8 @@ func (s *FleetStore) Update(ctx context.Context, orgId uuid.UUID, before, fleet 
 		"resource_version": gorm.Expr("resource_version + 1"),
 	}
 
-	result := s.getDB(ctx).Model(existing).Where("resource_version = ?", lo.FromPtr(existing.ResourceVersion)).Updates(updates)
+	result := store.WhereObject(s.getDB(ctx).Model(&model.Fleet{}), orgId, uid, existing.Name).
+		Where("resource_version = ?", lo.FromPtr(existing.ResourceVersion)).Updates(updates)
 	if result.Error != nil {
 		err := store.ErrorFromGormError(result.Error)
 		return strings.Contains(err.Error(), "deadlock"), err
@@ -786,7 +797,7 @@ func (s *FleetStore) GuardOsImage(ctx context.Context, orgId uuid.UUID, name str
 		}
 
 		// Persist within the locked transaction. Use explicit WHERE
-		// for org_id, name and resource_version instead of relying on
+		// for org_id, uid and resource_version instead of relying on
 		// GORM's primary-key extraction from the model struct, which
 		// silently drops zero-valued fields from the clause.
 		updates := map[string]interface{}{
@@ -795,8 +806,8 @@ func (s *FleetStore) GuardOsImage(ctx context.Context, orgId uuid.UUID, name str
 			"resource_version": gorm.Expr("resource_version + 1"),
 		}
 		writeResult := tx.Model(&model.Fleet{}).
-			Where("org_id = ? AND name = ? AND resource_version = ?",
-				orgId, name, lo.FromPtr(current.ResourceVersion)).
+			Where("org_id = ? AND uid = ? AND resource_version = ?",
+				orgId, current.UID, lo.FromPtr(current.ResourceVersion)).
 			Updates(updates)
 		if writeResult.Error != nil {
 			return store.ErrorFromGormError(writeResult.Error)
@@ -835,22 +846,27 @@ func validateFleetOsImage(image string) []error {
 // exactly repositoryNames. Names without a Repository yet get a placeholder
 // repository row, as references always have.
 func replaceFleetRepositoryRefs(db *gorm.DB, orgId uuid.UUID, name string, repositoryNames []string) error {
-	repos := make([]model.Repository, 0, len(repositoryNames))
-	for _, repoName := range repositoryNames {
-		repos = append(repos, model.Repository{Resource: model.Resource{OrgID: orgId, Name: repoName}})
+	if err := store.CreateMissingRepositories(db, orgId, repositoryNames); err != nil {
+		return err
 	}
-	fleet := model.Fleet{Resource: model.Resource{OrgID: orgId, Name: name}}
-	if err := db.Model(&fleet).Association("Repositories").Replace(repos); err != nil {
-		return store.ErrorFromGormError(err)
+	stale := db.Where("fleet_org_id = ? AND fleet_name = ?", orgId, name)
+	if len(repositoryNames) > 0 {
+		references := lo.Map(lo.Uniq(repositoryNames), func(repositoryName string, _ int) model.FleetRepository {
+			return model.FleetRepository{RepositoryOrgID: orgId, RepositoryName: repositoryName, FleetOrgID: orgId, FleetName: name}
+		})
+		if err := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&references).Error; err != nil {
+			return store.ErrorFromGormError(err)
+		}
+		stale = stale.Where("repository_name NOT IN ?", repositoryNames)
 	}
-	return nil
+	return store.ErrorFromGormError(stale.Delete(&model.FleetRepository{}).Error)
 }
 
 func (s *FleetStore) GetRepositoryRefs(ctx context.Context, orgId uuid.UUID, name string) (*domain.RepositoryList, error) {
-	fleet := model.Fleet{Resource: model.Resource{OrgID: orgId, Name: name}}
+	db := s.getDB(ctx)
+	referenced := db.Model(&model.FleetRepository{}).Select("repository_name").Where("repository_org_id = ? AND fleet_org_id = ? AND fleet_name = ?", orgId, orgId, name)
 	var repos []model.Repository
-	err := s.getDB(ctx).Model(&fleet).Association("Repositories").Find(&repos)
-	if err != nil {
+	if err := db.Where("org_id = ? AND name IN (?)", orgId, referenced).Find(&repos).Error; err != nil {
 		return nil, store.ErrorFromGormError(err)
 	}
 	repositories, err := model.RepositoriesToApiResource(repos, nil, nil)

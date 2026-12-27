@@ -73,6 +73,7 @@ func (a *AuthProvider) ToApiResource(opts ...APIResourceOption) (*domain.AuthPro
 		Kind:       domain.AuthProviderKind,
 		Metadata: domain.ObjectMeta{
 			Name:              lo.ToPtr(a.Name),
+			Uid:               UIDToAPI(a.UID),
 			CreationTimestamp: lo.ToPtr(a.CreatedAt.UTC()),
 			Labels:            lo.ToPtr(util.EnsureMap(a.Resource.Labels)),
 			Annotations:       lo.ToPtr(util.EnsureMap(a.Resource.Annotations)),

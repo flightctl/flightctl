@@ -83,6 +83,7 @@ func (rs *ResourceSync) ToApiResource(opts ...APIResourceOption) (*domain.Resour
 		Kind:       domain.ResourceSyncKind,
 		Metadata: domain.ObjectMeta{
 			Name:              lo.ToPtr(rs.Name),
+			Uid:               UIDToAPI(rs.UID),
 			CreationTimestamp: lo.ToPtr(rs.CreatedAt.UTC()),
 			Labels:            lo.ToPtr(util.EnsureMap(rs.Resource.Labels)),
 			Annotations:       lo.ToPtr(util.EnsureMap(rs.Resource.Annotations)),

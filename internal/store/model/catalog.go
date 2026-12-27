@@ -13,6 +13,7 @@ import (
 	"github.com/flightctl/flightctl/internal/util"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
+	"gorm.io/gorm"
 )
 
 // Catalog represents a catalog source configuration in the database.
@@ -86,6 +87,7 @@ func (c *Catalog) ToApiResource(opts ...APIResourceOption) (*domain.Catalog, err
 		Kind:       domain.CatalogKind,
 		Metadata: domain.ObjectMeta{
 			Name:              lo.ToPtr(c.Name),
+			Uid:               UIDToAPI(c.UID),
 			CreationTimestamp: lo.ToPtr(c.CreatedAt.UTC()),
 			Labels:            lo.ToPtr(util.EnsureMap(c.Resource.Labels)),
 			Annotations:       lo.ToPtr(util.EnsureMap(c.Resource.Annotations)),
@@ -151,9 +153,10 @@ func (c *Catalog) GetStatusAsJson() ([]byte, error) {
 
 // CatalogItem represents a cached catalog item in the database.
 type CatalogItem struct {
-	OrgID       uuid.UUID                          `gorm:"type:uuid;primaryKey"`
-	CatalogName string                             `gorm:"primaryKey" selector:"metadata.catalog"`
-	AppName     string                             `gorm:"primaryKey" selector:"metadata.name"`
+	UID         uuid.UUID                          `gorm:"column:uid;type:uuid;primaryKey;default:gen_random_uuid()"`
+	OrgID       uuid.UUID                          `gorm:"type:uuid;not null;uniqueIndex:,composite:org_catalog_name_uq,priority:1"`
+	CatalogName string                             `gorm:"not null;uniqueIndex:,composite:org_catalog_name_uq,priority:2" selector:"metadata.catalog"`
+	AppName     string                             `gorm:"not null;uniqueIndex:,composite:org_catalog_name_uq,priority:3" selector:"metadata.name"`
 	Owner       *string                            `gorm:"index" selector:"metadata.owner"`
 	Spec        *JSONField[domain.CatalogItemSpec] `gorm:"type:jsonb"`
 	Labels      JSONMap[string, string]            `gorm:"type:jsonb" selector:"metadata.labels,hidden,private"`
@@ -214,6 +217,13 @@ func (ci *CatalogItem) ListSelectors() selector.SelectorNameSet {
 	)
 }
 
+func (ci *CatalogItem) BeforeCreate(_ *gorm.DB) error {
+	if ci.UID == uuid.Nil {
+		ci.UID = uuid.New()
+	}
+	return nil
+}
+
 func (ci *CatalogItem) String() string {
 	val, _ := json.Marshal(ci)
 	return string(val)
@@ -238,6 +248,7 @@ func (ci *CatalogItem) ToApiResource() *domain.CatalogItem {
 		Kind:       domain.CatalogItemKind,
 		Metadata: domain.CatalogItemMeta{
 			Name:              lo.ToPtr(ci.AppName),
+			Uid:               UIDToAPI(ci.UID),
 			Catalog:           ci.CatalogName,
 			Owner:             clonePtr(ci.Owner),
 			CreationTimestamp: lo.ToPtr(ci.CreatedAt.UTC()),

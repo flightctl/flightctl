@@ -10,6 +10,7 @@ import (
 	"github.com/flightctl/flightctl/internal/imagebuilder_api/domain"
 	flightctlstore "github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
+	"github.com/flightctl/flightctl/internal/store/schema"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -49,7 +50,11 @@ func NewImagePromotionStore(db *gorm.DB, log logrus.FieldLogger) ImagePromotionS
 
 // InitialMigration creates the image_build_promotions table
 func (s *imagePromotionStore) InitialMigration(ctx context.Context) error {
-	return s.db.WithContext(ctx).AutoMigrate(&ImagePromotion{})
+	db := s.db.WithContext(ctx)
+	if err := db.AutoMigrate(&ImagePromotion{}); err != nil {
+		return err
+	}
+	return schema.IdentifyByUID(db, "image_promotions", "uid", "idx_image_promotions_org_name")
 }
 
 // Create creates a new ImagePromotion resource
@@ -177,7 +182,7 @@ func (s *imagePromotionStore) Delete(ctx context.Context, orgId uuid.UUID, name 
 		return nil, err
 	}
 
-	result = db.WithContext(ctx).Unscoped().Where("org_id = ? AND name = ?", orgId, name).Delete(&ImagePromotion{})
+	result = db.WithContext(ctx).Unscoped().Where("org_id = ? AND uid = ?", orgId, m.UID).Delete(&ImagePromotion{})
 	if result.Error != nil {
 		return nil, flightctlstore.ErrorFromGormError(result.Error)
 	}

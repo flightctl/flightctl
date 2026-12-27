@@ -115,6 +115,7 @@ func (i *ImageBuild) ToDomain(opts ...ImageBuildDomainOption) (*domain.ImageBuil
 		Kind:       string(domain.ResourceKindImageBuild),
 		Metadata: domain.ObjectMeta{
 			Name:              lo.ToPtr(i.Name),
+			Uid:               model.UIDToAPI(i.UID),
 			CreationTimestamp: lo.ToPtr(i.CreatedAt.UTC()),
 			Labels:            lo.ToPtr(util.EnsureMap(i.Resource.Labels)),
 			Annotations:       lo.ToPtr(util.EnsureMap(i.Resource.Annotations)),
@@ -274,6 +275,7 @@ func (i *ImageExport) ToDomain() (*domain.ImageExport, error) {
 		Kind:       string(domain.ResourceKindImageExport),
 		Metadata: domain.ObjectMeta{
 			Name:              lo.ToPtr(i.Name),
+			Uid:               model.UIDToAPI(i.UID),
 			CreationTimestamp: lo.ToPtr(i.CreatedAt.UTC()),
 			Labels:            lo.ToPtr(util.EnsureMap(i.Resource.Labels)),
 			Annotations:       lo.ToPtr(util.EnsureMap(i.Resource.Annotations)),
@@ -525,6 +527,7 @@ func (i *ImagePromotion) ToDomain() (*domain.ImagePromotion, error) {
 		Kind:       string(domain.ResourceKindImagePromotion),
 		Metadata: domain.ObjectMeta{
 			Name:              lo.ToPtr(i.Name),
+			Uid:               model.UIDToAPI(i.UID),
 			CreationTimestamp: lo.ToPtr(i.CreatedAt.UTC()),
 			Labels:            lo.ToPtr(util.EnsureMap(i.Resource.Labels)),
 			Annotations:       lo.ToPtr(util.EnsureMap(i.Resource.Annotations)),

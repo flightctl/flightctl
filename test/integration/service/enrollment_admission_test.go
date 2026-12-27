@@ -636,6 +636,7 @@ var _ = Describe("Enrollment admission", func() {
 		var foreignPolicy model.EnrollmentApprovalPolicy
 		Expect(suite.DB.WithContext(suite.Ctx).Where("org_id = ? AND name = ?", suite.OrgID, "policy").Take(&foreignPolicy).Error).To(Succeed())
 		foreignPolicy.OrgID = otherOrg
+		foreignPolicy.UID = uuid.New()
 		var foreignCredential model.CertificateSigningRequest
 		Expect(suite.DB.WithContext(suite.Ctx).Where("org_id = ? AND name = ?", suite.OrgID, credentialName).Take(&foreignCredential).Error).To(Succeed())
 		foreignCredential.OrgID = otherOrg

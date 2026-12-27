@@ -15,7 +15,7 @@ import (
 )
 
 type CertificateSigningRequest struct {
-	Resource
+	NamedResource
 
 	// The desired state of the certificate signing request, stored as opaque JSON object.
 	Spec *JSONField[domain.CertificateSigningRequestSpec] `gorm:"type:jsonb"`
@@ -50,7 +50,7 @@ func NewCertificateSigningRequestFromApiResource(resource *domain.CertificateSig
 		resourceVersion = &i
 	}
 	return &CertificateSigningRequest{
-		Resource: Resource{
+		NamedResource: NamedResource{
 			Name:            *resource.Metadata.Name,
 			Labels:          lo.FromPtrOr(resource.Metadata.Labels, make(map[string]string)),
 			Annotations:     lo.FromPtr(resource.Metadata.Annotations),
@@ -100,8 +100,8 @@ func (csr *CertificateSigningRequest) ToApiResource(opts ...APIResourceOption) (
 		Metadata: domain.ObjectMeta{
 			Name:              lo.ToPtr(csr.Name),
 			CreationTimestamp: lo.ToPtr(csr.CreatedAt.UTC()),
-			Labels:            lo.ToPtr(util.EnsureMap(csr.Resource.Labels)),
-			Annotations:       lo.ToPtr(util.EnsureMap(csr.Resource.Annotations)),
+			Labels:            lo.ToPtr(util.EnsureMap(csr.NamedResource.Labels)),
+			Annotations:       lo.ToPtr(util.EnsureMap(csr.NamedResource.Annotations)),
 			Owner:             clonePtr(csr.Owner),
 			ResourceVersion:   lo.Ternary(csr.ResourceVersion != nil, lo.ToPtr(strconv.FormatInt(lo.FromPtr(csr.ResourceVersion), 10)), nil),
 		},

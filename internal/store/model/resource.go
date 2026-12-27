@@ -10,17 +10,18 @@ import (
 )
 
 type Resource struct {
-	// Composite Primary Key: Unique within a tenant (OrgID, Name)
+	// Identifies the object for its whole life. Assigned by the server. Immutable.
+	UID uuid.UUID `gorm:"column:uid;type:uuid;primaryKey;default:gen_random_uuid()"`
 
 	// Uniquely identifies the organization the resource belongs to.
 	// Assigned by IAM. Immutable.
-	OrgID        uuid.UUID    `gorm:"type:uuid;primaryKey;index:,composite:org_name,priority:1"`
+	OrgID        uuid.UUID    `gorm:"type:uuid;not null;uniqueIndex:,composite:org_name_uq,priority:1"`
 	Organization Organization `gorm:"foreignKey:OrgID"`
 
 	// Uniquely identifies the resource within an organization and schema.
 	// Depending on the schema (kind), assigned by the device management system or the crypto identity of the device (public key). Immutable.
 	// This may become a URN later, so it's important API users treat this as an opaque handle.
-	Name string `gorm:"primaryKey;index:,composite:org_name,priority:2" selector:"metadata.name"`
+	Name string `gorm:"not null;uniqueIndex:,composite:org_name_uq,priority:2" selector:"metadata.name"`
 
 	// User-defined name, if non-null used in the UI as a more human-friendly alias to the resource ID.
 	// DisplayName string
@@ -57,7 +58,27 @@ func clonePtr[T any](p *T) *T {
 	return &v
 }
 
+// UIDToAPI returns nil for an object that has no UID yet.
+func UIDToAPI(uid uuid.UUID) *string {
+	if uid == uuid.Nil {
+		return nil
+	}
+	value := uid.String()
+	return &value
+}
+
+// UIDFromAPI returns the zero UID if value is nil.
+func UIDFromAPI(value *string) (uuid.UUID, error) {
+	if value == nil {
+		return uuid.Nil, nil
+	}
+	return uuid.Parse(*value)
+}
+
 func (r *Resource) BeforeCreate(tx *gorm.DB) error {
+	if r.UID == uuid.Nil {
+		r.UID = uuid.New()
+	}
 	if len(r.Name) == 0 {
 		r.Name = uuid.New().String()
 	}
@@ -85,6 +106,14 @@ func WithDevicesSummary(devicesSummary *domain.DevicesSummary) APIResourceOption
 	return func(o *apiResourceOptions) {
 		o.devicesSummary = devicesSummary
 	}
+}
+
+func (r *Resource) GetUID() uuid.UUID {
+	return r.UID
+}
+
+func (r *Resource) SetUID(uid uuid.UUID) {
+	r.UID = uid
 }
 
 func (r *Resource) GetName() string {
@@ -165,6 +194,8 @@ func (r *Resource) GetTimestamp() time.Time {
 
 type ResourceInterface interface {
 	GetKind() string
+	GetUID() uuid.UUID
+	SetUID(uuid.UUID)
 	GetName() string
 	GetOrgID() uuid.UUID
 	SetOrgID(uuid.UUID)

@@ -19,9 +19,6 @@ type Fleet struct {
 
 	// The last reported state, stored as opaque JSON object.
 	Status *JSONField[domain.FleetStatus] `gorm:"type:jsonb"`
-
-	// Join table with the relationship of fleets to repositories
-	Repositories []Repository `gorm:"many2many:fleet_repos;constraint:OnDelete:CASCADE;"`
 }
 
 func (d Fleet) String() string {
@@ -90,6 +87,7 @@ func (f *Fleet) ToApiResource(opts ...APIResourceOption) (*domain.Fleet, error) 
 		Kind:       domain.FleetKind,
 		Metadata: domain.ObjectMeta{
 			Name:              lo.ToPtr(f.Name),
+			Uid:               UIDToAPI(f.UID),
 			CreationTimestamp: lo.ToPtr(f.CreatedAt.UTC()),
 			Labels:            lo.ToPtr(util.EnsureMap(f.Resource.Labels)),
 			Annotations:       lo.ToPtr(util.EnsureMap(f.Resource.Annotations)),

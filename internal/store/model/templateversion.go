@@ -16,11 +16,12 @@ import (
 )
 
 type TemplateVersion struct {
-	OrgID           uuid.UUID               `gorm:"type:uuid;primary_key;"`
+	UID             uuid.UUID               `gorm:"column:uid;type:uuid;primaryKey;default:gen_random_uuid()"`
+	OrgID           uuid.UUID               `gorm:"type:uuid;not null;uniqueIndex:,composite:org_fleet_name_uq,priority:1"`
 	Organization    Organization            `gorm:"foreignKey:OrgID"`
-	Name            string                  `gorm:"primary_key;" selector:"metadata.name"`
-	FleetName       string                  `gorm:"primary_key;" selector:"metadata.owner"`
-	Fleet           Fleet                   `gorm:"foreignkey:OrgID,FleetName;constraint:OnDelete:CASCADE;"`
+	Name            string                  `gorm:"not null;uniqueIndex:,composite:org_fleet_name_uq,priority:3" selector:"metadata.name"`
+	FleetName       string                  `gorm:"not null;uniqueIndex:,composite:org_fleet_name_uq,priority:2" selector:"metadata.owner"`
+	Fleet           Fleet                   `gorm:"foreignKey:OrgID,FleetName;references:OrgID,Name;constraint:OnDelete:CASCADE;"`
 	Labels          JSONMap[string, string] `gorm:"type:jsonb" selector:"metadata.labels,hidden,private"`
 	Annotations     JSONMap[string, string] `gorm:"type:jsonb" selector:"metadata.annotations,hidden,private"`
 	Generation      *int64
@@ -34,6 +35,13 @@ type TemplateVersion struct {
 
 	// The last reported state, stored as opaque JSON object.
 	Status *JSONField[domain.TemplateVersionStatus] `gorm:"type:jsonb"`
+}
+
+func (tv *TemplateVersion) BeforeCreate(_ *gorm.DB) error {
+	if tv.UID == uuid.Nil {
+		tv.UID = uuid.New()
+	}
+	return nil
 }
 
 func (tv TemplateVersion) String() string {
@@ -101,6 +109,7 @@ func (tv *TemplateVersion) ToApiResource(opts ...APIResourceOption) (*domain.Tem
 		Kind:       domain.TemplateVersionKind,
 		Metadata: domain.ObjectMeta{
 			Name:              lo.ToPtr(tv.Name),
+			Uid:               UIDToAPI(tv.UID),
 			CreationTimestamp: lo.ToPtr(tv.CreatedAt.UTC()),
 			Labels:            lo.ToPtr(util.EnsureMap(tv.Labels)),
 			Annotations:       lo.ToPtr(util.EnsureMap(tv.Annotations)),
@@ -133,6 +142,14 @@ func TemplateVersionsToApiResource(tvs []TemplateVersion, cont *string, numRemai
 
 func (tv *TemplateVersion) GetKind() string {
 	return domain.TemplateVersionKind
+}
+
+func (tv *TemplateVersion) GetUID() uuid.UUID {
+	return tv.UID
+}
+
+func (tv *TemplateVersion) SetUID(uid uuid.UUID) {
+	tv.UID = uid
 }
 
 func (tv *TemplateVersion) GetName() string {

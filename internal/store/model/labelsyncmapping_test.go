@@ -7,7 +7,7 @@ import (
 )
 
 func TestLabelSyncMappingToApiResourceVersion(t *testing.T) {
-	mapping := LabelSyncMapping{Resource: Resource{Name: "architecture"}}
+	mapping := LabelSyncMapping{NamedResource: NamedResource{Name: "architecture"}}
 	item, err := mapping.ToApiResource()
 	require.NoError(t, err)
 

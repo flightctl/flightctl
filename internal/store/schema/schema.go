@@ -69,21 +69,9 @@ func EnsureIndex(db *gorm.DB, index Index, concurrently bool) error {
 // ReplacePrimaryKey makes a finished unique index on columns the primary key of
 // table. The key keeps its name. Foreign keys to the old key must be removed first.
 func ReplacePrimaryKey(db *gorm.DB, table, index string, columns ...string) error {
-	var current struct {
-		Name    sql.NullString
-		Columns string
-	}
-	if err := db.Raw(`
-		SELECT c.conname AS name, string_agg(a.attname, ',' ORDER BY k.position) AS columns
-		FROM pg_constraint c
-		CROSS JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS k(attnum, position)
-		JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum
-		WHERE c.conrelid = to_regclass(?) AND c.contype = 'p'
-		GROUP BY c.conname`, table).Scan(&current).Error; err != nil {
+	current, err := currentPrimaryKey(db, table)
+	if err != nil || current.Columns == strings.Join(columns, ",") {
 		return err
-	}
-	if current.Columns == strings.Join(columns, ",") {
-		return nil
 	}
 	name, drop := table+"_pkey", ""
 	if current.Name.Valid {
@@ -91,6 +79,57 @@ func ReplacePrimaryKey(db *gorm.DB, table, index string, columns ...string) erro
 		drop = "DROP CONSTRAINT " + name + ", "
 	}
 	return db.Exec("ALTER TABLE " + table + " " + drop + "ADD CONSTRAINT " + name + " PRIMARY KEY USING INDEX " + index).Error
+}
+
+// IdentifyByUID makes the UID in column the primary key of a table that other
+// columns identified. It also removes the foreign keys to the old key, which the
+// caller creates again, and the index oldIndex on the old columns, if not empty.
+func IdentifyByUID(db *gorm.DB, table, column, oldIndex string) error {
+	current, err := currentPrimaryKey(db, table)
+	if err != nil || current.Columns == column {
+		return err
+	}
+	var dependents []struct{ Table, Name string }
+	if err := db.Raw(`
+		SELECT f.conrelid::regclass::text AS "table", f.conname AS name
+		FROM pg_constraint f
+		JOIN pg_constraint p ON p.conindid = f.conindid AND p.contype = 'p' AND p.conrelid = f.confrelid
+		WHERE f.contype = 'f' AND f.confrelid = to_regclass(?)`, table).Scan(&dependents).Error; err != nil {
+		return err
+	}
+	for _, key := range dependents {
+		if err := db.Exec("ALTER TABLE " + key.Table + " DROP CONSTRAINT " + key.Name).Error; err != nil {
+			return err
+		}
+	}
+	index := Index{Name: table + "_" + column + "_uq", Table: table, Columns: []string{column}, Unique: true}
+	if err := EnsureIndex(db, index, false); err != nil {
+		return err
+	}
+	if err := ReplacePrimaryKey(db, table, index.Name, column); err != nil {
+		return err
+	}
+	if oldIndex == "" {
+		return nil
+	}
+	return db.Exec("DROP INDEX IF EXISTS " + oldIndex).Error
+}
+
+type primaryKey struct {
+	Name    sql.NullString
+	Columns string
+}
+
+func currentPrimaryKey(db *gorm.DB, table string) (primaryKey, error) {
+	var current primaryKey
+	err := db.Raw(`
+		SELECT c.conname AS name, string_agg(a.attname, ',' ORDER BY k.position) AS columns
+		FROM pg_constraint c
+		CROSS JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS k(attnum, position)
+		JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum
+		WHERE c.conrelid = to_regclass(?) AND c.contype = 'p'
+		GROUP BY c.conname`, table).Scan(&current).Error
+	return current, err
 }
 
 // DeleteRule says what happens to a row when the row it refers to is deleted.

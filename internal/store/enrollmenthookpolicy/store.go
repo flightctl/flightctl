@@ -6,6 +6,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
+	"github.com/flightctl/flightctl/internal/store/schema"
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
@@ -45,6 +46,9 @@ func (s *EnrollmentHookPolicyStore) InitialMigration(ctx context.Context) error 
 	db := s.dbHandler.WithContext(ctx)
 
 	if err := db.AutoMigrate(&model.EnrollmentHookPolicy{}); err != nil {
+		return err
+	}
+	if err := schema.IdentifyByUID(db, "enrollment_hook_policies", "uid", "idx_enrollment_hook_policies_org_name"); err != nil {
 		return err
 	}
 

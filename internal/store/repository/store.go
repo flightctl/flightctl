@@ -8,6 +8,7 @@ import (
 	"github.com/flightctl/flightctl/internal/domain"
 	"github.com/flightctl/flightctl/internal/store"
 	"github.com/flightctl/flightctl/internal/store/model"
+	"github.com/flightctl/flightctl/internal/store/schema"
 	"github.com/google/uuid"
 	"github.com/samber/lo"
 	"github.com/sirupsen/logrus"
@@ -64,6 +65,9 @@ func (s *RepositoryStore) InitialMigration(ctx context.Context) error {
 	db := s.getDB(ctx)
 
 	if err := db.AutoMigrate(&model.Repository{}); err != nil {
+		return err
+	}
+	if err := schema.IdentifyByUID(db, "repositories", "uid", "idx_repositories_org_name"); err != nil {
 		return err
 	}
 
@@ -193,10 +197,10 @@ func (s *RepositoryStore) UpdateStatus(ctx context.Context, orgId uuid.UUID, res
 }
 
 func (s *RepositoryStore) GetFleetRefs(ctx context.Context, orgId uuid.UUID, name string) (*domain.FleetList, error) {
-	repository := model.Repository{Resource: model.Resource{OrgID: orgId, Name: name}}
+	db := s.getDB(ctx)
+	referring := db.Model(&model.FleetRepository{}).Select("fleet_name").Where("repository_org_id = ? AND repository_name = ? AND fleet_org_id = ?", orgId, name, orgId)
 	var fleets []model.Fleet
-	err := s.getDB(ctx).Model(&repository).Association("Fleets").Find(&fleets)
-	if err != nil {
+	if err := db.Where("org_id = ? AND name IN (?)", orgId, referring).Find(&fleets).Error; err != nil {
 		return nil, store.ErrorFromGormError(err)
 	}
 	fleetList, _ := model.FleetsToApiResource(fleets, nil, nil)
@@ -204,10 +208,10 @@ func (s *RepositoryStore) GetFleetRefs(ctx context.Context, orgId uuid.UUID, nam
 }
 
 func (s *RepositoryStore) GetDeviceRefs(ctx context.Context, orgId uuid.UUID, name string) (*domain.DeviceList, error) {
-	repository := model.Repository{Resource: model.Resource{OrgID: orgId, Name: name}}
+	db := s.getDB(ctx)
+	referring := db.Model(&model.DeviceRepository{}).Select("device_name").Where("repository_org_id = ? AND repository_name = ? AND device_org_id = ?", orgId, name, orgId)
 	var devices []model.Device
-	err := s.getDB(ctx).Model(&repository).Association("Devices").Find(&devices)
-	if err != nil {
+	if err := db.Where("org_id = ? AND name IN (?)", orgId, referring).Find(&devices).Error; err != nil {
 		return nil, store.ErrorFromGormError(err)
 	}
 	deviceList, _ := model.DevicesToApiResource(devices, nil, nil)

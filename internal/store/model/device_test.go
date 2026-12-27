@@ -25,7 +25,7 @@ func TestDeviceToApiResourceRenderedOneTimeWindows(t *testing.T) {
 
 	newDevice := func(eligible *bool) *Device {
 		return &Device{
-			Resource: Resource{
+			NamedResource: NamedResource{
 				Name:        "device",
 				Annotations: JSONMap[string, string]{domain.DeviceAnnotationRenderedVersion: "1"},
 			},

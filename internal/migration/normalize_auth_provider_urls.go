@@ -75,7 +75,7 @@ func normalizeAuthProviderURLs(ctx context.Context, tx *gorm.DB) error {
 				continue
 			}
 			if err := tx.Model(&model.AuthProvider{}).
-				Where("org_id = ? AND name = ?", row.OrgID, row.Name).
+				Where("org_id = ? AND uid = ?", row.OrgID, row.UID).
 				Update("spec", model.MakeJSONField(after)).Error; err != nil {
 				return fmt.Errorf("update auth provider %q after URL normalization: %w", row.Name, err)
 			}

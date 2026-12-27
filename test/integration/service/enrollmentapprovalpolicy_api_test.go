@@ -147,7 +147,7 @@ var _ = Describe("EnrollmentApprovalPolicyAPI", func() {
 		der, err := x509.CreateCertificate(rand.Reader, certificate, certificate, &key.PublicKey, key)
 		Expect(err).NotTo(HaveOccurred())
 		issued := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-		Expect(suite.DB.Create(&model.CertificateSigningRequest{Resource: model.Resource{OrgID: orgID, Name: name}, Spec: model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: suite.cfg.CA.DeviceEnrollmentSignerName}), Status: model.MakeJSONField(domain.CertificateSigningRequestStatus{Certificate: &issued, IssuedAt: lo.ToPtr(time.Now())})}).Error).To(Succeed())
+		Expect(suite.DB.Create(&model.CertificateSigningRequest{NamedResource: model.NamedResource{OrgID: orgID, Name: name}, Spec: model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: suite.cfg.CA.DeviceEnrollmentSignerName}), Status: model.MakeJSONField(domain.CertificateSigningRequestStatus{Certificate: &issued, IssuedAt: lo.ToPtr(time.Now())})}).Error).To(Succeed())
 	}
 	BeforeEach(func() {
 		suite = &ServiceTestSuite{}
@@ -1148,8 +1148,8 @@ var _ = Describe("EnrollmentApprovalPolicyAPI", func() {
 		other := uuid.New()
 		Expect(suite.DB.WithContext(suite.Ctx).Create(&model.Organization{ID: other, ExternalID: other.String(), DisplayName: "Other tenant"}).Error).To(Succeed())
 		Expect(suite.DB.WithContext(suite.Ctx).Create(&model.CertificateSigningRequest{
-			Resource: model.Resource{OrgID: other, Name: "other-tenant-credential"},
-			Spec:     model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: suite.cfg.CA.DeviceEnrollmentSignerName}),
+			NamedResource: model.NamedResource{OrgID: other, Name: "other-tenant-credential"},
+			Spec:          model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: suite.cfg.CA.DeviceEnrollmentSignerName}),
 		}).Error).To(Succeed())
 		body := bytes.ReplaceAll(policyJSON, []byte("commissioning"), []byte("other-tenant-credential"))
 		response := request(makeHandler(policyservice.UnavailableExpressionValidator{}), http.MethodPost, "", body, suite.Ctx)
@@ -1162,8 +1162,8 @@ var _ = Describe("EnrollmentApprovalPolicyAPI", func() {
 
 	It("When a credential awaits issuance it should allow a draft with a window and reject activation", func() {
 		Expect(suite.DB.WithContext(suite.Ctx).Create(&model.CertificateSigningRequest{
-			Resource: model.Resource{OrgID: suite.OrgID, Name: "awaiting-issuance"},
-			Spec:     model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: suite.cfg.CA.DeviceEnrollmentSignerName}),
+			NamedResource: model.NamedResource{OrgID: suite.OrgID, Name: "awaiting-issuance"},
+			Spec:          model.MakeJSONField(domain.CertificateSigningRequestSpec{SignerName: suite.cfg.CA.DeviceEnrollmentSignerName}),
 		}).Error).To(Succeed())
 		var draft api.EnrollmentApprovalPolicy
 		Expect(json.Unmarshal(policyJSON, &draft)).To(Succeed())

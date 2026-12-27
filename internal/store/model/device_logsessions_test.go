@@ -14,8 +14,8 @@ import (
 func renderedDeviceWithAnnotations(annotations map[string]string) *Device {
 	annotations[domain.DeviceAnnotationRenderedVersion] = "7"
 	return &Device{
-		Resource: Resource{Name: "dev", Annotations: annotations},
-		Spec:     MakeJSONField(domain.DeviceSpec{}),
+		NamedResource: NamedResource{Name: "dev", Annotations: annotations},
+		Spec:          MakeJSONField(domain.DeviceSpec{}),
 	}
 }
 
