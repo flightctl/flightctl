@@ -16,12 +16,12 @@ import (
 )
 
 type TemplateVersion struct {
-	UID             uuid.UUID               `gorm:"column:uid;type:uuid;primaryKey;default:gen_random_uuid()"`
+	UID             uuid.UUID               `gorm:"column:uid;type:uuid;primaryKey;default:gen_random_uuid()" selector:"metadata.uid"`
 	OrgID           uuid.UUID               `gorm:"type:uuid;not null;uniqueIndex:,composite:org_fleet_name_uq,priority:1"`
 	Organization    Organization            `gorm:"foreignKey:OrgID"`
 	Name            string                  `gorm:"not null;uniqueIndex:,composite:org_fleet_name_uq,priority:3" selector:"metadata.name"`
 	FleetName       string                  `gorm:"not null;uniqueIndex:,composite:org_fleet_name_uq,priority:2" selector:"metadata.owner"`
-	FleetUID        *uuid.UUID              `gorm:"type:uuid"`
+	FleetUID        *uuid.UUID              `gorm:"type:uuid" selector:"metadata.ownerUid"`
 	Labels          JSONMap[string, string] `gorm:"type:jsonb" selector:"metadata.labels,hidden,private"`
 	Annotations     JSONMap[string, string] `gorm:"type:jsonb" selector:"metadata.annotations,hidden,private"`
 	Generation      *int64

@@ -17,7 +17,7 @@ import (
 
 type LabelSyncMapping struct {
 	NamedResource
-	ID                uuid.UUID `gorm:"type:uuid;not null;default:gen_random_uuid()"`
+	ID                uuid.UUID `gorm:"type:uuid;not null;default:gen_random_uuid()" selector:"metadata.uid"`
 	FailureRevision   int64     `gorm:"not null;default:0"`
 	DeletionRevision  *int64
 	DeletionTimestamp *time.Time

@@ -12,7 +12,7 @@ import (
 
 type Resource struct {
 	// Identifies the object for its whole life. Assigned by the server. Immutable.
-	UID uuid.UUID `gorm:"column:uid;type:uuid;primaryKey;default:gen_random_uuid()"`
+	UID uuid.UUID `gorm:"column:uid;type:uuid;primaryKey;default:gen_random_uuid()" selector:"metadata.uid"`
 
 	// Uniquely identifies the organization the resource belongs to.
 	// Assigned by IAM. Immutable.

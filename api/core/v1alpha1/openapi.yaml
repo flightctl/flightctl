@@ -1632,8 +1632,8 @@ paths:
         - name: fieldSelector
           in: query
           description: >-
-            Restricts blast-radius rows by device owner before aggregation. Supported key is `owner`
-            (device owner string, for example `owner=Fleet/my-fleet`). Operators include `=`, `==`, `!=`, and set-style `in` / `notin` where applicable.
+            Restricts blast-radius rows by device owner before aggregation. Supported keys are `owner`
+            (device owner string, for example `owner=Fleet/my-fleet`) and `ownerUid` (unique identifier of the owner). Operators include `=`, `==`, `!=`, and set-style `in` / `notin` where applicable.
           schema:
             type: string
         - name: sortBy

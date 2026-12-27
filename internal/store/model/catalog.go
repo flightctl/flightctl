@@ -159,14 +159,14 @@ func (c *Catalog) GetStatusAsJson() ([]byte, error) {
 
 // CatalogItem represents a cached catalog item in the database.
 type CatalogItem struct {
-	UID          uuid.UUID                          `gorm:"column:uid;type:uuid;primaryKey;default:gen_random_uuid()"`
+	UID          uuid.UUID                          `gorm:"column:uid;type:uuid;primaryKey;default:gen_random_uuid()" selector:"metadata.uid"`
 	OrgID        uuid.UUID                          `gorm:"type:uuid;not null;uniqueIndex:,composite:org_catalog_name_uq,priority:1"`
 	Organization Organization                       `gorm:"foreignKey:OrgID"`
 	CatalogName  string                             `gorm:"not null;uniqueIndex:,composite:org_catalog_name_uq,priority:2" selector:"metadata.catalog"`
-	CatalogUID   *uuid.UUID                         `gorm:"type:uuid"`
+	CatalogUID   *uuid.UUID                         `gorm:"type:uuid" selector:"metadata.catalogUid"`
 	AppName      string                             `gorm:"not null;uniqueIndex:,composite:org_catalog_name_uq,priority:3" selector:"metadata.name"`
 	Owner        *string                            `gorm:"index" selector:"metadata.owner"`
-	OwnerUID     *uuid.UUID                         `gorm:"type:uuid"`
+	OwnerUID     *uuid.UUID                         `gorm:"type:uuid" selector:"metadata.ownerUid"`
 	Spec         *JSONField[domain.CatalogItemSpec] `gorm:"type:jsonb"`
 	Labels       JSONMap[string, string]            `gorm:"type:jsonb" selector:"metadata.labels,hidden,private"`
 	Annotations  JSONMap[string, string]            `gorm:"type:jsonb"`
@@ -178,28 +178,9 @@ type CatalogItem struct {
 func (ci *CatalogItem) ResolveSelector(name selector.SelectorName) (*selector.SelectorField, error) {
 	switch name.String() {
 	case "fleet":
-		return &selector.SelectorField{
-			Type:      selector.String,
-			FieldName: "(catalog_items.catalog_name, catalog_items.app_name)",
-			Subquery: &selector.SubquerySelector{
-				Template: `(catalog_items.catalog_name, catalog_items.app_name) IN (
-	SELECT DISTINCT r.ref->>'catalog', r.ref->>'item'
-	FROM fleets f
-	CROSS JOIN LATERAL (
-		SELECT f.spec->'template'->'spec'->'os'->'catalogItemRef'
-		UNION ALL SELECT jsonb_path_query(f.spec, '$.template.spec.applications[*].catalogItemRef')
-		UNION ALL SELECT jsonb_path_query(f.spec, '$.template.spec.applications[*].volumes[*].image.catalogItemRef')
-	) r(ref)
-	WHERE f.org_id = {org_id}
-		AND f.deleted_at IS NULL
-		AND f.name IN ({values})
-		AND r.ref IS NOT NULL
-)`,
-				Args:           map[string]any{"org_id": ci.OrgID},
-				MaxValues:      100,
-				MaxValueLength: 253,
-			},
-		}, nil
+		return ci.fleetSelector(selector.String, "f.name", 253), nil
+	case "fleetUid":
+		return ci.fleetSelector(selector.UUID, "f.uid", 36), nil
 	case "spec.category":
 		return &selector.SelectorField{
 			Type:      selector.String,
@@ -217,10 +198,37 @@ func (ci *CatalogItem) ResolveSelector(name selector.SelectorName) (*selector.Se
 	}
 }
 
+// fleetSelector selects the items that the fleets with the given values in column use.
+func (ci *CatalogItem) fleetSelector(valueType selector.SelectorType, column string, maxValueLength int) *selector.SelectorField {
+	return &selector.SelectorField{
+		Type:      valueType,
+		FieldName: "(catalog_items.catalog_name, catalog_items.app_name)",
+		Subquery: &selector.SubquerySelector{
+			Template: `(catalog_items.catalog_name, catalog_items.app_name) IN (
+	SELECT DISTINCT r.ref->>'catalog', r.ref->>'item'
+	FROM fleets f
+	CROSS JOIN LATERAL (
+		SELECT f.spec->'template'->'spec'->'os'->'catalogItemRef'
+		UNION ALL SELECT jsonb_path_query(f.spec, '$.template.spec.applications[*].catalogItemRef')
+		UNION ALL SELECT jsonb_path_query(f.spec, '$.template.spec.applications[*].volumes[*].image.catalogItemRef')
+	) r(ref)
+	WHERE f.org_id = {org_id}
+		AND f.deleted_at IS NULL
+		AND ` + column + ` IN ({values})
+		AND r.ref IS NOT NULL
+)`,
+			Args:           map[string]any{"org_id": ci.OrgID},
+			MaxValues:      100,
+			MaxValueLength: maxValueLength,
+		},
+	}
+}
+
 // ListSelectors implements selector.SelectorResolver.
 func (ci *CatalogItem) ListSelectors() selector.SelectorNameSet {
 	return selector.NewSelectorFieldNameSet().Add(
 		selector.NewSelectorName("fleet"),
+		selector.NewSelectorName("fleetUid"),
 		selector.NewSelectorName("spec.category"),
 		selector.NewSelectorName("spec.type"),
 	)
