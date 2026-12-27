@@ -84,7 +84,7 @@ func TestGetDeviceLabelSyncProvenance(t *testing.T) {
 
 	require.EqualValues(t, 200, status.Code)
 	require.NotNil(t, result)
-	assert.Equal(t, []domain.LabelSyncProvenanceItem{{Key: "hardware.architecture", Owners: []string{"device-facts"}}}, result.Items)
+	assert.Equal(t, []domain.LabelSyncProvenanceItem{{Key: "hardware.architecture", Owners: []string{"device-facts"}, OwnerUIDs: []string{mappingID.String()}}}, result.Items)
 	assert.Equal(t, []uuid.UUID{orgID}, devices.snapshotOrgIDs)
 	assert.Equal(t, []uuid.UUID{orgID}, mappingStore.orgIDs)
 }
@@ -135,10 +135,10 @@ func TestGetLabelSyncProvenance(t *testing.T) {
 	require.EqualValues(t, 200, status.Code)
 	require.NotNil(t, result)
 	assert.Equal(t, []domain.LabelSyncProvenanceItem{
-		{Key: "shared.key", Owners: []string{"alpha", "beta"}},
-		{Key: "unowned.key", Owners: []string{}},
-		{Key: "stale.key", Owners: []string{}},
-		{Key: "shared.key", Owners: []string{"alpha", "beta"}},
+		{Key: "shared.key", Owners: []string{"alpha", "beta"}, OwnerUIDs: []string{alphaID.String(), betaID.String()}},
+		{Key: "unowned.key", Owners: []string{}, OwnerUIDs: []string{}},
+		{Key: "stale.key", Owners: []string{}, OwnerUIDs: []string{}},
+		{Key: "shared.key", Owners: []string{"alpha", "beta"}, OwnerUIDs: []string{alphaID.String(), betaID.String()}},
 	}, result.Items)
 	assert.Equal(t, []uuid.UUID{orgID}, mappingStore.orgIDs)
 	assert.Equal(t, []uuid.UUID{orgID}, devices.ownerOrgIDs)

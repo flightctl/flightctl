@@ -73,7 +73,8 @@ func labelSyncProvenanceFromDomain(provenance *domain.LabelSyncProvenanceList) *
 	items := make([]apiv1beta1.LabelSyncProvenanceItem, len(provenance.Items))
 	for i, item := range provenance.Items {
 		owners := append([]string{}, item.Owners...)
-		items[i] = apiv1beta1.LabelSyncProvenanceItem{Key: item.Key, Owners: owners}
+		ownerUIDs := append([]string{}, item.OwnerUIDs...)
+		items[i] = apiv1beta1.LabelSyncProvenanceItem{Key: item.Key, Owners: owners, OwnerUids: &ownerUIDs}
 	}
 	return &apiv1beta1.LabelSyncProvenanceList{Items: items}
 }

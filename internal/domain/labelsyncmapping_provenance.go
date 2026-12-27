@@ -9,4 +9,6 @@ type LabelSyncProvenanceList struct {
 type LabelSyncProvenanceItem struct {
 	Key    string
 	Owners []string
+	// OwnerUIDs has the order of Owners.
+	OwnerUIDs []string
 }

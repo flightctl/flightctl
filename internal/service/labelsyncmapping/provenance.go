@@ -21,7 +21,7 @@ func (h *ServiceHandler) GetDeviceLabelSyncProvenance(ctx context.Context, orgID
 	}
 
 	mappingNames := currentMappingNamesByID(mappingSnapshot)
-	ownersByKey := make(map[string]map[string]struct{}, len(deviceSnapshot.Labels))
+	ownersByKey := make(map[string]map[string]uuid.UUID, len(deviceSnapshot.Labels))
 	for _, label := range deviceSnapshot.Labels {
 		if label.MappingID == nil {
 			continue
@@ -31,9 +31,9 @@ func (h *ServiceHandler) GetDeviceLabelSyncProvenance(ctx context.Context, orgID
 			continue
 		}
 		if ownersByKey[label.Key] == nil {
-			ownersByKey[label.Key] = make(map[string]struct{})
+			ownersByKey[label.Key] = make(map[string]uuid.UUID)
 		}
-		ownersByKey[label.Key][mappingName] = struct{}{}
+		ownersByKey[label.Key][mappingName] = *label.MappingID
 	}
 
 	items := make([]domain.LabelSyncProvenanceItem, 0, len(ownersByKey))
@@ -43,7 +43,7 @@ func (h *ServiceHandler) GetDeviceLabelSyncProvenance(ctx context.Context, orgID
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		items = append(items, domain.LabelSyncProvenanceItem{Key: key, Owners: sortedOwnerNames(ownersByKey[key])})
+		items = append(items, provenanceItem(key, ownersByKey[key]))
 	}
 	return &domain.LabelSyncProvenanceList{Items: items}, domain.StatusOK()
 }
@@ -70,13 +70,13 @@ func (h *ServiceHandler) GetLabelSyncProvenance(ctx context.Context, orgID uuid.
 
 	items := make([]domain.LabelSyncProvenanceItem, 0, len(labelKeys))
 	for _, key := range labelKeys {
-		owners := make(map[string]struct{}, len(ownerIDsByKey[key]))
+		owners := make(map[string]uuid.UUID, len(ownerIDsByKey[key]))
 		for _, ownerID := range ownerIDsByKey[key] {
 			if mappingName, found := mappingNames[ownerID]; found {
-				owners[mappingName] = struct{}{}
+				owners[mappingName] = ownerID
 			}
 		}
-		items = append(items, domain.LabelSyncProvenanceItem{Key: key, Owners: sortedOwnerNames(owners)})
+		items = append(items, provenanceItem(key, owners))
 	}
 	return &domain.LabelSyncProvenanceList{Items: items}, domain.StatusOK()
 }
@@ -92,11 +92,16 @@ func currentMappingNamesByID(snapshot labelsyncmappingstore.DeviceMappingsSnapsh
 	return mappingNames
 }
 
-func sortedOwnerNames(owners map[string]struct{}) []string {
-	names := make([]string, 0, len(owners))
-	for name := range owners {
+// provenanceItem lists the owners of a label by name. ownersByName has their UIDs.
+func provenanceItem(key string, ownersByName map[string]uuid.UUID) domain.LabelSyncProvenanceItem {
+	names := make([]string, 0, len(ownersByName))
+	for name := range ownersByName {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	return names
+	uids := make([]string, len(names))
+	for i, name := range names {
+		uids[i] = ownersByName[name].String()
+	}
+	return domain.LabelSyncProvenanceItem{Key: key, Owners: names, OwnerUIDs: uids}
 }

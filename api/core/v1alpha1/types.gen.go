@@ -160,6 +160,9 @@ type AffectedFleet struct {
 	// FleetName Fleet metadata.name, empty for the fleetless aggregate.
 	FleetName string `json:"fleetName"`
 
+	// FleetUid Fleet metadata.uid, absent for the fleetless aggregate and for devices whose fleet no longer exists.
+	FleetUid *string `json:"fleetUid,omitempty"`
+
 	// Fleetless True when this row represents devices not owned by a fleet.
 	Fleetless bool `json:"fleetless"`
 }
@@ -254,6 +257,9 @@ type CatalogItemDeployment struct {
 
 		// ResourceName The name of the device or fleet.
 		ResourceName *string `json:"resourceName,omitempty"`
+
+		// ResourceUid The unique identifier of the device or fleet.
+		ResourceUid *string `json:"resourceUid,omitempty"`
 	} `json:"deployedTo,omitempty"`
 
 	// Kind Kind is a string value representing the REST resource this object represents.

@@ -776,7 +776,7 @@ func (h *ServiceHandler) collectDeviceDeployments(ctx context.Context, orgId uui
 				CatalogItem: ref.Item,
 				Version:     ref.Version,
 				Channel:     ref.Channel,
-				DeployedTo:  deployedTo(domain.DeviceKind, dev.Metadata.Name),
+				DeployedTo:  deployedTo(domain.DeviceKind, dev.Metadata),
 			})
 		}
 		if osDevices.Metadata.Continue == nil {
@@ -846,7 +846,7 @@ func (h *ServiceHandler) collectFleetDeployments(ctx context.Context, orgId uuid
 				CatalogItem: ref.Item,
 				Version:     ref.Version,
 				Channel:     ref.Channel,
-				DeployedTo:  deployedTo(domain.FleetKind, fleet.Metadata.Name),
+				DeployedTo:  deployedTo(domain.FleetKind, fleet.Metadata),
 			})
 		}
 		if osFleets.Metadata.Continue == nil {
@@ -894,16 +894,19 @@ func (h *ServiceHandler) collectFleetDeployments(ctx context.Context, orgId uuid
 	return deployments, nil
 }
 
-func deployedTo(kind string, name *string) *struct {
+func deployedTo(kind string, meta domain.ObjectMeta) *struct {
 	ResourceKind *string `json:"resourceKind,omitempty"`
 	ResourceName *string `json:"resourceName,omitempty"`
+	ResourceUid  *string `json:"resourceUid,omitempty"`
 } {
 	return &struct {
 		ResourceKind *string `json:"resourceKind,omitempty"`
 		ResourceName *string `json:"resourceName,omitempty"`
+		ResourceUid  *string `json:"resourceUid,omitempty"`
 	}{
 		ResourceKind: lo.ToPtr(kind),
-		ResourceName: name,
+		ResourceName: meta.Name,
+		ResourceUid:  meta.Uid,
 	}
 }
 
@@ -925,7 +928,7 @@ func deviceAppDeployments(devices []domain.Device, catalogName, itemName string,
 				Version:         ref.Version,
 				Channel:         ref.Channel,
 				ApplicationName: appName,
-				DeployedTo:      deployedTo(domain.DeviceKind, dev.Metadata.Name),
+				DeployedTo:      deployedTo(domain.DeviceKind, dev.Metadata),
 			})
 		}
 	}
@@ -950,7 +953,7 @@ func deviceVolumeDeployments(devices []domain.Device, catalogName, itemName stri
 					Version:         ref.Version,
 					Channel:         ref.Channel,
 					ApplicationName: appName,
-					DeployedTo:      deployedTo(domain.DeviceKind, dev.Metadata.Name),
+					DeployedTo:      deployedTo(domain.DeviceKind, dev.Metadata),
 				})
 			}
 		}
@@ -976,7 +979,7 @@ func fleetAppDeployments(fleets []domain.Fleet, catalogName, itemName string, de
 				Version:         ref.Version,
 				Channel:         ref.Channel,
 				ApplicationName: appName,
-				DeployedTo:      deployedTo(domain.FleetKind, fleet.Metadata.Name),
+				DeployedTo:      deployedTo(domain.FleetKind, fleet.Metadata),
 			})
 		}
 	}
@@ -1002,7 +1005,7 @@ func fleetVolumeDeployments(fleets []domain.Fleet, catalogName, itemName string,
 					Version:         ref.Version,
 					Channel:         ref.Channel,
 					ApplicationName: appName,
-					DeployedTo:      deployedTo(domain.FleetKind, fleet.Metadata.Name),
+					DeployedTo:      deployedTo(domain.FleetKind, fleet.Metadata),
 				})
 			}
 		}
