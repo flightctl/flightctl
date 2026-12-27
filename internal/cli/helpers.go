@@ -39,6 +39,7 @@ const (
 	EnrollmentHookPolicyKind      ResourceKind = "enrollmenthookpolicy"
 	LabelSyncMappingKind          ResourceKind = "labelsyncmapping"
 	OrganizationKind              ResourceKind = "organization"
+	ParentConnectionKind          ResourceKind = "parentconnection"
 	RepositoryKind                ResourceKind = "repository"
 	ResourceSyncKind              ResourceKind = "resourcesync"
 	TemplateVersionKind           ResourceKind = "templateversion"
@@ -84,6 +85,7 @@ var (
 		ImagePromotionKind:            {},
 		LabelSyncMappingKind:          {},
 		OrganizationKind:              {},
+		ParentConnectionKind:          {},
 		RepositoryKind:                {},
 		ResourceSyncKind:              {},
 		TemplateVersionKind:           {},
@@ -108,6 +110,7 @@ var (
 		"imagepromotions":            ImagePromotionKind,
 		"labelsyncmappings":          LabelSyncMappingKind,
 		"organizations":              OrganizationKind,
+		"parentconnections":          ParentConnectionKind,
 		"repositories":               RepositoryKind,
 		"resourcesyncs":              ResourceSyncKind,
 		"templateversions":           TemplateVersionKind,
@@ -130,6 +133,7 @@ var (
 		ImagePromotionKind:            "imagepromotions",
 		LabelSyncMappingKind:          "labelsyncmappings",
 		OrganizationKind:              "organizations",
+		ParentConnectionKind:          "parentconnections",
 		RepositoryKind:                "repositories",
 		ResourceSyncKind:              "resourcesyncs",
 		TemplateVersionKind:           "templateversions",
@@ -152,6 +156,7 @@ var (
 		"ip":   ImagePromotionKind,
 		"lsm":  LabelSyncMappingKind,
 		"org":  OrganizationKind,
+		"pc":   ParentConnectionKind,
 		"repo": RepositoryKind,
 		"rs":   ResourceSyncKind,
 		"tv":   TemplateVersionKind,

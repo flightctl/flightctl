@@ -712,6 +712,15 @@ func (o *GetOptions) handleList(
 	kind ResourceKind,
 	fetcher ListFetcher,
 ) error {
+	// Singleton resources have no list metadata to drive batching.
+	if kind == ParentConnectionKind {
+		response, err := fetcher()
+		if err != nil {
+			return err
+		}
+		return o.displayResponse(formatter, response, kind, "")
+	}
+
 	// Device summary requires special handling after batching
 	var postBatchFn func() error
 	if o.Summary && kind == DeviceKind {
@@ -835,6 +844,8 @@ func (o *GetOptions) getResourceList(ctx context.Context, c *client.Client, kind
 			FieldSelector: util.ToPtrWithNilDefault(o.FieldSelector),
 		}
 		return c.ListOrganizationsWithResponse(ctx, &params)
+	case ParentConnectionKind:
+		return c.GetParentConnectionWithResponse(ctx)
 	case TemplateVersionKind:
 		params := api.ListTemplateVersionsParams{
 			LabelSelector: util.ToPtrWithNilDefault(o.LabelSelector),
