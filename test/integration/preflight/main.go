@@ -5,6 +5,7 @@
 //	go run ./test/integration/preflight start
 //	go run ./test/integration/preflight stop
 //	go run ./test/integration/preflight migrate
+//	go run ./test/integration/preflight ensure
 package main
 
 import (
@@ -19,7 +20,7 @@ import (
 func main() {
 	logrus.SetLevel(logrus.InfoLevel)
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: preflight start|stop|migrate")
+		fmt.Fprintln(os.Stderr, "usage: preflight start|stop|migrate|ensure")
 		os.Exit(2)
 	}
 	ctx := context.Background()
@@ -37,6 +38,11 @@ func main() {
 		// Run migrations using flightctl-db-migrate binary (same as production)
 		if err := integrationstack.RunMigrations(ctx); err != nil {
 			logrus.Fatalf("preflight migrate: %v", err)
+		}
+	case "ensure":
+		// Do what a test suite does first. Later suites, also those of another release, use the database as it is.
+		if err := integrationstack.EnsureRunning(ctx); err != nil {
+			logrus.Fatalf("preflight ensure: %v", err)
 		}
 	default:
 		fmt.Fprintf(os.Stderr, "unknown subcommand %q\n", os.Args[1])

@@ -48,7 +48,14 @@ status: {os: {image: "registry.example.com/os:1"}, updatedAt: "2026-01-01T00:00:
 kind: TemplateVersion
 metadata: {name: v2, owner: Fleet/edge}
 spec: {fleet: edge}
-status: {os: {image: "registry.example.com/os:2"}, updatedAt: "2026-01-02T00:00:00Z"}
+status:
+  updatedAt: "2026-01-02T00:00:00Z"
+  os: {image: "registry.example.com/os:2"}
+  config:
+  - {name: motd, inline: [{path: /etc/motd, content: hello}]}
+  - {name: git, gitRef: {repository: config, targetRevision: main, path: /etc}}
+  - {name: http, httpRef: {repository: files, suffix: /a, filePath: /etc/a}}
+  - {name: secret, secretRef: {name: credentials, namespace: default, mountPath: /etc/secret}}
 ---
 kind: TemplateVersion
 metadata: {name: v1, owner: Fleet/standalone}
@@ -78,6 +85,9 @@ spec:
   applications:
   - {name: web, appType: container, image: "registry.example.com/web:1", ports: ["8080:80"]}
   - {name: shop, appType: compose, inline: [{path: podman-compose.yaml, content: "services: {}"}]}
+  - {name: cache, appType: quadlet, runAs: cache, inline: [{path: cache.container, content: "[Container]\nImage=registry.example.com/cache:1"}], volumes: [{name: data, image: {reference: "registry.example.com/data:1"}}]}
+  - {name: chart, appType: helm, image: "registry.example.com/chart:1", namespace: shop, values: {replicas: 2}}
+  - {name: desktop, appType: vm, publishPorts: ["2222:22"], inline: [{path: vm.yaml, content: "apiVersion: kubevirt.io/v1"}]}
 ---
 kind: Device
 metadata: {name: orphan, owner: Fleet/deleted, labels: {site: oslo}}
